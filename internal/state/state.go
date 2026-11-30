@@ -79,6 +79,10 @@ func (s State) MessageQueue() string { return filepath.Join(s.Dir, "message-queu
 // agent, taken when it is destroyed.
 func (s State) AgentConversations() string { return filepath.Join(s.Dir, "agent-conversations") }
 
+// WorkerSessions is the store of workers' named Claude sessions (package
+// workersession): every session a worker is not on.
+func (s State) WorkerSessions() string { return filepath.Join(s.Dir, "worker-sessions") }
+
 // Sessions records each agent's last fresh session start and the skill text
 // then (sessionrec): written by apply (manager) and the broker (workers),
 // read by the remote proxy before it lets a contact post to an agent.

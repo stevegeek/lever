@@ -36,6 +36,36 @@ version bump moves the block under the new version heading.
   - No agent image rebuild: the broker and `lever` are host-side. Run `lever apply` to restart
     the broker on the new binary.
 
+- **Named worker sessions: `lever worker session switch|list|export|delete` (T0666).** A long-lived
+  worker that serves many conversations keeps one Claude session per conversation and moves
+  between them, each with its whole history (turns, tool calls and their results).
+  - `switch NAME SESSION` suspends the worker, saves the session it is on to the host (the
+    conversation it had before its first switch as `default`), and puts the session it goes to alone
+    in its home (only once podman shows the container down, whatever the phase reads): a stored one
+    is continued (`claude --continue`, through scion's resume of the
+    suspended record), a new one starts from an empty home with `--task-file`'s task, else the
+    worker's `task_file`. Same lock and checks as `new-session`, all before the suspend; a failure
+    before the home changes resumes the worker on the session it was on. A stopped worker can switch
+    only to a new session.
+  - Only the active session is in the worker's home. The rest are kept in
+    `.lever-state/worker-sessions/` (0700/0600, outside the tree, never read through a link), so text
+    in one conversation cannot have the agent edit another's record. A switch also clears Claude's
+    per-session state beside the transcripts (session records, todos, file history, session env,
+    plans, tasks, the prompt history, the paste cache, shell snapshots). A switch that failed part
+    way saves what the home holds next time as `recovered-<time>`, never over a stored session; a
+    purge or recycle starts the worker's next conversation as `recycled-<time>`. Session names are
+    lower case.
+  - `list` shows the sessions and the active one, `export` writes a session's transcript JSONL (or
+    `--archive` the stored tar), `delete` removes one (not the active one).
+  - New `workers[].sessions`: `max_sessions` (500), `max_size` (256MiB compressed) and `expiry`
+    (720h). New refusal reasons `sessions-off`, `bad-session`, `no-session`, `active-session`,
+    `session-limit`, `session-too-large` and `stopped` (exit `10`), on the operator socket's
+    `/operator/worker/session/{switch,delete}`.
+  - `lever doctor` has a *worker sessions* row.
+  - The live stack e2e pins the transcript path the switch relies on
+    (`~/.claude/projects/<project>/<uuid>.jsonl`), so a Claude Code upgrade that moves it fails there.
+  - Host-side only: no agent image rebuild. Run `lever apply` to restart the broker.
+
 ### Changed
 
 - **scion pin `d34ffbc1` → `ddb48b02`** (upstream main of 2026-11-28), for the terminal on phone

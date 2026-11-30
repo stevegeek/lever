@@ -359,6 +359,10 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.DailyBackup = agentDailyBackup(app, st, jr, jailMount, version)
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
+	// Workers' named sessions live on the host, never in the tree.
+	if !StateInsideTree(app, st) {
+		d.Sessions = WorkerSessions(app, st, jr, jailMount, version)
+	}
 	// A recycle deletes the record and ticket like `lever worker purge`.
 	d.Purge = jailWorkerPurger{sc: sc, r: jr, project: jailMount}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {

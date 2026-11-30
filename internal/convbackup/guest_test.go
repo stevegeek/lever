@@ -360,3 +360,103 @@ func TestTranscripts(t *testing.T) {
 		t.Fatalf("no home: %v", err)
 	}
 }
+
+// TestReplaceLeavesOnlyTheSession: Replace installs one session's
+// transcripts, or none, and deletes everything the home held of any other:
+// the projects it replaced, an earlier parked copy, and Claude's per-session
+// state beside them. Credentials and settings stay.
+func TestReplaceLeavesOnlyTheSession(t *testing.T) {
+	home, ah := fakeJail(t)
+	claude := filepath.Join(ah, ".claude")
+	writeFile(t, filepath.Join(claude, "projects", "-workspace", "other.jsonl"), "other session\n")
+	writeFile(t, filepath.Join(claude, "projects.lever-replaced-old", "-workspace", "older.jsonl"), "older\n")
+	for _, d := range []string{"sessions/123.json", "todos/x.json", "file-history/x/1", "session-env/x", "history.jsonl", "plans/p.md", "paste-cache/1"} {
+		writeFile(t, filepath.Join(claude, d), "state")
+	}
+	// The agent locked one away from deletion.
+	writeFile(t, filepath.Join(claude, "plans", "locked", "f"), "x")
+	if err := os.Chmod(filepath.Join(claude, "plans", "locked"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(claude, ".credentials.json"), "TOKEN")
+	writeFile(t, filepath.Join(claude, "settings.json"), "{}")
+	outside := filepath.Join(home, "outside")
+	writeFile(t, filepath.Join(outside, "keep"), "k")
+	if err := os.Symlink(outside, filepath.Join(claude, "todos-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(claude, "file-history", "x", "1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(claude, "file-history", "x", "1")); err != nil {
+		t.Fatal(err)
+	}
+
+	stored := mkTar(t, entry{name: "-workspace/mine.jsonl", typ: '0', body: "my session\n"})
+	if err := guest().Replace(context.Background(), bytes.NewReader(stored), "20261130T100000Z"); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	ents, _ := os.ReadDir(claude)
+	for _, e := range ents {
+		got[e.Name()] = true
+	}
+	for _, want := range []string{"projects", ".credentials.json", "settings.json", "todos-link"} {
+		if !got[want] {
+			t.Errorf("%s gone: %v", want, got)
+		}
+	}
+	for _, gone := range []string{"projects.lever-replaced-old", "sessions", "todos", "file-history", "session-env", "history.jsonl", "plans", "paste-cache"} {
+		if got[gone] {
+			t.Errorf("%s left in the home", gone)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(claude, "projects", "*", "*"))
+	if len(files) != 1 || filepath.Base(files[0]) != "mine.jsonl" {
+		t.Fatalf("projects holds %v", files)
+	}
+	if ents, _ := os.ReadDir(outside); len(ents) != 1 {
+		t.Fatalf("deleted through a link: %v", ents)
+	}
+
+	// A new session: projects is emptied.
+	if err := guest().Replace(context.Background(), nil, "20261130T100001Z"); err != nil {
+		t.Fatal(err)
+	}
+	if ents, err := os.ReadDir(filepath.Join(claude, "projects")); err != nil || len(ents) != 0 {
+		t.Fatalf("empty session: %v %v", ents, err)
+	}
+}
+
+// TestReplaceRefusesLinksAndBadArchives: a .claude link is never entered,
+// and an archive that does not unpack changes nothing.
+func TestReplaceRefusesLinksAndBadArchives(t *testing.T) {
+	home, ah := fakeJail(t)
+	outside := filepath.Join(home, "outside")
+	writeFile(t, filepath.Join(outside, "keep"), "k")
+	if err := os.Symlink(outside, filepath.Join(ah, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := guest().Replace(context.Background(), nil, "s1"); !errors.Is(err, ErrNotSwapped) || !errors.Is(err, ErrNotPlainDir) {
+		t.Fatalf(".claude link: %v", err)
+	}
+	if ents, _ := os.ReadDir(outside); len(ents) != 1 {
+		t.Fatalf("wrote through the link: %v", ents)
+	}
+	if err := os.Remove(filepath.Join(ah, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(ah, ".claude", "projects", "-workspace", "cur.jsonl"), "cur\n")
+	if err := guest().Replace(context.Background(), strings.NewReader("garbage"), "s2"); !errors.Is(err, ErrNotSwapped) {
+		t.Fatalf("bad archive: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ah, ".claude", "projects", "-workspace", "cur.jsonl")); err != nil || string(b) != "cur\n" {
+		t.Fatalf("current changed: %q %v", b, err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(ah, ".claude", "projects.lever-*")); len(m) != 0 {
+		t.Fatalf("left %v", m)
+	}
+	if err := guest().Replace(context.Background(), nil, "bad stamp!"); err == nil {
+		t.Fatal("bad stamp accepted")
+	}
+}

@@ -285,6 +285,24 @@ type Worker struct {
 	SkipRmConfirm bool `yaml:"even_more_dangerously_skip_permissions" json:",omitempty"`
 	// AgentMessages overrides remote.agent_messages limits for this worker.
 	AgentMessages AgentMessageLimits `yaml:"agent_messages" json:",omitzero"`
+	// Sessions bounds the worker's named sessions (`lever worker session`).
+	// Host-side only; the json tag keeps it out of brokerctl.ConfigHash while
+	// unset.
+	Sessions WorkerSessions `yaml:"sessions" json:",omitzero"`
+}
+
+// WorkerSessions bounds a worker's store of named Claude sessions. Zero
+// fields take the defaults (WorkerSessionLimits).
+type WorkerSessions struct {
+	// MaxSessions is how many sessions the store keeps for the worker; a
+	// switch to a new one past it is refused.
+	MaxSessions int `yaml:"max_sessions" json:",omitempty"`
+	// MaxSize bounds one session's compressed transcripts ("256MiB"); a
+	// switch away from a session past it is refused, and the worker stays on
+	// it.
+	MaxSize string `yaml:"max_size" json:",omitempty"`
+	// Expiry drops a session not saved for this long (the active one never).
+	Expiry time.Duration `yaml:"expiry" json:",omitempty"`
 }
 
 type ScionConfig struct {

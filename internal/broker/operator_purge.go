@@ -115,6 +115,9 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 	if rec := scion.FindAgent(agents, name); rec != nil {
 		resp.Was = scion.PhaseLabel(rec.Phase)
 		ticketErr, err := b.purger.PurgeWorker(ctx, name)
+		if err == nil {
+			b.sessionsHomeReset(name)
+		}
 		if err != nil {
 			b.audit("worker", operatorActor, "error", verb+": (phase "+resp.Was+"): "+err.Error())
 			refuse(w, ReasonRuntimeError, "runtime error: the record of "+name+" was not deleted, or its delete was not confirmed; its certificates were left alone. "+

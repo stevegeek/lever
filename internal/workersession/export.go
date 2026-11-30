@@ -3,6 +3,7 @@ package workersession
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"slices"
@@ -46,17 +47,26 @@ func walk(open func() (io.ReadCloser, error), each func(h *tar.Header, r io.Read
 	}
 }
 
+// MaxExportTranscripts bounds the transcripts Export writes: each is a pass
+// over the archive, and a session has a handful.
+const MaxExportTranscripts = 1000
+
 // Export writes the session's transcripts from a stored archive (names
 // relative to projects) one after the other, oldest first by their times.
+// It stops when ctx ends (the reader went away), and refuses a session
+// with more than MaxExportTranscripts transcripts.
 // open is called once to order the files and once per file to copy it, so
 // no transcript is held in memory (a session usually has one). It returns the files written.
-func Export(w io.Writer, open func() (io.ReadCloser, error)) (int, error) {
+func Export(ctx context.Context, w io.Writer, open func() (io.ReadCloser, error)) (int, error) {
 	type file struct {
 		name string
 		mod  time.Time
 	}
 	var files []file
 	if err := walk(open, func(h *tar.Header, _ io.Reader) error {
+		if len(files) == MaxExportTranscripts {
+			return fmt.Errorf("worker sessions: export: the session has more than %d transcripts", MaxExportTranscripts)
+		}
 		files = append(files, file{h.Name, h.ModTime})
 		return nil
 	}); err != nil {
@@ -69,6 +79,9 @@ func Export(w io.Writer, open func() (io.ReadCloser, error)) (int, error) {
 		return strings.Compare(a.name, b.name)
 	})
 	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		found := false
 		err := walk(open, func(h *tar.Header, r io.Reader) error {
 			if h.Name != f.name || found {

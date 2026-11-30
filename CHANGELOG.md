@@ -18,7 +18,7 @@ version bump moves the block under the new version heading.
     is continued (`claude --continue`, through scion's resume of the
     suspended record), a new one starts from an empty home with `--task-file`'s task, else the
     worker's `task_file`. Same lock and checks as `new-session`, all before the suspend; a failure
-    before the home changes resumes the worker on the session it was on. A stopped worker can switch
+    leaves the worker suspended on the session it was on, never running it there again. A stopped worker can switch
     only to a new session.
   - Only the active session is in the worker's home. The rest are kept in
     `.lever-state/worker-sessions/` (0700/0600, outside the tree, never read through a link), so text
@@ -32,7 +32,8 @@ version bump moves the block under the new version heading.
     `--archive` the stored tar), `delete` removes one (not the active one).
   - New `workers[].sessions`: `max_sessions` (500), `max_size` (256MiB compressed) and `expiry`
     (720h). New refusal reasons `sessions-off`, `bad-session`, `no-session`, `active-session`,
-    `session-limit`, `session-too-large` and `stopped` (exit `10`). The operator socket serves
+    `session-limit`, `session-too-large`, `session-unsaveable` and `stopped` (exit `10`). A switch that
+    cannot save the session it leaves fails closed: the worker stays suspended, never back on it. The operator socket serves
     `/operator/worker/session/{switch,delete,list,export}`, for a host program that drives a worker
     (export streams the transcript as `application/x-ndjson`, or the stored tar).
   - `lever doctor` has a *worker sessions* row.

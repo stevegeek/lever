@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [1.0.0-beta.15] - 2026-11-30
+
 ### Upgrade
 
 - **Jail ABI 22.** The agent image carries sciontool (and, in the slim image, scion) built from the

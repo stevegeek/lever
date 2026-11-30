@@ -16,11 +16,15 @@ import (
 	"github.com/stevegeek/lever/internal/workersession"
 )
 
-// The operator socket's routes for `lever worker session switch|delete`.
-// `list` and `export` read the store directly.
+// The operator socket's routes for the session verbs. `lever worker session
+// list|export` read the store directly, so they work with the broker down;
+// the list and export routes are for a host program (a service driving a
+// worker) that talks to the socket only.
 const (
 	PathOperatorWorkerSessionSwitch = "/operator/worker/session/switch"
 	PathOperatorWorkerSessionDelete = "/operator/worker/session/delete"
+	PathOperatorWorkerSessionList   = "/operator/worker/session/list"
+	PathOperatorWorkerSessionExport = "/operator/worker/session/export"
 )
 
 // Refusal reasons of the session verbs (see the list in reason.go).
@@ -41,6 +45,22 @@ type WorkerSessionRequest struct {
 	Worker  string `json:"worker"`
 	Session string `json:"session"`
 	Task    string `json:"task,omitempty"`
+}
+
+// WorkerSessionList answers a list: the worker's sessions, the most recently
+// saved first, the active one marked (with no save before its first switch
+// away).
+type WorkerSessionList struct {
+	Worker   string               `json:"worker"`
+	Sessions []workersession.Info `json:"sessions"`
+}
+
+// WorkerSessionExportRequest is the body of the export route. Archive asks
+// for the stored gzip tar instead of the transcript JSONL.
+type WorkerSessionExportRequest struct {
+	Worker  string `json:"worker"`
+	Session string `json:"session"`
+	Archive bool   `json:"archive,omitempty"`
 }
 
 // WorkerSessionDeleted answers a delete.
@@ -438,6 +458,74 @@ func (b *Broker) handleOperatorWorkerSessionDelete(w http.ResponseWriter, r *htt
 	}
 	b.audit("worker", operatorActor, "allow", verb)
 	writeJSON(w, WorkerSessionDeleted{Worker: spec.Name, Session: req.Session})
+}
+
+// handleOperatorWorkerSessionList is the socket's `session list NAME`.
+func (b *Broker) handleOperatorWorkerSessionList(w http.ResponseWriter, r *http.Request) {
+	var req WorkerSessionRequest
+	spec, ok := b.operatorWorker(w, r, "session list", &req, func() string { return req.Worker })
+	if !ok {
+		return
+	}
+	verb := "session list " + spec.Name
+	if !b.sessionsReady(w, verb, workersession.DefaultSession) {
+		return
+	}
+	list, err := b.sessions.Store.List(spec.Name)
+	if err != nil {
+		b.sessionStoreError(w, verb, err)
+		return
+	}
+	writeJSON(w, WorkerSessionList{Worker: spec.Name, Sessions: list})
+}
+
+// handleOperatorWorkerSessionExport is the socket's `session export NAME
+// SESSION`: the newest save's transcript JSONL (application/x-ndjson), or
+// with archive its stored gzip tar (application/gzip). The answer streams;
+// one save is read however often it is opened, so a switch that saves
+// meanwhile does not mix two.
+func (b *Broker) handleOperatorWorkerSessionExport(w http.ResponseWriter, r *http.Request) {
+	var req WorkerSessionExportRequest
+	spec, ok := b.operatorWorker(w, r, "session export", &req, func() string { return req.Worker })
+	if !ok {
+		return
+	}
+	verb := "session export " + spec.Name
+	if !b.sessionsReady(w, verb, req.Session) {
+		return
+	}
+	verb += " " + req.Session
+	open, err := b.sessions.Store.Opener(spec.Name, req.Session)
+	if errors.Is(err, workersession.ErrNotFound) {
+		refuse(w, ReasonNoSession, "worker "+spec.Name+" has no stored session "+req.Session, http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		b.sessionStoreError(w, verb, err)
+		return
+	}
+	// Check the save opens before the 200 goes out.
+	rc, err := open()
+	if err != nil {
+		b.sessionStoreError(w, verb, err)
+		return
+	}
+	b.audit("worker", operatorActor, "allow", verb)
+	if req.Archive {
+		defer rc.Close()
+		w.Header().Set("Content-Type", "application/gzip")
+		if _, err := io.Copy(w, rc); err != nil {
+			b.audit("worker", operatorActor, "error", verb+": "+err.Error())
+		}
+		return
+	}
+	rc.Close()
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	if _, err := workersession.Export(w, open); err != nil {
+		// Past the first byte the status is sent: the cut answer is all
+		// the caller gets, and the audit says why.
+		b.audit("worker", operatorActor, "error", verb+": "+err.Error())
+	}
 }
 
 // sessionsReady refuses when lever keeps no sessions or name is no session

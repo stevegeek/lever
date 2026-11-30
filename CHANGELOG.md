@@ -32,8 +32,9 @@ version bump moves the block under the new version heading.
     `--archive` the stored tar), `delete` removes one (not the active one).
   - New `workers[].sessions`: `max_sessions` (500), `max_size` (256MiB compressed) and `expiry`
     (720h). New refusal reasons `sessions-off`, `bad-session`, `no-session`, `active-session`,
-    `session-limit`, `session-too-large` and `stopped` (exit `10`), on the operator socket's
-    `/operator/worker/session/{switch,delete}`.
+    `session-limit`, `session-too-large` and `stopped` (exit `10`). The operator socket serves
+    `/operator/worker/session/{switch,delete,list,export}`, for a host program that drives a worker
+    (export streams the transcript as `application/x-ndjson`, or the stored tar).
   - `lever doctor` has a *worker sessions* row.
   - The live stack e2e pins the transcript path the switch relies on
     (`~/.claude/projects/<project>/<uuid>.jsonl`), so a Claude Code upgrade that moves it fails there.

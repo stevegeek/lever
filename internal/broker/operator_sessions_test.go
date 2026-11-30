@@ -373,3 +373,41 @@ func TestSessionSwitchSameSessionAndNames(t *testing.T) {
 		t.Fatalf("upper case: %+v", r)
 	}
 }
+
+// The socket's list and export, for a host program that talks only to it.
+func TestSessionListAndExportOnTheSocket(t *testing.T) {
+	b, _, home, _, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	home.transcript = "{\"conv\":\"default\"}\n"
+	if r := switchTo(t, b, "search-1"); r.code != 200 {
+		t.Fatalf("%+v", r)
+	}
+	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionList, `{"worker":"worker"}`)
+	var list WorkerSessionList
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &list) != nil || len(list.Sessions) != 2 {
+		t.Fatalf("list %d %s", rec.Code, rec.Body)
+	}
+	by := map[string]workersession.Info{}
+	for _, i := range list.Sessions {
+		by[i.Name] = i
+	}
+	if !by["search-1"].Active || by["search-1"].Saves != 0 || by["default"].Active || by["default"].Files != 1 {
+		t.Fatalf("list %+v", list.Sessions)
+	}
+	rec = callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionExport, `{"worker":"worker","session":"default"}`)
+	if rec.Code != 200 || rec.Body.String() != "{\"conv\":\"default\"}\n" || rec.Header().Get("Content-Type") != "application/x-ndjson" {
+		t.Fatalf("export %d %q", rec.Code, rec.Body)
+	}
+	rec = callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionExport, `{"worker":"worker","session":"default","archive":true}`)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/gzip" || !bytes.HasPrefix(rec.Body.Bytes(), []byte{0x1f, 0x8b}) {
+		t.Fatalf("archive %d", rec.Code)
+	}
+	for body, want := range map[string]int{
+		`{"worker":"worker","session":"nope"}`: 404,
+		`{"worker":"worker","session":"../x"}`: 400,
+		`{"worker":"manager","session":"a"}`:   403,
+	} {
+		if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionExport, body); rec.Code != want {
+			t.Errorf("%s: %d, want %d", body, rec.Code, want)
+		}
+	}
+}

@@ -155,7 +155,7 @@ reason as well. Never branch on the error text: it can quote a phase or a path.
 The broker sends the reason in an `X-Lever-Reason` response header (and the worker's phase in
 `X-Lever-Phase`, when the refusal depends on it) on these operator-socket routes
 (`/operator/worker/{list,start,resume,recycle,new-session,suspend,stop,events}` and
-`/operator/worker/session/{switch,delete}`; the remote chat
+`/operator/worker/session/{switch,delete,list,export}`; the remote chat
 page's resume for a chat login, on `/operator/worker/resume`, adds `not-asleep` and
 `stopped-by-operator`) and `lever msg send`'s `/operator/note`. The names are stable: new ones may
 be added, none is renamed. `X-Lever-Phase` (and `--json`'s `phase`) is one of scion's phase names

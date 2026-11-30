@@ -385,6 +385,12 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   SESSION` (not the active one). `lever doctor`'s *worker sessions* row shows each worker's session
   and count, and fails when the store is not private.
 - `export` writes the newest save: for the active session, the state at its last switch away.
+- **From a host program.** The operator socket (`.lever-state/operator.sock`, 0600) serves the same
+  verbs as POSTs with a JSON body: `/operator/worker/session/switch` and `delete`
+  (`{"worker", "session"}`, and `"task"` for a new session), `list` (`{"worker"}`, answering
+  `{"worker", "sessions": [...]}` as `list --json`), and `export` (`{"worker", "session"}`,
+  answering the transcript as `application/x-ndjson`, or with `"archive": true` the stored gzip
+  tar). Refusals carry the reason in `X-Lever-Reason`, as for the other worker verbs.
 
 To bring workers up with the instance, set `autostart: true` on them in `lever.yaml`. After the
 manager is up, `lever up` and `lever apply` then resume or start each one (a `worker-autostart NAME`

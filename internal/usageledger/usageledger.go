@@ -85,6 +85,10 @@ func Open(dir string) (*Ledger, error) {
 	return &Ledger{dir: dir, files: map[string]*hostledger.File{}}, nil
 }
 
+func (l *Ledger) lock() (func(), error) {
+	return hostledger.LockFile(filepath.Join(l.dir, ".lock"))
+}
+
 // Dir is the ledger directory.
 func (l *Ledger) Dir() string { return l.dir }
 
@@ -103,7 +107,9 @@ func (l *Ledger) Append(r Record) error {
 				delete(l.files, n)
 			}
 		}
-		f = &hostledger.File{Path: filepath.Join(l.dir, name), Label: label, Cap: dayCap}
+		// The lock keeps two brokers (a restart handoff) from both rotating
+		// a full day file, which would drop the lines the first kept.
+		f = &hostledger.File{Path: filepath.Join(l.dir, name), Label: label, Cap: dayCap, Lock: l.lock}
 		l.files[name] = f
 	}
 	l.mu.Unlock()
@@ -111,7 +117,8 @@ func (l *Ledger) Append(r Record) error {
 }
 
 // days lists the day files in dir whose day is in [since, until], oldest
-// first. A missing dir has none.
+// first, by their main name. A day whose only file is its .1 (a crash between
+// the rotate and the next append) is listed too. A missing dir has none.
 func days(dir string, since, until time.Time) ([]string, error) {
 	ents, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -122,11 +129,13 @@ func days(dir string, since, until time.Time) ([]string, error) {
 	}
 	lo, hi := DayFile(since), DayFile(until)
 	var out []string
+	seen := map[string]bool{}
 	for _, e := range ents {
-		n := e.Name()
-		if !validDayFile(n) {
+		n := strings.TrimSuffix(e.Name(), ".1")
+		if !validDayFile(n) || seen[n] {
 			continue
 		}
+		seen[n] = true
 		if !since.IsZero() && n < lo || !until.IsZero() && n > hi {
 			continue
 		}

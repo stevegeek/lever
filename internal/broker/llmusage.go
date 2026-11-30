@@ -26,7 +26,9 @@ type UsageConfig struct {
 	Retention time.Duration
 }
 
-// usageMeter appends one record per Messages API call. A failure to record
+// usageMeter appends one record per Messages API call. The records go to
+// one writer goroutine, so a slow disk or the daily prune never holds up a
+// call; a record that finds the queue full is dropped. A failure to record
 // is logged and never fails the call.
 type usageMeter struct {
 	ledger    *usageledger.Ledger
@@ -34,10 +36,17 @@ type usageMeter struct {
 	log       *slog.Logger
 	now       func() time.Time
 
-	mu         sync.Mutex
-	prunedDay  string
-	warnedOnce bool
+	queue   chan usageledger.Record
+	pending sync.WaitGroup // records queued and not yet written (wait)
+
+	mu          sync.Mutex
+	prunedDay   string
+	warnedWrite bool
+	warnedDrop  bool
 }
+
+// usageQueueDepth bounds the records waiting for the writer.
+const usageQueueDepth = 4096
 
 func newUsageMeter(c UsageConfig, log *slog.Logger) *usageMeter {
 	if c.Dir == "" {
@@ -51,21 +60,44 @@ func newUsageMeter(c UsageConfig, log *slog.Logger) *usageMeter {
 	if c.Retention <= 0 {
 		c.Retention = usageledger.DefaultRetention
 	}
-	return &usageMeter{ledger: l, retention: c.Retention, log: log, now: time.Now}
+	m := &usageMeter{ledger: l, retention: c.Retention, log: log, now: time.Now, queue: make(chan usageledger.Record, usageQueueDepth)}
+	go m.writer()
+	return m
 }
 
+// record queues r for the writer; it never blocks.
 func (m *usageMeter) record(r usageledger.Record) {
-	if err := m.ledger.Append(r); err != nil {
-		m.mu.Lock()
-		warn := !m.warnedOnce
-		m.warnedOnce = true
-		m.mu.Unlock()
-		if warn {
-			m.log.Warn("usage ledger: append failed; further failures are not logged", "err", err)
+	m.pending.Add(1)
+	select {
+	case m.queue <- r:
+	default:
+		m.pending.Done()
+		if m.warnOnce(&m.warnedDrop) {
+			m.log.Warn("usage ledger: write queue full, dropping records; further drops are not logged")
 		}
 	}
-	m.pruneDaily(r.At)
 }
+
+func (m *usageMeter) warnOnce(flag *bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	first := !*flag
+	*flag = true
+	return first
+}
+
+func (m *usageMeter) writer() {
+	for r := range m.queue {
+		if err := m.ledger.Append(r); err != nil && m.warnOnce(&m.warnedWrite) {
+			m.log.Warn("usage ledger: append failed; further failures are not logged", "err", err)
+		}
+		m.pruneDaily(r.At)
+		m.pending.Done()
+	}
+}
+
+// wait returns once every record queued so far is written (tests).
+func (m *usageMeter) wait() { m.pending.Wait() }
 
 // pruneDaily deletes expired day files at most once per UTC day.
 func (m *usageMeter) pruneDaily(at time.Time) {
@@ -109,13 +141,22 @@ func callOf(ctx context.Context) (usageCall, bool) {
 	return c, ok
 }
 
-// failed records a call the upstream never answered.
-func (m *usageMeter) failed(r *http.Request) {
+// statusClientClosed is the status a call is recorded with when the agent
+// gave up before the upstream answered (nginx's 499).
+const statusClientClosed = 499
+
+// failed records a call the upstream never answered: 502, or 499 when the
+// agent itself went away.
+func (m *usageMeter) failed(r *http.Request, err error) {
 	if m == nil {
 		return
 	}
 	if c, ok := callOf(r.Context()); ok {
-		m.record(usageledger.Record{At: c.at, Agent: c.agent, Status: http.StatusBadGateway})
+		status := http.StatusBadGateway
+		if errors.Is(err, context.Canceled) {
+			status = statusClientClosed
+		}
+		m.record(usageledger.Record{At: c.at, Agent: c.agent, Status: status})
 	}
 }
 
@@ -147,19 +188,21 @@ func (m *usageMeter) meter(resp *http.Response) {
 
 // Bounds on what a meterBody holds: a whole JSON answer, or one SSE line.
 const (
-	maxMeteredJSON = 16 << 20
+	maxMeteredJSON = 4 << 20
 	maxMeteredLine = 1 << 20
 )
 
 // meterBody passes the answer through unchanged and reads its usage on the
-// way: the JSON body at its end, or each SSE data line as it completes.
+// way: the JSON body at its end, or each SSE event as it completes.
 type meterBody struct {
 	rc   io.ReadCloser
 	rec  usageledger.Record
 	done func(usageledger.Record)
 
 	buf      []byte
-	overflow bool // JSON: the body passed maxMeteredJSON; SSE: dropping a long line
+	event    []byte // SSE: the current event's data lines, joined by \n
+	dropEv   bool   // SSE: the current event's data passed maxMeteredLine
+	overflow bool   // JSON: the body passed maxMeteredJSON; SSE: dropping a long line
 	sawUsage bool
 	stopped  bool
 	errored  bool
@@ -209,6 +252,8 @@ func (b *meterBody) feed(p []byte) {
 		if !b.overflow && len(b.buf)+i <= maxMeteredLine {
 			b.buf = append(b.buf, p[:i]...)
 			b.sseLine(bytes.TrimRight(b.buf, "\r"))
+		} else {
+			b.dropEv = true
 		}
 		b.buf, b.overflow = b.buf[:0], false
 		p = p[i+1:]
@@ -252,11 +297,35 @@ func (b *meterBody) apply(u *apiUsage) {
 	}
 }
 
-// sseLine reads one line of the event stream. Only data lines matter: each
-// carries its event's type in its JSON.
+// sseLine reads one line of the event stream: data lines join the current
+// event (an event may split its data over several), and a blank line ends
+// it. Only the data matters: it carries its event's type in its JSON.
 func (b *meterBody) sseLine(line []byte) {
+	if len(line) == 0 {
+		b.sseEvent()
+		return
+	}
 	data, ok := bytes.CutPrefix(line, []byte("data:"))
-	if !ok {
+	if !ok || b.dropEv {
+		return
+	}
+	data, _ = bytes.CutPrefix(data, []byte(" "))
+	if len(b.event)+len(data)+1 > maxMeteredLine {
+		b.dropEv, b.event = true, b.event[:0]
+		return
+	}
+	if len(b.event) > 0 {
+		b.event = append(b.event, '\n')
+	}
+	b.event = append(b.event, data...)
+}
+
+// sseEvent reads the usage of the event just ended. Content deltas, most of
+// the stream, are skipped without decoding.
+func (b *meterBody) sseEvent() {
+	data, drop := b.event, b.dropEv
+	b.event, b.dropEv = b.event[:0], false
+	if drop || len(data) == 0 || !bytes.Contains(data, []byte(`"message_`)) && !bytes.Contains(data, []byte(`"error"`)) {
 		return
 	}
 	var ev struct {
@@ -267,7 +336,7 @@ func (b *meterBody) sseLine(line []byte) {
 		} `json:"message"`
 		Usage *apiUsage `json:"usage"`
 	}
-	if json.Unmarshal(bytes.TrimSpace(data), &ev) != nil {
+	if json.Unmarshal(data, &ev) != nil {
 		return
 	}
 	switch ev.Type {
@@ -290,6 +359,13 @@ func (b *meterBody) sseLine(line []byte) {
 // proxy closes it early.
 func (b *meterBody) finish(eof bool) {
 	b.once.Do(func() {
+		if b.rec.Stream && eof && !b.overflow && len(b.buf) > 0 {
+			// A last line with no newline after it.
+			b.sseLine(bytes.TrimRight(b.buf, "\r"))
+		}
+		if b.rec.Stream && eof {
+			b.sseEvent() // an event the stream ended without a blank line after
+		}
 		if b.rec.Stream {
 			b.rec.Complete = eof && b.stopped && !b.errored && b.sawUsage
 		} else if eof && !b.overflow {

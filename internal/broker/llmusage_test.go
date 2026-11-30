@@ -2,7 +2,10 @@ package broker
 
 import (
 	"compress/gzip"
+	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -30,6 +33,9 @@ func callLLM(t *testing.T, b *Broker, caller, path, body string) *httptest.Respo
 	req.Header.Set("Authorization", "Bearer "+mintLLM(t, b.keys.Private, caller, b.MinEpoch()))
 	req.Header.Set("Accept-Encoding", "gzip, br")
 	b.JailHandler().ServeHTTP(rec, req)
+	if b.usage != nil {
+		b.usage.wait()
+	}
 	return rec
 }
 
@@ -196,9 +202,12 @@ func TestLLMUsageOff(t *testing.T) {
 // meterBody records once, on EOF or on an early Close, and drops an SSE
 // line past its bound without losing the lines after it.
 func TestMeterBodyBounds(t *testing.T) {
-	long := "data: " + strings.Repeat("x", maxMeteredLine+10) + "\n"
-	body := long + "data: {\"type\":\"message_start\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":3}}}\n" +
-		"data: {\"type\":\"message_stop\"}\n"
+	long := "data: " + strings.Repeat("x", maxMeteredLine+10) + "\n\n"
+	// The second event splits its JSON over two data lines (the SSE spec
+	// joins them with a newline); the last has no blank line after it.
+	body := long + "event: message_start\ndata: {\"type\":\"message_start\",\n" +
+		"data: \"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":3}}}\r\n\r\n" +
+		"data: {\"type\":\"message_stop\"}"
 	var got []usageledger.Record
 	mb := &meterBody{rc: io.NopCloser(iotest.HalfReader(strings.NewReader(body))), rec: usageledger.Record{Stream: true},
 		done: func(r usageledger.Record) { got = append(got, r) }}
@@ -217,3 +226,46 @@ func TestMeterBodyBounds(t *testing.T) {
 		t.Fatalf("early close: %+v", got)
 	}
 }
+
+// An agent that goes away mid-stream leaves an incomplete record with the
+// counts so far; one that goes away before the answer, a 499.
+func TestLLMUsageAgentGoesAway(t *testing.T) {
+	var got []usageledger.Record
+	mb := &meterBody{rc: io.NopCloser(strings.NewReader(streamBody)), rec: usageledger.Record{Stream: true},
+		done: func(r usageledger.Record) { got = append(got, r) }}
+	buf := make([]byte, strings.Index(streamBody, "event: content_block_delta"))
+	if _, err := io.ReadFull(mb, buf); err != nil {
+		t.Fatal(err)
+	}
+	mb.Close()
+	mb.Close()
+	if len(got) != 1 || got[0].Complete || got[0].Input != 12 || got[0].Model != "claude-opus-5-5" {
+		t.Fatalf("records %+v", got)
+	}
+
+	dir := filepath.Join(t.TempDir(), "usage")
+	m := newUsageMeter(UsageConfig{Dir: dir}, slogDiscard())
+	req := m.withCall(httptest.NewRequest(http.MethodPost, "/v1/messages", nil), "alpha")
+	m.failed(req, context.Canceled)
+	m.failed(req, errors.New("connection refused"))
+	m.wait()
+	rs := usageRecords(t, dir)
+	if len(rs) != 2 || rs[0].Status != 499 || rs[1].Status != 502 || rs[0].Agent != "alpha" {
+		t.Fatalf("records %+v", rs)
+	}
+}
+
+// A full write queue drops the record; the call is never held up.
+func TestLLMUsageQueueFullDrops(t *testing.T) {
+	m := &usageMeter{queue: make(chan usageledger.Record), log: slogDiscard()}
+	done := make(chan struct{})
+	go func() { m.record(usageledger.Record{Agent: "a"}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("record blocked on a full queue")
+	}
+	m.wait()
+}
+
+func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }

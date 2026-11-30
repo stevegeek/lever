@@ -83,8 +83,8 @@ func TestPrune(t *testing.T) {
 	if err != nil || n != 2 {
 		t.Fatalf("pruned %d, %v", n, err)
 	}
-	ents, _ := os.ReadDir(dir)
-	if len(ents) != 2 {
+	ents, _ := os.ReadDir(dir) // the kept day, notes.txt and the append lock
+	if len(ents) != 3 {
 		t.Fatalf("left %v", ents)
 	}
 }
@@ -114,5 +114,32 @@ func TestParseBy(t *testing.T) {
 	}
 	if _, err := ParseBy("cost"); err == nil {
 		t.Fatal("cost accepted")
+	}
+}
+
+// A day whose only file is its .1 (a crash between rotate and append) is
+// still read and pruned.
+func TestOrphanRotatedDay(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "usage")
+	l, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(Record{At: day("2026-01-02", 1), Agent: "a", Status: 200, Input: 4}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "2026-01-02.jsonl")
+	if err := os.Rename(p, p+".1"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Summarize(dir, time.Time{}, time.Time{}, nil)
+	if err != nil || s.Total.Input != 4 {
+		t.Fatalf("%+v %v", s.Total, err)
+	}
+	if n, err := Prune(dir, day("2026-11-30", 0), 30*24*time.Hour); err != nil || n != 1 {
+		t.Fatalf("pruned %d %v", n, err)
+	}
+	if _, err := os.Stat(p + ".1"); !os.IsNotExist(err) {
+		t.Fatalf(".1 left: %v", err)
 	}
 }

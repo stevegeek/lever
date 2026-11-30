@@ -20,8 +20,8 @@ version bump moves the block under the new version heading.
   far.
   - `lever usage [--since 7d] [--until T] [--by agent,model,day|none] [--json]` prints the window's
     calls and tokens. It reads the files, so it works with the broker down.
-  - `lever doctor` has a *token usage* row: the last 24 hours, and a failure when the ledger is
-    unsafe.
+  - `lever doctor` has a *token usage* row: the last 24 hours, and a failure when the ledger cannot
+    be read or another user could write it.
   - Nothing is recorded while the state directory is inside `tree`, where an agent could rewrite
     the record. The broker asks the upstream for no content encoding on metered calls (its
     transport then asks for gzip itself and decompresses), so it can read the answer.

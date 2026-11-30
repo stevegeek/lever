@@ -12,8 +12,8 @@ import (
 )
 
 // checkUsageLedger reports the last 24 hours of token usage from the
-// broker's usage ledger, and fails when the ledger is unsafe (another user
-// could write it, so its counts prove nothing).
+// broker's usage ledger, and fails when the ledger cannot be read or is
+// unsafe (another user could write it, so its counts prove nothing).
 func checkUsageLedger(app *config.App, st state.State, now time.Time) checkResult {
 	const name = "token usage"
 	if inside, what, _ := stateInTree(app, st); inside {
@@ -22,7 +22,7 @@ func checkUsageLedger(app *config.App, st state.State, now time.Time) checkResul
 	p := st.UsageLedger()
 	s, err := usageledger.Summarize(p, now.Add(-24*time.Hour), now, []string{usageledger.ByAgent})
 	if errors.Is(err, hostledger.ErrUnsafe) {
-		return checkResult{name, false, "the usage ledger is unsafe: " + err.Error(), "chmod 700 " + p + ", or remove it; the broker writes a new one"}
+		return checkResult{name, false, "the usage ledger is unsafe: " + err.Error(), "chmod 700 " + p + " and 600 its files (and replace any symlink in it), or move it aside; the broker writes a new one"}
 	}
 	if err != nil {
 		return checkResult{name, false, "cannot read the usage ledger: " + err.Error(), "check " + stateRel(st, p)}

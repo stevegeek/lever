@@ -89,7 +89,7 @@ func parseUsageTime(s string, now time.Time, end bool) (time.Time, error) {
 		return d, nil
 	}
 	if n, ok := strings.CutSuffix(s, "d"); ok {
-		if days, err := strconv.Atoi(n); err == nil && days >= 0 {
+		if days, err := strconv.Atoi(n); err == nil && days >= 0 && days <= 100*366 {
 			return now.Add(-time.Duration(days) * 24 * time.Hour), nil
 		}
 	}

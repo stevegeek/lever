@@ -41,7 +41,7 @@ func (b *Broker) llmProxyHandler() http.Handler {
 	}
 	rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		b.audit("llm", "", "error", "upstream: "+err.Error())
-		b.usage.failed(r)
+		b.usage.failed(r, err)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 	}
 

@@ -119,8 +119,8 @@ the recyclable workers.
 
 Every agent's Claude API calls go through the broker, which swaps the agent's capability for the
 real key. The broker reads the usage each answer reports and records one line per Messages API
-call in `.lever-state/usage-ledger/YYYY-MM-DD.jsonl` (UTC days, `0600` files in a `0700`
-directory, kept 400 days). The counts are the API's own, not the agent's, so an agent cannot hide
+call in `.lever-state/usage-ledger/YYYY-MM-DD.jsonl` (UTC days, `0600` files in a directory no
+other user can write, kept 400 days). The counts are the API's own, not the agent's, so an agent cannot hide
 or inflate them.
 
 ```console

@@ -13,6 +13,27 @@ version bump moves the block under the new version heading.
   scion pin, which moved to `ddb48b02`. Rebuild the agent image and run `lever up --fresh
   --keep-conversation`.
 
+### Added
+
+- **Token usage per agent: `lever usage`.** Every agent's Claude API calls already pass through the
+  broker's LLM proxy. The broker now reads the usage each Messages API answer reports (the JSON
+  body, or a stream's `message_start` and `message_delta` events) and records one line per call in
+  `.lever-state/usage-ledger/`, one file per UTC day, kept 400 days. A record holds the agent, the
+  model, the status, and the input, output, cache-read and cache-write tokens (with the one-hour
+  cache writes and web searches when the API breaks them out). The counts are the API's, so an
+  agent cannot change them. `count_tokens` and the model list are not counted. A call refused
+  upstream is counted with no tokens; a stream cut short is marked incomplete, with the counts so
+  far.
+  - `lever usage [--since 7d] [--until T] [--by agent,model,day|none] [--json]` prints the window's
+    calls and tokens. It reads the files, so it works with the broker down.
+  - `lever doctor` has a *token usage* row: the last 24 hours, and a failure when the ledger cannot
+    be read or another user could write it.
+  - Nothing is recorded while the state directory is inside `tree`, where an agent could rewrite
+    the record. The broker asks the upstream for no content encoding on metered calls (its
+    transport then asks for gzip itself and decompresses), so it can read the answer.
+  - No agent image rebuild: the broker and `lever` are host-side. Run `lever apply` to restart
+    the broker on the new binary.
+
 ### Changed
 
 - **scion pin `d34ffbc1` → `ddb48b02`** (upstream main of 2026-11-28), for the terminal on phone
@@ -20,16 +41,17 @@ version bump moves the block under the new version heading.
   overflows at 390px and narrower (#5603), and terminals take touch scrolling (#5568). The touch
   key bar (#5584) stays behind `web.terminal_key_bar`, which is off by scion's default and which
   lever leaves alone: a hub admin turns it on. The examples, the release prebuilt scion, the
-  Makefile `SCION_VERSION`, the Lima e2e, the docs and the tests move. The module pseudo-version is `v0.4.0-preview.4.0.20261128150159-ddb48b024467`.
+  Makefile `SCION_VERSION`, the Lima e2e, the docs and the tests move. The module pseudo-version is
+  `v0.4.0-preview.4.0.20261128150159-ddb48b024467`.
 - **scion's new experiments are pinned off:** `hub.command_requests`, `hub.template_drift_warning`,
   `hub.agent_move_bundle`, `tokenomics.usage_ledger`, `tokenomics.token_budgets`,
   `tokenomics.trajectory_capture`, `lifecycle.never_suspend`, `hub.artifacts_transfer` and
   `hub.decision_retention` (from `d6d6abc7`); `hub.mcp_server`, `hub.large_uploads`,
   `agent_policy.telemetry_enforcement`, `agent_policy.limit_ceilings`,
   `agent_policy.duration_backstop` and `hub.artifacts_review_requests` (from `ddb48b02`); and
-  `hub.flat_runtime_brokers` (older, on by default from `ddb48b02`). `ddb48b02` turns `hub.conduit`, `hub.artifacts`,
-  `hub.agent_plugins` and `hub.flat_runtime_brokers` on by default, which lever's pins hold off; on a
-  hub still on those defaults the first `lever apply` pins them and restarts the hub once.
+  `hub.flat_runtime_brokers` (older, on by default from `ddb48b02`). `ddb48b02` turns
+  `hub.conduit`, `hub.artifacts`, `hub.agent_plugins` and `hub.flat_runtime_brokers` on by default,
+  which lever's pins hold off; on a hub still on those defaults the first `lever apply` pins them and restarts the hub once.
 - **The remote proxy refuses more of scion's new routes:** command requests, System One and agent
   usage (`d6d6abc7`); and the token usage reads (the caller's, a user's, a group's budgets, a
   project's and the hub's), an agent's trajectory segments, chunked uploads into a project's

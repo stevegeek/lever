@@ -242,6 +242,9 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
+		// Token usage is host-side too: an agent that could write it could
+		// rewrite what its calls cost.
+		cfg.Usage = broker.UsageConfig{Dir: st.UsageLedger()}
 		// The queue is host-side for the same reason: an agent that could
 		// write it could queue a message in another sender's name.
 		q := app.EffectiveMessageQueue()

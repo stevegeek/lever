@@ -115,6 +115,41 @@ discard a record (`lever worker purge NAME --force`, or `lever worker recycle NA
 need `recyclable`). `lever doctor`'s *worker recycle* row lists
 the recyclable workers.
 
+## Token usage
+
+Every agent's Claude API calls go through the broker, which swaps the agent's capability for the
+real key. The broker reads the usage each answer reports and records one line per Messages API
+call in `.lever-state/usage-ledger/YYYY-MM-DD.jsonl` (UTC days, `0600` files in a directory no
+other user can write, kept 400 days). The counts are the API's own, not the agent's, so an agent cannot hide
+or inflate them.
+
+```console
+$ lever usage --since 7d --by agent,model
+token usage 2026-11-23 15:04 to 2026-11-30 15:04 (local time)
+    AGENT            MODEL  CALLS   INPUT  OUTPUT  CACHE READ  CACHE WRITE    TOTAL
+  manager  claude-opus-5-5   1204  310.2k  402.1k      88.40M        3.10M   92.21M
+    alpha  claude-opus-5-5    311   80.5k   99.0k      20.12M        1.02M   21.32M
+    total                    1515  390.7k  501.1k     108.52M        4.12M  113.53M
+```
+
+- `--by` groups by `agent`, `model` and `day` (comma-separated), or `none` for the total only.
+- `--since` and `--until` take `7d`, `24h`, a date (a UTC day), an RFC 3339 time, or `today`.
+- `--json` prints the window, the total and the rows as one JSON object, for scripts and reports.
+- `lever doctor`'s *token usage* row shows the last 24 hours.
+
+What is counted:
+
+- Input, output, cache reads and cache writes, as the API reports them. The one-hour cache writes
+  and server-side web searches are recorded too, when the API breaks them out, and are in the JSON.
+- A call the upstream refused (a rate limit, an overload) is counted as a call with no tokens. A
+  stream that ended before its last event is counted with the usage reported so far, and marked
+  incomplete.
+- `count_tokens` and the model list use no tokens and are not counted.
+- There are no prices: the ledger holds tokens only.
+
+Nothing is recorded while the state directory is inside `tree`. The ledger lives in the state
+directory because an agent that could write it could rewrite what its calls cost.
+
 ## Spawned agents
 
 A worker is a fixed slot: its name, directory and task are set when you declare it. For work that

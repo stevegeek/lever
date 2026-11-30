@@ -65,6 +65,8 @@ type Config struct {
 	AgentMessages AgentMessagesConfig
 	// Files is remote.files: the file exchange of the chat page.
 	Files FilesConfig
+	// Usage is the token usage ledger. Zero Dir = off.
+	Usage UsageConfig
 	// MessageQueue is broker.messaging.queue. Zero Dir = off.
 	MessageQueue MessageQueueConfig
 
@@ -383,6 +385,8 @@ type Broker struct {
 
 	apiKey      []byte
 	llmUpstream *url.URL
+	// usage records each Messages API call's tokens; nil records nothing.
+	usage *usageMeter
 
 	runtime        WorkerRuntime
 	verifyRole     func(ctx context.Context, agent string) error
@@ -604,7 +608,7 @@ func New(c Config) *Broker {
 		timeouts:     c.Timeouts.withDefaults(),
 		minEpoch:     pe.Revocation.MinEpoch, revoked: revoked, superseded: superseded, persist: pe.PersistRevocation,
 		directives: newDirectiveStore(pe.Directives, pe.PersistDirectives, c.Log),
-		apiKey:     llm.APIKey, llmUpstream: up,
+		apiKey:     llm.APIKey, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
 		runtime: d.Runtime, workers: workers, brokerCAPEM: d.BrokerCAPEM, brokerURL: d.BrokerURL,
 		instanceProject: d.InstanceProject, workerToWorker: d.WorkerToWorker,
 		verifyRole: d.VerifyAgentRole, resolveAgentID: d.ResolveAgentID, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,

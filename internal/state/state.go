@@ -51,6 +51,10 @@ func (s State) SentLedger() string { return filepath.Join(s.Dir, "sent-ledger") 
 // send to contacts (agentledger): written and read by the broker only.
 func (s State) AgentLedger() string { return filepath.Join(s.Dir, "agent-ledger") }
 
+// UsageLedger is the broker's record of the tokens each agent's Claude API
+// calls used (package usageledger): one JSON-lines file per UTC day.
+func (s State) UsageLedger() string { return filepath.Join(s.Dir, "usage-ledger") }
+
 // FilesLedger is the record of the chat page's file exchange (package
 // fileledger): uploads written by the remote proxy, shares by the broker.
 func (s State) FilesLedger() string { return filepath.Join(s.Dir, "files-ledger") }

@@ -7,6 +7,27 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **Token usage per agent: `lever usage`.** Every agent's Claude API calls already pass through the
+  broker's LLM proxy. The broker now reads the usage each Messages API answer reports (the JSON
+  body, or a stream's `message_start` and `message_delta` events) and records one line per call in
+  `.lever-state/usage-ledger/`, one file per UTC day, kept 400 days. A record holds the agent, the
+  model, the status, and the input, output, cache-read and cache-write tokens (with the one-hour
+  cache writes and web searches when the API breaks them out). The counts are the API's, so an
+  agent cannot change them. `count_tokens` and the model list are not counted. A call refused
+  upstream is counted with no tokens; a stream cut short is marked incomplete, with the counts so
+  far.
+  - `lever usage [--since 7d] [--until T] [--by agent,model,day|none] [--json]` prints the window's
+    calls and tokens. It reads the files, so it works with the broker down.
+  - `lever doctor` has a *token usage* row: the last 24 hours, and a failure when the ledger is
+    unsafe.
+  - Nothing is recorded while the state directory is inside `tree`, where an agent could rewrite
+    the record. The broker asks the upstream for no content encoding on metered calls (its
+    transport then asks for gzip itself and decompresses), so it can read the answer.
+  - No agent image rebuild: the broker and `lever` are host-side. Run `lever apply` to restart
+    the broker on the new binary.
+
 ## [1.0.0-beta.14] - 2026-11-26
 
 ### Added

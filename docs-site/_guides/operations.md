@@ -115,6 +115,41 @@ discard a record (`lever worker purge NAME --force`, or `lever worker recycle NA
 need `recyclable`). `lever doctor`'s *worker recycle* row lists
 the recyclable workers.
 
+## Token usage
+
+Every agent's Claude API calls go through the broker, which swaps the agent's capability for the
+real key. The broker reads the usage each answer reports and records one line per Messages API
+call in `.lever-state/usage-ledger/YYYY-MM-DD.jsonl` (UTC days, `0600` files in a directory no
+other user can write, kept 400 days). The counts are the API's own, not the agent's, so an agent cannot hide
+or inflate them.
+
+```console
+$ lever usage --since 7d --by agent,model
+token usage 2026-11-23 15:04 to 2026-11-30 15:04 (local time)
+    AGENT            MODEL  CALLS   INPUT  OUTPUT  CACHE READ  CACHE WRITE    TOTAL
+  manager  claude-opus-5-5   1204  310.2k  402.1k      88.40M        3.10M   92.21M
+    alpha  claude-opus-5-5    311   80.5k   99.0k      20.12M        1.02M   21.32M
+    total                    1515  390.7k  501.1k     108.52M        4.12M  113.53M
+```
+
+- `--by` groups by `agent`, `model` and `day` (comma-separated), or `none` for the total only.
+- `--since` and `--until` take `7d`, `24h`, a date (a UTC day), an RFC 3339 time, or `today`.
+- `--json` prints the window, the total and the rows as one JSON object, for scripts and reports.
+- `lever doctor`'s *token usage* row shows the last 24 hours.
+
+What is counted:
+
+- Input, output, cache reads and cache writes, as the API reports them. The one-hour cache writes
+  and server-side web searches are recorded too, when the API breaks them out, and are in the JSON.
+- A call the upstream refused (a rate limit, an overload) is counted as a call with no tokens. A
+  stream that ended before its last event is counted with the usage reported so far, and marked
+  incomplete.
+- `count_tokens` and the model list use no tokens and are not counted.
+- There are no prices: the ledger holds tokens only.
+
+Nothing is recorded while the state directory is inside `tree`. The ledger lives in the state
+directory because an agent that could write it could rewrite what its calls cost.
+
 ## Spawned agents
 
 A worker is a fixed slot: its name, directory and task are set when you declare it. For work that
@@ -315,12 +350,93 @@ so it gives no agent anything new:
   then resumes the stopped record in a new session with the task in `F`, else its `task_file`.
   Every check runs before the stop, so a refusal changes nothing. The old conversation is not backed
   up. A message can't do this: lever never lets a message become a slash command such as `/clear`.
+- `lever worker session switch NAME SESSION` puts a worker on a named session, for one worker that
+  serves many conversations; see [named worker sessions](#named-worker-sessions).
 
 Each verb but `new-session` is the manager's own (`lever-manager agent start`, `resume`, `recycle`,
 `suspend`, `stop`) run with the operator as the actor, and `new-session` is a stop and a resume: the
 same per-worker lock, the same checks, the same running-worker cap, and one recycle a minute per
 worker, a count you and the manager share. The broker's audit log names the operator
 (`caller=operator`).
+
+### Named worker sessions
+
+A long-lived worker can keep one Claude session per conversation and move between them, each with
+its whole history: its turns, tool calls and their results, as Claude recorded them. A program
+that serves many conversations through one worker switches it to the conversation's session before
+it sends the next message:
+
+```console
+$ lever worker session switch regs search-41      # saves the session it was on, continues search-41
+worker regs is running on session search-41.
+$ lever msg send "the follow-up question" --to regs
+$ lever worker session list regs
+SESSION    ACTIVE  SAVED             FILES  SIZE
+search-40          2026-11-30 15:02  3      1.2 MiB
+search-41  yes     2026-11-30 14:51  2      880 KiB
+default            2026-11-30 14:40  1      12 KiB
+$ lever worker session export regs search-40 > search-40.jsonl   # the transcript, for an audit
+```
+
+- **Names** are 1 to 64 lower-case letters, digits, `.`, `_` or `-`.
+- **A switch** suspends the worker (and, whatever its phase reads, waits until podman shows its
+  container down: the phase is the worker's own word), saves the session it is on to the host (the
+  conversation it had before its first switch is saved as `default`), and puts the session it goes
+  to alone in its home. A stored session is continued (scion resumes the suspended record with `claude --continue`,
+  which takes the only transcript there); a new name starts a new session from an empty home, with
+  the `--task-file` task, else the worker's `task_file`, as `new-session` does. It takes 10 to 30
+  seconds, like `new-session`, and a long resumed session re-reads its history (compaction bounds
+  it as usual).
+- **What a switch separates, and what it does not.** The sessions' records are kept apart: a stored
+  session can change only while it is the active one. The worker is not: its workspace, settings,
+  hooks and `CLAUDE.md`, its `~/.claude.json`, the hub's history of the messages sent to it (which
+  its own hub token can list), and lever's message queue for it (a message queued for one
+  conversation is delivered into whichever session runs next) are shared by every session. A host
+  program serving untrusted readers should switch before it sends, never queue across a switch, and
+  give the worker nothing worth taking.
+- **Only the active session is in the worker's home.** The others are in
+  `.lever-state/worker-sessions/<worker>/sessions/<session>/` (0700 directories, 0600 files, outside
+  the tree, never read through a link), the newest two saves of each. A worker can write anything in
+  its home, so if every session were there, text in one conversation (a reader's prompt injection)
+  could have it edit another conversation's record. A switch also clears Claude's per-session state
+  beside the transcripts (session records, todos, file history, session env, plans, tasks, the
+  prompt history, the paste cache, shell snapshots), so none of the session left stays in
+  `~/.claude`; `/rewind` checkpoints do not survive a switch.
+- **Failures fail closed.** Every check runs before the suspend. A capture, save or install that
+  fails leaves the worker suspended on the session it was on, never running it there again: the
+  switch was asked for because the next message is another conversation's, and a hostile session
+  could make itself unsaveable to keep the worker. Send nothing until a switch succeeds;
+  `lever worker resume NAME` continues the old session. A switch
+  that failed part way through the install leaves the worker suspended; the next switch saves what
+  its home holds as a session of its own, `recovered-<time>`, never over a stored one. A purge or
+  recycle gives the worker a fresh home, and its new conversation is saved as `recycled-<time>`.
+- **Switching to the session it is on** changes nothing while the worker runs, and continues it
+  when it is suspended.
+- **A stopped worker** can switch only to a new session: a stopped record resumes in a new session,
+  never a stored one. `lever worker resume NAME` first.
+- **Limits**, per worker in `lever.yaml`:
+
+  ```yaml
+  workers:
+    - name: regs
+      sessions:
+        max_sessions: 500   # a new session past this is refused (session-limit)
+        max_size: 256MiB    # leaving a session larger than this (compressed) is refused; it stays on
+        expiry: 720h        # a session not saved for this long is deleted at the next switch
+  ```
+
+  These are the defaults. Delete sessions you no longer need with `lever worker session delete NAME
+  SESSION` (not the active one). `lever doctor`'s *worker sessions* row shows each worker's session
+  and count, and fails when the store is not private.
+- `export` writes the newest save: for the active session, the state at its last switch away. It
+  refuses a terminal (the transcript is the agent's bytes) and a session of more than 1000
+  transcripts.
+- **From a host program.** The operator socket (`.lever-state/operator.sock`, 0600) serves the same
+  verbs as POSTs with a JSON body: `/operator/worker/session/switch` and `delete`
+  (`{"worker", "session"}`, and `"task"` for a new session), `list` (`{"worker"}`, answering
+  `{"worker", "sessions": [...]}` as `list --json`), and `export` (`{"worker", "session"}`,
+  answering the transcript as `application/x-ndjson`, or with `"archive": true` the stored gzip
+  tar). Refusals carry the reason in `X-Lever-Reason`, as for the other worker verbs.
 
 To bring workers up with the instance, set `autostart: true` on them in `lever.yaml`. After the
 manager is up, `lever up` and `lever apply` then resume or start each one (a `worker-autostart NAME`

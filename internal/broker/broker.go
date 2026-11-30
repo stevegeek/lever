@@ -65,6 +65,8 @@ type Config struct {
 	AgentMessages AgentMessagesConfig
 	// Files is remote.files: the file exchange of the chat page.
 	Files FilesConfig
+	// Usage is the token usage ledger. Zero Dir = off.
+	Usage UsageConfig
 	// MessageQueue is broker.messaging.queue. Zero Dir = off.
 	MessageQueue MessageQueueConfig
 
@@ -322,6 +324,9 @@ type DispatchConfig struct {
 	// (`lever agent gc`) and returns their size; dryRun only counts. nil:
 	// none are kept.
 	RemoveConversations func(agent string, dryRun bool) (int64, error)
+	// Sessions turns on the workers' named sessions; a nil Home leaves them
+	// off.
+	Sessions WorkerSessionsConfig
 	// ConversationDir is the host directory (outside the tree) of the
 	// spawned agents' conversation backups, one convbackup.Store per agent:
 	// destroy moves its backup into the agent's archive, and restore reads
@@ -383,6 +388,10 @@ type Broker struct {
 
 	apiKey      []byte
 	llmUpstream *url.URL
+	// usage records each Messages API call's tokens; nil records nothing.
+	usage *usageMeter
+	// sessions is the workers' named sessions; nil while they are off.
+	sessions *WorkerSessionsConfig
 
 	runtime        WorkerRuntime
 	verifyRole     func(ctx context.Context, agent string) error
@@ -604,7 +613,7 @@ func New(c Config) *Broker {
 		timeouts:     c.Timeouts.withDefaults(),
 		minEpoch:     pe.Revocation.MinEpoch, revoked: revoked, superseded: superseded, persist: pe.PersistRevocation,
 		directives: newDirectiveStore(pe.Directives, pe.PersistDirectives, c.Log),
-		apiKey:     llm.APIKey, llmUpstream: up,
+		apiKey:     llm.APIKey, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
 		runtime: d.Runtime, workers: workers, brokerCAPEM: d.BrokerCAPEM, brokerURL: d.BrokerURL,
 		instanceProject: d.InstanceProject, workerToWorker: d.WorkerToWorker,
 		verifyRole: d.VerifyAgentRole, resolveAgentID: d.ResolveAgentID, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
@@ -644,6 +653,10 @@ func New(c Config) *Broker {
 		captureSem: make(chan struct{}, 1),
 		spawnRate:  newRateWindow(managerSpawnRateLimit), inheritedUnsettled: inherited,
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
+	}
+	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
+		sc := d.Sessions
+		b.sessions = &sc
 	}
 	if addRevoked {
 		b.mu.Lock()

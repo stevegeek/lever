@@ -60,7 +60,9 @@ func workerVerbExit(reason string) int {
 	case broker.ReasonNotAWorker, broker.ReasonNotOrphan, reasonNoForce, broker.ReasonRevoked, broker.ReasonRoleMismatch,
 		broker.ReasonWorkspaceUnsafe, broker.ReasonWorkspaceMissing, broker.ReasonSharedAccess,
 		broker.ReasonBadTask, broker.ReasonTaskTooLong, broker.ReasonTaskFixed,
-		broker.ReasonConfigFile, broker.ReasonImageUnqualified, reasonTaskFile:
+		broker.ReasonConfigFile, broker.ReasonImageUnqualified, reasonTaskFile,
+		broker.ReasonSessionsOff, broker.ReasonBadSession, broker.ReasonNoSession, broker.ReasonActiveSession,
+		broker.ReasonSessionLimit, broker.ReasonSessionTooLarge, broker.ReasonStopped, broker.ReasonSessionUnsaveable:
 		return exitWorkerRefused
 	}
 	return 1
@@ -82,6 +84,8 @@ type workerVerb struct {
 	name string // "resume", "start", ...
 	path string
 	body func(app *config.App, worker string) (any, error)
+	// say, when set, is the line printed on success (not with --json).
+	say func(worker, phase string) string
 }
 
 // runWorkerVerb resolves the instance, checks name is a declared worker and
@@ -124,6 +128,10 @@ func runWorkerVerb(cmd *cobra.Command, v workerVerb, name string, asJSON bool) e
 	res.OK, res.Phase = true, safeToken(resp.Phase)
 	if asJSON {
 		printJSONLine(cmd, res)
+		return nil
+	}
+	if v.say != nil {
+		cmd.Println(v.say(name, res.Phase))
 		return nil
 	}
 	cmd.Printf("worker %s is %s.\n", name, cmp.Or(res.Phase, "in an unknown phase"))

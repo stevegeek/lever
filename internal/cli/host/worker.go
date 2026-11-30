@@ -13,7 +13,7 @@ import (
 func newWorkerCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "worker", Short: "Manage worker agents host-side"}
 	cmd.AddCommand(newWorkerPurgeCmd(), newWorkerListCmd(), newWorkerStartCmd(), newWorkerResumeCmd(),
-		newWorkerRecycleCmd(), newWorkerNewSessionCmd(), newWorkerSuspendCmd(), newWorkerStopCmd(), newWorkerWatchCmd())
+		newWorkerRecycleCmd(), newWorkerNewSessionCmd(), newWorkerSessionCmd(), newWorkerSuspendCmd(), newWorkerStopCmd(), newWorkerWatchCmd())
 	return cmd
 }
 

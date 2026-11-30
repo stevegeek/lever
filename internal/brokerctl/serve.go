@@ -242,6 +242,9 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
+		// Token usage is host-side too: an agent that could write it could
+		// rewrite what its calls cost.
+		cfg.Usage = broker.UsageConfig{Dir: st.UsageLedger()}
 		// The queue is host-side for the same reason: an agent that could
 		// write it could queue a message in another sender's name.
 		q := app.EffectiveMessageQueue()
@@ -356,6 +359,10 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.DailyBackup = agentDailyBackup(app, st, jr, jailMount, version)
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
+	// Workers' named sessions live on the host, never in the tree.
+	if !StateInsideTree(app, st) {
+		d.Sessions = WorkerSessions(app, st, jr, jailMount, version)
+	}
 	// A recycle deletes the record and ticket like `lever worker purge`.
 	d.Purge = jailWorkerPurger{sc: sc, r: jr, project: jailMount}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {

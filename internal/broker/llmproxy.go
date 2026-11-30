@@ -26,15 +26,22 @@ func (b *Broker) llmProxyHandler() http.Handler {
 		if pr.Out.Header.Get("anthropic-version") == "" {
 			pr.Out.Header.Set("anthropic-version", "2023-06-01")
 		}
+		if _, metered := callOf(pr.In.Context()); metered {
+			// No encoding the meter cannot read: with none asked for, the
+			// transport asks for gzip itself and hands back the plain body.
+			pr.Out.Header.Del("Accept-Encoding")
+		}
 	}
 	// Do not echo upstream auth headers back to the jail.
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Del("WWW-Authenticate")
 		resp.Header.Del("x-api-key")
+		b.usage.meter(resp)
 		return nil
 	}
 	rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		b.audit("llm", "", "error", "upstream: "+err.Error())
+		b.usage.failed(r, err)
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 	}
 
@@ -76,7 +83,7 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			return
 		}
 		b.audit("llm", caller, "allow", "", "id", tokID)
-		rp.ServeHTTP(w, r)
+		rp.ServeHTTP(w, b.usage.withCall(r, caller))
 	})
 }
 

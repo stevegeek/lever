@@ -118,6 +118,47 @@ if ! mv -T -- "$new" projects; then
 fi
 `
 
+// replaceScript makes .claude/projects hold the archive on stdin ($4
+// "install") or nothing ($4 "empty"), and leaves no other conversation in
+// the home: past the swap it deletes the projects it replaced, every other
+// "projects*" entry, and the per-session state Claude keeps beside the
+// transcripts (session records, todos, file history, session env, plans,
+// tasks, the prompt history, the paste cache, shell snapshots, debug logs
+// and telemetry). An entry the agent made unwritable is made writable
+// first (never through a link: a link is removed, not followed). It runs
+// only while the agent's claude is not running (suspended or stopped). A
+// failure before the swap leaves projects as it was (exitNotSwapped); a
+// leftover it could not delete is reported as LEVER-LEFTOVER.
+var replaceScript = homeScript + `stamp=$3; mode=$4
+if [ ! -e .claude ] && [ ! -L .claude ]; then mkdir -m 700 .claude || exit 15; fi
+` + enterClaude + `new=projects.lever-switching-$stamp
+old=projects.lever-switched-$stamp
+mkdir -m 700 -- "$new" || exit 15
+if [ "$mode" = install ]; then
+  if ! ( cd -- "$new" && [ "$(pwd -P)" = "$real/.claude/$new" ] && tar -xzf - --no-same-owner --no-same-permissions ); then
+    rm -rf -- "$new"
+    echo "unpacking the session failed" >&2
+    exit 15
+  fi
+fi
+if [ -e projects ] || [ -L projects ]; then
+  mv -T -- projects "$old" || { rm -rf -- "$new"; exit 15; }
+fi
+if ! mv -T -- "$new" projects; then
+  if [ -e "$old" ] || [ -L "$old" ]; then mv -T -- "$old" projects || exit 2; fi
+  rm -rf -- "$new"
+  exit 15
+fi
+left=0
+for e in projects?* sessions todos file-history session-env plans tasks history.jsonl paste-cache shell-snapshots debug telemetry; do
+  [ -e "$e" ] || [ -L "$e" ] || continue
+  if [ ! -L "$e" ] && [ -d "$e" ]; then chmod -R u+rwX -- "$e" 2>/dev/null; fi
+  rm -rf -- "$e" || left=1
+done
+[ "$left" -eq 0 ] || echo LEVER-LEFTOVER
+exit 0
+`
+
 // transcriptsScript prints one marker line for .claude/projects: LEVER-NONE
 // when there is no .claude, no projects, or no regular file with content and
 // only directories and regular files; LEVER-SOME when a regular file has
@@ -204,9 +245,19 @@ var ErrNotPlainDir = errors.New("the manager's .claude/projects is not a plain d
 // hundreds of megabytes. found is false when there is no projects directory.
 // changed reports that a file changed while it was read.
 func (g Guest) Capture(ctx context.Context) (archive string, found, changed bool, err error) {
+	return g.CaptureMax(ctx, maxCompressed)
+}
+
+// CaptureMax is Capture with a smaller bound on the compressed archive
+// (at most maxCompressed): past it the command is killed and the error
+// wraps ErrTooLarge, so lever never holds more than max of it.
+func (g Guest) CaptureMax(ctx context.Context, max int64) (archive string, found, changed bool, err error) {
+	if max <= 0 || max > maxCompressed {
+		max = maxCompressed
+	}
 	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
-	ctx = proc.WithOutputLimit(ctx, maxCompressed)
+	ctx = proc.WithOutputLimit(ctx, int(max))
 	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", captureScript, "lever-conversation", g.Workspace, g.Agent)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
@@ -215,7 +266,7 @@ func (g Guest) Capture(ctx context.Context) (archive string, found, changed bool
 	case err == nil:
 		return res.Stdout, true, hasLine(res.Stderr, "LEVER-CHANGED"), nil
 	case errors.Is(err, proc.ErrOutputLimit):
-		return "", false, false, fmt.Errorf("reading the manager's conversation printed more than %d MiB (the compressed archive, or warnings); nothing was saved", maxCompressed>>20)
+		return "", false, false, fmt.Errorf("%w: reading the conversation printed more than %d MiB (the compressed archive, or warnings); nothing was saved", ErrTooLarge, max>>20)
 	}
 	switch res.Code {
 	case exitNoHome:
@@ -225,7 +276,7 @@ func (g Guest) Capture(ctx context.Context) (archive string, found, changed bool
 	case exitNotPlainDir:
 		return "", false, false, ErrNotPlainDir
 	case exitTooLarge:
-		return "", false, false, fmt.Errorf("the manager's conversation is past lever's limits (%d MiB a file, %d MiB in all)", DefaultLimits.MaxFile>>20, DefaultLimits.MaxTotal>>20)
+		return "", false, false, fmt.Errorf("%w (%d MiB a file, %d MiB in all)", ErrTooLarge, DefaultLimits.MaxFile>>20, DefaultLimits.MaxTotal>>20)
 	}
 	return "", false, false, fmt.Errorf("reading the manager's conversation in the jail: %v%s", err, stderrTail(res.Stderr))
 }
@@ -273,6 +324,51 @@ func (g Guest) Install(ctx context.Context, archive io.Reader, stamp string) (pa
 		}
 	}
 	return parked, nil
+}
+
+// ErrTooLarge means a capture found the conversation past lever's limits.
+var ErrTooLarge = errors.New("the agent's conversation is past lever's limits")
+
+// ErrLeftover means Replace swapped the transcripts in but could not delete
+// all of what the home held before: the agent may still see another
+// session's files.
+var ErrLeftover = errors.New("the agent's home still holds files of the session it left")
+
+// Replace makes the agent's .claude/projects hold archive (names relative to
+// projects), or nothing when archive is nil, and deletes every other
+// conversation from the home (see replaceScript). The caller suspends or
+// stops the agent first and keeps its own copy of what was there: nothing
+// is moved aside. An error wrapping ErrNotSwapped changed nothing.
+func (g Guest) Replace(ctx context.Context, archive io.Reader, stamp string) error {
+	if !stampRE.MatchString(stamp) {
+		return fmt.Errorf("session switch: bad stamp %q", stamp)
+	}
+	mode, in := "install", archive
+	if archive == nil {
+		mode, in = "empty", strings.NewReader("")
+	}
+	ctx, cancel := context.WithTimeout(ctx, installTimeout)
+	defer cancel()
+	ctx = proc.WithOutputLimit(ctx, 64<<10)
+	res, err := g.R.RunStdin(ctx, in, nil, "bash", "--noprofile", "--norc", "-c", replaceScript, "lever-session", g.Workspace, g.Agent, stamp, mode)
+	if err == nil && res.Code != 0 {
+		err = fmt.Errorf("exit status %d", res.Code)
+	}
+	if err != nil {
+		switch res.Code {
+		case exitNoHome:
+			return fmt.Errorf("%w: %w", ErrNotSwapped, ErrNoHome)
+		case exitNotPlainDir:
+			return fmt.Errorf("%w: %w", ErrNotSwapped, ErrNotPlainDir)
+		case exitNotSwapped:
+			return fmt.Errorf("%w: writing the session into the jail failed%s", ErrNotSwapped, stderrTail(res.Stderr))
+		}
+		return fmt.Errorf("writing the session into the jail: %v%s", err, stderrTail(res.Stderr))
+	}
+	if hasLine(res.Stdout, "LEVER-LEFTOVER") {
+		return ErrLeftover
+	}
+	return nil
 }
 
 // stderrTail is the last line of stderr made safe to print, as ": <line>".

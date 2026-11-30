@@ -168,7 +168,23 @@ tree counts as inside. On older Linux kernels and on macOS that case is not seen
 can make such a mount. When the walk
 fails, the path counts as inside: config load refuses it and names the error, and a state
 directory that counts as inside turns off everything lever would keep there for agents not to
-reach (the ledgers, conversation backups, push and voice models), with doctor naming the error.
+reach (the ledgers, conversation backups, workers' named sessions, push and voice models), with
+doctor naming the error.
+
+**A worker's named sessions are kept where it cannot reach them.** `lever worker session switch`
+leaves only the active session's transcripts in the worker's home and keeps every other session in
+the state directory, which no agent mounts. A worker that could reach every session could be led by
+text in one conversation (a reader's prompt injection) to rewrite another conversation it will later
+continue. What a switch installs is lever's own saved copy, unpacked as plain files and directories
+(no links), and a switch deletes the per-session state Claude keeps beside the transcripts (the
+prompt history included), so a session's stored record can only have changed while that session
+was the active one. This separates the conversations' records, not the worker: what the worker
+keeps across sessions (its workspace, its `~/.claude` settings, hooks, `CLAUDE.md`, commands and
+skills, `~/.claude.json`, the hub's history of messages sent to it, which its own hub token can
+list, and lever's message queue for it) is shared by all of them, so a hook or instruction one
+conversation leads it to plant runs in the others, and one session can read what readers of
+another sent it. A switch that cannot save the session it leaves fails closed: the worker stays
+suspended, never put back on it. Give a worker that serves untrusted readers nothing worth taking, as for any worker.
 
 **`scion.binary` is a trust decision, not only a convenience.** The bytes at that path are installed
 as root at `/usr/local/bin/scion` and become the engine every agent runs under. That sits inside the

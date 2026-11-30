@@ -7,6 +7,96 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [1.0.0-beta.15] - 2026-11-30
+
+### Upgrade
+
+- **Jail ABI 22.** The agent image carries sciontool (and, in the slim image, scion) built from the
+  scion pin, which moved to `ddb48b02`. Rebuild the agent image and run `lever up --fresh
+  --keep-conversation`.
+
+### Added
+
+- **Token usage per agent: `lever usage`.** Every agent's Claude API calls already pass through the
+  broker's LLM proxy. The broker now reads the usage each Messages API answer reports (the JSON
+  body, or a stream's `message_start` and `message_delta` events) and records one line per call in
+  `.lever-state/usage-ledger/`, one file per UTC day, kept 400 days. A record holds the agent, the
+  model, the status, and the input, output, cache-read and cache-write tokens (with the one-hour
+  cache writes and web searches when the API breaks them out). The counts are the API's, so an
+  agent cannot change them. `count_tokens` and the model list are not counted. A call refused
+  upstream is counted with no tokens; a stream cut short is marked incomplete, with the counts so
+  far.
+  - `lever usage [--since 7d] [--until T] [--by agent,model,day|none] [--json]` prints the window's
+    calls and tokens. It reads the files, so it works with the broker down.
+  - `lever doctor` has a *token usage* row: the last 24 hours, and a failure when the ledger cannot
+    be read or another user could write it.
+  - Nothing is recorded while the state directory is inside `tree`, where an agent could rewrite
+    the record. The broker asks the upstream for no content encoding on metered calls (its
+    transport then asks for gzip itself and decompresses), so it can read the answer.
+  - No agent image rebuild: the broker and `lever` are host-side. Run `lever apply` to restart
+    the broker on the new binary.
+
+- **Named worker sessions: `lever worker session switch|list|export|delete` (T0666).** A long-lived
+  worker that serves many conversations keeps one Claude session per conversation and moves
+  between them, each with its whole history (turns, tool calls and their results).
+  - `switch NAME SESSION` suspends the worker, saves the session it is on to the host (the
+    conversation it had before its first switch as `default`), and puts the session it goes to alone
+    in its home (only once podman shows the container down, whatever the phase reads): a stored one
+    is continued (`claude --continue`, through scion's resume of the
+    suspended record), a new one starts from an empty home with `--task-file`'s task, else the
+    worker's `task_file`. Same lock and checks as `new-session`, all before the suspend; a failure
+    leaves the worker suspended on the session it was on, never running it there again. A stopped worker can switch
+    only to a new session.
+  - Only the active session is in the worker's home. The rest are kept in
+    `.lever-state/worker-sessions/` (0700/0600, outside the tree, never read through a link), so text
+    in one conversation cannot have the agent edit another's record. A switch also clears Claude's
+    per-session state beside the transcripts (session records, todos, file history, session env,
+    plans, tasks, the prompt history, the paste cache, shell snapshots). A switch that failed part
+    way saves what the home holds next time as `recovered-<time>`, never over a stored session; a
+    purge or recycle starts the worker's next conversation as `recycled-<time>`. Session names are
+    lower case.
+  - `list` shows the sessions and the active one, `export` writes a session's transcript JSONL (or
+    `--archive` the stored tar), `delete` removes one (not the active one).
+  - New `workers[].sessions`: `max_sessions` (500), `max_size` (256MiB compressed) and `expiry`
+    (720h). New refusal reasons `sessions-off`, `bad-session`, `no-session`, `active-session`,
+    `session-limit`, `session-too-large`, `session-unsaveable` and `stopped` (exit `10`). A switch that
+    cannot save the session it leaves fails closed: the worker stays suspended, never back on it. The operator socket serves
+    `/operator/worker/session/{switch,delete,list,export}`, for a host program that drives a worker
+    (export streams the transcript as `application/x-ndjson`, or the stored tar).
+  - `lever doctor` has a *worker sessions* row.
+  - The live stack e2e pins the transcript path the switch relies on
+    (`~/.claude/projects/<project>/<uuid>.jsonl`), so a Claude Code upgrade that moves it fails there.
+  - Host-side only: no agent image rebuild. Run `lever apply` to restart the broker.
+
+### Changed
+
+- **scion pin `d34ffbc1` → `ddb48b02`** (upstream main of 2026-11-28), for the terminal on phone
+  screens: the terminal takes the whole screen on a phone (#5614), the pane toolbar no longer
+  overflows at 390px and narrower (#5603), and terminals take touch scrolling (#5568). The touch
+  key bar (#5584) stays behind `web.terminal_key_bar`, which is off by scion's default and which
+  lever leaves alone: a hub admin turns it on. The examples, the release prebuilt scion, the
+  Makefile `SCION_VERSION`, the Lima e2e, the docs and the tests move. The module pseudo-version is
+  `v0.4.0-preview.4.0.20261128150159-ddb48b024467`.
+- **scion's new experiments are pinned off:** `hub.command_requests`, `hub.template_drift_warning`,
+  `hub.agent_move_bundle`, `tokenomics.usage_ledger`, `tokenomics.token_budgets`,
+  `tokenomics.trajectory_capture`, `lifecycle.never_suspend`, `hub.artifacts_transfer` and
+  `hub.decision_retention` (from `d6d6abc7`); `hub.mcp_server`, `hub.large_uploads`,
+  `agent_policy.telemetry_enforcement`, `agent_policy.limit_ceilings`,
+  `agent_policy.duration_backstop` and `hub.artifacts_review_requests` (from `ddb48b02`); and
+  `hub.flat_runtime_brokers` (older, on by default from `ddb48b02`). `ddb48b02` turns
+  `hub.conduit`, `hub.artifacts`, `hub.agent_plugins` and `hub.flat_runtime_brokers` on by default,
+  which lever's pins hold off; on a hub still on those defaults the first `lever apply` pins them and restarts the hub once.
+- **The remote proxy refuses more of scion's new routes:** command requests, System One and agent
+  usage (`d6d6abc7`); and the token usage reads (the caller's, a user's, a group's budgets, a
+  project's and the hub's), an agent's trajectory segments, chunked uploads into a project's
+  workspace or a shared directory, the inbox lists of secret and command requests, the decision
+  suggestions (and the older decisions roll-up with them), artifact-backed chat attachments and the
+  GCS object link (`ddb48b02`).
+- **`hub.access_constraints` is pinned on** where scion registers it (`d6d6abc7` on). That scion
+  serves the access-constraint admin API, which lever caps every remote user with, only while it
+  is on, and it is off by default. Stored constraints are enforced either way, so this widens
+  nothing. `lever doctor`'s experiments row names it.
+
 ## [1.0.0-beta.14] - 2026-11-26
 
 ### Added

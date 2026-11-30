@@ -51,6 +51,10 @@ func (s State) SentLedger() string { return filepath.Join(s.Dir, "sent-ledger") 
 // send to contacts (agentledger): written and read by the broker only.
 func (s State) AgentLedger() string { return filepath.Join(s.Dir, "agent-ledger") }
 
+// UsageLedger is the broker's record of the tokens each agent's Claude API
+// calls used (package usageledger): one JSON-lines file per UTC day.
+func (s State) UsageLedger() string { return filepath.Join(s.Dir, "usage-ledger") }
+
 // FilesLedger is the record of the chat page's file exchange (package
 // fileledger): uploads written by the remote proxy, shares by the broker.
 func (s State) FilesLedger() string { return filepath.Join(s.Dir, "files-ledger") }
@@ -74,6 +78,10 @@ func (s State) MessageQueue() string { return filepath.Join(s.Dir, "message-queu
 // AgentConversations holds a directory of conversation backups per spawned
 // agent, taken when it is destroyed.
 func (s State) AgentConversations() string { return filepath.Join(s.Dir, "agent-conversations") }
+
+// WorkerSessions is the store of workers' named Claude sessions (package
+// workersession): every session a worker is not on.
+func (s State) WorkerSessions() string { return filepath.Join(s.Dir, "worker-sessions") }
 
 // Sessions records each agent's last fresh session start and the skill text
 // then (sessionrec): written by apply (manager) and the broker (workers),

@@ -387,17 +387,26 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   the `--task-file` task, else the worker's `task_file`, as `new-session` does. It takes 10 to 30
   seconds, like `new-session`, and a long resumed session re-reads its history (compaction bounds
   it as usual).
+- **What a switch separates, and what it does not.** The sessions' records are kept apart: a stored
+  session can change only while it is the active one. The worker is not: its workspace, settings,
+  hooks and `CLAUDE.md`, its `~/.claude.json`, the hub's history of the messages sent to it (which
+  its own hub token can list), and lever's message queue for it (a message queued for one
+  conversation is delivered into whichever session runs next) are shared by every session. A host
+  program serving untrusted readers should switch before it sends, never queue across a switch, and
+  give the worker nothing worth taking.
 - **Only the active session is in the worker's home.** The others are in
   `.lever-state/worker-sessions/<worker>/sessions/<session>/` (0700 directories, 0600 files, outside
   the tree, never read through a link), the newest two saves of each. A worker can write anything in
   its home, so if every session were there, text in one conversation (a reader's prompt injection)
   could have it edit another conversation's record. A switch also clears Claude's per-session state
   beside the transcripts (session records, todos, file history, session env, plans, tasks, the
-  prompt history, the paste cache, shell snapshots), so nothing of the session left stays behind;
-  `/rewind` checkpoints do not survive a switch. What the worker keeps outside them (its workspace,
-  settings, hooks, `CLAUDE.md`) is shared by every session.
-- **Failures.** Every check runs before the suspend. A capture, save or install that fails before
-  the home changes resumes the worker on the session it was on, and the error says so. A switch
+  prompt history, the paste cache, shell snapshots), so none of the session left stays in
+  `~/.claude`; `/rewind` checkpoints do not survive a switch.
+- **Failures fail closed.** Every check runs before the suspend. A capture, save or install that
+  fails leaves the worker suspended on the session it was on, never running it there again: the
+  switch was asked for because the next message is another conversation's, and a hostile session
+  could make itself unsaveable to keep the worker. Send nothing until a switch succeeds;
+  `lever worker resume NAME` continues the old session. A switch
   that failed part way through the install leaves the worker suspended; the next switch saves what
   its home holds as a session of its own, `recovered-<time>`, never over a stored one. A purge or
   recycle gives the worker a fresh home, and its new conversation is saved as `recycled-<time>`.
@@ -419,7 +428,15 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   These are the defaults. Delete sessions you no longer need with `lever worker session delete NAME
   SESSION` (not the active one). `lever doctor`'s *worker sessions* row shows each worker's session
   and count, and fails when the store is not private.
-- `export` writes the newest save: for the active session, the state at its last switch away.
+- `export` writes the newest save: for the active session, the state at its last switch away. It
+  refuses a terminal (the transcript is the agent's bytes) and a session of more than 1000
+  transcripts.
+- **From a host program.** The operator socket (`.lever-state/operator.sock`, 0600) serves the same
+  verbs as POSTs with a JSON body: `/operator/worker/session/switch` and `delete`
+  (`{"worker", "session"}`, and `"task"` for a new session), `list` (`{"worker"}`, answering
+  `{"worker", "sessions": [...]}` as `list --json`), and `export` (`{"worker", "session"}`,
+  answering the transcript as `application/x-ndjson`, or with `"archive": true` the stored gzip
+  tar). Refusals carry the reason in `X-Lever-Reason`, as for the other worker verbs.
 
 To bring workers up with the instance, set `autostart: true` on them in `lever.yaml`. After the
 manager is up, `lever up` and `lever apply` then resume or start each one (a `worker-autostart NAME`

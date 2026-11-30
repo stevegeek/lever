@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 
@@ -59,7 +60,7 @@ func newWorkerSessionSwitchCmd() *cobra.Command {
 		Long: "Suspend the worker, save the session it is on to the host (the first time, as \"default\"), and put it on SESSION:\n" +
 			"a stored session is installed alone in its home and continued; a new one starts from an empty home with --task-file's\n" +
 			"task, else the worker's task_file, as `lever worker new-session` does. Every check runs before the suspend; a failure\n" +
-			"before the home changes resumes the worker on the session it was on. A stopped worker can only switch to a new\n" +
+			"leaves the worker suspended on the session it was on (fail closed). A stopped worker can only switch to a new\n" +
 			"session. Exit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			session := args[1]
@@ -162,6 +163,13 @@ func newWorkerSessionExportCmd() *cobra.Command {
 			"directory. The session the worker is on is as of its last switch away; it changes in the worker's home.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			worker, session := args[0], args[1]
+			// The transcript is bytes the agent wrote, escape sequences and
+			// all: never straight onto a terminal.
+			if f, ok := cmd.OutOrStdout().(*os.File); ok {
+				if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+					return cli.WithExitCode(errors.New("worker session export: stdout is a terminal; redirect it to a file or a program (the transcript is the agent's bytes)"), exitWorkerRefused)
+				}
+			}
 			if !workersession.ValidName(session) {
 				return cli.WithExitCode(fmt.Errorf("worker session export: bad session name %q", session), exitWorkerRefused)
 			}
@@ -185,7 +193,7 @@ func newWorkerSessionExportCmd() *cobra.Command {
 				}
 				return exportErr(err)
 			}
-			_, err = workersession.Export(out, open)
+			_, err = workersession.Export(cmd.Context(), out, open)
 			return exportErr(err)
 		},
 	}

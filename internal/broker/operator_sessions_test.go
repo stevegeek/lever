@@ -77,12 +77,16 @@ func tarGz(t *testing.T, prefix string, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func (h *fakeHome) Capture(context.Context) (string, bool, bool, error) {
+func (h *fakeHome) CaptureMax(_ context.Context, max int64) (string, bool, bool, error) {
 	h.captures++
 	if h.transcript == "" {
 		return "", false, false, nil
 	}
-	return string(tarGzT(map[string]string{"-workspace/s.jsonl": h.transcript})), true, false, nil
+	raw := tarGzT(map[string]string{"-workspace/s.jsonl": h.transcript})
+	if int64(len(raw)) > max {
+		return "", false, false, convbackup.ErrTooLarge
+	}
+	return string(raw), true, false, nil
 }
 
 // tarGzT is tarGz for the fake, prefixed like a capture.
@@ -184,7 +188,7 @@ func TestSessionSwitchRoundTrip(t *testing.T) {
 		t.Fatalf("home: %q", home.transcript)
 	}
 	var out bytes.Buffer
-	if _, err := workersession.Export(&out, func() (io.ReadCloser, error) {
+	if _, err := workersession.Export(context.Background(), &out, func() (io.ReadCloser, error) {
 		rc, _, err := store.Open("worker", workersession.DefaultSession)
 		return rc, err
 	}); err != nil || out.String() != "{\"conv\":\"first\"}\n{\"conv\":\"first, later\"}\n" {
@@ -233,10 +237,11 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, func() (int, int64, time.Duration) { return 10, 10, time.Hour })
 		home.transcript = strings.Repeat("big transcript ", 100)
 		r := switchTo(t, b, "a")
-		if r.code != 409 || r.reason != ReasonSessionTooLarge || !strings.Contains(r.body, "resumed on session default") {
+		if r.code != 409 || r.reason != ReasonSessionTooLarge || !strings.Contains(r.body, "left suspended on session default") {
 			t.Fatalf("%+v", r)
 		}
-		if a, _ := store.Active("worker"); a != workersession.DefaultSession || home.replaces != 0 || len(rt.resumed) != 1 {
+		// Fail closed: never back on the session the next message is not for.
+		if a, _ := store.Active("worker"); a != workersession.DefaultSession || home.replaces != 0 || len(rt.resumed) != 0 {
 			t.Fatalf("active %q replaces %d resumed %v", a, home.replaces, rt.resumed)
 		}
 		if ok, _ := store.Has("worker", workersession.DefaultSession); ok {
@@ -247,7 +252,7 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
 		home.transcript = "x\n"
 		home.replaceErr = convbackup.ErrNotSwapped
-		if r := switchTo(t, b, "a"); r.code != 502 || len(rt.resumed) != 1 || home.transcript != "x\n" {
+		if r := switchTo(t, b, "a"); r.code != 502 || len(rt.resumed) != 0 || home.transcript != "x\n" {
 			t.Fatalf("%+v resumed %v", r, rt.resumed)
 		}
 		if a, _ := store.Active("worker"); a != workersession.DefaultSession {
@@ -327,7 +332,7 @@ func TestSessionSwitchRecoversAfterAPartialInstall(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	var out bytes.Buffer
-	if _, err := workersession.Export(&out, func() (io.ReadCloser, error) {
+	if _, err := workersession.Export(context.Background(), &out, func() (io.ReadCloser, error) {
 		rc, _, err := store.Open("worker", "default")
 		return rc, err
 	}); err != nil || out.String() != "{\"conv\":\"default\"}\n" {
@@ -371,5 +376,43 @@ func TestSessionSwitchSameSessionAndNames(t *testing.T) {
 	}
 	if r := switchTo(t, b, "Search-1"); r.code != 400 || r.reason != ReasonBadSession {
 		t.Fatalf("upper case: %+v", r)
+	}
+}
+
+// The socket's list and export, for a host program that talks only to it.
+func TestSessionListAndExportOnTheSocket(t *testing.T) {
+	b, _, home, _, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	home.transcript = "{\"conv\":\"default\"}\n"
+	if r := switchTo(t, b, "search-1"); r.code != 200 {
+		t.Fatalf("%+v", r)
+	}
+	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionList, `{"worker":"worker"}`)
+	var list WorkerSessionList
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &list) != nil || len(list.Sessions) != 2 {
+		t.Fatalf("list %d %s", rec.Code, rec.Body)
+	}
+	by := map[string]workersession.Info{}
+	for _, i := range list.Sessions {
+		by[i.Name] = i
+	}
+	if !by["search-1"].Active || by["search-1"].Saves != 0 || by["default"].Active || by["default"].Files != 1 {
+		t.Fatalf("list %+v", list.Sessions)
+	}
+	rec = callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionExport, `{"worker":"worker","session":"default"}`)
+	if rec.Code != 200 || rec.Body.String() != "{\"conv\":\"default\"}\n" || rec.Header().Get("Content-Type") != "application/x-ndjson" {
+		t.Fatalf("export %d %q", rec.Code, rec.Body)
+	}
+	rec = callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionExport, `{"worker":"worker","session":"default","archive":true}`)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/gzip" || !bytes.HasPrefix(rec.Body.Bytes(), []byte{0x1f, 0x8b}) {
+		t.Fatalf("archive %d", rec.Code)
+	}
+	for body, want := range map[string]int{
+		`{"worker":"worker","session":"nope"}`: 404,
+		`{"worker":"worker","session":"../x"}`: 400,
+		`{"worker":"manager","session":"a"}`:   403,
+	} {
+		if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionExport, body); rec.Code != want {
+			t.Errorf("%s: %d, want %d", body, rec.Code, want)
+		}
 	}
 }

@@ -154,6 +154,8 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorWorkerNewSession, b.handleOperatorWorkerNewSession)
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionSwitch, b.handleOperatorWorkerSessionSwitch)
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionDelete, b.handleOperatorWorkerSessionDelete)
+	mux.HandleFunc("POST "+PathOperatorWorkerSessionList, b.handleOperatorWorkerSessionList)
+	mux.HandleFunc("POST "+PathOperatorWorkerSessionExport, b.handleOperatorWorkerSessionExport)
 	mux.HandleFunc("POST "+PathOperatorWorkerPurge, b.handleOperatorWorkerPurge)
 	mux.HandleFunc("POST "+PathOperatorAgentSpawn, b.handleOperatorAgentSpawn)
 	mux.HandleFunc("POST "+PathOperatorAgentDestroy, b.handleOperatorAgentDestroy)

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -40,7 +41,7 @@ func capture(t *testing.T, files map[string]string, mod time.Time) []byte {
 func exported(t *testing.T, s Store, worker, name string) string {
 	t.Helper()
 	var out bytes.Buffer
-	if _, err := Export(&out, func() (io.ReadCloser, error) { rc, _, err := s.Open(worker, name); return rc, err }); err != nil {
+	if _, err := Export(context.Background(), &out, func() (io.ReadCloser, error) { rc, _, err := s.Open(worker, name); return rc, err }); err != nil {
 		t.Fatal(err)
 	}
 	return out.String()

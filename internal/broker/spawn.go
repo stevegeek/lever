@@ -854,6 +854,9 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 	// 5.
 	if phase != "" {
 		ticketErr, err := b.purger.PurgeWorker(ctx, rec.Name)
+		if err == nil {
+			b.sessionsHomeReset(rec.Name)
+		}
 		if err != nil {
 			return stop(http.StatusBadGateway, ReasonRuntimeError, fmt.Errorf("the hub record of %s was not deleted, or its delete was not confirmed (%v); its authority is cut and it is kept as being destroyed: run destroy again", rec.Name, err))
 		}

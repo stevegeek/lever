@@ -245,9 +245,19 @@ var ErrNotPlainDir = errors.New("the manager's .claude/projects is not a plain d
 // hundreds of megabytes. found is false when there is no projects directory.
 // changed reports that a file changed while it was read.
 func (g Guest) Capture(ctx context.Context) (archive string, found, changed bool, err error) {
+	return g.CaptureMax(ctx, maxCompressed)
+}
+
+// CaptureMax is Capture with a smaller bound on the compressed archive
+// (at most maxCompressed): past it the command is killed and the error
+// wraps ErrTooLarge, so lever never holds more than max of it.
+func (g Guest) CaptureMax(ctx context.Context, max int64) (archive string, found, changed bool, err error) {
+	if max <= 0 || max > maxCompressed {
+		max = maxCompressed
+	}
 	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
-	ctx = proc.WithOutputLimit(ctx, maxCompressed)
+	ctx = proc.WithOutputLimit(ctx, int(max))
 	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", captureScript, "lever-conversation", g.Workspace, g.Agent)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
@@ -256,7 +266,7 @@ func (g Guest) Capture(ctx context.Context) (archive string, found, changed bool
 	case err == nil:
 		return res.Stdout, true, hasLine(res.Stderr, "LEVER-CHANGED"), nil
 	case errors.Is(err, proc.ErrOutputLimit):
-		return "", false, false, fmt.Errorf("reading the manager's conversation printed more than %d MiB (the compressed archive, or warnings); nothing was saved", maxCompressed>>20)
+		return "", false, false, fmt.Errorf("%w: reading the conversation printed more than %d MiB (the compressed archive, or warnings); nothing was saved", ErrTooLarge, max>>20)
 	}
 	switch res.Code {
 	case exitNoHome:

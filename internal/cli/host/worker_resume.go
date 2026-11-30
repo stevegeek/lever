@@ -62,7 +62,7 @@ func workerVerbExit(reason string) int {
 		broker.ReasonBadTask, broker.ReasonTaskTooLong, broker.ReasonTaskFixed,
 		broker.ReasonConfigFile, broker.ReasonImageUnqualified, reasonTaskFile,
 		broker.ReasonSessionsOff, broker.ReasonBadSession, broker.ReasonNoSession, broker.ReasonActiveSession,
-		broker.ReasonSessionLimit, broker.ReasonSessionTooLarge, broker.ReasonStopped:
+		broker.ReasonSessionLimit, broker.ReasonSessionTooLarge, broker.ReasonStopped, broker.ReasonSessionUnsaveable:
 		return exitWorkerRefused
 	}
 	return 1

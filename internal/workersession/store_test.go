@@ -138,14 +138,37 @@ func TestRefusesUnsafeAndBadNames(t *testing.T) {
 	if _, err := s.Save("w1", "x", bytes.NewReader(nil), convbackup.Meta{}); !errors.Is(err, ErrUnsafe) {
 		t.Fatalf("linked sessions dir: %v", err)
 	}
-	for _, bad := range []string{"", ".", "..", "-x", "a/b", "a..b", strings.Repeat("a", 65), "a b"} {
+	for _, bad := range []string{"", ".", "..", "-x", "a/b", "a..b", strings.Repeat("a", 65), "a b", "S9", "Foo"} {
 		if ValidName(bad) {
 			t.Errorf("%q valid", bad)
 		}
 	}
-	for _, good := range []string{"default", "search-123", "a.b_c", "S9"} {
+	for _, good := range []string{"default", "search-123", "a.b_c", "s9"} {
 		if !ValidName(good) {
 			t.Errorf("%q invalid", good)
 		}
+	}
+}
+
+func TestHomeResetAndBeginSwitch(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "ws")}
+	now := time.Date(2026, 11, 30, 15, 4, 5, 0, time.UTC)
+	if err := s.HomeReset("w1", now); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.Active("w1"); a != DefaultSession {
+		t.Fatalf("a worker with no store keeps default: %q", a)
+	}
+	if err := s.BeginSwitch("w1", "a", "b", now); err != nil {
+		t.Fatal(err)
+	}
+	if cur, sw, err := s.State("w1"); cur != "a" || sw != "b" || err != nil {
+		t.Fatalf("%q %q %v", cur, sw, err)
+	}
+	if err := s.HomeReset("w1", now); err != nil {
+		t.Fatal(err)
+	}
+	if cur, sw, _ := s.State("w1"); cur != "recycled-20261130t150405z" || sw != "" {
+		t.Fatalf("after reset %q %q", cur, sw)
 	}
 }

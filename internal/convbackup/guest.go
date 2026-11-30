@@ -122,7 +122,10 @@ fi
 // "install") or nothing ($4 "empty"), and leaves no other conversation in
 // the home: past the swap it deletes the projects it replaced, every other
 // "projects*" entry, and the per-session state Claude keeps beside the
-// transcripts (session records, todos, file history, session env). It runs
+// transcripts (session records, todos, file history, session env, plans,
+// tasks, the prompt history, the paste cache, shell snapshots, debug logs
+// and telemetry). An entry the agent made unwritable is made writable
+// first (never through a link: a link is removed, not followed). It runs
 // only while the agent's claude is not running (suspended or stopped). A
 // failure before the swap leaves projects as it was (exitNotSwapped); a
 // leftover it could not delete is reported as LEVER-LEFTOVER.
@@ -147,8 +150,9 @@ if ! mv -T -- "$new" projects; then
   exit 15
 fi
 left=0
-for e in projects?* sessions todos file-history session-env; do
+for e in projects?* sessions todos file-history session-env plans tasks history.jsonl paste-cache shell-snapshots debug telemetry; do
   [ -e "$e" ] || [ -L "$e" ] || continue
+  if [ ! -L "$e" ] && [ -d "$e" ]; then chmod -R u+rwX -- "$e" 2>/dev/null; fi
   rm -rf -- "$e" || left=1
 done
 [ "$left" -eq 0 ] || echo LEVER-LEFTOVER
@@ -262,7 +266,7 @@ func (g Guest) Capture(ctx context.Context) (archive string, found, changed bool
 	case exitNotPlainDir:
 		return "", false, false, ErrNotPlainDir
 	case exitTooLarge:
-		return "", false, false, fmt.Errorf("the manager's conversation is past lever's limits (%d MiB a file, %d MiB in all)", DefaultLimits.MaxFile>>20, DefaultLimits.MaxTotal>>20)
+		return "", false, false, fmt.Errorf("%w (%d MiB a file, %d MiB in all)", ErrTooLarge, DefaultLimits.MaxFile>>20, DefaultLimits.MaxTotal>>20)
 	}
 	return "", false, false, fmt.Errorf("reading the manager's conversation in the jail: %v%s", err, stderrTail(res.Stderr))
 }
@@ -311,6 +315,9 @@ func (g Guest) Install(ctx context.Context, archive io.Reader, stamp string) (pa
 	}
 	return parked, nil
 }
+
+// ErrTooLarge means a capture found the conversation past lever's limits.
+var ErrTooLarge = errors.New("the agent's conversation is past lever's limits")
 
 // ErrLeftover means Replace swapped the transcripts in but could not delete
 // all of what the home held before: the agent may still see another

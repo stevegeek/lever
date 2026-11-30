@@ -185,6 +185,9 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 		b.audit("worker", actor, "allow", verb+": no record, starting fresh; "+preview)
 	} else {
 		ticketErr, err := b.purger.PurgeWorker(ctx, spec.Name)
+		if err == nil {
+			b.sessionsHomeReset(spec.Name)
+		}
 		if err != nil {
 			b.recycleRate.refund(spec.Name, counted)
 			b.audit("worker", actor, "error", verb+": purge (phase "+phase+"): "+err.Error())

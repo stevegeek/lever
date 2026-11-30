@@ -176,7 +176,12 @@ leaves only the active session's transcripts in the worker's home and keeps ever
 the state directory, which no agent mounts. A worker that could reach every session could be led by
 text in one conversation (a reader's prompt injection) to rewrite another conversation it will later
 continue. What a switch installs is lever's own saved copy, unpacked as plain files and directories
-(no links), so a session's record can only have changed while that session was the active one.
+(no links), and a switch deletes the per-session state Claude keeps beside the transcripts (the
+prompt history included), so a session's stored record can only have changed while that session
+was the active one. This separates the conversations' records, not the worker: what the worker
+keeps across sessions (its workspace, its `~/.claude` settings, hooks, `CLAUDE.md`, commands and
+skills) is shared by all of them, so a hook or instruction one conversation leads it to plant runs
+in the others. Give a worker that serves untrusted readers nothing worth taking, as for any worker.
 
 **`scion.binary` is a trust decision, not only a convenience.** The bytes at that path are installed
 as root at `/usr/local/bin/scion` and become the engine every agent runs under. That sits inside the

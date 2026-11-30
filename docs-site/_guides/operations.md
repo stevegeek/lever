@@ -343,9 +343,11 @@ default            2026-11-30 14:40  1      12 KiB
 $ lever worker session export regs search-40 > search-40.jsonl   # the transcript, for an audit
 ```
 
-- **A switch** suspends the worker, saves the session it is on to the host (the conversation it had
-  before its first switch is saved as `default`), and puts the session it goes to alone in its
-  home. A stored session is continued (scion resumes the suspended record with `claude --continue`,
+- **Names** are 1 to 64 lower-case letters, digits, `.`, `_` or `-`.
+- **A switch** suspends the worker (and, whatever its phase reads, waits until podman shows its
+  container down: the phase is the worker's own word), saves the session it is on to the host (the
+  conversation it had before its first switch is saved as `default`), and puts the session it goes
+  to alone in its home. A stored session is continued (scion resumes the suspended record with `claude --continue`,
   which takes the only transcript there); a new name starts a new session from an empty home, with
   the `--task-file` task, else the worker's `task_file`, as `new-session` does. It takes 10 to 30
   seconds, like `new-session`, and a long resumed session re-reads its history (compaction bounds
@@ -355,10 +357,17 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   the tree, never read through a link), the newest two saves of each. A worker can write anything in
   its home, so if every session were there, text in one conversation (a reader's prompt injection)
   could have it edit another conversation's record. A switch also clears Claude's per-session state
-  beside the transcripts (session records, todos, file history, session env), so nothing of the
-  session left stays behind; `/rewind` checkpoints do not survive a switch.
+  beside the transcripts (session records, todos, file history, session env, plans, tasks, the
+  prompt history, the paste cache, shell snapshots), so nothing of the session left stays behind;
+  `/rewind` checkpoints do not survive a switch. What the worker keeps outside them (its workspace,
+  settings, hooks, `CLAUDE.md`) is shared by every session.
 - **Failures.** Every check runs before the suspend. A capture, save or install that fails before
-  the home changes resumes the worker on the session it was on, and the error says so.
+  the home changes resumes the worker on the session it was on, and the error says so. A switch
+  that failed part way through the install leaves the worker suspended; the next switch saves what
+  its home holds as a session of its own, `recovered-<time>`, never over a stored one. A purge or
+  recycle gives the worker a fresh home, and its new conversation is saved as `recycled-<time>`.
+- **Switching to the session it is on** changes nothing while the worker runs, and continues it
+  when it is suspended.
 - **A stopped worker** can switch only to a new session: a stopped record resumes in a new session,
   never a stored one. `lever worker resume NAME` first.
 - **Limits**, per worker in `lever.yaml`:

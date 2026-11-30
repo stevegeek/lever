@@ -294,3 +294,82 @@ func TestSessionDelete(t *testing.T) {
 		t.Fatal("still stored")
 	}
 }
+
+// A phase that reads suspended is the worker's word: the home is touched
+// only once the container is down, so a worker claiming suspended while it
+// runs is refused with its home untouched.
+func TestSessionSwitchWaitsForTheContainerDown(t *testing.T) {
+	b, rt, home, _, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	rt.set(scion.PhaseSuspended, "Up 3 minutes")
+	home.transcript = "x\n"
+	if r := switchTo(t, b, "a"); r.code != 502 || home.captures != 0 || home.replaces != 0 || len(rt.suspend) != 0 {
+		t.Fatalf("%+v captures %d replaces %d", r, home.captures, home.replaces)
+	}
+}
+
+// A switch that failed part way through the install leaves the record
+// saying so; the next switch saves the home under a name of its own, never
+// over the session it was leaving.
+func TestSessionSwitchRecoversAfterAPartialInstall(t *testing.T) {
+	b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	home.transcript = "{\"conv\":\"default\"}\n"
+	home.replaceErr = context.DeadlineExceeded
+	if r := switchTo(t, b, "a"); r.code != 502 || !strings.Contains(r.body, "part way") || len(rt.resumed) != 0 {
+		t.Fatalf("%+v resumed %v", r, rt.resumed)
+	}
+	if cur, switching, _ := store.State("worker"); cur != "default" || switching != "a" {
+		t.Fatalf("state %q %q", cur, switching)
+	}
+	// The home now holds something else: half of a, say.
+	home.transcript = "{\"conv\":\"half of a\"}\n"
+	home.replaceErr = nil
+	if r := switchTo(t, b, "b"); r.code != 200 {
+		t.Fatalf("%+v", r)
+	}
+	var out bytes.Buffer
+	if _, err := workersession.Export(&out, func() (io.ReadCloser, error) {
+		rc, _, err := store.Open("worker", "default")
+		return rc, err
+	}); err != nil || out.String() != "{\"conv\":\"default\"}\n" {
+		t.Fatalf("default overwritten: %q %v", out.String(), err)
+	}
+	list, _ := store.List("worker")
+	recovered := false
+	for _, i := range list {
+		recovered = recovered || strings.HasPrefix(i.Name, "recovered-")
+	}
+	if !recovered {
+		t.Fatalf("no recovered session: %+v", list)
+	}
+	if cur, switching, _ := store.State("worker"); cur != "b" || switching != "" {
+		t.Fatalf("state %q %q", cur, switching)
+	}
+}
+
+// Files of the session left that could not be deleted keep the worker down.
+func TestSessionSwitchLeftoverKeepsTheWorkerDown(t *testing.T) {
+	b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	home.transcript = "x\n"
+	home.replaceErr = convbackup.ErrLeftover
+	if r := switchTo(t, b, "a"); r.code != 502 || len(rt.resumed) != 0 || len(rt.resumeTasks) != 0 {
+		t.Fatalf("%+v resumed %v", r, rt.resumed)
+	}
+	if a, _ := store.Active("worker"); a != "a" {
+		t.Fatalf("active %q", a)
+	}
+}
+
+// Switching to the session it is on continues a suspended worker and
+// leaves a running one alone; a session name is lower case.
+func TestSessionSwitchSameSessionAndNames(t *testing.T) {
+	b, rt, home, _, _ := sessionsBroker(t, scion.PhaseSuspended, nil)
+	if r := switchTo(t, b, "default"); r.code != 200 || len(rt.resumed) != 1 || home.captures != 0 {
+		t.Fatalf("suspended: %+v resumed %v", r, rt.resumed)
+	}
+	if r := switchTo(t, b, "default"); r.code != 200 || len(rt.resumed) != 1 {
+		t.Fatalf("running: %+v resumed %v", r, rt.resumed)
+	}
+	if r := switchTo(t, b, "Search-1"); r.code != 400 || r.reason != ReasonBadSession {
+		t.Fatalf("upper case: %+v", r)
+	}
+}

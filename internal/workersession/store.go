@@ -42,10 +42,12 @@ const DefaultSession = "default"
 // one before it should the newest prove unreadable.
 const keepSaves = 2
 
-var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+// Names are lower case: on a case-insensitive host filesystem (macOS) "Foo"
+// and "foo" would share one directory.
+var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
-// ValidName reports whether s can name a session: 1 to 64 letters, digits,
-// '.', '_' or '-', not starting with a punctuation mark.
+// ValidName reports whether s can name a session: 1 to 64 lower-case
+// letters, digits, '.', '_' or '-', not starting with a punctuation mark.
 func ValidName(s string) bool { return nameRE.MatchString(s) && !strings.Contains(s, "..") }
 
 // ErrUnsafe means a store directory or file is not private to the host user
@@ -72,7 +74,14 @@ type Info struct {
 type active struct {
 	Session string    `json:"session"`
 	Since   time.Time `json:"since"`
+	// Switching names the session a switch began to install and did not
+	// finish recording: the home may hold it, Session, or a part of
+	// either, so the next switch does not save the home as Session.
+	Switching string `json:"switching,omitempty"`
 }
+
+// Stamp is a time as a session-name part: 20261130t150405z.
+func Stamp(t time.Time) string { return strings.ToLower(t.UTC().Format("20060102T150405Z")) }
 
 func (s Store) workerDir(worker string) string { return filepath.Join(s.Dir, worker) }
 func (s Store) sessionsDir(worker string) string {
@@ -124,35 +133,69 @@ func (s Store) dirs(worker string, create bool) error {
 // Active is the session the worker is on: DefaultSession until its first
 // switch.
 func (s Store) Active(worker string) (string, error) {
-	if err := s.dirs(worker, false); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return DefaultSession, nil
-		}
-		return "", err
-	}
-	var a active
-	err := readPrivateJSON(filepath.Join(s.workerDir(worker), "active.json"), &a)
-	if errors.Is(err, fs.ErrNotExist) {
-		return DefaultSession, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if !ValidName(a.Session) {
-		return "", fmt.Errorf("worker sessions: active.json names %q", a.Session)
-	}
-	return a.Session, nil
+	a, _, err := s.State(worker)
+	return a, err
 }
 
-// SetActive records that the worker is on name.
+// State is the session the worker is on and, when a switch began to install
+// another and did not finish, that one's name (see active.Switching).
+func (s Store) State(worker string) (session, switching string, err error) {
+	if err := s.dirs(worker, false); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return DefaultSession, "", nil
+		}
+		return "", "", err
+	}
+	var a active
+	err = readPrivateJSON(filepath.Join(s.workerDir(worker), "active.json"), &a)
+	if errors.Is(err, fs.ErrNotExist) {
+		return DefaultSession, "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if !ValidName(a.Session) || a.Switching != "" && !ValidName(a.Switching) {
+		return "", "", fmt.Errorf("worker sessions: active.json names %q, %q", a.Session, a.Switching)
+	}
+	return a.Session, a.Switching, nil
+}
+
+// SetActive records that the worker is on name, and no switch is under way.
 func (s Store) SetActive(worker, name string, now time.Time) error {
-	if !ValidName(name) {
-		return fmt.Errorf("worker sessions: bad session name %q", name)
+	return s.write(worker, active{Session: name, Since: now.UTC()})
+}
+
+// BeginSwitch records, before the home is changed, that the worker on cur is
+// being put on target.
+func (s Store) BeginSwitch(worker, cur, target string, now time.Time) error {
+	if !ValidName(target) {
+		return fmt.Errorf("worker sessions: bad session name %q", target)
+	}
+	return s.write(worker, active{Session: cur, Since: now.UTC(), Switching: target})
+}
+
+// HomeReset records that the worker's home was replaced by a fresh one (a
+// purge or recycle deletes the record, and its home with it): the
+// conversation it starts is a new session, recycled-<stamp>, so no save of
+// it lands on a stored session's name. A worker with no store is left as
+// it is (its fresh conversation is its default).
+func (s Store) HomeReset(worker string, now time.Time) error {
+	if err := s.dirs(worker, false); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.SetActive(worker, "recycled-"+Stamp(now), now)
+}
+
+func (s Store) write(worker string, a active) error {
+	if !ValidName(a.Session) {
+		return fmt.Errorf("worker sessions: bad session name %q", a.Session)
 	}
 	if err := s.dirs(worker, true); err != nil {
 		return err
 	}
-	b, err := json.Marshal(active{Session: name, Since: now.UTC()})
+	b, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
@@ -221,6 +264,17 @@ func (s Store) Open(worker, name string) (io.ReadCloser, convbackup.Meta, error)
 	}
 	rc, err := s.sessionStore(worker, name).Open(m.ID)
 	return rc, m, err
+}
+
+// Opener is Open fixed to the save that is newest now, for a reader that
+// opens it more than once (Export): a save in between does not mix two.
+func (s Store) Opener(worker, name string) (func() (io.ReadCloser, error), error) {
+	m, err := s.latest(worker, name)
+	if err != nil {
+		return nil, err
+	}
+	st := s.sessionStore(worker, name)
+	return func() (io.ReadCloser, error) { return st.Open(m.ID) }, nil
 }
 
 // List is the worker's stored sessions, the most recently saved first. The

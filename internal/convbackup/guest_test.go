@@ -370,8 +370,13 @@ func TestReplaceLeavesOnlyTheSession(t *testing.T) {
 	claude := filepath.Join(ah, ".claude")
 	writeFile(t, filepath.Join(claude, "projects", "-workspace", "other.jsonl"), "other session\n")
 	writeFile(t, filepath.Join(claude, "projects.lever-replaced-old", "-workspace", "older.jsonl"), "older\n")
-	for _, d := range []string{"sessions/123.json", "todos/x.json", "file-history/x/1", "session-env/x"} {
+	for _, d := range []string{"sessions/123.json", "todos/x.json", "file-history/x/1", "session-env/x", "history.jsonl", "plans/p.md", "paste-cache/1"} {
 		writeFile(t, filepath.Join(claude, d), "state")
+	}
+	// The agent locked one away from deletion.
+	writeFile(t, filepath.Join(claude, "plans", "locked", "f"), "x")
+	if err := os.Chmod(filepath.Join(claude, "plans", "locked"), 0o500); err != nil {
+		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(claude, ".credentials.json"), "TOKEN")
 	writeFile(t, filepath.Join(claude, "settings.json"), "{}")
@@ -401,7 +406,7 @@ func TestReplaceLeavesOnlyTheSession(t *testing.T) {
 			t.Errorf("%s gone: %v", want, got)
 		}
 	}
-	for _, gone := range []string{"projects.lever-replaced-old", "sessions", "todos", "file-history", "session-env"} {
+	for _, gone := range []string{"projects.lever-replaced-old", "sessions", "todos", "file-history", "session-env", "history.jsonl", "plans", "paste-cache"} {
 		if got[gone] {
 			t.Errorf("%s left in the home", gone)
 		}

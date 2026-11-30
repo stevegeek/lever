@@ -35,7 +35,7 @@ func newWorkerSessionCmd() *cobra.Command {
 func sessionBody(session string, taskFile *string) func(*config.App, string) (any, error) {
 	return func(app *config.App, worker string) (any, error) {
 		if !workersession.ValidName(session) {
-			return nil, &reasonError{broker.ReasonBadSession, fmt.Errorf("session name %q: use 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit", session)}
+			return nil, &reasonError{broker.ReasonBadSession, fmt.Errorf("session name %q: use 1 to 64 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit", session)}
 		}
 		req := broker.WorkerSessionRequest{Worker: worker, Session: session}
 		if taskFile != nil && *taskFile != "" {
@@ -171,9 +171,11 @@ func newWorkerSessionExportCmd() *cobra.Command {
 			}
 			out := bufio.NewWriterSize(cmd.OutOrStdout(), 1<<20)
 			defer out.Flush()
-			open := func() (io.ReadCloser, error) {
-				rc, _, err := store.Open(worker, session)
-				return rc, err
+			// One save, however many times it is opened: a switch that saves
+			// meanwhile does not mix two.
+			open, err := store.Opener(worker, session)
+			if err != nil {
+				return exportErr(err)
 			}
 			if archive {
 				rc, err := open()

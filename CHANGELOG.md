@@ -14,7 +14,8 @@ version bump moves the block under the new version heading.
   between them, each with its whole history (turns, tool calls and their results).
   - `switch NAME SESSION` suspends the worker, saves the session it is on to the host (the
     conversation it had before its first switch as `default`), and puts the session it goes to alone
-    in its home: a stored one is continued (`claude --continue`, through scion's resume of the
+    in its home (only once podman shows the container down, whatever the phase reads): a stored one
+    is continued (`claude --continue`, through scion's resume of the
     suspended record), a new one starts from an empty home with `--task-file`'s task, else the
     worker's `task_file`. Same lock and checks as `new-session`, all before the suspend; a failure
     before the home changes resumes the worker on the session it was on. A stopped worker can switch
@@ -22,7 +23,11 @@ version bump moves the block under the new version heading.
   - Only the active session is in the worker's home. The rest are kept in
     `.lever-state/worker-sessions/` (0700/0600, outside the tree, never read through a link), so text
     in one conversation cannot have the agent edit another's record. A switch also clears Claude's
-    per-session state beside the transcripts (session records, todos, file history, session env).
+    per-session state beside the transcripts (session records, todos, file history, session env,
+    plans, tasks, the prompt history, the paste cache, shell snapshots). A switch that failed part
+    way saves what the home holds next time as `recovered-<time>`, never over a stored session; a
+    purge or recycle starts the worker's next conversation as `recycled-<time>`. Session names are
+    lower case.
   - `list` shows the sessions and the active one, `export` writes a session's transcript JSONL (or
     `--archive` the stored tar), `delete` removes one (not the active one).
   - New `workers[].sessions`: `max_sessions` (500), `max_size` (256MiB compressed) and `expiry`

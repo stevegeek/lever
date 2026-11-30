@@ -315,12 +315,67 @@ so it gives no agent anything new:
   then resumes the stopped record in a new session with the task in `F`, else its `task_file`.
   Every check runs before the stop, so a refusal changes nothing. The old conversation is not backed
   up. A message can't do this: lever never lets a message become a slash command such as `/clear`.
+- `lever worker session switch NAME SESSION` puts a worker on a named session, for one worker that
+  serves many conversations; see [named worker sessions](#named-worker-sessions).
 
 Each verb but `new-session` is the manager's own (`lever-manager agent start`, `resume`, `recycle`,
 `suspend`, `stop`) run with the operator as the actor, and `new-session` is a stop and a resume: the
 same per-worker lock, the same checks, the same running-worker cap, and one recycle a minute per
 worker, a count you and the manager share. The broker's audit log names the operator
 (`caller=operator`).
+
+### Named worker sessions
+
+A long-lived worker can keep one Claude session per conversation and move between them, each with
+its whole history: its turns, tool calls and their results, as Claude recorded them. A program
+that serves many conversations through one worker switches it to the conversation's session before
+it sends the next message:
+
+```console
+$ lever worker session switch regs search-41      # saves the session it was on, continues search-41
+worker regs is running on session search-41.
+$ lever msg send "the follow-up question" --to regs
+$ lever worker session list regs
+SESSION    ACTIVE  SAVED             FILES  SIZE
+search-40          2026-11-30 15:02  3      1.2 MiB
+search-41  yes     2026-11-30 14:51  2      880 KiB
+default            2026-11-30 14:40  1      12 KiB
+$ lever worker session export regs search-40 > search-40.jsonl   # the transcript, for an audit
+```
+
+- **A switch** suspends the worker, saves the session it is on to the host (the conversation it had
+  before its first switch is saved as `default`), and puts the session it goes to alone in its
+  home. A stored session is continued (scion resumes the suspended record with `claude --continue`,
+  which takes the only transcript there); a new name starts a new session from an empty home, with
+  the `--task-file` task, else the worker's `task_file`, as `new-session` does. It takes 10 to 30
+  seconds, like `new-session`, and a long resumed session re-reads its history (compaction bounds
+  it as usual).
+- **Only the active session is in the worker's home.** The others are in
+  `.lever-state/worker-sessions/<worker>/sessions/<session>/` (0700 directories, 0600 files, outside
+  the tree, never read through a link), the newest two saves of each. A worker can write anything in
+  its home, so if every session were there, text in one conversation (a reader's prompt injection)
+  could have it edit another conversation's record. A switch also clears Claude's per-session state
+  beside the transcripts (session records, todos, file history, session env), so nothing of the
+  session left stays behind; `/rewind` checkpoints do not survive a switch.
+- **Failures.** Every check runs before the suspend. A capture, save or install that fails before
+  the home changes resumes the worker on the session it was on, and the error says so.
+- **A stopped worker** can switch only to a new session: a stopped record resumes in a new session,
+  never a stored one. `lever worker resume NAME` first.
+- **Limits**, per worker in `lever.yaml`:
+
+  ```yaml
+  workers:
+    - name: regs
+      sessions:
+        max_sessions: 500   # a new session past this is refused (session-limit)
+        max_size: 256MiB    # leaving a session larger than this (compressed) is refused; it stays on
+        expiry: 720h        # a session not saved for this long is deleted at the next switch
+  ```
+
+  These are the defaults. Delete sessions you no longer need with `lever worker session delete NAME
+  SESSION` (not the active one). `lever doctor`'s *worker sessions* row shows each worker's session
+  and count, and fails when the store is not private.
+- `export` writes the newest save: for the active session, the state at its last switch away.
 
 To bring workers up with the instance, set `autostart: true` on them in `lever.yaml`. After the
 manager is up, `lever up` and `lever apply` then resume or start each one (a `worker-autostart NAME`

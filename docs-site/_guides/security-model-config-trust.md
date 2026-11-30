@@ -168,7 +168,15 @@ tree counts as inside. On older Linux kernels and on macOS that case is not seen
 can make such a mount. When the walk
 fails, the path counts as inside: config load refuses it and names the error, and a state
 directory that counts as inside turns off everything lever would keep there for agents not to
-reach (the ledgers, conversation backups, push and voice models), with doctor naming the error.
+reach (the ledgers, conversation backups, workers' named sessions, push and voice models), with
+doctor naming the error.
+
+**A worker's named sessions are kept where it cannot reach them.** `lever worker session switch`
+leaves only the active session's transcripts in the worker's home and keeps every other session in
+the state directory, which no agent mounts. A worker that could reach every session could be led by
+text in one conversation (a reader's prompt injection) to rewrite another conversation it will later
+continue. What a switch installs is lever's own saved copy, unpacked as plain files and directories
+(no links), so a session's record can only have changed while that session was the active one.
 
 **`scion.binary` is a trust decision, not only a convenience.** The bytes at that path are installed
 as root at `/usr/local/bin/scion` and become the engine every agent runs under. That sits inside the

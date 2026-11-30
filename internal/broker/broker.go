@@ -322,6 +322,9 @@ type DispatchConfig struct {
 	// (`lever agent gc`) and returns their size; dryRun only counts. nil:
 	// none are kept.
 	RemoveConversations func(agent string, dryRun bool) (int64, error)
+	// Sessions turns on the workers' named sessions; a nil Home leaves them
+	// off.
+	Sessions WorkerSessionsConfig
 	// ConversationDir is the host directory (outside the tree) of the
 	// spawned agents' conversation backups, one convbackup.Store per agent:
 	// destroy moves its backup into the agent's archive, and restore reads
@@ -383,6 +386,8 @@ type Broker struct {
 
 	apiKey      []byte
 	llmUpstream *url.URL
+	// sessions is the workers' named sessions; nil while they are off.
+	sessions *WorkerSessionsConfig
 
 	runtime        WorkerRuntime
 	verifyRole     func(ctx context.Context, agent string) error
@@ -644,6 +649,10 @@ func New(c Config) *Broker {
 		captureSem: make(chan struct{}, 1),
 		spawnRate:  newRateWindow(managerSpawnRateLimit), inheritedUnsettled: inherited,
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
+	}
+	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
+		sc := d.Sessions
+		b.sessions = &sc
 	}
 	if addRevoked {
 		b.mu.Lock()

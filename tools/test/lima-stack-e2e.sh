@@ -343,6 +343,36 @@ checkx "the manager reads its inbox through the broker (notifications)" 'X exec 
 checkx "lever msg send to the manager" '(cd "$INST" && "$LEVER" msg send --to "$NAME" "stack e2e host note" 2>&1) | grep -q Sent'
 checkx "the controller PAT lists notifications (inbox:read)" '[ "$(hub GET /api/v1/notifications)" = 200 ]'
 
+say "worker sessions (T0666)"
+# WP <args...>: podman in the guest, each argument passed as is.
+WP() { G sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
+# wt: the worker home's top-level transcripts, one per line. Claude Code
+# writes the task's turn there even though the fake API key fails it.
+wt() { WP exec --user scion lever--worker sh -c 'ls /home/scion/.claude/projects/*/*.jsonl 2>/dev/null' 2>/dev/null || :; }
+WS() { (cd "$INST" && timeout 600 "$LEVER" worker session "$@" 2>&1); }
+for _ in $(seq 90); do [ -n "$(wt)" ] && break; sleep 2; done
+first=$(wt | head -1)
+echo "      | first transcript: ${first:-(none)}"
+# The capture and install rely on this layout: a Claude Code upgrade that
+# moves the transcripts fails here, not silently in a switch.
+checkx "the worker's transcript is at ~/.claude/projects/<project>/<uuid>.jsonl" \
+	'[[ "$first" =~ ^/home/scion/\.claude/projects/[^/]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$ ]]'
+checkx "switch to a new session" 'WS switch worker stack-s2 | tee "$WORK/ws1.log" | grep -q "running on session stack-s2"'
+checkx "the first conversation is stored on the host as default" 'WS export worker default | head -1 | grep -q "^{"'
+checkx "the new session's home does not hold it" '! wt | grep -qxF "$first"'
+for _ in $(seq 90); do [ -n "$(wt)" ] && break; sleep 2; done
+second=$(wt | head -1)
+checkx "the new session has its own transcript" '[ -n "$second" ] && [ "$second" != "$first" ]'
+checkx "switch back to default" 'WS switch worker default | tee "$WORK/ws2.log" | grep -q "running on session default"'
+checkx "the home holds default's transcript again" 'wt | grep -qxF "$first"'
+checkx "and not stack-s2's" '! wt | grep -qxF "$second"'
+checkx "the worker runs on it (claude --continue)" 'X ps --format "{{.Names}}" | grep -qx lever--worker'
+checkx "list marks default active and keeps stack-s2" \
+	'WS list worker --json | python3 -c "import json,sys; s={x[\"name\"]: x for x in json.load(sys.stdin)[\"sessions\"]}; sys.exit(0 if s[\"default\"][\"active\"] and s[\"stack-s2\"][\"files\"] >= 1 else 1)"'
+checkx "the active session cannot be deleted" '! WS delete worker default >/dev/null'
+checkx "delete stack-s2" 'WS delete worker stack-s2 | grep -q "deleted session stack-s2"'
+checkx "doctor reports the worker sessions" '(cd "$INST" && "$LEVER" doctor 2>&1) | grep -q "worker on default"'
+
 say "agents spawned from a template"
 # lever agent spawn and destroy (operator), lever-manager agent spawn and
 # destroy (manager), max_running, the registry across a broker restart, and

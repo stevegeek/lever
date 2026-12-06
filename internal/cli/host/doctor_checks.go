@@ -2441,6 +2441,9 @@ func checkHubExperiments(ctx context.Context, st state.State, sshOn bool, known 
 	if slices.Contains(rec.On, accessConstraintsExperiment) {
 		detail += "; " + accessConstraintsExperiment + " pinned on, for the caps lever sets on remote users"
 	}
+	if slices.Contains(rec.On, terminalKeyBarExperiment) {
+		detail += "; " + terminalKeyBarExperiment + " pinned on, for the touch key bar under the web terminal"
+	}
 	if slices.Contains(rec.Asked, threadGroupsExperiment) && !slices.Contains(rec.Off, threadGroupsExperiment) {
 		detail += "; chat thread groups are always on in this scion (graduated), and the remote proxy refuses their routes"
 	}

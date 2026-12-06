@@ -652,8 +652,9 @@ var ddb48b0Pinned = append(slices.Clone(d6d6abcPinned), "hub.mcp_server", "hub.l
 
 // On scion ddb48b02 the new experiments are pinned off, against the defaults
 // ddb48b02 turns on, and the access constraints lever caps remote users with
-// (from d6d6abc7) are pinned on, against its default off and against an
-// admin's override off; an experiment lever does not list keeps its own state.
+// (from d6d6abc7) and the terminal key bar are pinned on, against their
+// default off and against an admin's override off; an experiment lever does
+// not list keeps its own state.
 func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -661,12 +662,13 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 	}{
 		{"defaults", nil},
 		{"constraints overridden off", map[string]bool{accessConstraintsExperiment: false}},
+		{"key bar overridden off", map[string]bool{terminalKeyBarExperiment: false}},
 		{"new ones on", map[string]bool{"hub.command_requests": true, "tokenomics.usage_ledger": true, "hub.mcp_server": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newFakeExperimentsHub()
 			newScionExperiments(h)
-			h.registered = append(slices.Clone(ddb48b0Pinned), accessConstraintsExperiment, "web.terminal_key_bar", "web.agent_edit")
+			h.registered = append(slices.Clone(ddb48b0Pinned), accessConstraintsExperiment, terminalKeyBarExperiment, "web.agent_edit")
 			// ddb48b02's defaults: a probed experiment served on (conduit's
 			// relay runs) costs one restart after the pin.
 			for _, n := range []string{"hub.suspend_screen", "hub.conduit", "hub.artifacts", "hub.agent_plugins", "hub.flat_runtime_brokers"} {
@@ -689,17 +691,19 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 					t.Fatalf("%s override = %v, %v; want pinned off", n, v, ok)
 				}
 			}
-			if v, ok := h.overrides[accessConstraintsExperiment]; !ok || !v || !h.enabled(accessConstraintsExperiment) {
-				t.Fatalf("access constraints override = %v, %v; want pinned on", v, ok)
+			for _, n := range []string{accessConstraintsExperiment, terminalKeyBarExperiment} {
+				if v, ok := h.overrides[n]; !ok || !v || !h.enabled(n) {
+					t.Fatalf("%s override = %v, %v; want pinned on", n, v, ok)
+				}
 			}
-			for _, n := range []string{"web.terminal_key_bar", "web.agent_edit"} {
+			for _, n := range []string{"web.agent_edit"} {
 				if _, ok := h.overrides[n]; ok {
 					t.Fatalf("lever pinned %s, which it does not list", n)
 				}
 			}
 			rec, found, _ := st.LoadHubExperimentsRecord()
-			if !found || !slices.Equal(rec.Off, ddb48b0Pinned) || !slices.Equal(rec.On, []string{accessConstraintsExperiment}) ||
-				!slices.Contains(rec.Asked, accessConstraintsExperiment) {
+			if !found || !slices.Equal(rec.Off, ddb48b0Pinned) || !slices.Equal(rec.On, []string{accessConstraintsExperiment, terminalKeyBarExperiment}) ||
+				!slices.Contains(rec.Asked, accessConstraintsExperiment) || !slices.Contains(rec.Asked, terminalKeyBarExperiment) {
 				t.Fatalf("record = %+v (found %v)", rec, found)
 			}
 			if r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
@@ -709,8 +713,8 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 	}
 }
 
-// A scion before d6d6abc7 does not register access constraints and serves
-// their routes ungated: lever writes no override for it.
+// A scion before d6d6abc7 does not register access constraints (it serves
+// their routes ungated) or the key bar: lever writes no override for them.
 func TestPinExperimentsSkipsUnregisteredPinnedOn(t *testing.T) {
 	h := newFakeExperimentsHub()
 	newScionExperiments(h)
@@ -719,7 +723,7 @@ func TestPinExperimentsSkipsUnregisteredPinnedOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := h.overrides[accessConstraintsExperiment]; ok || len(rec.On) != 0 {
+	if _, ok := h.overrides[accessConstraintsExperiment]; ok || len(rec.On) != 0 || h.overrides[terminalKeyBarExperiment] {
 		t.Fatalf("override written for an unregistered experiment: %v, record on %v", h.overrides, rec.On)
 	}
 }

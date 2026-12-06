@@ -83,7 +83,8 @@ type pinnedExperiment struct {
 // hub.flat_runtime_brokers (older, on by default from ddb48b02: single-target
 // broker registrations and agent pinning to a target; lever's broker is not
 // one) so the set lever reviewed stays the set that can run.
-// web.agents_column_picker is display only and left alone. ddb48b02 also turns hub.conduit,
+// web.agents_column_picker is display only and left alone; web.terminal_key_bar
+// is display only too, and pinned on (terminalKeyBarExperiment). ddb48b02 also turns hub.conduit,
 // hub.artifacts and hub.agent_plugins on by default, which these pins hold
 // off.
 //
@@ -151,10 +152,17 @@ var pinnedOffExperiments = []pinnedExperiment{
 // so on widens nothing: it serves a hub-admin route.
 const accessConstraintsExperiment = "hub.access_constraints"
 
+// terminalKeyBarExperiment (scion ddb48b02 on, default off) shows a touch key
+// bar (Esc, Tab, Ctrl, Alt, arrows) under the web terminal on touch-primary
+// devices. It is presentation only: the keys go down the terminal stream the
+// user already holds, and the hub serves no route for it.
+const terminalKeyBarExperiment = "web.terminal_key_bar"
+
 // pinnedOnExperiments are the experiments lever pins on wherever the hub
 // registers them, against a changed default or an admin's override. An older
-// scion that does not register one serves its routes ungated.
-var pinnedOnExperiments = []string{accessConstraintsExperiment}
+// scion that does not register one serves its routes ungated, or (the key
+// bar) lacks the feature.
+var pinnedOnExperiments = []string{accessConstraintsExperiment, terminalKeyBarExperiment}
 
 // pinnedNames are every experiment lever pins, off and on.
 func pinnedNames() []string {

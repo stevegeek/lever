@@ -310,11 +310,14 @@ Two things need more than the controller's authority, and `lever-admin` does the
   The remote proxy refuses the token usage reads, an agent's trajectory segments, the chunked
   upload routes, the inbox lists of secret and command requests, the decision suggestions and roll-up,
   artifact-backed chat attachments and the GCS object link (`web.gcs_links` graduated, and lever
-  gives the hub no GCP credential). One
-  experiment is pinned **on**: `hub.access_constraints` serves the access-constraint admin API that
+  gives the hub no GCP credential). Two
+  experiments are pinned **on**. `hub.access_constraints` serves the access-constraint admin API that
   lever caps every remote user with. Stored constraints are enforced whether or not it is on, so
   on widens nothing; off, `lever apply` would stop at the cap. On an older scion that does not
   register it, the routes are served ungated and lever writes nothing for it.
+  `web.terminal_key_bar` shows a touch key bar (Esc, Tab, Ctrl, Alt, the arrows) under the web
+  terminal on touch-primary devices. It is presentation only: its keys go down the terminal stream
+  the user already has, and the hub serves no route for it.
 
 `lever doctor`'s `hub authentication` row tests the effective configuration by behaviour, since
 file contents cannot prove it: an assertion signed by another key and one for another instance get

@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Changed
+
+- **The web terminal's touch key bar is on.** lever now pins scion's `web.terminal_key_bar`
+  experiment on, as it does `hub.access_constraints`: on a phone or tablet the agent terminal gets
+  a key bar with Esc, Tab, sticky Ctrl and Alt, the arrows, Home/End, PgUp/PgDn and common shell
+  characters, which the bar's own toggle collapses. It is presentation only: the keys go down the
+  terminal stream the user already holds, and the hub serves no new route. Touch scrolling and the
+  delivery fix for a pane left in scrollback (tmux copy-mode) were already in the `ddb48b02` pin
+  and need no setting. `lever doctor`'s experiments row names the pin. Host-side only: run
+  `lever apply`.
+
 ## [1.0.0-beta.15] - 2026-11-30
 
 ### Upgrade

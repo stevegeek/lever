@@ -787,6 +787,19 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		b.audit("worker", actor, "error", "resume "+spec.Name+" (phase "+phase+"): "+err.Error())
 		// Generic wire bodies: the scion error text can echo the container
 		// env. The detail stays in the audit log.
+		if errors.Is(err, scion.ErrTaskNotApplied) {
+			// Something else started the worker after the last read: it runs
+			// its old session, and the new one never began.
+			refusePhase(w, ReasonHubRefused, phase, "worker "+spec.Name+" was started by something else meanwhile and is running its earlier session, so the new session with its task did not begin; its record was kept, nothing was deleted. Send the task as a message, or stop the worker and resume it again", http.StatusConflict)
+			return
+		}
+		if scion.IsResumeTransitional(err) {
+			// The hub names a phase it resumes from later (stopping,
+			// starting, cloning) or only with --force (error), which the
+			// next attempt reads afresh.
+			refusePhase(w, ReasonBusy, phase, "the hub has worker "+spec.Name+" in a phase it cannot resume from now (stopping, starting, cloning or error); its record was kept, nothing was deleted. Resume it again shortly", http.StatusServiceUnavailable)
+			return
+		}
 		if scion.IsRefusedByHub(err) {
 			// scion folds an authorization denial and a transitional phase
 			// into one 409, so this says nothing about the worker's state.

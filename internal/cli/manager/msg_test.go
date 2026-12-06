@@ -239,3 +239,18 @@ func TestMsgSend_queued(t *testing.T) {
 		}
 	}
 }
+
+// A send the hub held says so, and not that it is in the broker's queue.
+func TestMsgSend_held(t *testing.T) {
+	root := newRoot(fakeBroker(t, func(w http.ResponseWriter, _ string, _ map[string]any) {
+		_, _ = w.Write([]byte(`{"ok":true,"queued":true,"held":true,"note":"the hub holds it"}`))
+	}))
+	out, err := clitest.Exec(t, root, "msg", "send", "hello", "--to", "scratch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Held for scratch, not delivered") || !strings.Contains(out, "the hub holds it") ||
+		strings.Contains(out, "Sent to") || strings.Contains(out, "message(s) wait") {
+		t.Fatalf("out %q", out)
+	}
+}

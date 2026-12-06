@@ -178,8 +178,12 @@ type MsgSendRequest struct {
 // other agent its own messages only), and Phase is the recipient's phase. Waking: the broker is resuming it to
 // deliver now. Note says why a wake was not done.
 type MsgSendResponse struct {
-	OK      bool   `json:"ok"`
-	Queued  bool   `json:"queued,omitempty"`
+	OK     bool `json:"ok"`
+	Queued bool `json:"queued,omitempty"`
+	// Held is a send the hub took but holds for a recipient that stopped
+	// running as it went out: Queued is set too, and the message is in the
+	// hub's hold, not the broker's queue.
+	Held    bool   `json:"held,omitempty"`
 	Waiting int    `json:"waiting,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Waking  bool   `json:"waking,omitempty"`
@@ -252,8 +256,10 @@ type OperatorNoteRequest struct {
 // id of the note ("" when the ledger is off or the note was queued), or the
 // queue fields of MsgSendResponse.
 type OperatorNoteResponse struct {
-	ID      string `json:"id"`
-	Queued  bool   `json:"queued,omitempty"`
+	ID     string `json:"id"`
+	Queued bool   `json:"queued,omitempty"`
+	// Held is as in MsgSendResponse.
+	Held    bool   `json:"held,omitempty"`
 	Waiting int    `json:"waiting,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Waking  bool   `json:"waking,omitempty"`

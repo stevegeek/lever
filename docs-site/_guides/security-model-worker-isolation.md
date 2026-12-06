@@ -374,7 +374,12 @@ Two properties a shared namespace would give for free are preserved without it:
   refuses a guest whose pasta can do neither, and `lever doctor`'s **agent network** row fails on
   any agent container not running pasta. Scion's auto-computed container hub endpoint
   (`host.containers.internal:PORT` for podman) then reaches the jail-loopback hub across the netns
-  boundary. The mapping exposes the jail's loopback to each agent, minus the per-agent gateways,
+  boundary. Seeing that endpoint, Scion's rootless podman runtime also sets each agent's network
+  itself: on podman 5 it passes `pasta:--map-host-loopback,169.254.1.2`, the same mapping as lever's
+  drop-in; on podman before 5 it picks `slirp4netns:allow_host_loopback=true` whenever slirp4netns is
+  installed, which would expose the jail's loopback outside pasta. lever no longer installs
+  slirp4netns, `lever apply` refuses a guest with podman before 5 that has it, and the doctor row
+  fails on any agent running slirp4netns. The mapping exposes the jail's loopback to each agent, minus the per-agent gateways,
   which stay private to each container. Nothing
   unauthenticated should bind the jail loopback beyond the hub and the allowlisted local tools; the
   broker's control surfaces are host-side, not on the jail loopback.

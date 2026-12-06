@@ -9,14 +9,24 @@ import (
 )
 
 // runPastaScript runs pastaDropInScript under bash with HOME in a temp dir
-// and, when help is non-nil, a fake pasta on PATH that prints it.
-func runPastaScript(t *testing.T, help *string) (dropIn string, out string, err error) {
+// and, when help is non-nil, a fake pasta on PATH that prints it. extra adds
+// fake tools (name to the text they print).
+func runPastaScript(t *testing.T, help *string, extra ...map[string]string) (dropIn string, out string, err error) {
 	t.Helper()
 	home := t.TempDir()
 	bin := t.TempDir()
+	fakes := map[string]string{}
 	if help != nil {
-		fake := "#!/bin/sh\ncat <<'EOF'\n" + *help + "\nEOF\n"
-		if werr := os.WriteFile(filepath.Join(bin, "pasta"), []byte(fake), 0o755); werr != nil {
+		fakes["pasta"] = *help
+	}
+	for _, m := range extra {
+		for k, v := range m {
+			fakes[k] = v
+		}
+	}
+	for name, text := range fakes {
+		fake := "#!/bin/sh\ncat <<'EOF'\n" + text + "\nEOF\n"
+		if werr := os.WriteFile(filepath.Join(bin, name), []byte(fake), 0o755); werr != nil {
 			t.Fatal(werr)
 		}
 	}
@@ -120,5 +130,46 @@ func TestPastaDropInFailsOnUnknownPasta(t *testing.T) {
 	got, out, err := runPastaScript(t, &h)
 	if err == nil || got != "" || !strings.Contains(out, "supports neither") {
 		t.Fatalf("err %v, drop-in %q, output %q; want a refusal and no drop-in", err, got, out)
+	}
+}
+
+// scion picks slirp4netns:allow_host_loopback=true for every agent on podman
+// before 5 whenever slirp4netns is installed, so such a guest is refused.
+func TestPastaDropInRefusesSlirpOnOldPodman(t *testing.T) {
+	h := modernPastaHelp
+	for name, version := range map[string]string{
+		"podman 4.9":         "podman version 4.9.3",
+		"unreadable version": "podman version x.y",
+		"huge version":       "podman version 99999999999999999999.0",
+		"no version":         "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tools := map[string]string{"slirp4netns": "slirp4netns version 1.2.1"}
+			if version != "" {
+				tools["podman"] = version
+			}
+			got, out, err := runPastaScript(t, &h, tools)
+			if err == nil || got != "" || !strings.Contains(out, "slirp4netns") {
+				t.Fatalf("err %v, drop-in %q, output %q; want a slirp4netns refusal and no drop-in", err, got, out)
+			}
+		})
+	}
+}
+
+func TestPastaDropInAllowsSlirpOnPodman5(t *testing.T) {
+	h := modernPastaHelp
+	for _, version := range []string{"podman version 5.4.2", "podman version 10.0.0"} {
+		got, out, err := runPastaScript(t, &h, map[string]string{"slirp4netns": "slirp4netns", "podman": version})
+		if err != nil || got != pastaDropInModern {
+			t.Fatalf("%s: err %v, output %q; want the modern drop-in", version, err, out)
+		}
+	}
+}
+
+func TestPastaDropInOldPodmanWithoutSlirp(t *testing.T) {
+	h := modernPastaHelp
+	got, out, err := runPastaScript(t, &h, map[string]string{"podman": "podman version 4.9.3"})
+	if err != nil || got != pastaDropInModern {
+		t.Fatalf("err %v, output %q; want the modern drop-in", err, out)
 	}
 }

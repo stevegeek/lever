@@ -39,6 +39,14 @@ func (s *sentRecord) get(now time.Time) (*sentledger.Ledger, error) {
 
 const sendTimeout = time.Minute
 
+// heldNote is the answer's note for a send the hub held (scion.ErrMessageHeld):
+// the recipient stopped running between the broker's phase read and the
+// send. The hub's hold has its own rules, not the broker queue's: it expires
+// after a day by default and tells a user sender nothing when it does, and
+// the message may arrive before or after messages the broker queued.
+const heldNote = "The recipient stopped running as the message went out, so the hub holds it and delivers it when the recipient next runs. " +
+	"It is not in lever's queue (`msg list` does not show it); if the recipient does not run within about a day, the hub drops it without telling you."
+
 // errNotRecorded: a send that cannot be recorded is not made, since it could
 // never verify.
 var errNotRecorded = errors.New("cannot record the message")
@@ -82,7 +90,7 @@ func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind strin
 	mctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	merr := b.runtime.Message(mctx, o)
 	cancel()
-	if err := led.Done(e, time.Now(), merr == nil); err != nil {
+	if err := led.Done(e, time.Now(), merr == nil || errors.Is(merr, scion.ErrMessageHeld)); err != nil {
 		b.audit("msg", recipientCN, "error", "send "+kind+" "+id+": recording the end: "+err.Error())
 	}
 	return id, merr

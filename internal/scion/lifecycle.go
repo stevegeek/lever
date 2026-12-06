@@ -758,8 +758,26 @@ func (c *Client) ResumeTask(ctx context.Context, worker, project, task string) e
 		return err
 	}
 	args := append([]string{"resume"}, projectFlag(project)...)
-	_, err := c.run(ctx, "", append(args, nonInteractive, "--", worker, task)...)
-	return err
+	out, err := c.run(ctx, "", append(args, nonInteractive, "--", worker, task)...)
+	if err != nil {
+		return err
+	}
+	if taskNotApplied(out) {
+		return fmt.Errorf("scion resume %s: %w", worker, ErrTaskNotApplied)
+	}
+	return nil
+}
+
+// ErrTaskNotApplied is a resume with a task that found the record already
+// running: the hub answers success and drops the task (scion a13b247a and
+// later).
+var ErrTaskNotApplied = errors.New("the agent was already running, so the hub did not apply the task")
+
+// taskNotApplied matches the hub's warning, and the CLI's already-running
+// line in case a later scion drops the warning.
+func taskNotApplied(out string) bool {
+	l := strings.ToLower(out)
+	return strings.Contains(l, "task was not applied") || strings.Contains(l, "is already running.")
 }
 
 // agentVerb is the argv of a scion verb on one agent, with extra flags.

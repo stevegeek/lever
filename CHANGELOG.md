@@ -40,6 +40,44 @@ version bump moves the block under the new version heading.
   and need no setting. `lever doctor`'s experiments row names the pin. Host-side only: run
   `lever apply`.
 
+### Security
+
+- **Agents never run on slirp4netns.** At this pin scion sets the network of every rootless podman
+  agent whose hub endpoint names `host.containers.internal`, which is every lever agent. On podman
+  5 it passes `pasta:--map-host-loopback,169.254.1.2`, the mapping lever's drop-in already sets. On
+  podman before 5 it picks `slirp4netns:allow_host_loopback=true` whenever slirp4netns is
+  installed, which would put agents on slirp4netns with the guest's loopback exposed. lever no
+  longer installs slirp4netns, and `lever apply` refuses a guest with podman before 5 (or an
+  unreadable podman version) while it is installed: remove the package in the guest. On such a
+  guest scion passes `--map-host-loopback` even without slirp4netns, which the pasta of an Ubuntu
+  24.04 guest rejects, so agents there need podman 5 or a newer passt. `lever doctor`'s agent
+  network row accepts scion's `pasta:` modes and names slirp4netns as a loopback exposure.
+
+### Fixed
+
+- **A resume the hub refuses for the record's phase no longer reads as a broken worker.** At
+  this pin the hub answers a resume of a record that is stopping, starting, cloning or in phase
+  `error` with its own 409 for each, in place of "already exists in this project", and a stop now
+  records `stopping` before it reaches the broker, so that window is common. lever matched only
+  the old text, so `lever worker resume` and the manager's resume answered `runtime-error` with a
+  hint to purge a healthy record, and `lever up` reported a failed resume. Both now treat it as
+  the hub's refusal: the worker verbs answer `busy` (exit `75`, try again shortly) and `lever up`
+  keeps its hub-refused answer. The old text is still matched.
+- **A resume with a task that finds the agent running fails.** The hub now answers such a
+  resume with success and drops the task, with only a warning. lever's resume into a new session
+  with a task (a worker's `new-session`, the manager's boot prompt) now treats that warning as a
+  failure: a worker resume answers `hub-refused` instead of reporting a new session that never
+  began.
+- **A message the hub holds is reported as held, not delivered.** At this pin the hub keeps a
+  message sent to a suspended agent and delivers it at resume, and the send exits 0. lever already
+  queues messages for an agent that is not running, so this happens only when the agent is
+  suspended between the broker's phase read and the send, or when the phase cannot be read. lever
+  counted such a send as delivered. Now `lever msg send` and `lever-manager msg send` answer `Held
+  for NAME, not delivered` with what the hub's hold means (a day's expiry by default, no notice when
+  it expires, outside `lever msg list`), and a queued message the hub held leaves lever's queue
+  without being sent twice or reported as lost. The hub's own expiry of a held message writes no
+  notification, so nothing reaches the manager's events file.
+
 ## [1.0.0-beta.15] - 2026-11-30
 
 ### Upgrade

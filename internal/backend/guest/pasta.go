@@ -6,6 +6,9 @@ import "strings"
 // guest's loopback (where the hub listens) through pasta. podman resolves
 // host.containers.internal to it, so scion's auto-computed container hub
 // endpoint (host.containers.internal:PORT) reaches the VM-loopback hub.
+// scion's rootless podman runtime, seeing that endpoint, also passes
+// --network pasta:--map-host-loopback,169.254.1.2 itself, which must stay
+// this address.
 const PastaHostAddr = "169.254.1.2"
 
 // pastaDropInPath is a drop-in so lever never clobbers a base
@@ -46,12 +49,30 @@ pasta_options = ["-4", "--map-gw", "--address", "169.254.1.1", "--netmask", "16"
 // default_rootless_network_cmd because podman 4.9 defaults to slirp4netns and
 // then ignores pasta_options. The script fails (exit 3) rather than leave
 // agents on slirp4netns or write options the installed pasta rejects.
+//
+// The drop-in alone no longer decides the network on podman before 5: scion
+// gives every rootless agent whose hub endpoint names host.containers.internal
+// an explicit --network, and picks slirp4netns:allow_host_loopback=true there
+// whenever podman reports a slirp4netns binary. That would expose the guest's
+// loopback through slirp4netns instead of pasta, so the script refuses such a
+// guest (or one whose podman version it cannot read) while slirp4netns is
+// installed.
 func pastaDropInScript() string {
 	var b strings.Builder
 	b.WriteString(`set -e
 if ! command -v pasta >/dev/null 2>&1; then
   echo "lever: the guest has no pasta (package passt); agents need it to reach the hub" >&2
   exit 3
+fi
+if command -v slirp4netns >/dev/null 2>&1; then
+  pv=$(podman --version 2>/dev/null || true)
+  pv=${pv##* }
+  major=${pv%%.*}
+  case "$major" in ''|*[!0-9]*|?????*) major=0 ;; esac
+  if [ "$major" -lt 5 ]; then
+    echo "lever: podman ${pv:-of unknown version} with slirp4netns installed: scion would run every agent on slirp4netns with the guest's loopback exposed (allow_host_loopback); remove the slirp4netns package in the guest, or use podman 5" >&2
+    exit 3
+  fi
 fi
 help=$(pasta --help 2>&1 || true)
 mkdir -p "$HOME/.config/containers/containers.conf.d"

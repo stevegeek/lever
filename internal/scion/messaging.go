@@ -2,6 +2,8 @@ package scion
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -122,8 +124,30 @@ func (c *Client) Message(ctx context.Context, o MsgOpts) error {
 	}
 	args = append(args, projectFlag(o.Project)...)
 	args = append(args, nonInteractive, "--", o.To, o.Body)
-	_, err := c.run(ctx, "", args...)
-	return err
+	out, err := c.run(ctx, "", args...)
+	if err != nil {
+		return err
+	}
+	if heldSend(out) {
+		return fmt.Errorf("scion message %s: %w", o.To, ErrMessageHeld)
+	}
+	return nil
+}
+
+// ErrMessageHeld is a send the hub accepted but holds until the recipient is
+// ready (a suspended agent, from scion 6854056456 on), exiting 0. It is not
+// delivered: the hub sends it at resume, or drops it when its hold expires.
+var ErrMessageHeld = errors.New("the hub holds the message until the agent is ready; it is not delivered yet")
+
+// heldSend matches the CLI's fixed confirmation of a held send at the start
+// of a line, where the message body never appears.
+func heldSend(out string) bool {
+	for line := range strings.Lines(out) {
+		if strings.HasPrefix(strings.TrimSpace(line), "Message accepted; it is held and will be delivered when the agent is ready") {
+			return true
+		}
+	}
+	return false
 }
 
 // Inbox reads the caller's event inbox via scion notifications, which exists

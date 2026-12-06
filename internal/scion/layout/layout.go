@@ -54,13 +54,17 @@ const (
 // counts as the hub only when it runs this file.
 const ScionBin = "/usr/local/bin/scion"
 
-// ProjectMarker is the in-tree marker scion writes under a registered
-// project's workspace (<workspace>/.scion) to record that the project is
-// initialized.
+// ProjectMarker is the directory scion init makes in a project's workspace
+// (<workspace>/.scion, pkg/config/init.go initInRepoProject). It holds
+// ProjectIDFile, agents/ and templates/. scion refuses a regular file there
+// (pkg/config/paths.go RetiredMarkerError): older scions wrote the marker as
+// one YAML file, which lever converts (see ProjectIDFile).
 const ProjectMarker = ".scion"
 
 // WorkspacePathKey is the top-level key in a project-configs settings.yaml
-// that names the workspace the registration belongs to.
+// that names the workspace the registration belongs to. Only registrations
+// made by scions before the directory marker carry it: init no longer
+// writes it.
 const WorkspacePathKey = "workspace_path"
 
 // WebAssetsSentinel is the file scion treats as proof that a built web asset

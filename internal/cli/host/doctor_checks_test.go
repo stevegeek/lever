@@ -1380,6 +1380,8 @@ func TestCheckManagerLive(t *testing.T) {
 		// whose turns fail on a model, API or auth error.
 		{"running, idle", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "idle", LastActivityEvent: now.Add(-2 * time.Hour)}), true, "activity idle, 2h0m0s ago", ""},
 		{"running, harness error", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "harness_error", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "credential row"},
+		{"running, quota exhausted", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "quota_exhausted", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "rate-limit or quota error", "lever usage"},
+		{"running, degenerate output", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "degenerate_output", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "retries the turn"},
 		{"absent", listing(scion.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 second"}), false, "no record", "lever up"},
 		{"crashed", listing(scion.Agent{Slug: "assistant", Phase: "error", ContainerStatus: "Exited (1) 3 seconds ago"}), false, `phase "error"`, "--force"},
 		{"suspended", listing(scion.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "stopped"}), false, `phase "suspended"`, "resume"},

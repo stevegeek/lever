@@ -912,7 +912,12 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 				fmt.Sprintf("%q is running (container %s; %s) — idle at its prompt, or a turn that never finished: `lever attach` shows which (a stuck LLM call ends in `Request timed out`; then check the `guest DNS` and credential rows)",
 					name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 		}
-		if a.Activity == scionpkg.ActivityHarnessError {
+		if a.Activity == scionpkg.ActivityQuotaExhausted {
+			return checkResult{check, false,
+				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a rate-limit or quota error from the model provider", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
+				"wait for the provider's limit to reset (`lever attach` shows the error and any retry time), then message the manager to retry; `lever usage` shows recent use"}
+		}
+		if scionpkg.ActivityTurnFailed(a.Activity) {
 			// The harness is alive at its prompt, but its last turn ended on a
 			// model, API or auth error, and every turn fails the same way until
 			// the cause is fixed. The stall sweeper leaves it alone, so this row

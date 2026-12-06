@@ -25,7 +25,7 @@ import (
 const (
 	testLeverVersion = "1.2.3"
 	testCommit       = "493f962f8e6be37c08c1bc4c427a5cef08f587cb"
-	testModule       = "v0.4.0-preview.7.0.20261206212040-493f962f8e6b"
+	testModule       = "v0.4.0-preview.6.0.20261206212040-493f962f8e6b"
 )
 
 // fakeScion is an amd64 ELF header padded to a realistic shape, its gzip

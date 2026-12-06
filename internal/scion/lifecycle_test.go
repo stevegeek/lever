@@ -1010,7 +1010,7 @@ func TestLabelsNeverCarryAgentText(t *testing.T) {
 			t.Errorf("ContainerLabel(%.30q) = %q, want %q", in, got, want)
 		}
 	}
-	for _, a := range []string{"initializing", "idle", "harness_error"} {
+	for _, a := range []string{"initializing", "idle", "harness_error", "quota_exhausted", "degenerate_output"} {
 		if got := ActivityLabel(a); got != a {
 			t.Errorf("ActivityLabel(%q) = %q", a, got)
 		}

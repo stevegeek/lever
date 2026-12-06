@@ -312,8 +312,8 @@ type Agent struct {
 // Activity values for Agent.Activity, the harness-level state scion's Claude
 // Code hooks report to the hub (pkg/agent/state/state.go). The hub's sweeper
 // sets stalled when no activity event arrives within its stalled_threshold.
-// It leaves completed, blocked, waiting_for_input, idle and harness_error
-// alone, so stalled is a harness that cannot reach the model or a prompt
+// It leaves completed, blocked, waiting_for_input, idle, harness_error,
+// quota_exhausted and degenerate_output alone, so stalled is a harness that cannot reach the model or a prompt
 // that reported none of those; stalled alone does not tell the two apart.
 const (
 	ActivityInitializing    = "initializing"
@@ -331,7 +331,24 @@ const (
 	// prompt, but a model, API or auth error ended its turn. It stays until
 	// the next turn; a new message makes the harness try again.
 	ActivityHarnessError = "harness_error"
+	// ActivityQuotaExhausted (scion 493f962f on) is harness_error for an HTTP
+	// 429 or quota error, which lever's LLM proxy passes back from the
+	// upstream: alive at its prompt, the next message retries.
+	ActivityQuotaExhausted = "quota_exhausted"
+	// ActivityDegenerateOutput (scion 493f962f on): the harness is alive but
+	// its model emitted a repeated-token loop. Sticky until the next turn.
+	ActivityDegenerateOutput = "degenerate_output"
 )
+
+// ActivityTurnFailed reports an activity for a harness alive at its prompt
+// whose last turn ended on an error; the next message retries the turn.
+func ActivityTurnFailed(activity string) bool {
+	switch activity {
+	case ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
+		return true
+	}
+	return false
+}
 
 // ActivityDead reports an activity the hub uses for a harness that has
 // stopped turning: stalled, crashed or offline.
@@ -398,7 +415,7 @@ func ActivityLabel(activity string) string {
 	switch activity {
 	case "", ActivityInitializing, ActivityWorking, "thinking", "executing", ActivityWaitingForInput, "blocked",
 		ActivityCompleted, "limits_exceeded", ActivityStalled, ActivityOffline, ActivityCrashed,
-		ActivityIdle, ActivityHarnessError:
+		ActivityIdle, ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
 		return activity
 	}
 	return LabelUnrecognised

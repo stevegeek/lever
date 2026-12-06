@@ -17,6 +17,7 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -775,7 +776,7 @@ func (h *hubIdentity) checkProjectMarker(ctx context.Context, jp, prev string) (
 			return prev, nil
 		}
 		return "", errHubIdentity("the tree's project marker %s names project %s, but lever last registered %s; an agent may have rewritten it. %s",
-			path.Join(jp, layout.ProjectMarker, layout.ProjectIDFile), id, prev, markerFix(jp, prev))
+			path.Join(jp, layout.ProjectMarker, projectmarker.ProjectIDFile), id, prev, markerFix(jp, prev))
 	}
 	return id, nil
 }
@@ -792,7 +793,7 @@ func (h *hubIdentity) pinnedTo(ctx context.Context, jp, want string) bool {
 
 func markerFix(jp, prev string) string {
 	return fmt.Sprintf("Restore %s as a directory holding a file %s with the line %s, or, to register the tree as a new project, "+
-		"remove .lever-state/hub-identity.json and run `lever apply --reset-hub-identity`", path.Join(jp, layout.ProjectMarker), layout.ProjectIDFile, prev)
+		"remove .lever-state/hub-identity.json and run `lever apply --reset-hub-identity`", path.Join(jp, layout.ProjectMarker), projectmarker.ProjectIDFile, prev)
 }
 
 func (h *hubIdentity) controllerLifecycle(ctx context.Context) bool {

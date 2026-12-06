@@ -24,7 +24,9 @@ version bump moves the block under the new version heading.
   step first, with the instance stopped: on the host, write the ID from `.scion/project-id` into
   a one-file `.scion` (`project-id: <id>`, `project-name: lever`, `project-slug: lever`) after
   moving the directory aside (see the operations guide, "Upgrading onto scion's directory
-  marker").
+  marker"). Until that first apply runs, scion refuses every lever command that drives an agent,
+  with an error naming its own broker repair, which does not reach lever's tree: run `lever up`
+  or `lever apply` first.
 
 ### Changed
 

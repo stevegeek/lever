@@ -23,8 +23,10 @@ func needMarkerTools(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
-	if out, err := exec.Command("mv", "--version").Output(); err != nil || !strings.Contains(string(out), "GNU") {
-		t.Skip("needs GNU coreutils")
+	for _, tool := range []string{"mv", "dd"} {
+		if out, err := exec.Command(tool, "--version").Output(); err != nil || !strings.Contains(string(out), "GNU") {
+			t.Skip("needs GNU coreutils")
+		}
 	}
 	if _, err := exec.LookPath("timeout"); err != nil {
 		t.Skip("no timeout(1)")
@@ -134,6 +136,17 @@ func TestReadProjectMarkerRefusesHostileShapes(t *testing.T) {
 		{"a path", func(t *testing.T, jp, _ string) { pmWrite(t, filepath.Join(jp, ".scion", "project-id"), "../x\n") }},
 		{"leading dash", func(t *testing.T, jp, _ string) { pmWrite(t, filepath.Join(jp, ".scion", "project-id"), "-x\n") }},
 		{"empty", func(t *testing.T, jp, _ string) { pmWrite(t, filepath.Join(jp, ".scion", "project-id"), "") }},
+		{"a NUL", func(t *testing.T, jp, _ string) { pmWrite(t, filepath.Join(jp, ".scion", "project-id"), "ab\x00cd\n") }},
+		{"a CR", func(t *testing.T, jp, _ string) { pmWrite(t, filepath.Join(jp, ".scion", "project-id"), pmID+"\r\n") }},
+		{"padded with newlines", func(t *testing.T, jp, _ string) {
+			pmWrite(t, filepath.Join(jp, ".scion", "project-id"), pmID+strings.Repeat("\n", 300)+"junk")
+		}},
+		{"a FIFO", func(t *testing.T, jp, _ string) {
+			pmMkdir(t, filepath.Join(jp, ".scion"))
+			if err := exec.Command("mkfifo", filepath.Join(jp, ".scion", "project-id")).Run(); err != nil {
+				t.Skip("no mkfifo")
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jp := pmTree(t)
@@ -361,7 +374,7 @@ func TestConvertMarkerScriptRenameTarget(t *testing.T) {
 	// test then swaps: run the tail of the script (from the rename) directly.
 	tail := convertMarkerScript[strings.Index(convertMarkerScript, "t=$(mktemp"):]
 	tail = strings.Replace(tail, `rm -f -- "$m" || { rm -rf -- "$t"; exit 2; }`, `:`, 1)
-	script := "set -u\numask 022\ncd -P -- \"$1\" || exit 2\nm=.scion\n" + tail
+	script := "set -u\numask 022\ncd -P -- \"$1\" || exit 2\nb=$(pwd -P)\nm=.scion\n" + tail
 	t.Run("empty directory", func(t *testing.T) {
 		jp := pmTree(t)
 		pmMkdir(t, filepath.Join(jp, ".scion"))

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
@@ -52,7 +53,7 @@ var (
 // agent can rewrite; and the agent cannot reach anything above its home, so
 // the path to it is not its to change.
 var homeScript = `set -u
-` + layout.ProjectShell + `ws=$1; agent=$2
+` + projectmarker.ProjectShell + `ws=$1; agent=$2
 home=${HOME:-}
 [ -n "$home" ] || { echo "HOME is not set in the jail" >&2; exit 2; }
 slug=$(lever_project_slug "$ws") || slug=

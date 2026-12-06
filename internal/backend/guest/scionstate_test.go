@@ -11,6 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 )
 
 func TestParseScionStateMarkerAndEntries(t *testing.T) {
@@ -20,7 +21,7 @@ func TestParseScionStateMarkerAndEntries(t *testing.T) {
 		t.Fatalf("MARKER 1 <id> must parse as present with the ID: %+v", st)
 	}
 	if len(st.Entries) != 3 || st.Entries[2] != (types.ScionProjectEntry{Name: "lever__d00dfeed"}) {
-		t.Fatalf("want 2 entries, got %d: %+v", len(st.Entries), st.Entries)
+		t.Fatalf("want 3 entries, got %d: %+v", len(st.Entries), st.Entries)
 	}
 	if st.Entries[0].Name != "lever__c857bb16" || st.Entries[0].WorkspacePath != "/lever" {
 		t.Fatalf("entry 0 wrong: %+v", st.Entries[0])
@@ -449,7 +450,7 @@ func TestMarkerStateScript(t *testing.T) {
 		t.Skip("no timeout(1)")
 	}
 	idFile := func(content string) func(t *testing.T, dir, m string) {
-		return func(t *testing.T, _, m string) { write(t, filepath.Join(m, layout.ProjectIDFile), content) }
+		return func(t *testing.T, _, m string) { write(t, filepath.Join(m, projectmarker.ProjectIDFile), content) }
 	}
 	for _, tc := range []struct {
 		name  string
@@ -467,7 +468,7 @@ func TestMarkerStateScript(t *testing.T) {
 		}, "MARKER 0"},
 		{"dangling symlink", func(t *testing.T, dir, m string) { mustLink(t, filepath.Join(dir, "nowhere"), m) }, "MARKER 0"},
 		{".scion links to a marker directory", func(t *testing.T, dir, m string) {
-			write(t, filepath.Join(dir, "d", layout.ProjectIDFile), testProjectID+"\n")
+			write(t, filepath.Join(dir, "d", projectmarker.ProjectIDFile), testProjectID+"\n")
 			mustLink(t, filepath.Join(dir, "d"), m)
 		}, "MARKER 0"},
 		{"project-id is a link", func(t *testing.T, dir, m string) {
@@ -475,13 +476,16 @@ func TestMarkerStateScript(t *testing.T) {
 			if err := os.Mkdir(m, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			mustLink(t, filepath.Join(dir, "id"), filepath.Join(m, layout.ProjectIDFile))
+			mustLink(t, filepath.Join(dir, "id"), filepath.Join(m, projectmarker.ProjectIDFile))
 		}, "MARKER 0"},
 		{"two lines", idFile(testProjectID + "\nx\n"), "MARKER 0"},
 		{"oversized", idFile(strings.Repeat("a", 129) + "\n"), "MARKER 0"},
 		{"a space", idFile("a b\n"), "MARKER 0"},
 		{"a path", idFile("../a\n"), "MARKER 0"},
 		{"non-ASCII letter", idFile("caf\u00e9\n"), "MARKER 0"},
+		{"a NUL", idFile("ab\x00cd\n"), "MARKER 0"},
+		{"a CR", idFile(testProjectID + "\r\n"), "MARKER 0"},
+		{"two trailing newlines", idFile(testProjectID + "\n\n"), "MARKER 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

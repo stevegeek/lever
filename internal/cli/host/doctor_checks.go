@@ -39,6 +39,7 @@ import (
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/webpush"
 )
@@ -667,13 +668,13 @@ func checkScionProject(st types.ScionProjectState, mountDest string) checkResult
 	for _, e := range guest.ScionRegistrations(st, mountDest) {
 		reg = append(reg, e.Name)
 	}
-	want, _ := layout.ProjectConfigsEntry(mountDest, st.ProjectID)
+	want, _ := projectmarker.ProjectConfigsEntry(mountDest, st.ProjectID)
 	switch {
 	case len(reg) == 0:
 		return checkResult{name, true, "no stale registration for " + mountDest, ""}
 	case !st.MarkerPresent:
 		return checkResult{name, false,
-			fmt.Sprintf("scion is registered for %s (%s) but the in-tree %s/%s marker is gone or unreadable — the signature of a bad teardown (a bare container kill instead of scion suspend/down)", mountDest, strings.Join(reg, ", "), mountDest, layout.ProjectMarker+"/"+layout.ProjectIDFile),
+			fmt.Sprintf("scion is registered for %s (%s) but the in-tree %s/%s marker is gone or unreadable — the signature of a bad teardown (a bare container kill instead of scion suspend/down)", mountDest, strings.Join(reg, ", "), mountDest, layout.ProjectMarker+"/"+projectmarker.ProjectIDFile),
 			fmt.Sprintf("in the jail, remove the stale registration(s) ~/.scion/project-configs/%s then run `lever apply`", braceList(reg))}
 	case len(reg) > 1:
 		return checkResult{name, false,
@@ -681,7 +682,7 @@ func checkScionProject(st types.ScionProjectState, mountDest string) checkResult
 			fmt.Sprintf("in the jail, keep %s and remove the rest under ~/.scion/project-configs/%s then run `lever apply`", cmp.Or(want, "one"), braceList(reg))}
 	case reg[0] != want:
 		return checkResult{name, false,
-			fmt.Sprintf("the in-tree %s/%s names project %s, whose registration %s is missing; scion has %s", mountDest, layout.ProjectMarker+"/"+layout.ProjectIDFile, st.ProjectID, cmp.Or(want, "?"), reg[0]),
+			fmt.Sprintf("the in-tree %s/%s names project %s, whose registration %s is missing; scion has %s", mountDest, layout.ProjectMarker+"/"+projectmarker.ProjectIDFile, st.ProjectID, cmp.Or(want, "?"), reg[0]),
 			"run `lever apply`, which registers the tree again (a suspended manager is then started fresh)"}
 	default:
 		return checkResult{name, true, "consistent (" + reg[0] + ")", ""}

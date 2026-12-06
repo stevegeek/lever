@@ -7,6 +7,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 )
 
 // projectSettingsGlob matches every project-configs registration's settings
@@ -19,7 +20,9 @@ const workspacePathOf = `grep -E '^` + layout.WorkspacePathKey + `:' "$s" 2>/dev
 // settings file SETTINGS belongs to the workspace $target. An entry named for
 // the workspace's slug ($slug, empty when lever cannot derive it) is one
 // (scion names entries <slug>__<short id>), and so is one an older scion
-// recorded with workspace_path $target, whatever its name.
+// recorded with workspace_path $target, whatever its name. Matching by name
+// claims any project of that slug, whatever its workspace: lever registers
+// only the tree in the jail, and its mount point names it.
 const registrationShell = `registered() {
   _rd=${1%/` + layout.SettingsRel + `}
   _rd=${_rd##*/}
@@ -33,7 +36,7 @@ const registrationShell = `registered() {
 
 // targetShell sets $target and $slug for registrationShell.
 func targetShell(wp string) string {
-	return layout.ProjectShell + registrationShell + `target=` + shellSingleQuote(wp) + `
+	return projectmarker.ProjectShell + registrationShell + `target=` + shellSingleQuote(wp) + `
 slug=$(lever_project_slug "$target") || slug=
 `
 }
@@ -60,11 +63,11 @@ done
 }
 
 // markerStateScript prints "MARKER 1 <id>" only for a marker directory holding
-// a valid project-id (layout.ProjectShell). A symlink an agent put in the
+// a valid project-id (projectmarker.ProjectShell). A symlink an agent put in the
 // tree is no marker: reading it as one would skip the re-init that removes
 // it.
 func markerStateScript(workspacePath string) string {
-	return layout.ProjectShell + `if id=$(lever_project_id ` + shellSingleQuote(workspacePath) + `); then echo "MARKER 1 $id"; else echo "MARKER 0"; fi`
+	return projectmarker.ProjectShell + `if id=$(lever_project_id ` + shellSingleQuote(workspacePath) + `); then echo "MARKER 1 $id"; else echo "MARKER 0"; fi`
 }
 
 // RemoveScionProjectConfigs removes every ~/.scion/project-configs
@@ -106,14 +109,14 @@ func scionProjectRegistered(st types.ScionProjectState, workspacePath string) bo
 	if len(reg) != 1 || !st.MarkerPresent {
 		return false
 	}
-	want, err := layout.ProjectConfigsEntry(workspacePath, st.ProjectID)
+	want, err := projectmarker.ProjectConfigsEntry(workspacePath, st.ProjectID)
 	return err == nil && reg[0].Name == want
 }
 
 // ScionRegistrations returns the entries of st that belong to workspacePath,
 // as registrationShell selects them.
 func ScionRegistrations(st types.ScionProjectState, workspacePath string) []types.ScionProjectEntry {
-	prefix, err := layout.ProjectEntryPrefix(workspacePath)
+	prefix, err := projectmarker.ProjectEntryPrefix(workspacePath)
 	var reg []types.ScionProjectEntry
 	for _, e := range st.Entries {
 		if e.WorkspacePath == workspacePath || err == nil && strings.HasPrefix(e.Name, prefix) {
@@ -133,7 +136,7 @@ func parseScionState(out string) types.ScionProjectState {
 		}
 		switch f[0] {
 		case "MARKER":
-			st.MarkerPresent = len(f) == 3 && f[1] == "1" && layout.ValidProjectID(f[2])
+			st.MarkerPresent = len(f) == 3 && f[1] == "1" && projectmarker.ValidProjectID(f[2])
 			st.ProjectID = ""
 			if st.MarkerPresent {
 				st.ProjectID = f[2]

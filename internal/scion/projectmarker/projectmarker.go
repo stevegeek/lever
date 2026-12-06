@@ -1,4 +1,12 @@
-package layout
+// Package projectmarker is lever's record of scion's project marker: the
+// directory scion init makes in a project's workspace (<workspace>/.scion,
+// layout.ProjectMarker; pkg/config/init.go initInRepoProject) holding
+// ProjectIDFile, agents/ and templates/, and the project-configs entry the ID
+// names. scion refuses a regular file at layout.ProjectMarker
+// (pkg/config/paths.go RetiredMarkerError): older scions wrote the marker as
+// one YAML file, which lever converts. Like layout, it is pure data and pure
+// functions. It is kept out of layout, which the in-jail binaries import.
+package projectmarker
 
 import (
 	"fmt"
@@ -6,9 +14,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/stevegeek/lever/internal/scion/layout"
 )
 
-// ProjectIDFile is the file in ProjectMarker that names the project's local
+// ProjectIDFile is the file in the marker directory that names the project's local
 // ID, one line ending in a newline (pkg/projectkeys/config.go ProjectIDFile,
 // pkg/config/project_marker.go writeProjectIDInDir). scion trims the content
 // and refuses an ID outside ValidProjectID. Settings and agent homes live in
@@ -37,6 +47,11 @@ func ValidProjectID(id string) bool { return projectIDPattern.MatchString(id) }
 // isAlreadySlug accepts, and what Slugify returns unchanged.
 var projectSlugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
+// IsCanonicalSlug reports whether s is a slug Slugify returns unchanged.
+func IsCanonicalSlug(s string) bool {
+	return len(s) <= maxSlugLen && projectSlugPattern.MatchString(s)
+}
+
 // maxSlugLen is pkg/api/slug.go MaxSlugLength.
 const maxSlugLen = 63
 
@@ -49,7 +64,7 @@ const maxSlugLen = 63
 // mount point never is.
 func ProjectSlug(workspace string) (string, error) {
 	base := path.Base(path.Clean(workspace))
-	if len(base) > maxSlugLen || !projectSlugPattern.MatchString(base) {
+	if !IsCanonicalSlug(base) {
 		return "", fmt.Errorf("the workspace %s has a base name scion would rewrite into its project slug; lever needs a name of lowercase letters, digits and single inner dashes", workspace)
 	}
 	return base, nil
@@ -102,20 +117,29 @@ const (
 // tree is the manager's workspace, so an agent can put anything there: a
 // .scion that is a link or not a directory, or a project-id that is a link
 // or not a regular file, is no marker. .scion is entered with cd -P and the
-// directory entered checked, so a swap after the test is not followed, and
-// the read is bounded in size and time (a FIFO swapped in would block).
-// Content that is not one valid ID is refused.
+// directory entered checked, so a swap after the test is not followed.
+// project-id is opened with O_NOFOLLOW and O_NONBLOCK, so a link or a FIFO
+// swapped in after the test is not read either. Only scion's own form is
+// accepted, one valid ID with at most one newline after it: a NUL or CR is
+// mapped to a refused character, since command substitution would drop or
+// keep them where scion's whole-file read refuses the ID.
 //
 // lever_project_slug WS prints ProjectSlug(WS), or fails.
+//
+// Both need GNU coreutils (dd's iflag, timeout), as the jail has.
 var ProjectShell = `lever_project_id() {
   _lp_id=$( (
     cd -P -- "$1" 2>/dev/null || exit 1
     _lp_b=$(pwd -P)
-    [ -d ` + ProjectMarker + ` ] && [ ! -L ` + ProjectMarker + ` ] || exit 1
-    cd -P -- ` + ProjectMarker + ` 2>/dev/null && [ "$(pwd -P)" = "${_lp_b%/}/` + ProjectMarker + `" ] || exit 1
+    [ -d ` + layout.ProjectMarker + ` ] && [ ! -L ` + layout.ProjectMarker + ` ] || exit 1
+    cd -P -- ` + layout.ProjectMarker + ` 2>/dev/null && [ "$(pwd -P)" = "${_lp_b%/}/` + layout.ProjectMarker + `" ] || exit 1
     [ -f ` + ProjectIDFile + ` ] && [ ! -L ` + ProjectIDFile + ` ] || exit 1
-    timeout 10 head -c 256 -- ` + ProjectIDFile + `
+    timeout 10 dd if=` + ProjectIDFile + ` iflag=nofollow,nonblock bs=` + strconv.Itoa(maxProjectIDLen+2) + ` count=1 2>/dev/null | tr '\000\r' '##' || exit 1
+    echo x
   ) ) || return 1
+  _lp_id=${_lp_id%x}
+  _lp_id=${_lp_id%'
+'}
   case $_lp_id in
     ''|[!` + shellIDChars + `]*|*[!` + shellIDChars + `._-]*) return 1 ;;
   esac

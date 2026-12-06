@@ -72,10 +72,17 @@ scion's project registration needs. The fence:
   pins are those paths and their ancestors, so no lever mount covers `.scion` read-write either.
   A worker dir the manager swaps for a link to `.scion` (or into it) is refused at every worker
   start, resume and re-enrol bounce: the broker resolves the workspace's real path and refuses one
-  with a `.scion` component, whatever `manager.read_only` says. **Limit:** without
-  `manager.read_only`, shared folders or templates, worker dirs are not pinned in the manager, so a
-  swap made between that check and the guest's mount is not caught; with any of them set, the pins
-  and the broker's no-link rule close it.
+  with a `.scion` component, whatever `manager.read_only` says. Without `manager.read_only`, shared
+  folders or templates, worker dirs are not pinned in the manager, so a swap made between that check
+  and the guest's mount gets past it; with any of them set, the pins and the broker's no-link rule
+  close it. So once the worker runs, after every start, resume and re-enrol bounce, the broker also
+  reads the worker container's mounts from the guest's kernel (its mount table, where a bind's
+  source shows with every link resolved, from outside the container) and stops at once a worker
+  that mounts `.scion` or anything in it, case-folded, or whose mounts it cannot read; the record is
+  kept and the refusal names the tree's `.scion` for the operator to check. **Limit:** in the
+  seconds between the container's start and that check, such a worker can write `.scion`. Planted
+  templates, harness-configs or settings are then refused at the next manager create or resume
+  (below).
 - The host can still write the tree. Every manager create and resume refuses a tree whose `.scion`
   holds `templates/` entries, `harness-configs/` entries or a settings file, and names them. lever
   refuses rather than deletes: it cannot tell an operator's file from a planted one, and a delete

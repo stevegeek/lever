@@ -1716,3 +1716,124 @@ func TestWorkerWorkspaceRefusesScionConfig(t *testing.T) {
 		t.Fatalf("an in-tree link elsewhere: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// The check after the start, from the guest's kernel: a worker whose
+// container mounts .scion (its dir swapped for a link between lever's
+// pre-start check and scion's mount) is stopped at once and refused, with
+// its record kept; so is one whose mounts cannot be read.
+func TestWorkerStopsWhenItMountsScionConfig(t *testing.T) {
+	mounted := func(context.Context, string) ([]string, error) { return []string{"/workspace"}, nil }
+	unreadable := func(context.Context, string) ([]string, error) { return nil, errors.New("cannot read") }
+	down := func(context.Context, string) ([]string, error) { return nil, fmt.Errorf("%w: gone", ErrContainerDown) }
+	for _, tc := range []struct {
+		name  string
+		phase string
+		check func(context.Context, string) ([]string, error)
+		code  int
+		want  string
+	}{
+		{"start, mounted", "", mounted, http.StatusForbidden, "mounted scion's project configuration"},
+		{"resume, mounted", "stopped", mounted, http.StatusForbidden, "mounted scion's project configuration"},
+		{"already coming up, mounted", "starting", mounted, http.StatusForbidden, "mounted scion's project configuration"},
+		{"start, unreadable", "", unreadable, http.StatusBadGateway, "could not confirm"},
+		{"resume, unreadable", "stopped", unreadable, http.StatusBadGateway, "could not confirm"},
+		// Live by the hub but no process to read: not let through.
+		{"start, down after reading live", "", down, http.StatusBadGateway, "could not confirm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(tree, "workers", "worker"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker",
+				HostWorkspace: filepath.Join(tree, "workers", "worker"),
+				TicketDir:     "/run/user/501/lever/tickets/worker", Image: "img:1"}
+			agents := map[string][]scion.Agent{}
+			if tc.phase != "" {
+				agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: tc.phase}}
+			}
+			rt := &fakeRuntime{agents: agents}
+			var buf bytes.Buffer
+			var asked []string
+			b := New(testConfig(t, withAudit(&buf), withManager("test-manager", ""), withRuntime(rt, spec),
+				func(c *Config) {
+					c.Dispatch.Tree = tree
+					c.Dispatch.ScionConfigMounts = func(ctx context.Context, w string) ([]string, error) {
+						asked = append(asked, w)
+						return tc.check(ctx, w)
+					}
+				}))
+			body := `{"worker":"worker","task":"do it"}`
+			if tc.phase != "" {
+				body = `{"worker":"worker"}`
+			}
+			rec := callWorker(t, b, "/worker/start", body, "test-manager")
+			if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("status = %d (%s), want %d naming %q", rec.Code, rec.Body.String(), tc.code, tc.want)
+			}
+			if len(asked) != 1 || asked[0] != "worker" {
+				t.Fatalf("checked %q, want the worker once", asked)
+			}
+			if len(rt.stopped) != 1 || rt.stopped[0] != "worker" {
+				t.Fatalf("SECURITY: the worker was not stopped; stopped=%v", rt.stopped)
+			}
+			if len(rt.purged) != 0 {
+				t.Fatalf("the record must be kept; purged=%v", rt.purged)
+			}
+			if !strings.Contains(buf.String(), "it was stopped") {
+				t.Fatalf("the stop must be audited; log=%s", buf.String())
+			}
+		})
+	}
+	// A worker the check clears runs, and nothing is stopped.
+	tree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tree, "workers", "worker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: filepath.Join(tree, "workers", "worker"),
+		TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1"}
+	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	b := New(testConfig(t, withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) {
+		c.Dispatch.Tree = tree
+		c.Dispatch.ScionConfigMounts = func(context.Context, string) ([]string, error) { return nil, nil }
+	}))
+	if rec := callWorker(t, b, "/worker/start", `{"worker":"worker","task":"do it"}`, "test-manager"); rec.Code != http.StatusOK || len(rt.stopped) != 0 {
+		t.Fatalf("a clean worker: %d %s, stopped=%v", rec.Code, rec.Body.String(), rt.stopped)
+	}
+}
+
+// The healer's bounce is checked the same way once the worker runs.
+func TestReenrolBounceStopsAWorkerMountingScionConfig(t *testing.T) {
+	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
+	var buf bytes.Buffer
+	_, _, b := strictTree(t, rt, &buf)
+	b.scionConfigMounts = func(context.Context, string) ([]string, error) { return []string{"/workspace"}, nil }
+	if _, ok := b.bounceForReenrol(context.Background(), "worker", "worker"); ok {
+		t.Fatal("a bounce whose worker mounts .scion must not count as healed")
+	}
+	if len(rt.resumed) != 1 || len(rt.stopped) != 1 {
+		t.Fatalf("resumed=%v stopped=%v, want the resume then the stop", rt.resumed, rt.stopped)
+	}
+	if !strings.Contains(buf.String(), "mounts scion's project configuration") {
+		t.Fatalf("the stop must be audited; log=%s", buf.String())
+	}
+}
+
+// A container that is down passes only when the caller's own liveness wait
+// failed too.
+func TestStopIfScionConfigMountedDown(t *testing.T) {
+	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	var buf bytes.Buffer
+	_, spec, b := strictTree(t, rt, &buf)
+	b.scionConfigMounts = func(context.Context, string) ([]string, error) { return nil, fmt.Errorf("%w: gone", ErrContainerDown) }
+	if err := b.stopIfScionConfigMounted(context.Background(), spec, true); err != nil || len(rt.stopped) != 0 {
+		t.Fatalf("down with downOK: %v, stopped=%v", err, rt.stopped)
+	}
+	if err := b.stopIfScionConfigMounted(context.Background(), spec, false); err == nil || len(rt.stopped) != 1 {
+		t.Fatalf("down without downOK: %v, stopped=%v", err, rt.stopped)
+	}
+	b.scionConfigMounts = func(context.Context, string) ([]string, error) { return []string{"/workspace"}, nil }
+	if err := b.stopIfScionConfigMounted(context.Background(), spec, true); err == nil || len(rt.stopped) != 2 {
+		t.Fatalf("a mount is never let through: %v, stopped=%v", err, rt.stopped)
+	}
+}

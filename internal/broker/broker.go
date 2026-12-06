@@ -295,6 +295,13 @@ type DispatchConfig struct {
 	// text). A recycle refuses a running one. nil ⇒ only the hub record is
 	// read.
 	ContainerRunning func(ctx context.Context, worker string) (bool, error)
+	// ScionConfigMounts names the mount points in the worker's running
+	// container that show the tree's .scion or anything in it, read from the
+	// guest's kernel (jail.ContainerMountsInside). Every start, resume and
+	// re-enrol bounce checks it once the worker runs, and stops a worker it
+	// names or cannot be read for. An error wrapping ErrContainerDown says
+	// the container has no process. nil ⇒ not checked (tests).
+	ScionConfigMounts func(ctx context.Context, worker string) ([]string, error)
 	// ContainerStranded reports whether podman lists the worker's container as
 	// created in an earlier guest boot (jail.ContainerStrandedCreated): a guest
 	// killed between podman's create and start leaves one that nothing starts.
@@ -450,6 +457,7 @@ type Broker struct {
 	ticketStager        TicketStager
 	purger              WorkerPurger
 	containerRunning    func(ctx context.Context, worker string) (bool, error)
+	scionConfigMounts   func(ctx context.Context, worker string) ([]string, error)
 	containerStranded   func(ctx context.Context, worker string) (bool, error)
 	removeStranded      func(ctx context.Context, worker string) (bool, error)
 	recycleRate         *rateWindow // recycles per worker
@@ -627,6 +635,7 @@ func New(c Config) *Broker {
 		ticketStager:        d.Tickets,
 		purger:              d.Purge,
 		containerRunning:    d.ContainerRunning,
+		scionConfigMounts:   d.ScionConfigMounts,
 		containerStranded:   d.ContainerStranded,
 		removeStranded:      d.RemoveStranded,
 		recycleRate:         newRateWindow(recycleRateLimit),

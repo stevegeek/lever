@@ -528,7 +528,7 @@ func (b *Broker) refuseReadOnlyOverlap(worker, rel string) error {
 // The bind source is resolved again at every container start, so this runs
 // on every start and resume. Without worker pins (manager.read_only, shared
 // folders or templates unset) a swap between this check and the guest's
-// mount is not caught.
+// mount is caught only once the worker runs (stopIfScionConfigMounted).
 func (b *Broker) refuseScionConfigWorkspace(spec WorkerSpec) error {
 	if b.tree == "" {
 		return nil
@@ -551,6 +551,61 @@ func (b *Broker) refuseScionConfigWorkspace(spec WorkerSpec) error {
 		}
 	}
 	return nil
+}
+
+// ErrContainerDown: the worker's container has no process to check.
+var ErrContainerDown = errors.New("the worker's container is not running")
+
+// errScionConfigMounted marks a worker stopped for mounting the tree's .scion.
+var errScionConfigMounted = errors.New("mounts scion's project configuration")
+
+// stopIfScionConfigMounted is the check after a start or resume, from the
+// guest's kernel. The checks before it resolve the workspace seconds before
+// scion's mount, and with no worker pins (manager.read_only, shared folders
+// and templates unset) nothing stops the manager swapping the worker dir for
+// a link to .scion in between, which would give the worker .scion
+// read-write. A worker the check names is stopped at once, and so is one the
+// check cannot read, except that a container that is down is let through
+// when downOK (the caller's liveness wait failed too, and says so). The
+// record is kept either way.
+func (b *Broker) stopIfScionConfigMounted(ctx context.Context, spec WorkerSpec, downOK bool) error {
+	if b.scionConfigMounts == nil {
+		return nil
+	}
+	hits, err := b.scionConfigMounts(ctx, spec.Name)
+	if err == nil && len(hits) == 0 || downOK && errors.Is(err, ErrContainerDown) {
+		return nil
+	}
+	why := fmt.Errorf("worker %q: lever could not read its running container's mounts to confirm scion's project configuration is not among them: %w", spec.Name, err)
+	if err == nil {
+		why = fmt.Errorf("worker %q %w (%s) at %q in its running container", spec.Name, errScionConfigMounted, scionConfigDir, hits)
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scionConfigStopTimeout)
+	defer cancel()
+	if serr := b.runtime.Stop(sctx, spec.Name, b.instanceProject); serr != nil {
+		return fmt.Errorf("%w; stopping it failed: %v", why, serr)
+	}
+	return fmt.Errorf("%w; it was stopped", why)
+}
+
+// scionConfigStopTimeout bounds that stop, which must outlive a caller that
+// went away.
+const scionConfigStopTimeout = 2 * time.Minute
+
+// refuseScionConfigMounted answers a stopIfScionConfigMounted refusal.
+func (b *Broker) refuseScionConfigMounted(w http.ResponseWriter, spec WorkerSpec, actor, verb string, err error) {
+	stopped := "lever stopped it"
+	if strings.Contains(err.Error(), "stopping it failed") {
+		stopped = "lever could not stop it, so the operator must (`lever worker stop " + spec.Name + "`)"
+	}
+	if errors.Is(err, errScionConfigMounted) {
+		b.audit("worker", actor, "deny", verb+" "+spec.Name+": "+err.Error())
+		refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker "+spec.Name+"'s running container mounted scion's project configuration ("+scionConfigDir+"), most likely because its workspace directory was replaced by a symbolic link after lever checked it; "+stopped+" and kept the record. "+
+			"The operator should check the tree's "+scionConfigDir+" for anything lever did not write and the worker's directory "+spec.WorkspaceSubdir+" before starting it again", http.StatusForbidden)
+		return
+	}
+	b.audit("worker", actor, "error", verb+" "+spec.Name+": "+err.Error())
+	refuse(w, ReasonRuntimeError, "runtime error: lever could not confirm that worker "+spec.Name+"'s running container does not mount scion's project configuration, so "+stopped+" and kept the record. Try again; if it persists, the operator should run `lever doctor`", http.StatusBadGateway)
 }
 
 // scionConfigDir is scion's in-tree project configuration directory.
@@ -749,7 +804,12 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 	if comingUp(phase) {
 		// Already coming up: a fresh ticket would replace the one the booting
 		// worker is about to spend. Only wait.
-		if err := b.waitWorkerLive(ctx, spec); err != nil {
+		err := b.waitWorkerLive(ctx, spec)
+		if merr := b.stopIfScionConfigMounted(ctx, spec, err != nil); merr != nil {
+			b.refuseScionConfigMounted(w, spec, actor, "resume", merr)
+			return
+		}
+		if err != nil {
 			b.audit("worker", actor, "error", "resume "+spec.Name+" (already "+phase+"): "+err.Error())
 			refuse(w, ReasonNotLive, err.Error()+". "+b.purgeHint(spec.Name), http.StatusBadGateway)
 			return
@@ -863,7 +923,12 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 			b.audit("worker", actor, "error", "resume "+spec.Name+": session record: "+err.Error())
 		}
 	}
-	if err := b.waitWorkerLive(ctx, spec); err != nil {
+	err = b.waitWorkerLive(ctx, spec)
+	if merr := b.stopIfScionConfigMounted(ctx, spec, err != nil); merr != nil {
+		b.refuseScionConfigMounted(w, spec, actor, "resume", merr)
+		return
+	}
+	if err != nil {
 		b.audit("worker", actor, "error", "resume "+spec.Name+": "+err.Error())
 		refuse(w, ReasonNotLive, err.Error()+". "+b.purgeHint(spec.Name), http.StatusBadGateway)
 		return
@@ -1089,7 +1154,12 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 			b.audit("worker", actor, "error", "start "+spec.Name+": session record: "+err.Error())
 		}
 	}
-	if err := b.waitWorkerLive(ctx, spec); err != nil {
+	err = b.waitWorkerLive(ctx, spec)
+	if merr := b.stopIfScionConfigMounted(ctx, spec, err != nil); merr != nil {
+		b.refuseScionConfigMounted(w, spec, actor, "start", merr)
+		return
+	}
+	if err != nil {
 		b.audit("worker", actor, "error", "start "+spec.Name+": "+err.Error())
 		refuse(w, ReasonNotLive, err.Error(), http.StatusBadGateway)
 		return

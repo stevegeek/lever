@@ -508,6 +508,8 @@ func TestIsRefusedByHub(t *testing.T) {
 		`failed to start agent via Hub: conflict: agent "m" already exists in this project (status: 409)`,
 		`failed to suspend agent via Hub: forbidden: Insufficient permissions (status: 403)`,
 		`Missing required scope: agent:lifecycle`,
+		`failed to start agent via Hub: conflict: agent "m" is currently stopping; wait for it to finish stopping and retry 'scion resume m' (status: 409)`,
+		`conflict: agent "m" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force m' to recover (status: 409, request: abc)`,
 	} {
 		if !IsRefusedByHub(errors.New(s)) {
 			t.Errorf("IsRefusedByHub(%q) = false", s)
@@ -644,5 +646,37 @@ func TestIsExistsResumable(t *testing.T) {
 	}
 	if IsExistsResumable(nil) {
 		t.Error("nil")
+	}
+}
+
+// The hub's phase refusals of a resume (scion a13b247a), exactly as it words
+// them, on the line that carries the 409.
+func TestIsResumeTransitional(t *testing.T) {
+	for _, s := range []string{
+		`scion resume m: failed to start agent via Hub: conflict: agent "m" is currently stopping; wait for it to finish stopping and retry 'scion resume m' (status: 409)`,
+		`conflict: agent "m" is currently starting; wait for the transition to complete before resuming (status: 409)`,
+		`conflict: agent "m" is currently cloning; wait for the transition to complete before resuming (status: 409, request: r1)`,
+		`conflict: agent "m" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force m' to recover (status: 409)`,
+		"WARN something\nCONFLICT: AGENT \"M\" IS CURRENTLY STOPPING; WAIT FOR IT TO FINISH STOPPING AND RETRY (STATUS: 409)",
+	} {
+		if !IsResumeTransitional(errors.New(s)) {
+			t.Errorf("IsResumeTransitional(%q) = false", s)
+		}
+	}
+	for _, s := range []string{
+		// The phrase without a 409 on its line: an agent can put text into
+		// scion's output, but not the hub's status.
+		`agent "m" is currently stopping; wait for it to finish stopping`,
+		"agent \"m\" is currently stopping; wait for it to finish stopping\nother: x (status: 409)",
+		`conflict: agent "m" already exists in this project (status: 409)`,
+		`conflict: agent "m" is already running; --force only applies to agents in the error phase (status: 409)`,
+		`internal: agent "m" is currently stopping; wait for it to finish stopping (status: 500)`,
+	} {
+		if IsResumeTransitional(errors.New(s)) {
+			t.Errorf("IsResumeTransitional(%q) = true", s)
+		}
+	}
+	if IsResumeTransitional(nil) {
+		t.Error("IsResumeTransitional(nil) = true")
 	}
 }

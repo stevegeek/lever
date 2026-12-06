@@ -1065,6 +1065,28 @@ func TestResumeTaskArgv(t *testing.T) {
 	}
 }
 
+// A resume with a task that finds the record running exits 0 (scion
+// a13b247a): the hub drops the task and warns, which must fail ResumeTask.
+func TestResumeTaskOnRunningRecordFails(t *testing.T) {
+	for name, res := range map[string]proc.Result{
+		"warning": {Stdout: "Agent 'm' is already running.\nAgent Slug: m\nPhase: running\n",
+			Stderr: "Warning: agent is already running; task was not applied (use 'scion message' to send a task to a running agent)\n"},
+		"no warning": {Stdout: "Agent 'm' is already running.\nAgent Slug: m\n"},
+	} {
+		f := proc.NewFakeRunner()
+		f.Script("scion", res)
+		err := New(f, Options{}).ResumeTask(context.Background(), "m", "/g/m", "boot")
+		if !errors.Is(err, ErrTaskNotApplied) {
+			t.Errorf("%s: err %v; want ErrTaskNotApplied", name, err)
+		}
+	}
+	f := proc.NewFakeRunner()
+	f.Script("scion", proc.Result{Stdout: "Agent 'm' resumed via Hub.\nAgent Slug: m\nPhase: running\n"})
+	if err := New(f, Options{}).ResumeTask(context.Background(), "m", "/g/m", "boot"); err != nil {
+		t.Fatalf("a resumed record: %v", err)
+	}
+}
+
 func TestListOversizedIsAgentListTooLarge(t *testing.T) {
 	r := &cappedRunner{}
 	_, err := New(r, Options{}).List(context.Background(), "proj")

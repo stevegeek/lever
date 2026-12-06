@@ -31,6 +31,22 @@ version bump moves the block under the new version heading.
   24.04 guest rejects, so agents there need podman 5 or a newer passt. `lever doctor`'s agent
   network row accepts scion's `pasta:` modes and names slirp4netns as a loopback exposure.
 
+### Fixed
+
+- **A resume the hub refuses for the record's phase no longer reads as a broken worker.** At
+  this pin the hub answers a resume of a record that is stopping, starting, cloning or in phase
+  `error` with its own 409 for each, in place of "already exists in this project", and a stop now
+  records `stopping` before it reaches the broker, so that window is common. lever matched only
+  the old text, so `lever worker resume` and the manager's resume answered `runtime-error` with a
+  hint to purge a healthy record, and `lever up` reported a failed resume. Both now treat it as
+  the hub's refusal: the worker verbs answer `busy` (exit `75`, try again shortly) and `lever up`
+  keeps its hub-refused answer. The old text is still matched.
+- **A resume with a task that finds the agent running fails.** The hub now answers such a
+  resume with success and drops the task, with only a warning. lever's resume into a new session
+  with a task (a worker's `new-session`, the manager's boot prompt) now treats that warning as a
+  failure: a worker resume answers `hub-refused` instead of reporting a new session that never
+  began.
+
 ## [1.0.0-beta.15] - 2026-11-30
 
 ### Upgrade

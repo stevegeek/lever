@@ -2191,6 +2191,9 @@ func TestCheckAgentNetwork(t *testing.T) {
 	}{
 		{"all pasta", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "pasta", "proj--w2": "pasta"}), true, "3 agent container(s) run pasta", ""},
 		{"slirp4netns manager (lever#35)", fleet, modesOf(map[string]string{"cm": "slirp4netns", "c1": "pasta"}), false, "assistant (slirp4netns)", "`lever stop` and `lever up`"},
+		{"scion's pasta options are pasta", fleet, modesOf(map[string]string{"cm": "pasta:--map-host-loopback,169.254.1.2", "c1": "pasta", "proj--w2": "pasta:--map-host-loopback,169.254.1.2"}), true, "3 agent container(s) run pasta", ""},
+		{"scion's slirp4netns loopback is refused", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "slirp4netns:allow_host_loopback=true"}), false, "w1 (slirp4netns:allow_host_loopback=true)", "remove the slirp4netns package"},
+		{"pasta lookalike", fleet, modesOf(map[string]string{"cm": "pastax", "c1": "pasta"}), false, "assistant (pastax)", "`lever apply`"},
 		{"host network worker by container name", fleet, modesOf(map[string]string{"cm": "pasta", "proj--w2": "host"}), false, "w2 (host)", "recreates"},
 		{"no containers", fleet, modesOf(nil), true, "no agent containers", ""},
 		{"inspect failure is not a finding", fleet, modesOf(map[string]string{"cm": "pasta"}, "c1"), true, "could not inspect w1", ""},

@@ -123,7 +123,7 @@ func (g Guest) EnsureRuntimes(ctx context.Context, runUser string) error {
 	// curl (in-jail hub calls), netcat-openbsd (the remote-access proxy's jail
 	// dial) and passt (only a Recommends of Ubuntu's podman; agents need it to
 	// reach the hub) are named so a future base image cannot silently drop one.
-	if err := root(`dpkg -s uidmap dbus-user-session fuse-overlayfs slirp4netns passt curl netcat-openbsd iptables podman >/dev/null 2>&1 || { DEBIAN_FRONTEND=noninteractive apt-get update -qq && apt-get install -y -qq uidmap dbus-user-session fuse-overlayfs slirp4netns passt curl netcat-openbsd iptables podman; }`); err != nil {
+	if err := root(`dpkg -s uidmap dbus-user-session fuse-overlayfs passt curl netcat-openbsd iptables podman >/dev/null 2>&1 || { DEBIAN_FRONTEND=noninteractive apt-get update -qq && apt-get install -y -qq uidmap dbus-user-session fuse-overlayfs passt curl netcat-openbsd iptables podman; }`); err != nil {
 		return fmt.Errorf("apt prereqs: %w", err)
 	}
 	// Ubuntu >= 23.10 sets kernel.apparmor_restrict_unprivileged_userns=1,

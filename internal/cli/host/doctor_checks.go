@@ -1254,8 +1254,13 @@ type netModeLister func(ctx context.Context, ref string) (string, error)
 // checkAgentNetwork finds agent containers not in their own pasta netns. On
 // podman 4.9 a container created without lever's drop-in runs slirp4netns,
 // where host.containers.internal resolves to the guest's own address, which
-// LEVER_EGRESS drops, so the agent cannot reach the hub. The mode is fixed at
-// create; a stop and an up recreate the container and keep the conversation.
+// LEVER_EGRESS drops, so the agent cannot reach the hub. scion itself puts an
+// agent on slirp4netns:allow_host_loopback=true on podman before 5 when
+// slirp4netns is installed, which reaches the hub but exposes the guest's
+// loopback outside lever's pasta setup; that is a finding too. scion passes
+// its own pasta options (pasta:--map-host-loopback,...), so a pasta: mode is
+// pasta. The mode is fixed at create; a stop and an up recreate the container
+// and keep the conversation.
 func checkAgentNetwork(ctx context.Context, project string, agents []string, forceHost bool, list agentLister, modes netModeLister) checkResult {
 	const check = "agent network"
 	if forceHost {
@@ -1270,7 +1275,7 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 		return checkResult{check, true, "not checked (could not list agents): " + firstLine(err.Error()), ""}
 	}
 	var wrong, unchecked []string
-	checked := 0
+	checked, slirp := 0, false
 	for _, name := range agents {
 		a := scionpkg.FindAgent(records, name)
 		if a == nil {
@@ -1289,14 +1294,21 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 			continue
 		}
 		checked++
-		if mode != "pasta" {
+		if !isPastaNetworkMode(mode) {
 			wrong = append(wrong, name+" ("+mode+")")
+			if strings.HasPrefix(mode, "slirp4netns") {
+				slirp = true
+			}
 		}
 	}
 	if len(wrong) > 0 {
-		return checkResult{check, false,
-			fmt.Sprintf("agent %s not in its own pasta netns: it cannot reach the hub at host.containers.internal", braceList(wrong)),
-			"run `lever apply` (writes the pasta drop-in), then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"}
+		detail := fmt.Sprintf("agent %s not in its own pasta netns: it cannot reach the hub at host.containers.internal", braceList(wrong))
+		fix := "run `lever apply` (writes the pasta drop-in), then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"
+		if slirp {
+			detail = fmt.Sprintf("agent %s not in its own pasta netns: on slirp4netns it cannot reach the hub, or, with allow_host_loopback, reaches the guest's whole loopback outside lever's pasta setup", braceList(wrong))
+			fix = "remove the slirp4netns package in the guest (scion prefers it over pasta on podman before 5), run `lever apply`, then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"
+		}
+		return checkResult{check, false, detail, fix}
 	}
 	if len(unchecked) > 0 {
 		return checkResult{check, true, fmt.Sprintf("could not inspect %s", braceList(unchecked)), ""}
@@ -1305,6 +1317,12 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 		return checkResult{check, true, "no agent containers to check", ""}
 	}
 	return checkResult{check, true, fmt.Sprintf("%d agent container(s) run pasta", checked), ""}
+}
+
+// isPastaNetworkMode reports whether a container's HostConfig.NetworkMode is
+// pasta, bare or with the options scion adds for host loopback.
+func isPastaNetworkMode(mode string) bool {
+	return mode == "pasta" || strings.HasPrefix(mode, "pasta:")
 }
 
 type mountLister func(ctx context.Context, ref string) ([]string, error)

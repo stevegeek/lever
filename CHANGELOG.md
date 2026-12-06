@@ -18,6 +18,19 @@ version bump moves the block under the new version heading.
   and need no setting. `lever doctor`'s experiments row names the pin. Host-side only: run
   `lever apply`.
 
+### Security
+
+- **Agents never run on slirp4netns.** At this pin scion sets the network of every rootless podman
+  agent whose hub endpoint names `host.containers.internal`, which is every lever agent. On podman
+  5 it passes `pasta:--map-host-loopback,169.254.1.2`, the mapping lever's drop-in already sets. On
+  podman before 5 it picks `slirp4netns:allow_host_loopback=true` whenever slirp4netns is
+  installed, which would put agents on slirp4netns with the guest's loopback exposed. lever no
+  longer installs slirp4netns, and `lever apply` refuses a guest with podman before 5 (or an
+  unreadable podman version) while it is installed: remove the package in the guest. On such a
+  guest scion passes `--map-host-loopback` even without slirp4netns, which the pasta of an Ubuntu
+  24.04 guest rejects, so agents there need podman 5 or a newer passt. `lever doctor`'s agent
+  network row accepts scion's `pasta:` modes and names slirp4netns as a loopback exposure.
+
 ## [1.0.0-beta.15] - 2026-11-30
 
 ### Upgrade

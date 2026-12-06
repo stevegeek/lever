@@ -27,6 +27,18 @@ version bump moves the block under the new version heading.
   marker"). Until that first apply runs, scion refuses every lever command that drives an agent,
   with an error naming its own broker repair, which does not reach lever's tree: run `lever up`
   or `lever apply` first.
+- **Jail ABI 23.** The agent image carries sciontool (and, in the slim image, scion) built from the
+  scion pin, which moved to `493f962f`, and lever's in-jail code changed. Rebuild the agent image
+  and run `lever up --fresh --keep-conversation`.
+- **The hub database migrates one way.** The new hub rewrites its database on first boot (among
+  other changes it drops columns an older scion reads), and lever keeps no copy of it. Back up the
+  state directory's hub database while the instance is stopped if you may want to go back to an
+  older lever; otherwise going back needs a fresh hub (`lever apply --reset-hub-identity`) as well
+  as the marker's reverse step above.
+- **Guests on Ubuntu 24.04 (podman 4.9) cannot run agents on this pin.** scion now sets every
+  lever agent's network itself, with options that guest's pasta rejects (see Security). Guests
+  lever creates are Ubuntu 26.04 with podman 5; an older instance on a 24.04 guest must be
+  recreated on a current one (`lever destroy` and `lever up`, after a tree backup).
 
 ### Changed
 

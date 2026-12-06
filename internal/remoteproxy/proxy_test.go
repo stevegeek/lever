@@ -1084,6 +1084,24 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 		{"GET", "/api/v1/projects/p1/github", false},
 		{"GET", "/api/v1/projects/p1/git-identity", false},
 		{"GET", "/api/v1/projects/p1/agents", false},
+		// scion 493f962f, refused as defence in depth.
+		{"POST", "/api/v1/agents/a1/acknowledge-mounts", true},
+		{"POST", "/api/v1/Agents/a1/Acknowledge-Mounts/", true},
+		{"POST", "/api/v1/admin/role-bindings/replace", true},
+		{"POST", "/api/v1/admin/Role-Bindings/REPLACE", true},
+		{"GET", "/api/v1/admin/role-bindings", false},
+		{"POST", "/api/v1/admin/role-bindings", false},
+		{"GET", "/api/v1/admin/role-bindings/user/u1", false},
+		{"POST", "/api/v1/admin/federated-workloads", true},
+		{"GET", "/api/v1/admin/federated-workloads/w1", true},
+		{"POST", "/api/v1/slack/link/verify", true},
+		{"POST", "/api/v1/telegram/link/verify", true},
+		{"POST", "/api/v1/discord/link/verify", true},
+		{"POST", "/api/v1/Teams/Link/Verify", true},
+		{"GET", "/github-app/setup", true},
+		{"GET", "/github-app/setup?installation_id=1&setup_action=install", true},
+		{"GET", "/api/v1/agents/a1", false},
+		{"POST", "/api/v1/agents/a1/messages", false},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			hub := newRecordingHub(t)

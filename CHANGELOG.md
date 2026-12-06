@@ -66,6 +66,10 @@ version bump moves the block under the new version heading.
   from a URL the hub fetches) whatever the hub's state, SCIM provisioning, the Jira integration,
   every webhook ingress (Jira joins GitHub), app snapshots, an agent's Jira token, and a project's
   rule proposals, workspace migrations, Jira, git (SSH key), app, export and import checklist.
+  As defence in depth it also refuses an agent's acknowledge-mounts (a hub admin lifting the
+  missing-bind-source hold), the role-binding replace (open to project managers), federated
+  workloads (they create users), the Slack, Telegram, Discord and Teams link verification (lever
+  configures no chat bridge) and the public GitHub App setup callback.
 - **Two more failed-turn activities.** scion reports `quota_exhausted` (an HTTP 429 or quota error
   from the model provider, which the LLM proxy passes back) and `degenerate_output` (a
   repeated-token loop) beside `harness_error`. lever treats both like `harness_error`: the agent is

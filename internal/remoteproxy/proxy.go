@@ -281,6 +281,15 @@ func mintsCredential(method, p string) bool {
 //     ingress), app snapshots, a project's rule proposals, workspace
 //     migration, Jira and git (SSH key) settings, its app, and its export and
 //     import checklist; and an agent's Jira token.
+//   - Routes in scion 493f962f no remote user of lever needs, refused as
+//     defence in depth: an agent's acknowledge-mounts (a hub admin lifting
+//     the hold on an agent whose bind source is missing, so it starts with
+//     its host mounts), the role-binding replace (open to project managers,
+//     the same reach as a member update), federated workloads (they create
+//     users; held off otherwise only by lever's federation pin), the chat
+//     bridges' link verification (it binds a chat identity to the caller,
+//     and lever configures no bridge) and the GitHub App setup callback
+//     (public, and it writes an installation row).
 //
 // p is the decoded path. It is compared in lower case, and the feature
 // prefixes without a segment boundary, so no spelling the hub might route
@@ -303,7 +312,7 @@ func refusedRoute(method, p string) bool {
 	if rest, ok := strings.CutPrefix(p, "/api/v1/agents/"); ok {
 		if _, sub, ok := strings.Cut(rest, "/"); ok &&
 			(strings.HasPrefix(sub, "ports/tunnel") || strings.HasPrefix(sub, "delegations") || strings.HasPrefix(sub, "usage") ||
-				strings.HasPrefix(sub, "trajectory") || strings.HasPrefix(sub, "jira")) {
+				strings.HasPrefix(sub, "trajectory") || strings.HasPrefix(sub, "jira") || strings.HasPrefix(sub, "acknowledge-mount")) {
 			return true
 		}
 	}
@@ -408,6 +417,13 @@ var refusedPrefixes = []string{
 	"/api/v1/admin/scim",
 	"/api/v1/jira",
 	"/api/v1/apps",
+	"/api/v1/admin/role-bindings/replace",
+	"/api/v1/admin/federated-workload",
+	"/api/v1/slack/link/verify",
+	"/api/v1/telegram/link/verify",
+	"/api/v1/discord/link/verify",
+	"/api/v1/teams/link/verify",
+	"/github-app/setup",
 }
 
 // brokerWritePrefixes are lower case, with no trailing slash on purpose: the

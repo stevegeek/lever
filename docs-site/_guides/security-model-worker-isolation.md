@@ -369,7 +369,11 @@ Two things need more than the controller's authority, and `lever-admin` does the
   it only repairs the broker's own directories, and off it would refuse launches instead. The
   remote proxy refuses project import whatever the hub's state (it creates a project), and the
   SCIM, Jira, webhook, app snapshot, rule proposal, workspace migration, project git, app, export
-  and import checklist routes. Two
+  and import checklist routes. As defence in depth it also refuses routes of this pin no remote user
+  of lever needs: an agent's acknowledge-mounts (a hub admin lifting the hold on an agent whose bind
+  source is missing), the role-binding replace (open to project managers), federated workloads
+  (they create users), the chat bridges' link verification (lever configures no bridge) and the
+  public GitHub App setup callback. Two
   experiments are pinned **on**. `hub.access_constraints` serves the access-constraint admin API that
   lever caps every remote user with. Stored constraints are enforced whether or not it is on, so
   on widens nothing; off, `lever apply` would stop at the cap. On an older scion that does not

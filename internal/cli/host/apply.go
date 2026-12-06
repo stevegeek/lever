@@ -1222,7 +1222,9 @@ func (w *applyWiring) removeProjectMarker(ctx context.Context, jp string) error 
 }
 
 func (w *applyWiring) migrateProjectMarker(ctx context.Context, jp string) error {
-	return migrateProjectMarker(ctx, w.jr, jp, w.log)
+	return migrateProjectMarker(ctx, w.jr, jp, func(ctx context.Context) ([]string, error) {
+		return jail.LiveContainers(ctx, w.jr)
+	}, w.log)
 }
 
 func (w *applyWiring) recordVolumes(ctx context.Context, projectName, agentName string) ([]jail.Mount, error) {

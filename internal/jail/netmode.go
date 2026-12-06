@@ -56,3 +56,34 @@ func ContainerRunning(ctx context.Context, r proc.Runner, ref string) (bool, err
 	}
 	return false, fmt.Errorf("inspecting container %s state: unexpected answer %q", ref, strings.TrimSpace(res.Stdout))
 }
+
+// stoppedStates are the podman container states with no process in them.
+// Anything else, a state podman adds later included, counts as live.
+var stoppedStates = map[string]bool{"created": true, "configured": true, "exited": true, "stopped": true}
+
+// LiveContainers names every container podman in the jail holds that may
+// have a process in it: running, paused, starting or stopping. It errs
+// rather than answer when podman cannot be asked or its answer cannot be
+// read, so a caller that needs no container live fails closed.
+func LiveContainers(ctx context.Context, r proc.Runner) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, containerStateTimeout)
+	defer cancel()
+	res, err := r.Run(proc.WithOutputLimit(ctx, 1<<20), nil, "podman", "ps", "-a", "--format", "{{.Names}}\t{{.State}}")
+	if err != nil {
+		return nil, fmt.Errorf("listing the jail's containers: %w: %s", err, strings.TrimSpace(res.Stderr))
+	}
+	var live []string
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		if line == "" {
+			continue
+		}
+		name, st, ok := strings.Cut(line, "\t")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("listing the jail's containers: unexpected line %q", line)
+		}
+		if !stoppedStates[strings.ToLower(strings.TrimSpace(st))] {
+			live = append(live, name)
+		}
+	}
+	return live, nil
+}

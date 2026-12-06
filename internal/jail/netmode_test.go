@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/proc"
@@ -77,5 +78,27 @@ func TestContainerRunning(t *testing.T) {
 	}
 	if _, err := ContainerRunning(context.Background(), failRunner{"Error: cannot connect to podman"}, "lever--w"); err == nil {
 		t.Fatal("an inspect failure must be an error, never \"not running\"")
+	}
+}
+
+func TestLiveContainers(t *testing.T) {
+	f := proc.NewFakeRunner()
+	f.Script("podman ps -a --format {{.Names}}\t{{.State}}", proc.Result{Stdout: "lever--a\texited\nlever--m\trunning\nlever--p\tpaused\nlever--c\tcreated\nlever--s\tstopping\nlever--n\tsomething new\n"})
+	got, err := LiveContainers(context.Background(), f)
+	if err != nil || strings.Join(got, ",") != "lever--m,lever--p,lever--s,lever--n" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	f = proc.NewFakeRunner()
+	f.Script("podman", proc.Result{Stdout: ""})
+	if got, err := LiveContainers(context.Background(), f); err != nil || len(got) != 0 {
+		t.Fatalf("none: got %q, %v", got, err)
+	}
+	f = proc.NewFakeRunner()
+	f.Script("podman", proc.Result{Stdout: "garbled\n"})
+	if _, err := LiveContainers(context.Background(), f); err == nil {
+		t.Fatal("an unreadable line must be an error")
+	}
+	if _, err := LiveContainers(context.Background(), failRunner{"Error: cannot connect to podman"}); err == nil {
+		t.Fatal("a podman failure must be an error, never \"none live\"")
 	}
 }

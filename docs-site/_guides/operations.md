@@ -1804,6 +1804,8 @@ Both open the hub database directly; `recover-authz` refuses while a hub runs. T
 | `lever apply` fails at `hub-identity`: "lever-controller's address does not stay on the controller … long enough to mint or revoke its token" | a token was due (missing, near expiry, or with other scopes), and something, most likely an agent, kept renaming scion's dev user through the hub's identity route | removals of remote logins already took effect and the old token keeps working. `lever stop`, then `lever apply`; find which agent made the calls |
 | `lever apply` warns "the controller's address is … right after lever re-pinned it" | something keeps renaming scion's dev user, most likely an agent; the apply does not need the address unless a token is due | find the agent; until it stops, lever's messages carry the agent-chosen sender label (see [credentials](/security-model/credentials/)) |
 | `lever apply`/`up --reset-hub-identity` fails: "the tree's project marker … names project …, but lever last registered …" | the tree's project marker `.scion/project-id`, in the manager's workspace, names another project than the one lever registered | if the marker is lever's own (a project you re-created on purpose), remove `<tree>/.scion/project-id` on the host and run again; otherwise an agent wrote it. A marker the register-project step re-created (a new local ID) is accepted when the jail's scion config pins the tree to the registered project (`hub.projectId`), so this needs no action after a re-init |
+| `lever apply`/`up` fails at `project-marker`: "… lever does that only while no container runs in the jail" | the tree still has the one-file `.scion` marker, and the manager or a worker is running | `lever stop`, then `lever up` |
+| `lever apply`/`up` fails at `project-marker`: "… holds something other than …" | something wrote into the directory lever was making to replace the one-file marker, or into `.scion` right after the rename | inspect the tree; make `.scion` a directory holding only `project-id` with the ID the error names, remove any `.scion.lever-new.*`, and run again |
 | `lever apply`/`up` fails at `project-marker`: "the tree's one-file project marker … records project slug …" or "… cannot be converted" | the tree still has the one-file `.scion` marker an older scion wrote, and lever cannot convert it without moving the project's registration (see [upgrading onto scion's directory marker](#upgrading-onto-scions-directory-marker)) | for another slug: to keep the agent homes, in the jail rename `~/.scion/project-configs/<old slug>__<id>` to `lever__<id>`, set `project-slug: lever` in the file, and run again. Otherwise register the tree as a new project as the error says |
 | Doctor's `hub authentication` row fails | the hub runs without lever's auth settings (started by hand, or before a key change), the hub admits an address nobody invited (not `invite_only`), the jail's public key differs from the host key or its directory or file is not root's or is writable by others, a login provider is configured, or scion's dev token exists | `lever apply` (it reinstalls the key, pins the settings, removes the dev token and restarts the hub when they differ) |
 | Doctor's `hub identities` row fails | another hub admin exists, the controller holds a token lever did not record, or scion's dev user was renamed since the last apply | `lever apply` (it demotes extra admins, restores the controller's address and revokes the controller's tokens lever did not record; a token the hub lists without a prefix is reported, not revoked) |
@@ -2364,13 +2366,19 @@ upgrading](#the-first-apply-after-upgrading) before you upgrade, and do not down
 scion now keeps a project's marker in the tree as a directory, `<tree>/.scion/`, holding a file
 `project-id`, and refuses the one-file `<tree>/.scion` marker older scions wrote: with it in place
 no agent starts, resumes or lists. The first `lever apply` (or `up`, or `reload`) on this release
-converts it before any other step, through the jail's own view of the tree:
+converts it before any other step, through the jail's own view of the tree. It converts only
+while no container runs in the jail: the manager can write the tree root, and one running across
+the conversion could reach into the new directory around the read-only mount scion gives `.scion`
+when it creates a container. With the manager or any worker running, lever stops and says so; run
+`lever stop`, then `lever up`, and the conversion runs before anything starts.
 
 1. lever reads the project ID and slug from the file. The slug must be the one scion now derives
    from the tree's mount point (`lever`); otherwise lever stops and says why, since converting
    would leave the agents' homes behind.
-2. It builds the new directory beside the file, removes the file and renames the directory into
-   place. The new `project-id` holds the same ID, so the jail's
+2. It builds the new directory beside the file (`.scion.lever-new.*`, on the tree's own filesystem
+   so the rename is atomic), checks it holds only the `project-id` it wrote, removes the file and
+   renames the directory into place, then checks the result the same way. Anything else in it
+   stops lever, which leaves both for you to inspect. The new `project-id` holds the same ID, so the jail's
    `~/.scion/project-configs/lever__<first 8 of the id>` stays the project's registration: the
    manager's home, its conversation and every suspended agent record are kept.
 3. It reads the marker back and checks it names the same ID. `scion init` then adds empty

@@ -9,6 +9,7 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/scion/projectmarker"
+	"github.com/stevegeek/lever/internal/termsafe"
 )
 
 // The tree's project marker is <tree>/.scion, a directory scion init makes,
@@ -74,6 +75,10 @@ func removeProjectMarker(ctx context.Context, jr proc.Runner, jp string) error {
 // a hundred bytes.
 const maxLegacyMarker = 4096
 
+// maxMarkerDirID bounds the read of the project-id lever wrote: an ID and a
+// newline.
+const maxMarkerDirID = 256
+
 // legacyMarkerScript prints LEGACY and the content of a one-file marker at
 // $1/.scion, and nothing for anything else there.
 var legacyMarkerScript = `m=$1/` + layout.ProjectMarker + `
@@ -85,21 +90,31 @@ timeout 10 dd if="$m" iflag=nofollow,nonblock bs=` + fmt.Sprint(maxLegacyMarker+
 // convertMarkerScript replaces the one-file marker at $1/.scion, which must
 // still hold $3, with a marker directory whose project-id is $2.
 //
-// The directory is made beside the file under a fresh name, entered with cd
-// -P and checked before project-id is written in it, so nothing is written
-// through a link an agent swapped in for it, and it is renamed into place
-// with mv -T: a rename replaces at most an empty directory an agent made in
-// the moment the file was gone, and fails on a link or anything else.
+// The directory is made beside the file under a fresh name, since only a
+// rename on the tree's own filesystem puts it in place at once, and the
+// caller has seen no container running that could reach it there. It is
+// entered with cd -P and checked before project-id is written in it, so
+// nothing is written through a link swapped in for it; just before the
+// rename it must still hold that one regular file with that line and nothing
+// else, and the rename (mv -T) replaces at most an empty directory made in
+// the moment the file was gone, and fails on a link or anything else. The
+// result is checked the same way after the rename. Anything unexpected is
+// left as it is for the operator: exit 5 before the rename, 6 after it.
 var convertMarkerScript = `set -u
 umask 022
 cd -P -- "$1" || exit 2
 b=$(pwd -P)
 m=` + layout.ProjectMarker + `
+f=` + projectmarker.ProjectIDFile + `
+only() { cd -P -- "$1" && [ "$(pwd -P)" = "${b%/}/$1" ] && [ "$(ls -A)" = "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] &&
+	[ "$(timeout 10 dd if="$f" iflag=nofollow,nonblock bs=` + fmt.Sprint(maxMarkerDirID+1) + ` count=1 2>/dev/null)" = "$2" ]; }
 [ -f "$m" ] && [ ! -L "$m" ] && [ "$(timeout 10 dd if="$m" iflag=nofollow,nonblock bs=` + fmt.Sprint(maxLegacyMarker+1) + ` count=1 2>/dev/null)" = "$3" ] || { echo "$1/$m changed while lever converted it" >&2; exit 3; }
 t=$(mktemp -u "$m.lever-new.XXXXXXXX") && mkdir -m 755 -- "$t" || exit 2
-if ! (cd -P -- "$t" && [ "$(pwd -P)" = "${b%/}/$t" ] && set -C && printf '%s\n' "$2" > ` + projectmarker.ProjectIDFile + `); then rm -rf -- "$t"; exit 2; fi
+if ! (cd -P -- "$t" && [ "$(pwd -P)" = "${b%/}/$t" ] && set -C && printf '%s\n' "$2" > "$f"); then rm -rf -- "$t"; exit 2; fi
+(only "$t" "$2") || { echo "$1/$t, the directory lever made to replace $1/$m, holds something other than its $f: lever left it and $1/$m as they are" >&2; exit 5; }
 rm -f -- "$m" || { rm -rf -- "$t"; exit 2; }
 mv -T -- "$t" "$m" || { rm -rf -- "$t"; echo "$1/$m reappeared while lever converted it" >&2; exit 4; }
+(only "$m" "$2") || { echo "$1/$m holds something other than the $f lever wrote, right after lever put it in place: lever left it as it is" >&2; exit 6; }
 `
 
 // migrateProjectMarker converts a one-file marker, which scion before the
@@ -112,7 +127,14 @@ mv -T -- "$t" "$m" || { rm -rf -- "$t"; echo "$1/$m reappeared while lever conve
 // The entry's name also takes the slug, which scion now derives from the
 // tree's path: a marker recording another slug is refused, since converting
 // it would leave those homes behind.
-func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, log func(string, ...any)) error {
+//
+// It converts only while live, podman's own view of the jail, names no
+// container: the manager writes the tree root, and one running across the
+// conversion could plant files in, or hold open, the directory that becomes
+// .scion, around the read-only bind scion gives .scion only when it creates
+// a container. Recreating the manager needs the hub and the lifecycle lock,
+// which this pre-step does not have, so the operator stops the jail instead.
+func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, live func(context.Context) ([]string, error), log func(string, ...any)) error {
 	marker := path.Join(jp, layout.ProjectMarker)
 	res, err := jr.Run(proc.WithOutputLimit(ctx, smallGuestOutputLimit), nil, "sh", "-c", legacyMarkerScript, "_", jp)
 	if err != nil {
@@ -145,9 +167,25 @@ func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, log fu
 			"To keep them, in the jail rename that directory to %s__%s and set project-slug: %s in %s, then run again. %s",
 			marker, slug, want, slug, short, want, short, want, marker, fresh)
 	}
-	if _, err := jr.Run(ctx, nil, "sh", "-c", convertMarkerScript, "_", jp, id, content); err != nil {
-		return fmt.Errorf("converting the project marker %s to a directory: %w. If %s is gone, recreate it as a directory holding a file %s with the line %s, then run again",
-			marker, err, marker, projectmarker.ProjectIDFile, id)
+	running, err := live(ctx)
+	if err != nil {
+		return fmt.Errorf("the tree's project marker %s needs converting to a directory, and lever does that only while no container runs in the jail: %w", marker, err)
+	}
+	if len(running) > 0 {
+		for i, n := range running {
+			running[i] = termsafe.Sanitize(n)
+		}
+		return fmt.Errorf("the tree's project marker %s needs converting to scion's marker directory, and lever does that only while no container runs in the jail, since a running agent could reach into the new directory as it is made; still running: %s. "+
+			"Run `lever stop`, then `lever up`: the conversion runs before anything starts", marker, strings.Join(running, ", "))
+	}
+	if res, err := jr.Run(proc.WithOutputLimit(ctx, smallGuestOutputLimit), nil, "sh", "-c", convertMarkerScript, "_", jp, id, content); err != nil {
+		why := termsafe.Sanitize(strings.TrimSpace(res.Stderr))
+		if res.Code == 5 || res.Code == 6 {
+			return fmt.Errorf("converting the project marker %s to a directory: %s. Something other than lever wrote there while it converted the marker; check the tree, then make %s a directory holding only a file %s with the line %s, remove any %s.lever-new.* directory, and run again",
+				marker, why, marker, projectmarker.ProjectIDFile, id, marker)
+		}
+		return fmt.Errorf("converting the project marker %s to a directory: %w: %s. If %s is gone, recreate it as a directory holding a file %s with the line %s, then run again",
+			marker, err, why, marker, projectmarker.ProjectIDFile, id)
 	}
 	got, _, err := readProjectMarker(ctx, jr, jp)
 	if err != nil {

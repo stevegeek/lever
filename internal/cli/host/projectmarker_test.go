@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,10 +234,12 @@ func TestRemoveProjectMarkerScript(t *testing.T) {
 	})
 }
 
+func noneLive(context.Context) ([]string, error) { return nil, nil }
+
 func migrate(t *testing.T, jp string) ([]string, error) {
 	t.Helper()
 	var logged []string
-	err := migrateProjectMarker(context.Background(), proc.RealRunner{}, jp, func(f string, a ...any) {
+	err := migrateProjectMarker(context.Background(), proc.RealRunner{}, jp, noneLive, func(f string, a ...any) {
 		logged = append(logged, f)
 	})
 	return logged, err
@@ -374,7 +377,7 @@ func TestConvertMarkerScriptRenameTarget(t *testing.T) {
 	// test then swaps: run the tail of the script (from the rename) directly.
 	tail := convertMarkerScript[strings.Index(convertMarkerScript, "t=$(mktemp"):]
 	tail = strings.Replace(tail, `rm -f -- "$m" || { rm -rf -- "$t"; exit 2; }`, `:`, 1)
-	script := "set -u\numask 022\ncd -P -- \"$1\" || exit 2\nb=$(pwd -P)\nm=.scion\n" + tail
+	script := convertMarkerScript[:strings.Index(convertMarkerScript, `[ -f "$m" ]`)] + tail
 	t.Run("empty directory", func(t *testing.T) {
 		jp := pmTree(t)
 		pmMkdir(t, filepath.Join(jp, ".scion"))
@@ -410,4 +413,102 @@ func TestConvertMarkerScriptRenameTarget(t *testing.T) {
 			t.Fatalf("project-id = %q", got)
 		}
 	})
+}
+
+// A running container could reach into the directory being made: the
+// conversion is refused, and so it is when podman cannot say, and nothing in
+// the tree changes.
+func TestMigrateProjectMarkerRefusesWhileAContainerRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		live func(context.Context) ([]string, error)
+		want string
+	}{
+		{"manager running", func(context.Context) ([]string, error) { return []string{"lever--lever\x1b[2J"}, nil }, "still running: lever--lever"},
+		{"podman unreadable", func(context.Context) ([]string, error) { return nil, errors.New("cannot connect to podman") }, "cannot connect to podman"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jp := pmTree(t)
+			m := filepath.Join(jp, ".scion")
+			pmWrite(t, m, legacyMarker(pmID, "lever"))
+			err := migrateProjectMarker(context.Background(), proc.RealRunner{}, jp, tc.live, func(string, ...any) {})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "no container runs") {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "\x1b") {
+				t.Fatalf("the error carries a container name's escape: %q", err)
+			}
+			if got := pmRead(t, m); got != legacyMarker(pmID, "lever") {
+				t.Fatalf("the marker changed: %q", got)
+			}
+			if entries, _ := os.ReadDir(jp); len(entries) != 1 {
+				t.Fatalf("the tree holds %v, want only the marker", entries)
+			}
+		})
+	}
+}
+
+// The new directory must hold exactly the project-id lever wrote, before
+// the rename and after it: anything planted, a link, or another ID is left
+// as it is for the operator, and the one-file marker stays when the surprise
+// comes before the rename.
+func TestConvertMarkerScriptRefusesAnUnexpectedDirectory(t *testing.T) {
+	const before = `(only "$t" "$2")`
+	const after = `(only "$m" "$2")`
+	for _, tc := range []struct {
+		name, at, plant string
+		code            int
+		legacyKept      bool
+		kept            string
+	}{
+		{"extra file staged", before, `: > "$t/settings.yaml"`, 5, true, ""},
+		{"extra directory staged", before, `mkdir "$t/templates"`, 5, true, ""},
+		{"hidden file staged", before, `: > "$t/.x"`, 5, true, ""},
+		{"project-id a link", before, `rm "$t/$f" && ln -s /etc/hostname "$t/$f"`, 5, true, ""},
+		{"project-id rewritten", before, `printf 'other\n' > "$t/$f"`, 5, true, ""},
+		{"extra file after the rename", after, `: > "$m/settings.yaml"`, 6, false, "settings.yaml"},
+		{"project-id rewritten after the rename", after, `printf 'other\n' > "$m/$f"`, 6, false, "project-id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jp := pmTree(t)
+			m := filepath.Join(jp, ".scion")
+			content := legacyMarker(pmID, "lever")
+			pmWrite(t, m, content)
+			if !strings.Contains(convertMarkerScript, tc.at) {
+				t.Fatalf("the script has no %s", tc.at)
+			}
+			script := strings.Replace(convertMarkerScript, tc.at, tc.plant+"\n"+tc.at, 1)
+			out, err := exec.Command("sh", "-c", script, "_", jp, pmID, strings.TrimRight(content, "\n")).CombinedOutput()
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != tc.code {
+				t.Fatalf("script = %v, want exit %d: %s", err, tc.code, out)
+			}
+			if !strings.Contains(string(out), "left") {
+				t.Fatalf("output names no refusal: %s", out)
+			}
+			if tc.legacyKept {
+				if got := pmRead(t, m); got != content {
+					t.Fatalf("the marker changed: %q", got)
+				}
+				if entries, _ := os.ReadDir(jp); len(entries) != 2 {
+					t.Fatalf("the tree holds %v, want the marker and the staged directory left for the operator", entries)
+				}
+			} else {
+				pmKept(t, filepath.Join(m, tc.kept))
+			}
+		})
+	}
+}
+
+// The script's refusal reaches the operator with the way out.
+func TestMigrateProjectMarkerReportsAnUnexpectedDirectory(t *testing.T) {
+	jp := pmTree(t)
+	pmWrite(t, filepath.Join(jp, ".scion"), legacyMarker(pmID, "lever"))
+	orig := convertMarkerScript
+	t.Cleanup(func() { convertMarkerScript = orig })
+	convertMarkerScript = strings.Replace(orig, `(only "$t" "$2")`, `: > "$t/settings.yaml"`+"\n"+`(only "$t" "$2")`, 1)
+	_, err := migrate(t, jp)
+	if err == nil || !strings.Contains(err.Error(), "holds something other than its project-id") || !strings.Contains(err.Error(), ".lever-new.* directory") {
+		t.Fatalf("err = %v", err)
+	}
 }

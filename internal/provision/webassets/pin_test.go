@@ -40,13 +40,13 @@ func TestPinnedBuild(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	completeBuild(t, root, digest)
 
-	if _, _, ok := PinnedBuild("ddb48b02"); ok {
+	if _, _, ok := PinnedBuild("493f962f"); ok {
 		t.Fatal("a pin with no record was found")
 	}
-	if err := RecordPinnedBuild("ddb48b02", digest); err != nil {
+	if err := RecordPinnedBuild("493f962f", digest); err != nil {
 		t.Fatal(err)
 	}
-	dist, got, ok := PinnedBuild("ddb48b02")
+	dist, got, ok := PinnedBuild("493f962f")
 	if !ok || got != digest || dist != filepath.Join(root, digest, "dist", "client") {
 		t.Fatalf("PinnedBuild = %q %q %v", dist, got, ok)
 	}
@@ -68,7 +68,7 @@ func TestPinnedBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ents) != 1 || ents[0].Name() != "ddb48b02" {
+	if len(ents) != 1 || ents[0].Name() != "493f962f" {
 		t.Fatalf("pins dir holds %v, want only the one record", ents)
 	}
 
@@ -87,7 +87,7 @@ func TestPinnedBuild(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, digest, BuildMarker)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := PinnedBuild("ddb48b02"); ok {
+	if _, _, ok := PinnedBuild("493f962f"); ok {
 		t.Fatal("an incomplete build was found")
 	}
 }

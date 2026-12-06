@@ -131,12 +131,16 @@ version bump moves the block under the new version heading.
   the old text, so `lever worker resume` and the manager's resume answered `runtime-error` with a
   hint to purge a healthy record, and `lever up` reported a failed resume. Both now treat it as
   the hub's refusal: the worker verbs answer `busy` (exit `75`, try again shortly) and `lever up`
-  keeps its hub-refused answer. The old text is still matched.
+  keeps its hub-refused answer. The old text is still matched. lever reads the refusal only from
+  scion's own error line, the last line it writes, so a warning before it (settings-loader and hub
+  warnings, which can carry text an agent chose) cannot make a resume read as refused.
 - **A resume with a task that finds the agent running fails.** The hub now answers such a
   resume with success and drops the task, with only a warning. lever's resume into a new session
   with a task (a worker's `new-session`, the manager's boot prompt) now treats that warning as a
   failure: a worker resume answers `hub-refused` instead of reporting a new session that never
-  began.
+  began. lever reads it from scion's `--json` answer on stdout (its already-running flag, or the
+  hub's warning whole), never from stderr, where the CLI writes its text answer beside warnings
+  lever does not write; an answer it cannot read fails the resume.
 - **A message the hub holds is reported as held, not delivered.** At this pin the hub keeps a
   message sent to a suspended agent and delivers it at resume, and the send exits 0. lever already
   queues messages for an agent that is not running, so this happens only when the agent is
@@ -144,7 +148,7 @@ version bump moves the block under the new version heading.
   counted such a send as delivered. Now `lever msg send` and `lever-manager msg send` answer `Held
   for NAME, not delivered` with what the hub's hold means (a day's expiry by default, no notice when
   it expires, outside `lever msg list`), and a queued message the hub held leaves lever's queue
-  without being sent twice or reported as lost. The hub's own expiry of a held message writes no
+  without being sent twice or reported as lost. lever reads the CLI's held line on stdout only. The hub's own expiry of a held message writes no
   notification, so nothing reaches the manager's events file.
 
 ## [1.0.0-beta.15] - 2026-11-30

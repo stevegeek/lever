@@ -91,10 +91,10 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 		"hub refuses":  {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.resumeErr = errHubRefusedForTest }, http.StatusConflict, ReasonHubRefused},
 		"resume fails": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.resumeErr = errors.New("podman: env SECRET=x") }, http.StatusBadGateway, ReasonRuntimeError},
 		"hub: stopping": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
-			rt.resumeErr = errors.New(`scion resume worker: failed to start agent via Hub: conflict: agent "worker" is currently stopping; wait for it to finish stopping and retry 'scion resume worker' (status: 409) SECRET`)
+			rt.resumeErr = fmt.Errorf("scion resume worker: failed to start agent via Hub: conflict: agent \"worker\" is currently stopping; wait for it to finish stopping and retry 'scion resume worker' (status: 409) SECRET: %w", scion.ErrResumeTransitional)
 		}, http.StatusServiceUnavailable, ReasonBusy},
 		"hub: error phase": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
-			rt.resumeErr = errors.New(`conflict: agent "worker" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force worker' to recover (status: 409)`)
+			rt.resumeErr = fmt.Errorf("conflict: agent \"worker\" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force worker' to recover (status: 409): %w", scion.ErrResumeTransitional)
 		}, http.StatusServiceUnavailable, ReasonBusy},
 		"task not applied": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
 			rt.resumeErr = fmt.Errorf("scion resume worker: %w", scion.ErrTaskNotApplied)

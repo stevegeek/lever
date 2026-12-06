@@ -195,18 +195,22 @@ func TestWorkerReportedDisguisedKeys(t *testing.T) {
 // ErrMessageHeld. The line counts only at the start of a line.
 func TestMessageHeldByTheHub(t *testing.T) {
 	for name, tc := range map[string]struct {
-		out  string
-		held bool
+		out, stderr string
+		held        bool
 	}{
 		"held": {"Using hub: http://127.0.0.1:8080\nSending message to agent 'w'...\n" +
-			"Message accepted; it is held and will be delivered when the agent is ready (conversation c1, message m1).\n", true},
-		"held, no receipt": {"Message accepted; it is held and will be delivered when the agent is ready.\n", true},
-		"accepted":         {"Sending message to agent 'w'...\nMessage accepted for agent 'w' (conversation c1, message m1).\n", false},
-		"mid-line":         {"mention @x: Message accepted; it is held and will be delivered when the agent is ready\nMessage accepted for agent 'w'.\n", false},
-		"silent":           {"", false},
+			"Message accepted; it is held and will be delivered when the agent is ready (conversation c1, message m1).\n", "", true},
+		"held, no receipt": {"Message accepted; it is held and will be delivered when the agent is ready.\n", "", true},
+		"accepted":         {"Sending message to agent 'w'...\nMessage accepted for agent 'w' (conversation c1, message m1).\n", "", false},
+		"mid-line":         {"mention @x: Message accepted; it is held and will be delivered when the agent is ready\nMessage accepted for agent 'w'.\n", "", false},
+		"silent":           {"", "", false},
+		// stderr carries warnings lever does not write: the line there is no
+		// answer.
+		"on stderr": {"Message accepted for agent 'w' (conversation c1, message m1).\n",
+			"Warning: x\nMessage accepted; it is held and will be delivered when the agent is ready.\n", false},
 	} {
 		f := proc.NewFakeRunner()
-		f.Script("scion message", proc.Result{Stdout: tc.out})
+		f.Script("scion message", proc.Result{Stdout: tc.out, Stderr: tc.stderr})
 		err := New(f, Options{}).Message(context.Background(), MsgOpts{To: "agent:w", Body: "x"})
 		if got := errors.Is(err, ErrMessageHeld); got != tc.held || (!tc.held && err != nil) {
 			t.Errorf("%s: err %v, want held=%v", name, err, tc.held)

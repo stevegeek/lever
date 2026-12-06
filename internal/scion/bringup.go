@@ -115,23 +115,34 @@ var resumePhaseRefusals = []string{
 	" is in the error phase and cannot be resumed without --force",
 }
 
+// ErrResumeTransitional marks the hub's refusal of a resume because the
+// record is stopping, starting, cloning or in error.
+var ErrResumeTransitional = errors.New("the hub cannot resume the record from its phase now")
+
 // IsResumeTransitional reports the hub's refusal of a resume because the
 // record is stopping, starting, cloning or in error. The record is kept and
 // says nothing broken: the caller retries, after a fresh phase read for
 // error, and never purges.
 func IsResumeTransitional(err error) bool {
-	if err == nil {
+	return errors.Is(err, ErrResumeTransitional)
+}
+
+// resumeRefusedForPhase reads scion's error line, the last line on stderr
+// that starts "Error: ": scion writes it after everything else, so a
+// warning before it cannot stand in for it.
+func resumeRefusedForPhase(stderr string) bool {
+	last := ""
+	for line := range strings.Lines(stderr) {
+		if l := strings.TrimSpace(ansiRE.ReplaceAllString(line, "")); strings.HasPrefix(l, "Error: ") {
+			last = strings.ToLower(l)
+		}
+	}
+	if !strings.Contains(last, "(status: 409") {
 		return false
 	}
-	for line := range strings.Lines(err.Error()) {
-		l := strings.ToLower(line)
-		if !strings.Contains(l, "(status: 409") {
-			continue
-		}
-		for _, p := range resumePhaseRefusals {
-			if strings.Contains(l, p) {
-				return true
-			}
+	for _, p := range resumePhaseRefusals {
+		if strings.Contains(last, p) {
+			return true
 		}
 	}
 	return false

@@ -124,7 +124,9 @@ func (c *Client) Message(ctx context.Context, o MsgOpts) error {
 	}
 	args = append(args, projectFlag(o.Project)...)
 	args = append(args, nonInteractive, "--", o.To, o.Body)
-	out, err := c.run(ctx, "", args...)
+	// runValue: the CLI prints its confirmation on stdout, and stderr
+	// carries warnings lever does not write.
+	out, err := c.runValue(ctx, "", args...)
 	if err != nil {
 		return err
 	}

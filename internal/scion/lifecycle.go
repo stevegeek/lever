@@ -738,9 +738,32 @@ type inlineAgentConfig struct {
 }
 
 func (c *Client) Resume(ctx context.Context, worker, project string) error {
-	_, err := c.run(ctx, "", agentVerb("resume", worker, project)...)
+	_, err := c.runResume(ctx, agentVerb("resume", worker, project)...)
 	return err
 }
+
+// runResume runs a scion resume verb and returns its stdout. A failure the
+// hub answered with a phase refusal (IsResumeTransitional) is told from
+// scion's own error line alone, the last thing it writes on stderr, never
+// from the warnings before it.
+func (c *Client) runResume(ctx context.Context, args ...string) (string, error) {
+	res, err := c.r.RunIn(ctx, "", c.env(), c.bin, args...)
+	if err != nil {
+		err = runErr(args, c.filterOutput(res.Stdout)+c.filterOutput(res.Stderr), err)
+		if resumeRefusedForPhase(res.Stderr) {
+			return "", markedErr{err, ErrResumeTransitional}
+		}
+		return "", err
+	}
+	c.filterOutput(res.Stderr) // logged, never matched
+	return res.Stdout, nil
+}
+
+// markedErr is err, also matching mark under errors.Is, with err's text.
+type markedErr struct{ err, mark error }
+
+func (e markedErr) Error() string   { return e.err.Error() }
+func (e markedErr) Unwrap() []error { return []error{e.err, e.mark} }
 
 // ResumeTask resumes a stopped worker in a fresh session that runs task, and
 // the hub stores task as the record's task for later fresh starts. On a
@@ -757,12 +780,18 @@ func (c *Client) ResumeTask(ctx context.Context, worker, project, task string) e
 	if err := CheckTask(task); err != nil {
 		return err
 	}
-	args := append([]string{"resume"}, projectFlag(project)...)
-	out, err := c.run(ctx, "", append(args, nonInteractive, "--", worker, task)...)
+	// --json: in text mode the CLI writes its answer and the hub's warnings
+	// on stderr, beside warnings lever does not write.
+	args := append([]string{"resume", "--json"}, projectFlag(project)...)
+	out, err := c.runResume(ctx, append(args, nonInteractive, "--", worker, task)...)
 	if err != nil {
 		return err
 	}
-	if taskNotApplied(out) {
+	notApplied, err := taskNotApplied(out)
+	if err != nil {
+		return fmt.Errorf("scion resume %s: %w", worker, err)
+	}
+	if notApplied {
 		return fmt.Errorf("scion resume %s: %w", worker, ErrTaskNotApplied)
 	}
 	return nil
@@ -773,11 +802,37 @@ func (c *Client) ResumeTask(ctx context.Context, worker, project, task string) e
 // later).
 var ErrTaskNotApplied = errors.New("the agent was already running, so the hub did not apply the task")
 
-// taskNotApplied matches the hub's warning, and the CLI's already-running
-// line in case a later scion drops the warning.
-func taskNotApplied(out string) bool {
-	l := strings.ToLower(out)
-	return strings.Contains(l, "task was not applied") || strings.Contains(l, "is already running.")
+// resumeAnswer is the part of scion's --json answer to a resume that lever
+// reads.
+type resumeAnswer struct {
+	Status   string   `json:"status"`
+	Warnings []string `json:"warnings"`
+	Details  struct {
+		AlreadyRunning bool `json:"alreadyRunning"`
+	} `json:"details"`
+}
+
+// taskNotApplied reads scion's --json answer to a resume with a task: the
+// CLI's already-running flag, or the hub's warning, whole, in case a later
+// scion drops the flag. An answer it cannot read is an error: the task may
+// or may not have been applied.
+func taskNotApplied(stdout string) (bool, error) {
+	if strings.TrimSpace(stdout) == "" {
+		return false, errors.New("scion gave no answer, so lever cannot tell whether the task was applied")
+	}
+	var a resumeAnswer
+	if err := parseJSON(stdout, &a); err != nil || a.Status != "success" {
+		return false, fmt.Errorf("lever cannot read scion's answer, so it cannot tell whether the task was applied (status %s, %v)", BoundedQuote(a.Status), err)
+	}
+	if a.Details.AlreadyRunning {
+		return true, nil
+	}
+	for _, w := range a.Warnings {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(w)), "agent is already running; task was not applied") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // agentVerb is the argv of a scion verb on one agent, with extra flags.
@@ -791,7 +846,7 @@ func agentVerb(verb, agent, project string, flags ...string) []string {
 // verb that recovers a record from phase "error"; it refuses phase
 // "running".
 func (c *Client) ResumeForce(ctx context.Context, worker, project string) error {
-	_, err := c.run(ctx, "", agentVerb("resume", worker, project, "--force")...)
+	_, err := c.runResume(ctx, agentVerb("resume", worker, project, "--force")...)
 	return err
 }
 

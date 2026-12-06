@@ -424,6 +424,9 @@ func (r *agentLifecycleRunner) RunIn(ctx context.Context, dir string, env map[st
 			return proc.Result{Code: 1, Stderr: r.resumeErr.Error()}, r.resumeErr
 		}
 		r.goLive()
+		if slices.Contains(args, "--json") {
+			return proc.Result{Stdout: `{"status":"success","command":"start","details":{"phase":"running"}}`}, nil
+		}
 		return proc.Result{Stdout: "ok"}, nil
 	case "suspend":
 		r.suspendCalls++

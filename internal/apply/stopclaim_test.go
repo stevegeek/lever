@@ -291,7 +291,7 @@ func TestResumeErrorKeepsTheStopClaimRefusal(t *testing.T) {
 	if got := resumeError("resume", errors.New("forbidden (status: 403)")); !strings.Contains(got.Error(), "hub refused") {
 		t.Fatalf("a hub refusal keeps HubRefusedResume: %v", got)
 	}
-	stopping := errors.New(`conflict: agent "m" is currently stopping; wait for it to finish stopping and retry 'scion resume m' (status: 409)`)
+	stopping := fmt.Errorf("scion resume m: conflict: agent \"m\" is currently stopping (status: 409): %w", scion.ErrResumeTransitional)
 	if got := resumeError("resume", stopping); !strings.Contains(got.Error(), "hub refused") || strings.Contains(got.Error(), "transient failure clears") {
 		t.Fatalf("a phase refusal is a hub refusal: %v", got)
 	}

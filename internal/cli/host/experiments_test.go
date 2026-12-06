@@ -650,6 +650,51 @@ var ddb48b0Pinned = append(slices.Clone(d6d6abcPinned), "hub.mcp_server", "hub.l
 	"agent_policy.telemetry_enforcement", "agent_policy.limit_ceilings", "agent_policy.duration_backstop",
 	"hub.artifacts_review_requests", "hub.flat_runtime_brokers")
 
+// p493f962Pinned are the pinned-off experiments scion 493f962f registers.
+var p493f962Pinned = append(slices.Clone(ddb48b0Pinned), "hub.scim_provisioning", "hub.jira_integration",
+	"hub.jira_triggers", "project.template_bundles", "project.applications", "git.project_ssh_key",
+	"scm.multi_provider", "hub.github_extra_repos", "web.chat_reactions", "hub.conversation_lifecycle",
+	"hub.workspace_migration", "hub.message_delivery_status", "hub.public_ingress",
+	"tokenomics.analytics_export", "tokenomics.cloud_logging_usage_forwarder", "hub.rule_proposals",
+	"hub.chat_triggers", "hub.trigger_fire_reclaim", "hub.system_one_evaluate", "hub.system_one_batching",
+	"hub.native_suspend", "tokenomics.pricing")
+
+// On scion 493f962f the new experiments are pinned off, also against an
+// admin's override on, and broker.layout_repair, on by default, keeps its own
+// state.
+func TestEnsureHubExperimentsOn493f962f(t *testing.T) {
+	h := newFakeExperimentsHub()
+	newScionExperiments(h)
+	h.registered = append(slices.Clone(p493f962Pinned), accessConstraintsExperiment, terminalKeyBarExperiment, "broker.layout_repair")
+	h.defaultOn["broker.layout_repair"] = true
+	h.overrides["hub.scim_provisioning"] = true
+	h.overrides["project.template_bundles"] = true
+	st := state.ForConfig(t.TempDir())
+	if _, err := ensureHubExperiments(context.Background(), experimentsPin{
+		admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
+		now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
+		restartHub: func(context.Context) error { return nil },
+		log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range p493f962Pinned {
+		if v, ok := h.overrides[n]; !ok || v || h.enabled(n) {
+			t.Fatalf("%s override = %v, %v; want pinned off", n, v, ok)
+		}
+	}
+	if _, ok := h.overrides["broker.layout_repair"]; ok || !h.enabled("broker.layout_repair") {
+		t.Fatal("lever pinned broker.layout_repair, which it leaves on")
+	}
+	rec, found, _ := st.LoadHubExperimentsRecord()
+	if !found || !slices.Equal(rec.Off, p493f962Pinned) {
+		t.Fatalf("record = %+v (found %v)", rec, found)
+	}
+	if r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
+		t.Fatalf("doctor row = %+v", r)
+	}
+}
+
 // On scion ddb48b02 the new experiments are pinned off, against the defaults
 // ddb48b02 turns on, and the access constraints lever caps remote users with
 // (from d6d6abc7) and the terminal key bar are pinned on, against their

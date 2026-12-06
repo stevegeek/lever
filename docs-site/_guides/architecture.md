@@ -88,7 +88,9 @@ flowchart TB
 ## 2. The project model: a project is a directory
 
 A Lever **instance is one Scion project**, registered once at the tree root (a non-git "linked"
-project — Scion's `.scion` marker is externalized, not committed into the tree). The manager and
+project). `scion init` makes a `.scion` directory in the tree holding the project's `project-id`
+(plus empty `agents/` and `templates/`); the project's settings and the agents' homes live outside
+the tree, in the jail user's `~/.scion/project-configs/<slug>__<first 8 of the id>`. The manager and
 every worker are **agents inside that single project**. Each agent is bound to an explicit,
 in-place workspace via `--workspace`: the manager's workspace is the whole tree root; a worker's
 is one subdirectory of it. There are no clones, no git worktrees, and no sync loop — an agent

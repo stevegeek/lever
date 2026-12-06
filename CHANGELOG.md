@@ -7,6 +7,25 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **The tree's project marker becomes a directory, on the first apply.** The scion pin no longer
+  accepts the one-file `<tree>/.scion` marker older scions wrote: with it in place every agent
+  start, resume and list fails. `scion init` now makes `<tree>/.scion/` a directory holding
+  `project-id`, with empty `agents/` and `templates/`. The first `lever apply`, `up` or `reload`
+  on this release converts the file before any other step, through the jail's own view of the
+  tree. It keeps the project ID, so the jail's `~/.scion/project-configs/lever__<id>` stays the
+  project's registration, and the manager's home, its conversation and suspended agent records
+  are kept. A marker recording another slug than scion now derives from the mount point is
+  refused with the way out. lever now reads the marker from `.scion/project-id`, refusing a link
+  at either name and content that is not one project ID. It finds the registration by the name
+  scion gives it, since a new `scion init` no longer records `workspace_path`; an older
+  registration that records it is still found. Going back to an older lever needs the reverse
+  step first, with the instance stopped: on the host, write the ID from `.scion/project-id` into
+  a one-file `.scion` (`project-id: <id>`, `project-name: lever`, `project-slug: lever`) after
+  moving the directory aside (see the operations guide, "Upgrading onto scion's directory
+  marker").
+
 ### Changed
 
 - **The web terminal's touch key bar is on.** lever now pins scion's `web.terminal_key_bar`

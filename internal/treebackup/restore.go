@@ -68,6 +68,9 @@ type RestoreReport struct {
 	HashFailures       []string
 	Neutralised        []string
 	StrippedBits       []string
+	// ScionConfig is scion's project configuration, which the snapshot
+	// holds (an older one may) and a restore never writes.
+	ScionConfig []string
 
 	Files, Dirs, Links int64
 }
@@ -112,6 +115,7 @@ func (r *RestoreReport) Write(w io.Writer) {
 		{"hash failures (not restored)", r.HashFailures},
 		{"neutralised version-control files", r.Neutralised},
 		{"mode bits not restored (setuid, setgid, sticky, group and other write)", r.StrippedBits},
+		{"not restored: scion's project configuration, which the jail writes", r.ScionConfig},
 	}
 	for _, s := range sections {
 		if len(s.lines) == 0 {
@@ -275,6 +279,9 @@ func (r *restorer) run(ctx context.Context) error {
 		if !validRelPath(p) {
 			return fmt.Errorf("tree restore: %s is not a path in the tree", Q(p))
 		}
+		if InScionConfig(p) {
+			return fmt.Errorf("tree restore: %s is scion's project configuration, which tree backups never restore", Q(p))
+		}
 		r.paths = append(r.paths, p)
 	}
 	if o.Target == "" {
@@ -423,6 +430,9 @@ func (r *restorer) preflight(ctx context.Context) (int64, error) {
 		if isHEAD(BaseName(e.Path)) {
 			r.headDirs[string(ParentOf(e.Path))] = true
 		}
+		if len(r.paths) == 0 && Depth(e.Path) == 1 && InScionConfig(e.Path) {
+			r.rep.ScionConfig = append(r.rep.ScionConfig, Q(e.Path))
+		}
 		for i, p := range r.paths {
 			if bytes.Equal(p, e.Path) {
 				found[i] = true
@@ -464,6 +474,10 @@ func (r *restorer) diskOf(e *Entry) int64 {
 }
 
 func (r *restorer) selected(p []byte) bool {
+	if InScionConfig(p) {
+		// An older snapshot may hold it; see InScionConfig.
+		return false
+	}
 	if len(r.paths) == 0 {
 		return true
 	}

@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/stevegeek/lever/internal/scion/layout"
 )
 
 // DevIno identifies a file by device and inode number.
@@ -119,6 +121,20 @@ var (
 	// state directory: walking it would back up the backups and secrets.
 	ErrStateInTree = errors.New("tree backups: state directory inside the tree")
 )
+
+// InScionConfig reports whether the tree path p is, or lies under, scion's
+// in-tree project configuration directory. It holds the project's identity
+// and the template and settings tier scion's broker reads at every agent
+// start: the jail writes it, a snapshot never stores it, and a restore never
+// writes it, so a copy-back cannot bring back a stale project id or a
+// template. Case-folded, for case-insensitive hosts.
+func InScionConfig(p []byte) bool {
+	top := p
+	if i := bytes.IndexByte(p, '/'); i >= 0 {
+		top = p[:i]
+	}
+	return strings.EqualFold(string(top), layout.ProjectMarker)
+}
 
 const (
 	// ticketPath is the manager's broker ticket: hashed, never stored.
@@ -627,7 +643,7 @@ func (w *walker) lookup(dirfd int, rel []byte, name string) (probe, bool, error)
 		p.e.State = StateSecret
 		return p, false, nil
 	}
-	if w.excl.match(rel) {
+	if w.excl.match(rel) || InScionConfig(rel) {
 		p.e.State = StateExcluded
 		return p, false, nil
 	}

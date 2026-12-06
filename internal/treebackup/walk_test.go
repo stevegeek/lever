@@ -1160,3 +1160,44 @@ func TestWalkRecentDirectoryIsListingUnstable(t *testing.T) {
 		t.Errorf("root: %+v", res.Root)
 	}
 }
+
+// scion's project configuration is never stored: a restore must not bring
+// back a stale project id or a template the broker would read.
+func TestWalkExcludesScionConfig(t *testing.T) {
+	tree := t.TempDir()
+	writeFile(t, filepath.Join(tree, ".scion/project-id"), "id")
+	writeFile(t, filepath.Join(tree, ".scion/templates/lever/scion-agent.yaml"), "image: x")
+	writeFile(t, filepath.Join(tree, "work/.scion"), "nested, kept")
+	writeFile(t, filepath.Join(tree, ".scionrc"), "kept")
+	res := mustWalk(t, walkOpts(tree, newMemSink()))
+	if e := mustFind(t, res, ".scion"); e.State != StateExcluded {
+		t.Errorf(".scion: %+v", e)
+	}
+	for _, p := range []string{".scion/project-id", ".scion/templates", ".scion/templates/lever/scion-agent.yaml"} {
+		if find(res, p) != nil {
+			t.Errorf("%s: descended into scion's configuration", p)
+		}
+	}
+	for _, p := range []string{"work/.scion", ".scionrc"} {
+		if e := mustFind(t, res, p); e.State != StateOK {
+			t.Errorf("%s: %+v", p, e)
+		}
+	}
+	if !complete(res) {
+		t.Errorf("the exclusion made the snapshot incomplete")
+	}
+
+	// The retired one-file marker, a link and another case are excluded too.
+	for _, setup := range []func(string){
+		func(tree string) { writeFile(t, filepath.Join(tree, ".scion"), "project-id: x\n") },
+		func(tree string) { os.Symlink("/etc", filepath.Join(tree, ".scion")) },
+		func(tree string) { writeFile(t, filepath.Join(tree, ".SCION/templates/x"), "x") },
+	} {
+		tree := t.TempDir()
+		setup(tree)
+		res := mustWalk(t, walkOpts(tree, newMemSink()))
+		if len(res.Entries) != 1 || res.Entries[0].State != StateExcluded {
+			t.Errorf("entries %+v", res.Entries)
+		}
+	}
+}

@@ -1594,6 +1594,17 @@ func ManagerTreeMountGaps(jp string, want []config.TreeMount, got []jail.Mount) 
 	return g
 }
 
+// ScionConfigPlan is the mount scion itself makes in the manager (whose
+// workspace is the whole tree): the project configuration directory
+// read-only over its own place (pkg/runtime/common.go,
+// workspaceProjectConfigMount). It is what keeps the manager from writing
+// the templates and settings scion's broker reads at every agent start.
+// Checked with ManagerTreeMountGaps and LiveTreeMountGaps like lever's own
+// plan; never added to the manager's volumes, since scion makes it.
+func ScionConfigPlan() []config.TreeMount {
+	return []config.TreeMount{{Rel: layout.ProjectMarker, ReadOnly: true}}
+}
+
 // LiveMountChecker checks a running container's mounts from the guest.
 type LiveMountChecker func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error)
 
@@ -1735,10 +1746,11 @@ func (s StaleTreeMounts) Fix() string {
 // ManagerStaleTreeMounts finds the tree directories lever mounted over
 // themselves (treeSelfMount) that the current read_only plan no longer has, or
 // whose host directory under tree is gone. Any other mount is not lever's and
-// is skipped.
+// is skipped. scion's own read-only mount of its project configuration
+// (ScionConfigPlan) has the same shape and counts as planned.
 func ManagerStaleTreeMounts(jp, tree string, want []config.TreeMount, got []jail.Mount) StaleTreeMounts {
-	planned := make(map[string]bool, len(want))
-	for _, w := range want {
+	planned := make(map[string]bool, len(want)+1)
+	for _, w := range append(ScionConfigPlan(), want...) {
 		planned[w.Rel] = true
 	}
 	var s StaleTreeMounts

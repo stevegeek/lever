@@ -620,3 +620,27 @@ func TestStartManagerWarnsAboutToolsOnReadOnly(t *testing.T) {
 		t.Fatalf("want the held tool named, got %q", joined)
 	}
 }
+
+// scion's read-only mount of its project configuration has the shape of a
+// lever self-mount but is scion's: never a dropped mount, still gone when
+// the directory is.
+func TestManagerStaleTreeMountsScionConfig(t *testing.T) {
+	tree := t.TempDir()
+	scionMount := jail.Mount{Source: "/lever/.scion", Destination: "/workspace/.scion"}
+	got := []jail.Mount{{Source: "/lever", Destination: "/workspace", RW: true}, scionMount}
+	if s := ManagerStaleTreeMounts("/lever", tree, nil, got); !reflect.DeepEqual(s.Gone, []string{".scion"}) || len(s.DroppedReadOnly) != 0 {
+		t.Fatalf("no .scion on the host: %+v", s)
+	}
+	if err := os.Mkdir(filepath.Join(tree, ".scion"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if s := ManagerStaleTreeMounts("/lever", tree, nil, got); !s.Empty() {
+		t.Fatalf("scion's own mount read as stale: %+v", s)
+	}
+	if g := ManagerTreeMountGaps("/lever", ScionConfigPlan(), got); !g.Empty() {
+		t.Fatalf("gaps %+v", g)
+	}
+	if g := ManagerTreeMountGaps("/lever", ScionConfigPlan(), got[:1]); !reflect.DeepEqual(g.Missing, []string{".scion"}) {
+		t.Fatalf("gaps without the mount %+v", g)
+	}
+}

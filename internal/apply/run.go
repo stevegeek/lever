@@ -445,6 +445,13 @@ type Deps struct {
 	// resumable agent record. A query error falls through to the destructive path
 	// (fail-open: zero, duplicate or torn registrations need it).
 	ScionProjectRegistered func(ctx context.Context, jailWorkspacePath string) (bool, error)
+	// RefuseReregister runs before that destructive path. It refuses when
+	// the path would remove the tree's one registration only because the
+	// marker no longer names it, while lever had recorded a hub project
+	// before this run: the marker is in every agent's reach, and the
+	// registration holds the manager's home, its conversation and every
+	// suspended record. nil checks nothing.
+	RefuseReregister func(ctx context.Context, jailWorkspacePath string) error
 	// ProjectLinked reports whether the jail's scion settings for
 	// jailWorkspacePath say the project is hub-linked to the project ID
 	// hub-identity recorded. A sound registration that is not linked is
@@ -1151,6 +1158,12 @@ func (r *run) registerProject(ctx context.Context, s Step) error {
 			}
 		}
 		return r.settleProject(ctx, jp)
+	}
+
+	if r.d.RefuseReregister != nil {
+		if err := r.d.RefuseReregister(ctx, jp); err != nil {
+			return fmt.Errorf("register-project: %w", err)
+		}
 	}
 
 	// Remove the stale marker's project-id, so scion init records a new ID

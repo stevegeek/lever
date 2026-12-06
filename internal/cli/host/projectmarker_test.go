@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -510,5 +511,56 @@ func TestMigrateProjectMarkerReportsAnUnexpectedDirectory(t *testing.T) {
 	_, err := migrate(t, jp)
 	if err == nil || !strings.Contains(err.Error(), "holds something other than its project-id") || !strings.Contains(err.Error(), ".lever-new.* directory") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// With a hub project recorded before the run, the one registration is never
+// removed because the marker stopped naming it: an agent can write the
+// marker, and the registration holds the manager's home.
+func TestRefuseReregister(t *testing.T) {
+	const prev = pmID
+	const other = "11111111-2222-4333-8444-555555555555"
+	entry := "lever__" + strings.ReplaceAll(prev, "-", "")[:8]
+	one := []types.ScionProjectEntry{{Name: entry}}
+	state := func(st types.ScionProjectState, err error) func(context.Context) (types.ScionProjectState, error) {
+		return func(context.Context) (types.ScionProjectState, error) { return st, err }
+	}
+	for _, tc := range []struct {
+		name    string
+		prev    string
+		prevErr error
+		read    func(context.Context) (types.ScionProjectState, error)
+		want    string // "" = allowed
+	}{
+		{"marker names another project", prev, nil, state(types.ScionProjectState{MarkerPresent: true, ProjectID: other, Entries: one}, nil), "names project " + other},
+		{"marker unreadable", prev, nil, state(types.ScionProjectState{Entries: one}, nil), "cannot be read"},
+		{"state unreadable", prev, nil, state(types.ScionProjectState{}, errors.New("guest unreachable")), "could not read"},
+		{"record unreadable", "", errors.New("bad json"), state(types.ScionProjectState{Entries: one}, nil), "cannot read its hub identity record"},
+		{"hostile entry name", prev, nil, state(types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: "lever__x\x1b[2J"}}}, nil), "lever__x"},
+		// A fresh bootstrap keeps the old behaviour.
+		{"no prior record", "", nil, state(types.ScionProjectState{MarkerPresent: true, ProjectID: other, Entries: one}, nil), ""},
+		{"no registration", prev, nil, state(types.ScionProjectState{MarkerPresent: true, ProjectID: other}, nil), ""},
+		{"duplicate registrations", prev, nil, state(types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: entry}, {Name: "lever__abcdef01"}}}, nil), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuseReregister(context.Background(), tc.prev, tc.prevErr, "/lever", tc.read)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("err = %v, want none", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "\x1b") {
+				t.Fatalf("the error carries an escape: %q", err)
+			}
+		})
+	}
+	// The way out names the ID to restore when the registration is prev's.
+	err := refuseReregister(context.Background(), prev, nil, "/lever", state(types.ScionProjectState{MarkerPresent: true, ProjectID: other, Entries: one}, nil))
+	if err == nil || !strings.Contains(err.Error(), "with the line "+prev) || !strings.Contains(err.Error(), "--reset-hub-identity") || !strings.Contains(err.Error(), entry) {
+		t.Fatalf("err = %v, want the way out", err)
 	}
 }

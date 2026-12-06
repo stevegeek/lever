@@ -82,7 +82,7 @@ scion's project registration needs. The fence:
   kept and the refusal names the tree's `.scion` for the operator to check. **Limit:** in the
   seconds between the container's start and that check, such a worker can write `.scion`. Planted
   templates, harness-configs or settings are then refused at the next manager create or resume
-  (below).
+  (below), and a rewritten `project-id` makes `lever apply` refuse rather than re-register (§4.3.1).
 - The host can still write the tree. Every manager create and resume refuses a tree whose `.scion`
   holds `templates/` entries, `harness-configs/` entries or a settings file, and names them. lever
   refuses rather than deletes: it cannot tell an operator's file from a planted one, and a delete
@@ -484,7 +484,11 @@ agent it starts; the jail holds none, and every apply removes the key.
 The project marker `<tree>/.scion/project-id` is in the agents' reach too. lever reads it only
 from a real directory and a regular file, refuses a link at either name and content that is not
 one project ID, and removes a link before `scion init`. It finds the project's registration in the
-jail by the registration's name and settings, never by following the marker. scion's broker,
+jail by the registration's name and settings, never by following the marker. That name follows
+the marker's ID, so a marker that no longer names the tree's one registration is refused rather
+than repaired: once lever has recorded a hub project, `lever apply` will not re-register the tree,
+which would delete the registration with the manager's home, its conversation and every suspended
+agent record, and names the ID to restore instead. scion's broker,
 starting an agent, can still write `project-id` through a link an agent put there: an agent can
 make the jail user write a small file holding the hub's project ID at a path it chooses. That
 needs a scion change.

@@ -837,6 +837,11 @@ type applyWiring struct {
 	runStart         time.Time
 	signer           *hubauth.Signer
 	resetHubIdentity bool
+	// priorHubProject is the hub project lever had recorded when this run
+	// began ("" for none, or with --reset-hub-identity), and priorHubErr why
+	// that record could not be read.
+	priorHubProject string
+	priorHubErr     error
 	// ssh is this apply's `lever ssh` decision.
 	ssh sshGate
 	// brokerHost is what agents dial the host by:
@@ -889,6 +894,15 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 	}
 
 	w := &applyWiring{b: b, sc: sc, app: app, jr: jr, state: st, cmd: opts.Cmd, rep: opts.Rep, resetHubIdentity: opts.ResetHubIdentity}
+	if !opts.ResetHubIdentity {
+		// Read before hub-identity runs, which records a fresh bootstrap's
+		// project.
+		if rec, found, err := st.LoadHubIdentity(); err != nil {
+			w.priorHubErr = err
+		} else if found {
+			w.priorHubProject = rec.ProjectID
+		}
+	}
 	if err := w.initHubAuth(ctx); err != nil {
 		return nil, err
 	}
@@ -1073,6 +1087,9 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		// ScionProjectRegistered gates the destructive clean+init, so a re-apply does
 		// not orphan a resumable scion agent record.
 		ScionProjectRegistered: b.ScionProjectRegistered,
+		RefuseReregister: func(ctx context.Context, jp string) error {
+			return refuseReregister(ctx, w.priorHubProject, w.priorHubErr, jp, b.ReadScionProjectState)
+		},
 
 		StripProjectSharedDirs: w.stripProjectSharedDirs,
 		SetUserSecret:          w.setUserSecret,

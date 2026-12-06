@@ -2732,6 +2732,62 @@ func TestRegisterRunsDestructivePathWhenNotRegistered(t *testing.T) {
 	}
 }
 
+// TestRegisterRefusedReregisterRemovesNothing: a RefuseReregister refusal
+// fails the step before the marker or any registration is removed and before
+// scion init runs.
+func TestRegisterRefusedReregisterRemovesNothing(t *testing.T) {
+	tree := t.TempDir()
+	f := scionOKRunner()
+	app := helloApp(tree)
+	var removed, asked []string
+	deps := Deps{
+		JailMount: "/lever",
+		Scion:     hubScion(f, app),
+		RemoveProjectMarker: func(_ context.Context, jp string) error {
+			removed = append(removed, "marker "+jp)
+			return nil
+		},
+		RemoveScionProjectConfigs: func(_ context.Context, wp string) error {
+			removed = append(removed, "configs "+wp)
+			return nil
+		},
+		ScionProjectRegistered: func(context.Context, string) (bool, error) { return false, nil },
+		RefuseReregister: func(_ context.Context, jp string) error {
+			asked = append(asked, jp)
+			return errors.New("the marker names another project")
+		},
+	}
+	err := runApply(app, deps)
+	if err == nil || !strings.Contains(err.Error(), "register-project: the marker names another project") {
+		t.Fatalf("Run = %v, want the refusal", err)
+	}
+	if len(asked) != 1 || asked[0] != "/lever" {
+		t.Fatalf("RefuseReregister calls = %q", asked)
+	}
+	if len(removed) != 0 || sawScionCall(f, "init --non-interactive") {
+		t.Fatalf("SECURITY: a refused re-register went ahead: removed=%q init=%v", removed, sawScionCall(f, "init --non-interactive"))
+	}
+}
+
+// A sound registration never asks.
+func TestRegisterSoundRegistrationSkipsRefuseReregister(t *testing.T) {
+	tree := t.TempDir()
+	f := scionOKRunner()
+	app := helloApp(tree)
+	deps := Deps{
+		JailMount:              "/lever",
+		Scion:                  hubScion(f, app),
+		ScionProjectRegistered: func(context.Context, string) (bool, error) { return true, nil },
+		RefuseReregister: func(context.Context, string) error {
+			t.Fatal("RefuseReregister ran for a sound registration")
+			return nil
+		},
+	}
+	if err := runApply(app, deps); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
 // TestRegisterFallsThroughToDestructivePathOnObserveError: an error from
 // ScionProjectRegistered is not fatal; it takes the destructive path like a
 // false result.

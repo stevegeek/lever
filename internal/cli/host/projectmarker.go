@@ -6,6 +6,8 @@ import (
 	"path"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/backend/guest"
+	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/scion/projectmarker"
@@ -196,4 +198,42 @@ func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, live f
 	}
 	log("lever: converted the tree's project marker %s from scion's retired one-file form to a directory, keeping project %s", marker, id)
 	return nil
+}
+
+// refuseReregister is apply.Deps.RefuseReregister. With a hub project
+// recorded before this run, the tree's one registration is kept unless the
+// marker names it: a marker that is gone, unreadable or names another
+// project is left for the operator to restore. A state it cannot read
+// refuses too. With no prior record (a fresh bootstrap) or zero or several
+// registrations, the re-registration goes ahead.
+func refuseReregister(ctx context.Context, prev string, prevErr error, jp string, read func(context.Context) (types.ScionProjectState, error)) error {
+	if prevErr != nil {
+		return fmt.Errorf("the tree's scion registration is not sound, and lever cannot read its hub identity record to tell whether re-registering would remove the manager's home: %w", prevErr)
+	}
+	if prev == "" {
+		return nil
+	}
+	st, err := read(ctx)
+	if err != nil {
+		return fmt.Errorf("lever last registered hub project %s, and could not read the jail's scion registration of the tree to tell whether re-registering would remove the manager's home (%w); nothing was removed. Run again", prev, err)
+	}
+	reg := guest.ScionRegistrations(st, jp)
+	if len(reg) != 1 {
+		return nil
+	}
+	entry := termsafe.Sanitize(reg[0].Name)
+	marker := path.Join(jp, layout.ProjectMarker, projectmarker.ProjectIDFile)
+	what := "cannot be read (it must be a regular file holding one project ID, in a .scion directory that is not a link)"
+	if st.MarkerPresent {
+		what = "names project " + st.ProjectID
+	}
+	want := "the project ID whose first eight hex digits, dashes left out, are the ones after __ in that name"
+	if e, err := projectmarker.ProjectConfigsEntry(jp, prev); err == nil && e == reg[0].Name {
+		want = prev
+	}
+	return fmt.Errorf("the tree's project marker %s %s, but the jail's one scion registration of the tree is ~/.scion/project-configs/%s, which holds the manager's home, its conversation and every suspended agent record; "+
+		"re-registering the tree would delete it, so lever refuses (an agent may have rewritten the marker; lever last registered hub project %s). "+
+		"Restore %s as a directory holding a file %s with the line %s, then run again. To register the tree as a new project instead, which deletes those records "+
+		"(`lever conversation backup` first keeps the conversation), remove .lever-state/hub-identity.json and run `lever apply --reset-hub-identity`",
+		marker, what, entry, prev, path.Join(jp, layout.ProjectMarker), projectmarker.ProjectIDFile, want)
 }

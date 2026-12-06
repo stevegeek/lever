@@ -364,22 +364,6 @@ func (rc *remoteController) awaitListening(ctx context.Context, child *watchedCh
 
 func lastLogLine(path string) string { return lastFileLine(path, 4<<10) }
 
-// removeJailFileScript removes a file or any symlink at $1 (a directory there
-// is a stray in-repo git-mode project, not a stale marker) and is a no-op when
-// $1 is absent.
-//
-// A dangling symlink must go too: -e is false for one, and scion init writes
-// the marker with a plain open that follows it, so an agent's link in the tree
-// would make the jail user create a file wherever the link points.
-const removeJailFileScript = `if [ -L "$1" ] || { [ ! -d "$1" ] && [ -e "$1" ]; }; then rm -f -- "$1"; fi`
-
-func removeJailFile(ctx context.Context, jr proc.Runner, jailPath string) error {
-	if _, err := jr.Run(ctx, nil, "sh", "-c", removeJailFileScript, "_", jailPath); err != nil {
-		return fmt.Errorf("removing jail file %s: %w", jailPath, err)
-	}
-	return nil
-}
-
 // controllerPATScopes is the exact scope set the controller PAT is minted
 // with. agent:attach gates scion's start/stop/suspend/restart for a user
 // caller; agent:message gates message sends on newer scions (attach does not
@@ -1065,10 +1049,11 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		JailMount:        b.MountDest(),
 		HubSessionSecret: sessionSecret,
 
-		// RemoveJailFile goes through the jail runner so the removal shares the
-		// jail's filesystem view with the `scion init` that follows (a VirtioFS
-		// unlink/init race; see the register-project case in internal/apply/run.go).
-		RemoveJailFile: w.removeJailFile,
+		// Both go through the jail runner so they share the jail's filesystem
+		// view with the `scion init` that follows (a VirtioFS unlink/init race;
+		// see the register-project case in internal/apply/run.go).
+		MigrateProjectMarker: w.migrateProjectMarker,
+		RemoveProjectMarker:  w.removeProjectMarker,
 
 		EnsureHubIdentity: w.ensureHubIdentity,
 		EnsureHubAuth:     w.ensureHubAuth,
@@ -1232,8 +1217,12 @@ func recordConverge(app *config.App, st state.State, by string, log func(string,
 	}
 }
 
-func (w *applyWiring) removeJailFile(ctx context.Context, jailPath string) error {
-	return removeJailFile(ctx, w.jr, jailPath)
+func (w *applyWiring) removeProjectMarker(ctx context.Context, jp string) error {
+	return removeProjectMarker(ctx, w.jr, jp)
+}
+
+func (w *applyWiring) migrateProjectMarker(ctx context.Context, jp string) error {
+	return migrateProjectMarker(ctx, w.jr, jp, w.log)
 }
 
 func (w *applyWiring) recordVolumes(ctx context.Context, projectName, agentName string) ([]jail.Mount, error) {

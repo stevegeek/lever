@@ -70,15 +70,15 @@ func TestReadGuestClockIsCapped(t *testing.T) {
 // A project marker past its cap is a read failure, not a marker.
 func TestReadProjectMarkerIsCapped(t *testing.T) {
 	f := newCappedFake()
-	f.Script("sh -c", proc.Result{Stdout: "project-id: p1\nproject-slug: s1\n" + strings.Repeat("#", smallGuestOutputLimit)})
+	f.Script("sh -c", proc.Result{Stdout: "p1\n" + strings.Repeat("#", smallGuestOutputLimit)})
 	if _, _, err := readProjectMarker(context.Background(), f, "/w/tree"); !errors.Is(err, proc.ErrOutputLimit) {
 		t.Fatalf("flood: %v", err)
 	}
 	f.onlySmallCaps(t)
 
 	f = newCappedFake()
-	f.Script("sh -c", proc.Result{Stdout: "project-id: p1\nproject-slug: s1\n"})
-	if id, slug, err := readProjectMarker(context.Background(), f, "/w/tree"); err != nil || id != "p1" || slug != "s1" {
+	f.Script("sh -c", proc.Result{Stdout: "p1\n"})
+	if id, slug, err := readProjectMarker(context.Background(), f, "/w/tree"); err != nil || id != "p1" || slug != "tree" {
 		t.Fatalf("normal: %q %q %v", id, slug, err)
 	}
 	f.onlySmallCaps(t)

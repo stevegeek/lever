@@ -109,8 +109,11 @@ func fillDeps(d Deps) Deps {
 	if d.FenceRemoteLogins == nil {
 		d.FenceRemoteLogins = func(context.Context) error { return nil }
 	}
-	if d.RemoveJailFile == nil {
-		d.RemoveJailFile = func(context.Context, string) error { return nil }
+	if d.MigrateProjectMarker == nil {
+		d.MigrateProjectMarker = func(context.Context, string) error { return nil }
+	}
+	if d.RemoveProjectMarker == nil {
+		d.RemoveProjectMarker = func(context.Context, string) error { return nil }
 	}
 	if d.RemoveScionProjectConfigs == nil {
 		d.RemoveScionProjectConfigs = func(context.Context, string) error { return nil }
@@ -2415,10 +2418,10 @@ func TestRegisterRemovesStaleMarkerBeforeInit(t *testing.T) {
 	deps := Deps{
 		JailMount: "/lever",
 		Scion:     hubScion(f, app),
-		RemoveJailFile: func(_ context.Context, p string) error {
+		RemoveProjectMarker: func(_ context.Context, p string) error {
 			removed++
 			if initSeen() {
-				t.Errorf("RemoveJailFile(%s) ran AFTER scion init", p)
+				t.Errorf("RemoveProjectMarker(%s) ran AFTER scion init", p)
 			}
 			return nil
 		},
@@ -2431,13 +2434,56 @@ func TestRegisterRemovesStaleMarkerBeforeInit(t *testing.T) {
 	}
 }
 
-// TestRegisterRemovesMarkerThroughJailWhenProvided: with RemoveJailFile set,
+// TestRunMigratesTheProjectMarkerFirst: the one-file marker makes scion refuse
+// every verb on the tree, so its conversion runs before any step, with the
+// tree's jail path, and a failed conversion stops the run.
+func TestRunMigratesTheProjectMarkerFirst(t *testing.T) {
+	f := scionOKRunner()
+	app := helloApp(t.TempDir())
+	var calls []string
+	brokerStarted := false
+	deps := Deps{
+		JailMount: "/lever",
+		Scion:     hubScion(f, app),
+		MigrateProjectMarker: func(_ context.Context, jp string) error {
+			if len(f.Calls) != 0 || brokerStarted {
+				t.Errorf("MigrateProjectMarker ran after a step: scion calls %+v, broker started %v", f.Calls, brokerStarted)
+			}
+			calls = append(calls, jp)
+			return nil
+		},
+		StartBroker: func(context.Context) error { brokerStarted = true; return nil },
+	}
+	if err := runApply(app, deps); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !slices.Equal(calls, []string{"/lever"}) {
+		t.Fatalf("MigrateProjectMarker calls = %q, want [/lever]", calls)
+	}
+
+	refused := errors.New("marker refused")
+	g := scionOKRunner()
+	deps = Deps{
+		JailMount:            "/lever",
+		Scion:                hubScion(g, app),
+		MigrateProjectMarker: func(context.Context, string) error { return refused },
+	}
+	testutil.WantErrIs(t, runApply(app, deps), refused)
+	if len(g.Calls) != 0 {
+		t.Fatalf("scion ran after a failed marker conversion: %+v", g.Calls)
+	}
+}
+
+// TestRegisterRemovesMarkerThroughJailWhenProvided: with RemoveProjectMarker set,
 // the stale marker is removed through it (jail path), not by the host-side
 // fallback. The fake leaves the host file in place to prove that.
 func TestRegisterRemovesMarkerThroughJailWhenProvided(t *testing.T) {
 	tree := t.TempDir()
-	marker := filepath.Join(tree, ".scion")
-	if err := os.WriteFile(marker, []byte("project-id: stale\n"), 0o644); err != nil {
+	marker := filepath.Join(tree, ".scion", "project-id")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("stale\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f := scionOKRunner()
@@ -2446,7 +2492,7 @@ func TestRegisterRemovesMarkerThroughJailWhenProvided(t *testing.T) {
 	deps := Deps{
 		JailMount: "/lever",
 		Scion:     hubScion(f, app),
-		RemoveJailFile: func(_ context.Context, jailPath string) error {
+		RemoveProjectMarker: func(_ context.Context, jailPath string) error {
 			calls = append(calls, jailPath)
 			return nil // deliberately does NOT touch the host file
 		},
@@ -2454,11 +2500,11 @@ func TestRegisterRemovesMarkerThroughJailWhenProvided(t *testing.T) {
 	if err := runApply(app, deps); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(calls) != 1 || calls[0] != "/lever/.scion" {
-		t.Fatalf("RemoveJailFile calls = %+v, want exactly one call with \"/lever/.scion\"", calls)
+	if len(calls) != 1 || calls[0] != "/lever" {
+		t.Fatalf("RemoveProjectMarker calls = %+v, want exactly one call with \"/lever\"", calls)
 	}
 	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("host marker should be untouched when RemoveJailFile handles removal, stat err=%v", err)
+		t.Fatalf("host marker should be untouched when RemoveProjectMarker handles removal, stat err=%v", err)
 	}
 }
 
@@ -2542,8 +2588,11 @@ func TestRegisterToleratesNilRemoveScionProjectConfigs(t *testing.T) {
 // project linkage survives a re-apply.
 func TestRegisterSkipsDestructivePathWhenAlreadyRegistered(t *testing.T) {
 	tree := t.TempDir()
-	marker := filepath.Join(tree, ".scion")
-	if err := os.WriteFile(marker, []byte("project-id: real\n"), 0o644); err != nil {
+	marker := filepath.Join(tree, ".scion", "project-id")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("real\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f := scionOKRunner()
@@ -2553,7 +2602,7 @@ func TestRegisterSkipsDestructivePathWhenAlreadyRegistered(t *testing.T) {
 	deps := Deps{
 		JailMount: "/lever",
 		Scion:     hubScion(f, app),
-		RemoveJailFile: func(_ context.Context, jailPath string) error {
+		RemoveProjectMarker: func(_ context.Context, jailPath string) error {
 			removeJailCalls = append(removeJailCalls, jailPath)
 			return nil
 		},
@@ -2573,7 +2622,7 @@ func TestRegisterSkipsDestructivePathWhenAlreadyRegistered(t *testing.T) {
 		t.Fatalf("ScionProjectRegistered calls = %+v, want [/lever]", registeredCalls)
 	}
 	if len(removeJailCalls) != 0 {
-		t.Errorf("RemoveJailFile should not be called when already registered; got %+v", removeJailCalls)
+		t.Errorf("RemoveProjectMarker should not be called when already registered; got %+v", removeJailCalls)
 	}
 	if len(removeConfigCalls) != 0 {
 		t.Errorf("RemoveScionProjectConfigs should not be called when already registered; got %+v", removeConfigCalls)
@@ -2656,7 +2705,7 @@ func TestRegisterRunsDestructivePathWhenNotRegistered(t *testing.T) {
 	deps := Deps{
 		JailMount: "/lever",
 		Scion:     hubScion(f, app),
-		RemoveJailFile: func(_ context.Context, jailPath string) error {
+		RemoveProjectMarker: func(_ context.Context, jailPath string) error {
 			removeJailCalls = append(removeJailCalls, jailPath)
 			return nil
 		},
@@ -2671,8 +2720,8 @@ func TestRegisterRunsDestructivePathWhenNotRegistered(t *testing.T) {
 	if err := runApply(app, deps); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(removeJailCalls) != 1 || removeJailCalls[0] != "/lever/.scion" {
-		t.Fatalf("RemoveJailFile calls = %+v, want exactly one call with \"/lever/.scion\"", removeJailCalls)
+	if len(removeJailCalls) != 1 || removeJailCalls[0] != "/lever" {
+		t.Fatalf("RemoveProjectMarker calls = %+v, want exactly one call with \"/lever\"", removeJailCalls)
 	}
 	if len(removeConfigCalls) != 1 || removeConfigCalls[0] != "/lever" {
 		t.Fatalf("RemoveScionProjectConfigs calls = %+v, want exactly one call with \"/lever\"", removeConfigCalls)

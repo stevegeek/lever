@@ -1,6 +1,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -657,28 +658,31 @@ func checkToolBackends(tools []config.Tool, dir string, p doctorProbes) checkRes
 }
 
 // checkScionProject flags bad-teardown corruption: scion has registered the
-// tree but the in-tree marker is gone, or the tree is registered twice. Either
-// makes `scion init` fail with "existing project marker is invalid", blocking
-// the manager.
+// tree but the in-tree marker is gone, the tree is registered twice, or the
+// marker names a project whose registration is missing. Each makes apply
+// re-register the tree, which orphans a suspended manager.
 func checkScionProject(st types.ScionProjectState, mountDest string) checkResult {
 	const name = "scion project registration"
 	var reg []string
-	for _, e := range st.Entries {
-		if e.WorkspacePath == mountDest {
-			reg = append(reg, e.Name)
-		}
+	for _, e := range guest.ScionRegistrations(st, mountDest) {
+		reg = append(reg, e.Name)
 	}
+	want, _ := layout.ProjectConfigsEntry(mountDest, st.ProjectID)
 	switch {
 	case len(reg) == 0:
 		return checkResult{name, true, "no stale registration for " + mountDest, ""}
 	case !st.MarkerPresent:
 		return checkResult{name, false,
-			fmt.Sprintf("scion is registered for %s (%s) but the in-tree %s/.scion marker is gone — the signature of a bad teardown (a bare container kill instead of scion suspend/down)", mountDest, strings.Join(reg, ", "), mountDest),
+			fmt.Sprintf("scion is registered for %s (%s) but the in-tree %s/%s marker is gone or unreadable — the signature of a bad teardown (a bare container kill instead of scion suspend/down)", mountDest, strings.Join(reg, ", "), mountDest, layout.ProjectMarker+"/"+layout.ProjectIDFile),
 			fmt.Sprintf("in the jail, remove the stale registration(s) ~/.scion/project-configs/%s then run `lever apply`", braceList(reg))}
 	case len(reg) > 1:
 		return checkResult{name, false,
 			fmt.Sprintf("scion has %d duplicate registrations for %s (%s)", len(reg), mountDest, strings.Join(reg, ", ")),
-			fmt.Sprintf("in the jail, keep one and remove the rest under ~/.scion/project-configs/%s then run `lever apply`", braceList(reg))}
+			fmt.Sprintf("in the jail, keep %s and remove the rest under ~/.scion/project-configs/%s then run `lever apply`", cmp.Or(want, "one"), braceList(reg))}
+	case reg[0] != want:
+		return checkResult{name, false,
+			fmt.Sprintf("the in-tree %s/%s names project %s, whose registration %s is missing; scion has %s", mountDest, layout.ProjectMarker+"/"+layout.ProjectIDFile, st.ProjectID, cmp.Or(want, "?"), reg[0]),
+			"run `lever apply`, which registers the tree again (a suspended manager is then started fresh)"}
 	default:
 		return checkResult{name, true, "consistent (" + reg[0] + ")", ""}
 	}

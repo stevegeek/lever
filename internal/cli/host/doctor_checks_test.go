@@ -306,11 +306,38 @@ func TestHubProjectKeyMatchesTheTokenMintKey(t *testing.T) {
 
 func TestCheckScionProjectConsistent(t *testing.T) {
 	st := types.ScionProjectState{
-		MarkerPresent: true,
-		Entries:       []types.ScionProjectEntry{{Name: "lever__abc", WorkspacePath: "/lever"}},
+		MarkerPresent: true, ProjectID: "abc",
+		Entries: []types.ScionProjectEntry{{Name: "lever__abc", WorkspacePath: "/lever"}},
 	}
 	if r := checkScionProject(st, "/lever"); !r.ok {
 		t.Fatalf("one registration + marker present => pass; got %+v", r)
+	}
+	// A scion with the directory marker records no workspace_path.
+	st.Entries = []types.ScionProjectEntry{{Name: "lever__abc"}, {Name: "leverage__abc"}}
+	if r := checkScionProject(st, "/lever"); !r.ok {
+		t.Fatalf("the entry named for the slug and the marker's ID => pass; got %+v", r)
+	}
+}
+
+// The marker names a project whose registration is gone, while another entry
+// for the tree remains: apply would re-register the tree.
+func TestCheckScionProjectMarkerNamesAnotherEntry(t *testing.T) {
+	st := types.ScionProjectState{
+		MarkerPresent: true, ProjectID: "def",
+		Entries: []types.ScionProjectEntry{{Name: "lever__abc"}},
+	}
+	r := checkScionProject(st, "/lever")
+	if r.ok || !strings.Contains(r.detail, "lever__def") || !strings.Contains(r.detail, "lever__abc") {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// A registration made by the directory-marker scion, with the marker gone, is
+// still the bad-teardown signature.
+func TestCheckScionProjectEntryNamedForTheSlugWithoutMarker(t *testing.T) {
+	st := types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: "lever__abc"}}}
+	if r := checkScionProject(st, "/lever"); r.ok {
+		t.Fatalf("got %+v", r)
 	}
 }
 
@@ -349,10 +376,10 @@ func TestCheckScionProjectDuplicateRegistrations(t *testing.T) {
 	// A duplicate registration that scion init trips over, even with the marker
 	// present.
 	st := types.ScionProjectState{
-		MarkerPresent: true,
+		MarkerPresent: true, ProjectID: "new",
 		Entries: []types.ScionProjectEntry{
-			{Name: "lever__old", WorkspacePath: "/lever"},
-			{Name: "lever__new", WorkspacePath: "/lever"},
+			{Name: "old__old", WorkspacePath: "/lever"},
+			{Name: "lever__new"},
 		},
 	}
 	r := checkScionProject(st, "/lever")

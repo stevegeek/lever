@@ -15,6 +15,29 @@ const projectSettingsGlob = `"$HOME"/` + layout.ProjectConfigsRel + `/*/` + layo
 
 const workspacePathOf = `grep -E '^` + layout.WorkspacePathKey + `:' "$s" 2>/dev/null | head -1 | sed 's/^` + layout.WorkspacePathKey + `:[[:space:]]*//'`
 
+// registrationShell defines registered SETTINGS: whether the project-configs
+// settings file SETTINGS belongs to the workspace $target. An entry named for
+// the workspace's slug ($slug, empty when lever cannot derive it) is one
+// (scion names entries <slug>__<short id>), and so is one an older scion
+// recorded with workspace_path $target, whatever its name.
+const registrationShell = `registered() {
+  _rd=${1%/` + layout.SettingsRel + `}
+  _rd=${_rd##*/}
+  if [ -n "$slug" ]; then
+    case $_rd in "$slug"__*) return 0 ;; esac
+  fi
+  s=$1
+  [ "$(` + workspacePathOf + `)" = "$target" ]
+}
+`
+
+// targetShell sets $target and $slug for registrationShell.
+func targetShell(wp string) string {
+	return layout.ProjectShell + registrationShell + `target=` + shellSingleQuote(wp) + `
+slug=$(lever_project_slug "$target") || slug=
+`
+}
+
 // ReadScionProjectState reads scion's project-registration state from the
 // guest. Read-only, through the machine-only UserPrefix, so it works before
 // EnsureUp.
@@ -36,17 +59,17 @@ done
 	return parseScionState(res.Stdout), nil
 }
 
-// markerStateScript prints "MARKER 1" only for a regular file. A symlink an
-// agent put in the tree is no marker: reading it as one would skip the re-init
-// that removes it, and scion writes through it on every agent start.
+// markerStateScript prints "MARKER 1 <id>" only for a marker directory holding
+// a valid project-id (layout.ProjectShell). A symlink an agent put in the
+// tree is no marker: reading it as one would skip the re-init that removes
+// it.
 func markerStateScript(workspacePath string) string {
-	m := shellSingleQuote(workspacePath + "/" + layout.ProjectMarker)
-	return `if [ -f ` + m + ` ] && [ ! -L ` + m + ` ]; then echo "MARKER 1"; else echo "MARKER 0"; fi`
+	return layout.ProjectShell + `if id=$(lever_project_id ` + shellSingleQuote(workspacePath) + `); then echo "MARKER 1 $id"; else echo "MARKER 0"; fi`
 }
 
-// RemoveScionProjectConfigs removes every ~/.scion/project-configs/<name>
-// registration whose workspace_path == wp, through the machine-only
-// UserPrefix. wp is a lever constant, never user input.
+// RemoveScionProjectConfigs removes every ~/.scion/project-configs
+// registration of the workspace wp (registrationShell), through the
+// machine-only UserPrefix. wp is a lever constant, never user input.
 func (g Guest) RemoveScionProjectConfigs(ctx context.Context, wp string) error {
 	if _, err := g.UserRun(ctx, "bash", "-lc", scionConfigRemoveScript(wp)); err != nil {
 		return fmt.Errorf("guest: remove scion project configs for %s: %w", wp, err)
@@ -55,22 +78,21 @@ func (g Guest) RemoveScionProjectConfigs(ctx context.Context, wp string) error {
 }
 
 // scionConfigRemoveScript is shared with the real-bash test so the deletion
-// logic is exercised, not just string-matched.
+// logic is exercised, not just string-matched. rm -rf on an entry that is a
+// symlink removes the link, not what it points at.
 func scionConfigRemoveScript(wp string) string {
-	return `
-target=` + shellSingleQuote(wp) + `
-for s in ` + projectSettingsGlob + `; do
+	return targetShell(wp) + `for s in ` + projectSettingsGlob + `; do
   [ -e "$s" ] || continue
-  cur=$(` + workspacePathOf + `)
-  if [ "$cur" = "$target" ]; then rm -rf "$(dirname "$(dirname "$s")")"; fi
+  if registered "$s"; then rm -rf -- "$(dirname "$(dirname "$s")")"; fi
 done
 `
 }
 
 // ScionProjectRegistered reports whether workspacePath already has EXACTLY ONE
-// valid scion registration: one project-configs entry for it AND the in-tree
-// marker present. A query error is returned so the caller can fail OPEN to
-// the destructive clean+init path rather than treat it as "safe to skip".
+// valid scion registration: one project-configs entry for it, and the in-tree
+// marker naming that entry. A query error is returned so the caller can fail
+// OPEN to the destructive clean+init path rather than treat it as "safe to
+// skip".
 func (g Guest) ScionProjectRegistered(ctx context.Context, workspacePath string) (bool, error) {
 	st, err := g.ReadScionProjectState(ctx, workspacePath)
 	if err != nil {
@@ -80,13 +102,25 @@ func (g Guest) ScionProjectRegistered(ctx context.Context, workspacePath string)
 }
 
 func scionProjectRegistered(st types.ScionProjectState, workspacePath string) bool {
-	n := 0
+	reg := ScionRegistrations(st, workspacePath)
+	if len(reg) != 1 || !st.MarkerPresent {
+		return false
+	}
+	want, err := layout.ProjectConfigsEntry(workspacePath, st.ProjectID)
+	return err == nil && reg[0].Name == want
+}
+
+// ScionRegistrations returns the entries of st that belong to workspacePath,
+// as registrationShell selects them.
+func ScionRegistrations(st types.ScionProjectState, workspacePath string) []types.ScionProjectEntry {
+	prefix, err := layout.ProjectEntryPrefix(workspacePath)
+	var reg []types.ScionProjectEntry
 	for _, e := range st.Entries {
-		if e.WorkspacePath == workspacePath {
-			n++
+		if e.WorkspacePath == workspacePath || err == nil && strings.HasPrefix(e.Name, prefix) {
+			reg = append(reg, e)
 		}
 	}
-	return n == 1 && st.MarkerPresent
+	return reg
 }
 
 // parseScionState ignores unknown or malformed lines.
@@ -99,9 +133,16 @@ func parseScionState(out string) types.ScionProjectState {
 		}
 		switch f[0] {
 		case "MARKER":
-			st.MarkerPresent = len(f) >= 2 && f[1] == "1"
+			st.MarkerPresent = len(f) == 3 && f[1] == "1" && layout.ValidProjectID(f[2])
+			st.ProjectID = ""
+			if st.MarkerPresent {
+				st.ProjectID = f[2]
+			}
 		case "ENTRY":
-			if len(f) >= 3 {
+			switch len(f) {
+			case 2:
+				st.Entries = append(st.Entries, types.ScionProjectEntry{Name: f[1]})
+			case 3:
 				st.Entries = append(st.Entries, types.ScionProjectEntry{Name: f[1], WorkspacePath: f[2]})
 			}
 		}
@@ -110,7 +151,7 @@ func parseScionState(out string) types.ScionProjectState {
 }
 
 // RepairScionHubEndpoint rewrites the hub endpoint in every project-configs
-// registration whose workspace_path == wp, when it differs from endpoint.
+// registration of the workspace wp, when it differs from endpoint.
 // Idempotent. See backend.Backend for why it can be stale. wp and endpoint
 // are lever constants, never user input. From scion e8160a10 the CLI reads
 // hubs from ~/.scion/context.yaml instead and this key is only imported
@@ -128,13 +169,10 @@ func (g Guest) RepairScionHubEndpoint(ctx context.Context, wp, endpoint string) 
 // scionHubEndpointRepairScript relies on the `hub:` block's endpoint being
 // the only `endpoint:` key scion writes into a project settings.yaml.
 func scionHubEndpointRepairScript(wp, endpoint string) string {
-	return `
-target=` + shellSingleQuote(wp) + `
-want=` + shellSingleQuote(endpoint) + `
+	return targetShell(wp) + `want=` + shellSingleQuote(endpoint) + `
 for s in ` + projectSettingsGlob + `; do
   [ -e "$s" ] || continue
-  cur=$(` + workspacePathOf + `)
-  [ "$cur" = "$target" ] || continue
+  registered "$s" || continue
   have=$(grep -E '^[[:space:]]*endpoint:[[:space:]]*' "$s" 2>/dev/null | head -1 | sed 's/^[[:space:]]*endpoint:[[:space:]]*//')
   [ -n "$have" ] || continue
   [ "$have" = "$want" ] && continue

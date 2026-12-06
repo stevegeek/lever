@@ -173,13 +173,15 @@ type Backend interface {
 	// jail. Read-only; uses the machine-only guest transport, so it works
 	// without EnsureUp as long as the machine is up.
 	ReadScionProjectState(ctx context.Context) (types.ScionProjectState, error)
-	// RemoveScionProjectConfigs removes any ~/.scion/project-configs
-	// registration whose workspace_path == workspacePath, through the
-	// machine-only guest transport. A no-op when none match.
+	// RemoveScionProjectConfigs removes every ~/.scion/project-configs
+	// registration of workspacePath (one named for its slug, or one recording
+	// workspace_path == workspacePath), through the machine-only guest
+	// transport. A no-op when none match.
 	RemoveScionProjectConfigs(ctx context.Context, workspacePath string) error
 	// ScionProjectRegistered reports whether workspacePath has EXACTLY ONE
-	// valid scion registration: one project-configs entry for it AND the
-	// in-tree marker workspacePath/.scion. Read-only, machine-only transport.
+	// valid scion registration: one project-configs entry for it, named by the
+	// in-tree marker workspacePath/.scion/project-id. Read-only, machine-only
+	// transport.
 	ScionProjectRegistered(ctx context.Context, workspacePath string) (bool, error)
 	// RepairScionHubEndpoint rewrites the hub endpoint recorded in the
 	// registration(s) for workspacePath when it differs from endpoint. A

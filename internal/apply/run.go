@@ -422,15 +422,22 @@ type Deps struct {
 	// agent can disturb (the hub, the controller's address) stands between
 	// the operator's edit and the revocation.
 	FenceRemoteLogins func(ctx context.Context) error
-	// RemoveJailFile removes a regular file at a jail-absolute path through the
-	// jail's own view, so removing the stale .scion marker cannot race the in-jail
-	// scion init across VirtioFS (a host-side unlink is not promptly visible in the
-	// guest's directory cache). Must not remove directories.
-	RemoveJailFile func(ctx context.Context, jailPath string) error
+	// MigrateProjectMarker converts the tree's one-file project marker, which
+	// scions before the directory marker wrote, into the marker directory with
+	// the same project ID, and does nothing to any other marker. scion refuses
+	// every `-g <tree>` verb while the file is there, so Run calls it before any
+	// step. Keeping the ID keeps the project's registration, and with it the
+	// agent homes and every suspended record.
+	MigrateProjectMarker func(ctx context.Context, jailWorkspacePath string) error
+	// RemoveProjectMarker removes the tree's stale project marker (the
+	// project-id in the .scion directory, or a link or file at .scion) through
+	// the jail's own view, so the removal cannot race the in-jail scion init
+	// across VirtioFS (a host-side unlink is not promptly visible in the guest's
+	// directory cache). It never removes a directory.
+	RemoveProjectMarker func(ctx context.Context, jailWorkspacePath string) error
 	// RemoveScionProjectConfigs removes stale ~/.scion/project-configs
-	// registrations whose workspace_path is jailWorkspacePath before the
-	// register-project step re-inits; otherwise every scion init leaves another
-	// registration behind.
+	// registrations of jailWorkspacePath before the register-project step
+	// re-inits; otherwise every scion init leaves another registration behind.
 	RemoveScionProjectConfigs func(ctx context.Context, jailWorkspacePath string) error
 	// ScionProjectRegistered reports whether jailWorkspacePath already has exactly
 	// one valid scion registration (one project-configs entry and the in-tree
@@ -562,7 +569,8 @@ func (d Deps) check() error {
 		{"StartRemoteProxy", d.StartRemoteProxy == nil},
 		{"StopRemoteProxy", d.StopRemoteProxy == nil},
 		{"FenceRemoteLogins", d.FenceRemoteLogins == nil},
-		{"RemoveJailFile", d.RemoveJailFile == nil},
+		{"MigrateProjectMarker", d.MigrateProjectMarker == nil},
+		{"RemoveProjectMarker", d.RemoveProjectMarker == nil},
 		{"RemoveScionProjectConfigs", d.RemoveScionProjectConfigs == nil},
 		{"ScionProjectRegistered", d.ScionProjectRegistered == nil},
 		{"ProjectLinked", d.ProjectLinked == nil},
@@ -618,6 +626,11 @@ func Run(ctx context.Context, app *config.App, d Deps, opts PlanOpts) error {
 	}
 	if err := d.FenceRemoteLogins(ctx); err != nil {
 		return fmt.Errorf("remote-proxy: %w", err)
+	}
+	if !opts.BrokerOnly {
+		if err := d.MigrateProjectMarker(ctx, JailPath(app.Tree, app.Tree, d.JailMount)); err != nil {
+			return fmt.Errorf("project-marker: %w", err)
+		}
 	}
 	steps := Plan(app, opts)
 	rep := progress.From(ctx)
@@ -1140,14 +1153,12 @@ func (r *run) registerProject(ctx context.Context, s Step) error {
 		return r.settleProject(ctx, jp)
 	}
 
-	// Remove a stale .scion marker file left in the tree by a previous bring-up:
-	// scion init writes workspace_path only on fresh create, so with a stale marker
-	// the agent mounts an empty managed config-dir copy instead of the live tree.
+	// Remove the stale marker's project-id, so scion init records a new ID
+	// rather than one whose registration is gone or torn.
 	//
 	// The removal must go through the jail's own filesystem view. Over the VirtioFS
-	// bind mount a host-side unlink is not promptly visible to the guest, and the
-	// in-jail scion init then fails with "existing project marker is invalid".
-	if err := r.d.RemoveJailFile(ctx, path.Join(jp, layout.ProjectMarker)); err != nil {
+	// bind mount a host-side unlink is not promptly visible to the guest.
+	if err := r.d.RemoveProjectMarker(ctx, jp); err != nil {
 		return err
 	}
 	// Clear stale registrations first so scion init leaves exactly one per

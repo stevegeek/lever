@@ -16,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -719,11 +720,11 @@ func (h *hubIdentity) registerProject(ctx context.Context, jp, prev string) (str
 		// looks up that one, which the hub does not know.
 		//
 		// An unreadable marker goes too: readProjectMarker refuses a symlink,
-		// and scion init writes the new marker through one.
+		// which scion init refuses and scion's broker writes through.
 		if before != "" {
 			h.log("lever: the tree's project marker names project %s from an earlier hub; scion init writes a new one", before)
 		}
-		if err := removeJailFile(ctx, h.jr, path.Join(jp, ".scion")); err != nil {
+		if err := removeProjectMarker(ctx, h.jr, jp); err != nil {
 			return "", errHubIdentity("%w", err)
 		}
 		before = ""
@@ -773,8 +774,8 @@ func (h *hubIdentity) checkProjectMarker(ctx context.Context, jp, prev string) (
 		if h.pinnedTo(ctx, jp, prev) {
 			return prev, nil
 		}
-		return "", errHubIdentity("the tree's project marker %s/.scion names project %s, but lever last registered %s; an agent may have rewritten it. %s",
-			jp, id, prev, markerFix(jp, prev))
+		return "", errHubIdentity("the tree's project marker %s names project %s, but lever last registered %s; an agent may have rewritten it. %s",
+			path.Join(jp, layout.ProjectMarker, layout.ProjectIDFile), id, prev, markerFix(jp, prev))
 	}
 	return id, nil
 }
@@ -790,34 +791,8 @@ func (h *hubIdentity) pinnedTo(ctx context.Context, jp, want string) bool {
 }
 
 func markerFix(jp, prev string) string {
-	return fmt.Sprintf("Restore %s/.scion naming project-id %s, or, to register the tree as a new project, "+
-		"remove .lever-state/hub-identity.json and run `lever apply --reset-hub-identity`", jp, prev)
-}
-
-// readProjectMarker reads the project ID and slug scion init wrote into the
-// tree's marker file. lever trees are never git repositories
-// (config.checkNonGitTree), so the marker is the one-file form.
-func readProjectMarker(ctx context.Context, jr proc.Runner, jp string) (id, slug string, err error) {
-	res, err := jr.Run(proc.WithOutputLimit(ctx, smallGuestOutputLimit), nil, "sh", "-c", `[ -f "$1" ] && [ ! -L "$1" ] && cat "$1"`, "_", path.Join(jp, ".scion"))
-	if err != nil {
-		return "", "", fmt.Errorf("reading the project marker %s/.scion: %w", jp, err)
-	}
-	for _, line := range strings.Split(res.Stdout, "\n") {
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(k) {
-		case "project-id":
-			id = strings.TrimSpace(v)
-		case "project-slug":
-			slug = strings.TrimSpace(v)
-		}
-	}
-	if id == "" || slug == "" {
-		return "", "", fmt.Errorf("the project marker %s/.scion names no project id or slug", jp)
-	}
-	return id, slug, nil
+	return fmt.Sprintf("Restore %s as a directory holding a file %s with the line %s, or, to register the tree as a new project, "+
+		"remove .lever-state/hub-identity.json and run `lever apply --reset-hub-identity`", path.Join(jp, layout.ProjectMarker), layout.ProjectIDFile, prev)
 }
 
 func (h *hubIdentity) controllerLifecycle(ctx context.Context) bool {

@@ -46,6 +46,15 @@ version bump moves the block under the new version heading.
   with a task (a worker's `new-session`, the manager's boot prompt) now treats that warning as a
   failure: a worker resume answers `hub-refused` instead of reporting a new session that never
   began.
+- **A message the hub holds is reported as held, not delivered.** At this pin the hub keeps a
+  message sent to a suspended agent and delivers it at resume, and the send exits 0. lever already
+  queues messages for an agent that is not running, so this happens only when the agent is
+  suspended between the broker's phase read and the send, or when the phase cannot be read. lever
+  counted such a send as delivered. Now `lever msg send` and `lever-manager msg send` answer `Held
+  for NAME, not delivered` with what the hub's hold means (a day's expiry by default, no notice when
+  it expires, outside `lever msg list`), and a queued message the hub held leaves lever's queue
+  without being sent twice or reported as lost. The hub's own expiry of a held message writes no
+  notification, so nothing reaches the manager's events file.
 
 ## [1.0.0-beta.15] - 2026-11-30
 

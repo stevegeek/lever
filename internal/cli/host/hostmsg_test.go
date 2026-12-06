@@ -184,3 +184,19 @@ func TestHostMsgListNamesUnreadableQueues(t *testing.T) {
 		t.Fatalf("output %q: %v", out, err)
 	}
 }
+
+// A note the hub held says so, with its ref, and not that it is in the
+// broker's queue.
+func TestHostMsgSendHeld(t *testing.T) {
+	dir := msgDir(t)
+	t.Chdir(dir)
+	startOperatorUDS(t, dir, canned{body: `{"id":"0123456789abcdef0123456789abcdef","queued":true,"held":true,"note":"the hub holds it\u001b[2J"}`})
+	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "msg", "send", "hi", "--to", "scratch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Held for scratch, not delivered (ref 0123456789abcdef0123456789abcdef)") || !strings.Contains(out, "the hub holds it") ||
+		strings.Contains(out, "message(s) wait") || strings.Contains(out, "\x1b") {
+		t.Fatalf("output %q", out)
+	}
+}

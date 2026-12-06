@@ -84,6 +84,13 @@ func hostMsgSend() *cobra.Command {
 				cmd.Printf("Sent to %s (ref %s).\n", to, resp.ID)
 				return nil
 			}
+			if resp.Held {
+				cmd.Printf("Held for %s, not delivered (ref %s).\n", to, safeToken(resp.ID))
+				if resp.Note != "" {
+					cmd.Println(termsafe.Sanitize(resp.Note))
+				}
+				return nil
+			}
 			cmd.Printf("Queued for %s, not delivered: it is not running (phase %s). %d message(s) wait for it; they go out when it next runs (`lever msg list --to %s`).\n",
 				to, cmp.Or(safeToken(resp.Phase), "unknown"), max(resp.Waiting, 0), to)
 			if resp.Waking {

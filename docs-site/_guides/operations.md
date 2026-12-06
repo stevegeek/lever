@@ -507,6 +507,14 @@ refused: start it first.
   `queue-notice` message saying which and why when it is running; the operator's notes, and notices
   to a sender that is not running, are in the broker's audit log only. A destroy drops the agent's
   queue; it is not kept in the agent's archive.
+- **Held by the hub.** If the recipient is suspended after the broker reads it running and before
+  the send (or the broker cannot read its phase), the hub holds the message itself and delivers it
+  when the recipient next runs. The answer then says `Held for NAME, not delivered`. Such a message
+  is outside the queue above: `lever msg list` does not show it, its expiry is the hub's (a day by
+  default) and the hub drops it without telling you, the sender's later revocation does not
+  drop it, and it may arrive before or after messages the broker queued. A queued message the hub
+  held this way leaves the queue and is not sent again. Messages the hub holds for a recipient
+  that is then stopped are dropped.
 - **Seeing it.** `lever msg list [--to NAME]` shows what is queued (an agent whose queue directory
   cannot be read, for example one no longer private, is named and left out, and the audit log says
   why); `lever worker list`, `lever agent

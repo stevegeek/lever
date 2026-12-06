@@ -11,16 +11,17 @@ import (
 	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 )
 
 func TestParseScionStateMarkerAndEntries(t *testing.T) {
-	out := "MARKER 1\nENTRY lever__c857bb16 /lever\nENTRY scratch__b3b56fb7 /lever/workers/scratch\n"
+	out := "MARKER 1 c857bb16-0000-4000-8000-000000000000\nENTRY lever__c857bb16 /lever\nENTRY scratch__b3b56fb7 /lever/workers/scratch\nENTRY lever__d00dfeed\n"
 	st := parseScionState(out)
-	if !st.MarkerPresent {
-		t.Fatal("MARKER 1 must parse as present")
+	if !st.MarkerPresent || st.ProjectID != "c857bb16-0000-4000-8000-000000000000" {
+		t.Fatalf("MARKER 1 <id> must parse as present with the ID: %+v", st)
 	}
-	if len(st.Entries) != 2 {
-		t.Fatalf("want 2 entries, got %d: %+v", len(st.Entries), st.Entries)
+	if len(st.Entries) != 3 || st.Entries[2] != (types.ScionProjectEntry{Name: "lever__d00dfeed"}) {
+		t.Fatalf("want 3 entries, got %d: %+v", len(st.Entries), st.Entries)
 	}
 	if st.Entries[0].Name != "lever__c857bb16" || st.Entries[0].WorkspacePath != "/lever" {
 		t.Fatalf("entry 0 wrong: %+v", st.Entries[0])
@@ -42,7 +43,7 @@ func TestParseScionStateMarkerAbsent(t *testing.T) {
 }
 
 func TestParseScionStateNoEntries(t *testing.T) {
-	st := parseScionState("MARKER 1\n")
+	st := parseScionState("MARKER 1 p1\n")
 	if !st.MarkerPresent || len(st.Entries) != 0 {
 		t.Fatalf("marker present, no entries; got present=%v entries=%d", st.MarkerPresent, len(st.Entries))
 	}
@@ -50,12 +51,17 @@ func TestParseScionStateNoEntries(t *testing.T) {
 
 func TestParseScionStateIgnoresJunk(t *testing.T) {
 	// Malformed/short lines are skipped, not fatal (fail-safe: "nothing stale").
-	st := parseScionState("\nENTRY only-two-fields\ngarbage line here\nMARKER\nENTRY a /x\n")
+	st := parseScionState("\nENTRY\nENTRY a /x extra\ngarbage line here\nMARKER\nENTRY a /x\n")
 	if len(st.Entries) != 1 || st.Entries[0].Name != "a" {
 		t.Fatalf("only the well-formed ENTRY should survive; got %+v", st.Entries)
 	}
 	if st.MarkerPresent {
 		t.Fatal("a bare MARKER line (no value) must not read as present")
+	}
+	for _, line := range []string{"MARKER 1", "MARKER 1 ../x", "MARKER 1 a b", "MARKER 0 p1"} {
+		if st := parseScionState(line + "\n"); st.MarkerPresent || st.ProjectID != "" {
+			t.Errorf("%q read as a marker: %+v", line, st)
+		}
 	}
 }
 
@@ -132,9 +138,19 @@ func TestScionConfigRemoveScriptDeletesOnlyMatches(t *testing.T) {
 	// Two entries claim /lever, one claims the worker path, one has no
 	// workspace_path line at all.
 	mgr1 := writeProjectConfig(t, home, "lever__aaaa1111", "/lever")
-	mgr2 := writeProjectConfig(t, home, "lever__bbbb2222", "/lever")
+	mgr2 := writeProjectConfig(t, home, "old__bbbb2222", "/lever")
 	worker := writeProjectConfig(t, home, "worker__cccc3333", "/lever/workers/worker")
 	noWP := writeProjectConfig(t, home, "legacy__dddd4444", "")
+	// A scion with the directory marker records no workspace_path: the entry
+	// named for the workspace's slug is its registration.
+	newLayout := writeProjectConfig(t, home, "lever__eeee5555", "")
+	likeSlug := writeProjectConfig(t, home, "lever-two__ffff6666", "")
+	// An entry that is a link: the link goes, never what it points at.
+	outside := writeProjectConfig(t, t.TempDir(), "x__99999999", "")
+	linked := filepath.Join(home, ".scion", "project-configs", "lever__77777777")
+	if err := os.Symlink(outside, linked); err != nil {
+		t.Fatal(err)
+	}
 
 	run := func() {
 		t.Helper()
@@ -160,6 +176,18 @@ func TestScionConfigRemoveScriptDeletesOnlyMatches(t *testing.T) {
 	if !exists(noWP) {
 		t.Errorf("no-workspace_path entry (%s) must survive", noWP)
 	}
+	if exists(newLayout) {
+		t.Errorf("the entry named for the slug (%s) should have been removed", newLayout)
+	}
+	if !exists(likeSlug) {
+		t.Errorf("an entry for another slug (%s) must survive", likeSlug)
+	}
+	if _, err := os.Lstat(linked); !os.IsNotExist(err) {
+		t.Errorf("the linked entry should have been removed: %v", err)
+	}
+	if !exists(filepath.Join(outside, ".scion", "settings.yaml")) {
+		t.Errorf("what a linked entry points at must survive")
+	}
 
 	// Idempotent: a second run removes nothing more and doesn't error.
 	run()
@@ -176,11 +204,42 @@ func TestScionConfigRemoveScriptDeletesOnlyMatches(t *testing.T) {
 
 func TestScionProjectRegisteredOneMatchingEntryPlusMarker(t *testing.T) {
 	st := types.ScionProjectState{
-		MarkerPresent: true,
-		Entries:       []types.ScionProjectEntry{{Name: "lever__aaaa1111", WorkspacePath: "/lever"}},
+		MarkerPresent: true, ProjectID: testProjectID,
+		Entries: []types.ScionProjectEntry{{Name: "lever__aaaa1111", WorkspacePath: "/lever"}},
 	}
 	if !scionProjectRegistered(st, "/lever") {
 		t.Fatal("exactly one matching entry + marker present must be registered")
+	}
+}
+
+const testProjectID = "aaaa1111-0000-4000-8000-000000000000"
+
+// A scion with the directory marker writes no workspace_path: the entry is
+// found by the name scion gives it, from the workspace's slug and the
+// marker's ID, and only the entry the marker names is a sound registration.
+func TestScionProjectRegisteredByEntryName(t *testing.T) {
+	one := func(name string) types.ScionProjectState {
+		return types.ScionProjectState{MarkerPresent: true, ProjectID: testProjectID,
+			Entries: []types.ScionProjectEntry{{Name: name}, {Name: "other__aaaa1111"}, {Name: "lever-x__aaaa1111"}}}
+	}
+	if !scionProjectRegistered(one("lever__aaaa1111"), "/lever") {
+		t.Fatal("the entry the marker names must be registered")
+	}
+	if scionProjectRegistered(one("lever__bbbb2222"), "/lever") {
+		t.Fatal("an entry the marker does not name must not be registered")
+	}
+	st := one("lever__aaaa1111")
+	st.Entries = append(st.Entries, types.ScionProjectEntry{Name: "lever__cccc3333"})
+	if scionProjectRegistered(st, "/lever") {
+		t.Fatal("two entries for the workspace's slug must not be registered")
+	}
+	st = one("lever__aaaa1111")
+	st.Entries = append(st.Entries, types.ScionProjectEntry{Name: "old__dddd4444", WorkspacePath: "/lever"})
+	if scionProjectRegistered(st, "/lever") {
+		t.Fatal("a second, older entry recording the workspace must not be registered")
+	}
+	if scionProjectRegistered(one("lever__aaaa1111"), "/Lever Tree") {
+		t.Fatal("a workspace whose slug lever cannot derive matches by workspace_path only")
 	}
 }
 
@@ -193,10 +252,10 @@ func TestScionProjectRegisteredZeroEntries(t *testing.T) {
 
 func TestScionProjectRegisteredDuplicateEntries(t *testing.T) {
 	st := types.ScionProjectState{
-		MarkerPresent: true,
+		MarkerPresent: true, ProjectID: testProjectID,
 		Entries: []types.ScionProjectEntry{
 			{Name: "lever__aaaa1111", WorkspacePath: "/lever"},
-			{Name: "lever__bbbb2222", WorkspacePath: "/lever"},
+			{Name: "x__bbbb2222", WorkspacePath: "/lever"},
 		},
 	}
 	if scionProjectRegistered(st, "/lever") {
@@ -221,8 +280,8 @@ func TestScionProjectRegisteredEntryWithoutMarker(t *testing.T) {
 // workspace's check.
 func TestScionProjectRegisteredIgnoresOtherWorkspacePaths(t *testing.T) {
 	st := types.ScionProjectState{
-		MarkerPresent: true, // this workspace's own marker
-		Entries:       []types.ScionProjectEntry{{Name: "worker__cccc3333", WorkspacePath: "/lever/workers/worker"}},
+		MarkerPresent: true, ProjectID: testProjectID, // this workspace's own marker
+		Entries: []types.ScionProjectEntry{{Name: "worker__cccc3333", WorkspacePath: "/lever/workers/worker"}},
 	}
 	if scionProjectRegistered(st, "/lever") {
 		t.Fatal("an entry for a different workspace path must not count as this one's registration")
@@ -237,7 +296,7 @@ func TestScionProjectRegisteredIssuesThroughUserPrefix(t *testing.T) {
 	for _, shape := range prefixShapes("lever-x") {
 		t.Run(shape.name, func(t *testing.T) {
 			f := proc.NewFakeRunner()
-			f.Script(strings.Join(shape.userPrefix, " "), proc.Result{Stdout: "MARKER 1\nENTRY lever__aaaa1111 /lever\n"})
+			f.Script(strings.Join(shape.userPrefix, " "), proc.Result{Stdout: "MARKER 1 aaaa1111-0000-4000-8000-000000000000\nENTRY lever__aaaa1111 /lever\n"})
 			g := Guest{Host: f, UserPrefix: shape.userPrefix}
 
 			ok, err := g.ScionProjectRegistered(context.Background(), "/lever")
@@ -259,7 +318,7 @@ func TestScionProjectRegisteredIssuesThroughUserPrefix(t *testing.T) {
 func TestScionProjectRegisteredNotRegisteredOverTransport(t *testing.T) {
 	f := proc.NewFakeRunner()
 	g := Guest{Host: f, UserPrefix: []string{"orb", "-m", "lever-x"}}
-	f.Script(strings.Join(g.UserPrefix, " "), proc.Result{Stdout: "MARKER 1\n"})
+	f.Script(strings.Join(g.UserPrefix, " "), proc.Result{Stdout: "MARKER 1 aaaa1111-0000-4000-8000-000000000000\n"})
 
 	ok, err := g.ScionProjectRegistered(context.Background(), "/lever")
 	if err != nil {
@@ -323,6 +382,8 @@ func TestScionHubEndpointRepairScript(t *testing.T) {
 	already := writeHubProjectConfig(t, home, "lever__bbbb2222", "/lever", real)
 	otherWP := writeHubProjectConfig(t, home, "worker__cccc3333", "/lever/workers/worker", "http://127.0.0.1:48080")
 	noEndpoint := writeHubProjectConfig(t, home, "legacy__dddd4444", "/lever", "")
+	newLayout := writeHubProjectConfig(t, home, "lever__eeee5555", "", "http://127.0.0.1:48080")
+	otherSlug := writeHubProjectConfig(t, home, "leverage__ffff6666", "", "http://127.0.0.1:48080")
 
 	run := func() string {
 		t.Helper()
@@ -350,6 +411,12 @@ func TestScionHubEndpointRepairScript(t *testing.T) {
 	if !strings.Contains(out, "REPAIRED") {
 		t.Errorf("a repair should be reported, got %q", out)
 	}
+	if got := readFileString(t, newLayout); !strings.Contains(got, "    endpoint: "+real) {
+		t.Errorf("the entry named for the slug was not repaired:\n%s", got)
+	}
+	if got := readFileString(t, otherSlug); !strings.Contains(got, "48080") {
+		t.Errorf("an entry for another slug must be left alone:\n%s", got)
+	}
 	// A different workspace_path is not ours to touch.
 	if got := readFileString(t, otherWP); !strings.Contains(got, "48080") {
 		t.Errorf("an entry for another workspace must be left alone:\n%s", got)
@@ -372,29 +439,53 @@ func TestScionHubEndpointRepairScript(t *testing.T) {
 	}
 }
 
-// TestMarkerStateScriptCountsOnlyARegularFile runs the marker check under
-// bash: a symlink, dangling or not, and a directory are no marker.
-func TestMarkerStateScriptCountsOnlyARegularFile(t *testing.T) {
+// TestMarkerStateScript runs the marker check under bash: only a directory
+// holding a regular project-id with one valid ID is a marker. Links, a
+// one-file marker and malformed content are not.
+func TestMarkerStateScript(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("no bash")
+	}
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skip("no timeout(1)")
+	}
+	idFile := func(content string) func(t *testing.T, dir, m string) {
+		return func(t *testing.T, _, m string) { write(t, filepath.Join(m, projectmarker.ProjectIDFile), content) }
 	}
 	for _, tc := range []struct {
 		name  string
 		setup func(t *testing.T, dir, m string)
 		want  string
 	}{
-		{"regular file", func(t *testing.T, _, m string) { mustWrite(t, m) }, "MARKER 1"},
+		{"directory marker", idFile(testProjectID + "\n"), "MARKER 1 " + testProjectID},
+		{"no trailing newline", idFile(testProjectID), "MARKER 1 " + testProjectID},
 		{"absent", func(*testing.T, string, string) {}, "MARKER 0"},
-		{"dangling symlink", func(t *testing.T, dir, m string) { mustLink(t, filepath.Join(dir, "nowhere"), m) }, "MARKER 0"},
-		{"symlink to a file", func(t *testing.T, dir, m string) {
-			mustWrite(t, filepath.Join(dir, "f"))
-			mustLink(t, filepath.Join(dir, "f"), m)
-		}, "MARKER 0"},
-		{"directory", func(t *testing.T, _, m string) {
+		{"one-file marker", func(t *testing.T, _, m string) { mustWrite(t, m) }, "MARKER 0"},
+		{"empty directory", func(t *testing.T, _, m string) {
 			if err := os.Mkdir(m, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}, "MARKER 0"},
+		{"dangling symlink", func(t *testing.T, dir, m string) { mustLink(t, filepath.Join(dir, "nowhere"), m) }, "MARKER 0"},
+		{".scion links to a marker directory", func(t *testing.T, dir, m string) {
+			write(t, filepath.Join(dir, "d", projectmarker.ProjectIDFile), testProjectID+"\n")
+			mustLink(t, filepath.Join(dir, "d"), m)
+		}, "MARKER 0"},
+		{"project-id is a link", func(t *testing.T, dir, m string) {
+			write(t, filepath.Join(dir, "id"), testProjectID+"\n")
+			if err := os.Mkdir(m, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			mustLink(t, filepath.Join(dir, "id"), filepath.Join(m, projectmarker.ProjectIDFile))
+		}, "MARKER 0"},
+		{"two lines", idFile(testProjectID + "\nx\n"), "MARKER 0"},
+		{"oversized", idFile(strings.Repeat("a", 129) + "\n"), "MARKER 0"},
+		{"a space", idFile("a b\n"), "MARKER 0"},
+		{"a path", idFile("../a\n"), "MARKER 0"},
+		{"non-ASCII letter", idFile("caf\u00e9\n"), "MARKER 0"},
+		{"a NUL", idFile("ab\x00cd\n"), "MARKER 0"},
+		{"a CR", idFile(testProjectID + "\r\n"), "MARKER 0"},
+		{"two trailing newlines", idFile(testProjectID + "\n\n"), "MARKER 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -403,7 +494,9 @@ func TestMarkerStateScriptCountsOnlyARegularFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.setup(t, dir, filepath.Join(ws, layout.ProjectMarker))
-			out, err := exec.Command("bash", "-c", markerStateScript(ws)).Output()
+			cmd := exec.Command("bash", "-c", markerStateScript(ws))
+			cmd.Env = append(os.Environ(), "LC_ALL=C.UTF-8")
+			out, err := cmd.Output()
 			if err != nil {
 				t.Fatal(err)
 			}

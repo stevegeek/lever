@@ -825,11 +825,11 @@ func (r *hiJailRunner) run(_ context.Context, env map[string]string, stdin, name
 		r.t.Errorf("the hub identity code ran %q; it must never touch containers", name)
 		return proc.Result{Code: 1}, errors.New("podman refused by the test")
 	}
-	if name == "sh" && len(args) == 4 && args[0] == "-c" && args[1] == removeJailFileScript && args[3] == hiJailMount+"/.scion" {
+	if name == "sh" && len(args) == 4 && args[0] == "-c" && args[1] == removeProjectMarkerScript && args[3] == hiJailMount {
 		r.removed++
 		return proc.Result{}, nil
 	}
-	if name == "sh" && len(args) == 4 && args[0] == "-c" && args[2] == "_" && args[3] == hiJailMount+"/.scion" {
+	if name == "sh" && len(args) == 4 && args[0] == "-c" && args[1] == projectIDScript && args[2] == "_" && args[3] == hiJailMount {
 		if r.marker == "" {
 			return proc.Result{Code: 1}, errors.New("exit status 1")
 		}
@@ -893,7 +893,7 @@ type hiEnv struct {
 func newHIEnv(t *testing.T, app *config.App) *hiEnv {
 	e := &hiEnv{t: t, app: app, now: time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC),
 		st: state.State{Dir: t.TempDir()}, keyFP: hiKeyFP, cacheWait: 40 * time.Millisecond, cachePoll: 10 * time.Millisecond}
-	e.jr = &hiJailRunner{t: t, marker: "project-id: " + hiMarkerID + "\nproject-slug: lever\n"}
+	e.jr = &hiJailRunner{t: t, marker: hiMarkerID + "\n"}
 	e.newHub()
 	return e
 }
@@ -994,7 +994,7 @@ func (e *hiEnv) seedMigrated(devEmail string, lifecycle bool) {
 	h.agents = []hiAgent{{Slug: "manager", Actions: acts}, {Slug: "worker", Actions: acts}}
 	e.sc.lifecycle = lifecycle
 	// scion hub link registered the project under the tree's marker ID.
-	e.jr.marker = "project-id: proj-1\nproject-slug: lever\n"
+	e.jr.marker = "proj-1\n"
 	if err := e.st.SaveControllerPAT("scion_pat_old-0123456789abcdef"); err != nil {
 		e.t.Fatal(err)
 	}
@@ -1151,7 +1151,7 @@ func TestHubIdentityFreshBootstrap(t *testing.T) {
 
 func TestHubIdentityFreshNeedsTheProjectMarker(t *testing.T) {
 	e := newHIEnv(t, hiRemoteApp(false))
-	e.jr.marker = "project-slug: lever\n"
+	e.jr.marker = "not an id\n"
 	err := e.run()
 	if err == nil || !strings.Contains(err.Error(), "project marker") {
 		t.Fatalf("run = %v, want a project marker error", err)
@@ -1430,7 +1430,7 @@ func TestHubIdentityResetAcceptsAReinitMarker(t *testing.T) {
 	e := newHIEnv(t, hiRemoteApp(false))
 	e.mustRun()
 	prev := e.record().ProjectID
-	e.jr.marker = "project-id: 0a0b0c0d-0000-4000-8000-000000000002\nproject-slug: lever\n"
+	e.jr.marker = "0a0b0c0d-0000-4000-8000-000000000002\n"
 
 	for _, c := range []struct {
 		name   string
@@ -2033,10 +2033,10 @@ func TestTreeLinkedTo(t *testing.T) {
 		name, marker, linked, hubID string
 		want                        bool
 	}{
-		{"marker names it", "project-id: p1\nproject-slug: lever\n", "true", "", true},
-		{"re-init: hub.projectId names it", "project-id: p2\nproject-slug: lever\n", "true", "p1", true},
-		{"another project", "project-id: p2\nproject-slug: lever\n", "true", "p3", false},
-		{"not linked", "project-id: p1\nproject-slug: lever\n", "false", "p1", false},
+		{"marker names it", "p1\n", "true", "", true},
+		{"re-init: hub.projectId names it", "p2\n", "true", "p1", true},
+		{"another project", "p2\n", "true", "p3", false},
+		{"not linked", "p1\n", "false", "p1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jr := &hiJailRunner{t: t, marker: tc.marker}

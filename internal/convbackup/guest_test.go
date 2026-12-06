@@ -164,6 +164,29 @@ func TestCaptureRefusesTwoRegistrations(t *testing.T) {
 	}
 }
 
+// TestCaptureFindsTheHomeByEntryName: a scion with the directory marker
+// records no workspace_path, and the registration is the entry named for the
+// workspace's slug. One for another slug is not the workspace's, and a second
+// entry for the slug leaves the home ambiguous.
+func TestCaptureFindsTheHomeByEntryName(t *testing.T) {
+	needGNU(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfgs := filepath.Join(home, ".scion", "project-configs")
+	ah := filepath.Join(cfgs, "lever__0f1e2d3c", ".scion", "agents", "mgr", "home")
+	writeFile(t, filepath.Join(cfgs, "lever__0f1e2d3c", ".scion", "settings.yaml"), "schema_version: \"1\"\n")
+	writeFile(t, filepath.Join(ah, ".claude", "projects", "-workspace", "a.jsonl"), "x\n")
+	writeFile(t, filepath.Join(cfgs, "leverage__11111111", ".scion", "settings.yaml"), "schema_version: \"1\"\n")
+	writeFile(t, filepath.Join(cfgs, "leverage__11111111", ".scion", "agents", "mgr", "home", ".claude", "projects", "-workspace", "b.jsonl"), "y\n")
+	if _, found, _, err := guest().Capture(context.Background()); err != nil || !found {
+		t.Fatalf("capture: found=%v err=%v", found, err)
+	}
+	writeFile(t, filepath.Join(cfgs, "lever__22222222", ".scion", "settings.yaml"), "schema_version: \"1\"\n")
+	if _, _, _, err := guest().Capture(context.Background()); err == nil || !strings.Contains(err.Error(), "registrations") {
+		t.Fatalf("two entries for the slug: err = %v", err)
+	}
+}
+
 // TestCaptureRefusesLinkedDirs: a .claude or a projects the agent replaced
 // with a link to a directory outside its home is never read.
 func TestCaptureRefusesLinkedDirs(t *testing.T) {

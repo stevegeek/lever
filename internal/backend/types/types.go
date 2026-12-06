@@ -26,9 +26,10 @@ type HubAuth struct {
 // a bad teardown leaves behind (a bare container kill, rather than scion
 // suspend/down). The fields come from files in the jail, not from scion.
 type ScionProjectState struct {
-	// MarkerPresent reports whether the in-tree marker (<MountDest>/.scion)
-	// exists.
+	// MarkerPresent reports whether the in-tree marker (<MountDest>/.scion, a
+	// directory) holds a readable project-id, which ProjectID is.
 	MarkerPresent bool
+	ProjectID     string
 	// Entries are the registrations in the jail user's
 	// ~/.scion/project-configs. Duplicates for one path, or an entry for the
 	// tree while MarkerPresent is false, are the corruption doctor flags.
@@ -37,6 +38,8 @@ type ScionProjectState struct {
 
 // ScionProjectEntry is one ~/.scion/project-configs registration.
 type ScionProjectEntry struct {
-	Name          string // the project-configs directory name, e.g. "lever__c857bb16"
-	WorkspacePath string // settings.yaml workspace_path, e.g. "/lever"
+	Name string // the project-configs directory name, e.g. "lever__c857bb16"
+	// WorkspacePath is settings.yaml's workspace_path, e.g. "/lever"; empty
+	// for a registration a scion with the directory marker made.
+	WorkspacePath string
 }

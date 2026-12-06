@@ -171,7 +171,7 @@ func TestHubIdentityResetRevokesTheRecordedTokens(t *testing.T) {
 func TestHubIdentityRebootstrapRefusesARewrittenMarker(t *testing.T) {
 	e := newHIEnv(t, hiRemoteApp(false))
 	e.mustRun()
-	e.jr.marker = "project-id: 0a0a0a0a-0000-4000-8000-000000000000\nproject-slug: agent-chosen\n"
+	e.jr.marker = "0a0a0a0a-0000-4000-8000-000000000000\n"
 	e.reset = true
 	n := len(e.hub.events)
 	err := e.run()

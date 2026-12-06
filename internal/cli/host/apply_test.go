@@ -83,17 +83,17 @@ func TestApplyDryRun(t *testing.T) {
 	}
 }
 
-// TestBuildApplyDepsRemoveJailFileRunsThroughJailRunner pins the argv: a
-// `sh -c '<script>' _ <jailPath>` guard that removes a file, never a
-// directory, through the jail runner.
-func TestBuildApplyDepsRemoveJailFileRunsThroughJailRunner(t *testing.T) {
+// TestBuildApplyDepsMarkerStepsRunThroughJailRunner pins the argv of both
+// marker hooks: `sh -c '<script>' _ <tree>` through the jail runner, the tree
+// a positional argument, never spliced into the script.
+func TestBuildApplyDepsMarkerStepsRunThroughJailRunner(t *testing.T) {
 	p := writeTmpConfig(t)
 	app, err := config.Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := proc.NewFakeRunner()
-	f.Script("sh", proc.Result{Stdout: "ok"})
+	f.Script("sh", proc.Result{})
 	sb := &stubBackend{runner: f}
 	bf := func(string, string) (backend.Backend, error) { return sb, nil }
 
@@ -102,30 +102,31 @@ func TestBuildApplyDepsRemoveJailFileRunsThroughJailRunner(t *testing.T) {
 		t.Fatalf("buildApplyDeps: %v", err)
 	}
 	deps := w.deps
-	if deps.RemoveJailFile == nil {
-		t.Fatal("buildApplyDeps did not wire Deps.RemoveJailFile")
+	if deps.RemoveProjectMarker == nil || deps.MigrateProjectMarker == nil {
+		t.Fatal("buildApplyDeps did not wire the project marker hooks")
 	}
-	before := len(f.Calls) // the guest clock read
-	if err := deps.RemoveJailFile(context.Background(), "/lever/.scion"); err != nil {
-		t.Fatalf("RemoveJailFile: %v", err)
-	}
-	f.Calls = f.Calls[before:]
-	if len(f.Calls) != 1 {
-		t.Fatalf("expected exactly one jail-runner call, got %+v", f.Calls)
-	}
-	call := f.Calls[0]
-	if call.Name != "sh" {
-		t.Fatalf("call.Name = %q, want %q", call.Name, "sh")
-	}
-	if len(call.Args) != 4 || call.Args[0] != "-c" {
-		t.Fatalf("call.Args = %+v, want [-c <script> _ /lever/.scion]", call.Args)
-	}
-	script := call.Args[1]
-	if !strings.Contains(script, `[ ! -d "$1" ]`) || !strings.Contains(script, `rm -f -- "$1"`) {
-		t.Fatalf("script %q does not guard directories / use $1 for the target", script)
-	}
-	if call.Args[2] != "_" || call.Args[3] != "/lever/.scion" {
-		t.Fatalf("call.Args tail = %+v, want [_ /lever/.scion] (positional $1 via `sh -c script _ path`)", call.Args[2:])
+	for _, tc := range []struct {
+		name   string
+		call   func(context.Context, string) error
+		script string
+	}{
+		{"remove", deps.RemoveProjectMarker, removeProjectMarkerScript},
+		{"migrate", deps.MigrateProjectMarker, legacyMarkerScript},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(f.Calls)
+			if err := tc.call(context.Background(), "/lever"); err != nil {
+				t.Fatalf("hook: %v", err)
+			}
+			calls := f.Calls[before:]
+			if len(calls) != 1 {
+				t.Fatalf("expected exactly one jail-runner call, got %+v", calls)
+			}
+			c := calls[0]
+			if c.Name != "sh" || len(c.Args) != 4 || c.Args[0] != "-c" || c.Args[1] != tc.script || c.Args[2] != "_" || c.Args[3] != "/lever" {
+				t.Fatalf("call = %s %q, want sh -c <script> _ /lever", c.Name, c.Args)
+			}
+		})
 	}
 }
 

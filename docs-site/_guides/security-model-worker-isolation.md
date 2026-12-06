@@ -474,10 +474,13 @@ on outranks `profiles:` in the jail's `settings.yaml`. The workstation settings 
 `auto_inject_gcloud_adc`, which makes scion copy the jail user's gcloud credentials into every
 agent it starts; the jail holds none, and every apply removes the key.
 
-The project marker `<tree>/.scion` is in the agents' reach too. lever never takes a symlink
-there for the marker and removes one before `scion init`, but scion's broker, starting an agent,
-writes a missing marker through a dangling symlink: an agent can make the jail user create a
-small file of fixed content at a path it chooses. That needs a scion change.
+The project marker `<tree>/.scion/project-id` is in the agents' reach too. lever reads it only
+from a real directory and a regular file, refuses a link at either name and content that is not
+one project ID, and removes a link before `scion init`. It finds the project's registration in the
+jail by the registration's name and settings, never by following the marker. scion's broker,
+starting an agent, can still write `project-id` through a link an agent put there: an agent can
+make the jail user write a small file holding the hub's project ID at a path it chooses. That
+needs a scion change.
 
 ### 4.4 The hub enforces the role ceiling too
 

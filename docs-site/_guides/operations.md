@@ -1376,7 +1376,11 @@ and birth times. Hard links are recorded through each name's device, inode and l
 content is read and stored once. One file is hashed but never stored: the manager's broker
 ticket, `<tree>/.lever/bootstrap.json`, so a change to it shows as `M secret` without its content
 in the store. That is by name only: a copy or a hard link of the ticket elsewhere in the tree is
-stored like any other file.
+stored like any other file. The tree root's `.scion` (scion's project configuration: the project
+id, and the templates and settings scion's broker would read ahead of lever's own) is always
+excluded, whatever its case or type. A restore never writes it, even from an older snapshot that
+holds it, reports it under *not restored*, and refuses a `--path` inside it, so a copy-back cannot
+bring back a stale project id or a template.
 
 Everything else in the tree is stored, **secrets included**: a leaked secret lives on in every
 snapshot that holds it, and in every off-host copy. Rotating the secret is the fix.

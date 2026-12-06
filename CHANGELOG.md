@@ -18,6 +18,28 @@ version bump moves the block under the new version heading.
   and need no setting. `lever doctor`'s experiments row names the pin. Host-side only: run
   `lever apply`.
 
+### Security
+
+- **scion's project configuration in the tree is fenced.** With the `493f962f` pin, the tree's
+  `.scion` is a directory, and scion's broker reads templates, harness-configs and a settings file
+  from it ahead of lever's own at every agent start. scion mounts it read-only over the manager's
+  `/workspace/.scion`; lever now makes sure nothing else reaches it:
+  - config validation refuses `.scion` (case-folded) as any component of a worker `dir`, a template
+    `dir_root`, a `manager.read_only` entry or a shared folder path, so no lever mount covers it
+    read-write;
+  - every manager create and resume refuses a tree whose `.scion` holds `templates/` or
+    `harness-configs/` entries or a `settings.yaml` (`.yml`, `.json`). lever writes none of them,
+    so they came from the host or a restored backup; lever names them and leaves them for you to
+    move, and follows no symbolic link there;
+  - tree backups never store `.scion`, and a restore never writes it, even from an older snapshot,
+    so a copy-back cannot bring back a stale project id or a template;
+  - `lever doctor` has a *scion project config* row: the tier empty, and the running manager
+    holding scion's read-only mount, read live from the guest. The *manager read-only paths* row
+    no longer reports that mount as a dropped `read_only` entry.
+
+  The security model §4.1 describes the fence. A manager created before the directory existed
+  lacks the mount: doctor names it, and `lever up --fresh --keep-conversation` recreates it.
+
 ## [1.0.0-beta.15] - 2026-11-30
 
 ### Upgrade

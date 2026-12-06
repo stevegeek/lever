@@ -300,6 +300,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkManagerReadOnly(ctx, b.MountDest(), app.Tree, app.Name, app.ManagerTreeMounts(), listAgents, inspectMountsRW, recordVolumes, liveMounts)
 		},
 		func() checkResult {
+			return checkScionConfig(ctx, b.MountDest(), app.Name, app.CheckScionProjectTier, listAgents, inspectMountsRW, liveMounts)
+		},
+		func() checkResult {
 			return checkSharedFolders(ctx, b.MountDest(), app, listAgents, inspectMountsRW, recordVolumes, liveMounts)
 		},
 		func() checkResult { return checkWorkerTreeBootstraps(app.Tree, workerDirs) },

@@ -54,6 +54,7 @@ func (p *postLive) start() {
 			if !warn.managerCreated {
 				warn.warnManagerTreeMounts(wctx, p.jp)
 			}
+			warn.warnScionConfigMount(wctx, p.jp)
 			warn.warnManagerNestedVirt(wctx, p.jp)
 			warn.warnManagerClaude(wctx, p.jp)
 		}()

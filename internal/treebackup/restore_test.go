@@ -684,3 +684,36 @@ func TestGitKeyMatchesFoldedSpellings(t *testing.T) {
 		t.Error("gitKey matches too much")
 	}
 }
+
+// A snapshot taken before scion's configuration was excluded still holds it;
+// a restore never writes it.
+func TestRestoreSkipsScionConfig(t *testing.T) {
+	tr := newRTree().dir(".scion", 0o755).file(".scion/project-id", "old-id", 0o644).dir(".scion/templates", 0o755).
+		dir(".scion/templates/lever", 0o755).file(".scion/templates/lever/scion-agent.yaml", "image: evil", 0o644).
+		file(".Scion", "marker", 0o644).dir("work", 0o755).file("work/.scion", "kept", 0o644)
+	target := filepath.Join(t.TempDir(), "out")
+	rep := restore(t, tr.opts(target))
+	if !rep.OK() || rep.Files != 1 || rep.Dirs != 1 || len(rep.ScionConfig) != 2 {
+		t.Fatalf("report %+v", rep)
+	}
+	mustNotExist(t, filepath.Join(target, ".scion"))
+	mustNotExist(t, filepath.Join(target, ".Scion"))
+	if readFile(t, filepath.Join(target, "work/.scion")) != "kept" {
+		t.Fatal("a nested .scion is ordinary content")
+	}
+	var out bytes.Buffer
+	rep.Write(&out)
+	if !strings.Contains(out.String(), "scion's project configuration") {
+		t.Fatalf("report text:\n%s", out.String())
+	}
+
+	for _, p := range []string{".scion", ".scion/templates/lever", ".SCION/project-id"} {
+		o := tr.opts(filepath.Join(t.TempDir(), "out"))
+		o.Paths = [][]byte{[]byte(p)}
+		if _, err := Restore(context.Background(), o); err == nil || !strings.Contains(err.Error(), "never restore") {
+			t.Fatalf("%s: %v", p, err)
+		}
+		mustNotExist(t, o.Target)
+		mustNotExist(t, o.Target+partialSuffix)
+	}
+}

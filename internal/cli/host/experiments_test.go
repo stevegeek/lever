@@ -723,7 +723,39 @@ func TestPinExperimentsSkipsUnregisteredPinnedOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := h.overrides[accessConstraintsExperiment]; ok || len(rec.On) != 0 || h.overrides[terminalKeyBarExperiment] {
+	_, keyBar := h.overrides[terminalKeyBarExperiment]
+	if _, ok := h.overrides[accessConstraintsExperiment]; ok || len(rec.On) != 0 || keyBar {
 		t.Fatalf("override written for an unregistered experiment: %v, record on %v", h.overrides, rec.On)
+	}
+}
+
+// An admin who turns the key bar off gets it back on the next apply, with no
+// hub restart: the key bar serves no route, and only a served pinned-off
+// experiment restarts the hub. doctor names the pin.
+func TestEnsureHubExperimentsKeyBarNoRestart(t *testing.T) {
+	h := newFakeExperimentsHub()
+	newScionExperiments(h)
+	h.registered = append(slices.Clone(ddb48b0Pinned), accessConstraintsExperiment, terminalKeyBarExperiment)
+	st := state.ForConfig(t.TempDir())
+	restarts := 0
+	pin := experimentsPin{
+		admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
+		now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
+		restartHub: func(context.Context) error { restarts++; return nil },
+		log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
+	}
+	if _, err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
+		t.Fatalf("first apply: err=%v restarts=%d", err, restarts)
+	}
+	h.overrides[terminalKeyBarExperiment] = false
+	if _, err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
+		t.Fatalf("second apply: err=%v restarts=%d", err, restarts)
+	}
+	if v, ok := h.overrides[terminalKeyBarExperiment]; !ok || !v || !h.enabled(terminalKeyBarExperiment) {
+		t.Fatalf("key bar override = %v, %v; want pinned on again", v, ok)
+	}
+	r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h})
+	if !r.ok || !strings.Contains(r.detail, terminalKeyBarExperiment+" pinned on") {
+		t.Fatalf("doctor row = %+v", r)
 	}
 }

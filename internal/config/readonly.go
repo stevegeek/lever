@@ -190,13 +190,19 @@ func (a *App) validateManagerReadOnly() error {
 //   - every worker dir must be reached through no symlink, or a worker dir
 //     swapped for a link to an entry would mount the entry read-write in that
 //     worker. A missing one is created through an os.Root, which refuses to
-//     follow a link out, and walked again after the mkdir to catch a swap.
+//     follow a link out, and walked again after the mkdir to catch a swap;
+//   - scion's in-tree project tier must be empty (CheckScionProjectTier).
+//     That check is not about read_only, but this is the gate every manager
+//     create and resume passes, before anything is deleted.
 //
 // Not part of CheckHost: only a manager create needs it, and apply calls it
 // before acting on the manager record and again right before the create.
 // The check and the create are not atomic; only an agent that already holds
 // the paths writable could act in that window.
 func (a *App) PrepareManagerReadOnlyHost() error {
+	if _, err := a.CheckScionProjectTier(); err != nil {
+		return err
+	}
 	if err := a.PrepareSharedFoldersHost(); err != nil {
 		return err
 	}

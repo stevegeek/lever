@@ -9,6 +9,28 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **scion pin `ddb48b02` → `493f962f`** (upstream main of 2026-12-06, 847 commits). The examples,
+  the release prebuilt scion, the Makefile `SCION_VERSION`, the Lima e2e, the docs and the tests
+  move. The go line stays 1.26.11.
+- **scion's new experiments are pinned off:** `hub.scim_provisioning`, `hub.jira_integration`,
+  `hub.jira_triggers`, `project.template_bundles`, `project.applications`, `git.project_ssh_key`,
+  `scm.multi_provider`, `hub.github_extra_repos`, `web.chat_reactions`,
+  `hub.conversation_lifecycle`, `hub.workspace_migration`, `hub.message_delivery_status`,
+  `hub.public_ingress`, `tokenomics.analytics_export`, `tokenomics.cloud_logging_usage_forwarder`,
+  `hub.rule_proposals`, `hub.chat_triggers`, `hub.trigger_fire_reclaim`,
+  `hub.system_one_evaluate`, `hub.system_one_batching`, `hub.native_suspend` and
+  `tokenomics.pricing`. `broker.layout_repair`, on by scion's default, is left on: off, a broker
+  layout finding it could repair refuses every launch instead.
+- **The remote proxy refuses more of scion's new routes:** project import (it creates a project
+  from a URL the hub fetches) whatever the hub's state, SCIM provisioning, the Jira integration,
+  every webhook ingress (Jira joins GitHub), app snapshots, an agent's Jira token, and a project's
+  rule proposals, workspace migrations, Jira, git (SSH key), app, export and import checklist.
+- **Two more failed-turn activities.** scion reports `quota_exhausted` (an HTTP 429 or quota error
+  from the model provider, which the LLM proxy passes back) and `degenerate_output` (a
+  repeated-token loop) beside `harness_error`. lever treats both like `harness_error`: the agent is
+  idle at its prompt (so `idle_suspend` still applies), the chat agent list shows it waiting, and
+  `lever doctor`'s manager row fails with the cause; a quota error points at `lever usage`.
+
 - **The web terminal's touch key bar is on.** lever now pins scion's `web.terminal_key_bar`
   experiment on, as it does `hub.access_constraints`: on a phone or tablet the agent terminal gets
   a key bar with Esc, Tab, sticky Ctrl and Alt, the arrows, Home/End, PgUp/PgDn and common shell

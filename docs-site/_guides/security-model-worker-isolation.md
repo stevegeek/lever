@@ -310,7 +310,23 @@ Two things need more than the controller's authority, and `lever-admin` does the
   The remote proxy refuses the token usage reads, an agent's trajectory segments, the chunked
   upload routes, the inbox lists of secret and command requests, the decision suggestions and roll-up,
   artifact-backed chat attachments and the GCS object link (`web.gcs_links` graduated, and lever
-  gives the hub no GCP credential). Two
+  gives the hub no GCP credential).
+- **So are scion `493f962f`'s.** `hub.scim_provisioning` (users created over SCIM with a bearer
+  token of its own, outside lever's invites and caps), `hub.jira_integration` and
+  `hub.jira_triggers` (Jira credentials and an MCP server put into agents, and Jira webhooks),
+  `project.template_bundles` (project import, from a URL the hub fetches), `project.applications`
+  (app snapshots mounted into agents), `git.project_ssh_key`, `scm.multi_provider` and
+  `hub.github_extra_repos` (hub-held git credentials and outbound git), `web.chat_reactions` (a
+  signal between agents and users outside lever's message ledger), `hub.conversation_lifecycle`,
+  `hub.workspace_migration`, `hub.message_delivery_status`, `hub.public_ingress`,
+  `tokenomics.analytics_export` and `tokenomics.cloud_logging_usage_forwarder` (hub data sent out),
+  and, so the reviewed set stays the set that can run, `hub.rule_proposals`, `hub.chat_triggers`,
+  `hub.trigger_fire_reclaim`, `hub.system_one_evaluate`, `hub.system_one_batching`,
+  `hub.native_suspend` and `tokenomics.pricing`. `broker.layout_repair` (on by default) stays on:
+  it only repairs the broker's own directories, and off it would refuse launches instead. The
+  remote proxy refuses project import whatever the hub's state (it creates a project), and the
+  SCIM, Jira, webhook, app snapshot, rule proposal, workspace migration, project git, app, export
+  and import checklist routes. Two
   experiments are pinned **on**. `hub.access_constraints` serves the access-constraint admin API that
   lever caps every remote user with. Stored constraints are enforced whether or not it is on, so
   on widens nothing; off, `lever apply` would stop at the cap. On an older scion that does not

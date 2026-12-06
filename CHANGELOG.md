@@ -27,6 +27,8 @@ version bump moves the block under the new version heading.
   - config validation refuses `.scion` (case-folded) as any component of a worker `dir`, a template
     `dir_root`, a `manager.read_only` entry or a shared folder path, so no lever mount covers it
     read-write;
+  - the broker refuses a worker start, resume or re-enrol bounce whose workspace resolves into
+    `.scion` (a worker dir the manager swapped for a link), whatever `manager.read_only` says;
   - every manager create and resume refuses a tree whose `.scion` holds `templates/` or
     `harness-configs/` entries or a `settings.yaml` (`.yml`, `.json`). lever writes none of them,
     so they came from the host or a restored backup; lever names them and leaves them for you to
@@ -34,10 +36,13 @@ version bump moves the block under the new version heading.
   - tree backups never store `.scion`, and a restore never writes it, even from an older snapshot,
     so a copy-back cannot bring back a stale project id or a template;
   - `lever doctor` has a *scion project config* row: the tier empty, and the running manager
-    holding scion's read-only mount, read live from the guest. The *manager read-only paths* row
-    no longer reports that mount as a dropped `read_only` entry.
+    holding scion's read-only mount, read live from the guest; `lever apply` warns on the same
+    gaps after every bring-up. The *manager read-only paths* row no longer reports that mount as
+    a dropped `read_only` entry.
 
-  The security model §4.1 describes the fence. A manager created before the directory existed
+  The security model §4.1 describes the fence and its limit: without `manager.read_only`, shared
+  folders or templates, worker dirs are not pinned in the manager, so a link swapped in between the
+  broker's check and the guest's mount is not caught. A manager created before the directory existed
   lacks the mount: doctor names it, and `lever up --fresh --keep-conversation` recreates it.
 
 ## [1.0.0-beta.15] - 2026-11-30

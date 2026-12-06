@@ -68,8 +68,9 @@ type RestoreReport struct {
 	HashFailures       []string
 	Neutralised        []string
 	StrippedBits       []string
-	// ScionConfig is scion's project configuration, which the snapshot
-	// holds (an older one may) and a restore never writes.
+	// ScionConfig is scion's project configuration: a snapshot records it
+	// as excluded (an older one with its contents), and a restore never
+	// writes it.
 	ScionConfig []string
 
 	Files, Dirs, Links int64

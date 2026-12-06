@@ -16,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -438,6 +439,9 @@ func (b *Broker) ensureWorkspaceDir(spec WorkerSpec) error {
 	if err := r.MkdirAll(rel, 0o755); err != nil {
 		return err
 	}
+	if err := b.refuseScionConfigWorkspace(spec); err != nil {
+		return err
+	}
 	if !strict || b.tree == "" {
 		return nil
 	}
@@ -468,6 +472,9 @@ func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 		}
 		dir.Close()
 		parent.Close()
+	}
+	if err := b.refuseScionConfigWorkspace(spec); err != nil {
+		return err
 	}
 	if len(b.readOnlyDirs) == 0 || b.tree == "" {
 		return nil
@@ -500,7 +507,7 @@ func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 // ErrReadOnlyOverlap refuses a worker workspace that is, contains or lies
 // inside a protected directory, which the worker would mount read-write.
 // This is the broker's on-disk check, on top of config validation.
-var ErrReadOnlyOverlap = errors.New("worker workspace overlaps a protected directory (manager.read_only or a shared folder)")
+var ErrReadOnlyOverlap = errors.New("worker workspace overlaps a protected directory (manager.read_only, a shared folder or scion's project configuration)")
 
 // refuseReadOnlyOverlap compares case-folded: the host filesystem is usually
 // case-insensitive.
@@ -512,6 +519,42 @@ func (b *Broker) refuseReadOnlyOverlap(worker, rel string) error {
 	}
 	return nil
 }
+
+// refuseScionConfigWorkspace refuses a workspace whose real path is, or lies
+// inside, the tree's .scion, whatever manager.read_only says. scion's broker
+// reads templates and settings from there at every agent start, and scion
+// mounts it read-only only over the manager's /workspace: a worker dir the
+// manager swapped for a link to it would mount it read-write in that worker.
+// The bind source is resolved again at every container start, so this runs
+// on every start and resume. Without worker pins (manager.read_only, shared
+// folders or templates unset) a swap between this check and the guest's
+// mount is not caught.
+func (b *Broker) refuseScionConfigWorkspace(spec WorkerSpec) error {
+	if b.tree == "" {
+		return nil
+	}
+	realTree, err := filepath.EvalSymlinks(b.tree)
+	if err != nil {
+		return err
+	}
+	realWs, err := filepath.EvalSymlinks(spec.HostWorkspace)
+	if err != nil {
+		return err
+	}
+	realRel, err := filepath.Rel(realTree, realWs)
+	if err != nil || !filepath.IsLocal(realRel) {
+		return fmt.Errorf("%s resolves to %s, outside the tree: %w", spec.HostWorkspace, realWs, fsutil.ErrEscapesTree)
+	}
+	for _, part := range strings.Split(filepath.ToSlash(realRel), "/") {
+		if strings.EqualFold(part, scionConfigDir) {
+			return fmt.Errorf("worker %q workspace %s resolves to %q, inside scion's project configuration: %w", spec.Name, spec.HostWorkspace, filepath.ToSlash(realRel), ErrReadOnlyOverlap)
+		}
+	}
+	return nil
+}
+
+// scionConfigDir is scion's in-tree project configuration directory.
+const scionConfigDir = layout.ProjectMarker
 
 // existingAnchor splits dir at its nearest existing proper ancestor.
 func existingAnchor(dir string) (root, rel string, err error) {
@@ -893,7 +936,7 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 		}
 		if errors.Is(err, fsutil.ErrEscapesTree) || errors.Is(err, ErrReadOnlyOverlap) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace is reached through a symbolic link or overlaps a protected directory (manager.read_only or a shared folder); the record was kept", http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace is reached through a symbolic link or overlaps a protected directory (manager.read_only, a shared folder or scion's project configuration); the record was kept", http.StatusForbidden)
 			return false
 		}
 		b.audit("worker", actor, "error", "resume "+spec.Name+": workspace dir: "+err.Error())
@@ -987,7 +1030,7 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		}
 		if errors.Is(err, ErrReadOnlyOverlap) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace overlaps a protected directory (manager.read_only or a shared folder)", http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace overlaps a protected directory (manager.read_only, a shared folder or scion's project configuration)", http.StatusForbidden)
 			return
 		}
 		b.audit("worker", actor, "error", "start "+spec.Name+": workspace dir: "+err.Error())

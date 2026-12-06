@@ -1644,3 +1644,75 @@ func TestWorkerStart_readOnlyResumeMissingWorkspaceIsNamed(t *testing.T) {
 		t.Fatalf("no ticket or resume; staged=%d resumed=%d", len(rt.staged), len(rt.resumed))
 	}
 }
+
+// With no manager.read_only, an in-tree link is allowed, but never one to
+// the tree's .scion: scion mounts that read-only only in the manager, and
+// its broker reads templates and settings from it at every agent start.
+func TestWorkerWorkspaceRefusesScionConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, target string
+		phase        string
+	}{
+		{"start, link to .scion", ".scion", ""},
+		{"start, link into .scion", ".scion/templates", ""},
+		{"start, link to another case", ".SCION", ""},
+		{"resume, link to .scion", ".scion", "stopped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := t.TempDir()
+			for _, d := range []string{".scion/templates", "workers"} {
+				if err := os.MkdirAll(filepath.Join(tree, filepath.FromSlash(d)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(filepath.Join("..", filepath.FromSlash(tc.target)), filepath.Join(tree, "workers", "worker")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(tree, "workers", "worker")); err != nil {
+				t.Skipf("case-sensitive host: %v", err)
+			}
+			spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker",
+				HostWorkspace: filepath.Join(tree, "workers", "worker"),
+				TicketDir:     "/run/user/501/lever/tickets/worker", Image: "img:1"}
+			agents := map[string][]scion.Agent{}
+			if tc.phase != "" {
+				agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: tc.phase}}
+			}
+			rt := &fakeRuntime{agents: agents}
+			var buf bytes.Buffer
+			b := New(testConfig(t, withAudit(&buf), withManager("test-manager", ""), withRuntime(rt, spec),
+				func(c *Config) { c.Dispatch.Tree = tree }))
+
+			body := `{"worker":"worker","task":"do it"}`
+			if tc.phase != "" {
+				body = `{"worker":"worker"}`
+			}
+			rec := callWorker(t, b, "/worker/start", body, "test-manager")
+
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "scion's project configuration") {
+				t.Fatalf("status = %d (%s), want 403 naming scion's project configuration", rec.Code, rec.Body.String())
+			}
+			if len(rt.started)+len(rt.resumed)+len(rt.resumeForced)+len(rt.staged) != 0 {
+				t.Fatalf("SECURITY: a worker workspace in .scion went ahead; started=%d resumed=%d staged=%d", len(rt.started), len(rt.resumed), len(rt.staged))
+			}
+			if !strings.Contains(buf.String(), "inside scion's project configuration") {
+				t.Fatalf("refusal must be audited; log=%s", buf.String())
+			}
+		})
+	}
+	// A plain in-tree link elsewhere still starts.
+	tree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tree, "real", "w"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(tree, "workers")); err != nil {
+		t.Fatal(err)
+	}
+	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/w", HostWorkspace: filepath.Join(tree, "workers", "w"),
+		TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1"}
+	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	b := New(testConfig(t, withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) { c.Dispatch.Tree = tree }))
+	if rec := callWorker(t, b, "/worker/start", `{"worker":"worker","task":"do it"}`, "test-manager"); rec.Code != http.StatusOK {
+		t.Fatalf("an in-tree link elsewhere: %d %s", rec.Code, rec.Body.String())
+	}
+}

@@ -70,8 +70,12 @@ scion's project registration needs. The fence:
   the tree root, and config validation refuses `.scion` (case-folded) as any component of a worker
   `dir`, a template `dir_root`, a `manager.read_only` entry or a shared folder path. The manager's
   pins are those paths and their ancestors, so no lever mount covers `.scion` read-write either.
-  A `.scion` inside a worker's own dir is ordinary content: scion mounts it read-only into that
-  worker and reads the project tier from the tree root's only.
+  A worker dir the manager swaps for a link to `.scion` (or into it) is refused at every worker
+  start, resume and re-enrol bounce: the broker resolves the workspace's real path and refuses one
+  with a `.scion` component, whatever `manager.read_only` says. **Limit:** without
+  `manager.read_only`, shared folders or templates, worker dirs are not pinned in the manager, so a
+  swap made between that check and the guest's mount is not caught; with any of them set, the pins
+  and the broker's no-link rule close it.
 - The host can still write the tree. Every manager create and resume refuses a tree whose `.scion`
   holds `templates/` entries, `harness-configs/` entries or a settings file, and names them. lever
   refuses rather than deletes: it cannot tell an operator's file from a planted one, and a delete
@@ -82,8 +86,8 @@ scion's project registration needs. The fence:
   or a template.
 - `lever doctor`'s *scion project config* row checks both halves: the tier empty, and the running
   manager holding the read-only mount, read live from the guest like the *manager read-only paths*
-  row. A manager created before the directory existed lacks the mount; `lever up --fresh
-  --keep-conversation` recreates it with one.
+  row; `lever apply` warns on the same gaps after every bring-up. A manager created before the
+  directory existed lacks the mount; `lever up --fresh --keep-conversation` recreates it with one.
 
 **A worker's enrolment ticket never enters the tree.** Until 0.22 a worker's single-use ticket
 was staged at `<tree>/<dir>/.lever/bootstrap.json` — inside the manager's whole-tree mount — and

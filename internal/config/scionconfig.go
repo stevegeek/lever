@@ -118,7 +118,7 @@ func (a *App) CheckScionProjectTier() (present bool, err error) {
 }
 
 func tierRefusal(p, what string) error {
-	return fmt.Errorf("config: %s %s: scion's broker reads it as the project's configuration, ahead of lever's own templates and settings, at every agent start. lever puts nothing there and the manager cannot write it, so it came from the host or a restored backup; lever does not delete it for you. Move it out of the tree, then run the command again", p, what)
+	return fmt.Errorf("config: %s %s: scion's broker reads it as the project's configuration, ahead of lever's own templates and settings, at every agent start. lever puts nothing there and the manager sees it read-only, so it came from the host, a restored backup or a manager without that mount; lever does not delete it for you. Move it out of the tree, then run the command again", p, what)
 }
 
 // dirNamesNoFollow lists up to n names of the directory p, which Lstat gave

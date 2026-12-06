@@ -644,3 +644,47 @@ func TestManagerStaleTreeMountsScionConfig(t *testing.T) {
 		t.Fatalf("gaps without the mount %+v", g)
 	}
 }
+
+// A manager without scion's read-only mount of the tree's .scion is named
+// after every bring-up, the check reading the guest's view too.
+func TestWarnScionConfigMount(t *testing.T) {
+	ws := jail.Mount{Source: "/lever", Destination: "/workspace", RW: true}
+	ro := jail.Mount{Source: "/lever/.scion", Destination: "/workspace/.scion"}
+	for _, tc := range []struct {
+		name     string
+		scionDir bool
+		mounts   []jail.Mount
+		live     []jail.LiveMountProblem
+		liveErr  error
+		want     string
+	}{
+		{"held", true, []jail.Mount{ws, ro}, nil, nil, ""},
+		{"no .scion directory", false, []jail.Mount{ws}, nil, nil, ""},
+		{"missing", true, []jail.Mount{ws}, nil, nil, "lacks scion's read-only mount"},
+		{"read-write", true, []jail.Mount{ws, {Source: "/lever/.scion", Destination: "/workspace/.scion", RW: true}}, nil, nil, "mounted read-write"},
+		{"writable live", true, []jail.Mount{ws, ro}, []jail.LiveMountProblem{{Target: "/workspace/.scion", Reason: jail.LiveMountWritable}}, nil, "mounted read-write"},
+		{"live check fails", true, []jail.Mount{ws, ro}, nil, errors.New("boom"), "could not check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &config.App{Name: "hello", Tree: t.TempDir()}
+			if tc.scionDir {
+				if err := os.Mkdir(filepath.Join(app.Tree, ".scion"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs []string
+			r := &run{app: app, d: Deps{
+				Log:                    func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+				InspectContainerMounts: func(context.Context, string) ([]jail.Mount, error) { return tc.mounts, nil },
+				CheckLiveMounts: func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) {
+					return tc.live, tc.liveErr
+				},
+			}}
+			r.warnScionConfigMount(context.Background(), "/lever")
+			got := strings.Join(logs, "\n")
+			if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+				t.Fatalf("logs %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

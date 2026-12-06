@@ -1972,6 +1972,38 @@ func (r *run) warnManagerTreeMounts(ctx context.Context, jp string) {
 	}
 }
 
+// warnScionConfigMount: a manager without scion's read-only mount of the
+// tree's .scion can write the templates and settings scion's broker reads
+// at every agent start. A manager created while .scion was the one-file
+// marker lacks it, and nothing but a fresh create adds it. Only a warning
+// until a live bring-up has confirmed the mount's shape; doctor's scion
+// project config row fails on the same gaps.
+func (r *run) warnScionConfigMount(ctx context.Context, jp string) {
+	fi, err := os.Lstat(filepath.Join(r.app.Tree, layout.ProjectMarker))
+	if err != nil || !fi.IsDir() || r.d.InspectContainerMounts == nil || r.d.CheckLiveMounts == nil {
+		return
+	}
+	ref := jail.ContainerName(path.Base(jp), r.app.Name)
+	got, err := r.d.InspectContainerMounts(ctx, ref)
+	if err != nil {
+		r.d.Log("start-manager: warning: lever could not inspect manager %q's mounts (%v) to check scion's read-only mount of the tree's %s; run `lever doctor` (row \"scion project config\")", r.app.Name, err, layout.ProjectMarker)
+		return
+	}
+	want := ScionConfigPlan()
+	gaps := ManagerTreeMountGaps(jp, want, got)
+	if gaps.Empty() {
+		live, err := LiveTreeMountGaps(ctx, r.d.CheckLiveMounts, jp, ref, want)
+		if err != nil {
+			r.d.Log("start-manager: warning: lever could not check manager %q's mount of the tree's %s live from the guest (%v); run `lever doctor`", r.app.Name, layout.ProjectMarker, err)
+			return
+		}
+		gaps = live
+	}
+	if !gaps.Empty() {
+		r.d.Log("start-manager: warning: manager %q lacks scion's read-only mount of the tree's %s: %s. It can write the templates and settings scion's broker reads at every agent start. To fix, %s", r.app.Name, layout.ProjectMarker, gaps, ManagerTreeMountsFix(gaps))
+	}
+}
+
 // toolsOnReadOnly names the broker tools whose program relies on
 // manager.read_only, sorted; the broker holds them back while the manager lacks
 // the mounts (brokerctl.ReadOnlyGuard).

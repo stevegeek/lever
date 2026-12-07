@@ -85,7 +85,8 @@ scion's project registration needs. The fence:
   seconds between the container's start and that check, such a worker can write `.scion`, and what
   it planted would be read at every later agent start. So a worker caught mounting it latches the
   broker: the broker records it in the state directory, outside the tree, and refuses every worker
-  start, resume and re-enrol bounce until the operator's `lever apply` finds the tier empty and
+  start, resume and re-enrol bounce until the operator's `lever apply`, with no worker container
+  running (a worker whose stop failed could write it again), finds the tier empty and
   `project-id` naming the project lever recorded, which clears it (a record it cannot write, or a
   state directory inside the tree, holds the refusal in memory until the broker restarts). Planted
   templates, harness-configs or settings are also refused at the next manager create or resume

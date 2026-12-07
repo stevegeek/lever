@@ -1093,6 +1093,8 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		ClearScionConfigLatch: func(ctx context.Context, jp string) error {
 			return clearScionConfigLatch(ctx, w.state, jp, func(ctx context.Context, jp string) error {
 				return brokerctl.ScionConfigSound(ctx, w.app, w.state, w.jr, w.sc.ConfigGetProject, jp)
+			}, func(ctx context.Context) ([]string, error) {
+				return liveWorkerContainers(ctx, func(ctx context.Context) ([]string, error) { return jail.LiveContainers(ctx, w.jr) }, filepath.Base(jp), w.app.Name)
 			}, w.log)
 		},
 

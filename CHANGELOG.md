@@ -120,8 +120,8 @@ version bump moves the block under the new version heading.
     container that came up later would never be checked;
   - a worker caught mounting `.scion` had it read-write until the check, so the broker records it
     in the state directory (`scion-config-breach.json`, 0600, outside the tree) and refuses every
-    worker start, resume and re-enrol bounce until `lever apply` clears it. apply does so only once
-    the tree's `.scion` holds no templates, harness-configs or settings and its `project-id` names
+    worker start, resume and re-enrol bounce until `lever apply` clears it. apply does so only while
+    no worker container runs (podman's view) and once the tree's `.scion` holds no templates, harness-configs or settings and its `project-id` names
     the hub project lever recorded, and fails, naming what is wrong, otherwise; `lever doctor`'s
     *scion project config* row fails meanwhile. If the record cannot be written (or the state
     directory is inside the tree) the broker holds the refusal in memory until `lever reload`;

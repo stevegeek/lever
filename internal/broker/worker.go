@@ -616,8 +616,8 @@ func (b *Broker) mountWatchEnabled() bool {
 // made is read once more here. A worker whose start or resume the broker
 // holds is left to the next pass.
 //
-// A worker that comes up while the broker refuses starts (a latch, or the
-// tree's .scion unsound) is stopped, as is one that mounts .scion or whose
+// A worker that comes up while the broker would refuse its start (a latch,
+// the tree's .scion unsound, or a check that cannot tell) is stopped, as is one that mounts .scion or whose
 // mounts cannot be read, with the latch on a mount. A container gone before
 // its read is left for the next start to be seen.
 func (b *Broker) watchWorkerMounts(ctx context.Context) {
@@ -628,8 +628,14 @@ func (b *Broker) watchWorkerMounts(ctx context.Context) {
 	live, err := b.liveContainers(lctx)
 	cancel()
 	if err != nil {
+		// Audited once a streak: every pass would flood the log.
+		if !b.mountWatchFailing {
+			b.audit("worker", "lever", "error", "listing the jail's live containers, so worker containers the hub started are not checked until it works again: "+err.Error())
+		}
+		b.mountWatchFailing = true
 		return
 	}
+	b.mountWatchFailing = false
 	for name := range b.mountsSeen {
 		if _, ok := live[name]; !ok {
 			delete(b.mountsSeen, name)
@@ -652,7 +658,7 @@ func (b *Broker) watchWorkerMounts(ctx context.Context) {
 		if !guarded {
 			guard, guarded = b.checkScionConfig(ctx), true
 		}
-		if errors.Is(guard, ErrScionConfigLatched) || errors.Is(guard, ErrScionConfigUnsafe) {
+		if guard != nil {
 			b.stopCameUp(ctx, spec, "it came up outside the broker while lever starts no worker: "+guard.Error())
 			unlock()
 			continue

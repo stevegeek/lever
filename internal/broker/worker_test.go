@@ -2084,3 +2084,35 @@ func TestWatchWorkerMounts(t *testing.T) {
 		t.Fatal("a worker stopped under the latch must not be recorded as checked")
 	}
 }
+
+// A check before the start that cannot tell stops a worker the hub started,
+// as it refuses the broker's own start; a listing that fails is audited once.
+func TestWatchWorkerMountsFailsClosed(t *testing.T) {
+	tree := t.TempDir()
+	spec := WorkerSpec{Name: "w1", WorkspaceSubdir: "workers/w1", HostWorkspace: filepath.Join(tree, "workers", "w1"),
+		TicketDir: "/run/user/501/lever/tickets/w1", Image: "img:1"}
+	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	var buf bytes.Buffer
+	var listErr error
+	b := New(testConfig(t, withAudit(&buf), withManager("test-manager", "lever"), withRuntime(rt, spec), func(c *Config) {
+		c.Dispatch.Tree = tree
+		c.Dispatch.LiveContainers = func(context.Context) (map[string]string, error) {
+			return map[string]string{"w1": "a 1 1"}, listErr
+		}
+		c.Dispatch.ScionConfigMounts = func(context.Context, string) ([]string, error) { return nil, nil }
+		c.Dispatch.ScionConfigCheck = func(context.Context) error { return errors.New("guest unreachable") }
+	}))
+	b.queuePass(context.Background())
+	if !slices.Equal(rt.stopped, []string{"w1"}) || b.mountsSeen["w1"] != "" {
+		t.Fatalf("stopped %v, seen %q", rt.stopped, b.mountsSeen)
+	}
+	listErr = errors.New("podman gone")
+	b.queuePass(context.Background())
+	b.queuePass(context.Background())
+	if n := strings.Count(buf.String(), "podman gone"); n != 1 {
+		t.Fatalf("a failing listing audited %d times, want once; log=%s", n, buf.String())
+	}
+	if len(rt.stopped) != 1 {
+		t.Fatalf("a failed listing must change nothing: stopped %v", rt.stopped)
+	}
+}

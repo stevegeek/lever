@@ -483,8 +483,10 @@ type Broker struct {
 	liveContainers      func(ctx context.Context) (map[string]string, error)
 	// mountsSeen maps a worker to the live container whose mounts the queue
 	// loop last found clean (watchWorkerMounts); only that loop uses it.
-	mountsSeen       map[string]string
-	latchScionConfig func(worker string, mounts []string) error
+	mountsSeen map[string]string
+	// mountWatchFailing: the last listing failed, and was audited.
+	mountWatchFailing bool
+	latchScionConfig  func(worker string, mounts []string) error
 	// scionConfigLatched is the latch when LatchScionConfig could not
 	// record it: it holds until this broker exits.
 	scionConfigLatched atomic.Bool

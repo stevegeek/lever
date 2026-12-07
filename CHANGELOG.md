@@ -41,8 +41,8 @@ version bump moves the block under the new version heading.
   with an error naming its own broker repair, which does not reach lever's tree: run `lever up`
   or `lever apply` first.
 - **Jail ABI 23.** The agent image carries sciontool (and, in the slim image, scion) built from the
-  scion pin, which moved to `493f962f`, and lever's in-jail code changed. Rebuild the agent image
-  and run `lever up --fresh --keep-conversation`.
+  scion pin, which moved to `493f962f`, and lever's in-jail code changed; the slim image also
+  gains iptables (see Fixed). Rebuild the agent image and run `lever up --fresh --keep-conversation`.
 - **The hub database migrates one way.** The new hub rewrites its database on first boot (among
   other changes it drops columns an older scion reads), and lever keeps no copy of it. Back up the
   state directory's hub database while the instance is stopped if you may want to go back to an
@@ -155,6 +155,17 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **Agents start on the slim image.** At this pin scion's broker blocks the cloud metadata
+  addresses in each podman agent's network namespace with a sidecar it runs from the agent image,
+  and that needs `ip6tables`. The slim image had no iptables, so every agent start failed; it now
+  carries them, as scion's own images do. Rebuild the agent image (Jail ABI 23).
+- **Agents can write their own home after an apply that loads the agent image.** `lever apply`
+  now finishes loading the agent image before it starts the jail's scion server. scion's server
+  asks podman about itself once, as it starts, and gives up after five seconds; a `podman load`
+  running alongside holds podman's storage lock, so the question could time out, and scion then
+  took rootless podman for rootful until it restarted: every agent started without
+  `--userns=keep-id` and could not write its home. The machine setup before the server still runs
+  alongside the load.
 - **A resume the hub refuses for the record's phase no longer reads as a broken worker.** At
   this pin the hub answers a resume of a record that is stopping, starting, cloning or in phase
   `error` with its own 409 for each, in place of "already exists in this project", and a stop now

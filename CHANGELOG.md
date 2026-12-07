@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [1.0.0-beta.16] - 2026-12-07
+
 ### Upgrade
 
 - **The tree's project marker becomes a directory, on the first apply.** The scion pin no longer

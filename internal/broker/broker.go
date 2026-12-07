@@ -311,6 +311,13 @@ type DispatchConfig struct {
 	// anything else when it could not tell; every error refuses. nil ⇒ not
 	// checked (tests).
 	ScionConfigCheck func(ctx context.Context) error
+	// LiveContainers maps the agent name of every live container in the
+	// jail to its identity (jail.LiveContainerStarts: podman's ID, start
+	// time and pid, which no agent can set). The queue loop checks the
+	// mounts of each worker container it has not seen, however it came up:
+	// the hub starts and resumes agents without the broker (a contact's
+	// wake, the web UI). nil ⇒ no such check.
+	LiveContainers func(ctx context.Context) (map[string]string, error)
 	// LatchScionConfig records a worker stopped for mounting the tree's
 	// .scion, outside the tree, so ScionConfigCheck refuses every worker
 	// start until the operator's next apply clears it. A record that cannot
@@ -473,7 +480,11 @@ type Broker struct {
 	containerRunning    func(ctx context.Context, worker string) (bool, error)
 	scionConfigMounts   func(ctx context.Context, worker string) ([]string, error)
 	scionConfigCheck    func(ctx context.Context) error
-	latchScionConfig    func(worker string, mounts []string) error
+	liveContainers      func(ctx context.Context) (map[string]string, error)
+	// mountsSeen maps a worker to the live container whose mounts the queue
+	// loop last found clean (watchWorkerMounts); only that loop uses it.
+	mountsSeen       map[string]string
+	latchScionConfig func(worker string, mounts []string) error
 	// scionConfigLatched is the latch when LatchScionConfig could not
 	// record it: it holds until this broker exits.
 	scionConfigLatched atomic.Bool
@@ -656,6 +667,8 @@ func New(c Config) *Broker {
 		containerRunning:    d.ContainerRunning,
 		scionConfigMounts:   d.ScionConfigMounts,
 		scionConfigCheck:    d.ScionConfigCheck,
+		liveContainers:      d.LiveContainers,
+		mountsSeen:          map[string]string{},
 		latchScionConfig:    d.LatchScionConfig,
 		containerStranded:   d.ContainerStranded,
 		removeStranded:      d.RemoveStranded,

@@ -90,6 +90,15 @@ scion's project registration needs. The fence:
   state directory inside the tree, holds the refusal in memory until the broker restarts). Planted
   templates, harness-configs or settings are also refused at the next manager create or resume
   (below), and a rewritten `project-id` makes `lever apply` refuse rather than re-register (§4.3.1).
+- The hub starts and resumes agents without the broker too: a direct message sent with `--wake`,
+  the web UI's lifecycle buttons and a scheduled wake, open to anyone holding `agent.lifecycle`
+  (the remote web role does). None of those passes the broker's checks, so the broker's queue loop,
+  every 30 seconds, reads podman's list of live containers in the jail (podman's container ID,
+  start time and pid, which no agent can set) and, once per container start, the mounts of each
+  worker container it has not checked, and applies the same rule: a worker that mounts `.scion` is
+  stopped and latches the broker, one whose mounts cannot be read is stopped, and one that comes
+  up while the broker refuses worker starts is stopped. **Limit:** such a worker runs for up to
+  that interval before the check.
 - Before every worker start, resume and re-enrol bounce the broker checks the tree's `.scion` the
   way every manager create and resume does (below), and also that its `project-id`, read in the
   guest without following a link, names the hub project lever recorded, or a local ID the jail's

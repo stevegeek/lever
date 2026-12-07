@@ -586,15 +586,97 @@ func (b *Broker) stopIfScionConfigMounted(ctx context.Context, spec WorkerSpec, 
 		b.audit("worker", "lever", "allow", "stop "+spec.Name+": not live, so its mounts could not be checked")
 		return "lever stopped its record, so it cannot come up later without lever checking its mounts; start it again. ", nil
 	}
+	return "", b.stopForScionConfigMounts(ctx, spec, hits, err)
+}
+
+// stopForScionConfigMounts stops spec, whose mount check found hits or
+// failed with err, and returns why. Hits latch the broker too.
+func (b *Broker) stopForScionConfigMounts(ctx context.Context, spec WorkerSpec, hits []string, err error) error {
 	why := fmt.Errorf("worker %q: lever could not read its running container's mounts to confirm scion's project configuration is not among them: %w", spec.Name, err)
 	if err == nil {
 		why = fmt.Errorf("worker %q %w (%s) at %q in its running container", spec.Name, errScionConfigMounted, scionConfigDir, hits)
 		b.latchScionConfigBreach(spec.Name, hits)
 	}
 	if serr := b.stopUnchecked(ctx, spec); serr != nil {
-		return "", fmt.Errorf("%w; stopping it failed: %v", why, serr)
+		return fmt.Errorf("%w; stopping it failed: %v", why, serr)
 	}
-	return "", fmt.Errorf("%w; it was stopped", why)
+	return fmt.Errorf("%w; it was stopped", why)
+}
+
+func (b *Broker) mountWatchEnabled() bool {
+	return b.runtime != nil && b.liveContainers != nil && b.scionConfigMounts != nil
+}
+
+// watchWorkerMounts checks every worker container that came up since the
+// last pass, however it came up: the hub starts and resumes agents without
+// the broker (a wake from a contact's message, the web UI, a schedule), and
+// none of those passes the broker's checks before the start or after it.
+// Each container is checked once, by podman's identity of it, so the cost is
+// one podman listing a pass and one mount read a start; a start the broker
+// made is read once more here. A worker whose start or resume the broker
+// holds is left to the next pass.
+//
+// A worker that comes up while the broker refuses starts (a latch, or the
+// tree's .scion unsound) is stopped, as is one that mounts .scion or whose
+// mounts cannot be read, with the latch on a mount. A container gone before
+// its read is left for the next start to be seen.
+func (b *Broker) watchWorkerMounts(ctx context.Context) {
+	if !b.mountWatchEnabled() {
+		return
+	}
+	lctx, cancel := context.WithTimeout(ctx, agentLoopListTimeout)
+	live, err := b.liveContainers(lctx)
+	cancel()
+	if err != nil {
+		return
+	}
+	for name := range b.mountsSeen {
+		if _, ok := live[name]; !ok {
+			delete(b.mountsSeen, name)
+		}
+	}
+	var guard error
+	guarded := false
+	for name, key := range live {
+		if name == b.managerSlug || b.mountsSeen[name] == key {
+			continue
+		}
+		spec, ok := b.workerSpec(name)
+		if !ok {
+			continue
+		}
+		unlock, ok := b.tryLockWorker(name)
+		if !ok {
+			continue
+		}
+		if !guarded {
+			guard, guarded = b.checkScionConfig(ctx), true
+		}
+		if errors.Is(guard, ErrScionConfigLatched) || errors.Is(guard, ErrScionConfigUnsafe) {
+			b.stopCameUp(ctx, spec, "it came up outside the broker while lever starts no worker: "+guard.Error())
+			unlock()
+			continue
+		}
+		hits, err := b.scionConfigMounts(ctx, name)
+		switch {
+		case errors.Is(err, ErrContainerDown):
+		case err == nil && len(hits) == 0:
+			b.mountsSeen[name] = key
+		default:
+			err = b.stopForScionConfigMounts(ctx, spec, hits, err)
+			b.audit("worker", "lever", "deny", "came up outside the broker: "+err.Error())
+		}
+		unlock()
+	}
+}
+
+// stopCameUp stops spec, which came up where lever would have refused it.
+func (b *Broker) stopCameUp(ctx context.Context, spec WorkerSpec, why string) {
+	if err := b.stopUnchecked(ctx, spec); err != nil {
+		b.audit("worker", "lever", "error", "stop "+spec.Name+": "+why+"; stopping it failed: "+err.Error())
+		return
+	}
+	b.audit("worker", "lever", "deny", "stopped "+spec.Name+": "+why)
 }
 
 // ErrScionConfigLatched: a worker's container mounted the tree's .scion,

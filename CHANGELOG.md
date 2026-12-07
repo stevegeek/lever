@@ -120,6 +120,13 @@ version bump moves the block under the new version heading.
     the hub project lever recorded, and fails, naming what is wrong, otherwise; `lever doctor`'s
     *scion project config* row fails meanwhile. If the record cannot be written (or the state
     directory is inside the tree) the broker holds the refusal in memory until `lever reload`;
+  - the hub also starts and resumes agents without the broker: a message sent with `--wake`, the
+    web UI's lifecycle buttons and a scheduled wake, which remote web users (who hold
+    `agent.lifecycle`) can reach. Every 30 seconds the broker now reads podman's list of live
+    containers in the jail and, once per container start, the mounts of each worker container it
+    has not seen, and stops one that mounts `.scion` (latching as above) or whose mounts it cannot
+    read, and any worker that comes up while worker starts are refused. A worker the broker is
+    itself starting is left to its own check;
   - before every worker start, resume and re-enrol bounce the broker also checks the tier the
     manager's create and resume check, and that `.scion/project-id`, read in the guest, names the
     project lever recorded (or a local ID the jail's scion config pins to it); a planted file or a

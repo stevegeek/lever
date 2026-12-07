@@ -87,3 +87,32 @@ func LiveContainers(ctx context.Context, r proc.Runner) ([]string, error) {
 	}
 	return live, nil
 }
+
+// LiveContainerStarts maps the name of every container podman in the jail
+// holds that may have a process in it (as LiveContainers) to its identity:
+// podman's container ID, start time and process ID. A container that is
+// started again, or replaced under the same name, gets another. It is
+// podman's own view, which no agent can set, and it errs rather than answer
+// when podman cannot be asked or its answer cannot be read.
+func LiveContainerStarts(ctx context.Context, r proc.Runner) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, containerStateTimeout)
+	defer cancel()
+	res, err := r.Run(proc.WithOutputLimit(ctx, 1<<20), nil, "podman", "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.ID}}\t{{.StartedAt}}\t{{.Pid}}")
+	if err != nil {
+		return nil, fmt.Errorf("listing the jail's containers: %w: %s", err, strings.TrimSpace(res.Stderr))
+	}
+	live := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) != 5 || f[0] == "" || f[2] == "" {
+			return nil, fmt.Errorf("listing the jail's containers: unexpected line %q", line)
+		}
+		if !stoppedStates[strings.ToLower(strings.TrimSpace(f[1]))] {
+			live[f[0]] = f[2] + " " + f[3] + " " + f[4]
+		}
+	}
+	return live, nil
+}

@@ -383,6 +383,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		return ScionConfigSound(ctx, app, st, jr, sc.ConfigGetProject, jailMount)
 	}
 	d.LatchScionConfig = latchScionConfig(st, StateInsideTree(app, st))
+	d.LiveContainers = func(ctx context.Context) (map[string]string, error) {
+		return liveAgentContainers(ctx, jr, filepath.Base(jailMount))
+	}
 	d.ContainerStranded = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerStrandedCreated(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
 	}

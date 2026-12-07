@@ -148,3 +148,12 @@ func TestScionConfigLatch(t *testing.T) {
 		t.Fatal("nothing should be written inside the tree")
 	}
 }
+
+func TestLiveAgentContainers(t *testing.T) {
+	f := proc.NewFakeRunner()
+	f.Script("podman", proc.Result{Stdout: "lever--w1\trunning\tid1\t100\t7\nlever--lever\trunning\tid2\t100\t8\nother--w1\trunning\tid3\t100\t9\nlever--\trunning\tid4\t100\t10\nlever--w2\texited\tid5\t100\t0\n"})
+	got, err := liveAgentContainers(context.Background(), f, "lever")
+	if err != nil || len(got) != 2 || got["w1"] != "id1 100 7" || got["lever"] != "id2 100 8" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

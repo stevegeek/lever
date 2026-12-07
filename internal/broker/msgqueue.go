@@ -1422,7 +1422,8 @@ func (b *Broker) sendQueueNotice(ctx context.Context, it queueNoticeItem) {
 }
 
 // runQueueLoop delivers to recipients that run again and drops expired
-// messages, every queueEvery.
+// messages, every queueEvery. Each pass first checks the mounts of worker
+// containers that came up since the last (watchWorkerMounts).
 func (b *Broker) runQueueLoop(ctx context.Context) {
 	t := time.NewTicker(cmp.Or(b.queueEvery, queueEvery))
 	defer t.Stop()
@@ -1439,6 +1440,10 @@ func (b *Broker) runQueueLoop(ctx context.Context) {
 // queuePass is one pass of the queue loop. It reads the hub only when a
 // queue is not empty.
 func (b *Broker) queuePass(ctx context.Context) {
+	b.watchWorkerMounts(ctx)
+	if b.queue == nil {
+		return
+	}
 	var slugs []string
 	for _, slug := range b.queue.recipients() {
 		unlock := b.queue.lock(slug)

@@ -102,3 +102,23 @@ func TestLiveContainers(t *testing.T) {
 		t.Fatal("a podman failure must be an error, never \"none live\"")
 	}
 }
+
+func TestLiveContainerStarts(t *testing.T) {
+	const format = "podman ps -a --format {{.Names}}\t{{.State}}\t{{.ID}}\t{{.StartedAt}}\t{{.Pid}}"
+	f := proc.NewFakeRunner()
+	f.Script(format, proc.Result{Stdout: "lever--a\texited\tid1\t100\t0\nlever--m\trunning\tid2\t200\t42\nlever--n\tsomething new\tid3\t300\t43\n"})
+	got, err := LiveContainerStarts(context.Background(), f)
+	if err != nil || len(got) != 2 || got["lever--m"] != "id2 200 42" || got["lever--n"] != "id3 300 43" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, bad := range []string{"garbled\n", "lever--m\trunning\t\t200\t42\n", "lever--m\trunning\tid2\t200\n"} {
+		f = proc.NewFakeRunner()
+		f.Script("podman", proc.Result{Stdout: bad})
+		if _, err := LiveContainerStarts(context.Background(), f); err == nil {
+			t.Fatalf("%q must be an error", bad)
+		}
+	}
+	if _, err := LiveContainerStarts(context.Background(), failRunner{"Error: cannot connect to podman"}); err == nil {
+		t.Fatal("a podman failure must be an error, never \"none live\"")
+	}
+}

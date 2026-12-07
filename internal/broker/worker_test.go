@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1978,5 +1979,108 @@ func TestScionConfigCheckRefusesStarts(t *testing.T) {
 				t.Fatalf("the audit log must carry the detail; log=%s", buf.String())
 			}
 		})
+	}
+}
+
+// The queue loop checks every worker container that came up since its last
+// pass, once per container, however it came up, and stops one that mounts
+// .scion (latching the broker) or whose mounts cannot be read.
+func TestWatchWorkerMounts(t *testing.T) {
+	tree := t.TempDir()
+	var specs []WorkerSpec
+	for _, n := range []string{"w1", "w2", "w3", "w4"} {
+		specs = append(specs, WorkerSpec{Name: n, WorkspaceSubdir: "workers/" + n, HostWorkspace: filepath.Join(tree, "workers", n),
+			TicketDir: "/run/user/501/lever/tickets/" + n, Image: "img:1"})
+	}
+	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	var buf bytes.Buffer
+	live := map[string]string{}
+	mounts := map[string]func() ([]string, error){}
+	var read []string
+	var latched []string
+	b := New(testConfig(t, withAudit(&buf), withManager("test-manager", "lever"), withRuntime(rt, specs...), func(c *Config) {
+		c.Dispatch.Tree = tree
+		c.Dispatch.LiveContainers = func(context.Context) (map[string]string, error) { return maps.Clone(live), nil }
+		c.Dispatch.ScionConfigMounts = func(_ context.Context, w string) ([]string, error) {
+			read = append(read, w)
+			if f := mounts[w]; f != nil {
+				return f()
+			}
+			return nil, nil
+		}
+		c.Dispatch.LatchScionConfig = func(w string, _ []string) error { latched = append(latched, w); return nil }
+		c.Dispatch.ScionConfigCheck = func(context.Context) error {
+			if len(latched) > 0 {
+				return ErrScionConfigLatched
+			}
+			return nil
+		}
+	}))
+	if b.queue != nil || !b.mountWatchEnabled() {
+		t.Fatal("the watch must run with the message queue off")
+	}
+	pass := func() { read = nil; b.queuePass(context.Background()) }
+
+	// The manager and containers that are no worker are not read; a clean
+	// worker is read once.
+	live["lever"], live["stranger"], live["w1"] = "m 1 1", "s 1 1", "a 1 1"
+	pass()
+	if !slices.Equal(read, []string{"w1"}) || len(rt.stopped) != 0 {
+		t.Fatalf("first pass read %v, stopped %v", read, rt.stopped)
+	}
+	pass()
+	if len(read) != 0 {
+		t.Fatalf("a container already checked was read again: %v", read)
+	}
+	// Started again: another identity, read again.
+	live["w1"] = "a 2 2"
+	pass()
+	if !slices.Equal(read, []string{"w1"}) {
+		t.Fatalf("a restarted container was not read: %v", read)
+	}
+	// Gone before its read: not stopped, read again next pass.
+	live["w2"] = "b 1 1"
+	mounts["w2"] = func() ([]string, error) { return nil, fmt.Errorf("%w: gone", ErrContainerDown) }
+	pass()
+	pass()
+	if len(rt.stopped) != 0 || !slices.Equal(read, []string{"w2"}) {
+		t.Fatalf("a container down at its read: stopped %v, read %v", rt.stopped, read)
+	}
+	delete(live, "w2")
+	// Unreadable: stopped, no latch.
+	live["w3"] = "c 1 1"
+	mounts["w3"] = func() ([]string, error) { return nil, errors.New("cannot read") }
+	pass()
+	if !slices.Equal(rt.stopped, []string{"w3"}) || len(latched) != 0 {
+		t.Fatalf("unreadable: stopped %v, latched %v", rt.stopped, latched)
+	}
+	delete(live, "w3")
+	// Held by a broker start or resume: left to the next pass.
+	live["w4"] = "d 1 1"
+	mounts["w4"] = func() ([]string, error) { return []string{"/workspace"}, nil }
+	unlock, _ := b.tryLockWorker("w4")
+	pass()
+	unlock()
+	if len(read) != 0 {
+		t.Fatalf("a worker under the broker's lock was read: %v", read)
+	}
+	// Mounts .scion: stopped and latched.
+	pass()
+	if !slices.Equal(rt.stopped, []string{"w3", "w4"}) || !slices.Equal(latched, []string{"w4"}) {
+		t.Fatalf("mounting: stopped %v, latched %v", rt.stopped, latched)
+	}
+	if !strings.Contains(buf.String(), "came up outside the broker") {
+		t.Fatalf("the stop must be audited; log=%s", buf.String())
+	}
+	// Latched: a worker that comes up is stopped without a read, and stays
+	// unchecked so it is stopped again if it comes back.
+	delete(live, "w4")
+	live["w1"] = "a 3 3"
+	pass()
+	if len(read) != 0 || !slices.Equal(rt.stopped, []string{"w3", "w4", "w1"}) {
+		t.Fatalf("latched: read %v, stopped %v", read, rt.stopped)
+	}
+	if b.mountsSeen["w1"] == "a 3 3" {
+		t.Fatal("a worker stopped under the latch must not be recorded as checked")
 	}
 }

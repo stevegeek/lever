@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
@@ -76,4 +77,21 @@ func latchScionConfig(st state.State, insideTree bool) func(worker string, mount
 		}
 		return st.SaveScionConfigBreach(state.ScionConfigBreach{Worker: worker, Mounts: mounts, At: time.Now().UTC()})
 	}
+}
+
+// liveAgentContainers is broker.DispatchConfig.LiveContainers: the live
+// containers of project's agents (jail.ContainerName), by agent name.
+func liveAgentContainers(ctx context.Context, jr proc.Runner, project string) (map[string]string, error) {
+	live, err := jail.LiveContainerStarts(ctx, jr)
+	if err != nil {
+		return nil, err
+	}
+	prefix := jail.ContainerName(project, "")
+	out := map[string]string{}
+	for name, key := range live {
+		if agent, ok := strings.CutPrefix(name, prefix); ok && agent != "" {
+			out[agent] = key
+		}
+	}
+	return out, nil
 }

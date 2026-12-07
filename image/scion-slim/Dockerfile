@@ -54,9 +54,13 @@ RUN set -eu; \
   if [ -n "$g" ]; then groupdel "$g" 2>/dev/null || true; fi; \
   if getent passwd 1000 || getent group 1000; then exit 1; fi
 
+# iptables: scion's broker runs `sciontool netns-setup` from this image, as a
+# privileged sidecar in each agent's network namespace, to block the cloud
+# metadata addresses; without ip6tables every agent start fails. The agent
+# itself runs without CAP_NET_ADMIN, so the binary gives it nothing.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    ca-certificates git nano procps python3 tzdata zsh \
+    ca-certificates git iptables nano procps python3 tzdata zsh \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 

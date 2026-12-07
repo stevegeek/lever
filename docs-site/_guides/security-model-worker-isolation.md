@@ -514,7 +514,9 @@ jail by the registration's name and settings, never by following the marker. Tha
 the marker's ID, so a marker that no longer names the tree's one registration is refused rather
 than repaired: once lever has recorded a hub project, `lever apply` will not re-register the tree,
 which would delete the registration with the manager's home, its conversation and every suspended
-agent record, and names the ID to restore instead. scion's broker,
+agent record, and names the ID to restore instead. It refuses the same way when the jail holds
+several registrations of the tree, since the re-registration would delete them all: only a fresh
+bootstrap, with no hub project recorded, takes that path. scion's broker,
 starting an agent, can still write `project-id` through a link an agent put there: an agent can
 make the jail user write a small file holding the hub's project ID at a path it chooses. That
 needs a scion change.

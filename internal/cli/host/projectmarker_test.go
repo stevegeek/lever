@@ -540,7 +540,12 @@ func TestRefuseReregister(t *testing.T) {
 		// A fresh bootstrap keeps the old behaviour.
 		{"no prior record", "", nil, state(types.ScionProjectState{MarkerPresent: true, ProjectID: other, Entries: one}, nil), ""},
 		{"no registration", prev, nil, state(types.ScionProjectState{MarkerPresent: true, ProjectID: other}, nil), ""},
-		{"duplicate registrations", prev, nil, state(types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: entry}, {Name: "lever__abcdef01"}}}, nil), ""},
+		// Several registrations: the destructive path would remove them all.
+		{"duplicates, one the recorded project's", prev, nil, state(types.ScionProjectState{MarkerPresent: true, ProjectID: prev, Entries: []types.ScionProjectEntry{{Name: entry}, {Name: "lever__abcdef01"}}}, nil), "~/.scion/project-configs/" + entry + " is named for hub project " + prev},
+		{"duplicates, none the recorded project's", prev, nil, state(types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: "lever__11111111"}, {Name: "lever__abcdef01"}}}, nil), "none of them is named"},
+		{"duplicates, one by workspace path", prev, nil, state(types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: "other__x", WorkspacePath: "/lever"}, {Name: entry}}}, nil), "2 scion registrations"},
+		{"duplicates, hostile names", prev, nil, state(types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: "lever__x\x1b]0;t\x07"}, {Name: entry}}}, nil), "lever__x"},
+		{"duplicates, no prior record", "", nil, state(types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: entry}, {Name: "lever__abcdef01"}}}, nil), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := refuseReregister(context.Background(), tc.prev, tc.prevErr, "/lever", tc.read)

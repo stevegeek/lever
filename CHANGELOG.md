@@ -27,8 +27,10 @@ version bump moves the block under the new version heading.
   agent can reach, a marker that is gone, unreadable or names another project no longer sends
   `lever apply` down the re-registration that deletes the tree's registration, the manager's home
   and conversation and every suspended agent record with it: once lever has recorded a hub project,
-  apply refuses and names the ID to restore, or the reset that registers the tree as new. A fresh
-  bootstrap, no registration or a duplicate one re-registers as before. Going back to an older lever needs the reverse
+  apply refuses and names the ID to restore, or the reset that registers the tree as new. It
+  refuses several registrations of the tree too, naming the one named for lever's project, since
+  the re-registration would delete them all. Only a fresh bootstrap (no recorded hub project, or
+  `--reset-hub-identity`) or no registration re-registers as before. Going back to an older lever needs the reverse
   step first, with the instance stopped: on the host, write the ID from `.scion/project-id` into
   a one-file `.scion` (`project-id: <id>`, `project-name: lever`, `project-slug: lever`) after
   moving the directory aside (see the operations guide, "Upgrading onto scion's directory

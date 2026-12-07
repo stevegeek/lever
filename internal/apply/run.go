@@ -446,11 +446,11 @@ type Deps struct {
 	// (fail-open: zero, duplicate or torn registrations need it).
 	ScionProjectRegistered func(ctx context.Context, jailWorkspacePath string) (bool, error)
 	// RefuseReregister runs before that destructive path. It refuses when
-	// the path would remove the tree's one registration only because the
-	// marker no longer names it, while lever had recorded a hub project
-	// before this run: the marker is in every agent's reach, and the
-	// registration holds the manager's home, its conversation and every
-	// suspended record. nil checks nothing.
+	// the path would remove any registration of the tree while lever had
+	// recorded a hub project before this run: the marker that sends apply
+	// there is in every agent's reach, and a registration holds the
+	// manager's home, its conversation and every suspended record. nil
+	// checks nothing.
 	RefuseReregister func(ctx context.Context, jailWorkspacePath string) error
 	// ClearScionConfigLatch runs at the start of start-manager. While the
 	// broker holds a worker on record whose container mounted the tree's

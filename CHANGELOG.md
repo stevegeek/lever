@@ -109,7 +109,8 @@ version bump moves the block under the new version heading.
     `.scion` (a worker dir the manager swapped for a link), whatever `manager.read_only` says, and
     once the worker runs it reads the container's mounts from the guest's kernel and stops at once
     a worker that mounts `.scion` or anything in it, or whose mounts it cannot read, keeping its
-    record. That closes a swap made between the broker's check and scion's mount, which nothing
+    record. A worker that did not come live has no mounts to read, so its record is stopped too,
+    and the refusal says so: a container that came up later would never be checked. That closes a swap made between the broker's check and scion's mount, which nothing
     pins when `manager.read_only`, shared folders and templates are unset;
   - every manager create and resume refuses a tree whose `.scion` holds `templates/` or
     `harness-configs/` entries or a `settings.yaml` (`.yml`, `.json`). lever writes none of them,

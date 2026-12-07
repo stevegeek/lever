@@ -565,27 +565,44 @@ var errScionConfigMounted = errors.New("mounts scion's project configuration")
 // and templates unset) nothing stops the manager swapping the worker dir for
 // a link to .scion in between, which would give the worker .scion
 // read-write. A worker the check names is stopped at once, and so is one the
-// check cannot read, except that a container that is down is let through
-// when downOK (the caller's liveness wait failed too, and says so). The
-// record is kept either way.
-func (b *Broker) stopIfScionConfigMounted(ctx context.Context, spec WorkerSpec, downOK bool) error {
+// check cannot read. A container that is down when downOK (the caller's
+// liveness wait failed too) has nothing to read, but its record is stopped
+// all the same: a container that came up later would never be checked. note
+// then says so, for the caller's not-live refusal. The record is kept either
+// way.
+func (b *Broker) stopIfScionConfigMounted(ctx context.Context, spec WorkerSpec, downOK bool) (note string, err error) {
 	if b.scionConfigMounts == nil {
-		return nil
+		return "", nil
 	}
 	hits, err := b.scionConfigMounts(ctx, spec.Name)
-	if err == nil && len(hits) == 0 || downOK && errors.Is(err, ErrContainerDown) {
-		return nil
+	if err == nil && len(hits) == 0 {
+		return "", nil
+	}
+	if downOK && errors.Is(err, ErrContainerDown) {
+		if serr := b.stopUnchecked(ctx, spec); serr != nil {
+			b.audit("worker", "lever", "error", "stop "+spec.Name+" (not live, its mounts unchecked): "+serr.Error())
+			return "lever could not stop its record, so it may still come up without lever checking its mounts: the operator should run `lever worker stop " + spec.Name + "`. ", nil
+		}
+		b.audit("worker", "lever", "allow", "stop "+spec.Name+": not live, so its mounts could not be checked")
+		return "lever stopped its record, so it cannot come up later without lever checking its mounts; start it again. ", nil
 	}
 	why := fmt.Errorf("worker %q: lever could not read its running container's mounts to confirm scion's project configuration is not among them: %w", spec.Name, err)
 	if err == nil {
 		why = fmt.Errorf("worker %q %w (%s) at %q in its running container", spec.Name, errScionConfigMounted, scionConfigDir, hits)
 	}
+	if serr := b.stopUnchecked(ctx, spec); serr != nil {
+		return "", fmt.Errorf("%w; stopping it failed: %v", why, serr)
+	}
+	return "", fmt.Errorf("%w; it was stopped", why)
+}
+
+// stopUnchecked stops spec's record under its own bound: the stop must
+// outlive a caller that went away. scion's stop of a record already down
+// only marks it stopped.
+func (b *Broker) stopUnchecked(ctx context.Context, spec WorkerSpec) error {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scionConfigStopTimeout)
 	defer cancel()
-	if serr := b.runtime.Stop(sctx, spec.Name, b.instanceProject); serr != nil {
-		return fmt.Errorf("%w; stopping it failed: %v", why, serr)
-	}
-	return fmt.Errorf("%w; it was stopped", why)
+	return b.runtime.Stop(sctx, spec.Name, b.instanceProject)
 }
 
 // scionConfigStopTimeout bounds that stop, which must outlive a caller that
@@ -805,13 +822,14 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		// Already coming up: a fresh ticket would replace the one the booting
 		// worker is about to spend. Only wait.
 		err := b.waitWorkerLive(ctx, spec)
-		if merr := b.stopIfScionConfigMounted(ctx, spec, err != nil); merr != nil {
+		note, merr := b.stopIfScionConfigMounted(ctx, spec, err != nil)
+		if merr != nil {
 			b.refuseScionConfigMounted(w, spec, actor, "resume", merr)
 			return
 		}
 		if err != nil {
 			b.audit("worker", actor, "error", "resume "+spec.Name+" (already "+phase+"): "+err.Error())
-			refuse(w, ReasonNotLive, err.Error()+". "+b.purgeHint(spec.Name), http.StatusBadGateway)
+			refuse(w, ReasonNotLive, err.Error()+". "+note+b.purgeHint(spec.Name), http.StatusBadGateway)
 			return
 		}
 		b.audit("worker", actor, "allow", "resume "+spec.Name+" (already "+phase+")")
@@ -924,13 +942,14 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		}
 	}
 	err = b.waitWorkerLive(ctx, spec)
-	if merr := b.stopIfScionConfigMounted(ctx, spec, err != nil); merr != nil {
+	note, merr := b.stopIfScionConfigMounted(ctx, spec, err != nil)
+	if merr != nil {
 		b.refuseScionConfigMounted(w, spec, actor, "resume", merr)
 		return
 	}
 	if err != nil {
 		b.audit("worker", actor, "error", "resume "+spec.Name+": "+err.Error())
-		refuse(w, ReasonNotLive, err.Error()+". "+b.purgeHint(spec.Name), http.StatusBadGateway)
+		refuse(w, ReasonNotLive, err.Error()+". "+note+b.purgeHint(spec.Name), http.StatusBadGateway)
 		return
 	}
 	b.resetReenrolTries(spec.Name)
@@ -1155,13 +1174,14 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		}
 	}
 	err = b.waitWorkerLive(ctx, spec)
-	if merr := b.stopIfScionConfigMounted(ctx, spec, err != nil); merr != nil {
+	note, merr := b.stopIfScionConfigMounted(ctx, spec, err != nil)
+	if merr != nil {
 		b.refuseScionConfigMounted(w, spec, actor, "start", merr)
 		return
 	}
 	if err != nil {
 		b.audit("worker", actor, "error", "start "+spec.Name+": "+err.Error())
-		refuse(w, ReasonNotLive, err.Error(), http.StatusBadGateway)
+		refuse(w, ReasonNotLive, strings.TrimSpace(err.Error()+". "+note), http.StatusBadGateway)
 		return
 	}
 	b.resetReenrolTries(spec.Name)

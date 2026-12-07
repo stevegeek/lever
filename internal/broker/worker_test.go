@@ -1820,20 +1820,53 @@ func TestReenrolBounceStopsAWorkerMountingScionConfig(t *testing.T) {
 }
 
 // A container that is down passes only when the caller's own liveness wait
-// failed too.
+// failed too, and its record is stopped even then: a container that came up
+// later would never be checked.
 func TestStopIfScionConfigMountedDown(t *testing.T) {
 	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
 	var buf bytes.Buffer
 	_, spec, b := strictTree(t, rt, &buf)
 	b.scionConfigMounts = func(context.Context, string) ([]string, error) { return nil, fmt.Errorf("%w: gone", ErrContainerDown) }
-	if err := b.stopIfScionConfigMounted(context.Background(), spec, true); err != nil || len(rt.stopped) != 0 {
-		t.Fatalf("down with downOK: %v, stopped=%v", err, rt.stopped)
+	note, err := b.stopIfScionConfigMounted(context.Background(), spec, true)
+	if err != nil || len(rt.stopped) != 1 || !strings.Contains(note, "lever stopped its record") {
+		t.Fatalf("down with downOK: %v %q, stopped=%v", err, note, rt.stopped)
 	}
-	if err := b.stopIfScionConfigMounted(context.Background(), spec, false); err == nil || len(rt.stopped) != 1 {
+	if _, err := b.stopIfScionConfigMounted(context.Background(), spec, false); err == nil || len(rt.stopped) != 2 {
 		t.Fatalf("down without downOK: %v, stopped=%v", err, rt.stopped)
 	}
 	b.scionConfigMounts = func(context.Context, string) ([]string, error) { return []string{"/workspace"}, nil }
-	if err := b.stopIfScionConfigMounted(context.Background(), spec, true); err == nil || len(rt.stopped) != 2 {
+	if _, err := b.stopIfScionConfigMounted(context.Background(), spec, true); err == nil || len(rt.stopped) != 3 {
 		t.Fatalf("a mount is never let through: %v, stopped=%v", err, rt.stopped)
+	}
+	// A stop that fails is named, with the operator's command.
+	rt.stopErr = errors.New("hub unreachable")
+	b.scionConfigMounts = func(context.Context, string) ([]string, error) { return nil, fmt.Errorf("%w: gone", ErrContainerDown) }
+	note, err = b.stopIfScionConfigMounted(context.Background(), spec, true)
+	if err != nil || !strings.Contains(note, "lever worker stop worker") {
+		t.Fatalf("a failed stop: %v %q", err, note)
+	}
+}
+
+// A start whose worker never came live, with no container to check, stops
+// the record and says so in the refusal.
+func TestWorkerStartNotLiveStopsUncheckedRecord(t *testing.T) {
+	tree := t.TempDir()
+	spec := WorkerSpec{Name: "scratch", WorkspaceSubdir: "workers/scratch", HostWorkspace: filepath.Join(tree, "workers", "scratch"),
+		TicketDir: "/run/user/501/lever/tickets/scratch", Image: "img:1"}
+	// The record reads exited after the start, so the liveness wait fails.
+	rt := &fakeRuntime{agents: map[string][]scion.Agent{}, exitedAfterStart: true}
+	b := New(testConfig(t, withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) {
+		c.Dispatch.Tree = tree
+		c.Dispatch.ScionConfigMounts = func(context.Context, string) ([]string, error) {
+			return nil, fmt.Errorf("%w: created, pid 0", ErrContainerDown)
+		}
+	}))
+	b.liveAttempts, b.liveInterval = 2, time.Millisecond
+	rec := callWorker(t, b, "/worker/start", `{"worker":"scratch","task":"do it"}`, "test-manager")
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "lever stopped its record") {
+		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if len(rt.stopped) != 1 || rt.stopped[0] != "scratch" {
+		t.Fatalf("SECURITY: an unchecked record was left to come up later; stopped=%v", rt.stopped)
 	}
 }

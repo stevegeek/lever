@@ -79,7 +79,9 @@ scion's project registration needs. The fence:
   reads the worker container's mounts from the guest's kernel (its mount table, where a bind's
   source shows with every link resolved, from outside the container) and stops at once a worker
   that mounts `.scion` or anything in it, case-folded, or whose mounts it cannot read; the record is
-  kept and the refusal names the tree's `.scion` for the operator to check. **Limit:** in the
+  kept and the refusal names the tree's `.scion` for the operator to check. A worker that did not
+  come live has no container to read, so its record is stopped as well, keeping it from coming up
+  later unchecked. **Limit:** in the
   seconds between the container's start and that check, such a worker can write `.scion`. Planted
   templates, harness-configs or settings are then refused at the next manager create or resume
   (below), and a rewritten `project-id` makes `lever apply` refuse rather than re-register (§4.3.1).

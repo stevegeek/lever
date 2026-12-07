@@ -339,7 +339,7 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		return "", false
 	}
 	if isWorker {
-		if err := b.stopIfScionConfigMounted(ctx, spec, false); err != nil {
+		if _, err := b.stopIfScionConfigMounted(ctx, spec, false); err != nil {
 			b.audit("reenrol", cn, "deny", "natural lapse: after the "+verb+" of "+slug+": "+err.Error())
 			return "", false
 		}

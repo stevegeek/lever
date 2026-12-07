@@ -569,3 +569,41 @@ func TestRefuseReregister(t *testing.T) {
 		t.Fatalf("err = %v, want the way out", err)
 	}
 }
+
+// A container that appears while the marker is converted, or a podman that
+// cannot be asked afterwards, fails the step: the next apply would find a
+// directory and convert nothing.
+func TestMigrateProjectMarkerRefusesWhenAContainerStartedMeanwhile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after func() ([]string, error)
+		want  string
+	}{
+		{"manager started", func() ([]string, error) { return []string{"lever--lever\x1b[2J"}, nil }, "now running: lever--lever"},
+		{"podman unreadable", func() ([]string, error) { return nil, errors.New("cannot connect to podman") }, "cannot connect to podman"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jp := pmTree(t)
+			pmWrite(t, filepath.Join(jp, ".scion"), legacyMarker(pmID, "lever"))
+			calls := 0
+			live := func(context.Context) ([]string, error) {
+				calls++
+				if calls == 1 {
+					return nil, nil
+				}
+				return tc.after()
+			}
+			var logged []string
+			err := migrateProjectMarker(context.Background(), proc.RealRunner{}, jp, live, func(f string, a ...any) { logged = append(logged, f) })
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "lever stop") {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "\x1b") {
+				t.Fatalf("the error carries a container name's escape: %q", err)
+			}
+			if calls != 2 || len(logged) != 0 {
+				t.Fatalf("live asked %d times, logged %q", calls, logged)
+			}
+		})
+	}
+}

@@ -126,10 +126,10 @@ mv -T -- "$t" "$m" || { rm -rf -- "$t"; echo "$1/$m reappeared while lever conve
 // it would leave those homes behind.
 //
 // It converts only while live, podman's own view of the jail, names no
-// container: the manager writes the tree root, and one running across the
-// conversion could plant files in, or hold open, the directory that becomes
-// .scion, around the read-only bind scion gives .scion only when it creates
-// a container. Recreating the manager needs the hub and the lifecycle lock,
+// container, asked before the conversion and again after it: the manager
+// writes the tree root, and one running across the conversion could plant
+// files in, or hold open, the directory that becomes .scion, around the
+// read-only bind scion gives .scion only when it creates a container. Recreating the manager needs the hub and the lifecycle lock,
 // which this pre-step does not have, so the operator stops the jail instead.
 func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, live func(context.Context) ([]string, error), log func(string, ...any)) error {
 	marker := path.Join(jp, layout.ProjectMarker)
@@ -183,6 +183,21 @@ func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, live f
 		}
 		return fmt.Errorf("converting the project marker %s to a directory: %w: %s. If %s is gone, recreate it as a directory holding a file %s with the line %s, then run again",
 			marker, err, why, marker, projectmarker.ProjectIDFile, id)
+	}
+	// A container that started during the conversion could have reached
+	// into the new directory before scion's read-only mount covers it, and
+	// the next apply finds a directory and converts nothing.
+	again, err := live(ctx)
+	if err == nil && len(again) > 0 {
+		for i, n := range again {
+			again[i] = termsafe.Sanitize(n)
+		}
+		err = fmt.Errorf("now running: %s", strings.Join(again, ", "))
+	}
+	if err != nil {
+		return fmt.Errorf("lever converted the tree's project marker %s to a directory, but cannot confirm no container started in the jail while it did, and one could have reached into the new directory (%w). "+
+			"Run `lever stop`, check on the host that %s holds only a file %s with the line %s, then run `lever up`",
+			marker, err, marker, projectmarker.ProjectIDFile, id)
 	}
 	got, _, err := readProjectMarker(ctx, jr, jp)
 	if err != nil {

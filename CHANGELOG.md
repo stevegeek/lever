@@ -16,8 +16,11 @@ version bump moves the block under the new version heading.
   on this release converts the file before any other step, through the jail's own view of the
   tree, and only while no container runs in the jail: with the manager or a worker running it
   stops and asks for `lever stop`, then `lever up`, since a running agent could reach into the
-  new directory as it is made. The new directory must hold only the `project-id` lever wrote,
-  before the rename and after it; anything else is left for the operator. It keeps the project ID, so the jail's `~/.scion/project-configs/lever__<id>` stays the
+  new directory as it is made; lever asks podman again once the conversion is done, and fails,
+  asking you to check `.scion`, if a container started meanwhile or podman cannot say. The new
+  directory must hold only the `project-id` lever wrote, before the rename and after it; anything
+  else is left for the operator. It keeps the project ID, so the jail's
+  `~/.scion/project-configs/lever__<id>` stays the
   project's registration, and the manager's home, its conversation and suspended agent records
   are kept. A marker recording another slug than scion now derives from the mount point is
   refused with the way out. lever now reads the marker from `.scion/project-id`, refusing a link

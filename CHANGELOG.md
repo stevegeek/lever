@@ -155,6 +155,11 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **Workers start on the new scion pin.** `scion init` no longer records the tree as the project's
+  `workspace_path`, and scion resolves a worker's workspace (`workers/<name>`) against it, so
+  every worker and spawned agent start failed with "workspace subdirectory does not exist". Each
+  apply now sets it, at the agent-template step, in the project's settings outside the tree.
+
 - **Agents start on the slim image.** At this pin scion's broker blocks the cloud metadata
   addresses in each podman agent's network namespace with a sidecar it runs from the agent image,
   and that needs `ip6tables`. The slim image had no iptables, so every agent start failed; it now

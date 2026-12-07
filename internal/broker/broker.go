@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker/registry"
@@ -302,6 +303,19 @@ type DispatchConfig struct {
 	// names or cannot be read for. An error wrapping ErrContainerDown says
 	// the container has no process. nil ⇒ not checked (tests).
 	ScionConfigMounts func(ctx context.Context, worker string) ([]string, error)
+	// ScionConfigCheck runs before every worker start, resume and re-enrol
+	// bounce. It errs wrapping ErrScionConfigLatched while a worker that
+	// mounted the tree's .scion is on record (LatchScionConfig), wrapping
+	// ErrScionConfigUnsafe when the tree's scion project tier holds anything
+	// or its project-id does not name the project lever recorded, and with
+	// anything else when it could not tell; every error refuses. nil ⇒ not
+	// checked (tests).
+	ScionConfigCheck func(ctx context.Context) error
+	// LatchScionConfig records a worker stopped for mounting the tree's
+	// .scion, outside the tree, so ScionConfigCheck refuses every worker
+	// start until the operator's next apply clears it. A record that cannot
+	// be written latches this broker in memory instead. nil ⇒ in memory only.
+	LatchScionConfig func(worker string, mounts []string) error
 	// ContainerStranded reports whether podman lists the worker's container as
 	// created in an earlier guest boot (jail.ContainerStrandedCreated): a guest
 	// killed between podman's create and start leaves one that nothing starts.
@@ -458,11 +472,16 @@ type Broker struct {
 	purger              WorkerPurger
 	containerRunning    func(ctx context.Context, worker string) (bool, error)
 	scionConfigMounts   func(ctx context.Context, worker string) ([]string, error)
-	containerStranded   func(ctx context.Context, worker string) (bool, error)
-	removeStranded      func(ctx context.Context, worker string) (bool, error)
-	recycleRate         *rateWindow // recycles per worker
-	reenrolEvents       chan string
-	reenrolNow          func() time.Time
+	scionConfigCheck    func(ctx context.Context) error
+	latchScionConfig    func(worker string, mounts []string) error
+	// scionConfigLatched is the latch when LatchScionConfig could not
+	// record it: it holds until this broker exits.
+	scionConfigLatched atomic.Bool
+	containerStranded  func(ctx context.Context, worker string) (bool, error)
+	removeStranded     func(ctx context.Context, worker string) (bool, error)
+	recycleRate        *rateWindow // recycles per worker
+	reenrolEvents      chan string
+	reenrolNow         func() time.Time
 	// reenrolLockWait bounds how long a heal waits for the worker lock
 	// before it skips (reenrolLockWaitDefault when zero).
 	reenrolLockWait time.Duration
@@ -636,6 +655,8 @@ func New(c Config) *Broker {
 		purger:              d.Purge,
 		containerRunning:    d.ContainerRunning,
 		scionConfigMounts:   d.ScionConfigMounts,
+		scionConfigCheck:    d.ScionConfigCheck,
+		latchScionConfig:    d.LatchScionConfig,
 		containerStranded:   d.ContainerStranded,
 		removeStranded:      d.RemoveStranded,
 		recycleRate:         newRateWindow(recycleRateLimit),

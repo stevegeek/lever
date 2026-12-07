@@ -1870,3 +1870,113 @@ func TestWorkerStartNotLiveStopsUncheckedRecord(t *testing.T) {
 		t.Fatalf("SECURITY: an unchecked record was left to come up later; stopped=%v", rt.stopped)
 	}
 }
+
+// A worker whose container mounted .scion latches the broker: every later
+// start, resume and re-enrol bounce is refused, changing nothing, until the
+// latch is cleared outside the broker. A latch that cannot be recorded holds
+// in memory.
+func TestScionConfigLatchRefusesEveryWorkerStart(t *testing.T) {
+	for _, recordFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("record fails %v", recordFails), func(t *testing.T) {
+			tree := t.TempDir()
+			specs := []WorkerSpec{}
+			for _, n := range []string{"w1", "w2"} {
+				specs = append(specs, WorkerSpec{Name: n, WorkspaceSubdir: "workers/" + n, HostWorkspace: filepath.Join(tree, "workers", n),
+					TicketDir: "/run/user/501/lever/tickets/" + n, Image: "img:1"})
+			}
+			rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "w2", Phase: "suspended"}}}}
+			var buf bytes.Buffer
+			var latched []string
+			b := New(testConfig(t, withAudit(&buf), withManager("test-manager", ""), withRuntime(rt, specs...), func(c *Config) {
+				c.Dispatch.Tree = tree
+				c.Dispatch.ScionConfigMounts = func(_ context.Context, w string) ([]string, error) {
+					if w == "w1" {
+						return []string{"/workspace"}, nil
+					}
+					return nil, nil
+				}
+				c.Dispatch.LatchScionConfig = func(w string, mounts []string) error {
+					if recordFails {
+						return errors.New("disk full")
+					}
+					latched = append(latched, w)
+					return nil
+				}
+				c.Dispatch.ScionConfigCheck = func(context.Context) error {
+					if len(latched) > 0 {
+						return fmt.Errorf("%w (w1)", ErrScionConfigLatched)
+					}
+					return nil
+				}
+			}))
+			if rec := callWorker(t, b, "/worker/start", `{"worker":"w1","task":"go"}`, "test-manager"); rec.Code != http.StatusForbidden {
+				t.Fatalf("the mounting start: %d %s", rec.Code, rec.Body.String())
+			}
+			if !recordFails && (len(latched) != 1 || latched[0] != "w1") {
+				t.Fatalf("latched = %v", latched)
+			}
+			starts, resumes, staged := len(rt.started), len(rt.resumed), len(rt.staged["w2"])
+			rec := callWorker(t, b, "/worker/start", `{"worker":"w2"}`, "test-manager")
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "starts or resumes no worker") {
+				t.Fatalf("SECURITY: a resume under the latch: %d %s", rec.Code, rec.Body.String())
+			}
+			if len(rt.started) != starts || len(rt.resumed) != resumes || len(rt.staged["w2"]) != staged {
+				t.Fatalf("SECURITY: a refused resume changed something: started=%d resumed=%d staged=%d", len(rt.started), len(rt.resumed), len(rt.staged["w2"]))
+			}
+			rt.agents[testInstanceProject] = nil
+			if rec := callWorker(t, b, "/worker/start", `{"worker":"w2","task":"go"}`, "test-manager"); rec.Code != http.StatusForbidden || len(rt.started) != starts {
+				t.Fatalf("SECURITY: a fresh start under the latch: %d %s started=%d", rec.Code, rec.Body.String(), len(rt.started))
+			}
+			rt.agents[testInstanceProject] = []scion.Agent{{Slug: "w2", Phase: "suspended"}}
+			if _, ok := b.bounceForReenrol(context.Background(), "w2", "w2"); ok || len(rt.resumed) != resumes {
+				t.Fatalf("SECURITY: a re-enrol bounce under the latch: ok=%v resumed=%v", ok, rt.resumed)
+			}
+			if recordFails && !strings.Contains(buf.String(), "disk full") {
+				t.Fatalf("a failed record must be audited; log=%s", buf.String())
+			}
+		})
+	}
+}
+
+// The check before a start refuses planted configuration with 403 and a
+// failed check with 502, and nothing is staged or started either way.
+func TestScionConfigCheckRefusesStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+		want string
+	}{
+		{"planted", fmt.Errorf("%w: settings.yaml exists", ErrScionConfigUnsafe), http.StatusForbidden, "lever did not put there"},
+		{"cannot tell", errors.New("guest unreachable"), http.StatusBadGateway, "could not check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := t.TempDir()
+			spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: filepath.Join(tree, "workers", "worker"),
+				TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1"}
+			rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+			var buf bytes.Buffer
+			b := New(testConfig(t, withAudit(&buf), withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) {
+				c.Dispatch.Tree = tree
+				c.Dispatch.ScionConfigCheck = func(context.Context) error { return tc.err }
+			}))
+			rec := callWorker(t, b, "/worker/start", `{"worker":"worker","task":"go"}`, "test-manager")
+			if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("fresh start: %d %s", rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "settings.yaml") {
+				t.Fatalf("the detail must stay in the audit log: %s", rec.Body.String())
+			}
+			rt.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: "stopped"}}
+			if rec := callWorker(t, b, "/worker/start", `{"worker":"worker"}`, "test-manager"); rec.Code != tc.code {
+				t.Fatalf("resume: %d %s", rec.Code, rec.Body.String())
+			}
+			if len(rt.started) != 0 || len(rt.resumed) != 0 || len(rt.staged) != 0 {
+				t.Fatalf("SECURITY: a refused start changed something: started=%v resumed=%v staged=%v", rt.started, rt.resumed, rt.staged)
+			}
+			if !strings.Contains(buf.String(), tc.err.Error()) {
+				t.Fatalf("the audit log must carry the detail; log=%s", buf.String())
+			}
+		})
+	}
+}

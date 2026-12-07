@@ -82,9 +82,20 @@ scion's project registration needs. The fence:
   kept and the refusal names the tree's `.scion` for the operator to check. A worker that did not
   come live has no container to read, so its record is stopped as well, keeping it from coming up
   later unchecked. **Limit:** in the
-  seconds between the container's start and that check, such a worker can write `.scion`. Planted
-  templates, harness-configs or settings are then refused at the next manager create or resume
+  seconds between the container's start and that check, such a worker can write `.scion`, and what
+  it planted would be read at every later agent start. So a worker caught mounting it latches the
+  broker: the broker records it in the state directory, outside the tree, and refuses every worker
+  start, resume and re-enrol bounce until the operator's `lever apply` finds the tier empty and
+  `project-id` naming the project lever recorded, which clears it (a record it cannot write, or a
+  state directory inside the tree, holds the refusal in memory until the broker restarts). Planted
+  templates, harness-configs or settings are also refused at the next manager create or resume
   (below), and a rewritten `project-id` makes `lever apply` refuse rather than re-register (§4.3.1).
+- Before every worker start, resume and re-enrol bounce the broker checks the tree's `.scion` the
+  way every manager create and resume does (below), and also that its `project-id`, read in the
+  guest without following a link, names the hub project lever recorded, or a local ID the jail's
+  scion config pins to it; anything else refuses the start with nothing changed. scion reads the
+  directory at every agent start, a worker's included, so content the host or a worker put there
+  is caught before it is used, not only at the manager's next start.
 - The host can still write the tree. Every manager create and resume refuses a tree whose `.scion`
   holds `templates/` entries, `harness-configs/` entries or a settings file, and names them. lever
   refuses rather than deletes: it cannot tell an operator's file from a planted one, and a delete

@@ -589,11 +589,67 @@ func (b *Broker) stopIfScionConfigMounted(ctx context.Context, spec WorkerSpec, 
 	why := fmt.Errorf("worker %q: lever could not read its running container's mounts to confirm scion's project configuration is not among them: %w", spec.Name, err)
 	if err == nil {
 		why = fmt.Errorf("worker %q %w (%s) at %q in its running container", spec.Name, errScionConfigMounted, scionConfigDir, hits)
+		b.latchScionConfigBreach(spec.Name, hits)
 	}
 	if serr := b.stopUnchecked(ctx, spec); serr != nil {
 		return "", fmt.Errorf("%w; stopping it failed: %v", why, serr)
 	}
 	return "", fmt.Errorf("%w; it was stopped", why)
+}
+
+// ErrScionConfigLatched: a worker's container mounted the tree's .scion,
+// and no worker starts until the operator has checked it.
+var ErrScionConfigLatched = errors.New("a worker's container mounted scion's project configuration, and no worker starts until the operator checks it")
+
+// ErrScionConfigUnsafe: the tree's .scion holds scion project configuration
+// lever did not put there, or its project-id does not name lever's project.
+var ErrScionConfigUnsafe = errors.New("the tree's scion project configuration is not as lever left it")
+
+// latchScionConfigBreach records that worker mounted the tree's .scion. That
+// worker had it read-write from its container's start until the check, and
+// what it planted there is read at every later agent start, so the latch
+// refuses every worker start, resume and re-enrol (checkScionConfig) until
+// the operator clears it. A record that cannot be written latches this
+// broker in memory.
+func (b *Broker) latchScionConfigBreach(worker string, mounts []string) {
+	if b.latchScionConfig != nil {
+		err := b.latchScionConfig(worker, mounts)
+		if err == nil {
+			b.audit("worker", "lever", "deny", "latched: no worker starts until the operator checks the tree's "+scionConfigDir+" and runs `lever apply` ("+worker+" mounted it)")
+			return
+		}
+		b.audit("worker", "lever", "error", "recording that "+worker+" mounted the tree's "+scionConfigDir+": "+err.Error()+"; this broker refuses every worker start until it restarts")
+	}
+	b.scionConfigLatched.Store(true)
+}
+
+// checkScionConfig is the check before every worker start, resume and
+// re-enrol bounce (DispatchConfig.ScionConfigCheck), with this broker's own
+// latch.
+func (b *Broker) checkScionConfig(ctx context.Context) error {
+	if b.scionConfigLatched.Load() {
+		return fmt.Errorf("%w: this broker could not record it, so it refuses until it restarts (`lever reload`, once the tree's %s is checked)", ErrScionConfigLatched, scionConfigDir)
+	}
+	if b.scionConfigCheck == nil {
+		return nil
+	}
+	return b.scionConfigCheck(ctx)
+}
+
+// refuseScionConfig answers a checkScionConfig refusal. The detail, which
+// names what the tree holds, stays in the audit log.
+func (b *Broker) refuseScionConfig(w http.ResponseWriter, spec WorkerSpec, actor, verb string, err error) {
+	switch {
+	case errors.Is(err, ErrScionConfigLatched):
+		b.audit("worker", actor, "deny", verb+" "+spec.Name+": "+err.Error())
+		refuse(w, ReasonWorkspaceUnsafe, "forbidden: lever stopped a worker whose container mounted scion's project configuration (the tree's "+scionConfigDir+"), and starts or resumes no worker until the operator has checked it and run `lever apply`; nothing was changed", http.StatusForbidden)
+	case errors.Is(err, ErrScionConfigUnsafe):
+		b.audit("worker", actor, "deny", verb+" "+spec.Name+": "+err.Error())
+		refuse(w, ReasonWorkspaceUnsafe, "forbidden: the tree's "+scionConfigDir+" holds scion project configuration lever did not put there, or its project-id no longer names lever's project, and scion would read it at this start; nothing was changed. The operator should run `lever doctor`", http.StatusForbidden)
+	default:
+		b.audit("worker", actor, "error", verb+" "+spec.Name+": checking the tree's "+scionConfigDir+": "+err.Error())
+		refuse(w, ReasonRuntimeError, "runtime error: lever could not check the tree's "+scionConfigDir+" before this start, so nothing was changed. Try again; if it persists, the operator should run `lever doctor`", http.StatusBadGateway)
+	}
 }
 
 // stopUnchecked stops spec's record under its own bound: the stop must
@@ -816,6 +872,12 @@ type newSession struct {
 
 func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec WorkerSpec, phase, actor string, fresh *newSession) {
 	if !b.recordImageOK(ctx, w, spec, actor, "resume") {
+		return
+	}
+	// scion reads the tree's .scion at every start, and a record already
+	// coming up is answered by this check too.
+	if err := b.checkScionConfig(ctx); err != nil {
+		b.refuseScionConfig(w, spec, actor, "resume", err)
 		return
 	}
 	if comingUp(phase) {
@@ -1093,6 +1155,10 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		return
 	}
 	// Before any side effect.
+	if err := b.checkScionConfig(ctx); err != nil {
+		b.refuseScionConfig(w, spec, actor, "start", err)
+		return
+	}
 	release, ok := b.admitOrRefuse(ctx, w, actor, "start", spec.Name)
 	if !ok {
 		return

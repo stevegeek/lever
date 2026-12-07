@@ -16,9 +16,16 @@ import (
 // writes nothing there, and the manager, whose workspace is the whole tree,
 // must hold scion's read-only mount of it (apply.ScionConfigPlan): that
 // mount is the only thing between the manager and the tier. A check that
-// cannot run warns or says "not checked", never passes as held.
-func checkScionConfig(ctx context.Context, project, name string, tier func() (bool, error), list agentLister, inspect mountInspector, live liveMountChecker) checkResult {
+// cannot run warns or says "not checked", never passes as held. latched
+// (brokerctl.ScionConfigLatched) fails the row while the broker holds every
+// worker start after one mounted the directory; nil skips it.
+func checkScionConfig(ctx context.Context, project, name string, latched func() error, tier func() (bool, error), list agentLister, inspect mountInspector, live liveMountChecker) checkResult {
 	const check = "scion project config"
+	if latched != nil {
+		if err := latched(); err != nil {
+			return checkResult{check, false, firstLine(err.Error()), "check the tree's .scion for templates, harness-configs, settings or a project-id lever did not write, and the worker's directory; then run `lever apply`, which clears this once the tree checks out"}
+		}
+	}
 	present, err := tier()
 	if err != nil {
 		return checkResult{check, false, firstLine(err.Error()), "move what it names out of the tree (lever writes no templates, harness-configs or settings there), then run `lever apply`"}

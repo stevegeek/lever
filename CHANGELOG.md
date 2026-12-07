@@ -109,9 +109,21 @@ version bump moves the block under the new version heading.
     `.scion` (a worker dir the manager swapped for a link), whatever `manager.read_only` says, and
     once the worker runs it reads the container's mounts from the guest's kernel and stops at once
     a worker that mounts `.scion` or anything in it, or whose mounts it cannot read, keeping its
-    record. A worker that did not come live has no mounts to read, so its record is stopped too,
-    and the refusal says so: a container that came up later would never be checked. That closes a swap made between the broker's check and scion's mount, which nothing
-    pins when `manager.read_only`, shared folders and templates are unset;
+    record. That closes a swap made between the broker's check and scion's mount, which nothing
+    pins when `manager.read_only`, shared folders and templates are unset. A worker that did not
+    come live has no mounts to read, so its record is stopped too, and the refusal says so: a
+    container that came up later would never be checked;
+  - a worker caught mounting `.scion` had it read-write until the check, so the broker records it
+    in the state directory (`scion-config-breach.json`, 0600, outside the tree) and refuses every
+    worker start, resume and re-enrol bounce until `lever apply` clears it. apply does so only once
+    the tree's `.scion` holds no templates, harness-configs or settings and its `project-id` names
+    the hub project lever recorded, and fails, naming what is wrong, otherwise; `lever doctor`'s
+    *scion project config* row fails meanwhile. If the record cannot be written (or the state
+    directory is inside the tree) the broker holds the refusal in memory until `lever reload`;
+  - before every worker start, resume and re-enrol bounce the broker also checks the tier the
+    manager's create and resume check, and that `.scion/project-id`, read in the guest, names the
+    project lever recorded (or a local ID the jail's scion config pins to it); a planted file or a
+    rewritten ID refuses the start, changing nothing;
   - every manager create and resume refuses a tree whose `.scion` holds `templates/` or
     `harness-configs/` entries or a `settings.yaml` (`.yml`, `.json`). lever writes none of them,
     so they came from the host or a restored backup; lever names them and leaves them for you to
@@ -124,8 +136,10 @@ version bump moves the block under the new version heading.
     a dropped `read_only` entry.
 
   The security model §4.1 describes the fence and its limit: a worker that got `.scion` through
-  such a swap can write it in the seconds before the broker's check after the start. A manager created before the directory existed
-  lacks the mount: doctor names it, and `lever up --fresh --keep-conversation` recreates it.
+  such a swap can write it in the seconds before the broker's check after the start, which is why
+  the broker then refuses every worker start until you have checked it (the operations guide's
+  troubleshooting table has the way out). A manager created before the directory existed lacks the mount: doctor
+  names it, and `lever up --fresh --keep-conversation` recreates it.
 
 ### Fixed
 

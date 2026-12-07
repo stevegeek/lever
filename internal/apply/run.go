@@ -452,6 +452,12 @@ type Deps struct {
 	// registration holds the manager's home, its conversation and every
 	// suspended record. nil checks nothing.
 	RefuseReregister func(ctx context.Context, jailWorkspacePath string) error
+	// ClearScionConfigLatch runs at the start of start-manager. While the
+	// broker holds a worker on record whose container mounted the tree's
+	// .scion (and so starts no worker), it clears that record once the
+	// tree's scion project configuration checks out, and errs, failing the
+	// step, when it does not. nil checks nothing.
+	ClearScionConfigLatch func(ctx context.Context, jailWorkspacePath string) error
 	// ProjectLinked reports whether the jail's scion settings for
 	// jailWorkspacePath say the project is hub-linked to the project ID
 	// hub-identity recorded. A sound registration that is not linked is
@@ -1307,6 +1313,11 @@ func (r *run) startManager(ctx context.Context, _ Step) error {
 	// (scion's harness default would apply to them at every start) and never
 	// overrides an agent whose config turns it on.
 	jp := JailPath(r.app.Tree, r.app.Tree, r.d.JailMount)
+	if r.d.ClearScionConfigLatch != nil {
+		if err := r.d.ClearScionConfigLatch(ctx, jp); err != nil {
+			return err
+		}
+	}
 	if err := r.d.Scion.EnvSet(ctx, jp, scion.SkipPermissionsEnv, "0"); err != nil {
 		return fmt.Errorf("set %s for the project: %w", scion.SkipPermissionsEnv, err)
 	}

@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/state"
 )
 
 func TestCheckScionConfig(t *testing.T) {
@@ -81,7 +83,7 @@ func TestCheckScionConfig(t *testing.T) {
 		{"list fails", held, func(context.Context, string) ([]scion.Agent, error) { return nil, errors.New("hub down") }, inspectOf(nil), probeOf(nil), true, false, "not checked", ""},
 		{"nil probes", held, nil, nil, nil, true, false, "not checked", ""},
 	} {
-		r := checkScionConfig(context.Background(), "/lever", "assistant", c.tier, c.list, c.inspect, c.probe)
+		r := checkScionConfig(context.Background(), "/lever", "assistant", nil, c.tier, c.list, c.inspect, c.probe)
 		if r.name != "scion project config" {
 			t.Fatalf("%s: name %q", c.label, r.name)
 		}
@@ -100,5 +102,26 @@ func TestCheckScionConfig(t *testing.T) {
 		if !strings.Contains(r.fix, c.wantFix) {
 			t.Errorf("%s: fix %q should mention %q", c.label, r.fix, c.wantFix)
 		}
+	}
+}
+
+// While a worker that mounted .scion is on record the row fails, whatever
+// the tier and the manager's mount say, and names apply as the way out.
+func TestCheckScionConfigLatched(t *testing.T) {
+	st := state.ForConfig(t.TempDir())
+	latched := func() error { return brokerctl.ScionConfigLatched(st) }
+	held := func() (bool, error) { return true, nil }
+	if r := checkScionConfig(context.Background(), "/lever", "assistant", latched, held, nil, nil, nil); !r.ok {
+		t.Fatalf("no latch: %+v", r)
+	}
+	if err := st.SaveScionConfigBreach(state.ScionConfigBreach{Worker: "w1\x1b[2J", Mounts: []string{"/workspace"}}); err != nil {
+		t.Fatal(err)
+	}
+	r := checkScionConfig(context.Background(), "/lever", "assistant", latched, held, nil, nil, nil)
+	if r.ok || !strings.Contains(r.detail, "mounted scion's project configuration") || !strings.Contains(r.fix, "lever apply") {
+		t.Fatalf("latched: %+v", r)
+	}
+	if strings.Contains(r.detail, "\x1b") {
+		t.Fatalf("the detail carries a worker name's escape: %q", r.detail)
 	}
 }

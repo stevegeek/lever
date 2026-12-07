@@ -4801,3 +4801,41 @@ func TestResumePathsRefuseAnUnqualifiedRecord(t *testing.T) {
 		}
 	}
 }
+
+// start-manager asks ClearScionConfigLatch first, and its refusal fails the
+// step before the manager is touched.
+func TestStartManagerClearsScionConfigLatchFirst(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		tree := t.TempDir()
+		f := scionOKRunner()
+		app := helloApp(tree)
+		var asked []string
+		deps := Deps{
+			JailMount: "/lever",
+			Scion:     hubScion(f, app),
+			ClearScionConfigLatch: func(_ context.Context, jp string) error {
+				asked = append(asked, jp)
+				if refuse {
+					return errors.New("the tree's .scion holds settings.yaml")
+				}
+				return nil
+			},
+		}
+		err := runApply(app, deps)
+		if len(asked) != 1 || asked[0] != "/lever" {
+			t.Fatalf("refuse=%v: ClearScionConfigLatch calls = %q", refuse, asked)
+		}
+		if !refuse {
+			if err != nil || !sawScionCall(f, scion.SkipPermissionsEnv) {
+				t.Fatalf("Run: %v, manager step ran: %v", err, sawScionCall(f, scion.SkipPermissionsEnv))
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "holds settings.yaml") {
+			t.Fatalf("Run = %v, want the refusal", err)
+		}
+		if sawScionCall(f, scion.SkipPermissionsEnv) {
+			t.Fatal("the manager step went on past the refusal")
+		}
+	}
+}

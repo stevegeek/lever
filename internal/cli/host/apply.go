@@ -1090,6 +1090,11 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		RefuseReregister: func(ctx context.Context, jp string) error {
 			return refuseReregister(ctx, w.priorHubProject, w.priorHubErr, jp, b.ReadScionProjectState)
 		},
+		ClearScionConfigLatch: func(ctx context.Context, jp string) error {
+			return clearScionConfigLatch(ctx, w.state, jp, func(ctx context.Context, jp string) error {
+				return brokerctl.ScionConfigSound(ctx, w.app, w.state, w.jr, w.sc.ConfigGetProject, jp)
+			}, w.log)
+		},
 
 		StripProjectSharedDirs: w.stripProjectSharedDirs,
 		SetUserSecret:          w.setUserSecret,

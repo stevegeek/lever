@@ -1,6 +1,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/webpush"
 )
@@ -657,28 +659,31 @@ func checkToolBackends(tools []config.Tool, dir string, p doctorProbes) checkRes
 }
 
 // checkScionProject flags bad-teardown corruption: scion has registered the
-// tree but the in-tree marker is gone, or the tree is registered twice. Either
-// makes `scion init` fail with "existing project marker is invalid", blocking
-// the manager.
+// tree but the in-tree marker is gone, the tree is registered twice, or the
+// marker names a project whose registration is missing. Each makes apply
+// re-register the tree, which orphans a suspended manager.
 func checkScionProject(st types.ScionProjectState, mountDest string) checkResult {
 	const name = "scion project registration"
 	var reg []string
-	for _, e := range st.Entries {
-		if e.WorkspacePath == mountDest {
-			reg = append(reg, e.Name)
-		}
+	for _, e := range guest.ScionRegistrations(st, mountDest) {
+		reg = append(reg, e.Name)
 	}
+	want, _ := projectmarker.ProjectConfigsEntry(mountDest, st.ProjectID)
 	switch {
 	case len(reg) == 0:
 		return checkResult{name, true, "no stale registration for " + mountDest, ""}
 	case !st.MarkerPresent:
 		return checkResult{name, false,
-			fmt.Sprintf("scion is registered for %s (%s) but the in-tree %s/.scion marker is gone — the signature of a bad teardown (a bare container kill instead of scion suspend/down)", mountDest, strings.Join(reg, ", "), mountDest),
+			fmt.Sprintf("scion is registered for %s (%s) but the in-tree %s/%s marker is gone or unreadable — the signature of a bad teardown (a bare container kill instead of scion suspend/down)", mountDest, strings.Join(reg, ", "), mountDest, layout.ProjectMarker+"/"+projectmarker.ProjectIDFile),
 			fmt.Sprintf("in the jail, remove the stale registration(s) ~/.scion/project-configs/%s then run `lever apply`", braceList(reg))}
 	case len(reg) > 1:
 		return checkResult{name, false,
 			fmt.Sprintf("scion has %d duplicate registrations for %s (%s)", len(reg), mountDest, strings.Join(reg, ", ")),
-			fmt.Sprintf("in the jail, keep one and remove the rest under ~/.scion/project-configs/%s then run `lever apply`", braceList(reg))}
+			fmt.Sprintf("in the jail, keep %s and remove the rest under ~/.scion/project-configs/%s then run `lever apply`", cmp.Or(want, "one"), braceList(reg))}
+	case reg[0] != want:
+		return checkResult{name, false,
+			fmt.Sprintf("the in-tree %s/%s names project %s, whose registration %s is missing; scion has %s", mountDest, layout.ProjectMarker+"/"+projectmarker.ProjectIDFile, st.ProjectID, cmp.Or(want, "?"), reg[0]),
+			"run `lever apply`, which registers the tree again (a suspended manager is then started fresh)"}
 	default:
 		return checkResult{name, true, "consistent (" + reg[0] + ")", ""}
 	}
@@ -912,7 +917,12 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 				fmt.Sprintf("%q is running (container %s; %s) — idle at its prompt, or a turn that never finished: `lever attach` shows which (a stuck LLM call ends in `Request timed out`; then check the `guest DNS` and credential rows)",
 					name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 		}
-		if a.Activity == scionpkg.ActivityHarnessError {
+		if a.Activity == scionpkg.ActivityQuotaExhausted {
+			return checkResult{check, false,
+				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a rate-limit or quota error from the model provider", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
+				"wait for the provider's limit to reset (`lever attach` shows the error and any retry time), then message the manager to retry; `lever usage` shows recent use"}
+		}
+		if scionpkg.ActivityTurnFailed(a.Activity) {
 			// The harness is alive at its prompt, but its last turn ended on a
 			// model, API or auth error, and every turn fails the same way until
 			// the cause is fixed. The stall sweeper leaves it alone, so this row
@@ -1249,8 +1259,13 @@ type netModeLister func(ctx context.Context, ref string) (string, error)
 // checkAgentNetwork finds agent containers not in their own pasta netns. On
 // podman 4.9 a container created without lever's drop-in runs slirp4netns,
 // where host.containers.internal resolves to the guest's own address, which
-// LEVER_EGRESS drops, so the agent cannot reach the hub. The mode is fixed at
-// create; a stop and an up recreate the container and keep the conversation.
+// LEVER_EGRESS drops, so the agent cannot reach the hub. scion itself puts an
+// agent on slirp4netns:allow_host_loopback=true on podman before 5 when
+// slirp4netns is installed, which reaches the hub but exposes the guest's
+// loopback outside lever's pasta setup; that is a finding too. scion passes
+// its own pasta options (pasta:--map-host-loopback,...), so a pasta: mode is
+// pasta. The mode is fixed at create; a stop and an up recreate the container
+// and keep the conversation.
 func checkAgentNetwork(ctx context.Context, project string, agents []string, forceHost bool, list agentLister, modes netModeLister) checkResult {
 	const check = "agent network"
 	if forceHost {
@@ -1265,7 +1280,7 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 		return checkResult{check, true, "not checked (could not list agents): " + firstLine(err.Error()), ""}
 	}
 	var wrong, unchecked []string
-	checked := 0
+	checked, slirp := 0, false
 	for _, name := range agents {
 		a := scionpkg.FindAgent(records, name)
 		if a == nil {
@@ -1284,14 +1299,21 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 			continue
 		}
 		checked++
-		if mode != "pasta" {
+		if !isPastaNetworkMode(mode) {
 			wrong = append(wrong, name+" ("+mode+")")
+			if strings.HasPrefix(mode, "slirp4netns") {
+				slirp = true
+			}
 		}
 	}
 	if len(wrong) > 0 {
-		return checkResult{check, false,
-			fmt.Sprintf("agent %s not in its own pasta netns: it cannot reach the hub at host.containers.internal", braceList(wrong)),
-			"run `lever apply` (writes the pasta drop-in), then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"}
+		detail := fmt.Sprintf("agent %s not in its own pasta netns: it cannot reach the hub at host.containers.internal", braceList(wrong))
+		fix := "run `lever apply` (writes the pasta drop-in), then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"
+		if slirp {
+			detail = fmt.Sprintf("agent %s not in its own pasta netns: on slirp4netns it cannot reach the hub, or, with allow_host_loopback, reaches the guest's whole loopback outside lever's pasta setup", braceList(wrong))
+			fix = "remove the slirp4netns package in the guest (scion prefers it over pasta on podman before 5), run `lever apply`, then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"
+		}
+		return checkResult{check, false, detail, fix}
 	}
 	if len(unchecked) > 0 {
 		return checkResult{check, true, fmt.Sprintf("could not inspect %s", braceList(unchecked)), ""}
@@ -1300,6 +1322,12 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 		return checkResult{check, true, "no agent containers to check", ""}
 	}
 	return checkResult{check, true, fmt.Sprintf("%d agent container(s) run pasta", checked), ""}
+}
+
+// isPastaNetworkMode reports whether a container's HostConfig.NetworkMode is
+// pasta, bare or with the options scion adds for host loopback.
+func isPastaNetworkMode(mode string) bool {
+	return mode == "pasta" || strings.HasPrefix(mode, "pasta:")
 }
 
 type mountLister func(ctx context.Context, ref string) ([]string, error)
@@ -2440,6 +2468,9 @@ func checkHubExperiments(ctx context.Context, st state.State, sshOn bool, known 
 	}
 	if slices.Contains(rec.On, accessConstraintsExperiment) {
 		detail += "; " + accessConstraintsExperiment + " pinned on, for the caps lever sets on remote users"
+	}
+	if slices.Contains(rec.On, terminalKeyBarExperiment) {
+		detail += "; " + terminalKeyBarExperiment + " pinned on, for the touch key bar under the web terminal"
 	}
 	if slices.Contains(rec.Asked, threadGroupsExperiment) && !slices.Contains(rec.Off, threadGroupsExperiment) {
 		detail += "; chat thread groups are always on in this scion (graduated), and the remote proxy refuses their routes"

@@ -216,7 +216,7 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	b.bgMu.Lock()
 	b.bgCtx = ctx
 	b.bgMu.Unlock()
-	if b.queueLoopEnabled() {
+	if b.queueLoopEnabled() || b.mountWatchEnabled() {
 		go b.runQueueLoop(ctx)
 	}
 	if b.tokenWatchEnabled() {

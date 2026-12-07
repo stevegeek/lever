@@ -306,11 +306,38 @@ func TestHubProjectKeyMatchesTheTokenMintKey(t *testing.T) {
 
 func TestCheckScionProjectConsistent(t *testing.T) {
 	st := types.ScionProjectState{
-		MarkerPresent: true,
-		Entries:       []types.ScionProjectEntry{{Name: "lever__abc", WorkspacePath: "/lever"}},
+		MarkerPresent: true, ProjectID: "abc",
+		Entries: []types.ScionProjectEntry{{Name: "lever__abc", WorkspacePath: "/lever"}},
 	}
 	if r := checkScionProject(st, "/lever"); !r.ok {
 		t.Fatalf("one registration + marker present => pass; got %+v", r)
+	}
+	// A scion with the directory marker records no workspace_path.
+	st.Entries = []types.ScionProjectEntry{{Name: "lever__abc"}, {Name: "leverage__abc"}}
+	if r := checkScionProject(st, "/lever"); !r.ok {
+		t.Fatalf("the entry named for the slug and the marker's ID => pass; got %+v", r)
+	}
+}
+
+// The marker names a project whose registration is gone, while another entry
+// for the tree remains: apply would re-register the tree.
+func TestCheckScionProjectMarkerNamesAnotherEntry(t *testing.T) {
+	st := types.ScionProjectState{
+		MarkerPresent: true, ProjectID: "def",
+		Entries: []types.ScionProjectEntry{{Name: "lever__abc"}},
+	}
+	r := checkScionProject(st, "/lever")
+	if r.ok || !strings.Contains(r.detail, "lever__def") || !strings.Contains(r.detail, "lever__abc") {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+// A registration made by the directory-marker scion, with the marker gone, is
+// still the bad-teardown signature.
+func TestCheckScionProjectEntryNamedForTheSlugWithoutMarker(t *testing.T) {
+	st := types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: "lever__abc"}}}
+	if r := checkScionProject(st, "/lever"); r.ok {
+		t.Fatalf("got %+v", r)
 	}
 }
 
@@ -349,10 +376,10 @@ func TestCheckScionProjectDuplicateRegistrations(t *testing.T) {
 	// A duplicate registration that scion init trips over, even with the marker
 	// present.
 	st := types.ScionProjectState{
-		MarkerPresent: true,
+		MarkerPresent: true, ProjectID: "new",
 		Entries: []types.ScionProjectEntry{
-			{Name: "lever__old", WorkspacePath: "/lever"},
-			{Name: "lever__new", WorkspacePath: "/lever"},
+			{Name: "old__old", WorkspacePath: "/lever"},
+			{Name: "lever__new"},
 		},
 	}
 	r := checkScionProject(st, "/lever")
@@ -1380,6 +1407,8 @@ func TestCheckManagerLive(t *testing.T) {
 		// whose turns fail on a model, API or auth error.
 		{"running, idle", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "idle", LastActivityEvent: now.Add(-2 * time.Hour)}), true, "activity idle, 2h0m0s ago", ""},
 		{"running, harness error", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "harness_error", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "credential row"},
+		{"running, quota exhausted", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "quota_exhausted", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "rate-limit or quota error", "lever usage"},
+		{"running, degenerate output", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "degenerate_output", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "retries the turn"},
 		{"absent", listing(scion.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 second"}), false, "no record", "lever up"},
 		{"crashed", listing(scion.Agent{Slug: "assistant", Phase: "error", ContainerStatus: "Exited (1) 3 seconds ago"}), false, `phase "error"`, "--force"},
 		{"suspended", listing(scion.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "stopped"}), false, `phase "suspended"`, "resume"},
@@ -2189,6 +2218,9 @@ func TestCheckAgentNetwork(t *testing.T) {
 	}{
 		{"all pasta", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "pasta", "proj--w2": "pasta"}), true, "3 agent container(s) run pasta", ""},
 		{"slirp4netns manager (lever#35)", fleet, modesOf(map[string]string{"cm": "slirp4netns", "c1": "pasta"}), false, "assistant (slirp4netns)", "`lever stop` and `lever up`"},
+		{"scion's pasta options are pasta", fleet, modesOf(map[string]string{"cm": "pasta:--map-host-loopback,169.254.1.2", "c1": "pasta", "proj--w2": "pasta:--map-host-loopback,169.254.1.2"}), true, "3 agent container(s) run pasta", ""},
+		{"scion's slirp4netns loopback is refused", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "slirp4netns:allow_host_loopback=true"}), false, "w1 (slirp4netns:allow_host_loopback=true)", "remove the slirp4netns package"},
+		{"pasta lookalike", fleet, modesOf(map[string]string{"cm": "pastax", "c1": "pasta"}), false, "assistant (pastax)", "`lever apply`"},
 		{"host network worker by container name", fleet, modesOf(map[string]string{"cm": "pasta", "proj--w2": "host"}), false, "w2 (host)", "recreates"},
 		{"no containers", fleet, modesOf(nil), true, "no agent containers", ""},
 		{"inspect failure is not a finding", fleet, modesOf(map[string]string{"cm": "pasta"}, "c1"), true, "could not inspect w1", ""},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -89,6 +90,15 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 		"no runtime":   {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) { b.runtime = nil }, http.StatusBadGateway, ReasonRuntimeUnavailable},
 		"hub refuses":  {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.resumeErr = errHubRefusedForTest }, http.StatusConflict, ReasonHubRefused},
 		"resume fails": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.resumeErr = errors.New("podman: env SECRET=x") }, http.StatusBadGateway, ReasonRuntimeError},
+		"hub: stopping": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
+			rt.resumeErr = fmt.Errorf("scion resume worker: failed to start agent via Hub: conflict: agent \"worker\" is currently stopping; wait for it to finish stopping and retry 'scion resume worker' (status: 409) SECRET: %w", scion.ErrResumeTransitional)
+		}, http.StatusServiceUnavailable, ReasonBusy},
+		"hub: error phase": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
+			rt.resumeErr = fmt.Errorf("conflict: agent \"worker\" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force worker' to recover (status: 409): %w", scion.ErrResumeTransitional)
+		}, http.StatusServiceUnavailable, ReasonBusy},
+		"task not applied": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
+			rt.resumeErr = fmt.Errorf("scion resume worker: %w", scion.ErrTaskNotApplied)
+		}, http.StatusConflict, ReasonHubRefused},
 	} {
 		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: tc.agents}}
 		b := newTestBroker(t, rt, wakeSpec)
@@ -102,7 +112,10 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "SECRET") {
 			t.Errorf("%s: runtime error text leaked: %s", name, rec.Body)
 		}
-		if tc.reason != ReasonHubRefused && tc.reason != ReasonRuntimeError && (len(rt.resumed) != 0 || len(rt.staged) != 0) {
+		if (tc.reason == ReasonBusy || tc.reason == ReasonHubRefused) && strings.Contains(rec.Body.String(), "purge") {
+			t.Errorf("%s: a kept record must not invite a purge: %s", name, rec.Body)
+		}
+		if tc.reason != ReasonHubRefused && tc.reason != ReasonRuntimeError && tc.reason != ReasonBusy && (len(rt.resumed) != 0 || len(rt.staged) != 0) {
 			t.Errorf("%s: a refusal must change nothing: resumed=%d staged=%d", name, len(rt.resumed), len(rt.staged))
 		}
 	}

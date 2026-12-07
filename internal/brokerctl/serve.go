@@ -26,6 +26,7 @@ import (
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -367,6 +368,23 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.Purge = jailWorkerPurger{sc: sc, r: jr, project: jailMount}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
+	}
+	d.ScionConfigMounts = func(ctx context.Context, worker string) ([]string, error) {
+		hits, err := jail.ContainerMountsInside(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker), jailMount, layout.ProjectMarker)
+		if errors.Is(err, jail.ErrContainerNotRunning) || errors.Is(err, jail.ErrNoContainer) {
+			return nil, fmt.Errorf("%w: %w", broker.ErrContainerDown, err)
+		}
+		return hits, err
+	}
+	d.ScionConfigCheck = func(ctx context.Context) error {
+		if err := ScionConfigLatched(st); err != nil {
+			return err
+		}
+		return ScionConfigSound(ctx, app, st, jr, sc.ConfigGetProject, jailMount)
+	}
+	d.LatchScionConfig = latchScionConfig(st, StateInsideTree(app, st))
+	d.LiveContainers = func(ctx context.Context) (map[string]string, error) {
+		return liveAgentContainers(ctx, jr, filepath.Base(jailMount))
 	}
 	d.ContainerStranded = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerStrandedCreated(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))

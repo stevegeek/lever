@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker/registry"
@@ -295,6 +296,33 @@ type DispatchConfig struct {
 	// text). A recycle refuses a running one. nil ⇒ only the hub record is
 	// read.
 	ContainerRunning func(ctx context.Context, worker string) (bool, error)
+	// ScionConfigMounts names the mount points in the worker's running
+	// container that show the tree's .scion or anything in it, read from the
+	// guest's kernel (jail.ContainerMountsInside). Every start, resume and
+	// re-enrol bounce checks it once the worker runs, and stops a worker it
+	// names or cannot be read for. An error wrapping ErrContainerDown says
+	// the container has no process. nil ⇒ not checked (tests).
+	ScionConfigMounts func(ctx context.Context, worker string) ([]string, error)
+	// ScionConfigCheck runs before every worker start, resume and re-enrol
+	// bounce. It errs wrapping ErrScionConfigLatched while a worker that
+	// mounted the tree's .scion is on record (LatchScionConfig), wrapping
+	// ErrScionConfigUnsafe when the tree's scion project tier holds anything
+	// or its project-id does not name the project lever recorded, and with
+	// anything else when it could not tell; every error refuses. nil ⇒ not
+	// checked (tests).
+	ScionConfigCheck func(ctx context.Context) error
+	// LiveContainers maps the agent name of every live container in the
+	// jail to its identity (jail.LiveContainerStarts: podman's ID, start
+	// time and pid, which no agent can set). The queue loop checks the
+	// mounts of each worker container it has not seen, however it came up:
+	// the hub starts and resumes agents without the broker (a contact's
+	// wake, the web UI). nil ⇒ no such check.
+	LiveContainers func(ctx context.Context) (map[string]string, error)
+	// LatchScionConfig records a worker stopped for mounting the tree's
+	// .scion, outside the tree, so ScionConfigCheck refuses every worker
+	// start until the operator's next apply clears it. A record that cannot
+	// be written latches this broker in memory instead. nil ⇒ in memory only.
+	LatchScionConfig func(worker string, mounts []string) error
 	// ContainerStranded reports whether podman lists the worker's container as
 	// created in an earlier guest boot (jail.ContainerStrandedCreated): a guest
 	// killed between podman's create and start leaves one that nothing starts.
@@ -450,11 +478,23 @@ type Broker struct {
 	ticketStager        TicketStager
 	purger              WorkerPurger
 	containerRunning    func(ctx context.Context, worker string) (bool, error)
-	containerStranded   func(ctx context.Context, worker string) (bool, error)
-	removeStranded      func(ctx context.Context, worker string) (bool, error)
-	recycleRate         *rateWindow // recycles per worker
-	reenrolEvents       chan string
-	reenrolNow          func() time.Time
+	scionConfigMounts   func(ctx context.Context, worker string) ([]string, error)
+	scionConfigCheck    func(ctx context.Context) error
+	liveContainers      func(ctx context.Context) (map[string]string, error)
+	// mountsSeen maps a worker to the live container whose mounts the queue
+	// loop last found clean (watchWorkerMounts); only that loop uses it.
+	mountsSeen map[string]string
+	// mountWatchFailing: the last listing failed, and was audited.
+	mountWatchFailing bool
+	latchScionConfig  func(worker string, mounts []string) error
+	// scionConfigLatched is the latch when LatchScionConfig could not
+	// record it: it holds until this broker exits.
+	scionConfigLatched atomic.Bool
+	containerStranded  func(ctx context.Context, worker string) (bool, error)
+	removeStranded     func(ctx context.Context, worker string) (bool, error)
+	recycleRate        *rateWindow // recycles per worker
+	reenrolEvents      chan string
+	reenrolNow         func() time.Time
 	// reenrolLockWait bounds how long a heal waits for the worker lock
 	// before it skips (reenrolLockWaitDefault when zero).
 	reenrolLockWait time.Duration
@@ -627,6 +667,11 @@ func New(c Config) *Broker {
 		ticketStager:        d.Tickets,
 		purger:              d.Purge,
 		containerRunning:    d.ContainerRunning,
+		scionConfigMounts:   d.ScionConfigMounts,
+		scionConfigCheck:    d.ScionConfigCheck,
+		liveContainers:      d.LiveContainers,
+		mountsSeen:          map[string]string{},
+		latchScionConfig:    d.LatchScionConfig,
 		containerStranded:   d.ContainerStranded,
 		removeStranded:      d.RemoveStranded,
 		recycleRate:         newRateWindow(recycleRateLimit),

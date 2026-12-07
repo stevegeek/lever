@@ -11,14 +11,17 @@ import (
 
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion/layout"
+	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
 // Guest reaches the manager's home in the jail. The home is scion's:
 // <run user's home>/.scion/project-configs/<entry>/.scion/agents/<agent>/home
-// (scion GetAgentHomePath), where <entry> is the one registration whose
-// workspace_path is Workspace. The container sees it as /home/scion, so the
-// agent can write anything inside it but nothing above it.
+// (scion GetAgentHomePath), where <entry> is the one registration of
+// Workspace: named <slug>__<short id> for the workspace's slug, or, made by
+// an older scion, recording workspace_path Workspace. The container sees it
+// as /home/scion, so the agent can write anything inside it but nothing
+// above it.
 type Guest struct {
 	R         proc.Runner // the jail transport, as the run user
 	Workspace string      // the tree's mount point in the jail (Backend.MountDest)
@@ -45,18 +48,26 @@ var (
 
 // homeScript resolves the agent home into $h and enters it, or exits with
 // exitNoHome / exitAmbiguous. $1 (workspace) and $2 (agent) are lever
-// constants passed as arguments, never spliced into the script. The agent
-// cannot reach anything above its home, so the path to it is not its to
-// change.
-const homeScript = `set -u
-ws=$1; agent=$2
+// constants passed as arguments, never spliced into the script. The entry is
+// chosen by its name and settings, never by the tree's project-id, which the
+// agent can rewrite; and the agent cannot reach anything above its home, so
+// the path to it is not its to change.
+var homeScript = `set -u
+` + projectmarker.ProjectShell + `ws=$1; agent=$2
 home=${HOME:-}
 [ -n "$home" ] || { echo "HOME is not set in the jail" >&2; exit 2; }
+slug=$(lever_project_slug "$ws") || slug=
 entry=; n=0
 for s in "$home"/` + layout.ProjectConfigsRel + `/*/` + layout.SettingsRel + `; do
   [ -f "$s" ] || continue
-  wp=$(grep -E '^` + layout.WorkspacePathKey + `:' "$s" 2>/dev/null | head -1 | sed 's/^` + layout.WorkspacePathKey + `:[[:space:]]*//')
-  if [ "$wp" = "$ws" ]; then entry=${s%/settings.yaml}; n=$((n+1)); fi
+  d=${s%/` + layout.SettingsRel + `}; d=${d##*/}
+  mine=0
+  if [ -n "$slug" ]; then case $d in "$slug"__*) mine=1 ;; esac; fi
+  if [ "$mine" = 0 ]; then
+    wp=$(grep -E '^` + layout.WorkspacePathKey + `:' "$s" 2>/dev/null | head -1 | sed 's/^` + layout.WorkspacePathKey + `:[[:space:]]*//')
+    [ "$wp" = "$ws" ] && mine=1
+  fi
+  if [ "$mine" = 1 ]; then entry=${s%/settings.yaml}; n=$((n+1)); fi
 done
 [ "$n" -le 1 ] || { echo "$n scion registrations claim $ws" >&2; exit 12; }
 [ "$n" -eq 1 ] || exit 10

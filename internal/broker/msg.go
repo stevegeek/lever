@@ -304,6 +304,11 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "message not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	if errors.Is(err, scion.ErrMessageHeld) {
+		b.audit("msg", caller, "allow", "send->"+tgt.scionTo+": held by the hub (the recipient stopped running)", "kind", kind, "ref", ref)
+		writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Held: true, Note: heldNote})
+		return
+	}
 	if err != nil {
 		b.audit("msg", caller, "error", "send->"+req.To+" "+ref+": "+err.Error())
 		// Generic wire body: the scion error text can echo argv. The detail

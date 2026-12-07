@@ -646,3 +646,47 @@ func TestIsExistsResumable(t *testing.T) {
 		t.Error("nil")
 	}
 }
+
+// The hub's phase refusals of a resume (scion a13b247a), exactly as it words
+// them, on the line that carries the 409.
+func TestIsResumeTransitional(t *testing.T) {
+	for _, s := range []string{
+		"\nError: failed to start agent via Hub: conflict: agent \"m\" is currently stopping; wait for it to finish stopping and retry 'scion resume m' (status: 409)\n\n",
+		"Error: conflict: agent \"m\" is currently starting; wait for the transition to complete before resuming (status: 409)",
+		"Error: conflict: agent \"m\" is currently cloning; wait for the transition to complete before resuming (status: 409, request: r1)",
+		"Error: conflict: agent \"m\" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force m' to recover (status: 409)",
+		"WARN something\nError: CONFLICT: AGENT \"M\" IS CURRENTLY STOPPING; WAIT FOR IT TO FINISH STOPPING AND RETRY (STATUS: 409)",
+	} {
+		if !resumeRefusedForPhase(s) {
+			t.Errorf("resumeRefusedForPhase(%q) = false", s)
+		}
+	}
+	for _, s := range []string{
+		// The phrase without a 409 on scion's error line: an agent can put
+		// text into scion's output, but not the hub's status.
+		`Error: agent "m" is currently stopping; wait for it to finish stopping`,
+		"Error: agent \"m\" is currently stopping; wait for it to finish stopping\nother: x (status: 409)",
+		`Error: conflict: agent "m" already exists in this project (status: 409)`,
+		`Error: conflict: agent "m" is already running; --force only applies to agents in the error phase (status: 409)`,
+		`Error: internal: agent "m" is currently stopping; wait for it to finish stopping (status: 500)`,
+		// Not on scion's error line, or not on the last one.
+		`conflict: agent "m" is currently stopping; wait for it to finish stopping (status: 409)`,
+		"Warning: conflict: agent \"m\" is currently stopping; wait for it to finish stopping (status: 409)\nError: boom",
+		"Error: conflict: agent \"m\" is currently stopping; wait for it to finish stopping (status: 409)\nError: boom",
+	} {
+		if resumeRefusedForPhase(s) {
+			t.Errorf("resumeRefusedForPhase(%q) = true", s)
+		}
+	}
+	// The marker, not the text, decides: an error that only reads like one
+	// is not one.
+	if IsResumeTransitional(errors.New(`conflict: agent "m" is currently stopping; wait for it to finish stopping (status: 409)`)) {
+		t.Error("IsResumeTransitional matched text")
+	}
+	if !IsResumeTransitional(fmt.Errorf("resume m: %w", ErrResumeTransitional)) || !IsRefusedByHub(fmt.Errorf("resume m: %w", ErrResumeTransitional)) {
+		t.Error("IsResumeTransitional missed the marker")
+	}
+	if IsResumeTransitional(nil) {
+		t.Error("IsResumeTransitional(nil) = true")
+	}
+}

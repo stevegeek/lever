@@ -294,6 +294,10 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 			b.audit("reenrol", cn, "deny", rewritableImageRefusal(spec, rec))
 			return "", false
 		}
+		if err = b.checkScionConfig(ctx); err != nil {
+			b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
+			return "", false
+		}
 		if err = b.verifyStrictWorkspace(spec); err != nil {
 			b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": workspace dir: "+err.Error())
 			return "", false
@@ -337,6 +341,12 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 	if err != nil {
 		b.audit("reenrol", cn, "error", "natural lapse: "+verb+" failed: "+err.Error())
 		return "", false
+	}
+	if isWorker {
+		if _, err := b.stopIfScionConfigMounted(ctx, spec, false); err != nil {
+			b.audit("reenrol", cn, "deny", "natural lapse: after the "+verb+" of "+slug+": "+err.Error())
+			return "", false
+		}
 	}
 	return verb, true
 }

@@ -39,6 +39,7 @@ import (
 	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/retry"
 	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 	"github.com/stevegeek/lever/internal/wire"
@@ -363,22 +364,6 @@ func (rc *remoteController) awaitListening(ctx context.Context, child *watchedCh
 }
 
 func lastLogLine(path string) string { return lastFileLine(path, 4<<10) }
-
-// removeJailFileScript removes a file or any symlink at $1 (a directory there
-// is a stray in-repo git-mode project, not a stale marker) and is a no-op when
-// $1 is absent.
-//
-// A dangling symlink must go too: -e is false for one, and scion init writes
-// the marker with a plain open that follows it, so an agent's link in the tree
-// would make the jail user create a file wherever the link points.
-const removeJailFileScript = `if [ -L "$1" ] || { [ ! -d "$1" ] && [ -e "$1" ]; }; then rm -f -- "$1"; fi`
-
-func removeJailFile(ctx context.Context, jr proc.Runner, jailPath string) error {
-	if _, err := jr.Run(ctx, nil, "sh", "-c", removeJailFileScript, "_", jailPath); err != nil {
-		return fmt.Errorf("removing jail file %s: %w", jailPath, err)
-	}
-	return nil
-}
 
 // controllerPATScopes is the exact scope set the controller PAT is minted
 // with. agent:attach gates scion's start/stop/suspend/restart for a user
@@ -853,6 +838,11 @@ type applyWiring struct {
 	runStart         time.Time
 	signer           *hubauth.Signer
 	resetHubIdentity bool
+	// priorHubProject is the hub project lever had recorded when this run
+	// began ("" for none, or with --reset-hub-identity), and priorHubErr why
+	// that record could not be read.
+	priorHubProject string
+	priorHubErr     error
 	// ssh is this apply's `lever ssh` decision.
 	ssh sshGate
 	// brokerHost is what agents dial the host by:
@@ -905,6 +895,15 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 	}
 
 	w := &applyWiring{b: b, sc: sc, app: app, jr: jr, state: st, cmd: opts.Cmd, rep: opts.Rep, resetHubIdentity: opts.ResetHubIdentity}
+	if !opts.ResetHubIdentity {
+		// Read before hub-identity runs, which records a fresh bootstrap's
+		// project.
+		if rec, found, err := st.LoadHubIdentity(); err != nil {
+			w.priorHubErr = err
+		} else if found {
+			w.priorHubProject = rec.ProjectID
+		}
+	}
 	if err := w.initHubAuth(ctx); err != nil {
 		return nil, err
 	}
@@ -1065,10 +1064,11 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		JailMount:        b.MountDest(),
 		HubSessionSecret: sessionSecret,
 
-		// RemoveJailFile goes through the jail runner so the removal shares the
-		// jail's filesystem view with the `scion init` that follows (a VirtioFS
-		// unlink/init race; see the register-project case in internal/apply/run.go).
-		RemoveJailFile: w.removeJailFile,
+		// Both go through the jail runner so they share the jail's filesystem
+		// view with the `scion init` that follows (a VirtioFS unlink/init race;
+		// see the register-project case in internal/apply/run.go).
+		MigrateProjectMarker: w.migrateProjectMarker,
+		RemoveProjectMarker:  w.removeProjectMarker,
 
 		EnsureHubIdentity: w.ensureHubIdentity,
 		EnsureHubAuth:     w.ensureHubAuth,
@@ -1088,6 +1088,16 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		// ScionProjectRegistered gates the destructive clean+init, so a re-apply does
 		// not orphan a resumable scion agent record.
 		ScionProjectRegistered: b.ScionProjectRegistered,
+		RefuseReregister: func(ctx context.Context, jp string) error {
+			return refuseReregister(ctx, w.priorHubProject, w.priorHubErr, jp, b.ReadScionProjectState)
+		},
+		ClearScionConfigLatch: func(ctx context.Context, jp string) error {
+			return clearScionConfigLatch(ctx, w.state, jp, func(ctx context.Context, jp string) error {
+				return brokerctl.ScionConfigSound(ctx, w.app, w.state, w.jr, w.sc.ConfigGetProject, jp)
+			}, func(ctx context.Context) ([]string, error) {
+				return liveWorkerContainers(ctx, func(ctx context.Context) ([]string, error) { return jail.LiveContainers(ctx, w.jr) }, filepath.Base(jp), w.app.Name)
+			}, w.log)
+		},
 
 		StripProjectSharedDirs: w.stripProjectSharedDirs,
 		SetUserSecret:          w.setUserSecret,
@@ -1232,8 +1242,14 @@ func recordConverge(app *config.App, st state.State, by string, log func(string,
 	}
 }
 
-func (w *applyWiring) removeJailFile(ctx context.Context, jailPath string) error {
-	return removeJailFile(ctx, w.jr, jailPath)
+func (w *applyWiring) removeProjectMarker(ctx context.Context, jp string) error {
+	return removeProjectMarker(ctx, w.jr, jp)
+}
+
+func (w *applyWiring) migrateProjectMarker(ctx context.Context, jp string) error {
+	return migrateProjectMarker(ctx, w.jr, jp, func(ctx context.Context) ([]string, error) {
+		return jail.LiveContainers(ctx, w.jr)
+	}, w.log)
 }
 
 func (w *applyWiring) recordVolumes(ctx context.Context, projectName, agentName string) ([]jail.Mount, error) {
@@ -1455,6 +1471,30 @@ func (w *applyWiring) ensureScionTelemetry(ctx context.Context) (bool, error) {
 	return w.b.EnsureScionTelemetry(ctx, w.app.EffectiveScionTelemetry() == config.ScionTelemetryOff)
 }
 
+// projectConfig reads and writes scion settings at project scope.
+type projectConfig interface {
+	ConfigGetProject(ctx context.Context, projectDir, key string) (string, error)
+	ConfigSetProject(ctx context.Context, projectDir, key, value string) error
+}
+
+// ensureWorkspacePath records the tree as the project's workspace_path in the
+// project's settings outside the tree. scion resolves a worker's relative
+// --workspace against it, and without it against the project-configs
+// directory, where no worker dir exists; `scion init` no longer writes it.
+func ensureWorkspacePath(ctx context.Context, sc projectConfig, projectDir string) error {
+	cur, err := sc.ConfigGetProject(ctx, projectDir, layout.WorkspacePathKey)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", layout.WorkspacePathKey, err)
+	}
+	if cur == projectDir {
+		return nil
+	}
+	if err := sc.ConfigSetProject(ctx, projectDir, layout.WorkspacePathKey, projectDir); err != nil {
+		return fmt.Errorf("set %s: %w", layout.WorkspacePathKey, err)
+	}
+	return nil
+}
+
 // ensureAgentTemplate puts lever's overlay template in front of scion's stock
 // `default` (see guest.EnsureLeverTemplate).
 //
@@ -1463,6 +1503,9 @@ func (w *applyWiring) ensureScionTelemetry(ctx context.Context) (bool, error) {
 // The setting is read first so an operator's own template is kept, and so a
 // re-apply stays quiet (`config set` cannot report a change).
 func (w *applyWiring) ensureAgentTemplate(ctx context.Context, projectDir string) (bool, error) {
+	if err := ensureWorkspacePath(ctx, w.sc, projectDir); err != nil {
+		return false, err
+	}
 	wrote, err := w.b.EnsureLeverTemplate(ctx)
 	if err != nil {
 		return false, err

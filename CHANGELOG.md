@@ -7,6 +7,199 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [1.0.0-beta.16] - 2026-12-07
+
+### Upgrade
+
+- **The tree's project marker becomes a directory, on the first apply.** The scion pin no longer
+  accepts the one-file `<tree>/.scion` marker older scions wrote: with it in place every agent
+  start, resume and list fails. `scion init` now makes `<tree>/.scion/` a directory holding
+  `project-id`, with empty `agents/` and `templates/`. The first `lever apply`, `up` or `reload`
+  on this release converts the file before any other step, through the jail's own view of the
+  tree, and only while no container runs in the jail: with the manager or a worker running it
+  stops and asks for `lever stop`, then `lever up`, since a running agent could reach into the
+  new directory as it is made; lever asks podman again once the conversion is done, and fails,
+  asking you to check `.scion`, if a container started meanwhile or podman cannot say. The new
+  directory must hold only the `project-id` lever wrote, before the rename and after it; anything
+  else is left for the operator. It keeps the project ID, so the jail's
+  `~/.scion/project-configs/lever__<id>` stays the
+  project's registration, and the manager's home, its conversation and suspended agent records
+  are kept. A marker recording another slug than scion now derives from the mount point is
+  refused with the way out. lever now reads the marker from `.scion/project-id`, refusing a link
+  at either name and content that is not one project ID. It finds the registration by the name
+  scion gives it, since a new `scion init` no longer records `workspace_path`; an older
+  registration that records it is still found. Since that name now follows the marker, which every
+  agent can reach, a marker that is gone, unreadable or names another project no longer sends
+  `lever apply` down the re-registration that deletes the tree's registration, the manager's home
+  and conversation and every suspended agent record with it: once lever has recorded a hub project,
+  apply refuses and names the ID to restore, or the reset that registers the tree as new. It
+  refuses several registrations of the tree too, naming the one named for lever's project, since
+  the re-registration would delete them all. Only a fresh bootstrap (no recorded hub project, or
+  `--reset-hub-identity`) or no registration re-registers as before. Going back to an older lever needs the reverse
+  step first, with the instance stopped: on the host, write the ID from `.scion/project-id` into
+  a one-file `.scion` (`project-id: <id>`, `project-name: lever`, `project-slug: lever`) after
+  moving the directory aside (see the operations guide, "Upgrading onto scion's directory
+  marker"). Until that first apply runs, scion refuses every lever command that drives an agent,
+  with an error naming its own broker repair, which does not reach lever's tree: run `lever up`
+  or `lever apply` first.
+- **Jail ABI 23.** The agent image carries sciontool (and, in the slim image, scion) built from the
+  scion pin, which moved to `493f962f`, and lever's in-jail code changed; the slim image also
+  gains iptables (see Fixed). Rebuild the agent image and run `lever up --fresh --keep-conversation`.
+- **The hub database migrates one way.** The new hub rewrites its database on first boot (among
+  other changes it drops columns an older scion reads), and lever keeps no copy of it. Back up the
+  state directory's hub database while the instance is stopped if you may want to go back to an
+  older lever; otherwise going back needs a fresh hub (`lever apply --reset-hub-identity`) as well
+  as the marker's reverse step above.
+- **Guests on Ubuntu 24.04 (podman 4.9) cannot run agents on this pin.** scion now sets every
+  lever agent's network itself, with options that guest's pasta rejects (see Security). Guests
+  lever creates are Ubuntu 26.04 with podman 5; an older instance on a 24.04 guest must be
+  recreated on a current one (`lever destroy` and `lever up`, after a tree backup).
+
+### Changed
+
+- **scion pin `ddb48b02` → `493f962f`** (upstream main of 2026-12-06, 847 commits). The examples,
+  the release prebuilt scion, the Makefile `SCION_VERSION`, the Lima e2e, the docs and the tests
+  move. The go line stays 1.26.11.
+- **scion's new experiments are pinned off:** `hub.scim_provisioning`, `hub.jira_integration`,
+  `hub.jira_triggers`, `project.template_bundles`, `project.applications`, `git.project_ssh_key`,
+  `scm.multi_provider`, `hub.github_extra_repos`, `web.chat_reactions`,
+  `hub.conversation_lifecycle`, `hub.workspace_migration`, `hub.message_delivery_status`,
+  `hub.public_ingress`, `tokenomics.analytics_export`, `tokenomics.cloud_logging_usage_forwarder`,
+  `hub.rule_proposals`, `hub.chat_triggers`, `hub.trigger_fire_reclaim`,
+  `hub.system_one_evaluate`, `hub.system_one_batching`, `hub.native_suspend` and
+  `tokenomics.pricing`. `broker.layout_repair`, on by scion's default, is left on: off, a broker
+  layout finding it could repair refuses every launch instead.
+- **The remote proxy refuses more of scion's new routes:** project import (it creates a project
+  from a URL the hub fetches) whatever the hub's state, SCIM provisioning, the Jira integration,
+  every webhook ingress (Jira joins GitHub), app snapshots, an agent's Jira token, and a project's
+  rule proposals, workspace migrations, Jira, git (SSH key), app, export and import checklist.
+  As defence in depth it also refuses an agent's acknowledge-mounts (a hub admin lifting the
+  missing-bind-source hold), the role-binding replace (open to project managers), federated
+  workloads (they create users), the Slack, Telegram, Discord and Teams link verification (lever
+  configures no chat bridge) and the public GitHub App setup callback.
+- **Two more failed-turn activities.** scion reports `quota_exhausted` (an HTTP 429 or quota error
+  from the model provider, which the LLM proxy passes back) and `degenerate_output` (a
+  repeated-token loop) beside `harness_error`. lever treats both like `harness_error`: the agent is
+  idle at its prompt (so `idle_suspend` still applies), the chat agent list shows it waiting, and
+  `lever doctor`'s manager row fails with the cause; a quota error points at `lever usage`.
+
+- **The web terminal's touch key bar is on.** lever now pins scion's `web.terminal_key_bar`
+  experiment on, as it does `hub.access_constraints`: on a phone or tablet the agent terminal gets
+  a key bar with Esc, Tab, sticky Ctrl and Alt, the arrows, Home/End, PgUp/PgDn and common shell
+  characters, which the bar's own toggle collapses. It is presentation only: the keys go down the
+  terminal stream the user already holds, and the hub serves no new route. Touch scrolling and the
+  delivery fix for a pane left in scrollback (tmux copy-mode) were already in the `ddb48b02` pin
+  and need no setting. `lever doctor`'s experiments row names the pin. Host-side only: run
+  `lever apply`.
+
+### Security
+
+- **Agents never run on slirp4netns.** At this pin scion sets the network of every rootless podman
+  agent whose hub endpoint names `host.containers.internal`, which is every lever agent. On podman
+  5 it passes `pasta:--map-host-loopback,169.254.1.2`, the mapping lever's drop-in already sets. On
+  podman before 5 it picks `slirp4netns:allow_host_loopback=true` whenever slirp4netns is
+  installed, which would put agents on slirp4netns with the guest's loopback exposed. lever no
+  longer installs slirp4netns, and `lever apply` refuses a guest with podman before 5 (or an
+  unreadable podman version) while it is installed: remove the package in the guest. On such a
+  guest scion passes `--map-host-loopback` even without slirp4netns, which the pasta of an Ubuntu
+  24.04 guest rejects, so agents there need podman 5 or a newer passt. `lever doctor`'s agent
+  network row accepts scion's `pasta:` modes and names slirp4netns as a loopback exposure.
+
+- **scion's project configuration in the tree is fenced.** With the `493f962f` pin, the tree's
+  `.scion` is a directory, and scion's broker reads templates, harness-configs and a settings file
+  from it ahead of lever's own at every agent start. scion mounts it read-only over the manager's
+  `/workspace/.scion`; lever now makes sure nothing else reaches it:
+  - config validation refuses `.scion` (case-folded) as any component of a worker `dir`, a template
+    `dir_root`, a `manager.read_only` entry or a shared folder path, so no lever mount covers it
+    read-write;
+  - the broker refuses a worker start, resume or re-enrol bounce whose workspace resolves into
+    `.scion` (a worker dir the manager swapped for a link), whatever `manager.read_only` says, and
+    once the worker runs it reads the container's mounts from the guest's kernel and stops at once
+    a worker that mounts `.scion` or anything in it, or whose mounts it cannot read, keeping its
+    record. That closes a swap made between the broker's check and scion's mount, which nothing
+    pins when `manager.read_only`, shared folders and templates are unset. A worker that did not
+    come live has no mounts to read, so its record is stopped too, and the refusal says so: a
+    container that came up later would never be checked;
+  - a worker caught mounting `.scion` had it read-write until the check, so the broker records it
+    in the state directory (`scion-config-breach.json`, 0600, outside the tree) and refuses every
+    worker start, resume and re-enrol bounce until `lever apply` clears it. apply does so only while
+    no worker container runs (podman's view) and once the tree's `.scion` holds no templates, harness-configs or settings and its `project-id` names
+    the hub project lever recorded, and fails, naming what is wrong, otherwise; `lever doctor`'s
+    *scion project config* row fails meanwhile. If the record cannot be written (or the state
+    directory is inside the tree) the broker holds the refusal in memory until `lever reload`;
+  - the hub also starts and resumes agents without the broker: a message sent with `--wake`, the
+    web UI's lifecycle buttons and a scheduled wake, which remote web users (who hold
+    `agent.lifecycle`) can reach. Every 30 seconds the broker now reads podman's list of live
+    containers in the jail and, once per container start, the mounts of each worker container it
+    has not seen, and stops one that mounts `.scion` (latching as above) or whose mounts it cannot
+    read, and any worker that comes up while worker starts are refused. A worker the broker is
+    itself starting is left to its own check;
+  - before every worker start, resume and re-enrol bounce the broker also checks the tier the
+    manager's create and resume check, and that `.scion/project-id`, read in the guest, names the
+    project lever recorded (or a local ID the jail's scion config pins to it); a planted file or a
+    rewritten ID refuses the start, changing nothing;
+  - every manager create and resume refuses a tree whose `.scion` holds `templates/` or
+    `harness-configs/` entries or a `settings.yaml` (`.yml`, `.json`). lever writes none of them,
+    so they came from the host or a restored backup; lever names them and leaves them for you to
+    move, and follows no symbolic link there;
+  - tree backups never store `.scion`, and a restore never writes it, even from an older snapshot,
+    so a copy-back cannot bring back a stale project id or a template;
+  - `lever doctor` has a *scion project config* row: the tier empty, and the running manager
+    holding scion's read-only mount, read live from the guest; `lever apply` warns on the same
+    gaps after every bring-up. The *manager read-only paths* row no longer reports that mount as
+    a dropped `read_only` entry.
+
+  The security model §4.1 describes the fence and its limit: a worker that got `.scion` through
+  such a swap can write it in the seconds before the broker's check after the start, which is why
+  the broker then refuses every worker start until you have checked it (the operations guide's
+  troubleshooting table has the way out). A manager created before the directory existed lacks the mount: doctor
+  names it, and `lever up --fresh --keep-conversation` recreates it.
+
+### Fixed
+
+- **Workers start on the new scion pin.** `scion init` no longer records the tree as the project's
+  `workspace_path`, and scion resolves a worker's workspace (`workers/<name>`) against it, so
+  every worker and spawned agent start failed with "workspace subdirectory does not exist". Each
+  apply now sets it, at the agent-template step, in the project's settings outside the tree.
+
+- **Agents start on the slim image.** At this pin scion's broker blocks the cloud metadata
+  addresses in each podman agent's network namespace with a sidecar it runs from the agent image,
+  and that needs `ip6tables`. The slim image had no iptables, so every agent start failed; it now
+  carries them, as scion's own images do. Rebuild the agent image (Jail ABI 23).
+- **Agents can write their own home after an apply that loads the agent image.** `lever apply`
+  now finishes loading the agent image before it starts the jail's scion server. scion's server
+  asks podman about itself once, as it starts, and gives up after five seconds; a `podman load`
+  running alongside holds podman's storage lock, so the question could time out, and scion then
+  took rootless podman for rootful until it restarted: every agent started without
+  `--userns=keep-id` and could not write its home. The machine setup before the server still runs
+  alongside the load.
+- **A resume the hub refuses for the record's phase no longer reads as a broken worker.** At
+  this pin the hub answers a resume of a record that is stopping, starting, cloning or in phase
+  `error` with its own 409 for each, in place of "already exists in this project", and a stop now
+  records `stopping` before it reaches the broker, so that window is common. lever matched only
+  the old text, so `lever worker resume` and the manager's resume answered `runtime-error` with a
+  hint to purge a healthy record, and `lever up` reported a failed resume. Both now treat it as
+  the hub's refusal: the worker verbs answer `busy` (exit `75`, try again shortly) and `lever up`
+  keeps its hub-refused answer. The old text is still matched. lever reads the refusal only from
+  scion's own error line, the last line it writes, so a warning before it (settings-loader and hub
+  warnings, which can carry text an agent chose) cannot make a resume read as refused.
+- **A resume with a task that finds the agent running fails.** The hub now answers such a
+  resume with success and drops the task, with only a warning. lever's resume into a new session
+  with a task (a worker's `new-session`, the manager's boot prompt) now treats that warning as a
+  failure: a worker resume answers `hub-refused` instead of reporting a new session that never
+  began. lever reads it from scion's `--json` answer on stdout (its already-running flag, or the
+  hub's warning whole), never from stderr, where the CLI writes its text answer beside warnings
+  lever does not write; an answer it cannot read fails the resume.
+- **A message the hub holds is reported as held, not delivered.** At this pin the hub keeps a
+  message sent to a suspended agent and delivers it at resume, and the send exits 0. lever already
+  queues messages for an agent that is not running, so this happens only when the agent is
+  suspended between the broker's phase read and the send, or when the phase cannot be read. lever
+  counted such a send as delivered. Now `lever msg send` and `lever-manager msg send` answer `Held
+  for NAME, not delivered` with what the hub's hold means (a day's expiry by default, no notice when
+  it expires, outside `lever msg list`), and a queued message the hub held leaves lever's queue
+  without being sent twice or reported as lost. lever reads the CLI's held line on stdout only. The hub's own expiry of a held message writes no
+  notification, so nothing reaches the manager's events file.
+
 ## [1.0.0-beta.15] - 2026-11-30
 
 ### Upgrade

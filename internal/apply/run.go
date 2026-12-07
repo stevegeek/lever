@@ -422,15 +422,22 @@ type Deps struct {
 	// agent can disturb (the hub, the controller's address) stands between
 	// the operator's edit and the revocation.
 	FenceRemoteLogins func(ctx context.Context) error
-	// RemoveJailFile removes a regular file at a jail-absolute path through the
-	// jail's own view, so removing the stale .scion marker cannot race the in-jail
-	// scion init across VirtioFS (a host-side unlink is not promptly visible in the
-	// guest's directory cache). Must not remove directories.
-	RemoveJailFile func(ctx context.Context, jailPath string) error
+	// MigrateProjectMarker converts the tree's one-file project marker, which
+	// scions before the directory marker wrote, into the marker directory with
+	// the same project ID, and does nothing to any other marker. scion refuses
+	// every `-g <tree>` verb while the file is there, so Run calls it before any
+	// step. Keeping the ID keeps the project's registration, and with it the
+	// agent homes and every suspended record.
+	MigrateProjectMarker func(ctx context.Context, jailWorkspacePath string) error
+	// RemoveProjectMarker removes the tree's stale project marker (the
+	// project-id in the .scion directory, or a link or file at .scion) through
+	// the jail's own view, so the removal cannot race the in-jail scion init
+	// across VirtioFS (a host-side unlink is not promptly visible in the guest's
+	// directory cache). It never removes a directory.
+	RemoveProjectMarker func(ctx context.Context, jailWorkspacePath string) error
 	// RemoveScionProjectConfigs removes stale ~/.scion/project-configs
-	// registrations whose workspace_path is jailWorkspacePath before the
-	// register-project step re-inits; otherwise every scion init leaves another
-	// registration behind.
+	// registrations of jailWorkspacePath before the register-project step
+	// re-inits; otherwise every scion init leaves another registration behind.
 	RemoveScionProjectConfigs func(ctx context.Context, jailWorkspacePath string) error
 	// ScionProjectRegistered reports whether jailWorkspacePath already has exactly
 	// one valid scion registration (one project-configs entry and the in-tree
@@ -438,6 +445,19 @@ type Deps struct {
 	// resumable agent record. A query error falls through to the destructive path
 	// (fail-open: zero, duplicate or torn registrations need it).
 	ScionProjectRegistered func(ctx context.Context, jailWorkspacePath string) (bool, error)
+	// RefuseReregister runs before that destructive path. It refuses when
+	// the path would remove any registration of the tree while lever had
+	// recorded a hub project before this run: the marker that sends apply
+	// there is in every agent's reach, and a registration holds the
+	// manager's home, its conversation and every suspended record. nil
+	// checks nothing.
+	RefuseReregister func(ctx context.Context, jailWorkspacePath string) error
+	// ClearScionConfigLatch runs at the start of start-manager. While the
+	// broker holds a worker on record whose container mounted the tree's
+	// .scion (and so starts no worker), it clears that record once the
+	// tree's scion project configuration checks out, and errs, failing the
+	// step, when it does not. nil checks nothing.
+	ClearScionConfigLatch func(ctx context.Context, jailWorkspacePath string) error
 	// ProjectLinked reports whether the jail's scion settings for
 	// jailWorkspacePath say the project is hub-linked to the project ID
 	// hub-identity recorded. A sound registration that is not linked is
@@ -562,7 +582,8 @@ func (d Deps) check() error {
 		{"StartRemoteProxy", d.StartRemoteProxy == nil},
 		{"StopRemoteProxy", d.StopRemoteProxy == nil},
 		{"FenceRemoteLogins", d.FenceRemoteLogins == nil},
-		{"RemoveJailFile", d.RemoveJailFile == nil},
+		{"MigrateProjectMarker", d.MigrateProjectMarker == nil},
+		{"RemoveProjectMarker", d.RemoveProjectMarker == nil},
 		{"RemoveScionProjectConfigs", d.RemoveScionProjectConfigs == nil},
 		{"ScionProjectRegistered", d.ScionProjectRegistered == nil},
 		{"ProjectLinked", d.ProjectLinked == nil},
@@ -618,6 +639,11 @@ func Run(ctx context.Context, app *config.App, d Deps, opts PlanOpts) error {
 	}
 	if err := d.FenceRemoteLogins(ctx); err != nil {
 		return fmt.Errorf("remote-proxy: %w", err)
+	}
+	if !opts.BrokerOnly {
+		if err := d.MigrateProjectMarker(ctx, JailPath(app.Tree, app.Tree, d.JailMount)); err != nil {
+			return fmt.Errorf("project-marker: %w", err)
+		}
 	}
 	steps := Plan(app, opts)
 	rep := progress.From(ctx)
@@ -1140,14 +1166,18 @@ func (r *run) registerProject(ctx context.Context, s Step) error {
 		return r.settleProject(ctx, jp)
 	}
 
-	// Remove a stale .scion marker file left in the tree by a previous bring-up:
-	// scion init writes workspace_path only on fresh create, so with a stale marker
-	// the agent mounts an empty managed config-dir copy instead of the live tree.
+	if r.d.RefuseReregister != nil {
+		if err := r.d.RefuseReregister(ctx, jp); err != nil {
+			return fmt.Errorf("register-project: %w", err)
+		}
+	}
+
+	// Remove the stale marker's project-id, so scion init records a new ID
+	// rather than one whose registration is gone or torn.
 	//
 	// The removal must go through the jail's own filesystem view. Over the VirtioFS
-	// bind mount a host-side unlink is not promptly visible to the guest, and the
-	// in-jail scion init then fails with "existing project marker is invalid".
-	if err := r.d.RemoveJailFile(ctx, path.Join(jp, layout.ProjectMarker)); err != nil {
+	// bind mount a host-side unlink is not promptly visible to the guest.
+	if err := r.d.RemoveProjectMarker(ctx, jp); err != nil {
 		return err
 	}
 	// Clear stale registrations first so scion init leaves exactly one per
@@ -1283,6 +1313,11 @@ func (r *run) startManager(ctx context.Context, _ Step) error {
 	// (scion's harness default would apply to them at every start) and never
 	// overrides an agent whose config turns it on.
 	jp := JailPath(r.app.Tree, r.app.Tree, r.d.JailMount)
+	if r.d.ClearScionConfigLatch != nil {
+		if err := r.d.ClearScionConfigLatch(ctx, jp); err != nil {
+			return err
+		}
+	}
 	if err := r.d.Scion.EnvSet(ctx, jp, scion.SkipPermissionsEnv, "0"); err != nil {
 		return fmt.Errorf("set %s for the project: %w", scion.SkipPermissionsEnv, err)
 	}
@@ -1594,6 +1629,17 @@ func ManagerTreeMountGaps(jp string, want []config.TreeMount, got []jail.Mount) 
 	return g
 }
 
+// ScionConfigPlan is the mount scion itself makes in the manager (whose
+// workspace is the whole tree): the project configuration directory
+// read-only over its own place (pkg/runtime/common.go,
+// workspaceProjectConfigMount). It is what keeps the manager from writing
+// the templates and settings scion's broker reads at every agent start.
+// Checked with ManagerTreeMountGaps and LiveTreeMountGaps like lever's own
+// plan; never added to the manager's volumes, since scion makes it.
+func ScionConfigPlan() []config.TreeMount {
+	return []config.TreeMount{{Rel: layout.ProjectMarker, ReadOnly: true}}
+}
+
 // LiveMountChecker checks a running container's mounts from the guest.
 type LiveMountChecker func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error)
 
@@ -1735,10 +1781,11 @@ func (s StaleTreeMounts) Fix() string {
 // ManagerStaleTreeMounts finds the tree directories lever mounted over
 // themselves (treeSelfMount) that the current read_only plan no longer has, or
 // whose host directory under tree is gone. Any other mount is not lever's and
-// is skipped.
+// is skipped. scion's own read-only mount of its project configuration
+// (ScionConfigPlan) has the same shape and counts as planned.
 func ManagerStaleTreeMounts(jp, tree string, want []config.TreeMount, got []jail.Mount) StaleTreeMounts {
-	planned := make(map[string]bool, len(want))
-	for _, w := range want {
+	planned := make(map[string]bool, len(want)+1)
+	for _, w := range append(ScionConfigPlan(), want...) {
 		planned[w.Rel] = true
 	}
 	var s StaleTreeMounts
@@ -1957,6 +2004,38 @@ func (r *run) warnManagerTreeMounts(ctx context.Context, jp string) {
 		if tools := r.toolsOnReadOnly(); len(tools) > 0 {
 			r.d.Log("start-manager: the broker does not start tool(s) %s until then: each runs a program from a protected directory, which this manager could have rewritten", strings.Join(tools, ", "))
 		}
+	}
+}
+
+// warnScionConfigMount: a manager without scion's read-only mount of the
+// tree's .scion can write the templates and settings scion's broker reads
+// at every agent start. A manager created while .scion was the one-file
+// marker lacks it, and nothing but a fresh create adds it. Only a warning
+// until a live bring-up has confirmed the mount's shape; doctor's scion
+// project config row fails on the same gaps.
+func (r *run) warnScionConfigMount(ctx context.Context, jp string) {
+	fi, err := os.Lstat(filepath.Join(r.app.Tree, layout.ProjectMarker))
+	if err != nil || !fi.IsDir() || r.d.InspectContainerMounts == nil || r.d.CheckLiveMounts == nil {
+		return
+	}
+	ref := jail.ContainerName(path.Base(jp), r.app.Name)
+	got, err := r.d.InspectContainerMounts(ctx, ref)
+	if err != nil {
+		r.d.Log("start-manager: warning: lever could not inspect manager %q's mounts (%v) to check scion's read-only mount of the tree's %s; run `lever doctor` (row \"scion project config\")", r.app.Name, err, layout.ProjectMarker)
+		return
+	}
+	want := ScionConfigPlan()
+	gaps := ManagerTreeMountGaps(jp, want, got)
+	if gaps.Empty() {
+		live, err := LiveTreeMountGaps(ctx, r.d.CheckLiveMounts, jp, ref, want)
+		if err != nil {
+			r.d.Log("start-manager: warning: lever could not check manager %q's mount of the tree's %s live from the guest (%v); run `lever doctor`", r.app.Name, layout.ProjectMarker, err)
+			return
+		}
+		gaps = live
+	}
+	if !gaps.Empty() {
+		r.d.Log("start-manager: warning: manager %q lacks scion's read-only mount of the tree's %s: %s. It can write the templates and settings scion's broker reads at every agent start. To fix, %s", r.app.Name, layout.ProjectMarker, gaps, ManagerTreeMountsFix(gaps))
 	}
 }
 

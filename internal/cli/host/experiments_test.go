@@ -650,10 +650,56 @@ var ddb48b0Pinned = append(slices.Clone(d6d6abcPinned), "hub.mcp_server", "hub.l
 	"agent_policy.telemetry_enforcement", "agent_policy.limit_ceilings", "agent_policy.duration_backstop",
 	"hub.artifacts_review_requests", "hub.flat_runtime_brokers")
 
+// p493f962Pinned are the pinned-off experiments scion 493f962f registers.
+var p493f962Pinned = append(slices.Clone(ddb48b0Pinned), "hub.scim_provisioning", "hub.jira_integration",
+	"hub.jira_triggers", "project.template_bundles", "project.applications", "git.project_ssh_key",
+	"scm.multi_provider", "hub.github_extra_repos", "web.chat_reactions", "hub.conversation_lifecycle",
+	"hub.workspace_migration", "hub.message_delivery_status", "hub.public_ingress",
+	"tokenomics.analytics_export", "tokenomics.cloud_logging_usage_forwarder", "hub.rule_proposals",
+	"hub.chat_triggers", "hub.trigger_fire_reclaim", "hub.system_one_evaluate", "hub.system_one_batching",
+	"hub.native_suspend", "tokenomics.pricing")
+
+// On scion 493f962f the new experiments are pinned off, also against an
+// admin's override on, and broker.layout_repair, on by default, keeps its own
+// state.
+func TestEnsureHubExperimentsOn493f962f(t *testing.T) {
+	h := newFakeExperimentsHub()
+	newScionExperiments(h)
+	h.registered = append(slices.Clone(p493f962Pinned), accessConstraintsExperiment, terminalKeyBarExperiment, "broker.layout_repair")
+	h.defaultOn["broker.layout_repair"] = true
+	h.overrides["hub.scim_provisioning"] = true
+	h.overrides["project.template_bundles"] = true
+	st := state.ForConfig(t.TempDir())
+	if _, err := ensureHubExperiments(context.Background(), experimentsPin{
+		admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
+		now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
+		restartHub: func(context.Context) error { return nil },
+		log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range p493f962Pinned {
+		if v, ok := h.overrides[n]; !ok || v || h.enabled(n) {
+			t.Fatalf("%s override = %v, %v; want pinned off", n, v, ok)
+		}
+	}
+	if _, ok := h.overrides["broker.layout_repair"]; ok || !h.enabled("broker.layout_repair") {
+		t.Fatal("lever pinned broker.layout_repair, which it leaves on")
+	}
+	rec, found, _ := st.LoadHubExperimentsRecord()
+	if !found || !slices.Equal(rec.Off, p493f962Pinned) {
+		t.Fatalf("record = %+v (found %v)", rec, found)
+	}
+	if r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
+		t.Fatalf("doctor row = %+v", r)
+	}
+}
+
 // On scion ddb48b02 the new experiments are pinned off, against the defaults
 // ddb48b02 turns on, and the access constraints lever caps remote users with
-// (from d6d6abc7) are pinned on, against its default off and against an
-// admin's override off; an experiment lever does not list keeps its own state.
+// (from d6d6abc7) and the terminal key bar are pinned on, against their
+// default off and against an admin's override off; an experiment lever does
+// not list keeps its own state.
 func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -661,12 +707,13 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 	}{
 		{"defaults", nil},
 		{"constraints overridden off", map[string]bool{accessConstraintsExperiment: false}},
+		{"key bar overridden off", map[string]bool{terminalKeyBarExperiment: false}},
 		{"new ones on", map[string]bool{"hub.command_requests": true, "tokenomics.usage_ledger": true, "hub.mcp_server": true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newFakeExperimentsHub()
 			newScionExperiments(h)
-			h.registered = append(slices.Clone(ddb48b0Pinned), accessConstraintsExperiment, "web.terminal_key_bar", "web.agent_edit")
+			h.registered = append(slices.Clone(ddb48b0Pinned), accessConstraintsExperiment, terminalKeyBarExperiment, "web.agent_edit")
 			// ddb48b02's defaults: a probed experiment served on (conduit's
 			// relay runs) costs one restart after the pin.
 			for _, n := range []string{"hub.suspend_screen", "hub.conduit", "hub.artifacts", "hub.agent_plugins", "hub.flat_runtime_brokers"} {
@@ -689,17 +736,19 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 					t.Fatalf("%s override = %v, %v; want pinned off", n, v, ok)
 				}
 			}
-			if v, ok := h.overrides[accessConstraintsExperiment]; !ok || !v || !h.enabled(accessConstraintsExperiment) {
-				t.Fatalf("access constraints override = %v, %v; want pinned on", v, ok)
+			for _, n := range []string{accessConstraintsExperiment, terminalKeyBarExperiment} {
+				if v, ok := h.overrides[n]; !ok || !v || !h.enabled(n) {
+					t.Fatalf("%s override = %v, %v; want pinned on", n, v, ok)
+				}
 			}
-			for _, n := range []string{"web.terminal_key_bar", "web.agent_edit"} {
+			for _, n := range []string{"web.agent_edit"} {
 				if _, ok := h.overrides[n]; ok {
 					t.Fatalf("lever pinned %s, which it does not list", n)
 				}
 			}
 			rec, found, _ := st.LoadHubExperimentsRecord()
-			if !found || !slices.Equal(rec.Off, ddb48b0Pinned) || !slices.Equal(rec.On, []string{accessConstraintsExperiment}) ||
-				!slices.Contains(rec.Asked, accessConstraintsExperiment) {
+			if !found || !slices.Equal(rec.Off, ddb48b0Pinned) || !slices.Equal(rec.On, []string{accessConstraintsExperiment, terminalKeyBarExperiment}) ||
+				!slices.Contains(rec.Asked, accessConstraintsExperiment) || !slices.Contains(rec.Asked, terminalKeyBarExperiment) {
 				t.Fatalf("record = %+v (found %v)", rec, found)
 			}
 			if r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
@@ -709,8 +758,8 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 	}
 }
 
-// A scion before d6d6abc7 does not register access constraints and serves
-// their routes ungated: lever writes no override for it.
+// A scion before d6d6abc7 does not register access constraints (it serves
+// their routes ungated) or the key bar: lever writes no override for them.
 func TestPinExperimentsSkipsUnregisteredPinnedOn(t *testing.T) {
 	h := newFakeExperimentsHub()
 	newScionExperiments(h)
@@ -719,7 +768,39 @@ func TestPinExperimentsSkipsUnregisteredPinnedOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := h.overrides[accessConstraintsExperiment]; ok || len(rec.On) != 0 {
+	_, keyBar := h.overrides[terminalKeyBarExperiment]
+	if _, ok := h.overrides[accessConstraintsExperiment]; ok || len(rec.On) != 0 || keyBar {
 		t.Fatalf("override written for an unregistered experiment: %v, record on %v", h.overrides, rec.On)
+	}
+}
+
+// An admin who turns the key bar off gets it back on the next apply, with no
+// hub restart: the key bar serves no route, and only a served pinned-off
+// experiment restarts the hub. doctor names the pin.
+func TestEnsureHubExperimentsKeyBarNoRestart(t *testing.T) {
+	h := newFakeExperimentsHub()
+	newScionExperiments(h)
+	h.registered = append(slices.Clone(ddb48b0Pinned), accessConstraintsExperiment, terminalKeyBarExperiment)
+	st := state.ForConfig(t.TempDir())
+	restarts := 0
+	pin := experimentsPin{
+		admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
+		now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
+		restartHub: func(context.Context) error { restarts++; return nil },
+		log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
+	}
+	if _, err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
+		t.Fatalf("first apply: err=%v restarts=%d", err, restarts)
+	}
+	h.overrides[terminalKeyBarExperiment] = false
+	if _, err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
+		t.Fatalf("second apply: err=%v restarts=%d", err, restarts)
+	}
+	if v, ok := h.overrides[terminalKeyBarExperiment]; !ok || !v || !h.enabled(terminalKeyBarExperiment) {
+		t.Fatalf("key bar override = %v, %v; want pinned on again", v, ok)
+	}
+	r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h})
+	if !r.ok || !strings.Contains(r.detail, terminalKeyBarExperiment+" pinned on") {
+		t.Fatalf("doctor row = %+v", r)
 	}
 }

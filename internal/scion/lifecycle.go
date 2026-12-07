@@ -312,8 +312,8 @@ type Agent struct {
 // Activity values for Agent.Activity, the harness-level state scion's Claude
 // Code hooks report to the hub (pkg/agent/state/state.go). The hub's sweeper
 // sets stalled when no activity event arrives within its stalled_threshold.
-// It leaves completed, blocked, waiting_for_input, idle and harness_error
-// alone, so stalled is a harness that cannot reach the model or a prompt
+// It leaves completed, blocked, waiting_for_input, idle, harness_error,
+// quota_exhausted and degenerate_output alone, so stalled is a harness that cannot reach the model or a prompt
 // that reported none of those; stalled alone does not tell the two apart.
 const (
 	ActivityInitializing    = "initializing"
@@ -331,7 +331,24 @@ const (
 	// prompt, but a model, API or auth error ended its turn. It stays until
 	// the next turn; a new message makes the harness try again.
 	ActivityHarnessError = "harness_error"
+	// ActivityQuotaExhausted (scion 493f962f on) is harness_error for an HTTP
+	// 429 or quota error, which lever's LLM proxy passes back from the
+	// upstream: alive at its prompt, the next message retries.
+	ActivityQuotaExhausted = "quota_exhausted"
+	// ActivityDegenerateOutput (scion 493f962f on): the harness is alive but
+	// its model emitted a repeated-token loop. Sticky until the next turn.
+	ActivityDegenerateOutput = "degenerate_output"
 )
+
+// ActivityTurnFailed reports an activity for a harness alive at its prompt
+// whose last turn ended on an error; the next message retries the turn.
+func ActivityTurnFailed(activity string) bool {
+	switch activity {
+	case ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
+		return true
+	}
+	return false
+}
 
 // ActivityDead reports an activity the hub uses for a harness that has
 // stopped turning: stalled, crashed or offline.
@@ -398,7 +415,7 @@ func ActivityLabel(activity string) string {
 	switch activity {
 	case "", ActivityInitializing, ActivityWorking, "thinking", "executing", ActivityWaitingForInput, "blocked",
 		ActivityCompleted, "limits_exceeded", ActivityStalled, ActivityOffline, ActivityCrashed,
-		ActivityIdle, ActivityHarnessError:
+		ActivityIdle, ActivityHarnessError, ActivityQuotaExhausted, ActivityDegenerateOutput:
 		return activity
 	}
 	return LabelUnrecognised
@@ -721,9 +738,32 @@ type inlineAgentConfig struct {
 }
 
 func (c *Client) Resume(ctx context.Context, worker, project string) error {
-	_, err := c.run(ctx, "", agentVerb("resume", worker, project)...)
+	_, err := c.runResume(ctx, agentVerb("resume", worker, project)...)
 	return err
 }
+
+// runResume runs a scion resume verb and returns its stdout. A failure the
+// hub answered with a phase refusal (IsResumeTransitional) is told from
+// scion's own error line alone, the last thing it writes on stderr, never
+// from the warnings before it.
+func (c *Client) runResume(ctx context.Context, args ...string) (string, error) {
+	res, err := c.r.RunIn(ctx, "", c.env(), c.bin, args...)
+	if err != nil {
+		err = runErr(args, c.filterOutput(res.Stdout)+c.filterOutput(res.Stderr), err)
+		if resumeRefusedForPhase(res.Stderr) {
+			return "", markedErr{err, ErrResumeTransitional}
+		}
+		return "", err
+	}
+	c.filterOutput(res.Stderr) // logged, never matched
+	return res.Stdout, nil
+}
+
+// markedErr is err, also matching mark under errors.Is, with err's text.
+type markedErr struct{ err, mark error }
+
+func (e markedErr) Error() string   { return e.err.Error() }
+func (e markedErr) Unwrap() []error { return []error{e.err, e.mark} }
 
 // ResumeTask resumes a stopped worker in a fresh session that runs task, and
 // the hub stores task as the record's task for later fresh starts. On a
@@ -740,9 +780,59 @@ func (c *Client) ResumeTask(ctx context.Context, worker, project, task string) e
 	if err := CheckTask(task); err != nil {
 		return err
 	}
-	args := append([]string{"resume"}, projectFlag(project)...)
-	_, err := c.run(ctx, "", append(args, nonInteractive, "--", worker, task)...)
-	return err
+	// --json: in text mode the CLI writes its answer and the hub's warnings
+	// on stderr, beside warnings lever does not write.
+	args := append([]string{"resume", "--json"}, projectFlag(project)...)
+	out, err := c.runResume(ctx, append(args, nonInteractive, "--", worker, task)...)
+	if err != nil {
+		return err
+	}
+	notApplied, err := taskNotApplied(out)
+	if err != nil {
+		return fmt.Errorf("scion resume %s: %w", worker, err)
+	}
+	if notApplied {
+		return fmt.Errorf("scion resume %s: %w", worker, ErrTaskNotApplied)
+	}
+	return nil
+}
+
+// ErrTaskNotApplied is a resume with a task that found the record already
+// running: the hub answers success and drops the task (scion a13b247a and
+// later).
+var ErrTaskNotApplied = errors.New("the agent was already running, so the hub did not apply the task")
+
+// resumeAnswer is the part of scion's --json answer to a resume that lever
+// reads.
+type resumeAnswer struct {
+	Status   string   `json:"status"`
+	Warnings []string `json:"warnings"`
+	Details  struct {
+		AlreadyRunning bool `json:"alreadyRunning"`
+	} `json:"details"`
+}
+
+// taskNotApplied reads scion's --json answer to a resume with a task: the
+// CLI's already-running flag, or the hub's warning, whole, in case a later
+// scion drops the flag. An answer it cannot read is an error: the task may
+// or may not have been applied.
+func taskNotApplied(stdout string) (bool, error) {
+	if strings.TrimSpace(stdout) == "" {
+		return false, errors.New("scion gave no answer, so lever cannot tell whether the task was applied")
+	}
+	var a resumeAnswer
+	if err := parseJSON(stdout, &a); err != nil || a.Status != "success" {
+		return false, fmt.Errorf("lever cannot read scion's answer, so it cannot tell whether the task was applied (status %s, %v)", BoundedQuote(a.Status), err)
+	}
+	if a.Details.AlreadyRunning {
+		return true, nil
+	}
+	for _, w := range a.Warnings {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(w)), "agent is already running; task was not applied") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // agentVerb is the argv of a scion verb on one agent, with extra flags.
@@ -756,7 +846,7 @@ func agentVerb(verb, agent, project string, flags ...string) []string {
 // verb that recovers a record from phase "error"; it refuses phase
 // "running".
 func (c *Client) ResumeForce(ctx context.Context, worker, project string) error {
-	_, err := c.run(ctx, "", agentVerb("resume", worker, project, "--force")...)
+	_, err := c.runResume(ctx, agentVerb("resume", worker, project, "--force")...)
 	return err
 }
 

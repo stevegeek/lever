@@ -291,6 +291,10 @@ func TestResumeErrorKeepsTheStopClaimRefusal(t *testing.T) {
 	if got := resumeError("resume", errors.New("forbidden (status: 403)")); !strings.Contains(got.Error(), "hub refused") {
 		t.Fatalf("a hub refusal keeps HubRefusedResume: %v", got)
 	}
+	stopping := fmt.Errorf("scion resume m: conflict: agent \"m\" is currently stopping (status: 409): %w", scion.ErrResumeTransitional)
+	if got := resumeError("resume", stopping); !strings.Contains(got.Error(), "hub refused") || strings.Contains(got.Error(), "transient failure clears") {
+		t.Fatalf("a phase refusal is a hub refusal: %v", got)
+	}
 }
 
 // TestStartManagerClearsStopClaim runs the recovery through apply's

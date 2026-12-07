@@ -83,9 +83,31 @@ type pinnedExperiment struct {
 // hub.flat_runtime_brokers (older, on by default from ddb48b02: single-target
 // broker registrations and agent pinning to a target; lever's broker is not
 // one) so the set lever reviewed stays the set that can run.
-// web.agents_column_picker is display only and left alone. ddb48b02 also turns hub.conduit,
+// web.agents_column_picker is display only and left alone; web.terminal_key_bar
+// is display only too, and pinned on (terminalKeyBarExperiment). ddb48b02 also turns hub.conduit,
 // hub.artifacts and hub.agent_plugins on by default, which these pins hold
 // off.
+//
+// From scion 493f962f: hub.scim_provisioning creates users over SCIM with
+// its own bearer token, outside lever's invites and caps. hub.jira_integration
+// and hub.jira_triggers put Jira credentials and an MCP server into agents and
+// take Jira webhooks. project.template_bundles imports a project, from a URL
+// the hub fetches; project.applications mounts app snapshots into agents.
+// git.project_ssh_key puts a project SSH key into agents; scm.multi_provider
+// and hub.github_extra_repos make outbound git calls with hub-held tokens.
+// web.chat_reactions is a signal between agents and users outside lever's
+// message ledger. hub.conversation_lifecycle lets users delete or archive
+// direct conversations. hub.workspace_migration rewrites a project's workspace
+// layout. hub.message_delivery_status tells agents what became of a message.
+// hub.public_ingress adds an unauthenticated ingress role.
+// tokenomics.analytics_export and tokenomics.cloud_logging_usage_forwarder send
+// hub data out. hub.rule_proposals, hub.chat_triggers and
+// hub.trigger_fire_reclaim extend triggers; hub.system_one_evaluate and
+// hub.system_one_batching extend System One; hub.native_suspend changes the
+// suspend dispatch; tokenomics.pricing configures prices: pinned so the set
+// lever reviewed stays the set that can run. broker.layout_repair (on by
+// default) is left alone: off, a repairable broker layout finding refuses
+// every launch instead of being repaired.
 //
 // hub.chat_thread_groups (project-wide chat groups that agents can create and
 // rename) is graduated from e8160a10 on: always on, never registered, and
@@ -142,6 +164,28 @@ var pinnedOffExperiments = []pinnedExperiment{
 	{name: "agent_policy.duration_backstop"},
 	{name: "hub.artifacts_review_requests"},
 	{name: "hub.flat_runtime_brokers"},
+	{name: "hub.scim_provisioning"},
+	{name: "hub.jira_integration"},
+	{name: "hub.jira_triggers"},
+	{name: "project.template_bundles"},
+	{name: "project.applications"},
+	{name: "git.project_ssh_key"},
+	{name: "scm.multi_provider"},
+	{name: "hub.github_extra_repos"},
+	{name: "web.chat_reactions"},
+	{name: "hub.conversation_lifecycle"},
+	{name: "hub.workspace_migration"},
+	{name: "hub.message_delivery_status"},
+	{name: "hub.public_ingress"},
+	{name: "tokenomics.analytics_export"},
+	{name: "tokenomics.cloud_logging_usage_forwarder"},
+	{name: "hub.rule_proposals"},
+	{name: "hub.chat_triggers"},
+	{name: "hub.trigger_fire_reclaim"},
+	{name: "hub.system_one_evaluate"},
+	{name: "hub.system_one_batching"},
+	{name: "hub.native_suspend"},
+	{name: "tokenomics.pricing"},
 }
 
 // accessConstraintsExperiment (scion d6d6abc7 on, default off) serves the
@@ -151,10 +195,17 @@ var pinnedOffExperiments = []pinnedExperiment{
 // so on widens nothing: it serves a hub-admin route.
 const accessConstraintsExperiment = "hub.access_constraints"
 
+// terminalKeyBarExperiment (scion ddb48b02 on, default off) shows a touch key
+// bar (Esc, Tab, Ctrl, Alt, arrows) under the web terminal on touch-primary
+// devices. It is presentation only: the keys go down the terminal stream the
+// user already holds, and the hub serves no route for it.
+const terminalKeyBarExperiment = "web.terminal_key_bar"
+
 // pinnedOnExperiments are the experiments lever pins on wherever the hub
 // registers them, against a changed default or an admin's override. An older
-// scion that does not register one serves its routes ungated.
-var pinnedOnExperiments = []string{accessConstraintsExperiment}
+// scion that does not register one serves its routes ungated, or (the key
+// bar) lacks the feature.
+var pinnedOnExperiments = []string{accessConstraintsExperiment, terminalKeyBarExperiment}
 
 // pinnedNames are every experiment lever pins, off and on.
 func pinnedNames() []string {

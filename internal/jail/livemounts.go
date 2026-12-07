@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -397,4 +398,107 @@ func unescapeMountinfo(s string) (string, bool) {
 		i += 3
 	}
 	return b.String(), true
+}
+
+// mountEntry is one complete mountinfo line: where it is mounted, the
+// device, and the path on that device the mount shows (its root).
+type mountEntry struct{ point, dev, root string }
+
+// parseMountinfoAll is parseMountinfo keeping every line, a mount covered
+// by another included, and lines whose root could not be read with root "".
+func parseMountinfoAll(text string) []mountEntry {
+	var out []mountEntry
+	i := strings.LastIndexByte(text, '\n')
+	if i < 0 {
+		return nil
+	}
+	for _, line := range strings.Split(text[:i], "\n") {
+		f := strings.Fields(line)
+		if len(f) < 10 || !slices.Contains(f[6:], "-") {
+			continue
+		}
+		point, ok := unescapeMountinfo(f[4])
+		if !ok {
+			continue
+		}
+		root, _ := unescapeMountinfo(f[3])
+		out = append(out, mountEntry{point: point, dev: f[2], root: root})
+	}
+	return out
+}
+
+// ContainerMountsInside names the mount points in the running container ref
+// that show the directory rel of the guest mount point tree, or anything
+// inside it, by the kernel's mount table: a mount's root there is the path
+// on its device after every symbolic link was resolved, so a link swapped in
+// for a bind source shows as its target. Names compare case-folded, since the
+// host's file system usually folds case. Like ContainerLiveMounts it reads
+// the kernel from the guest, never inside the container, and errs on
+// anything unexpected; tree must be a mount point in the guest.
+func ContainerMountsInside(ctx context.Context, r proc.Runner, ref, tree, rel string) ([]string, error) {
+	if strings.TrimSpace(ref) == "" || strings.HasPrefix(ref, "-") {
+		return nil, fmt.Errorf("checking container mounts: invalid container reference %q", ref)
+	}
+	if !strings.HasPrefix(tree, "/") || path.Clean(tree) != tree || rel == "" || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("checking container mounts: invalid tree %q or directory %q", tree, rel)
+	}
+	ctx, cancel := BoundAgentExec(ctx)
+	defer cancel()
+	pid, err := containerPID(ctx, r, ref)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRuntimeNamespaces(ctx, r, pid); err != nil {
+		return nil, err
+	}
+	res, err := runGuestBounded(ctx, r, "head", "-c", strconv.Itoa(liveMountsMaxOutput), "/proc/"+strconv.Itoa(pid)+"/mountinfo")
+	if err != nil || len(res.Stdout) >= liveMountsMaxOutput {
+		return nil, errLiveMounts
+	}
+	inner := parseMountinfoAll(res.Stdout)
+	res, err = runGuestBounded(ctx, r, "head", "-c", strconv.Itoa(liveMountsMaxOutput), "/proc/self/mountinfo")
+	if err != nil || len(res.Stdout) >= liveMountsMaxOutput {
+		return nil, errLiveMounts
+	}
+	var dev, root string
+	for _, m := range parseMountinfoAll(res.Stdout) {
+		if m.point == tree {
+			dev, root = m.dev, m.root
+		}
+	}
+	if len(inner) == 0 || dev == "" || root == "" {
+		return nil, errLiveMounts
+	}
+	if err := checkRuntimeNamespaces(ctx, r, pid); err != nil {
+		return nil, err
+	}
+	if again, err := containerPID(ctx, r, ref); err != nil || again != pid {
+		return nil, errLiveMounts
+	}
+	want := strings.Split(strings.TrimPrefix(path.Join(root, rel), "/"), "/")
+	var hits []string
+	for _, m := range inner {
+		if m.dev != dev {
+			continue
+		}
+		if m.root == "" {
+			// A root the kernel wrote in a form lever cannot read, on the
+			// tree's device: it cannot be told apart from rel.
+			return nil, errLiveMounts
+		}
+		got := strings.Split(strings.TrimPrefix(m.root, "/"), "/")
+		if len(got) >= len(want) && foldedPrefix(got, want) {
+			hits = append(hits, m.point)
+		}
+	}
+	return hits, nil
+}
+
+func foldedPrefix(got, want []string) bool {
+	for i, w := range want {
+		if !strings.EqualFold(got[i], w) {
+			return false
+		}
+	}
+	return true
 }

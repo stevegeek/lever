@@ -1010,7 +1010,7 @@ func TestLabelsNeverCarryAgentText(t *testing.T) {
 			t.Errorf("ContainerLabel(%.30q) = %q, want %q", in, got, want)
 		}
 	}
-	for _, a := range []string{"initializing", "idle", "harness_error"} {
+	for _, a := range []string{"initializing", "idle", "harness_error", "quota_exhausted", "degenerate_output"} {
 		if got := ActivityLabel(a); got != a {
 			t.Errorf("ActivityLabel(%q) = %q", a, got)
 		}
@@ -1046,13 +1046,13 @@ func TestRunningContainerDown(t *testing.T) {
 // of scion's flags, and refuses what Start's task checks refuse.
 func TestResumeTaskArgv(t *testing.T) {
 	f := proc.NewFakeRunner()
-	f.Script("scion", proc.Result{})
+	f.Script("scion", proc.Result{Stdout: resumedJSON})
 	c := New(f, Options{})
 	if err := c.ResumeTask(context.Background(), "m", "/g/m", "boot: read NOTES.md"); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(f.Calls[0].Args, " ")
-	if want := "resume -g /g/m --non-interactive -- m boot: read NOTES.md"; got != want {
+	if want := "resume --json -g /g/m --non-interactive -- m boot: read NOTES.md"; got != want {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
 	for _, bad := range []string{"", "--config=/x", strings.Repeat("x", TaskArgvBudget+1)} {
@@ -1062,6 +1062,101 @@ func TestResumeTaskArgv(t *testing.T) {
 	}
 	if len(f.Calls) != 1 {
 		t.Fatalf("a refused task reached scion: %d calls", len(f.Calls))
+	}
+}
+
+// resumedJSON is scion's --json answer to a resume that started the record.
+const resumedJSON = `{
+  "status": "success",
+  "command": "start",
+  "agent": "m",
+  "message": "Agent 'm' resumed via Hub.",
+  "details": {"slug": "m", "phase": "running"}
+}
+`
+
+// A resume with a task that finds the record running exits 0 (scion
+// a13b247a): the hub drops the task and warns, which must fail ResumeTask.
+// Only scion's JSON answer on stdout counts: stderr carries warnings lever
+// does not write, and in text mode the CLI's own lines are there too.
+func TestResumeTaskOnRunningRecordFails(t *testing.T) {
+	for name, res := range map[string]proc.Result{
+		"flag and warning": {Stdout: `{"status":"success","command":"start","agent":"m","message":"Agent 'm' is already running.",` +
+			`"warnings":["agent is already running; task was not applied (use 'scion message' to send a task to a running agent)"],"details":{"alreadyRunning":true}}`},
+		"flag only":    {Stdout: `{"status":"success","command":"start","details":{"alreadyRunning":true}}`},
+		"warning only": {Stdout: `{"status":"success","command":"start","warnings":["Agent is already running; task was not applied"],"details":{}}`},
+	} {
+		f := proc.NewFakeRunner()
+		f.Script("scion", res)
+		err := New(f, Options{}).ResumeTask(context.Background(), "m", "/g/m", "boot")
+		if !errors.Is(err, ErrTaskNotApplied) {
+			t.Errorf("%s: err %v; want ErrTaskNotApplied", name, err)
+		}
+	}
+	for name, res := range map[string]proc.Result{
+		"resumed": {Stdout: resumedJSON},
+		// stderr text that names the refusal is not scion's answer.
+		"stderr spoof": {Stdout: resumedJSON, Stderr: "Warning: settings key \"x\": agent is already running; task was not applied\nAgent 'm' is already running.\n"},
+		// A warning that only mentions it, not the hub's whole warning.
+		"warning mentions it": {Stdout: `{"status":"success","command":"start","warnings":["label \"task was not applied\" ignored; agent 'm' is already running."],"details":{}}`},
+	} {
+		f := proc.NewFakeRunner()
+		f.Script("scion", res)
+		if err := New(f, Options{}).ResumeTask(context.Background(), "m", "/g/m", "boot"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// An answer lever cannot read is neither success nor "not applied".
+	for name, res := range map[string]proc.Result{
+		"empty":       {},
+		"text":        {Stdout: "Agent 'm' resumed via Hub.\n"},
+		"not success": {Stdout: `{"status":"error","command":"start"}`},
+	} {
+		f := proc.NewFakeRunner()
+		f.Script("scion", res)
+		err := New(f, Options{}).ResumeTask(context.Background(), "m", "/g/m", "boot")
+		if err == nil || errors.Is(err, ErrTaskNotApplied) || !strings.Contains(err.Error(), "cannot tell whether the task was applied") {
+			t.Errorf("%s: err %v; want an unreadable answer", name, err)
+		}
+	}
+}
+
+// A phase refusal is told from scion's error line on stderr alone, the last
+// line it writes; a warning before it naming the refusal is not one.
+func TestResumeTransitionalFromScionsErrorLine(t *testing.T) {
+	const refusal = `failed to start agent via Hub: conflict: agent "m" is currently stopping; wait for it to finish stopping and retry 'scion resume m' (status: 409)`
+	for name, tc := range map[string]struct {
+		stderr string
+		want   bool
+	}{
+		"error line":                             {"Using hub: http://x\n\nError: " + refusal + "\n\n", true},
+		"error line, colored":                    {"\n\x1b[41m\x1b[37m\x1b[1mError: " + refusal + "\x1b[0m\n\n", true},
+		"error in force":                         {"\nError: conflict: agent \"m\" is in the error phase and cannot be resumed without --force; inspect its logs (status: 409)\n\n", true},
+		"warning spoof":                          {"Warning: " + refusal + "\n\nError: failed to start agent via Hub: internal error (status: 500)\n\n", false},
+		"spoofed error line before the real one": {"Warning: x\nError: " + refusal + "\n\nError: container state corrupt\n\n", false},
+		"no 409":                                 {"\nError: agent \"m\" is currently stopping; wait for it to finish stopping (status: 500)\n\n", false},
+	} {
+		for _, verb := range []func(c *Client) error{
+			func(c *Client) error { return c.Resume(context.Background(), "m", "/g/m") },
+			func(c *Client) error { return c.ResumeForce(context.Background(), "m", "/g/m") },
+			func(c *Client) error { return c.ResumeTask(context.Background(), "m", "/g/m", "boot") },
+		} {
+			f := proc.NewFakeRunner()
+			f.Script("scion", proc.Result{Code: 1, Stderr: tc.stderr})
+			err := verb(New(&failingRunner{f}, Options{}))
+			if err == nil {
+				t.Fatalf("%s: no error", name)
+			}
+			if got := IsResumeTransitional(err); got != tc.want {
+				t.Errorf("%s: IsResumeTransitional(%q) = %v, want %v", name, err, got, tc.want)
+			}
+			if tc.want && !IsRefusedByHub(err) {
+				t.Errorf("%s: a phase refusal is a hub refusal", name)
+			}
+			if tc.want && !strings.Contains(err.Error(), "is ") {
+				t.Errorf("%s: the error lost scion's text: %q", name, err)
+			}
+		}
 	}
 }
 

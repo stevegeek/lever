@@ -274,6 +274,22 @@ func mintsCredential(method, p string) bool {
 //     as an artifact. And the GCS object link (web.gcs_links, graduated in
 //     ddb48b02, so always routed): lever gives the hub no GCP credential, so it
 //     answers 404, and it is refused should one ever be found.
+//   - Routes new in scion 493f962f behind experiments lever pins off: project
+//     import (it creates a project, from a URL the hub fetches), SCIM user
+//     provisioning (a second way to create users, with its own bearer token),
+//     the Jira integration and its webhook (with every other webhook
+//     ingress), app snapshots, a project's rule proposals, workspace
+//     migration, Jira and git (SSH key) settings, its app, and its export and
+//     import checklist; and an agent's Jira token.
+//   - Routes in scion 493f962f no remote user of lever needs, refused as
+//     defence in depth: an agent's acknowledge-mounts (a hub admin lifting
+//     the hold on an agent whose bind source is missing, so it starts with
+//     its host mounts), the role-binding replace (open to project managers,
+//     the same reach as a member update), federated workloads (they create
+//     users; held off otherwise only by lever's federation pin), the chat
+//     bridges' link verification (it binds a chat identity to the caller,
+//     and lever configures no bridge) and the GitHub App setup callback
+//     (public, and it writes an installation row).
 //
 // p is the decoded path. It is compared in lower case, and the feature
 // prefixes without a segment boundary, so no spelling the hub might route
@@ -296,7 +312,7 @@ func refusedRoute(method, p string) bool {
 	if rest, ok := strings.CutPrefix(p, "/api/v1/agents/"); ok {
 		if _, sub, ok := strings.Cut(rest, "/"); ok &&
 			(strings.HasPrefix(sub, "ports/tunnel") || strings.HasPrefix(sub, "delegations") || strings.HasPrefix(sub, "usage") ||
-				strings.HasPrefix(sub, "trajectory")) {
+				strings.HasPrefix(sub, "trajectory") || strings.HasPrefix(sub, "jira") || strings.HasPrefix(sub, "acknowledge-mount")) {
 			return true
 		}
 	}
@@ -338,7 +354,7 @@ func refusedRoute(method, p string) bool {
 			continue
 		}
 		id, sub, _ := strings.Cut(rest, "/")
-		if id == "register" {
+		if id == "register" || id == "import" {
 			return true
 		}
 		if sub == "clone" || strings.HasPrefix(sub, "clone/") {
@@ -346,7 +362,14 @@ func refusedRoute(method, p string) bool {
 		}
 		if strings.HasPrefix(sub, "visitor") || strings.HasPrefix(sub, "trigger") || strings.HasPrefix(sub, "webhook-endpoint") ||
 			strings.HasPrefix(sub, "message-polic") || strings.HasPrefix(sub, "decision") || strings.HasPrefix(sub, "system-one") ||
-			strings.HasPrefix(sub, "usage") || strings.HasPrefix(sub, "workspace/upload") {
+			strings.HasPrefix(sub, "usage") || strings.HasPrefix(sub, "workspace/upload") ||
+			strings.HasPrefix(sub, "rule-proposal") || strings.HasPrefix(sub, "workspace-migration") || strings.HasPrefix(sub, "jira") ||
+			strings.HasPrefix(sub, "export") || strings.HasPrefix(sub, "import-checklist") {
+			return true
+		}
+		// Not a bare "git" or "app" prefix: github* and git-identity, and
+		// any later app* name, stay readable.
+		if sub == "git" || strings.HasPrefix(sub, "git/") || sub == "app" || strings.HasPrefix(sub, "app/") {
 			return true
 		}
 		if dir, ok := strings.CutPrefix(sub, "shared-dirs/"); ok {
@@ -380,7 +403,7 @@ var refusedPrefixes = []string{
 	"/api/v1/secret-request",
 	"/api/v1/users/me/exec-container",
 	"/api/v1/github-app/repo-routing",
-	"/api/v1/webhooks/github",
+	"/api/v1/webhooks",
 	"/api/v1/decision-prompt",
 	"/api/v1/command-request",
 	"/api/v1/agent/command-request",
@@ -390,6 +413,17 @@ var refusedPrefixes = []string{
 	"/api/v1/users/me/command-request",
 	"/api/v1/users/me/decision",
 	"/api/v1/gcs",
+	"/scim",
+	"/api/v1/admin/scim",
+	"/api/v1/jira",
+	"/api/v1/apps",
+	"/api/v1/admin/role-bindings/replace",
+	"/api/v1/admin/federated-workload",
+	"/api/v1/slack/link/verify",
+	"/api/v1/telegram/link/verify",
+	"/api/v1/discord/link/verify",
+	"/api/v1/teams/link/verify",
+	"/github-app/setup",
 }
 
 // brokerWritePrefixes are lower case, with no trailing slash on purpose: the

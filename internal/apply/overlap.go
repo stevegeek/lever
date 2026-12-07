@@ -10,8 +10,10 @@ import (
 	"github.com/stevegeek/lever/internal/progress"
 )
 
-// Bring-up steps that nothing before start-manager depends on (broker-up,
-// load-image) run in background lanes alongside the foreground steps.
+// Bring-up steps that the first foreground steps do not need (broker-up,
+// load-image) run in background lanes alongside them: the image lane
+// overlaps the machine setup before scion-server, the broker lane runs on
+// until a step that needs the broker.
 //
 // Each lane runs its steps in plan order on its own goroutine, so two image
 // loads never compete for the guest's disk. A step that needs a lane
@@ -36,9 +38,15 @@ func lane(k StepKind) string {
 
 // waitsFor names the lanes a foreground step needs finished before it
 // starts. mint-manager-bootstrap asks the broker for the enrol ticket and the
-// remote proxy reaches the broker's operator socket.
+// remote proxy reaches the broker's operator socket. scion's server probes
+// podman once as it starts, with a short timeout, and a probe that times out
+// (podman load holds the storage lock) leaves it treating rootless podman as
+// rootful for its whole life: agents then start without keep-id and cannot
+// write their own home.
 func waitsFor(k StepKind) []string {
 	switch k {
+	case KindScionServer:
+		return []string{"images"}
 	case KindMintManagerBootstrap, KindRemoteProxy, KindWorkerAutostart:
 		return []string{"broker"}
 	case KindStartManager:
@@ -167,10 +175,14 @@ func (ls *lanes) failed() error {
 }
 
 // join waits for the named lanes (every lane when all is set). A failure of
-// any lane, named or not, ends the wait at once and is returned.
+// any lane, named or not, ends the wait at once and is returned. After an
+// interrupt a lane ends stopped, not finished, so its end does not count.
 func (ls *lanes) join(ctx context.Context, names []string, all bool) error {
 	for {
 		if err := ls.failed(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		pending := false

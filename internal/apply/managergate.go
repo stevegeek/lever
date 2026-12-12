@@ -11,11 +11,12 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/progress"
+	"github.com/stevegeek/lever/internal/wait"
 )
 
-// defaultHarnessWait bounds the wait, after the hub record first reads live,
-// for claude's tmux pane. The pane starts only after scion's pre-start hook
-// (lever-agent boot) has finished, so this covers a whole cold-VM boot.
+// defaultHarnessWait bounds the wait, after the record first reads running,
+// for claude's tmux pane. The pane starts only after init's boot (lever-agent
+// init enrols and provisions first), so this covers a whole cold-VM boot.
 const defaultHarnessWait = 2 * time.Minute
 
 // harnessSettle is the settle window after claude's pane is seen alive, used
@@ -25,10 +26,8 @@ const defaultHarnessWait = 2 * time.Minute
 // three seconds of the pane; a later death is caught by `lever doctor` and
 // `lever up`'s look after a detach.
 //
-// The hub record's activity is no start signal: sciontool's own start report
-// sets the same activity as claude's SessionStart hook, before claude runs,
-// and the listing cannot tell the two apart. Hence lever's own claude-ready
-// marker. A variable so tests can shorten it.
+// The record's activity is no start signal: it is the agent's own report.
+// Hence lever's own claude-ready marker. A variable so tests can shorten it.
 var harnessSettle = 3 * time.Second
 
 // progressEvery paces the progress line: a manager start can run over a
@@ -36,7 +35,7 @@ var harnessSettle = 3 * time.Second
 const progressEvery = 15 * time.Second
 
 // Progress prints a line about every progressEvery while a manager start
-// runs: the stage, the last hub reading of the record, and the elapsed time.
+// runs: the stage, the last reading of the record, and the elapsed time.
 // A nil *Progress is valid and prints nothing.
 type Progress struct {
 	// rep, when active, gets the stage and reading as the running step's
@@ -129,9 +128,9 @@ func (p *Progress) report() {
 func (p *Progress) detail() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	reading := "no hub reading of the record yet"
+	reading := "no reading of the record yet"
 	if p.seen {
-		reading = fmt.Sprintf("hub phase %q, container %q", agentrt.PhaseLabel(p.phase), agentrt.ContainerLabel(p.container))
+		reading = fmt.Sprintf("phase %q, container %q", agentrt.PhaseLabel(p.phase), agentrt.ContainerLabel(p.container))
 	}
 	return fmt.Sprintf("%s (%s)", p.stage, reading)
 }
@@ -156,8 +155,8 @@ func (p *Progress) Stop() {
 	<-p.done
 }
 
-// line: phase and container are hub text an agent can set about itself, so
-// they pass through the display labels.
+// line: the container status is podman's text, which an agent can shape, so
+// it passes through the display labels like the phase.
 func (p *Progress) line() string {
 	elapsed := p.now().Sub(p.start).Round(time.Second)
 	return fmt.Sprintf("%s: manager %q still starting — %s; %s elapsed", p.subject, p.name, p.detail(), elapsed)
@@ -175,17 +174,22 @@ const (
 
 type harnessReading struct {
 	state harnessState
-	// containerUp: podman itself (not the hub's heartbeat column) said the
-	// container runs. Only meaningful for harnessUnknown.
+	// containerUp: podman itself said the container runs. Only meaningful for harnessUnknown.
 	containerUp bool
 	err         error
 }
 
-// harnessCheck is the in-container half of the manager gate. The hub record
-// is not enough: scion marks it running when the container launches and the
-// pre-start hook runs after that, so a failed hook can leave the record
-// running over an "Up" container. The tmux pane exists only once the hook
-// has passed and claude has started.
+// AgentSessionProbe reads claude's tmux pane in an agent's container
+// (jail.AgentProbe). Its answer is the agent's own word (it controls its
+// container), so it only ever decides whether lever counts THAT agent up.
+type AgentSessionProbe interface {
+	HarnessAlive(ctx context.Context, ref string) (bool, error)
+}
+
+// harnessCheck is the in-container half of the manager gate. The record is
+// not enough: it reads running once the container runs, and init's boot
+// runs before tmux, so a container that is up is not yet a claude that is.
+// The tmux pane exists only once the boot has passed and claude has started.
 type harnessCheck struct {
 	probe   AgentSessionProbe
 	running func(ctx context.Context, ref string) (bool, error)
@@ -193,7 +197,7 @@ type harnessCheck struct {
 }
 
 // harnessCheckFor returns ok=false when Deps has no in-container probe; the
-// gate then reads the hub record alone.
+// gate then reads the record alone.
 func harnessCheckFor(d Deps, name, project string) (harnessCheck, bool) {
 	if d.AgentSession == nil {
 		return harnessCheck{}, false
@@ -231,11 +235,11 @@ func (h harnessCheck) read(ctx context.Context) harnessReading {
 const unknownHandover = 5
 
 // notAliveDeath is how many not-alive readings in a row, with a tmux server
-// answering, count as claude's exit. scion creates the agent window with its
-// session, and the shell window keeps tmux (and the container) up after
-// claude exits, so an answering server with no live agent pane is a claude
-// that already exited, not one still booting. The extra readings absorb a
-// single odd answer.
+// answering, count as claude's exit. init creates the agent window with its
+// session, and the container exits once claude does, so an answering server
+// with no live agent pane is a claude exiting, not one still booting. The
+// extra readings absorb a single odd answer and the moment between claude's
+// exit and init's.
 const notAliveDeath = 3
 
 // waitHarness polls until claude's tmux pane is alive and reports whether it
@@ -259,7 +263,7 @@ func waitHarness(ctx context.Context, h harnessCheck, list func(context.Context)
 		case harnessAlive:
 			return true, nil
 		case harnessContainerDown:
-			return false, fmt.Errorf("%w: its container stopped before claude's tmux pane was seen alive, after %s — a failed pre-start hook (lever-agent boot) does this; its container log in the guest holds the last output",
+			return false, fmt.Errorf("%w: its container stopped before claude's tmux pane was seen alive, after %s — a failed boot (lever-agent init) does this; its container log in the guest holds the last output",
 				agentrt.ErrAgentDied, time.Since(start).Round(100*time.Millisecond))
 		case harnessUnknown:
 			unknownRun++
@@ -282,7 +286,7 @@ func waitHarness(ctx context.Context, h harnessCheck, list func(context.Context)
 					if a != nil {
 						reading = fmt.Sprintf("phase %q, container %q", agentrt.PhaseLabel(a.Phase), agentrt.ContainerLabel(a.ContainerStatus))
 					}
-					return false, fmt.Errorf("%w: the hub record left running (%s) before claude's tmux pane was seen alive, after %s; its container log in the guest holds the last output",
+					return false, fmt.Errorf("%w: the record left running (%s) before claude's tmux pane was seen alive, after %s; its container log in the guest holds the last output",
 						agentrt.ErrAgentDied, reading, time.Since(start).Round(100*time.Millisecond))
 				}
 			} else if err := ctx.Err(); err != nil {
@@ -300,10 +304,10 @@ func waitHarness(ctx context.Context, h harnessCheck, list func(context.Context)
 	}
 	switch {
 	case last.state == harnessNotAlive:
-		return false, fmt.Errorf("%w: the hub record reads running and the container runs, but claude's tmux pane (scion:agent) was not alive after %s — `lever attach` shows the session, `lever doctor` the manager row",
+		return false, fmt.Errorf("%w: the record reads running and the container runs, but claude's tmux pane (scion:agent) was not alive after %s — `lever attach` shows the session, `lever doctor` the manager row",
 			agentrt.ErrAgentNotLive, wait)
 	case last.state == harnessNoServer:
-		return false, fmt.Errorf("%w: the hub record reads running and the container runs, but no tmux server answered in it after %s — claude never started (a pre-start hook still running or hung); its container log in the guest holds the last output, `lever doctor` the manager row",
+		return false, fmt.Errorf("%w: the record reads running and the container runs, but no tmux server answered in it after %s — claude never started (init's boot still running or hung); its container log in the guest holds the last output, `lever doctor` the manager row",
 			agentrt.ErrAgentNotLive, wait)
 	case last.containerUp:
 		if log != nil {
@@ -346,12 +350,13 @@ func confirmHarnessPane(ctx context.Context, h harnessCheck, settle time.Duratio
 // including `lever up`'s resume/no-op paths that bypass Run. subject
 // prefixes the error; ctx errors pass through unwrapped. prog may be nil.
 //
-// With a settle window and an in-container probe, up means: the hub record
-// live, then claude's pane alive, then claude's claude-ready marker
+// With a settle window and an in-container probe, up means: the record
+// running over a live container, then claude's pane alive, then claude's claude-ready marker
 // (waitClaudeReady). Without a marker, the record is held live for the
-// settle window (counted from the pane, so a slow pre-start hook does not
+// settle window (counted from the pane, so a slow boot does not
 // eat it) and the pane or container is checked once more. Without a probe or
-// a window it is the hub-record gate alone. With o.attach the gate ends once
+// a window it is the record gate alone. A record that reads error fails at
+// once. With o.attach the gate ends once
 // the pane is alive; the caller checks via CheckManagerAfterDetach.
 func gateManagerLive(ctx context.Context, d Deps, b RetryBudget, name, project, subject string, prog *Progress, o gateOpts) error {
 	err := gateManagerLiveSteps(ctx, d, b, name, project, prog, o)
@@ -384,7 +389,7 @@ func (o gateOpts) harnessSeen() {
 
 func gateManagerLiveSteps(ctx context.Context, d Deps, b RetryBudget, name, project string, prog *Progress, o gateOpts) error {
 	list := func(c context.Context) ([]agentrt.Agent, error) {
-		agents, err := d.managerRuntime().List(c, project)
+		agents, err := d.ManagerVerbs.List(c, project)
 		if err == nil {
 			if a := agentrt.FindAgent(agents, name); a != nil {
 				prog.observe(a.Phase, a.ContainerStatus)
@@ -395,8 +400,8 @@ func gateManagerLiveSteps(ctx context.Context, d Deps, b RetryBudget, name, proj
 		return agents, err
 	}
 	h, probed := harnessCheckFor(d, name, project)
-	prog.Stage("waiting for the hub record to read running")
-	if err := agentrt.WaitAgentLive(ctx, list, name, agentrt.LiveBudget{Attempts: b.Attempts, Interval: b.Interval}); err != nil {
+	prog.Stage("waiting for the record to read running")
+	if err := waitRecordRunning(ctx, list, name, b); err != nil {
 		return err
 	}
 	if b.Settle <= 0 || !probed {
@@ -410,7 +415,7 @@ func gateManagerLiveSteps(ctx context.Context, d Deps, b RetryBudget, name, proj
 	if wait <= 0 {
 		wait = defaultHarnessWait
 	}
-	prog.Stage("waiting for claude's tmux pane (the pre-start hook runs first)")
+	prog.Stage("waiting for claude's tmux pane (init's boot runs first)")
 	alive, err := waitHarness(ctx, h, list, name, b.Interval, wait, d.Log)
 	if err != nil {
 		return err
@@ -466,6 +471,46 @@ func gateManagerLiveSteps(ctx context.Context, d Deps, b RetryBudget, name, proj
 	return holdAndConfirm(ctx, h, list, name, b.Interval, settle)
 }
 
+// waitRecordRunning polls until the record reads running over a live
+// container, within b's attempts. A record that reads suspended or stopped
+// was halted by another command (after the broker's heal released the lock),
+// and fails at once. A record that reads error, or leaves the listing, is a
+// death at once: podmanrt reads error for a record whose
+// container exited or is gone, and nothing but a new start changes that. A
+// list error is consumed within the budget.
+func waitRecordRunning(ctx context.Context, list func(context.Context) ([]agentrt.Agent, error), name string, b RetryBudget) error {
+	last := ""
+	var lastErr error
+	err := wait.For(ctx, b.spec(wait.ManagerRunning.Name), func(ctx context.Context) wait.Result {
+		agents, err := list(ctx)
+		if err != nil {
+			lastErr = err
+			return wait.NotYetErr(err)
+		}
+		lastErr = nil
+		a := agentrt.FindAgent(agents, name)
+		switch {
+		case a == nil:
+			return wait.Fatal(fmt.Errorf("%w: its record is gone", agentrt.ErrAgentDied))
+		case a.Phase == agentrt.PhaseError:
+			return wait.Fatal(fmt.Errorf("%w: its record reads error: its container exited or is gone", agentrt.ErrAgentDied))
+		case a.Phase == agentrt.PhaseSuspended, a.Phase == agentrt.PhaseStopped:
+			return wait.Fatal(fmt.Errorf("%w: its record reads %s: another command halted it", agentrt.ErrAgentNotLive, a.Phase))
+		case a.Phase == agentrt.PhaseRunning && agentrt.ContainerLive(a.ContainerStatus):
+			return wait.Ready()
+		}
+		last = fmt.Sprintf("phase %q, container %q", agentrt.PhaseLabel(a.Phase), agentrt.ContainerLabel(a.ContainerStatus))
+		return wait.NotYet(last)
+	})
+	if errors.Is(err, wait.ErrTimeout) {
+		if lastErr != nil {
+			return fmt.Errorf("%w: its record could not be read (%v)", agentrt.ErrAgentNotLive, lastErr)
+		}
+		return fmt.Errorf("%w: its record did not read running (last %s)", agentrt.ErrAgentNotLive, last)
+	}
+	return err
+}
+
 func holdAndConfirm(ctx context.Context, h harnessCheck, list func(context.Context) ([]agentrt.Agent, error), name string, interval, settle time.Duration) error {
 	if err := agentrt.HoldAgentLive(ctx, list, name, interval, settle); err != nil {
 		return err
@@ -514,8 +559,8 @@ const (
 
 // waitClaudeReady returns readyUp once the pane is alive and the
 // claude-ready marker names this container run and that pane. No settle
-// window follows: every known early death (failed pre-start hook, tmux cap,
-// "No conversation found to continue") happens before SessionStart. A death
+// window follows: every known early death (a failed boot, an auth failure)
+// happens before SessionStart. A death
 // while waiting fails at once.
 //
 // The marker is the agent's word: an agent that writes it itself claims
@@ -539,7 +584,7 @@ func waitClaudeReady(ctx context.Context, h harnessCheck, rp claudeReadyProbe, l
 		switch {
 		case err == nil && st == jail.ClaudeReadyYes:
 			if reading, left := recordLeftRunning(ctx, list, name); left {
-				return 0, fmt.Errorf("%w: claude reported its session started, but the hub record left running (%s); its container log in the guest holds the last output", agentrt.ErrAgentDied, reading)
+				return 0, fmt.Errorf("%w: claude reported its session started, but the record left running (%s); its container log in the guest holds the last output", agentrt.ErrAgentDied, reading)
 			}
 			return readyUp, ctx.Err()
 		case err == nil && st == jail.ClaudeReadyNoHook:
@@ -588,7 +633,7 @@ func waitClaudeReady(ctx context.Context, h harnessCheck, rp claudeReadyProbe, l
 			return readyNoSignal, nil
 		}
 		if reading, left := recordLeftRunning(ctx, list, name); left {
-			return 0, fmt.Errorf("%w: the hub record left running (%s) before claude reported its session started, after %s; its container log in the guest holds the last output",
+			return 0, fmt.Errorf("%w: the record left running (%s) before claude reported its session started, after %s; its container log in the guest holds the last output",
 				agentrt.ErrAgentDied, reading, since())
 		}
 		if err := ctx.Err(); err != nil {
@@ -656,10 +701,13 @@ func CheckManagerAfterDetach(ctx context.Context, d Deps, name, project string) 
 		return err
 	}
 	err = fmt.Errorf("up: manager %q is not running after the attach ended: %w — if you did not end it yourself, it died; `lever up` starts it again (the conversation is kept), `lever doctor` shows the manager row", name, err)
-	return withHarnessDeathHint(ctx, d, err, project, name)
+	return withExitHint(ctx, d, err, name)
 }
 
 func checkAfterDetach(ctx context.Context, d Deps, name, project string) error {
+	if d.ManagerVerbs == nil {
+		return errors.New("internal error: the manager's runtime is not wired")
+	}
 	if h, probed := harnessCheckFor(d, name, project); probed {
 		switch r := h.read(ctx); r.state {
 		case harnessAlive:
@@ -674,7 +722,7 @@ func checkAfterDetach(ctx context.Context, d Deps, name, project string) error {
 	}
 	b := d.ManagerLiveRetry.or(defaultManagerLiveRetry)
 	a, err := agentrt.ObserveAgent(ctx, func(c context.Context) ([]agentrt.Agent, error) {
-		return d.Scion.List(c, project)
+		return d.ManagerVerbs.List(c, project)
 	}, name, observeAttempts, b.Interval)
 	switch {
 	case err != nil:

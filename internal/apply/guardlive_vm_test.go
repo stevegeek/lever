@@ -18,7 +18,6 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // TestReadOnlyGuardLiveInRealGuest runs the read-only guard's live check
@@ -26,9 +25,10 @@ import (
 // lever-provisioned guest. Unit tests stub every guest answer; here the
 // guest's own perl, kernel mountinfo and inode numbers meet the parser.
 //
-// Mounts and plan are built as the manager's create and the broker's guard
-// build them. A podman run with the workspace mount, the keep-id mapping, no
-// network and an image of the guest's own binaries stands in for scion.
+// Mounts and plan are built from the manager's spec and as the broker's
+// guard builds them. A podman run with the workspace mount, the keep-id
+// mapping, no network and an image of the guest's own binaries stands in for
+// the manager's container.
 //
 // Gated behind the integration tag and skipped unless LEVER_GUARD_VM_PREFIX
 // is set. tools/test/lima-e2e.sh runs it against its VM; by hand:
@@ -113,7 +113,15 @@ done
 tar -C "$t" -cf - . | podman import - ` + image + ` >/dev/null`)
 
 	run := "podman run -d --pull=never --network=none " + jail.ScionKeepIDUserns + " -v " + jp + ":" + agentrt.ContainerWorkspace
-	for _, v := range managerVolumes(jp, app) {
+	spec := managerSpec(app, jp, "")
+	var vols []agentrt.VolumeMount
+	for _, m := range spec.TreeMounts {
+		vols = append(vols, agentrt.VolumeMount{Source: path.Join(jp, m.Rel), Target: path.Join(agentrt.ContainerWorkspace, m.Rel), ReadOnly: m.ReadOnly})
+	}
+	for _, m := range spec.Shared {
+		vols = append(vols, agentrt.VolumeMount{Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly})
+	}
+	for _, v := range vols {
 		if !safeGuestPath.MatchString(v.Source) || !safeGuestPath.MatchString(v.Target) {
 			t.Fatalf("volume %+v", v)
 		}

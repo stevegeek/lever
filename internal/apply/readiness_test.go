@@ -10,7 +10,6 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 func shortHarnessSettle(t *testing.T, d time.Duration) {
@@ -23,9 +22,10 @@ func shortHarnessSettle(t *testing.T, d time.Duration) {
 // liveGateDeps is a running record with a probe whose answers p scripts,
 // and a long budget Settle: what a gate holds when it never sees the pane.
 func liveGateDeps(p *gateProbe, settle time.Duration) Deps {
-	r := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", initPhase: "running", initContainerStatus: "Up 2 seconds"}
+	r := &fakeManager{name: "hello", initPhase: "running", initContainerStatus: "Up 2 seconds"}
 	return Deps{
-		Scion:            scion.New(r, scion.Options{}),
+		ManagerVerbs:     r,
+		ManagerRecord:    r.record,
 		AgentSession:     p,
 		ContainerRunning: p.ContainerRunning,
 		HarnessWait:      time.Second,
@@ -107,87 +107,33 @@ func TestAttachGateStillRefusesADeath(t *testing.T) {
 	}
 }
 
-// TestPostLiveProbesRunDuringTheSettle: start-manager's warnings run while
-// the window is held; the look after it waits up to a second for the
-// claude-settings read.
-func TestPostLiveProbesRunDuringTheSettle(t *testing.T) {
-	shortHarnessSettle(t, 5*time.Millisecond)
-	app, f := newObserveFirstApp(t)
-	read := make(chan struct{})
-	var readBeforeConfirm bool
-	p := &gateProbe{alive: []harnessAnswer{{alive: true}}}
-	p.onAlive = func(call int) {
-		if call != 2 {
-			return
+// TestKeptManagerWarningsAfterTheGate: over a manager apply kept running,
+// the warnings about a config changed since its start are logged once the
+// gate passed; over one it started, none run (the start applied the config).
+func TestKeptManagerWarningsAfterTheGate(t *testing.T) {
+	for _, c := range []struct {
+		phase string
+		warn  bool
+	}{{"running", true}, {"suspended", false}, {"", false}} {
+		app, _ := newObserveFirstApp(t)
+		app.Manager.ClaudeSettings = config.ClaudeSettings{AutoCompactWindow: 400000}
+		p := &gateProbe{alive: []harnessAnswer{{alive: true}}}
+		sink := &logSink{}
+		deps, fm := gateDeps(p)
+		fm.initPhase = c.phase
+		deps.Log = sink.logf
+		reads := 0
+		deps.ReadClaudeSettings = func(context.Context, string) (jail.ClaudeDelivered, error) {
+			reads++
+			return jail.ClaudeDelivered{AutoCompactWindow: 200000}, nil
 		}
-		select {
-		case <-read:
-			readBeforeConfirm = true
-		case <-time.After(time.Second):
+		if err := runApply(app, deps); err != nil {
+			t.Fatalf("%q: Run: %v", c.phase, err)
 		}
-	}
-	sink := &logSink{}
-	deps, _ := gateDeps(p)
-	deps.Scion = scion.New(&agentLifecycleRunner{FakeRunner: f, slug: "hello", liveWhenContainer: "Up 2 seconds"}, scion.Options{})
-	deps.Log = sink.logf
-	deps.ReadClaudeSettings = func(context.Context, string) (jail.ClaudeDelivered, error) {
-		close(read)
-		return jail.ClaudeDelivered{AutoCompactWindow: 200000}, nil
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if !readBeforeConfirm {
-		t.Fatal("the claude-settings probe ran after the settle window, not during it")
-	}
-	if !strings.Contains(strings.Join(sink.lines, "\n"), "runs with claude settings window 200000") {
-		t.Fatalf("the probe's warning was not logged: %q", sink.lines)
-	}
-}
-
-// TestPostLiveWarningsAreDroppedOnAFailedStart: a manager that dies in the
-// window gets its death reported, not warnings about its settings.
-func TestPostLiveWarningsAreDroppedOnAFailedStart(t *testing.T) {
-	shortHarnessSettle(t, 5*time.Millisecond)
-	app, f := newObserveFirstApp(t)
-	p := &gateProbe{
-		alive:   []harnessAnswer{{alive: true}, {alive: false}},
-		running: []runningAnswer{{up: false}},
-	}
-	sink := &logSink{}
-	deps, _ := gateDeps(p)
-	deps.Scion = scion.New(&agentLifecycleRunner{FakeRunner: f, slug: "hello", liveWhenContainer: "Up 2 seconds"}, scion.Options{})
-	deps.Log = sink.logf
-	deps.ReadClaudeSettings = func(context.Context, string) (jail.ClaudeDelivered, error) {
-		return jail.ClaudeDelivered{AutoCompactWindow: 200000}, nil
-	}
-	err := runApply(app, deps)
-	if !errors.Is(err, agentrt.ErrAgentDied) {
-		t.Fatalf("want ErrAgentDied, got %v", err)
-	}
-	for _, l := range sink.lines {
-		if strings.Contains(l, "claude settings") {
-			t.Fatalf("a warning about a manager that did not come up: %q", l)
+		warned := strings.Contains(strings.Join(sink.lines, "\n"), "runs with claude settings window 200000")
+		if warned != c.warn || (reads > 0) != c.warn {
+			t.Fatalf("%q: warned %v after %d reads, want %v: %q", c.phase, warned, reads, c.warn, sink.lines)
 		}
-	}
-}
-
-// TestPostLiveFinishRunsUnstartedProbes: a gate that never called the hook
-// still gets the probes after it.
-func TestPostLiveFinishRunsUnstartedProbes(t *testing.T) {
-	sink := &logSink{}
-	app := &config.App{Name: "assistant", Manager: config.Manager{ClaudeSettings: config.ClaudeSettings{AutoCompactWindow: 400000}}}
-	r := &run{app: app, d: Deps{Log: sink.logf, ReadClaudeSettings: func(context.Context, string) (jail.ClaudeDelivered, error) {
-		return jail.ClaudeDelivered{AutoCompactWindow: 200000}, nil
-	}}}
-	p := r.startPostLive(context.Background(), "/lever/proj")
-	p.abandon() // never started: nothing runs
-	if len(sink.lines) != 0 {
-		t.Fatalf("abandon ran probes: %q", sink.lines)
-	}
-	p.finish()
-	if len(sink.lines) != 1 || !strings.Contains(sink.lines[0], "window 200000") {
-		t.Fatalf("finish: %q", sink.lines)
 	}
 }
 
@@ -211,13 +157,13 @@ func TestCheckManagerAfterDetach(t *testing.T) {
 		}
 	}
 	// No probe: the record decides.
-	dead := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", initPhase: "error", initContainerStatus: "Exited (1) 2 seconds ago"}
-	d := Deps{Scion: scion.New(dead, scion.Options{}), ManagerLiveRetry: RetryBudget{Attempts: 1, Interval: time.Millisecond}}
-	if err := CheckManagerAfterDetach(context.Background(), d, "hello", "/lever"); !errors.Is(err, agentrt.ErrAgentDied) {
-		t.Fatalf("error record: %v", err)
+	dead := &fakeManager{name: "hello", initPhase: "error", initContainerStatus: "Exited (70) 2 seconds ago", exitCode: 70}
+	d := Deps{ManagerVerbs: dead, ManagerLiveRetry: RetryBudget{Attempts: 1, Interval: time.Millisecond}}
+	if err := CheckManagerAfterDetach(context.Background(), d, "hello", "/lever"); !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "tmux server ended") {
+		t.Fatalf("error record: %v, want the death with the exit hint", err)
 	}
-	listFails := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", listErr: errors.New("hub down")}
-	d = Deps{Scion: scion.New(listFails, scion.Options{}), ManagerLiveRetry: RetryBudget{Attempts: 1, Interval: time.Millisecond}}
+	listFails := &fakeManager{name: "hello", listErr: errors.New("podman hung")}
+	d = Deps{ManagerVerbs: listFails, ManagerLiveRetry: RetryBudget{Attempts: 1, Interval: time.Millisecond}}
 	if err := CheckManagerAfterDetach(context.Background(), d, "hello", "/lever"); err != nil {
 		t.Fatalf("no evidence must say nothing: %v", err)
 	}
@@ -227,8 +173,8 @@ func TestApplyAttachEndsStartManagerAtThePane(t *testing.T) {
 	shortHarnessSettle(t, time.Minute)
 	app, f := newObserveFirstApp(t)
 	p := &gateProbe{alive: []harnessAnswer{{alive: true}}}
+	_ = f
 	deps, _ := gateDeps(p)
-	deps.Scion = scion.New(&agentLifecycleRunner{FakeRunner: f, slug: "hello", liveWhenContainer: "Up 2 seconds"}, scion.Options{})
 	deps.ManagerLiveRetry.Settle = time.Minute
 	if err := Run(context.Background(), app, fillDeps(deps), PlanOpts{Attach: true}); err != nil {
 		t.Fatalf("Run: %v", err)

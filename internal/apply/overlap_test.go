@@ -178,18 +178,15 @@ func TestImageLoadFailureStopsTheRunBeforeScionServer(t *testing.T) {
 	}
 }
 
-// The hub kept running and its fake runtime broker never reports online, so
-// start-manager makes its own runtime-broker wait and that call shows when
-// it began.
+// start-manager waits for both lanes: the manager's image and the broker
+// that enrols it.
 func TestStartManagerWaitsForTheImagesAndTheBroker(t *testing.T) {
 	var warmed, healthy atomic.Bool
-	var mu sync.Mutex
-	var ready []bool // per WaitBrokerReady call; start-manager's is the last
-	_, f := newObserveFirstApp(t)
-	keptHub(f, helloApp(""))
+	var ready atomic.Bool
+	fm := newFakeManager("hello", "")
+	fm.onList = func(*fakeManager) { ready.Store(warmed.Load() && healthy.Load()) }
 	_, err := runWithProgress(t, Deps{
-		Scion:      scion.New(&agentLifecycleRunner{FakeRunner: f, slug: "hello"}, scion.Options{}),
-		HubAuthEnv: testHubAuthEnv(),
+		ManagerVerbs: fm,
 		WarmImage: func(context.Context, string) error {
 			time.Sleep(20 * time.Millisecond)
 			warmed.Store(true)
@@ -200,44 +197,12 @@ func TestStartManagerWaitsForTheImagesAndTheBroker(t *testing.T) {
 			healthy.Store(true)
 			return nil
 		},
-		WaitBrokerReady: func(context.Context, string) (bool, error) {
-			mu.Lock()
-			ready = append(ready, warmed.Load() && healthy.Load())
-			mu.Unlock()
-			return false, nil
-		},
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(ready) != 2 || !ready[1] {
-		t.Fatalf("runtime-broker waits (lanes done at each) = %v; want two, start-manager's after the image warm-up and the broker health check", ready)
-	}
-}
-
-// With the lanes running, the scion-server step's online answer still
-// carries to start-manager (no lane step restarts the hub), so the runtime
-// broker is asked about only once.
-func TestRuntimeBrokerSeenOnlineSkipsStartManagersWait(t *testing.T) {
-	var mu sync.Mutex
-	var projects []string
-	_, err := runWithProgress(t, Deps{
-		WarmImage: func(context.Context, string) error {
-			time.Sleep(20 * time.Millisecond)
-			return nil
-		},
-		WaitBrokerReady: func(_ context.Context, project string) (bool, error) {
-			mu.Lock()
-			projects = append(projects, project)
-			mu.Unlock()
-			return true, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(projects) != 0 {
-		t.Fatalf("WaitBrokerReady calls = %q; want none after the scion-server step's hard wait", projects)
+	if !ready.Load() || fm.called() != "start()" {
+		t.Fatalf("lanes done at start-manager's first look: %v; verbs %q", ready.Load(), fm.called())
 	}
 }
 
@@ -449,8 +414,6 @@ func TestBrokerOnlyPlanMintsAfterTheBroker(t *testing.T) {
 			ok.Store(started.Load())
 			return BootstrapMaterial{Ticket: "t"}, nil
 		},
-		// The broker-only VM has no scion to answer the role check.
-		VerifyAgentRole: func(context.Context, string, string) error { return errors.New("no scion in the jail") },
 	})
 	if err := Run(context.Background(), app, d, PlanOpts{BrokerOnly: true}); err != nil {
 		t.Fatalf("Run: %v", err)

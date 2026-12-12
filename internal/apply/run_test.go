@@ -3,25 +3,19 @@ package apply
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/scion/layout"
@@ -45,8 +39,23 @@ func fillDeps(d Deps) Deps {
 	if d.ManagerLiveRetry == (RetryBudget{}) {
 		d.ManagerLiveRetry = RetryBudget{Attempts: 15, Interval: time.Millisecond}
 	}
-	if d.PhaseSettleRetry == (RetryBudget{}) {
-		d.PhaseSettleRetry = RetryBudget{Attempts: 5, Interval: time.Millisecond}
+	if d.StartingWait == (RetryBudget{}) {
+		d.StartingWait = RetryBudget{Attempts: 5, Interval: time.Millisecond}
+	}
+	if d.Scion == nil {
+		d.Scion = scion.New(scionOKRunner(), scion.Options{})
+	}
+	if d.ManagerVerbs == nil {
+		fm := newFakeManager("hello", "")
+		d.ManagerVerbs, d.ManagerRecord = fm, fm.record
+	}
+	if d.ManagerRecord == nil {
+		if fm, ok := d.ManagerVerbs.(*fakeManager); ok {
+			d.ManagerRecord = fm.record
+		}
+	}
+	if d.StageManagerTicket == nil {
+		d.StageManagerTicket = func(context.Context, BootstrapMaterial) error { return nil }
 	}
 	if d.LoadImage == nil {
 		d.LoadImage = func(context.Context, string) error { return nil }
@@ -98,9 +107,6 @@ func fillDeps(d Deps) Deps {
 	if d.EnsureScionTelemetry == nil {
 		d.EnsureScionTelemetry = func(context.Context) (bool, error) { return false, nil }
 	}
-	if d.EnsureAgentTemplate == nil {
-		d.EnsureAgentTemplate = func(context.Context, string) (bool, error) { return false, nil }
-	}
 	if d.StartRemoteProxy == nil {
 		d.StartRemoteProxy = func(context.Context) error { return nil }
 	}
@@ -134,9 +140,6 @@ func fillDeps(d Deps) Deps {
 	if d.EnsureAgentRoleCeiling == nil {
 		d.EnsureAgentRoleCeiling = func(context.Context, string) error { return nil }
 	}
-	if d.VerifyAgentRole == nil {
-		d.VerifyAgentRole = func(context.Context, string, string) error { return nil }
-	}
 	if d.Log == nil {
 		d.Log = func(string, ...any) {}
 	}
@@ -163,62 +166,6 @@ func spentLatchMint(t *testing.T, tree string) func(context.Context) (BootstrapM
 // script, not consume or corrupt the observe-first fakes' state.
 func isObserveList(args []string) bool {
 	return len(args) > 0 && args[0] == "list" && !slices.Contains(args, "--all")
-}
-
-// flakyStartRunner fails the first startFails `scion start` calls with the
-// runtime-broker-unavailable error (the registration race). Its first observe
-// List reports the slug absent so the create path is taken; later ones report
-// it running so the post-start verify converges.
-type flakyStartRunner struct {
-	*proc.FakeRunner
-	slug       string
-	startFails int
-	startCalls int
-	listCalls  int
-}
-
-func (r *flakyStartRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if name == "scion" {
-		if isObserveList(args) {
-			return absentThenRunningList(r.FakeRunner, &r.listCalls, r.slug, proc.Call{Name: name, Args: args, Env: env, Dir: dir})
-		}
-		hasStart, hasServer, isProbe := false, false, false
-		for _, a := range args {
-			if a == "start" {
-				hasStart = true
-			}
-			if a == "server" {
-				hasServer = true
-			}
-			// `scion start --help` is the agent-role capability probe
-			// (Client.roleFlagSupported), not an agent start.
-			if a == "--help" {
-				isProbe = true
-			}
-		}
-		if isProbe {
-			// Answer as a scion WITHOUT --role, matching the pins lever can fetch.
-			return proc.Result{Stdout: "Flags:\n      --harness-auth string   Override auth method\n"}, nil
-		}
-		if hasStart && !hasServer { // agent start, not `scion server start`
-			r.startCalls++
-			if r.startCalls <= r.startFails {
-				// Client.run builds its error from Stdout+Stderr, so the marker must
-				// live there, not just in the Go error.
-				return proc.Result{Code: 1, Stderr: "no_runtime_broker: No runtime brokers available for this project"}, fmt.Errorf("exit status 1")
-			}
-		}
-	}
-	return r.FakeRunner.RunIn(ctx, dir, env, name, args...)
-}
-
-func (r *flakyStartRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
-}
-
-// RunStdin is the manager start's path: it always carries inline config.
-func (r *flakyStartRunner) RunStdin(ctx context.Context, _ io.Reader, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
 }
 
 // alreadyUpRunner simulates a fully-up instance on re-apply: `scion server
@@ -482,1093 +429,42 @@ func newObserveFirstApp(t *testing.T) (*config.App, *proc.FakeRunner) {
 	return app, f
 }
 
-// TestStartManagerObserveFirstCreatesWhenAbsent: an absent record is created,
-// not resumed or deleted. It also pins `manager.model` on the create argv:
-// scion resume has no --model, so create is the only path that carries it.
-func TestStartManagerObserveFirstCreatesWhenAbsent(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	app.Manager.Model = "claude-opus-5"
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"} // initPhase "" == absent
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1", r.startCalls)
-	}
-	if r.resumeCalls != 0 || r.deleteCalls != 0 {
-		t.Errorf("resumeCalls=%d deleteCalls=%d, want 0/0 (absent record must CREATE, not resume/delete)", r.resumeCalls, r.deleteCalls)
-	}
-	if !sawScionCall(f, "-- hello") || !sawScionCall(f, "--model claude-opus-5") {
-		t.Errorf("manager create must carry the configured model; argv=%q", joinedCalls(f))
-	}
-}
-
-// TestStartManagerObserveFirstResumesSuspended: a suspended record must be
-// resumed (conversation restored), never blind-started (which would 409).
-func TestStartManagerObserveFirstResumesSuspended(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.resumeCalls != 1 {
-		t.Errorf("resumeCalls = %d, want 1", r.resumeCalls)
-	}
-	if r.startCalls != 0 {
-		t.Errorf("startCalls = %d, want 0 (suspended record must RESUME, not blind-start)", r.startCalls)
-	}
-}
-
-// TestStartManagerObserveFirstResumesStopped: `scion resume` covers stopped
-// records as well as suspended ones.
-func TestStartManagerObserveFirstResumesStopped(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "stopped", initContainerStatus: "stopped"}
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.resumeCalls != 1 {
-		t.Errorf("resumeCalls = %d, want 1", r.resumeCalls)
-	}
-	if r.startCalls != 0 {
-		t.Errorf("startCalls = %d, want 0 (stopped record must RESUME, not blind-start)", r.startCalls)
-	}
-}
-
-// TestStartManagerCreateOverAResumableRecordResumesIt: a create over a
-// record the observe step missed is refused 409 agent_exists_resumable from
-// scion d34ffbc1 on (its text also says "already exists"). lever observes
-// again and resumes the record rather than read the refusal as success.
-func TestStartManagerCreateOverAResumableRecordResumesIt(t *testing.T) {
-	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted} {
-		t.Run(phase, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", startRevealsPhase: phase,
-				startErr: errors.New(`failed to start agent via Hub: agent_exists_resumable: agent "hello" already exists (phase: ` + phase + `); run 'scion resume hello' to resume it, delete it, or use another name (status: 409)`)}
-			if err := runApply(app, Deps{Scion: scion.New(r, scion.Options{})}); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if r.startCalls != 1 || r.resumeCalls != 1 || r.deleteCalls != 0 {
-				t.Fatalf("start %d resume %d delete %d, want 1/1/0", r.startCalls, r.resumeCalls, r.deleteCalls)
-			}
-		})
-	}
-}
-
-// TestStartManagerCreateOverAResumableRecordThatMovesFails: when the second
-// look does not find a record to resume, lever says so and starts nothing.
-func TestStartManagerCreateOverAResumableRecordThatMovesFails(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello",
-		startErr: errors.New(`failed to start agent via Hub: agent_exists_resumable: agent "hello" already exists (phase: stopped); run 'scion resume hello' to resume it, delete it, or use another name (status: 409)`)}
-	err := runApply(app, Deps{Scion: scion.New(r, scion.Options{})})
-	testutil.WantErrContaining(t, err, "first look missed", "lever up")
-	if r.resumeCalls != 0 || r.deleteCalls != 0 {
-		t.Fatalf("resume %d delete %d, want 0/0", r.resumeCalls, r.deleteCalls)
-	}
-}
-
-// TestStartManagerObserveFirstNoOpWhenRunning: a live record needs neither
-// Start nor Resume.
-func TestStartManagerObserveFirstNoOpWhenRunning(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	// containerStatus carries podman's status text ("Up 6 seconds"), not a
-	// canonical "running"; the liveness gate must accept it.
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 6 seconds"}
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.startCalls != 0 || r.resumeCalls != 0 {
-		t.Errorf("startCalls=%d resumeCalls=%d, want 0/0 (an already-running manager is a pure no-op)", r.startCalls, r.resumeCalls)
-	}
-}
-
-// TestStartManagerRunningRecordButDeadContainerFailsLoud proves the no-op
-// branch still runs the liveness verify: a record reporting Phase=="running"
-// whose ContainerStatus never comes up (the harness died) must fail loudly,
-// not silently pass just because the switch took the no-op path.
-func TestStartManagerRunningRecordButDeadContainerFailsLoud(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "stopped"}
-	deps := Deps{
-		ManagerLiveRetry: fastRetry(3),
-		Scion:            scion.New(r, scion.Options{}),
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, `phase "running"`, `container "stopped"`)
-	if r.startCalls != 0 || r.resumeCalls != 0 {
-		t.Errorf("startCalls=%d resumeCalls=%d, want 0/0 (the no-op branch must not start/resume)", r.startCalls, r.resumeCalls)
-	}
-}
-
-// TestStartManagerResumeFailsKeepsTheManager: a failed resume refuses. The
-// record and its conversation stay; nothing is deleted or created, since
-// discarding a session is `up --fresh`, which the error names. The error is
-// non-transient, so it must not be retried (resumeCalls == 1).
-func TestStartManagerResumeFailsKeepsTheManager(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		initPhase: "suspended", initContainerStatus: "stopped",
-		resumeErr: fmt.Errorf("cannot resume agent 'hello': agent does not exist"),
-	}
-	var logged logSink
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		Log:   logged.logf,
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "resume of the manager failed", "agent does not exist", "did NOT delete", "lever up --fresh")
-	// The exit code is what a script reads; lever's own sentences come
-	// before the hub's words, which only follow "Cause:".
-	var ee *cli.ExitError
-	if !errors.As(err, &ee) || ee.Code != cli.ExitManagerResumeFailed {
-		t.Fatalf("a failed resume must exit %d: %v", cli.ExitManagerResumeFailed, err)
-	}
-	if msg := err.Error(); strings.Index(msg, "did NOT delete") > strings.Index(msg, "Cause:") || strings.Index(msg, "agent does not exist") < strings.Index(msg, "Cause:") {
-		t.Fatalf("the hub's text must come last, after \"Cause:\": %q", msg)
-	}
-	if r.resumeCalls != 1 {
-		t.Errorf("resumeCalls = %d, want 1", r.resumeCalls)
-	}
-	if r.deleteCalls != 0 || r.startCalls != 0 {
-		t.Errorf("deleteCalls=%d startCalls=%d, want 0/0: a failed resume must keep the record", r.deleteCalls, r.startCalls)
-	}
-	for _, l := range logged.lines {
-		if strings.Contains(l, "FRESH") {
-			t.Fatalf("logged a fresh start: %q", l)
-		}
-	}
-}
-
-// TestStartManagerResumeRefusedByHubKeepsTheManager: a resume the hub refuses
-// (scion answers 409 "already exists" to a user token without
-// agent:lifecycle; a 403 is the same class) says nothing about the manager's
-// state, so start-manager fails without deleting it and names the fix.
-func TestStartManagerResumeRefusedByHubKeepsTheManager(t *testing.T) {
-	for _, refusal := range []string{
-		`failed to start agent via Hub: conflict: agent "hello" already exists in this project (status: 409)`,
-		`failed to start agent via Hub: forbidden: Missing required scope: agent:lifecycle (status: 403)`,
-	} {
-		app, f := newObserveFirstApp(t)
-		r := &agentLifecycleRunner{
-			FakeRunner: f, slug: "hello",
-			initPhase: "stopped", initContainerStatus: "stopped",
-			resumeErr: errors.New(refusal),
-		}
-		var logged logSink
-		err := runApply(app, Deps{Scion: scion.New(r, scion.Options{}), Log: logged.logf})
-		if err == nil {
-			t.Fatalf("%s: apply succeeded, want it to stop", refusal)
-		}
-		if r.deleteCalls != 0 || r.startCalls != 0 {
-			t.Fatalf("%s: deleteCalls=%d startCalls=%d, want 0 (the manager must be kept)", refusal, r.deleteCalls, r.startCalls)
-		}
-		if !strings.Contains(err.Error(), "lever kept the manager") || !strings.Contains(err.Error(), "agent:lifecycle") {
-			t.Fatalf("error %q does not say the manager was kept and why", err)
-		}
-		// A refusal is not the resume-failed case: its own exit code, and
-		// none of that case's wording (--fresh is the wrong answer to it).
-		var ee *cli.ExitError
-		if !errors.As(err, &ee) || ee.Code != cli.ExitHubRefusedResume || strings.Contains(err.Error(), "did NOT delete the manager") {
-			t.Fatalf("a hub refusal must exit %d and not read as resume-failed: %v", cli.ExitHubRefusedResume, err)
-		}
-		for _, l := range logged.lines {
-			if strings.Contains(l, "FRESH") {
-				t.Fatalf("logged a fresh start: %q", l)
-			}
-		}
-	}
-}
-
-// TestStartManagerResumeRetriesOnBrokerUnavailableThenSucceeds: `scion
-// resume` shares Start's runtime-broker registration race, so a
-// broker-unavailable resume must be retried on the BrokerStartRetry budget; a
-// transient blip must never destroy a resumable conversation.
-func TestStartManagerResumeRetriesOnBrokerUnavailableThenSucceeds(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		initPhase: "suspended", initContainerStatus: "stopped",
-		// scion resume's own transient wording (singular "broker").
-		resumeErr:              fmt.Errorf("cannot resume agent: no runtime broker available"),
-		resumeFailsThenSucceed: 2,
-	}
-	var logged logSink
-	deps := Deps{
-		BrokerStartRetry: fastRetry(5),
-		Scion:            scion.New(r, scion.Options{}),
-		Log:              logged.logf,
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run should succeed once the broker race resolves within the retry budget: %v", err)
-	}
-	if r.resumeCalls != 3 {
-		t.Fatalf("resumeCalls = %d, want 3 (2 transient failures + 1 success)", r.resumeCalls)
-	}
-	if r.deleteCalls != 0 || r.startCalls != 0 {
-		t.Errorf("deleteCalls=%d startCalls=%d, want 0/0 — a resume that eventually succeeds must NOT delete/recreate (conversation preserved)", r.deleteCalls, r.startCalls)
-	}
-	if len(logged.lines) != 0 {
-		t.Errorf("no loud recovery log expected when resume eventually succeeds, got %+v", logged.lines)
-	}
-}
-
-// TestStartManagerResumeBrokerUnavailableExhaustsRetriesThenRefuses: if the
-// broker race never resolves within the retry budget, start-manager errors
-// and keeps the record; it neither hangs nor discards a conversation over a
-// late runtime broker.
-func TestStartManagerResumeBrokerUnavailableExhaustsRetriesThenRefuses(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		initPhase: "suspended", initContainerStatus: "stopped",
-		resumeErr: fmt.Errorf("cannot resume agent: no runtime broker available"),
-	}
-	var logged logSink
-	deps := Deps{
-		BrokerStartRetry: fastRetry(3),
-		Scion:            scion.New(r, scion.Options{}),
-		Log:              logged.logf,
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "no runtime broker available", "did NOT delete")
-	if r.resumeCalls != 3 {
-		t.Fatalf("resumeCalls = %d, want 3 (the full retry budget burned)", r.resumeCalls)
-	}
-	if r.deleteCalls != 0 || r.startCalls != 0 {
-		t.Errorf("deleteCalls=%d startCalls=%d, want 0/0 (the record is kept)", r.deleteCalls, r.startCalls)
-	}
-}
-
-// TestIsBrokerUnavailable pins the transient runtime-broker wordings that must
-// be retried during start-manager, including the cold-VM "deadline exceeded".
-func TestIsBrokerUnavailable(t *testing.T) {
-	transient := []string{
-		"No runtime brokers available",
-		"cannot resume agent: no runtime broker available",
-		"error: no_runtime_broker",
-		"context deadline exceeded",
-		"Post \"http://hub\": context deadline exceeded",
-	}
-	for _, s := range transient {
-		if !scion.IsBrokerUnavailable(fmt.Errorf("%s", s)) {
-			t.Errorf("scion.IsBrokerUnavailable(%q) = false, want true (transient)", s)
-		}
-	}
-	for _, s := range []string{
-		"authentication failed", "project not found", "permission denied",
-		"invalid deadline configured", // "deadline" without "exceeded" must NOT match
-	} {
-		if scion.IsBrokerUnavailable(fmt.Errorf("%s", s)) {
-			t.Errorf("scion.IsBrokerUnavailable(%q) = true, want false (real failure)", s)
-		}
-	}
-	if scion.IsBrokerUnavailable(nil) {
-		t.Error("scion.IsBrokerUnavailable(nil) = true, want false")
-	}
-}
-
-// TestStartManagerObserveListRetriesOnTransientThenSucceeds: the observe List
-// is start-manager's first hub call, so on a cold VM it can hit the broker
-// registration window ("deadline exceeded"). It must ride the same bounded
-// retry as Start/Resume. The record is already running so only the observe
-// retry is exercised.
-func TestStartManagerObserveListRetriesOnTransientThenSucceeds(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		initPhase: "running", initContainerStatus: "Up 3 seconds",
-		listErr:              fmt.Errorf("Get \"http://hub/agents\": context deadline exceeded"),
-		listFailsThenSucceed: 2,
-	}
-	deps := Deps{
-		BrokerStartRetry: fastRetry(5),
-		Scion:            scion.New(r, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("a transient observe-List blip must be retried, not fail the apply: %v", err)
-	}
-	if r.startCalls != 0 || r.resumeCalls != 0 {
-		t.Errorf("startCalls=%d resumeCalls=%d, want 0/0 (already-running record is a no-op once observed)", r.startCalls, r.resumeCalls)
-	}
-	if r.listCalls < 3 {
-		t.Errorf("listCalls = %d, want >= 3 (2 retried failures + success)", r.listCalls)
-	}
-}
-
 // keptHub answers the hub probe with a hub started as lever starts it for
 // app, so the scion-server step keeps it and only looks at its broker.
 func keptHub(f *proc.FakeRunner, app *config.App) {
 	scriptRunningHub(f, runningHubOut(42, matchingHubArgv(app), testHubAuthEnv()))
 }
 
-// TestStartManagerWaitsForBrokerReadyBeforeActing: on a hub that kept
-// running with no online runtime broker, the readiness gate must run before
-// the observe/create, or it races the broker's async registration.
-func TestStartManagerWaitsForBrokerReadyBeforeActing(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	keptHub(f, app)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"} // absent record → create
-	var waitCalls, startCallsAtGate int
-	deps := Deps{
-		Scion:      scion.New(r, scion.Options{}),
-		HubAuthEnv: testHubAuthEnv(),
-		WaitBrokerReady: func(ctx context.Context, project string) (bool, error) {
-			if project == "global" {
-				return false, nil // the kept hub's broker is not online
-			}
-			waitCalls++
-			startCallsAtGate = r.startCalls
-			return true, nil
-		},
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if waitCalls != 1 {
-		t.Errorf("WaitBrokerReady calls = %d, want 1", waitCalls)
-	}
-	if startCallsAtGate != 0 {
-		t.Errorf("start ran (%d) before the readiness gate — the gate must precede any action", startCallsAtGate)
-	}
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1 (absent record creates, after the gate)", r.startCalls)
-	}
-}
-
-// When the scion-server step saw the broker online after its start,
-// start-manager does not wait for it a second time in the same run.
-func TestStartManagerSkipsTheBrokerWaitWhenScionServerSawItOnline(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"}
-	var waits []string
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		WaitBrokerReady: func(_ context.Context, project string) (bool, error) {
-			waits = append(waits, project)
-			return true, nil
-		},
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(waits) != 0 {
-		t.Fatalf("soft waits = %q, want none: scion-server's hard wait saw it", waits)
-	}
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1", r.startCalls)
-	}
-}
-
-// TestStartManagerBrokerReadyErrorAbortsBeforeActing: a gate error (only ctx
-// cancellation; the gate is otherwise fail-soft) aborts start-manager before
-// it touches any record.
-func TestStartManagerBrokerReadyErrorAbortsBeforeActing(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	keptHub(f, app)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"}
-	deps := Deps{
-		Scion:      scion.New(r, scion.Options{}),
-		HubAuthEnv: testHubAuthEnv(),
-		WaitBrokerReady: func(ctx context.Context, project string) (bool, error) {
-			if project == "global" {
-				return false, nil // the kept hub's broker is not online
-			}
-			return false, context.Canceled
-		},
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "start-manager: waiting for runtime broker")
-	if r.startCalls != 0 || r.resumeCalls != 0 {
-		t.Errorf("startCalls=%d resumeCalls=%d, want 0/0 (no action when the gate errors)", r.startCalls, r.resumeCalls)
-	}
-}
-
-// TestStartManagerLivenessNeverGreenAfterCreate: `scion start` can report
-// success for a container that never comes up. The liveness verify must fail
-// with the last observed phase/container rather than trust the exit code.
-func TestStartManagerLivenessNeverGreenAfterCreate(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		liveWhenContainer: "stopped", // Start "succeeds" but the container never lives
-	}
-	deps := Deps{
-		ManagerLiveRetry: fastRetry(3),
-		Scion:            scion.New(r, scion.Options{}),
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "did not come up", `container "stopped"`)
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1 (Start itself must still have been attempted)", r.startCalls)
-	}
-}
-
-// TestStartManagerErrorPhaseForcedResumeFailsKeepsTheManager: a crashed
-// manager (phase "error") gets `resume --force`; when that fails too, the
-// apply errors and the record and its conversation stay.
-func TestStartManagerErrorPhaseForcedResumeFailsKeepsTheManager(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "error", initContainerStatus: "stopped",
-		resumeErr: fmt.Errorf("container state corrupt")}
-	var logged logSink
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		Log:   logged.logf,
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "resume --force of the manager failed", "container state corrupt", "did NOT delete", "lever up --fresh")
-	if r.resumeForceCalls != 1 {
-		t.Errorf("resumeForceCalls = %d, want 1 (error phase must TRY resume --force)", r.resumeForceCalls)
-	}
-	if r.deleteCalls != 0 || r.startCalls != 0 {
-		t.Errorf("deleteCalls=%d startCalls=%d, want 0/0 (the record is kept)", r.deleteCalls, r.startCalls)
-	}
-	for _, l := range logged.lines {
-		if strings.Contains(l, "FRESH") {
-			t.Fatalf("logged a fresh start: %q", l)
-		}
-	}
-}
-
-// TestStartManagerErrorPhaseForcedResumeRecovers: an error-phase record is
-// re-ticketed and `resume --force`d; when that succeeds the conversation
-// survives, with no delete, create or loss notice.
-func TestStartManagerErrorPhaseForcedResumeRecovers(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "error", initContainerStatus: "stopped"}
-	var logged logSink
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		Log:   logged.logf,
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.resumeForceCalls != 1 {
-		t.Errorf("resumeForceCalls = %d, want 1", r.resumeForceCalls)
-	}
-	if r.deleteCalls != 0 || r.startCalls != 0 {
-		t.Errorf("deleteCalls=%d startCalls=%d, want 0/0 (forced resume succeeded — the conversation must survive)", r.deleteCalls, r.startCalls)
-	}
-	for _, l := range logged.lines {
-		if strings.Contains(l, "previous session lost") {
-			t.Fatalf("no loss notice expected on successful forced resume, got %q", l)
-		}
-	}
-}
-
-// TestStartManagerResumeFailButHealerRecovered: apply's resume fails but
-// re-observation shows the record running, because the broker's auto-re-enrol
-// healer bounced it concurrently. Apply must not delete and recreate, which
-// would destroy the conversation the healer restored.
-func TestStartManagerResumeFailButHealerRecovered(t *testing.T) {
-	for _, phase := range []string{"error", "suspended"} {
-		t.Run(phase, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: phase, initContainerStatus: "stopped",
-				resumeErr:                  fmt.Errorf("verb conflict: agent transition in flight"),
-				healerRecoversOnResumeFail: true}
-			var logged logSink
-			deps := Deps{
-				Scion: scion.New(r, scion.Options{}),
-				Log:   logged.logf,
-			}
-			if err := runApply(app, deps); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if r.deleteCalls != 0 || r.startCalls != 0 {
-				t.Errorf("deleteCalls=%d startCalls=%d, want 0/0 (record is running — the healer recovered it, apply must keep the session)", r.deleteCalls, r.startCalls)
-			}
-			if len(logged.lines) != 1 || !strings.Contains(logged.lines[0], "recovered concurrently") {
-				t.Fatalf("expected one 'recovered concurrently' log line, got %+v", logged.lines)
-			}
-			for _, l := range logged.lines {
-				if strings.Contains(l, "previous session lost") {
-					t.Fatalf("no loss notice when the record survived, got %q", l)
-				}
-			}
-		})
-	}
-}
-
-// TestStartManagerTransitionalPhaseSettlesThenConverges: a record caught
-// mid-transition (a concurrent `lever stop`, or an interrupted `up`) is polled
-// until scion settles it, and converge acts on the settled phase.
-func TestStartManagerTransitionalPhaseSettlesThenConverges(t *testing.T) {
-	cases := []struct {
-		name, from, to, toContainer       string
-		wantStart, wantResume, wantDelete int
-	}{
-		{"starting settles running: no-op", "starting", "running", "Up 2 seconds", 0, 0, 0},
-		{"stopping settles suspended: resume", "stopping", "suspended", "stopped", 0, 1, 0},
-		{"created settles stopped: resume", "created", "stopped", "stopped", 0, 1, 0},
-		{"provisioning vanishes: create", "provisioning", "", "", 1, 0, 0},
-		// "resumed" is scion's local-runtime interim status after a resume,
-		// held until the container's sciontool reports "running" (observed
-		// for 16s).
-		{"resumed settles running: no-op", "resumed", "running", "Up 2 seconds", 0, 0, 0},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: tc.from, initContainerStatus: "",
-				settleAfterLists: 3, settlePhase: tc.to, settleContainer: tc.toContainer}
-			var logged logSink
-			deps := Deps{
-				Scion: scion.New(r, scion.Options{}),
-				Log:   logged.logf,
-			}
-			if err := runApply(app, deps); err != nil {
-				t.Fatalf("a %q record that settles to %q must converge, not fail: %v", tc.from, tc.to, err)
-			}
-			if r.startCalls != tc.wantStart || r.resumeCalls != tc.wantResume || r.deleteCalls != tc.wantDelete {
-				t.Fatalf("start/resume/delete = %d/%d/%d, want %d/%d/%d", r.startCalls, r.resumeCalls, r.deleteCalls, tc.wantStart, tc.wantResume, tc.wantDelete)
-			}
-			if r.listCalls < 4 {
-				t.Errorf("listCalls = %d, want >= 4 (the transitional record must be re-observed until it settles)", r.listCalls)
-			}
-			for _, l := range logged.lines {
-				if strings.Contains(l, "previous session lost") || strings.Contains(l, "FRESH") {
-					t.Fatalf("no loss notice for a record that settled, got %q", l)
-				}
-			}
-		})
-	}
-}
-
-// TestStartManagerTransitionalPhaseNeverSettlesFailsWithoutDelete: when the
-// record stays mid-transition for the whole settle budget, apply fails naming
-// the phase and `up --fresh`, and touches nothing.
-func TestStartManagerTransitionalPhaseNeverSettlesFailsWithoutDelete(t *testing.T) {
-	for _, phase := range []string{"created", "provisioning", "cloning", "starting", "stopping", "resumed"} {
-		t.Run(phase, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: phase, initContainerStatus: ""}
-			deps := Deps{
-				Scion:            scion.New(r, scion.Options{}),
-				PhaseSettleRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond},
-			}
-			err := runApply(app, deps)
-			testutil.WantErrContaining(t, err, phase, "--fresh")
-			if r.deleteCalls != 0 || r.startCalls != 0 || r.resumeCalls != 0 {
-				t.Fatalf("delete/start/resume = %d/%d/%d, want 0/0/0 (a record that never settles must not be touched)", r.deleteCalls, r.startCalls, r.resumeCalls)
-			}
-			if r.listCalls < 3 {
-				t.Errorf("listCalls = %d, want >= 3 (the settle budget must be spent before giving up)", r.listCalls)
-			}
-		})
-	}
-}
-
-// TestStartManagerStaleStartingIsStoppedThenResumed: a hub killed mid-resume
-// leaves the record in phase starting with no container, which nothing in
-// scion moves on and which resume refuses. With podman showing no container,
-// lever stops the record (keeping it) and resumes it; with a container, an
-// unreadable podman, or no podman probe, it refuses as before and touches
-// nothing.
-func TestStartManagerStaleStartingIsStoppedThenResumed(t *testing.T) {
-	settle := RetryBudget{Attempts: 2, Interval: time.Millisecond}
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "starting", initContainerStatus: ""}
-	var logged logSink
-	j := &seqJanitor{errs: []error{jail.ErrNoContainer, jail.ErrNoContainer}}
-	deps := Deps{
-		Scion:            scion.New(r, scion.Options{}),
-		StaleContainer:   j,
-		PhaseSettleRetry: settle,
-		Log:              logged.logf,
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("a stale starting record with no container must be recovered: %v", err)
-	}
-	if r.stopCalls != 1 || r.resumeCalls != 1 || r.deleteCalls != 0 || r.startCalls != 0 {
-		t.Fatalf("stop/resume/delete/start = %d/%d/%d/%d, want 1/1/0/0", r.stopCalls, r.resumeCalls, r.deleteCalls, r.startCalls)
-	}
-	ref := jail.ContainerName(path.Base(JailPath(app.Tree, app.Tree, "")), app.Name)
-	if len(j.refs) < 2 || j.refs[0] != ref || j.refs[1] != ref {
-		t.Fatalf("podman looks = %q, want at least two of %s", j.refs, ref)
-	}
-	if !slices.ContainsFunc(logged.lines, func(l string) bool {
-		return strings.Contains(l, "a start the hub did not finish") && strings.Contains(l, "new claude session")
-	}) {
-		t.Errorf("no log line names the recovery and the new session: %q", logged.lines)
-	}
-
-	// A container that appears by the second look is a slow start: kept.
-	app2, f2 := newObserveFirstApp(t)
-	r2 := &agentLifecycleRunner{FakeRunner: f2, slug: "hello", initPhase: "starting", initContainerStatus: ""}
-	j2 := &seqJanitor{errs: []error{jail.ErrNoContainer, nil}}
-	err := runApply(app2, Deps{Scion: scion.New(r2, scion.Options{}), StaleContainer: j2, PhaseSettleRetry: settle})
-	testutil.WantErrContaining(t, err, "starting", "--fresh")
-	if r2.stopCalls != 0 || r2.resumeCalls != 0 {
-		t.Fatalf("a container on the second look: stop/resume = %d/%d, want 0/0", r2.stopCalls, r2.resumeCalls)
-	}
-
-	// Other stuck phases are not probed and not stopped.
-	for _, phase := range []string{"stopping", "created", "provisioning", "cloning"} {
-		app, f := newObserveFirstApp(t)
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: phase, initContainerStatus: ""}
-		j := &seqJanitor{errs: []error{jail.ErrNoContainer}}
-		err := runApply(app, Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: j, PhaseSettleRetry: settle})
-		testutil.WantErrContaining(t, err, phase)
-		if r.stopCalls != 0 || r.resumeCalls != 0 {
-			t.Fatalf("%s: stop/resume = %d/%d, want 0/0", phase, r.stopCalls, r.resumeCalls)
-		}
-	}
-
-	for _, c := range []struct {
-		name string
-		j    StaleContainerOps
-	}{
-		{"a container exists", &fakeJanitor{states: []jail.ContainerState{created(staleID)}}},
-		{"podman unreadable", &fakeJanitor{stateErr: errors.New("podman hung")}},
-		{"no podman probe", nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "starting", initContainerStatus: ""}
-			deps := Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: c.j, PhaseSettleRetry: settle}
-			err := runApply(app, deps)
-			testutil.WantErrContaining(t, err, "starting", "--fresh")
-			if r.stopCalls != 0 || r.resumeCalls != 0 || r.deleteCalls != 0 || r.startCalls != 0 {
-				t.Fatalf("stop/resume/delete/start = %d/%d/%d/%d, want all 0", r.stopCalls, r.resumeCalls, r.deleteCalls, r.startCalls)
-			}
-		})
-	}
-
-	// A stop that fails, or does not take, is refused without a resume.
-	for _, c := range []struct {
-		name      string
-		stopErr   error
-		stopPhase string
-		want      string
-	}{
-		{"stop fails", errors.New("hub said no"), "", "scion stop"},
-		{"stop does not take", nil, "stopping", "not stopped"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "starting", initContainerStatus: "",
-				stopErr: c.stopErr, stopPhase: c.stopPhase}
-			deps := Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: &fakeJanitor{stateErr: jail.ErrNoContainer}, PhaseSettleRetry: settle}
-			err := runApply(app, deps)
-			testutil.WantErrContaining(t, err, c.want, "--fresh")
-			if r.stopCalls != 1 || r.resumeCalls != 0 || r.deleteCalls != 0 {
-				t.Fatalf("stop/resume/delete = %d/%d/%d, want 1/0/0", r.stopCalls, r.resumeCalls, r.deleteCalls)
-			}
-		})
-	}
-}
-
-// seqJanitor answers State with errs in turn (the last one repeats; nil is a
-// created container) and records each ref asked about.
-type seqJanitor struct {
-	errs []error
-	refs []string
-}
-
-func (j *seqJanitor) State(_ context.Context, ref string) (jail.ContainerState, error) {
-	j.refs = append(j.refs, ref)
-	err := j.errs[0]
-	if len(j.errs) > 1 {
-		j.errs = j.errs[1:]
-	}
-	if err != nil {
-		return jail.ContainerState{}, err
-	}
-	return created(staleID), nil
-}
-
-func (j *seqJanitor) Remove(context.Context, string) error {
-	return errors.New("seqJanitor removes nothing")
-}
-
-// TestStartManagerCreatedNeverSettlesNamesWarmUp: a manager
-// stuck in phase created is the first start of a large image losing to
-// scion's start timeout; the error names the cause and the manual warm-up
-// with the exact userns flag scion uses.
-func TestStartManagerCreatedNeverSettlesNamesWarmUp(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "created", initContainerStatus: ""}
-	deps := Deps{
-		Scion:            scion.New(r, scion.Options{}),
-		PhaseSettleRetry: RetryBudget{Attempts: 2, Interval: time.Millisecond},
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "user-namespace layer copy",
-		"podman run --rm --userns=keep-id:uid=1000,gid=1000 --entrypoint true "+app.ManagerAgentImage(), "lever up --fresh")
-}
-
-// TestStartManagerUnknownPhaseFailsWithoutDelete: a phase lever does not know
-// (a newer scion enum, or a hostile hub) is refused, with the record and its
-// conversation left in place. Only `up --fresh` discards.
-func TestStartManagerUnknownPhaseFailsWithoutDelete(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "definitely-not-a-phase", initContainerStatus: "stopped"}
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "definitely-not-a-phase", "--fresh")
-	if r.deleteCalls != 0 || r.startCalls != 0 || r.resumeCalls != 0 {
-		t.Fatalf("delete/start/resume = %d/%d/%d, want 0/0/0 (an unrecognised phase must not be touched)", r.deleteCalls, r.startCalls, r.resumeCalls)
-	}
-}
-
-// A created agent record has no agent home to reuse, so lever-agent boot
-// always re-enrols after a create; with a spent /bootstrap latch
-// (ErrBootstrapLatched) that Start would 403. The create helper must re-arm
-// whenever no fresh material was minted in this run, and never otherwise.
-
-// TestStartManagerCreateRearmsSpentLatchWhenNoFreshMintThisRun: a create after
-// a tolerated spent latch must call RearmBootstrap exactly once, then Start.
-func TestStartManagerCreateRearmsSpentLatchWhenNoFreshMintThisRun(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"} // initPhase "" == absent -> create path
-	rearmCalls := 0
-	deps := Deps{
-		MintManagerBootstrap: spentLatchMint(t, app.Tree),
-		Scion:                scion.New(r, scion.Options{}),
-		RearmBootstrap:       countRearm(&rearmCalls),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if rearmCalls != 1 {
-		t.Errorf("RearmBootstrap calls = %d, want 1 (a create with no fresh mint this run must re-arm)", rearmCalls)
-	}
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1 (Start must proceed once the re-arm succeeds)", r.startCalls)
-	}
-}
-
-// TestStartManagerCreateSkipsRearmWhenFreshMintAlreadyHappened: a fresh mint
-// this run already gives the create enrolable material, so RearmBootstrap must
-// not be called.
-func TestStartManagerCreateSkipsRearmWhenFreshMintAlreadyHappened(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"} // absent -> create path
-	rearmCalls := 0
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		MintManagerBootstrap: func(context.Context) (BootstrapMaterial, error) {
-			return BootstrapMaterial{Ticket: "minted-this-run"}, nil // fresh mint, no latch
-		},
-		RearmBootstrap: countRearm(&rearmCalls),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if rearmCalls != 0 {
-		t.Errorf("RearmBootstrap calls = %d, want 0 (a fresh mint this run already has enrolable material)", rearmCalls)
-	}
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1", r.startCalls)
-	}
-}
-
-// TestStartManagerFreshRearmsBeforeFreshCreate: the create that follows a
-// `--fresh` delete must also re-arm before its Start.
-func TestStartManagerFreshRearmsBeforeFreshCreate(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		initPhase: "suspended", initContainerStatus: "stopped",
-	}
-	rearmCalls := 0
-	deps := Deps{
-		MintManagerBootstrap: spentLatchMint(t, app.Tree),
-		Scion:                scion.New(r, scion.Options{}),
-		Log:                  func(string, ...any) {},
-		RearmBootstrap:       countRearm(&rearmCalls),
-	}
-	if err := runApplyFresh(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if rearmCalls != 1 {
-		t.Errorf("RearmBootstrap calls = %d, want 1 (the create after a --fresh delete must re-arm too)", rearmCalls)
-	}
-	if r.deleteCalls != 1 || r.startCalls != 1 || r.resumeCalls != 0 {
-		t.Errorf("deleteCalls=%d startCalls=%d resumeCalls=%d, want 1/1/0", r.deleteCalls, r.startCalls, r.resumeCalls)
-	}
-}
-
-// TestStartManagerFreshDeleteRetriesOnBrokerUnavailable: `up --fresh` is the
-// way out of a manager that does not resume, so its delete must absorb the
-// runtime-broker registration race, and a failed --fresh must leave the
-// record for the next attempt, never create over it.
-func TestStartManagerFreshDeleteRetriesOnBrokerUnavailable(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		initPhase: "error", initContainerStatus: "stopped",
-		deleteErr:              fmt.Errorf("cannot delete agent: no runtime broker available"),
-		deleteFailsThenSucceed: 2,
-	}
-	deps := Deps{BrokerStartRetry: fastRetry(5), Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {}}
-	if err := runApplyFresh(app, deps); err != nil {
-		t.Fatalf("--fresh over an error-phase record once the broker registers: %v", err)
-	}
-	if r.deleteCalls != 3 || r.startCalls != 1 || r.resumeCalls != 0 {
-		t.Fatalf("deleteCalls=%d startCalls=%d resumeCalls=%d, want 3/1/0", r.deleteCalls, r.startCalls, r.resumeCalls)
-	}
-
-	// An attempt that removed the record and then reported the transient
-	// failure: the retry finds nothing, which is the result asked for.
-	app, f = newObserveFirstApp(t)
-	gone := &deleteThenGoneRunner{agentLifecycleRunner: agentLifecycleRunner{FakeRunner: f, slug: "hello",
-		initPhase: "suspended", initContainerStatus: "stopped"}}
-	if err := runApplyFresh(app, Deps{BrokerStartRetry: fastRetry(5), Scion: scion.New(gone, scion.Options{}), Log: func(string, ...any) {}}); err != nil {
-		t.Fatalf("--fresh when the first delete succeeded but reported a transient error: %v", err)
-	}
-	if gone.deletes != 2 || gone.startCalls != 1 {
-		t.Fatalf("deletes=%d startCalls=%d, want 2/1", gone.deletes, gone.startCalls)
-	}
-
-	app, f = newObserveFirstApp(t)
-	r = &agentLifecycleRunner{
-		FakeRunner: f, slug: "hello",
-		initPhase: "stopped", initContainerStatus: "stopped",
-		deleteErr: fmt.Errorf("delete: agent locked"),
-	}
-	err := runApplyFresh(app, Deps{BrokerStartRetry: fastRetry(3), Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {}})
-	testutil.WantErrContaining(t, err, "delete failed", "agent locked")
-	if r.deleteCalls != 1 || r.startCalls != 0 {
-		t.Fatalf("deleteCalls=%d startCalls=%d, want 1/0 (a non-transient delete failure ends at once, and nothing is created over the record)", r.deleteCalls, r.startCalls)
-	}
-}
-
-// TestStartManagerResumeRearmsWhenNoFreshMaterial: when this run minted no
-// fresh bootstrap material (the broker outlived a spent latch), resume
-// re-arms and stages a fresh ticket so lever-agent boot can re-enrol a
-// possibly expired leaf. An existing agent home is not proof the leaf is valid.
-func TestStartManagerResumeRearmsWhenNoFreshMaterial(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	rearmCalls := 0
-	deps := Deps{
-		MintManagerBootstrap: spentLatchMint(t, app.Tree),
-		Scion:                scion.New(r, scion.Options{}),
-		RearmBootstrap:       countRearm(&rearmCalls),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if rearmCalls != 1 {
-		t.Errorf("RearmBootstrap calls = %d, want 1 (resume must stage a fresh ticket so an expired leaf can re-enrol)", rearmCalls)
-	}
-	if r.resumeCalls != 1 || r.startCalls != 0 {
-		t.Errorf("resumeCalls=%d startCalls=%d, want 1/0 (heal-then-resume, no fresh create)", r.resumeCalls, r.startCalls)
-	}
-}
-
-// TestStartManagerResumeSkipsRearmWhenAlreadyMinted: after a fresh mint this
-// run, resume must not re-arm (no needless second broker bounce).
-func TestStartManagerResumeSkipsRearmWhenAlreadyMinted(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	rearmCalls := 0
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		MintManagerBootstrap: func(context.Context) (BootstrapMaterial, error) {
-			return BootstrapMaterial{Ticket: "minted-this-run"}, nil // fresh mint, latch was open
-		},
-		RearmBootstrap: countRearm(&rearmCalls),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if rearmCalls != 0 {
-		t.Errorf("RearmBootstrap calls = %d, want 0 (fresh material already staged this run -> no second bounce)", rearmCalls)
-	}
-	if r.resumeCalls != 1 {
-		t.Errorf("resumeCalls = %d, want 1", r.resumeCalls)
-	}
-}
-
-func TestStartManagerNoOpRunningNeverRearms(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "running"}
-	rearmCalls := 0
-	deps := Deps{
-		Scion:          scion.New(r, scion.Options{}),
-		RearmBootstrap: countRearm(&rearmCalls),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if rearmCalls != 0 {
-		t.Errorf("RearmBootstrap calls = %d, want 0 (an already-running manager never creates, so it never re-arms)", rearmCalls)
-	}
-}
-
-// TestStartManagerCreateFailsLoudlyWhenRearmFails: a create without enrolable
-// bootstrap material crash-loops on 403, so a RearmBootstrap failure must fail
-// the step rather than let Start run.
-func TestStartManagerCreateFailsLoudlyWhenRearmFails(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"} // absent -> create path
-	deps := Deps{
-		MintManagerBootstrap: spentLatchMint(t, app.Tree),
-		Scion:                scion.New(r, scion.Options{}),
-		RearmBootstrap: func(context.Context) error {
-			return fmt.Errorf("broker restart failed: connection refused")
-		},
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "bootstrap", "latch")
-	if r.startCalls != 0 {
-		t.Errorf("startCalls = %d, want 0 (Start must never be attempted without enrolable bootstrap material)", r.startCalls)
-	}
-}
-
-// TestStartManagerCreateProceedsWithoutRearmWhenNilBackCompat: with a nil
-// RearmBootstrap, Start proceeds unguarded.
-func TestStartManagerCreateProceedsWithoutRearmWhenNilBackCompat(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"} // absent -> create path
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1 (nil RearmBootstrap must not block the create path)", r.startCalls)
-	}
-}
-
-// TestStartManagerObserveListErrorIsHardFailure: the hub is already up when
-// start-manager runs, so a non-transient List error is real and fails the
-// step.
-func TestStartManagerObserveListErrorIsHardFailure(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", startErr: nil}
-	fe := &firstListErrRunner{inner: r}
-	deps := Deps{
-		Scion: scion.New(fe, scion.Options{}),
-	}
-	err := runApply(app, deps)
-	testutil.WantErrContaining(t, err, "observing agents")
-	if r.startCalls != 0 {
-		t.Errorf("startCalls = %d, want 0 (must not guess an action past an observe failure)", r.startCalls)
-	}
-}
-
-// firstListErrRunner fails exactly the first observe `scion list` call (not
-// waitHubReady's probe) with a synthetic hub error.
-type firstListErrRunner struct {
-	inner    *agentLifecycleRunner
-	listSeen int
-}
-
-func (r *firstListErrRunner) RunStdin(ctx context.Context, stdin io.Reader, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.inner.RunStdin(ctx, stdin, env, name, args...)
-}
-
-func (r *firstListErrRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if name == "scion" && isObserveList(args) {
-		r.listSeen++
-		if r.listSeen == 1 {
-			return proc.Result{Code: 1, Stderr: "hub: internal server error"}, fmt.Errorf("exit status 1")
-		}
-	}
-	return r.inner.RunIn(ctx, dir, env, name, args...)
-}
-
-func (r *firstListErrRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
-}
-
-// failNListsRunner fails observe `scion list` calls 2..1+failCount with a
-// transient error, leaving the pre-action observe (call 1) alone so the
-// failures land in waitManagerLive's poll.
-type failNListsRunner struct {
-	inner     *agentLifecycleRunner
-	failCount int
-	listSeen  int
-}
-
-func (r *failNListsRunner) RunStdin(ctx context.Context, stdin io.Reader, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.inner.RunStdin(ctx, stdin, env, name, args...)
-}
-
-func (r *failNListsRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if name == "scion" && isObserveList(args) {
-		r.listSeen++
-		if r.listSeen > 1 && r.listSeen <= 1+r.failCount {
-			return proc.Result{Code: 1, Stderr: "hub: transient blip"}, fmt.Errorf("exit status 1")
-		}
-	}
-	return r.inner.RunIn(ctx, dir, env, name, args...)
-}
-
-func (r *failNListsRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
-}
-
-// TestWaitManagerLiveToleratesMidPollListErrors: transient List errors during
-// the liveness poll consume attempts from the budget rather than abort the
-// apply.
-func TestWaitManagerLiveToleratesMidPollListErrors(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "running"}
-	fe := &failNListsRunner{inner: r, failCount: 2}
-	deps := Deps{
-		ManagerLiveRetry: fastRetry(5),
-		Scion:            scion.New(fe, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("two transient List blips within the liveness poll's budget must not fail apply: %v", err)
-	}
-	if r.startCalls != 0 || r.resumeCalls != 0 {
-		t.Errorf("the no-op branch must not start/resume; start=%d resume=%d", r.startCalls, r.resumeCalls)
-	}
-}
-
+// TestRunIdempotentReapply: a re-apply over a running manager and a spent
+// latch keeps the manager, mints (tied to the live broker, not a stale
+// file), and changes nothing.
 func TestRunIdempotentReapply(t *testing.T) {
 	tree := t.TempDir()
-	// A prior apply already staged the manager's bootstrap ticket, so a spent
-	// latch on this re-apply is tolerable.
-	if err := os.MkdirAll(filepath.Join(tree, ".lever"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tree, ".lever", "bootstrap.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	app := &config.App{
 		Name: "demo", Backend: "orbstack", Tree: tree,
 		Manager: config.Manager{Image: "img"},
 	}
 	r := &alreadyUpRunner{FakeRunner: scionOKRunner(), slug: "demo"}
-	mintCalled := false
+	fm := newFakeManager("demo", "running")
+	mintCalled, staged := false, false
 	deps := Deps{
-		Scion:     scion.New(r, scion.Options{}),
-		JailMount: "/lever",
+		Scion:        scion.New(r, scion.Options{}),
+		JailMount:    "/lever",
+		ManagerVerbs: fm,
 		MintManagerBootstrap: func(context.Context) (BootstrapMaterial, error) {
 			mintCalled = true
 			return BootstrapMaterial{}, ErrBootstrapLatched
 		},
+		StageManagerTicket: func(context.Context, BootstrapMaterial) error { staged = true; return nil },
 	}
 	if err := runApply(app, deps); err != nil {
 		t.Fatalf("re-apply of a fully-up instance must be a clean no-op: %v", err)
 	}
-	if !mintCalled {
-		t.Fatal("mint must be CALLED (and tolerate the latch) — tied to the live broker, not a stale file")
+	if !mintCalled || staged {
+		t.Fatalf("mint called %v, staged %v: the mint must be called and tolerate the latch", mintCalled, staged)
+	}
+	if got := fm.called(); got != "" {
+		t.Fatalf("verbs %q over a running manager", got)
 	}
 }
 
@@ -1590,47 +486,101 @@ func TestRunMintBootstrapPropagatesRealError(t *testing.T) {
 	}
 }
 
-// TestRunLatchedWithoutStagedBootstrapFails: a spent latch with no staged
-// ticket means a stale broker is being reused and the manager could never
-// enrol, so the mint step must fail and point at `lever down`.
-func TestRunLatchedWithoutStagedBootstrapFails(t *testing.T) {
+// TestRunMintStagesOutsideTheTree: the mint stages the ticket through
+// StageManagerTicket, and nothing lands in the tree.
+func TestRunMintStagesOutsideTheTree(t *testing.T) {
+	tree := t.TempDir()
+	app := &config.App{Name: "demo", Backend: "orbstack", Tree: tree, Manager: config.Manager{Image: "img"}}
+	fm := newFakeManager("demo", "")
+	var staged []string
+	deps := Deps{
+		Scion:        scion.New(&alreadyUpRunner{FakeRunner: scionOKRunner(), slug: "demo"}, scion.Options{}),
+		ManagerVerbs: fm,
+		StageManagerTicket: func(_ context.Context, m BootstrapMaterial) error {
+			staged = append(staged, m.Ticket)
+			return nil
+		},
+		RearmBootstrap: func(context.Context) error { t.Fatal("re-armed after a fresh mint"); return nil },
+	}
+	if err := runApply(app, deps); err != nil {
+		t.Fatal(err)
+	}
+	if len(staged) != 1 || staged[0] != "minted-this-run" {
+		t.Fatalf("staged %q", staged)
+	}
+	if _, err := os.Stat(filepath.Join(tree, ".lever")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the tree holds .lever: %v", err)
+	}
+	if got := fm.called(); got != "start()" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// TestRunSpentLatchRearmsBeforeTheResume: lever cannot see from the host
+// whether the ticket staged last time is unspent, so a spent latch makes
+// the resume re-arm the broker first.
+func TestRunSpentLatchRearmsBeforeTheResume(t *testing.T) {
+	tree := t.TempDir()
+	app := &config.App{Name: "demo", Backend: "orbstack", Tree: tree, Manager: config.Manager{Image: "img"}}
+	fm := newFakeManager("demo", "suspended")
+	deps := Deps{
+		Scion:        scion.New(&alreadyUpRunner{FakeRunner: scionOKRunner(), slug: "demo"}, scion.Options{}),
+		ManagerVerbs: fm,
+		MintManagerBootstrap: func(context.Context) (BootstrapMaterial, error) {
+			return BootstrapMaterial{}, ErrBootstrapLatched
+		},
+		RearmBootstrap: func(context.Context) error {
+			fm.mu.Lock()
+			fm.note("rearm")
+			fm.mu.Unlock()
+			return nil
+		},
+	}
+	if err := runApply(app, deps); err != nil {
+		t.Fatal(err)
+	}
+	if got := fm.called(); got != "reshape rearm resume" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// TestRunBrokerOnlyLatchedWithoutStagedBootstrapFails: in the broker-only
+// plan a spent latch with no ticket in the tree means a stale broker is
+// being reused, so the mint step fails and points at `lever down`.
+func TestRunBrokerOnlyLatchedWithoutStagedBootstrapFails(t *testing.T) {
 	tree := t.TempDir() // nothing staged
 	app := &config.App{Name: "demo", Backend: "orbstack", Tree: tree, Manager: config.Manager{Image: "img"}}
-	r := &alreadyUpRunner{FakeRunner: scionOKRunner(), slug: "demo"}
 	deps := Deps{
-		Scion:     scion.New(r, scion.Options{}),
-		JailMount: "/lever",
+		Scion: scion.New(&alreadyUpRunner{FakeRunner: scionOKRunner(), slug: "demo"}, scion.Options{}),
 		MintManagerBootstrap: func(context.Context) (BootstrapMaterial, error) {
 			return BootstrapMaterial{}, ErrBootstrapLatched
 		},
 	}
-	err := runApply(app, deps)
+	err := Run(context.Background(), app, fillDeps(deps), PlanOpts{BrokerOnly: true})
 	testutil.WantErrContaining(t, err, "lever down")
+	if err := StageBootstrapMaterial(tree, BootstrapMaterial{Ticket: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), app, fillDeps(deps), PlanOpts{BrokerOnly: true}); err != nil {
+		t.Fatalf("a staged ticket in the tree: %v", err)
+	}
 }
 
-func TestStartManagerRetriesOnBrokerUnavailable(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	cfg := filepath.Join(dir, config.CanonicalName)
-	if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n"), 0o644); err != nil {
+// TestRunBrokerOnlyStagesIntoTheTree: with no stager wired the broker-only
+// plan stages the ticket where lever-agent boot reads it over the tree.
+func TestRunBrokerOnlyStagesIntoTheTree(t *testing.T) {
+	tree := t.TempDir()
+	app := &config.App{Name: "demo", Backend: "orbstack", Tree: tree, Manager: config.Manager{Image: "img"}}
+	d := fillDeps(Deps{Scion: scion.New(scionOKRunner(), scion.Options{})})
+	d.StageManagerTicket, d.ManagerVerbs, d.ManagerRecord = nil, nil, nil
+	if err := Run(context.Background(), app, d, PlanOpts{BrokerOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	app, err := config.Load(cfg)
-	if err != nil {
+	if _, err := os.Stat(filepath.Join(tree, ".lever", "bootstrap.json")); err != nil {
 		t.Fatal(err)
-	}
-	r := &flakyStartRunner{FakeRunner: scionOKRunner(), slug: "hello", startFails: 2}
-	deps := Deps{
-		BrokerStartRetry: fastRetry(5),
-		Scion:            scion.New(r, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run should succeed after the broker race resolves: %v", err)
-	}
-	if r.startCalls != 3 {
-		t.Fatalf("start attempted %d times, want 3 (2 transient failures + 1 success)", r.startCalls)
 	}
 }
+
 func TestRunDispatchesStepsInOrder(t *testing.T) {
 	f := scionOKRunner()
 	app := &config.App{
@@ -1653,7 +603,7 @@ func TestRunDispatchesStepsInOrder(t *testing.T) {
 		t.Fatal("host step load-image not called")
 	}
 	j := joinedCalls(f)
-	for _, want := range []string{"init --machine", "config set --global --non-interactive image_registry lever.local", "server start", "init --non-interactive", "hub link", "-- hello"} {
+	for _, want := range []string{"init --machine", "config set --global --non-interactive image_registry lever.local", "server start", "init --non-interactive", "hub link"} {
 		if !strings.Contains(j, want) {
 			t.Fatalf("missing scion call %q in: %q", want, j)
 		}
@@ -1725,15 +675,17 @@ func TestRunHubIdentityFailureFailsTheApply(t *testing.T) {
 	f := scionOKRunner()
 	app := helloApp(t.TempDir())
 	boom := errors.New("boom")
+	fm := newFakeManager(app.Name, "")
 	err := runApply(app, Deps{
 		Scion:             hubScion(f, app),
+		ManagerVerbs:      fm,
 		EnsureHubIdentity: func(context.Context) error { return boom },
 	})
 	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "hub-identity") {
 		t.Fatalf("err = %v, want the hub-identity failure", err)
 	}
-	if managerStarted(f) {
-		t.Fatalf("the manager started after hub-identity failed; calls=%s", joinedCalls(f))
+	if fm.called() != "" {
+		t.Fatalf("the manager started after hub-identity failed; verbs %q", fm.called())
 	}
 }
 
@@ -1765,46 +717,6 @@ func TestRunStartsTheHub(t *testing.T) {
 	}
 	if !sawServerStart {
 		t.Fatalf("scion-server did not start the hub; calls=%+v", f.Calls)
-	}
-}
-
-func TestRunCredentialStep(t *testing.T) {
-	f := scionOKRunner()
-	app := &config.App{
-		Name: "hello", Backend: "orbstack", Tree: t.TempDir(),
-		Manager: config.Manager{Image: "img", CredentialFile: "/x/token"},
-	}
-	deps := Deps{
-		ReadCred: func(string) (string, error) { return "sk-ant-raw", nil },
-		Scion:    hubScion(f, app),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	j := joinedCalls(f)
-	// plaintext: scion stores the argument verbatim.
-	if want := "hub env set --secret --always --non-interactive CLAUDE_CODE_OAUTH_TOKEN sk-ant-raw"; !strings.Contains(j, want) {
-		t.Fatalf("missing scion call %q in: %q", want, j)
-	}
-}
-
-// An empty credential file must not overwrite the hub's working secret.
-func TestRunCredentialStepRefusesAnEmptyFile(t *testing.T) {
-	f := scionOKRunner()
-	app := &config.App{
-		Name: "hello", Backend: "orbstack", Tree: t.TempDir(),
-		Manager: config.Manager{Image: "img", CredentialFile: "/x/token"},
-	}
-	deps := Deps{
-		ReadCred: func(string) (string, error) { return "", nil }, // a file of "\n", trimmed
-		Scion:    hubScion(f, app),
-	}
-	err := runApply(app, deps)
-	if err == nil || !strings.Contains(err.Error(), "is empty") {
-		t.Fatalf("Run: %v", err)
-	}
-	if j := joinedCalls(f); strings.Contains(j, "CLAUDE_CODE_OAUTH_TOKEN") {
-		t.Fatalf("the empty secret was set: %q", j)
 	}
 }
 
@@ -2154,238 +1066,6 @@ func TestRunConvergeOffSkipsCleanlyWhenNil(t *testing.T) {
 	}
 	if err := runApply(app, deps); err != nil {
 		t.Fatalf("Run must not fail when StopRemoteProxy is nil: %v", err)
-	}
-}
-
-func TestStartManagerPassesPrompt(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace", "workers", "worker"), 0o755)
-	// prompt lives at the instance ROOT (host-only), NOT under the mounted tree.
-	if err := os.WriteFile(filepath.Join(dir, "manager.md"), []byte("Dispatch the worker to create HELLO."), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := filepath.Join(dir, config.CanonicalName)
-	if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  prompt_file: manager.md\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := scionOKRunner()
-	deps := Deps{
-		Scion: scion.New(&agentLifecycleRunner{FakeRunner: f, slug: app.Name}, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	var sawPrompt bool
-	for _, c := range f.Calls {
-		j := strings.Join(c.Args, " ")
-		if strings.Contains(j, "-- hello") && strings.Contains(j, "Dispatch the worker to create HELLO.") {
-			sawPrompt = true
-		}
-	}
-	if !sawPrompt {
-		t.Fatalf("manager prompt not passed to start; calls=%+v", f.Calls)
-	}
-}
-
-// TestStartManagerResumeHandsANewSessionItsPrompt: a stopped or halted
-// record starts a new claude session, and after a run that ended completed
-// the hub replays no stored task (scion d34ffbc1 on), so lever passes
-// the current boot prompt. A suspended record continues its session and gets
-// none.
-func TestStartManagerResumeHandsANewSessionItsPrompt(t *testing.T) {
-	for _, tc := range []struct {
-		phase    string
-		wantTask bool
-	}{
-		{agentrt.PhaseStopped, true},
-		{agentrt.PhaseHalted, true},
-		{agentrt.PhaseSuspended, false},
-	} {
-		t.Run(tc.phase, func(t *testing.T) {
-			dir := t.TempDir()
-			_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-			if err := os.WriteFile(filepath.Join(dir, "manager.md"), []byte("Dispatch the worker to create HELLO."), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cfg := filepath.Join(dir, config.CanonicalName)
-			if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  prompt_file: manager.md\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			app, err := config.Load(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f := scionOKRunner()
-			r := &agentLifecycleRunner{FakeRunner: f, slug: app.Name, initPhase: tc.phase, initContainerStatus: "stopped"}
-			if err := runApply(app, Deps{Scion: scion.New(r, scion.Options{})}); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if r.resumeCalls != 1 || r.startCalls != 0 {
-				t.Fatalf("resumeCalls=%d startCalls=%d, want 1/0", r.resumeCalls, r.startCalls)
-			}
-			var resume string
-			for _, c := range f.Calls {
-				if len(c.Args) > 0 && c.Args[0] == "resume" {
-					resume = strings.Join(c.Args, " ")
-				}
-			}
-			if got := strings.HasSuffix(resume, "-- hello Dispatch the worker to create HELLO."); got != tc.wantTask {
-				t.Fatalf("resume argv %q: carries the prompt = %v, want %v", resume, got, tc.wantTask)
-			}
-		})
-	}
-}
-
-// TestStartManagerBacksUpAHaltedConversationBeforeTheResume: the hub
-// restarts a halted record in a new claude session, so lever runs
-// Deps.BackupHaltedConversation before the resume, and only for a halted
-// record. A failed backup is logged and the manager still comes up.
-func TestStartManagerBacksUpAHaltedConversationBeforeTheResume(t *testing.T) {
-	for _, tc := range []struct {
-		phase      string
-		backupErr  error
-		wantBackup bool
-		wantLog    string
-		// wantWait: the new session gets HaltedRestoreTask, not the boot prompt.
-		wantWait bool
-	}{
-		{phase: agentrt.PhaseHalted, wantBackup: true, wantLog: "lever then restores its conversation", wantWait: true},
-		{phase: agentrt.PhaseHalted, backupErr: errors.New("disk full"), wantBackup: true, wantLog: "`lever attach`, then `/resume`"},
-		{phase: agentrt.PhaseStopped},
-		{phase: agentrt.PhaseSuspended},
-	} {
-		t.Run(fmt.Sprintf("%s/%v", tc.phase, tc.backupErr), func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: tc.phase, initContainerStatus: "stopped"}
-			backups, resumesBefore := 0, -1
-			var logs []string
-			d := Deps{
-				Scion: scion.New(r, scion.Options{}),
-				Log:   func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) },
-				BackupHaltedConversation: func(_ context.Context, rec *agentrt.Agent) (bool, error) {
-					backups++
-					resumesBefore = r.resumeCalls
-					if rec == nil || rec.Phase != agentrt.PhaseHalted {
-						t.Errorf("backup of record %+v, want the halted one", rec)
-					}
-					return tc.backupErr == nil, tc.backupErr
-				},
-			}
-			if err := runApply(app, d); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if r.resumeCalls != 1 {
-				t.Fatalf("resumeCalls = %d, want 1", r.resumeCalls)
-			}
-			if got := backups == 1; got != tc.wantBackup {
-				t.Fatalf("backups = %d, want backup %v", backups, tc.wantBackup)
-			}
-			if tc.wantBackup && resumesBefore != 0 {
-				t.Fatalf("the backup ran after %d resumes, want before the resume", resumesBefore)
-			}
-			if tc.wantLog != "" && !strings.Contains(strings.Join(logs, "\n"), tc.wantLog) {
-				t.Fatalf("logs %q lack %q", logs, tc.wantLog)
-			}
-			var resume string
-			for _, c := range f.Calls {
-				if len(c.Args) > 0 && c.Args[0] == "resume" {
-					resume = strings.Join(c.Args, " ")
-				}
-			}
-			if got := strings.HasSuffix(resume, "-- hello "+HaltedRestoreTask); got != tc.wantWait {
-				t.Fatalf("resume argv %q: carries the wait task = %v, want %v", resume, got, tc.wantWait)
-			}
-		})
-	}
-}
-
-func TestStartManagerSetsLLMAuthEnvForAPIKey(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	keyPath := filepath.Join(dir, "api.key")
-	if err := os.WriteFile(keyPath, []byte("sk-ant-test"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg := filepath.Join(dir, config.CanonicalName)
-	body := "name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: api-key\n  api_key_file: " + keyPath + "\nmanager:\n  image: img\n"
-	if err := os.WriteFile(cfg, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := scionOKRunner()
-	deps := Deps{
-		Scion: scion.New(&agentLifecycleRunner{FakeRunner: f, slug: app.Name}, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	var sawEnvSet, sawPlaceholder bool
-	var startArgv string
-	for _, c := range f.Calls {
-		argv := strings.Join(c.Args, " ")
-		// --always on both: without it scion stores the value as_needed and
-		// never projects it into the container, so the harness auth gate fails.
-		if argv == "hub env set --project --always --non-interactive LEVER_LLM_AUTH=api-key" {
-			sawEnvSet = true
-		}
-		// SecretSet base64-encodes the value, so match on the verb + key, not value.
-		if strings.HasPrefix(argv, "hub env set --secret --always --non-interactive ANTHROPIC_API_KEY ") {
-			sawPlaceholder = true
-		}
-		if c.Name == "scion" && strings.Contains(argv, " start ") {
-			startArgv = argv
-		}
-	}
-	if !sawEnvSet {
-		t.Fatalf("api-key manager: expected LEVER_LLM_AUTH env set; calls=%+v", f.Calls)
-	}
-	if !sawPlaceholder {
-		t.Fatalf("api-key manager: expected placeholder ANTHROPIC_API_KEY secret set; calls=%+v", f.Calls)
-	}
-	// api-key manager must start with --harness-auth api-key (not oauth-token).
-	if !strings.Contains(startArgv, "--harness-auth api-key") || strings.Contains(startArgv, "oauth-token") {
-		t.Fatalf("api-key manager start must use --harness-auth api-key (not oauth-token); argv=%q", startArgv)
-	}
-}
-
-func TestStartManagerNoLLMAuthEnvForSubscription(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	cfg := filepath.Join(dir, config.CanonicalName)
-	if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := scionOKRunner()
-	deps := Deps{
-		Scion: scion.New(&agentLifecycleRunner{FakeRunner: f, slug: app.Name}, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	var startArgv string
-	for _, c := range f.Calls {
-		argv := strings.Join(c.Args, " ")
-		if strings.Contains(argv, "LEVER_LLM_AUTH") {
-			t.Fatalf("subscription manager must not set LEVER_LLM_AUTH; calls=%+v", f.Calls)
-		}
-		if c.Name == "scion" && strings.Contains(argv, " start ") {
-			startArgv = argv
-		}
-	}
-	// subscription manager keeps oauth-token auth (scion projects the OAuth token).
-	if !strings.Contains(startArgv, "--harness-auth oauth-token") || strings.Contains(startArgv, "--no-auth") {
-		t.Fatalf("subscription manager start must use oauth-token (not --no-auth); argv=%q", startArgv)
 	}
 }
 
@@ -2939,42 +1619,6 @@ func TestSingleProjectRegisterRunsOnceAcrossTwoWorkers(t *testing.T) {
 	}
 }
 
-func TestStartUsesJailPath(t *testing.T) {
-	tree := t.TempDir()
-	f := scionOKRunner()
-	app := helloApp(tree)
-	deps := Deps{
-		JailMount: "/lever",
-		Scion:     hubScion(f, app),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	var sawJailG, sawWorkspace bool
-	for _, c := range f.Calls {
-		j := strings.Join(c.Args, " ")
-		if strings.Contains(j, "-- hello") {
-			if strings.Contains(j, "-g "+tree) {
-				t.Errorf("start call used host path: %q", j)
-			}
-			if strings.Contains(j, "-g /lever") {
-				sawJailG = true
-			}
-			// In-place live mount: the manager must mount the in-jail tree as
-			// /workspace, else scion mounts a managed copy of the config dir.
-			if strings.Contains(j, "--workspace /lever") {
-				sawWorkspace = true
-			}
-		}
-	}
-	if !sawJailG {
-		t.Fatalf("start call did not use -g /lever; calls=%+v", f.Calls)
-	}
-	if !sawWorkspace {
-		t.Fatalf("start call did not pass --workspace /lever (in-place mount); calls=%+v", f.Calls)
-	}
-}
-
 func TestDefaultReadCredRejectsWorldReadable(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "tok")
@@ -3151,129 +1795,10 @@ func TestLoadImageStepWarmNotice(t *testing.T) {
 	}
 }
 
-// errPreRoleRefusal is what VerifyAgentRole returns for a record created by a
-// scion without agent roles: it stores no role, and a roles-aware scion reads
-// that as `full`.
-var errPreRoleRefusal = fmt.Errorf("agent %q has no stored role", "hello")
-
 var (
 	errForbidden = errors.New("403 Forbidden")
 	errBoom      = errors.New("boom")
 )
-
-// TestStartManagerRefusesPreRoleRecordOnResume: the guard must stop the apply
-// before the resume and must not fall into a delete+create, which would
-// destroy the conversation.
-func TestStartManagerRefusesPreRoleRecordOnResume(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	deps := Deps{
-		Scion:           scion.New(r, scion.Options{}),
-		VerifyAgentRole: func(context.Context, string, string) error { return errPreRoleRefusal },
-	}
-	err := runApply(app, deps)
-	testutil.WantErrIs(t, err, errPreRoleRefusal)
-	if r.resumeCalls != 0 {
-		t.Errorf("resumeCalls = %d, want 0 (the guard runs BEFORE the resume)", r.resumeCalls)
-	}
-	if r.deleteCalls != 0 || r.startCalls != 0 {
-		t.Errorf("deleteCalls=%d startCalls=%d, want 0/0 (refusing must never discard the session)", r.deleteCalls, r.startCalls)
-	}
-}
-
-// A record lever would refuse to keep gets no enrolment ticket staged in
-// the tree it reads: the mint step refuses before it mints.
-func TestMintRefusesPreRoleRecordBeforeStagingATicket(t *testing.T) {
-	for _, fresh := range []bool{false, true} {
-		app, f := newObserveFirstApp(t)
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 6 seconds"}
-		mints := 0
-		deps := Deps{
-			Scion:           scion.New(r, scion.Options{}),
-			VerifyAgentRole: func(context.Context, string, string) error { return errPreRoleRefusal },
-			MintManagerBootstrap: func(context.Context) (BootstrapMaterial, error) {
-				mints++
-				return BootstrapMaterial{Ticket: "minted-this-run"}, nil
-			},
-		}
-		run := runApply
-		if fresh {
-			run = runApplyFresh
-		}
-		err := run(app, deps)
-		_, statErr := os.Stat(filepath.Join(app.Tree, ".lever", "bootstrap.json"))
-		if fresh {
-			// --fresh discards the record, so its role does not stop the mint.
-			if mints != 1 || err != nil && strings.Contains(err.Error(), "mint-manager-bootstrap") {
-				t.Errorf("fresh: mints = %d, err = %v; want the mint", mints, err)
-			}
-			continue
-		}
-		testutil.WantErrIs(t, err, errPreRoleRefusal)
-		if !strings.Contains(err.Error(), "mint-manager-bootstrap") || mints != 0 || statErr == nil {
-			t.Fatalf("err = %v, mints = %d, staged = %v; want the refusal before any mint", err, mints, statErr == nil)
-		}
-	}
-}
-
-// TestStartManagerRefusesPreRoleRecordWhenRunning: the no-op branch is not
-// exempt. A running agent refreshes its own token and scion re-derives scopes
-// from the stored role on every refresh, so an unrolled running record is
-// promoted just the same.
-func TestStartManagerRefusesPreRoleRecordWhenRunning(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 6 seconds"}
-	deps := Deps{
-		Scion:           scion.New(r, scion.Options{}),
-		VerifyAgentRole: func(context.Context, string, string) error { return errPreRoleRefusal },
-	}
-	if err := runApply(app, deps); err == nil {
-		t.Fatal("a running record with no stored role must fail the bring-up too")
-	}
-}
-
-// TestStartManagerVerifyAgentRoleSkippedWhenRecordAbsent: a first create
-// stamps `--role baseline` itself, so start-manager has nothing to refuse.
-// The mint step asks before it stages a ticket; the guard answers nil for an
-// absent record.
-func TestStartManagerVerifyAgentRoleSkippedWhenRecordAbsent(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"}
-	var steps []string
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		VerifyAgentRole: func(context.Context, string, string) error {
-			steps = append(steps, fmt.Sprintf("starts=%d", r.startCalls))
-			return nil
-		},
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(steps) != 1 || steps[0] != "starts=0" {
-		t.Errorf("VerifyAgentRole calls = %q, want only the mint step's, before any start", steps)
-	}
-	if r.startCalls != 1 {
-		t.Errorf("startCalls = %d, want 1", r.startCalls)
-	}
-}
-
-// TestStartManagerVerifyAgentRolePassesThrough: a record that stores a role is
-// left alone.
-func TestStartManagerVerifyAgentRolePassesThrough(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	deps := Deps{
-		Scion:           scion.New(r, scion.Options{}),
-		VerifyAgentRole: func(context.Context, string, string) error { return nil },
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.resumeCalls != 1 {
-		t.Errorf("resumeCalls = %d, want 1", r.resumeCalls)
-	}
-}
 
 // TestRegisterRepairsHubEndpointOnTheSkipPath: a project linked against a
 // hub on another port keeps that stale endpoint on the skip path, and bare
@@ -3316,7 +1841,9 @@ func TestRegisterLinksAProviderBeforeSettling(t *testing.T) {
 		stripped := 0
 		var asked []string
 		alr := &agentLifecycleRunner{FakeRunner: f, slug: app.Name}
+		fm := newFakeManager(app.Name, "")
 		deps := Deps{
+			ManagerVerbs:           fm,
 			JailMount:              "/lever",
 			Scion:                  scion.New(alr, scion.Options{HubEndpoint: testHubEndpoint}),
 			ScionProjectRegistered: func(context.Context, string) (bool, error) { return true, nil },
@@ -3336,8 +1863,8 @@ func TestRegisterLinksAProviderBeforeSettling(t *testing.T) {
 		if len(asked) != 1 || asked[0] != "/lever" {
 			t.Fatalf("fail=%v: EnsureProjectProvider asked for %v, want [/lever]", fail, asked)
 		}
-		if fail && (stripped != 0 || alr.startCalls+alr.resumeCalls != 0) {
-			t.Fatalf("after a failed provider link: strip=%d start=%d resume=%d", stripped, alr.startCalls, alr.resumeCalls)
+		if fail && (stripped != 0 || fm.called() != "") {
+			t.Fatalf("after a failed provider link: strip=%d manager verbs %q", stripped, fm.called())
 		}
 	}
 }
@@ -3639,286 +2166,39 @@ func TestScionServerRestartsAHubThatIsAlreadyStopped(t *testing.T) {
 	}
 }
 
-// TestAgentTemplateGetsTheJailPath: EnsureAgentTemplate runs `scion config`
-// inside the jail, where the host tree exists only at the mount point.
-func TestAgentTemplateGetsTheJailPath(t *testing.T) {
-	app := &config.App{
-		Name: "demo", Backend: "orbstack", Tree: "/Users/someone/instance/workspace",
-		Manager: config.Manager{Image: "img"},
-	}
-	var got string
-	r := &run{app: app, d: Deps{
-		JailMount: "/lever",
-		EnsureAgentTemplate: func(_ context.Context, projectDir string) (bool, error) {
-			got = projectDir
-			return false, nil
-		},
-	}}
-	if err := r.agentTemplate(context.Background(), Step{Kind: KindAgentTemplate, Target: app.Tree}); err != nil {
-		t.Fatalf("agentTemplate: %v", err)
-	}
-	if got != "/lever" {
-		t.Fatalf("projectDir = %q, want the jail path %q — the host path does not exist inside the jail", got, "/lever")
-	}
-}
-
 // TestRunRefusesIncompleteDeps: a nil required collaborator fails Run by name
 // before any step runs.
 func TestRunRefusesIncompleteDeps(t *testing.T) {
 	app, f := newObserveFirstApp(t)
 	deps := fillDeps(Deps{Scion: scion.New(f, scion.Options{})})
-	deps.VerifyAgentRole = nil
+	deps.ManagerVerbs = nil
 	err := Run(context.Background(), app, deps, PlanOpts{})
-	if err == nil || err.Error() != "apply: Deps.VerifyAgentRole is not set" {
+	if err == nil || err.Error() != "apply: Deps.ManagerVerbs is not set" {
 		t.Fatalf("err = %v, want the missing field named", err)
 	}
 	if len(f.Calls) != 0 {
 		t.Fatalf("no step may run before the check: %d calls", len(f.Calls))
 	}
-	if err := fillDeps(Deps{Scion: scion.New(f, scion.Options{})}).check(); err != nil {
+	for _, field := range []string{"ManagerRecord", "StageManagerTicket"} {
+		d := fillDeps(Deps{Scion: scion.New(f, scion.Options{})})
+		switch field {
+		case "ManagerRecord":
+			d.ManagerRecord = nil
+		case "StageManagerTicket":
+			d.StageManagerTicket = nil
+		}
+		if err := d.check(PlanOpts{}); err == nil || !strings.Contains(err.Error(), field) {
+			t.Fatalf("%s unset: %v", field, err)
+		}
+		if err := d.check(PlanOpts{BrokerOnly: true}); err != nil {
+			t.Fatalf("%s unset, broker-only: %v", field, err)
+		}
+	}
+	if err := fillDeps(Deps{Scion: scion.New(f, scion.Options{})}).check(PlanOpts{}); err != nil {
 		t.Fatalf("a complete Deps must pass: %v", err)
 	}
-	if err := (Deps{}).check(); err == nil {
+	if err := (Deps{}).check(PlanOpts{}); err == nil {
 		t.Fatal("an empty Deps must fail")
-	}
-}
-
-// Standing instructions reach scion as inline config on stdin, never argv:
-// the task rides argv into a tmux command capped at 16 KiB. The file is read
-// at the instance root like the prompt, and the start is otherwise the same
-// create.
-func TestStartManagerPassesInstructionsOnStdin(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	manual := "# Manual\n\nStanding orders: it's long.\n"
-	if err := os.WriteFile(filepath.Join(dir, "manual.md"), []byte(manual), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "manager.md"), []byte("Read your manual, then begin."), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := filepath.Join(dir, config.CanonicalName)
-	if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  prompt_file: manager.md\n  instructions_file: manual.md\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := scionOKRunner()
-	deps := Deps{
-		Scion: scion.New(&agentLifecycleRunner{FakeRunner: f, slug: app.Name}, scion.Options{}),
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	var start *proc.Call
-	for i := range f.Calls {
-		if j := strings.Join(f.Calls[i].Args, " "); strings.Contains(j, "-- hello") {
-			start = &f.Calls[i]
-		}
-	}
-	if start == nil {
-		t.Fatalf("no manager start call; calls=%+v", f.Calls)
-	}
-	argv := strings.Join(start.Args, " ")
-	if !strings.Contains(argv, "-- hello Read your manual, then begin.") || !strings.Contains(argv, "--config -") {
-		t.Fatalf("start argv %q must keep the task positional and add --config -", argv)
-	}
-	if strings.Contains(argv, "Standing orders") {
-		t.Fatalf("start argv %q must not carry the manual", argv)
-	}
-	var body struct {
-		AgentInstructions string `json:"agent_instructions"`
-	}
-	if err := json.Unmarshal([]byte(start.Stdin), &body); err != nil || body.AgentInstructions != manual {
-		t.Fatalf("stdin must be JSON carrying the manual verbatim; got %q (err %v)", start.Stdin, err)
-	}
-}
-
-// A prompt over the tmux budget fails at apply, naming the file, with no start
-// attempted; otherwise the container exits "command too long" after the
-// broker-ready wait.
-func TestStartManagerFailsFastOnOversizedPrompt(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	if err := os.WriteFile(filepath.Join(dir, "manager.md"), []byte(strings.Repeat("x", agentrt.TaskArgvBudget+1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := filepath.Join(dir, config.CanonicalName)
-	if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  prompt_file: manager.md\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := scionOKRunner()
-	deps := Deps{
-		Scion: scion.New(&agentLifecycleRunner{FakeRunner: f, slug: app.Name}, scion.Options{}),
-	}
-	err = runApply(app, deps)
-	var tl *agentrt.TaskTooLongError
-	if !errors.As(err, &tl) {
-		t.Fatalf("want *agentrt.TaskTooLongError from apply, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "manager.md") {
-		t.Fatalf("error %q must name the prompt file", err)
-	}
-	for _, c := range f.Calls {
-		if j := strings.Join(c.Args, " "); strings.Contains(j, "-- hello") {
-			t.Fatalf("no start may be attempted for an oversized prompt; got %q", j)
-		}
-	}
-}
-
-// A manual that scion would misread (a leading file://) or that cannot fit
-// its hub request fails at apply naming the file, with no start attempted.
-func TestStartManagerRefusesUnsendableInstructionsNamingTheFile(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	if err := os.WriteFile(filepath.Join(dir, "manual.md"), []byte("file:///etc/passwd"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := filepath.Join(dir, config.CanonicalName)
-	if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  instructions_file: manual.md\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := scionOKRunner()
-	deps := Deps{
-		Scion: scion.New(&agentLifecycleRunner{FakeRunner: f, slug: app.Name}, scion.Options{}),
-	}
-	err = runApply(app, deps)
-	if err == nil || !strings.Contains(err.Error(), "manual.md") || !strings.Contains(err.Error(), "file://") {
-		t.Fatalf("want an error naming manual.md and the file:// rule, got %v", err)
-	}
-	for _, c := range f.Calls {
-		if j := strings.Join(c.Args, " "); strings.Contains(j, "-- hello") {
-			t.Fatalf("no start may be attempted; got %q", j)
-		}
-	}
-}
-
-// A resume carries no instructions (no --config, no stdin) even when the
-// config names a file: scion re-projects what it staged at create, and would
-// ignore them on resume.
-func TestStartManagerResumeCarriesNoInstructions(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	if err := os.WriteFile(filepath.Join(dir, "manual.md"), []byte("# Manual\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := filepath.Join(dir, config.CanonicalName)
-	if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  instructions_file: manual.md\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	app, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := scionOKRunner()
-	r := &agentLifecycleRunner{FakeRunner: f, slug: app.Name, initPhase: "suspended", initContainerStatus: "stopped"}
-	if err := runApply(app, Deps{Scion: scion.New(r, scion.Options{})}); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.resumeCalls != 1 || r.startCalls != 0 {
-		t.Fatalf("resumeCalls=%d startCalls=%d, want 1/0", r.resumeCalls, r.startCalls)
-	}
-	for _, c := range f.Calls {
-		if slices.Contains(c.Args, "--config") || c.Stdin != "" {
-			t.Fatalf("a resume must carry no instructions; call %q had stdin %q", strings.Join(c.Args, " "), c.Stdin)
-		}
-	}
-}
-
-// scion reports the record running before the harness runs, and the harness
-// can die a moment later. The settle window must catch the flip and name it as
-// a death, not a failure to come up.
-func TestStartManagerFailsWhenHarnessDiesDuringSettle(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", dieAfterLiveLists: 2}
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		// A long window on purpose: two dead readings end it a few
-		// milliseconds in, while a short one lets a late poll on a loaded
-		// machine pass the gate before the death is due.
-		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond, Settle: 10 * time.Second},
-	}
-	err := runApply(app, deps)
-	if !errors.Is(err, agentrt.ErrAgentDied) {
-		t.Fatalf("want ErrAgentDied from the start-manager gate, got %v", err)
-	}
-	if !strings.Contains(err.Error(), "start-manager") || !strings.Contains(err.Error(), `Exited (1)`) {
-		t.Fatalf("error must carry the step and the failing observation: %v", err)
-	}
-}
-
-// The same death is invisible to a zero-settle gate, which is why the settle
-// default must not be dropped.
-func TestStartManagerZeroSettleMissesALaterDeath(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", dieAfterLiveLists: 1}
-	deps := Deps{
-		Scion:            scion.New(r, scion.Options{}),
-		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond},
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("zero settle returns on the first live look by design: %v", err)
-	}
-}
-
-// `lever up`'s resume path gates through WaitManagerLive with the full settle
-// window: a record that dies after the resume fails the up, named as a death.
-func TestWaitManagerLiveGatesUpsResumePath(t *testing.T) {
-	f := scionOKRunner()
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 1 second", dieAfterLiveLists: 1}
-	deps := Deps{
-		Scion:            scion.New(r, scion.Options{}),
-		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond, Settle: 60 * time.Millisecond},
-	}
-	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "up: manager") {
-		t.Fatalf("want an up-prefixed ErrAgentDied, got %v", err)
-	}
-}
-
-// An apply over a running manager acts on nothing, so it takes one look and
-// does not hold for the settle window: `lever apply` and `lever reload` are
-// the everyday reconfigure commands.
-func TestApplyOverRunningManagerTakesOneLookNotTheSettle(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 4 days"}
-	deps := Deps{
-		Scion:            scion.New(r, scion.Options{}),
-		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond, Settle: 500 * time.Millisecond},
-	}
-	start := time.Now()
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if el := time.Since(start); el >= 500*time.Millisecond {
-		t.Fatalf("apply over a running manager took %s: it must not hold for the settle window", el)
-	}
-	if r.startCalls != 0 || r.resumeCalls != 0 || r.listCalls > 2 {
-		t.Fatalf("start=%d resume=%d list=%d; want 0/0/<=2 (observe + one look)", r.startCalls, r.resumeCalls, r.listCalls)
-	}
-}
-
-// A resume DID act, so it is held for the settle window like a create.
-func TestStartManagerResumeIsHeldForTheSettleWindow(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped", dieAfterLiveLists: 1}
-	deps := Deps{
-		Scion:            scion.New(r, scion.Options{}),
-		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond, Settle: 60 * time.Millisecond},
-	}
-	err := runApply(app, deps)
-	if !errors.Is(err, agentrt.ErrAgentDied) || r.resumeCalls != 1 {
-		t.Fatalf("want ErrAgentDied after a resume (resumeCalls=%d), got %v", r.resumeCalls, err)
 	}
 }
 
@@ -4018,168 +2298,10 @@ func TestLoadImageStepTarLoadErrorIsFatal(t *testing.T) {
 func TestRunRefusesMissingTarDeps(t *testing.T) {
 	d := fillDeps(Deps{Scion: scion.New(proc.NewFakeRunner(), scion.Options{})})
 	d.LoadImageTar = nil
-	testutil.WantErrContaining(t, d.check(), "LoadImageTar")
+	testutil.WantErrContaining(t, d.check(PlanOpts{}), "LoadImageTar")
 	d = fillDeps(Deps{Scion: scion.New(proc.NewFakeRunner(), scion.Options{})})
 	d.ImageLoadedTar = nil
-	testutil.WantErrContaining(t, d.check(), "ImageLoadedTar")
-}
-
-// runApplyFresh carries --fresh into the plan: `up` cannot delete a record
-// while the hub is down, so the converge step does it once the hub is up.
-func runApplyFresh(app *config.App, deps Deps) error {
-	return Run(context.Background(), app, fillDeps(withContainerGone(deps)), PlanOpts{Fresh: true})
-}
-
-// goneContainer is podman knowing no container by any name.
-type goneContainer struct{}
-
-func (goneContainer) State(context.Context, string) (jail.ContainerState, error) {
-	return jail.ContainerState{}, jail.ErrNoContainer
-}
-func (goneContainer) Remove(context.Context, string) error { return nil }
-
-// withContainerGone wires podman, when the test left it out, as showing the
-// discarded manager's container gone, which a fresh start needs before it
-// stages a ticket. Only for a run that discards the manager: a kept running
-// record over no container is recovered, not kept.
-func withContainerGone(d Deps) Deps {
-	if d.StaleContainer == nil {
-		d.StaleContainer = goneContainer{}
-	}
-	return d
-}
-
-// TestStartManagerFreshDiscardsPresentRecord: with Fresh set, any present
-// record (suspended, running, error, transitional or unknown) is deleted and
-// the manager created anew; nothing is resumed.
-func TestStartManagerFreshDiscardsPresentRecord(t *testing.T) {
-	// --fresh is an explicit discard, so transitional and unknown phases are
-	// deleted without the settle wait or the refusal a plain up applies.
-	for _, phase := range []string{"suspended", "stopped", "running", "error", "starting", "definitely-not-a-phase"} {
-		t.Run(phase, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			cs := "stopped"
-			if phase == "running" {
-				cs = "Up 4 days"
-			}
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: phase, initContainerStatus: cs}
-			var logged []string
-			deps := Deps{
-				Scion: scion.New(r, scion.Options{}),
-				Log:   func(format string, a ...any) { logged = append(logged, fmt.Sprintf(format, a...)) },
-			}
-			if err := runApplyFresh(app, deps); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if r.deleteCalls != 1 || r.startCalls != 1 || r.resumeCalls != 0 {
-				t.Fatalf("delete/start/resume = %d/%d/%d, want 1/1/0 (fresh must discard the %s record and create)", r.deleteCalls, r.startCalls, r.resumeCalls, phase)
-			}
-			if !strings.Contains(strings.Join(logged, "\n"), "--fresh") {
-				t.Errorf("the discard must be announced, got %q", logged)
-			}
-			// One extra list confirms the record is gone before the create.
-			if r.listCalls > 3 {
-				t.Errorf("listCalls = %d, want <= 3 (--fresh must not wait for a %s record to settle)", r.listCalls, phase)
-			}
-		})
-	}
-}
-
-// Fresh over an ABSENT record is a plain create: nothing to delete.
-func TestStartManagerFreshWithNoRecordJustCreates(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello"}
-	if err := runApplyFresh(app, Deps{Scion: scion.New(r, scion.Options{})}); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if r.deleteCalls != 0 || r.startCalls != 1 {
-		t.Fatalf("delete/start = %d/%d, want 0/1", r.deleteCalls, r.startCalls)
-	}
-}
-
-// TestStartManagerFreshBacksUpBeforeTheDelete: the backup runs
-// on the record about to be deleted, before the delete; a failed backup stops
-// the fresh start with the record kept and nothing created.
-func TestStartManagerFreshBacksUpBeforeTheDelete(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 2 days"}
-	var seen *agentrt.Agent
-	var deletesAtBackup int
-	deps := Deps{
-		Scion: scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(_ context.Context, rec *agentrt.Agent) error {
-			seen, deletesAtBackup = rec, r.deleteCalls
-			return nil
-		},
-	}
-	if err := runApplyFresh(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if seen == nil || seen.Phase != "running" || deletesAtBackup != 0 || r.deleteCalls != 1 {
-		t.Fatalf("backup saw %+v with %d deletes before it; deletes %d", seen, deletesAtBackup, r.deleteCalls)
-	}
-
-	app, f = newObserveFirstApp(t)
-	r = &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	deps = Deps{
-		Scion:                     scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(context.Context, *agentrt.Agent) error { return errors.New("disk full") },
-	}
-	err := runApplyFresh(app, deps)
-	testutil.WantErrContaining(t, err, "disk full")
-	testutil.WantErrContaining(t, err, "NOT deleted")
-	testutil.WantErrContaining(t, err, "--no-backup")
-	if r.deleteCalls != 0 || r.startCalls != 0 || r.resumeCalls != 0 {
-		t.Fatalf("delete/start/resume = %d/%d/%d after a failed backup, want 0/0/0", r.deleteCalls, r.startCalls, r.resumeCalls)
-	}
-
-	// No record: nothing to back up, and the hook is not called.
-	app, f = newObserveFirstApp(t)
-	r = &agentLifecycleRunner{FakeRunner: f, slug: "hello"}
-	called := false
-	deps = Deps{
-		Scion:                     scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(context.Context, *agentrt.Agent) error { called = true; return nil },
-	}
-	if err := runApplyFresh(app, deps); err != nil || called {
-		t.Fatalf("absent record: err %v, backup called %v", err, called)
-	}
-}
-
-// A delete that fails under --fresh is fatal: with the record still present,
-// resuming it would silently defeat the flag.
-func TestStartManagerFreshDeleteFailureIsFatal(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped", deleteErr: errors.New("hub: 500")}
-	err := runApplyFresh(app, Deps{Scion: scion.New(r, scion.Options{})})
-	testutil.WantErrContaining(t, err, "delete failed")
-	if r.resumeCalls != 0 || r.startCalls != 0 {
-		t.Fatalf("resume/start = %d/%d, want 0/0 after a failed --fresh delete", r.resumeCalls, r.startCalls)
-	}
-}
-
-// TestStartManagerFreshBypassesPreRoleGuard: the pre-role guard's own remedy
-// is to delete the agent so lever recreates it, which is what --fresh does,
-// so the guard must stand aside for a record about to be discarded.
-func TestStartManagerFreshBypassesPreRoleGuard(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	deps := Deps{
-		Scion:           scion.New(r, scion.Options{}),
-		VerifyAgentRole: func(context.Context, string, string) error { return errPreRoleRefusal },
-	}
-	if err := runApplyFresh(app, deps); err != nil {
-		t.Fatalf("--fresh must discard a role-defective record, not be refused by the guard: %v", err)
-	}
-	if r.deleteCalls != 1 || r.startCalls != 1 {
-		t.Fatalf("delete/start = %d/%d, want 1/1", r.deleteCalls, r.startCalls)
-	}
-	// Without --fresh the guard still refuses.
-	r = &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	deps.Scion = scion.New(r, scion.Options{})
-	if err := runApply(app, deps); !errors.Is(err, errPreRoleRefusal) {
-		t.Fatalf("plain up must still be refused by the guard, got %v", err)
-	}
+	testutil.WantErrContaining(t, d.check(PlanOpts{}), "ImageLoadedTar")
 }
 
 // TestRunLoadImageTarForwardsImageTagPolicy: every tag in the archive is held
@@ -4276,219 +2398,12 @@ func TestRegisterFailsWhenTheCeilingFails(t *testing.T) {
 	testutil.WantErrIs(t, runApply(app, deps), errForbidden)
 }
 
-type sessionSpy struct{ begun, committed []string }
-
-func (s *sessionSpy) begin(agent string) func() error {
-	s.begun = append(s.begun, agent)
-	return func() error { s.committed = append(s.committed, agent); return nil }
-}
-
-// TestStartManagerRecordsOnlyFreshSessions: a create (absent record,
-// --fresh) records the manager's fresh session; a resume, a no-op or a failed
-// resume (which keeps the record) never does, so a resumed conversation is
-// never taken for one that loaded the current skill.
-func TestStartManagerRecordsOnlyFreshSessions(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		r          func(f *proc.FakeRunner) *agentLifecycleRunner
-		fresh      bool
-		wantCommit bool
-	}{
-		{"absent", func(f *proc.FakeRunner) *agentLifecycleRunner {
-			return &agentLifecycleRunner{FakeRunner: f, slug: "hello"}
-		}, false, true},
-		{"suspended", func(f *proc.FakeRunner) *agentLifecycleRunner {
-			return &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-		}, false, false},
-		{"running", func(f *proc.FakeRunner) *agentLifecycleRunner {
-			return &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 6 seconds"}
-		}, false, false},
-		{"fresh over suspended", func(f *proc.FakeRunner) *agentLifecycleRunner {
-			return &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-		}, true, true},
-		{"failed resume", func(f *proc.FakeRunner) *agentLifecycleRunner {
-			return &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped",
-				resumeErr: fmt.Errorf("cannot resume agent 'hello': agent does not exist")}
-		}, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			spy := &sessionSpy{}
-			deps := Deps{Scion: scion.New(tc.r(f), scion.Options{}), BeginSession: spy.begin, Log: func(string, ...any) {}}
-			run := runApply
-			if tc.fresh {
-				run = runApplyFresh
-			}
-			if err := run(app, deps); err != nil && tc.name != "failed resume" {
-				t.Fatalf("Run: %v", err)
-			}
-			if got := len(spy.committed) == 1 && spy.committed[0] == "hello"; got != tc.wantCommit {
-				t.Fatalf("begun %v committed %v, want a commit: %v", spy.begun, spy.committed, tc.wantCommit)
-			}
-			if !tc.wantCommit && len(spy.begun) != 0 {
-				t.Fatalf("a resume or no-op began a session record: %v", spy.begun)
-			}
-		})
-	}
-}
-
-// TestStartManagerCreateRaceIsNotRecorded: when scion answers the create
-// with "already exists" (a record the observe step missed), the existing
-// session is not recorded as fresh.
-func TestStartManagerCreateRaceIsNotRecorded(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	spy := &sessionSpy{}
-	lr := &agentLifecycleRunner{FakeRunner: f, slug: "hello", startErr: errors.New("agent 'hello' already exists")}
-	r := &run{app: app, d: fillDeps(Deps{Scion: scion.New(lr, scion.Options{}), BeginSession: spy.begin}),
-		brokerStart: RetryBudget{Attempts: 1, Interval: time.Millisecond}, minted: true}
-	if err := r.startManagerCreate(context.Background(), agentrt.StartOpts{Worker: "hello"}, false); err != nil {
-		t.Fatalf("create race: %v", err)
-	}
-	if len(spy.committed) != 0 {
-		t.Fatalf("an existing session was recorded as fresh: %v", spy.committed)
-	}
-}
-
-// TestStartManagerFreshNeverReportsADiscardThatDidNotHappen: `--fresh` evicts
-// a session, and the observed record decides, not an error's wording: a
-// delete failing "not found", a delete that reports success but leaves the
-// record, and a create meeting an existing record all end in an error, never
-// "is up" over the old session.
-func TestStartManagerFreshNeverReportsADiscardThatDidNotHappen(t *testing.T) {
-	for _, text := range []string{"project not found", "sh: scion: command not found",
-		"Failed to delete agent on runtime broker: container not found"} {
-		app, f := newObserveFirstApp(t)
-		r := &keptRecordRunner{agentLifecycleRunner: agentLifecycleRunner{FakeRunner: f, slug: "hello",
-			initPhase: "running", initContainerStatus: "Up 3 days"}, second: text}
-		var logged logSink
-		err := runApplyFresh(app, Deps{BrokerStartRetry: fastRetry(5), Scion: scion.New(r, scion.Options{}), Log: logged.logf})
-		if err == nil {
-			t.Fatalf("%q: --fresh reported success with the record still there", text)
-		}
-		testutil.WantErrContaining(t, err, "delete failed")
-		if r.startCalls != 0 {
-			t.Fatalf("%q: startCalls=%d, want 0 (nothing is created over a kept record)", text, r.startCalls)
-		}
-	}
-
-	// The delete reports success and the record stays.
-	app, f := newObserveFirstApp(t)
-	silent := &keptRecordRunner{agentLifecycleRunner: agentLifecycleRunner{FakeRunner: f, slug: "hello",
-		initPhase: "suspended", initContainerStatus: "stopped"}, lies: true}
-	err := runApplyFresh(app, Deps{BrokerStartRetry: fastRetry(3), Scion: scion.New(silent, scion.Options{}), Log: func(string, ...any) {}})
-	testutil.WantErrContaining(t, err, "still there", "NOT discarded")
-	if silent.startCalls != 0 {
-		t.Fatalf("startCalls=%d after a delete that removed nothing", silent.startCalls)
-	}
-
-	// The record is gone, and the create still meets "already exists".
-	app, f = newObserveFirstApp(t)
-	race := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped",
-		startErr: errors.New("agent 'hello' already exists")}
-	err = runApplyFresh(app, Deps{BrokerStartRetry: fastRetry(3), Scion: scion.New(race, scion.Options{}), Log: func(string, ...any) {}})
-	testutil.WantErrContaining(t, err, "--fresh expected no manager record", "did NOT report a fresh manager")
-
-	// --fresh with NO record observed (scion's lazy sync hid a live one): the
-	// create's "already exists" is that session, not a success.
-	app, f = newObserveFirstApp(t)
-	hidden := &agentLifecycleRunner{FakeRunner: f, slug: "hello", startErr: errors.New("agent 'hello' already exists")}
-	err = runApplyFresh(app, Deps{BrokerStartRetry: fastRetry(3), Scion: scion.New(hidden, scion.Options{}), Log: func(string, ...any) {}})
-	testutil.WantErrContaining(t, err, "--fresh expected no manager record")
-	if hidden.deleteCalls != 0 {
-		t.Fatalf("deleteCalls=%d, want 0 (nothing was observed to delete)", hidden.deleteCalls)
-	}
-	// Without --fresh the same answer stays an idempotent success.
-	app, f = newObserveFirstApp(t)
-	again := &agentLifecycleRunner{FakeRunner: f, slug: "hello", startErr: errors.New("agent 'hello' already exists")}
-	_ = runApply(app, Deps{BrokerStartRetry: fastRetry(3), Scion: scion.New(again, scion.Options{}), Log: func(string, ...any) {}})
-	if again.startCalls != 1 {
-		t.Fatalf("plain apply over a create race: startCalls=%d, want 1", again.startCalls)
-	}
-}
-
-// keptRecordRunner models a delete that never removes the record: the first
-// attempt reports the runtime-broker race and the second reports `second`
-// (or, with lies set, every attempt reports success).
-type keptRecordRunner struct {
-	agentLifecycleRunner
-	second  string
-	lies    bool
-	deletes int
-}
-
-func (r *keptRecordRunner) intercept(args []string) (proc.Result, error, bool) {
-	if r.verb(args) != "delete" {
-		return proc.Result{}, nil, false
-	}
-	r.ensureInit()
-	r.deletes++
-	if r.lies {
-		return proc.Result{Stdout: "ok"}, nil, true
-	}
-	text := r.second
-	if r.deletes == 1 {
-		text = "context deadline exceeded"
-	}
-	err := errors.New(text)
-	return proc.Result{Code: 1, Stderr: text}, err, true
-}
-
-func (r *keptRecordRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if res, err, ok := r.intercept(args); ok {
-		return res, err
-	}
-	return r.agentLifecycleRunner.Run(ctx, env, name, args...)
-}
-
-func (r *keptRecordRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if res, err, ok := r.intercept(args); ok {
-		return res, err
-	}
-	return r.agentLifecycleRunner.RunIn(ctx, dir, env, name, args...)
-}
-
-// deleteThenGoneRunner models a delete whose first attempt removes the record
-// and still reports the runtime-broker race; later attempts find no agent.
-type deleteThenGoneRunner struct {
-	agentLifecycleRunner
-	deletes int
-}
-
-func (r *deleteThenGoneRunner) intercept(args []string) (proc.Result, error, bool) {
-	if r.verb(args) != "delete" {
-		return proc.Result{}, nil, false
-	}
-	r.deletes++
-	if r.deletes == 1 {
-		r.ensureInit()
-		r.phase, r.containerStatus = "", ""
-		err := fmt.Errorf("context deadline exceeded")
-		return proc.Result{Code: 1, Stderr: err.Error()}, err, true
-	}
-	err := fmt.Errorf("agent 'hello' not found")
-	return proc.Result{Code: 1, Stderr: err.Error()}, err, true
-}
-
-func (r *deleteThenGoneRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if res, err, ok := r.intercept(args); ok {
-		return res, err
-	}
-	return r.agentLifecycleRunner.Run(ctx, env, name, args...)
-}
-
-func (r *deleteThenGoneRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if res, err, ok := r.intercept(args); ok {
-		return res, err
-	}
-	return r.agentLifecycleRunner.RunIn(ctx, dir, env, name, args...)
-}
-
 func TestWarnManagerNestedVirt(t *testing.T) {
 	var logs []string
 	r := &run{app: &config.App{Name: "assistant", Backend: config.BackendLima, NestedVirt: true}, d: Deps{Log: func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }}}
 	r.d.ProbeContainerDevice = func(ctx context.Context, ref, p string) (bool, error) { return false, nil }
 	r.warnManagerNestedVirt(context.Background(), "/lever/proj")
-	if len(logs) != 1 || !strings.Contains(logs[0], "has no /dev/kvm") || !strings.Contains(logs[0], "lever up --fresh --keep-conversation") {
+	if len(logs) != 1 || !strings.Contains(logs[0], "has no /dev/kvm") || !strings.Contains(logs[0], "lever stop && lever up") {
 		t.Fatalf("on, lacks: logs = %q", logs)
 	}
 	logs = nil
@@ -4501,7 +2416,7 @@ func TestWarnManagerNestedVirt(t *testing.T) {
 	// Off: a manager created while it was on keeps the device.
 	r.app.NestedVirt = false
 	r.warnManagerNestedVirt(context.Background(), "/lever/proj")
-	if len(logs) != 1 || !strings.Contains(logs[0], "still has /dev/kvm") || !strings.Contains(logs[0], "lever up --fresh") {
+	if len(logs) != 1 || !strings.Contains(logs[0], "still has /dev/kvm") || !strings.Contains(logs[0], "lever stop && lever up") {
 		t.Fatalf("off, has: logs = %q", logs)
 	}
 	logs = nil
@@ -4522,97 +2437,6 @@ func TestWarnManagerNestedVirt(t *testing.T) {
 		return false, nil
 	}
 	r.warnManagerNestedVirt(context.Background(), "/lever/proj")
-}
-
-func TestManagerVolumesNestedVirt(t *testing.T) {
-	app := &config.App{Name: "m"}
-	if got := managerVolumes("/lever", app); got != nil {
-		t.Fatalf("off, no read_only: want no volumes (no inline config), got %v", got)
-	}
-	app.NestedVirt = true
-	want := []agentrt.VolumeMount{{Source: "/dev/kvm", Target: "/dev/kvm"}}
-	if got := managerVolumes("/lever", app); !reflect.DeepEqual(got, want) {
-		t.Fatalf("on: volumes = %v, want %v", got, want)
-	}
-}
-
-func TestManagerStartOptsNestedVirtVolume(t *testing.T) {
-	r := &run{app: &config.App{Name: "m", Backend: config.BackendLima, NestedVirt: true, Broker: config.Broker{LLMAuth: config.LLMAuthSubscription}}}
-	opts, err := r.managerStartOpts(context.Background(), "/lever/proj", "task", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(opts.Volumes, agentrt.VolumeMount{Source: KVMDevice, Target: KVMDevice}) {
-		t.Fatalf("the manager create must carry the /dev/kvm volume, got %v", opts.Volumes)
-	}
-}
-
-// The manager is created on a qualified image name: scion rewrites a bare one
-// to the hub's image registry, which any agent can set.
-func TestManagerStartOptsQualifiedImage(t *testing.T) {
-	for _, img := range []string{"lever-claude:arm64", "lever.local/lever-claude:arm64"} {
-		r := &run{app: &config.App{Name: "m", Manager: config.Manager{Image: img}, Broker: config.Broker{LLMAuth: config.LLMAuthSubscription}}}
-		opts, err := r.managerStartOpts(context.Background(), "/lever/proj", "task", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if opts.Image != "lever.local/lever-claude:arm64" {
-			t.Fatalf("manager.image %s: the create runs %q, want lever.local/lever-claude:arm64", img, opts.Image)
-		}
-	}
-}
-
-// manager.resources reaches the manager's create as scion limits, the
-// memory in scion's notation; unset sends none.
-func TestManagerStartOptsResources(t *testing.T) {
-	app := &config.App{Name: "m", Broker: config.Broker{LLMAuth: config.LLMAuthSubscription}}
-	r := &run{app: app}
-	opts, err := r.managerStartOpts(context.Background(), "/lever/proj", "task", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if opts.Resources != (agentrt.Resources{}) {
-		t.Fatalf("unset: resources = %+v, want none", opts.Resources)
-	}
-	if opts.Env[agentrt.SkipPermissionsEnv] != "0" {
-		t.Fatalf("unset: env = %v, want %s=0", opts.Env, agentrt.SkipPermissionsEnv)
-	}
-	app.Manager.SkipRmConfirm = true
-	if opts, err = r.managerStartOpts(context.Background(), "/lever/proj", "task", ""); err != nil {
-		t.Fatal(err)
-	}
-	if opts.Env[agentrt.SkipPermissionsEnv] != "1" {
-		t.Fatalf("on: env = %v, want %s=1", opts.Env, agentrt.SkipPermissionsEnv)
-	}
-	app.Manager.Resources = config.Resources{Memory: "3GiB", CPU: "1.5"}
-	if opts, err = r.managerStartOpts(context.Background(), "/lever/proj", "task", ""); err != nil {
-		t.Fatal(err)
-	}
-	if want := (agentrt.Resources{Memory: "3Gi", CPU: "1.5"}); opts.Resources != want {
-		t.Fatalf("resources = %+v, want %+v", opts.Resources, want)
-	}
-}
-
-// The manager mounts each shared folder at /shared/<name>: read-only, and
-// over its tree path read-only too, unless it writes the folder.
-func TestManagerVolumesSharedFolders(t *testing.T) {
-	app := &config.App{Name: "m", Workers: []config.Worker{{Name: "w", Dir: "workers/w"}},
-		SharedFolders: []config.SharedFolder{
-			{Path: "tools/releases", Writers: []string{"w"}},
-			{Path: "out", Writers: []string{"m"}, Readers: []string{"w"}},
-		}}
-	want := []agentrt.VolumeMount{
-		{Source: "/lever/out", Target: "/workspace/out"}, // pinned: the manager writes it
-		{Source: "/lever/tools", Target: "/workspace/tools"},
-		{Source: "/lever/workers", Target: "/workspace/workers"},
-		{Source: "/lever/tools/releases", Target: "/workspace/tools/releases", ReadOnly: true},
-		{Source: "/lever/workers/w", Target: "/workspace/workers/w"},
-		{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true},
-		{Source: "/lever/out", Target: "/shared/out"},
-	}
-	if got := managerVolumes("/lever", app); !reflect.DeepEqual(got, want) {
-		t.Fatalf("volumes = %+v\nwant %+v", got, want)
-	}
 }
 
 // TestRegisterPinsTheHubProjectBeforeTheLink: the re-init generates a new
@@ -4663,146 +2487,6 @@ func TestRegisterPinsTheHubProjectBeforeTheLink(t *testing.T) {
 	}
 }
 
-// unconfirmedDeleteRunner answers `scion delete` the way scion does for a
-// delete the hub accepted but its wait never saw finish: exit 0 and a notice.
-// gone decides whether the record has in fact gone by the next list.
-type unconfirmedDeleteRunner struct {
-	*agentLifecycleRunner
-	gone bool
-}
-
-func (r *unconfirmedDeleteRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if name == "scion" && len(args) > 0 && args[0] == "delete" {
-		r.deleteCalls++
-		r.record(dir, env, name, args)
-		if r.gone {
-			r.phase, r.containerStatus = "", ""
-		}
-		return proc.Result{Stdout: "Agent 'hello': delete accepted; cannot observe completion; local worktree kept (still running when the wait ended).\n"}, nil
-	}
-	return r.agentLifecycleRunner.RunIn(ctx, dir, env, name, args...)
-}
-
-func (r *unconfirmedDeleteRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
-}
-
-// TestStartManagerFreshAfterAnUnconfirmedDelete: scion exits 0 for a delete
-// it could not confirm. The record decides: gone, the fresh manager is
-// created; still there, nothing is created and the error says the hub may
-// still be deleting it.
-func TestStartManagerFreshAfterAnUnconfirmedDelete(t *testing.T) {
-	for _, gone := range []bool{true, false} {
-		app, f := newObserveFirstApp(t)
-		r := &unconfirmedDeleteRunner{agentLifecycleRunner: &agentLifecycleRunner{FakeRunner: f, slug: "hello",
-			initPhase: "suspended", initContainerStatus: "stopped"}, gone: gone}
-		err := runApplyFresh(app, Deps{Scion: scion.New(r, scion.Options{})})
-		if gone {
-			if err != nil || r.startCalls != 1 {
-				t.Fatalf("gone: err = %v, starts = %d; want the create", err, r.startCalls)
-			}
-			continue
-		}
-		testutil.WantErrContaining(t, err, "the hub accepted the delete but the manager record is still there")
-		testutil.WantErrContaining(t, err, "lever up --fresh")
-		if r.startCalls != 0 {
-			t.Fatalf("still there: %d start(s); nothing may be created over the record", r.startCalls)
-		}
-	}
-}
-
-// A plain apply over a manager record on an unqualified image name, or with
-// no image, changes nothing: no suspend, resume or create.
-func TestApplyRefusesAManagerOnAnUnqualifiedImage(t *testing.T) {
-	for _, phase := range []string{"running", "suspended"} {
-		for _, noImage := range []bool{false, true} {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: phase, initContainerStatus: "created", image: "scionlocal/lever-claude:arm64", noImage: noImage}
-			err := runApply(app, Deps{
-				Scion:            scion.New(r, scion.Options{}),
-				GuestBoot:        &fakeGuestBoot{current: bootB, recorded: bootA},
-				ContainerRunning: podmanSays(false),
-			})
-			testutil.WantErrContaining(t, err, map[bool]string{false: "unqualified image name", true: "no image on its record"}[noImage])
-			testutil.WantErrContaining(t, err, "lever up --fresh --keep-conversation")
-			if r.suspendCalls != 0 || r.resumeCalls != 0 || r.startCalls != 0 || r.deleteCalls != 0 {
-				t.Errorf("%s, no image %v: suspend=%d resume=%d start=%d delete=%d, want none", phase, noImage, r.suspendCalls, r.resumeCalls, r.startCalls, r.deleteCalls)
-			}
-		}
-	}
-}
-
-// With no manager.image a create would make a record with no image: ensureUp
-// refuses before it looks at, deletes or creates anything.
-func TestEnsureUpRefusesAnEmptyManagerImage(t *testing.T) {
-	for _, fresh := range []bool{false, true} {
-		app, f := newObserveFirstApp(t)
-		app.Manager.Image = ""
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "created"}
-		intent := ManagerKeep
-		if fresh {
-			intent = ManagerFresh
-		}
-		_, err := EnsureManager(context.Background(), app, fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {}}), ManagerRequest{Intent: intent})
-		testutil.WantErrContaining(t, err, "manager.image is not set")
-		if r.suspendCalls+r.resumeCalls+r.startCalls+r.deleteCalls != 0 {
-			t.Errorf("fresh %v: suspend=%d resume=%d start=%d delete=%d, want none", fresh, r.suspendCalls, r.resumeCalls, r.startCalls, r.deleteCalls)
-		}
-	}
-}
-
-// A record on an unqualified image name is refused whatever the image it
-// runs or the path, and so is one with no image; a qualified or
-// digest-pinned one is not.
-func TestRefuseUnqualifiedRecord(t *testing.T) {
-	for _, c := range []struct {
-		image  string
-		refuse bool
-	}{
-		{"scionlocal/lever-claude:arm64", true},
-		{"localhost/scionlocal/lever-claude:arm64", true},
-		{"lever-claude:arm64", true},
-		{"lever.local/lever-claude:arm64", false},
-		{"scionlocal/x@sha256:abc", false},
-		{"", true},
-	} {
-		r := &run{app: &config.App{Name: "m", Manager: config.Manager{Image: "lever.local/lever-claude:arm64"}}}
-		err := r.refuseUnqualifiedRecord(&agentrt.Agent{Slug: "m", Phase: agentrt.PhaseRunning, Image: c.image})
-		if (err != nil) != c.refuse {
-			t.Errorf("%q: err = %v, want refused %v", c.image, err, c.refuse)
-		}
-		if err != nil {
-			testutil.WantErrContaining(t, err, "lever up --fresh --keep-conversation")
-		}
-	}
-	if err := (&run{app: &config.App{Name: "m"}}).refuseUnqualifiedRecord(nil); err != nil {
-		t.Errorf("no record: %v", err)
-	}
-	// With no manager.image, a fresh create would make the same record.
-	err := (&run{app: &config.App{Name: "m"}}).refuseUnqualifiedRecord(&agentrt.Agent{Slug: "m"})
-	testutil.WantErrContaining(t, err, "Set manager.image in lever.yaml")
-}
-
-// Restore, new session and the broker's re-enrol resume the record too: each
-// refuses one on an unqualified image name, or with none, before it changes
-// anything.
-func TestResumePathsRefuseAnUnqualifiedRecord(t *testing.T) {
-	for i, intent := range []ManagerIntent{ManagerRestore, ManagerNewSession, ManagerReenrol, ManagerRestore, ManagerNewSession, ManagerReenrol} {
-		app, f := newObserveFirstApp(t)
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 5 minutes", image: "scionlocal/lever-claude:arm64", noImage: i >= 3}
-		staged, swapped := 0, 0
-		d, q := reenrolDeps(r, &staged)
-		q.Intent, q.Force = intent, true
-		q.WhileSuspended = func(context.Context) error { swapped++; return nil }
-		q.BeginSession = func() (func() error, error) { swapped++; return func() error { return nil }, nil }
-		_, err := EnsureManager(context.Background(), app, d, q)
-		testutil.WantErrContaining(t, err, "lever up --fresh --keep-conversation")
-		if staged+swapped+r.suspendCalls+r.resumeCalls+r.startCalls+r.deleteCalls != 0 {
-			t.Errorf("%s: staged %d swapped %d suspend %d resume %d start %d delete %d, want none", intent, staged, swapped, r.suspendCalls, r.resumeCalls, r.startCalls, r.deleteCalls)
-		}
-	}
-}
-
 // start-manager asks ClearScionConfigLatch first, and its refusal fails the
 // step before the manager is touched.
 func TestStartManagerClearsScionConfigLatchFirst(t *testing.T) {
@@ -4811,9 +2495,11 @@ func TestStartManagerClearsScionConfigLatchFirst(t *testing.T) {
 		f := scionOKRunner()
 		app := helloApp(tree)
 		var asked []string
+		fm := newFakeManager(app.Name, "")
 		deps := Deps{
-			JailMount: "/lever",
-			Scion:     hubScion(f, app),
+			JailMount:    "/lever",
+			Scion:        hubScion(f, app),
+			ManagerVerbs: fm,
 			ClearScionConfigLatch: func(_ context.Context, jp string) error {
 				asked = append(asked, jp)
 				if refuse {
@@ -4827,16 +2513,16 @@ func TestStartManagerClearsScionConfigLatchFirst(t *testing.T) {
 			t.Fatalf("refuse=%v: ClearScionConfigLatch calls = %q", refuse, asked)
 		}
 		if !refuse {
-			if err != nil || !sawScionCall(f, agentrt.SkipPermissionsEnv) {
-				t.Fatalf("Run: %v, manager step ran: %v", err, sawScionCall(f, agentrt.SkipPermissionsEnv))
+			if err != nil || fm.called() == "" {
+				t.Fatalf("Run: %v, manager verbs %q", err, fm.called())
 			}
 			continue
 		}
 		if err == nil || !strings.Contains(err.Error(), "holds settings.yaml") {
 			t.Fatalf("Run = %v, want the refusal", err)
 		}
-		if sawScionCall(f, agentrt.SkipPermissionsEnv) {
-			t.Fatal("the manager step went on past the refusal")
+		if fm.called() != "" {
+			t.Fatalf("the manager step went on past the refusal: %q", fm.called())
 		}
 	}
 }

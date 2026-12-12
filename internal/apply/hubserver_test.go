@@ -455,6 +455,7 @@ func TestScionServerPinsBeforeItsOneRestart(t *testing.T) {
 
 type registerRun struct {
 	f                                      *proc.FakeRunner
+	fm                                     *fakeManager
 	order                                  []string
 	linkedCalls, stripCalls, ceilingCalled int
 	err                                    error
@@ -470,10 +471,11 @@ func runSoundRegister(t *testing.T, linked []bool, linkedErr error, hubLinkFails
 	}
 	f := scionOKRunner()
 	app := helloApp(tree)
-	r := &registerRun{f: f}
+	r := &registerRun{f: f, fm: newFakeManager(app.Name, "")}
 	runner := &hubLinkRunner{agentLifecycleRunner: &agentLifecycleRunner{FakeRunner: f, slug: app.Name}, fail: hubLinkFails,
 		onLink: func() { r.order = append(r.order, "hub link") }}
 	r.err = runApply(app, Deps{
+		ManagerVerbs:           r.fm,
 		JailMount:              "/lever",
 		Scion:                  scion.New(runner, scion.Options{HubEndpoint: testHubEndpoint}),
 		ScionProjectRegistered: func(context.Context, string) (bool, error) { return true, nil },
@@ -550,7 +552,7 @@ func TestRegisterSoundAndLinkedSettlesWithoutRelinking(t *testing.T) {
 	if r.ceilingCalled != 1 {
 		t.Fatalf("role ceiling ensured %d times", r.ceilingCalled)
 	}
-	if !managerStarted(r.f) {
+	if r.fm.called() == "" {
 		t.Fatalf("the manager did not start; calls=%s", joinedCalls(r.f))
 	}
 }
@@ -585,7 +587,7 @@ func TestRegisterSoundStillUnlinkedAfterHubLinkFails(t *testing.T) {
 	if r.stripCalls != 0 || r.ceilingCalled != 0 {
 		t.Fatalf("an unlinked project was settled (strip=%d ceiling=%d)", r.stripCalls, r.ceilingCalled)
 	}
-	if managerStarted(r.f) {
+	if r.fm.called() != "" {
 		t.Fatal("the manager started on an unlinked project")
 	}
 }
@@ -609,16 +611,4 @@ func TestRegisterSoundRelinkFailureFails(t *testing.T) {
 	if r.linkedCalls != 1 || r.stripCalls != 0 {
 		t.Fatalf("linked=%d strip=%d after the link failed", r.linkedCalls, r.stripCalls)
 	}
-}
-
-// managerStarted reports an agent create (`scion [-g p] start ...`), not a
-// hub start or the role probe.
-func managerStarted(f *proc.FakeRunner) bool {
-	return f.Called(func(c proc.Call) bool {
-		args := c.Args
-		if len(args) > 2 && args[0] == "-g" {
-			args = args[2:]
-		}
-		return c.Name == "scion" && len(args) > 0 && args[0] == "start" && !slices.Contains(args, "--help")
-	})
 }

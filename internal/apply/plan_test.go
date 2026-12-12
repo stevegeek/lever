@@ -71,7 +71,7 @@ func TestPlanOrder(t *testing.T) {
 	for _, s := range steps {
 		kinds = append(kinds, string(s.Kind))
 	}
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "agent-template", "mint-manager-bootstrap", "start-manager"}
+	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "mint-manager-bootstrap", "start-manager"}
 	if len(kinds) != len(want) {
 		t.Fatalf("kinds=%v want=%v", kinds, want)
 	}
@@ -97,7 +97,7 @@ func TestPlanOrderWithRemote(t *testing.T) {
 	}
 	steps := Plan(app, PlanOpts{})
 	got := planStepNames(steps)
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "agent-template", "mint-manager-bootstrap", "start-manager", "remote-proxy"}
+	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "mint-manager-bootstrap", "start-manager", "remote-proxy"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan = %v\nwant   %v", got, want)
 	}
@@ -140,36 +140,18 @@ func TestPlanBrokerOnlyOmitsRemoteProxyEvenWhenEnabled(t *testing.T) {
 	}
 }
 
-func TestPlanIncludesCredentialWhenSet(t *testing.T) {
+// The credential and agent-template steps are gone: the token goes to the
+// manager's env file at each podman start, and no agent starts through
+// scion's templates.
+func TestPlanHasNoCredentialOrTemplateStep(t *testing.T) {
 	app := &config.App{
 		Name: "demo", Backend: "orbstack", Tree: "/t",
-		Manager: config.Manager{Image: "img", CredentialFile: "/home/x/.scion/oauth-token"},
+		Manager: config.Manager{Image: "img", CredentialFile: "/home/x/oauth-token"},
 	}
-	steps := Plan(app, PlanOpts{})
-	var kinds []string
-	for _, s := range steps {
-		kinds = append(kinds, string(s.Kind))
-	}
-	// credential must appear AFTER scion-server and BEFORE register-project
-	credIdx, scionIdx, regIdx := -1, -1, -1
-	for i, k := range kinds {
-		switch k {
-		case "credential":
-			credIdx = i
-		case "scion-server":
-			scionIdx = i
-		case "register-project":
-			regIdx = i
+	for _, k := range planStepNames(Plan(app, PlanOpts{})) {
+		if k == "credential" || k == "agent-template" {
+			t.Fatalf("plan holds %q", k)
 		}
-	}
-	if credIdx < 0 {
-		t.Fatalf("no credential step; kinds=%v", kinds)
-	}
-	if !(scionIdx < credIdx && credIdx < regIdx) {
-		t.Fatalf("credential must be between scion-server and register-project; scion=%d cred=%d reg=%d", scionIdx, credIdx, regIdx)
-	}
-	if steps[credIdx].Target != "/home/x/.scion/oauth-token" {
-		t.Fatalf("credential target=%q", steps[credIdx].Target)
 	}
 }
 
@@ -235,27 +217,6 @@ func TestPlanLoadsDistinctWorkerImages(t *testing.T) {
 		if loads[i] != want[i] {
 			t.Fatalf("load[%d]=%q want %q (all=%v)", i, loads[i], want[i], loads)
 		}
-	}
-}
-
-// agent-template must follow register-project (its settings are written at
-// project scope) and precede start-manager: an agent's system prompt is staged
-// when its home is provisioned and never re-staged.
-func TestPlanAgentTemplateIsOrdered(t *testing.T) {
-	app := &config.App{Name: "demo", Backend: "orbstack", Tree: "/t", Manager: config.Manager{Image: "img"}}
-	idx := map[string]int{}
-	for i, s := range Plan(app, PlanOpts{}) {
-		idx[string(s.Kind)] = i
-	}
-	at, ok := idx["agent-template"]
-	if !ok {
-		t.Fatal("default plan must include agent-template")
-	}
-	if rp := idx["register-project"]; at < rp {
-		t.Errorf("agent-template (%d) must run AFTER register-project (%d): project-scope settings need the project", at, rp)
-	}
-	if sm := idx["start-manager"]; at > sm {
-		t.Errorf("agent-template (%d) must run BEFORE start-manager (%d): the prompt is staged at provisioning and never re-staged", at, sm)
 	}
 }
 

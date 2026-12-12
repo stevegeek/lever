@@ -20,13 +20,14 @@ const (
 	// admin, the controller, the project, the controller PAT and the remote
 	// logins (see Deps.EnsureHubIdentity).
 	KindHubIdentity     StepKind = "hub-identity"
-	KindCredential      StepKind = "credential"
 	KindRegisterProject StepKind = "register-project"
 	// KindMigrateAgents moves every worker and spawned agent the hub still
 	// holds off scion, once, through the broker's operator socket (see
 	// Deps.MigrateAgents). Once done it is a no-op.
-	KindMigrateAgents        StepKind = "migrate-agents"
-	KindAgentTemplate        StepKind = "agent-template"
+	KindMigrateAgents StepKind = "migrate-agents"
+	// KindMintManagerBootstrap mints the manager's enrolment ticket and
+	// stages it in the manager's start directory in the guest (see
+	// Deps.StageManagerTicket).
 	KindMintManagerBootstrap StepKind = "mint-manager-bootstrap"
 	KindStartManager         StepKind = "start-manager"
 	// KindRemoteProxy daemonizes `lever remote serve` (see Deps.StartRemoteProxy).
@@ -53,24 +54,21 @@ type Step struct {
 type PlanOpts struct {
 	// BrokerOnly reduces the plan to broker-up and mint-manager-bootstrap, for
 	// the VM-level acceptance gate that drives lever-agent directly in the VM
-	// without scion (init-machine would fail there: no scion binary).
+	// (init-machine would fail there: no scion binary). It starts no manager.
 	BrokerOnly bool
 	// Fresh carries `lever up --fresh` into the start-manager step: a present
-	// manager record, whatever its phase, is deleted and the manager created
-	// anew. It lives here because after `lever stop` the hub is down until the
-	// scion-server step, so `up` cannot delete the record beforehand.
+	// manager record, whatever its phase, is deleted with its home (after the
+	// conversation backup) and the manager created anew.
 	Fresh bool
 	// Attach says the caller attaches the operator to the manager once Run
 	// returns: start-manager's gate for a manager it created then ends as soon
 	// as claude's tmux pane is alive, and the caller checks the manager after
 	// the detach (CheckManagerAfterDetach). A resume's gate still waits for
-	// claude's session start, so a --continue that finds no conversation is
-	// caught before the attach.
+	// claude's session start.
 	Attach bool
-	// FreshWithoutConversation lets start-manager replace a resume that died
-	// because claude --continue found no conversation with a fresh start, once
-	// Deps.ManagerConversationEmpty proved from the guest that the home holds
-	// no transcript. `lever apply` never sets it, so it never deletes a record.
+	// FreshWithoutConversation is a stage 3 seam, read by nothing: a resume
+	// never fails for want of a conversation (lever-agent passes --continue
+	// only over a transcript). Package 4 drops it from lever up.
 	FreshWithoutConversation bool
 }
 
@@ -118,18 +116,11 @@ func Plan(a *config.App, opts PlanOpts) []Step {
 		// Needs the live hub, and mints the PAT every later hub call uses.
 		Step{Kind: KindHubIdentity, Target: a.Tree},
 	)
-	if a.Manager.CredentialFile != "" {
-		steps = append(steps, Step{Kind: KindCredential, Target: a.Manager.CredentialFile})
-	}
 	steps = append(steps, Step{Kind: KindRegisterProject, Target: a.Tree})
 	// After register-project (the hub is up and the controller token works)
 	// and before start-manager: no worker verb runs until it is done, and
 	// the manager's first act may be one.
 	steps = append(steps, Step{Kind: KindMigrateAgents})
-	// After register-project because the template's settings are written at
-	// project scope; before start-manager because provisioning reads the
-	// template (see Deps.EnsureAgentTemplate).
-	steps = append(steps, Step{Kind: KindAgentTemplate, Target: a.Tree})
 	// The enrol ticket is minted just before spawn so its TTL cannot run out.
 	steps = append(steps, Step{Kind: KindMintManagerBootstrap, Target: a.Tree})
 	steps = append(steps, Step{Kind: KindStartManager, Target: a.Name})

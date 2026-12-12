@@ -22,12 +22,12 @@ func TestPlanAutostartSteps(t *testing.T) {
 	}
 	steps := Plan(app, PlanOpts{})
 	got := planStepNames(steps)
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "agent-template", "mint-manager-bootstrap", "start-manager", "remote-proxy", "worker-autostart", "worker-autostart"}
+	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "mint-manager-bootstrap", "start-manager", "remote-proxy", "worker-autostart", "worker-autostart"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan = %v\nwant   %v", got, want)
 	}
-	if steps[12].Target != "a" || steps[13].Target != "c" || stepLabel(steps[12]) != "worker-autostart a" {
-		t.Fatalf("targets %q %q label %q", steps[12].Target, steps[13].Target, stepLabel(steps[12]))
+	if steps[11].Target != "a" || steps[12].Target != "c" || stepLabel(steps[11]) != "worker-autostart a" {
+		t.Fatalf("targets %q %q label %q", steps[11].Target, steps[12].Target, stepLabel(steps[11]))
 	}
 	if contains(planStepNames(Plan(app, PlanOpts{BrokerOnly: true})), "worker-autostart") {
 		t.Fatal("a broker-only plan starts no worker")

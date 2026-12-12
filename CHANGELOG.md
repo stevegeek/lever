@@ -87,6 +87,36 @@ version bump moves the block under the new version heading.
   derived them inside the container; a worker's activity is now only `idle`, `working`,
   `waiting_for_input`, `blocked`, `completed` or `stalled`.
 
+- **Stage 3 of removing scion: the manager runs on Lever's podman runtime.** `lever up` and
+  `lever apply` create, resume and recreate the manager as a podman container with its record in
+  `.lever-state/runtime/agents.json`, like a worker. What an operator sees change:
+  - **The manager follows the config at every start.** Before each resume of a manager that is not
+    running, `lever up` and `lever apply` write the config into its record: `manager.image`,
+    `read_only`, `shared_folders`, `resources`, `model`, `instructions_file`, `llm_auth`,
+    `even_more_dangerously_skip_permissions` and `nested_virt`. A change takes effect at the next
+    start (`lever stop && lever up`), with the same conversation; `--fresh --keep-conversation` is
+    no longer needed for it. A running manager is never changed: apply warns that the change waits
+    for its next start.
+  - **`lever up --fresh` deletes the manager's record and its home** (after the conversation
+    backup, unless `--no-backup`), then creates it. A delete podman cannot confirm creates nothing.
+  - **A killed or crashed manager reads `error`**, and `lever up` resumes it on the same
+    conversation. There is no halted restore, no stop-claim or start-claim recovery, no guest-restart
+    recovery and no fresh start of a manager with no conversation: none of those states exist on
+    podman. When the manager's container exits, `lever up` prints its exit code and a fixed hint:
+    64 (the start file: run `lever doctor`), 65 (enrolment: `lever up` stages a new ticket), 66 (the
+    home is not writable), 67 (tmux did not start), 70 (the tmux server ended: usually the guest's
+    OOM killer), 137 (SIGKILL).
+  - **The enrolment ticket is no longer staged in the tree.** It goes to the manager's start
+    directory in the guest, mounted read-only into the manager's container only, and under
+    `--fresh` only once the old container is gone.
+  - **`manager.prompt_file` may be up to 96 KiB** (it was capped at 15 KiB).
+  - **The `credential` and `agent-template` apply steps are gone**: the subscription token reaches
+    the manager through its env file at each start.
+  - **`lever conversation new` refuses only while the manager reports `working`**; the old
+    `thinking` and `executing` activities no longer hold it off.
+  - **`lever up` no longer exits 4** (the hub refused the resume): the hub takes no part in the
+    manager's start.
+
 ### Changed
 
 - **A worker's or spawned agent's container runs nothing before its mounts are checked.** A start

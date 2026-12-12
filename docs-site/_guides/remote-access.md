@@ -6,9 +6,9 @@ nav_order: 5.8
 
 None of lever's existing operator channels work away from the host: `lever attach`, `lever msg
 send`, and `lever directive send` all shell into the jail or use a local UDS. `lever remote`
-closes that gap by exposing the Scion hub's web UI — agent list, chat, a quick-message dialog, an
-xterm.js terminal — to your Tailscale tailnet, through a small host-side reverse proxy that injects
-credentials so the phone never has to hold one. Tailscale is the default front; any other
+closes that gap with a small host-side reverse proxy on your Tailscale tailnet. It serves lever's
+own [chat page](#the-chat-page), whose messages the broker keeps, and the Scion hub's web UI (agent
+details, an xterm.js terminal), injecting credentials so the phone never has to hold one. Tailscale is the default front; any other
 authenticating HTTPS front that sets a verified identity header works too (see
 [non-Tailscale fronts](#non-tailscale-fronts), with exe.dev as the worked example).
 
@@ -26,6 +26,9 @@ lever remote proxy (host, loopback-only)
   ▼
 jail hub web port (guest 127.0.0.1:8080, --enable-web)
 ```
+
+Chat does not take the hub path. The proxy sends the chat page's reads and posts to the broker's
+operator socket on the host, and refuses the hub's own chat and message routes.
 
 The proxy gets the browser's hub session itself, by signing in to the hub with a short-lived
 assertion signed by a key only the host holds; the hub runs in scion's proxy auth mode and accepts
@@ -49,8 +52,8 @@ feature does not change:
   from this path).
 
 A message you send from your phone lands in the agent's session as text, like a message typed at
-`lever attach` or sent with `lever msg send`. With `allowed_users` set, the agent checks it
-against a host record: see [verified web chat](#verified-web-chat). A verified message is your steering, not a new
+`lever attach` or sent with `lever msg send`. The agent checks it against a host record: see
+[verified web chat](#verified-web-chat). A verified message is your steering, not a new
 authority; for a provably-operator instruction use [operator directives](/operator-directives/).
 
 ## Setup
@@ -62,7 +65,7 @@ remote:
   enabled: true                                # default off — opt in
   base_url: "https://myhost.tailxxxx.ts.net"    # REQUIRED whenever enabled — see note below
   # port: 8445                                  # optional; defaults to 8445
-  # allowed_users: []                           # optional identity pinning — see below
+  allowed_users: [you@github]                   # REQUIRED whenever enabled: at least one operator login
 ```
 
 Validation at load: `base_url` must be an absolute `https://` URL. `port` may not equal the
@@ -368,8 +371,7 @@ chat page, a short page, or (for a terminal link, and only when `Sec-Fetch-Site`
 `same-origin`) a redirect to the agent's terminal: a terminal link that arrives from another site,
 from an app outside the browser, a bookmark or a typed address gets a page with an **Open it**
 link instead, so no link can drop the operator straight into a live terminal. `/` is the chat
-page's fixed redirect, the hub's web UI
-shell, or a contact's landing page; `/lever/chat` is a file from the lever binary. Every answer
+page's fixed redirect; `/lever/chat` is a file from the lever binary. Every answer
 to them forbids framing (`frame-ancestors 'none'` and `X-Frame-Options: DENY`), and a page on
 another site cannot read what a cross-origin page shows. The requests the page makes after it
 loads are same-origin, and meet the strict rule. The chat page marks no conversation read until
@@ -395,8 +397,8 @@ block, because scion builds its OAuth login whenever that block is present, what
 - The private key is `.lever-state/hub-auth.key` on the host (`0600`). The jail holds only the
   public half, root-owned, outside every home directory, so an agent cannot replace it. Nothing in
   the jail can sign an assertion, and no lever process listens in the jail.
-- The proxy's signer signs only the hub emails of the configured logins (`allowed_users`, or the
-  placeholder operator), lowercased, and never a reserved address (`lever-admin@lever.local`,
+- The proxy's signer signs only the hub emails of the configured logins (`allowed_users`),
+  lowercased, and never a reserved address (`lever-admin@lever.local`,
   `lever-controller@lever.local`, any `@localhost` address). A login that is not configured gets
   no assertion.
 - The hub is `invite_only`: an assertion for an email the hub has no invited or active user for is
@@ -411,9 +413,7 @@ block, because scion builds its OAuth login whenever that block is present, what
 
 **Who the hub thinks you are.** The assertion names the Tailscale login the proxy already verified
 against `allowed_users`, so the hub's user row names that identity, and two operators get two
-sessions rather than sharing one. With `allowed_users` unset there is no verified identity to
-assert and a placeholder (`lever-operator@lever.local`) is used instead, whatever the header says —
-another reason to set it. These users are hub `member`s; the only hub admin is lever's own
+sessions rather than sharing one. These users are hub `member`s; the only hub admin is lever's own
 `lever-admin@lever.local`, which signs in nowhere and holds no stored credential.
 
 **Turning remote access on or off restarts the hub, once.** scion's workstation defaults keep the
@@ -431,7 +431,7 @@ login-port ACCEPT drops out of the egress chain on the same apply, because every
 chain against the ruleset it wants and rebuilds a chain that differs (atomically, also in the
 `egress: closed` posture).
 
-## `allowed_users`: pinning who can connect
+## `allowed_users`: who can connect
 
 ```yaml
 remote:
@@ -439,14 +439,14 @@ remote:
     - you@github     # your Tailscale login, exactly as it appears in the admin console
 ```
 
-When non-empty, the proxy requires the identity header (`remote.identity_header`,
+`allowed_users` is required whenever `remote.enabled` is true, and must hold at least one operator
+login (a plain entry, or `tier: operator`); config load refuses it otherwise. The proxy requires the identity header (`remote.identity_header`,
 `Tailscale-User-Login` by default) — set by the front, never trusted from anywhere else — to match
 one of these entries exactly, and refuses the request (403) otherwise. It also refuses a request
 that carries the header twice, or a comma-joined value: that is what a front that appends to a
 client-sent header produces, and picking the first value would let the client choose. This is defense against other members of your tailnet, not against a compromised device
 of your own: if your own phone is compromised, its Tailscale identity is exactly what an attacker
-would present too. Leave it empty to allow anyone who can reach the proxy through your tailnet at
-all (the default — often fine for a single-operator tailnet).
+would present too.
 
 ## Non-Tailscale fronts
 
@@ -629,8 +629,9 @@ Every request the proxy handles — allowed or denied — is appended as one JSO
 decision (`allow` / `deny-host` when the `Host` header does not match `base_url` / `deny-origin` /
 `deny-user` / `deny-credential-mint` / `deny-route` / `deny-no-session` / `deny-path` for a path
 not in one spelling / `login-redirect` for an intercepted sign-in navigation / `deny-contact` when the
-contact fence refuses a request / `chat-unavailable` when the [chat page](#the-chat-page) cannot
-resolve your hub user / `remote-wake` and `deny-wake` for a [wake](#waking-a-worker), with a
+contact fence refuses a request / `chat` and `deny-chat` for the [chat page](#the-chat-page)'s
+chat routes, with a `reason` word on a refusal / `chat-unavailable` when the chat page cannot
+build the agent list / `remote-wake` and `deny-wake` for a [wake](#waking-a-worker), with a
 `reason` word on a refusal, and `remote-wake-result` for the broker's late answer /
 `remote-new-conversation`, `deny-new-conversation` and `remote-new-conversation-result` for a
 [new conversation](#a-new-conversation-for-the-manager) /
@@ -692,8 +693,7 @@ The whole web UI, API included, runs as the **hub user** the sign-in created (se
 any project. So `apply` also creates a custom project role, `lever-remote`, with `agent.read`,
 `agent.list`, `project.read`, `agent.attach`, `agent.message` and `project.list`, which only the web
 UI's project list needs (and `agent.lifecycle`, the start, stop
-and suspend controls, on a hub that has that permission), and binds each `allowed_users` entry's hub user to it on this instance's project. With `allowed_users`
-unset, it binds the placeholder `lever-operator@lever.local`.
+and suspend controls, on a hub that has that permission), and binds each `allowed_users` entry's hub user to it on this instance's project.
 
 **The web user cannot create projects.** Every hub user also holds scion's `hub-member` system
 role, through the `hub-members` group scion re-adds on every boot. That role is mostly directory
@@ -771,65 +771,52 @@ login's hub user is suspended, or still invited and bound to neither of lever's 
 ## Verified web chat
 
 An agent cannot tell who wrote a message from the message. Every message lever delivers (a
-worker's relay, a manager message, your `lever msg send` note, a directive notice) reaches the
-agent with the same envelope sender, `from: user:<the controller's hub user>`, because lever sends
-them all with its controller token. Anyone whose words reach an agent (a contact in the web chat,
-an email, a web page, a tool result, a worker) can type a lever marker such as
-`[lever: operator note]`, or a whole fake envelope. So neither the envelope nor the text decides
-who wrote a message. Two host records do, and no agent can write either of them:
+person's web chat post, a worker's relay, a manager message, your `lever msg send` note, a
+directive notice) reaches the agent's session through the hub with the same envelope sender,
+because lever sends them all with its controller token. Anyone whose words reach an agent (a
+contact in the web chat, an email, a web page, a tool result, a worker) can type a lever marker
+such as `[lever: operator note]`, or a whole fake envelope. So neither the envelope nor the text
+decides who wrote a message. A host record does, and no agent can write it.
 
-- **The chat ledger** (`.lever-state/chat-ledger/`, one 0600 file per login in a 0700 directory).
-  When the hub accepts a message you post into an agent's direct chat through the proxy, the
-  proxy appends one line: your verified login and its tier, the agent, the hub's message id,
-  sender and time, and the text. Only the proxy writes it, and agents never reach the proxy.
-- **The sent ledger** (`.lever-state/sent-ledger/`, one 0600 file per recipient and kind). The
-  broker records every message lever sends, before it sends it: the recipient, who it is from
-  (`manager`, `worker:<slug>`, `operator-note`, `directive-notice` or `service-host-notice`), the exact text, and a fresh
-  128-bit id. It writes that id on the message's first line as `ref=<id>`, after the marker. A
-  send the broker cannot record is not made.
+**The sent ledger** (`.lever-state/sent-ledger/`, one 0600 file per recipient and kind, in a 0700
+directory). The broker records every message it sends, before it sends it: the recipient, who it
+is from, the exact text, and a fresh 128-bit id. It writes that id on the message's first line as
+`ref=<id>`, after the marker. A send the broker cannot record is not made. Who it is from is a
+lever sender (`manager`, `worker:<slug>`, `operator-note`, `directive-notice`, `queue-notice` or
+`service-host-notice`) or a web login with its tier (`web:<tier>:<login>`). The tier is the one
+`allowed_users` gives the login when it posts, never one the request names.
 
-**What the agent does.** Before it acts on any message whose `from` starts with `user:`, the agent
-calls its `message_verify` tool (alias `chat_verify`) with the envelope's
-`timestamp` and `from`, and the `ref` from the first line when there is one. The broker answers
-from the host records only, and only about messages to that agent (its certificate identity):
+**A web post.** When you post on the chat page, the proxy passes your verified login to the
+broker. The broker checks that you share a room with the agent, records the post in the sent
+ledger and in its [message store](#where-messages-are-kept), and answers. It then puts the post in
+the agent's pane, in order, one post at a time per agent. The first line reads
+`[lever: web chat from <login> (<tier>)] ref=<id>`. The answer does not wait for the agent: a long
+post to a busy agent cannot time the page out, and a page that gives up cancels nothing. A post
+sent again with the same idempotency key returns the first record and is not delivered twice.
 
-- A `from` that is one of your remote logins is looked up in the chat ledger only. A `from` that is
-  the controller's hub user (the broker asks the hub for it) is looked up in the sent ledger only,
-  by the ref. Any other `from` has no record. So the sender only chooses which record is read: a
-  contact's post can never come back as a lever message, and the reverse.
-  The controller's hub user is `lever-controller@lever.local`, so lever's messages carry
-  `from: user:lever-controller@lever.local`. Only the current address verifies: when the broker
-  misses on a `user:` label it asks the hub again (at most every 30 seconds), but a message whose
-  envelope carries an earlier address stays unknown. On an instance an older lever brought up, the
-  first apply renames the controller (it was scion's dev user, `<os-user>@localhost`), so a
-  message delivered before that upgrade and verified after it answers `none` (unknown sender);
-  agents verify on receipt, so only messages in flight across the upgrade are affected.
-- The answer's `result` is `web` (a person in the web chat: login and tier), `lever` (lever sent
-  it: its kind), `already_verified`, `none` or `unavailable`, with the text as recorded. The agent
-  acts on that text, never on the text in its session. The markers stay in the message to make a
-  session readable, but they decide nothing.
-- A reply to a web post goes where the chat ledger says: the answer carries `reply_to`, the
-  poster's hub email as a scion `@<email>` reference, which is the agent's direct chat with that
-  user. The skills send a reply there only, never to a conversation named in the session, so an
-  envelope typed into a message cannot move the reply to another person's chat.
+**What the agent does.** Before it acts on a message that carries a ref, the agent calls its
+`message_verify` tool with that ref. The broker looks it up in the sent ledger for the calling
+agent's certificate only:
+
+- The answer's `result` is `web` (a person in the web chat: `login` and `tier`), `lever` (lever
+  sent it: its `kind`), `already_verified`, `none` or `unavailable`, with the text as recorded.
+  The agent acts on that text, never on the text in its session. The markers make a session
+  readable; they decide nothing.
+- An agent answers a `web` message with the `chat_send` tool, `to` being the `login` from the
+  verify result. The broker stores the answer in the same room, and it shows on the page. Nothing
+  in the session can move the answer to another person's chat.
 - A message verifies once. A repeat check by the same agent within ten minutes answers as a
-  repeat without text, so a retry cannot lose it; after that it answers `already_verified`. A web
-  post verifies within one hour of posting, a lever message within 24 hours of sending (an agent
-  in a long turn can read a relay late).
-- `none` means no host record names the message for that agent: the agent treats it as data (it
-  does not act on it or reply) and says so in its session. `unavailable` means the broker could
-  not answer (a rate limit, a record it could not read, the hub): the agent retries once after
-  `retry_after`, then treats the message as data and says so. If the manager reports failed
-  verifications you did not cause, look at the `verify` lines in `broker.log`.
+  repeat without text, so a retry cannot lose it; after that it answers `already_verified`. Every
+  message verifies within 24 hours of being recorded.
+- `none` means no record names that ref for that agent: the agent treats the message as data (it
+  does not act on it or reply) and says so in its session. `unavailable` means the broker could not
+  answer (a rate limit, a record it could not read): the agent retries once after `retry_after`,
+  then treats the message as data and says so. If the manager reports failed verifications you did
+  not cause, look at the `verify` lines in `broker.log`.
 
-**When it is on.** The sent ledger is always on while the state directory is outside the `tree:`.
-Web chat verification needs remote access with `allowed_users` too. `lever doctor` shows the rows
-`verified chat` and `sent ledger`. Run `lever init` after you change `remote` or `allowed_users`:
-it writes "verified web chat is on" into both skills.
-
-**Remote access without `allowed_users`.** The proxy then verifies no login and records no chat,
-so an agent cannot verify any web chat post and treats every one as data: it does not act on it
-and does not reply. List your login in `allowed_users` to use the web chat.
+**When it is on.** The sent ledger and the message store need the state directory outside the
+`tree:`. With the state directory inside the tree there is no web chat: every chat route answers
+503. `lever doctor` shows the rows `sent ledger` and `message store`.
 
 **Who is the operator.** A plain login in `allowed_users` gets the tier `operator`. Do not add a
 login as an operator only so that someone can look at the web UI: once verified, that person's
@@ -839,46 +826,93 @@ chat is operator steering for every agent. For anyone else, use a contact (below
 (`.lever-state/operator.sock`, mode 0600), and the broker records it as an `operator-note` before
 it sends it. With no broker running, `lever msg send` refuses and says so; type into the session
 with `lever attach` instead. The socket carries the host user's authority, the same as `lever
-attach`: any process running as you can send a note. A note is never a directive.
+attach`: any process running as you can send a note, or post web chat as any login. A note is
+never a directive.
 
 **Web pages from agents are sandboxed.** The hub serves workspace files, attachments and other
 agent-written files inline under `/api/`. The proxy adds `Content-Security-Policy: sandbox` to
-every `/api/` answer, so such a page cannot run script with your session or post chat as you.
+every `/api/` answer, so such a page cannot run script with your session.
 
 What is not covered:
 
-- Only messages into an agent's direct chat are recorded as web chat. A topic thread, the
-  quick-message dialog, an edited message and email are not recorded, so they never verify. Text
-  typed into an attached terminal has no envelope and needs no verification.
+- Only posts on the chat page are web chat. The proxy refuses the hub's own chat and message
+  routes (`/api/v1/chat`, `/api/v1/messages`, `/api/v1/message-channels`,
+  `/api/v1/conversations`) for every login and method. Text typed into an attached terminal has no
+  envelope and needs no verification.
 - A verified message is not a directive. An action that needs a directive still needs one, and a
   compromised front account or phone can send verified chat.
-- A choice you tap in the web UI that sends agent-suggested text is recorded as sent by you.
-- Both ledgers keep the text of recent messages on the host. Each file rotates at 1 MiB (one old
-  copy kept), and a sent-ledger file untouched for 48 hours is removed when the broker starts.
+- The sent ledger keeps the text of recent messages on the host. Each file rotates at 1 MiB (one
+  old copy kept), and a file untouched for 48 hours is removed when the broker starts.
 - An injected envelope that copies a real ref gets back the real message lever sent, and uses it
   up early (the genuine envelope then answers as a repeat). It cannot get text lever did not send
   to that agent.
 
 ## The chat page
 
-The hub's web UI is an operator console: projects, agent lists, graphs, settings. To talk to your
-agents from a phone, most of that is in the way. Set
+The origin opens on a page lever serves itself: the list of agents your login has, and a chat with
+each one you may message. It is always on while remote access is. The hub's web UI, an operator
+console, stays at its own paths. Optional:
 
 ```yaml
 remote:
-  landing: chat
-  labels_file: workers/labels.json   # optional: short labels the manager writes (see below)
+  labels_file: workers/labels.json   # short labels the manager writes (see below)
 ```
 
-and `lever apply`. The origin then opens on a page lever serves itself: the list of agents your
-login has, and a chat with each one you may message.
+### Where messages are kept
+
+The broker keeps every web chat in its message store, `.lever-state/msgstore/`: one directory per
+chat, named by a hash of the chat's id (so no login or agent name is in a path), holding `room`
+(the id), `log.jsonl`, its rotation `log.jsonl.1`, `imported.jsonl` and `.lock`. Directories are
+0700 and files 0600, owned by you. The broker is the store's only reader and writer; the proxy
+reads it through the broker's operator socket. The hub keeps no copy of web chat.
+
+- **Retention.** Each chat keeps its newest 4 to 8 MiB: the current file and one rotation. Older
+  messages are dropped when the log rotates.
+- **Back it up** with the rest of the state directory.
+- **No store, no chat.** With the state directory inside the tree there is no store and no web
+  chat: every chat route answers 503.
+- `lever doctor`'s `message store` row checks the directory is yours and not writable by group
+  or others.
+
+### Delivery marks
+
+The broker answers a post as soon as it is recorded, then delivers it to the agent's pane. So a
+post you sent shows one of three marks:
+
+- **pending**: recorded, not yet in the pane. Pending for more than 2 minutes shows "delivery not
+  confirmed".
+- **ok**: in the pane (or held for the agent by the hub).
+- **failed**: shows "not delivered". The post stays in the chat; send it again if it still
+  matters.
+
+A network fault or a server error keeps your draft and its idempotency key, so sending again
+cannot store the post twice.
+
+### History from the hub
+
+Each time `lever remote serve` starts, it copies chats the hub still holds into the store, in the
+background, once per chat. For each login and each agent it may message, it reads that login's
+direct chat with the agent's current hub record, with the login's own hub session, and sends the
+rows to the broker, which writes `imported.jsonl` once. A chat already imported is not read again.
+
+- **Limits.** The newest 2,000 rows or 4 MiB per chat. A row from anyone but the login or the
+  agent, or with text the store refuses, is skipped.
+- **Contacts with `agent_messages` on get no import.** Their hub history holds agent messages the
+  contact was never shown.
+- **Only the current hub record.** Chats with an agent's earlier records are not imported.
+- **Imported rows are marked** on the page. They are not in the sent ledger, so they never verify;
+  they never count as unread, never trigger a notification and never count toward an agent's
+  `chat_send` limits.
+- A hub error imports nothing for that chat and leaves no mark, so the next start tries again.
+  An open page reloads when an import lands.
 
 ### What each login sees
 
 The proxy builds the list for each login on the server, from `lever.yaml`; the page shows what it
 is given and nothing else.
 
-- **An operator** sees the manager and every configured worker, and may message all of them.
+- **An operator** sees the manager and every configured worker, and may message each one that is
+  not sealed.
   The page also has two links: **Terminal** (per agent, the `>_` icon) opens the hub web UI's terminal for that
   agent, for the times you need Claude Code itself; **Console** opens the hub's full web UI,
   which stays at its own paths (`/agents`, `/chat`, ...). Only `/` leads to the chat page. The
@@ -918,7 +952,7 @@ as a hint. The composer of a chat follows it:
 A contact never wakes a stopped worker: suspended is the state an idle worker sleeps in, but
 stopped is a decision the operator made, and only the operator's login undoes it from the page.
 "Not fresh" is for a contact only: the agent's session started before the skills on disk now
-(see [Contacts](#contacts-chat-only-logins)), so the fence would refuse the contact's message.
+(see [Contacts](#contacts-chat-only-logins)), so the proxy would refuse the contact's message.
 **Ask the manager to start** opens your chat with the manager with an editable draft ("Please
 start deal-3 for me."); nothing is sent until you press Send. A contact who may not message the
 manager gets no button.
@@ -1090,45 +1124,47 @@ operator socket, at most every 3 seconds. Adding the first template restarts the
 
 ### What it is, and is not
 
-- **The same conversations.** A chat goes into the agent's one session, the one `lever up`
-  attaches your terminal to for the manager. The page shows your messages and the agent's replies
-  (the final text of each turn). It does not show tool calls; the terminal does.
-- **The same message path.** The page posts to the hub's own chat route, through the proxy, like
-  the hub's web UI does. So the proxy records each message in the chat ledger, and the agent
-  verifies it with `message_verify` (see [Verified web chat](#verified-web-chat)). Nothing about
-  signing, recording or delivery is new. This is why `landing: chat` needs an operator login in
-  `allowed_users`.
-- **The fence still decides for a contact.** The page uses only hub routes the contact fence
-  already admits (its own conversations with its listed agents, their read markers, its own chat
-  events). The list hides what a contact may not see, and the fence refuses it anyway.
+- **The same session.** A post goes into the agent's one session, the one `lever up` attaches
+  your terminal to for the manager. The page shows your posts and what the agent sends you with
+  `chat_send`. It does not show tool calls or the agent's other output; the terminal and Recent
+  activity do.
+- **Lever's message path.** The page posts to the proxy's `/lever/api/` chat routes, and the proxy
+  passes them to the broker with your verified login. The broker decides who may read and post
+  (the [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom)), records the post,
+  and delivers it; the agent verifies it with `message_verify` (see
+  [Verified web chat](#verified-web-chat)). The proxy makes no room decision of its own: the
+  broker's refusal is the page's 403, for an operator and a contact alike.
+- **A contact sees only its chats.** The list hides what a contact may not see, and the broker
+  refuses it anyway.
 - **Nothing to build.** The page is a few small files inside the lever binary: no framework, no
   build step, no outside origin. It holds no credential, like every page behind the proxy.
 - **Text only.** A reply is agent-written text on your origin, so the page writes it as plain
   text and its Content-Security-Policy allows no inline script. Markdown shows as typed.
-- **A display, not a proof.** The page shows what the hub stores. Which bubble a message is in
-  comes from the hub's record of its sender, but the words inside an agent's bubble are the
+- **A display, not a proof.** The page shows what the broker stores. Which bubble a message is in
+  comes from the store's record of its sender, but the words inside an agent's bubble are the
   agent's own and can imitate anything, a system notice or a line of yours included. What proves
   a message is yours is `message_verify` on the agent's side, not the page.
 
 The proxy answers these itself and forwards none of them to the hub: `GET /` (a redirect to
 `/lever/chat`), `/lever/chat`, its `.css` and two `.js` files, the app manifest and icons,
-`GET /lever/api/agents` (the list), `POST /lever/api/agents/<name>/wake`,
+`GET /lever/api/agents` (the list), the chat routes (`GET` and `POST
+/lever/api/conversations/<name>/messages`, `POST /lever/api/conversations/<name>/read`,
+`GET /lever/api/events`), `POST /lever/api/agents/<name>/wake`,
 `POST /lever/api/agents/<name>/activity`,
 `POST /lever/api/new-conversation`, the operator's
 `/lever/api/contacts` routes ([below](#the-operators-view-of-contact-conversations)), and, while
 their feature is on, the push routes and `/lever/sw.js` ([Notifications](#notifications)) and
 `/lever/api/files/` ([Files in the chat](#files-in-the-chat)). Anything else under `/lever/` is a
-404; `/lever/api/chat`, which the one-agent page read, is gone. With `landing` unset
-or `console`, none of this exists, every path goes to the hub as before, and a contact gets the
-fence's own landing page.
+404. A chat route answers 503 while the proxy has no broker to ask (the state directory is inside
+the tree).
 
-The page reads the open conversation again when the hub's event stream says something changed,
-and reads the list every 15 seconds while it is visible and after each chat event, so a missed
-event costs a short delay, not a lost reply. When you read a chat while it is in view, the page
-moves your hub read marker to the newest message (the hub's own read route), and the agent's
-unread count drops. After a `lever up --fresh` (or a worker's fresh start) the agent has a new
-hub record; the open chat moves to the new conversation by itself, and a message you were about
-to send is not posted to the old one.
+The proxy holds one event stream from the broker (newline-delimited JSON, no message text) and
+hands each event to the pages of that chat's login only, as a server-sent event naming the agent.
+After the proxy reconnects to the broker, or after a history import, it tells open pages to reload.
+The page reads the open chat again on each event, and reads the list every 15 seconds while it is
+visible, so a missed event costs a short delay, not a lost reply. When you read a chat while it is
+in view, the page moves your read mark to the newest message, and the agent's unread count drops.
+A chat is keyed by agent name, so it stays the same across an agent's fresh start.
 
 Off by default, each with its own key: [messages that an agent starts](#messages-agents-start) to
 a contact (`remote.agent_messages`), [notifications](#notifications) while the page is closed
@@ -1155,30 +1191,24 @@ remote:
 `see:` lists agents the contact may only see on the [chat page](#the-chat-page): name, label and
 state, no history and no input. Config load refuses a `see:` name that is not the manager or a
 configured worker, a name in both `agents:` and `see:`, and `see:` on an operator entry. `see:`
-grants no hub route: the fence below admits nothing for a see-only agent.
+gives no chat: the broker refuses a see-only agent's history and posts.
 
 - **Hub role.** A contact's hub user gets the project role `lever-remote-contact`, which holds
   `agent.message` and nothing else, plus the same project-create ceiling as an operator. It
   cannot read agent details (their tasks and configuration), list agents, follow the project's
   events or open a terminal. Moving a login from operator to contact removes its
   `lever-remote` binding at the next grant.
-- **Proxy fence.** scion binds roles to a whole project, not to named agents, and its direct
-  chat checks only the user half of a conversation. So the proxy allows a contact only an
-  allow-list: its own conversations with its listed agents, its own identity, the web UI's
-  static files and public settings, and its own chat and notification events. Other pages show
-  a lever page with links to the contact's conversations; with `landing: chat`, they redirect
-  to the [chat page](#the-chat-page) instead, and the contact gets neither that landing page nor
-  the hub's web UI shell. Everything else is refused (audit `deny-contact`).
-- **What a contact may not send.** An `@` (or `＠`) anywhere but inside a word, as in an email
-  address: at the start of a word, or after punctuation, markdown or a backtick (`` `@name` ``).
-  scion would route the message to another agent. A reply to a message by id, an attachment, or any field other than the text, its
-  idempotency key and `offer_wake` (the hub's web chat sends it on every message; it only changes
-  how the hub answers when the agent is not running). `wake` is refused: a contact wakes a worker
-  only through the chat page's wake, which checks the session and limits the rate.
-  The proxy answers 403 with the reason; the contact rewrites the message. The text itself is not
-  filtered: a contact may write anything, a lever marker included.
+- **Proxy fence.** scion binds roles to a whole project, not to named agents, so the proxy allows
+  a contact only an allow-list: the chat page, its static files, and the `/lever/api/` routes for
+  its own chats. Every other page navigation redirects to the chat page, and every hub route is
+  refused (audit `deny-contact`). The broker decides which chats are the contact's: one with each
+  agent in its `agents:`.
+- **What a contact may send.** Text, through the chat page. The text is not filtered beyond the
+  store's checks (at most 16,000 characters, no control characters but line breaks and tabs): a
+  contact may write anything, a lever marker included. A contact wakes a worker only through the
+  chat page's wake, which checks the session and limits the rate.
 - **Markers cannot make chat pass for lever.** The agent verifies the message, and the broker
-  answers from the chat ledger: the contact's own words, tier `contact`, whatever they say.
+  answers from the sent ledger: the contact's own words, tier `contact`, whatever they say.
 - **Contacts need current skills, in the running sessions too.** An older skill trusts a lever
   marker, and a contact can type one. So `lever apply`, `lever up` and `lever remote serve`
   refuse contact logins until `lever init` has written this version's skills for every agent, and
@@ -1193,7 +1223,7 @@ grants no hub route: the fence below admits nothing for a see-only agent.
   fresh other than on its own (`lever up --fresh`); a manager with no record gets none. The proxy
   lets a contact
   post to an agent only while that agent's last fresh start saw the skill that is on disk now;
-  otherwise it answers 403 "this agent cannot take your messages yet". Every bring-up prints one
+  otherwise it answers 409 `not-fresh` and the page says the agent cannot take your messages yet. Every bring-up prints one
   warning line that names such agents (at most eight, grouped by reason). For the manager, run `lever up --fresh` (it backs the conversation up first; `--keep-conversation` does not help, the kept conversation keeps its old skill); a
   worker takes contact messages once the broker next creates it fresh.
 - **Which agents to list.** Prefer workers with a narrow task. Listing the manager gives the
@@ -1208,10 +1238,9 @@ grants no hub route: the fence below admits nothing for a see-only agent.
   role](#the-remote-web-role)). The contact's first sign-in finds the role and the ceiling already
   in force, and the fence applies from the first request. Removing the contact refuses it at the
   proxy before any other apply step, then suspends its hub user.
-- **Privacy.** Anyone with `project.read` on the instance project (an operator) can read a
-  contact's chat with an agent in the project message log. The contact's own event stream still
-  carries its other direct chats, if an agent outside its list starts one with it; its DM list is
-  filtered to its listed agents.
+- **Privacy.** Every operator login can read a contact's chats, read-only, in the
+  [operator's view](#the-operators-view-of-contact-conversations). A contact's event stream carries
+  only its own chats.
 - **Manager messages are recorded.** A worker verifies every message too, so a manager message
   answers `lever` with the kind `manager` and a contact's post answers `web` with the tier
   `contact`, whatever either says.
@@ -1227,9 +1256,25 @@ grants no hub route: the fence below admits nothing for a see-only agent.
 
 ## Messages agents start
 
-With `remote.agent_messages.enabled: true` an agent can tell a contact something without waiting
-for the contact to write first ("workbook v3 is ready", "I need document X"), in the chat the
-contact already has with it. Lever controls these messages, and replies to a contact too:
+An agent writes to a person with one tool call, `chat_send` (its `lever-capability` MCP server),
+with `to` the login and `text` the whole message. The broker stores it in their chat and the page
+shows it. The broker reads nothing else from the call: the caller is the agent's certificate, and
+the chat must be one the agent and the login share. The `contacts` tool lists the people the agent
+shares a chat with, operators and contacts, with each one's tier, `can_send`, and the limits below.
+
+Limits:
+
+- **To an operator:** at most 120 messages an hour per agent.
+- **To a contact:** up to 3 messages after each of the contact's posts, within 24 hours of it.
+  Every agent has at most 30 messages an hour to all its contacts together, and each message is
+  at most `agent_messages.max_chars` characters.
+- **Refusals** are fixed words: `not-allowed` (the same for an unknown login, a login with no
+  chat with this agent, and a sealed agent), `limit` (with `next_allowed_at`), `rate`,
+  `too-long`, `empty`, `bad-text` (control characters), `unavailable`. The broker audit names the
+  login, the agent, the id, the length and the decision, never the text.
+
+With `remote.agent_messages.enabled: true` an agent may also start a message to a contact without
+waiting for the contact to write first ("workbook v3 is ready", "I need document X"):
 
 ```yaml
 remote:
@@ -1244,165 +1289,68 @@ remote:
 ```
 
 Config load refuses `enabled: true` when `allowed_users` has no `tier: contact` entry (agents
-message only contacts), and on a `scion.version` older than `b3562fb1`; `lever apply`, `lever up`
-and `lever remote serve` refuse it on a `scion.source` checkout that does not hold that commit (see
-**Scion version** below). It works with either `landing`.
+start messages only to contacts), and on a `scion.version` older than `b3562fb1`; `lever apply`,
+`lever up` and `lever remote serve` refuse it on a `scion.source` checkout that does not hold that
+commit, and the `agent messages` row of `lever doctor` fails or warns as it can tell.
 
-- **The agent's two steps.** The agent calls `contact_message` (a tool of its `lever-capability`
-  MCP server) with the contact's login, the whole text and, for a reply, the `message_id` that
-  `message_verify` returned for the contact's post. The broker checks that the contact lists
-  this agent, that a reply answers that contact's verified post to this agent, the length and the
-  limit, and records a hash of the exact text in `.lever-state/agent-ledger/` (0700, one 0600
-  file per contact). `lever-agent` writes the text to a 0600 file and the agent runs the
-  `scion message --body-file … -- '@<email>'` command it gets back. `contacts` lists the logins
-  the agent may write to, with when it may start its next message.
-- **What the contact sees.** Only agent messages whose exact text the record holds, each
-  record showing one hub message, sent within 10 minutes of the authorization (the hub's time
-  for it may be at most 10 seconds before the authorization and 2 minutes after its expiry). A message the
-  agent sent any other way, or edited after it showed, is removed from the contact's history,
-  and so is an agent message of any type but `instruction`, `input-needed` or `assistant-reply`
-  (the agent picks the type, and a system or state type would read as a hub notice). Each row,
-  and the answer, keeps only the fields the chat pages read (an agent's `threadId` and
-  `channel` go). Reply previews are removed, and so are the attachment entries of every agent
-  message (their names are agent text no record covers). A row id that appears twice on a page
-  hides both rows.
-  The contact's event stream carries only the subject of each event (and the stream's event id),
-  never text, a sender or a message id; the DM list carries no last-message preview, sender, id
-  or time and no unread flag; the chat page's unread count holds only shown messages. Anything
-  the proxy cannot read, or a broker that does not answer, hides every agent message (it fails
-  closed); paging stays the hub's, so a page can hold fewer messages than asked for, and its
-  `totalCount` can show how many rows the page hid (never their text). Also accepted: the
-  paging cursor (`nextCursor`, base64 of the oldest row's send time and hub message id) can
-  reveal the time and id of a hidden row, and the live event subjects reveal that an agent the
-  contact does not list sent it a direct message, when, and that agent's hub id. No message
-  text leaks either way.
 - **The limit.** Per agent and contact: up to `max_open` messages the agent started that the
   contact has not answered yet, each one at least `follow_up_after` after the one before; a
-  message from the contact resets the count. The default, `2`, is one message and one
-  reminder. `manager.agent_messages.max_open` or `workers[].agent_messages.max_open` sets it
-  for one agent. The agent's `contacts` tool reports `max_open`, how many are `open`, and
-  `next_allowed_at` while it waits for the spacing. Every authorization counts, sent or not.
-  A reply to a contact message is not limited by this rule: up to 3 per contact message, within 24 hours of it. Every agent has at most 30
-  authorizations an hour. Refusals are fixed words: `not-a-contact`, `limit`
-  (with `next_allowed_at`), `too-long`, `empty`, `bad-text` (invalid UTF-8, a control
-  character, or a word that starts with `@`, which the hub would rewrite), `bad-ref`, `rate`,
-  `off`, `unavailable`. The broker audit names the login, agent, kind, record id, length and
-  decision, never the text.
-- **What the operator sees.** Everything, unfiltered, as before. Messages to the operator keep
-  their old path. The chat page's [Contacts
-  section](#the-operators-view-of-contact-conversations) shows each contact's conversations
-  read-only, with the agent messages the contact is not shown marked.
+  message from the contact resets the count. The default, `2`, is one message and one reminder.
+  `manager.agent_messages.max_open` or `workers[].agent_messages.max_open` sets it for one agent.
+  The agent's `contacts` tool reports `max_open`, how many are `open`, and `next_allowed_at` while
+  it waits for the spacing. The broker counts from its message store.
+- **No history import.** A contact with this on gets no [history from the hub](#history-from-the-hub).
 - **Turning it on (or off).** Run `lever init` first, then `lever apply`: `init` rewrites both
-  skills (they teach the two steps while it is on), and `apply` refuses contact logins while the
-  skills on disk are not the ones this config renders. `apply` then restarts the broker and the
-  proxy (the key is part of their config stamps); until it runs, they keep the old setting, and
-  the `agent messages` row of `lever doctor` says so. The agent image must contain this
-  release's `lever-agent`, which has the two tools: run `make lever-image` (and rebuild an
-  instance image built from it), then `lever up --fresh` for the manager (it backs the conversation up
-  first). Each contact agent must start fresh on the new skill: `lever up --fresh` for the
-  manager, purge and start for a worker. Until then a contact's post to it is refused as not
-  fresh. Turning it off again restores the earlier behaviour, with the same steps.
-- **Clocks.** The hub stamps a message with the VM's clock, and lever binds it to its
-  authorization only when that time is at most 10 seconds before the authorization (host
-  clock). A VM clock that fell behind the host (on Lima, after the Mac slept) hides authorized
-  messages from contacts. With agent messages on, the `guest clock` row of `lever doctor` fails
-  when the VM is more than 5 seconds behind; resync it (`limactl shell <vm> sudo hwclock -s`, or
-  restart the VM). A message sent while the clock lagged keeps its hub time and stays hidden;
-  messages sent after the resync show.
-- **Scion version.** The filter trusts the sender the hub stamps on a row, which scion sets from
-  the caller's own auth only from commit `b3562fb1` (2026-08-28). On an older scion an agent could
-  post a row as its contact and the contact would see it. Config load refuses
-  `agent_messages.enabled` with a `scion.version` pseudo-version older than that commit; `lever
-  apply`, `lever up` and `lever remote serve` refuse it, and the `agent messages` row of `lever
-  doctor` fails, when a `scion.source` checkout does not hold it (git `merge-base
-  --is-ancestor`): one whose `HEAD` is older, and one git has no such commit in at all (a
-  checkout never fetched since, or a fork without it). A shallow clone that does not show the
-  commit is refused too, since its cut-off history cannot show it either way; `git fetch
-  --unshallow` fixes that. The `lever doctor` row warns when lever cannot tell (a `scion.binary`,
-  a bare commit hash or a tag, a `scion.source` path git cannot answer for: not a repository, git
-  not runnable, or no answer within 5 seconds). A pseudo-version is judged by its
-  commit time alone: a commit dated after `b3562fb1` on a branch or fork that lacks it passes.
-  `scion.version` is the operator's choice, not the agent's, so this is a guard against a
-  mistake, not a boundary; pin an upstream `main` commit.
-- **Known limits.** The hub's own web UI (the console landing) shows a new agent message to a
-  contact only after a reload, since the events carry no text, and shows no unread marks (lever's
-  chat page counts them itself). A message older than the two 4 MiB record files of that
-  contact stops showing. An authorization the agent does not send
-  still counts toward `max_open` until the contact writes.
+  skills, and `apply` refuses contact logins while the skills on disk are not the ones this config
+  renders. `apply` then restarts the broker and the proxy; until it runs, they keep the old setting,
+  and the `agent messages` row of `lever doctor` says so. Each contact agent must start fresh on the
+  new skill: `lever up --fresh` for the manager, purge and start for a worker. Until then a
+  contact's post to it is refused as not fresh.
 
 ## The operator's view of contact conversations
 
-With `landing: chat`, an operator login's agent list on the [chat page](#the-chat-page) has a
-**Contacts** section: what you would otherwise get by being copied on a contact's email. A contact
-login never gets it: the page does not show it, and the routes refuse a contact (`403`, audit
-`deny-contact`) whatever it sends.
+An operator login's agent list on the [chat page](#the-chat-page) has a **Contacts** section: what
+you would otherwise get by being copied on a contact's email. A contact login never gets it: the
+page does not show it, and the routes refuse a contact (`403`, audit `deny-contact`) whatever it
+sends.
 
 A contact whose login holds a `/` is listed but cannot be opened: its route would carry an
 encoded slash, which the proxy refuses on every path (`400`, audit `deny-path`).
 
 - **What it shows.** Each contact in `allowed_users`, the agents it may message (its `agents:`
-  list; a `see:` agent has no conversation), and, per agent, the whole direct conversation
-  between them: read-only (no composer, no read marker, no event stream), newest at the bottom,
-  read again every 30 seconds while it is open and with **Refresh** (the circular arrow). "Load earlier messages"
-  pages back. With `agent_messages` on, every agent message the contact is not shown (see
-  [Messages agents start](#messages-agents-start)) is marked "not shown to the contact", so you
-  can spot an agent that writes to a contact outside the rules. An agent message that a record
-  would show but no read of the contact has bound yet is marked "not yet read by the contact":
-  the contact has not seen it, and sees it on its next read. The marks are per page: when two
-  messages carry the same text and one record, which of them the record finally shows depends on
-  the page the contact reads first, so a "not yet read" mark can turn into "not shown". When the broker does not answer,
-  the page says that which agent messages the contact sees is not known (the contact is then
-  shown none).
-- **How it reads.** The hub lets a person read only the direct messages that name them, so the
-  proxy reads the conversation with the CONTACT's own hub session, on the host, and passes you the
-  rows as text. That session makes one request kind only: `GET` of that one conversation's
-  history (`limit` and `cursor`, nothing else of your request), with no redirect followed. Your
-  browser never holds the contact's session. The contact login and the agent in the path must
-  match your config exactly; the conversation key comes from the agent's hub record and the
-  contact's hub user id, never from the request.
-- **"has not signed in yet".** The proxy reads only for a contact that `lever apply` bound to a
-  hub user (`.lever-state/remote-role.json`). Apply binds every configured contact before its first
-  sign-in, so this answer means apply has not run since the contact was added, or refused that
-  login (see [the remote web role](#the-remote-web-role)); run `lever apply`. When the hub refuses
-  a read and the contact's session belongs to another hub user than the one `apply` bound, the
-  answer is also `not-signed-in`, with the hint `run lever apply`. To find that out the proxy asks
-  the hub who the session is (`GET /api/v1/auth/me`, no redirect followed), only after a failed
-  read. The proxy's own sign-in never creates a hub user: the hub admits only invited users, and the
-  proxy refuses a session whose user is not the one lever recorded.
-- **Side effects.** A bound contact with no live session in the proxy (after a proxy restart, or
-  after the 12-hour renewal) is signed in by the proxy, which moves the contact's `last login` on
-  the hub. With `agent_messages` on, your read asks the broker with a peek: the answer is what the
-  contact's own read would show now, and the agent ledger is not written. Only the contact's
-  reads bind a record to a message, so your reads never change what the contact sees.
-- **Routes.** `GET /lever/api/contacts` (the contacts, their message agents, labels, states and
-  whether each is bound) and `GET /lever/api/contacts/<login>/agents/<name>/messages?cursor=&limit=`
-  (`limit` 1 to 200, default 50), with the login URL-encoded; with
-  [files](#files-in-the-chat) on, also `GET /lever/api/contacts/<login>/agents/<name>/files` (that
-  contact's file exchange with the agent, from the host record only; `404 not-found` when files are
-  off or either login has `files: false`). `HEAD` is answered like `GET`; any
-  other method is `405`. Refusals are fixed words: `not-found` (404: not a contact, or not one of
-  its agents), `not-signed-in` (409, with `"hint": "run lever apply"` and the audit reason
-  `stale-binding` for a changed hub user), `no-record` (409: the agent has no hub record),
-  `bad-query` (400) and `unavailable` (502: the hub or its answer failed; 503 for the files
-  route when the record cannot be read).
+  list; a `see:` agent has no chat), and, per agent, the whole chat between them: read-only (no
+  composer, no read mark), newest at the bottom, read again every 30 seconds while it is open and
+  with **Refresh** (the circular arrow). "Load earlier messages" pages back. An agent message the
+  contact has not read yet (it is after the contact's read mark) is marked "not yet read by the
+  contact".
+- **How it reads.** The proxy asks the broker for that contact's chat with the agent, with your
+  login as the reader. The broker lets an operator read every chat of its instance, and nobody
+  else read a chat they are not in. Reading never moves the contact's read mark.
+- **Routes.** `GET /lever/api/contacts` (the contacts, their message agents, labels and states)
+  and `GET /lever/api/contacts/<login>/agents/<name>/messages?before=&limit=` (`limit` 1 to 200,
+  default 50), with the login URL-encoded; with [files](#files-in-the-chat) on, also
+  `GET /lever/api/contacts/<login>/agents/<name>/files` (that contact's file exchange with the
+  agent, from the host record only; `404 not-found` when files are off or either login has
+  `files: false`). `HEAD` is answered like `GET`; any other method is `405`. Refusals are fixed
+  words: `not-found` (404: not a contact, or not one of its agents), `bad-query` (400) and
+  `unavailable` (503: the broker or its record failed).
 - **Audit.** Every answer is one line in `.lever-state/remote-audit.jsonl`: `operator-view` with
   the `contact`, the `agent` and the `count` of rows (or of contacts for the list), or
   `deny-operator-view` with the `reason` word. No line holds message text.
 
 ## Notifications
 
-With `landing: chat` and `remote.push` on, a login can have its devices show a notification when
+With `remote.push` on, a login can have its devices show a notification when
 an agent writes to it while the chat page is closed.
 
 ```yaml
 remote:
-  landing: chat
   push:
     enabled: true
     subject: mailto:you@example.com   # the contact the push services see for this sender
 ```
 
-Config load refuses `push.enabled` without `landing: chat`, and a `subject` that is not
+Config load refuses a `subject` that is not
 `mailto:<address>` or an `https://` URL (required, at most 200 characters). Run `lever apply`: it
 restarts the proxy. Push needs no image rebuild and no `lever init`. Web push has not been tested
 on a real device yet (Linux Chrome, iPhone).
@@ -1429,27 +1377,18 @@ on a real device yet (Linux Chrome, iPhone).
   notifications** and gets no notification until it turns them on itself, which moves the
   device to it. Turning notifications off removes the browser's subscription for every login.
 - **Who is told.** A login is told only about agents it may message (an operator: every agent; a
-  contact: its `agents:` list, never a `see:` agent). With `agent_messages` on, a contact is told
-  only about a message it would be shown. No notification for the login's own messages or hub
-  lines, none while the chat is open and read, and at most one per agent a minute (a later
+  contact: its `agents:` list, never a `see:` agent). No notification for the login's own
+  messages or imported history, none while the chat is open and read, and at most one per agent a minute (a later
   message in that minute gets one more when the minute ends).
-- **How it works.** For each login with a device, the proxy holds one hub events stream with
-  that login's own hub session; an event for one of its direct conversations makes the proxy
-  read the newest messages as the login and decide. After a hub or proxy restart it catches up
-  (a message older than one hour is not notified); a check the hub or the disk fails is tried
-  again, up to five times over about 31 seconds (1, 2, 4, 8 and 16 s); then it stops, with a
-  `push-failed` audit line (reason `retries`), until the next event or connect checks again. An
-  event whose conversation matches none of the login's agents checks every agent of the login
-  (one `push-stream` line per check pass, reason `unknown-dm`, with `count` = the number of
-  unknown conversation keys). A push goes to a login's devices at once; on a
-  proxy shutdown a send still under way gets five more seconds. Each stream is one long-lived
-  connection into the jail, so each subscribed login keeps one jail dial process open on the host.
+- **How it works.** The proxy's one event stream from the broker drives it: a message from an
+  agent to a login with a device makes the proxy read that login's unread counts from the broker
+  and decide. After the proxy reconnects to the broker, or restarts, it catches up (a message older
+  than one hour is not notified); a check the broker or the disk fails is tried again, up to five
+  times over about 31 seconds (1, 2, 4, 8 and 16 s); then it stops, with a `push-failed` audit line
+  (reason `retries`), until the next event checks again. A push goes to a login's devices at once;
+  on a proxy shutdown a send still under way gets five more seconds.
 - **What the push services learn.** Google, Apple, Mozilla or Microsoft see when a push goes to
   a device, never what it says. That timing tells them when your agents write to that login.
-- **The broker's record.** With `agent_messages` on, the check for a contact asks the broker
-  what the contact's own read would show now, without binding: the push check never decides
-  which message a ledger record shows, and the operator's view still marks such a message "not
-  yet read" until the contact reads it.
 - **The service worker.** `/lever/sw.js` (scope `/lever/`) handles `push` and
   `notificationclick` only: no fetch handler and no cache, so it never stands between the page
   and its requests. The page registers it only when a login turns notifications on. With push on,
@@ -1473,8 +1412,8 @@ on a real device yet (Linux Chrome, iPhone).
   its next load.
 - **Doctor.** The `push` row shows off, or on with the key, the device count per login and the
   last send result.
-- **Audit.** `push-subscribe`, `push-unsubscribe`, `deny-push`, `push-sent`, `push-gone`,
-  `push-failed` and `push-stream` lines in `.lever-state/remote-audit.jsonl`. A line names the
+- **Audit.** `push-subscribe`, `push-unsubscribe`, `deny-push`, `push-sent`, `push-gone` and
+  `push-failed` lines in `.lever-state/remote-audit.jsonl`. A line names the
   push service's host only, never the endpoint path, a key or a payload.
 
 > **Test only.** For the end-to-end test with `tools/test/pushrecv` (a fake push service that
@@ -1486,13 +1425,12 @@ on a real device yet (Linux Chrome, iPhone).
 
 ## Files in the chat
 
-With `landing: chat` and `remote.files` on, a login uploads files to an agent it may message, and
+With `remote.files` on, a login uploads files to an agent it may message, and
 downloads the files that agent shares with it. For example, a contact sends a PDF, and the
 agent sends back a versioned `.xlsm` workbook.
 
 ```yaml
 remote:
-  landing: chat
   files:
     enabled: true
     # max_bytes: 26214400                     # one file; default 25 MiB, at most 100 MiB
@@ -1504,7 +1442,7 @@ remote:
     - {login: client@example.com, tier: contact, agents: [deal], files: false}   # no files for this login
 ```
 
-Config load refuses `files.enabled` without `landing: chat`, a worker `dir` that overlaps
+Config load refuses, with `files.enabled`, a worker `dir` that overlaps
 `.lever-files` at the tree root (the manager's exchange), and a `manager.read_only` entry that
 covers it.
 
@@ -1577,7 +1515,7 @@ covers it.
   after 10 minutes.
   The extensions `html`, `htm`, `xhtml`, `shtml`, `svg`, `js`, `mjs` and `xml` are refused at
   config load.
-- **Turning it on or off.** `landing: chat` is required. The skills change with the setting,
+- **Turning it on or off.** The skills change with the setting,
   so run `lever init` first (it rewrites them), then `lever apply` (it restarts the broker and
   the proxy). From then on a contact sees every agent as not fresh, and cannot post or upload to
   it, until that agent starts a fresh session on the new skill: `lever up --fresh` for the
@@ -1614,12 +1552,12 @@ covers it.
 
 ## Dictation and read-aloud
 
-With `landing: chat` and `remote.voice` on, the chat page has a mic beside the message box. A
+With `remote.voice` on, the chat page has a mic beside the message box. A
 login taps it, speaks, and taps again; the clip is transcribed on your host by a Whisper model,
 and the text lands in the message box at the cursor. **By default it is never sent by itself**:
 the login reads it, corrects what Whisper got wrong, and presses Send. A login may turn on
 [auto-send](#the-settings-panel) on its own device instead. Either way, what is sent is an
-ordinary typed message, with the usual chat ledger and provenance.
+ordinary typed message, with the usual sent-ledger record and provenance.
 
 The transcription runs in the first-party broker tool [`lever-tool-whisper`](/whisper-tool/),
 which runs whisper.cpp's `whisper-server` as its child. The proxy hands each clip to the tool over
@@ -1665,11 +1603,10 @@ choose from), and two options, each a checkbox that starts off.
 The options are kept in the browser's local storage, per login, so on a shared device one login's
 choice never applies to another. With storage blocked (some private windows), a choice lasts until
 the page is reloaded. They change nothing on the server: a contact may use them as well as an
-operator, and what each login may send, and to whom, is checked by the proxy as for any message.
+operator, and what each login may send, and to whom, is checked by the broker as for any message.
 
 ```yaml
 remote:
-  landing: chat
   voice:
     enabled: true
     socket: /home/you/my-instance/.lever-state/whisper/dictate.sock   # the tool's -dictate-socket
@@ -1925,8 +1862,8 @@ to your own host, never to a cloud speech service.
   an operator login can start the manager on a
   [new conversation](#a-new-conversation-for-the-manager) (same record, backup first, once a
   minute). The page cannot otherwise start, create, stop or remove an agent.
-- **No new authority.** A remote chat message is text in the agent's session. With verified
-  web chat it is provably yours, but it is still not a directive (see the accepted posture above).
+- **No new authority.** A remote chat message is text in the agent's session. It is provably
+  yours, but it is still not a directive (see the accepted posture above).
 - **No credential on the phone.** The session cookie stays on the host, the hub's `Set-Cookie` is
   stripped from every response, and the routes that would return a token are refused.
 - **No identity provider, and nothing in the jail that mints sessions.** Only an assertion signed

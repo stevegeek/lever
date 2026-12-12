@@ -138,9 +138,9 @@ defense-by-absence guarantee above. Config validation enforces a non-git tree ro
 | `lever` (Go binary) | operator CLI + entry point; drives Scion; provisions the jail | **core** (runs on host) |
 | Scion server + Scion broker | container lifecycle, sessions, attach/resume, typed messaging | core (runs inside the jail) |
 | rootless podman | the container runtime the Scion broker drives (rootless, see security-model.md) | core (inside the jail) |
-| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, relays typed agent messaging (`/msg/send`, `/msg/list`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
+| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), keeps web chat in its message store (`.lever-state/msgstore/`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
 | First-party broker tools | MCP servers the broker supervises on the host (`command:` in `broker.tools`): `lever-tool-github` ([github](/github-tool/)), `lever-tool-whisper` ([whisper](/whisper-tool/)), `lever-tool-tts` ([tts](/tts-tool/)); the jail holds none of their credentials | **core** (runs on host) |
-| Remote proxy (`lever remote serve`) | optional (`remote:`): the credential-injecting web front for the hub and the chat page, on loopback (default port 8445) | **core** (runs on host) |
+| Remote proxy (`lever remote serve`) | optional (`remote:`): the credential-injecting web front for the hub and the chat page, on loopback (default port 8445); reads and posts chat only through the broker's operator socket | **core** (runs on host) |
 | Manager **runtime/role** | a singleton agent with the whole-tree workspace that dispatches work and watches events | **core role** |
 | Manager **prompt / skills / tool (MCP) config** | what makes it *this* manager | **instance-supplied config** |
 | Worker agents | agents in the instance's one Scion project, each bound to its own subdirectory workspace; isolated from siblings by defense-by-absence (§2), not a separate project | core lifecycle; instance defines the workers |
@@ -193,7 +193,44 @@ a host-held key, and only the host-side broker holds the controller PAT (see
 [security-model.md §4](/security-model/worker-isolation/)) — so only the broker can address an arbitrary agent's
 inbox. Because every broker send wears the controller's hub user as its sender, the broker records
 each one in a host-side sent ledger first, and a recipient learns who wrote a message only by
-asking the broker (`message_verify`); see [verified web chat](/remote-access/#verified-web-chat).
+asking the broker (`message_verify` with the message's ref); see
+[verified web chat](/remote-access/#verified-web-chat).
+
+### Rooms
+
+Two parties may message each other only if one room holds both. A party is an agent or a login in
+`remote.allowed_users`. Rooms come from `lever.yaml` and the broker's record of each spawned agent:
+a web chat room for each login and agent it may message, a room for the manager and each worker
+(and each agent the manager spawned from a template that still lists it), and the rooms of
+`rooms:`, which templates may name. A sealed agent is in no room. One broker function decides every
+send and every read; nothing an agent or a web request says can make a room or join one. See
+[rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
+
+### The path of a message
+
+**Agent to agent.** The agent runs `lever-manager msg send`, an mTLS call to the broker's
+`/msg/send`. The broker checks that the two share a room, records the message in the sent ledger
+with a fresh ref, and puts it in the recipient's pane through the hub (`scion message`, under the
+controller token). A recipient that is not running gets it from the broker's queue when it next
+runs, after a second room check. The recipient verifies the ref with `message_verify`.
+
+**A person to an agent.** The chat page posts to the remote proxy, which passes the front's
+verified login to the broker over the operator socket. The broker checks the room, records the post
+in the sent ledger (kind `web:<tier>:<login>`) and in the message store, and answers the page. It
+then delivers the post to the agent's pane through the hub, one at a time per agent, and records
+the delivery result (`pending`, `ok` or `failed`) for the page. The agent verifies the ref and gets
+back `web`, the login, the tier and the text.
+
+**An agent to a person.** The agent calls `chat_send` (`lever-capability` MCP server) with `to` and
+`text`. The broker checks the room and its limits and stores the message in the room. The broker's
+event stream tells the proxy, which tells the login's open page and, with push on, its devices.
+Nothing goes through the hub.
+
+```
+agent ──msg send──▶ broker ──scion message──▶ hub ──▶ agent pane
+page ──▶ proxy ──operator socket──▶ broker ──▶ store + sent ledger ──scion message──▶ hub ──▶ agent pane
+agent ──chat_send──▶ broker ──▶ store ──events──▶ proxy ──▶ page
+```
 
 **The task ↔ agent contract.** The core knows nothing about an instance's task records and carries
 no correlation id. The bridge relays agent messages verbatim; an instance that needs correlation

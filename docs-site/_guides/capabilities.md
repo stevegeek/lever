@@ -49,12 +49,11 @@ Agents mint through the **`lever-capability`** MCP tool (available in every agen
 
 The same server has the agent's other broker calls, none of which mints or widens a capability:
 `directive_consume`, `directive_check` and `directive_preview` ([operator
-directives](/operator-directives/)); `message_verify` (alias `chat_verify`), which asks the broker
-who wrote a message; `contacts` and `contact_message` ([messages agents
+directives](/operator-directives/)); `message_verify {ref}`, which asks the broker who wrote a
+message; `contacts` and `chat_send {to, text}` ([messages agents
 start](/remote-access/#messages-agents-start)); and `contact_files` and `share_file` ([files in the
-chat](/remote-access/#files-in-the-chat)). While their `remote:` feature is off,
-`contact_message` and `share_file` refuse with `off`, and `contacts` and `contact_files` return an
-empty answer with a note that says so.
+chat](/remote-access/#files-in-the-chat)). While files are off, `share_file` refuses with `off`
+and `contact_files` returns an empty answer with a note that says so.
 
 Two **gate grains** exist for an `external: true` tool (`gate:` in the tool's config entry); a
 broker-supervised first-party tool is always fine-gated:

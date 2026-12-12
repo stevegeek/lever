@@ -60,16 +60,15 @@ broker:
 remote:
   enabled: true                           # dictation is on the chat page
   base_url: https://lever.example.ts.net  # with the rest of your remote access setup
-  landing: chat
   allowed_users:
-    - operator@example.com                # landing: chat needs an operator login
+    - operator@example.com                # remote access needs an operator login
   voice:
     enabled: true
     socket: /home/you/my-instance/.lever-state/whisper/dictate.sock
 ```
 
 Leave out `remote:` to let only agents use the tool. Dictation needs [remote
-access](/remote-access/) with the chat page: `remote.enabled`, `base_url` and `landing: chat`.
+access](/remote-access/) with the chat page: `remote.enabled`, `base_url` and an operator login in `allowed_users`.
 
 The broker adds `-backend` and `-admin` itself. Every other setting is a flag in `command`. Lever
 recognises the tool by its program's base name, `lever-tool-whisper` (also behind an `env` prefix),

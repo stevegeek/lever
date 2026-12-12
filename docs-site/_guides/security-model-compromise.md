@@ -24,16 +24,19 @@ not.
   elsewhere, and `lever revoke <agent>` cuts it off at use time (see [capabilities](/capabilities/)).
 - Other agents' trees and tokens are not reachable — cross-agent authority goes through the broker,
   default-deny.
-- It cannot speak to a remote contact outside the contact fence. With `remote.agent_messages` on,
-  the proxy shows a contact only agent messages whose exact text the broker authorized through
-  `contact_message` (within its limit), and only of type `instruction`, `input-needed` or
-  `assistant-reply`; everything else is removed from the contact's view. This needs scion
-  `b3562fb1` or later, where the hub sets a message's sender itself; config load refuses
-  `remote.agent_messages` on an older `scion.version`, and bring-up on a `scion.source`
-  checkout that does not hold that commit. A file reaches a contact only through
-  `share_file`, to a login that may message that agent, and is downloaded only from a host-side
-  copy that still matches its recorded sha256. See [remote access](/remote-access/#messages-agents-start)
-  and [files in the chat](/remote-access/#files-in-the-chat).
+- It cannot message an agent or a person it shares no room with. Rooms come only from host
+  config and the broker's record of each spawned agent, and the broker checks them for every
+  message it carries, both ways ([§4.7](/security-model/worker-isolation/#47-rooms-who-may-message-whom)).
+  It writes to a person only with `chat_send`, under the broker's limits (for a contact: answers
+  after the contact's posts, and messages it starts only with `remote.agent_messages` on). What
+  it sends is kept in the broker's message store, a host record it cannot write. It cannot pass
+  itself off as a person or as lever: `message_verify` answers from the sent ledger by ref, for
+  the recipient's certificate only, so typed markers and made-up refs verify as nothing. A file
+  reaches a login only through `share_file`, to a login that may message that agent, and is
+  downloaded only from a host-side copy that still matches its recorded sha256. See
+  [remote access](/remote-access/#the-chat-page) and [files in the chat](/remote-access/#files-in-the-chat).
+- Its own hub token still lets it run `scion message` around the broker. That reaches no person
+  (no page reads hub chat), and reaches another agent with no ref, so it verifies as nothing.
 
 **What it can do, and you must assume it did:**
 

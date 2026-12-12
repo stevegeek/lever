@@ -307,16 +307,8 @@ token, and run no role check. Three of them matter here:
 - `POST /api/v1/system/fs/mkdir` creates directories under `$HOME`. The public key lives under
   `/etc/lever`, root-owned, outside it.
 
-**The sender label.** The hub stamps a message with `user:<the sender's address at send time>`,
-and the broker's `message_verify` accepts lever's own sends only under the controller's current
-label, `user:lever-controller@lever.local`. On a migrated instance the label was the dev user's old
-address (usually `user:scion@localhost`). A message delivered before the migration but verified
-after it carries the old label and answers `unknown_sender`; accepting an old label, which an agent
-could influence, would weaken the partition verification relies on. Agents verify on receipt, so
-only messages in flight across the upgrade are affected. When the controller's label changes under
-a running broker (a rename, then the next apply's repair), the broker re-resolves it on a
-verification miss, at most once every 30 seconds. So between an agent's rename and the next apply,
-lever's own messages carry the label the agent chose, and `message_verify` accepts lever's sends
-under it. That window costs nothing to forgery: verifying a lever message still needs lever's own
-outbox record, hub addresses are unique, and a label that collides with a remote login's sender is
-refused. Every apply re-pins the address and warns when it changes again right after.
+**The sender label.** The hub stamps a message with `user:<the sender's address at send time>`.
+`message_verify` does not read it: it answers by the message's ref alone, from the broker's sent
+ledger, for the calling agent's certificate. So a rename of the controller's hub user changes the
+label agents see on lever's messages and nothing that verification decides. Every apply re-pins
+the address and warns when it changes again right after.

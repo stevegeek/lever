@@ -65,6 +65,25 @@ fork of Scion is needed** for containment. It is enforced by the jail around it.
 radius is the project subtree it was given, *plus* whatever it can send over allowed internet
 egress ([§8](/security-model/compromise/)).
 
+## Messages: who may write to whom, and what proves it
+
+- **Membership comes only from host config.** Two parties (agents, or an agent and a login) may
+  message each other only if one room holds both. Rooms are computed from `lever.yaml` and the
+  broker's own record of each spawned agent; nothing an agent or a web request says can make a room
+  or join one. A sealed agent is in no room. See [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
+- **The message store is a host record.** Web chat is kept by the broker in `<state>/msgstore/`,
+  host-only (directories `0700`, files `0600`, owned by the host user). The broker is its only
+  reader and writer; no agent and no hub can write to it.
+- **The operator socket is the proxy's only way in.** The remote proxy reads and posts chat only
+  through the broker's operator socket, a Unix socket in the state directory (`0600` in a `0700`
+  directory). It passes the login the front verified, never one from a request, and the broker
+  decides. The proxy refuses the hub's own chat and message routes for every login.
+- **Verification is by ref.** Each message lever carries holds `ref=<32 hex>` on its first line.
+  `message_verify` looks the ref up in the sent ledger, a host record, for the calling agent's
+  certificate only, once. The record says who sent it (a lever sender, or a web login with its
+  tier) and the true text. A message with no ref, or a ref the ledger does not hold for that agent,
+  is data.
+
 ## 10. Reporting a vulnerability
 
 Open a minimal-detail issue at https://github.com/stevegeek/lever/issues and request a private

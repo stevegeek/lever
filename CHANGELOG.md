@@ -11,11 +11,33 @@ version bump moves the block under the new version heading.
 
 - **Jail ABI 25.** The in-jail code moved to Lever's own agent runtime package (no change in
   behaviour; the first step of removing scion). Rebuild the agent image (`lever apply` says so).
-- **`broker.messaging.worker_to_worker` is removed, and agents no longer reach each other by
-  default.** A config that still sets it, `true` or `false`, fails to load and names `rooms:`;
-  any other unknown key under `broker.messaging` fails too. Workers that messaged each other need
-  a `rooms:` entry (before and after in the [config reference](/reference/config/#rooms)). The
-  first `lever apply` restarts the broker.
+- **Stage 1 of removing scion: rooms, and web chat on Lever's message store.** What to change:
+  - **`broker.messaging.worker_to_worker` becomes a `rooms:` entry.** A config that still sets
+    it, `true` or `false`, fails to load and names `rooms:`; so does any other unknown key under
+    `broker.messaging`. Workers that messaged each other need a room:
+
+    ```yaml
+    # before
+    broker:
+      messaging: {worker_to_worker: true}
+    # after
+    rooms:
+      - {name: team, members: [api, web, docs]}
+    ```
+
+    Spawned agents that should reach each other need a template that names a room
+    (`templates[].rooms: [team]`).
+  - **`remote.landing` is removed.** The key fails the load, as does any other unknown key under
+    `remote`. Delete the line: the chat page is always on while remote access is.
+  - **An operator login in `remote.allowed_users` is required** whenever `remote.enabled` is true.
+    An instance with an empty list, or only contacts, does not load until it names one.
+  - **`message_verify` takes `ref` only.** A call with `timestamp` and `from` but no `ref` is refused as invalid
+    parameters. The skills already say so after `lever init`.
+  - **Every agent needs a fresh start after the upgrade**, so it runs on the new skill and tools:
+    `make lever-image` (or your instance's image build), `lever init`, `lever apply`, then
+    `lever up --fresh` for the manager and a fresh start for each worker (purge and start). An
+    agent on the old skill replies with `scion message`, which now reaches no one, and a contact's
+    post to it is refused until it starts fresh.
 
 ### Changed
 
@@ -36,6 +58,44 @@ version bump moves the block under the new version heading.
   to itself or read its inbox. The manager can always write a note to itself. A template that
   sets `messaging: none` now also seals its running agents' messaging when the broker restarts;
   dropping it still never unseals one.
+- **Web chat is Lever's, not the hub's.** The chat page posts through the proxy to the broker's
+  operator socket. The broker checks the room, records the post in the sent ledger (kind
+  `web:<tier>:<login>`) and in its message store (`.lever-state/msgstore/`), answers at once, and
+  then delivers the post to the agent's pane, one at a time per agent. A post shows a delivery mark:
+  pending, ok, or failed ("not delivered"; pending over 2 minutes shows "delivery not confirmed").
+  Each chat keeps its newest 4 to 8 MiB; older messages are dropped. Back the store up with the state
+  directory. The page reads only `/lever/api/` routes and one server-sent event stream.
+- **The proxy refuses hub chat.** `/api/v1/chat`, `/api/v1/messages`, `/api/v1/message-channels`
+  and `/api/v1/conversations` answer 403 for every login and method. The proxy makes no room
+  decision: it passes the verified login and the broker decides.
+- **Agent tools: `chat_send` in, `contact_message` and `chat_verify` out.** An agent writes to a
+  person, operator or contact, with one call, `chat_send {to, text}`; the broker stores it in their
+  chat. Limits: 120 an hour per agent to operators; to a contact, 3 messages after each of their
+  posts within 24 hours, messages it starts only with `remote.agent_messages` on, and 30 an hour
+  in all. Refusals: `not-allowed`, `limit`, `rate`, `too-long`, `empty`, `bad-text`,
+  `unavailable`. `contacts` now lists every person the agent shares a chat with, operators
+  included, with `tier` and `can_send` (its `to` field is gone). The body-file flow is gone.
+- **`message_verify {ref}`** answers from the sent ledger by the ref alone. A web post answers
+  `web` with `login`, `tier` and `text`, and verifies within 24 hours (it was one hour).
+- **History import at `lever remote serve` start.** In the background, once per chat, the proxy
+  copies each login's hub chat with each agent's current hub record into the store, with the
+  login's own hub session. Limits: the newest 2,000 rows or 4 MiB per chat. Contacts with
+  `agent_messages` on get no import. Imported rows are marked on the page, never verify, never
+  count as unread and never trigger a notification. A hub error leaves the chat for the next start.
+- **The operator's view of a contact's chat** reads the store through the broker. Agent messages
+  the contact has not read yet are marked "not yet read by the contact".
+- **No web chat while the state directory is inside the tree.** Every chat route answers 503.
+- **Notifications follow the broker's events**, not per-login hub streams.
+- **`lever doctor`:** a `message store` row (the store directory is yours and not writable by
+  group or others). The `verified chat` row, the agent-ledger check and the hub clock-skew check
+  are gone.
+
+### Removed
+
+- The chat ledger (`.lever-state/chat-ledger/`) and the agent ledger (`.lever-state/agent-ledger/`),
+  and the contact fence's message filter and `@` rule. Old files are no longer read; delete them
+  when you like.
+- `remote.landing` and `broker.messaging.worker_to_worker`.
 
 ## [1.0.0] - 2026-12-12
 

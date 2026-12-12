@@ -282,3 +282,17 @@ never replaces a directive for a sensitive or outbound action.
 Complete the task, then make your final message the report: what you
 produced, where it is in the workspace, and anything you could not do (and
 why). The manager relays it to the operator.
+
+## Reporting your status
+
+Tell lever what you are doing with the `report_status` tool
+(lever-capability MCP server). Call it with `status`:
+
+- `task_completed` when your task is done, after your report;
+- `ask_user` when you wait for an answer from a person;
+- `blocked` when you wait for something else;
+- `idle` when you have nothing to do.
+
+`message` is optional: one short line. Lever shows it to the manager and
+the operator as your own words. Status is a hint and grants nothing. Do
+not use `sciontool status`.

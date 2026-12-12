@@ -1,13 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
 	"github.com/stevegeek/lever/internal/mcp"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 // MCPConfig assembles the capability MCP server.
@@ -69,6 +73,7 @@ func capabilityToolSchemas() []any {
 		map[string]any{"name": "directive_preview", "description": directivePreviewDescription,
 			"inputSchema": directiveInputSchema(strProp)},
 		map[string]any{"name": "message_verify", "description": messageVerifyDescription, "inputSchema": messageVerifySchema(strProp)},
+		map[string]any{"name": "report_status", "description": reportStatusDescription, "inputSchema": reportStatusSchema(strProp)},
 	}, append(chatToolSchemas(strProp), fileToolSchemas(strProp)...)...)
 }
 
@@ -92,6 +97,24 @@ func messageVerifySchema(strProp func(string) map[string]any) map[string]any {
 		"required": []string{"ref"},
 		"properties": map[string]any{
 			"ref": strProp(`the 32 hex digits after "ref=" at the end of the message's first line`),
+		}}
+}
+
+// reportStatusDescription is what the model reads when it decides to report.
+const reportStatusDescription = "Tell lever what you are doing now. status: task_completed when your task is done, " +
+	"ask_user when you wait for an answer from a person, blocked when you wait for something else, idle when you have nothing to do. " +
+	"message: optional, one short line, at most 1024 bytes. Lever shows it to the manager and the operator as your own words."
+
+// reportStatusSchema is a plain top-level object with no combinator (see
+// directiveInputSchema).
+func reportStatusSchema(strProp func(string) map[string]any) map[string]any {
+	status := strProp("task_completed, ask_user, blocked or idle")
+	status["enum"] = wire.StatusValues
+	return map[string]any{"type": "object",
+		"required": []string{"status"},
+		"properties": map[string]any{
+			"status":  status,
+			"message": strProp("optional: one short line, at most 1024 bytes"),
 		}}
 }
 
@@ -153,6 +176,9 @@ var capabilityTools = map[string]func(*MCPServer, context.Context, map[string]st
 	// The broker binds the answer to this agent's identity, so the arguments
 	// select a record but grant nothing.
 	"message_verify": messageVerifyTool,
+	// The broker takes the agent from the mTLS caller; the arguments are a
+	// value from a fixed list and a bounded line.
+	"report_status": reportStatusTool,
 	// The broker decides from the mTLS caller which people it may write
 	// to; the arguments grant nothing.
 	"contacts":  contactsTool,
@@ -175,6 +201,48 @@ func messageVerifyTool(s *MCPServer, ctx context.Context, args map[string]string
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// reportStatusTool refuses a bad status or message before any call.
+func reportStatusTool(s *MCPServer, ctx context.Context, args map[string]string) (string, error) {
+	rep := wire.StatusReport{Status: strings.TrimSpace(args["status"]), Message: args["message"]}
+	if rep.Status == "" {
+		return "", invalidParams{missingArg("status")}
+	}
+	if err := rep.Validate(); err != nil {
+		return "", invalidParams{err}
+	}
+	if err := ReportStatus(ctx, s.brokerURL, s.client, rep); err != nil {
+		return "", err
+	}
+	return "recorded", nil
+}
+
+// ReportStatus posts rep to the broker's PathAgentStatus. The broker answers
+// 204 when it took the report.
+func ReportStatus(ctx context.Context, brokerURL string, client *http.Client, rep wire.StatusReport) error {
+	body, err := json.Marshal(rep)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, brokerURL+wire.PathAgentStatus, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("report_status: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 == 2 {
+		return nil
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	return fmt.Errorf("report_status refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(b)))
 }
 
 func (s *MCPServer) handleToolsCall(ctx context.Context, id any, msg map[string]any) []byte {

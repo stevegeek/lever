@@ -33,6 +33,9 @@ func main() { os.Exit(realMain(os.Args, os.Stderr)) }
 var logVerbs = map[string]bool{"boot": true, "serve-capability": true, "renew": true, "gateway": true}
 
 func realMain(argv []string, stderr io.Writer) int {
+	if len(argv) > 1 && argv[1] == "hook" {
+		return cmdHook(argv[2:], os.Stdin, os.Getenv("TMUX_PANE"))
+	}
 	if len(argv) > 1 && (argv[1] == "init" || argv[1] == "harness") {
 		l := logging.Install(stderr, "lever-agent").With("cmd", argv[1])
 		slog.SetDefault(l)
@@ -65,7 +68,7 @@ var errNoIdentity = errors.New("no identity")
 
 func run(argv []string) error {
 	if len(argv) < 2 {
-		return errors.New("usage: lever-agent <init|harness|boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|version>")
+		return errors.New("usage: lever-agent <init|harness|boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|hook|version>")
 	}
 	if argv[1] == "--version" || argv[1] == "-version" {
 		fmt.Println(agent.BuildLine("lever-agent", agent.Version))
@@ -335,6 +338,19 @@ func cmdClaudeReady(args []string, pane string) error {
 		return nil
 	}
 	return err
+}
+
+// cmdHook is lever's status hook (written by agent.WriteManagedSettings):
+// `lever-agent hook <event>` posts the event to the broker through the
+// gateway (agent.Hook). It always exits 0 and prints nothing, whatever
+// happens: Claude Code adds a SessionStart or UserPromptSubmit hook's output
+// to the conversation, and a failing hook must never block a turn.
+func cmdHook(args []string, stdin io.Reader, pane string) int {
+	if len(args) != 1 {
+		return 0
+	}
+	_ = agent.Hook(context.Background(), args[0], stdin, pane, agent.LocalGatewayURL)
+	return 0
 }
 
 // mcpAddArgs forces --scope user: the pre-start hook runs boot from the agent

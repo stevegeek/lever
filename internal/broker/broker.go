@@ -366,6 +366,13 @@ type DispatchConfig struct {
 	// destroy moves its backup into the agent's archive, and restore reads
 	// the backups of agents destroyed before that. Empty: none are read.
 	ConversationDir string
+	// Activity stores the activity podman agents report on /agent/status
+	// (status.go). nil: the route answers 204 and stores nothing, and every
+	// agent's events are scion's.
+	Activity ActivitySink
+	// EventDir is the directory of the broker event log (eventlog.go),
+	// <state>/runtime. Empty: no log.
+	EventDir string
 }
 
 // TimeoutConfig bounds request handling on the jail listener per route class.
@@ -600,6 +607,11 @@ type Broker struct {
 	queueJobs  sync.WaitGroup
 	wakeSem    chan struct{}
 	notices    queueNotices
+	// activity, events and status serve /agent/status and the event log
+	// (status.go, eventlog.go).
+	activity ActivitySink
+	events   *eventLog
+	status   statusState
 	// bgCtx is the serving context, for background work (background).
 	bgMu  sync.Mutex
 	bgCtx context.Context
@@ -719,6 +731,10 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.rooms = b.newRooms(d.Rooms)
+	b.activity = d.Activity
+	if d.EventDir != "" {
+		b.events = newEventLog(d.EventDir)
+	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions
 		b.sessions = &sc

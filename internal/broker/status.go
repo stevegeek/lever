@@ -1,0 +1,231 @@
+package broker
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/wire"
+)
+
+// ActivitySink is where agents' reported activity is stored: the podman
+// runtime's records (package podmanrt). The broker only reads the current
+// activity and the record id, and writes a value from the fixed list.
+type ActivitySink interface {
+	// ReportActivity stores agent's activity; it counts as hearing from the
+	// agent.
+	ReportActivity(agent, activity string, at time.Time) error
+	// Touch records that agent was heard from at at, in memory only.
+	Touch(agent string, at time.Time)
+	// Record is agent's record id and stored activity; ok false when agent
+	// has no record.
+	Record(agent string) (id string, activity string, ok bool)
+}
+
+// Rate limits of PathAgentStatus, per CN.
+const (
+	// statusRateLimit is the reports a minute other than tool heartbeats.
+	statusRateLimit = 60
+	// statusToolEvery is how often a tool heartbeat does any work; the
+	// others in between are answered 204 and dropped.
+	statusToolEvery = 5 * time.Second
+	// statusDenyAuditEvery spaces the audit lines of one CN over the limit.
+	statusDenyAuditEvery = time.Minute
+)
+
+// statusState is the route's own state.
+type statusState struct {
+	// mu holds one transition at a time: read, decide, store, log.
+	mu sync.Mutex
+
+	rateMu   sync.Mutex
+	rate     *rateWindow
+	toolAt   map[string]time.Time
+	deniedAt map[string]time.Time
+}
+
+// allowTool reports whether cn's tool heartbeat at now does any work.
+func (s *statusState) allowTool(cn string, now time.Time) bool {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if s.toolAt == nil {
+		s.toolAt = map[string]time.Time{}
+	}
+	if last, ok := s.toolAt[cn]; ok && now.Sub(last) < statusToolEvery && !now.Before(last) {
+		return false
+	}
+	s.toolAt[cn] = now
+	return true
+}
+
+// allow counts one report by cn. Over the limit, audit says whether this
+// refusal gets an audit line.
+func (s *statusState) allow(cn string, now time.Time) (ok, audit bool) {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if s.rate == nil {
+		s.rate = newRateWindow(statusRateLimit)
+	}
+	if s.rate.allow(cn, now) {
+		return true, false
+	}
+	if s.deniedAt == nil {
+		s.deniedAt = map[string]time.Time{}
+	}
+	if last, ok := s.deniedAt[cn]; ok && now.Sub(last) < statusDenyAuditEvery && !now.Before(last) {
+		return false, false
+	}
+	s.deniedAt[cn] = now
+	return false, true
+}
+
+// nextActivity is the activity after report in, from the current one cur,
+// and whether the change is logged: only a report_status that changes the
+// activity is. A hook event's change (idle, working) would fill the
+// manager's inbox with one line a turn.
+//
+// A task_completed survives the Stop that follows it, and the next prompt
+// clears it.
+func nextActivity(cur string, in wire.StatusReport) (next string, logged bool) {
+	switch in.Status {
+	case wire.StatusBlocked:
+		next = activityBlocked
+	case wire.StatusAskUser:
+		next = agentrt.ActivityWaitingForInput
+	case wire.StatusTaskCompleted:
+		next = agentrt.ActivityCompleted
+	case wire.StatusIdle:
+		next = agentrt.ActivityIdle
+	}
+	if in.Status != "" {
+		return next, next != cur
+	}
+	switch in.Event {
+	case wire.StatusEventPrompt:
+		return agentrt.ActivityWorking, false
+	case wire.StatusEventSessionStart:
+		return agentrt.ActivityIdle, false
+	case wire.StatusEventStop:
+		switch cur {
+		case agentrt.ActivityCompleted, activityBlocked, agentrt.ActivityWaitingForInput:
+			return cur, false
+		}
+		return agentrt.ActivityIdle, false
+	case wire.StatusEventNotification:
+		switch cur {
+		case agentrt.ActivityCompleted, activityBlocked:
+			return cur, false
+		}
+		return agentrt.ActivityWaitingForInput, false
+	}
+	return cur, false
+}
+
+// activityBlocked is the activity of a blocked report.
+const activityBlocked = "blocked"
+
+// handleAgentStatus is POST PathAgentStatus. The agent is the certificate's
+// CN, never the body. Status is a hint: it drives display and idle_suspend,
+// which only suspends the agent that reported, and no authorization reads
+// it.
+func (b *Broker) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
+	// Before the body is read: a revoked or unknown CN gets 403.
+	caller, ok := b.requireLiveAgent(w, r, "status", "")
+	if !ok {
+		return
+	}
+	if cn, _, _, known := b.identity(caller); !known || cn != caller {
+		b.audit("status", caller, "deny", "not the manager or a declared agent")
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	var rep wire.StatusReport
+	if err := decodeStrict(w, r, smallBodyLimit, &rep); err != nil {
+		if errors.As(err, new(*http.MaxBytesError)) {
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := rep.Validate(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	now := b.now()
+	if rep.Event == wire.StatusEventTool {
+		if !b.status.allowTool(caller, now) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	} else if ok, audit := b.status.allow(caller, now); !ok {
+		if audit {
+			b.audit("status", caller, "deny", "over the rate limit (further refusals this minute are not logged)")
+		}
+		http.Error(w, "too many status reports", http.StatusTooManyRequests)
+		return
+	}
+	// The manager's reports are accepted and ignored until stage 3.
+	if caller == b.manager || b.activity == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if rep.Event == wire.StatusEventTool {
+		b.activity.Touch(caller, now)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	b.status.mu.Lock()
+	defer b.status.mu.Unlock()
+	id, cur, ok := b.activity.Record(caller)
+	if !ok {
+		http.Error(w, "this agent has no record", http.StatusConflict)
+		return
+	}
+	next, logged := nextActivity(cur, rep)
+	if next == cur {
+		b.activity.Touch(caller, now)
+	} else if err := b.activity.ReportActivity(caller, next, now); err != nil {
+		b.audit("status", caller, "error", "storing activity "+next+": "+err.Error())
+		http.Error(w, "status not recorded", http.StatusInternalServerError)
+		return
+	}
+	if logged {
+		b.audit("status", caller, "allow", "report "+rep.Status)
+		b.logAgentEvent(AgentEvent{AgentID: id, Agent: caller, CreatedAt: now,
+			Status: strings.ToUpper(next), Message: rep.Message, Source: EventSourceTool})
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// logAgentEvent appends e to the event log, if there is one. A failure is
+// audited: the event is a notice, and what it reports already happened.
+func (b *Broker) logAgentEvent(e AgentEvent) {
+	if b.events == nil {
+		return
+	}
+	if err := b.events.Append(e); err != nil {
+		b.audit("events", e.Agent, "error", "event log: "+err.Error())
+	}
+}
+
+// eventLogFor reports whether name's events are in the broker's event log
+// rather than scion's notifications: every agent but the manager, once the
+// podman runtime's activity and the log are wired.
+func (b *Broker) eventLogFor(name string) bool {
+	return b.activity != nil && b.events != nil && name != b.managerSlug && name != b.manager
+}
+
+// loggedEvents are the event log's events of name's current record, for
+// reader (see eventLog.For). An agent with no record has none.
+func (b *Broker) loggedEvents(name, reader string, unread bool) (string, []agentrt.Event, error) {
+	id, _, ok := b.activity.Record(name)
+	if !ok || id == "" {
+		return "", []agentrt.Event{}, nil
+	}
+	events, err := b.events.For(id, reader, unread)
+	return id, events, err
+}

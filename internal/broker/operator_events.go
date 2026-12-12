@@ -133,7 +133,7 @@ func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Reque
 	if !b.runtimeReady(w) {
 		return
 	}
-	if b.resolveAgentID == nil {
+	if b.resolveAgentID == nil && !b.eventLogFor(spec.Name) {
 		b.audit("worker", operatorActor, "error", "events: agent id resolver not wired")
 		refuse(w, ReasonRuntimeUnavailable, "worker events unavailable", http.StatusBadGateway)
 		return
@@ -176,8 +176,19 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 		resp.Gone, resp.Cursor = true, cur.encode()
 		return resp, nil
 	}
-	id, err := b.resolveAgentID(ctx, spec.Name)
-	if err != nil || id == "" {
+	// A podman agent's events are in the broker's event log, under its
+	// record id.
+	var id string
+	var events []agentrt.Event
+	if b.eventLogFor(spec.Name) {
+		if id, events, err = b.loggedEvents(spec.Name, "", false); err != nil {
+			return resp, err
+		}
+		if id == "" {
+			resp.Gone, resp.Cursor = true, cur.encode()
+			return resp, nil
+		}
+	} else if id, err = b.resolveAgentID(ctx, spec.Name); err != nil || id == "" {
 		return resp, fmt.Errorf("resolving the agent id: %s", errText(err))
 	}
 	if start {
@@ -186,9 +197,10 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 		resp.Gone, resp.Cursor = true, cur.encode()
 		return resp, nil
 	}
-	events, err := b.runtime.Inbox(ctx, false, b.instanceProject)
-	if err != nil {
-		return resp, err
+	if !b.eventLogFor(spec.Name) {
+		if events, err = b.runtime.Inbox(ctx, false, b.instanceProject); err != nil {
+			return resp, err
+		}
 	}
 	type dated struct {
 		at time.Time

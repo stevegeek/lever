@@ -50,6 +50,9 @@ type agentWatch struct {
 	// retryAt: when a deadline destroy that did not finish may run again.
 	destroying map[string]bool
 	retryAt    map[string]time.Time
+	// phases is the phase of each agent but the manager at the last pass,
+	// for the event log's ERROR (logCrashes); nil before the first pass.
+	phases map[string]string
 }
 
 func (w *agentWatch) waiting(name string) *time.Time {
@@ -67,6 +70,9 @@ func (w *agentWatch) waiting(name string) *time.Time {
 func (b *Broker) agentLoopEnabled() bool {
 	if b.runtime == nil {
 		return false
+	}
+	if b.activity != nil && b.events != nil {
+		return true // the event log's ERROR (logCrashes)
 	}
 	if len(b.workers.templateList()) > 0 {
 		return true
@@ -100,6 +106,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 	if err != nil {
 		return // the next pass reads again; nothing acts on a failed read
 	}
+	b.logCrashes(agents)
 	bySlug := make(map[string]agentrt.Agent, len(agents))
 	for _, a := range agents {
 		bySlug[a.Slug] = a
@@ -184,6 +191,38 @@ func (b *Broker) agentsPass(ctx context.Context) {
 	}
 	for _, name := range backup {
 		b.dailyBackupOf(ctx, name)
+	}
+}
+
+// logCrashes logs an ERROR event for each podman agent whose phase became
+// error since the last pass. The first pass after a broker start only
+// records the phases. The phase comes from the record and podman, which no
+// agent sets.
+func (b *Broker) logCrashes(agents []agentrt.Agent) {
+	if b.activity == nil || b.events == nil {
+		return
+	}
+	w := &b.agentWatch
+	w.mu.Lock()
+	first, prev := w.phases == nil, w.phases
+	w.phases = make(map[string]string, len(agents))
+	var crashed []string
+	for _, a := range agents {
+		if !b.eventLogFor(a.Slug) {
+			continue
+		}
+		phase := agentrt.PhaseLabel(a.Phase)
+		w.phases[a.Slug] = phase
+		if !first && phase == agentrt.PhaseError && prev[a.Slug] != agentrt.PhaseError {
+			crashed = append(crashed, a.Slug)
+		}
+	}
+	w.mu.Unlock()
+	for _, name := range crashed {
+		if id, _, ok := b.activity.Record(name); ok && id != "" {
+			b.logAgentEvent(AgentEvent{AgentID: id, Agent: name, Status: EventError,
+				Message: "the agent's container stopped with an error", Source: EventSourceLever})
+		}
 	}
 }
 

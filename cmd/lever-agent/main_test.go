@@ -602,3 +602,14 @@ func TestInitAndHarnessTakeNoArguments(t *testing.T) {
 		}
 	}
 }
+
+// The status hook verb exits 0 and prints nothing, whatever its arguments.
+func TestHookVerbIsSilent(t *testing.T) {
+	t.Setenv("TMUX_PANE", "")
+	for _, argv := range [][]string{{"lever-agent", "hook"}, {"lever-agent", "hook", "stop"}, {"lever-agent", "hook", "nope", "x"}} {
+		var stderr bytes.Buffer
+		if code := realMain(argv, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("%v: code %d, stderr %q", argv, code, stderr.String())
+		}
+	}
+}

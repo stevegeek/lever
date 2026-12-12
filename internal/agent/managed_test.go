@@ -41,15 +41,19 @@ func sessionStartCommands(t *testing.T, m map[string]any) map[string]string {
 		gm := g.(map[string]any)
 		matcher, _ := gm["matcher"].(string)
 		for _, h := range gm["hooks"].([]any) {
-			out[h.(map[string]any)["command"].(string)] = matcher
+			// The status hooks have their own test
+			// (TestMergeManagedSettingsStatusHooks).
+			if cmd := h.(map[string]any)["command"].(string); !strings.HasPrefix(cmd, wire.StatusHookPrefix) {
+				out[cmd] = matcher
+			}
 		}
 	}
 	return out
 }
 
 // assertOnlyAgentViewOff fails unless the file at path holds exactly what
-// lever writes with no claude config: agent view off and the claude-ready
-// hook, nothing else.
+// lever writes with no claude config: agent view off, the claude-ready
+// hook and the five status hooks, nothing else.
 func assertOnlyAgentViewOff(t *testing.T, path string) {
 	t.Helper()
 	m := readManaged(t, path)
@@ -57,7 +61,7 @@ func assertOnlyAgentViewOff(t *testing.T, path string) {
 	hooks, _ := m["hooks"].(map[string]any)
 	cmds := sessionStartCommands(t, m)
 	if len(m) != 3 || m[DisableAgentViewSetting] != true || len(env) != 1 || env[DisableAgentViewEnv] != "1" ||
-		len(hooks) != 1 || len(cmds) != 1 || cmds[ReadyHookCommand] != "" {
+		len(hooks) != 5 || len(statusCommands(m)) != 5 || len(cmds) != 1 || cmds[ReadyHookCommand] != "" {
 		t.Fatalf("managed settings = %v, want only %s=1, %s: true and the claude-ready hook", m, DisableAgentViewEnv, DisableAgentViewSetting)
 	}
 	if _, ok := cmds[ReadyHookCommand]; !ok {
@@ -349,4 +353,65 @@ func TestBootLogsRemovalWithoutBootstrap(t *testing.T) {
 		t.Fatalf("logs = %q", logs)
 	}
 	assertOnlyAgentViewOff(t, c.ManagedSettingsPath)
+}
+
+// statusCommands counts lever's status hook commands under each event.
+func statusCommands(m map[string]any) map[string][]string {
+	out := map[string][]string{}
+	hooks, _ := m["hooks"].(map[string]any)
+	for ev, gs := range hooks {
+		groups, _ := gs.([]any)
+		for _, g := range groups {
+			gm, _ := g.(map[string]any)
+			hs, _ := gm["hooks"].([]any)
+			for _, h := range hs {
+				cmd, _ := h.(map[string]any)["command"].(string)
+				if strings.HasPrefix(cmd, wire.StatusHookPrefix) {
+					out[ev] = append(out[ev], cmd)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// The five status groups are there once after two merges, next to the ready
+// and after-compact groups and an agent's own hooks.
+func TestMergeManagedSettingsStatusHooks(t *testing.T) {
+	settings := map[string]any{}
+	if err := json.Unmarshal([]byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-own-stop"}]}],`+
+		`"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"my-own-tool"}]}]}}`), &settings); err != nil {
+		t.Fatal(err)
+	}
+	c := &wire.Claude{AfterCompactNote: "note"}
+	mergeManagedSettings(settings, c)
+	mergeManagedSettings(settings, c)
+	b, _ := json.Marshal(settings)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	want := map[string]string{"SessionStart": "session_start", "UserPromptSubmit": "prompt", "Stop": "stop",
+		"Notification": "notification", "PostToolUse": "tool"}
+	got := statusCommands(m)
+	if len(got) != len(want) {
+		t.Fatalf("status hooks = %v", got)
+	}
+	for ev, status := range want {
+		if cmds := got[ev]; len(cmds) != 1 || cmds[0] != wire.StatusHookPrefix+status {
+			t.Errorf("%s: %v", ev, cmds)
+		}
+	}
+	cmds := sessionStartCommands(t, m)
+	if _, ok := cmds[ReadyHookCommand]; !ok || cmds[AfterCompactHookCommand("note")] != "compact" || len(cmds) != 2 {
+		t.Errorf("SessionStart = %v", cmds)
+	}
+	hooks := m["hooks"].(map[string]any)
+	if !strings.Contains(string(b), "my-own-stop") || !strings.Contains(string(b), "my-own-tool") ||
+		len(hooks["Stop"].([]any)) != 2 || len(hooks["PostToolUse"].([]any)) != 2 {
+		t.Errorf("an agent's own hook was lost: %s", b)
+	}
+	for _, g := range hooks["Stop"].([]any) {
+		if isLeverStatusGroup(g) != strings.Contains(fmt.Sprint(g), wire.StatusHookPrefix) {
+			t.Errorf("isLeverStatusGroup(%v) wrong", g)
+		}
+	}
 }

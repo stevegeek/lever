@@ -417,6 +417,25 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 	if !b.runtimeReady(w) {
 		return
 	}
+	// A podman agent's events are in the broker's event log, attributed to
+	// its current record id; an unread read moves the caller's cursor.
+	if b.eventLogFor(subject) {
+		_, events, err := b.loggedEvents(subject, caller, !req.All)
+		if err != nil {
+			b.audit("msg", caller, "error", "list "+subject+": "+err.Error())
+			http.Error(w, "inbox unavailable", http.StatusBadGateway)
+			return
+		}
+		if n := len(events) - maxLoggedEventsAnswer; n > 0 {
+			events = events[n:]
+		}
+		b.audit("msg", caller, "allow", "list "+subject)
+		for i, e := range events {
+			events[i] = agentrt.WorkerReported(e)
+		}
+		writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: events})
+		return
+	}
 	// Without an id to attribute events there is no safe answer: the raw feed
 	// would leak (DispatchConfig.ResolveAgentID).
 	if b.resolveAgentID == nil {
@@ -445,6 +464,10 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: kept})
 }
+
+// maxLoggedEventsAnswer bounds the event log events of one /msg/list
+// answer: the newest are kept.
+const maxLoggedEventsAnswer = 200
 
 // managerMayReach reports whether the manager may message, drive or read
 // the inbox of name: a config worker, or a spawned agent the manager spawned

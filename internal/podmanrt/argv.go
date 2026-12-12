@@ -1,0 +1,300 @@
+package podmanrt
+
+import (
+	"fmt"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/jail"
+)
+
+// Labels on every agent container. lever.instance is what List filters on
+// and what makes a container Lever's to remove; lever.record ties the
+// container to one record, so a recycled agent's old container is never
+// read as the new one's.
+const (
+	LabelInstance = "lever.instance"
+	LabelAgent    = "lever.agent"
+	LabelRecord   = "lever.record"
+	LabelStart    = "lever.start"
+)
+
+// Fixed paths inside the container.
+const (
+	containerHome     = "/home/scion"
+	containerStartDir = "/run/lever"
+	bootstrapEnv      = "LEVER_BOOTSTRAP"
+	bootstrapPath     = containerStartDir + "/bootstrap.json"
+	startEnv          = "LEVER_START"
+	startPath         = containerStartDir + "/start.json"
+	llmAuthEnv        = "LEVER_LLM_AUTH"
+)
+
+// defaultCPUs is the CPU limit of an agent whose record sets none (decision
+// 5 of the stage 2 plan): one agent cannot take the whole VM. "0" removes it.
+const defaultCPUs = "2"
+
+// stopTimeout leaves init room for its own shutdown: 15 s for the tmux
+// server, then a kill of everything.
+const stopTimeout = "20"
+
+// imageRE is a container image reference. It cannot start with "-", so it
+// can never read as a flag, and holds no space or control character.
+var imageRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,511}$`)
+
+// cpuRE is config's resources.cpu notation: cores ("1.5") or millicores
+// ("500m").
+var cpuRE = regexp.MustCompile(`^([0-9]{1,4}(\.[0-9]{1,3})?|[0-9]{1,7}m)$`)
+
+// checkMountPath refuses a path podman's --mount could misread, or that is
+// not plainly one absolute location: it must be absolute and clean, with no
+// "," (the option separator), ":" (the -v separator, refused as a second
+// layer) and no control character (a line break included). Config validation
+// refuses these first; this is the layer at the flag.
+func checkMountPath(p string) error {
+	if !path.IsAbs(p) || path.Clean(p) != p {
+		return fmt.Errorf("mount path %q is not an absolute clean path", p)
+	}
+	for _, c := range p {
+		if c == ',' || c == ':' || c < 0x20 || c == 0x7f {
+			return fmt.Errorf("mount path %q holds a character podman could misread", p)
+		}
+	}
+	return nil
+}
+
+// within reports whether p is base or below it.
+func within(p, base string) bool {
+	return p == base || base == "/" || strings.HasPrefix(p, base+"/")
+}
+
+// cpusFlag is the --cpus value for a record's CPUs, in cores: the default
+// for an empty value, "" (no flag, no limit) for a zero, and an error for
+// anything that is not config's notation.
+func cpusFlag(cpus string) (string, error) {
+	if cpus == "" {
+		return defaultCPUs, nil
+	}
+	if !cpuRE.MatchString(cpus) {
+		return "", fmt.Errorf("invalid cpus %q", cpus)
+	}
+	if m, ok := strings.CutSuffix(cpus, "m"); ok {
+		n, err := strconv.ParseInt(m, 10, 64)
+		if err != nil {
+			return "", fmt.Errorf("invalid cpus %q", cpus)
+		}
+		if n == 0 {
+			return "", nil
+		}
+		s := strconv.FormatInt(n/1000, 10)
+		if frac := n % 1000; frac != 0 {
+			s += "." + strings.TrimRight(fmt.Sprintf("%03d", frac), "0")
+		}
+		return s, nil
+	}
+	if f, err := strconv.ParseFloat(cpus, 64); err != nil || f == 0 {
+		return "", err
+	}
+	return cpus, nil
+}
+
+// recordEnv is the record's env, checked: it may hold only the four values
+// a start needs, each with its one valid value. runArgv writes them from
+// constants; the record only has to agree. Anything else is refused, so a
+// damaged record cannot add a variable to a container.
+func recordEnv(rec Record) (skip string, err error) {
+	skip = "0"
+	for k, v := range rec.Env {
+		switch k {
+		case bootstrapEnv:
+			if v != bootstrapPath {
+				return "", fmt.Errorf("env %s must be %s", k, bootstrapPath)
+			}
+		case startEnv:
+			if v != startPath {
+				return "", fmt.Errorf("env %s must be %s", k, startPath)
+			}
+		case llmAuthEnv:
+			if v != rec.LLMAuth {
+				return "", fmt.Errorf("env %s does not match the record's auth mode", k)
+			}
+		case agentrt.SkipPermissionsEnv:
+			if v != "0" && v != "1" {
+				return "", fmt.Errorf("env %s must be 0 or 1", k)
+			}
+			skip = v
+		default:
+			return "", fmt.Errorf("env %q is not one a podman agent may carry", k)
+		}
+	}
+	return skip, nil
+}
+
+// fixedTargets are the mounts runArgv makes itself. No other mount may land
+// on, inside or above one of them.
+var fixedTargets = []string{agentrt.ContainerWorkspace, containerHome, containerStartDir}
+
+// runArgv is podman's argv (without "podman") for one start of rec.
+// workspace is the workspace's resolved guest path (it must lie in the
+// tree), and envPath the staged env file: the agent's own path in
+// subscription mode, "" in api-key mode. Every value is checked here, and
+// each flag's value is one argv element, so nothing in a record can add a
+// flag; the image follows "--".
+func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) {
+	fail := func(err error) ([]string, error) {
+		return nil, fmt.Errorf("podmanrt: start argv for %q: %w", rec.Name, err)
+	}
+	if err := rec.check(); err != nil {
+		return fail(err)
+	}
+	if rec.StartID == "" {
+		return fail(fmt.Errorf("no start id"))
+	}
+	if !imageRE.MatchString(rec.Image) {
+		return fail(fmt.Errorf("invalid image %q", rec.Image))
+	}
+	if !instanceIDRE.MatchString(c.InstanceID) || !projectRE.MatchString(c.Project) || !uidRE.MatchString(c.UID) {
+		return fail(fmt.Errorf("invalid runtime config"))
+	}
+	if err := checkMountPath(workspace); err != nil {
+		return fail(fmt.Errorf("workspace: %w", err))
+	}
+	if err := checkMountPath(c.Tree); err != nil {
+		return fail(fmt.Errorf("tree: %w", err))
+	}
+	if !within(workspace, c.Tree) {
+		return fail(fmt.Errorf("workspace %q is not in the tree", workspace))
+	}
+	if err := checkGuestHome(c.GuestHome); err != nil {
+		return fail(err)
+	}
+	home, start := homeDir(c, rec.Name), startDir(c, rec.Name)
+	for _, p := range []string{home, start} {
+		if err := checkMountPath(p); err != nil {
+			return fail(err)
+		}
+	}
+	if within(home, c.Tree) || within(c.Tree, home) {
+		return fail(fmt.Errorf("the agent's home and the tree overlap"))
+	}
+	switch rec.LLMAuth {
+	case LLMAuthSubscription:
+		if want := envFile(c, rec.Name); envPath != want {
+			return fail(fmt.Errorf("subscription mode needs the env file %s", want))
+		}
+	default:
+		if envPath != "" {
+			return fail(fmt.Errorf("an env file is for subscription mode only"))
+		}
+	}
+	skip, err := recordEnv(rec)
+	if err != nil {
+		return fail(err)
+	}
+	if rec.MemoryBytes < 0 {
+		return fail(fmt.Errorf("negative memory limit"))
+	}
+	cpus, err := cpusFlag(rec.CPUs)
+	if err != nil {
+		return fail(err)
+	}
+	extra, err := extraMounts(rec.Mounts, start, []string{homesRoot(c), "/run/user/" + c.UID})
+	if err != nil {
+		return fail(err)
+	}
+
+	argv := []string{"run", "--detach",
+		"--name", ContainerName(c.Project, rec.Name),
+		"--label", LabelInstance + "=" + c.InstanceID,
+		"--label", LabelAgent + "=" + rec.Name,
+		"--label", LabelRecord + "=" + rec.ID,
+		"--label", LabelStart + "=" + rec.StartID,
+		"--pull=never",
+		jail.ScionKeepIDUserns,
+		"--user", "1000:1000",
+		"--workdir", agentrt.ContainerWorkspace,
+		"--entrypoint", "lever-agent",
+		"--stop-signal", "SIGTERM", "--stop-timeout", stopTimeout,
+	}
+	if rec.MemoryBytes > 0 {
+		argv = append(argv, "--memory", strconv.FormatInt(rec.MemoryBytes, 10))
+	}
+	if cpus != "" {
+		argv = append(argv, "--cpus", cpus)
+	}
+	argv = append(argv,
+		"--env", "HOME="+containerHome, "--env", "USER=scion", "--env", "LOGNAME=scion",
+		"--env", bootstrapEnv+"="+bootstrapPath,
+		"--env", startEnv+"="+startPath,
+		"--env", llmAuthEnv+"="+rec.LLMAuth,
+		"--env", agentrt.SkipPermissionsEnv+"="+skip,
+	)
+	if envPath != "" {
+		argv = append(argv, "--env-file", envPath)
+	}
+	argv = append(argv,
+		"--mount", bindMount(workspace, agentrt.ContainerWorkspace, false),
+		"--mount", bindMount(home, containerHome, false),
+		"--mount", bindMount(start, containerStartDir, true),
+	)
+	for _, m := range extra {
+		argv = append(argv, "--mount", bindMount(m.Source, m.Target, m.ReadOnly))
+	}
+	return append(argv, "--", rec.Image, "init"), nil
+}
+
+func bindMount(src, dst string, ro bool) string {
+	s := "type=bind,src=" + src + ",dst=" + dst
+	if ro {
+		s += ",ro"
+	}
+	return s
+}
+
+// extraMounts checks the record's mounts. The start directory may be listed
+// (the broker passes the ticket mount), but only exactly as runArgv makes
+// it, and it is then dropped as already there. Every other mount must have
+// clean paths, a target of its own, and stay clear of the fixed targets: a
+// mount over or under /workspace, /home/scion or /run/lever would change
+// what the post-start check and init rely on.
+//
+// No extra source may overlap a guarded directory (the homes root, the run
+// user's runtime directory with every start directory and env file): a
+// damaged record must not hand one agent another's home or a token.
+func extraMounts(ms []Mount, start string, guarded []string) ([]Mount, error) {
+	var out []Mount
+	seen := map[string]bool{}
+	for _, m := range ms {
+		if err := checkMountPath(m.Source); err != nil {
+			return nil, err
+		}
+		if err := checkMountPath(m.Target); err != nil {
+			return nil, err
+		}
+		if m.Target == containerStartDir {
+			if m.Source != start || !m.ReadOnly {
+				return nil, fmt.Errorf("the mount at %s must be the agent's own start directory, read-only", containerStartDir)
+			}
+			continue
+		}
+		for _, g := range guarded {
+			if within(m.Source, g) || within(g, m.Source) {
+				return nil, fmt.Errorf("mount source %q overlaps %s", m.Source, g)
+			}
+		}
+		for _, t := range fixedTargets {
+			if within(m.Target, t) || within(t, m.Target) {
+				return nil, fmt.Errorf("mount target %q overlaps %s", m.Target, t)
+			}
+		}
+		if seen[m.Target] {
+			return nil, fmt.Errorf("two mounts at %q", m.Target)
+		}
+		seen[m.Target] = true
+		out = append(out, m)
+	}
+	return out, nil
+}

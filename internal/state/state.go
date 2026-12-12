@@ -68,6 +68,33 @@ func (s State) VoiceModels() string { return filepath.Join(s.Dir, "voice-models"
 // included, so no name is ever drawn twice.
 func (s State) Agents() string { return filepath.Join(s.Dir, "agents.json") }
 
+// RuntimeDir holds the podman agent runtime's host-side state (0700): the
+// agent records, their lock, the per-agent lifecycle locks, the instructions
+// files and the broker's event log.
+func (s State) RuntimeDir() string { return filepath.Join(s.Dir, "runtime") }
+
+// RuntimeAgents is the podman runtime's agent records (podmanrt.File, 0600).
+// It is not Agents: that one records who spawned what, this one only what a
+// start needs.
+func (s State) RuntimeAgents() string { return filepath.Join(s.RuntimeDir(), "agents.json") }
+
+// RuntimeLock is the flock every change to RuntimeAgents takes; the broker,
+// lever stop, lever doctor and apply all write the file.
+func (s State) RuntimeLock() string { return filepath.Join(s.RuntimeDir(), "agents.lock") }
+
+// RuntimeLocks holds one flock per agent, taken by each lifecycle verb.
+func (s State) RuntimeLocks() string { return filepath.Join(s.RuntimeDir(), "locks") }
+
+// RuntimeEvents is the broker's event log for podman agents (append-only
+// JSON lines, 0600).
+func (s State) RuntimeEvents() string { return filepath.Join(s.RuntimeDir(), "events.jsonl") }
+
+// RuntimeInstructions is the standing instructions of agent name (0600),
+// written at create. name must already be a checked agent name.
+func (s State) RuntimeInstructions(name string) string {
+	return filepath.Join(s.RuntimeDir(), "instructions", name+".md")
+}
+
 // AgentArchives holds the workspaces destroy archived (0700).
 func (s State) AgentArchives() string { return filepath.Join(s.Dir, "agent-archives") }
 

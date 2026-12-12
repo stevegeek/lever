@@ -415,7 +415,7 @@ type Deps struct {
 	// MigrateAgents asks the running broker to move every worker and
 	// spawned agent the hub still holds off scion (the operator socket's
 	// migrate-agents route) and returns its report. Once the move is done it
-	// is a no-op. nil: the step is skipped, and worker verbs stay refused.
+	// is a no-op. nil: the step is skipped, and the agents still on scion stay refused.
 	MigrateAgents func(ctx context.Context) (MigrateReport, error)
 	// StopRemoteProxy stops the remote proxy by pidfile, tolerating an absent or
 	// stale one. Run calls it whenever remote access is off, so a proxy left by a
@@ -744,7 +744,7 @@ type MigrateReport struct {
 	Left []string
 	// Failed are the agents this run could not move.
 	Failed []MigrateFailure
-	// Done: no agent is left to move, and worker verbs are open.
+	// Done: no agent is left to move, and every agent's verbs are open.
 	Done bool
 }
 
@@ -800,7 +800,7 @@ func (r *run) migrateAgents(ctx context.Context) error {
 			}
 			parts = append(parts, fmt.Sprintf("%s at %s: %s", who, f.Step, f.Error))
 		}
-		return fmt.Errorf("the move of the agents off scion did not finish; worker verbs stay refused. Fix what each names, then run `lever up` again (it continues where this stopped): %s", strings.Join(parts, "; "))
+		return fmt.Errorf("the move of the agents off scion did not finish; the agents it names stay refused (every other agent works). Fix what each names, then run `lever up` again (it continues where this stopped): %s", strings.Join(parts, "; "))
 	}
 	if !rep.Done {
 		return errors.New("the broker did not finish the move of the agents off scion; run `lever up` again")

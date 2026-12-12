@@ -113,9 +113,14 @@ type Config struct {
 	SpawnedRecord func(ctx context.Context, name string) (SpawnedAgent, bool, error)
 	// ContactSee maps a contact login to the agents it may see but not message.
 	ContactSee map[string][]string
-	// AgentRecords lists the hub agent records by name; nil answers every
-	// state "unknown".
+	// AgentRecords lists the agents' states by name, from the broker's
+	// operator socket; nil answers every state "unknown".
 	AgentRecords func(ctx context.Context) (map[string]AgentRecord, error)
+	// AgentPane captures one agent's pane through the broker's operator
+	// socket (activity.go): its text as the agent printed it, or an error
+	// wrapping ErrPaneNotRunning or ErrPaneTooLarge. nil: the activity route
+	// answers unavailable.
+	AgentPane func(ctx context.Context, agent string) (string, error)
 	// Labels returns the labels by agent name. Optional.
 	Labels func() map[string]string
 	// Wake asks the broker to resume a worker for a login that may message it.

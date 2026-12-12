@@ -375,3 +375,21 @@ func TestSpawnedReadIsSharedAndAlwaysEnds(t *testing.T) {
 		t.Fatal("a panicking read left the read under way")
 	}
 }
+
+// A podman agent has no hub id: its record is used for its state, and its
+// terminal link is a page that names lever attach, never a hub path.
+func TestGoTerminalOfAPodmanAgent(t *testing.T) {
+	hub := newPageHub(t)
+	cfg := spawnedConfig(t, hub, nil)
+	recs := cfg.AgentRecords
+	cfg.AgentRecords = func(ctx context.Context) (map[string]AgentRecord, error) {
+		m, err := recs(ctx)
+		m["s-abc234"] = AgentRecord{Phase: "running"}
+		return m, err
+	}
+	rw := goGet(NewHandler(cfg), chatOp, "/lever/go/s-abc234/terminal")
+	body := rw.Body.String()
+	if rw.Code != http.StatusConflict || rw.Header().Get("Location") != "" || !strings.Contains(body, "lever attach s-abc234") || strings.Contains(body, "/agents/") {
+		t.Fatalf("%d %q %s", rw.Code, rw.Header().Get("Location"), body)
+	}
+}

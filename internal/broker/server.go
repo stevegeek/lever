@@ -170,6 +170,9 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorAgentSuspend, b.handleOperatorAgentSuspend)
 	mux.HandleFunc("POST "+PathOperatorAgentResume, b.handleOperatorAgentResume)
 	mux.HandleFunc("POST "+PathOperatorWorkerEvents, b.handleOperatorWorkerEvents)
+	// The remote proxy's agent states and pane captures (operator_agents.go).
+	mux.HandleFunc("GET "+PathOperatorAgentsState, b.handleOperatorAgentsState)
+	mux.HandleFunc("POST "+PathOperatorAgentsPane, b.handleOperatorAgentPane)
 	// Web chat (chatroutes.go): the proxy passes the login it verified, and
 	// the broker's rooms table decides each request.
 	mux.HandleFunc("POST "+PathOperatorChatSend, b.handleOperatorChatSend)

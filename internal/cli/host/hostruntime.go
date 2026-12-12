@@ -39,8 +39,8 @@ func failingLister(err error) func(context.Context, string) ([]agentrt.Agent, er
 
 // checkLegacyAgents fails while the hub still holds a record of anything but
 // the manager, or while the agents' move off scion is pending: workers and
-// spawned agents run on podman, and until `lever up` moves them every worker
-// verb is refused.
+// spawned agents run on podman, and until `lever up` moves an agent its
+// verbs are refused.
 func checkLegacyAgents(ctx context.Context, project, manager string, hubList func(context.Context, string) ([]agentrt.Agent, error), pending func() (bool, error)) checkResult {
 	const check = "agents moved off scion"
 	if hubList == nil {

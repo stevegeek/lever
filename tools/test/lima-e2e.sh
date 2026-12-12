@@ -19,7 +19,9 @@
 #
 # Env overrides: LIMA_E2E_NAME (default limae2e; must end in e2e), JAIL_PORT,
 # ADMIN_PORT, TOOL_PORT, SUPPRESS_PORT, SCION_VERSION, KEEP=1 (skip teardown
-# for inspection). On failure the end of the broker and tool logs is printed
+# for inspection), IMAGE_TAR (a docker archive of the agent image, IMAGE
+# default lever.local/lever-claude-slim: runs the podman runtime's live
+# test in the guest; unset, that check is one SKIP line). On failure the end of the broker and tool logs is printed
 # (masked), with or without KEEP=1.
 set -uo pipefail
 
@@ -365,6 +367,43 @@ if grep -q '^--- PASS: TestReadOnlyGuardLiveInRealGuest' "$guardout"; then
   ok "read-only guard: namespaces as required, real mounts held, nested namespace refused, moved directory reported; ${guard_stages:-no host-replace stage seen}"
 else
   bad "read-only guard live check (output above)"
+fi
+
+# What it proves: internal/podmanrt/live_vm_test.go
+# (TestPodmanRuntimeLiveInRealGuest): keep-id ownership of the home and the
+# workspace, a start's argv and staging, tmux session and window names,
+# deliveries with none lost, suspend, resume, stop, a kill that reads error,
+# delete, and the env file gone after a start. It needs an image with sh
+# and tmux: the agent image, from IMAGE_TAR.
+say "podman runtime live check (Lever's own agent runtime)"
+if [ -z "${IMAGE_TAR:-}" ]; then
+  echo "$(date -u +%H:%M:%SZ)   SKIP: podman runtime live check (set IMAGE_TAR to the agent image archive)"
+else
+  case "$(uname -m)" in arm64|aarch64) rt_arch=arm64 ;; *) rt_arch=amd64 ;; esac
+  rt_image="${IMAGE:-lever.local/lever-claude-slim}:$rt_arch"
+  rtout="$WORK/podmanrt.out"
+  if limactl copy "$IMAGE_TAR" "$MACHINE:/tmp/podmanrt-e2e.tar" >/dev/null &&
+    limactl shell "$MACHINE" -- sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) podman load -q -i /tmp/podmanrt-e2e.tar >/dev/null; rm -f /tmp/podmanrt-e2e.tar'; then
+    ( cd "$REPO_ROOT" && LEVER_PODMANRT_VM_PREFIX="limactl,shell,$MACHINE" LEVER_PODMANRT_IMAGE="$rt_image" \
+        LEVER_PODMANRT_TREE_HOST="$INST/workspace" LEVER_PODMANRT_TREE_GUEST=/lever \
+        go test -tags integration -count=1 -timeout 15m -v \
+          -run '^TestPodmanRuntimeLiveInRealGuest$' ./internal/podmanrt/ ) > "$rtout" 2>&1
+    mask_secrets < "$rtout" | tail -40 | sed 's/^/      | /'
+  else
+    echo "loading $IMAGE_TAR into the guest failed" > "$rtout"
+  fi
+  # A test killed before its own cleanup leaves these behind.
+  rm -rf "$INST"/workspace/podmanrt-e2e-*
+  limactl shell "$MACHINE" -- sh -s <<'SH' 2>&1 | sed 's/^/      | leftover removed: /'
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+podman ps -a --format '{{.Names}}' | grep '^pmrte2e[0-9a-f]*--' | xargs -r podman rm -f -t 0
+podman images --format '{{.Repository}}' | grep '^localhost/lever-podmanrt-e2e-' | xargs -r podman rmi -f
+SH
+  if grep -q '^--- PASS: TestPodmanRuntimeLiveInRealGuest' "$rtout"; then
+    ok "podman runtime: keep-id ownership, start, delivery, suspend, resume, stop, a kill that reads error, delete"
+  else
+    bad "podman runtime live check (output above)"
+  fi
 fi
 
 # 2. Guest port-forward suppression: a guest 0.0.0.0 listener must not be

@@ -14,18 +14,19 @@ import (
 )
 
 // The chat page's agent list (GET /lever/api/agents), built per login from
-// lever.yaml, the hub's records (remote PAT, GET only), the labels file and
-// the broker's chat summary. An agent outside the login's lists never
+// lever.yaml, the broker's agent states (its operator socket), the labels
+// file and the broker's chat summary. An agent outside the login's lists never
 // appears; a see-only agent carries no unread count or activity. Whether
 // the login may message an agent (canMessage) and its unread count come
 // from the summary alone: the broker's rooms decide, never this list.
 
-// AgentRecord is one hub agent record as the chat page may use it. Phase
-// and Activity are agent-reported text, already reduced to scion's known
-// words.
+// AgentRecord is one agent's state as the chat page may use it. Phase and
+// Activity are agent-reported text, already reduced to known words. ID is
+// the manager's hub agent id, for its hub terminal link; "" for every
+// other agent.
 type AgentRecord struct {
 	ID, Phase, Activity string
-	// ContainerDown: the hub says running, the container is not live.
+	// ContainerDown: the record says running, the container is not live.
 	ContainerDown bool
 }
 
@@ -182,9 +183,9 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown 
 		}
 		rec, found := recs[name]
 		down := hubDown
-		if found && !validHubID(rec.ID) {
-			// A record whose id cannot be a path segment reads as unknown, and nothing
-			// is built from it.
+		if found && !usableRecord(rec) {
+			// A record whose hub id cannot be a path segment reads as unknown, and
+			// nothing is built from it.
 			rec, down = AgentRecord{}, true
 		}
 		e.State, e.Activity = agentState(rec, found, down)

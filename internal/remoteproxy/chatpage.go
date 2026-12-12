@@ -126,8 +126,6 @@ type chatPage struct {
 	// hubBody reads a hub route with a login's own session, GET only (the
 	// operator view, until it reads the store).
 	hubBody func(ctx context.Context, cookie, path string) (int, []byte, error)
-	// hubExec runs the one activity command (activity.go).
-	hubExec func(ctx context.Context, cookie, id string) (int, execAnswer, error)
 
 	mu      sync.Mutex
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
@@ -137,7 +135,7 @@ type chatPage struct {
 // newChatPage panics on a missing embedded file: that is a build fault.
 func newChatPage(cfg Config) *chatPage {
 	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil), whoAmI: hubWhoAmI(cfg),
-		hubBody: hubGetBody(cfg, maxHistoryAnswer), hubExec: hubExecActivity(cfg), files: map[string]chatFile{}, manifests: map[string]chatFile{}}
+		hubBody: hubGetBody(cfg, maxHistoryAnswer), files: map[string]chatFile{}, manifests: map[string]chatFile{}}
 	file := func(contentType string, body []byte) chatFile {
 		sum := sha256.Sum256(body)
 		return chatFile{contentType: contentType, body: body, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
@@ -221,6 +219,10 @@ func chatManifestFor(instance string) chatManifest {
 	}
 }
 
+// usableRecord reports a record whose hub id, if any, is valid: only the
+// manager has one (its hub terminal link); a podman agent has none.
+func usableRecord(rec AgentRecord) bool { return rec.ID == "" || validHubID(rec.ID) }
+
 // validHubID reports whether a hub id is safe to put in a URL path and a
 // conversation key on the operator's origin. Hub ids are UUIDs; anything with
 // a separator is refused rather than escaped.
@@ -281,7 +283,7 @@ func (g *gate) serveChatPage(w http.ResponseWriter, r *http.Request, line *Audit
 		return true
 	}
 	if name, ok := activityTarget(p); ok {
-		g.serveActivity(w, r, line, v, name, cookie)
+		g.serveActivity(w, r, line, v, name)
 		return true
 	}
 	if name, view, under := goTarget(p); under {

@@ -338,6 +338,10 @@ type DispatchConfig struct {
 	// that may not, or a gate that cannot be read, answers 503
 	// (migrationReady). nil ⇒ no gate (tests).
 	AgentMigrated func(agent string) (bool, error)
+	// CapturePane prints the last rows of agent's tmux pane, in its
+	// container (jail.AgentProbe.CapturePane): PathOperatorAgentsPane. nil ⇒
+	// the route answers 502.
+	CapturePane func(ctx context.Context, agent string, rows int) (string, error)
 	// Migration moves the workers and spawned agents off scion at apply
 	// (migrate.go, PathOperatorMigrateAgents). nil, or a field unset: the
 	// route answers 502 and changes nothing.
@@ -511,6 +515,7 @@ type Broker struct {
 	scionConfigLatched atomic.Bool
 	migrationPending   func() (bool, error)
 	agentMigrated      func(agent string) (bool, error)
+	capturePane        func(ctx context.Context, agent string, rows int) (string, error)
 	migration          *MigrationConfig
 	migrateMu          sync.Mutex  // one migration at a time
 	recycleRate        *rateWindow // recycles per worker
@@ -711,6 +716,7 @@ func New(c Config) *Broker {
 		latchScionConfig:    d.LatchScionConfig,
 		migrationPending:    d.MigrationPending,
 		agentMigrated:       d.AgentMigrated,
+		capturePane:         d.CapturePane,
 		migration:           d.Migration,
 		recycleRate:         newRateWindow(recycleRateLimit),
 		reenrolEvents:       make(chan string, reenrolQueueDepth),

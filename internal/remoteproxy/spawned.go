@@ -281,6 +281,12 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 	}
 	recs, err := g.records(r.Context())
 	rec, found := recs[name]
+	if err == nil && found && rec.ID == "" {
+		// Only the manager is on the hub; Lever runs every other agent.
+		g.goPage(w, r, line, http.StatusConflict, "No web terminal",
+			"Agent "+name+" has no web terminal. On the host, run: lever attach "+name)
+		return
+	}
 	if err != nil || !found || !validHubID(rec.ID) {
 		g.goPage(w, r, line, http.StatusConflict, "No terminal yet",
 			"Agent "+name+" has no running session to open. Open its chat to wake it.")

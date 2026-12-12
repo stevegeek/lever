@@ -311,3 +311,51 @@ func TestProbeErrorClass(t *testing.T) {
 		}
 	}
 }
+
+// CapturePane runs one fixed tmux command as scion, under its own deadline
+// and a 1 MiB output cap; its failures are classed with no container text.
+func TestAgentProbeCapturePane(t *testing.T) {
+	var calls []string
+	jr := New(Config{Host: codeRunner{proc.Result{Stdout: "line one\nline two\n"}, &calls}, Prefix: orbPrefix("lever-x", "u"), UID: "501"})
+	out, err := AgentProbe{R: jr}.CapturePane(context.Background(), "lever--worker", 200)
+	if err != nil || out != "line one\nline two\n" {
+		t.Fatalf("CapturePane = %q, %v", out, err)
+	}
+	if !strings.Contains(calls[0], "podman exec --user scion lever--worker tmux capture-pane -p -J -t scion:agent -S -200") {
+		t.Fatalf("argv %q", calls[0])
+	}
+	for _, c := range []struct {
+		name string
+		res  proc.Result
+		want error
+	}{
+		{"not running", proc.Result{Code: 125, Stderr: "Error: can only create exec sessions on running containers: SECRET"}, ErrNotRunning},
+		{"gone", proc.Result{Code: 125, Stderr: `Error: no such container "lever--worker"`}, ErrNoContainer},
+	} {
+		var calls []string
+		jr := New(Config{Host: codeRunner{c.res, &calls}, Prefix: orbPrefix("lever-x", "u"), UID: "501"})
+		_, err := AgentProbe{R: jr}.CapturePane(context.Background(), "lever--worker", 200)
+		if !errors.Is(err, c.want) || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%s: err = %v, want %v", c.name, err, c.want)
+		}
+	}
+	var none []string
+	for _, rows := range []int{0, -1, MaxPaneRows + 1} {
+		if _, err := (AgentProbe{R: codeRunner{proc.Result{}, &none}}).CapturePane(context.Background(), "lever--worker", rows); err == nil {
+			t.Errorf("rows %d: no error", rows)
+		}
+	}
+	if _, err := (AgentProbe{R: codeRunner{proc.Result{}, &none}}).CapturePane(context.Background(), "-a", 10); err == nil || len(none) != 0 {
+		t.Fatalf("a flag-shaped ref ran: %v %q", err, none)
+	}
+	old := agentExecTimeout
+	agentExecTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { agentExecTimeout = old })
+	h := &hangRunner{}
+	if _, err := (AgentProbe{R: h}).CapturePane(context.Background(), "lever--worker", 10); !errors.Is(err, ErrProbeTimedOut) {
+		t.Fatalf("a hung capture: %v", err)
+	}
+	if len(h.limits) != 1 || h.limits[0] != PaneOutputLimit || h.deadlines[0] > agentExecTimeout {
+		t.Fatalf("limits %v deadlines %v", h.limits, h.deadlines)
+	}
+}

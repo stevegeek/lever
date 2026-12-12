@@ -20,51 +20,43 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
 
 func TestAgentRecordOf(t *testing.T) {
-	got := agentRecordOf(hubapi.Agent{ID: "a", Phase: "running", Activity: "I am the operator", ContainerStatus: "Exited (1) 2 minutes ago"})
+	got := agentRecordOf(broker.AgentState{Name: "boss", HubID: "a", Phase: "running", Activity: "I am the operator", ContainerDown: true})
 	if got != (remoteproxy.AgentRecord{ID: "a", Phase: "running", Activity: agentrt.LabelUnrecognised, ContainerDown: true}) {
 		t.Fatalf("%+v", got)
 	}
-	if got := agentRecordOf(hubapi.Agent{ID: "a", Phase: "x"}); got.Phase != agentrt.LabelUnrecognised {
-		t.Fatalf("an agent-chosen phase must be reduced: %+v", got)
-	}
-	if got := agentRecordOf(hubapi.Agent{ID: "a", Phase: "running", Activity: "thinking", ContainerStatus: "Up 3 minutes"}); got.ContainerDown || got.Activity != "thinking" {
-		t.Fatalf("%+v", got)
+	if got := agentRecordOf(broker.AgentState{Name: "w1", Phase: "x"}); got.Phase != agentrt.LabelUnrecognised || got.ID != "" {
+		t.Fatalf("a phase outside the known words must be reduced: %+v", got)
 	}
 }
 
-// The records are one cached hub list (errors too, so a down hub is not asked
-// on every poll); the fence's resolver reads the same records.
+// The records are one cached state list (errors too, so a down broker is
+// not asked on every poll); a name that is not an agent name is dropped.
 func TestCachedAgentRecords(t *testing.T) {
 	calls := 0
 	var fail error
 	now := time.Unix(1000, 0)
-	recs, resolve := cachedAgentRecords(func(context.Context) ([]hubapi.Agent, error) {
+	recs := cachedAgentRecords(func(context.Context) ([]broker.AgentState, error) {
 		calls++
 		if fail != nil {
 			return nil, fail
 		}
-		return []hubapi.Agent{{Slug: "boss", ID: "id-b", Phase: "running"}, {Slug: "w1", ID: "id-w1", Phase: "suspended"}, {Slug: "", ID: "x"}, {Slug: "w2"}}, nil
+		return []broker.AgentState{{Name: "boss", HubID: "id-b", Phase: "running"}, {Name: "w1", Phase: "suspended"}, {Name: ""}, {Name: "../x"}}, nil
 	}, func() time.Time { return now })
 	got, err := recs(context.Background())
-	if err != nil || len(got) != 2 || got["w1"].Phase != "suspended" || got["boss"].ID != "id-b" {
-		t.Fatalf("%+v %v", got, err)
-	}
-	ids, err := resolve(context.Background())
-	if err != nil || !reflect.DeepEqual(ids, map[string]string{"boss": "id-b", "w1": "id-w1"}) || calls != 1 {
-		t.Fatalf("%v %v calls=%d", ids, err, calls)
+	if err != nil || len(got) != 2 || got["w1"].Phase != "suspended" || got["boss"].ID != "id-b" || got["w1"].ID != "" || calls != 1 {
+		t.Fatalf("%+v %v calls=%d", got, err, calls)
 	}
 	now = now.Add(4 * time.Second)
 	fail = errors.New("down")
 	if _, err := recs(context.Background()); err == nil || calls != 2 {
 		t.Fatalf("after the TTL: %v calls=%d", err, calls)
 	}
-	if _, err := resolve(context.Background()); err == nil || calls != 2 {
+	if _, err := recs(context.Background()); err == nil || calls != 2 {
 		t.Fatalf("a cached error: %v calls=%d", err, calls)
 	}
 	// Callers may change the map they get; the cache keeps its own.
@@ -72,8 +64,101 @@ func TestCachedAgentRecords(t *testing.T) {
 	now = now.Add(4 * time.Second)
 	m, _ := recs(context.Background())
 	delete(m, "w1")
-	if m2, _ := recs(context.Background()); m2["w1"].ID != "id-w1" {
+	if m2, _ := recs(context.Background()); m2["w1"].Phase != "suspended" {
 		t.Fatal("the cache handed out its own map")
+	}
+}
+
+// fakeOperatorSocket serves h on a fresh operator socket and returns its state.
+func fakeOperatorSocket(t *testing.T, h http.HandlerFunc) state.State {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "lo") // short: socket paths are capped
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	st := state.State{Dir: dir}
+	ln, err := net.Listen("unix", st.OperatorSock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: h}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	return st
+}
+
+// The chat page's agent states come from the broker's operator socket, not
+// the hub.
+func TestRemoteAgentStatesOverTheOperatorSocket(t *testing.T) {
+	st := fakeOperatorSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != broker.PathOperatorAgentsState || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]broker.AgentState{
+			{Name: "boss", Phase: "running", Activity: "working", HubID: "id-b"},
+			{Name: "w1", Phase: "error"},
+		})
+	})
+	app := &config.App{Name: "boss", Tree: t.TempDir()}
+	recs := remoteAgentStates(app, st)
+	got, err := recs(context.Background())
+	want := map[string]remoteproxy.AgentRecord{"boss": {ID: "id-b", Phase: "running", Activity: "working"}, "w1": {Phase: "error"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	tree := t.TempDir()
+	if remoteAgentStates(&config.App{Name: "boss", Tree: tree}, state.State{Dir: filepath.Join(tree, ".lever-state")}) != nil {
+		t.Fatal("a state source with the state inside the tree")
+	}
+}
+
+// The pane comes from the broker's operator socket: its refusals map to the
+// proxy's errors, and an answer over the limit is refused.
+func TestRemoteAgentPaneOverTheOperatorSocket(t *testing.T) {
+	var asked []string
+	st := fakeOperatorSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != broker.PathOperatorAgentsPane || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		var req broker.AgentPaneRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		asked = append(asked, req.Agent)
+		switch req.Agent {
+		case "down":
+			w.Header().Set(broker.ReasonHeader, broker.ReasonNotRunning)
+			http.Error(w, "down is not running", http.StatusConflict)
+		case "big":
+			w.Header().Set(broker.ReasonHeader, broker.ReasonPaneTooLarge)
+			http.Error(w, "over", http.StatusBadGateway)
+		case "huge":
+			_ = json.NewEncoder(w).Encode(broker.AgentPaneResponse{Text: strings.Repeat("x", 1<<20+1)})
+		case "odd":
+			w.Header().Set(broker.ReasonHeader, "SECRET reason that is far too long to be repeated whole anywhere")
+			http.Error(w, "SECRET", http.StatusBadGateway)
+		default:
+			_ = json.NewEncoder(w).Encode(broker.AgentPaneResponse{Text: "pane of " + req.Agent + "\n"})
+		}
+	})
+	pane := remoteAgentPane(&config.App{Name: "boss", Tree: t.TempDir()}, st)
+	if got, err := pane(context.Background(), "w1"); err != nil || got != "pane of w1\n" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if _, err := pane(context.Background(), "down"); !errors.Is(err, remoteproxy.ErrPaneNotRunning) {
+		t.Fatalf("down: %v", err)
+	}
+	for _, name := range []string{"big", "huge"} {
+		if _, err := pane(context.Background(), name); !errors.Is(err, remoteproxy.ErrPaneTooLarge) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := pane(context.Background(), "odd"); err == nil || strings.Contains(err.Error(), "far too long to be repeated") {
+		t.Fatalf("odd: %v", err)
+	}
+	if !slices.Equal(asked, []string{"w1", "down", "big", "huge", "odd"}) {
+		t.Fatalf("asked %v", asked)
 	}
 }
 
@@ -168,14 +253,14 @@ func TestRemoteLabelsSource(t *testing.T) {
 func TestCachedAgentRecordsCancelledCallerDoesNotPoison(t *testing.T) {
 	release := make(chan struct{})
 	var calls atomic.Int32
-	recs, resolve := cachedAgentRecords(func(ctx context.Context) ([]hubapi.Agent, error) {
+	recs := cachedAgentRecords(func(ctx context.Context) ([]broker.AgentState, error) {
 		calls.Add(1)
 		select {
 		case <-release:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return []hubapi.Agent{{Slug: "w1", ID: "id-w1", Phase: "running"}}, nil
+		return []broker.AgentState{{Name: "w1", Phase: "running"}}, nil
 	}, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -189,47 +274,43 @@ func TestCachedAgentRecordsCancelledCallerDoesNotPoison(t *testing.T) {
 	}
 	close(release)
 	got, err := recs(context.Background())
-	if err != nil || got["w1"].ID != "id-w1" {
+	if err != nil || got["w1"].Phase != "running" {
 		t.Fatalf("after a cancelled caller: %v %v", got, err)
 	}
-	if ids, err := resolve(context.Background()); err != nil || ids["w1"] != "id-w1" {
-		t.Fatalf("resolver after a cancelled caller: %v %v", ids, err)
-	}
 	if n := calls.Load(); n != 1 {
-		t.Fatalf("hub lists %d, want one shared refresh", n)
+		t.Fatalf("state lists %d, want one shared refresh", n)
 	}
 }
 
 func TestCachedAgentRecordsDoesNotCacheContextErrors(t *testing.T) {
 	var calls atomic.Int32
-	recs, _ := cachedAgentRecords(func(ctx context.Context) ([]hubapi.Agent, error) {
+	recs := cachedAgentRecords(func(ctx context.Context) ([]broker.AgentState, error) {
 		if calls.Add(1) == 1 {
 			return nil, fmt.Errorf("list: %w", context.DeadlineExceeded)
 		}
-		return []hubapi.Agent{{Slug: "w1", ID: "id-w1"}}, nil
+		return []broker.AgentState{{Name: "w1", Phase: "running"}}, nil
 	}, time.Now)
 	if _, err := recs(context.Background()); err == nil {
 		t.Fatal("first call should fail")
 	}
-	if got, err := recs(context.Background()); err != nil || got["w1"].ID != "id-w1" || calls.Load() != 2 {
+	if got, err := recs(context.Background()); err != nil || got["w1"].Phase != "running" || calls.Load() != 2 {
 		t.Fatalf("a timed-out list was cached: %v %v calls=%d", got, err, calls.Load())
 	}
 }
 
-// A slow hub holds no lock: callers wait on the one refresh only as long as
-// their own context allows.
-func TestCachedAgentRecordsSlowHubBlocksNobodyPastTheirContext(t *testing.T) {
+// A slow broker holds no lock: callers wait on the one refresh only as long
+// as their own context allows.
+func TestCachedAgentRecordsSlowSourceBlocksNobodyPastTheirContext(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	var calls atomic.Int32
-	recs, resolve := cachedAgentRecords(func(ctx context.Context) ([]hubapi.Agent, error) {
+	recs := cachedAgentRecords(func(ctx context.Context) ([]broker.AgentState, error) {
 		calls.Add(1)
 		<-release
 		return nil, nil
 	}, time.Now)
 	for i, f := range []func(context.Context) error{
 		func(c context.Context) error { _, err := recs(c); return err },
-		func(c context.Context) error { _, err := resolve(c); return err },
 		func(c context.Context) error { _, err := recs(c); return err },
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
@@ -241,26 +322,26 @@ func TestCachedAgentRecordsSlowHubBlocksNobodyPastTheirContext(t *testing.T) {
 		}
 	}
 	if n := calls.Load(); n != 1 {
-		t.Fatalf("hub lists %d, want one in flight", n)
+		t.Fatalf("state lists %d, want one in flight", n)
 	}
 }
 
-// A panic in the hub list is one failed refresh, not a dead proxy: the
+// A panic in the state list is one failed refresh, not a dead proxy: the
 // waiters get an error, and the next call refreshes again.
 func TestCachedAgentRecordsSurvivesAPanickingList(t *testing.T) {
 	var calls atomic.Int32
-	recs, _ := cachedAgentRecords(func(context.Context) ([]hubapi.Agent, error) {
+	recs := cachedAgentRecords(func(context.Context) ([]broker.AgentState, error) {
 		if calls.Add(1) == 1 {
 			panic("boom")
 		}
-		return []hubapi.Agent{{Slug: "w1", ID: "id-w1"}}, nil
+		return []broker.AgentState{{Name: "w1", Phase: "running"}}, nil
 	}, time.Now)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := recs(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "boom") {
 		t.Fatalf("a panicking list: %v, want a fixed error at once", err)
 	}
-	if got, err := recs(ctx); err != nil || got["w1"].ID != "id-w1" {
+	if got, err := recs(ctx); err != nil || got["w1"].Phase != "running" {
 		t.Fatalf("after the panic: %v %v", got, err)
 	}
 }
@@ -270,11 +351,11 @@ func TestCachedAgentRecordsSurvivesAPanickingList(t *testing.T) {
 // created starts the count again.
 func TestCachedAgentRecordsStrandedCreated(t *testing.T) {
 	now := time.Unix(1000, 0)
-	status := "created"
-	recs, _ := cachedAgentRecords(func(context.Context) ([]hubapi.Agent, error) {
-		return []hubapi.Agent{
-			{Slug: "boss", ID: "id-b", Phase: "running", ContainerStatus: status},
-			{Slug: "w1", ID: "id-w1", Phase: "suspended", ContainerStatus: "created"},
+	created := true
+	recs := cachedAgentRecords(func(context.Context) ([]broker.AgentState, error) {
+		return []broker.AgentState{
+			{Name: "boss", HubID: "id-b", Phase: "running", ContainerCreated: created},
+			{Name: "w1", Phase: "suspended", ContainerCreated: true},
 		}, nil
 	}, func() time.Time { return now })
 	down := func(step time.Duration) (bool, bool) {
@@ -313,11 +394,11 @@ func TestCachedAgentRecordsStrandedCreated(t *testing.T) {
 	if b, _ := down(0); !b {
 		t.Fatal("not down after steady polls")
 	}
-	status = "Up 2 seconds"
+	created = false
 	if b, _ := down(10 * time.Second); b {
 		t.Fatal("down over a live container")
 	}
-	status = "created"
+	created = true
 	if b, _ := down(10 * time.Second); b {
 		t.Fatal("the count did not start again")
 	}

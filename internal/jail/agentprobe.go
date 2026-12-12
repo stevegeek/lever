@@ -305,3 +305,46 @@ func (p AgentProbe) DetachClients(ctx context.Context, ref string) (int, error) 
 	}
 	return n, nil
 }
+
+// PaneOutputLimit caps one CapturePane: a wide pane times MaxPaneRows is
+// far below it, and a capture over it is refused, not cut.
+const PaneOutputLimit = 1 << 20
+
+// MaxPaneRows bounds how far back into the pane's history a capture starts.
+const MaxPaneRows = 2000
+
+// ErrNotRunning is an exec into a container that exists but does not run.
+var ErrNotRunning = errors.New("the container is not running")
+
+// CapturePane prints the last rows of history and the visible screen of the
+// agent's tmux window (scion:agent), in the manager's container as in a
+// worker's. -J joins wrapped rows; without -e tmux writes no escape
+// sequences. The text is the agent's own: the caller cleans it before
+// anyone reads it. No error carries text from the container.
+func (p AgentProbe) CapturePane(ctx context.Context, ref string, rows int) (string, error) {
+	if err := checkRef(ref); err != nil {
+		return "", fmt.Errorf("capturing the agent's pane: %w", err)
+	}
+	if rows < 1 || rows > MaxPaneRows {
+		return "", fmt.Errorf("capturing the agent's pane: rows %d is not within 1 to %d", rows, MaxPaneRows)
+	}
+	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, PaneOutputLimit), agentExecTimeout)
+	defer cancel()
+	res, err := runGuestBounded(ctx, p.R, "podman", "exec", "--user", AgentUser, ref,
+		"tmux", "capture-pane", "-p", "-J", "-t", AttachSession+":agent", "-S", "-"+strconv.Itoa(rows))
+	if err != nil {
+		if !errors.Is(err, proc.ErrOutputLimit) && notRunning(res.Stderr) {
+			return "", fmt.Errorf("capturing the agent's pane in %s: %w", ref, ErrNotRunning)
+		}
+		return "", fmt.Errorf("capturing the agent's pane in %s: %w", ref, probeFailure(ctx, err, res))
+	}
+	return res.Stdout, nil
+}
+
+// notRunning matches podman's refusal to exec into a container that is not
+// running.
+func notRunning(stderr string) bool {
+	s := strings.ToLower(stderr)
+	return strings.Contains(s, "can only create exec sessions on running containers") ||
+		strings.Contains(s, "container state improper")
+}

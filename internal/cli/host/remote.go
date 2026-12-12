@@ -1,7 +1,9 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,15 +22,14 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/backend/common"
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/hubauth"
+	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/scion"
@@ -237,7 +237,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 		Audit:       auditFn,
 	})
 
-	records, _ := remoteHubAgents(st, target, dial)
+	records := remoteAgentStates(app, st)
 	handler := remoteproxy.NewHandler(remoteproxy.Config{
 		Target:      target,
 		DialContext: dial,
@@ -265,6 +265,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 		SpawnedRecord:   remoteSpawnedRecord(app, st),
 		ContactSee:      remoteContactSee(app),
 		AgentRecords:    records,
+		AgentPane:       remoteAgentPane(app, st),
 		Labels:          remoteLabels(app),
 		Wake:            remoteWake(app, st),
 		NewConversation: remoteNewConversation(app, st, configPath),
@@ -469,21 +470,77 @@ func remoteLabels(app *config.App) func() map[string]string {
 	return (&remoteproxy.LabelSource{Tree: app.Tree, Rel: app.Remote.LabelsFile}).Labels
 }
 
-// remoteHubAgents lists the project's agent records with the remote PAT (GET
-// only, through HubDoer). The chat page and the contact fence read the same
-// cached list.
-func remoteHubAgents(st state.State, target *url.URL, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (
-	func(context.Context) (map[string]remoteproxy.AgentRecord, error), func(context.Context) (map[string]string, error)) {
-	hc := &hubapi.Client{T: &remoteproxy.HubDoer{Target: target, DialContext: dial, Token: func() (string, error) {
-		tok, err := st.LoadRemotePAT()
-		if err == nil && tok == "" {
-			err = errors.New("no remote PAT on disk; run `lever apply`")
-		}
-		return tok, err
-	}}}
-	return cachedAgentRecords(func(ctx context.Context) ([]hubapi.Agent, error) {
-		return hc.Agents(ctx, filepath.Base(common.MountDest), scion.DefaultHubEndpoint)
+// remoteAgentStates reads the agents' states from the broker's 0600
+// operator socket, through a short shared cache. Nil when the state
+// directory is inside the tree: the broker then binds no operator socket,
+// and every state reads unknown.
+func remoteAgentStates(app *config.App, st state.State) func(context.Context) (map[string]remoteproxy.AgentRecord, error) {
+	if brokerctl.StateInsideTree(app, st) {
+		return nil
+	}
+	client := udsClient(st.OperatorSock())
+	return cachedAgentRecords(func(ctx context.Context) ([]broker.AgentState, error) {
+		var out []broker.AgentState
+		err := httpjson.Get(ctx, client, udsURL+broker.PathOperatorAgentsState, &out)
+		return out, err
 	}, time.Now)
+}
+
+// paneAnswerMax bounds the broker's JSON answer to a pane capture: its text
+// is at most jail.PaneOutputLimit bytes, and JSON escapes can grow it.
+const paneAnswerMax = 8 << 20
+
+// remoteAgentPane asks the broker's operator socket for one capture of an
+// agent's pane. Nil when the state directory is inside the tree.
+func remoteAgentPane(app *config.App, st state.State) func(ctx context.Context, agent string) (string, error) {
+	if brokerctl.StateInsideTree(app, st) {
+		return nil
+	}
+	client := udsClient(st.OperatorSock())
+	return func(ctx context.Context, agent string) (string, error) {
+		return agentPane(ctx, client, agent)
+	}
+}
+
+func agentPane(ctx context.Context, client *http.Client, agent string) (string, error) {
+	raw, err := json.Marshal(broker.AgentPaneRequest{Agent: agent})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, udsURL+broker.PathOperatorAgentsPane, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch reason := resp.Header.Get(broker.ReasonHeader); {
+	case resp.StatusCode == http.StatusOK:
+	case resp.StatusCode == http.StatusConflict && reason == broker.ReasonNotRunning:
+		return "", remoteproxy.ErrPaneNotRunning
+	case reason == broker.ReasonPaneTooLarge:
+		return "", remoteproxy.ErrPaneTooLarge
+	default:
+		return "", fmt.Errorf("the broker refused the pane capture: status %d, reason %s", resp.StatusCode, agentrt.BoundedQuote(reason))
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, paneAnswerMax+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > paneAnswerMax {
+		return "", remoteproxy.ErrPaneTooLarge
+	}
+	var ans broker.AgentPaneResponse
+	if err := json.Unmarshal(b, &ans); err != nil {
+		return "", errors.New("the broker's pane answer does not decode")
+	}
+	if len(ans.Text) > jail.PaneOutputLimit {
+		return "", remoteproxy.ErrPaneTooLarge
+	}
+	return ans.Text, nil
 }
 
 // agentRecordsTTL bounds how stale the chat page's states may be; the page
@@ -494,8 +551,8 @@ const agentRecordsTTL = 3 * time.Second
 // over a container podman lists as created before it shows the agent down. A
 // start leaves created within seconds (the image is pulled before the
 // create); one a guest kill interrupted between create and start stays
-// there (T0314). The chat page reads the hub only, so it goes by time; the
-// broker's resume checks podman before it recovers one.
+// there (T0314). The chat page sees no history of the record, so it goes by
+// time; the broker's resume checks podman before it recovers one.
 const strandedCreatedAfter = 2 * time.Minute
 
 // createdGap is the longest gap between two refreshes over which the chat
@@ -508,11 +565,11 @@ const createdGap = 30 * time.Second
 // created container, with no gap longer than createdGap between them.
 type createdSpan struct{ first, last time.Time }
 
-// agentRecordsRefresh bounds one hub list, which runs on its own context.
+// agentRecordsRefresh bounds one state list, which runs on its own context.
 const agentRecordsRefresh = 10 * time.Second
 
 // errAgentListPanicked is not cached, so the next caller refreshes again.
-var errAgentListPanicked = errors.New("the hub agent list failed unexpectedly")
+var errAgentListPanicked = errors.New("the agent state list failed unexpectedly")
 
 type agentFlight struct {
 	done chan struct{}
@@ -520,18 +577,17 @@ type agentFlight struct {
 	err  error
 }
 
-// cachedAgentRecords wraps the hub agent list in a short cache keyed by slug
-// and derives the name-to-id resolver from it. Every login and the contact
-// fence share it, so no caller may spoil it for the others:
+// cachedAgentRecords wraps the broker's agent states in a short cache keyed
+// by name. Every login and the contact fence share it, so no caller may
+// spoil it for the others:
 //
 //   - one refresh at a time, on its own context, so a caller that gives up
 //     does not cancel the list others wait on;
 //   - a caller waits only as long as its own context allows, and no lock is
-//     held across the hub call;
-//   - a hub error is cached for the TTL, but never a context-class error,
-//     which says nothing about the hub.
-func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now func() time.Time) (
-	func(context.Context) (map[string]remoteproxy.AgentRecord, error), func(context.Context) (map[string]string, error)) {
+//     held across the broker call;
+//   - a broker error is cached for the TTL, but never a context-class
+//     error, which says nothing about the broker.
+func cachedAgentRecords(list func(context.Context) ([]broker.AgentState, error), now func() time.Time) func(context.Context) (map[string]remoteproxy.AgentRecord, error) {
 	var (
 		mu     sync.Mutex
 		at     time.Time
@@ -539,14 +595,14 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 		lerr   error
 		flight *agentFlight
 		// createdSince: when a refresh first saw each running record over a
-		// created container, and last saw it so (by record id). Only refresh
+		// created container, and last saw it so (by name). Only refresh
 		// touches it, one at a time.
 		createdSince = map[string]createdSpan{}
 	)
 	refresh := func(f *agentFlight, ctx context.Context) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentRecordsRefresh)
 		defer cancel()
-		agents, err := func() (agents []hubapi.Agent, err error) {
+		agents, err := func() (agents []broker.AgentState, err error) {
 			// A panic here would end the proxy and leave the flight open for good.
 			defer func() {
 				if recover() != nil {
@@ -559,13 +615,13 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 			f.recs = map[string]remoteproxy.AgentRecord{}
 			seen := map[string]createdSpan{}
 			for _, a := range agents {
-				if a.Slug == "" || a.ID == "" {
+				if !broker.IsAgentName(a.Name) {
 					continue
 				}
 				rec := agentRecordOf(a)
-				if rec.Phase == agentrt.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
+				if rec.Phase == agentrt.PhaseRunning && a.ContainerCreated {
 					t := now()
-					span, ok := createdSince[a.ID]
+					span, ok := createdSince[a.Name]
 					// Refreshes run only while someone polls: after a gap the record may
 					// have started and come back over created since, so the count starts
 					// again.
@@ -573,10 +629,10 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 						span.first = t
 					}
 					span.last = t
-					seen[a.ID] = span
+					seen[a.Name] = span
 					rec.ContainerDown = t.Sub(span.first) >= strandedCreatedAfter
 				}
-				f.recs[a.Slug] = rec
+				f.recs[a.Name] = rec
 			}
 			createdSince = seen
 		}
@@ -616,27 +672,15 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 			return nil, ctx.Err()
 		}
 	}
-	resolve := func(ctx context.Context) (map[string]string, error) {
-		recs, err := records(ctx)
-		if err != nil {
-			return nil, err
-		}
-		out := make(map[string]string, len(recs))
-		for name, r := range recs {
-			out[name] = r.ID
-		}
-		return out, nil
-	}
-	return records, resolve
+	return records
 }
 
-// agentRecordOf reduces a hub record to what the chat page may show. Phase,
-// activity and container status are agent-controlled text, so only scion's
-// known words pass (agentrt.PhaseLabel, ActivityLabel).
-func agentRecordOf(a hubapi.Agent) remoteproxy.AgentRecord {
-	phase := agentrt.PhaseLabel(a.Phase)
-	return remoteproxy.AgentRecord{ID: a.ID, Phase: phase, Activity: agentrt.ActivityLabel(a.Activity),
-		ContainerDown: agentrt.RunningContainerDown(phase, a.ContainerStatus)}
+// agentRecordOf reduces the broker's state of an agent to what the chat page
+// may show. The broker already reduced phase and activity to known words;
+// they pass the same check again here. Only the manager has a hub id.
+func agentRecordOf(a broker.AgentState) remoteproxy.AgentRecord {
+	return remoteproxy.AgentRecord{ID: a.HubID, Phase: agentrt.PhaseLabel(a.Phase),
+		Activity: agentrt.ActivityLabel(a.Activity), ContainerDown: a.ContainerDown}
 }
 
 // remoteWake asks the broker's 0600 operator socket, the host user's own

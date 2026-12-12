@@ -401,6 +401,10 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// off scion, once, and then opens the gate.
 		d.Migration = migrationConfig(app, st, jr, sc, pr, jailMount, version)
 	}
+	// The remote proxy's pane capture, for the manager as for any agent.
+	d.CapturePane = func(ctx context.Context, agent string, rows int) (string, error) {
+		return jail.AgentProbe{R: jr}.CapturePane(ctx, jail.ContainerName(filepath.Base(jailMount), agent), rows)
+	}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
 	}

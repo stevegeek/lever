@@ -50,7 +50,7 @@ where the rest of this skill says to tell the manager something, put it
 there instead.
 
 <!-- /lever:sealed on -->
-Incoming messages arrive between `---BEGIN SCION MESSAGE---` markers. To
+Lever pastes each incoming message into your session as a new prompt. To
 ask a question or report progress mid-task:
 
 ```
@@ -293,6 +293,16 @@ Tell lever what you are doing with the `report_status` tool
 - `blocked` when you wait for something else;
 - `idle` when you have nothing to do.
 
-`message` is optional: one short line. Lever shows it to the manager and
-the operator as your own words. Status is a hint and grants nothing. Do
-not use `sciontool status`.
+`message` is optional: one short line, at most 1024 bytes. Lever shows it
+to the manager and the operator as your own words. The tool answers
+`recorded`. Status is a hint and grants nothing.
+
+The manager sees each change in `msg list` and `watch` as an event:
+`COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED` or `IDLE`. The same status
+twice in a row makes no second event, so call it when your status changes,
+not as a heartbeat. Lever already sees when a turn starts and ends, and
+when your container stops. Reports are limited to 60 a minute; a refusal
+(`report_status refused (429)`, or 400 for a bad value) changed nothing.
+Do not retry in a loop.
+
+Do not use `sciontool status`: it reaches nothing from your container.

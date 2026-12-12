@@ -11,7 +11,12 @@
 #   - kills the hub, the host broker, lever itself or the guest (limactl stop
 #     -f) once a chosen step of `lever up` has started, and checks that the
 #     next `lever up` converges on the same manager record, keeping its
-#     conversation.
+#     conversation;
+#   - faults the worker on Lever's podman runtime: its init killed, its
+#     container removed, the broker killed during its start, the guest
+#     killed under it, and two races on its record. Each reads phase error
+#     (or a clean refusal), never two containers, and a resume continues its
+#     conversation; lever worker list must agree with podman ps.
 # Every run is bounded: scenarios that no longer fit CHAOS_BUDGET are
 # reported as SKIP, never run half.
 #
@@ -64,7 +69,7 @@ phase_name=""
 # shellcheck disable=SC2034
 phase_start=$SECONDS
 phase_times=""
-for f in ts end_phase say ok bad check checkx port_busy pick G X P running image_key hubbody cmdlines claude_up; do
+for f in ts end_phase say ok bad check checkx port_busy pick G X P running image_key hubbody cmdlines claude_up waitfor; do
 	# shellcheck source=/dev/null
 	source <(fn_from "$STACK" "$f")
 	declare -F "$f" >/dev/null || { echo "$STACK no longer defines $f(); update this script"; exit 1; }
@@ -223,6 +228,43 @@ P exec --user scion "lever--$NAME" sh -c 'mkdir -p /home/scion/.claude/projects/
 ID=$(mgrid)
 checkx "the manager has a hub record ($ID)" '[ -n "$ID" ] && [ "$ID" != none ]'
 
+# The worker on Lever's podman runtime.
+WREC="$INST/.lever-state/runtime/agents.json"
+# wphase: the worker's phase in lever worker list.
+wphase() {
+	lv "$WORK/wl.json" 120 worker list --json
+	python3 -c 'import json,sys
+d = {}
+for l in open(sys.argv[1]):
+    if l.startswith("{"): d = json.loads(l)
+w = [x for x in d.get("workers") or [] if x["name"] == "worker"]
+print(w[0]["phase"] if w else "")' "$WORK/wl.json" 2>/dev/null
+}
+# records_whole: the runtime file parses and names the worker.
+records_whole() { python3 -c 'import json,sys; sys.exit(0 if any(a["name"] == "worker" for a in json.load(open(sys.argv[1]))["agents"]) else 1)' "$WREC"; }
+# consistent <what>: lever worker list agrees with podman ps: at most one
+# container of the worker, running exactly when the phase is running.
+consistent() {
+	local what=$1 ph n up
+	ph=$(wphase)
+	n=$(X ps -a --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
+	up=$(X ps --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
+	checkx "$what: at most one container of the worker ($n)" '[ "$n" -le 1 ]'
+	checkx "$what: lever worker list ($ph) agrees with podman ps ($up running)" '{ [ "$ph" = running ] && [ "$up" = 1 ]; } || { [ "$ph" != running ] && [ "$up" = 0 ]; }'
+}
+wold() { P exec --user scion lever--worker test -s /home/scion/.claude/projects/-workspace/chaos-worker-old.jsonl; }
+wcontinued() { P exec --user scion lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
+P exec --user scion lever--worker sh -c 'mkdir -p /home/scion/.claude/projects/-workspace && echo chaos-worker-old > /home/scion/.claude/projects/-workspace/chaos-worker-old.jsonl'
+check "the worker holds a marker transcript" wold
+# wresumed <what>: a resume brings the worker back on its conversation.
+wresumed() {
+	local what=$1 rc
+	lv "$WORK/wresume.log" 600 worker resume worker --json; rc=$?
+	checkx "$what: the worker resumes ($rc)" '[ "$rc" = 0 ]'
+	check "$what: its old transcript is in its home" wold
+	checkx "$what: claude continues the conversation" 'waitfor 30 wcontinued'
+}
+
 if fits 120 "held lock"; then
 	say "every command refuses at once under a held lock, and stages nothing"
 	python3 -c 'import fcntl,os,sys,time
@@ -257,6 +299,7 @@ cmd() {
 	conv) echo "conversation new --force" ;;
 	wresume) echo "worker resume worker --json" ;;
 	wnew) echo "worker new-session worker --json --task-file $WORK/task.txt" ;;
+	wstop) echo "worker stop worker --json" ;;
 	esac
 }
 # stages <key>: the command may stage a manager enrolment ticket.
@@ -268,7 +311,7 @@ outcome() {
 	[ "$other" = stop ] && allowed="$allowed hub-refused not-live runtime-error"
 	[ "$rc" = 0 ] && { echo ok; return; }
 	case $key in
-	wresume|wnew)
+	wresume|wnew|wstop)
 		# A worker verb refuses with its reason in one JSON line. Only the
 		# reasons a race can bring about count: a role, revocation or
 		# workspace refusal is a failure whatever ran alongside.
@@ -307,6 +350,8 @@ race() {
 		checkx "$a/$b: no ticket staged ($(ticket))" '[ "$(ticket)" = "$t0" ]'
 	fi
 	check "$a/$b: the lifecycle lock is free" lock_free
+	check "$a/$b: the runtime file is whole" records_whole
+	consistent "$a/$b"
 	converged "$a/$b" "$WORK/race-$a-$b.up.log" "$ID"
 	lv "$WORK/race-$a-$b.w.log" 600 worker resume worker --json; rc=$?
 	checkx "$a/$b: the worker resumes ($rc)" '[ "$rc" = 0 ]'
@@ -364,6 +409,48 @@ fault() {
 	converged "$kind@$step" "$WORK/fault-$kind-$step.up.log" "$ID"
 }
 
+# wfault <kind>: a fault under the running worker.
+#   init-killed     podman kill -s KILL of its container
+#   container-lost  podman rm -f of its container
+#   broker-killed   the broker killed while it starts the suspended worker
+#   guest-killed    limactl stop -f with the worker up
+wfault() {
+	local kind=$1 pid rc
+	say "worker fault: $kind"
+	[ "$(wphase)" = running ] || wresumed "$kind (before)"
+	case $kind in
+	init-killed) X kill -s KILL lever--worker >/dev/null 2>&1 ;;
+	container-lost) X rm -f lever--worker >/dev/null 2>&1 ;;
+	broker-killed)
+		lv "$WORK/wsuspend.log" 600 worker suspend worker --json
+		(cd "$INST" && exec timeout 900 "$LEVER" worker resume worker --json > "$WORK/wfault-start.log" 2>&1) &
+		pid=$!
+		sleep "$OFFSET"
+		pkill -9 -f "broker serve .*$INST/" || bad "$kind: found no broker to kill"
+		reap "$pid" 300
+		echo "      | the interrupted resume: $(tail -1 "$WORK/wfault-start.log" | mask_secrets | cut -c1-200)"
+		checkx "$kind: at most one container of the worker" '[ "$(X ps -a --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)" -le 1 ]'
+		;;
+	guest-killed) timeout 300 limactl stop -f "$VM" >/dev/null 2>&1 || bad "$kind: limactl stop -f" ;;
+	esac
+	if [ "$kind" = init-killed ] || [ "$kind" = container-lost ]; then
+		checkx "$kind: phase error within an agents-loop pass" 'waitfor 60 "[ \"\$(wphase)\" = error ]"'
+		check "$kind: the record is kept" records_whole
+	fi
+	converged "$kind" "$WORK/wfault-$kind.up.log" "$ID"
+	if [ "$kind" = guest-killed ]; then
+		checkx "$kind: after lever up the worker reads error ($(wphase))" '[ "$(wphase)" = error ]'
+	fi
+	if [ "$kind" = broker-killed ]; then
+		ph=$(wphase)
+		checkx "$kind: the record reads running or error ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ]'
+		checkx "$kind: no env file is left" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
+	fi
+	consistent "$kind"
+	wresumed "$kind"
+	consistent "$kind (after the resume)"
+}
+
 # The scenarios in order of value: the first ones run even on a slow host.
 # Each estimate covers the scenario and the converging up after it.
 for r in "up apply" "up conv" "stop up" "apply wresume" "conv wnew" "wresume wnew"; do
@@ -376,7 +463,18 @@ for f in "hub start-manager 2" "broker start-manager 1" "lever start-manager 3" 
 	set -- $f
 	if fits 420 "fault $1@$2"; then fault "$1" "$2" "$3"; fi
 done
-for r in "up stop" "up wresume" "up wnew" "apply stop" "apply conv" "apply wnew" "stop conv" "stop wresume" "stop wnew" "conv wresume"; do
+for k in init-killed container-lost broker-killed guest-killed; do
+	if fits 420 "worker fault $k"; then wfault "$k"; fi
+done
+for r in "wresume wstop" "stop wresume"; do
+	# shellcheck disable=SC2086
+	set -- $r
+	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
+done
+# A lever up killed during migrate-agents is the stack e2e's (LEGACY_LEVER):
+# it needs an instance the last stage-1 lever brought up.
+skip "migration-killed (run the stack e2e with LEGACY_LEVER)"
+for r in "up stop" "up wresume" "up wnew" "apply stop" "apply conv" "apply wnew" "stop conv" "stop wnew" "conv wresume"; do
 	# shellcheck disable=SC2086
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi

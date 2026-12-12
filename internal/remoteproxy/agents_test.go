@@ -289,3 +289,19 @@ func TestAgentsListIsCachedPerLogin(t *testing.T) {
 		t.Fatalf("after the cache window: records %d", recCalls.Load())
 	}
 }
+
+// Only the manager has a hub id: a worker without one reads its state and
+// gets no terminal link; a bad hub id still reads unknown.
+func TestBuildAgentsWithoutHubIDs(t *testing.T) {
+	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss", "w1", "w2"}}
+	recs := map[string]AgentRecord{"boss": {ID: "id-mgr", Phase: "running"}, "w1": {Phase: "running", Activity: "working"}, "w2": {ID: "a/b", Phase: "running"}}
+	got := buildAgents(v, "boss", recs, false, nil, nil, nil)
+	want := []agentEntry{
+		{Name: "boss", Role: "manager", Access: "message", State: "running", Terminal: "/agents/id-mgr/terminal"},
+		{Name: "w1", Role: "worker", Access: "message", State: "running", Activity: "working"},
+		{Name: "w2", Role: "worker", Access: "message", State: "unknown"},
+	}
+	if !reflect.DeepEqual(got.Agents, want) {
+		t.Fatalf("got %+v", got.Agents)
+	}
+}

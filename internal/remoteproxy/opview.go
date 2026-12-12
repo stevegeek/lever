@@ -161,7 +161,7 @@ func (g *gate) serveContactList(w http.ResponseWriter, r *http.Request, line *Au
 		for _, n := range managerFirst(g.cfg.ChatAgent, g.cfg.Contacts[login]) {
 			rec, found := recs[n]
 			down := err != nil
-			if found && !validHubID(rec.ID) {
+			if found && !usableRecord(rec) {
 				rec, down = AgentRecord{}, true
 			}
 			state, _ := agentState(rec, found, down)

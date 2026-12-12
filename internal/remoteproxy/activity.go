@@ -1,15 +1,12 @@
 package remoteproxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,14 +20,12 @@ import (
 // The recent-activity route: POST /lever/api/agents/<name>/activity answers
 // an operator the last lines of the agent's Claude Code pane, as plain text.
 //
-// The proxy asks the hub to run one fixed command (tmux capture-pane, no
-// escapes) in the agent's container, with the operator login's own hub
-// session: the hub's exec route needs agent.attach, which the same login
-// already uses for the Terminal link, so nothing here widens what the login
-// can do. Nothing of the request reaches the command or the hub path but the
-// agent's name, matched against config, and the hub id comes from the
-// controller's records. A contact never gets here: its hub role has no
-// agent.attach, and the proxy refuses it first.
+// The proxy asks the broker, on its 0600 operator socket, for one capture
+// of the agent's pane (Config.AgentPane): the broker runs one fixed tmux
+// command in the agent's container, for the manager as for a worker.
+// Nothing of the request reaches the broker but the agent's name, matched
+// against config and the login's lists first. A contact never gets here:
+// the proxy refuses it first.
 //
 // The pane holds whatever the agent printed. The answer is cleaned here
 // (escape sequences, control and bidi characters gone) and bounded in lines
@@ -54,21 +49,24 @@ const (
 	activityMaxBytes  = 64 << 10
 	// activityEscapeRunes bounds one escape sequence.
 	activityEscapeRunes = 64
-	// activityMaxHub bounds the hub's JSON answer: a wide pane times the
-	// rows is far below it, and anything above is refused, not cut.
-	activityMaxHub = 1 << 20
-	// activityExecSeconds is the hub's own limit on the command.
-	activityExecSeconds = 10
-	activityBudget      = 20 * time.Second
+	// activityMaxCapture bounds the capture: a wide pane times the rows is
+	// far below it, and anything above is refused, not cut. The broker caps
+	// it the same.
+	activityMaxCapture = 1 << 20
+	activityBudget     = 20 * time.Second
 	// One capture per agent per activityEvery, across logins, and at most
 	// activityInFlight at a time: each one is a process in a container.
 	activityEvery    = 2 * time.Second
 	activityInFlight = 2
 )
 
-// activityCommand is the whole command. -J joins wrapped rows so the page can
-// wrap them to its own width; without -e tmux writes no escape sequences.
-var activityCommand = []string{"tmux", "capture-pane", "-p", "-J", "-t", "scion:agent", "-S", "-" + strconv.Itoa(activityRows)}
+// The errors Config.AgentPane answers with besides its own.
+var (
+	// ErrPaneNotRunning: the agent's container is not running.
+	ErrPaneNotRunning = errors.New("the agent is not running")
+	// ErrPaneTooLarge: the capture is over its limit.
+	ErrPaneTooLarge = errors.New("the pane capture is over its limit")
+)
 
 // activityTarget reports a well-formed activity path's agent name.
 func activityTarget(p string) (string, bool) {
@@ -131,7 +129,7 @@ type activityAnswer struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-func (g *gate) serveActivity(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, name, cookie string) {
+func (g *gate) serveActivity(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, name string) {
 	refuse := func(status int, word string, extra map[string]string) {
 		line.Reason = word
 		body := map[string]string{"error": word}
@@ -166,98 +164,37 @@ func (g *gate) serveActivity(w http.ResponseWriter, r *http.Request, line *Audit
 	defer cancel()
 	recs, err := g.records(ctx)
 	rec, found := recs[name]
-	if found && !validHubID(rec.ID) {
+	if found && !usableRecord(rec) {
 		rec, found, err = AgentRecord{}, false, errBadUserID
 	}
 	if state, _ := agentState(rec, found, err != nil); state != "running" {
 		refuse(http.StatusConflict, "not-running", map[string]string{"state": state})
 		return
 	}
-	status, out, err := g.chat.hubExec(ctx, cookie, rec.ID)
-	if status == http.StatusUnauthorized {
-		g.cfg.Session.Invalidate(v.login, cookie)
-		if fresh, cerr := g.cfg.Session.Cookie(ctx, v.login); cerr == nil {
-			status, out, err = g.chat.hubExec(ctx, fresh, rec.ID)
-		}
+	if g.cfg.AgentPane == nil {
+		refuse(http.StatusBadGateway, "unavailable", nil)
+		return
 	}
+	out, err := g.cfg.AgentPane(ctx, name)
 	switch {
-	case errors.Is(err, errActivityTooBig):
+	case errors.Is(err, ErrPaneNotRunning):
+		refuse(http.StatusConflict, "not-running", map[string]string{"state": "error"})
+		return
+	case errors.Is(err, ErrPaneTooLarge) || err == nil && len(out) > activityMaxCapture:
 		refuse(http.StatusBadGateway, "too-large", nil)
 		return
 	case err != nil:
+		// The broker's answer carries no text from the container.
 		line.Error = truncateAudit(err.Error())
 		refuse(http.StatusBadGateway, "unavailable", nil)
 		return
-	case status == http.StatusConflict:
-		refuse(http.StatusConflict, "not-running", map[string]string{"state": "error"})
-		return
-	case status == http.StatusForbidden || status == http.StatusNotFound:
-		refuse(http.StatusForbidden, "hub-refused", nil)
-		return
-	case status != http.StatusOK || out.ExitCode != 0:
-		// The command's own output on a failure is the agent's text too, and
-		// never a reason.
-		refuse(http.StatusBadGateway, "unavailable", nil)
-		return
 	}
-	text, truncated := cleanActivity(out.Output)
+	text, truncated := cleanActivity(out)
 	body, _ := json.Marshal(activityAnswer{Text: text, Truncated: truncated})
 	g.answerChat(w, line, DecisionActivity, http.StatusOK, func() {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	}, append(body, '\n'), r)
-}
-
-type execAnswer struct {
-	Output   string `json:"output"`
-	ExitCode int    `json:"exitCode"`
-}
-
-var errActivityTooBig = errors.New("the hub's exec answer is over the limit")
-
-// hubExecActivity posts activityCommand, and nothing else, to the hub's exec
-// route for one agent id with a login's session.
-func hubExecActivity(cfg Config) func(ctx context.Context, cookie, id string) (int, execAnswer, error) {
-	client := &http.Client{Timeout: activityBudget, CheckRedirect: noRedirect}
-	if cfg.DialContext != nil {
-		client.Transport = jailTransport(cfg.DialContext)
-	}
-	return func(ctx context.Context, cookie, id string) (int, execAnswer, error) {
-		var out execAnswer
-		if !validHubID(id) {
-			return 0, out, errBadUserID
-		}
-		reqBody, err := json.Marshal(struct {
-			Command []string `json:"command"`
-			Timeout int      `json:"timeout"`
-		}{activityCommand, activityExecSeconds})
-		if err != nil {
-			return 0, out, err
-		}
-		u := cfg.Target.ResolveReference(&url.URL{Path: "/api/v1/agents/" + id + "/exec"})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(reqBody))
-		if err != nil {
-			return 0, out, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Cookie", sessionCookieName+"="+cookie)
-		resp, err := client.Do(req)
-		if err != nil {
-			return 0, out, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return resp.StatusCode, out, nil
-		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, activityMaxHub+1))
-		if err != nil {
-			return resp.StatusCode, out, err
-		}
-		if len(b) > activityMaxHub {
-			return resp.StatusCode, out, errActivityTooBig
-		}
-		return resp.StatusCode, out, json.Unmarshal(b, &out)
-	}
 }
 
 // cleanActivity reduces captured pane text to printable lines: escape
@@ -272,7 +209,7 @@ func hubExecActivity(cfg Config) func(ctx context.Context, cookie, id string) (i
 // unterminated one would otherwise hide every later line.
 func cleanActivity(s string) (string, bool) {
 	var b strings.Builder
-	b.Grow(min(len(s), activityMaxHub))
+	b.Grow(min(len(s), activityMaxCapture))
 	const (
 		text = iota
 		escape

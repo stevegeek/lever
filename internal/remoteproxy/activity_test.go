@@ -1,8 +1,10 @@
 package remoteproxy
 
 import (
+	"context"
 	"encoding/json"
-	"io"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,58 +15,43 @@ import (
 	"unicode/utf8"
 )
 
-// execHub answers the hub's exec route for the chat test config and records
-// each call's path, cookie and body.
-type execHub struct {
+// fakePane stands for the broker's pane capture on the operator socket:
+// it records each agent asked for and answers text or an error.
+type fakePane struct {
 	mu     sync.Mutex
 	calls  []string
-	bodies []string
-	status int
 	answer string
+	err    error
 }
 
-func (e *execHub) route(w http.ResponseWriter, r *http.Request) bool {
-	if !strings.HasSuffix(r.URL.Path, "/exec") {
-		return false
-	}
-	b, _ := io.ReadAll(r.Body)
-	c, _ := r.Cookie(sessionCookieName)
-	e.mu.Lock()
-	e.calls = append(e.calls, r.Method+" "+r.URL.Path+" "+c.Value)
-	e.bodies = append(e.bodies, string(b))
-	status, answer := e.status, e.answer
-	e.mu.Unlock()
-	if status == 0 {
-		status = http.StatusOK
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = io.WriteString(w, answer)
-	return true
+func (f *fakePane) pane(_ context.Context, agent string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, agent)
+	return f.answer, f.err
 }
 
-func (e *execHub) got() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.calls)
+func (f *fakePane) got() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
 }
 
-func (e *execHub) set(status int, answer string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.status, e.answer = status, answer
+func (f *fakePane) set(answer string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answer, f.err = answer, err
 }
 
-func execJSON(output string, code int) string {
-	b, _ := json.Marshal(execAnswer{Output: output, ExitCode: code})
-	return string(b)
+func activityHub(t *testing.T) (*pageHub, *fakePane) {
+	return newPageHub(t), &fakePane{answer: "hello\n"}
 }
 
-func activityHub(t *testing.T) (*pageHub, *execHub) {
-	hub := newPageHub(t)
-	ex := &execHub{answer: execJSON("hello\n", 0)}
-	hub.route = ex.route
-	return hub, ex
+// activityConfig is the chat test config with the fake pane capture.
+func activityConfig(t *testing.T, hub *pageHub, ex *fakePane) Config {
+	cfg := chatConfig(t, hub)
+	cfg.AgentPane = ex.pane
+	return cfg
 }
 
 func activityPost(h http.Handler, login, name string, hdr ...string) *httptest.ResponseRecorder {
@@ -74,9 +61,9 @@ func activityPost(h http.Handler, login, name string, hdr ...string) *httptest.R
 
 func TestActivityForAnOperator(t *testing.T) {
 	hub, ex := activityHub(t)
-	ex.set(http.StatusOK, execJSON("\x1b[1;32m● Bash(go test ./...)\x1b[0m   \r\n  <b>ok</b> \u202eevil\n\n\n", 0))
+	ex.set("\x1b[1;32m● Bash(go test ./...)\x1b[0m   \r\n  <b>ok</b> \u202eevil\n\n\n", nil)
 	var lines lockedLines
-	cfg := chatConfig(t, hub)
+	cfg := activityConfig(t, hub, ex)
 	cfg.Audit = lines.add
 	rw := activityPost(NewHandler(cfg), chatOp, "w1")
 	if rw.Code != http.StatusOK {
@@ -98,18 +85,8 @@ func TestActivityForAnOperator(t *testing.T) {
 	if strings.Contains(rw.Body.String(), "<b>") {
 		t.Errorf("raw markup in the answer: %s", rw.Body)
 	}
-	if got := ex.got(); !slices.Equal(got, []string{"POST /api/v1/agents/" + agentW1 + "/exec " + testCookie}) {
-		t.Fatalf("hub calls %v", got)
-	}
-	var sent struct {
-		Command []string `json:"command"`
-		Timeout int      `json:"timeout"`
-	}
-	if err := json.Unmarshal([]byte(ex.bodies[0]), &sent); err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"tmux", "capture-pane", "-p", "-J", "-t", "scion:agent", "-S", "-200"}; !slices.Equal(sent.Command, want) || sent.Timeout != 10 {
-		t.Fatalf("command %q timeout %d", sent.Command, sent.Timeout)
+	if got := ex.got(); !slices.Equal(got, []string{"w1"}) {
+		t.Fatalf("captures %v", got)
 	}
 	all := lines.all()
 	last := all[len(all)-1]
@@ -128,7 +105,7 @@ func TestActivityForAnOperator(t *testing.T) {
 func TestActivityRefusesContactsAndUnknownNames(t *testing.T) {
 	hub, ex := activityHub(t)
 	var lines lockedLines
-	cfg := chatConfig(t, hub)
+	cfg := activityConfig(t, hub, ex)
 	cfg.Audit = lines.add
 	h := NewHandler(cfg)
 	var first string
@@ -155,13 +132,13 @@ func TestActivityRefusesContactsAndUnknownNames(t *testing.T) {
 		}
 	}
 	if got := ex.got(); len(got) != 0 {
-		t.Fatalf("hub exec called: %v", got)
+		t.Fatalf("pane captured: %v", got)
 	}
 }
 
 func TestActivityOriginAndMethod(t *testing.T) {
 	hub, ex := activityHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := NewHandler(activityConfig(t, hub, ex))
 	for name, hdr := range map[string][]string{
 		"no origin":    {"Origin", ""},
 		"cross origin": {"Origin", "https://evil.test"},
@@ -196,25 +173,25 @@ func TestActivityOriginAndMethod(t *testing.T) {
 		}
 	}
 	if got := ex.got(); len(got) != 0 {
-		t.Fatalf("hub exec called: %v", got)
+		t.Fatalf("pane captured: %v", got)
 	}
 }
 
 func TestActivityNeedsARunningAgent(t *testing.T) {
 	hub, ex := activityHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := NewHandler(activityConfig(t, hub, ex))
 	rw := activityPost(h, chatOp, "w3") // suspended
 	if rw.Code != http.StatusConflict || strings.TrimSpace(rw.Body.String()) != `{"error":"not-running","state":"suspended"}` {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
 	if got := ex.got(); len(got) != 0 {
-		t.Fatalf("hub exec called: %v", got)
+		t.Fatalf("pane captured: %v", got)
 	}
 }
 
 func TestActivityRateLimit(t *testing.T) {
 	hub, ex := activityHub(t)
-	g := NewHandler(chatConfig(t, hub)).(*gate)
+	g := NewHandler(activityConfig(t, hub, ex)).(*gate)
 	now := time.Unix(1000, 0)
 	g.activity.now = func() time.Time { return now }
 	if rw := activityPost(g, chatOp, "w1"); rw.Code != http.StatusOK {
@@ -233,7 +210,7 @@ func TestActivityRateLimit(t *testing.T) {
 		t.Fatalf("after the gap: %d", rw.Code)
 	}
 	if n := len(ex.got()); n != 3 {
-		t.Fatalf("%d hub calls", n)
+		t.Fatalf("%d captures", n)
 	}
 	// In flight: a third concurrent capture waits for one to end.
 	l := &activityLimiter{now: func() time.Time { return now }}
@@ -261,45 +238,44 @@ func TestActivityRateLimit(t *testing.T) {
 	}
 }
 
-func TestActivityHubFailures(t *testing.T) {
-	big := execJSON(strings.Repeat("x", activityMaxHub), 0)
+func TestActivityCaptureFailures(t *testing.T) {
 	for _, tc := range []struct {
-		name, answer, want string
-		status, code       int
+		name   string
+		answer string
+		err    error
+		want   string
+		code   int
 	}{
-		{"exit code", execJSON("secret-ish agent text", 1), `{"error":"unavailable"}`, http.StatusOK, http.StatusBadGateway},
-		{"hub 500", `{"error":{"message":"agent text"}}`, `{"error":"unavailable"}`, http.StatusInternalServerError, http.StatusBadGateway},
-		{"hub 409", `{}`, `{"error":"not-running","state":"error"}`, http.StatusConflict, http.StatusConflict},
-		{"hub 403", `{}`, `{"error":"hub-refused"}`, http.StatusForbidden, http.StatusForbidden},
-		{"not json", `<html>`, `{"error":"unavailable"}`, http.StatusOK, http.StatusBadGateway},
-		{"too big", big, `{"error":"too-large"}`, http.StatusOK, http.StatusBadGateway},
+		{"broker refused", "", errors.New("status 502"), `{"error":"unavailable"}`, http.StatusBadGateway},
+		{"not running", "", fmt.Errorf("x: %w", ErrPaneNotRunning), `{"error":"not-running","state":"error"}`, http.StatusConflict},
+		{"too large (broker)", "", ErrPaneTooLarge, `{"error":"too-large"}`, http.StatusBadGateway},
+		{"too large (here)", strings.Repeat("x", activityMaxCapture+1), nil, `{"error":"too-large"}`, http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, ex := activityHub(t)
-			ex.set(tc.status, tc.answer)
-			rw := activityPost(NewHandler(chatConfig(t, hub)), chatOp, "w1")
+			ex.set(tc.answer, tc.err)
+			rw := activityPost(NewHandler(activityConfig(t, hub, ex)), chatOp, "w1")
 			if rw.Code != tc.code || strings.TrimSpace(rw.Body.String()) != tc.want {
 				t.Fatalf("%d %s", rw.Code, rw.Body)
 			}
 		})
 	}
+	// No capture wired: unavailable, and nothing else is tried.
+	hub, _ := activityHub(t)
+	if rw := activityPost(NewHandler(chatConfig(t, hub)), chatOp, "w1"); rw.Code != http.StatusBadGateway {
+		t.Fatalf("no capture: %d %s", rw.Code, rw.Body)
+	}
 }
 
-func TestActivityRenewsAnUnknownSession(t *testing.T) {
+// A podman agent has no hub id: its pane is read all the same.
+func TestActivityAgentWithoutHubID(t *testing.T) {
 	hub, ex := activityHub(t)
-	ex.set(http.StatusUnauthorized, `{}`)
-	sess := testSession()
-	cfg := chatConfig(t, hub)
-	cfg.Session = sess
-	rw := activityPost(NewHandler(cfg), chatOp, "w1")
-	if rw.Code != http.StatusBadGateway {
+	cfg := activityConfig(t, hub, ex)
+	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {
+		return map[string]AgentRecord{"w1": {Phase: "running"}}, nil
+	}
+	if rw := activityPost(NewHandler(cfg), chatOp, "w1"); rw.Code != http.StatusOK {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
-	}
-	if _, inv, _ := sess.state(); !slices.Contains(inv, testCookie) {
-		t.Fatalf("not invalidated: %v", inv)
-	}
-	if n := len(ex.got()); n != 2 {
-		t.Fatalf("%d hub calls, want 2", n)
 	}
 }
 

@@ -604,7 +604,7 @@ func (b *Broker) destroyAgent(ctx context.Context, w http.ResponseWriter, req De
 		refuse(w, ReasonNotSpawned, "no spawned agent "+boundedLogin(req.Name)+" (a configured worker is never destroyed, and a destroyed agent stays destroyed)", http.StatusNotFound)
 		return
 	}
-	if actor != operatorActor {
+	if actor != operatorActor && actor != brokerActor {
 		// The manager destroys only what it may still reach: an agent of a
 		// template that dropped it from spawners is the operator's alone.
 		if rec.CreatedBy != actor || (req.By == "" && !b.managerMayReach(rec.Name)) {
@@ -686,7 +686,7 @@ func (b *Broker) destroyAgent(ctx context.Context, w http.ResponseWriter, req De
 	// The operator's answer names host paths and carries error text; the
 	// manager (in the jail) gets lever's words only, and the audit log keeps
 	// the detail.
-	jailed := actor != operatorActor && req.By == ""
+	jailed := actor != operatorActor && actor != brokerActor && req.By == ""
 	if res.err != nil {
 		b.audit("agent", actor, "error", verb+": "+res.err.Error())
 		msg := res.err.Error()

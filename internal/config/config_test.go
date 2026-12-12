@@ -1846,14 +1846,17 @@ func TestValidateReservesTheOperatorName(t *testing.T) {
 	if err := app.Validate(); err != nil {
 		t.Fatalf("baseline app: %v", err)
 	}
-	app.Workers[0].Name = "operator"
-	if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
-		t.Fatalf("worker named operator: %v, want a reserved-name error", err)
-	}
-	app = testApp(t, "workers/a", "workers/b")
-	app.Broker.ManagerIdentity = "operator"
-	if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
-		t.Fatalf("manager_identity operator: %v, want a reserved-name error", err)
+	for _, name := range []string{"operator", "broker"} {
+		app = testApp(t, "workers/a", "workers/b")
+		app.Workers[0].Name = name
+		if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("worker named %s: %v, want a reserved-name error", name, err)
+		}
+		app = testApp(t, "workers/a", "workers/b")
+		app.Broker.ManagerIdentity = name
+		if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("manager_identity %s: %v, want a reserved-name error", name, err)
+		}
 	}
 }
 

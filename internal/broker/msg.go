@@ -74,6 +74,9 @@ func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 	if !ok || callerCN != caller {
 		return msgTarget{}, fmt.Errorf("caller %q is not the manager or a declared worker", caller)
 	}
+	if b.sealedAgent(callerCN) {
+		return msgTarget{}, errSealedCaller
+	}
 	// scion knows the manager by its slug, not its cert CN.
 	relayFrom := ""
 	if !isManager {
@@ -104,8 +107,22 @@ func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 		return msgTarget{}, fmt.Errorf("recipient %q is not the manager or this worker (worker→worker messaging is disabled)", to)
 	case !known, isManager && !b.managerMayReach(cn), !isManager && caller != name && !b.peerMayReach(caller, cn):
 		return msgTarget{}, fmt.Errorf("%w %q", errUnknownRecipient, to)
+	case b.sealedAgent(cn):
+		// After every other deny, so only a caller that could otherwise
+		// reach it learns that it is sealed.
+		return msgTarget{}, fmt.Errorf("recipient %q has messaging off (its template sets messaging: none)", to)
 	}
 	return msgTarget{scionTo: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn}, nil
+}
+
+// errSealedCaller refuses every message from an agent whose template sets
+// messaging: none.
+var errSealedCaller = errors.New("messaging is off for this agent (its template sets messaging: none): it may message no one")
+
+// sealedAgent reports whether name is a spawned agent spawned sealed.
+func (b *Broker) sealedAgent(name string) bool {
+	rec, ok := b.workers.record(name)
+	return ok && rec.Sealed
 }
 
 // managerAlias is taught to workers instead of the manager's slug or cert CN.
@@ -118,7 +135,7 @@ const msgRecipientCap = 16
 // text). nil for a caller that is not an identity.
 func (b *Broker) msgRecipients(caller string) []string {
 	callerCN, _, isManager, ok := b.identity(caller)
-	if !ok || callerCN != caller {
+	if !ok || callerCN != caller || b.sealedAgent(callerCN) {
 		return nil
 	}
 	var workers []string
@@ -127,7 +144,7 @@ func (b *Broker) msgRecipients(caller string) []string {
 		for _, name := range b.workers.names() {
 			// Only agents that may be driven, and for the manager only the
 			// spawned agents it spawned.
-			if _, ok := b.workerSpec(name); !ok || (isManager && !b.managerMayReach(name)) || (!isManager && !b.peerMayReach(caller, name)) {
+			if _, ok := b.workerSpec(name); !ok || (isManager && !b.managerMayReach(name)) || (!isManager && !b.peerMayReach(caller, name)) || b.sealedAgent(name) {
 				continue
 			}
 			workers = append(workers, "agent:"+name)
@@ -164,6 +181,11 @@ func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
 		}
 		if _, ok := b.workerSpec(worker); !ok || !b.managerMayReach(worker) {
 			return "", fmt.Errorf("unknown worker %q", worker)
+		}
+		if b.sealedAgent(worker) {
+			// What a sealed agent sends a hub user lands in that inbox:
+			// handing it to the manager would be a message.
+			return "", fmt.Errorf("worker %q has messaging off (its template sets messaging: none)", worker)
 		}
 		return worker, nil
 	}
@@ -324,6 +346,11 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) handleMsgRecipients(w http.ResponseWriter, r *http.Request) {
 	caller, ok := b.requireLiveAgent(w, r, "msg", "")
 	if !ok {
+		return
+	}
+	if b.sealedAgent(caller) {
+		b.audit("msg", caller, "deny", "recipients: sealed")
+		http.Error(w, errSealedCaller.Error(), http.StatusForbidden)
 		return
 	}
 	addrs := b.msgRecipients(caller)

@@ -1222,3 +1222,32 @@ func TestAgentWaitsFailAtOnceOnOversizedList(t *testing.T) {
 	}
 	check("WaitAgentLive settle", WaitAgentLive(ctx, liveThenTooLarge, "w", LiveBudget{Attempts: 1, Interval: time.Millisecond, Settle: time.Hour}))
 }
+
+// A sealed agent carries --message-mode before the -- terminator; a scion
+// without the flag refuses the start instead of leaving the agent open.
+func TestStartMessageMode(t *testing.T) {
+	f := proc.NewFakeRunner()
+	f.Script("scion start --help", proc.Result{Stdout: "Flags:\n      --role string   x\n      --message-mode string   x\n"})
+	f.Script("scion -g", proc.Result{})
+	c := New(f, Options{})
+	if err := c.Start(context.Background(), StartOpts{Worker: "a", Task: "do x", Project: "/g/a", MessageMode: MessageModeOwner}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	args := f.Calls[len(f.Calls)-1].Args
+	i, j := indexOf(args, "--message-mode"), indexOf(args, "--")
+	if i < 0 || j < i || args[i+1] != MessageModeOwner {
+		t.Fatalf("argv %q", args)
+	}
+
+	old := fakeScion(true)
+	err := New(old, Options{}).Start(context.Background(), StartOpts{Worker: "a", Task: "do x", Project: "/g/a", MessageMode: MessageModeOwner})
+	if err == nil || !strings.Contains(err.Error(), "--message-mode") {
+		t.Fatalf("want a refusal naming --message-mode, got %v", err)
+	}
+	for _, call := range old.Calls {
+		if indexOf(call.Args, "-g") == 0 {
+			t.Fatalf("no start may run: %q", call.Args)
+		}
+	}
+	assertStartArgvLacks(t, "--message-mode", "must not carry --message-mode when none is asked for")
+}

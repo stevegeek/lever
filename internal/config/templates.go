@@ -59,6 +59,9 @@ type Template struct {
 	// it in message mode "owner", so no agent reaches it, or is reached by
 	// it, through the hub either.
 	Messaging string `yaml:"messaging" json:",omitempty"`
+	// Rooms are configured rooms every instance joins, whoever spawned it.
+	// Refused with messaging: none, which means in no room.
+	Rooms []string `yaml:"rooms" json:",omitempty"`
 	// MaxRuntime bounds an instance's life from its spawn (0, the default:
 	// no bound). Past it the broker acts as OnDeadline says, and refuses to
 	// resume the instance.
@@ -360,6 +363,9 @@ func (a *App) validateTemplate(t Template) error {
 	case "", MessagingNone:
 	default:
 		return fmt.Errorf("config: %s messaging %q invalid (want none; unset is lever's messaging as for any worker)", who, t.Messaging)
+	}
+	if t.Messaging == MessagingNone && len(t.Rooms) > 0 {
+		return fmt.Errorf("config: %s sets messaging: none and names rooms %v; a sealed agent is in no room, so remove one of them", who, t.Rooms)
 	}
 	if t.MaxRuntime != 0 && (t.MaxRuntime < MinMaxRuntime || t.MaxRuntime > 30*24*time.Hour) {
 		return fmt.Errorf("config: %s max_runtime %s must be 0 (off) or between %s and 30 days", who, t.MaxRuntime, MinMaxRuntime)

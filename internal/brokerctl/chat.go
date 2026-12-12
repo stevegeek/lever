@@ -30,9 +30,8 @@ func ChatConfigured(app *config.App) bool {
 }
 
 // WebSenders is the envelope sender of every remote sign-in, or none when
-// remote access is off. The broker looks their messages up in the chat
-// ledger only. With no allowed_users it is the unnamed operator, whose posts
-// cannot be verified.
+// remote access is off. Only ConfigHash reads it, so a change to
+// allowed_users still restarts the broker; verification no longer does.
 func WebSenders(app *config.App) []string {
 	if !app.RemoteEnabled() {
 		return nil

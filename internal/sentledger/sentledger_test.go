@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stevegeek/lever/internal/config"
 )
 
 var t0 = time.Date(2026, 9, 29, 10, 0, 0, 400_000_000, time.UTC)
@@ -341,16 +343,85 @@ func TestTornLineIsSkipped(t *testing.T) {
 	}
 }
 
-// TestValidKind: the four kinds, and nothing else.
+// TestValidKind: the fixed kinds, worker:<slug> and web:<tier>:<login>, and
+// nothing else.
 func TestValidKind(t *testing.T) {
-	for _, k := range []string{KindManager, KindOperatorNote, KindDirectiveNotice, "worker:alpha", "worker:a.b_c-1"} {
+	for _, k := range []string{KindManager, KindOperatorNote, KindDirectiveNotice, KindServiceHostNotice, KindQueueNotice,
+		"worker:alpha", "worker:a.b_c-1", "web:operator:op@x", "web:contact:c@x"} {
 		if !ValidKind(k) {
 			t.Errorf("%q refused", k)
 		}
 	}
-	for _, k := range []string{"", "operator", "worker:", "worker:Alpha", "worker:a b", "worker:../x", "contact"} {
+	for _, k := range []string{"", "operator", "worker:", "worker:Alpha", "worker:a b", "worker:../x", "contact",
+		"web:", "web:operator", "web:operator:", "web:admin:op@x", "web:Operator:op@x", "web::op@x"} {
 		if ValidKind(k) {
 			t.Errorf("%q accepted", k)
 		}
+	}
+}
+
+// TestWebKindRoundTrip: WebKind and ParseWebKind agree, a login may hold
+// colons, and the tier is the first field only.
+func TestWebKindRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ tier, login string }{
+		{config.TierOperator, "op@example.com"},
+		{config.TierContact, "client@example.org"},
+		{config.TierContact, "a:b:c@x"},
+		{config.TierOperator, "日本@x"},
+		{config.TierOperator, strings.Repeat("a", 320)},
+	} {
+		k := WebKind(tc.tier, tc.login)
+		tier, login, ok := ParseWebKind(k)
+		if !ok || tier != tc.tier || login != tc.login || !ValidKind(k) {
+			t.Errorf("%q: ParseWebKind = %q %q %v", k, tier, login, ok)
+		}
+	}
+	// A contact whose login looks like a tier field stays a contact.
+	if tier, login, ok := ParseWebKind(WebKind(config.TierContact, "operator:op@x")); !ok || tier != config.TierContact || login != "operator:op@x" {
+		t.Fatalf("contact login with a colon: %q %q %v", tier, login, ok)
+	}
+}
+
+// TestWebKindRefusesBadParts: a bad tier, an empty, long, control-bearing or
+// invalid UTF-8 login is not a web kind, and Begin refuses it.
+func TestWebKindRefusesBadParts(t *testing.T) {
+	l := open(t)
+	for _, k := range []string{
+		WebKind("", "op@x"), WebKind("admin", "op@x"), WebKind("OPERATOR", "op@x"),
+		WebKind(config.TierOperator, ""), WebKind(config.TierOperator, strings.Repeat("a", 321)),
+		WebKind(config.TierOperator, "op\n@x"), WebKind(config.TierOperator, "op\x00@x"),
+		WebKind(config.TierContact, "op\u0085@x"), WebKind(config.TierContact, string([]byte{0xff, 'a'})),
+		"worker:" + WebKind(config.TierOperator, "op@x"),
+	} {
+		if _, _, ok := ParseWebKind(k); ok || ValidKind(k) {
+			t.Errorf("%q accepted", k)
+		}
+		id, _ := NewID()
+		if err := l.Begin(Sent{ID: id, Recipient: "manager", Kind: k, Body: "b", Before: t0}); err == nil {
+			t.Errorf("Begin accepted %q", k)
+		}
+	}
+}
+
+// TestWebKindHasItsOwnFile: each login's posts are in their own file, apart
+// from the recipient's other kinds, and found by ref.
+func TestWebKindHasItsOwnFile(t *testing.T) {
+	l := open(t)
+	a := send(t, l, "manager", WebKind(config.TierOperator, "op@x"), "[lever: web chat] ref=x\nhi", t0, time.Second)
+	b := send(t, l, "manager", WebKind(config.TierContact, "c@x"), "yo", t0, time.Second)
+	if FileFor("manager", a.Kind) == FileFor("manager", b.Kind) || FileFor("manager", a.Kind) == FileFor("manager", KindManager) {
+		t.Fatal("web kinds share a file")
+	}
+	got, ok, err := l.ByRef("manager", a.ID)
+	if err != nil || !ok || got.Kind != a.Kind || got.Body != a.Body {
+		t.Fatalf("ByRef = %+v %v %v", got, ok, err)
+	}
+	// Reopened from disk, the web line is kept.
+	l2, err := Open(l.Dir(), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := l2.ByRef("manager", b.ID); err != nil || !ok || got.Kind != b.Kind {
+		t.Fatalf("after reopen: %+v %v %v", got, ok, err)
 	}
 }

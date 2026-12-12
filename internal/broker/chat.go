@@ -18,16 +18,11 @@ import (
 // ChatConfig configures message verification: the host records an agent's
 // message_verify call is answered from.
 type ChatConfig struct {
-	// Configured is whether verified web chat is configured (remote access
-	// with allowed_users).
-	Configured bool
-	// LedgerPath is the remote proxy's chat ledger. "" means no web chat
-	// post can be verified: off when !Configured, unsafe when the state
-	// directory is inside the tree.
+	// LedgerPath is the remote proxy's chat ledger, read only by the
+	// contact_message rules (contactmsg.go) until they move to the message
+	// store. Verification never reads it. "" when verified chat is off or
+	// the state directory is inside the tree.
 	LedgerPath string
-	// WebSenders are the lowercased senders the remote proxy's sign-ins post
-	// as; a message from one is looked up in the chat ledger only.
-	WebSenders []string
 	// UsedPath persists the one-use rule across restarts. "" keeps it in
 	// memory only.
 	UsedPath string
@@ -36,12 +31,6 @@ type ChatConfig struct {
 	// verified.
 	SentLedgerDir string
 }
-
-const maxChatFromLen = 320
-
-// chatVerifyWindow bounds, with the one-use rule, a replay: text that copies
-// an old real envelope cannot turn an old "yes, go ahead" into a new one.
-const chatVerifyWindow = time.Hour
 
 // chatRepeatGrace is how long a verified message still verifies for the same
 // agent, marked as a repeat. A repeat is not a second authority (the skill
@@ -55,8 +44,8 @@ const useRetention = 2 * sentledger.Window
 const usesRotateAt = 4 << 20
 
 // chatUses records which messages each agent has verified, so each verifies
-// once. Web posts are keyed by hub id and lever sends by "lever:" + sent id,
-// so the two never collide. It is written through to path (0600) and re-read
+// once. A verified message is keyed by "lever:" + its sent id, whatever its
+// kind. Older lines keyed by a hub id are kept until they age out. It is written through to path (0600) and re-read
 // before each use, so neither a restart nor a second broker during a handoff
 // re-opens a message inside its window.
 //

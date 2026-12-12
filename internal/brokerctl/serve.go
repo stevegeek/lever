@@ -240,7 +240,7 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 	// The records agents verify messages against (chat ledger, sent ledger,
 	// verified record) are never kept inside the tree, where an agent could
 	// write them.
-	cfg.Chat = broker.ChatConfig{Configured: ChatConfigured(app), LedgerPath: ChatLedgerPath(app, st), WebSenders: WebSenders(app)}
+	cfg.Chat = broker.ChatConfig{LedgerPath: ChatLedgerPath(app, st)}
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
@@ -408,10 +408,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.ResolveAgentID = func(ctx context.Context, agentSlug string) (string, error) {
 		return hc.AgentID(ctx, projectKey, scion.DefaultHubEndpoint, agentSlug)
 	}
-	// Every message lever sends wears the controller PAT's hub user as
-	// sender; /message/verify learns that label from the hub, the way the hub
-	// stamps it, rather than assuming the dev user's address.
-	d.ResolveControllerSender = controllerSenderFrom(hc)
 	// With shared folders or templates configured, no worker or spawned
 	// agent starts or resumes while the running manager lacks the mounts
 	// that keep it from swapping a folder or a workspace for a link.
@@ -482,22 +478,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		d.LeftoverShareVolumes = readVolumes
 	}
 	return d, nil
-}
-
-// controllerSenderFrom resolves the controller PAT's hub user from auth/me as
-// scion stamps a user's sends: "user:" + the email, else "user:" + the user
-// id.
-func controllerSenderFrom(hc *hubapi.Client) func(ctx context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
-		u, err := hc.Me(ctx)
-		if err != nil {
-			return "", err
-		}
-		if u.Email != "" {
-			return "user:" + u.Email, nil
-		}
-		return "user:" + u.ID, nil
-	}
 }
 
 // bindListeners pre-binds the broker's loopback listeners so Serve learns the

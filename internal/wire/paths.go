@@ -24,9 +24,6 @@ const (
 	PathDirectiveCheck   = "/directive/check"
 	PathDirectivePreview = "/directive/preview"
 	PathMessageVerify    = "/message/verify"
-	// PathChatVerify is an alias of PathMessageVerify kept for older agent
-	// images.
-	PathChatVerify = "/chat/verify"
 	// PathContacts lists the contacts an agent may message (remote.agent_messages).
 	PathContacts = "/contacts"
 	// PathContactMessage authorizes one message to a contact and records it.

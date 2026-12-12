@@ -172,15 +172,3 @@ func (r *Runtime) lastHeard(agent string) time.Time {
 	defer r.mu.Unlock()
 	return r.heard[agent]
 }
-
-// errNotImplemented marks the lifecycle verbs package 2 of stage 2 fills in.
-var errNotImplemented = errors.New("podmanrt: not implemented")
-
-func (r *Runtime) Start(context.Context, agentrt.StartOpts) error { return errNotImplemented }
-func (r *Runtime) Resume(context.Context, string, string) error   { return errNotImplemented }
-func (r *Runtime) ResumeTask(context.Context, string, string, string) error {
-	return errNotImplemented
-}
-func (r *Runtime) ResumeForce(context.Context, string, string) error { return errNotImplemented }
-func (r *Runtime) Stop(context.Context, string, string) error        { return errNotImplemented }
-func (r *Runtime) Suspend(context.Context, string, string) error     { return errNotImplemented }

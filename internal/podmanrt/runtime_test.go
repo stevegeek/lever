@@ -6,7 +6,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -89,22 +88,5 @@ func TestResolveGuestHome(t *testing.T) {
 	fr = proc.NewFakeRunner()
 	if _, err := ResolveGuestHome(context.Background(), fr); !errors.Is(err, proc.ErrUnscripted) {
 		t.Fatalf("a failed call: %v", err)
-	}
-}
-
-func TestVerbsAreStubs(t *testing.T) {
-	r := testRuntime(t, proc.NewFakeRunner())
-	ctx := context.Background()
-	for name, err := range map[string]error{
-		"Start":       r.Start(ctx, agentrt.StartOpts{Worker: "w"}),
-		"Resume":      r.Resume(ctx, "w", ""),
-		"ResumeTask":  r.ResumeTask(ctx, "w", "", "t"),
-		"ResumeForce": r.ResumeForce(ctx, "w", ""),
-		"Stop":        r.Stop(ctx, "w", ""),
-		"Suspend":     r.Suspend(ctx, "w", ""),
-	} {
-		if !errors.Is(err, errNotImplemented) {
-			t.Errorf("%s = %v", name, err)
-		}
 	}
 }

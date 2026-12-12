@@ -114,3 +114,32 @@ func CheckInstructions(text string) error {
 	}
 	return nil
 }
+
+// MaxTaskBytes caps a podman agent's task. The task travels in the agent's
+// start file, not on a command line, so scion's tmux budget does not apply;
+// the cap only bounds what one start may carry.
+const MaxTaskBytes = 96 << 10
+
+// WorkerTaskTooLongError reports a podman agent's task over MaxTaskBytes.
+type WorkerTaskTooLongError struct {
+	Bytes int
+}
+
+func (e *WorkerTaskTooLongError) Error() string {
+	return fmt.Sprintf("agent task is %d bytes, over lever's %d-byte cap; move standing instructions into instructions_file and keep the task a first turn", e.Bytes, MaxTaskBytes)
+}
+
+// CheckWorkerTask is CheckTask for a worker or spawned agent on Lever's own
+// runtime: a *WorkerTaskTooLongError past MaxTaskBytes and a *TaskFlagError
+// when the task is flag-shaped (claude reads its prompt as an argument, and
+// a task is never a flag). CheckTask stays for the manager's scion start.
+func CheckWorkerTask(task string) error {
+	if n := len(task); n > MaxTaskBytes {
+		return &WorkerTaskTooLongError{Bytes: n}
+	}
+	if flagShaped(task) {
+		prefix, _, _ := strings.Cut(task, " ")
+		return &TaskFlagError{Prefix: prefix}
+	}
+	return nil
+}

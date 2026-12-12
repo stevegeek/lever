@@ -1,6 +1,7 @@
 package brokerctl
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"net"
@@ -344,6 +345,7 @@ func TestDecorateConfigWiresVerification(t *testing.T) {
 // configured; without one it is wired as the best-effort reader, so a hub
 // read failure never refuses a resume or a heal there (broker.refuseStaleShares).
 func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
+	stubGuestHome(t)
 	be, err := registry.Select("orbstack", proc.RealRunner{}, "lever-demo")
 	if err != nil {
 		t.Fatalf("registry.Select: %v", err)
@@ -389,4 +391,12 @@ func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
 		t.Fatalf("with folders: RecordVolumes wired=%v LeftoverShareVolumes wired=%v, want only the fail-closed reader",
 			d.RecordVolumes != nil, d.LeftoverShareVolumes != nil)
 	}
+}
+
+// stubGuestHome answers the run user's guest home without a guest.
+func stubGuestHome(t *testing.T) {
+	t.Helper()
+	old := resolveGuestHome
+	resolveGuestHome = func(context.Context, proc.Runner) (string, error) { return "/home/jail.linux", nil }
+	t.Cleanup(func() { resolveGuestHome = old })
 }

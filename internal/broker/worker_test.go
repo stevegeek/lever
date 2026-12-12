@@ -46,8 +46,6 @@ type fakeRuntime struct {
 	stopProj       []string
 	suspend        []string
 	suspendProj    []string
-	envSets        []string
-	envSetProj     []string
 	startErr       error
 	listErr        error // every List fails with it
 	// listFirst, when non-empty, is consumed one entry per List call before
@@ -244,13 +242,6 @@ func (f *fakeRuntime) Suspend(_ context.Context, worker, project string) error {
 	f.suspendProj = append(f.suspendProj, project)
 	return nil
 }
-func (f *fakeRuntime) EnvSet(_ context.Context, project, _, _ string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.envSets = append(f.envSets, "set")
-	f.envSetProj = append(f.envSetProj, project)
-	return nil
-}
 func (f *fakeRuntime) Message(_ context.Context, _ agentrt.MsgOpts) error { return nil }
 func (f *fakeRuntime) Inbox(_ context.Context, unread bool, _ string) ([]agentrt.Event, error) {
 	f.inboxUnread = append(f.inboxUnread, unread)
@@ -338,9 +329,6 @@ func TestWorkerStart_absent_provisionsStagesStarts(t *testing.T) {
 	if got.Env[agentrt.SkipPermissionsEnv] != "0" || len(got.Env) != 2 {
 		t.Fatalf("StartOpts.Env = %v, want %s=0", got.Env, agentrt.SkipPermissionsEnv)
 	}
-	if len(rt.envSets) != 1 || rt.envSetProj[0] != testInstanceProject {
-		t.Fatalf("EnvSet calls = %d (proj %v), want 1 at the instance project", len(rt.envSets), rt.envSetProj)
-	}
 }
 
 func TestWorkerStart_running_isNoop(t *testing.T) {
@@ -410,10 +398,10 @@ func TestWorkerStart_terminalPhase_resumesNoReprovision(t *testing.T) {
 	}
 }
 
-// An error-phase worker record is recovered with resume --force and a fresh
-// ticket, so a spent-ticket enrol deny that left it in error (409 on every
-// message) heals without a purge.
-func TestWorkerStart_errorPhase_resumeForce(t *testing.T) {
+// An error-phase worker record (a container that died) is recovered with a
+// plain resume and a fresh ticket, so a spent-ticket enrol deny that left it
+// in error heals without a purge.
+func TestWorkerStart_errorPhase_resumes(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker",
 		TicketDir: "/run/user/501/lever/tickets/worker"}
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{
@@ -424,8 +412,8 @@ func TestWorkerStart_errorPhase_resumeForce(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
-	if len(rt.resumeForced) != 1 || len(rt.resumed) != 0 || len(rt.started) != 0 {
-		t.Fatalf("verbs: forced=%d resumed=%d started=%d, want force-only",
+	if len(rt.resumeForced) != 0 || len(rt.resumed) != 1 || len(rt.started) != 0 {
+		t.Fatalf("verbs: forced=%d resumed=%d started=%d, want one plain resume",
 			len(rt.resumeForced), len(rt.resumed), len(rt.started))
 	}
 	if len(rt.staged["worker"]) != 1 {
@@ -795,15 +783,14 @@ func TestWorkerStart_absent_missingInstructionsFileFailsBeforeStaging(t *testing
 	}
 }
 
-// A task past scion's argv cap is refused by name with 413 before the phase
-// lookup, so the manager learns why instead of getting a generic runtime error
-// for a container that exited "command too long".
+// A task past agentrt.MaxTaskBytes is refused by name with 413 before the
+// phase lookup; a 20 KiB task, past scion's old argv cap, starts.
 func TestWorkerStart_oversizedTaskIs413WithoutStart(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: filepath.Join(t.TempDir(), "workers", "worker"),
 		TicketDir: "/run/user/501/lever/tickets/worker", Image: "img:1"}
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}} // absent
 	b := newTestBroker(t, rt, spec)
-	body, _ := json.Marshal(map[string]string{"worker": "worker", "task": strings.Repeat("x", agentrt.TaskArgvBudget+1)})
+	body, _ := json.Marshal(map[string]string{"worker": "worker", "task": strings.Repeat("x", agentrt.MaxTaskBytes+1)})
 
 	rec := callWorker(t, b, "/worker/start", string(body), "test-manager")
 
@@ -815,6 +802,14 @@ func TestWorkerStart_oversizedTaskIs413WithoutStart(t *testing.T) {
 	}
 	if len(rt.started) != 0 {
 		t.Fatalf("no start may be attempted for an oversized task; got %d", len(rt.started))
+	}
+	// 20 KiB is past scion's command line but well within a worker's cap.
+	body, _ = json.Marshal(map[string]string{"worker": "worker", "task": strings.Repeat("y", 20<<10)})
+	if rec := callWorker(t, b, "/worker/start", string(body), "test-manager"); rec.Code != http.StatusOK || len(rt.started) != 1 || len(rt.started[0].Task) != 20<<10 {
+		t.Fatalf("a 20 KiB task: %d %s started=%d", rec.Code, rec.Body, len(rt.started))
+	}
+	if agentrt.CheckTask(rt.started[0].Task) == nil {
+		t.Fatal("the manager's scion start must still refuse a 20 KiB task")
 	}
 }
 
@@ -1142,9 +1137,8 @@ func TestWorkerStartRecordsOnlyAFreshSession(t *testing.T) {
 }
 
 // The resume verb picks its scion verb by the record's phase, as the start
-// route does: a running record is a no-op (nothing staged), an error-phase
-// record needs resume --force (the phase a worker left running across `lever
-// stop` + `lever up` comes back in), anything else a plain resume.
+// route does: a running record is a no-op (nothing staged), anything else a
+// plain resume (podman starts an error-phase record again on one).
 func TestWorkerResumeVerbByPhase(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", TicketDir: "/run/user/501/lever/tickets/worker"}
 	for _, tc := range []struct {
@@ -1152,7 +1146,7 @@ func TestWorkerResumeVerbByPhase(t *testing.T) {
 		resumed, forced, stage int
 	}{
 		{"running", 0, 0, 0},
-		{"error", 0, 1, 1},
+		{"error", 1, 0, 1},
 		{"suspended", 1, 0, 1},
 		{"stopped", 1, 0, 1},
 	} {
@@ -1207,24 +1201,23 @@ func TestWorkerResumeVerbWaitsUntilRunning(t *testing.T) {
 	}
 }
 
-// A resume the hub refuses says nothing about the worker (scion folds an
-// authorization denial into the 409 "already exists in this project"), so
-// the answer is 409, says the record was kept, and no other verb runs. Any
-// other failure stays 502 and names the purge as the operator's recovery.
-// Both routes share the arm.
+// A resume another host process holds off (the agent's lifecycle lock) is a
+// 503 that says the record was kept, and no other verb runs. Any other
+// failure stays 502 and names the purge as the operator's recovery. Both
+// routes share the arm.
 func TestWorkerResumeFailureNeverRemovesTheRecord(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", TicketDir: "/run/user/501/lever/tickets/worker"}
-	refused := errors.New(`scion resume worker: Error: agent "worker" already exists in this project (status: 409)`)
-	broken := errors.New("scion resume worker: Error: container run failed")
+	refused := fmt.Errorf("podmanrt: Error: lock: %w", agentrt.ErrAgentBusy)
+	broken := errors.New("podmanrt: Error: container run failed")
 	for _, tc := range []struct {
 		name, path, phase string
 		err               error
 		wantCode          int
 		wantBody          string
 	}{
-		{"refused resume", "/worker/resume", "suspended", refused, http.StatusConflict, "record was kept"},
-		{"refused forced resume", "/worker/resume", "error", refused, http.StatusConflict, "record was kept"},
-		{"refused start", "/worker/start", "suspended", refused, http.StatusConflict, "record was kept"},
+		{"busy resume", "/worker/resume", "suspended", refused, http.StatusServiceUnavailable, "record was kept"},
+		{"busy error-phase resume", "/worker/resume", "error", refused, http.StatusServiceUnavailable, "record was kept"},
+		{"busy start", "/worker/start", "suspended", refused, http.StatusServiceUnavailable, "record was kept"},
 		{"broken resume", "/worker/resume", "suspended", broken, http.StatusBadGateway, "lever worker purge worker"},
 		{"broken forced resume", "/worker/resume", "error", broken, http.StatusBadGateway, "lever worker purge worker"},
 	} {
@@ -1364,11 +1357,11 @@ func TestWorkerLivenessErrorCarriesNoAgentText(t *testing.T) {
 	}
 }
 
-// TestRunningRecordWithADeadContainerIsNotRunning: the hub keeps a record
-// "running" for minutes after its container died. In
-// that window a message must be refused, not "sent" to nothing, and the
-// resume verb must try the forced resume instead of answering "already
-// running". A blank container status is "cannot tell" and stays running.
+// TestRunningRecordWithADeadContainerIsNotRunning: a record that should run
+// over a container that died is not running: a message must be refused, not
+// "sent" to nothing, and the resume verb must resume it instead of answering
+// "already running". A blank container status is "cannot tell" and stays
+// running.
 func TestRunningRecordWithADeadContainerIsNotRunning(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", TicketDir: "/run/user/501/lever/tickets/worker"}
 	dead := func() *fakeRuntime {
@@ -1379,20 +1372,9 @@ func TestRunningRecordWithADeadContainerIsNotRunning(t *testing.T) {
 	rt := dead()
 	b := newTestBroker(t, rt, spec)
 	rec := callWorker(t, b, "/worker/resume", `{"worker":"worker"}`, "test-manager")
-	if rec.Code != http.StatusOK || len(rt.resumeForced) != 1 || len(rt.staged) == 0 {
-		t.Fatalf("resume of a running record with a dead container: %d %s, forced=%v staged=%d; want a forced resume with a fresh ticket",
-			rec.Code, rec.Body.String(), rt.resumeForced, len(rt.staged))
-	}
-
-	// The hub does not take the forced resume yet (its phase is still
-	// running): a 409 that keeps the record and says to try again.
-	rt = dead()
-	rt.staticPhases = true
-	rt.resumeForceErr = errors.New(`failed to start agent via Hub: conflict: agent "worker" already exists in this project (status: 409)`)
-	b = newTestBroker(t, rt, spec)
-	rec = callWorker(t, b, "/worker/resume", `{"worker":"worker"}`, "test-manager")
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "try again") {
-		t.Fatalf("hub refuses the forced resume: %d %s, want 409 try again", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || len(rt.resumed) != 1 || len(rt.staged) == 0 {
+		t.Fatalf("resume of a running record with a dead container: %d %s, resumed=%v staged=%d; want a resume with a fresh ticket",
+			rec.Code, rec.Body.String(), rt.resumed, len(rt.staged))
 	}
 
 	// Unknown container status: still an already-running no-op.

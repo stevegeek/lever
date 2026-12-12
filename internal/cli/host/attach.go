@@ -43,11 +43,16 @@ func attachTarget(app *config.App, mountDest, name string) (slug, project string
 	return "", "", fmt.Errorf("attach: unknown agent %q (valid: %s)", name, strings.Join(names, ", "))
 }
 
-// attachArgv builds the host argv that attaches to slug. A controller PAT is
-// staged in the guest first (0600 in the run user's runtime dir) and read
-// there, so it never enters the host command line, which `ps` shows to every
-// local user for the whole session.
-func attachArgv(ctx context.Context, b backend.Backend, sc *scion.Client, slug, project string) ([]string, error) {
+// attachArgv builds the host argv that attaches to slug. The manager is on
+// scion: a controller PAT is staged in the guest first (0600 in the run
+// user's runtime dir) and read there, so it never enters the host command
+// line, which `ps` shows to every local user for the whole session. A worker
+// or spawned agent is a podman container: podman exec runs tmux attach in
+// it as the agent's user, and no token is staged.
+func attachArgv(ctx context.Context, b backend.Backend, sc *scion.Client, manager, slug, project string) ([]string, error) {
+	if slug != manager {
+		return b.AttachArgv(workerAttachInner(slug, project)), nil
+	}
 	inner := sc.AttachArgv(slug, project)
 	if tok := sc.HubToken(); tok != "" {
 		if err := jail.StageHubToken(ctx, b.JailRunner(), tok); err != nil {
@@ -56,6 +61,13 @@ func attachArgv(ctx context.Context, b backend.Backend, sc *scion.Client, slug, 
 		inner = jail.WithHubTokenFromFile(inner)
 	}
 	return b.AttachArgv(inner), nil
+}
+
+// workerAttachInner is the guest argv that attaches to a podman agent's
+// tmux session. The container name is lever's (<project>--<agent>), never an
+// agent's.
+func workerAttachInner(slug, project string) []string {
+	return []string{"podman", "exec", "-it", "--user", "scion", jail.ContainerName(path.Base(project), slug), "tmux", "attach", "-t", "scion"}
 }
 
 var detachOtherClients = func(ctx context.Context, r proc.Runner, ref string) (int, error) {
@@ -88,11 +100,11 @@ func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, p
 }
 
 // prepareAttach is the part of an attach that changes the jail: it detaches
-// the other terminals (detachOthers) and stages the token, and returns the
-// argv that attaches.
-func prepareAttach(ctx context.Context, w io.Writer, b backend.Backend, sc *scion.Client, slug, project string, detachOthers bool) ([]string, error) {
+// the other terminals (detachOthers) and, for the manager, stages the token,
+// and returns the argv that attaches.
+func prepareAttach(ctx context.Context, w io.Writer, b backend.Backend, sc *scion.Client, manager, slug, project string, detachOthers bool) ([]string, error) {
 	detachBeforeAttach(ctx, w, b.JailRunner(), slug, project, detachOthers)
-	return attachArgv(ctx, b, sc, slug, project)
+	return attachArgv(ctx, b, sc, manager, slug, project)
 }
 
 // attachChild runs argv on the operator's terminal. The child stays in lever's
@@ -200,7 +212,7 @@ func newAttachCmd(bf BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			argv, err := prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, slug, project, detachOthers)
+			argv, err := prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, slug, project, detachOthers)
 			unlock()
 			if err != nil {
 				return err

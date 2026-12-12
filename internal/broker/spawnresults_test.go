@@ -75,32 +75,21 @@ func TestObtainSubsetSurvivesRestartAndRestore(t *testing.T) {
 	}
 }
 
-// A brief past scion's command line goes into the workspace, and the task
-// points at it; a short one is the task, as before.
-func TestSpawnLongBriefGoesToAFile(t *testing.T) {
+// A long brief is the agent's task as it is: a podman agent's task travels
+// in its start file, up to agentrt.MaxTaskBytes.
+func TestSpawnLongBriefIsTheTask(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 3 })
 	long := strings.Repeat("research this carefully. ", 1000) // ~25 KiB
 	if agentrt.CheckTask(long) == nil {
-		t.Fatal("the test brief fits the command line")
+		t.Fatal("the test brief fits scion's command line")
 	}
-	got := e.spawn(t, `{"template":"session","task":"`+long+`"}`)
-	if task := e.rt.started[0].Task; task != BriefTask {
-		t.Fatalf("task %q", task)
+	e.spawn(t, `{"template":"session","task":"`+long+`"}`)
+	if task := e.rt.started[0].Task; task != long {
+		t.Fatalf("task is %d bytes, want the %d-byte brief", len(task), len(long))
 	}
-	b, err := os.ReadFile(filepath.Join(e.tree, "sessions", got.Name, BriefRel))
-	if err != nil || string(b) != long {
-		t.Fatalf("brief file: %d bytes, %v", len(b), err)
-	}
-	short := e.spawn(t, `{"template":"session","task":"review PR 42"}`)
-	if e.rt.started[1].Task != "review PR 42" {
-		t.Fatalf("short task %q", e.rt.started[1].Task)
-	}
-	if _, err := os.Stat(filepath.Join(e.tree, "sessions", short.Name, BriefRel)); err == nil {
-		t.Fatal("a short task wrote a brief file")
-	}
-	over := strings.Repeat("x", MaxTaskFileBytes+1)
+	over := strings.Repeat("x", agentrt.MaxTaskBytes+1)
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","task":"`+over+`"}`); rec.Code == http.StatusOK {
-		t.Fatal("a brief past MaxTaskFileBytes was spawned")
+		t.Fatal("a brief past MaxTaskBytes was spawned")
 	}
 }
 

@@ -483,3 +483,86 @@ func TestReplaceRefusesLinksAndBadArchives(t *testing.T) {
 		t.Fatal("bad stamp accepted")
 	}
 }
+
+// podmanHome makes a podman agent's home (no scion registration at all) and
+// returns it with a Guest that names it directly.
+func podmanHome(t *testing.T) (string, Guest) {
+	t.Helper()
+	needGNU(t)
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	h := filepath.Join(base, ".lever", "agents", "lever", "w1", "home")
+	if err := os.MkdirAll(h, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return h, Guest{R: proc.RealRunner{}, Agent: "w1", Home: h}
+}
+
+// TestHomeSetCaptureInstallReplace: with Home set the scripts work in that
+// directory, with no scion registration to find.
+func TestHomeSetCaptureInstallReplace(t *testing.T) {
+	h, g := podmanHome(t)
+	ctx := context.Background()
+	if _, found, _, err := g.Capture(ctx); err != nil || found {
+		t.Fatalf("empty home: found=%v err=%v", found, err)
+	}
+	writeFile(t, filepath.Join(h, ".claude", "projects", "-workspace", "s.jsonl"), "session\n")
+	if tr, err := g.Transcripts(ctx); err != nil || tr != TranscriptsSome {
+		t.Fatalf("transcripts: %v %v", tr, err)
+	}
+	arch, found, _, err := g.Capture(ctx)
+	if err != nil || !found || arch == "" {
+		t.Fatalf("capture: found=%v err=%v", found, err)
+	}
+	stored := mkTar(t, entry{name: "-workspace/new.jsonl", typ: '0', body: "new\n"})
+	parked, err := g.Install(ctx, bytes.NewReader(stored), "20261212T000000Z")
+	if err != nil || parked == "" {
+		t.Fatalf("install: parked=%q err=%v", parked, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(h, ".claude", "projects", "-workspace", "new.jsonl")); err != nil || string(b) != "new\n" {
+		t.Fatalf("installed: %q %v", b, err)
+	}
+	if err := g.Replace(ctx, nil, "20261212T000001Z"); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if tr, err := g.Transcripts(ctx); err != nil || tr != TranscriptsNone {
+		t.Fatalf("after replace: %v %v", tr, err)
+	}
+}
+
+// TestHomeSetRefusesLinkAndBadPaths: a Home that is a link, missing, or not
+// a clean absolute path is refused and nothing is read or written.
+func TestHomeSetRefusesLinkAndBadPaths(t *testing.T) {
+	h, g := podmanHome(t)
+	ctx := context.Background()
+	other := filepath.Join(filepath.Dir(h), "other")
+	writeFile(t, filepath.Join(other, ".claude", "projects", "-workspace", "x.jsonl"), "secret\n")
+	if err := os.RemoveAll(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, h); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := g.Capture(ctx); !errors.Is(err, ErrNoHome) {
+		t.Fatalf("linked home capture: %v", err)
+	}
+	if _, err := g.Install(ctx, strings.NewReader(""), "20261212T000000Z"); !errors.Is(err, ErrNoHome) || !errors.Is(err, ErrNotSwapped) {
+		t.Fatalf("linked home install: %v", err)
+	}
+	if err := g.Replace(ctx, nil, "20261212T000000Z"); !errors.Is(err, ErrNoHome) {
+		t.Fatalf("linked home replace: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(other, ".claude", "projects", "-workspace", "x.jsonl")); err != nil || string(b) != "secret\n" {
+		t.Fatalf("the link's target changed: %q %v", b, err)
+	}
+	g.Home = filepath.Join(filepath.Dir(h), "missing")
+	if _, err := g.Transcripts(ctx); !errors.Is(err, ErrNoHome) {
+		t.Fatalf("missing home: %v", err)
+	}
+	for _, bad := range []string{"relative/home", "/a/../b", "/", "/a\nb"} {
+		g.Home = bad
+		if _, _, _, err := g.Capture(ctx); err == nil || errors.Is(err, ErrNoHome) {
+			t.Fatalf("home %q: %v", bad, err)
+		}
+	}
+}

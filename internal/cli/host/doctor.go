@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/lima"
 	"github.com/stevegeek/lever/internal/brokerctl"
@@ -133,10 +132,18 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	jailScion := brokerctl.HostScionClient(jr, state, app.Scion.AgentRole)
 	rolesSupported := jailScion.RolesSupported
 	hubAuth := newDoctorHubAuth(ctx, jr, state)
-	// scion's own listing, not the hub's: it carries phase and container status
-	// and names the project by its in-jail path.
-	listAgents := func(ctx context.Context, project string) ([]agentrt.Agent, error) {
-		return jailScion.List(ctx, project)
+	// The split runtime's listing: the manager's scion record (scion's own
+	// listing, with phase and container status, the project named by its
+	// in-jail path) and every podman agent.
+	var listAgents agentLister
+	var migrationPending func() (bool, error)
+	if rt, pr, err := hostRuntime(b, app, state, jailScion); err != nil {
+		listAgents = failingLister(err)
+	} else {
+		listAgents = rt.List
+		if pr != nil {
+			migrationPending = pr.MigrationPending
+		}
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {
 		return jail.ContainerMountTargets(ctx, jr, containerID)
@@ -185,7 +192,8 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkManagerLive(ctx, b.MountDest(), app.Name, listAgents, agentSession, agentSession.LogTail, time.Now())
 		},
 		func() checkResult {
-			return checkAgentHubTokens(ctx, b.MountDest(), app.Name, networkCheckedAgents(app.Name, workerNames), listAgents, agentSession)
+			// Only the manager holds a hub token; podman agents hold none.
+			return checkAgentHubTokens(ctx, b.MountDest(), app.Name, []string{app.Name}, listAgents, agentSession)
 		},
 		func() checkResult {
 			return checkClaudeSettings(ctx, b.MountDest(), claudeAgents(app.Name, app.ManagerClaude(), workerNames, workerClaude), listAgents, agentSession.ClaudeSettings)
@@ -310,6 +318,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkRecyclableWorkers(app.Workers) },
 		func() checkResult {
 			return checkOrphanRecords(ctx, b.MountDest(), app.Name, append(slices.Clone(workerNames), liveSpawned(spawnedState)...), listAgents)
+		},
+		func() checkResult {
+			return checkLegacyAgents(ctx, b.MountDest(), app.Name, jailScion.List, migrationPending)
 		},
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {

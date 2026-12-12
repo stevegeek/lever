@@ -116,10 +116,9 @@ func TestOperatorWorkerNewSessionRefusesBeforeTheStop(t *testing.T) {
 				{{Slug: "other", Phase: "running", ContainerStatus: "Up 1 minute"}},
 			}
 		}, http.StatusConflict, ReasonWorkerCap},
-		"unqualified image": {`{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
-			rt.listFirst[1][0].Image = "scionlocal/lever-claude:1"
-		}, http.StatusConflict, ReasonImageUnqualified},
-		"no image": {`{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.keepEmptyImage = true }, http.StatusConflict, ReasonImageUnqualified},
+		"migration pending": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
+			b.migrationPending = func() (bool, error) { return true, nil }
+		}, http.StatusServiceUnavailable, ReasonBusy},
 	} {
 		b, rt, _, sessions := newSessionBroker(t, agentrt.PhaseRunning, "from the file")
 		if tc.setup != nil {

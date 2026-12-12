@@ -17,8 +17,33 @@ version bump moves the block under the new version heading.
   a `rooms:` entry (before and after in the [config reference](/reference/config/#rooms)). The
   first `lever apply` restarts the broker.
 
+- **Workers and spawned agents run on Lever's own podman runtime; the manager stays on scion.** The
+  broker, `lever stop`, `lever doctor` and `lever attach` route every worker and spawned agent to
+  podman, with its record in `.lever-state/runtime/agents.json` and its home in
+  `~/.lever/agents/<project>/<name>/home` in the VM. Until the one-time move of the existing
+  agents off scion has run (it ships with the next package, at `lever up`), every worker and
+  spawned agent lifecycle verb (start, resume, stop, suspend, recycle, purge, spawn, destroy, new
+  session, session switch, wake) answers 503 with reason `busy` and "run `lever up` to finish the
+  upgrade", and the new doctor row *agents moved off scion* fails. There is no way back.
+- **A state directory inside the tree turns workers and spawned agents off**: the records file
+  would be manager-writable. Every worker verb then fails with a message that says so; the
+  manager is unaffected.
+
 ### Changed
 
+- **A worker's task may be 96 KiB.** It travels in the agent's start file, not on scion's command
+  line, so the 15 KiB budget now holds only for the manager's `prompt_file`. `task_file`,
+  `--task-file` and a spawn's brief are capped at 96 KiB; a long brief is the agent's task as
+  typed and is no longer written to `.lever/brief.md`.
+- **`lever attach NAME` to a worker or spawned agent is `podman exec … tmux attach`** in the jail,
+  with no hub token staged.
+- **Workers hold no hub token**: the hub-token watch, its `op=hub-token` heals and doctor's
+  *agent hub tokens* row cover the manager only. The heals for a worker's stranded created
+  container and the hub's start and stop claims are gone, as is the refusal of a worker record on
+  an unqualified image name (podman runs the record's image with `--pull=never`). A worker in
+  phase `error` resumes on a plain resume.
+- **Recycle, purge and destroy delete the worker's container, home, ticket and record** through
+  the podman runtime; the workspace is kept as before.
 - **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
   only if one room holds both. A worker always shares a room with the manager, and so does an
   agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs

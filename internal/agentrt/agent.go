@@ -506,6 +506,16 @@ var ErrAgentListTooLarge = errors.New("the hub's agent list is too large for lev
 	"Run lever up --fresh --keep-conversation for the manager's record, or lever worker purge NAME --force for a worker's; " +
 	"see the troubleshooting quick table in the operations guide")
 
+// ErrMigrationPending is wrapped by every worker and spawned agent
+// lifecycle verb while the one-time move of their homes off scion has not
+// finished: a start then would make an empty home beside the one still to
+// be moved. `lever up` finishes it.
+var ErrMigrationPending = errors.New("the agents' move off scion has not finished; run `lever up` to finish the upgrade")
+
+// ErrAgentBusy is wrapped by a lifecycle verb that found another host
+// process holding the agent's lifecycle lock. Nothing was changed.
+var ErrAgentBusy = errors.New("another lifecycle operation holds the agent")
+
 // ErrDeleteUnconfirmed is wrapped by Delete when scion exits 0 for a delete the
 // hub accepted (202) but whose completion scion's own wait (about three
 // minutes) never saw: the record may still be there, or still be deleting.

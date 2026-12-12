@@ -115,7 +115,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			// itself needs nothing of it.
 			var attachArgs []string
 			if !noAttach {
-				if attachArgs, err = prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, project, detachOthers); err != nil {
+				if attachArgs, err = prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, app.Name, project, detachOthers); err != nil {
 					return err
 				}
 			}

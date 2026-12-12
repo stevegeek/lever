@@ -329,16 +329,11 @@ type DispatchConfig struct {
 	// start until the operator's next apply clears it. A record that cannot
 	// be written latches this broker in memory instead. nil ⇒ in memory only.
 	LatchScionConfig func(worker string, mounts []string) error
-	// ContainerStranded reports whether podman lists the worker's container as
-	// created in an earlier guest boot (jail.ContainerStrandedCreated): a guest
-	// killed between podman's create and start leaves one that nothing starts.
-	// A running record over it reads as running with its container down.
-	// nil ⇒ a created container is a start under way.
-	ContainerStranded func(ctx context.Context, worker string) (bool, error)
-	// RemoveStranded removes the worker's container when ContainerStranded
-	// holds for it (jail.RemoveStrandedCreated), so the hub can release the
-	// claims the stranded start left. nil ⇒ such a resume is refused for retry.
-	RemoveStranded func(ctx context.Context, worker string) (bool, error)
+	// MigrationPending reports whether the one-time move of the workers and
+	// spawned agents off scion is still to finish (podmanrt's records file
+	// gate). While it is, or when it cannot be read, every worker and agent
+	// lifecycle verb answers 503 (migrationReady). nil ⇒ no gate (tests).
+	MigrationPending func() (bool, error)
 	// HubTokens heals an agent whose scion hub token expired, governed by
 	// AutoReenrol. nil ⇒ no watch.
 	HubTokens HubTokenHealer
@@ -506,8 +501,7 @@ type Broker struct {
 	// scionConfigLatched is the latch when LatchScionConfig could not
 	// record it: it holds until this broker exits.
 	scionConfigLatched atomic.Bool
-	containerStranded  func(ctx context.Context, worker string) (bool, error)
-	removeStranded     func(ctx context.Context, worker string) (bool, error)
+	migrationPending   func() (bool, error)
 	recycleRate        *rateWindow // recycles per worker
 	reenrolEvents      chan string
 	reenrolNow         func() time.Time
@@ -704,8 +698,7 @@ func New(c Config) *Broker {
 		liveContainers:      d.LiveContainers,
 		mountsSeen:          map[string]string{},
 		latchScionConfig:    d.LatchScionConfig,
-		containerStranded:   d.ContainerStranded,
-		removeStranded:      d.RemoveStranded,
+		migrationPending:    d.MigrationPending,
 		recycleRate:         newRateWindow(recycleRateLimit),
 		reenrolEvents:       make(chan string, reenrolQueueDepth),
 		reenrolNow:          time.Now,

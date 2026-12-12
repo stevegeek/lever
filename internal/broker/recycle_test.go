@@ -301,7 +301,7 @@ func TestWorkerRecycle_badTaskOrInstructionsDeleteNothing(t *testing.T) {
 	if rec := callWorker(t, b, "/worker/recycle", `{"worker":"worker","task":"--model=x"}`, "test-manager"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("flag-shaped task: status = %d, want 400", rec.Code)
 	}
-	big := strings.Repeat("a", 17*1024)
+	big := strings.Repeat("a", agentrt.MaxTaskBytes+1)
 	if rec := callWorker(t, b, "/worker/recycle", `{"worker":"worker","task":"`+big+`"}`, "test-manager"); rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized task: status = %d, want 413", rec.Code)
 	}

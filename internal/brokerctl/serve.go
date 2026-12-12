@@ -357,22 +357,41 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	// Authenticates against the dev-auth-off hub with the controller PAT
 	// apply mints.
 	sc := HostScionClient(patRetryRunner{r: jr, load: controllerPAT(st)}, st, app.Scion.AgentRole)
-	d.Runtime = sc
+	instanceID, err := st.EnsureInstanceID()
+	if err != nil {
+		return broker.DispatchConfig{}, err
+	}
+	// The manager on scion, every worker and spawned agent on podman.
+	rt, pr, err := HostRuntime(app, st, jr, env.JailUID, sc, instanceID)
+	if err != nil {
+		return broker.DispatchConfig{}, err
+	}
+	d.Runtime = rt
+	if pr == nil {
+		// The records file would be manager-writable: every worker verb
+		// answers ErrWorkersOff, and the hooks below that reach a worker
+		// stay nil (fail closed).
+		slog.Warn("workers and spawned agents are off", "why", ErrWorkersOff.Error())
+	}
 	// Worker tickets go to the guest runtime dir over the jail runner, never
 	// into the tree the manager mounts.
 	d.Tickets = jailTicketStager{jr}
-	// A destroy backs up the agent's conversation first.
-	d.BackupConversation = agentConversationBackup(app, st, jr, jailMount, version)
-	// The agents loop backs up each spawned agent's conversation daily.
-	d.DailyBackup = agentDailyBackup(app, st, jr, jailMount, version)
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
-	// Workers' named sessions live on the host, never in the tree.
-	if !StateInsideTree(app, st) {
-		d.Sessions = WorkerSessions(app, st, jr, jailMount, version)
+	if pr != nil {
+		// The migration gate: no worker verb until the agents' homes have
+		// moved off scion (package 7 of stage 2 writes "done").
+		d.MigrationPending = pr.MigrationPending
+		// A destroy backs up the agent's conversation first.
+		d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
+		// The agents loop backs up each spawned agent's conversation daily.
+		d.DailyBackup = agentDailyBackup(app, st, jr, pr.HomeDir, version)
+		// Workers' named sessions live on the host, never in the tree.
+		d.Sessions = WorkerSessions(app, st, jr, pr.HomeDir, version)
+		// A recycle, purge or destroy deletes the record, container, home
+		// and ticket.
+		d.Purge = jailWorkerPurger{rt: pr, project: jailMount}
 	}
-	// A recycle deletes the record and ticket like `lever worker purge`.
-	d.Purge = jailWorkerPurger{sc: sc, r: jr, project: jailMount}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
 	}
@@ -393,36 +412,45 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.LiveContainers = func(ctx context.Context) (map[string]string, error) {
 		return liveAgentContainers(ctx, jr, filepath.Base(jailMount))
 	}
-	d.ContainerStranded = func(ctx context.Context, worker string) (bool, error) {
-		return jail.ContainerStrandedCreated(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
-	}
-	d.RemoveStranded = func(ctx context.Context, worker string) (bool, error) {
-		return jail.RemoveStrandedCreated(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
-	}
-	// Expired agent hub tokens are read in each agent's container and reset
-	// with `scion reset-auth` under the controller PAT.
+	// The manager's expired hub token is read in its container and reset
+	// with `scion reset-auth` under the controller PAT. Workers hold none.
 	d.HubTokens = hubTokenHealer{probe: jail.AgentProbe{R: jr}, sc: sc, project: jailMount}
 	// Worker resume meets the same pre-role record hazard as the manager's
 	// (broker.DispatchConfig.VerifyAgentRole).
 	hc := &hubapi.Client{T: newPATRetryJailCurl(jr, scion.DefaultHubEndpoint, controllerPAT(st))}
 	projectKey := filepath.Base(jailMount)
+	// Only the manager has a hub record with a role; a podman agent has
+	// none to check.
 	d.VerifyAgentRole = func(ctx context.Context, agent string) error {
+		if agent != app.Name {
+			return nil
+		}
 		return hubapi.VerifyAgentRole(ctx, sc.RolesSupported, hc, projectKey, agent)
 	}
-	// /msg/list cuts the controller's fleet-wide feed to one agent and needs
-	// the hub's agent id to attribute events.
+	// /msg/list cuts the event feed to one agent and needs its id: the
+	// hub's for the manager, the record's for a podman agent.
 	d.ResolveAgentID = func(ctx context.Context, agentSlug string) (string, error) {
-		return hc.AgentID(ctx, projectKey, scion.DefaultHubEndpoint, agentSlug)
+		if agentSlug == app.Name {
+			return hc.AgentID(ctx, projectKey, scion.DefaultHubEndpoint, agentSlug)
+		}
+		if pr == nil {
+			return "", ErrWorkersOff
+		}
+		rec, ok, err := pr.Record(agentSlug)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fmt.Errorf("no record for agent %q", agentSlug)
+		}
+		return rec.ID, nil
 	}
 	// With shared folders or templates configured, no worker or spawned
 	// agent starts or resumes while the running manager lacks the mounts
 	// that keep it from swapping a folder or a workspace for a link.
 	d.SharedGuard = sharedGuard(app, jr, jailMount)
-	// A resume is refused when the worker's record holds a shared mount the
-	// config does not grant (broker.refuseStaleShares). With a folder
-	// configured a failed read refuses the resume; with none, only a record
-	// holding a /shared mount is refused and a failed read is ignored.
-	readVolumes := func(ctx context.Context, agent string) ([]agentrt.VolumeMount, error) {
+	// The manager's hub record volumes, for its gone-directory check.
+	readHubVolumes := func(ctx context.Context, agent string) ([]agentrt.VolumeMount, error) {
 		agents, err := hc.Agents(ctx, projectKey, scion.DefaultHubEndpoint)
 		if err != nil {
 			return nil, err
@@ -465,7 +493,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// The record's mounts when the manager has no container, for the
 		// gone-directory check.
 		RecordVolumes: func(ctx context.Context, _, agent string) ([]jail.Mount, error) {
-			vols, err := readVolumes(ctx, agent)
+			vols, err := readHubVolumes(ctx, agent)
 			if err != nil {
 				return nil, err
 			}
@@ -478,10 +506,16 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	}
 	managerDeps.GuestBoot = GuestBootFor(app, st, jr)
 	d.EnsureManager = managerLifecycle(app, managerDeps)
-	if len(app.SharedFolders) > 0 {
-		d.RecordVolumes = readVolumes
-	} else {
-		d.LeftoverShareVolumes = readVolumes
+	// A resume is refused when the worker's record holds a shared mount the
+	// config does not grant (broker.refuseStaleShares). With a folder
+	// configured a failed read refuses the resume; with none, only a record
+	// holding a /shared mount is refused and a failed read is ignored.
+	if pr != nil {
+		if len(app.SharedFolders) > 0 {
+			d.RecordVolumes = pr.Volumes
+		} else {
+			d.LeftoverShareVolumes = pr.Volumes
+		}
 	}
 	return d, nil
 }

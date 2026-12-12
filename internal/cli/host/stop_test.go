@@ -72,10 +72,12 @@ const twoWorkersYAML = scratchWorkerYAML + "  - name: idle\n    dir: workers/idl
 const stopFleetJSON = `[{"slug":"demo","phase":"running"},{"slug":"scratch","phase":"running"},` +
 	`{"slug":"idle","phase":"suspended"},{"slug":"stray","phase":"running"}]`
 
-// TestStopSuspendsRunningWorkers: a worker left running across the power-off
-// comes back in phase error and does not resume, so stop suspends every
-// configured running worker. Suspended and undeclared agents are left alone.
-// Worker-pass failures only warn.
+// TestStopSuspendsRunningWorkers: stop suspends the manager on scion, then
+// runs the worker pass on the split runtime. Workers run on podman: a hub
+// record of a worker is not one of them and is never suspended through scion
+// (before the first `lever up` there is no podman side at all). Worker-pass
+// failures only warn. suspendRunningWorkers itself is
+// TestSuspendRunningWorkersReportsInConfigOrder.
 func TestStopSuspendsRunningWorkers(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -85,10 +87,10 @@ func TestStopSuspendsRunningWorkers(t *testing.T) {
 		alsoOut  string // a second line the output must contain, when set
 	}{
 		{
-			name:     "running worker suspended after the manager",
+			name:     "a hub worker record is not suspended through scion",
 			scripts:  map[string]string{"scion suspend": "ok", argvScionList: stopFleetJSON},
-			wantArgv: []string{"list", "suspend demo", "list", "suspend scratch"},
-			wantOut:  `worker "scratch" suspended`,
+			wantArgv: []string{"list", "suspend demo", "list"},
+			wantOut:  `stopped`,
 		},
 		{
 			name:     "list fails",
@@ -101,15 +103,8 @@ func TestStopSuspendsRunningWorkers(t *testing.T) {
 			name: "manager suspend fails",
 			// The extra list checks whether the record was already suspended.
 			scripts:  map[string]string{"scion suspend scratch": "ok", argvScionList: stopFleetJSON},
-			wantArgv: []string{"list", "suspend demo", "list", "list", "suspend scratch"},
+			wantArgv: []string{"list", "suspend demo", "list", "list"},
 			wantOut:  "warning: scion suspend failed",
-			alsoOut:  `worker "scratch" suspended`,
-		},
-		{
-			name:     "worker suspend fails",
-			scripts:  map[string]string{"scion suspend demo": "ok", argvScionList: stopFleetJSON},
-			wantArgv: []string{"list", "suspend demo", "list", "suspend scratch"},
-			wantOut:  `warning: scion suspend of worker "scratch" failed`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -397,7 +392,7 @@ func TestSuspendRunningWorkersReportsInConfigOrder(t *testing.T) {
 	if strings.Contains(got, "\x1b") {
 		t.Fatalf("an escape sequence reached the output: %q", got)
 	}
-	if !strings.Contains(got, `warning: scion suspend of worker "second" failed`) || strings.Contains(got, `"asleep"`) {
+	if !strings.Contains(got, `warning: suspend of worker "second" failed`) || strings.Contains(got, `"asleep"`) {
 		t.Fatalf("unexpected output:\n%s", got)
 	}
 }

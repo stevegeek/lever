@@ -98,8 +98,7 @@ func (b *Broker) handleOperatorWorkerList(w http.ResponseWriter, r *http.Request
 	names := b.workers.names()
 	out := WorkerListResponse{Workers: make([]WorkerListEntry, 0, len(names))}
 	for _, name := range names {
-		stranded := func() bool { return b.strandedCreated(r.Context(), name) }
-		e := workerListEntry(name, bySlug[name], bySlug[name].Slug == name, stranded)
+		e := workerListEntry(name, bySlug[name], bySlug[name].Slug == name)
 		e.QueuedMessages = b.queue.count(name)
 		out.Workers = append(out.Workers, e)
 	}
@@ -107,19 +106,15 @@ func (b *Broker) handleOperatorWorkerList(w http.ResponseWriter, r *http.Request
 	writeJSON(w, out)
 }
 
-// workerListEntry reads a running record over a created container as down
-// when stranded (nil = not asked) says podman created it in an earlier guest
-// boot (T0314, T0320): a guest kill between create and start leaves one, and only a
-// resume recovers it. stranded runs only for that shape of record.
-func workerListEntry(name string, a agentrt.Agent, found bool, stranded func() bool) WorkerListEntry {
+// workerListEntry is one worker's row of the operator's list.
+func workerListEntry(name string, a agentrt.Agent, found bool) WorkerListEntry {
 	e := WorkerListEntry{Name: name, Phase: PhaseNone, ActivitySource: WorkerActivitySource}
 	if !found {
 		e.IdleAtPrompt = new(bool)
 		return e
 	}
 	e.Phase = agentrt.PhaseLabel(a.Phase)
-	if agentrt.RunningContainerDown(e.Phase, a.ContainerStatus) ||
-		(e.Phase == agentrt.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") && stranded != nil && stranded()) {
+	if agentrt.RunningContainerDown(e.Phase, a.ContainerStatus) {
 		e.Phase = PhaseRunningContainerDownToken
 	}
 	e.Activity = agentrt.ActivityLabel(a.Activity)
@@ -158,7 +153,7 @@ func idleAtPrompt(phase, activity string) *bool {
 // operatorWorker decodes an operator worker request into req and resolves
 // its worker. The manager is not a worker here: `lever up` owns it.
 func (b *Broker) operatorWorker(w http.ResponseWriter, r *http.Request, verb string, req any, name func() string) (WorkerSpec, bool) {
-	if err := decodeBody(w, r, jailBodyLimit, req); err != nil {
+	if err := decodeBody(w, r, workerBodyLimit, req); err != nil {
 		b.audit("worker", operatorActor, "deny", verb+": bad body")
 		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
 		return WorkerSpec{}, false

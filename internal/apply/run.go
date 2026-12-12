@@ -2670,6 +2670,11 @@ const maxCredentialBytes = 64 << 10
 // defaultReadCred reads a credential file, refusing group- or world-accessible
 // and oversized files: defence in depth for the credential projected into agent
 // containers.
+// ReadCredential reads the subscription credential file as the credential
+// step does (0600 or tighter, bounded, trimmed). The podman runtime reads it
+// at every start of a subscription-mode agent.
+func ReadCredential(path string) (string, error) { return defaultReadCred(path) }
+
 func defaultReadCred(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {

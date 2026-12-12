@@ -135,15 +135,6 @@ func (b *Broker) healLapse(ctx context.Context, cn string) {
 		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
 		return
 	}
-	agents, err := b.runtime.List(hctx, b.instanceProject)
-	if err != nil {
-		b.audit("reenrol", cn, "error", "natural lapse: list: "+err.Error())
-		return
-	}
-	if a := agentrt.FindAgent(agents, slug); rewritableImage(a) {
-		b.audit("reenrol", cn, "deny", rewritableImageRefusal(spec, a))
-		return
-	}
 	if err := stage(hctx); err != nil {
 		b.audit("reenrol", cn, "error", err.Error())
 		return
@@ -290,10 +281,6 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		return "", false
 	}
 	if isWorker {
-		if rewritableImage(rec) {
-			b.audit("reenrol", cn, "deny", rewritableImageRefusal(spec, rec))
-			return "", false
-		}
 		if err = b.checkScionConfig(ctx); err != nil {
 			b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
 			return "", false
@@ -322,18 +309,22 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		}
 		defer release()
 	}
-	switch phase {
-	case agentrt.PhaseRunning:
+	// A worker's resume of any stopped shape is one form: podman starts a
+	// record in phase error again on a plain resume, and podmanrt's agent
+	// lock keeps another host process out meanwhile. The manager is still on
+	// scion, where only resume --force recovers phase error.
+	switch {
+	case phase == agentrt.PhaseRunning:
 		verb = "suspend+resume"
 		if err = b.runtime.Suspend(ctx, slug, b.instanceProject); err == nil {
 			err = b.runtime.Resume(ctx, slug, b.instanceProject)
 		}
-	case agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted:
-		verb = "resume"
-		err = b.runtime.Resume(ctx, slug, b.instanceProject)
-	case agentrt.PhaseError:
+	case phase == agentrt.PhaseError && !isWorker:
 		verb = "resume --force"
 		err = b.runtime.ResumeForce(ctx, slug, b.instanceProject)
+	case resumes:
+		verb = "resume"
+		err = b.runtime.Resume(ctx, slug, b.instanceProject)
 	default:
 		b.audit("reenrol", cn, "error", "natural lapse detected but agent "+slug+" is in phase "+phase+" — not bounceable, run `lever up`")
 		return "", false

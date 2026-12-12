@@ -30,6 +30,20 @@ version bump moves the block under the new version heading.
   `lever agent destroy --stop` does, conversation backup and `on_destroy` included
   (`on_deadline: destroy`, in the background; a failed one is tried again 10 minutes later). The audit log has a line for each. A restore is a new spawn with a new
   deadline.
+- **A spawn's brief may be 64 KiB.** A brief past scion's command line (about 15 KiB) is written
+  into the new workspace as `.lever/brief.md`, with the skill and before the start, and the agent's
+  task tells it to read that file. Over ssh, from `lever agent spawn --task-file` and from a
+  restore.
+- **`spawn --obtain TOOL.OP,...`** grants a new agent only some of its template's `obtain`, so one
+  template serves runs that need different tools. The choice is fixed in the agent's record at
+  spawn, kept across broker restarts, and kept by a restore; an entry the template does not grant
+  is refused (`bad-obtain`). On `lever agent spawn` and remote-verb `spawn`.
+- **`fetch NAME`** (remote-verb, and `lever agent fetch`) writes a tar of a spawned agent's
+  `results/`: from its workspace while it lives, from its workspace archive once destroyed. The
+  broker reads it host-side through the handle on the directory spawn created, sends directories
+  and regular files only, never a link, and bounds it (64 MiB, 10,000 entries, 16 levels:
+  `results-too-large`; none: `no-results`). An ssh key fetches only the agents it spawned.
+  `list --json` shows `report: true` once `results/report.json` exists.
 - **`list --json` shows `deadline`, `on_deadline` and `waiting_since`** for each agent, in
   `lever agent list` and over ssh (remote-verb), where `waiting_since` is new: the broker's own
   record of when the agent began waiting at its prompt.
@@ -43,10 +57,9 @@ version bump moves the block under the new version heading.
   12: `lever apply` now raises a stored 12 to 100 as `lever-admin` (scion's admin limits route),
   and warns about any other value below 100, which it leaves alone. A test ties the number to the
   scion pin, so the next bump re-checks it.
-- **The ssh brief limit is documented as it is.** The docs said a remote-verb spawn's brief may be
-  64 KiB. Lever reads that much, but the brief is the agent's task on scion's command line, which
-  holds about 15 KiB, so a longer one was refused with a generic answer. The docs now say so, and
-  the refusal says why (`task-too-long`), as does a flag-shaped brief (`bad-task`).
+- **The ssh brief limit.** The docs said a remote-verb spawn's brief may be 64 KiB, but a brief past
+  scion's command line (about 15 KiB) was refused with a generic answer. It now goes into the
+  workspace as a file (see Added), and a flag-shaped brief's refusal says why (`bad-task`).
 
 ## [1.0.0-beta.16] - 2026-12-07
 

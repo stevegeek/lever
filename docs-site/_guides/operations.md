@@ -283,11 +283,10 @@ restrict,command="/usr/local/bin/lever agent remote-verb --config /srv/lever/lev
   own name.
 - `--config` is the instance's `lever.yaml`, because a forced command starts in the home directory.
 
-The caller then sends one of these commands. The brief of a spawn goes on stdin. Lever reads at
-most 64 KiB of it, but the brief becomes the agent's task on scion's command line, which holds
-about 15 KiB (15,360 bytes, each `'` counting 4): a longer brief is refused with `task-too-long`.
-Put long standing instructions in the template's `instructions_file`, or write the material to a
-file the agent can reach and keep the brief short.
+The caller then sends one of these commands. The brief of a spawn goes on stdin, at most 64 KiB.
+A brief that fits scion's command line (about 15 KiB, each `'` counting 4) is the agent's task, as
+typed; a longer one is written into the new workspace as `.lever/brief.md`, with the skill, before
+the start, and the agent's task tells it to read that file first.
 
 ```console
 $ ssh lever-host spawn session --memory 8GiB PR 412: fix the flaky test < brief.md
@@ -303,9 +302,10 @@ $ ssh lever-host restore s-k3f7qa --memory 16GiB < /dev/null
 $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 ```
 
-The whole grammar is `spawn TEMPLATE [--memory SIZE] [LABEL...]`, `destroy NAME [--stop]`,
-`suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
-`restore NAME [--memory SIZE] [LABEL...]` and `archive-delete NAME`. Each answer is one JSON line, with `ok`, and on a refusal
+The whole grammar is `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...]`,
+`destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
+`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME` and `fetch NAME`. Each answer but a
+fetch's is one JSON line, with `ok`, and on a refusal
 `reason`, `error` and `exit` (the process exits with the same code, as `lever agent` does). A
 refusal's `error` is a fixed sentence per reason: the broker's own text, which can name other
 agents and host paths, stays in its audit log. Words
@@ -319,7 +319,24 @@ and `memory_bytes`, each template's `memory_sizes` and `memory_default`, and the
 each agent's `waiting_since` (while it waits at its prompt, as the broker last saw it; the agent
 reports its own activity, so take it as a hint that it has finished) and, for a template with
 `max_runtime`, its `deadline` and `on_deadline` (the broker's own record). A start or resume past
-the deadline is refused with `past-deadline`. Nothing the caller sends reaches a shell or a flag.
+the deadline is refused with `past-deadline`, and `report: true` once the agent has written
+`results/report.json`. Nothing the caller sends reaches a shell or a flag.
+
+`--obtain` grants the new agent only some of its template's `obtain`, named `tool.op` as the
+template lists them (`--obtain web.search,github.read`); an entry the template does not grant is
+refused with `bad-obtain`. The choice is kept in the agent's record: a broker restart keeps it, and
+a restore of the agent keeps it too. So one template can serve runs that need different tools.
+
+`fetch NAME` writes a tar of the agent's `results/` directory to stdout: of a live agent from its
+workspace, of a destroyed one from its workspace archive (with `on_destroy: archive`). It sends
+directories and regular files only, never a link, at most 64 MiB, 10,000 entries and 16 levels
+(`results-too-large`); no `results/` is `no-results`. A refusal before the tar is one JSON line as
+for every verb; a stream cut short exits non-zero. Results come back with no credential of the
+agent's and nothing the agent pushes:
+
+```console
+$ ssh lever-host fetch s-k3f7qa < /dev/null > results.tar
+```
 
 What the key may do:
 
@@ -332,6 +349,7 @@ What the key may do:
 - list, restore and delete only the archives of agents it spawned, from a template still listed. A
   restore goes into the old agent's template, counts as a spawn (the same caps, rate limits and
   memory budget) and is recorded as the key's; it keeps the old label unless one is given;
+- fetch the results of only the agents it spawned, live or destroyed, from a template still listed;
 - run at most 4 commands at once, each for at most 10 minutes.
 
 The key works through the broker's operator socket, on the host. Within those bounds it acts with

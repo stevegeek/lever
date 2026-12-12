@@ -52,6 +52,10 @@ var remoteBriefTimeout = 60 * time.Second
 // caller that hangs up does not stop it).
 var remoteDeadline = 10 * time.Minute
 
+// remoteFetchMax bounds a fetch's tar: the broker's results limit plus the
+// tar's own headers and padding.
+const remoteFetchMax = 80 << 20
+
 // remoteSlots bounds the runs of one key at once: each holds a slot, a
 // flock on <state>/remote-verb/<as>.<n>.lock.
 const remoteSlots = 4
@@ -59,9 +63,12 @@ const remoteSlots = 4
 // remoteNameRE is a template or agent name (config's nameRE).
 var remoteNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// remoteGrantRE is one --obtain entry: a tool name, a dot, an operation.
+var remoteGrantRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.[A-Za-z0-9_*:/-]{1,64}$`)
+
 // remoteGrammar is the whole grammar, for refusals.
-const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
-	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME"
+const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
+	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout)"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
 // text per reason, since the broker's own text is written for the operator
@@ -87,9 +94,15 @@ func remoteRefusal(reason string) string {
 	case broker.ReasonRunning:
 		return "the agent is running: destroy it with --stop"
 	case broker.ReasonTaskTooLong:
-		return "the brief is too long: it must fit scion's 15 KiB task budget (each ' counts 4 bytes); put the rest in a file or the template's instructions_file"
+		return "the brief is past 64 KiB: put standing instructions in the template's instructions_file"
 	case broker.ReasonBadTask:
 		return "the brief starts like a command-line flag: start it with a word"
+	case broker.ReasonNoResults:
+		return "the agent left no results/ directory"
+	case broker.ReasonResultsTooLarge:
+		return "the results are past the fetch limits (64 MiB, 10,000 entries, 16 levels)"
+	case broker.ReasonBadObtain:
+		return "an --obtain entry is not one of the template's grants"
 	case broker.ReasonPastDeadline:
 		return "the agent is past its template's max_runtime: destroy it"
 	case broker.ReasonNoArchive:
@@ -106,12 +119,13 @@ func remoteRefusal(reason string) string {
 
 // remoteVerb is one parsed caller command.
 type remoteVerb struct {
-	verb     string // spawn, destroy, suspend, resume, list, archives, restore, archive-delete
-	template string // spawn
-	label    string // spawn, restore
-	memory   string // spawn, restore; "" for the default
-	name     string // destroy, suspend, resume, restore, archive-delete
-	stop     bool   // destroy
+	verb     string   // spawn, destroy, suspend, resume, list, archives, restore, archive-delete
+	template string   // spawn
+	label    string   // spawn, restore
+	memory   string   // spawn, restore; "" for the default
+	obtain   []string // spawn; nil for the template's whole obtain
+	name     string   // destroy, suspend, resume, restore, archive-delete
+	stop     bool     // destroy
 }
 
 // parseRemoteVerb parses the caller's command line. Words are separated by
@@ -167,7 +181,27 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 		if err := name("template", w[1]); err != nil {
 			return remoteVerb{}, err
 		}
-		if err := sizeAndLabel(w[2:]); err != nil {
+		rest := w[2:]
+		// --obtain comes after --memory, if any, and before the label.
+		at := 0
+		if len(rest) >= 2 && rest[0] == "--memory" {
+			at = 2
+		}
+		if len(rest) > at && rest[at] == "--obtain" {
+			if len(rest) < at+2 {
+				return remoteVerb{}, errors.New("--obtain needs a list, such as github.read,web.search")
+			}
+			for _, g := range strings.Split(rest[at+1], ",") {
+				if !remoteGrantRE.MatchString(g) {
+					return remoteVerb{}, fmt.Errorf("--obtain entry %q is not TOOL.OP", g)
+				}
+				v.obtain = append(v.obtain, g)
+			}
+			rest = append(append([]string{}, rest[:at]...), rest[at+2:]...)
+		} else if len(rest) > at && strings.HasPrefix(rest[at], "--obtain") {
+			return remoteVerb{}, errors.New("write --obtain LIST, with a space, after the template and any --memory SIZE")
+		}
+		if err := sizeAndLabel(rest); err != nil {
 			return remoteVerb{}, err
 		}
 		v.template = w[1]
@@ -176,6 +210,11 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			return remoteVerb{}, err
 		}
 		if err := sizeAndLabel(w[2:]); err != nil {
+			return remoteVerb{}, err
+		}
+		v.name = w[1]
+	case v.verb == "fetch" && len(w) == 2:
+		if err := name("agent", w[1]); err != nil {
 			return remoteVerb{}, err
 		}
 		v.name = w[1]
@@ -294,6 +333,9 @@ type remoteAgent struct {
 	// the broker's own record. Absent without max_runtime.
 	Deadline   time.Time `json:"deadline,omitzero"`
 	OnDeadline string    `json:"on_deadline,omitempty"`
+	// Report: its workspace holds results/report.json (the agent's claim
+	// that it is done; fetch reads it).
+	Report bool `json:"report,omitempty"`
 }
 
 func newAgentRemoteVerbCmd() *cobra.Command {
@@ -451,7 +493,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			return fail(err, broker.ReasonBadRequest, exitWorkerRefused)
 		}
 		var resp broker.SpawnResponse
-		if err := post(broker.PathOperatorAgentSpawn, broker.SpawnRequest{Template: v.template, Task: brief, Label: v.label, Memory: v.memory, By: by}, &resp); err != nil {
+		if err := post(broker.PathOperatorAgentSpawn, broker.SpawnRequest{Template: v.template, Task: brief, Label: v.label, Memory: v.memory, Obtain: v.obtain, By: by}, &resp); err != nil {
 			return err
 		}
 		res.OK, res.Name, res.Phase = true, safeToken(resp.Name), safeToken(resp.Phase)
@@ -526,6 +568,32 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			return err
 		}
 		res.OK, res.Freed = true, resp.Freed
+	case "fetch":
+		// Live or destroyed, an agent the caller spawned from a template it
+		// may still use; the broker checks the spawner again.
+		res.Name = v.name
+		var all broker.AgentListResponse
+		if err := operatorGet(ctx, sock, broker.PathOperatorAgentList+"?all=1&registry=1", &all); err != nil {
+			return brokerFail(err, broker.PathOperatorAgentList)
+		}
+		mine := false
+		for _, a := range all.Agents {
+			mine = mine || a.Name == v.name && a.CreatedBy == by && slices.Contains(templates, a.Template)
+		}
+		if !mine {
+			return fail(errors.New(remoteRefusal(broker.ReasonNotSpawned)), broker.ReasonNotSpawned, exitWorkerRefused)
+		}
+		// The answer is the tar itself; a refusal before it is one JSON
+		// line as for every verb. A stream cut short exits non-zero after
+		// the bytes already sent.
+		if _, err := operatorPostStream(ctx, sock, broker.PathOperatorAgentFetch, broker.FetchRequest{Name: v.name, By: by}, cmd.OutOrStdout(), remoteFetchMax); err != nil {
+			var ref *operatorRefusal
+			if errors.As(err, &ref) {
+				return brokerFail(err, broker.PathOperatorAgentFetch)
+			}
+			return cli.WithExitCode(fmt.Errorf("agent remote-verb: fetch %s: the stream was cut short", v.name), 1)
+		}
+		return nil
 	case "list":
 		list, err := registry(true)
 		if err != nil {
@@ -556,7 +624,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				if _, ok := broker.ParseMemorySize(a.Memory); ok {
 					ra.Memory, ra.MemoryBytes = a.Memory, a.MemoryBytes
 				}
-				ra.WaitingSince = a.WaitingSince
+				ra.WaitingSince, ra.Report = a.WaitingSince, a.Report
 				if a.OnDeadline == broker.OnDeadlineStop || a.OnDeadline == broker.OnDeadlineDestroy {
 					ra.Deadline, ra.OnDeadline = a.Deadline, a.OnDeadline
 				}

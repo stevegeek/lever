@@ -30,6 +30,11 @@ type ChatConfig struct {
 	// inside the tree: sends go out unrecorded and no lever message can be
 	// verified.
 	SentLedgerDir string
+	// StoreDir is the message store (msgstore): web chat posts, agents'
+	// replies, read marks and delivery results. "" means the state
+	// directory is inside the tree: there is no web chat, and every
+	// /operator/chat/ route answers 503.
+	StoreDir string
 }
 
 // chatRepeatGrace is how long a verified message still verifies for the same

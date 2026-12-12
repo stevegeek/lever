@@ -50,6 +50,10 @@ const (
 	directiveNoticeMarker = "[lever: operator directive notice]"
 	managerMarker         = "[lever: from the manager]"
 	operatorNoteMarker    = "[lever: operator note]"
+	// webChatMarkerFormat names the login and the tier the broker derived
+	// for a web chat post. message_verify answers both from the ledger
+	// kind, never from this line.
+	webChatMarkerFormat = "[lever: web chat from %s (%s)]"
 )
 
 // markerLike matches what a reader could take for a lever marker or a scion

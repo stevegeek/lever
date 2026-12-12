@@ -47,6 +47,10 @@ func (s State) ChatVerified() string { return filepath.Join(s.Dir, "chat-verifie
 // (sentledger): written and read by the broker only.
 func (s State) SentLedger() string { return filepath.Join(s.Dir, "sent-ledger") }
 
+// MsgStore is the broker's message store (msgstore), one log per room:
+// written and read by the broker only.
+func (s State) MsgStore() string { return filepath.Join(s.Dir, "msgstore") }
+
 // AgentLedger is the broker's record of messages agents were authorized to
 // send to contacts (agentledger): written and read by the broker only.
 func (s State) AgentLedger() string { return filepath.Join(s.Dir, "agent-ledger") }

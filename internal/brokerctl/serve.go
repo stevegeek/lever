@@ -244,6 +244,9 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
+		// The message store holds what a person sees and what was posted
+		// in their name, so an agent must not be able to write it.
+		cfg.Chat.StoreDir = st.MsgStore()
 		// Token usage is host-side too: an agent that could write it could
 		// rewrite what its calls cost.
 		cfg.Usage = broker.UsageConfig{Dir: st.UsageLedger()}

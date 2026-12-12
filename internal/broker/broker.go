@@ -534,6 +534,15 @@ type Broker struct {
 	verifyMissRate *rateWindow // verify calls that match no record
 	chatUses       *chatUses
 	sent           *sentRecord
+	// store is the message store, opened on first use (chatStore); web
+	// posts queue for delivery in webQueue (chatdeliver.go), and chatLocks
+	// holds one mutex per room for the idempotency check of a send.
+	store     *chatStore
+	webQueue  webQueues
+	chatLocks sync.Map // room id -> *sync.Mutex
+	// chatPing is the events stream's keep-alive (chatPingDefault when
+	// zero); a field so tests need not wait 20 s.
+	chatPing time.Duration
 
 	agentMsgs   AgentMessagesConfig
 	agentLedger *agentRecord
@@ -698,6 +707,7 @@ func New(c Config) *Broker {
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
 		chatUses:  newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:      &sentRecord{dir: c.Chat.SentLedgerDir},
+		store:     &chatStore{dir: c.Chat.StoreDir},
 		agentMsgs: c.AgentMessages.withDefaults(), agentLedger: &agentRecord{dir: c.AgentMessages.LedgerDir},
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},

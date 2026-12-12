@@ -327,7 +327,7 @@ func TestDecorateConfigWiresVerification(t *testing.T) {
 	app.Remote = config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{{Login: "Me@Example.com"}}}
 	cfg, st := decorateForTest(t, app, "v1")
 	c := cfg.Chat
-	if c.LedgerPath != st.ChatLedger() || c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() {
+	if c.LedgerPath != st.ChatLedger() || c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() || c.StoreDir != st.MsgStore() {
 		t.Fatalf("chat config = %+v", c)
 	}
 	if q := cfg.MessageQueue; q.Dir != st.MessageQueue() || q.MaxMessages != config.DefaultQueueMaxMessages || q.MaxBytes != config.DefaultQueueMaxBytes || q.Expiry != config.DefaultQueueExpiry {

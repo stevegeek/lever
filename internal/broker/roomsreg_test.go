@@ -257,19 +257,23 @@ func TestNoRoomsTableRefusesAll(t *testing.T) {
 // sendersOutsideRooms are the only functions that may send to an agent
 // without a room check (plan section 3, row 9): the host operator's note,
 // directive notices, service-host notices and queue notices, plus the
-// /msg/send path and the queue's delivery, which run resolveMsgTarget, and
-// sendRecorded itself. A new caller fails this test until it is reviewed.
+// /msg/send path and the queue's delivery, which run resolveMsgTarget, the
+// web chat send and its delivery queue, which run chatRoom, and the send
+// primitives themselves. A new caller fails this test until it is reviewed.
 var sendersOutsideRooms = map[string]bool{
-	"handleOperatorNote":  true, // the host user's socket
-	"handleDirectiveSend": true,
-	"announceHostBack":    true,
-	"sendQueueNotice":     true,
-	"handleMsgSend":       true, // resolveMsgTarget
-	"deliverGuarded":      true, // resolveMsgTarget again at delivery (queuedDropReason)
-	"sendRecorded":        true, // the one wrapper of runtime.Message
+	"handleOperatorNote":     true, // the host user's socket
+	"handleDirectiveSend":    true,
+	"announceHostBack":       true,
+	"sendQueueNotice":        true,
+	"handleMsgSend":          true, // resolveMsgTarget
+	"deliverGuarded":         true, // resolveMsgTarget again at delivery (queuedDropReason)
+	"sendRecorded":           true, // beginSend then finishSend
+	"finishSend":             true, // the one caller of runtime.Message after a record
+	"handleOperatorChatSend": true, // chatRoom, then beginSend before the post is stored
+	"drainWeb":               true, // the web delivery queue: finishSend of posts chatRoom allowed
 }
 
-// Every call of sendRecorded, beginSend or runtime.Message in the broker's
+// Every call of sendRecorded, beginSend, finishSend or runtime.Message in the broker's
 // own code is in a function on the list.
 func TestSendersAreOnlyTheListedOnes(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -304,7 +308,7 @@ func TestSendersAreOnlyTheListedOnes(t *testing.T) {
 				if !ok {
 					return true
 				}
-				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "beginSend"
+				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "beginSend" || sel.Sel.Name == "finishSend"
 				if sel.Sel.Name == "Message" {
 					if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "runtime" {
 						sends = true

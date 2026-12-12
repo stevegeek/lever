@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -199,6 +200,53 @@ func TestSessionSwitchRoundTrip(t *testing.T) {
 	n := home.captures
 	if r := switchTo(t, b, "search-1"); r.code != 200 || home.captures != n {
 		t.Fatalf("same session: %+v captures %d", r, home.captures)
+	}
+}
+
+// A new session's first turn comes only from a task: a podman fresh start
+// carries no earlier task (scion replayed its last prompt.md, podman does
+// not). With neither --task-file nor a task_file the record is resumed with
+// no task, so Claude waits at its prompt and writes no transcript; the
+// request's task is the session's first turn.
+func TestSessionSwitchNewSessionTask(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, taskFile, want string
+	}{
+		{"request task", `"task":"look into the regression"`, "", "look into the regression"},
+		{"request task over task_file", `"task":"look into the regression"`, "start task", "look into the regression"},
+		{"task_file", "", "start task", "start task"},
+		{"none", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, rt, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
+			spec, _ := b.workers.get("worker")
+			spec.TaskPath = ""
+			if tc.taskFile != "" {
+				spec.TaskPath = filepath.Join(t.TempDir(), "task.md")
+				if err := os.WriteFile(spec.TaskPath, []byte(tc.taskFile+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b.workers.put(spec)
+			home.transcript = "{\"conv\":\"first\"}\n"
+			body := `{"worker":"worker","session":"s2"`
+			if tc.body != "" {
+				body += "," + tc.body
+			}
+			rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionSwitch, body+"}")
+			if rec.Code != 200 {
+				t.Fatalf("switch: %d %s", rec.Code, rec.Body)
+			}
+			if tc.want == "" {
+				if len(rt.resumeTasks) != 0 || len(rt.resumed) != 1 {
+					t.Fatalf("no task: resumed %v tasks %q; want one resume with no task", rt.resumed, rt.resumeTasks)
+				}
+				return
+			}
+			if len(rt.resumeTasks) != 1 || rt.resumeTasks[0] != tc.want {
+				t.Fatalf("tasks %q, want %q", rt.resumeTasks, tc.want)
+			}
+		})
 	}
 }
 

@@ -728,6 +728,41 @@ func TestResumeModes(t *testing.T) {
 	}
 }
 
+// A resume after a stop with no task starts a fresh session with no task:
+// the start's task is not kept and replayed (scion replayed its prompt.md),
+// so such a session takes no first turn until a task or a message comes.
+// A new worker session needs its task passed to ResumeTask.
+func TestFreshResumeCarriesNoEarlierTask(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.Start(ctx, startOpts("worker")); err != nil {
+		t.Fatal(err)
+	}
+	if sf := lastStart(t, g); sf.Task != "do the thing" {
+		t.Fatalf("start: %+v", sf)
+	}
+	if err := r.Stop(ctx, "worker", ""); err != nil {
+		t.Fatal(err)
+	}
+	g.reset()
+	if err := r.Resume(ctx, "worker", ""); err != nil {
+		t.Fatal(err)
+	}
+	if sf := lastStart(t, g); sf != (StartFile{V: 1, Mode: ModeFresh, Model: "claude-x", Instructions: "be good"}) {
+		t.Fatalf("resume after stop with no task: %+v; want fresh with no task", sf)
+	}
+	if err := r.Stop(ctx, "worker", ""); err != nil {
+		t.Fatal(err)
+	}
+	g.reset()
+	if err := r.ResumeTask(ctx, "worker", "", "the new session's task"); err != nil {
+		t.Fatal(err)
+	}
+	if sf := lastStart(t, g); sf.Mode != ModeFresh || sf.Task != "the new session's task" {
+		t.Fatalf("resume after stop with a task: %+v", sf)
+	}
+}
+
 func TestResumeRunning(t *testing.T) {
 	r, g, _ := verbRuntime(t)
 	ctx := context.Background()

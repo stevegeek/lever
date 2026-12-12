@@ -436,7 +436,8 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
   conversation it had before its first switch is saved as `default`), and puts the session it goes
   to alone in its home. A stored session is continued (the suspended record resumes with `claude --continue`,
   which takes the only transcript there); a new name starts a new session from an empty home, with
-  the `--task-file` task, else the worker's `task_file`, as `new-session` does. It takes 10 to 30
+  the `--task-file` task, else the worker's `task_file`, as `new-session` does; with neither,
+  Claude waits at its prompt for a message and the session has no transcript yet. It takes 10 to 30
   seconds, like `new-session`, and a long resumed session re-reads its history (compaction bounds
   it as usual).
 - **What a switch separates, and what it does not.** The sessions' records are kept apart: a stored

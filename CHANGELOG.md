@@ -127,6 +127,11 @@ version bump moves the block under the new version heading.
   line, so the 15 KiB budget now holds only for the manager's `prompt_file`. `task_file`,
   `--task-file` and a spawn's brief are capped at 96 KiB; a long brief is the agent's task as
   typed and is no longer written to `.lever/brief.md`.
+- **A fresh start with no task has no task.** A resume after a stop, `lever worker new-session` and
+  a `session switch` to a new session with no `--task-file` and no `task_file` start Claude with no
+  first turn: it waits at its prompt, writing no transcript, until a message comes. Scion replayed
+  the worker's last task there; podman keeps no task between starts. Give `--task-file` for a
+  session that should start working.
 - **`lever attach NAME` to a worker or spawned agent is `podman exec … tmux attach`** in the jail,
   with no hub token staged.
 - **Workers hold no hub token**: the hub-token watch, its `op=hub-token` heals and doctor's

@@ -547,7 +547,12 @@ echo "      | first transcript: ${first:-(none)}"
 # moves the transcripts fails here, not silently in a switch.
 checkx "the worker's transcript is at ~/.claude/projects/<project>/<uuid>.jsonl" \
 	'[[ "$first" =~ ^/home/scion/\.claude/projects/[^/]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$ ]]'
-checkx "switch to a new session" 'WS switch worker stack-s2 | tee "$WORK/ws1.log" | grep -q "running on session stack-s2"'
+# A new session's first turn is its task: with no --task-file and no
+# task_file it starts with none, Claude waits at its prompt and writes no
+# transcript (scion replayed the worker's last task; podman does not).
+S2MK="stack-e2e-s2-task-$$"
+echo "Say $S2MK, then wait." > "$WORK/s2-task.md"
+checkx "switch to a new session with a task" 'WS switch worker stack-s2 --task-file "$WORK/s2-task.md" | tee "$WORK/ws1.log" | grep -q "running on session stack-s2"'
 # Read whole before testing: under pipefail a reader that quits early
 # (head, grep -q) fails the writer with SIGPIPE.
 WS export worker default > "$WORK/ws-default.jsonl"
@@ -556,6 +561,7 @@ checkx "the new session's home does not hold it" '! wt | grep -qxF "$first"'
 for _ in $(seq 90); do [ -n "$(wt)" ] && break; sleep 2; done
 second=$(wt | head -1)
 checkx "the new session has its own transcript" '[ -n "$second" ] && [ "$second" != "$first" ]'
+checkx "the new session's task is its first turn" '[ -n "$second" ] && waitfor 30 "WK grep -q -- $S2MK \"$second\""'
 checkx "switch back to default" 'WS switch worker default | tee "$WORK/ws2.log" | grep -q "running on session default"'
 checkx "the home holds default's transcript again" 'wt | grep -qxF "$first"'
 checkx "and not stack-s2's" '! wt | grep -qxF "$second"'
@@ -837,19 +843,25 @@ say "agents spawned over ssh (the forced command)"
 # refusal exits non-zero, so its line is captured before it is matched
 # (pipefail).
 RV() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as e2e 2>/dev/null); }
-# A brief past scion's command line (T2011): it goes into the workspace.
+# A brief past scion's command line (T2011): it travels whole as the task
+# in the agent's start file (up to 96 KiB), not as a workspace file.
 # No trailing whitespace: the brief is read trimmed.
+# startjson <agent>: the start file the host staged for its last start,
+# read in the guest from the agent's start (ticket) directory.
+startjson() { G sh -c 'cat "/run/user/$(id -u)/lever/tickets/$1/start.json"' _ "$1"; }
 python3 -c 'print(("Say hello, then wait. " * 1000).strip(), end="")' > "$WORK/longbrief.md"
 rj=$(RV "spawn session e2e over ssh" < "$WORK/longbrief.md")
 echo "      | $rj" | cut -c1-300
 S3=$(printf '%s' "$rj" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "the key spawns an agent ($S3)" '[[ "$S3" =~ ^s-[a-z2-7]{6}$ ]]'
 checkx "it is recorded as created by ssh:e2e" 'LA list | grep -E "^$S3 .* ssh:e2e " >/dev/null'
-checkx "its 22 KiB brief is in its workspace as .lever/brief.md" 'cmp -s "$WORK/longbrief.md" "$INST/workspace/sessions/$S3/.lever/brief.md"'
+checkx "its 22 KiB brief reached its start file as its task" \
+	'startjson "$S3" | python3 -c "import json,sys; t=json.load(sys.stdin).get(\"task\",\"\"); b=open(sys.argv[1]).read(); sys.exit(0 if len(b) > 20000 and t == b else 1)" "$WORK/longbrief.md"'
+checkx "and is not written to its workspace" '[ ! -e "$INST/workspace/sessions/$S3/.lever/brief.md" ]'
 checkx "an --obtain the template does not grant is refused" 'o=$(RV "spawn session --obtain db.read x" < "$WORK/brief.md"); [[ "$o" == *"\"reason\":\"bad-obtain\""* ]]'
 checkx "fetch with no results/ is refused" 'o=$(RV "fetch $S3" </dev/null); [[ "$o" == *"\"reason\":\"no-results\""* ]]'
 mkdir -p "$INST/workspace/sessions/$S3/results" && echo '{"e2e":true}' > "$INST/workspace/sessions/$S3/results/report.json"
-ln -s ../.lever/brief.md "$INST/workspace/sessions/$S3/results/brief-link"
+ln -s report.json "$INST/workspace/sessions/$S3/results/brief-link"
 checkx "list --json shows its report" 'RV "list --json" </dev/null | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"report\") else 1)" "$S3"'
 RV "fetch $S3" </dev/null > "$WORK/fetch-live.tar"
 checkx "the key fetches its results as a tar" 'tar -xOf "$WORK/fetch-live.tar" results/report.json | grep -q e2e'

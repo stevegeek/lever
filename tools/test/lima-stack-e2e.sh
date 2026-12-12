@@ -457,8 +457,8 @@ checkx "the manager spawns a sealed agent ($Z1)" '[[ "$Z1" =~ ^z-[a-z2-7]{6}$ ]]
 checkx "its hub record has message mode owner" \
 	'hubbody "/api/v1/agents?projectId=$PROJ" | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin).get(\"agents\",[]) if x.get(\"slug\")==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"messageMode\")==\"owner\" else 1)" "$Z1"'
 checkx "its skill says messaging is off" 'grep -q "Messaging is off for you" "$INST/workspace/sealed/$Z1/.claude/skills/lever-agent/SKILL.md"'
-checkx "the broker refuses the manager's message to it" '[[ "$(mgr msg send e2e-probe --to "$Z1")" == *"messaging off"* ]]'
-checkx "the manager may not read its inbox" '[[ "$(mgr msg list --worker "$Z1")" == *"messaging off"* ]]'
+checkx "the broker refuses the manager's message to it (it is in no room)" '[[ "$(mgr msg send e2e-probe --to "$Z1")" == *"none you share a room with"* ]]'
+checkx "the manager may not read its inbox" '[[ "$(mgr msg list --worker "$Z1")" == *"unknown worker"* ]]'
 ZX() { X exec "lever--$Z1" "$@" 2>&1; }
 checkx "the broker refuses its message to the manager" '[[ "$(ZX lever-manager msg send e2e-probe --to user:manager)" == *"messaging is off"* ]]'
 zs=$(ZX scion message -- "@$NAME" e2e-sealed-probe); echo "      | $zs" | tail -2 | cut -c1-300

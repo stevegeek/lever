@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,6 +82,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			Skill:       skill,
 			IdleSuspend: t.IdleSuspend,
 			Sealed:      t.Messaging == config.MessagingNone,
+			Rooms:       slices.Clone(t.Rooms),
 			MaxRuntime:  t.MaxRuntime,
 			OnDeadline:  t.EffectiveOnDeadline(),
 		}

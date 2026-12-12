@@ -145,6 +145,10 @@ type TemplateSpec struct {
 	IdleSuspend time.Duration
 	// Sealed is messaging: none (AgentRecord.Sealed).
 	Sealed bool
+	// Rooms are the configured rooms every agent of the template is in
+	// (config Template.Rooms). Read at every check, so it follows the
+	// config the broker runs on.
+	Rooms []string
 	// MaxRuntime bounds an agent's life from its spawn (0: no bound), and
 	// OnDeadline is "stop" or "destroy" (AgentRecord.Deadline).
 	MaxRuntime time.Duration

@@ -377,14 +377,6 @@ func (a *App) OperatorAllowedSignersPath() string {
 	return filepath.Join(a.dir, a.Operator.AllowedSigners)
 }
 
-// WorkerToWorkerMessaging reports whether workers may message each other.
-func (a *App) WorkerToWorkerMessaging() bool {
-	if v := a.Broker.Messaging.WorkerToWorker; v != nil {
-		return *v
-	}
-	return true
-}
-
 // DirectivesEnabled reports whether the operator-directive channel is
 // active: without allowed_signers there is no key to verify a directive
 // against, so the channel stays off.

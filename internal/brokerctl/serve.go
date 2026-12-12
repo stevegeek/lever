@@ -311,7 +311,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d := broker.DispatchConfig{
 		Workers:         WorkerSpecs(app, jailMount, env.JailUID),
 		InstanceProject: jailMount,
-		WorkerToWorker:  app.WorkerToWorkerMessaging(),
+		Rooms:           RoomsConfig(app),
 		// The manager's bootstrap.json lives at <tree>/.lever; a worker's goes
 		// to the guest through Tickets.
 		AutoReenrol:         string(app.EffectiveAutoReenrol()),
@@ -332,6 +332,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// Closed-internet agents dial the host-alias IP; otherwise the alias
 		// hostname (the cert's DNS SAN).
 		BrokerURL: workerBrokerURL(cmp.Or(env.HostAliasIP, be.HostToolAlias()), app.EffectiveJailPort()),
+	}
+	if err := checkRooms(d.Rooms); err != nil {
+		return broker.DispatchConfig{}, err
 	}
 	if caPEM, err := os.ReadFile(st.CACert()); err == nil {
 		d.BrokerCAPEM = string(caPEM)

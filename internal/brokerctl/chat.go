@@ -29,16 +29,6 @@ func ChatConfigured(app *config.App) bool {
 	return app.RemoteEnabled() && len(app.Remote.AllowedUsers) > 0
 }
 
-// WebSenders is the envelope sender of every remote sign-in, or none when
-// remote access is off. Only ConfigHash reads it, so a change to
-// allowed_users still restarts the broker; verification no longer does.
-func WebSenders(app *config.App) []string {
-	if !app.RemoteEnabled() {
-		return nil
-	}
-	return app.Remote.WebSenders()
-}
-
 // StateInsideTree reports whether the state directory is the tree or inside
 // it, by real path or by file identity (fsutil.InsideByIdentity), which also
 // sees case aliases, firmlinks and bind mounts of the tree. A state directory

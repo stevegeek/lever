@@ -22,6 +22,7 @@ import (
 	"github.com/stevegeek/lever/internal/cap/token"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -214,8 +215,11 @@ type DispatchConfig struct {
 	// InstanceProject is the single scion project (-g) of the manager and
 	// all workers.
 	InstanceProject string
-	// WorkerToWorker enables worker→worker messaging; default false (deny).
-	WorkerToWorker bool
+	// Rooms is the host config the rooms table is built from
+	// (brokerctl.RoomsConfig). Two agents may message each other only if
+	// they share a room. Its Manager must be the manager's slug: a broker
+	// whose table cannot be built refuses every message between agents.
+	Rooms rooms.Config
 	// VerifyAgentRole refuses to RESUME a worker whose hub record stores no
 	// role while the installed scion resolves that to full hub authority
 	// (hubapi.VerifyAgentRole). The role is immutable and `scion resume`
@@ -449,7 +453,9 @@ type Broker struct {
 	instanceProject string
 	managerSlug     string // the manager's scion agent slug (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
-	workerToWorker  bool
+	// rooms decides who may message whom (roomsreg.go); nil refuses every
+	// message between agents.
+	rooms *rooms.Table
 
 	// workerLocks serialises the read-phase-then-act paths of one worker:
 	// two at once would both read "suspended" and both resume, or a bounce
@@ -659,8 +665,7 @@ func New(c Config) *Broker {
 		directives: newDirectiveStore(pe.Directives, pe.PersistDirectives, c.Log),
 		apiKey:     llm.APIKey, oauthFile: llm.OAuthTokenFile, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
 		runtime: d.Runtime, workers: workers, brokerCAPEM: d.BrokerCAPEM, brokerURL: d.BrokerURL,
-		instanceProject: d.InstanceProject, workerToWorker: d.WorkerToWorker,
-		verifyRole: d.VerifyAgentRole, resolveAgentID: d.ResolveAgentID, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
+		instanceProject: d.InstanceProject, verifyRole: d.VerifyAgentRole, resolveAgentID: d.ResolveAgentID, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
 		recordVolumes: d.RecordVolumes, leftoverShareVolumes: d.LeftoverShareVolumes, sharedGuard: d.SharedGuard,
 		ensureManager: d.EnsureManager,
 		liveAttempts:  defaultLiveAttempts, liveInterval: defaultLiveInterval, liveSettle: d.LiveSettle,
@@ -702,6 +707,7 @@ func New(c Config) *Broker {
 		spawnRate:  newRateWindow(managerSpawnRateLimit), inheritedUnsettled: inherited,
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
+	b.rooms = b.newRooms(d.Rooms)
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions
 		b.sessions = &sc

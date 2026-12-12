@@ -129,11 +129,10 @@ func (m EgressMode) valid() bool {
 	return m == "" || m == EgressOpen || m == EgressClosed
 }
 
-// Messaging is the broker's message-routing policy, not capability grants:
-// identities come from mTLS, recipients from config.
+// Messaging is the broker's message-routing settings, not capability
+// grants: identities come from mTLS, and who may message whom from rooms
+// (App.Rooms, Template.Rooms). It refuses unknown keys (UnmarshalYAML).
 type Messaging struct {
-	// WorkerToWorker permits worker-to-worker sends; unset means allowed.
-	WorkerToWorker *bool `yaml:"worker_to_worker"`
 	// Queue bounds the broker's queue of messages to agents that are not
 	// running. The json tag keeps it out of brokerctl.ConfigHash while
 	// unset.

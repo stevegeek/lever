@@ -15,6 +15,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/chatledger"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -60,7 +61,7 @@ func verifyBroker(t *testing.T, entries []chatledger.Entry, opts ...verifyOpt) *
 	ids := map[string]string{"assistant": chatManagerID, "scratch": chatScratchID}
 	cfg := testConfig(t, withAudit(f.audit), withManager("manager", "assistant"), withRuntime(f.rt, msgWorkers...),
 		func(c *Config) {
-			c.Dispatch.WorkerToWorker = true
+			c.Dispatch.Rooms.Named = []rooms.Named{{Name: "pair", Members: []string{"scratch", "worker"}}}
 			c.Chat = ChatConfig{LedgerPath: f.ledger, UsedPath: f.used, SentLedgerDir: f.sent}
 			c.Dispatch.ResolveAgentID = func(_ context.Context, slug string) (string, error) {
 				if id, ok := ids[slug]; ok {

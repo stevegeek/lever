@@ -220,11 +220,14 @@ and tokens can never name another agent.
 - **Delegating to spawned agents.** A `delegate` grant's `to` may name `template:<name>`: it holds
   for each active agent of that template, though the manager's holds only for those it spawned,
   and a spawned agent's only for its own spawner's.
-- **Messaging between agents.** With `messaging.worker_to_worker` (on by default), a spawned agent
-  messages, and is messaged by, only the agents of its own spawner: the operator's agents form one
-  group, the manager's another, and each ssh key's its own. Configured workers message each other
-  as before. A template with `messaging: none` seals its agents: they message no one, not even the
-  manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
+- **Messaging between agents.** Two agents may message each other only if they share a room
+  ([`rooms`](/reference/config/#rooms)). Every worker shares one with the manager, and so does an
+  agent the manager spawned while its template lists `manager` in `spawners`; an agent the operator
+  or an ssh key spawned has none. Spawned agents reach each other only through a room their
+  template names, and that room holds every agent of the template, whoever spawned it, so the
+  operator's and the manager's agents of one template can talk. Workers that should talk need a
+  `rooms` entry: nothing is shared by default. A template with `messaging: none` seals its agents:
+  they are in no room and message no one, not even the manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
   read their inbox. Lever also starts
   them in scion's message mode `owner`, so `scion message` between them and other agents is refused
   by the hub too, and the web page cannot chat with them. Use it for agents that report through a
@@ -548,7 +551,7 @@ refused: start it first.
   never drops what a sender was told is queued.
 - **What is dropped, and who is told.** A message is dropped, never delivered, when it expires,
   when its sender may no longer reach the recipient at delivery (revoked, removed, purged or recycled since, or a config
-  change such as `worker_to_worker: false`), when the recipient was destroyed, purged or recycled
+  change that removed the room they shared), when the recipient was destroyed, purged or recycled
   since (its queue is bound to that life of the name, not to the name), or when its send failed
   after it began, or was under way while the broker stopped (it may have arrived, so it is not sent
   twice; the messages behind it wait in order). A message sent whose file the broker could

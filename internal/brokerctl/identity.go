@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -19,8 +20,10 @@ import (
 func ConfigHash(app *config.App) string {
 	// A marshal failure yields "", a guaranteed mismatch (restart).
 	//
-	// VerifiedChat and WebSenders derive from the remote block, which the
+	// VerifiedChat and Rooms derive in part from the remote block, which the
 	// broker otherwise ignores: changing allowed_users must bounce it too.
+	// Rooms is the rooms table's whole config input (RoomsConfig), so a
+	// running broker never decides a message on rooms it no longer has.
 	//
 	// Optional groups (AgentMessages, Files, ManagerClaude, SharedFolders,
 	// ManagerReadOnly, a worker's claude_settings and after_compact_note)
@@ -39,7 +42,7 @@ func ConfigHash(app *config.App) string {
 		Templates       []config.Template `json:",omitempty"`
 		Scion           config.ScionConfig
 		VerifiedChat    bool
-		WebSenders      []string              `json:",omitempty"`
+		Rooms           rooms.Config
 		AgentMessages   *agentMessagesStamp   `json:",omitempty"`
 		Files           *filesStamp           `json:",omitempty"`
 		ManagerClaude   *wire.Claude          `json:",omitempty"`
@@ -49,7 +52,7 @@ func ConfigHash(app *config.App) string {
 		// MemoryBudget derives from memory and the manager's limit, which
 		// are not hashed otherwise: a change must reach the broker.
 		MemoryBudget int64 `json:",omitempty"`
-	}{app.Broker, app.Workers, app.Templates, app.Scion, ChatConfigured(app), WebSenders(app), agentMessagesStampOf(app), filesStampOf(app), app.ManagerClaude(),
+	}{app.Broker, app.Workers, app.Templates, app.Scion, ChatConfigured(app), RoomsConfig(app), agentMessagesStampOf(app), filesStampOf(app), app.ManagerClaude(),
 		app.SharedFolders, app.Manager.ReadOnly, app.Manager.DailyReset, memoryBudget(app)})
 }
 

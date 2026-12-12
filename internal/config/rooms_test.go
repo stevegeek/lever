@@ -110,3 +110,27 @@ func TestValidateRoomsRefusesSealedAlone(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// worker_to_worker was replaced by rooms: either value fails the load and
+// the error points at rooms:, and any other unknown key fails too. queue
+// still loads.
+func TestMessagingRemovedKeyFailsTheLoad(t *testing.T) {
+	with := func(messaging string) string {
+		return strings.Replace(templateBase, "broker:\n", "broker:\n  messaging: "+messaging+"\n", 1)
+	}
+	for name, tc := range map[string]struct{ messaging, want string }{
+		"worker_to_worker true":  {"{worker_to_worker: true}", "worker_to_worker was removed"},
+		"worker_to_worker false": {"{worker_to_worker: false}", "worker_to_worker was removed"},
+		"beside queue":           {"{queue: {max_messages: 5}, worker_to_worker: false}", "list them in rooms:"},
+		"unknown key":            {"{grove_to_grove: true}", `broker.messaging has unknown key "grove_to_grove"`},
+		"not a map":              {"[queue]", "broker.messaging must be a map"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rejectNoHost(t, with(tc.messaging), tc.want)
+		})
+	}
+	app := loadTemplates(t, with("{queue: {max_messages: 5}}"))
+	if q := app.Broker.Messaging.Queue; q == nil || q.MaxMessages != 5 {
+		t.Fatalf("queue = %+v", q)
+	}
+}

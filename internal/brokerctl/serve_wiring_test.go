@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,8 +99,8 @@ func TestDecorateConfigWiresConfigDerivedFields(t *testing.T) {
 	if cfg.ConfigHash != ConfigHash(app) {
 		t.Errorf("ConfigHash = %q, want ConfigHash(app) %q", cfg.ConfigHash, ConfigHash(app))
 	}
-	if !cfg.Dispatch.WorkerToWorker {
-		t.Error("WorkerToWorker = false, want true (default)")
+	if !reflect.DeepEqual(cfg.Dispatch.Rooms, RoomsConfig(app)) || cfg.Dispatch.Rooms.Manager != app.Name {
+		t.Errorf("Rooms = %+v, want RoomsConfig(app)", cfg.Dispatch.Rooms)
 	}
 	if cfg.Dispatch.AutoReenrol != "all" {
 		t.Errorf("AutoReenrol = %q, want %q (default)", cfg.Dispatch.AutoReenrol, "all")

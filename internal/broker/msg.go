@@ -7,14 +7,19 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
+// errUnknownRecipient is the one refusal for a recipient that does not
+// exist and for one the caller shares no room with, so a caller cannot
+// probe for names.
 var errUnknownRecipient = errors.New("unknown recipient")
 
 // msgTarget is a resolved, policy-approved message destination. Every target
@@ -27,6 +32,10 @@ type msgTarget struct {
 	recipientCN string
 	// relayFrom is the sending worker's slug, "" for the manager.
 	relayFrom string
+	// room is the room that permits the message (rooms.Table.Between),
+	// "" for a note to oneself. Stage 1 stores no agent-to-agent text, so
+	// it is only audited.
+	room string
 }
 
 // Lever's message markers. Every message goes through the host scion CLI
@@ -66,96 +75,103 @@ func relayedWorkerBody(slug, ref, body string) string {
 	return markedBody(fmt.Sprintf(relayMarkerFormat, slug), ref, body)
 }
 
-// resolveMsgTarget applies the messaging policy: identity-derived,
-// config-authoritative, default-deny. The error text is the deny reason.
+// resolveMsgTarget applies the messaging policy: the caller is its
+// certificate CN, the recipient one of the address forms, and the rooms
+// table decides (roomBetween). The error text is the deny reason.
 func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 	// The caller is a cert CN: a slug alias is not an identity.
 	callerCN, callerSlug, isManager, ok := b.identity(caller)
 	if !ok || callerCN != caller {
 		return msgTarget{}, fmt.Errorf("caller %q is not the manager or a declared worker", caller)
 	}
+	// A sealed agent learns only about itself: it is in no room.
 	if b.sealedAgent(callerCN) {
 		return msgTarget{}, errSealedCaller
 	}
-	// scion knows the manager by its slug, not its cert CN.
 	relayFrom := ""
 	if !isManager {
 		relayFrom = callerSlug
 	}
-	managerTarget := msgTarget{scionTo: "agent:" + b.managerSlug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: b.manager}
+	name := to
 	// scion refuses user-addressed sends from outside an agent container, so
 	// user:* is honoured only when it plainly means the manager; anything
 	// else is denied by name. A bare "user:" falls through to the
 	// unknown-recipient deny.
 	if who, ok := strings.CutPrefix(to, "user:"); ok && who != "" {
-		if _, _, toManager, known := b.identity(who); who == "manager" || (known && toManager) {
-			return managerTarget, nil
+		if _, _, toManager, known := b.identity(who); who != "manager" && (!known || !toManager) {
+			return msgTarget{}, fmt.Errorf("user-addressed recipient %q is not broker-routable (scion supports user messaging only inside agent containers); message the manager agent instead", to)
 		}
-		return msgTarget{}, fmt.Errorf("user-addressed recipient %q is not broker-routable (scion supports user messaging only inside agent containers); message the manager agent instead", to)
-	}
-	name := to
-	if rest, ok := strings.CutPrefix(to, "agent:"); ok && rest != "" {
+		name = b.managerSlug
+	} else if rest, ok := strings.CutPrefix(to, "agent:"); ok && rest != "" {
 		name = rest
 	}
-	cn, slug, toManager, known := b.identity(name)
-	switch {
-	case toManager:
-		return managerTarget, nil
-	case !isManager && caller != name && !b.workerToWorker:
-		// Before the unknown check, with one text for both, so a worker cannot
-		// probe for the names of peers it may not message.
-		return msgTarget{}, fmt.Errorf("recipient %q is not the manager or this worker (worker→worker messaging is disabled)", to)
-	case !known, isManager && !b.managerMayReach(cn), !isManager && caller != name && !b.peerMayReach(caller, cn):
-		return msgTarget{}, fmt.Errorf("%w %q", errUnknownRecipient, to)
-	case b.sealedAgent(cn):
-		// After every other deny, so only a caller that could otherwise
-		// reach it learns that it is sealed.
-		return msgTarget{}, fmt.Errorf("recipient %q has messaging off (its template sets messaging: none)", to)
+	// One text for an unknown name and for one the caller shares no room
+	// with, a sealed agent included: it is in no room.
+	cn, slug, _, known := b.identity(name)
+	if !known {
+		return msgTarget{}, unknownRecipient(to)
 	}
-	return msgTarget{scionTo: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn}, nil
+	room, ok := b.roomBetween(callerSlug, slug)
+	if !ok {
+		return msgTarget{}, unknownRecipient(to)
+	}
+	// scion knows the manager by its slug, not its cert CN.
+	return msgTarget{scionTo: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn, room: room}, nil
+}
+
+func unknownRecipient(to string) error {
+	return fmt.Errorf("%w %q: no such agent, or none you share a room with", errUnknownRecipient, to)
 }
 
 // errSealedCaller refuses every message from an agent whose template sets
 // messaging: none.
-var errSealedCaller = errors.New("messaging is off for this agent (its template sets messaging: none): it may message no one")
-
-// sealedAgent reports whether name is a spawned agent spawned sealed.
-func (b *Broker) sealedAgent(name string) bool {
-	rec, ok := b.workers.record(name)
-	return ok && rec.Sealed
-}
+var errSealedCaller = errors.New("messaging is off for this agent (its template sets messaging: none): it is in no room and may message no one")
 
 // managerAlias is taught to workers instead of the manager's slug or cert CN.
 const managerAlias = "user:manager"
 
 const msgRecipientCap = 16
 
-// msgRecipients is resolveMsgTarget's policy read the other way: it lists
-// only names the caller can already reach, all from config (never request
-// text). nil for a caller that is not an identity.
+// msgRecipients is resolveMsgTarget's policy read the other way: the
+// caller itself when it may write a note to itself, and the agents it
+// shares a room with (rooms.Table.Peers) that the broker can route to. It
+// lists only names the caller can already reach, never request text. nil
+// for a caller that is not an identity.
 func (b *Broker) msgRecipients(caller string) []string {
-	callerCN, _, isManager, ok := b.identity(caller)
-	if !ok || callerCN != caller || b.sealedAgent(callerCN) {
+	self, ok := b.party(caller)
+	if !ok || b.sealedAgent(caller) {
 		return nil
 	}
-	var workers []string
-	switch {
-	case isManager || b.workerToWorker:
-		for _, name := range b.workers.names() {
-			// Only agents that may be driven, and for the manager only the
-			// spawned agents it spawned.
-			if _, ok := b.workerSpec(name); !ok || (isManager && !b.managerMayReach(name)) || (!isManager && !b.peerMayReach(caller, name)) || b.sealedAgent(name) {
-				continue
+	toManager := false
+	var agents []string
+	if _, ok := b.roomBetween(self.Name, self.Name); ok && self.Name != b.managerSlug {
+		agents = append(agents, self.Name)
+	}
+	for _, p := range b.rooms.Peers(self) {
+		switch {
+		case p.Kind != rooms.KindAgent:
+		case p.Name == b.managerSlug:
+			toManager = true
+		default:
+			// A spawned agent whose template is gone is in a room with the
+			// operator but cannot be sent to (identity).
+			if _, _, _, ok := b.identity(p.Name); ok {
+				agents = append(agents, p.Name)
 			}
-			workers = append(workers, "agent:"+name)
 		}
-	default:
-		workers = []string{"agent:" + caller}
 	}
-	if isManager {
-		return append([]string{"agent:" + b.managerSlug}, workers...)
+	slices.Sort(agents)
+	out := []string{}
+	switch {
+	case self.Name == b.managerSlug:
+		out = append(out, "agent:"+b.managerSlug)
+	case toManager:
+		out = append(out, managerAlias)
 	}
-	return append([]string{managerAlias}, workers...)
+	for _, a := range agents {
+		out = append(out, "agent:"+a)
+	}
+	return out
 }
 
 func recipientsHint(addrs []string) string {
@@ -171,31 +187,40 @@ func recipientsHint(addrs []string) string {
 }
 
 // resolveListSubject resolves whose inbox caller may read, as an agent slug:
-// the manager its own or any worker's, a worker its own only. A project would
-// not scope anything: the hub scopes `scion notifications` to the controller
-// PAT's user, so the feed is fleet-wide whatever -g says.
+// the manager its own or that of an agent it shares a room with, a worker
+// its own only, and either only while the rooms table lets it write there
+// (roomBetween). A project would not scope anything: the hub scopes `scion
+// notifications` to the controller PAT's user, so the feed is fleet-wide
+// whatever -g says.
 func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
-	if caller == b.manager {
-		if worker == "" {
-			return b.managerSlug, nil
-		}
-		if _, ok := b.workerSpec(worker); !ok || !b.managerMayReach(worker) {
-			return "", fmt.Errorf("unknown worker %q", worker)
-		}
-		if b.sealedAgent(worker) {
-			// What a sealed agent sends a hub user lands in that inbox:
-			// handing it to the manager would be a message.
-			return "", fmt.Errorf("worker %q has messaging off (its template sets messaging: none)", worker)
-		}
-		return worker, nil
-	}
-	if _, ok := b.workerSpec(caller); !ok {
+	self, ok := b.party(caller)
+	if !ok {
 		return "", fmt.Errorf("caller %q is not the manager or a declared worker", caller)
 	}
-	if worker != "" {
+	isManager := self.Name == b.managerSlug
+	if worker != "" && !isManager {
 		return "", fmt.Errorf("a worker may only read its own inbox")
 	}
-	return caller, nil
+	if b.sealedAgent(caller) {
+		return "", errSealedCaller
+	}
+	if worker == "" {
+		if _, ok := b.roomBetween(self.Name, self.Name); !ok {
+			return "", fmt.Errorf("this agent shares no room with anyone, so it has no inbox to read")
+		}
+		return self.Name, nil
+	}
+	// What a sealed agent sends a hub user lands in its inbox: handing it to
+	// the manager would be a message, so a sealed agent (in no room) gets the
+	// unknown text too.
+	_, slug, _, known := b.identity(worker)
+	if !known {
+		return "", fmt.Errorf("unknown worker %q", worker)
+	}
+	if _, ok := b.roomBetween(self.Name, slug); !ok {
+		return "", fmt.Errorf("unknown worker %q", worker)
+	}
+	return slug, nil
 }
 
 func errText(err error) string {
@@ -338,7 +363,7 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "runtime error", http.StatusBadGateway)
 		return
 	}
-	b.audit("msg", caller, "allow", "send->"+tgt.scionTo, "kind", kind, "ref", ref)
+	b.audit("msg", caller, "allow", "send->"+tgt.scionTo, "kind", kind, "ref", ref, "room", tgt.room)
 	writeJSON(w, wire.MsgSendResponse{OK: true})
 }
 
@@ -415,20 +440,6 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 		kept[i] = agentrt.WorkerReported(e)
 	}
 	writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: kept})
-}
-
-// peerMayReach reports whether worker caller may message worker target
-// with worker_to_worker on: two configured workers may, as before; a
-// spawned agent only reaches, and is reached by, the agents of its own
-// spawner, so worker_to_worker never joins the agents of the operator, the
-// manager and an ssh key.
-func (b *Broker) peerMayReach(caller, target string) bool {
-	from, fromSpawned := b.workers.record(caller)
-	to, toSpawned := b.workers.record(target)
-	if !fromSpawned && !toSpawned {
-		return true
-	}
-	return fromSpawned && toSpawned && from.CreatedBy == to.CreatedBy
 }
 
 // managerMayReach reports whether the manager may message, drive or read

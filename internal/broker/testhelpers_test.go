@@ -27,6 +27,7 @@ import (
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
 	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // makeCSRForCN builds a PEM CSR for cn and discards the private key: the broker
@@ -106,6 +107,14 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 	}
 	for _, o := range opts {
 		o(&cfg)
+	}
+	// brokerctl always sets the rooms config; a fixture that does not gets
+	// the manager and its declared workers, and no configured room.
+	if cfg.Dispatch.Rooms.Manager == "" {
+		cfg.Dispatch.Rooms.Manager = cmp.Or(cfg.Identity.ManagerSlug, cfg.Identity.ManagerIdentity)
+		for _, w := range cfg.Dispatch.Workers {
+			cfg.Dispatch.Rooms.Workers = append(cfg.Dispatch.Rooms.Workers, w.Name)
+		}
 	}
 	return cfg
 }
@@ -298,25 +307,56 @@ func runningFleet() *fakeRuntime {
 	return &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: agents}}
 }
 
+// withPair puts the msgWorkers workers, scratch and worker, in one
+// configured room, "pair", when paired; otherwise each is only in its room
+// with the manager.
+func withPair(paired bool) configOpt {
+	if !paired {
+		return func(*Config) {}
+	}
+	return withRooms(rooms.Named{Name: "pair", Members: []string{"scratch", "worker"}})
+}
+
+// withRooms sets the configured rooms; testConfig adds the manager and the
+// declared workers.
+func withRooms(named ...rooms.Named) configOpt {
+	return func(c *Config) { c.Dispatch.Rooms.Named = named }
+}
+
+// setRooms rebuilds b's rooms table with named as the configured rooms, as
+// a broker restarted on a changed config would have it.
+func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
+	t.Helper()
+	c := rooms.Config{Manager: b.managerSlug, Named: named}
+	for _, n := range b.workers.names() {
+		if !b.workers.spawned(n) {
+			c.Workers = append(c.Workers, n)
+		}
+	}
+	tbl, err := rooms.New(c, spawnedRegistry{b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.rooms = tbl
+}
+
 // msgBroker deliberately makes the manager cert CN ("manager") and the
 // manager's scion slug ("assistant", the app name) differ: with CN == slug,
 // routing to agent:<CN> passes by coincidence where scion would answer `Agent
 // "manager" not found in project`. No runtime is wired: it serves the pure
-// target-resolution tests.
-func msgBroker(t *testing.T, g2g bool) *Broker {
+// target-resolution tests. paired puts the two workers in one room.
+func msgBroker(t *testing.T, paired bool) *Broker {
 	t.Helper()
-	return New(testConfig(t, withManager("manager", "assistant"), withRuntime(nil, msgWorkers...),
-		func(c *Config) { c.Dispatch.WorkerToWorker = g2g }))
+	return New(testConfig(t, withManager("manager", "assistant"), withRuntime(nil, msgWorkers...), withPair(paired)))
 }
 
 // newMsgTestBroker is msgBroker with a fakeMsgRuntime wired and the audit
 // output captured in the returned buffer.
-func newMsgTestBroker(t *testing.T, g2g bool) (*Broker, *fakeMsgRuntime, *bytes.Buffer) {
+func newMsgTestBroker(t *testing.T, paired bool) (*Broker, *fakeMsgRuntime, *bytes.Buffer) {
 	t.Helper()
 	var buf bytes.Buffer
 	rt := &fakeMsgRuntime{WorkerRuntime: runningFleet()}
-	b := New(testConfig(t, withAudit(&buf), withManager("manager", "assistant"), withRuntime(rt, msgWorkers...),
-		func(c *Config) { c.Dispatch.WorkerToWorker = g2g }))
+	b := New(testConfig(t, withAudit(&buf), withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withPair(paired)))
 	return b, rt, &buf
 }
 

@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"github.com/stevegeek/lever/internal/provision/scionbin"
 )
 
 const templateBase = "name: app\nbackend: orbstack\ntree: ./tree\nmanager:\n  obtain: [{tool: db, op: read}]\n" +
@@ -81,9 +83,15 @@ func TestTemplateRefusals(t *testing.T) {
 		"named like a worker":        {strings.Replace(sessionTmpl, "name: session", "name: scratch", 1), "already the name"},
 		"prefix twice": {sessionTmpl + "  - name: other\n    prefix: s\n    dir_root: others\n    resources: {memory: 1GiB}\n    max_instances: 1\n    max_running: 1\n",
 			"both use the prefix"},
-		"past scion's cap": {strings.Replace(strings.Replace(sessionTmpl, "max_running: 2", "max_running: 11", 1), "max_instances: 4", "max_instances: 11", 1),
+		"past scion's cap": {strings.Replace(strings.Replace(sessionTmpl, "max_running: 2", "max_running: 99", 1), "max_instances: 4", "max_instances: 99", 1),
 			"scion's cap"},
-		"past the VM's memory": {"memory: 2560MiB\n" + sessionTmpl, "more than the VM's memory"},
+		"bad messaging":         {sessionTmpl + "    messaging: manager\n", "messaging"},
+		"max_runtime too short": {sessionTmpl + "    max_runtime: 1m\n", "max_runtime"},
+		"max_runtime too long":  {sessionTmpl + "    max_runtime: 1000h\n", "max_runtime"},
+		"max_runtime negative":  {sessionTmpl + "    max_runtime: -1h\n", "max_runtime"},
+		"bad on_deadline":       {sessionTmpl + "    max_runtime: 1h\n    on_deadline: suspend\n", "on_deadline"},
+		"on_deadline alone":     {sessionTmpl + "    on_deadline: destroy\n", "no max_runtime"},
+		"past the VM's memory":  {"memory: 2560MiB\n" + sessionTmpl, "more than the VM's memory"},
 		"default not a size": {strings.Replace(sessionTmpl, "resources: {memory: 2GiB}", "resources: {memory: 2GiB}\n    memory_sizes: [4GiB, 8GiB]", 1),
 			"must be one of memory_sizes"},
 	} {
@@ -98,6 +106,30 @@ func TestTemplateRefusals(t *testing.T) {
 }
 
 // A worker whose name has an instance's shape would share its CN.
+func TestTemplateMessagingAndDeadline(t *testing.T) {
+	tm, _ := loadTemplates(t, templateBase+sessionTmpl).TemplateByName("session")
+	if tm.Messaging != "" || tm.MaxRuntime != 0 || tm.EffectiveOnDeadline() != OnDeadlineStop {
+		t.Fatalf("defaults: %+v", tm)
+	}
+	tm, _ = loadTemplates(t, templateBase+sessionTmpl+"    messaging: none\n    max_runtime: 30m\n    on_deadline: destroy\n").TemplateByName("session")
+	if tm.Messaging != MessagingNone || tm.MaxRuntime.Minutes() != 30 || tm.EffectiveOnDeadline() != OnDeadlineDestroy {
+		t.Fatalf("%+v", tm)
+	}
+}
+
+// Ten more agents than scion's old cap of 12 fit now.
+func TestTemplateFitAllowsPastTheOldCap(t *testing.T) {
+	loadTemplates(t, templateBase+strings.Replace(strings.Replace(sessionTmpl, "max_running: 2", "max_running: 20", 1), "max_instances: 4", "max_instances: 20", 1))
+}
+
+// scionRunningCap is the hub's seeded max_agents_per_broker at one pin: a pin
+// bump must re-read pkg/hub/seed.go and move ScionRunningCapPin with it.
+func TestScionRunningCapFollowsThePin(t *testing.T) {
+	if scionbin.ReleasePin != ScionRunningCapPin {
+		t.Fatalf("the scion pin is %s but scionRunningCap was read at %s: re-read max_agents_per_broker's default in scion's pkg/hub/seed.go, then update both", scionbin.ReleasePin, ScionRunningCapPin)
+	}
+}
+
 func TestTemplateRefusesAWorkerShapedLikeAnInstance(t *testing.T) {
 	body := strings.Replace(templateBase, "name: scratch, dir: workers/scratch", "name: s-abcdef, dir: workers/s", 1)
 	rejectNoHost(t, body+sessionTmpl, "has the shape of an instance")

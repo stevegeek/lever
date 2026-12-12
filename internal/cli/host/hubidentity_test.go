@@ -57,6 +57,9 @@ type hiHub struct {
 	// scratchpadDefault is the hub's project default scratchpad, nil until
 	// lever-admin writes it.
 	scratchpadDefault *bool
+	// maxAgents is the hub's max_agents_per_broker default (0: the fake has
+	// no limits route, as an older scion).
+	maxAgents int64
 
 	// cache models the hub's email-to-user cache: an email keeps resolving to
 	// a row for N more assertions.
@@ -611,6 +614,22 @@ func (h *hiHub) handle(c hiCaller, method, raw string, body []byte) (int, []byte
 		h.runtime = str("runtime")
 		h.event("runtime %s by %s", h.runtime, me.ID)
 		return hiJSON(200, map[string]any{"detected": h.runtime, "configured": h.runtime, "available": true})
+
+	case method == http.MethodGet && p == "/api/v1/admin/limits":
+		if h.maxAgents == 0 {
+			return hiErr(404, "404 page not found")
+		}
+		return hiJSON(200, map[string]any{"items": []any{map[string]any{"id": "lim-1", "name": "max_agents_per_broker", "resourceType": "agent", "unit": "count",
+			"description": "d", "defaultValue": h.maxAgents, "system": true}}, "totalCount": 1})
+
+	case method == http.MethodPut && p == "/api/v1/admin/limits/lim-1":
+		if me.ID == devUserID || h.user(me.ID) == nil || h.user(me.ID).Role != "admin" {
+			return hiErr(403, "hub admin only")
+		}
+		v, _ := in["defaultValue"].(float64)
+		h.maxAgents = int64(v)
+		h.event("max_agents_per_broker %d by %s", h.maxAgents, me.ID)
+		return hiJSON(200, map[string]any{"id": "lim-1", "name": "max_agents_per_broker", "defaultValue": h.maxAgents})
 
 	case method == http.MethodPut && p == "/api/v1/admin/project-defaults":
 		if me.ID == devUserID || h.user(me.ID) == nil || h.user(me.ID).Role != "admin" {
@@ -2217,5 +2236,23 @@ func TestHubIdentityTurnsTheDefaultScratchpadOff(t *testing.T) {
 	refused.hub.down["PUT /api/v1/admin/project-defaults"] = http.StatusForbidden
 	if err := refused.step().run(context.Background()); err == nil || !strings.Contains(err.Error(), "project default scratchpad") {
 		t.Fatalf("refused write: err = %v", err)
+	}
+}
+
+// A hub seeded by an older scion holds max_agents_per_broker 12: apply raises
+// it to 100 as lever-admin, and leaves any other value alone.
+func TestHubIdentityRaisesTheOldRunningCap(t *testing.T) {
+	e := newHIEnv(t, hiRemoteApp(false))
+	e.hub.maxAgents = 12
+	e.mustRun()
+	admin := e.hub.byEmail(hubauth.AdminEmail)
+	if e.hub.maxAgents != 100 || admin == nil || !slices.Contains(e.hub.events, "max_agents_per_broker 100 by "+admin.ID) {
+		t.Fatalf("max_agents_per_broker = %d; events %q", e.hub.maxAgents, e.hub.events)
+	}
+	kept := newHIEnv(t, hiRemoteApp(false))
+	kept.hub.maxAgents = 40
+	kept.mustRun()
+	if kept.hub.maxAgents != 40 {
+		t.Fatalf("an admin's value was changed to %d", kept.hub.maxAgents)
 	}
 }

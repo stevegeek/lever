@@ -473,6 +473,21 @@ func (c *Client) RolesSupported(ctx context.Context) (bool, error) {
 	return strings.Contains(out, "--role"), nil
 }
 
+// MessageModeOwner is scion's message mode with no agent-to-agent edge: only
+// the agent's creator (lever's own hub identity) and project owners may
+// deliver to it, and it may deliver to no agent (scion's EvaluateSameProjectModes).
+const MessageModeOwner = "owner"
+
+// messageModeSupported reports whether the installed scion accepts start
+// --message-mode. Asked of the binary, uncached, as RolesSupported.
+func (c *Client) messageModeSupported(ctx context.Context) (bool, error) {
+	out, err := c.run(ctx, "", "start", "--help")
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(out, "--message-mode"), nil
+}
+
 type StartOpts struct {
 	Worker  string
 	Task    string
@@ -524,6 +539,11 @@ type StartOpts struct {
 	// credential is the broker /llm capability token, which the broker
 	// verifies before overwriting x-api-key with the real key host-side.
 	APIKey bool
+	// MessageMode is scion's per-agent message mode (start --message-mode);
+	// empty emits no flag, so the hub's default applies. Create-time only:
+	// scion stores it in the agent record and a resume keeps it. A scion
+	// without the flag refuses the start rather than leave the agent open.
+	MessageMode string
 }
 
 // List lists the agents in project. Empty stdout is an empty slice.
@@ -609,6 +629,15 @@ func (c *Client) Start(ctx context.Context, o StartOpts) error {
 		return fmt.Errorf("scion.agent_role is %q but this scion has no --role flag "+
 			"(it predates scion#1089); remove the setting or move to a newer pin", c.agentRole)
 	}
+	if o.MessageMode != "" {
+		ok, err := c.messageModeSupported(ctx)
+		if err != nil {
+			return fmt.Errorf("determining scion message-mode support: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("the agent needs scion message mode %q but this scion has no start --message-mode flag; move to a newer pin", o.MessageMode)
+		}
+	}
 	args := startArgs(o, role)
 	if !o.hasInlineConfig() {
 		_, runErr := c.run(ctx, "", args...)
@@ -647,6 +676,9 @@ func startArgs(o StartOpts, role string) []string {
 	}
 	if role != "" {
 		args = append(args, "--role", role)
+	}
+	if o.MessageMode != "" {
+		args = append(args, "--message-mode", o.MessageMode)
 	}
 	if o.Image != "" {
 		args = append(args, "--image", o.Image)

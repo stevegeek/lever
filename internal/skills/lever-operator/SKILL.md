@@ -456,6 +456,11 @@ template, never from you.
   agents and the configured workers are not yours to destroy or drive.
 - The task you give is all the new agent knows. Write it as a full brief,
   and keep secrets out of it, as for any worker.
+- A template may seal its agents (`messaging: none`): you cannot message
+  one, it cannot message you, and the task must say where it reports
+  instead. A template may also bound an agent's life (`max_runtime`):
+  past its deadline the broker stops or destroys it, and a resume
+  answers 409 `past-deadline`. Destroy it then; do not retry.
 <!-- /lever:spawn on -->
 
 ## Operator directives

@@ -86,6 +86,12 @@ func remoteRefusal(reason string) string {
 		return "the label is not allowed: at most 60 printable characters"
 	case broker.ReasonRunning:
 		return "the agent is running: destroy it with --stop"
+	case broker.ReasonTaskTooLong:
+		return "the brief is too long: it must fit scion's 15 KiB task budget (each ' counts 4 bytes); put the rest in a file or the template's instructions_file"
+	case broker.ReasonBadTask:
+		return "the brief starts like a command-line flag: start it with a word"
+	case broker.ReasonPastDeadline:
+		return "the agent is past its template's max_runtime: destroy it"
 	case broker.ReasonNoArchive:
 		return "that agent left nothing to restore"
 	case broker.ReasonArchiveRefused:
@@ -279,6 +285,15 @@ type remoteAgent struct {
 	// QueuedMessages counts the messages the broker holds for it until it
 	// runs again.
 	QueuedMessages int `json:"queued_messages"`
+	// WaitingSince is when the broker last saw it begin waiting at its
+	// prompt, while it still waits (the agent reports its activity, so this
+	// is a hint, not proof of completion).
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	// Deadline is its spawn time plus its template's max_runtime, and
+	// OnDeadline what the broker does past it ("stop" or "destroy"); both
+	// the broker's own record. Absent without max_runtime.
+	Deadline   time.Time `json:"deadline,omitzero"`
+	OnDeadline string    `json:"on_deadline,omitempty"`
 }
 
 func newAgentRemoteVerbCmd() *cobra.Command {
@@ -540,6 +555,10 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 					QueuedMessages: max(a.QueuedMessages, 0)}
 				if _, ok := broker.ParseMemorySize(a.Memory); ok {
 					ra.Memory, ra.MemoryBytes = a.Memory, a.MemoryBytes
+				}
+				ra.WaitingSince = a.WaitingSince
+				if a.OnDeadline == broker.OnDeadlineStop || a.OnDeadline == broker.OnDeadlineDestroy {
+					ra.Deadline, ra.OnDeadline = a.Deadline, a.OnDeadline
 				}
 				out.Agents = append(out.Agents, ra)
 			}

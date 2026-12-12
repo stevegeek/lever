@@ -41,6 +41,15 @@ have the tools the operator granted to your worker.
 
 ## Messaging the manager
 
+<!-- lever:sealed on -->
+**Messaging is off for you.** Your template sets `messaging: none`: lever
+refuses every `lever-manager msg send` from you and to you, and scion
+refuses your `scion message` to any agent. Do not try. Report through the
+channel your task names (a brokered tool, a file in your workspace), and
+where the rest of this skill says to tell the manager something, put it
+there instead.
+
+<!-- /lever:sealed on -->
 Incoming messages arrive between `---BEGIN SCION MESSAGE---` markers. To
 ask a question or report progress mid-task:
 

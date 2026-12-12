@@ -18,11 +18,14 @@ import (
 //     idle_suspend;
 //  3. once an hour asks DailyBackup to back up its conversation if it ran
 //     since its last backup (DailyBackup takes one when the newest is a day
-//     old).
+//     old);
+//  4. past its deadline (its template's max_runtime, deadline.go), stops it
+//     or destroys it as on_deadline says.
 //
 // Waiting is what the agent reports to the hub, so it is only ever a hint:
-// the loop's one action is suspend, which keeps the conversation and which
-// any resume or wake undoes. It never stops, destroys or starts an agent.
+// its one action is suspend, which keeps the conversation and which any
+// resume or wake undoes. The deadline is the broker's own record and clock,
+// so it alone may stop or destroy. The loop never starts an agent.
 
 // agentLoopListTimeout bounds the hub read of one pass.
 const agentLoopListTimeout = 30 * time.Second
@@ -42,6 +45,11 @@ type agentWatch struct {
 	// ran: agents seen running since their last daily backup.
 	ran        map[string]bool
 	lastBackup time.Time
+	// destroying: deadline destroys under way, each in its own goroutine
+	// (deadlineJobs), so a slow backup or archive never holds up the pass;
+	// retryAt: when a deadline destroy that did not finish may run again.
+	destroying map[string]bool
+	retryAt    map[string]time.Time
 }
 
 func (w *agentWatch) waiting(name string) *time.Time {
@@ -54,8 +62,21 @@ func (w *agentWatch) waiting(name string) *time.Time {
 	return &t
 }
 
+// agentLoopEnabled: with templates, or with an agent that has a deadline (its
+// template may have been removed since; the deadline still holds).
 func (b *Broker) agentLoopEnabled() bool {
-	return b.runtime != nil && len(b.workers.templateList()) > 0
+	if b.runtime == nil {
+		return false
+	}
+	if len(b.workers.templateList()) > 0 {
+		return true
+	}
+	for _, rec := range b.workers.recordList() {
+		if rec.State == AgentActive && !rec.Deadline.IsZero() {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Broker) runAgentLoop(ctx context.Context) {
@@ -84,7 +105,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 		bySlug[a.Slug] = a
 	}
 	now := b.now()
-	var suspend []string
+	var suspend, stop, destroy []string
 	w := &b.agentWatch
 	w.mu.Lock()
 	if w.waitingSince == nil {
@@ -98,6 +119,16 @@ func (b *Broker) agentsPass(ctx context.Context) {
 		active[rec.Name] = true
 		a, found := bySlug[rec.Name]
 		phase := scion.PhaseLabel(a.Phase)
+		switch deadlineAction(rec, now, found && liveForDeadline(phase, a)) {
+		case OnDeadlineDestroy:
+			destroy = append(destroy, rec.Name)
+			delete(w.waitingSince, rec.Name)
+			continue
+		case OnDeadlineStop:
+			stop = append(stop, rec.Name)
+			delete(w.waitingSince, rec.Name)
+			continue
+		}
 		if !found || scion.RunningContainerDown(phase, a.ContainerStatus) {
 			delete(w.waitingSince, rec.Name)
 			continue
@@ -144,6 +175,12 @@ func (b *Broker) agentsPass(ctx context.Context) {
 
 	for _, name := range suspend {
 		b.idleSuspend(ctx, name)
+	}
+	for _, name := range stop {
+		b.deadlineStop(ctx, name)
+	}
+	for _, name := range destroy {
+		b.startDeadlineDestroy(ctx, name, now)
 	}
 	for _, name := range backup {
 		b.dailyBackupOf(ctx, name)

@@ -229,6 +229,7 @@ func (h *hubIdentity) run(ctx context.Context) error {
 	if err != nil {
 		return errHubIdentity("%w", err)
 	}
+	h.raiseRunningCap(ctx)
 
 	// The registry route takes any loopback caller, and on a hub with DB-backed
 	// settings an agent's value outranks the config-registry step's
@@ -1069,5 +1070,24 @@ func (h *hubIdentity) revokeSSHTokens(ctx context.Context, mode string) {
 		if err := h.st.ForgetSSHToken(id); err != nil {
 			h.warn("hub-identity: %v", err)
 		}
+	}
+}
+
+// raiseRunningCap moves the hub's max_agents_per_broker from the default an
+// older scion seeded (12) to the pinned scion's (100), which config's
+// template fit check assumes: scion seeds insert-only, so an instance whose
+// hub began on an older pin keeps 12 and refuses the 13th running agent.
+// A value an admin chose, or 0 (unlimited), is left alone. Capacity, not
+// containment: a failure warns and the apply goes on.
+func (h *hubIdentity) raiseRunningCap(ctx context.Context) {
+	got, err := h.admin.RaiseLimitDefault(ctx, hubapi.MaxAgentsPerBrokerLimit, config.ScionOldRunningCap, config.ScionRunningCap)
+	switch {
+	case errors.Is(err, hubapi.ErrNoLimits):
+		return
+	case err != nil:
+		h.warn("could not raise the hub's %s from %d to %d as lever-admin (%v); the hub may refuse agents past %d running",
+			hubapi.MaxAgentsPerBrokerLimit, config.ScionOldRunningCap, config.ScionRunningCap, err, config.ScionOldRunningCap)
+	case got != 0 && got < config.ScionRunningCap:
+		h.warn("the hub's %s is %d, below the %d lever's config allows: the hub refuses agents past %d running", hubapi.MaxAgentsPerBrokerLimit, got, config.ScionRunningCap, got)
 	}
 }

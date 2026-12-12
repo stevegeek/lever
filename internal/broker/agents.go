@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker/rules"
+	"github.com/stevegeek/lever/internal/scion"
 )
 
 // agentRegistry holds the workers the broker may drive, each with the spec
@@ -68,6 +69,15 @@ type AgentRecord struct {
 	MemoryBytes int64  `json:"memory_bytes,omitempty"`
 	// RestoredFrom names the destroyed agent whose archive seeded it.
 	RestoredFrom string `json:"restored_from,omitempty"`
+	// Sealed: its template set messaging: none when it was spawned. Fixed
+	// at spawn, like scion's message mode, so a later config change never
+	// opens a running agent.
+	Sealed bool `json:"sealed,omitempty"`
+	// Deadline is its spawn time plus its template's max_runtime (zero: no
+	// deadline), and OnDeadline what the broker does past it: "stop" or
+	// "destroy". Both fixed at spawn.
+	Deadline   time.Time `json:"deadline,omitzero"`
+	OnDeadline string    `json:"on_deadline,omitempty"`
 }
 
 // AgentsState is the registry file.
@@ -100,6 +110,12 @@ type TemplateSpec struct {
 	// IdleSuspend suspends an agent waiting at its prompt this long (0:
 	// never).
 	IdleSuspend time.Duration
+	// Sealed is messaging: none (AgentRecord.Sealed).
+	Sealed bool
+	// MaxRuntime bounds an agent's life from its spawn (0: no bound), and
+	// OnDeadline is "stop" or "destroy" (AgentRecord.Deadline).
+	MaxRuntime time.Duration
+	OnDeadline string
 	// Sizes are the memory sizes a spawn may choose, smallest first;
 	// Default is the one used when a spawn names none.
 	Sizes         []MemorySize
@@ -221,6 +237,9 @@ func bareSpec(rec AgentRecord, tree string) WorkerSpec {
 func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
+	if rec.Sealed {
+		s.MessageMode = scion.MessageModeOwner
+	}
 	if rec.MemoryBytes > 0 {
 		s.MemoryBytes = rec.MemoryBytes
 		s.Resources.Memory = scionMemory(rec.Memory)
@@ -494,7 +513,10 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 	}
 	rec := &AgentRecord{Name: name, Template: t.Name, Label: label, CreatedBy: createdBy, CreatedAt: now.UTC(),
 		State: AgentSpawning, Dir: strings.TrimSuffix(t.DirRoot, "/") + "/" + name,
-		Memory: size.Name, MemoryBytes: size.Bytes}
+		Memory: size.Name, MemoryBytes: size.Bytes, Sealed: t.Sealed}
+	if t.MaxRuntime > 0 {
+		rec.Deadline, rec.OnDeadline = rec.CreatedAt.Add(t.MaxRuntime), t.OnDeadline
+	}
 	r.records[name] = rec
 	if err := r.saveLocked(); err != nil {
 		delete(r.records, name)

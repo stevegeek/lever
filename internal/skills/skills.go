@@ -62,7 +62,14 @@ func OperatorFor(version string, verifiedChat, agentMessages bool, f Files, recy
 
 // AgentWith is Agent with the file directions.
 func AgentWith(version string, verifiedChat, agentMessages bool, f Files) []byte {
-	return renderChat(pickFiles(pick(agentSrc, agentMessages), f), version, verifiedChat)
+	return AgentFor(version, verifiedChat, agentMessages, f, false)
+}
+
+// AgentFor is AgentWith that keeps the "sealed on" block when sealed (the
+// agent's template sets messaging: none); off renders no trace of it.
+func AgentFor(version string, verifiedChat, agentMessages bool, f Files, sealed bool) []byte {
+	src := pickBlocks(pickFiles(pick(agentSrc, agentMessages), f), sealed, sealedOn, sealedOff)
+	return renderChat(src, version, verifiedChat)
 }
 
 // pickFiles keeps the files variant, then, inside it, the "uploads off"
@@ -92,6 +99,9 @@ var (
 	// One variant: the "off" blocks do not exist.
 	spawnOn  = block("spawn", "on")
 	spawnOff = block("spawn", "off")
+	// One variant: the "off" blocks do not exist.
+	sealedOn  = block("sealed", "on")
+	sealedOff = block("sealed", "off")
 )
 
 // block matches one marked block of a skill, markers included.

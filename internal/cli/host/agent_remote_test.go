@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -38,11 +41,15 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory 8GiB":            {verb: "spawn", template: "session", memory: "8GiB"},
 		"spawn session --memory 1536MiB PR 7":    {verb: "spawn", template: "session", memory: "1536MiB", label: "PR 7"},
 		"spawn session PR --memory 8GiB":         {verb: "spawn", template: "session", label: "PR --memory 8GiB"},
-		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel): {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
+		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel):  {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
+		"spawn session --obtain web.search":                           {verb: "spawn", template: "session", obtain: []string{"web.search"}},
+		"spawn session --memory 8GiB --obtain web.search,github.* PR": {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
+		"spawn session PR --obtain web.search":                        {verb: "spawn", template: "session", label: "PR --obtain web.search"},
+		"fetch s-abc234":                                              {verb: "fetch", name: "s-abc234"},
 	}
 	for line, want := range ok {
 		got, err := parseRemoteVerb(line)
-		if err != nil || got != want {
+		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: %+v, %v; want %+v", line, got, err, want)
 		}
 	}
@@ -54,6 +61,9 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory", "spawn session --memory 8gb", "spawn session --memory 8Gi", "spawn session --memory 8 GiB",
 		"spawn session --memory=8GiB x", "spawn session --memory -8GiB", "spawn session --memory ../8GiB", "spawn session --memory 99999999GiB",
 		"spawn session \xff",
+		"spawn session --obtain", "spawn session --obtain web", "spawn session --obtain web.search,", "spawn session --obtain=web.search",
+		"spawn session --obtain ../x.y",
+		"fetch", "fetch s-abc234 results", "fetch ../x", "fetch S-ABC",
 		"destroy", "destroy s-abc234 --force", "destroy s-abc234 --stop --stop", "destroy --stop s-abc234", "destroy S-ABC",
 		"destroy s-abc234 --no-backup",
 		"suspend", "suspend a b", "resume -x", "stop s-abc234", "list --all", "list x",
@@ -81,7 +91,7 @@ func FuzzParseRemoteVerb(f *testing.F) {
 	f.Fuzz(func(t *testing.T, line string) {
 		v, err := parseRemoteVerb(line)
 		if err != nil {
-			if v != (remoteVerb{}) {
+			if !reflect.DeepEqual(v, remoteVerb{}) {
 				t.Fatalf("a refusal returned %+v", v)
 			}
 			return
@@ -105,7 +115,7 @@ func FuzzParseRemoteVerb(f *testing.F) {
 				t.Fatalf("%+v", v)
 			}
 		case "list", "archives":
-			if v != (remoteVerb{verb: v.verb}) {
+			if !reflect.DeepEqual(v, remoteVerb{verb: v.verb}) {
 				t.Fatalf("%+v", v)
 			}
 		case "restore":
@@ -121,7 +131,7 @@ func FuzzParseRemoteVerb(f *testing.F) {
 				}
 			}
 		case "archive-delete":
-			if v != (remoteVerb{verb: v.verb, name: v.name}) || !name.MatchString(v.name) {
+			if !reflect.DeepEqual(v, remoteVerb{verb: v.verb, name: v.name}) || !name.MatchString(v.name) {
 				t.Fatalf("%+v", v)
 			}
 		default:
@@ -416,5 +426,34 @@ func TestCreatorOf(t *testing.T) {
 		if got := creatorOf(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
+	}
+}
+
+// lever agent fetch -o refuses a path through a link and an existing file,
+// and makes no file before the broker answers.
+func TestFetchOutputPath(t *testing.T) {
+	d := t.TempDir()
+	if err := os.Mkdir(filepath.Join(d, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(d, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := noLinkInPath(filepath.Join(d, "link", "out.tar")); err == nil {
+		t.Fatal("a path through a link was accepted")
+	}
+	if err := noLinkInPath(filepath.Join(d, "real", "out.tar")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "real", "have.tar"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := noLinkInPath(filepath.Join(d, "real", "have.tar")); err == nil {
+		t.Fatal("an existing file was accepted")
+	}
+	lf := &lazyFile{path: filepath.Join(d, "real", "lazy.tar")}
+	lf.Close()
+	if _, err := os.Stat(lf.path); err == nil {
+		t.Fatal("the file was made before any write")
 	}
 }

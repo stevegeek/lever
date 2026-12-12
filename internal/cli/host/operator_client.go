@@ -96,3 +96,37 @@ func safeToken(s string) string {
 	}
 	return s
 }
+
+// operatorPostStream is operatorPost for an answer that is a stream (a
+// fetch's tar): a 200 body is copied to dst, at most max bytes, and a
+// refusal comes back as *operatorRefusal as for operatorPost.
+func operatorPostStream(ctx context.Context, sock, path string, in any, dst io.Writer, max int64) (int64, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, udsURL+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := udsClient(sock).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxOperatorBody))
+		return 0, &operatorRefusal{
+			Status: resp.StatusCode,
+			Reason: safeToken(resp.Header.Get(broker.ReasonHeader)),
+			Phase:  safeToken(resp.Header.Get(broker.PhaseHeader)),
+			Text:   termsafe.Sanitize(strings.TrimSpace(string(data))),
+		}
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, max+1))
+	if err == nil && n > max {
+		err = fmt.Errorf("the answer is past %d bytes", max)
+	}
+	return n, err
+}

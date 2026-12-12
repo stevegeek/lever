@@ -537,7 +537,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 		return
 	}
 	size, ok := b.spawnSize(w, actor, verb, t, req.Memory)
-	if !ok || !b.taskOK(w, actor, verb, req.Task, "") || !b.runtimeReady(w) {
+	if !ok || !b.spawnTaskOK(w, actor, verb, req.Task) || !b.runtimeReady(w) {
 		return
 	}
 	if req.By != "" {
@@ -586,7 +586,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	// agent configuration the old agent wrote is skipped too: its hooks
 	// and MCP servers would run with the new template's grants.
 	own := path.Join(RestoredConversationDir, rec.Name)
-	reserved := []string{own}
+	reserved := []string{own, BriefRel}
 	if t.SkillRel != "" {
 		reserved = append(reserved, t.SkillRel)
 	}
@@ -675,8 +675,15 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 		return &out, nil
 	}
 	b.audit("agent", actor, "allow", verb+": restoring into template "+t.Name)
+	var obtain []GrantRef
+	if rec.Obtain != nil {
+		obtain = []GrantRef{}
+		for _, g := range agentObtain(t, rec) {
+			obtain = append(obtain, GrantRef{Tool: g.Tool, Op: g.Op})
+		}
+	}
 	b.spawnAgentWith(ctx, w, SpawnRequest{Template: t.Name, Task: task, Label: req.Label, Memory: req.Memory, By: req.By}, operatorActor, spawnExtras{
-		seed: seed, restoredFrom: rec.Name,
+		seed: seed, restoredFrom: rec.Name, obtain: obtain,
 	})
 }
 
@@ -728,4 +735,7 @@ type spawnExtras struct {
 	// created it and before the start.
 	seed         func(ctx context.Context, dir *os.Root) (*RestoreInfo, error)
 	restoredFrom string
+	// obtain, when not nil, is the restored agent's chosen grants: the old
+	// agent's subset, so a restore never widens what its spawner narrowed.
+	obtain []GrantRef
 }

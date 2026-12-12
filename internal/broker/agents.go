@@ -78,6 +78,39 @@ type AgentRecord struct {
 	// "destroy". Both fixed at spawn.
 	Deadline   time.Time `json:"deadline,omitzero"`
 	OnDeadline string    `json:"on_deadline,omitempty"`
+	// Obtain is the subset of its template's obtain its spawner chose
+	// (spawn --obtain), fixed at spawn; nil: the template's whole obtain.
+	Obtain []GrantRef `json:"obtain"`
+}
+
+// GrantRef is one (tool, op) capability grant, as a record keeps it.
+type GrantRef struct {
+	Tool string `json:"tool"`
+	Op   string `json:"op"`
+}
+
+// agentObtain is what rec may obtain: its template's obtain, narrowed to
+// rec.Obtain when its spawner chose a subset. A grant the template has since
+// dropped stays dropped.
+func agentObtain(t TemplateSpec, rec AgentRecord) []rules.Grant {
+	if rec.Obtain == nil {
+		return t.Obtain
+	}
+	var out []rules.Grant
+	for _, g := range t.Obtain {
+		for _, c := range rec.Obtain {
+			if g.Tool == c.Tool && g.Op == c.Op {
+				out = append(out, g)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// reserveOpt is what a spawn records beyond the template's own fields.
+type reserveOpt struct {
+	obtain []GrantRef
 }
 
 // AgentsState is the registry file.
@@ -480,7 +513,7 @@ func newInstanceID() (string, error) {
 // saved before it returns. taken reports a name used by anything outside
 // the registry (the manager, a revoked or superseded name). A save that
 // fails leaves nothing behind.
-func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, label string, now time.Time, taken func(string) bool, draw func() (string, error)) (AgentRecord, error) {
+func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, label string, now time.Time, taken func(string) bool, draw func() (string, error), opts ...reserveOpt) (AgentRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
@@ -516,6 +549,11 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 		Memory: size.Name, MemoryBytes: size.Bytes, Sealed: t.Sealed}
 	if t.MaxRuntime > 0 {
 		rec.Deadline, rec.OnDeadline = rec.CreatedAt.Add(t.MaxRuntime), t.OnDeadline
+	}
+	for _, o := range opts {
+		if o.obtain != nil {
+			rec.Obtain = append([]GrantRef{}, o.obtain...)
+		}
 	}
 	r.records[name] = rec
 	if err := r.saveLocked(); err != nil {

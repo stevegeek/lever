@@ -476,11 +476,24 @@ say "agents spawned over ssh (the forced command)"
 # refusal exits non-zero, so its line is captured before it is matched
 # (pipefail).
 RV() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as e2e 2>/dev/null); }
-rj=$(RV "spawn session e2e over ssh" < "$WORK/brief.md")
+# A brief past scion's command line (T2011): it goes into the workspace.
+# No trailing whitespace: the brief is read trimmed.
+python3 -c 'print(("Say hello, then wait. " * 1000).strip(), end="")' > "$WORK/longbrief.md"
+rj=$(RV "spawn session e2e over ssh" < "$WORK/longbrief.md")
 echo "      | $rj" | cut -c1-300
 S3=$(printf '%s' "$rj" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "the key spawns an agent ($S3)" '[[ "$S3" =~ ^s-[a-z2-7]{6}$ ]]'
 checkx "it is recorded as created by ssh:e2e" 'LA list | grep -E "^$S3 .* ssh:e2e " >/dev/null'
+checkx "its 22 KiB brief is in its workspace as .lever/brief.md" 'cmp -s "$WORK/longbrief.md" "$INST/workspace/sessions/$S3/.lever/brief.md"'
+checkx "an --obtain the template does not grant is refused" 'o=$(RV "spawn session --obtain db.read x" < "$WORK/brief.md"); [[ "$o" == *"\"reason\":\"bad-obtain\""* ]]'
+checkx "fetch with no results/ is refused" 'o=$(RV "fetch $S3" </dev/null); [[ "$o" == *"\"reason\":\"no-results\""* ]]'
+mkdir -p "$INST/workspace/sessions/$S3/results" && echo '{"e2e":true}' > "$INST/workspace/sessions/$S3/results/report.json"
+ln -s ../.lever/brief.md "$INST/workspace/sessions/$S3/results/brief-link"
+checkx "list --json shows its report" 'RV "list --json" </dev/null | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"report\") else 1)" "$S3"'
+RV "fetch $S3" </dev/null > "$WORK/fetch-live.tar"
+checkx "the key fetches its results as a tar" 'tar -xOf "$WORK/fetch-live.tar" results/report.json | grep -q e2e'
+checkx "the fetch holds no link" '! tar -tf "$WORK/fetch-live.tar" | grep -q brief-link'
+checkx "another key may not fetch them" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="fetch $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key lists it, and no other agent" 'o=$(RV list </dev/null); [[ "$o" == *"\"$S3\""* && "$o" != *"$S1"* && "$o" != *"$S2"* ]]'
 checkx "a shell command is refused" 'o=$(RV "sh -c id" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 checkx "a template not listed is refused" 'o=$(RV "spawn other" </dev/null); [[ "$o" == *"\"reason\":\"no-template\""* ]]'
@@ -490,6 +503,8 @@ checkx "the key resumes its agent" 'RV "resume $S3" </dev/null | grep -q "\"ok\"
 rd=$(RV "destroy $S3 --stop" </dev/null)
 echo "      | $rd" | cut -c1-300
 checkx "the key destroys its agent" 'printf "%s" "$rd" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d[\"ok\"] else 1)"'
+RV "fetch $S3" </dev/null > "$WORK/fetch-archive.tar"
+checkx "the key fetches a destroyed agent's results from its archive" 'tar -xOf "$WORK/fetch-archive.tar" results/report.json | grep -q e2e'
 checkx "its name is revoked for good" 'grep -q "\"$S3\"" "$INST/.lever-state/revocation.json"'
 
 say "archives and restore (T0658)"

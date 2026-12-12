@@ -7,6 +7,11 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Jail ABI 25.** The in-jail code moved to Lever's own agent runtime package (no change in
+  behaviour; the first step of removing scion). Rebuild the agent image (`lever apply` says so).
+
 ## [1.0.0] - 2026-12-12
 
 ### Upgrade

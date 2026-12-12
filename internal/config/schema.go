@@ -161,7 +161,12 @@ type Broker struct {
 	TicketTTL       time.Duration `yaml:"ticket_ttl"`
 	ManagerIdentity string        `yaml:"manager_identity"`
 	APIKeyFile      string        `yaml:"api_key_file"` // api-key mode
-	LLMAuth         LLMAuthMode   `yaml:"llm_auth"`
+	// OAuthTokenFile, instead of APIKeyFile, makes the /llm proxy send the
+	// Claude subscription OAuth token upstream (Authorization: Bearer and
+	// the OAuth beta header). The agents are api-key agents as before: each
+	// holds only its capability, and no container holds the token.
+	OAuthTokenFile string      `yaml:"oauth_token_file" json:",omitempty"`
+	LLMAuth        LLMAuthMode `yaml:"llm_auth"`
 	// LLMUpstream overrides the /llm proxy target, for tests; never
 	// client-controlled.
 	LLMUpstream string    `yaml:"llm_upstream"`

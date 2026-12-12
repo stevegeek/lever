@@ -30,6 +30,14 @@ version bump moves the block under the new version heading.
   `lever agent destroy --stop` does, conversation backup and `on_destroy` included
   (`on_deadline: destroy`, in the background; a failed one is tried again 10 minutes later). The audit log has a line for each. A restore is a new spawn with a new
   deadline.
+- **`broker.oauth_token_file`: a Claude subscription token that stays on the host.** Instead of a
+  Console key, an api-key instance may give the broker a subscription OAuth token. The agents are
+  unchanged (each holds only its capability; `egress: closed` works), and the `/llm` proxy sends the
+  token upstream as the bearer with the OAuth beta, rebuilding the request from an allowlist of
+  headers and passing back only an allowlist of answer headers. The token is read from its `0600`
+  file on every call, is no hub secret and enters no container. Calls are metered as before.
+- **remote-verb `usage [--since WHEN]`** gives an ssh key the token usage of its own agents, live or
+  destroyed, by agent, from the usage ledger.
 - **A spawn's brief may be 64 KiB.** A brief past scion's command line (about 15 KiB) is written
   into the new workspace as `.lever/brief.md`, with the skill and before the start, and the agent's
   task tells it to read that file. Over ssh, from `lever agent spawn --task-file` and from a

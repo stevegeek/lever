@@ -44,9 +44,9 @@ func main() {
 	h := func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		r.Body.Close()
-		record(fmt.Sprintf("HIT %s %s | authorization=%q | x-api-key=%q | anthropic-version=%q",
+		record(fmt.Sprintf("HIT %s %s | authorization=%q | x-api-key=%q | anthropic-version=%q | anthropic-beta=%q",
 			r.Method, r.URL.RequestURI(),
-			r.Header.Get("Authorization"), r.Header.Get("x-api-key"), r.Header.Get("anthropic-version")))
+			r.Header.Get("Authorization"), r.Header.Get("x-api-key"), r.Header.Get("anthropic-version"), r.Header.Get("anthropic-beta")))
 		body, _ := json.Marshal(map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": "fake",
 			"content":     []map[string]any{{"type": "text", "text": "ok"}},

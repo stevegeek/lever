@@ -1201,9 +1201,14 @@ func (a *App) validateBroker() error {
 		}
 	}
 	if a.AnyAPIKeyAgent() {
-		if a.Broker.APIKeyFile == "" {
-			return fmt.Errorf("config: broker.api_key_file is required when llm_auth is api-key")
+		switch {
+		case a.Broker.APIKeyFile == "" && a.Broker.OAuthTokenFile == "":
+			return fmt.Errorf("config: broker.api_key_file (a Console key) or broker.oauth_token_file (a Claude subscription token) is required when llm_auth is api-key")
+		case a.Broker.APIKeyFile != "" && a.Broker.OAuthTokenFile != "":
+			return fmt.Errorf("config: set one of broker.api_key_file and broker.oauth_token_file, not both: the /llm proxy sends one credential upstream")
 		}
+	} else if a.Broker.OAuthTokenFile != "" {
+		return fmt.Errorf("config: broker.oauth_token_file is for api-key agents, which reach the model through the broker; in subscription mode the token is manager.credential_file")
 	}
 	if err := a.validateServiceHosts(); err != nil {
 		return err

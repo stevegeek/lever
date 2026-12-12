@@ -285,6 +285,22 @@ func TestAPIKeyDefaultRequiresAPIKeyFile(t *testing.T) {
 	}
 }
 
+// broker.oauth_token_file stands in for api_key_file: exactly one of them for
+// api-key agents, and neither for subscription agents.
+func TestOAuthTokenFile(t *testing.T) {
+	base := "name: demo\nbackend: orbstack\ntree: ws\nmanager: {}\nbroker:\n"
+	ok, err := LoadNoHostChecks(writeConfig(t, base+"  oauth_token_file: /secrets/oauth\n"))
+	if err != nil || ok.Broker.OAuthTokenFile != "/secrets/oauth" {
+		t.Fatalf("%v %+v", err, ok)
+	}
+	for body, want := range map[string]string{
+		"  oauth_token_file: /secrets/oauth\n  api_key_file: /secrets/key\n": "not both",
+		"  oauth_token_file: /secrets/oauth\n  llm_auth: subscription\n":     "for api-key agents",
+	} {
+		rejectNoHost(t, base+body, want)
+	}
+}
+
 // egress: closed requires a uniformly api-key instance.
 func TestEgressClosedRejectsSubscription(t *testing.T) {
 	dir := t.TempDir()

@@ -80,6 +80,7 @@ cleanup() {
 	# By the instance path, not the binary's name: LEVER may name a binary not
 	# called lever, and a daemon left behind keeps any lock this run holds.
 	pkill -f "(broker|remote) serve .*$INST/" 2>/dev/null
+	pkill -f "$WORK/bin/fakeupstream" 2>/dev/null
 	[ "$slate" = 1 ] && limactl delete --force "$VM" >/dev/null 2>&1
 	rm -rf "$WORK"
 	exit $rc
@@ -971,6 +972,61 @@ check "the manager runs after it" running
 checkx "the hub reads the manager running ($(mgrrec phase))" '[ "$(mgrrec phase)" = running ]'
 checkx "the halted conversation's transcript is back in place" 'P exec --user scion "lever--$NAME" grep -q "$HMARK" "/home/scion/.claude/projects/-workspace/$HMARK.jsonl"'
 checkx "a backup of it is listed" '(cd "$INST" && "$LEVER" conversation list 2>&1) | grep -q "halted"'
+
+say "the subscription token stays on the host (broker.oauth_token_file, T2012)"
+# The instance switches its /llm credential from a Console key to a
+# subscription token, with a fake upstream on the host: the manager's next
+# turn must reach it with the token as the bearer and the OAuth beta, and
+# the token must be in no byte of the jail.
+(cd "$REPO_ROOT" && go build -o "$WORK/bin/fakeupstream" ./tools/test/fakeupstream) || bad "build the fake upstream"
+FP=$(pick)
+"$WORK/bin/fakeupstream" -addr "127.0.0.1:$FP" -log "$WORK/fake-up.log" > /dev/null 2>&1 &
+FAKE_UP=$!
+OTOK="sk-ant-oat01-FAKE-stack-$$"
+(umask 077 && printf '%s' "$OTOK" > "$INST/oauth-token")
+python3 - "$INST/lever.yaml" "$FP" <<'PY'
+import sys
+p, port = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s = s.replace("  api_key_file: console-api-key\n", "  oauth_token_file: oauth-token\n  llm_upstream: http://127.0.0.1:%s\n" % port, 1)
+open(p, "w").write(s)
+PY
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-oauth.log" 2>&1); rc=$?
+tail -2 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      | /'
+checkx "lever up applies oauth_token_file ($rc)" '[ "$rc" = 0 ]'
+curl -s -o /dev/null -w "      | fake upstream answers: %{http_code}\n" "http://127.0.0.1:$FP/" && : > "$WORK/fake-up.log"
+# One call as Claude Code makes it: the manager's own capability and base
+# URL (the in-container gateway to the broker's /llm), read from its
+# settings.json inside the container and never printed. A turn of the
+# manager's Claude Code is not relied on: after the earlier fake-key 401 it
+# may not call again.
+P exec --user scion "lever--$NAME" python3 -c '
+import json, urllib.request
+env = json.load(open("/home/scion/.claude/settings.json"))["env"]
+req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages?beta=true", method="POST",
+    data=b"{\"model\":\"claude-x\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
+    headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json",
+             "anthropic-version": "2023-06-01", "anthropic-beta": "e2e-agent-beta", "Cookie": "planted=1"})
+r = urllib.request.urlopen(req, timeout=60)
+print("      | the call through /llm answered", r.status)
+' 2>&1 | tail -1
+for _ in $(seq 1 30); do grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null && break; sleep 2; done
+if ! grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null; then
+	echo "      | (diagnostics) up:"; tail -6 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      |   /'
+	echo "      | (diagnostics) fake upstream log: $(wc -l < "$WORK/fake-up.log" 2>/dev/null) lines"
+	echo "      | (diagnostics) the broker's last /llm audit lines:"
+	grep '"kind":"llm"\|llm' "$INST/.lever-state/broker.log" 2>/dev/null | tail -6 | sed "s/$OTOK/<token>/g" | cut -c1-300 | sed 's/^/      |   /'
+	echo "      | (diagnostics) manager: $(mgrrec phase); $(P exec "lever--$NAME" sh -c 'tail -c 600 /home/scion/.scion/agent.log 2>/dev/null' | tr '\n' ' ' | sed "s/$OTOK/<token>/g" | cut -c1-500)"
+fi
+oline=$(grep "Bearer $OTOK" "$WORK/fake-up.log" | tail -1)
+echo "      | upstream: $(printf '%s' "$oline" | sed "s/$OTOK/<the fake token>/")" | cut -c1-260
+checkx "the upstream got the subscription token as the bearer" '[ -n "$oline" ]'
+checkx "with the OAuth beta, after the agent's own" '[[ "$oline" == *"e2e-agent-beta,oauth-2025-04-20"* ]]'
+checkx "and no x-api-key" '[[ "$oline" == *"x-api-key=\"\""* ]]'
+checkx "the token is in no file of the manager's home" '[ "$(P exec --user scion "lever--$NAME" sh -c "grep -rl -- \"$OTOK\" /home/scion 2>/dev/null | wc -l")" = 0 ]'
+checkx "the token is in no environment variable of the manager" '[ "$(P exec "lever--$NAME" sh -c "env | grep -c -- \"$OTOK\"")" = 0 ]'
+checkx "the token is no hub secret" '! hubbody "/api/v1/secrets" | grep -q -- "$OTOK"'
+kill "$FAKE_UP" 2>/dev/null
 
 say "teardown"
 (cd "$INST" && "$LEVER" destroy 2>&1 | tail -1)

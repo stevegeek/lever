@@ -705,6 +705,29 @@ broker checks. What spawning adds, and how it is held:
   A restore puts the old agent's transcripts in the new workspace, inside the tree, where the
   manager reads them through its read-only view of `dir_root`: restoring an ssh key's or the
   operator's agent shows the manager that agent's earlier conversation, tool output included.
+- **A sealed template is enforced in two places.** `messaging: none` makes the broker refuse every
+  message from and to its agents (only the operator's host note goes through), and the manager may
+  not read a sealed agent's inbox either (what the agent sends a hub user lands there). Lever creates
+  each one in scion's message mode `owner`, which the hub reads at every delivery: an `owner` agent
+  sends to no agent and receives from no agent (scion's same-project mode matrix allows no
+  agent-to-agent edge for it), and only its creator (lever's own hub identity) and project owners
+  may post to it. So `scion message` with the agent's own hub token cannot reach another agent
+  around the broker. The mode is fixed at create, the agent's baseline role has no scope to change
+  it, and the seal is kept in the broker's record, so a config change never opens a running agent.
+  A start on a scion without `--message-mode` is refused rather than left open. The seal covers
+  messages only: the agent's workspace is in the tree, which the manager reads through its view of
+  `dir_root`, so files remain a channel. A restore is a new spawn into the template's current
+  settings, so restoring a sealed agent into a template that no longer seals gives an unsealed one.
+  Agents of other templates keep the hub's default message mode (`project`): the broker's policy
+  is what governs them.
+- **A deadline is the broker's.** `max_runtime` is the spawn time in the broker's record plus the
+  template's bound, never anything an agent reports. Past it, admission refuses every start, resume
+  and wake through the broker, and the agents loop, once a minute, stops the agent or starts its
+  destroy (which runs in the background, as long as the backup and archive take; one that fails
+  waits 10 minutes before the next try). A wake that reaches the hub without the broker (a hub
+  user's `--wake`, or a self-wake the agent scheduled before its deadline) runs until the loop's
+  next pass. A restore is a new spawn with a new deadline, so a spawner that may restore can run
+  the same work again past the first deadline.
 - **The memory budget is a resource guard.** Every spawn, start and resume is admitted against
   `broker.memory_budget` by the memory limits the broker recorded (never a size an agent reports),
   but which agents count is read from the hub's phases, which an agent can report about itself.

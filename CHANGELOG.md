@@ -7,6 +7,47 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Jail ABI 24.** The `lever-agent` skill gains a block for sealed agents, and the scion client
+  passes `--message-mode`. Rebuild the agent image (`lever apply` says so).
+
+### Added
+
+- **`messaging: none` on a template seals its agents.** The broker refuses every message from one
+  and to one: the manager's, a peer's whatever `worker_to_worker` says, and its own to the manager.
+  Only the operator's host note goes through. Lever also creates each one in scion's message mode
+  `owner`, so the hub refuses `scion message` between it and any other agent: the agent's own hub
+  token cannot go around the broker. The web page cannot chat with a sealed agent (only lever and
+  the project's owners may post to an `owner` agent). The seal is fixed at spawn, in the agent's
+  record and in scion's, and its skill says messaging is off. The manager cannot read a sealed
+  agent's inbox. A scion without `--message-mode` refuses the start instead of leaving the agent
+  open.
+- **`max_runtime` and `on_deadline` on a template.** Each agent gets a deadline, its spawn time plus
+  `max_runtime` (5 minutes to 30 days), fixed in its record. Past it the broker refuses every
+  start, resume and wake (`past-deadline`, exit `10`), and its once-a-minute loop stops the agent
+  (`on_deadline: stop`, the default, again on each pass if anything wakes it) or destroys it as
+  `lever agent destroy --stop` does, conversation backup and `on_destroy` included
+  (`on_deadline: destroy`, in the background; a failed one is tried again 10 minutes later). The audit log has a line for each. A restore is a new spawn with a new
+  deadline.
+- **`list --json` shows `deadline`, `on_deadline` and `waiting_since`** for each agent, in
+  `lever agent list` and over ssh (remote-verb), where `waiting_since` is new: the broker's own
+  record of when the agent began waiting at its prompt.
+
+### Fixed
+
+- **Templates may run up to scion's real cap.** Config refused a manager, workers and templates'
+  `max_running` past 12 running agents, scion's old hub default for `max_agents_per_broker`. At the
+  pinned scion the default is 100, so config now allows up to that; the memory budget still decides
+  each start. scion seeds the limit only on a new hub, so a hub first started on an older pin keeps
+  12: `lever apply` now raises a stored 12 to 100 as `lever-admin` (scion's admin limits route),
+  and warns about any other value below 100, which it leaves alone. A test ties the number to the
+  scion pin, so the next bump re-checks it.
+- **The ssh brief limit is documented as it is.** The docs said a remote-verb spawn's brief may be
+  64 KiB. Lever reads that much, but the brief is the agent's task on scion's command line, which
+  holds about 15 KiB, so a longer one was refused with a generic answer. The docs now say so, and
+  the refusal says why (`task-too-long`), as does a flag-shaped brief (`bad-task`).
+
 ## [1.0.0-beta.16] - 2026-12-07
 
 ### Upgrade

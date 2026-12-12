@@ -7,12 +7,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/conduit"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -75,7 +75,7 @@ func checkSSH(ctx context.Context, app *config.App, st state.State, d sshDoctor)
 		agents, err := d.list(ctx, d.project)
 		if err == nil {
 			for _, a := range d.agents {
-				rec := scionpkg.FindAgent(agents, a)
+				rec := agentrt.FindAgent(agents, a)
 				if rec == nil || rec.ContainerID == "" {
 					continue
 				}

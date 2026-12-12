@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -19,15 +19,15 @@ func msgCall(ctx context.Context, c brokerCaller, endpoint string, body any) (js
 // decodeMsgEvents fails on a malformed body: swallowing it would make msg list
 // print "Inbox empty." and the watch bridge drop events silently. An absent
 // "events" key is an empty inbox.
-func decodeMsgEvents(raw json.RawMessage) ([]scion.Event, error) {
-	var res wire.MsgListResponse[scion.Event]
+func decodeMsgEvents(raw json.RawMessage) ([]agentrt.Event, error) {
+	var res wire.MsgListResponse[agentrt.Event]
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, fmt.Errorf("decode /msg/list response: %w", err)
 	}
 	// The broker already marks each event; marking again is a no-op and covers an
 	// older broker.
 	for i, e := range res.Events {
-		res.Events[i] = scion.WorkerReported(e)
+		res.Events[i] = agentrt.WorkerReported(e)
 	}
 	return res.Events, nil
 }

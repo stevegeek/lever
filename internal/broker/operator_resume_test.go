@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/scion"
 )
 
@@ -35,7 +36,7 @@ func TestOperatorResumeResumesARecord(t *testing.T) {
 		{"completed", 1, 0},
 		{"error", 0, 1},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: tc.phase}}}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: tc.phase}}}}
 		b := newTestBroker(t, rt, wakeSpec)
 		var buf bytes.Buffer
 		b.log = slog.New(slog.NewTextHandler(&buf, nil))
@@ -57,7 +58,7 @@ func TestOperatorResumeResumesARecord(t *testing.T) {
 
 // A running worker is a no-op success: nothing staged, nothing resumed.
 func TestOperatorResumeOfARunningWorkerIsANoOp(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "running"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "running"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	rec := postOperatorResume(t, b, `{"worker":"worker"}`)
 	if rec.Code != http.StatusOK || len(rt.resumed) != 0 || len(rt.staged) != 0 {
@@ -70,9 +71,9 @@ func TestOperatorResumeOfARunningWorkerIsANoOp(t *testing.T) {
 
 // Every refusal carries its documented reason, and changes nothing.
 func TestOperatorResumeRefusalReasons(t *testing.T) {
-	asleep := []scion.Agent{{Slug: "worker", Phase: "suspended"}}
+	asleep := []agentrt.Agent{{Slug: "worker", Phase: "suspended"}}
 	for name, tc := range map[string]struct {
-		agents []scion.Agent
+		agents []agentrt.Agent
 		body   string
 		setup  func(*Broker, *fakeRuntime)
 		code   int
@@ -97,10 +98,10 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 			rt.resumeErr = fmt.Errorf("conflict: agent \"worker\" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force worker' to recover (status: 409): %w", scion.ErrResumeTransitional)
 		}, http.StatusServiceUnavailable, ReasonBusy},
 		"task not applied": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
-			rt.resumeErr = fmt.Errorf("scion resume worker: %w", scion.ErrTaskNotApplied)
+			rt.resumeErr = fmt.Errorf("scion resume worker: %w", agentrt.ErrTaskNotApplied)
 		}, http.StatusConflict, ReasonHubRefused},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: tc.agents}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: tc.agents}}
 		b := newTestBroker(t, rt, wakeSpec)
 		if tc.setup != nil {
 			tc.setup(b, rt)
@@ -123,7 +124,7 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 
 // The hub's refusal names the phase it refused, as a known label.
 func TestOperatorResumeHubRefusalNamesThePhase(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}, resumeErr: errHubRefusedForTest}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}, resumeErr: errHubRefusedForTest}
 	b := newTestBroker(t, rt, wakeSpec)
 	rec := postOperatorResume(t, b, `{"worker":"worker"}`)
 	if rec.Header().Get(PhaseHeader) != "stopped" {
@@ -147,17 +148,17 @@ func TestOperatorResumeIsNotOnTheTCPListeners(t *testing.T) {
 // The remote chat page's resume answers with reasons and phases too.
 func TestOperatorResumeForReasons(t *testing.T) {
 	for _, tc := range []struct {
-		agents       []scion.Agent
+		agents       []agentrt.Agent
 		body         string
 		reason, phse string
 	}{
-		{[]scion.Agent{{Slug: "worker", Phase: "stopped"}}, `{"worker":"worker","login":"c@x","tier":"contact"}`, ReasonStoppedByOperator, "stopped"},
-		{[]scion.Agent{{Slug: "worker", Phase: "halted"}}, `{"worker":"worker","login":"c@x","tier":"contact"}`, ReasonStoppedByOperator, "halted"},
-		{[]scion.Agent{{Slug: "worker", Phase: "error"}}, `{"worker":"worker","login":"c@x"}`, ReasonNotAsleep, "error"},
+		{[]agentrt.Agent{{Slug: "worker", Phase: "stopped"}}, `{"worker":"worker","login":"c@x","tier":"contact"}`, ReasonStoppedByOperator, "stopped"},
+		{[]agentrt.Agent{{Slug: "worker", Phase: "halted"}}, `{"worker":"worker","login":"c@x","tier":"contact"}`, ReasonStoppedByOperator, "halted"},
+		{[]agentrt.Agent{{Slug: "worker", Phase: "error"}}, `{"worker":"worker","login":"c@x"}`, ReasonNotAsleep, "error"},
 		{nil, `{"worker":"worker","login":"c@x"}`, ReasonNoRecord, ""},
 		{nil, `{"worker":"zz","login":"c@x"}`, ReasonNotAWorker, ""},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: tc.agents}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: tc.agents}}
 		rec := postWake(t, newTestBroker(t, rt, wakeSpec), tc.body)
 		if rec.Header().Get(ReasonHeader) != tc.reason || rec.Header().Get(PhaseHeader) != tc.phse {
 			t.Errorf("%s: reason %q phase %q (want %q %q)", tc.body, rec.Header().Get(ReasonHeader), rec.Header().Get(PhaseHeader), tc.reason, tc.phse)
@@ -169,14 +170,14 @@ func TestOperatorResumeForReasons(t *testing.T) {
 // phase (#239), and the text names the host command.
 func TestOperatorNoteRefusalReason(t *testing.T) {
 	for _, tc := range []struct {
-		agents        []scion.Agent
+		agents        []agentrt.Agent
 		reason, phase string
 		text          string
 	}{
-		{[]scion.Agent{{Slug: "worker", Phase: "suspended"}}, ReasonNotRunning, "suspended", "lever worker resume worker"},
+		{[]agentrt.Agent{{Slug: "worker", Phase: "suspended"}}, ReasonNotRunning, "suspended", "lever worker resume worker"},
 		{nil, ReasonNoRecord, "", "has no record"},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: tc.agents}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: tc.agents}}
 		b := newTestBroker(t, rt, wakeSpec)
 		rec := postNote(t, b, `{"to":"worker","body":"x"}`)
 		if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != tc.reason || rec.Header().Get(PhaseHeader) != tc.phase {
@@ -194,7 +195,7 @@ var errHubRefusedForTest = errors.New("resume: missing required scope agent:life
 // A revoke that lands while the resume waits for the worker's lock is seen
 // under the lock: nothing is staged or resumed.
 func TestOperatorResumeRechecksRevocationUnderTheLock(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	unlock, err := b.lockWorker(context.Background(), "worker")
 	if err != nil {
@@ -223,13 +224,13 @@ func TestRefusePhaseTokenizesContainerDown(t *testing.T) {
 // The operator's refusals name what the operator can run; the manager's
 // text is unchanged.
 func TestResumeHubRefusalHintByActor(t *testing.T) {
-	asleep := map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}
+	asleep := map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}
 	rt := &fakeRuntime{agents: asleep, resumeErr: errHubRefusedForTest}
 	b := newTestBroker(t, rt, wakeSpec)
 	if body := postOperatorResume(t, b, `{"worker":"worker"}`).Body.String(); strings.Contains(body, "lever-manager") || !strings.Contains(body, "lever doctor") {
 		t.Fatalf("operator text: %s", body)
 	}
-	rt2 := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}, resumeErr: errHubRefusedForTest}
+	rt2 := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}, resumeErr: errHubRefusedForTest}
 	b2 := newTestBroker(t, rt2, wakeSpec)
 	if body := callWorker(t, b2, "/worker/resume", `{"worker":"worker"}`, "test-manager").Body.String(); !strings.Contains(body, "check `lever-manager agent list`") {
 		t.Fatalf("manager text changed: %s", body)
@@ -252,7 +253,7 @@ func TestOperatorResumeRecoversAStrandedCreatedContainer(t *testing.T) {
 		{"probe fails", func(context.Context, string) (bool, error) { return true, errors.New("podman hung") }, 0},
 		{"unwired", nil, 0},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "running", ContainerStatus: "Created"}}}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "running", ContainerStatus: "Created"}}}}
 		b := newTestBroker(t, rt, wakeSpec)
 		var asked []string
 		if tc.stranded != nil {
@@ -270,7 +271,7 @@ func TestOperatorResumeRecoversAStrandedCreatedContainer(t *testing.T) {
 		}
 	}
 	// A live container is never probed.
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "running", ContainerStatus: "Up 3 minutes"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "running", ContainerStatus: "Up 3 minutes"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	b.containerStranded = func(context.Context, string) (bool, error) {
 		t.Fatal("a live container must not be probed")
@@ -309,7 +310,7 @@ func TestOperatorResumeCancelsAStrandedStart(t *testing.T) {
 		{"stop claim: removed, kept in its session", stopHeld, true, nil, nil, nil, http.StatusOK, 0, 2},
 	} {
 		runs := 0
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "running", ContainerStatus: "Created"}}},
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "running", ContainerStatus: "Created"}}},
 			stopErr: tc.stopErr}
 		first, second := errors.New(tc.firstErr), tc.secondErr
 		b := newTestBroker(t, &resumeSeq{fakeRuntime: rt, runs: &runs, errs: []error{first, second}}, wakeSpec)

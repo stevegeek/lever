@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
@@ -56,7 +57,7 @@ type noConvCase struct {
 	log        string
 	opts       PlanOpts
 	empty      func(context.Context) error // ManagerConversationEmpty (nil: not wired)
-	backup     func(context.Context, *scion.Agent) error
+	backup     func(context.Context, *agentrt.Agent) error
 	mounts     func(jp string) []jail.Mount
 	liveChecks []error // successive CheckLiveMounts answers: nil = the mount is elsewhere
 	// noUnattended leaves Deps.BeginUnattendedSession nil.
@@ -123,7 +124,7 @@ func runNoConv(t *testing.T, c noConvCase) noConvResult {
 		}
 	}
 	if c.backup != nil {
-		d.BackupManagerConversation = func(ctx context.Context, rec *scion.Agent) error {
+		d.BackupManagerConversation = func(ctx context.Context, rec *agentrt.Agent) error {
 			res.backups = append(res.backups, rec.Phase)
 			res.order = append(res.order, "backup")
 			return c.backup(ctx, rec)
@@ -150,8 +151,8 @@ func runNoConv(t *testing.T, c noConvCase) noConvResult {
 	return res
 }
 
-func proven(context.Context) error                 { return nil }
-func backupOK(context.Context, *scion.Agent) error { return nil }
+func proven(context.Context) error                   { return nil }
+func backupOK(context.Context, *agentrt.Agent) error { return nil }
 
 // Under `lever up`, a resume whose claude found no conversation is replaced
 // by a fresh start only once the guest proved the home holds no transcript:
@@ -205,7 +206,7 @@ func TestStartManagerKeepsRecordWhenNoConversationNotProven(t *testing.T) {
 		{name: "no prover wired",
 			c: noConvCase{phase: "error", log: noConvLog, opts: PlanOpts{FreshWithoutConversation: true}, backup: backupOK}},
 		{name: "backup fails",
-			c:         noConvCase{phase: "error", log: noConvLog, opts: PlanOpts{FreshWithoutConversation: true}, empty: proven, backup: func(context.Context, *scion.Agent) error { return errors.New("disk full") }},
+			c:         noConvCase{phase: "error", log: noConvLog, opts: PlanOpts{FreshWithoutConversation: true}, empty: proven, backup: func(context.Context, *agentrt.Agent) error { return errors.New("disk full") }},
 			wantProof: 1, wantErr: []string{"backing up its conversation failed, so the manager was NOT deleted", "disk full"}, backedUp: true},
 		{name: "lever apply",
 			c: noConvCase{phase: "error", log: noConvLog, empty: proven, backup: backupOK}},
@@ -232,7 +233,7 @@ func TestStartManagerKeepsRecordWhenNoConversationNotProven(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := runNoConv(t, tc.c)
-			if !errors.Is(res.err, scion.ErrAgentDied) {
+			if !errors.Is(res.err, agentrt.ErrAgentDied) {
 				t.Fatalf("want ErrAgentDied, got %v", res.err)
 			}
 			if !tc.noHint && !errors.Is(res.err, ErrNoConversation) {
@@ -278,7 +279,7 @@ func TestStartManagerFreshWithoutConversationOnce(t *testing.T) {
 			return nil
 		},
 	}), PlanOpts{FreshWithoutConversation: true})
-	if !errors.Is(err, scion.ErrAgentDied) && !errors.Is(err, scion.ErrAgentNotLive) {
+	if !errors.Is(err, agentrt.ErrAgentDied) && !errors.Is(err, agentrt.ErrAgentNotLive) {
 		t.Fatalf("want the second death, got %v", err)
 	}
 	if proofs != 1 || r.deleteCalls != 1 || r.startCalls != 1 {
@@ -391,7 +392,7 @@ func TestAttachResumeWithoutConversationStartsFresh(t *testing.T) {
 					order = append(order, "proof")
 					return nil
 				},
-				BackupManagerConversation: func(context.Context, *scion.Agent) error {
+				BackupManagerConversation: func(context.Context, *agentrt.Agent) error {
 					order = append(order, "backup")
 					return nil
 				},
@@ -440,7 +441,7 @@ func TestAttachResumeWithoutConversationReportsTheCause(t *testing.T) {
 		HarnessLogTail:   func(context.Context, string) (string, error) { return noConvLog, nil },
 	}
 	err := Run(context.Background(), app, fillDeps(d), PlanOpts{Attach: true})
-	if !errors.Is(err, scion.ErrAgentDied) || !errors.Is(err, ErrNoConversation) {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !errors.Is(err, ErrNoConversation) {
 		t.Fatalf("want the death with the no-conversation cause, got %v", err)
 	}
 	if strings.Join(order, ",") != "resume" {

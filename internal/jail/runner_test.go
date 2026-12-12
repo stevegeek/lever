@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
 )
@@ -190,7 +191,7 @@ func TestScionClientErrorAtTheOutputLimitIsShort(t *testing.T) {
 		t.Fatalf("Stop = %d bytes: %.300q", len(fmt.Sprint(err)), fmt.Sprint(err))
 	}
 	_, err = c.List(ctx, "")
-	if !errors.Is(err, scion.ErrAgentListTooLarge) || !errors.Is(err, proc.ErrOutputLimit) ||
+	if !errors.Is(err, agentrt.ErrAgentListTooLarge) || !errors.Is(err, proc.ErrOutputLimit) ||
 		strings.Contains(err.Error(), "[{}]") || len(err.Error()) > 1000 {
 		t.Fatalf("List = %d bytes: %.300q", len(fmt.Sprint(err)), fmt.Sprint(err))
 	}

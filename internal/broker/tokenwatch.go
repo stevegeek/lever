@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
@@ -84,8 +85,8 @@ func (b *Broker) healHubTokens(ctx context.Context) {
 		return
 	}
 	for _, slug := range agents {
-		a := scion.FindAgent(recs, slug)
-		if a == nil || scion.PhaseLabel(a.Phase) != scion.PhaseRunning || !scion.ContainerLive(a.ContainerStatus) {
+		a := agentrt.FindAgent(recs, slug)
+		if a == nil || agentrt.PhaseLabel(a.Phase) != agentrt.PhaseRunning || !agentrt.ContainerLive(a.ContainerStatus) {
 			continue
 		}
 		cn := slug

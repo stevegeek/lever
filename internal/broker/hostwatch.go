@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/servicehost"
 )
@@ -245,7 +245,7 @@ func (b *Broker) announceHostBack(ctx context.Context, t hostTarget) {
 		t.name, strings.Join(t.tools, ", "))
 	ref, err := b.sendRecorded(ctx, cn, slug, sentledger.KindServiceHostNotice,
 		func(ref string) string { return markedBody(serviceHostMarker, ref, text) },
-		scion.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
+		agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
 	if err != nil {
 		b.hostWatch.unsent(t.name)
 		b.audit("msg", cn, "error", "service host "+t.name+" back: "+err.Error()+" (retried at the next check)", "ref", ref)

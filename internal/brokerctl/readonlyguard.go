@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // guardError is a ReadOnlyGuard refusal: fixed text lever composes (never
@@ -87,7 +87,7 @@ func checkManagerReadOnly(ctx context.Context, name, tree, jailMount string, wan
 	case len(problems) > 0:
 		parts := make([]string, 0, len(problems))
 		for _, p := range problems {
-			parts = append(parts, strings.TrimPrefix(p.Target, scion.ContainerWorkspace+"/")+" "+p.Reason)
+			parts = append(parts, strings.TrimPrefix(p.Target, agentrt.ContainerWorkspace+"/")+" "+p.Reason)
 		}
 		msg := strings.Join(parts, "; ")
 		return &guardError{"live:" + msg, fmt.Sprintf("manager %q does not hold that protection: %s", name, msg)}

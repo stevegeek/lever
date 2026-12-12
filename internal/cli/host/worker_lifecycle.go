@@ -7,10 +7,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -40,9 +40,9 @@ func readTaskFileFor(app *config.App, path string, long bool) (string, error) {
 	if task == "" {
 		return "", &reasonError{reasonTaskFile, fmt.Errorf("--task-file %s is empty; omit the flag to use the worker's task_file", path)}
 	}
-	if err := scion.CheckTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		reason := broker.ReasonBadTask
-		var tooLong *scion.TaskTooLongError
+		var tooLong *agentrt.TaskTooLongError
 		if errors.As(err, &tooLong) {
 			if long {
 				return task, nil

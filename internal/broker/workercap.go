@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // broker.max_running_workers: a worker is not brought up while the count of
@@ -51,11 +51,11 @@ func (e *workerCapError) Error() string {
 func (e *workerCapError) Unwrap() error { return ErrWorkerCap }
 
 func countsAsRunning(phase, containerStatus string) bool {
-	if scion.ContainerLive(containerStatus) {
+	if agentrt.ContainerLive(containerStatus) {
 		return true
 	}
-	switch scion.PhaseLabel(phase) {
-	case "", scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseError, scion.PhaseHalted:
+	switch agentrt.PhaseLabel(phase) {
+	case "", agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError, agentrt.PhaseHalted:
 		return false
 	}
 	return true
@@ -242,7 +242,7 @@ func (b *Broker) memoryFits(agent string, asked int64, counted map[string]bool) 
 // runningSet is the agents that count against the caps, from the hub's
 // records and the starts being admitted: every agent but except and the
 // manager. The caller holds admitMu.
-func (b *Broker) runningSet(agents []scion.Agent, except string) map[string]bool {
+func (b *Broker) runningSet(agents []agentrt.Agent, except string) map[string]bool {
 	counted := map[string]bool{}
 	for _, a := range agents {
 		if a.Slug == except || a.Slug == b.managerSlug || a.Slug == b.manager {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/lima"
 	"github.com/stevegeek/lever/internal/brokerctl"
@@ -134,7 +135,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	hubAuth := newDoctorHubAuth(ctx, jr, state)
 	// scion's own listing, not the hub's: it carries phase and container status
 	// and names the project by its in-jail path.
-	listAgents := func(ctx context.Context, project string) ([]scionpkg.Agent, error) {
+	listAgents := func(ctx context.Context, project string) ([]agentrt.Agent, error) {
 		return jailScion.List(ctx, project)
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {

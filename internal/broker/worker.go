@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/scion"
@@ -20,24 +21,12 @@ import (
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// WorkerRuntime is the subset of scion.Client the broker uses to drive worker
-// agents host-side.
+// WorkerRuntime is what the broker drives worker agents through, host-side.
+// EnvSet is scion's project env (stage 2 of the scion removal drops it).
 type WorkerRuntime interface {
-	List(ctx context.Context, project string) ([]scion.Agent, error)
-	Start(ctx context.Context, o scion.StartOpts) error
-	Resume(ctx context.Context, worker, project string) error
-	// ResumeTask resumes a stopped record in a new session that runs task;
-	// on a record that is not stopped the hub would add task to the session
-	// it continues instead.
-	ResumeTask(ctx context.Context, worker, project, task string) error
-	// ResumeForce recovers an error-phase record (scion resume --force); it
-	// refuses phase running.
-	ResumeForce(ctx context.Context, worker, project string) error
-	Stop(ctx context.Context, worker, project string) error
-	Suspend(ctx context.Context, worker, project string) error
+	agentrt.Runtime
+	agentrt.Messenger
 	EnvSet(ctx context.Context, projectDir, key, value string) error
-	Message(ctx context.Context, o scion.MsgOpts) error
-	Inbox(ctx context.Context, unread bool, project string) ([]scion.Event, error)
 }
 
 // TicketStager delivers a worker's enrolment envelope to the guest location
@@ -88,15 +77,15 @@ type WorkerSpec struct {
 	Shared []SharedMount
 	// Resources is sent at a fresh start only; scion keeps it in the record
 	// for resumes. Zero = scion's defaults.
-	Resources scion.Resources
+	Resources agentrt.Resources
 	// MemoryBytes is Resources' memory limit in bytes, what the agent
 	// counts against the memory budget while it runs (0: no limit, counts
 	// nothing).
 	MemoryBytes int64
-	// SkipRmConfirm sets scion.SkipPermissionsEnv at a fresh start; false
+	// SkipRmConfirm sets agentrt.SkipPermissionsEnv at a fresh start; false
 	// sends "0".
 	SkipRmConfirm bool
-	// MessageMode is scion's message mode for its create (scion.StartOpts);
+	// MessageMode is scion's message mode for its create (agentrt.StartOpts);
 	// empty: the hub's default.
 	MessageMode string
 	// spawned is set by the registry for an agent spawned from a template.
@@ -244,8 +233,8 @@ func (b *Broker) recordOf(ctx context.Context, spec WorkerSpec) (phase, containe
 		if a.Slug == spec.Name {
 			// The hub's phase is agent-settable text: only a known label
 			// leaves this function, so no caller echoes the agent's words.
-			phase := scion.PhaseLabel(a.Phase)
-			if scion.RunningContainerDown(phase, a.ContainerStatus) {
+			phase := agentrt.PhaseLabel(a.Phase)
+			if agentrt.RunningContainerDown(phase, a.ContainerStatus) {
 				// The hub keeps a record "running" for minutes after its
 				// container died; in that window a resume is a no-op and a
 				// message goes nowhere. A blank or "created" status stays
@@ -253,7 +242,7 @@ func (b *Broker) recordOf(ctx context.Context, spec WorkerSpec) (phase, containe
 				// record)...
 				return phaseRunningContainerDown, a.ContainerStatus, nil
 			}
-			if phase == scion.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") && b.strandedCreated(ctx, spec.Name) {
+			if phase == agentrt.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") && b.strandedCreated(ctx, spec.Name) {
 				// Unless podman made it in an earlier guest boot: then no
 				// start is under way and nothing will start it (T0314).
 				return phaseRunningContainerDown, a.ContainerStatus, nil
@@ -308,7 +297,7 @@ func (b *Broker) cancelStrandedStart(ctx context.Context, spec WorkerSpec, actor
 }
 
 // phaseRunningContainerDown is not a scion phase: it fails every comparison
-// with scion.PhaseRunning, so a message is refused, and resume treats it like
+// with agentrt.PhaseRunning, so a message is refused, and resume treats it like
 // the error phase it is about to become.
 const phaseRunningContainerDown = "running, container down"
 
@@ -376,12 +365,12 @@ func (b *Broker) stageWorkerTicket(ctx context.Context, spec WorkerSpec) error {
 
 // workerTicketVolumes is create-time material: scion keeps a record's
 // volumes and env across resumes.
-func workerTicketVolumes(spec WorkerSpec) ([]scion.VolumeMount, map[string]string) {
-	vols := []scion.VolumeMount{{Source: spec.TicketDir, Target: workerTicketMount, ReadOnly: true}}
+func workerTicketVolumes(spec WorkerSpec) ([]agentrt.VolumeMount, map[string]string) {
+	vols := []agentrt.VolumeMount{{Source: spec.TicketDir, Target: workerTicketMount, ReadOnly: true}}
 	for _, m := range spec.Shared {
 		vols = append(vols, m.Volume)
 	}
-	env := scion.SkipPermissions(spec.SkipRmConfirm)
+	env := agentrt.SkipPermissions(spec.SkipRmConfirm)
 	env[workerTicketEnv] = workerTicketPath
 	return vols, env
 }
@@ -885,10 +874,10 @@ func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec Wo
 		return
 	}
 	switch {
-	case phase == scion.PhaseRunning:
+	case phase == agentrt.PhaseRunning:
 		// Already running: a no-op. A new task is ignored; a running worker's
 		// task is fixed too.
-		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: scion.PhaseRunning})
+		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 	case phase != "":
 		b.resumeExistingWorker(ctx, w, spec, phase, task, actor)
 	case b.workers.spawned(spec.Name):
@@ -904,13 +893,13 @@ func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec Wo
 // taskOK refuses a task scion could not start an agent with. suffix is
 // appended to the refusal text.
 func (b *Broker) taskOK(w http.ResponseWriter, actor, verb, task, suffix string) bool {
-	err := scion.CheckTask(task)
+	err := agentrt.CheckTask(task)
 	if err == nil {
 		return true
 	}
 	b.audit("worker", actor, "deny", verb+": "+err.Error())
 	reason, status := ReasonBadTask, http.StatusBadRequest
-	var tooLong *scion.TaskTooLongError
+	var tooLong *agentrt.TaskTooLongError
 	if errors.As(err, &tooLong) {
 		reason, status = ReasonTaskTooLong, http.StatusRequestEntityTooLarge
 	}
@@ -987,7 +976,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		}
 		b.audit("worker", actor, "allow", "resume "+spec.Name+" (already "+phase+")")
 		b.afterResume(spec.Name)
-		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: scion.PhaseRunning})
+		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 		return
 	}
 	// Before anything is staged, so a refusal changes nothing.
@@ -1016,7 +1005,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		return
 	}
 	resume := b.runtime.Resume
-	if phase == scion.PhaseError || phase == phaseRunningContainerDown {
+	if phase == agentrt.PhaseError || phase == phaseRunningContainerDown {
 		// Only resume --force recovers an error-phase record (a plain resume
 		// answers 409). A running record with a dead container is the same
 		// case early; if the hub refuses, the manager is told to retry.
@@ -1027,7 +1016,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		// The hub continues a record that reads suspended, task and all, and
 		// a worker can still post its own phase: read it once more, as late
 		// as lever can.
-		if now, cs, err := b.recordOf(ctx, spec); err != nil || now != scion.PhaseStopped || scion.ContainerLive(cs) {
+		if now, cs, err := b.recordOf(ctx, spec); err != nil || now != agentrt.PhaseStopped || agentrt.ContainerLive(cs) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": no longer reads stopped before the new session")
 			refuse(w, ReasonRuntimeError, "runtime error: worker "+spec.Name+" no longer reads stopped, so no new session was started; check `lever worker list` and try again", http.StatusBadGateway)
 			return
@@ -1061,7 +1050,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 		b.audit("worker", actor, "error", "resume "+spec.Name+" (phase "+phase+"): "+err.Error())
 		// Generic wire bodies: the scion error text can echo the container
 		// env. The detail stays in the audit log.
-		if errors.Is(err, scion.ErrTaskNotApplied) {
+		if errors.Is(err, agentrt.ErrTaskNotApplied) {
 			// Something else started the worker after the last read: it runs
 			// its old session, and the new one never began.
 			refusePhase(w, ReasonHubRefused, phase, "worker "+spec.Name+" was started by something else meanwhile and is running its earlier session, so the new session with its task did not begin; its record was kept, nothing was deleted. Send the task as a message, or stop the worker and resume it again", http.StatusConflict)
@@ -1109,7 +1098,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 	b.audit("worker", actor, "allow", "resume "+spec.Name)
 	// The queued messages go out once the caller lets go of the worker.
 	b.afterResume(spec.Name)
-	writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: scion.PhaseRunning})
+	writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 }
 
 // rewritableImage reports a worker record that runs an image name the hub
@@ -1118,7 +1107,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 // the template's or harness's default, rewritten the same way. The registry is
 // a hub setting any agent can change, to one it controls, which scion then
 // pulls from. Only a new record moves the worker to a qualified name.
-func rewritableImage(a *scion.Agent) bool {
+func rewritableImage(a *agentrt.Agent) bool {
 	return a != nil && !imageref.Fixed(a.Image)
 }
 
@@ -1134,10 +1123,10 @@ func rewritableImageHint(spec WorkerSpec) string {
 
 // rewritableImageRefusal is the audit line's refusal, naming the record's
 // image, which is hub text, bounded.
-func rewritableImageRefusal(spec WorkerSpec, a *scion.Agent) string {
+func rewritableImageRefusal(spec WorkerSpec, a *agentrt.Agent) string {
 	img := "no image"
 	if a.Image != "" {
-		img = "the image name " + scion.BoundedQuote(a.Image)
+		img = "the image name " + agentrt.BoundedQuote(a.Image)
 	}
 	return "refusing to start " + spec.Name + ": its record runs " + img + ", which the hub rewrites to its image registry; run " + rewritableImageHint(spec)
 }
@@ -1151,7 +1140,7 @@ func (b *Broker) recordImageOK(ctx context.Context, w http.ResponseWriter, spec 
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return false
 	}
-	a := scion.FindAgent(agents, spec.Name)
+	a := agentrt.FindAgent(agents, spec.Name)
 	if a == nil {
 		// The caller saw a record: scion's resume of a missing one creates it
 		// from the template, with no image.
@@ -1313,7 +1302,7 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 	if b.beginSession != nil {
 		commit = b.beginSession(spec.Name)
 	}
-	if err := b.runtime.Start(ctx, scion.StartOpts{
+	if err := b.runtime.Start(ctx, agentrt.StartOpts{
 		Worker: spec.Name, Task: task, Harness: "claude",
 		Project: b.instanceProject, WorkspaceSubdir: spec.WorkspaceSubdir,
 		Image: spec.Image, Model: spec.Model, APIKey: spec.APIKey,
@@ -1344,7 +1333,7 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 	b.resetReenrolTries(spec.Name)
 	b.audit("worker", actor, "allow", "start "+spec.Name)
 	b.afterResume(spec.Name)
-	writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: scion.PhaseRunning})
+	writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 }
 
 // readWorkerInstructions reads the file host-side; scion gets the content on
@@ -1357,14 +1346,14 @@ func readWorkerInstructions(spec WorkerSpec) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reading instructions %s: %w", spec.InstructionsPath, err)
 	}
-	if err := scion.CheckInstructions(string(b)); err != nil {
+	if err := agentrt.CheckInstructions(string(b)); err != nil {
 		return "", fmt.Errorf("instructions %s: %w", spec.InstructionsPath, err)
 	}
 	return string(b), nil
 }
 
 // MaxTaskFileBytes bounds what is read of a task file (task_file, and the
-// CLI's --task-file). scion.CheckTask then holds the task to scion's much
+// CLI's --task-file). agentrt.CheckTask then holds the task to scion's much
 // smaller command-line budget.
 const MaxTaskFileBytes = 64 << 10
 
@@ -1380,7 +1369,7 @@ func readWorkerTask(spec WorkerSpec) (string, error) {
 		return "", fmt.Errorf("reading task_file %s: %w", spec.TaskPath, err)
 	}
 	task := strings.TrimSpace(string(raw))
-	if err := scion.CheckTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		return "", fmt.Errorf("task_file %s: %w", spec.TaskPath, err)
 	}
 	return task, nil
@@ -1396,9 +1385,9 @@ const (
 // moments later), so the observed record decides, and a crash-looping worker
 // surfaces as an error.
 func (b *Broker) waitWorkerLive(ctx context.Context, spec WorkerSpec) error {
-	err := scion.WaitAgentLive(ctx, func(c context.Context) ([]scion.Agent, error) {
+	err := agentrt.WaitAgentLive(ctx, func(c context.Context) ([]agentrt.Agent, error) {
 		return b.runtime.List(c, b.instanceProject)
-	}, spec.Name, scion.LiveBudget{Attempts: b.liveAttempts, Interval: b.liveInterval, Settle: b.liveSettle})
+	}, spec.Name, agentrt.LiveBudget{Attempts: b.liveAttempts, Interval: b.liveInterval, Settle: b.liveSettle})
 	if err == nil {
 		return nil
 	}
@@ -1494,11 +1483,11 @@ func (b *Broker) resumeWorker(ctx context.Context, w http.ResponseWriter, spec W
 		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); "+hint, http.StatusNotFound)
 		return
 	}
-	if phase == scion.PhaseRunning {
+	if phase == agentrt.PhaseRunning {
 		b.audit("worker", actor, "allow", "resume "+spec.Name+": already running")
 		// What waits for it goes out now, not on the queue loop's next pass.
 		b.afterResume(spec.Name)
-		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: scion.PhaseRunning})
+		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 		return
 	}
 	b.resumeRecord(ctx, w, spec, phase, actor)
@@ -1534,10 +1523,10 @@ func (b *Broker) handleWorkerList(w http.ResponseWriter, r *http.Request) {
 		if !b.managerMayReach(a.Slug) {
 			continue
 		}
-		a.Phase = scion.PhaseLabel(a.Phase)
-		a.Activity = scion.ActivityLabel(a.Activity)
-		a.ContainerStatus = scion.ContainerLabel(a.ContainerStatus)
+		a.Phase = agentrt.PhaseLabel(a.Phase)
+		a.Activity = agentrt.ActivityLabel(a.Activity)
+		a.ContainerStatus = agentrt.ContainerLabel(a.ContainerStatus)
 		out = append(out, a)
 	}
-	writeJSON(w, wire.WorkerListResponse[scion.Agent]{Agents: out})
+	writeJSON(w, wire.WorkerListResponse[agentrt.Agent]{Agents: out})
 }

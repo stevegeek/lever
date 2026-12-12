@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -480,7 +480,7 @@ type failingMsgRuntime struct {
 	after  func()
 }
 
-func (f *failingMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (f *failingMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	if o.To == f.failTo {
 		f.fakeMsgRuntime.mu.Lock()
 		f.fakeMsgRuntime.sent = append(f.fakeMsgRuntime.sent, o)
@@ -694,7 +694,7 @@ type blockingMsgRuntime struct {
 	once    sync.Once
 }
 
-func (r *blockingMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (r *blockingMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	if o.To == r.blockTo {
 		r.once.Do(func() { close(r.entered) })
 		<-r.release
@@ -792,7 +792,7 @@ type cancellingMsgRuntime struct {
 	cancel   func()
 }
 
-func (r *cancellingMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (r *cancellingMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	err := r.fakeMsgRuntime.Message(ctx, o)
 	if o.To == r.cancelOn {
 		r.cancel()
@@ -1102,7 +1102,7 @@ func (e *spawnEnv) setAgentPhase(slug, phase string) {
 			return
 		}
 	}
-	e.rt.agents[e.b.instanceProject] = append(e.rt.agents[e.b.instanceProject], scion.Agent{Slug: slug, Phase: phase})
+	e.rt.agents[e.b.instanceProject] = append(e.rt.agents[e.b.instanceProject], agentrt.Agent{Slug: slug, Phase: phase})
 }
 
 // The policy is applied again at delivery to spawned agents too: a peer
@@ -1348,7 +1348,7 @@ type listHookRuntime struct {
 	onList func()
 }
 
-func (r *listHookRuntime) List(ctx context.Context, project string) ([]scion.Agent, error) {
+func (r *listHookRuntime) List(ctx context.Context, project string) ([]agentrt.Agent, error) {
 	r.once.Do(r.onList)
 	return r.fakeMsgRuntime.List(ctx, project)
 }

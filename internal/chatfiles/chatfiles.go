@@ -34,7 +34,7 @@ const (
 	// MaxNameLen bounds a file name, in bytes (names are ASCII).
 	MaxNameLen = 120
 	// ContainerWorkspace is where an agent's workspace is mounted in its
-	// container (scion.ContainerWorkspace; a test pins the two together).
+	// container (agentrt.ContainerWorkspace; a test pins the two together).
 	ContainerWorkspace = "/workspace"
 	maxTries           = 10
 )

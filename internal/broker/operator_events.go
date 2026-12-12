@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // PathOperatorWorkerEvents is `lever worker watch`: a long poll for one
@@ -49,7 +49,7 @@ type WorkerEventsRequest struct {
 
 // WorkerEvent is one hub event of the worker. Status is a status the hub
 // produces or UNRECOGNISED; Message is the worker's own text, one line,
-// bounded and marked with scion.WorkerReportedPrefix.
+// bounded and marked with agentrt.WorkerReportedPrefix.
 type WorkerEvent struct {
 	ID      string    `json:"id"`
 	Worker  string    `json:"worker"`
@@ -192,7 +192,7 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 	}
 	type dated struct {
 		at time.Time
-		e  scion.Event
+		e  agentrt.Event
 	}
 	var fresh []dated
 	for _, e := range eventsForAgent(events, id) {
@@ -218,7 +218,7 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 
 // eventTime is the hub's own creation time of the event, which the worker
 // does not choose.
-func eventTime(e scion.Event) (time.Time, bool) {
+func eventTime(e agentrt.Event) (time.Time, bool) {
 	s, _ := e["createdAt"].(string)
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
@@ -227,18 +227,18 @@ func eventTime(e scion.Event) (time.Time, bool) {
 	return t.UTC(), true
 }
 
-func workerEventOf(worker string, at time.Time, e scion.Event) WorkerEvent {
-	marked := scion.WorkerReported(e)
+func workerEventOf(worker string, at time.Time, e agentrt.Event) WorkerEvent {
+	marked := agentrt.WorkerReported(e)
 	msg, _ := marked["message"].(string)
 	if msg == "" {
-		msg = scion.WorkerReportedPrefix
+		msg = agentrt.WorkerReportedPrefix
 	}
 	status, _ := marked["status"].(string)
 	if status == "" {
-		status = strings.ToUpper(scion.LabelUnrecognised)
+		status = strings.ToUpper(agentrt.LabelUnrecognised)
 	}
 	kind := EventKindState
-	if status == strings.ToUpper(scion.ActivityCompleted) {
+	if status == strings.ToUpper(agentrt.ActivityCompleted) {
 		kind = EventKindCompletion
 	}
 	return WorkerEvent{ID: boundedLogin(e.ID()), Worker: worker, Kind: kind, Status: status,

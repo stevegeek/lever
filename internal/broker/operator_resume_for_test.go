@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // postWake posts the remote chat page's resume: body names the worker, the
@@ -37,7 +37,7 @@ var wakeSpec = WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", Tic
 // the resume, the wait, and an audit line that names the remote login.
 func TestOperatorWakeResumesASuspendedWorker(t *testing.T) {
 	for _, phase := range []string{"suspended", "stopped"} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: phase}}}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: phase}}}}
 		b := newTestBroker(t, rt, wakeSpec)
 		var buf bytes.Buffer
 		b.log = slog.New(slog.NewTextHandler(&buf, nil))
@@ -55,22 +55,22 @@ func TestOperatorWakeResumesASuspendedWorker(t *testing.T) {
 }
 
 func TestOperatorWakeRefuses(t *testing.T) {
-	asleep := []scion.Agent{{Slug: "worker", Phase: "suspended"}}
+	asleep := []agentrt.Agent{{Slug: "worker", Phase: "suspended"}}
 	for name, tc := range map[string]struct {
-		agents []scion.Agent
+		agents []agentrt.Agent
 		body   string
 		code   int
 	}{
 		"manager":   {asleep, `{"worker":"test-manager","login":"c@x"}`, http.StatusForbidden},
 		"unknown":   {asleep, `{"worker":"zz","login":"c@x"}`, http.StatusForbidden},
 		"empty":     {asleep, `{"login":"c@x"}`, http.StatusForbidden},
-		"error":     {[]scion.Agent{{Slug: "worker", Phase: "error"}}, `{"worker":"worker","login":"c@x"}`, http.StatusConflict},
-		"starting":  {[]scion.Agent{{Slug: "worker", Phase: "starting"}}, `{"worker":"worker","login":"c@x"}`, http.StatusConflict},
-		"resumed":   {[]scion.Agent{{Slug: "worker", Phase: "resumed"}}, `{"worker":"worker","login":"c@x"}`, http.StatusConflict},
+		"error":     {[]agentrt.Agent{{Slug: "worker", Phase: "error"}}, `{"worker":"worker","login":"c@x"}`, http.StatusConflict},
+		"starting":  {[]agentrt.Agent{{Slug: "worker", Phase: "starting"}}, `{"worker":"worker","login":"c@x"}`, http.StatusConflict},
+		"resumed":   {[]agentrt.Agent{{Slug: "worker", Phase: "resumed"}}, `{"worker":"worker","login":"c@x"}`, http.StatusConflict},
 		"no record": {nil, `{"worker":"worker","login":"c@x"}`, http.StatusConflict},
 		"bad body":  {nil, `{`, http.StatusBadRequest},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: tc.agents}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: tc.agents}}
 		b := newTestBroker(t, rt, wakeSpec)
 		rec := postWake(t, b, tc.body)
 		if rec.Code != tc.code || len(rt.resumed) != 0 || len(rt.staged) != 0 {
@@ -78,7 +78,7 @@ func TestOperatorWakeRefuses(t *testing.T) {
 		}
 	}
 	// The manager's scion slug is refused as well: only a declared worker wakes.
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "appname", Phase: "suspended"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "appname", Phase: "suspended"}}}}
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, wakeSpec)))
 	if rec := postWake(t, b, `{"worker":"appname","login":"c@x"}`); rec.Code != http.StatusForbidden || len(rt.resumed) != 0 {
 		t.Errorf("manager slug: %d resumed=%d", rec.Code, len(rt.resumed))
@@ -87,7 +87,7 @@ func TestOperatorWakeRefuses(t *testing.T) {
 
 // A role refusal is a refusal (409), with nothing staged or resumed.
 func TestOperatorWakeRoleRefusal(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	b.verifyRole = func(context.Context, string) error { return errors.New("stored role reads as full") }
 	var buf bytes.Buffer
@@ -110,7 +110,7 @@ func TestOperatorWakeBoundsTheLogin(t *testing.T) {
 
 // The old wake route is gone from every listener.
 func TestOperatorWakeRouteIsGone(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	for name, h := range map[string]http.Handler{"operator": b.OperatorHandler(), "admin": b.AdminHandler(), "jail": b.JailHandler()} {
 		rec := httptest.NewRecorder()
@@ -128,7 +128,7 @@ func TestOperatorWakeRouteIsGone(t *testing.T) {
 // object, not its contents, selects the remote rules. Naming the worker
 // both ways is refused.
 func TestOperatorResumeForAnEmptyLoginIsStillNarrow(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerResume, `{"for":{"worker":"worker"}}`)
 	if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonStoppedByOperator || len(rt.resumed) != 0 {
@@ -163,11 +163,11 @@ type slowResumeRuntime struct {
 	enterOnce sync.Once
 }
 
-func (s *slowResumeRuntime) List(ctx context.Context, project string) ([]scion.Agent, error) {
+func (s *slowResumeRuntime) List(ctx context.Context, project string) ([]agentrt.Agent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.resuming {
-		return []scion.Agent{{Slug: "worker", Phase: "suspended"}}, nil
+		return []agentrt.Agent{{Slug: "worker", Phase: "suspended"}}, nil
 	}
 	return s.fakeRuntime.List(ctx, project)
 }
@@ -195,7 +195,7 @@ func (s *slowResumeRuntime) StageWorkerTicket(ctx context.Context, worker string
 // one resume, and neither caller fails. Without a per-worker lock both read
 // "suspended" and both resume; the second resume fails on a live record.
 func TestResumeAndWakeOfOneWorkerDoNotRace(t *testing.T) {
-	rt := &slowResumeRuntime{fakeRuntime: &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}},
+	rt := &slowResumeRuntime{fakeRuntime: &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}},
 		gate: make(chan struct{}), entered: make(chan struct{})}
 	b := newTestBroker(t, rt, wakeSpec)
 	waiting := make(chan struct{})
@@ -230,7 +230,7 @@ func TestResumeAndWakeOfOneWorkerDoNotRace(t *testing.T) {
 // A wake that finds the worker running (another resume won the lock) is a
 // no-op success: the caller wanted it live, and it is.
 func TestOperatorWakeOfARunningWorkerIsANoOp(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "running"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "running"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	if rec := postWake(t, b, `{"worker":"worker","login":"c@x"}`); rec.Code != http.StatusOK || len(rt.resumed) != 0 || len(rt.staged) != 0 {
 		t.Fatalf("%d resumed=%d staged=%d", rec.Code, len(rt.resumed), len(rt.staged))
@@ -240,7 +240,7 @@ func TestOperatorWakeOfARunningWorkerIsANoOp(t *testing.T) {
 // A revoked worker is not woken: its identity is withdrawn, and a wake
 // would stage it a fresh ticket.
 func TestOperatorWakeRefusesARevokedWorker(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
 	b := newTestBroker(t, rt, wakeSpec)
 	b.Revoke("worker")
 	var buf bytes.Buffer
@@ -269,7 +269,7 @@ func TestOperatorWakeStoppedOnlyForTheOperator(t *testing.T) {
 		{"suspended", "contact", http.StatusOK},
 		{"suspended", "", http.StatusOK},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: tc.phase}}}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: tc.phase}}}}
 		b := newTestBroker(t, rt, wakeSpec)
 		rec := postWake(t, b, `{"worker":"worker","login":"c@x","tier":"`+tc.tier+`"}`)
 		if rec.Code != tc.code || (tc.code == http.StatusOK) != (len(rt.resumed) == 1) {

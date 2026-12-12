@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
@@ -37,20 +37,20 @@ var (
 // line of the worker's text, marked as the worker's.
 func sanitizeWorkerEvent(worker string, e broker.WorkerEvent) broker.WorkerEvent {
 	if !watchStatusRE.MatchString(e.Status) {
-		e.Status = strings.ToUpper(scion.LabelUnrecognised)
+		e.Status = strings.ToUpper(agentrt.LabelUnrecognised)
 	}
 	if !watchIDRE.MatchString(e.ID) {
 		e.ID = ""
 	}
 	// Runs of blanks collapse, so a padded message cannot wrap on the
 	// terminal into what reads as an event line of its own.
-	msg := strings.Join(strings.Fields(termsafe.Sanitize(strings.TrimPrefix(e.Message, scion.WorkerReportedPrefix))), " ")
+	msg := strings.Join(strings.Fields(termsafe.Sanitize(strings.TrimPrefix(e.Message, agentrt.WorkerReportedPrefix))), " ")
 	if len(msg) > maxWatchMessage {
 		msg = strings.ToValidUTF8(msg[:maxWatchMessage], "") + "…"
 	}
-	e.Message = scion.WorkerReportedPrefix + msg
+	e.Message = agentrt.WorkerReportedPrefix + msg
 	e.Kind = broker.EventKindState
-	if e.Status == strings.ToUpper(scion.ActivityCompleted) {
+	if e.Status == strings.ToUpper(agentrt.ActivityCompleted) {
 		e.Kind = broker.EventKindCompletion
 	}
 	e.Worker, e.Source = worker, broker.WorkerActivitySource

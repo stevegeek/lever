@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/cli"
@@ -25,7 +26,6 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/provision/webassets"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -1383,8 +1383,8 @@ func TestProductionProbesWiresEveryField(t *testing.T) {
 
 func TestCheckManagerLive(t *testing.T) {
 	now := time.Date(2026, 9, 12, 8, 0, 0, 0, time.UTC)
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
 	cases := []struct {
 		label      string
@@ -1393,31 +1393,31 @@ func TestCheckManagerLive(t *testing.T) {
 		wantDetail string
 		wantFix    string
 	}{
-		{"running", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days"}), true, "Up 4 days", ""},
+		{"running", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days"}), true, "Up 4 days", ""},
 		// Crashed and offline fail even with the container up. Stalled passes: the
 		// stall sweeper marks an idle manager stalled too.
-		{"running, completed", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "completed", LastActivityEvent: now.Add(-3 * time.Minute)}), true, "activity completed, 3m0s ago", ""},
-		{"running, working long", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "working", LastActivityEvent: now.Add(-40 * time.Minute)}), true, "activity working, 40m0s ago", ""},
-		{"running, no event time", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "waiting_for_input"}), true, "activity waiting_for_input)", ""},
-		{"running, stalled", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "stalled", LastActivityEvent: now.Add(-6 * time.Minute)}), true, "idle at its prompt, or a turn that never finished", ""},
-		{"running, stalled for days", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "stalled", LastActivityEvent: now.Add(-47 * time.Hour)}), true, "activity stalled, 47h0m0s ago", ""},
-		{"running, offline", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "offline"}), false, "offline", "lever attach"},
-		{"running, crashed", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "crashed"}), false, "crashed", "lever attach"},
+		{"running, completed", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "completed", LastActivityEvent: now.Add(-3 * time.Minute)}), true, "activity completed, 3m0s ago", ""},
+		{"running, working long", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "working", LastActivityEvent: now.Add(-40 * time.Minute)}), true, "activity working, 40m0s ago", ""},
+		{"running, no event time", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "waiting_for_input"}), true, "activity waiting_for_input)", ""},
+		{"running, stalled", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "stalled", LastActivityEvent: now.Add(-6 * time.Minute)}), true, "idle at its prompt, or a turn that never finished", ""},
+		{"running, stalled for days", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "stalled", LastActivityEvent: now.Add(-47 * time.Hour)}), true, "activity stalled, 47h0m0s ago", ""},
+		{"running, offline", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "offline"}), false, "offline", "lever attach"},
+		{"running, crashed", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "crashed"}), false, "crashed", "lever attach"},
 		// idle is the manager waiting for work; harness_error is a live harness
 		// whose turns fail on a model, API or auth error.
-		{"running, idle", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "idle", LastActivityEvent: now.Add(-2 * time.Hour)}), true, "activity idle, 2h0m0s ago", ""},
-		{"running, harness error", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "harness_error", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "credential row"},
-		{"running, quota exhausted", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "quota_exhausted", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "rate-limit or quota error", "lever usage"},
-		{"running, degenerate output", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "degenerate_output", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "retries the turn"},
-		{"absent", listing(scion.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 second"}), false, "no record", "lever up"},
-		{"crashed", listing(scion.Agent{Slug: "assistant", Phase: "error", ContainerStatus: "Exited (1) 3 seconds ago"}), false, `phase "error"`, "--force"},
-		{"suspended", listing(scion.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "stopped"}), false, `phase "suspended"`, "resume"},
-		{"running record, dead container", listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Exited (1) 2 seconds ago"}), false, "Exited (1)", "lever up"},
+		{"running, idle", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "idle", LastActivityEvent: now.Add(-2 * time.Hour)}), true, "activity idle, 2h0m0s ago", ""},
+		{"running, harness error", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "harness_error", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "credential row"},
+		{"running, quota exhausted", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "quota_exhausted", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "rate-limit or quota error", "lever usage"},
+		{"running, degenerate output", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "degenerate_output", LastActivityEvent: now.Add(-5 * time.Minute)}), false, "model, API or auth error", "retries the turn"},
+		{"absent", listing(agentrt.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 second"}), false, "no record", "lever up"},
+		{"crashed", listing(agentrt.Agent{Slug: "assistant", Phase: "error", ContainerStatus: "Exited (1) 3 seconds ago"}), false, `phase "error"`, "--force"},
+		{"suspended", listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "stopped"}), false, `phase "suspended"`, "resume"},
+		{"running record, dead container", listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Exited (1) 2 seconds ago"}), false, "Exited (1)", "lever up"},
 		// A created container under a stopped record holds a hub stop claim for good.
-		{"stopped over a created container", listing(scion.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "Created"}), false, "stop claim", "podman rm lever--assistant"},
-		{"starting over a created container", listing(scion.Agent{Slug: "assistant", Phase: "starting", ContainerStatus: "Created"}), false, `phase "starting"`, "lever up"},
+		{"stopped over a created container", listing(agentrt.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "Created"}), false, "stop claim", "podman rm lever--assistant"},
+		{"starting over a created container", listing(agentrt.Agent{Slug: "assistant", Phase: "starting", ContainerStatus: "Created"}), false, `phase "starting"`, "lever up"},
 		// A blank column is "cannot tell", as `lever up` reads it.
-		{"running record, blank column", listing(scion.Agent{Slug: "assistant", Phase: "running"}), true, "no container status", ""},
+		{"running record, blank column", listing(agentrt.Agent{Slug: "assistant", Phase: "running"}), true, "no container status", ""},
 	}
 	for _, c := range cases {
 		r := checkManagerLive(context.Background(), "/lever", "assistant", c.list, nil, nil, now)
@@ -1432,7 +1432,7 @@ func TestCheckManagerLive(t *testing.T) {
 		}
 	}
 	// A listing failure is "not checked", never a pass and never a finding.
-	r := checkManagerLive(context.Background(), "/lever", "assistant", func(context.Context, string) ([]scion.Agent, error) {
+	r := checkManagerLive(context.Background(), "/lever", "assistant", func(context.Context, string) ([]agentrt.Agent, error) {
 		return nil, errors.New("connection refused\nusage: scion list ...")
 	}, nil, nil, now)
 	if !r.ok || !strings.Contains(r.detail, "not checked") || strings.Contains(r.detail, "usage") {
@@ -1470,10 +1470,10 @@ func (s *stubSession) HarnessAlive(_ context.Context, ref string) (bool, error) 
 // whether claude still runs.
 func TestCheckManagerLiveSessionFaults(t *testing.T) {
 	now := time.Date(2026, 10, 6, 19, 30, 0, 0, time.UTC)
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
-	stalled := scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "stalled", LastActivityEvent: now.Add(-6 * time.Minute)}
+	stalled := agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days", Activity: "stalled", LastActivityEvent: now.Add(-6 * time.Minute)}
 	expired := map[string]jail.HubTokenTimes{"lever--assistant": {Expiry: now.Add(-20 * time.Minute), Now: now}}
 	valid := map[string]jail.HubTokenTimes{"lever--assistant": {Expiry: now.Add(5 * time.Hour), Now: now}}
 
@@ -1492,7 +1492,7 @@ func TestCheckManagerLiveSessionFaults(t *testing.T) {
 		t.Fatalf("an unreadable token must not fail the row: %+v", r)
 	}
 
-	stoppedLive := scion.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "Up 3 hours"}
+	stoppedLive := agentrt.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "Up 3 hours"}
 	r = checkManagerLive(context.Background(), "/lever", "assistant", listing(stoppedLive), &stubSession{alive: true}, nil, now)
 	if r.ok || !strings.Contains(r.detail, "claude still runs in its container") || !strings.Contains(r.detail, "SessionEnd") ||
 		!strings.Contains(r.fix, "lever apply") {
@@ -1507,7 +1507,7 @@ func TestCheckManagerLiveSessionFaults(t *testing.T) {
 		t.Fatalf("stopped, harness unknown: %+v", r)
 	}
 	s := &stubSession{alive: true}
-	r = checkManagerLive(context.Background(), "/lever", "assistant", listing(scion.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "stopped"}), s, nil, now)
+	r = checkManagerLive(context.Background(), "/lever", "assistant", listing(agentrt.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "stopped"}), s, nil, now)
 	if r.ok || len(s.refs) != 0 || !strings.Contains(r.fix, "/resume") {
 		t.Fatalf("stopped, no container: %+v (probed %v)", r, s.refs)
 	}
@@ -1518,10 +1518,10 @@ func TestCheckManagerLiveSessionFaults(t *testing.T) {
 // only an error-phase record's log is read.
 func TestCheckManagerLiveNoConversation(t *testing.T) {
 	now := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
-	crashed := scion.Agent{Slug: "assistant", Phase: "error", ContainerStatus: "Exited (1) 3 seconds ago"}
+	crashed := agentrt.Agent{Slug: "assistant", Phase: "error", ContainerStatus: "Exited (1) 3 seconds ago"}
 	var refs []string
 	tail := func(log string, err error) containerLogReader {
 		return func(_ context.Context, ref string) (string, error) {
@@ -1549,7 +1549,7 @@ func TestCheckManagerLiveNoConversation(t *testing.T) {
 		}
 	}
 	refs = nil
-	for _, a := range []scion.Agent{
+	for _, a := range []agentrt.Agent{
 		{Slug: "assistant", Phase: "suspended", ContainerStatus: "stopped"},
 		{Slug: "assistant", Phase: "stopped", ContainerStatus: "stopped"},
 		{Slug: "assistant", Phase: "running", ContainerStatus: "Exited (1) 2 seconds ago"},
@@ -1566,8 +1566,8 @@ func TestCheckManagerLiveNoConversation(t *testing.T) {
 
 func TestCheckAgentHubTokens(t *testing.T) {
 	now := time.Date(2026, 10, 6, 19, 30, 0, 0, time.UTC)
-	fleet := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{
+	fleet := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{
 			{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days"},
 			{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 hour"},
 			{Slug: "idle", Phase: "suspended", ContainerStatus: "stopped"},
@@ -1606,8 +1606,8 @@ func TestCheckAgentHubTokens(t *testing.T) {
 		t.Fatalf("manager expired: %+v", r)
 	}
 	// A phase apply does not heal warns rather than fails: its fix would not work.
-	errFleet := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{
+	errFleet := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{
 			{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days"},
 			{Slug: "scratch", Phase: "error", ContainerStatus: "Up 1 hour"},
 		}, nil
@@ -1617,21 +1617,21 @@ func TestCheckAgentHubTokens(t *testing.T) {
 	if !r.ok || !strings.Contains(r.detail, `scratch (expired, phase "error")`) || !strings.Contains(r.fix, "resume") {
 		t.Fatalf("expired under phase error: %+v", r)
 	}
-	stoppedFleet := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{{Slug: "scratch", Phase: "stopped", ContainerStatus: "Up 1 hour"}}, nil
+	stoppedFleet := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{{Slug: "scratch", Phase: "stopped", ContainerStatus: "Up 1 hour"}}, nil
 	}
 	r = checkAgentHubTokens(context.Background(), "/lever", "assistant", agents, stoppedFleet, &stubSession{tok: map[string]jail.HubTokenTimes{
 		"lever--scratch": tok(-time.Hour)}})
 	if r.ok || !strings.Contains(r.fix, "lever apply") {
 		t.Fatalf("expired under phase stopped: %+v", r)
 	}
-	r = checkAgentHubTokens(context.Background(), "/lever", "assistant", agents, func(context.Context, string) ([]scion.Agent, error) {
+	r = checkAgentHubTokens(context.Background(), "/lever", "assistant", agents, func(context.Context, string) ([]agentrt.Agent, error) {
 		return nil, errors.New("hub down\nusage")
 	}, &stubSession{})
 	if !r.ok || !strings.Contains(r.detail, "not checked") || strings.Contains(r.detail, "usage") {
 		t.Fatalf("list error: %+v", r)
 	}
-	r = checkAgentHubTokens(context.Background(), "/lever", "assistant", agents, func(context.Context, string) ([]scion.Agent, error) { return nil, nil }, &stubSession{})
+	r = checkAgentHubTokens(context.Background(), "/lever", "assistant", agents, func(context.Context, string) ([]agentrt.Agent, error) { return nil, nil }, &stubSession{})
 	if !r.ok || r.detail != "no running agent" {
 		t.Fatalf("nothing running: %+v", r)
 	}
@@ -1640,8 +1640,8 @@ func TestCheckAgentHubTokens(t *testing.T) {
 // TestCheckManagerImage: a resume never moves the record's image, so a changed
 // manager.image looks healthy on the version row alone.
 func TestCheckManagerImage(t *testing.T) {
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
 	cases := []struct {
 		label      string
@@ -1650,19 +1650,19 @@ func TestCheckManagerImage(t *testing.T) {
 		wantDetail string
 		wantFix    string
 	}{
-		{"same", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}), true, "lever.local/lever-claude:arm64", ""},
-		{"created by an older lever on the bare name", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "scionlocal/lever-claude:arm64"}), false, "assistant (scionlocal/lever-claude:arm64) created on an unqualified image name", "lever up --fresh --keep-conversation"},
-		{"same, podman-qualified bare", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "localhost/scionlocal/lever-claude:arm64"}), false, "unqualified", "--keep-conversation"},
-		{"unqualified, configured bare", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "lever-claude:arm64"}), false, "unqualified", "--keep-conversation"},
-		{"a worker on a bare name", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, scion.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64)", "lever worker recycle NAME"},
-		{"a worker with no image", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, scion.Agent{Slug: "w"}), false, "w (no image)", "lever worker purge NAME --force"},
-		{"a worker on a digest", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, scion.Agent{Slug: "w", Image: "x@sha256:aa"}), true, "as configured", ""},
-		{"drifted", listing(scion.Agent{Slug: "assistant", Phase: "suspended", Image: "scionlocal/lever-claude:v1"}), false, "scionlocal/lever-claude:v1", "lever up --fresh"},
-		{"no manager record, a worker on a bare name", listing(scion.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64) created on an unqualified", "lever worker recycle NAME"},
-		{"drifted manager, a worker on a bare name", listing(scion.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/other:arm64"}, scion.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64)", "lever up --fresh"},
-		{"no record", listing(scion.Agent{Slug: "scratch", Phase: "running", Image: "lever.local/x:1"}), true, "not checked", ""},
-		{"record without image", listing(scion.Agent{Slug: "assistant", Phase: "running"}), false, "assistant (no image)", "lever up --fresh --keep-conversation"},
-		{"list fails", func(context.Context, string) ([]scion.Agent, error) { return nil, fmt.Errorf("hub down") }, true, "not checked", ""},
+		{"same", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}), true, "lever.local/lever-claude:arm64", ""},
+		{"created by an older lever on the bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "scionlocal/lever-claude:arm64"}), false, "assistant (scionlocal/lever-claude:arm64) created on an unqualified image name", "lever up --fresh --keep-conversation"},
+		{"same, podman-qualified bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "localhost/scionlocal/lever-claude:arm64"}), false, "unqualified", "--keep-conversation"},
+		{"unqualified, configured bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever-claude:arm64"}), false, "unqualified", "--keep-conversation"},
+		{"a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64)", "lever worker recycle NAME"},
+		{"a worker with no image", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w"}), false, "w (no image)", "lever worker purge NAME --force"},
+		{"a worker on a digest", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w", Image: "x@sha256:aa"}), true, "as configured", ""},
+		{"drifted", listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", Image: "scionlocal/lever-claude:v1"}), false, "scionlocal/lever-claude:v1", "lever up --fresh"},
+		{"no manager record, a worker on a bare name", listing(agentrt.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64) created on an unqualified", "lever worker recycle NAME"},
+		{"drifted manager, a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/other:arm64"}, agentrt.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64)", "lever up --fresh"},
+		{"no record", listing(agentrt.Agent{Slug: "scratch", Phase: "running", Image: "lever.local/x:1"}), true, "not checked", ""},
+		{"record without image", listing(agentrt.Agent{Slug: "assistant", Phase: "running"}), false, "assistant (no image)", "lever up --fresh --keep-conversation"},
+		{"list fails", func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, true, "not checked", ""},
 	}
 	if r := checkManagerImage(context.Background(), "/lever", "assistant", "", listing()); r.ok || !strings.Contains(r.fix, "manager.image") {
 		t.Errorf("no manager.image: %+v", r)
@@ -1717,8 +1717,8 @@ func TestCheckOperatorSkillsMissingTreeFailsWithoutCreating(t *testing.T) {
 }
 
 func TestCheckWorkerTicketMounts(t *testing.T) {
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
 	mountsOf := func(m map[string][]string, broken ...string) mountLister {
 		return func(_ context.Context, ref string) ([]string, error) {
@@ -1733,9 +1733,9 @@ func TestCheckWorkerTicketMounts(t *testing.T) {
 		}
 	}
 	both := listing(
-		scion.Agent{Slug: "a", Phase: "running", ContainerID: "ca"},
-		scion.Agent{Slug: "b", Phase: "suspended", ContainerID: "cb"},
-		scion.Agent{Slug: "assistant", Phase: "running", ContainerID: "cm"})
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerID: "ca"},
+		agentrt.Agent{Slug: "b", Phase: "suspended", ContainerID: "cb"},
+		agentrt.Agent{Slug: "assistant", Phase: "running", ContainerID: "cm"})
 	cases := []struct {
 		label      string
 		workers    []string
@@ -1755,11 +1755,11 @@ func TestCheckWorkerTicketMounts(t *testing.T) {
 			mountsOf(map[string][]string{"ca": {"/run/lever"}}), true, "1 worker", ""},
 		{"no record", []string{"ghost"}, both, mountsOf(nil), true, "no worker container", ""},
 		// No id in the listing: the container is found by scion's name.
-		{"no container id, found by name", []string{"a"}, listing(scion.Agent{Slug: "a", Phase: "running"}),
+		{"no container id, found by name", []string{"a"}, listing(agentrt.Agent{Slug: "a", Phase: "running"}),
 			mountsOf(map[string][]string{"lever--a": {"/workspace"}}), false, "worker a was created before", "purge a"},
-		{"no container at all", []string{"a"}, listing(scion.Agent{Slug: "a", Phase: "stopped"}), mountsOf(nil), true, "no worker container", ""},
+		{"no container at all", []string{"a"}, listing(agentrt.Agent{Slug: "a", Phase: "stopped"}), mountsOf(nil), true, "no worker container", ""},
 		{"inspect fails", []string{"a"}, both, mountsOf(map[string][]string{}, "ca"), true, "not checked for worker a", ""},
-		{"list fails", []string{"a"}, func(context.Context, string) ([]scion.Agent, error) { return nil, fmt.Errorf("hub down") }, mountsOf(nil), true, "not checked", ""},
+		{"list fails", []string{"a"}, func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, mountsOf(nil), true, "not checked", ""},
 		{"no workers", nil, both, mountsOf(nil), true, "no workers declared", ""},
 		{"nil probes", []string{"a"}, nil, nil, true, "not checked", ""},
 	}
@@ -1781,8 +1781,8 @@ func TestCheckWorkerTicketMounts(t *testing.T) {
 }
 
 func TestCheckManagerReadOnly(t *testing.T) {
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
 	inspectOf := func(m map[string][]jail.Mount, broken ...string) mountInspector {
 		return func(_ context.Context, ref string) ([]jail.Mount, error) {
@@ -1813,7 +1813,7 @@ func TestCheckManagerReadOnly(t *testing.T) {
 	}
 	refused := probeOf(nil)
 	want := []config.TreeMount{{Rel: "assistant"}, {Rel: "workers", WorkerPin: true}, {Rel: "assistant/tools", ReadOnly: true}, {Rel: "workers/w", WorkerPin: true}}
-	mgr := listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours", ContainerID: "cm"})
+	mgr := listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours", ContainerID: "cm"})
 	ws := jail.Mount{Source: "/lever", Destination: "/workspace", RW: true}
 	pin := jail.Mount{Source: "/lever/assistant", Destination: "/workspace/assistant", RW: true}
 	ro := jail.Mount{Source: "/lever/assistant/tools", Destination: "/workspace/assistant/tools", RW: false}
@@ -1864,14 +1864,14 @@ func TestCheckManagerReadOnly(t *testing.T) {
 		// view.
 		{"foreign namespace", want, mgr, inspectOf(map[string][]jail.Mount{"cm": full}), probeOf(jail.ErrForeignNamespace), false, false, "mount namespace made inside the container", "compromised"},
 		{"probe not wired", want, mgr, inspectOf(map[string][]jail.Mount{"cm": full}), nil, true, true, "live check is not wired", "lever wiring gap"},
-		{"container not running", want, listing(scion.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "Exited (0) 2 minutes ago", ContainerID: "cm"}),
+		{"container not running", want, listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "Exited (0) 2 minutes ago", ContainerID: "cm"}),
 			inspectOf(map[string][]jail.Mount{"cm": full}), refused, true, true, "live check did not run (the manager container is not running)", "lever up"},
 		// No id in the listing: the container is found by scion's name.
-		{"no container id, found by name", want, listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "running"}),
+		{"no container id, found by name", want, listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "running"}),
 			inspectOf(map[string][]jail.Mount{"lever--assistant": full}), refused, true, false, "checked live from the guest", ""},
 		{"none configured", nil, mgr, inspectOf(nil), refused, true, false, "none configured", ""},
 		{"none configured, nothing mounted", nil, mgr, inspectOf(map[string][]jail.Mount{"cm": {ws}}), refused, true, false, "none configured", ""},
-		{"none configured, list fails", nil, func(context.Context, string) ([]scion.Agent, error) { return nil, fmt.Errorf("hub down") }, inspectOf(nil), refused, true, false, "none configured", ""},
+		{"none configured, list fails", nil, func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, inspectOf(nil), refused, true, false, "none configured", ""},
 		// The record keeps the mounts of its create.
 		{"dropped entry still mounted", nil, mgr, inspectOf(map[string][]jail.Mount{"cm": {ws, kb}}), refused, true, false,
 			`"kb" still mounted read-only although no longer in manager.read_only`, "keep these directories"},
@@ -1884,7 +1884,7 @@ func TestCheckManagerReadOnly(t *testing.T) {
 		{"no record", want, listing(), inspectOf(nil), refused, true, false, "not checked (no manager record)", ""},
 		{"no container", want, mgr, inspectOf(nil), refused, true, false, "not checked (no manager container)", ""},
 		{"inspect fails", want, mgr, inspectOf(map[string][]jail.Mount{}, "cm"), refused, true, false, "not checked (could not inspect", ""},
-		{"list fails", want, func(context.Context, string) ([]scion.Agent, error) { return nil, fmt.Errorf("hub down") }, inspectOf(nil), refused, true, false, "not checked", ""},
+		{"list fails", want, func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, inspectOf(nil), refused, true, false, "not checked", ""},
 		{"nil probes", want, nil, nil, nil, true, false, "not checked", ""},
 	}
 	for _, c := range cases {
@@ -1914,8 +1914,8 @@ func TestCheckManagerReadOnlyFallsBackToTheHubRecord(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tree, "kb"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mgr := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{{Slug: "assistant", Phase: "suspended"}}, nil
+	mgr := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{{Slug: "assistant", Phase: "suspended"}}, nil
 	}
 	noContainer := func(context.Context, string) ([]jail.Mount, error) { return nil, jail.ErrNoContainer }
 	refused := func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) { return nil, nil }
@@ -2138,10 +2138,10 @@ func TestCheckScionTelemetry(t *testing.T) {
 	settings := func(s string) settingsReader {
 		return func(context.Context) ([]byte, error) { return []byte(s), nil }
 	}
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
-	mgr := listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerID: "c1"})
+	mgr := listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerID: "c1"})
 	envIs := func(v string, set bool) envReader {
 		return func(_ context.Context, ref, key string) (string, bool, error) {
 			if ref != "c1" || key != "SCION_TELEMETRY_ENABLED" {
@@ -2188,8 +2188,8 @@ func TestCheckScionTelemetry(t *testing.T) {
 }
 
 func TestCheckAgentNetwork(t *testing.T) {
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
 	modesOf := func(m map[string]string, broken ...string) netModeLister {
 		return func(_ context.Context, ref string) (string, error) {
@@ -2204,9 +2204,9 @@ func TestCheckAgentNetwork(t *testing.T) {
 		}
 	}
 	fleet := listing(
-		scion.Agent{Slug: "assistant", Phase: "running", ContainerID: "cm"},
-		scion.Agent{Slug: "w1", Phase: "running", ContainerID: "c1"},
-		scion.Agent{Slug: "w2", Phase: "running"}) // no id: found by container name
+		agentrt.Agent{Slug: "assistant", Phase: "running", ContainerID: "cm"},
+		agentrt.Agent{Slug: "w1", Phase: "running", ContainerID: "c1"},
+		agentrt.Agent{Slug: "w2", Phase: "running"}) // no id: found by container name
 	agents := []string{"assistant", "w1", "w2", "never-started"}
 	cases := []struct {
 		label      string
@@ -2224,7 +2224,7 @@ func TestCheckAgentNetwork(t *testing.T) {
 		{"host network worker by container name", fleet, modesOf(map[string]string{"cm": "pasta", "proj--w2": "host"}), false, "w2 (host)", "recreates"},
 		{"no containers", fleet, modesOf(nil), true, "no agent containers", ""},
 		{"inspect failure is not a finding", fleet, modesOf(map[string]string{"cm": "pasta"}, "c1"), true, "could not inspect w1", ""},
-		{"list failure", func(context.Context, string) ([]scion.Agent, error) { return nil, fmt.Errorf("hub down") }, modesOf(nil), true, "not checked (could not list agents)", ""},
+		{"list failure", func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, modesOf(nil), true, "not checked (could not list agents)", ""},
 		{"no probes", nil, nil, true, "not checked", ""},
 	}
 	for _, c := range cases {
@@ -2238,8 +2238,8 @@ func TestCheckAgentNetwork(t *testing.T) {
 }
 
 func TestCheckAgentNetworkForceHostNetwork(t *testing.T) {
-	list := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{{Slug: "assistant", ContainerID: "cm"}}, nil
+	list := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{{Slug: "assistant", ContainerID: "cm"}}, nil
 	}
 	modes := func(context.Context, string) (string, error) { return "host", nil }
 	r := checkAgentNetwork(context.Background(), "/lever/proj", []string{"assistant"}, true, list, modes)
@@ -2394,8 +2394,8 @@ func (s *strandedSession) StrandedCreated(_ context.Context, ref string) (bool, 
 // guest boot gets its own detail; any other answer keeps the generic one.
 func TestCheckManagerLiveStrandedCreated(t *testing.T) {
 	now := time.Date(2026, 10, 20, 22, 0, 0, 0, time.UTC)
-	list := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{{Slug: "assistant", Phase: "running", ContainerStatus: "created"}}, nil
+	list := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{{Slug: "assistant", Phase: "running", ContainerStatus: "created"}}, nil
 	}
 	s := &strandedSession{stranded: true}
 	r := checkManagerLive(context.Background(), "/lever", "assistant", list, s, nil, now)
@@ -2416,8 +2416,8 @@ func TestCheckManagerLiveStrandedCreated(t *testing.T) {
 	}
 	// Podman is asked only for a running record over a created container.
 	s = &strandedSession{stranded: true}
-	up := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{{Slug: "assistant", Phase: "suspended", ContainerStatus: "created"}}, nil
+	up := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{{Slug: "assistant", Phase: "suspended", ContainerStatus: "created"}}, nil
 	}
 	if r := checkManagerLive(context.Background(), "/lever", "assistant", up, s, nil, now); strings.Contains(r.detail, "earlier guest boot") || len(s.asked) != 0 {
 		t.Fatalf("suspended: %+v asked %v", r, s.asked)

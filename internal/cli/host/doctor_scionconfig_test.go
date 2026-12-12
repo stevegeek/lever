@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
 func TestCheckScionConfig(t *testing.T) {
-	listing := func(agents ...scion.Agent) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) { return agents, nil }
+	listing := func(agents ...agentrt.Agent) agentLister {
+		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
 	}
 	inspectOf := func(m map[string][]jail.Mount) mountInspector {
 		return func(_ context.Context, ref string) ([]jail.Mount, error) {
@@ -45,7 +45,7 @@ func TestCheckScionConfig(t *testing.T) {
 		}
 	}
 	held := func() (bool, error) { return true, nil }
-	mgr := listing(scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours", ContainerID: "cm"})
+	mgr := listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours", ContainerID: "cm"})
 	ws := jail.Mount{Source: "/lever", Destination: "/workspace", RW: true}
 	ro := jail.Mount{Source: "/lever/.scion", Destination: "/workspace/.scion"}
 	for _, c := range []struct {
@@ -76,11 +76,11 @@ func TestCheckScionConfig(t *testing.T) {
 		{"foreign namespace", held, mgr, inspectOf(map[string][]jail.Mount{"cm": {ws, ro}}), probeOf(jail.ErrForeignNamespace), false, false, "mount namespace made inside the container", "compromised"},
 		{"probe cannot run", held, mgr, inspectOf(map[string][]jail.Mount{"cm": {ws, ro}}), probeOf(errors.New("cannot read")), true, true, "live check could not run", "re-run doctor"},
 		{"probe not wired", held, mgr, inspectOf(map[string][]jail.Mount{"cm": {ws, ro}}), nil, true, true, "live check is not wired", "wiring gap"},
-		{"stopped", held, listing(scion.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "Exited (0)", ContainerID: "cm"}),
+		{"stopped", held, listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", ContainerStatus: "Exited (0)", ContainerID: "cm"}),
 			inspectOf(map[string][]jail.Mount{"cm": {ws, ro}}), probeOf(nil), true, true, "live check did not run", "lever up"},
 		{"no record", held, listing(), inspectOf(nil), probeOf(nil), true, false, "not checked (no manager record)", ""},
 		{"no container", held, mgr, inspectOf(nil), probeOf(nil), true, false, "not checked (no manager container)", ""},
-		{"list fails", held, func(context.Context, string) ([]scion.Agent, error) { return nil, errors.New("hub down") }, inspectOf(nil), probeOf(nil), true, false, "not checked", ""},
+		{"list fails", held, func(context.Context, string) ([]agentrt.Agent, error) { return nil, errors.New("hub down") }, inspectOf(nil), probeOf(nil), true, false, "not checked", ""},
 		{"nil probes", held, nil, nil, nil, true, false, "not checked", ""},
 	} {
 		r := checkScionConfig(context.Background(), "/lever", "assistant", nil, c.tier, c.list, c.inspect, c.probe)

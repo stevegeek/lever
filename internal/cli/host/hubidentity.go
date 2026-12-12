@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hubapi"
@@ -60,7 +61,7 @@ type identityScion interface {
 	InitProject(ctx context.Context, dir string) error
 	HubLink(ctx context.Context, dir string) error
 	KnowsUATScope(ctx context.Context, scope string) (bool, error)
-	List(ctx context.Context, project string) ([]scion.Agent, error)
+	List(ctx context.Context, project string) ([]agentrt.Agent, error)
 	ConfigGetProject(ctx context.Context, dir, key string) (string, error)
 }
 
@@ -1011,7 +1012,7 @@ func probeControllerAuthority(ctx context.Context, pat *hubapi.Client, sc identi
 			}
 		}
 	}
-	if _, err := sc.List(ctx, jp); errors.Is(err, scion.ErrAgentListTooLarge) {
+	if _, err := sc.List(ctx, jp); errors.Is(err, agentrt.ErrAgentListTooLarge) {
 		oversized = true
 	} else if err != nil {
 		failed = append(failed, "scion list: "+err.Error())

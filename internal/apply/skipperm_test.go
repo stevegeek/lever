@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
@@ -41,7 +42,7 @@ func TestApplySetsSkipPermissionsOff(t *testing.T) {
 		envSet, envBeforeStart := false, false
 		for i := range f.Calls {
 			a := strings.Join(f.Calls[i].Args, " ")
-			if strings.Contains(a, "hub env set") && strings.Contains(a, scion.SkipPermissionsEnv+"=0") {
+			if strings.Contains(a, "hub env set") && strings.Contains(a, agentrt.SkipPermissionsEnv+"=0") {
 				envSet = true
 				envBeforeStart = start == nil
 			}
@@ -65,8 +66,8 @@ func TestApplySetsSkipPermissionsOff(t *testing.T) {
 		if on {
 			want = "1"
 		}
-		if got := cfgBody.Env[scion.SkipPermissionsEnv]; got != want {
-			t.Fatalf("on=%v: inline env %s=%q, want %q", on, scion.SkipPermissionsEnv, got, want)
+		if got := cfgBody.Env[agentrt.SkipPermissionsEnv]; got != want {
+			t.Fatalf("on=%v: inline env %s=%q, want %q", on, agentrt.SkipPermissionsEnv, got, want)
 		}
 	}
 }

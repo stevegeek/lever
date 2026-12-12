@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -30,7 +30,7 @@ import (
 // names a live one.
 
 // BriefRel is where a spawn puts a brief too long for scion's command line
-// (scion.TaskArgvBudget), workspace-relative; the agent's task is then
+// (agentrt.TaskArgvBudget), workspace-relative; the agent's task is then
 // BriefTask. Written with the skill, before the start, never through a link.
 const BriefRel = ".lever/brief.md"
 
@@ -40,8 +40,8 @@ const BriefTask = "Your brief is in .lever/brief.md in your workspace: read all 
 // spawnTaskOK is taskOK for a spawn or restore: a task past scion's command
 // line is allowed up to MaxTaskFileBytes, since it then goes into BriefRel.
 func (b *Broker) spawnTaskOK(w http.ResponseWriter, actor, verb, task string) bool {
-	err := scion.CheckTask(task)
-	var tooLong *scion.TaskTooLongError
+	err := agentrt.CheckTask(task)
+	var tooLong *agentrt.TaskTooLongError
 	if err == nil || errors.As(err, &tooLong) && len(task) <= MaxTaskFileBytes {
 		return true
 	}
@@ -52,7 +52,7 @@ func (b *Broker) spawnTaskOK(w http.ResponseWriter, actor, verb, task string) bo
 const MaxAgentLabel = 60
 
 // spawnBodyLimit bounds a spawn body: the task is checked by
-// scion.CheckTask, and a task file by MaxTaskFileBytes.
+// agentrt.CheckTask, and a task file by MaxTaskFileBytes.
 // JSON may spend 6 bytes on one byte of the task (\u003c).
 const spawnBodyLimit = 6*MaxTaskFileBytes + 4<<10
 
@@ -282,13 +282,13 @@ func firstLineOf(s string) string {
 func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub bool) AgentListResponse {
 	phases := map[string]string{}
 	listed := false
-	var hubAgents []scion.Agent
+	var hubAgents []agentrt.Agent
 	if b.runtime != nil && hub {
 		if agents, err := b.runtime.List(ctx, b.instanceProject); err == nil {
 			listed, hubAgents = true, agents
 			for _, a := range agents {
-				p := scion.PhaseLabel(a.Phase)
-				if scion.RunningContainerDown(p, a.ContainerStatus) {
+				p := agentrt.PhaseLabel(a.Phase)
+				if agentrt.RunningContainerDown(p, a.ContainerStatus) {
 					p = phaseRunningContainerDown
 				}
 				phases[a.Slug] = p
@@ -334,7 +334,7 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 			e.Orphaned = t == nil || !configured || !inPlace(rec, ts)
 			if t != nil {
 				t.Instances++
-				if e.Phase == scion.PhaseRunning || comingUp(e.Phase) {
+				if e.Phase == agentrt.PhaseRunning || comingUp(e.Phase) {
 					t.Running++
 				}
 			}
@@ -434,8 +434,8 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		obtain = x.obtain
 	}
 	task, brief := req.Task, []byte(nil)
-	if err := scion.CheckTask(req.Task); err != nil {
-		var tooLong *scion.TaskTooLongError
+	if err := agentrt.CheckTask(req.Task); err != nil {
+		var tooLong *agentrt.TaskTooLongError
 		if errors.As(err, &tooLong) && len(req.Task) <= MaxTaskFileBytes {
 			// Past scion's command line: the brief goes into the
 			// workspace, and the task points at it.
@@ -615,7 +615,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.audit("agent", actor, "error", verb+": "+name+": recording it active: "+err.Error())
 	}
 	b.audit("agent", actor, "allow", verb+": "+name+" running")
-	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: scion.PhaseRunning, Memory: size.Name, Restored: restored})
+	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Restored: restored})
 }
 
 // rollbackSpawn undoes a spawn that did not come up, its caller holding
@@ -705,7 +705,7 @@ func (b *Broker) destroyAgent(ctx context.Context, w http.ResponseWriter, req De
 		return
 	}
 	if rec.State != AgentDestroying {
-		live := phase != "" && !recyclablePhase(phase) || scion.ContainerLive(cs)
+		live := phase != "" && !recyclablePhase(phase) || agentrt.ContainerLive(cs)
 		if !live && phase != "" && b.containerRunning != nil {
 			if live, err = b.containerRunning(ctx, rec.Name); err != nil {
 				b.audit("agent", actor, "error", verb+": container state: "+err.Error())
@@ -1233,7 +1233,7 @@ func (b *Broker) memoryBusyFor(ctx context.Context, agent string, asked int64) (
 }
 
 // memoryTotals is the budget and its use, from the hub's records.
-func (b *Broker) memoryTotals(agents []scion.Agent) *MemoryTotals {
+func (b *Broker) memoryTotals(agents []agentrt.Agent) *MemoryTotals {
 	if b.memoryBudget <= 0 {
 		return nil
 	}

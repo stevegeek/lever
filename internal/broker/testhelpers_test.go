@@ -21,12 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/registry"
 	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
 	"github.com/stevegeek/lever/internal/opsig"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // makeCSRForCN builds a PEM CSR for cn and discards the private key: the broker
@@ -291,11 +291,11 @@ var msgWorkers = []WorkerSpec{
 // (slug "assistant") and every msgWorkers worker in phase running, the only
 // phase in which the broker sends to an agent (notRunningRefusal).
 func runningFleet() *fakeRuntime {
-	agents := []scion.Agent{{Slug: "assistant", Phase: scion.PhaseRunning}}
+	agents := []agentrt.Agent{{Slug: "assistant", Phase: agentrt.PhaseRunning}}
 	for _, w := range msgWorkers {
-		agents = append(agents, scion.Agent{Slug: w.Name, Phase: scion.PhaseRunning})
+		agents = append(agents, agentrt.Agent{Slug: w.Name, Phase: agentrt.PhaseRunning})
 	}
-	return &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: agents}}
+	return &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: agents}}
 }
 
 // msgBroker deliberately makes the manager cert CN ("manager") and the
@@ -329,8 +329,8 @@ func directiveTestBroker(t *testing.T) (b *Broker, priv string, allowedSigners s
 	priv, as := genOperatorKey(t)
 	// The manager and the worker are running: a directive for an agent that is
 	// not is refused before it is stored.
-	rt = &fakeDirectiveRuntime{fakeRuntime: fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {
-		{Slug: "manager", Phase: scion.PhaseRunning}, {Slug: "worker", Phase: scion.PhaseRunning},
+	rt = &fakeDirectiveRuntime{fakeRuntime: fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {
+		{Slug: "manager", Phase: agentrt.PhaseRunning}, {Slug: "worker", Phase: agentrt.PhaseRunning},
 	}}}}
 	cfg := testConfig(t, withRuntime(rt, WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker"}),
 		func(c *Config) {
@@ -440,15 +440,15 @@ func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOut
 		return ManagerOutcome{}, err
 	}
 	var verb string
-	switch a := scion.FindAgent(agents, "appname"); {
+	switch a := agentrt.FindAgent(agents, "appname"); {
 	case a == nil:
 		return ManagerOutcome{}, errors.New("no manager record")
-	case a.Phase == scion.PhaseRunning:
+	case a.Phase == agentrt.PhaseRunning:
 		verb = "suspend+resume"
 		if err = f.rt.Suspend(ctx, "appname", testInstanceProject); err == nil {
 			err = f.rt.Resume(ctx, "appname", testInstanceProject)
 		}
-	case a.Phase == scion.PhaseError:
+	case a.Phase == agentrt.PhaseError:
 		verb = "resume --force"
 		err = f.rt.ResumeForce(ctx, "appname", testInstanceProject)
 	default:

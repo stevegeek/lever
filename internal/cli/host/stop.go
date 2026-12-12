@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
@@ -191,7 +192,7 @@ func reportManagerSuspendError(cmd *cobra.Command, sc workerSuspender, name, pro
 	agents, err := sc.List(lctx, project)
 	cancel()
 	if err == nil {
-		if a := scion.FindAgent(agents, name); a != nil && a.Phase == scion.PhaseSuspended {
+		if a := agentrt.FindAgent(agents, name); a != nil && a.Phase == agentrt.PhaseSuspended {
 			cmd.Printf("manager %q is already suspended.\n", name)
 			return true
 		}
@@ -251,7 +252,7 @@ const (
 )
 
 type workerSuspender interface {
-	List(ctx context.Context, project string) ([]scion.Agent, error)
+	List(ctx context.Context, project string) ([]agentrt.Agent, error)
 	Suspend(ctx context.Context, worker, project string) error
 }
 
@@ -273,14 +274,14 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	}
 	var names []string
 	for _, wk := range app.Workers {
-		if a := scion.FindAgent(agents, wk.Name); a != nil && suspendBeforeStop(a.Phase) {
+		if a := agentrt.FindAgent(agents, wk.Name); a != nil && suspendBeforeStop(a.Phase) {
 			names = append(names, wk.Name)
 		}
 	}
 	// Spawned agents too, by the registry (an agent whose template was
 	// removed included).
 	for _, n := range spawned {
-		if a := scion.FindAgent(agents, n); a != nil && suspendBeforeStop(a.Phase) {
+		if a := agentrt.FindAgent(agents, n); a != nil && suspendBeforeStop(a.Phase) {
 			names = append(names, n)
 		}
 	}
@@ -325,7 +326,7 @@ func suspendWorkers(ctx context.Context, sc workerSuspender, names []string, pro
 // ("resumed" is scion's own, outside the hub enum).
 func suspendBeforeStop(phase string) bool {
 	switch phase {
-	case scion.PhaseRunning, "resumed", "starting":
+	case agentrt.PhaseRunning, "resumed", "starting":
 		return true
 	}
 	return false

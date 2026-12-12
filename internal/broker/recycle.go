@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -33,7 +33,7 @@ const taskPreviewLen = 60
 // "running, container down", which can still come back.
 func recyclablePhase(phase string) bool {
 	switch phase {
-	case scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseError, scion.PhaseHalted:
+	case agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError, agentrt.PhaseHalted:
 		return true
 	}
 	return false
@@ -124,7 +124,7 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 	if phase != "" {
 		// Phase and container status are agent-settable text, so also check
 		// the container itself, which no agent can fake.
-		if scion.ContainerLive(containerStatus) {
+		if agentrt.ContainerLive(containerStatus) {
 			notStopped("phase " + phase + " but its container is live")
 			return
 		}

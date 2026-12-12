@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
@@ -96,7 +97,7 @@ func TestHealAgentSessionResetsAnExpiredToken(t *testing.T) {
 	sc := scion.New(f, scion.Options{})
 	probe := &fakeSessionProbe{tok: expiredToken(), afterReset: validToken()}
 	var sink logSink
-	rec := &scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"}
+	rec := &agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"}
 	got := HealAgentSession(context.Background(), testHealer(sc, probe, sink.logf), "/lever", rec)
 	if got != rec {
 		t.Fatal("a token heal leaves the record as it was")
@@ -120,7 +121,7 @@ func TestHealAgentSessionLeavesAValidTokenAlone(t *testing.T) {
 	probe := &fakeSessionProbe{tok: validToken()}
 	var sink logSink
 	HealAgentSession(context.Background(), testHealer(scion.New(f, scion.Options{}), probe, sink.logf), "/lever",
-		&scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"})
+		&agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"})
 	if countCalls(f, "reset-auth") != 0 || len(sink.lines) != 0 {
 		t.Fatalf("a valid token must not be reset: calls %q, log %q", joinedCalls(f), sink.lines)
 	}
@@ -132,7 +133,7 @@ func TestHealAgentSessionResetFailureNamesTheManualFix(t *testing.T) {
 	sc := scion.New(failingScionRunner{f}, scion.Options{})
 	var sink logSink
 	HealAgentSession(context.Background(), testHealer(sc, &fakeSessionProbe{tok: expiredToken()}, sink.logf), "/lever",
-		&scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"})
+		&agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"})
 	if !logged(&sink, "scion reset-auth failed") || !logged(&sink, "scion reset-auth assistant -g /lever") {
 		t.Fatalf("log = %q", sink.lines)
 	}
@@ -155,7 +156,7 @@ func (r failingScionRunner) Run(ctx context.Context, env map[string]string, name
 }
 
 func TestHealAgentSessionSkips(t *testing.T) {
-	for _, rec := range []*scion.Agent{
+	for _, rec := range []*agentrt.Agent{
 		nil,
 		{Slug: "assistant", Phase: "running", ContainerStatus: "Exited (0) 2 minutes ago"},
 		{Slug: "assistant", Phase: "stopped", ContainerStatus: "stopped"},
@@ -172,7 +173,7 @@ func TestHealAgentSessionSkips(t *testing.T) {
 	}
 	f := scionOKRunner()
 	got := HealAgentSession(context.Background(), testHealer(scion.New(f, scion.Options{}), nil, (&logSink{}).logf), "/lever",
-		&scion.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "Up 1 hour"})
+		&agentrt.Agent{Slug: "assistant", Phase: "stopped", ContainerStatus: "Up 1 hour"})
 	if got == nil || len(f.Calls) != 0 {
 		t.Fatal("a nil probe heals nothing")
 	}
@@ -283,7 +284,7 @@ func TestHealAgentSessionTokenReadFailureIsAWarning(t *testing.T) {
 	f := scionOKRunner()
 	var sink logSink
 	HealAgentSession(context.Background(), testHealer(scion.New(f, scion.Options{}), &fakeSessionProbe{tokErr: errors.New("exit status 1")}, sink.logf), "/lever",
-		&scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"})
+		&agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"})
 	if countCalls(f, "reset-auth") != 0 || !logged(&sink, "could not read agent \"assistant\"'s hub token") {
 		t.Fatalf("calls %q log %q", joinedCalls(f), sink.lines)
 	}
@@ -297,7 +298,7 @@ func testHealer(sc *scion.Client, probe AgentSessionProbe, log func(string, ...a
 // TestHealAgentSessionRefusesAPreRoleRecord: a pre-role record resolves to
 // full authority, so no reset runs when the guard refuses, nor without one.
 func TestHealAgentSessionRefusesAPreRoleRecord(t *testing.T) {
-	rec := &scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"}
+	rec := &agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"}
 	f := scionOKRunner()
 	var sink logSink
 	var guarded []string
@@ -385,11 +386,11 @@ func TestHealAgentSessionSkipsARevokedAgent(t *testing.T) {
 	h := SessionHealer{Scion: scion.New(f, scion.Options{}), Probe: &fakeSessionProbe{tok: expiredToken()}, Log: sink.logf,
 		VerifyRole: func(context.Context, string, string) error { guarded++; return nil },
 		Revoked:    func(agent string) bool { return agent == "scratch" }}
-	HealAgentSession(context.Background(), h, "/lever", &scion.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 hour"})
+	HealAgentSession(context.Background(), h, "/lever", &agentrt.Agent{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 hour"})
 	if countCalls(f, "reset-auth") != 0 || guarded != 0 || !logged(&sink, "is revoked") {
 		t.Fatalf("calls %q guard=%d log %q", joinedCalls(f), guarded, sink.lines)
 	}
-	HealAgentSession(context.Background(), h, "/lever", &scion.Agent{Slug: "hello", Phase: "running", ContainerStatus: "Up 1 hour"})
+	HealAgentSession(context.Background(), h, "/lever", &agentrt.Agent{Slug: "hello", Phase: "running", ContainerStatus: "Up 1 hour"})
 	if !sawScionCall(f, "reset-auth hello") {
 		t.Fatalf("an unrevoked agent must still be reset: %q", joinedCalls(f))
 	}
@@ -403,14 +404,14 @@ func TestHealAgentSessionRevokedSkipsEverything(t *testing.T) {
 	var sink logSink
 	h := testHealer(scion.New(f, scion.Options{}), probe, sink.logf)
 	h.Revoked = func(string) bool { return true }
-	HealAgentSession(context.Background(), h, "/lever", &scion.Agent{Slug: "scratch", Phase: "stopped", ContainerStatus: "Up 1 hour"})
+	HealAgentSession(context.Background(), h, "/lever", &agentrt.Agent{Slug: "scratch", Phase: "stopped", ContainerStatus: "Up 1 hour"})
 	if len(probe.refs) != 0 || len(f.Calls) != 0 || !logged(&sink, "does not heal its session") {
 		t.Fatalf("probed %v, called %q, log %q", probe.refs, joinedCalls(f), sink.lines)
 	}
 }
 
 func TestHealAgentSessionLogsAResetOnlyWhenOneRuns(t *testing.T) {
-	rec := &scion.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"}
+	rec := &agentrt.Agent{Slug: "assistant", Phase: "running", ContainerStatus: "Up 3 hours"}
 	for _, tc := range []struct {
 		name   string
 		verify func(context.Context, string, string) error

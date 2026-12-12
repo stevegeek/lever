@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // The agents loop. Once a minute it reads the hub's records of the spawned
@@ -100,7 +100,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 	if err != nil {
 		return // the next pass reads again; nothing acts on a failed read
 	}
-	bySlug := make(map[string]scion.Agent, len(agents))
+	bySlug := make(map[string]agentrt.Agent, len(agents))
 	for _, a := range agents {
 		bySlug[a.Slug] = a
 	}
@@ -118,7 +118,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 		}
 		active[rec.Name] = true
 		a, found := bySlug[rec.Name]
-		phase := scion.PhaseLabel(a.Phase)
+		phase := agentrt.PhaseLabel(a.Phase)
 		switch deadlineAction(rec, now, found && liveForDeadline(phase, a)) {
 		case OnDeadlineDestroy:
 			destroy = append(destroy, rec.Name)
@@ -129,15 +129,15 @@ func (b *Broker) agentsPass(ctx context.Context) {
 			delete(w.waitingSince, rec.Name)
 			continue
 		}
-		if !found || scion.RunningContainerDown(phase, a.ContainerStatus) {
+		if !found || agentrt.RunningContainerDown(phase, a.ContainerStatus) {
 			delete(w.waitingSince, rec.Name)
 			continue
 		}
-		if phase == scion.PhaseRunning {
+		if phase == agentrt.PhaseRunning {
 			w.ran[rec.Name] = true
 		}
-		idle := idleAtPrompt(phase, scion.ActivityLabel(a.Activity))
-		if phase != scion.PhaseRunning || idle == nil || !*idle {
+		idle := idleAtPrompt(phase, agentrt.ActivityLabel(a.Activity))
+		if phase != agentrt.PhaseRunning || idle == nil || !*idle {
 			delete(w.waitingSince, rec.Name)
 			continue
 		}
@@ -209,9 +209,9 @@ func (b *Broker) idleSuspend(ctx context.Context, name string) {
 		if a.Slug != name {
 			continue
 		}
-		phase := scion.PhaseLabel(a.Phase)
-		idle := idleAtPrompt(phase, scion.ActivityLabel(a.Activity))
-		if phase != scion.PhaseRunning || scion.RunningContainerDown(phase, a.ContainerStatus) || idle == nil || !*idle {
+		phase := agentrt.PhaseLabel(a.Phase)
+		idle := idleAtPrompt(phase, agentrt.ActivityLabel(a.Activity))
+		if phase != agentrt.PhaseRunning || agentrt.RunningContainerDown(phase, a.ContainerStatus) || idle == nil || !*idle {
 			return
 		}
 		sctx, cancel := context.WithTimeout(ctx, agentLoopListTimeout)

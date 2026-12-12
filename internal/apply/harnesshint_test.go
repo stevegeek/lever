@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/scion"
 )
@@ -92,7 +93,7 @@ func TestStartManagerDeathNamesStaleBackgroundSession(t *testing.T) {
 		},
 	}
 	err := runApply(app, deps)
-	if !errors.Is(err, scion.ErrAgentDied) {
+	if !errors.Is(err, agentrt.ErrAgentDied) {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 	if !strings.Contains(err.Error(), StaleBackgroundHint) || !strings.Contains(err.Error(), "start-manager") {
@@ -110,7 +111,7 @@ func TestStartManagerDeathNamesStaleBackgroundSession(t *testing.T) {
 // primary signal: the log is not read when they are found.
 func TestWithHarnessDeathHintBackgroundRecordsFirst(t *testing.T) {
 	ctx := context.Background()
-	died := errors.Join(scion.ErrAgentDied)
+	died := errors.Join(agentrt.ErrAgentDied)
 	var logReads, bgRefs []string
 	d := Deps{
 		BackgroundSessions: func(_ context.Context, ref string) (jail.BackgroundRecords, error) {
@@ -123,7 +124,7 @@ func TestWithHarnessDeathHintBackgroundRecordsFirst(t *testing.T) {
 		},
 	}
 	got := withHarnessDeathHint(ctx, d, died, "/lever", "hello")
-	if !errors.Is(got, scion.ErrAgentDied) || !strings.Contains(got.Error(), StaleBackgroundHint) {
+	if !errors.Is(got, agentrt.ErrAgentDied) || !strings.Contains(got.Error(), StaleBackgroundHint) {
 		t.Fatalf("stale records gave no hint: %v", got)
 	}
 	if len(bgRefs) != 1 || bgRefs[0] != "lever--hello" || len(logReads) != 0 {
@@ -178,8 +179,8 @@ func TestWithHarnessDeathHintBackgroundRecordsFirst(t *testing.T) {
 
 // An unknown cause, a failed read, or no reader leaves the error as it was.
 func TestWithHarnessDeathHintLeavesOtherErrorsAlone(t *testing.T) {
-	died := errors.New("start-manager: manager \"hello\" " + scion.ErrAgentDied.Error())
-	diedW := errors.Join(scion.ErrAgentDied)
+	died := errors.New("start-manager: manager \"hello\" " + agentrt.ErrAgentDied.Error())
+	diedW := errors.Join(agentrt.ErrAgentDied)
 	other := errors.New("boom")
 	ctx := context.Background()
 	read := func(s string, e error) Deps {
@@ -200,8 +201,8 @@ func TestWithHarnessDeathHintLeavesOtherErrorsAlone(t *testing.T) {
 	if got := withHarnessDeathHint(ctx, read(staleBgLog, nil), died, "/lever", "hello"); got != died {
 		t.Errorf("an error that does not wrap the sentinel changed: %v", got)
 	}
-	notLive := errors.Join(scion.ErrAgentNotLive)
-	if got := withHarnessDeathHint(ctx, read(staleBgLog, nil), notLive, "/lever", "hello"); !errors.Is(got, scion.ErrAgentNotLive) || !strings.Contains(got.Error(), StaleBackgroundHint) {
+	notLive := errors.Join(agentrt.ErrAgentNotLive)
+	if got := withHarnessDeathHint(ctx, read(staleBgLog, nil), notLive, "/lever", "hello"); !errors.Is(got, agentrt.ErrAgentNotLive) || !strings.Contains(got.Error(), StaleBackgroundHint) {
 		t.Errorf("a harness that never came up got no hint: %v", got)
 	}
 	if got := withHarnessDeathHint(ctx, read(staleBgLog, nil), nil, "/lever", "hello"); got != nil {
@@ -242,10 +243,10 @@ func TestHarnessDeathHintNoConversation(t *testing.T) {
 	}
 
 	// The log is not repeated.
-	died := errors.Join(scion.ErrAgentDied)
+	died := errors.Join(agentrt.ErrAgentDied)
 	d := Deps{HarnessLogTail: func(context.Context, string) (string, error) { return "SECRET-LINE\n" + noConvLog, nil }}
 	got := withHarnessDeathHint(context.Background(), d, died, "/lever", "hello")
-	if !errors.Is(got, scion.ErrAgentDied) || !errors.Is(got, ErrNoConversation) || !strings.Contains(got.Error(), NoConversationHint) {
+	if !errors.Is(got, agentrt.ErrAgentDied) || !errors.Is(got, ErrNoConversation) || !strings.Contains(got.Error(), NoConversationHint) {
 		t.Fatalf("got %v", got)
 	}
 	if strings.Contains(got.Error(), "SECRET") {

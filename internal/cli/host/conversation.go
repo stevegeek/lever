@@ -11,13 +11,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sessionrec"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -161,18 +161,18 @@ func (o convOps) backupIf(ctx context.Context, reason string, skipEmpty bool) (m
 // manager's lifecycle suspends a running manager first, so the copy is the
 // conversation as it ends). *saved is set when there was a conversation to
 // save.
-func (o convOps) backupBeforeDelete(saved **convbackup.Meta) func(ctx context.Context, rec *scion.Agent) error {
+func (o convOps) backupBeforeDelete(saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
 	return o.backupBeforeDeleteAs(saved, "up --fresh", false)
 }
 
 // backupBeforeNoConversationFresh is BackupManagerConversation for the fresh
 // start of a manager with no conversation: empty transcripts are not saved.
-func (o convOps) backupBeforeNoConversationFresh(saved **convbackup.Meta) func(ctx context.Context, rec *scion.Agent) error {
+func (o convOps) backupBeforeNoConversationFresh(saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
 	return o.backupBeforeDeleteAs(saved, "up (no conversation)", true)
 }
 
-func (o convOps) backupBeforeDeleteAs(saved **convbackup.Meta, reason string, skipEmpty bool) func(ctx context.Context, rec *scion.Agent) error {
-	return func(ctx context.Context, _ *scion.Agent) error {
+func (o convOps) backupBeforeDeleteAs(saved **convbackup.Meta, reason string, skipEmpty bool) func(ctx context.Context, rec *agentrt.Agent) error {
+	return func(ctx context.Context, _ *agentrt.Agent) error {
 		m, found, err := o.backupIf(ctx, reason, skipEmpty)
 		if errors.Is(err, convbackup.ErrNoHome) {
 			// scion will delete a home lever could not find: no proof there is nothing to
@@ -196,8 +196,8 @@ func (o convOps) backupBeforeDeleteAs(saved **convbackup.Meta, reason string, sk
 // container) in a new claude session, so the conversation it had is saved
 // first, from the home the dead container left, and *saved is set for the
 // restore once the manager is up. Empty transcripts are not saved.
-func (o convOps) backupBeforeHaltedResume(saved **convbackup.Meta) func(ctx context.Context, rec *scion.Agent) (bool, error) {
-	return func(ctx context.Context, _ *scion.Agent) (bool, error) {
+func (o convOps) backupBeforeHaltedResume(saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) (bool, error) {
+	return func(ctx context.Context, _ *agentrt.Agent) (bool, error) {
 		m, found, err := o.backupIf(ctx, haltedBackupReason, true)
 		if err != nil {
 			return false, err

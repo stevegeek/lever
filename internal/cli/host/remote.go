@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/backend/common"
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/broker"
@@ -563,7 +564,7 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 					continue
 				}
 				rec := agentRecordOf(a)
-				if rec.Phase == scion.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
+				if rec.Phase == agentrt.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
 					t := now()
 					span, ok := createdSince[a.ID]
 					// Refreshes run only while someone polls: after a gap the record may
@@ -632,11 +633,11 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 
 // agentRecordOf reduces a hub record to what the chat page may show. Phase,
 // activity and container status are agent-controlled text, so only scion's
-// known words pass (scion.PhaseLabel, ActivityLabel).
+// known words pass (agentrt.PhaseLabel, ActivityLabel).
 func agentRecordOf(a hubapi.Agent) remoteproxy.AgentRecord {
-	phase := scion.PhaseLabel(a.Phase)
-	return remoteproxy.AgentRecord{ID: a.ID, Phase: phase, Activity: scion.ActivityLabel(a.Activity),
-		ContainerDown: scion.RunningContainerDown(phase, a.ContainerStatus)}
+	phase := agentrt.PhaseLabel(a.Phase)
+	return remoteproxy.AgentRecord{ID: a.ID, Phase: phase, Activity: agentrt.ActivityLabel(a.Activity),
+		ContainerDown: agentrt.RunningContainerDown(phase, a.ContainerStatus)}
 }
 
 // remoteWake asks the broker's 0600 operator socket, the host user's own

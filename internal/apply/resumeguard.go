@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -59,7 +60,7 @@ func beginManagerResume(ctx context.Context, d Deps, app *config.App, project, s
 	if err != nil {
 		return nil, fmt.Errorf("%s: listing the agents: %s", subject, termsafe.Sanitize(scion.ErrSummary(err)))
 	}
-	if err := m.r.refuseUnqualifiedRecord(scion.FindAgent(agents, app.Name)); err != nil {
+	if err := m.r.refuseUnqualifiedRecord(agentrt.FindAgent(agents, app.Name)); err != nil {
 		return nil, err
 	}
 	return m, nil

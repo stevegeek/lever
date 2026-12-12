@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentledger"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/guest"
 	"github.com/stevegeek/lever/internal/backend/types"
@@ -37,7 +38,6 @@ import (
 	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/provision/webassets"
 	"github.com/stevegeek/lever/internal/remoteproxy"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/state"
@@ -863,7 +863,7 @@ type strandedReader interface {
 
 // agentLister reads scion's agent records: phase and container status, which
 // the hub's record (hubapi.Agent) lacks.
-type agentLister func(ctx context.Context, project string) ([]scionpkg.Agent, error)
+type agentLister func(ctx context.Context, project string) ([]agentrt.Agent, error)
 
 // checkManagerLive reports whether the manager is actually up: a record, a
 // running phase, a live container, and a harness still turning. It is the one
@@ -894,77 +894,77 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 	if err != nil {
 		return checkResult{check, true, "not checked (could not list agents): " + firstLine(err.Error()), ""}
 	}
-	a := scionpkg.FindAgent(agents, name)
+	a := agentrt.FindAgent(agents, name)
 	if a == nil {
 		return checkResult{check, false, fmt.Sprintf("no record for manager %q — nothing is running this instance", name),
 			"run `lever up`"}
 	}
 	ref := jail.ContainerName(hubProjectKey(project), name)
-	if a.Phase == "running" && scionpkg.ContainerLive(a.ContainerStatus) {
+	if a.Phase == "running" && agentrt.ContainerLive(a.ContainerStatus) {
 		if session != nil {
 			if tok, err := session.HubToken(ctx, ref); err == nil && tok.Expired() {
 				return checkResult{check, false,
 					fmt.Sprintf("%q is running (container %s; %s), but its hub token expired at %s (%s ago by the guest clock): every reply, status update and heartbeat it sends fails with 401 — the agent's token refresh timer stands still while the host sleeps, and an expired token cannot refresh itself",
-						name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now), tok.Expiry.Format(time.RFC3339), tok.Now.Sub(tok.Expiry).Truncate(time.Second)),
+						name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now), tok.Expiry.Format(time.RFC3339), tok.Now.Sub(tok.Expiry).Truncate(time.Second)),
 					hubTokenFix(name, project)}
 			}
 		}
-		if a.Activity == scionpkg.ActivityStalled {
+		if a.Activity == agentrt.ActivityStalled {
 			// The stall sweeper also marks a manager idle at its prompt as stalled, the
 			// normal state of an instance nobody talked to, so it cannot fail the row. The
 			// detail says how to tell a stuck turn apart.
 			return checkResult{check, true,
 				fmt.Sprintf("%q is running (container %s; %s) — idle at its prompt, or a turn that never finished: `lever attach` shows which (a stuck LLM call ends in `Request timed out`; then check the `guest DNS` and credential rows)",
-					name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
+					name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 		}
-		if a.Activity == scionpkg.ActivityQuotaExhausted {
+		if a.Activity == agentrt.ActivityQuotaExhausted {
 			return checkResult{check, false,
-				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a rate-limit or quota error from the model provider", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
+				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a rate-limit or quota error from the model provider", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
 				"wait for the provider's limit to reset (`lever attach` shows the error and any retry time), then message the manager to retry; `lever usage` shows recent use"}
 		}
-		if scionpkg.ActivityTurnFailed(a.Activity) {
+		if agentrt.ActivityTurnFailed(a.Activity) {
 			// The harness is alive at its prompt, but its last turn ended on a
 			// model, API or auth error, and every turn fails the same way until
 			// the cause is fixed. The stall sweeper leaves it alone, so this row
 			// is where it shows.
 			return checkResult{check, false,
-				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a model, API or auth error — it answers nothing until that is fixed", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
+				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a model, API or auth error — it answers nothing until that is fixed", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
 				"`lever attach` shows the error; check the credential row, and on lima the `guest DNS` row; the next message to the manager retries the turn"}
 		}
-		if scionpkg.ActivityDead(a.Activity) {
+		if agentrt.ActivityDead(a.Activity) {
 			return checkResult{check, false,
 				fmt.Sprintf("manager %q has a live container but its harness is %s — it is not completing turns", name, activityAge(a, now)),
 				"`lever attach` shows the harness (a stuck LLM call ends in `Request timed out`); on lima check the `guest DNS` row (lever#34), then the credential row; `lever stop` and `lever up` restart the harness"}
 		}
-		return checkResult{check, true, fmt.Sprintf("%q is running (container %s; %s)", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
+		return checkResult{check, true, fmt.Sprintf("%q is running (container %s; %s)", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 	}
 	if a.Phase == "running" && a.ContainerStatus == "" {
 		// The container column comes from the runtime broker's heartbeat; a blank is
 		// "cannot tell", never a death or a pass.
 		return checkResult{check, true, fmt.Sprintf("%q is running; not checked further (no container status reported yet)", name), ""}
 	}
-	if a.Phase == scionpkg.PhaseStopped && scionpkg.ContainerLive(a.ContainerStatus) && session != nil {
+	if a.Phase == agentrt.PhaseStopped && agentrt.ContainerLive(a.ContainerStatus) && session != nil {
 		alive, err := session.HarnessAlive(ctx, ref)
 		switch {
 		case err == nil && alive:
 			return checkResult{check, false,
 				fmt.Sprintf("manager %q's session ended in the hub (phase stopped), but claude still runs in its container (%s) — another claude process in the container (such as `claude mcp list` through podman exec) fired the shared SessionEnd hook; the hub refuses `lever attach`, and a resume would start a new session (no --continue)",
-					name, scionpkg.ContainerLabel(a.ContainerStatus)),
+					name, agentrt.ContainerLabel(a.ContainerStatus)),
 				"run `lever apply`: it has the agent report its session running again, and the conversation continues (`lever stop` does the same before it suspends)"}
 		case err == nil:
 			return checkResult{check, false,
-				fmt.Sprintf("manager %q's claude has exited (phase stopped; container %s)", name, scionpkg.ContainerLabel(a.ContainerStatus)),
+				fmt.Sprintf("manager %q's claude has exited (phase stopped; container %s)", name, agentrt.ContainerLabel(a.ContainerStatus)),
 				stoppedResumeFix}
 		}
 	}
 	if strings.EqualFold(a.ContainerStatus, "created") &&
-		(a.Phase == scionpkg.PhaseStopped || a.Phase == scionpkg.PhaseSuspended || a.Phase == scionpkg.PhaseError || a.Phase == scionpkg.PhaseHalted) {
+		(a.Phase == agentrt.PhaseStopped || a.Phase == agentrt.PhaseSuspended || a.Phase == agentrt.PhaseError || a.Phase == agentrt.PhaseHalted) {
 		return checkResult{check, false,
 			fmt.Sprintf("manager %q is not live: phase %s over a container podman lists as created (a start the VM's power-off interrupted leaves one) — the hub counts a created container as running, so a stop claim it holds on the manager is released only once that container is removed, and every resume is refused with `start_in_progress: A stop is in progress`",
-				name, scionpkg.BoundedQuote(a.Phase)),
+				name, agentrt.BoundedQuote(a.Phase)),
 			"run `lever up`: when the hub refuses the resume that way, lever removes the stopped container (its writable layer, files outside the agent home and the tree, is lost as on any scion resume), waits for the hub to release the claim and resumes (the conversation is in the agent home and is kept). " + apply.StopClaimManualFix(ref)}
 	}
-	if a.Phase == scionpkg.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
+	if a.Phase == agentrt.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
 		if sr, ok := session.(strandedReader); ok {
 			if stranded, err := sr.StrandedCreated(ctx, ref); err == nil && stranded {
 				return checkResult{check, false,
@@ -974,19 +974,19 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 		}
 	}
 	fix := "run `lever up` to resume it"
-	if a.Phase == scionpkg.PhaseStopped {
+	if a.Phase == agentrt.PhaseStopped {
 		fix = stoppedResumeFix
 	}
-	if a.Phase == scionpkg.PhaseHalted {
+	if a.Phase == agentrt.PhaseHalted {
 		fix = haltedResumeFix
 	}
 	if a.Phase == "error" {
 		fix = "run `lever up` (an error-phase record is resumed with --force; if that fails the record and its conversation are kept, and `lever up --fresh` is the way to discard them) — its container log in the guest holds the harness's last output"
 	}
-	detail := fmt.Sprintf("manager %q is not live: phase %s, container %s", name, scionpkg.BoundedQuote(a.Phase), scionpkg.BoundedQuote(a.ContainerStatus))
+	detail := fmt.Sprintf("manager %q is not live: phase %s, container %s", name, agentrt.BoundedQuote(a.Phase), agentrt.BoundedQuote(a.ContainerStatus))
 	// Only an error-phase record: `lever up` resumes it with --force and
 	// --continue. A stopped record resumes in a new session anyway.
-	if a.Phase == scionpkg.PhaseError && logTail != nil {
+	if a.Phase == agentrt.PhaseError && logTail != nil {
 		if tail, err := logTail(ctx, ref); (err == nil || tail != "") && apply.NoConversationInLog(tail) {
 			return checkResult{check, false, detail + " — its claude found no conversation to continue, so the manager was most likely never used", noConversationFix}
 		}
@@ -1039,23 +1039,23 @@ func checkAgentHubTokens(ctx context.Context, project, manager string, agents []
 	managerExpired := false
 	var fixFor string
 	for _, name := range agents {
-		a := scionpkg.FindAgent(recs, name)
-		if a == nil || !scionpkg.ContainerLive(a.ContainerStatus) {
+		a := agentrt.FindAgent(recs, name)
+		if a == nil || !agentrt.ContainerLive(a.ContainerStatus) {
 			continue
 		}
 		tok, err := session.HubToken(ctx, jail.ContainerName(hubProjectKey(project), name))
 		switch {
 		case err != nil:
 			unread = append(unread, name+" ("+jail.ProbeErrorClass(err)+")")
-		case tok.Expired() && name == manager && a.Phase == scionpkg.PhaseRunning:
+		case tok.Expired() && name == manager && a.Phase == agentrt.PhaseRunning:
 			managerExpired = true
-		case tok.Expired() && (a.Phase == scionpkg.PhaseRunning || a.Phase == scionpkg.PhaseStopped):
+		case tok.Expired() && (a.Phase == agentrt.PhaseRunning || a.Phase == agentrt.PhaseStopped):
 			expired = append(expired, fmt.Sprintf("%s (expired %s ago)", name, tok.Now.Sub(tok.Expiry).Truncate(time.Second)))
 			if fixFor == "" {
 				fixFor = name
 			}
 		case tok.Expired():
-			otherPhase = append(otherPhase, fmt.Sprintf("%s (expired, phase %s)", name, scionpkg.BoundedQuote(scionpkg.PhaseLabel(a.Phase))))
+			otherPhase = append(otherPhase, fmt.Sprintf("%s (expired, phase %s)", name, agentrt.BoundedQuote(agentrt.PhaseLabel(a.Phase))))
 		case tok.RefreshOverdue():
 			overdue = append(overdue, fmt.Sprintf("%s (refresh due %s ago, expires in %s)", name,
 				tok.Now.Sub(tok.Expiry.Add(-jail.AgentTokenRefreshMargin)).Truncate(time.Second), tok.Expiry.Sub(tok.Now).Truncate(time.Second)))
@@ -1180,12 +1180,12 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 	return checkResult{check, true, "guest /dev/kvm 0666, manager has /dev/kvm, no legacy drop-in", ""}
 }
 
-func activityAge(a *scionpkg.Agent, now time.Time) string {
+func activityAge(a *agentrt.Agent, now time.Time) string {
 	if a.Activity == "" {
 		return "no activity reported"
 	}
 	// The activity is the agent's own report: only a known label is shown.
-	activity := scionpkg.ActivityLabel(a.Activity)
+	activity := agentrt.ActivityLabel(a.Activity)
 	if a.LastActivityEvent.IsZero() {
 		return "activity " + activity
 	}
@@ -1231,7 +1231,7 @@ func checkManagerImage(ctx context.Context, project, name, configured string, li
 		bareDetail = fmt.Sprintf("%s created on an unqualified image name or none, which scion rewrites to the hub's image registry at every start; an agent can point that registry at its own between applies, so lever refuses to start these records", strings.Join(bare, ", "))
 	}
 	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager with `lever up --fresh --keep-conversation`, a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
-	a := scionpkg.FindAgent(agents, name)
+	a := agentrt.FindAgent(agents, name)
 	switch {
 	case a != nil && a.Image != "" && !jail.SameImageRef(a.Image, want) && !jail.SameImageRef(a.Image, configured):
 		detail := fmt.Sprintf("manager %q was created on %s but manager.image is now %s — a resume keeps the record's image", name, a.Image, want)
@@ -1282,7 +1282,7 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 	var wrong, unchecked []string
 	checked, slirp := 0, false
 	for _, name := range agents {
-		a := scionpkg.FindAgent(records, name)
+		a := agentrt.FindAgent(records, name)
 		if a == nil {
 			continue
 		}
@@ -1357,7 +1357,7 @@ func checkWorkerTicketMounts(ctx context.Context, project string, workers []stri
 	var stale, unchecked []string
 	checked := 0
 	for _, name := range workers {
-		a := scionpkg.FindAgent(agents, name)
+		a := agentrt.FindAgent(agents, name)
 		if a == nil {
 			continue
 		}
@@ -1433,7 +1433,7 @@ func checkManagerReadOnly(ctx context.Context, project, tree, name string, want 
 	if err != nil {
 		return notChecked("not checked (could not list agents): " + firstLine(err.Error()))
 	}
-	a := scionpkg.FindAgent(agents, name)
+	a := agentrt.FindAgent(agents, name)
 	if a == nil {
 		return notChecked("not checked (no manager record)")
 	}
@@ -1480,7 +1480,7 @@ func checkManagerReadOnly(ctx context.Context, project, tree, name string, want 
 func managerReadOnlyGaps(ctx context.Context, check, project, name, ref, containerStatus string, want []config.TreeMount, mounts []jail.Mount, live liveMountChecker) checkResult {
 	gaps := apply.ManagerTreeMountGaps(project, want, mounts)
 	if gaps.Empty() {
-		if !scionpkg.ContainerLive(containerStatus) {
+		if !agentrt.ContainerLive(containerStatus) {
 			return warnResult(check, "the mounts are listed, but the live check did not run (the manager container is not running), so a protected directory replaced on the host would go unnoticed",
 				"bring the manager up (`lever up`) and re-run doctor")
 		}
@@ -2340,7 +2340,7 @@ func checkScionTelemetry(ctx context.Context, mode config.ScionTelemetryMode, re
 	if err != nil {
 		return checkResult{check, true, detail + "; manager not checked (could not list agents)", ""}
 	}
-	a := scionpkg.FindAgent(agents, name)
+	a := agentrt.FindAgent(agents, name)
 	if a == nil {
 		return checkResult{check, true, detail + "; no manager record to compare", ""}
 	}

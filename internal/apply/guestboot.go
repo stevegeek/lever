@@ -4,6 +4,7 @@ import (
 	"context"
 	"path"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/scion"
 )
@@ -29,8 +30,8 @@ type GuestBoot interface {
 // is starting. Any podman or boot id read that fails answers no. With no
 // boot id kept, or a record that cannot be read, podman's start time stands
 // in for it (startedInEndedBoot).
-func guestRestartedUnder(ctx context.Context, d Deps, project, name string, rec *scion.Agent) bool {
-	if rec == nil || rec.Phase != scion.PhaseRunning || d.GuestBoot == nil {
+func guestRestartedUnder(ctx context.Context, d Deps, project, name string, rec *agentrt.Agent) bool {
+	if rec == nil || rec.Phase != agentrt.PhaseRunning || d.GuestBoot == nil {
 		return false
 	}
 	was, err := d.GuestBoot.Recorded()
@@ -69,10 +70,10 @@ func startedInEndedBoot(ctx context.Context, d Deps, ref string) bool {
 // suspendAfterGuestRestart suspends so the caller's resume path brings the
 // manager back with its conversation. A failed suspend is only logged: the
 // caller re-reads the record and acts on what it finds.
-func suspendAfterGuestRestart(ctx context.Context, d Deps, subject, project, name string, rec *scion.Agent) {
+func suspendAfterGuestRestart(ctx context.Context, d Deps, subject, project, name string, rec *agentrt.Agent) {
 	d.logf("%s: manager %q: the jail VM restarted since the manager last ran (a new guest boot) and its container is %s; suspending and resuming it (the conversation is kept)",
-		subject, name, scion.BoundedQuote(rec.ContainerStatus))
-	if err := d.managerScion().Suspend(ctx, name, project); err != nil {
+		subject, name, agentrt.BoundedQuote(rec.ContainerStatus))
+	if err := d.managerRuntime().Suspend(ctx, name, project); err != nil {
 		d.logf("%s: warning: suspend of manager %q failed: %s", subject, name, scion.ErrSummary(err))
 	}
 }

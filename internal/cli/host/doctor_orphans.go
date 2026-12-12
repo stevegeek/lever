@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 )
 
 // checkOrphanRecords warns about the project's hub records that are neither
@@ -33,7 +33,7 @@ func checkOrphanRecords(ctx context.Context, project, manager string, workers []
 			unnamed++
 			continue
 		}
-		named = append(named, fmt.Sprintf("%s (%s)", a.Slug, scionpkg.PhaseLabel(a.Phase)))
+		named = append(named, fmt.Sprintf("%s (%s)", a.Slug, agentrt.PhaseLabel(a.Phase)))
 	}
 	if len(named) == 0 && unnamed == 0 {
 		return checkResult{check, true, "none: every hub record is the manager or a declared worker", ""}

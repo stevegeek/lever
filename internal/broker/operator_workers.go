@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -28,7 +28,7 @@ const WorkerActivitySource = "worker-reported"
 const PhaseNone = "none"
 
 // WorkerListEntry is one declared worker in `lever worker list`. Every string
-// is a known label (scion.PhaseLabel and friends), never hub text: phase,
+// is a known label (agentrt.PhaseLabel and friends), never hub text: phase,
 // activity and container status are agent-settable.
 type WorkerListEntry struct {
 	Name           string     `json:"name"`
@@ -66,7 +66,7 @@ type OrphanEntry struct {
 // orphansOf splits agents' records that are neither the manager nor a
 // registered worker into named orphans (sorted) and a count of the rest.
 // A record's slug is hub text, so only an agent-shaped name leaves here.
-func (b *Broker) orphansOf(agents []scion.Agent) (named []OrphanEntry, unnamed int) {
+func (b *Broker) orphansOf(agents []agentrt.Agent) (named []OrphanEntry, unnamed int) {
 	for _, a := range agents {
 		if a.Slug == b.managerSlug || a.Slug == b.manager || b.workers.has(a.Slug) {
 			continue
@@ -75,7 +75,7 @@ func (b *Broker) orphansOf(agents []scion.Agent) (named []OrphanEntry, unnamed i
 			unnamed++
 			continue
 		}
-		named = append(named, OrphanEntry{Name: a.Slug, Phase: scion.PhaseLabel(a.Phase)})
+		named = append(named, OrphanEntry{Name: a.Slug, Phase: agentrt.PhaseLabel(a.Phase)})
 	}
 	slices.SortFunc(named, func(x, y OrphanEntry) int { return strings.Compare(x.Name, y.Name) })
 	return named, unnamed
@@ -91,7 +91,7 @@ func (b *Broker) handleOperatorWorkerList(w http.ResponseWriter, r *http.Request
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
-	bySlug := make(map[string]scion.Agent, len(agents))
+	bySlug := make(map[string]agentrt.Agent, len(agents))
 	for _, a := range agents {
 		bySlug[a.Slug] = a
 	}
@@ -111,19 +111,19 @@ func (b *Broker) handleOperatorWorkerList(w http.ResponseWriter, r *http.Request
 // when stranded (nil = not asked) says podman created it in an earlier guest
 // boot (T0314, T0320): a guest kill between create and start leaves one, and only a
 // resume recovers it. stranded runs only for that shape of record.
-func workerListEntry(name string, a scion.Agent, found bool, stranded func() bool) WorkerListEntry {
+func workerListEntry(name string, a agentrt.Agent, found bool, stranded func() bool) WorkerListEntry {
 	e := WorkerListEntry{Name: name, Phase: PhaseNone, ActivitySource: WorkerActivitySource}
 	if !found {
 		e.IdleAtPrompt = new(bool)
 		return e
 	}
-	e.Phase = scion.PhaseLabel(a.Phase)
-	if scion.RunningContainerDown(e.Phase, a.ContainerStatus) ||
-		(e.Phase == scion.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") && stranded != nil && stranded()) {
+	e.Phase = agentrt.PhaseLabel(a.Phase)
+	if agentrt.RunningContainerDown(e.Phase, a.ContainerStatus) ||
+		(e.Phase == agentrt.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") && stranded != nil && stranded()) {
 		e.Phase = PhaseRunningContainerDownToken
 	}
-	e.Activity = scion.ActivityLabel(a.Activity)
-	e.Container = scion.ContainerLabel(a.ContainerStatus)
+	e.Activity = agentrt.ActivityLabel(a.Activity)
+	e.Container = agentrt.ContainerLabel(a.ContainerStatus)
 	if !a.LastActivityEvent.IsZero() {
 		t := a.LastActivityEvent.UTC()
 		e.LastActivity = &t
@@ -140,16 +140,16 @@ func workerListEntry(name string, a scion.Agent, found bool, stranded func() boo
 // prompt for the next message, which retries the turn.
 func idleAtPrompt(phase, activity string) *bool {
 	v := func(b bool) *bool { return &b }
-	if phase != scion.PhaseRunning {
+	if phase != agentrt.PhaseRunning {
 		return v(false)
 	}
 	switch activity {
-	case scion.ActivityWaitingForInput, scion.ActivityCompleted, scion.ActivityIdle:
+	case agentrt.ActivityWaitingForInput, agentrt.ActivityCompleted, agentrt.ActivityIdle:
 		return v(true)
-	case scion.ActivityWorking, "thinking", "executing":
+	case agentrt.ActivityWorking, "thinking", "executing":
 		return v(false)
 	}
-	if scion.ActivityTurnFailed(activity) {
+	if agentrt.ActivityTurnFailed(activity) {
 		return v(true)
 	}
 	return nil
@@ -256,7 +256,7 @@ func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec Wor
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
-	if !slices.ContainsFunc(agents, func(a scion.Agent) bool { return a.Slug == spec.Name }) {
+	if !slices.ContainsFunc(agents, func(a agentrt.Agent) bool { return a.Slug == spec.Name }) {
 		b.audit("worker", actor, "deny", verb+" "+spec.Name+": no record")
 		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); there is nothing to "+verb, http.StatusNotFound)
 		return

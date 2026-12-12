@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -124,7 +124,7 @@ func (b *Broker) handleOperatorWorkerNewSession(w http.ResponseWriter, r *http.R
 		return
 	}
 	b.audit("worker", operatorActor, "allow", verb+": stopped (was "+phase+"); "+taskAudit(task))
-	b.resumeRecordAs(ctx, w, spec, scion.PhaseStopped, operatorActor, &newSession{task: task})
+	b.resumeRecordAs(ctx, w, spec, agentrt.PhaseStopped, operatorActor, &newSession{task: task})
 }
 
 // waitWorkerStopped waits until the record reads stopped and its container
@@ -137,7 +137,7 @@ func (b *Broker) waitWorkerStopped(ctx context.Context, spec WorkerSpec) error {
 		switch {
 		case err != nil:
 			last = "unreadable"
-		case phase == scion.PhaseStopped && !scion.ContainerLive(cs):
+		case phase == agentrt.PhaseStopped && !agentrt.ContainerLive(cs):
 			if b.containerRunning == nil {
 				return nil
 			}

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // A template's max_runtime: each agent spawned from it gets a deadline, its
@@ -142,6 +142,6 @@ func (b *Broker) deadlineDestroy(ctx context.Context, name string) bool {
 }
 
 // liveForDeadline is whether phase counts as running for on_deadline: stop.
-func liveForDeadline(phase string, a scion.Agent) bool {
-	return phase == scion.PhaseRunning || comingUp(phase) || scion.ContainerLive(a.ContainerStatus)
+func liveForDeadline(phase string, a agentrt.Agent) bool {
+	return phase == agentrt.PhaseRunning || comingUp(phase) || agentrt.ContainerLive(a.ContainerStatus)
 }

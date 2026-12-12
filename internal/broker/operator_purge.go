@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"regexp"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // PathOperatorWorkerPurge is `lever worker purge`'s route on the 0600
@@ -112,8 +112,8 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	resp := WorkerPurgeResponse{Worker: name, Was: PhaseNone}
-	if rec := scion.FindAgent(agents, name); rec != nil {
-		resp.Was = scion.PhaseLabel(rec.Phase)
+	if rec := agentrt.FindAgent(agents, name); rec != nil {
+		resp.Was = agentrt.PhaseLabel(rec.Phase)
 		ticketErr, err := b.purger.PurgeWorker(ctx, name)
 		if err == nil {
 			b.sessionsHomeReset(name)

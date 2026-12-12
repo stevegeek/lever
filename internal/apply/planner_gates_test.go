@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
@@ -15,7 +16,7 @@ import (
 // verbSpy records the changes EnsureManager makes to the manager, in order,
 // and can make every list fail.
 type verbSpy struct {
-	ManagerScion
+	ManagerRuntime
 	// r is the record the fake hub keeps; a stop lands on it.
 	r       *agentLifecycleRunner
 	listErr error
@@ -34,43 +35,43 @@ func (s *verbSpy) note(v string, err error) error {
 	return err
 }
 
-func (s *verbSpy) List(ctx context.Context, project string) ([]scion.Agent, error) {
+func (s *verbSpy) List(ctx context.Context, project string) ([]agentrt.Agent, error) {
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
-	return s.ManagerScion.List(ctx, project)
+	return s.ManagerRuntime.List(ctx, project)
 }
 
-func (s *verbSpy) Start(ctx context.Context, o scion.StartOpts) error {
-	return s.note("create", s.ManagerScion.Start(ctx, o))
+func (s *verbSpy) Start(ctx context.Context, o agentrt.StartOpts) error {
+	return s.note("create", s.ManagerRuntime.Start(ctx, o))
 }
 
 func (s *verbSpy) Resume(ctx context.Context, w, p string) error {
-	return s.note("resume", s.ManagerScion.Resume(ctx, w, p))
+	return s.note("resume", s.ManagerRuntime.Resume(ctx, w, p))
 }
 
 func (s *verbSpy) ResumeForce(ctx context.Context, w, p string) error {
-	return s.note("resume --force", s.ManagerScion.ResumeForce(ctx, w, p))
+	return s.note("resume --force", s.ManagerRuntime.ResumeForce(ctx, w, p))
 }
 
 func (s *verbSpy) ResumeTask(ctx context.Context, w, p, task string) error {
-	return s.note("resume-task", s.ManagerScion.ResumeTask(ctx, w, p, task))
+	return s.note("resume-task", s.ManagerRuntime.ResumeTask(ctx, w, p, task))
 }
 
 func (s *verbSpy) Suspend(ctx context.Context, w, p string) error {
-	return s.note("suspend", s.ManagerScion.Suspend(ctx, w, p))
+	return s.note("suspend", s.ManagerRuntime.Suspend(ctx, w, p))
 }
 
 func (s *verbSpy) Stop(ctx context.Context, w, p string) error {
-	err := s.ManagerScion.Stop(ctx, w, p)
+	err := s.ManagerRuntime.Stop(ctx, w, p)
 	if err == nil {
-		s.r.phase, s.r.containerStatus = scion.PhaseStopped, "stopped"
+		s.r.phase, s.r.containerStatus = agentrt.PhaseStopped, "stopped"
 	}
 	return s.note("stop", err)
 }
 
 func (s *verbSpy) Delete(ctx context.Context, w, p string) error {
-	err := s.ManagerScion.Delete(ctx, w, p)
+	err := s.ManagerRuntime.Delete(ctx, w, p)
 	if err == nil && s.listErrUntilDelete {
 		s.listErr = nil
 	}
@@ -78,7 +79,7 @@ func (s *verbSpy) Delete(ctx context.Context, w, p string) error {
 }
 
 func (s *verbSpy) ResetAuth(ctx context.Context, a, p string) error {
-	return s.note("reset-auth", s.ManagerScion.ResetAuth(ctx, a, p))
+	return s.note("reset-auth", s.ManagerRuntime.ResetAuth(ctx, a, p))
 }
 
 // gateWorld is what a gate row sets up around the manager's record.
@@ -99,12 +100,12 @@ func runGate(t *testing.T, col plannerColumn, w gateWorld) string {
 	f.Script("scion reset-auth", proc.Result{Stdout: "ok"})
 	f.Script("scion stop", proc.Result{Stdout: "ok"})
 	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: w.phase, initContainerStatus: w.container, image: w.image}
-	spy := &verbSpy{ManagerScion: scion.New(r, scion.Options{}), r: r}
+	spy := &verbSpy{ManagerRuntime: scion.New(r, scion.Options{}), r: r}
 	d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {},
 		InspectContainerMounts: func(context.Context, string) ([]jail.Mount, error) { return nil, nil },
 		CheckLiveMounts:        func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) { return nil, nil },
 		RearmBootstrap:         func(context.Context) error { spy.verbs = append(spy.verbs, "ticket"); return nil },
-		BackupManagerConversation: func(context.Context, *scion.Agent) error {
+		BackupManagerConversation: func(context.Context, *agentrt.Agent) error {
 			spy.verbs = append(spy.verbs, "backup")
 			return nil
 		},
@@ -120,7 +121,7 @@ func runGate(t *testing.T, col plannerColumn, w gateWorld) string {
 		d.ContainerRunning = podmanSays(false)
 	}
 	if w.listTooLarge {
-		spy.listErr = fmt.Errorf("scion list: %w", scion.ErrAgentListTooLarge)
+		spy.listErr = fmt.Errorf("scion list: %w", agentrt.ErrAgentListTooLarge)
 		spy.listErrUntilDelete = col.q.Intent == ManagerFresh
 	}
 	q := col.q

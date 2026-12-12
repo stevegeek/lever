@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
@@ -303,7 +304,7 @@ func TestStopHostDaemonsIsQuietWhenNothingRuns(t *testing.T) {
 
 // fakeSuspender tracks the peak number of suspends in flight.
 type fakeSuspender struct {
-	agents  []scion.Agent
+	agents  []agentrt.Agent
 	suspend map[string]func(ctx context.Context) error
 
 	mu       sync.Mutex
@@ -311,7 +312,7 @@ type fakeSuspender struct {
 	peak     int
 }
 
-func (f *fakeSuspender) List(context.Context, string) ([]scion.Agent, error) { return f.agents, nil }
+func (f *fakeSuspender) List(context.Context, string) ([]agentrt.Agent, error) { return f.agents, nil }
 
 func (f *fakeSuspender) Suspend(ctx context.Context, worker, _ string) error {
 	f.mu.Lock()
@@ -373,7 +374,7 @@ func TestSuspendWorkersTimesOutEachWorker(t *testing.T) {
 func TestSuspendRunningWorkersReportsInConfigOrder(t *testing.T) {
 	app := &config.App{Workers: []config.Worker{{Name: "first"}, {Name: "second"}, {Name: "third"}, {Name: "asleep"}}}
 	f := &fakeSuspender{
-		agents: []scion.Agent{
+		agents: []agentrt.Agent{
 			{Slug: "first", Phase: "running"}, {Slug: "second", Phase: "running"},
 			{Slug: "third", Phase: "resumed"}, {Slug: "asleep", Phase: "suspended"},
 		},
@@ -779,7 +780,7 @@ func TestReportManagerSuspendErrorQuietWhenSuspended(t *testing.T) {
 	for _, c := range []struct {
 		phase string
 		warn  bool
-	}{{scion.PhaseSuspended, false}, {scion.PhaseRunning, true}, {"", true}} {
+	}{{agentrt.PhaseSuspended, false}, {agentrt.PhaseRunning, true}, {"", true}} {
 		var out, errOut strings.Builder
 		cmd := &cobra.Command{}
 		cmd.SetOut(&out)
@@ -787,7 +788,7 @@ func TestReportManagerSuspendErrorQuietWhenSuspended(t *testing.T) {
 		cmd.SetContext(context.Background())
 		f := &fakeSuspender{}
 		if c.phase != "" {
-			f.agents = []scion.Agent{{Slug: "demo", Phase: c.phase}}
+			f.agents = []agentrt.Agent{{Slug: "demo", Phase: c.phase}}
 		}
 		suspended := reportManagerSuspendError(cmd, f, "demo", "/lever", errors.New("cannot suspend: phase suspended"))
 		if suspended == c.warn {

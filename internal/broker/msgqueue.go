@@ -65,8 +65,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sentledger"
 )
 
@@ -1040,7 +1040,7 @@ func queuedMarker(kind string) string {
 // that it waited.
 func queuedLine(m queuedMsg) string {
 	was := "not running"
-	if m.Phase == scion.PhaseSuspended || m.Phase == scion.PhaseStopped {
+	if m.Phase == agentrt.PhaseSuspended || m.Phase == agentrt.PhaseStopped {
 		was = m.Phase
 	}
 	return "[lever: sent at " + m.QueuedAt.UTC().Format(time.RFC3339) + ", queued while you were " + was + "]"
@@ -1200,7 +1200,7 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		}
 		// Read before each send: the fewer sends that meet an agent gone
 		// away, the fewer are dropped below.
-		if _, _, phase := b.notRunningCheck(ctx, "lever", slug, toManager); phase != scion.PhaseRunning {
+		if _, _, phase := b.notRunningCheck(ctx, "lever", slug, toManager); phase != agentrt.PhaseRunning {
 			return sent
 		}
 		// A send never begun waits in its place: only one under way when
@@ -1226,7 +1226,7 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 			return sent
 		}
 		ref, err := b.sendRecorded(ctx, m.Recipient, slug, m.Kind, func(ref string) string { return queuedBody(m, ref) },
-			scion.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt, Project: b.instanceProject})
+			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt, Project: b.instanceProject})
 		if !b.endQueuedSend(m, ref, err) {
 			return sent
 		}
@@ -1251,7 +1251,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 		}
 		return false
 	}
-	if errors.Is(err, scion.ErrMessageHeld) {
+	if errors.Is(err, agentrt.ErrMessageHeld) {
 		// The recipient stopped running after the phase read: the hub has
 		// the message and delivers it at the next resume, maybe out of order
 		// with what still waits here. Sending it again would deliver it
@@ -1410,12 +1410,12 @@ func (b *Broker) sendQueueNotice(ctx context.Context, it queueNoticeItem) {
 		b.audit("msg", "lever", "deny", "queue notice for "+sender+": not sent, the name was destroyed, purged or recycled since")
 		return
 	}
-	if _, _, phase := b.notRunningCheck(ctx, "lever", slug, isManager); phase != scion.PhaseRunning {
+	if _, _, phase := b.notRunningCheck(ctx, "lever", slug, isManager); phase != agentrt.PhaseRunning {
 		b.audit("msg", "lever", "deny", "queue notice for "+sender+": not sent, the sender is not running")
 		return
 	}
 	ref, err := b.sendRecorded(ctx, cn, slug, sentledger.KindQueueNotice, func(ref string) string { return refLine(queueNoticeMarker, ref) + "\n" + text },
-		scion.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
+		agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
 	if err != nil {
 		b.audit("msg", "lever", "error", "queue notice for "+sender+" "+ref+": "+err.Error())
 	}
@@ -1464,7 +1464,7 @@ func (b *Broker) queuePass(ctx context.Context) {
 		return
 	}
 	for _, slug := range slugs {
-		if a := scion.FindAgent(agents, slug); a != nil && scion.PhaseLabel(a.Phase) == scion.PhaseRunning && !scion.RunningContainerDown(scion.PhaseRunning, a.ContainerStatus) {
+		if a := agentrt.FindAgent(agents, slug); a != nil && agentrt.PhaseLabel(a.Phase) == agentrt.PhaseRunning && !agentrt.RunningContainerDown(agentrt.PhaseRunning, a.ContainerStatus) {
 			b.deliverWhenFree(ctx, slug, false)
 		}
 	}

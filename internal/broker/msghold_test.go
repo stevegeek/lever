@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-var errHeldForTest = fmt.Errorf("scion message agent:scratch: %w", scion.ErrMessageHeld)
+var errHeldForTest = fmt.Errorf("scion message agent:scratch: %w", agentrt.ErrMessageHeld)
 
 // A send the hub held (the recipient was suspended between the phase read and
 // the send) is answered as held and queued, not as delivered, is not put in
@@ -46,7 +46,7 @@ func TestMsgSendErrorIsNotHeld(t *testing.T) {
 	}
 }
 
-var errHeldLookalike = fmt.Errorf("%s", scion.ErrMessageHeld.Error())
+var errHeldLookalike = fmt.Errorf("%s", agentrt.ErrMessageHeld.Error())
 
 func TestOperatorNoteHeldByTheHub(t *testing.T) {
 	b, rt, _ := sentBroker(t, false)
@@ -70,7 +70,7 @@ type heldMsgRuntime struct {
 	after  func()
 }
 
-func (f *heldMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (f *heldMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	if o.To != f.holdTo {
 		return f.fakeMsgRuntime.Message(ctx, o)
 	}

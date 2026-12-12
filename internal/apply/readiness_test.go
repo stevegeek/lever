@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/scion"
@@ -101,7 +102,7 @@ func TestAttachGateStillRefusesADeath(t *testing.T) {
 		running: []runningAnswer{{up: false}},
 	}
 	err := attachGate(context.Background(), liveGateDeps(p, time.Minute), "hello", "/lever")
-	if !errors.Is(err, scion.ErrAgentDied) {
+	if !errors.Is(err, agentrt.ErrAgentDied) {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }
@@ -161,7 +162,7 @@ func TestPostLiveWarningsAreDroppedOnAFailedStart(t *testing.T) {
 		return jail.ClaudeDelivered{AutoCompactWindow: 200000}, nil
 	}
 	err := runApply(app, deps)
-	if !errors.Is(err, scion.ErrAgentDied) {
+	if !errors.Is(err, agentrt.ErrAgentDied) {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 	for _, l := range sink.lines {
@@ -205,14 +206,14 @@ func TestCheckManagerAfterDetach(t *testing.T) {
 		"no tmux server":        {alive: []harnessAnswer{{err: jail.ErrNoTmuxServer}}, running: []runningAnswer{{up: true}}},
 	} {
 		err := CheckManagerAfterDetach(context.Background(), liveGateDeps(p, 0), "hello", "/lever")
-		if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "after the attach ended") {
+		if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "after the attach ended") {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	// No probe: the record decides.
 	dead := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", initPhase: "error", initContainerStatus: "Exited (1) 2 seconds ago"}
 	d := Deps{Scion: scion.New(dead, scion.Options{}), ManagerLiveRetry: RetryBudget{Attempts: 1, Interval: time.Millisecond}}
-	if err := CheckManagerAfterDetach(context.Background(), d, "hello", "/lever"); !errors.Is(err, scion.ErrAgentDied) {
+	if err := CheckManagerAfterDetach(context.Background(), d, "hello", "/lever"); !errors.Is(err, agentrt.ErrAgentDied) {
 		t.Fatalf("error record: %v", err)
 	}
 	listFails := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", listErr: errors.New("hub down")}

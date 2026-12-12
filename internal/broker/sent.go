@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/sentledger"
 )
 
@@ -39,7 +39,7 @@ func (s *sentRecord) get(now time.Time) (*sentledger.Ledger, error) {
 
 const sendTimeout = time.Minute
 
-// heldNote is the answer's note for a send the hub held (scion.ErrMessageHeld):
+// heldNote is the answer's note for a send the hub held (agentrt.ErrMessageHeld):
 // the recipient stopped running between the broker's phase read and the
 // send. The hub's hold has its own rules, not the broker queue's: it expires
 // after a day by default and tells a user sender nothing when it does, and
@@ -64,7 +64,7 @@ func refLine(marker, ref string) string {
 // written is not made. A scion error still leaves a verifiable record: the
 // hub may have delivered the bytes. With the ledger off the send goes out
 // unrecorded and every verify answers unavailable.
-func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind string, compose func(ref string) string, o scion.MsgOpts) (string, error) {
+func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind string, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
 	now := time.Now()
 	led, err := b.sent.get(now)
 	if errors.Is(err, errSentOff) {
@@ -90,7 +90,7 @@ func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind strin
 	mctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	merr := b.runtime.Message(mctx, o)
 	cancel()
-	if err := led.Done(e, time.Now(), merr == nil || errors.Is(merr, scion.ErrMessageHeld)); err != nil {
+	if err := led.Done(e, time.Now(), merr == nil || errors.Is(merr, agentrt.ErrMessageHeld)); err != nil {
 		b.audit("msg", recipientCN, "error", "send "+kind+" "+id+": recording the end: "+err.Error())
 	}
 	return id, merr

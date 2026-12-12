@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -320,14 +321,14 @@ type Deps struct {
 	// stops the fresh start with nothing deleted. Nil backs
 	// nothing up. It also runs, as a second guard, before the fresh start that
 	// replaces a resume with no conversation (PlanOpts.FreshWithoutConversation).
-	BackupManagerConversation func(ctx context.Context, rec *scion.Agent) error
+	BackupManagerConversation func(ctx context.Context, rec *agentrt.Agent) error
 	// BackupHaltedConversation, when set, runs just before a halted manager
 	// record rec is resumed. scion's hub restarts a halted record in a new
 	// claude session (no --continue), so the caller backs the conversation up
 	// here and restores it once the manager is up. saved is false when there
 	// was no conversation to back up. An error is logged and the resume goes
 	// on in the new session, as it would with nil.
-	BackupHaltedConversation func(ctx context.Context, rec *scion.Agent) (saved bool, err error)
+	BackupHaltedConversation func(ctx context.Context, rec *agentrt.Agent) (saved bool, err error)
 	// ManagerConversationEmpty proves, from the guest, that the manager's agent
 	// home holds no conversation: no transcript with content in .claude/projects,
 	// no link or special file there, and no other projects directory beside it
@@ -537,7 +538,7 @@ type Deps struct {
 	ManagerLock ManagerLock
 	// ManagerVerbs, when set, takes the place of Scion for the verbs on the
 	// manager's record. nil means Scion.
-	ManagerVerbs ManagerScion
+	ManagerVerbs ManagerRuntime
 	// ManagerPhaseWait bounds the wait for a suspend or stop of the manager to
 	// read in the hub. Zero takes the default.
 	ManagerPhaseWait RetryBudget
@@ -1318,8 +1319,8 @@ func (r *run) startManager(ctx context.Context, _ Step) error {
 			return err
 		}
 	}
-	if err := r.d.Scion.EnvSet(ctx, jp, scion.SkipPermissionsEnv, "0"); err != nil {
-		return fmt.Errorf("set %s for the project: %w", scion.SkipPermissionsEnv, err)
+	if err := r.d.Scion.EnvSet(ctx, jp, agentrt.SkipPermissionsEnv, "0"); err != nil {
+		return fmt.Errorf("set %s for the project: %w", agentrt.SkipPermissionsEnv, err)
 	}
 	intent := ManagerKeep
 	if r.fresh {
@@ -1350,7 +1351,7 @@ func (r *run) startManager(ctx context.Context, _ Step) error {
 // re-baselines the session on a changed skill, and contacts stay refused until
 // lever up --fresh. The failed resume may have spent this run's enrolment
 // ticket, so the create re-arms the broker (ensureFreshBootstrap).
-func (r *run) startFreshWithoutConversation(ctx context.Context, jp string, opts scion.StartOpts, cause error, onHarness func()) error {
+func (r *run) startFreshWithoutConversation(ctx context.Context, jp string, opts agentrt.StartOpts, cause error, onHarness func()) error {
 	if r.d.ManagerConversationEmpty == nil {
 		return cause
 	}
@@ -1363,7 +1364,7 @@ func (r *run) startFreshWithoutConversation(ctx context.Context, jp string, opts
 		r.d.Log("start-manager: manager %q has no conversation to continue, but lever did not start it fresh on its own: it could not read the record (%s)", r.app.Name, termsafe.Sanitize(scion.ErrSummary(err)))
 		return cause
 	}
-	rec := scion.FindAgent(agents, r.app.Name)
+	rec := agentrt.FindAgent(agents, r.app.Name)
 	if rec == nil {
 		r.d.Log("start-manager: manager %q has no conversation to continue, and its record is gone; lever did not start it fresh on its own", r.app.Name)
 		return cause
@@ -1395,7 +1396,7 @@ func (r *run) startFreshWithoutConversation(ctx context.Context, jp string, opts
 	r.unattended, r.unattendedBegin, r.unattendedRefused = true, sess.Begin, sess.Refused != nil
 	defer func() { r.unattended, r.unattendedBegin, r.unattendedRefused = false, nil, false }()
 	if err := r.recoverDeleteAndCreate(ctx, jp, opts,
-		fmt.Sprintf("start-manager: manager %q has no conversation to continue: claude --continue found none, and its agent home holds no transcript, so it was never used. Starting it FRESH, as `lever up --fresh` would (deleting record in phase %s; nothing is lost)", r.app.Name, scion.BoundedQuote(rec.Phase)),
+		fmt.Sprintf("start-manager: manager %q has no conversation to continue: claude --continue found none, and its agent home holds no transcript, so it was never used. Starting it FRESH, as `lever up --fresh` would (deleting record in phase %s; nothing is lost)", r.app.Name, agentrt.BoundedQuote(rec.Phase)),
 		"a fresh start of a manager with no conversation"); err != nil {
 		return err
 	}
@@ -1434,7 +1435,7 @@ func ManagerTask(app *config.App) (string, error) {
 	// The task rides scion's argv into a tmux command capped at 16 KiB. Fail here,
 	// naming the file, rather than after the broker-ready wait with a container
 	// that exits "command too long".
-	if err := scion.CheckTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		return "", fmt.Errorf("manager prompt %s: %w", p, err)
 	}
 	return task, nil
@@ -1453,7 +1454,7 @@ func (r *run) managerInstructions() (string, error) {
 	}
 	// Same named errors Start would raise, but naming the file, and before
 	// the broker-ready wait.
-	if err := scion.CheckInstructions(string(b)); err != nil {
+	if err := agentrt.CheckInstructions(string(b)); err != nil {
 		return "", fmt.Errorf("manager instructions %s: %w", p, err)
 	}
 	return string(b), nil
@@ -1465,20 +1466,20 @@ func (r *run) managerInstructions() (string, error) {
 // LEVER_BOOTSTRAP is not set: lever-agent defaults to
 // /workspace/.lever/bootstrap.json (the tree jp is mounted at /workspace), where
 // mint-manager-bootstrap staged the ticket.
-func (r *run) managerStartOpts(ctx context.Context, jp, task, instructions string) (scion.StartOpts, error) {
+func (r *run) managerStartOpts(ctx context.Context, jp, task, instructions string) (agentrt.StartOpts, error) {
 	apiKey := r.app.EffectiveManagerLLMAuth() == config.LLMAuthAPIKey
 	if apiKey {
 		if err := r.prepareAPIKeyMode(ctx, jp); err != nil {
-			return scion.StartOpts{}, err
+			return agentrt.StartOpts{}, err
 		}
 	}
-	return scion.StartOpts{
+	return agentrt.StartOpts{
 		Worker: r.app.Name, Task: task, Project: jp, Image: r.app.ManagerAgentImage(), Harness: "claude",
 		// Empty omits --model. Read only on a fresh create: scion resume has no model
 		// flag.
 		Model: r.app.ManagerModel(),
 		// Delivered on scion's stdin as inline config, never argv (see
-		// scion.StartOpts.Instructions). Create-time only: a resume re-projects what
+		// agentrt.StartOpts.Instructions). Create-time only: a resume re-projects what
 		// scion staged at the fresh create.
 		Instructions: instructions,
 		// manager.read_only: the protected tree paths and their ancestor pins, plus
@@ -1494,15 +1495,15 @@ func (r *run) managerStartOpts(ctx context.Context, jp, task, instructions strin
 		Resources: ScionResources(r.app.Manager.Resources),
 		// Always set, so scion's harness default of 1 never applies.
 		// Create-time only.
-		Env: scion.SkipPermissions(r.app.Manager.SkipRmConfirm),
+		Env: agentrt.SkipPermissions(r.app.Manager.SkipRmConfirm),
 	}, nil
 }
 
 // ScionResources is an agent's configured limits in the shape scion.Start
 // sends; the zero value for none. The broker's worker specs use it too.
-func ScionResources(r config.Resources) scion.Resources {
+func ScionResources(r config.Resources) agentrt.Resources {
 	mem, cpu := r.ScionLimits()
-	return scion.Resources{Memory: mem, CPU: cpu}
+	return agentrt.Resources{Memory: mem, CPU: cpu}
 }
 
 // KVMDevice is the device nested_virt gives the manager container.
@@ -1512,11 +1513,11 @@ const KVMDevice = "/dev/kvm"
 // scion has no per-agent device field, and rootless podman passes a --device as
 // this same bind mount (it cannot mknod and sets no device cgroup), so the
 // manager gets a working /dev/kvm while the hub and the workers get none.
-func managerVolumes(jp string, app *config.App) []scion.VolumeMount {
+func managerVolumes(jp string, app *config.App) []agentrt.VolumeMount {
 	out := managerTreeVolumes(jp, app.ManagerTreeMounts())
 	out = append(out, SharedVolumes(jp, app.SharedMountsFor(app.Name))...)
 	if app.NestedVirt {
-		out = append(out, scion.VolumeMount{Source: KVMDevice, Target: KVMDevice})
+		out = append(out, agentrt.VolumeMount{Source: KVMDevice, Target: KVMDevice})
 	}
 	return out
 }
@@ -1524,10 +1525,10 @@ func managerVolumes(jp string, app *config.App) []scion.VolumeMount {
 // SharedVolumes turns an agent's shared_folders plan into scion volumes,
 // read-only unless the agent writes the folder. The broker builds a worker's
 // from it too, so the two plans cannot drift.
-func SharedVolumes(jp string, mounts []config.SharedMount) []scion.VolumeMount {
-	out := make([]scion.VolumeMount, 0, len(mounts))
+func SharedVolumes(jp string, mounts []config.SharedMount) []agentrt.VolumeMount {
+	out := make([]agentrt.VolumeMount, 0, len(mounts))
 	for _, m := range mounts {
-		out = append(out, scion.VolumeMount{Source: path.Join(jp, m.Rel), Target: m.Target, ReadOnly: m.ReadOnly})
+		out = append(out, agentrt.VolumeMount{Source: path.Join(jp, m.Rel), Target: m.Target, ReadOnly: m.ReadOnly})
 	}
 	return out
 }
@@ -1535,15 +1536,15 @@ func SharedVolumes(jp string, mounts []config.SharedMount) []scion.VolumeMount {
 // managerTreeVolumes mounts each directory of the read_only plan over its own
 // place in the workspace: read-only for an entry, read-write for an ancestor
 // pin.
-func managerTreeVolumes(jp string, mounts []config.TreeMount) []scion.VolumeMount {
+func managerTreeVolumes(jp string, mounts []config.TreeMount) []agentrt.VolumeMount {
 	if len(mounts) == 0 {
 		return nil
 	}
-	out := make([]scion.VolumeMount, 0, len(mounts))
+	out := make([]agentrt.VolumeMount, 0, len(mounts))
 	for _, m := range mounts {
-		out = append(out, scion.VolumeMount{
+		out = append(out, agentrt.VolumeMount{
 			Source:   path.Join(jp, m.Rel),
-			Target:   path.Join(scion.ContainerWorkspace, m.Rel),
+			Target:   path.Join(agentrt.ContainerWorkspace, m.Rel),
 			ReadOnly: m.ReadOnly,
 		})
 	}
@@ -1612,7 +1613,7 @@ func ManagerTreeMountGaps(jp string, want []config.TreeMount, got []jail.Mount) 
 	}
 	var g TreeMountGaps
 	for _, w := range want {
-		m, ok := byTarget[path.Join(scion.ContainerWorkspace, w.Rel)]
+		m, ok := byTarget[path.Join(agentrt.ContainerWorkspace, w.Rel)]
 		switch {
 		case !ok && w.ReadOnly:
 			g.Missing = append(g.Missing, w.Rel)
@@ -1649,7 +1650,7 @@ type LiveMountChecker func(ctx context.Context, ref string, want []jail.LiveMoun
 func ManagerLivePlan(jp string, want []config.TreeMount) []jail.LiveMount {
 	plan := make([]jail.LiveMount, 0, len(want))
 	for _, w := range want {
-		plan = append(plan, jail.LiveMount{Target: path.Join(scion.ContainerWorkspace, w.Rel), Source: path.Join(jp, w.Rel), ReadOnly: w.ReadOnly, SelfMount: true})
+		plan = append(plan, jail.LiveMount{Target: path.Join(agentrt.ContainerWorkspace, w.Rel), Source: path.Join(jp, w.Rel), ReadOnly: w.ReadOnly, SelfMount: true})
 	}
 	return plan
 }
@@ -1673,7 +1674,7 @@ func LiveTreeMountGaps(ctx context.Context, live LiveMountChecker, jp, ref strin
 	}
 	byTarget := make(map[string]config.TreeMount, len(want))
 	for _, w := range want {
-		byTarget[path.Join(scion.ContainerWorkspace, w.Rel)] = w
+		byTarget[path.Join(agentrt.ContainerWorkspace, w.Rel)] = w
 	}
 	for _, p := range problems {
 		w, ok := byTarget[p.Target]
@@ -1836,7 +1837,7 @@ func treePathLinked(tree, rel string) (bool, error) {
 // place in the workspace (the shape managerTreeVolumes creates), and its
 // tree-relative path.
 func treeSelfMount(jp string, m jail.Mount) (string, bool) {
-	rel, ok := strings.CutPrefix(m.Destination, scion.ContainerWorkspace+"/")
+	rel, ok := strings.CutPrefix(m.Destination, agentrt.ContainerWorkspace+"/")
 	if !ok || rel == "" || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
 		return "", false
 	}
@@ -1906,7 +1907,7 @@ func (r *run) verifyResumedTreeMounts(ctx context.Context, jp string) (verified 
 	var plan []jail.LiveMount
 	for _, m := range got {
 		if rel, ok := treeSelfMount(jp, m); ok {
-			plan = append(plan, jail.LiveMount{Target: path.Join(scion.ContainerWorkspace, rel), Source: path.Join(jp, rel), ReadOnly: !m.RW, SelfMount: true})
+			plan = append(plan, jail.LiveMount{Target: path.Join(agentrt.ContainerWorkspace, rel), Source: path.Join(jp, rel), ReadOnly: !m.RW, SelfMount: true})
 		}
 	}
 	if len(plan) == 0 {
@@ -1930,7 +1931,7 @@ func (r *run) verifyResumedTreeMounts(ctx context.Context, jp string) (verified 
 		// stable inode numbers.
 		switch p.Reason {
 		case jail.LiveMountElsewhere, jail.LiveMountMissing, jail.LiveMountWritable:
-			bad = append(bad, strconv.Quote(strings.TrimPrefix(p.Target, scion.ContainerWorkspace+"/"))+" "+p.Reason)
+			bad = append(bad, strconv.Quote(strings.TrimPrefix(p.Target, agentrt.ContainerWorkspace+"/"))+" "+p.Reason)
 		}
 	}
 	if len(bad) > 0 {
@@ -1940,7 +1941,7 @@ func (r *run) verifyResumedTreeMounts(ctx context.Context, jp string) (verified 
 		return true, nil
 	}
 	suspended := "lever suspended it"
-	if serr := r.d.managerScion().Suspend(ctx, r.app.Name, jp); serr != nil {
+	if serr := r.d.managerRuntime().Suspend(ctx, r.app.Name, jp); serr != nil {
 		suspended = "lever could NOT suspend it (" + scion.ErrSummary(serr) + "): stop it yourself (`lever stop`)"
 	}
 	return true, fmt.Errorf("%s: manager %q after its resume: %s; %s. Find and undo what changed on the host (put the real directory back), then run `lever up` again, or recreate the manager with `lever up --fresh` (it backs the conversation up first); treat what the manager could reach since as exposed, and if that includes the manager itself, do not add --keep-conversation, which carries the session you no longer trust into the new manager",
@@ -2096,15 +2097,15 @@ const NestedVirtRecreateFix = "recreate it to apply the change: `lever up --fres
 // hard error that never touches the record. A list error mid-poll counts as
 // "not yet", except ErrAgentListTooLarge, which a retry reads again; a phase neither transitional nor known stops the wait at once so
 // planManager refuses it by name.
-func (r *run) settleManagerPhase(ctx context.Context, jp string, rec *scion.Agent) (*scion.Agent, error) {
+func (r *run) settleManagerPhase(ctx context.Context, jp string, rec *agentrt.Agent) (*agentrt.Agent, error) {
 	b := r.phaseSettle
 	r.d.Log("start-manager: manager %q is in phase %q (mid-transition) — waiting up to %s for scion to settle it",
 		r.app.Name, rec.Phase, time.Duration(b.Attempts)*b.Interval)
 	cur := rec
 	var listErr error
 	err := wait.For(ctx, b.spec(wait.ManagerPhaseSettle.Name), func(ctx context.Context) wait.Result {
-		agents, err := r.d.managerScion().List(ctx, jp)
-		if errors.Is(err, scion.ErrAgentListTooLarge) {
+		agents, err := r.d.managerRuntime().List(ctx, jp)
+		if errors.Is(err, agentrt.ErrAgentListTooLarge) {
 			return wait.Fatal(err)
 		}
 		if err != nil {
@@ -2112,7 +2113,7 @@ func (r *run) settleManagerPhase(ctx context.Context, jp string, rec *scion.Agen
 			return wait.NotYetErr(err)
 		}
 		listErr = nil
-		cur = scion.FindAgent(agents, r.app.Name)
+		cur = agentrt.FindAgent(agents, r.app.Name)
 		if cur == nil || !slices.Contains(transitionalPhases, cur.Phase) {
 			return wait.Ready()
 		}
@@ -2121,7 +2122,7 @@ func (r *run) settleManagerPhase(ctx context.Context, jp string, rec *scion.Agen
 	if err == nil {
 		return cur, nil
 	}
-	if errors.Is(err, scion.ErrAgentListTooLarge) {
+	if errors.Is(err, agentrt.ErrAgentListTooLarge) {
 		return nil, fmt.Errorf("start-manager: manager %q was in phase %q and could not be re-observed; nothing was changed: %w", r.app.Name, cur.Phase, err)
 	}
 	if !errors.Is(err, wait.ErrTimeout) {
@@ -2171,7 +2172,7 @@ const phaseStarting = "starting"
 // stopped manager, which scion does in a new claude session; the old
 // conversation stays in the home. done is false when the case does not
 // apply; the caller then refuses as before.
-func (r *run) cancelStaleStart(ctx context.Context, jp string, cur *scion.Agent) (*scion.Agent, bool, error) {
+func (r *run) cancelStaleStart(ctx context.Context, jp string, cur *agentrt.Agent) (*agentrt.Agent, bool, error) {
 	if r.d.StaleContainer == nil {
 		return nil, false, nil
 	}
@@ -2189,7 +2190,7 @@ func (r *run) cancelStaleStart(ctx context.Context, jp string, cur *scion.Agent)
 	}
 	r.d.Log("start-manager: manager %q stayed in phase %q with no container %s: a start the hub did not finish (it stopped mid-dispatch); stopping the record to cancel it. The record and its agent home are kept; the manager comes back in a new claude session, and the old conversation stays in the home (`lever attach`, then /resume)",
 		r.app.Name, cur.Phase, ref)
-	if err := r.d.managerScion().Stop(ctx, r.app.Name, jp); err != nil {
+	if err := r.d.managerRuntime().Stop(ctx, r.app.Name, jp); err != nil {
 		return nil, true, fmt.Errorf("start-manager: manager %q stayed in phase %q with no container, and the scion stop that cancels the unfinished start failed; nothing else was changed. Retry, or run `lever up --fresh` to discard the session and start over: %w",
 			r.app.Name, cur.Phase, err)
 	}
@@ -2197,10 +2198,10 @@ func (r *run) cancelStaleStart(ctx context.Context, jp string, cur *scion.Agent)
 	if err != nil {
 		return nil, true, fmt.Errorf("start-manager: stopped manager %q to cancel an unfinished start, but could not read its record back; retry, or run `lever up --fresh` to discard the session and start over: %w", r.app.Name, err)
 	}
-	rec := scion.FindAgent(agents, r.app.Name)
-	if rec != nil && rec.Phase != scion.PhaseStopped {
+	rec := agentrt.FindAgent(agents, r.app.Name)
+	if rec != nil && rec.Phase != agentrt.PhaseStopped {
 		return nil, true, fmt.Errorf("start-manager: stopped manager %q to cancel an unfinished start, but the hub reads it in phase %s, not stopped; nothing else was changed. Retry once it settles, or run `lever up --fresh` to discard the session and start over",
-			r.app.Name, scion.BoundedQuote(rec.Phase))
+			r.app.Name, agentrt.BoundedQuote(rec.Phase))
 	}
 	return rec, true, nil
 }
@@ -2256,12 +2257,12 @@ func (r *run) prepareAPIKeyMode(ctx context.Context, jp string) error {
 // refuses rather than fall into recoverDeleteAndCreate on purpose: that
 // discards the conversation, and losing the session is the operator's choice,
 // not a guard's.
-func (r *run) observeManager(ctx context.Context, jp string) (*scion.Agent, error) {
+func (r *run) observeManager(ctx context.Context, jp string) (*agentrt.Agent, error) {
 	agents, err := r.listAgentsRetry(ctx, jp)
 	if err != nil {
 		return nil, fmt.Errorf("start-manager: observing agents: %w", err)
 	}
-	rec := scion.FindAgent(agents, r.app.Name)
+	rec := agentrt.FindAgent(agents, r.app.Name)
 	// Under --fresh the record is discarded whatever its phase or role: waiting for
 	// it to settle would be pointless, and the role guard's own remedy is the
 	// delete --fresh performs, so it must not block it.
@@ -2272,7 +2273,7 @@ func (r *run) observeManager(ctx context.Context, jp string) (*scion.Agent, erro
 	}
 	if rec != nil && !r.fresh {
 		switch rec.Phase {
-		case scion.PhaseRunning, scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseError, scion.PhaseHalted:
+		case agentrt.PhaseRunning, agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError, agentrt.PhaseHalted:
 			if err := r.d.VerifyAgentRole(ctx, path.Base(jp), r.app.Name); err != nil {
 				return nil, fmt.Errorf("start-manager: %w", err)
 			}
@@ -2372,10 +2373,10 @@ func (r *run) retryOnBrokerUnavailable(ctx context.Context, action func() error)
 // listAgentsRetry lists the project's agents through retryOnBrokerUnavailable.
 // waitManagerLive's List deliberately does not use it: it has its own tolerance
 // within the liveness budget.
-func (r *run) listAgentsRetry(ctx context.Context, jp string) ([]scion.Agent, error) {
-	var agents []scion.Agent
+func (r *run) listAgentsRetry(ctx context.Context, jp string) ([]agentrt.Agent, error) {
+	var agents []agentrt.Agent
 	if err := r.retryOnBrokerUnavailable(ctx, func() error {
-		a, e := r.d.managerScion().List(ctx, jp)
+		a, e := r.d.managerRuntime().List(ctx, jp)
 		if e != nil {
 			return e
 		}
@@ -2398,8 +2399,8 @@ func (r *run) managerConcurrentlyRecovered(ctx context.Context, jp string) bool 
 	if err != nil {
 		return false
 	}
-	if a := scion.FindAgent(agents, r.app.Name); a != nil {
-		return a.Phase == scion.PhaseRunning
+	if a := agentrt.FindAgent(agents, r.app.Name); a != nil {
+		return a.Phase == agentrt.PhaseRunning
 	}
 	return false
 }
@@ -2410,7 +2411,7 @@ func (r *run) managerConcurrentlyRecovered(ctx context.Context, jp string) bool 
 // mustCreate. A created record has no agent home to reuse, so lever-agent boot
 // always re-enrols: ensureFreshBootstrap makes sure the latch is armed, or the
 // create would 403 and the container exit 1.
-func (r *run) startManagerCreate(ctx context.Context, opts scion.StartOpts, mustCreate bool) error {
+func (r *run) startManagerCreate(ctx context.Context, opts agentrt.StartOpts, mustCreate bool) error {
 	// The second read_only host check: after a --fresh delete the manager that
 	// might have held the tree writable is gone, so this is the look the create can
 	// rely on.
@@ -2441,7 +2442,7 @@ func (r *run) startManagerCreate(ctx context.Context, opts scion.StartOpts, must
 	}
 	created := false
 	err := r.retryOnBrokerUnavailable(ctx, func() error {
-		startErr := r.d.managerScion().Start(ctx, opts)
+		startErr := r.d.managerRuntime().Start(ctx, opts)
 		if startErr != nil && scion.IsExistsResumable(startErr) && !mustCreate {
 			return fmt.Errorf("%w: %s", errManagerExistsResumable, termsafe.Sanitize(scion.ErrSummary(startErr)))
 		}
@@ -2487,18 +2488,18 @@ var errManagerExistsResumable = errors.New("start-manager: the hub holds a suspe
 // manager record delete goes through here; a failed resume refuses instead.
 // A Start over an undeleted record would 409, so a delete failure is a hard
 // error ("start-manager: <deleteFailReason> and delete failed: %w").
-func (r *run) recoverDeleteAndCreate(ctx context.Context, jp string, opts scion.StartOpts, logMsg, deleteFailReason string) error {
+func (r *run) recoverDeleteAndCreate(ctx context.Context, jp string, opts agentrt.StartOpts, logMsg, deleteFailReason string) error {
 	r.d.Log("%s", logMsg)
 	// The delete rides the same runtime-broker-race retry: --fresh is the
 	// operator's one way out of a manager that does not resume, so it must not fail
 	// on a broker that was only late.
-	derr := r.retryOnBrokerUnavailable(ctx, func() error { return r.d.managerScion().Delete(ctx, r.app.Name, jp) })
+	derr := r.retryOnBrokerUnavailable(ctx, func() error { return r.d.managerRuntime().Delete(ctx, r.app.Name, jp) })
 	// What decides is the record, never an error's words: an attempt can remove the
 	// record and still report a failure, or report success with the record still
 	// there. --fresh evicts a session the operator no longer trusts, so
 	// "discarded" must be true before a create follows.
 	agents, lerr := r.listAgentsRetry(ctx, jp)
-	if errors.Is(lerr, scion.ErrAgentListTooLarge) {
+	if errors.Is(lerr, agentrt.ErrAgentListTooLarge) {
 		return r.listTooLargeAfterDelete(deleteFailReason, derr)
 	}
 	if lerr != nil {
@@ -2507,15 +2508,15 @@ func (r *run) recoverDeleteAndCreate(ctx context.Context, jp string, opts scion.
 		}
 		return fmt.Errorf("start-manager: %s: the delete was sent, but lever could not confirm the manager record is gone (%v); nothing was created. Run `lever up --fresh` again", deleteFailReason, lerr)
 	}
-	if rec := scion.FindAgent(agents, r.app.Name); rec != nil {
-		if errors.Is(derr, scion.ErrDeleteUnconfirmed) {
+	if rec := agentrt.FindAgent(agents, r.app.Name); rec != nil {
+		if errors.Is(derr, agentrt.ErrDeleteUnconfirmed) {
 			return fmt.Errorf("start-manager: %s: the hub accepted the delete but the manager record is still there (phase %s), so nothing was created. "+
-				"The hub may still be deleting it: check `lever doctor`, then run `lever up --fresh` again", deleteFailReason, scion.BoundedQuote(rec.Phase))
+				"The hub may still be deleting it: check `lever doctor`, then run `lever up --fresh` again", deleteFailReason, agentrt.BoundedQuote(rec.Phase))
 		}
 		if derr != nil {
 			return fmt.Errorf("start-manager: %s and delete failed: %w", deleteFailReason, derr)
 		}
-		return fmt.Errorf("start-manager: %s: the delete reported no error, but the manager record is still there (phase %s). The previous session was NOT discarded and nothing was created. Run `lever up --fresh` again", deleteFailReason, scion.BoundedQuote(rec.Phase))
+		return fmt.Errorf("start-manager: %s: the delete reported no error, but the manager record is still there (phase %s). The previous session was NOT discarded and nothing was created. Run `lever up --fresh` again", deleteFailReason, agentrt.BoundedQuote(rec.Phase))
 	}
 	return r.startManagerCreate(ctx, opts, true)
 }
@@ -2527,11 +2528,11 @@ func (r *run) listTooLargeAfterDelete(deleteFailReason string, derr error) error
 	if derr != nil {
 		return fmt.Errorf("start-manager: %s: the delete of manager %q reported %s, and the hub's agent list is still too large for lever to read; nothing was created. "+
 			"The manager's record may still be the oversized one: run `lever up --fresh` again. If its delete then goes through and the list is still too large, a worker's record is the oversized one: %w",
-			deleteFailReason, r.app.Name, scion.BoundedQuote(scion.ErrSummary(derr)), scion.ErrAgentListTooLarge)
+			deleteFailReason, r.app.Name, agentrt.BoundedQuote(scion.ErrSummary(derr)), agentrt.ErrAgentListTooLarge)
 	}
 	return fmt.Errorf("start-manager: %s: manager %q's record was deleted, but the hub's agent list is still too large for lever to read, so a worker's record is oversized; nothing was created. "+
 		"lever cannot read the list to tell which worker: run `lever worker purge NAME --force` for each worker that may be the one (its work product is kept), then `lever up`: %w",
-		deleteFailReason, r.app.Name, scion.ErrAgentListTooLarge)
+		deleteFailReason, r.app.Name, agentrt.ErrAgentListTooLarge)
 }
 
 // ensureFreshBootstrap makes sure fresh, enrolable bootstrap material is staged
@@ -2617,7 +2618,7 @@ func (r *run) confirmManagerContainerGone(ctx context.Context) error {
 }
 
 // waitManagerLive polls until the manager's record shows phase running and a
-// live container (scion.ContainerLive). It backstops both false successes: a
+// live container (agentrt.ContainerLive). It backstops both false successes: a
 // start's 409 over a record that is starting or running matches
 // AlreadyRunning, and scion resume and start report success for a container
 // that dies moments later (scion's liveness check is a single immediate poll). Trusting the observed record, not

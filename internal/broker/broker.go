@@ -253,7 +253,7 @@ type DispatchConfig struct {
 	// (Broker.treePath).
 	Tree string
 	// LiveSettle is how long a started or resumed worker must STAY live
-	// before its dispatch is reported up (scion.LiveBudget.Settle). Zero is
+	// before its dispatch is reported up (agentrt.LiveBudget.Settle). Zero is
 	// the first-observation gate.
 	LiveSettle time.Duration
 	// ManagerBootstrapDir is <tree>/.lever, where the manager's

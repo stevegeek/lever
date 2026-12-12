@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -216,15 +216,15 @@ func TestDirectiveNoticeIsRecorded(t *testing.T) {
 // with the phase and nothing is stored, sent or recorded; the same statement
 // goes through once the agent runs.
 func TestDirectiveForAnAgentThatIsNotRunningIsNotStored(t *testing.T) {
-	for _, phase := range []string{scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseError, "resumed", ""} {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError, "resumed", ""} {
 		b, priv, _, rt := directiveTestBroker(t)
 		dir := filepath.Join(t.TempDir(), "sent-ledger")
 		b.sent = &sentRecord{dir: dir}
 		client := directiveClient(serveDirectiveAdmin(t, b))
 		b.directives.BumpGeneration("worker")
-		agents := []scion.Agent{{Slug: "manager", Phase: scion.PhaseRunning}}
+		agents := []agentrt.Agent{{Slug: "manager", Phase: agentrt.PhaseRunning}}
 		if phase != "" {
-			agents = append(agents, scion.Agent{Slug: "worker", Phase: phase})
+			agents = append(agents, agentrt.Agent{Slug: "worker", Phase: phase})
 		}
 		rt.agents[testInstanceProject] = agents
 		st := directiveStatement("11111111-2222-4333-8444-5555555555b1", "worker", 1, instructionAction("x"))
@@ -250,7 +250,7 @@ func TestDirectiveForAnAgentThatIsNotRunningIsNotStored(t *testing.T) {
 		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 			t.Fatalf("phase %q: a refused directive left a sent-ledger record", phase)
 		}
-		rt.agents[testInstanceProject] = []scion.Agent{{Slug: "manager", Phase: scion.PhaseRunning}, {Slug: "worker", Phase: scion.PhaseRunning}}
+		rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "manager", Phase: agentrt.PhaseRunning}, {Slug: "worker", Phase: agentrt.PhaseRunning}}
 		if code, body := postSend(t, client, priv, st); code != http.StatusOK || !strings.Contains(string(body), `"delivered":true`) {
 			t.Fatalf("phase %q: the same statement once the worker runs: %d %s", phase, code, body)
 		}
@@ -354,7 +354,7 @@ func TestAnAgentsOwnPhaseTextNeverLeavesTheBroker(t *testing.T) {
 		}
 	}
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"x"}`, "manager")
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "phase "+scion.LabelUnrecognised) {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "phase "+agentrt.LabelUnrecognised) {
 		t.Fatalf("/msg/send to a worker with an unknown phase: %d %.200q", rec.Code, rec.Body.String())
 	}
 	clean("/msg/send", rec.Body.String())
@@ -363,8 +363,8 @@ func TestAnAgentsOwnPhaseTextNeverLeavesTheBroker(t *testing.T) {
 	rec = callWorker(t, b, "/worker/resume", `{"worker":"scratch"}`, "manager")
 	clean("/worker/resume", rec.Body.String())
 	rec = callWorker(t, b, "/worker/list", `{}`, "manager")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"phase":"`+scion.LabelUnrecognised+`"`) ||
-		!strings.Contains(rec.Body.String(), `"activity":"`+scion.LabelUnrecognised+`"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"phase":"`+agentrt.LabelUnrecognised+`"`) ||
+		!strings.Contains(rec.Body.String(), `"activity":"`+agentrt.LabelUnrecognised+`"`) {
 		t.Fatalf("/worker/list: %d %.300q", rec.Code, rec.Body.String())
 	}
 	clean("/worker/list", rec.Body.String())

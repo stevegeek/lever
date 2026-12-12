@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // eventsBroker has two declared workers, "worker" and "other", both with
 // records, and a fleet-wide feed mixing their events with the manager's.
 func eventsBroker(t *testing.T) (*Broker, *fakeRuntime) {
 	t.Helper()
-	rt := &fakeRuntime{staticPhases: true, agents: map[string][]scion.Agent{testInstanceProject: {
+	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{testInstanceProject: {
 		{Slug: "worker", Phase: "running", ContainerStatus: "Up 1 minute"},
 		{Slug: "other", Phase: "running", ContainerStatus: "Up 1 minute"},
 	}}}
@@ -35,8 +35,8 @@ func eventsBroker(t *testing.T) (*Broker, *fakeRuntime) {
 	return b, rt
 }
 
-func ev(id, agent, status, msg, at string) scion.Event {
-	return scion.Event{"id": id, "agentId": agent, "status": status, "message": msg, "createdAt": at}
+func ev(id, agent, status, msg, at string) agentrt.Event {
+	return agentrt.Event{"id": id, "agentId": agent, "status": status, "message": msg, "createdAt": at}
 }
 
 func pollEvents(t *testing.T, b *Broker, body string) (WorkerEventsResponse, int, string) {
@@ -62,7 +62,7 @@ func cursorBody(worker, cursor string, wait int) string {
 // Nothing is acknowledged: the feed is read with --all.
 func TestOperatorWorkerEvents(t *testing.T) {
 	b, rt := eventsBroker(t)
-	rt.inbox = []scion.Event{ev("old", "id-worker", "COMPLETED", "old news", "2026-10-19T10:00:00Z")}
+	rt.inbox = []agentrt.Event{ev("old", "id-worker", "COMPLETED", "old news", "2026-10-19T10:00:00Z")}
 	first, code, _ := pollEvents(t, b, cursorBody("worker", "", 0))
 	if code != http.StatusOK || len(first.Events) != 0 || first.Cursor == "" || first.Gone {
 		t.Fatalf("start: %d %+v", code, first)
@@ -83,7 +83,7 @@ func TestOperatorWorkerEvents(t *testing.T) {
 	if e1.ID != "e1" || e1.Status != "UNRECOGNISED" || e1.Kind != EventKindState || e1.Source != "worker-reported" || e1.Worker != "worker" {
 		t.Fatalf("e1 %+v", e1)
 	}
-	if e2.ID != "e2" || e2.Status != "COMPLETED" || e2.Kind != EventKindCompletion || !strings.HasPrefix(e2.Message, scion.WorkerReportedPrefix) ||
+	if e2.ID != "e2" || e2.Status != "COMPLETED" || e2.Kind != EventKindCompletion || !strings.HasPrefix(e2.Message, agentrt.WorkerReportedPrefix) ||
 		strings.ContainsAny(e2.Message, "\n\x1b") {
 		t.Fatalf("e2 %+v", e2)
 	}
@@ -107,7 +107,7 @@ func TestOperatorWorkerEvents(t *testing.T) {
 	// One more at the same instant as e2 is still new.
 	rt.inbox = append(rt.inbox, ev("e3", "id-worker", "WAITING_FOR_INPUT", "", "2026-10-19T11:00:01Z"))
 	last, _, _ := pollEvents(t, b, cursorBody("worker", got.Cursor, 0))
-	if len(last.Events) != 1 || last.Events[0].ID != "e3" || last.Events[0].Message != scion.WorkerReportedPrefix {
+	if len(last.Events) != 1 || last.Events[0].ID != "e3" || last.Events[0].Message != agentrt.WorkerReportedPrefix {
 		t.Fatalf("same instant: %+v", last)
 	}
 }
@@ -134,7 +134,7 @@ func TestOperatorWorkerEventsGone(t *testing.T) {
 func TestOperatorWorkerEventsCursorIsBoundToTheWorker(t *testing.T) {
 	b, rt := eventsBroker(t)
 	other, _, _ := pollEvents(t, b, cursorBody("other", "", 0))
-	rt.inbox = []scion.Event{ev("o1", "id-other", "COMPLETED", "other's secret", "2026-10-19T11:00:00Z")}
+	rt.inbox = []agentrt.Event{ev("o1", "id-other", "COMPLETED", "other's secret", "2026-10-19T11:00:00Z")}
 	got, code, _ := pollEvents(t, b, cursorBody("worker", other.Cursor, 0))
 	if code != http.StatusOK || !got.Gone || len(got.Events) != 0 {
 		t.Fatalf("%d %+v", code, got)
@@ -181,8 +181,8 @@ func TestOperatorWorkerEventsWaits(t *testing.T) {
 	b, rt := eventsBroker(t)
 	first, _, _ := pollEvents(t, b, cursorBody("worker", "", 0))
 	var feed atomic.Value
-	feed.Store([]scion.Event{})
-	rt.inboxFn = func() []scion.Event { return feed.Load().([]scion.Event) }
+	feed.Store([]agentrt.Event{})
+	rt.inboxFn = func() []agentrt.Event { return feed.Load().([]agentrt.Event) }
 	b.eventsPoll = 5 * time.Millisecond
 	done := make(chan WorkerEventsResponse)
 	go func() {
@@ -194,7 +194,7 @@ func TestOperatorWorkerEventsWaits(t *testing.T) {
 		t.Fatalf("answered before any event: %+v", got)
 	case <-time.After(30 * time.Millisecond):
 	}
-	feed.Store([]scion.Event{ev("e1", "id-worker", "COMPLETED", "done", "2026-10-19T11:00:00Z")})
+	feed.Store([]agentrt.Event{ev("e1", "id-worker", "COMPLETED", "done", "2026-10-19T11:00:00Z")})
 	select {
 	case got := <-done:
 		if len(got.Events) != 1 {

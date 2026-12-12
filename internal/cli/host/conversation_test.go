@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sessionrec"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -45,7 +45,7 @@ type fakeConvScion struct {
 }
 
 // The verbs no conversation command makes.
-func (f *fakeConvScion) Start(context.Context, scion.StartOpts) error {
+func (f *fakeConvScion) Start(context.Context, agentrt.StartOpts) error {
 	return errors.New("fake: no create here")
 }
 func (f *fakeConvScion) ResumeForce(context.Context, string, string) error {
@@ -58,20 +58,20 @@ func (f *fakeConvScion) ResetAuth(context.Context, string, string) error {
 	return errors.New("fake: no token reset here")
 }
 
-func (f *fakeConvScion) List(context.Context, string) ([]scion.Agent, error) {
+func (f *fakeConvScion) List(context.Context, string) ([]agentrt.Agent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.phase == "" {
 		return nil, nil
 	}
 	cs := "stopped"
-	if f.phase == scion.PhaseRunning {
+	if f.phase == agentrt.PhaseRunning {
 		cs = "Up 1 minute"
 	}
 	if f.container != "" {
 		cs = f.container
 	}
-	return []scion.Agent{{Slug: "mgr", Phase: f.phase, Activity: f.activity, ContainerStatus: cs, Image: "lever.local/lever-claude:1"}}, nil
+	return []agentrt.Agent{{Slug: "mgr", Phase: f.phase, Activity: f.activity, ContainerStatus: cs, Image: "lever.local/lever-claude:1"}}, nil
 }
 
 func (f *fakeConvScion) Stop(context.Context, string, string) error {
@@ -80,7 +80,7 @@ func (f *fakeConvScion) Stop(context.Context, string, string) error {
 	f.calls = append(f.calls, "stop")
 	f.container = ""
 	if f.stopErr == nil || f.stopLands {
-		f.phase = scion.PhaseStopped
+		f.phase = agentrt.PhaseStopped
 	}
 	return f.stopErr
 }
@@ -93,7 +93,7 @@ func (f *fakeConvScion) Suspend(context.Context, string, string) error {
 	if f.suspendErr != nil {
 		return f.suspendErr
 	}
-	f.phase = scion.PhaseSuspended
+	f.phase = agentrt.PhaseSuspended
 	return nil
 }
 
@@ -103,7 +103,7 @@ func (f *fakeConvScion) Resume(context.Context, string, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.container = ""
-	if f.phase == scion.PhaseStopped {
+	if f.phase == agentrt.PhaseStopped {
 		f.calls = append(f.calls, "resume-fresh")
 	} else {
 		f.calls = append(f.calls, "resume")
@@ -111,7 +111,7 @@ func (f *fakeConvScion) Resume(context.Context, string, string) error {
 	if f.resumeErr != nil {
 		return f.resumeErr
 	}
-	f.phase = scion.PhaseRunning
+	f.phase = agentrt.PhaseRunning
 	if f.deadAfterResume {
 		f.container = "Exited (1) 1 second ago"
 	}
@@ -123,7 +123,7 @@ func (f *fakeConvScion) Resume(context.Context, string, string) error {
 func (f *fakeConvScion) ResumeTask(ctx context.Context, w, p, task string) error {
 	f.mu.Lock()
 	f.task = task
-	if f.phase != scion.PhaseStopped {
+	if f.phase != agentrt.PhaseStopped {
 		f.calls = append(f.calls, "resume-task")
 		f.mu.Unlock()
 		return errors.New("fake: a task on a record that is not stopped")
@@ -216,7 +216,7 @@ func newConvFixture(t *testing.T) *convFixture {
 	if err := os.Mkdir(filepath.Join(tree, "kb"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f := &convFixture{sc: &fakeConvScion{phase: scion.PhaseRunning}, agentHome: ah, home: home, tree: tree,
+	f := &convFixture{sc: &fakeConvScion{phase: agentrt.PhaseRunning}, agentHome: ah, home: home, tree: tree,
 		mounts: &fakeMountChecks{}, boots: &fakeConvBoot{}}
 	app := &config.App{Name: "mgr", Tree: tree}
 	app.Manager.ReadOnly = []string{"kb"}
@@ -277,7 +277,7 @@ func TestFreshBackupThenRestore(t *testing.T) {
 	}
 
 	var saved *convbackup.Meta
-	if err := f.ops.backupBeforeDelete(&saved)(context.Background(), &scion.Agent{Slug: "mgr", Phase: scion.PhaseRunning}); err != nil {
+	if err := f.ops.backupBeforeDelete(&saved)(context.Background(), &agentrt.Agent{Slug: "mgr", Phase: agentrt.PhaseRunning}); err != nil {
 		t.Fatal(err)
 	}
 	if saved == nil || saved.Files != 1 || saved.SkillHash != "skill-v1" || saved.Reason != "up --fresh" {
@@ -300,7 +300,7 @@ func TestFreshBackupThenRestore(t *testing.T) {
 	if err := sessionrec.Append(f.ops.st.Sessions(), sessionrec.Record{Agent: "mgr", SkillHash: "skill-v2", Started: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	f.sc.phase, f.sc.calls = scion.PhaseRunning, nil
+	f.sc.phase, f.sc.calls = agentrt.PhaseRunning, nil
 
 	if err := f.ops.restore(context.Background(), saved.ID, false); err != nil {
 		t.Fatal(err)
@@ -372,7 +372,7 @@ func TestRestoreUnknownSkillRefusesContacts(t *testing.T) {
 	if err != nil || m.SkillHash != "" {
 		t.Fatalf("backup: %+v %v", m, err)
 	}
-	f.sc.phase = scion.PhaseSuspended
+	f.sc.phase = agentrt.PhaseSuspended
 	if err := f.ops.restore(context.Background(), "", true); err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestRestoreRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.sc.phase = scion.PhaseStopped
+	f.sc.phase = agentrt.PhaseStopped
 	if err := f.ops.restore(context.Background(), m.ID, false); err == nil || !strings.Contains(err.Error(), "running or suspended") {
 		t.Fatalf("stopped: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestRestoreRefusals(t *testing.T) {
 	}
 
 	guard := errors.New("pre-role record")
-	f.sc.phase = scion.PhaseRunning
+	f.sc.phase = agentrt.PhaseRunning
 	f.roleErr = guard
 	if err := f.ops.restore(context.Background(), m.ID, false); !errors.Is(err, guard) {
 		t.Fatalf("guard: %v", err)
@@ -489,7 +489,7 @@ func TestFreshBackupNoHomeFailsClosed(t *testing.T) {
 	f := newConvFixture(t)
 	f.ops.guest.Agent = "elsewhere"
 	var saved *convbackup.Meta
-	err := f.ops.backupBeforeDelete(&saved)(context.Background(), &scion.Agent{Slug: "mgr", Phase: scion.PhaseRunning})
+	err := f.ops.backupBeforeDelete(&saved)(context.Background(), &agentrt.Agent{Slug: "mgr", Phase: agentrt.PhaseRunning})
 	if !errors.Is(err, convbackup.ErrNoHome) || saved != nil || len(f.sc.calls) != 0 {
 		t.Fatalf("err = %v saved %v calls %v", err, saved, f.sc.calls)
 	}
@@ -594,14 +594,14 @@ func TestNoConversationBackupSkipsEmpty(t *testing.T) {
 	}
 	writeConvFile(t, f.transcript("empty.jsonl"), "")
 	var saved *convbackup.Meta
-	if err := f.ops.backupBeforeNoConversationFresh(&saved)(context.Background(), &scion.Agent{Phase: scion.PhaseError}); err != nil {
+	if err := f.ops.backupBeforeNoConversationFresh(&saved)(context.Background(), &agentrt.Agent{Phase: agentrt.PhaseError}); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ := store.List(); saved != nil || len(all) != 0 {
 		t.Fatalf("an empty conversation was saved: %v %v", saved, all)
 	}
 	writeConvFile(t, f.transcript("s.jsonl"), "{}\n")
-	if err := f.ops.backupBeforeNoConversationFresh(&saved)(context.Background(), &scion.Agent{Phase: scion.PhaseError}); err != nil {
+	if err := f.ops.backupBeforeNoConversationFresh(&saved)(context.Background(), &agentrt.Agent{Phase: agentrt.PhaseError}); err != nil {
 		t.Fatal(err)
 	}
 	if saved == nil || saved.Reason != "up (no conversation)" {
@@ -622,8 +622,8 @@ func TestHaltedBackupThenRestore(t *testing.T) {
 	}
 	var deps apply.Deps
 	after := f.ops.haltedRestore(&deps, nil)
-	f.sc.phase = scion.PhaseHalted
-	saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Slug: "mgr", Phase: scion.PhaseHalted})
+	f.sc.phase = agentrt.PhaseHalted
+	saved, err := deps.BackupHaltedConversation(context.Background(), &agentrt.Agent{Slug: "mgr", Phase: agentrt.PhaseHalted})
 	if err != nil || !saved {
 		t.Fatalf("backup: saved %v err %v", saved, err)
 	}
@@ -632,7 +632,7 @@ func TestHaltedBackupThenRestore(t *testing.T) {
 	}
 	// The hub's resume: a new session beside the old one, the manager running.
 	writeConvFile(t, f.transcript("fresh.jsonl"), "{\"fresh\":1}\n")
-	f.sc.phase = scion.PhaseRunning
+	f.sc.phase = agentrt.PhaseRunning
 
 	if err := after(context.Background(), nil); err != nil {
 		t.Fatal(err)
@@ -663,7 +663,7 @@ func TestHaltedRestoreSkips(t *testing.T) {
 		writeConvFile(t, f.transcript("empty.jsonl"), "")
 		var deps apply.Deps
 		after := f.ops.haltedRestore(&deps, nil)
-		saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Phase: scion.PhaseHalted})
+		saved, err := deps.BackupHaltedConversation(context.Background(), &agentrt.Agent{Phase: agentrt.PhaseHalted})
 		if err != nil || saved {
 			t.Fatalf("saved %v err %v, want nothing saved", saved, err)
 		}
@@ -676,7 +676,7 @@ func TestHaltedRestoreSkips(t *testing.T) {
 		writeConvFile(t, f.transcript("old.jsonl"), "{}\n")
 		var deps apply.Deps
 		after := f.ops.haltedRestore(&deps, nil)
-		if saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Phase: scion.PhaseHalted}); err != nil || !saved {
+		if saved, err := deps.BackupHaltedConversation(context.Background(), &agentrt.Agent{Phase: agentrt.PhaseHalted}); err != nil || !saved {
 			t.Fatalf("saved %v err %v", saved, err)
 		}
 		runErr := errors.New("gate failed")
@@ -693,10 +693,10 @@ func TestHaltedRestoreSkips(t *testing.T) {
 		writeConvFile(t, f.transcript("old.jsonl"), "{}\n")
 		var deps apply.Deps
 		after := f.ops.haltedRestore(&deps, nil)
-		if saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Phase: scion.PhaseHalted}); err != nil || !saved {
+		if saved, err := deps.BackupHaltedConversation(context.Background(), &agentrt.Agent{Phase: agentrt.PhaseHalted}); err != nil || !saved {
 			t.Fatalf("saved %v err %v", saved, err)
 		}
-		f.sc.phase, f.sc.suspendErr = scion.PhaseRunning, errors.New("hub down")
+		f.sc.phase, f.sc.suspendErr = agentrt.PhaseRunning, errors.New("hub down")
 		err := after(context.Background(), nil)
 		if err == nil || !strings.Contains(err.Error(), "tries again") {
 			t.Fatalf("err %v, want the restore's failure naming the backup", err)

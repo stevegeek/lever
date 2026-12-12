@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/guest"
@@ -1373,7 +1374,7 @@ func (w *applyWiring) verifyAgentRole(ctx context.Context, projectName, agentNam
 // as scion's oversized list: the role check reads every record in the project.
 func roleCheckErr(agentName string, err error) error {
 	if tooLarge(err) {
-		return fmt.Errorf("checking %q's stored role: %w", agentName, scion.ErrAgentListTooLarge)
+		return fmt.Errorf("checking %q's stored role: %w", agentName, agentrt.ErrAgentListTooLarge)
 	}
 	return err
 }

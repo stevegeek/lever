@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // A sealed template's agent is spawned in scion message mode owner, carries
@@ -28,7 +28,7 @@ func TestSealedAgentMessagesNoOne(t *testing.T) {
 	if peer.Code != http.StatusOK || json.Unmarshal(peer.Body.Bytes(), &other) != nil {
 		t.Fatalf("%d %s", peer.Code, peer.Body)
 	}
-	if got := e.rt.started[0]; got.Worker != sealed.Name || got.MessageMode != scion.MessageModeOwner {
+	if got := e.rt.started[0]; got.Worker != sealed.Name || got.MessageMode != agentrt.MessageModeOwner {
 		t.Fatalf("started %+v", got)
 	}
 	if r, _ := e.b.workers.record(sealed.Name); !r.Sealed {
@@ -80,7 +80,7 @@ func newDeadlineEnv(t *testing.T, onDeadline string) *loopEnv {
 	e.rt.mu.Lock()
 	e.rt.staticPhases = true
 	e.rt.mu.Unlock()
-	e.records(scion.ActivityWorking, time.Time{})
+	e.records(agentrt.ActivityWorking, time.Time{})
 	return e
 }
 
@@ -116,7 +116,7 @@ func TestDeadlineStopsAndRefusesResume(t *testing.T) {
 	}
 	// Stopped now: the pass leaves it alone.
 	e.rt.mu.Lock()
-	e.rt.agents[e.b0().instanceProject] = []scion.Agent{{Slug: e.a, Phase: "stopped"}, {Slug: e.b, Phase: "stopped"}}
+	e.rt.agents[e.b0().instanceProject] = []agentrt.Agent{{Slug: e.a, Phase: "stopped"}, {Slug: e.b, Phase: "stopped"}}
 	e.rt.mu.Unlock()
 	e.b0().agentsPass(context.Background())
 	if len(e.rt.stopped) != 2 {
@@ -127,7 +127,7 @@ func TestDeadlineStopsAndRefusesResume(t *testing.T) {
 		t.Fatalf("resume past the deadline: %d %q %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
 	}
 	// Woken some other way: stopped again on the next pass.
-	e.records(scion.ActivityWorking, time.Time{})
+	e.records(agentrt.ActivityWorking, time.Time{})
 	e.b0().agentsPass(context.Background())
 	if len(e.rt.stopped) != 4 {
 		t.Fatalf("a woken agent past its deadline was not stopped again: %v", e.rt.stopped)
@@ -236,7 +236,7 @@ func TestSealAndDeadlineSurviveARestart(t *testing.T) {
 	if !ok || !r.Sealed || r.Deadline.IsZero() || r.OnDeadline != OnDeadlineStop {
 		t.Fatalf("%+v", r)
 	}
-	if spec, _ := again.b.workers.get(name); spec.MessageMode != scion.MessageModeOwner {
+	if spec, _ := again.b.workers.get(name); spec.MessageMode != agentrt.MessageModeOwner {
 		t.Fatalf("the reloaded spec has message mode %q (the template no longer seals; the record does)", spec.MessageMode)
 	}
 }

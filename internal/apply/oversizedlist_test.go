@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/testutil"
@@ -62,11 +63,11 @@ func TestStartManagerFreshDeletesAnOversizedManagerByName(t *testing.T) {
 	r := &oversizedListRunner{owner: "manager", agentLifecycleRunner: &agentLifecycleRunner{FakeRunner: f, slug: "hello",
 		initPhase: "running", initContainerStatus: "Up 2 days"}}
 	backups := 0
-	var backupRec *scion.Agent
+	var backupRec *agentrt.Agent
 	var atBackup []string
 	err := runApplyFresh(app, Deps{
 		Scion: scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(_ context.Context, rec *scion.Agent) error {
+		BackupManagerConversation: func(_ context.Context, rec *agentrt.Agent) error {
 			backups++
 			backupRec, atBackup = rec, slices.Clone(r.order)
 			return nil
@@ -101,7 +102,7 @@ func TestStartManagerFreshOversizedBackupFailureKeepsTheRecord(t *testing.T) {
 	boom := errors.New("disk full")
 	err := runApplyFresh(app, Deps{
 		Scion:                     scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(context.Context, *scion.Agent) error { return boom },
+		BackupManagerConversation: func(context.Context, *agentrt.Agent) error { return boom },
 	})
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the backup failure", err)
@@ -121,7 +122,7 @@ func TestStartManagerFailsFastOnAnOversizedList(t *testing.T) {
 	r := &oversizedListRunner{owner: "manager", agentLifecycleRunner: &agentLifecycleRunner{FakeRunner: f, slug: "hello",
 		initPhase: "suspended", initContainerStatus: "stopped"}}
 	err := runApply(app, Deps{Scion: scion.New(r, scion.Options{})})
-	if !errors.Is(err, scion.ErrAgentListTooLarge) {
+	if !errors.Is(err, agentrt.ErrAgentListTooLarge) {
 		t.Fatalf("err = %v, want ErrAgentListTooLarge", err)
 	}
 	testutil.WantErrContaining(t, err, "lever up --fresh --keep-conversation")
@@ -141,9 +142,9 @@ func TestStartManagerFreshOversizedWorkerGivesThePurgeAdvice(t *testing.T) {
 	backups := 0
 	err := runApplyFresh(app, Deps{
 		Scion:                     scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(context.Context, *scion.Agent) error { backups++; return nil },
+		BackupManagerConversation: func(context.Context, *agentrt.Agent) error { backups++; return nil },
 	})
-	if !errors.Is(err, scion.ErrAgentListTooLarge) {
+	if !errors.Is(err, agentrt.ErrAgentListTooLarge) {
 		t.Fatalf("err = %v, want ErrAgentListTooLarge", err)
 	}
 	for _, want := range []string{`manager "hello"'s record was deleted`, "a worker's record is oversized", "nothing was created", "lever worker purge NAME --force"} {
@@ -165,7 +166,7 @@ func TestStartManagerFreshOversizedFailedDeleteSaysRetry(t *testing.T) {
 	r := &oversizedListRunner{owner: "manager", agentLifecycleRunner: &agentLifecycleRunner{FakeRunner: f, slug: "hello",
 		initPhase: "suspended", initContainerStatus: "stopped", deleteErr: errors.New("hub: 500")}}
 	err := runApplyFresh(app, Deps{Scion: scion.New(r, scion.Options{})})
-	if !errors.Is(err, scion.ErrAgentListTooLarge) {
+	if !errors.Is(err, agentrt.ErrAgentListTooLarge) {
 		t.Fatalf("err = %v, want ErrAgentListTooLarge", err)
 	}
 	testutil.WantErrContaining(t, err, "may still be the oversized one")

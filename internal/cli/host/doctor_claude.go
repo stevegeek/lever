@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -50,8 +50,8 @@ func checkClaudeSettings(ctx context.Context, project string, agents []claudeAge
 	var good, differ, unread, idle, viewUnset []string
 	viewRead := 0
 	for _, a := range agents {
-		rec := scionpkg.FindAgent(recs, a.name)
-		if rec == nil || !scionpkg.ContainerLive(rec.ContainerStatus) {
+		rec := agentrt.FindAgent(recs, a.name)
+		if rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
 			if !a.want.IsZero() {
 				idle = append(idle, a.name)
 			}

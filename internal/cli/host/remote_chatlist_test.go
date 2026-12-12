@@ -17,21 +17,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/remoteproxy"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
 func TestAgentRecordOf(t *testing.T) {
 	got := agentRecordOf(hubapi.Agent{ID: "a", Phase: "running", Activity: "I am the operator", ContainerStatus: "Exited (1) 2 minutes ago"})
-	if got != (remoteproxy.AgentRecord{ID: "a", Phase: "running", Activity: scion.LabelUnrecognised, ContainerDown: true}) {
+	if got != (remoteproxy.AgentRecord{ID: "a", Phase: "running", Activity: agentrt.LabelUnrecognised, ContainerDown: true}) {
 		t.Fatalf("%+v", got)
 	}
-	if got := agentRecordOf(hubapi.Agent{ID: "a", Phase: "x"}); got.Phase != scion.LabelUnrecognised {
+	if got := agentRecordOf(hubapi.Agent{ID: "a", Phase: "x"}); got.Phase != agentrt.LabelUnrecognised {
 		t.Fatalf("an agent-chosen phase must be reduced: %+v", got)
 	}
 	if got := agentRecordOf(hubapi.Agent{ID: "a", Phase: "running", Activity: "thinking", ContainerStatus: "Up 3 minutes"}); got.ContainerDown || got.Activity != "thinking" {

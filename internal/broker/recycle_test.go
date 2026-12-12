@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // recycleBroker builds a broker with one declared worker "worker" in phase
@@ -27,9 +27,9 @@ func recycleBroker(t *testing.T, phase string, recyclable bool) (*Broker, *fakeR
 	}
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: ws,
 		TicketDir: "/run/user/501/lever/tickets/worker", Image: fakeRecordImage, Recyclable: recyclable}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
 	if phase != "" {
-		rt.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: phase, ContainerStatus: "Exited (0) 1 minute ago"}}
+		rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: phase, ContainerStatus: "Exited (0) 1 minute ago"}}
 	}
 	var buf bytes.Buffer
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, spec), withAudit(&buf)))
@@ -39,7 +39,7 @@ func recycleBroker(t *testing.T, phase string, recyclable bool) (*Broker, *fakeR
 const recycleBody = `{"worker":"worker","task":"close deal 42"}`
 
 func TestWorkerRecycle_suspendedDeletesRecordAndStartsFresh(t *testing.T) {
-	for _, phase := range []string{scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseHalted, scion.PhaseError} {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted, agentrt.PhaseError} {
 		t.Run(phase, func(t *testing.T) {
 			b, rt, audit, spec := recycleBroker(t, phase, true)
 			rt.staged = map[string][][]byte{"worker": {[]byte("old ticket")}}
@@ -85,7 +85,7 @@ func TestWorkerRecycle_suspendedDeletesRecordAndStartsFresh(t *testing.T) {
 }
 
 func TestWorkerRecycle_auditBoundsTheTask(t *testing.T) {
-	b, _, audit, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, _, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	task := "deal 7: " + strings.Repeat("SECRET-TAIL ", 40)
 	rec := callWorker(t, b, "/worker/recycle", `{"worker":"worker","task":"`+task+`"}`, "test-manager")
 	if rec.Code != http.StatusOK {
@@ -115,7 +115,7 @@ func TestWorkerRecycle_noRecordStartsFreshWithoutPurge(t *testing.T) {
 }
 
 func TestWorkerRecycle_refusesNonRecyclableWorker(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, scion.PhaseSuspended, false)
+	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, false)
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
@@ -132,7 +132,7 @@ func TestWorkerRecycle_refusesNonRecyclableWorker(t *testing.T) {
 func TestWorkerRecycle_refusesTheManager(t *testing.T) {
 	// By its CN and by its slug: neither is a declared worker.
 	for _, name := range []string{"test-manager", "appname"} {
-		b, rt, _, _ := recycleBroker(t, scion.PhaseSuspended, true)
+		b, rt, _, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 		rec := callWorker(t, b, "/worker/recycle", `{"worker":"`+name+`","task":"x"}`, "test-manager")
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("%s: status = %d, want 403", name, rec.Code)
@@ -141,7 +141,7 @@ func TestWorkerRecycle_refusesTheManager(t *testing.T) {
 	}
 	// A spec that carries the manager's slug (config validation refuses one;
 	// the broker checks again).
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "appname", Phase: "suspended"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "appname", Phase: "suspended"}}}}
 	var buf bytes.Buffer
 	b := New(testConfig(t, withManager("test-manager", "appname"),
 		withRuntime(rt, WorkerSpec{Name: "appname", Recyclable: true}), withAudit(&buf)))
@@ -156,7 +156,7 @@ func TestWorkerRecycle_refusesTheManager(t *testing.T) {
 }
 
 func TestWorkerRecycle_refusesAWorkerCaller(t *testing.T) {
-	b, rt, _, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, _, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "worker")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
@@ -165,7 +165,7 @@ func TestWorkerRecycle_refusesAWorkerCaller(t *testing.T) {
 }
 
 func TestWorkerRecycle_refusesRevokedManager(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	b.Revoke("test-manager")
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 	if rec.Code != http.StatusForbidden {
@@ -188,7 +188,7 @@ func TestWorkerRecycle_refusesALiveOrChangingRecord(t *testing.T) {
 	} {
 		t.Run(tc.phase+"/"+tc.container, func(t *testing.T) {
 			b, rt, audit, _ := recycleBroker(t, "", true)
-			rt.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: tc.phase, ContainerStatus: tc.container}}
+			rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: tc.phase, ContainerStatus: tc.container}}
 			rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 			if rec.Code != http.StatusConflict {
 				t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body.String())
@@ -205,7 +205,7 @@ func TestWorkerRecycle_refusesALiveOrChangingRecord(t *testing.T) {
 }
 
 func TestWorkerRecycle_refusesWhileAnotherLifecycleOpHoldsTheWorker(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	unlock, err := b.lockWorker(t.Context(), "worker")
 	if err != nil {
 		t.Fatal(err)
@@ -229,13 +229,13 @@ func TestWorkerRecycle_refusesWhileAnotherLifecycleOpHoldsTheWorker(t *testing.T
 }
 
 func TestWorkerRecycle_rateLimitedPerWorker(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	if rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager"); rec.Code != http.StatusOK {
 		t.Fatalf("first: status = %d (%s)", rec.Code, rec.Body.String())
 	}
 	// The manager stops the new worker and recycles again at once.
 	rt.started = nil
-	rt.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: "stopped"}}
+	rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: "stopped"}}
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("second: status = %d, want 429 (%s)", rec.Code, rec.Body.String())
@@ -258,14 +258,14 @@ func TestWorkerRecycle_refusalsDoNotSpendTheRate(t *testing.T) {
 			t.Fatalf("status = %d, want 409", rec.Code)
 		}
 	}
-	rt.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: "stopped"}}
+	rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: "stopped"}}
 	if rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager"); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
 	}
 }
 
 func TestWorkerRecycle_purgeFailureKeepsRecordAndStartsNothing(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	rt.purgeErr = errors.New("hub said no")
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 	if rec.Code != http.StatusBadGateway {
@@ -285,7 +285,7 @@ func TestWorkerRecycle_purgeFailureKeepsRecordAndStartsNothing(t *testing.T) {
 }
 
 func TestWorkerRecycle_ticketRemovalFailureStillStarts(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	rt.ticketErr = errors.New("rm failed")
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 	if rec.Code != http.StatusOK || len(rt.started) != 1 {
@@ -297,7 +297,7 @@ func TestWorkerRecycle_ticketRemovalFailureStillStarts(t *testing.T) {
 }
 
 func TestWorkerRecycle_badTaskOrInstructionsDeleteNothing(t *testing.T) {
-	b, rt, _, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, _, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	if rec := callWorker(t, b, "/worker/recycle", `{"worker":"worker","task":"--model=x"}`, "test-manager"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("flag-shaped task: status = %d, want 400", rec.Code)
 	}
@@ -307,7 +307,7 @@ func TestWorkerRecycle_badTaskOrInstructionsDeleteNothing(t *testing.T) {
 	}
 	assertNothingRecycled(t, rt)
 
-	b2, rt2, _, spec := recycleBroker(t, scion.PhaseSuspended, true)
+	b2, rt2, _, spec := recycleBroker(t, agentrt.PhaseSuspended, true)
 	spec.InstructionsPath = filepath.Join(t.TempDir(), "missing.md")
 	b2.workers.put(spec)
 	if rec := callWorker(t, b2, "/worker/recycle", recycleBody, "test-manager"); rec.Code != http.StatusInternalServerError {
@@ -317,7 +317,7 @@ func TestWorkerRecycle_badTaskOrInstructionsDeleteNothing(t *testing.T) {
 }
 
 func TestWorkerRecycle_withoutPurgeChannelFailsClosed(t *testing.T) {
-	_, rt, _, spec := recycleBroker(t, scion.PhaseSuspended, true)
+	_, rt, _, spec := recycleBroker(t, agentrt.PhaseSuspended, true)
 	cfg := testConfig(t, withManager("test-manager", ""), withRuntime(rt, spec))
 	cfg.Dispatch.Purge = nil
 	b := New(cfg)
@@ -328,7 +328,7 @@ func TestWorkerRecycle_withoutPurgeChannelFailsClosed(t *testing.T) {
 }
 
 func TestWorkerStartConflictPointsARecyclableWorkerAtRecycle(t *testing.T) {
-	b, _, _, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, _, _, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	rec := callWorker(t, b, "/worker/start", recycleBody, "test-manager")
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "lever-manager agent recycle worker") {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
@@ -346,11 +346,11 @@ func assertNothingRecycled(t *testing.T, rt *fakeRuntime) {
 // so a recyclable phase is not enough: the hub's container status must not
 // be live either.
 func TestWorkerRecycle_refusesARecordWhoseContainerIsLive(t *testing.T) {
-	for _, phase := range []string{scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseHalted, scion.PhaseError} {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted, agentrt.PhaseError} {
 		for _, status := range []string{"Up 3 minutes", "running"} {
 			t.Run(phase+"/"+status, func(t *testing.T) {
 				b, rt, audit, _ := recycleBroker(t, "", true)
-				rt.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: phase, ContainerStatus: status}}
+				rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: phase, ContainerStatus: status}}
 				rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 				if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Nothing was deleted") {
 					t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body.String())
@@ -368,7 +368,7 @@ func TestWorkerRecycle_refusesARecordWhoseContainerIsLive(t *testing.T) {
 // of the container (DispatchConfig.ContainerRunning) has the last word.
 func TestWorkerRecycle_checksTheContainerItself(t *testing.T) {
 	t.Run("running", func(t *testing.T) {
-		b, rt, audit, _ := recycleBroker(t, scion.PhaseStopped, true)
+		b, rt, audit, _ := recycleBroker(t, agentrt.PhaseStopped, true)
 		var asked []string
 		b.containerRunning = func(_ context.Context, w string) (bool, error) { asked = append(asked, w); return true, nil }
 		rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
@@ -381,7 +381,7 @@ func TestWorkerRecycle_checksTheContainerItself(t *testing.T) {
 		}
 	})
 	t.Run("unreadable", func(t *testing.T) {
-		b, rt, _, _ := recycleBroker(t, scion.PhaseStopped, true)
+		b, rt, _, _ := recycleBroker(t, agentrt.PhaseStopped, true)
 		b.containerRunning = func(context.Context, string) (bool, error) { return false, errors.New("podman gone") }
 		if rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager"); rec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want 502", rec.Code)
@@ -389,7 +389,7 @@ func TestWorkerRecycle_checksTheContainerItself(t *testing.T) {
 		assertNothingRecycled(t, rt)
 	})
 	t.Run("down", func(t *testing.T) {
-		b, rt, _, _ := recycleBroker(t, scion.PhaseStopped, true)
+		b, rt, _, _ := recycleBroker(t, agentrt.PhaseStopped, true)
 		b.containerRunning = func(context.Context, string) (bool, error) { return false, nil }
 		if rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager"); rec.Code != http.StatusOK || len(rt.purged) != 1 {
 			t.Fatalf("status = %d, purged %v", rec.Code, rt.purged)
@@ -410,7 +410,7 @@ func TestWorkerRecycle_checksTheContainerItself(t *testing.T) {
 // A revoked worker is refused to the manager as to the operator: a fresh
 // start or a recycle would stage the revoked identity a new ticket.
 func TestManagerStartAndRecycleRefuseARevokedWorker(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	b.Revoke("worker")
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 	if rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonRevoked {

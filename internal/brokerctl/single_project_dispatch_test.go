@@ -20,13 +20,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -34,8 +34,8 @@ import (
 // files (and importing brokerctl there would be a cycle). It records every
 // List/Start call.
 type fakeWorkerRuntime struct {
-	agents       map[string][]scion.Agent // project -> agents, for List
-	started      []scion.StartOpts
+	agents       map[string][]agentrt.Agent // project -> agents, for List
+	started      []agentrt.StartOpts
 	resumed      []string
 	listCalls    int
 	listProjects []string
@@ -50,16 +50,16 @@ func (f *fakeWorkerRuntime) StageWorkerTicket(_ context.Context, worker string, 
 	return nil
 }
 
-func (f *fakeWorkerRuntime) List(_ context.Context, project string) ([]scion.Agent, error) {
+func (f *fakeWorkerRuntime) List(_ context.Context, project string) ([]agentrt.Agent, error) {
 	f.listCalls++
 	f.listProjects = append(f.listProjects, project)
 	// A worker that was started or resumed reports running with a live
 	// container, so the broker's waitWorkerLive gate passes. Seeded agents
 	// take precedence.
-	agents := append([]scion.Agent(nil), f.agents[project]...)
+	agents := append([]agentrt.Agent(nil), f.agents[project]...)
 	for _, w := range f.acted() {
 		if !hasSlug(agents, w) {
-			agents = append(agents, scion.Agent{Slug: w, Phase: "running", ContainerStatus: "Up 1 second"})
+			agents = append(agents, agentrt.Agent{Slug: w, Phase: "running", ContainerStatus: "Up 1 second"})
 		}
 	}
 	return agents, nil
@@ -74,7 +74,7 @@ func (f *fakeWorkerRuntime) acted() []string {
 	return acted
 }
 
-func hasSlug(agents []scion.Agent, slug string) bool {
+func hasSlug(agents []agentrt.Agent, slug string) bool {
 	for _, a := range agents {
 		if a.Slug == slug {
 			return true
@@ -83,7 +83,7 @@ func hasSlug(agents []scion.Agent, slug string) bool {
 	return false
 }
 
-func (f *fakeWorkerRuntime) Start(_ context.Context, o scion.StartOpts) error {
+func (f *fakeWorkerRuntime) Start(_ context.Context, o agentrt.StartOpts) error {
 	f.started = append(f.started, o)
 	return nil
 }
@@ -104,8 +104,8 @@ func (f *fakeWorkerRuntime) Suspend(_ context.Context, _, _ string) error { retu
 func (f *fakeWorkerRuntime) EnvSet(_ context.Context, _, _, _ string) error {
 	return nil
 }
-func (f *fakeWorkerRuntime) Message(_ context.Context, _ scion.MsgOpts) error { return nil }
-func (f *fakeWorkerRuntime) Inbox(_ context.Context, _ bool, _ string) ([]scion.Event, error) {
+func (f *fakeWorkerRuntime) Message(_ context.Context, _ agentrt.MsgOpts) error { return nil }
+func (f *fakeWorkerRuntime) Inbox(_ context.Context, _ bool, _ string) ([]agentrt.Event, error) {
 	return nil, nil
 }
 
@@ -147,7 +147,7 @@ func TestSingleProjectWorkerDispatchAndList(t *testing.T) {
 		t.Fatalf("WorkerSpecs = %d specs, want 2", len(specs))
 	}
 
-	rt := &fakeWorkerRuntime{agents: map[string][]scion.Agent{}} // both workers absent
+	rt := &fakeWorkerRuntime{agents: map[string][]agentrt.Agent{}} // both workers absent
 	cfg, err := BuildBroker(app, kp, caInst, ca.NewTicketStore())
 	if err != nil {
 		t.Fatalf("BuildBroker: %v", err)
@@ -246,7 +246,7 @@ func TestSingleProjectWorkerDispatchAndList(t *testing.T) {
 	}
 
 	// /worker/list is one runtime List call returning both agents.
-	rt.agents[jailMount] = []scion.Agent{
+	rt.agents[jailMount] = []agentrt.Agent{
 		{Slug: "a", Phase: "running"},
 		{Slug: "b", Phase: "running"},
 	}
@@ -262,7 +262,7 @@ func TestSingleProjectWorkerDispatchAndList(t *testing.T) {
 		t.Fatalf("List project = %q, want the instance project %q", got, jailMount)
 	}
 	var out struct {
-		Agents []scion.Agent `json:"agents"`
+		Agents []agentrt.Agent `json:"agents"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode /worker/list response: %v", err)

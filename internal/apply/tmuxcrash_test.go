@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // A real log: the line sciontool logged when the agent's tmux 3.5a server
@@ -68,8 +68,8 @@ func TestWithHarnessDeathHintNamesTmuxServerCrash(t *testing.T) {
 			return "SECRET-LINE\n" + tmuxSegfaultLog, nil
 		},
 	}
-	err := withHarnessDeathHint(context.Background(), deps, scion.ErrAgentDied, "/p/proj", "mgr")
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), TmuxServerCrashHint) {
+	err := withHarnessDeathHint(context.Background(), deps, agentrt.ErrAgentDied, "/p/proj", "mgr")
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), TmuxServerCrashHint) {
 		t.Fatalf("want ErrAgentDied with the tmux crash hint, got %v", err)
 	}
 	if strings.Contains(err.Error(), "SECRET-LINE") {

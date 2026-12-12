@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // rewritableImages are record images the hub rewrites to its image registry:
@@ -40,7 +40,7 @@ var imagePaths = map[string]func(t *testing.T, b *Broker) *httptest.ResponseReco
 }
 
 func imageRuntime(phase, image string) *fakeRuntime {
-	return &fakeRuntime{keepEmptyImage: image == "", agents: map[string][]scion.Agent{
+	return &fakeRuntime{keepEmptyImage: image == "", agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "worker", Phase: phase, Image: image}},
 	}}
 }
@@ -49,8 +49,8 @@ func imageRuntime(phase, image string) *fakeRuntime {
 // ticket or resumes, and names the operator's recycle and purge.
 func TestWorkerPathsRefuseARewritableRecordImage(t *testing.T) {
 	for name, call := range imagePaths {
-		for _, phase := range []string{scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseError} {
-			if name == "chat resume" && phase == scion.PhaseError {
+		for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError} {
+			if name == "chat resume" && phase == agentrt.PhaseError {
 				continue
 			}
 			for _, image := range rewritableImages {
@@ -85,11 +85,11 @@ func TestWorkerPathsRefuseARewritableRecordImage(t *testing.T) {
 
 // The manager is told the operator must act; the operator is told to run it.
 func TestRewritableImageRefusalNamesWhoActs(t *testing.T) {
-	rec := callWorker(t, newTestBroker(t, imageRuntime(scion.PhaseSuspended, "x:1"), imageSpec), "/worker/resume", `{"worker":"worker"}`, "test-manager")
+	rec := callWorker(t, newTestBroker(t, imageRuntime(agentrt.PhaseSuspended, "x:1"), imageSpec), "/worker/resume", `{"worker":"worker"}`, "test-manager")
 	if !strings.Contains(rec.Body.String(), "The operator must run `lever worker recycle worker`") {
 		t.Errorf("manager: %s", rec.Body)
 	}
-	rec = callOperator(t, newTestBroker(t, imageRuntime(scion.PhaseSuspended, "x:1"), imageSpec), http.MethodPost, PathOperatorWorkerResume, `{"worker":"worker"}`)
+	rec = callOperator(t, newTestBroker(t, imageRuntime(agentrt.PhaseSuspended, "x:1"), imageSpec), http.MethodPost, PathOperatorWorkerResume, `{"worker":"worker"}`)
 	if !strings.Contains(rec.Body.String(), "Run `lever worker recycle worker`") {
 		t.Errorf("operator: %s", rec.Body)
 	}
@@ -99,7 +99,7 @@ func TestRewritableImageRefusalNamesWhoActs(t *testing.T) {
 func TestWorkerPathsResumeAFixedRecordImage(t *testing.T) {
 	for name, call := range imagePaths {
 		for _, image := range []string{"lever.local/lever-claude:1", "ghcr.io/org/x:1", "scionlocal/x@sha256:abc"} {
-			rt := imageRuntime(scion.PhaseSuspended, image)
+			rt := imageRuntime(agentrt.PhaseSuspended, image)
 			rec := call(t, newTestBroker(t, rt, imageSpec))
 			if rec.Code != http.StatusOK || len(rt.resumed) != 1 {
 				t.Errorf("%s %s: %d %s resumed=%v", name, image, rec.Code, rec.Body, rt.resumed)
@@ -111,9 +111,9 @@ func TestWorkerPathsResumeAFixedRecordImage(t *testing.T) {
 // A heal bounces nothing and stages no ticket for a record the hub would
 // rewrite, whatever its phase.
 func TestHealRefusesARewritableRecordImage(t *testing.T) {
-	for _, phase := range []string{scion.PhaseRunning, scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseError} {
+	for _, phase := range []string{agentrt.PhaseRunning, agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError} {
 		for _, image := range rewritableImages {
-			rt := &fakeRuntime{staticPhases: true, keepEmptyImage: image == "", agents: map[string][]scion.Agent{
+			rt := &fakeRuntime{staticPhases: true, keepEmptyImage: image == "", agents: map[string][]agentrt.Agent{
 				testInstanceProject: {{Slug: "scratch", Phase: phase, ContainerStatus: "Up 2 minutes", Image: image}},
 			}}
 			b, _, _ := reenrolBroker(t, rt, "all")
@@ -133,8 +133,8 @@ func TestHealRefusesARewritableRecordImage(t *testing.T) {
 // The bounce checks the record it is about to resume too, in case it was
 // recreated after the heal's first look.
 func TestBounceRefusesARewritableRecordImage(t *testing.T) {
-	rt := &fakeRuntime{staticPhases: true, agents: map[string][]scion.Agent{
-		testInstanceProject: {{Slug: "scratch", Phase: scion.PhaseSuspended, Image: "x:1"}},
+	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
+		testInstanceProject: {{Slug: "scratch", Phase: agentrt.PhaseSuspended, Image: "x:1"}},
 	}}
 	b, _, _ := reenrolBroker(t, rt, "all")
 	if _, ok := b.bounceForReenrol(context.Background(), "scratch", "scratch"); ok || len(rt.resumed) != 0 {
@@ -152,7 +152,7 @@ func TestFreshStartRefusesNoImage(t *testing.T) {
 			return callOperator(t, b, http.MethodPost, PathOperatorWorkerRecycle, `{"worker":"worker"}`)
 		},
 	} {
-		rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
 		b := newTestBroker(t, rt, imageSpec)
 		s := workerSpecOf(b, "worker")
 		s.Image = ""
@@ -167,7 +167,7 @@ func TestFreshStartRefusesNoImage(t *testing.T) {
 // A record that is gone by the image check is not resumed: scion would
 // create it from the template, with no image.
 func TestResumeRefusesARecordGoneByTheImageCheck(t *testing.T) {
-	rt := &fakeRuntime{listFirst: [][]scion.Agent{{{Slug: "worker", Phase: scion.PhaseSuspended}}, {}}, agents: map[string][]scion.Agent{}}
+	rt := &fakeRuntime{listFirst: [][]agentrt.Agent{{{Slug: "worker", Phase: agentrt.PhaseSuspended}}, {}}, agents: map[string][]agentrt.Agent{}}
 	b := newTestBroker(t, rt, imageSpec)
 	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerResume, `{"worker":"worker"}`)
 	if rec.Code != http.StatusNotFound || rec.Header().Get(ReasonHeader) != ReasonNoRecord || len(rt.resumed)+len(rt.staged) != 0 {

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 func twoGrants(t *TemplateSpec) {
@@ -80,7 +80,7 @@ func TestObtainSubsetSurvivesRestartAndRestore(t *testing.T) {
 func TestSpawnLongBriefGoesToAFile(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 3 })
 	long := strings.Repeat("research this carefully. ", 1000) // ~25 KiB
-	if scion.CheckTask(long) == nil {
+	if agentrt.CheckTask(long) == nil {
 		t.Fatal("the test brief fits the command line")
 	}
 	got := e.spawn(t, `{"template":"session","task":"`+long+`"}`)

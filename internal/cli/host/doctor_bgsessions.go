@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 )
 
 type bgSessionsReader func(ctx context.Context, ref string) (jail.BackgroundRecords, error)
@@ -30,8 +30,8 @@ func checkBackgroundSessions(ctx context.Context, project string, agents []strin
 	var stale, unread, notes []string
 	checked := 0
 	for _, name := range agents {
-		rec := scionpkg.FindAgent(recs, name)
-		if rec == nil || !scionpkg.ContainerLive(rec.ContainerStatus) {
+		rec := agentrt.FindAgent(recs, name)
+		if rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
 			continue
 		}
 		got, err := read(ctx, jail.ContainerName(hubProjectKey(project), name))

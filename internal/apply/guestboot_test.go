@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/testutil"
 )
@@ -84,10 +85,10 @@ func TestStartManagerSameBootDoesNotRecover(t *testing.T) {
 }
 
 func TestGuestRestartedUnder(t *testing.T) {
-	running := &scion.Agent{Slug: "hello", Phase: scion.PhaseRunning, ContainerStatus: "created"}
+	running := &agentrt.Agent{Slug: "hello", Phase: agentrt.PhaseRunning, ContainerStatus: "created"}
 	cases := []struct {
 		name string
-		rec  *scion.Agent
+		rec  *agentrt.Agent
 		gb   GuestBoot
 		cr   func(context.Context, string) (bool, error)
 		want bool
@@ -99,16 +100,16 @@ func TestGuestRestartedUnder(t *testing.T) {
 		{"new boot, no podman, hub created", running, &fakeGuestBoot{current: bootB, recorded: bootA}, nil, false},
 		{"new boot, podman fails, hub created", running, &fakeGuestBoot{current: bootB, recorded: bootA},
 			func(context.Context, string) (bool, error) { return false, errors.New("podman: no answer") }, false},
-		{"new boot, podman fails, hub exited", &scion.Agent{Slug: "hello", Phase: scion.PhaseRunning, ContainerStatus: "Exited (137)"}, &fakeGuestBoot{current: bootB, recorded: bootA},
+		{"new boot, podman fails, hub exited", &agentrt.Agent{Slug: "hello", Phase: agentrt.PhaseRunning, ContainerStatus: "Exited (137)"}, &fakeGuestBoot{current: bootB, recorded: bootA},
 			func(context.Context, string) (bool, error) { return false, errors.New("podman: no answer") }, false},
-		{"new boot, podman fails, hub blank", &scion.Agent{Slug: "hello", Phase: scion.PhaseRunning}, &fakeGuestBoot{current: bootB, recorded: bootA},
+		{"new boot, podman fails, hub blank", &agentrt.Agent{Slug: "hello", Phase: agentrt.PhaseRunning}, &fakeGuestBoot{current: bootB, recorded: bootA},
 			func(context.Context, string) (bool, error) { return false, errors.New("no podman") }, false},
-		{"new boot, no podman, hub live", &scion.Agent{Slug: "hello", Phase: scion.PhaseRunning, ContainerStatus: "Up 3 hours"}, &fakeGuestBoot{current: bootB, recorded: bootA}, nil, false},
+		{"new boot, no podman, hub live", &agentrt.Agent{Slug: "hello", Phase: agentrt.PhaseRunning, ContainerStatus: "Up 3 hours"}, &fakeGuestBoot{current: bootB, recorded: bootA}, nil, false},
 		{"same boot", running, &fakeGuestBoot{current: bootA, recorded: bootA}, podmanSays(false), false},
 		{"nothing recorded", running, &fakeGuestBoot{current: bootB}, podmanSays(false), false},
 		{"boot unreadable", running, &fakeGuestBoot{recorded: bootA, currentErr: errors.New("vm")}, podmanSays(false), false},
 		{"no tracker", running, nil, podmanSays(false), false},
-		{"suspended record", &scion.Agent{Slug: "hello", Phase: scion.PhaseSuspended}, &fakeGuestBoot{current: bootB, recorded: bootA}, podmanSays(false), false},
+		{"suspended record", &agentrt.Agent{Slug: "hello", Phase: agentrt.PhaseSuspended}, &fakeGuestBoot{current: bootB, recorded: bootA}, podmanSays(false), false},
 		{"no record", nil, &fakeGuestBoot{current: bootB, recorded: bootA}, podmanSays(false), false},
 	}
 	for _, c := range cases {
@@ -128,11 +129,11 @@ func startedBefore(before bool, err error) func(context.Context, string) (bool, 
 // With no boot id kept, podman's start time is the evidence of a VM restart:
 // the container is not running and last started before the current boot.
 func TestGuestRestartedUnderWithoutRecord(t *testing.T) {
-	running := &scion.Agent{Slug: "hello", Phase: scion.PhaseRunning, ContainerStatus: "created"}
+	running := &agentrt.Agent{Slug: "hello", Phase: agentrt.PhaseRunning, ContainerStatus: "created"}
 	noRecord := &fakeGuestBoot{current: bootB}
 	cases := []struct {
 		name   string
-		rec    *scion.Agent
+		rec    *agentrt.Agent
 		cr     func(context.Context, string) (bool, error)
 		before func(context.Context, string) (bool, error)
 		want   bool
@@ -144,7 +145,7 @@ func TestGuestRestartedUnderWithoutRecord(t *testing.T) {
 		{"no start probe", running, podmanSays(false), nil, false},
 		{"no podman", running, nil, startedBefore(true, nil), false},
 		{"podman fails", running, func(context.Context, string) (bool, error) { return false, errors.New("x") }, startedBefore(true, nil), false},
-		{"suspended record", &scion.Agent{Slug: "hello", Phase: scion.PhaseSuspended}, podmanSays(false), startedBefore(true, nil), false},
+		{"suspended record", &agentrt.Agent{Slug: "hello", Phase: agentrt.PhaseSuspended}, podmanSays(false), startedBefore(true, nil), false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

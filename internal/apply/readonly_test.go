@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
@@ -29,7 +30,7 @@ func TestManagerTreeVolumes(t *testing.T) {
 		{Rel: "assistant", ReadOnly: false},
 		{Rel: "assistant/tools", ReadOnly: true},
 	})
-	want := []scion.VolumeMount{
+	want := []agentrt.VolumeMount{
 		{Source: "/lever/assistant", Target: "/workspace/assistant", ReadOnly: false},
 		{Source: "/lever/assistant/tools", Target: "/workspace/assistant/tools", ReadOnly: true},
 	}
@@ -84,13 +85,13 @@ func TestStartManagerCarriesReadOnlyVolumes(t *testing.T) {
 		t.Fatalf("start argv %q must send inline config", start.Args)
 	}
 	var body struct {
-		Volumes []scion.VolumeMount `json:"volumes"`
+		Volumes []agentrt.VolumeMount `json:"volumes"`
 	}
 	if err := json.Unmarshal([]byte(start.Stdin), &body); err != nil {
 		t.Fatalf("stdin %q: %v", start.Stdin, err)
 	}
 	jp := JailPath(app.Tree, app.Tree, "")
-	want := []scion.VolumeMount{
+	want := []agentrt.VolumeMount{
 		{Source: filepath.ToSlash(filepath.Join(jp, "assistant")), Target: "/workspace/assistant"},
 		{Source: filepath.ToSlash(filepath.Join(jp, "assistant", "tools")), Target: "/workspace/assistant/tools", ReadOnly: true},
 	}

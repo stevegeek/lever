@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/cap/ca"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // Natural-lapse auto-re-enrol: the jail server reports a client that proved
@@ -140,7 +140,7 @@ func (b *Broker) healLapse(ctx context.Context, cn string) {
 		b.audit("reenrol", cn, "error", "natural lapse: list: "+err.Error())
 		return
 	}
-	if a := scion.FindAgent(agents, slug); rewritableImage(a) {
+	if a := agentrt.FindAgent(agents, slug); rewritableImage(a) {
 		b.audit("reenrol", cn, "deny", rewritableImageRefusal(spec, a))
 		return
 	}
@@ -279,9 +279,9 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		return "", false
 	}
 	phase := ""
-	rec := scion.FindAgent(agents, slug)
+	rec := agentrt.FindAgent(agents, slug)
 	if rec != nil {
-		phase = scion.PhaseLabel(rec.Phase)
+		phase = agentrt.PhaseLabel(rec.Phase)
 	}
 	// A resume re-resolves the workspace bind source (as in resumeRecord).
 	spec, isWorker := b.workerSpec(slug)
@@ -309,7 +309,7 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 	}
 	// Resuming a non-running worker takes a slot; a running one holds its
 	// own.
-	resumes := phase == scion.PhaseSuspended || phase == scion.PhaseStopped || phase == scion.PhaseError || phase == scion.PhaseHalted
+	resumes := phase == agentrt.PhaseSuspended || phase == agentrt.PhaseStopped || phase == agentrt.PhaseError || phase == agentrt.PhaseHalted
 	if _, isWorker := b.workerSpec(slug); isWorker && resumes {
 		release, err := b.admitWorker(ctx, slug)
 		if err != nil {
@@ -323,15 +323,15 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		defer release()
 	}
 	switch phase {
-	case scion.PhaseRunning:
+	case agentrt.PhaseRunning:
 		verb = "suspend+resume"
 		if err = b.runtime.Suspend(ctx, slug, b.instanceProject); err == nil {
 			err = b.runtime.Resume(ctx, slug, b.instanceProject)
 		}
-	case scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseHalted:
+	case agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted:
 		verb = "resume"
 		err = b.runtime.Resume(ctx, slug, b.instanceProject)
-	case scion.PhaseError:
+	case agentrt.PhaseError:
 		verb = "resume --force"
 		err = b.runtime.ResumeForce(ctx, slug, b.instanceProject)
 	default:

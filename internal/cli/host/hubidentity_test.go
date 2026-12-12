@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -816,7 +816,7 @@ func (s *hiScion) KnowsUATScope(_ context.Context, scope string) (bool, error) {
 	return scope == lifecycleScope && s.lifecycle || scope == inboxReadScope && s.inbox || scope == experimentsScope && s.experiments, nil
 }
 
-func (s *hiScion) List(context.Context, string) ([]scion.Agent, error) {
+func (s *hiScion) List(context.Context, string) ([]agentrt.Agent, error) {
 	s.h.event("scion list")
 	return nil, s.listErr
 }
@@ -1832,7 +1832,7 @@ func TestHubIdentityProbeDefersOnAnOversizedAgentRecord(t *testing.T) {
 	e := newHIEnv(t, hiRemoteApp(false))
 	e.seedMigrated("scion@localhost", false)
 	e.hub.agentsTooLarge = true
-	e.sc.listErr = fmt.Errorf("%w (%w)", scion.ErrAgentListTooLarge, proc.ErrOutputLimit)
+	e.sc.listErr = fmt.Errorf("%w (%w)", agentrt.ErrAgentListTooLarge, proc.ErrOutputLimit)
 	e.mustRun()
 	if rec := e.record(); !rec.ProbePending {
 		t.Fatalf("record = %+v, want the probe still pending", rec)
@@ -1856,7 +1856,7 @@ func TestHubIdentityProbeDefersOnAnOversizedAgentRecord(t *testing.T) {
 // other error passes through, so the check still fails closed.
 func TestRoleCheckErrOnAnOversizedList(t *testing.T) {
 	big := fmt.Errorf("reading the hub's agent records: %w", &hubapi.APIError{TooLarge: true, Msg: "too large"})
-	if err := roleCheckErr("m", big); !errors.Is(err, scion.ErrAgentListTooLarge) || !strings.Contains(err.Error(), "lever up --fresh --keep-conversation") {
+	if err := roleCheckErr("m", big); !errors.Is(err, agentrt.ErrAgentListTooLarge) || !strings.Contains(err.Error(), "lever up --fresh --keep-conversation") {
 		t.Fatalf("err = %v, want ErrAgentListTooLarge", err)
 	}
 	other := errors.New("no role stored")

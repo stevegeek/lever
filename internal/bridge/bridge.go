@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // defaultMaxBackoff caps the wait between polls while the inbox keeps failing.
@@ -29,7 +29,7 @@ const defaultMaxBackoff = time.Minute
 
 // Inboxer is the slice of an inbox source the bridge needs.
 type Inboxer interface {
-	Inbox(ctx context.Context, unread bool, project string) ([]scion.Event, error)
+	Inbox(ctx context.Context, unread bool, project string) ([]agentrt.Event, error)
 }
 
 type Bridge struct {
@@ -93,7 +93,7 @@ func logErr(err error) string {
 
 // PollOnce appends every event with an unseen id to the events file and
 // returns the new events.
-func (b *Bridge) PollOnce(ctx context.Context) ([]scion.Event, error) {
+func (b *Bridge) PollOnce(ctx context.Context) ([]agentrt.Event, error) {
 	if !b.seeded {
 		// The poll reads the whole inbox, read or not: a restarted watch
 		// would append every past event again, and a manager tailing the
@@ -107,7 +107,7 @@ func (b *Bridge) PollOnce(ctx context.Context) ([]scion.Event, error) {
 	if err != nil {
 		return nil, inboxError{err}
 	}
-	var fresh []scion.Event
+	var fresh []agentrt.Event
 	for _, e := range events {
 		if id := e.ID(); id != "" && !b.seen[id] {
 			fresh = append(fresh, e)
@@ -128,7 +128,7 @@ func (b *Bridge) PollOnce(ctx context.Context) ([]scion.Event, error) {
 	for _, e := range fresh {
 		// Each line's message is marked as the worker's own text (idempotent over
 		// what the broker already marked).
-		line, err := json.Marshal(scion.WorkerReported(e))
+		line, err := json.Marshal(agentrt.WorkerReported(e))
 		if err != nil {
 			return nil, err
 		}
@@ -155,7 +155,7 @@ func (b *Bridge) seedSeen() error {
 	br := bufio.NewReader(f)
 	for {
 		line, err := br.ReadBytes('\n')
-		var e scion.Event
+		var e agentrt.Event
 		if len(line) > 0 && json.Unmarshal(line, &e) == nil {
 			if id := e.ID(); id != "" {
 				b.seen[id] = true

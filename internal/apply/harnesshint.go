@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // staleBackgroundPhrases are what Claude Code (2.1.322) prints when claude
@@ -186,7 +186,7 @@ func withHarnessDeathHint(ctx context.Context, d Deps, err error, project, name 
 	if err == nil {
 		return err
 	}
-	if !errors.Is(err, scion.ErrAgentDied) && !errors.Is(err, scion.ErrAgentNotLive) {
+	if !errors.Is(err, agentrt.ErrAgentDied) && !errors.Is(err, agentrt.ErrAgentNotLive) {
 		return err
 	}
 	ref := jail.ContainerName(path.Base(project), name)

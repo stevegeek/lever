@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 
 	"github.com/stevegeek/lever/internal/agent"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -28,7 +28,7 @@ func managerIDDir() string {
 // wire.WorkerResponse and wire.WorkerListResponse.
 type workerResult struct {
 	wire.WorkerResponse
-	wire.WorkerListResponse[scion.Agent]
+	wire.WorkerListResponse[agentrt.Agent]
 }
 
 // brokerCaller POSTs body as JSON to one broker endpoint, or GETs it when

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/jail"
@@ -98,7 +99,7 @@ func (e markedError) Is(target error) bool { return target == e.mark }
 // never bring one about.
 func ManagerBusy(activity string) bool {
 	switch activity {
-	case scion.ActivityWorking, "thinking", "executing":
+	case agentrt.ActivityWorking, "thinking", "executing":
 		return true
 	}
 	return false
@@ -205,21 +206,16 @@ type ManagerLock func(what string) (release func(), err error)
 // lock before it built its Deps and holds it until it returns.
 func HeldManagerLock(string) (func(), error) { return func() {}, nil }
 
-// ManagerScion is scion's verbs on the manager's record. *scion.Client is
-// the production one.
-type ManagerScion interface {
-	List(ctx context.Context, project string) ([]scion.Agent, error)
-	Start(ctx context.Context, o scion.StartOpts) error
-	Resume(ctx context.Context, worker, project string) error
-	ResumeForce(ctx context.Context, worker, project string) error
-	Suspend(ctx context.Context, worker, project string) error
-	Delete(ctx context.Context, worker, project string) error
+// ManagerRuntime is the verbs on the manager's record. *scion.Client is the
+// production one. Delete and ResetAuth are scion's (the scion removal drops
+// ResetAuth with the hub token).
+type ManagerRuntime interface {
+	agentrt.Runtime
+	Delete(ctx context.Context, agent, project string) error
 	ResetAuth(ctx context.Context, agent, project string) error
-	ResumeTask(ctx context.Context, worker, project, task string) error
-	Stop(ctx context.Context, worker, project string) error
 }
 
-func (d Deps) managerScion() ManagerScion {
+func (d Deps) managerRuntime() ManagerRuntime {
 	if d.ManagerVerbs != nil {
 		return d.ManagerVerbs
 	}
@@ -237,7 +233,7 @@ func EnsureManager(ctx context.Context, app *config.App, d Deps, q ManagerReques
 	if d.ManagerLock == nil {
 		return ManagerResult{}, fmt.Errorf("%s: internal error: no lifecycle lock is wired, so lever does not change the manager", subject)
 	}
-	if d.managerScion() == nil || d.Log == nil {
+	if d.managerRuntime() == nil || d.Log == nil {
 		return ManagerResult{}, fmt.Errorf("%s: internal error: the manager's lifecycle is not wired", subject)
 	}
 	if (q.Intent == ManagerKeep || q.Intent == ManagerFresh) && (d.WaitBrokerReady == nil || d.RearmBootstrap == nil || d.VerifyAgentRole == nil) {
@@ -310,7 +306,7 @@ type managerObservation struct {
 	recovered bool
 }
 
-func observationOf(rec *scion.Agent) managerObservation {
+func observationOf(rec *agentrt.Agent) managerObservation {
 	if rec == nil {
 		return managerObservation{}
 	}
@@ -382,14 +378,14 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 		switch {
 		case !o.present:
 			return managerPlan{verb: verbCreate}, nil
-		case o.phase == scion.PhaseRunning:
+		case o.phase == agentrt.PhaseRunning:
 			if (o.restarted || o.containerDown) && !o.recovered {
 				return managerPlan{recover: true}, nil
 			}
 			return managerPlan{verb: verbNone}, nil
-		case o.phase == scion.PhaseSuspended || o.phase == scion.PhaseStopped || o.phase == scion.PhaseHalted:
+		case o.phase == agentrt.PhaseSuspended || o.phase == agentrt.PhaseStopped || o.phase == agentrt.PhaseHalted:
 			return managerPlan{verb: verbResume}, nil
-		case o.phase == scion.PhaseError:
+		case o.phase == agentrt.PhaseError:
 			return managerPlan{verb: verbResumeForce}, nil
 		}
 		// A transitional phase was waited out before (settleManagerPhase), so
@@ -397,54 +393,54 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 		// hub string. The operator's discard is up --fresh, which needs no
 		// phase.
 		return managerPlan{}, fmt.Errorf("%s: manager %q is in phase %s, which lever does not recognise; nothing was changed. Retry once it settles, or run `lever up --fresh` to discard the session and start over",
-			q.subject(), name, scion.BoundedQuote(o.phase))
+			q.subject(), name, agentrt.BoundedQuote(o.phase))
 	case ManagerRestore:
 		// The phase alone decides: a running record is suspended whatever its
 		// container shows.
 		switch {
 		case !o.present:
 			return managerPlan{}, errors.New("there is no manager record to restore into; run `lever up --no-attach` first")
-		case o.phase == scion.PhaseRunning:
+		case o.phase == agentrt.PhaseRunning:
 			return managerPlan{suspend: true, verb: verbResume}, nil
-		case o.phase == scion.PhaseSuspended:
+		case o.phase == agentrt.PhaseSuspended:
 			return managerPlan{verb: verbResume}, nil
 		}
-		return managerPlan{}, fmt.Errorf("manager %q is in phase %s; a restore needs it running or suspended (`lever up --no-attach` first)", name, scion.BoundedQuote(o.phase))
+		return managerPlan{}, fmt.Errorf("manager %q is in phase %s; a restore needs it running or suspended (`lever up --no-attach` first)", name, agentrt.BoundedQuote(o.phase))
 	case ManagerNewSession:
 		// The phase and the agent's activity decide; the container column
 		// does not.
 		switch {
 		case !o.present:
 			return managerPlan{}, errors.New("there is no manager record; run `lever up` first")
-		case o.phase == scion.PhaseRunning:
+		case o.phase == agentrt.PhaseRunning:
 			if !q.Force && ManagerBusy(o.activity) {
 				return managerPlan{}, ErrManagerBusy
 			}
 			return managerPlan{suspend: true, stop: true, verb: verbResumeTask}, nil
 		case q.RunningOnly:
 			return managerPlan{}, ErrManagerNotRunning
-		case o.phase == scion.PhaseSuspended:
+		case o.phase == agentrt.PhaseSuspended:
 			return managerPlan{stop: true, verb: verbResumeTask}, nil
 		}
-		return managerPlan{}, fmt.Errorf("manager %q is in phase %s; a new conversation needs it running or suspended (`lever up` first)", name, scion.BoundedQuote(o.phase))
+		return managerPlan{}, fmt.Errorf("manager %q is in phase %s; a new conversation needs it running or suspended (`lever up` first)", name, agentrt.BoundedQuote(o.phase))
 	case ManagerPark:
 		// The suspend is sent whatever the reading: a power-off follows, and
 		// scion's answer is what the caller reports.
-		return managerPlan{heal: o.present && o.phase == scion.PhaseStopped, verb: verbSuspend}, nil
+		return managerPlan{heal: o.present && o.phase == agentrt.PhaseStopped, verb: verbSuspend}, nil
 	case ManagerReenrol:
 		switch o.phase {
-		case scion.PhaseRunning:
+		case agentrt.PhaseRunning:
 			return managerPlan{suspend: true, verb: verbResume}, nil
-		case scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseHalted:
+		case agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted:
 			return managerPlan{verb: verbResume}, nil
-		case scion.PhaseError:
+		case agentrt.PhaseError:
 			return managerPlan{verb: verbResumeForce}, nil
 		}
-		return managerPlan{}, fmt.Errorf("manager %q is in phase %s, which the broker does not bounce; run `lever up`", name, scion.BoundedQuote(o.phase))
+		return managerPlan{}, fmt.Errorf("manager %q is in phase %s, which the broker does not bounce; run `lever up`", name, agentrt.BoundedQuote(o.phase))
 	case ManagerTokenReset:
 		// Read again under the lock: a manager lever suspended or stopped
 		// meanwhile has no token to reset.
-		if o.phase == scion.PhaseRunning && scion.ContainerLive(o.container) {
+		if o.phase == agentrt.PhaseRunning && agentrt.ContainerLive(o.container) {
 			return managerPlan{verb: verbResetAuth}, nil
 		}
 		return managerPlan{verb: verbNone}, nil
@@ -455,9 +451,9 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 // observeUp is the reading ManagerKeep and ManagerFresh plan from: the
 // record settled and role-checked (observeManager); for Keep its session
 // healed and, for a running record, podman's word on its container.
-func (r *run) observeUp(ctx context.Context, jp string) (*scion.Agent, managerObservation, error) {
+func (r *run) observeUp(ctx context.Context, jp string) (*agentrt.Agent, managerObservation, error) {
 	rec, err := r.observeManager(ctx, jp)
-	if r.fresh && errors.Is(err, scion.ErrAgentListTooLarge) {
+	if r.fresh && errors.Is(err, agentrt.ErrAgentListTooLarge) {
 		// The delete and the suspend before the backup name the manager and
 		// need no list, so --fresh still discards a record the list hides.
 		r.d.Log("%s: --fresh: the hub's agent list is too large to read; treating manager %q as present and deleting it by name", r.subjectName(), r.app.Name)
@@ -491,8 +487,8 @@ func (r *run) observeUp(ctx context.Context, jp string) (*scion.Agent, managerOb
 // before the kill, but its fallback needs a start time, which a container
 // that never started lacks; this check needs neither. Any read that fails
 // answers no.
-func containerGoneUnder(ctx context.Context, d Deps, project, name string, rec *scion.Agent) bool {
-	if rec == nil || rec.Phase != scion.PhaseRunning || d.StaleContainer == nil {
+func containerGoneUnder(ctx context.Context, d Deps, project, name string, rec *agentrt.Agent) bool {
+	if rec == nil || rec.Phase != agentrt.PhaseRunning || d.StaleContainer == nil {
 		return false
 	}
 	ref := jail.ContainerName(path.Base(project), name)
@@ -511,13 +507,13 @@ func containerGoneUnder(ctx context.Context, d Deps, project, name string, rec *
 // suspendToRecover suspends a running record over a dead container so the
 // plan made from the next reading resumes it with its conversation. A failed
 // suspend is only logged: the next reading decides.
-func (r *run) suspendToRecover(ctx context.Context, jp string, rec *scion.Agent, o managerObservation) {
+func (r *run) suspendToRecover(ctx context.Context, jp string, rec *agentrt.Agent, o managerObservation) {
 	if o.restarted {
 		suspendAfterGuestRestart(ctx, r.d, r.subjectName(), jp, r.app.Name, rec)
 		return
 	}
 	r.d.logf("%s: manager %q: the hub reads it running, but podman shows its container gone, exited, or created in an earlier guest boot and never started; suspending and resuming it (the conversation is kept)", r.subjectName(), r.app.Name)
-	if err := r.d.managerScion().Suspend(ctx, r.app.Name, jp); err != nil {
+	if err := r.d.managerRuntime().Suspend(ctx, r.app.Name, jp); err != nil {
 		r.d.logf("%s: warning: suspend of manager %q failed: %s", r.subjectName(), r.app.Name, scion.ErrSummary(err))
 	}
 }
@@ -598,7 +594,7 @@ func (r *run) ensureUp(ctx context.Context, jp string, q ManagerRequest) (Manage
 	err = r.actUp(ctx, jp, rec, p, opts)
 	if errors.Is(err, errManagerExistsResumable) {
 		r.d.Log("%s: the hub holds manager %q, which lever's first look missed; observing it again to resume it", r.subjectName(), r.app.Name)
-		var again *scion.Agent
+		var again *agentrt.Agent
 		if again, p, err = r.replanResumable(ctx, jp, q); err == nil {
 			rec = again
 			err = r.actUp(ctx, jp, rec, p, opts)
@@ -665,7 +661,7 @@ func (r *run) ensureUp(ctx context.Context, jp string, q ManagerRequest) (Manage
 // which scion pulls from). A record with no image, created without one, runs
 // the template's or harness's default, which is rewritten the same way. Only a
 // fresh create moves the record to a qualified name.
-func (r *run) refuseUnqualifiedRecord(rec *scion.Agent) error {
+func (r *run) refuseUnqualifiedRecord(rec *agentrt.Agent) error {
 	if rec == nil || imageref.Fixed(rec.Image) {
 		return nil
 	}
@@ -685,7 +681,7 @@ func (r *run) refuseUnqualifiedRecord(rec *scion.Agent) error {
 // refused with agent_exists_resumable, and plans the resume with the same
 // checks a first observation gets. Anything but a resume is refused: the
 // record moved again, and the next `lever up` sees it settled.
-func (r *run) replanResumable(ctx context.Context, jp string, q ManagerRequest) (*scion.Agent, managerPlan, error) {
+func (r *run) replanResumable(ctx context.Context, jp string, q ManagerRequest) (*agentrt.Agent, managerPlan, error) {
 	rec, o, err := r.observeUp(ctx, jp)
 	if err != nil {
 		return nil, managerPlan{}, err
@@ -709,7 +705,7 @@ func (r *run) replanResumable(ctx context.Context, jp string, q ManagerRequest) 
 // actUp makes the plan's change to the record; the gate after it confirms
 // the container is up, so a kept running record over a dead container fails
 // loudly there.
-func (r *run) actUp(ctx context.Context, jp string, rec *scion.Agent, p managerPlan, opts scion.StartOpts) error {
+func (r *run) actUp(ctx context.Context, jp string, rec *agentrt.Agent, p managerPlan, opts agentrt.StartOpts) error {
 	switch p.verb {
 	case verbCreate:
 		return r.startManagerCreate(ctx, opts, p.mustCreate)
@@ -727,20 +723,20 @@ func (r *run) actUp(ctx context.Context, jp string, rec *scion.Agent, p managerP
 		}
 		phase := "unread"
 		if rec != nil {
-			phase = scion.BoundedQuote(rec.Phase)
+			phase = agentrt.BoundedQuote(rec.Phase)
 		}
 		return r.recoverDeleteAndCreate(ctx, jp, opts,
 			fmt.Sprintf("%s: --fresh — deleting manager %q (phase %s) and starting FRESH (previous session discarded)", r.subjectName(), r.app.Name, phase),
 			"--fresh delete")
 	case verbResume:
-		if rec.Phase == scion.PhaseHalted && r.backupHalted(ctx, rec) {
+		if rec.Phase == agentrt.PhaseHalted && r.backupHalted(ctx, rec) {
 			// The new session only bridges to the restore, so it gets a task
 			// that does nothing rather than the boot prompt, whose work the
 			// restored conversation would never see.
 			r.d.Log("%s: manager %q is in phase halted (the platform ended its run: an OOM kill, a VM reboot or a missing container); scion resumes it in a new claude session (no --continue), and lever then restores its conversation from the backup", r.subjectName(), r.app.Name)
-			sc := r.d.managerScion()
+			sc := r.d.managerRuntime()
 			return r.resumeOrRecover(ctx, jp, resumeVerbPlain(func() error { return sc.ResumeTask(ctx, r.app.Name, jp, HaltedRestoreTask) }))
-		} else if rec.Phase == scion.PhaseStopped || rec.Phase == scion.PhaseHalted {
+		} else if rec.Phase == agentrt.PhaseStopped || rec.Phase == agentrt.PhaseHalted {
 			// scion's hub resumes a stopped or halted record with a fresh
 			// harness session (it passes --continue for a suspended one only,
 			// and --force recovers only an error record), so say so: the old
@@ -754,7 +750,7 @@ func (r *run) actUp(ctx context.Context, jp string, rec *scion.Agent, p managerP
 		// like any failed resume, so a container state corrupted by a VM reboot
 		// never costs the conversation.
 		return r.resumeOrRecover(ctx, jp, resumeVerbForce(func() error {
-			return r.d.managerScion().ResumeForce(ctx, r.app.Name, jp)
+			return r.d.managerRuntime().ResumeForce(ctx, r.app.Name, jp)
 		}))
 	}
 	return nil
@@ -768,7 +764,7 @@ const HaltedRestoreTask = "Lever is restoring your previous conversation: the pl
 // halted record and reports whether it saved a conversation to restore. A
 // failure is only logged: the manager still comes up, in a new session, as
 // it did before.
-func (r *run) backupHalted(ctx context.Context, rec *scion.Agent) bool {
+func (r *run) backupHalted(ctx context.Context, rec *agentrt.Agent) bool {
 	if r.d.BackupHaltedConversation == nil {
 		return false
 	}
@@ -786,15 +782,15 @@ func (r *run) backupHalted(ctx context.Context, rec *scion.Agent) bool {
 // resumes a manager this call suspended; after it the manager is resumed
 // only by the plan, and a failure leaves it suspended.
 func (r *run) swapConversation(ctx context.Context, jp string, q ManagerRequest) (res ManagerResult, err error) {
-	sc := r.d.managerScion()
+	sc := r.d.managerRuntime()
 	agents, err := sc.List(ctx, jp)
 	if err != nil {
 		return res, fmt.Errorf("the hub does not answer (%s); bring the instance up first (`lever up --no-attach`)", termsafe.Sanitize(scion.ErrSummary(err)))
 	}
-	if err := r.refuseUnqualifiedRecord(scion.FindAgent(agents, r.app.Name)); err != nil {
+	if err := r.refuseUnqualifiedRecord(agentrt.FindAgent(agents, r.app.Name)); err != nil {
 		return res, err
 	}
-	p, err := planManager(q, r.app.Name, observationOf(scion.FindAgent(agents, r.app.Name)))
+	p, err := planManager(q, r.app.Name, observationOf(agentrt.FindAgent(agents, r.app.Name)))
 	if err != nil {
 		return res, err
 	}
@@ -817,9 +813,9 @@ func (r *run) swapConversation(ctx context.Context, jp string, q ManagerRequest)
 			err = r.resumeAfterFailure(ctx, jp, err, how)
 		}
 	}()
-	if last, werr := r.waitPhase(ctx, jp, scion.PhaseSuspended); werr != nil {
+	if last, werr := r.waitPhase(ctx, jp, agentrt.PhaseSuspended); werr != nil {
 		if errors.Is(werr, wait.ErrTimeout) {
-			return res, fmt.Errorf("the manager did not suspend (last seen %s); nothing was restored", scion.BoundedQuote(last))
+			return res, fmt.Errorf("the manager did not suspend (last seen %s); nothing was restored", agentrt.BoundedQuote(last))
 		}
 		return res, werr
 	}
@@ -872,7 +868,7 @@ func (r *run) resumeClearing(ctx context.Context, jp string, resume func() error
 	}
 	r.d.Log("%s: the hub refused to resume manager %q over a start it still holds, but that start can never finish: podman shows the manager's container created in an earlier guest boot and never started. Stopping the record to cancel it; the record and its agent home are kept, and the manager comes back in a new claude session (the old conversation stays in the home: `lever attach`, then /resume)",
 		r.subjectName(), r.app.Name)
-	if serr := r.d.managerScion().Stop(ctx, r.app.Name, jp); serr != nil {
+	if serr := r.d.managerRuntime().Stop(ctx, r.app.Name, jp); serr != nil {
 		return fmt.Errorf("%w (the scion stop that cancels the unfinished start failed too: %s)", err, scion.ErrSummary(serr))
 	}
 	return once()
@@ -910,19 +906,19 @@ func (r *run) waitPhase(ctx context.Context, jp, phase string) (last string, err
 		s = wait.Attempts(s.Name, b.Attempts, b.Interval)
 	}
 	err = wait.For(ctx, s, func(ctx context.Context) wait.Result {
-		agents, err := r.d.managerScion().List(ctx, jp)
-		if errors.Is(err, scion.ErrAgentListTooLarge) {
+		agents, err := r.d.managerRuntime().List(ctx, jp)
+		if errors.Is(err, agentrt.ErrAgentListTooLarge) {
 			return wait.Fatal(err)
 		}
 		if err != nil {
 			return wait.NotYetErr(err)
 		}
-		rec := scion.FindAgent(agents, r.app.Name)
+		rec := agentrt.FindAgent(agents, r.app.Name)
 		if rec == nil {
 			return wait.Fatal(errors.New("the manager record disappeared"))
 		}
 		last = rec.Phase + "/" + rec.ContainerStatus
-		if rec.Phase == phase && !scion.ContainerLive(rec.ContainerStatus) {
+		if rec.Phase == phase && !agentrt.ContainerLive(rec.ContainerStatus) {
 			return wait.Ready()
 		}
 		return wait.NotYet(last)
@@ -948,7 +944,7 @@ func (r *run) resumeAfterFailure(ctx context.Context, jp string, cause error, ho
 	if gerr != nil {
 		return fmt.Errorf("%w; the manager stays suspended: %w", cause, gerr)
 	}
-	if rerr := r.d.managerScion().Resume(rctx, r.app.Name, jp); rerr != nil {
+	if rerr := r.d.managerRuntime().Resume(rctx, r.app.Name, jp); rerr != nil {
 		err := fmt.Errorf("%w; the manager is suspended and resuming it failed (%s): run `lever up`", cause, termsafe.Sanitize(scion.ErrSummary(rerr)))
 		return guard.AfterFailure(rctx, err)
 	}
@@ -974,14 +970,14 @@ const backupSuspendTimeout = 30 * time.Second
 // ends; a failed backup resumes a record it suspended, which is then kept. An
 // unlisted record (rec nil) is suspended too, and is left suspended on a
 // failed backup.
-func (r *run) backupBeforeDelete(ctx context.Context, jp string, rec *scion.Agent) error {
+func (r *run) backupBeforeDelete(ctx context.Context, jp string, rec *agentrt.Agent) error {
 	if r.d.BackupManagerConversation == nil {
 		return nil
 	}
 	suspended := false
-	if (rec != nil && rec.Phase == scion.PhaseRunning) || r.unlisted {
+	if (rec != nil && rec.Phase == agentrt.PhaseRunning) || r.unlisted {
 		sctx, cancel := context.WithTimeout(ctx, backupSuspendTimeout)
-		if err := r.d.managerScion().Suspend(sctx, r.app.Name, jp); err != nil {
+		if err := r.d.managerRuntime().Suspend(sctx, r.app.Name, jp); err != nil {
 			how := "copying it while it runs"
 			if r.unlisted {
 				how = "it may not be running; copying it as it is"
@@ -1009,15 +1005,15 @@ func (r *run) backupBeforeDelete(ctx context.Context, jp string, rec *scion.Agen
 // stop no resume can continue the old session, so a failure leaves the
 // manager stopped, marked ErrSessionEnded.
 func (r *run) newSession(ctx context.Context, jp string, q ManagerRequest) (res ManagerResult, err error) {
-	sc := r.d.managerScion()
+	sc := r.d.managerRuntime()
 	agents, err := sc.List(ctx, jp)
 	if err != nil {
 		return res, fmt.Errorf("the hub does not answer (%s); nothing was changed", termsafe.Sanitize(scion.ErrSummary(err)))
 	}
-	if err := r.refuseUnqualifiedRecord(scion.FindAgent(agents, r.app.Name)); err != nil {
+	if err := r.refuseUnqualifiedRecord(agentrt.FindAgent(agents, r.app.Name)); err != nil {
 		return res, err
 	}
-	p, err := planManager(q, r.app.Name, observationOf(scion.FindAgent(agents, r.app.Name)))
+	p, err := planManager(q, r.app.Name, observationOf(agentrt.FindAgent(agents, r.app.Name)))
 	if err != nil {
 		return res, err
 	}
@@ -1034,10 +1030,10 @@ func (r *run) newSession(ctx context.Context, jp string, q ManagerRequest) (res 
 			err = r.resumeAfterFailure(ctx, jp, err, "on its own conversation")
 		}
 	}()
-	if last, err := r.waitPhase(ctx, jp, scion.PhaseSuspended); errors.Is(err, scion.ErrAgentListTooLarge) {
+	if last, err := r.waitPhase(ctx, jp, agentrt.PhaseSuspended); errors.Is(err, agentrt.ErrAgentListTooLarge) {
 		return res, fmt.Errorf("could not see whether the manager suspended; nothing was changed: %w", err)
 	} else if err != nil {
-		return res, fmt.Errorf("the manager did not suspend (last seen %s); nothing was changed", scion.BoundedQuote(last))
+		return res, fmt.Errorf("the manager did not suspend (last seen %s); nothing was changed", agentrt.BoundedQuote(last))
 	}
 	if err := q.WhileSuspended(ctx); err != nil {
 		return res, err
@@ -1046,16 +1042,16 @@ func (r *run) newSession(ctx context.Context, jp string, q ManagerRequest) (res 
 	if serr := sc.Stop(ctx, r.app.Name, jp); serr != nil && r.stillSuspended(ctx, jp) {
 		return res, fmt.Errorf("stopping the manager failed, so its session was not ended: %s", termsafe.Sanitize(scion.ErrSummary(serr)))
 	}
-	if last, werr := r.waitPhase(ctx, jp, scion.PhaseStopped); werr != nil {
-		if errors.Is(werr, scion.ErrAgentListTooLarge) {
+	if last, werr := r.waitPhase(ctx, jp, agentrt.PhaseStopped); werr != nil {
+		if errors.Is(werr, agentrt.ErrAgentListTooLarge) {
 			stopped = true
 			return res, markedError{fmt.Errorf("lever cannot tell whether the manager's session ended and started nothing: %w", werr), ErrStopUnconfirmed}
 		}
 		if r.stillSuspended(ctx, jp) {
-			return res, fmt.Errorf("the manager did not stop (last seen %s), so its session was not ended", scion.BoundedQuote(last))
+			return res, fmt.Errorf("the manager did not stop (last seen %s), so its session was not ended", agentrt.BoundedQuote(last))
 		}
 		stopped = true
-		return res, markedError{fmt.Errorf("the manager did not stop in time (last seen %s), so lever cannot tell whether its session ended and started nothing", scion.BoundedQuote(last)), ErrStopUnconfirmed}
+		return res, markedError{fmt.Errorf("the manager did not stop in time (last seen %s), so lever cannot tell whether its session ended and started nothing", agentrt.BoundedQuote(last)), ErrStopUnconfirmed}
 	}
 	stopped = true
 	ended := func(err error) error { return markedError{err, ErrSessionEnded} }
@@ -1105,12 +1101,12 @@ func (r *run) newSession(ctx context.Context, jp string, q ManagerRequest) (res 
 // stillSuspended reports whether the hub reads the manager suspended: a stop
 // that did not land left the old session resumable.
 func (r *run) stillSuspended(ctx context.Context, jp string) bool {
-	agents, err := r.d.managerScion().List(ctx, jp)
+	agents, err := r.d.managerRuntime().List(ctx, jp)
 	if err != nil {
 		return false
 	}
-	rec := scion.FindAgent(agents, r.app.Name)
-	return rec != nil && rec.Phase == scion.PhaseSuspended
+	rec := agentrt.FindAgent(agents, r.app.Name)
+	return rec != nil && rec.Phase == agentrt.PhaseSuspended
 }
 
 // parkHealBudget and parkSuspendTimeout bound ManagerPark's two steps
@@ -1123,15 +1119,15 @@ const (
 // park is ManagerPark. A list that fails reads as no record: the suspend
 // that follows reports a hub that cannot answer.
 func (r *run) park(ctx context.Context, jp string, q ManagerRequest) (ManagerResult, error) {
-	sc := r.d.managerScion()
+	sc := r.d.managerRuntime()
 	budget := q.HealBudget
 	if budget <= 0 {
 		budget = parkHealBudget
 	}
 	hctx, cancel := context.WithTimeout(ctx, budget)
-	var rec *scion.Agent
+	var rec *agentrt.Agent
 	if agents, err := sc.List(hctx, jp); err == nil {
-		rec = scion.FindAgent(agents, r.app.Name)
+		rec = agentrt.FindAgent(agents, r.app.Name)
 	}
 	p, err := planManager(q, r.app.Name, observationOf(rec))
 	if err == nil && p.heal {
@@ -1159,12 +1155,12 @@ func (r *run) park(ctx context.Context, jp string, q ManagerRequest) (ManagerRes
 // lock since may have replaced it. Without podman's id of that container the
 // lock is held to the end.
 func (r *run) reenrol(ctx context.Context, jp string, q ManagerRequest, release func()) (res ManagerResult, err error) {
-	sc := r.d.managerScion()
+	sc := r.d.managerRuntime()
 	agents, err := sc.List(ctx, jp)
 	if err != nil {
 		return res, fmt.Errorf("listing the agents: %s", termsafe.Sanitize(scion.ErrSummary(err)))
 	}
-	rec := scion.FindAgent(agents, r.app.Name)
+	rec := agentrt.FindAgent(agents, r.app.Name)
 	if err := r.refuseUnqualifiedRecord(rec); err != nil {
 		return res, refused(err)
 	}
@@ -1234,7 +1230,7 @@ func (r *run) reenrol(ctx context.Context, jp string, q ManagerRequest, release 
 // freshSessionPhase reports a phase whose resume starts a new claude session
 // (the hub passes --continue only for a suspended record).
 func freshSessionPhase(phase string) bool {
-	return phase == scion.PhaseStopped || phase == scion.PhaseHalted
+	return phase == agentrt.PhaseStopped || phase == agentrt.PhaseHalted
 }
 
 // managerResume is the resume of a manager record last seen in phase. A
@@ -1245,7 +1241,7 @@ func freshSessionPhase(phase string) bool {
 // session, where a task would be typed into the conversation, so it gets
 // none. The caller holds the lifecycle lock from the reading of phase on.
 func (r *run) managerResume(ctx context.Context, jp, phase, task string) func() error {
-	sc := r.d.managerScion()
+	sc := r.d.managerRuntime()
 	if task != "" && freshSessionPhase(phase) {
 		return func() error { return sc.ResumeTask(ctx, r.app.Name, jp, task) }
 	}
@@ -1282,12 +1278,12 @@ func (r *run) stillContainer(ctx context.Context, ref, id string) error {
 // pre-role record guard runs first. Verb is "" when the manager no longer
 // runs.
 func (r *run) resetToken(ctx context.Context, jp string, q ManagerRequest) (ManagerResult, error) {
-	sc := r.d.managerScion()
+	sc := r.d.managerRuntime()
 	agents, err := sc.List(ctx, jp)
 	if err != nil {
 		return ManagerResult{}, fmt.Errorf("listing the agents: %s", termsafe.Sanitize(scion.ErrSummary(err)))
 	}
-	p, err := planManager(q, r.app.Name, observationOf(scion.FindAgent(agents, r.app.Name)))
+	p, err := planManager(q, r.app.Name, observationOf(agentrt.FindAgent(agents, r.app.Name)))
 	if err != nil || p.verb == verbNone {
 		return ManagerResult{}, err
 	}

@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sessionrec"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -71,7 +71,7 @@ func TestNewConversation(t *testing.T) {
 	if got := f.calls(); got != "suspend,stop,resume-fresh" {
 		t.Fatalf("calls = %q", got)
 	}
-	if f.sc.phase != scion.PhaseRunning {
+	if f.sc.phase != agentrt.PhaseRunning {
 		t.Fatalf("phase %q", f.sc.phase)
 	}
 	if f.mounts.checks != 1 || len(f.boots.records) != 1 {
@@ -214,17 +214,17 @@ func TestNewConversationFailureAfterStop(t *testing.T) {
 // nothing.
 func TestNewConversationPhases(t *testing.T) {
 	f, _ := newConvFixtureWith(t)
-	f.sc.phase = scion.PhaseSuspended
+	f.sc.phase = agentrt.PhaseSuspended
 	if _, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"}); err != nil || f.calls() != "stop,resume-fresh" {
 		t.Fatalf("suspended: err %v calls %q", err, f.calls())
 	}
 	f, _ = newConvFixtureWith(t)
-	f.sc.phase = scion.PhaseSuspended
+	f.sc.phase = agentrt.PhaseSuspended
 	f.ops.guest.Agent = "elsewhere"
 	if _, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"}); err == nil || len(f.sc.calls) != 0 {
 		t.Fatalf("suspended, no backup: err %v calls %q, want it left suspended", err, f.calls())
 	}
-	for _, phase := range []string{scion.PhaseStopped, scion.PhaseError, "starting", ""} {
+	for _, phase := range []string{agentrt.PhaseStopped, agentrt.PhaseError, "starting", ""} {
 		f, _ := newConvFixtureWith(t)
 		f.sc.phase = phase
 		if _, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"}); err == nil || len(f.sc.calls) != 0 {

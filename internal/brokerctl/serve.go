@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/registry"
@@ -419,7 +420,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	// config does not grant (broker.refuseStaleShares). With a folder
 	// configured a failed read refuses the resume; with none, only a record
 	// holding a /shared mount is refused and a failed read is ignored.
-	readVolumes := func(ctx context.Context, agent string) ([]scion.VolumeMount, error) {
+	readVolumes := func(ctx context.Context, agent string) ([]agentrt.VolumeMount, error) {
 		agents, err := hc.Agents(ctx, projectKey, scion.DefaultHubEndpoint)
 		if err != nil {
 			return nil, err
@@ -428,9 +429,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 			if a.Slug != agent {
 				continue
 			}
-			out := make([]scion.VolumeMount, 0, len(a.Volumes))
+			out := make([]agentrt.VolumeMount, 0, len(a.Volumes))
 			for _, v := range a.Volumes {
-				out = append(out, scion.VolumeMount{Source: v.Source, Target: v.Target, ReadOnly: v.ReadOnly})
+				out = append(out, agentrt.VolumeMount{Source: v.Source, Target: v.Target, ReadOnly: v.ReadOnly})
 			}
 			return out, nil
 		}

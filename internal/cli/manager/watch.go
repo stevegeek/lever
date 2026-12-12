@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/bridge"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -22,7 +22,7 @@ type brokerInboxer struct{ c brokerCaller }
 
 func newBrokerInboxer(c brokerCaller) brokerInboxer { return brokerInboxer{c: c} }
 
-func (b brokerInboxer) Inbox(ctx context.Context, unread bool, project string) ([]scion.Event, error) {
+func (b brokerInboxer) Inbox(ctx context.Context, unread bool, project string) ([]agentrt.Event, error) {
 	raw, err := msgCall(ctx, b.c, wire.PathMsgList, wire.MsgListRequest{All: !unread, Worker: project})
 	if err != nil {
 		return nil, err

@@ -25,7 +25,7 @@ type Agent struct {
 	RoleGrandfathered bool
 	// Phase, Activity and ContainerStatus are the record's state as the hub
 	// stores it. They are agent-reported text (an agent may post its own
-	// status): label them with scion.PhaseLabel / ActivityLabel before use;
+	// status): label them with agentrt.PhaseLabel / ActivityLabel before use;
 	// never echo them.
 	Phase           string
 	Activity        string

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 )
 
 type liveMountChecker func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error)
@@ -53,7 +53,7 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 		for _, m := range app.SharedMountsFor(name) {
 			plan.want[m.Target] = m
 		}
-		a := scionpkg.FindAgent(recs, name)
+		a := agentrt.FindAgent(recs, name)
 		if a == nil {
 			continue
 		}
@@ -85,7 +85,7 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 		if len(f) > 0 || len(plan.want) == 0 {
 			continue
 		}
-		if fromRecord || !scionpkg.ContainerLive(a.ContainerStatus) || live == nil {
+		if fromRecord || !agentrt.ContainerLive(a.ContainerStatus) || live == nil {
 			if len(w) == 0 {
 				warns = append(warns, fmt.Sprintf("%s: mounts listed, live check not run (container not running)", name))
 			}

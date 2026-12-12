@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
@@ -548,7 +549,7 @@ func TestStartManagerObserveFirstResumesStopped(t *testing.T) {
 // scion d34ffbc1 on (its text also says "already exists"). lever observes
 // again and resumes the record rather than read the refusal as success.
 func TestStartManagerCreateOverAResumableRecordResumesIt(t *testing.T) {
-	for _, phase := range []string{scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseHalted} {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted} {
 		t.Run(phase, func(t *testing.T) {
 			app, f := newObserveFirstApp(t)
 			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", startRevealsPhase: phase,
@@ -2200,9 +2201,9 @@ func TestStartManagerResumeHandsANewSessionItsPrompt(t *testing.T) {
 		phase    string
 		wantTask bool
 	}{
-		{scion.PhaseStopped, true},
-		{scion.PhaseHalted, true},
-		{scion.PhaseSuspended, false},
+		{agentrt.PhaseStopped, true},
+		{agentrt.PhaseHalted, true},
+		{agentrt.PhaseSuspended, false},
 	} {
 		t.Run(tc.phase, func(t *testing.T) {
 			dir := t.TempDir()
@@ -2252,10 +2253,10 @@ func TestStartManagerBacksUpAHaltedConversationBeforeTheResume(t *testing.T) {
 		// wantWait: the new session gets HaltedRestoreTask, not the boot prompt.
 		wantWait bool
 	}{
-		{phase: scion.PhaseHalted, wantBackup: true, wantLog: "lever then restores its conversation", wantWait: true},
-		{phase: scion.PhaseHalted, backupErr: errors.New("disk full"), wantBackup: true, wantLog: "`lever attach`, then `/resume`"},
-		{phase: scion.PhaseStopped},
-		{phase: scion.PhaseSuspended},
+		{phase: agentrt.PhaseHalted, wantBackup: true, wantLog: "lever then restores its conversation", wantWait: true},
+		{phase: agentrt.PhaseHalted, backupErr: errors.New("disk full"), wantBackup: true, wantLog: "`lever attach`, then `/resume`"},
+		{phase: agentrt.PhaseStopped},
+		{phase: agentrt.PhaseSuspended},
 	} {
 		t.Run(fmt.Sprintf("%s/%v", tc.phase, tc.backupErr), func(t *testing.T) {
 			app, f := newObserveFirstApp(t)
@@ -2265,10 +2266,10 @@ func TestStartManagerBacksUpAHaltedConversationBeforeTheResume(t *testing.T) {
 			d := Deps{
 				Scion: scion.New(r, scion.Options{}),
 				Log:   func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) },
-				BackupHaltedConversation: func(_ context.Context, rec *scion.Agent) (bool, error) {
+				BackupHaltedConversation: func(_ context.Context, rec *agentrt.Agent) (bool, error) {
 					backups++
 					resumesBefore = r.resumeCalls
-					if rec == nil || rec.Phase != scion.PhaseHalted {
+					if rec == nil || rec.Phase != agentrt.PhaseHalted {
 						t.Errorf("backup of record %+v, want the halted one", rec)
 					}
 					return tc.backupErr == nil, tc.backupErr
@@ -3741,7 +3742,7 @@ func TestStartManagerPassesInstructionsOnStdin(t *testing.T) {
 func TestStartManagerFailsFastOnOversizedPrompt(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-	if err := os.WriteFile(filepath.Join(dir, "manager.md"), []byte(strings.Repeat("x", scion.TaskArgvBudget+1)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "manager.md"), []byte(strings.Repeat("x", agentrt.TaskArgvBudget+1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := filepath.Join(dir, config.CanonicalName)
@@ -3757,9 +3758,9 @@ func TestStartManagerFailsFastOnOversizedPrompt(t *testing.T) {
 		Scion: scion.New(&agentLifecycleRunner{FakeRunner: f, slug: app.Name}, scion.Options{}),
 	}
 	err = runApply(app, deps)
-	var tl *scion.TaskTooLongError
+	var tl *agentrt.TaskTooLongError
 	if !errors.As(err, &tl) {
-		t.Fatalf("want *scion.TaskTooLongError from apply, got %v", err)
+		t.Fatalf("want *agentrt.TaskTooLongError from apply, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "manager.md") {
 		t.Fatalf("error %q must name the prompt file", err)
@@ -3848,7 +3849,7 @@ func TestStartManagerFailsWhenHarnessDiesDuringSettle(t *testing.T) {
 		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond, Settle: 10 * time.Second},
 	}
 	err := runApply(app, deps)
-	if !errors.Is(err, scion.ErrAgentDied) {
+	if !errors.Is(err, agentrt.ErrAgentDied) {
 		t.Fatalf("want ErrAgentDied from the start-manager gate, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "start-manager") || !strings.Contains(err.Error(), `Exited (1)`) {
@@ -3880,7 +3881,7 @@ func TestWaitManagerLiveGatesUpsResumePath(t *testing.T) {
 		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond, Settle: 60 * time.Millisecond},
 	}
 	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "up: manager") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "up: manager") {
 		t.Fatalf("want an up-prefixed ErrAgentDied, got %v", err)
 	}
 }
@@ -3916,7 +3917,7 @@ func TestStartManagerResumeIsHeldForTheSettleWindow(t *testing.T) {
 		ManagerLiveRetry: RetryBudget{Attempts: 3, Interval: time.Millisecond, Settle: 60 * time.Millisecond},
 	}
 	err := runApply(app, deps)
-	if !errors.Is(err, scion.ErrAgentDied) || r.resumeCalls != 1 {
+	if !errors.Is(err, agentrt.ErrAgentDied) || r.resumeCalls != 1 {
 		t.Fatalf("want ErrAgentDied after a resume (resumeCalls=%d), got %v", r.resumeCalls, err)
 	}
 }
@@ -4102,11 +4103,11 @@ func TestStartManagerFreshWithNoRecordJustCreates(t *testing.T) {
 func TestStartManagerFreshBacksUpBeforeTheDelete(t *testing.T) {
 	app, f := newObserveFirstApp(t)
 	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 2 days"}
-	var seen *scion.Agent
+	var seen *agentrt.Agent
 	var deletesAtBackup int
 	deps := Deps{
 		Scion: scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(_ context.Context, rec *scion.Agent) error {
+		BackupManagerConversation: func(_ context.Context, rec *agentrt.Agent) error {
 			seen, deletesAtBackup = rec, r.deleteCalls
 			return nil
 		},
@@ -4122,7 +4123,7 @@ func TestStartManagerFreshBacksUpBeforeTheDelete(t *testing.T) {
 	r = &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
 	deps = Deps{
 		Scion:                     scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(context.Context, *scion.Agent) error { return errors.New("disk full") },
+		BackupManagerConversation: func(context.Context, *agentrt.Agent) error { return errors.New("disk full") },
 	}
 	err := runApplyFresh(app, deps)
 	testutil.WantErrContaining(t, err, "disk full")
@@ -4138,7 +4139,7 @@ func TestStartManagerFreshBacksUpBeforeTheDelete(t *testing.T) {
 	called := false
 	deps = Deps{
 		Scion:                     scion.New(r, scion.Options{}),
-		BackupManagerConversation: func(context.Context, *scion.Agent) error { called = true; return nil },
+		BackupManagerConversation: func(context.Context, *agentrt.Agent) error { called = true; return nil },
 	}
 	if err := runApplyFresh(app, deps); err != nil || called {
 		t.Fatalf("absent record: err %v, backup called %v", err, called)
@@ -4340,7 +4341,7 @@ func TestStartManagerCreateRaceIsNotRecorded(t *testing.T) {
 	lr := &agentLifecycleRunner{FakeRunner: f, slug: "hello", startErr: errors.New("agent 'hello' already exists")}
 	r := &run{app: app, d: fillDeps(Deps{Scion: scion.New(lr, scion.Options{}), BeginSession: spy.begin}),
 		brokerStart: RetryBudget{Attempts: 1, Interval: time.Millisecond}, minted: true}
-	if err := r.startManagerCreate(context.Background(), scion.StartOpts{Worker: "hello"}, false); err != nil {
+	if err := r.startManagerCreate(context.Background(), agentrt.StartOpts{Worker: "hello"}, false); err != nil {
 		t.Fatalf("create race: %v", err)
 	}
 	if len(spy.committed) != 0 {
@@ -4529,7 +4530,7 @@ func TestManagerVolumesNestedVirt(t *testing.T) {
 		t.Fatalf("off, no read_only: want no volumes (no inline config), got %v", got)
 	}
 	app.NestedVirt = true
-	want := []scion.VolumeMount{{Source: "/dev/kvm", Target: "/dev/kvm"}}
+	want := []agentrt.VolumeMount{{Source: "/dev/kvm", Target: "/dev/kvm"}}
 	if got := managerVolumes("/lever", app); !reflect.DeepEqual(got, want) {
 		t.Fatalf("on: volumes = %v, want %v", got, want)
 	}
@@ -4541,7 +4542,7 @@ func TestManagerStartOptsNestedVirtVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(opts.Volumes, scion.VolumeMount{Source: KVMDevice, Target: KVMDevice}) {
+	if !slices.Contains(opts.Volumes, agentrt.VolumeMount{Source: KVMDevice, Target: KVMDevice}) {
 		t.Fatalf("the manager create must carry the /dev/kvm volume, got %v", opts.Volumes)
 	}
 }
@@ -4570,24 +4571,24 @@ func TestManagerStartOptsResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.Resources != (scion.Resources{}) {
+	if opts.Resources != (agentrt.Resources{}) {
 		t.Fatalf("unset: resources = %+v, want none", opts.Resources)
 	}
-	if opts.Env[scion.SkipPermissionsEnv] != "0" {
-		t.Fatalf("unset: env = %v, want %s=0", opts.Env, scion.SkipPermissionsEnv)
+	if opts.Env[agentrt.SkipPermissionsEnv] != "0" {
+		t.Fatalf("unset: env = %v, want %s=0", opts.Env, agentrt.SkipPermissionsEnv)
 	}
 	app.Manager.SkipRmConfirm = true
 	if opts, err = r.managerStartOpts(context.Background(), "/lever/proj", "task", ""); err != nil {
 		t.Fatal(err)
 	}
-	if opts.Env[scion.SkipPermissionsEnv] != "1" {
-		t.Fatalf("on: env = %v, want %s=1", opts.Env, scion.SkipPermissionsEnv)
+	if opts.Env[agentrt.SkipPermissionsEnv] != "1" {
+		t.Fatalf("on: env = %v, want %s=1", opts.Env, agentrt.SkipPermissionsEnv)
 	}
 	app.Manager.Resources = config.Resources{Memory: "3GiB", CPU: "1.5"}
 	if opts, err = r.managerStartOpts(context.Background(), "/lever/proj", "task", ""); err != nil {
 		t.Fatal(err)
 	}
-	if want := (scion.Resources{Memory: "3Gi", CPU: "1.5"}); opts.Resources != want {
+	if want := (agentrt.Resources{Memory: "3Gi", CPU: "1.5"}); opts.Resources != want {
 		t.Fatalf("resources = %+v, want %+v", opts.Resources, want)
 	}
 }
@@ -4600,7 +4601,7 @@ func TestManagerVolumesSharedFolders(t *testing.T) {
 			{Path: "tools/releases", Writers: []string{"w"}},
 			{Path: "out", Writers: []string{"m"}, Readers: []string{"w"}},
 		}}
-	want := []scion.VolumeMount{
+	want := []agentrt.VolumeMount{
 		{Source: "/lever/out", Target: "/workspace/out"}, // pinned: the manager writes it
 		{Source: "/lever/tools", Target: "/workspace/tools"},
 		{Source: "/lever/workers", Target: "/workspace/workers"},
@@ -4766,7 +4767,7 @@ func TestRefuseUnqualifiedRecord(t *testing.T) {
 		{"", true},
 	} {
 		r := &run{app: &config.App{Name: "m", Manager: config.Manager{Image: "lever.local/lever-claude:arm64"}}}
-		err := r.refuseUnqualifiedRecord(&scion.Agent{Slug: "m", Phase: scion.PhaseRunning, Image: c.image})
+		err := r.refuseUnqualifiedRecord(&agentrt.Agent{Slug: "m", Phase: agentrt.PhaseRunning, Image: c.image})
 		if (err != nil) != c.refuse {
 			t.Errorf("%q: err = %v, want refused %v", c.image, err, c.refuse)
 		}
@@ -4778,7 +4779,7 @@ func TestRefuseUnqualifiedRecord(t *testing.T) {
 		t.Errorf("no record: %v", err)
 	}
 	// With no manager.image, a fresh create would make the same record.
-	err := (&run{app: &config.App{Name: "m"}}).refuseUnqualifiedRecord(&scion.Agent{Slug: "m"})
+	err := (&run{app: &config.App{Name: "m"}}).refuseUnqualifiedRecord(&agentrt.Agent{Slug: "m"})
 	testutil.WantErrContaining(t, err, "Set manager.image in lever.yaml")
 }
 
@@ -4826,15 +4827,15 @@ func TestStartManagerClearsScionConfigLatchFirst(t *testing.T) {
 			t.Fatalf("refuse=%v: ClearScionConfigLatch calls = %q", refuse, asked)
 		}
 		if !refuse {
-			if err != nil || !sawScionCall(f, scion.SkipPermissionsEnv) {
-				t.Fatalf("Run: %v, manager step ran: %v", err, sawScionCall(f, scion.SkipPermissionsEnv))
+			if err != nil || !sawScionCall(f, agentrt.SkipPermissionsEnv) {
+				t.Fatalf("Run: %v, manager step ran: %v", err, sawScionCall(f, agentrt.SkipPermissionsEnv))
 			}
 			continue
 		}
 		if err == nil || !strings.Contains(err.Error(), "holds settings.yaml") {
 			t.Fatalf("Run = %v, want the refusal", err)
 		}
-		if sawScionCall(f, scion.SkipPermissionsEnv) {
+		if sawScionCall(f, agentrt.SkipPermissionsEnv) {
 			t.Fatal("the manager step went on past the refusal")
 		}
 	}

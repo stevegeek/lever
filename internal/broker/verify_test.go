@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/chatledger"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -109,7 +109,7 @@ func (f *verifyFixture) verify(t *testing.T, cn string, req wire.MessageVerifyRe
 }
 
 // send has caller message to through /msg/send and returns what scion got.
-func (f *verifyFixture) send(t *testing.T, caller, to, body string) scion.MsgOpts {
+func (f *verifyFixture) send(t *testing.T, caller, to, body string) agentrt.MsgOpts {
 	t.Helper()
 	raw, _ := json.Marshal(wire.MsgSendRequest{To: to, Body: body})
 	if rec := callWorker(t, f.b, "/msg/send", string(raw), caller); rec.Code != http.StatusOK {
@@ -120,7 +120,7 @@ func (f *verifyFixture) send(t *testing.T, caller, to, body string) scion.MsgOpt
 
 // envelope is what the recipient copies from a lever send: the controller
 // sender, a timestamp, and the ref on the first line.
-func envelope(t *testing.T, o scion.MsgOpts) wire.MessageVerifyRequest {
+func envelope(t *testing.T, o agentrt.MsgOpts) wire.MessageVerifyRequest {
 	t.Helper()
 	return wire.MessageVerifyRequest{Timestamp: time.Now().UTC().Format(time.RFC3339), From: ctlSender, Ref: refOf(t, o.Body)}
 }
@@ -472,7 +472,7 @@ func TestVerifyLeverOperatorNoteAndDirectiveNotice(t *testing.T) {
 		func(ref string) string {
 			return refLine(directiveNoticeMarker, ref) + "\nOperator directive d1 is pending."
 		},
-		scion.MsgOpts{To: "agent:assistant"})
+		agentrt.MsgOpts{To: "agent:assistant"})
 	if err != nil {
 		t.Fatal(err)
 	}

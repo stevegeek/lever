@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/conduit"
 	"github.com/stevegeek/lever/internal/hubapi"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -44,8 +44,8 @@ func TestCheckSSH(t *testing.T) {
 	served := newFakeExperimentsHub()
 	served.overrides["hub.conduit"] = true
 	want := apply.ConduitPolicy(app).AgentValue()
-	agents := func(context.Context, string) ([]scionpkg.Agent, error) {
-		return []scionpkg.Agent{{Slug: "inst", ContainerID: "c-m"}, {Slug: "w1", ContainerID: "c-w"}}, nil
+	agents := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{{Slug: "inst", ContainerID: "c-m"}, {Slug: "w1", ContainerID: "c-w"}}, nil
 	}
 	env := func(stale bool) envReader {
 		return func(_ context.Context, ref, key string) (string, bool, error) {

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 )
 
 // checkScionConfig covers scion's in-tree project configuration directory,
@@ -41,7 +41,7 @@ func checkScionConfig(ctx context.Context, project, name string, latched func() 
 	if err != nil {
 		return checkResult{check, true, empty + "; the manager's read-only mount not checked (could not list agents): " + firstLine(err.Error()), ""}
 	}
-	a := scionpkg.FindAgent(agents, name)
+	a := agentrt.FindAgent(agents, name)
 	if a == nil {
 		return checkResult{check, true, empty + "; the manager's read-only mount not checked (no manager record)", ""}
 	}

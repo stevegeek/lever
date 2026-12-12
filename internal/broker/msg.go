@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -208,8 +208,8 @@ func errText(err error) string {
 // eventsForAgent keeps only the events the hub attributes to agentID. An
 // event with no agentId is dropped: what cannot be attributed is shown to no
 // one.
-func eventsForAgent(events []scion.Event, agentID string) []scion.Event {
-	kept := make([]scion.Event, 0, len(events))
+func eventsForAgent(events []agentrt.Event, agentID string) []agentrt.Event {
+	kept := make([]agentrt.Event, 0, len(events))
 	for _, e := range events {
 		if id, _ := e["agentId"].(string); id != "" && id == agentID {
 			kept = append(kept, e)
@@ -239,7 +239,7 @@ func (b *Broker) notRunningCheck(ctx context.Context, actor, slug string, toMana
 		return "", "", ""
 	}
 	switch {
-	case phase == scion.PhaseRunning:
+	case phase == agentrt.PhaseRunning:
 		return "", "", phase
 	case toManager && phase == "":
 		return "the manager has no record on the hub; the operator starts it with `lever up`", ReasonNoRecord, phase
@@ -319,14 +319,14 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		refusePhase(w, reason, phase, refusal, status)
 		return
 	}
-	ref, err := b.sendRecorded(r.Context(), tgt.recipientCN, slug, kind, compose, scion.MsgOpts{
+	ref, err := b.sendRecorded(r.Context(), tgt.recipientCN, slug, kind, compose, agentrt.MsgOpts{
 		To: tgt.scionTo, Interrupt: req.Interrupt, Project: tgt.project,
 	})
 	if errors.Is(err, errNotRecorded) {
 		http.Error(w, "message not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if errors.Is(err, scion.ErrMessageHeld) {
+	if errors.Is(err, agentrt.ErrMessageHeld) {
 		b.audit("msg", caller, "allow", "send->"+tgt.scionTo+": held by the hub (the recipient stopped running)", "kind", kind, "ref", ref)
 		writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Held: true, Note: heldNote})
 		return
@@ -412,9 +412,9 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 	// no reader takes it for lever's statement.
 	kept := eventsForAgent(events, subjectID)
 	for i, e := range kept {
-		kept[i] = scion.WorkerReported(e)
+		kept[i] = agentrt.WorkerReported(e)
 	}
-	writeJSON(w, wire.MsgListResponse[scion.Event]{Events: kept})
+	writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: kept})
 }
 
 // peerMayReach reports whether worker caller may message worker target

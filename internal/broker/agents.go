@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // agentRegistry holds the workers the broker may drive, each with the spec
@@ -271,7 +271,7 @@ func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
 	if rec.Sealed {
-		s.MessageMode = scion.MessageModeOwner
+		s.MessageMode = agentrt.MessageModeOwner
 	}
 	if rec.MemoryBytes > 0 {
 		s.MemoryBytes = rec.MemoryBytes

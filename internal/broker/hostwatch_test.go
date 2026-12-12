@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/registry"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/servicehost"
 )
@@ -19,20 +19,20 @@ import (
 type msgRuntime struct {
 	*fakeRuntime
 	mu   sync.Mutex
-	sent []scion.MsgOpts
+	sent []agentrt.MsgOpts
 }
 
-func (m *msgRuntime) Message(_ context.Context, o scion.MsgOpts) error {
+func (m *msgRuntime) Message(_ context.Context, o agentrt.MsgOpts) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sent = append(m.sent, o)
 	return nil
 }
 
-func (m *msgRuntime) messages() []scion.MsgOpts {
+func (m *msgRuntime) messages() []agentrt.MsgOpts {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]scion.MsgOpts(nil), m.sent...)
+	return append([]agentrt.MsgOpts(nil), m.sent...)
 }
 
 // hostWatchBroker is a broker whose tools "db" and "cal" run on service host
@@ -40,7 +40,7 @@ func (m *msgRuntime) messages() []scion.MsgOpts {
 // that answers *up.
 func hostWatchBroker(t *testing.T, phase string, up *bool) (*Broker, *msgRuntime, *bytes.Buffer) {
 	t.Helper()
-	rt := &msgRuntime{fakeRuntime: &fakeRuntime{staticPhases: true, agents: map[string][]scion.Agent{
+	rt := &msgRuntime{fakeRuntime: &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "appname", Phase: phase}},
 	}}}
 	var audit bytes.Buffer
@@ -66,7 +66,7 @@ func hostWatchBroker(t *testing.T, phase string, up *bool) (*Broker, *msgRuntime
 // per hostBackGap when it flaps.
 func TestHostWatchTellsTheManagerWhenAHostIsBack(t *testing.T) {
 	up := true
-	b, rt, _ := hostWatchBroker(t, scion.PhaseRunning, &up)
+	b, rt, _ := hostWatchBroker(t, agentrt.PhaseRunning, &up)
 	ctx := context.Background()
 	b.watchHostsOnce(ctx) // first sighting: no news
 	b.watchHostsOnce(ctx)
@@ -112,7 +112,7 @@ func TestHostWatchTellsTheManagerWhenAHostIsBack(t *testing.T) {
 // when it starts.
 func TestHostWatchSkipsAManagerThatIsNotRunning(t *testing.T) {
 	up := false
-	b, rt, audit := hostWatchBroker(t, scion.PhaseSuspended, &up)
+	b, rt, audit := hostWatchBroker(t, agentrt.PhaseSuspended, &up)
 	b.watchHostsOnce(context.Background())
 	up = true
 	b.watchHostsOnce(context.Background())
@@ -177,14 +177,14 @@ func TestGatewayFailureProbesTheHost(t *testing.T) {
 // failingRuntime fails every send.
 type failingRuntime struct{ *msgRuntime }
 
-func (f *failingRuntime) Message(context.Context, scion.MsgOpts) error {
+func (f *failingRuntime) Message(context.Context, agentrt.MsgOpts) error {
 	return errors.New("hub refused")
 }
 
 // A notice the hub did not take is sent again at the next check.
 func TestHostWatchRetriesAFailedNotice(t *testing.T) {
 	up := false
-	b, rt, audit := hostWatchBroker(t, scion.PhaseRunning, &up)
+	b, rt, audit := hostWatchBroker(t, agentrt.PhaseRunning, &up)
 	ok := b.runtime
 	b.runtime = &failingRuntime{rt}
 	b.watchHostsOnce(context.Background())
@@ -204,7 +204,7 @@ func TestHostWatchRetriesAFailedNotice(t *testing.T) {
 // kind and exact text.
 func TestHostWatchNoticeIsRecorded(t *testing.T) {
 	up := false
-	b, rt, _ := hostWatchBroker(t, scion.PhaseRunning, &up)
+	b, rt, _ := hostWatchBroker(t, agentrt.PhaseRunning, &up)
 	b.sent = &sentRecord{dir: t.TempDir()}
 	b.watchHostsOnce(context.Background())
 	up = true
@@ -230,7 +230,7 @@ func TestHostWatchNoticeIsRecorded(t *testing.T) {
 
 func TestHostWatchNeedsAServiceHostAndAManager(t *testing.T) {
 	up := true
-	b, _, _ := hostWatchBroker(t, scion.PhaseRunning, &up)
+	b, _, _ := hostWatchBroker(t, agentrt.PhaseRunning, &up)
 	if !b.hostWatchEnabled() {
 		t.Fatal("watch off with a service host, a runtime and a manager")
 	}

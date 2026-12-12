@@ -5,14 +5,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
 func TestCheckClaudeSettings(t *testing.T) {
-	fleet := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{
+	fleet := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{
 			{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days"},
 			{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 hour"},
 			{Slug: "idle", Phase: "suspended", ContainerStatus: "stopped"},

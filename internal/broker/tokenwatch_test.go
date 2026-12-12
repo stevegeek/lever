@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // fakeHubTokens is a HubTokenHealer: expired names the agents whose token
@@ -35,9 +35,9 @@ func (f *fakeHubTokens) ResetAuth(_ context.Context, agent string) error {
 
 // tokenWatchBroker is a reenrol fixture (manager slug "appname", worker
 // "scratch") with a hub-token healer and a captured audit log.
-func tokenWatchBroker(t *testing.T, mode string, agents []scion.Agent, h *fakeHubTokens) (*Broker, *bytes.Buffer) {
+func tokenWatchBroker(t *testing.T, mode string, agents []agentrt.Agent, h *fakeHubTokens) (*Broker, *bytes.Buffer) {
 	t.Helper()
-	rt := &fakeRuntime{staticPhases: true, agents: map[string][]scion.Agent{testInstanceProject: agents}}
+	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{testInstanceProject: agents}}
 	b, _, _ := reenrolBroker(t, rt, mode)
 	b.hubTokens = h
 	b.verifyRole = func(context.Context, string) error { return nil }
@@ -61,7 +61,7 @@ func managerReset(b *Broker, h HubTokenHealer) func(ctx context.Context) error {
 	}
 }
 
-var liveFleet = []scion.Agent{
+var liveFleet = []agentrt.Agent{
 	{Slug: "appname", Phase: "running", ContainerStatus: "Up 9 hours"},
 	{Slug: "scratch", Phase: "running", ContainerStatus: "Up 2 hours"},
 }
@@ -86,7 +86,7 @@ func TestHealHubTokensResetsExpired(t *testing.T) {
 // Only a running record over a live container is read at all.
 func TestHealHubTokensSkipsAgentsNotRunning(t *testing.T) {
 	h := &fakeHubTokens{expired: map[string]bool{"appname": true, "scratch": true}}
-	b, _ := tokenWatchBroker(t, "all", []scion.Agent{
+	b, _ := tokenWatchBroker(t, "all", []agentrt.Agent{
 		{Slug: "appname", Phase: "suspended", ContainerStatus: "stopped"},
 		{Slug: "scratch", Phase: "running", ContainerStatus: "Exited (1) 3 minutes ago"},
 	}, h)
@@ -271,7 +271,7 @@ func TestTokenWatchEnabled(t *testing.T) {
 // its context ends.
 func TestRunTokenWatchPassesAndStops(t *testing.T) {
 	h := &countingHubTokens{passes: make(chan struct{}, 16)}
-	rt := &fakeRuntime{staticPhases: true, agents: map[string][]scion.Agent{testInstanceProject: {liveFleet[0]}}}
+	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{testInstanceProject: {liveFleet[0]}}}
 	b, _, _ := reenrolBroker(t, rt, "manager")
 	b.hubTokens = h
 	b.tokenWatchEvery = time.Hour // only the immediate pass can run in time
@@ -365,7 +365,7 @@ func (s *slowHubTokens) TokenExpired(ctx context.Context, agent string) (bool, e
 // One agent's hanging read ends at its own deadline and does not cost the
 // next agent its reset.
 func TestHealHubTokensOneHangDoesNotStarveTheRest(t *testing.T) {
-	rt := &fakeRuntime{staticPhases: true, agents: map[string][]scion.Agent{testInstanceProject: liveFleet}}
+	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{testInstanceProject: liveFleet}}
 	b, _, _ := reenrolBroker(t, rt, "all")
 	b.verifyRole = func(context.Context, string) error { return nil }
 	h := &slowHubTokens{fakeHubTokens: fakeHubTokens{expired: map[string]bool{"scratch": true}}, hang: "appname"}

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -58,12 +58,12 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 	}
 	ref, err := b.sendRecorded(r.Context(), cn, slug, sentledger.KindOperatorNote,
 		func(ref string) string { return markedBody(operatorNoteMarker, ref, req.Body) },
-		scion.MsgOpts{To: "agent:" + slug, Interrupt: req.Interrupt, Project: b.instanceProject})
+		agentrt.MsgOpts{To: "agent:" + slug, Interrupt: req.Interrupt, Project: b.instanceProject})
 	if errors.Is(err, errNotRecorded) {
 		http.Error(w, "note not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if errors.Is(err, scion.ErrMessageHeld) {
+	if errors.Is(err, agentrt.ErrMessageHeld) {
 		b.audit("msg", "operator", "allow", "note->"+cn+": held by the hub (the recipient stopped running)", "ref", ref)
 		writeJSON(w, wire.OperatorNoteResponse{ID: ref, Queued: true, Held: true, Note: heldNote})
 		return
@@ -187,18 +187,18 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
-	if phase == scion.PhaseRunning {
+	if phase == agentrt.PhaseRunning {
 		b.audit("worker", actor, "allow", "wake "+spec.Name+": already running")
-		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: scion.PhaseRunning})
+		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 		return
 	}
-	if phase == scion.PhaseStopped && who.Tier != "operator" {
+	if phase == agentrt.PhaseStopped && who.Tier != "operator" {
 		// Stopped is the operator's decision; a contact may not undo it.
 		b.audit("worker", actor, "deny", "wake "+spec.Name+": stopped, and the login is not the operator's")
 		refusePhase(w, ReasonStoppedByOperator, phase, "stopped by the operator", http.StatusConflict)
 		return
 	}
-	if phase == scion.PhaseHalted && who.Tier != "operator" {
+	if phase == agentrt.PhaseHalted && who.Tier != "operator" {
 		// Halted: the platform ended the run. It restarts in a new session,
 		// as a stopped worker does, so it is the operator's to bring back.
 		// The reason code stays the stopped one, which clients know.
@@ -206,7 +206,7 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 		refusePhase(w, ReasonStoppedByOperator, phase, "ended by the platform; the operator brings it back", http.StatusConflict)
 		return
 	}
-	if phase != scion.PhaseSuspended && phase != scion.PhaseStopped && phase != scion.PhaseHalted {
+	if phase != agentrt.PhaseSuspended && phase != agentrt.PhaseStopped && phase != agentrt.PhaseHalted {
 		b.audit("worker", actor, "deny", "wake "+spec.Name+": not asleep (phase "+cmp.Or(phase, "none")+")")
 		reason := ReasonNotAsleep
 		if phase == "" {

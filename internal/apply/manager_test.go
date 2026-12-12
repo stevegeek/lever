@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
@@ -71,8 +72,8 @@ func TestPlanManagerKeepAndFresh(t *testing.T) {
 	// whatever the next reading shows, so a suspend that did not take is
 	// refused by the gate rather than tried again.
 	for _, o := range []managerObservation{
-		{present: true, phase: scion.PhaseRunning, restarted: true},
-		{present: true, phase: scion.PhaseRunning, containerDown: true},
+		{present: true, phase: agentrt.PhaseRunning, restarted: true},
+		{present: true, phase: agentrt.PhaseRunning, containerDown: true},
 	} {
 		if p, err := planManager(ManagerRequest{Intent: ManagerKeep}, "m", o); describePlan(p, err) != "recover" {
 			t.Errorf("%+v: %s, want recover", o, describePlan(p, err))
@@ -243,7 +244,7 @@ func TestFreshBackupSuspendsAndResumesOnFailure(t *testing.T) {
 			d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {},
 				InspectContainerMounts: func(context.Context, string) ([]jail.Mount, error) { return nil, nil },
 				CheckLiveMounts:        func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) { return nil, nil },
-				BackupManagerConversation: func(context.Context, *scion.Agent) error {
+				BackupManagerConversation: func(context.Context, *agentrt.Agent) error {
 					order = append(order, fmt.Sprintf("backup after %d suspend(s)", r.suspendCalls))
 					return boom
 				},
@@ -277,11 +278,11 @@ func TestPlanManagerNewSession(t *testing.T) {
 		}
 		return fmt.Sprintf("suspend=%v stop=%v %s", p.suspend, p.stop, p.verb)
 	}
-	running := managerObservation{present: true, phase: scion.PhaseRunning, container: "Up 1 minute"}
+	running := managerObservation{present: true, phase: agentrt.PhaseRunning, container: "Up 1 minute"}
 	busy := running
-	busy.activity = scion.ActivityWorking
-	suspended := managerObservation{present: true, phase: scion.PhaseSuspended}
-	errored := managerObservation{present: true, phase: scion.PhaseError}
+	busy.activity = agentrt.ActivityWorking
+	suspended := managerObservation{present: true, phase: agentrt.PhaseSuspended}
+	errored := managerObservation{present: true, phase: agentrt.PhaseError}
 	for _, c := range []struct {
 		q    ManagerRequest
 		o    managerObservation
@@ -309,7 +310,7 @@ func TestPlanManagerNewSession(t *testing.T) {
 func TestPlanManagerPark(t *testing.T) {
 	for _, o := range testutil.ManagerObservations {
 		p, err := planManager(ManagerRequest{Intent: ManagerPark}, "m", managerObservation{present: o.Phase != "", phase: o.Phase, container: o.Container})
-		if err != nil || p.verb != verbSuspend || p.heal != (o.Phase == scion.PhaseStopped) {
+		if err != nil || p.verb != verbSuspend || p.heal != (o.Phase == agentrt.PhaseStopped) {
 			t.Errorf("%s: %+v %v", o.Name, p, err)
 		}
 	}
@@ -461,7 +462,7 @@ func TestReenrolRefusals(t *testing.T) {
 // heldSpy notes whether the lifecycle lock was held at the manager's
 // resume and at its last list.
 type heldSpy struct {
-	ManagerScion
+	ManagerRuntime
 	held                      *bool
 	heldAtResume, heldAtLast  bool
 	resumed, listsAfterResume int
@@ -470,15 +471,15 @@ type heldSpy struct {
 func (s *heldSpy) Resume(ctx context.Context, worker, project string) error {
 	s.resumed++
 	s.heldAtResume = *s.held
-	return s.ManagerScion.Resume(ctx, worker, project)
+	return s.ManagerRuntime.Resume(ctx, worker, project)
 }
 
-func (s *heldSpy) List(ctx context.Context, project string) ([]scion.Agent, error) {
+func (s *heldSpy) List(ctx context.Context, project string) ([]agentrt.Agent, error) {
 	if s.resumed > 0 {
 		s.listsAfterResume++
 		s.heldAtLast = *s.held
 	}
-	return s.ManagerScion.List(ctx, project)
+	return s.ManagerRuntime.List(ctx, project)
 }
 
 // TestReenrolReleasesTheLockBeforeTheGate: the broker's bounce holds the
@@ -494,7 +495,7 @@ func TestReenrolReleasesTheLockBeforeTheGate(t *testing.T) {
 		held = true
 		return func() { held = false }, nil
 	}
-	spy := &heldSpy{ManagerScion: d.Scion, held: &held}
+	spy := &heldSpy{ManagerRuntime: d.Scion, held: &held}
 	d.ManagerVerbs = spy
 	gb := &fakeGuestBoot{current: bootB}
 	d.GuestBoot = gb
@@ -516,7 +517,7 @@ func TestReenrolReleasesTheLockBeforeTheGate(t *testing.T) {
 			held = true
 			return func() { held = false }, nil
 		}
-		spy := &heldSpy{ManagerScion: d.Scion, held: &held}
+		spy := &heldSpy{ManagerRuntime: d.Scion, held: &held}
 		d.ManagerVerbs = spy
 		d.StaleContainer = j
 		if _, err := EnsureManager(context.Background(), app, d, q); err != nil {
@@ -554,10 +555,10 @@ func TestReenrolLeavesAReplacedContainerAlone(t *testing.T) {
 			if held {
 				return nil, errors.New("not yet")
 			}
-			return []jail.Mount{{Source: jp + "/kb", Destination: scion.ContainerWorkspace + "/kb"}}, nil
+			return []jail.Mount{{Source: jp + "/kb", Destination: agentrt.ContainerWorkspace + "/kb"}}, nil
 		}
 		d.CheckLiveMounts = func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) {
-			return []jail.LiveMountProblem{{Target: scion.ContainerWorkspace + "/kb", Reason: jail.LiveMountWritable}}, nil
+			return []jail.LiveMountProblem{{Target: agentrt.ContainerWorkspace + "/kb", Reason: jail.LiveMountWritable}}, nil
 		}
 		after := staleID
 		if replaced {

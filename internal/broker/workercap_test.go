@@ -8,20 +8,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // capBroker declares workers a, b and c (a fresh start of each needs a host
 // workspace) under manager slug "appname", with broker.max_running_workers
 // set to max and the hub showing agents.
-func capBroker(t *testing.T, max int, agents ...scion.Agent) (*Broker, *fakeRuntime, *bytes.Buffer) {
+func capBroker(t *testing.T, max int, agents ...agentrt.Agent) (*Broker, *fakeRuntime, *bytes.Buffer) {
 	t.Helper()
 	var specs []WorkerSpec
 	for _, n := range []string{"a", "b", "c"} {
 		specs = append(specs, WorkerSpec{Name: n, WorkspaceSubdir: "workers/" + n,
 			HostWorkspace: t.TempDir() + "/workers/" + n, TicketDir: "/run/user/501/lever/tickets/" + n, Recyclable: true})
 	}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: agents}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: agents}}
 	var buf bytes.Buffer
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, specs...), withAudit(&buf),
 		func(c *Config) { c.Dispatch.MaxRunningWorkers = max }))
@@ -57,8 +57,8 @@ func TestCountsAsRunning(t *testing.T) {
 // staged or started; the message names the cap and the workers that hold it.
 func TestWorkerCapRefusesFreshStart(t *testing.T) {
 	b, rt, audit := capBroker(t, 1,
-		scion.Agent{Slug: "appname", Phase: "running"}, // the manager never counts
-		scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"})
+		agentrt.Agent{Slug: "appname", Phase: "running"}, // the manager never counts
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"})
 	rec := callWorker(t, b, "/worker/start", `{"worker":"b","task":"go"}`, "test-manager")
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body.String())
@@ -81,9 +81,9 @@ func TestWorkerCapRefusesFreshStart(t *testing.T) {
 // and the manager do not count.
 func TestWorkerCapAdmitsBelowCap(t *testing.T) {
 	b, rt, _ := capBroker(t, 2,
-		scion.Agent{Slug: "appname", Phase: "running", ContainerStatus: "Up 1 hour"},
-		scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
-		scion.Agent{Slug: "c", Phase: "suspended"})
+		agentrt.Agent{Slug: "appname", Phase: "running", ContainerStatus: "Up 1 hour"},
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
+		agentrt.Agent{Slug: "c", Phase: "suspended"})
 	rec := callWorker(t, b, "/worker/start", `{"worker":"b","task":"go"}`, "test-manager")
 	if rec.Code != http.StatusOK || len(rt.started) != 1 {
 		t.Fatalf("status = %d started=%d (%s)", rec.Code, len(rt.started), rec.Body.String())
@@ -96,7 +96,7 @@ func TestWorkerCapAdmitsBelowCap(t *testing.T) {
 // A worker never counts against itself: its own record (here one the hub
 // still calls running, about to be resumed --force) is left out of the count.
 func TestWorkerCapDoesNotCountTheWorkerItself(t *testing.T) {
-	b, _, _ := capBroker(t, 1, scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"})
+	b, _, _ := capBroker(t, 1, agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"})
 	release, err := b.admitWorker(context.Background(), "a")
 	if err != nil {
 		t.Fatalf("admission of the worker holding the only slot: %v", err)
@@ -107,7 +107,7 @@ func TestWorkerCapDoesNotCountTheWorkerItself(t *testing.T) {
 // The resume verb, the remote wake and the start route's resume arm all take
 // a slot.
 func TestWorkerCapRefusesResumeAndWake(t *testing.T) {
-	agents := []scion.Agent{
+	agents := []agentrt.Agent{
 		{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
 		{Slug: "b", Phase: "suspended"},
 	}
@@ -148,8 +148,8 @@ func TestWorkerCapRefusesResumeAndWake(t *testing.T) {
 // A recycle at the cap is refused before the purge: nothing is deleted.
 func TestWorkerCapRefusesRecycleBeforePurge(t *testing.T) {
 	b, rt, _ := capBroker(t, 1,
-		scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
-		scion.Agent{Slug: "b", Phase: "stopped", ContainerStatus: "Exited (0) 1 minute ago"})
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
+		agentrt.Agent{Slug: "b", Phase: "stopped", ContainerStatus: "Exited (0) 1 minute ago"})
 	rec := callWorker(t, b, "/worker/recycle", `{"worker":"b","task":"new work"}`, "test-manager")
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("status = %d (%s)", rec.Code, rec.Body.String())
@@ -189,7 +189,7 @@ func TestWorkerCapCountsAdmittedStarts(t *testing.T) {
 
 // Undeclared agents in the project count too, and are named by number.
 func TestWorkerCapCountsUndeclaredAgents(t *testing.T) {
-	b, _, _ := capBroker(t, 1, scion.Agent{Slug: "leftover", Phase: "running"})
+	b, _, _ := capBroker(t, 1, agentrt.Agent{Slug: "leftover", Phase: "running"})
 	_, err := b.admitWorker(context.Background(), "a")
 	if !errors.Is(err, ErrWorkerCap) || !strings.Contains(err.Error(), "1 other agent(s)") {
 		t.Fatalf("err = %v", err)
@@ -198,7 +198,7 @@ func TestWorkerCapCountsUndeclaredAgents(t *testing.T) {
 
 // No cap: nothing is read. A failed read under a cap refuses (fail closed).
 func TestWorkerCapOffAndListFailure(t *testing.T) {
-	b, rt, _ := capBroker(t, 0, scion.Agent{Slug: "a", Phase: "running"}, scion.Agent{Slug: "b", Phase: "running"})
+	b, rt, _ := capBroker(t, 0, agentrt.Agent{Slug: "a", Phase: "running"}, agentrt.Agent{Slug: "b", Phase: "running"})
 	release, err := b.admitWorker(context.Background(), "c")
 	if err != nil || rt.listCalls != 0 {
 		t.Fatalf("no cap: err=%v listCalls=%d", err, rt.listCalls)
@@ -216,8 +216,8 @@ func TestWorkerCapOffAndListFailure(t *testing.T) {
 // its bounce of a running one does not ask.
 func TestWorkerCapHealerResume(t *testing.T) {
 	b, rt, audit := capBroker(t, 1,
-		scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
-		scion.Agent{Slug: "b", Phase: "suspended"})
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
+		agentrt.Agent{Slug: "b", Phase: "suspended"})
 	rt.staticPhases = true
 	if _, ok := b.bounceForReenrol(context.Background(), "b", "b"); ok {
 		t.Fatal("the healer resumed a worker past the cap")
@@ -233,8 +233,8 @@ func TestWorkerCapHealerResume(t *testing.T) {
 // workers[].resources reaches the fresh start.
 func TestWorkerStartCarriesResources(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: t.TempDir() + "/w",
-		TicketDir: "/run/user/501/lever/tickets/worker", Resources: scion.Resources{Memory: "1536Mi", CPU: "1"}}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+		TicketDir: "/run/user/501/lever/tickets/worker", Resources: agentrt.Resources{Memory: "1536Mi", CPU: "1"}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
 	b := newTestBroker(t, rt, spec)
 	rec := callWorker(t, b, "/worker/start", `{"worker":"worker","task":"go"}`, "test-manager")
 	if rec.Code != http.StatusOK || len(rt.started) != 1 {

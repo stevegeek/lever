@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/scion"
 )
@@ -130,7 +131,7 @@ func TestReadyMarkerNeverWrittenThenPaneDiesIsADeath(t *testing.T) {
 	d := readyDeps(p, sink)
 	d.ReadyWait = 20 * time.Millisecond
 	err := WaitManagerLive(context.Background(), d, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "died during the") || !strings.Contains(err.Error(), "had not reported its session start") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "died during the") || !strings.Contains(err.Error(), "had not reported its session start") {
 		t.Fatalf("want ErrAgentDied during the settle window, got %v", err)
 	}
 	if strings.Contains(strings.Join(sink.lines, "\n"), "never reported its session start") {
@@ -148,7 +149,7 @@ func TestReadyMarkerNeverWrittenThenContainerStopsIsADeath(t *testing.T) {
 	d := readyDeps(p, nil)
 	d.ReadyWait = 20 * time.Millisecond
 	err := WaitManagerLive(context.Background(), d, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped during the") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped during the") {
 		t.Fatalf("want ErrAgentDied during the settle window, got %v", err)
 	}
 }
@@ -254,7 +255,7 @@ func TestReadyMarkerPaneDiesIsADeath(t *testing.T) {
 		ready:     []readyAnswer{pending, paneGone},
 	}
 	err := WaitManagerLive(context.Background(), readyDeps(p, nil), "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "died before claude reported its session started") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "died before claude reported its session started") {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }
@@ -265,7 +266,7 @@ func TestReadyMarkerContainerStopsIsADeath(t *testing.T) {
 		ready:     []readyAnswer{{err: jail.ErrNoContainer}},
 	}
 	err := WaitManagerLive(context.Background(), readyDeps(p, nil), "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped") {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }
@@ -278,7 +279,7 @@ func TestReadyMarkerRecordLeavesRunningIsADeath(t *testing.T) {
 	r := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", initPhase: "running", initContainerStatus: "Up 2 seconds", dieAfterLiveLists: 2}
 	d.Scion = scion.New(r, scion.Options{})
 	err := WaitManagerLive(context.Background(), d, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "left running") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "left running") {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }

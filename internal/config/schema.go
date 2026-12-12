@@ -241,7 +241,7 @@ type Manager struct {
 	// Resources is create-time only.
 	Resources Resources `yaml:"resources"`
 	// SkipRmConfirm lets Claude Code delete critical paths with no
-	// confirmation (scion.SkipPermissionsEnv). Off unless set. Create-time
+	// confirmation (agentrt.SkipPermissionsEnv). Off unless set. Create-time
 	// only, like Resources.
 	SkipRmConfirm  bool            `yaml:"even_more_dangerously_skip_permissions"`
 	AllowPorts     []int           `yaml:"allow_ports"`

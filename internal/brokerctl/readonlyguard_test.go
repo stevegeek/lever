@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 func TestCheckManagerReadOnly(t *testing.T) {
 	const jp = "/lever"
 	want := []config.TreeMount{{Rel: "assistant", ReadOnly: false}, {Rel: "assistant/tools", ReadOnly: true}}
 	mount := func(rel string, rw bool) jail.Mount {
-		return jail.Mount{Source: path.Join(jp, rel), Destination: path.Join(scion.ContainerWorkspace, rel), RW: rw}
+		return jail.Mount{Source: path.Join(jp, rel), Destination: path.Join(agentrt.ContainerWorkspace, rel), RW: rw}
 	}
 	full := []jail.Mount{mount("assistant", true), mount("assistant/tools", false)}
 	held := func(context.Context, []jail.LiveMount) ([]jail.LiveMountProblem, error) { return nil, nil }

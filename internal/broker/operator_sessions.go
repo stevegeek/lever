@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 	"github.com/stevegeek/lever/internal/workersession"
 )
@@ -158,12 +158,12 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 		b.sessionStoreError(w, verb, err)
 		return
 	}
-	stopped := phase == scion.PhaseStopped
+	stopped := phase == agentrt.PhaseStopped
 	if req.Session == cur && switching == "" {
 		// Already on it: running stays as it is; suspended is continued,
 		// which is what a switch to it would do.
 		switch {
-		case phase == scion.PhaseSuspended:
+		case phase == agentrt.PhaseSuspended:
 			b.audit("worker", operatorActor, "allow", verb+": already on it; resuming it")
 			b.resumeRecordAs(ctx, w, spec, phase, operatorActor, nil)
 		case stopped:
@@ -247,12 +247,12 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	switch {
 	case stopped:
 		err = b.waitWorkerStopped(ctx, spec)
-	case phase == scion.PhaseSuspended:
-		err = b.waitWorkerPhase(ctx, spec, scion.PhaseSuspended)
+	case phase == agentrt.PhaseSuspended:
+		err = b.waitWorkerPhase(ctx, spec, agentrt.PhaseSuspended)
 	default:
 		if err = b.runtime.Suspend(ctx, spec.Name, b.instanceProject); err == nil {
 			suspended = true
-			err = b.waitWorkerPhase(ctx, spec, scion.PhaseSuspended)
+			err = b.waitWorkerPhase(ctx, spec, agentrt.PhaseSuspended)
 		}
 	}
 	if err != nil {
@@ -335,7 +335,7 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	}
 	left := phase
 	if suspended {
-		left = scion.PhaseSuspended
+		left = agentrt.PhaseSuspended
 	}
 	switch err := home.Replace(ctx, archive, workersession.Stamp(now)); {
 	case errors.Is(err, convbackup.ErrNotSwapped):
@@ -373,7 +373,7 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	}
 	if stored {
 		b.audit("worker", operatorActor, "allow", verb+": installed (was "+cur+"); continuing it")
-		b.resumeRecordAs(ctx, w, spec, scion.PhaseSuspended, operatorActor, nil)
+		b.resumeRecordAs(ctx, w, spec, agentrt.PhaseSuspended, operatorActor, nil)
 		return
 	}
 	// A new session: the record must read stopped for the hub to start one.
@@ -390,7 +390,7 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 		}
 	}
 	b.audit("worker", operatorActor, "allow", verb+": new session (was "+cur+"); "+taskAudit(task))
-	b.resumeRecordAs(ctx, w, spec, scion.PhaseStopped, operatorActor, &newSession{task: task})
+	b.resumeRecordAs(ctx, w, spec, agentrt.PhaseStopped, operatorActor, &newSession{task: task})
 }
 
 // sessionsHomeReset records that a purge or recycle replaced the worker's
@@ -544,7 +544,7 @@ func (b *Broker) waitWorkerPhase(ctx context.Context, spec WorkerSpec, want stri
 		switch {
 		case err != nil:
 			last = "unreadable"
-		case phase == want && !scion.ContainerLive(cs):
+		case phase == want && !agentrt.ContainerLive(cs):
 			if b.containerRunning == nil {
 				return nil
 			}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
@@ -111,7 +112,7 @@ for b in /usr/bin/sleep /usr/bin/unshare; do
 done
 tar -C "$t" -cf - . | podman import - ` + image + ` >/dev/null`)
 
-	run := "podman run -d --pull=never --network=none " + jail.ScionKeepIDUserns + " -v " + jp + ":" + scion.ContainerWorkspace
+	run := "podman run -d --pull=never --network=none " + jail.ScionKeepIDUserns + " -v " + jp + ":" + agentrt.ContainerWorkspace
 	for _, v := range managerVolumes(jp, app) {
 		if !safeGuestPath.MatchString(v.Source) || !safeGuestPath.MatchString(v.Target) {
 			t.Fatalf("volume %+v", v)

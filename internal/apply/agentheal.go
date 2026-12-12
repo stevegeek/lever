@@ -7,6 +7,7 @@ import (
 	"path"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/scion"
@@ -52,12 +53,12 @@ var sessionHealSettle = budgetOf(wait.SessionHealed)
 // A heal racing scion's own stop reports running for a dying harness; running
 // is not terminal, so the next heartbeat corrects it, and the liveness gates
 // after a heal fail on a dead container.
-func HealAgentSession(ctx context.Context, h SessionHealer, project string, rec *scion.Agent) *scion.Agent {
+func HealAgentSession(ctx context.Context, h SessionHealer, project string, rec *agentrt.Agent) *agentrt.Agent {
 	sc, probe, log := h.Scion, h.Probe, h.Log
-	if probe == nil || log == nil || rec == nil || !scion.ContainerLive(rec.ContainerStatus) {
+	if probe == nil || log == nil || rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
 		return rec
 	}
-	if rec.Phase != scion.PhaseRunning && rec.Phase != scion.PhaseStopped {
+	if rec.Phase != agentrt.PhaseRunning && rec.Phase != agentrt.PhaseStopped {
 		return rec
 	}
 	if h.Revoked != nil && h.Revoked(rec.Slug) {
@@ -68,7 +69,7 @@ func HealAgentSession(ctx context.Context, h SessionHealer, project string, rec 
 	}
 	ref := jail.ContainerName(path.Base(project), rec.Slug)
 	healHubToken(ctx, h, project, rec.Slug, ref)
-	if rec.Phase != scion.PhaseStopped {
+	if rec.Phase != agentrt.PhaseStopped {
 		return rec
 	}
 	alive, err := probe.HarnessAlive(ctx, ref)
@@ -88,34 +89,34 @@ func HealAgentSession(ctx context.Context, h SessionHealer, project string, rec 
 	b := sessionHealSettle
 	_ = wait.For(ctx, b.spec(wait.SessionHealed.Name), func(ctx context.Context) wait.Result {
 		agents, err := sc.List(ctx, project)
-		if errors.Is(err, scion.ErrAgentListTooLarge) {
+		if errors.Is(err, agentrt.ErrAgentListTooLarge) {
 			return wait.Fatal(err)
 		}
 		if err != nil {
 			return wait.NotYetErr(err)
 		}
-		if a := scion.FindAgent(agents, rec.Slug); a != nil {
+		if a := agentrt.FindAgent(agents, rec.Slug); a != nil {
 			healed = a
-			if a.Phase == scion.PhaseRunning {
+			if a.Phase == agentrt.PhaseRunning {
 				return wait.Ready()
 			}
 			return wait.NotYet(a.Phase)
 		}
 		return wait.NotYet("no record")
 	})
-	if healed.Phase == scion.PhaseRunning {
+	if healed.Phase == agentrt.PhaseRunning {
 		log("agent %q: session reported running again; its conversation continues", rec.Slug)
 		return healed
 	}
 	log("lever: warning: agent %q: the hub still reads phase %s after the session report (is its hub token valid? see `lever doctor`); a resume now restarts claude in a new session (no --continue) — the old conversation stays in the agent home (`lever attach`, then `/resume`)",
-		rec.Slug, scion.BoundedQuote(healed.Phase))
+		rec.Slug, agentrt.BoundedQuote(healed.Phase))
 	return healed
 }
 
 // SessionHealer is what HealAgentSession acts with.
 type SessionHealer struct {
 	Scion interface {
-		List(ctx context.Context, project string) ([]scion.Agent, error)
+		List(ctx context.Context, project string) ([]agentrt.Agent, error)
 		ResetAuth(ctx context.Context, agent, project string) error
 	}
 	Probe AgentSessionProbe
@@ -172,13 +173,13 @@ func healNamedSessions(ctx context.Context, d Deps, project string, names []stri
 	if d.AgentSession == nil || d.Log == nil || len(names) == 0 {
 		return
 	}
-	agents, err := d.managerScion().List(ctx, project)
+	agents, err := d.managerRuntime().List(ctx, project)
 	if err != nil {
 		d.Log("lever: warning: could not list agents to check their hub sessions: %s", termsafe.Sanitize(scion.ErrSummary(err)))
 		return
 	}
 	for _, name := range names {
-		HealAgentSession(ctx, d.sessionHealer(), project, scion.FindAgent(agents, name))
+		HealAgentSession(ctx, d.sessionHealer(), project, agentrt.FindAgent(agents, name))
 	}
 }
 
@@ -191,5 +192,5 @@ func workerNames(app *config.App) []string {
 }
 
 func (d Deps) sessionHealer() SessionHealer {
-	return SessionHealer{Scion: d.managerScion(), Probe: d.AgentSession, VerifyRole: d.VerifyAgentRole, Revoked: d.AgentRevoked, Log: d.Log}
+	return SessionHealer{Scion: d.managerRuntime(), Probe: d.AgentSession, VerifyRole: d.VerifyAgentRole, Revoked: d.AgentRevoked, Log: d.Log}
 }

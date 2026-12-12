@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // spawnEnv is a broker with one template, "session" (prefix s, dir_root
@@ -59,7 +59,7 @@ func sessionTemplate(tree string, opts ...func(*TemplateSpec)) TemplateSpec {
 func newSpawnEnv(t *testing.T, saved AgentsState, opts ...func(*TemplateSpec)) *spawnEnv {
 	t.Helper()
 	tree := t.TempDir()
-	e := &spawnEnv{rt: &fakeRuntime{agents: map[string][]scion.Agent{}}, tree: tree, archives: filepath.Join(t.TempDir(), "archives"), saved: saved}
+	e := &spawnEnv{rt: &fakeRuntime{agents: map[string][]agentrt.Agent{}}, tree: tree, archives: filepath.Join(t.TempDir(), "archives"), saved: saved}
 	cfg := testConfig(t, withManager("test-manager", "appname"), withRuntime(e.rt, WorkerSpec{Name: "worker"}))
 	cfg.Dispatch.Tree = tree
 	cfg.Dispatch.Templates = []TemplateSpec{sessionTemplate(tree, opts...)}
@@ -111,7 +111,7 @@ func (e *spawnEnv) spawn(t *testing.T, body string) SpawnResponse {
 func TestSpawnStartsAnAgentFromItsTemplate(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	got := e.spawn(t, `{"template":"session","task":"review the PR","label":"PR 42"}`)
-	if !spawnedNameRE.MatchString(got.Name) || got.Template != "session" || got.Label != "PR 42" || got.Phase != scion.PhaseRunning {
+	if !spawnedNameRE.MatchString(got.Name) || got.Template != "session" || got.Label != "PR 42" || got.Phase != agentrt.PhaseRunning {
 		t.Fatalf("%+v", got)
 	}
 	if len(e.rt.started) != 1 || e.rt.started[0].Worker != got.Name || e.rt.started[0].WorkspaceSubdir != "sessions/"+got.Name || e.rt.started[0].Task != "review the PR" {
@@ -171,7 +171,7 @@ func TestSpawnTemplateCaps(t *testing.T) {
 	e.spawn(t, `{"template":"session"}`)
 	e.rt.staticPhases = true // both records stay running
 	first := e.state().Agents[0].Name
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: first, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: first, Phase: "suspended"}}
 	e.rt.staticPhases = false
 	e.spawn(t, `{"template":"session"}`)
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session"}`)
@@ -279,7 +279,7 @@ func TestDestroyBackupFailure(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	name := e.spawn(t, `{"template":"session"}`).Name
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: name, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "suspended"}}
 	e.backErr = errors.New("no space")
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`"}`)
 	if rec.Code != http.StatusBadGateway || rec.Header().Get(ReasonHeader) != ReasonBackupFailed {
@@ -300,8 +300,8 @@ func TestDestroyResumesAfterAFailedPurge(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	name := e.spawn(t, `{"template":"session"}`).Name
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: name, Phase: "suspended"}}
-	e.rt.purgeErr = scion.ErrDeleteUnconfirmed
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "suspended"}}
+	e.rt.purgeErr = agentrt.ErrDeleteUnconfirmed
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`"}`)
 	if rec.Code != http.StatusBadGateway || e.state().Agents[0].State != AgentDestroying || !e.b.isRevoked(name) {
 		t.Fatalf("%d %+v", rec.Code, e.state())
@@ -467,7 +467,7 @@ func TestRegistryAcrossARestart(t *testing.T) {
 		}
 	}
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: "s-dddddd", Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "s-dddddd", Phase: "suspended"}}
 	e.b.ReconcileAgents(context.Background())
 	states := map[string]string{}
 	for _, r := range e.state().Agents {
@@ -740,7 +740,7 @@ func TestRecordStateOnlyMovesForward(t *testing.T) {
 func TestReconcileKeepsASpawnWithARecord(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{Agents: []AgentRecord{{Name: "s-aaaaaa", Template: "session", State: AgentSpawning, Dir: "sessions/s-aaaaaa"}}})
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: "s-aaaaaa", Phase: "running", ContainerStatus: "Up 1 minute"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "s-aaaaaa", Phase: "running", ContainerStatus: "Up 1 minute"}}
 	if !e.b.ReconcileAgents(context.Background()) {
 		t.Fatal("not settled")
 	}
@@ -764,7 +764,7 @@ func TestReconcileKeepsASpawnWithARecord(t *testing.T) {
 func TestDestroyWithoutTemplateOrRecord(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{Agents: []AgentRecord{{Name: "x-aaaaaa", Template: "gone", State: AgentActive, Dir: "old/x-aaaaaa"}}})
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: "x-aaaaaa", Phase: "stopped"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "x-aaaaaa", Phase: "stopped"}}
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"x-aaaaaa"}`)
 	var got DestroyResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !strings.HasPrefix(got.Workspace, "kept") || len(e.rt.purged) != 1 {
@@ -786,7 +786,7 @@ func TestResumeRefusesASwappedSpawnedWorkspace(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	name := e.spawn(t, `{"template":"session"}`).Name
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: name, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "suspended"}}
 	ws := filepath.Join(e.tree, "sessions", name)
 	other := filepath.Join(e.tree, "workers", "scratch")
 	if err := os.MkdirAll(other, 0o755); err != nil {
@@ -891,7 +891,7 @@ func TestRegistryListAndContactWakeOfASpawnedAgent(t *testing.T) {
 	}
 
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: got.Name, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: got.Name, Phase: "suspended"}}
 	body := `{"for":{"worker":"` + got.Name + `","login":"c@x","tier":"contact"}}`
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorWorkerResume, body); rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonNotAWorker {
 		t.Fatalf("contact wake: %d %q", rec.Code, rec.Header().Get(ReasonHeader))

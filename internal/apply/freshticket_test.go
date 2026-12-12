@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
@@ -97,7 +98,7 @@ func runFreshOverRunning(t *testing.T, pm *oldManagerPodman, unwired bool) fresh
 			return BootstrapMaterial{Ticket: "for-the-new-manager"}, nil
 		},
 		RearmBootstrap: func(context.Context) error { res.rearms++; return nil },
-		BackupManagerConversation: func(context.Context, *scion.Agent) error {
+		BackupManagerConversation: func(context.Context, *agentrt.Agent) error {
 			res.atBackup = pm.ticketStaged()
 			return nil
 		},

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
@@ -26,11 +26,11 @@ func plannerObservations() []plannerCase {
 	for _, o := range testutil.ManagerObservations {
 		cs = append(cs, plannerCase{o.Name, managerObservation{present: o.Phase != "", phase: o.Phase, container: o.Container}})
 	}
-	running := managerObservation{present: true, phase: scion.PhaseRunning, container: "Up 6 seconds"}
+	running := managerObservation{present: true, phase: agentrt.PhaseRunning, container: "Up 6 seconds"}
 	down, rebooted, busy := running, running, running
 	down.container, down.containerDown = "Exited (1) 2 seconds ago", true
 	rebooted.container, rebooted.restarted = "created", true
-	busy.activity = scion.ActivityWorking
+	busy.activity = agentrt.ActivityWorking
 	downAgain, rebootedAgain := down, rebooted
 	downAgain.recovered, rebootedAgain.recovered = true, true
 	return append(cs,
@@ -109,7 +109,7 @@ func keepConversation(o managerObservation) string {
 		return fresh
 	}
 	restore := describeFullPlan(planManager(ManagerRequest{Intent: ManagerRestore}, "m",
-		managerObservation{present: true, phase: scion.PhaseRunning, container: "Up 1 second"}))
+		managerObservation{present: true, phase: agentrt.PhaseRunning, container: "Up 1 second"}))
 	return fresh + " then " + restore
 }
 
@@ -202,7 +202,7 @@ func TestPlannerCoversEveryIntent(t *testing.T) {
 		}
 	}
 	for _, i := range []ManagerIntent{0, ManagerTokenReset + 1} {
-		if _, err := planManager(ManagerRequest{Intent: i}, "m", managerObservation{present: true, phase: scion.PhaseRunning}); err == nil {
+		if _, err := planManager(ManagerRequest{Intent: i}, "m", managerObservation{present: true, phase: agentrt.PhaseRunning}); err == nil {
 			t.Errorf("intent %s: planned, want refused", i)
 		}
 	}

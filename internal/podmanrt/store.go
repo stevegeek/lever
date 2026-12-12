@@ -1,7 +1,8 @@
 // Package podmanrt is Lever's own agent runtime: workers and spawned agents
 // run as plain podman containers in the jail, with their desired state kept
 // on the host in one records file. It implements agentrt.Runtime. The
-// manager stays on scion until stage 3.
+// manager is one record of kind manager, made and reshaped only by apply
+// (manager.go).
 package podmanrt
 
 import (
@@ -40,7 +41,12 @@ const (
 const (
 	KindWorker  = "worker"
 	KindSpawned = "spawned"
+	KindManager = "manager"
 )
+
+// managerWorkspace is the manager's Record.Workspace: the tree itself. No
+// other kind may hold it.
+const managerWorkspace = "."
 
 // LLM auth modes (Record.LLMAuth).
 const (
@@ -71,18 +77,20 @@ type File struct {
 	Agents  []Record `json:"agents"`
 }
 
-// Record is one agent's desired state. Everything that shapes its container
-// (image, workspace, mounts, env, limits, model, auth mode) is fixed at
-// create; only a recycle (delete, then create) changes it. The home and the
+// Record is one agent's desired state. Everything that shapes a worker's or
+// a spawned agent's container (image, workspace, mounts, env, limits, model,
+// auth mode) is fixed at create; only a recycle (delete, then create)
+// changes it. The manager's shape follows the config instead: Reshape
+// rewrites it before apply resumes the manager. The home and the
 // workspace's guest path are never stored: they are computed from the name
 // and the config at every use, so a damaged record cannot aim a mount or a
 // removal. No secret is ever stored here.
 type Record struct {
 	Name        string            `json:"name"`
 	ID          string            `json:"id"`   // 16 random bytes, hex; new at every create
-	Kind        string            `json:"kind"` // KindWorker | KindSpawned
+	Kind        string            `json:"kind"` // KindWorker | KindSpawned | KindManager
 	Image       string            `json:"image"`
-	Workspace   string            `json:"workspace"` // tree-relative directory
+	Workspace   string            `json:"workspace"` // tree-relative directory; "." for the manager only
 	Mounts      []Mount           `json:"mounts"`    // extra binds: the start directory and shared folders
 	Env         map[string]string `json:"env"`       // non-secret container env
 	LLMAuth     string            `json:"llm_auth"`  // LLMAuthAPIKey | LLMAuthSubscription
@@ -96,6 +104,16 @@ type Record struct {
 	Activity    string            `json:"activity,omitempty"`
 	ActivityAt  time.Time         `json:"activity_at,omitzero"`
 	CreatedAt   time.Time         `json:"created_at"`
+	TreeMounts  []TreeMount       `json:"tree_mounts,omitempty"` // manager only
+	NestedVirt  bool              `json:"nested_virt,omitempty"` // manager only: /dev/kvm
+}
+
+// TreeMount is one directory of the manager.read_only plan, mounted over its
+// own place in the workspace: read-only for an entry, read-write for a pin.
+// Its source is computed as <tree>/<Rel> at every start and never stored.
+type TreeMount struct {
+	Rel      string `json:"rel"` // tree-relative, clean, never "."
+	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
 // Mount is one extra bind mount: Source is a guest path, Target the path in
@@ -208,6 +226,7 @@ func (f File) check() error {
 		}
 	}
 	seen := map[string]bool{}
+	manager := ""
 	for _, r := range f.Agents {
 		if err := r.check(); err != nil {
 			return err
@@ -216,6 +235,12 @@ func (f File) check() error {
 			return fmt.Errorf("agent %q has two records", r.Name)
 		}
 		seen[r.Name] = true
+		if r.Kind == KindManager {
+			if manager != "" {
+				return fmt.Errorf("two manager records (%q and %q)", manager, r.Name)
+			}
+			manager = r.Name
+		}
 	}
 	return nil
 }
@@ -247,7 +272,7 @@ func (r Record) check() error {
 		field, v string
 		ok       []string
 	}{
-		{"kind", r.Kind, []string{KindWorker, KindSpawned}},
+		{"kind", r.Kind, []string{KindWorker, KindSpawned, KindManager}},
 		{"llm_auth", r.LLMAuth, []string{LLMAuthAPIKey, LLMAuthSubscription}},
 		{"desired", r.Desired, []string{DesiredRunning, DesiredSuspended, DesiredStopped}},
 		{"next_start", r.NextStart, []string{NextContinue, NextFresh}},
@@ -256,6 +281,38 @@ func (r Record) check() error {
 		if !slices.Contains(c.ok, c.v) {
 			return fmt.Errorf("agent %q: invalid %s %q", r.Name, c.field, c.v)
 		}
+	}
+	return r.checkManagerFields()
+}
+
+// checkManagerFields keeps the manager's broad shape to the manager: the
+// whole tree as workspace, tree mounts and /dev/kvm are refused for every
+// other kind, so a damaged or forged record cannot hand them to a worker.
+// The manager's workspace is always the tree itself.
+func (r Record) checkManagerFields() error {
+	if r.Kind != KindManager {
+		switch {
+		case r.Workspace == managerWorkspace:
+			return fmt.Errorf("agent %q: only the manager's workspace is the whole tree", r.Name)
+		case len(r.TreeMounts) > 0:
+			return fmt.Errorf("agent %q: only the manager has tree mounts", r.Name)
+		case r.NestedVirt:
+			return fmt.Errorf("agent %q: only the manager has nested virtualization", r.Name)
+		}
+		return nil
+	}
+	if r.Workspace != managerWorkspace {
+		return fmt.Errorf("agent %q: the manager's workspace must be the tree itself", r.Name)
+	}
+	seen := map[string]bool{}
+	for _, m := range r.TreeMounts {
+		if !isLocalClean(m.Rel) || m.Rel == "." {
+			return fmt.Errorf("agent %q: tree mount %q is not a clean tree-relative directory below the tree", r.Name, m.Rel)
+		}
+		if seen[m.Rel] {
+			return fmt.Errorf("agent %q: tree mount %q listed twice", r.Name, m.Rel)
+		}
+		seen[m.Rel] = true
 	}
 	return nil
 }

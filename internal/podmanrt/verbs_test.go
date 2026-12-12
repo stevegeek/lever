@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ const testToken = "sk-ant-oat01-TESTSECRET"
 // fakeContainer is one container in the fake guest.
 type fakeContainer struct {
 	id, name, state string
+	exitCode        int
 	labels          map[string]string
 }
 
@@ -41,6 +43,9 @@ type fakeGuest struct {
 	// keepAfterStop leaves a stopped container in place (a removal podman
 	// claimed but did not do).
 	keepAfterRm bool
+	// resolveTo answers the in-tree resolve of a tree-relative path with
+	// another real path (a symbolic link on the way).
+	resolveTo map[string]string
 }
 
 type call struct {
@@ -104,6 +109,8 @@ func stepOf(argv []string) string {
 			return "ensure-home"
 		case strings.Contains(s, `case "$w"`):
 			return "resolve"
+		case strings.Contains(s, `[ -c "./$b" ]`):
+			return "check-char"
 		case strings.Contains(s, "lever/tickets") && strings.Contains(s, "rm -rf"):
 			return "remove-ticket"
 		}
@@ -118,7 +125,7 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		name = strings.ReplaceAll(name, `\`, "")
 		var rows []string
 		if c := g.containers[name]; c != nil {
-			b, _ := json.Marshal(map[string]any{"Id": c.id, "Names": []string{c.name}, "State": c.state, "Status": c.state, "Labels": c.labels})
+			b, _ := json.Marshal(map[string]any{"Id": c.id, "Names": []string{c.name}, "State": c.state, "Status": c.state, "ExitCode": c.exitCode, "Labels": c.labels})
 			rows = append(rows, string(b))
 		}
 		return proc.Result{Stdout: "[" + strings.Join(rows, ",") + "]"}, nil
@@ -154,12 +161,15 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		}
 		return proc.Result{}, nil
 	case "resolve":
-		return proc.Result{Stdout: argv[4] + "/" + argv[5]}, nil
+		if to, ok := g.resolveTo[argv[5]]; ok {
+			return proc.Result{Stdout: to}, nil
+		}
+		return proc.Result{Stdout: path.Join(argv[4], argv[5])}, nil
 	case "ensure-home":
 		return proc.Result{Stdout: argv[4] + "/" + argv[5] + "/home"}, nil
 	case "stage-env":
 		return proc.Result{Stdout: "/run/user/501/lever/env/" + argv[4] + ".env"}, nil
-	case "stage-start", "remove-env", "remove-home", "remove-ticket":
+	case "stage-start", "remove-env", "remove-home", "remove-ticket", "check-char":
 		return proc.Result{}, nil
 	}
 	g.t.Errorf("unexpected guest call %q", argv)

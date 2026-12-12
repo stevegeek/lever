@@ -41,8 +41,9 @@ func treePlan(tree string, want []jail.LiveMount) map[string]string {
 }
 
 // plannedMounts is what the post-start check expects of one start: the
-// workspace, the home, the start directory (read-only) and each extra mount
-// of the record, each from the source runArgv gave podman. It follows
+// workspace, the home, the start directory (read-only), the manager's tree
+// mounts, each extra mount of the record and the manager's /dev/kvm, each
+// from the source runArgv gave podman. It follows
 // runArgv's own reading of the record's mounts.
 func plannedMounts(c Config, rec Record, workspace string) ([]jail.LiveMount, error) {
 	start := startDir(c, rec.Name)
@@ -55,8 +56,20 @@ func plannedMounts(c Config, rec Record, workspace string) ([]jail.LiveMount, er
 		{Target: containerHome, Source: homeDir(c, rec.Name)},
 		{Target: containerStartDir, Source: start, ReadOnly: true},
 	}
+	trees, err := treeMountPlan(c, rec)
+	if err != nil {
+		return nil, err
+	}
+	// The manager's tree mounts: their sources lie in the tree, so treePlan
+	// also holds each to its exact path on the tree's own mount.
+	for _, m := range trees {
+		want = append(want, jail.LiveMount{Target: m.Target, Source: m.Source, ReadOnly: m.ReadOnly})
+	}
 	for _, m := range extra {
 		want = append(want, jail.LiveMount{Target: m.Target, Source: m.Source, ReadOnly: m.ReadOnly})
+	}
+	if rec.NestedVirt {
+		want = append(want, jail.LiveMount{Target: kvmDevice, Source: kvmDevice})
 	}
 	return want, nil
 }

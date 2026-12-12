@@ -327,3 +327,56 @@ func TestContainerMountsFromTree(t *testing.T) {
 		t.Fatal("a refused check reached the guest")
 	}
 }
+
+func TestCheckCharDeviceScriptWithRealShell(t *testing.T) {
+	if _, err := os.Stat("/dev/null"); err != nil {
+		t.Skip("no /dev/null")
+	}
+	d := realDir(t)
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.Symlink("/dev/null", filepath.Join(d, "link")))
+	must(os.WriteFile(filepath.Join(d, "file"), nil, 0o644))
+	must(os.Symlink("/dev", filepath.Join(d, "devlink")))
+	if res, err := runScript(t, nil, checkCharDeviceScript, "/dev/null"); err != nil {
+		t.Fatalf("/dev/null: %v (exit %d)", err, res.Code)
+	}
+	for p, code := range map[string]int{
+		filepath.Join(d, "link"):         homeExitMoved,   // the device through a link
+		filepath.Join(d, "devlink/null"): homeExitMoved,   // a link on the way
+		filepath.Join(d, "file"):         homeExitNotChar, // a regular file
+		filepath.Join(d, "missing"):      homeExitNotChar,
+		filepath.Join(d, "no/such"):      homeExitNoDir,
+	} {
+		if res, _ := runScript(t, nil, checkCharDeviceScript, p); res.Code != code {
+			t.Errorf("%s: exit %d, want %d", p, res.Code, code)
+		}
+	}
+}
+
+func TestCheckCharDeviceChecks(t *testing.T) {
+	ctx := context.Background()
+	r := codeRunner{res: proc.Result{Code: homeExitNotChar}, calls: new([]string)}
+	err := CheckCharDevice(ctx, r, "/dev/kvm")
+	if err == nil || !strings.Contains(err.Error(), "not a character device") {
+		t.Fatalf("exit 26 = %v", err)
+	}
+	if !strings.Contains((*r.calls)[0], "_ /dev/kvm") {
+		t.Fatalf("argv = %q", (*r.calls)[0])
+	}
+	for _, bad := range []string{"", "dev/kvm", "/", "/dev/../kvm", "/dev/kvm/", "/dev/k\nvm"} {
+		if err := CheckCharDevice(ctx, r, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if len(*r.calls) != 1 {
+		t.Fatal("a refused path reached the guest")
+	}
+	ok := codeRunner{res: proc.Result{}, calls: new([]string)}
+	if err := CheckCharDevice(ctx, ok, "/dev/kvm"); err != nil {
+		t.Fatalf("a character device refused: %v", err)
+	}
+}

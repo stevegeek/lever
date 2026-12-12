@@ -37,6 +37,7 @@ const (
 	homeExitMoved    = 23 // a path resolves elsewhere (a symbolic link)
 	homeExitNotOwned = 24 // not a real directory of the run user
 	homeExitLeft     = 25 // still there after the removal
+	homeExitNotChar  = 26 // not a character device
 )
 
 const (
@@ -105,6 +106,8 @@ func homeExitError(res proc.Result, err error) error {
 		return errors.New("not a real directory of the run user in the guest")
 	case homeExitLeft:
 		return errors.New("still there after the removal")
+	case homeExitNotChar:
+		return errors.New("not a character device in the guest")
 	}
 	return err
 }
@@ -154,6 +157,31 @@ func ResolveInTree(ctx context.Context, r proc.Runner, tree, rel string) (string
 		return "", fmt.Errorf("resolving %q in the tree: the jail printed an unusable path", rel)
 	}
 	return real, nil
+}
+
+// checkCharDeviceScript exits 0 when $1 is a character device reached
+// through no symbolic link: its directory resolves to itself with cd -P,
+// and the last component is not a link. $1 is an absolute clean path that
+// is not "/"; "./" keeps a name that starts with "-" from reading as an
+// option of test.
+const checkCharDeviceScript = `p=$1; d=${p%/*}; [ -n "$d" ] || d=/; b=${p##*/}; ` +
+	`cd -P -- "$d" 2>/dev/null || exit 22; [ "$(pwd -P)" = "$d" ] || exit 23; ` +
+	`[ ! -L "./$b" ] || exit 23; [ -c "./$b" ] || exit 26`
+
+// CheckCharDevice fails unless device in the guest is a character device
+// reached through no symbolic link. The error is fixed text: no guest output
+// reaches it.
+func CheckCharDevice(ctx context.Context, r proc.Runner, device string) error {
+	if err := checkGuestDir("device", device); err != nil {
+		return fmt.Errorf("checking a device: %w", err)
+	}
+	ctx, cancel := homeCtx(ctx, homeTimeout)
+	defer cancel()
+	res, err := runGuestBounded(ctx, r, "sh", "-c", checkCharDeviceScript, "_", device)
+	if err != nil {
+		return fmt.Errorf("checking device %s in the jail: %w", device, homeExitError(res, err))
+	}
+	return nil
 }
 
 // RemoveAgentHome removes homesRoot/agent, the agent's home with it, through

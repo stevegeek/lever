@@ -221,9 +221,9 @@ func (r *Runtime) newRecord(o agentrt.StartOpts, kind string) (Record, error) {
 	return rec, nil
 }
 
-// checkStartable builds rec's argv against the tree itself as the
-// workspace: every record value runArgv checks is checked before the record
-// is saved.
+// checkStartable builds rec's argv against the workspace's unresolved path
+// in the tree: every record value runArgv checks is checked before the
+// record is saved.
 func (r *Runtime) checkStartable(rec Record) error {
 	if rec.StartID == "" {
 		rec.StartID = strings.Repeat("0", 32)
@@ -237,7 +237,7 @@ func (r *Runtime) checkStartable(rec Record) error {
 	if strings.HasPrefix(rec.Model, "-") || strings.ContainsFunc(rec.Model, func(c rune) bool { return c < 0x20 || c == 0x7f }) || len(rec.Model) > 256 {
 		return fmt.Errorf("podmanrt: start %q: invalid model", rec.Name)
 	}
-	_, err := runArgv(r.c, rec, r.c.Tree, env)
+	_, err := runArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace), env)
 	return err
 }
 
@@ -262,6 +262,14 @@ func (r *Runtime) StartKind(ctx context.Context, o agentrt.StartOpts, kind strin
 	if err != nil {
 		return err
 	}
+	return r.create(ctx, rec, o.Instructions, o.Task)
+}
+
+// create saves the new record rec (refused if one exists), writes its
+// instructions and starts it in a fresh session with task. On any failure
+// the started container, if any, is removed and the record and the
+// instructions file are deleted again.
+func (r *Runtime) create(ctx context.Context, rec Record, instructions, task string) error {
 	unlock, err := r.lockAgent(ctx, rec.Name)
 	if err != nil {
 		return err
@@ -294,10 +302,10 @@ func (r *Runtime) StartKind(ctx context.Context, o agentrt.StartOpts, kind strin
 		}
 		return errors.Join(cause, r.c.Store.Remove(rec.Name), r.removeInstructions(rec.Name))
 	}
-	if err := r.writeInstructions(rec.Name, o.Instructions); err != nil {
+	if err := r.writeInstructions(rec.Name, instructions); err != nil {
 		return undo(err)
 	}
-	if err := r.launch(ctx, rec, ModeFresh, o.Task); err != nil {
+	if err := r.launch(ctx, rec, ModeFresh, task); err != nil {
 		return undo(err)
 	}
 	return nil
@@ -316,7 +324,8 @@ func (r *Runtime) ResumeTask(ctx context.Context, agent, _, task string) error {
 }
 
 // ResumeForce is Resume: a podman agent in phase error is started again by
-// a plain resume.
+// a plain resume. It stays only while agentrt.Runtime still names it; it
+// goes with that method when the broker moves to one runtime.
 func (r *Runtime) ResumeForce(ctx context.Context, agent, project string) error {
 	return r.Resume(ctx, agent, project)
 }
@@ -391,6 +400,9 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err != nil {
 		return fmt.Errorf("podmanrt: workspace of %q: %w", rec.Name, err)
 	}
+	if err := r.checkManagerPaths(ctx, rec, ws); err != nil {
+		return err
+	}
 	home, err := jail.EnsureAgentHome(ctx, r.c.Runner, homesRoot(r.c), rec.Name)
 	if err != nil {
 		return fmt.Errorf("podmanrt: %w", err)
@@ -442,6 +454,41 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err := r.checkLiveMounts(ctx, id, want); err != nil {
 		_, rmErr := r.podman(cleanupCtx(ctx), forceRmTimeout, rec.Name, "rm", "--force", "--time", "10", id)
 		return errors.Join(err, rmErr)
+	}
+	return nil
+}
+
+// ErrTreeMountMoved is a manager start refused because the tree's mount
+// point, or a directory of the manager's tree mounts, does not resolve to
+// itself in the guest: a symbolic link replaced it or a parent, so the bind
+// would land on another directory.
+var ErrTreeMountMoved = errors.New("podmanrt: a tree mount of the manager resolves elsewhere in the guest (a symbolic link on the way); the start was refused")
+
+// checkManagerPaths is the guest-side half of the manager's mount checks,
+// before podman binds anything: its workspace must resolve to the tree's
+// mount point itself, each tree mount to exactly <tree>/<rel>, and under
+// nested virtualization /dev/kvm must be a character device reached
+// through no link. A worker's record has none of these (Record.check).
+func (r *Runtime) checkManagerPaths(ctx context.Context, rec Record, ws string) error {
+	if rec.Kind != KindManager {
+		return nil
+	}
+	if ws != r.c.Tree {
+		return fmt.Errorf("%w: the workspace", ErrTreeMountMoved)
+	}
+	for _, t := range rec.TreeMounts {
+		got, err := jail.ResolveInTree(ctx, r.c.Runner, r.c.Tree, t.Rel)
+		if err != nil {
+			return fmt.Errorf("podmanrt: tree mount %q of %q: %w", t.Rel, rec.Name, err)
+		}
+		if got != path.Join(r.c.Tree, t.Rel) {
+			return fmt.Errorf("%w: %q", ErrTreeMountMoved, t.Rel)
+		}
+	}
+	if rec.NestedVirt {
+		if err := jail.CheckCharDevice(ctx, r.c.Runner, kvmDevice); err != nil {
+			return fmt.Errorf("podmanrt: nested virtualization for %q: %w", rec.Name, err)
+		}
 	}
 	return nil
 }
@@ -584,10 +631,19 @@ func (r *Runtime) Record(agent string) (Record, bool, error) {
 // migration gate; it is the migration's own write. An agent whose last step
 // failed stays on the list, and the next migration finds it adopted.
 func (r *Runtime) Adopt(rec Record, instructions string) error {
+	if rec.Kind == KindManager {
+		return fmt.Errorf("podmanrt: adopt %q: the manager is adopted with AdoptManager", rec.Name)
+	}
 	rec, err := r.prepareAdopt(rec)
 	if err != nil {
 		return err
 	}
+	return r.adopt(rec, instructions)
+}
+
+// adopt writes the prepared record rec and its instructions, then takes the
+// agent off the gate's unmoved list.
+func (r *Runtime) adopt(rec Record, instructions string) error {
 	if len(instructions) > agentrt.MaxInstructionsBytes {
 		return fmt.Errorf("podmanrt: adopt %q: instructions over %d bytes", rec.Name, agentrt.MaxInstructionsBytes)
 	}

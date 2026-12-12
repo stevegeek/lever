@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -42,6 +43,9 @@ import (
 //	LEVER_PODMANRT_IMAGE=lever.local/lever-claude-slim:amd64 \
 //	LEVER_PODMANRT_TREE_HOST=<host tree dir> LEVER_PODMANRT_TREE_GUEST=/lever \
 //	  go test -tags integration ./internal/podmanrt/ -run TestPodmanRuntimeLiveInRealGuest -v
+//
+// It then runs the manager's cases (liveManager): a manager record over
+// the whole tree with a read-only entry, its pin and a worker pin.
 //
 // It makes a podmanrt-e2e-* scratch directory in the tree, an image and
 // containers named lever-podmanrt-e2e-* / pmrte2e*--*, and a homes root
@@ -322,6 +326,182 @@ podman build --pull=never -q -t ` + image + ` "$d" >/dev/null`)
 	if got := sh("for p in " + filepath.Dir(agentHome) + " " + r.StartDir("w1") + " " + r.EnvFile("w1") + "; do [ -e $p ] && echo $p; done; true"); got != "" {
 		t.Fatalf("left after delete: %s", got)
 	}
+
+	liveManager(t, ctx, r, sh, image, project, hostScratch, scratch)
+}
+
+// liveManager drives the manager's record over the test tree: the whole tree
+// read-write, one read-only entry, its ancestor pin and a worker pin, each
+// bound by podman exactly as runArgv lists them and checked after the start.
+func liveManager(t *testing.T, ctx context.Context, r *Runtime, sh func(string) string, image, project, hostScratch, scratch string) {
+	t.Helper()
+	const name = "mgr"
+	t.Cleanup(func() {
+		_ = r.Delete(context.Background(), name, "")
+		sh(`rm -rf -- "$XDG_RUNTIME_DIR/lever/tickets/` + name + `" "$XDG_RUNTIME_DIR/lever/env/` + name + `.env"`)
+	})
+	cname := ContainerName(project, name)
+	for _, d := range []string{"kb", "notes", filepath.Join("workers", "w1")} {
+		if err := os.MkdirAll(filepath.Join(hostScratch, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	phase := func() string {
+		t.Helper()
+		agents, err := r.List(ctx, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range agents {
+			if a.Slug == name {
+				return a.Phase
+			}
+		}
+		return ""
+	}
+	waitRunning := func() {
+		t.Helper()
+		deadline := time.Now().Add(90 * time.Second)
+		for phase() != agentrt.PhaseRunning {
+			if time.Now().After(deadline) {
+				t.Fatalf("manager phase %q; container: %s", phase(),
+					sh("podman ps -a --filter name=^"+cname+"$ --format '{{.State}} {{.Status}}'; podman logs --tail 20 "+cname+" 2>&1 || true"))
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	// try runs a command in the manager's container and reports whether it
+	// succeeded.
+	try := func(cmd string) bool {
+		t.Helper()
+		return sh("podman exec "+cname+" sh -c '"+cmd+"' >/dev/null 2>&1 && echo ok || echo refused") == "ok"
+	}
+	noContainer := func() {
+		t.Helper()
+		if out := sh("podman ps -aq --filter name=^" + cname + "$"); out != "" {
+			t.Fatalf("a manager container is left: %s", out)
+		}
+	}
+
+	o := ManagerOpts{
+		Name: name, Image: image, Instructions: "manager live test", SkipRmConfirm: true,
+		Resources: agentrt.Resources{Memory: "512Mi"},
+		TreeMounts: []TreeMount{
+			{Rel: scratch + "/kb", ReadOnly: true}, // the entry
+			{Rel: scratch},                         // its ancestor pin
+			{Rel: scratch + "/workers/w1"},         // a worker pin
+		},
+	}
+	if err := r.StartManager(ctx, o, "manage"); err != nil {
+		t.Fatalf("StartManager: %v", err)
+	}
+	waitRunning()
+	ws := "/workspace/" + scratch
+	if try("touch " + ws + "/kb/x") {
+		t.Fatal("the manager wrote a read-only entry")
+	}
+	if try("mv " + ws + " " + ws + "-moved") {
+		t.Fatal("the manager renamed a pinned ancestor")
+	}
+	if try("mv " + ws + "/workers/w1 " + ws + "/workers/w1-moved") {
+		t.Fatal("the manager renamed a pinned worker directory")
+	}
+	if !try("echo hi > " + ws + "/free") {
+		t.Fatal("the manager could not write elsewhere in the workspace")
+	}
+	fi, err := os.Stat(filepath.Join(hostScratch, "free"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		t.Fatalf("a file the manager wrote is not owned by the run user on the host: %+v", fi.Sys())
+	}
+
+	// The entry replaced by a symbolic link on the host: the next start is
+	// refused before podman binds anything.
+	if err := r.Suspend(ctx, name, ""); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	kb := filepath.Join(hostScratch, "kb")
+	if err := os.Rename(kb, kb+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("kb.real", kb); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Resume(ctx, name, ""); !errors.Is(err, ErrTreeMountMoved) {
+		t.Fatalf("Resume over a linked entry = %v", err)
+	}
+	noContainer()
+	if got := phase(); got != agentrt.PhaseSuspended {
+		t.Fatalf("after a refused resume: %q", got)
+	}
+	if err := os.Remove(kb); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(kb+".real", kb); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nested virtualization: the device when the guest has one, a refusal
+	// when it does not.
+	o.NestedVirt = true
+	if err := r.Reshape(ctx, o); err != nil {
+		t.Fatalf("Reshape with nested virtualization: %v", err)
+	}
+	if sh("test -c /dev/kvm && echo yes || echo no") == "yes" {
+		if err := r.Resume(ctx, name, ""); err != nil {
+			t.Fatalf("Resume with /dev/kvm: %v", err)
+		}
+		waitRunning()
+		if !try("test -c /dev/kvm") {
+			t.Fatal("the manager does not see /dev/kvm as a character device")
+		}
+		if err := r.Suspend(ctx, name, ""); err != nil {
+			t.Fatalf("Suspend: %v", err)
+		}
+	} else {
+		if err := r.Resume(ctx, name, ""); err == nil || !strings.Contains(err.Error(), "not a character device") {
+			t.Fatalf("Resume with nested virtualization and no /dev/kvm = %v", err)
+		}
+		noContainer()
+	}
+	o.NestedVirt = false
+
+	// Suspend, resume, reshape with one more entry, resume: the new entry is
+	// read-only.
+	if err := r.Resume(ctx, name, ""); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	waitRunning()
+	if !try("touch " + ws + "/notes/x") {
+		t.Fatal("notes is not writable before the reshape")
+	}
+	o.TreeMounts = append(o.TreeMounts, TreeMount{Rel: scratch + "/notes", ReadOnly: true})
+	if err := r.Reshape(ctx, o); !errors.Is(err, ErrManagerRunning) {
+		t.Fatalf("Reshape of a running manager = %v", err)
+	}
+	if err := r.Suspend(ctx, name, ""); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if err := r.Reshape(ctx, o); err != nil {
+		t.Fatalf("Reshape: %v", err)
+	}
+	if err := r.Resume(ctx, name, ""); err != nil {
+		t.Fatalf("Resume after the reshape: %v", err)
+	}
+	waitRunning()
+	if try("touch " + ws + "/notes/y") {
+		t.Fatal("the new entry is writable after the reshape")
+	}
+	if code, exited, err := r.LastExit(ctx, name); err != nil || exited {
+		t.Fatalf("LastExit on a running manager = %d, %v, %v", code, exited, err)
+	}
+
+	if err := r.Delete(ctx, name, ""); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	noContainer()
 }
 
 func randHex(t *testing.T, n int) string {

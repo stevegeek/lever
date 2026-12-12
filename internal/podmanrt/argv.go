@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,12 @@ const (
 	startPath         = containerStartDir + "/start.json"
 	llmAuthEnv        = "LEVER_LLM_AUTH"
 )
+
+// kvmDevice is the device nested virtualization gives the manager: a bind
+// of the guest's /dev/kvm to itself, as rootless podman turns --device into
+// the same bind. It is a constant, switched by Record.NestedVirt, never a
+// path from a record or the config.
+const kvmDevice = "/dev/kvm"
 
 // defaultCPUs is the CPU limit of an agent whose record sets none (decision
 // 5 of the stage 2 plan): one agent cannot take the whole VM. "0" removes it.
@@ -168,7 +175,16 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 	if !within(workspace, c.Tree) {
 		return fail(fmt.Errorf("workspace %q is not in the tree", workspace))
 	}
+	// Only the manager's workspace is the tree itself, and the manager's is
+	// never anything else.
+	if (rec.Kind == KindManager) != (workspace == c.Tree) {
+		return fail(fmt.Errorf("workspace %q: only the manager's workspace is the whole tree", workspace))
+	}
 	if err := checkGuestHome(c.GuestHome); err != nil {
+		return fail(err)
+	}
+	trees, err := treeMountPlan(c, rec)
+	if err != nil {
 		return fail(err)
 	}
 	home, start := homeDir(c, rec.Name), startDir(c, rec.Name)
@@ -240,10 +256,65 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		"--mount", bindMount(home, containerHome, false),
 		"--mount", bindMount(start, containerStartDir, true),
 	)
+	for _, m := range trees {
+		argv = append(argv, "--mount", bindMount(m.Source, m.Target, m.ReadOnly))
+	}
 	for _, m := range extra {
 		argv = append(argv, "--mount", bindMount(m.Source, m.Target, m.ReadOnly))
 	}
+	if rec.NestedVirt {
+		argv = append(argv, "--mount", bindMount(kvmDevice, kvmDevice, false))
+	}
 	return append(argv, "--", rec.Image, "init"), nil
+}
+
+// treeMountPlan is the manager's tree mounts as binds: each <tree>/<rel>
+// over /workspace/<rel>, sorted by path so a parent comes before its child
+// (a string sort puts every path before its extensions). The source is
+// computed from the tree here and never stored. A worker's record has none
+// (Record.check). The tree, and so every source, must stay clear of the
+// homes root and the run user's runtime directory.
+func treeMountPlan(c Config, rec Record) ([]Mount, error) {
+	if rec.Kind != KindManager {
+		if len(rec.TreeMounts) > 0 {
+			return nil, fmt.Errorf("only the manager has tree mounts")
+		}
+		return nil, nil
+	}
+	// The manager mounts the whole tree read-write, with or without tree
+	// mounts: it must not reach any agent's home or start directory.
+	for _, g := range []string{homesRoot(c), "/run/user/" + c.UID} {
+		if within(c.Tree, g) || within(g, c.Tree) {
+			return nil, fmt.Errorf("the tree overlaps %s", g)
+		}
+	}
+	if len(rec.TreeMounts) == 0 {
+		return nil, nil
+	}
+	out := make([]Mount, 0, len(rec.TreeMounts))
+	for _, t := range rec.TreeMounts {
+		if !isLocalClean(t.Rel) || t.Rel == "." {
+			return nil, fmt.Errorf("tree mount %q is not a clean tree-relative directory below the tree", t.Rel)
+		}
+		m := Mount{Source: path.Join(c.Tree, t.Rel), Target: path.Join(agentrt.ContainerWorkspace, t.Rel), ReadOnly: t.ReadOnly}
+		if err := checkMountPath(m.Source); err != nil {
+			return nil, fmt.Errorf("tree mount: %w", err)
+		}
+		if err := checkMountPath(m.Target); err != nil {
+			return nil, fmt.Errorf("tree mount: %w", err)
+		}
+		if !strings.HasPrefix(m.Source, c.Tree+"/") || !strings.HasPrefix(m.Target, agentrt.ContainerWorkspace+"/") {
+			return nil, fmt.Errorf("tree mount %q leaves the tree", t.Rel)
+		}
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b Mount) int { return strings.Compare(a.Target, b.Target) })
+	for i := 1; i < len(out); i++ {
+		if out[i].Target == out[i-1].Target {
+			return nil, fmt.Errorf("two tree mounts at %q", out[i].Target)
+		}
+	}
+	return out, nil
 }
 
 func bindMount(src, dst string, ro bool) string {

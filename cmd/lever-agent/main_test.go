@@ -588,3 +588,17 @@ func TestVersionVerbs(t *testing.T) {
 		t.Fatalf("version printed %q", out)
 	}
 }
+
+// The image contract (image/contract/in-image.sh) calls both verbs with an
+// argument to learn they exist without starting anything.
+func TestInitAndHarnessTakeNoArguments(t *testing.T) {
+	for _, verb := range []string{"init", "harness"} {
+		var buf bytes.Buffer
+		if code := realMain([]string{"lever-agent", verb, "--contract-probe"}, &buf); code != 2 {
+			t.Errorf("%s: exit %d, want 2", verb, code)
+		}
+		if !strings.Contains(buf.String(), verb+": takes no arguments") {
+			t.Errorf("%s: output %q", verb, buf.String())
+		}
+	}
+}

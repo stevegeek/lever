@@ -5,7 +5,8 @@
 #
 # Args: <arch: amd64|arm64> <claude_code_version label> <tmux_version label> <git floor>
 #
-# It never runs claude: Claude Code's version is read from its package.json.
+# It runs claude only as `claude --version`, which lever-agent init runs too;
+# the version label is checked against Claude Code's package.json.
 #
 # Each check names who needs the thing. The lever side is mirrored by
 # image/contract/contract_test.go, which fails when a path or user lever's
@@ -167,6 +168,32 @@ expect_env DISABLE_AUTOUPDATER 1
 expect_env LC_ALL C.UTF-8
 for c in head tr cut date readlink grep sleep wc stat od; do need_cmd "$c" "lever's probe scripts (internal/jail)"; done
 if sleep 0.1 2>/dev/null; then ok "sleep takes fractions (the claude-ready probe polls every 0.2 s)"; else fail "sleep 0.1 fails: the claude-ready probe cannot poll"; fi
+
+echo "--- lever-agent init (a podman agent's PID 1, stage 2) and its harness"
+for v in init harness; do
+  # With an argument each verb refuses at once and starts nothing.
+  if lever-agent "$v" --contract-probe 2>&1 | grep -q "$v: takes no arguments"; then
+    ok "lever-agent $v is a known verb"
+  else
+    fail "lever-agent $v is not a known verb: the podman runtime starts agents with it"
+  fi
+done
+tmux_have=$(tmux -V 2>/dev/null | awk '{print $2}')
+if [ -n "$tmux_have" ] && ver_ge "$tmux_have" 3.2; then ok "tmux $tmux_have >= 3.2 (init's options: extended-keys, allow-passthrough)"; else fail "tmux '${tmux_have:-none}' < 3.2: init's tmux options need 3.2"; fi
+isock=lever-contract-init-$$
+if tmux -L "$isock" -f /dev/null start-server \; new-session -d -s scion -n agent true 2>/dev/null; then
+  ok "tmux starts a server and init's session with no config file, as $(id -un)"
+else
+  fail "tmux -f /dev/null start-server ; new-session -d -s scion -n agent fails as $(id -un): init exits 67"
+fi
+tmux -L "$isock" kill-server 2>/dev/null
+claude_ver=$(claude --version 2>/dev/null | head -n 1)
+case "$claude_ver" in
+  [0-9]*.[0-9]*.[0-9]*) ok "claude --version runs ($claude_ver): init writes it into ~/.claude.json" ;;
+  *) fail "claude --version printed '$claude_ver', not a version: init cannot write the version keys" ;;
+esac
+# /etc/claude-code writable and /home/scion owned by uid 1000 are checked
+# above; init needs both as well (boot, first-run state).
 
 echo "--- end to end: the claude-ready hook in a scion-shaped tmux session"
 sock=lever-contract-$$

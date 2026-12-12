@@ -59,6 +59,10 @@ func TestInImageCoversLever(t *testing.T) {
 		"list-panes -t scion:agent",
 		"sciontool version",
 		"tmux -V",
+		`lever-agent "$v" --contract-probe`,
+		"for v in init harness; do",
+		"start-server \\; new-session -d -s scion -n agent",
+		"claude --version",
 	}
 	for _, w := range want {
 		if !strings.Contains(script, w) {

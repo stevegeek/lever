@@ -441,20 +441,18 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A podman agent's events are in the broker's event log, attributed to
-	// its current record id; an unread read moves the caller's cursor.
+	// its record id; an unread read moves the caller's cursor. A deleted
+	// agent's last record is still read (see listedEvents).
 	if b.eventLogFor(subject) {
-		_, events, err := b.loggedEvents(subject, caller, !req.All)
+		events, err := b.listedEvents(subject, caller, !req.All)
 		if err != nil {
 			b.audit("msg", caller, "error", "list "+subject+": "+err.Error())
 			http.Error(w, "inbox unavailable", http.StatusBadGateway)
 			return
 		}
-		if n := len(events) - maxLoggedEventsAnswer; n > 0 {
-			events = events[n:]
-		}
 		b.audit("msg", caller, "allow", "list "+subject)
 		for i, e := range events {
-			events[i] = agentrt.WorkerReported(e)
+			events[i] = workerReportedEvent(e)
 		}
 		writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: events})
 		return
@@ -489,8 +487,55 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 }
 
 // maxLoggedEventsAnswer bounds the event log events of one /msg/list
-// answer: the newest are kept.
+// answer: an unread read answers the oldest unread ones (the rest stay
+// unread), any other read the newest.
 const maxLoggedEventsAnswer = 200
+
+// listedEvents are subject's logged events for reader. The record subject
+// last had before this one (the one its newest DELETED names) is read too,
+// so a deleted or recycled agent's last events, its DELETED among them,
+// still reach a reader: an unread read answers that record's unread events
+// before the current record's; any other read answers the current record's,
+// or the old record's when there is no current one.
+func (b *Broker) listedEvents(subject, reader string, unread bool) ([]agentrt.Event, error) {
+	id, _, _ := b.activity.Record(subject)
+	old, err := b.events.LastDeleted(subject)
+	if err != nil {
+		return nil, err
+	}
+	if old == id {
+		old = ""
+	}
+	if !unread {
+		if id == "" {
+			id = old
+		}
+		return b.events.ForLimit(id, reader, false, maxLoggedEventsAnswer)
+	}
+	events, err := b.events.ForLimit(old, reader, true, maxLoggedEventsAnswer)
+	if err != nil {
+		return nil, err
+	}
+	if left := maxLoggedEventsAnswer - len(events); left > 0 && id != "" {
+		more, err := b.events.ForLimit(id, reader, true, left)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, more...)
+	}
+	return events, nil
+}
+
+// workerReportedEvent marks an event the agent reported as its own text
+// (agentrt.WorkerReported). Lever's own events (DELETED, ERROR,
+// DELIVERY_FAILED and the like, source lever) are Lever's statements and
+// are left unmarked.
+func workerReportedEvent(e agentrt.Event) agentrt.Event {
+	if src, _ := e["source"].(string); src == EventSourceLever {
+		return e
+	}
+	return agentrt.WorkerReported(e)
+}
 
 // managerMayReach reports whether the manager may message, drive or read
 // the inbox of name: a config worker, or a spawned agent the manager spawned

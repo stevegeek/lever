@@ -751,7 +751,12 @@ type MigrateReport struct {
 // MigratedAgent is one agent moved off scion: its conversation backup's id
 // ("" when there was nothing to save) and its next start, "continue" or
 // "fresh".
-type MigratedAgent struct{ Name, Backup, NextStart string }
+type MigratedAgent struct {
+	Name, Backup, NextStart string
+	// BackupSkipped: moved without a backup, as the operator asked
+	// (`lever up --move-without-backup`).
+	BackupSkipped bool
+}
 
 // MigrateFailure is an agent not moved, the step where it stopped, and why.
 type MigrateFailure struct{ Name, Step, Error string }
@@ -760,10 +765,11 @@ type MigrateFailure struct{ Name, Step, Error string }
 // backup may take minutes.
 const migrateAgentsTimeout = 2 * time.Hour
 
-// migrateAgents runs the migrate-agents step. Any agent the broker could not
-// move fails the step, naming each: the migration keeps every worker verb
-// refused until it is done, and the next apply continues where this one
-// stopped.
+// migrateAgents runs the migrate-agents step. An agent the broker could not
+// move is a warning, naming it, the step it stopped at and what to do: it
+// stays refused (the gate is per agent) and the bring-up goes on, so one
+// agent never keeps the manager down. The next apply continues where this
+// one stopped. Only a gate that could not be written fails the step.
 func (r *run) migrateAgents(ctx context.Context) error {
 	if r.d.MigrateAgents == nil {
 		// Not wired (tests, a caller with no operator socket): the gate stays
@@ -779,7 +785,10 @@ func (r *run) migrateAgents(ctx context.Context) error {
 	}
 	for _, m := range rep.Migrated {
 		backup := "nothing to back up"
-		if m.Backup != "" {
+		switch {
+		case m.BackupSkipped:
+			backup = "its conversation was not backed up, as asked"
+		case m.Backup != "":
 			backup = "conversation backed up as " + m.Backup
 		}
 		r.d.Log("lever: moved %s off scion (%s); it is not running, and its next start is %s", m.Name, backup, m.NextStart)
@@ -789,18 +798,23 @@ func (r *run) migrateAgents(ctx context.Context) error {
 			r.d.Log("lever: warning: the hub holds a record lever does not know %s; it was left alone", name)
 			continue
 		}
-		r.d.Log("lever: warning: the hub holds a record lever does not know (%s); it was left alone. Remove it with `lever worker purge --orphan %s` if it is not yours", name, name)
+		r.d.Log("lever: warning: the hub holds a record lever does not know (%s); it was left alone. Remove it with `lever worker purge %s --orphan --force` if it is not yours", name, name)
 	}
-	if len(rep.Failed) > 0 {
-		parts := make([]string, 0, len(rep.Failed))
-		for _, f := range rep.Failed {
-			who := f.Name
-			if who == "" {
-				who = "(the gate)"
-			}
-			parts = append(parts, fmt.Sprintf("%s at %s: %s", who, f.Step, f.Error))
+	failed := 0
+	for _, f := range rep.Failed {
+		if f.Name == "" {
+			return fmt.Errorf("the move of the agents off scion could not record its end (%s: %s); run `lever up` again", f.Step, f.Error)
 		}
-		return fmt.Errorf("the move of the agents off scion did not finish; the agents it names stay refused (every other agent works). Fix what each names, then run `lever up` again (it continues where this stopped): %s", strings.Join(parts, "; "))
+		failed++
+		hint := "fix what it names, then run `lever up` again (it continues where this stopped)"
+		if f.Step == "backup" {
+			hint += "; to move it without a backup of its conversation, run `lever up --move-without-backup " + f.Name + "`"
+		}
+		r.d.Log("lever: warning: %s was not moved off scion (at %s: %s); it stays refused until it is, and every other agent works. To finish it, %s", f.Name, f.Step, f.Error, hint)
+	}
+	if failed > 0 {
+		progress.From(ctx).Note(fmt.Sprintf("%d moved, %d not moved", len(rep.Migrated), failed))
+		return nil
 	}
 	if !rep.Done {
 		return errors.New("the broker did not finish the move of the agents off scion; run `lever up` again")

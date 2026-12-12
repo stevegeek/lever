@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -94,7 +95,7 @@ func TestNextActivity(t *testing.T) {
 		idle    = agentrt.ActivityIdle
 		working = agentrt.ActivityWorking
 		waiting = agentrt.ActivityWaitingForInput
-		blocked = activityBlocked
+		blocked = agentrt.ActivityBlocked
 		done    = agentrt.ActivityCompleted
 	)
 	curs := []string{"", idle, working, waiting, blocked, done}
@@ -341,18 +342,159 @@ func TestOperatorEventsReadTheEventLog(t *testing.T) {
 
 func TestLogCrashes(t *testing.T) {
 	b, _, _, _ := statusBroker(t)
-	pass := func(phase string) {
-		b.logCrashes([]agentrt.Agent{{Slug: "assistant", Phase: phase}, {Slug: "scratch", Phase: phase}})
+	pass := func(phase, status string) {
+		b.logCrashes([]agentrt.Agent{{Slug: "assistant", Phase: phase}, {Slug: "scratch", Phase: phase, ContainerStatus: status}})
 	}
-	pass(agentrt.PhaseError) // the first pass only records
-	pass(agentrt.PhaseRunning)
-	pass(agentrt.PhaseError)
-	pass(agentrt.PhaseError)
+	// The first pass logs an agent already in error: it stopped while the
+	// broker was down.
+	pass(agentrt.PhaseError, "Exited (1) 3 minutes ago")
+	pass(agentrt.PhaseRunning, "Up")
+	pass(agentrt.PhaseError, "Exited (0) 1 second ago")
+	pass(agentrt.PhaseError, "Exited (0) 1 second ago")
 	events, err := b.events.For("rec-scratch", "", false)
-	if err != nil || len(events) != 1 || events[0]["status"] != EventError || events[0]["source"] != EventSourceLever {
+	if err != nil || len(events) != 2 || events[0]["status"] != EventError || events[0]["source"] != EventSourceLever {
 		t.Fatalf("events %+v: %v", events, err)
+	}
+	if events[0]["message"] != "the agent's container stopped with an error (exit status 1)" ||
+		events[1]["message"] != "the agent's container stopped while it should be running: Claude exited (status 0)" {
+		t.Fatalf("messages %q, %q", events[0]["message"], events[1]["message"])
+	}
+	// A broker started again with the agent still in error, its ERROR
+	// already logged, logs no second one.
+	b.agentWatch.phases = nil
+	pass(agentrt.PhaseError, "Exited (0) 1 second ago")
+	if events, _ := b.events.For("rec-scratch", "", false); len(events) != 2 {
+		t.Fatalf("a restart logged again: %+v", events)
 	}
 	if !b.agentLoopEnabled() {
 		t.Fatal("the agents loop must run for the event log")
+	}
+}
+
+func TestCrashMessage(t *testing.T) {
+	for status, want := range map[string]string{
+		"":                         "the agent's container stopped while it should be running",
+		"Created":                  "the agent's container stopped while it should be running",
+		"Exited (0) 2 seconds ago": "the agent's container stopped while it should be running: Claude exited (status 0)",
+		"Exited (137) 1 hour ago":  "the agent's container stopped with an error (exit status 137)",
+	} {
+		if got := crashMessage(status); got != want {
+			t.Errorf("%q: %q", status, got)
+		}
+	}
+}
+
+// A deleted agent's last events, its DELETED among them, are still read:
+// msg list reads its last record before answering nothing, and a watch
+// answers them before Gone.
+func TestDeletedAgentsLastEventsAreRead(t *testing.T) {
+	b, act, _, _ := statusBroker(t)
+	b.clock = time.Now
+	_ = act.ReportActivity("scratch", agentrt.ActivityWorking, time.Now())
+	rec := callOperator(t, b, "POST", PathOperatorWorkerEvents, `{"worker":"scratch"}`)
+	var start WorkerEventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &start); err != nil || start.Gone {
+		t.Fatalf("start %d %s", rec.Code, rec.Body.String())
+	}
+	postStatus(t, b, `{"status":"task_completed","message":"all done"}`, "scratch")
+	// What purgeRecord does: DELETED under the old id, then no record.
+	b.logAgentEvent(AgentEvent{AgentID: "rec-scratch", Agent: "scratch", Status: EventDeleted, Message: "destroyed", Source: EventSourceLever})
+	act.mu.Lock()
+	delete(act.ids, "scratch")
+	act.mu.Unlock()
+
+	list := func(body string) []agentrt.Event {
+		t.Helper()
+		rec := callWorker(t, b, "/msg/list", body, "manager")
+		var out wire.MsgListResponse[agentrt.Event]
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
+		}
+		return out.Events
+	}
+	got := list(`{"worker":"scratch"}`)
+	if len(got) != 2 || got[0]["status"] != EventCompleted || got[1]["status"] != EventDeleted {
+		t.Fatalf("unread after the delete: %+v", got)
+	}
+	// Lever's own event is not marked as the worker's; the worker's is.
+	if got[1]["message"] != "destroyed" || got[0]["message"] != "worker-reported: all done" {
+		t.Fatalf("marking: %q, %q", got[0]["message"], got[1]["message"])
+	}
+	if got := list(`{"worker":"scratch"}`); len(got) != 0 {
+		t.Fatalf("unread again: %+v", got)
+	}
+	if got := list(`{"worker":"scratch","all":true}`); len(got) != 2 {
+		t.Fatalf("all: %+v", got)
+	}
+
+	rec = callOperator(t, b, "POST", PathOperatorWorkerEvents, fmt.Sprintf(`{"worker":"scratch","cursor":%q}`, start.Cursor))
+	var w1 WorkerEventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &w1); err != nil || w1.Gone || len(w1.Events) != 2 {
+		t.Fatalf("watch after the delete: %s", rec.Body.String())
+	}
+	rec = callOperator(t, b, "POST", PathOperatorWorkerEvents, fmt.Sprintf(`{"worker":"scratch","cursor":%q}`, w1.Cursor))
+	var w2 WorkerEventsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &w2); err != nil || !w2.Gone || len(w2.Events) != 0 {
+		t.Fatalf("watch once read: %s", rec.Body.String())
+	}
+
+	// Recycled: a new record. Its unread read still answers the old
+	// record's unread events first.
+	b.logAgentEvent(AgentEvent{AgentID: "rec-scratch", Agent: "scratch", Status: EventError, Message: "late", Source: EventSourceLever})
+	act.mu.Lock()
+	act.ids["scratch"] = "rec-new"
+	act.mu.Unlock()
+	_ = b.events.Append(AgentEvent{AgentID: "rec-new", Agent: "scratch", Status: EventIdle, Source: EventSourceTool})
+	if got := list(`{"worker":"scratch"}`); len(got) != 2 || got[0]["agentId"] != "rec-scratch" || got[1]["agentId"] != "rec-new" {
+		t.Fatalf("after a recycle: %+v", got)
+	}
+	if got := list(`{"worker":"scratch","all":true}`); len(got) != 1 || got[0]["agentId"] != "rec-new" {
+		t.Fatalf("all after a recycle: %+v", got)
+	}
+}
+
+// One agent's logged changes are capped per minute and in bytes an hour,
+// so it cannot flush the shared log; the activity is still stored.
+func TestStatusEventLogCap(t *testing.T) {
+	b, act, audit, now := statusBroker(t)
+	_ = act.ReportActivity("scratch", agentrt.ActivityWorking, *now)
+	for i := 0; i < 10; i++ {
+		st := "blocked"
+		if i%2 == 1 {
+			st = "idle"
+		}
+		if rec := postStatus(t, b, `{"status":"`+st+`","message":"m"}`, "scratch"); rec.Code != http.StatusNoContent {
+			t.Fatalf("%d: %d", i, rec.Code)
+		}
+	}
+	events, _ := b.events.For("rec-scratch", "", false)
+	if len(events) != statusLogRate {
+		t.Fatalf("logged %d events in a minute, want %d", len(events), statusLogRate)
+	}
+	if act.activity["scratch"] != agentrt.ActivityIdle {
+		t.Fatalf("activity not stored: %q", act.activity["scratch"])
+	}
+	if !strings.Contains(audit.String(), "event not logged") {
+		t.Fatalf("audit:\n%s", audit)
+	}
+	// The byte cap: long messages, a minute apart, stop well before an hour.
+	big := strings.Repeat("x", maxEventMessage)
+	n := 0
+	for i := 0; i < 40; i++ {
+		*now = now.Add(time.Minute + time.Second)
+		st := "blocked"
+		if i%2 == 1 {
+			st = "idle"
+		}
+		postStatus(t, b, `{"status":"`+st+`","message":"`+big+`"}`, "scratch")
+	}
+	events, _ = b.events.For("rec-scratch", "", false)
+	for _, e := range events {
+		if len(e["message"].(string)) > 100 {
+			n++
+		}
+	}
+	if n == 0 || n > statusLogBytesPerHour/maxEventMessage {
+		t.Fatalf("logged %d long events in under an hour, cap %d", n, statusLogBytesPerHour/maxEventMessage)
 	}
 }

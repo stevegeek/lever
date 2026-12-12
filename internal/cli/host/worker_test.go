@@ -88,7 +88,7 @@ func TestWorkerPurgeRefusesBeforeTheBroker(t *testing.T) {
 func TestWorkerPurgeOrphan(t *testing.T) {
 	dir := msgDir(t)
 	t.Chdir(dir)
-	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorWorkerPurge: {body: `{"worker":"ghost","was":"running","ticket_left":true}`}})
+	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorWorkerPurge: {body: `{"worker":"ghost","was":"running"}`}})
 	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "worker", "purge", "ghost", "--orphan", "--force", "--json")
 	if err != nil {
 		t.Fatalf("purge: %v", err)
@@ -97,7 +97,7 @@ func TestWorkerPurgeOrphan(t *testing.T) {
 		t.Fatalf("request %+v", got)
 	}
 	var res workerPurgeResult
-	if json.Unmarshal([]byte(strings.TrimSpace(out)), &res) != nil || !res.OK || res.Was != "running" || !res.TicketLeft {
+	if json.Unmarshal([]byte(strings.TrimSpace(out)), &res) != nil || !res.OK || res.Was != "running" {
 		t.Fatalf("json %q", out)
 	}
 }

@@ -40,9 +40,24 @@ func failingLister(err error) func(context.Context, string) ([]agentrt.Agent, er
 // checkLegacyAgents fails while the hub still holds a record of anything but
 // the manager, or while the agents' move off scion is pending: workers and
 // spawned agents run on podman, and until `lever up` moves an agent its
-// verbs are refused.
-func checkLegacyAgents(ctx context.Context, project, manager string, hubList func(context.Context, string) ([]agentrt.Agent, error), pending func() (bool, error)) checkResult {
+// verbs are refused. unmoved names the agents the move has still to finish;
+// each is named first, since `lever up` warns about them and goes on.
+func checkLegacyAgents(ctx context.Context, project, manager string, hubList func(context.Context, string) ([]agentrt.Agent, error), pending func() (bool, error), unmoved func() ([]string, error)) checkResult {
 	const check = "agents moved off scion"
+	if unmoved != nil {
+		names, err := unmoved()
+		if err != nil {
+			return checkResult{check, false, "the agent records cannot be read: " + firstLine(err.Error()), "check the state directory's runtime/agents.json"}
+		}
+		if len(names) > 0 {
+			quoted := make([]string, 0, len(names))
+			for _, n := range names {
+				quoted = append(quoted, agentrt.BoundedQuote(n))
+			}
+			return checkResult{check, false, fmt.Sprintf("%d agent(s) not yet moved off scion, each refused until it is: %s", len(names), strings.Join(quoted, ", ")),
+				"run `lever up`: it moves them and warns, naming why, about each it cannot; for one whose conversation backup keeps failing, `lever up --move-without-backup NAME` moves it without that backup"}
+		}
+	}
 	if hubList == nil {
 		return checkResult{check, true, "not checked", ""}
 	}
@@ -58,7 +73,7 @@ func checkLegacyAgents(ctx context.Context, project, manager string, hubList fun
 	}
 	if len(left) > 0 {
 		return checkResult{check, false, fmt.Sprintf("the hub still holds %d record(s) besides the manager: %s", len(left), strings.Join(left, ", ")),
-			"run `lever up`: it moves every worker and spawned agent to Lever's own runtime, keeping its home and conversation; a record lever does not know is named there and left for `lever worker purge --orphan`"}
+			"run `lever up`: it moves every worker and spawned agent to Lever's own runtime, keeping its home and conversation; a record lever does not know is named there and left for `lever worker purge NAME --orphan --force`"}
 	}
 	if pending != nil {
 		p, err := pending()

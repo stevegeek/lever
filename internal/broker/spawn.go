@@ -881,15 +881,12 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 	}
 	// 5.
 	if phase != "" {
-		ticketErr, err := b.purgeRecord(ctx, rec.Name, "destroyed")
+		err := b.purgeRecord(ctx, rec.Name, "destroyed")
 		if err == nil {
 			b.sessionsHomeReset(rec.Name)
 		}
 		if err != nil {
 			return stop(http.StatusBadGateway, ReasonRuntimeError, fmt.Errorf("the record of %s was not deleted, or its delete was not confirmed (%v); its authority is cut and it is kept as being destroyed: run destroy again", rec.Name, err))
-		}
-		if ticketErr != nil {
-			res.Warnings = append(res.Warnings, "removing the staged ticket: "+ticketErr.Error())
 		}
 	}
 	// 6.

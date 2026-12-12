@@ -284,18 +284,6 @@ func TestWorkerRecycle_purgeFailureKeepsRecordAndStartsNothing(t *testing.T) {
 	}
 }
 
-func TestWorkerRecycle_ticketRemovalFailureStillStarts(t *testing.T) {
-	b, rt, audit, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
-	rt.ticketErr = errors.New("rm failed")
-	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
-	if rec.Code != http.StatusOK || len(rt.started) != 1 {
-		t.Fatalf("status = %d, started %d", rec.Code, len(rt.started))
-	}
-	if !strings.Contains(audit.String(), "removing the staged ticket: rm failed") {
-		t.Fatalf("audit:\n%s", audit.String())
-	}
-}
-
 func TestWorkerRecycle_badTaskOrInstructionsDeleteNothing(t *testing.T) {
 	b, rt, _, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	if rec := callWorker(t, b, "/worker/recycle", `{"worker":"worker","task":"--model=x"}`, "test-manager"); rec.Code != http.StatusBadRequest {

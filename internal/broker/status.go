@@ -34,6 +34,14 @@ const (
 	statusToolEvery = 5 * time.Second
 	// statusDenyAuditEvery spaces the audit lines of one CN over the limit.
 	statusDenyAuditEvery = time.Minute
+	// statusLogRate is the changes a minute an agent may add to the event
+	// log, and statusLogBytesPerHour the message bytes an hour: the log is
+	// shared and rotates by size, so with no cap one agent could flush every
+	// other agent's COMPLETED and ERROR events out of it. A change over
+	// either cap is still stored as the agent's activity; only its event is
+	// not logged.
+	statusLogRate         = 4
+	statusLogBytesPerHour = 16 << 10
 )
 
 // statusState is the route's own state.
@@ -45,6 +53,47 @@ type statusState struct {
 	rate     *rateWindow
 	toolAt   map[string]time.Time
 	deniedAt map[string]time.Time
+
+	logRate   *rateWindow
+	logBytes  map[string]*byteWindow
+	logDenied map[string]time.Time
+}
+
+// byteWindow counts bytes in an hour from start.
+type byteWindow struct {
+	start time.Time
+	n     int
+}
+
+// allowLog counts one logged event of n message bytes by cn. Over a cap,
+// audit says whether this refusal gets an audit line.
+func (s *statusState) allowLog(cn string, n int, now time.Time) (ok, audit bool) {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	if s.logRate == nil {
+		s.logRate = newRateWindow(statusLogRate)
+		s.logBytes = map[string]*byteWindow{}
+		s.logDenied = map[string]time.Time{}
+	}
+	for k, w := range s.logBytes {
+		if now.Sub(w.start) >= time.Hour || now.Before(w.start) {
+			delete(s.logBytes, k)
+		}
+	}
+	w := s.logBytes[cn]
+	if w == nil {
+		w = &byteWindow{start: now}
+		s.logBytes[cn] = w
+	}
+	if w.n+n <= statusLogBytesPerHour && s.logRate.allow(cn, now) {
+		w.n += n
+		return true, false
+	}
+	if last, ok := s.logDenied[cn]; ok && now.Sub(last) < statusDenyAuditEvery && !now.Before(last) {
+		return false, false
+	}
+	s.logDenied[cn] = now
+	return false, true
 }
 
 // allowTool reports whether cn's tool heartbeat at now does any work.
@@ -92,7 +141,7 @@ func (s *statusState) allow(cn string, now time.Time) (ok, audit bool) {
 func nextActivity(cur string, in wire.StatusReport) (next string, logged bool) {
 	switch in.Status {
 	case wire.StatusBlocked:
-		next = activityBlocked
+		next = agentrt.ActivityBlocked
 	case wire.StatusAskUser:
 		next = agentrt.ActivityWaitingForInput
 	case wire.StatusTaskCompleted:
@@ -110,22 +159,19 @@ func nextActivity(cur string, in wire.StatusReport) (next string, logged bool) {
 		return agentrt.ActivityIdle, false
 	case wire.StatusEventStop:
 		switch cur {
-		case agentrt.ActivityCompleted, activityBlocked, agentrt.ActivityWaitingForInput:
+		case agentrt.ActivityCompleted, agentrt.ActivityBlocked, agentrt.ActivityWaitingForInput:
 			return cur, false
 		}
 		return agentrt.ActivityIdle, false
 	case wire.StatusEventNotification:
 		switch cur {
-		case agentrt.ActivityCompleted, activityBlocked:
+		case agentrt.ActivityCompleted, agentrt.ActivityBlocked:
 			return cur, false
 		}
 		return agentrt.ActivityWaitingForInput, false
 	}
 	return cur, false
 }
-
-// activityBlocked is the activity of a blocked report.
-const activityBlocked = "blocked"
 
 // handleAgentStatus is POST PathAgentStatus. The agent is the certificate's
 // CN, never the body. Status is a hint: it drives display and idle_suspend,
@@ -195,8 +241,12 @@ func (b *Broker) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if logged {
 		b.audit("status", caller, "allow", "report "+rep.Status)
-		b.logAgentEvent(AgentEvent{AgentID: id, Agent: caller, CreatedAt: now,
-			Status: strings.ToUpper(next), Message: rep.Message, Source: EventSourceTool})
+		if ok, audit := b.status.allowLog(caller, min(len(rep.Message), maxEventMessage), now); ok {
+			b.logAgentEvent(AgentEvent{AgentID: id, Agent: caller, CreatedAt: now,
+				Status: strings.ToUpper(next), Message: rep.Message, Source: EventSourceTool})
+		} else if audit {
+			b.audit("status", caller, "deny", "event not logged: over the event log's per-agent cap (further ones this minute are not audited)")
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

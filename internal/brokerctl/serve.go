@@ -379,6 +379,14 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
 	if pr != nil {
+		// No broker serves a start yet, so any env file in the guest was
+		// left by one that stopped between a start's staging and its
+		// removal: it holds the subscription token, so it goes now.
+		sweepCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := pr.SweepEnvFiles(sweepCtx); err != nil {
+			slog.Warn("leftover agent env files not swept", "err", err)
+		}
+		cancel()
 		// The migration gate, per agent: no verb on an agent until its home
 		// has moved off scion (d.Migration records who waits).
 		d.MigrationPending = pr.MigrationPending
@@ -401,9 +409,21 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// off scion, once, and then opens the gate.
 		d.Migration = migrationConfig(app, st, jr, sc, pr, jailMount, version)
 	}
-	// The remote proxy's pane capture, for the manager as for any agent.
+	// The remote proxy's pane capture, for the manager as for any agent: a
+	// podman agent's container by the id its labels resolve, never by name.
 	d.CapturePane = func(ctx context.Context, agent string, rows int) (string, error) {
-		return jail.AgentProbe{R: jr}.CapturePane(ctx, jail.ContainerName(filepath.Base(jailMount), agent), rows)
+		ref := jail.ContainerName(filepath.Base(jailMount), agent)
+		if agent != app.Name {
+			if pr == nil {
+				return "", ErrWorkersOff
+			}
+			id, err := pr.LiveContainer(ctx, agent)
+			if err != nil {
+				return "", err
+			}
+			ref = id
+		}
+		return jail.AgentProbe{R: jr}.CapturePane(ctx, ref, rows)
 	}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))

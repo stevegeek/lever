@@ -21,7 +21,6 @@ func newWorkerCmd() *cobra.Command {
 type workerPurgeResult struct {
 	workerVerbResult
 	Was           string `json:"was,omitempty"`
-	TicketLeft    bool   `json:"ticket_left,omitempty"`
 	CutoffUnsaved bool   `json:"cutoff_unsaved,omitempty"`
 }
 
@@ -76,13 +75,10 @@ func newWorkerPurgeCmd() *cobra.Command {
 			} else if err != nil {
 				return fail(err, "", 1)
 			}
-			res.OK, res.Was, res.TicketLeft, res.CutoffUnsaved = true, safeToken(resp.Was), resp.TicketLeft, resp.CutoffUnsaved
+			res.OK, res.Was, res.CutoffUnsaved = true, safeToken(resp.Was), resp.CutoffUnsaved
 			if asJSON {
 				printJSONLine(cmd, res)
 				return nil
-			}
-			if resp.TicketLeft {
-				cmd.PrintErrf("lever: warning: the staged ticket of %q was not removed (see the broker log); its next start stages a fresh one\n", name)
 			}
 			if resp.CutoffUnsaved {
 				cmd.PrintErrf("lever: warning: the certificate cutoff for %q was not saved (see the broker log): it holds until the broker restarts\n", name)

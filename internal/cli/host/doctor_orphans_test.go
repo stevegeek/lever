@@ -23,8 +23,8 @@ func TestCheckOrphanRecords(t *testing.T) {
 		{"no list", nil, false, []string{"not checked"}},
 		{"list fails", func(context.Context, string) ([]agentrt.Agent, error) { return nil, errors.New("hub down\nmore") }, false, []string{"not checked", "hub down"}},
 		{"orphans", list(agentrt.Agent{Slug: "assistant"}, agentrt.Agent{Slug: "zed", Phase: "stopped"}, agentrt.Agent{Slug: "old", Phase: "running"}), true,
-			[]string{"old (running), zed (stopped)", "max_running_workers"}},
-		{"an unnamed one", list(agentrt.Agent{Slug: "Bad\x1b[2J"}), true, []string{"1 hub record(s)", "whose name is not an agent name"}},
+			[]string{"agent record(s) that are neither", "old (running), zed (stopped)", "max_running_workers"}},
+		{"an unnamed one", list(agentrt.Agent{Slug: "Bad\x1b[2J"}), true, []string{"1 agent record(s)", "whose name is not an agent name"}},
 		{"named and unnamed", list(agentrt.Agent{Slug: "old"}, agentrt.Agent{Slug: "Bad"}), true, []string{"old (", "and 1 whose name is not an agent name"}},
 	} {
 		r := checkOrphanRecords(context.Background(), "/lever", "assistant", []string{"scratch"}, tc.list)

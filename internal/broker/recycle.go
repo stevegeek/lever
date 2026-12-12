@@ -13,26 +13,27 @@ import (
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// WorkerPurger deletes a worker's record, then its staged guest ticket;
-// never its workspace. err means nothing was done; ticketErr is a ticket
-// removal that failed after the record was gone.
+// WorkerPurger deletes a worker's record with its container, home and
+// staged ticket; never its workspace. An error may come after some of it
+// is gone (the container and home go before the record): the record is
+// kept until the rest is, so the purge is run again to finish.
 type WorkerPurger interface {
-	PurgeWorker(ctx context.Context, worker string) (ticketErr, err error)
+	PurgeWorker(ctx context.Context, worker string) error
 }
 
 // purgeRecord deletes name's record through the purger and, once it is
 // gone, logs DELETED for the record it was, with why. The record's id is
 // read first: after the delete there is none to name.
-func (b *Broker) purgeRecord(ctx context.Context, name, why string) (ticketErr, err error) {
+func (b *Broker) purgeRecord(ctx context.Context, name, why string) error {
 	id := ""
 	if b.eventLogFor(name) {
 		id, _, _ = b.activity.Record(name)
 	}
-	ticketErr, err = b.purger.PurgeWorker(ctx, name)
+	err := b.purger.PurgeWorker(ctx, name)
 	if err == nil && id != "" {
 		b.logAgentEvent(AgentEvent{AgentID: id, Agent: name, Status: EventDeleted, Message: why, Source: EventSourceLever})
 	}
-	return ticketErr, err
+	return err
 }
 
 // recycleRateLimit is per worker per minute: far above real use, and it keeps
@@ -202,7 +203,7 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 	if phase == "" {
 		b.audit("worker", actor, "allow", verb+": no record, starting fresh; "+preview)
 	} else {
-		ticketErr, err := b.purgeRecord(ctx, spec.Name, "recycled: the record was deleted for a fresh start")
+		err := b.purgeRecord(ctx, spec.Name, "recycled: the record was deleted for a fresh start")
 		if err == nil {
 			b.sessionsHomeReset(spec.Name)
 		}
@@ -215,10 +216,6 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 			}
 			refuse(w, ReasonRuntimeError, "runtime error: the record of worker "+spec.Name+" was not deleted, or its delete was not confirmed; nothing was started. "+check, http.StatusBadGateway)
 			return
-		}
-		if ticketErr != nil {
-			// The start stages a fresh ticket over what is left.
-			b.audit("worker", actor, "error", verb+": removing the staged ticket: "+ticketErr.Error())
 		}
 		// Before the fresh start enrols: its leaf is issued after the cutoff.
 		if err := b.Supersede(spec.Name); err != nil {

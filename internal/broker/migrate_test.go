@@ -106,7 +106,8 @@ func (f *fakeWorld) Delete(_ context.Context, agent, _ string) error {
 
 func (f *fakeWorld) config() *MigrationConfig {
 	return &MigrationConfig{
-		Legacy: f,
+		Legacy:       f,
+		DefaultImage: "lever.local/default:1",
 		Backup: func(_ context.Context, agent string) (string, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -165,7 +166,16 @@ func (f *fakeWorld) config() *MigrationConfig {
 				return errors.New("exists")
 			}
 			f.records[a.Opts.Worker] = a
-			f.unmoved = slices.DeleteFunc(f.unmoved, func(n string) bool { return n == a.Opts.Worker })
+			return nil
+		},
+		Release: func(agent string) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.calls = append(f.calls, "release "+agent)
+			if f.fail("release") {
+				return errInjected
+			}
+			f.unmoved = slices.DeleteFunc(f.unmoved, func(n string) bool { return n == agent })
 			return nil
 		},
 		Begin: func(names []string) error {
@@ -178,12 +188,7 @@ func (f *fakeWorld) config() *MigrationConfig {
 			if f.done {
 				return nil
 			}
-			f.begun, f.unmoved = true, nil
-			for _, n := range names {
-				if _, ok := f.records[n]; !ok {
-					f.unmoved = append(f.unmoved, n)
-				}
-			}
+			f.begun, f.unmoved = true, slices.Clone(names)
 			return nil
 		},
 		Adopted: func(agent string) (string, bool, error) {
@@ -256,7 +261,7 @@ func runMigrate(t *testing.T, b *Broker) MigrateReport {
 // Each step's failure leaves a state the next run continues from: fail each
 // step once, check what is left, then run again to the end.
 func TestMigrateEveryPrefixThenContinue(t *testing.T) {
-	for _, step := range []string{"check", "suspend", "backup", "move", "adopt", "delete", "unconfirmed", "gate"} {
+	for _, step := range []string{"check", "suspend", "backup", "move", "adopt", "delete", "unconfirmed", "release", "gate"} {
 		t.Run(step, func(t *testing.T) {
 			b, w := migrateBroker(t)
 			w.onHub("worker", agentrt.PhaseRunning)
@@ -279,11 +284,16 @@ func TestMigrateEveryPrefixThenContinue(t *testing.T) {
 				if !w.scionHome["worker"] || len(w.records) != 0 {
 					t.Fatalf("a failed move changed something: %+v", w)
 				}
-			case "delete", "unconfirmed", "gate":
+			case "delete", "unconfirmed", "release", "gate":
 				// Adopted: the record is Lever's even with the hub record left.
 				if _, ok := w.records["worker"]; !ok || !w.newHome["worker"] {
 					t.Fatalf("%s failed before the agent was adopted: %+v", step, w)
 				}
+			}
+			// The gate lifts only after a confirmed hub delete (and its
+			// release): until then the adopted agent stays refused.
+			if ok, _ := w.migrated("worker"); ok != (step == "gate") {
+				t.Fatalf("%s failed: worker migrated = %v", step, ok)
 			}
 			if step == "backup" && slices.Contains(w.calls, "move worker") {
 				t.Fatal("the home moved after a failed backup")
@@ -411,8 +421,9 @@ func TestMigrateSpawnedAgents(t *testing.T) {
 	if !live.Spawned || live.Stopped || live.Opts.Image != "lever.local/agent:1" {
 		t.Fatalf("s-live adopted %+v", live)
 	}
-	// Its template is gone: adopted stopped, for destroy, on the hub's image.
-	if !gone.Spawned || !gone.Stopped || gone.Opts.Image != "hub.local/agent:old" || gone.Opts.WorkspaceSubdir != "removed/s-gone" {
+	// Its template is gone: adopted stopped, for destroy, on the configured
+	// default image, never the hub's.
+	if !gone.Spawned || !gone.Stopped || gone.Opts.Image != "lever.local/default:1" || gone.Opts.WorkspaceSubdir != "removed/s-gone" {
 		t.Fatalf("s-gone adopted %+v", gone)
 	}
 	// Unknown records are named and left alone.
@@ -438,6 +449,58 @@ func TestMigrateSpawnedAgents(t *testing.T) {
 	// The manager's record is never touched.
 	if slices.Contains(w.calls, "delete appname") || slices.Contains(w.calls, "suspend appname") {
 		t.Fatalf("the manager was touched: %v", w.calls)
+	}
+}
+
+// With no configured default image, a spawned agent whose template is gone
+// is not adopted on the hub's image: it fails, and stays refused.
+func TestMigrateNoDefaultImageNeverUsesTheHubs(t *testing.T) {
+	b, w := migrateBroker(t)
+	b.migration.DefaultImage = ""
+	b.workers.load(nil, AgentsState{Agents: []AgentRecord{
+		{Name: "s-gone", Template: "removed", State: AgentActive, Dir: "removed/s-gone", CreatedAt: time.Now()},
+	}}, "/tree")
+	w.onHub("s-gone", agentrt.PhaseSuspended)
+	rep := runMigrate(t, b)
+	if rep.Done || len(rep.Failed) != 1 || rep.Failed[0].Name != "s-gone" {
+		t.Fatalf("report %+v", rep)
+	}
+	if _, ok := w.records["s-gone"]; ok {
+		t.Fatal("adopted with no configured image")
+	}
+	if ok, _ := w.migrated("s-gone"); ok {
+		t.Fatal("s-gone is not gated")
+	}
+}
+
+// An agent whose backup keeps failing is finished by the operator's
+// --move-without-backup: moved, its conversation not backed up, reported.
+func TestMigrateMoveWithoutBackup(t *testing.T) {
+	b, w := migrateBroker(t)
+	w.onHub("worker", agentrt.PhaseSuspended)
+	w.failAt = "backup"
+	if rep := runMigrate(t, b); rep.Done || len(rep.Failed) != 1 || rep.Failed[0].Step != migrateStepBackup {
+		t.Fatalf("first run: %+v", rep)
+	}
+	w.calls = nil
+	rec := callOperator(t, b, http.MethodPost, PathOperatorMigrateAgents, `{"move_without_backup":["worker"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("migrate: %d %s", rec.Code, rec.Body)
+	}
+	var rep MigrateReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Done || len(rep.Migrated) != 1 || !rep.Migrated[0].BackupSkipped || rep.Migrated[0].Backup != "" {
+		t.Fatalf("report %+v", rep)
+	}
+	if slices.Contains(w.calls, "backup worker") || !slices.Contains(w.calls, "move worker") {
+		t.Fatalf("calls %v", w.calls)
+	}
+	for _, body := range []string{`{"move_without_backup":["Bad Name"]}`, `{"nope":1}`} {
+		if rec := callOperator(t, b, http.MethodPost, PathOperatorMigrateAgents, body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
 	}
 }
 

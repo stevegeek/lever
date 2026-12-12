@@ -56,14 +56,35 @@ type MigrationConfig struct {
 	// Begin records the agents the hub holds: those without a record wait
 	// (the gate is per agent) until Adopt takes them or the gate is done.
 	Begin func(names []string) error
+	// Release takes agent off the gate's list once its hub record's delete
+	// is confirmed: the hub's delete revokes every credential it issued the
+	// agent (and keeps the record when that fails), so only an agent with no
+	// working hub credential is opened.
+	Release func(agent string) error
 	// SetDone writes the gate "done".
 	SetDone func() error
+	// DefaultImage is the image a spawned agent whose template is gone is
+	// adopted with: the configured one a worker with no image of its own
+	// runs. Never the hub record's, which an agent could have set. "": such
+	// an agent cannot be adopted, and stays on the gate's list.
+	DefaultImage string
 }
 
 func (m *MigrationConfig) complete() bool {
 	return m != nil && m.Legacy != nil && m.Backup != nil && m.CheckAdopt != nil && m.MoveHome != nil &&
-		m.Adopt != nil && m.Adopted != nil && m.Begin != nil && m.SetDone != nil
+		m.Adopt != nil && m.Adopted != nil && m.Begin != nil && m.Release != nil && m.SetDone != nil
 }
+
+// MigrateRequest is the optional body of PathOperatorMigrateAgents.
+// MoveWithoutBackup names the agents to move without a backup of their
+// conversation (`lever up --move-without-backup NAME`): the operator's way
+// to finish an agent whose backup keeps failing.
+type MigrateRequest struct {
+	MoveWithoutBackup []string `json:"move_without_backup,omitempty"`
+}
+
+// maxMoveWithoutBackup bounds MigrateRequest.MoveWithoutBackup.
+const maxMoveWithoutBackup = 256
 
 // MigrateReport answers PathOperatorMigrateAgents.
 type MigrateReport struct {
@@ -84,6 +105,8 @@ type MigratedAgent struct {
 	Name      string `json:"name"`
 	Backup    string `json:"backup,omitempty"`
 	NextStart string `json:"next_start"`
+	// BackupSkipped: moved without a backup, as the operator asked.
+	BackupSkipped bool `json:"backup_skipped,omitempty"`
 }
 
 // MigrateFailure is an agent the run could not move. Step names where it
@@ -102,6 +125,7 @@ const (
 	migrateStepMove    = "move-home"
 	migrateStepAdopt   = "adopt"
 	migrateStepDelete  = "delete-hub-record"
+	migrateStepRelease = "release"
 	migrateStepGate    = "gate"
 )
 
@@ -152,11 +176,32 @@ func (b *Broker) handleOperatorMigrateAgents(w http.ResponseWriter, r *http.Requ
 		}
 		pending = p
 	}
+	var req MigrateRequest
+	if r.ContentLength != 0 {
+		if err := decodeStrict(w, r, jailBodyLimit, &req); err != nil {
+			b.audit("migrate", operatorActor, "deny", "migrate agents: bad body")
+			refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
+			return
+		}
+	}
+	skip := map[string]bool{}
+	if len(req.MoveWithoutBackup) > maxMoveWithoutBackup {
+		refuse(w, ReasonBadRequest, "bad request: too many agents to move without a backup", http.StatusBadRequest)
+		return
+	}
+	for _, n := range req.MoveWithoutBackup {
+		if !IsAgentName(n) {
+			b.audit("migrate", operatorActor, "deny", "migrate agents: move without backup: not an agent name")
+			refuse(w, ReasonBadRequest, "bad request: --move-without-backup takes an agent name", http.StatusBadRequest)
+			return
+		}
+		skip[n] = true
+	}
 	if !pending {
 		writeJSON(w, MigrateReport{Migrated: []MigratedAgent{}, Left: []string{}, Failed: []MigrateFailure{}, Done: true})
 		return
 	}
-	rep, err := b.migrateAgents(r.Context())
+	rep, err := b.migrateAgents(r.Context(), skip)
 	if err != nil {
 		b.audit("migrate", operatorActor, "error", "migrate agents: "+err.Error())
 		refuse(w, ReasonRuntimeError, "the agents' migration could not read the hub's records or record the agents to move; nothing was changed", http.StatusBadGateway)
@@ -166,10 +211,11 @@ func (b *Broker) handleOperatorMigrateAgents(w http.ResponseWriter, r *http.Requ
 }
 
 // migrateAgents moves every agent the hub holds but the manager. First it
-// records them all (Begin): from then on only an agent still to move
-// waits, so one agent that keeps failing holds up no other. The gate
-// becomes "done" only when no agent failed.
-func (b *Broker) migrateAgents(ctx context.Context) (MigrateReport, error) {
+// records the ones it is to move (Begin): from then on only an agent still
+// to move waits, so one agent that keeps failing holds up no other. The
+// gate becomes "done" only when no agent failed. skip names the agents to
+// move without a conversation backup.
+func (b *Broker) migrateAgents(ctx context.Context, skip map[string]bool) (MigrateReport, error) {
 	rep := MigrateReport{Migrated: []MigratedAgent{}, Left: []string{}, Failed: []MigrateFailure{}}
 	hub, err := b.migration.Legacy.List(ctx, b.instanceProject)
 	if err != nil {
@@ -177,7 +223,7 @@ func (b *Broker) migrateAgents(ctx context.Context) (MigrateReport, error) {
 	}
 	var names []string
 	for _, a := range hub {
-		if a.Slug != b.managerSlug && a.Slug != b.manager && IsAgentName(a.Slug) {
+		if a.Slug != b.managerSlug && a.Slug != b.manager && IsAgentName(a.Slug) && b.migratable(a.Slug) {
 			names = append(names, a.Slug)
 		}
 	}
@@ -204,7 +250,7 @@ func (b *Broker) migrateAgents(ctx context.Context) (MigrateReport, error) {
 			b.audit("migrate", operatorActor, "deny", "migrate agents: left a hub record whose name is not an agent name")
 			continue
 		}
-		mig, err := b.migrateAgent(ctx, name, a)
+		mig, err := b.migrateAgent(ctx, name, a, skip[name])
 		if errors.Is(err, errUnknownAgent) {
 			rep.Left = append(rep.Left, name)
 			b.audit("migrate", operatorActor, "deny", "migrate "+name+": left alone: "+err.Error())
@@ -220,7 +266,11 @@ func (b *Broker) migrateAgents(ctx context.Context) (MigrateReport, error) {
 			rep.Failed = append(rep.Failed, MigrateFailure{Name: name, Step: step, Error: boundedMigrateError(err)})
 			continue
 		}
-		b.audit("migrate", operatorActor, "allow", "migrate "+name+": moved off scion (backup "+orNone(mig.Backup)+", next start "+mig.NextStart+")")
+		backup := orNone(mig.Backup)
+		if mig.BackupSkipped {
+			backup = "skipped, as the operator asked"
+		}
+		b.audit("migrate", operatorActor, "allow", "migrate "+name+": moved off scion (backup "+backup+", next start "+mig.NextStart+")")
 		rep.Migrated = append(rep.Migrated, mig)
 	}
 	if len(rep.Failed) > 0 {
@@ -251,27 +301,34 @@ func boundedMigrateError(err error) string {
 	return s
 }
 
+// migratable reports whether the migration moves name: a configured
+// worker or a registered spawned agent that is not destroyed. Any other hub
+// record is left alone (errUnknownAgent) and never gated.
+func (b *Broker) migratable(name string) bool {
+	if rec, spawned := b.workers.record(name); spawned && rec.State == AgentDestroyed {
+		return false
+	}
+	return b.workers.has(name)
+}
+
 // adoptionFor is the record name gets: from its spec, as its create would
 // build it. A spawned agent whose template is gone (or whose workspace is
 // no longer where the template puts it) gets a bare record, stopped, that
-// only destroy uses; its image is the hub record's, since there is no
-// configured one, and a stopped record is never started by Lever on its
-// own. errUnknownAgent: neither a configured worker nor a registered
-// spawned agent that is not destroyed.
-func (b *Broker) adoptionFor(name string, hub agentrt.Agent) (AgentAdoption, error) {
-	rec, spawned := b.workers.record(name)
-	if spawned && rec.State == AgentDestroyed {
+// only destroy uses; its image is the configured default
+// (MigrationConfig.DefaultImage), never the hub record's, and a stopped
+// record is never started by Lever on its own. errUnknownAgent: neither a
+// configured worker nor a registered spawned agent that is not destroyed.
+func (b *Broker) adoptionFor(name string) (AgentAdoption, error) {
+	if !b.migratable(name) {
 		return AgentAdoption{}, errUnknownAgent
 	}
-	spec, ok := b.workers.get(name)
-	if !ok {
-		return AgentAdoption{}, errUnknownAgent
-	}
+	_, spawned := b.workers.record(name)
+	spec, _ := b.workers.get(name)
 	usable := b.workers.usable(name)
 	a := AgentAdoption{Spawned: spawned, Stopped: !usable}
 	image := spec.Image
 	if image == "" {
-		image = hub.Image
+		image = b.migration.DefaultImage
 	}
 	var instructions string
 	vols := []agentrt.VolumeMount{}
@@ -305,21 +362,26 @@ func (b *Broker) adoptionFor(name string, hub agentrt.Agent) (AgentAdoption, err
 //  3. A running agent (by podman's own state) is suspended, and its
 //     container must go within migrateStopWait. The next start is fresh
 //     only for a hub phase of stopped.
-//  4. Its conversation is backed up from scion's home. A failure stops this
-//     agent with nothing changed.
+//  4. Its conversation is backed up from scion's home, unless the operator
+//     asked to move it without one (skipBackup). A failure stops this agent
+//     before its home moves; it stays suspended on scion and gated, and the
+//     next run (or `lever up --move-without-backup NAME`) finishes it.
 //  5. Its home is moved (jail.AdoptScionHome), then its runtime record is
 //     written, suspended or stopped. No home to move makes the next start
 //     fresh.
 //  6. Its hub record is deleted, and the delete confirmed by a fresh list.
 //     An unconfirmed delete leaves it adopted, for the next run to finish.
+//  7. Only then is it taken off the gate's list (Release). The hub's delete
+//     revokes every credential the hub issued the agent and keeps the
+//     record when that fails, so a confirmed delete is a confirmed
+//     revocation; the move already removed the token file from its home.
 //
 // The record is written before the hub delete, so an agent whose home has
 // moved and whose hub delete failed is still Lever's (adopted), never an
-// agent with no record at all. Until Adopt takes it off the gate's list no
-// verb can start it.
-func (b *Broker) migrateAgent(ctx context.Context, name string, hub agentrt.Agent) (MigratedAgent, error) {
+// agent with no record at all. Until Release no verb can start it.
+func (b *Broker) migrateAgent(ctx context.Context, name string, hub agentrt.Agent, skipBackup bool) (MigratedAgent, error) {
 	m := b.migration
-	a, err := b.adoptionFor(name, hub)
+	a, err := b.adoptionFor(name)
 	if err != nil {
 		if errors.Is(err, errUnknownAgent) {
 			return MigratedAgent{}, err
@@ -352,7 +414,10 @@ func (b *Broker) migrateAgent(ctx context.Context, name string, hub agentrt.Agen
 			return out, stepErr(migrateStepSuspend, err)
 		}
 		// 4.
-		if out.Backup, err = m.Backup(ctx, name); err != nil {
+		if skipBackup {
+			out.BackupSkipped = true
+			b.audit("migrate", operatorActor, "allow", "migrate "+name+": its conversation is not backed up (--move-without-backup)")
+		} else if out.Backup, err = m.Backup(ctx, name); err != nil {
 			return out, stepErr(migrateStepBackup, err)
 		}
 		// 5. A start between the suspend and the move would run on the
@@ -383,6 +448,10 @@ func (b *Broker) migrateAgent(ctx context.Context, name string, hub agentrt.Agen
 	}
 	if agentrt.FindAgent(agents, name) != nil {
 		return out, stepErr(migrateStepDelete, errors.New("the hub still holds its record after the delete"))
+	}
+	// 7.
+	if err := m.Release(name); err != nil {
+		return out, stepErr(migrateStepRelease, err)
 	}
 	return out, nil
 }

@@ -70,19 +70,31 @@ func TestMigrateAgentsStepOutput(t *testing.T) {
 	}
 }
 
+// An agent that could not be moved is a warning: the bring-up goes on to
+// start the manager, and the warning names the agent, the step, and how to
+// finish it (--move-without-backup for a failing backup).
 func TestMigrateAgentsStepFails(t *testing.T) {
-	r, _ := migrateRun(MigrateReport{
-		Migrated: []MigratedAgent{{Name: "worker", NextStart: "continue"}},
+	r, logs := migrateRun(MigrateReport{
+		Migrated: []MigratedAgent{{Name: "worker", NextStart: "continue"}, {Name: "w3", NextStart: "fresh", BackupSkipped: true}},
 		Failed:   []MigrateFailure{{Name: "a1", Step: "backup", Error: "disk full"}, {Name: "a2", Step: "move-home", Error: "both exist"}},
 	}, nil)
-	err := r.migrateAgents(context.Background())
-	if err == nil {
-		t.Fatal("failures did not fail the step")
+	if err := r.migrateAgents(context.Background()); err != nil {
+		t.Fatalf("an agent's failure failed the step: %v", err)
 	}
-	for _, want := range []string{"a1 at backup: disk full", "a2 at move-home: both exist", "lever up"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error lacks %q: %v", want, err)
+	all := strings.Join(*logs, "\n")
+	for _, want := range []string{"warning: a1 was not moved off scion (at backup: disk full)", "lever up --move-without-backup a1",
+		"warning: a2 was not moved off scion (at move-home: both exist)", "moved w3 off scion (its conversation was not backed up, as asked)"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("output lacks %q:\n%s", want, all)
 		}
+	}
+	if strings.Contains(all, "--move-without-backup a2") {
+		t.Errorf("a move failure offered --move-without-backup:\n%s", all)
+	}
+	// The gate itself not written fails the step.
+	r, _ = migrateRun(MigrateReport{Failed: []MigrateFailure{{Step: "gate", Error: "disk full"}}}, nil)
+	if err := r.migrateAgents(context.Background()); err == nil || !strings.Contains(err.Error(), "gate") {
+		t.Fatalf("a gate failure: %v", err)
 	}
 	r, _ = migrateRun(MigrateReport{}, errors.New("no socket"))
 	if err := r.migrateAgents(context.Background()); err == nil || !strings.Contains(err.Error(), "no socket") {
@@ -93,9 +105,9 @@ func TestMigrateAgentsStepFails(t *testing.T) {
 		t.Fatal("an unfinished migration passed")
 	}
 	// Not wired: skipped, never a failure.
-	var logs []string
-	r = &run{d: Deps{Log: func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) }}}
-	if err := r.migrateAgents(context.Background()); err != nil || len(logs) != 0 {
-		t.Fatalf("unwired: %v, %v", err, logs)
+	var unwired []string
+	r = &run{d: Deps{Log: func(format string, a ...any) { unwired = append(unwired, fmt.Sprintf(format, a...)) }}}
+	if err := r.migrateAgents(context.Background()); err != nil || len(unwired) != 0 {
+		t.Fatalf("unwired: %v, %v", err, unwired)
 	}
 }

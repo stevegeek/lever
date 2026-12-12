@@ -283,6 +283,10 @@ func TestContainerMountsFromTree(t *testing.T) {
 			[]LiveMountProblem{{"/workspace", LiveMountElsewhere}}, nil},
 		{"from another device", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:70 /work/w1 /workspace rw - tmpfs tmpfs rw\n" + miDocs, guest: miGuestTree},
 			[]LiveMountProblem{{"/workspace", LiveMountElsewhere}}, nil},
+		// A directory whose name differs only in case is another
+		// directory on a case-sensitive file system: compared exactly.
+		{"another case", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /work/W1 /workspace rw - virtiofs mac rw\n" + miDocs, guest: miGuestTree},
+			[]LiveMountProblem{{"/workspace", LiveMountElsewhere}}, nil},
 		{"a deeper directory", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /work/w1/sub /workspace rw - virtiofs mac rw\n" + miDocs, guest: miGuestTree},
 			[]LiveMountProblem{{"/workspace", LiveMountElsewhere}}, nil},
 		{"missing", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker, guest: miGuestTree},

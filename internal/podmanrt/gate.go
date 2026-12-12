@@ -47,8 +47,9 @@ func (f File) gate(agent string) error {
 	return fmt.Errorf("%w (agent %q)", ErrMigrationPending, agent)
 }
 
-// BeginMigration records the agents a migration found on the hub: names
-// without a record wait (gate partial) until Adopt takes them off the list
+// BeginMigration records the agents a migration is to move, every one the
+// hub still holds a record of: each waits (gate partial), adopted or not,
+// until ReleaseMigrated takes it off the list once its hub record is gone,
 // or the gate is done. Each run replaces the list. A done gate is left.
 func (r *Runtime) BeginMigration(names []string) error {
 	for _, n := range names {
@@ -62,7 +63,7 @@ func (r *Runtime) BeginMigration(names []string) error {
 		}
 		unmoved := []string{}
 		for _, n := range names {
-			if f.index(n) < 0 && !slices.Contains(unmoved, n) {
+			if !slices.Contains(unmoved, n) {
 				unmoved = append(unmoved, n)
 			}
 		}
@@ -79,4 +80,31 @@ func (r *Runtime) SetMigrationDone() error {
 		f.Migration, f.Unmoved = MigrationDone, nil
 		return nil
 	})
+}
+
+// ReleaseMigrated takes agent off the gate's unmoved list. The migration
+// calls it only once the hub's delete of the agent's record is confirmed:
+// the hub's delete revokes every credential it issued the agent, so an
+// agent whose verbs open holds no hub credential that still works.
+func (r *Runtime) ReleaseMigrated(agent string) error {
+	if err := CheckName(agent); err != nil {
+		return err
+	}
+	return r.c.Store.Update(func(f *File) error {
+		f.Unmoved = slices.DeleteFunc(f.Unmoved, func(n string) bool { return n == agent })
+		return nil
+	})
+}
+
+// Unmoved is the agents the migration has still to move, while it is not
+// done: each is refused every verb until it is moved.
+func (r *Runtime) Unmoved() ([]string, error) {
+	f, err := r.c.Store.Load()
+	if err != nil {
+		return nil, err
+	}
+	if f.Migration == MigrationDone {
+		return nil, nil
+	}
+	return slices.Clone(f.Unmoved), nil
 }

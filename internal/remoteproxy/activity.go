@@ -39,9 +39,6 @@ const (
 
 const (
 	chatActivitySuffix = "/activity"
-	// activityRows is how far back into the pane's history the capture
-	// starts; the visible screen comes on top.
-	activityRows = 200
 	// The cleaned answer keeps at most this many of the last lines, each cut
 	// to activityLineRunes, and at most activityMaxBytes in all.
 	activityMaxLines  = 400

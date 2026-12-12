@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 // Exit codes of lever-agent init. 0 is a requested stop or a Claude that
@@ -38,10 +40,10 @@ type InitConfig struct {
 	Boot           func(context.Context, BootConfig) error // Boot
 	MCPAdd         func(name string, argv ...string) error // nil skips registration
 	ClaudeVersion  func() (string, error)                  // claude --version's output
-	Tmux           string                                  // "tmux"
+	Tmux           string                                  // wire.AgentTmuxPath
 	Self           string                                  // path of lever-agent
 	Signals        <-chan os.Signal                        // SIGTERM, SIGINT
-	Env            []string                                // os.Environ()
+	Env            []string                                // os.Environ(); PATH is always wire.AgentPATH
 	ExitPath       string                                  // HarnessExitPath
 	GatewayAddr    string                                  // LocalGatewayAddr
 	GatewayWait    time.Duration                           // 5 s
@@ -64,7 +66,7 @@ func (c *InitConfig) defaults() {
 		c.ClaudeVersion = claudeVersion
 	}
 	if c.Tmux == "" {
-		c.Tmux = "tmux"
+		c.Tmux = wire.AgentTmuxPath
 	}
 	if c.Self == "" {
 		c.Self = "lever-agent"
@@ -72,6 +74,11 @@ func (c *InitConfig) defaults() {
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
+	// Whatever PATH the image or the container's env holds, init and
+	// everything it starts run under the fixed one: it names no directory
+	// the agent can write, so nothing in the persisted home stands in for a
+	// program.
+	c.Env = withEnv(c.Env, []string{"PATH=" + wire.AgentPATH})
 	if c.ExitPath == "" {
 		c.ExitPath = HarnessExitPath
 	}
@@ -101,11 +108,13 @@ func killAllAsPID1() {
 	}
 }
 
-// claudeVersion runs claude --version (before the reaper starts).
+// claudeVersion runs claude --version (before the reaper starts), by its
+// absolute path.
 func claudeVersion() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "claude", "--version")
+	cmd := exec.CommandContext(ctx, wire.AgentClaudePath, "--version")
+	cmd.Env = withEnv(os.Environ(), []string{"PATH=" + wire.AgentPATH})
 	// A grandchild holding stdout open must not hang init.
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()

@@ -178,6 +178,41 @@ for v in init harness; do
     fail "lever-agent $v is not a known verb: the podman runtime starts agents with it"
   fi
 done
+# init sets this PATH for itself, tmux and Claude, and runs tmux and Claude
+# by these paths (wire.AgentPATH, AgentTmuxPath, AgentClaudePath); the
+# container's entrypoint is /usr/local/bin/lever-agent, checked above.
+agent_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin
+for d in $(printf '%s' "$agent_path" | tr ':' ' '); do
+  if [ ! -e "$d" ]; then
+    ok "$d (on init's PATH) is absent"
+  elif [ "$(owner "$d")" = 0:0 ] && [ ! -w "$d" ]; then
+    ok "$d (on init's PATH) is root's and not writable by the agent"
+  else
+    fail "$d is on init's PATH but writable by the agent or not root's"
+  fi
+done
+claude_abs=/usr/local/share/npm-global/bin/claude
+if [ -x "$claude_abs" ] && [ -n "$claude_real" ] && [ "$(readlink -f "$claude_abs")" = "$claude_real" ]; then
+  ok "$claude_abs is the Claude Code lever-agent init runs"
+else
+  fail "$claude_abs is missing or not the Claude Code on PATH: lever-agent init runs claude by that path"
+fi
+tmux_abs=/usr/bin/tmux
+if [ -x "$tmux_abs" ] && [ "$(owner "$(readlink -f "$tmux_abs")")" = 0:0 ] && [ "$(PATH=$agent_path command -v tmux)" = "$tmux_abs" ]; then
+  ok "$tmux_abs is root's and the tmux lever-agent init runs"
+else
+  fail "$tmux_abs is missing, not root's, or not the tmux on init's PATH: lever-agent init runs tmux by that path"
+fi
+if PATH=$agent_path command -v node >/dev/null 2>&1; then
+  ok "node is on init's PATH (Claude Code starts with /usr/bin/env node)"
+else
+  fail "node is not on init's PATH $agent_path: Claude Code cannot start under lever-agent init"
+fi
+if [ "$(PATH=$agent_path "$claude_abs" --version 2>/dev/null | head -n 1)" = "$(claude --version 2>/dev/null | head -n 1)" ]; then
+  ok "$claude_abs --version runs under init's PATH"
+else
+  fail "$claude_abs --version does not run under init's PATH"
+fi
 tmux_have=$(tmux -V 2>/dev/null | awk '{print $2}')
 if [ -n "$tmux_have" ] && ver_ge "$tmux_have" 3.2; then ok "tmux $tmux_have >= 3.2 (init's options: extended-keys, allow-passthrough)"; else fail "tmux '${tmux_have:-none}' < 3.2: init's tmux options need 3.2"; fi
 isock=lever-contract-init-$$

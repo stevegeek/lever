@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/stevegeek/lever/internal/proc"
 )
@@ -59,39 +58,6 @@ func ContainerStrandedCreated(ctx context.Context, r proc.Runner, ref string) (b
 // `lever doctor`.
 func (p AgentProbe) StrandedCreated(ctx context.Context, ref string) (bool, error) {
 	return ContainerStrandedCreated(ctx, p.R, ref)
-}
-
-// RemoveStrandedCreated removes the container ref when ContainerStrandedCreated
-// holds for it, by the id it inspected and without --force (podman refuses a
-// container that started meanwhile). It reports whether it removed one.
-func RemoveStrandedCreated(ctx context.Context, r proc.Runner, ref string) (bool, error) {
-	st, err := ContainerJanitor{R: r}.State(ctx, ref)
-	if errors.Is(err, ErrNoContainer) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if st.Running || st.Paused || st.Status != "created" {
-		return false, nil
-	}
-	// By the inspected id from here on, so both looks and the rm are the
-	// same container.
-	before, err := ContainerCreatedBeforeBoot(ctx, r, st.ID)
-	if err != nil || !before {
-		return false, err
-	}
-	rctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, containerStateOutputLimit), 2*time.Minute)
-	defer cancel()
-	// Never --force: podman refuses a container that started meanwhile.
-	res, err := r.Run(rctx, nil, "podman", "rm", st.ID)
-	if err != nil {
-		if noSuchContainer(res.Stderr) {
-			return false, nil // someone else removed it: not this call's doing
-		}
-		return false, fmt.Errorf("removing container %.12s: %w: %s", st.ID, err, podmanErrTail(res.Stderr))
-	}
-	return true, nil
 }
 
 func beforeBoot(ctx context.Context, r proc.Runner, ref, format, what string) (bool, error) {

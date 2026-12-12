@@ -13,14 +13,21 @@ const startingWindow = 2 * time.Minute
 // Phase values only the podman runtime produces, beside agentrt's.
 const phaseStarting = "starting"
 
-// derivePhase computes rec's phase from the record and the podman row for
-// its container name; row is nil when there is none. A row whose record
-// label is not rec's is a container of an earlier record (a recycle) or not
-// Lever's, and counts as no container. Phases are never stored.
-func derivePhase(rec Record, row *psRow, now time.Time) string {
-	if row != nil && row.Labels[LabelRecord] != rec.ID {
-		row = nil
+// ownRow is row, the podman row for rec's container name, when it is rec's
+// own container, else nil: a row whose record label is not rec's is a
+// container of an earlier record (a recycle) or not Lever's, and counts as
+// no container.
+func ownRow(rec Record, row *psRow) *psRow {
+	if row == nil || row.Labels[LabelRecord] != rec.ID {
+		return nil
 	}
+	return row
+}
+
+// derivePhase computes rec's phase from the record and its own container's
+// podman row (ownRow); row is nil when there is none. Phases are never
+// stored.
+func derivePhase(rec Record, row *psRow, now time.Time) string {
 	running := row != nil && row.State == "running"
 	switch rec.Desired {
 	case DesiredRunning:

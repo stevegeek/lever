@@ -114,10 +114,7 @@ func (r *Runtime) List(ctx context.Context, _ string) ([]agentrt.Agent, error) {
 	now := r.c.Now()
 	out := make([]agentrt.Agent, 0, len(f.Agents))
 	for _, rec := range f.Agents {
-		row := rowFor(rows, ContainerName(r.c.Project, rec.Name))
-		if row != nil && row.Labels[LabelRecord] != rec.ID {
-			row = nil
-		}
+		row := ownRow(rec, rowFor(rows, ContainerName(r.c.Project, rec.Name)))
 		phase := derivePhase(rec, row, now)
 		a := agentrt.Agent{
 			Slug:              rec.Name,

@@ -524,3 +524,25 @@ func TestInitStopDuringBootIs0(t *testing.T) {
 		t.Fatalf("code %d after %s, want 0 at once", code, time.Since(began))
 	}
 }
+
+// Init runs tmux by its absolute path, and everything under the fixed PATH,
+// whatever PATH the container's env held (a home directory first, say).
+func TestInitDefaultsFixedPaths(t *testing.T) {
+	c := InitConfig{Env: []string{"PATH=/home/scion/go/bin:/usr/bin", "A=1"}}
+	c.defaults()
+	if c.Tmux != "/usr/bin/tmux" {
+		t.Fatalf("Tmux = %q", c.Tmux)
+	}
+	var paths []string
+	for _, kv := range c.Env {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths = append(paths, kv)
+		}
+	}
+	if len(paths) != 1 || paths[0] != "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin" {
+		t.Fatalf("PATH entries = %q", paths)
+	}
+	if !slices.Contains(c.Env, "A=1") {
+		t.Fatalf("env lost a value: %q", c.Env)
+	}
+}

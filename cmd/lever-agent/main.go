@@ -22,6 +22,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agent"
 	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 func main() { os.Exit(realMain(os.Args, os.Stderr)) }
@@ -110,6 +111,11 @@ func cmdInit(args []string, l *slog.Logger) int {
 		l.Error("init: takes no arguments")
 		return 2
 	}
+	// init's own lookups use the fixed PATH too (agent.InitConfig.Env).
+	if err := os.Setenv("PATH", wire.AgentPATH); err != nil {
+		l.Error("init: cannot set PATH")
+		return 2
+	}
 	signal.Ignore(syscall.SIGHUP)
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
@@ -130,7 +136,7 @@ func cmdInit(args []string, l *slog.Logger) int {
 		ManagedSettingsPath: agent.ManagedSettingsPath,
 		LLMAuth:             envOr("LEVER_LLM_AUTH", agent.LLMAuthSubscription),
 		Log:                 func(format string, args ...any) { l.Info(fmt.Sprintf(format, args...)) },
-		MCPAdd:              newClaudeMCP().Add,
+		MCPAdd:              newClaudeMCPAt(wire.AgentClaudePath).Add,
 		Self:                self,
 		Signals:             sigs,
 	})
@@ -367,15 +373,27 @@ func mcpRemoveArgs(name string) []string {
 }
 
 // claudeMCP registers MCP servers through the `claude` CLI. run returns one
-// command's combined output; tests substitute a recorder.
+// command's combined output; tests substitute a recorder. bin is the claude
+// it runs: "claude" by PATH for the scion hook, wire.AgentClaudePath in
+// init.
 type claudeMCP struct {
+	bin string
 	run func(name string, args ...string) ([]byte, error)
 }
 
-func newClaudeMCP() claudeMCP {
-	return claudeMCP{run: func(name string, args ...string) ([]byte, error) {
+func newClaudeMCP() claudeMCP { return newClaudeMCPAt("claude") }
+
+func newClaudeMCPAt(bin string) claudeMCP {
+	return claudeMCP{bin: bin, run: func(name string, args ...string) ([]byte, error) {
 		return exec.Command(name, args...).CombinedOutput()
 	}}
+}
+
+func (c claudeMCP) claude() string {
+	if c.bin == "" {
+		return "claude"
+	}
+	return c.bin
 }
 
 // Add registers an MCP server idempotently. `claude mcp add` exits non-zero
@@ -383,8 +401,8 @@ func newClaudeMCP() claudeMCP {
 // every start, so a resume would fail the hook. Removing first (ignoring the
 // non-zero "no such server") makes it an upsert.
 func (c claudeMCP) Add(name string, argv ...string) error {
-	_, _ = c.run("claude", mcpRemoveArgs(name)...) // ignore: absent is fine
-	out, err := c.run("claude", mcpAddArgs(name, argv)...)
+	_, _ = c.run(c.claude(), mcpRemoveArgs(name)...) // ignore: absent is fine
+	out, err := c.run(c.claude(), mcpAddArgs(name, argv)...)
 	if err != nil {
 		return fmt.Errorf("claude mcp add %s: %w: %s", name, err, out)
 	}

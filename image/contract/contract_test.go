@@ -63,6 +63,10 @@ func TestInImageCoversLever(t *testing.T) {
 		"for v in init harness; do",
 		"start-server \\; new-session -d -s scion -n agent",
 		"claude --version",
+		"agent_path=" + wire.AgentPATH + "\n",
+		"claude_abs=" + wire.AgentClaudePath + "\n",
+		"tmux_abs=" + wire.AgentTmuxPath + "\n",
+		"need_elf \"/usr/local/bin/$b\"",
 	}
 	for _, w := range want {
 		if !strings.Contains(script, w) {
@@ -374,4 +378,12 @@ func TestBuildScriptFlavors(t *testing.T) {
 			t.Fatalf("exit %d, %d builds:\n%s", r.code, len(r.builds), r.out)
 		}
 	})
+}
+
+// The podman runtime's entrypoint is one of the lever binaries in-image.sh
+// checks with need_elf in /usr/local/bin.
+func TestInitPathIsCheckedBinary(t *testing.T) {
+	if path.Dir(wire.AgentInitPath) != "/usr/local/bin" || !strings.Contains(read(t, "in-image.sh"), "for b in lever-agent ") {
+		t.Fatalf("in-image.sh does not check the entrypoint %s", wire.AgentInitPath)
+	}
 }

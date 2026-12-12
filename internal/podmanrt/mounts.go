@@ -46,7 +46,7 @@ func treePlan(tree string, want []jail.LiveMount) map[string]string {
 // runArgv's own reading of the record's mounts.
 func plannedMounts(c Config, rec Record, workspace string) ([]jail.LiveMount, error) {
 	start := startDir(c, rec.Name)
-	extra, err := extraMounts(rec.Mounts, start, []string{homesRoot(c), "/run/user/" + c.UID})
+	extra, err := extraMounts(rec.Mounts, start, c.Tree, []string{homesRoot(c), "/run/user/" + c.UID})
 	if err != nil {
 		return nil, err
 	}

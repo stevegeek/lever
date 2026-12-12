@@ -224,11 +224,7 @@ func (f File) check() error {
 // agent can report (stage 2 plan, section 1.6), and none. stalled is derived
 // at read time and never stored, and no agent text can reach List.
 var recordActivities = []string{"", agentrt.ActivityIdle, agentrt.ActivityWorking,
-	agentrt.ActivityWaitingForInput, activityBlocked, agentrt.ActivityCompleted}
-
-// activityBlocked is the agent-reported "waiting on a specific event";
-// agentrt names no constant for it.
-const activityBlocked = "blocked"
+	agentrt.ActivityWaitingForInput, agentrt.ActivityBlocked, agentrt.ActivityCompleted}
 
 func (r Record) check() error {
 	if err := CheckName(r.Name); err != nil {

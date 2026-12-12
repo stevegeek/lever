@@ -122,8 +122,8 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 			rows = append(rows, string(b))
 		}
 		return proc.Result{Stdout: "[" + strings.Join(rows, ",") + "]"}, nil
-	case "run":
-		c := &fakeContainer{id: strings.Repeat(string(g.next), 64), state: "running", labels: map[string]string{}}
+	case "create":
+		c := &fakeContainer{id: strings.Repeat(string(g.next), 64), state: "created", labels: map[string]string{}}
 		g.next++
 		for i, a := range argv {
 			switch a {
@@ -136,6 +136,17 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		}
 		g.containers[c.name] = c
 		return proc.Result{Stdout: c.id + "\n"}, nil
+	case "init", "start":
+		c := g.byID(argv[len(argv)-1])
+		if c == nil {
+			return proc.Result{Code: 125, Stderr: "Error: no container with name or id"}, errors.New("exit status 125")
+		}
+		if step == "init" {
+			c.state = "initialized"
+		} else {
+			c.state = "running"
+		}
+		return proc.Result{}, nil
 	case "stop":
 		if c := g.byID(argv[len(argv)-1]); c != nil {
 			c.state = "exited"
@@ -220,6 +231,11 @@ type mountStub struct {
 	treeErr      error
 	treeCalls    []map[string]string
 	treeRoots    []string
+
+	// guest, when set, records the checked container's state at each
+	// check in states.
+	guest  *fakeGuest
+	states []string
 }
 
 func stubMounts(t *testing.T) *mountStub {
@@ -228,6 +244,15 @@ func stubMounts(t *testing.T) *mountStub {
 	liveMounts = func(_ context.Context, _ proc.Runner, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error) {
 		s.calls = append(s.calls, want)
 		s.refs = append(s.refs, ref)
+		if s.guest != nil {
+			s.guest.mu.Lock()
+			st := "gone"
+			if c := s.guest.byID(ref); c != nil {
+				st = c.state
+			}
+			s.guest.mu.Unlock()
+			s.states = append(s.states, st)
+		}
 		return s.problems, s.err
 	}
 	oldTree := treeMounts
@@ -256,7 +281,9 @@ func verbRuntime(t *testing.T) (*Runtime, *fakeGuest, *mountStub) {
 	if err := c.Store.Update(func(f *File) error { f.Migration = MigrationDone; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	return r, g, stubMounts(t)
+	m := stubMounts(t)
+	m.guest = g
+	return r, g, m
 }
 
 func startOpts(name string) agentrt.StartOpts {
@@ -307,7 +334,7 @@ func TestStartAPIKey(t *testing.T) {
 	if err := r.Start(context.Background(), startOpts("worker")); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "resolve", "ensure-home", "stage-start", "run"}
+	want := []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
@@ -325,7 +352,7 @@ func TestStartAPIKey(t *testing.T) {
 	if cs := g.callsOf("stage-start"); cs[0].argv[4] != "worker" {
 		t.Fatalf("stage argv = %q", cs[0].argv)
 	}
-	run := g.callsOf("run")[0].argv
+	run := g.callsOf("create")[0].argv
 	wantArgv, err := runArgv(r.c, rec, testTree+"/workers/worker", "")
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +367,11 @@ func TestStartAPIKey(t *testing.T) {
 	// sources.
 	if len(m.calls) != 1 || m.refs[0] != strings.Repeat("a", 64) {
 		t.Fatalf("mount check calls %d refs %q", len(m.calls), m.refs)
+	}
+	// It ran on the initialized container, before podman start: nothing of
+	// the agent's had run yet.
+	if !slices.Equal(m.states, []string{"initialized"}) {
+		t.Fatalf("container state at the mount check = %q", m.states)
 	}
 	wantMounts := []jail.LiveMount{
 		{Target: "/workspace", Source: testTree + "/workers/worker"},
@@ -365,14 +397,14 @@ func TestStartSubscriptionEnvFile(t *testing.T) {
 	if err := r.Start(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "run", "remove-env"}
+	want := []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "create", "remove-env", "init", "start"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
 	if st := g.callsOf("stage-env")[0].stdin; st != "CLAUDE_CODE_OAUTH_TOKEN="+testToken+"\n" {
 		t.Fatalf("env stdin = %q", st)
 	}
-	run := g.callsOf("run")[0].argv
+	run := g.callsOf("create")[0].argv
 	if i := slices.Index(run, "--env-file"); i < 0 || run[i+1] != "/run/user/501/lever/env/worker.env" {
 		t.Fatalf("run argv = %q", run)
 	}
@@ -418,18 +450,22 @@ func TestStartFailurePoints(t *testing.T) {
 		{name: "stage start", fail: "stage-start", wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "ps"}},
 		{name: "stage env", sub: true, fail: "stage-env",
 			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "remove-env", "ps"}},
-		{name: "run", sub: true, fail: "run",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "run", "remove-env", "ps", "ps"}},
+		{name: "create", sub: true, fail: "create",
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "create", "remove-env", "ps", "ps"}},
 		{name: "env removal", sub: true, fail: "remove-env",
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "run", "remove-env", "ps", "rm-force", "ps"}},
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "stage-env", "create", "remove-env", "ps", "rm-force", "ps"}},
+		{name: "init", fail: "init",
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}},
+		{name: "start", fail: "start",
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "start", "rm-force", "ps"}},
 		{name: "mount problem", mounts: &mountStub{problems: []jail.LiveMountProblem{{Target: "/workspace", Reason: jail.LiveMountReplaced}}},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "run", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "mount check error", mounts: &mountStub{err: errors.New("cannot read")},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "run", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "tree mount elsewhere", mounts: &mountStub{treeProblems: []jail.LiveMountProblem{{Target: "/workspace", Reason: jail.LiveMountElsewhere}}},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "run", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 		{name: "tree check error", mounts: &mountStub{treeErr: errors.New("cannot read")},
-			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "run", "rm-force", "ps"}, wantErr: ErrMountMismatch},
+			wantSteps: []string{"ps", "resolve", "ensure-home", "stage-start", "create", "init", "rm-force", "ps"}, wantErr: ErrMountMismatch},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -538,8 +574,9 @@ func TestVerbsWaitForTheMigration(t *testing.T) {
 }
 
 // The gate is per agent: once a migration has read the hub, only the
-// agents it has still to move wait. Adopt takes an agent off the list, and
-// done opens every agent.
+// agents it has still to move wait, adopted or not. Adopt leaves an agent
+// waiting (its hub record is still there); ReleaseMigrated, after the hub's
+// delete, takes it off the list; done opens every agent.
 func TestMigrationGateIsPerAgent(t *testing.T) {
 	r, g, _ := verbRuntime(t)
 	ctx := context.Background()
@@ -556,11 +593,26 @@ func TestMigrationGateIsPerAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, err := r.c.Store.Load()
-	if err != nil || f.Migration != MigrationPartial || fmt.Sprint(f.Unmoved) != "[old stuck]" {
+	if err != nil || f.Migration != MigrationPartial || fmt.Sprint(f.Unmoved) != "[moved old stuck]" {
 		t.Fatalf("after begin: %+v, %v", f, err)
 	}
 	if err := r.Adopt(adoptRecord("old"), ""); err != nil {
 		t.Fatal(err)
+	}
+	// Adopted, but the hub record is not confirmed gone: still waiting.
+	if ok, err := r.AgentMigrated("old"); err != nil || ok {
+		t.Fatalf("AgentMigrated(old) after Adopt = %v, %v; want waiting", ok, err)
+	}
+	if err := r.Resume(ctx, "old", ""); !errors.Is(err, ErrMigrationPending) {
+		t.Fatalf("Resume(old) before the release = %v", err)
+	}
+	for _, n := range []string{"moved", "old"} {
+		if err := r.ReleaseMigrated(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := r.Unmoved(); err != nil || fmt.Sprint(got) != "[stuck]" {
+		t.Fatalf("Unmoved = %v, %v", got, err)
 	}
 	for agent, want := range map[string]bool{"": true, "moved": true, "old": true, "worker": true, "stuck": false} {
 		if ok, err := r.AgentMigrated(agent); err != nil || ok != want {
@@ -596,6 +648,12 @@ func TestMigrationGateIsPerAgent(t *testing.T) {
 	}
 	if f, _ := r.c.Store.Load(); f.Migration != MigrationDone || len(f.Unmoved) != 0 {
 		t.Fatalf("begin after done: %+v", f)
+	}
+	if got, err := r.Unmoved(); err != nil || len(got) != 0 {
+		t.Fatalf("Unmoved after done = %v, %v", got, err)
+	}
+	if err := r.ReleaseMigrated("../x"); err == nil {
+		t.Fatal("ReleaseMigrated took a bad name")
 	}
 }
 
@@ -658,7 +716,7 @@ func TestResumeModes(t *testing.T) {
 	if err := r.ResumeForce(ctx, "worker", ""); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ps", "ps", "rm", "resolve", "ensure-home", "stage-start", "run"}
+	want := []string{"ps", "ps", "rm", "resolve", "ensure-home", "stage-start", "create", "init", "start"}
 	if got := g.steps(); !slices.Equal(got, want) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
@@ -705,8 +763,8 @@ func TestResumeFailureRestoresRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := mustRecord(t, r, "worker")
-	g.fail["run"] = 125
-	g.stderr["run"] = "Error: something podman said"
+	g.fail["create"] = 125
+	g.stderr["create"] = "Error: something podman said"
 	err := r.Resume(ctx, "worker", "")
 	var pe *PodmanError
 	if !errors.As(err, &pe) || pe.Code != 125 || !strings.Contains(pe.Tail, "something podman said") {
@@ -744,7 +802,7 @@ func TestLeftoverRule(t *testing.T) {
 	// One of ours from an earlier record, still running: refused.
 	r, g, _ = verbRuntime(t)
 	g.put("proj--worker", "running", map[string]string{LabelInstance: testInstance, LabelRecord: strings.Repeat("9", 32)})
-	if err := r.Start(ctx, startOpts("worker")); err == nil || len(g.callsOf("run")) != 0 {
+	if err := r.Start(ctx, startOpts("worker")); err == nil || len(g.callsOf("create")) != 0 {
 		t.Fatalf("Start over a running earlier container = %v", err)
 	}
 
@@ -1078,7 +1136,7 @@ func TestSubscriptionCredentialRefusals(t *testing.T) {
 			if err := r.Start(context.Background(), o); err == nil {
 				t.Fatal("started")
 			}
-			if len(g.callsOf("run")) != 0 || len(g.callsOf("stage-env")) != 0 {
+			if len(g.callsOf("create")) != 0 || len(g.callsOf("stage-env")) != 0 {
 				t.Fatalf("steps = %q", g.steps())
 			}
 			noRecord(t, r, "worker")
@@ -1157,7 +1215,7 @@ func TestDeleteRefusesForeignContainer(t *testing.T) {
 
 func TestRunAndEnvRemovalFailureReportsBoth(t *testing.T) {
 	r, g, _ := verbRuntime(t)
-	g.fail["run"] = 125
+	g.fail["create"] = 125
 	g.fail["remove-env"] = 1
 	o := startOpts("worker")
 	o.APIKey = false
@@ -1176,5 +1234,70 @@ func TestTreePlan(t *testing.T) {
 	})
 	if !maps.Equal(got, map[string]string{"/workspace": "w/a", "/s": "."}) {
 		t.Fatalf("treePlan = %v", got)
+	}
+}
+
+// The broker's start-up sweep removes the whole env directory in one guest
+// call.
+func TestSweepEnvFiles(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	if err := r.SweepEnvFiles(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.calls) != 1 || g.calls[0].argv[0] != "sh" || !strings.Contains(g.calls[0].argv[2], `rm -rf -- "$d"`) ||
+		!strings.Contains(g.calls[0].argv[2], "lever/env") {
+		t.Fatalf("calls = %+v", g.calls)
+	}
+}
+
+// The host checks a start's task and a record's model with init's own
+// rules, so nothing it saves or stages is refused at every start.
+func TestStartChecksMatchInit(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	for name, mut := range map[string]func(*agentrt.StartOpts){
+		"a model with a space":    func(o *agentrt.StartOpts) { o.Model = "claude x" },
+		"a model over 128":        func(o *agentrt.StartOpts) { o.Model = strings.Repeat("m", 129) },
+		"a flag-shaped model":     func(o *agentrt.StartOpts) { o.Model = "-x" },
+		"a task over init's cap":  func(o *agentrt.StartOpts) { o.Task = strings.Repeat("t", agentrt.MaxTaskBytes+1) },
+		"a flag-shaped task":      func(o *agentrt.StartOpts) { o.Task = "--resume x" },
+		"a task that is not UTF8": func(o *agentrt.StartOpts) { o.Task = "a\xffb" },
+	} {
+		g.reset()
+		o := startOpts("worker")
+		mut(&o)
+		if err := r.Start(ctx, o); err == nil {
+			t.Errorf("%s: started", name)
+		}
+		noRecord(t, r, "worker")
+		if len(g.callsOf("create")) != 0 || len(g.callsOf("stage-start")) != 0 {
+			t.Errorf("%s: steps %q", name, g.steps())
+		}
+	}
+	o := startOpts("worker")
+	o.Model, o.Task = "claude-opus-4[1m]", strings.Repeat("t", agentrt.MaxTaskBytes)
+	if err := r.Start(ctx, o); err != nil {
+		t.Fatalf("a valid model and a task at the cap: %v", err)
+	}
+}
+
+// A resume is a new start: the last run's reported activity is cleared.
+func TestResumeClearsActivity(t *testing.T) {
+	r, _, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.Start(ctx, startOpts("worker")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReportActivity("worker", agentrt.ActivityCompleted, listNow); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Stop(ctx, "worker", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Resume(ctx, "worker", ""); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mustRecord(t, r, "worker"); rec.Activity != "" || !rec.ActivityAt.IsZero() {
+		t.Fatalf("activity after a resume = %q at %v", rec.Activity, rec.ActivityAt)
 	}
 }

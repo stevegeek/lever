@@ -124,6 +124,29 @@ func messageTarget(to string) (string, error) {
 // runningContainer is the full id of rec's running container: the row with
 // the agent's container name, this instance's and this record's labels, and
 // state running. Anything else is agentrt.ErrNotRunning.
+// LiveContainer is the id of agent's running container: the one podman ps
+// lists with this instance's label and its record's id label, as Message
+// finds it. A container that only carries the agent's name is not its own.
+// No record, or no such running container, is agentrt.ErrNotRunning (and
+// jail.ErrNotRunning, for the probes' callers).
+func (r *Runtime) LiveContainer(ctx context.Context, agent string) (string, error) {
+	if err := CheckName(agent); err != nil {
+		return "", err
+	}
+	rec, ok, err := r.c.Store.Get(agent)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("podmanrt: %s has no record: %w: %w", agent, agentrt.ErrNotRunning, jail.ErrNotRunning)
+	}
+	id, err := r.runningContainer(ctx, rec, ContainerName(r.c.Project, agent))
+	if errors.Is(err, agentrt.ErrNotRunning) {
+		return "", fmt.Errorf("podmanrt: %s: %w: %w", agent, err, jail.ErrNotRunning)
+	}
+	return id, err
+}
+
 func (r *Runtime) runningContainer(ctx context.Context, rec Record, cname string) (string, error) {
 	rows, err := r.ps(ctx)
 	if err != nil {

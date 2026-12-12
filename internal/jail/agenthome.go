@@ -242,7 +242,7 @@ func ContainerMountsFromTree(ctx context.Context, r proc.Runner, ref, tree strin
 		switch {
 		case !ok:
 			problems = append(problems, LiveMountProblem{t, LiveMountMissing})
-		case o.dev != dev || o.root == "" || !strings.EqualFold(o.root, path.Join(root, want[t])):
+		case o.dev != dev || o.root == "" || o.root != path.Join(root, want[t]):
 			problems = append(problems, LiveMountProblem{t, LiveMountElsewhere})
 		}
 	}

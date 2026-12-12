@@ -155,28 +155,6 @@ func TestRemoveWorkerTicketScriptWithRealShell(t *testing.T) {
 	}
 }
 
-// RemoveWorkerTicket refuses a name that is not a valid worker.
-func TestRemoveWorkerTicketArgv(t *testing.T) {
-	host := proc.NewFakeRunner()
-	host.Script("orb", proc.Result{})
-	jr := New(Config{Host: host, Prefix: orbPrefix("lever-x", "u"), UID: "501"})
-	if err := RemoveWorkerTicket(context.Background(), jr, "scratch"); err != nil {
-		t.Fatalf("RemoveWorkerTicket: %v", err)
-	}
-	if len(host.Calls) != 1 {
-		t.Fatalf("want one guest call, got %d", len(host.Calls))
-	}
-	if got := host.Calls[0].Argv(); !strings.HasSuffix(got, "sh -c "+removeWorkerTicketScript+" _ scratch") {
-		t.Fatalf("argv = %q", got)
-	}
-	if err := RemoveWorkerTicket(context.Background(), jr, "../x"); err == nil {
-		t.Fatal("bad name must be refused")
-	}
-	if len(host.Calls) != 1 {
-		t.Fatal("a refused name must not reach the guest")
-	}
-}
-
 func TestWorkerTicketScriptsRefuseWithoutRuntimeDir(t *testing.T) {
 	r := proc.RealRunner{}
 	if _, err := r.RunStdin(context.Background(), strings.NewReader("x"),

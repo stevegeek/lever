@@ -3,6 +3,7 @@ package wire
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"unicode"
 	"unicode/utf8"
 )
@@ -134,3 +135,28 @@ const ReadyMarkerMax = 256
 func ReadyMarker(bootID, pid1Start, pane string) string {
 	return "v1 " + bootID + " " + pid1Start + " " + pane
 }
+
+// Absolute paths in the agent image that a podman agent's container runs by,
+// and the fixed PATH its init sets for itself and everything it starts
+// (tmux, the harness, Claude). The PATH holds only root's directories (the
+// system's, and the image's Go toolchain where it has one): no directory of
+// the home, the workspace or the npm prefix the agent owns, so nothing the
+// agent left in a persisted home stands in for a program lever starts. Claude Code's link lives in that npm prefix, so it is named by its
+// full path; the container's file system is new at every start, so the
+// link is the one the image holds. image/contract/in-image.sh checks each.
+const (
+	AgentInitPath   = "/usr/local/bin/lever-agent"
+	AgentTmuxPath   = "/usr/bin/tmux"
+	AgentClaudePath = "/usr/local/share/npm-global/bin/claude"
+	AgentPATH       = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin"
+)
+
+// modelRE is a value for claude --model: a name or an id, never flag-shaped
+// and with no space or control character.
+var modelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$`)
+
+// ValidModel reports whether s may be claude's --model value for a podman
+// agent. The host checks a record's model with it before it saves the
+// record (podmanrt) and init checks start.json's with it (agent), so a
+// saved record never holds a model every start refuses.
+func ValidModel(s string) bool { return modelRE.MatchString(s) }

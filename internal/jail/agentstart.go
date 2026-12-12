@@ -61,6 +61,11 @@ const stageAgentEnvScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; umask 077; d="
 // happen is never read as done.
 const removeAgentEnvScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; f="` + agentEnvRoot + `/$1.env"; rm -f "$f"; [ ! -e "$f" ] && [ ! -L "$f" ]`
 
+// sweepAgentEnvScript removes the whole env directory, with any env file a
+// start left when the broker died between the staging and the removal, and
+// confirms it is gone. The next staging makes it again.
+const sweepAgentEnvScript = `[ -n "$XDG_RUNTIME_DIR" ] || exit 1; d="` + agentEnvRoot + `"; rm -rf -- "$d"; [ ! -e "$d" ] && [ ! -L "$d" ]`
+
 // AgentStartFile is the guest path of agent's staged start.json.
 func AgentStartFile(uid, agent string) string {
 	return WorkerTicketDir(uid, agent) + "/" + agentStartFile
@@ -150,9 +155,22 @@ func RemoveAgentEnv(ctx context.Context, r proc.Runner, agent string) error {
 	return nil
 }
 
+// SweepAgentEnv deletes every agent's env file and confirms none is left.
+// The broker runs it once at start, before it serves a start: an env file
+// only lives between a start's staging and its podman create, so any there
+// then was left by a broker that stopped in between.
+func SweepAgentEnv(ctx context.Context, r proc.Runner) error {
+	ctx, cancel := agentStageCtx(ctx)
+	defer cancel()
+	if _, err := runGuestBounded(ctx, r, "sh", "-c", sweepAgentEnvScript); err != nil {
+		return fmt.Errorf("sweeping agent env files in the jail: %w", err)
+	}
+	return nil
+}
+
 // RemoveAgentStartDir deletes agent's start directory (the ticket and
-// start.json) like RemoveWorkerTicket, but under the guest's timeout and
-// with fixed error text: no guest output reaches the error.
+// start.json), under the guest's timeout and with fixed error text: no
+// guest output reaches the error.
 func RemoveAgentStartDir(ctx context.Context, r proc.Runner, agent string) error {
 	if err := checkWorkerName(agent); err != nil {
 		return fmt.Errorf("removing agent start directory: %w", err)

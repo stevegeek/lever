@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -424,5 +426,34 @@ func TestCreatorOf(t *testing.T) {
 		if got := creatorOf(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
+	}
+}
+
+// lever agent fetch -o refuses a path through a link and an existing file,
+// and makes no file before the broker answers.
+func TestFetchOutputPath(t *testing.T) {
+	d := t.TempDir()
+	if err := os.Mkdir(filepath.Join(d, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(d, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := noLinkInPath(filepath.Join(d, "link", "out.tar")); err == nil {
+		t.Fatal("a path through a link was accepted")
+	}
+	if err := noLinkInPath(filepath.Join(d, "real", "out.tar")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "real", "have.tar"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := noLinkInPath(filepath.Join(d, "real", "have.tar")); err == nil {
+		t.Fatal("an existing file was accepted")
+	}
+	lf := &lazyFile{path: filepath.Join(d, "real", "lazy.tar")}
+	lf.Close()
+	if _, err := os.Stat(lf.path); err == nil {
+		t.Fatal("the file was made before any write")
 	}
 }

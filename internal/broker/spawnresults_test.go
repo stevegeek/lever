@@ -3,11 +3,13 @@ package broker
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -227,3 +229,70 @@ func must(t *testing.T, err error) {
 }
 
 var _ = time.Second
+
+// An empty choice (a restore whose chosen grants are all gone from the
+// template) is saved as empty, not dropped: after a broker restart the
+// agent still has no grants, never the template's whole obtain.
+func TestEmptyObtainSurvivesARestart(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{}, twoGrants)
+	name := e.spawn(t, `{"template":"session","obtain":["web.search"]}`).Name
+	if _, err := e.b.workers.update(name, func(r *AgentRecord) { r.Obtain = []GrantRef{} }); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(e.state())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved AgentsState
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	again := newSpawnEnv(t, saved, twoGrants)
+	for _, g := range []string{"db.read", "web.search"} {
+		tool, op, _ := strings.Cut(g, ".")
+		if _, ok := again.b.rules.MayObtainRule(name, name, tool, op); ok {
+			t.Fatalf("after a restart an empty choice granted %s", g)
+		}
+	}
+}
+
+// Skipped names count against the entry limit, and a FIFO is never opened.
+func TestFetchCountsSkippedNames(t *testing.T) {
+	old := fetchMaxEntries
+	fetchMaxEntries = 4
+	t.Cleanup(func() { fetchMaxEntries = old })
+	e := newSpawnEnv(t, AgentsState{})
+	name := e.spawn(t, `{"template":"session"}`).Name
+	ws := filepath.Join(e.tree, "sessions", name)
+	must(t, os.MkdirAll(filepath.Join(ws, "results"), 0o755))
+	must(t, syscall.Mkfifo(filepath.Join(ws, "results/fifo"), 0o644))
+	must(t, os.WriteFile(filepath.Join(ws, "results/report.json"), []byte("{}"), 0o644))
+	code, _, got := fetch(t, e, `{"name":"`+name+`"}`)
+	if code != http.StatusOK || got["results/report.json"] != "{}" {
+		t.Fatalf("%d %v", code, got)
+	}
+	if _, ok := got["results/fifo"]; ok {
+		t.Fatal("a FIFO was sent")
+	}
+	for i := range 4 {
+		must(t, os.Symlink("report.json", filepath.Join(ws, "results", "l"+string(rune('a'+i)))))
+	}
+	if code, reason, _ := fetch(t, e, `{"name":"`+name+`"}`); code != http.StatusRequestEntityTooLarge || reason != ReasonResultsTooLarge {
+		t.Fatalf("skipped links not counted: %d %q", code, reason)
+	}
+}
+
+// A remote caller's fetches are rate limited.
+func TestFetchRateLimit(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{})
+	name := e.spawn(t, `{"template":"session","by":"ssh:factory"}`).Name
+	limited := false
+	for range fetchRateLimit + 1 {
+		if code, reason, _ := fetch(t, e, `{"name":"`+name+`","by":"ssh:factory"}`); code == http.StatusTooManyRequests && reason == ReasonRateLimited {
+			limited = true
+		}
+	}
+	if !limited {
+		t.Fatal("no rate limit")
+	}
+}

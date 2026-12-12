@@ -80,7 +80,7 @@ type AgentRecord struct {
 	OnDeadline string    `json:"on_deadline,omitempty"`
 	// Obtain is the subset of its template's obtain its spawner chose
 	// (spawn --obtain), fixed at spawn; nil: the template's whole obtain.
-	Obtain []GrantRef `json:"obtain,omitempty"`
+	Obtain []GrantRef `json:"obtain"`
 }
 
 // GrantRef is one (tool, op) capability grant, as a record keeps it.

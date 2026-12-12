@@ -37,13 +37,15 @@ version bump moves the block under the new version heading.
 - **`spawn --obtain TOOL.OP,...`** grants a new agent only some of its template's `obtain`, so one
   template serves runs that need different tools. The choice is fixed in the agent's record at
   spawn, kept across broker restarts, and kept by a restore; an entry the template does not grant
-  is refused (`bad-obtain`). On `lever agent spawn` and remote-verb `spawn`.
+  is refused (`bad-obtain`). It narrows `obtain` only, not the template's `delegate`. On
+  `lever agent spawn` and remote-verb `spawn`.
 - **`fetch NAME`** (remote-verb, and `lever agent fetch`) writes a tar of a spawned agent's
   `results/`: from its workspace while it lives, from its workspace archive once destroyed. The
   broker reads it host-side through the handle on the directory spawn created, sends directories
   and regular files only, never a link, and bounds it (64 MiB, 10,000 entries, 16 levels:
-  `results-too-large`; none: `no-results`). An ssh key fetches only the agents it spawned.
-  `list --json` shows `report: true` once `results/report.json` exists.
+  `results-too-large`; none: `no-results`), 10 a minute for a key. A stream cut short breaks the
+  connection, so it never passes for a complete tar. An ssh key fetches only the agents it
+  spawned. `list --json` shows `report: true` once a live agent's `results/report.json` exists.
 - **`list --json` shows `deadline`, `on_deadline` and `waiting_since`** for each agent, in
   `lever agent list` and over ssh (remote-verb), where `waiting_since` is new: the broker's own
   record of when the agent began waiting at its prompt.

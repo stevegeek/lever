@@ -37,12 +37,24 @@ const BriefRel = ".lever/brief.md"
 // BriefTask is the task of an agent whose brief is in BriefRel.
 const BriefTask = "Your brief is in .lever/brief.md in your workspace: read all of it first, then do what it says."
 
+// spawnTaskOK is taskOK for a spawn or restore: a task past scion's command
+// line is allowed up to MaxTaskFileBytes, since it then goes into BriefRel.
+func (b *Broker) spawnTaskOK(w http.ResponseWriter, actor, verb, task string) bool {
+	err := scion.CheckTask(task)
+	var tooLong *scion.TaskTooLongError
+	if err == nil || errors.As(err, &tooLong) && len(task) <= MaxTaskFileBytes {
+		return true
+	}
+	return b.taskOK(w, actor, verb, task, "")
+}
+
 // MaxAgentLabel bounds a spawned agent's label, in characters.
 const MaxAgentLabel = 60
 
 // spawnBodyLimit bounds a spawn body: the task is checked by
 // scion.CheckTask, and a task file by MaxTaskFileBytes.
-const spawnBodyLimit = MaxTaskFileBytes + 4<<10
+// JSON may spend 6 bytes on one byte of the task (\u003c).
+const spawnBodyLimit = 6*MaxTaskFileBytes + 4<<10
 
 // SpawnRequest is the body of a spawn. The caller picks only these; the
 // name, workspace, image, grants and resources come from the template.

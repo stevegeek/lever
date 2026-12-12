@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -420,12 +422,15 @@ func newAgentFetchCmd() *cobra.Command {
 			}
 			dst := cmd.OutOrStdout()
 			if output != "" {
-				f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-				if err != nil {
-					return cli.WithExitCode(fmt.Errorf("agent fetch: %w", err), 1)
+				// The tar is the agent's: never write it through a link (an
+				// agent can plant one in the tree), and make the file only
+				// once the broker answers with it.
+				if err := noLinkInPath(output); err != nil {
+					return cli.WithExitCode(fmt.Errorf("agent fetch: --output: %w", err), exitWorkerRefused)
 				}
-				defer f.Close()
-				dst = f
+				lw := &lazyFile{path: output}
+				defer lw.Close()
+				dst = lw
 			}
 			if _, err := operatorPostStream(cmd.Context(), sock, broker.PathOperatorAgentFetch, broker.FetchRequest{Name: args[0]}, dst, remoteFetchMax); err != nil {
 				var ref *operatorRefusal
@@ -439,4 +444,50 @@ func newAgentFetchCmd() *cobra.Command {
 	}
 	c.Flags().StringVarP(&output, "output", "o", "", "write the tar to this new file (0600) instead of stdout")
 	return c
+}
+
+// noLinkInPath refuses p when any existing component of its absolute path is
+// a symbolic link, and when p itself exists.
+func noLinkInPath(p string) error {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(abs); err == nil {
+		return fmt.Errorf("%s already exists", p)
+	}
+	dir := filepath.Dir(abs)
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	if real != dir {
+		return fmt.Errorf("%s is reached through a symbolic link", filepath.Dir(p))
+	}
+	return nil
+}
+
+// lazyFile creates path (0600, exclusive, no link at the leaf) at its first
+// write.
+type lazyFile struct {
+	path string
+	f    *os.File
+}
+
+func (l *lazyFile) Write(b []byte) (int, error) {
+	if l.f == nil {
+		f, err := os.OpenFile(l.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return 0, err
+		}
+		l.f = f
+	}
+	return l.f.Write(b)
+}
+
+func (l *lazyFile) Close() error {
+	if l.f == nil {
+		return nil
+	}
+	return l.f.Close()
 }

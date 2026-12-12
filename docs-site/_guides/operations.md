@@ -319,19 +319,24 @@ and `memory_bytes`, each template's `memory_sizes` and `memory_default`, and the
 each agent's `waiting_since` (while it waits at its prompt, as the broker last saw it; the agent
 reports its own activity, so take it as a hint that it has finished) and, for a template with
 `max_runtime`, its `deadline` and `on_deadline` (the broker's own record). A start or resume past
-the deadline is refused with `past-deadline`, and `report: true` once the agent has written
-`results/report.json`. Nothing the caller sends reaches a shell or a flag.
+the deadline is refused with `past-deadline`. For a live agent, `list --json` also gives
+`report: true` once `results/report.json` is a regular file in a real `results/` directory.
+Nothing the caller sends reaches a shell or a flag.
 
 `--obtain` grants the new agent only some of its template's `obtain`, named `tool.op` as the
 template lists them (`--obtain web.search,github.read`); an entry the template does not grant is
 refused with `bad-obtain`. The choice is kept in the agent's record: a broker restart keeps it, and
-a restore of the agent keeps it too. So one template can serve runs that need different tools.
+a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
+template can serve runs that need different tools. It narrows `obtain` only: the template's
+`delegate` grants are unchanged.
 
 `fetch NAME` writes a tar of the agent's `results/` directory to stdout: of a live agent from its
 workspace, of a destroyed one from its workspace archive (with `on_destroy: archive`). It sends
 directories and regular files only, never a link, at most 64 MiB, 10,000 entries and 16 levels
-(`results-too-large`); no `results/` is `no-results`. A refusal before the tar is one JSON line as
-for every verb; a stream cut short exits non-zero. Results come back with no credential of the
+(`results-too-large`), every skipped name counting; no `results/` is `no-results`. A key may fetch
+10 times a minute (`rate-limited`). A refusal before the tar is one JSON line as for every verb; a
+stream the broker cuts short (past 5 minutes, or a file the agent changed meanwhile) breaks the
+connection, and the command exits non-zero. Results come back with no credential of the
 agent's and nothing the agent pushes:
 
 ```console

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -72,6 +73,14 @@ func (b *Broker) handleOperatorAgentFetch(w http.ResponseWriter, r *http.Request
 	}
 	actor := cmp.Or(req.By, operatorActor)
 	verb := "fetch " + boundedLogin(req.Name)
+	if req.By != "" {
+		// A fetch reads a workspace or decompresses an archive whole.
+		if ok, wait := b.fetchCheckRate().take(actor, time.Now()); !ok {
+			b.audit("agent", actor, "deny", verb+": rate limited")
+			refuse(w, ReasonRateLimited, fmt.Sprintf("rate limited: try again in %ds", int(wait.Seconds())+1), http.StatusTooManyRequests)
+			return
+		}
+	}
 	rec, ok := b.workers.record(req.Name)
 	if !ok || rec.State == AgentSpawning || (req.By != "" && rec.CreatedBy != req.By) {
 		b.audit("agent", actor, "deny", verb+": not a spawned agent of the caller's")
@@ -99,9 +108,14 @@ func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, r
 	defer dir.Close()
 	var entries []fetchEntry
 	var total int64
+	seen := 0 // every name read, sent or skipped, against fetchMaxEntries
+	deadline := time.Now().Add(fetchTimeout)
 	var walk func(rel string, depth int) error
 	walk = func(rel string, depth int) error {
-		if depth > fetchMaxDepth {
+		if depth > fetchMaxDepth || time.Now().After(deadline) {
+			return errFetchLimits
+		}
+		if seen++; seen > fetchMaxEntries {
 			return errFetchLimits
 		}
 		fi, err := dir.Lstat(rel)
@@ -110,20 +124,37 @@ func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, r
 		}
 		switch {
 		case fi.Mode()&fs.ModeSymlink != 0, !fi.IsDir() && !fi.Mode().IsRegular():
-			return nil // a link or a device is not a result: skipped
+			return nil // a link or a device is not a result: skipped, but counted
 		case fi.Mode().IsRegular():
 			total += fi.Size()
 			entries = append(entries, fetchEntry{rel: rel, size: fi.Size(), mode: fi.Mode().Perm(), mod: fi.ModTime()})
 		default:
 			entries = append(entries, fetchEntry{rel: rel, dir: true, mode: fi.Mode().Perm(), mod: fi.ModTime()})
-			f, err := dir.Open(rel)
+			// Never through a link, never blocking, and the directory
+			// Lstat saw: an agent swapping it meanwhile fails the fetch.
+			f, err := dir.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
 			if err != nil {
 				return err
 			}
-			names, err := f.Readdirnames(fetchMaxEntries + 1)
+			st, err := f.Stat()
+			if err != nil || !st.IsDir() || !os.SameFile(st, fi) {
+				f.Close()
+				return fmt.Errorf("%s changed while it was read", rel)
+			}
+			// One more than may still fit, never 0 or less (which reads
+			// every name).
+			room := fetchMaxEntries - seen + 1
+			if room < 1 {
+				f.Close()
+				return errFetchLimits
+			}
+			names, err := f.Readdirnames(room)
 			f.Close()
 			if err != nil && !errors.Is(err, io.EOF) {
 				return err
+			}
+			if seen+len(names) > fetchMaxEntries {
+				return errFetchLimits
 			}
 			for _, n := range names {
 				if err := walk(path.Join(rel, n), depth+1); err != nil {
@@ -131,7 +162,7 @@ func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, r
 				}
 			}
 		}
-		if total > fetchMaxBytes || len(entries) > fetchMaxEntries {
+		if total > fetchMaxBytes {
 			return errFetchLimits
 		}
 		return nil
@@ -147,22 +178,16 @@ func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, r
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
-	deadline := time.Now().Add(fetchTimeout)
 	for _, e := range entries {
 		if time.Now().After(deadline) {
-			b.audit("agent", actor, "error", verb+": past the fetch time limit; the stream was cut")
-			return
+			abortFetch(b, actor, verb, errors.New("past the fetch time limit"))
 		}
 		if err := writeFetchEntry(tw, e, func() (io.ReadCloser, error) { return openRegularIn(dir, e.rel) }); err != nil {
-			// The answer is under way: cut it short, so the reader sees a
-			// broken tar, never a quietly shorter one.
-			b.audit("agent", actor, "error", verb+": "+e.rel+": "+err.Error())
-			return
+			abortFetch(b, actor, verb, fmt.Errorf("%s: %w", e.rel, err))
 		}
 	}
 	if err := tw.Close(); err != nil {
-		b.audit("agent", actor, "error", verb+": "+err.Error())
-		return
+		abortFetch(b, actor, verb, err)
 	}
 	b.audit("agent", actor, "allow", fmt.Sprintf("%s: %d entries, %d bytes", verb, len(entries), total))
 }
@@ -177,11 +202,12 @@ func openRegularIn(dir *os.Root, rel string) (io.ReadCloser, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is no longer a regular file", rel)
 	}
-	f, err := dir.Open(rel)
+	// Non-blocking, so a file swapped for a FIFO cannot hold the open.
+	f, err := dir.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	if st, err := f.Stat(); err != nil || !os.SameFile(st, fi) {
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || !os.SameFile(st, fi) {
 		f.Close()
 		return nil, fmt.Errorf("%s changed while it was opened", rel)
 	}
@@ -191,7 +217,9 @@ func openRegularIn(dir *os.Root, rel string) (io.ReadCloser, error) {
 // writeFetchEntry writes e, with exactly e.size bytes for a file: one that
 // shrank fails the stream, one that grew is cut at the size checked.
 func writeFetchEntry(tw *tar.Writer, e fetchEntry, open func() (io.ReadCloser, error)) error {
-	h := &tar.Header{Name: e.rel, Mode: int64(e.mode), ModTime: e.mod, Format: tar.FormatPAX}
+	// Whole seconds: sub-second times would cost every entry a PAX record
+	// (remoteFetchMax counts headers at their plain size).
+	h := &tar.Header{Name: e.rel, Mode: int64(e.mode), ModTime: e.mod.Truncate(time.Second)}
 	if e.dir {
 		h.Typeflag, h.Name = tar.TypeDir, e.rel+"/"
 		return tw.WriteHeader(h)
@@ -236,12 +264,10 @@ func (b *Broker) fetchFromArchive(w http.ResponseWriter, actor, verb string, rec
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
 	if _, _, err := scanArchiveResults(parts.workspace, tw); err != nil {
-		b.audit("agent", actor, "error", verb+": "+err.Error())
-		return
+		abortFetch(b, actor, verb, err)
 	}
 	if err := tw.Close(); err != nil {
-		b.audit("agent", actor, "error", verb+": "+err.Error())
-		return
+		abortFetch(b, actor, verb, err)
 	}
 	b.audit("agent", actor, "allow", fmt.Sprintf("%s (archive): %d entries, %d bytes", verb, n, total))
 }
@@ -259,8 +285,10 @@ func scanArchiveResults(src *archiveSource, tw *tar.Writer) (n int, total int64,
 		return 0, 0, err
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
 	deadline := time.Now().Add(fetchTimeout)
+	// The deadline holds inside tr.Next too, which reads through the
+	// skipped entries' data.
+	tr := tar.NewReader(deadlineReader{r: gz, deadline: deadline})
 	for {
 		if time.Now().After(deadline) {
 			return n, total, errFetchLimits
@@ -330,3 +358,32 @@ func (b *Broker) hasReport(rec AgentRecord) bool {
 	}
 	return true
 }
+
+// abortFetch ends a fetch whose answer is under way: the connection is cut,
+// so the reader sees a broken stream, never a tar that only looks complete.
+func abortFetch(b *Broker, actor, verb string, err error) {
+	b.audit("agent", actor, "error", verb+": the stream was cut: "+err.Error())
+	panic(http.ErrAbortHandler)
+}
+
+// deadlineReader fails a read past deadline.
+type deadlineReader struct {
+	r        io.Reader
+	deadline time.Time
+}
+
+func (d deadlineReader) Read(p []byte) (int, error) {
+	if time.Now().After(d.deadline) {
+		return 0, errFetchLimits
+	}
+	return d.r.Read(p)
+}
+
+// fetchCheckRate bounds a remote caller's fetches.
+func (b *Broker) fetchCheckRate() *rateWindow {
+	b.fetchRateOnce.Do(func() { b.fetchRate = newRateWindow(fetchRateLimit) })
+	return b.fetchRate
+}
+
+// fetchRateLimit is a remote caller's fetches a minute.
+const fetchRateLimit = 10

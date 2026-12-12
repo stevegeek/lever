@@ -537,7 +537,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 		return
 	}
 	size, ok := b.spawnSize(w, actor, verb, t, req.Memory)
-	if !ok || !b.taskOK(w, actor, verb, req.Task, "") || !b.runtimeReady(w) {
+	if !ok || !b.spawnTaskOK(w, actor, verb, req.Task) || !b.runtimeReady(w) {
 		return
 	}
 	if req.By != "" {

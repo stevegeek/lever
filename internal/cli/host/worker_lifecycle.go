@@ -21,6 +21,17 @@ import (
 // handed to a worker. It must be a regular file (a FIFO would hang the
 // read), non-empty, and a task scion can start.
 func readTaskFile(app *config.App, path string) (string, error) {
+	return readTaskFileFor(app, path, false)
+}
+
+// readSpawnTaskFile is readTaskFile for a spawn or restore: a brief past
+// scion's command-line budget is allowed, since the broker then writes it
+// into the new workspace (broker.BriefRel); MaxTaskFileBytes still bounds it.
+func readSpawnTaskFile(app *config.App, path string) (string, error) {
+	return readTaskFileFor(app, path, true)
+}
+
+func readTaskFileFor(app *config.App, path string, long bool) (string, error) {
 	raw, err := fsutil.ReadFileNoTreeLinks(path, app.Tree, broker.MaxTaskFileBytes)
 	if err != nil {
 		return "", &reasonError{reasonTaskFile, fmt.Errorf("--task-file %s: %w", path, err)}
@@ -33,6 +44,9 @@ func readTaskFile(app *config.App, path string) (string, error) {
 		reason := broker.ReasonBadTask
 		var tooLong *scion.TaskTooLongError
 		if errors.As(err, &tooLong) {
+			if long {
+				return task, nil
+			}
 			reason = broker.ReasonTaskTooLong
 		}
 		return "", &reasonError{reason, fmt.Errorf("--task-file %s: %w", path, err)}

@@ -114,7 +114,7 @@ func newAgentRestoreCmd() *cobra.Command {
 				if err != nil {
 					return cli.WithExitCode(fmt.Errorf("agent restore: %w", err), 1)
 				}
-				task, err := readTaskFile(app, taskFile)
+				task, err := readSpawnTaskFile(app, taskFile)
 				if err != nil {
 					if asJSON {
 						res.Reason, res.Error, res.Exit = reasonOf(err), err.Error(), exitWorkerRefused

@@ -556,7 +556,9 @@ type Broker struct {
 	// whole compressed conversation in memory (convbackup's cap is 512 MiB).
 	captureSem chan struct{}
 	// agentWatch and agentLoopEvery serve the agents loop (agentloop.go).
-	agentWatch agentWatch
+	agentWatch    agentWatch
+	fetchRateOnce sync.Once
+	fetchRate     *rateWindow
 	// deadlineJobs counts the deadline destroys under way (deadline.go).
 	deadlineJobs   sync.WaitGroup
 	agentLoopEvery time.Duration
@@ -642,7 +644,7 @@ func New(c Config) *Broker {
 			// no grants: its old directory is no longer read-only for the
 			// manager.
 			if t, ok := workers.template(rec.Template); ok && rec.State == AgentActive && inPlace(rec, t) {
-				id.Rules.AddAgent(rec.Name, t.Obtain, t.Delegate)
+				id.Rules.AddAgent(rec.Name, agentObtain(t, rec), t.Delegate)
 			}
 		}
 	}

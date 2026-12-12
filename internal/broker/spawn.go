@@ -29,12 +29,32 @@ import (
 // name is never drawn twice, so no credential of a destroyed agent ever
 // names a live one.
 
+// BriefRel is where a spawn puts a brief too long for scion's command line
+// (scion.TaskArgvBudget), workspace-relative; the agent's task is then
+// BriefTask. Written with the skill, before the start, never through a link.
+const BriefRel = ".lever/brief.md"
+
+// BriefTask is the task of an agent whose brief is in BriefRel.
+const BriefTask = "Your brief is in .lever/brief.md in your workspace: read all of it first, then do what it says."
+
+// spawnTaskOK is taskOK for a spawn or restore: a task past scion's command
+// line is allowed up to MaxTaskFileBytes, since it then goes into BriefRel.
+func (b *Broker) spawnTaskOK(w http.ResponseWriter, actor, verb, task string) bool {
+	err := scion.CheckTask(task)
+	var tooLong *scion.TaskTooLongError
+	if err == nil || errors.As(err, &tooLong) && len(task) <= MaxTaskFileBytes {
+		return true
+	}
+	return b.taskOK(w, actor, verb, task, "")
+}
+
 // MaxAgentLabel bounds a spawned agent's label, in characters.
 const MaxAgentLabel = 60
 
 // spawnBodyLimit bounds a spawn body: the task is checked by
 // scion.CheckTask, and a task file by MaxTaskFileBytes.
-const spawnBodyLimit = MaxTaskFileBytes + 4<<10
+// JSON may spend 6 bytes on one byte of the task (\u003c).
+const spawnBodyLimit = 6*MaxTaskFileBytes + 4<<10
 
 // SpawnRequest is the body of a spawn. The caller picks only these; the
 // name, workspace, image, grants and resources come from the template.
@@ -45,6 +65,9 @@ type SpawnRequest struct {
 	// Memory is the memory limit to create it with, one of the template's
 	// sizes ("8GiB"); empty: the template's default.
 	Memory string `json:"memory,omitempty"`
+	// Obtain narrows the agent's grants to these of its template's
+	// ("tool.op"); absent: the template's whole obtain.
+	Obtain []string `json:"obtain,omitempty"`
 	// By names a remote caller the operator socket speaks for (see
 	// ValidRemoteCaller): it is recorded as the agent's creator and is the
 	// key of its rate limits. Operator socket only.
@@ -152,6 +175,9 @@ type AgentEntry struct {
 	// prompt, as the hub reports it (agent-reported: a hint, never
 	// authority). Unset when it is not waiting or was not looked at yet.
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	// Report: its workspace holds ResultsReport, a regular file (read with
+	// the hub's phases only, not on a registry-only list).
+	Report bool `json:"report,omitempty"`
 	// QueuedMessages counts the messages the broker holds for it until it
 	// runs again.
 	QueuedMessages int `json:"queued_messages"`
@@ -295,6 +321,9 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 		if rec.State == AgentActive {
 			e.WaitingSince = b.agentWatch.waiting(rec.Name)
 			e.QueuedMessages = b.queue.count(rec.Name)
+			if hub && (createdBy == "" || rec.CreatedBy == createdBy) {
+				e.Report = b.hasReport(rec)
+			}
 		}
 		if rec.State != AgentDestroyed {
 			e.Phase = phases[rec.Name]
@@ -395,8 +424,25 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 	if !ok {
 		return
 	}
-	if !b.taskOK(w, actor, verb, req.Task, "") {
+	obtain, err := chooseObtain(t, req.Obtain)
+	if err != nil {
+		b.audit("agent", actor, "deny", verb+": "+err.Error())
+		refuse(w, ReasonBadObtain, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if x.obtain != nil {
+		obtain = x.obtain
+	}
+	task, brief := req.Task, []byte(nil)
+	if err := scion.CheckTask(req.Task); err != nil {
+		var tooLong *scion.TaskTooLongError
+		if errors.As(err, &tooLong) && len(req.Task) <= MaxTaskFileBytes {
+			// Past scion's command line: the brief goes into the
+			// workspace, and the task points at it.
+			task, brief = BriefTask, []byte(req.Task)
+		} else if !b.taskOK(w, actor, verb, req.Task, "") {
+			return
+		}
 	}
 	if limited {
 		if ok, wait := b.spawnRate.take(actor, time.Now()); !ok {
@@ -447,7 +493,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		defer b.mu.Unlock()
 		_, sup := b.superseded[name]
 		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug
-	}, newInstanceID)
+	}, newInstanceID, reserveOpt{obtain: obtain})
 	if errors.Is(err, errTemplateFull) {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonTemplateFull, "template "+t.Name+" is at max_instances ("+fmt.Sprint(t.MaxInstances)+"); destroy one of its agents first. Nothing was changed.", http.StatusConflict)
@@ -502,9 +548,12 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		refuse(w, ReasonRuntimeError, "runtime error: the hub could not be read, or already holds a record of the drawn name; the spawn was undone. Try again", http.StatusBadGateway)
 		return
 	}
-	var files map[string][]byte
+	files := map[string][]byte{}
 	if t.SkillRel != "" {
-		files = map[string][]byte{t.SkillRel: t.Skill}
+		files[t.SkillRel] = t.Skill
+	}
+	if brief != nil {
+		files[BriefRel] = brief
 	}
 	id, err := b.createAgentDir(rec.Dir, files)
 	if err != nil {
@@ -542,9 +591,9 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		fail(http.StatusConflict, ReasonRevoked, "the new agent was revoked before its start", "revoked")
 		return
 	}
-	b.policyAdd(name, t)
+	b.policyAdd(rec, t)
 	cw := newCaptureWriter()
-	b.startFreshWorker(ctx, cw, spec, req.Task, false, actor)
+	b.startFreshWorker(ctx, cw, spec, task, false, actor)
 	if cw.code != http.StatusOK {
 		b.audit("agent", actor, "error", verb+": "+name+": the start failed; undoing the spawn")
 		b.rollbackSpawn(ctx, rec, actor)
@@ -979,7 +1028,7 @@ func (b *Broker) ReconcileAgents(ctx context.Context) (settled bool) {
 					return
 				}
 				if t, ok := b.workers.template(rec.Template); ok && inPlace(rec, t) {
-					b.policyAdd(rec.Name, t)
+					b.policyAdd(rec, t)
 				}
 				b.audit("agent", "broker", "allow", "reconcile "+rec.Name+": spawned before the restart; active")
 				return
@@ -1012,10 +1061,47 @@ func (b *Broker) RunReconcile(ctx context.Context) {
 }
 
 // policyAdd grants name exactly template t's capabilities.
-func (b *Broker) policyAdd(name string, t TemplateSpec) {
+func (b *Broker) policyAdd(rec AgentRecord, t TemplateSpec) {
 	if b.rules != nil {
-		b.rules.AddAgent(name, t.Obtain, t.Delegate)
+		b.rules.AddAgent(rec.Name, agentObtain(t, rec), t.Delegate)
 	}
+}
+
+// maxObtainChoice bounds spawn --obtain.
+const maxObtainChoice = 64
+
+// chooseObtain checks a spawn's --obtain against its template: every entry
+// "tool.op" must be one of the template's own grants. nil asks for none: the
+// template's whole obtain.
+func chooseObtain(t TemplateSpec, asked []string) ([]GrantRef, error) {
+	if asked == nil {
+		return nil, nil
+	}
+	if len(asked) == 0 || len(asked) > maxObtainChoice {
+		return nil, fmt.Errorf("obtain must name between 1 and %d of the template's grants", maxObtainChoice)
+	}
+	out := make([]GrantRef, 0, len(asked))
+	for _, a := range asked {
+		tool, op, ok := strings.Cut(a, ".")
+		found := false
+		for _, g := range t.Obtain {
+			if ok && g.Tool == tool && g.Op == op {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("obtain %q is not one of template %s's grants (want tool.op, as its obtain lists them)", boundedLogin(a), t.Name)
+		}
+		dup := false
+		for _, o := range out {
+			dup = dup || (o.Tool == tool && o.Op == op)
+		}
+		if !dup {
+			out = append(out, GrantRef{Tool: tool, Op: op})
+		}
+	}
+	return out, nil
 }
 
 // handleAgentSpawn is the manager's spawn, from a template that names the

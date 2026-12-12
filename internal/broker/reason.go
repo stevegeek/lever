@@ -71,6 +71,9 @@ const (
 	ReasonSpawned            = "spawned"             // 403 (purge, recycle): a spawned agent is destroyed, never purged or recycled
 	ReasonQueueFull          = "queue-full"          // 409 (note, msg send): the recipient is not running and its message queue has no room; nothing was queued
 	ReasonPastDeadline       = "past-deadline"       // 409 (start, resume, wake): the spawned agent is past its template's max_runtime
+	ReasonBadObtain          = "bad-obtain"          // 400 (spawn): an --obtain entry is not one of the template's grants
+	ReasonNoResults          = "no-results"          // 404 (fetch): the agent's workspace or archive holds no results/ directory
+	ReasonResultsTooLarge    = "results-too-large"   // 413 (fetch): results/ is past the fetch limits
 )
 
 // refuse writes an error answer with its machine-readable reason. The text is

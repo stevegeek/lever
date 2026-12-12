@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -20,7 +23,7 @@ import (
 // lever.yaml. Every verb goes through the broker's operator socket.
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentGCCmd(), newAgentRemoteVerbCmd(),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentGCCmd(), newAgentRemoteVerbCmd(),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }
@@ -54,8 +57,8 @@ func agentExit(reason string) int {
 		return exitWorkerBusy
 	case broker.ReasonRunning:
 		return exitWorkerNotStopped
-	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
-		broker.ReasonNoArchive, broker.ReasonArchiveRefused:
+	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadObtain, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
+		broker.ReasonNoArchive, broker.ReasonArchiveRefused, broker.ReasonNoResults, broker.ReasonResultsTooLarge:
 		return exitWorkerRefused
 	case broker.ReasonBackupFailed:
 		return exitWorkerResumeFailed
@@ -93,6 +96,7 @@ func agentRun(cmd *cobra.Command, verb, path string, body, out any, res *agentRe
 
 func newAgentSpawnCmd() *cobra.Command {
 	var taskFile, label, memory string
+	var obtain []string
 	var asJSON bool
 	c := &cobra.Command{
 		Use:   "spawn TEMPLATE",
@@ -105,13 +109,13 @@ func newAgentSpawnCmd() *cobra.Command {
 			"spawn is refused when the memory budget has too little free.\nExit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res := agentResult{Template: args[0], Label: label, Memory: memory}
-			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory}
+			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Obtain: obtain}
 			if taskFile != "" {
 				app, _, err := loadAppAndState(nil)
 				if err != nil {
 					return cli.WithExitCode(fmt.Errorf("agent spawn: %w", err), 1)
 				}
-				task, err := readTaskFile(app, taskFile)
+				task, err := readSpawnTaskFile(app, taskFile)
 				if err != nil {
 					if asJSON {
 						res.Reason, res.Error, res.Exit = reasonOf(err), err.Error(), exitWorkerRefused
@@ -144,6 +148,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	c.Flags().StringVar(&taskFile, "task-file", "", "a file holding the new agent's task")
 	c.Flags().StringVar(&label, "label", "", fmt.Sprintf("a title shown in lists (at most %d characters)", broker.MaxAgentLabel))
 	c.Flags().StringVar(&memory, "memory", "", "the new agent's memory limit, one of the template's memory_sizes such as 8GiB (default: its resources.memory)")
+	c.Flags().StringSliceVar(&obtain, "obtain", nil, "grant only these of the template's obtain, as TOOL.OP (comma-separated; default: all of them)")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, template, memory, ok, phase, reason, error, exit")
 	return c
 }
@@ -395,4 +400,94 @@ func memoryToken(s string) string {
 		return s
 	}
 	return ""
+}
+
+func newAgentFetchCmd() *cobra.Command {
+	var output string
+	c := &cobra.Command{
+		Use:   "fetch NAME",
+		Args:  cobra.ExactArgs(1),
+		Short: "Write a tar of a spawned agent's results/ directory",
+		Long: "Write a tar of the results/ directory of spawned agent NAME, live or destroyed (from its workspace\n" +
+			"archive), to --output or stdout. Directories and regular files only, never a link; at most 64 MiB,\n" +
+			"10,000 entries and 16 levels.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			app, st, err := loadAppAndState(nil)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("agent fetch: %w", err), 1)
+			}
+			sock, err := operatorSocket(app, st)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("agent fetch: %w", err), exitOperatorSocketMissing)
+			}
+			dst := cmd.OutOrStdout()
+			if output != "" {
+				// The tar is the agent's: never write it through a link (an
+				// agent can plant one in the tree), and make the file only
+				// once the broker answers with it.
+				if err := noLinkInPath(output); err != nil {
+					return cli.WithExitCode(fmt.Errorf("agent fetch: --output: %w", err), exitWorkerRefused)
+				}
+				lw := &lazyFile{path: output}
+				defer lw.Close()
+				dst = lw
+			}
+			if _, err := operatorPostStream(cmd.Context(), sock, broker.PathOperatorAgentFetch, broker.FetchRequest{Name: args[0]}, dst, remoteFetchMax); err != nil {
+				var ref *operatorRefusal
+				if errors.As(err, &ref) {
+					return cli.WithExitCode(fmt.Errorf("agent fetch: %w", err), agentExit(ref.Reason))
+				}
+				return cli.WithExitCode(fmt.Errorf("agent fetch %s: %w", args[0], err), 1)
+			}
+			return nil
+		},
+	}
+	c.Flags().StringVarP(&output, "output", "o", "", "write the tar to this new file (0600) instead of stdout")
+	return c
+}
+
+// noLinkInPath refuses p when any existing component of its absolute path is
+// a symbolic link, and when p itself exists.
+func noLinkInPath(p string) error {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(abs); err == nil {
+		return fmt.Errorf("%s already exists", p)
+	}
+	dir := filepath.Dir(abs)
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	if real != dir {
+		return fmt.Errorf("%s is reached through a symbolic link", filepath.Dir(p))
+	}
+	return nil
+}
+
+// lazyFile creates path (0600, exclusive, no link at the leaf) at its first
+// write.
+type lazyFile struct {
+	path string
+	f    *os.File
+}
+
+func (l *lazyFile) Write(b []byte) (int, error) {
+	if l.f == nil {
+		f, err := os.OpenFile(l.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return 0, err
+		}
+		l.f = f
+	}
+	return l.f.Write(b)
+}
+
+func (l *lazyFile) Close() error {
+	if l.f == nil {
+		return nil
+	}
+	return l.f.Close()
 }

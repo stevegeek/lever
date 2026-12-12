@@ -326,6 +326,7 @@ func (g *gate) servePost(ctx context.Context, w http.ResponseWriter, r *http.Req
 		g.refuseChat(w, r, line, status, word)
 		return
 	}
+	g.chat.forgetAgents(v.login)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -351,5 +352,7 @@ func (g *gate) serveMarkRead(ctx context.Context, w http.ResponseWriter, r *http
 		g.refuseChat(w, r, line, status, word)
 		return
 	}
+	// The list's unread count must not outlive the mark (agentsAnswerTTL).
+	g.chat.forgetAgents(v.login)
 	g.answerChatJSON(w, r, line, DecisionChat, http.StatusNoContent, nil)
 }

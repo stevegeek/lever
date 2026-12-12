@@ -671,6 +671,7 @@ func NewHandler(cfg Config) http.Handler {
 		g.chat = newChatPage(cfg)
 		if cfg.Chat != nil {
 			g.events = newChatEvents()
+			g.events.changed = g.chat.forgetAgents
 		}
 		if cfg.Files != nil {
 			g.files = newFilesState(*cfg.Files)

@@ -127,6 +127,7 @@ type chatPage struct {
 
 	mu      sync.Mutex
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
+	epoch   uint64                  // moved by forgetAgents
 	nowFn   func() time.Time
 }
 

@@ -38,6 +38,9 @@ type chatEvents struct {
 	all  map[*chatSub]struct{}            // the push: every login's events
 
 	backoffMin, backoffMax, healthy time.Duration
+	// changed, when set, runs before an event or reload is handed on, with
+	// the event's login ("" for every login): the agent list cache.
+	changed func(login string)
 }
 
 func newChatEvents() *chatEvents {
@@ -117,6 +120,12 @@ func (e *chatEvents) publish(ev ChatEvent) {
 	}
 }
 
+func (e *chatEvents) forget(login string) {
+	if e.changed != nil {
+		e.changed(login)
+	}
+}
+
 // reload tells every subscriber to read again.
 func (e *chatEvents) reload() {
 	e.mu.Lock()
@@ -145,9 +154,11 @@ func (e *chatEvents) run(ctx context.Context, b ChatBackend) {
 		_ = b.Events(ctx, func(ev ChatEvent) {
 			switch ev.Kind {
 			case ChatEventOpen:
+				e.forget("")
 				e.reload()
 			case ChatEventMessage, ChatEventDelivery, ChatEventRead, ChatEventImport:
 				if ev.Login != "" && ev.Agent != "" {
+					e.forget(ev.Login)
 					e.publish(ChatEvent{Kind: ev.Kind, Login: ev.Login, Agent: ev.Agent, ID: ev.ID, FromAgent: ev.FromAgent})
 				}
 			}
@@ -155,6 +166,7 @@ func (e *chatEvents) run(ctx context.Context, b ChatBackend) {
 		if ctx.Err() != nil {
 			return
 		}
+		e.forget("")
 		e.reload()
 		if time.Since(start) >= e.healthy {
 			backoff = e.backoffMin

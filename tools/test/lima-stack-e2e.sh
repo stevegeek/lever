@@ -477,7 +477,8 @@ say "agents spawned over ssh (the forced command)"
 # (pipefail).
 RV() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as e2e 2>/dev/null); }
 # A brief past scion's command line (T2011): it goes into the workspace.
-python3 -c 'print("Say hello, then wait. " * 1000, end="")' > "$WORK/longbrief.md"
+# No trailing whitespace: the brief is read trimmed.
+python3 -c 'print(("Say hello, then wait. " * 1000).strip(), end="")' > "$WORK/longbrief.md"
 rj=$(RV "spawn session e2e over ssh" < "$WORK/longbrief.md")
 echo "      | $rj" | cut -c1-300
 S3=$(printf '%s' "$rj" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)

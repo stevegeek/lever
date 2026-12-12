@@ -111,6 +111,7 @@ func runHarness(ctx context.Context, startPath, home string, stderr io.Writer) i
 		return ExitBadStart
 	}
 	argv := HarnessArgv(sf, hasTranscript(home))
+	guardTestExec(argv[0])
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	sigs := make(chan os.Signal, 4)

@@ -113,6 +113,7 @@ func killAllAsPID1() {
 func claudeVersion() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	guardTestExec(wire.AgentClaudePath)
 	cmd := exec.CommandContext(ctx, wire.AgentClaudePath, "--version")
 	cmd.Env = withEnv(os.Environ(), []string{"PATH=" + wire.AgentPATH})
 	// A grandchild holding stdout open must not hang init.
@@ -246,6 +247,7 @@ func Init(ctx context.Context, c InitConfig) int {
 
 	stopSidecars := func() {}
 	if brokerURL != "" {
+		guardTestExec(c.Self)
 		stopSidecars = superviseSidecars(rctx, r,
 			initSidecars(c.Self, c.IDDir, brokerURL, c.LLMAuth, c.SettingsPath), c.Env, logf)
 		if !waitTCP(c.GatewayAddr, c.GatewayWait) {
@@ -258,6 +260,7 @@ func Init(ctx context.Context, c InitConfig) int {
 	}
 
 	env := withEnv(c.Env, harnessEnv)
+	guardTestExec(c.Tmux)
 	argv, err := tmuxStartArgv(c.Tmux, c.Self, c.Workspace)
 	if err != nil {
 		logf("%v", err)

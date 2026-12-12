@@ -25,7 +25,6 @@ import (
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/chatledger"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/httpjson"
@@ -37,7 +36,6 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/voice"
 	"github.com/stevegeek/lever/internal/webpush"
-	"github.com/stevegeek/lever/internal/wire"
 )
 
 func newRemoteCmd(bf BackendFactory) *cobra.Command {
@@ -86,14 +84,18 @@ func newRemoteServeCmd(bf BackendFactory) *cobra.Command {
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
-			// The push watchers share the proxy's context, and the serve waits for every
-			// hub stream to close.
-			pushDone := make(chan struct{})
+			// The push and the chat event stream share the proxy's context, and the
+			// serve waits for both to end.
+			pushDone, eventsDone := make(chan struct{}), make(chan struct{})
 			go func() {
 				defer close(pushDone)
 				if push != nil {
 					push.Run(ctx)
 				}
+			}()
+			go func() {
+				defer close(eventsDone)
+				remoteproxy.RunChatEvents(ctx, handler)
 			}()
 			printRemoteWarnings(cmd, app)
 			cmd.Printf("remote proxy %q serving on %s, identity header %s\n",
@@ -107,6 +109,7 @@ func newRemoteServeCmd(bf BackendFactory) *cobra.Command {
 			err = serveRemote(ctx, app, st, handler)
 			stop()
 			<-pushDone
+			<-eventsDone
 			return err
 		},
 	}
@@ -234,7 +237,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 		Audit:       auditFn,
 	})
 
-	records, resolve := remoteHubAgents(st, target, dial)
+	records, _ := remoteHubAgents(st, target, dial)
 	handler := remoteproxy.NewHandler(remoteproxy.Config{
 		Target:      target,
 		DialContext: dial,
@@ -249,29 +252,25 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 		BindHost:           remoteBindHost(app),
 		Session:            login,
 		Audit:              auditFn,
-		// Verified web chat needs allowed_users: without it no login is verified.
-		ChatLedger: remoteChatLedger(app, st),
-		// Contacts chat only with their agents (remoteproxy/contact.go). Agent names
-		// resolve to hub ids with the remote PAT, for GET agent lists only.
-		Contacts:      remoteContacts(app),
-		ResolveAgents: resolve,
+		// The broker's message store keeps and decides every chat (remote_chat.go).
+		Chat: remoteChat(app, st),
+		// Contacts chat only through the chat page (remoteproxy/contact.go).
+		Contacts: remoteContacts(app),
 		// A contact's post reaches an agent only while its session started fresh with
 		// the current skill on disk (contactSession).
-		ContactSession:     func(agent string) error { return contactSession(app, st, agent) },
-		ChatAgent:          remoteChatAgent(app),
-		Workers:            remoteWorkers(app),
-		Spawned:            remoteSpawned(app, st),
-		SpawnedRecord:      remoteSpawnedRecord(app, st),
-		ContactSee:         remoteContactSee(app),
-		AgentRecords:       records,
-		Labels:             remoteLabels(app),
-		Wake:               remoteWake(app, st),
-		NewConversation:    remoteNewConversation(app, st, configPath),
-		MatchAgentMessages: remoteAgentMessages(app, st),
+		ContactSession:  func(agent string) error { return contactSession(app, st, agent) },
+		ChatAgent:       remoteChatAgent(app),
+		Workers:         remoteWorkers(app),
+		Spawned:         remoteSpawned(app, st),
+		SpawnedRecord:   remoteSpawnedRecord(app, st),
+		ContactSee:      remoteContactSee(app),
+		AgentRecords:    records,
+		Labels:          remoteLabels(app),
+		Wake:            remoteWake(app, st),
+		NewConversation: remoteNewConversation(app, st, configPath),
 		// The operator view of contact conversations reads only for a contact apply
 		// bound to a hub user (opview.go).
-		ContactUser:       remoteContactUser(st),
-		PeekAgentMessages: remoteAgentMessagesPeek(app, st),
+		ContactUser: remoteContactUser(st),
 		// Named as doctor names it, so the denial text stays byte-identical.
 		LogPath: stateRel(st, st.RemoteLog()),
 		Push:    push,
@@ -681,83 +680,6 @@ func (r *reasonRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		r.reason = resp.Header.Get(broker.ReasonHeader)
 	}
 	return resp, err
-}
-
-// agentMessagesTimeout bounds one match question; the proxy holds the
-// contact's history answer meanwhile.
-const agentMessagesTimeout = 10 * time.Second
-
-// remoteAgentMessages asks the broker which agent rows of a contact's DM its
-// agent ledger recorded. Nil when off. With the state directory inside the
-// tree there is no operator socket, so every call fails and the proxy hides
-// every agent row. Any answer but 200 is an error.
-func remoteAgentMessages(app *config.App, st state.State) func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (map[string]bool, error) {
-	ask := remoteAgentMatcher(app, st, false)
-	if ask == nil {
-		return nil
-	}
-	return func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (map[string]bool, error) {
-		keep, _, err := ask(ctx, contact, agent, msgs)
-		return keep, err
-	}
-}
-
-// remoteAgentMessagesPeek is the operator view's question, which binds and
-// writes nothing. It also answers which kept rows are pending.
-func remoteAgentMessagesPeek(app *config.App, st state.State) func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (keep, pending map[string]bool, err error) {
-	return remoteAgentMatcher(app, st, true)
-}
-
-func remoteAgentMatcher(app *config.App, st state.State, peek bool) func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (keep, pending map[string]bool, err error) {
-	if !app.AgentMessagesOn() {
-		return nil
-	}
-	if brokerctl.StateInsideTree(app, st) {
-		return func(context.Context, string, string, []remoteproxy.AgentMessage) (map[string]bool, map[string]bool, error) {
-			return nil, nil, errors.New("no operator socket: the state directory is inside the tree")
-		}
-	}
-	client := udsClient(st.OperatorSock())
-	return func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (map[string]bool, map[string]bool, error) {
-		ctx, cancel := context.WithTimeout(ctx, agentMessagesTimeout)
-		defer cancel()
-		req := wire.AgentMessagesMatchRequest{Contact: contact, Agent: agent, Peek: peek, Messages: make([]wire.AgentMessageRef, len(msgs))}
-		for i, m := range msgs {
-			req.Messages[i] = wire.AgentMessageRef{ID: m.ID, SHA256: m.SHA256, CreatedAt: m.CreatedAt}
-		}
-		var out wire.AgentMessagesMatchResponse
-		if err := httpjson.Post(ctx, client, udsURL+wire.PathOperatorAgentMessagesMatch, req, &out); err != nil {
-			return nil, nil, err
-		}
-		// Only ids this question named: an id the broker adds is ignored.
-		asked := make(map[string]bool, len(msgs))
-		for _, m := range msgs {
-			asked[m.ID] = true
-		}
-		keep := make(map[string]bool, len(out.Keep))
-		for _, id := range out.Keep {
-			if asked[id] {
-				keep[id] = true
-			}
-		}
-		pending := map[string]bool{}
-		for _, id := range out.Pending {
-			if peek && keep[id] {
-				pending[id] = true
-			}
-		}
-		return keep, pending, nil
-	}
-}
-
-// remoteChatLedger is nil when verified chat is off; brokerctl.ChatLedgerPath
-// makes the same decision for the broker.
-func remoteChatLedger(app *config.App, st state.State) func(chatledger.Entry) error {
-	p := brokerctl.ChatLedgerPath(app, st)
-	if p == "" {
-		return nil
-	}
-	return chatledger.NewWriter(p).Append
 }
 
 // serveRemote stamps the config this process actually loaded. apply reuses a

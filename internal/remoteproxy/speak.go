@@ -23,7 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/voice"
 )
 
@@ -282,7 +282,7 @@ func (g *gate) serveSpeak(w http.ResponseWriter, r *http.Request, line *AuditLin
 		g.refuseSpeak(w, r, line, http.StatusTooManyRequests, word)
 		return
 	}
-	done, ok := s.begin(v.login, v.tier == chatledger.TierOperator)
+	done, ok := s.begin(v.login, v.tier == config.TierOperator)
 	if !ok {
 		s.refund(v.login, n, takenAt)
 		w.Header().Set("Retry-After", "5")

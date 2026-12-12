@@ -3,7 +3,6 @@ package remoteproxy
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"testing"
 )
 
@@ -35,7 +34,7 @@ var unsafePathSpellings = []string{
 
 func TestUnsafePathRefusedForEveryTier(t *testing.T) {
 	hub := newContactHub(t)
-	h := contactHandler(t, hub, nil)
+	h := contactHandler(t, hub)
 	for _, login := range []string{"c@x", "op@x"} {
 		for _, p := range unsafePathSpellings {
 			for _, m := range []string{http.MethodGet, http.MethodPost} {
@@ -53,7 +52,7 @@ func TestUnsafePathRefusedForEveryTier(t *testing.T) {
 
 func TestSafePathsStillPass(t *testing.T) {
 	hub := newContactHub(t)
-	h := contactHandler(t, hub, nil)
+	h := contactHandler(t, hub)
 	contact := []string{
 		"/assets/app.js",
 		"/assets/index-B1x.2.js",
@@ -61,9 +60,6 @@ func TestSafePathsStillPass(t *testing.T) {
 		"/assets/app..js",
 		"/shoelace/assets/icons/x.svg",
 		"/favicon.svg",
-		"/api/v1/auth/me",
-		dmPath(agentW1, contactUID, "/messages"),
-		"/chat/dm/" + url.PathEscape("dm:agent:"+agentW1+":user:"+contactUID),
 	}
 	for _, p := range contact {
 		if rw := contactDo(h, "c@x", http.MethodGet, p, ""); rw.Code != http.StatusOK {

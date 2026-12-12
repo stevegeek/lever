@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
 // Agents spawned from a template (`lever agent spawn`) come and go while the
@@ -246,7 +246,7 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 		notFound()
 		return
 	}
-	op := v.tier == chatledger.TierOperator
+	op := v.tier == config.TierOperator
 	if !v.mayMessage(name) {
 		if !op {
 			notFound()

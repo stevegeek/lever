@@ -206,7 +206,7 @@ func TestCredentialMintRoutesRefused(t *testing.T) {
 		{"DELETE", "/api/v1/auth/tokens/t1", false},
 		{"POST", "/api/v1/auth/tokens/t1/revoke", false},
 		{"GET", "/api/v1/auth/me", false},
-		{"POST", "/api/v1/agents/a1/messages", false},
+		{"POST", "/api/v1/agents/a1/start", false},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			hub := newRecordingHub(t)
@@ -930,7 +930,7 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 		{"GET", "/api/v1/projects/p1", false},
 		{"GET", "/api/v1/projects/p1/agents", false},
 		{"POST", "/api/v1/projects/p1/agents", false},
-		{"POST", "/api/v1/projects/p1/agents/a1/messages", false},
+		{"POST", "/api/v1/projects/p1/agents/a1/messages", true},
 		{"GET", "/api/v1/projects/cloned-thing/settings", false},
 		{"GET", "/api/v1/groves/p1", false},
 		{"GET", "/api/v1/systems", false},
@@ -985,7 +985,7 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 		{"GET", "/api/v1/agents/a1/ports/8080/proxy/", false},
 		{"GET", "/api/v1/projects/p1/agents", false},
 		{"GET", "/api/v1/Thread-Groups", true},
-		{"GET", "/api/v1/conversations", false},
+		{"GET", "/api/v1/conversations", true},
 		{"POST", "/api/v1/brokers", true},
 		{"POST", "/api/v1/brokers/join", true},
 		{"DELETE", "/api/v1/brokers/b1", true},
@@ -1051,8 +1051,8 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 		{"GET", "/api/v1/users/me/command-requests", true},
 		{"GET", "/api/v1/users/me/decisions/suggestions", true},
 		{"GET", "/api/v1/conversations/c1/messages/m1/attachments/a1", true},
-		{"GET", "/api/v1/conversations/c1/messages", false},
-		{"GET", "/api/v1/conversations/c1/messages/m1", false},
+		{"GET", "/api/v1/conversations/c1/messages", true},
+		{"GET", "/api/v1/conversations/c1/messages/m1", true},
 		{"GET", "/api/v1/gcs/object", true},
 		{"GET", "/api/v1/users/me/decisions", true},
 		{"POST", "/api/v1/groves/p1/workspace/uploads", true},
@@ -1101,7 +1101,7 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 		{"GET", "/github-app/setup", true},
 		{"GET", "/github-app/setup?installation_id=1&setup_action=install", true},
 		{"GET", "/api/v1/agents/a1", false},
-		{"POST", "/api/v1/agents/a1/messages", false},
+		{"POST", "/api/v1/agents/a1/messages", true},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			hub := newRecordingHub(t)
@@ -1374,17 +1374,16 @@ func TestEntryNavigationToTheHub(t *testing.T) {
 	}
 }
 
-func TestEntryNavigationContactLanding(t *testing.T) {
+// Without the chat page a contact's navigation is refused, as a page that
+// may not be framed.
+func TestEntryNavigationContactWithoutChatPage(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub)
 	cfg.ChatAgent = ""
 	rw := httptest.NewRecorder()
 	NewHandler(cfg).ServeHTTP(rw, navRequest("GET", "/", "c@x"))
-	if rw.Code != http.StatusOK || !strings.HasPrefix(rw.Header().Get("Content-Type"), "text/html") {
-		t.Fatalf("status %d, type %q; want the landing page", rw.Code, rw.Header().Get("Content-Type"))
-	}
-	if !strings.Contains(rw.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || rw.Header().Get("X-Frame-Options") != "DENY" {
-		t.Errorf("the contact landing page may be framed: %v", rw.Header())
+	if rw.Code != http.StatusForbidden || len(hub.reached()) != 0 {
+		t.Fatalf("status %d, hub %v; want 403 and no hub", rw.Code, hub.reached())
 	}
 }
 

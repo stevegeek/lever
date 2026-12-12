@@ -745,7 +745,7 @@ version bump moves the block under the new version heading.
     agent's chat or terminal, also from a link on another site. A destroyed agent's link says when it
     was destroyed and names its conversation backup.
   - Spawning over ssh: `lever agent remote-verb --templates T --as NAME` is the forced command of an
-    `authorized_keys` key, for a caller on another machine (a factory's tick). The key may spawn
+    `authorized_keys` key, for a caller on another machine (a scheduler). The key may spawn
     from the listed templates (brief on stdin, at most 4 a minute and 200 a day), and list, suspend,
     resume and destroy only the agents it spawned, which are recorded as created by `ssh:NAME`. A
     destroy always backs up, and the broker checks ownership and audits every verb under the key's

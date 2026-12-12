@@ -922,7 +922,7 @@ func TestRegistryListAndContactWakeOfASpawnedAgent(t *testing.T) {
 // limited apart from everyone else's. Only the operator socket takes By.
 func TestRemoteCallerSpawnAndDestroy(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.ManagerMay = true; t.MaxInstances = 20; t.MaxRunning = 20 })
-	for _, by := range []string{"factory", "ssh:", "ssh:Factory", "ssh:-x", "ssh:a:b", "ssh:" + strings.Repeat("a", 33), "operator", "test-manager"} {
+	for _, by := range []string{"scheduler", "ssh:", "ssh:Scheduler", "ssh:-x", "ssh:a:b", "ssh:" + strings.Repeat("a", 33), "operator", "test-manager"} {
 		rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","by":"`+by+`"}`)
 		if rec.Code != http.StatusBadRequest || len(e.state().Agents) != 0 {
 			t.Fatalf("by %q: %d", by, rec.Code)
@@ -932,42 +932,42 @@ func TestRemoteCallerSpawnAndDestroy(t *testing.T) {
 			t.Fatalf("destroy by %q: %d", by, rec.Code)
 		}
 	}
-	if rec := callWorker(t, e.b, "/agent/spawn", `{"template":"session","by":"ssh:factory"}`, "test-manager"); rec.Code != http.StatusBadRequest {
+	if rec := callWorker(t, e.b, "/agent/spawn", `{"template":"session","by":"ssh:scheduler"}`, "test-manager"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("the manager set by: %d", rec.Code)
 	}
-	if rec := callWorker(t, e.b, "/agent/destroy", `{"name":"s-aaaaaa","by":"ssh:factory"}`, "test-manager"); rec.Code != http.StatusBadRequest {
+	if rec := callWorker(t, e.b, "/agent/destroy", `{"name":"s-aaaaaa","by":"ssh:scheduler"}`, "test-manager"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("the manager set by on destroy: %d", rec.Code)
 	}
 	theirs := e.spawn(t, `{"template":"session"}`).Name
 	other := e.spawn(t, `{"template":"session","by":"ssh:other"}`).Name
 	// Last, so the fake runtime has it running.
-	mine := e.spawn(t, `{"template":"session","task":"t","by":"ssh:factory"}`).Name
-	if r, _ := e.b.workers.record(mine); r.CreatedBy != "ssh:factory" {
+	mine := e.spawn(t, `{"template":"session","task":"t","by":"ssh:scheduler"}`).Name
+	if r, _ := e.b.workers.record(mine); r.CreatedBy != "ssh:scheduler" {
 		t.Fatalf("created_by %q", r.CreatedBy)
 	}
 	for _, name := range []string{theirs, other} {
-		rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`","stop":true,"by":"ssh:factory"}`)
+		rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`","stop":true,"by":"ssh:scheduler"}`)
 		if rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonNotYours {
 			t.Fatalf("destroy %s: %d", name, rec.Code)
 		}
 	}
-	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+mine+`","stop":true,"no_backup":true,"by":"ssh:factory"}`); rec.Code != http.StatusForbidden {
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+mine+`","stop":true,"no_backup":true,"by":"ssh:scheduler"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("no_backup by a remote caller: %d", rec.Code)
 	}
-	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+mine+`","stop":true,"by":"ssh:factory"}`); rec.Code != http.StatusOK {
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+mine+`","stop":true,"by":"ssh:scheduler"}`); rec.Code != http.StatusOK {
 		t.Fatalf("destroy mine: %d %s", rec.Code, rec.Body)
 	}
 	if len(e.backups) != 1 || e.backups[0] != mine {
 		t.Fatalf("backups %v", e.backups)
 	}
-	// Its rate limit is its own: ssh:factory used one spawn this minute,
+	// Its rate limit is its own: ssh:scheduler used one spawn this minute,
 	// ssh:other one; the operator has none.
 	var last int
 	for range managerSpawnRateLimit {
-		last = callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","by":"ssh:factory"}`).Code
+		last = callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","by":"ssh:scheduler"}`).Code
 	}
 	if last != http.StatusTooManyRequests {
-		t.Fatalf("spawn %d by ssh:factory: %d", managerSpawnRateLimit+1, last)
+		t.Fatalf("spawn %d by ssh:scheduler: %d", managerSpawnRateLimit+1, last)
 	}
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","by":"ssh:other"}`); rec.Code != http.StatusOK {
 		t.Fatalf("ssh:other: %d %s", rec.Code, rec.Body)
@@ -982,17 +982,17 @@ func TestDailySpawnQuotaIsPerSpawner(t *testing.T) {
 	b := &Broker{}
 	now := time.Now()
 	for range managerSpawnDailyLimit {
-		if !b.takeDailySpawn("ssh:factory", now) {
+		if !b.takeDailySpawn("ssh:scheduler", now) {
 			t.Fatal("refused under the quota")
 		}
 	}
-	if b.takeDailySpawn("ssh:factory", now) {
+	if b.takeDailySpawn("ssh:scheduler", now) {
 		t.Fatal("over the quota")
 	}
 	if !b.takeDailySpawn("test-manager", now) {
 		t.Fatal("the manager shares a remote caller's day")
 	}
-	if !b.takeDailySpawn("ssh:factory", now.Add(24*time.Hour)) {
+	if !b.takeDailySpawn("ssh:scheduler", now.Add(24*time.Hour)) {
 		t.Fatal("a new day is still refused")
 	}
 }
@@ -1004,13 +1004,13 @@ func TestRemoteCallerSuspendAndResume(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 5 })
 	theirs := e.spawn(t, `{"template":"session"}`).Name
 	other := e.spawn(t, `{"template":"session","by":"ssh:other"}`).Name
-	mine := e.spawn(t, `{"template":"session","by":"ssh:factory"}`).Name
+	mine := e.spawn(t, `{"template":"session","by":"ssh:scheduler"}`).Name
 	for _, body := range []string{
-		`{"name":"` + theirs + `","by":"ssh:factory"}`,
-		`{"name":"` + other + `","by":"ssh:factory"}`,
-		`{"name":"worker","by":"ssh:factory"}`,
-		`{"name":"test-manager","by":"ssh:factory"}`,
-		`{"name":"s-zzzzzz","by":"ssh:factory"}`,
+		`{"name":"` + theirs + `","by":"ssh:scheduler"}`,
+		`{"name":"` + other + `","by":"ssh:scheduler"}`,
+		`{"name":"worker","by":"ssh:scheduler"}`,
+		`{"name":"test-manager","by":"ssh:scheduler"}`,
+		`{"name":"s-zzzzzz","by":"ssh:scheduler"}`,
 	} {
 		for _, path := range []string{PathOperatorAgentSuspend, PathOperatorAgentResume} {
 			rec := callOperator(t, e.b, http.MethodPost, path, body)
@@ -1019,7 +1019,7 @@ func TestRemoteCallerSuspendAndResume(t *testing.T) {
 			}
 		}
 	}
-	for _, body := range []string{`{"name":"` + mine + `"}`, `{"name":"` + mine + `","by":"factory"}`, `{"name":"` + mine + `","by":"ssh:factory","worker":"x"}`} {
+	for _, body := range []string{`{"name":"` + mine + `"}`, `{"name":"` + mine + `","by":"scheduler"}`, `{"name":"` + mine + `","by":"ssh:scheduler","worker":"x"}`} {
 		if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSuspend, body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d", body, rec.Code)
 		}
@@ -1027,17 +1027,17 @@ func TestRemoteCallerSuspendAndResume(t *testing.T) {
 	if len(e.rt.suspend) != 0 {
 		t.Fatalf("suspended %v", e.rt.suspend)
 	}
-	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSuspend, `{"name":"`+mine+`","by":"ssh:factory"}`)
+	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSuspend, `{"name":"`+mine+`","by":"ssh:scheduler"}`)
 	if rec.Code != http.StatusOK || len(e.rt.suspend) != 1 || e.rt.suspend[0] != mine {
 		t.Fatalf("suspend mine: %d %s %v", rec.Code, rec.Body, e.rt.suspend)
 	}
-	rec = callOperator(t, e.b, http.MethodPost, PathOperatorAgentResume, `{"name":"`+mine+`","by":"ssh:factory"}`)
+	rec = callOperator(t, e.b, http.MethodPost, PathOperatorAgentResume, `{"name":"`+mine+`","by":"ssh:scheduler"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resume mine: %d %s", rec.Code, rec.Body)
 	}
 	// A revoked agent is not resumed.
 	e.b.Revoke(mine)
-	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentResume, `{"name":"`+mine+`","by":"ssh:factory"}`); rec.Code != http.StatusForbidden {
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentResume, `{"name":"`+mine+`","by":"ssh:scheduler"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("resume revoked: %d", rec.Code)
 	}
 }

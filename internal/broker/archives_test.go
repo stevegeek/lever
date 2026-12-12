@@ -246,7 +246,7 @@ func TestDestroyArchiveRestore(t *testing.T) {
 // An archive from before the combined layout (<name>.tar.gz and the
 // conversation backups apart) is listed and restored.
 func TestRestoreOldSplitArchive(t *testing.T) {
-	saved := AgentsState{Agents: []AgentRecord{{Name: "s-oldold", Template: "session", Label: "old", CreatedBy: "ssh:factory", State: AgentDestroyed,
+	saved := AgentsState{Agents: []AgentRecord{{Name: "s-oldold", Template: "session", Label: "old", CreatedBy: "ssh:scheduler", State: AgentDestroyed,
 		Dir: "sessions/s-oldold", DestroyedAt: time.Now().Add(-time.Hour), Transcript: "20261101T120000Z"}}}
 	e := newSpawnEnv(t, saved)
 	convs := withConversations(t, e)
@@ -268,10 +268,10 @@ func TestRestoreOldSplitArchive(t *testing.T) {
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentRestore, `{"archive":"s-oldold","by":"ssh:other"}`); rec.Code != http.StatusNotFound || rec.Header().Get(ReasonHeader) != ReasonNotSpawned {
 		t.Fatalf("another caller: %d %s", rec.Code, rec.Body)
 	}
-	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentRestore, `{"archive":"s-oldold","by":"ssh:factory","template":"session"}`); rec.Code != http.StatusBadRequest {
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentRestore, `{"archive":"s-oldold","by":"ssh:scheduler","template":"session"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("a remote template: %d %s", rec.Code, rec.Body)
 	}
-	res := e.restore(t, `{"archive":"s-oldold","by":"ssh:factory","label":"again"}`)
+	res := e.restore(t, `{"archive":"s-oldold","by":"ssh:scheduler","label":"again"}`)
 	nws := filepath.Join(e.tree, "sessions", res.Name)
 	if b, err := os.ReadFile(filepath.Join(nws, "notes/todo.md")); err != nil || string(b) != "finish it" {
 		t.Fatalf("%q %v", b, err)
@@ -280,7 +280,7 @@ func TestRestoreOldSplitArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range e.state().Agents {
-		if r.Name == res.Name && (r.CreatedBy != "ssh:factory" || r.Label != "again") {
+		if r.Name == res.Name && (r.CreatedBy != "ssh:scheduler" || r.Label != "again") {
 			t.Fatalf("%+v", r)
 		}
 	}
@@ -288,7 +288,7 @@ func TestRestoreOldSplitArchive(t *testing.T) {
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentArchiveDelete, `{"name":"s-oldold","by":"ssh:other"}`); rec.Code != http.StatusNotFound {
 		t.Fatalf("another caller's delete: %d", rec.Code)
 	}
-	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentArchiveDelete, `{"name":"s-oldold","by":"ssh:factory"}`); rec.Code != http.StatusOK {
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentArchiveDelete, `{"name":"s-oldold","by":"ssh:scheduler"}`); rec.Code != http.StatusOK {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 	}
 	for _, p := range []string{filepath.Join(e.archives, "s-oldold.tar.gz"), filepath.Join(convs, "s-oldold")} {
@@ -517,12 +517,12 @@ func TestRestoreSkipsReservedAndForeignConfig(t *testing.T) {
 func TestRemoteRestoreIsRateLimited(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 1 })
 	withConversations(t, e)
-	old := e.spawn(t, `{"template":"session","by":"ssh:factory"}`).Name
+	old := e.spawn(t, `{"template":"session","by":"ssh:scheduler"}`).Name
 	e.destroy(t, old)
 	e.spawn(t, `{"template":"session"}`) // the template is now busy
 	var reasons []string
 	for range 5 {
-		rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentRestore, `{"archive":"`+old+`","by":"ssh:factory"}`)
+		rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentRestore, `{"archive":"`+old+`","by":"ssh:scheduler"}`)
 		reasons = append(reasons, rec.Header().Get(ReasonHeader))
 	}
 	if strings.Join(reasons, ",") != "template-busy,template-busy,template-busy,template-busy,rate-limited" {

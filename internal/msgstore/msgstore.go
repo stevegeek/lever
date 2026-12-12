@@ -121,9 +121,9 @@ type Message struct {
 // text: the reader treats it as a hint to read again, and a bug in whatever
 // fans it out can then leak at most a name.
 type Event struct {
-	Kind string `json:"kind"` // "message" | "delivery" | "read"
+	Kind string `json:"kind"` // "message" | "delivery" | "read" | "import"
 	Room string `json:"room"`
-	ID   string `json:"id"`
+	ID   string `json:"id"` // empty for "import"
 	// From is the sender of a message, or the reader who moved a mark.
 	From string `json:"from,omitempty"`
 }
@@ -824,6 +824,36 @@ func (s *Store) Summary(room, reader string) (Summary, error) {
 	return sum, nil
 }
 
+// Unread is the ids, of ids, that reader has not read in room: messages
+// from someone else after reader's mark, not imported (as Summary counts
+// them). An id the room does not hold is left out.
+func (s *Store) Unread(room, reader string, ids []string) (map[string]bool, error) {
+	if !validName(reader) {
+		return nil, fmt.Errorf("%w: reader", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, err := s.view(room)
+	if err != nil {
+		return nil, err
+	}
+	mark := -1
+	if i, ok := rs.index[rs.marks[reader]]; ok {
+		mark = i
+	}
+	out := map[string]bool{}
+	for _, id := range ids {
+		i, ok := rs.index[id]
+		if !ok || i <= mark {
+			continue
+		}
+		if m := rs.msgs[i]; m.From != reader && !m.Imported {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
 // Import writes msgs to the room's imported.jsonl, once. They are stored
 // with Imported set, no key and no delivery state, in time order (stable,
 // so equal times keep the order given). Every message must be valid and
@@ -901,7 +931,11 @@ func (s *Store) Import(room string, msgs []Message) error {
 		if errors.Is(err, fs.ErrExist) {
 			return nil, nil, ErrImported
 		}
-		return nil, nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		// An open page reads the room again and shows the old rows.
+		return nil, &Event{Kind: "import", Room: room}, nil
 	})
 }
 

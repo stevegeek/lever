@@ -127,11 +127,6 @@ type Config struct {
 	// conversation. A refusal that changed nothing is ErrConversationBusy or
 	// ErrConversationLocked. Nil answers 503 and the page offers no action.
 	NewConversation func(ctx context.Context, force bool) (backup string, err error)
-	// ContactUser reports the hub user id `lever apply` bound a contact login
-	// to, or false. The operator view reads only a bound contact's
-	// conversations, and never logs in an unbound one, since that would create
-	// the contact's hub user.
-	ContactUser func(login string) (string, bool)
 	// Files turns on the chat page's file exchange (files.go). Nil: every
 	// /lever/api/files/ path is a 404.
 	Files *FilesConfig

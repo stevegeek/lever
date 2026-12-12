@@ -64,6 +64,9 @@ type ChatHistoryResponse struct {
 	Messages []msgstore.Message `json:"messages"`
 	More     bool               `json:"more"`
 	Read     string             `json:"read,omitempty"` // the read mark of `login`
+	// Unread is the ids of Messages that `login` has not read: from the
+	// agent, after its mark, not imported.
+	Unread []string `json:"unread,omitempty"`
 }
 
 // ChatReadRequest is the body of POST PathOperatorChatRead: move login's
@@ -389,10 +392,26 @@ func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Reques
 		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if msgs == nil {
-		msgs = []msgstore.Message{}
+	ids := make([]string, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
 	}
-	writeJSON(w, ChatHistoryResponse{Messages: msgs, More: more, Read: sum.Read})
+	unread, err := st.Unread(room, rooms.User(login).String(), ids)
+	if err != nil {
+		b.audit("chat", actor, "error", "history "+slug+": "+err.Error())
+		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	ans := ChatHistoryResponse{Messages: msgs, More: more, Read: sum.Read}
+	for _, id := range ids {
+		if unread[id] {
+			ans.Unread = append(ans.Unread, id)
+		}
+	}
+	if ans.Messages == nil {
+		ans.Messages = []msgstore.Message{}
+	}
+	writeJSON(w, ans)
 }
 
 // handleOperatorChatRead moves login's own read mark. It needs Post, so an

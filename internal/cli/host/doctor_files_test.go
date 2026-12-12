@@ -11,7 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// filesApp is a landing-chat app with one worker and its state directory
+// filesApp is a remote app with one worker and its state directory
 // outside the tree, or, with inside, in it.
 func filesApp(t *testing.T, inside bool) (*config.App, state.State) {
 	t.Helper()
@@ -27,7 +27,7 @@ func filesApp(t *testing.T, inside bool) (*config.App, state.State) {
 		}
 	}
 	return &config.App{Name: "boss", Tree: tree, Workers: []config.Worker{{Name: "w1", Dir: "workers/w1"}},
-		Remote: config.Remote{Enabled: true, BaseURL: "https://mac.ts.net", Landing: config.RemoteLandingChat,
+		Remote: config.Remote{Enabled: true, BaseURL: "https://mac.ts.net",
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}, st
 }
 

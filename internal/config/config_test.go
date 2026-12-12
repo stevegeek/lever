@@ -1405,7 +1405,7 @@ func TestRemoteDefaults(t *testing.T) {
 
 // remote.port 8446 is not reserved.
 func TestRemotePort8446IsFree(t *testing.T) {
-	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 	if _, err := LoadNoHostChecks(writeConfig(t, base+"  port: 8446\n")); err != nil {
 		t.Fatalf("remote.port 8446 must load: %v", err)
 	}
@@ -1423,7 +1423,7 @@ func TestRemotePortCollisionWithAdminPortRejected(t *testing.T) {
 // proxy's port would let an agent forge the identity header and ride the
 // operator's hub session.
 func TestRemoteProxyPortInManagerAllowPortsRejected(t *testing.T) {
-	base := "name: x\nbackend: orbstack\ntree: ./tree\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	base := "name: x\nbackend: orbstack\ntree: ./tree\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 
 	// The check must follow EffectiveRemotePort, not the literal 8445.
 	for name, body := range map[string]string{
@@ -1459,7 +1459,7 @@ func TestRemoteBaseURLValidated(t *testing.T) {
 }
 
 func TestRemoteBaseURLAcceptsHTTPS(t *testing.T) {
-	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 	app, err := LoadNoHostChecks(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("a well-formed https base_url should be accepted: %v", err)
@@ -1490,7 +1490,7 @@ func TestRemoteDisabledSkipsValidation(t *testing.T) {
 }
 
 func TestRemoteExplicitPortHonoured(t *testing.T) {
-	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  port: 9445\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  port: 9445\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 	app, err := LoadNoHostChecks(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -1505,7 +1505,7 @@ func TestRemoteExplicitPortHonoured(t *testing.T) {
 func TestRemoteAcceptedOnBothBackends(t *testing.T) {
 	for _, backend := range KnownBackends {
 		t.Run(backend, func(t *testing.T) {
-			body := "name: x\nbackend: " + backend + "\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+			body := "name: x\nbackend: " + backend + "\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 			app, err := LoadNoHostChecks(writeConfig(t, body))
 			if err != nil {
 				t.Fatalf("%s + remote.enabled should load cleanly: %v", backend, err)
@@ -1562,7 +1562,7 @@ func TestEffectiveAllowedPortsIgnoresRemote(t *testing.T) {
 		t.Fatalf("remote off: EffectiveAllowedPorts() = %v, want %v", got, want)
 	}
 
-	on, err := LoadNoHostChecks(writeConfig(t, base+"remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"))
+	on, err := LoadNoHostChecks(writeConfig(t, base+"remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -1572,7 +1572,12 @@ func TestEffectiveAllowedPortsIgnoresRemote(t *testing.T) {
 	}
 }
 
-const remoteOn = "name: x\nbackend: lima\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://vm.exe.xyz:8445\"\n"
+// remoteOnBare is a remote block with no allowed_users; remoteOnBare adds the
+// operator login every enabled remote block needs.
+const (
+	remoteOnBare = "name: x\nbackend: lima\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://vm.exe.xyz:8445\"\n"
+	remoteOn     = remoteOnBare + "  allowed_users: [op@example.com]\n"
+)
 
 // identity_header defaults to Tailscale's, and any other front's header is
 // accepted in canonical form.
@@ -1708,7 +1713,7 @@ func TestRemoteTrustForwardedHostWarns(t *testing.T) {
 // own synthesized addresses are not listable.
 func TestRemoteAllowedUsersShape(t *testing.T) {
 	ok := []string{"you@github", "me@example.com", "usr_01HZX.a-b+c", "12345"}
-	app, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n"))
+	app, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n"))
 	if err != nil {
 		t.Fatalf("well-formed logins must load: %v", err)
 	}
@@ -1720,7 +1725,7 @@ func TestRemoteAllowedUsersShape(t *testing.T) {
 		"alice@id.lever.local", "lever-operator@lever.local",
 	} {
 		t.Run(bad, func(t *testing.T) {
-			rejectNoHost(t, remoteOn+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users")
+			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users")
 		})
 	}
 }
@@ -1736,45 +1741,14 @@ func TestRemoteAllowedUsersRefusesReservedAddresses(t *testing.T) {
 			if !hubauth.IsReserved(HubEmailFor(bad)) {
 				t.Fatalf("hubauth.IsReserved(%q) = false", bad)
 			}
-			rejectNoHost(t, remoteOn+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users", "reserved")
-			rejectNoHost(t, remoteOn+fmt.Sprintf("  allowed_users:\n    - login: %q\n      tier: contact\n      agents: [manager]\n", bad), "reserved")
+			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users", "reserved")
+			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users:\n    - login: %q\n      tier: contact\n      agents: [manager]\n", bad), "reserved")
 		})
 	}
 	// Logins with no "@" become @id.lever.local addresses, never reserved.
 	ok := []string{"lever-admin", "localhost", "scion", "me@localhost.example.com"}
-	if _, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n")); err != nil {
+	if _, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n")); err != nil {
 		t.Fatalf("%v must load: %v", ok, err)
-	}
-}
-
-// TestRemoteWebSenders: each sign-in's envelope sender, lowercased the way
-// the hub stores emails; the unnamed operator when allowed_users is empty.
-func TestRemoteWebSenders(t *testing.T) {
-	r := Remote{AllowedUsers: []RemoteUser{{Login: "Me@Example.com"}, {Login: "usr_1"}, {Login: "c@x.org", Tier: TierContact}}}
-	if got := r.WebSenders(); !slices.Equal(got, []string{"user:c@x.org", "user:me@example.com", "user:usr_1@id.lever.local"}) {
-		t.Fatalf("WebSenders = %v", got)
-	}
-	if got := (Remote{}).WebSenders(); !slices.Equal(got, []string{"user:lever-operator@lever.local"}) {
-		t.Fatalf("empty WebSenders = %v", got)
-	}
-}
-
-// Another front with no allowed_users admits everyone that front admits, so
-// it warns; the Tailscale default does not.
-func TestRemoteIdentityHeaderWithoutAllowedUsersWarns(t *testing.T) {
-	app, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  identity_header: X-ExeDev-Email\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w := app.RemoteWarnings(); len(w) != 1 || !strings.Contains(w[0], "allowed_users") {
-		t.Fatalf("RemoteWarnings() = %v", w)
-	}
-	app, err = LoadNoHostChecks(writeConfig(t, remoteOn+"  identity_header: X-ExeDev-Email\n  allowed_users: [\"me@example.com\"]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w := app.RemoteWarnings(); len(w) != 0 {
-		t.Fatalf("pinned: RemoteWarnings() = %v", w)
 	}
 }
 
@@ -1786,7 +1760,7 @@ func TestRemoteBindTailnetAddress(t *testing.T) {
 		t.Run(bind, func(t *testing.T) {
 			rejectNoHost(t, remoteOn+"  bind: "+bind+"\n", "tailnet", "tailscale serve")
 			rejectNoHost(t, remoteOn+"  bind: "+bind+"\n  identity_header: tailscale-user-login\n", "tailnet")
-			if _, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  bind: "+bind+"\n  identity_header: X-ExeDev-Email\n  allowed_users: [\"me@example.com\"]\n")); err != nil {
+			if _, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  bind: "+bind+"\n  identity_header: X-ExeDev-Email\n  allowed_users: [\"me@example.com\"]\n")); err != nil {
 				t.Fatalf("with another front's header, %s is an ordinary private bind: %v", bind, err)
 			}
 		})
@@ -1800,9 +1774,9 @@ func TestRemoteBindTailnetAddress(t *testing.T) {
 // scion lowercases emails, so entries equal under case folding are one hub
 // user; refuse them rather than let the proxy treat them as two logins.
 func TestRemoteAllowedUsersCaseFoldDuplicates(t *testing.T) {
-	rejectNoHost(t, remoteOn+"  allowed_users: [\"Me@Example.com\", \"me@example.com\"]\n", "allowed_users", "same user")
-	rejectNoHost(t, remoteOn+"  allowed_users: [\"a@x.com\", \"a@x.com\"]\n", "allowed_users", "same user")
-	rejectNoHost(t, remoteOn+"  allowed_users: [\"USR_1\", \"usr_1\"]\n", "allowed_users", "same user")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"Me@Example.com\", \"me@example.com\"]\n", "allowed_users", "same user")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"a@x.com\", \"a@x.com\"]\n", "allowed_users", "same user")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"USR_1\", \"usr_1\"]\n", "allowed_users", "same user")
 }
 
 // Tailscale's display-name and avatar headers are user-chosen and not
@@ -1853,44 +1827,26 @@ func TestValidateReservesTheOperatorName(t *testing.T) {
 	}
 }
 
-// landing picks what the remote origin opens on: the hub's console (default)
-// or lever's chat page with the manager.
-func TestRemoteLanding(t *testing.T) {
-	const op = "  allowed_users: [op@example.com]\n"
-	for _, body := range []string{remoteOn, remoteOn + "  landing: console\n", remoteOn + op + "  landing: console\n"} {
-		app, err := LoadNoHostChecks(writeConfig(t, body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if app.RemoteLandingChat() || app.EffectiveRemoteLanding() != RemoteLandingConsole {
-			t.Fatalf("landing = %q, chat = %v; want the console", app.EffectiveRemoteLanding(), app.RemoteLandingChat())
-		}
-	}
-	app, err := LoadNoHostChecks(writeConfig(t, remoteOn+op+"  landing: chat\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !app.RemoteLandingChat() {
-		t.Fatal("landing: chat with an operator login must turn the chat page on")
-	}
-	// A disabled remote block is not validated, and serves no page.
-	off, err := LoadNoHostChecks(writeConfig(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1)+"  landing: nonsense\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if off.RemoteLandingChat() {
-		t.Fatal("a disabled remote block must not turn the chat page on")
-	}
+// remote.landing was removed: the key fails the load, enabled or not.
+func TestRemoteLandingRemoved(t *testing.T) {
+	rejectNoHost(t, remoteOn+"  landing: chat\n", "remote.landing was removed")
+	rejectNoHost(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1)+"  landing: console\n", "remote.landing was removed")
+	rejectNoHost(t, remoteOn+"  landign: chat\n", `unknown key "landign"`)
 }
 
-func TestRemoteLandingRefusals(t *testing.T) {
-	// An unknown value fails closed instead of reading as the console.
-	rejectNoHost(t, remoteOn+"  landing: Chat\n", "landing")
-	rejectNoHost(t, remoteOn+"  landing: spa\n", "landing")
-	// Without an operator login no message from the page would verify.
-	rejectNoHost(t, remoteOn+"  landing: chat\n", "operator")
-	rejectNoHost(t, strings.Replace(remoteOn, "manager: {}", "manager: {}\nworkers: [{name: w, dir: w}]", 1)+
-		"  allowed_users: [{login: c@example.com, tier: contact, agents: [w]}]\n  landing: chat\n", "operator")
+// Remote access needs an operator login: the chat page is always on, and
+// every chat in it belongs to a verified login.
+func TestRemoteNeedsAnOperator(t *testing.T) {
+	rejectNoHost(t, remoteOnBare, "operator")
+	rejectNoHost(t, strings.Replace(remoteOnBare, "manager: {}", "manager: {}\nworkers: [{name: w, dir: w}]", 1)+
+		"  allowed_users: [{login: c@example.com, tier: contact, agents: [w]}]\n", "operator")
+	if _, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [op@example.com]\n")); err != nil {
+		t.Fatal(err)
+	}
+	// A disabled remote block is not validated.
+	if _, err := LoadNoHostChecks(writeConfig(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1))); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExampleLeverDevLoads(t *testing.T) {

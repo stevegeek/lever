@@ -226,7 +226,7 @@ func TestRemoteConfigHashFilesOnlyWhileOn(t *testing.T) {
 func TestRemoteConfigHashUnchangedWhileFilesOff(t *testing.T) {
 	app := remoteTestApp(t)
 	id := state.RemoteIdentity{Enabled: true, Port: 8445, BaseURL: "https://h.ts.net", AllowedUsers: remoteUserKeys(app.Remote.AllowedUsers),
-		IdentityHeader: app.EffectiveRemoteIdentityHeader(), Bind: app.EffectiveRemoteBind(), Landing: app.EffectiveRemoteLanding(),
+		IdentityHeader: app.EffectiveRemoteIdentityHeader(), Bind: app.EffectiveRemoteBind(),
 		Name: "boss", Workers: []string{"w1", "w2"}, Tree: "/t"}
 	if RemoteConfigHash(app, state.State{}) != state.RemoteConfigHash(id) {
 		t.Fatal("off must keep the pre-change proxy hash")

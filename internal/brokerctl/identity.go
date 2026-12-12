@@ -147,14 +147,12 @@ func remoteIdentity(app *config.App, hub state.HubIdentity) state.RemoteIdentity
 		Bind:               app.EffectiveRemoteBind(),
 		AllowWildcardBind:  app.Remote.AllowWildcardBind,
 		TrustForwardedHost: app.Remote.TrustForwardedHost,
-		Landing:            app.EffectiveRemoteLanding(),
 		Name:               app.Name,
 		Backend:            app.Backend,
 		AgentMessages:      app.AgentMessagesOn(),
 	}
-	// Only a chat-landing proxy captures the workers, tree and labels file,
-	// so a console-landing proxy does not restart on a worker change.
-	if app.RemoteLandingChat() {
+	// The chat page's agent list, tree and labels file.
+	if app.RemoteEnabled() {
 		id.Workers = make([]string, len(app.Workers))
 		for i, w := range app.Workers {
 			id.Workers[i] = w.Name

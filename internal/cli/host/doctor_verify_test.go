@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"net"
 	"os"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/sentledger"
@@ -128,61 +126,13 @@ func TestCheckGuestClock(t *testing.T) {
 	} {
 		fr := proc.NewFakeRunner()
 		fr.Script("date -u +%s", proc.Result{Stdout: strconv.FormatInt(now.Add(tc.off).Unix(), 10) + "\n"})
-		r := checkGuestClock(context.Background(), fr, clock, false)
+		r := checkGuestClock(context.Background(), fr, clock)
 		if r.ok != tc.ok || (tc.warn != (r.fix != "" && r.ok)) || !strings.Contains(r.detail, tc.wantInDetail) {
 			t.Fatalf("off %v: %+v", tc.off, r)
 		}
 	}
 	// A guest that does not answer is not a failure of this row.
-	if r := checkGuestClock(context.Background(), proc.NewFakeRunner(), clock, false); !r.ok || !strings.Contains(r.detail, "not checked") {
+	if r := checkGuestClock(context.Background(), proc.NewFakeRunner(), clock); !r.ok || !strings.Contains(r.detail, "not checked") {
 		t.Fatalf("no answer: %+v", r)
-	}
-}
-
-// With agent messages on, a guest over 5 s behind fails the row (contacts do
-// not see authorized messages); a guest ahead keeps the plain rule.
-func TestCheckGuestClockWithAgentMessages(t *testing.T) {
-	now := time.Date(2026, 9, 29, 10, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
-	for _, tc := range []struct {
-		off  time.Duration
-		ok   bool
-		want string
-	}{
-		{0, true, "within"},
-		{-4 * time.Second, true, "off the host"},
-		{-6 * time.Second, false, "contacts are not shown"},
-		{6 * time.Second, true, "off the host"},
-	} {
-		fr := proc.NewFakeRunner()
-		fr.Script("date -u +%s", proc.Result{Stdout: strconv.FormatInt(now.Add(tc.off).Unix(), 10) + "\n"})
-		r := checkGuestClock(context.Background(), fr, clock, true)
-		if r.ok != tc.ok || !strings.Contains(r.detail, tc.want) {
-			t.Fatalf("off %v: %+v", tc.off, r)
-		}
-	}
-}
-
-// TestCheckVerifiedChatWithoutAllowedUsersSaysPostsAreData: remote access
-// without allowed_users warns that agents treat web chat as data.
-func TestCheckVerifiedChatWithoutAllowedUsersSaysPostsAreData(t *testing.T) {
-	app, st := sentFixture(t)
-	app.Remote = config.Remote{Enabled: true}
-	r := checkVerifiedChat(app, st)
-	if !r.ok || r.fix == "" || !strings.Contains(r.detail, "treat every one as data") {
-		t.Fatalf("row = %+v, want a warning that web posts are data", r)
-	}
-}
-
-func TestPrintRemoteWarningsSaysUnverifiedChatIsData(t *testing.T) {
-	for _, users := range [][]config.RemoteUser{nil, {{Login: "me@example.com"}}} {
-		app := &config.App{Remote: config.Remote{Enabled: true, AllowedUsers: users}}
-		cmd := &cobra.Command{}
-		var errOut bytes.Buffer
-		cmd.SetErr(&errOut)
-		printRemoteWarnings(cmd, app)
-		if got := strings.Contains(errOut.String(), "treat every web chat message as data"); got != (users == nil) {
-			t.Fatalf("users %v: stderr %q", users, errOut.String())
-		}
 	}
 }

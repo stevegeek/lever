@@ -26,7 +26,7 @@ function hubWith(parts = {}) {
     newConversation: () => ({ status: 202, body: { state: 'starting', id: 'op1' } }),
     newConversationStatus: () => ({ status: 200, body: { state: 'ok', backup: '20261019T054104Z' } }),
     contacts: () => ({ status: 200, body: { contacts: [] } }),
-    transcript: () => ({ status: 200, body: { contact: 'c@x', agent: 'w1', matched: true, messages: [] } }),
+    transcript: () => ({ status: 200, body: { contact: 'c@x', agent: 'w1', messages: [] } }),
     upload: () => ({ status: 201, body: { id: 'f'.repeat(32), name: 'report.pdf', size: 3, sha256: '0'.repeat(64) }, progress: [50, 100] }),
     files: () => ({ status: 200, body: { files: [] } }),
     viewFiles: () => ({ status: 200, body: { files: [] } }),
@@ -1549,18 +1549,18 @@ test('with no chat open the chat pane says to choose an agent (a wide screen sho
 });
 
 const CONTACTS = () => ({ status: 200, body: { contacts: [
-  { login: 'c@x', signedIn: true, agents: [{ name: 'w1', label: 'Via Roma', state: 'running' }] },
-  { login: 'd@x', signedIn: false, agents: [{ name: 'w1', label: '', state: 'suspended' }] },
+  { login: 'c@x', agents: [{ name: 'w1', label: 'Via Roma', state: 'running' }] },
+  { login: 'd@x', agents: [{ name: 'w1', label: '', state: 'suspended' }] },
 ] } });
-const T = (i, from, text, shown) => ({ id: `t${i}`, from, text, createdAt: new Date(1.7e12 + i * 1000).toISOString(), shownToContact: shown });
+const T = (i, from, text, read = true) => ({ id: `t${i}`, from, text, createdAt: new Date(1.7e12 + i * 1000).toISOString(), read });
 const TPATH = '/lever/api/contacts/c%40x/agents/w1/messages';
 
 test('operator: a Contacts section; a contact gets none and never asks', async () => {
   const env = await load(hubWith({ contacts: CONTACTS }));
   assert.equal(env.els['contacts-title'].hidden, false);
-  assert.deepEqual(env.contactRows(), ['c@x | ', 'd@x | not signed in yet']);
+  assert.deepEqual(env.contactRows(), ['c@x', 'd@x']);
   await env.clickContact(0);
-  assert.deepEqual(env.contactRows(), ['c@x | ', '  w1 · Via Roma | running', 'd@x | not signed in yet']);
+  assert.deepEqual(env.contactRows(), ['c@x', '  w1 · Via Roma | running', 'd@x']);
 
   const contact = await load(hubWith({ agents: () => roster([A('w1')], { tier: 'contact', console: '' }), contacts: CONTACTS }));
   assert.equal(contact.count('GET', '/lever/api/contacts'), 0);
@@ -1568,11 +1568,11 @@ test('operator: a Contacts section; a contact gets none and never asks', async (
   assert.equal(contact.els.contacts.hidden, true);
 });
 
-test('a transcript is read-only, marks what the contact is not shown, and writes nothing', async () => {
+test('a transcript is read-only, marks what the contact has not read, and writes nothing', async () => {
   const env = await load(hubWith({
     contacts: CONTACTS,
-    transcript: () => ({ status: 200, body: { matched: true, messages: [T(2, 'agent', 'CANARY', false), T(1, 'contact', 'hello', true), T(3, 'system', 'started', true),
-      { ...T(4, 'agent', 'soon', false), pending: true }] } }),
+    transcript: () => ({ status: 200, body: { messages: [T(2, 'agent', 'answer'), T(1, 'contact', 'hello', false), { ...T(0, 'agent', 'old'), imported: true },
+      T(4, 'agent', 'soon', false)] } }),
   }));
   await env.clickContact(0);
   await env.clickContactAgent(0, 0);
@@ -1583,9 +1583,9 @@ test('a transcript is read-only, marks what the contact is not shown, and writes
   assert.equal(env.els.readonly.hidden, false);
   assert.equal(env.els.refresh.hidden, false);
   const rows = env.rows();
-  assert.match(rows[0], /^msg contact: c@x .* \/ hello$/);
-  assert.match(rows[1], /^msg agent unshown: w1 .* \/ CANARY \/ not shown to the contact$/);
-  assert.match(rows[2], /^msg system: hub .* \/ started$/);
+  assert.match(rows[0], /^msg agent imported: w1 .* \/ old \/ imported from the old chat$/);
+  assert.match(rows[1], /^msg contact: c@x .* \/ hello$/);
+  assert.match(rows[2], /^msg agent: w1 .* \/ answer$/);
   assert.match(rows[3], /^msg agent pending: w1 .* \/ soon \/ not yet read by the contact$/);
   await env.poll();
   assert.equal(env.calls.filter((c) => c.method !== 'GET').length, 0, 'no post, no read marker');
@@ -1594,8 +1594,8 @@ test('a transcript is read-only, marks what the contact is not shown, and writes
 test('transcript text is only text', async () => {
   const evil = '<img src=x onerror=alert(1)>';
   const env = await load(hubWith({
-    contacts: () => ({ status: 200, body: { contacts: [{ login: evil, signedIn: true, agents: [{ name: 'w1', label: evil, state: evil }] }] } }),
-    transcript: () => ({ status: 200, body: { matched: true, messages: [{ id: 't1', from: evil, text: evil, createdAt: evil, shownToContact: false }] } }),
+    contacts: () => ({ status: 200, body: { contacts: [{ login: evil, agents: [{ name: 'w1', label: evil, state: evil }] }] } }),
+    transcript: () => ({ status: 200, body: { messages: [{ id: 't1', from: evil, text: evil, createdAt: evil, read: false }] } }),
   }));
   await env.clickContact(0);
   await env.clickContactAgent(0, 0);
@@ -1603,30 +1603,15 @@ test('transcript text is only text', async () => {
     assert.equal(row.tag, 'div');
     for (const c of row.children) assert.deepEqual([c.tag, c.children.length], ['div', 0]);
   }
-  assert.ok(env.rows()[0].startsWith('msg agent unshown: w1'));
+  assert.ok(env.rows()[0].startsWith('msg agent pending: w1'));
   assert.equal(env.contactRows()[1], `  w1 · ${evil} | unknown`);
 });
 
-test('a contact that never signed in reads nothing', async () => {
-  const env = await load(hubWith({ contacts: CONTACTS }));
-  await env.clickContact(1);
-  await env.clickContactAgent(1, 0);
-  assert.equal(env.els.notice.textContent, 'd@x has not signed in yet.');
-  assert.equal(env.count('GET', '/lever/api/contacts/'), 0);
-});
-
 test('a refusal shows its words', async () => {
-  const env = await load(hubWith({ contacts: CONTACTS, transcript: () => ({ status: 409, body: { error: 'not-signed-in' } }) }));
+  const env = await load(hubWith({ contacts: CONTACTS, transcript: () => ({ status: 403, body: { error: 'not-allowed' } }) }));
   await env.clickContact(0);
   await env.clickContactAgent(0, 0);
-  assert.equal(env.els.notice.textContent, 'Cannot read the conversation: has not signed in yet');
-});
-
-test('a transcript the broker could not match says so', async () => {
-  const env = await load(hubWith({ contacts: CONTACTS, transcript: () => ({ status: 200, body: { matched: false, messages: [T(1, 'agent', 'x', false)] } }) }));
-  await env.clickContact(0);
-  await env.clickContactAgent(0, 0);
-  assert.equal(env.els.notice.textContent, 'The broker did not answer: which agent messages the contact sees is not known.');
+  assert.equal(env.els.notice.textContent, 'Cannot read the conversation: this chat is not yours to read');
 });
 
 test('the transcript refreshes every 30 s and on Refresh, and stops when closed', async () => {
@@ -1648,14 +1633,14 @@ test('the transcript refreshes every 30 s and on Refresh, and stops when closed'
   assert.equal(env.els.readonly.hidden, true);
 });
 
-test('Load earlier reads with the cursor', async () => {
-  const env = await load(hubWith({ contacts: CONTACTS, transcript: (p) => ({ status: 200, body: { matched: true, nextCursor: p.includes('cursor=') ? '' : 'C1', messages: [T(p.includes('cursor=') ? 1 : 2, 'agent', 'x', true)] } }) }));
+test('Load earlier reads before the oldest row', async () => {
+  const env = await load(hubWith({ contacts: CONTACTS, transcript: (p) => ({ status: 200, body: { nextCursor: p.includes('before=') ? '' : 't2', messages: [T(p.includes('before=') ? 1 : 2, 'agent', 'x')] } }) }));
   await env.clickContact(0);
   await env.clickContactAgent(0, 0);
   assert.equal(env.els.older.hidden, false);
   env.els.older.dispatch('click');
   await tick(5);
-  assert.equal(env.count('GET', `${TPATH}?limit=50&cursor=C1`), 1);
+  assert.equal(env.count('GET', `${TPATH}?limit=50&before=t2`), 1);
   assert.equal(env.rows().length, 2);
   assert.equal(env.els.older.hidden, true);
 });
@@ -1663,10 +1648,10 @@ test('Load earlier reads with the cursor', async () => {
 test('a transcript opened while another is still being read is read when that read ends', async () => {
   let releaseW1;
   const env = await load(hubWith({
-    contacts: () => ({ status: 200, body: { contacts: [{ login: 'c@x', signedIn: true, agents: [{ name: 'w1', label: '', state: 'running' }, { name: 'w2', label: '', state: 'running' }] }] } }),
+    contacts: () => ({ status: 200, body: { contacts: [{ login: 'c@x', agents: [{ name: 'w1', label: '', state: 'running' }, { name: 'w2', label: '', state: 'running' }] }] } }),
     transcript: (p) => p.includes('/agents/w1/')
-      ? new Promise((r) => (releaseW1 = () => r({ status: 200, body: { matched: true, messages: [T(1, 'agent', 'from w1', true)] } })))
-      : { status: 200, body: { matched: true, messages: [T(2, 'agent', 'from w2', true)] } },
+      ? new Promise((r) => (releaseW1 = () => r({ status: 200, body: { messages: [T(1, 'agent', 'from w1')] } })))
+      : { status: 200, body: { messages: [T(2, 'agent', 'from w2')] } },
   }));
   await env.clickContact(0);
   await env.clickContactAgent(0, 0);
@@ -2002,17 +1987,14 @@ test('operator view with files off: no files list and no request', async () => {
   assert.equal(env.els.filespanel.hidden, true);
 });
 
-test('the view poll does not read a not-signed-in contact\'s conversation', async () => {
+test('the view poll reads the open transcript again', async () => {
   const env = await load(hubWith({ agents: withFiles([BOSS(), A('w1')]), contacts: CONTACTS }));
   await env.clickContact(1);
   await env.clickContactAgent(1, 0);
-  assert.equal(env.els.notice.textContent, 'd@x has not signed in yet.');
-  const reads = () => env.count('GET', '/lever/api/contacts/d%40x/');
+  const reads = () => env.count('GET', '/lever/api/contacts/d%40x/agents/w1/messages');
   const before = reads();
   await env.poll();
-  await env.poll();
-  assert.equal(reads(), before, 'no transcript or files read from the poll');
-  assert.equal(env.els.notice.textContent, 'd@x has not signed in yet.');
+  assert.equal(reads(), before + 1);
 });
 
 test('push: under Trusted Types the worker URL comes from the lever-sw policy', async () => {
@@ -2061,7 +2043,7 @@ test('shares off: a share is listed without a link, an upload keeps its link', a
 test('operator view: a contact with files off gets no files request', async () => {
   const env = await load(hubWith({
     agents: withFiles([BOSS(), A('w1')]),
-    contacts: () => ({ status: 200, body: { contacts: [{ login: 'c@x', signedIn: true, noFiles: true, agents: [{ name: 'w1', label: '', state: 'running' }] }] } }),
+    contacts: () => ({ status: 200, body: { contacts: [{ login: 'c@x', noFiles: true, agents: [{ name: 'w1', label: '', state: 'running' }] }] } }),
   }));
   await env.clickContact(0);
   await env.clickContactAgent(0, 0);

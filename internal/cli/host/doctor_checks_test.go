@@ -811,7 +811,7 @@ func TestCheckRemoteDisabled(t *testing.T) {
 }
 
 func TestCheckRemoteNoPIDFile(t *testing.T) {
-	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n")
+	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
 	st := state.ForConfig(t.TempDir()) // no remote.pid — never started
 	r := checkRemote(context.Background(), app, st, okProbes, nil)
 	if r.ok {
@@ -823,7 +823,7 @@ func TestCheckRemoteNoPIDFile(t *testing.T) {
 }
 
 func TestCheckRemotePATMissing(t *testing.T) {
-	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n")
+	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
 	r := checkRemote(context.Background(), app, st, okProbes, nil)
@@ -837,7 +837,7 @@ func TestCheckRemotePATMissing(t *testing.T) {
 
 // A group/other-accessible remote.pat fails, as for checkCredentialFile.
 func TestCheckRemotePATBadPermissions(t *testing.T) {
-	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n")
+	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
 	writeRemotePAT(t, st, 0o644)
@@ -851,7 +851,7 @@ func TestCheckRemotePATBadPermissions(t *testing.T) {
 }
 
 func TestCheckRemoteHealthz500(t *testing.T) {
-	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n")
+	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
 	writeRemotePAT(t, st, 0o600)
@@ -869,7 +869,7 @@ func TestCheckRemoteHealthz500(t *testing.T) {
 }
 
 func TestCheckRemoteHealthy(t *testing.T) {
-	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n")
+	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
 	writeRemotePAT(t, st, 0o600)
@@ -956,7 +956,7 @@ func TestRemoteHealthzProbeSendsTheLoopbackHost(t *testing.T) {
 // Each weakening setting gets a warning row, never a failure; a default
 // remote block passes plainly.
 func TestCheckRemoteExposure(t *testing.T) {
-	base := "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	base := "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 	if r := checkRemoteExposure(loadInstance(t, base)); !r.ok || r.fix != "" {
 		t.Fatalf("default remote: want a plain pass, got %+v", r)
 	}

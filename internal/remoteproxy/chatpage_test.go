@@ -189,7 +189,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 	}
 }
 
-func TestChatPageLanding(t *testing.T) {
+func TestChatPageRootRedirect(t *testing.T) {
 	hub := newPageHub(t)
 	h := NewHandler(chatConfig(t, hub))
 	for _, target := range []string{"/", "/?returnTo=//evil.test", "/?x=https://evil.test/lever/chat"} {
@@ -204,7 +204,7 @@ func TestChatPageLanding(t *testing.T) {
 		}
 	}
 	if got := hub.reached(); len(got) != 0 {
-		t.Fatalf("a landing redirect reached the hub: %v", got)
+		t.Fatalf("the root redirect reached the hub: %v", got)
 	}
 	for _, c := range [][2]string{{"POST", "/"}, {"GET", "/agents"}, {"GET", "/chat"}, {"GET", "/leverage"}, {"GET", "/api/v1/agents"}} {
 		rw := chatDo(h, chatOp, c[0], c[1])

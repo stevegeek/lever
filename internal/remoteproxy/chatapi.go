@@ -71,7 +71,10 @@ type ChatMessage struct {
 type ChatPage struct {
 	Messages []ChatMessage `json:"messages"`
 	More     bool          `json:"more"`
-	Read     string        `json:"read,omitempty"` // operator view only
+	// Unread is the ids of Messages the room's person has not read: from the
+	// agent, after its mark. The operator view marks them; a person's own
+	// page never sends it.
+	Unread []string `json:"-"`
 }
 
 // ChatEvent is a hint that a chat changed: no text. Kind is the broker's
@@ -87,6 +90,7 @@ const (
 	ChatEventMessage  = "message"
 	ChatEventDelivery = "delivery"
 	ChatEventRead     = "read"
+	ChatEventImport   = "import" // old hub history was written to the room
 	ChatEventReload   = "reload"
 	ChatEventOpen     = "open"
 )
@@ -266,8 +270,6 @@ func (g *gate) serveHistory(ctx context.Context, w http.ResponseWriter, r *http.
 		g.refuseChat(w, r, line, status, word)
 		return
 	}
-	// The read mark is the operator view's; a person's own page has none.
-	page.Read = ""
 	if page.Messages == nil {
 		page.Messages = []ChatMessage{}
 	}

@@ -122,10 +122,6 @@ type chatPage struct {
 	files map[string]chatFile
 	// manifests is per tier: a contact's is generic so it names no agent.
 	manifests map[string]chatFile
-	whoAmI    func(ctx context.Context, cookie string) (string, error)
-	// hubBody reads a hub route with a login's own session, GET only (the
-	// operator view, until it reads the store).
-	hubBody func(ctx context.Context, cookie, path string) (int, []byte, error)
 	// hubExec runs the one activity command (activity.go).
 	hubExec func(ctx context.Context, cookie, id string) (int, execAnswer, error)
 
@@ -136,8 +132,8 @@ type chatPage struct {
 
 // newChatPage panics on a missing embedded file: that is a build fault.
 func newChatPage(cfg Config) *chatPage {
-	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil), whoAmI: hubWhoAmI(cfg),
-		hubBody: hubGetBody(cfg, maxHistoryAnswer), hubExec: hubExecActivity(cfg), files: map[string]chatFile{}, manifests: map[string]chatFile{}}
+	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil),
+		hubExec: hubExecActivity(cfg), files: map[string]chatFile{}, manifests: map[string]chatFile{}}
 	file := func(contentType string, body []byte) chatFile {
 		sum := sha256.Sum256(body)
 		return chatFile{contentType: contentType, body: body, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}

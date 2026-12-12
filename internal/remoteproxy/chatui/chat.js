@@ -48,7 +48,6 @@ import {
   NEW_CONVERSATION_PATH,
   NEW_CONVERSATION_POLLS,
   NEW_CONVERSATION_STATUS_PATH,
-  NOT_SHOWN,
   NOT_YET,
   WAKE_POLLS,
   WAKE_POLL_MS,
@@ -474,7 +473,7 @@ function renderContacts() {
   for (const c of has ? contacts : []) {
     const li = document.createElement('li');
     const b = document.createElement('button');
-    b.append(span('title', c.login), span('note', c.signedIn ? '' : 'not signed in yet'));
+    b.append(span('title', c.login));
     b.addEventListener('click', () => toggleContact(c.login));
     li.append(b);
     if (openContacts.has(c.login)) {
@@ -516,7 +515,7 @@ function renderTranscript(toBottom) {
   for (const m of sortedMessages(transcript)) {
     const row = document.createElement('div');
     // m.from is one of transcriptItems' fixed words.
-    row.className = `msg ${m.from}${m.shownToContact ? '' : m.pending ? ' pending' : ' unshown'}`;
+    row.className = `msg ${m.from}${m.unread ? ' pending' : ''}${m.imported ? ' imported' : ''}`;
     const meta = document.createElement('div');
     meta.className = 'meta';
     setText(meta, `${transcriptWho(m, view.login, view.name)} ${when(m)}`.trim());
@@ -524,10 +523,10 @@ function renderTranscript(toBottom) {
     body.className = 'body';
     setText(body, m.text || '(no text)');
     row.append(meta, body);
-    if (!m.shownToContact) {
+    if (m.imported || m.unread) {
       const mark = document.createElement('div');
-      mark.className = 'mark';
-      setText(mark, m.pending ? NOT_YET : NOT_SHOWN);
+      mark.className = m.imported ? 'mark imported' : 'mark';
+      setText(mark, m.imported ? IMPORTED : NOT_YET);
       row.append(mark);
     }
     frag.append(row);
@@ -559,8 +558,7 @@ async function readTranscript(cursor) {
     if (cursor || first) viewOlder = transcriptCursor(res.body);
     el.older.hidden = !viewOlder;
     const changed = mergeRows(transcript, transcriptItems(res.body));
-    if (res.body && res.body.matched === false) showNotice('The broker did not answer: which agent messages the contact sees is not known.');
-    else showNotice(transcript.size ? '' : 'No messages yet.');
+    showNotice(transcript.size ? '' : 'No messages yet.');
     if (changed || first) renderTranscript(first);
   } finally {
     viewReading = false;
@@ -589,7 +587,7 @@ function openTranscript(login, name) {
   if (!a) return;
   closeChat();
   pinned = true;
-  view = { login, name, signedIn: !!c.signedIn, noFiles: !!c.noFiles };
+  view = { login, name, noFiles: !!c.noFiles };
   document.body.classList.add('chatting');
   document.title = name;
   setText(el.agent, `${login} · ${name}`);
@@ -600,18 +598,16 @@ function openTranscript(login, name) {
   el.readonly.hidden = false;
   el.refresh.hidden = false;
   syncMore();
-  showNotice(c.signedIn ? '' : `${login} has not signed in yet.`);
+  showNotice('');
   renderContacts();
-  if (c.signedIn) void readTranscript('');
+  void readTranscript('');
   void loadViewFiles();
 }
 
 function pollView() {
   if (document.visibilityState !== 'visible') return;
   void reloadContacts();
-  // A contact that has not signed in has no conversation to read (the read
-  // answers not-signed-in): the poll leaves its view and note as they are.
-  if (view && view.signedIn) {
+  if (view) {
     void readTranscript('');
     void loadViewFiles();
   }

@@ -1,7 +1,5 @@
 package wire
 
-import "time"
-
 // EnrolRequest is the body of POST /enrol (no client cert; ticket-authorised).
 type EnrolRequest struct {
 	Ticket string `json:"ticket"`
@@ -440,35 +438,6 @@ type FileShareResponse struct {
 	Name   string `json:"name,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
 	Size   int64  `json:"size,omitempty"`
-}
-
-// AgentMessagesMatchRequest asks PathOperatorAgentMessagesMatch which of
-// Agent's rows in Contact's DM history the agent ledger recorded. Agent is
-// the scion slug. No text crosses the socket. At most 200 rows (the hub's
-// page cap).
-type AgentMessagesMatchRequest struct {
-	Contact  string            `json:"contact"`
-	Agent    string            `json:"agent"`
-	Messages []AgentMessageRef `json:"messages"`
-	// Peek answers what the contact's own read would keep now without
-	// writing the ledger. Only the contact's own reads may bind.
-	Peek bool `json:"peek,omitempty"`
-}
-
-// AgentMessageRef is one agent row without its text.
-type AgentMessageRef struct {
-	ID        string    `json:"id"`
-	SHA256    string    `json:"sha256"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// AgentMessagesMatchResponse lists the ids of the rows to keep, in request
-// order; every other agent row is dropped.
-type AgentMessagesMatchResponse struct {
-	Keep []string `json:"keep"`
-	// Pending (peek only) lists the ids of Keep that no contact read has
-	// bound yet, so the contact has not been shown them.
-	Pending []string `json:"pending,omitempty"`
 }
 
 // DirectiveSubmitRequest is the {statement,signature} envelope of

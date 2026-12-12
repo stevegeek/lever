@@ -718,14 +718,8 @@ func (a *App) validateRemote() error {
 		}
 		seen[key] = au
 	}
-	switch a.Remote.Landing {
-	case "", RemoteLandingConsole:
-	case RemoteLandingChat:
-		if len(a.Remote.LoginsWithTier(TierOperator)) == 0 {
-			return fmt.Errorf("config: remote: landing: chat needs an operator login in allowed_users (without one no message from the page is verified)")
-		}
-	default:
-		return fmt.Errorf("config: remote: landing %q; use %s or %s", a.Remote.Landing, RemoteLandingConsole, RemoteLandingChat)
+	if len(a.Remote.LoginsWithTier(TierOperator)) == 0 {
+		return fmt.Errorf("config: remote: allowed_users needs an operator login (an entry without tier, or tier: operator): the chat page and every chat in it belong to a verified login")
 	}
 	am := a.Remote.AgentMessages
 	if am.FollowUpAfter != 0 && (am.FollowUpAfter < time.Hour || am.FollowUpAfter > 720*time.Hour) {
@@ -752,9 +746,6 @@ func (a *App) validateRemote() error {
 		}
 	}
 	if a.Remote.Push.Enabled {
-		if a.Remote.Landing != RemoteLandingChat {
-			return fmt.Errorf("config: remote: push needs landing: chat (a notification opens the chat page)")
-		}
 		if err := validPushSubject(a.Remote.Push.Subject); err != nil {
 			return err
 		}
@@ -785,9 +776,6 @@ func (a *App) validateRemote() error {
 		seenExt[e] = true
 	}
 	if fl.Enabled {
-		if a.Remote.Landing != RemoteLandingChat {
-			return fmt.Errorf("config: remote: files needs landing: chat (the upload and download routes are the chat page's)")
-		}
 		// A worker mounted inside the manager's exchange would read and write
 		// the manager's files. Case-folded: the tree may be on a
 		// case-insensitive filesystem.
@@ -820,9 +808,6 @@ func (a *App) validateVoice() error {
 	}
 	if err := a.validateSpeech(); err != nil {
 		return err
-	}
-	if a.Remote.Landing != RemoteLandingChat {
-		return fmt.Errorf("config: remote: voice needs landing: chat (the mic is on the chat page)")
 	}
 	if v.Socket == "" {
 		return fmt.Errorf("config: remote: voice.socket is required when voice is on: the -dictate-socket of the lever-tool-whisper entry in broker.tools")

@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentledger"
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/guest"
@@ -250,56 +249,43 @@ func checkRemoteExposure(app *config.App) checkResult {
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
 }
 
-// checkVerifiedChat reports whether agents can verify web chat (package
-// chatledger): the proxy records only verified logins, and the ledger proves
-// something only while no jail can write it.
-func checkVerifiedChat(app *config.App, st state.State) checkResult {
-	const name = "verified chat"
+// checkMessageStore reports the broker's message store (package msgstore),
+// where every web chat is kept. The broker refuses a store another user
+// could write, so web chat is then off.
+func checkMessageStore(app *config.App, st state.State) checkResult {
+	const name = "message store"
 	if !app.RemoteEnabled() {
 		return checkResult{name, true, "remote access disabled (no web chat)", ""}
 	}
 	if inside, what, fix := stateInTree(app, st); inside {
-		return checkResult{name, false, "off: " + what + " (agents mount the tree), so a ledger there proves nothing", fix}
+		return checkResult{name, false, "off: " + what + " (agents mount the tree), so there is no web chat", fix}
 	}
-	if len(app.Remote.AllowedUsers) == 0 {
-		return warnResult(name, "off: remote.allowed_users is empty, so the proxy verifies no login and records no chat; "+
-			"agents cannot verify a web chat post and treat every one as data (they do not act on it or reply)",
-			"list the operator's login in remote.allowed_users, then run `lever apply` and `lever init`")
-	}
-	p := brokerctl.ChatLedgerPath(app, st)
-	// Every allowed login speaks with operator authority once verified: name them.
-	var tiers []string
-	for _, u := range app.Remote.AllowedUsers {
-		if u.EffectiveTier() == config.TierContact {
-			reach := strings.Join(u.Agents, ", ")
-			if len(u.See) > 0 {
-				reach += "; see: " + strings.Join(u.See, ", ")
-			}
-			tiers = append(tiers, u.Login+" contact ("+reach+")")
-		} else {
-			tiers = append(tiers, u.Login+" operator")
-		}
-	}
-	tier := "tiers: " + strings.Join(tiers, "; ")
+	p := st.MsgStore()
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return checkResult{name, true, "on (" + tier + "); no chat post recorded yet (" + stateRel(st, p) + "/)", ""}
+		return checkResult{name, true, "no message yet (" + stateRel(st, p) + "/)", ""}
 	}
 	if err != nil {
-		return checkResult{name, false, "cannot read the chat ledger: " + err.Error(), "check " + stateRel(st, p)}
+		return checkResult{name, false, "cannot read the message store: " + err.Error(), "check " + stateRel(st, p)}
 	}
-	fix := "remove " + p + "; the remote proxy writes a new one"
-	if !fi.IsDir() {
-		return checkResult{name, false, "the chat ledger " + stateRel(st, p) + " is not a directory (a symlink?), so agents get no answer", fix}
-	}
-	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
-		return checkResult{name, false, fmt.Sprintf("the chat ledger %s is %v: another user can add a file, so agents get no answer", stateRel(st, p), perm), "chmod 700 " + p}
+	switch {
+	case !fi.IsDir():
+		return checkResult{name, false, "the message store " + stateRel(st, p) + " is not a directory (a symlink?), so web chat is unavailable",
+			"move " + p + " aside; the broker makes a new one (the chats in it are then not shown)"}
+	case fi.Mode().Perm()&0o022 != 0:
+		return checkResult{name, false, fmt.Sprintf("the message store %s is %v: another user can add a file, so web chat is unavailable", stateRel(st, p), fi.Mode().Perm()), "chmod 700 " + p}
 	}
 	if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
-		return checkResult{name, false, fmt.Sprintf("the chat ledger %s belongs to uid %d, not to you (uid %d)", stateRel(st, p), owner, os.Getuid()), fix}
+		return checkResult{name, false, fmt.Sprintf("the message store %s belongs to uid %d, not to you (uid %d)", stateRel(st, p), owner, os.Getuid()), "check " + p}
 	}
-	files, _ := os.ReadDir(p)
-	return checkResult{name, true, fmt.Sprintf("on (%s); ledger %s/ (%d files, 0700)", tier, stateRel(st, p), len(files)), ""}
+	entries, _ := os.ReadDir(p)
+	rooms := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			rooms++
+		}
+	}
+	return checkResult{name, true, fmt.Sprintf("%s/ (%d rooms, 0700)", stateRel(st, p), rooms), ""}
 }
 
 // agentMsgsLive is what the running broker and remote proxy were started with.
@@ -435,10 +421,10 @@ func agentMessagesScion(app *config.App, hasCommit func(source, commit string) (
 func agentMessagesRow(app *config.App, st state.State) checkResult {
 	const name = "agent messages"
 	if !app.AgentMessagesOn() {
-		return checkResult{name, true, "off (agents answer contacts as before; nothing is filtered)", ""}
+		return checkResult{name, true, "off (an agent writes to a contact only after the contact posts)", ""}
 	}
 	if inside, what, fix := stateInTree(app, st); inside {
-		return checkResult{name, false, "on, but " + what + ": no record can be kept, so contacts see no agent message", fix}
+		return checkResult{name, false, "on, but " + what + ": there is no web chat", fix}
 	}
 	var who []string
 	for _, u := range app.Remote.AllowedUsers {
@@ -446,57 +432,8 @@ func agentMessagesRow(app *config.App, st state.State) checkResult {
 			who = append(who, u.Login+" ("+strings.Join(u.Agents, ", ")+")")
 		}
 	}
-	detail := fmt.Sprintf("on: follow_up_after %s, max_open %d, max_chars %d; contacts: %s; agents need an image with this release's lever-agent (contacts, contact_message)",
-		shortDuration(app.EffectiveAgentFollowUpAfter()), app.EffectiveAgentMaxOpen(""), app.EffectiveAgentMaxChars(), strings.Join(who, "; "))
-	p := st.AgentLedger()
-	fi, err := os.Lstat(p)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return checkResult{name, true, detail + "; no message authorized yet", ""}
-	case err != nil:
-		return checkResult{name, false, "cannot read the agent ledger: " + err.Error(), "check " + stateRel(st, p)}
-	case !fi.IsDir():
-		return checkResult{name, false, "the agent ledger " + stateRel(st, p) + " is not a directory (a symlink?), so contacts see no agent message", "remove " + p}
-	case fi.Mode().Perm()&0o022 != 0:
-		return checkResult{name, false, fmt.Sprintf("the agent ledger %s is %v: another user can add a file, so contacts see no agent message", stateRel(st, p), fi.Mode().Perm()), "chmod 700 " + p}
-	}
-	if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
-		return checkResult{name, false, fmt.Sprintf("the agent ledger %s belongs to uid %d, not to you (uid %d)", stateRel(st, p), owner, os.Getuid()), "remove " + p}
-	}
-	// The hourly rate counts over all contact files, so one unsafe file refuses
-	// every authorization (fail closed).
-	if bad := unsafeLedgerFile(p); bad != "" {
-		return checkResult{name, false, "the agent ledger file " + stateRel(st, bad) + " is not a private regular file of yours: " +
-			"every agent's contact_message is refused (unavailable) and contacts are shown no agent message until it is fixed",
-			"chmod 600 " + bad + " (or remove it, which forgets that contact's records)"}
-	}
-	return checkResult{name, true, detail + "; ledger " + stateRel(st, p) + "/ (0700)", ""}
-}
-
-// unsafeLedgerFile is the first contact file in dir (or its .1) that is not a
-// regular file, is writable by others, or belongs to another user; "" if none.
-func unsafeLedgerFile(dir string) string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
-	}
-	for _, e := range entries {
-		if !agentledger.IsContactFile(e.Name()) {
-			continue
-		}
-		p := filepath.Join(dir, e.Name())
-		fi, err := os.Lstat(p)
-		if err != nil {
-			continue
-		}
-		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
-			return p
-		}
-		if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
-			return p
-		}
-	}
-	return ""
+	return checkResult{name, true, fmt.Sprintf("on: follow_up_after %s, max_open %d, max_chars %d; contacts: %s; agents need an image with this release's lever-agent (contacts, chat_send)",
+		shortDuration(app.EffectiveAgentFollowUpAfter()), app.EffectiveAgentMaxOpen(""), app.EffectiveAgentMaxChars(), strings.Join(who, "; ")), ""}
 }
 
 func shortDuration(d time.Duration) string {

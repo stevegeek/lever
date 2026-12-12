@@ -22,7 +22,7 @@ import (
 // yet) is refused by reload as by apply, and the running broker is left
 // alone (its pid file, garbage here, is still there).
 func TestReloadRefusesWhereApplyRefusesOnTheContactGate(t *testing.T) {
-	dir := writeInstance(t, remoteBase+grantsUsers)
+	dir := writeInstance(t, remoteBaseBare+grantsUsers)
 	p := filepath.Join(dir, config.CanonicalName)
 	if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o755); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestReloadRefusesWhereApplyRefusesOnTheContactGate(t *testing.T) {
 
 // reload restates the remote-exposure warnings, as apply and up do.
 func TestReloadPrintsTheRemoteWarnings(t *testing.T) {
-	dir := writeInstance(t, remoteBase)
+	dir := writeInstance(t, remoteBase+"  trust_forwarded_host: true\n")
 	if err := os.MkdirAll(filepath.Join(dir, "workspace"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestReloadPrintsTheRemoteWarnings(t *testing.T) {
 	cmd.SetErr(&stderr)
 	cmd.SilenceErrors = true
 	_ = cmd.Execute()
-	if !strings.Contains(stderr.String(), "remote.allowed_users is empty") {
+	if !strings.Contains(stderr.String(), "remote.trust_forwarded_host is on") {
 		t.Fatalf("reload did not print the remote warnings; stderr:\n%s", stderr.String())
 	}
 }

@@ -998,7 +998,7 @@ func TestExcludedLoginHasNoFiles(t *testing.T) {
 	if rw := chatDo(h, chatOp, "GET", "/lever/api/contacts/c@x/agents/w1/files"); rw.Code != 404 {
 		t.Fatalf("view = %d", rw.Code)
 	}
-	if rw := chatDo(h, chatOp, "GET", "/lever/api/contacts"); !strings.Contains(rw.Body.String(), `"login":"c@x","signedIn":false,"agents":[{"name":"w1","label":"","state":"running"}],"noFiles":true`) {
+	if rw := chatDo(h, chatOp, "GET", "/lever/api/contacts"); !strings.Contains(rw.Body.String(), `"login":"c@x","agents":[{"name":"w1","label":"","state":"running"}],"noFiles":true`) {
 		t.Fatalf("%s", rw.Body)
 	}
 	cfg.Files.Excluded = []string{chatOp}

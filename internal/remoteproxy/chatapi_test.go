@@ -310,17 +310,17 @@ func TestChatPostRefusals(t *testing.T) {
 	}
 }
 
-// The person's own page carries no read mark (the operator view's).
+// The person's own page carries no unread list (the operator view's).
 func TestChatHistoryAnswer(t *testing.T) {
 	fc := newFakeChat()
-	fc.page = ChatPage{Messages: []ChatMessage{{ID: "m1", Dir: "out", Text: "hello", Time: t0}}, More: true, Read: "m1"}
+	fc.page = ChatPage{Messages: []ChatMessage{{ID: "m1", Dir: "out", Text: "hello", Time: t0}}, More: true, Unread: []string{"m1"}}
 	h := NewHandler(chatAPIConfig(t, newPageHub(t), fc))
 	rw := chatDo(h, chatOp, "GET", "/lever/api/conversations/w1/messages")
 	var page map[string]json.RawMessage
 	if rw.Code != http.StatusOK || json.Unmarshal(rw.Body.Bytes(), &page) != nil {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
-	if _, ok := page["read"]; ok || string(page["more"]) != "true" || !strings.Contains(string(page["messages"]), `"dir":"out"`) {
+	if _, ok := page["unread"]; ok || string(page["more"]) != "true" || !strings.Contains(string(page["messages"]), `"dir":"out"`) {
 		t.Fatalf("page %s", rw.Body)
 	}
 	fc.page = ChatPage{}

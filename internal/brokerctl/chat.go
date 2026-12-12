@@ -10,21 +10,10 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// ChatLedgerPath is the verified-chat ledger both the remote proxy (writer)
-// and the broker (reader) use, or "" when verified chat is off. One function
-// decides for both, so they can never disagree. It is on only when remote
-// access is on, allowed_users is set (otherwise no login is verified), and
-// the state directory is outside the tree (a ledger inside it could be
-// written from a jail and would prove nothing).
-func ChatLedgerPath(app *config.App, st state.State) string {
-	if !ChatConfigured(app) || StateInsideTree(app, st) {
-		return ""
-	}
-	return st.ChatLedger()
-}
-
-// ChatConfigured is the config half of ChatLedgerPath, for ConfigHash. The
-// other half, the state directory's place, does not change for an instance.
+// ChatConfigured reports whether web chat is configured: remote access is
+// on, so allowed_users names an operator (config validation requires one).
+// Instances whose state directory is inside the tree still have no web chat:
+// the broker binds no operator socket and keeps no message store.
 func ChatConfigured(app *config.App) bool {
 	return app.RemoteEnabled() && len(app.Remote.AllowedUsers) > 0
 }

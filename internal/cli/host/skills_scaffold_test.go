@@ -644,7 +644,7 @@ func TestSkillTargetsFollowAgentMessages(t *testing.T) {
 // while that direction is off.
 func TestSkillTargetsFollowFileDirections(t *testing.T) {
 	app := &config.App{Name: "boss", Tree: t.TempDir(), Workers: []config.Worker{{Name: "w1"}},
-		Remote: config.Remote{Enabled: true, Landing: config.RemoteLandingChat, Files: config.Files{Enabled: true},
+		Remote: config.Remote{Enabled: true, Files: config.Files{Enabled: true},
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
 	no := false
 	has := func(word string) bool {

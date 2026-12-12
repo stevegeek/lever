@@ -361,9 +361,7 @@ export function newConversationText(status, body, name) {
 // The operator's read-only view of contact conversations (/lever/api/contacts).
 
 export const CONTACTS_MS = 30000; // the contact list and an open transcript refresh this often
-export const NOT_SHOWN = 'not shown to the contact';
 export const NOT_YET = 'not yet read by the contact';
-const FROM = new Set(['contact', 'agent', 'system']);
 
 // access 'see' keeps this list's agent rows off every input.
 export function contactList(body) {
@@ -384,32 +382,31 @@ export function contactList(body) {
       agents.push({ name, label: oneLine(a.label, LABEL_MAX), state: STATES.has(str(a.state)) ? a.state : 'unknown', access: 'see' });
     }
     // noFiles: files are on, but not for this contact (files: false).
-    out.push({ login, signedIn: c.signedIn === true, agents, ...(c.noFiles === true ? { noFiles: true } : {}) });
+    out.push({ login, agents, ...(c.noFiles === true ? { noFiles: true } : {}) });
   }
   return out;
 }
 
-// An unknown writer reads as the agent; a row is shown to the contact only
-// when the answer says exactly true.
+// Anything but the contact's own row reads as the agent's. unread: an agent
+// row the contact has not read yet (the answer says read exactly false).
 export function transcriptItems(body) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) return [];
   return body.messages
     .filter((m) => m && typeof m === 'object' && str(m.id))
     .map((m) => {
-      const shownToContact = m.shownToContact === true;
-      // pending: a record would show it, but the contact has not read it yet.
-      return { id: str(m.id), from: FROM.has(str(m.from)) ? m.from : 'agent', text: str(m.text), time: str(m.createdAt), shownToContact, pending: !shownToContact && m.pending === true };
+      const from = m.from === 'contact' ? 'contact' : 'agent';
+      return { id: str(m.id), from, text: str(m.text), time: str(m.createdAt), unread: from === 'agent' && m.read === false, imported: m.imported === true };
     });
 }
 
-// The operator view's transcript still pages by the hub's cursor.
+// The operator view's transcript pages by the oldest id it was given.
 export function transcriptCursor(body) {
   return body && typeof body === 'object' ? str(body.nextCursor) : '';
 }
 
 export function transcriptPath(login, name, cursor) {
   const q = new URLSearchParams({ limit: '50' });
-  if (cursor) q.set('cursor', cursor);
+  if (cursor) q.set('before', cursor);
   return `/lever/api/contacts/${encodeURIComponent(login)}/agents/${encodeURIComponent(name)}/messages?${q}`;
 }
 
@@ -418,16 +415,15 @@ export function viewFilesPath(login, name) {
 }
 
 export function transcriptWho(m, login, name) {
-  if (m.from === 'contact') return login;
-  return m.from === 'agent' ? name : 'hub';
+  return m.from === 'contact' ? login : name;
 }
 
-// A row's mark changes too: an agent row binds later.
+// A row's mark changes too: the contact reads an agent row later.
 export function mergeRows(map, items) {
   let changed = false;
   for (const m of items) {
     const old = map.get(m.id);
-    if (!old || old.text !== m.text || old.shownToContact !== m.shownToContact || old.pending !== m.pending) {
+    if (!old || old.text !== m.text || old.unread !== m.unread || old.imported !== m.imported) {
       map.set(m.id, m);
       changed = true;
     }
@@ -437,11 +433,7 @@ export function mergeRows(map, items) {
 
 export function viewErrorText(status, body) {
   const word = body && typeof body === 'object' ? str(body.error) : '';
-  // lever apply binds a login only while no agent container runs, so a new
-  // hub user needs a stop and an up.
-  if (word === 'not-signed-in' && body.hint === 'rebind') return 'the contact has a new hub user: run lever stop, then lever up';
-  if (word === 'not-signed-in') return 'has not signed in yet';
-  if (word === 'no-record') return 'the agent has no record on the hub yet';
+  if (word === 'not-allowed') return 'this chat is not yours to read';
   return errorText(status, body);
 }
 

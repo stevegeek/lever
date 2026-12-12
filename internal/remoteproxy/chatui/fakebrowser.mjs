@@ -483,7 +483,7 @@ export async function load(hub, opts = {}) {
   env.rows = () => env.els.list.children.map((r) => `${r.className}: ${r.children.map((c) => c.textContent).join(' / ')}`);
   // agentRows: each list row as "title | chip | badge[ | view only]".
   env.agentRows = () => env.els.agents.children.map((li) => li.children[0].children.map((c) => c.textContent).join(' | '));
-  // contactRows: each contact row as "login | note", then its open agents
+  // contactRows: each contact row as its login, then its open agents
   // as "  title | chip".
   env.contactRows = () => env.els.contacts.children.flatMap((li) => [
     li.children[0].children.map((c) => c.textContent).join(' | '),

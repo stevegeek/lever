@@ -236,6 +236,7 @@ func TestChatSendIdempotent(t *testing.T) {
 	if rec := f.post(t, opLogin, "worker", "once", "key-1"); rec.Code != http.StatusCreated {
 		t.Fatalf("other room: %d %s", rec.Code, rec.Body)
 	}
+	f.settle() // the delivery writes the store: done before the directory goes
 }
 
 // T2030: the request is gone before the runtime answers. The record stays,
@@ -500,7 +501,8 @@ func TestChatHistoryAndReadMarks(t *testing.T) {
 	if h, code := f.history(t, "", contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 || h.Read != "" {
 		t.Fatalf("own history: %d %+v", code, h)
 	}
-	if h, code := f.history(t, opLogin, contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 {
+	if h, code := f.history(t, opLogin, contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 ||
+		!slices.Equal(h.Unread, []string{agentMsg.ID}) {
 		t.Fatalf("operator's view: %d %+v", code, h)
 	}
 	for _, reader := range []string{otherContact, "nobody@example.org"} {
@@ -527,7 +529,7 @@ func TestChatHistoryAndReadMarks(t *testing.T) {
 	if code := read(contactLogin, "", agentMsg.ID); code != http.StatusNoContent {
 		t.Fatalf("own mark: %d", code)
 	}
-	if h, _ := f.history(t, opLogin, contactLogin, "scratch"); h.Read != agentMsg.ID {
+	if h, _ := f.history(t, opLogin, contactLogin, "scratch"); h.Read != agentMsg.ID || len(h.Unread) != 0 {
 		t.Fatalf("the operator's view does not carry the contact's mark: %+v", h)
 	}
 	q := url.Values{"login": {contactLogin}, "agent": {"scratch"}, "limit": {"x"}}
@@ -657,6 +659,11 @@ func TestChatEventDropsRoomsThatDoNotExist(t *testing.T) {
 	}
 	if _, ok := f.b.chatEvent(msgstore.Event{Kind: "message", Room: rooms.DM("scratch", contactLogin)}); !ok {
 		t.Fatal("an existing room's event was dropped")
+	}
+	// An import names its room, so an open page reads it again.
+	if e, ok := f.b.chatEvent(msgstore.Event{Kind: "import", Room: rooms.DM("scratch", contactLogin)}); !ok ||
+		e.Kind != "import" || e.Agent != "scratch" || e.Login != contactLogin {
+		t.Fatalf("import event = %+v, %v", e, ok)
 	}
 }
 

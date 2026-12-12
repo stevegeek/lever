@@ -32,7 +32,7 @@ func hostDecision(t *testing.T, yaml, host string) remoteproxy.Decision {
 	dial := func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("no jail in this test")
 	}
-	h, _, err := buildRemoteHandler(app, st, "", dial, remoteHubLogin{}, audit, io.Discard)
+	h, _, _, err := buildRemoteHandler(app, st, "", dial, remoteHubLogin{}, audit, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,12 @@ func hostDecision(t *testing.T, yaml, host string) remoteproxy.Decision {
 	return decisions[0]
 }
 
-const remoteBase = "remote:\n  enabled: true\n  base_url: \"https://vm.exe.xyz:8445\"\n"
+// remoteBaseBare is a remote block with no allowed_users; remoteBase adds
+// the operator login every enabled remote block needs.
+const (
+	remoteBaseBare = "remote:\n  enabled: true\n  base_url: \"https://vm.exe.xyz:8445\"\n"
+	remoteBase     = remoteBaseBare + "  allowed_users: [op@example.com]\n"
+)
 
 // The bind address reaches the Host gate (remoteproxy.Config.BindHost) for any
 // specific bind, loopback ones included; a wildcard admits none.
@@ -86,7 +91,7 @@ func TestRemoteHandlerWiresTrustForwardedHost(t *testing.T) {
 			}
 		}
 		dial := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no jail") }
-		h, _, err := buildRemoteHandler(app, state.ForConfig(t.TempDir()), "", dial, remoteHubLogin{}, audit, io.Discard)
+		h, _, _, err := buildRemoteHandler(app, state.ForConfig(t.TempDir()), "", dial, remoteHubLogin{}, audit, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +181,7 @@ func TestRemoteStatusTailscaleTargetIsTheListenAddress(t *testing.T) {
 		"  bind: \"::1\"\n":   "http://[::1]:8445",
 	} {
 		dir := t.TempDir()
-		p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n"+extra))
+		p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n"+extra))
 		t.Chdir(dir)
 		out, err := clitest.Exec(t, newRemoteStatusCmd(), p)
 		if err != nil {
@@ -191,17 +196,11 @@ func TestRemoteStatusTailscaleTargetIsTheListenAddress(t *testing.T) {
 	}
 }
 
-// remote.landing: chat reaches the proxy as the manager's agent name (the
-// instance name); any other landing leaves the chat page off.
-func TestRemoteChatAgentFollowsLanding(t *testing.T) {
-	users := "  allowed_users: [op@example.com]\n"
-	on := loadInstance(t, remoteBase+users+"  landing: chat\n")
+// The chat page is always on: the proxy gets the manager's agent name (the
+// instance name).
+func TestRemoteChatAgentIsTheInstance(t *testing.T) {
+	on := loadInstance(t, remoteBase)
 	if got := remoteChatAgent(on); got == "" || got != on.Name {
-		t.Fatalf("landing chat: chat agent %q, want the instance name %q", got, on.Name)
-	}
-	for _, extra := range []string{users, users + "  landing: console\n"} {
-		if got := remoteChatAgent(loadInstance(t, remoteBase+extra)); got != "" {
-			t.Fatalf("landing %q: chat agent %q, want none", extra, got)
-		}
+		t.Fatalf("chat agent %q, want the instance name %q", got, on.Name)
 	}
 }

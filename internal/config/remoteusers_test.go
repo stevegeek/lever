@@ -51,7 +51,7 @@ func TestAllowedUsersTierValidation(t *testing.T) {
 func TestRemoteSeeAndLabelsValidation(t *testing.T) {
 	base := func() *App {
 		return &App{Name: "boss", Tree: "/t", Workers: []Worker{{Name: "w1", Dir: "workers/w1"}, {Name: "w2", Dir: "workers/w2"}},
-			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net", Landing: RemoteLandingChat,
+			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net",
 				AllowedUsers: []RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: TierContact, Agents: []string{"w1"}}}}}
 	}
 	for name, tc := range map[string]struct {
@@ -180,7 +180,7 @@ func TestRemoteAgentMessagesYAMLAndDefaults(t *testing.T) {
 func TestRemotePushValidation(t *testing.T) {
 	base := func() *App {
 		return &App{Name: "boss", Tree: "/t", Workers: []Worker{{Name: "w1", Dir: "workers/w1"}},
-			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net", Landing: RemoteLandingChat,
+			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net",
 				AllowedUsers: []RemoteUser{{Login: "op@x"}}}}
 	}
 	for name, tc := range map[string]struct {
@@ -206,10 +206,6 @@ func TestRemotePushValidation(t *testing.T) {
 		"test host by name": {func(a *App) {
 			a.Remote.Push = Push{Enabled: true, Subject: "mailto:op@example.com", TestHosts: []string{"localhost:9447"}}
 		}, "push.test_hosts"},
-		"console landing": {func(a *App) {
-			a.Remote.Landing = ""
-			a.Remote.Push = Push{Enabled: true, Subject: "mailto:op@example.com"}
-		}, "landing: chat"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := base()
@@ -223,7 +219,7 @@ func TestRemotePushValidation(t *testing.T) {
 }
 
 func TestRemotePushYAML(t *testing.T) {
-	a, err := LoadNoHostChecks(writeConfig(t, remoteWithWorkers+"  landing: chat\n  allowed_users:\n    - op@example.com\n"+
+	a, err := LoadNoHostChecks(writeConfig(t, remoteWithWorkers+"  allowed_users:\n    - op@example.com\n"+
 		"  push:\n    enabled: true\n    subject: mailto:op@example.com\n"))
 	if err != nil {
 		t.Fatal(err)

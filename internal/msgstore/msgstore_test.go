@@ -282,6 +282,19 @@ func TestUnread(t *testing.T) {
 	if sum, _ = s.Summary(roomA, op); sum.Unread != 1 {
 		t.Fatalf("mark: %+v", sum)
 	}
+	// The same rule by id: only a3 is from the agent, after the mark, and
+	// not imported; an id the room does not hold is left out.
+	all, _, _ := s.History(roomA, "", 0)
+	ids := []string{strings.Repeat("f", 32)}
+	for _, m := range all {
+		ids = append(ids, m.ID)
+	}
+	if u, err := s.Unread(roomA, op, ids); err != nil || len(u) != 1 || !u[all[len(all)-1].ID] {
+		t.Fatalf("unread ids = %v, %v", u, err)
+	}
+	if _, err := s.Unread(roomA, "", ids); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("no reader: %v", err)
+	}
 	// Rotate a1..a3 and the mark away, then add 120 more.
 	for i := range 120 {
 		add(t, s, roomA, api, fmt.Sprintf("flood %03d", i))
@@ -555,6 +568,17 @@ func TestSubscribers(t *testing.T) {
 	}
 	if e := <-fast; e != (Event{Kind: "read", Room: roomA, ID: m.ID, From: api}) {
 		t.Fatalf("event = %+v", e)
+	}
+	// An import tells an open page to read the room again; a refused one
+	// says nothing.
+	if err := s.Import(roomB, []Message{{From: op, Text: "old", Time: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	if e := <-fast; e != (Event{Kind: "import", Room: roomB}) {
+		t.Fatalf("event = %+v", e)
+	}
+	if err := s.Import(roomB, nil); !errors.Is(err, ErrImported) {
+		t.Fatal(err)
 	}
 	for i := range subBuffer {
 		add(t, s, roomA, api, fmt.Sprintf("m%d", i))

@@ -30,7 +30,6 @@ func TestRemoteConfigHashTracksRemoteOnly(t *testing.T) {
 		"bind":                 func(a *config.App) { a.Remote.Bind = "10.0.0.5" },
 		"allow_wildcard_bind":  func(a *config.App) { a.Remote.AllowWildcardBind = true },
 		"trust_forwarded_host": func(a *config.App) { a.Remote.TrustForwardedHost = true },
-		"landing":              func(a *config.App) { a.Remote.Landing = config.RemoteLandingChat },
 	} {
 		changed := &config.App{Remote: base.Remote}
 		mutate(changed)
@@ -43,13 +42,12 @@ func TestRemoteConfigHashTracksRemoteOnly(t *testing.T) {
 	spelled := &config.App{Remote: base.Remote}
 	spelled.Remote.IdentityHeader = "tailscale-user-login"
 	spelled.Remote.Bind = "127.0.0.1"
-	spelled.Remote.Landing = config.RemoteLandingConsole
 	if RemoteConfigHash(spelled, state.State{}) != h {
 		t.Error("spelling out the default identity header or bind must not bounce the proxy")
 	}
 
 	// Broker/worker config is not the proxy's to care about.
-	unrelated := &config.App{Remote: base.Remote, Workers: []config.Worker{{Name: "w", Dir: "d"}}}
+	unrelated := &config.App{Remote: base.Remote, Rooms: []config.Room{{Name: "r", Members: []string{"a", "b"}}}}
 	if RemoteConfigHash(unrelated, state.State{}) != h {
 		t.Error("an unrelated config change must NOT bounce the proxy")
 	}
@@ -141,7 +139,7 @@ func TestRemoteConfigHashCoversTiers(t *testing.T) {
 func remoteTestApp(t *testing.T) *config.App {
 	t.Helper()
 	return &config.App{Name: "boss", Tree: "/t", Workers: []config.Worker{{Name: "w1", Dir: "workers/w1"}, {Name: "w2", Dir: "workers/w2"}},
-		Remote: config.Remote{Enabled: true, Port: 8445, BaseURL: "https://h.ts.net", Landing: config.RemoteLandingChat,
+		Remote: config.Remote{Enabled: true, Port: 8445, BaseURL: "https://h.ts.net",
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
 }
 
@@ -165,17 +163,6 @@ func TestRemoteHashCoversChatListInputs(t *testing.T) {
 	}
 }
 
-func TestRemoteHashOfAConsoleInstanceIgnoresWorkers(t *testing.T) {
-	app := remoteTestApp(t)
-	app.Remote.Landing = ""
-	h0 := RemoteConfigHash(app, state.State{})
-	app.Workers = append(app.Workers, config.Worker{Name: "w9", Dir: "workers/w9"})
-	app.Tree = "/other"
-	if RemoteConfigHash(app, state.State{}) != h0 {
-		t.Fatal("a worker change bounced a console-landing proxy")
-	}
-}
-
 func TestRemoteConfigHashCoversAgentMessages(t *testing.T) {
 	app := &config.App{Name: "hello", Backend: "orbstack", Remote: config.Remote{Enabled: true, BaseURL: "https://x.ts.net",
 		AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
@@ -192,7 +179,7 @@ func TestRemoteConfigHashCoversAgentMessages(t *testing.T) {
 }
 func TestRemoteConfigHashPush(t *testing.T) {
 	app := &config.App{Name: "hello", Backend: "orbstack", Tree: "/tmp/tree", Remote: config.Remote{Enabled: true,
-		BaseURL: "https://mac.ts.net", Landing: config.RemoteLandingChat, AllowedUsers: []config.RemoteUser{{Login: "op@x"}}}}
+		BaseURL: "https://mac.ts.net", AllowedUsers: []config.RemoteUser{{Login: "op@x"}}}}
 	off := RemoteConfigHash(app, state.State{})
 	app.Remote.Push.Subject = "mailto:a@b" // set but off
 	if RemoteConfigHash(app, state.State{}) != off {

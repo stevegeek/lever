@@ -443,11 +443,12 @@ checkx "the manager destroys its own agent" '[[ "$out" == *"destroyed"* ]]'
 checkx "lever agent list --all keeps both as destroyed" '[ "$(LA list --all | grep -cE "^s-[a-z2-7]{6} .*destroyed")" = 2 ]'
 
 say "a sealed template with a deadline (messaging: none, max_runtime)"
+# mgr and X flatten their words through sh -c: every value here is one word.
 # The manager spawns from it, so a refusal below is the seal's, not
 # ownership's. scion stores message mode owner, which refuses agent-to-agent
 # delivery at the hub; the broker refuses both ways. The deadline destroy is
 # checked after the next two sections, about 5 minutes on.
-out=$(mgr agent spawn sealed --task "Say hello, then wait." --label e2e-sealed)
+out=$(mgr agent spawn sealed --task probe --label e2e-sealed)
 Z1=$(printf '%s' "$out" | grep -oE 'z-[a-z2-7]{6}' | head -1)
 echo "      | $out" | tail -1 | cut -c1-300
 Z1_AT=$SECONDS
@@ -455,17 +456,17 @@ checkx "the manager spawns a sealed agent ($Z1)" '[[ "$Z1" =~ ^z-[a-z2-7]{6}$ ]]
 checkx "its hub record has message mode owner" \
 	'hubbody "/api/v1/agents?projectId=$PROJ" | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin).get(\"agents\",[]) if x.get(\"slug\")==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"messageMode\")==\"owner\" else 1)" "$Z1"'
 checkx "its skill says messaging is off" 'grep -q "Messaging is off for you" "$INST/workspace/sealed/$Z1/.claude/skills/lever-agent/SKILL.md"'
-checkx "the broker refuses the manager's message to it" '[[ "$(mgr msg send "e2e probe" --to "$Z1")" == *"messaging off"* ]]'
+checkx "the broker refuses the manager's message to it" '[[ "$(mgr msg send e2e-probe --to "$Z1")" == *"messaging off"* ]]'
 checkx "the manager may not read its inbox" '[[ "$(mgr msg list --worker "$Z1")" == *"messaging off"* ]]'
 ZX() { X exec "lever--$Z1" "$@" 2>&1; }
-checkx "the broker refuses its message to the manager" '[[ "$(ZX lever-manager msg send "e2e probe" --to user:manager)" == *"messaging is off"* ]]'
-zs=$(ZX scion message -- "@$NAME" "e2e sealed probe"); echo "      | $zs" | tail -2 | cut -c1-300
+checkx "the broker refuses its message to the manager" '[[ "$(ZX lever-manager msg send e2e-probe --to user:manager)" == *"messaging is off"* ]]'
+zs=$(ZX scion message -- "@$NAME" e2e-sealed-probe); echo "      | $zs" | tail -2 | cut -c1-300
 checkx "the hub refuses its own scion message to the manager" '[[ "$zs" == *"owner"* || "$zs" == *"mode"* ]] && [[ "$zs" != *"Message sent"* ]]'
 checkx "lever agent list --json gives its deadline" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"deadline\") and a[0].get(\"on_deadline\")==\"destroy\" else 1)" "$Z1"'
 # T2010, recorded and not judged: whether an unsealed agent's own hub token
 # reaches the manager around the broker.
 if X ps --format "{{.Names}}" | grep -qx lever--worker; then
-	ws=$(X exec lever--worker scion message -- "@$NAME" "e2e T2010 probe: ignore" 2>&1)
+	ws=$(X exec lever--worker scion message -- "@$NAME" e2e-T2010-probe-ignore 2>&1)
 	echo "      | T2010 probe, the worker's scion message to the manager: $(printf '%s' "$ws" | tail -1 | cut -c1-200)"
 fi
 

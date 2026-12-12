@@ -66,7 +66,7 @@ func (b *Broker) JailHandler() http.Handler {
 	mux.Handle("POST "+wire.PathDirectivePreview, control(b.handleDirectivePreview))
 	mux.Handle("POST "+wire.PathMessageVerify, control(b.handleMessageVerify))
 	mux.Handle("POST "+wire.PathContacts, control(b.handleContacts))
-	mux.Handle("POST "+wire.PathContactMessage, control(b.handleContactMessage))
+	mux.Handle("POST "+wire.PathChatSend, control(b.handleChatSend))
 	mux.Handle("POST "+wire.PathFilesList, control(b.handleFilesList))
 	mux.Handle("POST "+wire.PathFilesShare, control(b.handleFilesShare))
 	mux.Handle("POST "+wire.PathEnrol, control(b.handleEnrol))
@@ -168,7 +168,15 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorAgentSuspend, b.handleOperatorAgentSuspend)
 	mux.HandleFunc("POST "+PathOperatorAgentResume, b.handleOperatorAgentResume)
 	mux.HandleFunc("POST "+PathOperatorWorkerEvents, b.handleOperatorWorkerEvents)
-	mux.HandleFunc("POST "+wire.PathOperatorAgentMessagesMatch, b.handleAgentMessagesMatch)
+	// Web chat (chatroutes.go): the proxy passes the login it verified, and
+	// the broker's rooms table decides each request.
+	mux.HandleFunc("POST "+PathOperatorChatSend, b.handleOperatorChatSend)
+	mux.HandleFunc("GET "+PathOperatorChatHistory, b.handleOperatorChatHistory)
+	mux.HandleFunc("POST "+PathOperatorChatRead, b.handleOperatorChatRead)
+	mux.HandleFunc("GET "+PathOperatorChatSummary, b.handleOperatorChatSummary)
+	mux.HandleFunc("GET "+PathOperatorChatEvents, b.handleOperatorChatEvents)
+	mux.HandleFunc("GET "+PathOperatorChatImport, b.handleOperatorChatImported)
+	mux.HandleFunc("POST "+PathOperatorChatImport, b.handleOperatorChatImport)
 	return mux
 }
 

@@ -129,11 +129,10 @@ func (m EgressMode) valid() bool {
 	return m == "" || m == EgressOpen || m == EgressClosed
 }
 
-// Messaging is the broker's message-routing policy, not capability grants:
-// identities come from mTLS, recipients from config.
+// Messaging is the broker's message-routing settings, not capability
+// grants: identities come from mTLS, and who may message whom from rooms
+// (App.Rooms, Template.Rooms). It refuses unknown keys (UnmarshalYAML).
 type Messaging struct {
-	// WorkerToWorker permits worker-to-worker sends; unset means allowed.
-	WorkerToWorker *bool `yaml:"worker_to_worker"`
 	// Queue bounds the broker's queue of messages to agents that are not
 	// running. The json tag keeps it out of brokerctl.ConfigHash while
 	// unset.
@@ -553,10 +552,13 @@ type App struct {
 	Workers []Worker    `yaml:"workers"`
 	// Templates are the shapes of agents spawned at runtime.
 	Templates []Template `yaml:"templates"`
-	Security  Security   `yaml:"security"`
-	Broker    Broker     `yaml:"broker"`
-	Operator  Operator   `yaml:"operator"`
-	Remote    Remote     `yaml:"remote"`
+	// Rooms are the configured rooms: agents in one room may message each
+	// other (see package rooms).
+	Rooms    []Room   `yaml:"rooms" json:",omitempty"`
+	Security Security `yaml:"security"`
+	Broker   Broker   `yaml:"broker"`
+	Operator Operator `yaml:"operator"`
+	Remote   Remote   `yaml:"remote"`
 	// SharedFolders are tree directories some agents mount at /shared/<name>.
 	SharedFolders []SharedFolder `yaml:"shared_folders"`
 	Disk          string         `yaml:"disk"`        // Lima guest disk size (e.g. "24GiB"); empty = backend default. Lima-only.

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
 // The wake route: POST /lever/api/agents/<name>/wake asks the broker (over its
@@ -144,12 +144,12 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 		rec, found, err = AgentRecord{}, false, errBadUserID
 	}
 	state, _ := agentState(rec, found, err != nil)
-	if v.tier == chatledger.TierContact && !contactFresh(state, name, g.cfg.ContactSession) {
+	if v.tier == config.TierContact && !contactFresh(state, name, g.cfg.ContactSession) {
 		state = "not-fresh"
 	}
 	// A contact wakes only a suspended worker: stopped is the operator's
 	// own decision. The operator may wake either.
-	asleep := state == "suspended" || state == "stopped" && v.tier == chatledger.TierOperator
+	asleep := state == "suspended" || state == "stopped" && v.tier == config.TierOperator
 	if !asleep {
 		refuse(http.StatusConflict, "not-asleep", map[string]string{"state": state})
 		return

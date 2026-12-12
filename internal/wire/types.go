@@ -266,24 +266,19 @@ type OperatorNoteResponse struct {
 	Note    string `json:"note,omitempty"`
 }
 
-// MessageVerifyRequest is the body of POST /message/verify (and
-// /chat/verify): fields copied from the received message's envelope, plus the
-// ref lever wrote on its first line.
+// MessageVerifyRequest is the body of POST /message/verify: the ref lever
+// wrote on the first line of the received message.
 type MessageVerifyRequest struct {
-	Timestamp string `json:"timestamp"`
-	From      string `json:"from"`
 	// Ref is the 32-hex "ref=" value on the first line of a message lever
-	// sent. It only selects a record; the broker answers from the record.
-	Ref string `json:"ref,omitempty"`
+	// sent or a web chat post lever delivered. It only selects a record; the
+	// broker answers from the record.
+	Ref string `json:"ref"`
 }
-
-// ChatVerifyRequest is an alias kept for older agent images.
-type ChatVerifyRequest = MessageVerifyRequest
 
 // The results of a message verification (MessageVerifyResponse.Result).
 const (
 	// VerifyWeb: a person typed the message in the web chat; Messages holds
-	// the text the remote proxy recorded, with the login and its tier.
+	// the text the broker recorded, with the login and its tier.
 	VerifyWeb = "web"
 	// VerifyLever: lever sent the message; Messages holds the text the
 	// broker recorded, with who it was from (Kind).
@@ -299,15 +294,9 @@ const (
 	VerifyUnavailable = "unavailable"
 )
 
-// MessageVerifyResponse is the reply of POST /message/verify and POST
-// /chat/verify. Every answer is HTTP 200.
+// MessageVerifyResponse is the reply of POST /message/verify. Every answer
+// is HTTP 200.
 type MessageVerifyResponse struct {
-	// Enabled and Verified serve older skills: Enabled is whether verified
-	// web chat is configured; Verified is true only for an operator's web
-	// chat post, so an old skill never treats a lever message or a
-	// contact's post as the operator's.
-	Enabled  bool `json:"enabled"`
-	Verified bool `json:"verified"`
 	// Result is one of the Verify* constants; Reason a machine code for it.
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
@@ -317,34 +306,28 @@ type MessageVerifyResponse struct {
 	Note       string            `json:"note,omitempty"`
 }
 
-// ChatVerifyResponse is an alias kept for older agent images.
-type ChatVerifyResponse = MessageVerifyResponse
-
-// VerifiedMessage is one message a host record holds. Text is the message as
-// it was recorded: the agent acts on this, not on its pane.
+// VerifiedMessage is one message the sent ledger holds. Text is the message
+// as it was recorded: the agent acts on this, not on its pane.
 type VerifiedMessage struct {
 	// Source is VerifyWeb or VerifyLever.
 	Source string `json:"source"`
-	// Login and Tier (operator | contact) name a web chat poster.
+	// Login and Tier (operator | contact) name a web chat poster. Both come
+	// from the record's kind, written by the broker at post time, never from
+	// the message body.
 	Login string `json:"login,omitempty"`
 	Tier  string `json:"tier,omitempty"`
 	// Kind names who in lever sent it: manager, worker:<slug>,
-	// operator-note or directive-notice.
+	// operator-note, directive-notice, service-host-notice or queue-notice.
+	// Empty for a web post.
 	Kind string `json:"kind,omitempty"`
-	From string `json:"from"`
-	// Timestamp is the hub's creation time (web) or the send's start (lever).
+	// Timestamp is when the broker recorded the message, just before it
+	// handed it to the agent.
 	Timestamp string `json:"timestamp"`
-	// MessageID is the hub's id (web) or the sent-ledger ref (lever).
+	// MessageID is the sent-ledger ref.
 	MessageID string `json:"message_id"`
-	Text      string `json:"text,omitempty"`
-	// ReplyTo is, for a web post, "@" + the poster's hub email (the scion
-	// reference of the agent's direct chat). It comes from the chat ledger,
-	// never the envelope, so session text cannot redirect a reply. Empty when
-	// the sender is not a plain email.
-	ReplyTo string `json:"reply_to,omitempty"`
-	// Conversation is, for a web post, the hub conversation key the proxy
-	// recorded (dm:agent:<agent id>:user:<user id>). Information only.
-	Conversation string `json:"conversation,omitempty"`
+	// Text is the recorded body; for a web post, the person's text without
+	// lever's first line.
+	Text string `json:"text,omitempty"`
 	// Repeat marks a message this agent already verified at FirstVerified,
 	// within the grace period. A repeat carries no text and is not a second
 	// authority: act on it only if the message was not acted on yet.
@@ -352,58 +335,49 @@ type VerifiedMessage struct {
 	FirstVerified string `json:"first_verified,omitempty"`
 }
 
-// ContactsResponse answers PathContacts: the contacts whose allowed_users
-// entry lists the caller in agents (never see-only, never an operator).
-// Enabled is false when agent messages are off; Note says why, or is "rate".
+// ContactsResponse answers PathContacts: every person the caller shares a
+// room with, operators included. Note is "rate" or "unavailable" when the
+// answer is cut short; then no contact has CanSend.
 type ContactsResponse struct {
-	Enabled  bool          `json:"enabled"`
 	Contacts []ContactInfo `json:"contacts"`
 	Note     string        `json:"note,omitempty"`
 }
 
-// ContactInfo is one contact the caller may message. To is the scion message
-// reference a send goes to ("@" + the contact's hub email). Times are RFC
-// 3339 UTC, "" when none: the contact's last post to the caller, the
-// caller's last initiated authorization to it, and when the initiate rule
-// next allows one (with CanInitiate false; "" with Open at MaxOpen means
-// only the contact's answer allows one). MaxOpen is the caller's limit on
-// unanswered messages it starts to this contact and Open how many it has
-// (both 0 when the host record cannot be read).
+// ContactInfo is one person the caller may write to with chat_send. Tier is
+// operator or contact. Times are RFC 3339 UTC, "" when none:
+// LastFromContact is the person's last post to the caller, NextAllowedAt
+// when a message the caller starts is next allowed (with CanSend false; ""
+// means only the person's answer allows one). MaxOpen and Open, for a
+// contact only, are the caller's limit on unanswered messages it starts and
+// how many it has.
 type ContactInfo struct {
 	Login           string `json:"login"`
-	To              string `json:"to"`
+	Tier            string `json:"tier"`
 	LastFromContact string `json:"last_from_contact,omitempty"`
-	LastInitiated   string `json:"last_initiated,omitempty"`
-	CanInitiate     bool   `json:"can_initiate"`
+	CanSend         bool   `json:"can_send"`
 	NextAllowedAt   string `json:"next_allowed_at,omitempty"`
 	MaxOpen         int    `json:"max_open,omitempty"`
 	Open            int    `json:"open"`
 }
 
-// ContactMessageRequest asks PathContactMessage to authorize Text to the
-// contact login To. ReplyToRef, for a reply, is the message_id
-// message_verify returned for that contact's post to the caller.
-type ContactMessageRequest struct {
-	To         string `json:"to"`
-	Text       string `json:"text"`
-	ReplyToRef string `json:"reply_to_ref,omitempty"`
+// ChatSendRequest asks PathChatSend to post Text to the person To (a
+// login) in the caller's web chat with them. The caller is the mTLS
+// identity; nothing else in the request is read.
+type ChatSendRequest struct {
+	To   string `json:"to"`
+	Text string `json:"text"`
 }
 
-// ContactMessageResponse answers PathContactMessage, always with HTTP 200.
-// OK: Ref is the record id, Kind "initiated" or "reply", To the scion
-// message reference, Expires when the authorization lapses unsent. Refused:
-// Reason is one fixed word (not-a-contact, limit, too-long, empty, bad-ref,
-// rate, bad-text, off, unavailable), with NextAllowedAt on a limit that a
-// reminder will lift.
-type ContactMessageResponse struct {
+// ChatSendResponse answers PathChatSend, always with HTTP 200. OK: ID is the
+// stored message. Refused: Reason is one fixed word (not-allowed, limit,
+// rate, too-long, empty, bad-text, unavailable), with NextAllowedAt on a
+// limit that time will lift.
+type ChatSendResponse struct {
 	OK            bool   `json:"ok"`
+	ID            string `json:"id,omitempty"`
 	Reason        string `json:"reason,omitempty"`
-	Ref           string `json:"ref,omitempty"`
-	Kind          string `json:"kind,omitempty"`
-	To            string `json:"to,omitempty"`
-	Expires       string `json:"expires,omitempty"`
-	NextAllowedAt string `json:"next_allowed_at,omitempty"`
 	Note          string `json:"note,omitempty"`
+	NextAllowedAt string `json:"next_allowed_at,omitempty"`
 }
 
 // FilesListRequest asks PathFilesList for the caller's exchange with one

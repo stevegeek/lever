@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/chatledger"
 	"github.com/stevegeek/lever/internal/fileledger"
 	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -88,18 +88,23 @@ func (f *fileRecord) get() (*fileledger.Ledger, error) {
 }
 
 // fileTarget returns the configured spelling and tier of login as a file
-// target of slug. Logins compare lowercased, never Unicode case-folded (that
-// would match U+017F to "s"), the same fold as config, the hub and
-// chatfiles.Key.
+// target of slug. The tier is the rooms table's, and the files config must
+// agree: an operator, or a contact that lists slug. Logins compare
+// lowercased, never Unicode case-folded (that would match U+017F to "s"),
+// the same fold as config, the hub and chatfiles.Key.
 func (b *Broker) fileTarget(login, slug string) (canon, tier string, ok bool) {
-	for _, op := range b.files.Operators {
-		if sameLogin(op, login) {
-			return op, chatledger.TierOperator, true
+	switch tier = b.rooms.Tier(login); tier {
+	case rooms.TierOperator:
+		for _, op := range b.files.Operators {
+			if sameLogin(op, login) {
+				return op, tier, true
+			}
 		}
-	}
-	for _, c := range b.files.Contacts {
-		if sameLogin(c.Login, login) && slices.Contains(c.Agents, slug) {
-			return c.Login, chatledger.TierContact, true
+	case rooms.TierContact:
+		for _, c := range b.files.Contacts {
+			if sameLogin(c.Login, login) && slices.Contains(c.Agents, slug) {
+				return c.Login, tier, true
+			}
 		}
 	}
 	return "", "", false

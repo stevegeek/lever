@@ -11,17 +11,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
-// The chat page. With Config.ChatAgent set (remote.landing: chat), the proxy
-// serves its own page under /lever/ and sends "/" there. It is an alternative
-// front for existing routes, not a new route to an agent:
+// The chat page. With Config.ChatAgent set, the proxy serves its own page
+// under /lever/ and sends "/" there:
 //
-//   - It reads and sends through the hub's own chat routes, forwarded like
-//     any request; a contact's go through the contact fence (contact.go).
-//     Posted messages are recorded by recordChat as from the hub's web UI.
-//     Nothing here signs, records or delivers a message.
+//   - It reads and sends chats through the broker's message store
+//     (chatapi.go, Config.Chat), which decides every request; the hub's own
+//     chat routes are refused (refusedRoute). Nothing here signs, records or
+//     delivers a message.
 //   - Everything is answered only for a verified login that passed the gate,
 //     built server-side from its tier and lists (agents.go): a contact never
 //     learns of an agent outside its lists.
@@ -124,15 +123,13 @@ type chatPage struct {
 	// manifests is per tier: a contact's is generic so it names no agent.
 	manifests map[string]chatFile
 	whoAmI    func(ctx context.Context, cookie string) (string, error)
-	// hubGet and hubBody read hub routes with a login's own session; hubBody
-	// is GET only.
-	hubGet  func(ctx context.Context, cookie, path string, out any) (int, error)
+	// hubBody reads a hub route with a login's own session, GET only (the
+	// operator view, until it reads the store).
 	hubBody func(ctx context.Context, cookie, path string) (int, []byte, error)
 	// hubExec runs the one activity command (activity.go).
 	hubExec func(ctx context.Context, cookie, id string) (int, execAnswer, error)
 
 	mu      sync.Mutex
-	users   map[string]contactUser  // login → hub user id, for the agent list
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
 	nowFn   func() time.Time
 }
@@ -140,7 +137,7 @@ type chatPage struct {
 // newChatPage panics on a missing embedded file: that is a build fault.
 func newChatPage(cfg Config) *chatPage {
 	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil), whoAmI: hubWhoAmI(cfg),
-		hubGet: hubGetJSON(cfg), hubBody: hubGetBody(cfg, maxHistoryAnswer), hubExec: hubExecActivity(cfg), files: map[string]chatFile{}, manifests: map[string]chatFile{}}
+		hubBody: hubGetBody(cfg, maxHistoryAnswer), hubExec: hubExecActivity(cfg), files: map[string]chatFile{}, manifests: map[string]chatFile{}}
 	file := func(contentType string, body []byte) chatFile {
 		sum := sha256.Sum256(body)
 		return chatFile{contentType: contentType, body: body, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
@@ -169,7 +166,7 @@ func newChatPage(cfg Config) *chatPage {
 		}
 		add(chatSWPath, "text/javascript; charset=utf-8", body)
 	}
-	for tier, name := range map[string]string{chatledger.TierOperator: cfg.ChatAgent, chatledger.TierContact: contactAppName} {
+	for tier, name := range map[string]string{config.TierOperator: cfg.ChatAgent, config.TierContact: contactAppName} {
 		manifest, err := json.Marshal(chatManifestFor(name))
 		if err != nil {
 			panic("remoteproxy: chat page manifest: " + err.Error())
@@ -270,6 +267,15 @@ func (g *gate) serveChatPage(w http.ResponseWriter, r *http.Request, line *Audit
 		g.serveOperatorView(w, r, line, v)
 		return true
 	}
+	if agent, sub, under := conversationTarget(p); under {
+		// Before the method check: the routes take a POST.
+		g.serveConversation(w, r, line, v, agent, sub)
+		return true
+	}
+	if p == chatEventsPath {
+		g.serveEvents(w, r, line, v)
+		return true
+	}
 	if p == newConvPath || p == newConvStatusPath {
 		g.serveNewConversation(w, r, line, v)
 		return true
@@ -326,7 +332,7 @@ func (g *gate) serveChatPage(w http.ResponseWriter, r *http.Request, line *Audit
 		return true
 	}
 	if p == chatAgentsPath {
-		g.serveAgents(w, r, line, v, cookie)
+		g.serveAgents(w, r, line, v)
 		return true
 	}
 	f, ok := g.chat.files[p]

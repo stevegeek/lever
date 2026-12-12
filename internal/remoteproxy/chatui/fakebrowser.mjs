@@ -1,8 +1,15 @@
 // A browser small enough to run chat.js under `node --test`, against a
-// scripted hub. Test support only; it is not embedded in the binary.
+// scripted server. Test support only; it is not embedded in the binary.
 
 const realSetTimeout = globalThis.setTimeout;
 export const tick = (ms = 0) => new Promise((r) => realSetTimeout(r, ms));
+
+// hubRequests: every request any page made to the hub's chat API or its event
+// stream. The page uses only /lever/api; a suite asserts this stays empty.
+export const hubRequests = [];
+const noteHub = (method, path) => {
+  if (/^\/(?:api\/v1|events)(?:[/?]|$)/.test(String(path))) hubRequests.push(`${method} ${path}`);
+};
 
 class FakeNode {
   constructor(tag) {
@@ -60,8 +67,8 @@ class FakeNode {
   }
 }
 
-// hub is (method, path, body) → {status, body}, or {down: true} for a
-// network fault.
+// hub is the scripted server: (method, path, body) → {status, body}, or
+// {down: true} for a network fault.
 let loads = 0;
 export async function load(hub, opts = {}) {
   const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { ...opts.store }, log: [], pointerFine: true, uploadNotes: [] };
@@ -351,6 +358,7 @@ export async function load(hub, opts = {}) {
   globalThis.EventSource = class {
     static CLOSED = 2;
     constructor(url) {
+      noteHub('STREAM', url);
       Object.assign(this, { url, readyState: 1, listeners: {} });
       env.streams.push(this);
       env.log.push('stream');
@@ -369,6 +377,7 @@ export async function load(hub, opts = {}) {
     const method = init.method || 'GET';
     // A string body is JSON; any other (a clip) is passed on as it is.
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
+    noteHub(method, path);
     env.calls.push({ method, path, body, headers: init.headers });
     env.log.push(`${method} ${path}`);
     // As a browser does: an aborted request rejects, however far it got.
@@ -410,6 +419,7 @@ export async function load(hub, opts = {}) {
       this.headers = {};
     }
     open(method, path) {
+      noteHub(method, path);
       Object.assign(this, { method, path });
     }
     setRequestHeader(k, v) {

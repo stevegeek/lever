@@ -697,11 +697,17 @@ broker checks. What spawning adds, and how it is held:
   manager for a worker it drives; never a worker, never the manager), admitted against the running
   caps and memory budget like any other resume.
 
-- **Spawners stay apart.** A `delegate` to `template:<name>` held by the manager reaches only the
-  agents the manager spawned, and one held by a spawned agent only its own spawner's. With
-  `worker_to_worker`, a spawned agent messages and is messaged by only the agents of its own
-  spawner. So the operator's, the manager's and each ssh key's agents form separate groups, joined
-  only through the manager (whom every agent may message) or a configured worker's delegate.
+- **Spawners stay apart, except in a room.** A `delegate` to `template:<name>` held by the manager
+  reaches only the agents the manager spawned, and one held by a spawned agent only its own
+  spawner's. Messages follow [rooms](/reference/config/#rooms): two agents may message each other
+  only if host config puts them in one room, and nothing an agent says can make or join one. The
+  manager shares a room with every worker and with the agents it spawned from a template that
+  still lists it in `spawners`, never with the operator's or an ssh key's agents. A room a template
+  names holds **every** agent of that template, whoever spawned it: name a room in a template only
+  when the operator's and the manager's agents of it may talk to each other. The default is deny:
+  without a `rooms` entry no two workers, and no two spawned agents, reach each other. Rooms bind
+  what the broker carries; until the hub is gone, an unsealed agent's own hub token is not held by
+  them (`scion message` arrives with no ref and verifies as nothing).
   A restore puts the old agent's transcripts in the new workspace, inside the tree, where the
   manager reads them through its read-only view of `dir_root`: restoring an ssh key's or the
   operator's agent shows the manager that agent's earlier conversation, tool output included.

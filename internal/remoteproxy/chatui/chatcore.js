@@ -1,9 +1,9 @@
 // The chat page's logic that needs no browser; chat.js does the DOM and the
-// network. Everything from the hub is data of unknown shape: a field of the
-// wrong type reads as absent, never as a fault.
+// network. Everything from the server is data of unknown shape: a field of
+// the wrong type reads as absent, never as a fault.
 
-// MAX_MESSAGE is the hub's cap on one message (scion
-// messages.MaxMessageLength), counted in characters, not UTF-16 units.
+// MAX_MESSAGE is the cap on one message, counted in characters, not UTF-16
+// units.
 export const MAX_MESSAGE = 16000;
 
 export function messageLength(text) {
@@ -14,20 +14,31 @@ export function messageLength(text) {
 
 const str = (v) => (typeof v === 'string' ? v : '');
 
+// A page of a chat (GET /lever/api/conversations/{agent}/messages):
+// {messages: [{id, dir, text, time, delivery, imported}], more}.
 export function historyItems(body) {
-  if (!body || typeof body !== 'object') return [];
-  for (const key of ['messages', 'items']) {
-    if (Array.isArray(body[key])) return body[key].filter((m) => m && typeof m === 'object');
-  }
-  return [];
+  if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) return [];
+  return body.messages.filter((m) => m && typeof m === 'object');
 }
 
-export function nextCursor(body) {
-  return body && typeof body === 'object' ? str(body.nextCursor) : '';
+// pageMore: older messages than the page's are there to read, by
+// before=<the oldest id held>.
+export function pageMore(body) {
+  return !!body && typeof body === 'object' && body.more === true;
+}
+
+export function historyPath(name, before, limit) {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (before) q.set('before', before);
+  return `${conversationPath(name)}/messages?${q}`;
+}
+
+export function conversationPath(name) {
+  return `/lever/api/conversations/${encodeURIComponent(str(name))}`;
 }
 
 export function messageText(m) {
-  return str(m && m.msg) || str(m && m.content);
+  return str(m && m.text);
 }
 
 // A message with no id cannot be told from its duplicates, so it is left out.
@@ -37,7 +48,7 @@ export function mergeMessages(map, items) {
     const id = str(m && m.id);
     if (!id) continue;
     const old = map.get(id);
-    if (!old || messageText(old) !== messageText(m) || str(old.dispatchState) !== str(m.dispatchState)) {
+    if (!old || messageText(old) !== messageText(m) || str(old.delivery) !== str(m.delivery) || old.imported !== m.imported) {
       map.set(id, m);
       changed = true;
     }
@@ -46,7 +57,7 @@ export function mergeMessages(map, items) {
 }
 
 const time = (m) => {
-  const t = Date.parse(str(m.createdAt));
+  const t = Date.parse(str(m.time));
   return Number.isNaN(t) ? 0 : t;
 };
 
@@ -55,22 +66,45 @@ export function sortedMessages(map) {
   return [...map.values()].sort((a, b) => time(a) - time(b) || (str(a.id) < str(b.id) ? -1 : str(a.id) > str(b.id) ? 1 : 0));
 }
 
-// classify is 'mine', 'agent', 'system' (a state line) or 'hidden' (the hub's
-// copy of an operator message for @mention routing, or nothing to show).
-// The agent chooses its message type, so every message from the agent's side
-// shows as 'agent': a type never hides it or makes it a state line.
-export function classify(m, userId, agentId) {
-  const type = str(m && m.type);
+// classify is 'mine' (dir "in", from the person), 'agent' (dir "out") or
+// 'hidden' (any other dir, or nothing to show).
+export function classify(m) {
   if (!messageText(m)) return 'hidden';
-  if (userId && str(m.senderId) === userId) return type === 'mention' ? 'hidden' : 'mine';
-  if ((agentId && str(m.senderId) === agentId) || str(m.sender).startsWith('agent:')) return 'agent';
-  return type === 'state-change' || type === 'system' ? 'system' : 'agent';
+  const dir = str(m && m.dir);
+  if (dir === 'in') return 'mine';
+  return dir === 'out' ? 'agent' : 'hidden';
 }
 
-// A subject is only a hint to read the history again; anyone else's is
-// ignored.
-export function isChatSubject(subject, userId) {
-  return !!userId && str(subject).startsWith(`user.${userId}.chat.`);
+// A person's message the broker could not hand to the agent, or has not said
+// it did after PENDING_MS, carries a note. now is in ms.
+export const PENDING_MS = 120000;
+export const NOT_DELIVERED = 'not delivered';
+export const NOT_CONFIRMED = 'delivery not confirmed';
+export const IMPORTED = 'imported from the old chat';
+
+export function deliveryNote(m, now) {
+  if (classify(m) !== 'mine') return '';
+  if (m.delivery === 'failed') return NOT_DELIVERED;
+  if (m.delivery === 'pending' && time(m) && now - time(m) > PENDING_MS) return NOT_CONFIRMED;
+  return '';
+}
+
+const SEND_WORDS = {
+  'not-running': 'it is not running',
+  'not-fresh': 'it must restart before it takes messages; ask the manager',
+  'key-reused': 'the page sent two messages under one key; press Send again',
+  'not-allowed': 'you may not message this agent',
+  forbidden: 'you may not message this agent',
+  'too-long': 'the message is too long',
+  'bad-request': 'the message was not understood',
+  unavailable: 'the chat is unavailable right now',
+  origin: 'the request did not come from this page',
+};
+
+// One fixed phrase per reason word the page knows, else the answer's text.
+export function sendErrorText(status, body) {
+  const word = body && typeof body === 'object' && typeof body.error === 'string' ? body.error : '';
+  return Object.hasOwn(SEND_WORDS, word) ? SEND_WORDS[word] : errorText(status, body);
 }
 
 // oneLine makes another party's text safe to quote in the page's own
@@ -149,8 +183,9 @@ export function agentList(body) {
     const a = { name, role: r.role === 'manager' ? 'manager' : 'worker', access, state, label: oneLine(r.label, LABEL_MAX) };
     if (access === 'message') {
       a.activity = state === 'running' && ACTIVITIES.has(str(r.activity)) ? r.activity : '';
-      a.id = str(r.id);
-      a.conversation = str(r.conversation);
+      // canMessage: the broker holds a chat of this login with the agent.
+      // Only the exact true earns the message box.
+      a.canMessage = r.canMessage === true;
       a.terminal = str(r.terminal);
       // noFiles: the file exchange is not offered for this agent (spawned).
       if (r.noFiles === true) a.noFiles = true;
@@ -162,7 +197,6 @@ export function agentList(body) {
     login: str(body.login),
     // Only the exact word earns the operator's links.
     tier: body.tier === 'operator' ? 'operator' : 'contact',
-    userId: str(body.userId),
     console: str(body.console),
     // The server offers it to the operator only, and refuses anyone else.
     newConversation: body.tier === 'operator' && body.newConversation === true,
@@ -203,6 +237,7 @@ const NOTE_STARTING = 'starting – your message waits until it runs';
 const NOTE_ASLEEP = 'asleep – your message wakes it';
 const NOTE_OFFLINE = 'the assistant is offline';
 const NOTE_UNKNOWN = 'state unknown – retrying';
+const NOTE_NO_CHAT = 'you cannot message this agent now';
 
 // inputView is what agent a's chat offers: input, note, ask (only when the
 // login may message the manager), wake, viewOnly. The manager is never woken
@@ -210,6 +245,7 @@ const NOTE_UNKNOWN = 'state unknown – retrying';
 export function inputView(a, canAskManager, tier) {
   const off = { input: false, note: '', ask: false, wake: false, viewOnly: false };
   if (!a || a.access !== 'message') return { ...off, viewOnly: true };
+  if (!a.canMessage) return { ...off, note: NOTE_NO_CHAT };
   const manager = a.role === 'manager';
   switch (a.state) {
     case 'running':
@@ -362,8 +398,13 @@ export function transcriptItems(body) {
     .map((m) => {
       const shownToContact = m.shownToContact === true;
       // pending: a record would show it, but the contact has not read it yet.
-      return { id: str(m.id), from: FROM.has(str(m.from)) ? m.from : 'agent', text: str(m.text), createdAt: str(m.createdAt), shownToContact, pending: !shownToContact && m.pending === true };
+      return { id: str(m.id), from: FROM.has(str(m.from)) ? m.from : 'agent', text: str(m.text), time: str(m.createdAt), shownToContact, pending: !shownToContact && m.pending === true };
     });
+}
+
+// The operator view's transcript still pages by the hub's cursor.
+export function transcriptCursor(body) {
+  return body && typeof body === 'object' ? str(body.nextCursor) : '';
 }
 
 export function transcriptPath(login, name, cursor) {
@@ -744,7 +785,7 @@ export function activityPath(name) {
 
 // activityOffered: an operator, an agent it messages, with a hub record.
 export function activityOffered(list, a) {
-  return !!(list && list.tier === 'operator' && a && a.access === 'message' && a.id);
+  return !!(list && list.tier === 'operator' && a && a.access === 'message' && a.state !== 'no-record');
 }
 
 // activityText is {text, truncated}, or null when body is not an answer.
@@ -787,14 +828,14 @@ export function activityErrorText(status, body, name) {
 // agent, having reported working, reports anything else.
 export const THINKING_MS = 30000;
 
-export function thinkingShown(ordered, userId, agentId, activity, pending) {
+export function thinkingShown(ordered, activity, pending) {
   let last = '';
   let failed = false;
   for (const m of ordered) {
-    const kind = classify(m, userId, agentId);
+    const kind = classify(m);
     if (kind !== 'mine' && kind !== 'agent') continue;
     last = kind;
-    failed = kind === 'mine' && m.dispatchState === 'failed';
+    failed = kind === 'mine' && m.delivery === 'failed';
   }
   return last === 'mine' && !failed && (activity === 'working' || !!pending);
 }

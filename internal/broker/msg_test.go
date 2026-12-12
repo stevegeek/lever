@@ -20,7 +20,7 @@ import (
 func TestResolveMsgTarget(t *testing.T) {
 	cases := []struct {
 		name, caller, to string
-		g2g              bool
+		paired           bool // scratch and worker share room:pair
 		wantTo, wantProj string
 		wantErr          bool
 		wantErrIs        error // optional: the sentinel the deny must wrap
@@ -37,15 +37,15 @@ func TestResolveMsgTarget(t *testing.T) {
 		{"worker to manager by slug", "scratch", "agent:assistant", true, "agent:assistant", "/lever", false, nil},
 		{"worker to manager by CN", "scratch", "agent:manager", true, "agent:assistant", "/lever", false, nil},
 		{"worker to user", "scratch", "user:manager", true, "agent:assistant", "/lever", false, nil},
-		{"worker to worker allowed", "scratch", "worker", true, "agent:worker", "/lever", false, nil},
-		{"worker to worker disabled", "scratch", "worker", false, "", "", true, nil},
+		{"worker to worker in a shared room", "scratch", "worker", true, "agent:worker", "/lever", false, nil},
+		{"worker to worker, no shared room", "scratch", "worker", false, "", "", true, errUnknownRecipient},
 		{"worker to itself", "scratch", "scratch", true, "agent:scratch", "/lever", false, nil},
 		{"unknown caller", "mallory", "assistant", true, "", "", true, nil},
 		{"caller by slug is not an identity", "assistant", "scratch", true, "", "", true, nil},
 		{"worker to unknown", "scratch", "nope", true, "", "", true, errUnknownRecipient},
-		{"worker to unknown, worker→worker off", "scratch", "nope", false, "", "", true, nil},
-		{"worker to itself, worker→worker off", "scratch", "agent:scratch", false, "agent:scratch", "/lever", false, nil},
-		{"worker to manager, worker→worker off", "scratch", "user:manager", false, "agent:assistant", "/lever", false, nil},
+		{"worker to unknown, no shared room", "scratch", "nope", false, "", "", true, errUnknownRecipient},
+		{"worker to itself, no shared room", "scratch", "agent:scratch", false, "agent:scratch", "/lever", false, nil},
+		{"worker to manager, no shared room", "scratch", "user:manager", false, "agent:assistant", "/lever", false, nil},
 		// Bare prefixes are NOT the empty manager alias / empty agent name:
 		// they must fall through to the unknown-recipient deny.
 		{"bare user: prefix denied", "manager", "user:", true, "", "", true, errUnknownRecipient},
@@ -53,7 +53,7 @@ func TestResolveMsgTarget(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			tgt, err := msgBroker(t, c.g2g).resolveMsgTarget(c.caller, c.to)
+			tgt, err := msgBroker(t, c.paired).resolveMsgTarget(c.caller, c.to)
 			if c.wantErr != (err != nil) {
 				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
 			}
@@ -147,7 +147,7 @@ func TestMsgSend_workerToUser(t *testing.T) {
 	}
 }
 
-func TestMsgSend_workerToWorkerDisabled(t *testing.T) {
+func TestMsgSend_peerWithoutARoom(t *testing.T) {
 	b, rt, audit := newMsgTestBroker(t, false)
 	rec := callWorker(t, b, "/msg/send", `{"to":"worker"}`, "scratch")
 	if rec.Code != 403 {
@@ -179,8 +179,8 @@ func TestMsgSendDenyLeaksReason(t *testing.T) {
 	}
 }
 
-// With worker→worker messaging off, a declared peer and a name nobody has
-// are refused in the same words: the refusal is no oracle for peer names.
+// A declared peer the caller shares no room with and a name nobody has are
+// refused in the same words: the refusal is no oracle for peer names.
 func TestResolveMsgTarget_workerCannotProbeForPeers(t *testing.T) {
 	b := msgBroker(t, false)
 	_, declared := b.resolveMsgTarget("scratch", "agent:worker")
@@ -196,19 +196,19 @@ func TestResolveMsgTarget_workerCannotProbeForPeers(t *testing.T) {
 func TestMsgRecipients(t *testing.T) {
 	cases := []struct {
 		name, caller string
-		g2g          bool
+		paired       bool
 		want         []string
 	}{
 		{"manager", "manager", true, []string{"agent:assistant", "agent:scratch", "agent:worker"}},
-		{"manager, worker→worker off", "manager", false, []string{"agent:assistant", "agent:scratch", "agent:worker"}},
-		{"worker, worker→worker on", "scratch", true, []string{"user:manager", "agent:scratch", "agent:worker"}},
-		{"worker, worker→worker off", "scratch", false, []string{"user:manager", "agent:scratch"}},
+		{"manager, no pair", "manager", false, []string{"agent:assistant", "agent:scratch", "agent:worker"}},
+		{"worker, paired", "scratch", true, []string{"user:manager", "agent:scratch", "agent:worker"}},
+		{"worker, no pair", "scratch", false, []string{"user:manager", "agent:scratch"}},
 		{"unknown caller", "mallory", true, nil},
 		{"the manager's slug is not an identity", "assistant", true, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			b := msgBroker(t, c.g2g)
+			b := msgBroker(t, c.paired)
 			got := b.msgRecipients(c.caller)
 			if !slices.Equal(got, c.want) {
 				t.Fatalf("recipients = %v, want %v", got, c.want)
@@ -257,24 +257,24 @@ func TestRecipientsHint(t *testing.T) {
 func TestMsgSend_refusalNamesTheCallersRecipients(t *testing.T) {
 	cases := []struct {
 		name, caller, to string
-		g2g              bool
+		paired           bool // scratch and worker share room:pair
 		want             string
 		wantAbsent       []string
 	}{
 		{"manager, unknown name", "manager", "nope", true,
-			`unknown recipient "nope"; you may send to: agent:assistant, agent:scratch, agent:worker`, nil},
+			`unknown recipient "nope": no such agent, or none you share a room with; you may send to: agent:assistant, agent:scratch, agent:worker`, nil},
 		{"manager, user form", "manager", "user:devuser", true,
 			"message the manager agent instead; you may send to: agent:assistant, agent:scratch, agent:worker", nil},
-		{"worker, worker→worker on", "scratch", "nope", true,
-			`unknown recipient "nope"; you may send to: user:manager, agent:scratch, agent:worker`, []string{"assistant"}},
-		{"worker, worker→worker off, declared peer", "scratch", "worker", false,
-			"(worker→worker messaging is disabled); you may send to: user:manager, agent:scratch", []string{"agent:worker", "assistant"}},
-		{"worker, worker→worker off, unknown name", "scratch", "nope", false,
-			"(worker→worker messaging is disabled); you may send to: user:manager, agent:scratch", []string{"agent:worker", "assistant"}},
+		{"worker, paired", "scratch", "nope", true,
+			`unknown recipient "nope": no such agent, or none you share a room with; you may send to: user:manager, agent:scratch, agent:worker`, []string{"assistant"}},
+		{"worker, no pair, declared peer", "scratch", "worker", false,
+			`unknown recipient "worker": no such agent, or none you share a room with; you may send to: user:manager, agent:scratch`, []string{"agent:worker", "assistant"}},
+		{"worker, no pair, unknown name", "scratch", "nope", false,
+			`unknown recipient "nope": no such agent, or none you share a room with; you may send to: user:manager, agent:scratch`, []string{"agent:worker", "assistant"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			b, rt, audit := newMsgTestBroker(t, c.g2g)
+			b, rt, audit := newMsgTestBroker(t, c.paired)
 			body, _ := json.Marshal(wire.MsgSendRequest{To: c.to, Body: "x"})
 			rec := callWorker(t, b, "/msg/send", string(body), c.caller)
 			if rec.Code != http.StatusForbidden || len(rt.sent) != 0 {
@@ -310,9 +310,9 @@ func TestMsgSend_refusalQuotesTheRecipient(t *testing.T) {
 }
 
 func TestMsgRecipientsEndpoint(t *testing.T) {
-	list := func(t *testing.T, g2g bool, cn string) (int, []string, string) {
+	list := func(t *testing.T, paired bool, cn string) (int, []string, string) {
 		t.Helper()
-		b, _, audit := newMsgTestBroker(t, g2g)
+		b, _, audit := newMsgTestBroker(t, paired)
 		rec := callWorker(t, b, "/msg/recipients", `{}`, cn)
 		var res wire.MsgRecipientsResponse
 		if rec.Code == http.StatusOK {
@@ -331,13 +331,13 @@ func TestMsgRecipientsEndpoint(t *testing.T) {
 			t.Fatalf("allow not audited: %s", audit)
 		}
 	})
-	t.Run("worker, worker→worker on", func(t *testing.T) {
+	t.Run("worker, paired", func(t *testing.T) {
 		code, got, _ := list(t, true, "scratch")
 		if want := []string{"user:manager", "agent:scratch", "agent:worker"}; code != 200 || !slices.Equal(got, want) {
 			t.Fatalf("status = %d, recipients = %v, want %v", code, got, want)
 		}
 	})
-	t.Run("worker, worker→worker off", func(t *testing.T) {
+	t.Run("worker, no pair", func(t *testing.T) {
 		code, got, _ := list(t, false, "scratch")
 		if want := []string{"user:manager", "agent:scratch"}; code != 200 || !slices.Equal(got, want) {
 			t.Fatalf("status = %d, recipients = %v, want %v", code, got, want)
@@ -449,8 +449,7 @@ func TestMsgList_workerForbiddenOtherWorker(t *testing.T) {
 // when the scion runtime is unwired, and only after authn/authz has run.
 func TestMsgNilRuntime_returns502(t *testing.T) {
 	b := New(testConfig(t, withManager("assistant", ""),
-		withRuntime(nil, WorkerSpec{Name: "scratch", WorkspaceSubdir: "workers/scratch"}),
-		func(c *Config) { c.Dispatch.WorkerToWorker = true }))
+		withRuntime(nil, WorkerSpec{Name: "scratch", WorkspaceSubdir: "workers/scratch"})))
 
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"go"}`, "assistant")
 	if rec.Code != 502 {

@@ -18,6 +18,7 @@ import (
 	"github.com/stevegeek/lever/internal/fileledger"
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -31,6 +32,9 @@ func filesOpt(tree, dir string) verifyOpt {
 			Contacts: []FileContactEntry{{Login: "client@example.org", Agents: []string{"scratch", "assistant"}},
 				{Login: "d@example.org", Agents: []string{"worker"}}},
 			Operators: []string{"op@example.com"}}
+		// The tiers come from the rooms table.
+		c.Dispatch.Rooms.Operators = []string{"op@example.com"}
+		c.Dispatch.Rooms.Contacts = map[string][]string{"client@example.org": {"scratch", "assistant"}, "d@example.org": {"worker"}}
 	}
 }
 
@@ -41,7 +45,7 @@ type filesFixture struct {
 
 func newFilesFixture(t *testing.T) *filesFixture {
 	tree, dir := t.TempDir(), t.TempDir()
-	return &filesFixture{verifyFixture: verifyBroker(t, nil, filesOpt(tree, dir)), tree: tree, dir: dir}
+	return &filesFixture{verifyFixture: verifyBroker(t, filesOpt(tree, dir)), tree: tree, dir: dir}
 }
 
 func (f *filesFixture) put(t *testing.T, ws, p, content string) {
@@ -201,14 +205,14 @@ func TestFilesShareRateSurvivesARestart(t *testing.T) {
 			t.Fatalf("%d: %+v", i, res)
 		}
 	}
-	again := &filesFixture{verifyFixture: verifyBroker(t, nil, filesOpt(f.tree, f.dir)), tree: f.tree, dir: f.dir}
+	again := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(f.tree, f.dir)), tree: f.tree, dir: f.dir}
 	if res := again.share(t, "scratch", "client@example.org", outPath("client@example.org", "f20.pdf")); res.Reason != "rate" {
 		t.Fatalf("21st after a restart: %+v", res)
 	}
 }
 
 func TestFilesOffAndUnavailable(t *testing.T) {
-	off := verifyBroker(t, nil)
+	off := verifyBroker(t)
 	f := &filesFixture{verifyFixture: off}
 	if out := f.list(t, "scratch", ""); out.Enabled {
 		t.Fatalf("%+v", out)
@@ -216,7 +220,7 @@ func TestFilesOffAndUnavailable(t *testing.T) {
 	if res := f.share(t, "scratch", "client@example.org", "x"); res.Reason != "off" {
 		t.Fatalf("%+v", res)
 	}
-	noLedger := verifyBroker(t, nil, filesOpt(t.TempDir(), t.TempDir()), func(c *Config) { c.Files.LedgerDir = "" })
+	noLedger := verifyBroker(t, filesOpt(t.TempDir(), t.TempDir()), func(c *Config) { c.Files.LedgerDir = "" })
 	g := &filesFixture{verifyFixture: noLedger}
 	if res := g.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); res.Reason != "unavailable" {
 		t.Fatalf("%+v", res)
@@ -259,7 +263,7 @@ func TestFilesListDropsALoginRemovedFromConfig(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	removed := func(c *Config) { c.Files.Contacts = c.Files.Contacts[1:] } // only d@example.org stays
-	again := &filesFixture{verifyFixture: verifyBroker(t, nil, filesOpt(f.tree, f.dir), removed), tree: f.tree, dir: f.dir}
+	again := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(f.tree, f.dir), removed), tree: f.tree, dir: f.dir}
 	out := again.list(t, "scratch", "client@example.org")
 	if len(out.Shares) != 0 || out.Note != "not-a-contact" || strings.Contains(fmt.Sprint(out.Contacts), "client@example.org") {
 		t.Fatalf("%+v", out)
@@ -282,7 +286,12 @@ func TestFilesShareToAnOperatorRecordsTheConfigSpelling(t *testing.T) {
 // One fold, lowercase: U+017F (long s) folds to "s" under Unicode case
 // folding but is not the login "s@x".
 func TestFileTargetUsesTheLowercaseFold(t *testing.T) {
-	b := &Broker{files: FilesConfig{Operators: []string{"s@x"},
+	tbl, err := rooms.New(rooms.Config{Manager: "m", Workers: []string{"w1"}, Operators: []string{"s@x"},
+		Contacts: map[string][]string{"ks@x": {"w1"}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Broker{rooms: tbl, files: FilesConfig{Operators: []string{"s@x"},
 		Contacts: []FileContactEntry{{Login: "ks@x", Agents: []string{"w1"}}}}}
 	if _, _, ok := b.fileTarget("ſ@x", "w1"); ok {
 		t.Fatal("operator matched through a Unicode fold")
@@ -292,6 +301,15 @@ func TestFileTargetUsesTheLowercaseFold(t *testing.T) {
 	}
 	if canon, _, ok := b.fileTarget("KS@X", "w1"); !ok || canon != "ks@x" {
 		t.Fatalf("%q %v", canon, ok)
+	}
+	// The tier is the rooms table's, and the files config must agree.
+	b.files.Operators = append(b.files.Operators, "op@x")
+	if _, _, ok := b.fileTarget("op@x", "w1"); ok {
+		t.Fatal("a login the rooms table does not know is a file target")
+	}
+	b.rooms = nil
+	if _, _, ok := b.fileTarget("s@x", "w1"); ok {
+		t.Fatal("no rooms table, yet a file target")
 	}
 }
 
@@ -346,7 +364,7 @@ func TestFilesSharesOff(t *testing.T) {
 	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); !res.OK {
 		t.Fatalf("%+v", res)
 	}
-	off := &filesFixture{verifyFixture: verifyBroker(t, nil, filesOpt(f.tree, f.dir), func(c *Config) { c.Files.NoShares = true }), tree: f.tree, dir: f.dir}
+	off := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(f.tree, f.dir), func(c *Config) { c.Files.NoShares = true }), tree: f.tree, dir: f.dir}
 	if res := off.share(t, "scratch", "client@example.org", outPath("client@example.org", "b.pdf")); res.OK || res.Reason != "shares-off" {
 		t.Fatalf("%+v", res)
 	}
@@ -357,7 +375,7 @@ func TestFilesSharesOff(t *testing.T) {
 
 func TestFilesExcludedLoginIsNoTarget(t *testing.T) {
 	f := &filesFixture{tree: t.TempDir(), dir: t.TempDir()}
-	f.verifyFixture = verifyBroker(t, nil, filesOpt(f.tree, f.dir), func(c *Config) {
+	f.verifyFixture = verifyBroker(t, filesOpt(f.tree, f.dir), func(c *Config) {
 		c.Files.Contacts = c.Files.Contacts[1:] // brokerctl drops a files: false login
 	})
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/a.pdf", "x")

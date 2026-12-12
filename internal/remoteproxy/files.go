@@ -30,7 +30,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fileledger"
 	"github.com/stevegeek/lever/internal/fsutil"
 )
@@ -328,7 +328,7 @@ func (g *gate) filesFor(agent, login string) ([]fileEntry, error) {
 // mayDownload: an operator also fetches any record of an agent it may
 // message; the caller checked that.
 func mayDownload(v viewer, rec fileledger.Record) bool {
-	return sameLogin(rec.Login, v.login) || v.tier == chatledger.TierOperator
+	return sameLogin(rec.Login, v.login) || v.tier == config.TierOperator
 }
 
 // sameLogin compares lowercased, as lever does everywhere (config,
@@ -407,7 +407,7 @@ func (g *gate) serveUpload(w http.ResponseWriter, r *http.Request, line *AuditLi
 		g.refuseFile(w, r, line, http.StatusTooManyRequests, "rate")
 		return
 	}
-	if v.tier == chatledger.TierContact {
+	if v.tier == config.TierContact {
 		// Only to an agent whose session started fresh on the current skill, like
 		// a contact's post. An unknown state or no record is no pass here.
 		recs, err := g.records(r.Context())
@@ -452,7 +452,7 @@ func (g *gate) serveUpload(w http.ResponseWriter, r *http.Request, line *AuditLi
 		g.refuseFile(w, r, line, http.StatusTooManyRequests, word)
 		return
 	}
-	done, ok := s.beginUpload(v.login, v.tier == chatledger.TierOperator)
+	done, ok := s.beginUpload(v.login, v.tier == config.TierOperator)
 	if !ok {
 		w.Header().Set("Retry-After", "30")
 		g.refuseFile(w, r, line, http.StatusTooManyRequests, "busy")
@@ -636,7 +636,7 @@ func (g *gate) serveDownload(w http.ResponseWriter, r *http.Request, line *Audit
 		g.refuseFile(w, r, line, http.StatusForbidden, "shares-off")
 		return
 	}
-	done, ok := s.beginDownload(v.login, v.tier == chatledger.TierOperator)
+	done, ok := s.beginDownload(v.login, v.tier == config.TierOperator)
 	if !ok {
 		w.Header().Set("Retry-After", "10")
 		g.refuseFile(w, r, line, http.StatusTooManyRequests, "busy")

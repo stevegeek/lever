@@ -37,7 +37,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
 	"github.com/stevegeek/lever/internal/hubauth"
 )
 
@@ -86,15 +85,13 @@ type Config struct {
 	Session SessionSource
 	// Audit receives one line per decision; nil disables (tests).
 	Audit func(line AuditLine)
-	// ChatLedger, when non-nil, receives one entry per web chat post the hub
-	// accepted from a verified login. Never called when AllowedUsers is empty.
-	ChatLedger func(chatledger.Entry) error
+	// Chat is the broker's message store, which keeps and decides every chat
+	// (chatapi.go). Nil answers every chat route 503: an instance whose state
+	// directory is inside the tree has no web chat.
+	Chat ChatBackend
 	// Contacts maps each contact-tier login to the agents it may chat with
 	// (contact.go). A login not in the map is an operator.
 	Contacts map[string][]string
-	// ResolveAgents maps agent names to hub agent ids for the contact fence.
-	// Without it every contact request is refused.
-	ResolveAgents func(ctx context.Context) (map[string]string, error)
 	// ContactSession reports why a contact may not post to the agent now, or
 	// nil: the session must have started fresh with the current lever skill,
 	// since an older skill may trust a marker a contact can type. Nil refuses
@@ -130,20 +127,11 @@ type Config struct {
 	// conversation. A refusal that changed nothing is ErrConversationBusy or
 	// ErrConversationLocked. Nil answers 503 and the page offers no action.
 	NewConversation func(ctx context.Context, force bool) (backup string, err error)
-	// MatchAgentMessages reports which agent rows of a contact's DM the
-	// broker's agent ledger recorded. A contact sees only those agent rows;
-	// any error hides every agent row. Nil: no contact answer is rewritten.
-	MatchAgentMessages func(ctx context.Context, contact, agent string, msgs []AgentMessage) (map[string]bool, error)
 	// ContactUser reports the hub user id `lever apply` bound a contact login
 	// to, or false. The operator view reads only a bound contact's
 	// conversations, and never logs in an unbound one, since that would create
 	// the contact's hub user.
 	ContactUser func(login string) (string, bool)
-	// PeekAgentMessages is MatchAgentMessages without binding, so an
-	// operator's read never decides which message a record shows. pending is
-	// the kept ids no contact read has bound yet. Nil while MatchAgentMessages
-	// is set: every answer is unmatched.
-	PeekAgentMessages func(ctx context.Context, contact, agent string, msgs []AgentMessage) (keep, pending map[string]bool, err error)
 	// Files turns on the chat page's file exchange (files.go). Nil: every
 	// /lever/api/files/ path is a 404.
 	Files *FilesConfig
@@ -290,12 +278,22 @@ func mintsCredential(method, p string) bool {
 //     bridges' link verification (it binds a chat identity to the caller,
 //     and lever configures no bridge) and the GitHub App setup callback
 //     (public, and it writes an installation row).
+//   - Every hub chat and message route (/api/v1/chat, /api/v1/messages,
+//     /api/v1/message-channels, /api/v1/conversations, /api/v1/notifications,
+//     an agent's message, messages, outbound-message and message-logs, also
+//     under a project, and a project's message-logs), for every login and
+//     method, and an /events stream that could carry a chat or message subject
+//     (chatEventsRequest): lever's message store keeps the chats
+//     (chatapi.go), and nothing may go around it.
 //
 // p is the decoded path. It is compared in lower case, and the feature
 // prefixes without a segment boundary, so no spelling the hub might route
 // slips past ("/api/v1/Conduit", "/api/v1/conduit.", "/api/v1/conduit/").
-func refusedRoute(method, p string) bool {
+func refusedRoute(method, p string, query url.Values) bool {
 	p = strings.ToLower(p)
+	if p == "/events" {
+		return chatEventsRequest(query)
+	}
 	for _, prefix := range refusedPrefixes {
 		if strings.HasPrefix(p, prefix) {
 			return true
@@ -312,7 +310,8 @@ func refusedRoute(method, p string) bool {
 	if rest, ok := strings.CutPrefix(p, "/api/v1/agents/"); ok {
 		if _, sub, ok := strings.Cut(rest, "/"); ok &&
 			(strings.HasPrefix(sub, "ports/tunnel") || strings.HasPrefix(sub, "delegations") || strings.HasPrefix(sub, "usage") ||
-				strings.HasPrefix(sub, "trajectory") || strings.HasPrefix(sub, "jira") || strings.HasPrefix(sub, "acknowledge-mount")) {
+				strings.HasPrefix(sub, "trajectory") || strings.HasPrefix(sub, "jira") || strings.HasPrefix(sub, "acknowledge-mount") ||
+				strings.HasPrefix(sub, "message") || strings.HasPrefix(sub, "outbound-message")) {
 			return true
 		}
 	}
@@ -323,14 +322,6 @@ func refusedRoute(method, p string) bool {
 	for _, base := range []string{"/api/v1/users/", "/api/v1/groups/"} {
 		if rest, ok := strings.CutPrefix(p, base); ok {
 			if _, sub, ok := strings.Cut(rest, "/"); ok && strings.HasPrefix(sub, "usage") {
-				return true
-			}
-		}
-	}
-	if rest, ok := strings.CutPrefix(p, "/api/v1/conversations/"); ok {
-		// .../messages/{mid}/attachments/{aid}, artifact-backed.
-		if _, sub, ok := strings.Cut(rest, "/"); ok && strings.HasPrefix(sub, "messages/") {
-			if _, tail, ok := strings.Cut(strings.TrimPrefix(sub, "messages/"), "/"); ok && strings.HasPrefix(tail, "attachment") {
 				return true
 			}
 		}
@@ -364,13 +355,19 @@ func refusedRoute(method, p string) bool {
 			strings.HasPrefix(sub, "message-polic") || strings.HasPrefix(sub, "decision") || strings.HasPrefix(sub, "system-one") ||
 			strings.HasPrefix(sub, "usage") || strings.HasPrefix(sub, "workspace/upload") ||
 			strings.HasPrefix(sub, "rule-proposal") || strings.HasPrefix(sub, "workspace-migration") || strings.HasPrefix(sub, "jira") ||
-			strings.HasPrefix(sub, "export") || strings.HasPrefix(sub, "import-checklist") {
+			strings.HasPrefix(sub, "export") || strings.HasPrefix(sub, "import-checklist") || strings.HasPrefix(sub, "message-log") {
 			return true
 		}
 		// Not a bare "git" or "app" prefix: github* and git-identity, and
 		// any later app* name, stay readable.
 		if sub == "git" || strings.HasPrefix(sub, "git/") || sub == "app" || strings.HasPrefix(sub, "app/") {
 			return true
+		}
+		if a, ok := strings.CutPrefix(sub, "agents/"); ok {
+			// An agent's hub messages: lever's store and broker carry them.
+			if _, tail, ok := strings.Cut(a, "/"); ok && (strings.HasPrefix(tail, "message") || strings.HasPrefix(tail, "outbound-message")) {
+				return true
+			}
 		}
 		if dir, ok := strings.CutPrefix(sub, "shared-dirs/"); ok {
 			if _, tail, ok := strings.Cut(dir, "/"); ok && strings.HasPrefix(tail, "upload") {
@@ -382,6 +379,40 @@ func refusedRoute(method, p string) bool {
 }
 
 const callbackPath = "/auth/callback"
+
+// chatEventsRequest reports whether an /events request could receive a hub
+// chat or message event: project.<id>.chat.*, user.<id>.chat.*, the message
+// subjects (user.<id>.message, project.<id>.user.message,
+// agent.<id>.message) and the notifications (which carry previews). It
+// reads the query as the hub does (every sub value) and fails closed: no
+// sub, a "chat", "message" or "notification" token in any case, or a
+// wildcard in the first four tokens (where it could stand for one or cover
+// it, as "project.>" does) refuses the stream, unless the first token is a
+// category with no such subject.
+func chatEventsRequest(query url.Values) bool {
+	subs := query["sub"]
+	if len(subs) == 0 {
+		return true
+	}
+	for _, sub := range subs {
+		toks := strings.Split(sub, ".")
+		noChat := slices.Contains(noChatEventCategories, toks[0])
+		for i, tok := range toks {
+			if slices.ContainsFunc(chatEventTokens, func(w string) bool { return strings.EqualFold(tok, w) }) ||
+				(i < 4 && !noChat && strings.ContainsAny(tok, "*>")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// chatEventTokens name a chat or message subject wherever they stand.
+var chatEventTokens = []string{"chat", "message", "notification"}
+
+// noChatEventCategories are the hub's event categories that carry no chat
+// or message subject; a wildcard under them is admitted.
+var noChatEventCategories = []string{"broker", "admin", "system"}
 
 // refusedPrefixes are lower case, with no trailing slash on purpose, except
 // /api/v1/broker/, which must not take /api/v1/brokers with it (refusedRoute
@@ -424,6 +455,12 @@ var refusedPrefixes = []string{
 	"/api/v1/discord/link/verify",
 	"/api/v1/teams/link/verify",
 	"/github-app/setup",
+	// The hub's chats: lever's message store keeps them (chatapi.go).
+	"/api/v1/chat",
+	"/api/v1/messages",
+	"/api/v1/message-channels",
+	"/api/v1/conversations",
+	"/api/v1/notifications",
 }
 
 // brokerWritePrefixes are lower case, with no trailing slash on purpose: the
@@ -614,10 +651,6 @@ type ctxState struct {
 	retried bool
 	// login is "" when AllowedUsers is empty and nothing verified it.
 	login string
-	// keepDM filters /api/v1/chat/dms for the contact fence.
-	keepDM func(key string) bool
-	// rewrite rewrites a contact's answer, after keepDM, on every attempt.
-	rewrite func(*http.Response)
 }
 
 type ctxStateKey struct{}
@@ -630,11 +663,11 @@ func stateFrom(r *http.Request) *ctxState {
 // NewHandler returns the gate in front of the reverse proxy.
 func NewHandler(cfg Config) http.Handler {
 	g := &gate{cfg: cfg, rp: newReverseProxy(cfg)}
-	if len(cfg.Contacts) > 0 && cfg.ResolveAgents != nil {
-		g.contacts = &contactFence{resolve: cfg.ResolveAgents, whoAmI: hubWhoAmI(cfg), session: cfg.ContactSession}
-	}
 	if cfg.ChatAgent != "" {
 		g.chat = newChatPage(cfg)
+		if cfg.Chat != nil {
+			g.events = newChatEvents()
+		}
 		if cfg.Files != nil {
 			g.files = newFilesState(*cfg.Files)
 		}
@@ -655,7 +688,7 @@ func NewHandler(cfg Config) http.Handler {
 func newReverseProxy(cfg Config) *httputil.ReverseProxy {
 	rp := &httputil.ReverseProxy{
 		Rewrite:        rewriteUpstream(cfg.Target, cfg.identityHeader()),
-		ModifyResponse: completeAudit(cfg.Audit, cfg.ChatLedger, cfg.Contacts),
+		ModifyResponse: completeAudit(cfg.Audit),
 		ErrorHandler:   upstreamFailed(cfg.Audit),
 	}
 	if cfg.DialContext != nil {
@@ -706,22 +739,13 @@ func clientIdentityHeader(k string) bool {
 	return false
 }
 
-func completeAudit(audit func(AuditLine), ledger func(chatledger.Entry) error, contacts map[string][]string) func(*http.Response) error {
+func completeAudit(audit func(AuditLine)) func(*http.Response) error {
 	return func(resp *http.Response) error {
 		// The client must never hold a hub credential, including the fresh
 		// cookie the hub mints on every cookie-less request.
 		resp.Header.Del("Set-Cookie")
 		sandboxAPIDocument(resp)
 		denyFraming(resp)
-		if s := stateFrom(resp.Request); s != nil && (s.keepDM != nil || s.rewrite != nil) {
-			failOtherSuccess(resp)
-		}
-		if s := stateFrom(resp.Request); s != nil && s.keepDM != nil {
-			filterDMList(resp, s.keepDM)
-		}
-		if s := stateFrom(resp.Request); s != nil && s.rewrite != nil && !(s.retryable && sessionRejected(resp)) {
-			s.rewrite(resp)
-		}
 		if s := stateFrom(resp.Request); s != nil {
 			if s.retryable && sessionRejected(resp) {
 				// The gate retries with a new session; that attempt is audited.
@@ -731,7 +755,6 @@ func completeAudit(audit func(AuditLine), ledger func(chatledger.Entry) error, c
 			if !s.retried && sessionRejected(resp) {
 				s.stale = true
 			}
-			recordChat(resp, s.login, tierOf(contacts, s.login), ledger, func(err error) { slog.Warn("chat post not recorded", "err", err) })
 			if s.line != nil && audit != nil {
 				s.line.Status = resp.StatusCode
 				audit(*s.line)
@@ -739,18 +762,6 @@ func completeAudit(audit func(AuditLine), ledger func(chatledger.Entry) error, c
 		}
 		return nil
 	}
-}
-
-// failOtherSuccess makes a non-200 2xx a bodiless 502: the contact filters
-// read only a 200, so another success must not pass the hub's body unread.
-func failOtherSuccess(resp *http.Response) {
-	if resp.StatusCode == http.StatusOK || resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return
-	}
-	_ = resp.Body.Close()
-	resp.StatusCode, resp.Status = http.StatusBadGateway, "502 Bad Gateway"
-	resp.Header.Del("Content-Type")
-	setBody(resp, nil)
 }
 
 // sandboxAPIDocument puts every /api/ response in a CSP sandbox. The hub
@@ -827,13 +838,13 @@ func checkOrigin(r *http.Request, serveHost string, chatPage bool) (Decision, st
 type gate struct {
 	cfg      Config
 	rp       *httputil.ReverseProxy
-	contacts *contactFence // nil unless Config.Contacts and ResolveAgents are set
-	chat     *chatPage     // nil unless Config.ChatAgent is set
-	push     *Push         // nil unless Config.Push and ChatAgent are set
-	files    *filesState   // nil unless Config.Files and ChatAgent are set
-	voice    *voiceState   // nil unless Config.Voice and ChatAgent are set
-	speak    *speakState   // nil unless Config.Voice.Speech is set too
-	wakes    wakeLimiter   // the chat page's wake route, one per agent a minute
+	chat     *chatPage   // nil unless Config.ChatAgent is set
+	events   *chatEvents // nil unless Config.Chat and ChatAgent are set
+	push     *Push       // nil unless Config.Push and ChatAgent are set
+	files    *filesState // nil unless Config.Files and ChatAgent are set
+	voice    *voiceState // nil unless Config.Voice and ChatAgent are set
+	speak    *speakState // nil unless Config.Voice.Speech is set too
+	wakes    wakeLimiter // the chat page's wake route, one per agent a minute
 	activity activityLimiter
 	// wakeWaitFor overrides wakeAnswerWait (tests).
 	wakeWaitFor time.Duration
@@ -845,6 +856,8 @@ type gate struct {
 	// newConvWaitFor overrides newConvAnswerWait (tests).
 	newConvWaitFor time.Duration
 	spawnedList    spawnedCache
+	// eventsEvery overrides chatEventsKeepAlive (tests).
+	eventsEvery time.Duration
 }
 
 func (g *gate) audit(line AuditLine) {
@@ -930,13 +943,10 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.serveChatPage(w, r, &line, operator, cookie) {
 		return
 	}
-	if names, isContact := cfg.Contacts[operator]; isContact && operator != "" {
-		if r = g.fenceContact(w, r, &line, operator, names, &cookie); r == nil {
+	if _, isContact := cfg.Contacts[operator]; isContact && operator != "" {
+		if !g.fenceContact(w, r, &line) {
 			return
 		}
-		state.cookie = cookie
-		state.keepDM = contactKeepDM(r)
-		state.rewrite = contactRewrite(r)
 	}
 	// The body is consumed by the time forward retries.
 	state.retryable = r.Method == http.MethodGet || r.Method == http.MethodHead
@@ -1018,7 +1028,7 @@ func (g *gate) authorize(w http.ResponseWriter, r *http.Request, line *AuditLine
 		g.deny(w, line, http.StatusForbidden, DecisionDenyMint, "the remote proxy does not hand out hub credentials")
 		return false
 	}
-	if refusedRoute(r.Method, r.URL.Path) {
+	if refusedRoute(r.Method, r.URL.Path, r.URL.Query()) {
 		g.deny(w, line, http.StatusForbidden, DecisionDenyRoute, "the remote proxy does not forward this route")
 		return false
 	}
@@ -1063,7 +1073,7 @@ func (g *gate) forward(w http.ResponseWriter, r *http.Request, state *ctxState, 
 		return
 	}
 	// retryable stays false: one retry, then the hub's answer stands.
-	again := &ctxState{line: state.line, cookie: cookie, retried: true, login: state.login, keepDM: state.keepDM, rewrite: state.rewrite}
+	again := &ctxState{line: state.line, cookie: cookie, retried: true, login: state.login}
 	g.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxStateKey{}, again)))
 }
 
@@ -1194,11 +1204,4 @@ func isIPHost(host string) bool {
 		return false // a zoned address is no Host a front sends
 	}
 	return net.ParseIP(h) != nil
-}
-
-func tierOf(contacts map[string][]string, login string) string {
-	if _, ok := contacts[login]; ok {
-		return chatledger.TierContact
-	}
-	return chatledger.TierOperator
 }

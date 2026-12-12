@@ -22,6 +22,7 @@ import (
 	"github.com/stevegeek/lever/internal/cap/token"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -214,8 +215,11 @@ type DispatchConfig struct {
 	// InstanceProject is the single scion project (-g) of the manager and
 	// all workers.
 	InstanceProject string
-	// WorkerToWorker enables worker→worker messaging; default false (deny).
-	WorkerToWorker bool
+	// Rooms is the host config the rooms table is built from
+	// (brokerctl.RoomsConfig). Two agents may message each other only if
+	// they share a room. Its Manager must be the manager's slug: a broker
+	// whose table cannot be built refuses every message between agents.
+	Rooms rooms.Config
 	// VerifyAgentRole refuses to RESUME a worker whose hub record stores no
 	// role while the installed scion resolves that to full hub authority
 	// (hubapi.VerifyAgentRole). The role is immutable and `scion resume`
@@ -228,10 +232,6 @@ type DispatchConfig struct {
 	// PAT's user, so the raw feed carries every agent's events. nil ⇒
 	// /msg/list fails closed; the unfiltered feed would be a leak.
 	ResolveAgentID func(ctx context.Context, agentSlug string) (string, error)
-	// ResolveControllerSender returns the sender every lever message wears
-	// ("user:" + the controller PAT's user). /message/verify looks such a
-	// message up in the sent ledger only. nil ⇒ it answers unavailable.
-	ResolveControllerSender func(ctx context.Context) (string, error)
 	// BeginSession is called just before a worker is created fresh or
 	// resumed in a new session (`lever worker new-session`); its commit
 	// records that start once scion took it. A plain resume records
@@ -453,7 +453,9 @@ type Broker struct {
 	instanceProject string
 	managerSlug     string // the manager's scion agent slug (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
-	workerToWorker  bool
+	// rooms decides who may message whom (roomsreg.go); nil refuses every
+	// message between agents.
+	rooms *rooms.Table
 
 	// workerLocks serialises the read-phase-then-act paths of one worker:
 	// two at once would both read "suspended" and both resume, or a bounce
@@ -527,18 +529,26 @@ type Broker struct {
 	// (msgPhaseTimeoutDefault when zero).
 	msgPhaseTimeout time.Duration
 
-	chatConfigured bool
-	chatLedger     string // "" = no web post verifies
-	webSenders     map[string]bool
 	verifyRate     *rateWindow // every verify call
 	verifyMissRate *rateWindow // verify calls that match no record
 	chatUses       *chatUses
 	sent           *sentRecord
-	controller     *controllerSender
+	// store is the message store, opened on first use (chatStore); web
+	// posts queue for delivery in webQueue (chatdeliver.go), and chatLocks
+	// holds one mutex per room for the idempotency check of a send.
+	store     *chatStore
+	webQueue  webQueues
+	chatLocks sync.Map // room id -> *sync.Mutex
+	// chatPing is the events stream's keep-alive (chatPingDefault when
+	// zero); a field so tests need not wait 20 s.
+	chatPing time.Duration
 
 	agentMsgs   AgentMessagesConfig
-	agentLedger *agentRecord
-	contactRate *rateWindow // contacts + contact_message calls
+	contactRate *rateWindow // contacts + chat_send calls
+	// sendHour counts chat_send messages per agent and tier over the last
+	// hour; chatSendMu holds one send's count, record and rate together.
+	sendHour   hourCount
+	chatSendMu sync.Mutex
 
 	files      FilesConfig
 	fileLedger *fileRecord
@@ -666,8 +676,7 @@ func New(c Config) *Broker {
 		directives: newDirectiveStore(pe.Directives, pe.PersistDirectives, c.Log),
 		apiKey:     llm.APIKey, oauthFile: llm.OAuthTokenFile, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
 		runtime: d.Runtime, workers: workers, brokerCAPEM: d.BrokerCAPEM, brokerURL: d.BrokerURL,
-		instanceProject: d.InstanceProject, workerToWorker: d.WorkerToWorker,
-		verifyRole: d.VerifyAgentRole, resolveAgentID: d.ResolveAgentID, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
+		instanceProject: d.InstanceProject, verifyRole: d.VerifyAgentRole, resolveAgentID: d.ResolveAgentID, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
 		recordVolumes: d.RecordVolumes, leftoverShareVolumes: d.LeftoverShareVolumes, sharedGuard: d.SharedGuard,
 		ensureManager: d.EnsureManager,
 		liveAttempts:  defaultLiveAttempts, liveInterval: defaultLiveInterval, liveSettle: d.LiveSettle,
@@ -695,13 +704,12 @@ func New(c Config) *Broker {
 		tokenHealLast:       map[string]time.Time{},
 		directiveVerifier:   dir.Verifier, instanceID: dir.InstanceID,
 		dirAudit: newDirectiveAudit(dir.AuditPath), directiveExpiryMax: dir.ExpiryMax,
-		dirRate:        newRateWindow(directiveRateLimit),
-		chatConfigured: c.Chat.Configured, chatLedger: c.Chat.LedgerPath, webSenders: senderSet(c.Chat.WebSenders),
+		dirRate:    newRateWindow(directiveRateLimit),
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
-		chatUses:   newChatUses(c.Chat.UsedPath, time.Now()),
-		sent:       &sentRecord{dir: c.Chat.SentLedgerDir},
-		controller: &controllerSender{resolve: d.ResolveControllerSender},
-		agentMsgs:  c.AgentMessages.withDefaults(), agentLedger: &agentRecord{dir: c.AgentMessages.LedgerDir},
+		chatUses:    newChatUses(c.Chat.UsedPath, time.Now()),
+		sent:        &sentRecord{dir: c.Chat.SentLedgerDir},
+		store:       &chatStore{dir: c.Chat.StoreDir},
+		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
 		filesRate:  newRateWindow(filesCallLimit),
@@ -710,6 +718,7 @@ func New(c Config) *Broker {
 		spawnRate:  newRateWindow(managerSpawnRateLimit), inheritedUnsettled: inherited,
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
+	b.rooms = b.newRooms(d.Rooms)
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions
 		b.sessions = &sc

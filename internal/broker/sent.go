@@ -65,33 +65,60 @@ func refLine(marker, ref string) string {
 // hub may have delivered the bytes. With the ledger off the send goes out
 // unrecorded and every verify answers unavailable.
 func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind string, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
-	now := time.Now()
-	led, err := b.sent.get(now)
+	e, err := b.beginSend(recipientCN, slug, kind, compose)
 	if errors.Is(err, errSentOff) {
 		o.Body = compose("")
-		b.audit("msg", recipientCN, "error", "send "+kind+" unrecorded: "+err.Error())
 		return "", b.runtime.Message(ctx, o)
 	}
 	if err != nil {
+		return "", err
+	}
+	return e.ID, b.finishSend(ctx, e, o)
+}
+
+// beginSend writes the record of a send before it is made: a fresh ref, the
+// body compose builds around it, and the "send" line. It returns errSentOff
+// when the ledger is off (the state directory is inside the tree), and
+// errNotRecorded for any other failure, in which case nothing may be sent.
+// The web path stores the post between this and finishSend, so a post is
+// recorded before it is shown and shown before it is delivered.
+func (b *Broker) beginSend(recipientCN, slug, kind string, compose func(ref string) string) (sentledger.Sent, error) {
+	led, err := b.sent.get(time.Now())
+	if errors.Is(err, errSentOff) {
+		b.audit("msg", recipientCN, "error", "send "+kind+" unrecorded: "+err.Error())
+		return sentledger.Sent{}, errSentOff
+	}
+	if err != nil {
 		b.audit("msg", recipientCN, "error", "send "+kind+": "+err.Error())
-		return "", errNotRecorded
+		return sentledger.Sent{}, errNotRecorded
 	}
 	id, err := sentledger.NewID()
 	if err != nil {
 		b.audit("msg", recipientCN, "error", "send "+kind+": "+err.Error())
-		return "", errNotRecorded
+		return sentledger.Sent{}, errNotRecorded
 	}
-	o.Body = compose(id)
-	e := sentledger.Sent{ID: id, Recipient: recipientCN, Slug: slug, Kind: kind, Body: o.Body, Before: time.Now()}
+	e := sentledger.Sent{ID: id, Recipient: recipientCN, Slug: slug, Kind: kind, Body: compose(id), Before: time.Now()}
 	if err := led.Begin(e); err != nil {
 		b.audit("msg", recipientCN, "error", "send "+kind+": "+err.Error())
-		return "", errNotRecorded
+		return sentledger.Sent{}, errNotRecorded
 	}
+	return e, nil
+}
+
+// finishSend makes a send beginSend recorded, with the recorded body, under
+// sendTimeout, and records its end. A failure to record the end is audited
+// only: the record already lets the recipient verify the message.
+func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.MsgOpts) error {
+	o.Body = e.Body
 	mctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	merr := b.runtime.Message(mctx, o)
 	cancel()
-	if err := led.Done(e, time.Now(), merr == nil || errors.Is(merr, agentrt.ErrMessageHeld)); err != nil {
-		b.audit("msg", recipientCN, "error", "send "+kind+" "+id+": recording the end: "+err.Error())
+	led, err := b.sent.get(time.Now())
+	if err == nil {
+		err = led.Done(e, time.Now(), merr == nil || errors.Is(merr, agentrt.ErrMessageHeld))
 	}
-	return id, merr
+	if err != nil {
+		b.audit("msg", e.Recipient, "error", "send "+e.Kind+" "+e.ID+": recording the end: "+err.Error())
+	}
+	return merr
 }

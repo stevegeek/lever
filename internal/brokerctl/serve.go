@@ -237,13 +237,16 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 			ExpiryMax:  app.EffectiveDirectiveExpiryMax(),
 		}
 	}
-	// The records agents verify messages against (chat ledger, sent ledger,
+	// The records agents verify messages against (sent ledger and
 	// verified record) are never kept inside the tree, where an agent could
 	// write them.
-	cfg.Chat = broker.ChatConfig{Configured: ChatConfigured(app), LedgerPath: ChatLedgerPath(app, st), WebSenders: WebSenders(app)}
+	cfg.Chat = broker.ChatConfig{}
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
+		// The message store holds what a person sees and what was posted
+		// in their name, so an agent must not be able to write it.
+		cfg.Chat.StoreDir = st.MsgStore()
 		// Token usage is host-side too: an agent that could write it could
 		// rewrite what its calls cost.
 		cfg.Usage = broker.UsageConfig{Dir: st.UsageLedger()}
@@ -252,7 +255,7 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 		q := app.EffectiveMessageQueue()
 		cfg.MessageQueue = broker.MessageQueueConfig{Dir: st.MessageQueue(), MaxMessages: q.MaxMessages, MaxBytes: q.MaxBytes, Expiry: q.Expiry}
 	}
-	cfg.AgentMessages = AgentMessages(app, st)
+	cfg.AgentMessages = AgentMessages(app)
 	cfg.Files = Files(app, st)
 	cfg.Dispatch.BeginSession = func(agent string) func() error { return BeginSession(app, st, version, agent) }
 	// With the state directory inside the tree an agent could rewrite the
@@ -311,7 +314,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d := broker.DispatchConfig{
 		Workers:         WorkerSpecs(app, jailMount, env.JailUID),
 		InstanceProject: jailMount,
-		WorkerToWorker:  app.WorkerToWorkerMessaging(),
+		Rooms:           RoomsConfig(app),
 		// The manager's bootstrap.json lives at <tree>/.lever; a worker's goes
 		// to the guest through Tickets.
 		AutoReenrol:         string(app.EffectiveAutoReenrol()),
@@ -332,6 +335,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// Closed-internet agents dial the host-alias IP; otherwise the alias
 		// hostname (the cert's DNS SAN).
 		BrokerURL: workerBrokerURL(cmp.Or(env.HostAliasIP, be.HostToolAlias()), app.EffectiveJailPort()),
+	}
+	if err := checkRooms(d.Rooms); err != nil {
+		return broker.DispatchConfig{}, err
 	}
 	if caPEM, err := os.ReadFile(st.CACert()); err == nil {
 		d.BrokerCAPEM = string(caPEM)
@@ -408,10 +414,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.ResolveAgentID = func(ctx context.Context, agentSlug string) (string, error) {
 		return hc.AgentID(ctx, projectKey, scion.DefaultHubEndpoint, agentSlug)
 	}
-	// Every message lever sends wears the controller PAT's hub user as
-	// sender; /message/verify learns that label from the hub, the way the hub
-	// stamps it, rather than assuming the dev user's address.
-	d.ResolveControllerSender = controllerSenderFrom(hc)
 	// With shared folders or templates configured, no worker or spawned
 	// agent starts or resumes while the running manager lacks the mounts
 	// that keep it from swapping a folder or a workspace for a link.
@@ -482,22 +484,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		d.LeftoverShareVolumes = readVolumes
 	}
 	return d, nil
-}
-
-// controllerSenderFrom resolves the controller PAT's hub user from auth/me as
-// scion stamps a user's sends: "user:" + the email, else "user:" + the user
-// id.
-func controllerSenderFrom(hc *hubapi.Client) func(ctx context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
-		u, err := hc.Me(ctx)
-		if err != nil {
-			return "", err
-		}
-		if u.Email != "" {
-			return "user:" + u.Email, nil
-		}
-		return "user:" + u.ID, nil
-	}
 }
 
 // bindListeners pre-binds the broker's loopback listeners so Serve learns the

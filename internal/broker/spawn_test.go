@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/rules"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // spawnEnv is a broker with one template, "session" (prefix s, dir_root
@@ -407,11 +409,13 @@ func TestTemplateDelegateFollowsTheRegistry(t *testing.T) {
 	}
 }
 
-// worker_to_worker joins configured workers, and a spawned agent only with
-// its own spawner's agents.
-func TestWorkerToWorkerKeepsSpawnersApart(t *testing.T) {
-	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 3 })
-	e.b.workerToWorker = true
+// A template's room holds every agent of the template, whoever spawned it
+// (known and intended: wider than the old same-spawner rule), and no one
+// else unless config lists them. Without a room, spawned agents do not
+// reach each other.
+func TestTemplateRoomJoinsEveryInstance(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 3; t.Rooms = []string{"pool"} })
+	setRooms(t, e.b, rooms.Named{Name: "pool"})
 	a := e.spawn(t, `{"template":"session"}`).Name
 	b := e.spawn(t, `{"template":"session"}`).Name
 	c := e.spawn(t, `{"template":"session","by":"ssh:other"}`).Name
@@ -419,22 +423,28 @@ func TestWorkerToWorkerKeepsSpawnersApart(t *testing.T) {
 		from, to string
 		want     bool
 	}{
-		{a, b, true}, {a, c, false}, {c, a, false}, {a, "worker", false}, {"worker", a, false},
+		{a, b, true}, {a, c, true}, {c, a, true}, {a, "worker", false}, {"worker", a, false},
 	} {
-		if got := e.b.peerMayReach(tc.from, tc.to); got != tc.want {
-			t.Fatalf("%s -> %s: %v", tc.from, tc.to, got)
+		if _, err := e.b.resolveMsgTarget(tc.from, "agent:"+tc.to); (err == nil) != tc.want {
+			t.Fatalf("%s -> %s: %v", tc.from, tc.to, err)
 		}
 	}
-	if _, err := e.b.resolveMsgTarget(a, "agent:"+c); err == nil {
-		t.Fatal("a message across spawners was routed")
+	want := []string{"agent:" + a, "agent:" + b, "agent:" + c}
+	slices.Sort(want)
+	if got := e.b.msgRecipients(a); !slices.Equal(got, want) {
+		t.Fatalf("recipients of %s = %v, want %v", a, got, want)
 	}
-	if _, err := e.b.resolveMsgTarget(a, "agent:"+b); err != nil {
-		t.Fatalf("same spawner: %v", err)
+	// The template drops the room: its agents no longer reach each other,
+	// nor themselves (an operator-spawned agent has no manager room).
+	setRooms(t, e.b)
+	tmpl, _ := e.b.workers.template("session")
+	tmpl.Rooms = nil
+	e.b.workers.load([]TemplateSpec{tmpl}, AgentsState{}, e.tree)
+	if _, err := e.b.resolveMsgTarget(a, "agent:"+b); !errors.Is(err, errUnknownRecipient) {
+		t.Fatalf("no room: %v", err)
 	}
-	for _, r := range e.b.msgRecipients(a) {
-		if r == "agent:"+c || r == "agent:worker" {
-			t.Fatalf("recipients of %s list %s", a, r)
-		}
+	if _, err := e.b.resolveMsgTarget(c, "agent:"+c); !errors.Is(err, errUnknownRecipient) {
+		t.Fatalf("an agent in no room wrote to itself: %v", err)
 	}
 }
 

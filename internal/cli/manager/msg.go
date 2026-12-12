@@ -43,9 +43,10 @@ func newMsgCmd(c brokerCaller) *cobra.Command {
 const msgAddressHelp = "Address forms for --to:\n" +
 	"  user:manager          the manager, from any agent (the form a worker uses)\n" +
 	"  agent:<name> | <name> a declared worker, or the manager by its own agent name\n\n" +
-	"The manager may message any declared worker. A worker may message the manager, and\n" +
-	"another worker only when the instance allows worker-to-worker messaging. No other\n" +
-	"user:<name> is routable.\n" +
+	"Two agents may message each other only when they share a room: a worker and the\n" +
+	"manager always do, an agent the manager spawned does while its template lets the\n" +
+	"manager spawn, and others when lever.yaml puts them in one (rooms:, or a template's\n" +
+	"rooms:). No other user:<name> is routable.\n" +
 	"`lever-manager msg recipients` lists the addresses this agent may send to; a refused\n" +
 	"send names them too."
 

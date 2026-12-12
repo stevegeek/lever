@@ -93,7 +93,7 @@ func TestRevokedUnnamedOperator(t *testing.T) {
 }
 
 func TestRevokedLoginGetsNoPush(t *testing.T) {
-	e := newTriggerEnv(t, nil)
+	e := newTriggerEnv(t)
 	rev := &revocation{}
 	e.g.cfg.LoginCurrent = rev.current
 	e.p.store.Add(chatOp, sub("a"))
@@ -102,8 +102,8 @@ func TestRevokedLoginGetsNoPush(t *testing.T) {
 	if n := len(e.fs.all()); n != 0 {
 		t.Fatalf("%d pushes sent to a revoked login", n)
 	}
-	if err := e.p.streamOnce(context.Background(), chatOp); !errors.Is(err, errPushSession) {
-		t.Fatalf("streamOnce for a revoked login: %v", err)
+	if got, err := e.g.pushSummary(context.Background(), chatOp); err != nil || len(got) != 0 {
+		t.Fatalf("the push read chats of a revoked login: %v %v", got, err)
 	}
 }
 

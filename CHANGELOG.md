@@ -11,6 +11,31 @@ version bump moves the block under the new version heading.
 
 - **Jail ABI 25.** The in-jail code moved to Lever's own agent runtime package (no change in
   behaviour; the first step of removing scion). Rebuild the agent image (`lever apply` says so).
+- **`broker.messaging.worker_to_worker` is removed, and agents no longer reach each other by
+  default.** A config that still sets it, `true` or `false`, fails to load and names `rooms:`;
+  any other unknown key under `broker.messaging` fails too. Workers that messaged each other need
+  a `rooms:` entry (before and after in the [config reference](/reference/config/#rooms)). The
+  first `lever apply` restarts the broker.
+
+### Changed
+
+- **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
+  only if one room holds both. A worker always shares a room with the manager, and so does an
+  agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs
+  a top-level `rooms:` entry (`name`, `members`: declared workers or the manager), or a template
+  that names the room in its new `rooms:` key, which puts every agent of the template in it,
+  whoever spawned it. Rooms come only from `lever.yaml` and the broker's spawn records, and a
+  change to a room, a template's rooms or `remote.allowed_users` restarts the broker. Spawned
+  agents no longer reach "the agents of the same spawner" without a room.
+- **An agent the operator or an ssh key spawned can no longer message the manager** (it shares no
+  room with it), as the manager already could not message it.
+- **One refusal for an unknown recipient and one you share no room with**, a sealed agent
+  included: `unknown recipient "<to>": no such agent, or none you share a room with`, so the
+  answer reveals no names. `msg recipients` lists the agents you share a room with.
+- **A sealed agent cannot read its own inbox** (`msg list`), and an agent in no room cannot write
+  to itself or read its inbox. The manager can always write a note to itself. A template that
+  sets `messaging: none` now also seals its running agents' messaging when the broker restarts;
+  dropping it still never unseals one.
 
 ## [1.0.0] - 2026-12-12
 

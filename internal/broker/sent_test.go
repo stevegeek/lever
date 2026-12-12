@@ -24,12 +24,11 @@ func withSentLedger(dir *string) configOpt {
 	return func(c *Config) { c.Chat.SentLedgerDir = *dir }
 }
 
-func sentBroker(t *testing.T, g2g bool) (*Broker, *fakeMsgRuntime, string) {
+func sentBroker(t *testing.T, paired bool) (*Broker, *fakeMsgRuntime, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "sent-ledger")
 	rt := &fakeMsgRuntime{WorkerRuntime: runningFleet()}
-	b := New(testConfig(t, withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withSentLedger(&dir),
-		func(c *Config) { c.Dispatch.WorkerToWorker = g2g }))
+	b := New(testConfig(t, withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withSentLedger(&dir), withPair(paired)))
 	return b, rt, dir
 }
 
@@ -563,8 +562,7 @@ func TestSendToAnAgentThatIsNotRunningIsRefused(t *testing.T) {
 	} {
 		dir := filepath.Join(t.TempDir(), "sent-ledger")
 		rt := &fakeMsgRuntime{WorkerRuntime: fleetWith(tc.slug, tc.phase)}
-		b := New(testConfig(t, withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withSentLedger(&dir),
-			func(c *Config) { c.Dispatch.WorkerToWorker = true }))
+		b := New(testConfig(t, withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withSentLedger(&dir), withPair(true)))
 		rec := callWorker(t, b, "/msg/send", `{"to":"`+tc.to+`","body":"hello"}`, tc.caller)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), tc.want) {
 			t.Fatalf("%s->%s (%s): %d %q, want 409 with %q", tc.caller, tc.to, tc.phase, rec.Code, rec.Body.String(), tc.want)

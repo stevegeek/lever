@@ -1082,29 +1082,6 @@ func TestLoadValidatesCaveatParam(t *testing.T) {
 	}
 }
 
-func TestWorkerToWorkerMessagingDefaultsTrue(t *testing.T) {
-	tr := true
-	fa := false
-	cases := []struct {
-		name string
-		val  *bool
-		want bool
-	}{
-		{"unset defaults true", nil, true},
-		{"explicit true", &tr, true},
-		{"explicit false", &fa, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			a := &App{}
-			a.Broker.Messaging.WorkerToWorker = c.val
-			if got := a.WorkerToWorkerMessaging(); got != c.want {
-				t.Fatalf("WorkerToWorkerMessaging() = %v, want %v", got, c.want)
-			}
-		})
-	}
-}
-
 // An unset operator block disables the directive channel.
 func TestOperatorUnsetDisablesDirectives(t *testing.T) {
 	a := &App{Name: "demo"}

@@ -5,22 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
 // The chat page's agent list (GET /lever/api/agents), built per login from
 // lever.yaml, the hub's records (remote PAT, GET only), the labels file and
-// the login's own hub session. An agent outside the login's lists never
-// appears; a see-only agent carries no id, conversation, unread count or
-// activity, so the page has nothing to open its history with.
+// the broker's chat summary. An agent outside the login's lists never
+// appears; a see-only agent carries no unread count or activity. Whether
+// the login may message an agent (canMessage) and its unread count come
+// from the summary alone: the broker's rooms decide, never this list.
 
 // AgentRecord is one hub agent record as the chat page may use it. Phase
 // and Activity are agent-reported text, already reduced to scion's known
@@ -32,21 +30,21 @@ type AgentRecord struct {
 }
 
 type viewer struct {
-	login, tier  string   // tier: chatledger.TierOperator | chatledger.TierContact
+	login, tier  string   // tier: config.TierOperator | config.TierContact
 	message, see []string // agent names, manager first, then config order
 }
 
 type agentEntry struct {
-	Name         string `json:"name"`
-	Role         string `json:"role"` // "manager" | "worker"
-	Label        string `json:"label"`
-	Access       string `json:"access"` // "message" | "see"
-	State        string `json:"state"`
-	ID           string `json:"id,omitempty"`
-	Conversation string `json:"conversation,omitempty"`
-	Activity     string `json:"activity,omitempty"`
-	Unread       *int   `json:"unread,omitempty"`
-	Terminal     string `json:"terminal,omitempty"` // operator only
+	Name     string `json:"name"`
+	Role     string `json:"role"` // "manager" | "worker"
+	Label    string `json:"label"`
+	Access   string `json:"access"` // "message" | "see"
+	State    string `json:"state"`
+	Activity string `json:"activity,omitempty"`
+	// CanMessage: the broker holds a chat of this login with the agent.
+	CanMessage bool   `json:"canMessage,omitempty"`
+	Unread     *int   `json:"unread,omitempty"`
+	Terminal   string `json:"terminal,omitempty"` // operator only
 	// Template: the agent was spawned from it (operator only).
 	Template string `json:"template,omitempty"`
 	// NoFiles: the file exchange is not offered for this agent (a spawned
@@ -57,7 +55,6 @@ type agentEntry struct {
 type agentsAnswer struct {
 	Login     string       `json:"login"`
 	Tier      string       `json:"tier"`
-	UserID    string       `json:"userId"`
 	Console   string       `json:"console,omitempty"` // operator only
 	Agents    []agentEntry `json:"agents"`
 	Files     *filesInfo   `json:"files,omitempty"` // remote.files on
@@ -135,22 +132,22 @@ func activityWord(a string) string {
 func (g *gate) viewerFor(ctx context.Context, login string) viewer {
 	mgr := g.cfg.ChatAgent
 	if names, ok := g.cfg.Contacts[login]; ok {
-		return viewer{login: login, tier: chatledger.TierContact,
+		return viewer{login: login, tier: config.TierContact,
 			message: managerFirst(mgr, names), see: managerFirst(mgr, g.cfg.ContactSee[login])}
 	}
 	msg := append([]string{mgr}, g.cfg.Workers...)
 	for _, a := range g.liveSpawned(ctx) {
 		msg = append(msg, a.Name)
 	}
-	return viewer{login: login, tier: chatledger.TierOperator, message: msg}
+	return viewer{login: login, tier: config.TierOperator, message: msg}
 }
 
 // tierFor is viewerFor's tier alone, without the registry read.
 func (g *gate) tierFor(login string) string {
 	if _, ok := g.cfg.Contacts[login]; ok {
-		return chatledger.TierContact
+		return config.TierContact
 	}
-	return chatledger.TierOperator
+	return config.TierOperator
 }
 
 func managerFirst(mgr string, names []string) []string {
@@ -169,11 +166,12 @@ func managerFirst(mgr string, names []string) []string {
 func (v viewer) mayMessage(name string) bool { return slices.Contains(v.message, name) }
 
 // buildAgents: the manager first, then message agents in config order, then
-// see agents. fresh is Config.ContactSession.
-func buildAgents(v viewer, manager, uid string, recs map[string]AgentRecord, hubDown bool,
-	labels map[string]string, fresh func(string) error) agentsAnswer {
-	op := v.tier == chatledger.TierOperator
-	ans := agentsAnswer{Login: v.login, Tier: v.tier, UserID: uid, Agents: []agentEntry{}}
+// see agents. fresh is Config.ContactSession. chats is the broker's summary
+// (nil: unknown, so no agent is messageable and no count is shown).
+func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown bool,
+	labels map[string]string, fresh func(string) error, chats map[string]ChatAgentSummary) agentsAnswer {
+	op := v.tier == config.TierOperator
+	ans := agentsAnswer{Login: v.login, Tier: v.tier, Agents: []agentEntry{}}
 	if op {
 		ans.Console = chatConsolePath
 	}
@@ -194,15 +192,16 @@ func buildAgents(v viewer, manager, uid string, recs map[string]AgentRecord, hub
 			e.Activity = ""
 			return e
 		}
-		if v.tier == chatledger.TierContact && !contactFresh(e.State, name, fresh) {
+		if v.tier == config.TierContact && !contactFresh(e.State, name, fresh) {
 			e.State, e.Activity = "not-fresh", ""
 		}
-		if found && rec.ID != "" && e.State != "unknown" {
-			e.ID = rec.ID
-			e.Conversation = "dm:agent:" + rec.ID + ":user:" + uid
-			if op {
-				e.Terminal = "/agents/" + rec.ID + "/terminal"
-			}
+		if sum, ok := chats[name]; ok {
+			e.CanMessage = true
+			n := min(max(sum.Unread, 0), maxUnread)
+			e.Unread = &n
+		}
+		if op && found && rec.ID != "" && e.State != "unknown" {
+			e.Terminal = "/agents/" + rec.ID + "/terminal"
 		}
 		return e
 	}
@@ -245,8 +244,8 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// contactFresh: a nil fresh refuses every contact post in the fence
-// (sessionAllows), so it reads as not fresh here.
+// contactFresh: a nil fresh refuses every contact post (servePost), so it
+// reads as not fresh here.
 func contactFresh(state, name string, fresh func(string) error) bool {
 	if state == "no-record" || state == "unknown" {
 		return true
@@ -254,159 +253,28 @@ func contactFresh(state, name string, fresh func(string) error) bool {
 	return fresh != nil && fresh(name) == nil
 }
 
-const (
-	maxUnread      = 99
-	unreadPage     = 100
-	maxUnreadReads = 8
-	unreadBudget   = 10 * time.Second
-)
+// errBadUserID: a hub record names an id that cannot be a path segment.
+var errBadUserID = errors.New("the hub named an unusable id")
 
-type hubMessage struct {
-	ID        string `json:"id"`
-	SenderID  string `json:"senderId"`
-	Sender    string `json:"sender"`
-	Type      string `json:"type"`
-	Msg       string `json:"msg"`
-	CreatedAt string `json:"createdAt"`
-}
+// maxUnread caps the count the page shows.
+const maxUnread = 99
 
-// countUnread: a marker that is not in a full page means at least a page.
-// keep, when set, counts only the agent rows the login is shown.
-func countUnread(items []hubMessage, agentID, lastRead string, full bool, keep func(hubMessage) bool) int {
-	at := func(m hubMessage) time.Time {
-		t, _ := time.Parse(time.RFC3339Nano, m.CreatedAt)
-		return t
+// chatSummaryWait bounds the summary read for one agent list.
+const chatSummaryWait = 5 * time.Second
+
+// chatSummary is the broker's answer for login, or nil on any fault or
+// without a backend: no agent is then messageable.
+func (g *gate) chatSummary(ctx context.Context, login string) map[string]ChatAgentSummary {
+	if g.cfg.Chat == nil {
+		return nil
 	}
-	items = slices.Clone(items)
-	slices.SortFunc(items, func(a, b hubMessage) int {
-		return cmp.Or(at(b).Compare(at(a)), cmp.Compare(b.ID, a.ID))
-	})
-	n := 0
-	for _, m := range items {
-		if lastRead != "" && m.ID == lastRead {
-			return min(n, maxUnread)
-		}
-		if m.SenderID == agentID && (keep == nil || keep(m)) {
-			n++
-		}
-	}
-	if full {
-		return maxUnread
-	}
-	return min(n, maxUnread)
-}
-
-type hubDM struct {
-	ConversationKey   string `json:"conversationKey"`
-	LastReadMessageID string `json:"lastReadMessageId"`
-	HasUnread         bool   `json:"hasUnread"`
-}
-
-// addUnread leaves the counts out on any fault: no badge rather than a
-// wrong one.
-func (g *gate) addUnread(ctx context.Context, login, cookie string, ans *agentsAnswer) {
-	ctx, cancel := context.WithTimeout(ctx, unreadBudget)
+	ctx, cancel := context.WithTimeout(ctx, chatSummaryWait)
 	defer cancel()
-	c := g.chat
-	var list struct {
-		DMs *[]hubDM `json:"dms"`
+	sum, err := g.cfg.Chat.Summary(ctx, login)
+	if err != nil || sum == nil {
+		return nil
 	}
-	status, err := c.hubGet(ctx, cookie, "/api/v1/chat/dms", &list)
-	if status == http.StatusUnauthorized {
-		g.cfg.Session.Invalidate(login, cookie)
-		fresh, cerr := g.cfg.Session.Cookie(ctx, login)
-		if cerr != nil {
-			return
-		}
-		cookie = fresh
-		status, err = c.hubGet(ctx, cookie, "/api/v1/chat/dms", &list)
-	}
-	if err != nil || status != http.StatusOK || list.DMs == nil {
-		return
-	}
-	dms := map[string]hubDM{}
-	for _, d := range *list.DMs {
-		dms[d.ConversationKey] = d
-	}
-	reads := 0
-	for i := range ans.Agents {
-		e := &ans.Agents[i]
-		if e.Access != accessMessage || e.Conversation == "" {
-			continue
-		}
-		d, ok := dms[e.Conversation]
-		if !ok || !d.HasUnread {
-			zero := 0
-			e.Unread = &zero
-			continue
-		}
-		if reads >= maxUnreadReads {
-			continue
-		}
-		reads++
-		var page struct {
-			Messages json.RawMessage `json:"messages"`
-		}
-		var items []hubMessage
-		p := "/api/v1/chat/conversations/" + url.PathEscape(e.Conversation) + fmt.Sprintf("/messages?limit=%d", unreadPage)
-		if st, err := c.hubGet(ctx, cookie, p, &page); err != nil || st != http.StatusOK || historyMessages(page.Messages, &items) != nil {
-			continue
-		}
-		var keep func(hubMessage) bool
-		if g.cfg.MatchAgentMessages != nil && ans.Tier == chatledger.TierContact {
-			// A contact's count holds only the agent rows it is shown; no answer, no
-			// count.
-			rows := make([]historyRow, len(items))
-			for i, m := range items {
-				rows[i] = historyRow{ID: m.ID, Sender: m.Sender, SenderID: m.SenderID, Type: m.Type, Msg: m.Msg, CreatedAt: m.CreatedAt}
-			}
-			kept, err := g.keepAgentRows(ctx, login, e.Name, e.ID, ans.UserID, rows)
-			if err != nil {
-				continue
-			}
-			keep = func(m hubMessage) bool { return kept[m.ID] }
-		}
-		n := countUnread(items, e.ID, d.LastReadMessageID, len(items) >= unreadPage, keep)
-		e.Unread = &n
-	}
-}
-
-var errBadUserID = errors.New("the hub named an unusable user id")
-
-// hubUserID returns the cookie to use for further calls (the replacement
-// session, if any).
-func (g *gate) hubUserID(ctx context.Context, login, cookie string) (string, string, error) {
-	c := g.chat
-	now := c.now
-	c.mu.Lock()
-	u, ok := c.users[login]
-	c.mu.Unlock()
-	if ok && now().Sub(u.at) < contactCacheTTL {
-		return u.id, cookie, nil
-	}
-	uid, err := c.whoAmI(ctx, cookie)
-	if errors.Is(err, errSessionUnknown) {
-		// The hub does not know this session (restart or lapse): replace it once,
-		// as forward does for a GET.
-		g.cfg.Session.Invalidate(login, cookie)
-		if fresh, cerr := g.cfg.Session.Cookie(ctx, login); cerr == nil {
-			cookie = fresh
-			uid, err = c.whoAmI(ctx, fresh)
-		}
-	}
-	if err != nil {
-		return "", cookie, err
-	}
-	if !validHubID(uid) {
-		return "", cookie, errBadUserID
-	}
-	c.mu.Lock()
-	if c.users == nil {
-		c.users = map[string]contactUser{}
-	}
-	c.users[login] = contactUser{id: uid, at: now()}
-	c.mu.Unlock()
-	return uid, cookie, nil
+	return sum
 }
 
 // records: no source is an error (every state reads "unknown").
@@ -424,8 +292,7 @@ func (g *gate) labels() map[string]string {
 	return g.cfg.Labels()
 }
 
-// agentsAnswerTTL: one list costs up to ten hub calls with the login's own
-// session.
+// agentsAnswerTTL: one list costs a hub records read and a broker summary.
 const agentsAnswerTTL = 2 * time.Second
 
 type cachedAnswer struct {
@@ -463,7 +330,7 @@ func (c *chatPage) now() time.Time {
 	return time.Now()
 }
 
-func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, cookie string) {
+func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer) {
 	answer := func(body []byte) {
 		g.answerChat(w, line, DecisionAllow, http.StatusOK, func() {
 			w.Header().Set("Content-Type", "application/json")
@@ -476,25 +343,19 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 		return
 	}
 	ctx := r.Context()
-	uid, cookie, err := g.hubUserID(ctx, v.login, cookie)
-	if err != nil {
-		g.answerChat(w, line, DecisionChatUnavailable, http.StatusBadGateway, nil, []byte("cannot resolve your hub user\n"), r)
-		return
-	}
 	recs, err := g.records(ctx)
-	ans := buildAgents(v, g.cfg.ChatAgent, uid, recs, err != nil, g.labels(), g.cfg.ContactSession)
-	if v.tier == chatledger.TierOperator {
+	ans := buildAgents(v, g.cfg.ChatAgent, recs, err != nil, g.labels(), g.cfg.ContactSession, g.chatSummary(ctx, v.login))
+	if v.tier == config.TierOperator {
 		markSpawned(&ans, spawnedInfo(g.liveSpawned(ctx)))
 	}
 	if g.filesOnFor(v.login) {
 		ans.Files = &filesInfo{MaxBytes: g.files.cfg.MaxBytes, Extensions: g.files.cfg.Extensions,
 			Uploads: !g.files.cfg.NoUploads, Shares: !g.files.cfg.NoShares}
 	}
-	ans.NewConversation = v.tier == chatledger.TierOperator && g.cfg.NewConversation != nil
+	ans.NewConversation = v.tier == config.TierOperator && g.cfg.NewConversation != nil
 	ans.Voice = g.voiceInfoFor(v.login)
 	ans.ReadAloud = g.readAloudFor(v.login)
 	ans.Speech = g.speechInfoFor(v.login)
-	g.addUnread(ctx, v.login, cookie, &ans)
 	body, err := json.Marshal(ans)
 	if err != nil {
 		g.answerChat(w, line, DecisionChatUnavailable, http.StatusBadGateway, nil, []byte("cannot encode the agent list\n"), r)
@@ -502,32 +363,4 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	}
 	g.chat.storeAgents(v.login, body)
 	answer(body)
-}
-
-// hubGetJSON decodes only a 200 answer, at most 1 MiB.
-func hubGetJSON(cfg Config) func(ctx context.Context, cookie, path string, out any) (int, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
-	if cfg.DialContext != nil {
-		client.Transport = jailTransport(cfg.DialContext)
-	}
-	return func(ctx context.Context, cookie, path string, out any) (int, error) {
-		ref, err := url.Parse(path)
-		if err != nil {
-			return 0, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Target.ResolveReference(ref).String(), nil)
-		if err != nil {
-			return 0, err
-		}
-		req.Header.Set("Cookie", sessionCookieName+"="+cookie)
-		resp, err := client.Do(req)
-		if err != nil {
-			return 0, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return resp.StatusCode, nil
-		}
-		return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
-	}
 }

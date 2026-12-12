@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,8 +99,8 @@ func TestDecorateConfigWiresConfigDerivedFields(t *testing.T) {
 	if cfg.ConfigHash != ConfigHash(app) {
 		t.Errorf("ConfigHash = %q, want ConfigHash(app) %q", cfg.ConfigHash, ConfigHash(app))
 	}
-	if !cfg.Dispatch.WorkerToWorker {
-		t.Error("WorkerToWorker = false, want true (default)")
+	if !reflect.DeepEqual(cfg.Dispatch.Rooms, RoomsConfig(app)) || cfg.Dispatch.Rooms.Manager != app.Name {
+		t.Errorf("Rooms = %+v, want RoomsConfig(app)", cfg.Dispatch.Rooms)
 	}
 	if cfg.Dispatch.AutoReenrol != "all" {
 		t.Errorf("AutoReenrol = %q, want %q (default)", cfg.Dispatch.AutoReenrol, "all")
@@ -319,25 +320,22 @@ func TestBindSocketRefusesAnOverlongPath(t *testing.T) {
 }
 
 // TestDecorateConfigWiresVerification: outside the tree the broker keeps the
-// sent ledger and the record of uses in the state dir; with remote access on
-// the web senders are the sign-ins' labels; verified chat needs allowed_users.
+// sent ledger, the record of uses and the message store in the state dir,
+// with remote access on or off.
 func TestDecorateConfigWiresVerification(t *testing.T) {
 	app := wiringApp(t.TempDir(), "")
 	app.Remote = config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{{Login: "Me@Example.com"}}}
 	cfg, st := decorateForTest(t, app, "v1")
 	c := cfg.Chat
-	if !c.Configured || c.LedgerPath != st.ChatLedger() || c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() {
+	if c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() || c.StoreDir != st.MsgStore() {
 		t.Fatalf("chat config = %+v", c)
-	}
-	if len(c.WebSenders) != 1 || c.WebSenders[0] != "user:me@example.com" {
-		t.Fatalf("web senders = %v", c.WebSenders)
 	}
 	if q := cfg.MessageQueue; q.Dir != st.MessageQueue() || q.MaxMessages != config.DefaultQueueMaxMessages || q.MaxBytes != config.DefaultQueueMaxBytes || q.Expiry != config.DefaultQueueExpiry {
 		t.Fatalf("message queue = %+v", q)
 	}
 	app.Remote = config.Remote{}
 	cfg, st = decorateForTest(t, app, "v1")
-	if c := cfg.Chat; c.Configured || c.LedgerPath != "" || len(c.WebSenders) != 0 || c.SentLedgerDir != st.SentLedger() {
+	if c := cfg.Chat; c.SentLedgerDir != st.SentLedger() || c.StoreDir != st.MsgStore() {
 		t.Fatalf("remote off: chat config = %+v", c)
 	}
 }

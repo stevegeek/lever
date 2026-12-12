@@ -18,16 +18,6 @@ import (
 // ChatConfig configures message verification: the host records an agent's
 // message_verify call is answered from.
 type ChatConfig struct {
-	// Configured is whether verified web chat is configured (remote access
-	// with allowed_users).
-	Configured bool
-	// LedgerPath is the remote proxy's chat ledger. "" means no web chat
-	// post can be verified: off when !Configured, unsafe when the state
-	// directory is inside the tree.
-	LedgerPath string
-	// WebSenders are the lowercased senders the remote proxy's sign-ins post
-	// as; a message from one is looked up in the chat ledger only.
-	WebSenders []string
 	// UsedPath persists the one-use rule across restarts. "" keeps it in
 	// memory only.
 	UsedPath string
@@ -35,13 +25,12 @@ type ChatConfig struct {
 	// inside the tree: sends go out unrecorded and no lever message can be
 	// verified.
 	SentLedgerDir string
+	// StoreDir is the message store (msgstore): web chat posts, agents'
+	// replies, read marks and delivery results. "" means the state
+	// directory is inside the tree: there is no web chat, and every
+	// /operator/chat/ route answers 503.
+	StoreDir string
 }
-
-const maxChatFromLen = 320
-
-// chatVerifyWindow bounds, with the one-use rule, a replay: text that copies
-// an old real envelope cannot turn an old "yes, go ahead" into a new one.
-const chatVerifyWindow = time.Hour
 
 // chatRepeatGrace is how long a verified message still verifies for the same
 // agent, marked as a repeat. A repeat is not a second authority (the skill
@@ -55,8 +44,8 @@ const useRetention = 2 * sentledger.Window
 const usesRotateAt = 4 << 20
 
 // chatUses records which messages each agent has verified, so each verifies
-// once. Web posts are keyed by hub id and lever sends by "lever:" + sent id,
-// so the two never collide. It is written through to path (0600) and re-read
+// once. A verified message is keyed by "lever:" + its sent id, whatever its
+// kind. Older lines keyed by a hub id are kept until they age out. It is written through to path (0600) and re-read
 // before each use, so neither a restart nor a second broker during a handoff
 // re-opens a message inside its window.
 //
@@ -231,27 +220,4 @@ func (u *chatUses) takeAll(caller string, want []useWant, now time.Time) ([]useG
 		u.used[k] = now
 	}
 	return got, nil
-}
-
-// verifiedBy re-reads the record so another broker's use counts. An
-// unreadable record answers false, so a reply fails closed.
-func (u *chatUses) verifiedBy(caller, id string, now time.Time) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if _, ok := u.used[useKey(caller, id)]; ok {
-		return true
-	}
-	if u.path == "" {
-		return false
-	}
-	lines, err := readUses(u.path, now)
-	if err != nil {
-		return false
-	}
-	for _, c := range lines {
-		if c.Caller == caller && c.ID == id {
-			return true
-		}
-	}
-	return false
 }

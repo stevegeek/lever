@@ -77,6 +77,17 @@ type viewHub struct {
 	me     func(w http.ResponseWriter, r *http.Request)
 }
 
+const historyBody = `{"messages":[
+ {"id":"a1","sender":"agent:w1","senderId":"id-w1","type":"instruction","msg":"recorded","createdAt":"2026-10-06T10:00:00Z"},
+ {"id":"a2","sender":"agent:w1","senderId":"id-w1","type":"input-needed","msg":"SECRET unrecorded","createdAt":"2026-10-06T10:01:00Z"},
+ {"id":"a3","sender":"agent:w1","senderId":"id-w1","type":"state-change","msg":"SECRET as state","createdAt":"2026-10-06T10:02:00Z"},
+ {"id":"c1","sender":"user:c@x","senderId":"u-contact","type":"instruction","msg":"mine","createdAt":"2026-10-06T09:59:00Z"},
+ {"id":"s1","sender":"system","senderId":"hub","type":"system","msg":"agent started","createdAt":"2026-10-06T09:58:00Z"}],
+ "nextCursor":"cur-1","totalCount":5,
+ "messageAttachments":{"a2":[{"id":"f1","name":"SECRET.pdf"}],"a1":[{"id":"f2","name":"SECRET-kept-row.pdf"}],"c1":[{"id":"f3","name":"mine.pdf"}]},
+ "messageExtensions":{"a2":{"messageId":"a2"},"zz":{"messageId":"SECRET-other"}},
+ "replyPreviews":{"a2":{"messageId":"a2","senderName":"w1","content":"SECRET unrecorded"}}}`
+
 const viewDMPath = "/api/v1/chat/conversations/dm:agent:" + agentW1 + ":user:" + contactUID + "/messages"
 
 func newViewHub(t *testing.T) *viewHub {
@@ -140,12 +151,9 @@ func (a *viewAudit) all() []AuditLine { a.mu.Lock(); defer a.mu.Unlock(); return
 func viewConfig(t *testing.T, hub *viewHub, sess *loginSession, audit *viewAudit) Config {
 	t.Helper()
 	return Config{Target: mustURL(t, hub.URL), Session: sess, ServeHost: testServeHost,
-		AllowedUsers: []string{"op@x", "c@x", "d@x"},
-		Contacts:     map[string][]string{"c@x": {"w1", "boss"}, "d@x": {"w1"}},
-		ContactSee:   map[string][]string{"c@x": {"w2"}},
-		ResolveAgents: func(context.Context) (map[string]string, error) {
-			return map[string]string{"w1": agentW1, "w2": agentW2, "boss": agentMgr}, nil
-		},
+		AllowedUsers:   []string{"op@x", "c@x", "d@x"},
+		Contacts:       map[string][]string{"c@x": {"w1", "boss"}, "d@x": {"w1"}},
+		ContactSee:     map[string][]string{"c@x": {"w2"}},
 		ContactSession: func(string) error { return nil },
 		ChatAgent:      "boss",
 		Workers:        []string{"w1", "w2"},
@@ -281,159 +289,14 @@ func TestOperatorViewRowMapping(t *testing.T) {
 		return b.String()
 	}
 	cfg := viewConfig(t, hub, sess, audit)
-	cfg.MatchAgentMessages, cfg.PeekAgentMessages = refuseMatch(t), peekOf(recordedOnly("recorded"), false)
 	a := viewMessages(t, viewDo(viewHandler(t, cfg), "op@x", "GET", viewC))
-	want := `a1 agent "recorded" true|a2 agent "SECRET unrecorded" false|a3 agent "SECRET as state" false|` +
+	want := `a1 agent "recorded" true|a2 agent "SECRET unrecorded" true|a3 agent "SECRET as state" true|` +
 		`c1 contact "mine" true|s1 system "agent started" true|`
 	if got := rows(a); got != want || a.Contact != "c@x" || a.Agent != "w1" || a.NextCursor != "cur-1" || !a.Matched {
 		t.Fatalf("on:\n got %s %+v\nwant %s", got, a, want)
 	}
 	if a.Messages[0].CreatedAt != "2026-10-06T10:00:00Z" {
 		t.Fatalf("createdAt %q", a.Messages[0].CreatedAt)
-	}
-	// A row kept only because a record would bind it: pending, not yet shown.
-	cfg.PeekAgentMessages = peekOf(recordedOnly("recorded"), true)
-	a = viewMessages(t, viewDo(viewHandler(t, cfg), "op@x", "GET", viewC))
-	if got := rows(a); !strings.HasPrefix(got, `a1 agent "recorded" false|pending|a2 agent "SECRET unrecorded" false|`) || strings.Count(got, "pending") != 1 {
-		t.Fatalf("pending: %s", got)
-	}
-	cfg.PeekAgentMessages = func(context.Context, string, string, []AgentMessage) (map[string]bool, map[string]bool, error) {
-		return map[string]bool{}, map[string]bool{"c1": true, "s1": true, "a2": true}, nil
-	}
-	a = viewMessages(t, viewDo(viewHandler(t, cfg), "op@x", "GET", viewC))
-	if got := rows(a); strings.Contains(got, "pending") {
-		t.Fatalf("pending outside keep: %s", got)
-	}
-	cfg.MatchAgentMessages, cfg.PeekAgentMessages = nil, nil
-	a = viewMessages(t, viewDo(viewHandler(t, cfg), "op@x", "GET", viewC))
-	if got := rows(a); strings.Contains(got, "false") {
-		t.Fatalf("off: every row is shown to the contact: %s", got)
-	}
-}
-
-func TestOperatorViewMatcherFailure(t *testing.T) {
-	hub, sess, audit := newViewHub(t), newLoginSession(), &viewAudit{}
-	cfg := viewConfig(t, hub, sess, audit)
-	down := func(context.Context, string, string, []AgentMessage) (map[string]bool, map[string]bool, error) {
-		return nil, map[string]bool{"a1": true}, errors.New("broker down")
-	}
-	// The view never falls back to the binding question.
-	for _, peek := range []func(context.Context, string, string, []AgentMessage) (map[string]bool, map[string]bool, error){down, nil} {
-		cfg.MatchAgentMessages, cfg.PeekAgentMessages = refuseMatch(t), peek
-		a := viewMessages(t, viewDo(viewHandler(t, cfg), "op@x", "GET", viewC))
-		if a.Matched || len(a.Messages) != 5 {
-			t.Fatalf("matched=%v rows=%d: every row, and matched false", a.Matched, len(a.Messages))
-		}
-		for _, m := range a.Messages {
-			if m.From == "agent" && (m.ShownToContact || m.Pending) {
-				t.Fatalf("%s: with no answer the contact is shown no agent row", m.ID)
-			}
-		}
-	}
-}
-
-func peekOf(match func(context.Context, string, string, []AgentMessage) (map[string]bool, error), pending bool) func(context.Context, string, string, []AgentMessage) (map[string]bool, map[string]bool, error) {
-	return func(ctx context.Context, contact, agent string, msgs []AgentMessage) (map[string]bool, map[string]bool, error) {
-		keep, err := match(ctx, contact, agent, msgs)
-		p := map[string]bool{}
-		if pending {
-			p = keep
-		}
-		return keep, p, err
-	}
-}
-
-func refuseMatch(t *testing.T) func(context.Context, string, string, []AgentMessage) (map[string]bool, error) {
-	return func(context.Context, string, string, []AgentMessage) (map[string]bool, error) {
-		t.Error("the operator view asked the binding question")
-		return nil, errors.New("not for the operator view")
-	}
-}
-
-// fakeLedger binds one record for the text "same" to the earliest unbound
-// row asked about; a peek binds nothing.
-type fakeLedger struct {
-	mu    sync.Mutex
-	bound string
-}
-
-func (l *fakeLedger) ask(bind bool) func(context.Context, string, string, []AgentMessage) (map[string]bool, error) {
-	return func(_ context.Context, _, _ string, msgs []AgentMessage) (map[string]bool, error) {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		keep := map[string]bool{}
-		if l.bound != "" {
-			for _, m := range msgs {
-				keep[m.ID] = m.ID == l.bound
-			}
-			return keep, nil
-		}
-		msgs = slices.Clone(msgs)
-		slices.SortFunc(msgs, func(a, b AgentMessage) int { return a.CreatedAt.Compare(b.CreatedAt) })
-		for _, m := range msgs {
-			if m.SHA256 == hashHex("same") {
-				keep[m.ID] = true
-				if bind {
-					l.bound = m.ID
-				}
-				break
-			}
-		}
-		return keep, nil
-	}
-}
-
-func (l *fakeLedger) peek() func(context.Context, string, string, []AgentMessage) (map[string]bool, map[string]bool, error) {
-	ask := l.ask(false)
-	return func(ctx context.Context, contact, agent string, msgs []AgentMessage) (map[string]bool, map[string]bool, error) {
-		l.mu.Lock()
-		bound := l.bound
-		l.mu.Unlock()
-		keep, err := ask(ctx, contact, agent, msgs)
-		pending := map[string]bool{}
-		for id, k := range keep {
-			if k && id != bound {
-				pending[id] = true
-			}
-		}
-		return keep, pending, err
-	}
-}
-
-// TestOperatorViewPeeksAndBindsNothing: the operator reading only the later
-// of two same-text rows binds nothing, so the contact's own read still shows
-// the earliest.
-func TestOperatorViewPeeksAndBindsNothing(t *testing.T) {
-	hub, sess, audit := newViewHub(t), newLoginSession(), &viewAudit{}
-	const m1 = `{"id":"m1","sender":"agent:w1","senderId":"id-w1","type":"instruction","msg":"same","createdAt":"2026-10-06T10:00:00Z"}`
-	const m2 = `{"id":"m2","sender":"agent:w1","senderId":"id-w1","type":"instruction","msg":"same","createdAt":"2026-10-06T10:01:00Z"}`
-	hub.answer = func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != viewDMPath {
-			return false
-		}
-		if r.URL.Query().Get("limit") == "1" {
-			_, _ = io.WriteString(w, `{"messages":[`+m2+`]}`)
-		} else {
-			_, _ = io.WriteString(w, `{"messages":[`+m2+`,`+m1+`]}`)
-		}
-		return true
-	}
-	led := &fakeLedger{}
-	cfg := viewConfig(t, hub, sess, audit)
-	cfg.MatchAgentMessages, cfg.PeekAgentMessages = led.ask(true), led.peek()
-	h := viewHandler(t, cfg)
-	a := viewMessages(t, viewDo(h, "op@x", "GET", viewC+"?limit=1"))
-	if len(a.Messages) != 1 || a.Messages[0].ShownToContact || !a.Messages[0].Pending || led.bound != "" {
-		t.Fatalf("operator read: %+v bound=%q, want m2 pending (not yet read by the contact) and nothing bound", a.Messages, led.bound)
-	}
-	rw := contactDo(h, "c@x", "GET", dmPath(agentW1, contactUID, "/messages?limit=50"), "")
-	if rw.Code != http.StatusOK || !strings.Contains(rw.Body.String(), `"m1"`) || strings.Contains(rw.Body.String(), `"m2"`) || led.bound != "m1" {
-		t.Fatalf("the contact's read after the operator's: %d %s bound=%q", rw.Code, rw.Body, led.bound)
-	}
-	a = viewMessages(t, viewDo(h, "op@x", "GET", viewC))
-	if len(a.Messages) != 2 || a.Messages[0].ID != "m2" || a.Messages[0].ShownToContact || a.Messages[0].Pending ||
-		!a.Messages[1].ShownToContact || a.Messages[1].Pending {
-		t.Fatalf("operator read after the binding: %+v", a.Messages)
 	}
 }
 
@@ -577,7 +440,6 @@ func TestOperatorViewHubFailure(t *testing.T) {
 func TestOperatorViewAuditHasNoText(t *testing.T) {
 	hub, sess, audit := newViewHub(t), newLoginSession(), &viewAudit{}
 	cfg := viewConfig(t, hub, sess, audit)
-	cfg.MatchAgentMessages, cfg.PeekAgentMessages = refuseMatch(t), peekOf(recordedOnly("recorded"), false)
 	h := viewHandler(t, cfg)
 	viewMessages(t, viewDo(h, "op@x", "GET", viewC))
 	l := audit.last()

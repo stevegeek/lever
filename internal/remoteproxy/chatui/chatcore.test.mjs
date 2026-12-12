@@ -22,9 +22,16 @@ import {
   classify,
   errorText,
   historyItems,
-  isChatSubject,
+  conversationPath,
+  deliveryNote,
+  historyPath,
+  IMPORTED,
+  NOT_CONFIRMED,
+  NOT_DELIVERED,
+  PENDING_MS,
+  pageMore,
+  sendErrorText,
   makeCoalescer,
-  nextCursor,
   mergeMessages,
   messageLength,
   oneLine,
@@ -47,6 +54,7 @@ import {
   NOT_SHOWN,
   NOT_YET,
   contactList,
+  transcriptCursor,
   transcriptItems,
   transcriptPath,
   transcriptWho,
@@ -71,44 +79,58 @@ import {
   thinkingShown,
 } from './chatcore.js';
 
-test('historyItems reads either key and drops junk', () => {
-  assert.deepEqual(historyItems({ messages: [{ id: 'a' }, null, 'x', 7] }), [{ id: 'a' }]);
-  assert.deepEqual(historyItems({ items: [{ id: 'b' }] }), [{ id: 'b' }]);
-  for (const junk of [null, undefined, 'text', 4, [], {}, { messages: 'no' }]) {
+test('historyItems reads the page\'s messages and drops junk', () => {
+  assert.deepEqual(historyItems({ messages: [{ id: 'a' }, null, 'x', 7], more: true }), [{ id: 'a' }]);
+  assert.deepEqual(historyItems({ items: [{ id: 'b' }] }), [], 'only the page\'s own key');
+  for (const junk of [null, undefined, 'x', 3, {}, { messages: 'x' }]) {
     assert.deepEqual(historyItems(junk), []);
   }
 });
 
-test('nextCursor reads only a string from an object', () => {
-  assert.equal(nextCursor({ nextCursor: 'c1' }), 'c1');
-  for (const junk of [null, undefined, 'x', 3, {}, { nextCursor: 7 }, { nextCursor: null }]) assert.equal(nextCursor(junk), '');
+test('pageMore is true only for exactly true', () => {
+  assert.equal(pageMore({ messages: [], more: true }), true);
+  for (const junk of [null, undefined, 'x', 3, {}, { more: 'true' }, { more: 1 }, { more: false }]) assert.equal(pageMore(junk), false);
 });
 
-test('messageText reads msg or content, and only strings', () => {
-  assert.equal(messageText({ msg: 'hi' }), 'hi');
-  assert.equal(messageText({ content: 'sent' }), 'sent');
-  assert.equal(messageText({ msg: { html: '<b>' } }), '');
+test('historyPath pages by before=<id>, the agent name encoded', () => {
+  assert.equal(historyPath('w1', '', 50), '/lever/api/conversations/w1/messages?limit=50');
+  assert.equal(historyPath('w1', 'm 1/2', 50), '/lever/api/conversations/w1/messages?limit=50&before=m+1%2F2');
+  assert.equal(historyPath('a/../b', '', 10), '/lever/api/conversations/a%2F..%2Fb/messages?limit=10');
+  assert.equal(conversationPath('boss'), '/lever/api/conversations/boss');
+});
+
+test('transcriptCursor reads only a string from an object', () => {
+  assert.equal(transcriptCursor({ nextCursor: 'c1' }), 'c1');
+  for (const junk of [null, undefined, 'x', 3, {}, { nextCursor: 7 }, { nextCursor: null }]) assert.equal(transcriptCursor(junk), '');
+});
+
+test('messageText reads text, and only a string', () => {
+  assert.equal(messageText({ text: 'hi' }), 'hi');
+  assert.equal(messageText({ msg: 'hub field' }), '');
+  assert.equal(messageText({ text: { html: '<b>' } }), '');
   assert.equal(messageText(null), '');
 });
 
 test('mergeMessages dedupes by id and reports change', () => {
   const map = new Map();
-  assert.equal(mergeMessages(map, [{ id: '1', msg: 'a' }, { id: '1', msg: 'a' }, { msg: 'no id' }, null]), true);
+  assert.equal(mergeMessages(map, [{ id: '1', text: 'a' }, { id: '1', text: 'a' }, { text: 'no id' }, null]), true);
   assert.equal(map.size, 1);
-  assert.equal(mergeMessages(map, [{ id: '1', msg: 'a' }]), false);
-  assert.equal(mergeMessages(map, [{ id: '1', msg: 'edited' }]), true);
+  assert.equal(mergeMessages(map, [{ id: '1', text: 'a' }]), false);
+  assert.equal(mergeMessages(map, [{ id: '1', text: 'edited' }]), true);
   assert.equal(messageText(map.get('1')), 'edited');
-  assert.equal(mergeMessages(map, [{ id: 7, msg: 'numeric id' }]), false);
+  assert.equal(mergeMessages(map, [{ id: 7, text: 'numeric id' }]), false);
 });
 
-test('mergeMessages takes a changed delivery state', () => {
+test('mergeMessages takes a changed delivery or imported mark', () => {
   const map = new Map();
-  mergeMessages(map, [{ id: 'm', msg: 'x', dispatchState: 'pending' }]);
-  assert.equal(mergeMessages(map, [{ id: 'm', msg: 'x', dispatchState: 'failed' }]), true);
-  assert.equal(map.get('m').dispatchState, 'failed');
+  mergeMessages(map, [{ id: 'm', text: 'x', delivery: 'pending' }]);
+  assert.equal(mergeMessages(map, [{ id: 'm', text: 'x', delivery: 'pending' }]), false);
+  assert.equal(mergeMessages(map, [{ id: 'm', text: 'x', delivery: 'failed' }]), true);
+  assert.equal(map.get('m').delivery, 'failed');
+  assert.equal(mergeMessages(map, [{ id: 'm', text: 'x', delivery: 'failed', imported: true }]), true);
 });
 
-test('messageLength counts characters like the hub, not UTF-16 units', () => {
+test('messageLength counts characters, not UTF-16 units', () => {
   assert.equal(messageLength('abc'), 3);
   assert.equal(messageLength('a😀b'), 3);
   assert.equal('a😀b'.length, 4);
@@ -117,48 +139,54 @@ test('messageLength counts characters like the hub, not UTF-16 units', () => {
 
 test('a send answer and its history row are the same message', () => {
   const map = new Map();
-  mergeMessages(map, [{ id: 'm', content: 'hello' }]);
-  assert.equal(mergeMessages(map, [{ id: 'm', msg: 'hello' }]), false);
+  mergeMessages(map, [{ id: 'm', dir: 'in', text: 'hello', delivery: 'pending' }]);
+  assert.equal(mergeMessages(map, [{ id: 'm', dir: 'in', text: 'hello', delivery: 'pending' }]), false);
 });
 
 test('sortedMessages orders by time, then id, whatever the arrival order', () => {
   const map = new Map();
   mergeMessages(map, [
-    { id: 'c', msg: '3', createdAt: '2026-10-02T10:00:02Z' },
-    { id: 'b', msg: '2', createdAt: '2026-10-02T10:00:01Z' },
-    { id: 'a', msg: '1', createdAt: '2026-10-02T10:00:01Z' },
-    { id: 'z', msg: '0', createdAt: 'not a date' },
+    { id: 'c', text: '3', time: '2026-10-02T10:00:02Z' },
+    { id: 'b', text: '2', time: '2026-10-02T10:00:01Z' },
+    { id: 'a', text: '1', time: '2026-10-02T10:00:01Z' },
+    { id: 'z', text: '0', time: 'not a date' },
   ]);
   assert.deepEqual(sortedMessages(map).map((m) => m.id), ['z', 'a', 'b', 'c']);
 });
 
-test('classify', () => {
-  const uid = 'u1';
-  assert.equal(classify({ id: '1', msg: 'x', senderId: 'u1', type: 'instruction' }, uid), 'mine');
-  assert.equal(classify({ id: '2', msg: 'x', senderId: 'agent-id', type: 'assistant-reply' }, uid), 'agent');
-  assert.equal(classify({ id: '3', msg: 'x', senderId: 'agent-id', type: 'something-new' }, uid), 'agent');
-  assert.equal(classify({ id: '4', msg: 'working', type: 'state-change' }, uid), 'system');
-  // A system or state type from the agent's side never makes a hub line:
-  // by the DM agent's id or by an agent sender.
-  assert.equal(classify({ id: '4a', msg: 'note', type: 'system', senderId: 'agent-id' }, uid, 'agent-id'), 'agent');
-  assert.equal(classify({ id: '4b', msg: 'note', type: 'state-change', senderId: 'agent-id' }, uid, 'agent-id'), 'agent');
-  assert.equal(classify({ id: '4c', msg: 'note', type: 'system', sender: 'agent:w2', senderId: 'other' }, uid, 'agent-id'), 'agent');
-  assert.equal(classify({ id: '4d', msg: 'note', type: 'system', sender: 'system', senderId: 'hub' }, uid, 'agent-id'), 'system');
-  assert.equal(classify({ id: '5', msg: 'x', type: 'mention', senderId: 'u1' }, uid), 'hidden');
-  // The agent picks its own type: it cannot hide a message with one.
-  assert.equal(classify({ id: '5a', msg: 'x', type: 'mention', senderId: 'agent-id' }, uid), 'agent');
-  assert.equal(classify({ id: '5b', msg: 'x', type: 'state-change', senderId: 'u1' }, uid), 'mine');
-  assert.equal(classify({ id: '6', msg: '' }, uid), 'hidden');
-  assert.equal(classify({ id: '7', msg: 'x', senderId: '' }, ''), 'agent');
+test('classify by dir', () => {
+  assert.equal(classify({ id: '1', dir: 'in', text: 'x' }), 'mine');
+  assert.equal(classify({ id: '2', dir: 'out', text: 'x' }), 'agent');
+  for (const dir of ['', 'IN', 'system', undefined, 7, {}]) assert.equal(classify({ id: '3', dir, text: 'x' }), 'hidden', String(dir));
+  assert.equal(classify({ id: '4', dir: 'in', text: '' }), 'hidden');
+  assert.equal(classify({ id: '5', dir: 'out' }), 'hidden');
+  assert.equal(classify(null), 'hidden');
 });
 
-test('isChatSubject admits only this user', () => {
-  assert.equal(isChatSubject('user.u1.chat.dm', 'u1'), true);
-  assert.equal(isChatSubject('user.u1.chat.message.edited', 'u1'), true);
-  assert.equal(isChatSubject('user.u10.chat.dm', 'u1'), false);
-  assert.equal(isChatSubject('user.u1.notification', 'u1'), false);
-  assert.equal(isChatSubject('user..chat.dm', ''), false);
-  assert.equal(isChatSubject(undefined, 'u1'), false);
+test('deliveryNote: failed, and pending older than 2 minutes, on the person\'s own rows only', () => {
+  const t0 = Date.parse('2026-12-12T10:00:00Z');
+  const m = (over) => ({ id: 'm', dir: 'in', text: 'x', time: '2026-12-12T10:00:00Z', ...over });
+  assert.equal(PENDING_MS, 120000);
+  assert.equal(deliveryNote(m({ delivery: 'failed' }), t0), NOT_DELIVERED);
+  assert.equal(NOT_DELIVERED, 'not delivered');
+  assert.equal(deliveryNote(m({ delivery: 'pending' }), t0 + PENDING_MS), '', 'not yet late');
+  assert.equal(deliveryNote(m({ delivery: 'pending' }), t0 + PENDING_MS + 1), NOT_CONFIRMED);
+  assert.equal(NOT_CONFIRMED, 'delivery not confirmed');
+  assert.equal(deliveryNote(m({ delivery: 'ok' }), t0 + 1e9), '');
+  assert.equal(deliveryNote(m({}), t0 + 1e9), '');
+  assert.equal(deliveryNote(m({ delivery: 'pending', time: 'nope' }), t0 + 1e9), '', 'no time, no age');
+  assert.equal(deliveryNote(m({ dir: 'out', delivery: 'failed' }), t0), '', 'an agent row carries none');
+  assert.ok(IMPORTED);
+});
+
+test('sendErrorText: fixed words, else the answer as text', () => {
+  assert.equal(sendErrorText(409, { error: 'not-running' }), 'it is not running');
+  assert.match(sendErrorText(409, { error: 'not-fresh' }), /restart/);
+  assert.match(sendErrorText(409, { error: 'key-reused' }), /Send again/);
+  assert.match(sendErrorText(403, { error: 'not-allowed' }), /may not message/);
+  assert.equal(sendErrorText(400, { error: 'weird' }), 'weird (HTTP 400)');
+  assert.equal(sendErrorText(500, { error: 'constructor' }), 'constructor (HTTP 500)', 'no word from the prototype');
+  assert.equal(sendErrorText(0, 'no answer in time'), 'no answer in time');
 });
 
 test('errorText prefers the hub message and bounds it', () => {
@@ -222,12 +250,12 @@ test('makeCoalescer runs a burst once now and once at the end of the gap', () =>
   assert.equal(runs, 4);
 });
 
-test('MAX_MESSAGE is the hub cap', () => {
+test('MAX_MESSAGE is the cap', () => {
   assert.equal(MAX_MESSAGE, 16000);
 });
 
 test('a contact cannot wake a stopped worker: the operator stopped it on purpose', () => {
-  const w = (state) => ({ name: 'deal-3', role: 'worker', access: 'message', state });
+  const w = (state) => ({ name: 'deal-3', role: 'worker', access: 'message', canMessage: true, state });
   assert.deepEqual(inputView(w('stopped'), true, 'contact'), { input: false, note: '', ask: true, wake: false, viewOnly: false });
   assert.equal(inputView(w('stopped'), false, 'contact').ask, false);
   assert.deepEqual(inputView(w('suspended'), true, 'contact'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true, viewOnly: false });
@@ -237,7 +265,7 @@ test('a contact cannot wake a stopped worker: the operator stopped it on purpose
 });
 
 test('inputView follows the spec table', () => {
-  const w = (state, extra = {}) => ({ name: 'deal-3', role: 'worker', access: 'message', state, ...extra });
+  const w = (state, extra = {}) => ({ name: 'deal-3', role: 'worker', access: 'message', canMessage: true, state, ...extra });
   assert.deepEqual(inputView(w('running'), true), { input: true, note: '', ask: false, wake: false, viewOnly: false });
   assert.deepEqual(inputView(w('starting'), true), { input: true, note: 'starting – your message waits until it runs', ask: false, wake: false, viewOnly: false });
   for (const s of ['suspended', 'stopped']) {
@@ -249,10 +277,10 @@ test('inputView follows the spec table', () => {
     assert.equal(inputView(w(s), false).ask, false);
   }
   for (const s of ['suspended', 'stopped', 'error', 'no-record', 'not-fresh']) {
-    assert.deepEqual(inputView({ name: 'boss', role: 'manager', access: 'message', state: s }, true),
+    assert.deepEqual(inputView({ name: 'boss', role: 'manager', access: 'message', canMessage: true, state: s }, true),
       { input: false, note: 'the assistant is offline', ask: false, wake: false, viewOnly: false });
   }
-  assert.deepEqual(inputView({ name: 'boss', role: 'manager', access: 'message', state: 'running' }, true).input, true);
+  assert.deepEqual(inputView({ name: 'boss', role: 'manager', access: 'message', canMessage: true, state: 'running' }, true).input, true);
   for (const s of ['unknown', 'weird', undefined]) {
     assert.deepEqual(inputView(w(s), true), { input: false, note: 'state unknown – retrying', ask: false, wake: false, viewOnly: false });
   }
@@ -260,10 +288,19 @@ test('inputView follows the spec table', () => {
   assert.equal(inputView(null, true).viewOnly, true);
 });
 
+test('inputView: no message box for an agent the login has no chat with', () => {
+  for (const canMessage of [false, undefined]) {
+    for (const state of ['running', 'starting', 'suspended']) {
+      const v = inputView({ name: 'w1', role: 'worker', access: 'message', canMessage, state }, true, 'operator');
+      assert.deepEqual(v, { input: false, note: 'you cannot message this agent now', ask: false, wake: false, viewOnly: false }, `${canMessage} ${state}`);
+    }
+  }
+});
+
 test('agentList keeps only what the page may show', () => {
   const l = agentList({ login: 'c', tier: 'contact', userId: 'u', agents: [
-    { name: 'w1', role: 'worker', access: 'message', state: 'running', activity: 'working', id: 'a1', conversation: 'dm:agent:a1:user:u', unread: 3, label: 'x‮y' },
-    { name: 'w2', role: 'worker', access: 'see', state: 'weird', id: 'leak', conversation: 'leak', unread: 4, activity: 'working', terminal: '/agents/leak/terminal' },
+    { name: 'w1', role: 'worker', access: 'message', canMessage: true, state: 'running', activity: 'working', id: 'a1', conversation: 'dm:agent:a1:user:u', unread: 3, label: 'x‮y' },
+    { name: 'w2', role: 'worker', access: 'see', canMessage: true, state: 'weird', id: 'leak', conversation: 'leak', unread: 4, activity: 'working', terminal: '/agents/leak/terminal' },
     { name: 7, access: 'message', state: 'running' },
     { name: '', access: 'message', state: 'running' },
     { name: 'w4', access: 'admin', state: 'running' },
@@ -275,8 +312,12 @@ test('agentList keeps only what the page may show', () => {
   assert.equal(l.agents[0].label, 'x y');
   assert.equal(l.agents[0].activity, 'working');
   assert.equal(l.agents[0].unread, 3);
+  assert.equal(l.agents[0].canMessage, true);
+  // A chat is keyed by name: no hub id or conversation is kept.
+  assert.equal('id' in l.agents[0] || 'conversation' in l.agents[0], false);
   assert.deepEqual(l.agents[1], { name: 'w2', role: 'worker', access: 'see', state: 'unknown', label: '' });
-  assert.deepEqual([l.login, l.tier, l.userId, l.console], ['c', 'contact', 'u', '']);
+  assert.deepEqual([l.login, l.tier, l.console], ['c', 'contact', '']);
+  assert.equal('userId' in l, false);
   for (const junk of ['nope', null, 7, {}, { agents: 'x' }]) assert.equal(agentList(junk), null);
 });
 
@@ -289,7 +330,9 @@ test('agentList reads every field as data of unknown shape', () => {
   for (const u of [-1, 100, 2.5, '3', null]) assert.equal(row({ unread: u }).unread, undefined, String(u));
   assert.equal(row({ unread: 99 }).unread, 99);
   assert.equal(row({ unread: 0 }).unread, 0);
-  assert.deepEqual([row({ id: 7 }).id, row({ conversation: {} }).conversation, row({ terminal: 1 }).terminal], ['', '', '']);
+  assert.equal(row({ terminal: 1 }).terminal, '');
+  for (const c of [false, 'true', 1, null, undefined]) assert.equal(row({ canMessage: c }).canMessage, false, String(c));
+  assert.equal(row({ canMessage: true }).canMessage, true);
   assert.equal(row({ label: 'a'.repeat(80) }).label.length, 60);
   assert.equal(row({ label: { x: 1 } }).label, '');
   assert.equal(agentList({ tier: 'root', agents: [] }).tier, 'contact', 'only "operator" earns the operator view');
@@ -355,11 +398,11 @@ test('transcriptItems: only rows with an id; shownToContact only when exactly tr
     { id: 'c', from: '<b>', text: 'x' },
     { from: 'agent', text: 'no id' }, null,
   ] }), [
-    { id: 'a', from: 'agent', text: 't', createdAt: 'c', shownToContact: true, pending: false },
-    { id: 'b', from: 'contact', text: '', createdAt: '', shownToContact: false, pending: false },
-    { id: 'p', from: 'agent', text: 'p', createdAt: '', shownToContact: false, pending: true },
-    { id: 'q', from: 'agent', text: 'q', createdAt: '', shownToContact: true, pending: false },
-    { id: 'c', from: 'agent', text: 'x', createdAt: '', shownToContact: false, pending: false },
+    { id: 'a', from: 'agent', text: 't', time: 'c', shownToContact: true, pending: false },
+    { id: 'b', from: 'contact', text: '', time: '', shownToContact: false, pending: false },
+    { id: 'p', from: 'agent', text: 'p', time: '', shownToContact: false, pending: true },
+    { id: 'q', from: 'agent', text: 'q', time: '', shownToContact: true, pending: false },
+    { id: 'c', from: 'agent', text: 'x', time: '', shownToContact: false, pending: false },
   ]);
   assert.deepEqual(transcriptItems('nope'), []);
 });
@@ -697,11 +740,11 @@ test('activityText: text only, controls and bidi gone, the tail kept', () => {
 test('activityPath and activityOffered', () => {
   assert.equal(activityPath('w-1'), '/lever/api/agents/w-1/activity');
   assert.equal(activityPath('a/../b?c'), '/lever/api/agents/a%2F..%2Fb%3Fc/activity');
-  const a = { access: 'message', id: 'x' };
+  const a = { access: 'message', state: 'running' };
   assert.equal(activityOffered({ tier: 'operator' }, a), true);
   assert.equal(activityOffered({ tier: 'contact' }, a), false);
   assert.equal(activityOffered({ tier: 'operator' }, { ...a, access: 'see' }), false);
-  assert.equal(activityOffered({ tier: 'operator' }, { ...a, id: '' }), false);
+  assert.equal(activityOffered({ tier: 'operator' }, { ...a, state: 'no-record' }), false);
   assert.equal(activityOffered(null, a), false);
 });
 
@@ -712,14 +755,15 @@ test('activityErrorText: fixed words', () => {
 });
 
 test("thinkingShown: only after the user's own delivered message, while working or pending", () => {
-  const mine = { id: '1', msg: 'hi', senderId: 'u1' };
-  const reply = { id: '2', msg: 'yo', senderId: 'a1' };
-  const state = { id: '3', msg: 'boss is working', type: 'state-change', senderId: 'hub' };
-  assert.equal(thinkingShown([mine], 'u1', 'a1', 'working', false), true);
-  assert.equal(thinkingShown([mine], 'u1', 'a1', 'idle', true), true, 'pending');
-  assert.equal(thinkingShown([mine], 'u1', 'a1', 'idle', false), false);
-  assert.equal(thinkingShown([mine, reply], 'u1', 'a1', 'working', true), false, 'answered');
-  assert.equal(thinkingShown([mine, state], 'u1', 'a1', 'working', false), true, 'a state line is not an answer');
-  assert.equal(thinkingShown([{ ...mine, dispatchState: 'failed' }], 'u1', 'a1', 'working', true), false);
-  assert.equal(thinkingShown([], 'u1', 'a1', 'working', true), false);
+  const mine = { id: '1', dir: 'in', text: 'hi' };
+  const reply = { id: '2', dir: 'out', text: 'yo' };
+  const odd = { id: '3', dir: 'system', text: 'boss is working' };
+  assert.equal(thinkingShown([mine], 'working', false), true);
+  assert.equal(thinkingShown([mine], 'idle', true), true, 'pending');
+  assert.equal(thinkingShown([mine], 'idle', false), false);
+  assert.equal(thinkingShown([mine, reply], 'working', true), false, 'answered');
+  assert.equal(thinkingShown([mine, odd], 'working', false), true, 'a row of no known dir is not an answer');
+  assert.equal(thinkingShown([{ ...mine, delivery: 'failed' }], 'working', true), false);
+  assert.equal(thinkingShown([{ ...mine, delivery: 'pending' }], 'working', false), true);
+  assert.equal(thinkingShown([], 'working', true), false);
 });

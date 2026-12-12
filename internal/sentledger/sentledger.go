@@ -1,6 +1,6 @@
 // Package sentledger is the host-side record of every message lever itself
 // sends to an agent: a worker's relay, a manager message, an operator note
-// (`lever msg send`) and a directive notice.
+// (`lever msg send`), a directive notice and a web chat post.
 //
 // All of them reach the agent with the same envelope sender (lever sends
 // with the controller PAT), and anyone whose words reach an agent can type
@@ -35,6 +35,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/hostledger"
 )
@@ -58,7 +60,22 @@ const (
 	// KindWorkerPrefix + slug: that worker sent it. The slug is the sender's
 	// identity from its certificate, never a value from the request.
 	KindWorkerPrefix = "worker:"
+	// KindWebPrefix + tier + ":" + login: a person posted it in the web
+	// chat (WebKind). The broker writes the tier it derived itself at post
+	// time; verify reads the tier from the kind, never from the body.
+	KindWebPrefix = "web:"
 )
+
+// The web tiers, as config.TierOperator and config.TierContact (this package
+// does not import config).
+const (
+	webTierOperator = "operator"
+	webTierContact  = "contact"
+)
+
+// maxWebLogin bounds a login in a web kind, as a remote login is bounded
+// elsewhere (an email address).
+const maxWebLogin = 320
 
 // workerSlug is a config worker name (config's nameRE), with room for dots
 // and underscores.
@@ -66,9 +83,37 @@ var workerSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 
 func WorkerKind(slug string) string { return KindWorkerPrefix + slug }
 
+// WebKind is the kind of a web chat post from login at tier. The tier is in
+// the kind because a line has no other field for it, and so FileFor gives
+// each login its own file: one login's flood cannot rotate out another's
+// posts. It does not check its inputs; Begin refuses a kind ParseWebKind
+// does not accept.
+func WebKind(tier, login string) string { return KindWebPrefix + tier + ":" + login }
+
+// ParseWebKind splits a web kind into its tier and login. The tier is the
+// text up to the first colon after the prefix, so a login may hold colons.
+// It accepts only tier operator or contact and a login of 1 to 320 bytes of
+// valid UTF-8 with no control characters; anything else is not a web kind.
+func ParseWebKind(kind string) (tier, login string, ok bool) {
+	rest, ok := strings.CutPrefix(kind, KindWebPrefix)
+	if !ok {
+		return "", "", false
+	}
+	tier, login, ok = strings.Cut(rest, ":")
+	if !ok || (tier != webTierOperator && tier != webTierContact) ||
+		login == "" || len(login) > maxWebLogin || !utf8.ValidString(login) ||
+		strings.IndexFunc(login, unicode.IsControl) >= 0 {
+		return "", "", false
+	}
+	return tier, login, true
+}
+
 func ValidKind(k string) bool {
 	switch k {
 	case KindManager, KindOperatorNote, KindDirectiveNotice, KindServiceHostNotice, KindQueueNotice:
+		return true
+	}
+	if _, _, ok := ParseWebKind(k); ok {
 		return true
 	}
 	slug, ok := strings.CutPrefix(k, KindWorkerPrefix)

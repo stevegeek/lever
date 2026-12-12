@@ -16,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/stevegeek/lever/internal/chatledger"
 )
 
 const (
@@ -74,9 +72,6 @@ func chatConfig(t *testing.T, hub *pageHub) Config {
 	t.Helper()
 	return Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: testServeHost,
 		AllowedUsers: []string{chatOp, "c@x"}, Contacts: map[string][]string{"c@x": {"w1"}},
-		ResolveAgents: func(context.Context) (map[string]string, error) {
-			return map[string]string{"w1": agentW1, "boss": chatMgrID}, nil
-		},
 		ContactSession: func(string) error { return nil },
 		ChatAgent:      "boss",
 		Workers:        []string{"w1", "w2", "w3"},
@@ -359,50 +354,6 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 	}
 }
 
-func TestChatPagePostIsStillRecorded(t *testing.T) {
-	const key = "dm:agent:id-mgr:user:u-op"
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{"id":"m1","content":"hello","sender":"user:op","createdAt":"2026-10-02T10:00:00Z"}`)
-			return
-		}
-		_, _ = io.WriteString(w, `{"id":"`+chatUID+`"}`)
-	}))
-	t.Cleanup(hub.Close)
-	var got []chatledger.Entry
-	cfg := Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: testServeHost,
-		AllowedUsers:  []string{chatOp},
-		ResolveAgents: func(context.Context) (map[string]string, error) { return map[string]string{"boss": chatMgrID}, nil },
-		AgentRecords: func(context.Context) (map[string]AgentRecord, error) {
-			return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "running"}}, nil
-		},
-		ChatAgent:  "boss",
-		ChatLedger: func(e chatledger.Entry) error { got = append(got, e); return nil }}
-	h := NewHandler(cfg)
-
-	var list agentsAnswer
-	if err := json.Unmarshal(chatDo(h, chatOp, "GET", chatAgentsPath).Body.Bytes(), &list); err != nil || len(list.Agents) == 0 || list.Agents[0].Conversation != key {
-		t.Fatalf("agent list %+v (%v), want the manager's conversation %s first", list, err, key)
-	}
-	if _, agent, ok := chatDMAgent("POST", chatConversationsPrefix+key+"/messages"); !ok || agent != chatMgrID {
-		t.Fatal("the list's conversation key is not a recorded DM route")
-	}
-	req := proxyRequest("POST", chatConversationsPrefix+list.Agents[0].Conversation+"/messages", strings.NewReader(`{"content":"hello"}`))
-	req.Header.Set("Tailscale-User-Login", chatOp)
-	req.Header.Set("Origin", "https://"+testServeHost)
-	req.Header.Set("Content-Type", "application/json")
-	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, req)
-	if rw.Code != http.StatusCreated {
-		t.Fatalf("post: %d %s", rw.Code, rw.Body)
-	}
-	if len(got) != 1 || got[0].Login != chatOp || got[0].Tier != chatledger.TierOperator || got[0].AgentID != chatMgrID ||
-		got[0].Conversation != key || got[0].MessageID != "m1" || got[0].Text != "hello" {
-		t.Fatalf("ledger %+v, want one operator entry for the manager DM", got)
-	}
-}
-
 // chatSinkRE matches ways an edit could turn text into markup or code. open(
 // is a page-level or window.open call; a method of another object
 // (XMLHttpRequest.open) is not.
@@ -670,11 +621,9 @@ func TestChatPageForContacts(t *testing.T) {
 			t.Errorf("POST %s: %d, want 405", p, rw.Code)
 		}
 	}
-	// Only the list reaches the hub, with the contact's own session.
+	// Nothing of the page reaches the hub.
 	for _, r := range hub.reached() {
-		if r != "GET /api/v1/chat/dms" {
-			t.Errorf("the hub saw a page request: %s", r)
-		}
+		t.Errorf("the hub saw a page request: %s", r)
 	}
 	for _, l := range lines {
 		if l.TSLogin != "c@x" || (l.Decision != DecisionAllow) {
@@ -700,37 +649,17 @@ func TestContactManifestIsGeneric(t *testing.T) {
 	}
 }
 
-// The fence's hub rules are unchanged under landing chat.
-func TestContactFenceUnchangedUnderChat(t *testing.T) {
-	hub := newPageHub(t)
-	hub.me = func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"id":"u-c"}`) }
-	h := NewHandler(chatConfig(t, hub))
-	for _, p := range []string{"/api/v1/agents/" + chatMgrID, "/api/v1/chat/conversations/" + url.PathEscape("dm:agent:id-w2:user:u-c") + "/messages",
-		"/api/v1/chat/conversations/" + url.PathEscape("dm:agent:"+chatMgrID+":user:u-c") + "/messages", "/api/v1/projects/x"} {
-		if rw := chatDo(h, "c@x", "GET", p); rw.Code != http.StatusForbidden {
-			t.Errorf("GET %s: %d, want 403", p, rw.Code)
-		}
-	}
-	own := "/api/v1/chat/conversations/" + url.PathEscape("dm:agent:"+agentW1+":user:u-c") + "/messages"
-	if rw := chatDo(h, "c@x", "GET", own); rw.Code != http.StatusOK {
-		t.Errorf("GET %s: %d, want 200", own, rw.Code)
-	}
-	if rw := chatDo(h, "c@x", "GET", "/assets/app.js"); rw.Code != http.StatusOK {
-		t.Errorf("a static asset: %d", rw.Code)
-	}
-}
-
-func TestContactLandingWithoutChat(t *testing.T) {
+func TestContactWithoutChatPage(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub)
 	cfg.ChatAgent = ""
 	h := NewHandler(cfg)
-	for _, p := range []string{"/", chatPagePath, "/agents"} {
-		if rw := chatDo(h, "c@x", "GET", p); rw.Code != 200 || !strings.Contains(rw.Body.String(), "<h1>Chat</h1>") {
-			t.Fatalf("%s: %d %s", p, rw.Code, rw.Body.String())
+	for _, p := range []string{"/", chatPagePath, "/agents", chatAgentsPath} {
+		if rw := chatDo(h, "c@x", "GET", p); rw.Code != http.StatusForbidden {
+			t.Fatalf("%s: %d %s, want 403", p, rw.Code, rw.Body.String())
 		}
 	}
-	if rw := chatDo(h, "c@x", "GET", chatAgentsPath); rw.Code == http.StatusOK && strings.Contains(rw.Body.String(), "agents") {
-		t.Fatalf("the agent list answered with the page off: %s", rw.Body)
+	if got := hub.reached(); len(got) != 0 {
+		t.Fatalf("the hub was reached: %v", got)
 	}
 }

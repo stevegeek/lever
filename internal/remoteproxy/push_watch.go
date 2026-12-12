@@ -1,38 +1,41 @@
 package remoteproxy
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"math/rand/v2"
-	"mime"
-	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-// The push watchers: one goroutine per login with a subscription, each holding
-// a hub events stream (/events?sub=user.<uid>.chat.>) with the login's own
-// session. The stream is only a hint: an event makes the scheduler run check
-// (push_trigger.go), which reads the history itself. The hub does not replay
-// events, so every connect (on an already open stream) is followed by a
-// catch-up check of every target. An idle stream (the hub beats every 30 s)
-// is dropped and reopened with jittered backoff; a 401 or login redirect
-// invalidates the session.
+// The push watcher. Run subscribes once to the proxy's chat events
+// (chatevents.go), which come from the broker's message store. A message
+// from an agent, or a read, for a login with a subscription makes that
+// login's scheduler run check (push_trigger.go), which reads the broker's
+// summary itself: the event is only a hint. A reload (the broker stream
+// came up again, so events may have been missed) runs the catch-up check of
+// every subscribed login, as a new subscription does.
 
 func (p *Push) Run(ctx context.Context) {
 	if p.g == nil {
 		return // no chat page: NewHandler did not attach
 	}
-	type watcher struct{ cancel context.CancelFunc }
-	watchers := map[string]watcher{}
 	var wg sync.WaitGroup
+	if p.g.cfg.Spawned != nil {
+		wg.Go(func() { p.watchWaiting(ctx) })
+	}
+	var events <-chan ChatEvent
+	if p.g.events != nil {
+		ch, cancel := p.g.events.subscribeAll()
+		defer cancel()
+		events = ch
+	}
+	type watcher struct {
+		sched  *pushScheduler
+		cancel context.CancelFunc
+	}
+	watchers := map[string]watcher{} // by login, as the store keeps it
 	reconcile := func() {
 		want := p.store.Logins()
 		for l, w := range watchers {
@@ -46,22 +49,23 @@ func (p *Push) Run(ctx context.Context) {
 				continue
 			}
 			wctx, cancel := context.WithCancel(ctx)
-			watchers[l] = watcher{cancel}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				p.watch(wctx, l)
-			}()
+			sched := newPushScheduler(wctx, p, l)
+			watchers[l] = watcher{sched, cancel}
+			sched.add("", 0, true) // catch-up: a new subscription
+			wg.Go(sched.run)
 		}
 	}
-	reconcile()
-	if p.g.cfg.Spawned != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			p.watchWaiting(ctx)
-		}()
+	// forLogin is the watcher of an event's login, matched as the broker's
+	// rooms match logins (in lower case).
+	forLogin := func(login string) *pushScheduler {
+		for l, w := range watchers {
+			if strings.EqualFold(eventLogin(l), eventLogin(login)) {
+				return w.sched
+			}
+		}
+		return nil
 	}
+	reconcile()
 	for {
 		select {
 		case <-ctx.Done():
@@ -73,180 +77,42 @@ func (p *Push) Run(ctx context.Context) {
 			return
 		case <-p.kicks:
 			reconcile()
-		}
-	}
-}
-
-func (p *Push) watch(ctx context.Context, login string) {
-	backoff := p.backoffMin
-	for {
-		start := time.Now()
-		err := p.streamOnce(ctx, login)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			p.record(login, "", "", DecisionPushStream, 0, streamFault(err))
-		}
-		var wait time.Duration
-		wait, backoff = p.nextBackoff(backoff, time.Since(start))
-		jitter := time.Duration(float64(wait) * (0.8 + 0.4*rand.Float64()))
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(jitter):
-		}
-	}
-}
-
-func (p *Push) nextBackoff(backoff, lived time.Duration) (wait, next time.Duration) {
-	if lived >= p.healthy {
-		backoff = p.backoffMin
-	}
-	return backoff, min(backoff*2, p.backoffMax)
-}
-
-var (
-	errPushSession = errors.New("the hub refused the login's session")
-	errPushIdle    = errors.New("the events stream went idle")
-)
-
-func streamFault(err error) string {
-	switch {
-	case errors.Is(err, errPushSession):
-		return "session"
-	case errors.Is(err, errPushIdle):
-		return "idle"
-	}
-	return "connect"
-}
-
-// streamClient times out the headers only and follows no redirect: a 302 to
-// /login is the hub refusing the session, which streamOnce must see.
-func (p *Push) streamClient() *http.Client {
-	var t *http.Transport
-	if p.g.cfg.DialContext != nil {
-		t = jailTransport(p.g.cfg.DialContext)
-	} else {
-		t = http.DefaultTransport.(*http.Transport).Clone()
-		t.Proxy = nil // as jailTransport: the session never goes off the host
-		t.ResponseHeaderTimeout = responseHeaderTimeout
-	}
-	return &http.Client{Transport: t, CheckRedirect: noRedirect}
-}
-
-func (p *Push) streamOnce(ctx context.Context, login string) error {
-	g := p.g
-	if !g.loginCurrent(login) {
-		return errPushSession
-	}
-	cookie, err := g.cfg.Session.Cookie(ctx, login)
-	if err != nil {
-		return errPushSession
-	}
-	uid, cookie, err := g.hubUserID(ctx, login, cookie)
-	if err != nil {
-		return err
-	}
-	sctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	defer g.track(login, func() { cancel(errPushSession) })()
-	u := g.cfg.Target.JoinPath("/events")
-	u.RawQuery = url.Values{"sub": {"user." + uid + ".chat.>"}}.Encode()
-	req, err := http.NewRequestWithContext(sctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Cookie", sessionCookieName+"="+cookie)
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := p.streamClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if sessionRejected(resp) {
-		g.cfg.Session.Invalidate(login, cookie)
-		return errPushSession
-	}
-	if ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode != http.StatusOK || ct != "text/event-stream" {
-		return fmt.Errorf("hub events: HTTP %d", resp.StatusCode)
-	}
-	s := &pushSession{uid: uid, cookie: cookie, tier: g.tierFor(login), end: func() { cancel(errPushSession) }}
-	sched := newPushScheduler(sctx, p, login, s)
-	s.schedule = func(t pushTarget, after time.Duration) { sched.add(t.key, after, false) }
-	schedDone := make(chan struct{})
-	go func() { sched.run(); close(schedDone) }()
-	// The stream ends only after its checks: a shutdown leaves no check
-	// running once Run returns.
-	defer func() { cancel(nil); <-schedDone }()
-	sched.add("", 0, true) // catch-up: the stream is open
-	idle := time.AfterFunc(p.idle, func() { cancel(errPushIdle) })
-	defer idle.Stop()
-	rd := &eventReducer{src: bufio.NewReaderSize(resp.Body, 64<<10)}
-	subject := "user." + uid + ".chat.dm"
-	for {
-		lines, err := rd.nextEvent()
-		if err != nil {
-			if s.stale.Load() {
-				g.cfg.Session.Invalidate(login, cookie)
-				return errPushSession
+		case ev := <-events:
+			switch ev.Kind {
+			case ChatEventReload:
+				for _, w := range watchers {
+					w.sched.add("", 0, true)
+				}
+			case ChatEventMessage:
+				// The person's own message never pushes.
+				if !ev.FromAgent || !agentNameRE.MatchString(ev.Agent) {
+					continue
+				}
+				if s := forLogin(ev.Login); s != nil {
+					s.add(ev.Agent, 0, false)
+				}
+			case ChatEventRead:
+				// A read moves the mark, so a later catch-up does not push what was
+				// read.
+				if !agentNameRE.MatchString(ev.Agent) {
+					continue
+				}
+				if s := forLogin(ev.Login); s != nil {
+					s.add(ev.Agent, 0, false)
+				}
 			}
-			if c := context.Cause(sctx); c != nil && !errors.Is(c, context.Canceled) {
-				return c
-			}
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
-		idle.Reset(p.idle)
-		if s.stale.Load() {
-			g.cfg.Session.Invalidate(login, cookie)
-			return errPushSession
-		}
-		if key, ok := dmEventKey(lines, subject); ok {
-			sched.add(key, 0, false)
 		}
 	}
 }
 
-// dmEventKey reads only the DM key from a chat.dm event ("" = check every DM).
-// The hub publishes only message events there; a message names its DM in
-// threadId.
-func dmEventKey(lines []string, subject string) (string, bool) {
-	var event, data string
-	for _, l := range lines {
-		switch {
-		case strings.HasPrefix(l, "event: "):
-			event = strings.TrimPrefix(l, "event: ")
-		case strings.HasPrefix(l, "data: "):
-			data = strings.TrimPrefix(l, "data: ")
-		}
-	}
-	if event != "update" {
-		return "", false
-	}
-	var in struct {
-		Subject string `json:"subject"`
-		Data    struct {
-			ThreadID string `json:"threadId"`
-		} `json:"data"`
-	}
-	if json.Unmarshal([]byte(data), &in) != nil || in.Subject != subject {
-		return "", false
-	}
-	return in.Data.ThreadID, true
-}
-
-// pushScheduler runs one login's checks one at a time (key "" = every
-// target). A failed check is retried with backoff up to maxCheckRetries and
-// keeps its catch-up flag: a message stored in a reconnect gap is found only
-// by that pass.
+// pushScheduler runs one login's checks one at a time (key: an agent name,
+// "" = every agent of the login's summary). A failed check is retried with
+// backoff up to maxCheckRetries and keeps its catch-up flag: a message
+// stored in a reconnect gap is found only by that pass.
 type pushScheduler struct {
 	ctx   context.Context
 	p     *Push
 	login string
-	s     *pushSession
 	mu    sync.Mutex
 	due   map[string]time.Time
 	catch map[string]bool
@@ -256,8 +122,8 @@ type pushScheduler struct {
 
 const maxCheckRetries = 5
 
-func newPushScheduler(ctx context.Context, p *Push, login string, s *pushSession) *pushScheduler {
-	return &pushScheduler{ctx: ctx, p: p, login: login, s: s, due: map[string]time.Time{}, catch: map[string]bool{},
+func newPushScheduler(ctx context.Context, p *Push, login string) *pushScheduler {
+	return &pushScheduler{ctx: ctx, p: p, login: login, due: map[string]time.Time{}, catch: map[string]bool{},
 		tries: map[string]int{}, wake: make(chan struct{}, 1)}
 }
 
@@ -336,9 +202,10 @@ func (q *pushScheduler) runDue() {
 	if len(keys) == 0 {
 		return
 	}
-	targets, err := q.p.g.pushTargets(q.ctx, q.login, q.s.uid)
+	chats, err := q.p.g.pushSummary(q.ctx, q.login)
 	if err != nil {
 		if q.ctx.Err() == nil {
+			q.p.record(q.login, "", "", DecisionPushFailed, 0, "summary")
 			for k := range keys {
 				q.retry(k, catch[k])
 			}
@@ -346,32 +213,26 @@ func (q *pushScheduler) runDue() {
 		return
 	}
 	q.done("")
-	// An unknown key (a spelling the hub changed) checks every DM. One audit
-	// line per pass counts them: the keys come from agent-sent events, and a line
-	// per key would let an agent flood the audit log.
-	unknown := 0
-	for k := range keys {
-		if k != "" && !slices.ContainsFunc(targets, func(t pushTarget) bool { return t.key == k }) {
-			unknown++
-			keys[""], catch[""] = true, catch[""] || catch[k]
-		}
+	names := make([]string, 0, len(chats))
+	for n := range chats {
+		names = append(names, n)
 	}
-	if unknown > 0 {
-		q.p.recordCount(q.login, "", "", DecisionPushStream, 0, "unknown-dm", &unknown)
-	}
-	for _, t := range targets {
+	slices.Sort(names)
+	for _, n := range names {
 		if q.ctx.Err() != nil {
 			return
 		}
-		if !keys[""] && !keys[t.key] {
+		// An agent the summary does not name has no chat with the login: no
+		// push, whatever an event said.
+		if !keys[""] && !keys[n] {
 			continue
 		}
-		c := catch[""] || catch[t.key]
-		switch err := q.p.check(q.ctx, q.login, t, q.s, c); {
+		c := catch[""] || catch[n]
+		switch err := q.p.check(q.ctx, q.login, n, chats[n], c, func(a string, after time.Duration) { q.add(a, after, false) }); {
 		case err == nil:
-			q.done(t.key)
+			q.done(n)
 		case errors.Is(err, errCheck) && q.ctx.Err() == nil:
-			q.retry(t.key, c)
+			q.retry(n, c)
 		}
 	}
 }

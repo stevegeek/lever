@@ -806,8 +806,11 @@ check "lever-admin did not pin the graduated hub.chat_thread_groups" python3 -c 
 say "the experiment fence in the remote proxy"
 code=$(pcode "$OPERATOR" "http://127.0.0.1:$RP/api/v1/auth/me")
 checkx "the operator has a live session through the proxy ($code)" '[ "$code" = 200 ]'
-code=$(pcode "$CONTACT" "http://127.0.0.1:$RP/api/v1/auth/me")
-checkx "the contact has a live session through the proxy ($code)" '[ "$code" = 200 ]'
+# A contact gets no hub route at all (the contact fence, stage 1): its
+# session shows on lever's agent list, which needs the hub session first.
+code=$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/api/agents")
+checkx "the contact has a live session through the proxy ($code)" '[ "$code" = 200 ] && amsg "$CONTACT" | grep -qx -- "$NAME"'
+checkx "the contact's GET of /api/v1/auth/me is refused by the contact fence" '[ "$(pcode "$CONTACT" "http://127.0.0.1:$RP/api/v1/auth/me")" = 403 ]'
 for login in "$OPERATOR" "$CONTACT"; do
 	for p in /api/v1/conduit /api/v1/conduit/grant-keys /api/v1/artifacts /api/v1/artifacts/shared/x /api/v1/artifacts/view/x /api/v1/admin/conduit/grant-keys/rotate /auth/test-identity/redeem /api/v1/thread-groups; do
 		checkx "proxy refuses $p for $login" 'refused "$login" "http://127.0.0.1:$RP$p"'
@@ -1054,8 +1057,8 @@ say "a contact removed while an agent loops the controller rename, with a token 
 # controller.
 write_config "$IMAGE_LINE" "    - { login: contact2@example.com, tier: contact, agents: [$NAME] }"
 (cd "$INST" && timeout 1800 "$LEVER" reload 2>&1 | mask_secrets | tail -3)
-code=$(pcode contact2@example.com "http://127.0.0.1:$RP/api/v1/auth/me")
-checkx "contact2 signs in before the removal ($code)" '[ "$code" = 200 ]'
+code=$(pcode contact2@example.com "http://127.0.0.1:$RP/lever/api/agents")
+checkx "contact2 signs in before the removal ($code)" '[ "$code" = 200 ] && amsg contact2@example.com | grep -qx -- "$NAME"'
 cat > "$WORK/loop.py" <<'PY'
 import json, os, time, urllib.error, urllib.request
 tok = open(os.path.expanduser("~/.scion/scion-token")).read().strip()
@@ -1096,7 +1099,7 @@ ppid0=$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)
 write_config "$IMAGE_LINE"
 (cd "$INST" && timeout 1800 "$LEVER" reload > "$WORK/race.log" 2>&1); race_rc=$?
 tail -4 "$WORK/race.log" | mask_secrets
-code=$(pcode contact2@example.com "http://127.0.0.1:$RP/api/v1/auth/me")
+code=$(pcode contact2@example.com "http://127.0.0.1:$RP/lever/api/agents")
 checkx "the removed contact is refused under the rename loop ($code)" '[ "$code" = 403 ]'
 doctor_run
 check "doctor: the removed contact's hub user is suspended under the loop" row_ok "remote web role"
@@ -1219,12 +1222,12 @@ checkx "up with an edited config succeeds ($rc)" '[ "$rc" = 0 ]'
 check "up says the config changed since the last bring-up" grep -q "the config changed since the last bring-up" "$WORK/up-config.log"
 checkx "up invited the new contact" 'python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))[\"users\"].get(sys.argv[2]) else 1)" "$INST/.lever-state/hub-identity.json" "$CONTACT2"'
 checkx "up restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
-code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/api/v1/auth/me")
-checkx "the new contact signs in through the proxy ($code)" '[ "$code" = 200 ]'
+code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
+checkx "the new contact signs in through the proxy ($code)" '[ "$code" = 200 ] && amsg "$CONTACT2" | grep -qx -- "$NAME"'
 write_config "$IMAGE_LINE"
 upna "$WORK/up-config2.log"; rc=$?
 checkx "up with the contact removed succeeds ($rc)" '[ "$rc" = 0 ]'
-code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/api/v1/auth/me")
+code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
 checkx "the removed contact is refused ($code)" '[ "$code" = 403 ]'
 check "the manager still runs" running
 

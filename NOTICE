@@ -1,0 +1,18 @@
+Lever
+Copyright (c) 2026 Stephen Ierodiaconou. Licensed under the MIT License (see LICENSE).
+
+This product includes code derived from Scion
+(https://github.com/GoogleCloudPlatform/scion), Copyright 2026 Google LLC,
+licensed under the Apache License, Version 2.0. You may obtain a copy of
+that licence at http://www.apache.org/licenses/LICENSE-2.0.
+
+Derived code:
+
+- internal/jail/deliver.go (deliverScript) and the buffer naming in
+  internal/podmanrt/message.go (nextBufferName): the sequence that delivers
+  a message into an agent's tmux pane, from Scion's pkg/agent/manager.go
+  (deliverImmediate, nextMsgBufferName): the interrupt keys sent first,
+  tmux load-buffer from stdin into a buffer named per delivery, paste-buffer
+  -p -d, then Enter and two further Enters. Lever runs the steps as one
+  shell script in one exec, targets the window scion:agent by name, and
+  maps the script's exit status to a delivery result.

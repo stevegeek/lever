@@ -114,3 +114,15 @@ func StatusLabel(status string) string {
 // ready (a suspended agent, from scion 6854056456 on), exiting 0. It is not
 // delivered: the hub sends it at resume, or drops it when its hold expires.
 var ErrMessageHeld = errors.New("the hub holds the message until the agent is ready; it is not delivered yet")
+
+// Delivery errors of a runtime that pastes messages into an agent's pane
+// itself (the podman runtime). Only ErrNotRunning, ErrNotReady and
+// ErrNotDelivered promise that nothing reached the agent; ErrDeliveryUnknown
+// must never be retried, since the text may already sit in the prompt and a
+// second paste would duplicate it.
+var (
+	ErrNotRunning      = errors.New("the agent is not running; nothing was delivered")
+	ErrNotReady        = errors.New("the agent's claude is not ready for input; nothing was delivered")
+	ErrNotDelivered    = errors.New("the message was not delivered; nothing was pasted")
+	ErrDeliveryUnknown = errors.New("the message may have been delivered; do not send it again")
+)

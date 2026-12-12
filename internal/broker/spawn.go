@@ -90,7 +90,7 @@ type DestroyRequest struct {
 var remoteCallerRE = regexp.MustCompile(`^ssh:[a-z0-9][a-z0-9-]{0,31}$`)
 
 // ValidRemoteCaller reports whether s names a remote caller, such as
-// "ssh:factory" (`lever agent remote-verb --as factory`).
+// "ssh:scheduler" (`lever agent remote-verb --as scheduler`).
 func ValidRemoteCaller(s string) bool { return remoteCallerRE.MatchString(s) }
 
 // checkBy refuses a By that is not a remote caller's name.

@@ -25,10 +25,10 @@ import (
 )
 
 // `lever agent remote-verb` is the forced command of an ssh key in the host
-// user's authorized_keys, for a caller on another machine (a factory's
-// tick) that spawns and destroys agents:
+// user's authorized_keys, for a caller on another machine (a scheduler)
+// that spawns and destroys agents:
 //
-//	restrict,command="lever agent remote-verb --config /srv/lever/lever.yaml --templates session --as factory" ssh-ed25519 AAAA... factory
+//	restrict,command="lever agent remote-verb --config /srv/lever/lever.yaml --templates session --as scheduler" ssh-ed25519 AAAA... scheduler
 //
 // sshd runs it whatever the caller asked for, and puts what the caller
 // asked for in SSH_ORIGINAL_COMMAND. That text is parsed here against a
@@ -368,7 +368,7 @@ func newAgentRemoteVerbCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		Short: "The forced command of an ssh key that may spawn and destroy agents",
 		Long: "The command an authorized_keys entry forces, for a caller on another machine:\n\n" +
-			"  restrict,command=\"lever agent remote-verb --config /path/lever.yaml --templates session --as factory\" ssh-ed25519 AAAA... factory\n\n" +
+			"  restrict,command=\"lever agent remote-verb --config /path/lever.yaml --templates session --as scheduler\" ssh-ed25519 AAAA... scheduler\n\n" +
 			"It reads the caller's command from " + remoteCommandEnv + ", which must be one of:\n  " + remoteGrammar + "\n" +
 			"and prints one JSON line. The caller may spawn from the --templates listed only, and may list, suspend,\n" +
 			"resume and destroy only the agents it spawned, which are recorded as created by ssh:<--as>; and list,\n" +

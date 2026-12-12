@@ -324,7 +324,7 @@ func TestMemoryBusyTextPerCaller(t *testing.T) {
 	if got := e.b.memoryBusyText(mb, "test-manager"); strings.Contains(got, "s-aaaaaa") || !strings.Contains(got, "1 other agent(s)") {
 		t.Errorf("manager: %q", got)
 	}
-	if got := e.b.memoryBusyText(mb, "ssh:factory"); strings.Contains(got, "s-aaaaaa") || strings.Contains(got, "other agent") {
+	if got := e.b.memoryBusyText(mb, "ssh:scheduler"); strings.Contains(got, "s-aaaaaa") || strings.Contains(got, "other agent") {
 		t.Errorf("remote: %q", got)
 	}
 }

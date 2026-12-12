@@ -228,10 +228,6 @@ type DispatchConfig struct {
 	// PAT's user, so the raw feed carries every agent's events. nil ⇒
 	// /msg/list fails closed; the unfiltered feed would be a leak.
 	ResolveAgentID func(ctx context.Context, agentSlug string) (string, error)
-	// ResolveControllerSender returns the sender every lever message wears
-	// ("user:" + the controller PAT's user). /message/verify looks such a
-	// message up in the sent ledger only. nil ⇒ it answers unavailable.
-	ResolveControllerSender func(ctx context.Context) (string, error)
 	// BeginSession is called just before a worker is created fresh or
 	// resumed in a new session (`lever worker new-session`); its commit
 	// records that start once scion took it. A plain resume records
@@ -527,14 +523,11 @@ type Broker struct {
 	// (msgPhaseTimeoutDefault when zero).
 	msgPhaseTimeout time.Duration
 
-	chatConfigured bool
-	chatLedger     string // "" = no web post verifies
-	webSenders     map[string]bool
+	chatLedger     string      // read by contact_message only; "" = its rules answer unavailable
 	verifyRate     *rateWindow // every verify call
 	verifyMissRate *rateWindow // verify calls that match no record
 	chatUses       *chatUses
 	sent           *sentRecord
-	controller     *controllerSender
 
 	agentMsgs   AgentMessagesConfig
 	agentLedger *agentRecord
@@ -695,13 +688,12 @@ func New(c Config) *Broker {
 		tokenHealLast:       map[string]time.Time{},
 		directiveVerifier:   dir.Verifier, instanceID: dir.InstanceID,
 		dirAudit: newDirectiveAudit(dir.AuditPath), directiveExpiryMax: dir.ExpiryMax,
-		dirRate:        newRateWindow(directiveRateLimit),
-		chatConfigured: c.Chat.Configured, chatLedger: c.Chat.LedgerPath, webSenders: senderSet(c.Chat.WebSenders),
+		dirRate:    newRateWindow(directiveRateLimit),
+		chatLedger: c.Chat.LedgerPath,
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
-		chatUses:   newChatUses(c.Chat.UsedPath, time.Now()),
-		sent:       &sentRecord{dir: c.Chat.SentLedgerDir},
-		controller: &controllerSender{resolve: d.ResolveControllerSender},
-		agentMsgs:  c.AgentMessages.withDefaults(), agentLedger: &agentRecord{dir: c.AgentMessages.LedgerDir},
+		chatUses:  newChatUses(c.Chat.UsedPath, time.Now()),
+		sent:      &sentRecord{dir: c.Chat.SentLedgerDir},
+		agentMsgs: c.AgentMessages.withDefaults(), agentLedger: &agentRecord{dir: c.AgentMessages.LedgerDir},
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
 		filesRate:  newRateWindow(filesCallLimit),

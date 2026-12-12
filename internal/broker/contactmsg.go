@@ -394,3 +394,24 @@ func (b *Broker) handleContactMessage(w http.ResponseWriter, r *http.Request) {
 	b.audit("contact", caller, "allow", "message to="+boundedLogin(c.Login)+" kind="+kind, "ref", id, "length", a.Length)
 	writeJSON(w, wire.ContactMessageResponse{OK: true, Ref: id, Kind: kind, To: replyRef("user:" + c.Email), Expires: rfc(a.Expires)})
 }
+
+const maxChatFromLen = 320
+
+// replyRef is "@<email>", which scion resolves to this agent's DM with that
+// user. It is "" unless the email is plain, so the value is safe inside the
+// single quotes the skills put it in.
+func replyRef(sender string) string {
+	email, ok := strings.CutPrefix(sender, "user:")
+	at := strings.IndexByte(email, '@')
+	if !ok || at <= 0 || at == len(email)-1 || strings.Count(email, "@") != 1 || len(email) > maxChatFromLen {
+		return ""
+	}
+	for _, r := range email {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', strings.ContainsRune(".-_+@", r):
+		default:
+			return ""
+		}
+	}
+	return "@" + email
+}

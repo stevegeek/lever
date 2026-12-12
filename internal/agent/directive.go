@@ -34,12 +34,12 @@ func DirectivePreview(ctx context.Context, brokerURL string, client *http.Client
 	return directivePost(ctx, brokerURL, client, wire.PathDirectivePreview, id)
 }
 
-// MessageVerify asks the broker who wrote a received message (web chat, a
-// lever send, or no record), from host records only. The returned JSON is the
-// only authoritative copy of the message text.
-func MessageVerify(ctx context.Context, brokerURL string, client *http.Client, timestamp, from, ref string) (json.RawMessage, error) {
+// MessageVerify asks the broker who wrote a received message (a web chat
+// post, a lever send, or no record), by its ref, from the sent ledger only.
+// The returned JSON is the only authoritative copy of the message text.
+func MessageVerify(ctx context.Context, brokerURL string, client *http.Client, ref string) (json.RawMessage, error) {
 	var raw json.RawMessage
-	req := wire.MessageVerifyRequest{Timestamp: timestamp, From: from, Ref: ref}
+	req := wire.MessageVerifyRequest{Ref: ref}
 	if err := httpjson.Post(ctx, client, brokerURL+wire.PathMessageVerify, req, &raw); err != nil {
 		return nil, err
 	}

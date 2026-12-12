@@ -266,24 +266,19 @@ type OperatorNoteResponse struct {
 	Note    string `json:"note,omitempty"`
 }
 
-// MessageVerifyRequest is the body of POST /message/verify (and
-// /chat/verify): fields copied from the received message's envelope, plus the
-// ref lever wrote on its first line.
+// MessageVerifyRequest is the body of POST /message/verify: the ref lever
+// wrote on the first line of the received message.
 type MessageVerifyRequest struct {
-	Timestamp string `json:"timestamp"`
-	From      string `json:"from"`
 	// Ref is the 32-hex "ref=" value on the first line of a message lever
-	// sent. It only selects a record; the broker answers from the record.
-	Ref string `json:"ref,omitempty"`
+	// sent or a web chat post lever delivered. It only selects a record; the
+	// broker answers from the record.
+	Ref string `json:"ref"`
 }
-
-// ChatVerifyRequest is an alias kept for older agent images.
-type ChatVerifyRequest = MessageVerifyRequest
 
 // The results of a message verification (MessageVerifyResponse.Result).
 const (
 	// VerifyWeb: a person typed the message in the web chat; Messages holds
-	// the text the remote proxy recorded, with the login and its tier.
+	// the text the broker recorded, with the login and its tier.
 	VerifyWeb = "web"
 	// VerifyLever: lever sent the message; Messages holds the text the
 	// broker recorded, with who it was from (Kind).
@@ -299,15 +294,9 @@ const (
 	VerifyUnavailable = "unavailable"
 )
 
-// MessageVerifyResponse is the reply of POST /message/verify and POST
-// /chat/verify. Every answer is HTTP 200.
+// MessageVerifyResponse is the reply of POST /message/verify. Every answer
+// is HTTP 200.
 type MessageVerifyResponse struct {
-	// Enabled and Verified serve older skills: Enabled is whether verified
-	// web chat is configured; Verified is true only for an operator's web
-	// chat post, so an old skill never treats a lever message or a
-	// contact's post as the operator's.
-	Enabled  bool `json:"enabled"`
-	Verified bool `json:"verified"`
 	// Result is one of the Verify* constants; Reason a machine code for it.
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
@@ -317,34 +306,28 @@ type MessageVerifyResponse struct {
 	Note       string            `json:"note,omitempty"`
 }
 
-// ChatVerifyResponse is an alias kept for older agent images.
-type ChatVerifyResponse = MessageVerifyResponse
-
-// VerifiedMessage is one message a host record holds. Text is the message as
-// it was recorded: the agent acts on this, not on its pane.
+// VerifiedMessage is one message the sent ledger holds. Text is the message
+// as it was recorded: the agent acts on this, not on its pane.
 type VerifiedMessage struct {
 	// Source is VerifyWeb or VerifyLever.
 	Source string `json:"source"`
-	// Login and Tier (operator | contact) name a web chat poster.
+	// Login and Tier (operator | contact) name a web chat poster. Both come
+	// from the record's kind, written by the broker at post time, never from
+	// the message body.
 	Login string `json:"login,omitempty"`
 	Tier  string `json:"tier,omitempty"`
 	// Kind names who in lever sent it: manager, worker:<slug>,
-	// operator-note or directive-notice.
+	// operator-note, directive-notice, service-host-notice or queue-notice.
+	// Empty for a web post.
 	Kind string `json:"kind,omitempty"`
-	From string `json:"from"`
-	// Timestamp is the hub's creation time (web) or the send's start (lever).
+	// Timestamp is when the broker recorded the message, just before it
+	// handed it to the agent.
 	Timestamp string `json:"timestamp"`
-	// MessageID is the hub's id (web) or the sent-ledger ref (lever).
+	// MessageID is the sent-ledger ref.
 	MessageID string `json:"message_id"`
-	Text      string `json:"text,omitempty"`
-	// ReplyTo is, for a web post, "@" + the poster's hub email (the scion
-	// reference of the agent's direct chat). It comes from the chat ledger,
-	// never the envelope, so session text cannot redirect a reply. Empty when
-	// the sender is not a plain email.
-	ReplyTo string `json:"reply_to,omitempty"`
-	// Conversation is, for a web post, the hub conversation key the proxy
-	// recorded (dm:agent:<agent id>:user:<user id>). Information only.
-	Conversation string `json:"conversation,omitempty"`
+	// Text is the recorded body; for a web post, the person's text without
+	// lever's first line.
+	Text string `json:"text,omitempty"`
 	// Repeat marks a message this agent already verified at FirstVerified,
 	// within the grace period. A repeat carries no text and is not a second
 	// authority: act on it only if the message was not acted on yet.

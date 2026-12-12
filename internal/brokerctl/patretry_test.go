@@ -156,9 +156,9 @@ func TestPATRetryRESTAgainstTheFile(t *testing.T) {
 		}
 		return proc.Result{Stdout: `{"id":"u-1","email":"c@lever.local"}` + "\n200"}, nil
 	}
-	got, err := controllerSenderFrom(&hubapi.Client{T: newPATRetryJailCurl(r, "http://hub", controllerPAT(st))})(context.Background())
-	if err != nil || got != "user:c@lever.local" {
-		t.Fatalf("got %q, %v", got, err)
+	u, err := (&hubapi.Client{T: newPATRetryJailCurl(r, "http://hub", controllerPAT(st))}).Me(context.Background())
+	if err != nil || u.Email != "c@lever.local" {
+		t.Fatalf("got %+v, %v", u, err)
 	}
 }
 

@@ -91,6 +91,7 @@ func migrationConfig(app *config.App, st state.State, jr proc.Runner, legacy leg
 			rec, ok, err := pr.Record(agent)
 			return rec.NextStart, ok, err
 		},
+		Begin:   pr.BeginMigration,
 		SetDone: pr.SetMigrationDone,
 	}
 }

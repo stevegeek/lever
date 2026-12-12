@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ type fakeWorld struct {
 	records   map[string]AgentAdoption
 	backups   []string
 	done      bool
+	begun     bool
+	unmoved   []string
 	failAt    string
 	// keepOnDelete: a delete that answers success but leaves the record.
 	keepOnDelete bool
@@ -162,6 +165,25 @@ func (f *fakeWorld) config() *MigrationConfig {
 				return errors.New("exists")
 			}
 			f.records[a.Opts.Worker] = a
+			f.unmoved = slices.DeleteFunc(f.unmoved, func(n string) bool { return n == a.Opts.Worker })
+			return nil
+		},
+		Begin: func(names []string) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.calls = append(f.calls, "begin")
+			if f.fail("begin") {
+				return errInjected
+			}
+			if f.done {
+				return nil
+			}
+			f.begun, f.unmoved = true, nil
+			for _, n := range names {
+				if _, ok := f.records[n]; !ok {
+					f.unmoved = append(f.unmoved, n)
+				}
+			}
 			return nil
 		},
 		Adopted: func(agent string) (string, bool, error) {
@@ -179,7 +201,7 @@ func (f *fakeWorld) config() *MigrationConfig {
 			if f.fail("gate") {
 				return errInjected
 			}
-			f.done = true
+			f.done, f.unmoved = true, nil
 			return nil
 		},
 	}
@@ -189,6 +211,13 @@ func (f *fakeWorld) pending() (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return !f.done, nil
+}
+
+// migrated is podmanrt's per-agent gate on the fake world.
+func (f *fakeWorld) migrated(agent string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.done || (f.begun && !slices.Contains(f.unmoved, agent)), nil
 }
 
 func (f *fakeWorld) containerRunning(_ context.Context, agent string) (bool, error) {
@@ -205,6 +234,7 @@ func migrateBroker(t *testing.T) (*Broker, *fakeWorld) {
 	w := newFakeWorld()
 	b.migration = w.config()
 	b.migrationPending = w.pending
+	b.agentMigrated = w.migrated
 	b.containerRunning = w.containerRunning
 	migrateStopPoll = time.Millisecond
 	return b, w
@@ -432,6 +462,52 @@ func TestMigrateGate(t *testing.T) {
 	// Once done, worker verbs run again.
 	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSuspend, `{"worker":"worker"}`); rec.Code == http.StatusServiceUnavailable {
 		t.Fatalf("a verb after the migration: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// One agent that keeps failing holds up no other: before any run every
+// agent waits; after a run with one failure only that agent is refused, by
+// name, and the agents adopted work.
+func TestMigrateGateIsPerAgent(t *testing.T) {
+	b, w := migrateBroker(t)
+	b.workers.put(WorkerSpec{Name: "w2", WorkspaceSubdir: "workers/w2", Image: fakeRecordImage})
+	w.onHub("worker", agentrt.PhaseSuspended)
+	w.onHub("w2", agentrt.PhaseSuspended)
+	suspend := func(name string) *httptest.ResponseRecorder {
+		return callOperator(t, b, http.MethodPost, PathOperatorWorkerSuspend, `{"worker":"`+name+`"}`)
+	}
+	assertMigrationRefusal(t, "worker before any run", suspend("worker"))
+	w.failAt = "backup" // w2 sorts first
+	rep := runMigrate(t, b)
+	if rep.Done || len(rep.Failed) != 1 || rep.Failed[0].Name != "w2" || len(rep.Migrated) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	if rec := suspend("worker"); rec.Code == http.StatusServiceUnavailable {
+		t.Fatalf("an adopted agent is held by another's failure: %d %s", rec.Code, rec.Body)
+	}
+	rec := suspend("w2")
+	assertMigrationRefusal(t, "w2 after its failure", rec)
+	if !strings.Contains(rec.Body.String(), "agent w2 ") {
+		t.Fatalf("the refusal does not name w2: %s", rec.Body)
+	}
+	if rep := runMigrate(t, b); !rep.Done {
+		t.Fatalf("second run: %+v", rep)
+	}
+	if rec := suspend("w2"); rec.Code == http.StatusServiceUnavailable {
+		t.Fatalf("w2 after the gate is done: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A run that cannot record who waits changes nothing.
+func TestMigrateBeginFails(t *testing.T) {
+	b, w := migrateBroker(t)
+	w.onHub("worker", agentrt.PhaseSuspended)
+	w.failAt = "begin"
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorMigrateAgents, `{}`); rec.Code != http.StatusBadGateway {
+		t.Fatalf("begin failed: %d %s", rec.Code, rec.Body)
+	}
+	if len(w.records) != 0 || len(w.backups) != 0 || w.begun {
+		t.Fatalf("a failed begin changed something: records=%v backups=%v", w.records, w.backups)
 	}
 }
 

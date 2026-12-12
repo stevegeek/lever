@@ -53,13 +53,16 @@ type MigrationConfig struct {
 	// Adopted reports whether agent has a runtime record, and its next
 	// start mode ("continue" or "fresh").
 	Adopted func(agent string) (next string, ok bool, err error)
+	// Begin records the agents the hub holds: those without a record wait
+	// (the gate is per agent) until Adopt takes them or the gate is done.
+	Begin func(names []string) error
 	// SetDone writes the gate "done".
 	SetDone func() error
 }
 
 func (m *MigrationConfig) complete() bool {
 	return m != nil && m.Legacy != nil && m.Backup != nil && m.CheckAdopt != nil && m.MoveHome != nil &&
-		m.Adopt != nil && m.Adopted != nil && m.SetDone != nil
+		m.Adopt != nil && m.Adopted != nil && m.Begin != nil && m.SetDone != nil
 }
 
 // MigrateReport answers PathOperatorMigrateAgents.
@@ -156,19 +159,30 @@ func (b *Broker) handleOperatorMigrateAgents(w http.ResponseWriter, r *http.Requ
 	rep, err := b.migrateAgents(r.Context())
 	if err != nil {
 		b.audit("migrate", operatorActor, "error", "migrate agents: "+err.Error())
-		refuse(w, ReasonRuntimeError, "the agents' migration could not read the hub's records; nothing was changed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "the agents' migration could not read the hub's records or record the agents to move; nothing was changed", http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, rep)
 }
 
-// migrateAgents moves every agent the hub holds but the manager. The gate
+// migrateAgents moves every agent the hub holds but the manager. First it
+// records them all (Begin): from then on only an agent still to move
+// waits, so one agent that keeps failing holds up no other. The gate
 // becomes "done" only when no agent failed.
 func (b *Broker) migrateAgents(ctx context.Context) (MigrateReport, error) {
 	rep := MigrateReport{Migrated: []MigratedAgent{}, Left: []string{}, Failed: []MigrateFailure{}}
 	hub, err := b.migration.Legacy.List(ctx, b.instanceProject)
 	if err != nil {
 		return rep, err
+	}
+	var names []string
+	for _, a := range hub {
+		if a.Slug != b.managerSlug && a.Slug != b.manager && IsAgentName(a.Slug) {
+			names = append(names, a.Slug)
+		}
+	}
+	if err := b.migration.Begin(names); err != nil {
+		return rep, fmt.Errorf("recording the agents to move: %w", err)
 	}
 	slices.SortFunc(hub, func(a, c agentrt.Agent) int {
 		switch {
@@ -301,8 +315,8 @@ func (b *Broker) adoptionFor(name string, hub agentrt.Agent) (AgentAdoption, err
 //
 // The record is written before the hub delete, so an agent whose home has
 // moved and whose hub delete failed is still Lever's (adopted), never an
-// agent with no record at all. While the gate is pending no verb can start
-// it either way.
+// agent with no record at all. Until Adopt takes it off the gate's list no
+// verb can start it.
 func (b *Broker) migrateAgent(ctx context.Context, name string, hub agentrt.Agent) (MigratedAgent, error) {
 	m := b.migration
 	a, err := b.adoptionFor(name, hub)

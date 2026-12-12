@@ -537,6 +537,68 @@ func TestVerbsWaitForTheMigration(t *testing.T) {
 	}
 }
 
+// The gate is per agent: once a migration has read the hub, only the
+// agents it has still to move wait. Adopt takes an agent off the list, and
+// done opens every agent.
+func TestMigrationGateIsPerAgent(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.c.Store.Update(func(f *File) error { f.Migration = MigrationPending; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.AgentMigrated(""); err != nil || ok {
+		t.Fatalf("pending: a new agent migrated = %v, %v", ok, err)
+	}
+	if err := r.Adopt(adoptRecord("moved"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.BeginMigration([]string{"stuck", "moved", "old", "stuck"}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.c.Store.Load()
+	if err != nil || f.Migration != MigrationPartial || fmt.Sprint(f.Unmoved) != "[old stuck]" {
+		t.Fatalf("after begin: %+v, %v", f, err)
+	}
+	if err := r.Adopt(adoptRecord("old"), ""); err != nil {
+		t.Fatal(err)
+	}
+	for agent, want := range map[string]bool{"": true, "moved": true, "old": true, "worker": true, "stuck": false} {
+		if ok, err := r.AgentMigrated(agent); err != nil || ok != want {
+			t.Errorf("AgentMigrated(%q) = %v, %v; want %v", agent, ok, err, want)
+		}
+	}
+	err = r.Start(ctx, startOpts("stuck"))
+	if !errors.Is(err, ErrMigrationPending) || !strings.Contains(err.Error(), `"stuck"`) {
+		t.Fatalf("Start(stuck) = %v; want the gate naming the agent", err)
+	}
+	if len(g.calls) != 0 {
+		t.Fatalf("a refused start ran podman: %q", g.steps())
+	}
+	if err := r.Start(ctx, startOpts("worker")); err != nil {
+		t.Fatalf("Start(worker) with only stuck waiting: %v", err)
+	}
+	if err := r.Suspend(ctx, "old", ""); err != nil {
+		t.Fatalf("Suspend(old), adopted: %v", err)
+	}
+	// A bad name is refused before anything is written.
+	if err := r.BeginMigration([]string{"../x"}); err == nil {
+		t.Fatal("BeginMigration took a bad name")
+	}
+	if err := r.SetMigrationDone(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := r.AgentMigrated("stuck"); !ok {
+		t.Fatal("done left stuck waiting")
+	}
+	// A done gate is never reopened.
+	if err := r.BeginMigration([]string{"stuck"}); err != nil {
+		t.Fatal(err)
+	}
+	if f, _ := r.c.Store.Load(); f.Migration != MigrationDone || len(f.Unmoved) != 0 {
+		t.Fatalf("begin after done: %+v", f)
+	}
+}
+
 func adoptRecord(name string) Record {
 	rec := testRecord(name)
 	rec.Desired, rec.NextStart, rec.StartID, rec.ID = DesiredSuspended, NextContinue, "", ""

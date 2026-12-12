@@ -5,13 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 )
 
-func pendingGate() (bool, error) { return true, nil }
+func pendingGate(string) (bool, error) { return false, nil }
 
 // assertMigrationRefusal checks the 503 every lifecycle verb answers while
 // the agents' move off scion is pending.
@@ -66,7 +67,7 @@ func TestMigrationPendingRefusesEveryWorkerVerb(t *testing.T) {
 		}},
 	} {
 		b, rt, _, _ := recycleBroker(t, tc.phase, true)
-		b.migrationPending = pendingGate
+		b.agentMigrated = pendingGate
 		assertMigrationRefusal(t, tc.name, tc.call(t, b))
 		if len(rt.started)+len(rt.resumed)+len(rt.resumeForced)+len(rt.stopped)+len(rt.suspend)+len(rt.purged)+len(rt.staged) != 0 {
 			t.Fatalf("%s: a refusal changed something: started=%d resumed=%d stopped=%d suspended=%d purged=%d staged=%d", tc.name,
@@ -79,16 +80,63 @@ func TestMigrationPendingRefusesEveryWorkerVerb(t *testing.T) {
 func TestMigrationPendingRefusesSpawnAndDestroy(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	got := e.spawn(t, `{"template":"session","task":"review"}`)
-	e.b.migrationPending = pendingGate
+	e.b.agentMigrated = pendingGate
 	assertMigrationRefusal(t, "spawn", callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","task":"review"}`))
 	assertMigrationRefusal(t, "destroy", callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+got.Name+`","stop":true}`))
 	if len(e.rt.started) != 1 || len(e.rt.purged) != 0 {
 		t.Fatalf("started=%d purged=%v", len(e.rt.started), e.rt.purged)
 	}
-	e.b.migrationPending = func() (bool, error) { return false, nil }
+	e.b.agentMigrated = func(string) (bool, error) { return true, nil }
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+got.Name+`","stop":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("destroy after the migration: %d %s", rec.Code, rec.Body)
 	}
+}
+
+// The gate is per agent: an agent the migration has still to move is
+// refused by name, with what to do; every other agent works.
+func TestMigrationGateIsPerAgent(t *testing.T) {
+	b, rt, _, _ := recycleBroker(t, "suspended", true)
+	b.workers.put(WorkerSpec{Name: "other", WorkspaceSubdir: "workers/other", Image: fakeRecordImage})
+	rt.agents[testInstanceProject] = append(rt.agents[testInstanceProject], agentrt.Agent{Slug: "other", Phase: agentrt.PhaseRunning, ContainerStatus: "Up 1 minute"})
+	var asked []string
+	b.agentMigrated = func(agent string) (bool, error) {
+		asked = append(asked, agent)
+		return agent != "worker", nil
+	}
+	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerResume, `{"worker":"worker"}`)
+	assertMigrationRefusal(t, "resume worker", rec)
+	for _, want := range []string{"agent worker ", "remove worker from the config"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("refusal %q does not say %q", rec.Body, want)
+		}
+	}
+	if len(rt.resumed)+len(rt.started)+len(rt.suspend) != 0 {
+		t.Fatalf("a refused resume ran: resumed=%v started=%v", rt.resumed, rt.started)
+	}
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSuspend, `{"worker":"other"}`); rec.Code != http.StatusOK || len(rt.suspend) != 1 {
+		t.Fatalf("suspend other while worker waits: %d %s", rec.Code, rec.Body)
+	}
+	if !slices.Contains(asked, "other") {
+		t.Fatalf("the gate was not asked about other: %v", asked)
+	}
+}
+
+// A spawn asks the gate about a new agent (""): it waits only until a
+// migration has read the hub.
+func TestMigrationGateNewAgent(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{})
+	var asked []string
+	e.b.agentMigrated = func(agent string) (bool, error) {
+		asked = append(asked, agent)
+		return agent != "", nil
+	}
+	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","task":"review"}`)
+	assertMigrationRefusal(t, "spawn", rec)
+	if len(asked) != 1 || asked[0] != "" || len(e.rt.started) != 0 {
+		t.Fatalf("asked %q, started %v", asked, e.rt.started)
+	}
+	e.b.agentMigrated = func(string) (bool, error) { return true, nil }
+	e.spawn(t, `{"template":"session","task":"review"}`)
 }
 
 // spawnedStarter is a runtime that tells a spawned agent's start apart.

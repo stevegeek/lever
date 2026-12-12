@@ -331,9 +331,13 @@ type DispatchConfig struct {
 	LatchScionConfig func(worker string, mounts []string) error
 	// MigrationPending reports whether the one-time move of the workers and
 	// spawned agents off scion is still to finish (podmanrt's records file
-	// gate). While it is, or when it cannot be read, every worker and agent
-	// lifecycle verb answers 503 (migrationReady). nil ⇒ no gate (tests).
+	// gate). PathOperatorMigrateAgents runs only while it is.
 	MigrationPending func() (bool, error)
+	// AgentMigrated reports whether an agent's lifecycle verbs may run: the
+	// migration is not still to move it. agent "" is a new agent. An agent
+	// that may not, or a gate that cannot be read, answers 503
+	// (migrationReady). nil ⇒ no gate (tests).
+	AgentMigrated func(agent string) (bool, error)
 	// Migration moves the workers and spawned agents off scion at apply
 	// (migrate.go, PathOperatorMigrateAgents). nil, or a field unset: the
 	// route answers 502 and changes nothing.
@@ -506,6 +510,7 @@ type Broker struct {
 	// record it: it holds until this broker exits.
 	scionConfigLatched atomic.Bool
 	migrationPending   func() (bool, error)
+	agentMigrated      func(agent string) (bool, error)
 	migration          *MigrationConfig
 	migrateMu          sync.Mutex  // one migration at a time
 	recycleRate        *rateWindow // recycles per worker
@@ -705,6 +710,7 @@ func New(c Config) *Broker {
 		mountsSeen:          map[string]string{},
 		latchScionConfig:    d.LatchScionConfig,
 		migrationPending:    d.MigrationPending,
+		agentMigrated:       d.AgentMigrated,
 		migration:           d.Migration,
 		recycleRate:         newRateWindow(recycleRateLimit),
 		reenrolEvents:       make(chan string, reenrolQueueDepth),

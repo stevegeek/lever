@@ -245,7 +245,7 @@ func TestDispatchConfigWiresThePodmanSide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime == nil || d.MigrationPending == nil || d.Purge == nil || d.BackupConversation == nil || d.DailyBackup == nil || d.Sessions.Home == nil {
+	if d.Runtime == nil || d.MigrationPending == nil || d.AgentMigrated == nil || d.Purge == nil || d.BackupConversation == nil || d.DailyBackup == nil || d.Sessions.Home == nil {
 		t.Fatalf("podman side not wired: %+v", d)
 	}
 	if pending, err := d.MigrationPending(); err != nil || !pending {
@@ -260,7 +260,7 @@ func TestDispatchConfigWiresThePodmanSide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime == nil || d.MigrationPending != nil || d.Purge != nil || d.BackupConversation != nil || d.Sessions.Home != nil {
+	if d.Runtime == nil || d.MigrationPending != nil || d.AgentMigrated != nil || d.Purge != nil || d.BackupConversation != nil || d.Sessions.Home != nil {
 		t.Fatal("inside the tree the podman hooks must stay unwired")
 	}
 }

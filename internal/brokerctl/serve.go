@@ -379,9 +379,10 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
 	if pr != nil {
-		// The migration gate: no worker verb until the agents' homes have
-		// moved off scion (d.Migration writes "done").
+		// The migration gate, per agent: no verb on an agent until its home
+		// has moved off scion (d.Migration records who waits).
 		d.MigrationPending = pr.MigrationPending
+		d.AgentMigrated = pr.AgentMigrated
 		// A destroy backs up the agent's conversation first.
 		d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
 		// The agents loop backs up each spawned agent's conversation daily.

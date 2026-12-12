@@ -47,6 +47,12 @@ func adoptionOpts(name string) agentrt.StartOpts {
 func TestMigrationConfigOnPodmanRuntime(t *testing.T) {
 	pr := testPodmanRuntime(t)
 	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, pr, "/lever", "test")
+	if err := m.Begin([]string{"worker", "stuck"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := pr.AgentMigrated("worker"); ok {
+		t.Fatal("worker is migrated before its adoption")
+	}
 	w := broker.AgentAdoption{Opts: adoptionOpts("worker")}
 	if err := m.CheckAdopt(w); err != nil {
 		t.Fatal(err)
@@ -80,6 +86,12 @@ func TestMigrationConfigOnPodmanRuntime(t *testing.T) {
 	}
 	if pending, _ := pr.MigrationPending(); !pending {
 		t.Fatal("adopting opened the gate")
+	}
+	if ok, _ := pr.AgentMigrated("worker"); !ok {
+		t.Fatal("the adopted worker still waits")
+	}
+	if ok, _ := pr.AgentMigrated("stuck"); ok {
+		t.Fatal("stuck no longer waits")
 	}
 	if err := m.SetDone(); err != nil {
 		t.Fatal(err)

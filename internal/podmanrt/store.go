@@ -24,9 +24,15 @@ import (
 // FileVersion is the only records file version this code reads or writes.
 const FileVersion = 1
 
-// Migration gate values (File.Migration).
+// Migration gate values (File.Migration). The gate is per agent:
+//
+//   - pending: no migration has read the hub yet. Every agent waits.
+//   - partial: a migration read the hub. Only the agents in File.Unmoved
+//     wait; every other agent works.
+//   - done: no agent waits.
 const (
 	MigrationPending = "pending"
+	MigrationPartial = "partial"
 	MigrationDone    = "done"
 )
 
@@ -57,9 +63,12 @@ const (
 
 // File is the whole records file, <state>/runtime/agents.json.
 type File struct {
-	Version   int      `json:"version"`
-	Migration string   `json:"migration"`
-	Agents    []Record `json:"agents"`
+	Version   int    `json:"version"`
+	Migration string `json:"migration"`
+	// Unmoved are the agents the hub still holds that the migration has not
+	// adopted. Only a partial gate has any.
+	Unmoved []string `json:"unmoved,omitempty"`
+	Agents  []Record `json:"agents"`
 }
 
 // Record is one agent's desired state. Everything that shapes its container
@@ -184,8 +193,19 @@ func (f File) check() error {
 	if f.Version != FileVersion {
 		return fmt.Errorf("version %d, want %d", f.Version, FileVersion)
 	}
-	if f.Migration != MigrationPending && f.Migration != MigrationDone {
-		return fmt.Errorf("migration %q is not %q or %q", f.Migration, MigrationPending, MigrationDone)
+	if !slices.Contains([]string{MigrationPending, MigrationPartial, MigrationDone}, f.Migration) {
+		return fmt.Errorf("migration %q is not %q, %q or %q", f.Migration, MigrationPending, MigrationPartial, MigrationDone)
+	}
+	if f.Migration != MigrationPartial && len(f.Unmoved) > 0 {
+		return fmt.Errorf("unmoved agents with the migration %q", f.Migration)
+	}
+	for i, n := range f.Unmoved {
+		if err := CheckName(n); err != nil {
+			return fmt.Errorf("unmoved: %w", err)
+		}
+		if slices.Contains(f.Unmoved[:i], n) {
+			return fmt.Errorf("unmoved agent %q listed twice", n)
+		}
 	}
 	seen := map[string]bool{}
 	for _, r := range f.Agents {

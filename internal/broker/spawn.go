@@ -430,7 +430,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 			return
 		}
 	}
-	if !b.runtimeReady(w) || !b.migrationReady(w, actor, verb, "from template "+t.Name) {
+	if !b.runtimeReady(w) || !b.migrationReady(w, actor, verb, "") {
 		return
 	}
 	if b.purger == nil || b.tree == "" {

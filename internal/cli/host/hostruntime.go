@@ -66,7 +66,7 @@ func checkLegacyAgents(ctx context.Context, project, manager string, hubList fun
 			return checkResult{check, false, "the agent records cannot be read: " + firstLine(err.Error()), "check the state directory's runtime/agents.json"}
 		}
 		if p {
-			return checkResult{check, false, "the move off scion has not finished; every worker and spawned agent verb is refused until it does", "run `lever up`"}
+			return checkResult{check, false, "the move off scion has not finished; every agent it has still to move is refused until it does", "run `lever up`"}
 		}
 	}
 	return checkResult{check, true, "only the manager is on scion", ""}

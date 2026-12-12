@@ -97,10 +97,10 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 			rt.resumeErr = fmt.Errorf("podmanrt SECRET: %w", agentrt.ErrMigrationPending)
 		}, http.StatusServiceUnavailable, ReasonBusy},
 		"migration pending (gate)": {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.migrationPending = func() (bool, error) { return true, nil }
+			b.agentMigrated = func(string) (bool, error) { return false, nil }
 		}, http.StatusServiceUnavailable, ReasonBusy},
 		"migration gate unreadable": {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.migrationPending = func() (bool, error) { return false, errors.New("SECRET damaged file") }
+			b.agentMigrated = func(string) (bool, error) { return false, errors.New("SECRET damaged file") }
 		}, http.StatusServiceUnavailable, ReasonBusy},
 		"task not applied": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
 			rt.resumeErr = fmt.Errorf("scion resume worker: %w", agentrt.ErrTaskNotApplied)

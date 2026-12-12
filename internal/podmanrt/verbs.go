@@ -100,17 +100,15 @@ func newHexID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// checkGate refuses lifecycle verbs while the scion migration is pending,
-// so no start makes an empty home beside one still to be moved.
-func (r *Runtime) checkGate() error {
+// checkGate refuses agent's lifecycle verbs while the scion migration has
+// still to move it, so no start makes an empty home beside one still to be
+// moved.
+func (r *Runtime) checkGate(agent string) error {
 	f, err := r.c.Store.Load()
 	if err != nil {
 		return err
 	}
-	if f.Migration != MigrationDone {
-		return ErrMigrationPending
-	}
-	return nil
+	return f.gate(agent)
 }
 
 // memoryRE is the memory notation the broker passes (config's, in scion's
@@ -270,8 +268,8 @@ func (r *Runtime) StartKind(ctx context.Context, o agentrt.StartOpts, kind strin
 	}
 	defer unlock()
 	err = r.c.Store.Update(func(f *File) error {
-		if f.Migration != MigrationDone {
-			return ErrMigrationPending
+		if err := f.gate(rec.Name); err != nil {
+			return err
 		}
 		if f.index(rec.Name) >= 0 {
 			return fmt.Errorf("%w: %q", ErrExists, rec.Name)
@@ -329,7 +327,7 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 		return err
 	}
 	defer unlock()
-	if err := r.checkGate(); err != nil {
+	if err := r.checkGate(agent); err != nil {
 		return err
 	}
 	old, ok, err := r.c.Store.Get(agent)
@@ -508,7 +506,7 @@ func (r *Runtime) halt(ctx context.Context, agent, desired, next string) error {
 		return err
 	}
 	defer unlock()
-	if err := r.checkGate(); err != nil {
+	if err := r.checkGate(agent); err != nil {
 		return err
 	}
 	if _, err := r.c.Store.Change(agent, func(rec *Record) error {
@@ -579,10 +577,12 @@ func (r *Runtime) Record(agent string) (Record, bool, error) {
 	return r.c.Store.Get(agent)
 }
 
-// Adopt writes a record the scion migration built, with its instructions.
-// It refuses an existing record and a record that would start running: an
-// adopted agent is suspended or stopped until someone resumes it. It is not
-// held by the migration gate; it is the migration's own write.
+// Adopt writes a record the scion migration built, with its instructions,
+// then takes the agent off the gate's unmoved list. It refuses an existing
+// record and a record that would start running: an adopted agent is
+// suspended or stopped until someone resumes it. It is not held by the
+// migration gate; it is the migration's own write. An agent whose last step
+// failed stays on the list, and the next migration finds it adopted.
 func (r *Runtime) Adopt(rec Record, instructions string) error {
 	rec, err := r.prepareAdopt(rec)
 	if err != nil {
@@ -608,7 +608,10 @@ func (r *Runtime) Adopt(rec Record, instructions string) error {
 	if err := r.writeInstructions(rec.Name, instructions); err != nil {
 		return errors.Join(err, r.c.Store.Remove(rec.Name))
 	}
-	return nil
+	return r.c.Store.Update(func(f *File) error {
+		f.Unmoved = slices.DeleteFunc(f.Unmoved, func(n string) bool { return n == rec.Name })
+		return nil
+	})
 }
 
 // prepareAdopt fills rec's defaults and checks it as Adopt writes it: a

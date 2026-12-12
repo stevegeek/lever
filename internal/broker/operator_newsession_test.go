@@ -117,7 +117,7 @@ func TestOperatorWorkerNewSessionRefusesBeforeTheStop(t *testing.T) {
 			}
 		}, http.StatusConflict, ReasonWorkerCap},
 		"migration pending": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.migrationPending = func() (bool, error) { return true, nil }
+			b.agentMigrated = func(string) (bool, error) { return false, nil }
 		}, http.StatusServiceUnavailable, ReasonBusy},
 	} {
 		b, rt, _, sessions := newSessionBroker(t, agentrt.PhaseRunning, "from the file")

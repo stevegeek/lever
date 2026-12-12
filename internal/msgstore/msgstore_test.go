@@ -673,12 +673,17 @@ func TestUnsafe(t *testing.T) {
 // limit itself, newlines and tabs are kept.
 func TestText(t *testing.T) {
 	s := open(t)
-	for _, bad := range []string{"", "   \n\t ", "a\x00b", "a\x1b[31mb", "a\rb", "a\u0085b", "a\u202Eb", "a\u2028b", "a\u200Bb", "\uFEFFa", "a\u2067b", strings.Repeat("é", MaxText+1), "\xff"} {
+	for _, bad := range []string{"", "   \n\t ", "a\x00b", "a\x1b[31mb", "a\rb", "a\u0085b", "a\u202Eb", "a\u2028b", "a\u200Bb", "\uFEFFa", "a\u2067b",
+		// Every other format character, the tag characters, the invisible
+		// operators, the soft hyphen and the Hangul fillers (security check 4).
+		"a\u00ADb", "a\u2060b", "a\u2061b", "a\u2064b", "a\u180Eb", "a\U000E0041b", "a\U000E007Fb", "a\U000E0001b",
+		"a\u115Fb", "a\u1160b", "a\u3164b", "a\uFFA0b", "a\u206Ab", "a\U0001D173b",
+		"flag \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", strings.Repeat("é", MaxText+1), "\xff"} {
 		if _, err := s.Add(Message{Room: roomA, From: op, Text: bad}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("text %q = %v", bad[:min(len(bad), 10)], err)
 		}
 	}
-	for _, good := range []string{strings.Repeat("é", MaxText), "line\n\tindented", "family \U0001F468\u200D\U0001F469"} {
+	for _, good := range []string{strings.Repeat("é", MaxText), "line\n\tindented", "family \U0001F468\u200D\U0001F469", "non\u200Cjoiner", "emoji \u2764\uFE0F"} {
 		m, err := s.Add(Message{Room: roomA, From: op, Text: good})
 		if err != nil || m.Text != good {
 			t.Fatalf("good text = %v", err)
@@ -880,5 +885,54 @@ func TestTwoStoresRotate(t *testing.T) {
 		if err != nil || len(ms) != lines {
 			t.Fatalf("history = %d, files hold %d, %v", len(ms), lines, err)
 		}
+	}
+}
+
+// TestFailPending: a post left pending before the cutoff is marked failed
+// in every room; one written after it, one already delivered and a reply
+// are left as they are, and a second sweep marks nothing.
+func TestFailPending(t *testing.T) {
+	s := open(t)
+	s.now = func() time.Time { return t0 }
+	oldA, _ := s.Add(Message{Room: roomA, From: op, Text: "old a", Key: "a1"})
+	oldB, _ := s.Add(Message{Room: roomB, From: op, Text: "old b", Key: "b1"})
+	okA, _ := s.Add(Message{Room: roomA, From: op, Text: "delivered", Key: "a2"})
+	if err := s.SetDelivery(roomA, okA.ID, DeliveryOK); err != nil {
+		t.Fatal(err)
+	}
+	add(t, s, roomA, api, "reply")
+	s.now = func() time.Time { return t0.Add(time.Hour) }
+	newA, _ := s.Add(Message{Room: roomA, From: op, Text: "new", Key: "a3"})
+	// A directory with no room file yet is skipped.
+	if err := os.Mkdir(filepath.Join(s.dir, strings.Repeat("0", 32)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n, err := must(Open(s.dir)).FailPending(t0.Add(time.Minute))
+	if err != nil || n != 2 {
+		t.Fatalf("FailPending = %d, %v", n, err)
+	}
+	r := must(Open(s.dir))
+	want := map[string]string{oldA.ID: DeliveryFailed, oldB.ID: DeliveryFailed, okA.ID: DeliveryOK, newA.ID: DeliveryPending}
+	for _, room := range []string{roomA, roomB} {
+		ms, _, _ := r.History(room, "", 0)
+		for _, m := range ms {
+			if w, ok := want[m.ID]; ok && m.Delivery != w {
+				t.Errorf("%q: delivery %q, want %q", m.Text, m.Delivery, w)
+			}
+		}
+	}
+	if n, err := r.FailPending(t0.Add(time.Minute)); err != nil || n != 0 {
+		t.Fatalf("second sweep = %d, %v", n, err)
+	}
+	// A room file that names another room is an error, and the rest are
+	// still swept.
+	if err := os.WriteFile(filepath.Join(s.dir, strings.Repeat("0", 32), "room"), []byte(roomA+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.FailPending(t0.Add(2 * time.Hour)); err == nil {
+		t.Fatal("a misplaced room file was not reported")
+	}
+	if ms, _, _ := r.History(roomA, "", 0); ms[len(ms)-1].Delivery != DeliveryFailed {
+		t.Fatalf("the sweep stopped at the bad room: %+v", ms[len(ms)-1])
 	}
 }

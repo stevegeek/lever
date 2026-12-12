@@ -219,16 +219,25 @@ func CheckText(text string, max int) error {
 }
 
 // hidden reports the characters that are not control characters but still
-// make text read differently from what it holds: bidi embeddings, overrides
-// and isolates (which reorder what follows), the line and paragraph
-// separators (a line break the page and a pane treat differently), and the
-// zero-width space and byte order mark. The joiners U+200C and U+200D stay
-// allowed, since emoji and several scripts need them.
+// make text read differently from what it holds: every format character
+// (Unicode category Cf: bidi embeddings, overrides, isolates and marks, the
+// zero-width space, the word joiner and the invisible operators, the soft
+// hyphen, the byte order mark), the tag characters U+E0000 to U+E007F (an
+// emoji tag sequence is refused too), the line and paragraph separators (a
+// line break the page and a pane treat differently) and the Hangul fillers,
+// which draw as blank. The joiners U+200C and U+200D stay allowed, since
+// emoji and several scripts need them.
 func hidden(r rune) bool {
 	switch {
-	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069,
-		r == 0x200E, r == 0x200F, r == 0x061C,
-		r == 0x2028, r == 0x2029, r == 0x200B, r == 0xFEFF:
+	case r == 0x200C, r == 0x200D:
+		return false
+	case unicode.Is(unicode.Cf, r),
+		r >= 0xE0000 && r <= 0xE007F,
+		r >= 0x2060 && r <= 0x2064,
+		r == 0x00AD, r == 0x061C, r == 0x200B, r == 0xFEFF,
+		r >= 0x200E && r <= 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069,
+		r == 0x2028, r == 0x2029,
+		r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0:
 		return true
 	}
 	return false
@@ -702,26 +711,116 @@ func (s *Store) ByKey(room, key string) (Message, bool, error) {
 // SetDelivery records the delivery result (DeliveryOK or DeliveryFailed) of
 // the post id. Only a post the room holds that carries a key has one.
 func (s *Store) SetDelivery(room, id, state string) error {
+	_, err := s.setDelivery(room, id, state, false)
+	return err
+}
+
+// setDelivery is SetDelivery; onlyPending leaves a post that already has a
+// result as it is. done reports whether a line was written.
+func (s *Store) setDelivery(room, id, state string, onlyPending bool) (done bool, err error) {
 	if state != DeliveryOK && state != DeliveryFailed {
-		return fmt.Errorf("%w: delivery state %q", ErrInvalid, state)
+		return false, fmt.Errorf("%w: delivery state %q", ErrInvalid, state)
 	}
 	if !ValidID(id) {
-		return fmt.Errorf("%w: id", ErrInvalid)
+		return false, fmt.Errorf("%w: id", ErrInvalid)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
+	err = s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
 		i, ok := rs.index[id]
 		if !ok || rs.msgs[i].Key == "" {
 			return nil, nil, fmt.Errorf("%w: no post %s to deliver", ErrInvalid, id)
 		}
-		if rs.msgs[i].Delivery == state {
+		if rs.msgs[i].Delivery == state || onlyPending && rs.msgs[i].Delivery != DeliveryPending {
 			return nil, nil, nil
 		}
+		done = true
 		t := s.now().UTC()
 		return &line{K: "delivery", Room: room, ID: id, State: state, Time: &t},
 			&Event{Kind: "delivery", Room: room, ID: id}, nil
 	})
+	return done && err == nil, err
+}
+
+// FailPending marks failed every post still pending that was written
+// before before, in every room of the store, and returns how many it
+// marked. The broker calls it when it starts: its delivery queue is in
+// memory, so a post an earlier broker left pending will never be
+// delivered, and the page must not show it as on its way. A post marked ok
+// or failed meanwhile is left as it is. A room or a post that cannot be
+// read or written is skipped and named in the error; the others are still
+// swept, and a later call may finish the job.
+func (s *Store) FailPending(before time.Time) (int, error) {
+	if err := hostledger.CheckDir(s.dir, label); err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", label, err)
+	}
+	n := 0
+	var errs []error
+	for _, e := range entries {
+		if !e.IsDir() || !roomDirRE.MatchString(e.Name()) {
+			continue
+		}
+		room, err := s.roomOf(filepath.Join(s.dir, e.Name()))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if room == "" {
+			continue // a directory a writer made and has not claimed yet
+		}
+		s.mu.Lock()
+		var ids []string
+		rs, err := s.view(room)
+		if err == nil {
+			for _, m := range rs.msgs {
+				if m.Key != "" && m.Delivery == DeliveryPending && m.Time.Before(before) {
+					ids = append(ids, m.ID)
+				}
+			}
+		}
+		s.mu.Unlock()
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, id := range ids {
+			done, err := s.setDelivery(room, id, DeliveryFailed, true)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if done {
+				n++
+			}
+		}
+	}
+	return n, errors.Join(errs...)
+}
+
+// roomDirRE is the name of a room's directory (roomDir).
+var roomDirRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// roomOf reads the room id a room directory names: "" when it has no room
+// file yet. A room file whose id does not hash to its directory is an
+// error.
+func (s *Store) roomOf(d string) (string, error) {
+	if _, err := os.Lstat(filepath.Join(d, roomFile)); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	var lines []string
+	if err := hostledger.ReadFile(filepath.Join(d, roomFile), label, func(raw []byte) {
+		lines = append(lines, string(raw))
+	}); err != nil {
+		return "", err
+	}
+	if len(lines) != 1 || !ValidRoom(lines[0]) || s.roomDir(lines[0]) != d {
+		return "", fmt.Errorf("%s: %s holds a room file that does not name it", label, d)
+	}
+	return lines[0], nil
 }
 
 // MarkRead moves reader's mark in room to the message id. Marks are per

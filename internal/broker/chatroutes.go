@@ -48,6 +48,8 @@ const (
 	ReasonChatNoImport    = "import-off"     // 403: a contact with agent messages on gets no import
 	ReasonChatBadImport   = "bad-import"     // 400: the import body did not decode
 	ReasonChatBadRequest  = ReasonBadRequest // 400: a body that did not decode
+	ReasonChatRate        = "rate"           // 429: the login's posts or bytes this hour are used up
+	ReasonChatBusy        = "busy"           // 429: the login's share of the agent's delivery queue is full
 )
 
 // ChatSendRequest is the body of POST PathOperatorChatSend: a person's post.
@@ -134,10 +136,22 @@ const (
 // failure, so a directory fixed while the broker runs is picked up.
 type chatStore struct {
 	dir string // "" = off: the state directory is inside the tree
+	// started is when this broker began; the first open marks failed every
+	// post an earlier broker left pending before it (msgstore.FailPending).
+	started time.Time
+	// swept reports each sweep's result, for the audit; nil for none.
+	swept func(n int, err error)
 
 	mu    sync.Mutex
 	store *msgstore.Store
+	// sweptOK is set once a sweep finished without an error; until then
+	// get sweeps again, at most once per sweepRetry.
+	sweptOK   bool
+	lastSweep time.Time
 }
+
+// sweepRetry is how often get sweeps again after a sweep that failed.
+const sweepRetry = time.Minute
 
 var errStoreOff = errors.New("the message store is off: the state directory is inside the tree")
 
@@ -153,6 +167,18 @@ func (s *chatStore) get() (*msgstore.Store, error) {
 			return nil, err
 		}
 		s.store = st
+	}
+	if !s.started.IsZero() && !s.sweptOK && (s.lastSweep.IsZero() || time.Since(s.lastSweep) >= sweepRetry) {
+		// The delivery queue is in memory: a post left pending by an
+		// earlier broker will never be delivered, so the page must show it
+		// as not delivered, and a replay of its key answers with the
+		// failed record. A sweep that failed somewhere is tried again.
+		s.lastSweep = time.Now()
+		n, err := s.store.FailPending(s.started)
+		s.sweptOK = err == nil
+		if s.swept != nil {
+			s.swept(n, err)
+		}
 	}
 	return s.store, nil
 }
@@ -224,7 +250,8 @@ func (b *Broker) chatRefuseRoom(w http.ResponseWriter, actor, what string) {
 
 // roomLock is the mutex of one room: it keeps a send's idempotency check,
 // its record and its place in the delivery queue together. Rooms are
-// bounded by config, so the map is too.
+// bounded by config, so the map is too. A key "agent:<slug>" (never a room
+// id) is that agent's lock for contacts' posts.
 func (b *Broker) roomLock(room string) *sync.Mutex {
 	m, _ := b.chatLocks.LoadOrStore(room, &sync.Mutex{})
 	return m.(*sync.Mutex)
@@ -246,9 +273,10 @@ func textReason(text string) string {
 // handleOperatorChatSend records a person's post, answers, and only then
 // delivers it (plan 2.3, the T2030 fix). In order: the room (403), the text
 // and key (400), a replay by key (200 with the first record, or 409 for
-// other text), the agent's phase (409, nothing stored), the sent-ledger
-// record, the store, the answer (201), and the delivery through the agent's
-// queue under the broker's own context. Nothing the request says reaches
+// other text), the agent's phase (409, nothing stored), the login's share of
+// the agent's queue and its hourly budget (429, nothing stored), the
+// sent-ledger record, the store, the answer (201), and the delivery through
+// the agent's queue under the broker's own context. Nothing the request says reaches
 // the ledger kind but the login, and the tier is the rooms table's.
 func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) {
 	var req ChatSendRequest
@@ -305,6 +333,28 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 	if refusal, reason, phase := b.notRunningCheck(r.Context(), actor, slug, cn == b.manager); refusal != "" {
 		b.audit("chat", actor, "deny", "send->"+slug+": "+refusal)
 		refusePhase(w, reason, phase, refusal, http.StatusConflict)
+		return
+	}
+	// Only a post that will be recorded counts: a replay, a refusal and a
+	// post to an agent that is not running are free.
+	from := rooms.User(login).String()
+	if tier != rooms.TierOperator {
+		// Contacts' posts to one agent are taken one at a time from here
+		// to the queue, so two contacts cannot both pass the contacts'
+		// share (each holds only its own room's lock). Operators never
+		// wait on it. Lock order: the room's, then the agent's.
+		al := b.roomLock("agent:" + slug)
+		al.Lock()
+		defer al.Unlock()
+	}
+	if why := b.webQueue.full(slug, from, tier); why != "" {
+		b.audit("chat", actor, "deny", "send->"+slug+": "+why)
+		refuse(w, ReasonChatBusy, "the agent has too many of your posts waiting; try again shortly", http.StatusTooManyRequests)
+		return
+	}
+	if uses, bytes := webPostLimits(tier); !b.webPosts.take(from, time.Now(), jsonSize(req.Text), uses, bytes) {
+		b.audit("chat", actor, "deny", "send->"+slug+": hourly post budget")
+		refuse(w, ReasonChatRate, "too many posts this hour", http.StatusTooManyRequests)
 		return
 	}
 	kind := sentledger.WebKind(tier, login)

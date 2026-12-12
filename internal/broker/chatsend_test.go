@@ -393,3 +393,26 @@ func TestContactsIsTheUserHalfOfPeers(t *testing.T) {
 		}
 	}
 }
+
+// Security check 3: an agent's text to one room is bounded per hour, so it
+// cannot rotate the room's history out of the store; the budget is per
+// agent and room.
+func TestChatSendRoomByteBudget(t *testing.T) {
+	f := chatBroker(t)
+	long := strings.Repeat("<", msgstore.MaxText) // 6 bytes each as JSON
+	want := chatSendOperatorBytesPerHour / jsonSize(long)
+	for i := range want {
+		if out := f.chatSend(t, "scratch", opLogin, long); !out.OK {
+			t.Fatalf("send %d: %+v", i, out)
+		}
+	}
+	if out := f.chatSend(t, "scratch", opLogin, long); out.OK || out.Reason != refuseRate {
+		t.Fatalf("past the budget: %+v", out)
+	}
+	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != want {
+		t.Fatalf("room holds %d, want %d", n, want)
+	}
+	if out := f.chatSend(t, "worker", opLogin, long); !out.OK {
+		t.Fatalf("another agent's room: %+v", out)
+	}
+}

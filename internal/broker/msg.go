@@ -57,9 +57,32 @@ const (
 )
 
 // markerLike matches what a reader could take for a lever marker or a scion
-// envelope delimiter, across case, spacing and look-alike brackets. It keeps a
-// session readable; it is not a boundary.
-var markerLike = regexp.MustCompile(`(?i)[\[［⟦〚][\s\p{Cf}]*lever[\s\p{Cf}]*[:：]|-{3}[\s\p{Cf}]*(begin|end)[\s\p{Cf}]+scion[\s\p{Cf}]+message[\s\p{Cf}]*-{3}`)
+// envelope delimiter, across case, spacing, look-alike brackets and format
+// characters (the joiners U+200C and U+200D included) anywhere in a word,
+// so "le<ZWJ>ver" matches as "lever" does. It keeps a session readable; it
+// is not a boundary: the ref check is.
+var markerLike = regexp.MustCompile(`(?i)[\[［⟦〚][\s` + invisible + `]*` + spread("lever") + `[\s` + invisible + `]*[:：]|-{3}[\s` + invisible + `]*(` +
+	spread("begin") + `|` + spread("end") + `)[\s` + invisible + `]+` + spread("scion") + `[\s` + invisible + `]+` + spread("message") + `[\s` + invisible + `]*-{3}`)
+
+// invisible is the inside of a character class of what draws as nothing
+// between letters: every format character (the joiners included), the
+// combining grapheme joiner, the variation selectors, the Hangul fillers
+// and the blank braille pattern. Agent relays do not pass msgstore's text
+// check, so the neutraliser cannot assume they are gone.
+const invisible = `\p{Cf}\x{034F}\x{FE00}-\x{FE0F}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}`
+
+// spread is a pattern for word with any invisible characters between its
+// letters.
+func spread(word string) string {
+	var b strings.Builder
+	for i, r := range word {
+		if i > 0 {
+			b.WriteString(`[` + invisible + `]*`)
+		}
+		b.WriteString(regexp.QuoteMeta(string(r)))
+	}
+	return b.String()
+}
 
 func neutraliseMarkers(body string) string {
 	return markerLike.ReplaceAllStringFunc(body, func(m string) string {

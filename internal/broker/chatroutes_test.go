@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -81,6 +83,9 @@ func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 		o(&cfg)
 	}
 	f.b = New(cfg)
+	// Every delivery writes the store: wait for it before the temporary
+	// directory goes (registered after TempDir, so it runs first).
+	t.Cleanup(f.settle)
 	return f
 }
 
@@ -748,5 +753,297 @@ func TestChatRoutesOnlyOnTheOperatorSocket(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// blockFirstSend makes the runtime hold its first send until release is
+// closed; entered is closed once it holds it.
+func (f *chatFixture) blockFirstSend() (release, entered chan struct{}) {
+	release, entered = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.rt.hook = func(context.Context, agentrt.MsgOpts) error {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	return release, entered
+}
+
+func deliveryOf(t *testing.T, f *chatFixture, login, agent, id string) string {
+	t.Helper()
+	h, code := f.history(t, "", login, agent)
+	if code != http.StatusOK {
+		t.Fatalf("history: %d", code)
+	}
+	for _, m := range h.Messages {
+		if m.ID == id {
+			return m.Delivery
+		}
+	}
+	t.Fatalf("no message %s", id)
+	return ""
+}
+
+// Security check 1: a contact flooding an agent that is busy fills only its
+// own share of the agent's delivery queue; past it a post is refused (429,
+// nothing stored), and the operator's post still queues and is delivered.
+func TestChatSendContactFloodLeavesTheOperatorRoom(t *testing.T) {
+	f := chatBroker(t)
+	release, entered := f.blockFirstSend()
+	if rec := f.post(t, contactLogin, "scratch", "first", "c-0"); rec.Code != http.StatusCreated {
+		t.Fatalf("first: %d %s", rec.Code, rec.Body)
+	}
+	<-entered
+	// The post being delivered keeps its place in the share.
+	for i := range webQueueContactShare - 1 {
+		if rec := f.post(t, contactLogin, "scratch", "flood", "c-"+strconv.Itoa(i+1)); rec.Code != http.StatusCreated {
+			t.Fatalf("post %d inside the share: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := f.post(t, contactLogin, "scratch", "flood", "c-over")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonChatBusy {
+		t.Fatalf("past the share: %d %s", rec.Code, rec.Body)
+	}
+	if n := f.roomLen(t, rooms.DM("scratch", contactLogin)); n != webQueueContactShare {
+		t.Fatalf("the refused post was stored: %d rows", n)
+	}
+	op := f.post(t, opLogin, "scratch", "the operator still gets through", "op-1")
+	if op.Code != http.StatusCreated {
+		t.Fatalf("operator: %d %s", op.Code, op.Body)
+	}
+	close(release)
+	f.settle()
+	if d := deliveryOf(t, f, opLogin, "scratch", decodeMsg(t, op).ID); d != msgstore.DeliveryOK {
+		t.Fatalf("operator post delivery %q", d)
+	}
+}
+
+// The queue's shares: one login at most its tier's share, contacts together
+// at most theirs, and the whole queue at most webQueueCap.
+func TestWebQueueShares(t *testing.T) {
+	var q webQueues
+	q.pending = map[string][]webDelivery{}
+	add := func(from, tier string, n int) {
+		for range n {
+			q.pending["a"] = append(q.pending["a"], webDelivery{m: msgstore.Message{From: from, Tier: tier}})
+		}
+	}
+	add("user:c1", rooms.TierContact, webQueueContactShare)
+	if q.full("a", "user:c1", rooms.TierContact) == "" {
+		t.Fatal("a contact past its share")
+	}
+	if q.full("a", "user:c2", rooms.TierContact) != "" || q.full("a", "user:op", rooms.TierOperator) != "" {
+		t.Fatal("another login refused")
+	}
+	for i := 2; i <= webQueueContactsShare/webQueueContactShare; i++ {
+		add("user:c"+strconv.Itoa(i), rooms.TierContact, webQueueContactShare)
+	}
+	if q.full("a", "user:c9", rooms.TierContact) == "" {
+		t.Fatal("contacts past their share together")
+	}
+	if q.full("a", "user:op", rooms.TierOperator) != "" {
+		t.Fatal("the operator lost its room to contacts")
+	}
+	add("user:op", rooms.TierOperator, webQueueOperatorShare)
+	if q.full("a", "user:op", rooms.TierOperator) == "" {
+		t.Fatal("an operator past its share")
+	}
+	if len(q.pending["a"]) != webQueueCap || q.full("a", "user:op2", rooms.TierOperator) == "" {
+		t.Fatal("a full queue took a post")
+	}
+	// The post being delivered counts in its login's share.
+	var r webQueues
+	r.pending = map[string][]webDelivery{"a": nil}
+	r.inflight = map[string]webDelivery{"a": {m: msgstore.Message{From: "user:c1", Tier: rooms.TierContact}}}
+	for range webQueueContactShare - 1 {
+		r.pending["a"] = append(r.pending["a"], webDelivery{m: msgstore.Message{From: "user:c1", Tier: rooms.TierContact}})
+	}
+	if r.full("a", "user:c1", rooms.TierContact) == "" {
+		t.Fatal("the post in flight was not counted")
+	}
+}
+
+// A sweep that fails somewhere still sweeps the other rooms, and is tried
+// again (after sweepRetry) until one finishes.
+func TestChatStoreSweepRetries(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "msgstore")
+	st, err := msgstore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := rooms.DM("scratch", opLogin)
+	old, err := st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "old", Tier: rooms.TierOperator, Key: "k1",
+		Time: time.Now().Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, strings.Repeat("0", 32))
+	if err := os.Mkdir(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bad, "room"), []byte(room+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var sweeps []error
+	cs := &chatStore{dir: dir, started: time.Now(), swept: func(_ int, err error) { sweeps = append(sweeps, err) }}
+	got, err := cs.get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sweeps) != 1 || sweeps[0] == nil {
+		t.Fatalf("sweeps %v", sweeps)
+	}
+	if m, _, _ := got.ByKey(room, "k1"); m.ID != old.ID || m.Delivery != msgstore.DeliveryFailed {
+		t.Fatalf("the good room was not swept: %+v", m)
+	}
+	if _, err := cs.get(); err != nil || len(sweeps) != 1 {
+		t.Fatalf("swept again inside sweepRetry: %v %v", sweeps, err)
+	}
+	if err := os.RemoveAll(bad); err != nil {
+		t.Fatal(err)
+	}
+	cs.lastSweep = time.Now().Add(-2 * sweepRetry)
+	if _, err := cs.get(); err != nil || len(sweeps) != 2 || sweeps[1] != nil || !cs.sweptOK {
+		t.Fatalf("retry: %v %v", sweeps, err)
+	}
+	cs.lastSweep = time.Time{}
+	if _, err := cs.get(); err != nil || len(sweeps) != 2 {
+		t.Fatalf("swept after a sweep that finished: %v", sweeps)
+	}
+}
+
+// Security check 1: a login's posts per hour and bytes per hour are
+// bounded, a contact's more tightly; a replay is free, and one login's
+// budget is not another's.
+func TestChatSendHourlyBudget(t *testing.T) {
+	f := chatBroker(t)
+	for i := range webContactPostsPerHour {
+		if rec := f.post(t, contactLogin, "scratch", "short", "n-"+strconv.Itoa(i)); rec.Code != http.StatusCreated {
+			t.Fatalf("post %d: %d %s", i, rec.Code, rec.Body)
+		}
+		f.settle()
+	}
+	if rec := f.post(t, contactLogin, "scratch", "short", "n-0"); rec.Code != http.StatusOK {
+		t.Fatalf("a replay counts: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.post(t, contactLogin, "scratch", "one more", "n-over")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonChatRate {
+		t.Fatalf("past the count: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.post(t, opLogin, "scratch", "the operator's own budget", "op-n"); rec.Code != http.StatusCreated {
+		t.Fatalf("operator: %d %s", rec.Code, rec.Body)
+	}
+	f.settle()
+
+	g := chatBroker(t)
+	long := strings.Repeat("<", 4000) // 6 bytes each as JSON
+	n := 0
+	for ; n < webContactPostsPerHour; n++ {
+		rec := g.post(t, contactLogin, "scratch", long, "b-"+strconv.Itoa(n))
+		g.settle()
+		if rec.Code == http.StatusTooManyRequests {
+			if rec.Header().Get(ReasonHeader) != ReasonChatRate {
+				t.Fatalf("bytes: %d %s", rec.Code, rec.Body)
+			}
+			break
+		}
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("post %d: %d %s", n, rec.Code, rec.Body)
+		}
+	}
+	if want := webContactPostBytesPerHour / jsonSize(long); n != want {
+		t.Fatalf("%d long posts passed, want %d", n, want)
+	}
+	var h hourBudget
+	now := time.Now()
+	if !h.take("k", now.Add(-61*time.Minute), 10, 1, 10) || !h.take("k", now, 10, 1, 10) || h.take("k", now, 1, 0, 10) {
+		t.Fatal("the hour is not a sliding hour")
+	}
+}
+
+// Security check 6: the room is asked again just before the paste. A post
+// whose room closed while it waited is not delivered and is marked failed.
+func TestChatDeliveryRechecksTheRoom(t *testing.T) {
+	f := chatBroker(t)
+	release, entered := f.blockFirstSend()
+	if rec := f.post(t, opLogin, "scratch", "holds the queue", "op-1"); rec.Code != http.StatusCreated {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	<-entered
+	rec := f.post(t, contactLogin, "scratch", "waits", "c-1")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("contact: %d %s", rec.Code, rec.Body)
+	}
+	cfg := chatRooms("assistant", []string{"scratch", "worker"})
+	delete(cfg.Contacts, contactLogin)
+	f.b.rooms = f.b.newRooms(cfg)
+	close(release)
+	f.settle()
+	if n := len(f.rt.sends()); n != 1 {
+		t.Fatalf("runtime saw %d messages, want only the operator's", n)
+	}
+	msgs, _, err := f.storeOf(t).History(rooms.DM("scratch", contactLogin), "", 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Delivery != msgstore.DeliveryFailed {
+		t.Fatalf("contact post: %+v %v", msgs, err)
+	}
+}
+
+// A login whose tier changed while its post waited is not delivered either:
+// the marker and the ledger kind carry the tier it posted at.
+func TestChatDeliveryRechecksTheTier(t *testing.T) {
+	f := chatBroker(t)
+	release, entered := f.blockFirstSend()
+	if rec := f.post(t, opLogin, "scratch", "holds the queue", "op-1"); rec.Code != http.StatusCreated {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	<-entered
+	if rec := f.post(t, contactLogin, "scratch", "waits", "c-1"); rec.Code != http.StatusCreated {
+		t.Fatalf("contact: %d %s", rec.Code, rec.Body)
+	}
+	cfg := chatRooms("assistant", []string{"scratch", "worker"})
+	cfg.Operators = append(cfg.Operators, contactLogin)
+	delete(cfg.Contacts, contactLogin)
+	f.b.rooms = f.b.newRooms(cfg)
+	close(release)
+	f.settle()
+	if n := len(f.rt.sends()); n != 1 {
+		t.Fatalf("runtime saw %d messages", n)
+	}
+}
+
+// Security check 7: a post an earlier broker left pending is marked failed
+// when the store opens, and a replay of its key answers with the failed
+// record: nothing is sent, and the page is not told it is on its way.
+func TestChatPendingFromBeforeTheStartFails(t *testing.T) {
+	f := chatBroker(t)
+	st, err := msgstore.Open(f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := rooms.DM("scratch", opLogin)
+	old, err := st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "left pending", Tier: rooms.TierOperator,
+		Key: "old-1", Time: time.Now().Add(-time.Minute)})
+	if err != nil || old.Delivery != msgstore.DeliveryPending {
+		t.Fatalf("seed: %+v %v", old, err)
+	}
+	rec := f.post(t, opLogin, "scratch", "left pending", "old-1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replay: %d %s", rec.Code, rec.Body)
+	}
+	if m := decodeMsg(t, rec); m.ID != old.ID || m.Delivery != msgstore.DeliveryFailed {
+		t.Fatalf("replay answered %+v", m)
+	}
+	if n := len(f.rt.sends()); n != 0 {
+		t.Fatalf("runtime saw %d messages", n)
+	}
+	// A post of this broker stays pending until delivered.
+	rec = f.post(t, opLogin, "scratch", "new", "new-1")
+	f.settle()
+	if d := deliveryOf(t, f, opLogin, "scratch", decodeMsg(t, rec).ID); d != msgstore.DeliveryOK {
+		t.Fatalf("new post %q", d)
 	}
 }

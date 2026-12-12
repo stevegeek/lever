@@ -159,7 +159,7 @@ func chatSendText(text string, limit int) string {
 
 // handleChatSend stores an agent's message in its room with a person. In
 // order: the call rate, the body, the room (May), the text, the store, the
-// limits, the record. Every answer is HTTP 200.
+// limits, the room's hourly text budget, the record. Every answer is HTTP 200.
 func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	caller, ok := b.requireLiveAgent(w, r, "chat", "")
 	if !ok {
@@ -234,12 +234,20 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		refuse(refuseNotAllowed, notAllowedNote, "tier "+tier, time.Time{})
 		return
 	}
+	// The room's text budget: an agent cannot rotate a room's history out
+	// of the store (it keeps the newest 4 to 8 MiB).
+	bytesKey, size := p.Name+"\x00"+room, jsonSize(req.Text)
+	if !b.sendBytes.fits(bytesKey, now, size, 0, chatSendBytes(tier)) {
+		refuse(refuseRate, "too much text to this person this hour; send less, or wait", "hourly bytes", time.Time{})
+		return
+	}
 	m, err := st.Add(msgstore.Message{Room: room, From: p.String(), Text: req.Text})
 	if err != nil {
 		refuse(refuseUnavailable, "the host record is unavailable", "store: "+err.Error(), time.Time{})
 		return
 	}
 	b.sendHour.add(sendKey(tier, p.Name), now)
+	b.sendBytes.take(bytesKey, now, size, 0, chatSendBytes(tier))
 	b.audit("chat", caller, "allow", "chat_send to="+boundedLogin(person.Name), "id", m.ID, "chars", utf8.RuneCountInString(m.Text), "tier", tier)
 	writeJSON(w, wire.ChatSendResponse{OK: true, ID: m.ID})
 }

@@ -1,10 +1,12 @@
 package broker
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 )
 
@@ -33,8 +35,52 @@ type webDelivery struct {
 type webQueues struct {
 	mu       sync.Mutex
 	pending  map[string][]webDelivery // agent slug -> posts in store order
+	inflight map[string]webDelivery   // agent slug -> the post being delivered now
 	draining map[string]bool
 	jobs     sync.WaitGroup // the drainers running, for tests and shutdown
+}
+
+// full is fullLocked under the queue's lock: the send route asks it before
+// it records a post, so a post past a share is refused, not stored and
+// failed.
+func (q *webQueues) full(slug, from, tier string) string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.fullLocked(slug, from, tier)
+}
+
+// fullLocked says why slug's queue takes no post from the party from of
+// tier, or "": the whole queue (webQueueCap), the login's share, or, for a
+// contact, the contacts' share. Caller holds q.mu.
+func (q *webQueues) fullLocked(slug, from, tier string) string {
+	list := q.pending[slug]
+	if len(list) >= webQueueCap {
+		return "the agent's delivery queue is full"
+	}
+	own, contacts := 0, 0
+	// The post being delivered still holds its place.
+	if d, ok := q.inflight[slug]; ok {
+		list = append(list[:len(list):len(list)], d)
+	}
+	for _, d := range list {
+		if d.m.From == from {
+			own++
+		}
+		if d.m.Tier != rooms.TierOperator {
+			contacts++
+		}
+	}
+	share := webQueueOperatorShare
+	if tier != rooms.TierOperator {
+		share = webQueueContactShare
+		if contacts >= webQueueContactsShare {
+			return "the contacts' share of the agent's delivery queue is full"
+		}
+	}
+	if own >= share {
+		return "the login's share of the agent's delivery queue is full"
+	}
+	return ""
 }
 
 // deliverWeb queues a stored post for delivery and returns at once.
@@ -42,11 +88,11 @@ func (b *Broker) deliverWeb(m msgstore.Message, e sentledger.Sent, slug string) 
 	q := &b.webQueue
 	q.mu.Lock()
 	if q.pending == nil {
-		q.pending, q.draining = map[string][]webDelivery{}, map[string]bool{}
+		q.pending, q.inflight, q.draining = map[string][]webDelivery{}, map[string]webDelivery{}, map[string]bool{}
 	}
-	if len(q.pending[slug]) >= webQueueCap {
+	if why := q.fullLocked(slug, m.From, m.Tier); why != "" {
 		q.mu.Unlock()
-		b.audit("chat", e.Recipient, "error", "deliver "+m.ID+": the agent's delivery queue is full")
+		b.audit("chat", e.Recipient, "error", "deliver "+m.ID+": "+why)
 		b.setWebDelivery(m, msgstore.DeliveryFailed)
 		return
 	}
@@ -70,6 +116,7 @@ func (b *Broker) drainWeb(slug string) {
 	defer q.jobs.Done()
 	for {
 		q.mu.Lock()
+		delete(q.inflight, slug)
 		list := q.pending[slug]
 		if len(list) == 0 {
 			delete(q.pending, slug)
@@ -79,7 +126,16 @@ func (b *Broker) drainWeb(slug string) {
 		}
 		d := list[0]
 		q.pending[slug] = list[1:]
+		q.inflight[slug] = d
 		q.mu.Unlock()
+		// The room was allowed when the post was stored; ask again just
+		// before the paste, since a room can close (a sealed or removed
+		// agent) and a login's tier can change while the post waits.
+		if why := b.webStillAllowed(d); why != "" {
+			b.audit("chat", d.e.Recipient, "deny", "deliver "+d.m.ID+": "+why, "delivery", msgstore.DeliveryFailed)
+			b.setWebDelivery(d.m, msgstore.DeliveryFailed)
+			continue
+		}
 		err := b.finishSend(b.background(), d.e, agentrt.MsgOpts{To: "agent:" + d.slug, Project: b.instanceProject})
 		state := deliveryState(err)
 		if err != nil {
@@ -90,6 +146,23 @@ func (b *Broker) drainWeb(slug string) {
 		}
 		b.setWebDelivery(d.m, state)
 	}
+}
+
+// webStillAllowed is "" when the post's login may still post in its room
+// with d.slug at the tier it posted at, else why not.
+func (b *Broker) webStillAllowed(d webDelivery) string {
+	login, ok := strings.CutPrefix(d.m.From, "user:")
+	if !ok {
+		return "not a person's post"
+	}
+	room, _, _, ok := b.chatRoom(login, d.slug, "", rooms.Post)
+	if !ok || room != d.m.Room {
+		return "the room is gone, or the login may no longer post in it"
+	}
+	if b.rooms.Tier(login) != d.m.Tier {
+		return "the login's tier changed"
+	}
+	return ""
 }
 
 func (b *Broker) setWebDelivery(m msgstore.Message, state string) {

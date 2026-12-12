@@ -538,7 +538,7 @@ type Broker struct {
 	// holds one mutex per room for the idempotency check of a send.
 	store     *chatStore
 	webQueue  webQueues
-	chatLocks sync.Map // room id -> *sync.Mutex
+	chatLocks sync.Map // room id, or "agent:<slug>" -> *sync.Mutex
 	// chatPing is the events stream's keep-alive (chatPingDefault when
 	// zero); a field so tests need not wait 20 s.
 	chatPing time.Duration
@@ -549,6 +549,10 @@ type Broker struct {
 	// hour; chatSendMu holds one send's count, record and rate together.
 	sendHour   hourCount
 	chatSendMu sync.Mutex
+	// sendBytes is chat_send's text per agent and room over the last hour,
+	// and webPosts each login's web posts (chatlimits.go).
+	sendBytes hourBudget
+	webPosts  hourBudget
 
 	files      FilesConfig
 	fileLedger *fileRecord
@@ -708,7 +712,7 @@ func New(c Config) *Broker {
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
 		chatUses:    newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:        &sentRecord{dir: c.Chat.SentLedgerDir},
-		store:       &chatStore{dir: c.Chat.StoreDir},
+		store:       &chatStore{dir: c.Chat.StoreDir, started: time.Now()},
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
@@ -719,6 +723,13 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.rooms = b.newRooms(d.Rooms)
+	b.store.swept = func(n int, err error) {
+		if err != nil {
+			b.audit("chat", "broker", "error", "start: marking posts left pending as failed: "+err.Error(), "failed", n)
+		} else if n > 0 {
+			b.audit("chat", "broker", "allow", "start: posts left pending by an earlier broker marked failed", "failed", n)
+		}
+	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions
 		b.sessions = &sc

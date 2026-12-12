@@ -250,7 +250,10 @@ consistent() {
 	n=$(X ps -a --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
 	up=$(X ps --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
 	checkx "$what: at most one container of the worker ($n)" '[ "$n" -le 1 ]'
-	checkx "$what: lever worker list ($ph) agrees with podman ps ($up running)" '{ [ "$ph" = running ] && [ "$up" = 1 ]; } || { [ "$ph" != running ] && [ "$up" = 0 ]; }'
+	# An empty phase is a lever worker list that failed or did not name
+	# the worker: never agreement.
+	checkx "$what: lever worker list names the worker (phase ${ph:-none})" '[ -n "$ph" ]'
+	checkx "$what: lever worker list ($ph) agrees with podman ps ($up running)" '[ -n "$ph" ] && { { [ "$ph" = running ] && [ "$up" = 1 ]; } || { [ "$ph" != running ] && [ "$up" = 0 ]; }; }'
 }
 wold() { P exec --user scion lever--worker test -s /home/scion/.claude/projects/-workspace/chaos-worker-old.jsonl; }
 wcontinued() { P exec --user scion lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
@@ -443,7 +446,7 @@ wfault() {
 	fi
 	if [ "$kind" = broker-killed ]; then
 		ph=$(wphase)
-		checkx "$kind: the record reads running or error ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ]'
+		checkx "$kind: the record reads running, starting or error ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ]'
 		checkx "$kind: no env file is left" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
 	fi
 	consistent "$kind"

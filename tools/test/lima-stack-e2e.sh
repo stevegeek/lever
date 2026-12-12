@@ -516,8 +516,10 @@ checkx "the manager lists the worker" 'mgr agent list | grep -q worker'
 checkx "the worker's container carries lever.agent=worker" '[ "$(X ps --filter label=lever.agent=worker --format "{{.Names}}")" = lever--worker ]'
 checkx "PID 1 in it is lever-agent (init)" '[ "$(WK cat /proc/1/comm)" = lever-agent ]'
 checkx "the worker holds no hub token and no scion state" '! WK test -e /home/scion/.scion'
-# Names only, never values.
-checkx "PID 1's environment has no SCION_ name" '[ "$(WK sh -c "tr \"\\000\" \"\\n\" < /proc/1/environ | cut -d= -f1" | grep -c "^SCION_")" = 0 ]'
+# Names only, never values, read once; HOME must be among them, so a failed read is no pass.
+penv=$(WK sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
+checkx "PID 1's environment is readable (names HOME)" 'printf "%s\n" "$penv" | grep -qx HOME'
+checkx "PID 1's environment has no SCION_ name" 'printf "%s\n" "$penv" | grep -qx HOME && ! printf "%s\n" "$penv" | grep -q "^SCION_"'
 checkx "the manager messages the worker" 'X exec "lever--$NAME" lever-manager msg send --to worker stack-e2e-hello >/dev/null 2>&1'
 checkx "the message is in the worker's pane" 'waitfor 30 "WK tmux capture-pane -p -J -t scion:agent -S -200 | grep -q stack-e2e-hello"'
 # txcount <marker>: transcript lines of the worker's home that hold it.
@@ -579,6 +581,8 @@ wfield() { WL list --json | python3 -c 'import json,sys; w=[x for x in json.load
 wup() { X ps --format '{{.Names}}' | grep -qx lever--worker; }
 wany() { X ps -a --format '{{.Names}}' | grep -qx lever--worker; }
 continued() { WK sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
+# claudeup: a claude process runs in the worker.
+claudeup() { WK sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -qE "(^|[/ ])claude "; }
 WHOME='~/.lever/agents/lever/worker/home'
 n0=$(wt | wc -l)
 t0=$(wt)
@@ -600,10 +604,12 @@ checkx "lever worker list reads stopped ($(wfield phase))" '[ "$(wfield phase)" 
 SMK="stack-e2e-stopped-$$"
 out=$(mgr msg send --to worker "$SMK"); echo "      | $out" | tail -1 | cut -c1-200
 checkx "a message to the stopped worker starts nothing" '! wany'
+checkx "the worker's transcript directory is there to look in" 'G sh -c "test -d $WHOME/.claude/projects"'
 checkx "and is pasted nowhere" '! G sh -c "grep -rqs -- $SMK $WHOME/.claude/projects"'
 mgr agent resume worker | tail -1 | sed 's/^/      | /'
 checkx "a resume after a stop starts it fresh" 'waitfor 60 wup'
 checkx "with one more transcript file" 'waitfor 60 "[ \$(wt | wc -l) -gt $n0 ]"'
+checkx "claude runs in it" 'waitfor 60 claudeup'
 checkx "and no --continue" '! continued'
 WK sh -c 'echo old > /home/scion/stack-e2e-old-home'
 echo "Say hello, then wait." > "$WORK/brief.md"
@@ -690,6 +696,7 @@ checkx "the manager lists only its own agent" 'o=$(mgr agent spawned); [[ "$o" =
 checkx "both agents survive a broker restart" 'o=$(LA list); [[ "$o" == *"$S1"* && "$o" == *"$S2"* ]]'
 # A file only this workspace holds, for the restore below (T0658).
 echo "e2e restore marker" > "$INST/workspace/sessions/$S1/e2e-restore-marker.txt"
+checkx "the agent has a home before its destroy" 'G sh -c "test -d ~/.lever/agents/lever/$S1/home"'
 dj=$(LA destroy "$S1" --force --json)
 echo "      | $dj" | cut -c1-300
 checkx "the operator destroys its agent" 'printf "%s" "$dj" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d[\"ok\"] and d[\"workspace\"].startswith(\"archived\") else 1)"'
@@ -1605,7 +1612,8 @@ checkx "the token is no hub secret" '! hubbody "/api/v1/secrets" | grep -q -- "$
 mgr agent resume worker | tail -1 | sed 's/^/      | /'
 checkx "the worker runs after the switch" 'waitfor 60 "X ps --format {{.Names}} | grep -qx lever--worker"'
 checkx "no env file is left in the guest after its start" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
-checkx "PID 1's environment names no model credential" '[ "$(WK sh -c "tr \"\\000\" \"\\n\" < /proc/1/environ | cut -d= -f1" | grep -c -e ANTHROPIC_API_KEY -e CLAUDE_CODE_OAUTH_TOKEN)" = 0 ]'
+penv=$(WK sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
+checkx "PID 1's environment names no model credential" 'printf "%s\n" "$penv" | grep -qx HOME && ! printf "%s\n" "$penv" | grep -q -e "^ANTHROPIC_API_KEY$" -e "^CLAUDE_CODE_OAUTH_TOKEN$"'
 checkx "the token is in no file of the worker's home" '[ "$(WK sh -c "grep -rl -- \"$OTOK\" /home/scion 2>/dev/null | wc -l")" = 0 ]'
 checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up.log" "$WORK/up-oauth.log" "$INST/.lever-state/runtime/agents.json"'
 kill "$FAKE_UP" 2>/dev/null
@@ -1682,6 +1690,16 @@ EOF
 	sleep 2
 	pkill -TERM -P "$upid" 2>/dev/null; kill -TERM "$upid" 2>/dev/null; wait "$upid" 2>/dev/null
 	echo "      | the interrupted up: $(grep -c 'moved worker off scion' "$WORK/lg-up1.log") move line(s)"
+	# Where the kill landed, from the state it left: the next up must finish
+	# from any of them, and the log says which one this run tested.
+	if python3 -c 'import json,sys; f=json.load(open(sys.argv[1])); sys.exit(0 if any(a["name"] == "worker" for a in f.get("agents") or []) else 1)' "$LG/.lever-state/runtime/agents.json" 2>/dev/null; then
+		lgcase="after the record was written (the hub delete done or not)"
+	elif LGG sh -c "test -d $NEWH" 2>/dev/null; then
+		lgcase="after the home moved, before the record"
+	else
+		lgcase="before the home moved"
+	fi
+	echo "      | the kill landed $lgcase"
 	lgup "$WORK/lg-up2.log" "$LEVER"; rc=$?
 	tail -4 "$WORK/lg-up2.log" | mask_secrets | sed 's/^/      | /'
 	checkx "lever up with this lever finishes the move ($rc)" '[ "$rc" = 0 ]'
@@ -1703,6 +1721,7 @@ EOF
 	checkx "PID 1 in it is lever-agent" '[ "$(LP exec lever--worker cat /proc/1/comm)" = lever-agent ]'
 	checkx "it continues the session (claude --continue)" 'LP exec lever--worker sh -c "cat /proc/[0-9]*/cmdline 2>/dev/null | tr \"\\000\" \" \"" | grep -q -- "--continue"'
 	checkx "the marker transcript is still there" 'LP exec --user scion lever--worker test -s "$LTR"'
+	checkx "the worker's settings.json is there" 'LP exec --user scion lever--worker test -s /home/scion/.claude/settings.json'
 	checkx "the first start removed scion's hooks from settings.json" '! LP exec --user scion lever--worker grep -q sciontool /home/scion/.claude/settings.json'
 	checkx "and scion's skills" '! LP exec --user scion lever--worker test -e /home/scion/.claude/skills/scion-messaging'
 	lgup "$WORK/lg-up3.log" "$LEVER"; rc=$?

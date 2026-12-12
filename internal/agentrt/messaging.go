@@ -7,6 +7,7 @@ import (
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
+// MsgOpts is one message for a runtime to deliver.
 type MsgOpts struct {
 	To        string // "agent:<name>", "user:<name>", or a bare agent name
 	Body      string
@@ -14,7 +15,7 @@ type MsgOpts struct {
 	Project   string // nil/"" for user-addressed messages
 }
 
-// Event is a typed Scion agent event; the core relays it verbatim, so it is kept
+// Event is a typed agent event; the core relays it verbatim, so it is kept
 // as a dynamic map. ID() is the dedup key the bridge uses.
 type Event map[string]any
 

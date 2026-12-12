@@ -3,8 +3,9 @@ package scion
 import (
 	"context"
 	"fmt"
-	"github.com/stevegeek/lever/internal/agentrt"
 	"strings"
+
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // Message sends one message through scion message.

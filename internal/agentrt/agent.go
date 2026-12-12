@@ -497,7 +497,7 @@ type StartOpts struct {
 	MessageMode string
 }
 
-// ErrAgentListTooLarge is wrapped by List when scion's agent list passed
+// ErrAgentListTooLarge is wrapped by scion's Client.List when scion's agent list passed
 // lever's output cap. Every agent can write its own record's status and
 // activity, so a hostile one can grow the list past the cap; a retry reads the
 // same list, so the error is final. scion delete and suspend name one agent and
@@ -549,10 +549,6 @@ type VolumeMount struct {
 	Target   string `json:"target"`
 	ReadOnly bool   `json:"read_only,omitempty"`
 }
-
-// inlineAgentConfig is the subset of scion's inline agent config lever sends.
-// Any other field would silently override the template chain. Every field is
-// omitempty: scion reads a present empty agent_instructions as
 
 // ErrTaskNotApplied is a resume with a task that found the record already
 // running: the hub answers success and drops the task (scion a13b247a and

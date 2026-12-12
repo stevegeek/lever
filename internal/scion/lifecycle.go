@@ -217,6 +217,9 @@ func resourceSpecOf(r agentrt.Resources) *resourceSpec {
 	return &resourceSpec{Limits: resourceList{CPU: r.CPU, Memory: r.Memory}}
 }
 
+// inlineAgentConfig is the subset of scion's inline agent config lever sends.
+// Any other field would silently override the template chain. Every field is
+// omitempty: scion reads a present empty agent_instructions as
 // inline-provided and would skip the template's instructions.
 type inlineAgentConfig struct {
 	AgentInstructions string                `json:"agent_instructions,omitempty"`

@@ -63,7 +63,7 @@ func (e *TaskFlagError) Error() string {
 
 // CheckTask returns a *TaskTooLongError when task cannot start an agent and a
 // *TaskFlagError when it is flag-shaped; nil otherwise. Call it as early as
-// the task is known; Start calls it again as the backstop.
+// the task is known; scion's Client.Start calls it again as the backstop.
 func CheckTask(task string) error {
 	if n := TaskArgvBytes(task); n > TaskArgvBudget {
 		return &TaskTooLongError{Bytes: n, Budget: TaskArgvBudget}

@@ -995,8 +995,22 @@ PY
 tail -2 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up applies oauth_token_file ($rc)" '[ "$rc" = 0 ]'
 curl -s -o /dev/null -w "      | fake upstream answers: %{http_code}\n" "http://127.0.0.1:$FP/" && : > "$WORK/fake-up.log"
-(cd "$INST" && "$LEVER" msg send --to "$NAME" "e2e-oauth-ping" 2>&1) | tail -1 | sed 's/^/      | msg send: /'
-for _ in $(seq 1 90); do grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null && break; sleep 2; done
+# One call as Claude Code makes it: the manager's own capability and base
+# URL (the in-container gateway to the broker's /llm), read from its
+# settings.json inside the container and never printed. A turn of the
+# manager's Claude Code is not relied on: after the earlier fake-key 401 it
+# may not call again.
+P exec --user scion "lever--$NAME" python3 -c '
+import json, urllib.request
+env = json.load(open("/home/scion/.claude/settings.json"))["env"]
+req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages?beta=true", method="POST",
+    data=b"{\"model\":\"claude-x\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
+    headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json",
+             "anthropic-version": "2023-06-01", "anthropic-beta": "e2e-agent-beta", "Cookie": "planted=1"})
+r = urllib.request.urlopen(req, timeout=60)
+print("      | the call through /llm answered", r.status)
+' 2>&1 | tail -1
+for _ in $(seq 1 30); do grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null && break; sleep 2; done
 if ! grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null; then
 	echo "      | (diagnostics) up:"; tail -6 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      |   /'
 	echo "      | (diagnostics) fake upstream log: $(wc -l < "$WORK/fake-up.log" 2>/dev/null) lines"
@@ -1007,7 +1021,7 @@ fi
 oline=$(grep "Bearer $OTOK" "$WORK/fake-up.log" | tail -1)
 echo "      | upstream: $(printf '%s' "$oline" | sed "s/$OTOK/<the fake token>/")" | cut -c1-260
 checkx "the upstream got the subscription token as the bearer" '[ -n "$oline" ]'
-checkx "with the OAuth beta" '[[ "$oline" == *oauth-2025-04-20* ]]'
+checkx "with the OAuth beta, after the agent's own" '[[ "$oline" == *"e2e-agent-beta,oauth-2025-04-20"* ]]'
 checkx "and no x-api-key" '[[ "$oline" == *"x-api-key=\"\""* ]]'
 checkx "the token is in no file of the manager's home" '[ "$(P exec --user scion "lever--$NAME" sh -c "grep -rl -- \"$OTOK\" /home/scion 2>/dev/null | wc -l")" = 0 ]'
 checkx "the token is in no environment variable of the manager" '[ "$(P exec "lever--$NAME" sh -c "env | grep -c -- \"$OTOK\"")" = 0 ]'

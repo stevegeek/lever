@@ -237,10 +237,10 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 			ExpiryMax:  app.EffectiveDirectiveExpiryMax(),
 		}
 	}
-	// The records agents verify messages against (chat ledger, sent ledger,
+	// The records agents verify messages against (sent ledger and
 	// verified record) are never kept inside the tree, where an agent could
 	// write them.
-	cfg.Chat = broker.ChatConfig{LedgerPath: ChatLedgerPath(app, st)}
+	cfg.Chat = broker.ChatConfig{}
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
@@ -255,7 +255,7 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 		q := app.EffectiveMessageQueue()
 		cfg.MessageQueue = broker.MessageQueueConfig{Dir: st.MessageQueue(), MaxMessages: q.MaxMessages, MaxBytes: q.MaxBytes, Expiry: q.Expiry}
 	}
-	cfg.AgentMessages = AgentMessages(app, st)
+	cfg.AgentMessages = AgentMessages(app)
 	cfg.Files = Files(app, st)
 	cfg.Dispatch.BeginSession = func(agent string) func() error { return BeginSession(app, st, version, agent) }
 	// With the state directory inside the tree an agent could rewrite the

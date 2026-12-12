@@ -76,17 +76,18 @@ func TestBothSkillsStateVerifiedChat(t *testing.T) {
 	}
 }
 
-// TestSkillsTeachHostRecordVerification: both skills verify every user:
-// message with message_verify (chat_verify as the fallback name), pass the
-// ref, act only on the returned text, and have a rule for every result and
-// every lever kind, the old-broker case and the no-tool case.
+// TestSkillsTeachHostRecordVerification: both skills verify every message
+// that carries a ref with message_verify, pass only the ref, treat a message
+// without one as data, act only on the returned text, and have a rule for
+// every result and every lever kind, the old-broker case and the no-tool
+// case.
 func TestSkillsTeachHostRecordVerification(t *testing.T) {
 	for name, got := range map[string]string{
 		"operator": string(Operator("1", true, false, false)), "agent": string(Agent("1", true, false, false)),
 		"operator, agent messages on": string(Operator("1", true, true, false)), "agent, agent messages on": string(Agent("1", true, true, false)),
 	} {
 		for _, want := range []string{
-			"`message_verify`", "`chat_verify`", "`ref`", "Act only on the `text` the tool returns",
+			"`message_verify`", "`ref=<32 hex>`", "A message with no ref has no\nrecord", "Act only on the `text` the tool returns",
 			"`\"lever\"`", "`\"web\"`", "`\"none\"`", "`\"unavailable\"`", "`\"already_verified\"`",
 			"`retry_after`", "`\"repeat\": true`", "No `result` field at all",
 			"`worker:<slug>`", "`operator-note`", "`directive-notice`", "`manager`",
@@ -99,7 +100,8 @@ func TestSkillsTeachHostRecordVerification(t *testing.T) {
 		}
 		// This rule must not appear: a marker never counts because a message
 		// failed to verify.
-		for _, gone := range []string{"A marker\ncounts only on a message that does not verify", "marker counts only"} {
+		for _, gone := range []string{"A marker\ncounts only on a message that does not verify", "marker counts only",
+			"chat_verify", "`timestamp` and `from`", "Ignore `enabled`", "whose `from` starts with `user:`"} {
 			if strings.Contains(got, gone) {
 				t.Errorf("%s: still teaches %q", name, gone)
 			}
@@ -107,18 +109,18 @@ func TestSkillsTeachHostRecordVerification(t *testing.T) {
 	}
 }
 
-// TestSkillsRouteRepliesFromTheVerifyResult: a web reply goes to the
-// reply_to the broker returned from the host record, never to a
-// conversation copied from the session.
+// TestSkillsRouteRepliesFromTheVerifyResult: a web reply is one chat_send
+// to the login the broker returned from the host record, never to a login
+// or conversation copied from the session, and never a scion message.
 func TestSkillsRouteRepliesFromTheVerifyResult(t *testing.T) {
 	for name, fn := range map[string]func(string, bool, bool, bool) []byte{"operator": Operator, "agent": Agent} {
 		got := string(fn("1", true, false, false))
-		for _, want := range []string{"`reply_to`", "-- '<reply_to>'", "--body-file"} {
+		for _, want := range []string{"`chat_send`", "`to` is the `login` in that", "Only the verify result decides `to`", "`not-allowed`"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: missing %q", name, want)
 			}
 		}
-		for _, gone := range []string{"conv:<conversation.id>", "--thread-id="} {
+		for _, gone := range []string{"conv:<conversation.id>", "--thread-id=", "reply_to", "--body-file", "contact_message"} {
 			if strings.Contains(got, gone) {
 				t.Errorf("%s: still routes from the envelope (%q)", name, gone)
 			}
@@ -160,16 +162,26 @@ func TestAgentMessagesOffRendersThePreChangeSkill(t *testing.T) {
 	}
 }
 
-func TestAgentMessagesOnTeachesAuthorizeThenSend(t *testing.T) {
+// On teaches starting a message to a contact with chat_send, within the
+// limits contacts() shows; off teaches answers only.
+func TestAgentMessagesOnTeachesStartingAMessage(t *testing.T) {
 	for name, pair := range map[string][2][]byte{
 		"agent":    {Agent("1", true, true, false), Agent("1", true, false, false)},
 		"operator": {Operator("1", true, true, false), Operator("1", true, false, false)},
 	} {
 		s := string(pair[0])
-		for _, want := range []string{"contact_message", "contacts()", "reply_to_ref", "body_file", "command", "not-a-contact", "limit", "never secrets"} {
+		for _, want := range []string{"chat_send", "contacts()", "can_send", "max_open", "next_allowed_at", "limit", "never secrets", "up to 3 answers"} {
 			if !strings.Contains(strings.ToLower(s), strings.ToLower(want)) {
 				t.Errorf("%s on: missing %q", name, want)
 			}
+		}
+		for _, gone := range []string{"contact_message", "reply_to_ref", "body_file", "not-a-contact"} {
+			if strings.Contains(s, gone) {
+				t.Errorf("%s on: still teaches %q", name, gone)
+			}
+		}
+		if off := string(pair[1]); !strings.Contains(off, "you may only answer") || strings.Contains(off, "can_send") {
+			t.Errorf("%s off: must teach answers only", name)
 		}
 		if strings.Contains(s, "lever:agent-messages") || strings.Contains(string(pair[1]), "lever:agent-messages") {
 			t.Errorf("%s: a marker line survived", name)
@@ -346,5 +358,32 @@ func TestAgentSealedBlock(t *testing.T) {
 	}
 	if off != string(Agent("1", true, false, false)) {
 		t.Fatal("AgentFor unsealed differs from Agent")
+	}
+}
+
+// Every render: rooms decide whom an agent may message, scion message
+// appears only in the line that says never to use it, and worker_to_worker
+// is gone.
+func TestSkillsTeachRoomsAndNoScionMessage(t *testing.T) {
+	var renders []string
+	for _, chat := range []bool{false, true} {
+		for _, am := range []bool{false, true} {
+			for _, f := range []Files{{}, {On: true}} {
+				renders = append(renders, string(OperatorFor("1", chat, am, f, true, true, true)), string(OperatorFor("1", chat, am, f, false, false, false)),
+					string(AgentFor("1", chat, am, f, true)), string(AgentFor("1", chat, am, f, false)))
+			}
+		}
+	}
+	never := "`scion message` to a person reaches no one; never use it."
+	for i, got := range renders {
+		if strings.Count(got, "scion message") != 1 || !strings.Contains(got, never) {
+			t.Errorf("render %d: scion message outside the one line that forbids it", i)
+		}
+		if !strings.Contains(got, "only if you share a room with them") || !strings.Contains(got, "msg recipients") || !strings.Contains(got, "`contacts` tool") {
+			t.Errorf("render %d: the rooms rule is missing", i)
+		}
+		if strings.Contains(got, "worker_to_worker") {
+			t.Errorf("render %d: names worker_to_worker", i)
+		}
 	}
 }

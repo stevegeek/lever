@@ -18,11 +18,6 @@ import (
 // ChatConfig configures message verification: the host records an agent's
 // message_verify call is answered from.
 type ChatConfig struct {
-	// LedgerPath is the remote proxy's chat ledger, read only by the
-	// contact_message rules (contactmsg.go) until they move to the message
-	// store. Verification never reads it. "" when verified chat is off or
-	// the state directory is inside the tree.
-	LedgerPath string
 	// UsedPath persists the one-use rule across restarts. "" keeps it in
 	// memory only.
 	UsedPath string
@@ -225,27 +220,4 @@ func (u *chatUses) takeAll(caller string, want []useWant, now time.Time) ([]useG
 		u.used[k] = now
 	}
 	return got, nil
-}
-
-// verifiedBy re-reads the record so another broker's use counts. An
-// unreadable record answers false, so a reply fails closed.
-func (u *chatUses) verifiedBy(caller, id string, now time.Time) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if _, ok := u.used[useKey(caller, id)]; ok {
-		return true
-	}
-	if u.path == "" {
-		return false
-	}
-	lines, err := readUses(u.path, now)
-	if err != nil {
-		return false
-	}
-	for _, c := range lines {
-		if c.Caller == caller && c.ID == id {
-			return true
-		}
-	}
-	return false
 }

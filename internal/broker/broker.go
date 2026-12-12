@@ -529,7 +529,6 @@ type Broker struct {
 	// (msgPhaseTimeoutDefault when zero).
 	msgPhaseTimeout time.Duration
 
-	chatLedger     string      // read by contact_message only; "" = its rules answer unavailable
 	verifyRate     *rateWindow // every verify call
 	verifyMissRate *rateWindow // verify calls that match no record
 	chatUses       *chatUses
@@ -545,8 +544,11 @@ type Broker struct {
 	chatPing time.Duration
 
 	agentMsgs   AgentMessagesConfig
-	agentLedger *agentRecord
-	contactRate *rateWindow // contacts + contact_message calls
+	contactRate *rateWindow // contacts + chat_send calls
+	// sendHour counts chat_send messages per agent and tier over the last
+	// hour; chatSendMu holds one send's count, record and rate together.
+	sendHour   hourCount
+	chatSendMu sync.Mutex
 
 	files      FilesConfig
 	fileLedger *fileRecord
@@ -703,12 +705,11 @@ func New(c Config) *Broker {
 		directiveVerifier:   dir.Verifier, instanceID: dir.InstanceID,
 		dirAudit: newDirectiveAudit(dir.AuditPath), directiveExpiryMax: dir.ExpiryMax,
 		dirRate:    newRateWindow(directiveRateLimit),
-		chatLedger: c.Chat.LedgerPath,
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
-		chatUses:  newChatUses(c.Chat.UsedPath, time.Now()),
-		sent:      &sentRecord{dir: c.Chat.SentLedgerDir},
-		store:     &chatStore{dir: c.Chat.StoreDir},
-		agentMsgs: c.AgentMessages.withDefaults(), agentLedger: &agentRecord{dir: c.AgentMessages.LedgerDir},
+		chatUses:    newChatUses(c.Chat.UsedPath, time.Now()),
+		sent:        &sentRecord{dir: c.Chat.SentLedgerDir},
+		store:       &chatStore{dir: c.Chat.StoreDir},
+		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
 		filesRate:  newRateWindow(filesCallLimit),

@@ -633,8 +633,8 @@ func TestSkillTargetsFollowAgentMessages(t *testing.T) {
 		t.Fatalf("targets %d %d", len(off), len(on))
 	}
 	for i := range on {
-		if bytes.Equal(on[i].content, off[i].content) || !bytes.Contains(on[i].content, []byte("contact_message")) ||
-			bytes.Contains(off[i].content, []byte("contact_message")) {
+		if bytes.Equal(on[i].content, off[i].content) || !bytes.Contains(on[i].content, []byte("can_send")) ||
+			bytes.Contains(off[i].content, []byte("can_send")) {
 			t.Fatalf("%s: the variant does not follow the config", on[i].relPath)
 		}
 	}

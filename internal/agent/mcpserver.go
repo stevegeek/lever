@@ -1,12 +1,10 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/stevegeek/lever/internal/mcp"
@@ -17,9 +15,6 @@ type MCPConfig struct {
 	BrokerURL string
 	AgentCN   string
 	Client    *http.Client // mTLS client (this agent's identity)
-	// BodyDir is where contact_message writes the authorized text for
-	// scion message --body-file. "" = os.TempDir().
-	BodyDir string
 }
 
 // MCPServer is the LLM-facing capability MCP server. It holds the mTLS client
@@ -28,11 +23,10 @@ type MCPServer struct {
 	brokerURL string
 	agentCN   string
 	client    *http.Client
-	bodyDir   string // contact_message body files (MCPConfig.BodyDir)
 }
 
 func NewMCPServer(c MCPConfig) *MCPServer {
-	return &MCPServer{brokerURL: c.BrokerURL, agentCN: c.AgentCN, client: c.Client, bodyDir: cmp.Or(c.BodyDir, os.TempDir())}
+	return &MCPServer{brokerURL: c.BrokerURL, agentCN: c.AgentCN, client: c.Client}
 }
 
 // Handle takes one raw JSON-RPC message and returns the framed reply (always
@@ -75,7 +69,7 @@ func capabilityToolSchemas() []any {
 		map[string]any{"name": "directive_preview", "description": directivePreviewDescription,
 			"inputSchema": directiveInputSchema(strProp)},
 		map[string]any{"name": "message_verify", "description": messageVerifyDescription, "inputSchema": messageVerifySchema(strProp)},
-	}, append(contactToolSchemas(strProp), fileToolSchemas(strProp)...)...)
+	}, append(chatToolSchemas(strProp), fileToolSchemas(strProp)...)...)
 }
 
 // directivePreviewDescription is what the model reads when it decides whether
@@ -159,10 +153,10 @@ var capabilityTools = map[string]func(*MCPServer, context.Context, map[string]st
 	// The broker binds the answer to this agent's identity, so the arguments
 	// select a record but grant nothing.
 	"message_verify": messageVerifyTool,
-	// The broker decides from the mTLS caller which contacts it may reach;
-	// the arguments grant nothing.
-	"contacts":        contactsTool,
-	"contact_message": contactMessageTool,
+	// The broker decides from the mTLS caller which people it may write
+	// to; the arguments grant nothing.
+	"contacts":  contactsTool,
+	"chat_send": chatSendTool,
 	// The broker decides from the mTLS caller which files and logins it may
 	// touch.
 	"contact_files": contactFilesTool,

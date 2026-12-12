@@ -278,7 +278,7 @@ func TestMessageRefusedBeforeAnyCall(t *testing.T) {
 	pr := newPaneRunner(runningPS(rec))
 	r := msgRuntime(t, pr, rec)
 	for name, o := range map[string]agentrt.MsgOpts{
-		"user":       {To: "user:stephen", Body: "x"},
+		"user":       {To: "user:alice", Body: "x"},
 		"bad name":   {To: "agent:../x", Body: "x"},
 		"flag name":  {To: "-rf", Body: "x"},
 		"empty body": {To: "worker", Body: ""},

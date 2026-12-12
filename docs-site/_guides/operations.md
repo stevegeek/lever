@@ -1917,7 +1917,7 @@ Both open the hub database directly; `recover-authz` refuses while a hub runs. T
 | Tool call denied `missing capability` | agent didn't mint/attach | the agent should follow its skill (`lever-operator` for the manager, `lever-agent` for a worker): mint via `lever-capability`, pass `_capability`; if the skill is missing, run `lever init` |
 | Denied *with* a token attached | not granted, expired, or revoked | `tail .lever-state/broker.log` — the deny line names the reason; fix grants in `lever.yaml`, then `lever reload` |
 | "unknown recipient" / new worker invisible | broker still running on the old config | `lever reload` |
-| A worker verb answers `busy`: "agent NAME has not been moved off scion yet" | the one-time move of the agents off scion has not moved this agent | `lever up`; if `migrate-agents` fails, fix what it names for that agent and run it again, or remove the agent from the config ([upgrading onto Lever's own agent runtime](#upgrading-onto-levers-own-agent-runtime)) |
+| A worker verb answers `busy`: "agent NAME has not been moved off scion yet" | the one-time move of the agents off scion has not moved this agent | `lever up`; if `migrate-agents` warns about that agent, fix what it names and run it again (`lever up --move-without-backup NAME` when its backup keeps failing), or remove the agent from the config ([upgrading onto Lever's own agent runtime](#upgrading-onto-levers-own-agent-runtime)) |
 | A worker reads phase `error` | its container exited, died or is gone (Claude exited, init failed, the guest restarted) | `podman logs <project>--<name>` in the jail and the exit code ([an agent that did not start](#an-agent-that-did-not-start)); `lever worker resume NAME` continues its conversation |
 | Every worker verb fails: "workers and spawned agents are off: the state directory is inside the tree" | `broker.state_dir` lies inside `tree`, where the manager could rewrite the agent records | move `broker.state_dir` outside the tree, then `lever reload` |
 | 503 `tool <name>: backend unavailable` on a tool call | the tool's server isn't listening | `grep backend_unavailable .lever-state/broker.log` names the backend and the error; `lever doctor` (`tool backends` row); start your server |
@@ -2532,13 +2532,20 @@ stays on scion. Rebuild the agent image first (the jail ABI changed). Then one `
 1. suspends it if it runs, and waits up to 60 s for its container to go;
 2. backs up its conversation from scion's home (reason `scion-migration`), into
    `.lever-state/agent-conversations/<name>/<id>/projects.tar.gz`. A failed backup stops this
-   agent with nothing changed;
+   agent before its home moves: it stays suspended on scion and waits. `lever up
+   --move-without-backup NAME` skips this backup for NAME, to finish an agent whose backup keeps
+   failing; its conversation then moves with its home, unsaved;
 3. moves its home to `~/.lever/agents/<project>/<name>/home` in the VM, and removes the moved
    home's `.scion` (its hub token and scion's staged secrets). With no home to move it makes an
    empty one, and the agent's next start is a new conversation;
 4. writes its runtime record: suspended, or stopped when it was stopped on the hub or its template
-   is gone;
-5. deletes its hub record, and confirms the delete.
+   is gone. An agent whose template is gone gets the configured default image (the one a worker
+   with no image of its own runs), never the image its hub record names;
+5. deletes its hub record, and confirms the delete with a fresh list. The hub's delete revokes
+   every credential the hub issued the agent and keeps the record when it cannot, so a confirmed
+   delete is a confirmed revocation;
+6. only then takes it off the gate's list: until its hub record is confirmed gone, an adopted
+   agent still waits.
 
 The step prints one line per agent:
 
@@ -2557,8 +2564,8 @@ elsewhere if you want it beyond the agent's newest 10 backups in that directory.
 
 - `pending`: no migration has read the hub yet. Every worker and spawned agent waits, and so does a
   spawn.
-- `partial`: a migration read the hub. Only the agents in `unmoved` (still on the hub and not yet
-  moved) wait. Every other agent works.
+- `partial`: a migration read the hub. Only the agents in `unmoved` (still on the hub, adopted or
+  not) wait. Every other agent works.
 - `done`: nothing waits. The step is then a no-op that costs one file read.
 
 A lifecycle verb (start, resume, stop, suspend, recycle, purge, destroy, new session, session
@@ -2575,15 +2582,24 @@ A spawn while the gate is `pending` answers:
 busy: the agents' move off scion has not run yet; run `lever up` to finish the upgrade, then try again
 ```
 
-One agent that keeps failing holds up no other. An agent the step cannot move fails the step,
-named with the step it stopped at (`read`, `suspend`, `backup`, `move-home`, `adopt`,
-`delete-hub-record`) and the reason. Fix the cause and run `lever up` again: every step checks
-its own result first, so the next run continues where this one stopped. A hub record that is
-neither the manager, a configured worker nor a registered spawned agent is named and left alone.
-It does not hold the gate.
+One agent that keeps failing holds up no other, and neither does it hold up the bring-up. An agent
+the step cannot move is a warning, named with the step it stopped at (`read`, `suspend`, `backup`,
+`move-home`, `adopt`, `delete-hub-record`, `release`), the reason and the fix; it keeps waiting,
+and the step goes on to start the manager:
 
-Doctor's *agents moved off scion* row fails while the hub holds any record besides the manager's,
-or while an agent is still to move. *Agent hub tokens* checks only the manager.
+```text
+lever: warning: worker was not moved off scion (at backup: …); it stays refused until it is, and every other agent works. To finish it, fix what it names, then run `lever up` again (it continues where this stopped); to move it without a backup of its conversation, run `lever up --move-without-backup worker`
+```
+
+Fix the cause and run `lever up` again: every step checks its own result first, so the next run
+continues where this one stopped. Only a gate the broker could not write fails the step. A hub
+record that is neither the manager, a configured worker nor a registered spawned agent is named
+and left alone; it does not hold the gate, and `lever worker purge NAME --orphan --force` deletes it
+from the hub.
+
+Doctor's *agents moved off scion* row fails naming each agent still to move, with the fixes above;
+it also fails while the hub holds any record besides the manager's, or while the move is pending.
+*Agent hub tokens* checks only the manager.
 
 **There is no way back.** An older Lever does not know the new homes or records. If a
 conversation does not continue after the move, its backup holds it.

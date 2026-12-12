@@ -56,10 +56,16 @@ version bump moves the block under the new version heading.
   (removing the hub token and scion's secrets from it), writes its podman record and deletes its
   hub record. Each agent is left suspended (stopped if it was stopped, or if its template is gone)
   and continues its conversation at its next start: resume it yourself, or let the manager do it.
-  An agent that cannot be moved fails the step, named with the step and the reason. Only that agent
-  keeps waiting; the others are moved and work. Fix it (or remove it from the config) and run
-  `lever up` again, which continues where it stopped. A hub record Lever does not know is named
-  and left alone. Once done, the step is a no-op.
+  An agent stays waiting until its hub record's delete is confirmed (the hub's delete revokes its
+  hub credentials). An agent whose template is gone gets the configured default image, never the
+  image its hub record names. An agent that cannot be moved is a warning, named with the step, the
+  reason and the fix, and the bring-up goes on to start the manager. Only that agent keeps
+  waiting; the others are moved and work, and doctor's *agents moved off scion* row names it. Fix
+  it (or remove it from the config) and run `lever up` again, which continues where it stopped;
+  for an agent whose conversation backup keeps failing, `lever up --move-without-backup NAME`
+  moves it without that backup. A hub record Lever does not know is named and left alone, and
+  `lever worker purge NAME --orphan --force` deletes it from the hub. Once done, the step is a
+  no-op.
 - **A state directory inside the tree turns workers and spawned agents off**: the records file
   would be manager-writable. Every worker verb then fails with a message that says so; the
   manager is unaffected. Web chat already had no operator socket in that layout, and its agent
@@ -82,6 +88,40 @@ version bump moves the block under the new version heading.
   `waiting_for_input`, `blocked`, `completed` or `stalled`.
 
 ### Changed
+
+- **A worker's or spawned agent's container runs nothing before its mounts are checked.** A start
+  is `podman create`, `podman init`, the mount check against the guest kernel's mount table, then
+  `podman start`; a container whose mounts are not the planned ones is removed before anything in
+  it runs. Its entrypoint is `/usr/local/bin/lever-agent` by absolute path, and `lever-agent init`
+  runs tmux and Claude Code by absolute path under a fixed `PATH` of root's directories
+  (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin`), so nothing left in the agent's
+  home stands in for them. The image contract checks those paths. A tool the agent installs with
+  `npm install -g` (or in its home) is no longer on Claude's `PATH`; the agent's own shell config
+  can add it. Rebuild the agent image.
+- **A worker's extra mounts come only from below the tree** (an allowlist; Lever's only extra
+  mounts are shared folders), and the tree mount check compares paths exactly.
+- **A broker removes leftover subscription env files when it starts**, so a broker that stopped
+  between a start's staging and its `podman create` leaves no token file behind.
+- **Each agent may add at most 4 events a minute, and 16 KiB of messages an hour, to the event
+  log**, so one agent cannot flush another's `COMPLETED` or `ERROR` events; a change over a cap is
+  still stored as its activity. A `msg list` reads only the lines of the record it reads.
+- **A deleted or recycled agent's last events are still read.** `msg list` answers its last
+  record's unread events (its `DELETED` among them) before the current record's, and with `--all`
+  for an agent with no record answers that last record's; `lever worker watch` prints them before
+  it ends with `no-record`. An unread `msg list` answers at most 200 events, the oldest first, and
+  keeps the rest unread. Lever's own events in `msg list` are no longer marked `worker-reported:`.
+- **A crash while the broker was down is logged** as `ERROR` at the broker's next start, and the
+  `ERROR` text says whether Claude exited 0 or with an error status. A resume clears the last
+  run's reported activity.
+- **`lever attach NAME`, and the web chat's recent-activity panel, address a worker's container
+  by the id Lever's labels resolve**, never by its name.
+- **`lever worker purge NAME --orphan` deletes a hub-only record** (one the move off scion left
+  alone) with `scion delete`, and confirms it. Doctor's orphan row now says *agent record(s)*.
+- **The host checks a worker's model and task with init's own rules** (a model of at most 128
+  characters with no space, a task of at most 96 KiB that is not flag-shaped), so no saved record
+  or staged start is refused at every start.
+- **`lever worker purge --json` no longer reports `ticket_left`**: the staged ticket goes with the
+  record.
 
 - **A worker's task may be 96 KiB.** It travels in the agent's start file, not on scion's command
   line, so the 15 KiB budget now holds only for the manager's `prompt_file`. `task_file`,

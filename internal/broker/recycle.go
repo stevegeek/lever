@@ -20,6 +20,21 @@ type WorkerPurger interface {
 	PurgeWorker(ctx context.Context, worker string) (ticketErr, err error)
 }
 
+// purgeRecord deletes name's record through the purger and, once it is
+// gone, logs DELETED for the record it was, with why. The record's id is
+// read first: after the delete there is none to name.
+func (b *Broker) purgeRecord(ctx context.Context, name, why string) (ticketErr, err error) {
+	id := ""
+	if b.eventLogFor(name) {
+		id, _, _ = b.activity.Record(name)
+	}
+	ticketErr, err = b.purger.PurgeWorker(ctx, name)
+	if err == nil && id != "" {
+		b.logAgentEvent(AgentEvent{AgentID: id, Agent: name, Status: EventDeleted, Message: why, Source: EventSourceLever})
+	}
+	return ticketErr, err
+}
+
 // recycleRateLimit is per worker per minute: far above real use, and it keeps
 // a looping manager from churning records.
 const recycleRateLimit = 1
@@ -187,7 +202,7 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 	if phase == "" {
 		b.audit("worker", actor, "allow", verb+": no record, starting fresh; "+preview)
 	} else {
-		ticketErr, err := b.purger.PurgeWorker(ctx, spec.Name)
+		ticketErr, err := b.purgeRecord(ctx, spec.Name, "recycled: the record was deleted for a fresh start")
 		if err == nil {
 			b.sessionsHomeReset(spec.Name)
 		}

@@ -584,30 +584,12 @@ func (r *Runtime) Record(agent string) (Record, bool, error) {
 // adopted agent is suspended or stopped until someone resumes it. It is not
 // held by the migration gate; it is the migration's own write.
 func (r *Runtime) Adopt(rec Record, instructions string) error {
-	if err := CheckName(rec.Name); err != nil {
+	rec, err := r.prepareAdopt(rec)
+	if err != nil {
 		return err
 	}
-	if rec.Desired != DesiredSuspended && rec.Desired != DesiredStopped {
-		return fmt.Errorf("podmanrt: adopt %q: desired must be %s or %s", rec.Name, DesiredSuspended, DesiredStopped)
-	}
-	if rec.ID == "" {
-		id, err := newHexID()
-		if err != nil {
-			return err
-		}
-		rec.ID = id
-	}
-	if rec.CreatedAt.IsZero() {
-		rec.CreatedAt = r.c.Now()
-	}
-	if rec.Env == nil {
-		rec.Env = fixedEnv(rec.LLMAuth, "0")
-	}
-	if err := rec.check(); err != nil {
-		return fmt.Errorf("podmanrt: adopt: %w", err)
-	}
-	if err := r.checkStartable(rec); err != nil {
-		return err
+	if len(instructions) > agentrt.MaxInstructionsBytes {
+		return fmt.Errorf("podmanrt: adopt %q: instructions over %d bytes", rec.Name, agentrt.MaxInstructionsBytes)
 	}
 	unlock, err := r.lockAgent(context.Background(), rec.Name)
 	if err != nil {
@@ -627,6 +609,54 @@ func (r *Runtime) Adopt(rec Record, instructions string) error {
 		return errors.Join(err, r.c.Store.Remove(rec.Name))
 	}
 	return nil
+}
+
+// prepareAdopt fills rec's defaults and checks it as Adopt writes it: a
+// record that would start running is refused, and every value a start
+// would check is checked now.
+func (r *Runtime) prepareAdopt(rec Record) (Record, error) {
+	if err := CheckName(rec.Name); err != nil {
+		return Record{}, err
+	}
+	if rec.Desired != DesiredSuspended && rec.Desired != DesiredStopped {
+		return Record{}, fmt.Errorf("podmanrt: adopt %q: desired must be %s or %s", rec.Name, DesiredSuspended, DesiredStopped)
+	}
+	if rec.ID == "" {
+		id, err := newHexID()
+		if err != nil {
+			return Record{}, err
+		}
+		rec.ID = id
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = r.c.Now()
+	}
+	if rec.Env == nil {
+		rec.Env = fixedEnv(rec.LLMAuth, "0")
+	}
+	if err := rec.check(); err != nil {
+		return Record{}, fmt.Errorf("podmanrt: adopt: %w", err)
+	}
+	if err := r.checkStartable(rec); err != nil {
+		return Record{}, err
+	}
+	return rec, nil
+}
+
+// AdoptRecord is the record the scion migration adopts an agent with: the
+// one a create from o would make (kind KindWorker or KindSpawned, every
+// value checked as a start checks it), but desired (DesiredSuspended or
+// DesiredStopped) with next (NextContinue or NextFresh) and no start. It
+// writes nothing, so the migration checks an agent's record before it moves
+// anything.
+func (r *Runtime) AdoptRecord(o agentrt.StartOpts, kind, desired, next string) (Record, error) {
+	rec, err := r.newRecord(o, kind)
+	if err != nil {
+		return Record{}, err
+	}
+	rec.Desired, rec.NextStart = desired, next
+	rec.StartID, rec.StartedAt = "", time.Time{}
+	return r.prepareAdopt(rec)
 }
 
 // reportableActivities are the activities an agent may report.

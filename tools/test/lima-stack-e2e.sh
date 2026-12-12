@@ -27,7 +27,9 @@
 # build the image and save it there), LEVER (default ~/.local/bin/lever),
 # STACK_NAME (default stacke2e; must end in e2e), STACK_MEMORY (the VM's memory,
 # default 6GiB), KEEP=1 (leave the VM for
-# inspection).
+# inspection), LEGACY_LEVER (the last lever binary that ran workers on scion:
+# runs the legacy migration section in a second instance, after the first is
+# torn down; unset, that section is one SKIP line).
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -82,6 +84,7 @@ cleanup() {
 	pkill -f "(broker|remote) serve .*$INST/" 2>/dev/null
 	pkill -f "$WORK/bin/fakeupstream" 2>/dev/null
 	[ "$slate" = 1 ] && limactl delete --force "$VM" >/dev/null 2>&1
+	[ -n "${LG_VM:-}" ] && limactl delete --force "$LG_VM" >/dev/null 2>&1
 	rm -rf "$WORK"
 	exit $rc
 }
@@ -1031,6 +1034,104 @@ kill "$FAKE_UP" 2>/dev/null
 say "teardown"
 (cd "$INST" && "$LEVER" destroy 2>&1 | tail -1)
 if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$VM"; then bad "VM $VM still present after destroy"; else ok "VM torn down"; fi
+
+say "legacy migration: the first lever up moves the agents off scion"
+# A second instance, brought up by the last lever that ran workers on scion,
+# with a worker holding a marker transcript and suspended; then lever up with
+# this lever, killed once during migrate-agents, and once more to finish.
+if [ -z "${LEGACY_LEVER:-}" ]; then
+	echo "$(ts)   SKIP: legacy migration (set LEGACY_LEVER to the last lever that ran workers on scion)"
+else
+	LGNAME="${NAME%e2e}lge2e"
+	LG_VM="lever-$LGNAME"
+	LG="$WORK/lg"
+	limactl delete --force "$LG_VM" >/dev/null 2>&1
+	mkdir -p "$LG/workspace" "$LG/workers/worker"
+	touch "$LG/workspace/.gitkeep" "$LG/workers/worker/.gitkeep"
+	cp "$INST/manager.md" "$INST/console-api-key" "$LG/" && chmod 600 "$LG/console-api-key"
+	ln -f "$INST/img.tar" "$LG/img.tar" 2>/dev/null || cp "$INST/img.tar" "$LG/img.tar" || bad "copying the image archive"
+	LJP=$(pick); LAP=$(pick)
+	while [ "$LAP" = "$LJP" ]; do LAP=$(pick); done
+	cat > "$LG/lever.yaml" <<EOF
+name: $LGNAME
+scion:
+  version: $SCION_VERSION
+backend: lima
+cpus: 4
+memory: ${STACK_MEMORY:-6GiB}
+egress: open
+tree: workspace
+manager:
+  image: $IMAGE
+  image_tar: img.tar
+  prompt_file: manager.md
+  allow_ports: []
+workers:
+  - name: worker
+    dir: workers/worker
+    obtain: []
+broker:
+  jail_port: $LJP
+  admin_port: $LAP
+  llm_auth: api-key
+  api_key_file: console-api-key
+EOF
+	LGG() { limactl shell --workdir / "$LG_VM" -- "$@"; }
+	# LP <args...>: podman in the legacy guest, each argument passed as is.
+	LP() { LGG sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
+	lgup() { local log=$1; shift; (cd "$LG" && timeout 3600 "$@" apply > "$log" 2>&1); }
+	LMARK="stack-e2e-legacy-$$"
+	LTR="/home/scion/.claude/projects/-workspace/$LMARK.jsonl"
+	NEWH='~/.lever/agents/lever/worker/home'
+	(cd "$LG" && "$LEGACY_LEVER" init >/dev/null 2>&1)
+	lgup "$WORK/lg-up0.log" "$LEGACY_LEVER"; rc=$?
+	tail -3 "$WORK/lg-up0.log" | mask_secrets | sed 's/^/      | /'
+	checkx "the legacy lever brings the instance up ($rc)" '[ "$rc" = 0 ]'
+	(cd "$LG" && timeout 900 "$LEGACY_LEVER" worker start worker > "$WORK/lg-start.log" 2>&1)
+	checkx "the legacy lever runs the worker on scion" 'LP ps --format "{{.Names}}" | grep -qx lever--worker'
+	LP exec --user scion lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "{\"type\":\"user\",\"marker\":\"$2\"}" > "$1"' _ "$LTR" "$LMARK"
+	(cd "$LG" && timeout 900 "$LEGACY_LEVER" worker suspend worker > "$WORK/lg-suspend.log" 2>&1)
+	OLD=$(LGG sh -c 'ls -d ~/.scion/project-configs/*/.scion/agents/worker/home 2>/dev/null' | head -1)
+	echo "      | scion's home of the worker: ${OLD:-(none)}"
+	checkx "scion's home holds the marker transcript" '[ -n "$OLD" ] && LGG test -s "$OLD/.claude/projects/-workspace/$LMARK.jsonl"'
+	checkx "and the worker's hub token directory" 'LGG test -d "$OLD/.scion"'
+
+	# Killed once during migrate-agents: the next up must finish the move.
+	lgup "$WORK/lg-up1.log" "$LEVER" &
+	upid=$!
+	for _ in $(seq 1 1800); do grep -q "migrate-agents" "$WORK/lg-up1.log" 2>/dev/null && break; kill -0 "$upid" 2>/dev/null || break; sleep 1; done
+	sleep 2
+	pkill -TERM -P "$upid" 2>/dev/null; kill -TERM "$upid" 2>/dev/null; wait "$upid" 2>/dev/null
+	echo "      | the interrupted up: $(grep -c 'moved worker off scion' "$WORK/lg-up1.log") move line(s)"
+	lgup "$WORK/lg-up2.log" "$LEVER"; rc=$?
+	tail -4 "$WORK/lg-up2.log" | mask_secrets | sed 's/^/      | /'
+	checkx "lever up with this lever finishes the move ($rc)" '[ "$rc" = 0 ]'
+	checkx "an up log names the worker as moved, with a backup id" 'cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -q "moved worker off scion (conversation backed up as "'
+	checkx "the home is at the new path with the marker" 'LGG sh -c "test -s $NEWH/.claude/projects/-workspace/$LMARK.jsonl"'
+	checkx "scion's old path is gone" '! LGG test -e "$OLD"'
+	checkx "the moved home holds no .scion (hub token, scion's secrets)" '! LGG sh -c "test -e $NEWH/.scion"'
+	checkx "no container of the worker is left (it stays suspended)" '! LP ps -a --format "{{.Names}}" | grep -qx lever--worker'
+	checkx "the runtime file reads the gate done, the worker suspended and continue" \
+		'python3 -c "import json,sys; f=json.load(open(sys.argv[1])); a={r[\"name\"]: r for r in f[\"agents\"]}; w=a[\"worker\"]; sys.exit(0 if f[\"migration\"] == \"done\" and w[\"desired\"] == \"suspended\" and w[\"next_start\"] == \"continue\" else 1)" "$LG/.lever-state/runtime/agents.json"'
+	checkx "a conversation backup of the worker is on the host" '[ -n "$(ls -A "$LG/.lever-state/agent-conversations/worker" 2>/dev/null)" ]'
+	lg_doctor=$(cd "$LG" && timeout 900 "$LEVER" doctor 2>&1)
+	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) agents moved off scion" | head -1)
+	echo "      | ${r:-(no row)}" | cut -c1-300
+	checkx "doctor: the hub holds only the manager" '[[ "$r" == ✓* ]]'
+	(cd "$LG" && timeout 900 "$LEVER" worker resume worker > "$WORK/lg-resume.log" 2>&1); rc=$?
+	tail -2 "$WORK/lg-resume.log" | sed 's/^/      | /'
+	checkx "the worker resumes on podman ($rc)" '[ "$rc" = 0 ] && LP ps --format "{{.Names}}" | grep -qx lever--worker'
+	checkx "PID 1 in it is lever-agent" '[ "$(LP exec lever--worker cat /proc/1/comm)" = lever-agent ]'
+	checkx "it continues the session (claude --continue)" 'LP exec lever--worker sh -c "cat /proc/[0-9]*/cmdline 2>/dev/null | tr \"\\000\" \" \"" | grep -q -- "--continue"'
+	checkx "the marker transcript is still there" 'LP exec --user scion lever--worker test -s "$LTR"'
+	checkx "the first start removed scion's hooks from settings.json" '! LP exec --user scion lever--worker grep -q sciontool /home/scion/.claude/settings.json'
+	checkx "and scion's skills" '! LP exec --user scion lever--worker test -e /home/scion/.claude/skills/scion-messaging'
+	lgup "$WORK/lg-up3.log" "$LEVER"; rc=$?
+	checkx "a second lever up succeeds ($rc)" '[ "$rc" = 0 ]'
+	checkx "and has nothing to move" '! grep -q "off scion (" "$WORK/lg-up3.log"'
+	(cd "$LG" && "$LEVER" destroy 2>&1 | tail -1)
+	if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$LG_VM"; then bad "VM $LG_VM still present after destroy"; else ok "legacy VM torn down"; fi
+fi
 
 end_phase
 printf '\nphase times:\n%s' "$phase_times"

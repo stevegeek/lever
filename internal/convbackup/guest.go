@@ -55,17 +55,19 @@ var (
 	installTimeout = 10 * time.Minute
 )
 
-// homeScript resolves the agent home into $h and enters it, or exits with
-// exitNoHome / exitAmbiguous. $1 (workspace) and $2 (agent) are lever
-// constants passed as arguments, never spliced into the script. The entry is
-// chosen by its name and settings, never by the tree's project-id, which the
-// agent can rewrite; and the agent cannot reach anything above its home, so
-// the path to it is not its to change.
-var homeScript = `set -u
-` + projectmarker.ProjectShell + `ws=$1; agent=$2
+// ScionEntryShell defines lever_scion_entry WS, which sets $entry to the
+// scion registration of the workspace WS under the run user's home and $n to
+// the number of registrations that claim it (the caller refuses n > 1 and
+// n = 0). It needs projectmarker.ProjectShell. WS is a lever constant passed
+// as an argument, never spliced into the script. The entry is chosen by its
+// name and settings, never by the tree's project-id, which the agent can
+// rewrite; and the agent cannot reach anything above its home, so the path
+// to it is not its to change. jail.AdoptScionHome finds scion's home the
+// same way.
+const ScionEntryShell = `lever_scion_entry() {
 home=${HOME:-}
 [ -n "$home" ] || { echo "HOME is not set in the jail" >&2; exit 2; }
-slug=$(lever_project_slug "$ws") || slug=
+slug=$(lever_project_slug "$1") || slug=
 entry=; n=0
 for s in "$home"/` + layout.ProjectConfigsRel + `/*/` + layout.SettingsRel + `; do
   [ -f "$s" ] || continue
@@ -74,10 +76,19 @@ for s in "$home"/` + layout.ProjectConfigsRel + `/*/` + layout.SettingsRel + `; 
   if [ -n "$slug" ]; then case $d in "$slug"__*) mine=1 ;; esac; fi
   if [ "$mine" = 0 ]; then
     wp=$(grep -E '^` + layout.WorkspacePathKey + `:' "$s" 2>/dev/null | head -1 | sed 's/^` + layout.WorkspacePathKey + `:[[:space:]]*//')
-    [ "$wp" = "$ws" ] && mine=1
+    [ "$wp" = "$1" ] && mine=1
   fi
   if [ "$mine" = 1 ]; then entry=${s%/settings.yaml}; n=$((n+1)); fi
 done
+}
+`
+
+// homeScript resolves the agent home into $h and enters it, or exits with
+// exitNoHome / exitAmbiguous. $1 (workspace) and $2 (agent) are lever
+// constants passed as arguments, never spliced into the script.
+var homeScript = `set -u
+` + projectmarker.ProjectShell + ScionEntryShell + `ws=$1; agent=$2
+lever_scion_entry "$ws"
 [ "$n" -le 1 ] || { echo "$n scion registrations claim $ws" >&2; exit 12; }
 [ "$n" -eq 1 ] || exit 10
 h=$entry/agents/$agent/home

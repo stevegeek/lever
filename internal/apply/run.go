@@ -412,6 +412,11 @@ type Deps struct {
 	// that sets autostart, and waits until it is live. nil: autostart steps
 	// warn and do nothing.
 	AutostartWorker func(ctx context.Context, worker string) error
+	// MigrateAgents asks the running broker to move every worker and
+	// spawned agent the hub still holds off scion (the operator socket's
+	// migrate-agents route) and returns its report. Once the move is done it
+	// is a no-op. nil: the step is skipped, and worker verbs stay refused.
+	MigrateAgents func(ctx context.Context) (MigrateReport, error)
 	// StopRemoteProxy stops the remote proxy by pidfile, tolerating an absent or
 	// stale one. Run calls it whenever remote access is off, so a proxy left by a
 	// prior apply stops serving traffic the config no longer authorizes.
@@ -711,6 +716,8 @@ func (r *run) step(ctx context.Context, s Step) error {
 		return runCredential(ctx, s, r.d)
 	case KindRegisterProject:
 		return r.registerProject(ctx, s)
+	case KindMigrateAgents:
+		return r.migrateAgents(ctx)
 	case KindAgentTemplate:
 		return r.agentTemplate(ctx, s)
 	case KindMintManagerBootstrap:
@@ -726,6 +733,82 @@ func (r *run) step(ctx context.Context, s Step) error {
 	default:
 		return fmt.Errorf("unknown step kind %q", s.Kind)
 	}
+}
+
+// MigrateReport is the broker's answer to the migrate-agents step
+// (broker.MigrateReport).
+type MigrateReport struct {
+	// Migrated are the agents moved off scion by this run.
+	Migrated []MigratedAgent
+	// Left are hub records lever does not know; they are not touched.
+	Left []string
+	// Failed are the agents this run could not move.
+	Failed []MigrateFailure
+	// Done: no agent is left to move, and worker verbs are open.
+	Done bool
+}
+
+// MigratedAgent is one agent moved off scion: its conversation backup's id
+// ("" when there was nothing to save) and its next start, "continue" or
+// "fresh".
+type MigratedAgent struct{ Name, Backup, NextStart string }
+
+// MigrateFailure is an agent not moved, the step where it stopped, and why.
+type MigrateFailure struct{ Name, Step, Error string }
+
+// migrateAgentsTimeout bounds the migration: each agent's conversation
+// backup may take minutes.
+const migrateAgentsTimeout = 2 * time.Hour
+
+// migrateAgents runs the migrate-agents step. Any agent the broker could not
+// move fails the step, naming each: the migration keeps every worker verb
+// refused until it is done, and the next apply continues where this one
+// stopped.
+func (r *run) migrateAgents(ctx context.Context) error {
+	if r.d.MigrateAgents == nil {
+		// Not wired (tests, a caller with no operator socket): the gate stays
+		// pending and every worker verb says to run `lever up`.
+		progress.From(ctx).Note("skipped: no operator socket")
+		return nil
+	}
+	mctx, cancel := context.WithTimeout(ctx, migrateAgentsTimeout)
+	defer cancel()
+	rep, err := r.d.MigrateAgents(mctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range rep.Migrated {
+		backup := "nothing to back up"
+		if m.Backup != "" {
+			backup = "conversation backed up as " + m.Backup
+		}
+		r.d.Log("lever: moved %s off scion (%s); it is not running, and its next start is %s", m.Name, backup, m.NextStart)
+	}
+	for _, name := range rep.Left {
+		if strings.HasPrefix(name, "(") {
+			r.d.Log("lever: warning: the hub holds a record lever does not know %s; it was left alone", name)
+			continue
+		}
+		r.d.Log("lever: warning: the hub holds a record lever does not know (%s); it was left alone. Remove it with `lever worker purge --orphan %s` if it is not yours", name, name)
+	}
+	if len(rep.Failed) > 0 {
+		parts := make([]string, 0, len(rep.Failed))
+		for _, f := range rep.Failed {
+			who := f.Name
+			if who == "" {
+				who = "(the gate)"
+			}
+			parts = append(parts, fmt.Sprintf("%s at %s: %s", who, f.Step, f.Error))
+		}
+		return fmt.Errorf("the move of the agents off scion did not finish; worker verbs stay refused. Fix what each names, then run `lever up` again (it continues where this stopped): %s", strings.Join(parts, "; "))
+	}
+	if !rep.Done {
+		return errors.New("the broker did not finish the move of the agents off scion; run `lever up` again")
+	}
+	if len(rep.Migrated) > 0 {
+		progress.From(ctx).Note(fmt.Sprintf("%d moved", len(rep.Migrated)))
+	}
+	return nil
 }
 
 // autostartWorkerTimeout bounds one autostart: the broker waits for the

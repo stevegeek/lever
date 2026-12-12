@@ -136,7 +136,7 @@ const tailTimeout = 10 * time.Second
 // fixed phrases, never printed.
 func (w *applyWiring) stepTail(kind apply.StepKind) func() (string, []string) {
 	switch kind {
-	case apply.KindBrokerUp:
+	case apply.KindBrokerUp, apply.KindMigrateAgents:
 		p := w.state.OutLog()
 		return func() (string, []string) { return p, fileTail(p, tailLines) }
 	case apply.KindRemoteProxy:

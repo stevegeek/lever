@@ -891,6 +891,42 @@ func TestAdopt(t *testing.T) {
 	}
 }
 
+func TestAdoptRecord(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	rec, err := r.AdoptRecord(startOpts("w"), KindSpawned, DesiredStopped, NextFresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Kind != KindSpawned || rec.Desired != DesiredStopped || rec.NextStart != NextFresh ||
+		rec.StartID != "" || !rec.StartedAt.IsZero() || rec.Image != "lever.local/agent:1" || rec.LLMAuth != LLMAuthAPIKey ||
+		rec.Env[agentrt.SkipPermissionsEnv] != "1" || rec.MemoryBytes != 2<<30 {
+		t.Fatalf("record = %+v", rec)
+	}
+	if _, ok, _ := r.Record("w"); ok {
+		t.Fatal("AdoptRecord wrote a record")
+	}
+	if err := r.Adopt(rec, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRecord(t, r, "w"); got.ID != rec.ID || got.NextStart != NextFresh {
+		t.Fatalf("adopted = %+v", got)
+	}
+	if _, err := r.AdoptRecord(startOpts("x"), KindWorker, DesiredRunning, NextContinue); err == nil {
+		t.Fatal("a running adoption was accepted")
+	}
+	bad := startOpts("y")
+	bad.Image = "-x"
+	if _, err := r.AdoptRecord(bad, KindWorker, DesiredSuspended, NextContinue); err == nil {
+		t.Fatal("a bad image was accepted")
+	}
+	if _, err := r.AdoptRecord(startOpts("z"), KindWorker, DesiredSuspended, "later"); err == nil {
+		t.Fatal("a bad next start was accepted")
+	}
+	if len(g.calls) != 0 {
+		t.Fatal("AdoptRecord reached the guest")
+	}
+}
+
 func TestReportActivity(t *testing.T) {
 	r, _, _ := verbRuntime(t)
 	if err := r.Adopt(adoptRecord("w"), ""); err != nil {

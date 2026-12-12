@@ -380,7 +380,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.RemoveConversations = removeAgentConversations(app, st)
 	if pr != nil {
 		// The migration gate: no worker verb until the agents' homes have
-		// moved off scion (package 7 of stage 2 writes "done").
+		// moved off scion (d.Migration writes "done").
 		d.MigrationPending = pr.MigrationPending
 		// A destroy backs up the agent's conversation first.
 		d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
@@ -391,6 +391,14 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// A recycle, purge or destroy deletes the record, container, home
 		// and ticket.
 		d.Purge = jailWorkerPurger{rt: pr, project: jailMount}
+		// Agents' reported status reaches their records, and the broker's
+		// event log (beside the records) replaces scion's notifications for
+		// them.
+		d.Activity = podmanActivity{rt: pr}
+		d.EventDir = st.RuntimeDir()
+		// apply's migrate-agents step moves every worker and spawned agent
+		// off scion, once, and then opens the gate.
+		d.Migration = migrationConfig(app, st, jr, sc, pr, jailMount, version)
 	}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))

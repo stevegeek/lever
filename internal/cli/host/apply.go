@@ -1122,6 +1122,11 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		AutostartWorker: func(ctx context.Context, worker string) error {
 			return autostartWorker(ctx, w.app, st, worker)
 		},
+		// The one-time move of the workers and spawned agents off scion, by
+		// the broker that owns their locks.
+		MigrateAgents: func(ctx context.Context) (apply.MigrateReport, error) {
+			return migrateAgents(ctx, w.app, st)
+		},
 		StopRemoteProxy: func(context.Context) error { return brokerctl.StopRemoteProxy(st) },
 		FenceRemoteLogins: func(context.Context) error {
 			return fenceRemoteLogins(w.app, st, func() error { return brokerctl.StopRemoteProxy(st) })

@@ -68,7 +68,7 @@ func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind strin
 	e, err := b.beginSend(recipientCN, slug, kind, compose)
 	if errors.Is(err, errSentOff) {
 		o.Body = compose("")
-		return "", b.runtime.Message(ctx, o)
+		return "", b.deliver(ctx, slug, o)
 	}
 	if err != nil {
 		return "", err
@@ -111,7 +111,7 @@ func (b *Broker) beginSend(recipientCN, slug, kind string, compose func(ref stri
 func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.MsgOpts) error {
 	o.Body = e.Body
 	mctx, cancel := context.WithTimeout(ctx, sendTimeout)
-	merr := b.runtime.Message(mctx, o)
+	merr := b.deliver(mctx, e.Slug, o)
 	cancel()
 	led, err := b.sent.get(time.Now())
 	if err == nil {
@@ -121,4 +121,20 @@ func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.Ms
 		b.audit("msg", e.Recipient, "error", "send "+e.Kind+" "+e.ID+": recording the end: "+err.Error())
 	}
 	return merr
+}
+
+// deliver makes one delivery through the runtime. A failed delivery to an
+// agent on the event log is logged as DELIVERY_FAILED, with fixed text: the
+// runtime's error is never an agent's to read. A message the hub holds is
+// not a failure.
+func (b *Broker) deliver(ctx context.Context, slug string, o agentrt.MsgOpts) error {
+	err := b.runtime.Message(ctx, o)
+	if err == nil || errors.Is(err, agentrt.ErrMessageHeld) || !b.eventLogFor(slug) {
+		return err
+	}
+	if id, _, ok := b.activity.Record(slug); ok && id != "" {
+		b.logAgentEvent(AgentEvent{AgentID: id, Agent: slug, Status: EventDeliveryFailed,
+			Message: "a message to the agent could not be delivered", Source: EventSourceLever})
+	}
+	return err
 }

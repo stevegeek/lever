@@ -334,6 +334,10 @@ type DispatchConfig struct {
 	// gate). While it is, or when it cannot be read, every worker and agent
 	// lifecycle verb answers 503 (migrationReady). nil ⇒ no gate (tests).
 	MigrationPending func() (bool, error)
+	// Migration moves the workers and spawned agents off scion at apply
+	// (migrate.go, PathOperatorMigrateAgents). nil, or a field unset: the
+	// route answers 502 and changes nothing.
+	Migration *MigrationConfig
 	// HubTokens heals an agent whose scion hub token expired, governed by
 	// AutoReenrol. nil ⇒ no watch.
 	HubTokens HubTokenHealer
@@ -502,6 +506,8 @@ type Broker struct {
 	// record it: it holds until this broker exits.
 	scionConfigLatched atomic.Bool
 	migrationPending   func() (bool, error)
+	migration          *MigrationConfig
+	migrateMu          sync.Mutex  // one migration at a time
 	recycleRate        *rateWindow // recycles per worker
 	reenrolEvents      chan string
 	reenrolNow         func() time.Time
@@ -699,6 +705,7 @@ func New(c Config) *Broker {
 		mountsSeen:          map[string]string{},
 		latchScionConfig:    d.LatchScionConfig,
 		migrationPending:    d.MigrationPending,
+		migration:           d.Migration,
 		recycleRate:         newRateWindow(recycleRateLimit),
 		reenrolEvents:       make(chan string, reenrolQueueDepth),
 		reenrolNow:          time.Now,

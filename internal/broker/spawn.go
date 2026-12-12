@@ -881,7 +881,7 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 	}
 	// 5.
 	if phase != "" {
-		ticketErr, err := b.purger.PurgeWorker(ctx, rec.Name)
+		ticketErr, err := b.purgeRecord(ctx, rec.Name, "destroyed")
 		if err == nil {
 			b.sessionsHomeReset(rec.Name)
 		}

@@ -21,10 +21,19 @@ version bump moves the block under the new version heading.
   broker, `lever stop`, `lever doctor` and `lever attach` route every worker and spawned agent to
   podman, with its record in `.lever-state/runtime/agents.json` and its home in
   `~/.lever/agents/<project>/<name>/home` in the VM. Until the one-time move of the existing
-  agents off scion has run (it ships with the next package, at `lever up`), every worker and
-  spawned agent lifecycle verb (start, resume, stop, suspend, recycle, purge, spawn, destroy, new
+  agents off scion has run (below), every worker and spawned agent lifecycle verb (start, resume, stop, suspend, recycle, purge, spawn, destroy, new
   session, session switch, wake) answers 503 with reason `busy` and "run `lever up` to finish the
   upgrade", and the new doctor row *agents moved off scion* fails. There is no way back.
+- **The first `lever apply` (or `lever up`) moves every worker and spawned agent off scion**, in
+  a new `migrate-agents` step before the manager starts. For each agent it suspends it if it runs,
+  **backs up its conversation first** (reason `scion-migration`; `lever agent` and
+  `lever conversation` restore it), moves its home to `~/.lever/agents/<project>/<name>/home`
+  (removing the hub token and scion's secrets from it), writes its podman record and deletes its
+  hub record. Each agent is left suspended (stopped if it was stopped, or if its template is gone)
+  and continues its conversation at its next start. An agent that cannot be moved fails the step,
+  named with the reason, and keeps every worker verb refused; fix it and run `lever up` again, which
+  continues where it stopped. A hub record Lever does not know is named and left alone. Once done,
+  the step is a no-op.
 - **A state directory inside the tree turns workers and spawned agents off**: the records file
   would be manager-writable. Every worker verb then fails with a message that says so; the
   manager is unaffected.

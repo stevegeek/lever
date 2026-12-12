@@ -268,12 +268,13 @@ var sendersOutsideRooms = map[string]bool{
 	"handleMsgSend":          true, // resolveMsgTarget
 	"deliverGuarded":         true, // resolveMsgTarget again at delivery (queuedDropReason)
 	"sendRecorded":           true, // beginSend then finishSend
-	"finishSend":             true, // the one caller of runtime.Message after a record
+	"finishSend":             true, // the one caller of deliver after a record
+	"deliver":                true, // the one caller of runtime.Message; logs DELIVERY_FAILED
 	"handleOperatorChatSend": true, // chatRoom, then beginSend before the post is stored
 	"drainWeb":               true, // the web delivery queue: finishSend of posts chatRoom allowed
 }
 
-// Every call of sendRecorded, beginSend, finishSend or runtime.Message in the broker's
+// Every call of sendRecorded, beginSend, finishSend, deliver or runtime.Message in the broker's
 // own code is in a function on the list.
 func TestSendersAreOnlyTheListedOnes(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -308,7 +309,7 @@ func TestSendersAreOnlyTheListedOnes(t *testing.T) {
 				if !ok {
 					return true
 				}
-				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "beginSend" || sel.Sel.Name == "finishSend"
+				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "beginSend" || sel.Sel.Name == "finishSend" || sel.Sel.Name == "deliver"
 				if sel.Sel.Name == "Message" {
 					if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "runtime" {
 						sends = true

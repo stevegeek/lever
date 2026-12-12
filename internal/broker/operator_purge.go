@@ -117,7 +117,7 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 	resp := WorkerPurgeResponse{Worker: name, Was: PhaseNone}
 	if rec := agentrt.FindAgent(agents, name); rec != nil {
 		resp.Was = agentrt.PhaseLabel(rec.Phase)
-		ticketErr, err := b.purger.PurgeWorker(ctx, name)
+		ticketErr, err := b.purgeRecord(ctx, name, "purged by the operator")
 		if err == nil {
 			b.sessionsHomeReset(name)
 		}

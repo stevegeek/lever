@@ -74,6 +74,7 @@ You'll see a `backend: <profile summary>` line, then the ordered plan:
   hub-identity            /…/hello-worker/workspace
   credential              ~/.scion/oauth-token
   register-project        /…/hello-worker/workspace
+  migrate-agents
   agent-template          /…/hello-worker/workspace
   mint-manager-bootstrap  /…/hello-worker/workspace
   start-manager           hello-worker
@@ -90,7 +91,9 @@ controller PAT that drives every later scion verb (see
 (present because this example sets `credential_file`) stages the manager's Claude OAuth token.
 `register-project` is the one `scion init`/`hub link` for the whole instance; the manager and every
 worker are agents inside it, and the step also strips scion's default shared scratchpad and writes
-the project's agent-role ceiling (see [security model §4.4](/security-model/worker-isolation/)). Workers are not started here; the manager dispatches them on demand
+the project's agent-role ceiling (see [security model §4.4](/security-model/worker-isolation/)).
+`migrate-agents` moves any worker or spawned agent an older Lever left on scion to Lever's own
+runtime, once; on a new instance it has nothing to do. Workers are not started here; the manager dispatches them on demand
 (step 6).
 
 ## 4. Scaffold the operator skills (`lever init`)

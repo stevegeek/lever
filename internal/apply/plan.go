@@ -19,9 +19,13 @@ const (
 	// KindHubIdentity converges lever's hub identities on the live hub: the
 	// admin, the controller, the project, the controller PAT and the remote
 	// logins (see Deps.EnsureHubIdentity).
-	KindHubIdentity          StepKind = "hub-identity"
-	KindCredential           StepKind = "credential"
-	KindRegisterProject      StepKind = "register-project"
+	KindHubIdentity     StepKind = "hub-identity"
+	KindCredential      StepKind = "credential"
+	KindRegisterProject StepKind = "register-project"
+	// KindMigrateAgents moves every worker and spawned agent the hub still
+	// holds off scion, once, through the broker's operator socket (see
+	// Deps.MigrateAgents). Once done it is a no-op.
+	KindMigrateAgents        StepKind = "migrate-agents"
 	KindAgentTemplate        StepKind = "agent-template"
 	KindMintManagerBootstrap StepKind = "mint-manager-bootstrap"
 	KindStartManager         StepKind = "start-manager"
@@ -118,6 +122,10 @@ func Plan(a *config.App, opts PlanOpts) []Step {
 		steps = append(steps, Step{Kind: KindCredential, Target: a.Manager.CredentialFile})
 	}
 	steps = append(steps, Step{Kind: KindRegisterProject, Target: a.Tree})
+	// After register-project (the hub is up and the controller token works)
+	// and before start-manager: no worker verb runs until it is done, and
+	// the manager's first act may be one.
+	steps = append(steps, Step{Kind: KindMigrateAgents})
 	// After register-project because the template's settings are written at
 	// project scope; before start-manager because provisioning reads the
 	// template (see Deps.EnsureAgentTemplate).

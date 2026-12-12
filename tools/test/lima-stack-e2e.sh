@@ -995,7 +995,7 @@ PY
 tail -2 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up applies oauth_token_file ($rc)" '[ "$rc" = 0 ]'
 curl -s -o /dev/null -w "      | fake upstream answers: %{http_code}\n" "http://127.0.0.1:$FP/" && : > "$WORK/fake-up.log"
-(cd "$INST" && "$LEVER" msg send "e2e-oauth-ping" 2>&1) | tail -1 | sed 's/^/      | msg send: /'
+(cd "$INST" && "$LEVER" msg send --to "$NAME" "e2e-oauth-ping" 2>&1) | tail -1 | sed 's/^/      | msg send: /'
 for _ in $(seq 1 90); do grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null && break; sleep 2; done
 if ! grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null; then
 	echo "      | (diagnostics) up:"; tail -6 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      |   /'

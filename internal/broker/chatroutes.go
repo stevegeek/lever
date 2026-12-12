@@ -35,21 +35,21 @@ const (
 // The refusal reasons of the chat routes, in ReasonHeader. The proxy maps
 // them to the page's words.
 const (
-	ReasonChatBadText     = "bad-text"       // 400: a control or hidden character, or invalid UTF-8
-	ReasonChatTooLong     = "too-long"       // 400: over msgstore.MaxText characters
-	ReasonChatEmpty       = "empty"          // 400: empty or white space only
-	ReasonChatBadKey      = "bad-key"        // 400: the idempotency key is not 1 to 64 of [A-Za-z0-9-]
-	ReasonChatKeyReused   = "key-reused"     // 409: the key was used for another text in this room
-	ReasonChatNotAllowed  = "not-allowed"    // 403: no such room, or the login may not do this in it
-	ReasonChatUnavailable = "unavailable"    // 503: no store or no sent ledger, or one cannot be used
-	ReasonChatImported    = "imported"       // 409: the room is already imported
-	ReasonChatBadID       = "bad-id"         // 400: a read mark on an id the room does not hold, or before the current mark
-	ReasonChatBadQuery    = "bad-query"      // 400: a malformed before or limit
-	ReasonChatNoImport    = "import-off"     // 403: a contact with agent messages on gets no import
-	ReasonChatBadImport   = "bad-import"     // 400: the import body did not decode
-	ReasonChatBadRequest  = ReasonBadRequest // 400: a body that did not decode
-	ReasonChatRate        = "rate"           // 429: the login's posts or bytes this hour are used up
-	ReasonChatBusy        = "busy"           // 429: the login's share of the agent's delivery queue is full
+	ReasonChatBadText     = msgstore.ReasonBadText // 400: an invisible or control character, or invalid UTF-8
+	ReasonChatTooLong     = msgstore.ReasonTooLong // 400: over msgstore.MaxText characters
+	ReasonChatEmpty       = msgstore.ReasonEmpty   // 400: empty or white space only
+	ReasonChatBadKey      = "bad-key"              // 400: the idempotency key is not 1 to 64 of [A-Za-z0-9-]
+	ReasonChatKeyReused   = "key-reused"           // 409: the key was used for another text in this room
+	ReasonChatNotAllowed  = "not-allowed"          // 403: no such room, or the login may not do this in it
+	ReasonChatUnavailable = "unavailable"          // 503: no store or no sent ledger, or one cannot be used
+	ReasonChatImported    = "imported"             // 409: the room is already imported
+	ReasonChatBadID       = "bad-id"               // 400: a read mark on an id the room does not hold, or before the current mark
+	ReasonChatBadQuery    = "bad-query"            // 400: a malformed before or limit
+	ReasonChatNoImport    = "import-off"           // 403: a contact with agent messages on gets no import
+	ReasonChatBadImport   = "bad-import"           // 400: the import body did not decode
+	ReasonChatBadRequest  = ReasonBadRequest       // 400: a body that did not decode
+	ReasonChatRate        = "rate"                 // 429: the login's posts or bytes this hour are used up
+	ReasonChatBusy        = "busy"                 // 429: the login's share of the agent's delivery queue is full
 )
 
 // ChatSendRequest is the body of POST PathOperatorChatSend: a person's post.
@@ -72,14 +72,13 @@ type ChatHistoryResponse struct {
 }
 
 // ChatReadRequest is the body of POST PathOperatorChatRead: move login's
-// read mark in its room with Agent to ID. Reader, when set, is who asks; a
-// reader other than login is refused, so an operator viewing a contact's
-// room can never move the contact's mark.
+// read mark in its room with Agent to ID. Only login itself moves its mark:
+// the proxy sends the login it verified, so an operator viewing a
+// contact's room can never move the contact's mark.
 type ChatReadRequest struct {
-	Login  string `json:"login"`
-	Agent  string `json:"agent"`
-	ID     string `json:"id"`
-	Reader string `json:"reader,omitempty"`
+	Login string `json:"login"`
+	Agent string `json:"agent"`
+	ID    string `json:"id"`
 }
 
 // ChatAgentSummary is one room of a login in the summary.
@@ -136,21 +135,13 @@ const (
 // failure, so a directory fixed while the broker runs is picked up.
 type chatStore struct {
 	dir string // "" = off: the state directory is inside the tree
-	// started is when this broker began; the first open marks failed every
-	// post an earlier broker left pending before it (msgstore.FailPending).
-	started time.Time
-	// swept reports each sweep's result, for the audit; nil for none.
-	swept func(n int, err error)
 
 	mu    sync.Mutex
 	store *msgstore.Store
-	// sweptOK is set once a sweep finished without an error; until then
-	// get sweeps again, at most once per sweepRetry.
-	sweptOK   bool
-	lastSweep time.Time
 }
 
-// sweepRetry is how often get sweeps again after a sweep that failed.
+// sweepRetry is how long the pending sweep waits before it tries again the
+// rooms (or the store) it could not finish.
 const sweepRetry = time.Minute
 
 var errStoreOff = errors.New("the message store is off: the state directory is inside the tree")
@@ -168,19 +159,45 @@ func (s *chatStore) get() (*msgstore.Store, error) {
 		}
 		s.store = st
 	}
-	if !s.started.IsZero() && !s.sweptOK && (s.lastSweep.IsZero() || time.Since(s.lastSweep) >= sweepRetry) {
-		// The delivery queue is in memory: a post left pending by an
-		// earlier broker will never be delivered, so the page must show it
-		// as not delivered, and a replay of its key answers with the
-		// failed record. A sweep that failed somewhere is tried again.
-		s.lastSweep = time.Now()
-		n, err := s.store.FailPending(s.started)
-		s.sweptOK = err == nil
-		if s.swept != nil {
-			s.swept(n, err)
+	return s.store, nil
+}
+
+// sweepPending marks failed every post an earlier broker left pending in
+// cs before started (msgstore.FailPending). The delivery queue is in memory: a
+// post left pending by an earlier broker will never be delivered, so the
+// page must show it as not delivered, and a replay of its key answers with
+// the failed record. New runs it once in its own goroutine, never under the
+// store's lock, so a room that stays bad delays no chat request. Only the
+// rooms that failed are tried again, every sweepRetry, until each is done,
+// the serving context ends or sweepStop is closed.
+func (b *Broker) sweepPending(cs *chatStore, started time.Time) {
+	defer b.sweepJob.Done()
+	var dirs []string // nil: every room
+	for {
+		st, err := cs.get()
+		n := 0
+		if err == nil {
+			n, dirs, err = st.FailPending(started, dirs)
+		}
+		if err != nil {
+			b.audit("chat", "broker", "error", "start: marking posts left pending as failed: "+err.Error(), "failed", n)
+		} else if n > 0 {
+			b.audit("chat", "broker", "allow", "start: posts left pending by an earlier broker marked failed", "failed", n)
+		}
+		if err == nil {
+			return
+		}
+		t := time.NewTimer(sweepRetry)
+		select {
+		case <-b.sweepStop:
+			t.Stop()
+			return
+		case <-b.background().Done():
+			t.Stop()
+			return
+		case <-t.C:
 		}
 	}
-	return s.store, nil
 }
 
 // chatActor is the audit actor of a web chat request: the login the proxy
@@ -249,25 +266,14 @@ func (b *Broker) chatRefuseRoom(w http.ResponseWriter, actor, what string) {
 }
 
 // roomLock is the mutex of one room: it keeps a send's idempotency check,
-// its record and its place in the delivery queue together. Rooms are
-// bounded by config, so the map is too. A key "agent:<slug>" (never a room
-// id) is that agent's lock for contacts' posts.
+// its record and its place in the delivery queue together. Only a room
+// chatRoom allowed gets one, so the map grows with the rooms that exist
+// (logins times agents), never with what a request names; it is not
+// pruned. A key "agent:<slug>" (never a room id) is that agent's lock for
+// contacts' posts.
 func (b *Broker) roomLock(room string) *sync.Mutex {
 	m, _ := b.chatLocks.LoadOrStore(room, &sync.Mutex{})
 	return m.(*sync.Mutex)
-}
-
-// textReason is the refusal word for text msgstore.CheckText refuses.
-func textReason(text string) string {
-	switch {
-	case !utf8.ValidString(text):
-		return ReasonChatBadText
-	case strings.TrimSpace(text) == "":
-		return ReasonChatEmpty
-	case utf8.RuneCountInString(text) > msgstore.MaxText:
-		return ReasonChatTooLong
-	}
-	return ReasonChatBadText
 }
 
 // handleOperatorChatSend records a person's post, answers, and only then
@@ -297,8 +303,7 @@ func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) 
 	}
 	login := rooms.User(req.Login).Name
 	tier := b.rooms.Tier(login)
-	if err := msgstore.CheckText(req.Text, msgstore.MaxText); err != nil {
-		reason := textReason(req.Text)
+	if reason := msgstore.TextReason(req.Text, msgstore.MaxText); reason != "" {
 		b.audit("chat", actor, "deny", "send->"+slug+": "+reason)
 		refuse(w, reason, "the text is refused: "+reason, http.StatusBadRequest)
 		return
@@ -478,12 +483,7 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	room, _, slug, ok := b.chatRoom(req.Login, req.Agent, req.Reader, rooms.Post)
-	if ok && req.Reader != "" && rooms.User(req.Reader) != rooms.User(req.Login) {
-		// Post in a room is a member's right, and a dm: room has one
-		// person: a different reader passing May would be a table bug.
-		ok = false
-	}
+	room, _, slug, ok := b.chatRoom(req.Login, req.Agent, "", rooms.Post)
 	if !ok {
 		b.chatRefuseRoom(w, actor, "read "+boundedLogin(req.Agent))
 		return

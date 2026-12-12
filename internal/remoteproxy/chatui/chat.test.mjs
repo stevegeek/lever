@@ -757,7 +757,7 @@ test('send: a fault keeps the draft and its key; a refusal says not sent', async
     [{ status: 504, body: '' }, UNCLEAR],
     [{ redirect: true }, UNCLEAR],
     [{ status: 400, body: { error: { message: 'too long' } } }, /^Not sent: too long \(HTTP 400\)$/],
-    [{ status: 403, body: { error: 'forbidden' } }, /^Not sent: you may not message this agent$/],
+    [{ status: 403, body: { error: 'not-allowed' } }, /^Not sent: you may not message this agent$/],
     [{ status: 409, body: { error: 'not-fresh' } }, /^Not sent: it must restart before it takes messages; ask the manager$/],
     [{ status: 409, body: { error: 'key-reused' } }, /^Not sent: the page sent two messages under one key; press Send again$/],
     [{ status: 429, body: { error: { message: 'slow down' } } }, /^Not sent: slow down \(HTTP 429\)$/],
@@ -1491,6 +1491,29 @@ test('wake: an earlier unclear send keeps its key through a wake', async () => {
   assert.equal(env.els.text.value, '');
 });
 
+test('wake: a refused post under the key the wake recorded drops that key', async () => {
+  let state = 'suspended';
+  const env = await load(hubWith({
+    agents: () => roster([A('w1', { state })]),
+    wake: () => {
+      state = 'running';
+      return { status: 202, body: {} };
+    },
+    post: () => ({ status: 400, body: { error: 'bad-text' } }),
+  }), { store: { 'lever-chat-open': 'w1' } });
+  await type(env, 'hello');
+  env.els.composer.dispatch('submit');
+  await tick(5);
+  const record = JSON.parse(env.store['lever-chat-unsent:w1']);
+  await env.runTimers(3000);
+  await tick(5);
+  assert.equal(sends(env).length, 1);
+  assert.equal(sends(env)[0].body.key, record.key, 'posted under the key the wake recorded');
+  assert.equal(env.store['lever-chat-unsent:w1'], undefined, 'no earlier attempt posted it: not kept as reused');
+  assert.equal(env.els.error.textContent, 'Not sent: the message holds an invisible or control character');
+  assert.equal(env.els.text.value, 'hello', 'the draft stays');
+});
+
 test('wake: a 409 not-running to an agent the list called running goes to the wake path, then posts under the same key', async () => {
   let state = 'running';
   let posts = 0;
@@ -1643,6 +1666,28 @@ test('Load earlier reads before the oldest row', async () => {
   assert.equal(env.count('GET', `${TPATH}?limit=50&before=t2`), 1);
   assert.equal(env.rows().length, 2);
   assert.equal(env.els.older.hidden, true);
+});
+
+test('a transcript refresh that finds more than a page of new rows restarts from it, leaving no hole', async () => {
+  let page = [T(1, 'agent', 'old')];
+  let cursor = '';
+  const env = await load(hubWith({ contacts: CONTACTS, transcript: () => ({ status: 200, body: { nextCursor: cursor, messages: page } }) }));
+  await env.clickContact(0);
+  await env.clickContactAgent(0, 0);
+  assert.equal(env.rows().length, 1);
+  assert.equal(env.els.older.hidden, true);
+  page = Array.from({ length: 50 }, (_, i) => T(100 + i, 'agent', `new ${i}`));
+  cursor = 't100';
+  env.els.refresh.dispatch('click');
+  await tick(5);
+  assert.equal(env.rows().length, 50, 'the old row is dropped, not shown across a gap');
+  assert.ok(env.rows().every((r) => !r.endsWith('/ old')));
+  assert.equal(env.els.older.hidden, false, 'Load earlier reads the rows between');
+  // A refresh that overlaps what is held merges as before.
+  page = [T(149, 'agent', 'new 49'), T(150, 'agent', 'newest')];
+  env.els.refresh.dispatch('click');
+  await tick(5);
+  assert.equal(env.rows().length, 51);
 });
 
 test('a transcript opened while another is still being read is read when that read ends', async () => {

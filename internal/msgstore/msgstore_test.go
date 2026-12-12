@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -318,10 +319,10 @@ func TestUnread(t *testing.T) {
 // TestUnreadCap: the count stops at 99.
 func TestUnreadCap(t *testing.T) {
 	s := open(t)
-	for i := range maxUnread + 21 {
+	for i := range MaxUnread + 21 {
 		add(t, s, roomA, api, fmt.Sprintf("m%d", i))
 	}
-	if sum, _ := s.Summary(roomA, op); sum.Unread != maxUnread || len(sum.OtherSinceOwn) != maxUnread+21 {
+	if sum, _ := s.Summary(roomA, op); sum.Unread != MaxUnread || len(sum.OtherSinceOwn) != MaxUnread+21 {
 		t.Fatalf("unread = %d, since own %d", sum.Unread, len(sum.OtherSinceOwn))
 	}
 }
@@ -907,9 +908,9 @@ func TestFailPending(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(s.dir, strings.Repeat("0", 32)), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	n, err := must(Open(s.dir)).FailPending(t0.Add(time.Minute))
-	if err != nil || n != 2 {
-		t.Fatalf("FailPending = %d, %v", n, err)
+	n, failed, err := must(Open(s.dir)).FailPending(t0.Add(time.Minute), nil)
+	if err != nil || n != 2 || failed != nil {
+		t.Fatalf("FailPending = %d, %v, %v", n, failed, err)
 	}
 	r := must(Open(s.dir))
 	want := map[string]string{oldA.ID: DeliveryFailed, oldB.ID: DeliveryFailed, okA.ID: DeliveryOK, newA.ID: DeliveryPending}
@@ -921,7 +922,7 @@ func TestFailPending(t *testing.T) {
 			}
 		}
 	}
-	if n, err := r.FailPending(t0.Add(time.Minute)); err != nil || n != 0 {
+	if n, _, err := r.FailPending(t0.Add(time.Minute), nil); err != nil || n != 0 {
 		t.Fatalf("second sweep = %d, %v", n, err)
 	}
 	// A room file that names another room is an error, and the rest are
@@ -929,10 +930,25 @@ func TestFailPending(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, strings.Repeat("0", 32), "room"), []byte(roomA+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.FailPending(t0.Add(2 * time.Hour)); err == nil {
-		t.Fatal("a misplaced room file was not reported")
+	bad := strings.Repeat("0", 32)
+	_, failed, err = r.FailPending(t0.Add(2*time.Hour), nil)
+	if err == nil || !slices.Equal(failed, []string{bad}) {
+		t.Fatalf("a misplaced room file was not reported: %v, %v", failed, err)
 	}
 	if ms, _, _ := r.History(roomA, "", 0); ms[len(ms)-1].Delivery != DeliveryFailed {
 		t.Fatalf("the sweep stopped at the bad room: %+v", ms[len(ms)-1])
+	}
+	// A retry sweeps only the rooms that failed: a post pending elsewhere
+	// is not touched, and a fixed room finishes.
+	r.now = func() time.Time { return t0.Add(time.Hour) }
+	other, _ := r.Add(Message{Room: roomB, From: op, Text: "after", Key: "b2"})
+	if err := os.RemoveAll(filepath.Join(s.dir, bad)); err != nil {
+		t.Fatal(err)
+	}
+	if n, failed, err := r.FailPending(t0.Add(2*time.Hour), failed); err != nil || n != 0 || failed != nil {
+		t.Fatalf("retry = %d, %v, %v", n, failed, err)
+	}
+	if m, _, _ := r.ByKey(roomB, "b2"); m.ID != other.ID || m.Delivery != DeliveryPending {
+		t.Fatalf("the retry swept a room that had not failed: %+v", m)
 	}
 }

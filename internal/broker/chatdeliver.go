@@ -37,7 +37,7 @@ type webQueues struct {
 	pending  map[string][]webDelivery // agent slug -> posts in store order
 	inflight map[string]webDelivery   // agent slug -> the post being delivered now
 	draining map[string]bool
-	jobs     sync.WaitGroup // the drainers running, for tests and shutdown
+	jobs     sync.WaitGroup // the drainers running, for tests
 }
 
 // full is fullLocked under the queue's lock: the send route asks it before
@@ -130,7 +130,7 @@ func (b *Broker) drainWeb(slug string) {
 		q.mu.Unlock()
 		// The room was allowed when the post was stored; ask again just
 		// before the paste, since a room can close (a sealed or removed
-		// agent) and a login's tier can change while the post waits.
+		// agent) while the post waits.
 		if why := b.webStillAllowed(d); why != "" {
 			b.audit("chat", d.e.Recipient, "deny", "deliver "+d.m.ID+": "+why, "delivery", msgstore.DeliveryFailed)
 			b.setWebDelivery(d.m, msgstore.DeliveryFailed)
@@ -149,7 +149,8 @@ func (b *Broker) drainWeb(slug string) {
 }
 
 // webStillAllowed is "" when the post's login may still post in its room
-// with d.slug at the tier it posted at, else why not.
+// with d.slug, else why not. The rooms table, and so a login's tier, is
+// fixed while the broker runs; the agent's identity is not.
 func (b *Broker) webStillAllowed(d webDelivery) string {
 	login, ok := strings.CutPrefix(d.m.From, "user:")
 	if !ok {
@@ -158,9 +159,6 @@ func (b *Broker) webStillAllowed(d webDelivery) string {
 	room, _, _, ok := b.chatRoom(login, d.slug, "", rooms.Post)
 	if !ok || room != d.m.Room {
 		return "the room is gone, or the login may no longer post in it"
-	}
-	if b.rooms.Tier(login) != d.m.Tier {
-		return "the login's tier changed"
 	}
 	return ""
 }

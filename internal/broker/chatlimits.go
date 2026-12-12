@@ -17,8 +17,8 @@ import (
 // Bytes are counted as JSON carries the text (jsonSize), since that is what
 // the store and the sent ledger write.
 const (
-	// webPostsPerHour and webPostBytesPerHour bound one login's web posts,
-	// to all its agents together, over the last hour. A contact's
+	// webOperatorPosts... and webContactPosts... bound one login's web
+	// posts, to all its agents together, over the last hour, by its tier. A contact's
 	// budget keeps its posts far inside its sent-ledger file
 	// (sentledger.RotateCap, 1 MiB per agent and login) and its room.
 	webOperatorPostsPerHour     = 240
@@ -61,7 +61,8 @@ type budgetUse struct {
 
 // take counts one use of n bytes by key at now, and reports true, when it
 // keeps key within maxUses uses and maxBytes bytes in the last hour
-// (maxUses 0: no count limit). Otherwise it counts nothing.
+// (maxUses 0: no count limit; maxBytes 0: no byte limit). Otherwise it
+// counts nothing.
 func (h *hourBudget) take(key string, now time.Time, n, maxUses, maxBytes int) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -70,7 +71,7 @@ func (h *hourBudget) take(key string, now time.Time, n, maxUses, maxBytes int) b
 	for _, u := range list {
 		total += u.n
 	}
-	if (maxUses > 0 && len(list)+1 > maxUses) || total > maxBytes {
+	if !withinBudget(len(list)+1, total, maxUses, maxBytes) {
 		return false
 	}
 	if h.uses == nil {
@@ -89,7 +90,12 @@ func (h *hourBudget) fits(key string, now time.Time, n, maxUses, maxBytes int) b
 	for _, u := range list {
 		total += u.n
 	}
-	return !(maxUses > 0 && len(list)+1 > maxUses) && total <= maxBytes
+	return withinBudget(len(list)+1, total, maxUses, maxBytes)
+}
+
+// withinBudget is whether uses and bytes keep to the limits (0: none).
+func withinBudget(uses, bytes, maxUses, maxBytes int) bool {
+	return (maxUses == 0 || uses <= maxUses) && (maxBytes == 0 || bytes <= maxBytes)
 }
 
 func (h *hourBudget) pruneLocked(key string, now time.Time) []budgetUse {

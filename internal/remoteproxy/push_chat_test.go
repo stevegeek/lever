@@ -401,6 +401,17 @@ func (e *runEnv) waitMark(t *testing.T, login, agent, id string) {
 	eventually(t, "mark "+id, func() bool { m, ok := e.p.store.Mark(login, agent); return ok && m.ID == id })
 }
 
+// sentinel sends chatOp a read of w2 (n seconds after now, so each is
+// newer) and waits for its mark. Events reach the scheduler in order, and
+// its checks run in name order, so any check an earlier event for w1 caused
+// has run by then: a test asserts that nothing happened without a sleep.
+func (e *runEnv) sentinel(t *testing.T, id string, n int) {
+	t.Helper()
+	e.chat.setSummary(chatOp, "w2", ChatAgentSummary{LastOther: time.Now().Add(time.Duration(n) * time.Second), LastID: id})
+	e.chat.events <- ChatEvent{Kind: ChatEventRead, Login: chatOp, Agent: "w2", ID: id}
+	e.waitMark(t, chatOp, "w2", id)
+}
+
 // A message event from an agent pushes once; one from the person never.
 func TestRunPushesOnAnAgentMessageEvent(t *testing.T) {
 	e := startRun(t, func(e *runEnv) { e.p.store.Add(chatOp, sub("op")) })
@@ -408,14 +419,14 @@ func TestRunPushesOnAnAgentMessageEvent(t *testing.T) {
 	e.chat.setSummary(chatOp, "w1", unread("m2", time.Now()))
 	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: "c@x", Agent: "w1", ID: "m2", FromAgent: true} // another login's
 	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: chatOp, Agent: "w1", ID: "m2"}                 // the person's own
-	time.Sleep(150 * time.Millisecond)
+	e.sentinel(t, "s1", 1)
 	if n := len(e.fs.all()); n != 0 {
 		t.Fatalf("%d pushes for an event that was not an agent's message to this login", n)
 	}
 	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: chatOp, Agent: "w1", ID: "m2", FromAgent: true}
 	eventually(t, "the push", func() bool { return len(e.fs.all()) == 1 })
 	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: chatOp, Agent: "w1", ID: "m2", FromAgent: true}
-	time.Sleep(150 * time.Millisecond)
+	e.sentinel(t, "s2", 2)
 	if n := len(e.fs.all()); n != 1 {
 		t.Fatalf("%d pushes for one message", n)
 	}

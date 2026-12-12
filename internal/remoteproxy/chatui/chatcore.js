@@ -27,6 +27,13 @@ export function pageMore(body) {
   return !!body && typeof body === 'object' && body.more === true;
 }
 
+// pageRestarts: the newest page, read again, is full and holds no id an
+// earlier read gave (held: a Map or Set by id), so more than a page arrived
+// unseen. The reader restarts from it rather than show a hole.
+export function pageRestarts(items, held, page) {
+  return items.length >= page && !items.some((m) => held.has(m.id));
+}
+
 export function historyPath(name, before, limit) {
   const q = new URLSearchParams({ limit: String(limit) });
   if (before) q.set('before', before);
@@ -94,8 +101,10 @@ const SEND_WORDS = {
   'not-fresh': 'it must restart before it takes messages; ask the manager',
   'key-reused': 'the page sent two messages under one key; press Send again',
   'not-allowed': 'you may not message this agent',
-  forbidden: 'you may not message this agent',
   'too-long': 'the message is too long',
+  'bad-text': 'the message holds an invisible or control character',
+  empty: 'the message is empty',
+  'bad-key': 'the page sent a malformed message key; reload the page',
   rate: 'you have sent too many messages this hour; wait a while',
   busy: 'the agent has too many of your messages waiting; try again shortly',
   'bad-request': 'the message was not understood',
@@ -406,8 +415,10 @@ export function transcriptCursor(body) {
   return body && typeof body === 'object' ? str(body.nextCursor) : '';
 }
 
+export const TRANSCRIPT_PAGE = 50; // rows per transcript request
+
 export function transcriptPath(login, name, cursor) {
-  const q = new URLSearchParams({ limit: '50' });
+  const q = new URLSearchParams({ limit: String(TRANSCRIPT_PAGE) });
   if (cursor) q.set('before', cursor);
   return `/lever/api/contacts/${encodeURIComponent(login)}/agents/${encodeURIComponent(name)}/messages?${q}`;
 }

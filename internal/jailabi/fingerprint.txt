@@ -2,7 +2,7 @@
 # After changing in-jail code: bump JailABI in jailabi.go, then run
 #   go test ./internal/jailabi -run TestJailFingerprint -update
 jail_abi 25
-sha256 3819f6dbef2a2b9504b107291c542b678fea83d2566e1169b299f16ce1cc6c7e
+sha256 db6ced74aee9e6228264b9f9e71541161a04e425c5f48e0c04550cd8568f6ac1
 # hashed: go.mod's go 1.26.9, the files cmd/lever-agent/scionhook/pre-start, cmd/lever-agent/scionhook/toolshell, image/lever-claude/Dockerfile,
 # the external modules
 #   github.com/dustin/go-humanize@v1.0.1

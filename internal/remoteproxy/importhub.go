@@ -22,7 +22,10 @@ import (
 //   - the DM is read with the login's own hub session, GET only;
 //   - a row becomes the person's or the agent's by the hub's sender and
 //     sender id; every other row is dropped;
-//   - the newest importRows rows, at most importBytes, are sent;
+//   - the hub is read newest page first until importRows rows or
+//     importBytes of text are read, and at most importBytes of the newest
+//     are sent, within the broker's body limit; the broker keeps the
+//     newest chatImportRows rows and the store the newest bytes;
 //   - any hub fault imports nothing for that room and leaves no mark, so the
 //     next start tries again.
 //
@@ -275,7 +278,8 @@ func importRow(r hubRow, uid, agentID string) (ChatMessage, bool) {
 }
 
 // readDM reads the DM of this session's user with the agent agentID, newest
-// page first, and returns its newest rows, oldest first, within the limits.
+// page first, and returns the newest rows it read, oldest first, within
+// the body limit.
 func (s *importSession) readDM(ctx context.Context, agentID string) ([]ChatMessage, error) {
 	key := "dm:agent:" + agentID + ":user:" + s.uid
 	base := "/api/v1/chat/conversations/" + url.PathEscape(key) + "/messages"
@@ -315,7 +319,7 @@ func (s *importSession) readDM(ctx context.Context, agentID string) ([]ChatMessa
 			return nil, errors.New("hub history: an unusable cursor")
 		}
 	}
-	return newestRows(out), nil
+	return fitBody(out), nil
 }
 
 // rowSize is a row's text as JSON carries it, so the import's body stays
@@ -325,13 +329,12 @@ func rowSize(m ChatMessage) int {
 	return len(b)
 }
 
-// newestRows sorts rows oldest first and keeps the newest importRows whose
-// text, as JSON carries it, fits importBytes.
-func newestRows(rows []ChatMessage) []ChatMessage {
+// fitBody sorts rows oldest first and keeps the newest whose text, as JSON
+// carries it, fits importBytes: the last page read can overshoot, and the
+// broker refuses a body past its limit. The row cap is the broker's
+// (chatImportRows), the byte cap of what is kept the store's.
+func fitBody(rows []ChatMessage) []ChatMessage {
 	slices.SortStableFunc(rows, func(a, b ChatMessage) int { return a.Time.Compare(b.Time) })
-	if len(rows) > importRows {
-		rows = rows[len(rows)-importRows:]
-	}
 	first, size := len(rows), 0
 	for first > 0 && size+rowSize(rows[first-1]) <= importBytes {
 		first--

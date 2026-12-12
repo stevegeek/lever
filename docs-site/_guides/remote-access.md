@@ -799,7 +799,7 @@ agents together; a contact at most 30 times and 256 KiB. One login holds at most
 agent's delivery queue (a contact 8, all contacts together 32 of its 64), so a contact flooding a
 busy agent cannot make an operator's post fail. A post past a limit is refused with 429 and stored
 nowhere. Just before the broker puts a post in the pane it asks the rooms table again: a post whose
-room closed, or whose login's tier changed, while it waited is marked failed and not delivered.
+room closed while it waited (a sealed or removed agent) is marked failed and not delivered.
 An agent's `chat_send` text to one person is bounded too: 512 KiB an hour per room with an
 operator, 128 KiB with a contact, so no agent can push a room's history out of the store.
 
@@ -896,7 +896,8 @@ post you sent shows one of three marks:
 - **failed**: shows "not delivered". The post stays in the chat; send it again if it still
   matters. The delivery queue is in memory, so when the broker starts it marks failed every post
   an earlier broker left pending; sending one of them again with the same key answers with its
-  failed record.
+  failed record. The sweep runs in the background: a chat whose record cannot be read is tried
+  again every minute, and chat keeps answering meanwhile.
 
 A network fault or a server error keeps your draft and its idempotency key, so sending again
 cannot store the post twice.
@@ -1283,7 +1284,7 @@ Limits:
   at most `agent_messages.max_chars` characters.
 - **Refusals** are fixed words: `not-allowed` (the same for an unknown login, a login with no
   chat with this agent, and a sealed agent), `limit` (with `next_allowed_at`), `rate`,
-  `too-long`, `empty`, `bad-text` (control characters), `unavailable`. The broker audit names the
+  `too-long`, `empty`, `bad-text` (an invisible or control character), `unavailable`. The broker audit names the
   login, the agent, the id, the length and the decision, never the text.
 
 With `remote.agent_messages.enabled: true` an agent may also start a message to a contact without
@@ -1310,7 +1311,7 @@ commit, and the `agent messages` row of `lever doctor` fails or warns as it can 
   contact has not answered yet, each one at least `follow_up_after` after the one before; a
   message from the contact resets the count. The default, `2`, is one message and one reminder.
   `manager.agent_messages.max_open` or `workers[].agent_messages.max_open` sets it for one agent.
-  The agent's `contacts` tool reports `max_open`, how many are `open`, and `next_allowed_at` while
+  The agent's `contacts` tool reports `max_open`, how many are `open` (absent when none), and `next_allowed_at` while
   it waits for the spacing. The broker counts from its message store.
 - **No history import.** A contact with this on gets no [history from the hub](#history-from-the-hub).
 - **Turning it on (or off).** Run `lever init` first, then `lever apply`: `init` rewrites both

@@ -494,10 +494,14 @@ func TestChatEventsOnlyTheLoginsOwn(t *testing.T) {
 	if l := nextLine(t, op, "operator data"); l != `data: {"agent":"w2"}` {
 		t.Fatalf("operator got %q: another login's event", l)
 	}
-	select {
-	case l := <-c:
+	// A sentinel for the contact, sent after the operator's event: the
+	// stream is in order, so another login's event would come first.
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Login: "c@x", Agent: "w1", ID: "m3", FromAgent: true}
+	if l := nextLine(t, c, "contact sentinel"); l != "event: update" {
+		t.Fatalf("contact got %q", l)
+	}
+	if l := nextLine(t, c, "contact sentinel data"); l != `data: {"agent":"w1"}` {
 		t.Fatalf("the contact got another login's event: %q", l)
-	case <-time.After(100 * time.Millisecond):
 	}
 }
 

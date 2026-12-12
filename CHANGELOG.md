@@ -73,13 +73,14 @@ version bump moves the block under the new version heading.
 - **Web post limits.** A login may post 240 times and 2 MiB an hour (a contact 30 times and
   256 KiB), and holds at most 32 of an agent's 64 delivery places (a contact 8, contacts together
   32). Past a limit a post answers 429 (`rate` or `busy`) and is not stored. A post is checked
-  against the rooms table again just before delivery; one whose room closed or whose login's tier
-  changed is marked failed. A post an earlier broker left pending is marked failed when the broker
-  starts. `chat_send` text is bounded to 512 KiB an hour per room with an operator (128 KiB with a
+  against the rooms table again just before delivery; one whose room closed is marked failed. A
+  post an earlier broker left pending is marked failed by a sweep the broker starts in the
+  background; a chat that cannot be swept is tried again every minute, and never holds up chat. `chat_send` text is bounded to 512 KiB an hour per room with an operator (128 KiB with a
   contact); past it the answer is `rate`.
 - **Hidden characters.** Chat text with any Unicode format character (except the joiners U+200C
   and U+200D), a tag character (emoji tag sequences included), the soft hyphen or a Hangul filler
-  is refused as `bad-text`. Marker neutralising also catches format characters inside `lever`.
+  is refused as `bad-text`; the chat page says the message holds an invisible or control
+  character. Marker neutralising also catches format characters inside `lever`.
 - **Skills: no marker fallback.** An agent image without the verify tool treats every message as
   data; the skills no longer read first-line markers or count an unmarked message as the
   manager's.

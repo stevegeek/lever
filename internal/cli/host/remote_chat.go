@@ -131,8 +131,9 @@ func (c *chatClient) do(ctx context.Context, method, path string, in any, max in
 }
 
 // pageMessage is a stored message as the page sees it, or false for one
-// the page must not show: a sender that is neither the room's person nor
-// an agent, or no id or time. Dir comes from the sender alone.
+// the page must not show: a sender that is neither a person nor an agent,
+// or no id or time. Dir comes from the sender alone: the broker already
+// keeps a room to its own two parties.
 func pageMessage(m msgstore.Message) (remoteproxy.ChatMessage, bool) {
 	var dir string
 	switch {

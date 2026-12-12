@@ -78,12 +78,13 @@ const (
 	maxRoom = 400
 	// maxHistory is the largest History page.
 	maxHistory = 200
-	// maxUnread caps Summary.Unread; the page shows "99+" past it.
-	maxUnread = 99
 	// subBuffer is how many events a slow subscriber may fall behind before
 	// the store drops it; its reader then reconnects and reads again.
 	subBuffer = 64
 )
+
+// MaxUnread caps Summary.Unread; the page shows "99+" past it.
+const MaxUnread = 99
 
 // rotateCap is the size at which log.jsonl moves to log.jsonl.1. Reads take
 // both, so a room keeps between one and two caps. A variable so tests can
@@ -194,9 +195,9 @@ func NewID() (string, error) {
 
 // CheckText refuses text the store will not record: empty or white space
 // only, more than max characters (or max itself out of 1..MaxText), invalid
-// UTF-8, a control character other than newline and tab, or a hidden
-// character (see hidden). The error wraps
-// ErrInvalid. Text is refused, never cut.
+// UTF-8, a control character other than newline and tab, or an invisible
+// character (see hidden). The error wraps ErrInvalid. Text is refused,
+// never cut.
 func CheckText(text string, max int) error {
 	if max < 1 || max > MaxText {
 		return fmt.Errorf("%w: the text limit %d is not in 1..%d", ErrInvalid, max, MaxText)
@@ -206,7 +207,7 @@ func CheckText(text string, max int) error {
 	}
 	for _, r := range text {
 		if r != '\n' && r != '\t' && unicode.IsControl(r) || hidden(r) {
-			return fmt.Errorf("%w: text holds a control character", ErrInvalid)
+			return fmt.Errorf("%w: text holds an invisible or control character", ErrInvalid)
 		}
 	}
 	if strings.TrimSpace(text) == "" {
@@ -218,24 +219,45 @@ func CheckText(text string, max int) error {
 	return nil
 }
 
+// The words TextReason answers with; the broker's routes and tools refuse
+// text with them.
+const (
+	ReasonBadText = "bad-text" // invalid UTF-8, or an invisible or control character
+	ReasonEmpty   = "empty"    // empty or white space only
+	ReasonTooLong = "too-long" // over the limit
+)
+
+// TextReason is "" for text CheckText(text, max) accepts, else the word
+// for why it refuses it.
+func TextReason(text string, max int) string {
+	if CheckText(text, max) == nil {
+		return ""
+	}
+	switch {
+	case !utf8.ValidString(text):
+		return ReasonBadText
+	case strings.TrimSpace(text) == "":
+		return ReasonEmpty
+	case utf8.RuneCountInString(text) > max:
+		return ReasonTooLong
+	}
+	return ReasonBadText
+}
+
 // hidden reports the characters that are not control characters but still
 // make text read differently from what it holds: every format character
 // (Unicode category Cf: bidi embeddings, overrides, isolates and marks, the
 // zero-width space, the word joiner and the invisible operators, the soft
-// hyphen, the byte order mark), the tag characters U+E0000 to U+E007F (an
-// emoji tag sequence is refused too), the line and paragraph separators (a
-// line break the page and a pane treat differently) and the Hangul fillers,
-// which draw as blank. The joiners U+200C and U+200D stay allowed, since
-// emoji and several scripts need them.
+// hyphen, the byte order mark and the tag characters, so an emoji tag
+// sequence is refused too), the line and paragraph separators (a line break
+// the page and a pane treat differently) and the Hangul fillers, which draw
+// as blank. The joiners U+200C and U+200D stay allowed, since emoji and
+// several scripts need them.
 func hidden(r rune) bool {
 	switch {
 	case r == 0x200C, r == 0x200D:
 		return false
 	case unicode.Is(unicode.Cf, r),
-		r >= 0xE0000 && r <= 0xE007F,
-		r >= 0x2060 && r <= 0x2064,
-		r == 0x00AD, r == 0x061C, r == 0x200B, r == 0xFEFF,
-		r >= 0x200E && r <= 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069,
 		r == 0x2028, r == 0x2029,
 		r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0:
 		return true
@@ -743,22 +765,38 @@ func (s *Store) setDelivery(room, id, state string, onlyPending bool) (done bool
 }
 
 // FailPending marks failed every post still pending that was written
-// before before, in every room of the store, and returns how many it
+// before before, in the rooms of the store, and returns how many it
 // marked. The broker calls it when it starts: its delivery queue is in
 // memory, so a post an earlier broker left pending will never be
 // delivered, and the page must not show it as on its way. A post marked ok
-// or failed meanwhile is left as it is. A room or a post that cannot be
-// read or written is skipped and named in the error; the others are still
-// swept, and a later call may finish the job.
-func (s *Store) FailPending(before time.Time) (int, error) {
+// or failed meanwhile is left as it is.
+//
+// dirs names the room directories to sweep, as an earlier call returned
+// them; nil sweeps every room. A room or a post that cannot be read or
+// written is skipped and named in the error, and its directory is in
+// failed, so a later call can sweep only those; the others are still
+// swept. When the store directory itself cannot be read, failed is dirs.
+func (s *Store) FailPending(before time.Time, dirs []string) (n int, failed []string, err error) {
 	if err := hostledger.CheckDir(s.dir, label); err != nil {
-		return 0, err
+		return 0, dirs, err
 	}
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		return 0, fmt.Errorf("%s: %w", label, err)
+	var entries []os.DirEntry
+	if dirs == nil {
+		if entries, err = os.ReadDir(s.dir); err != nil {
+			return 0, dirs, fmt.Errorf("%s: %w", label, err)
+		}
+	} else {
+		for _, d := range dirs {
+			fi, err := os.Lstat(filepath.Join(s.dir, d))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // gone: nothing left to sweep
+			}
+			if err != nil {
+				return 0, dirs, fmt.Errorf("%s: %w", label, err)
+			}
+			entries = append(entries, fs.FileInfoToDirEntry(fi))
+		}
 	}
-	n := 0
 	var errs []error
 	for _, e := range entries {
 		if !e.IsDir() || !roomDirRE.MatchString(e.Name()) {
@@ -766,7 +804,7 @@ func (s *Store) FailPending(before time.Time) (int, error) {
 		}
 		room, err := s.roomOf(filepath.Join(s.dir, e.Name()))
 		if err != nil {
-			errs = append(errs, err)
+			errs, failed = append(errs, err), append(failed, e.Name())
 			continue
 		}
 		if room == "" {
@@ -784,21 +822,25 @@ func (s *Store) FailPending(before time.Time) (int, error) {
 		}
 		s.mu.Unlock()
 		if err != nil {
-			errs = append(errs, err)
+			errs, failed = append(errs, err), append(failed, e.Name())
 			continue
 		}
+		bad := false
 		for _, id := range ids {
 			done, err := s.setDelivery(room, id, DeliveryFailed, true)
 			if err != nil {
-				errs = append(errs, err)
+				errs, bad = append(errs, err), true
 				continue
 			}
 			if done {
 				n++
 			}
 		}
+		if bad {
+			failed = append(failed, e.Name())
+		}
 	}
-	return n, errors.Join(errs...)
+	return n, failed, errors.Join(errs...)
 }
 
 // roomDirRE is the name of a room's directory (roomDir).
@@ -916,7 +958,7 @@ func (s *Store) Summary(room, reader string) (Summary, error) {
 		}
 		sum.LastOther = &Stamp{ID: m.ID, Time: m.Time}
 		sum.OtherSinceOwn = append(sum.OtherSinceOwn, m.Time)
-		if i > mark && sum.Unread < maxUnread {
+		if i > mark && sum.Unread < MaxUnread {
 			sum.Unread++
 		}
 	}

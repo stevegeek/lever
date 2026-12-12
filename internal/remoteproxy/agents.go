@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 // The chat page's agent list (GET /lever/api/agents), built per login from
@@ -197,7 +198,7 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown 
 		}
 		if sum, ok := chats[name]; ok {
 			e.CanMessage = true
-			n := min(max(sum.Unread, 0), maxUnread)
+			n := min(max(sum.Unread, 0), msgstore.MaxUnread)
 			e.Unread = &n
 		}
 		if op && found && rec.ID != "" && e.State != "unknown" {
@@ -255,9 +256,6 @@ func contactFresh(state, name string, fresh func(string) error) bool {
 
 // errBadUserID: a hub record names an id that cannot be a path segment.
 var errBadUserID = errors.New("the hub named an unusable id")
-
-// maxUnread caps the count the page shows.
-const maxUnread = 99
 
 // chatSummaryWait bounds the summary read for one agent list.
 const chatSummaryWait = 5 * time.Second

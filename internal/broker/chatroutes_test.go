@@ -83,9 +83,14 @@ func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 		o(&cfg)
 	}
 	f.b = New(cfg)
-	// Every delivery writes the store: wait for it before the temporary
-	// directory goes (registered after TempDir, so it runs first).
-	t.Cleanup(f.settle)
+	// Every delivery and the pending sweep write the store: wait for them
+	// before the temporary directory goes (registered after TempDir, so it
+	// runs first).
+	t.Cleanup(func() {
+		f.settle()
+		close(f.b.sweepStop)
+		f.b.sweepJob.Wait()
+	})
 	return f
 }
 
@@ -521,17 +526,14 @@ func TestChatHistoryAndReadMarks(t *testing.T) {
 	if _, code := f.history(t, contactLogin, opLogin, "scratch"); code != http.StatusForbidden {
 		t.Errorf("contact reading the operator's room: %d", code)
 	}
-	read := func(login, reader, id string) int {
-		raw, _ := json.Marshal(ChatReadRequest{Login: login, Agent: "scratch", ID: id, Reader: reader})
+	read := func(login, id string) int {
+		raw, _ := json.Marshal(ChatReadRequest{Login: login, Agent: "scratch", ID: id})
 		return callOperator(t, f.b, http.MethodPost, PathOperatorChatRead, string(raw)).Code
 	}
-	if code := read(contactLogin, opLogin, agentMsg.ID); code != http.StatusForbidden {
-		t.Fatalf("operator moving the contact's mark: %d", code)
-	}
-	if code := read(contactLogin, "", strings.Repeat("a", 32)); code != http.StatusBadRequest {
+	if code := read(contactLogin, strings.Repeat("a", 32)); code != http.StatusBadRequest {
 		t.Fatalf("unknown id: %d", code)
 	}
-	if code := read(contactLogin, "", agentMsg.ID); code != http.StatusNoContent {
+	if code := read(contactLogin, agentMsg.ID); code != http.StatusNoContent {
 		t.Fatalf("own mark: %d", code)
 	}
 	if h, _ := f.history(t, opLogin, contactLogin, "scratch"); h.Read != agentMsg.ID || len(h.Unread) != 0 {
@@ -867,53 +869,62 @@ func TestWebQueueShares(t *testing.T) {
 	}
 }
 
-// A sweep that fails somewhere still sweeps the other rooms, and is tried
-// again (after sweepRetry) until one finishes.
-func TestChatStoreSweepRetries(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "msgstore")
-	st, err := msgstore.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+// A sweep that fails somewhere still sweeps the other rooms, and while a
+// room stays bad and the sweep waits to retry it, chat still answers.
+func TestChatStoreSweepRoomStaysBad(t *testing.T) {
 	room := rooms.DM("scratch", opLogin)
-	old, err := st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "old", Tier: rooms.TierOperator, Key: "k1",
-		Time: time.Now().Add(-time.Hour)})
+	var old msgstore.Message
+	f := chatBroker(t, func(c *Config) {
+		st, err := msgstore.Open(c.Chat.StoreDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if old, err = st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "old", Tier: rooms.TierOperator, Key: "k1",
+			Time: time.Now().Add(-time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		// A directory whose room file names a room another holds: the
+		// sweep fails on it every time.
+		bad := filepath.Join(c.Chat.StoreDir, strings.Repeat("0", 32))
+		if err := os.Mkdir(bad, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bad, "room"), []byte(room+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	st, err := f.b.store.get()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bad := filepath.Join(dir, strings.Repeat("0", 32))
-	if err := os.Mkdir(bad, 0o700); err != nil {
-		t.Fatal(err)
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if m, _, _ := st.ByKey(room, "k1"); m.ID == old.ID && m.Delivery == msgstore.DeliveryFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the good room was not swept")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if err := os.WriteFile(filepath.Join(bad, "room"), []byte(room+"\n"), 0o600); err != nil {
-		t.Fatal(err)
+	// The sweep is waiting to retry the bad room; chat answers meanwhile.
+	done := make(chan struct{})
+	go func() { f.b.sweepJob.Wait(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("the sweep finished with a room still bad")
+	default:
 	}
-	var sweeps []error
-	cs := &chatStore{dir: dir, started: time.Now(), swept: func(_ int, err error) { sweeps = append(sweeps, err) }}
-	got, err := cs.get()
-	if err != nil {
-		t.Fatal(err)
+	rec := f.post(t, opLogin, "scratch", "still answers", "k2")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("post: %d %s", rec.Code, rec.Body)
 	}
-	if len(sweeps) != 1 || sweeps[0] == nil {
-		t.Fatalf("sweeps %v", sweeps)
+	f.settle()
+	if h, code := f.history(t, "", opLogin, "scratch"); code != http.StatusOK || len(h.Messages) != 2 {
+		t.Fatalf("history: %d %+v", code, h)
 	}
-	if m, _, _ := got.ByKey(room, "k1"); m.ID != old.ID || m.Delivery != msgstore.DeliveryFailed {
-		t.Fatalf("the good room was not swept: %+v", m)
-	}
-	if _, err := cs.get(); err != nil || len(sweeps) != 1 {
-		t.Fatalf("swept again inside sweepRetry: %v %v", sweeps, err)
-	}
-	if err := os.RemoveAll(bad); err != nil {
-		t.Fatal(err)
-	}
-	cs.lastSweep = time.Now().Add(-2 * sweepRetry)
-	if _, err := cs.get(); err != nil || len(sweeps) != 2 || sweeps[1] != nil || !cs.sweptOK {
-		t.Fatalf("retry: %v %v", sweeps, err)
-	}
-	cs.lastSweep = time.Time{}
-	if _, err := cs.get(); err != nil || len(sweeps) != 2 {
-		t.Fatalf("swept after a sweep that finished: %v", sweeps)
-	}
+	close(f.b.sweepStop)
+	<-done
+	f.b.sweepStop = make(chan struct{}) // for the fixture's cleanup
 }
 
 // Security check 1: a login's posts per hour and bytes per hour are
@@ -992,44 +1003,24 @@ func TestChatDeliveryRechecksTheRoom(t *testing.T) {
 	}
 }
 
-// A login whose tier changed while its post waited is not delivered either:
-// the marker and the ledger kind carry the tier it posted at.
-func TestChatDeliveryRechecksTheTier(t *testing.T) {
-	f := chatBroker(t)
-	release, entered := f.blockFirstSend()
-	if rec := f.post(t, opLogin, "scratch", "holds the queue", "op-1"); rec.Code != http.StatusCreated {
-		t.Fatalf("first: %d", rec.Code)
-	}
-	<-entered
-	if rec := f.post(t, contactLogin, "scratch", "waits", "c-1"); rec.Code != http.StatusCreated {
-		t.Fatalf("contact: %d %s", rec.Code, rec.Body)
-	}
-	cfg := chatRooms("assistant", []string{"scratch", "worker"})
-	cfg.Operators = append(cfg.Operators, contactLogin)
-	delete(cfg.Contacts, contactLogin)
-	f.b.rooms = f.b.newRooms(cfg)
-	close(release)
-	f.settle()
-	if n := len(f.rt.sends()); n != 1 {
-		t.Fatalf("runtime saw %d messages", n)
-	}
-}
-
 // Security check 7: a post an earlier broker left pending is marked failed
-// when the store opens, and a replay of its key answers with the failed
+// by the sweep New starts, and a replay of its key answers with the failed
 // record: nothing is sent, and the page is not told it is on its way.
 func TestChatPendingFromBeforeTheStartFails(t *testing.T) {
-	f := chatBroker(t)
-	st, err := msgstore.Open(f.store)
-	if err != nil {
-		t.Fatal(err)
-	}
 	room := rooms.DM("scratch", opLogin)
-	old, err := st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "left pending", Tier: rooms.TierOperator,
-		Key: "old-1", Time: time.Now().Add(-time.Minute)})
-	if err != nil || old.Delivery != msgstore.DeliveryPending {
-		t.Fatalf("seed: %+v %v", old, err)
-	}
+	var old msgstore.Message
+	f := chatBroker(t, func(c *Config) {
+		st, err := msgstore.Open(c.Chat.StoreDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err = st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "left pending", Tier: rooms.TierOperator,
+			Key: "old-1", Time: time.Now().Add(-time.Minute)})
+		if err != nil || old.Delivery != msgstore.DeliveryPending {
+			t.Fatalf("seed: %+v %v", old, err)
+		}
+	})
+	f.b.sweepJob.Wait()
 	rec := f.post(t, opLogin, "scratch", "left pending", "old-1")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("replay: %d %s", rec.Code, rec.Body)

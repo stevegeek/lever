@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 func TestAgentState(t *testing.T) {
@@ -126,7 +127,7 @@ func TestBuildAgentsRefusesABadHubID(t *testing.T) {
 func TestBuildAgentsUnreadIsBounded(t *testing.T) {
 	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss", "w1"}}
 	got := buildAgents(v, "boss", nil, false, nil, nil, map[string]ChatAgentSummary{"boss": {Unread: 500}, "w1": {Unread: -2}})
-	if *got.Agents[0].Unread != maxUnread || *got.Agents[1].Unread != 0 {
+	if *got.Agents[0].Unread != msgstore.MaxUnread || *got.Agents[1].Unread != 0 {
 		t.Fatalf("counts %d %d", *got.Agents[0].Unread, *got.Agents[1].Unread)
 	}
 }

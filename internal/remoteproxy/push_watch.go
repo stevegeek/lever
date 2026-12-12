@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
@@ -58,8 +57,9 @@ func (p *Push) Run(ctx context.Context) {
 	// forLogin is the watcher of an event's login, matched as the broker's
 	// rooms match logins (in lower case).
 	forLogin := func(login string) *pushScheduler {
+		want := eventLogin(login)
 		for l, w := range watchers {
-			if strings.EqualFold(eventLogin(l), eventLogin(login)) {
+			if eventLogin(l) == want {
 				return w.sched
 			}
 		}

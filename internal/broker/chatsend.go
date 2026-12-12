@@ -11,8 +11,6 @@ package broker
 
 import (
 	"net/http"
-	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -42,46 +40,9 @@ const (
 // so a refusal tells an agent nothing about which logins exist.
 const notAllowedNote = "you share no web chat with that login: to must be a login from contacts()"
 
-// hourCount counts each key's sends over the last hour, in memory. A
-// restart forgets the count; the contact limits, counted from the store,
-// do not.
-type hourCount struct {
-	mu   sync.Mutex
-	sent map[string][]time.Time
-}
-
-// count is key's sends in the hour before now.
-func (h *hourCount) count(key string, now time.Time) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.pruneLocked(key, now))
-}
-
-// add counts one send by key at now.
-func (h *hourCount) add(key string, now time.Time) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sent == nil {
-		h.sent = map[string][]time.Time{}
-	}
-	h.sent[key] = append(h.pruneLocked(key, now), now)
-}
-
-func (h *hourCount) pruneLocked(key string, now time.Time) []time.Time {
-	ts := h.sent[key]
-	i := 0
-	for i < len(ts) && now.Sub(ts[i]) >= time.Hour {
-		i++
-	}
-	if i == len(ts) {
-		delete(h.sent, key)
-		return nil
-	}
-	ts = ts[i:]
-	h.sent[key] = ts
-	return ts
-}
-
+// sendKey is the key of an agent's chat_send count to a tier in sendHour,
+// an hourBudget used with no byte limit. A restart forgets the count; the
+// contact limits, counted from the store, do not.
 func sendKey(tier, slug string) string { return tier + ":" + slug }
 
 // contactStarted is the agent's messages after the contact's last post
@@ -110,7 +71,7 @@ func contactStarted(sum msgstore.Summary) []time.Time {
 func (b *Broker) chatSendAllowed(slug, tier string, sum msgstore.Summary, now time.Time) (reason string, next time.Time) {
 	switch tier {
 	case rooms.TierOperator:
-		if b.sendHour.count(sendKey(tier, slug), now) >= operatorSendsPerHour {
+		if !b.sendHour.fits(sendKey(tier, slug), now, 0, operatorSendsPerHour, 0) {
 			return refuseRate, time.Time{}
 		}
 		return "", time.Time{}
@@ -118,7 +79,7 @@ func (b *Broker) chatSendAllowed(slug, tier string, sum msgstore.Summary, now ti
 	default:
 		return refuseNotAllowed, time.Time{}
 	}
-	if b.sendHour.count(sendKey(tier, slug), now) >= contactSendsPerHour {
+	if !b.sendHour.fits(sendKey(tier, slug), now, 0, contactSendsPerHour, 0) {
 		return refuseRate, time.Time{}
 	}
 	var last time.Time
@@ -138,23 +99,6 @@ func (b *Broker) chatSendAllowed(slug, tier string, sum msgstore.Summary, now ti
 		return refuseLimit, next
 	}
 	return "", time.Time{}
-}
-
-// chatSendText is the refusal word for text the store or the tier's limit
-// refuses, or "".
-func chatSendText(text string, limit int) string {
-	if msgstore.CheckText(text, limit) == nil {
-		return ""
-	}
-	switch {
-	case !utf8.ValidString(text):
-		return refuseBadText
-	case strings.TrimSpace(text) == "":
-		return refuseEmpty
-	case utf8.RuneCountInString(text) > limit:
-		return refuseTooLong
-	}
-	return refuseBadText
 }
 
 // handleChatSend stores an agent's message in its room with a person. In
@@ -193,7 +137,7 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	if tier == rooms.TierContact {
 		limit = min(b.agentMsgs.MaxChars, msgstore.MaxText)
 	}
-	if word := chatSendText(req.Text, limit); word != "" {
+	if word := msgstore.TextReason(req.Text, limit); word != "" {
 		refuse(word, "the text is refused: see the skill's text rules", "text", time.Time{})
 		return
 	}
@@ -236,8 +180,9 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	}
 	// The room's text budget: an agent cannot rotate a room's history out
 	// of the store (it keeps the newest 4 to 8 MiB).
-	bytesKey, size := p.Name+"\x00"+room, jsonSize(req.Text)
-	if !b.sendBytes.fits(bytesKey, now, size, 0, chatSendBytes(tier)) {
+	// The room id names the agent too.
+	size := jsonSize(req.Text)
+	if !b.sendBytes.fits(room, now, size, 0, chatSendBytes(tier)) {
 		refuse(refuseRate, "too much text to this person this hour; send less, or wait", "hourly bytes", time.Time{})
 		return
 	}
@@ -246,8 +191,8 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		refuse(refuseUnavailable, "the host record is unavailable", "store: "+err.Error(), time.Time{})
 		return
 	}
-	b.sendHour.add(sendKey(tier, p.Name), now)
-	b.sendBytes.take(bytesKey, now, size, 0, chatSendBytes(tier))
+	b.sendHour.take(sendKey(tier, p.Name), now, 0, 0, 0)
+	b.sendBytes.take(room, now, size, 0, chatSendBytes(tier))
 	b.audit("chat", caller, "allow", "chat_send to="+boundedLogin(person.Name), "id", m.ID, "chars", utf8.RuneCountInString(m.Text), "tier", tier)
 	writeJSON(w, wire.ChatSendResponse{OK: true, ID: m.ID})
 }

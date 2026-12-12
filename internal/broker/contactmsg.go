@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -64,10 +65,10 @@ const (
 	refuseNotContact  = "not-a-contact"
 	refuseNotAllowed  = "not-allowed"
 	refuseLimit       = "limit"
-	refuseTooLong     = "too-long"
-	refuseEmpty       = "empty"
+	refuseTooLong     = msgstore.ReasonTooLong
+	refuseEmpty       = msgstore.ReasonEmpty
 	refuseRate        = "rate"
-	refuseBadText     = "bad-text"
+	refuseBadText     = msgstore.ReasonBadText
 	refuseOff         = "off"
 	refuseUnavailable = "unavailable"
 )

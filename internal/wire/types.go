@@ -343,11 +343,12 @@ type ContactsResponse struct {
 
 // ContactInfo is one person the caller may write to with chat_send. Tier is
 // operator or contact. Times are RFC 3339 UTC, "" when none:
-// LastFromContact is the person's last post to the caller, NextAllowedAt
-// when a message the caller starts is next allowed (with CanSend false; ""
-// means only the person's answer allows one). MaxOpen and Open, for a
-// contact only, are the caller's limit on unanswered messages it starts and
-// how many it has.
+// LastFromContact is the person's last post to the caller, whatever the
+// person's tier, NextAllowedAt when a message the caller starts is next
+// allowed (with CanSend false; "" means only the person's answer allows
+// one). MaxOpen and Open, for a contact only, are the caller's limit on
+// unanswered messages it starts and how many it has; each is omitted when
+// zero.
 type ContactInfo struct {
 	Login           string `json:"login"`
 	Tier            string `json:"tier"`
@@ -355,7 +356,7 @@ type ContactInfo struct {
 	CanSend         bool   `json:"can_send"`
 	NextAllowedAt   string `json:"next_allowed_at,omitempty"`
 	MaxOpen         int    `json:"max_open,omitempty"`
-	Open            int    `json:"open"`
+	Open            int    `json:"open,omitempty"`
 }
 
 // ChatSendRequest asks PathChatSend to post Text to the person To (a

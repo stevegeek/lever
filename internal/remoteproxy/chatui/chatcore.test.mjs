@@ -30,6 +30,7 @@ import {
   NOT_DELIVERED,
   PENDING_MS,
   pageMore,
+  pageRestarts,
   sendErrorText,
   makeCoalescer,
   mergeMessages,
@@ -185,6 +186,10 @@ test('sendErrorText: fixed words, else the answer as text', () => {
   assert.match(sendErrorText(403, { error: 'not-allowed' }), /may not message/);
   assert.match(sendErrorText(429, { error: 'rate' }), /too many messages this hour/);
   assert.match(sendErrorText(429, { error: 'busy' }), /try again shortly/);
+  assert.equal(sendErrorText(400, { error: 'bad-text' }), 'the message holds an invisible or control character');
+  assert.equal(sendErrorText(400, { error: 'empty' }), 'the message is empty');
+  assert.match(sendErrorText(400, { error: 'bad-key' }), /message key/);
+  assert.equal(sendErrorText(403, { error: 'forbidden' }), 'forbidden (HTTP 403)', 'no word the broker never sends');
   assert.equal(sendErrorText(400, { error: 'weird' }), 'weird (HTTP 400)');
   assert.equal(sendErrorText(500, { error: 'constructor' }), 'constructor (HTTP 500)', 'no word from the prototype');
   assert.equal(sendErrorText(0, 'no answer in time'), 'no answer in time');
@@ -760,4 +765,11 @@ test("thinkingShown: only after the user's own delivered message, while working 
   assert.equal(thinkingShown([{ ...mine, delivery: 'failed' }], 'working', true), false);
   assert.equal(thinkingShown([{ ...mine, delivery: 'pending' }], 'working', false), true);
   assert.equal(thinkingShown([], 'working', true), false);
+});
+
+test('pageRestarts: a full page with no id held restarts; a short or overlapping one does not', () => {
+  const page = (from, n) => Array.from({ length: n }, (_, i) => ({ id: `m${from + i}` }));
+  assert.equal(pageRestarts(page(100, 50), new Set(['m1']), 50), true);
+  assert.equal(pageRestarts(page(100, 49), new Set(['m1']), 50), false, 'short: everything new is in it');
+  assert.equal(pageRestarts(page(100, 50), new Map([['m149', {}]]), 50), false, 'overlaps a held row');
 });

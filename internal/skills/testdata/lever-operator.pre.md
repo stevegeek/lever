@@ -166,8 +166,8 @@ pointer if the full answer is longer.
 
 Refusals are fixed words: `not-allowed` (you share no chat with that login),
 `limit` (wait for `next_allowed_at` or their answer), `rate`, `too-long`,
-`empty`, `bad-text` (control characters), `unavailable`. On any of them, do
-not retry in a loop; say so in this session.
+`empty`, `bad-text` (an invisible or control character), `unavailable`. On
+any of them, do not retry in a loop; say so in this session.
 
 To a contact (tier `"contact"`) you may only answer: up to 3 messages after
 each of their posts, within 24 hours of it. You cannot start a message to a

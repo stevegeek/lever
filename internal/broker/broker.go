@@ -536,7 +536,11 @@ type Broker struct {
 	// store is the message store, opened on first use (chatStore); web
 	// posts queue for delivery in webQueue (chatdeliver.go), and chatLocks
 	// holds one mutex per room for the idempotency check of a send.
-	store     *chatStore
+	store *chatStore
+	// sweepJob is the pending sweep New starts (sweepPending), and
+	// sweepStop ends one that is waiting to retry, for tests.
+	sweepJob  sync.WaitGroup
+	sweepStop chan struct{}
 	webQueue  webQueues
 	chatLocks sync.Map // room id, or "agent:<slug>" -> *sync.Mutex
 	// chatPing is the events stream's keep-alive (chatPingDefault when
@@ -547,7 +551,7 @@ type Broker struct {
 	contactRate *rateWindow // contacts + chat_send calls
 	// sendHour counts chat_send messages per agent and tier over the last
 	// hour; chatSendMu holds one send's count, record and rate together.
-	sendHour   hourCount
+	sendHour   hourBudget
 	chatSendMu sync.Mutex
 	// sendBytes is chat_send's text per agent and room over the last hour,
 	// and webPosts each login's web posts (chatlimits.go).
@@ -712,7 +716,8 @@ func New(c Config) *Broker {
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
 		chatUses:    newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:        &sentRecord{dir: c.Chat.SentLedgerDir},
-		store:       &chatStore{dir: c.Chat.StoreDir, started: time.Now()},
+		store:       &chatStore{dir: c.Chat.StoreDir},
+		sweepStop:   make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
@@ -723,12 +728,9 @@ func New(c Config) *Broker {
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
 	b.rooms = b.newRooms(d.Rooms)
-	b.store.swept = func(n int, err error) {
-		if err != nil {
-			b.audit("chat", "broker", "error", "start: marking posts left pending as failed: "+err.Error(), "failed", n)
-		} else if n > 0 {
-			b.audit("chat", "broker", "allow", "start: posts left pending by an earlier broker marked failed", "failed", n)
-		}
+	if b.store.dir != "" {
+		b.sweepJob.Add(1)
+		go b.sweepPending(b.store, time.Now())
 	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions

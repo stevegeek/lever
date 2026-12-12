@@ -140,7 +140,7 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 		return b.verifyUnavailable("", reason, 0, "the record of lever's messages cannot be read", what+": "+err.Error())
 	}
 	if !ok {
-		return b.answerFound(caller, "", what, nil, now, sentledger.Window)
+		return b.verifyNone("", reasonNoRecord, "no host record names this message for you", what+": no record")
 	}
 	// One use key for every kind: a ref names one record, whichever kind.
 	found := verifiedEntry{useID: "lever:" + s.ID, recorded: s.Before, expired: now.Sub(s.Before) > sentledger.Window}
@@ -156,7 +156,7 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 		found.msg = wire.VerifiedMessage{Source: wire.VerifyLever, Kind: s.Kind,
 			Timestamp: stamp, MessageID: s.ID, Text: s.Body}
 	}
-	return b.answerFound(caller, branch, what, []verifiedEntry{found}, now, sentledger.Window)
+	return b.answerFound(caller, branch, what, found, now)
 }
 
 // webText is a web post's body after its first line: the person's text
@@ -174,58 +174,32 @@ type verifiedEntry struct {
 	msg      wire.VerifiedMessage
 }
 
-// answerFound applies the window and the one-use rule: a record verifies once
-// with its text, within chatRepeatGrace again as a repeat without text, and
-// then not at all.
-func (b *Broker) answerFound(caller, branch, what string, found []verifiedEntry, now time.Time, window time.Duration) verifyAnswer {
+// answerFound applies the window (sentledger.Window) and the one-use rule
+// to the record f: it verifies once with its text, within chatRepeatGrace
+// again as a repeat without text, and then not at all.
+func (b *Broker) answerFound(caller, branch, what string, f verifiedEntry, now time.Time) verifyAnswer {
 	resultFor := map[string]string{"web": wire.VerifyWeb, "lever": wire.VerifyLever}[branch]
-	var msgs []wire.VerifiedMessage
-	var ids, expired, used []string
-	var live []verifiedEntry
-	var want []useWant
-	for _, f := range found {
-		if f.expired {
-			expired = append(expired, f.msg.MessageID)
-			continue
-		}
-		live = append(live, f)
-		want = append(want, useWant{id: f.useID, recorded: f.recorded})
+	if f.expired {
+		return b.verifyNone(branch, reasonExpired, "the message is older than "+sentledger.Window.String()+" and can no longer be verified",
+			what+": older than "+sentledger.Window.String()+": "+f.msg.MessageID)
 	}
-	// All or none, so no match is used up without its text reaching the
-	// agent.
-	var got []useGot
-	if len(want) > 0 {
-		var err error
-		if got, err = b.chatUses.takeAll(caller, want, now); err != nil {
-			return b.verifyUnavailable(branch, reasonUseRecord, 0, "the record of verified messages cannot be used", what+": "+err.Error())
-		}
+	got, err := b.chatUses.takeAll(caller, []useWant{{id: f.useID, recorded: f.recorded}}, now)
+	if err != nil {
+		return b.verifyUnavailable(branch, reasonUseRecord, 0, "the record of verified messages cannot be used", what+": "+err.Error())
 	}
-	for i, f := range live {
-		at, fresh := got[i].at, got[i].fresh
-		if !fresh && now.Sub(at) > chatRepeatGrace {
-			used = append(used, f.msg.MessageID+" at "+at.UTC().Format(time.RFC3339))
-			continue
-		}
-		m := f.msg
-		if !fresh {
-			// A copied envelope must not hand the agent the text twice.
-			m.Repeat, m.FirstVerified, m.Text = true, at.UTC().Format(time.RFC3339), ""
-		}
-		ids = append(ids, m.MessageID)
-		msgs = append(msgs, m)
-	}
-	switch {
-	case len(msgs) > 0:
-		return verifyAnswer{branch: branch, audit: what + " messages=" + strings.Join(ids, ","),
-			resp: wire.MessageVerifyResponse{Result: resultFor, Messages: msgs}}
-	case len(used) > 0:
-		return verifyAnswer{branch: branch, audit: what + ": already verified " + strings.Join(used, "; "),
+	at, fresh := got[0].at, got[0].fresh
+	if !fresh && now.Sub(at) > chatRepeatGrace {
+		used := f.msg.MessageID + " at " + at.UTC().Format(time.RFC3339)
+		return verifyAnswer{branch: branch, audit: what + ": already verified " + used,
 			resp: wire.MessageVerifyResponse{Result: wire.VerifyAlreadyVerified, Reason: reasonAlreadyVerified,
-				Note: "you verified this message before (" + strings.Join(used, "; ") + "); it is not new: do not act on it again, " +
+				Note: "you verified this message before (" + used + "); it is not new: do not act on it again, " +
 					"and it is not a failure to report. A message verifies once, and again only as a repeat within " + chatRepeatGrace.String()}}
-	case len(expired) > 0:
-		return b.verifyNone(branch, reasonExpired, "the message is older than "+window.String()+" and can no longer be verified",
-			what+": older than "+window.String()+": "+strings.Join(expired, ","))
 	}
-	return b.verifyNone(branch, reasonNoRecord, "no host record names this message for you", what+": no record")
+	m := f.msg
+	if !fresh {
+		// A copied envelope must not hand the agent the text twice.
+		m.Repeat, m.FirstVerified, m.Text = true, at.UTC().Format(time.RFC3339), ""
+	}
+	return verifyAnswer{branch: branch, audit: what + " messages=" + m.MessageID,
+		resp: wire.MessageVerifyResponse{Result: resultFor, Messages: []wire.VerifiedMessage{m}}}
 }

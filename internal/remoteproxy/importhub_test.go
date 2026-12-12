@@ -245,10 +245,10 @@ func TestImportHubChatsKeepsTheNewest(t *testing.T) {
 	}
 }
 
-func TestNewestRowsByteCap(t *testing.T) {
+func TestFitBodyByteCap(t *testing.T) {
 	big := strings.Repeat("x", importBytes/2)
 	rows := []ChatMessage{{Text: big, Time: t0.Add(2 * time.Second)}, {Text: big, Time: t0}, {Text: "small", Time: t0.Add(time.Second)}}
-	got := newestRows(rows)
+	got := fitBody(rows)
 	if len(got) != 2 || got[0].Text != "small" || got[1].Text != big {
 		t.Fatalf("kept %d rows", len(got))
 	}

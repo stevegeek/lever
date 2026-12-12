@@ -586,7 +586,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	// agent configuration the old agent wrote is skipped too: its hooks
 	// and MCP servers would run with the new template's grants.
 	own := path.Join(RestoredConversationDir, rec.Name)
-	reserved := []string{own, BriefRel}
+	reserved := []string{own}
 	if t.SkillRel != "" {
 		reserved = append(reserved, t.SkillRel)
 	}

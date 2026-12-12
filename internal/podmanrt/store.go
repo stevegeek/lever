@@ -100,9 +100,9 @@ type Mount struct {
 var (
 	ErrNoRecord         = errors.New("podmanrt: no record")
 	ErrExists           = errors.New("podmanrt: the agent already has a record")
-	ErrBusy             = errors.New("podmanrt: another lifecycle operation holds the agent")
+	ErrBusy             = fmt.Errorf("podmanrt: %w", agentrt.ErrAgentBusy)
 	ErrNameTaken        = errors.New("podmanrt: a container lever did not make has the agent's name")
-	ErrMigrationPending = errors.New("podmanrt: the scion migration has not finished")
+	ErrMigrationPending = fmt.Errorf("podmanrt: %w", agentrt.ErrMigrationPending)
 )
 
 // maxFileBytes caps a read of the records file. A few hundred agents fit in

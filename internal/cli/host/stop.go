@@ -117,7 +117,10 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 					if rerr != nil {
 						cmd.PrintErrf("lever: warning: the spawned-agent registry cannot be read (%s); no spawned agent was suspended\n", termsafe.Sanitize(rerr.Error()))
 					}
-					if !suspendRunningWorkers(cmd, sc, ia.app, b.MountDest(), liveSpawned(reg)) {
+					if rt, _, herr := hostRuntime(b, ia.app, st, sc); herr != nil {
+						cmd.PrintErrf("lever: warning: the agent runtime cannot be reached (%s); no worker was suspended\n", termsafe.Sanitize(herr.Error()))
+						suspended = false
+					} else if !suspendRunningWorkers(cmd, rt, ia.app, b.MountDest(), liveSpawned(reg)) {
 						suspended = false
 					}
 				}
@@ -291,7 +294,7 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	for i, name := range names {
 		if errs[i] != nil {
 			ok = false
-			cmd.PrintErrf("lever: warning: scion suspend of worker %q failed (it may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(scion.ErrSummary(errs[i])))
+			cmd.PrintErrf("lever: warning: suspend of worker %q failed (it may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(scion.ErrSummary(errs[i])))
 			continue
 		}
 		if slices.Contains(spawned, name) {

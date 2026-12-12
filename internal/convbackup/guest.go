@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -22,10 +23,18 @@ import (
 // an older scion, recording workspace_path Workspace. The container sees it
 // as /home/scion, so the agent can write anything inside it but nothing
 // above it.
+//
+// A podman agent's home is Lever's own and its path is known: Home set
+// replaces the lookup, and Workspace is then not read.
 type Guest struct {
 	R         proc.Runner // the jail transport, as the run user
 	Workspace string      // the tree's mount point in the jail (Backend.MountDest)
 	Agent     string      // the manager's scion slug (the app name)
+	// Home is the agent's home in the guest (podmanrt.Runtime.HomeDir),
+	// computed by Lever from the name, never read from an agent. Set, the
+	// scripts enter it directly; a Home that is a link or not a directory is
+	// ErrNoHome.
+	Home string
 }
 
 const (
@@ -77,6 +86,29 @@ cd -P -- "$h" || exit 2
 real=$(pwd -P)
 `
 
+// directHomeScript enters the home named by $1 into $h, or exits with
+// exitNoHome when it is missing, not a directory or a link. $2 (the agent)
+// is unused, kept so the later arguments keep their places.
+const directHomeScript = `set -u
+h=$1
+[ -d "$h" ] && [ ! -L "$h" ] || exit 10
+cd -P -- "$h" || exit 2
+real=$(pwd -P)
+`
+
+// script returns the script for body with the home lookup Guest needs, and
+// the first two arguments that lookup reads.
+func (g Guest) script(body string) (script, first, second string, err error) {
+	if g.Home == "" {
+		return homeScript + body, g.Workspace, g.Agent, nil
+	}
+	if !path.IsAbs(g.Home) || path.Clean(g.Home) != g.Home || g.Home == "/" ||
+		strings.ContainsFunc(g.Home, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
+		return "", "", "", fmt.Errorf("conversation: unusable agent home %q", g.Home)
+	}
+	return directHomeScript + body, g.Home, g.Agent, nil
+}
+
 // enterClaude enters the home's .claude and refuses (exitNotPlainDir) when it
 // is not a plain directory: cd -P resolves a link, and pwd -P names the
 // directory actually entered, whatever the agent swaps after. Every later
@@ -89,7 +121,7 @@ const enterClaude = `cd -P -- .claude 2>/dev/null && [ "$(pwd -P)" = "$real/.cla
 // spends minutes on it. tar's status 1 (a file changed while read, the
 // manager still running) still yields a whole archive, so it is success,
 // reported on stderr.
-var captureScript = homeScript + `[ -e .claude ] || [ -L .claude ] || exit 11
+var captureBody = `[ -e .claude ] || [ -L .claude ] || exit 11
 ` + enterClaude + `[ -e projects ] || [ -L projects ] || exit 11
 [ -d projects ] && [ ! -L projects ] || { echo ".claude/projects in the manager's home is not a plain directory" >&2; exit 13; }
 big=$(find projects -type f -size +` + fmt.Sprint(DefaultLimits.MaxFile/1024) + `k -print -quit 2>/dev/null)
@@ -108,7 +140,7 @@ exit "$rc"
 // rename moves a link, not its target) and the new one into place. A failed
 // unpack leaves the current projects as they were. $3 is the stamp naming
 // the directory moved aside.
-var installScript = homeScript + `stamp=$3
+const installBody = `stamp=$3
 if [ ! -e .claude ] && [ ! -L .claude ]; then mkdir -m 700 .claude || exit 15; fi
 ` + enterClaude + `new=projects.lever-restoring-$stamp
 old=projects.lever-replaced-$stamp
@@ -140,7 +172,7 @@ fi
 // only while the agent's claude is not running (suspended or stopped). A
 // failure before the swap leaves projects as it was (exitNotSwapped); a
 // leftover it could not delete is reported as LEVER-LEFTOVER.
-var replaceScript = homeScript + `stamp=$3; mode=$4
+const replaceBody = `stamp=$3; mode=$4
 if [ ! -e .claude ] && [ ! -L .claude ]; then mkdir -m 700 .claude || exit 15; fi
 ` + enterClaude + `new=projects.lever-switching-$stamp
 old=projects.lever-switched-$stamp
@@ -176,7 +208,7 @@ exit 0
 // content; LEVER-OTHER for a link, a special file, or another "projects*"
 // entry in .claude. It reads names and sizes only, follows no link, and
 // fails on any find error (an unreadable directory may hide a transcript).
-var transcriptsScript = homeScript + `[ -e .claude ] || [ -L .claude ] || { echo LEVER-NONE; exit 0; }
+const transcriptsBody = `[ -e .claude ] || [ -L .claude ] || { echo LEVER-NONE; exit 0; }
 ` + enterClaude + `for e in projects?*; do
   [ -e "$e" ] || [ -L "$e" ] || continue
   echo LEVER-OTHER; exit 0
@@ -213,7 +245,11 @@ func (g Guest) Transcripts(ctx context.Context) (Transcripts, error) {
 	ctx, cancel := context.WithTimeout(ctx, transcriptsTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, 4<<10)
-	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", transcriptsScript, "lever-conversation", g.Workspace, g.Agent)
+	script, a1, a2, err := g.script(transcriptsBody)
+	if err != nil {
+		return 0, err
+	}
+	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-conversation", a1, a2)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}
@@ -269,7 +305,11 @@ func (g Guest) CaptureMax(ctx context.Context, max int64) (archive string, found
 	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, int(max))
-	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", captureScript, "lever-conversation", g.Workspace, g.Agent)
+	script, a1, a2, err := g.script(captureBody)
+	if err != nil {
+		return "", false, false, err
+	}
+	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-conversation", a1, a2)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}
@@ -312,7 +352,11 @@ func (g Guest) Install(ctx context.Context, archive io.Reader, stamp string) (pa
 	ctx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, 64<<10)
-	res, err := g.R.RunStdin(ctx, archive, nil, "bash", "--noprofile", "--norc", "-c", installScript, "lever-conversation", g.Workspace, g.Agent, stamp)
+	script, a1, a2, err := g.script(installBody)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrNotSwapped, err)
+	}
+	res, err := g.R.RunStdin(ctx, archive, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-conversation", a1, a2, stamp)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}
@@ -361,7 +405,11 @@ func (g Guest) Replace(ctx context.Context, archive io.Reader, stamp string) err
 	ctx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, 64<<10)
-	res, err := g.R.RunStdin(ctx, in, nil, "bash", "--noprofile", "--norc", "-c", replaceScript, "lever-session", g.Workspace, g.Agent, stamp, mode)
+	script, a1, a2, err := g.script(replaceBody)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSwapped, err)
+	}
+	res, err := g.R.RunStdin(ctx, in, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-session", a1, a2, stamp, mode)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}

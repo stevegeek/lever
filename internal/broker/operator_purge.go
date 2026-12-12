@@ -16,7 +16,7 @@ const PathOperatorWorkerPurge = "/operator/worker/purge"
 const ReasonNotOrphan = "not-orphan"
 
 // WorkerPurgeRequest is the body of PathOperatorWorkerPurge. Orphan names a
-// hub record of the instance's project that is neither the manager nor a
+// record of the instance's project that is neither the manager nor a
 // declared worker.
 type WorkerPurgeRequest struct {
 	Worker string `json:"worker"`
@@ -42,7 +42,7 @@ var purgeNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // IsAgentName reports whether s has the shape of an agent name.
 func IsAgentName(s string) bool { return purgeNameRE.MatchString(s) }
 
-// handleOperatorWorkerPurge deletes a worker's scion record and staged ticket
+// handleOperatorWorkerPurge deletes a worker's record and staged ticket
 // (never its workspace), under the worker's lock, then supersedes the
 // certificates issued to it. Like the purge it replaces, it does not wait for
 // the worker to stop: the operator's --force is the confirmation. A declared
@@ -70,7 +70,7 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// A spawned agent is destroyed, which also revokes its name for good.
-	// A destroyed one whose hub record is somehow back is an orphan.
+	// A destroyed one whose record is somehow back is an orphan.
 	if rec, spawned := b.workers.record(name); spawned && (rec.State != AgentDestroyed || !req.Orphan) {
 		b.audit("worker", operatorActor, "deny", verb+": a spawned agent")
 		refuse(w, ReasonSpawned, name+" was spawned from a template: destroy it with `lever agent destroy "+name+"`", http.StatusForbidden)
@@ -84,7 +84,7 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		return
 	case !req.Orphan && !declared:
 		b.audit("worker", operatorActor, "deny", verb+": not a declared worker")
-		refuse(w, ReasonNotAWorker, "not a worker of the running broker (a hub record that is neither the manager nor a declared worker is purged with --orphan; a worker added to lever.yaml needs `lever reload` first)", http.StatusForbidden)
+		refuse(w, ReasonNotAWorker, "not a worker of the running broker (a record that is neither the manager nor a declared worker is purged with --orphan; a worker added to lever.yaml needs `lever reload` first)", http.StatusForbidden)
 		return
 	}
 	if !b.runtimeReady(w) {
@@ -93,6 +93,9 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 	if b.purger == nil {
 		b.audit("worker", operatorActor, "error", verb+": no purge channel is wired (DispatchConfig.Purge)")
 		refuse(w, ReasonRuntimeUnavailable, "worker purge unavailable", http.StatusBadGateway)
+		return
+	}
+	if !b.migrationReady(w, operatorActor, verb, name) {
 		return
 	}
 	// Never queued: a purge that waited would delete a record the start it
@@ -130,7 +133,7 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		}
 	} else if req.Orphan {
 		b.audit("worker", operatorActor, "deny", verb+": no record")
-		refuse(w, ReasonNoRecord, "the hub has no record named "+name+"; there is nothing to purge", http.StatusNotFound)
+		refuse(w, ReasonNoRecord, "there is no record named "+name+"; there is nothing to purge", http.StatusNotFound)
 		return
 	}
 	if err := b.Supersede(name); err != nil {

@@ -91,7 +91,7 @@ func TestAttachArgvKeepsHubTokenOffHostArgv(t *testing.T) {
 	sb := &stubBackend{runner: jr}
 	sc := scion.New(jr, scion.Options{HubEndpoint: scion.DefaultHubEndpoint, HubTokenSource: func() string { return "pat-attach-secret" }})
 
-	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "/lever")
+	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "assistant", "/lever")
 	if err != nil {
 		t.Fatalf("attachArgv: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestAttachArgvWithoutTokenStagesNothing(t *testing.T) {
 	host := proc.NewFakeRunner()
 	sb := &stubBackend{runner: host}
 	sc := scion.New(host, scion.Options{HubEndpoint: scion.DefaultHubEndpoint})
-	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "/lever")
+	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "assistant", "/lever")
 	if err != nil {
 		t.Fatalf("attachArgv: %v", err)
 	}
@@ -128,6 +128,26 @@ func TestAttachArgvWithoutTokenStagesNothing(t *testing.T) {
 	}
 	if len(host.Calls) != 0 {
 		t.Fatalf("nothing may run without a token; got %d call(s)", len(host.Calls))
+	}
+}
+
+// TestAttachArgvWorkerIsPodmanExec: a worker runs on podman, so its attach
+// is podman exec into its container as the agent's user, and no hub token is
+// staged even when one is configured.
+func TestAttachArgvWorkerIsPodmanExec(t *testing.T) {
+	host := proc.NewFakeRunner()
+	sb := &stubBackend{runner: host}
+	sc := scion.New(host, scion.Options{HubEndpoint: scion.DefaultHubEndpoint, HubTokenSource: func() string { return "pat-attach-secret" }})
+	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "deal-1", "/lever")
+	if err != nil {
+		t.Fatalf("attachArgv: %v", err)
+	}
+	want := []string{"stub-attach", "podman", "exec", "-it", "--user", "scion", "lever--deal-1", "tmux", "attach", "-t", "scion"}
+	if strings.Join(argv, " ") != strings.Join(want, " ") {
+		t.Fatalf("argv = %q, want %q", argv, want)
+	}
+	if len(host.Calls) != 0 {
+		t.Fatalf("a worker attach stages nothing; got %d call(s)", len(host.Calls))
 	}
 }
 
@@ -195,7 +215,7 @@ func TestAttachDetachesOnlyWhenAsked(t *testing.T) {
 			sb := &stubBackend{runner: proc.NewFakeRunner()}
 			sc := scion.New(proc.NewFakeRunner(), scion.Options{HubEndpoint: scion.DefaultHubEndpoint})
 			var out bytes.Buffer
-			argv, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "/lever", detachOthers)
+			argv, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "assistant", "/lever", detachOthers)
 			if err == nil {
 				err = attachChild(argv, nil, nil, nil)
 			}

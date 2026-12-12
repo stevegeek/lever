@@ -99,7 +99,7 @@ func remoteRefusal(reason string) string {
 	case broker.ReasonRunning:
 		return "the agent is running: destroy it with --stop"
 	case broker.ReasonTaskTooLong:
-		return "the brief is past 64 KiB: put standing instructions in the template's instructions_file"
+		return "the brief is past 96 KiB: put standing instructions in the template's instructions_file"
 	case broker.ReasonBadTask:
 		return "the brief starts like a command-line flag: start it with a word"
 	case broker.ReasonNoResults:

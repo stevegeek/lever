@@ -13,7 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// WorkerPurger deletes a worker's scion record, then its staged guest ticket;
+// WorkerPurger deletes a worker's record, then its staged guest ticket;
 // never its workspace. err means nothing was done; ticketErr is a ticket
 // removal that failed after the record was gone.
 type WorkerPurger interface {
@@ -21,7 +21,7 @@ type WorkerPurger interface {
 }
 
 // recycleRateLimit is per worker per minute: far above real use, and it keeps
-// a looping manager from churning hub records.
+// a looping manager from churning records.
 const recycleRateLimit = 1
 
 // taskPreviewLen bounds the task text in an audit line: never the whole task.
@@ -87,6 +87,9 @@ func (b *Broker) recycleWorker(ctx context.Context, w http.ResponseWriter, spec 
 	if b.purger == nil {
 		b.audit("worker", actor, "error", verb+": no purge channel is wired (DispatchConfig.Purge)")
 		refuse(w, ReasonRuntimeUnavailable, "worker recycle unavailable", http.StatusBadGateway)
+		return
+	}
+	if !b.migrationReady(w, actor, verb, spec.Name) {
 		return
 	}
 	unlock, ok := b.tryLockWorker(spec.Name)

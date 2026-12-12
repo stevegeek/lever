@@ -52,8 +52,9 @@ func TestHealLapsedRunningWorker(t *testing.T) {
 	}
 }
 
-// A lapsed ERROR-phase worker: healed via ResumeForce, no suspend.
-func TestHealLapsedErrorWorkerUsesForce(t *testing.T) {
+// A lapsed ERROR-phase worker: healed with a plain resume (podman starts a
+// record in phase error again), no suspend.
+func TestHealLapsedErrorWorkerResumes(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "error"}},
 	}}
@@ -63,8 +64,8 @@ func TestHealLapsedErrorWorkerUsesForce(t *testing.T) {
 	if len(rt.suspend) != 0 {
 		t.Fatalf("suspend calls = %v, want none for error phase", rt.suspend)
 	}
-	if len(rt.resumeForced) != 1 || rt.resumeForced[0] != "scratch" {
-		t.Fatalf("resumeForce calls = %v, want [scratch]", rt.resumeForced)
+	if len(rt.resumed) != 1 || rt.resumed[0] != "scratch" || len(rt.resumeForced) != 0 {
+		t.Fatalf("resume calls = %v forced = %v, want one plain resume", rt.resumed, rt.resumeForced)
 	}
 }
 
@@ -207,37 +208,37 @@ func TestHealCooldownAndCap(t *testing.T) {
 	b, _, _ := reenrolBroker(t, rt, "all")
 	now := time.Unix(1_700_000_000, 0)
 	b.reenrolNow = func() time.Time { return now }
-	rt.resumeForceErr = context.DeadlineExceeded // every heal attempt FAILS
+	rt.resumeErr = context.DeadlineExceeded // every heal attempt FAILS
 
 	b.healLapse(context.Background(), "scratch")
 	b.healLapse(context.Background(), "scratch") // within cooldown: dropped
-	if len(rt.resumeForced) != 1 {
-		t.Fatalf("attempts within cooldown = %d, want 1", len(rt.resumeForced))
+	if len(rt.resumed) != 1 {
+		t.Fatalf("attempts within cooldown = %d, want 1", len(rt.resumed))
 	}
 
 	for i := 0; i < 4; i++ { // each round passes the cooldown; total stays inside the reset window
 		now = now.Add(reenrolCooldown + time.Minute)
 		b.healLapse(context.Background(), "scratch")
 	}
-	if len(rt.resumeForced) != reenrolMaxAttempts {
-		t.Fatalf("burst attempts = %d, want cap %d", len(rt.resumeForced), reenrolMaxAttempts)
+	if len(rt.resumed) != reenrolMaxAttempts {
+		t.Fatalf("burst attempts = %d, want cap %d", len(rt.resumed), reenrolMaxAttempts)
 	}
 
 	// A long-quiet CN gets a fresh burst (the cap must not be sticky forever).
 	now = now.Add(reenrolResetAfter + time.Minute)
 	b.healLapse(context.Background(), "scratch")
-	if len(rt.resumeForced) != reenrolMaxAttempts+1 {
-		t.Fatalf("post-quiet attempts = %d, want %d", len(rt.resumeForced), reenrolMaxAttempts+1)
+	if len(rt.resumed) != reenrolMaxAttempts+1 {
+		t.Fatalf("post-quiet attempts = %d, want %d", len(rt.resumed), reenrolMaxAttempts+1)
 	}
 
 	// A SUCCESS resets the counter: the next lapse after cooldown heals again.
-	rt.resumeForceErr = nil
+	rt.resumeErr = nil
 	now = now.Add(reenrolCooldown + time.Minute)
 	b.healLapse(context.Background(), "scratch") // succeeds, resets tries
 	now = now.Add(reenrolCooldown + time.Minute)
 	b.healLapse(context.Background(), "scratch")
-	if len(rt.resumeForced) != reenrolMaxAttempts+3 {
-		t.Fatalf("post-success attempts = %d, want %d", len(rt.resumeForced), reenrolMaxAttempts+3)
+	if len(rt.resumed) != reenrolMaxAttempts+3 {
+		t.Fatalf("post-success attempts = %d, want %d", len(rt.resumed), reenrolMaxAttempts+3)
 	}
 }
 
@@ -361,11 +362,6 @@ func (g *gatedRuntime) Suspend(ctx context.Context, w, p string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.f.Suspend(ctx, w, p)
-}
-func (g *gatedRuntime) EnvSet(ctx context.Context, d, k, v string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.f.EnvSet(ctx, d, k, v)
 }
 func (g *gatedRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	g.mu.Lock()

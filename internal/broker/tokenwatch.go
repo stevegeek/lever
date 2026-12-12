@@ -27,23 +27,14 @@ const (
 	tokenHealCooldown = 15 * time.Minute
 )
 
-// tokenWatchAgents is who the watch may heal, by the auto_reenrol mode.
+// tokenWatchAgents is who the watch may heal: the manager, the only agent
+// that still holds a hub token (workers and spawned agents run on podman
+// and hold none), unless auto_reenrol is off.
 func (b *Broker) tokenWatchAgents() []string {
-	switch b.autoReenrol {
-	case autoReenrolOff:
+	if b.autoReenrol == autoReenrolOff {
 		return nil
-	case autoReenrolManager:
-		return []string{b.managerSlug}
 	}
-	out := []string{b.managerSlug}
-	for _, name := range b.workers.names() {
-		// Only agents that may be driven: not a spawned agent being
-		// spawned or destroyed.
-		if _, ok := b.workerSpec(name); ok {
-			out = append(out, name)
-		}
-	}
-	return out
+	return []string{b.managerSlug}
 }
 
 func (b *Broker) tokenWatchEnabled() bool {

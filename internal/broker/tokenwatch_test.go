@@ -66,14 +66,15 @@ var liveFleet = []agentrt.Agent{
 	{Slug: "scratch", Phase: "running", ContainerStatus: "Up 2 hours"},
 }
 
-// An expired token of a running agent is reset, by its slug, and audited
-// under its identity; a valid one is only read.
+// The manager's expired token is reset, by its slug, and audited under its
+// identity. A worker runs on podman and holds no hub token: it is never read,
+// even when its container claims an expired one.
 func TestHealHubTokensResetsExpired(t *testing.T) {
-	h := &fakeHubTokens{expired: map[string]bool{"appname": true}}
+	h := &fakeHubTokens{expired: map[string]bool{"appname": true, "scratch": true}}
 	b, log := tokenWatchBroker(t, "all", liveFleet, h)
 	b.healHubTokens(context.Background())
-	if strings.Join(h.reads, ",") != "appname,scratch" {
-		t.Fatalf("reads = %v, want the manager then the worker", h.reads)
+	if strings.Join(h.reads, ",") != "appname" {
+		t.Fatalf("reads = %v, want only the manager", h.reads)
 	}
 	if strings.Join(h.resets, ",") != "appname" {
 		t.Fatalf("resets = %v, want [appname]", h.resets)
@@ -126,7 +127,7 @@ func TestHealHubTokensModeAndRevocation(t *testing.T) {
 // One reset per agent per cooldown, whatever the token file keeps claiming;
 // after the cooldown the next pass may try again.
 func TestHealHubTokensCooldown(t *testing.T) {
-	h := &fakeHubTokens{expired: map[string]bool{"scratch": true}, resetErr: errors.New("scion reset-auth scratch: hub said no")}
+	h := &fakeHubTokens{expired: map[string]bool{"appname": true}, resetErr: errors.New("scion reset-auth appname: hub said no")}
 	b, log := tokenWatchBroker(t, "all", liveFleet, h)
 	now := time.Date(2026, 10, 6, 20, 0, 0, 0, time.UTC)
 	b.reenrolNow = func() time.Time { return now }
@@ -160,47 +161,6 @@ func TestHealHubTokensReadAndListFailures(t *testing.T) {
 	b2.healHubTokens(context.Background())
 	if len(h2.reads) != 0 {
 		t.Fatalf("a failed listing still read tokens: %v", h2.reads)
-	}
-}
-
-// A record the pre-role guard refuses is never reset: the hub would mint the
-// new token from its empty stored role, which a later scion reads as full.
-func TestHealHubTokensRefusesAPreRoleRecord(t *testing.T) {
-	h := &fakeHubTokens{expired: map[string]bool{"appname": true, "scratch": true}}
-	b, log := tokenWatchBroker(t, "all", liveFleet, h)
-	b.verifyRole = func(_ context.Context, agent string) error {
-		if agent == "scratch" {
-			return errors.New("record stores no role \x1b[31m")
-		}
-		return nil
-	}
-	b.healHubTokens(context.Background())
-	if strings.Join(h.resets, ",") != "appname" {
-		t.Fatalf("resets = %v, want only the manager", h.resets)
-	}
-	if !strings.Contains(log.String(), "decision=deny") || strings.Contains(log.String(), "\x1b") {
-		t.Fatalf("audit = %q", log.String())
-	}
-}
-
-// A worker whose lifecycle lock is held is skipped without spending its
-// cooldown; the next pass resets it once the lock is free.
-func TestHealHubTokensSkipsABusyWorker(t *testing.T) {
-	h := &fakeHubTokens{expired: map[string]bool{"scratch": true}}
-	b, _ := tokenWatchBroker(t, "all", liveFleet, h)
-	b.reenrolLockWait = 10 * time.Millisecond
-	unlock, err := b.lockWorker(context.Background(), "scratch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.healHubTokens(context.Background())
-	if len(h.resets) != 0 {
-		t.Fatalf("a busy worker was reset: %v", h.resets)
-	}
-	unlock()
-	b.healHubTokens(context.Background())
-	if strings.Join(h.resets, ",") != "scratch" {
-		t.Fatalf("resets after the lock freed = %v, want [scratch]", h.resets)
 	}
 }
 
@@ -324,57 +284,5 @@ func TestHealHubTokensRefusesWithoutAGuard(t *testing.T) {
 	b.healHubTokens(context.Background())
 	if len(h.resets) != 0 || !strings.Contains(log.String(), "no pre-role record guard") {
 		t.Fatalf("resets %v audit %q", h.resets, log.String())
-	}
-}
-
-// A `lever revoke` that lands while the reset waits for the worker's lock
-// wins: no reset after the wait.
-func TestHealHubTokensRechecksRevocationAfterTheLockWait(t *testing.T) {
-	h := &fakeHubTokens{expired: map[string]bool{"scratch": true}}
-	b, _ := tokenWatchBroker(t, "all", liveFleet, h)
-	b.reenrolLockWait = 5 * time.Second
-	unlock, err := b.lockWorker(context.Background(), "scratch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.onWorkerLockWait = func(string) {
-		b.Revoke("scratch")
-		unlock()
-	}
-	b.healHubTokens(context.Background())
-	if len(h.resets) != 0 {
-		t.Fatalf("a worker revoked during the lock wait was reset: %v", h.resets)
-	}
-}
-
-// slowHubTokens hangs the read of one agent until its context ends, like a
-// FIFO token file in a hostile worker's container.
-type slowHubTokens struct {
-	fakeHubTokens
-	hang string
-}
-
-func (s *slowHubTokens) TokenExpired(ctx context.Context, agent string) (bool, error) {
-	if agent == s.hang {
-		<-ctx.Done()
-		return false, ctx.Err()
-	}
-	return s.fakeHubTokens.TokenExpired(ctx, agent)
-}
-
-// One agent's hanging read ends at its own deadline and does not cost the
-// next agent its reset.
-func TestHealHubTokensOneHangDoesNotStarveTheRest(t *testing.T) {
-	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{testInstanceProject: liveFleet}}
-	b, _, _ := reenrolBroker(t, rt, "all")
-	b.verifyRole = func(context.Context, string) error { return nil }
-	h := &slowHubTokens{fakeHubTokens: fakeHubTokens{expired: map[string]bool{"scratch": true}}, hang: "appname"}
-	b.hubTokens = h
-	old := tokenWatchAgentTimeout
-	tokenWatchAgentTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { tokenWatchAgentTimeout = old })
-	b.healHubTokens(context.Background())
-	if strings.Join(h.resets, ",") != "scratch" {
-		t.Fatalf("resets = %v, want the worker after the manager's hung read", h.resets)
 	}
 }

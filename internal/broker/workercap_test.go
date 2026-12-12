@@ -69,8 +69,8 @@ func TestWorkerCapRefusesFreshStart(t *testing.T) {
 			t.Errorf("body %q lacks %q", body, want)
 		}
 	}
-	if len(rt.started) != 0 || len(rt.staged) != 0 || len(rt.envSets) != 0 {
-		t.Fatalf("a refused start changed something: started=%d staged=%d env=%d", len(rt.started), len(rt.staged), len(rt.envSets))
+	if len(rt.started) != 0 || len(rt.staged) != 0 {
+		t.Fatalf("a refused start changed something: started=%d staged=%d", len(rt.started), len(rt.staged))
 	}
 	if !strings.Contains(audit.String(), "decision=deny") || !strings.Contains(audit.String(), "max_running_workers") {
 		t.Fatalf("audit lacks the denial:\n%s", audit.String())

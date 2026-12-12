@@ -112,9 +112,6 @@ func TestWorkerStartTaskFileRefusals(t *testing.T) {
 		"huge": {func(t *testing.T, dir string) string {
 			return writeFile(t, filepath.Join(dir, "huge.md"), strings.Repeat("x", broker.MaxTaskFileBytes+1))
 		}, reasonTaskFile},
-		"over the budget": {func(t *testing.T, dir string) string {
-			return writeFile(t, filepath.Join(dir, "long.md"), strings.Repeat("x", 16<<10))
-		}, broker.ReasonTaskTooLong},
 		"flag": {func(t *testing.T, dir string) string {
 			return writeFile(t, filepath.Join(dir, "flag.md"), "--config=/etc/passwd")
 		}, broker.ReasonBadTask},

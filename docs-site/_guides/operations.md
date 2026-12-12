@@ -286,10 +286,8 @@ restrict,command="/usr/local/bin/lever agent remote-verb --config /srv/lever/lev
   own name.
 - `--config` is the instance's `lever.yaml`, because a forced command starts in the home directory.
 
-The caller then sends one of these commands. The brief of a spawn goes on stdin, at most 64 KiB.
-A brief that fits scion's command line (about 15 KiB, each `'` counting 4) is the agent's task, as
-typed; a longer one is written into the new workspace as `.lever/brief.md`, with the skill, before
-the start, and the agent's task tells it to read that file first.
+The caller then sends one of these commands. The brief of a spawn goes on stdin, at most 96 KiB,
+and is the agent's task as typed.
 
 ```console
 $ ssh lever-host spawn session --memory 8GiB PR 412: fix the flaky test < brief.md
@@ -841,8 +839,9 @@ new token from the agent's stored role, so nothing widens.
 - A revoked agent (`lever revoke`) is never healed, and a record from before scion's stored roles
   is refused (the pre-role record guard).
 
-Doctor's `agent hub tokens` row reads the token of the manager and of every configured worker
-whose container is live. It fails on an expired token of a `running` or `stopped` agent. It warns
+Doctor's `agent hub tokens` row reads the manager's token when its container is live. Workers and
+spawned agents run on Lever's own podman runtime and hold no hub token, so the watch and the row
+leave them out. It fails on an expired token of a `running` or `stopped` agent. It warns
 when a refresh is overdue, or when a token expired under another phase (the resume that phase
 needs issues a new token). A running manager's expired token fails the `manager agent` row, and
 this row warns and points there. An agent whose token lever cannot read is listed as

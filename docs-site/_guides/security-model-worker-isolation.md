@@ -750,28 +750,24 @@ broker checks. What spawning adds, and how it is held:
 
 - **Spawners stay apart, except in a room.** A `delegate` to `template:<name>` held by the manager
   reaches only the agents the manager spawned, and one held by a spawned agent only its own
-  spawner's. Messages follow [rooms](/reference/config/#rooms): two agents may message each other
-  only if host config puts them in one room, and nothing an agent says can make or join one. The
-  manager shares a room with every worker and with the agents it spawned from a template that
-  still lists it in `spawners`, never with the operator's or an ssh key's agents. A room a template
-  names holds **every** agent of that template, whoever spawned it: name a room in a template only
-  when the operator's and the manager's agents of it may talk to each other. The default is deny:
-  without a `rooms` entry no two workers, and no two spawned agents, reach each other. Rooms bind
-  what the broker carries, and a worker or spawned agent has no other channel: it holds no hub
-  token (§4.2). The manager's own hub token is not held by them (`scion message` arrives with no
-  ref and verifies as nothing).
+  spawner's. Messages follow rooms (§4.7): the manager shares a room with every worker and with
+  the agents it spawned from a template that still lists it in `spawners`, never with the
+  operator's or an ssh key's agents. A room a template names holds **every** agent of that
+  template, whoever spawned it: name a room in a template only when the operator's and the
+  manager's agents of it may talk to each other. Rooms bind what the broker carries, and a worker
+  or spawned agent has no other channel: it holds no hub token (§4.2).
   A restore puts the old agent's transcripts in the new workspace, inside the tree, where the
   manager reads them through its read-only view of `dir_root`: restoring an ssh key's or the
   operator's agent shows the manager that agent's earlier conversation, tool output included.
-- **A sealed template is enforced by the broker.** `messaging: none` makes the broker refuse every
-  message from and to its agents (only the operator's host note goes through), and the manager may
-  not read a sealed agent's inbox either. A spawned agent holds no hub token, so nothing carries a
-  message around the broker. The seal is kept in the broker's record, so a config change never
-  opens a running agent. The seal covers
+- **A sealed template is enforced by the broker.** `messaging: none` puts its agents in no room, so
+  the broker refuses every message from and to them, web chat included (only the operator's host
+  note goes through), and the manager may not read a sealed agent's inbox either. A spawned agent
+  holds no hub token, so nothing carries a message around the broker. The seal is kept in the
+  broker's record, so a config change never opens a running agent. The seal covers
   messages only: the agent's workspace is in the tree, which the manager reads through its view of
   `dir_root`, so files remain a channel. A restore is a new spawn into the template's current
   settings, so restoring a sealed agent into a template that no longer seals gives an unsealed one.
-  Agents of other templates are governed by the broker's policy (rooms) alone, as above.
+  Agents of other templates are governed by rooms alone, as above.
 - **A deadline is the broker's.** `max_runtime` is the spawn time in the broker's record plus the
   template's bound, never anything an agent reports. Past it, admission refuses every start, resume
   and wake through the broker, and the agents loop, once a minute, stops the agent or starts its
@@ -827,3 +823,61 @@ broker checks. What spawning adds, and how it is held:
   some; only the operator can suspend another's agents. Bound each template with `max_running`
   and its `memory_sizes`, so that what the manager's and each key's templates can hold at once
   leaves room for the rest, or set `broker.memory_budget` with that in mind.
+
+### 4.7 Rooms: who may message whom
+
+One rule decides every message the broker carries, between agents and between an agent and a
+person: two parties may message each other only if one room holds both. A party is an agent of
+this instance or a login in `remote.allowed_users`. A message is addressed to one recipient; the
+room permits it and does not copy it to the room's other members.
+
+Rooms come from two inputs only: `lever.yaml` as the host loaded it, and the broker's own record of
+each spawned agent (template, spawner, sealed). No route takes a room, a member or a tier from an
+agent or a web request. The rooms that exist:
+
+| Room | Members | Exists when |
+|---|---|---|
+| Web chat | an agent and a login | the login is an operator and the agent is any agent; or the login is a contact whose `agents:` lists the agent |
+| The manager's room with an agent | the agent and the manager | the agent is a declared worker; or the manager spawned it from a template that still lists `manager` in `spawners` |
+| A configured room | its `members:`, and every spawned agent whose template names it | the room is in [`rooms:`](/reference/config/#rooms) |
+
+- **Default deny.** Without a `rooms:` entry no two workers, and no two spawned agents, reach each
+  other. An agent the operator or an ssh key spawned has no room with the manager.
+- **A sealed agent is in no room.** It is sealed when its record says so (fixed at spawn) or when
+  its template says `messaging: none` now. The check runs before any room is looked at, so it
+  fails as sender and as recipient, for agents and for people.
+- **People are only in web chat rooms.** `rooms:` lists agents only. An operator login may also
+  read every room of its instance (the chat page's view of a contact's chat), but posts only in
+  its own.
+- **One function.** The broker decides every send and every read in one place. The remote proxy
+  decides nothing itself: it passes the verified login, and the broker answers.
+- **One refusal.** An unknown name and a name outside the caller's rooms get the same answer, so
+  an agent cannot probe for names. `lever-manager msg recipients` and the `contacts` tool list only
+  parties the caller already shares a room with.
+- **Checked again at delivery.** A message queued for an agent that is not running is checked
+  again when it is delivered; one whose room is gone is dropped. A change to `rooms:`, a template's
+  `rooms` or `allowed_users` restarts the broker at the next `lever apply`.
+
+Not party messages, and so outside rooms: the operator's host note (`lever msg send`), directive
+notices, service-host notices and queue notices. Their authority is the host user's socket or the
+broker itself. A host note still reaches a sealed agent.
+
+**Web chat does not pass through the hub.** A person's post goes from the remote proxy to the
+broker over the operator socket. The broker records it in the sent ledger and in its message store,
+then puts it in the agent's pane. An agent answers with `chat_send`, which the broker stores in the
+same room. The proxy refuses the hub's own chat and message routes for every login. See
+[remote access](/remote-access/#the-chat-page).
+
+**Residual: the hub token.** A worker or spawned agent holds no hub token (§4.2), so T2010 is closed
+for them: the broker is their only message channel. The manager still holds its own hub token
+until stage 3 of the scion removal, and with it can run `scion message` around the broker. Sent to
+a person, it reaches no one: no page reads hub chat. A worker or spawned agent is not on the hub,
+so it reaches none of them; anything that does arrive has no ref, so `message_verify` answers
+`none` and the skill treats it as data.
+
+**Residual: the hub terminal.** An operator login can still type into the manager through the hub's
+terminal (its pty) and its exec route, around the broker and the sent ledger, until stage 4 of the
+scion removal. Such text has no ref, so `message_verify` answers `none`; in the manager's own
+terminal the skill takes it as the operator at the keyboard. This is accepted: operators are
+trusted, a contact's hub role has no `agent.attach`, and the proxy refuses the hub's message,
+chat, broadcast, schedule and messaging-policy routes for every login.

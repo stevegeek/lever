@@ -232,7 +232,7 @@ func TestChatSendHourlyRate(t *testing.T) {
 	f := chatBroker(t)
 	now := time.Now()
 	for range operatorSendsPerHour {
-		f.b.sendHour.add(sendKey(rooms.TierOperator, "scratch"), now)
+		f.b.sendHour.take(sendKey(rooms.TierOperator, "scratch"), now, 0, 0, 0)
 	}
 	if out := f.chatSend(t, "scratch", opLogin, "one more"); out.OK || out.Reason != refuseRate {
 		t.Fatalf("operator: %+v", out)
@@ -242,16 +242,16 @@ func TestChatSendHourlyRate(t *testing.T) {
 	}
 	f.seed(t, rooms.DM("scratch", contactLogin), "user:"+contactLogin, now.Add(-time.Minute))
 	for range contactSendsPerHour {
-		f.b.sendHour.add(sendKey(rooms.TierContact, "scratch"), now)
+		f.b.sendHour.take(sendKey(rooms.TierContact, "scratch"), now, 0, 0, 0)
 	}
 	if out := f.chatSend(t, "scratch", contactLogin, "one more"); out.OK || out.Reason != refuseRate {
 		t.Fatalf("contact: %+v", out)
 	}
-	var h hourCount
-	h.add("k", now.Add(-61*time.Minute))
-	h.add("k", now.Add(-59*time.Minute))
-	if n := h.count("k", now); n != 1 {
-		t.Fatalf("the hour holds %d", n)
+	var h hourBudget
+	h.take("k", now.Add(-61*time.Minute), 0, 0, 0)
+	h.take("k", now.Add(-59*time.Minute), 0, 0, 0)
+	if !h.fits("k", now, 0, 2, 0) || h.fits("k", now, 0, 1, 0) {
+		t.Fatal("the hour does not hold exactly one")
 	}
 }
 
@@ -391,5 +391,28 @@ func TestContactsIsTheUserHalfOfPeers(t *testing.T) {
 		if c.CanSend {
 			t.Fatalf("no store: %+v", c)
 		}
+	}
+}
+
+// Security check 3: an agent's text to one room is bounded per hour, so it
+// cannot rotate the room's history out of the store; the budget is per
+// agent and room.
+func TestChatSendRoomByteBudget(t *testing.T) {
+	f := chatBroker(t)
+	long := strings.Repeat("<", msgstore.MaxText) // 6 bytes each as JSON
+	want := chatSendOperatorBytesPerHour / jsonSize(long)
+	for i := range want {
+		if out := f.chatSend(t, "scratch", opLogin, long); !out.OK {
+			t.Fatalf("send %d: %+v", i, out)
+		}
+	}
+	if out := f.chatSend(t, "scratch", opLogin, long); out.OK || out.Reason != refuseRate {
+		t.Fatalf("past the budget: %+v", out)
+	}
+	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != want {
+		t.Fatalf("room holds %d, want %d", n, want)
+	}
+	if out := f.chatSend(t, "worker", opLogin, long); !out.OK {
+		t.Fatalf("another agent's room: %+v", out)
 	}
 }

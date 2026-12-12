@@ -34,11 +34,6 @@ func (s State) RemotePID() string     { return filepath.Join(s.Dir, "remote.pid"
 func (s State) RemoteLog() string     { return filepath.Join(s.Dir, "remote.log") }
 func (s State) RemoteAudit() string   { return filepath.Join(s.Dir, "remote-audit.jsonl") }
 
-// ChatLedger is the remote proxy's record of verified web chat posts
-// (chatledger), one file per login: written by the proxy only, read by the
-// broker only.
-func (s State) ChatLedger() string { return filepath.Join(s.Dir, "chat-ledger") }
-
 // ChatVerified is the broker's record of chat messages already verified (one
 // use each), kept across broker restarts.
 func (s State) ChatVerified() string { return filepath.Join(s.Dir, "chat-verified.jsonl") }
@@ -50,10 +45,6 @@ func (s State) SentLedger() string { return filepath.Join(s.Dir, "sent-ledger") 
 // MsgStore is the broker's message store (msgstore), one log per room:
 // written and read by the broker only.
 func (s State) MsgStore() string { return filepath.Join(s.Dir, "msgstore") }
-
-// AgentLedger is the broker's record of messages agents were authorized to
-// send to contacts (agentledger): written and read by the broker only.
-func (s State) AgentLedger() string { return filepath.Join(s.Dir, "agent-ledger") }
 
 // UsageLedger is the broker's record of the tokens each agent's Claude API
 // calls used (package usageledger): one JSON-lines file per UTC day.

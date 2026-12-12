@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -81,6 +83,14 @@ func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 		o(&cfg)
 	}
 	f.b = New(cfg)
+	// Every delivery and the pending sweep write the store: wait for them
+	// before the temporary directory goes (registered after TempDir, so it
+	// runs first).
+	t.Cleanup(func() {
+		f.settle()
+		close(f.b.sweepStop)
+		f.b.sweepJob.Wait()
+	})
 	return f
 }
 
@@ -236,6 +246,7 @@ func TestChatSendIdempotent(t *testing.T) {
 	if rec := f.post(t, opLogin, "worker", "once", "key-1"); rec.Code != http.StatusCreated {
 		t.Fatalf("other room: %d %s", rec.Code, rec.Body)
 	}
+	f.settle() // the delivery writes the store: done before the directory goes
 }
 
 // T2030: the request is gone before the runtime answers. The record stays,
@@ -500,7 +511,8 @@ func TestChatHistoryAndReadMarks(t *testing.T) {
 	if h, code := f.history(t, "", contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 || h.Read != "" {
 		t.Fatalf("own history: %d %+v", code, h)
 	}
-	if h, code := f.history(t, opLogin, contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 {
+	if h, code := f.history(t, opLogin, contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 ||
+		!slices.Equal(h.Unread, []string{agentMsg.ID}) {
 		t.Fatalf("operator's view: %d %+v", code, h)
 	}
 	for _, reader := range []string{otherContact, "nobody@example.org"} {
@@ -514,20 +526,17 @@ func TestChatHistoryAndReadMarks(t *testing.T) {
 	if _, code := f.history(t, contactLogin, opLogin, "scratch"); code != http.StatusForbidden {
 		t.Errorf("contact reading the operator's room: %d", code)
 	}
-	read := func(login, reader, id string) int {
-		raw, _ := json.Marshal(ChatReadRequest{Login: login, Agent: "scratch", ID: id, Reader: reader})
+	read := func(login, id string) int {
+		raw, _ := json.Marshal(ChatReadRequest{Login: login, Agent: "scratch", ID: id})
 		return callOperator(t, f.b, http.MethodPost, PathOperatorChatRead, string(raw)).Code
 	}
-	if code := read(contactLogin, opLogin, agentMsg.ID); code != http.StatusForbidden {
-		t.Fatalf("operator moving the contact's mark: %d", code)
-	}
-	if code := read(contactLogin, "", strings.Repeat("a", 32)); code != http.StatusBadRequest {
+	if code := read(contactLogin, strings.Repeat("a", 32)); code != http.StatusBadRequest {
 		t.Fatalf("unknown id: %d", code)
 	}
-	if code := read(contactLogin, "", agentMsg.ID); code != http.StatusNoContent {
+	if code := read(contactLogin, agentMsg.ID); code != http.StatusNoContent {
 		t.Fatalf("own mark: %d", code)
 	}
-	if h, _ := f.history(t, opLogin, contactLogin, "scratch"); h.Read != agentMsg.ID {
+	if h, _ := f.history(t, opLogin, contactLogin, "scratch"); h.Read != agentMsg.ID || len(h.Unread) != 0 {
 		t.Fatalf("the operator's view does not carry the contact's mark: %+v", h)
 	}
 	q := url.Values{"login": {contactLogin}, "agent": {"scratch"}, "limit": {"x"}}
@@ -658,6 +667,11 @@ func TestChatEventDropsRoomsThatDoNotExist(t *testing.T) {
 	if _, ok := f.b.chatEvent(msgstore.Event{Kind: "message", Room: rooms.DM("scratch", contactLogin)}); !ok {
 		t.Fatal("an existing room's event was dropped")
 	}
+	// An import names its room, so an open page reads it again.
+	if e, ok := f.b.chatEvent(msgstore.Event{Kind: "import", Room: rooms.DM("scratch", contactLogin)}); !ok ||
+		e.Kind != "import" || e.Agent != "scratch" || e.Login != contactLogin {
+		t.Fatalf("import event = %+v, %v", e, ok)
+	}
 }
 
 // Import: once, into a room the login may post in; rows become the room's
@@ -741,5 +755,286 @@ func TestChatRoutesOnlyOnTheOperatorSocket(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// blockFirstSend makes the runtime hold its first send until release is
+// closed; entered is closed once it holds it.
+func (f *chatFixture) blockFirstSend() (release, entered chan struct{}) {
+	release, entered = make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.rt.hook = func(context.Context, agentrt.MsgOpts) error {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-release
+		}
+		return nil
+	}
+	return release, entered
+}
+
+func deliveryOf(t *testing.T, f *chatFixture, login, agent, id string) string {
+	t.Helper()
+	h, code := f.history(t, "", login, agent)
+	if code != http.StatusOK {
+		t.Fatalf("history: %d", code)
+	}
+	for _, m := range h.Messages {
+		if m.ID == id {
+			return m.Delivery
+		}
+	}
+	t.Fatalf("no message %s", id)
+	return ""
+}
+
+// Security check 1: a contact flooding an agent that is busy fills only its
+// own share of the agent's delivery queue; past it a post is refused (429,
+// nothing stored), and the operator's post still queues and is delivered.
+func TestChatSendContactFloodLeavesTheOperatorRoom(t *testing.T) {
+	f := chatBroker(t)
+	release, entered := f.blockFirstSend()
+	if rec := f.post(t, contactLogin, "scratch", "first", "c-0"); rec.Code != http.StatusCreated {
+		t.Fatalf("first: %d %s", rec.Code, rec.Body)
+	}
+	<-entered
+	// The post being delivered keeps its place in the share.
+	for i := range webQueueContactShare - 1 {
+		if rec := f.post(t, contactLogin, "scratch", "flood", "c-"+strconv.Itoa(i+1)); rec.Code != http.StatusCreated {
+			t.Fatalf("post %d inside the share: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := f.post(t, contactLogin, "scratch", "flood", "c-over")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonChatBusy {
+		t.Fatalf("past the share: %d %s", rec.Code, rec.Body)
+	}
+	if n := f.roomLen(t, rooms.DM("scratch", contactLogin)); n != webQueueContactShare {
+		t.Fatalf("the refused post was stored: %d rows", n)
+	}
+	op := f.post(t, opLogin, "scratch", "the operator still gets through", "op-1")
+	if op.Code != http.StatusCreated {
+		t.Fatalf("operator: %d %s", op.Code, op.Body)
+	}
+	close(release)
+	f.settle()
+	if d := deliveryOf(t, f, opLogin, "scratch", decodeMsg(t, op).ID); d != msgstore.DeliveryOK {
+		t.Fatalf("operator post delivery %q", d)
+	}
+}
+
+// The queue's shares: one login at most its tier's share, contacts together
+// at most theirs, and the whole queue at most webQueueCap.
+func TestWebQueueShares(t *testing.T) {
+	var q webQueues
+	q.pending = map[string][]webDelivery{}
+	add := func(from, tier string, n int) {
+		for range n {
+			q.pending["a"] = append(q.pending["a"], webDelivery{m: msgstore.Message{From: from, Tier: tier}})
+		}
+	}
+	add("user:c1", rooms.TierContact, webQueueContactShare)
+	if q.full("a", "user:c1", rooms.TierContact) == "" {
+		t.Fatal("a contact past its share")
+	}
+	if q.full("a", "user:c2", rooms.TierContact) != "" || q.full("a", "user:op", rooms.TierOperator) != "" {
+		t.Fatal("another login refused")
+	}
+	for i := 2; i <= webQueueContactsShare/webQueueContactShare; i++ {
+		add("user:c"+strconv.Itoa(i), rooms.TierContact, webQueueContactShare)
+	}
+	if q.full("a", "user:c9", rooms.TierContact) == "" {
+		t.Fatal("contacts past their share together")
+	}
+	if q.full("a", "user:op", rooms.TierOperator) != "" {
+		t.Fatal("the operator lost its room to contacts")
+	}
+	add("user:op", rooms.TierOperator, webQueueOperatorShare)
+	if q.full("a", "user:op", rooms.TierOperator) == "" {
+		t.Fatal("an operator past its share")
+	}
+	if len(q.pending["a"]) != webQueueCap || q.full("a", "user:op2", rooms.TierOperator) == "" {
+		t.Fatal("a full queue took a post")
+	}
+	// The post being delivered counts in its login's share.
+	var r webQueues
+	r.pending = map[string][]webDelivery{"a": nil}
+	r.inflight = map[string]webDelivery{"a": {m: msgstore.Message{From: "user:c1", Tier: rooms.TierContact}}}
+	for range webQueueContactShare - 1 {
+		r.pending["a"] = append(r.pending["a"], webDelivery{m: msgstore.Message{From: "user:c1", Tier: rooms.TierContact}})
+	}
+	if r.full("a", "user:c1", rooms.TierContact) == "" {
+		t.Fatal("the post in flight was not counted")
+	}
+}
+
+// A sweep that fails somewhere still sweeps the other rooms, and while a
+// room stays bad and the sweep waits to retry it, chat still answers.
+func TestChatStoreSweepRoomStaysBad(t *testing.T) {
+	room := rooms.DM("scratch", opLogin)
+	var old msgstore.Message
+	f := chatBroker(t, func(c *Config) {
+		st, err := msgstore.Open(c.Chat.StoreDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if old, err = st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "old", Tier: rooms.TierOperator, Key: "k1",
+			Time: time.Now().Add(-time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		// A directory whose room file names a room another holds: the
+		// sweep fails on it every time.
+		bad := filepath.Join(c.Chat.StoreDir, strings.Repeat("0", 32))
+		if err := os.Mkdir(bad, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bad, "room"), []byte(room+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	st, err := f.b.store.get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if m, _, _ := st.ByKey(room, "k1"); m.ID == old.ID && m.Delivery == msgstore.DeliveryFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the good room was not swept")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The sweep is waiting to retry the bad room; chat answers meanwhile.
+	done := make(chan struct{})
+	go func() { f.b.sweepJob.Wait(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("the sweep finished with a room still bad")
+	default:
+	}
+	rec := f.post(t, opLogin, "scratch", "still answers", "k2")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("post: %d %s", rec.Code, rec.Body)
+	}
+	f.settle()
+	if h, code := f.history(t, "", opLogin, "scratch"); code != http.StatusOK || len(h.Messages) != 2 {
+		t.Fatalf("history: %d %+v", code, h)
+	}
+	close(f.b.sweepStop)
+	<-done
+	f.b.sweepStop = make(chan struct{}) // for the fixture's cleanup
+}
+
+// Security check 1: a login's posts per hour and bytes per hour are
+// bounded, a contact's more tightly; a replay is free, and one login's
+// budget is not another's.
+func TestChatSendHourlyBudget(t *testing.T) {
+	f := chatBroker(t)
+	for i := range webContactPostsPerHour {
+		if rec := f.post(t, contactLogin, "scratch", "short", "n-"+strconv.Itoa(i)); rec.Code != http.StatusCreated {
+			t.Fatalf("post %d: %d %s", i, rec.Code, rec.Body)
+		}
+		f.settle()
+	}
+	if rec := f.post(t, contactLogin, "scratch", "short", "n-0"); rec.Code != http.StatusOK {
+		t.Fatalf("a replay counts: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.post(t, contactLogin, "scratch", "one more", "n-over")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonChatRate {
+		t.Fatalf("past the count: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.post(t, opLogin, "scratch", "the operator's own budget", "op-n"); rec.Code != http.StatusCreated {
+		t.Fatalf("operator: %d %s", rec.Code, rec.Body)
+	}
+	f.settle()
+
+	g := chatBroker(t)
+	long := strings.Repeat("<", 4000) // 6 bytes each as JSON
+	n := 0
+	for ; n < webContactPostsPerHour; n++ {
+		rec := g.post(t, contactLogin, "scratch", long, "b-"+strconv.Itoa(n))
+		g.settle()
+		if rec.Code == http.StatusTooManyRequests {
+			if rec.Header().Get(ReasonHeader) != ReasonChatRate {
+				t.Fatalf("bytes: %d %s", rec.Code, rec.Body)
+			}
+			break
+		}
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("post %d: %d %s", n, rec.Code, rec.Body)
+		}
+	}
+	if want := webContactPostBytesPerHour / jsonSize(long); n != want {
+		t.Fatalf("%d long posts passed, want %d", n, want)
+	}
+	var h hourBudget
+	now := time.Now()
+	if !h.take("k", now.Add(-61*time.Minute), 10, 1, 10) || !h.take("k", now, 10, 1, 10) || h.take("k", now, 1, 0, 10) {
+		t.Fatal("the hour is not a sliding hour")
+	}
+}
+
+// Security check 6: the room is asked again just before the paste. A post
+// whose room closed while it waited is not delivered and is marked failed.
+func TestChatDeliveryRechecksTheRoom(t *testing.T) {
+	f := chatBroker(t)
+	release, entered := f.blockFirstSend()
+	if rec := f.post(t, opLogin, "scratch", "holds the queue", "op-1"); rec.Code != http.StatusCreated {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	<-entered
+	rec := f.post(t, contactLogin, "scratch", "waits", "c-1")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("contact: %d %s", rec.Code, rec.Body)
+	}
+	cfg := chatRooms("assistant", []string{"scratch", "worker"})
+	delete(cfg.Contacts, contactLogin)
+	f.b.rooms = f.b.newRooms(cfg)
+	close(release)
+	f.settle()
+	if n := len(f.rt.sends()); n != 1 {
+		t.Fatalf("runtime saw %d messages, want only the operator's", n)
+	}
+	msgs, _, err := f.storeOf(t).History(rooms.DM("scratch", contactLogin), "", 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Delivery != msgstore.DeliveryFailed {
+		t.Fatalf("contact post: %+v %v", msgs, err)
+	}
+}
+
+// Security check 7: a post an earlier broker left pending is marked failed
+// by the sweep New starts, and a replay of its key answers with the failed
+// record: nothing is sent, and the page is not told it is on its way.
+func TestChatPendingFromBeforeTheStartFails(t *testing.T) {
+	room := rooms.DM("scratch", opLogin)
+	var old msgstore.Message
+	f := chatBroker(t, func(c *Config) {
+		st, err := msgstore.Open(c.Chat.StoreDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err = st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "left pending", Tier: rooms.TierOperator,
+			Key: "old-1", Time: time.Now().Add(-time.Minute)})
+		if err != nil || old.Delivery != msgstore.DeliveryPending {
+			t.Fatalf("seed: %+v %v", old, err)
+		}
+	})
+	f.b.sweepJob.Wait()
+	rec := f.post(t, opLogin, "scratch", "left pending", "old-1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replay: %d %s", rec.Code, rec.Body)
+	}
+	if m := decodeMsg(t, rec); m.ID != old.ID || m.Delivery != msgstore.DeliveryFailed {
+		t.Fatalf("replay answered %+v", m)
+	}
+	if n := len(f.rt.sends()); n != 0 {
+		t.Fatalf("runtime saw %d messages", n)
+	}
+	// A post of this broker stays pending until delivered.
+	rec = f.post(t, opLogin, "scratch", "new", "new-1")
+	f.settle()
+	if d := deliveryOf(t, f, opLogin, "scratch", decodeMsg(t, rec).ID); d != msgstore.DeliveryOK {
+		t.Fatalf("new post %q", d)
 	}
 }

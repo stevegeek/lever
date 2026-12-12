@@ -44,11 +44,32 @@ const (
 // remoteChat is nil when the state directory is inside the tree: the broker
 // then binds no operator socket and has no store, and every chat route
 // answers 503.
-func remoteChat(app *config.App, st state.State) remoteproxy.ChatBackend {
+func remoteChat(app *config.App, st state.State) *chatClient {
 	if brokerctl.StateInsideTree(app, st) {
 		return nil
 	}
 	return &chatClient{client: udsClient(st.OperatorSock()), base: udsURL}
+}
+
+// remoteChatBackend is remoteChat as the proxy's backend: a nil interface,
+// not a nil pointer in one, when there is none.
+func remoteChatBackend(c *chatClient) remoteproxy.ChatBackend {
+	if c == nil {
+		return nil
+	}
+	return c
+}
+
+// remoteImportLogins are the logins whose hub history is imported:
+// operators, and contacts while agent messages are off (plan 2.6).
+func remoteImportLogins(app *config.App) []string {
+	var out []string
+	for _, u := range app.Remote.AllowedUsers {
+		if u.EffectiveTier() == config.TierOperator || !app.AgentMessagesOn() {
+			out = append(out, u.Login)
+		}
+	}
+	return out
 }
 
 type chatClient struct {
@@ -110,8 +131,9 @@ func (c *chatClient) do(ctx context.Context, method, path string, in any, max in
 }
 
 // pageMessage is a stored message as the page sees it, or false for one
-// the page must not show: a sender that is neither the room's person nor
-// an agent, or no id or time. Dir comes from the sender alone.
+// the page must not show: a sender that is neither a person nor an agent,
+// or no id or time. Dir comes from the sender alone: the broker already
+// keeps a room to its own two parties.
 func pageMessage(m msgstore.Message) (remoteproxy.ChatMessage, bool) {
 	var dir string
 	switch {
@@ -161,7 +183,7 @@ func (c *chatClient) History(ctx context.Context, reader, login, agent, before s
 	if _, err := c.do(ctx, http.MethodGet, broker.PathOperatorChatHistory+"?"+q.Encode(), nil, chatAnswerMax, &ans, http.StatusOK); err != nil {
 		return remoteproxy.ChatPage{}, err
 	}
-	page := remoteproxy.ChatPage{Messages: make([]remoteproxy.ChatMessage, 0, len(ans.Messages)), More: ans.More, Read: ans.Read}
+	page := remoteproxy.ChatPage{Messages: make([]remoteproxy.ChatMessage, 0, len(ans.Messages)), More: ans.More, Unread: ans.Unread}
 	for _, m := range ans.Messages {
 		if pm, ok := pageMessage(m); ok {
 			page.Messages = append(page.Messages, pm)
@@ -194,6 +216,33 @@ func (c *chatClient) Summary(ctx context.Context, login string) (map[string]remo
 		out[name] = sum
 	}
 	return out, nil
+}
+
+func (c *chatClient) Imported(ctx context.Context, login string) ([]string, error) {
+	var ans broker.ChatImportedResponse
+	if _, err := c.do(ctx, http.MethodGet, broker.PathOperatorChatImport+"?"+url.Values{"login": {login}}.Encode(),
+		nil, chatSmallMax, &ans, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if ans.Agents == nil {
+		return nil, errors.New("broker chat: the import answer names no agents list")
+	}
+	return ans.Agents, nil
+}
+
+// Import sends only each row's side, text and time: the broker gives every
+// row its id and marks it imported.
+func (c *chatClient) Import(ctx context.Context, login, agent string, msgs []remoteproxy.ChatMessage) error {
+	req := broker.ChatImportRequest{Login: login, Agent: agent, Messages: make([]msgstore.Message, 0, len(msgs))}
+	for _, m := range msgs {
+		from := "agent"
+		if m.Dir == "in" {
+			from = "user"
+		}
+		req.Messages = append(req.Messages, msgstore.Message{From: from, Text: m.Text, Time: m.Time})
+	}
+	_, err := c.do(ctx, http.MethodPost, broker.PathOperatorChatImport, req, 0, nil, http.StatusOK)
+	return err
 }
 
 // Events holds the broker's ndjson stream. Each line is one event or a
@@ -230,7 +279,7 @@ func (c *chatClient) Events(ctx context.Context, each func(remoteproxy.ChatEvent
 			continue
 		}
 		switch ev.Kind {
-		case remoteproxy.ChatEventMessage, remoteproxy.ChatEventDelivery, remoteproxy.ChatEventRead:
+		case remoteproxy.ChatEventMessage, remoteproxy.ChatEventDelivery, remoteproxy.ChatEventRead, remoteproxy.ChatEventImport:
 		default:
 			continue // a ping, or a kind this proxy does not know
 		}

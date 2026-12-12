@@ -90,7 +90,7 @@ func TestRemoteServeLimaBackendPassesGates(t *testing.T) {
 	dir := t.TempDir()
 	port := heldPort(t)
 	p := writeInstanceInto(t, dir, fmt.Sprintf("name: x\nbackend: lima\ntree: workspace\nbroker:\n  llm_auth: subscription\n"+
-		"remote:\n  enabled: true\n  port: %d\n  base_url: \"https://vm.exe.xyz:8445\"\n", port))
+		"remote:\n  enabled: true\n  port: %d\n  base_url: \"https://vm.exe.xyz:8445\"\n  allowed_users: [op@example.com]\n", port))
 	serveUntilBind(t, dir, p)
 }
 
@@ -99,7 +99,7 @@ func TestRemoteServeLimaBackendPassesGates(t *testing.T) {
 func TestRemoteServeOrbstackEnabledPassesGates(t *testing.T) {
 	dir := t.TempDir()
 	port := heldPort(t)
-	p := writeInstanceInto(t, dir, instanceYAML("x", fmt.Sprintf("remote:\n  enabled: true\n  port: %d\n  base_url: \"https://mac.tail1234.ts.net\"\n", port)))
+	p := writeInstanceInto(t, dir, instanceYAML("x", fmt.Sprintf("remote:\n  enabled: true\n  port: %d\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n", port)))
 	serveUntilBind(t, dir, p)
 }
 
@@ -125,7 +125,7 @@ func freeRemotePort(t *testing.T) int {
 func TestRemoteServeStampsTheConfigItLoaded(t *testing.T) {
 	dir := t.TempDir()
 	p := writeInstanceInto(t, dir, instanceYAML("x", fmt.Sprintf(
-		"remote:\n  enabled: true\n  port: %d\n  base_url: \"https://mac.tail1234.ts.net\"\n",
+		"remote:\n  enabled: true\n  port: %d\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n",
 		freeRemotePort(t))))
 	t.Chdir(dir)
 
@@ -212,7 +212,7 @@ func TestRemoteStatusNotRunningNoConfig(t *testing.T) {
 
 func TestRemoteStatusShowsBaseURLWhenSet(t *testing.T) {
 	dir := t.TempDir()
-	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n"))
+	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n"))
 	t.Chdir(dir)
 
 	cmd := newRemoteStatusCmd()
@@ -227,7 +227,7 @@ func TestRemoteStatusShowsBaseURLWhenSet(t *testing.T) {
 
 func TestRemoteStatusNeverPrintsPATValue(t *testing.T) {
 	dir := t.TempDir()
-	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n"))
+	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n"))
 	t.Chdir(dir)
 
 	st := state.ForConfig(dir)
@@ -254,7 +254,7 @@ func TestRemoteStatusNeverPrintsPATValue(t *testing.T) {
 
 func TestRemoteStatusReportsLivePidAndListener(t *testing.T) {
 	dir := t.TempDir()
-	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  port: 0\n  base_url: \"https://mac.tail1234.ts.net\"\n"))
+	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  port: 0\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n"))
 	t.Chdir(dir)
 
 	st := state.ForConfig(dir)
@@ -395,40 +395,6 @@ type blockingBackend struct {
 func (b *blockingBackend) ResolveRunUser(context.Context) error {
 	b.onResolve()
 	return nil
-}
-
-func TestRemoteContactUser(t *testing.T) {
-	st := state.State{Dir: t.TempDir()}
-	f := remoteContactUser(st)
-	if _, ok := f("c@example.com"); ok {
-		t.Fatal("no record: no contact is bound")
-	}
-	rec := state.RemoteRoleRecord{
-		Bound:    map[string]string{"c@example.com": "u-c", "op@example.com": "u-op", "7@id.lever.local": "u-7"},
-		Contacts: []string{"c@example.com", "7@id.lever.local", "gone@example.com"},
-	}
-	if err := st.SaveRemoteRoleRecord(rec); err != nil {
-		t.Fatal(err)
-	}
-	for login, want := range map[string]string{
-		"c@example.com":    "u-c",
-		"7":                "u-7", // a user id login: its synthesized email
-		"op@example.com":   "",    // bound, but as an operator
-		"d@example.com":    "",    // pending: no hub user when apply ran
-		"gone@example.com": "",    // a contact with no bound id
-		"C@example.com":    "",    // logins match exactly
-	} {
-		got, ok := f(login)
-		if got != want || ok != (want != "") {
-			t.Errorf("%s: %q %v, want %q", login, got, ok, want)
-		}
-	}
-	if err := os.WriteFile(st.RemoteRole(), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := f("c@example.com"); ok {
-		t.Fatal("an unreadable record binds no one")
-	}
 }
 
 // The proxy keeps the wake slot spent on the broker's hub-refused reason,

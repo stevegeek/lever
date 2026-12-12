@@ -3,9 +3,6 @@ package remoteproxy
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -18,18 +15,13 @@ import (
 
 // The operator's read-only view of contact conversations.
 //
-// The hub lets a person read only the DMs whose key names them, so the proxy
-// reads with the CONTACT's own hub session, server-side, and answers the
-// operator rows reduced to text. The rules:
-//
-//   - operator logins only; GET and HEAD only;
-//   - <login> and <name> must be config entries, matched exactly; the
-//     conversation key is built from the hub's agent record and the contact's
-//     bound user id, never from the request;
-//   - the contact's session only GETs that one history route: nothing is
-//     posted, marked read or typed;
-//   - a contact not bound to a hub user is answered "not-signed-in" and no
-//     session is asked for: a login would create one.
+// The proxy keeps only the route's shape: operator logins only, GET and
+// HEAD only, a contact login and an agent name from the path. The broker
+// reads the contact's room from its message store with the operator as the
+// reader, and decides by its rooms table whether the operator may (an
+// operator may read every room of its instance). Nothing is posted and no
+// read mark moves: the contact's mark only marks which agent rows it has
+// not read yet.
 
 const chatContactsPath = "/lever/api/contacts"
 
@@ -46,10 +38,9 @@ type contactAgent struct {
 }
 
 type contactEntry struct {
-	Login    string         `json:"login"`
-	SignedIn bool           `json:"signedIn"`
-	Agents   []contactAgent `json:"agents"`
-	NoFiles  bool           `json:"noFiles,omitempty"`
+	Login   string         `json:"login"`
+	Agents  []contactAgent `json:"agents"`
+	NoFiles bool           `json:"noFiles,omitempty"`
 }
 
 type contactsAnswer struct {
@@ -89,16 +80,6 @@ func (g *gate) contactLogins() []string {
 	return out
 }
 
-// contactUser is the hub user id lever bound login to, if it is a valid key
-// part.
-func (g *gate) contactUser(login string) (string, bool) {
-	if g.cfg.ContactUser == nil {
-		return "", false
-	}
-	uid, ok := g.cfg.ContactUser(login)
-	return uid, ok && validHubID(uid)
-}
-
 func (g *gate) serveOperatorView(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer) {
 	if v.tier != config.TierOperator {
 		g.deny(w, line, http.StatusForbidden, DecisionDenyContact, "a contact may only chat with its agents")
@@ -118,16 +99,17 @@ func (g *gate) serveOperatorView(w http.ResponseWriter, r *http.Request, line *A
 		g.serveContactList(w, r, line)
 		return
 	}
+	if !files {
+		// The broker decides who may read the room.
+		g.serveContactHistory(w, r, line, v, login, name)
+		return
+	}
 	agents, isContact := g.cfg.Contacts[login]
 	if !isContact || !slices.Contains(agents, name) {
 		g.refuseView(w, r, line, http.StatusNotFound, "not-found")
 		return
 	}
-	if files {
-		g.serveContactFiles(w, r, line, v, login, name)
-		return
-	}
-	g.serveContactHistory(w, r, line, login, name)
+	g.serveContactFiles(w, r, line, v, login, name)
 }
 
 // serveContactFiles answers from the files ledger alone; downloads go through
@@ -149,15 +131,13 @@ func (g *gate) serveContactFiles(w http.ResponseWriter, r *http.Request, line *A
 	g.answerViewJSON(w, r, line, DecisionOperatorView, http.StatusOK, map[string]any{"files": files})
 }
 
-// serveContactList uses config, the hub's records and the labels: no
-// contact's session.
+// serveContactList uses config, the hub's records and the labels.
 func (g *gate) serveContactList(w http.ResponseWriter, r *http.Request, line *AuditLine) {
 	recs, err := g.records(r.Context())
 	labels := g.labels()
 	ans := contactsAnswer{Contacts: []contactEntry{}}
 	for _, login := range g.contactLogins() {
 		e := contactEntry{Login: login, Agents: []contactAgent{}, NoFiles: g.files != nil && !g.filesOnFor(login)}
-		_, e.SignedIn = g.contactUser(login)
 		for _, n := range managerFirst(g.cfg.ChatAgent, g.cfg.Contacts[login]) {
 			rec, found := recs[n]
 			down := err != nil
@@ -191,257 +171,87 @@ func (g *gate) answerViewJSON(w http.ResponseWriter, r *http.Request, line *Audi
 	}, append(b, '\n'), r)
 }
 
-// Hub history paging (pkg/hub/handlers_chat_v2.go handleConversationHistory).
-const (
-	viewPage      = 50
-	viewMaxPage   = 200
-	viewMaxCursor = 512
-)
+// viewPageMax is the most rows one view page asks for.
+const viewPageMax = 200
 
+// viewRow is one stored message as the operator sees it. Read is false for
+// an agent row the contact has not read yet.
 type viewRow struct {
-	ID             string `json:"id"`
-	From           string `json:"from"` // "contact" | "agent" | "system"
-	Text           string `json:"text"`
-	CreatedAt      string `json:"createdAt"`
-	ShownToContact bool   `json:"shownToContact"`
-	// Pending: a record would bind this agent row but no contact read has bound
-	// it yet, so the contact has not been shown it.
-	Pending bool `json:"pending,omitempty"`
+	ID        string `json:"id"`
+	From      string `json:"from"` // "contact" | "agent"
+	Text      string `json:"text"`
+	CreatedAt string `json:"createdAt"`
+	Read      bool   `json:"read"`
+	Imported  bool   `json:"imported,omitempty"`
 }
 
 type viewAnswer struct {
-	Contact    string    `json:"contact"`
-	Agent      string    `json:"agent"`
-	Messages   []viewRow `json:"messages"`
-	NextCursor string    `json:"nextCursor,omitempty"`
-	// Matched is false when agent messages are on and the broker did not
-	// answer: the contact is then shown no agent row.
-	Matched bool `json:"matched"`
+	Contact  string    `json:"contact"`
+	Agent    string    `json:"agent"`
+	Messages []viewRow `json:"messages"`
+	// NextCursor is the id to pass as before for the older page; empty when
+	// there is none.
+	NextCursor string `json:"nextCursor,omitempty"`
 }
 
-// historyQuery keeps only limit and a printable-ASCII cursor: nothing else of
-// the request reaches the hub.
-func historyQuery(q url.Values) (string, bool) {
-	out := url.Values{"limit": {strconv.Itoa(viewPage)}}
+// viewQuery keeps only limit and before: nothing else of the request
+// reaches the broker.
+func viewQuery(q url.Values) (before string, limit int, ok bool) {
 	if l := q.Get("limit"); l != "" {
 		n, err := strconv.Atoi(l)
-		if err != nil || n < 1 || n > viewMaxPage {
-			return "", false
+		if err != nil || n < 1 || n > viewPageMax {
+			return "", 0, false
 		}
-		out.Set("limit", strconv.Itoa(n))
+		limit = n
 	}
-	if c := q.Get("cursor"); c != "" {
-		if len(c) > viewMaxCursor {
-			return "", false
-		}
-		for i := 0; i < len(c); i++ {
-			if c[i] < 0x21 || c[i] > 0x7e {
-				return "", false
-			}
-		}
-		out.Set("cursor", c)
+	before = q.Get("before")
+	if len(before) > maxChatIDLen {
+		return "", 0, false
 	}
-	return out.Encode(), true
+	return before, limit, true
 }
 
-type historyRow struct {
-	ID        string `json:"id"`
-	Sender    string `json:"sender"`
-	SenderID  string `json:"senderId"`
-	Type      string `json:"type"`
-	Msg       string `json:"msg"`
-	CreatedAt string `json:"createdAt"`
-}
-
-// maxHistoryAnswer: 200 rows of 16000 characters, JSON-escaped.
-const maxHistoryAnswer = 32 << 20
-
-// agentRow: every row but the contact's own and a hub line. A hub line is a
-// system or state type that neither names an agent sender nor carries the DM
-// agent's id; the hub stamps both from the agent's token, so an agent cannot
-// write one.
-func agentRow(m historyRow, uid, agentID string) bool {
-	if m.SenderID == uid && uid != "" && strings.HasPrefix(m.Sender, "user:") {
-		return false
-	}
-	hubLine := (m.Type == "system" || m.Type == "state-change") && !strings.HasPrefix(m.Sender, "agent:") &&
-		m.SenderID != agentID && m.SenderID != ""
-	return !hubLine
-}
-
-// rowFrom: "system" is a line no agent can write (agentRow).
-func rowFrom(m historyRow, uid, agentID string) string {
-	if agentRow(m, uid, agentID) {
-		return "agent"
-	}
-	if m.SenderID == uid && uid != "" && strings.HasPrefix(m.Sender, "user:") {
-		return "contact"
-	}
-	return "system"
-}
-
-func (g *gate) serveContactHistory(w http.ResponseWriter, r *http.Request, line *AuditLine, login, name string) {
+// serveContactHistory reads login's room with name, with v as the reader.
+// A broker refusal keeps its status: 403 when the operator may not read it.
+func (g *gate) serveContactHistory(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, login, name string) {
 	line.Contact, line.Agent = truncateAudit(login), truncateAudit(name)
-	ctx := r.Context()
-	uid, bound := g.contactUser(login)
-	if !bound {
-		g.refuseView(w, r, line, http.StatusConflict, "not-signed-in")
+	if g.cfg.Chat == nil {
+		g.refuseView(w, r, line, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
-	query, ok := historyQuery(r.URL.Query())
+	before, limit, ok := viewQuery(r.URL.Query())
 	if !ok {
 		g.refuseView(w, r, line, http.StatusBadRequest, "bad-query")
 		return
 	}
-	recs, err := g.records(ctx)
+	ctx, cancel := context.WithTimeout(r.Context(), chatBackendWait)
+	defer cancel()
+	page, err := g.cfg.Chat.History(ctx, v.login, login, name, before, limit)
 	if err != nil {
-		line.Error = "cannot read the agent records"
-		g.refuseView(w, r, line, http.StatusBadGateway, "unavailable")
-		return
-	}
-	rec, found := recs[name]
-	if !found {
-		g.refuseView(w, r, line, http.StatusConflict, "no-record")
-		return
-	}
-	if !validHubID(rec.ID) {
-		line.Error = "the agent record has an unusable hub id"
-		g.refuseView(w, r, line, http.StatusBadGateway, "unavailable")
-		return
-	}
-	key := "dm:agent:" + rec.ID + ":user:" + uid
-	body, cookie, err := g.readAsContact(ctx, login, "/api/v1/chat/conversations/"+url.PathEscape(key)+"/messages?"+query)
-	if err != nil {
-		if errors.Is(err, errViewHub) && g.staleBinding(ctx, cookie, uid) {
-			// The hub refuses a key that does not name the session's user: the
-			// contact's binding is stale.
-			line.Reason = "stale-binding"
-			g.answerViewJSON(w, r, line, DecisionDenyOperatorView, http.StatusConflict,
-				map[string]string{"error": "not-signed-in", "hint": "rebind"})
-			return
+		status, word := chatRefusal(err)
+		if status == http.StatusServiceUnavailable {
+			line.Error = truncateAudit(err.Error())
 		}
-		line.Error = viewCause(err)
-		g.refuseView(w, r, line, http.StatusBadGateway, "unavailable")
+		g.refuseView(w, r, line, status, word)
 		return
 	}
-	ans, ok := g.viewRows(ctx, login, name, rec.ID, uid, body)
-	if !ok {
-		line.Error = "hub history: unreadable answer"
-		g.refuseView(w, r, line, http.StatusBadGateway, "unavailable")
-		return
+	unread := map[string]bool{}
+	for _, id := range page.Unread {
+		unread[id] = true
 	}
-	ans.Contact, ans.Agent = login, name
+	ans := viewAnswer{Contact: login, Agent: name, Messages: make([]viewRow, 0, len(page.Messages))}
+	for _, m := range page.Messages {
+		from := "agent"
+		if m.Dir == "in" {
+			from = "contact"
+		}
+		ans.Messages = append(ans.Messages, viewRow{ID: m.ID, From: from, Text: m.Text,
+			CreatedAt: m.Time.UTC().Format(time.RFC3339Nano), Read: !unread[m.ID], Imported: m.Imported})
+	}
+	if page.More && len(page.Messages) > 0 {
+		ans.NextCursor = page.Messages[0].ID
+	}
 	n := len(ans.Messages)
 	line.Count = &n
 	g.answerViewJSON(w, r, line, DecisionOperatorView, http.StatusOK, ans)
-}
-
-var (
-	errViewHub     = errors.New("hub history: no 200 answer")
-	errViewSession = errors.New("no hub session for the contact")
-)
-
-// viewCause never carries the hub's body or the session, and keeps only a
-// transport error's cause, not the URL.
-func viewCause(err error) string {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		err = ue.Err
-	}
-	if errors.Is(err, errViewHub) || errors.Is(err, errViewSession) || errors.Is(err, errHistoryTooBig) {
-		return truncateAudit(err.Error())
-	}
-	return truncateAudit("hub history: " + err.Error())
-}
-
-// readAsContact replaces once a session the hub does not know (401, or any
-// 3xx, never followed). errViewHub means any other non-200 answer.
-func (g *gate) readAsContact(ctx context.Context, login, path string) ([]byte, string, error) {
-	cookie, err := g.cfg.Session.Cookie(ctx, login)
-	if err != nil {
-		return nil, "", errViewSession
-	}
-	status, body, err := g.chat.hubBody(ctx, cookie, path)
-	if err == nil && (status == http.StatusUnauthorized || status >= 300 && status < 400) {
-		g.cfg.Session.Invalidate(login, cookie)
-		if cookie, err = g.cfg.Session.Cookie(ctx, login); err != nil {
-			return nil, "", errViewSession
-		}
-		status, body, err = g.chat.hubBody(ctx, cookie, path)
-	}
-	if err != nil {
-		return nil, cookie, err
-	}
-	if status != http.StatusOK {
-		return nil, cookie, fmt.Errorf("%w: HTTP %d", errViewHub, status)
-	}
-	return body, cookie, nil
-}
-
-// staleBinding asks only GET /api/v1/auth/me, only after a failed read. A
-// session the hub cannot name is not stale: the read is then "unavailable".
-func (g *gate) staleBinding(ctx context.Context, cookie, uid string) bool {
-	if cookie == "" {
-		return false
-	}
-	id, err := g.chat.whoAmI(ctx, cookie)
-	return err == nil && id != uid
-}
-
-// viewRows reduces the hub's page to text rows. An unreadable row reads as
-// an agent row with no text.
-func (g *gate) viewRows(ctx context.Context, contact, agent, agentID, uid string, body []byte) (viewAnswer, bool) {
-	var doc struct {
-		Messages   []json.RawMessage `json:"messages"`
-		NextCursor string            `json:"nextCursor"`
-	}
-	if json.Unmarshal(body, &doc) != nil {
-		return viewAnswer{}, false
-	}
-	rows := make([]historyRow, len(doc.Messages))
-	for i, raw := range doc.Messages {
-		if json.Unmarshal(raw, &rows[i]) != nil {
-			rows[i] = historyRow{Sender: "agent:?"}
-		}
-	}
-	ans := viewAnswer{Messages: []viewRow{}, NextCursor: doc.NextCursor, Matched: true}
-	for _, m := range rows {
-		ans.Messages = append(ans.Messages, viewRow{ID: m.ID, From: rowFrom(m, uid, agentID), Text: m.Msg,
-			CreatedAt: m.CreatedAt, ShownToContact: true})
-	}
-	return ans, true
-}
-
-var errHistoryTooBig = errors.New("the hub's history answer is too big")
-
-// hubGetBody: GET only, no redirect followed, at most max bytes of a 200.
-func hubGetBody(cfg Config, max int64) func(ctx context.Context, cookie, path string) (int, []byte, error) {
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: noRedirect}
-	if cfg.DialContext != nil {
-		client.Transport = jailTransport(cfg.DialContext)
-	}
-	return func(ctx context.Context, cookie, path string) (int, []byte, error) {
-		ref, err := url.Parse(path)
-		if err != nil {
-			return 0, nil, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Target.ResolveReference(ref).String(), nil)
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("Cookie", sessionCookieName+"="+cookie)
-		resp, err := client.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return resp.StatusCode, nil, nil
-		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
-		if err == nil && int64(len(b)) > max {
-			err = errHistoryTooBig
-		}
-		return resp.StatusCode, b, err
-	}
 }

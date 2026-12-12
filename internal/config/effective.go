@@ -138,22 +138,6 @@ func (a *App) EffectiveRemoteBind() string {
 	return cmp.Or(strings.TrimSpace(a.Remote.Bind), DefaultRemoteBind)
 }
 
-// Values of remote.landing.
-const (
-	RemoteLandingConsole = "console"
-	RemoteLandingChat    = "chat"
-)
-
-// EffectiveRemoteLanding is remote.landing with unset read as the console.
-func (a *App) EffectiveRemoteLanding() string {
-	return cmp.Or(a.Remote.Landing, RemoteLandingConsole)
-}
-
-// RemoteLandingChat reports whether the proxy serves lever's chat page.
-func (a *App) RemoteLandingChat() bool {
-	return a.RemoteEnabled() && a.Remote.Landing == RemoteLandingChat
-}
-
 // AgentMessagesOn reports whether agents may start messages to contacts.
 func (a *App) AgentMessagesOn() bool { return a.RemoteEnabled() && a.Remote.AgentMessages.Enabled }
 
@@ -187,7 +171,7 @@ func (a *App) EffectiveAgentMaxChars() int {
 }
 
 // FilesOn reports whether the chat page's file exchange is on.
-func (a *App) FilesOn() bool { return a.RemoteLandingChat() && a.Remote.Files.Enabled }
+func (a *App) FilesOn() bool { return a.RemoteEnabled() && a.Remote.Files.Enabled }
 
 // EffectiveFilesMaxBytes is max_bytes with its default.
 func (a *App) EffectiveFilesMaxBytes() int64 {
@@ -285,11 +269,6 @@ func (a *App) RemoteWarnings() []string {
 	if a.Remote.TrustForwardedHost {
 		out = append(out, "remote.trust_forwarded_host is on: on a request whose Host is an IP address, the proxy's Host "+
 			"check reads X-Forwarded-Host instead, which any client that reaches the listener directly can set")
-	}
-	if len(a.Remote.AllowedUsers) == 0 && a.EffectiveRemoteIdentityHeader() != DefaultRemoteIdentityHeader {
-		out = append(out, fmt.Sprintf("remote.identity_header is %s but allowed_users is empty: the header is never checked, "+
-			"so everyone the front lets through (every user it grants access to, not only you) rides the placeholder "+
-			"operator's hub session — list your login in allowed_users", a.EffectiveRemoteIdentityHeader()))
 	}
 	return out
 }
@@ -402,7 +381,7 @@ func (a *App) OperatorPrincipal() string {
 }
 
 // VoiceOn reports whether the chat page offers dictation.
-func (a *App) VoiceOn() bool { return a.RemoteLandingChat() && a.Remote.Voice.Enabled }
+func (a *App) VoiceOn() bool { return a.RemoteEnabled() && a.Remote.Voice.Enabled }
 
 // EffectiveVoiceMaxSeconds is remote.voice.max_seconds with its default.
 func (a *App) EffectiveVoiceMaxSeconds() int {

@@ -71,7 +71,10 @@ type ChatMessage struct {
 type ChatPage struct {
 	Messages []ChatMessage `json:"messages"`
 	More     bool          `json:"more"`
-	Read     string        `json:"read,omitempty"` // operator view only
+	// Unread is the ids of Messages the room's person has not read: from the
+	// agent, after its mark. The operator view marks them; a person's own
+	// page never sends it.
+	Unread []string `json:"-"`
 }
 
 // ChatEvent is a hint that a chat changed: no text. Kind is the broker's
@@ -87,6 +90,7 @@ const (
 	ChatEventMessage  = "message"
 	ChatEventDelivery = "delivery"
 	ChatEventRead     = "read"
+	ChatEventImport   = "import" // old hub history was written to the room
 	ChatEventReload   = "reload"
 	ChatEventOpen     = "open"
 )
@@ -159,6 +163,12 @@ func chatRefusal(err error) (int, string) {
 		return http.StatusBadRequest, "bad-request"
 	case http.StatusForbidden:
 		return http.StatusForbidden, "not-allowed"
+	case http.StatusTooManyRequests:
+		switch ce.Word {
+		case "rate", "busy":
+			return http.StatusTooManyRequests, ce.Word
+		}
+		return http.StatusTooManyRequests, "rate"
 	case http.StatusConflict:
 		switch ce.Word {
 		case "key-reused":
@@ -266,8 +276,6 @@ func (g *gate) serveHistory(ctx context.Context, w http.ResponseWriter, r *http.
 		g.refuseChat(w, r, line, status, word)
 		return
 	}
-	// The read mark is the operator view's; a person's own page has none.
-	page.Read = ""
 	if page.Messages == nil {
 		page.Messages = []ChatMessage{}
 	}
@@ -318,6 +326,7 @@ func (g *gate) servePost(ctx context.Context, w http.ResponseWriter, r *http.Req
 		g.refuseChat(w, r, line, status, word)
 		return
 	}
+	g.chat.forgetAgents(v.login)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -343,5 +352,7 @@ func (g *gate) serveMarkRead(ctx context.Context, w http.ResponseWriter, r *http
 		g.refuseChat(w, r, line, status, word)
 		return
 	}
+	// The list's unread count must not outlive the mark (agentsAnswerTTL).
+	g.chat.forgetAgents(v.login)
 	g.answerChatJSON(w, r, line, DecisionChat, http.StatusNoContent, nil)
 }

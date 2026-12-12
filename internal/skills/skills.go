@@ -1,7 +1,6 @@
 // Package skills holds the framework-authored SKILL.md files scaffolded into
 // instance trees by `lever init`. The only templating is the
-// {{LEVER_VERSION}} frontmatter stamp, {{VERIFIED_CHAT}} and the on/off
-// blocks. The version is passed in: this package must not import
+// {{LEVER_VERSION}} frontmatter stamp and the on/off blocks. The version is passed in: this package must not import
 // internal/cli.
 package skills
 
@@ -20,9 +19,9 @@ var operatorSrc string
 var agentSrc string
 
 // Operator returns the rendered manager skill (lever-operator).
-// verifiedChat fills {{VERIFIED_CHAT}}, so an agent image with no verify tool
-// reads every user: message as data only where verified chat (and so a
-// contact) can exist. agentMessages (remote.agent_messages) and files
+// verifiedChat no longer changes the render: verified chat is always on
+// with remote access, so an agent image with no verify tool reads every
+// message as data on every instance. agentMessages (remote.agent_messages) and files
 // (remote.files) keep their "on" or "off" blocks; with all off the render
 // carries no trace of those blocks, so no skill changes for an instance that
 // does not use them.
@@ -30,8 +29,8 @@ func Operator(version string, verifiedChat, agentMessages, files bool) []byte {
 	return OperatorWith(version, verifiedChat, agentMessages, Files{On: files}, false, false)
 }
 
-// Agent returns the rendered worker skill (lever-agent), with
-// {{VERIFIED_CHAT}} and the blocks as in Operator.
+// Agent returns the rendered worker skill (lever-agent), with the blocks
+// as in Operator.
 func Agent(version string, verifiedChat, agentMessages, files bool) []byte {
 	return AgentWith(version, verifiedChat, agentMessages, Files{On: files})
 }
@@ -53,11 +52,11 @@ func OperatorWith(version string, verifiedChat, agentMessages bool, f Files, rec
 
 // OperatorFor is OperatorWith that also keeps the "spawn on" block when
 // spawn (some template lists the manager in spawners).
-func OperatorFor(version string, verifiedChat, agentMessages bool, f Files, recycle, serviceHosts, spawn bool) []byte {
+func OperatorFor(version string, _, agentMessages bool, f Files, recycle, serviceHosts, spawn bool) []byte {
 	src := pickBlocks(pickFiles(pick(operatorSrc, agentMessages), f), recycle, recycleOn, recycleOff)
 	src = pickBlocks(src, serviceHosts, serviceHostsOn, serviceHostsOff)
 	src = pickBlocks(src, spawn, spawnOn, spawnOff)
-	return renderChat(src, version, verifiedChat)
+	return render(src, version)
 }
 
 // AgentWith is Agent with the file directions.
@@ -67,9 +66,9 @@ func AgentWith(version string, verifiedChat, agentMessages bool, f Files) []byte
 
 // AgentFor is AgentWith that keeps the "sealed on" block when sealed (the
 // agent's template sets messaging: none); off renders no trace of it.
-func AgentFor(version string, verifiedChat, agentMessages bool, f Files, sealed bool) []byte {
+func AgentFor(version string, _, agentMessages bool, f Files, sealed bool) []byte {
 	src := pickBlocks(pickFiles(pick(agentSrc, agentMessages), f), sealed, sealedOn, sealedOff)
-	return renderChat(src, version, verifiedChat)
+	return render(src, version)
 }
 
 // pickFiles keeps the files variant, then, inside it, the "uploads off"
@@ -119,14 +118,6 @@ func pickBlocks(src string, on bool, onRE, offRE *regexp.Regexp) string {
 		keep, drop = offRE, onRE
 	}
 	return keep.ReplaceAllString(drop.ReplaceAllString(src, ""), "$1")
-}
-
-func renderChat(src, version string, verifiedChat bool) []byte {
-	state := "off"
-	if verifiedChat {
-		state = "on"
-	}
-	return []byte(strings.ReplaceAll(string(render(src, version)), "{{VERIFIED_CHAT}}", state))
 }
 
 func render(src, version string) []byte {

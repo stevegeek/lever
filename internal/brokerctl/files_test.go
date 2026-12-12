@@ -10,7 +10,7 @@ import (
 
 func TestFilesConfigFromApp(t *testing.T) {
 	app := &config.App{Name: "hello", Tree: t.TempDir(), Workers: []config.Worker{{Name: "w1", Dir: "workers/w1"}},
-		Remote: config.Remote{Enabled: true, Landing: config.RemoteLandingChat,
+		Remote: config.Remote{Enabled: true,
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}, See: []string{"hello"}}}}}
 	st := state.State{Dir: t.TempDir()}
 	if c := Files(app, st); c.Enabled {
@@ -26,9 +26,9 @@ func TestFilesConfigFromApp(t *testing.T) {
 	if Files(app, state.State{Dir: filepath.Join(app.Tree, ".lever-state")}).LedgerDir != "" {
 		t.Fatal("a state directory inside the tree must leave the ledger off")
 	}
-	app.Remote.Landing = ""
+	app.Remote.Enabled = false
 	if Files(app, st).Enabled {
-		t.Fatal("files need landing chat")
+		t.Fatal("files need remote access")
 	}
 }
 
@@ -37,7 +37,7 @@ func TestFilesConfigFromApp(t *testing.T) {
 func TestFilesConfigSwitches(t *testing.T) {
 	no := false
 	app := &config.App{Name: "hello", Tree: t.TempDir(), Workers: []config.Worker{{Name: "w1", Dir: "workers/w1"}},
-		Remote: config.Remote{Enabled: true, Landing: config.RemoteLandingChat, Files: config.Files{Enabled: true, Shares: &no},
+		Remote: config.Remote{Enabled: true, Files: config.Files{Enabled: true, Shares: &no},
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "op2@x", Files: &no},
 				{Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}, {Login: "d@x", Tier: config.TierContact, Agents: []string{"w1"}, Files: &no}}}}
 	c := Files(app, state.State{Dir: t.TempDir()})

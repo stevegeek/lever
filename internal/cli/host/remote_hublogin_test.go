@@ -34,7 +34,7 @@ func provisionRemoteHubLogin(t *testing.T, st state.State, users map[string]stri
 func fixedClock() (hubauth.Clock, error) { return hubauth.Clock{}, nil }
 
 func TestRemoteHubLoginRefusesToStartWithoutItsFiles(t *testing.T) {
-	app := loadInstance(t, remoteBase+"  allowed_users: [op@example.com]\n")
+	app := loadInstance(t, remoteBase)
 	for _, tc := range []struct {
 		name   string
 		remove func(st state.State) string
@@ -62,7 +62,7 @@ func TestRemoteHubLoginRefusesToStartWithoutItsFiles(t *testing.T) {
 }
 
 func TestRemoteHubLoginSignsOnlyAllowedLoginsAndLooksUpTheirIDs(t *testing.T) {
-	app := loadInstance(t, remoteBase+"  allowed_users: [Op@Example.com, other@example.com]\n")
+	app := loadInstance(t, remoteBaseBare+"  allowed_users: [Op@Example.com, other@example.com]\n")
 	st := state.ForConfig(t.TempDir())
 	provisionRemoteHubLogin(t, st, map[string]string{"op@example.com": "uid-op"})
 	hl, err := loadRemoteHubLogin(app, st, fixedClock)
@@ -82,19 +82,6 @@ func TestRemoteHubLoginSignsOnlyAllowedLoginsAndLooksUpTheirIDs(t *testing.T) {
 	}
 	if _, ok := hl.hubUserID("other@example.com"); ok {
 		t.Fatal("a login with no recorded hub user has an id")
-	}
-}
-
-func TestRemoteHubLoginUnnamedOperator(t *testing.T) {
-	app := loadInstance(t, remoteBase)
-	st := state.ForConfig(t.TempDir())
-	provisionRemoteHubLogin(t, st, nil)
-	hl, err := loadRemoteHubLogin(app, st, fixedClock)
-	if err != nil {
-		t.Fatalf("loadRemoteHubLogin: %v", err)
-	}
-	if _, err := hl.sign("lever-operator@lever.local"); err != nil {
-		t.Fatalf("the placeholder operator cannot be signed for: %v", err)
 	}
 }
 
@@ -135,7 +122,7 @@ func TestGuestClockFailsWithoutAReading(t *testing.T) {
 // The clock is read for every sign-in, never for a login the signer refuses,
 // and a failed read refuses the sign-in instead of signing on the host clock.
 func TestRemoteHubLoginReadsTheClockPerSignIn(t *testing.T) {
-	app := loadInstance(t, remoteBase+"  allowed_users: [op@example.com]\n")
+	app := loadInstance(t, remoteBase)
 	st := state.ForConfig(t.TempDir())
 	provisionRemoteHubLogin(t, st, map[string]string{"op@example.com": "uid-op"})
 	reads := 0

@@ -220,7 +220,7 @@ func TestRemoteWakeOffWhenStateIsInsideTheTree(t *testing.T) {
 
 func TestRemoteContactSeeAndWorkers(t *testing.T) {
 	app := &config.App{Name: "boss", Workers: []config.Worker{{Name: "w2"}, {Name: "w1"}, {Name: "w3"}},
-		Remote: config.Remote{Enabled: true, Landing: config.RemoteLandingChat, AllowedUsers: []config.RemoteUser{
+		Remote: config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{
 			{Login: "op@x"},
 			{Login: "a@x", Tier: config.TierContact, Agents: []string{"w1"}, See: []string{"w2", "boss"}},
 			{Login: "b@x", Tier: config.TierContact, Agents: []string{"w3"}},

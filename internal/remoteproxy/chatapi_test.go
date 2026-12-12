@@ -209,6 +209,9 @@ func TestChatRefusalWords(t *testing.T) {
 		{&ChatError{409, "not-running"}, 409, "not-running"},
 		{&ChatError{409, "no-record"}, 409, "not-running"},
 		{&ChatError{409, "imported"}, 409, "conflict"},
+		{&ChatError{429, "rate"}, 429, "rate"},
+		{&ChatError{429, "busy"}, 429, "busy"},
+		{&ChatError{429, "<b>"}, 429, "rate"},
 		{&ChatError{503, "unavailable"}, 503, "unavailable"},
 		{&ChatError{500, "x"}, 503, "unavailable"},
 		{errors.New("dial unix: no such file"), 503, "unavailable"},
@@ -310,17 +313,17 @@ func TestChatPostRefusals(t *testing.T) {
 	}
 }
 
-// The person's own page carries no read mark (the operator view's).
+// The person's own page carries no unread list (the operator view's).
 func TestChatHistoryAnswer(t *testing.T) {
 	fc := newFakeChat()
-	fc.page = ChatPage{Messages: []ChatMessage{{ID: "m1", Dir: "out", Text: "hello", Time: t0}}, More: true, Read: "m1"}
+	fc.page = ChatPage{Messages: []ChatMessage{{ID: "m1", Dir: "out", Text: "hello", Time: t0}}, More: true, Unread: []string{"m1"}}
 	h := NewHandler(chatAPIConfig(t, newPageHub(t), fc))
 	rw := chatDo(h, chatOp, "GET", "/lever/api/conversations/w1/messages")
 	var page map[string]json.RawMessage
 	if rw.Code != http.StatusOK || json.Unmarshal(rw.Body.Bytes(), &page) != nil {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
-	if _, ok := page["read"]; ok || string(page["more"]) != "true" || !strings.Contains(string(page["messages"]), `"dir":"out"`) {
+	if _, ok := page["unread"]; ok || string(page["more"]) != "true" || !strings.Contains(string(page["messages"]), `"dir":"out"`) {
 		t.Fatalf("page %s", rw.Body)
 	}
 	fc.page = ChatPage{}
@@ -491,10 +494,14 @@ func TestChatEventsOnlyTheLoginsOwn(t *testing.T) {
 	if l := nextLine(t, op, "operator data"); l != `data: {"agent":"w2"}` {
 		t.Fatalf("operator got %q: another login's event", l)
 	}
-	select {
-	case l := <-c:
+	// A sentinel for the contact, sent after the operator's event: the
+	// stream is in order, so another login's event would come first.
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Login: "c@x", Agent: "w1", ID: "m3", FromAgent: true}
+	if l := nextLine(t, c, "contact sentinel"); l != "event: update" {
+		t.Fatalf("contact got %q", l)
+	}
+	if l := nextLine(t, c, "contact sentinel data"); l != `data: {"agent":"w1"}` {
 		t.Fatalf("the contact got another login's event: %q", l)
-	case <-time.After(100 * time.Millisecond):
 	}
 }
 

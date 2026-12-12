@@ -249,7 +249,7 @@ and tokens can never name another agent.
   only their names so they are never used again (`--dry-run` lists what would go);
   `lever agent archive-delete NAME --force` deletes one now. A workspace an
   `on_destroy: keep` template left in the tree is not touched. Run gc from a timer if you like.
-- **In the web page.** With `remote.landing: chat`, the operator's logins see each active spawned
+- **In the web page.** With remote access on, the operator's logins see each active spawned
   agent after the workers, labelled with its spawn label (or its template), and can chat with it
   and wake it. Only the manager has a web terminal: for a worker or a spawned agent the terminal
   link opens a page that says to run `lever attach NAME` on the host. Every agent has a stable link,
@@ -737,9 +737,8 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `broker.out.log`, `remote.log`, `tool-logs/<tool>.log` | process output of the broker, the remote proxy and each supervised tool | **you** — unbounded |
 | `directives.log` | the operator-directive audit log (issued, delivered, consumed, revoked, and each denial) | lever — past 1 MiB it is renamed to `directives.log.1`, replacing the previous `.1` |
 | `sent-ledger/` | the text of every message lever sent to an agent, one file per recipient and kind; `message_verify` reads it | lever — each file past 1 MiB moves to `<file>.1` |
-| `chat-ledger/` | verified web-chat posts, one file per login (only with `remote:`) | lever — each file past 1 MiB moves to `<file>.1` |
 | `chat-verified.jsonl` | which messages an agent has already verified (one use each) | lever — past 4 MiB it moves to `.1`, and only once the old `.1` is 48 h stale |
-| `agent-ledger/` | the agent messages to contacts the broker authorized, one file per contact (only with `remote.agent_messages`) | lever — each file past 4 MiB moves to `<file>.1` |
+| `msgstore/` | the web chat: every message between a login and an agent, with delivery and read marks, one directory per chat (only with `remote:`) | lever — each chat keeps its newest 4 to 8 MiB: past 4 MiB `log.jsonl` moves to `log.jsonl.1`, and older messages are dropped |
 | `files-ledger/` | every chat upload and share with its sha256, one file per agent (only with `remote.files`) | lever — each file past 8 MiB moves to `<file>.1`; a file shared in a dropped generation can no longer be downloaded |
 | `sessions.jsonl` | each agent's last fresh session start | lever — past 1 MiB it moves to `.1` |
 | `runtime/agents.json` (lock `runtime/agents.lock`) | the record of every worker and spawned agent: image, workspace, mounts, limits, model, auth mode, desired state, next start mode, last reported activity, and the migration gate. No secret. Phases are not stored: lever computes them from the record and `podman ps` | lever — one entry per agent; a file that does not parse stops the agent runtime and is never replaced |
@@ -749,7 +748,7 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `voice-models/` | the Whisper and speech models `lever voice fetch` downloaded when no whisper or tts tool names its own `-models` (point the tool's `-models` here); never audio, a transcript or read-aloud text | **you** — lever never removes a model; delete one you no longer use |
 
 The files lever bounds keep **one** previous generation: the current file plus its `.1`, so at most
-about 2 MiB each (8 MiB for `chat-verified.jsonl` and an `agent-ledger/` file, 16 MiB for a
+about 2 MiB each (8 MiB for `chat-verified.jsonl` and a chat in `msgstore/`, 16 MiB for a
 `files-ledger/` file), and older lines are gone. That is enough for
 what lever reads them for (a message verifies for 24 hours), but it is not retention. Leave these
 files to lever: do not point `logrotate` at them, since the broker reads both generations by name.
@@ -758,7 +757,25 @@ If you need the audit trail kept (who was allowed what, which directives were se
 to arrange yourself are the retention of `broker.log` and `remote-audit.jsonl` (the first stanza
 above) and a copy of `directives.log` taken more often than it turns over — a nightly `cp` into
 dated files is enough on any instance that does not send directives by the thousand. The ledgers
-hold message **text**; ship them off the host only if you want that text kept.
+and the message store hold message **text**; ship them off the host only if you want that text
+kept.
+
+### The message store
+
+`.lever-state/msgstore/` is where the broker keeps web chat. Each chat between a login and an agent
+is one directory, named by a hash of the chat's id, holding `room` (the id), `log.jsonl`, its
+rotation `log.jsonl.1`, `imported.jsonl` (history copied from the hub when `lever remote serve`
+starts) and `.lock`. Directories are 0700 and files 0600. Only the broker reads and writes it.
+
+- **Back it up** with the state directory. It is the only copy of web chat: the hub keeps none.
+- **Retention.** Each chat keeps its newest 4 to 8 MiB. Older messages are dropped at rotation.
+- **`lever doctor`** has a `message store` row: it fails when the directory is not yours, is
+  writable by group or others, or is not a directory. The broker checks every directory and file
+  it opens the same way; while the store is unsafe, the chat routes answer 503.
+- A chat whose room left the config (a contact removed, an agent dropped from its `agents:`)
+  keeps its directory, unreadable until the room exists again. Delete it by hand if you want it
+  gone: the `room` file names the chat.
+- With the state directory inside the tree there is no store and no web chat.
 
 ### The hub's log, inside the jail
 
@@ -2651,11 +2668,9 @@ recreate above is the tested path.
 
 ### Upgrading past 0.30.0: contacts, agent messages, files, push
 
-- **The operator view is on with no new key.** With `remote.landing: chat` and at least one
-  `tier: contact` login, an operator login's agent list gains a
-  [Contacts section](/remote-access/#the-operators-view-of-contact-conversations) after the
-  upgrade. The proxy reads a contact's conversation with that contact's own hub session, and only
-  for a contact `lever apply` has bound to a hub user.
+- **The operator view is on with no new key.** With at least one `tier: contact` login, an
+  operator login's agent list gains a
+  [Contacts section](/remote-access/#the-operators-view-of-contact-conversations).
 - **Agent messages and files need the new agent image.** `remote.agent_messages`,
   `remote.files` and `remote.push` are off by default. To turn on agent messages or files:
   `make lever-image` (and rebuild an instance image built from it), `lever init`, `lever apply`,
@@ -2663,9 +2678,9 @@ recreate above is the tested path.
   first; keeping it with `--keep-conversation` also keeps the skill it started with), purge and
   start for a worker. Push touches no agent: `lever apply` restarts the
   proxy with it.
-- **Four more tools in every instance.** After an image rebuild, every instance's
-  `lever-capability` server lists `contacts`, `contact_message`, `contact_files` and
-  `share_file`. While their feature is off, `contact_message` and `share_file` refuse with `off`,
-  and `contacts` and `contact_files` return an empty answer with a note.
+- **More tools in every instance.** After an image rebuild, every instance's
+  `lever-capability` server lists `contacts`, `chat_send`, `contact_files` and `share_file`.
+  While files are off, `share_file` refuses with `off` and `contact_files` returns an empty
+  answer with a note.
 - **Three new doctor rows:** `agent messages`, `files` and `push`. Each says `off` until you turn
   its feature on.

@@ -45,9 +45,9 @@ const usesRotateAt = 4 << 20
 
 // chatUses records which messages each agent has verified, so each verifies
 // once. A verified message is keyed by "lever:" + its sent id, whatever its
-// kind. Older lines keyed by a hub id are kept until they age out. It is written through to path (0600) and re-read
-// before each use, so neither a restart nor a second broker during a handoff
-// re-opens a message inside its window.
+// kind. It is written through to path (0600) and re-read before each use,
+// so neither a restart nor a second broker during a handoff re-opens a
+// message inside its window.
 //
 // Every persistence failure fails closed. A use that cannot be written is
 // not granted. If the record cannot be read at start, then until

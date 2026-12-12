@@ -52,7 +52,7 @@ func grantDigest(app *config.App, u config.RemoteUser) string {
 		Global    string   `json:"global"`
 	}{
 		Tier: u.EffectiveTier(), Agents: agents, See: see,
-		Chat:  app.RemoteLandingChat(),
+		Chat:  app.RemoteEnabled(),
 		Files: app.FilesOn() && u.FilesAllowed(), Uploads: app.FilesUploadsOn(), Shares: app.FilesSharesOn(),
 		Voice: app.VoiceOn() && u.VoiceAllowed(), ReadAloud: string(app.EffectiveReadAloud()),
 		Global: brokerctl.RemoteGlobalHash(app),

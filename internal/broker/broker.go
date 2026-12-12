@@ -553,9 +553,13 @@ type Broker struct {
 	// store is the message store, opened on first use (chatStore); web
 	// posts queue for delivery in webQueue (chatdeliver.go), and chatLocks
 	// holds one mutex per room for the idempotency check of a send.
-	store     *chatStore
+	store *chatStore
+	// sweepJob is the pending sweep New starts (sweepPending), and
+	// sweepStop ends one that is waiting to retry, for tests.
+	sweepJob  sync.WaitGroup
+	sweepStop chan struct{}
 	webQueue  webQueues
-	chatLocks sync.Map // room id -> *sync.Mutex
+	chatLocks sync.Map // room id, or "agent:<slug>" -> *sync.Mutex
 	// chatPing is the events stream's keep-alive (chatPingDefault when
 	// zero); a field so tests need not wait 20 s.
 	chatPing time.Duration
@@ -564,8 +568,12 @@ type Broker struct {
 	contactRate *rateWindow // contacts + chat_send calls
 	// sendHour counts chat_send messages per agent and tier over the last
 	// hour; chatSendMu holds one send's count, record and rate together.
-	sendHour   hourCount
+	sendHour   hourBudget
 	chatSendMu sync.Mutex
+	// sendBytes is chat_send's text per agent and room over the last hour,
+	// and webPosts each login's web posts (chatlimits.go).
+	sendBytes hourBudget
+	webPosts  hourBudget
 
 	files      FilesConfig
 	fileLedger *fileRecord
@@ -733,6 +741,7 @@ func New(c Config) *Broker {
 		chatUses:    newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:        &sentRecord{dir: c.Chat.SentLedgerDir},
 		store:       &chatStore{dir: c.Chat.StoreDir},
+		sweepStop:   make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
 		files:       c.Files.withDefaults(), fileLedger: &fileRecord{dir: c.Files.LedgerDir},
@@ -746,6 +755,10 @@ func New(c Config) *Broker {
 	b.activity = d.Activity
 	if d.EventDir != "" {
 		b.events = newEventLog(d.EventDir)
+	}
+	if b.store.dir != "" {
+		b.sweepJob.Add(1)
+		go b.sweepPending(b.store, time.Now())
 	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions

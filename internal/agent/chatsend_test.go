@@ -47,7 +47,7 @@ func TestChatSendNeedsToAndText(t *testing.T) {
 
 // contacts returns the broker's list unchanged.
 func TestContactsReturnsTheBrokersAnswer(t *testing.T) {
-	answer := `{"contacts":[{"login":"op@x","tier":"operator","can_send":true,"open":0}]}`
+	answer := `{"contacts":[{"login":"op@x","tier":"operator","can_send":true}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != wire.PathContacts {
 			http.NotFound(w, r)

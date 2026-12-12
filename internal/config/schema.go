@@ -435,23 +435,16 @@ type Remote struct {
 	// refused. Off by default: anything that reaches the listener directly
 	// can set that header.
 	TrustForwardedHost bool `yaml:"trust_forwarded_host"`
-	// Landing is what the remote origin opens on: the hub's web UI
-	// (RemoteLandingConsole, the default) or lever's chat page
-	// (RemoteLandingChat). Chat needs an operator-tier allowed_users entry:
-	// with no verified login, nothing the page sends would verify.
-	Landing string `yaml:"landing"`
 	// LabelsFile is a tree-relative JSON file the manager writes, mapping
 	// agent names to labels for the chat page. It is jail-written data: read
 	// with no symlink on the path, bounded, and only ever shown as text.
 	LabelsFile string `yaml:"labels_file"`
-	// AgentMessages lets an agent start a message to a contact that lists it,
-	// and makes the proxy show a contact only the agent messages lever
-	// recorded.
+	// AgentMessages lets an agent start a message to a contact that lists it
+	// (chat_send), within its limits.
 	AgentMessages AgentMessages `yaml:"agent_messages"`
-	// Push, Files and Voice need landing: chat.
-	Push  Push  `yaml:"push"`
-	Files Files `yaml:"files"`
-	Voice Voice `yaml:"voice"`
+	Push          Push          `yaml:"push"`
+	Files         Files         `yaml:"files"`
+	Voice         Voice         `yaml:"voice"`
 }
 
 // Voice is remote.voice: dictation on the chat page, transcribed by the

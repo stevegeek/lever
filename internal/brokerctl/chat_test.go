@@ -14,31 +14,19 @@ func chatApp(tree string, remote bool, users ...string) *config.App {
 	return &config.App{Tree: tree, Remote: config.Remote{Enabled: remote, AllowedUsers: remoteUsers(users...)}}
 }
 
-func TestChatLedgerPath(t *testing.T) {
-	root := t.TempDir()
-	tree := filepath.Join(root, "workspace")
-	if err := os.MkdirAll(tree, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	st := state.ForConfig(root)
-	cases := []struct {
-		name string
+func TestChatConfigured(t *testing.T) {
+	tree := t.TempDir()
+	for name, tc := range map[string]struct {
 		app  *config.App
-		st   state.State
-		want string
+		want bool
 	}{
-		{"remote on with allowed_users", chatApp(tree, true, "op@example.com"), st, st.ChatLedger()},
-		{"remote off", chatApp(tree, false, "op@example.com"), st, ""},
-		{"no allowed_users", chatApp(tree, true), st, ""},
-		{"state dir inside the tree", chatApp(root, true, "op@example.com"), st, ""},
-		{"state dir is the tree", chatApp(st.Dir, true, "op@example.com"), st, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ChatLedgerPath(tc.app, tc.st); got != tc.want {
-				t.Fatalf("ChatLedgerPath = %q, want %q", got, tc.want)
-			}
-		})
+		"remote on with allowed_users": {chatApp(tree, true, "op@example.com"), true},
+		"remote off":                   {chatApp(tree, false, "op@example.com"), false},
+		"no allowed_users":             {chatApp(tree, true), false},
+	} {
+		if got := ChatConfigured(tc.app); got != tc.want {
+			t.Errorf("%s: ChatConfigured = %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
@@ -90,9 +78,6 @@ func TestStateInsideTreeByIdentity(t *testing.T) {
 			app := chatApp(tree, true, "op")
 			if inside, err := StateInsideTreeErr(app, st); !inside || err != nil {
 				t.Fatalf("StateInsideTreeErr = %v, %v; want inside", inside, err)
-			}
-			if ChatLedgerPath(app, st) != "" {
-				t.Fatal("a chat ledger inside the tree")
 			}
 		})
 	}

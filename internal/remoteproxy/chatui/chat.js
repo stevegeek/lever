@@ -48,7 +48,6 @@ import {
   NEW_CONVERSATION_PATH,
   NEW_CONVERSATION_POLLS,
   NEW_CONVERSATION_STATUS_PATH,
-  NOT_SHOWN,
   NOT_YET,
   WAKE_POLLS,
   WAKE_POLL_MS,
@@ -82,6 +81,8 @@ import {
   transcriptCursor,
   transcriptItems,
   transcriptPath,
+  TRANSCRIPT_PAGE,
+  pageRestarts,
   transcriptWho,
   viewErrorText,
   wakeText,
@@ -474,7 +475,7 @@ function renderContacts() {
   for (const c of has ? contacts : []) {
     const li = document.createElement('li');
     const b = document.createElement('button');
-    b.append(span('title', c.login), span('note', c.signedIn ? '' : 'not signed in yet'));
+    b.append(span('title', c.login));
     b.addEventListener('click', () => toggleContact(c.login));
     li.append(b);
     if (openContacts.has(c.login)) {
@@ -516,7 +517,7 @@ function renderTranscript(toBottom) {
   for (const m of sortedMessages(transcript)) {
     const row = document.createElement('div');
     // m.from is one of transcriptItems' fixed words.
-    row.className = `msg ${m.from}${m.shownToContact ? '' : m.pending ? ' pending' : ' unshown'}`;
+    row.className = `msg ${m.from}${m.unread ? ' pending' : ''}${m.imported ? ' imported' : ''}`;
     const meta = document.createElement('div');
     meta.className = 'meta';
     setText(meta, `${transcriptWho(m, view.login, view.name)} ${when(m)}`.trim());
@@ -524,10 +525,10 @@ function renderTranscript(toBottom) {
     body.className = 'body';
     setText(body, m.text || '(no text)');
     row.append(meta, body);
-    if (!m.shownToContact) {
+    if (m.imported || m.unread) {
       const mark = document.createElement('div');
-      mark.className = 'mark';
-      setText(mark, m.pending ? NOT_YET : NOT_SHOWN);
+      mark.className = m.imported ? 'mark imported' : 'mark';
+      setText(mark, m.imported ? IMPORTED : NOT_YET);
       row.append(mark);
     }
     frag.append(row);
@@ -556,12 +557,16 @@ async function readTranscript(cursor) {
       return;
     }
     const first = transcript.size === 0;
-    if (cursor || first) viewOlder = transcriptCursor(res.body);
+    const items = transcriptItems(res.body);
+    // A refresh that finds more than a page of new rows restarts from it,
+    // as applyHistory does, rather than show a hole.
+    const restart = !cursor && !first && pageRestarts(items, transcript, TRANSCRIPT_PAGE);
+    if (restart) transcript.clear();
+    if (cursor || first || restart) viewOlder = transcriptCursor(res.body);
     el.older.hidden = !viewOlder;
-    const changed = mergeRows(transcript, transcriptItems(res.body));
-    if (res.body && res.body.matched === false) showNotice('The broker did not answer: which agent messages the contact sees is not known.');
-    else showNotice(transcript.size ? '' : 'No messages yet.');
-    if (changed || first) renderTranscript(first);
+    const changed = mergeRows(transcript, items);
+    showNotice(transcript.size ? '' : 'No messages yet.');
+    if (changed || first || restart) renderTranscript(first || restart);
   } finally {
     viewReading = false;
     if (viewAgain !== null) {
@@ -589,7 +594,7 @@ function openTranscript(login, name) {
   if (!a) return;
   closeChat();
   pinned = true;
-  view = { login, name, signedIn: !!c.signedIn, noFiles: !!c.noFiles };
+  view = { login, name, noFiles: !!c.noFiles };
   document.body.classList.add('chatting');
   document.title = name;
   setText(el.agent, `${login} · ${name}`);
@@ -600,18 +605,16 @@ function openTranscript(login, name) {
   el.readonly.hidden = false;
   el.refresh.hidden = false;
   syncMore();
-  showNotice(c.signedIn ? '' : `${login} has not signed in yet.`);
+  showNotice('');
   renderContacts();
-  if (c.signedIn) void readTranscript('');
+  void readTranscript('');
   void loadViewFiles();
 }
 
 function pollView() {
   if (document.visibilityState !== 'visible') return;
   void reloadContacts();
-  // A contact that has not signed in has no conversation to read (the read
-  // answers not-signed-in): the poll leaves its view and note as they are.
-  if (view && view.signedIn) {
+  if (view) {
     void readTranscript('');
     void loadViewFiles();
   }
@@ -682,7 +685,7 @@ function applyHistory(res) {
   // A full page with nothing already held means more than a page arrived
   // unseen: restart from it rather than show a hole. Only ids from history
   // reads count: a just-sent message is in every newest page.
-  const restart = !loaded || (items.length >= PAGE && !items.some((m) => fromHistory.has(m.id)));
+  const restart = !loaded || pageRestarts(items, fromHistory, PAGE);
   if (restart) {
     messages.clear();
     fromHistory.clear();
@@ -2003,12 +2006,15 @@ async function deliver(c, text) {
   if (!a || a.access !== 'message') return { blocked: `${c.name} is no longer in your list.` };
   const view = inputView(a, !!managerRow(), roster && roster.tier);
   if (!view.input) return { blocked: view.note || `${c.name} cannot take messages now (${chipText(a)}).` };
+  // reused is decided before the wake: the wake records a fresh key for
+  // new text first, and a key no earlier attempt posted is not reused.
+  const reuse = !!c.unsent && c.unsent.text === text;
   if (view.wake) {
     const woken = await wake(c, text);
     if (woken) return woken;
   }
-  const reuse = !!c.unsent && c.unsent.text === text;
-  const key = reuse ? c.unsent.key : newKey();
+  // The wake's record, when it wrote one, holds this text's key.
+  const key = c.unsent && c.unsent.text === text ? c.unsent.key : newKey();
   // The record is written BEFORE the post: a reload while the post is under
   // way restores the draft, and must restore its key with it.
   setUnsent(c, { text, key });

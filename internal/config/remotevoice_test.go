@@ -34,7 +34,6 @@ func TestRemoteVoiceValidation(t *testing.T) {
 	}{
 		"on":                {func(a *App) {}, ""},
 		"off, no socket":    {func(a *App) { a.Remote.Voice = Voice{} }, ""},
-		"on console":        {func(a *App) { a.Remote.Landing = "" }, "landing: chat"},
 		"no socket":         {func(a *App) { a.Remote.Voice.Socket = "" }, "voice.socket is required"},
 		"relative socket":   {func(a *App) { a.Remote.Voice.Socket = "run/w.sock" }, "clean absolute"},
 		"unclean socket":    {func(a *App) { a.Remote.Voice.Socket = "/run/../w.sock" }, "clean absolute"},
@@ -221,9 +220,9 @@ func TestVoiceGetters(t *testing.T) {
 	if a.Remote.AllowedUsers[1].VoiceAllowed() || !a.Remote.AllowedUsers[0].VoiceAllowed() {
 		t.Fatal("VoiceAllowed")
 	}
-	a.Remote.Landing = ""
+	a.Remote.Enabled = false
 	if a.VoiceOn() || a.VoiceExcludedLogins() != nil {
-		t.Fatal("voice needs landing chat")
+		t.Fatal("voice needs remote access")
 	}
 }
 

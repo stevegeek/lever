@@ -52,12 +52,6 @@ const (
 // Operator note (UDS) channel route: `lever msg send`.
 const PathOperatorNote = "/operator/note"
 
-// PathOperatorAgentMessagesMatch was the agent ledger's match route. The
-// broker no longer serves it (every call is a 404); it stays only until
-// remote serve stops calling it (stage 1, package 7), then goes with its
-// types.
-const PathOperatorAgentMessagesMatch = "/operator/agent-messages/match"
-
 // Operator-directive (UDS) admin channel routes.
 const (
 	PathDirectiveSend     = "/directive/send"

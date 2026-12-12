@@ -1,7 +1,6 @@
 package remoteproxy
 
 import (
-	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -122,20 +121,17 @@ type chatPage struct {
 	files map[string]chatFile
 	// manifests is per tier: a contact's is generic so it names no agent.
 	manifests map[string]chatFile
-	whoAmI    func(ctx context.Context, cookie string) (string, error)
-	// hubBody reads a hub route with a login's own session, GET only (the
-	// operator view, until it reads the store).
-	hubBody func(ctx context.Context, cookie, path string) (int, []byte, error)
 
 	mu      sync.Mutex
 	answers map[string]cachedAnswer // login → its last agent list (agentsAnswerTTL)
+	epoch   uint64                  // moved by forgetAgents
 	nowFn   func() time.Time
 }
 
 // newChatPage panics on a missing embedded file: that is a build fault.
 func newChatPage(cfg Config) *chatPage {
-	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil), whoAmI: hubWhoAmI(cfg),
-		hubBody: hubGetBody(cfg, maxHistoryAnswer), files: map[string]chatFile{}, manifests: map[string]chatFile{}}
+	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil),
+		files: map[string]chatFile{}, manifests: map[string]chatFile{}}
 	file := func(contentType string, body []byte) chatFile {
 		sum := sha256.Sum256(body)
 		return chatFile{contentType: contentType, body: body, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}

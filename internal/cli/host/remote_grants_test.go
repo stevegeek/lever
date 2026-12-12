@@ -22,7 +22,7 @@ const grantsUsers = "  allowed_users:\n    - op@example.com\n    - { login: c1@e
 // refuses it at once, the others keep working, and a missing or unreadable
 // file refuses everyone.
 func TestRemoteLoginCurrentFollowsTheFence(t *testing.T) {
-	proxyApp := loadInstance(t, remoteBase+grantsUsers)
+	proxyApp := loadInstance(t, remoteBaseBare+grantsUsers)
 	st := state.ForConfig(t.TempDir())
 	current := remoteLoginCurrent(proxyApp, st)
 	if err := current("op@example.com"); err == nil {
@@ -30,11 +30,13 @@ func TestRemoteLoginCurrentFollowsTheFence(t *testing.T) {
 	}
 	fence := func(cfg string) {
 		t.Helper()
-		if err := fenceRemoteLogins(loadInstance(t, cfg), st, func() error { return nil }); err != nil {
+		a := loadInstance(t, cfg)
+		a.Tree = proxyApp.Tree // the proxy's grants cover the tree it serves
+		if err := fenceRemoteLogins(a, st, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	fence(remoteBase + grantsUsers)
+	fence(remoteBaseBare + grantsUsers)
 	for _, l := range []string{"op@example.com", "c1@example.com"} {
 		if err := current(l); err != nil {
 			t.Fatalf("%s under the same config: %v", l, err)
@@ -47,7 +49,7 @@ func TestRemoteLoginCurrentFollowsTheFence(t *testing.T) {
 		"removed":   "  allowed_users:\n    - op@example.com\n",
 		"re-tiered": "  allowed_users:\n    - op@example.com\n    - c1@example.com\n",
 	} {
-		fence(remoteBase + cfg)
+		fence(remoteBaseBare + cfg)
 		if err := current("c1@example.com"); err == nil {
 			t.Errorf("%s: the contact is still admitted", name)
 		}
@@ -59,7 +61,7 @@ func TestRemoteLoginCurrentFollowsTheFence(t *testing.T) {
 	if err := current("op@example.com"); err == nil {
 		t.Fatal("remote access off: want a refusal")
 	}
-	fence(remoteBase + grantsUsers)
+	fence(remoteBaseBare + grantsUsers)
 	if err := os.WriteFile(st.RemoteGrantsFile(), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,13 +74,13 @@ func TestFenceRemoteLoginsStopsTheProxyWhenRemoteIsOff(t *testing.T) {
 	st := state.ForConfig(t.TempDir())
 	stops := 0
 	stop := func() error { stops++; return nil }
-	if err := fenceRemoteLogins(loadInstance(t, remoteBase+grantsUsers), st, stop); err != nil || stops != 0 {
+	if err := fenceRemoteLogins(loadInstance(t, remoteBaseBare+grantsUsers), st, stop); err != nil || stops != 0 {
 		t.Fatalf("on: err %v stops %d", err, stops)
 	}
 	if err := os.WriteFile(st.RemoteStamp(), []byte("v\nh\n1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := fenceRemoteLogins(loadInstance(t, remoteBase+grantsUsers), st, stop); err != nil {
+	if err := fenceRemoteLogins(loadInstance(t, remoteBaseBare+grantsUsers), st, stop); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(st.RemoteStamp()); err != nil {
@@ -102,9 +104,9 @@ func TestFenceRemoteLoginsStopsTheProxyWhenRemoteIsOff(t *testing.T) {
 
 // The handler `remote serve` builds asks the fence on every request.
 func TestRemoteHandlerRefusesAFencedOffLogin(t *testing.T) {
-	app := loadInstance(t, remoteBase+grantsUsers)
+	app := loadInstance(t, remoteBaseBare+grantsUsers)
 	st := state.ForConfig(t.TempDir())
-	if err := fenceRemoteLogins(loadInstance(t, remoteBase+"  allowed_users:\n    - op@example.com\n"), st, func() error { return nil }); err != nil {
+	if err := fenceRemoteLogins(loadInstance(t, remoteBaseBare+"  allowed_users:\n    - op@example.com\n"), st, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	var got remoteproxy.Decision
@@ -114,7 +116,7 @@ func TestRemoteHandlerRefusesAFencedOffLogin(t *testing.T) {
 		}
 	}
 	dial := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no jail") }
-	h, _, err := buildRemoteHandler(app, st, "", dial, remoteHubLogin{}, audit, io.Discard)
+	h, _, _, err := buildRemoteHandler(app, st, "", dial, remoteHubLogin{}, audit, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

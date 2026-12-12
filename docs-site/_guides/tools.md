@@ -59,6 +59,20 @@ and ignored.
 `make install` builds all three into `~/.local/bin`. lever also ships `lever-tool-db`, a reference
 tool for writing your own.
 
+## Lever's own agent tools
+
+Every agent also has lever's own MCP server, `lever-capability`, which talks to the broker over the
+agent's mTLS identity. Calling them needs no capability token:
+
+| Tool | What it does |
+|---|---|
+| `request`, `delegate` | Mint a capability token for this agent, or for another agent to hand off ([capabilities](/capabilities/)). |
+| `directive_consume`, `directive_check`, `directive_preview` | Act on an [operator directive](/operator-directives/). |
+| `message_verify {ref}` | Ask the broker who wrote a message, by the `ref` on its first line ([verified web chat](/remote-access/#verified-web-chat)). |
+| `contacts` | List the people the agent shares a web chat with, with their tier and limits. |
+| `chat_send {to, text}` | Write to a person's web chat, in one step ([messages agents start](/remote-access/#messages-agents-start)). |
+| `contact_files`, `share_file` | The [file exchange](/remote-access/#files-in-the-chat) with a login. |
+
 To register any MCP server as a broker tool, including third-party servers that are already
 running, and to choose between a brokered and an ambient setup, see
 [give agents MCP tools](/getting-started/mcp-tools/).

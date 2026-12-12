@@ -302,6 +302,48 @@ if run_acceptance; then ok "acceptance PASSED (open egress)"; else bad "acceptan
 if egress_one_reject_in_guest; then ok "LEVER_EGRESS rejects only the metadata /32 (open egress)"; else bad "LEVER_EGRESS REJECT rules are not exactly the metadata /32 (open egress)"; fi
 # Provisioning installs and starts no dockerd (scion runs podman).
 if limactl shell "$MACHINE" pgrep -x dockerd >/dev/null 2>&1; then bad "a dockerd runs in the guest"; else ok "no dockerd in the guest"; fi
+
+# Rooms, on the broker the acceptance run left up: the acceptance identities
+# call the jail port over mTLS from the guest. This bring-up has no scion, no
+# running agent and no remote proxy, so a send the rooms allow cannot be
+# delivered here, and there is no web post or chat_send to make (the stack e2e
+# covers those). What this proves is the rooms decision on a real jail.
+say "rooms: the worker may reach the manager and no name outside its rooms"
+# jail_call <role> <path> <json>: "<status> <body>" for one jail call made
+# with the acceptance identity of <role> (manager or worker).
+jail_call() {
+  limactl shell "$MACHINE" -- sudo python3 - "$1" "$2" "$3" "$JAIL_PORT" <<'PY'
+import json, os, ssl, sys, urllib.error, urllib.request
+role, path, body, port = sys.argv[1:5]
+d = "/tmp/lever-acceptance/%s/.lever-id" % role
+try:
+    url = json.load(open("/lever/.lever/bootstrap.json")).get("broker_url", "")
+except (OSError, ValueError):
+    url = ""
+url = url or "https://host.lima.internal:%s" % port
+try:
+    ctx = ssl.create_default_context(cafile=os.path.join(d, "ca.crt"))
+    ctx.load_cert_chain(os.path.join(d, "agent.crt"), os.path.join(d, "agent.key"))
+    req = urllib.request.Request(url.rstrip("/") + path, data=body.encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    r = urllib.request.urlopen(req, timeout=20, context=ctx)
+    print(r.status, r.read().decode()[:400].replace("\n", " "))
+except urllib.error.HTTPError as e:
+    print(e.code, e.read().decode()[:400].replace("\n", " "))
+except Exception as e:
+    print("000", type(e).__name__)
+PY
+}
+out=$(jail_call worker /msg/recipients '{}' 2>&1)
+echo "      | worker's recipients: $out" | cut -c1-300
+if [[ "$out" == "200 "* && "$out" == *'"user:manager"'* ]]; then ok "the worker's recipients name the manager (their room)"; else bad "the worker's recipients do not name the manager"; fi
+out=$(jail_call worker /msg/send '{"to":"user:manager","body":"lima-e2e room probe"}' 2>&1)
+echo "      | worker to the manager: $out" | cut -c1-300
+# Not delivered (no scion here): any answer but the rooms refusal passes.
+if [[ "$out" != "000 "* && "$out" != "403 "* && "$out" != *"share a room"* ]]; then ok "the worker's message to the manager passes the rooms check"; else bad "the worker's message to the manager was refused"; fi
+out=$(jail_call worker /msg/send '{"to":"nosuchagent","body":"lima-e2e room probe"}' 2>&1)
+echo "      | worker to a name outside its rooms: $out" | cut -c1-300
+if [[ "$out" == "403 "* && "$out" == *"none you share a room with"* ]]; then ok "the worker's message to a name outside its rooms is refused"; else bad "the worker's message to a name outside its rooms was not refused as unknown"; fi
 # The guest keeps the core of a crashed process named "tmux: server" (and
 # drops other dumps), root only, even with the process's core size limit at
 # 0. Two python processes stand in: one renames itself and segfaults, a decoy

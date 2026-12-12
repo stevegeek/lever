@@ -8,9 +8,11 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 // The chat page's agent list (GET /lever/api/agents), built per login from
@@ -198,7 +200,7 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown 
 		}
 		if sum, ok := chats[name]; ok {
 			e.CanMessage = true
-			n := min(max(sum.Unread, 0), maxUnread)
+			n := min(max(sum.Unread, 0), msgstore.MaxUnread)
 			e.Unread = &n
 		}
 		if op && found && rec.ID != "" && e.State != "unknown" {
@@ -257,9 +259,6 @@ func contactFresh(state, name string, fresh func(string) error) bool {
 // errBadUserID: a hub record names an id that cannot be a path segment.
 var errBadUserID = errors.New("the hub named an unusable id")
 
-// maxUnread caps the count the page shows.
-const maxUnread = 99
-
 // chatSummaryWait bounds the summary read for one agent list.
 const chatSummaryWait = 5 * time.Second
 
@@ -302,20 +301,37 @@ type cachedAnswer struct {
 }
 
 // cachedAgents is keyed by login alone: an answer is never handed to another
-// login.
-func (c *chatPage) cachedAgents(login string) ([]byte, bool) {
+// login. It also returns the cache's epoch, for storeAgents.
+func (c *chatPage) cachedAgents(login string) ([]byte, bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, ok := c.answers[login]
 	if !ok || c.now().Sub(a.at) >= agentsAnswerTTL {
-		return nil, false
+		return nil, false, c.epoch
 	}
-	return a.body, true
+	return a.body, true, c.epoch
 }
 
-func (c *chatPage) storeAgents(login string, body []byte) {
+// forgetAgents drops login's cached list (every login's for ""): its
+// unread counts changed, by a read mark, a post or a chat event. The epoch
+// moves too, so a list read before the change is not stored after it.
+func (c *chatPage) forgetAgents(login string) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.epoch++
+	maps.DeleteFunc(c.answers, func(k string, _ cachedAnswer) bool { return login == "" || strings.EqualFold(k, login) })
+}
+
+// storeAgents keeps body unless the cache was forgotten since epoch.
+func (c *chatPage) storeAgents(login string, body []byte, epoch uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if epoch != c.epoch {
+		return
+	}
 	if c.answers == nil {
 		c.answers = map[string]cachedAnswer{}
 	}
@@ -339,7 +355,8 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 			w.Header().Set("Content-Security-Policy", "sandbox")
 		}, body, r)
 	}
-	if body, ok := g.chat.cachedAgents(v.login); ok {
+	body, ok, epoch := g.chat.cachedAgents(v.login)
+	if ok {
 		answer(body)
 		return
 	}
@@ -357,11 +374,11 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	ans.Voice = g.voiceInfoFor(v.login)
 	ans.ReadAloud = g.readAloudFor(v.login)
 	ans.Speech = g.speechInfoFor(v.login)
-	body, err := json.Marshal(ans)
+	body, err = json.Marshal(ans)
 	if err != nil {
 		g.answerChat(w, line, DecisionChatUnavailable, http.StatusBadGateway, nil, []byte("cannot encode the agent list\n"), r)
 		return
 	}
-	g.chat.storeAgents(v.login, body)
+	g.chat.storeAgents(v.login, body, epoch)
 	answer(body)
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 func TestAgentState(t *testing.T) {
@@ -126,7 +127,7 @@ func TestBuildAgentsRefusesABadHubID(t *testing.T) {
 func TestBuildAgentsUnreadIsBounded(t *testing.T) {
 	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss", "w1"}}
 	got := buildAgents(v, "boss", nil, false, nil, nil, map[string]ChatAgentSummary{"boss": {Unread: 500}, "w1": {Unread: -2}})
-	if *got.Agents[0].Unread != maxUnread || *got.Agents[1].Unread != 0 {
+	if *got.Agents[0].Unread != msgstore.MaxUnread || *got.Agents[1].Unread != 0 {
 		t.Fatalf("counts %d %d", *got.Agents[0].Unread, *got.Agents[1].Unread)
 	}
 }
@@ -304,4 +305,94 @@ func TestBuildAgentsWithoutHubIDs(t *testing.T) {
 	if !reflect.DeepEqual(got.Agents, want) {
 		t.Fatalf("got %+v", got.Agents)
 	}
+}
+
+// unreadOf is the agent's unread count in login's list, -1 for none.
+func unreadOf(t *testing.T, h http.Handler, login, agent string) int {
+	t.Helper()
+	_, ans := agentsAs(t, h, login)
+	for _, a := range ans.Agents {
+		if a.Name == agent && a.Unread != nil {
+			return *a.Unread
+		}
+	}
+	return -1
+}
+
+// The stack e2e's failure: a read mark answered 204, and the list read at
+// once after it still counted the message unread from the cached answer.
+// A login's own read mark or post drops its cached list; another login's
+// stays cached.
+func TestAgentsListForgetsTheLoginsReadMarkAndPost(t *testing.T) {
+	fc := newFakeChat()
+	g := NewHandler(chatAPIConfig(t, newPageHub(t), fc)).(*gate)
+	now := time.Unix(1000, 0)
+	g.chat.nowFn = func() time.Time { return now } // the cache never ages
+	if n := unreadOf(t, g, chatOp, "w1"); n != 2 {
+		t.Fatalf("before the mark: %d", n)
+	}
+	if n := unreadOf(t, g, "c@x", "w1"); n != 1 {
+		t.Fatalf("contact before: %d", n)
+	}
+	fc.setSummary(chatOp, "w1", ChatAgentSummary{})
+	fc.setSummary("c@x", "w1", ChatAgentSummary{})
+	if rw := chatPost(g, chatOp, "/lever/api/conversations/w1/read", `{"id":"m-op"}`); rw.Code != http.StatusNoContent {
+		t.Fatalf("read mark: %d %s", rw.Code, rw.Body)
+	}
+	if n := unreadOf(t, g, chatOp, "w1"); n != 0 {
+		t.Fatalf("after the read mark (204) the count is %d, want 0", n)
+	}
+	if n := unreadOf(t, g, "c@x", "w1"); n != 1 {
+		t.Fatalf("the contact's list was dropped by the operator's mark: %d", n)
+	}
+	fc.setSummary(chatOp, "w1", ChatAgentSummary{Unread: 5})
+	if rw := chatPost(g, chatOp, "/lever/api/conversations/w1/messages", `{"text":"hi","key":"k1"}`); rw.Code != http.StatusCreated {
+		t.Fatalf("post: %d %s", rw.Code, rw.Body)
+	}
+	if n := unreadOf(t, g, chatOp, "w1"); n != 5 {
+		t.Fatalf("after a post the count is %d, want 5", n)
+	}
+	// A refused mark changes nothing, so the list stays cached.
+	fc.readErr = &ChatError{Status: http.StatusBadRequest, Word: "bad-id"}
+	fc.setSummary(chatOp, "w1", ChatAgentSummary{Unread: 7})
+	chatPost(g, chatOp, "/lever/api/conversations/w1/read", `{"id":"m-x"}`)
+	if n := unreadOf(t, g, chatOp, "w1"); n != 5 {
+		t.Fatalf("a refused mark dropped the cache: %d", n)
+	}
+}
+
+// A list read before a change is not stored after it: a forget in between
+// moves the epoch.
+func TestAgentsListNotStoredAcrossAForget(t *testing.T) {
+	g := NewHandler(chatAPIConfig(t, newPageHub(t), newFakeChat())).(*gate)
+	_, _, epoch := g.chat.cachedAgents(chatOp)
+	g.chat.forgetAgents("c@x")
+	g.chat.storeAgents(chatOp, []byte("{}"), epoch)
+	if _, ok, _ := g.chat.cachedAgents(chatOp); ok {
+		t.Fatal("a list read before the forget was stored")
+	}
+}
+
+// A broker chat event for a login (an agent's message, a read on another
+// tab) drops that login's cached list before the browser hears of it, and
+// the stream's return drops every login's.
+func TestAgentsListForgetsOnChatEvents(t *testing.T) {
+	e := startChatEvents(t)
+	now := time.Unix(1000, 0)
+	e.g.chat.nowFn = func() time.Time { return now }
+	if n := unreadOf(t, e.g, chatOp, "w1"); n != 2 {
+		t.Fatalf("before: %d", n)
+	}
+	if n := unreadOf(t, e.g, "c@x", "w1"); n != 1 {
+		t.Fatalf("contact before: %d", n)
+	}
+	e.fc.setSummary(chatOp, "w1", ChatAgentSummary{Unread: 3})
+	e.fc.setSummary("c@x", "w1", ChatAgentSummary{Unread: 4})
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Login: "OP@X", Agent: "w1", ID: "m9", FromAgent: true}
+	eventually(t, "the operator's list after the event", func() bool { return unreadOf(t, e.g, chatOp, "w1") == 3 })
+	if n := unreadOf(t, e.g, "c@x", "w1"); n != 1 {
+		t.Fatalf("another login's event dropped the contact's list: %d", n)
+	}
+	e.fc.end <- struct{}{}
+	eventually(t, "the contact's list after the stream's end", func() bool { return unreadOf(t, e.g, "c@x", "w1") == 4 })
 }

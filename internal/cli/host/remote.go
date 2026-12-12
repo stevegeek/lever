@@ -77,7 +77,7 @@ func newRemoteServeCmd(bf BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			handler, push, err := buildRemoteHandler(app, st, path, dial, hubLogin, auditFn, cmd.ErrOrStderr())
+			handler, push, imports, err := buildRemoteHandler(app, st, path, dial, hubLogin, auditFn, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -97,6 +97,14 @@ func newRemoteServeCmd(bf BackendFactory) *cobra.Command {
 				defer close(eventsDone)
 				remoteproxy.RunChatEvents(ctx, handler)
 			}()
+			// Old hub chats, once per room, in the background (plan 2.6).
+			importDone := make(chan struct{})
+			go func() {
+				defer close(importDone)
+				if imports != nil {
+					imports(ctx)
+				}
+			}()
 			printRemoteWarnings(cmd, app)
 			cmd.Printf("remote proxy %q serving on %s, identity header %s\n",
 				app.Name, app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader())
@@ -110,6 +118,7 @@ func newRemoteServeCmd(bf BackendFactory) *cobra.Command {
 			stop()
 			<-pushDone
 			<-eventsDone
+			<-importDone
 			return err
 		},
 	}
@@ -216,17 +225,19 @@ func guestClock(ctx context.Context, prefixFn func() []string, run proc.Runner, 
 	return hubauth.ClockFromGuestEpoch(epoch, before.Add(after.Sub(before)/2)), nil
 }
 
-func buildRemoteHandler(app *config.App, st state.State, configPath string, dial func(ctx context.Context, network, addr string) (net.Conn, error), hubLogin remoteHubLogin, auditFn func(remoteproxy.AuditLine), warn io.Writer) (http.Handler, *remoteproxy.Push, error) {
+// buildRemoteHandler builds the proxy. imports, when not nil, copies old hub
+// chats into the broker's message store (remoteproxy.ImportHubChats).
+func buildRemoteHandler(app *config.App, st state.State, configPath string, dial func(ctx context.Context, network, addr string) (net.Conn, error), hubLogin remoteHubLogin, auditFn func(remoteproxy.AuditLine), warn io.Writer) (handler http.Handler, push *remoteproxy.Push, imports func(context.Context), err error) {
 	// The hub's address inside the guest, where the dialer lands, so also the
 	// right Host header. It is deliberately not host-reachable (see
 	// scion.DefaultHubEndpoint).
 	target, err := url.Parse(scion.DefaultHubEndpoint)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	push, err := remotePush(app, st, auditFn, warn)
+	push, err = remotePush(app, st, auditFn, warn)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	login := remoteproxy.NewLoginDriver(remoteproxy.LoginConfig{
@@ -238,7 +249,8 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 	})
 
 	records := remoteAgentStates(app, st)
-	handler := remoteproxy.NewHandler(remoteproxy.Config{
+	chat := remoteChat(app, st)
+	cfg := remoteproxy.Config{
 		Target:      target,
 		DialContext: dial,
 		ServeHost:   remoteServeHost(app.Remote.BaseURL),
@@ -253,7 +265,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 		Session:            login,
 		Audit:              auditFn,
 		// The broker's message store keeps and decides every chat (remote_chat.go).
-		Chat: remoteChat(app, st),
+		Chat: remoteChatBackend(chat),
 		// Contacts chat only through the chat page (remoteproxy/contact.go).
 		Contacts: remoteContacts(app),
 		// A contact's post reaches an agent only while its session started fresh with
@@ -269,16 +281,18 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 		Labels:          remoteLabels(app),
 		Wake:            remoteWake(app, st),
 		NewConversation: remoteNewConversation(app, st, configPath),
-		// The operator view of contact conversations reads only for a contact apply
-		// bound to a hub user (opview.go).
-		ContactUser: remoteContactUser(st),
 		// Named as doctor names it, so the denial text stays byte-identical.
 		LogPath: stateRel(st, st.RemoteLog()),
 		Push:    push,
 		Files:   remoteFiles(app, st),
 		Voice:   remoteVoiceConfig(app),
-	})
-	return handler, push, nil
+	}
+	handler = remoteproxy.NewHandler(cfg)
+	if chat != nil {
+		src := remoteproxy.HubImportSource(cfg, remoteImportLogins(app))
+		imports = func(ctx context.Context) { remoteproxy.ImportHubChats(ctx, src, chat, auditFn) }
+	}
+	return handler, push, imports, nil
 }
 
 // remoteVoiceConfig sends each checked clip to lever-tool-whisper's socket and,
@@ -356,9 +370,9 @@ func remotePush(app *config.App, st state.State, auditFn func(remoteproxy.AuditL
 }
 
 // remoteChatAgent is the manager, whose agent name is the instance name; empty
-// when the chat page is off.
+// when remote access is off.
 func remoteChatAgent(app *config.App) string {
-	if !app.RemoteLandingChat() {
+	if !app.RemoteEnabled() {
 		return ""
 	}
 	return app.Name
@@ -835,17 +849,10 @@ func remoteBindHost(app *config.App) string {
 	return app.EffectiveRemoteBind()
 }
 
-// printRemoteWarnings restates config.App.RemoteWarnings on every bring-up. It
-// also says when web chat cannot be verified (no allowed_users): agents then
-// treat every web post as data and do not answer, which would otherwise look
-// like agents ignoring the operator.
+// printRemoteWarnings restates config.App.RemoteWarnings on every bring-up.
 func printRemoteWarnings(cmd *cobra.Command, app *config.App) {
 	for _, w := range app.RemoteWarnings() {
 		cmd.PrintErrf("lever: warning: %s\n", w)
-	}
-	if app.RemoteEnabled() && len(app.Remote.AllowedUsers) == 0 {
-		cmd.PrintErrf("lever: warning: remote.allowed_users is empty, so no web chat post can be verified: " +
-			"agents treat every web chat message as data and do not reply; list your login in allowed_users\n")
 	}
 }
 
@@ -932,23 +939,5 @@ func newRemoteStatusCmd() *cobra.Command {
 			}
 			return nil
 		},
-	}
-}
-
-// remoteContactUser returns the hub user id apply bound a contact to
-// (remote-role.json), read per call because apply rewrites it while the proxy
-// runs. An unbound contact has none, so the proxy never logs in for it.
-func remoteContactUser(st state.State) func(login string) (string, bool) {
-	return func(login string) (string, bool) {
-		rec, found, err := st.LoadRemoteRoleRecord()
-		if err != nil || !found {
-			return "", false
-		}
-		email := config.HubEmailFor(login)
-		if !slices.Contains(rec.Contacts, email) {
-			return "", false
-		}
-		id := rec.Bound[email]
-		return id, id != ""
 	}
 }

@@ -78,12 +78,13 @@ const (
 	maxRoom = 400
 	// maxHistory is the largest History page.
 	maxHistory = 200
-	// maxUnread caps Summary.Unread; the page shows "99+" past it.
-	maxUnread = 99
 	// subBuffer is how many events a slow subscriber may fall behind before
 	// the store drops it; its reader then reconnects and reads again.
 	subBuffer = 64
 )
+
+// MaxUnread caps Summary.Unread; the page shows "99+" past it.
+const MaxUnread = 99
 
 // rotateCap is the size at which log.jsonl moves to log.jsonl.1. Reads take
 // both, so a room keeps between one and two caps. A variable so tests can
@@ -121,9 +122,9 @@ type Message struct {
 // text: the reader treats it as a hint to read again, and a bug in whatever
 // fans it out can then leak at most a name.
 type Event struct {
-	Kind string `json:"kind"` // "message" | "delivery" | "read"
+	Kind string `json:"kind"` // "message" | "delivery" | "read" | "import"
 	Room string `json:"room"`
-	ID   string `json:"id"`
+	ID   string `json:"id"` // empty for "import"
 	// From is the sender of a message, or the reader who moved a mark.
 	From string `json:"from,omitempty"`
 }
@@ -194,9 +195,9 @@ func NewID() (string, error) {
 
 // CheckText refuses text the store will not record: empty or white space
 // only, more than max characters (or max itself out of 1..MaxText), invalid
-// UTF-8, a control character other than newline and tab, or a hidden
-// character (see hidden). The error wraps
-// ErrInvalid. Text is refused, never cut.
+// UTF-8, a control character other than newline and tab, or an invisible
+// character (see hidden). The error wraps ErrInvalid. Text is refused,
+// never cut.
 func CheckText(text string, max int) error {
 	if max < 1 || max > MaxText {
 		return fmt.Errorf("%w: the text limit %d is not in 1..%d", ErrInvalid, max, MaxText)
@@ -206,7 +207,7 @@ func CheckText(text string, max int) error {
 	}
 	for _, r := range text {
 		if r != '\n' && r != '\t' && unicode.IsControl(r) || hidden(r) {
-			return fmt.Errorf("%w: text holds a control character", ErrInvalid)
+			return fmt.Errorf("%w: text holds an invisible or control character", ErrInvalid)
 		}
 	}
 	if strings.TrimSpace(text) == "" {
@@ -218,17 +219,47 @@ func CheckText(text string, max int) error {
 	return nil
 }
 
+// The words TextReason answers with; the broker's routes and tools refuse
+// text with them.
+const (
+	ReasonBadText = "bad-text" // invalid UTF-8, or an invisible or control character
+	ReasonEmpty   = "empty"    // empty or white space only
+	ReasonTooLong = "too-long" // over the limit
+)
+
+// TextReason is "" for text CheckText(text, max) accepts, else the word
+// for why it refuses it.
+func TextReason(text string, max int) string {
+	if CheckText(text, max) == nil {
+		return ""
+	}
+	switch {
+	case !utf8.ValidString(text):
+		return ReasonBadText
+	case strings.TrimSpace(text) == "":
+		return ReasonEmpty
+	case utf8.RuneCountInString(text) > max:
+		return ReasonTooLong
+	}
+	return ReasonBadText
+}
+
 // hidden reports the characters that are not control characters but still
-// make text read differently from what it holds: bidi embeddings, overrides
-// and isolates (which reorder what follows), the line and paragraph
-// separators (a line break the page and a pane treat differently), and the
-// zero-width space and byte order mark. The joiners U+200C and U+200D stay
-// allowed, since emoji and several scripts need them.
+// make text read differently from what it holds: every format character
+// (Unicode category Cf: bidi embeddings, overrides, isolates and marks, the
+// zero-width space, the word joiner and the invisible operators, the soft
+// hyphen, the byte order mark and the tag characters, so an emoji tag
+// sequence is refused too), the line and paragraph separators (a line break
+// the page and a pane treat differently) and the Hangul fillers, which draw
+// as blank. The joiners U+200C and U+200D stay allowed, since emoji and
+// several scripts need them.
 func hidden(r rune) bool {
 	switch {
-	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069,
-		r == 0x200E, r == 0x200F, r == 0x061C,
-		r == 0x2028, r == 0x2029, r == 0x200B, r == 0xFEFF:
+	case r == 0x200C, r == 0x200D:
+		return false
+	case unicode.Is(unicode.Cf, r),
+		r == 0x2028, r == 0x2029,
+		r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0:
 		return true
 	}
 	return false
@@ -702,26 +733,136 @@ func (s *Store) ByKey(room, key string) (Message, bool, error) {
 // SetDelivery records the delivery result (DeliveryOK or DeliveryFailed) of
 // the post id. Only a post the room holds that carries a key has one.
 func (s *Store) SetDelivery(room, id, state string) error {
+	_, err := s.setDelivery(room, id, state, false)
+	return err
+}
+
+// setDelivery is SetDelivery; onlyPending leaves a post that already has a
+// result as it is. done reports whether a line was written.
+func (s *Store) setDelivery(room, id, state string, onlyPending bool) (done bool, err error) {
 	if state != DeliveryOK && state != DeliveryFailed {
-		return fmt.Errorf("%w: delivery state %q", ErrInvalid, state)
+		return false, fmt.Errorf("%w: delivery state %q", ErrInvalid, state)
 	}
 	if !ValidID(id) {
-		return fmt.Errorf("%w: id", ErrInvalid)
+		return false, fmt.Errorf("%w: id", ErrInvalid)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
+	err = s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
 		i, ok := rs.index[id]
 		if !ok || rs.msgs[i].Key == "" {
 			return nil, nil, fmt.Errorf("%w: no post %s to deliver", ErrInvalid, id)
 		}
-		if rs.msgs[i].Delivery == state {
+		if rs.msgs[i].Delivery == state || onlyPending && rs.msgs[i].Delivery != DeliveryPending {
 			return nil, nil, nil
 		}
+		done = true
 		t := s.now().UTC()
 		return &line{K: "delivery", Room: room, ID: id, State: state, Time: &t},
 			&Event{Kind: "delivery", Room: room, ID: id}, nil
 	})
+	return done && err == nil, err
+}
+
+// FailPending marks failed every post still pending that was written
+// before before, in the rooms of the store, and returns how many it
+// marked. The broker calls it when it starts: its delivery queue is in
+// memory, so a post an earlier broker left pending will never be
+// delivered, and the page must not show it as on its way. A post marked ok
+// or failed meanwhile is left as it is.
+//
+// dirs names the room directories to sweep, as an earlier call returned
+// them; nil sweeps every room. A room or a post that cannot be read or
+// written is skipped and named in the error, and its directory is in
+// failed, so a later call can sweep only those; the others are still
+// swept. When the store directory itself cannot be read, failed is dirs.
+func (s *Store) FailPending(before time.Time, dirs []string) (n int, failed []string, err error) {
+	if err := hostledger.CheckDir(s.dir, label); err != nil {
+		return 0, dirs, err
+	}
+	var entries []os.DirEntry
+	if dirs == nil {
+		if entries, err = os.ReadDir(s.dir); err != nil {
+			return 0, dirs, fmt.Errorf("%s: %w", label, err)
+		}
+	} else {
+		for _, d := range dirs {
+			fi, err := os.Lstat(filepath.Join(s.dir, d))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // gone: nothing left to sweep
+			}
+			if err != nil {
+				return 0, dirs, fmt.Errorf("%s: %w", label, err)
+			}
+			entries = append(entries, fs.FileInfoToDirEntry(fi))
+		}
+	}
+	var errs []error
+	for _, e := range entries {
+		if !e.IsDir() || !roomDirRE.MatchString(e.Name()) {
+			continue
+		}
+		room, err := s.roomOf(filepath.Join(s.dir, e.Name()))
+		if err != nil {
+			errs, failed = append(errs, err), append(failed, e.Name())
+			continue
+		}
+		if room == "" {
+			continue // a directory a writer made and has not claimed yet
+		}
+		s.mu.Lock()
+		var ids []string
+		rs, err := s.view(room)
+		if err == nil {
+			for _, m := range rs.msgs {
+				if m.Key != "" && m.Delivery == DeliveryPending && m.Time.Before(before) {
+					ids = append(ids, m.ID)
+				}
+			}
+		}
+		s.mu.Unlock()
+		if err != nil {
+			errs, failed = append(errs, err), append(failed, e.Name())
+			continue
+		}
+		bad := false
+		for _, id := range ids {
+			done, err := s.setDelivery(room, id, DeliveryFailed, true)
+			if err != nil {
+				errs, bad = append(errs, err), true
+				continue
+			}
+			if done {
+				n++
+			}
+		}
+		if bad {
+			failed = append(failed, e.Name())
+		}
+	}
+	return n, failed, errors.Join(errs...)
+}
+
+// roomDirRE is the name of a room's directory (roomDir).
+var roomDirRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// roomOf reads the room id a room directory names: "" when it has no room
+// file yet. A room file whose id does not hash to its directory is an
+// error.
+func (s *Store) roomOf(d string) (string, error) {
+	if _, err := os.Lstat(filepath.Join(d, roomFile)); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	var lines []string
+	if err := hostledger.ReadFile(filepath.Join(d, roomFile), label, func(raw []byte) {
+		lines = append(lines, string(raw))
+	}); err != nil {
+		return "", err
+	}
+	if len(lines) != 1 || !ValidRoom(lines[0]) || s.roomDir(lines[0]) != d {
+		return "", fmt.Errorf("%s: %s holds a room file that does not name it", label, d)
+	}
+	return lines[0], nil
 }
 
 // MarkRead moves reader's mark in room to the message id. Marks are per
@@ -817,11 +958,41 @@ func (s *Store) Summary(room, reader string) (Summary, error) {
 		}
 		sum.LastOther = &Stamp{ID: m.ID, Time: m.Time}
 		sum.OtherSinceOwn = append(sum.OtherSinceOwn, m.Time)
-		if i > mark && sum.Unread < maxUnread {
+		if i > mark && sum.Unread < MaxUnread {
 			sum.Unread++
 		}
 	}
 	return sum, nil
+}
+
+// Unread is the ids, of ids, that reader has not read in room: messages
+// from someone else after reader's mark, not imported (as Summary counts
+// them). An id the room does not hold is left out.
+func (s *Store) Unread(room, reader string, ids []string) (map[string]bool, error) {
+	if !validName(reader) {
+		return nil, fmt.Errorf("%w: reader", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, err := s.view(room)
+	if err != nil {
+		return nil, err
+	}
+	mark := -1
+	if i, ok := rs.index[rs.marks[reader]]; ok {
+		mark = i
+	}
+	out := map[string]bool{}
+	for _, id := range ids {
+		i, ok := rs.index[id]
+		if !ok || i <= mark {
+			continue
+		}
+		if m := rs.msgs[i]; m.From != reader && !m.Imported {
+			out[id] = true
+		}
+	}
+	return out, nil
 }
 
 // Import writes msgs to the room's imported.jsonl, once. They are stored
@@ -901,7 +1072,11 @@ func (s *Store) Import(room string, msgs []Message) error {
 		if errors.Is(err, fs.ErrExist) {
 			return nil, nil, ErrImported
 		}
-		return nil, nil, err
+		if err != nil {
+			return nil, nil, err
+		}
+		// An open page reads the room again and shows the old rows.
+		return nil, &Event{Kind: "import", Room: room}, nil
 	})
 }
 

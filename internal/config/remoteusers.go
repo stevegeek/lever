@@ -2,14 +2,16 @@ package config
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
-// Remote user tiers: what a verified web chat message from the login counts
-// as (see package chatledger), and which hub role and proxy fence apply.
+// Remote user tiers: what a web chat post from the login counts as (the
+// broker records the tier with the post), and which hub role and proxy fence
+// apply.
 const (
 	// TierOperator is the operator's own login: every agent, the full
 	// lever-remote web role, and verified chat that is operator steering.
@@ -60,6 +62,37 @@ func (u *RemoteUser) UnmarshalYAML(n *yaml.Node) error {
 	}
 	type plain RemoteUser
 	return n.Decode((*plain)(u))
+}
+
+// remoteKeys is every key of the remote block, from Remote's yaml tags.
+var remoteKeys = func() []string {
+	t := reflect.TypeFor[Remote]()
+	out := make([]string, 0, t.NumField())
+	for i := range t.NumField() {
+		if k, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ","); k != "" && k != "-" {
+			out = append(out, k)
+		}
+	}
+	return out
+}()
+
+// UnmarshalYAML refuses any key Remote does not have. remote.landing was
+// removed, not mapped: the chat page is always on, so a config that still
+// sets it must fail the load rather than quietly mean something else.
+func (r *Remote) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("config: remote must be a map (line %d)", n.Line)
+	}
+	for i := 0; i < len(n.Content); i += 2 {
+		switch k := n.Content[i].Value; {
+		case k == "landing":
+			return fmt.Errorf("config: remote.landing was removed (line %d); the chat page is always on: delete the key", n.Content[i].Line)
+		case !slices.Contains(remoteKeys, k):
+			return fmt.Errorf("config: remote has unknown key %q (line %d); keys are %s", k, n.Content[i].Line, strings.Join(remoteKeys, ", "))
+		}
+	}
+	type plain Remote
+	return n.Decode((*plain)(r))
 }
 
 // EffectiveTier is Tier with "" read as TierOperator.
@@ -120,15 +153,4 @@ func (r Remote) HubUserEmails() []string {
 		out = append(out, HubEmailFor(u.Login))
 	}
 	return out
-}
-
-// WebSenders is the envelope sender each sign-in posts as. A message an
-// agent receives from one of them can only be a web chat post.
-func (r Remote) WebSenders() []string {
-	var out []string
-	for _, e := range r.HubUserEmails() {
-		out = append(out, "user:"+strings.ToLower(e))
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
 }

@@ -39,7 +39,6 @@ manager:
 remote:
   enabled: true
   base_url: https://YOUR-HOST.YOUR-TAILNET.ts.net:8445
-  landing: chat
   allowed_users: [YOU@github]
   push:
     enabled: true

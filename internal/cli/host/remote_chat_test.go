@@ -44,10 +44,9 @@ func chatSocket(t *testing.T, h http.Handler) (*chatClient, *httptest.Server) {
 	srv.Listener = ln
 	srv.Start()
 	t.Cleanup(srv.Close)
-	b := remoteChat(&config.App{Name: "boss", Tree: t.TempDir()}, st)
-	c, ok := b.(*chatClient)
-	if !ok || c == nil {
-		t.Fatalf("no chat backend with the state outside the tree: %T", b)
+	c := remoteChat(&config.App{Name: "boss", Tree: t.TempDir()}, st)
+	if c == nil {
+		t.Fatal("no chat backend with the state outside the tree")
 	}
 	return c, srv
 }
@@ -55,7 +54,7 @@ func chatSocket(t *testing.T, h http.Handler) (*chatClient, *httptest.Server) {
 func TestRemoteChatOffWhenStateIsInsideTheTree(t *testing.T) {
 	tree := t.TempDir()
 	st := state.State{Dir: filepath.Join(tree, ".lever-state")}
-	if b := remoteChat(&config.App{Name: "boss", Tree: tree}, st); b != nil {
+	if b := remoteChatBackend(remoteChat(&config.App{Name: "boss", Tree: tree}, st)); b != nil {
 		t.Fatalf("a chat backend with the state inside the tree: %#v", b)
 	}
 }
@@ -127,7 +126,7 @@ func TestRemoteChatHistory(t *testing.T) {
 			http.Error(w, "not allowed", http.StatusForbidden)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(broker.ChatHistoryResponse{More: true, Read: "m2", Messages: []msgstore.Message{
+		_ = json.NewEncoder(w).Encode(broker.ChatHistoryResponse{More: true, Read: "m2", Unread: []string{"m2"}, Messages: []msgstore.Message{
 			{ID: "m1", From: "user:c@x", Text: "hi", Time: chatT0, Key: "k", Delivery: msgstore.DeliveryFailed, Tier: "contact"},
 			{ID: "m2", From: "agent:w1", Text: "hello", Time: chatT0.Add(time.Minute), Delivery: msgstore.DeliveryOK},
 			{ID: "m3", From: "system", Text: "odd", Time: chatT0},
@@ -143,7 +142,7 @@ func TestRemoteChatHistory(t *testing.T) {
 	if query != "agent=w1&before=m9&limit=50&login=c%40x&reader=op%40x" {
 		t.Fatalf("query %q", query)
 	}
-	want := remoteproxy.ChatPage{More: true, Read: "m2", Messages: []remoteproxy.ChatMessage{
+	want := remoteproxy.ChatPage{More: true, Unread: []string{"m2"}, Messages: []remoteproxy.ChatMessage{
 		{ID: "m1", Dir: "in", Text: "hi", Time: chatT0, Delivery: "failed"},
 		{ID: "m2", Dir: "out", Text: "hello", Time: chatT0.Add(time.Minute)},
 		{ID: "m4", Dir: "in", Text: "old", Time: chatT0.Add(-time.Hour), Imported: true},
@@ -208,6 +207,65 @@ func TestRemoteChatMarkReadAndSummary(t *testing.T) {
 	}
 }
 
+// Imported and Import: the import sends each row's side, text and time
+// only; a room already imported is a 409 ChatError.
+func TestRemoteChatImport(t *testing.T) {
+	var got broker.ChatImportRequest
+	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == broker.PathOperatorChatImport && r.Method == http.MethodGet:
+			if r.URL.Query().Get("login") == "op@x" {
+				_, _ = io.WriteString(w, `{"agents":["w1"]}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case r.URL.Path == broker.PathOperatorChatImport && r.Method == http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			if got.Agent == "w2" {
+				w.Header().Set(broker.ReasonHeader, broker.ReasonChatImported)
+				http.Error(w, "already", http.StatusConflict)
+				return
+			}
+			_, _ = io.WriteString(w, `{"imported":2}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	ctx := context.Background()
+	if done, err := c.Imported(ctx, "op@x"); err != nil || !reflect.DeepEqual(done, []string{"w1"}) {
+		t.Fatalf("imported %v %v", done, err)
+	}
+	if _, err := c.Imported(ctx, "c@x"); err == nil {
+		t.Fatal("an answer with no agents list passed")
+	}
+	rows := []remoteproxy.ChatMessage{{ID: "x", Dir: "in", Text: "q", Time: chatT0, Delivery: "ok"}, {Dir: "out", Text: "a", Time: chatT0}}
+	if err := c.Import(ctx, "op@x", "w1", rows); err != nil {
+		t.Fatal(err)
+	}
+	want := broker.ChatImportRequest{Login: "op@x", Agent: "w1", Messages: []msgstore.Message{
+		{From: "user", Text: "q", Time: chatT0}, {From: "agent", Text: "a", Time: chatT0}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("import request %+v", got)
+	}
+	var ce *remoteproxy.ChatError
+	if err := c.Import(ctx, "op@x", "w2", nil); !errors.As(err, &ce) || ce.Status != http.StatusConflict {
+		t.Fatalf("second import: %v", err)
+	}
+}
+
+// Operators always import; contacts only while agent messages are off.
+func TestRemoteImportLogins(t *testing.T) {
+	app := &config.App{Remote: config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{
+		{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
+	if got := remoteImportLogins(app); !reflect.DeepEqual(got, []string{"op@x", "c@x"}) {
+		t.Fatalf("agent messages off: %v", got)
+	}
+	app.Remote.AgentMessages.Enabled = true
+	if got := remoteImportLogins(app); !reflect.DeepEqual(got, []string{"op@x"}) {
+		t.Fatalf("agent messages on: %v", got)
+	}
+}
+
 // The ndjson stream: open first, then each event, pings and unknown or
 // broken lines skipped, and the stream's end returned.
 func TestRemoteChatEvents(t *testing.T) {
@@ -226,6 +284,7 @@ func TestRemoteChatEvents(t *testing.T) {
 			`{"kind":"read","room":"dm:w2:op@x","login":"op@x","agent":"w2","id":"m3","from":"user:op@x"}`,
 			`{"kind":"delivery","room":"dm:w1:c@x","login":"","agent":"w1","id":"m2"}`,
 			`{"kind":"delivery","room":"dm:w1:c@x","login":"c@x","agent":"w1","id":"m2"}`,
+			`{"kind":"import","room":"dm:w1:c@x","login":"c@x","agent":"w1"}`,
 		} {
 			_, _ = io.WriteString(w, l+"\n")
 		}
@@ -241,6 +300,7 @@ func TestRemoteChatEvents(t *testing.T) {
 		{Kind: "message", Login: "c@x", Agent: "w1", ID: "m2"},
 		{Kind: "read", Login: "op@x", Agent: "w2", ID: "m3"},
 		{Kind: "delivery", Login: "c@x", Agent: "w1", ID: "m2"},
+		{Kind: "import", Login: "c@x", Agent: "w1"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("events\n got %+v\nwant %+v", got, want)

@@ -132,11 +132,6 @@ type Config struct {
 	// conversation. A refusal that changed nothing is ErrConversationBusy or
 	// ErrConversationLocked. Nil answers 503 and the page offers no action.
 	NewConversation func(ctx context.Context, force bool) (backup string, err error)
-	// ContactUser reports the hub user id `lever apply` bound a contact login
-	// to, or false. The operator view reads only a bound contact's
-	// conversations, and never logs in an unbound one, since that would create
-	// the contact's hub user.
-	ContactUser func(login string) (string, bool)
 	// Files turns on the chat page's file exchange (files.go). Nil: every
 	// /lever/api/files/ path is a 404.
 	Files *FilesConfig
@@ -363,6 +358,14 @@ func refusedRoute(method, p string, query url.Values) bool {
 			strings.HasPrefix(sub, "export") || strings.HasPrefix(sub, "import-checklist") || strings.HasPrefix(sub, "message-log") {
 			return true
 		}
+		// Hub messages by other routes, for every method: a scheduled
+		// event or schedule takes eventType "message", a broadcast sends
+		// to every agent, and the messaging policy ("messaging-policy",
+		// which "message-polic" does not cover) sets who may message whom.
+		// "schedule" covers both scheduled-events and schedules.
+		if strings.HasPrefix(sub, "schedule") || strings.HasPrefix(sub, "messaging") || strings.HasPrefix(sub, "broadcast") {
+			return true
+		}
 		// Not a bare "git" or "app" prefix: github* and git-identity, and
 		// any later app* name, stay readable.
 		if sub == "git" || strings.HasPrefix(sub, "git/") || sub == "app" || strings.HasPrefix(sub, "app/") {
@@ -466,6 +469,7 @@ var refusedPrefixes = []string{
 	"/api/v1/message-channels",
 	"/api/v1/conversations",
 	"/api/v1/notifications",
+	"/api/v1/messaging", // cross-project messaging: capabilities, target resolution
 }
 
 // brokerWritePrefixes are lower case, with no trailing slash on purpose: the
@@ -672,6 +676,7 @@ func NewHandler(cfg Config) http.Handler {
 		g.chat = newChatPage(cfg)
 		if cfg.Chat != nil {
 			g.events = newChatEvents()
+			g.events.changed = g.chat.forgetAgents
 		}
 		if cfg.Files != nil {
 			g.files = newFilesState(*cfg.Files)

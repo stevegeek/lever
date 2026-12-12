@@ -141,13 +141,13 @@ defense-by-absence guarantee above. Config validation enforces a non-git tree ro
 | Component | Role | Core or instance |
 |---|---|---|
 | `lever` (Go binary) | operator CLI + entry point; drives Scion for the manager; provisions the jail | **core** (runs on host) |
-| Scion server + Scion broker | the manager's container lifecycle, session and attach/resume | core (runs inside the jail) |
+| Scion server + Scion broker | the manager's container lifecycle, session and attach/resume, and delivery into the manager's pane | core (runs inside the jail) |
 | rootless podman | the container runtime: the Scion broker drives it for the manager, the capability broker for every worker and spawned agent (rootless, see security-model.md) | core (inside the jail) |
 | Agent runtime (`internal/podmanrt`) | in the capability broker: one `podman run` per start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored | **core** (runs on host, drives the jail) |
 | `lever-agent init` | PID 1 of a worker or spawned agent container: enrols with the broker, writes Claude's first-run state, starts the gateway and renewal sidecars, runs Claude in tmux, reaps children. Claude's hooks and the `report_status` tool post the agent's activity to the broker's `/agent/status` | **core** (inside each agent) |
-| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, relays typed agent messaging (`/msg/send`, `/msg/list`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
+| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), keeps web chat in its message store (`.lever-state/msgstore/`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
 | First-party broker tools | MCP servers the broker supervises on the host (`command:` in `broker.tools`): `lever-tool-github` ([github](/github-tool/)), `lever-tool-whisper` ([whisper](/whisper-tool/)), `lever-tool-tts` ([tts](/tts-tool/)); the jail holds none of their credentials | **core** (runs on host) |
-| Remote proxy (`lever remote serve`) | optional (`remote:`): the credential-injecting web front for the hub and the chat page, on loopback (default port 8445). It reads agent states and pane captures from the broker's operator socket | **core** (runs on host) |
+| Remote proxy (`lever remote serve`) | optional (`remote:`): the credential-injecting web front for the hub and the chat page, on loopback (default port 8445). It reads and posts chat, agent states and pane captures only through the broker's operator socket | **core** (runs on host) |
 | Manager **runtime/role** | a singleton agent with the whole-tree workspace that dispatches work and watches events | **core role** |
 | Manager **prompt / skills / tool (MCP) config** | what makes it *this* manager | **instance-supplied config** |
 | Worker agents | podman containers on Lever's own runtime, each bound to its own subdirectory workspace; isolated from siblings by defense-by-absence (§2) | core lifecycle; instance defines the workers |
@@ -192,13 +192,53 @@ sequenceDiagram
 
 Messaging follows the same broker-mediated shape as dispatch: `lever-manager msg send`/`msg
 list`/`watch` are thin mTLS clients of the broker's `/msg/send` and `/msg/list`, never of Scion
-or podman directly. A worker holds no hub token, and only the broker runs the `podman exec` that
-pastes a message into an agent's pane. The manager's in-container `scion` CLI has only scion's own
-per-agent token — the hub runs with dev-auth off and trusts only assertions signed with a host-held
-key, and only the host-side broker holds the controller PAT (see
-[security-model.md §4](/security-model/worker-isolation/)). The broker records each send in a
-host-side sent ledger first, and a recipient learns who wrote a message only by asking the broker
-(`message_verify`); see [verified web chat](/remote-access/#verified-web-chat).
+or podman directly. A worker or spawned agent holds no hub token, and only the broker runs the
+`podman exec` that pastes a message into its pane. The manager's in-container `scion` CLI has only
+scion's own per-agent token — the hub runs with dev-auth off and trusts only assertions signed with
+a host-held key, and only the host-side broker holds the controller PAT (see
+[security-model.md §4](/security-model/worker-isolation/)) — so only the broker can address an
+arbitrary agent's inbox. The broker records each send in a host-side sent ledger first, and a
+recipient learns who wrote a message only by asking the broker (`message_verify` with the
+message's ref); see [verified web chat](/remote-access/#verified-web-chat).
+
+### Rooms
+
+Two parties may message each other only if one room holds both. A party is an agent or a login in
+`remote.allowed_users`. Rooms come from `lever.yaml` and the broker's record of each spawned agent:
+a web chat room for each login and agent it may message, a room for the manager and each worker
+(and each agent the manager spawned from a template that still lists it), and the rooms of
+`rooms:`, which templates may name. A sealed agent is in no room. One broker function decides every
+send and every read; nothing an agent or a web request says can make a room or join one. See
+[rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
+
+### The path of a message
+
+**Agent to agent.** The agent runs `lever-manager msg send`, an mTLS call to the broker's
+`/msg/send`. The broker checks that the two share a room, records the message in the sent ledger
+with a fresh ref, and puts it in the recipient's pane: for a worker or spawned agent with one
+`podman exec` that pastes it into the agent's tmux; for the manager through the hub
+(`scion message`, under the controller token). A recipient that is not running gets it from the
+broker's queue when it next runs, after a second room check. The recipient verifies the ref with
+`message_verify`.
+
+**A person to an agent.** The chat page posts to the remote proxy, which passes the front's
+verified login to the broker over the operator socket. The broker checks the room, records the post
+in the sent ledger (kind `web:<tier>:<login>`) and in the message store, and answers the page. It
+then delivers the post to the agent's pane the same way, one at a time per agent, and records the
+delivery result (`pending`, `ok` or `failed`) for the page. The agent verifies the ref and gets
+back `web`, the login, the tier and the text.
+
+**An agent to a person.** The agent calls `chat_send` (`lever-capability` MCP server) with `to` and
+`text`. The broker checks the room and its limits and stores the message in the room. The broker's
+event stream tells the proxy, which tells the login's open page and, with push on, its devices.
+Nothing goes through the hub.
+
+```
+agent ──msg send──▶ broker ──podman exec (paste)──▶ worker pane
+agent ──msg send──▶ broker ──scion message──▶ hub ──▶ manager pane
+page ──▶ proxy ──operator socket──▶ broker ──▶ store + sent ledger ──▶ agent pane (as above)
+agent ──chat_send──▶ broker ──▶ store ──events──▶ proxy ──▶ page
+```
 
 **The task ↔ agent contract.** The core knows nothing about an instance's task records and carries
 no correlation id. The bridge relays agent messages verbatim; an instance that needs correlation

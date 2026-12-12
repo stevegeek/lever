@@ -1,6 +1,7 @@
 // Package hostledger is the safe JSON-lines file handling shared by lever's
-// host-side records (package chatledger: the web chat posts the remote proxy
-// forwarded; package sentledger: the messages lever itself sent to agents).
+// host-side records (package sentledger: the messages lever itself sent to
+// agents; package msgstore: the web chats; package fileledger: the files
+// exchanged).
 //
 // A host record is evidence only while no one but the host user can write
 // it. So a record directory must be a real directory, not writable by group
@@ -37,7 +38,7 @@ const MaxLine = 1 << 20
 // process.
 type File struct {
 	Path string
-	// Label prefixes every error ("chat ledger").
+	// Label prefixes every error ("sent ledger").
 	Label string
 	// Cap is the size past which the file is rotated to Path+".1" before the
 	// next append.

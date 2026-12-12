@@ -23,11 +23,9 @@ import (
 // from the summary alone: the broker's rooms decide, never this list.
 
 // AgentRecord is one agent's state as the chat page may use it. Phase and
-// Activity are agent-reported text, already reduced to known words. ID is
-// the manager's hub agent id, for its hub terminal link; "" for every
-// other agent.
+// Activity are agent-reported text, already reduced to known words.
 type AgentRecord struct {
-	ID, Phase, Activity string
+	Phase, Activity string
 	// ContainerDown: the record says running, the container is not live.
 	ContainerDown bool
 }
@@ -45,9 +43,8 @@ type agentEntry struct {
 	State    string `json:"state"`
 	Activity string `json:"activity,omitempty"`
 	// CanMessage: the broker holds a chat of this login with the agent.
-	CanMessage bool   `json:"canMessage,omitempty"`
-	Unread     *int   `json:"unread,omitempty"`
-	Terminal   string `json:"terminal,omitempty"` // operator only
+	CanMessage bool `json:"canMessage,omitempty"`
+	Unread     *int `json:"unread,omitempty"`
 	// Template: the agent was spawned from it (operator only).
 	Template string `json:"template,omitempty"`
 	// NoFiles: the file exchange is not offered for this agent (a spawned
@@ -184,13 +181,7 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown 
 			e.Role = "manager"
 		}
 		rec, found := recs[name]
-		down := hubDown
-		if found && !usableRecord(rec) {
-			// A record whose hub id cannot be a path segment reads as unknown, and
-			// nothing is built from it.
-			rec, down = AgentRecord{}, true
-		}
-		e.State, e.Activity = agentState(rec, found, down)
+		e.State, e.Activity = agentState(rec, found, hubDown)
 		if access == accessSee {
 			e.Activity = ""
 			return e
@@ -202,9 +193,6 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown 
 			e.CanMessage = true
 			n := min(max(sum.Unread, 0), msgstore.MaxUnread)
 			e.Unread = &n
-		}
-		if op && found && rec.ID != "" && e.State != "unknown" {
-			e.Terminal = "/agents/" + rec.ID + "/terminal"
 		}
 		return e
 	}
@@ -255,9 +243,6 @@ func contactFresh(state, name string, fresh func(string) error) bool {
 	}
 	return fresh != nil && fresh(name) == nil
 }
-
-// errBadUserID: a hub record names an id that cannot be a path segment.
-var errBadUserID = errors.New("the hub named an unusable id")
 
 // chatSummaryWait bounds the summary read for one agent list.
 const chatSummaryWait = 5 * time.Second

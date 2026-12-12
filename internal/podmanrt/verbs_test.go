@@ -723,7 +723,7 @@ func TestResumeModes(t *testing.T) {
 	c := g.containers["proj--worker"]
 	c.state = "exited"
 	g.reset()
-	if err := r.ResumeForce(ctx, "worker", ""); err != nil {
+	if err := r.Resume(ctx, "worker", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"ps", "ps", "rm", "resolve", "ensure-home", "stage-start", "create", "init", "start"}

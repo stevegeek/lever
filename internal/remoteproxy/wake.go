@@ -140,9 +140,6 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 	}
 	recs, err := g.records(r.Context())
 	rec, found := recs[name]
-	if found && !usableRecord(rec) {
-		rec, found, err = AgentRecord{}, false, errBadUserID
-	}
 	state, _ := agentState(rec, found, err != nil)
 	if v.tier == config.TierContact && !contactFresh(state, name, g.cfg.ContactSession) {
 		state = "not-fresh"

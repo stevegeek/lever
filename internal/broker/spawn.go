@@ -955,7 +955,6 @@ func (b *Broker) pruneAgentState(name string) {
 	b.reenrolMu.Lock()
 	delete(b.reenrolLast, name)
 	delete(b.reenrolTries, name)
-	delete(b.tokenHealLast, name)
 	b.reenrolMu.Unlock()
 	// Its queue goes with it, not into its archive: its senders are told,
 	// in the background, so this holds the worker lock for file changes only.

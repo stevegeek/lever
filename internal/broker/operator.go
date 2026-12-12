@@ -175,11 +175,6 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 		refuse(w, ReasonRevoked, "revoked", http.StatusForbidden)
 		return
 	}
-	if err := b.checkAgentRole(ctx, spec.Name); err != nil {
-		b.audit("worker", actor, "deny", "wake "+spec.Name+": "+err.Error())
-		refuse(w, ReasonRoleMismatch, "refused", http.StatusConflict)
-		return
-	}
 	// A known label from phaseOf, so safe to audit.
 	phase, err := b.phaseOf(ctx, spec)
 	if err != nil {

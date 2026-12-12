@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -112,10 +111,10 @@ func (c *eventsCursor) advance(t time.Time, id string) {
 	}
 }
 
-// handleOperatorWorkerEvents reads the notification feed without
-// acknowledging anything, so the manager's inbox is as it was. The feed is
-// fleet-wide (the controller's), so only events the hub attributes to this
-// worker's record id leave the broker, as for /msg/list.
+// handleOperatorWorkerEvents reads the worker's events in the broker's
+// event log without moving any reader's cursor, so the manager's inbox is as
+// it was. Only the events of this worker's record id leave the broker, as
+// for /msg/list.
 func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Request) {
 	var req WorkerEventsRequest
 	spec, ok := b.operatorWorker(w, r, "events", &req, func() string { return req.Worker })
@@ -133,8 +132,8 @@ func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Reque
 	if !b.runtimeReady(w) {
 		return
 	}
-	if b.resolveAgentID == nil && !b.eventLogFor(spec.Name) {
-		b.audit("worker", operatorActor, "error", "events: agent id resolver not wired")
+	if !b.eventLogFor(spec.Name) {
+		b.audit("worker", operatorActor, "error", "events: the event log is not wired")
 		refuse(w, ReasonRuntimeUnavailable, "worker events unavailable", http.StatusBadGateway)
 		return
 	}
@@ -149,7 +148,7 @@ func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Reque
 		resp, err := b.workerEventsOnce(ctx, spec, req.Cursor == "", &cur)
 		if err != nil {
 			b.audit("worker", operatorActor, "error", "events "+spec.Name+": "+err.Error())
-			refuse(w, ReasonRuntimeError, "runtime error: the hub's events of worker "+spec.Name+" could not be read", http.StatusBadGateway)
+			refuse(w, ReasonRuntimeError, "runtime error: the events of worker "+spec.Name+" could not be read", http.StatusBadGateway)
 			return
 		}
 		if resp.Gone || len(resp.Events) > 0 || req.Cursor == "" || !time.Now().Add(poll).Before(deadline) {
@@ -175,29 +174,18 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 	if phase == "" {
 		return b.lastEventsOrGone(spec, start, cur, resp)
 	}
-	// A podman agent's events are in the broker's event log, under its
-	// record id.
-	var id string
-	var events []agentrt.Event
-	if b.eventLogFor(spec.Name) {
-		if id, events, err = b.loggedEvents(spec.Name, "", false); err != nil {
-			return resp, err
-		}
-		if id == "" {
-			return b.lastEventsOrGone(spec, start, cur, resp)
-		}
-	} else if id, err = b.resolveAgentID(ctx, spec.Name); err != nil || id == "" {
-		return resp, fmt.Errorf("resolving the agent id: %s", errText(err))
+	// An agent's events are in the broker's event log, under its record id.
+	id, events, err := b.loggedEvents(spec.Name, "", false)
+	if err != nil {
+		return resp, err
+	}
+	if id == "" {
+		return b.lastEventsOrGone(spec, start, cur, resp)
 	}
 	if start {
 		*cur = eventsCursor{Agent: id}
 	} else if cur.Agent != id {
 		return b.lastEventsOrGone(spec, start, cur, resp)
-	}
-	if !b.eventLogFor(spec.Name) {
-		if events, err = b.runtime.Inbox(ctx, false, b.instanceProject); err != nil {
-			return resp, err
-		}
 	}
 	collectEvents(spec.Name, events, id, start, cur, &resp)
 	resp.Cursor = cur.encode()
@@ -209,7 +197,7 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 // after the cursor (its DELETED among them) are answered first, and Gone
 // comes once none is left. Any other cursor is Gone at once.
 func (b *Broker) lastEventsOrGone(spec WorkerSpec, start bool, cur *eventsCursor, resp WorkerEventsResponse) (WorkerEventsResponse, error) {
-	if !start && cur.Agent != "" && b.eventLogFor(spec.Name) {
+	if !start && cur.Agent != "" {
 		old, err := b.events.LastDeleted(spec.Name)
 		if err != nil {
 			return resp, err

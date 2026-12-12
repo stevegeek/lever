@@ -4,17 +4,15 @@ import (
 	"context"
 	"io"
 	"maps"
-	"net/http"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
-// A hub 401 to the controller PAT is retried once, and only when the PAT file
-// now holds a different token: apply saves a rotated PAT before it revokes
-// the old one, so a call that read the old token just before the revoke
-// races it. A 401 means the hub refused the credential and did nothing, so
+// A scion command refused with a hub 401 to the controller PAT is retried
+// once, and only when the PAT file now holds a different token: apply saves
+// a rotated PAT before it revokes the old one, so a call that read the old
+// token just before the revoke races it. A 401 means the hub refused the credential and did nothing, so
 // the retry cannot repeat an effect. An unchanged token is never retried: the
 // same credential would be refused again.
 
@@ -22,42 +20,6 @@ import (
 func freshPAT(load func() string, used string) (string, bool) {
 	tok := load()
 	return tok, tok != "" && tok != used
-}
-
-// patRetryDoer is the broker's controller-PAT REST transport. Each attempt
-// pins the token it sends, so the token compared after a 401 is the one the
-// hub refused rather than a second read of the file.
-type patRetryDoer struct {
-	load func() string
-	// doer returns the transport that sends with token.
-	doer func(token string) hubapi.BodyDoer
-}
-
-func newPATRetryJailCurl(r proc.Runner, baseURL string, load func() string) patRetryDoer {
-	return patRetryDoer{load: load, doer: func(token string) hubapi.BodyDoer {
-		return &hubapi.JailCurl{Runner: r, BaseURL: baseURL, Token: func() string { return token }}
-	}}
-}
-
-func (d patRetryDoer) Do(ctx context.Context, method, path string) (int, []byte, error) {
-	return d.with(func(bd hubapi.BodyDoer) (int, []byte, error) { return bd.Do(ctx, method, path) })
-}
-
-func (d patRetryDoer) DoBody(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
-	return d.with(func(bd hubapi.BodyDoer) (int, []byte, error) { return bd.DoBody(ctx, method, path, body) })
-}
-
-func (d patRetryDoer) with(call func(hubapi.BodyDoer) (int, []byte, error)) (int, []byte, error) {
-	used := d.load()
-	status, body, err := call(d.doer(used))
-	if err != nil || status != http.StatusUnauthorized {
-		return status, body, err
-	}
-	tok, changed := freshPAT(d.load, used)
-	if !changed {
-		return status, body, err
-	}
-	return call(d.doer(tok))
 }
 
 // hubTokenEnv is the env key the scion client sends the controller PAT in.

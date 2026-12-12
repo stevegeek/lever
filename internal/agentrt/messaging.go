@@ -9,10 +9,10 @@ import (
 
 // MsgOpts is one message for a runtime to deliver.
 type MsgOpts struct {
-	To        string // "agent:<name>", "user:<name>", or a bare agent name
+	To        string // "agent:<name>" or a bare agent name; a "user:" address has no route
 	Body      string
 	Interrupt bool
-	Project   string // nil/"" for user-addressed messages
+	Project   string
 }
 
 // Event is a typed agent event; the core relays it verbatim, so it is kept

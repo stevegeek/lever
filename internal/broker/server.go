@@ -233,11 +233,6 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	if b.queueLoopEnabled() || b.mountWatchEnabled() {
 		go b.runQueueLoop(ctx)
 	}
-	if b.tokenWatchEnabled() {
-		// scion's hub token refresh timer stalls while the host sleeps, and
-		// nothing else notices.
-		go b.runTokenWatch(ctx)
-	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)
 	adminSrv := &http.Server{
 		Handler:           b.AdminHandler(),

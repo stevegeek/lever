@@ -16,11 +16,14 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// hostRuntime is the split runtime for a host command (brokerctl.HostRuntime):
-// the manager on scion, workers and spawned agents on podman. It never writes
-// the instance id: before the first `lever up` there is no podman side. The
-// run user must be resolved first.
-func hostRuntime(b backend.Backend, app *config.App, st state.State, sc *scion.Client) (broker.WorkerRuntime, *podmanrt.Runtime, error) {
+// hostRuntime is the agent runtime for a host command (brokerctl.HostRuntime),
+// with its broker wrapping. It never writes the instance id. The run user
+// must be resolved first.
+//
+// TEMPORARY SEAM (stage 3, package 3): the signature is the split runtime's,
+// so its callers did not change; package 4 calls brokerctl.HostRuntime
+// directly and drops sc.
+func hostRuntime(b backend.Backend, app *config.App, st state.State, _ *scion.Client) (broker.WorkerRuntime, *podmanrt.Runtime, error) {
 	id, err := st.ReadInstanceID()
 	if errors.Is(err, state.ErrNoInstanceID) {
 		id, err = "", nil
@@ -28,7 +31,14 @@ func hostRuntime(b backend.Backend, app *config.App, st state.State, sc *scion.C
 	if err != nil {
 		return nil, nil, err
 	}
-	return brokerctl.HostRuntime(app, st, b.JailRunner(), b.RunUID(), sc, id)
+	pr, err := brokerctl.HostRuntime(app, st, b.JailRunner(), b.RunUID(), id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if pr == nil {
+		return nil, nil, errors.New("this instance has not been brought up yet; run `lever up`")
+	}
+	return brokerctl.BrokerRuntime(pr), pr, nil
 }
 
 // failingLister lists nothing and answers err: a check that needs the agent

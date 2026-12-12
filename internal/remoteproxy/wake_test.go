@@ -41,8 +41,8 @@ func (w *wakeRec) got() []string {
 func wakeConfig(t *testing.T, hub *pageHub, wr *wakeRec) Config {
 	cfg := chatConfig(t, hub) // boss manager; workers w1 w2 w3; contact c@x agents [w1], see [w2]
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {
-		return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "suspended"}, "w1": {ID: agentW1, Phase: "suspended"},
-			"w2": {ID: "id-w2", Phase: "suspended"}, "w3": {ID: "id-w3", Phase: "stopped"}}, nil
+		return map[string]AgentRecord{"boss": {Phase: "suspended"}, "w1": {Phase: "suspended"},
+			"w2": {Phase: "suspended"}, "w3": {Phase: "stopped"}}, nil
 	}
 	cfg.Wake = wr.fn
 	return cfg
@@ -221,7 +221,7 @@ func TestWakeStateAndBrokerAnswers(t *testing.T) {
 			if phase == "" {
 				return map[string]AgentRecord{}, nil
 			}
-			return map[string]AgentRecord{"w1": {ID: agentW1, Phase: phase}}, nil
+			return map[string]AgentRecord{"w1": {Phase: phase}}, nil
 		}
 	}
 	for name, tc := range map[string]struct {

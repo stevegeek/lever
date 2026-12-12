@@ -236,8 +236,9 @@ func goTarget(p string) (name, view string, under bool) {
 }
 
 // serveGo answers a stable link. Every name the login may not reach, and
-// every name that does not exist, gets the same not-found. The terminal is
-// the operator's only; the chat opens for any agent the login may message.
+// every name that does not exist, gets the same not-found. The terminal link
+// is the operator's only and answers that there is no web terminal (run
+// lever attach); the chat opens for any agent the login may message.
 func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, name, view string) {
 	notFound := func() {
 		g.goPage(w, r, line, http.StatusNotFound, "Not found", "There is no agent here you can open.")
@@ -279,42 +280,14 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 		notFound()
 		return
 	}
-	recs, err := g.records(r.Context())
-	rec, found := recs[name]
-	if err == nil && found && rec.ID == "" {
-		// Only the manager is on the hub; Lever runs every other agent.
-		g.goPage(w, r, line, http.StatusConflict, "No web terminal",
-			"Agent "+name+" has no web terminal. On the host, run: lever attach "+name)
-		return
-	}
-	if err != nil || !found || !validHubID(rec.ID) {
-		g.goPage(w, r, line, http.StatusConflict, "No terminal yet",
-			"Agent "+name+" has no running session to open. Open its chat to wake it.")
-		return
-	}
-	target := "/agents/" + rec.ID + "/terminal"
-	if sameOriginArrival(r) {
-		g.answerChat(w, line, DecisionAllow, http.StatusSeeOther, func() { w.Header().Set("Location", target) }, nil, r)
-		return
-	}
-	// The hub's terminal (a live shell) is not an entry page. A link from
-	// another site gets a page whose link the operator follows with their
-	// own click: never an automatic hop, which would make the terminal one.
-	g.goPage(w, r, line, http.StatusOK, "Open terminal", "The terminal of agent "+name+" is a live session: open it only from a link you trust.", target)
+	// No agent has a web terminal until Lever serves its own; the hub's
+	// reaches no agent.
+	g.goPage(w, r, line, http.StatusConflict, "No web terminal",
+		"Agent "+name+" has no web terminal. On the host, run: lever attach "+name)
 }
 
-// sameOriginArrival: the request came from this origin's own page
-// (Sec-Fetch-Site exactly same-origin). "none" is also a link from a mail or
-// chat app, a bookmark or a typed address, which gets the Open it page; a
-// missing or repeated header reads as cross-site.
-func sameOriginArrival(r *http.Request) bool {
-	v := r.Header.Values("Sec-Fetch-Site")
-	return len(v) == 1 && v[0] == "same-origin"
-}
-
-// goPage is a small page with no script. Every text is escaped; link, when
-// given, is a same-origin path built from checked parts.
-func (g *gate) goPage(w http.ResponseWriter, r *http.Request, line *AuditLine, status int, title, msg string, link ...string) {
+// goPage is a small page with no script. Every text is escaped.
+func (g *gate) goPage(w http.ResponseWriter, r *http.Request, line *AuditLine, status int, title, msg string) {
 	var b strings.Builder
 	// No inline style: the chat page's CSP refuses it; the stylesheet is the
 	// chat page's own.
@@ -322,9 +295,6 @@ func (g *gate) goPage(w http.ResponseWriter, r *http.Request, line *AuditLine, s
 	b.WriteString(`<link rel="stylesheet" href="/lever/chat.css">`)
 	b.WriteString(`<title>` + html.EscapeString(title) + `</title></head><body><main class="go">`)
 	b.WriteString(`<h1>` + html.EscapeString(title) + `</h1><p>` + html.EscapeString(msg) + `</p>`)
-	if len(link) == 1 {
-		b.WriteString(`<p><a href="` + html.EscapeString(link[0]) + `">Open it</a></p>`)
-	}
 	b.WriteString(`<p><a href="` + chatPagePath + `">Chat</a></p></main></body></html>`)
 	g.answerChat(w, line, DecisionAllow, status, func() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

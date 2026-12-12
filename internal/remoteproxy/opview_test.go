@@ -69,8 +69,8 @@ func viewConfig(t *testing.T, hub *viewHub, fc *fakeChat, audit *viewAudit) Conf
 		Workers:        []string{"w1", "w2"},
 		Chat:           fc,
 		AgentRecords: func(context.Context) (map[string]AgentRecord, error) {
-			return map[string]AgentRecord{"boss": {ID: agentMgr, Phase: "running"},
-				"w1": {ID: agentW1, Phase: "running", Activity: "working"}, "w2": {ID: agentW2, Phase: "suspended"}}, nil
+			return map[string]AgentRecord{"boss": {Phase: "running"},
+				"w1": {Phase: "running", Activity: "working"}, "w2": {Phase: "suspended"}}, nil
 		},
 		Labels: func() map[string]string { return map[string]string{"w1": "Via Roma"} },
 		Audit:  audit.add,

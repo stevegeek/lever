@@ -96,18 +96,12 @@ func (f *fakeWorkerRuntime) ResumeTask(ctx context.Context, worker, project, _ s
 	return f.Resume(ctx, worker, project)
 }
 
-func (f *fakeWorkerRuntime) ResumeForce(ctx context.Context, worker, project string) error {
-	return f.Resume(ctx, worker, project)
-}
 func (f *fakeWorkerRuntime) Stop(_ context.Context, _, _ string) error    { return nil }
 func (f *fakeWorkerRuntime) Suspend(_ context.Context, _, _ string) error { return nil }
 func (f *fakeWorkerRuntime) EnvSet(_ context.Context, _, _, _ string) error {
 	return nil
 }
 func (f *fakeWorkerRuntime) Message(_ context.Context, _ agentrt.MsgOpts) error { return nil }
-func (f *fakeWorkerRuntime) Inbox(_ context.Context, _ bool, _ string) ([]agentrt.Event, error) {
-	return nil, nil
-}
 
 // fakeTLSWithCN returns a TLS state whose client cert CN is cn, enough for
 // ca.RequireAgent without a handshake.

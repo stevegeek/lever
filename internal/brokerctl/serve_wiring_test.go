@@ -106,9 +106,6 @@ func TestDecorateConfigWiresConfigDerivedFields(t *testing.T) {
 	if cfg.Dispatch.AutoReenrol != "all" {
 		t.Errorf("AutoReenrol = %q, want %q (default)", cfg.Dispatch.AutoReenrol, "all")
 	}
-	if want := filepath.Join(tree, ".lever"); cfg.Dispatch.ManagerBootstrapDir != want {
-		t.Errorf("ManagerBootstrapDir = %q, want %q", cfg.Dispatch.ManagerBootstrapDir, want)
-	}
 	if cfg.Persistence.PersistRevocation == nil {
 		t.Error("PersistRevocation is nil, want state.SaveRevocation")
 	}

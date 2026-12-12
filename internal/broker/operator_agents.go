@@ -38,9 +38,6 @@ type AgentState struct {
 	// proxy shows it down once it stays so.
 	ContainerCreated bool      `json:"container_created,omitempty"`
 	LastActivity     time.Time `json:"last_activity,omitzero"`
-	// HubID is the manager's hub agent id, for its hub terminal link; ""
-	// for every other agent and when the hub cannot say.
-	HubID string `json:"hub_id,omitempty"`
 }
 
 // AgentPaneRequest asks for one agent's pane.
@@ -77,14 +74,7 @@ func (b *Broker) handleOperatorAgentsState(w http.ResponseWriter, r *http.Reques
 		if !IsAgentName(a.Slug) {
 			continue
 		}
-		s := agentStateOf(a)
-		if a.Slug == b.managerSlug && b.resolveAgentID != nil {
-			// Best effort: without it the manager only has no terminal link.
-			if id, err := b.resolveAgentID(r.Context(), a.Slug); err == nil {
-				s.HubID = id
-			}
-		}
-		out = append(out, s)
+		out = append(out, agentStateOf(a))
 	}
 	writeJSON(w, out)
 }

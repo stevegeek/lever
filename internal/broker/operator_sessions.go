@@ -216,11 +216,6 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 			}
 		}
 	}
-	if err := b.checkAgentRole(ctx, spec.Name); err != nil {
-		b.audit("worker", operatorActor, "deny", verb+": "+err.Error())
-		refuse(w, ReasonRoleMismatch, err.Error(), http.StatusConflict)
-		return
-	}
 	if !b.recordImageOK(ctx, w, spec, operatorActor, "session switch") {
 		return
 	}

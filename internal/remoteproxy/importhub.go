@@ -80,23 +80,14 @@ type ChatImporter interface {
 }
 
 // HubImportSource builds the hub half from the proxy's own config: its route
-// to the hub, the login driver and the agent records.
+// to the hub and the login driver. It has no source of hub agent ids: the
+// broker no longer reads the hub, and after the move off scion no agent has
+// a hub record, so Agents is nil and ImportHubChats imports nothing. The
+// import stays for the one-time import at the upgrade apply (decision 7 of
+// stage 3), which must supply the hub's agent ids itself, before the move
+// deletes the hub records.
 func HubImportSource(cfg Config, logins []string) ImportSource {
-	src := ImportSource{Logins: logins, Session: cfg.Session, WhoAmI: hubWhoAmI(cfg), Get: hubGetBody(cfg, importAnswerMax)}
-	if cfg.AgentRecords != nil {
-		src.Agents = func(ctx context.Context) (map[string]string, error) {
-			recs, err := cfg.AgentRecords(ctx)
-			if err != nil {
-				return nil, err
-			}
-			out := make(map[string]string, len(recs))
-			for name, rec := range recs {
-				out[name] = rec.ID
-			}
-			return out, nil
-		}
-	}
-	return src
+	return ImportSource{Logins: logins, Session: cfg.Session, WhoAmI: hubWhoAmI(cfg), Get: hubGetBody(cfg, importAnswerMax)}
 }
 
 // ImportHubChats imports every login's rooms, one after another, until done

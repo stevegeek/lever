@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,154 +12,9 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 )
-
-// tokenDoer answers with the status its token maps to and records the tokens
-// it was called with.
-type tokenDoer struct {
-	token  string
-	status map[string]int
-	calls  *[]string
-	bodies *[]string
-}
-
-func (d tokenDoer) Do(_ context.Context, _, _ string) (int, []byte, error) {
-	*d.calls = append(*d.calls, d.token)
-	return d.status[d.token], []byte(`{}`), nil
-}
-
-func (d tokenDoer) DoBody(_ context.Context, _, _ string, body []byte) (int, []byte, error) {
-	*d.bodies = append(*d.bodies, string(body))
-	return d.Do(context.Background(), "", "")
-}
-
-// TestPATRetryDoer: a 401 is retried once with the token the PAT file holds
-// now, and only when it changed; any other answer is returned as is.
-func TestPATRetryDoer(t *testing.T) {
-	statuses := map[string]int{"old": http.StatusUnauthorized, "new": http.StatusOK, "bad": http.StatusForbidden}
-	for _, tc := range []struct {
-		name  string
-		reads []string // successive PAT file contents
-		want  int
-		calls []string
-	}{
-		{"rotated", []string{"old", "new"}, http.StatusOK, []string{"old", "new"}},
-		{"unchanged", []string{"old", "old"}, http.StatusUnauthorized, []string{"old"}},
-		{"file emptied", []string{"old", ""}, http.StatusUnauthorized, []string{"old"}},
-		{"no 401", []string{"bad", "new"}, http.StatusForbidden, []string{"bad"}},
-		{"retry also refused", []string{"old", "old2"}, 0, []string{"old", "old2"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls, bodies []string
-			n := 0
-			load := func() string {
-				tok := tc.reads[min(n, len(tc.reads)-1)]
-				n++
-				return tok
-			}
-			d := patRetryDoer{load: load, doer: func(tok string) hubapi.BodyDoer {
-				return tokenDoer{token: tok, status: statuses, calls: &calls, bodies: &bodies}
-			}}
-			status, _, err := d.Do(context.Background(), http.MethodGet, "/api/v1/auth/me")
-			if err != nil || status != tc.want {
-				t.Fatalf("status %d, %v; want %d", status, err, tc.want)
-			}
-			if strings.Join(calls, ",") != strings.Join(tc.calls, ",") {
-				t.Fatalf("tokens sent %v, want %v", calls, tc.calls)
-			}
-		})
-	}
-}
-
-// TestPATRetryDoerResendsTheBody: a retried write sends the same body.
-func TestPATRetryDoerResendsTheBody(t *testing.T) {
-	var calls, bodies []string
-	reads := []string{"old", "new"}
-	n := 0
-	d := patRetryDoer{load: func() string { tok := reads[min(n, 1)]; n++; return tok }, doer: func(tok string) hubapi.BodyDoer {
-		return tokenDoer{token: tok, status: map[string]int{"old": 401, "new": 200}, calls: &calls, bodies: &bodies}
-	}}
-	status, _, err := d.DoBody(context.Background(), http.MethodPut, "/x", []byte(`{"a":1}`))
-	if err != nil || status != 200 || strings.Join(bodies, "|") != `{"a":1}|{"a":1}` {
-		t.Fatalf("status %d, %v, bodies %v", status, err, bodies)
-	}
-}
-
-// TestPATRetryDoerTransportErrorIsNotRetried: a transport failure says
-// nothing about the credential.
-func TestPATRetryDoerTransportErrorIsNotRetried(t *testing.T) {
-	var n int
-	d := patRetryDoer{load: func() string { n++; return []string{"old", "new"}[min(n-1, 1)] }, doer: func(string) hubapi.BodyDoer {
-		return errDoer{}
-	}}
-	if _, _, err := d.Do(context.Background(), http.MethodGet, "/x"); err == nil || n != 1 {
-		t.Fatalf("err %v after %d PAT reads", err, n)
-	}
-}
-
-type errDoer struct{}
-
-func (errDoer) Do(context.Context, string, string) (int, []byte, error) {
-	return 0, nil, errors.New("unreachable")
-}
-func (errDoer) DoBody(context.Context, string, string, []byte) (int, []byte, error) {
-	return 0, nil, errors.New("unreachable")
-}
-
-// TestPATRetryJailCurlSendsThePinnedToken: the jail transport sends the
-// token of each attempt through the runner env, and an empty PAT file never
-// sends an empty bearer.
-func TestPATRetryJailCurlSendsThePinnedToken(t *testing.T) {
-	r := &scriptRunner{answer: func(env map[string]string, _ string) (proc.Result, error) {
-		if env["SCION_HUB_TOKEN"] == "new" {
-			return proc.Result{Stdout: `{"id":"u-1"}` + "\n200"}, nil
-		}
-		return proc.Result{Stdout: "{}\n401"}, nil
-	}}
-	reads := []string{"old", "new"}
-	n := 0
-	hc := &hubapi.Client{T: newPATRetryJailCurl(r, "http://hub", func() string { tok := reads[min(n, 1)]; n++; return tok })}
-	if _, err := hc.Me(context.Background()); err != nil {
-		t.Fatalf("Me after rotation: %v", err)
-	}
-	if got := strings.Join(r.tokens(), ","); got != "old,new" {
-		t.Fatalf("tokens sent %s", got)
-	}
-
-	r2 := &scriptRunner{answer: func(map[string]string, string) (proc.Result, error) { return proc.Result{Stdout: "{}\n200"}, nil }}
-	hc = &hubapi.Client{T: newPATRetryJailCurl(r2, "http://hub", func() string { return "" })}
-	if _, err := hc.Me(context.Background()); err == nil || len(r2.tokens()) != 0 {
-		t.Fatalf("empty PAT: %v after %d runs", err, len(r2.tokens()))
-	}
-}
-
-// TestPATRetryRESTAgainstTheFile: the broker's REST client re-reads the real
-// PAT file after a 401, so a token saved over the old one is used without a
-// restart.
-func TestPATRetryRESTAgainstTheFile(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	if err := st.SaveControllerPAT("old-token"); err != nil {
-		t.Fatal(err)
-	}
-	r := &scriptRunner{}
-	r.answer = func(env map[string]string, _ string) (proc.Result, error) {
-		if env["SCION_HUB_TOKEN"] == "old-token" {
-			// The rotation lands between the read and the hub's answer.
-			if err := st.SaveControllerPAT("new-token"); err != nil {
-				t.Error(err)
-			}
-			return proc.Result{Stdout: "{}\n401"}, nil
-		}
-		return proc.Result{Stdout: `{"id":"u-1","email":"c@lever.local"}` + "\n200"}, nil
-	}
-	u, err := (&hubapi.Client{T: newPATRetryJailCurl(r, "http://hub", controllerPAT(st))}).Me(context.Background())
-	if err != nil || u.Email != "c@lever.local" {
-		t.Fatalf("got %+v, %v", u, err)
-	}
-}
 
 // scriptRunner is a proc.Runner whose answer sees the env and stdin of each
 // run; it records each run's SCION_HUB_TOKEN.

@@ -691,9 +691,9 @@ func cachedAgentRecords(list func(context.Context) ([]broker.AgentState, error),
 
 // agentRecordOf reduces the broker's state of an agent to what the chat page
 // may show. The broker already reduced phase and activity to known words;
-// they pass the same check again here. Only the manager has a hub id.
+// they pass the same check again here.
 func agentRecordOf(a broker.AgentState) remoteproxy.AgentRecord {
-	return remoteproxy.AgentRecord{ID: a.HubID, Phase: agentrt.PhaseLabel(a.Phase),
+	return remoteproxy.AgentRecord{Phase: agentrt.PhaseLabel(a.Phase),
 		Activity: agentrt.ActivityLabel(a.Activity), ContainerDown: a.ContainerDown}
 }
 

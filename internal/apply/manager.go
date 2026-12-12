@@ -211,6 +211,9 @@ func HeldManagerLock(string) (func(), error) { return func() {}, nil }
 // ResetAuth with the hub token).
 type ManagerRuntime interface {
 	agentrt.Runtime
+	// ResumeForce is a TEMPORARY SEAM (stage 3, package 3): agentrt.Runtime
+	// no longer names it, and package 2 deletes it here with verbResumeForce.
+	ResumeForce(ctx context.Context, agent, project string) error
 	Delete(ctx context.Context, agent, project string) error
 	ResetAuth(ctx context.Context, agent, project string) error
 }

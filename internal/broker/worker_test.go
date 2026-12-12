@@ -28,26 +28,20 @@ import (
 // fakeRuntime records calls and returns scripted results; satisfies WorkerRuntime.
 type fakeRuntime struct {
 	// mu makes the fake safe for concurrent calls (parallel spawns).
-	mu             sync.Mutex
-	agents         map[string][]agentrt.Agent // project -> agents (for List)
-	started        []agentrt.StartOpts
-	resumed        []string
-	resumeProj     []string
-	resumeForced   []string
-	resumeForceErr error
-	resumeTasks    []string // the task of every ResumeTask, which also counts as a resume
-	inbox          []agentrt.Event
-	inboxErr       error
-	inboxUnread    []bool                 // the unread argument of every Inbox call
-	inboxFn        func() []agentrt.Event // when set, answers every Inbox
-	stopErr        error
-	resumeErr      error // a runtime error whose text carries the container env
-	stopped        []string
-	stopProj       []string
-	suspend        []string
-	suspendProj    []string
-	startErr       error
-	listErr        error // every List fails with it
+	mu          sync.Mutex
+	agents      map[string][]agentrt.Agent // project -> agents (for List)
+	started     []agentrt.StartOpts
+	resumed     []string
+	resumeProj  []string
+	resumeTasks []string // the task of every ResumeTask, which also counts as a resume
+	stopErr     error
+	resumeErr   error // a runtime error whose text carries the container env
+	stopped     []string
+	stopProj    []string
+	suspend     []string
+	suspendProj []string
+	startErr    error
+	listErr     error // every List fails with it
 	// listFirst, when non-empty, is consumed one entry per List call before
 	// any other modelling: a record seen in a phase that then changes on its
 	// own (a resume already under way).
@@ -194,9 +188,6 @@ func (f *fakeRuntime) lastActed() (string, bool) {
 	if len(f.resumed) > 0 {
 		return f.resumed[len(f.resumed)-1], true
 	}
-	if len(f.resumeForced) > 0 {
-		return f.resumeForced[len(f.resumeForced)-1], true
-	}
 	return "", false
 }
 func (f *fakeRuntime) Start(_ context.Context, o agentrt.StartOpts) error {
@@ -220,12 +211,6 @@ func (f *fakeRuntime) ResumeTask(_ context.Context, worker, project, task string
 	f.resumeProj = append(f.resumeProj, project)
 	return f.resumeErr
 }
-func (f *fakeRuntime) ResumeForce(_ context.Context, worker, project string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.resumeForced = append(f.resumeForced, worker)
-	return f.resumeForceErr
-}
 
 func (f *fakeRuntime) Stop(_ context.Context, worker, project string) error {
 	f.mu.Lock()
@@ -242,13 +227,6 @@ func (f *fakeRuntime) Suspend(_ context.Context, worker, project string) error {
 	return nil
 }
 func (f *fakeRuntime) Message(_ context.Context, _ agentrt.MsgOpts) error { return nil }
-func (f *fakeRuntime) Inbox(_ context.Context, unread bool, _ string) ([]agentrt.Event, error) {
-	f.inboxUnread = append(f.inboxUnread, unread)
-	if f.inboxFn != nil {
-		return f.inboxFn(), nil
-	}
-	return f.inbox, f.inboxErr
-}
 
 // testInstanceProject is the instance project (-g): every worker is an agent in
 // it, distinguished by its --workspace subdir.
@@ -411,9 +389,9 @@ func TestWorkerStart_errorPhase_resumes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
-	if len(rt.resumeForced) != 0 || len(rt.resumed) != 1 || len(rt.started) != 0 {
-		t.Fatalf("verbs: forced=%d resumed=%d started=%d, want one plain resume",
-			len(rt.resumeForced), len(rt.resumed), len(rt.started))
+	if len(rt.resumed) != 1 || len(rt.started) != 0 {
+		t.Fatalf("verbs: resumed=%d started=%d, want one plain resume",
+			len(rt.resumed), len(rt.started))
 	}
 	if len(rt.staged["worker"]) != 1 {
 		t.Fatal("error-phase resume must stage a fresh bootstrap ticket")
@@ -550,9 +528,9 @@ func TestWorkerStartStageFailure(t *testing.T) {
 				t.Fatalf("body = %q, want to contain \"stage error\"", rec.Body.String())
 			}
 			// A stage failure must abort before any scion start/resume runs.
-			if len(rt.started) != 0 || len(rt.resumed) != 0 || len(rt.resumeForced) != 0 {
-				t.Fatalf("stage-failure must not dispatch: started=%d resumed=%d forced=%d",
-					len(rt.started), len(rt.resumed), len(rt.resumeForced))
+			if len(rt.started) != 0 || len(rt.resumed) != 0 {
+				t.Fatalf("stage-failure must not dispatch: started=%d resumed=%d",
+					len(rt.started), len(rt.resumed))
 			}
 		})
 	}
@@ -1002,25 +980,6 @@ func TestWorkerResumeVerbStagesFreshTicket(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError || len(rt2.resumed) != 0 {
 		t.Fatalf("a failed stage must refuse with 500 and not resume: status=%d resumed=%d", rec.Code, len(rt2.resumed))
 	}
-	// A role refusal is a policy deny (409 with the reason), not a runtime
-	// error — the same reading the start-path resume gives it.
-	rt3 := &fakeRuntime{agents: map[string][]agentrt.Agent{
-		testInstanceProject: {{Slug: "worker", Phase: "suspended"}},
-	}}
-	b3 := newTestBroker(t, rt3, spec)
-	b3.verifyRole = func(context.Context, string) error { return errors.New("stored role reads as full") }
-	var buf bytes.Buffer
-	b3.log = slog.New(slog.NewTextHandler(&buf, nil))
-	rec = callWorker(t, b3, "/worker/resume", `{"worker":"worker"}`, "test-manager")
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "stored role") {
-		t.Fatalf("role refusal: status=%d body=%q, want 409 with the reason", rec.Code, rec.Body.String())
-	}
-	if len(rt3.resumed) != 0 || len(rt3.staged) != 0 {
-		t.Fatalf("a refused resume must neither stage nor resume: resumed=%d staged=%d", len(rt3.resumed), len(rt3.staged))
-	}
-	if !strings.Contains(buf.String(), "decision=deny") {
-		t.Fatalf("role refusal must audit as deny:\n%s", buf.String())
-	}
 }
 
 // A runtime error echoes scion's `podman run … -e KEY=VALUE …` command line,
@@ -1141,13 +1100,13 @@ func TestWorkerStartRecordsOnlyAFreshSession(t *testing.T) {
 func TestWorkerResumeVerbByPhase(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", TicketDir: "/run/user/501/lever/tickets/worker"}
 	for _, tc := range []struct {
-		phase                  string
-		resumed, forced, stage int
+		phase          string
+		resumed, stage int
 	}{
-		{"running", 0, 0, 0},
-		{"error", 1, 0, 1},
-		{"suspended", 1, 0, 1},
-		{"stopped", 1, 0, 1},
+		{"running", 0, 0},
+		{"error", 1, 1},
+		{"suspended", 1, 1},
+		{"stopped", 1, 1},
 	} {
 		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{
 			testInstanceProject: {{Slug: "worker", Phase: tc.phase}},
@@ -1157,9 +1116,9 @@ func TestWorkerResumeVerbByPhase(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"phase":"running"`) {
 			t.Fatalf("%s: status = %d (%s), want 200 running", tc.phase, rec.Code, rec.Body.String())
 		}
-		if len(rt.resumed) != tc.resumed || len(rt.resumeForced) != tc.forced || len(rt.staged["worker"]) != tc.stage {
-			t.Fatalf("%s: resumed=%d forced=%d staged=%d, want %d/%d/%d", tc.phase,
-				len(rt.resumed), len(rt.resumeForced), len(rt.staged["worker"]), tc.resumed, tc.forced, tc.stage)
+		if len(rt.resumed) != tc.resumed || len(rt.staged["worker"]) != tc.stage {
+			t.Fatalf("%s: resumed=%d staged=%d, want %d/%d", tc.phase,
+				len(rt.resumed), len(rt.staged["worker"]), tc.resumed, tc.stage)
 		}
 	}
 }
@@ -1222,7 +1181,7 @@ func TestWorkerResumeFailureNeverRemovesTheRecord(t *testing.T) {
 	} {
 		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{
 			testInstanceProject: {{Slug: "worker", Phase: tc.phase}},
-		}, resumeErr: tc.err, resumeForceErr: tc.err, staticPhases: true}
+		}, resumeErr: tc.err, staticPhases: true}
 		b := newTestBroker(t, rt, spec)
 		var buf bytes.Buffer
 		b.log = slog.New(slog.NewTextHandler(&buf, nil))
@@ -1259,74 +1218,9 @@ func TestWorkerResumeOfAWorkerAlreadyComingUpOnlyWaits(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"running"`) {
 			t.Fatalf("%s: status = %d (%s), want 200 running", phase, rec.Code, rec.Body.String())
 		}
-		if len(rt.resumed) != 0 || len(rt.resumeForced) != 0 || len(rt.staged) != 0 {
-			t.Fatalf("%s: resumed=%v forced=%v staged=%d, want only a wait", phase, rt.resumed, rt.resumeForced, len(rt.staged))
+		if len(rt.resumed) != 0 || len(rt.staged) != 0 {
+			t.Fatalf("%s: resumed=%v staged=%d, want only a wait", phase, rt.resumed, len(rt.staged))
 		}
-	}
-}
-
-// The pre-role record guard runs before the resume verb reads the phase, so
-// a record whose stored role reads as full is refused (409, deny audit,
-// nothing staged or resumed) even while it is running or coming up: the
-// verb must not answer "already running" or wait on such a record. The
-// start route without a task leaves a running record alone (it resumes
-// nothing) but refuses one coming up, which it would wait on as a resume.
-// The healer refuses to bounce it in either phase.
-func TestRoleRefusalInRunningAndResumedPhases(t *testing.T) {
-	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", TicketDir: "/run/user/501/lever/tickets/worker"}
-	refuse := func(context.Context, string) error { return errors.New("stored role reads as full") }
-	for _, phase := range []string{"running", "resumed"} {
-		seed := func() *fakeRuntime {
-			return &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
-				testInstanceProject: {{Slug: "worker", Phase: phase, ContainerStatus: "Up 1 second"}},
-			}}
-		}
-		assertUntouched := func(route string, rt *fakeRuntime) {
-			t.Helper()
-			if len(rt.resumed) != 0 || len(rt.resumeForced) != 0 || len(rt.suspend) != 0 || len(rt.started) != 0 {
-				t.Fatalf("%s %s: resumed=%v forced=%v suspend=%v started=%d, want none", phase, route, rt.resumed, rt.resumeForced, rt.suspend, len(rt.started))
-			}
-		}
-
-		rt := seed()
-		b := newTestBroker(t, rt, spec)
-		b.verifyRole = refuse
-		var buf bytes.Buffer
-		b.log = slog.New(slog.NewTextHandler(&buf, nil))
-		rec := callWorker(t, b, "/worker/resume", `{"worker":"worker"}`, "test-manager")
-		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "stored role") {
-			t.Fatalf("%s resume: status=%d body=%q, want 409 with the reason", phase, rec.Code, rec.Body.String())
-		}
-		if len(rt.staged) != 0 || !strings.Contains(buf.String(), "decision=deny") {
-			t.Fatalf("%s resume: staged=%d, audit:\n%s", phase, len(rt.staged), buf.String())
-		}
-		assertUntouched("resume", rt)
-
-		rt = seed()
-		b = newTestBroker(t, rt, spec)
-		b.verifyRole = refuse
-		rec = callWorker(t, b, "/worker/start", `{"worker":"worker"}`, "test-manager")
-		wantStart := http.StatusConflict
-		if phase == agentrt.PhaseRunning {
-			wantStart = http.StatusOK
-		}
-		if rec.Code != wantStart || len(rt.staged) != 0 {
-			t.Fatalf("%s start: status=%d staged=%d, want %d and nothing staged", phase, rec.Code, len(rt.staged), wantStart)
-		}
-		assertUntouched("start", rt)
-
-		rt = &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
-			testInstanceProject: {{Slug: "scratch", Phase: phase, ContainerStatus: "Up 1 second"}},
-		}}
-		hb, _, _ := reenrolBroker(t, rt, "all")
-		hb.verifyRole = refuse
-		buf.Reset()
-		hb.log = slog.New(slog.NewTextHandler(&buf, nil))
-		hb.healLapse(context.Background(), "scratch")
-		if !strings.Contains(buf.String(), "refusing to bounce scratch") {
-			t.Fatalf("%s heal: no deny line:\n%s", phase, buf.String())
-		}
-		assertUntouched("heal", rt)
 	}
 }
 
@@ -1380,8 +1274,8 @@ func TestRunningRecordWithADeadContainerIsNotRunning(t *testing.T) {
 	rt = &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "running"}}}}
 	b = newTestBroker(t, rt, spec)
 	rec = callWorker(t, b, "/worker/resume", `{"worker":"worker"}`, "test-manager")
-	if rec.Code != http.StatusOK || len(rt.resumed)+len(rt.resumeForced) != 0 {
-		t.Fatalf("running record, no container status: %d, resumed=%v forced=%v; want a no-op", rec.Code, rt.resumed, rt.resumeForced)
+	if rec.Code != http.StatusOK || len(rt.resumed) != 0 {
+		t.Fatalf("running record, no container status: %d, resumed=%v; want a no-op", rec.Code, rt.resumed)
 	}
 }
 
@@ -1475,8 +1369,8 @@ func TestOperatorWake_readOnlyRefusesSwappedWorkspace(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403 (%s)", rec.Code, rec.Body.String())
 	}
-	if len(rt.resumed) != 0 || len(rt.resumeForced) != 0 || len(rt.staged) != 0 {
-		t.Fatalf("no ticket or resume for a swapped workspace; staged=%d resumed=%d forced=%d", len(rt.staged), len(rt.resumed), len(rt.resumeForced))
+	if len(rt.resumed) != 0 || len(rt.staged) != 0 {
+		t.Fatalf("no ticket or resume for a swapped workspace; staged=%d resumed=%d", len(rt.staged), len(rt.resumed))
 	}
 	log := buf.String()
 	if !strings.Contains(log, "symbolic link refused") || !strings.Contains(log, "remote:c@x") || !strings.Contains(log, "decision=deny") {
@@ -1530,8 +1424,8 @@ func TestWorkerStart_readOnlyResumeRefusesSwappedWorkspace(t *testing.T) {
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403 (%s)", rec.Code, rec.Body.String())
 			}
-			if len(rt.resumed) != 0 || len(rt.resumeForced) != 0 || len(rt.staged) != 0 {
-				t.Fatalf("no ticket or resume for a swapped workspace; staged=%d resumed=%d forced=%d", len(rt.staged), len(rt.resumed), len(rt.resumeForced))
+			if len(rt.resumed) != 0 || len(rt.staged) != 0 {
+				t.Fatalf("no ticket or resume for a swapped workspace; staged=%d resumed=%d", len(rt.staged), len(rt.resumed))
 			}
 			if !strings.Contains(buf.String(), "symbolic link refused") {
 				t.Fatalf("refusal must be audited by name; log=%s", buf.String())
@@ -1674,7 +1568,7 @@ func TestWorkerWorkspaceRefusesScionConfig(t *testing.T) {
 			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "scion's project configuration") {
 				t.Fatalf("status = %d (%s), want 403 naming scion's project configuration", rec.Code, rec.Body.String())
 			}
-			if len(rt.started)+len(rt.resumed)+len(rt.resumeForced)+len(rt.staged) != 0 {
+			if len(rt.started)+len(rt.resumed)+len(rt.staged) != 0 {
 				t.Fatalf("SECURITY: a worker workspace in .scion went ahead; started=%d resumed=%d staged=%d", len(rt.started), len(rt.resumed), len(rt.staged))
 			}
 			if !strings.Contains(buf.String(), "inside scion's project configuration") {
@@ -2095,5 +1989,35 @@ func TestWatchWorkerMountsFailsClosed(t *testing.T) {
 	}
 	if len(rt.stopped) != 1 {
 		t.Fatalf("a failed listing must change nothing: stopped %v", rt.stopped)
+	}
+}
+
+// The manager's record is in the same runtime as every worker's, so a
+// worker spec that names the manager (by slug or by CN) is no worker: no
+// worker verb starts, resumes or stages a ticket for it, and the fresh start
+// refuses it by name as well.
+func TestWorkerVerbsRefuseTheManagersName(t *testing.T) {
+	for _, name := range []string{"appname", "test-manager"} {
+		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
+		spec := WorkerSpec{Name: name, WorkspaceSubdir: "workers/" + name, TicketDir: "/run/user/501/lever/tickets/" + name}
+		b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, spec)))
+		for _, path := range []string{"/worker/start", "/worker/resume"} {
+			rec := callWorker(t, b, path, `{"worker":"`+name+`","task":"go"}`, "test-manager")
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s %s: %d %s, want 403", name, path, rec.Code, rec.Body)
+			}
+		}
+		if _, ok := b.workerSpec(name); ok {
+			t.Errorf("%s reads as a worker", name)
+		}
+		rec := httptest.NewRecorder()
+		spec.Image = fakeRecordImage
+		b.startFreshWorker(context.Background(), rec, spec, "go", false, "test-manager")
+		if rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonNotAWorker {
+			t.Errorf("%s fresh start: %d %q", name, rec.Code, rec.Header().Get(ReasonHeader))
+		}
+		if len(rt.started)+len(rt.resumed)+len(rt.staged) != 0 {
+			t.Errorf("%s: started=%d resumed=%v staged=%d", name, len(rt.started), rt.resumed, len(rt.staged))
+		}
 	}
 }

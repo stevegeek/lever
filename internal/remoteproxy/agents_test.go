@@ -58,15 +58,13 @@ func TestAgentState(t *testing.T) {
 
 func TestBuildAgentsOperator(t *testing.T) {
 	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss", "w1", "w2"}}
-	recs := map[string]AgentRecord{"boss": {ID: "id-mgr", Phase: "running", Activity: "working"}, "w1": {ID: "id-w1", Phase: "suspended"}}
+	recs := map[string]AgentRecord{"boss": {Phase: "running", Activity: "working"}, "w1": {Phase: "suspended"}}
 	chats := map[string]ChatAgentSummary{"boss": {}, "w1": {Unread: 3}}
 	got := buildAgents(v, "boss", recs, false, map[string]string{"w1": "Via Roma 12", "zz": "x"}, nil, chats)
 	zero, three := 0, 3
 	want := []agentEntry{
-		{Name: "boss", Role: "manager", Access: "message", State: "running", Activity: "working", CanMessage: true, Unread: &zero,
-			Terminal: "/agents/id-mgr/terminal"},
-		{Name: "w1", Role: "worker", Label: "Via Roma 12", Access: "message", State: "suspended", CanMessage: true, Unread: &three,
-			Terminal: "/agents/id-w1/terminal"},
+		{Name: "boss", Role: "manager", Access: "message", State: "running", Activity: "working", CanMessage: true, Unread: &zero},
+		{Name: "w1", Role: "worker", Label: "Via Roma 12", Access: "message", State: "suspended", CanMessage: true, Unread: &three},
 		{Name: "w2", Role: "worker", Access: "message", State: "no-record"},
 	}
 	if !reflect.DeepEqual(got.Agents, want) || got.Console != "/agents" || got.Tier != "operator" || got.Login != "op@x" {
@@ -76,8 +74,8 @@ func TestBuildAgentsOperator(t *testing.T) {
 
 func TestBuildAgentsContact(t *testing.T) {
 	v := viewer{login: "c@x", tier: config.TierContact, message: []string{"w1", "w3"}, see: []string{"w2"}}
-	recs := map[string]AgentRecord{"boss": {ID: "id-mgr", Phase: "running"}, "w1": {ID: "id-w1", Phase: "running"},
-		"w2": {ID: "id-w2", Phase: "running", Activity: "working"}, "w3": {ID: "id-w3", Phase: "suspended"}, "w9": {ID: "id-w9", Phase: "running"}}
+	recs := map[string]AgentRecord{"boss": {Phase: "running"}, "w1": {Phase: "running"},
+		"w2": {Phase: "running", Activity: "working"}, "w3": {Phase: "suspended"}, "w9": {Phase: "running"}}
 	fresh := func(n string) error {
 		if n == "w3" {
 			return errors.New("not fresh")
@@ -113,14 +111,6 @@ func TestBuildAgentsManagerFirst(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "boss/see,w1/message,w2/see" {
 		t.Fatalf("order %v", names)
-	}
-}
-
-func TestBuildAgentsRefusesABadHubID(t *testing.T) {
-	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss"}}
-	got := buildAgents(v, "boss", map[string]AgentRecord{"boss": {ID: "../x", Phase: "running"}}, false, nil, nil, nil)
-	if a := got.Agents[0]; a.Terminal != "" || a.State != "unknown" {
-		t.Fatalf("a hub id that cannot be a path segment must not be used: %+v", a)
 	}
 }
 
@@ -160,12 +150,15 @@ func TestAgentsListOperatorOrderAndLinks(t *testing.T) {
 	}
 	var got []string
 	for _, a := range ans.Agents {
-		got = append(got, a.Name+"/"+a.Role+"/"+a.Access+"/"+a.State+"/"+a.Label+"/"+a.Terminal)
+		got = append(got, a.Name+"/"+a.Role+"/"+a.Access+"/"+a.State+"/"+a.Label)
 	}
-	want := []string{"boss/manager/message/running//" + "/agents/" + chatMgrID + "/terminal",
-		"w1/worker/message/running//" + "/agents/" + agentW1 + "/terminal",
-		"w2/worker/message/running/Via Roma 12//agents/id-w2/terminal",
-		"w3/worker/message/suspended//" + "/agents/id-w3/terminal"}
+	want := []string{"boss/manager/message/running/",
+		"w1/worker/message/running/",
+		"w2/worker/message/running/Via Roma 12",
+		"w3/worker/message/suspended/"}
+	if strings.Contains(rw.Body.String(), "terminal") {
+		t.Fatalf("an agent has a terminal link: %s", rw.Body)
+	}
 	if !reflect.DeepEqual(got, want) || ans.Console != chatConsolePath || ans.Login != chatOp || ans.Tier != "operator" {
 		t.Fatalf("got %v\nwant %v\n%+v", got, want, ans)
 	}
@@ -205,7 +198,7 @@ func TestAgentsListHubDown(t *testing.T) {
 		t.Fatalf("%d %s", rw.Code, rw.Body.String())
 	}
 	for _, a := range ans.Agents {
-		if a.State != "unknown" || a.Terminal != "" {
+		if a.State != "unknown" {
 			t.Errorf("hub down: %+v", a)
 		}
 	}
@@ -288,22 +281,6 @@ func TestAgentsListIsCachedPerLogin(t *testing.T) {
 	agentsAs(t, g, chatOp)
 	if recCalls.Load() != 3 {
 		t.Fatalf("after the cache window: records %d", recCalls.Load())
-	}
-}
-
-// Only the manager has a hub id: a worker without one reads its state and
-// gets no terminal link; a bad hub id still reads unknown.
-func TestBuildAgentsWithoutHubIDs(t *testing.T) {
-	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss", "w1", "w2"}}
-	recs := map[string]AgentRecord{"boss": {ID: "id-mgr", Phase: "running"}, "w1": {Phase: "running", Activity: "working"}, "w2": {ID: "a/b", Phase: "running"}}
-	got := buildAgents(v, "boss", recs, false, nil, nil, nil)
-	want := []agentEntry{
-		{Name: "boss", Role: "manager", Access: "message", State: "running", Terminal: "/agents/id-mgr/terminal"},
-		{Name: "w1", Role: "worker", Access: "message", State: "running", Activity: "working"},
-		{Name: "w2", Role: "worker", Access: "message", State: "unknown"},
-	}
-	if !reflect.DeepEqual(got.Agents, want) {
-		t.Fatalf("got %+v", got.Agents)
 	}
 }
 

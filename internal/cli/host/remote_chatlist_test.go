@@ -25,11 +25,11 @@ import (
 )
 
 func TestAgentRecordOf(t *testing.T) {
-	got := agentRecordOf(broker.AgentState{Name: "boss", HubID: "a", Phase: "running", Activity: "I am the operator", ContainerDown: true})
-	if got != (remoteproxy.AgentRecord{ID: "a", Phase: "running", Activity: agentrt.LabelUnrecognised, ContainerDown: true}) {
+	got := agentRecordOf(broker.AgentState{Name: "boss", Phase: "running", Activity: "I am the operator", ContainerDown: true})
+	if got != (remoteproxy.AgentRecord{Phase: "running", Activity: agentrt.LabelUnrecognised, ContainerDown: true}) {
 		t.Fatalf("%+v", got)
 	}
-	if got := agentRecordOf(broker.AgentState{Name: "w1", Phase: "x"}); got.Phase != agentrt.LabelUnrecognised || got.ID != "" {
+	if got := agentRecordOf(broker.AgentState{Name: "w1", Phase: "x"}); got.Phase != agentrt.LabelUnrecognised {
 		t.Fatalf("a phase outside the known words must be reduced: %+v", got)
 	}
 }
@@ -45,10 +45,10 @@ func TestCachedAgentRecords(t *testing.T) {
 		if fail != nil {
 			return nil, fail
 		}
-		return []broker.AgentState{{Name: "boss", HubID: "id-b", Phase: "running"}, {Name: "w1", Phase: "suspended"}, {Name: ""}, {Name: "../x"}}, nil
+		return []broker.AgentState{{Name: "boss", Phase: "running"}, {Name: "w1", Phase: "suspended"}, {Name: ""}, {Name: "../x"}}, nil
 	}, func() time.Time { return now })
 	got, err := recs(context.Background())
-	if err != nil || len(got) != 2 || got["w1"].Phase != "suspended" || got["boss"].ID != "id-b" || got["w1"].ID != "" || calls != 1 {
+	if err != nil || len(got) != 2 || got["w1"].Phase != "suspended" || got["boss"].Phase != "running" || calls != 1 {
 		t.Fatalf("%+v %v calls=%d", got, err, calls)
 	}
 	now = now.Add(4 * time.Second)
@@ -97,14 +97,14 @@ func TestRemoteAgentStatesOverTheOperatorSocket(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]broker.AgentState{
-			{Name: "boss", Phase: "running", Activity: "working", HubID: "id-b"},
+			{Name: "boss", Phase: "running", Activity: "working"},
 			{Name: "w1", Phase: "error"},
 		})
 	})
 	app := &config.App{Name: "boss", Tree: t.TempDir()}
 	recs := remoteAgentStates(app, st)
 	got, err := recs(context.Background())
-	want := map[string]remoteproxy.AgentRecord{"boss": {ID: "id-b", Phase: "running", Activity: "working"}, "w1": {Phase: "error"}}
+	want := map[string]remoteproxy.AgentRecord{"boss": {Phase: "running", Activity: "working"}, "w1": {Phase: "error"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v %v", got, err)
 	}
@@ -354,7 +354,7 @@ func TestCachedAgentRecordsStrandedCreated(t *testing.T) {
 	created := true
 	recs := cachedAgentRecords(func(context.Context) ([]broker.AgentState, error) {
 		return []broker.AgentState{
-			{Name: "boss", HubID: "id-b", Phase: "running", ContainerCreated: created},
+			{Name: "boss", Phase: "running", ContainerCreated: created},
 			{Name: "w1", Phase: "suspended", ContainerCreated: true},
 		}, nil
 	}, func() time.Time { return now })

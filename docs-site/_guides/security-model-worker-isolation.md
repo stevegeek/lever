@@ -204,8 +204,8 @@ no scion CLI configuration and no `SCION_*` variable, and nothing in their conta
 hub. When an upgrade moves an agent's home off scion, the move removes the home's `.scion`
 directory, which held the agent's hub token and scion's staged secret files, before the agent's
 next start. So a worker cannot message another agent or a person through the hub around the
-broker: every message it sends goes through the broker's policy. The hub-token watch, its heals
-and `lever doctor`'s *agent hub tokens* row cover the manager only. A worker reports its state to
+broker: every message it sends goes through the broker's policy. The broker runs no hub-token
+watch, and drives every agent, the manager included, through Lever's own runtime. A worker reports its state to
 the broker, not the hub (*status from agents*, below).
 
 **Status from agents.** Claude Code hooks in each worker (`lever-agent hook`, on session start,

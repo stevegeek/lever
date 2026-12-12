@@ -28,21 +28,21 @@ func postOperatorResume(t *testing.T, b *Broker, body string) *httptest.Response
 // line naming the operator.
 func TestOperatorResumeResumesARecord(t *testing.T) {
 	for _, tc := range []struct {
-		phase         string
-		plain, forced int
+		phase string
+		plain int
 	}{
-		{"suspended", 1, 0},
-		{"stopped", 1, 0},
-		{"completed", 1, 0},
-		{"error", 1, 0},
+		{"suspended", 1},
+		{"stopped", 1},
+		{"completed", 1},
+		{"error", 1},
 	} {
 		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: tc.phase}}}}
 		b := newTestBroker(t, rt, wakeSpec)
 		var buf bytes.Buffer
 		b.log = slog.New(slog.NewTextHandler(&buf, nil))
 		rec := postOperatorResume(t, b, `{"worker":"worker"}`)
-		if rec.Code != http.StatusOK || len(rt.resumed) != tc.plain || len(rt.resumeForced) != tc.forced {
-			t.Fatalf("%s: %d %s resumed=%d forced=%d", tc.phase, rec.Code, rec.Body, len(rt.resumed), len(rt.resumeForced))
+		if rec.Code != http.StatusOK || len(rt.resumed) != tc.plain {
+			t.Fatalf("%s: %d %s resumed=%d", tc.phase, rec.Code, rec.Body, len(rt.resumed))
 		}
 		if bs := rt.lastStaged(t, "worker"); bs.AgentCN != "worker" {
 			t.Fatalf("%s: no fresh ticket staged", tc.phase)
@@ -79,14 +79,11 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 		code   int
 		reason string
 	}{
-		"bad body":  {asleep, `{`, nil, http.StatusBadRequest, ReasonBadRequest},
-		"unknown":   {asleep, `{"worker":"zz"}`, nil, http.StatusForbidden, ReasonNotAWorker},
-		"manager":   {asleep, `{"worker":"test-manager"}`, nil, http.StatusForbidden, ReasonNotAWorker},
-		"no record": {nil, `{"worker":"worker"}`, nil, http.StatusNotFound, ReasonNoRecord},
-		"revoked":   {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) { b.Revoke("worker") }, http.StatusForbidden, ReasonRevoked},
-		"role": {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.verifyRole = func(context.Context, string) error { return errors.New("stored role reads as full") }
-		}, http.StatusConflict, ReasonRoleMismatch},
+		"bad body":     {asleep, `{`, nil, http.StatusBadRequest, ReasonBadRequest},
+		"unknown":      {asleep, `{"worker":"zz"}`, nil, http.StatusForbidden, ReasonNotAWorker},
+		"manager":      {asleep, `{"worker":"test-manager"}`, nil, http.StatusForbidden, ReasonNotAWorker},
+		"no record":    {nil, `{"worker":"worker"}`, nil, http.StatusNotFound, ReasonNoRecord},
+		"revoked":      {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) { b.Revoke("worker") }, http.StatusForbidden, ReasonRevoked},
 		"list fails":   {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.listErr = errors.New("hub down") }, http.StatusBadGateway, ReasonRuntimeError},
 		"no runtime":   {asleep, `{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) { b.runtime = nil }, http.StatusBadGateway, ReasonRuntimeUnavailable},
 		"resume fails": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.resumeErr = errors.New("podman: env SECRET=x") }, http.StatusBadGateway, ReasonRuntimeError},

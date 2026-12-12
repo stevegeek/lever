@@ -17,8 +17,8 @@ import (
 
 // The state route lists the manager and the workers with known words only:
 // a running manager whose container is down reads ContainerDown, agent text
-// never passes, a name that is not an agent name is left out, and only the
-// manager carries a hub id.
+// never passes, and a name that is not an agent name is left out. No agent
+// carries a hub id.
 func TestOperatorAgentsState(t *testing.T) {
 	at := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	b, rt, _, _ := recycleBroker(t, "", true)
@@ -29,12 +29,6 @@ func TestOperatorAgentsState(t *testing.T) {
 		{Slug: "w3", Phase: "running", ContainerStatus: "created"},
 		{Slug: "../x", Phase: "running"},
 	}
-	b.resolveAgentID = func(_ context.Context, slug string) (string, error) {
-		if slug != "appname" {
-			t.Errorf("hub id asked for %q", slug)
-		}
-		return "hub-mgr", nil
-	}
 	rec := callOperator(t, b, http.MethodGet, PathOperatorAgentsState, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -44,7 +38,7 @@ func TestOperatorAgentsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []AgentState{
-		{Name: "appname", Phase: "running", Activity: "working", ContainerDown: true, HubID: "hub-mgr"},
+		{Name: "appname", Phase: "running", Activity: "working", ContainerDown: true},
 		{Name: "worker", Phase: "running", Activity: agentrt.LabelUnrecognised, LastActivity: at},
 		{Name: "w2", Phase: agentrt.LabelUnrecognised},
 		{Name: "w3", Phase: "running", ContainerCreated: true},
@@ -52,15 +46,8 @@ func TestOperatorAgentsState(t *testing.T) {
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("state:\n got %+v\nwant %+v", got, want)
 	}
-	if strings.Contains(rec.Body.String(), "instructions") || strings.Contains(rec.Body.String(), "root") {
-		t.Fatalf("agent text passed: %s", rec.Body)
-	}
-
-	// A hub that cannot say leaves the manager without a hub id only.
-	b.resolveAgentID = func(context.Context, string) (string, error) { return "", errors.New("hub down") }
-	rec = callOperator(t, b, http.MethodGet, PathOperatorAgentsState, "")
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "hub_id") {
-		t.Fatalf("hub down: %d %s", rec.Code, rec.Body)
+	if strings.Contains(rec.Body.String(), "instructions") || strings.Contains(rec.Body.String(), "root") || strings.Contains(rec.Body.String(), "hub_id") {
+		t.Fatalf("agent text or a hub id passed: %s", rec.Body)
 	}
 	rt.listErr = errors.New("podman SECRET")
 	rec = callOperator(t, b, http.MethodGet, PathOperatorAgentsState, "")

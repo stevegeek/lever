@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -82,22 +81,6 @@ func TestOperatorWakeRefuses(t *testing.T) {
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, wakeSpec)))
 	if rec := postWake(t, b, `{"worker":"appname","login":"c@x"}`); rec.Code != http.StatusForbidden || len(rt.resumed) != 0 {
 		t.Errorf("manager slug: %d resumed=%d", rec.Code, len(rt.resumed))
-	}
-}
-
-// A role refusal is a refusal (409), with nothing staged or resumed.
-func TestOperatorWakeRoleRefusal(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
-	b := newTestBroker(t, rt, wakeSpec)
-	b.verifyRole = func(context.Context, string) error { return errors.New("stored role reads as full") }
-	var buf bytes.Buffer
-	b.log = slog.New(slog.NewTextHandler(&buf, nil))
-	rec := postWake(t, b, `{"worker":"worker","login":"c@x"}`)
-	if rec.Code != http.StatusConflict || len(rt.resumed) != 0 || len(rt.staged) != 0 {
-		t.Fatalf("%d resumed=%d staged=%d", rec.Code, len(rt.resumed), len(rt.staged))
-	}
-	if !strings.Contains(buf.String(), "decision=deny") {
-		t.Fatalf("role refusal must audit as deny:\n%s", buf.String())
 	}
 }
 

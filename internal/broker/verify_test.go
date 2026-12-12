@@ -49,17 +49,10 @@ func verifyBroker(t *testing.T, opts ...verifyOpt) *verifyFixture {
 	f := &verifyFixture{audit: &bytes.Buffer{},
 		sent: filepath.Join(dir, "sent-ledger"), used: filepath.Join(dir, "chat-verified.jsonl")}
 	f.rt = &fakeMsgRuntime{WorkerRuntime: runningFleet()}
-	ids := map[string]string{"assistant": chatManagerID, "scratch": chatScratchID}
 	cfg := testConfig(t, withAudit(f.audit), withManager("manager", "assistant"), withRuntime(f.rt, msgWorkers...),
 		func(c *Config) {
 			c.Dispatch.Rooms.Named = []rooms.Named{{Name: "pair", Members: []string{"scratch", "worker"}}}
 			c.Chat = ChatConfig{UsedPath: f.used, SentLedgerDir: f.sent}
-			c.Dispatch.ResolveAgentID = func(_ context.Context, slug string) (string, error) {
-				if id, ok := ids[slug]; ok {
-					return id, nil
-				}
-				return "", errors.New("no such agent")
-			}
 		})
 	for _, o := range opts {
 		o(&cfg)

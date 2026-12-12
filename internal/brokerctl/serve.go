@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/registry"
@@ -21,7 +20,6 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/daemon"
 	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
@@ -315,10 +313,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		Workers:         WorkerSpecs(app, jailMount, env.JailUID),
 		InstanceProject: jailMount,
 		Rooms:           RoomsConfig(app),
-		// The manager's bootstrap.json lives at <tree>/.lever; a worker's goes
-		// to the guest through Tickets.
-		AutoReenrol:         string(app.EffectiveAutoReenrol()),
-		ManagerBootstrapDir: filepath.Join(app.Tree, ".lever"),
+		// Every agent's bootstrap.json, the manager's included, goes to the
+		// guest through Tickets.
+		AutoReenrol: string(app.EffectiveAutoReenrol()),
 		// Confinement anchor for every staged bootstrap.json: the mount point,
 		// which no agent can replace.
 		Tree: app.Tree,
@@ -354,6 +351,8 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	if err != nil {
 		return broker.DispatchConfig{}, err
 	}
+	// The migration's scion client: it reads the hub's records and takes
+	// each agent off it. Nothing else in the broker talks to the hub.
 	// Authenticates against the dev-auth-off hub with the controller PAT
 	// apply mints.
 	sc := HostScionClient(patRetryRunner{r: jr, load: controllerPAT(st)}, st, app.Scion.AgentRole)
@@ -361,69 +360,61 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	if err != nil {
 		return broker.DispatchConfig{}, err
 	}
-	// The manager on scion, every worker and spawned agent on podman.
-	rt, pr, err := HostRuntime(app, st, jr, env.JailUID, sc, instanceID)
+	// One runtime for every agent, the manager included.
+	pr, err := HostRuntime(app, st, jr, env.JailUID, instanceID)
+	if errors.Is(err, ErrStateInTree) {
+		// The records file would be manager-writable: no agent verb runs,
+		// every worker handler answers 502 (runtimeReady), and the
+		// manager's lifecycle is not wired (fail closed).
+		slog.Warn("no agent runtime, and the manager's lifecycle is not wired", "why", err.Error())
+		return d, nil
+	}
 	if err != nil {
 		return broker.DispatchConfig{}, err
 	}
-	d.Runtime = rt
-	if pr == nil {
-		// The records file would be manager-writable: every worker verb
-		// answers ErrWorkersOff, and the hooks below that reach a worker
-		// stay nil (fail closed).
-		slog.Warn("workers and spawned agents are off", "why", ErrWorkersOff.Error())
-	}
-	// Worker tickets go to the guest runtime dir over the jail runner, never
-	// into the tree the manager mounts.
+	d.Runtime = BrokerRuntime(pr)
+	// Every ticket, the manager's included, goes to the agent's own start
+	// directory in the guest over the jail runner, never into the tree.
 	d.Tickets = jailTicketStager{jr}
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
-	if pr != nil {
-		// No broker serves a start yet, so any env file in the guest was
-		// left by one that stopped between a start's staging and its
-		// removal: it holds the subscription token, so it goes now.
-		sweepCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := pr.SweepEnvFiles(sweepCtx); err != nil {
-			slog.Warn("leftover agent env files not swept", "err", err)
-		}
-		cancel()
-		// The migration gate, per agent: no verb on an agent until its home
-		// has moved off scion (d.Migration records who waits).
-		d.MigrationPending = pr.MigrationPending
-		d.AgentMigrated = pr.AgentMigrated
-		// A destroy backs up the agent's conversation first.
-		d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
-		// The agents loop backs up each spawned agent's conversation daily.
-		d.DailyBackup = agentDailyBackup(app, st, jr, pr.HomeDir, version)
-		// Workers' named sessions live on the host, never in the tree.
-		d.Sessions = WorkerSessions(app, st, jr, pr.HomeDir, version)
-		// A recycle, purge or destroy deletes the record, container, home
-		// and ticket.
-		d.Purge = jailWorkerPurger{rt: pr, project: jailMount}
-		// Agents' reported status reaches their records, and the broker's
-		// event log (beside the records) replaces scion's notifications for
-		// them.
-		d.Activity = podmanActivity{rt: pr}
-		d.EventDir = st.RuntimeDir()
-		// apply's migrate-agents step moves every worker and spawned agent
-		// off scion, once, and then opens the gate.
-		d.Migration = migrationConfig(app, st, jr, sc, pr, jailMount, version)
+	// No broker serves a start yet, so any env file in the guest was left
+	// by one that stopped between a start's staging and its removal: it
+	// holds the subscription token, so it goes now.
+	sweepCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := pr.SweepEnvFiles(sweepCtx); err != nil {
+		slog.Warn("leftover agent env files not swept", "err", err)
 	}
+	cancel()
+	// The migration gate, per agent: no verb on an agent until its home has
+	// moved off scion (d.Migration records who waits).
+	d.MigrationPending = pr.MigrationPending
+	d.AgentMigrated = pr.AgentMigrated
+	// A destroy backs up the agent's conversation first.
+	d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
+	// The agents loop backs up each spawned agent's conversation daily.
+	d.DailyBackup = agentDailyBackup(app, st, jr, pr.HomeDir, version)
+	// Workers' named sessions live on the host, never in the tree.
+	d.Sessions = WorkerSessions(app, st, jr, pr.HomeDir, version)
+	// A recycle, purge or destroy deletes the record, container, home and
+	// ticket.
+	d.Purge = jailWorkerPurger{rt: pr, project: jailMount}
+	// Every agent's reported status reaches its record, and the broker's
+	// event log (beside the records) holds every agent's events, the
+	// manager's included.
+	d.Activity = podmanActivity{rt: pr}
+	d.EventDir = st.RuntimeDir()
+	// apply's migrate-agents step moves every worker and spawned agent off
+	// scion, once, and then opens the gate.
+	d.Migration = migrationConfig(app, st, jr, sc, pr, jailMount, version)
 	// The remote proxy's pane capture, for the manager as for any agent: a
-	// podman agent's container by the id its labels resolve, never by name.
+	// container by the id its labels resolve, never by name.
 	d.CapturePane = func(ctx context.Context, agent string, rows int) (string, error) {
-		ref := jail.ContainerName(filepath.Base(jailMount), agent)
-		if agent != app.Name {
-			if pr == nil {
-				return "", ErrWorkersOff
-			}
-			id, err := pr.LiveContainer(ctx, agent)
-			if err != nil {
-				return "", err
-			}
-			ref = id
+		id, err := pr.LiveContainer(ctx, agent)
+		if err != nil {
+			return "", err
 		}
-		return jail.AgentProbe{R: jr}.CapturePane(ctx, ref, rows)
+		return jail.AgentProbe{R: jr}.CapturePane(ctx, id, rows)
 	}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
@@ -445,110 +436,39 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.LiveContainers = func(ctx context.Context) (map[string]string, error) {
 		return liveAgentContainers(ctx, jr, filepath.Base(jailMount))
 	}
-	// The manager's expired hub token is read in its container and reset
-	// with `scion reset-auth` under the controller PAT. Workers hold none.
-	d.HubTokens = hubTokenHealer{probe: jail.AgentProbe{R: jr}, sc: sc, project: jailMount}
-	// Worker resume meets the same pre-role record hazard as the manager's
-	// (broker.DispatchConfig.VerifyAgentRole).
-	hc := &hubapi.Client{T: newPATRetryJailCurl(jr, scion.DefaultHubEndpoint, controllerPAT(st))}
-	projectKey := filepath.Base(jailMount)
-	// Only the manager has a hub record with a role; a podman agent has
-	// none to check.
-	d.VerifyAgentRole = func(ctx context.Context, agent string) error {
-		if agent != app.Name {
-			return nil
-		}
-		return hubapi.VerifyAgentRole(ctx, sc.RolesSupported, hc, projectKey, agent)
-	}
-	// /msg/list cuts the event feed to one agent and needs its id: the
-	// hub's for the manager, the record's for a podman agent.
-	d.ResolveAgentID = func(ctx context.Context, agentSlug string) (string, error) {
-		if agentSlug == app.Name {
-			return hc.AgentID(ctx, projectKey, scion.DefaultHubEndpoint, agentSlug)
-		}
-		if pr == nil {
-			return "", ErrWorkersOff
-		}
-		rec, ok, err := pr.Record(agentSlug)
-		if err != nil {
-			return "", err
-		}
-		if !ok {
-			return "", fmt.Errorf("no record for agent %q", agentSlug)
-		}
-		return rec.ID, nil
-	}
 	// With shared folders or templates configured, no worker or spawned
 	// agent starts or resumes while the running manager lacks the mounts
 	// that keep it from swapping a folder or a workspace for a link.
 	d.SharedGuard = sharedGuard(app, jr, jailMount)
-	// The manager's hub record volumes, for its gone-directory check.
-	readHubVolumes := func(ctx context.Context, agent string) ([]agentrt.VolumeMount, error) {
-		agents, err := hc.Agents(ctx, projectKey, scion.DefaultHubEndpoint)
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range agents {
-			if a.Slug != agent {
-				continue
-			}
-			out := make([]agentrt.VolumeMount, 0, len(a.Volumes))
-			for _, v := range a.Volumes {
-				out = append(out, agentrt.VolumeMount{Source: v.Source, Target: v.Target, ReadOnly: v.ReadOnly})
-			}
-			return out, nil
-		}
-		return nil, fmt.Errorf("no hub record for worker %q", agent)
-	}
 	// The broker's changes to the manager go through the manager's one
-	// lifecycle, with the same client and runner: the role guard, the tree
-	// mount checks around the resume, the stop-claim recovery on the
-	// manager's own container, the liveness gate and the guest boot record.
+	// lifecycle, on the same runtime: the tree mount checks before the
+	// resume and the liveness gate after it. The broker resumes the
+	// manager's record as stored; only lever up and apply write its shape.
 	managerDeps := apply.Deps{
-		Scion:       sc,
-		Log:         daemon.Warnf,
-		JailMount:   jailMount,
-		ManagerLock: managerLock(app, st),
-		VerifyAgentRole: func(ctx context.Context, project, agent string) error {
-			return hubapi.VerifyAgentRole(ctx, sc.RolesSupported, hc, project, agent)
-		},
+		ManagerVerbs: managerVerbs{pr},
+		// TEMPORARY SEAM (stage 3, package 3): ManagerRecord:
+		// managerRecord(pr, app.Name) is wired once package 2 adds the
+		// field. Scion and VerifyAgentRole are deliberately unset: until
+		// package 2 lands, apply refuses the broker's re-enrol as not
+		// wired (fail closed), and package 2's lifecycle must read no
+		// d.Scion (the gate's d.Scion.List included).
+		Log:          daemon.Warnf,
+		JailMount:    jailMount,
+		ManagerLock:  managerLock(app, st),
 		AgentSession: jail.AgentProbe{R: jr},
 		ContainerRunning: func(ctx context.Context, ref string) (bool, error) {
 			return jail.ContainerRunning(ctx, jr, ref)
 		},
-		StaleContainer: jail.ContainerJanitor{R: jr},
-		InspectContainerMounts: func(ctx context.Context, ref string) ([]jail.Mount, error) {
-			return jail.ContainerMounts(ctx, jr, ref)
-		},
-		CheckLiveMounts: func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error) {
-			return jail.ContainerLiveMounts(ctx, jr, ref, want)
-		},
-		// The record's mounts when the manager has no container, for the
-		// gone-directory check.
-		RecordVolumes: func(ctx context.Context, _, agent string) ([]jail.Mount, error) {
-			vols, err := readHubVolumes(ctx, agent)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]jail.Mount, 0, len(vols))
-			for _, v := range vols {
-				out = append(out, jail.Mount{Source: v.Source, Destination: v.Target, RW: !v.ReadOnly})
-			}
-			return out, nil
-		},
 	}
-	managerDeps.GuestBoot = GuestBootFor(app, st, jr)
 	d.EnsureManager = managerLifecycle(app, managerDeps)
 	// A resume is refused when the worker's record holds a shared mount the
 	// config does not grant (broker.refuseStaleShares). With a folder
 	// configured a failed read refuses the resume; with none, only a record
 	// holding a /shared mount is refused and a failed read is ignored.
-	if pr != nil {
-		if len(app.SharedFolders) > 0 {
-			d.RecordVolumes = pr.Volumes
-		} else {
-			d.LeftoverShareVolumes = pr.Volumes
-		}
+	if len(app.SharedFolders) > 0 {
+		d.RecordVolumes = pr.Volumes
+	} else {
+		d.LeftoverShareVolumes = pr.Volumes
 	}
 	return d, nil
 }
@@ -622,27 +542,6 @@ func (s jailTicketStager) StageWorkerTicket(ctx context.Context, worker string, 
 	return jail.StageWorkerTicket(ctx, s.r, worker, payload)
 }
 
-// hubTokenHealer reads the expiry in the agent's container and resets with
-// the host scion client's `reset-auth`, which mints a token of the agent's
-// own stored role.
-type hubTokenHealer struct {
-	probe   jail.AgentProbe
-	sc      *scion.Client
-	project string
-}
-
-func (h hubTokenHealer) TokenExpired(ctx context.Context, agent string) (bool, error) {
-	t, err := h.probe.HubToken(ctx, jail.ContainerName(filepath.Base(h.project), agent))
-	if err != nil {
-		return false, err
-	}
-	return t.Expired(), nil
-}
-
-func (h hubTokenHealer) ResetAuth(ctx context.Context, agent string) error {
-	return h.sc.ResetAuth(ctx, agent, h.project)
-}
-
 // GuestBootFor is the manager's guest boot record for apply and the broker.
 // Inside the tree the state directory is the agents' to replace, so lever
 // neither trusts nor writes a record there: it reads the current boot only,
@@ -668,8 +567,6 @@ func managerLifecycle(app *config.App, d apply.Deps) func(context.Context, broke
 		switch c.Kind {
 		case broker.ManagerReenrol:
 			q.Intent = apply.ManagerReenrol
-		case broker.ManagerTokenReset:
-			q.Intent = apply.ManagerTokenReset
 		default:
 			return broker.ManagerOutcome{}, fmt.Errorf("internal error: unknown change %d to the manager", c.Kind)
 		}
@@ -677,7 +574,7 @@ func managerLifecycle(app *config.App, d apply.Deps) func(context.Context, broke
 		if errors.Is(err, apply.ErrManagerRefused) {
 			err = refusedChange{err}
 		}
-		return broker.ManagerOutcome{Verb: res.Verb, MountsUnverified: res.MountsUnverified}, err
+		return broker.ManagerOutcome{Verb: res.Verb}, err
 	}
 }
 

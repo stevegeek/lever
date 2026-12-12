@@ -16,14 +16,12 @@ type Runtime interface {
 	// on a record that is not stopped the task is added to the session it
 	// continues instead.
 	ResumeTask(ctx context.Context, agent, project, task string) error
-	// ResumeForce recovers an error-phase record; it refuses phase running.
-	ResumeForce(ctx context.Context, agent, project string) error
 	Stop(ctx context.Context, agent, project string) error
 	Suspend(ctx context.Context, agent, project string) error
 }
 
-// Messenger delivers messages into agents and reads the event inbox.
+// Messenger delivers messages into agents. Their events are the broker's
+// event log, which no runtime serves.
 type Messenger interface {
 	Message(ctx context.Context, o MsgOpts) error
-	Inbox(ctx context.Context, unread bool, project string) ([]Event, error)
 }

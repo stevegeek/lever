@@ -272,22 +272,22 @@ func newTestBroker(t *testing.T, rt WorkerRuntime, spec WorkerSpec) *Broker {
 	return New(testConfig(t, withManager("test-manager", ""), withRuntime(rt, spec)))
 }
 
-// reenrolBroker is newTestBroker plus the auto-re-enrol healer wiring: mode,
-// manager slug "appname" and a temp manager bootstrap dir (returned).
-func reenrolBroker(t *testing.T, rt WorkerRuntime, mode string) (*Broker, WorkerSpec, string) {
+// reenrolBroker is newTestBroker plus the auto-re-enrol healer wiring: mode
+// and manager slug "appname". The fake runtime is the guest ticket channel
+// for the manager as for a worker.
+func reenrolBroker(t *testing.T, rt WorkerRuntime, mode string) (*Broker, WorkerSpec) {
 	t.Helper()
 	spec := WorkerSpec{Name: "scratch", WorkspaceSubdir: "workers/scratch",
 		HostWorkspace: filepath.Join(t.TempDir(), "ws"),
 		TicketDir:     "/run/user/501/lever/tickets/scratch"}
-	managerDir := filepath.Join(t.TempDir(), ".lever")
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, spec),
 		func(c *Config) {
-			c.Dispatch.AutoReenrol, c.Dispatch.ManagerBootstrapDir = mode, managerDir
+			c.Dispatch.AutoReenrol = mode
 			// The manager's lifecycle passes its checks
 			// (TestHealManagerLifecycleOutcomes covers the rest).
 			c.Dispatch.EnsureManager = (&fakeLifecycle{rt: rt}).ensure
 		}))
-	return b, spec, managerDir
+	return b, spec
 }
 
 // msgWorkers are the declared workers of the messaging fixtures.
@@ -433,14 +433,11 @@ func mintWorkerTicket(t *testing.T, b *Broker, worker string) string {
 // free) it runs UnderLock, refuses with refuse (before the stage), stages,
 // and bounces the manager ("appname") on the runtime by its phase.
 type fakeLifecycle struct {
-	rt         WorkerRuntime
-	lock       func(what string) (func(), error)
-	refuse     error
-	fail       error
-	unverified bool
-	// reset is ManagerTokenReset's reset-auth, its guard included.
-	reset func(ctx context.Context) error
-	calls []ManagerChange
+	rt     WorkerRuntime
+	lock   func(what string) (func(), error)
+	refuse error
+	fail   error
+	calls  []ManagerChange
 }
 
 func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOutcome, error) {
@@ -459,15 +456,6 @@ func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOut
 	}
 	if f.refuse != nil {
 		return ManagerOutcome{}, fmt.Errorf("%w: %v", ErrManagerRefused, f.refuse)
-	}
-	if c.Kind == ManagerTokenReset {
-		if f.reset == nil {
-			return ManagerOutcome{}, errors.New("fake: no reset wired")
-		}
-		if err := f.reset(ctx); err != nil {
-			return ManagerOutcome{}, err
-		}
-		return ManagerOutcome{Verb: "reset-auth"}, nil
 	}
 	if c.Kind != ManagerReenrol {
 		return ManagerOutcome{}, f.fail
@@ -488,9 +476,6 @@ func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOut
 		if err = f.rt.Suspend(ctx, "appname", testInstanceProject); err == nil {
 			err = f.rt.Resume(ctx, "appname", testInstanceProject)
 		}
-	case a.Phase == agentrt.PhaseError:
-		verb = "resume --force"
-		err = f.rt.ResumeForce(ctx, "appname", testInstanceProject)
 	default:
 		verb = "resume"
 		err = f.rt.Resume(ctx, "appname", testInstanceProject)
@@ -498,5 +483,5 @@ func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOut
 	if err == nil {
 		err = f.fail
 	}
-	return ManagerOutcome{Verb: verb, MountsUnverified: f.unverified}, err
+	return ManagerOutcome{Verb: verb}, err
 }

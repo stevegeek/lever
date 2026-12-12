@@ -71,7 +71,7 @@ func (f *fakeActivity) snapshot() (writes, touches, calls int) {
 func statusBroker(t *testing.T) (*Broker, *fakeActivity, *bytes.Buffer, *time.Time) {
 	t.Helper()
 	b, _, buf := newMsgTestBroker(t, true)
-	act := newFakeActivity("scratch", "worker")
+	act := newFakeActivity("assistant", "scratch", "worker")
 	b.activity = act
 	b.events = newEventLog(t.TempDir())
 	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
@@ -158,15 +158,28 @@ func TestAgentStatusRefusals(t *testing.T) {
 	}
 }
 
-func TestAgentStatusManagerIsIgnored(t *testing.T) {
+// The manager's reports update its record, which is named by its slug, not
+// its certificate CN, and its report_status is logged like any agent's.
+func TestAgentStatusFromTheManager(t *testing.T) {
 	b, act, _, _ := statusBroker(t)
-	for _, body := range []string{`{"event":"prompt"}`, `{"status":"task_completed"}`, `{"event":"tool"}`} {
-		if rec := postStatus(t, b, body, "manager"); rec.Code != 204 {
-			t.Fatalf("%s: %d", body, rec.Code)
-		}
+	if rec := postStatus(t, b, `{"event":"prompt"}`, "manager"); rec.Code != 204 {
+		t.Fatalf("prompt: %d", rec.Code)
 	}
-	if _, _, calls := act.snapshot(); calls != 0 {
-		t.Fatalf("the manager's report reached the store (%d calls)", calls)
+	if _, a, _ := act.Record("assistant"); a != agentrt.ActivityWorking {
+		t.Fatalf("activity after a prompt = %q", a)
+	}
+	if rec := postStatus(t, b, `{"status":"task_completed","message":"shipped"}`, "manager"); rec.Code != 204 {
+		t.Fatalf("report_status: %d", rec.Code)
+	}
+	if _, a, _ := act.Record("assistant"); a != agentrt.ActivityCompleted {
+		t.Fatalf("activity after task_completed = %q", a)
+	}
+	if _, ok := act.ids["manager"]; ok {
+		t.Fatal("the manager's CN became a record")
+	}
+	got, err := b.events.For("rec-assistant", "", false)
+	if err != nil || len(got) != 1 || got[0]["status"] != EventCompleted || got[0]["agent"] != "assistant" || got[0]["message"] != "shipped" {
+		t.Fatalf("logged %+v %v", got, err)
 	}
 }
 
@@ -267,13 +280,10 @@ func TestAgentStatusNoRecord(t *testing.T) {
 	}
 }
 
-// /msg/list for a podman agent reads the event log, marked; for the manager
-// it still reads the runtime's inbox.
+// /msg/list reads the event log, marked, for every agent the manager
+// included.
 func TestMsgListReadsTheEventLog(t *testing.T) {
 	b, act, _, _ := statusBroker(t)
-	rt := b.runtime.(*fakeMsgRuntime)
-	withAgentIDs(b)
-	rt.events = []agentrt.Event{{"id": "hub-1", "agentId": "id-scratch", "message": "from the hub"}}
 	_ = act.ReportActivity("scratch", agentrt.ActivityWorking, time.Now())
 	postStatus(t, b, `{"status":"ask_user","message":"which branch?"}`, "scratch")
 	_ = b.events.Append(AgentEvent{AgentID: "rec-old", Agent: "scratch", Status: EventCompleted, Message: "old record"})
@@ -294,9 +304,6 @@ func TestMsgListReadsTheEventLog(t *testing.T) {
 	if len(got) != 1 || got[0]["status"] != EventWaitingForInput || got[0]["message"] != "worker-reported: which branch?" || got[0]["agentId"] != "rec-scratch" {
 		t.Fatalf("events %+v", got)
 	}
-	if rt.inboxProject != "" {
-		t.Fatal("a podman subject read the runtime's inbox")
-	}
 	// Unread: the manager's cursor moved; the worker's own is separate.
 	if got := list("manager", `{"worker":"scratch"}`); len(got) != 0 {
 		t.Fatalf("unread again: %+v", got)
@@ -307,10 +314,14 @@ func TestMsgListReadsTheEventLog(t *testing.T) {
 	if got := list("scratch", `{}`); len(got) != 1 {
 		t.Fatalf("the worker's own read: %+v", got)
 	}
-	// The manager as subject: the runtime's inbox.
-	rt.events = []agentrt.Event{{"id": "hub-2", "agentId": "id-assistant"}}
-	if got := list("manager", `{}`); len(got) != 1 || got[0]["id"] != "hub-2" || rt.inboxProject == "" {
+	// The manager as subject: its own logged events, and its unread cursor
+	// moves.
+	postStatus(t, b, `{"status":"blocked","message":"need a key"}`, "manager")
+	if got := list("manager", `{}`); len(got) != 1 || got[0]["status"] != EventBlocked || got[0]["agentId"] != "rec-assistant" || got[0]["message"] != "worker-reported: need a key" {
 		t.Fatalf("manager inbox: %+v", got)
+	}
+	if got := list("manager", `{}`); len(got) != 0 {
+		t.Fatalf("the manager's unread again: %+v", got)
 	}
 }
 

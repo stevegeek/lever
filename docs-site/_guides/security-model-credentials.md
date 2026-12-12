@@ -244,11 +244,11 @@ to creation, which stamps the role, under the project ceiling above.
 
 **Expired agent tokens are healed, not widened.** scion's agent hub token lives 10 h, and
 sciontool refreshes it 2 h before expiry with a timer that stands still while the host sleeps; an
-expired token cannot refresh itself. `lever apply` and the broker's hub-token watch (every 5 min,
-governed by `broker.auto_reenrol`, audit `op=hub-token`) run `scion reset-auth` for the manager when
-its token expired; workers hold none. The call runs host-side under the controller PAT; the hub mints the new token from
+expired token cannot refresh itself. `lever apply` runs `scion reset-auth` for the manager when
+its token expired; workers hold none, and the broker runs no hub-token watch and holds no hub
+client for agents. The call runs host-side under the controller PAT; the hub mints the new token from
 the agent's **stored** role, and the container receives only that agent token, never a user or
-controller token (`internal/broker/tokenwatch.go`, `scion.Client.ResetAuth`). `lever doctor`'s
+controller token (`scion.Client.ResetAuth`). `lever doctor`'s
 `agent hub tokens` row reports an expired or overdue token. See
 [agent session heals](/operations/#agent-session-heals).
 

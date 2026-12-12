@@ -144,11 +144,15 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 }
 
 // purgeHubOrphan purges an orphan that is a hub record only: no runtime
-// record of that name, but a record on scion's hub, which the runtime's List
-// never shows (it lists only the manager there). It deletes the record with
-// `scion delete` through the scion client and confirms the delete by a fresh
-// list. It reports whether it answered; false leaves the request to the
-// runtime path (a runtime record, or no record anywhere).
+// record of that name, but a record on scion's hub, which the runtime never
+// lists. No agent runs on scion any more, so such a record is one the
+// migration left (MigrateReport.Left: a name lever does not know), and
+// apply and doctor fail while the hub holds any. This is the operator's way
+// to clear one, through the migration's own scion client
+// (MigrationConfig.Legacy), and the only scion delete outside the migration
+// route. It deletes the record with `scion delete` and confirms the delete
+// by a fresh list. It reports whether it answered; false leaves the request
+// to the runtime path (a runtime record, or no record anywhere).
 func (b *Broker) purgeHubOrphan(w http.ResponseWriter, ctx context.Context, name, verb string) bool {
 	if b.migration == nil || b.migration.Legacy == nil {
 		return false

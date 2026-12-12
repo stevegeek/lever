@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,8 +19,9 @@ import (
 )
 
 // WorkerRuntime is what the broker drives agents through, host-side. In
-// production it is brokerctl's split runtime: the manager on scion, every
-// worker and spawned agent on podman.
+// production it is Lever's podman runtime (brokerctl.BrokerRuntime), which
+// holds every agent's record, the manager's included; the manager's own
+// changes go through DispatchConfig.EnsureManager, never these verbs.
 type WorkerRuntime interface {
 	agentrt.Runtime
 	agentrt.Messenger
@@ -103,7 +103,9 @@ type WorkerSpec struct {
 // template is gone is no worker to any route but spawn and destroy, which
 // read the registry themselves.
 func (b *Broker) workerSpec(name string) (WorkerSpec, bool) {
-	if !b.workers.usable(name) {
+	// The manager's record is in the same runtime as every worker's, so its
+	// name is never a worker's: no worker verb reaches it.
+	if name == b.manager || name == b.managerSlug || !b.workers.usable(name) {
 		return WorkerSpec{}, false
 	}
 	return b.workers.get(name)
@@ -278,26 +280,24 @@ func (b *Broker) bootstrapFor(cn string, claude *wire.Claude) (wire.Bootstrap, e
 	return wire.Bootstrap{Ticket: ticket, BrokerCA: b.brokerCAPEM, BrokerURL: b.brokerURL, AgentCN: cn, Claude: claude}, nil
 }
 
-// stageFreshTicket stages a fresh MANAGER bootstrap.json under dir
-// (<tree>/.lever, inside the manager's own mount). Workers never take this
-// path: see stageWorkerTicket.
-func (b *Broker) stageFreshTicket(cn, dir string) error {
+// stageManagerTicket stages a fresh manager envelope in the GUEST, in the
+// manager's own start directory, never in the instance tree: every agent
+// that mounts the tree could read a ticket there. Only the manager's
+// container mounts that directory. It is EnsureManager's StageTicket; the
+// order around the suspend is the lifecycle's.
+func (b *Broker) stageManagerTicket(ctx context.Context, cn string) error {
+	if b.ticketStager == nil {
+		return fmt.Errorf("stage: no ticket channel is wired (DispatchConfig.Tickets)")
+	}
 	bs, err := b.bootstrapFor(cn, b.managerClaude)
 	if err != nil {
 		return err
-	}
-	root, rel, err := b.treePath(dir)
-	if err != nil {
-		return fmt.Errorf("stage: %w", err)
 	}
 	raw, err := json.Marshal(bs)
 	if err != nil {
 		return fmt.Errorf("stage: marshal: %w", err)
 	}
-	// The manager can write everything below root: the write refuses any
-	// symlink on rel and replaces bootstrap.json by rename, never opening
-	// the hard link or FIFO the manager may have left there.
-	if err := fsutil.ReplaceInTreeNoLinks(root, path.Join(filepath.ToSlash(rel), "bootstrap.json"), raw, 0o700, 0o600); err != nil {
+	if err := b.ticketStager.StageWorkerTicket(ctx, b.managerSlug, raw); err != nil {
 		return fmt.Errorf("stage: %w", err)
 	}
 	return nil
@@ -894,12 +894,6 @@ func (b *Broker) resumeExistingWorker(ctx context.Context, w http.ResponseWriter
 		refusePhase(w, ReasonTaskFixed, phase, "worker "+spec.Name+" already exists (phase "+phase+"); its task is fixed at creation. "+fresh+again, http.StatusConflict)
 		return
 	}
-	// Before staging anything (DispatchConfig.VerifyAgentRole).
-	if err := b.checkAgentRole(ctx, spec.Name); err != nil {
-		b.audit("worker", actor, "deny", "resume "+spec.Name+": "+err.Error())
-		refuse(w, ReasonRoleMismatch, err.Error(), http.StatusConflict)
-		return
-	}
 	b.resumeRecord(ctx, w, spec, phase, actor)
 }
 
@@ -1123,6 +1117,12 @@ func workerPurgeHint(worker string) string {
 }
 
 func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, spec WorkerSpec, task string, configTask bool, actor string) {
+	// Only apply creates the manager's record (podmanrt.StartManager).
+	if spec.Name == b.manager || spec.Name == b.managerSlug {
+		b.audit("worker", actor, "deny", "start "+spec.Name+": the manager's name")
+		refuse(w, ReasonNotAWorker, spec.Name+" is the manager, which is never created as a worker (it is run with `lever up`)", http.StatusForbidden)
+		return
+	}
 	if spec.Image == "" {
 		// Nothing to run.
 		b.audit("worker", actor, "deny", "start "+spec.Name+": no image is configured")
@@ -1354,11 +1354,6 @@ func (b *Broker) resumeWorker(ctx context.Context, w http.ResponseWriter, spec W
 		refuse(w, ReasonRevoked, "worker "+spec.Name+" is revoked", http.StatusForbidden)
 		return
 	}
-	if err := b.checkAgentRole(ctx, spec.Name); err != nil {
-		b.audit("worker", actor, "deny", "resume "+spec.Name+": "+err.Error())
-		refuse(w, ReasonRoleMismatch, err.Error(), http.StatusConflict)
-		return
-	}
 	// scion's resume of a missing record CREATES the agent from the project
 	// template and scion's default harness, not the worker's configured
 	// harness, image, model or role. Refuse it and name start instead.
@@ -1388,13 +1383,6 @@ func (b *Broker) resumeWorker(ctx context.Context, w http.ResponseWriter, spec W
 		return
 	}
 	b.resumeRecord(ctx, w, spec, phase, actor)
-}
-
-func (b *Broker) checkAgentRole(ctx context.Context, agent string) error {
-	if b.verifyRole == nil {
-		return nil
-	}
-	return b.verifyRole(ctx, agent)
 }
 
 func (b *Broker) handleWorkerList(w http.ResponseWriter, r *http.Request) {

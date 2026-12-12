@@ -124,7 +124,7 @@ func TestWorkerStart_sharedFolderSourceChecked(t *testing.T) {
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403 (%s)", rec.Code, rec.Body.String())
 			}
-			if len(rt.started)+len(rt.resumed)+len(rt.resumeForced)+len(rt.staged) != 0 {
+			if len(rt.started)+len(rt.resumed)+len(rt.staged) != 0 {
 				t.Fatalf("nothing may be staged, started or resumed; started=%d resumed=%d staged=%d", len(rt.started), len(rt.resumed), len(rt.staged))
 			}
 			if !strings.Contains(buf.String(), "shared folder") {
@@ -145,7 +145,7 @@ func TestWorkerResume_refusesStaleSharedMount(t *testing.T) {
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "lever worker purge worker") {
 		t.Fatalf("status = %d, want 403 naming the purge (%s)", rec.Code, rec.Body.String())
 	}
-	if len(rt.resumed)+len(rt.resumeForced)+len(rt.staged)+len(rt.purged) != 0 {
+	if len(rt.resumed)+len(rt.staged)+len(rt.purged) != 0 {
 		t.Fatalf("no ticket, resume or purge for a stale record")
 	}
 	// The healer's bounce refuses it too.

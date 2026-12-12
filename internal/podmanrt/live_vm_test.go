@@ -133,6 +133,7 @@ while tmux has-session -t scion 2>/dev/null; do sleep 1 & wait $!; done
 EOF
 cat > "$d/fake-claude" <<'EOF'
 #!/bin/sh
+stty -icanon -isig -echo
 mkdir -p "$HOME/.claude/projects/-workspace"
 echo '{"type":"start"}' >> "$HOME/.claude/projects/-workspace/fake.jsonl"
 printf '> '

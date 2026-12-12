@@ -20,7 +20,12 @@ import (
 // claude: every one must be there exactly once. It also checks that no
 // lever-msg buffer is left.
 //
-// Package 2's live test starts the container; run this beside it with:
+// The container needs tmux session scion, window agent, running as the
+// agent user, with a stub claude that appends each line it reads to the log.
+// The stub's tty must be as claude's is, not canonical: -isig, so the C-c
+// of an interrupt does not kill it, and -icanon, since a canonical tty
+// keeps only the first 4095 bytes of a line and drops the rest of the
+// 12,000-byte message (stty -icanon -isig -echo). Run it with:
 //
 //	LEVER_DELIVER_VM_PREFIX='limactl,shell,<vm>' \
 //	LEVER_DELIVER_CONTAINER=<project>--<agent> \

@@ -994,8 +994,16 @@ PY
 (cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-oauth.log" 2>&1); rc=$?
 tail -2 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up applies oauth_token_file ($rc)" '[ "$rc" = 0 ]'
-(cd "$INST" && "$LEVER" msg send "e2e-oauth-ping" > /dev/null 2>&1) || :
+curl -s -o /dev/null -w "      | fake upstream answers: %{http_code}\n" "http://127.0.0.1:$FP/" && : > "$WORK/fake-up.log"
+(cd "$INST" && "$LEVER" msg send "e2e-oauth-ping" 2>&1) | tail -1 | sed 's/^/      | msg send: /'
 for _ in $(seq 1 90); do grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null && break; sleep 2; done
+if ! grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null; then
+	echo "      | (diagnostics) up:"; tail -6 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      |   /'
+	echo "      | (diagnostics) fake upstream log: $(wc -l < "$WORK/fake-up.log" 2>/dev/null) lines"
+	echo "      | (diagnostics) the broker's last /llm audit lines:"
+	grep '"kind":"llm"\|llm' "$INST/.lever-state/broker.log" 2>/dev/null | tail -6 | sed "s/$OTOK/<token>/g" | cut -c1-300 | sed 's/^/      |   /'
+	echo "      | (diagnostics) manager: $(mgrrec phase); $(P exec "lever--$NAME" sh -c 'tail -c 600 /home/scion/.scion/agent.log 2>/dev/null' | tr '\n' ' ' | sed "s/$OTOK/<token>/g" | cut -c1-500)"
+fi
 oline=$(grep "Bearer $OTOK" "$WORK/fake-up.log" | tail -1)
 echo "      | upstream: $(printf '%s' "$oline" | sed "s/$OTOK/<the fake token>/")" | cut -c1-260
 checkx "the upstream got the subscription token as the bearer" '[ -n "$oline" ]'

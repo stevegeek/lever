@@ -983,7 +983,7 @@ FP=$(pick)
 "$WORK/bin/fakeupstream" -addr "127.0.0.1:$FP" -log "$WORK/fake-up.log" > /dev/null 2>&1 &
 FAKE_UP=$!
 OTOK="sk-ant-oat01-FAKE-stack-$$"
-printf '%s' "$OTOK" > "$INST/oauth-token"; chmod 600 "$INST/oauth-token"
+(umask 077 && printf '%s' "$OTOK" > "$INST/oauth-token")
 python3 - "$INST/lever.yaml" "$FP" <<'PY'
 import sys
 p, port = sys.argv[1], sys.argv[2]

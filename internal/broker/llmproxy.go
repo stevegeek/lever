@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httputil"
 	"strings"
@@ -24,7 +25,10 @@ func (b *Broker) llmProxyHandler() http.Handler {
 		// NEVER forward the capability token upstream.
 		pr.Out.Header.Del("Authorization")
 		pr.Out.Header.Del("x-api-key")
-		if tok, ok := pr.In.Context().Value(oauthTokenKey{}).(string); ok {
+		if b.oauthFile != "" {
+			// The handler put the token there; with none, nothing is sent
+			// with a credential (the upstream refuses it).
+			tok, _ := pr.In.Context().Value(oauthTokenKey{}).(string)
 			oauthHeaders(pr.Out.Header, pr.In.Header, tok)
 		} else {
 			pr.Out.Header.Set("x-api-key", string(b.apiKey))
@@ -44,6 +48,8 @@ func (b *Broker) llmProxyHandler() http.Handler {
 		resp.Header.Del("x-api-key")
 		if b.oauthFile != "" {
 			keepOAuthResponseHeaders(resp.Header)
+			// Trailers are copied after the body, past this allowlist.
+			resp.Trailer = nil
 		}
 		b.usage.meter(resp)
 		return nil
@@ -92,9 +98,10 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			return
 		}
 		if b.oauthFile != "" {
-			tok, err := state.ReadRequiredSecret(b.oauthFile, "oauth_token_file")
-			if err != nil || tok == "" {
-				b.audit("llm", caller, "error", "oauth_token_file unreadable or empty", "id", tokID)
+			tok, err := ReadOAuthToken(b.oauthFile)
+			if err != nil {
+				// The error names the path and the mode, never content.
+				b.audit("llm", caller, "error", "oauth_token_file: "+err.Error(), "id", tokID)
 				http.Error(w, "bad gateway", http.StatusBadGateway)
 				return
 			}
@@ -195,16 +202,35 @@ func oauthHeaders(out, in http.Header, tok string) {
 }
 
 // keepOAuthResponseHeaders drops every response header but the ones Claude
-// Code reads: no cookie or account detail of the subscription reaches the
-// jail.
+// Code reads: no cookie, organization id or other account detail of the
+// subscription reaches the jail. The rate-limit headers pass, so an agent
+// sees how close the subscription is to its limits, as Claude Code shows.
 func keepOAuthResponseHeaders(h http.Header) {
 	for k := range h {
 		ck := http.CanonicalHeaderKey(k)
 		switch {
-		case ck == "Content-Type", ck == "Content-Length", ck == "Request-Id", ck == "Retry-After", ck == "X-Should-Retry",
-			strings.HasPrefix(ck, "Anthropic-"):
+		case ck == "Content-Type", ck == "Content-Length", ck == "Request-Id", ck == "Retry-After", ck == "Retry-After-Ms", ck == "X-Should-Retry",
+			strings.HasPrefix(ck, "Anthropic-Ratelimit-"):
 		default:
 			delete(h, k)
 		}
 	}
+}
+
+// ReadOAuthToken reads the subscription token from path: a 0600 file
+// holding one line of header-safe text. Its error never quotes the content.
+func ReadOAuthToken(path string) (string, error) {
+	tok, err := state.ReadRequiredSecret(path, "oauth_token_file")
+	if err != nil {
+		return "", err
+	}
+	if tok == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	for i := 0; i < len(tok); i++ {
+		if c := tok[i]; c <= ' ' || c >= 0x7f {
+			return "", fmt.Errorf("%s holds more than one token (whitespace or a control character in it): write the token alone, as claude setup-token prints it", path)
+		}
+	}
+	return tok, nil
 }

@@ -65,7 +65,9 @@ the jail: each agent still holds only its `capability(llm)` token, `egress: clos
 network to the broker, and the token is neither a hub secret nor in any container. The `/llm` proxy
 verifies the capability as before, then rebuilds the upstream request from an allowlist of headers
 with `Authorization: Bearer <token>` and the OAuth beta, and passes back only an allowlist of answer
-headers, so no cookie or account detail of the subscription reaches an agent. The token is read
+headers (the rate-limit headers among them, so an agent sees how near the subscription is to its
+limits; no organization id, cookie or trailer), so no account identity of the subscription reaches
+an agent. The token is read
 from its `0600` file on every call (`internal/broker/llmproxy.go`), so rotating it needs no restart
 and a file that loses its mode fails closed. The residual is the subscription's own: every agent's
 calls are the subscription owner's usage, and a compromised agent can spend it through its

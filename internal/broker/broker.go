@@ -148,7 +148,8 @@ type PersistenceConfig struct {
 // LLMConfig configures the /llm proxy.
 type LLMConfig struct {
 	// APIKey is the real Anthropic key, loaded host-side from the 0600
-	// api_key_file. nil ⇒ no /llm route is served.
+	// api_key_file. With neither it nor OAuthTokenFile no /llm route is
+	// served.
 	APIKey []byte
 	// OAuthTokenFile, instead of APIKey, is the 0600 file holding the Claude
 	// subscription OAuth token the proxy sends upstream. Read on every

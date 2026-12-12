@@ -30,6 +30,7 @@ func TestLLMProxyOAuth(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Set-Cookie", "session=subscription")
 		w.Header().Set("Anthropic-Ratelimit-Unified-Status", "allowed")
+		w.Header().Set("Anthropic-Organization-Id", "org-owner")
 		w.Header().Set("X-Account-Email", "owner@example.com")
 		io.WriteString(w, "data: {\"type\":\"message_stop\"}\n\n")
 	}))
@@ -63,7 +64,8 @@ func TestLLMProxyOAuth(t *testing.T) {
 	if strings.Contains(strings.Join(got.Values("Authorization"), ""), tok) {
 		t.Fatal("the capability reached the upstream")
 	}
-	if rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("X-Account-Email") != "" || rec.Header().Get("Anthropic-Ratelimit-Unified-Status") != "allowed" {
+	if rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("X-Account-Email") != "" || rec.Header().Get("Anthropic-Organization-Id") != "" ||
+		rec.Header().Get("Anthropic-Ratelimit-Unified-Status") != "allowed" {
 		t.Fatalf("answer headers %v", rec.Header())
 	}
 	// Read per call: a rotated token is used at once; an unreadable one fails.
@@ -79,5 +81,22 @@ func TestLLMProxyOAuth(t *testing.T) {
 	}
 	if rec := send(); rec.Code != http.StatusBadGateway {
 		t.Fatalf("a world-readable token file was used: %d", rec.Code)
+	}
+}
+
+func TestReadOAuthToken(t *testing.T) {
+	d := t.TempDir()
+	for body, ok := range map[string]bool{"sk-ant-oat01-abc\n": true, "": false, "a b": false, "{\n\"t\":1}": false, "tok\x01": false} {
+		f := filepath.Join(d, "t")
+		if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ReadOAuthToken(f)
+		if (err == nil) != ok {
+			t.Errorf("%q: %v", body, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "abc") {
+			t.Errorf("the error quotes the content: %v", err)
+		}
 	}
 }

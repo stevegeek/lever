@@ -183,6 +183,8 @@ test('sendErrorText: fixed words, else the answer as text', () => {
   assert.match(sendErrorText(409, { error: 'not-fresh' }), /restart/);
   assert.match(sendErrorText(409, { error: 'key-reused' }), /Send again/);
   assert.match(sendErrorText(403, { error: 'not-allowed' }), /may not message/);
+  assert.match(sendErrorText(429, { error: 'rate' }), /too many messages this hour/);
+  assert.match(sendErrorText(429, { error: 'busy' }), /try again shortly/);
   assert.equal(sendErrorText(400, { error: 'weird' }), 'weird (HTTP 400)');
   assert.equal(sendErrorText(500, { error: 'constructor' }), 'constructor (HTTP 500)', 'no word from the prototype');
   assert.equal(sendErrorText(0, 'no answer in time'), 'no answer in time');

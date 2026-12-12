@@ -163,6 +163,12 @@ func chatRefusal(err error) (int, string) {
 		return http.StatusBadRequest, "bad-request"
 	case http.StatusForbidden:
 		return http.StatusForbidden, "not-allowed"
+	case http.StatusTooManyRequests:
+		switch ce.Word {
+		case "rate", "busy":
+			return http.StatusTooManyRequests, ce.Word
+		}
+		return http.StatusTooManyRequests, "rate"
 	case http.StatusConflict:
 		switch ce.Word {
 		case "key-reused":

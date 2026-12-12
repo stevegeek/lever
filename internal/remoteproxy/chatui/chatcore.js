@@ -96,6 +96,8 @@ const SEND_WORDS = {
   'not-allowed': 'you may not message this agent',
   forbidden: 'you may not message this agent',
   'too-long': 'the message is too long',
+  rate: 'you have sent too many messages this hour; wait a while',
+  busy: 'the agent has too many of your messages waiting; try again shortly',
   'bad-request': 'the message was not understood',
   unavailable: 'the chat is unavailable right now',
   origin: 'the request did not come from this page',

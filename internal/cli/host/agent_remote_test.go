@@ -46,6 +46,9 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory 8GiB --obtain web.search,github.* PR": {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
 		"spawn session PR --obtain web.search":                        {verb: "spawn", template: "session", label: "PR --obtain web.search"},
 		"fetch s-abc234":                                              {verb: "fetch", name: "s-abc234"},
+		"usage":                                                       {verb: "usage"},
+		"usage --since 30d":                                           {verb: "usage", since: "30d"},
+		"usage --since 2026-12-01":                                    {verb: "usage", since: "2026-12-01"},
 	}
 	for line, want := range ok {
 		got, err := parseRemoteVerb(line)
@@ -64,6 +67,7 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --obtain", "spawn session --obtain web", "spawn session --obtain web.search,", "spawn session --obtain=web.search",
 		"spawn session --obtain ../x.y",
 		"fetch", "fetch s-abc234 results", "fetch ../x", "fetch S-ABC",
+		"usage --since", "usage --since 7 days", "usage --since=7d", "usage s-abc234", "usage --since ../x",
 		"destroy", "destroy s-abc234 --force", "destroy s-abc234 --stop --stop", "destroy --stop s-abc234", "destroy S-ABC",
 		"destroy s-abc234 --no-backup",
 		"suspend", "suspend a b", "resume -x", "stop s-abc234", "list --all", "list x",

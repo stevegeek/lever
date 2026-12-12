@@ -20,6 +20,7 @@ import (
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/usageledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -67,9 +68,12 @@ var remoteNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // remoteGrantRE is one --obtain entry: a tool name, a dot, an operation.
 var remoteGrantRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.[A-Za-z0-9_*:/-]{1,64}$`)
 
+// remoteSinceRE is usage's --since: a duration, a UTC day or today.
+var remoteSinceRE = regexp.MustCompile(`^([0-9]{1,4}[dh]|[0-9]{4}-[0-9]{2}-[0-9]{2}|today)$`)
+
 // remoteGrammar is the whole grammar, for refusals.
 const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
-	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout)"
+	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | usage [--since WHEN]"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
 // text per reason, since the broker's own text is written for the operator
@@ -127,6 +131,7 @@ type remoteVerb struct {
 	obtain   []string // spawn; nil for the template's whole obtain
 	name     string   // destroy, suspend, resume, restore, archive-delete
 	stop     bool     // destroy
+	since    string   // usage; "" for the last 7 days
 }
 
 // parseRemoteVerb parses the caller's command line. Words are separated by
@@ -214,6 +219,13 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			return remoteVerb{}, err
 		}
 		v.name = w[1]
+	case v.verb == "usage" && (len(w) == 1 || len(w) == 3 && w[1] == "--since"):
+		if len(w) == 3 {
+			if !remoteSinceRE.MatchString(w[2]) {
+				return remoteVerb{}, fmt.Errorf("--since %q is not a duration (7d, 24h), a date (2026-12-01) or today", w[2])
+			}
+			v.since = w[2]
+		}
 	case v.verb == "fetch" && len(w) == 2:
 		if err := name("agent", w[1]); err != nil {
 			return remoteVerb{}, err
@@ -292,6 +304,15 @@ type remoteTemplate struct {
 	// MemoryDefault is used without --memory.
 	MemorySizes   []string `json:"memory_sizes,omitempty"`
 	MemoryDefault string   `json:"memory_default,omitempty"`
+}
+
+// remoteUsage is `usage`: the caller's own agents' token use, by agent.
+type remoteUsage struct {
+	OK     bool               `json:"ok"`
+	Since  time.Time          `json:"since"`
+	Until  time.Time          `json:"until"`
+	Total  usageledger.Totals `json:"total"`
+	Agents []usageledger.Row  `json:"agents"`
 }
 
 // remoteArchives is `archives`: the caller's own destroyed agents that left
@@ -569,6 +590,50 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			return err
 		}
 		res.OK, res.Freed = true, resp.Freed
+	case "usage":
+		// The tokens the caller's own agents used, live or destroyed, by
+		// agent, from the broker's usage ledger (calls through /llm).
+		if inside, _, _ := stateInTree(app, st); inside {
+			return fail(errors.New("lever records no token usage on this instance"), "", 1)
+		}
+		var all broker.AgentListResponse
+		if err := operatorGet(ctx, sock, broker.PathOperatorAgentList+"?all=1&registry=1", &all); err != nil {
+			return brokerFail(err, broker.PathOperatorAgentList)
+		}
+		mine := map[string]bool{}
+		for _, a := range all.Agents {
+			if a.CreatedBy == by && slices.Contains(templates, a.Template) {
+				mine[a.Name] = true
+			}
+		}
+		now := time.Now()
+		lo, err := parseUsageTime(cmp.Or(v.since, "7d"), now, false)
+		if err != nil {
+			return fail(fmt.Errorf("--since: %w", err), broker.ReasonBadRequest, exitWorkerRefused)
+		}
+		s, err := usageledger.Summarize(st.UsageLedger(), lo, now, []string{"agent"})
+		if err != nil {
+			return fail(errors.New("the usage ledger could not be read"), "", 1)
+		}
+		out := remoteUsage{OK: true, Since: s.Since, Until: s.Until, Agents: []usageledger.Row{}}
+		for _, r := range s.Rows {
+			if !mine[r.Agent] {
+				continue
+			}
+			out.Agents = append(out.Agents, r)
+			t := &out.Total
+			t.Calls += r.Calls
+			t.ErrorCalls += r.ErrorCalls
+			t.Incomplete += r.Incomplete
+			t.Input += r.Input
+			t.Output += r.Output
+			t.CacheRead += r.CacheRead
+			t.CacheWrite += r.CacheWrite
+			t.CacheWrite1h += r.CacheWrite1h
+			t.WebSearches += r.WebSearches
+		}
+		printJSONLine(cmd, out)
+		return nil
 	case "fetch":
 		// Live or destroyed, an agent the caller spawned from a template it
 		// may still use; the broker checks the spawner again.

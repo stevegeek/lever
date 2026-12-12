@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httputil"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/internal/state"
 )
 
 // llmProxyHandler verifies an llm capability token, swaps it for the real
@@ -22,7 +24,11 @@ func (b *Broker) llmProxyHandler() http.Handler {
 		// NEVER forward the capability token upstream.
 		pr.Out.Header.Del("Authorization")
 		pr.Out.Header.Del("x-api-key")
-		pr.Out.Header.Set("x-api-key", string(b.apiKey))
+		if tok, ok := pr.In.Context().Value(oauthTokenKey{}).(string); ok {
+			oauthHeaders(pr.Out.Header, pr.In.Header, tok)
+		} else {
+			pr.Out.Header.Set("x-api-key", string(b.apiKey))
+		}
 		if pr.Out.Header.Get("anthropic-version") == "" {
 			pr.Out.Header.Set("anthropic-version", "2023-06-01")
 		}
@@ -36,6 +42,9 @@ func (b *Broker) llmProxyHandler() http.Handler {
 	rp.ModifyResponse = func(resp *http.Response) error {
 		resp.Header.Del("WWW-Authenticate")
 		resp.Header.Del("x-api-key")
+		if b.oauthFile != "" {
+			keepOAuthResponseHeaders(resp.Header)
+		}
 		b.usage.meter(resp)
 		return nil
 	}
@@ -81,6 +90,15 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			b.audit("llm", caller, "deny", "path not allowlisted: "+r.Method+" "+r.URL.EscapedPath(), "id", tokID)
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
+		}
+		if b.oauthFile != "" {
+			tok, err := state.ReadRequiredSecret(b.oauthFile, "oauth_token_file")
+			if err != nil || tok == "" {
+				b.audit("llm", caller, "error", "oauth_token_file unreadable or empty", "id", tokID)
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), oauthTokenKey{}, tok))
 		}
 		b.audit("llm", caller, "allow", "", "id", tokID)
 		rp.ServeHTTP(w, b.usage.withCall(r, caller))
@@ -136,4 +154,57 @@ func bearerToken(r *http.Request) ([]byte, bool) {
 		return nil, false
 	}
 	return raw, true
+}
+
+// oauthTokenKey carries the subscription token from the handler, which read
+// it, to the proxy's Rewrite.
+type oauthTokenKey struct{}
+
+// oauthBeta is the beta the Messages API requires with a subscription OAuth
+// token.
+const oauthBeta = "oauth-2025-04-20"
+
+// oauthRequestHeaders are the only request headers sent upstream with the
+// subscription token: whatever else the agent sets stays here.
+var oauthRequestHeaders = []string{"Anthropic-Beta", "Anthropic-Version", "Content-Type", "Accept", "User-Agent", "X-App"}
+
+// oauthHeaders rebuilds out from in's allowlisted headers, with the token as
+// the bearer and the OAuth beta added to the agent's own betas.
+func oauthHeaders(out, in http.Header, tok string) {
+	for k := range out {
+		delete(out, k)
+	}
+	for _, k := range oauthRequestHeaders {
+		if v := in.Values(k); len(v) > 0 {
+			out[k] = append([]string(nil), v...)
+		}
+	}
+	out.Set("Authorization", "Bearer "+tok)
+	betas := []string{}
+	for _, v := range out.Values("Anthropic-Beta") {
+		for _, b := range strings.Split(v, ",") {
+			if b = strings.TrimSpace(b); b != "" && b != oauthBeta {
+				betas = append(betas, b)
+			}
+		}
+	}
+	out.Set("Anthropic-Beta", strings.Join(append(betas, oauthBeta), ","))
+	if out.Get("Anthropic-Version") == "" {
+		out.Set("Anthropic-Version", "2023-06-01")
+	}
+}
+
+// keepOAuthResponseHeaders drops every response header but the ones Claude
+// Code reads: no cookie or account detail of the subscription reaches the
+// jail.
+func keepOAuthResponseHeaders(h http.Header) {
+	for k := range h {
+		ck := http.CanonicalHeaderKey(k)
+		switch {
+		case ck == "Content-Type", ck == "Content-Length", ck == "Request-Id", ck == "Retry-After", ck == "X-Should-Retry",
+			strings.HasPrefix(ck, "Anthropic-"):
+		default:
+			delete(h, k)
+		}
+	}
 }

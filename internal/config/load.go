@@ -224,6 +224,7 @@ func LoadNoHostChecks(path string) (*App, error) {
 	// Host secrets are not confined to the root: they should live outside
 	// it, and checkHostPathsOutsideTree refuses them in the tree.
 	app.Broker.APIKeyFile = resolvePath(app.Broker.APIKeyFile, app.dir)
+	app.Broker.OAuthTokenFile = resolvePath(app.Broker.OAuthTokenFile, app.dir)
 	app.Operator.SigningKey = resolvePath(app.Operator.SigningKey, app.dir)
 	app.injectLLMGrants()
 	app.markServiceHostTools()

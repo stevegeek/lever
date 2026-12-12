@@ -86,7 +86,7 @@ func (b *Broker) JailHandler() http.Handler {
 		}
 		mux.Handle("/mcp/"+name+"/", withBodyDeadline(b.timeouts.Body, handler))
 	}
-	if b.apiKey != nil {
+	if b.apiKey != nil || b.oauthFile != "" {
 		mux.Handle("/llm/", http.StripPrefix("/llm", withBodyDeadline(b.timeouts.Body, b.llmProxyHandler())))
 	}
 	return b.supersededGate(mux)

@@ -355,6 +355,8 @@ What the key may do:
   restore goes into the old agent's template, counts as a spawn (the same caps, rate limits and
   memory budget) and is recorded as the key's; it keeps the old label unless one is given;
 - fetch the results of only the agents it spawned, live or destroyed, from a template still listed;
+- read the token usage (`usage [--since 7d]`) of only the agents it spawned, from a template still
+  listed: what the usage ledger recorded for their calls through `/llm`, by agent;
 - run at most 4 commands at once, each for at most 10 minutes.
 
 The key works through the broker's operator socket, on the host. Within those bounds it acts with

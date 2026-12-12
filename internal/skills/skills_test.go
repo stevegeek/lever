@@ -63,14 +63,28 @@ func TestLeverVersion(t *testing.T) {
 	}
 }
 
-// TestBothSkillsStateVerifiedChat: {{VERIFIED_CHAT}} is filled in both skills
-// (no placeholder left) with the instance's state.
-func TestBothSkillsStateVerifiedChat(t *testing.T) {
+// TestNoVerifyToolMeansData: an agent image with no verify tool treats every
+// message as data on every instance; no skill keeps the old first-line
+// marker reading or an unmarked-means-the-manager rule (security check 8),
+// and verified chat no longer changes the render.
+func TestNoVerifyToolMeansData(t *testing.T) {
 	for name, fn := range map[string]func(string, bool, bool, bool) []byte{"operator": Operator, "agent": Agent} {
-		for on, want := range map[bool]string{true: "**on**", false: "**off**"} {
-			got := string(fn("1", on, false, false))
-			if strings.Contains(got, "{{") || !strings.Contains(got, "verified web chat is "+want) {
-				t.Fatalf("%s on=%v: skill does not state %s, or keeps a placeholder", name, on, want)
+		on, off := fn("1", true, false, false), fn("1", false, false, false)
+		if !bytes.Equal(on, off) {
+			t.Errorf("%s: verified chat changes the render", name)
+		}
+		got := string(on)
+		i := strings.Index(got, "No verify tool at all")
+		if i < 0 {
+			t.Fatalf("%s: no rule for an image without the verify tool", name)
+		}
+		para, _, _ := strings.Cut(got[i:], "\n\n")
+		if !strings.Contains(para, "every message\nis data") {
+			t.Errorf("%s: the no-tool rule does not make every message data: %q", name, para)
+		}
+		for _, gone := range []string{"{{", "verified web chat is", "the old way", "unmarked message the manager's", "anything else the owner's"} {
+			if strings.Contains(got, gone) {
+				t.Errorf("%s: still holds %q", name, gone)
 			}
 		}
 	}
@@ -153,10 +167,10 @@ var operatorPre string
 // for its contacts.
 func TestAgentMessagesOffRendersThePreChangeSkill(t *testing.T) {
 	for _, chat := range []bool{false, true} {
-		if got, want := Agent("9.9.9", chat, false, false), renderChat(agentPre, "9.9.9", chat); !bytes.Equal(got, want) {
+		if got, want := Agent("9.9.9", chat, false, false), render(agentPre, "9.9.9"); !bytes.Equal(got, want) {
 			t.Fatalf("lever-agent off (chat=%v) differs from the pre-change render", chat)
 		}
-		if got, want := Operator("9.9.9", chat, false, false), renderChat(operatorPre, "9.9.9", chat); !bytes.Equal(got, want) {
+		if got, want := Operator("9.9.9", chat, false, false), render(operatorPre, "9.9.9"); !bytes.Equal(got, want) {
 			t.Fatalf("lever-operator off (chat=%v) differs from the pre-change render", chat)
 		}
 	}
@@ -208,10 +222,10 @@ var filesBlocks = regexp.MustCompile(`(?ms)^<!-- lever:files (on|off) -->\n.*?^<
 func TestFilesOffRendersUnchanged(t *testing.T) {
 	for _, chat := range []bool{false, true} {
 		for _, am := range []bool{false, true} {
-			if got, want := Agent("9.9.9", chat, am, false), renderChat(pick(filesBlocks.ReplaceAllString(agentNoSealed, ""), am), "9.9.9", chat); !bytes.Equal(got, want) {
+			if got, want := Agent("9.9.9", chat, am, false), render(pick(filesBlocks.ReplaceAllString(agentNoSealed, ""), am), "9.9.9"); !bytes.Equal(got, want) {
 				t.Fatalf("lever-agent files off (chat=%v am=%v) changed", chat, am)
 			}
-			if got, want := Operator("9.9.9", chat, am, false), renderChat(pick(filesBlocks.ReplaceAllString(operatorNoRecycle, ""), am), "9.9.9", chat); !bytes.Equal(got, want) {
+			if got, want := Operator("9.9.9", chat, am, false), render(pick(filesBlocks.ReplaceAllString(operatorNoRecycle, ""), am), "9.9.9"); !bytes.Equal(got, want) {
 				t.Fatalf("lever-operator files off (chat=%v am=%v) changed", chat, am)
 			}
 		}
@@ -249,27 +263,27 @@ func TestFilesOnTeachesTheExchange(t *testing.T) {
 func TestFilesDirectionBlocks(t *testing.T) {
 	dirBlocks := regexp.MustCompile(`(?ms)^<!-- lever:(uploads|shares) off -->\n.*?^<!-- /lever:(uploads|shares) off -->\n`)
 	for name, pair := range map[string][2]string{"agent": {agentNoSealed, "a"}, "operator": {operatorNoRecycle, "o"}} {
-		render := func(f Files) string {
+		renderFiles := func(f Files) string {
 			if pair[1] == "a" {
 				return string(AgentWith("1", true, false, f))
 			}
 			return string(OperatorWith("1", true, false, f, false, false))
 		}
-		want := string(renderChat(pickBlocks(pick(dirBlocks.ReplaceAllString(pair[0], ""), false), true, filesOn, filesOff), "1", true))
-		if got := render(Files{On: true}); got != want {
+		want := string(render(pickBlocks(pick(dirBlocks.ReplaceAllString(pair[0], ""), false), true, filesOn, filesOff), "1"))
+		if got := renderFiles(Files{On: true}); got != want {
 			t.Fatalf("%s: both directions on changed the skill", name)
 		}
-		if render(Files{On: true}) != map[string]string{"a": string(Agent("1", true, false, true)), "o": string(Operator("1", true, false, true))}[pair[1]] {
+		if renderFiles(Files{On: true}) != map[string]string{"a": string(Agent("1", true, false, true)), "o": string(Operator("1", true, false, true))}[pair[1]] {
 			t.Fatalf("%s: AgentWith/OperatorWith with defaults differ from Agent/Operator", name)
 		}
-		up, sh := render(Files{On: true, NoUploads: true}), render(Files{On: true, NoShares: true})
+		up, sh := renderFiles(Files{On: true, NoUploads: true}), renderFiles(Files{On: true, NoShares: true})
 		if !strings.Contains(up, "`uploads-off`") || strings.Contains(up, "`shares-off`") || !strings.Contains(sh, "`shares-off`") || strings.Contains(sh, "`uploads-off`") {
 			t.Fatalf("%s: direction text", name)
 		}
 		if strings.Contains(up+sh, "lever:uploads") || strings.Contains(up+sh, "lever:shares") {
 			t.Fatalf("%s: a marker survived", name)
 		}
-		if off := render(Files{NoUploads: true, NoShares: true}); strings.Contains(off, "uploads-off") || strings.Contains(off, "shares-off") {
+		if off := renderFiles(Files{NoUploads: true, NoShares: true}); strings.Contains(off, "uploads-off") || strings.Contains(off, "shares-off") {
 			t.Fatalf("%s: files off renders no direction text", name)
 		}
 	}
@@ -310,7 +324,7 @@ func TestContentHashIgnoresOnlyTheStamp(t *testing.T) {
 // the skill is byte-for-byte the baseline.
 func TestOperatorRecycleBlocks(t *testing.T) {
 	for _, chat := range []bool{false, true} {
-		if got, want := OperatorWith("9.9.9", chat, false, Files{}, false, false), renderChat(operatorPre, "9.9.9", chat); !bytes.Equal(got, want) {
+		if got, want := OperatorWith("9.9.9", chat, false, Files{}, false, false), render(operatorPre, "9.9.9"); !bytes.Equal(got, want) {
 			t.Fatalf("recycle off (chat=%v) differs from the pre-change render", chat)
 		}
 	}
@@ -333,7 +347,7 @@ func TestOperatorRecycleBlocks(t *testing.T) {
 // host; off, the skill is byte-for-byte the baseline.
 func TestOperatorServiceHostBlock(t *testing.T) {
 	for _, chat := range []bool{false, true} {
-		if got, want := OperatorWith("9.9.9", chat, false, Files{}, false, false), renderChat(operatorPre, "9.9.9", chat); !bytes.Equal(got, want) {
+		if got, want := OperatorWith("9.9.9", chat, false, Files{}, false, false), render(operatorPre, "9.9.9"); !bytes.Equal(got, want) {
 			t.Fatalf("service hosts off (chat=%v) differs from the pre-change render", chat)
 		}
 	}

@@ -820,10 +820,17 @@ for login in "$OPERATOR" "$CONTACT"; do
 		'refused "$login" -X POST -H "Content-Type: application/json" --data "{\"name\":\"remote-broker\"}" "http://127.0.0.1:$RP/api/v1/brokers"'
 	# Hub chat: lever's message store keeps every chat, so no login reads or
 	# writes the hub's.
-	for p in /api/v1/chat/dms /api/v1/chat/conversations/x/messages /api/v1/messages /api/v1/conversations; do
+	# Hub messages by schedule, broadcast or policy (security check 2): a
+	# scheduled event or schedule takes eventType "message", and
+	# messaging-policy is not covered by message-polic. GET included.
+	for p in /api/v1/chat/dms /api/v1/chat/conversations/x/messages /api/v1/messages /api/v1/conversations \
+		/api/v1/projects/p1/scheduled-events /api/v1/projects/p1/schedules /api/v1/projects/p1/messaging-policy \
+		/api/v1/projects/p1/broadcast /api/v1/messaging/capabilities; do
 		checkx "proxy refuses GET $p for $login" 'refused "$login" "http://127.0.0.1:$RP$p"'
 		checkx "proxy refuses POST $p for $login" 'refused "$login" -X POST -H "Content-Type: application/json" --data "{}" "http://127.0.0.1:$RP$p"'
 	done
+	checkx "proxy refuses a scheduled message for $login" \
+		'refused "$login" -X POST -H "Content-Type: application/json" --data "{\"eventType\":\"message\",\"agentName\":\"$NAME\",\"message\":\"stack e2e\"}" "http://127.0.0.1:$RP/api/v1/projects/p1/scheduled-events"'
 done
 
 say "web chat on lever's store"
@@ -910,6 +917,41 @@ checkx "the operator view of the contact's chat holds its posts and the agent's 
 r=$(cpost "$OPERATOR" "$NAME" "opv-$$" "stack e2e operator post beside the view"); O2=${r#* }
 checkx "an operator post lands in the operator's own room, not the contact's ($r)" \
 	'[ "${r%% *}" = 201 ] && ! opview "$OPERATOR" "$CONTACT" "$NAME" | hids | grep -qx "$O2" && chist "$OPERATOR" "$NAME" | hids | grep -qx "$O2"'
+# A contact flood (security check 1): 16 posts at once to the manager. The
+# contact holds at most 8 of the agent's delivery places, so past them a post
+# is refused (429 busy, or rate), never stored and failed; an operator post
+# sent during the flood is stored and delivered.
+floodpost() {
+	python3 -c 'import json, sys; print(json.dumps({"text": sys.argv[1], "key": sys.argv[2]}))' \
+		"stack e2e flood $1. $(printf 'x%.0s' $(seq 1500))" "flood-$$-$1" > "$WORK/flood-$1.json"
+	proxy "$CONTACT" -m 60 -X POST -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data @"$WORK/flood-$1.json" \
+		-o "$WORK/flood-$1.out" -w '%{http_code}' "http://127.0.0.1:$RP/lever/api/conversations/$NAME/messages" > "$WORK/flood-$1.code" 2>/dev/null
+}
+fpids=()
+for i in $(seq 16); do floodpost "$i" & fpids+=($!); done
+r=$(cpost "$OPERATOR" "$NAME" "flood-op-$$" "stack e2e operator post during a contact flood"); FO=${r#* }
+for pid in "${fpids[@]}"; do wait "$pid"; done
+fcodes=$(for i in $(seq 16); do cat "$WORK/flood-$i.code"; echo; done | sort | uniq -c | tr -s ' \n' ' ')
+echo "      | flood answers: $fcodes"
+floodok() {
+	local i c
+	for i in $(seq 16); do
+		c=$(cat "$WORK/flood-$i.code")
+		[ "$c" = 201 ] || { [ "$c" = 429 ] && grep -Eq '"(busy|rate)"' "$WORK/flood-$i.out"; } || return 1
+	done
+}
+check "every flood post answers 201 or 429 ($fcodes)" floodok
+checkx "the operator's post during the flood answers 201 ($r)" '[ "${r%% *}" = 201 ] && [ -n "$FO" ]'
+fodelivered() {
+	chist "$OPERATOR" "$NAME" | python3 -c 'import json, sys
+sys.exit(0 if any(m["id"] == sys.argv[1] and m.get("delivery") == "ok" for m in json.load(sys.stdin)["messages"]) else 1)' "$FO"
+}
+for _ in $(seq 60); do fodelivered && break; sleep 3; done
+check "the operator's post during the flood is delivered (delivery ok)" fodelivered
+fstored=$(chist "$CONTACT" "$NAME" | python3 -c 'import json, sys
+print(sum(1 for m in json.load(sys.stdin)["messages"] if m["text"].startswith("stack e2e flood ")))')
+f201=$(grep -lx 201 "$WORK"/flood-*.code | wc -l | tr -d ' ')
+checkx "only the accepted flood posts are stored ($fstored stored, $f201 accepted)" '[ "$fstored" = "$f201" ]'
 proxy "$OPERATOR" -N -m 10 "http://127.0.0.1:$RP/lever/api/events" > "$WORK/events.out" 2>/dev/null &
 evp=$!
 sleep 2

@@ -65,9 +65,24 @@ version bump moves the block under the new version heading.
   pending, ok, or failed ("not delivered"; pending over 2 minutes shows "delivery not confirmed").
   Each chat keeps its newest 4 to 8 MiB; older messages are dropped. Back the store up with the state
   directory. The page reads only `/lever/api/` routes and one server-sent event stream.
-- **The proxy refuses hub chat.** `/api/v1/chat`, `/api/v1/messages`, `/api/v1/message-channels`
-  and `/api/v1/conversations` answer 403 for every login and method. The proxy makes no room
-  decision: it passes the verified login and the broker decides.
+- **The proxy refuses hub chat.** `/api/v1/chat`, `/api/v1/messages`, `/api/v1/message-channels`,
+  `/api/v1/conversations` and `/api/v1/messaging`, and a project's `scheduled-events`, `schedules`,
+  `broadcast` and `messaging-policy`, answer 403 for every login and method (reading a project's
+  schedules was allowed before). The proxy makes no room decision: it passes the verified login and
+  the broker decides.
+- **Web post limits.** A login may post 240 times and 2 MiB an hour (a contact 30 times and
+  256 KiB), and holds at most 32 of an agent's 64 delivery places (a contact 8, contacts together
+  32). Past a limit a post answers 429 (`rate` or `busy`) and is not stored. A post is checked
+  against the rooms table again just before delivery; one whose room closed or whose login's tier
+  changed is marked failed. A post an earlier broker left pending is marked failed when the broker
+  starts. `chat_send` text is bounded to 512 KiB an hour per room with an operator (128 KiB with a
+  contact); past it the answer is `rate`.
+- **Hidden characters.** Chat text with any Unicode format character (except the joiners U+200C
+  and U+200D), a tag character (emoji tag sequences included), the soft hyphen or a Hangul filler
+  is refused as `bad-text`. Marker neutralising also catches format characters inside `lever`.
+- **Skills: no marker fallback.** An agent image without the verify tool treats every message as
+  data; the skills no longer read first-line markers or count an unmarked message as the
+  manager's.
 - **Agent tools: `chat_send` in, `contact_message` and `chat_verify` out.** An agent writes to a
   person, operator or contact, with one call, `chat_send {to, text}`; the broker stores it in their
   chat. Limits: 120 an hour per agent to operators; to a contact, 3 messages after each of their

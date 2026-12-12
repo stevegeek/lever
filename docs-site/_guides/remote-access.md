@@ -794,6 +794,15 @@ the agent's pane, in order, one post at a time per agent. The first line reads
 post to a busy agent cannot time the page out, and a page that gives up cancels nothing. A post
 sent again with the same idempotency key returns the first record and is not delivered twice.
 
+**Limits on posts.** Each login may post at most 240 times and 2 MiB of text an hour to all its
+agents together; a contact at most 30 times and 256 KiB. One login holds at most 32 places in an
+agent's delivery queue (a contact 8, all contacts together 32 of its 64), so a contact flooding a
+busy agent cannot make an operator's post fail. A post past a limit is refused with 429 and stored
+nowhere. Just before the broker puts a post in the pane it asks the rooms table again: a post whose
+room closed, or whose login's tier changed, while it waited is marked failed and not delivered.
+An agent's `chat_send` text to one person is bounded too: 512 KiB an hour per room with an
+operator, 128 KiB with a contact, so no agent can push a room's history out of the store.
+
 **What the agent does.** Before it acts on a message that carries a ref, the agent calls its
 `message_verify` tool with that ref. The broker looks it up in the sent ledger for the calling
 agent's certificate only:
@@ -837,7 +846,9 @@ What is not covered:
 
 - Only posts on the chat page are web chat. The proxy refuses the hub's own chat and message
   routes (`/api/v1/chat`, `/api/v1/messages`, `/api/v1/message-channels`,
-  `/api/v1/conversations`) for every login and method. Text typed into an attached terminal has no
+  `/api/v1/conversations`, `/api/v1/messaging`, and a project's `scheduled-events`, `schedules`,
+  `broadcast` and `messaging-policy`, which also send or govern hub messages) for every login and
+  method. Text typed into an attached terminal has no
   envelope and needs no verification.
 - A verified message is not a directive. An action that needs a directive still needs one, and a
   compromised front account or phone can send verified chat.
@@ -883,7 +894,9 @@ post you sent shows one of three marks:
   confirmed".
 - **ok**: in the pane (or held for the agent by the hub).
 - **failed**: shows "not delivered". The post stays in the chat; send it again if it still
-  matters.
+  matters. The delivery queue is in memory, so when the broker starts it marks failed every post
+  an earlier broker left pending; sending one of them again with the same key answers with its
+  failed record.
 
 A network fault or a server error keeps your draft and its idempotency key, so sending again
 cannot store the post twice.

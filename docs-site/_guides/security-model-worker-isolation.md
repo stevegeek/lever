@@ -825,5 +825,13 @@ same room. The proxy refuses the hub's own chat and message routes for every log
 `scion message` around the broker. Sent to a person, it reaches no one: no page reads hub chat. Sent
 to an agent, it arrives with no ref, so `message_verify` answers `none` and the skill treats it as
 data. Sealed agents run in scion's message mode `owner`, which the hub enforces. Rooms bind what the
-broker carries; they are not yet a network boundary between unsealed agents. This holds until
-lever stops using the hub for delivery.
+broker carries; they are not yet a network boundary between unsealed agents. Hub
+`scion message` between unsealed agents stays open until stage 3 of the scion removal (T2010),
+when lever stops using the hub for delivery.
+
+**Residual: the hub terminal.** An operator login can still type into an agent through the hub's
+terminal (its pty) and its exec route, around the broker and the sent ledger, until stage 4 of the
+scion removal. Such text has no ref, so `message_verify` answers `none`; in the manager's own
+terminal the skill takes it as the operator at the keyboard. This is accepted: operators are
+trusted, a contact's hub role has no `agent.attach`, and the proxy refuses the hub's message,
+chat, broadcast, schedule and messaging-policy routes for every login.

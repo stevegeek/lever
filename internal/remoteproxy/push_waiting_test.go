@@ -19,7 +19,7 @@ type waitingEnv struct {
 
 func newWaitingEnv(t *testing.T) *waitingEnv {
 	t.Helper()
-	e := &waitingEnv{triggerEnv: newTriggerEnv(t, nil)}
+	e := &waitingEnv{triggerEnv: newTriggerEnv(t)}
 	e.g.cfg.Spawned = func(context.Context) ([]SpawnedAgent, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()

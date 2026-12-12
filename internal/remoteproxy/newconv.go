@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
 // The new conversation route: POST /lever/api/new-conversation asks lever
@@ -132,7 +132,7 @@ func (g *gate) serveNewConversation(w http.ResponseWriter, r *http.Request, line
 		refuse(http.StatusForbidden, "origin", nil)
 		return
 	}
-	if v.tier != chatledger.TierOperator {
+	if v.tier != config.TierOperator {
 		refuse(http.StatusForbidden, "not-allowed", nil)
 		return
 	}

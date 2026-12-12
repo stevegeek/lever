@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
 // The recent-activity route: POST /lever/api/agents/<name>/activity answers
@@ -151,7 +151,7 @@ func (g *gate) serveActivity(w http.ResponseWriter, r *http.Request, line *Audit
 	}
 	// One answer for a contact, a hidden agent and a name that does not
 	// exist.
-	if v.tier != chatledger.TierOperator || !v.mayMessage(name) {
+	if v.tier != config.TierOperator || !v.mayMessage(name) {
 		refuse(http.StatusForbidden, "not-allowed", nil)
 		return
 	}

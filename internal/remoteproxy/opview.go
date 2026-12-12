@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
 // The operator's read-only view of contact conversations.
@@ -100,7 +100,7 @@ func (g *gate) contactUser(login string) (string, bool) {
 }
 
 func (g *gate) serveOperatorView(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer) {
-	if v.tier != chatledger.TierOperator {
+	if v.tier != config.TierOperator {
 		g.deny(w, line, http.StatusForbidden, DecisionDenyContact, "a contact may only chat with its agents")
 		return
 	}
@@ -244,6 +244,31 @@ func historyQuery(q url.Values) (string, bool) {
 	return out.Encode(), true
 }
 
+type historyRow struct {
+	ID        string `json:"id"`
+	Sender    string `json:"sender"`
+	SenderID  string `json:"senderId"`
+	Type      string `json:"type"`
+	Msg       string `json:"msg"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// maxHistoryAnswer: 200 rows of 16000 characters, JSON-escaped.
+const maxHistoryAnswer = 32 << 20
+
+// agentRow: every row but the contact's own and a hub line. A hub line is a
+// system or state type that neither names an agent sender nor carries the DM
+// agent's id; the hub stamps both from the agent's token, so an agent cannot
+// write one.
+func agentRow(m historyRow, uid, agentID string) bool {
+	if m.SenderID == uid && uid != "" && strings.HasPrefix(m.Sender, "user:") {
+		return false
+	}
+	hubLine := (m.Type == "system" || m.Type == "state-change") && !strings.HasPrefix(m.Sender, "agent:") &&
+		m.SenderID != agentID && m.SenderID != ""
+	return !hubLine
+}
+
 // rowFrom: "system" is a line no agent can write (agentRow).
 func rowFrom(m historyRow, uid, agentID string) string {
 	if agentRow(m, uid, agentID) {
@@ -363,10 +388,8 @@ func (g *gate) staleBinding(ctx context.Context, cookie, uid string) bool {
 	return err == nil && id != uid
 }
 
-// viewRows asks the broker with a peek: the operator's read binds no record,
-// so which of two same-text messages a record shows is decided by the
-// contact's reads alone. An unreadable row reads as an agent row with no
-// text, as in filterHistory.
+// viewRows reduces the hub's page to text rows. An unreadable row reads as
+// an agent row with no text.
 func (g *gate) viewRows(ctx context.Context, contact, agent, agentID, uid string, body []byte) (viewAnswer, bool) {
 	var doc struct {
 		Messages   []json.RawMessage `json:"messages"`
@@ -382,27 +405,9 @@ func (g *gate) viewRows(ctx context.Context, contact, agent, agentID, uid string
 		}
 	}
 	ans := viewAnswer{Messages: []viewRow{}, NextCursor: doc.NextCursor, Matched: true}
-	var shown map[string]bool // nil: every row is shown
-	pending := map[string]bool{}
-	if g.cfg.MatchAgentMessages != nil {
-		var peek func(ctx context.Context, contact, agent string, msgs []AgentMessage) (map[string]bool, error)
-		if g.cfg.PeekAgentMessages != nil {
-			peek = func(ctx context.Context, contact, agent string, msgs []AgentMessage) (map[string]bool, error) {
-				keep, p, err := g.cfg.PeekAgentMessages(ctx, contact, agent, msgs)
-				pending = p
-				return keep, err
-			}
-		}
-		keep, err := askAgentRows(ctx, peek, contact, agent, agentID, uid, rows)
-		if err != nil {
-			keep, pending, ans.Matched = map[string]bool{}, map[string]bool{}, false
-		}
-		shown = contactShown(rows, keep, uid, agentID)
-	}
 	for _, m := range rows {
-		p := shown != nil && shown[m.ID] && agentRow(m, uid, agentID) && pending[m.ID]
 		ans.Messages = append(ans.Messages, viewRow{ID: m.ID, From: rowFrom(m, uid, agentID), Text: m.Msg,
-			CreatedAt: m.CreatedAt, ShownToContact: (shown == nil || shown[m.ID]) && !p, Pending: p})
+			CreatedAt: m.CreatedAt, ShownToContact: true})
 	}
 	return ans, true
 }

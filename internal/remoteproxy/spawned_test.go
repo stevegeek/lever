@@ -161,30 +161,6 @@ func TestFilesNotOfferedForSpawnedAgents(t *testing.T) {
 	}
 }
 
-// Push targets and the activity route take a live spawned agent like a
-// worker.
-func TestPushTargetsIncludeSpawnedAgents(t *testing.T) {
-	hub := newPageHub(t)
-	g := NewHandler(spawnedConfig(t, hub, nil)).(*gate)
-	targets, err := g.pushTargets(context.Background(), chatOp, "u-op")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, tg := range targets {
-		got = append(got, tg.name)
-	}
-	if !slices.Contains(got, "s-abc234") || slices.Contains(got, "s-new222") {
-		t.Fatalf("%v", got)
-	}
-	ct, _ := g.pushTargets(context.Background(), "c@x", "u-c")
-	for _, tg := range ct {
-		if strings.HasPrefix(tg.name, "s-") {
-			t.Fatalf("a contact's push target %v", tg)
-		}
-	}
-}
-
 func TestWakeASpawnedAgent(t *testing.T) {
 	hub := newPageHub(t)
 	wr := &wakeRec{}

@@ -553,10 +553,13 @@ type App struct {
 	Workers []Worker    `yaml:"workers"`
 	// Templates are the shapes of agents spawned at runtime.
 	Templates []Template `yaml:"templates"`
-	Security  Security   `yaml:"security"`
-	Broker    Broker     `yaml:"broker"`
-	Operator  Operator   `yaml:"operator"`
-	Remote    Remote     `yaml:"remote"`
+	// Rooms are the configured rooms: agents in one room may message each
+	// other (see package rooms).
+	Rooms    []Room   `yaml:"rooms" json:",omitempty"`
+	Security Security `yaml:"security"`
+	Broker   Broker   `yaml:"broker"`
+	Operator Operator `yaml:"operator"`
+	Remote   Remote   `yaml:"remote"`
 	// SharedFolders are tree directories some agents mount at /shared/<name>.
 	SharedFolders []SharedFolder `yaml:"shared_folders"`
 	Disk          string         `yaml:"disk"`        // Lima guest disk size (e.g. "24GiB"); empty = backend default. Lima-only.

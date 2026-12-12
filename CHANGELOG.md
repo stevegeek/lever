@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-12
+
 ### Upgrade
 
 - **Jail ABI 24.** The `lever-agent` skill gains a block for sealed agents, and the scion client

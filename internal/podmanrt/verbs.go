@@ -16,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 // Timeouts of the podman commands the verbs run, each under the guest's
@@ -232,9 +233,10 @@ func (r *Runtime) checkStartable(rec Record) error {
 	if rec.LLMAuth == LLMAuthSubscription {
 		env = envFile(r.c, rec.Name)
 	}
-	// The model becomes claude's --model value in init: never a flag, never
-	// more than one line.
-	if strings.HasPrefix(rec.Model, "-") || strings.ContainsFunc(rec.Model, func(c rune) bool { return c < 0x20 || c == 0x7f }) || len(rec.Model) > 256 {
+	// The model becomes claude's --model value in init, which checks it
+	// with the same rule: a record that is saved never holds a model every
+	// start would refuse.
+	if rec.Model != "" && !wire.ValidModel(rec.Model) {
 		return fmt.Errorf("podmanrt: start %q: invalid model", rec.Name)
 	}
 	_, err := runArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace), env)
@@ -369,9 +371,12 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 		return err
 	}
 	mode := old.NextStart
+	// A new start clears the last run's reported activity: an old
+	// "completed" must not show until the new session's first hook.
 	rec, err := r.c.Store.Change(agent, func(rec *Record) error {
 		rec.Desired, rec.NextStart = DesiredRunning, NextContinue
 		rec.StartID, rec.StartedAt = sid, r.c.Now()
+		rec.Activity, rec.ActivityAt = "", time.Time{}
 		return nil
 	})
 	if err != nil {
@@ -381,6 +386,7 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 		_, rerr := r.c.Store.Change(agent, func(rec *Record) error {
 			rec.Desired, rec.NextStart = old.Desired, old.NextStart
 			rec.StartID, rec.StartedAt = old.StartID, old.StartedAt
+			rec.Activity, rec.ActivityAt = old.Activity, old.ActivityAt
 			return nil
 		})
 		return errors.Join(err, rerr)
@@ -388,10 +394,14 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 	return nil
 }
 
-// launch is one podman run of rec, whose record already holds this start's
-// id: the leftover rule, the guest-side workspace and home checks, the
-// staging, the run, the env file's removal and the post-start mount check.
-// On failure no container of this start is left.
+// launch is one start of rec, whose record already holds this start's id:
+// the leftover rule, the guest-side workspace and home checks, the staging,
+// then podman create, the env file's removal, podman init, the mount check
+// and podman start. The check reads the mounts of the initialized
+// container, whose first process exists but has run nothing of the image,
+// so a container whose mounts are not the planned ones is removed before
+// any program of the agent's runs. On failure no container of this start
+// is left.
 func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) error {
 	if err := r.clearLeftover(ctx, rec); err != nil {
 		return err
@@ -431,29 +441,41 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 			return err
 		}
 	}
-	res, runErr := r.podman(ctx, runTimeout, rec.Name, argv...)
+	// podman create reads the env file; nothing later does.
+	res, createErr := r.podman(ctx, runTimeout, rec.Name, argv...)
 	var envErr error
 	if envPath != "" {
 		envErr = jail.RemoveAgentEnv(cleanupCtx(ctx), r.c.Runner, rec.Name)
 	}
-	if runErr != nil {
-		return errors.Join(runErr, envErr, r.removeThisStart(cleanupCtx(ctx), rec))
+	if createErr != nil {
+		return errors.Join(createErr, envErr, r.removeThisStart(cleanupCtx(ctx), rec))
 	}
 	if envErr != nil {
-		return errors.Join(fmt.Errorf("podmanrt: the env file of %q could not be removed after the start; the container was removed: %w", rec.Name, envErr),
+		return errors.Join(fmt.Errorf("podmanrt: the env file of %q could not be removed after the create; the container was removed: %w", rec.Name, envErr),
 			r.removeThisStart(cleanupCtx(ctx), rec))
 	}
 	id := lastLine(res.Stdout)
 	if !containerIDRE.MatchString(id) {
 		row, err := r.containerByName(ctx, rec.Name)
 		if err != nil || !r.ours(row) || row.Labels[LabelStart] != rec.StartID {
-			return errors.Join(fmt.Errorf("podmanrt: podman run for %q printed no container id", rec.Name), r.removeThisStart(cleanupCtx(ctx), rec))
+			return errors.Join(fmt.Errorf("podmanrt: podman create for %q printed no container id", rec.Name), r.removeThisStart(cleanupCtx(ctx), rec))
 		}
 		id = row.ID
 	}
-	if err := r.checkLiveMounts(ctx, id, want); err != nil {
+	removeID := func(cause error) error {
 		_, rmErr := r.podman(cleanupCtx(ctx), forceRmTimeout, rec.Name, "rm", "--force", "--time", "10", id)
-		return errors.Join(err, rmErr)
+		return errors.Join(cause, rmErr)
+	}
+	// init makes the namespaces and the mounts, and leaves the container's
+	// first process waiting before it runs the entrypoint.
+	if _, err := r.podman(ctx, runTimeout, rec.Name, "init", id); err != nil {
+		return removeID(err)
+	}
+	if err := r.checkLiveMounts(ctx, id, want); err != nil {
+		return removeID(err)
+	}
+	if _, err := r.podman(ctx, runTimeout, rec.Name, "start", id); err != nil {
+		return removeID(err)
 	}
 	return nil
 }
@@ -624,12 +646,13 @@ func (r *Runtime) Record(agent string) (Record, bool, error) {
 	return r.c.Store.Get(agent)
 }
 
-// Adopt writes a record the scion migration built, with its instructions,
-// then takes the agent off the gate's unmoved list. It refuses an existing
-// record and a record that would start running: an adopted agent is
-// suspended or stopped until someone resumes it. It is not held by the
-// migration gate; it is the migration's own write. An agent whose last step
-// failed stays on the list, and the next migration finds it adopted.
+// Adopt writes a record the scion migration built, with its instructions.
+// It refuses an existing record and a record that would start running: an
+// adopted agent is suspended or stopped until someone resumes it. It is not
+// held by the migration gate; it is the migration's own write. The agent
+// stays on the gate's unmoved list: only ReleaseMigrated, after its hub
+// record's delete is confirmed, takes it off, so an agent whose hub record
+// (and with it its hub credentials) is still there never starts.
 func (r *Runtime) Adopt(rec Record, instructions string) error {
 	if rec.Kind == KindManager {
 		return fmt.Errorf("podmanrt: adopt %q: the manager is adopted with AdoptManager", rec.Name)
@@ -664,10 +687,7 @@ func (r *Runtime) adopt(rec Record, instructions string) error {
 	if err := r.writeInstructions(rec.Name, instructions); err != nil {
 		return errors.Join(err, r.c.Store.Remove(rec.Name))
 	}
-	return r.c.Store.Update(func(f *File) error {
-		f.Unmoved = slices.DeleteFunc(f.Unmoved, func(n string) bool { return n == rec.Name })
-		return nil
-	})
+	return nil
 }
 
 // prepareAdopt fills rec's defaults and checks it as Adopt writes it: a
@@ -720,7 +740,7 @@ func (r *Runtime) AdoptRecord(o agentrt.StartOpts, kind, desired, next string) (
 
 // reportableActivities are the activities an agent may report.
 var reportableActivities = []string{agentrt.ActivityIdle, agentrt.ActivityWorking,
-	agentrt.ActivityWaitingForInput, activityBlocked, agentrt.ActivityCompleted}
+	agentrt.ActivityWaitingForInput, agentrt.ActivityBlocked, agentrt.ActivityCompleted}
 
 // ReportActivity records agent's reported activity at at. It counts as
 // hearing from the agent, and writes the record only when the activity

@@ -173,8 +173,7 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 		return resp, err
 	}
 	if phase == "" {
-		resp.Gone, resp.Cursor = true, cur.encode()
-		return resp, nil
+		return b.lastEventsOrGone(spec, start, cur, resp)
 	}
 	// A podman agent's events are in the broker's event log, under its
 	// record id.
@@ -185,8 +184,7 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 			return resp, err
 		}
 		if id == "" {
-			resp.Gone, resp.Cursor = true, cur.encode()
-			return resp, nil
+			return b.lastEventsOrGone(spec, start, cur, resp)
 		}
 	} else if id, err = b.resolveAgentID(ctx, spec.Name); err != nil || id == "" {
 		return resp, fmt.Errorf("resolving the agent id: %s", errText(err))
@@ -194,14 +192,47 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 	if start {
 		*cur = eventsCursor{Agent: id}
 	} else if cur.Agent != id {
-		resp.Gone, resp.Cursor = true, cur.encode()
-		return resp, nil
+		return b.lastEventsOrGone(spec, start, cur, resp)
 	}
 	if !b.eventLogFor(spec.Name) {
 		if events, err = b.runtime.Inbox(ctx, false, b.instanceProject); err != nil {
 			return resp, err
 		}
 	}
+	collectEvents(spec.Name, events, id, start, cur, &resp)
+	resp.Cursor = cur.encode()
+	return resp, nil
+}
+
+// lastEventsOrGone answers a watch whose record is gone or replaced. The
+// record the cursor follows was this agent's last deleted one: its events
+// after the cursor (its DELETED among them) are answered first, and Gone
+// comes once none is left. Any other cursor is Gone at once.
+func (b *Broker) lastEventsOrGone(spec WorkerSpec, start bool, cur *eventsCursor, resp WorkerEventsResponse) (WorkerEventsResponse, error) {
+	if !start && cur.Agent != "" && b.eventLogFor(spec.Name) {
+		old, err := b.events.LastDeleted(spec.Name)
+		if err != nil {
+			return resp, err
+		}
+		if old == cur.Agent {
+			events, err := b.events.For(old, "", false)
+			if err != nil {
+				return resp, err
+			}
+			if collectEvents(spec.Name, events, old, false, cur, &resp); len(resp.Events) > 0 {
+				resp.Cursor = cur.encode()
+				return resp, nil
+			}
+		}
+	}
+	resp.Gone, resp.Cursor = true, cur.encode()
+	return resp, nil
+}
+
+// collectEvents adds id's events after the cursor to resp, oldest first and
+// at most maxEventsAnswer, and moves the cursor past them; with start it
+// only moves the cursor past them all.
+func collectEvents(name string, events []agentrt.Event, id string, start bool, cur *eventsCursor, resp *WorkerEventsResponse) {
 	type dated struct {
 		at time.Time
 		e  agentrt.Event
@@ -221,11 +252,9 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 		}
 		cur.advance(d.at, d.e.ID())
 		if !start {
-			resp.Events = append(resp.Events, workerEventOf(spec.Name, d.at, d.e))
+			resp.Events = append(resp.Events, workerEventOf(name, d.at, d.e))
 		}
 	}
-	resp.Cursor = cur.encode()
-	return resp, nil
 }
 
 // eventTime is the hub's own creation time of the event, which the worker

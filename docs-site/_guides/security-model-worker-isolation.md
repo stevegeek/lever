@@ -35,11 +35,28 @@ host refuses a `dir` that is not a clean relative path under the tree. Before ea
 script in the guest resolves the tree and the worker's `dir` with `cd -P` and refuses a workspace
 that does not resolve inside the tree; the resolved path is the mount source. A source or target
 that is not absolute, or holds `,`, `:` or a control character, is refused before podman's argv is
-built. After the start the runtime reads the container's mounts from the guest kernel's mount
-table, never from inside the container: `/workspace`, `/home/scion`, `/run/lever` (read-only) and
-each shared folder must be mount points from the planned source, and for a source in the tree, from
-exactly that path on the tree's own mount. Any difference, or a check that cannot run, removes the
-container with `--force` and fails the start.
+built. A mount besides the workspace, the home and `/run/lever` must come from a directory strictly
+below the tree (an allowlist: Lever's only such mounts are shared folders, which config keeps in
+the tree), and never from the homes root or the run user's runtime directory. The start is
+`podman create`, then `podman init`, which makes the container's namespaces and mounts and leaves
+its first process waiting before it runs anything of the image, then the mount check, then
+`podman start`. The check reads the container's mounts from the guest kernel's mount table, never
+from inside the container: `/workspace`, `/home/scion`, `/run/lever` (read-only) and each shared
+folder must be mount points from the planned source, and for a source in the tree, from exactly
+that path on the tree's own mount, compared exactly (no case folding). Any difference, or a check
+that cannot run, removes the container with `--force` before it starts, and fails the start; a
+directory swapped for a link between the resolve and the create so never runs anything of the
+agent's.
+
+The container's entrypoint is `/usr/local/bin/lever-agent` by absolute path, and its init runs
+tmux (`/usr/bin/tmux`) and Claude Code (`/usr/local/share/npm-global/bin/claude`) by absolute path
+too, under a fixed `PATH` of root's directories only
+(`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin`), whatever `PATH` the image sets.
+No directory of the persisted home, the workspace or the agent-owned npm prefix is on it, so a
+program the agent left in its home never stands in for one Lever starts. The image contract
+(`image/contract/in-image.sh`) checks each path and that every directory on that `PATH` is root's
+and not writable by the agent. The agent's own shells may still add its directories to their
+`PATH`: that is its own code in its own container.
 
 This guarantee also holds only on a **non-git tree root**: a git repository at the tree root can
 pull Scion's mount builder into a worktree branch that also bind-mounts the whole `.git` object
@@ -208,7 +225,11 @@ agent's own gateway and does nothing when it runs outside the agent's tmux pane.
 - The manager's reports are answered 204 and stored nowhere.
 - Only a `report_status` call that changes the activity is logged, to the broker's event log on
   the host (`.lever-state/runtime/events.jsonl`, 0600, rotated at 4 MiB with one old file kept).
-  Its message is cut and sanitized on write and shown marked `worker-reported:` on read.
+  Its message is cut and sanitized on write and shown marked `worker-reported:` on read. The log is
+  shared and rotates by size, so each agent may add at most 4 events a minute and 16 KiB of
+  messages an hour: one agent cannot flush another's `COMPLETED` or `ERROR` out of it. A change
+  over either cap is still stored as the agent's activity; only its event is not logged (one audit
+  line a minute). A read parses only the lines of the record it reads.
 
 Activity stays a hint, and an agent can lie about it. It drives display and `idle_suspend`, which
 suspends only the agent that reported; no authorization reads it, and `max_runtime` and the caps do

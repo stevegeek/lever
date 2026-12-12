@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -36,11 +37,6 @@ type StartFile struct {
 
 // oauthTokenEnv is the variable Claude Code reads a subscription token from.
 const oauthTokenEnv = "CLAUDE_CODE_OAUTH_TOKEN"
-
-// maxTaskBytes bounds a task in start.json. The broker bounds tasks first;
-// this keeps the staged file within jail.AgentStartMaxBytes whatever it
-// holds once JSON escapes it.
-const maxTaskBytes = 256 << 10
 
 // instructionsFile is agent's instructions file on the host, written at
 // create.
@@ -90,8 +86,13 @@ func (r *Runtime) stageStart(ctx context.Context, rec Record, mode, task string)
 	if mode != ModeFresh && mode != ModeContinue {
 		return fmt.Errorf("podmanrt: invalid start mode %q", mode)
 	}
-	if len(task) > maxTaskBytes {
-		return fmt.Errorf("podmanrt: the task for %q is over %d bytes", rec.Name, maxTaskBytes)
+	// The broker checks tasks first; this is the same check (init's cap,
+	// never flag-shaped), so a start init would refuse is never staged.
+	if err := agentrt.CheckWorkerTask(task); err != nil {
+		return fmt.Errorf("podmanrt: the task for %q: %w", rec.Name, err)
+	}
+	if strings.ContainsRune(task, 0) || !utf8.ValidString(task) {
+		return fmt.Errorf("podmanrt: the task for %q holds a NUL or is not UTF-8", rec.Name)
 	}
 	instr, err := r.readInstructions(rec.Name)
 	if err != nil {
@@ -133,4 +134,11 @@ func (r *Runtime) stageEnv(ctx context.Context, agent string) (string, error) {
 		return "", errors.Join(fmt.Errorf("podmanrt: %w", err), jail.RemoveAgentEnv(cleanupCtx(ctx), r.c.Runner, agent))
 	}
 	return p, nil
+}
+
+// SweepEnvFiles removes every env file in the guest. The broker calls it
+// once at start, before it serves any start: a file there was left by a
+// broker that stopped between a start's staging and its removal.
+func (r *Runtime) SweepEnvFiles(ctx context.Context) error {
+	return jail.SweepAgentEnv(ctx, r.c.Runner)
 }

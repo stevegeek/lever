@@ -36,7 +36,7 @@ func argvRecord() Record {
 }
 
 func head(rec Record) []string {
-	return []string{"run", "--detach",
+	return []string{"create",
 		"--name", "proj--worker",
 		"--label", "lever.instance=" + testInstance,
 		"--label", "lever.agent=worker",
@@ -46,7 +46,7 @@ func head(rec Record) []string {
 		"--userns=keep-id:uid=1000,gid=1000",
 		"--user", "1000:1000",
 		"--workdir", "/workspace",
-		"--entrypoint", "lever-agent",
+		"--entrypoint", "/usr/local/bin/lever-agent",
 		"--stop-signal", "SIGTERM", "--stop-timeout", "20",
 	}
 }
@@ -54,6 +54,7 @@ func head(rec Record) []string {
 func envFlags(auth, skip string) []string {
 	return []string{
 		"--env", "HOME=/home/scion", "--env", "USER=scion", "--env", "LOGNAME=scion",
+		"--env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin",
 		"--env", "LEVER_BOOTSTRAP=/run/lever/bootstrap.json",
 		"--env", "LEVER_START=/run/lever/start.json",
 		"--env", "LEVER_LLM_AUTH=" + auth,
@@ -207,6 +208,16 @@ func TestRunArgvRefusals(t *testing.T) {
 		},
 		"a parent of the homes": func(r *Record, _ *Config, _, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/home/lever", Target: "/s"})
+		},
+		// Extra sources are an allowlist: strictly below the tree.
+		"a source outside the tree": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/etc", Target: "/s"})
+		},
+		"a source beside the tree": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/treex/a", Target: "/s"})
+		},
+		"the whole tree": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree", Target: "/s"})
 		},
 		"home inside the tree": func(_ *Record, c *Config, _, _ *string) { c.GuestHome = "/mnt/tree/home" },
 		"bad instance id":      func(_ *Record, c *Config, _, _ *string) { c.InstanceID = "--privileged" },

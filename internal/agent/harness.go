@@ -12,7 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/stevegeek/lever/internal/wire"
 )
+
+// claudePath is the claude the harness runs: wire.AgentClaudePath; tests
+// point it at a stand-in.
+var claudePath = wire.AgentClaudePath
 
 // HarnessExitPath is where the harness leaves Claude's exit status for init.
 const HarnessExitPath = "/tmp/lever-harness-exit"
@@ -24,12 +30,13 @@ const transcriptDirRel = ".claude/projects/-workspace"
 // maxTranscriptEntries bounds the directory scan for a transcript.
 const maxTranscriptEntries = 100000
 
-// HarnessArgv is the claude command for one start: the fixed flags, --model
+// HarnessArgv is the claude command for one start: Claude Code by its
+// absolute path in the image (wire.AgentClaudePath), the fixed flags, --model
 // when the start file names one, --continue only when the mode is continue
 // and there is a transcript (claude --continue with nothing to continue
 // exits at once), and the task as one argv element.
 func HarnessArgv(sf StartFile, haveTranscript bool) []string {
-	argv := []string{"claude", "--no-chrome", "--dangerously-skip-permissions"}
+	argv := []string{claudePath, "--no-chrome", "--dangerously-skip-permissions"}
 	if sf.Model != "" {
 		argv = append(argv, "--model", sf.Model)
 	}
@@ -104,6 +111,7 @@ func runHarness(ctx context.Context, startPath, home string, stderr io.Writer) i
 		return ExitBadStart
 	}
 	argv := HarnessArgv(sf, hasTranscript(home))
+	guardTestExec(argv[0])
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	sigs := make(chan os.Signal, 4)

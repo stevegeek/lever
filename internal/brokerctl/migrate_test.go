@@ -87,8 +87,16 @@ func TestMigrationConfigOnPodmanRuntime(t *testing.T) {
 	if pending, _ := pr.MigrationPending(); !pending {
 		t.Fatal("adopting opened the gate")
 	}
+	// Adopted, but its hub record is not confirmed gone: it waits until
+	// Release.
+	if ok, _ := pr.AgentMigrated("worker"); ok {
+		t.Fatal("the adopted worker no longer waits before its release")
+	}
+	if err := m.Release("worker"); err != nil {
+		t.Fatal(err)
+	}
 	if ok, _ := pr.AgentMigrated("worker"); !ok {
-		t.Fatal("the adopted worker still waits")
+		t.Fatal("the released worker still waits")
 	}
 	if ok, _ := pr.AgentMigrated("stuck"); ok {
 		t.Fatal("stuck no longer waits")

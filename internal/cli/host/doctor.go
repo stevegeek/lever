@@ -137,12 +137,14 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	// in-jail path) and every podman agent.
 	var listAgents agentLister
 	var migrationPending func() (bool, error)
+	var migrationUnmoved func() ([]string, error)
 	if rt, pr, err := hostRuntime(b, app, state, jailScion); err != nil {
 		listAgents = failingLister(err)
 	} else {
 		listAgents = rt.List
 		if pr != nil {
 			migrationPending = pr.MigrationPending
+			migrationUnmoved = pr.Unmoved
 		}
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {
@@ -320,7 +322,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkOrphanRecords(ctx, b.MountDest(), app.Name, append(slices.Clone(workerNames), liveSpawned(spawnedState)...), listAgents)
 		},
 		func() checkResult {
-			return checkLegacyAgents(ctx, b.MountDest(), app.Name, jailScion.List, migrationPending)
+			return checkLegacyAgents(ctx, b.MountDest(), app.Name, jailScion.List, migrationPending, migrationUnmoved)
 		},
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {

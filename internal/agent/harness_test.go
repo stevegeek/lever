@@ -12,7 +12,7 @@ import (
 )
 
 func TestHarnessArgv(t *testing.T) {
-	base := []string{"claude", "--no-chrome", "--dangerously-skip-permissions"}
+	base := []string{"/usr/local/share/npm-global/bin/claude", "--no-chrome", "--dangerously-skip-permissions"}
 	task := "fix the \"bug\" in it's\nsecond line; rm -rf / $(x)"
 	for _, tc := range []struct {
 		name string
@@ -81,7 +81,8 @@ func TestHasTranscript(t *testing.T) {
 	}
 }
 
-// fakeClaude puts a claude on PATH that records its argv and exits with code.
+// fakeClaude makes the harness run a stand-in claude that records its argv
+// and exits with code.
 func fakeClaude(t *testing.T, code string) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -90,7 +91,9 @@ func fakeClaude(t *testing.T, code string) string {
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := claudePath
+	claudePath = filepath.Join(bin, "claude")
+	t.Cleanup(func() { claudePath = old })
 	return log
 }
 
@@ -118,7 +121,9 @@ func TestHarnessPassesSignalsToClaude(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := claudePath
+	claudePath = filepath.Join(bin, "claude")
+	t.Cleanup(func() { claudePath = old })
 	start := writeStart(t, `{"v":1,"mode":"fresh"}`)
 	done := make(chan int, 1)
 	go func() { done <- Harness(context.Background(), start, t.TempDir(), filepath.Join(bin, "exit")) }()

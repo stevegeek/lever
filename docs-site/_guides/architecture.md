@@ -118,8 +118,8 @@ graph TD
   between workers is **"defense by absence"**: a worker's container bind-mounts only its own
   configured subdirectory, so a sibling's directory is never a mount source for it — not merely
   hidden by convention. Lever resolves the subdirectory in the jail, refuses one that leaves the
-  tree, mounts the resolved path, and after the start checks every mount of the container against
-  the guest kernel's mount table. This holds only on a **non-git tree root** (config validation
+  tree, mounts the resolved path, and checks every mount of the created container against the
+  guest kernel's mount table before anything in it runs (create, init, check, start). This holds only on a **non-git tree root** (config validation
   enforces it at load time); see [security-model.md §4](/security-model/worker-isolation/) for the full guarantee and its
   residual.
 - **The manager's mounts overlap the workers' by design** — its workspace physically contains
@@ -143,7 +143,7 @@ defense-by-absence guarantee above. Config validation enforces a non-git tree ro
 | `lever` (Go binary) | operator CLI + entry point; drives Scion for the manager; provisions the jail | **core** (runs on host) |
 | Scion server + Scion broker | the manager's container lifecycle, session and attach/resume, and delivery into the manager's pane | core (runs inside the jail) |
 | rootless podman | the container runtime: the Scion broker drives it for the manager, the capability broker for every worker and spawned agent (rootless, see security-model.md) | core (inside the jail) |
-| Agent runtime (`internal/podmanrt`) | in the capability broker: one `podman run` per start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored | **core** (runs on host, drives the jail) |
+| Agent runtime (`internal/podmanrt`) | in the capability broker: one `podman create`, `podman init` and `podman start` per start, with the mount check between init and start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored | **core** (runs on host, drives the jail) |
 | `lever-agent init` | PID 1 of a worker or spawned agent container: enrols with the broker, writes Claude's first-run state, starts the gateway and renewal sidecars, runs Claude in tmux, reaps children. Claude's hooks and the `report_status` tool post the agent's activity to the broker's `/agent/status` | **core** (inside each agent) |
 | Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), keeps web chat in its message store (`.lever-state/msgstore/`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
 | First-party broker tools | MCP servers the broker supervises on the host (`command:` in `broker.tools`): `lever-tool-github` ([github](/github-tool/)), `lever-tool-whisper` ([whisper](/whisper-tool/)), `lever-tool-tts` ([tts](/tts-tool/)); the jail holds none of their credentials | **core** (runs on host) |
@@ -176,7 +176,7 @@ sequenceDiagram
     participant Wk as Worker agent
     Hu->>Mg: "do X in app-a"
     Mg->>Br: start worker (POST /worker/start, mTLS)
-    Br->>Pd: podman run (task in the start file)
+    Br->>Pd: podman create, init, mount check, start (task in the start file)
     Pd->>Wk: lever-agent init, then Claude in tmux
     Wk-->>Br: report_status ask_user ("which DB?") (POST /agent/status, mTLS)
     Br-->>Mg: WAITING_FOR_INPUT (POST /msg/list, mTLS)

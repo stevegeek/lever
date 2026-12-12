@@ -92,6 +92,10 @@ func migrationConfig(app *config.App, st state.State, jr proc.Runner, legacy leg
 			return rec.NextStart, ok, err
 		},
 		Begin:   pr.BeginMigration,
+		Release: pr.ReleaseMigrated,
 		SetDone: pr.SetMigrationDone,
+		// What a worker with no image of its own runs; never the hub
+		// record's image.
+		DefaultImage: app.ManagerAgentImage(),
 	}
 }

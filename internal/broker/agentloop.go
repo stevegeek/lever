@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"regexp"
 	"sync"
 	"time"
 
@@ -195,9 +196,10 @@ func (b *Broker) agentsPass(ctx context.Context) {
 }
 
 // logCrashes logs an ERROR event for each podman agent whose phase became
-// error since the last pass. The first pass after a broker start only
-// records the phases. The phase comes from the record and podman, which no
-// agent sets.
+// error since the last pass. The first pass after a broker start logs one
+// for an agent already in error whose record's newest event is not an
+// ERROR: it stopped while the broker was down. The phase and the container
+// status come from the record and podman, which no agent sets.
 func (b *Broker) logCrashes(agents []agentrt.Agent) {
 	if b.activity == nil || b.events == nil {
 		return
@@ -206,24 +208,52 @@ func (b *Broker) logCrashes(agents []agentrt.Agent) {
 	w.mu.Lock()
 	first, prev := w.phases == nil, w.phases
 	w.phases = make(map[string]string, len(agents))
-	var crashed []string
+	type crash struct{ name, status string }
+	var crashed []crash
 	for _, a := range agents {
 		if !b.eventLogFor(a.Slug) {
 			continue
 		}
 		phase := agentrt.PhaseLabel(a.Phase)
 		w.phases[a.Slug] = phase
-		if !first && phase == agentrt.PhaseError && prev[a.Slug] != agentrt.PhaseError {
-			crashed = append(crashed, a.Slug)
+		if phase == agentrt.PhaseError && (first || prev[a.Slug] != agentrt.PhaseError) {
+			crashed = append(crashed, crash{a.Slug, a.ContainerStatus})
 		}
 	}
 	w.mu.Unlock()
-	for _, name := range crashed {
-		if id, _, ok := b.activity.Record(name); ok && id != "" {
-			b.logAgentEvent(AgentEvent{AgentID: id, Agent: name, Status: EventError,
-				Message: "the agent's container stopped with an error", Source: EventSourceLever})
+	for _, c := range crashed {
+		id, _, ok := b.activity.Record(c.name)
+		if !ok || id == "" {
+			continue
 		}
+		if first {
+			last, err := b.events.ForLimit(id, "", false, 1)
+			if err != nil || (len(last) == 1 && last[0]["status"] == EventError) {
+				continue
+			}
+		}
+		b.logAgentEvent(AgentEvent{AgentID: id, Agent: c.name, Status: EventError,
+			Message: crashMessage(c.status), Source: EventSourceLever})
 	}
+}
+
+// exitedRE reads the exit status from podman's container status text
+// ("Exited (0) 5 seconds ago").
+var exitedRE = regexp.MustCompile(`^Exited \(([0-9]{1,3})\)`)
+
+// crashMessage is the ERROR event's text for an agent that stopped while it
+// should run: Claude's exit status when podman's status names one. A
+// Claude that exited 0 ended its session, which is not an error of its own,
+// but the agent is still down when it should run.
+func crashMessage(containerStatus string) string {
+	m := exitedRE.FindStringSubmatch(containerStatus)
+	switch {
+	case m == nil:
+		return "the agent's container stopped while it should be running"
+	case m[1] == "0":
+		return "the agent's container stopped while it should be running: Claude exited (status 0)"
+	}
+	return "the agent's container stopped with an error (exit status " + m[1] + ")"
 }
 
 // idleSuspend suspends name if, under its lock and on a fresh read, it is

@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/state"
 )
 
 // attachTarget resolves NAME ("" = manager) to a scion slug. The manager and
@@ -47,11 +49,11 @@ func attachTarget(app *config.App, mountDest, name string) (slug, project string
 // scion: a controller PAT is staged in the guest first (0600 in the run
 // user's runtime dir) and read there, so it never enters the host command
 // line, which `ps` shows to every local user for the whole session. A worker
-// or spawned agent is a podman container: podman exec runs tmux attach in
-// it as the agent's user, and no token is staged.
-func attachArgv(ctx context.Context, b backend.Backend, sc *scion.Client, manager, slug, project string) ([]string, error) {
+// or spawned agent is a podman container, ref its id (containerRef): podman
+// exec runs tmux attach in it as the agent's user, and no token is staged.
+func attachArgv(ctx context.Context, b backend.Backend, sc *scion.Client, manager, slug, project, ref string) ([]string, error) {
 	if slug != manager {
-		return b.AttachArgv(workerAttachInner(slug, project)), nil
+		return b.AttachArgv(workerAttachInner(ref)), nil
 	}
 	inner := sc.AttachArgv(slug, project)
 	if tok := sc.HubToken(); tok != "" {
@@ -64,10 +66,45 @@ func attachArgv(ctx context.Context, b backend.Backend, sc *scion.Client, manage
 }
 
 // workerAttachInner is the guest argv that attaches to a podman agent's
-// tmux session. The container name is lever's (<project>--<agent>), never an
-// agent's.
-func workerAttachInner(slug, project string) []string {
-	return []string{"podman", "exec", "-it", "--user", "scion", jail.ContainerName(path.Base(project), slug), "tmux", "attach", "-t", "scion"}
+// tmux session in its container id, resolved by Lever's labels.
+func workerAttachInner(id string) []string {
+	return []string{"podman", "exec", "-it", "--user", "scion", id, "tmux", "attach", "-t", "scion"}
+}
+
+// containerResolver is a podman agent's running container id, found by
+// this instance's label and its record's id label (podmanrt.LiveContainer),
+// never by name: a container that only carries the name is not the agent's.
+type containerResolver func(ctx context.Context, agent string) (string, error)
+
+// attachResolver is the attach command's containerResolver, through the
+// host's podman runtime; a test seam.
+var attachResolver = func(b backend.Backend, app *config.App, st state.State, sc *scion.Client) containerResolver {
+	return func(ctx context.Context, agent string) (string, error) {
+		_, pr, err := hostRuntime(b, app, st, sc)
+		if err != nil {
+			return "", err
+		}
+		if pr == nil {
+			return "", errors.New("workers and spawned agents are off")
+		}
+		return pr.LiveContainer(ctx, agent)
+	}
+}
+
+// containerRef is what an attach addresses: the manager's container by
+// name (scion's), a podman agent's by the id resolve finds.
+func containerRef(ctx context.Context, resolve containerResolver, manager, slug, project string) (string, error) {
+	if slug == manager {
+		return jail.ContainerName(path.Base(project), slug), nil
+	}
+	if resolve == nil {
+		return "", fmt.Errorf("attach: %q runs on Lever's own runtime, which this command cannot reach", slug)
+	}
+	id, err := resolve(ctx, slug)
+	if err != nil {
+		return "", fmt.Errorf("attach: %q has no running container of its own (start or resume it first): %w", slug, err)
+	}
+	return id, nil
 }
 
 var detachOtherClients = func(ctx context.Context, r proc.Runner, ref string) (int, error) {
@@ -84,11 +121,11 @@ const detachOthersFlagUsage = "first detach the other terminals attached to the 
 // attach has no such flag) but sparing the container's own client.
 // Best-effort: a failure is not reported (the attach that follows reports a
 // missing container).
-func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, project string, detachOthers bool) {
+func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, ref string, detachOthers bool) {
 	if !detachOthers {
 		return
 	}
-	n, err := detachOtherClients(ctx, r, jail.ContainerName(path.Base(project), slug))
+	n, err := detachOtherClients(ctx, r, ref)
 	if err != nil || n == 0 {
 		return
 	}
@@ -101,10 +138,15 @@ func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, p
 
 // prepareAttach is the part of an attach that changes the jail: it detaches
 // the other terminals (detachOthers) and, for the manager, stages the token,
-// and returns the argv that attaches.
-func prepareAttach(ctx context.Context, w io.Writer, b backend.Backend, sc *scion.Client, manager, slug, project string, detachOthers bool) ([]string, error) {
-	detachBeforeAttach(ctx, w, b.JailRunner(), slug, project, detachOthers)
-	return attachArgv(ctx, b, sc, manager, slug, project)
+// and returns the argv that attaches. resolve finds a podman agent's
+// container; nil for the manager only.
+func prepareAttach(ctx context.Context, w io.Writer, b backend.Backend, sc *scion.Client, manager, slug, project string, detachOthers bool, resolve containerResolver) ([]string, error) {
+	ref, err := containerRef(ctx, resolve, manager, slug, project)
+	if err != nil {
+		return nil, err
+	}
+	detachBeforeAttach(ctx, w, b.JailRunner(), slug, ref, detachOthers)
+	return attachArgv(ctx, b, sc, manager, slug, project, ref)
 }
 
 // attachChild runs argv on the operator's terminal. The child stays in lever's
@@ -212,7 +254,7 @@ func newAttachCmd(bf BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			argv, err := prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, slug, project, detachOthers)
+			argv, err := prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, slug, project, detachOthers, attachResolver(b, app, state, sc))
 			unlock()
 			if err != nil {
 				return err

@@ -3,7 +3,6 @@ package jail
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/proc"
@@ -127,76 +126,4 @@ func TestContainerCreatedBeforeBootErrors(t *testing.T) {
 	if got, err := ContainerCreatedBeforeBoot(context.Background(), f, "lever--hello"); err == nil || got {
 		t.Fatalf("no btime: got %t, %v", got, err)
 	}
-}
-
-func TestRemoveStrandedCreated(t *testing.T) {
-	const made = "podman inspect --type container --format {{.Created.Unix}} lever--hello"
-	for _, c := range []struct {
-		name, state, created string
-		removed              bool
-	}{
-		{"stranded", "created", "1759990000\n", true},
-		{"created this boot", "created", "1760000100\n", false},
-		{"exited", "exited", "1759990000\n", false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := proc.NewFakeRunner()
-			f.Script(stateFormat+"lever--hello", proc.Result{Stdout: testID + " lever--hello " + c.state + " false false\n"})
-			f.Script(made, proc.Result{Stdout: c.created})
-			f.Script("podman inspect --type container --format {{.Created.Unix}} "+testID, proc.Result{Stdout: c.created})
-			f.Script("cat /proc/stat", proc.Result{Stdout: procStat})
-			f.Script("podman rm "+testID, proc.Result{})
-			got, err := ContainerStrandedCreated(context.Background(), f, "lever--hello")
-			if err != nil || got != c.removed {
-				t.Fatalf("stranded: %t, %v", got, err)
-			}
-			removed, err := RemoveStrandedCreated(context.Background(), f, "lever--hello")
-			if err != nil || removed != c.removed {
-				t.Fatalf("got %t, %v; want %t", removed, err, c.removed)
-			}
-			rm := false
-			for _, call := range f.Calls {
-				if strings.Contains(call.Name+" "+strings.Join(call.Args, " "), "podman rm") {
-					rm = true
-					if strings.Contains(call.Name+" "+strings.Join(call.Args, " "), "-f") {
-						t.Fatal("never --force")
-					}
-				}
-			}
-			if rm != c.removed {
-				t.Fatalf("podman rm run: %t, want %t", rm, c.removed)
-			}
-		})
-	}
-}
-
-// A container someone else removed between the inspect and the rm is not
-// reported as removed by this call.
-func TestRemoveStrandedCreatedRaceIsNotARemoval(t *testing.T) {
-	f := proc.NewFakeRunner()
-	f.Script(stateFormat+"lever--hello", proc.Result{Stdout: testID + " lever--hello created false false\n"})
-	f.Script("podman inspect --type container --format {{.Created.Unix}} "+testID, proc.Result{Stdout: "1759990000\n"})
-	f.Script("cat /proc/stat", proc.Result{Stdout: procStat})
-	r := rmFails{FakeRunner: f, stderr: "Error: no container with name or ID " + testID + " found: no such container"}
-	removed, err := RemoveStrandedCreated(context.Background(), r, "lever--hello")
-	if err != nil || removed {
-		t.Fatalf("got %t, %v; want not removed, no error", removed, err)
-	}
-	r.stderr = "Error: cannot remove container as it is running"
-	if removed, err := RemoveStrandedCreated(context.Background(), r, "lever--hello"); err == nil || removed {
-		t.Fatalf("podman's refusal must come back: %t, %v", removed, err)
-	}
-}
-
-// rmFails is f, except that podman rm fails with stderr.
-type rmFails struct {
-	*proc.FakeRunner
-	stderr string
-}
-
-func (r rmFails) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if name == "podman" && len(args) > 0 && args[0] == "rm" {
-		return proc.Result{Code: 1, Stderr: r.stderr}, errors.New("exit status 1")
-	}
-	return r.FakeRunner.Run(ctx, env, name, args...)
 }

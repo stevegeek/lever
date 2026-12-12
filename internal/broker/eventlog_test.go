@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 func TestEventLogAppendAndRead(t *testing.T) {
@@ -194,5 +196,49 @@ func TestEventLogKeysOnTheRecordID(t *testing.T) {
 	}
 	if got, _ := l.For("rec-new", "manager", true); len(got) != 0 {
 		t.Fatalf("the successor sees %v unread", got)
+	}
+}
+
+// An unread read past the limit answers the oldest unread events and keeps
+// the rest unread; any other read answers the newest.
+func TestEventLogForLimit(t *testing.T) {
+	l := newEventLog(t.TempDir())
+	for i := 0; i < 5; i++ {
+		if err := l.Append(AgentEvent{AgentID: "r1", Agent: "w", Status: EventIdle, Message: fmt.Sprint(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = l.Append(AgentEvent{AgentID: "r2", Agent: "x", Status: EventIdle, Message: "other"})
+	msgs := func(es []agentrt.Event) string {
+		var out []string
+		for _, e := range es {
+			out = append(out, e["message"].(string))
+		}
+		return strings.Join(out, ",")
+	}
+	for _, want := range []string{"0,1", "2,3", "4", ""} {
+		got, err := l.ForLimit("r1", "m", true, 2)
+		if err != nil || msgs(got) != want {
+			t.Fatalf("unread page = %q, %v; want %q", msgs(got), err, want)
+		}
+	}
+	if got, _ := l.ForLimit("r1", "m", false, 2); msgs(got) != "3,4" {
+		t.Fatalf("all, limited = %q", msgs(got))
+	}
+}
+
+// LastDeleted names the record of an agent's newest DELETED that lever
+// logged; an agent's own report of that status does not count.
+func TestEventLogLastDeleted(t *testing.T) {
+	l := newEventLog(t.TempDir())
+	if id, err := l.LastDeleted("w"); err != nil || id != "" {
+		t.Fatalf("empty log: %q, %v", id, err)
+	}
+	_ = l.Append(AgentEvent{AgentID: "r1", Agent: "w", Status: EventDeleted, Source: EventSourceLever})
+	_ = l.Append(AgentEvent{AgentID: "r2", Agent: "w", Status: EventDeleted, Source: EventSourceLever})
+	_ = l.Append(AgentEvent{AgentID: "r9", Agent: "w", Status: EventDeleted, Source: EventSourceTool})
+	_ = l.Append(AgentEvent{AgentID: "r3", Agent: "x", Status: EventDeleted, Source: EventSourceLever})
+	if id, err := l.LastDeleted("w"); err != nil || id != "r2" {
+		t.Fatalf("LastDeleted = %q, %v", id, err)
 	}
 }

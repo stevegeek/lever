@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ import (
 func newUpCmd(bf BackendFactory) *cobra.Command {
 	var fresh, noAttach, detachOthers, noBackup, keepConv, resetHubIdentity bool
 	var progressMode string
+	var moveWithoutBackup []string
 	var lockWait time.Duration
 	c := &cobra.Command{
 		Use:   "up [CONFIG]",
@@ -24,6 +26,9 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 		Short: "Converge an application on its config, as apply does, and attach the manager",
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			if err := checkFreshFlags(fresh, noBackup, keepConv); err != nil {
+				return err
+			}
+			if err := checkMoveWithoutBackup(moveWithoutBackup); err != nil {
 				return err
 			}
 			path, app, err := loadAppPath(args)
@@ -61,6 +66,11 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			}
 			deps, b, sc := w.deps, w.b, w.sc
 			project := b.MountDest() // in-jail project path == mount root
+			if len(moveWithoutBackup) > 0 && deps.MigrateAgents != nil {
+				deps.MigrateAgents = func(ctx context.Context) (apply.MigrateReport, error) {
+					return migrateAgents(ctx, w.app, stateFor(path), moveWithoutBackup)
+				}
+			}
 
 			// On a terminal the operator attaches to a manager the run created as soon
 			// as claude runs, and the manager is checked after the detach. A resume
@@ -115,7 +125,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			// itself needs nothing of it.
 			var attachArgs []string
 			if !noAttach {
-				if attachArgs, err = prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, app.Name, project, detachOthers); err != nil {
+				if attachArgs, err = prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, app.Name, project, detachOthers, nil); err != nil {
 					return err
 				}
 			}
@@ -149,6 +159,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 	c.Flags().BoolVar(&keepConv, "keep-conversation", false, "with --fresh: recreate the manager and resume it on the old conversation")
 	c.Flags().BoolVar(&noAttach, "no-attach", false, "bring up but do not attach")
 	c.Flags().BoolVar(&detachOthers, "detach-others", false, detachOthersFlagUsage)
+	c.Flags().StringArrayVar(&moveWithoutBackup, "move-without-backup", nil, "move NAME off scion without a backup of its conversation, for an agent whose backup keeps failing (repeatable)")
 	c.Flags().StringVar(&progressMode, "progress", "", progressFlagUsage)
 	addLockWaitFlag(c, &lockWait, 0)
 	return c

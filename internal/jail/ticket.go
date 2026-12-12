@@ -73,16 +73,3 @@ func StageWorkerTicket(ctx context.Context, r proc.Runner, worker string, payloa
 	}
 	return nil
 }
-
-// RemoveWorkerTicket deletes worker's staged ticket directory in the jail.
-// An absent directory is not an error.
-func RemoveWorkerTicket(ctx context.Context, r proc.Runner, worker string) error {
-	if err := checkWorkerName(worker); err != nil {
-		return fmt.Errorf("removing worker ticket: %w", err)
-	}
-	res, err := r.Run(ctx, nil, "sh", "-c", removeWorkerTicketScript, "_", worker)
-	if err != nil {
-		return fmt.Errorf("removing worker ticket for %q in the jail: %w: %s", worker, err, strings.TrimSpace(res.Stderr))
-	}
-	return nil
-}

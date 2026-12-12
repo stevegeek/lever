@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -131,8 +132,20 @@ func (l *eventLog) readyLocked() error {
 // eachLocked calls each with every event of the old file, then the current
 // one. A line that is not an event (a torn last line) is skipped.
 func (l *eventLog) eachLocked(each func(AgentEvent)) error {
+	return l.eachMatchingLocked(nil, each)
+}
+
+// eachMatchingLocked is eachLocked for the lines that hold needle, a byte
+// string an event's JSON line must contain: the others are never parsed, so
+// a reader of one record pays the JSON work of that record's lines only.
+// Lines are what Append wrote (encoding/json), so a needle built the same
+// way matches every event it should.
+func (l *eventLog) eachMatchingLocked(needle []byte, each func(AgentEvent)) error {
 	for _, p := range []string{l.path() + ".1", l.path()} {
 		err := hostledger.ReadFile(p, "event log", func(line []byte) {
+			if needle != nil && !bytes.Contains(line, needle) {
+				return
+			}
 			var e AgentEvent
 			if json.Unmarshal(line, &e) != nil || e.ID == "" || e.AgentID == "" || e.CreatedAt.IsZero() {
 				return
@@ -200,11 +213,26 @@ func boundedEventText(s string, limit int) string {
 	return s
 }
 
+// jsonField is the text encoding/json writes for the string field name with
+// value v, as a line of the log holds it.
+func jsonField(name, v string) []byte {
+	b, _ := json.Marshal(v)
+	return append([]byte(`"`+name+`":`), b...)
+}
+
 // For returns the events of the record agentID, oldest first. With unread
 // and a reader, only those after reader's cursor for that record, and the
 // cursor moves past them. An empty agentID has no events: what cannot be
 // attributed is shown to no one.
 func (l *eventLog) For(agentID, reader string, unread bool) ([]agentrt.Event, error) {
+	return l.ForLimit(agentID, reader, unread, 0)
+}
+
+// ForLimit is For with at most limit events (0: no limit). An unread read
+// answers the oldest unread ones and moves the cursor only past those, so
+// the rest are still unread at the next read; any other read answers the
+// newest.
+func (l *eventLog) ForLimit(agentID, reader string, unread bool, limit int) ([]agentrt.Event, error) {
 	out := []agentrt.Event{}
 	if agentID == "" {
 		return out, nil
@@ -226,8 +254,11 @@ func (l *eventLog) For(agentID, reader string, unread bool) ([]agentrt.Event, er
 		after = cursors[key]
 	}
 	var newest time.Time
-	err := l.eachLocked(func(e AgentEvent) {
+	err := l.eachMatchingLocked(jsonField("agentId", agentID), func(e AgentEvent) {
 		if e.AgentID != agentID || !e.CreatedAt.After(after) {
+			return
+		}
+		if unread && limit > 0 && len(out) == limit {
 			return
 		}
 		newest = e.CreatedAt
@@ -240,6 +271,9 @@ func (l *eventLog) For(agentID, reader string, unread bool) ([]agentrt.Event, er
 	if err != nil {
 		return nil, err
 	}
+	if !unread && limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
 	if unread && len(out) > 0 {
 		cursors[key] = newest
 		if err := l.writeCursorsLocked(cursors); err != nil {
@@ -247,6 +281,27 @@ func (l *eventLog) For(agentID, reader string, unread bool) ([]agentrt.Event, er
 		}
 	}
 	return out, nil
+}
+
+// LastDeleted is the record id of name's newest DELETED event that lever
+// logged, or "": the record a deleted (or recycled) agent had, whose last
+// events a reader may still be owed.
+func (l *eventLog) LastDeleted(name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.readyLocked(); err != nil {
+		return "", err
+	}
+	id := ""
+	err := l.eachMatchingLocked(jsonField("status", EventDeleted), func(e AgentEvent) {
+		if e.Agent == name && e.Status == EventDeleted && e.Source == EventSourceLever {
+			id = e.AgentID
+		}
+	})
+	return id, err
 }
 
 func (l *eventLog) readCursorsLocked() (map[string]time.Time, error) {

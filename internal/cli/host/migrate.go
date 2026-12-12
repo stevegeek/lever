@@ -13,10 +13,12 @@ import (
 )
 
 // migrateAgents is apply's migrate-agents step: it asks the running broker,
-// on its operator socket, to move every worker and spawned agent off scion.
-// With the state directory inside the tree the broker runs no worker at all
-// (and serves no operator socket), so there is nothing to move.
-func migrateAgents(ctx context.Context, app *config.App, st state.State) (apply.MigrateReport, error) {
+// on its operator socket, to move every worker and spawned agent off scion,
+// the ones moveWithoutBackup names without a backup of their conversation
+// (`lever up --move-without-backup`). With the state directory inside the
+// tree the broker runs no worker at all (and serves no operator socket), so
+// there is nothing to move.
+func migrateAgents(ctx context.Context, app *config.App, st state.State, moveWithoutBackup []string) (apply.MigrateReport, error) {
 	if brokerctl.StateInsideTree(app, st) {
 		return apply.MigrateReport{Done: true}, nil
 	}
@@ -25,7 +27,7 @@ func migrateAgents(ctx context.Context, app *config.App, st state.State) (apply.
 		return apply.MigrateReport{}, err
 	}
 	var resp broker.MigrateReport
-	err = operatorPost(ctx, sock, broker.PathOperatorMigrateAgents, struct{}{}, &resp)
+	err = operatorPost(ctx, sock, broker.PathOperatorMigrateAgents, broker.MigrateRequest{MoveWithoutBackup: moveWithoutBackup}, &resp)
 	if ref, ok := operatorFailure(err, broker.PathOperatorMigrateAgents); ok {
 		if ref.Reason != "" {
 			return apply.MigrateReport{}, fmt.Errorf("%w (reason %s)", ref, ref.Reason)
@@ -44,7 +46,7 @@ func migrateReportOf(r broker.MigrateReport) apply.MigrateReport {
 	out := apply.MigrateReport{Done: r.Done}
 	for _, m := range r.Migrated {
 		out.Migrated = append(out.Migrated, apply.MigratedAgent{Name: termsafe.Sanitize(m.Name),
-			Backup: termsafe.Sanitize(m.Backup), NextStart: termsafe.Sanitize(m.NextStart)})
+			Backup: termsafe.Sanitize(m.Backup), NextStart: termsafe.Sanitize(m.NextStart), BackupSkipped: m.BackupSkipped})
 	}
 	for _, n := range r.Left {
 		out.Left = append(out.Left, termsafe.Sanitize(n))
@@ -54,4 +56,15 @@ func migrateReportOf(r broker.MigrateReport) apply.MigrateReport {
 			Step: termsafe.Sanitize(f.Step), Error: termsafe.Sanitize(f.Error)})
 	}
 	return out
+}
+
+// checkMoveWithoutBackup refuses a --move-without-backup value that is not
+// an agent name, before anything runs.
+func checkMoveWithoutBackup(names []string) error {
+	for _, n := range names {
+		if !broker.IsAgentName(n) {
+			return fmt.Errorf("--move-without-backup %q: not an agent name", termsafe.Sanitize(n))
+		}
+	}
+	return nil
 }

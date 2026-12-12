@@ -1125,7 +1125,7 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		// The one-time move of the workers and spawned agents off scion, by
 		// the broker that owns their locks.
 		MigrateAgents: func(ctx context.Context) (apply.MigrateReport, error) {
-			return migrateAgents(ctx, w.app, st)
+			return migrateAgents(ctx, w.app, st, nil)
 		},
 		StopRemoteProxy: func(context.Context) error { return brokerctl.StopRemoteProxy(st) },
 		FenceRemoteLogins: func(context.Context) error {

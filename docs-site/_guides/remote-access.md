@@ -1065,19 +1065,19 @@ The route (`POST /lever/api/agents/<name>/activity`) is accepted only:
 - once every 2 seconds per agent, across all logins, and at most 2 at a time (429 with
   `Retry-After`).
 
-The proxy asks the hub to run one fixed command in the agent's container,
-`tmux capture-pane -p -J -t scion:agent -S -200` (the last 200 rows of history and the screen, no
-escape sequences), through the hub's exec route, with your login's own hub session. That route
-needs `agent.attach`, which the same login already uses for the Terminal link, so the panel adds
-nothing your login could not already do; a contact's hub role has no `agent.attach`. Nothing from
-the request goes into the command. The command runs as the agent's own user, the one its session
-runs as.
+The proxy asks the broker, on its operator socket, for one capture of the agent's pane. The broker
+runs one fixed command in the agent's container, `tmux capture-pane -p -J -t scion:agent -S -200`
+(the last 200 rows of history and the screen, no escape sequences), as the agent's own user, the one
+its session runs as. A worker's or spawned agent's container is the one Lever's own labels name for
+its current record, found with `podman ps`, never a container that only has its name. Nothing from
+the request goes into the command but the agent's name, which the proxy has matched against the
+config and your login's lists first; a contact never gets this far.
 
 What the pane shows is the agent's own text, so the proxy cleans it before the page sees it: it
 removes escape sequences (none ever runs past its line), control characters (a tab and a line
 break stay) and the invisible format characters (bidi, zero-width, line separators) that could
 make one line read as another, drops blank lines at the ends,
-and keeps the last 400 lines, each at most 2,000 characters, 64 KiB in all. A hub answer over
+and keeps the last 400 lines, each at most 2,000 characters, 64 KiB in all. A capture over
 1 MiB is refused ("too much to show"; open the Terminal). The page cleans the text again and
 writes it as text, never as markup; a link or a fake prompt in it is just characters. Each read
 is a line in the [audit log](#audit-log) (`agent-activity`, or `deny-agent-activity` with a reason

@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 // DefaultStartPath is where the host stages start.json: its read-only start
@@ -43,10 +44,6 @@ type StartFile struct {
 	Model        string `json:"model,omitempty"`
 	Instructions string `json:"instructions,omitempty"`
 }
-
-// modelRE is a value for claude --model: a name or an id, never flag-shaped
-// and with no space or control character.
-var modelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$`)
 
 // LoadStartFile reads start.json: through an os.Root two levels up (the
 // start directory is a mount the agent cannot replace, but nothing here
@@ -86,7 +83,7 @@ func (sf StartFile) check() error {
 	if sf.Mode != StartFresh && sf.Mode != StartContinue {
 		return fmt.Errorf("mode %q is neither %q nor %q", sf.Mode, StartFresh, StartContinue)
 	}
-	if sf.Model != "" && !modelRE.MatchString(sf.Model) {
+	if sf.Model != "" && !wire.ValidModel(sf.Model) {
 		return fmt.Errorf("invalid model %q", sf.Model)
 	}
 	if len(sf.Task) > MaxTaskBytes {

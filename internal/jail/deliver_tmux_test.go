@@ -54,12 +54,21 @@ func TestDeliverScriptRealTmux(t *testing.T) {
 	}
 	// Raw mode: no line discipline, so Escape, C-c and Enter arrive as the
 	// bytes ESC, ETX and CR, and the pane program turns bracketed paste on.
-	pane := fmt.Sprintf(`stty raw -echo; printf '\033[?2004h'; exec cat > %s`, out)
+	// The pane writes ready once raw mode is set; the test polls for it.
+	ready := filepath.Join(sock, "ready")
+	pane := fmt.Sprintf(`stty raw -echo; printf '\033[?2004h'; : > %s; exec cat > %s`, ready, out)
 	if b, err := tmux("new-session", "-d", "-s", "scion", "-n", "agent", "-x", "200", "-y", "50", pane); err != nil {
 		t.Fatalf("new-session: %v: %s", err, b)
 	}
 	t.Cleanup(func() { tmux("kill-server") })
-	time.Sleep(500 * time.Millisecond)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the pane program never set raw mode")
+		}
+	}
 
 	var want bytes.Buffer
 	send := func(i int, body string, intr bool) {

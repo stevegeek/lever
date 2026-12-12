@@ -613,3 +613,19 @@ func TestHookVerbIsSilent(t *testing.T) {
 		}
 	}
 }
+
+// Init's claudeMCP runs Claude Code by its absolute path, never by PATH.
+func TestClaudeMCPAtRunsTheGivenBinary(t *testing.T) {
+	var names []string
+	c := newClaudeMCPAt("/usr/local/share/npm-global/bin/claude")
+	c.run = func(name string, args ...string) ([]byte, error) {
+		names = append(names, name)
+		return nil, nil
+	}
+	if err := c.Add("db", "u"); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 2 || names[0] != "/usr/local/share/npm-global/bin/claude" || names[1] != names[0] {
+		t.Fatalf("ran %q", names)
+	}
+}

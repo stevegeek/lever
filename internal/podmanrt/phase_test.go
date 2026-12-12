@@ -63,18 +63,18 @@ func TestDerivePhaseOtherRecordIsNoContainer(t *testing.T) {
 	rec := testRecord("worker")
 	other := &psRow{ID: "x", State: "running", Labels: map[string]string{LabelRecord: "ffffffffffffffffffffffffffffffff"}}
 	rec.StartedAt = now.Add(-time.Hour)
-	if got := derivePhase(rec, other, now); got != agentrt.PhaseError {
+	if got := derivePhase(rec, ownRow(rec, other), now); got != agentrt.PhaseError {
 		t.Fatalf("running, other record's container = %q", got)
 	}
 	rec.StartedAt = now.Add(-5 * time.Second)
-	if got := derivePhase(rec, other, now); got != phaseStarting {
+	if got := derivePhase(rec, ownRow(rec, other), now); got != phaseStarting {
 		t.Fatalf("running, recent, other record's container = %q", got)
 	}
 	rec.Desired = DesiredStopped
-	if got := derivePhase(rec, other, now); got != agentrt.PhaseStopped {
+	if got := derivePhase(rec, ownRow(rec, other), now); got != agentrt.PhaseStopped {
 		t.Fatalf("stopped, other record's running container = %q", got)
 	}
-	if got := derivePhase(rec, &psRow{ID: "x", State: "running"}, now); got != agentrt.PhaseStopped {
+	if got := derivePhase(rec, ownRow(rec, &psRow{ID: "x", State: "running"}), now); got != agentrt.PhaseStopped {
 		t.Fatalf("stopped, unlabelled running container = %q", got)
 	}
 }

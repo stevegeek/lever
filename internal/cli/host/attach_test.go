@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/cli/clitest"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
@@ -91,7 +93,7 @@ func TestAttachArgvKeepsHubTokenOffHostArgv(t *testing.T) {
 	sb := &stubBackend{runner: jr}
 	sc := scion.New(jr, scion.Options{HubEndpoint: scion.DefaultHubEndpoint, HubTokenSource: func() string { return "pat-attach-secret" }})
 
-	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "assistant", "/lever")
+	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "assistant", "/lever", "lever--assistant")
 	if err != nil {
 		t.Fatalf("attachArgv: %v", err)
 	}
@@ -118,7 +120,7 @@ func TestAttachArgvWithoutTokenStagesNothing(t *testing.T) {
 	host := proc.NewFakeRunner()
 	sb := &stubBackend{runner: host}
 	sc := scion.New(host, scion.Options{HubEndpoint: scion.DefaultHubEndpoint})
-	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "assistant", "/lever")
+	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "assistant", "/lever", "lever--assistant")
 	if err != nil {
 		t.Fatalf("attachArgv: %v", err)
 	}
@@ -138,16 +140,33 @@ func TestAttachArgvWorkerIsPodmanExec(t *testing.T) {
 	host := proc.NewFakeRunner()
 	sb := &stubBackend{runner: host}
 	sc := scion.New(host, scion.Options{HubEndpoint: scion.DefaultHubEndpoint, HubTokenSource: func() string { return "pat-attach-secret" }})
-	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "deal-1", "/lever")
+	id := strings.Repeat("c", 64)
+	var out bytes.Buffer
+	argv, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "deal-1", "/lever", false,
+		func(_ context.Context, agent string) (string, error) {
+			if agent != "deal-1" {
+				t.Fatalf("resolved %q", agent)
+			}
+			return id, nil
+		})
 	if err != nil {
-		t.Fatalf("attachArgv: %v", err)
+		t.Fatalf("prepareAttach: %v", err)
 	}
-	want := []string{"stub-attach", "podman", "exec", "-it", "--user", "scion", "lever--deal-1", "tmux", "attach", "-t", "scion"}
+	// By the id Lever's labels resolve, never by name.
+	want := []string{"stub-attach", "podman", "exec", "-it", "--user", "scion", id, "tmux", "attach", "-t", "scion"}
 	if strings.Join(argv, " ") != strings.Join(want, " ") {
 		t.Fatalf("argv = %q, want %q", argv, want)
 	}
 	if len(host.Calls) != 0 {
 		t.Fatalf("a worker attach stages nothing; got %d call(s)", len(host.Calls))
+	}
+	// No running container of its own, or no runtime: no attach at all.
+	if _, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "deal-1", "/lever", false,
+		func(context.Context, string) (string, error) { return "", errors.New("not running") }); err == nil {
+		t.Fatal("attached with no container")
+	}
+	if _, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "deal-1", "/lever", false, nil); err == nil {
+		t.Fatal("attached with no resolver")
 	}
 }
 
@@ -193,7 +212,7 @@ func TestDetachBeforeAttach(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			refs := stubDetachOthers(t, tc.n, tc.err)
 			var out bytes.Buffer
-			detachBeforeAttach(context.Background(), &out, proc.NewFakeRunner(), "assistant", "/lever", tc.detachOthers)
+			detachBeforeAttach(context.Background(), &out, proc.NewFakeRunner(), "assistant", "lever--assistant", tc.detachOthers)
 			if tc.asked != (len(*refs) == 1) || (tc.asked && (*refs)[0] != "lever--assistant") {
 				t.Fatalf("refs = %q, want asked %t", *refs, tc.asked)
 			}
@@ -215,7 +234,7 @@ func TestAttachDetachesOnlyWhenAsked(t *testing.T) {
 			sb := &stubBackend{runner: proc.NewFakeRunner()}
 			sc := scion.New(proc.NewFakeRunner(), scion.Options{HubEndpoint: scion.DefaultHubEndpoint})
 			var out bytes.Buffer
-			argv, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "assistant", "/lever", detachOthers)
+			argv, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "assistant", "/lever", detachOthers, nil)
 			if err == nil {
 				err = attachChild(argv, nil, nil, nil)
 			}
@@ -246,6 +265,11 @@ func TestAttachCommandDetachOthersFlag(t *testing.T) {
 			t.Chdir(dir)
 			noAttachBinary(t)
 			refs := stubDetachOthers(t, 0, nil)
+			oldResolver := attachResolver
+			attachResolver = func(backend.Backend, *config.App, state.State, *scion.Client) containerResolver {
+				return func(context.Context, string) (string, error) { return "lever--scratch-id", nil }
+			}
+			t.Cleanup(func() { attachResolver = oldResolver })
 			sb := &stubBackend{runner: proc.NewFakeRunner()}
 			_, err := clitest.Exec(t, stubRoot(sb), tc.args...)
 			// The attach reached its binary lookup, so the detach decision was made.

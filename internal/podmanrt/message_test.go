@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -353,5 +354,33 @@ func TestBufferNamesUnique(t *testing.T) {
 			t.Fatalf("buffer name %q (call %d)", n, i)
 		}
 		seen[n] = true
+	}
+}
+
+// LiveContainer finds the agent's running container by its labels, as
+// Message does: a container that only carries its name, another record's,
+// or none is not running.
+func TestLiveContainer(t *testing.T) {
+	rec := testRecord("worker")
+	r := msgRuntime(t, newPaneRunner(runningPS(rec)), rec)
+	if id, err := r.LiveContainer(context.Background(), "worker"); err != nil || id != cid('a') {
+		t.Fatalf("LiveContainer = %q, %v", id, err)
+	}
+	other := rec
+	other.ID = "99999999999999999999999999999999"
+	foreign := map[string]string{LabelInstance: "0123456789abcdef0123456789abcdef", LabelAgent: rec.Name, LabelRecord: rec.ID}
+	for name, ps := range map[string]string{
+		"another record": runningPS(other),
+		"foreign":        psJSON(psElem(cid('b'), "proj--worker", "running", "Up", foreign)),
+		"exited":         psJSON(psElem(cid('a'), "proj--worker", "exited", "Exited (0)", lbl(rec))),
+		"none":           psJSON(),
+	} {
+		r := msgRuntime(t, newPaneRunner(ps), rec)
+		if id, err := r.LiveContainer(context.Background(), "worker"); !errors.Is(err, agentrt.ErrNotRunning) || !errors.Is(err, jail.ErrNotRunning) || id != "" {
+			t.Errorf("%s: %q, %v", name, id, err)
+		}
+	}
+	if _, err := r.LiveContainer(context.Background(), "nobody"); !errors.Is(err, jail.ErrNotRunning) {
+		t.Fatalf("no record: %v", err)
 	}
 }

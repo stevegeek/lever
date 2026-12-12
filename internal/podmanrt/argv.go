@@ -10,6 +10,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 // Labels on every agent container. lever.instance is what List filters on
@@ -144,7 +145,8 @@ func recordEnv(rec Record) (skip string, err error) {
 // on, inside or above one of them.
 var fixedTargets = []string{agentrt.ContainerWorkspace, containerHome, containerStartDir}
 
-// runArgv is podman's argv (without "podman") for one start of rec.
+// runArgv is podman's argv (without "podman") for one start of rec: a
+// podman create, which launch follows with init, the mount check and start.
 // workspace is the workspace's resolved guest path (it must lie in the
 // tree), and envPath the staged env file: the agent's own path in
 // subscription mode, "" in api-key mode. Every value is checked here, and
@@ -217,12 +219,12 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 	if err != nil {
 		return fail(err)
 	}
-	extra, err := extraMounts(rec.Mounts, start, []string{homesRoot(c), "/run/user/" + c.UID})
+	extra, err := extraMounts(rec.Mounts, start, c.Tree, []string{homesRoot(c), "/run/user/" + c.UID})
 	if err != nil {
 		return fail(err)
 	}
 
-	argv := []string{"run", "--detach",
+	argv := []string{"create",
 		"--name", ContainerName(c.Project, rec.Name),
 		"--label", LabelInstance + "=" + c.InstanceID,
 		"--label", LabelAgent + "=" + rec.Name,
@@ -232,7 +234,9 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		jail.ScionKeepIDUserns,
 		"--user", "1000:1000",
 		"--workdir", agentrt.ContainerWorkspace,
-		"--entrypoint", "lever-agent",
+		// By absolute path: the image's PATH may name a directory of the
+		// persisted home first.
+		"--entrypoint", wire.AgentInitPath,
 		"--stop-signal", "SIGTERM", "--stop-timeout", stopTimeout,
 	}
 	if rec.MemoryBytes > 0 {
@@ -243,6 +247,7 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 	}
 	argv = append(argv,
 		"--env", "HOME="+containerHome, "--env", "USER=scion", "--env", "LOGNAME=scion",
+		"--env", "PATH="+wire.AgentPATH,
 		"--env", bootstrapEnv+"="+bootstrapPath,
 		"--env", startEnv+"="+startPath,
 		"--env", llmAuthEnv+"="+rec.LLMAuth,
@@ -332,10 +337,13 @@ func bindMount(src, dst string, ro bool) string {
 // mount over or under /workspace, /home/scion or /run/lever would change
 // what the post-start check and init rely on.
 //
-// No extra source may overlap a guarded directory (the homes root, the run
-// user's runtime directory with every start directory and env file): a
-// damaged record must not hand one agent another's home or a token.
-func extraMounts(ms []Mount, start string, guarded []string) ([]Mount, error) {
+// Every other source must lie strictly below the tree: an allowlist, since
+// the only extra mounts Lever makes are shared folders, which config keeps
+// in the tree, and a denylist misses whatever it did not think of. No source
+// may overlap a guarded directory either (the homes root, the run user's
+// runtime directory with every start directory and env file): a damaged
+// record must not hand one agent another's home or a token.
+func extraMounts(ms []Mount, start, tree string, guarded []string) ([]Mount, error) {
 	var out []Mount
 	seen := map[string]bool{}
 	for _, m := range ms {
@@ -350,6 +358,9 @@ func extraMounts(ms []Mount, start string, guarded []string) ([]Mount, error) {
 				return nil, fmt.Errorf("the mount at %s must be the agent's own start directory, read-only", containerStartDir)
 			}
 			continue
+		}
+		if m.Source == tree || !within(m.Source, tree) {
+			return nil, fmt.Errorf("mount source %q is not a directory below the tree", m.Source)
 		}
 		for _, g := range guarded {
 			if within(m.Source, g) || within(g, m.Source) {

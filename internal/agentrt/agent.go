@@ -335,6 +335,9 @@ const (
 	// ActivityDegenerateOutput (scion 493f962f on): the harness is alive but
 	// its model emitted a repeated-token loop. Sticky until the next turn.
 	ActivityDegenerateOutput = "degenerate_output"
+	// ActivityBlocked is a podman agent's reported "waiting on a specific
+	// event" (lever's report_status blocked).
+	ActivityBlocked = "blocked"
 )
 
 // ActivityTurnFailed reports an activity for a harness alive at its prompt

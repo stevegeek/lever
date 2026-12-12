@@ -50,3 +50,19 @@ func TestBrokerReusable(t *testing.T) {
 		t.Fatal("an old broker (no identity fields) must force a restart")
 	}
 }
+
+// --move-without-backup takes agent names only, refused before anything
+// runs; the up command has the flag.
+func TestMoveWithoutBackupFlag(t *testing.T) {
+	if err := checkMoveWithoutBackup([]string{"w1", "s-2"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "Bad Name", "../x", "-x"} {
+		if err := checkMoveWithoutBackup([]string{bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if newUpCmd(nil).Flags().Lookup("move-without-backup") == nil {
+		t.Fatal("lever up has no --move-without-backup")
+	}
+}

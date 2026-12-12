@@ -24,9 +24,12 @@ hub; it does not touch this exposure.) This applies to `llm_auth: subscription` 
 each start and refuses one that is empty or holds a line break or control character. A fixed
 script in the VM writes it from stdin to `/run/user/<uid>/lever/env/<agent>.env` (mode 0600, in a
 0700 directory on the run user's tmpfs); it never appears on a host or guest command line.
-`podman run --env-file` reads it, and the runtime removes the file right after `podman run`
-returns, on success and on failure. If the removal fails, the container is removed with `--force`
-and the start fails. A failed run's error output is never quoted in a wire answer.
+`podman create --env-file` reads it, and the runtime removes the file right after `podman create`
+returns, on success and on failure, before the container is initialized or started. If the removal
+fails, the container is removed with `--force` and the start fails. A broker that stops between the
+staging and the removal leaves the file behind, so the broker removes the whole env directory when
+it starts, before it serves any start. A failed create's error output is never quoted in a wire
+answer.
 
 **Residual.** The token is in the container's environment, so the agent can read it (it must, to
 use it). Podman also keeps a container's environment in its own state on the VM's disk until the

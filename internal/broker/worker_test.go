@@ -76,10 +76,9 @@ type fakeRuntime struct {
 	staged   map[string][][]byte
 	stageErr error
 	// purged records every PurgeWorker (WorkerPurger) call; purgeErr fails
-	// the record delete, ticketErr the ticket removal after it.
-	purged    []string
-	purgeErr  error
-	ticketErr error
+	// it.
+	purged   []string
+	purgeErr error
 	// keepEmptyImage lists a record with no image as it is; otherwise List
 	// gives it fakeRecordImage.
 	keepEmptyImage bool
@@ -87,12 +86,12 @@ type fakeRuntime struct {
 
 // PurgeWorker satisfies WorkerPurger: it drops the worker's record from
 // every project and its staged tickets, as the real purge does.
-func (f *fakeRuntime) PurgeWorker(_ context.Context, worker string) (error, error) {
+func (f *fakeRuntime) PurgeWorker(_ context.Context, worker string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.purged = append(f.purged, worker)
 	if f.purgeErr != nil {
-		return nil, f.purgeErr
+		return f.purgeErr
 	}
 	for p, as := range f.agents {
 		kept := as[:0:0]
@@ -104,7 +103,7 @@ func (f *fakeRuntime) PurgeWorker(_ context.Context, worker string) (error, erro
 		f.agents[p] = kept
 	}
 	delete(f.staged, worker)
-	return f.ticketErr, nil
+	return nil
 }
 
 // StageWorkerTicket satisfies TicketStager: the fake is also the guest

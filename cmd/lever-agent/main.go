@@ -33,6 +33,14 @@ func main() { os.Exit(realMain(os.Args, os.Stderr)) }
 var logVerbs = map[string]bool{"boot": true, "serve-capability": true, "renew": true, "gateway": true}
 
 func realMain(argv []string, stderr io.Writer) int {
+	if len(argv) > 1 && (argv[1] == "init" || argv[1] == "harness") {
+		l := logging.Install(stderr, "lever-agent").With("cmd", argv[1])
+		slog.SetDefault(l)
+		if argv[1] == "init" {
+			return cmdInit(argv[2:], l)
+		}
+		return cmdHarness(argv[2:], l)
+	}
 	if len(argv) > 1 && logVerbs[argv[1]] {
 		l := logging.Install(stderr, "lever-agent").With("cmd", argv[1])
 		slog.SetDefault(l)
@@ -57,7 +65,7 @@ var errNoIdentity = errors.New("no identity")
 
 func run(argv []string) error {
 	if len(argv) < 2 {
-		return errors.New("usage: lever-agent <boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|version>")
+		return errors.New("usage: lever-agent <init|harness|boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|version>")
 	}
 	if argv[1] == "--version" || argv[1] == "-version" {
 		fmt.Println(agent.BuildLine("lever-agent", agent.Version))
@@ -88,6 +96,63 @@ func run(argv []string) error {
 	default:
 		return fmt.Errorf("unknown subcommand %q", argv[1])
 	}
+}
+
+// cmdInit is `lever-agent init`, a podman agent's PID 1 (agent.Init). It
+// takes no arguments: everything comes from the container's env, which the
+// host sets, and from fixed paths. SIGHUP is ignored; SIGTERM and SIGINT
+// start a stop.
+func cmdInit(args []string, l *slog.Logger) int {
+	if len(args) != 0 {
+		l.Error("init: takes no arguments")
+		return 2
+	}
+	signal.Ignore(syscall.SIGHUP)
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	home := os.Getenv("HOME")
+	if !filepath.IsAbs(home) {
+		home = "/home/scion"
+	}
+	self, err := os.Executable()
+	if err != nil {
+		self = "lever-agent"
+	}
+	return agent.Init(context.Background(), agent.InitConfig{
+		StartPath:           envOr("LEVER_START", agent.DefaultStartPath),
+		BootstrapPath:       envOr("LEVER_BOOTSTRAP", workerBootstrapPath),
+		IDDir:               filepath.Join(home, ".lever-id"),
+		Home:                home,
+		SettingsPath:        filepath.Join(home, ".claude", "settings.json"),
+		ManagedSettingsPath: agent.ManagedSettingsPath,
+		LLMAuth:             envOr("LEVER_LLM_AUTH", agent.LLMAuthSubscription),
+		Log:                 func(format string, args ...any) { l.Info(fmt.Sprintf(format, args...)) },
+		MCPAdd:              newClaudeMCP().Add,
+		Self:                self,
+		Signals:             sigs,
+	})
+}
+
+// cmdHarness is `lever-agent harness`, the process in init's tmux pane
+// (agent.Harness). It takes no arguments.
+func cmdHarness(args []string, l *slog.Logger) int {
+	if len(args) != 0 {
+		l.Error("harness: takes no arguments")
+		return 2
+	}
+	home := os.Getenv("HOME")
+	if !filepath.IsAbs(home) {
+		home = "/home/scion"
+	}
+	return agent.Harness(context.Background(), envOr("LEVER_START", agent.DefaultStartPath), home, agent.HarnessExitPath)
+}
+
+// envOr is the env var name's value, or def when it is unset or empty.
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
 }
 
 // cmdVersion prints this binary's build, then the host lever's (GET /version)

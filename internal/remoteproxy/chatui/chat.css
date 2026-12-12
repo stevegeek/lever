@@ -230,6 +230,8 @@ main {
 .msg.system { align-self: center; max-width: 100%; }
 .msg.system .body { padding: 0; font-size: 12px; color: var(--muted); text-align: center; }
 .msg .fail { font-size: 12px; color: var(--bad); margin: 2px 6px 0; }
+.msg .fail.late { color: var(--muted); }
+.msg.imported .body { opacity: 0.85; }
 .msg.thinking .body { display: flex; align-items: center; gap: 5px; padding: 12px 14px; }
 .msg.thinking .dot {
   width: 7px;
@@ -307,6 +309,7 @@ textarea {
 .msg.pending .body { outline: 2px dotted var(--muted); outline-offset: 2px; }
 .msg.pending .mark { color: var(--muted); }
 .msg .mark { font-size: 12px; color: var(--bad); margin: 2px 6px 0; }
+.msg .mark.imported { color: var(--muted); }
 #attach {
   height: 42px;
   min-width: 2.75rem;

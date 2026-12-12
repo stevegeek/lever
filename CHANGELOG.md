@@ -20,23 +20,44 @@ version bump moves the block under the new version heading.
 - **Workers and spawned agents run on Lever's own podman runtime; the manager stays on scion.** The
   broker, `lever stop`, `lever doctor` and `lever attach` route every worker and spawned agent to
   podman, with its record in `.lever-state/runtime/agents.json` and its home in
-  `~/.lever/agents/<project>/<name>/home` in the VM. Until the one-time move of the existing
-  agents off scion has run (below), every worker and spawned agent lifecycle verb (start, resume, stop, suspend, recycle, purge, spawn, destroy, new
-  session, session switch, wake) answers 503 with reason `busy` and "run `lever up` to finish the
-  upgrade", and the new doctor row *agents moved off scion* fails. There is no way back.
+  `~/.lever/agents/<project>/<name>/home` in the VM. An agent the one-time move off scion (below)
+  has not moved yet waits: its lifecycle verbs (start, resume, stop, suspend, recycle, purge,
+  destroy, new session, session switch, wake) answer 503 with reason `busy` and "agent NAME has not
+  been moved off scion yet; run `lever up` to finish its move, or remove NAME from the config".
+  Until a move has read the hub, every agent waits and so does a spawn. Agents already moved work
+  normally. The new doctor row *agents moved off scion* fails until the move is done. There is no
+  way back: no rollback to scion for a worker.
 - **The first `lever apply` (or `lever up`) moves every worker and spawned agent off scion**, in
   a new `migrate-agents` step before the manager starts. For each agent it suspends it if it runs,
-  **backs up its conversation first** (reason `scion-migration`; `lever agent` and
-  `lever conversation` restore it), moves its home to `~/.lever/agents/<project>/<name>/home`
+  **backs up its conversation first** (reason `scion-migration`, in
+  `.lever-state/agent-conversations/<name>/<id>/`; the step prints the id), moves its home to `~/.lever/agents/<project>/<name>/home`
   (removing the hub token and scion's secrets from it), writes its podman record and deletes its
   hub record. Each agent is left suspended (stopped if it was stopped, or if its template is gone)
-  and continues its conversation at its next start. An agent that cannot be moved fails the step,
-  named with the reason, and keeps every worker verb refused; fix it and run `lever up` again, which
-  continues where it stopped. A hub record Lever does not know is named and left alone. Once done,
-  the step is a no-op.
+  and continues its conversation at its next start: resume it yourself, or let the manager do it.
+  An agent that cannot be moved fails the step, named with the step and the reason. Only that agent
+  keeps waiting; the others are moved and work. Fix it (or remove it from the config) and run
+  `lever up` again, which continues where it stopped. A hub record Lever does not know is named
+  and left alone. Once done, the step is a no-op.
 - **A state directory inside the tree turns workers and spawned agents off**: the records file
   would be manager-writable. Every worker verb then fails with a message that says so; the
-  manager is unaffected.
+  manager is unaffected. Web chat already had no operator socket in that layout, and its agent
+  states now read unknown.
+- **`sciontool status` no longer works in a worker or spawned agent.** They report with the
+  `report_status` tool on the `lever-capability` MCP server (`task_completed`, `ask_user`,
+  `blocked`, `idle`). A worker's events in `msg list --worker` and `lever worker watch` come from
+  the broker's event log, `.lever-state/runtime/events.jsonl`: `COMPLETED`, `WAITING_FOR_INPUT`,
+  `BLOCKED`, `IDLE` (the agent's word), and `ERROR`, `DELETED`, `DELIVERY_FAILED` (Lever's). Rebuild
+  the agent image: a worker's PID 1 is now the image's `lever-agent init`.
+- **A worker's `model` is passed to `claude --model` as written.** Scion's aliases (`small`,
+  `medium`, `large`, `extra-large`) and its default of `opus` are gone for workers and spawned
+  agents: with no `model`, no flag is passed and Claude Code picks its own default. Set the model
+  you want by its Claude Code name.
+- **A worker with no `resources.cpu` still gets 2 CPUs**, now set by Lever; `resources.cpu: none`
+  removes the limit.
+- **Worker telemetry is off.** `scion.telemetry` covers the manager only.
+- **`harness_error`, `quota_exhausted` and `degenerate_output` are not reported for workers.** Scion
+  derived them inside the container; a worker's activity is now only `idle`, `working`,
+  `waiting_for_input`, `blocked`, `completed` or `stalled`.
 
 ### Changed
 
@@ -53,6 +74,19 @@ version bump moves the block under the new version heading.
   phase `error` resumes on a plain resume.
 - **Recycle, purge and destroy delete the worker's container, home, ticket and record** through
   the podman runtime; the workspace is kept as before.
+- **`lever worker list` phases for a worker or spawned agent** are `starting`, `running`,
+  `suspended`, `stopped` and `error`. `halted`, `resumed` and scion's transitional phases never
+  appear for one; a container that died reads `error` at once.
+- **A worker's activity comes from Claude's hooks and `report_status`**, posted to the broker's
+  `/agent/status`. Claude's `SessionStart`, `UserPromptSubmit`, `Stop`, `Notification` and
+  `PostToolUse` hooks run `lever-agent hook`; there is no `SessionEnd` hook. `stalled` means
+  `working` with nothing heard for 15 minutes.
+- **Web chat reads agent states and pane captures from the broker's operator socket**
+  (`GET /operator/agents/state`, `POST /operator/agents/pane`), no longer from the hub's agent
+  list and exec route. A capture is one fixed `tmux capture-pane` in the agent's container, capped
+  at 1 MiB, still one per agent per 2 s and two at a time, and cleaned before display. Only the
+  manager keeps a web terminal link; for a worker or spawned agent the page says to run
+  `lever attach NAME` on the host.
 - **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
   only if one room holds both. A worker always shares a room with the manager, and so does an
   agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs

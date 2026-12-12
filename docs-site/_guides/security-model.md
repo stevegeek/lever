@@ -37,15 +37,18 @@ the runtime obliges. Concretely, the escape that motivated this design works bec
 performs no path validation**, any caller can register a project provider with an arbitrary host
 path, and the broker will then mount it (see [§9](/security-model/validation/)).
 
-**The real boundary is the container runtime Scion drives, plus the environment that runtime runs
-in, not the runtime's code.** Constrain the runtime's filesystem and network view, and it can ask
-for anything it likes; it cannot exceed what the environment physically permits. This is why **no
-fork of Scion is needed** for containment. It is enforced by the jail around it.
+**The real boundary is the container runtime, plus the environment that runtime runs in, not the
+code that drives it.** Constrain the runtime's filesystem and network view, and it can ask for
+anything it likes; it cannot exceed what the environment physically permits. This is why **no
+fork of Scion is needed** for containment. It is enforced by the jail around it. The same jail
+bounds Lever's own runtime, which starts the workers and spawned agents in the jail's rootless
+podman; Scion now starts only the manager.
 
 > This concerns the **host-containment** boundary (host filesystem, credentials, and LAN). A
 > separate, finer boundary — confining each *worker* to its own subtree so siblings cannot read
-> one another — relies on one small Scion capability (a relative `--workspace`, resolved against
-> the project root with a containment guard). That capability does **not**
+> one another — relies on Lever's runtime mounting only the worker's own directory, resolved in
+> the guest and checked against the container's live mounts after each start
+> ([§4.1](/security-model/worker-isolation/)). That does **not**
 > affect the host-containment guarantee above: a worker that mounted the whole tree would still be
 > fully jailed from the host; it simply would not be isolated from its sibling workers.
 
@@ -58,12 +61,20 @@ fork of Scion is needed** for containment. It is enforced by the jail around it.
 | arbitrary host path bind-mount | accepted by the runtime (hub does no path validation) | bounded to the project tree |
 | host LAN / business network | full reach via host networking | **unreachable** (OrbStack routing; firewall to back it) |
 | host loopback (local tools) | n/a | only allowlisted `host:port`s; rest dropped |
-| real LLM credential in every container | ambient, shared, long-lived OAuth token in every agent | **api-key mode:** no real key in any container, only a CN-bound, short-lived `capability(llm)` token; the broker injects the Console key host-side ([§6.1](/security-model/credentials/)) |
+| real LLM credential in every container | ambient, shared, long-lived OAuth token in every agent | **api-key mode:** no real key in any container, only a CN-bound, short-lived `capability(llm)` token; the broker injects the Console key host-side ([§6.1](/security-model/credentials/)). **Subscription mode:** the token reaches a worker through a 0600 env file that is removed right after the start, never a command line ([§6](/security-model/credentials/)) |
 | exfiltration of in-tree data | n/a | **not bounded** in subscription mode; narrowed (not eliminated) under api-key closed egress, see [§8](/security-model/compromise/) |
 
 **Result:** an injected manager or worker can reach neither host secrets nor the LAN; its blast
 radius is the project subtree it was given, *plus* whatever it can send over allowed internet
 egress ([§8](/security-model/compromise/)).
+
+**The agent records are host records.** What each worker and spawned agent is (its image,
+workspace, mounts, limits, model and auth mode, fixed at create) and what it reported are kept on
+the host, in the state directory, outside every mount: `runtime/agents.json` and the event log
+`runtime/events.jsonl`, both 0600. An agent can write neither. A state directory inside the tree
+would let the manager rewrite them, so Lever then turns workers and spawned agents off and every
+worker verb says so. That layout also has no operator socket, so the web chat reads every agent's
+state as unknown.
 
 ## 10. Reporting a vulnerability
 

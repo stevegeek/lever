@@ -60,14 +60,11 @@ edited worker list.
    (`lever-manager agent start newworker --task "…"`) or message it from the host
    (`lever msg send "…" --to newworker`).
 
-scion caps how many agents run at once on one runtime broker (a lever instance has one): **100**,
-the manager included, at the pinned scion (`493f962f`). The cap is the hub's `max_agents_per_broker`,
-which scion seeded at 12 from scion `cf16e4b0` and seeds at 100 now, but only on a new hub: a hub
-first started on an older pin keeps 12. `lever apply` raises a stored 12 to 100 as `lever-admin`,
-and warns if the hub holds another value below 100 (which it leaves alone). A create or start
-beyond the cap is refused. In practice the memory budget limits you first.
-Stop idle workers (`lever-manager agent stop <name>`) rather than keeping many running; the cap
-itself is a hub limit only a hub admin can raise.
+Workers and spawned agents run on Lever's own podman runtime, so the hub's cap on running agents
+(`max_agents_per_broker`) counts only the manager. Loading the config still refuses more than
+**100** agents running at once: the manager, the workers and every template's `max_running`
+(or `broker.max_running_workers` when it is lower). In practice the memory budget limits you
+first. Stop idle workers (`lever-manager agent stop <name>`) rather than keeping many running.
 
 ## Worker slots the manager recycles
 
@@ -83,8 +80,8 @@ workers:
 ```
 
 then `lever init` (the manager's skill gains the recycle directions) and `lever reload`. The manager can now run `lever-manager agent stop deal-1` and
-`lever-manager agent recycle deal-1 --task "…"`: the broker deletes the worker's scion record
-and staged ticket (what `lever worker purge` deletes) and starts it fresh with the new task.
+`lever-manager agent recycle deal-1 --task "…"`: the broker deletes the worker's record, its home
+and its staged ticket (what `lever worker purge` deletes) and starts it fresh with the new task.
 
 **Plan the change with the manager's next fresh start.** Two parts of it reach the manager only
 when it is created again:
@@ -106,8 +103,8 @@ when it is created again:
 - **What is kept:** the worker's `dir` (its work product). The next piece of work sees the files
   the last one left there; clear them in the task or from the host if it must not.
 - **What the broker refuses:** a worker without `recyclable: true` (403), the manager, a worker
-  that is running or changing phase, or whose container is still running whatever phase the hub
-  shows (409, nothing deleted), a revoked manager, a worker that
+  that is running or starting, or whose container is still running whatever its record says
+  (409, nothing deleted), a revoked manager, a worker that
   another start, resume, stop, wake or heal holds (503), and a second recycle of the same worker
   within a minute (429).
 - **Audit:** each recycle is a `broker.decision` line with `op=worker`, `decision=allow` and a
@@ -192,15 +189,15 @@ What a spawn does: the broker draws a name that was never used, records the agen
 `.lever-state/agents.json` (0600), creates its workspace with its `lever-agent` skill, grants it
 exactly the template's capabilities and starts it fresh with your task. What a destroy does: it
 backs up the agent's conversation, drops its grants and revokes its name for good, archives (or
-removes, or keeps) its workspace, and deletes its hub record. The workspace archive and the
+removes, or keeps) its workspace, and deletes its container, home and runtime record. The workspace archive and the
 conversation backup end up together, in one private directory per agent,
 `.lever-state/agent-archives/<name>/`. The record stays as a tombstone, so the name is never drawn again: the agent's certificates
 and tokens can never name another agent.
 
 - **Restarts.** Spawned agents survive `lever reload`, `lever stop` (which suspends running ones)
   and `lever up` (which leaves them suspended: resume the ones you need). A broker that stopped in
-  the middle of a spawn or a destroy settles it when it starts again: a spawn whose agent has a hub
-  record is kept, one without is undone, and a destroy is finished. Until then the agent holds no
+  the middle of a spawn or a destroy settles it when it starts again: a spawn whose agent has a
+  runtime record is kept, one without is undone, and a destroy is finished. Until then the agent holds no
   grants and no verb drives it.
 - **Memory sizes and the budget.** A template with `memory_sizes: [4GiB, 8GiB, 14GiB]` lets each
   spawn pick its size (`--memory`, default `resources.memory`). The size is fixed when the agent is
@@ -211,7 +208,8 @@ and tokens can never name another agent.
   an agent to free its share. `lever agent list` shows the budget and every agent's size.
 - **Changing a template.** The broker builds every agent's spec from its template as configured
   when it starts, so a change reaches running agents at the next `lever reload` for grants, and at
-  their next fresh start for image, model and resources (scion keeps those in the record). An agent
+  their next fresh start for image, model and resources (Lever fixes those in the agent's record
+  when it creates it). An agent
   whose template you removed can only be destroyed; `lever doctor`'s *spawned agents* row names it.
 - **From the manager.** With `manager` in `spawners`, the manager spawns with
   `lever-manager agent spawn`, and drives and destroys only the agents it spawned. Such a template
@@ -228,10 +226,9 @@ and tokens can never name another agent.
   operator's and the manager's agents of one template can talk. Workers that should talk need a
   `rooms` entry: nothing is shared by default. A template with `messaging: none` seals its agents:
   they are in no room and message no one, not even the manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
-  read their inbox. Lever also starts
-  them in scion's message mode `owner`, so `scion message` between them and other agents is refused
-  by the hub too, and the web page cannot chat with them. Use it for agents that report through a
-  tool or a file.
+  read their inbox. A spawned agent holds no hub token, so it cannot reach other agents through
+  the hub either, and the web page cannot chat with a sealed one. Use it for agents that report
+  through a tool or a file.
 - **A time limit.** `max_runtime: 30m` gives each agent a deadline 30 minutes after its spawn,
   kept in its record. Past it, the broker refuses to start, resume or wake it (`past-deadline`),
   and within a minute stops it (`on_deadline: stop`, the default; stopped again if anything wakes
@@ -253,8 +250,9 @@ and tokens can never name another agent.
   `lever agent archive-delete NAME --force` deletes one now. A workspace an
   `on_destroy: keep` template left in the tree is not touched. Run gc from a timer if you like.
 - **In the web page.** With `remote.landing: chat`, the operator's logins see each active spawned
-  agent after the workers, labelled with its spawn label (or its template), and can chat with it,
-  wake it and open its terminal. Every agent has a stable link,
+  agent after the workers, labelled with its spawn label (or its template), and can chat with it
+  and wake it. Only the manager has a web terminal: for a worker or a spawned agent the terminal
+  link opens a page that says to run `lever attach NAME` on the host. Every agent has a stable link,
   `https://<host>/lever/go/<name>/chat` or `.../terminal`; because names are never reused, a link
   always means the same agent, and after its destroy it says when and names its conversation backup
   (see [Remote access](/remote-access/#spawned-agents-and-stable-links)). Contacts never see
@@ -375,9 +373,10 @@ so it gives no agent anything new:
 
 - `lever worker list --json` shows each declared worker's phase, activity, container and whether it
   is idle at its prompt (`idle_at_prompt`: `true`, `false`, or `null` when the record doesn't
-  settle it). The worker can write all of it (its hooks report the activity, and it can set its
-  phase and container status on the hub), so it is the worker's word, not lever's: use it to pace
-  work, never to decide anything that matters for security.
+  settle it). The phase comes from the worker's runtime record and podman's own list, and the
+  container status is podman's. The activity is the worker's word, not lever's (its hooks and its
+  `report_status` calls set it): use it to pace work, never to decide anything that matters for
+  security.
 - `lever worker start NAME [--task-file F]` brings a worker up and waits until it is live: a worker
   with no record is created with the task in `F`, else its `task_file` from the config; an existing
   record is resumed; a running worker is left alone.
@@ -385,8 +384,9 @@ so it gives no agent anything new:
   Run it after `lever stop` and `lever up` (which resumes the manager, not the workers), or whenever
   a send is refused with exit `9`. The messages queued for the worker go out once it is live. It is a no-op for a running worker. It does not start a worker
   that has no record (exit `8`): `lever worker start` does.
-- `lever worker watch NAME [--json]` prints the worker's hub events as they come: its state changes
-  and the completion summary it reports. Each is the worker's own report, so a completion is a
+- `lever worker watch NAME [--json]` prints the worker's events from the broker's event log as
+  they come: what it reports with `report_status` and what lever saw happen to it (`ERROR`,
+  `DELETED`, `DELIVERY_FAILED`). Each is the worker's own report, so a completion is a
   trigger to go and look at its work (its workspace, its tests), never the result itself. Start the
   watch before the work, since it shows only events from then on.
 - `lever msg send "…" --to NAME` gives a worker its next piece of work. The worker verifies it as
@@ -434,15 +434,14 @@ $ lever worker session export regs search-40 > search-40.jsonl   # the transcrip
 - **A switch** suspends the worker (and, whatever its phase reads, waits until podman shows its
   container down: the phase is the worker's own word), saves the session it is on to the host (the
   conversation it had before its first switch is saved as `default`), and puts the session it goes
-  to alone in its home. A stored session is continued (scion resumes the suspended record with `claude --continue`,
+  to alone in its home. A stored session is continued (the suspended record resumes with `claude --continue`,
   which takes the only transcript there); a new name starts a new session from an empty home, with
   the `--task-file` task, else the worker's `task_file`, as `new-session` does. It takes 10 to 30
   seconds, like `new-session`, and a long resumed session re-reads its history (compaction bounds
   it as usual).
 - **What a switch separates, and what it does not.** The sessions' records are kept apart: a stored
   session can change only while it is the active one. The worker is not: its workspace, settings,
-  hooks and `CLAUDE.md`, its `~/.claude.json`, the hub's history of the messages sent to it (which
-  its own hub token can list), and lever's message queue for it (a message queued for one
+  hooks and `CLAUDE.md`, its `~/.claude.json`, and lever's message queue for it (a message queued for one
   conversation is delivered into whichever session runs next) are shared by every session. A host
   program serving untrusted readers should switch before it sends, never queue across a switch, and
   give the worker nothing worth taking.
@@ -508,9 +507,12 @@ Two things to know about sends:
 
 - The worker reads a message as its next turn. A worker in the middle of a turn gets the text typed
   into Claude Code's input, where it waits until the turn ends.
-- scion delivers messages sent within about 2 seconds of each other as one delivery. Each note
-  keeps its own marker and ref, and the worker's verify returns one entry per note, so none is
-  lost, but space notes out if each should be its own turn.
+- Lever pastes each message into the worker's tmux pane on its own, one at a time per worker, after
+  Claude is ready. Two messages sent while a turn runs both wait in the input and arrive as one
+  turn; each keeps its own marker and ref, and the worker's verify returns one entry per note, so
+  none is lost. Space notes out if each should be its own turn. A delivery whose outcome is unknown
+  (it may have been pasted) is never retried, so a message is never pasted twice. Every failed
+  delivery adds a `DELIVERY_FAILED` line to the worker's event log.
 
 The remote chat page wakes a worker through the same `/operator/worker/resume` route, with a `for`
 object naming the worker, the chat login and its tier: then the narrower rules apply (only a
@@ -559,7 +561,9 @@ refused: start it first.
   `queue-notice` message saying which and why when it is running; the operator's notes, and notices
   to a sender that is not running, are in the broker's audit log only. A destroy drops the agent's
   queue; it is not kept in the agent's archive.
-- **Held by the hub.** If the recipient is suspended after the broker reads it running and before
+- **Held by the hub (the manager only).** Workers and spawned agents are not on the hub, so this
+  never happens to them: a send to one that went down in the meantime fails and nothing is pasted.
+  If the manager is suspended after the broker reads it running and before
   the send (or the broker cannot read its phase), the hub holds the message itself and delivers it
   when the recipient next runs. The answer then says `Held for NAME, not delivered`. Such a message
   is outside the queue above: `lever msg list` does not show it, its expiry is the hub's (a day by
@@ -620,7 +624,7 @@ error, a proxy error) are `INFO` whatever they say.
 | `lever` | the few lines `lever` adds to `broker.log` (a scion line hidden from your terminal) |
 | `lever-tool-<name>` (the tool's program, e.g. `lever-tool-db`) | `tool-logs/<tool>.log`, named after the tool in `lever.yaml`: the broker writes each supervised tool's output there |
 | `remote-proxy` | `remote.log` |
-| `lever-agent` | in the agent's container, with `cmd=<verb>`: `boot` (scion's pre-start hook) in the container's log; the `gateway` and `renew` sidecars in `~/.scion/services/logs/lever-gateway.stderr.log` and `lever-renew.stderr.log` in the agent's home; `serve-capability` in Claude Code's MCP server log |
+| `lever-agent` | in the agent's container, with `cmd=<verb>`. In a worker or spawned agent, `init` (PID 1), boot and the `gateway` and `renew` sidecars all write to the container's log (`podman logs`; see [an agent that did not start](#an-agent-that-did-not-start)). In the manager, `boot` (scion's pre-start hook) writes to the container's log and the sidecars to `~/.scion/services/logs/lever-gateway.stderr.log` and `lever-renew.stderr.log` in its home. `serve-capability` writes to Claude Code's MCP server log |
 
 A daemon that fails to start ends its file with the plain `Error: …` line `lever` prints. Files
 written before 0.36.0 keep their old lines; `lever doctor` reads both.
@@ -738,6 +742,10 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `agent-ledger/` | the agent messages to contacts the broker authorized, one file per contact (only with `remote.agent_messages`) | lever — each file past 4 MiB moves to `<file>.1` |
 | `files-ledger/` | every chat upload and share with its sha256, one file per agent (only with `remote.files`) | lever — each file past 8 MiB moves to `<file>.1`; a file shared in a dropped generation can no longer be downloaded |
 | `sessions.jsonl` | each agent's last fresh session start | lever — past 1 MiB it moves to `.1` |
+| `runtime/agents.json` (lock `runtime/agents.lock`) | the record of every worker and spawned agent: image, workspace, mounts, limits, model, auth mode, desired state, next start mode, last reported activity, and the migration gate. No secret. Phases are not stored: lever computes them from the record and `podman ps` | lever — one entry per agent; a file that does not parse stops the agent runtime and is never replaced |
+| `runtime/instructions/<name>.md` | each worker's and spawned agent's standing instructions, written when its record is created | lever — removed with the record |
+| `runtime/events.jsonl` (cursors `runtime/events.read.json`) | the event log of the workers and spawned agents: their `report_status` changes (`COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`) and lever's own (`ERROR`, `DELETED`, `DELIVERY_FAILED`); `msg list` and `lever worker watch` read it | lever — past 4 MiB it moves to `.1` |
+| `runtime/locks/<name>.lock` | each agent's lifecycle lock | lever |
 | `voice-models/` | the Whisper and speech models `lever voice fetch` downloaded when no whisper or tts tool names its own `-models` (point the tool's `-models` here); never audio, a transcript or read-aloud text | **you** — lever never removes a model; delete one you no longer use |
 
 The files lever bounds keep **one** previous generation: the current file plus its `.1`, so at most
@@ -820,22 +828,24 @@ first.
 
 ## Agent session heals
 
-Two faults leave an agent's container up and most doctor rows green. lever heals both on that
-agent's own record, with no restart, and the conversation is kept.
+Two faults leave the manager's container up and most doctor rows green. lever heals both on the
+manager's own record, with no restart, and the conversation is kept. Neither can happen to a
+worker or a spawned agent: they run on Lever's own runtime, hold no hub token and report no phase
+to the hub. So the heals below, and the ones for a worker's stranded created container and the
+hub's start and stop claims, cover the manager only.
 
-**An expired agent hub token.** scion gives each agent a 10 h hub token, and sciontool refreshes it
+**An expired manager hub token.** scion gives the manager a 10 h hub token, and sciontool refreshes it
 2 h before expiry with a timer that stands still while the host sleeps. An expired token cannot
-refresh itself: every reply, status update and heartbeat of that agent then fails with
+refresh itself: every reply, status update and heartbeat of the manager then fails with
 `401 … token is expired`. The heal is `scion reset-auth` under the controller PAT; the hub mints the
-new token from the agent's stored role, so nothing widens.
+new token from the manager's stored role, so nothing widens.
 
-- `lever apply` and `lever up` heal the manager and every configured worker whose container is
-  live and whose phase is `running` or `stopped`.
+- `lever apply` and `lever up` heal the manager when its container is live and its phase is
+  `running` or `stopped`.
 - `lever stop` heals a manager in phase `stopped` before it suspends it.
-- The broker reads the tokens once at its start and then every 5 minutes, and resets an expired
-  token of a `running` agent itself, at most once per agent in 15 minutes. `broker.auto_reenrol`
-  sets who it covers (`all`, the default; `manager`; `off`). Each outcome is a `broker.log` line
-  with `op=hub-token`.
+- The broker reads the manager's token once at its start and then every 5 minutes, and resets an
+  expired token of a `running` manager itself, at most once in 15 minutes. `broker.auto_reenrol:
+  off` turns this off. Each outcome is a `broker.log` line with `op=hub-token`.
 - A revoked agent (`lever revoke`) is never healed, and a record from before scion's stored roles
   is refused (the pre-role record guard).
 
@@ -853,9 +863,10 @@ container wrote.
 hook in the container, and every claude process there shares the agent's hooks. So a `claude`
 command run in the container (for example `podman exec … claude mcp list`) marks the agent stopped
 when it exits. The hub then refuses `lever attach` and resumes the record in a new claude session
-(only a suspended record gets `--continue`). `lever apply` (manager and workers) and `lever stop`
-(manager) have the agent report its session running again, and the conversation continues.
-Doctor's `manager agent` row reports this state.
+(only a suspended record gets `--continue`). `lever apply` and `lever stop` have the manager
+report its session running again, and the conversation continues. Doctor's `manager agent` row
+reports this state. A worker has no `SessionEnd` hook and its phase comes from podman, so a stray
+`claude` in its container changes nothing lever reads.
 
 > **Never run `claude` in an agent container.** Use `lever attach` to see the session and
 > `lever doctor` to check it. The operator skill gives the manager the same rule for its own
@@ -864,9 +875,71 @@ Doctor's `manager agent` row reports this state.
 **Lima: the run user's uid.** The jail's rootless podman finds the agent containers only under
 the run user's `XDG_RUNTIME_DIR`, which comes from that user's uid (1000 in a Lima guest).
 `lever doctor` reads the jail run user's uid before it uses the jail, as `lever apply` and the
-broker do (`lever worker purge` runs in the broker). Before 0.32.0 doctor used the default uid
-(501), so on Lima the `agent hub tokens` row read "not checked (token unreadable): … (no
-container)" for every agent.
+broker do (`lever worker purge` runs in the broker).
+
+## Worker and spawned agent containers
+
+The manager runs on scion. Every worker and spawned agent is a plain podman container that Lever
+starts itself, with no hub record and no hub token.
+
+- **The container** is named `<project>--<name>` and carries the labels `lever.instance`,
+  `lever.agent`, `lever.record` and `lever.start`. Lever removes only containers with its
+  instance label. Suspend and stop both remove the container: a suspended agent continues its
+  conversation at the next start (`claude --continue`), a stopped one starts a new one.
+- **The home** is `~/.lever/agents/<project>/<name>/home` in the VM (the jail run user's home),
+  mounted at `/home/scion`. It holds the conversation. A recycle, purge or destroy deletes it.
+- **The records** are on the host, in `.lever-state/runtime/` (see
+  [what lever writes](#what-lever-writes-and-what-to-retain)). Image, workspace, mounts, limits,
+  model and auth mode are fixed when the record is created; only a recycle (or purge, then start)
+  changes them. With the state directory inside the tree the manager could rewrite these records,
+  so workers and spawned agents are off: every worker verb fails with a message that says so.
+  There is no operator socket then either, so the web chat page shows every agent's state as
+  unknown.
+- **The web page** reads the agents' states from the broker's operator socket
+  (`GET /operator/agents/state`) and an agent's screen through `POST /operator/agents/pane`: one
+  fixed `tmux capture-pane` in the agent's container, capped at 1 MiB, at most one per agent every
+  2 s and two at a time, cleaned before display.
+- **Phases.** `lever worker list` reads `running`, `starting` (a container started under 2 minutes
+  ago that is not running yet), `error` (it should run and does not: its container exited, died
+  or is gone), `suspended` or `stopped`. A resume brings an agent in `error` back on the same
+  conversation. The broker's event log gets an `ERROR` line when an agent enters `error`.
+- **Activities** are `idle`, `working`, `waiting_for_input`, `blocked`, `completed` (from Claude
+  Code's hooks and the agent's `report_status` calls) and `stalled` (working, and nothing heard for
+  15 minutes). `harness_error`, `quota_exhausted` and `degenerate_output` are not reported for
+  workers and spawned agents. Worker telemetry is off.
+- **Attach** with `lever attach NAME`: it runs `podman exec -it --user scion <project>--<name> tmux
+  attach -t scion` in the jail. The agent's tmux has no client of its own, so `--detach-others`
+  detaches every other terminal. There is no web terminal for a worker or a spawned agent.
+
+**What to back up.** For the workers and spawned agents, back up `.lever-state/runtime/` on the
+host and `~/.lever/agents/` in the VM. Copy the homes with the agents suspended (`lever stop
+--keep-vm`), so no agent writes its home during the copy.
+
+### An agent that did not start
+
+When a worker reads `error` right after a start, read its container's log in the jail. The
+container is kept until the next start, resume or stop:
+
+```sh
+limactl shell lever-<name> podman logs <project>--<worker>   # or: orb -m lever-<name> podman logs …
+```
+
+The log holds `lever-agent init`'s own lines (`component=lever-agent cmd=init`), boot's, and the
+sidecars'. It never holds the conversation. `podman ps -a --filter label=lever.agent=<worker>`
+shows the exit code:
+
+| Exit | Meaning |
+|---|---|
+| `0` | a requested stop, or Claude exited 0 |
+| `64` | `/run/lever/start.json` was missing or invalid: init never guesses how to start Claude |
+| `65` | boot failed after 3 tries (enrolment with the broker, Claude Code's settings, MCP registration) |
+| `66` | Claude's first-run state could not be written in the home |
+| `67` | tmux did not start |
+| `70` | Claude ended and left no readable exit status |
+| any other | Claude's own exit status |
+
+Init never restarts Claude. When Claude exits, the container exits and the agent reads `error`
+until it is resumed.
 
 ## Create-time manager settings
 
@@ -1172,14 +1245,19 @@ manager:
 
 - **How they arrive.** The host puts them in the agent's enrolment envelope (`bootstrap.json`): for
   the manager when apply mints its ticket, for a worker before every dispatch and resume. At every
-  container start, `lever-agent boot` (in scion's pre-start hook) writes them into Claude
+  container start, `lever-agent boot` (in scion's pre-start hook for the manager, in
+  `lever-agent init` for a worker or spawned agent) writes them into Claude
   Code's managed-settings file, `/etc/claude-code/managed-settings.json` (lever's image creates
   that directory for the `scion` user, because under rootless podman the hook runs as that user):
   `auto_compact_window` as `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`, the note as a `SessionStart` hook
   with matcher `compact` (the session start that follows a compaction), which runs
   `lever-agent after-compact` and gives the agent the note, marked
-  `[after compaction: note from this instance's lever.yaml]`. scion's own hooks stay in `~/.claude/settings.json`;
-  Claude Code runs both sets. With nothing configured, boot writes only the switch that turns
+  `[after compaction: note from this instance's lever.yaml]`. In the manager, scion's own hooks
+  stay in `~/.claude/settings.json` and Claude Code runs both sets. A worker or spawned agent has
+  no scion hooks: init removes any `sciontool` hook from its `~/.claude/settings.json` at every
+  start. Boot adds Lever's status hooks (`SessionStart`, `UserPromptSubmit`, `Stop`,
+  `Notification`, `PostToolUse`, each running `lever-agent hook`) to the managed-settings file of
+  every agent; the broker records a worker's reports and ignores the manager's. With nothing configured, boot writes only the switch that turns
   background sessions off (see [background sessions and /login](#background-sessions-and-login)).
 - **Changing them.** Edit the config and run `lever reload` (or `lever apply`): the broker
   restarts and the manager's envelope is staged again. A running agent keeps the values of its
@@ -1223,9 +1301,9 @@ still attached to the agent's tmux session.
 By default `lever attach` and `lever up` leave the other terminals attached to the agent alone,
 so a second terminal (or a terminal in scion's web UI) can watch alongside the first.
 `--detach-others` detaches them before the attach, as `tmux attach -d` does, and prints how many
-it detached. It never detaches the container's own tmux client: scion starts the agent's tmux
+it detached. It never detaches the manager's own tmux client: scion starts the manager's tmux
 session with a client attached in the container's main process, and detaching it would stop the
-agent. Only clients a `podman exec` started (an attach) are detached, and a terminal in scion's web UI
+manager. A worker's or spawned agent's tmux session has no client of its own. Only clients a `podman exec` started (an attach) are detached, and a terminal in scion's web UI
 is one of them, so `--detach-others` drops it too; a client lever cannot place is left alone.
 
 When a view freezes:
@@ -1243,12 +1321,14 @@ agent* row), or `lever msg send` and watch for the reply.
 
 ## tmux server crashes
 
-scion runs each agent's harness (claude) in a tmux session inside the agent's container. The tmux
-server holds claude's pane, so when the server crashes the harness and the container go with it.
+Each agent's harness (claude) runs in a tmux session inside the agent's container: scion starts it
+for the manager, `lever-agent init` for a worker or spawned agent. The tmux server holds claude's
+pane, so when the server crashes the harness and the container go with it. A worker whose tmux
+server died reads phase `error`; a resume brings it back on the same conversation.
 The agent image installs a pinned tmux from trixie-backports, replacing the base image's 3.5a (see
 [the tmux version](/getting-started/install/#1a-build-the-agent-image)).
 
-**What lever reports.** sciontool logs the reaped server in the container log (`Reaped zombie
+**What lever reports.** In the manager, sciontool logs the reaped server in the container log (`Reaped zombie
 process … (tmux: server) (reason: killed by signal segmentation fault …)`). When the manager died,
 `lever up` (after your attach ends, or at the start gate) reads the last such line and names the cause: a
 crash (a fault signal: segmentation fault, abort, bus error) or a kill (SIGKILL, usually the guest's
@@ -1335,7 +1415,7 @@ plausibly make it more likely; it has not been reproduced. The container's own t
 - **Why.** A session moved into the background (`/background`, `/bg`, or the left-arrow key)
   leaves session records in the agent home (`~/.claude/sessions/<pid>.json` with `"kind":"bg"`,
   the interactive record with a `"parkedJobId"`, plus `~/.claude/jobs/` and `~/.claude/daemon*`)
-  that name the container it ran in. After the next container restart, scion starts Claude with
+  that name the container it ran in. After the next container restart, Claude is started with
   `--continue`, and Claude refuses: "Your most recent conversation moved to a background session
   … registered from another machine or container, so this one can't tell whether it is still
   running", and exits. `lever apply` or `lever up` then reports the manager `came up, then died`,
@@ -1348,7 +1428,8 @@ plausibly make it more likely; it has not been reproduced. The container's own t
 - **Recovery.** In the agent home (`/home/scion` in the agent's container), move aside the
   `~/.claude/sessions/*.json` records that hold `"kind":"bg"` or a `"parkedJobId"`, and
   `~/.claude/jobs/` and `~/.claude/daemon*`. The conversation transcript is not touched and
-  stays. Then `lever stop && lever up`. While the container runs, doctor's
+  stays. Then `lever stop && lever up` for the manager, or `lever worker resume NAME` for a worker
+  (a worker's home is `~/.lever/agents/<project>/<name>/home` in the VM). While the container runs, doctor's
   `claude background sessions` row counts such records left by another container: they will block
   the next `--continue`.
 - **The left-arrow key.** Claude Code also has a per-user switch for the left-arrow shortcut
@@ -1819,6 +1900,9 @@ Both open the hub database directly; `recover-authz` refuses while a hub runs. T
 | Tool call denied `missing capability` | agent didn't mint/attach | the agent should follow its skill (`lever-operator` for the manager, `lever-agent` for a worker): mint via `lever-capability`, pass `_capability`; if the skill is missing, run `lever init` |
 | Denied *with* a token attached | not granted, expired, or revoked | `tail .lever-state/broker.log` — the deny line names the reason; fix grants in `lever.yaml`, then `lever reload` |
 | "unknown recipient" / new worker invisible | broker still running on the old config | `lever reload` |
+| A worker verb answers `busy`: "agent NAME has not been moved off scion yet" | the one-time move of the agents off scion has not moved this agent | `lever up`; if `migrate-agents` fails, fix what it names for that agent and run it again, or remove the agent from the config ([upgrading onto Lever's own agent runtime](#upgrading-onto-levers-own-agent-runtime)) |
+| A worker reads phase `error` | its container exited, died or is gone (Claude exited, init failed, the guest restarted) | `podman logs <project>--<name>` in the jail and the exit code ([an agent that did not start](#an-agent-that-did-not-start)); `lever worker resume NAME` continues its conversation |
+| Every worker verb fails: "workers and spawned agents are off: the state directory is inside the tree" | `broker.state_dir` lies inside `tree`, where the manager could rewrite the agent records | move `broker.state_dir` outside the tree, then `lever reload` |
 | 503 `tool <name>: backend unavailable` on a tool call | the tool's server isn't listening | `grep backend_unavailable .lever-state/broker.log` names the backend and the error; `lever doctor` (`tool backends` row); start your server |
 | `lever apply` fails: "the broker on 127.0.0.1:8444 belongs to another lever instance" | another instance on this host uses the same broker ports | give this instance its own `broker.jail_port` and `broker.admin_port`; see [two instances on one host](#two-instances-on-one-host) |
 | `lever up` fails: "resolve go toolchain … exit status 126" | version-manager shim, no real Go on PATH | `export PATH="$HOME/.asdf/installs/golang/<ver>/go/bin:$PATH"` (doctor prints the exact line) |
@@ -1987,9 +2071,12 @@ the store by hand corrupts it further.
   container, the manager's and the workers', with anything written inside a container outside
   its mounts (packages an agent installed at run time, for example); podman volumes and networks
   in the jail.
-- **Kept:** the hub database and the agent records (`~/.scion` in the guest), the agent homes,
-  where each conversation lives (bind mounts, outside the podman store), the tree, and lever's
-  state on the host. `lever up` re-applies lever's guest configuration either way.
+- **Kept:** the hub database and the manager's record (`~/.scion` in the guest), the agent homes,
+  where each conversation lives (bind mounts, outside the podman store: the manager's under
+  `~/.scion`, the workers' and spawned agents' under `~/.lever/agents/`), the tree, and lever's
+  state on the host, the worker records in `.lever-state/runtime/` included. `lever up`
+  re-applies lever's guest configuration either way. A worker that was running reads `error`
+  afterwards; resume it.
 
 ### The runbook
 
@@ -2014,7 +2101,8 @@ the store by hand corrupts it further.
    ```
    {% endraw %}
 
-   Copy any home directory outside `~/.scion` the same way. Copy the archives off the guest if
+   Copy any home directory outside `~/.scion` the same way, `~/.lever/agents` (the workers' and
+   spawned agents' homes) among them. Copy the archives off the guest if
    the guest itself is in doubt.
 2. **Reset the store, as the jail user** (the same shell; not as root, whose store is a different
    one): `podman system reset --force`. If podman complains about `XDG_RUNTIME_DIR`, run
@@ -2226,6 +2314,10 @@ conversation kept. A container podman lists as `created` (a start under way) is 
 podman cannot be asked, or the suspend does not take, the liveness gate refuses the manager and
 names `lever stop`, then `lever up`; lever tries the suspend once per run.
 
+A worker or spawned agent needs none of this. After the guest comes back, one that was running
+reads `error` (its container is gone or exited). `lever worker resume NAME` (or the manager's
+`agent resume`) starts it again on the same conversation.
+
 ### A stop claim the hub never releases
 
 A VM that goes down while the manager is starting can leave the hub holding a *stop claim* on
@@ -2412,6 +2504,72 @@ driver).
    fails while the agent image's in-jail code is older than the host's (its `lever_jail_abi` label
    differs). When the new release changed no in-jail code, the row passes and names both
    releases: no image rebuild and no `lever up --fresh` is needed.
+
+### Upgrading onto Lever's own agent runtime
+
+From this release every worker and spawned agent runs on Lever's own podman runtime; the manager
+stays on scion. Rebuild the agent image first (the jail ABI changed). Then one `lever up` (or
+`lever apply`) moves the agents an older Lever left on scion, in the `migrate-agents` step after
+`register-project` and before the manager starts. For each agent, under its lifecycle lock, it:
+
+1. suspends it if it runs, and waits up to 60 s for its container to go;
+2. backs up its conversation from scion's home (reason `scion-migration`), into
+   `.lever-state/agent-conversations/<name>/<id>/projects.tar.gz`. A failed backup stops this
+   agent with nothing changed;
+3. moves its home to `~/.lever/agents/<project>/<name>/home` in the VM, and removes the moved
+   home's `.scion` (its hub token and scion's staged secrets). With no home to move it makes an
+   empty one, and the agent's next start is a new conversation;
+4. writes its runtime record: suspended, or stopped when it was stopped on the hub or its template
+   is gone;
+5. deletes its hub record, and confirms the delete.
+
+The step prints one line per agent:
+
+```text
+lever: moved worker off scion (conversation backed up as <id>); it is not running, and its next start is continue
+```
+
+Every moved agent stays down, as after `lever stop`. Resume the ones you need (`lever worker
+resume NAME`, or let the manager do it). A suspended agent continues its conversation; a stopped
+one starts a new one. At its first start, init removes scion's hooks from its
+`~/.claude/settings.json` and scion's block from its `~/.claude/CLAUDE.md`. Keep the backup
+elsewhere if you want it beyond the agent's newest 10 backups in that directory.
+
+**The gate is per agent.** The records file `.lever-state/runtime/agents.json` holds the gate in
+`migration`:
+
+- `pending`: no migration has read the hub yet. Every worker and spawned agent waits, and so does a
+  spawn.
+- `partial`: a migration read the hub. Only the agents in `unmoved` (still on the hub and not yet
+  moved) wait. Every other agent works.
+- `done`: nothing waits. The step is then a no-op that costs one file read.
+
+A lifecycle verb (start, resume, stop, suspend, recycle, purge, destroy, new session, session
+switch, wake) on an agent that waits answers 503 with reason `busy` (exit `75` from `lever
+worker`):
+
+```text
+busy: agent NAME has not been moved off scion yet; run `lever up` to finish its move, or remove NAME from the config
+```
+
+A spawn while the gate is `pending` answers:
+
+```text
+busy: the agents' move off scion has not run yet; run `lever up` to finish the upgrade, then try again
+```
+
+One agent that keeps failing holds up no other. An agent the step cannot move fails the step,
+named with the step it stopped at (`read`, `suspend`, `backup`, `move-home`, `adopt`,
+`delete-hub-record`) and the reason. Fix the cause and run `lever up` again: every step checks
+its own result first, so the next run continues where this one stopped. A hub record that is
+neither the manager, a configured worker nor a registered spawned agent is named and left alone.
+It does not hold the gate.
+
+Doctor's *agents moved off scion* row fails while the hub holds any record besides the manager's,
+or while an agent is still to move. *Agent hub tokens* checks only the manager.
+
+**There is no way back.** An older Lever does not know the new homes or records. If a
+conversation does not continue after the move, its backup holds it.
 
 ### Upgrading onto lever-signed hub identities
 

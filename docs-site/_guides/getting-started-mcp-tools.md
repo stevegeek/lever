@@ -43,7 +43,9 @@ Register the server as a **broker tool** instead. The capability broker fronts i
 agent's identity. No `allow_ports` hole, no hand-authored `.mcp.json`: `lever-agent boot` (baked
 into the image) discovers registered tools via the broker's `/tools` and runs `claude mcp add` for
 each. You get per-agent scoping and an audit trail. The model (enrolment, tokens, delegation,
-revocation) is in [capabilities](/capabilities/).
+revocation) is in [capabilities](/capabilities/). Boot also registers `lever-capability`, the
+agent's own server for minting tokens, verifying messages and reporting its status with
+`report_status`; its tools take no capability token ([the tools every agent has](/tools/#the-tools-every-agent-has)).
 
 There are **two kinds** of broker tool:
 

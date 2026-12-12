@@ -89,8 +89,8 @@ hub admin and controller, registers the instance's project, and has the controll
 controller PAT that drives every later scion verb (see
 [security model §4.2](/security-model/worker-isolation/)). `credential`
 (present because this example sets `credential_file`) stages the manager's Claude OAuth token.
-`register-project` is the one `scion init`/`hub link` for the whole instance; the manager and every
-worker are agents inside it, and the step also strips scion's default shared scratchpad and writes
+`register-project` is the one `scion init`/`hub link` for the whole instance; the manager is the
+agent inside it (workers run on Lever's own runtime), and the step also strips scion's default shared scratchpad and writes
 the project's agent-role ceiling (see [security model §4.4](/security-model/worker-isolation/)).
 `migrate-agents` moves any worker or spawned agent an older Lever left on scion to Lever's own
 runtime, once; on a new instance it has nothing to do. Workers are not started here; the manager dispatches them on demand
@@ -148,11 +148,11 @@ lever-manager agent start worker --task "Write a haiku to haiku.md"
 ```
 
 Notes:
-- **`worker` is the worker's configured name**, not a path or a bare scion slug. The command is a
+- **`worker` is the worker's configured name**, not a path. The command is a
   thin client of the capability broker: the broker authenticates the manager, validates the name
-  against the config, and starts the worker host-side (with operator identity) — as an agent in the
-  same single instance project as the manager, mounted at its own `workers/worker/` subdir rather
-  than the manager's whole tree.
+  against the config, and starts the worker host-side (with operator identity) — as a podman
+  container Lever starts itself (the manager alone runs on scion), mounted at its own
+  `workers/worker/` subdir rather than the manager's whole tree.
 - There is no `--image` flag: the broker resolves the worker's image from the config
   (`workers[].image`, else the manager image).
 
@@ -164,14 +164,15 @@ a new task.
 Watch progress and relay events:
 
 ```sh
-lever-manager watch --events-file events.jsonl &   # appends scion events to a file you can tail
-lever-manager agent list        # phases of running agents
-lever-manager msg list          # typed inbox (input-needed, completion, …)
+lever-manager watch --events-file events.jsonl &   # appends the manager's inbox events to a file you can tail
+lever-manager agent list        # phases of the workers: running, starting, error, suspended, stopped
+lever-manager msg list --worker worker   # the worker's events (COMPLETED, WAITING_FOR_INPUT, BLOCKED, IDLE, ERROR, …)
 lever-manager msg send "answer" --to worker
 ```
 
 `msg` and `watch` are mTLS clients of the broker (`/msg/send`, `/msg/list`), not of scion
-directly; no agent holds a hub credential ([architecture §4](/architecture/)). `--to` takes
+directly; a worker holds no hub credential ([architecture §4](/architecture/)). The worker
+reports its own status (done, blocked, waiting for you) with the `report_status` tool. `--to` takes
 `agent:<name>`, a bare `<name>`, or `user:manager` for the manager. Routing is identity-derived and
 default-deny; the policy is under `broker.messaging` in the [config reference](/reference/config/).
 

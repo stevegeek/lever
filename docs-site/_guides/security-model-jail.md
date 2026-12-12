@@ -28,8 +28,11 @@ tree** in (a single bind mount). Therefore:
 
 The tree is mounted in the jail at `/lever` (writable). Each agent container then gets only part
 of it: the manager the whole tree, a worker its own `dir` ([§4.1](/security-model/worker-isolation/)).
-A worker also gets its enrolment-ticket directory read-only at `/run/lever`, from the guest's run
-user tmpfs, not from the tree. The manager also gets the `manager.read_only` mounts
+A worker also gets its start directory read-only at `/run/lever` (its enrolment ticket and its
+start file), from the guest's run user tmpfs, and its home at `/home/scion`, from
+`~/.lever/agents/<project>/<name>/home` in the VM; neither comes from the tree. Lever computes
+both paths from the agent's name at every use and never stores them, so a damaged record cannot
+aim a mount. The manager also gets the `manager.read_only` mounts
 ([§5.1.1](/security-model/config-trust/)) and, under `nested_virt`, `/dev/kvm` (§2.4).
 
 ### 2.2 Network: the LAN is unreachable; egress is allowlisted
@@ -135,8 +138,9 @@ require a container/namespace escape (which reduces to the kernel/runtime caveat
 
 ### 2.3 Rootless podman (required)
 
-Scion runs the agents in **rootless podman** (it auto-prefers podman over Docker, and lever installs
-no Docker daemon in the guest). Inside an isolated
+The agents run in **rootless podman**: scion starts the manager (it auto-prefers podman over
+Docker), Lever's own runtime starts the workers and spawned agents, and lever installs no Docker
+daemon in the guest. Inside an isolated
 machine, **rootful containers do not work** and a **rootless runtime is required.** An isolated
 machine applies a seccomp filter that blocks the `bpf()` syscall, which a rootful OCI runtime
 (`runc`/`crun`) needs to program the cgroup-v2 device controller; containers fail with

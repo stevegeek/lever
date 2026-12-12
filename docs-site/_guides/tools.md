@@ -30,6 +30,24 @@ and the program itself stay on the host.
 hand-written `.mcp.json`. After you change `broker.tools` or grants on a running instance, run
 `lever reload`.
 
+## The tools every agent has
+
+`lever-agent boot` also registers `lever-capability`, an MCP server inside the agent's own
+container. Its tools are not broker tools and take no `_capability` argument: `request` and
+`delegate` mint tokens, and `message_verify`, `chat_send`, `contacts`, `contact_files`,
+`share_file`, the `directive_*` tools and `report_status` act for the calling agent only. The
+broker takes the agent from its mTLS certificate, never from the arguments.
+
+`report_status` is how a worker or spawned agent tells lever what it is doing. `status` is
+`task_completed`, `ask_user`, `blocked` or `idle`; `message` is optional, one line of at most
+1024 bytes. The broker stores the status as the agent's activity (`completed`,
+`waiting_for_input`, `blocked`, `idle`), and logs each change as an event (`COMPLETED`,
+`WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`) that `lever-manager msg list` and `lever worker watch`
+show, the message marked `worker-reported:`. Lever's hooks report the start and end of each turn
+on their own. A status is a hint: it grants nothing, and only display and `idle_suspend` read it.
+The broker takes at most 60 reports a minute from one agent. The manager's reports are accepted
+and ignored.
+
 ## The tools
 
 | Tool | Program | What it gives an agent |

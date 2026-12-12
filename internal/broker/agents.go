@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker/rules"
+	"github.com/stevegeek/lever/internal/scion"
 )
 
 // agentRegistry holds the workers the broker may drive, each with the spec
@@ -68,6 +69,48 @@ type AgentRecord struct {
 	MemoryBytes int64  `json:"memory_bytes,omitempty"`
 	// RestoredFrom names the destroyed agent whose archive seeded it.
 	RestoredFrom string `json:"restored_from,omitempty"`
+	// Sealed: its template set messaging: none when it was spawned. Fixed
+	// at spawn, like scion's message mode, so a later config change never
+	// opens a running agent.
+	Sealed bool `json:"sealed,omitempty"`
+	// Deadline is its spawn time plus its template's max_runtime (zero: no
+	// deadline), and OnDeadline what the broker does past it: "stop" or
+	// "destroy". Both fixed at spawn.
+	Deadline   time.Time `json:"deadline,omitzero"`
+	OnDeadline string    `json:"on_deadline,omitempty"`
+	// Obtain is the subset of its template's obtain its spawner chose
+	// (spawn --obtain), fixed at spawn; nil: the template's whole obtain.
+	Obtain []GrantRef `json:"obtain"`
+}
+
+// GrantRef is one (tool, op) capability grant, as a record keeps it.
+type GrantRef struct {
+	Tool string `json:"tool"`
+	Op   string `json:"op"`
+}
+
+// agentObtain is what rec may obtain: its template's obtain, narrowed to
+// rec.Obtain when its spawner chose a subset. A grant the template has since
+// dropped stays dropped.
+func agentObtain(t TemplateSpec, rec AgentRecord) []rules.Grant {
+	if rec.Obtain == nil {
+		return t.Obtain
+	}
+	var out []rules.Grant
+	for _, g := range t.Obtain {
+		for _, c := range rec.Obtain {
+			if g.Tool == c.Tool && g.Op == c.Op {
+				out = append(out, g)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// reserveOpt is what a spawn records beyond the template's own fields.
+type reserveOpt struct {
+	obtain []GrantRef
 }
 
 // AgentsState is the registry file.
@@ -100,6 +143,12 @@ type TemplateSpec struct {
 	// IdleSuspend suspends an agent waiting at its prompt this long (0:
 	// never).
 	IdleSuspend time.Duration
+	// Sealed is messaging: none (AgentRecord.Sealed).
+	Sealed bool
+	// MaxRuntime bounds an agent's life from its spawn (0: no bound), and
+	// OnDeadline is "stop" or "destroy" (AgentRecord.Deadline).
+	MaxRuntime time.Duration
+	OnDeadline string
 	// Sizes are the memory sizes a spawn may choose, smallest first;
 	// Default is the one used when a spawn names none.
 	Sizes         []MemorySize
@@ -221,6 +270,9 @@ func bareSpec(rec AgentRecord, tree string) WorkerSpec {
 func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
+	if rec.Sealed {
+		s.MessageMode = scion.MessageModeOwner
+	}
 	if rec.MemoryBytes > 0 {
 		s.MemoryBytes = rec.MemoryBytes
 		s.Resources.Memory = scionMemory(rec.Memory)
@@ -461,7 +513,7 @@ func newInstanceID() (string, error) {
 // saved before it returns. taken reports a name used by anything outside
 // the registry (the manager, a revoked or superseded name). A save that
 // fails leaves nothing behind.
-func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, label string, now time.Time, taken func(string) bool, draw func() (string, error)) (AgentRecord, error) {
+func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, label string, now time.Time, taken func(string) bool, draw func() (string, error), opts ...reserveOpt) (AgentRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
@@ -494,7 +546,15 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 	}
 	rec := &AgentRecord{Name: name, Template: t.Name, Label: label, CreatedBy: createdBy, CreatedAt: now.UTC(),
 		State: AgentSpawning, Dir: strings.TrimSuffix(t.DirRoot, "/") + "/" + name,
-		Memory: size.Name, MemoryBytes: size.Bytes}
+		Memory: size.Name, MemoryBytes: size.Bytes, Sealed: t.Sealed}
+	if t.MaxRuntime > 0 {
+		rec.Deadline, rec.OnDeadline = rec.CreatedAt.Add(t.MaxRuntime), t.OnDeadline
+	}
+	for _, o := range opts {
+		if o.obtain != nil {
+			rec.Obtain = append([]GrantRef{}, o.obtain...)
+		}
+	}
 	r.records[name] = rec
 	if err := r.saveLocked(); err != nil {
 		delete(r.records, name)

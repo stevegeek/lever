@@ -60,8 +60,12 @@ edited worker list.
    (`lever-manager agent start newworker --task "…"`) or message it from the host
    (`lever msg send "…" --to newworker`).
 
-scion caps how many agents run at once on one runtime broker (a lever instance has one): **12**,
-the manager included, on scion `cf16e4b0` (2026-09) and later. A create or start beyond the cap is refused.
+scion caps how many agents run at once on one runtime broker (a lever instance has one): **100**,
+the manager included, at the pinned scion (`493f962f`). The cap is the hub's `max_agents_per_broker`,
+which scion seeded at 12 from scion `cf16e4b0` and seeds at 100 now, but only on a new hub: a hub
+first started on an older pin keeps 12. `lever apply` raises a stored 12 to 100 as `lever-admin`,
+and warns if the hub holds another value below 100 (which it leaves alone). A create or start
+beyond the cap is refused. In practice the memory budget limits you first.
 Stop idle workers (`lever-manager agent stop <name>`) rather than keeping many running; the cap
 itself is a hub limit only a hub admin can raise.
 
@@ -168,6 +172,9 @@ templates:
     on_destroy: {workspace: archive}
     spawners: [operator, manager]   # optional: let the manager spawn too
     idle_suspend: 2h          # optional: suspend one waiting at its prompt for 2 hours
+    max_runtime: 30m          # optional: past 30 minutes from its spawn, act as on_deadline says
+    on_deadline: destroy      # optional: stop (the default) or destroy
+    messaging: none           # optional: it messages no one, and no agent messages it
 ```
 
 After `lever reload` (the broker reads templates at start):
@@ -216,7 +223,19 @@ and tokens can never name another agent.
 - **Messaging between agents.** With `messaging.worker_to_worker` (on by default), a spawned agent
   messages, and is messaged by, only the agents of its own spawner: the operator's agents form one
   group, the manager's another, and each ssh key's its own. Configured workers message each other
-  as before.
+  as before. A template with `messaging: none` seals its agents: they message no one, not even the
+  manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
+  read their inbox. Lever also starts
+  them in scion's message mode `owner`, so `scion message` between them and other agents is refused
+  by the hub too, and the web page cannot chat with them. Use it for agents that report through a
+  tool or a file.
+- **A time limit.** `max_runtime: 30m` gives each agent a deadline 30 minutes after its spawn,
+  kept in its record. Past it, the broker refuses to start, resume or wake it (`past-deadline`),
+  and within a minute stops it (`on_deadline: stop`, the default; stopped again if anything wakes
+  it) or starts destroying it as a destroy with `--stop` does (`on_deadline: destroy`; the backup
+  and archive take as long as they take, and a destroy that fails is tried again 10 minutes
+  later). The audit log has a line for each. `list --json` shows each agent's `deadline`. A
+  restore is a new spawn, with a new deadline.
 - **Restoring a destroyed agent.** `lever agent archives` lists what destroyed agents left, with
   sizes and whether each can be restored. `lever agent restore s-k3f7qa --memory 16GiB` spawns a
   new agent (a new name) from that archive, with the same admission as any spawn: its workspace
@@ -264,7 +283,10 @@ restrict,command="/usr/local/bin/lever agent remote-verb --config /srv/lever/lev
   own name.
 - `--config` is the instance's `lever.yaml`, because a forced command starts in the home directory.
 
-The caller then sends one of these commands. The brief of a spawn goes on stdin (at most 64 KiB):
+The caller then sends one of these commands. The brief of a spawn goes on stdin, at most 64 KiB.
+A brief that fits scion's command line (about 15 KiB, each `'` counting 4) is the agent's task, as
+typed; a longer one is written into the new workspace as `.lever/brief.md`, with the skill, before
+the start, and the agent's task tells it to read that file first.
 
 ```console
 $ ssh lever-host spawn session --memory 8GiB PR 412: fix the flaky test < brief.md
@@ -280,9 +302,10 @@ $ ssh lever-host restore s-k3f7qa --memory 16GiB < /dev/null
 $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 ```
 
-The whole grammar is `spawn TEMPLATE [--memory SIZE] [LABEL...]`, `destroy NAME [--stop]`,
-`suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
-`restore NAME [--memory SIZE] [LABEL...]` and `archive-delete NAME`. Each answer is one JSON line, with `ok`, and on a refusal
+The whole grammar is `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...]`,
+`destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
+`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME` and `fetch NAME`. Each answer but a
+fetch's is one JSON line, with `ok`, and on a refusal
 `reason`, `error` and `exit` (the process exits with the same code, as `lever agent` does). A
 refusal's `error` is a fixed sentence per reason: the broker's own text, which can name other
 agents and host paths, stays in its audit log. Words
@@ -292,8 +315,33 @@ template, as a number and `MiB` or `GiB` (`8GiB`), and be one of the template's 
 (`bad-memory` otherwise); without it the spawn gets the template's default. A spawn or resume the
 memory budget has no room for is refused with `memory-busy`. `list` gives each agent's `memory`
 and `memory_bytes`, each template's `memory_sizes` and `memory_default`, and the instance's
-`memory` totals (counted over every agent, the key's or not; absent with no budget). Nothing the
-caller sends reaches a shell or a flag.
+`memory` totals (counted over every agent, the key's or not; absent with no budget). It also gives
+each agent's `waiting_since` (while it waits at its prompt, as the broker last saw it; the agent
+reports its own activity, so take it as a hint that it has finished) and, for a template with
+`max_runtime`, its `deadline` and `on_deadline` (the broker's own record). A start or resume past
+the deadline is refused with `past-deadline`. For a live agent, `list --json` also gives
+`report: true` once `results/report.json` is a regular file in a real `results/` directory.
+Nothing the caller sends reaches a shell or a flag.
+
+`--obtain` grants the new agent only some of its template's `obtain`, named `tool.op` as the
+template lists them (`--obtain web.search,github.read`); an entry the template does not grant is
+refused with `bad-obtain`. The choice is kept in the agent's record: a broker restart keeps it, and
+a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
+template can serve runs that need different tools. It narrows `obtain` only: the template's
+`delegate` grants are unchanged.
+
+`fetch NAME` writes a tar of the agent's `results/` directory to stdout: of a live agent from its
+workspace, of a destroyed one from its workspace archive (with `on_destroy: archive`). It sends
+directories and regular files only, never a link, at most 64 MiB, 10,000 entries and 16 levels
+(`results-too-large`), every skipped name counting; no `results/` is `no-results`. A key may fetch
+10 times a minute (`rate-limited`). A refusal before the tar is one JSON line as for every verb; a
+stream the broker cuts short (past 5 minutes, or a file the agent changed meanwhile) breaks the
+connection, and the command exits non-zero. Results come back with no credential of the
+agent's and nothing the agent pushes:
+
+```console
+$ ssh lever-host fetch s-k3f7qa < /dev/null > results.tar
+```
 
 What the key may do:
 
@@ -306,6 +354,9 @@ What the key may do:
 - list, restore and delete only the archives of agents it spawned, from a template still listed. A
   restore goes into the old agent's template, counts as a spawn (the same caps, rate limits and
   memory budget) and is recorded as the key's; it keeps the old label unless one is given;
+- fetch the results of only the agents it spawned, live or destroyed, from a template still listed;
+- read the token usage (`usage [--since 7d]`) of only the agents it spawned, from a template still
+  listed: what the usage ledger recorded for their calls through `/llm`, by agent;
 - run at most 4 commands at once, each for at most 10 minutes.
 
 The key works through the broker's operator socket, on the host. Within those bounds it acts with

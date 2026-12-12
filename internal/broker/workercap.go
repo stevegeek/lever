@@ -65,6 +65,9 @@ func countsAsRunning(phase, containerStatus string) bool {
 // lifecycle lock and calls release once its start or resume has returned,
 // whatever the outcome. A failed read of the records refuses (fail closed).
 func (b *Broker) admitWorker(ctx context.Context, name string) (release func(), err error) {
+	if err := b.pastDeadline(name); err != nil {
+		return nil, err
+	}
 	// A spawned agent also counts against its template's max_running,
 	// whatever the global cap.
 	tmpl, perTemplate := b.workers.templateOfRecord(name)
@@ -309,6 +312,9 @@ func (b *Broker) admitOrRefuse(ctx context.Context, w http.ResponseWriter, actor
 func (b *Broker) admissionRefusal(err error, actor string) (reason, msg string, status int) {
 	if errors.Is(err, ErrTemplateCap) {
 		return ReasonTemplateBusy, err.Error(), http.StatusConflict
+	}
+	if errors.Is(err, ErrPastDeadline) {
+		return ReasonPastDeadline, err.Error(), http.StatusConflict
 	}
 	if mb := (*memoryBusyError)(nil); errors.As(err, &mb) {
 		return ReasonMemoryBusy, b.memoryBusyText(mb, actor), http.StatusConflict

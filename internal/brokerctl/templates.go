@@ -63,8 +63,9 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 // TemplateSpecs is every template as the broker needs it. version stamps
 // the lever skill written into each new workspace.
 func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker.TemplateSpec {
-	skill := skills.AgentWith(version, ChatConfigured(app), app.AgentMessagesOn(),
-		skills.Files{On: app.FilesOn(), NoUploads: app.FilesOn() && !app.FilesUploadsOn(), NoShares: app.FilesOn() && !app.FilesSharesOn()})
+	files := skills.Files{On: app.FilesOn(), NoUploads: app.FilesOn() && !app.FilesUploadsOn(), NoShares: app.FilesOn() && !app.FilesSharesOn()}
+	skill := skills.AgentFor(version, ChatConfigured(app), app.AgentMessagesOn(), files, false)
+	sealedSkill := skills.AgentFor(version, ChatConfigured(app), app.AgentMessagesOn(), files, true)
 	out := make([]broker.TemplateSpec, 0, len(app.Templates))
 	for _, t := range app.Templates {
 		t := t
@@ -79,6 +80,12 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			SkillRel:    agentSkillRel,
 			Skill:       skill,
 			IdleSuspend: t.IdleSuspend,
+			Sealed:      t.Messaging == config.MessagingNone,
+			MaxRuntime:  t.MaxRuntime,
+			OnDeadline:  t.EffectiveOnDeadline(),
+		}
+		if ts.Sealed {
+			ts.Skill = sealedSkill
 		}
 		def := config.AgentMemoryBytes(t.Resources)
 		for _, sz := range t.Sizes() {

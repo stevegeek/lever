@@ -54,6 +54,38 @@ type Template struct {
 	// IdleSuspend suspends an instance that has waited at its prompt this
 	// long (0, the default, never does). Suspend keeps the conversation.
 	IdleSuspend time.Duration `yaml:"idle_suspend" json:",omitempty"`
+	// Messaging is "" (lever's messaging as for any worker) or "none": the
+	// broker refuses every message to and from an instance, and scion starts
+	// it in message mode "owner", so no agent reaches it, or is reached by
+	// it, through the hub either.
+	Messaging string `yaml:"messaging" json:",omitempty"`
+	// MaxRuntime bounds an instance's life from its spawn (0, the default:
+	// no bound). Past it the broker acts as OnDeadline says, and refuses to
+	// resume the instance.
+	MaxRuntime time.Duration `yaml:"max_runtime" json:",omitempty"`
+	// OnDeadline is what the broker does past MaxRuntime: "stop" (the
+	// default) or "destroy" (as a destroy with --stop, backup included).
+	OnDeadline string `yaml:"on_deadline" json:",omitempty"`
+}
+
+// Template messaging values.
+const MessagingNone = "none"
+
+// on_deadline values.
+const (
+	OnDeadlineStop    = "stop"
+	OnDeadlineDestroy = "destroy"
+)
+
+// MinMaxRuntime is the shortest max_runtime: the broker looks once a minute.
+const MinMaxRuntime = 5 * time.Minute
+
+// EffectiveOnDeadline is on_deadline, stop when unset.
+func (t Template) EffectiveOnDeadline() string {
+	if t.OnDeadline != "" {
+		return t.OnDeadline
+	}
+	return OnDeadlineStop
 }
 
 // MinIdleSuspend is the shortest idle_suspend: the broker looks once a
@@ -94,8 +126,23 @@ const InstanceIDLen = 6
 var instanceIDRE = regexp.MustCompile(`^[a-z2-7]{6}$`)
 
 // scionRunningCap is scion's cap on agents running at once on one runtime
-// broker, the manager included.
-const scionRunningCap = 12
+// broker, the manager included: the hub's max_agents_per_broker, which lever
+// leaves at the hub's seeded default (pkg/hub/seed.go). It was 12 from scion
+// cf16e4b0 and is 100 at ScionRunningCapPin. A pin bump must re-read it.
+const scionRunningCap = 100
+
+// ScionRunningCap is scionRunningCap, for apply, which raises a hub seeded
+// with the old default (ScionOldRunningCap) to it.
+const ScionRunningCap = scionRunningCap
+
+// ScionOldRunningCap is the max_agents_per_broker default scion seeded from
+// cf16e4b0 until it moved to 100. scion seeds insert-only, so a hub first
+// started on an older pin keeps it.
+const ScionOldRunningCap = 12
+
+// ScionRunningCapPin is the scion pin scionRunningCap was read at; a test
+// fails when the release pin moves without it.
+const ScionRunningCapPin = "493f962f"
 
 // agentOverheadMemory is the guest and hub's share of the VM in the memory
 // fit check.
@@ -308,6 +355,22 @@ func (a *App) validateTemplate(t Template) error {
 	}
 	if t.IdleSuspend != 0 && (t.IdleSuspend < MinIdleSuspend || t.IdleSuspend > 30*24*time.Hour) {
 		return fmt.Errorf("config: %s idle_suspend %s must be 0 (off) or between %s and 30 days", who, t.IdleSuspend, MinIdleSuspend)
+	}
+	switch t.Messaging {
+	case "", MessagingNone:
+	default:
+		return fmt.Errorf("config: %s messaging %q invalid (want none; unset is lever's messaging as for any worker)", who, t.Messaging)
+	}
+	if t.MaxRuntime != 0 && (t.MaxRuntime < MinMaxRuntime || t.MaxRuntime > 30*24*time.Hour) {
+		return fmt.Errorf("config: %s max_runtime %s must be 0 (off) or between %s and 30 days", who, t.MaxRuntime, MinMaxRuntime)
+	}
+	switch t.OnDeadline {
+	case "", OnDeadlineStop, OnDeadlineDestroy:
+	default:
+		return fmt.Errorf("config: %s on_deadline %q invalid (want stop|destroy; unset is stop)", who, t.OnDeadline)
+	}
+	if t.OnDeadline != "" && t.MaxRuntime == 0 {
+		return fmt.Errorf("config: %s sets on_deadline but no max_runtime", who)
 	}
 	switch t.OnDestroy.Workspace {
 	case "", WorkspaceArchive, WorkspaceRemove, WorkspaceKeep:

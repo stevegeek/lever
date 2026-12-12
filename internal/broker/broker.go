@@ -148,8 +148,14 @@ type PersistenceConfig struct {
 // LLMConfig configures the /llm proxy.
 type LLMConfig struct {
 	// APIKey is the real Anthropic key, loaded host-side from the 0600
-	// api_key_file. nil ⇒ no /llm route is served.
+	// api_key_file. With neither it nor OAuthTokenFile no /llm route is
+	// served.
 	APIKey []byte
+	// OAuthTokenFile, instead of APIKey, is the 0600 file holding the Claude
+	// subscription OAuth token the proxy sends upstream. Read on every
+	// call, so a rotated token needs no restart; it never enters a
+	// container.
+	OAuthTokenFile string
 	// Upstream is the proxy target; empty defaults to https://api.anthropic.com.
 	// NEVER derived from a client request.
 	Upstream string
@@ -415,6 +421,7 @@ type Broker struct {
 	backendErrs sync.Map
 
 	apiKey      []byte
+	oauthFile   string
 	llmUpstream *url.URL
 	// usage records each Messages API call's tokens; nil records nothing.
 	usage *usageMeter
@@ -556,7 +563,11 @@ type Broker struct {
 	// whole compressed conversation in memory (convbackup's cap is 512 MiB).
 	captureSem chan struct{}
 	// agentWatch and agentLoopEvery serve the agents loop (agentloop.go).
-	agentWatch     agentWatch
+	agentWatch    agentWatch
+	fetchRateOnce sync.Once
+	fetchRate     *rateWindow
+	// deadlineJobs counts the deadline destroys under way (deadline.go).
+	deadlineJobs   sync.WaitGroup
 	agentLoopEvery time.Duration
 	spawnRate      *rateWindow
 	spawnDayMu     sync.Mutex
@@ -640,7 +651,7 @@ func New(c Config) *Broker {
 			// no grants: its old directory is no longer read-only for the
 			// manager.
 			if t, ok := workers.template(rec.Template); ok && rec.State == AgentActive && inPlace(rec, t) {
-				id.Rules.AddAgent(rec.Name, t.Obtain, t.Delegate)
+				id.Rules.AddAgent(rec.Name, agentObtain(t, rec), t.Delegate)
 			}
 		}
 	}
@@ -653,7 +664,7 @@ func New(c Config) *Broker {
 		timeouts:     c.Timeouts.withDefaults(),
 		minEpoch:     pe.Revocation.MinEpoch, revoked: revoked, superseded: superseded, persist: pe.PersistRevocation,
 		directives: newDirectiveStore(pe.Directives, pe.PersistDirectives, c.Log),
-		apiKey:     llm.APIKey, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
+		apiKey:     llm.APIKey, oauthFile: llm.OAuthTokenFile, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
 		runtime: d.Runtime, workers: workers, brokerCAPEM: d.BrokerCAPEM, brokerURL: d.BrokerURL,
 		instanceProject: d.InstanceProject, workerToWorker: d.WorkerToWorker,
 		verifyRole: d.VerifyAgentRole, resolveAgentID: d.ResolveAgentID, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,

@@ -184,6 +184,10 @@ func TestAgentMessagesOnTeachesAuthorizeThenSend(t *testing.T) {
 // picked off, the base the other block tests compare with.
 var operatorNoRecycle = pickBlocks(pickBlocks(pickBlocks(operatorSrc, false, recycleOn, recycleOff), false, serviceHostsOn, serviceHostsOff), false, spawnOn, spawnOff)
 
+// agentNoSealed is the worker skill source with the sealed variant picked
+// off, the base the other block tests compare with.
+var agentNoSealed = pickBlocks(agentSrc, false, sealedOn, sealedOff)
+
 // filesBlocks cuts every files block (on and off) with its markers.
 var filesBlocks = regexp.MustCompile(`(?ms)^<!-- lever:files (on|off) -->\n.*?^<!-- /lever:files (on|off) -->\n`)
 
@@ -192,7 +196,7 @@ var filesBlocks = regexp.MustCompile(`(?ms)^<!-- lever:files (on|off) -->\n.*?^<
 func TestFilesOffRendersUnchanged(t *testing.T) {
 	for _, chat := range []bool{false, true} {
 		for _, am := range []bool{false, true} {
-			if got, want := Agent("9.9.9", chat, am, false), renderChat(pick(filesBlocks.ReplaceAllString(agentSrc, ""), am), "9.9.9", chat); !bytes.Equal(got, want) {
+			if got, want := Agent("9.9.9", chat, am, false), renderChat(pick(filesBlocks.ReplaceAllString(agentNoSealed, ""), am), "9.9.9", chat); !bytes.Equal(got, want) {
 				t.Fatalf("lever-agent files off (chat=%v am=%v) changed", chat, am)
 			}
 			if got, want := Operator("9.9.9", chat, am, false), renderChat(pick(filesBlocks.ReplaceAllString(operatorNoRecycle, ""), am), "9.9.9", chat); !bytes.Equal(got, want) {
@@ -232,7 +236,7 @@ func TestFilesOnTeachesTheExchange(t *testing.T) {
 // files skill has no trace of them.
 func TestFilesDirectionBlocks(t *testing.T) {
 	dirBlocks := regexp.MustCompile(`(?ms)^<!-- lever:(uploads|shares) off -->\n.*?^<!-- /lever:(uploads|shares) off -->\n`)
-	for name, pair := range map[string][2]string{"agent": {agentSrc, "a"}, "operator": {operatorNoRecycle, "o"}} {
+	for name, pair := range map[string][2]string{"agent": {agentNoSealed, "a"}, "operator": {operatorNoRecycle, "o"}} {
 		render := func(f Files) string {
 			if pair[1] == "a" {
 				return string(AgentWith("1", true, false, f))
@@ -327,5 +331,20 @@ func TestOperatorServiceHostBlock(t *testing.T) {
 	}
 	if off := string(OperatorWith("1", true, false, Files{}, false, false)); strings.Contains(off, "service-host-notice") {
 		t.Fatal("service hosts off: the notice kind rendered")
+	}
+}
+
+// The sealed block renders only for a sealed agent, says messaging is off,
+// and leaves no marker; unsealed renders no trace of it.
+func TestAgentSealedBlock(t *testing.T) {
+	on, off := string(AgentFor("1", true, false, Files{}, true)), string(AgentFor("1", true, false, Files{}, false))
+	if !strings.Contains(on, "Messaging is off for you") || strings.Contains(off, "Messaging is off for you") {
+		t.Fatal("the sealed block must render for a sealed agent only")
+	}
+	if strings.Contains(on, "lever:sealed") || strings.Contains(off, "lever:sealed") {
+		t.Fatal("a sealed marker survived")
+	}
+	if off != string(Agent("1", true, false, false)) {
+		t.Fatal("AgentFor unsealed differs from Agent")
 	}
 }

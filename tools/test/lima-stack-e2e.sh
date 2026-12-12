@@ -80,6 +80,7 @@ cleanup() {
 	# By the instance path, not the binary's name: LEVER may name a binary not
 	# called lever, and a daemon left behind keeps any lock this run holds.
 	pkill -f "(broker|remote) serve .*$INST/" 2>/dev/null
+	pkill -f "$WORK/bin/fakeupstream" 2>/dev/null
 	[ "$slate" = 1 ] && limactl delete --force "$VM" >/dev/null 2>&1
 	rm -rf "$WORK"
 	exit $rc
@@ -139,6 +140,16 @@ templates:
     max_instances: 3
     max_running: 1
     spawners: [operator, manager]
+  - name: sealed
+    prefix: z
+    dir_root: sealed
+    resources: {memory: 1GiB}
+    max_instances: 1
+    max_running: 1
+    spawners: [operator, manager]
+    messaging: none
+    max_runtime: 5m
+    on_deadline: destroy
 broker:
   jail_port: $JP
   admin_port: $AP
@@ -432,17 +443,58 @@ echo "      | $out" | head -1 | cut -c1-300
 checkx "the manager destroys its own agent" '[[ "$out" == *"destroyed"* ]]'
 checkx "lever agent list --all keeps both as destroyed" '[ "$(LA list --all | grep -cE "^s-[a-z2-7]{6} .*destroyed")" = 2 ]'
 
+say "a sealed template with a deadline (messaging: none, max_runtime)"
+# mgr and X flatten their words through sh -c: every value here is one word.
+# The manager spawns from it, so a refusal below is the seal's, not
+# ownership's. scion stores message mode owner, which refuses agent-to-agent
+# delivery at the hub; the broker refuses both ways. The deadline destroy is
+# checked after the next two sections, about 5 minutes on.
+out=$(mgr agent spawn sealed --task probe --label e2e-sealed)
+Z1=$(printf '%s' "$out" | grep -oE 'z-[a-z2-7]{6}' | head -1)
+echo "      | $out" | tail -1 | cut -c1-300
+Z1_AT=$SECONDS
+checkx "the manager spawns a sealed agent ($Z1)" '[[ "$Z1" =~ ^z-[a-z2-7]{6}$ ]]'
+checkx "its hub record has message mode owner" \
+	'hubbody "/api/v1/agents?projectId=$PROJ" | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin).get(\"agents\",[]) if x.get(\"slug\")==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"messageMode\")==\"owner\" else 1)" "$Z1"'
+checkx "its skill says messaging is off" 'grep -q "Messaging is off for you" "$INST/workspace/sealed/$Z1/.claude/skills/lever-agent/SKILL.md"'
+checkx "the broker refuses the manager's message to it" '[[ "$(mgr msg send e2e-probe --to "$Z1")" == *"messaging off"* ]]'
+checkx "the manager may not read its inbox" '[[ "$(mgr msg list --worker "$Z1")" == *"messaging off"* ]]'
+ZX() { X exec "lever--$Z1" "$@" 2>&1; }
+checkx "the broker refuses its message to the manager" '[[ "$(ZX lever-manager msg send e2e-probe --to user:manager)" == *"messaging is off"* ]]'
+zs=$(ZX scion message -- "@$NAME" e2e-sealed-probe); echo "      | $zs" | tail -2 | cut -c1-300
+checkx "the hub refuses its own scion message to the manager" '[[ "$zs" == *"owner"* || "$zs" == *"mode"* ]] && [[ "$zs" != *"Message sent"* ]]'
+checkx "lever agent list --json gives its deadline" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"deadline\") and a[0].get(\"on_deadline\")==\"destroy\" else 1)" "$Z1"'
+# T2010, recorded and not judged: whether an unsealed agent's own hub token
+# reaches the manager around the broker.
+if X ps --format "{{.Names}}" | grep -qx lever--worker; then
+	ws=$(X exec lever--worker scion message -- "@$NAME" e2e-T2010-probe-ignore 2>&1)
+	echo "      | T2010 probe, the worker's scion message to the manager: $(printf '%s' "$ws" | tail -1 | cut -c1-200)"
+fi
+
 say "agents spawned over ssh (the forced command)"
 # sshd runs the key's forced command from the home directory with the
 # caller's words in SSH_ORIGINAL_COMMAND; this runs it the same way. A
 # refusal exits non-zero, so its line is captured before it is matched
 # (pipefail).
 RV() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as e2e 2>/dev/null); }
-rj=$(RV "spawn session e2e over ssh" < "$WORK/brief.md")
+# A brief past scion's command line (T2011): it goes into the workspace.
+# No trailing whitespace: the brief is read trimmed.
+python3 -c 'print(("Say hello, then wait. " * 1000).strip(), end="")' > "$WORK/longbrief.md"
+rj=$(RV "spawn session e2e over ssh" < "$WORK/longbrief.md")
 echo "      | $rj" | cut -c1-300
 S3=$(printf '%s' "$rj" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "the key spawns an agent ($S3)" '[[ "$S3" =~ ^s-[a-z2-7]{6}$ ]]'
 checkx "it is recorded as created by ssh:e2e" 'LA list | grep -E "^$S3 .* ssh:e2e " >/dev/null'
+checkx "its 22 KiB brief is in its workspace as .lever/brief.md" 'cmp -s "$WORK/longbrief.md" "$INST/workspace/sessions/$S3/.lever/brief.md"'
+checkx "an --obtain the template does not grant is refused" 'o=$(RV "spawn session --obtain db.read x" < "$WORK/brief.md"); [[ "$o" == *"\"reason\":\"bad-obtain\""* ]]'
+checkx "fetch with no results/ is refused" 'o=$(RV "fetch $S3" </dev/null); [[ "$o" == *"\"reason\":\"no-results\""* ]]'
+mkdir -p "$INST/workspace/sessions/$S3/results" && echo '{"e2e":true}' > "$INST/workspace/sessions/$S3/results/report.json"
+ln -s ../.lever/brief.md "$INST/workspace/sessions/$S3/results/brief-link"
+checkx "list --json shows its report" 'RV "list --json" </dev/null | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"report\") else 1)" "$S3"'
+RV "fetch $S3" </dev/null > "$WORK/fetch-live.tar"
+checkx "the key fetches its results as a tar" 'tar -xOf "$WORK/fetch-live.tar" results/report.json | grep -q e2e'
+checkx "the fetch holds no link" '! tar -tf "$WORK/fetch-live.tar" | grep -q brief-link'
+checkx "another key may not fetch them" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="fetch $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key lists it, and no other agent" 'o=$(RV list </dev/null); [[ "$o" == *"\"$S3\""* && "$o" != *"$S1"* && "$o" != *"$S2"* ]]'
 checkx "a shell command is refused" 'o=$(RV "sh -c id" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 checkx "a template not listed is refused" 'o=$(RV "spawn other" </dev/null); [[ "$o" == *"\"reason\":\"no-template\""* ]]'
@@ -452,6 +504,8 @@ checkx "the key resumes its agent" 'RV "resume $S3" </dev/null | grep -q "\"ok\"
 rd=$(RV "destroy $S3 --stop" </dev/null)
 echo "      | $rd" | cut -c1-300
 checkx "the key destroys its agent" 'printf "%s" "$rd" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d[\"ok\"] else 1)"'
+RV "fetch $S3" </dev/null > "$WORK/fetch-archive.tar"
+checkx "the key fetches a destroyed agent's results from its archive" 'tar -xOf "$WORK/fetch-archive.tar" results/report.json | grep -q e2e'
 checkx "its name is revoked for good" 'grep -q "\"$S3\"" "$INST/.lever-state/revocation.json"'
 
 say "archives and restore (T0658)"
@@ -479,6 +533,17 @@ R3=$(printf '%s' "$r3" | python3 -c 'import json,sys; print(json.load(sys.stdin)
 checkx "the key restores its own agent ($R3)" '[[ "$R3" =~ ^s-[a-z2-7]{6}$ ]] && [ "$R3" != "$S3" ]'
 checkx "the key destroys the restored agent" 'RV "destroy $R3 --stop" </dev/null | grep -q "\"ok\":true"'
 checkx "the key deletes its archive" 'RV "archive-delete $S3" </dev/null | grep -q "\"ok\":true" && [ ! -e "$INST/.lever-state/agent-archives/$S3" ]'
+
+say "the sealed agent's deadline"
+# max_runtime 5m from its spawn; the broker looks once a minute and the
+# destroy then takes its backup. Allow up to 4 minutes past the deadline.
+until LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"state\"]==\"destroyed\" else 1)" "$Z1" 2>/dev/null || [ $((SECONDS - Z1_AT)) -gt 540 ]; do sleep 15; done
+checkx "the broker destroyed it past its deadline ($((SECONDS - Z1_AT))s after spawn)" \
+	'LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"state\"]==\"destroyed\" else 1)" "$Z1"'
+checkx "it was not destroyed before its deadline" '[ $((SECONDS - Z1_AT)) -ge 300 ]'
+checkx "the broker's audit log names the deadline destroy" 'grep -q "deadline destroy $Z1" "$INST/.lever-state/broker.log"'
+checkx "its name is revoked for good" 'grep -q "\"$Z1\"" "$INST/.lever-state/revocation.json"'
+checkx "its container is gone" '! X ps -a --format "{{.Names}}" | grep -q -- "$Z1"'
 
 say "lever agent gc"
 gj=$(LA gc --older 0 --dry-run --json)
@@ -907,6 +972,61 @@ check "the manager runs after it" running
 checkx "the hub reads the manager running ($(mgrrec phase))" '[ "$(mgrrec phase)" = running ]'
 checkx "the halted conversation's transcript is back in place" 'P exec --user scion "lever--$NAME" grep -q "$HMARK" "/home/scion/.claude/projects/-workspace/$HMARK.jsonl"'
 checkx "a backup of it is listed" '(cd "$INST" && "$LEVER" conversation list 2>&1) | grep -q "halted"'
+
+say "the subscription token stays on the host (broker.oauth_token_file, T2012)"
+# The instance switches its /llm credential from a Console key to a
+# subscription token, with a fake upstream on the host: the manager's next
+# turn must reach it with the token as the bearer and the OAuth beta, and
+# the token must be in no byte of the jail.
+(cd "$REPO_ROOT" && go build -o "$WORK/bin/fakeupstream" ./tools/test/fakeupstream) || bad "build the fake upstream"
+FP=$(pick)
+"$WORK/bin/fakeupstream" -addr "127.0.0.1:$FP" -log "$WORK/fake-up.log" > /dev/null 2>&1 &
+FAKE_UP=$!
+OTOK="sk-ant-oat01-FAKE-stack-$$"
+(umask 077 && printf '%s' "$OTOK" > "$INST/oauth-token")
+python3 - "$INST/lever.yaml" "$FP" <<'PY'
+import sys
+p, port = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s = s.replace("  api_key_file: console-api-key\n", "  oauth_token_file: oauth-token\n  llm_upstream: http://127.0.0.1:%s\n" % port, 1)
+open(p, "w").write(s)
+PY
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-oauth.log" 2>&1); rc=$?
+tail -2 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      | /'
+checkx "lever up applies oauth_token_file ($rc)" '[ "$rc" = 0 ]'
+curl -s -o /dev/null -w "      | fake upstream answers: %{http_code}\n" "http://127.0.0.1:$FP/" && : > "$WORK/fake-up.log"
+# One call as Claude Code makes it: the manager's own capability and base
+# URL (the in-container gateway to the broker's /llm), read from its
+# settings.json inside the container and never printed. A turn of the
+# manager's Claude Code is not relied on: after the earlier fake-key 401 it
+# may not call again.
+P exec --user scion "lever--$NAME" python3 -c '
+import json, urllib.request
+env = json.load(open("/home/scion/.claude/settings.json"))["env"]
+req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages?beta=true", method="POST",
+    data=b"{\"model\":\"claude-x\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
+    headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json",
+             "anthropic-version": "2023-06-01", "anthropic-beta": "e2e-agent-beta", "Cookie": "planted=1"})
+r = urllib.request.urlopen(req, timeout=60)
+print("      | the call through /llm answered", r.status)
+' 2>&1 | tail -1
+for _ in $(seq 1 30); do grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null && break; sleep 2; done
+if ! grep -q "Bearer $OTOK" "$WORK/fake-up.log" 2>/dev/null; then
+	echo "      | (diagnostics) up:"; tail -6 "$WORK/up-oauth.log" | mask_secrets | sed 's/^/      |   /'
+	echo "      | (diagnostics) fake upstream log: $(wc -l < "$WORK/fake-up.log" 2>/dev/null) lines"
+	echo "      | (diagnostics) the broker's last /llm audit lines:"
+	grep '"kind":"llm"\|llm' "$INST/.lever-state/broker.log" 2>/dev/null | tail -6 | sed "s/$OTOK/<token>/g" | cut -c1-300 | sed 's/^/      |   /'
+	echo "      | (diagnostics) manager: $(mgrrec phase); $(P exec "lever--$NAME" sh -c 'tail -c 600 /home/scion/.scion/agent.log 2>/dev/null' | tr '\n' ' ' | sed "s/$OTOK/<token>/g" | cut -c1-500)"
+fi
+oline=$(grep "Bearer $OTOK" "$WORK/fake-up.log" | tail -1)
+echo "      | upstream: $(printf '%s' "$oline" | sed "s/$OTOK/<the fake token>/")" | cut -c1-260
+checkx "the upstream got the subscription token as the bearer" '[ -n "$oline" ]'
+checkx "with the OAuth beta, after the agent's own" '[[ "$oline" == *"e2e-agent-beta,oauth-2025-04-20"* ]]'
+checkx "and no x-api-key" '[[ "$oline" == *"x-api-key=\"\""* ]]'
+checkx "the token is in no file of the manager's home" '[ "$(P exec --user scion "lever--$NAME" sh -c "grep -rl -- \"$OTOK\" /home/scion 2>/dev/null | wc -l")" = 0 ]'
+checkx "the token is in no environment variable of the manager" '[ "$(P exec "lever--$NAME" sh -c "env | grep -c -- \"$OTOK\"")" = 0 ]'
+checkx "the token is no hub secret" '! hubbody "/api/v1/secrets" | grep -q -- "$OTOK"'
+kill "$FAKE_UP" 2>/dev/null
 
 say "teardown"
 (cd "$INST" && "$LEVER" destroy 2>&1 | tail -1)

@@ -343,8 +343,8 @@ func (a *App) Validate() error {
 	if err := validateBackend(a.Backend); err != nil {
 		return err
 	}
-	if a.ManagerCN() == operatorName {
-		return fmt.Errorf("config: broker.manager_identity %q is reserved — it is the name the broker's audit log gives the host operator", operatorName)
+	if a.ManagerCN() == operatorName || a.ManagerCN() == brokerName {
+		return fmt.Errorf("config: broker.manager_identity %q is reserved — it is a name the broker's audit log gives the host operator or the broker itself", a.ManagerCN())
 	}
 	if !a.Broker.AutoReenrol.valid() {
 		return fmt.Errorf("config: broker.auto_reenrol %q must be one of all|manager|off (or unset = all)", a.Broker.AutoReenrol)
@@ -515,6 +515,11 @@ const managerAlias = "manager"
 // No agent may carry it: its audit lines would read as the operator's.
 const operatorName = "operator"
 
+// brokerName is the actor the broker's audit log gives the broker's own
+// loops (idle suspend, the max_runtime deadline), which may destroy as the
+// operator does. No agent may carry it.
+const brokerName = "broker"
+
 // validateWorkerDirsDisjoint: sibling isolation rests on each worker
 // mounting only its own subtree, so an overlap would let the outer worker
 // read and write the inner one's whole workspace.
@@ -562,8 +567,8 @@ func (a *App) validateWorker(g Worker) error {
 		// custom manager_identity moves the CN off this word.
 		return fmt.Errorf("config: worker name %q is reserved — it is the alias the operator-directive channel resolves to the manager, so a worker of that name could never be addressed", g.Name)
 	}
-	if g.Name == operatorName {
-		return fmt.Errorf("config: worker name %q is reserved — it is the name the broker's audit log gives the host operator", g.Name)
+	if g.Name == operatorName || g.Name == brokerName {
+		return fmt.Errorf("config: worker name %q is reserved — it is a name the broker's audit log gives the host operator or the broker itself", g.Name)
 	}
 	if g.Name == a.Name {
 		// The manager's scion agent slug is the app name and the broker
@@ -1196,9 +1201,14 @@ func (a *App) validateBroker() error {
 		}
 	}
 	if a.AnyAPIKeyAgent() {
-		if a.Broker.APIKeyFile == "" {
-			return fmt.Errorf("config: broker.api_key_file is required when llm_auth is api-key")
+		switch {
+		case a.Broker.APIKeyFile == "" && a.Broker.OAuthTokenFile == "":
+			return fmt.Errorf("config: broker.api_key_file (a Console key) or broker.oauth_token_file (a Claude subscription token) is required when llm_auth is api-key")
+		case a.Broker.APIKeyFile != "" && a.Broker.OAuthTokenFile != "":
+			return fmt.Errorf("config: set one of broker.api_key_file and broker.oauth_token_file, not both: the /llm proxy sends one credential upstream")
 		}
+	} else if a.Broker.OAuthTokenFile != "" {
+		return fmt.Errorf("config: broker.oauth_token_file is for api-key agents, which reach the model through the broker; in subscription mode the token is manager.credential_file")
 	}
 	if err := a.validateServiceHosts(); err != nil {
 		return err

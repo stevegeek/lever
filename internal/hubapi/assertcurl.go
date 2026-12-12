@@ -112,6 +112,10 @@ var assertionRoutes = []assertionRoute{
 	{http.MethodPost, "/api/v1/projects/{id}/providers", false},
 	{http.MethodGet, "/api/v1/admin/experiments", false},
 	{http.MethodPut, "/api/v1/admin/experiments", false},
+	// max_agents_per_broker: read, and raised from scion's old seed
+	// (RaiseLimitDefault).
+	{http.MethodGet, "/api/v1/admin/limits", false},
+	{http.MethodPut, "/api/v1/admin/limits/{id}", false},
 	{http.MethodGet, "/api/v1/conduit/grant-keys", false},
 	{http.MethodGet, "/api/v1/artifacts", true},
 	{http.MethodGet, "/api/v1/thread-groups", false},

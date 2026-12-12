@@ -96,6 +96,9 @@ type WorkerSpec struct {
 	// SkipRmConfirm sets scion.SkipPermissionsEnv at a fresh start; false
 	// sends "0".
 	SkipRmConfirm bool
+	// MessageMode is scion's message mode for its create (scion.StartOpts);
+	// empty: the hub's default.
+	MessageMode string
 	// spawned is set by the registry for an agent spawned from a template.
 	spawned bool
 }
@@ -1315,7 +1318,7 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		Project: b.instanceProject, WorkspaceSubdir: spec.WorkspaceSubdir,
 		Image: spec.Image, Model: spec.Model, APIKey: spec.APIKey,
 		Instructions: instructions, Volumes: volumes, Env: env,
-		Resources: spec.Resources,
+		Resources: spec.Resources, MessageMode: spec.MessageMode,
 	}); err != nil {
 		b.audit("worker", actor, "error", "start "+spec.Name+": "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)

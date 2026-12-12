@@ -45,7 +45,11 @@ func (a *App) CheckHost() error {
 		}
 	}
 	if a.AnyAPIKeyAgent() {
-		if err := checkAPIKeyFile(a.Broker.APIKeyFile); err != nil {
+		key, path := "broker.api_key_file", a.Broker.APIKeyFile
+		if a.Broker.OAuthTokenFile != "" {
+			key, path = "broker.oauth_token_file", a.Broker.OAuthTokenFile
+		}
+		if err := checkSecretFile(key, path); err != nil {
 			return err
 		}
 	}
@@ -91,15 +95,15 @@ func (t Tool) checkHost(dir string) error {
 	return nil
 }
 
-// checkAPIKeyFile requires exactly 0600, failing closed on a group- or
+// checkSecretFile requires exactly 0600, failing closed on a group- or
 // world-readable key.
-func checkAPIKeyFile(path string) error {
+func checkSecretFile(key, path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("config: broker.api_key_file %q: %w", path, err)
+		return fmt.Errorf("config: %s %q: %w", key, path, err)
 	}
 	if perm := fi.Mode().Perm(); perm != 0o600 {
-		return fmt.Errorf("config: broker.api_key_file %q must be 0600, got %#o", path, perm)
+		return fmt.Errorf("config: %s %q must be 0600, got %#o", key, path, perm)
 	}
 	return nil
 }

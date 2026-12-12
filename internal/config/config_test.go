@@ -285,6 +285,22 @@ func TestAPIKeyDefaultRequiresAPIKeyFile(t *testing.T) {
 	}
 }
 
+// broker.oauth_token_file stands in for api_key_file: exactly one of them for
+// api-key agents, and neither for subscription agents.
+func TestOAuthTokenFile(t *testing.T) {
+	base := "name: demo\nbackend: orbstack\ntree: ws\nmanager: {}\nbroker:\n"
+	ok, err := LoadNoHostChecks(writeConfig(t, base+"  oauth_token_file: /secrets/oauth\n"))
+	if err != nil || ok.Broker.OAuthTokenFile != "/secrets/oauth" {
+		t.Fatalf("%v %+v", err, ok)
+	}
+	for body, want := range map[string]string{
+		"  oauth_token_file: /secrets/oauth\n  api_key_file: /secrets/key\n": "not both",
+		"  oauth_token_file: /secrets/oauth\n  llm_auth: subscription\n":     "for api-key agents",
+	} {
+		rejectNoHost(t, base+body, want)
+	}
+}
+
 // egress: closed requires a uniformly api-key instance.
 func TestEgressClosedRejectsSubscription(t *testing.T) {
 	dir := t.TempDir()
@@ -1846,14 +1862,17 @@ func TestValidateReservesTheOperatorName(t *testing.T) {
 	if err := app.Validate(); err != nil {
 		t.Fatalf("baseline app: %v", err)
 	}
-	app.Workers[0].Name = "operator"
-	if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
-		t.Fatalf("worker named operator: %v, want a reserved-name error", err)
-	}
-	app = testApp(t, "workers/a", "workers/b")
-	app.Broker.ManagerIdentity = "operator"
-	if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
-		t.Fatalf("manager_identity operator: %v, want a reserved-name error", err)
+	for _, name := range []string{"operator", "broker"} {
+		app = testApp(t, "workers/a", "workers/b")
+		app.Workers[0].Name = name
+		if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("worker named %s: %v, want a reserved-name error", name, err)
+		}
+		app = testApp(t, "workers/a", "workers/b")
+		app.Broker.ManagerIdentity = name
+		if err := app.Validate(); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("manager_identity %s: %v, want a reserved-name error", name, err)
+		}
 	}
 }
 

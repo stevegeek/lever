@@ -7,6 +7,70 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Jail ABI 24.** The `lever-agent` skill gains a block for sealed agents, and the scion client
+  passes `--message-mode`. Rebuild the agent image (`lever apply` says so).
+
+### Added
+
+- **`messaging: none` on a template seals its agents.** The broker refuses every message from one
+  and to one: the manager's, a peer's whatever `worker_to_worker` says, and its own to the manager.
+  Only the operator's host note goes through. Lever also creates each one in scion's message mode
+  `owner`, so the hub refuses `scion message` between it and any other agent: the agent's own hub
+  token cannot go around the broker. The web page cannot chat with a sealed agent (only lever and
+  the project's owners may post to an `owner` agent). The seal is fixed at spawn, in the agent's
+  record and in scion's, and its skill says messaging is off. The manager cannot read a sealed
+  agent's inbox. A scion without `--message-mode` refuses the start instead of leaving the agent
+  open.
+- **`max_runtime` and `on_deadline` on a template.** Each agent gets a deadline, its spawn time plus
+  `max_runtime` (5 minutes to 30 days), fixed in its record. Past it the broker refuses every
+  start, resume and wake (`past-deadline`, exit `10`), and its once-a-minute loop stops the agent
+  (`on_deadline: stop`, the default, again on each pass if anything wakes it) or destroys it as
+  `lever agent destroy --stop` does, conversation backup and `on_destroy` included
+  (`on_deadline: destroy`, in the background; a failed one is tried again 10 minutes later). The audit log has a line for each. A restore is a new spawn with a new
+  deadline.
+- **`broker.oauth_token_file`: a Claude subscription token that stays on the host.** Instead of a
+  Console key, an api-key instance may give the broker a subscription OAuth token. The agents are
+  unchanged (each holds only its capability; `egress: closed` works), and the `/llm` proxy sends the
+  token upstream as the bearer with the OAuth beta, rebuilding the request from an allowlist of
+  headers and passing back only an allowlist of answer headers. The token is read from its `0600`
+  file on every call, is no hub secret and enters no container. Calls are metered as before.
+- **remote-verb `usage [--since WHEN]`** gives an ssh key the token usage of its own agents, live or
+  destroyed, by agent, from the usage ledger.
+- **A spawn's brief may be 64 KiB.** A brief past scion's command line (about 15 KiB) is written
+  into the new workspace as `.lever/brief.md`, with the skill and before the start, and the agent's
+  task tells it to read that file. Over ssh, from `lever agent spawn --task-file` and from a
+  restore.
+- **`spawn --obtain TOOL.OP,...`** grants a new agent only some of its template's `obtain`, so one
+  template serves runs that need different tools. The choice is fixed in the agent's record at
+  spawn, kept across broker restarts, and kept by a restore; an entry the template does not grant
+  is refused (`bad-obtain`). It narrows `obtain` only, not the template's `delegate`. On
+  `lever agent spawn` and remote-verb `spawn`.
+- **`fetch NAME`** (remote-verb, and `lever agent fetch`) writes a tar of a spawned agent's
+  `results/`: from its workspace while it lives, from its workspace archive once destroyed. The
+  broker reads it host-side through the handle on the directory spawn created, sends directories
+  and regular files only, never a link, and bounds it (64 MiB, 10,000 entries, 16 levels:
+  `results-too-large`; none: `no-results`), 10 a minute for a key. A stream cut short breaks the
+  connection, so it never passes for a complete tar. An ssh key fetches only the agents it
+  spawned. `list --json` shows `report: true` once a live agent's `results/report.json` exists.
+- **`list --json` shows `deadline`, `on_deadline` and `waiting_since`** for each agent, in
+  `lever agent list` and over ssh (remote-verb), where `waiting_since` is new: the broker's own
+  record of when the agent began waiting at its prompt.
+
+### Fixed
+
+- **Templates may run up to scion's real cap.** Config refused a manager, workers and templates'
+  `max_running` past 12 running agents, scion's old hub default for `max_agents_per_broker`. At the
+  pinned scion the default is 100, so config now allows up to that; the memory budget still decides
+  each start. scion seeds the limit only on a new hub, so a hub first started on an older pin keeps
+  12: `lever apply` now raises a stored 12 to 100 as `lever-admin` (scion's admin limits route),
+  and warns about any other value below 100, which it leaves alone. A test ties the number to the
+  scion pin, so the next bump re-checks it.
+- **The ssh brief limit.** The docs said a remote-verb spawn's brief may be 64 KiB, but a brief past
+  scion's command line (about 15 KiB) was refused with a generic answer. It now goes into the
+  workspace as a file (see Added), and a flag-shaped brief's refusal says why (`bad-task`).
+
 ## [1.0.0-beta.16] - 2026-12-07
 
 ### Upgrade

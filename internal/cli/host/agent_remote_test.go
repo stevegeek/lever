@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -38,11 +41,18 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory 8GiB":            {verb: "spawn", template: "session", memory: "8GiB"},
 		"spawn session --memory 1536MiB PR 7":    {verb: "spawn", template: "session", memory: "1536MiB", label: "PR 7"},
 		"spawn session PR --memory 8GiB":         {verb: "spawn", template: "session", label: "PR --memory 8GiB"},
-		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel): {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
+		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel):  {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
+		"spawn session --obtain web.search":                           {verb: "spawn", template: "session", obtain: []string{"web.search"}},
+		"spawn session --memory 8GiB --obtain web.search,github.* PR": {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
+		"spawn session PR --obtain web.search":                        {verb: "spawn", template: "session", label: "PR --obtain web.search"},
+		"fetch s-abc234":                                              {verb: "fetch", name: "s-abc234"},
+		"usage":                                                       {verb: "usage"},
+		"usage --since 30d":                                           {verb: "usage", since: "30d"},
+		"usage --since 2026-12-01":                                    {verb: "usage", since: "2026-12-01"},
 	}
 	for line, want := range ok {
 		got, err := parseRemoteVerb(line)
-		if err != nil || got != want {
+		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: %+v, %v; want %+v", line, got, err, want)
 		}
 	}
@@ -54,6 +64,10 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory", "spawn session --memory 8gb", "spawn session --memory 8Gi", "spawn session --memory 8 GiB",
 		"spawn session --memory=8GiB x", "spawn session --memory -8GiB", "spawn session --memory ../8GiB", "spawn session --memory 99999999GiB",
 		"spawn session \xff",
+		"spawn session --obtain", "spawn session --obtain web", "spawn session --obtain web.search,", "spawn session --obtain=web.search",
+		"spawn session --obtain ../x.y",
+		"fetch", "fetch s-abc234 results", "fetch ../x", "fetch S-ABC",
+		"usage --since", "usage --since 7 days", "usage --since=7d", "usage s-abc234", "usage --since ../x",
 		"destroy", "destroy s-abc234 --force", "destroy s-abc234 --stop --stop", "destroy --stop s-abc234", "destroy S-ABC",
 		"destroy s-abc234 --no-backup",
 		"suspend", "suspend a b", "resume -x", "stop s-abc234", "list --all", "list x",
@@ -81,7 +95,7 @@ func FuzzParseRemoteVerb(f *testing.F) {
 	f.Fuzz(func(t *testing.T, line string) {
 		v, err := parseRemoteVerb(line)
 		if err != nil {
-			if v != (remoteVerb{}) {
+			if !reflect.DeepEqual(v, remoteVerb{}) {
 				t.Fatalf("a refusal returned %+v", v)
 			}
 			return
@@ -105,7 +119,7 @@ func FuzzParseRemoteVerb(f *testing.F) {
 				t.Fatalf("%+v", v)
 			}
 		case "list", "archives":
-			if v != (remoteVerb{verb: v.verb}) {
+			if !reflect.DeepEqual(v, remoteVerb{verb: v.verb}) {
 				t.Fatalf("%+v", v)
 			}
 		case "restore":
@@ -121,7 +135,7 @@ func FuzzParseRemoteVerb(f *testing.F) {
 				}
 			}
 		case "archive-delete":
-			if v != (remoteVerb{verb: v.verb, name: v.name}) || !name.MatchString(v.name) {
+			if !reflect.DeepEqual(v, remoteVerb{verb: v.verb, name: v.name}) || !name.MatchString(v.name) {
 				t.Fatalf("%+v", v)
 			}
 		default:
@@ -149,7 +163,7 @@ func remoteExec(t *testing.T, command, stdin string, flags ...string) (agentResu
 // registryWith is the broker's registry list: one agent of the caller's,
 // one the operator spawned, one of another template and one destroyed.
 var registryWith = canned{body: `{"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},"templates":[{"name":"session","prefix":"s","max_instances":4,"max_running":2,"instances":3,"running":1,"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592},{"name":"x;rm","bytes":1}],"memory_default":"4GiB"},{"name":"secret","prefix":"x","max_instances":1,"max_running":1}],"agents":[` +
-	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592},` +
+	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592,"waiting_since":"2026-11-22T12:20:00Z","deadline":"2026-11-22T12:30:00Z","on_deadline":"destroy","sealed":true},` +
 	`{"name":"s-theirs","template":"session","created_by":"operator","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
 	`{"name":"s-other1","template":"session","created_by":"ssh:other","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
 	`{"name":"x-mine02","template":"secret","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
@@ -378,6 +392,9 @@ func TestRemoteVerbList(t *testing.T) {
 		got.Agents[0].Memory != "8GiB" || got.Agents[0].MemoryBytes != 8<<30 {
 		t.Fatalf("agents %+v", got.Agents)
 	}
+	if a := got.Agents[0]; a.WaitingSince == nil || a.WaitingSince.Minute() != 20 || a.Deadline.Minute() != 30 || a.OnDeadline != "destroy" {
+		t.Fatalf("deadline and wait %+v", a)
+	}
 	// Sizes not in the fixed format are dropped, never relayed.
 	if tm := got.Templates[0]; strings.Join(tm.MemorySizes, ",") != "4GiB,8GiB" || tm.MemoryDefault != "4GiB" {
 		t.Fatalf("template sizes %+v", tm)
@@ -413,5 +430,34 @@ func TestCreatorOf(t *testing.T) {
 		if got := creatorOf(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
+	}
+}
+
+// lever agent fetch -o refuses a path through a link and an existing file,
+// and makes no file before the broker answers.
+func TestFetchOutputPath(t *testing.T) {
+	d := t.TempDir()
+	if err := os.Mkdir(filepath.Join(d, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(d, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := noLinkInPath(filepath.Join(d, "link", "out.tar")); err == nil {
+		t.Fatal("a path through a link was accepted")
+	}
+	if err := noLinkInPath(filepath.Join(d, "real", "out.tar")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "real", "have.tar"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := noLinkInPath(filepath.Join(d, "real", "have.tar")); err == nil {
+		t.Fatal("an existing file was accepted")
+	}
+	lf := &lazyFile{path: filepath.Join(d, "real", "lazy.tar")}
+	lf.Close()
+	if _, err := os.Stat(lf.path); err == nil {
+		t.Fatal("the file was made before any write")
 	}
 }

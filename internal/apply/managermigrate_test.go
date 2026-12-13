@@ -324,6 +324,29 @@ func TestMoveManagerLogs(t *testing.T) {
 	}
 }
 
+// A run stopped after the record is written (here at the hub delete) has
+// already logged the move with the backup's id: the run that finishes the
+// delete takes no backup of its own and logs nothing more.
+func TestMoveManagerLogsBeforeTheHubDelete(t *testing.T) {
+	f := legacyManager()
+	f.failAt = "delete"
+	r, logs := moveRun(f)
+	if err := r.moveManager(context.Background()); err == nil {
+		t.Fatal("a failed hub delete passed")
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], `moved manager "mgr" off scion (conversation backed up as b1)`) {
+		t.Fatalf("logs %q", *logs)
+	}
+	*logs = nil
+	f.failAt = ""
+	if err := r.moveManager(context.Background()); err != nil || f.hubPhase != "" || f.held {
+		t.Fatalf("the finishing run: %v hub %q held %v", err, f.hubPhase, f.held)
+	}
+	if slices.ContainsFunc(*logs, func(l string) bool { return strings.Contains(l, "moved manager") }) {
+		t.Fatalf("the finishing run logged the move again: %q", *logs)
+	}
+}
+
 func TestClearTreeTicket(t *testing.T) {
 	tree := t.TempDir()
 	if err := ClearTreeTicket(tree); err != nil {

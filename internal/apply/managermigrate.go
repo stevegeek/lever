@@ -88,8 +88,8 @@ type ManagerMoved struct {
 // after the suspend.
 var managerMoveStopWait = RetryBudget{Attempts: 60, Interval: time.Second}
 
-// moveManager runs the move in the migrate-agents step and logs what it
-// did. Any failure fails the step; the next apply continues.
+// moveManager runs the move in the migrate-agents step (migrateManager
+// logs the move). Any failure fails the step; the next apply continues.
 func (r *run) moveManager(ctx context.Context) error {
 	if r.d.ManagerMigration == nil {
 		return nil
@@ -99,22 +99,26 @@ func (r *run) moveManager(ctx context.Context) error {
 		return err
 	}
 	jp := JailPath(r.app.Tree, r.app.Tree, r.d.JailMount)
-	moved, err := r.migrateManager(ctx, managerSpec(r.app, jp, instructions))
-	if err != nil {
+	if _, err := r.migrateManager(ctx, managerSpec(r.app, jp, instructions)); err != nil {
 		return fmt.Errorf("moving manager %q off scion: %w. Every step done so far is kept and the next `lever up` continues from there; the manager does not start until the hub has accepted the delete of its record", r.app.Name, err)
 	}
-	if moved.Moved {
-		backup := "nothing to back up"
-		switch {
-		case moved.BackupSkipped:
-			backup = "its conversation was not backed up, as asked"
-		case moved.Backup != "":
-			backup = "conversation backed up as " + moved.Backup
-		}
-		r.d.Log("lever: moved manager %q off scion (%s); its next start is %s", r.app.Name, backup, moved.NextStart)
-		progress.From(ctx).Note("manager moved")
-	}
 	return nil
+}
+
+// logManagerMoved logs the move, with the backup's id, as soon as the
+// record is written: a run stopped before the hub delete is confirmed
+// still names the backup, and the run that finishes the delete has no
+// backup of its own to name.
+func (r *run) logManagerMoved(ctx context.Context, moved ManagerMoved) {
+	backup := "nothing to back up"
+	switch {
+	case moved.BackupSkipped:
+		backup = "its conversation was not backed up, as asked"
+	case moved.Backup != "":
+		backup = "conversation backed up as " + moved.Backup
+	}
+	r.d.Log("lever: moved manager %q off scion (%s); its next start is %s", r.app.Name, backup, moved.NextStart)
+	progress.From(ctx).Note("manager moved")
 }
 
 // migrateManager moves the manager off scion:
@@ -201,6 +205,7 @@ func (r *run) migrateManager(ctx context.Context, spec ManagerSpec) (ManagerMove
 			return out, fmt.Errorf("writing its record: %w", err)
 		}
 		out.Moved, out.NextStart = true, next
+		r.logManagerMoved(ctx, out)
 	} else {
 		// The hub's delete removes scion's home of the manager with its
 		// record. A record that exists does not prove that home was moved

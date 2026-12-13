@@ -2468,7 +2468,8 @@ the tree's `.scion/project-id`; with no recorded id the step fails. After the wo
 manager are moved, the step lists the hub once more and fails, naming each record left, while the
 hub holds any agent record, before the manager starts.
 
-It prints one line:
+It prints one line once its record is written, so a run stopped before the hub delete is
+confirmed still names the backup:
 
 ```text
 lever: moved manager "<name>" off scion (conversation backed up as <id>); its next start is continue

@@ -152,7 +152,7 @@ func remoteExec(t *testing.T, command, stdin string, flags ...string) (agentResu
 	root := stubRoot(&stubBackend{runner: proc.NewFakeRunner()})
 	root.SetIn(strings.NewReader(stdin))
 	if flags == nil {
-		flags = []string{"--templates", "session,review", "--as", "factory"}
+		flags = []string{"--templates", "session,review", "--as", "scheduler"}
 	}
 	out, err := clitest.Exec(t, root, append([]string{"agent", "remote-verb"}, flags...)...)
 	var res agentResult
@@ -163,11 +163,11 @@ func remoteExec(t *testing.T, command, stdin string, flags ...string) (agentResu
 // registryWith is the broker's registry list: one agent of the caller's,
 // one the operator spawned, one of another template and one destroyed.
 var registryWith = canned{body: `{"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},"templates":[{"name":"session","prefix":"s","max_instances":4,"max_running":2,"instances":3,"running":1,"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592},{"name":"x;rm","bytes":1}],"memory_default":"4GiB"},{"name":"secret","prefix":"x","max_instances":1,"max_running":1}],"agents":[` +
-	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592,"waiting_since":"2026-11-22T12:20:00Z","deadline":"2026-11-22T12:30:00Z","on_deadline":"destroy","sealed":true},` +
+	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592,"waiting_since":"2026-11-22T12:20:00Z","deadline":"2026-11-22T12:30:00Z","on_deadline":"destroy","sealed":true},` +
 	`{"name":"s-theirs","template":"session","created_by":"operator","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
 	`{"name":"s-other1","template":"session","created_by":"ssh:other","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
-	`{"name":"x-mine02","template":"secret","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
-	`{"name":"s-gone01","template":"session","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","state":"destroyed"}]}`}
+	`{"name":"x-mine02","template":"secret","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
+	`{"name":"s-gone01","template":"session","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"destroyed"}]}`}
 
 // Spawn sends the template, the brief from stdin, the label from the
 // command and the caller's name, and prints one JSON line.
@@ -184,7 +184,7 @@ func TestRemoteVerbSpawn(t *testing.T) {
 	if len(reqs) != 1 || json.Unmarshal([]byte(reqs[0].body), &got) != nil {
 		t.Fatalf("%+v", reqs)
 	}
-	if len(got) != 4 || got["template"] != "session" || got["task"] != "review the PR" || got["label"] != "PR 42" || got["by"] != "ssh:factory" {
+	if len(got) != 4 || got["template"] != "session" || got["task"] != "review the PR" || got["label"] != "PR 42" || got["by"] != "ssh:scheduler" {
 		t.Fatalf("body %v", got)
 	}
 	if strings.Count(out, "\n") != 1 {
@@ -229,8 +229,8 @@ func TestRemoteVerbRefusals(t *testing.T) {
 		{name: "a configured worker", command: "suspend scratch", reason: broker.ReasonNotSpawned, exit: exitWorkerRefused},
 		{name: "no --as", command: "list", flags: []string{"--templates", "session"}, exit: 1},
 		{name: "a bad --as", command: "list", flags: []string{"--templates", "session", "--as", "Fac:tory"}, exit: 1},
-		{name: "no --templates", command: "list", flags: []string{"--as", "factory"}, exit: 1},
-		{name: "a bad --templates", command: "list", flags: []string{"--templates", "../x", "--as", "factory"}, exit: 1},
+		{name: "no --templates", command: "list", flags: []string{"--as", "scheduler"}, exit: 1},
+		{name: "a bad --templates", command: "list", flags: []string{"--templates", "../x", "--as", "scheduler"}, exit: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := msgDir(t)
@@ -254,7 +254,7 @@ func TestRemoteVerbNeedsSSH(t *testing.T) {
 	dir := msgDir(t)
 	t.Chdir(dir)
 	root := stubRoot(&stubBackend{runner: proc.NewFakeRunner()})
-	out, err := clitest.Exec(t, root, "agent", "remote-verb", "--templates", "session", "--as", "factory")
+	out, err := clitest.Exec(t, root, "agent", "remote-verb", "--templates", "session", "--as", "scheduler")
 	var res agentResult
 	if exitCodeOf(err) != exitWorkerRefused || json.Unmarshal([]byte(strings.TrimSpace(out)), &res) != nil ||
 		res.Reason != broker.ReasonBadRequest || res.Exit != exitWorkerRefused || !strings.Contains(res.Error, remoteCommandEnv) {
@@ -266,10 +266,10 @@ func TestRemoteVerbNeedsSSH(t *testing.T) {
 // names the caller, so the broker checks it too and keeps the backup.
 func TestRemoteVerbActsOnItsOwnAgent(t *testing.T) {
 	for _, tc := range []struct{ command, path, want string }{
-		{"destroy s-mine01 --stop", broker.PathOperatorAgentDestroy, `{"name":"s-mine01","stop":true,"by":"ssh:factory"}`},
-		{"destroy s-mine01", broker.PathOperatorAgentDestroy, `{"name":"s-mine01","by":"ssh:factory"}`},
-		{"suspend s-mine01", broker.PathOperatorAgentSuspend, `{"name":"s-mine01","by":"ssh:factory"}`},
-		{"resume s-mine01", broker.PathOperatorAgentResume, `{"name":"s-mine01","by":"ssh:factory"}`},
+		{"destroy s-mine01 --stop", broker.PathOperatorAgentDestroy, `{"name":"s-mine01","stop":true,"by":"ssh:scheduler"}`},
+		{"destroy s-mine01", broker.PathOperatorAgentDestroy, `{"name":"s-mine01","by":"ssh:scheduler"}`},
+		{"suspend s-mine01", broker.PathOperatorAgentSuspend, `{"name":"s-mine01","by":"ssh:scheduler"}`},
+		{"resume s-mine01", broker.PathOperatorAgentResume, `{"name":"s-mine01","by":"ssh:scheduler"}`},
 	} {
 		dir := msgDir(t)
 		t.Chdir(dir)
@@ -331,7 +331,7 @@ func TestRemoteVerbDestroyHidesHostPaths(t *testing.T) {
 func TestRemoteVerbHidesHostErrors(t *testing.T) {
 	dir := msgDir(t)
 	t.Chdir(dir)
-	res, out, err := remoteExec(t, "list", "", "--templates", "session", "--as", "factory", "--config", dir+"/nowhere/lever.yaml")
+	res, out, err := remoteExec(t, "list", "", "--templates", "session", "--as", "scheduler", "--config", dir+"/nowhere/lever.yaml")
 	if exitCodeOf(err) == 0 || res.OK || strings.Contains(out, dir) {
 		t.Fatalf("no config: %v: %s", err, out)
 	}
@@ -346,13 +346,13 @@ func TestRemoteSlots(t *testing.T) {
 	dir := t.TempDir()
 	var held []func()
 	for range remoteSlots {
-		release, err := takeRemoteSlot(dir, "factory")
+		release, err := takeRemoteSlot(dir, "scheduler")
 		if err != nil {
 			t.Fatal(err)
 		}
 		held = append(held, release)
 	}
-	if _, err := takeRemoteSlot(dir, "factory"); err == nil || !strings.Contains(err.Error(), "busy") {
+	if _, err := takeRemoteSlot(dir, "scheduler"); err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Fatalf("slot %d: %v", remoteSlots+1, err)
 	}
 	if release, err := takeRemoteSlot(dir, "other"); err != nil {
@@ -361,7 +361,7 @@ func TestRemoteSlots(t *testing.T) {
 		release()
 	}
 	held[0]()
-	if release, err := takeRemoteSlot(dir, "factory"); err != nil {
+	if release, err := takeRemoteSlot(dir, "scheduler"); err != nil {
 		t.Fatalf("a freed slot: %v", err)
 	} else {
 		release()
@@ -377,7 +377,7 @@ func TestRemoteVerbList(t *testing.T) {
 	t.Chdir(dir)
 	startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentList: registryWith})
 	t.Setenv(remoteCommandEnv, "list --json")
-	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "remote-verb", "--templates", "session", "--as", "factory")
+	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "remote-verb", "--templates", "session", "--as", "scheduler")
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -426,7 +426,7 @@ func TestReadBriefTimesOut(t *testing.T) {
 
 // lever agent list shows a remote caller as its creator.
 func TestCreatorOf(t *testing.T) {
-	for in, want := range map[string]string{"ssh:factory": "ssh:factory", "operator": "operator", "lever-dev": "lever-dev", "ssh:\x1b": "", "x:y": ""} {
+	for in, want := range map[string]string{"ssh:scheduler": "ssh:scheduler", "operator": "operator", "lever-dev": "lever-dev", "ssh:\x1b": "", "x:y": ""} {
 		if got := creatorOf(in); got != want {
 			t.Errorf("%q: %q", in, got)
 		}

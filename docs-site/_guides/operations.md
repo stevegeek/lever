@@ -263,7 +263,7 @@ and tokens can never name another agent.
   that ran is backed up to `.lever-state/agent-conversations/<name>/` (the newest 10 are kept),
   so a long-lived agent has a recent backup before any destroy. The broker's audit log has a line
   for each idle suspend and each daily backup.
-- **From another machine.** A program elsewhere (a factory's tick, a script on your laptop) can
+- **From another machine.** A program elsewhere (a scheduler, a script on your laptop) can
   spawn and destroy over ssh with a key that may run nothing else: see
   [Spawning over ssh](#spawning-over-ssh).
 - **Not yet.** Doctor's per-agent network row skips spawned agents.
@@ -274,12 +274,12 @@ Give the caller its own ssh key, and add it to the host user's `~/.ssh/authorize
 forced command, so the key runs `lever agent remote-verb` whatever the caller asks for:
 
 ```text
-restrict,command="/usr/local/bin/lever agent remote-verb --config /srv/lever/lever.yaml --templates session --as factory" ssh-ed25519 AAAA... factory
+restrict,command="/usr/local/bin/lever agent remote-verb --config /srv/lever/lever.yaml --templates session --as scheduler" ssh-ed25519 AAAA... scheduler
 ```
 
 - `restrict` turns off the terminal, forwarding and the user's `~/.ssh/rc` for this key.
 - `--templates` lists the templates this key may spawn from.
-- `--as` names the caller. Its agents are recorded as created by `ssh:factory`; give each key its
+- `--as` names the caller. Its agents are recorded as created by `ssh:scheduler`; give each key its
   own name.
 - `--config` is the instance's `lever.yaml`, because a forced command starts in the home directory.
 
@@ -361,7 +361,7 @@ What the key may do:
 
 The key works through the broker's operator socket, on the host. Within those bounds it acts with
 the operator's authority. The broker checks again that an agent or archive is the key's before a
-suspend, resume, destroy, restore or archive delete, and its audit log names the key (`ssh:factory`) for each of those and each
+suspend, resume, destroy, restore or archive delete, and its audit log names the key (`ssh:scheduler`) for each of those and each
 spawn. A command the wrapper refuses itself (a bad command, a template or agent that is not the
 key's) never reaches the broker. Revoke the key
 by removing its line from `authorized_keys`; the agents it spawned stay until you destroy them.

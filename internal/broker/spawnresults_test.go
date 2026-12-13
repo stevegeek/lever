@@ -132,9 +132,9 @@ func fetch(t *testing.T, e *spawnEnv, body string) (int, string, map[string]stri
 // own agents; list --json says whether results/report.json is there.
 func TestFetchResultsOfALiveAgent(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
-	name := e.spawn(t, `{"template":"session","by":"ssh:factory"}`).Name
+	name := e.spawn(t, `{"template":"session","by":"ssh:scheduler"}`).Name
 	ws := filepath.Join(e.tree, "sessions", name)
-	if code, reason, _ := fetch(t, e, `{"name":"`+name+`","by":"ssh:factory"}`); code != http.StatusNotFound || reason != ReasonNoResults {
+	if code, reason, _ := fetch(t, e, `{"name":"`+name+`","by":"ssh:scheduler"}`); code != http.StatusNotFound || reason != ReasonNoResults {
 		t.Fatalf("no results: %d %q", code, reason)
 	}
 	if a := listed(t, e, name); a.Report {
@@ -146,7 +146,7 @@ func TestFetchResultsOfALiveAgent(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(ws, "secret.txt"), []byte("not a result"), 0o644))
 	must(t, os.Symlink("../secret.txt", filepath.Join(ws, "results/link.txt")))
 	must(t, os.Symlink("/etc/passwd", filepath.Join(ws, "results/passwd")))
-	code, _, got := fetch(t, e, `{"name":"`+name+`","by":"ssh:factory"}`)
+	code, _, got := fetch(t, e, `{"name":"`+name+`","by":"ssh:scheduler"}`)
 	if code != http.StatusOK || got["results/report.json"] != `{"ok":true}` || got["results/sub/notes.md"] != "notes" || got["results/sub/"] != "<dir>" {
 		t.Fatalf("%d %v", code, got)
 	}
@@ -190,7 +190,7 @@ func TestFetchLimits(t *testing.T) {
 // A destroyed agent's results come from its workspace archive.
 func TestFetchResultsOfADestroyedAgent(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
-	name := e.spawn(t, `{"template":"session","by":"ssh:factory"}`).Name
+	name := e.spawn(t, `{"template":"session","by":"ssh:scheduler"}`).Name
 	ws := filepath.Join(e.tree, "sessions", name)
 	must(t, os.MkdirAll(filepath.Join(ws, "results"), 0o755))
 	must(t, os.WriteFile(filepath.Join(ws, "results/report.json"), []byte(`{"done":1}`), 0o644))
@@ -198,7 +198,7 @@ func TestFetchResultsOfADestroyedAgent(t *testing.T) {
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`","stop":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("destroy: %d %s", rec.Code, rec.Body)
 	}
-	code, _, got := fetch(t, e, `{"name":"`+name+`","by":"ssh:factory"}`)
+	code, _, got := fetch(t, e, `{"name":"`+name+`","by":"ssh:scheduler"}`)
 	if code != http.StatusOK || got["results/report.json"] != `{"done":1}` {
 		t.Fatalf("%d %v", code, got)
 	}
@@ -285,10 +285,10 @@ func TestFetchCountsSkippedNames(t *testing.T) {
 // A remote caller's fetches are rate limited.
 func TestFetchRateLimit(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
-	name := e.spawn(t, `{"template":"session","by":"ssh:factory"}`).Name
+	name := e.spawn(t, `{"template":"session","by":"ssh:scheduler"}`).Name
 	limited := false
 	for range fetchRateLimit + 1 {
-		if code, reason, _ := fetch(t, e, `{"name":"`+name+`","by":"ssh:factory"}`); code == http.StatusTooManyRequests && reason == ReasonRateLimited {
+		if code, reason, _ := fetch(t, e, `{"name":"`+name+`","by":"ssh:scheduler"}`); code == http.StatusTooManyRequests && reason == ReasonRateLimited {
 			limited = true
 		}
 	}

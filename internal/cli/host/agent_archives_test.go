@@ -15,8 +15,8 @@ import (
 // template it may not use), one of another key's and one of the
 // operator's.
 var archivesWith = canned{body: `{"archives":[` +
-	`{"name":"s-gone01","template":"session","label":"PR 42","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","destroyed_at":"2026-11-23T12:00:00Z","format":"combined","workspace_bytes":2048,"transcript_bytes":1024,"restorable":true,"template_configured":true},` +
-	`{"name":"x-gone02","template":"secret","created_by":"ssh:factory","created_at":"2026-11-22T12:00:00Z","format":"split","workspace_bytes":1,"transcript_bytes":0,"restorable":true,"template_configured":true},` +
+	`{"name":"s-gone01","template":"session","label":"PR 42","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","destroyed_at":"2026-11-23T12:00:00Z","format":"combined","workspace_bytes":2048,"transcript_bytes":1024,"restorable":true,"template_configured":true},` +
+	`{"name":"x-gone02","template":"secret","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","format":"split","workspace_bytes":1,"transcript_bytes":0,"restorable":true,"template_configured":true},` +
 	`{"name":"s-other9","template":"session","created_by":"ssh:other","created_at":"2026-11-22T12:00:00Z","format":"combined","workspace_bytes":1,"transcript_bytes":1,"restorable":true,"template_configured":true},` +
 	`{"name":"s-oper99","template":"session","created_by":"operator","created_at":"2026-11-22T12:00:00Z","format":"split","workspace_bytes":1,"transcript_bytes":1,"restorable":true,"template_configured":true,"problem":"/home/op/x is not a regular file"}]}`}
 
@@ -27,7 +27,7 @@ func TestRemoteVerbArchives(t *testing.T) {
 	t.Chdir(dir)
 	startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentArchives: archivesWith})
 	t.Setenv(remoteCommandEnv, "archives --json")
-	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "remote-verb", "--templates", "session", "--as", "factory")
+	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "remote-verb", "--templates", "session", "--as", "scheduler")
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -50,9 +50,9 @@ func TestRemoteVerbArchives(t *testing.T) {
 // the caller so the broker checks it too.
 func TestRemoteVerbRestoreAndArchiveDelete(t *testing.T) {
 	for _, tc := range []struct{ command, path, want string }{
-		{"restore s-gone01", broker.PathOperatorAgentRestore, `{"archive":"s-gone01","by":"ssh:factory"}`},
-		{"restore s-gone01 --memory 8GiB again: PR 42", broker.PathOperatorAgentRestore, `{"archive":"s-gone01","label":"again: PR 42","memory":"8GiB","by":"ssh:factory"}`},
-		{"archive-delete s-gone01", broker.PathOperatorAgentArchiveDelete, `{"name":"s-gone01","by":"ssh:factory"}`},
+		{"restore s-gone01", broker.PathOperatorAgentRestore, `{"archive":"s-gone01","by":"ssh:scheduler"}`},
+		{"restore s-gone01 --memory 8GiB again: PR 42", broker.PathOperatorAgentRestore, `{"archive":"s-gone01","label":"again: PR 42","memory":"8GiB","by":"ssh:scheduler"}`},
+		{"archive-delete s-gone01", broker.PathOperatorAgentArchiveDelete, `{"name":"s-gone01","by":"ssh:scheduler"}`},
 	} {
 		dir := msgDir(t)
 		t.Chdir(dir)
@@ -127,7 +127,7 @@ func TestAgentRestoreArchivesAndDelete(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	out, err = clitest.Exec(t, stubRoot(root()), "agent", "archives")
-	if err != nil || !strings.Contains(out, "s-gone01") || !strings.Contains(out, "2KiB") || !strings.Contains(out, "ssh:factory") || !strings.Contains(out, "no: /home/op") {
+	if err != nil || !strings.Contains(out, "s-gone01") || !strings.Contains(out, "2KiB") || !strings.Contains(out, "ssh:scheduler") || !strings.Contains(out, "no: /home/op") {
 		t.Fatalf("%v: %s", err, out)
 	}
 	if _, err := clitest.Exec(t, stubRoot(root()), "agent", "archive-delete", "s-gone01"); exitCodeOf(err) != exitWorkerRefused {

@@ -13,7 +13,6 @@
 //	    room            the room id, one line
 //	    log.jsonl       msg, delivery and read lines
 //	    log.jsonl.1     its rotation
-//	    imported.jsonl  old hub history, written once
 //	    .lock           held across every write and every reload
 //
 // The hash keeps logins and agent names out of paths. The room file is
@@ -59,10 +58,6 @@ const MaxText = 16000
 const (
 	label = "message store"
 
-	// maxImport bounds imported.jsonl. Imported rows are read on every load
-	// and kept in memory, so they get the budget of the log and its
-	// rotation.
-	maxImport = 8 << 20
 	// maxRoom bounds a room id and a party string, in bytes.
 	maxRoom = 400
 	// maxHistory is the largest page.
@@ -78,11 +73,10 @@ const MaxUnread = 99
 var rotateCap int64 = 4 << 20
 
 const (
-	roomFile     = "room"
-	logFile      = "log.jsonl"
-	rotatedFile  = "log.jsonl.1"
-	importedFile = "imported.jsonl"
-	lockFile     = ".lock"
+	roomFile    = "room"
+	logFile     = "log.jsonl"
+	rotatedFile = "log.jsonl.1"
+	lockFile    = ".lock"
 )
 
 // Message is one message of a room.
@@ -95,8 +89,8 @@ type Message struct {
 	To []string `json:"to,omitempty"`
 	// Seq is the store's number for the message in its room: 1, 2, 3 in the
 	// order the room's messages were written, kept across rotation. It is
-	// not signed. Imported rows, and rows written before sequence numbers
-	// existed, have none (0).
+	// not signed. Rows written before sequence numbers existed have none
+	// (0).
 	Seq uint64 `json:"seq,omitempty"`
 	// Kind is KindMsg or KindSystem; "" on an imported row.
 	Kind string    `json:"kind,omitempty"`
@@ -113,8 +107,10 @@ type Message struct {
 	// recipient party. Post takes the first states; SetState moves them.
 	// Server state, not signed.
 	States map[string]string `json:"states,omitempty"`
-	// Imported marks history copied in from the old hub chat. It is shown
-	// and never verifies or reaches an agent.
+	// Imported marks history copied in from the old hub chat by the
+	// upgrade: numbered like any row, signed in the import form (package
+	// identity), with no kind, tier, key, addressees or states. It is shown
+	// and never verifies as a delivery or reaches an agent.
 	Imported bool `json:"imported,omitempty"`
 }
 
@@ -136,7 +132,6 @@ type Summary struct {
 var (
 	ErrInvalid   = errors.New("invalid message")
 	ErrKeyReused = errors.New("the key was used for another text")
-	ErrImported  = errors.New("the room is already imported")
 	// ErrConflict is Post's answer to an id the room holds with other
 	// content.
 	ErrConflict = errors.New("the room holds another message with this id")
@@ -334,6 +329,20 @@ func checkPosted(kind string, to []string, states map[string]string, sig string)
 	return nil
 }
 
+// checkImported checks what an imported row may carry: no kind, tier, key,
+// addressees or states, and a signature of the right shape.
+func checkImported(kind, tier, key string, to []string, states map[string]string, sig string) error {
+	switch {
+	case kind != "":
+		return fmt.Errorf("%w: an imported row has no kind", ErrInvalid)
+	case tier != "" || key != "" || len(to) != 0 || len(states) != 0:
+		return fmt.Errorf("%w: an imported row has no tier, key, addressees or states", ErrInvalid)
+	case sig == "" || len(sig) > maxSig || !sigRE.MatchString(sig):
+		return fmt.Errorf("%w: signature", ErrInvalid)
+	}
+	return nil
+}
+
 // sigRE is the alphabet of standard base64.
 var sigRE = regexp.MustCompile(`^[A-Za-z0-9+/]+=*$`)
 
@@ -351,10 +360,10 @@ type fileStamp struct {
 	owner int
 }
 
-// stamps of the room, imported, rotated and log files, in that order.
-type stamps [4]fileStamp
+// stamps of the room, rotated and log files, in that order.
+type stamps [3]fileStamp
 
-var stampFiles = [4]string{roomFile, importedFile, rotatedFile, logFile}
+var stampFiles = [3]string{roomFile, rotatedFile, logFile}
 
 func statFiles(d string) (stamps, error) {
 	var st stamps
@@ -375,13 +384,12 @@ func statFiles(d string) (stamps, error) {
 
 // roomState is one room as parsed from its files.
 type roomState struct {
-	stamps   stamps
-	top      uint64         // the highest sequence number any line names
-	msgs     []Message      // imported, then log.jsonl.1, then log.jsonl
-	index    map[string]int // id -> position in msgs
-	keys     map[string]int // postKey -> position in msgs
-	marks    map[string]string
-	imported bool
+	stamps stamps
+	top    uint64         // the highest sequence number any line names
+	msgs   []Message      // log.jsonl.1, then log.jsonl
+	index  map[string]int // id -> position in msgs
+	keys   map[string]int // postKey -> position in msgs
+	marks  map[string]string
 }
 
 // postKey indexes a posted message's key per sender, so one sender's key
@@ -392,50 +400,57 @@ func newRoomState() *roomState {
 	return &roomState{index: map[string]int{}, keys: map[string]int{}, marks: map[string]string{}}
 }
 
-// apply adds one parsed line to the room. imported says which file it came
-// from: imported.jsonl holds imported msg lines only, and the log holds no
-// imported row. Anything malformed is skipped, so one bad line hides
-// itself and nothing else.
-func (rs *roomState) apply(room string, l line, imported bool) {
+// apply adds one parsed line to the room. Anything malformed is skipped,
+// so one bad line hides itself and nothing else.
+func (rs *roomState) apply(room string, l line) {
 	if l.Room != room {
 		return
 	}
-	if !imported && l.K != "msg" && l.Top > rs.top {
+	if l.K != "msg" && l.Top > rs.top {
 		rs.top = l.Top
 	}
 	switch l.K {
 	case "msg":
-		// Every numbered log line raises the top before any check, so a
-		// number a skipped line holds is never handed out again.
+		// Every numbered line raises the top before any check, so a number
+		// a skipped line holds is never handed out again.
 		prevTop := rs.top
-		if !imported && l.Seq > rs.top {
+		if l.Seq > rs.top {
 			rs.top = l.Seq
 		}
-		if l.Imported != imported || l.Time == nil || !ValidID(l.ID) || !validName(l.From) ||
+		if l.Time == nil || !ValidID(l.ID) || !validName(l.From) ||
 			CheckText(l.Text, MaxText) != nil || (l.Tier != "" && !tierRE.MatchString(l.Tier)) {
 			return
 		}
 		// A sequence number is new and only grows; a line that breaks the
-		// order is not the store's and is skipped. Imported rows and stage 1
-		// rows have none.
-		if l.Seq != 0 && (imported || l.Seq <= prevTop) {
+		// order is not the store's and is skipped. Stage 1 rows have none.
+		if l.Seq != 0 && l.Seq <= prevTop {
 			return
 		}
-		// An unnumbered log row only comes before every numbered one (stage
-		// 1 wrote them; Post numbers every row), so numbers never step
-		// back through msgs.
-		if !imported && l.Seq == 0 && prevTop != 0 {
+		// An unnumbered row only comes before every numbered one (stage 1
+		// wrote them; Post numbers every row), so numbers never step back
+		// through msgs.
+		if l.Seq == 0 && prevTop != 0 {
 			return
 		}
 		posted := l.Kind != ""
-		if posted && (imported || l.Seq == 0 || checkPosted(l.Kind, l.To, l.States, l.Sig) != nil) {
-			return
+		switch {
+		case l.Imported:
+			if l.Seq == 0 || checkImported(l.Kind, l.Tier, l.Key, l.To, l.States, l.Sig) != nil {
+				return
+			}
+		case posted:
+			if l.Seq == 0 || checkPosted(l.Kind, l.To, l.States, l.Sig) != nil {
+				return
+			}
 		}
 		if _, dup := rs.index[l.ID]; dup {
 			return // the first line for an id wins
 		}
 		m := Message{ID: l.ID, Room: room, From: l.From, Seq: l.Seq, Text: l.Text, Time: l.Time.UTC(),
-			Tier: l.Tier, Imported: imported}
+			Tier: l.Tier, Imported: l.Imported}
+		if l.Imported {
+			m.Sig = l.Sig
+		}
 		if posted {
 			m.Kind, m.To, m.Sig = l.Kind, l.To, l.Sig
 			m.States = make(map[string]string, len(l.States))
@@ -443,7 +458,7 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 				m.States[p] = st
 			}
 		}
-		if !imported && l.Key != "" {
+		if !l.Imported && l.Key != "" {
 			if !ValidKey(l.Key) {
 				return
 			}
@@ -461,7 +476,7 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 		rs.msgs = append(rs.msgs, m)
 	case "delivery":
 		i, ok := rs.index[l.ID]
-		if imported || !ok {
+		if !ok {
 			return
 		}
 		// One recipient of a posted message: only a recipient it was posted
@@ -472,7 +487,7 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 		}
 		rs.msgs[i].States[l.Party] = l.State
 	case "read":
-		if imported || !validName(l.By) || !ValidID(l.Upto) {
+		if !validName(l.By) || !ValidID(l.Upto) {
 			return
 		}
 		rs.marks[l.By] = l.Upto
@@ -563,7 +578,7 @@ func (s *Store) reload(room, d string) (*roomState, error) {
 	if !st[0].ok {
 		// No room file: only a directory a writer made and has not yet
 		// claimed is allowed to lack one. Logs without it name no room.
-		if st[1].ok || st[2].ok || st[3].ok {
+		if st[1].ok || st[2].ok {
 			return nil, fmt.Errorf("%s: %s holds logs but no room file", label, d)
 		}
 		rs.stamps = st
@@ -573,22 +588,18 @@ func (s *Store) reload(room, d string) (*roomState, error) {
 	if err := checkRoomFile(d, room); err != nil {
 		return nil, err
 	}
-	for _, f := range []struct {
-		name     string
-		imported bool
-	}{{importedFile, true}, {rotatedFile, false}, {logFile, false}} {
-		err := hostledger.ReadFile(filepath.Join(d, f.name), label, func(raw []byte) {
+	for _, name := range []string{rotatedFile, logFile} {
+		err := hostledger.ReadFile(filepath.Join(d, name), label, func(raw []byte) {
 			var l line
 			if json.Unmarshal(raw, &l) != nil {
 				return // a torn line
 			}
-			rs.apply(room, l, f.imported)
+			rs.apply(room, l)
 		})
 		if err != nil {
 			return nil, err
 		}
 	}
-	rs.imported = st[1].ok
 	rs.stamps = st
 	s.rooms[room] = rs
 	return rs, nil
@@ -678,7 +689,7 @@ func (s *Store) write(room string, create bool, fn func(rs *roomState, d string)
 		return err
 	}
 	if !st[0].ok {
-		if st[1].ok || st[2].ok || st[3].ok {
+		if st[1].ok || st[2].ok {
 			return fmt.Errorf("%s: %s holds logs but no room file", label, d)
 		}
 		if !create {
@@ -718,7 +729,7 @@ func (s *Store) appendLine(room, d string, rs *roomState, l line) error {
 	if err != nil {
 		return err
 	}
-	prev := rs.stamps[3]
+	prev := rs.stamps[2]
 	// No File.Lock: the caller already holds the room's lock, and a second
 	// flock on another descriptor of the same file would wait on itself.
 	f := &hostledger.File{Path: filepath.Join(d, logFile), Label: label, Cap: rotateCap}
@@ -731,12 +742,12 @@ func (s *Store) appendLine(room, d string, rs *roomState, l line) error {
 		delete(s.rooms, room)
 		return err
 	}
-	cur := st[3]
+	cur := st[2]
 	grown := cur.size - prev.size
 	if prev.ok && cur.ok && cur.ino == prev.ino &&
-		st[0] == rs.stamps[0] && st[1] == rs.stamps[1] && st[2] == rs.stamps[2] &&
+		st[0] == rs.stamps[0] && st[1] == rs.stamps[1] &&
 		(grown == int64(len(raw))+1 || grown == int64(len(raw))+2) {
-		rs.apply(room, l, false)
+		rs.apply(room, l)
 		rs.stamps = st
 		return nil
 	}
@@ -752,7 +763,9 @@ func (s *Store) appendLine(room, d string, rs *roomState, l line) error {
 // with the same content (every field but Seq and States) answers the
 // stored message, and with other content ErrConflict. A key the room holds
 // the same sender used on another id is ErrKeyReused, answered with the
-// message that holds it; keys are per sender.
+// message that holds it; keys are per sender. An imported row (Imported
+// set) is posted the same way and numbered the same way; it carries no
+// kind, tier, key, addressees or states.
 //
 // The store checks shapes only: the id, the room, the parties and the
 // signature are opaque here. The chat server checks whose they are and,
@@ -761,8 +774,12 @@ func (s *Store) Post(m Message) (Message, error) {
 	if err := CheckText(m.Text, MaxText); err != nil {
 		return Message{}, err
 	}
-	if err := checkPosted(m.Kind, m.To, m.States, m.Sig); err != nil {
-		return Message{}, err
+	check := checkPosted(m.Kind, m.To, m.States, m.Sig)
+	if m.Imported {
+		check = checkImported(m.Kind, m.Tier, m.Key, m.To, m.States, m.Sig)
+	}
+	if check != nil {
+		return Message{}, check
 	}
 	switch {
 	case !ValidRoom(m.Room):
@@ -781,15 +798,13 @@ func (s *Store) Post(m Message) (Message, error) {
 		// JSON (RFC 3339) holds years 1 to 9999 only: refused here, before
 		// the room's directory is made, not when the line fails to encode.
 		return Message{}, fmt.Errorf("%w: the time is outside the years 1 to 9999", ErrInvalid)
-	case m.Imported:
-		return Message{}, fmt.Errorf("%w: Post does not take imported rows", ErrInvalid)
 	case m.Seq != 0:
 		return Message{}, fmt.Errorf("%w: the store numbers a message", ErrInvalid)
 	}
 	m.Time = m.Time.UTC()
 	m.To = slices.Clone(m.To)
 	m.States = maps.Clone(m.States)
-	if m.States == nil {
+	if m.States == nil && !m.Imported {
 		m.States = map[string]string{}
 	}
 	var out Message
@@ -826,7 +841,7 @@ func (s *Store) Post(m Message) (Message, error) {
 func samePost(a, b Message) bool {
 	return a.ID == b.ID && a.Room == b.Room && a.From == b.From && slices.Equal(a.To, b.To) &&
 		a.Kind == b.Kind && a.Text == b.Text && a.Time.Equal(b.Time) && a.Tier == b.Tier &&
-		a.Sig == b.Sig && a.Key == b.Key && !a.Imported && !b.Imported
+		a.Sig == b.Sig && a.Key == b.Key && a.Imported == b.Imported
 }
 
 // clone is m with its own To and States, so a caller cannot change the
@@ -884,9 +899,9 @@ func (s *Store) SetState(room, id, party, state string) error {
 // numbered over after, and more says newer ones exist. Otherwise it reads
 // back: the newest messages numbered under before (every message when
 // before is 0) and over after, and more says older ones exist in that
-// range. Messages with no number (imported rows, and rows written before
-// numbers existed) are not paged: no cursor could reach past them. The
-// upgrade's import (stage 4 package 12) must number the rows it writes.
+// range. Messages with no number (rows written before numbers existed) are
+// not paged: no cursor could reach past them. Imported rows are numbered
+// like any other.
 func (s *Store) Page(room string, before, after uint64, limit int) ([]Message, bool, error) {
 	if limit <= 0 || limit > maxHistory {
 		limit = maxHistory
@@ -992,94 +1007,4 @@ func (s *Store) Summary(room, reader string) (Summary, error) {
 		}
 	}
 	return sum, nil
-}
-
-// Import writes msgs to the room's imported.jsonl, once. They are stored
-// with Imported set, no key and no delivery state, in time order (stable,
-// so equal times keep the order given). Every message must be valid and
-// have a time and a message id. If the rows exceed the room's
-// budget the oldest are dropped, as rotation would drop them. An empty
-// import still marks the room done. A second import is ErrImported.
-func (s *Store) Import(room string, msgs []Message) error {
-	if !ValidRoom(room) {
-		return fmt.Errorf("%w: room", ErrInvalid)
-	}
-	rows := make([]Message, len(msgs))
-	seen := map[string]bool{}
-	for i, m := range msgs {
-		if m.Room != "" && m.Room != room {
-			return fmt.Errorf("%w: a message of another room", ErrInvalid)
-		}
-		if err := CheckText(m.Text, MaxText); err != nil {
-			return err
-		}
-		switch {
-		case !validName(m.From):
-			return fmt.Errorf("%w: sender", ErrInvalid)
-		case m.Tier != "" && !tierRE.MatchString(m.Tier):
-			return fmt.Errorf("%w: tier", ErrInvalid)
-		case m.Time.IsZero():
-			return fmt.Errorf("%w: an imported row needs its time", ErrInvalid)
-		}
-		if !ValidID(m.ID) {
-			return fmt.Errorf("%w: id", ErrInvalid)
-		}
-		if seen[m.ID] {
-			return fmt.Errorf("%w: id %s twice", ErrInvalid, m.ID)
-		}
-		seen[m.ID] = true
-		rows[i] = Message{ID: m.ID, Room: room, From: m.From, Text: m.Text, Time: m.Time.UTC(),
-			Tier: m.Tier, Imported: true}
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Time.Before(rows[j].Time) })
-	enc := make([][]byte, len(rows))
-	for i, m := range rows {
-		raw, err := json.Marshal(msgLine(m))
-		if err != nil {
-			return err
-		}
-		enc[i] = append(raw, '\n')
-	}
-	// Keep the newest rows that fit.
-	first, size := len(enc), 0
-	for first > 0 && size+len(enc[first-1]) <= maxImport {
-		first--
-		size += len(enc[first])
-	}
-	data := make([]byte, 0, size)
-	for _, b := range enc[first:] {
-		data = append(data, b...)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.write(room, true, func(rs *roomState, d string) (*line, error) {
-		if rs.imported {
-			return nil, ErrImported
-		}
-		for _, m := range rows[first:] {
-			if _, dup := rs.index[m.ID]; dup {
-				return nil, fmt.Errorf("%w: the room already holds id %s", ErrInvalid, m.ID)
-			}
-		}
-		err := writeOnce(filepath.Join(d, importedFile), data)
-		if errors.Is(err, fs.ErrExist) {
-			return nil, ErrImported
-		}
-		if err != nil {
-			return nil, err
-		}
-		// An open page reads the room again and shows the old rows.
-		return nil, nil
-	})
-}
-
-// Imported reports whether room has been imported.
-func (s *Store) Imported(room string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rs, err := s.view(room)
-	if err != nil {
-		return false, err
-	}
-	return rs.imported, nil
 }

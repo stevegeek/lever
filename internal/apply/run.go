@@ -299,6 +299,9 @@ type Deps struct {
 	// migrate-agents route) and returns its report. Once the move is done it
 	// is a no-op. nil: the step is skipped, and the agents still on scion stay refused.
 	MigrateAgents func(ctx context.Context) (MigrateReport, error)
+	// HubChatImport is the hub-chat-import step's collaborators (plan 5.2).
+	// nil: the step is skipped (tests, a broker-only plan).
+	HubChatImport *HubChatImport
 	// StopRemoteProxy stops the remote proxy by pidfile, tolerating an absent or
 	// stale one. Run calls it whenever remote access is off, so a proxy left by a
 	// prior apply stops serving traffic the config no longer authorizes.
@@ -546,6 +549,8 @@ func (r *run) step(ctx context.Context, s Step) error {
 		return r.d.EnsureHubIdentity(ctx)
 	case KindRegisterProject:
 		return r.registerProject(ctx, s)
+	case KindHubChatImport:
+		return r.hubChatImport(ctx)
 	case KindMigrateAgents:
 		return r.migrateAgents(ctx)
 	case KindMintManagerBootstrap:

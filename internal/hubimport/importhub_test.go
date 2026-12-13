@@ -3,6 +3,7 @@ package hubimport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,6 +57,9 @@ func newImportHub(t *testing.T) *importHub {
 			return
 		case r.URL.Path == importDM && !fail:
 			ok = body != ""
+		case strings.HasPrefix(r.URL.Path, "/api/v1/chat/conversations/") && !fail:
+			// Another DM: never used.
+			body, ok = `{"messages":[]}`, true
 		}
 		if !ok {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -76,86 +80,84 @@ func (h *importHub) reached() []string {
 type contactSession struct{}
 
 func (contactSession) Cookie(_ context.Context, login string) (string, error) {
-	if login == "c@x" {
+	switch login {
+	case "c@x":
 		return "sess-c", nil
+	case "new@x":
+		return "", errNoRecordedUser
 	}
 	return "", fmt.Errorf("no session for %s", login)
 }
 func (contactSession) Invalidate(string, string) {}
 
-// fakeImporter is the broker half.
+// fakeImporter is the broker half: it imports the rooms in rooms, refuses
+// every other, and fails while fail is set.
 type fakeImporter struct {
-	mu       sync.Mutex
-	imported map[string][]string
-	rooms    map[string][]string
-	got      map[string][]ChatMessage // login/agent -> rows
+	mu    sync.Mutex
+	rooms map[string][]string
+	got   map[string][]Row // login/agent -> rows
+	fail  error
 }
 
-func (f *fakeImporter) Imported(_ context.Context, login string) ([]string, error) {
-	return f.imported[login], nil
-}
-
-func (f *fakeImporter) Summary(_ context.Context, login string) (map[string]ChatAgentSummary, error) {
-	out := map[string]ChatAgentSummary{}
-	for _, a := range f.rooms[login] {
-		out[a] = ChatAgentSummary{}
-	}
-	return out, nil
-}
-
-func (f *fakeImporter) Import(_ context.Context, login, agent string, msgs []ChatMessage) error {
+func (f *fakeImporter) Import(_ context.Context, login, agent string, rows []Row) (int, int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.got == nil {
-		f.got = map[string][]ChatMessage{}
+	if f.fail != nil {
+		return 0, 0, f.fail
 	}
-	f.got[login+"/"+agent] = msgs
-	return nil
+	if !slices.Contains(f.rooms[login], agent) {
+		return 0, 0, &Refused{Reason: "no such room"}
+	}
+	if f.got == nil {
+		f.got = map[string][]Row{}
+	}
+	f.got[login+"/"+agent] = rows
+	return len(rows), 0, nil
 }
 
 func importSource(t *testing.T, hub *importHub) ImportSource {
 	cfg := Hub{Target: mustURL(t, hub.URL)}
-	return ImportSource{Logins: []string{"c@x"}, Session: contactSession{},
-		Agents: func(context.Context) (map[string]string, error) {
-			return map[string]string{"w1": agentW1, "w2": agentW2, "boss": agentMgr}, nil
-		},
-		WhoAmI: hubWhoAmI(cfg), Get: hubGetBody(cfg, importAnswerMax)}
+	return HubImportSource(cfg, contactSession{}, []string{"c@x"}, map[string]string{"w1": agentW1, "w2": agentW2, "boss": agentMgr})
 }
 
-func rowsOf(ms []ChatMessage) string {
+func rowsOf(ms []Row) string {
 	var b strings.Builder
 	for _, m := range ms {
-		fmt.Fprintf(&b, "%s %s|", m.Dir, m.Text)
+		fmt.Fprintf(&b, "%s %s|", m.From, m.Text)
 	}
 	return b.String()
 }
 
-// Two pages become the person's and the agent's rows in time order; rows
-// from neither party, and the hub's status lines, are dropped. Only the
-// login's rooms that are not imported are read.
+func resultsOf(rs []RoomResult) string {
+	var b strings.Builder
+	for _, r := range rs {
+		fmt.Fprintf(&b, "%s/%s read %d imported %d note %q|", r.Login, r.Agent, r.Read, r.Imported, r.Note)
+	}
+	return b.String()
+}
+
+// Two pages become the person's and the agent's rows in time order, each
+// with its hub id; rows from neither party (another agent's, another
+// user's) and the hub's status lines are dropped. A room the broker
+// refuses is skipped with its reason.
 func TestImportHubChats(t *testing.T) {
 	hub := newImportHub(t)
 	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1"}}}
 	var audit viewAudit
-	ImportHubChats(context.Background(), importSource(t, hub), b, audit.add)
-	want := "in first question|out first answer|in second question|out second answer|"
+	res, err := ImportHubChats(context.Background(), importSource(t, hub), b, audit.add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "user first question|agent first answer|user second question|agent second answer|"
 	if got := rowsOf(b.got["c@x/w1"]); got != want {
 		t.Fatalf("rows\n got %s\nwant %s", got, want)
 	}
-	if !b.got["c@x/w1"][0].Time.Equal(time.Date(2026, 10, 6, 10, 0, 0, 0, time.UTC)) {
-		t.Fatalf("time %v", b.got["c@x/w1"][0].Time)
+	if r := b.got["c@x/w1"][0]; !r.Time.Equal(time.Date(2026, 10, 6, 10, 0, 0, 0, time.UTC)) || r.Source != "c1" {
+		t.Fatalf("first row %+v", r)
 	}
-	reads := 0
-	for _, s := range hub.reached() {
-		if strings.Contains(s, "/chat/") {
-			reads++
-			if strings.Contains(s, agentW2) || strings.Contains(s, agentMgr) {
-				t.Fatalf("an agent the login has no room with was read: %s", s)
-			}
-		}
-	}
-	if reads != 2 {
-		t.Fatalf("hub reads %v", hub.reached())
+	wantRes := `c@x/boss read 0 imported 0 note "no such room"|c@x/w1 read 4 imported 4 note ""|c@x/w2 read 0 imported 0 note "no such room"|`
+	if got := resultsOf(res); got != wantRes {
+		t.Fatalf("results\n got %s\nwant %s", got, wantRes)
 	}
 	l := audit.last()
 	if l.Decision != DecisionImport || l.Agent != "w1" || l.Count == nil || *l.Count != 4 {
@@ -166,46 +168,69 @@ func TestImportHubChats(t *testing.T) {
 			t.Fatalf("audit holds text: %s", raw)
 		}
 	}
-}
-
-// A room already imported, or with no hub record, is not read; a login
-// with nothing to do asks for no session.
-func TestImportHubChatsSkipsDoneRooms(t *testing.T) {
-	hub := newImportHub(t)
-	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1", "gone"}}, imported: map[string][]string{"c@x": {"w1"}}}
-	ImportHubChats(context.Background(), importSource(t, hub), b, nil)
-	if len(hub.reached()) != 0 || len(b.got) != 0 {
-		t.Fatalf("hub %v, imports %v", hub.reached(), b.got)
+	for _, s := range hub.reached() {
+		if !strings.HasPrefix(s, "GET ") {
+			t.Fatalf("not a GET: %s", s)
+		}
 	}
 }
 
-// A hub fault imports nothing and leaves no mark, so the next start tries
-// again.
+// An agent with no usable hub id is skipped without a read.
+func TestImportHubChatsBadAgentID(t *testing.T) {
+	hub := newImportHub(t)
+	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1"}}}
+	src := importSource(t, hub)
+	src.Agents = map[string]string{"w1": "../id"}
+	res, err := ImportHubChats(context.Background(), src, b, nil)
+	if err != nil || len(hub.reached()) != 0 || len(b.got) != 0 || len(res) != 1 || res[0].Note == "" {
+		t.Fatalf("results %s, %v; hub %v", resultsOf(res), err, hub.reached())
+	}
+}
+
+// A hub fault stops the import with an error and hands the room nothing;
+// run again, it imports.
 func TestImportHubChatsHubFault(t *testing.T) {
 	hub := newImportHub(t)
 	hub.pages["cur-1"] = "" // the second page fails
 	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1"}}}
 	var audit viewAudit
-	ImportHubChats(context.Background(), importSource(t, hub), b, audit.add)
+	src := importSource(t, hub)
+	src.Agents = map[string]string{"w1": agentW1}
+	if _, err := ImportHubChats(context.Background(), src, b, audit.add); err == nil {
+		t.Fatal("a hub fault did not fail the import")
+	}
 	if len(b.got) != 0 || audit.last().Decision != DecisionImportError || audit.last().Error == "" {
 		t.Fatalf("imports %v, audit %+v", b.got, audit.last())
 	}
-	hub.fail, hub.pages["cur-1"] = false, `{"messages":[]}`
-	ImportHubChats(context.Background(), importSource(t, hub), b, audit.add)
-	if len(b.got["c@x/w1"]) != 2 {
-		t.Fatalf("the retry imported %v", b.got)
+	hub.pages["cur-1"] = `{"messages":[]}`
+	if _, err := ImportHubChats(context.Background(), src, b, audit.add); err != nil || len(b.got["c@x/w1"]) != 2 {
+		t.Fatalf("the retry imported %v, %v", b.got, err)
 	}
 }
 
-// A login with no hub session is skipped without a hub read.
-func TestImportHubChatsNoSession(t *testing.T) {
+// A broker failure stops the import with an error.
+func TestImportHubChatsBrokerFault(t *testing.T) {
 	hub := newImportHub(t)
-	b := &fakeImporter{rooms: map[string][]string{"d@x": {"w1"}}}
+	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1"}}, fail: errors.New("chat is unavailable")}
+	if _, err := ImportHubChats(context.Background(), importSource(t, hub), b, nil); err == nil {
+		t.Fatal("a broker failure did not fail the import")
+	}
+}
+
+// A login with no recorded hub user is skipped with a note and no hub
+// read; a login whose session fails stops the import.
+func TestImportHubChatsSessions(t *testing.T) {
+	hub := newImportHub(t)
+	b := &fakeImporter{rooms: map[string][]string{"new@x": {"w1"}}}
 	src := importSource(t, hub)
+	src.Logins = []string{"new@x"}
+	res, err := ImportHubChats(context.Background(), src, b, nil)
+	if err != nil || len(hub.reached()) != 0 || len(b.got) != 0 || len(res) != 1 || res[0].Agent != "" || res[0].Note == "" {
+		t.Fatalf("results %s, %v; hub %v", resultsOf(res), err, hub.reached())
+	}
 	src.Logins = []string{"d@x"}
-	ImportHubChats(context.Background(), src, b, nil)
-	if len(hub.reached()) != 0 || len(b.got) != 0 {
-		t.Fatalf("hub %v, imports %v", hub.reached(), b.got)
+	if _, err := ImportHubChats(context.Background(), src, b, nil); err == nil || len(hub.reached()) != 0 {
+		t.Fatalf("a failed session = %v; hub %v", err, hub.reached())
 	}
 }
 
@@ -229,7 +254,11 @@ func TestImportHubChatsKeepsTheNewest(t *testing.T) {
 		hub.pages[cur] = page(2400-p*200, 200, fmt.Sprintf("p%d", p+1))
 	}
 	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1"}}}
-	ImportHubChats(context.Background(), importSource(t, hub), b, nil)
+	src := importSource(t, hub)
+	src.Agents = map[string]string{"w1": agentW1}
+	if _, err := ImportHubChats(context.Background(), src, b, nil); err != nil {
+		t.Fatal(err)
+	}
 	got := b.got["c@x/w1"]
 	if len(got) != importRows || got[0].Text != "row 401" || got[len(got)-1].Text != "row 2400" {
 		t.Fatalf("%d rows, first %+v", len(got), got[0])
@@ -245,11 +274,18 @@ func TestImportHubChatsKeepsTheNewest(t *testing.T) {
 	}
 }
 
-func TestFitBodyByteCap(t *testing.T) {
+func TestFitBodyCaps(t *testing.T) {
 	big := strings.Repeat("x", importBytes/2)
-	rows := []ChatMessage{{Text: big, Time: t0.Add(2 * time.Second)}, {Text: big, Time: t0}, {Text: "small", Time: t0.Add(time.Second)}}
+	rows := []Row{{Text: big, Time: t0.Add(2 * time.Second)}, {Text: big, Time: t0}, {Text: "small", Time: t0.Add(time.Second)}}
 	got := fitBody(rows)
 	if len(got) != 2 || got[0].Text != "small" || got[1].Text != big {
+		t.Fatalf("kept %d rows", len(got))
+	}
+	many := make([]Row, importRows+5)
+	for i := range many {
+		many[i] = Row{Text: "r", Time: t0.Add(time.Duration(i) * time.Second)}
+	}
+	if got := fitBody(many); len(got) != importRows || !got[0].Time.Equal(t0.Add(5*time.Second)) {
 		t.Fatalf("kept %d rows", len(got))
 	}
 }

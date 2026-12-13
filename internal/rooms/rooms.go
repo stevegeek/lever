@@ -20,6 +20,7 @@ package rooms
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -308,15 +309,15 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 // ValidLogin refuses what can never be one verified login. Config applies
 // the full rule (config.validRemoteLogin); this keeps a separator, a
 // control character or a hidden line break out of a room key and an id:
-// no whitespace, no control character, no ",", "/" or ":", and no line or
-// paragraph separator.
+// no whitespace, no control or format character, no ",", "/" or ":", and
+// no line or paragraph separator.
 func ValidLogin(l string) bool {
 	if l == "" {
 		return false
 	}
 	for _, r := range l {
-		if r <= ' ' || r == 0x7f || r == ',' || r == '/' || r == ':' ||
-			unicode.IsControl(r) || unicode.IsSpace(r) || r == ' ' || r == ' ' {
+		if r <= ' ' || r == 0x7f || r == ',' || r == '/' || r == ':' || unicode.IsControl(r) ||
+			unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			return false
 		}
 	}
@@ -412,21 +413,41 @@ func (t *Table) roomPerson(login string) bool {
 //  6. an operator login reading: true (an operator reads every room of its
 //     instance, but posts only in rooms it is a member of, by rule 5).
 func (t *Table) May(p Party, act Action, room string) bool {
-	if t == nil || (act != Post && act != Read) {
+	if t == nil {
+		return false
+	}
+	return t.look().may(p, act, room)
+}
+
+// view is one look at the table: the book's page rooms read once. Every
+// public method takes one look and decides on it, so a method reads the
+// book once and a book that changes during a call cannot give two answers
+// within it.
+type view struct {
+	*Table
+	pages []PageRoom // pageRooms, read once
+}
+
+// look reads the book once. t is not nil.
+func (t *Table) look() view { return view{Table: t, pages: t.pageRooms()} }
+
+// may is May on one look.
+func (v view) may(p Party, act Action, room string) bool {
+	if act != Post && act != Read {
 		return false
 	}
 	p = norm(p)
-	if !t.exists(p) {
+	if !v.exists(p) {
 		return false
 	}
-	members, ok := t.members(room)
+	members, ok := v.members(room)
 	if !ok {
 		return false
 	}
 	if slices.Contains(members, p) {
 		return true
 	}
-	return p.Kind == KindUser && act == Read && t.operators[p.Name]
+	return p.Kind == KindUser && act == Read && v.operators[p.Name]
 }
 
 // Members returns the members of an existing room: false for a malformed
@@ -435,13 +456,14 @@ func (t *Table) Members(room string) ([]Party, bool) {
 	if t == nil {
 		return nil, false
 	}
-	return t.members(room)
+	return t.look().members(room)
 }
 
 // members returns the members of an existing room, by the rooms table of
 // the plan: false for a malformed key or a room that does not exist now.
 // It returns a fresh slice.
-func (t *Table) members(room string) ([]Party, bool) {
+func (v view) members(room string) ([]Party, bool) {
+	t := v.Table
 	switch {
 	case strings.HasPrefix(room, dmPrefix):
 		agent, login, ok := ParseDM(room)
@@ -498,7 +520,7 @@ func (t *Table) members(room string) ([]Party, bool) {
 		}
 		return out, true
 	case strings.HasPrefix(room, pagePrefix):
-		for _, pr := range t.pageRooms() {
+		for _, pr := range v.pages {
 			if pr.Key == room {
 				return t.pageMembers(pr), true
 			}
@@ -576,25 +598,25 @@ func (t *Table) agentNames() []string {
 
 // allRooms is every room that exists now: dm: rooms, agent: rooms,
 // configured rooms in config order, then page rooms in book order.
-func (t *Table) allRooms() []string {
+func (v view) allRooms() []string {
 	var out []string
-	agents := t.agentNames()
+	agents := v.agentNames()
 	for _, a := range agents {
-		for _, l := range t.logins {
-			if _, ok := t.members(DM(a, l)); ok {
+		for _, l := range v.logins {
+			if _, ok := v.members(DM(a, l)); ok {
 				out = append(out, DM(a, l))
 			}
 		}
 	}
 	for _, a := range agents {
-		if _, ok := t.members(AgentRoom(a)); ok {
+		if _, ok := v.members(AgentRoom(a)); ok {
 			out = append(out, AgentRoom(a))
 		}
 	}
-	for _, n := range t.named {
+	for _, n := range v.named {
 		out = append(out, NamedRoom(n.name))
 	}
-	for _, pr := range t.pageRooms() {
+	for _, pr := range v.pages {
 		out = append(out, pr.Key)
 	}
 	return out
@@ -611,9 +633,10 @@ func (t *Table) Rooms(p Party) []string {
 	if !t.exists(p) {
 		return nil
 	}
+	v := t.look()
 	var out []string
-	for _, r := range t.allRooms() {
-		if m, ok := t.members(r); ok && slices.Contains(m, p) {
+	for _, r := range v.allRooms() {
+		if m, ok := v.members(r); ok && slices.Contains(m, p) {
 			out = append(out, r)
 		}
 	}
@@ -626,7 +649,7 @@ func (t *Table) HoldsContact(room string) bool {
 	if t == nil {
 		return false
 	}
-	m, _ := t.members(room)
+	m, _ := t.look().members(room)
 	return slices.ContainsFunc(m, t.isContact)
 }
 
@@ -638,7 +661,17 @@ func holdsPerson(m []Party) bool {
 	return slices.ContainsFunc(m, func(p Party) bool { return p.Kind == KindUser })
 }
 
-// Between returns the room that permits a message from a to b.
+// Between's reasons for no room.
+var (
+	// ErrNoRoom: no room holds both parties, or they are one party.
+	ErrNoRoom = errors.New("rooms: no room holds both parties")
+	// ErrContactOnly: two agents share rooms, but each holds a contact.
+	ErrContactOnly = errors.New("rooms: the only rooms the two agents share hold a contact")
+)
+
+// Between returns the room that permits a message from a to b, or why there
+// is none: ErrNoRoom, or ErrContactOnly when the only rooms two agents
+// share hold a contact.
 //
 // For an agent and a person it is their dm: room. For two different agents
 // it is the first room, in the order agent: rooms, configured rooms in
@@ -646,64 +679,67 @@ func holdsPerson(m []Party) bool {
 // no person when such a room exists, and never a room that holds a
 // contact: a message that used to be private must not be read by a contact.
 //
-// For two different parties there is at most one dm: or agent: candidate
-// that holds both, so the answer is the same whichever side asks. A party
-// writing to itself may use any room it is in.
-func (t *Table) Between(a, b Party) (room string, ok bool) {
+// There is at most one dm: or agent: candidate that holds both, so the
+// answer is the same whichever side asks. A party and itself have no room
+// between them (ErrNoRoom): a note to oneself is the caller's to allow.
+func (t *Table) Between(a, b Party) (string, error) {
 	if t == nil {
-		return "", false
+		return "", ErrNoRoom
 	}
+	return t.look().between(a, b)
+}
+
+// between is Between on one look.
+func (v view) between(a, b Party) (string, error) {
 	a, b = norm(a), norm(b)
-	both := func(r string) bool { return t.May(a, Post, r) && t.May(b, Post, r) }
-	cands := t.candidates(a, b)
-	if a.Kind == KindAgent && b.Kind == KindAgent && a != b {
+	if a == b {
+		return "", ErrNoRoom
+	}
+	both := func(r string) bool { return v.may(a, Post, r) && v.may(b, Post, r) }
+	cands := v.candidates(a, b)
+	if a.Kind == KindAgent && b.Kind == KindAgent {
 		var withPeople []string
+		contactOnly := false
 		for _, r := range cands {
 			if !both(r) {
 				continue
 			}
-			m, _ := t.members(r)
+			m, _ := v.members(r)
 			switch {
-			case slices.ContainsFunc(m, t.isContact):
+			case slices.ContainsFunc(m, v.isContact):
+				contactOnly = true
 			case holdsPerson(m):
 				withPeople = append(withPeople, r)
 			default:
-				return r, true
+				return r, nil
 			}
 		}
-		if len(withPeople) > 0 {
-			return withPeople[0], true
+		switch {
+		case len(withPeople) > 0:
+			return withPeople[0], nil
+		case contactOnly:
+			return "", ErrContactOnly
 		}
-		return "", false
+		return "", ErrNoRoom
 	}
 	for _, r := range cands {
 		if both(r) {
-			return r, true
+			return r, nil
 		}
 	}
-	return "", false
+	return "", ErrNoRoom
 }
 
-// candidates lists, in Between's order, the room keys that could hold both
-// a and b. May decides; this only keeps the search short. a and b are
-// normalised.
-func (t *Table) candidates(a, b Party) []string {
+// candidates lists, in Between's order, the room keys that could hold two
+// different parties a and b. May decides; this only keeps the search short.
+// a and b are normalised.
+func (v view) candidates(a, b Party) []string {
 	var out []string
 	switch {
 	case a.Kind == KindAgent && b.Kind == KindUser:
 		return []string{DM(a.Name, b.Name)}
 	case a.Kind == KindUser && b.Kind == KindAgent:
 		return []string{DM(b.Name, a.Name)}
-	case a.Kind == KindAgent && b.Kind == KindAgent && a == b:
-		for _, l := range t.logins {
-			out = append(out, DM(a.Name, l))
-		}
-		out = append(out, AgentRoom(a.Name))
-		if a.Name == t.manager {
-			for _, n := range t.agentNames()[1:] {
-				out = append(out, AgentRoom(n))
-			}
-		}
 	case a.Kind == KindAgent && b.Kind == KindAgent:
 		out = append(out, AgentRoom(a.Name), AgentRoom(b.Name))
 	default:
@@ -711,10 +747,10 @@ func (t *Table) candidates(a, b Party) []string {
 		// person; two people have no room of two.
 		return nil
 	}
-	for _, n := range t.named {
+	for _, n := range v.named {
 		out = append(out, NamedRoom(n.name))
 	}
-	for _, pr := range t.pageRooms() {
+	for _, pr := range v.pages {
 		out = append(out, pr.Key)
 	}
 	return out
@@ -734,12 +770,13 @@ func (t *Table) Peers(p Party) []Party {
 	for _, l := range t.logins {
 		all = append(all, User(l))
 	}
+	v := t.look()
 	var out []Party
 	for _, q := range all {
 		if q == p {
 			continue
 		}
-		if _, ok := t.Between(p, q); ok {
+		if _, err := v.between(p, q); err == nil {
 			out = append(out, q)
 		}
 	}
@@ -775,23 +812,32 @@ type Addressing struct {
 	// Unresolved is the names, as the sender wrote them, that are no
 	// member's handle.
 	Unresolved []string
-	// UnknownFirst is the name the text starts with when it is no member's
-	// handle; the caller then refuses the post (unknown_mention), unless a
-	// person confirmed the whole room.
+	// UnknownFirst is the name the text starts with (mention.Names' first)
+	// when it is not a resolved mention: no member's handle, or a token
+	// rules 1 to 3 of mention refuse. The sender's own handle is plain
+	// text, never UnknownFirst. The caller then refuses the post
+	// (unknown_mention), unless a person confirmed the whole room
+	// (whole_room). That resend goes to the whole room, so when
+	// UnknownFirst is set Deliver is every agent of the room but the
+	// sender, whatever To holds.
 	UnknownFirst string
 }
 
 // Address is the only place a message's recipients are chosen. names and
-// first are mention.Names of the text. A name is a mention only if it is,
+// first are mention.Names of the text, on one look at the book. A name is a mention only if it is,
 // compared in lower case, the handle of a current member of the room other
 // than the sender; a handle two members share resolves to neither. false
 // when the sender may not post in the room.
 func (t *Table) Address(sender Party, room string, names []string, first string) (Addressing, bool) {
-	if t == nil || !t.May(sender, Post, room) {
+	if t == nil {
+		return Addressing{}, false
+	}
+	v := t.look()
+	if !v.may(sender, Post, room) {
 		return Addressing{}, false
 	}
 	sender = norm(sender)
-	members, _ := t.members(room)
+	members, _ := v.members(room)
 	byHandle := map[string]Party{}
 	ambiguous := map[string]bool{}
 	for _, m := range members {
@@ -821,13 +867,16 @@ func (t *Table) Address(sender Party, room string, names []string, first string)
 			a.To = append(a.To, p)
 		}
 	}
-	if first != "" {
-		if _, ok := resolve(first); !ok {
+	// first resolves only if it is also one of names: a raw token from a
+	// refused candidate never is, even when it spells a member's handle.
+	if first != "" && !strings.EqualFold(first, t.Handle(sender)) {
+		_, ok := resolve(first)
+		if !ok || !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, first) }) {
 			a.UnknownFirst = first
 		}
 	}
 	from := a.To
-	if len(a.To) == 0 {
+	if len(a.To) == 0 || a.UnknownFirst != "" {
 		from = members
 	}
 	for _, p := range from {

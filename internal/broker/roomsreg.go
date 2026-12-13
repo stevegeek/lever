@@ -90,16 +90,15 @@ func (b *Broker) sealedAgent(name string) bool {
 //
 // A send to oneself is a note, between no two parties, and is recorded in
 // no room (room ""). The manager may always write one, as it always could.
-// Any other agent may while it is in a room with anyone (Between(a, a),
-// plan 1.7): so a sealed agent cannot, and neither can an agent whose
-// every room is gone.
+// Any other agent may while it is a member of any room (plan 1.7): so a
+// sealed agent cannot, and neither can an agent whose every room is gone.
 func (b *Broker) roomBetween(from, to string) (room string, ok bool) {
 	if from == to {
 		if from == b.managerSlug {
 			return "", true
 		}
-		_, ok := b.rooms.Between(rooms.Agent(from), rooms.Agent(from))
-		return "", ok
+		return "", len(b.rooms.Rooms(rooms.Agent(from))) > 0
 	}
-	return b.rooms.Between(rooms.Agent(from), rooms.Agent(to))
+	room, err := b.rooms.Between(rooms.Agent(from), rooms.Agent(to))
+	return room, err == nil
 }

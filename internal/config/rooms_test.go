@@ -221,4 +221,8 @@ func TestRoomPeopleLoad(t *testing.T) {
 	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - op@example.com\n    - {login: alice@example.com, tier: contact, agents: [w1]}\n"+
 		"rooms:\n  - {name: docs, members: [w1], people: [alice@example.com]}\n", "remote.room_contacts does not list")
 	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - {login: op@example.com, nick: o}\n", "unknown key")
+	// validate checks handles itself, with or without rooms.
+	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - {login: op@example.com, handle: alice}\n    - {login: alice@example.com, tier: contact, agents: [w1]}\n",
+		`which is the handle derived from "alice@example.com"`)
+	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - {login: op@example.com, handle: w1}\n", "agent's name")
 }

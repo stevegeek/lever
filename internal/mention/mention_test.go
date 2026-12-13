@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
 func TestNames(t *testing.T) {
@@ -25,7 +27,15 @@ func TestNames(t *testing.T) {
 		{"x/@a", nil, ""},
 		{"x@@a", nil, ""},
 		{"9@a", nil, ""},
-		{"é@a", []string{"a"}, ""}, // only ASCII letters block a start
+		{"é@a", nil, ""},                 // a non-ASCII letter blocks a start
+		{"josé@example.com hi", nil, ""}, // S1
+		{"\u0301@a", nil, ""},            // a mark
+		{"\u0663@a", nil, ""},            // a non-ASCII digit
+		{"\u2011@a", nil, ""},            // a dash (Pd)
+		{"\u203f@a", nil, ""},            // a connector (Pc)
+		{"x\u200d@a", nil, ""},           // a format character (Cf)
+		{"\u00bb@a", []string{"a"}, ""},  // other punctuation does not block
+		{"\xff@a", []string{"a"}, ""},    // nor does an invalid byte
 		{",@a", []string{"a"}, ""},
 		{"@", nil, ""},
 		{"@ alice", nil, ""},
@@ -37,21 +47,37 @@ func TestNames(t *testing.T) {
 		{"@ci-fixer--x", []string{"ci-fixer--x"}, "ci-fixer--x"},
 		{"@Alice", []string{"Alice"}, "Alice"},
 		{"@" + long, []string{long}, long},
-		{"@" + long + "a", nil, ""}, // too long: no candidate
+		{"@" + long + "a", nil, long + "a"}, // too long: no candidate
 		{"@" + long + "-", []string{long}, long},
-		{"@" + long + "-x", []string{long}, long}, // 63 characters, then "-"
-		{"@" + long[:62] + "-b", []string{long[:62]}, long[:62]},
+		{"@" + long + "-x", []string{long}, long},       // 63 characters, then "-"
+		{"@" + long[:62] + "-b", nil, long[:62] + "-b"}, // 64 characters,
 		// What may follow the name.
 		{"@alice.", []string{"alice"}, "alice"},
 		{"@alice:", []string{"alice"}, "alice"},
 		{"@alice!", []string{"alice"}, "alice"},
 		{"@alice\n", []string{"alice"}, "alice"},
-		{"@alice_x", nil, ""},
-		{"@ci/cd is green", nil, ""},
+		{"@alice_x", nil, "alice_x"},
+		{"@ci/cd is green", nil, "ci/cd"},
 		{"see @types/node", nil, ""},
-		{"@a@b", nil, ""},
+		{"@a@b", nil, "a@b"},
 		{"@a.b", []string{"a"}, "a"},
-		{"@aé", []string{"a"}, "a"},
+		{"@aé", nil, "aé"},
+		// S1: a non-ASCII letter, mark, digit, Pd, Pc or Cf after the name.
+		{"@ci\u2011fixer restart", nil, "ci\u2011fixer"}, // non-breaking hyphen
+		{"@ci\u200dfixer restart", nil, "ci\u200dfixer"}, // zero width joiner
+		{"@ci\u200cfixer restart", nil, "ci\u200cfixer"}, // zero width non-joiner
+		{"@ci-fix\u0435r restart", nil, "ci-fix\u0435r"}, // Cyrillic e
+		{"@bob\u200bby hi", nil, "bob\u200bby"},          // zero width space
+		{"@bob\u0301 hi", nil, "bob\u0301"},              // combining acute
+		{"hi @ci\u2011fixer", nil, ""},
+		{"@bob\u00bb hi", []string{"bob"}, "bob"},
+		{"@bob\u2014 hi", nil, "bob\u2014"}, // an em dash is Pd
+		// S3: the character after the whole run, trailing "-" included.
+		{"@ci-/cd x", nil, "ci-/cd"},
+		{"hi @ci-/cd", nil, ""},
+		{"@ci--_x", nil, "ci--_x"},
+		{"@ci-@b", nil, "ci-@b"},
+		{"@ci-. go", []string{"ci"}, "ci"},
 		// Escaping.
 		{`\@alice`, nil, ""},
 		{`\\@alice`, nil, ""},
@@ -59,16 +85,29 @@ func TestNames(t *testing.T) {
 		// Code.
 		{"`@alice`", nil, ""},
 		{"`@alice` @bob", []string{"bob"}, ""},
-		{"`` @bob", nil, ""}, // a double run is one delimiter, unclosed here
+		{"`` @bob", []string{"bob"}, ""}, // an unpaired run is plain text
 		{"`x` @bob `@c`", []string{"bob"}, ""},
 		{"``@alice``", nil, ""},
-		{"``a`@alice``", nil, ""},             // a single backtick does not close a double run
-		{"`@alice", nil, ""},                  // unpaired: to the end of the line
-		{"`x\n@alice", []string{"alice"}, ""}, // ... and no further
+		{"``a`@alice``", nil, ""},              // a single backtick does not close a double run
+		{"`@alice", []string{"alice"}, ""},     // unpaired: plain text
+		{"it`s @bob", []string{"bob"}, ""},     // ...
+		{"`x\n@alice`", []string{"alice"}, ""}, // a span stays on one line
+		{"``a` @b `c``", nil, ""},              // runs of other lengths inside a span
+		{"\\`@a\\`", nil, ""},                  // a backslash does not escape a backtick
 		{"```\n@alice\n```\n@bob", []string{"bob"}, ""},
 		{"```go\n@alice\n", nil, ""}, // an unclosed fence runs to the end
 		{"a ```@alice``` b", nil, ""},
 		{" ```\n@alice", []string{"alice"}, ""}, // a fence starts the line
+		// R4: fences of three or more backticks or tildes, closed by a run of
+		// the same character at least as long and nothing else.
+		{"~~~\n@alice\n~~~\n@bob", []string{"bob"}, ""},
+		{"~~~~py\n@alice\n~~~\n@x\n~~~~~ \n@bob", []string{"bob"}, ""},
+		{"````\n```\n@alice\n````\n@bob", []string{"bob"}, ""},
+		{"```\n~~~\n@alice\n```\n@bob", []string{"bob"}, ""},
+		{"```\n@alice\n``` x\n@y\n```\t\n@bob", []string{"bob"}, ""},
+		{"~~\n@alice", []string{"alice"}, ""},
+		{"```x``` @bob", nil, ""}, // a fence line, not a span
+		{"~~~\n@alice", nil, ""},
 		{"@x ```\n@alice\n```", []string{"x", "alice"}, "x"},
 		// Duplicates count once, first spelling kept.
 		{"@Bob and @bob and @BOB", []string{"Bob"}, "Bob"},
@@ -76,10 +115,26 @@ func TestNames(t *testing.T) {
 		// The first thing in the text.
 		{"  \n\t@ci-fixr restart the deploy", []string{"ci-fixr"}, "ci-fixr"},
 		{"please @ci-fixr restart", []string{"ci-fixr"}, ""},
-		{"@ci/cd @a", []string{"a"}, ""},
+		{"@ci/cd @a", []string{"a"}, "ci/cd"},
 		{"`@a` @b", []string{"b"}, ""},
 		{"\\@a @b", []string{"b"}, ""},
 		{"", nil, ""},
+		// S2: an unknown first mention is reported even when refused.
+		{"@ci_fixer restart", nil, "ci_fixer"},
+		{"@ci-fixer/ restart", nil, "ci-fixer/"},
+		{"\u200d@ci-fixr restart", nil, "ci-fixr"},
+		{"\u200c @ci-fixr restart", []string{"ci-fixr"}, "ci-fixr"},
+		{"\ufeff@ci-fixr restart", nil, "ci-fixr"},
+		{"\u200b\n@ci-fixr restart", []string{"ci-fixr"}, "ci-fixr"},
+		{"\u200d@bob hi @bob", []string{"bob"}, "bob"},
+		{"@\u00e9lan go", nil, "\u00e9lan"},
+		{"@" + long + "a go", nil, long + "a"},
+		{"@" + long + long, nil, long + "a"},
+		{"@-x go", nil, ""},
+		{"@ go", nil, ""},
+		{"@_x go", nil, ""},
+		{"x @ci_fixer", nil, ""},
+		{"`@ci_fixer`", nil, ""},
 	} {
 		names, first := Names(tc.text)
 		if !slices.Equal(names, tc.names) || first != tc.first {
@@ -90,7 +145,7 @@ func TestNames(t *testing.T) {
 
 // Every candidate is a valid name in form, whatever the input.
 func FuzzNames(f *testing.F) {
-	for _, s := range []string{"@a", "x@b", "`@c`", "```\n@d", "@e/f", "\\@g", "@h-", "@\xff", "\xff@i"} {
+	for _, s := range []string{"@a", "x@b", "`@c`", "```\n@d", "@e/f", "\\@g", "@h-", "@\xff", "\xff@i", "~~~\n@j", "\u200d@k_", "@l\u200dm"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -105,8 +160,13 @@ func FuzzNames(f *testing.F) {
 				}
 			}
 		}
-		if first != "" && !slices.Contains(names, first) {
-			t.Fatalf("Names(%q): first %q not in %q", s, first, names)
+		// first is a candidate, or the raw token the text starts with.
+		if first != "" && !slices.Contains(names, first) &&
+			!strings.HasPrefix(strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) }), "@"+first) {
+			t.Fatalf("Names(%q): first %q is neither a candidate nor the first token", s, first)
+		}
+		if strings.ContainsFunc(first, unicode.IsSpace) || utf8.RuneCountInString(first) > maxName+1 {
+			t.Fatalf("Names(%q): first %q", s, first)
 		}
 	})
 }

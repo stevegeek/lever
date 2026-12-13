@@ -317,13 +317,22 @@ func TestHandles(t *testing.T) {
 		"an agent's name":    {app(RemoteUser{Login: "op@x", Handle: "ci-fixer"}), "agent's name"},
 		"the manager's name": {app(RemoteUser{Login: "op@x", Handle: "boss"}), "agent's name"},
 		"two people":         {app(RemoteUser{Login: "op@x", Handle: "al"}, contact("a@x", "al")), `both have handle "al"`},
+		// S4: an explicit handle another login derives fails the load,
+		// whichever comes first in allowed_users.
+		"another's derived, after": {app(contact("carol@x", "boss2"), contact("boss2@y", "")),
+			`"carol@x" has handle "boss2", which is the handle derived from "boss2@y"`},
+		"another's derived, before": {app(RemoteUser{Login: "evie@z"}, contact("eve@x", "evie")),
+			`"eve@x" has handle "evie", which is the handle derived from "evie@z"`},
+		"derived without @": {app(RemoteUser{Login: "op@x", Handle: "dave"}, contact("Dave", "")), "derived from"},
 	} {
 		if err := tc.a.validateHandles(); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 		}
-		if err := tc.a.validateRooms(); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: validateRooms err = %v, want %q", name, err, tc.want)
-		}
+	}
+	// An explicit handle equal to its own login's derived handle is fine,
+	// and so is one equal to a derived handle that is not a name.
+	if err := app(RemoteUser{Login: "op@x", Handle: "op"}, contact("first.last@x", ""), contact("c@x", "firstlast")).validateHandles(); err != nil {
+		t.Errorf("own derived handle: %v", err)
 	}
 	// Derived handles: a collision only warns and drops the handle.
 	a := app(
@@ -332,11 +341,9 @@ func TestHandles(t *testing.T) {
 		contact("alice@a.example", ""),           // alice twice: none for either
 		contact("alice@b.example", ""),           //
 		contact("carol@x", "boss2"),              // explicit
-		contact("boss2@y", ""),                   // derived equals carol's explicit: none
 		contact("first.last@x", ""),              // not a name: none, no warning
 		contact("dave", ""),                      // no "@": the whole login
-		contact("eve@x", "evie"),                 // explicit beats derived
-		RemoteUser{Login: "evie@z"},              // derived equals eve's explicit: none
+		contact("eve@x", "evie"),                 // explicit
 		RemoteUser{Login: "BOSS@x"},              // the manager's name: none
 		contact("x"+strings.Repeat("y", 63), ""), // too long: none, no warning
 	)
@@ -348,12 +355,12 @@ func TestHandles(t *testing.T) {
 	if !reflect.DeepEqual(h, want) {
 		t.Errorf("handles = %v, want %v", h, want)
 	}
-	for _, l := range []string{"w1@x", "alice@a.example", "alice@b.example", "boss2@y", "evie@z", "BOSS@x"} {
+	for _, l := range []string{"w1@x", "alice@a.example", "alice@b.example", "BOSS@x"} {
 		if !slices.ContainsFunc(warn, func(w string) bool { return strings.Contains(w, `"`+l+`" gets no handle`) }) {
 			t.Errorf("no warning for %s: %q", l, warn)
 		}
 	}
-	if len(warn) != 6 {
+	if len(warn) != 4 {
 		t.Errorf("warnings %q", warn)
 	}
 	// HandleWarnings carries them while remote is on, and they stay out of
@@ -373,7 +380,11 @@ func TestHandles(t *testing.T) {
 // A login holds no slash, colon or line separator: it is part of a person's
 // id and of a room key.
 func TestRemoteLoginTighterRule(t *testing.T) {
-	for _, l := range []string{"a/b@x", "a:b@x", "a b@x", "a b@x", "a\u0085b@x", "a b@x", "a​\tb"} {
+	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - jos\u00e9@example.com\n", "printable ASCII only")
+	for _, l := range []string{"a\u2028b@x", "a\u2029b@x", "a\u200bb@x",
+		// S5: ASCII only, so no lookalike letter or format character.
+		"jos\u00e9@x", "a\u0430@x", "a\u200db@x", "a\u200cb@x", "a\ufeffb@x", "a\u00adb@x", "a@ex\u0430mple.com", "a\u00a0b@x",
+		"a/b@x", "a:b@x", "a b@x", "a\tb@x", "a\u0085b@x", "a\u200b\tb"} {
 		if err := validRemoteLogin(l); err == nil {
 			t.Errorf("validRemoteLogin(%q) accepted", l)
 		}

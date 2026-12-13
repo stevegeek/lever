@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/dailyreset"
@@ -456,6 +455,9 @@ func (a *App) Validate() error {
 		return err
 	}
 	if err := a.validateRooms(); err != nil {
+		return err
+	}
+	if err := a.validateHandles(); err != nil {
 		return err
 	}
 	if err := a.validateMemoryFit(); err != nil {
@@ -1130,10 +1132,11 @@ func validRemoteLogin(l string) error {
 	}
 	for _, r := range l {
 		// A login is part of a person's id ("<instance>/<login>", split at
-		// the first "/") and of a room key ("dm:<agent>:<login>").
-		if r == ',' || r == '/' || r == ':' || r <= ' ' || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) ||
-			r == '\u2028' || r == '\u2029' {
-			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: no commas, slashes, colons, whitespace, control characters or line separators", l)
+		// the first "/") and of a room key ("dm:<agent>:<login>"). ASCII
+		// only: a lookalike letter or a hidden format character (Cf, all
+		// non-ASCII) must not make two logins that read the same.
+		if r == ',' || r == '/' || r == ':' || r <= ' ' || r >= 0x7f {
+			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: printable ASCII only, no commas, slashes, colons or whitespace", l)
 		}
 	}
 	local, domain, hasAt := strings.Cut(l, "@")

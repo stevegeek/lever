@@ -215,10 +215,10 @@ func TestSealedInNoRoom(t *testing.T) {
 			}
 		}
 		for _, x := range fixtureParties() {
-			if r, ok := tb.Between(z, x); ok {
+			if r, ok := between(tb, z, x); ok {
 				t.Errorf("Between(%s, %s) = %s", z, x, r)
 			}
-			if r, ok := tb.Between(x, z); ok {
+			if r, ok := between(tb, x, z); ok {
 				t.Errorf("Between(%s, %s) = %s", x, z, r)
 			}
 		}
@@ -246,7 +246,7 @@ func TestOnlyConfigAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := tb.Between(Agent("a"), Agent("b")); ok {
+	if r, ok := between(tb, Agent("a"), Agent("b")); ok {
 		t.Errorf("without room:pair, Between(a, b) = %s", r)
 	}
 	c = fixtureConfig()
@@ -266,7 +266,7 @@ func TestOnlyConfigAndRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(reg, "t2")
-	if r, ok := tb.Between(Agent("t1"), Agent("t2")); ok {
+	if r, ok := between(tb, Agent("t1"), Agent("t2")); ok {
 		t.Errorf("Between(t1, t2) = %s after t2 left the registry", r)
 	}
 }
@@ -276,8 +276,8 @@ func TestBetweenSymmetric(t *testing.T) {
 	tb := fixture(t)
 	for _, x := range fixtureParties() {
 		for _, y := range fixtureParties() {
-			r1, ok1 := tb.Between(x, y)
-			r2, ok2 := tb.Between(y, x)
+			r1, ok1 := between(tb, x, y)
+			r2, ok2 := between(tb, y, x)
 			if ok1 != ok2 || r1 != r2 {
 				t.Errorf("Between(%s, %s) = %q %v but Between(%s, %s) = %q %v", x, y, r1, ok1, y, x, r2, ok2)
 			}
@@ -352,9 +352,10 @@ func TestBetweenCases(t *testing.T) {
 		{User("op@x"), User("con@x"), ""},
 		{Agent("unknown"), User("op@x"), ""},
 		{Agent("a"), User("nobody@x"), ""},
-		// A party writing to itself uses a room it is in.
-		{Agent("c"), Agent("c"), DM("c", "con4@x")},
-		{User("op@x"), User("op@x"), ""},
+		// A party and itself have no room between them.
+		{Agent("c"), Agent("c"), ""},
+		{Agent("mgr"), Agent("mgr"), ""},
+		{User("op@x"), User("OP@x"), ""},
 		// Two agents: a room with no person first, then one with people,
 		// never one with a contact.
 		{Agent("mgr"), Agent("a"), AgentRoom("a")}, // core holds the operator too
@@ -368,29 +369,50 @@ func TestBetweenCases(t *testing.T) {
 		{Agent("c"), User("con3@x"), ""},
 		{Agent("b"), User("con3@x"), DM("b", "con3@x")},
 	} {
-		r, ok := tb.Between(tc.a, tc.b)
+		r, ok := between(tb, tc.a, tc.b)
 		if ok != (tc.room != "") || r != tc.room {
 			t.Errorf("Between(%s, %s) = %q %v, want %q", tc.a, tc.b, r, ok, tc.room)
 		}
 	}
-	// With no logins, a worker's own room with the manager permits writing
-	// to itself.
-	c := fixtureConfig()
-	c.Operators, c.Contacts, c.RoomContacts, c.Handles = nil, nil, nil, nil
-	c.Named[2].People, c.Named[3].People = nil, nil
-	tb, err := New(c, fixtureRegistry(), nil)
-	if err != nil {
-		t.Fatal(err)
+}
+
+// Between(a, a) is no room, and Between says why there is none.
+func TestBetweenReasons(t *testing.T) {
+	tb := fixture(t)
+	for _, p := range fixtureParties() {
+		if r, err := tb.Between(p, p); r != "" || err != ErrNoRoom {
+			t.Errorf("Between(%s, %s) = %q %v", p, p, r, err)
+		}
 	}
-	if r, ok := tb.Between(Agent("c"), Agent("c")); !ok || r != AgentRoom("c") {
-		t.Errorf("Between(c, c) = %q %v", r, ok)
+	for _, tc := range []struct {
+		a, b Party
+		want error
+	}{
+		{Agent("a"), Agent("b"), nil},
+		{Agent("b"), Agent("c"), ErrContactOnly},   // only docs, which holds a contact
+		{Agent("s2"), Agent("t1"), ErrContactOnly}, // only p3, which holds a contact
+		{Agent("a"), Agent("c"), ErrNoRoom},
+		{Agent("t3"), Agent("b"), ErrNoRoom}, // a template cannot join a contact room
+		{Agent("b"), User("con@x"), ErrNoRoom},
+		{User("op@x"), User("con@x"), ErrNoRoom},
+		{Agent("z"), Agent("a"), ErrNoRoom},
+	} {
+		for _, pair := range [][2]Party{{tc.a, tc.b}, {tc.b, tc.a}} {
+			if _, err := tb.Between(pair[0], pair[1]); err != tc.want {
+				t.Errorf("Between(%s, %s) err = %v, want %v", pair[0], pair[1], err, tc.want)
+			}
+		}
 	}
-	if r, ok := tb.Between(Agent("mgr"), Agent("mgr")); !ok || r != AgentRoom("a") {
-		t.Errorf("Between(mgr, mgr) = %q %v", r, ok)
+	var nilTable *Table
+	if _, err := nilTable.Between(Agent("a"), Agent("b")); err != ErrNoRoom {
+		t.Errorf("nil table: %v", err)
 	}
-	if r, ok := tb.Between(Agent("g"), Agent("g")); ok {
-		t.Errorf("g is in no room, but Between(g, g) = %q", r)
-	}
+}
+
+// between is Between as a found flag, for the tests that need no reason.
+func between(tb *Table, a, b Party) (string, bool) {
+	r, err := tb.Between(a, b)
+	return r, err == nil
 }
 
 // 8. Closed on bad input.
@@ -399,7 +421,7 @@ func TestClosedOnBadInput(t *testing.T) {
 	if nilTable.May(Agent("a"), Post, AgentRoom("a")) {
 		t.Error("nil table allows")
 	}
-	if _, ok := nilTable.Between(Agent("a"), Agent("mgr")); ok || nilTable.Peers(Agent("a")) != nil {
+	if _, ok := between(nilTable, Agent("a"), Agent("mgr")); ok || nilTable.Peers(Agent("a")) != nil {
 		t.Error("nil table Between or Peers")
 	}
 	tb := fixture(t)
@@ -453,7 +475,7 @@ func TestIDs(t *testing.T) {
 		}
 	}
 	// A login holds no separator, control character or hidden line break.
-	for _, l := range []string{"", "a:b@x", "a/b@x", "a,b@x", "a b@x", "a\tb", "a\u2028b", "a\u2029b", "a\u0085b", "a\u00a0b", "a\x7fb"} {
+	for _, l := range []string{"", "a:b@x", "a/b@x", "a,b@x", "a b@x", "a\tb", "a\u2028b", "a\u2029b", "a\u0085b", "a\u00a0b", "a\x7fb", "a\u200db", "a\ufeffb"} {
 		if ValidLogin(l) {
 			t.Errorf("ValidLogin(%q)", l)
 		}
@@ -490,7 +512,7 @@ func TestPeers(t *testing.T) {
 			if q == p || q == Agent("z") || q == Agent("z2") {
 				t.Errorf("Peers(%s) holds %s", p, q)
 			}
-			if _, ok := tb.Between(p, q); !ok {
+			if _, ok := between(tb, p, q); !ok {
 				t.Errorf("Peers(%s) holds %s, which it shares no room with", p, q)
 			}
 		}
@@ -565,7 +587,7 @@ func TestNewRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Named[0].Members[1] = "c"
-	if _, ok := tb.Between(Agent("a"), Agent("b")); !ok {
+	if _, ok := between(tb, Agent("a"), Agent("b")); !ok {
 		t.Error("the table aliases the caller's config")
 	}
 }
@@ -702,6 +724,49 @@ type mutableBook struct{ rooms []PageRoom }
 
 func (b *mutableBook) PageRooms() []PageRoom { return b.rooms }
 
+// countingBook counts its reads, and hands out a different book on every
+// read after the first: a public method that read it twice would see two.
+type countingBook struct {
+	reads int
+	rooms []PageRoom
+}
+
+func (b *countingBook) PageRooms() []PageRoom {
+	b.reads++
+	if b.reads > 1 {
+		return nil
+	}
+	return b.rooms
+}
+
+// R3: every public method reads the book once, and decides on that read.
+func TestBookReadOncePerCall(t *testing.T) {
+	for name, call := range map[string]func(*Table) bool{
+		"May":          func(tb *Table) bool { return tb.May(Agent("c"), Post, pk4) },
+		"Members":      func(tb *Table) bool { m, ok := tb.Members(pk4); return ok && len(m) == 2 },
+		"Rooms":        func(tb *Table) bool { return slices.Contains(tb.Rooms(Agent("c")), pk4) },
+		"HoldsContact": func(tb *Table) bool { return tb.HoldsContact(pk3) },
+		"Between":      func(tb *Table) bool { r, err := tb.Between(Agent("c"), Agent("s2")); return err == nil && r == pk4 },
+		"Peers":        func(tb *Table) bool { return slices.Contains(tb.Peers(Agent("c")), Agent("s2")) },
+		"Address": func(tb *Table) bool {
+			a, ok := tb.Address(Agent("c"), pk4, []string{"s2"}, "s2")
+			return ok && len(a.To) == 1 && a.UnknownFirst == ""
+		},
+	} {
+		book := &countingBook{rooms: fixtureBook()}
+		tb, err := New(fixtureConfig(), fixtureRegistry(), book)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !call(tb) {
+			t.Errorf("%s: wrong answer on one read of the book", name)
+		}
+		if book.reads != 1 {
+			t.Errorf("%s read the book %d times", name, book.reads)
+		}
+	}
+}
+
 // Address chooses recipients only among the room's members, never the
 // sender, and delivers only to agents: the three rows of plan 3.4.
 func TestAddress(t *testing.T) {
@@ -741,10 +806,23 @@ func TestAddress(t *testing.T) {
 			to: "agent:a", deliver: "agent:a", unresolved: []string{"OP"}},
 		{name: "unresolved repeats once", sender: User("op@x"), room: NamedRoom("core"), names: []string{"zz", "ZZ"},
 			deliver: "agent:mgr agent:a", unresolved: []string{"zz"}},
+		// R1: an unknown first name delivers to the whole room (the
+		// whole_room resend), whatever To holds.
 		{name: "an unknown first name", sender: User("op@x"), room: NamedRoom("core"), names: []string{"ci-fixr", "a"}, first: "ci-fixr",
-			to: "agent:a", deliver: "agent:a", unresolved: []string{"ci-fixr"}, unknownFirst: "ci-fixr"},
-		{name: "the sender first is unknown", sender: Agent("a"), room: NamedRoom("core"), names: []string{"a"}, first: "a",
-			deliver: "agent:mgr", unresolved: []string{"a"}, unknownFirst: "a"},
+			to: "agent:a", deliver: "agent:mgr agent:a", unresolved: []string{"ci-fixr"}, unknownFirst: "ci-fixr"},
+		{name: "an agent's unknown first name skips itself", sender: Agent("a"), room: NamedRoom("core"), names: []string{"zz", "mgr"}, first: "zz",
+			to: "agent:mgr", deliver: "agent:mgr", unresolved: []string{"zz"}, unknownFirst: "zz"},
+		// S2: a raw first token (not among names) is unknown even when it
+		// spells a member's handle.
+		{name: "a raw first token", sender: User("op@x"), room: NamedRoom("core"), first: "ci_fixer",
+			deliver: "agent:mgr agent:a", unknownFirst: "ci_fixer"},
+		{name: "a raw first token spelling a handle", sender: User("op@x"), room: NamedRoom("core"), first: "a",
+			deliver: "agent:mgr agent:a", unknownFirst: "a"},
+		// The sender's own handle first is plain text, not unknown.
+		{name: "the sender first is text", sender: Agent("a"), room: NamedRoom("core"), names: []string{"a"}, first: "a",
+			deliver: "agent:mgr", unresolved: []string{"a"}},
+		{name: "a person's own handle first is text", sender: User("op@x"), room: NamedRoom("core"), names: []string{"Op"}, first: "Op",
+			deliver: "agent:mgr agent:a", unresolved: []string{"Op"}},
 		{name: "a person with no handle is not mentioned", sender: User("op@x"), room: pk1, names: []string{"op", "con4"},
 			deliver: "agent:c agent:s2", unresolved: []string{"op", "con4"}},
 		{name: "a hidden member is not mentioned", sender: User("op@x"), room: pk1, names: []string{"z", "ghost"},
@@ -831,16 +909,33 @@ func TestAddressWithMentions(t *testing.T) {
 		text, deliver, unknownFirst string
 	}{
 		{"@a please look", "agent:a", ""},
-		{"@ci/cd is red", "agent:mgr agent:a", ""},
+		{"@ci/cd is red", "agent:mgr agent:a", "ci/cd"}, // S2: a refused first token
 		{"see a@example.com", "agent:mgr agent:a", ""},
 		{"`@a` is the name", "agent:mgr agent:a", ""},
 		{"```\n@a\n```\nall", "agent:mgr agent:a", ""},
 		{"\\@a hello", "agent:mgr agent:a", ""},
-		{"@a@b hi", "agent:mgr agent:a", ""},
+		{"@a@b hi", "agent:mgr agent:a", "a@b"},
+		{"so @ci/cd is red", "agent:mgr agent:a", ""},
 		{"@ci-fixr restart the deploy", "agent:mgr agent:a", "ci-fixr"},
 		{"thanks @ci-fixr", "agent:mgr agent:a", ""},
 		{"@MGR and @a", "agent:mgr agent:a", ""},
-		{"@op fyi", "agent:mgr agent:a", "op"}, // the sender's own handle is no mention
+		{"@op fyi", "agent:mgr agent:a", ""}, // the sender's own handle is plain text
+		// S2: a refused first token still refuses the post.
+		{"@a_ restart", "agent:mgr agent:a", "a_"},
+		{"@ci_fixer restart", "agent:mgr agent:a", "ci_fixer"},
+		{"@ci-fixer/ restart", "agent:mgr agent:a", "ci-fixer/"},
+		{"\u200d@ci-fixr restart", "agent:mgr agent:a", "ci-fixr"},
+		{"\u200d@a restart", "agent:mgr agent:a", "a"},
+		{"\ufeff@a restart", "agent:mgr agent:a", "a"},
+		{"\u200d@a restart, @a", "agent:a", ""},
+		// S1: a lookalike or a hidden joiner is no mention of a.
+		{"hi @a\u200dx", "agent:mgr agent:a", ""},
+		{"hi @a\u2011x", "agent:mgr agent:a", ""},
+		{"hi @\u0430", "agent:mgr agent:a", ""}, // Cyrillic a
+		// S3 and R1: an unknown first mention goes to the whole room.
+		{"@a-/cd and @a", "agent:mgr agent:a", "a-/cd"},
+		{"~~~\n@a\n~~~\nall", "agent:mgr agent:a", ""},
+		{"`@a and @mgr", "agent:a agent:mgr", ""}, // an unpaired backtick is text
 	} {
 		names, first := mention.Names(tc.text)
 		a, ok := tb.Address(User("op@x"), NamedRoom("core"), names, first)
@@ -863,10 +958,10 @@ func TestBetweenFallsBackToARoomWithPeople(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, ok := tb.Between(Agent("c"), Agent("s2")); !ok || r != pk1 {
+	if r, ok := between(tb, Agent("c"), Agent("s2")); !ok || r != pk1 {
 		t.Fatalf("Between(c, s2) = %q %v, want %s", r, ok, pk1)
 	}
-	if r, ok := tb.Between(Agent("s2"), Agent("c")); !ok || r != pk1 {
+	if r, ok := between(tb, Agent("s2"), Agent("c")); !ok || r != pk1 {
 		t.Fatalf("Between(s2, c) = %q %v, want %s", r, ok, pk1)
 	}
 }

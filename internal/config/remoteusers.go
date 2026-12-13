@@ -159,10 +159,17 @@ func (r Remote) HubUserEmails() []string {
 }
 
 // validateHandles refuses an explicit handle that is malformed, an agent's
-// name, or another person's handle. Only an explicit handle fails the load:
-// a derived one that collides is dropped with a warning (Handles), so an
-// upgrade never fails on a derived handle. No word is reserved.
+// name, another person's handle, or the handle another login (one with no
+// handle:) would derive. Only an explicit handle fails the load: a derived
+// one that collides is dropped with a warning (Handles), so an upgrade
+// never fails on a derived handle. No word is reserved.
 func (a *App) validateHandles() error {
+	derivedFrom := map[string]string{} // derived handle -> the first login
+	for _, u := range a.Remote.AllowedUsers {
+		if h := derivedHandle(u.Login); u.Handle == "" && h != "" && derivedFrom[h] == "" {
+			derivedFrom[h] = u.Login
+		}
+	}
 	owner := map[string]string{}
 	for _, u := range a.Remote.AllowedUsers {
 		h := u.Handle
@@ -175,6 +182,9 @@ func (a *App) validateHandles() error {
 			return fmt.Errorf("config: remote: allowed_users %q has handle %q, which is an agent's name", u.Login, h)
 		case owner[h] != "":
 			return fmt.Errorf("config: remote: allowed_users %q and %q both have handle %q", owner[h], u.Login, h)
+		case derivedFrom[h] != "":
+			return fmt.Errorf("config: remote: allowed_users %q has handle %q, which is the handle derived from %q; "+
+				"choose another, or give %q a handle: of its own", u.Login, h, derivedFrom[h], derivedFrom[h])
 		}
 		owner[h] = u.Login
 	}
@@ -212,8 +222,8 @@ func (a *App) Handles() (handles map[string]string, warnings []string) {
 		if u.Handle != "" {
 			continue
 		}
-		local, _, _ := strings.Cut(strings.ToLower(u.Login), "@")
-		if !nameRE.MatchString(local) {
+		local := derivedHandle(u.Login)
+		if local == "" {
 			continue
 		}
 		if derived[local] == nil {
@@ -227,7 +237,7 @@ func (a *App) Handles() (handles map[string]string, warnings []string) {
 		switch {
 		case a.knownAgent(h):
 			why = "an agent's name"
-		case explicit[h]:
+		case explicit[h]: // validateHandles refuses this; kept so no handle is given twice
 			why = "another person's handle"
 		case len(logins) > 1:
 			why = "also derived from " + strings.Join(logins, ", ")
@@ -240,4 +250,14 @@ func (a *App) Handles() (handles map[string]string, warnings []string) {
 		}
 	}
 	return handles, warnings
+}
+
+// derivedHandle is the handle a login derives: the part before "@" (all of
+// it with no "@"), lower case, if it matches the name rule; "" otherwise.
+func derivedHandle(login string) string {
+	local, _, _ := strings.Cut(strings.ToLower(login), "@")
+	if !nameRE.MatchString(local) {
+		return ""
+	}
+	return local
 }

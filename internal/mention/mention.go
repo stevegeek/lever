@@ -6,26 +6,39 @@
 //
 //  1. A mention can start only at an ASCII "@" (U+0040) that is the first
 //     character of the text, or that follows a character other than an
-//     ASCII letter, a digit, "_", ".", "-", "/", "@" or "\". So
-//     alice@example.com holds no mention, and "\@name" is never one.
+//     ASCII letter, a digit, "_", ".", "-", "/", "@" or "\", or a non-ASCII
+//     letter, mark, digit, dash (Pd), connector (Pc) or format character
+//     (Cf, such as U+200C and U+200D). So alice@example.com and
+//     josé@example.com hold no mention, and "\@name" is never one.
 //  2. The name is the longest run after the "@" of at most 63 ASCII
 //     letters, digits and "-", starting with a letter or a digit, with any
-//     trailing "-" left out. (A longer run is then followed by a letter or
-//     a digit, which rule 3 refuses.)
-//  3. The name must be followed by the end of the text or by a character
-//     other than an ASCII letter, a digit, "_", "/" or "@". So @types/node,
-//     @ci/cd and @a@b hold no candidate.
-//  4. Code holds no mention: text inside a fenced block (from a line that
-//     starts with three backticks to the next such line, or the end of the
-//     text), and text between a run of backticks and the next run of the
-//     same length on the same line. An unclosed run reaches the end of its
-//     line.
+//     trailing "-" left out.
+//  3. The run, trailing "-" included, must be followed by the end of the
+//     text or by a character other than an ASCII letter, a digit, "_", "/"
+//     or "@", and other than a non-ASCII letter, mark, digit, Pd, Pc or Cf.
+//     So @types/node, @ci/cd, @ci-/cd, @a@b, a lookalike letter
+//     (@ci-fixеr with a Cyrillic "е") and a hidden joiner hold no
+//     candidate. A run of more than 63 characters is followed by a letter,
+//     a digit or "-": the first two refuse it.
+//  4. Code holds no mention: text inside a fenced block, and text in a code
+//     span. A fence is a line that starts with three or more backticks or
+//     three or more tildes; the block ends at a line that starts with a run
+//     of the same character at least as long, followed only by spaces and
+//     tabs, or at the end of the text. A code span is a run of backticks
+//     and the next run of the same length on the same line; a run with no
+//     such partner is plain text. A backslash does not escape a backtick.
 //  5. The same name twice (compared in lower case) is one candidate.
+//
+// The first mention: when the text, after leading white space and format
+// characters, starts with "@" and a letter or a digit, Names reports that
+// token as first even when rules 1 to 3 refuse it, so that a mistyped first
+// mention is refused rather than sent to the whole room.
 package mention
 
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // maxName is the longest name: config's name rule allows 63 characters.
@@ -33,21 +46,32 @@ const maxName = 63
 
 // Names returns the candidate names of text, in order of first appearance,
 // each as written the first time it appears, without duplicates (compared in
-// lower case). first is the candidate the text starts with, after leading
-// white space, as written; "" when the text does not start with one.
+// lower case).
+//
+// first is what the text starts with, after leading white space and format
+// characters, when that is "@" and a letter or a digit: the candidate there
+// as written, or, if rules 1 to 3 refuse one there, the raw token (the text
+// after the "@" up to the next white space, at most 64 characters). first is
+// then not in names, and Address treats it as unknown. "" when the text does
+// not start with "@" and a letter or a digit.
 func Names(text string) (names []string, first string) {
 	seen := map[string]bool{}
-	firstPos := leadingSpace(text)
-	inFence := false
-	pos := 0 // byte offset of the current line in text
+	firstPos := leadingSkip(text)
+	var fc byte // the fence character, 0 outside a fenced block
+	var fn int  // the opening fence's length
+	pos := 0    // byte offset of the current line in text
 	for line := range strings.SplitAfterSeq(text, "\n") {
 		body := strings.TrimSuffix(line, "\n")
-		if strings.HasPrefix(body, "```") {
-			inFence = !inFence
-			pos += len(line)
-			continue
-		}
-		if !inFence {
+		switch {
+		case fc != 0:
+			if c, n := fenceRun(body); c == fc && n >= fn && strings.Trim(body[n:], " \t") == "" {
+				fc = 0
+			}
+		default:
+			if c, n := fenceRun(body); c != 0 {
+				fc, fn = c, n
+				break
+			}
 			for _, c := range lineCandidates(text, pos, body) {
 				if c.at == firstPos {
 					first = c.name
@@ -60,7 +84,44 @@ func Names(text string) (names []string, first string) {
 		}
 		pos += len(line)
 	}
+	if first == "" {
+		first = rawFirst(text[firstPos:])
+	}
 	return names, first
+}
+
+// fenceRun is the fence character and the length of the run of it a line
+// starts with, when the run is three or more backticks or tildes; 0, 0
+// otherwise.
+func fenceRun(body string) (byte, int) {
+	if body == "" || (body[0] != '`' && body[0] != '~') {
+		return 0, 0
+	}
+	if n := run(body, 0, body[0]); n >= 3 {
+		return body[0], n
+	}
+	return 0, 0
+}
+
+// rawFirst is the first token of s when s starts with "@" and a letter or
+// a digit: the text after the "@" up to the next white space, at most 64
+// characters. "" otherwise.
+func rawFirst(s string) string {
+	rest, ok := strings.CutPrefix(s, "@")
+	if !ok {
+		return ""
+	}
+	if r, _ := utf8.DecodeRuneInString(rest); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+		return ""
+	}
+	n := 0
+	for i, r := range rest {
+		if unicode.IsSpace(r) || n == maxName+1 {
+			return rest[:i]
+		}
+		n++
+	}
+	return rest
 }
 
 // candidate is a name and the byte offset of its "@" in the whole text.
@@ -78,11 +139,11 @@ func lineCandidates(text string, pos int, body string) []candidate {
 		switch body[i] {
 		case '`':
 			n := run(body, i, '`')
-			end := closingRun(body, i+n, n)
-			if end < 0 {
-				return out // an unclosed run reaches the end of the line
+			if end := closingRun(body, i+n, n); end >= 0 {
+				i = end + n // a code span
+			} else {
+				i += n // no partner: plain text
 			}
-			i = end + n
 		case '@':
 			if name, ok := candidateAt(text, pos+i); ok {
 				out = append(out, candidate{name: name, at: pos + i})
@@ -125,7 +186,7 @@ func closingRun(s string, i, n int) int {
 
 // candidateAt reports the name of the candidate whose "@" is text[at].
 func candidateAt(text string, at int) (string, bool) {
-	if at > 0 && blocksStart(lastRune(text[:at])) {
+	if r, _ := utf8.DecodeLastRuneInString(text[:at]); at > 0 && blocks(r, `_.-/@\`) {
 		return "", false
 	}
 	j := at + 1
@@ -135,38 +196,35 @@ func candidateAt(text string, at int) (string, bool) {
 	for j < len(text) && j-at-1 < maxName && (alnum(text[j]) || text[j] == '-') {
 		j++
 	}
-	name := strings.TrimRight(text[at+1:j], "-")
-	if end := at + 1 + len(name); end < len(text) && blocksEnd(text[end]) {
+	// Rule 3 looks after the whole run, trailing "-" included, so @ci-/cd
+	// is no mention of ci.
+	if r, _ := utf8.DecodeRuneInString(text[j:]); j < len(text) && blocks(r, `_/@`) {
 		return "", false
 	}
-	return name, true
-}
-
-// lastRune is the last rune of a non-empty s; an invalid byte is U+FFFD,
-// which allows a start like any other character outside the list.
-func lastRune(s string) rune {
-	r := []rune(s[max(0, len(s)-4):])
-	return r[len(r)-1]
+	return strings.TrimRight(text[at+1:j], "-"), true
 }
 
 func alnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// blocksStart: the characters that may not come before a mention's "@".
-func blocksStart(r rune) bool {
-	return r < 0x80 && (alnum(byte(r)) || strings.ContainsRune(`_.-/@\`, r))
+// blocks reports whether r may not stand next to a mention: an ASCII
+// letter or digit, one of the ASCII characters in ascii, or a non-ASCII
+// letter, mark, digit, dash, connector or format character, which could
+// make the name look like another or hide a join. An invalid byte is
+// U+FFFD, which does not block.
+func blocks(r rune, ascii string) bool {
+	if r < utf8.RuneSelf {
+		return alnum(byte(r)) || strings.ContainsRune(ascii, r)
+	}
+	return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) ||
+		unicode.In(r, unicode.Pd, unicode.Pc, unicode.Cf)
 }
 
-// blocksEnd: the characters that may not follow a mention's name. A letter,
-// a digit or "-" cannot follow it except after a trailing "-" was left out,
-// and "-" is allowed there.
-func blocksEnd(c byte) bool {
-	return alnum(c) || c == '_' || c == '/' || c == '@'
-}
-
-// leadingSpace is the offset of the first character that is not white
-// space.
-func leadingSpace(s string) int {
-	return len(s) - len(strings.TrimLeftFunc(s, unicode.IsSpace))
+// leadingSkip is the offset of the first character that is neither white
+// space nor a format character (such as U+200D or U+FEFF).
+func leadingSkip(s string) int {
+	return len(s) - len(strings.TrimLeftFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
+	}))
 }

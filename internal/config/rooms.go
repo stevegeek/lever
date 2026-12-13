@@ -31,8 +31,8 @@ const (
 	MaxRoomMembers = 64
 )
 
-// validateRooms checks rooms:, remote.room_contacts, the handles of
-// remote.allowed_users and the templates' rooms against them. It runs after
+// validateRooms checks rooms:, remote.room_contacts and the templates'
+// rooms against them. It runs after
 // validateTemplates, so template names and max_instances are sound. People
 // and room contacts are checked whether or not remote access is on: they
 // name logins of allowed_users either way.
@@ -135,7 +135,7 @@ func (a *App) validateRooms() error {
 			return fmt.Errorf("config: rooms: room %q has fewer than two parties; list two members, or name it in a template's rooms (with another member, or max_instances of 2 or more)", r.Name)
 		}
 	}
-	return a.validateHandles()
+	return nil
 }
 
 // UnmarshalYAML refuses any key but queue. broker.messaging.worker_to_worker

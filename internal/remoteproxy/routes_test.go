@@ -338,25 +338,13 @@ func TestContactRefusedOperatorRoutes(t *testing.T) {
 	}
 }
 
-// TestUnbuiltRoutesAnswer501: an operator's well-formed request to a row
-// whose package has not landed gets 501 after every check.
-func TestUnbuiltRoutesAnswer501(t *testing.T) {
-	var lines lockedLines
-	cfg := chatConfig(t, nil)
-	cfg.Audit = lines.add
-	g := openGate(t, cfg)
-	n := 0
-	for _, row := range g.routes.rows {
-		if row.serve != nil {
-			continue
+// TestEveryRouteIsBuilt: with every stage 4 package in, no row is left
+// without a handler (an unbuilt row would answer 501).
+func TestEveryRouteIsBuilt(t *testing.T) {
+	for _, row := range newRouteTable().rows {
+		if row.serve == nil {
+			t.Errorf("%s %s has no handler", row.method, row.pattern)
 		}
-		n++
-		if rw := serve(g, writeRequest(row, chatOp)); rw.Code != http.StatusNotImplemented || lines.last().Decision != DecisionNotBuilt {
-			t.Errorf("%s %s: %d %s, want 501", row.method, row.pattern, rw.Code, lines.last().Decision)
-		}
-	}
-	if n == 0 {
-		t.Fatal("no unbuilt row")
 	}
 }
 

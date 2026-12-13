@@ -3,6 +3,7 @@ module github.com/stevegeek/lever
 go 1.26.9
 
 require (
+	github.com/coder/websocket v1.8.16
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/sys v0.48.0
 	gopkg.in/yaml.v3 v3.0.1

@@ -164,6 +164,8 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		// Page rooms and starting an agent (remote_roomadmin.go).
 		RoomAdmin: remoteRoomAdmin(remoteAdmin(app, st)),
 		Spawner:   remoteSpawner(app, remoteAdmin(app, st)),
+		// The web terminal, through the broker (remote_terminal.go).
+		Terminal: remoteTerminal(app, st),
 	}
 	return remoteproxy.NewHandler(cfg), push, nil
 }

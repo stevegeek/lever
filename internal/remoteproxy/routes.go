@@ -233,8 +233,12 @@ func routeRows() []route {
 		{method: "GET", pattern: "/lever/api/agents/{agent}/live", act: ActLive, serve: func(g *gate, c *call) {
 			g.serveLive(c.w, c.r, c.line, c.login, c.params["agent"])
 		}},
-		{method: "POST", pattern: "/lever/api/agents/{agent}/terminal", act: ActTerminal, rule: ruleJSON},
-		{method: "GET", pattern: "/lever/api/agents/{agent}/terminal/ws", act: ActTerminal, rule: ruleSocket},
+		{method: "POST", pattern: "/lever/api/agents/{agent}/terminal", act: ActTerminal, rule: ruleJSON, serve: func(g *gate, c *call) {
+			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"])
+		}},
+		{method: "GET", pattern: "/lever/api/agents/{agent}/terminal/ws", act: ActTerminal, rule: ruleSocket, serve: func(g *gate, c *call) {
+			g.serveTerminalSocket(c.w, c.r, c.line, c.login, c.params["agent"])
+		}},
 		{method: "GET", pattern: terminalPrefix + "{agent}", act: ActTerminal, serve: func(g *gate, c *call) {
 			g.serveTerminal(c.w, c.r, c.line)
 		}},

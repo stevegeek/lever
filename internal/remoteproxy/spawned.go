@@ -237,8 +237,9 @@ func goTarget(p string) (name, view string, under bool) {
 
 // serveGo answers a stable link. Every name the login may not reach, and
 // every name that does not exist, gets the same not-found. The terminal link
-// is the operator's only and answers that there is no web terminal (run
-// lever attach); the chat opens for any agent the login may message.
+// is the operator's only: it opens the terminal document, or, with no
+// terminal here, answers that there is none (run lever attach); the chat
+// opens for any agent the login may message.
 func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, name, view string) {
 	notFound := func() {
 		g.goPage(w, r, line, http.StatusNotFound, "Not found", "There is no agent here you can open.")
@@ -280,7 +281,14 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 		notFound()
 		return
 	}
-	// No agent has a web terminal until Lever serves its own.
+	if g.cfg.Terminal != nil {
+		// The terminal document; a fixed prefix and a checked name.
+		g.answerChat(w, line, DecisionAllow, http.StatusSeeOther, func() {
+			w.Header().Set("Location", terminalPrefix+name)
+		}, nil, r)
+		return
+	}
+	// No web terminal on this backend.
 	g.goPage(w, r, line, http.StatusConflict, "No web terminal",
 		"Agent "+name+" has no web terminal. On the host, run: lever attach "+name)
 }

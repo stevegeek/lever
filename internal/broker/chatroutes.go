@@ -64,9 +64,7 @@ const (
 const ReasonNotBuilt = "not-built" // 501
 
 // laterRoutes are the routes of later packages, with their methods.
-var laterRoutes = []string{
-	"POST " + PathOperatorAgentsTerminal,
-}
+var laterRoutes = []string{}
 
 func handleNotBuilt(w http.ResponseWriter, _ *http.Request) {
 	refuse(w, ReasonNotBuilt, "not built yet", http.StatusNotImplemented)

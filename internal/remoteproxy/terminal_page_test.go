@@ -162,7 +162,8 @@ func TestTerminalDocument(t *testing.T) {
 			t.Errorf("contact GET %s: %d, want 403", p, rw.Code)
 		}
 	}
-	// The ticket and the socket are package 9's: 501 after every check.
+	// With no terminal here (no Config.Terminal), the ticket and the socket
+	// answer 501 after every check.
 	if rw := chatDo(h, chatOp, "POST", "/lever/api/agents/w1/terminal", "Origin", "https://"+testServeHost); rw.Code != http.StatusNotImplemented {
 		t.Errorf("ticket route: %d, want 501", rw.Code)
 	}

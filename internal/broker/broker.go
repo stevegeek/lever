@@ -325,6 +325,9 @@ type DispatchConfig struct {
 	// container (jail.AgentProbe.CapturePane): the live stream
 	// (panewatch.go). nil ⇒ the route answers 502.
 	CapturePane func(ctx context.Context, agent string, rows int) (string, error)
+	// Terminal runs the web terminal's execs (terminal.go). nil: no
+	// terminal on this backend; PathOperatorAgentsTerminal answers 501.
+	Terminal *TerminalExec
 	// Migration moves the workers and spawned agents off scion at apply
 	// (migrate.go, PathOperatorMigrateAgents). nil, or a field unset: the
 	// route answers 502 and changes nothing.
@@ -647,6 +650,8 @@ type Broker struct {
 	// bgCtx is the serving context, for background work (background).
 	bgMu  sync.Mutex
 	bgCtx context.Context
+	// term is the web terminal's sessions and keyboards (terminal.go).
+	term *terminals
 }
 
 // New builds a Broker from c.
@@ -779,6 +784,7 @@ func New(c Config) *Broker {
 		b.joins = bookJoins{b}
 	}
 	b.startRoomBook()
+	b.term = newTerminals(d.Terminal)
 	b.activity = d.Activity
 	if d.EventDir != "" {
 		b.events = newEventLog(d.EventDir)

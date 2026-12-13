@@ -1254,6 +1254,11 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		if _, _, phase := b.notRunningCheck(ctx, "lever", slug, toManager); phase != agentrt.PhaseRunning {
 			return sent
 		}
+		// A web terminal session holds the agent's keyboard: the queue
+		// holds too, and a later pass sends (plan 3.6).
+		if b.typing(slug) {
+			return sent
+		}
 		// A send never begun waits in its place: only one under way when
 		// the broker stops may or may not have arrived.
 		if ctx.Err() != nil {
@@ -1297,7 +1302,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 	defer unlock()
 	defer b.queue.sendDone(m)
 	slug := m.Slug
-	if errors.Is(err, errNotRecorded) {
+	if errors.Is(err, errNotRecorded) || errors.Is(err, errPaneWait) {
 		// Nothing left: the message waits again. When its file cannot be
 		// renamed back, the next sweep tries again (notSent), and does not
 		// take it for an interrupted send.

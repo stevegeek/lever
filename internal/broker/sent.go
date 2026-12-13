@@ -71,19 +71,28 @@ func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind strin
 // sendRecordedPost is sendRecorded for a room post, whose record names it.
 // A room post is never sent unrecorded: with the ledger off it fails closed
 // (errNotRecorded).
+//
+// It first waits its turn at the agent's pane (paneLock: while a web
+// terminal session holds the keyboard), before anything is recorded; when
+// the wait is given up (errPaneWait) nothing was recorded or sent.
 func (b *Broker) sendRecordedPost(ctx context.Context, recipientCN, slug, kind string, post *sentledger.Post, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
+	release, err := b.paneLock(ctx, slug)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	e, err := b.beginSend(recipientCN, slug, kind, post, compose)
 	if errors.Is(err, errSentOff) && post != nil {
 		return "", errNotRecorded
 	}
 	if errors.Is(err, errSentOff) {
 		o.Body = compose("")
-		return "", b.deliver(ctx, slug, o)
+		return "", b.paste(ctx, slug, o)
 	}
 	if err != nil {
 		return "", err
 	}
-	return e.ID, b.finishSend(ctx, e, o)
+	return e.ID, b.finishSendLocked(ctx, e, o)
 }
 
 // beginSend writes the record of a send before it is made: a fresh ref, the
@@ -117,10 +126,23 @@ func (b *Broker) beginSend(recipientCN, slug, kind string, post *sentledger.Post
 // finishSend makes a send beginSend recorded, with the recorded body, under
 // sendTimeout, and records its end. A failure to record the end is audited
 // only: the record already lets the recipient verify the message.
+//
+// It waits its turn at the agent's pane first (paneLock), outside
+// sendTimeout; a wait given up is errPaneWait, and nothing is sent.
 func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.MsgOpts) error {
+	release, err := b.paneLock(ctx, e.Slug)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return b.finishSendLocked(ctx, e, o)
+}
+
+// finishSendLocked is finishSend for a caller that holds the pane lock.
+func (b *Broker) finishSendLocked(ctx context.Context, e sentledger.Sent, o agentrt.MsgOpts) error {
 	o.Body = e.Body
 	mctx, cancel := context.WithTimeout(ctx, sendTimeout)
-	merr := b.deliver(mctx, e.Slug, o)
+	merr := b.paste(mctx, e.Slug, o)
 	cancel()
 	if e.ID == "" {
 		return merr // an unrecorded send (no ledger)
@@ -135,11 +157,24 @@ func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.Ms
 	return merr
 }
 
-// deliver makes one delivery through the runtime. A failed delivery to an
-// agent on the event log is logged as DELIVERY_FAILED, with fixed text: the
-// runtime's error is never an agent's to read. A message the hub holds is
-// not a failure.
+// deliver makes one delivery through the runtime, in the pane lock: it
+// waits while a web terminal session holds the agent's keyboard (plan 3.6),
+// and no typed key lands inside its paste. Given up when ctx ends or the
+// broker stops (errPaneWait): nothing is sent.
 func (b *Broker) deliver(ctx context.Context, slug string, o agentrt.MsgOpts) error {
+	release, err := b.paneLock(ctx, slug)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return b.paste(ctx, slug, o)
+}
+
+// paste is one delivery through the runtime; the caller holds the pane
+// lock. A failed delivery to an agent on the event log is logged as
+// DELIVERY_FAILED, with fixed text: the runtime's error is never an agent's
+// to read. A message the hub holds is not a failure.
+func (b *Broker) paste(ctx context.Context, slug string, o agentrt.MsgOpts) error {
 	err := b.runtime.Message(ctx, o)
 	if err == nil || errors.Is(err, agentrt.ErrMessageHeld) || !b.eventLogWired() {
 		return err

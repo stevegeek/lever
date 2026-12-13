@@ -152,6 +152,10 @@ type Config struct {
 	// list and spawn (plan 4.8); nil: those routes answer 503.
 	RoomAdmin RoomAdmin
 	Spawner   Spawner
+	// Terminal reaches the broker's web terminal (terminal.go). Nil: no
+	// terminal here (OrbStack, or no broker); the ticket route answers 501
+	// and the stable terminal link names lever attach.
+	Terminal TerminalBackend
 }
 
 // DefaultIdentityHeader is Config.IdentityHeader when unset: the header
@@ -373,6 +377,8 @@ type gate struct {
 	spawnedList    spawnedCache
 	// eventsEvery overrides chatEventsKeepAlive (tests).
 	eventsEvery time.Duration
+	// term is the web terminal's tickets and open sockets (terminal.go).
+	term termState
 }
 
 func (g *gate) audit(line AuditLine) {

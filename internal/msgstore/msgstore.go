@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -929,6 +930,9 @@ func (s *Store) Post(m Message) (Message, error) {
 			out = rs.msgs[i].clone()
 			return nil, nil, ErrKeyReused
 		}
+		if rs.top == math.MaxUint64 {
+			return nil, nil, fmt.Errorf("%w: the room's sequence numbers are used up", ErrInvalid)
+		}
 		m.Seq = rs.top + 1
 		out = m.clone()
 		l := msgLine(m)
@@ -1046,7 +1050,8 @@ func (s *Store) Page(room string, before, after uint64, limit int) ([]Message, b
 	return out, more, nil
 }
 
-// ByKey is the room's post with the idempotency key key, if it holds one.
+// ByKey is the room's message written by Add with the idempotency key key,
+// if it holds one. Keys written by Post are per sender and not found here.
 func (s *Store) ByKey(room, key string) (Message, bool, error) {
 	if !ValidKey(key) {
 		return Message{}, false, fmt.Errorf("%w: key", ErrInvalid)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -488,5 +489,22 @@ func TestPostTimeYearRange(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(s.dir); len(ents) != 0 {
 		t.Fatalf("a refused post left %d entries", len(ents))
+	}
+}
+
+// TestSeqUsedUp: a damaged line holding the largest sequence number makes
+// the room refuse further posts instead of wrapping to 0.
+func TestSeqUsedUp(t *testing.T) {
+	s := open(t)
+	post(t, s, posted(1, "one"))
+	p := filepath.Join(hashDir(s, pRoom), logFile)
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	tm := t0
+	b, _ := json.Marshal(line{K: "msg", Room: pRoom, ID: msgID(2), From: pOp, Seq: math.MaxUint64, Kind: KindMsg, Text: "top", Time: &tm})
+	f.Write(append(b, '\n'))
+	f.Close()
+	s2, _ := Open(s.dir)
+	if _, err := s2.Post(posted(3, "three")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Post after the largest number: %v", err)
 	}
 }

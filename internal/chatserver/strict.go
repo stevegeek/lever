@@ -20,13 +20,17 @@ import (
 func CheckKeys(raw []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	return checkValue(dec, reflect.TypeOf(v))
+	return checkValue(dec, reflect.TypeOf(v), 0)
 }
+
+// maxDepth bounds nesting: no message of the protocol nests deeper than a
+// few levels, and the body comes from a peer in central mode.
+const maxDepth = 32
 
 // checkValue reads one value from dec, checking its object keys against t
 // (nil when the value's type is not known: keys are then only checked for
 // repeats).
-func checkValue(dec *json.Decoder, t reflect.Type) error {
+func checkValue(dec *json.Decoder, t reflect.Type, depth int) error {
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -37,6 +41,9 @@ func checkValue(dec *json.Decoder, t reflect.Type) error {
 	d, ok := tok.(json.Delim)
 	if !ok {
 		return nil // a scalar
+	}
+	if depth >= maxDepth {
+		return fmt.Errorf("nested deeper than %d", maxDepth)
 	}
 	switch d {
 	case '{':
@@ -70,7 +77,7 @@ func checkValue(dec *json.Decoder, t reflect.Type) error {
 				}
 				next = ft
 			}
-			if err := checkValue(dec, next); err != nil {
+			if err := checkValue(dec, next, depth+1); err != nil {
 				return err
 			}
 		}
@@ -80,7 +87,7 @@ func checkValue(dec *json.Decoder, t reflect.Type) error {
 			elem = t.Elem()
 		}
 		for dec.More() {
-			if err := checkValue(dec, elem); err != nil {
+			if err := checkValue(dec, elem, depth+1); err != nil {
 				return err
 			}
 		}

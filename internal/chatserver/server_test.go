@@ -821,3 +821,19 @@ func TestSocketLock(t *testing.T) {
 	}
 	unlock()
 }
+
+// TestCheckKeysDepth: the pre-pass refuses deep nesting before the decode,
+// so a peer's body cannot drive it into a deep recursion.
+func TestCheckKeysDepth(t *testing.T) {
+	var v struct {
+		X any `json:"x"`
+	}
+	ok := `{"x":` + strings.Repeat("[", 20) + strings.Repeat("]", 20) + `}`
+	if err := CheckKeys([]byte(ok), &v); err != nil {
+		t.Fatalf("20 levels: %v", err)
+	}
+	deep := `{"x":` + strings.Repeat("[", 200000) + `}`
+	if err := CheckKeys([]byte(deep), &v); err == nil || !strings.Contains(err.Error(), "nested deeper") {
+		t.Fatalf("deep nesting: %v", err)
+	}
+}

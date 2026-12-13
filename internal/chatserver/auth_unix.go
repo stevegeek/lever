@@ -148,7 +148,10 @@ func (t *unixTransport) Caller(c net.Conn) (Caller, bool) {
 // lock, then releases the lock.
 func (t *unixTransport) Close() error {
 	t.once.Do(func() {
-		t.err = t.ln.Close()
+		// The HTTP server's Shutdown may have closed the listener already.
+		if err := t.ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.err = err
+		}
 		if err := os.Remove(t.socket); err != nil && !errors.Is(err, fs.ErrNotExist) && t.err == nil {
 			t.err = err
 		}

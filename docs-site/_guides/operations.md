@@ -905,9 +905,12 @@ hub record and no hub token. Its first process is `lever-agent init`, which star
   tree". There is no
   operator socket then either, so the web chat page shows every agent's state as unknown.
 - **The web page** reads the agents' states from the broker's operator socket
-  (`GET /operator/agents/state`) and an agent's screen through `POST /operator/agents/pane`: one
-  fixed `tmux capture-pane` in the agent's container, capped at 1 MiB, at most one per agent every
-  2 s and two at a time, cleaned before display.
+  (`GET /operator/agents/state`), and an operator follows an agent's screen on the live output
+  stream (`GET /operator/agents/live` on the socket, `/lever/api/agents/{agent}/live` on the
+  page): one fixed `tmux capture-pane` in the agent's container, one capture at a time for every
+  watched agent, every 2 s while the text changes and every 5 s after 10 s without a change. A
+  capture over 256 KiB is refused, not cut; every capture is cleaned before display. A login
+  watches at most 4 agents at once, the instance 8.
 - **Phases.** `lever worker list` (and doctor's *manager agent* row for the manager) reads
   `running`, `starting` (a container started under 2 minutes ago that is not running yet),
   `error` (it should run and does not: its container exited, died or is gone), `suspended` or

@@ -42,7 +42,8 @@ func TestCleanActivity(t *testing.T) {
 		b.WriteString("\n")
 	}
 	got, trunc := cleanActivity(b.String())
-	if n := strings.Count(got, "\n") + 1; n != activityMaxLines || !trunc {
+	// Older lines past the line cap go without the truncated mark.
+	if n := strings.Count(got, "\n") + 1; n != activityMaxLines || trunc {
 		t.Fatalf("%d lines truncated %v", n, trunc)
 	}
 	// One long line is cut by runes, never inside a character.

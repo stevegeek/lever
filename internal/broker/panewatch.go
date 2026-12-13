@@ -32,10 +32,13 @@ type PaneFrame struct {
 	Kind string `json:"kind"` // pane | gone | ping
 	// Text is the raw capture (kind pane), uncleaned.
 	Text string `json:"text,omitempty"`
-	// TooLarge: the capture was over jail.PaneOutputLimit and was refused,
-	// not cut; Text is empty.
-	TooLarge bool      `json:"too_large,omitempty"`
-	At       time.Time `json:"at,omitzero"`
+	// TooLarge: the capture was over LiveCaptureLimit and was refused, not
+	// cut; Text is empty.
+	TooLarge bool `json:"too_large,omitempty"`
+	// Stale: the last capture failed; Text is the last good one, and the
+	// page greys it out until the next good frame (which has Stale false).
+	Stale bool      `json:"stale,omitempty"`
+	At    time.Time `json:"at,omitzero"`
 }
 
 // The kinds of PaneFrame.
@@ -48,6 +51,12 @@ const (
 // ReasonLiveRate (429): a login's or the instance's watch cap, or the
 // streams of one login on one agent, are used up.
 const ReasonLiveRate = "rate"
+
+// LiveCaptureLimit is the largest capture the live stream sends; a larger
+// one is refused as too large. Sixty rows of a wide pane are far below it.
+// It is below jail.PaneOutputLimit so that a reader's line buffer
+// (cli/host maxLiveLine) stays small for every open stream.
+const LiveCaptureLimit = 256 << 10
 
 const (
 	// liveLoginAgents: one login watches at most this many agents at once.
@@ -66,6 +75,14 @@ const (
 	// liveCaptureBudget bounds one capture: the loop is serial, so a hung
 	// exec must not hold every other agent for long.
 	liveCaptureBudget = 5 * time.Second
+	// liveSlowCapture: a capture that took longer puts its agent's next one
+	// no sooner than the idle period or liveSlowFactor times the time it
+	// took, so one slow agent cannot starve the others in the serial loop.
+	liveSlowCapture = time.Second
+	liveSlowFactor  = 2
+	// liveFailAuditEvery: a failing capture of one agent is audited at most
+	// this often, however its captures flap between failing and not.
+	liveFailAuditEvery = 5 * time.Minute
 	// liveStreamMax ends a stream; the page reconnects.
 	liveStreamMax = 30 * time.Minute
 	// livePing keeps the socket stream visibly alive.
@@ -87,10 +104,11 @@ type paneWatch struct {
 	// lastStart is when the last capture started. It outlives the loop, so
 	// opening and closing streams in a loop gets no faster captures.
 	lastStart time.Time
+	// failAudit is when each agent's capture failure was last audited. It
+	// outlives the watch, so reopening a stream audits no more often.
+	failAudit map[string]time.Time
 	// Tests shorten the periods; zero is the plan's value.
 	busy, idle, idleAfter time.Duration
-	// captures counts every capture started (tests).
-	captures int
 }
 
 type paneAgent struct {
@@ -101,7 +119,7 @@ type paneAgent struct {
 	last       *PaneFrame
 	lastHash   [32]byte
 	lastChange time.Time
-	failing    bool // the last capture failed, and was audited
+	stale      bool // the last capture failed, and a stale frame was sent
 }
 
 type paneSub struct {
@@ -263,19 +281,62 @@ func (b *Broker) paneLoop() {
 			p.mu.Unlock()
 			continue
 		}
-		p.captures++
-		p.lastStart = time.Now()
+		start := time.Now()
+		p.lastStart = start
 		p.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), liveCaptureBudget)
 		text, err := b.capturePane(ctx, next.name, liveRows)
 		cancel()
-		b.paneResult(next, text, err)
+		b.paneResult(next, text, err, time.Since(start))
 	}
 }
 
-// paneResult hands one capture's result to the agent's subscribers and
-// sets its next capture.
-func (b *Broker) paneResult(a *paneAgent, text string, err error) {
+// auditFailure says whether a failed capture of agent is audited now: at
+// most once every liveFailAuditEvery for each agent. Under p.mu.
+func (p *paneWatch) auditFailure(agent string, now time.Time) bool {
+	if t, ok := p.failAudit[agent]; ok && now.Sub(t) < liveFailAuditEvery {
+		return false
+	}
+	if p.failAudit == nil {
+		p.failAudit = map[string]time.Time{}
+	}
+	for n, t := range p.failAudit {
+		if now.Sub(t) >= liveFailAuditEvery {
+			delete(p.failAudit, n)
+		}
+	}
+	p.failAudit[agent] = now
+	return true
+}
+
+// slowDue puts off due for a capture that took elapsed: past
+// liveSlowCapture, no sooner than the idle period or liveSlowFactor times
+// elapsed after now.
+func (p *paneWatch) slowDue(now, due time.Time, elapsed time.Duration) time.Time {
+	if elapsed <= liveSlowCapture {
+		return due
+	}
+	_, idle, _ := p.periods()
+	if t := now.Add(max(idle, liveSlowFactor*elapsed)); t.After(due) {
+		return t
+	}
+	return due
+}
+
+func frameHash(f *PaneFrame) [32]byte {
+	var flags [2]byte
+	if f.TooLarge {
+		flags[0] = 1
+	}
+	if f.Stale {
+		flags[1] = 1
+	}
+	return sha256.Sum256(append(flags[:], f.Text...))
+}
+
+// paneResult hands one capture's result, which took elapsed, to the
+// agent's subscribers and sets its next capture.
+func (b *Broker) paneResult(a *paneAgent, text string, err error, elapsed time.Duration) {
 	p := &b.panes
 	now := time.Now()
 	gone := errors.Is(err, jail.ErrNotRunning) || errors.Is(err, jail.ErrNoContainer) || !b.paneAgent(a.name)
@@ -293,47 +354,55 @@ func (b *Broker) paneResult(a *paneAgent, text string, err error) {
 		}
 		b.audit("live", operatorActor, "allow", "live "+a.name+": the agent stopped")
 		return
-	case errors.Is(err, proc.ErrOutputLimit), err == nil && len(text) > jail.PaneOutputLimit:
+	case errors.Is(err, proc.ErrOutputLimit), err == nil && len(text) > LiveCaptureLimit:
 		frame = &PaneFrame{Kind: PaneKindPane, TooLarge: true, At: now}
-		if !a.failing {
+		if p.auditFailure(a.name, now) {
 			b.audit("live", operatorActor, "deny", "live "+a.name+": over the output limit")
 		}
-		a.failing = true
 	case err != nil:
 		// The class only: no text from the container.
-		if !a.failing {
+		if p.auditFailure(a.name, now) {
 			b.audit("live", operatorActor, "error", "live "+a.name+": "+jail.ProbeErrorClass(err))
 		}
-		a.failing = true
 		_, idle, _ := p.periods()
-		a.due = now.Add(idle)
+		a.due = p.slowDue(now, now.Add(idle), elapsed)
+		// The first failure marks the last text stale, once.
+		if !a.stale {
+			a.stale = true
+			f := &PaneFrame{Kind: PaneKindPane, Stale: true, At: now}
+			if a.last != nil {
+				f.Text, f.TooLarge = a.last.Text, a.last.TooLarge
+			}
+			a.last, a.lastHash = f, frameHash(f)
+			for s := range a.subs {
+				s.offer(*f)
+			}
+		}
 		return
 	default:
-		a.failing = false
 		frame = &PaneFrame{Kind: PaneKindPane, Text: text, At: now}
 	}
-	h := sha256.Sum256([]byte(frame.Text))
-	if frame.TooLarge {
-		h = sha256.Sum256([]byte("\x00too-large"))
-	}
-	if a.last == nil || h != a.lastHash {
+	a.stale = false
+	if h := frameHash(frame); a.last == nil || h != a.lastHash {
 		a.last, a.lastHash, a.lastChange = frame, h, now
 		for s := range a.subs {
 			s.offer(*frame)
 		}
 	}
-	a.due = now.Add(p.period(now, a.lastChange))
+	a.due = p.slowDue(now, now.Add(p.period(now, a.lastChange)), elapsed)
 }
 
 // handleOperatorLive is the live stream of one agent's pane for an operator
 // login, as ndjson: pane frames when the text changes, a ping every
-// livePing, and gone when the agent stops. It ends after liveStreamMax.
+// livePing, and gone when the agent stops. It ends after liveStreamMax, and
+// when the broker stops serving.
 func (b *Broker) handleOperatorLive(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	login, agent := q.Get("login"), q.Get("agent")
 	actor := chatActor(login)
 	ctx, cancel := context.WithTimeout(r.Context(), liveStreamMax)
 	defer cancel()
+	defer context.AfterFunc(b.background(), cancel)()
 	frames, leave, err := b.watchPane(ctx, login, agent)
 	switch {
 	case errors.Is(err, errLiveNotAllowed):

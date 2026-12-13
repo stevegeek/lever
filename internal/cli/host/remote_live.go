@@ -13,7 +13,6 @@ import (
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -22,9 +21,10 @@ import (
 // (every 20 s), for this long.
 const liveIdle = time.Minute
 
-// maxLiveLine bounds one ndjson line: a capture of jail.PaneOutputLimit
-// bytes, JSON-escaped (up to six bytes a byte), and its fields.
-const maxLiveLine = 6*jail.PaneOutputLimit + 4096
+// maxLiveLine bounds one ndjson line: a capture of broker.LiveCaptureLimit
+// bytes (the most the broker sends), JSON-escaped (up to six bytes a byte),
+// and its fields. A longer line ends the stream.
+const maxLiveLine = 6*broker.LiveCaptureLimit + 4096
 
 // remoteLive is the proxy's live output backend: the broker's live stream on
 // its operator socket. Nil when the state directory is inside the tree.
@@ -78,7 +78,7 @@ func liveClient(client *http.Client, base string, idle time.Duration) func(conte
 				var lf remoteproxy.LiveFrame
 				switch f.Kind {
 				case broker.PaneKindPane:
-					lf = remoteproxy.LiveFrame{Text: f.Text, TooLarge: f.TooLarge, At: f.At}
+					lf = remoteproxy.LiveFrame{Text: f.Text, TooLarge: f.TooLarge, Stale: f.Stale, At: f.At}
 				case broker.PaneKindGone:
 					lf = remoteproxy.LiveFrame{Gone: true, At: f.At}
 				default:

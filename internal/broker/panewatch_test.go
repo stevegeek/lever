@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -208,25 +210,170 @@ func TestPaneWatchIdleRate(t *testing.T) {
 	b := chatBroker(t).b
 	a := &paneAgent{name: "worker", subs: map[*paneSub]struct{}{}}
 	b.panes.agents = map[string]*paneAgent{"worker": a}
-	b.paneResult(a, "same", nil)
+	b.paneResult(a, "same", nil, 0)
 	if d := time.Until(a.due); d < liveBusy-time.Second || d > liveBusy {
 		t.Fatalf("after a change: %v", d)
 	}
 	a.lastChange = time.Now().Add(-11 * time.Second)
-	b.paneResult(a, "same", nil)
+	b.paneResult(a, "same", nil, 0)
 	if d := time.Until(a.due); d < liveIdle-time.Second || d > liveIdle {
 		t.Fatalf("after 11 s still: %v", d)
 	}
-	b.paneResult(a, "changed", nil)
+	b.paneResult(a, "changed", nil, 0)
 	if d := time.Until(a.due); d > liveBusy {
 		t.Fatalf("after a new change: %v", d)
 	}
-	// A failed capture waits the idle period and sends nothing.
+	// A failed capture waits the idle period and sends only the stale mark.
 	sub := &paneSub{login: opLogin, ch: make(chan PaneFrame, 1)}
 	a.subs[sub] = struct{}{}
-	b.paneResult(a, "", errors.New("tmux said SECRET"))
-	if d := time.Until(a.due); d < liveIdle-time.Second || len(sub.ch) != 0 {
+	b.paneResult(a, "", errors.New("tmux said SECRET"), 0)
+	if d := time.Until(a.due); d < liveIdle-time.Second || len(sub.ch) != 1 {
 		t.Fatalf("a failure: %v, %d frames", d, len(sub.ch))
+	}
+	if f := <-sub.ch; !f.Stale || f.Text != "changed" || strings.Contains(f.Text, "SECRET") {
+		t.Fatalf("the stale frame %+v", f)
+	}
+}
+
+// The first failed capture sends the last text marked stale, once; the
+// next good capture clears the mark, even when its text is the same.
+func TestPaneWatchStale(t *testing.T) {
+	b := chatBroker(t).b
+	sub := &paneSub{login: opLogin, ch: make(chan PaneFrame, 2)}
+	a := &paneAgent{name: "worker", subs: map[*paneSub]struct{}{sub: {}}}
+	b.panes.agents = map[string]*paneAgent{"worker": a}
+	b.paneResult(a, "one", nil, 0)
+	if f := <-sub.ch; f.Stale || f.Text != "one" {
+		t.Fatalf("first %+v", f)
+	}
+	b.paneResult(a, "", errors.New("exec failed"), 0)
+	if f := <-sub.ch; !f.Stale || f.Text != "one" {
+		t.Fatalf("stale %+v", f)
+	}
+	b.paneResult(a, "", errors.New("exec failed"), 0)
+	if len(sub.ch) != 0 {
+		t.Fatal("a second failure sent another frame")
+	}
+	// A late subscriber sees the stale mark too.
+	if a.last == nil || !a.last.Stale {
+		t.Fatalf("last %+v", a.last)
+	}
+	b.paneResult(a, "one", nil, 0)
+	if f := <-sub.ch; f.Stale || f.Text != "one" {
+		t.Fatalf("recovered %+v", f)
+	}
+}
+
+// A capture that keeps failing and recovering is audited once, not on
+// every flap, until liveFailAuditEvery has passed.
+func TestPaneWatchFailAuditOnce(t *testing.T) {
+	var buf bytes.Buffer
+	b := chatBroker(t, withAudit(&buf)).b
+	a := &paneAgent{name: "worker", subs: map[*paneSub]struct{}{}}
+	b.panes.agents = map[string]*paneAgent{"worker": a}
+	failures := func() int {
+		return strings.Count(buf.String(), "live worker: over the output limit") + strings.Count(buf.String(), "decision=error")
+	}
+	for range 5 {
+		b.paneResult(a, "", errors.New("exec failed"), 0)
+		b.paneResult(a, "ok", nil, 0)
+		b.paneResult(a, strings.Repeat("x", LiveCaptureLimit+1), nil, 0)
+		b.paneResult(a, "ok", nil, 0)
+	}
+	if n := failures(); n != 1 {
+		t.Fatalf("%d failure lines:\n%s", n, buf.String())
+	}
+	b.panes.mu.Lock()
+	b.panes.failAudit["worker"] = time.Now().Add(-liveFailAuditEvery)
+	b.panes.mu.Unlock()
+	b.paneResult(a, "", errors.New("exec failed"), 0)
+	if n := failures(); n != 2 {
+		t.Fatalf("after the period: %d failure lines", n)
+	}
+}
+
+// A slow capture puts its agent's next one off: no sooner than the idle
+// period, or twice the time it took.
+func TestPaneWatchSlowCapture(t *testing.T) {
+	b := chatBroker(t).b
+	a := &paneAgent{name: "worker", subs: map[*paneSub]struct{}{}}
+	b.panes.agents = map[string]*paneAgent{"worker": a}
+	b.paneResult(a, "one", nil, 500*time.Millisecond)
+	if d := time.Until(a.due); d > liveBusy {
+		t.Fatalf("a fast capture: %v", d)
+	}
+	b.paneResult(a, "two", nil, 1500*time.Millisecond)
+	if d := time.Until(a.due); d < liveIdle-time.Second || d > liveIdle {
+		t.Fatalf("a slow capture: %v", d)
+	}
+	b.paneResult(a, "three", nil, 4*time.Second)
+	if d := time.Until(a.due); d < 8*time.Second-time.Second || d > 8*time.Second {
+		t.Fatalf("a very slow capture: %v", d)
+	}
+	b.paneResult(a, "", errors.New("exec failed"), 4*time.Second)
+	if d := time.Until(a.due); d < 8*time.Second-time.Second {
+		t.Fatalf("a very slow failure: %v", d)
+	}
+}
+
+// Captures of several agents are spaced: with 3 agents at a 60 ms busy
+// period, captures start at least busy/3 apart, less a margin.
+func TestPaneWatchCapturesSpaced(t *testing.T) {
+	b := chatBroker(t).b
+	b.panes.busy, b.panes.idle, b.panes.idleAfter = 60*time.Millisecond, 240*time.Millisecond, time.Hour
+	var mu sync.Mutex
+	var starts []time.Time
+	done := make(chan struct{})
+	b.capturePane = func(context.Context, string, int) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		starts = append(starts, time.Now())
+		if len(starts) == 12 {
+			close(done)
+		}
+		return fmt.Sprint(len(starts)), nil
+	}
+	for _, n := range []string{"worker", "scratch", "assistant"} {
+		_, leave, err := b.watchPane(context.Background(), opLogin, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer leave()
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("too few captures")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i := 1; i < 12; i++ {
+		if gap := starts[i].Sub(starts[i-1]); gap < 15*time.Millisecond {
+			t.Fatalf("captures %d and %d only %v apart", i-1, i, gap)
+		}
+	}
+}
+
+// The route also ends when the broker stops serving.
+func TestOperatorLiveEndsWithBroker(t *testing.T) {
+	b := chatBroker(t).b
+	fastPanes(b)
+	b.capturePane = func(context.Context, string, int) (string, error) { return "same", nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	b.bgMu.Lock()
+	b.bgCtx = ctx
+	b.bgMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		callOperator(t, b, http.MethodGet, liveURL(opLogin, "worker"), "")
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream outlived the broker")
 	}
 }
 
@@ -337,7 +484,7 @@ func TestPaneWatchOverSize(t *testing.T) {
 	}
 	defer leave()
 	g.next(t)
-	g.answer(strings.Repeat("x", jail.PaneOutputLimit+1), nil)
+	g.answer(strings.Repeat("x", LiveCaptureLimit+1), nil)
 	if fr := frameOf(t, ch); !fr.TooLarge || fr.Text != "" {
 		t.Fatalf("frame too_large %v, %d bytes", fr.TooLarge, len(fr.Text))
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,7 +66,7 @@ func TestLiveStream(t *testing.T) {
 		LiveFrame{Text: "\x1b[31mSECRETLINE\x1b[0m\n\x1b]8;;https://evil.test\x07link\x1b]8;;\x07‮<b>x</b>\n", At: at},
 		LiveFrame{Text: "\x1b[32mSECRETLINE\n\x1b]8;;https://evil.test\x07link\x1b]8;;\x07‮<b>x</b>\n", At: at.Add(time.Second)},
 		LiveFrame{TooLarge: true, At: at.Add(2 * time.Second)},
-		LiveFrame{Text: strings.Repeat("y", activityMaxCapture+1), At: at.Add(3 * time.Second)},
+		LiveFrame{Text: strings.Repeat("y", LiveMaxCapture+1), At: at.Add(3 * time.Second)},
 		LiveFrame{Text: strings.Repeat("row\n", 500), At: at.Add(4 * time.Second)},
 		LiveFrame{Gone: true},
 		LiveFrame{Text: "after gone"},
@@ -78,6 +79,9 @@ func TestLiveStream(t *testing.T) {
 	}
 	if len(calls) != 1 || calls[0] != (liveCall{chatOp, "w1"}) {
 		t.Fatalf("calls %v", calls)
+	}
+	if !strings.HasPrefix(rw.Body.String(), "retry: 5000\n\n") {
+		t.Fatalf("no retry line first: %q", rw.Body.String()[:min(40, rw.Body.Len())])
 	}
 	evs := sseEvents(rw.Body.String())
 	var kinds []string
@@ -101,10 +105,10 @@ func TestLiveStream(t *testing.T) {
 	if strings.ContainsAny(rw.Body.String(), "\x1b\x07‮") {
 		t.Fatalf("a control character reached the page: %q", rw.Body)
 	}
-	if !big.TooLarge || big.Text != "" || !big.Truncated {
+	if !big.TooLarge || big.Text != "" || big.Truncated {
 		t.Fatalf("too large %+v", big)
 	}
-	if n := strings.Count(long.Text, "\n") + 1; n != activityMaxLines || !long.Truncated {
+	if n := strings.Count(long.Text, "\n") + 1; n != activityMaxLines || long.Truncated {
 		t.Fatalf("long: %d lines, truncated %v", n, long.Truncated)
 	}
 	got := lines.all()
@@ -178,5 +182,56 @@ func TestLiveStreamEndsWithContext(t *testing.T) {
 	got := lines.all()
 	if len(got) != 2 || got[1].Reason != "close" {
 		t.Fatalf("audit %+v", got)
+	}
+}
+
+// A stale frame passes as stale with the last text, and the next good one
+// clears it even when the text is the same.
+func TestLiveStale(t *testing.T) {
+	var calls []liveCall
+	h := newTestHandler(liveConfig(t, &calls, nil,
+		LiveFrame{Text: "a"}, LiveFrame{Text: "a", Stale: true}, LiveFrame{Text: "a", Stale: true}, LiveFrame{Text: "a"}))
+	rw := chatDo(h, chatOp, "GET", "/lever/api/agents/w1/live")
+	var stale []bool
+	for _, e := range sseEvents(rw.Body.String()) {
+		var ev liveEvent
+		if err := json.Unmarshal([]byte(e[1]), &ev); err != nil || ev.Text != "a" {
+			t.Fatalf("%v %+v", err, ev)
+		}
+		stale = append(stale, ev.Stale)
+	}
+	if fmt.Sprint(stale) != "[false true false]" {
+		t.Fatalf("stale marks %v", stale)
+	}
+}
+
+// A login revoked while its live stream is open loses the stream
+// (gate.track), though the broker would keep sending.
+func TestLiveRevokedLoginStreamCloses(t *testing.T) {
+	rev := &revocation{}
+	cfg := chatConfig(t, nil)
+	cfg.LoginCurrent = rev.current
+	opened := make(chan struct{})
+	cfg.Live = func(ctx context.Context, _, _ string) (<-chan LiveFrame, error) {
+		close(opened)
+		return make(chan LiveFrame), nil // never sends, never closes
+	}
+	g := newTestHandler(cfg).(*gate)
+	g.revokeEvery = 20 * time.Millisecond
+	done := make(chan struct{})
+	go func() {
+		chatDo(g, chatOp, "GET", "/lever/api/agents/w1/live")
+		close(done)
+	}()
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream never opened")
+	}
+	rev.revoke(chatOp)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream outlived the revocation")
 	}
 }

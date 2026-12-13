@@ -303,11 +303,14 @@ version bump moves the block under the new version heading.
   `/agent/status`. Claude's `SessionStart`, `UserPromptSubmit`, `Stop`, `Notification` and
   `PostToolUse` hooks run `lever-agent hook`; there is no `SessionEnd` hook. `stalled` means
   `working` with nothing heard for 15 minutes.
-- **Web chat reads agent states and pane captures from the broker's operator socket**
-  (`GET /operator/agents/state`, `POST /operator/agents/pane`), no longer from the hub's agent
-  list and exec route. A capture is one fixed `tmux capture-pane` in the agent's container, capped
-  at 1 MiB, still one per agent per 2 s and two at a time, and cleaned before display. No agent
-  has a web terminal link; the page says to run `lever attach NAME` on the host.
+- **Web chat reads agent states from the broker's operator socket** (`GET /operator/agents/state`),
+  no longer from the hub's agent list. An operator follows an agent's screen on the live output
+  stream (`GET /lever/api/agents/{agent}/live`, server-sent events): the broker runs one fixed
+  `tmux capture-pane` in the agent's container, one capture at a time for every watched agent,
+  every 2 s while the text changes and every 5 s after 10 s without a change. A capture over
+  256 KiB is refused, not cut, and every capture is cleaned before display. A login watches at
+  most 4 agents, the instance 8. The old pane route and the page's activity panel are gone. No
+  agent has a web terminal link; the page says to run `lever attach NAME` on the host.
 - **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
   only if one room holds both. A worker always shares a room with the manager, and so does an
   agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs

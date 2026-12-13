@@ -30,7 +30,9 @@ const (
 // control character go, as do format characters (bidi, zero-width, tags) and
 // line separators, which could make one line read as another. A tab stays.
 // Then the trailing blanks of each line and the blank lines at the ends go,
-// and the last lines that fit the limits are kept.
+// and the last lines that fit the limits are kept. The bool reports a line
+// cut or lines dropped by the byte cap; dropping the lines before the last
+// activityMaxLines does not set it, as a long pane always has them.
 //
 // tmux stores a C1 introducer the agent prints as a plain cell and writes it
 // back out, so a sequence never outlives its line or activityEscapeRunes: an
@@ -119,7 +121,7 @@ func cleanActivity(s string) (string, bool) {
 	}
 	truncated := false
 	if len(lines) > activityMaxLines {
-		lines, truncated = lines[len(lines)-activityMaxLines:], true
+		lines = lines[len(lines)-activityMaxLines:]
 	}
 	for i, l := range lines {
 		if utf8.RuneCountInString(l) > activityLineRunes {

@@ -14,49 +14,231 @@ export function messageLength(text) {
 
 const str = (v) => (typeof v === 'string' ? v : '');
 
-// A page of a chat (GET /lever/api/conversations/{agent}/messages):
-// {messages: [{id, dir, text, time, delivery, imported}], more}.
-export function historyItems(body) {
-  if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) return [];
-  return body.messages.filter((m) => m && typeof m === 'object');
+// Rooms (GET /lever/api/rooms). The broker decides who reads and posts
+// where; the page only shows what the list says. A room id is the server's
+// (ids.Room: "<instance uuid>.r<32 hex>"); a row with any other id is left
+// out, so no path is ever built from a malformed one.
+export const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.r[0-9a-f]{32}$/;
+const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const KINDS = new Set(['dm', 'agent', 'room', 'page']);
+const TIERS = new Set(['operator', 'contact']);
+const ROOMS_MAX = 512;
+const MEMBERS_MAX = 128;
+const UNREAD_MAX = 99;
+const PREVIEW_MAX = 80;
+
+// member is a room member as the page shows it, or null: an agent by its
+// config name, a person by handle (none: ''), its tier, and its login only
+// when the list carries one (an operator's reading).
+function member(m, states) {
+  if (!m || typeof m !== 'object') return null;
+  if (m.kind === 'agent') {
+    if (!NAME.test(str(m.name))) return null;
+    return { kind: 'agent', name: m.name, state: states.has(str(m.state)) ? m.state : 'unknown' };
+  }
+  if (m.kind !== 'user') return null;
+  return { kind: 'user', handle: NAME.test(str(m.handle)) ? m.handle : '', tier: TIERS.has(str(m.tier)) ? m.tier : '', login: oneLine(m.login, 200) };
 }
 
-// pageMore: older messages than the page's are there to read, by
-// before=<the oldest id held>.
+// roomList is null when body is not a list. A row needs a well-formed id;
+// a duplicate id is dropped. Only the exact true counts for a flag.
+export function roomList(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.rooms)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const r of body.rooms.slice(0, ROOMS_MAX)) {
+    if (!r || typeof r !== 'object' || !ROOM_ID.test(str(r.id)) || seen.has(r.id)) continue;
+    seen.add(r.id);
+    const members = [];
+    for (const m of Array.isArray(r.members) ? r.members.slice(0, MEMBERS_MAX) : []) {
+      const x = member(m, STATES);
+      if (x) members.push(x);
+    }
+    const last = messageItem(r.last);
+    out.push({
+      id: r.id,
+      name: oneLine(r.name, 80),
+      kind: KINDS.has(str(r.kind)) ? r.kind : 'room',
+      source: r.source === 'config' || r.source === 'page' ? r.source : '',
+      canPost: r.canPost === true,
+      canChange: r.canChange === true,
+      contacts: r.contacts === true,
+      members,
+      unread: Number.isInteger(r.unread) && r.unread > 0 ? Math.min(r.unread, UNREAD_MAX) : 0,
+      last,
+    });
+  }
+  return out;
+}
+
+export function roomPath(id) {
+  return `/lever/api/rooms/${encodeURIComponent(str(id))}`;
+}
+
+// historyPath pages back by before=<a sequence number>; 0 is the newest page.
+export function historyPath(id, before, limit) {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (Number.isInteger(before) && before > 0) q.set('before', String(before));
+  return `${roomPath(id)}/messages?${q}`;
+}
+
+// isMe: m is the reading login. An operator's list names people by login;
+// anyone's by handle.
+export function isMe(m, roster) {
+  if (!m || m.kind !== 'user' || !roster) return false;
+  if (m.login && roster.login) return m.login.toLowerCase() === roster.login.toLowerCase();
+  return !!m.handle && m.handle === roster.handle;
+}
+
+// personName is how a person is named: its handle, else its tier's word.
+function personName(m) {
+  return m.handle || (m.tier === 'contact' ? 'contact' : 'operator');
+}
+
+// memberName is a member as the page names it in a list: "you", an agent's
+// name, or a person's name marked "(contact)" when it is one.
+export function memberName(m, roster) {
+  if (isMe(m, roster)) return 'you';
+  if (m.kind === 'agent') return m.name;
+  return m.tier === 'contact' ? `${personName(m)} (contact)` : personName(m);
+}
+
+export const agentsOf = (room) => room.members.filter((m) => m.kind === 'agent');
+
+// roomTitle: "# name" for a configured or page room; the agent for a room
+// of two the reader is in, "agent · person" for one it reads as an
+// operator; the two agents of a manager room.
+export function roomTitle(room, roster) {
+  if (room.kind === 'room' || room.kind === 'page') return `# ${room.name || 'room'}`;
+  const agents = agentsOf(room).map((m) => m.name);
+  if (room.kind === 'agent') return agents.join(' · ') || 'manager room';
+  const person = room.members.find((m) => m.kind === 'user');
+  const agent = agents[0] || 'direct';
+  if (!person || room.canPost || isMe(person, roster)) return agent;
+  return `${agent} · ${memberName(person, roster)}`;
+}
+
+// twoAgent is the agent of a room of two the reader is in (it may post in
+// it, so the one person there is the reader), or '': the rooms where files,
+// voice, wake and the thinking dots apply.
+export function twoAgent(room) {
+  if (!room || room.kind !== 'dm' || !room.canPost) return '';
+  const agent = room.members.find((m) => m.kind === 'agent');
+  return agent ? agent.name : '';
+}
+
+// contactNames are the contacts of a room, by name, for the operator's
+// "reads this room" mark.
+function contactNames(room) {
+  return room.members.filter((m) => m.kind === 'user' && m.tier === 'contact').map(personName);
+}
+
+export function contactMark(room) {
+  const names = contactNames(room);
+  if (!room.contacts || !names.length) return room.contacts ? 'A contact reads this room.' : '';
+  return `${names.join(', ')} (contact) ${names.length === 1 ? 'reads' : 'read'} this room.`;
+}
+
+// handles are the names a message here may mention: every member's but the
+// reader's own, people without a handle left out.
+export function roomHandles(room, roster) {
+  const out = [];
+  for (const m of room.members) {
+    if (isMe(m, roster)) continue;
+    const h = m.kind === 'agent' ? m.name : m.handle;
+    if (h && !out.includes(h)) out.push(h);
+  }
+  return out;
+}
+
+export const RULE = 'Everyone sees every message · no @ = every agent gets it · @name = only that agent';
+
+export function placeholder(room, roster) {
+  if (room.kind === 'room' || room.kind === 'page') return `Message ${roomTitle(room, roster)} · no @ = every agent, @name = only that agent`;
+  return 'Message';
+}
+
+// preview is a room's last line for the list: "who: text", one line.
+export function preview(room, roster) {
+  const m = room.last;
+  if (!m || !m.text) return '';
+  return oneLine(`${fromName(m, roster)}: ${m.text}`, PREVIEW_MAX);
+}
+
+// A page of a room (GET /lever/api/rooms/{room}/messages): {messages, more,
+// read, unread}, oldest first.
+export function historyItems(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) return [];
+  return body.messages.map(messageItem).filter(Boolean);
+}
+
+const FROM_KINDS = new Set(['agent', 'user', 'system']);
+const DELIVERY = new Set(['pending', 'queued', 'delivered', 'failed', 'expired', 'skipped']);
+const TO_MAX = 128;
+
+// messageItem is a message in the page's shape, or null without an id.
+// Each field is read as data of unknown shape: to keeps only names; states
+// keeps only an agent's name with a known word.
+export function messageItem(m) {
+  if (!m || typeof m !== 'object' || !str(m.id)) return null;
+  const to = [];
+  for (const t of Array.isArray(m.to) ? m.to.slice(0, TO_MAX) : []) if (NAME.test(str(t)) && !to.includes(t)) to.push(t);
+  const states = {};
+  if (m.states && typeof m.states === 'object' && !Array.isArray(m.states)) {
+    for (const [k, v] of Object.entries(m.states).slice(0, TO_MAX)) if (NAME.test(k) && DELIVERY.has(str(v))) states[k] = v;
+  }
+  return {
+    id: m.id,
+    seq: Number.isSafeInteger(m.seq) && m.seq > 0 ? m.seq : 0,
+    kind: m.kind === 'system' ? 'system' : m.kind === 'msg' ? 'msg' : '',
+    fromKind: FROM_KINDS.has(str(m.fromKind)) ? m.fromKind : '',
+    from: NAME.test(str(m.from)) ? m.from : '',
+    tier: TIERS.has(str(m.tier)) ? m.tier : '',
+    mine: m.mine === true,
+    to,
+    text: str(m.text),
+    time: str(m.time),
+    states,
+    imported: m.imported === true,
+  };
+}
+
+// pageMore: older messages than the page's are there to read.
 export function pageMore(body) {
   return !!body && typeof body === 'object' && body.more === true;
 }
 
-// pageRestarts: the newest page, read again, is full and holds no id an
-// earlier read gave (held: a Map or Set by id), so more than a page arrived
-// unseen. The reader restarts from it rather than show a hole.
-export function pageRestarts(items, held, page) {
-  return items.length >= page && !items.some((m) => held.has(m.id));
-}
-
-export function historyPath(name, before, limit) {
-  const q = new URLSearchParams({ limit: String(limit) });
-  if (before) q.set('before', before);
-  return `${conversationPath(name)}/messages?${q}`;
-}
-
-export function conversationPath(name) {
-  return `/lever/api/conversations/${encodeURIComponent(str(name))}`;
+// pageRestarts: the newest page, read again, says there is more before it
+// and starts after the newest sequence number held, so messages may have
+// arrived unseen between the two. The reader restarts from it rather than
+// show a hole. (Messages the broker leaves out leave gaps in the numbers
+// too: a restart for one of those costs a redraw, never a hole.)
+export function pageRestarts(items, held, more) {
+  if (!more || !items.length) return false;
+  let top = 0;
+  for (const m of held.values()) if (m.seq > top) top = m.seq;
+  const low = Math.min(...items.map((m) => m.seq || Infinity));
+  return low !== Infinity && low > top + 1;
 }
 
 export function messageText(m) {
   return str(m && m.text);
 }
 
-// A message with no id cannot be told from its duplicates, so it is left out.
+const sameStates = (a, b) => {
+  const ka = Object.keys(a || {});
+  return ka.length === Object.keys(b || {}).length && ka.every((k) => a[k] === b[k]);
+};
+
+// A message is kept by id; a later answer replaces it when anything shown
+// changed.
 export function mergeMessages(map, items) {
   let changed = false;
   for (const m of items) {
-    const id = str(m && m.id);
-    if (!id) continue;
-    const old = map.get(id);
-    if (!old || messageText(old) !== messageText(m) || str(old.delivery) !== str(m.delivery) || old.imported !== m.imported) {
-      map.set(id, m);
+    if (!m || !m.id) continue;
+    const old = map.get(m.id);
+    if (!old || old.text !== m.text || old.seq !== m.seq || !sameStates(old.states, m.states) || old.imported !== m.imported) {
+      map.set(m.id, m);
       changed = true;
     }
   }
@@ -68,45 +250,392 @@ const time = (m) => {
   return Number.isNaN(t) ? 0 : t;
 };
 
-// The id breaks a tie so the order never depends on arrival.
+// By sequence number, as the server orders a room; a row without one (a
+// store's rows from before numbers, none in a new store) comes first, by
+// time; the id breaks a tie, so the order never depends on arrival.
 export function sortedMessages(map) {
-  return [...map.values()].sort((a, b) => time(a) - time(b) || (str(a.id) < str(b.id) ? -1 : str(a.id) > str(b.id) ? 1 : 0));
+  return [...map.values()].sort((a, b) => a.seq - b.seq || time(a) - time(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-// classify is 'mine' (dir "in", from the person), 'agent' (dir "out") or
-// 'hidden' (any other dir, or nothing to show).
+// classify is 'system', 'mine' (the reading login wrote it), 'agent',
+// 'user' (another person), or 'hidden' (nothing to show).
 export function classify(m) {
   if (!messageText(m)) return 'hidden';
-  const dir = str(m && m.dir);
-  if (dir === 'in') return 'mine';
-  return dir === 'out' ? 'agent' : 'hidden';
+  if (m.kind === 'system' || m.fromKind === 'system') return 'system';
+  if (m.fromKind === 'user') return m.mine ? 'mine' : 'user';
+  return m.fromKind === 'agent' ? 'agent' : 'hidden';
 }
 
-// A person's message the broker could not hand to the agent, or has not said
-// it did after PENDING_MS, carries a note. now is in ms.
+// fromName names a message's writer: "you", an agent, a person by handle
+// (else its tier's word, marked when a contact), or "Lever" for a system
+// line.
+export function fromName(m, roster) {
+  switch (classify(m)) {
+    case 'system':
+      return 'Lever';
+    case 'mine':
+      return 'You';
+    case 'agent':
+      return m.from || 'agent';
+    default: {
+      const who = m.from || (m.tier === 'contact' ? 'contact' : 'operator');
+      return m.tier === 'contact' && roster && roster.tier === 'operator' ? `${who} (contact)` : who;
+    }
+  }
+}
+
+// toMe: the message names the reader (to holds its handle).
+export function toMe(m, handle) {
+  return !!handle && m.to.some((t) => t.toLowerCase() === handle.toLowerCase());
+}
+
+// A person's own message carries a mark for each recipient agent that did
+// not get it now: queued, skipped, failed or expired, or pending past
+// PENDING_MS. In a room of two the agent is not named. now is in ms.
 export const PENDING_MS = 120000;
 export const NOT_DELIVERED = 'not delivered';
 export const NOT_CONFIRMED = 'delivery not confirmed';
 export const IMPORTED = 'imported from the old chat';
+const STATE_WORDS = {
+  queued: 'waits until it runs',
+  skipped: 'not delivered: not running with a fresh session',
+  failed: NOT_DELIVERED,
+  expired: 'not delivered: it did not run in time',
+};
 
-export function deliveryNote(m, now) {
-  if (classify(m) !== 'mine') return '';
-  if (m.delivery === 'failed') return NOT_DELIVERED;
-  if (m.delivery === 'pending' && time(m) && now - time(m) > PENDING_MS) return NOT_CONFIRMED;
-  return '';
+export function deliveryMarks(m, now, single) {
+  if (classify(m) !== 'mine') return [];
+  const out = [];
+  for (const [name, state] of Object.entries(m.states).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    let word = Object.hasOwn(STATE_WORDS, state) ? STATE_WORDS[state] : '';
+    if (state === 'pending' && time(m) && now - time(m) > PENDING_MS) word = NOT_CONFIRMED;
+    if (!word) continue;
+    const bad = state === 'failed' || state === 'expired' || state === 'skipped';
+    out.push({ text: single ? word : `${name}: ${word}`, bad, late: state === 'pending' });
+  }
+  return out;
+}
+
+// Mentions, by the server's rules (internal/mention, plan 3.3). The page
+// draws a chip only for a name the message's to holds, so it never claims
+// a mention the server did not resolve; these rules find where such a name
+// stands, and what is code.
+const MAX_NAME = 63;
+const isAlnum = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+const BLOCKS_WIDE = /[\p{L}\p{M}\p{Nd}\p{Pd}\p{Pc}\p{Cf}]/u;
+
+function blocks(c, ascii) {
+  if (!c) return false;
+  if (c.codePointAt(0) < 0x80) return isAlnum(c) || ascii.includes(c);
+  return BLOCKS_WIDE.test(c);
+}
+
+// charBefore and charAt are whole characters (a surrogate pair is one).
+function charBefore(s, i) {
+  if (i <= 0) return '';
+  const lo = s.charCodeAt(i - 1);
+  if (lo >= 0xdc00 && lo <= 0xdfff && i >= 2) {
+    const hi = s.charCodeAt(i - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return s.slice(i - 2, i);
+  }
+  return s[i - 1];
+}
+
+const charAt = (s, i) => String.fromCodePoint(s.codePointAt(i));
+
+// Default_Ignorable_Code_Point as internal/mention lists it (Unicode 16).
+const IGNORABLE = [[0xad, 0xad], [0x34f, 0x34f], [0x61c, 0x61c], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f],
+  [0x202a, 0x202e], [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfff8],
+  [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe0fff]];
+const SPACE = /^\p{White_Space}$/u;
+const INVISIBLE = /^[\p{Cf}\p{Mn}\p{Me}]$/u;
+
+// invisible is mention.Invisible: white space, Cf, Mn, Me, or a default
+// ignorable code point.
+export function invisible(c) {
+  if (SPACE.test(c) || INVISIBLE.test(c)) return true;
+  const cp = c.codePointAt(0);
+  return IGNORABLE.some(([lo, hi]) => cp >= lo && cp <= hi);
+}
+
+function run(s, i, c) {
+  let n = 0;
+  while (i + n < s.length && s[i + n] === c) n++;
+  return n;
+}
+
+function closingRun(s, i, n) {
+  while (i < s.length) {
+    if (s[i] !== '`') {
+      i++;
+      continue;
+    }
+    const m = run(s, i, '`');
+    if (m === n) return i;
+    i += m;
+  }
+  return -1;
+}
+
+// fenceRun is [character, length] of the fence a line starts with, or null.
+function fenceRun(body) {
+  if (!body || (body[0] !== '`' && body[0] !== '~')) return null;
+  const n = run(body, 0, body[0]);
+  if (n < 3 || (body[0] === '`' && body.slice(n).includes('`'))) return null;
+  return [body[0], n];
+}
+
+const fenceCloses = (body, fc, fn) => {
+  const f = fenceRun(body);
+  return !!f && f[0] === fc && f[1] >= fn && /^[ \t]*$/.test(body.slice(f[1]));
+};
+
+// candidateAt is the name whose "@" is text[at], or ''.
+function candidateAt(text, at) {
+  if (at > 0 && blocks(charBefore(text, at), '_.-/@\\')) return '';
+  let j = at + 1;
+  if (j >= text.length || !isAlnum(text[j])) return '';
+  while (j < text.length && j - at - 1 < MAX_NAME && (isAlnum(text[j]) || text[j] === '-')) j++;
+  if (j < text.length && blocks(charAt(text, j), '_/@')) return '';
+  return text.slice(at + 1, j).replace(/-+$/, '');
+}
+
+// lines calls each(body, pos, kind) for every line: kind is 'fence' for a
+// fence line, 'code' inside a fenced block, '' for text.
+function lines(text, each) {
+  let fc = '';
+  let fn = 0;
+  let pos = 0;
+  for (const body of text.split('\n')) {
+    if (fc) {
+      if (fenceCloses(body, fc, fn)) {
+        fc = '';
+        each(body, pos, 'fence');
+      } else {
+        each(body, pos, 'code');
+      }
+    } else {
+      const f = fenceRun(body);
+      if (f) {
+        [fc, fn] = f;
+        each(body, pos, 'fence');
+      } else {
+        each(body, pos, '');
+      }
+    }
+    pos += body.length + 1;
+  }
+}
+
+// lineParts walks one text line: code spans, candidates, and the rest.
+function lineParts(text, pos, body, onCode, onName, onText) {
+  let i = 0;
+  let from = 0;
+  const flush = (to) => {
+    if (to > from) onText(body.slice(from, to), pos + from);
+  };
+  while (i < body.length) {
+    const c = body[i];
+    if (c === '`') {
+      const n = run(body, i, '`');
+      const end = closingRun(body, i + n, n);
+      if (end >= 0) {
+        flush(i);
+        onCode(body.slice(i + n, end));
+        i = end + n;
+        from = i;
+      } else {
+        i += n;
+      }
+    } else if (c === '@') {
+      const name = candidateAt(text, pos + i);
+      if (name) {
+        flush(i);
+        onName(name);
+        i += 1 + name.length;
+        from = i;
+      } else {
+        i++;
+      }
+    } else {
+      i++;
+    }
+  }
+  flush(body.length);
+}
+
+function rawFirst(s) {
+  if (!s.startsWith('@')) return '';
+  const rest = s.slice(1);
+  let k = 0;
+  for (const c of rest) {
+    if (!(invisible(c) && !SPACE.test(c))) break;
+    k += c.length;
+  }
+  const c = k < rest.length ? charAt(rest, k) : '';
+  if (!c || !/^[\p{L}\p{Nd}]$/u.test(c)) return '';
+  let n = 0;
+  let i = 0;
+  for (const ch of rest) {
+    if (SPACE.test(ch) || n === MAX_NAME + 1) return rest.slice(0, i);
+    n++;
+    i += ch.length;
+  }
+  return rest;
+}
+
+// mentionNames is mention.Names: the candidates in order of first
+// appearance, without duplicates (compared in lower case), and first, what
+// the text starts with when that is a mention or a token the rules refuse.
+export function mentionNames(text) {
+  const t = str(text);
+  let skip = 0;
+  for (const c of t) {
+    if (!invisible(c)) break;
+    skip += c.length;
+  }
+  const names = [];
+  const seen = new Set();
+  let first = '';
+  lines(t, (body, pos, kind) => {
+    if (kind) return;
+    let i = 0;
+    while (i < body.length) {
+      if (body[i] === '`') {
+        const n = run(body, i, '`');
+        const end = closingRun(body, i + n, n);
+        i = end >= 0 ? end + n : i + n;
+      } else if (body[i] === '@') {
+        const name = candidateAt(t, pos + i);
+        if (name) {
+          if (pos + i === skip) first = name;
+          if (!seen.has(name.toLowerCase())) {
+            seen.add(name.toLowerCase());
+            names.push(name);
+          }
+          i += 1 + name.length;
+        } else {
+          i++;
+        }
+      } else {
+        i++;
+      }
+    }
+  });
+  if (!first) first = rawFirst(t.slice(skip));
+  return { names, first };
+}
+
+// segments is text cut into what the page draws: {kind: 'text'|'code'|
+// 'block'|'mention', text}. A mention is a candidate whose name to holds
+// (to: lower-case names); any other candidate stays text. "\@" outside code
+// is shown without its backslash; code is shown as written.
+export function segments(text, to) {
+  const t = str(text);
+  const out = [];
+  const add = (kind, s) => {
+    const last = out[out.length - 1];
+    if (last && last.kind === 'text' && kind === 'text') last.text += s;
+    else if (s || kind === 'code' || kind === 'block') out.push({ kind, text: s });
+  };
+  let block = null;
+  let first = true;
+  lines(t, (body, pos, kind) => {
+    const nl = first ? '' : '\n';
+    first = false;
+    if (kind === 'fence') {
+      if (block === null) {
+        if (nl) add('text', nl);
+        block = [];
+      } else {
+        add('block', block.join('\n'));
+        block = null;
+      }
+      return;
+    }
+    if (kind === 'code') {
+      block.push(body);
+      return;
+    }
+    if (nl) add('text', nl);
+    lineParts(t, pos, body,
+      (code) => add('code', code),
+      (name) => add(to.has(name.toLowerCase()) ? 'mention' : 'text', `@${name}`),
+      (s, at) => add('text', s.replace(/\\(?=@[A-Za-z0-9])/g, (_, k) => (charBefore(t, at + k) === '\\' ? '\\' : ''))));
+  });
+  if (block !== null) add('block', block.join('\n'));
+  // The line breaks either side of a block are the block's own: it is drawn
+  // as a box.
+  for (let i = 1; i < out.length; i++) {
+    if (out[i - 1].kind === 'block' && out[i].kind === 'text' && out[i].text.startsWith('\n')) out[i].text = out[i].text.slice(1);
+    if (out[i].kind === 'block' && out[i - 1].kind === 'text' && out[i - 1].text.endsWith('\n')) out[i - 1].text = out[i - 1].text.slice(0, -1);
+  }
+  return out.filter((s) => s.text || s.kind === 'code' || s.kind === 'block');
+}
+
+// The handle completer: completeAt is {start, prefix} when the text before
+// the cursor ends in "@" and the start of a name where a mention may stand,
+// else null. completions are the room's handles that start with the
+// prefix, in the room's order, at most COMPLETE_MAX.
+const COMPLETE_MAX = 8;
+
+export function completeAt(value, cursor) {
+  const v = str(value);
+  const end = Number.isInteger(cursor) && cursor >= 0 && cursor <= v.length ? cursor : v.length;
+  const m = /@([A-Za-z0-9][A-Za-z0-9-]{0,62})?$/.exec(v.slice(0, end));
+  if (!m) return null;
+  const at = end - m[0].length;
+  if (at > 0 && blocks(charBefore(v, at), '_.-/@\\')) return null;
+  return { start: at, prefix: m[1] || '' };
+}
+
+export function completions(handles, prefix) {
+  const p = str(prefix).toLowerCase();
+  return handles.filter((h) => h.toLowerCase().startsWith(p) && h.toLowerCase() !== p).slice(0, COMPLETE_MAX);
+}
+
+// pickCompletion puts "@handle " in place of what completeAt found.
+export function pickCompletion(value, cursor, at, handle) {
+  const v = str(value);
+  const end = Number.isInteger(cursor) && cursor >= at.start ? cursor : v.length;
+  const head = `${v.slice(0, at.start)}@${handle}`;
+  const tail = v.slice(end);
+  const out = `${head}${/^\s/.test(tail) ? '' : ' '}`;
+  return { value: out + tail, cursor: out.length };
+}
+
+// The prompt for a post the server refused because it starts with a name
+// that is no member here (unknown_mention).
+export function wholeRoomAsk(text) {
+  const first = oneLine(mentionNames(text).first, 64);
+  return first ? `No member is called ${first}. Send to the whole room?` : 'The message starts with a name that is no member here. Send to the whole room?';
+}
+
+// unresolvedNote names what a stored post mentioned that is no member.
+export function unresolvedNote(body) {
+  const names = body && typeof body === 'object' && Array.isArray(body.unresolved) ? body.unresolved.filter((n) => typeof n === 'string').slice(0, 8).map((n) => oneLine(n, 64)).filter(Boolean) : [];
+  if (!names.length) return '';
+  return `No member is called ${names.join(', ')}: ${names.length === 1 ? 'it was' : 'they were'} sent as plain text.`;
+}
+
+// hiddenNote is the line above a room's first message when the server has
+// messages before it the page will never be given: after a key rotation,
+// before the reader joined, or rotated out of the log.
+export function hiddenNote(tier) {
+  return tier === 'operator'
+    ? 'Older messages are hidden: they were signed with a key this instance no longer uses, or are no longer kept.'
+    : 'Older messages are hidden: they were sent before you joined, signed with a key this instance no longer uses, or are no longer kept.';
 }
 
 const SEND_WORDS = {
-  'not-running': 'it is not running',
-  'not-fresh': 'it must restart before it takes messages; ask the manager',
   'key-reused': 'the page sent two messages under one key; press Send again',
-  'not-allowed': 'you may not message this agent',
+  conflict: 'the room changed; press Send again',
+  'not-allowed': 'you may not post in this room',
   'too-long': 'the message is too long',
   'bad-text': 'the message holds an invisible or control character',
   empty: 'the message is empty',
   'bad-key': 'the page sent a malformed message key; reload the page',
   rate: 'you have sent too many messages this hour; wait a while',
-  busy: 'the agent has too many of your messages waiting; try again shortly',
   'bad-request': 'the message was not understood',
   unavailable: 'the chat is unavailable right now',
   origin: 'the request did not come from this page',
@@ -175,7 +704,6 @@ export const LIST_MS = 15000;
 const STATES = new Set(['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']);
 const ACTIVITIES = new Set(['working', 'waiting', 'idle']);
 const LABEL_MAX = 60;
-const UNREAD_MAX = 99;
 
 // agentList is null when body is not a list. A row needs a name and a known
 // access; a duplicate name is dropped; a see-only row keeps only name, role,
@@ -194,21 +722,17 @@ export function agentList(body) {
     const a = { name, role: r.role === 'manager' ? 'manager' : 'worker', access, state, label: oneLine(r.label, LABEL_MAX) };
     if (access === 'message') {
       a.activity = state === 'running' && ACTIVITIES.has(str(r.activity)) ? r.activity : '';
-      // canMessage: the broker holds a chat of this login with the agent.
-      // Only the exact true earns the message box.
-      a.canMessage = r.canMessage === true;
-      a.terminal = str(r.terminal);
       // noFiles: the file exchange is not offered for this agent (spawned).
       if (r.noFiles === true) a.noFiles = true;
-      if (Number.isInteger(r.unread) && r.unread >= 0 && r.unread <= UNREAD_MAX) a.unread = r.unread;
     }
     agents.push(a);
   }
   return {
     login: str(body.login),
-    // Only the exact word earns the operator's links.
+    // handle: the login's own name in rooms ('' for none); To me matches it.
+    handle: NAME.test(str(body.handle)) ? body.handle : '',
+    // Only the exact word earns the operator's view.
     tier: body.tier === 'operator' ? 'operator' : 'contact',
-    console: str(body.console),
     // The server offers it to the operator only, and refuses anyone else.
     newConversation: body.tier === 'operator' && body.newConversation === true,
     agents,
@@ -217,11 +741,6 @@ export function agentList(body) {
     readAloud: !!(body && typeof body === 'object' && body.readAloud === true),
     speech: speechConfig(body),
   };
-}
-
-// The name always comes first, so a label cannot pass for another agent.
-export function rowTitle(a) {
-  return a.label ? `${a.name} · ${a.label}` : a.name;
 }
 
 const CHIP = {
@@ -248,15 +767,14 @@ const NOTE_STARTING = 'starting – your message waits until it runs';
 const NOTE_ASLEEP = 'asleep – your message wakes it';
 const NOTE_OFFLINE = 'the assistant is offline';
 const NOTE_UNKNOWN = 'state unknown – retrying';
-const NOTE_NO_CHAT = 'you cannot message this agent now';
 
-// inputView is what agent a's chat offers: input, note, ask (only when the
-// login may message the manager), wake, viewOnly. The manager is never woken
-// from the page.
+// inputView is what a room of two with agent a offers its person: input,
+// note, ask (only when the login may message the manager), wake. The
+// manager is never woken from the page. a is the agent list's row, or the
+// room's member when the list does not hold it.
 export function inputView(a, canAskManager, tier) {
-  const off = { input: false, note: '', ask: false, wake: false, viewOnly: false };
-  if (!a || a.access !== 'message') return { ...off, viewOnly: true };
-  if (!a.canMessage) return { ...off, note: NOTE_NO_CHAT };
+  const off = { input: false, note: '', ask: false, wake: false };
+  if (!a) return { ...off, note: NOTE_UNKNOWN };
   const manager = a.role === 'manager';
   switch (a.state) {
     case 'running':
@@ -369,91 +887,17 @@ export function newConversationText(status, body, name) {
   return `${name}'s new conversation could not be started (HTTP ${status}).`;
 }
 
-// The operator's read-only view of contact conversations (/lever/api/contacts).
-
-export const CONTACTS_MS = 30000; // the contact list and an open transcript refresh this often
-export const NOT_YET = 'not yet read by the contact';
-
-// access 'see' keeps this list's agent rows off every input.
-export function contactList(body) {
-  if (!body || typeof body !== 'object' || !Array.isArray(body.contacts)) return null;
-  const seen = new Set();
-  const out = [];
-  for (const c of body.contacts) {
-    if (!c || typeof c !== 'object') continue;
-    const login = str(c.login);
-    if (!login || seen.has(login)) continue;
-    seen.add(login);
-    const names = new Set();
-    const agents = [];
-    for (const a of Array.isArray(c.agents) ? c.agents : []) {
-      const name = str(a && a.name);
-      if (!name || names.has(name)) continue;
-      names.add(name);
-      agents.push({ name, label: oneLine(a.label, LABEL_MAX), state: STATES.has(str(a.state)) ? a.state : 'unknown', access: 'see' });
-    }
-    // noFiles: files are on, but not for this contact (files: false).
-    out.push({ login, agents, ...(c.noFiles === true ? { noFiles: true } : {}) });
-  }
-  return out;
-}
-
-// Anything but the contact's own row reads as the agent's. unread: an agent
-// row the contact has not read yet (the answer says read exactly false).
-export function transcriptItems(body) {
-  if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) return [];
-  return body.messages
-    .filter((m) => m && typeof m === 'object' && str(m.id))
-    .map((m) => {
-      const from = m.from === 'contact' ? 'contact' : 'agent';
-      return { id: str(m.id), from, text: str(m.text), time: str(m.createdAt), unread: from === 'agent' && m.read === false, imported: m.imported === true };
-    });
-}
-
-// The operator view's transcript pages by the oldest id it was given.
-export function transcriptCursor(body) {
-  return body && typeof body === 'object' ? str(body.nextCursor) : '';
-}
-
-export const TRANSCRIPT_PAGE = 50; // rows per transcript request
-
-export function transcriptPath(login, name, cursor) {
-  const q = new URLSearchParams({ limit: String(TRANSCRIPT_PAGE) });
-  if (cursor) q.set('before', cursor);
-  return `/lever/api/contacts/${encodeURIComponent(login)}/agents/${encodeURIComponent(name)}/messages?${q}`;
-}
-
-export function viewFilesPath(login, name) {
-  return `/lever/api/contacts/${encodeURIComponent(login)}/agents/${encodeURIComponent(name)}/files`;
-}
-
-export function transcriptWho(m, login, name) {
-  return m.from === 'contact' ? login : name;
-}
-
-// A row's mark changes too: the contact reads an agent row later.
-export function mergeRows(map, items) {
-  let changed = false;
-  for (const m of items) {
-    const old = map.get(m.id);
-    if (!old || old.text !== m.text || old.unread !== m.unread || old.imported !== m.imported) {
-      map.set(m.id, m);
-      changed = true;
-    }
-  }
-  return changed;
-}
-
-export function viewErrorText(status, body) {
-  const word = body && typeof body === 'object' ? str(body.error) : '';
-  if (word === 'not-allowed') return 'this chat is not yours to read';
-  return errorText(status, body);
-}
-
-// hashAgent is the #agent=<name> a notification opened, if a config name, else ''.
+// hashAgent is the #agent=<name> a notification or a /lever/go link opened,
+// if a config name, else ''.
 export function hashAgent(hash) {
   const m = typeof hash === 'string' ? /^#agent=([a-z0-9][a-z0-9-]{0,62})$/.exec(hash) : null;
   return m ? m[1] : '';
+}
+
+// hashRoom is the #room=<id> a notification opened, if a room id, else ''.
+export function hashRoom(hash) {
+  const m = typeof hash === 'string' ? /^#room=(.+)$/.exec(hash) : null;
+  return m && ROOM_ID.test(m[1]) ? m[1] : '';
 }
 
 // pushKeyBytes is the 65-byte uncompressed P-256 point, else null.
@@ -779,50 +1223,6 @@ export function pickVoice(voices, savedURI, lang) {
     local[0];
 }
 
-// Recent activity (POST /lever/api/agents/<name>/activity): the last lines of
-// an agent's terminal pane, the operator's only. The proxy cleans the text;
-// the page cleans it again and writes it as text.
-export const ACTIVITY_MAX = 64 * 1024;
-
-export function activityPath(name) {
-  return `/lever/api/agents/${encodeURIComponent(str(name))}/activity`;
-}
-
-// activityOffered: an operator, an agent it messages, with a hub record.
-export function activityOffered(list, a) {
-  return !!(list && list.tier === 'operator' && a && a.access === 'message' && a.state !== 'no-record');
-}
-
-// activityText is {text, truncated}, or null when body is not an answer.
-// Control and format characters go (a tab and a line break stay), and the text
-// keeps its last ACTIVITY_MAX characters.
-export function activityText(body) {
-  if (!body || typeof body !== 'object' || typeof body.text !== 'string') return null;
-  let text = body.text.replace(/\r/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb\p{Cf}]/gu, '');
-  let truncated = body.truncated === true;
-  if (text.length > ACTIVITY_MAX) {
-    text = text.slice(text.length - ACTIVITY_MAX);
-    // Never start on the second half of a surrogate pair.
-    if (/^[\udc00-\udfff]/.test(text)) text = text.slice(1);
-    truncated = true;
-  }
-  return { text, truncated };
-}
-
-const ACTIVITY_WORDS = {
-  'not-allowed': 'this login may not read the terminal',
-  'rate-limited': 'it was read a moment ago; try again in a few seconds',
-  'too-large': 'the terminal holds too much to show; open the Terminal',
-  'hub-refused': 'the hub refused the read',
-  unavailable: 'the terminal cannot be read right now',
-  origin: 'the request did not come from this page',
-};
-
-export function activityErrorText(status, body, name) {
-  const word = body && typeof body === 'object' ? str(body.error) : '';
-  if (word === 'not-running') return `${name} is not running (${chipText({ state: str(body.state) })})`;
-  return Object.hasOwn(ACTIVITY_WORDS, word) ? ACTIVITY_WORDS[word] : errorText(status, body);
-}
 
 // The thinking dots: an empty bubble on the agent's side while a reply is
 // likely on its way. The last message shown must be the user's own and
@@ -840,7 +1240,7 @@ export function thinkingShown(ordered, activity, pending) {
     const kind = classify(m);
     if (kind !== 'mine' && kind !== 'agent') continue;
     last = kind;
-    failed = kind === 'mine' && m.delivery === 'failed';
+    failed = kind === 'mine' && Object.values(m.states).some((st) => st === 'failed' || st === 'expired' || st === 'skipped');
   }
   return last === 'mine' && !failed && (activity === 'working' || !!pending);
 }

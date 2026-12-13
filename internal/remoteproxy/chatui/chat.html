@@ -23,36 +23,39 @@
 <section id="pane-list" class="pane">
   <header>
     <div class="who">
-      <h1>Agents</h1>
+      <h1>Rooms</h1>
+      <p id="whoami" class="state"></p>
     </div>
     <nav>
       <button id="push" type="button" hidden></button>
-      <a id="console" hidden>Console</a>
     </nav>
   </header>
   <main class="listscroll">
     <p id="listnote" class="notice" hidden></p>
     <p id="pushnote" class="notice" hidden></p>
-    <ul id="agents" class="agents"></ul>
-    <h2 id="contacts-title" class="section" hidden>Contacts</h2>
-    <ul id="contacts" class="agents" hidden></ul>
+    <p id="contactnote" class="youare" hidden></p>
+    <ul id="rooms" class="rooms" aria-label="Rooms"></ul>
+    <div id="listslot" class="listslot"></div>
+    <h2 id="others-title" class="section" hidden>Other rooms</h2>
+    <ul id="others" class="rooms" aria-labelledby="others-title" hidden></ul>
+    <h2 id="members-title" class="section" hidden></h2>
+    <ul id="members" class="members" aria-labelledby="members-title" hidden></ul>
   </main>
 </section>
 <section id="pane-chat" class="pane">
   <header>
-    <button id="back" class="iconbtn" type="button" aria-label="Back to the agent list" title="Back to the agent list"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 18l-6-6 6-6"/></svg></button>
+    <button id="back" class="iconbtn" type="button" aria-label="Back to the room list" title="Back to the room list"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 18l-6-6 6-6"/></svg></button>
     <div class="who">
-      <h1><span id="agent">Chat</span> <span id="label" class="label" hidden></span></h1>
+      <h1><span id="room">Chat</span> <span id="label" class="label" hidden></span></h1>
       <p id="state" class="state"></p>
+      <p id="memberline" class="state" hidden></p>
     </div>
+    <div id="roomslot" class="roomslot"></div>
     <button id="more" class="iconbtn" type="button" aria-label="More" title="More" aria-controls="tools" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5.5h.01"/><path d="M12 12h.01"/><path d="M12 18.5h.01"/></svg></button>
     <nav id="tools" class="tools" aria-label="Chat actions">
-      <button id="refresh" class="iconbtn" type="button" aria-label="Refresh" title="Refresh" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><path d="M20 3.5v5h-5"/></svg></button>
       <button id="newconv" class="iconbtn" type="button" aria-label="New conversation" title="New conversation" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 14.5a2 2 0 0 1-2 2H8l-4 4v-14a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/><path d="M12 7.5v6M9 10.5h6"/></svg></button>
-      <button id="activity" class="iconbtn" type="button" aria-label="Recent activity" title="Recent activity" aria-controls="activitypanel" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></button>
       <button id="files" class="iconbtn" type="button" aria-label="Files" title="Files" aria-controls="filespanel" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg></button>
       <button id="settings" class="iconbtn" type="button" aria-label="Settings" title="Settings" aria-controls="settingspanel" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><path d="M15 4v4M9 10v4M17 16v4"/></svg></button>
-      <a id="terminal" class="iconbtn" aria-label="Terminal" title="Terminal" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 17l5-5-5-5"/><path d="M12.5 18h7"/></svg></a>
     </nav>
     <div id="settingspanel" class="settings" role="group" aria-label="Settings on this device" hidden>
       <div id="readvoicerow" class="setrow" hidden><label for="readvoice">Read-aloud voice</label><select id="readvoice"></select></div>
@@ -60,30 +63,32 @@
       <div id="autoreadrow" class="setrow check" hidden><input id="autoread" type="checkbox" aria-describedby="autoreadhelp"><label for="autoread">Read new replies aloud</label><p id="autoreadhelp" class="help">Only replies that arrive while this chat is open, after your first tap on the page. A locked phone or a background tab may not play them.</p></div>
     </div>
   </header>
-  <section id="activitypanel" class="activity" aria-label="Recent activity" hidden>
-    <div class="activityhead"><h2>Recent activity</h2><span id="activitywhen" class="activitywhen"></span><button id="activityreload" type="button">Read again</button></div>
-    <p id="activitynote" class="activitynote" role="status" hidden></p>
-    <pre id="activitytext" class="activitytext" tabindex="0" aria-label="The last lines of the agent's terminal" hidden></pre>
-  </section>
+  <div id="roombar" class="roombar" hidden>
+    <p id="rule" class="rule"></p>
+    <div id="filter" class="filter" role="group" aria-label="Show" hidden><button id="showall" type="button" aria-pressed="true">All</button><button id="showme" type="button" aria-pressed="false">To me</button></div>
+  </div>
+  <p id="contactmark" class="contactmark" hidden></p>
   <main id="scroll">
     <button id="older" type="button" hidden>Load earlier messages</button>
-    <p id="notice" class="notice">Choose an agent from the list.</p>
-    <p id="viewonly" class="notice" hidden>View only: you can see this agent and its state, not its messages.</p>
-    <p id="readonly" class="notice" hidden>Read only: this contact's conversation with the agent. Messages marked "not shown to the contact" are hidden from them; "not yet read by the contact" is a message they will see when they next read this conversation.</p>
+    <p id="hiddennote" class="notice" hidden></p>
+    <p id="notice" class="notice">Choose a room from the list.</p>
+    <p id="readonly" class="notice" hidden>You are not in this room: you can read it, not post in it.</p>
     <section id="filespanel" class="filespanel" hidden aria-label="Files"><p id="filesnote" class="notice" hidden></p><ul id="filelist" class="filelist"></ul></section>
     <div id="list" role="log" aria-live="polite"></div>
   </main>
+  <p id="error" class="error" role="alert" hidden></p>
   <form id="composer" hidden>
-    <p id="error" class="error" role="alert" hidden></p>
     <p id="note" class="note" hidden></p>
     <p id="upload" class="note" role="status" hidden></p>
     <p id="voice" class="note" role="status" hidden></p>
     <p id="readhint" class="note" role="status" hidden>Tap anywhere on the page to let new replies be read aloud.</p>
+    <p id="composemark" class="note contactmark" hidden></p>
+    <ul id="complete" class="complete" role="listbox" aria-label="Members to mention" hidden></ul>
     <button id="ask" class="ask" type="button" hidden></button>
     <div class="row">
       <button id="attach" type="button" aria-label="Attach a file" hidden>📎</button><input id="file" type="file" hidden>
       <button id="mic" type="button" aria-label="Dictate: tap to record, tap again to stop" hidden>🎤</button>
-      <textarea id="text" rows="1" placeholder="Message" aria-label="Message" disabled></textarea>
+      <textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-autocomplete="list" aria-controls="complete" disabled></textarea>
       <button id="send" type="submit" disabled>Send</button>
     </div>
   </form>

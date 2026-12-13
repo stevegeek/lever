@@ -179,8 +179,8 @@ test('a phone folds the chat actions into the More menu', () => {
 test('the chat header controls are named icons', () => {
   const html = readFileSync(new URL('./chat.html', import.meta.url), 'utf8');
   const header = /<section id="pane-chat"[\s\S]*?<header>([\s\S]*?)<\/header>/.exec(html)[1];
-  for (const [id, tag, name] of [['back', 'button', 'Back to the agent list'], ['refresh', 'button', 'Refresh'], ['newconv', 'button', 'New conversation'],
-    ['activity', 'button', 'Recent activity'], ['files', 'button', 'Files'], ['settings', 'button', 'Settings'], ['terminal', 'a', 'Terminal']]) {
+  for (const [id, tag, name] of [['back', 'button', 'Back to the room list'], ['newconv', 'button', 'New conversation'],
+    ['files', 'button', 'Files'], ['settings', 'button', 'Settings']]) {
     const m = new RegExp(`<${tag} id="${id}"([^>]*)>([\\s\\S]*?)</${tag}>`).exec(header);
     assert.ok(m, id);
     assert.match(m[1], new RegExp(`aria-label="${name}"`), `${id} aria-label`);
@@ -189,7 +189,6 @@ test('the chat header controls are named icons', () => {
     assert.match(m[2], /^<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">(<path d="[^"<>]+"\/>)+<\/svg>$/, `${id}: one hidden icon, no text`);
   }
   assert.match(header, /<button id="files"[^>]*aria-controls="filespanel" aria-expanded="false"/);
-  assert.match(header, /<button id="activity"[^>]*aria-controls="activitypanel" aria-expanded="false"/);
   assert.match(header, /<button id="settings"[^>]*aria-controls="settingspanel" aria-expanded="false"/);
   assert.match(header, /<button id="more" class="iconbtn" type="button" aria-label="More" title="More" aria-controls="tools" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">(<path d="[^"<>]+"\/>)+<\/svg><\/button>\n {4}<nav id="tools" class="tools"/,
     'More, hidden at first, comes just before the menu it opens');

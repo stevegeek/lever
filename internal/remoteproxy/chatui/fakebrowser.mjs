@@ -76,11 +76,17 @@ export async function load(hub, opts = {}) {
   doc.getElementById = (id) => (env.els[id] ||= new FakeNode(id));
   doc.createElement = (tag) => new FakeNode(tag);
   doc.createDocumentFragment = () => new FakeNode('#fragment');
+  doc.createTextNode = (t) => Object.assign(new FakeNode('#text'), { text: String(t) });
+  // The page's "lever:room" events, by detail.
+  env.roomEvents = [];
+  doc.dispatchEvent = (ev) => env.roomEvents.push({ type: ev.type, detail: ev.detail });
   doc.visibilityState = 'visible';
   doc.title = '';
   doc.body = new FakeNode('body');
   // The state chat.html starts in.
-  for (const id of ['older', 'error', 'terminal', 'console', 'composer', 'ask', 'viewonly', 'listnote', 'note', 'label', 'contacts', 'contacts-title', 'refresh', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload', 'newconv', 'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'activity', 'activitypanel', 'activitynote', 'activitytext']) doc.getElementById(id).hidden = true;
+  for (const id of ['older', 'error', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload', 'newconv',
+    'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'memberline', 'roombar',
+    'filter', 'contactmark', 'composemark', 'complete', 'hiddennote']) doc.getElementById(id).hidden = true;
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
   globalThis.document = doc;
@@ -481,22 +487,21 @@ export async function load(hub, opts = {}) {
     await env.runTimers();
   };
   env.rows = () => env.els.list.children.map((r) => `${r.className}: ${r.children.map((c) => c.textContent).join(' / ')}`);
-  // agentRows: each list row as "title | chip | badge[ | view only]".
-  env.agentRows = () => env.els.agents.children.map((li) => li.children[0].children.map((c) => c.textContent).join(' | '));
-  // contactRows: each contact row as its login, then its open agents
-  // as "  title | chip".
-  env.contactRows = () => env.els.contacts.children.flatMap((li) => [
-    li.children[0].children.map((c) => c.textContent).join(' | '),
-    ...(li.children[1] ? li.children[1].children.map((a) => `  ${a.children[0].children.map((c) => c.textContent).join(' | ')}`) : []),
-  ]);
-  env.clickContact = async (i) => {
-    env.els.contacts.children[i].children[0].dispatch('click');
+  // roomRows: each row of a room list (rooms, or others) as
+  // "title | badge | preview | chip, chip", a chip as "[state] name".
+  const chip = (c) => (c.children[0] && c.children[0].tag === 'span' ? `[${c.children[0].className.replace('mdot st-', '')}] ` : '') + c.textContent;
+  env.roomRows = (list = 'rooms') => env.els[list].children.map((li) => {
+    const [head, prev, chips] = li.children[0].children;
+    return [head.children[0].textContent, head.children[1].textContent, prev.textContent, chips.children.map(chip).join(', ')].join(' | ');
+  });
+  // clickRoom opens the row whose title starts with title.
+  env.clickRoom = async (title, list = 'rooms') => {
+    const li = env.els[list].children.find((x) => x.children[0].children[0].children[0].textContent.startsWith(title));
+    if (!li) throw new Error(`no room row ${title}`);
+    li.children[0].dispatch('click');
     await tick(5);
   };
-  env.clickContactAgent = async (i, j) => {
-    env.els.contacts.children[i].children[1].children[j].children[0].dispatch('click');
-    await tick(5);
-  };
+  env.memberRows = () => env.els.members.children.map((li) => chip(li.children[0]));
   env.count = (method, prefix) => env.calls.filter((c) => c.method === method && c.path.startsWith(prefix)).length;
   await import(`./chat.js?load=${++loads}`);
   await tick(5);

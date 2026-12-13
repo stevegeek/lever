@@ -400,12 +400,13 @@ func TestLifecycleInfo(t *testing.T) {
 		if agent == "w2" {
 			return AgentInfo{}, &WakeError{Status: http.StatusForbidden, Err: errors.New("x")}
 		}
-		return AgentInfo{Name: agent, Role: "worker", State: "running", Doing: "<img src=x>", Network: "closed"}, nil
+		return AgentInfo{Name: agent, Role: "worker", State: "running", Doing: "<img src=x>", Network: "closed", StartedBy: "op", FolderWritable: true}, nil
 	}
 	h := newTestHandler(cfg)
 	rw := chatDo(h, chatOp, "GET", "/lever/api/agents/w1/info")
 	if rw.Code != http.StatusOK || !strings.HasPrefix(rw.Header().Get("Content-Type"), "application/json") ||
-		!strings.Contains(rw.Body.String(), `"doing":"\u003cimg src=x\u003e"`) || !strings.Contains(rw.Body.String(), `"rooms":[]`) || !strings.Contains(rw.Body.String(), `"network":"closed"`) {
+		!strings.Contains(rw.Body.String(), `"doing":"\u003cimg src=x\u003e"`) || !strings.Contains(rw.Body.String(), `"rooms":[]`) || !strings.Contains(rw.Body.String(), `"network":"closed"`) ||
+		!strings.Contains(rw.Body.String(), `"startedBy":"op"`) || !strings.Contains(rw.Body.String(), `"folderWritable":true`) || strings.Contains(rw.Body.String(), "_") {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
 	for _, tc := range []struct{ login, agent string }{{"c@x", "w1"}, {chatOp, "ghost"}, {chatOp, "w2"}} {

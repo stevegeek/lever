@@ -51,10 +51,12 @@ var stageRoutes = []string{
 	"POST /lever/api/agents/{agent}/status",
 }
 
-// bigBodyRows are the only rows whose JSON body may exceed defaultWriteBody:
-// a chat post (4.1's second exception, chatPostLimit).
-var bigBodyRows = []string{
-	"POST /lever/api/rooms/{room}/messages",
+// bigBodyRows are the only rows whose JSON body may exceed defaultWriteBody,
+// with their caps: a chat post (4.1's second exception, chatPostLimit) and
+// a start, whose task may be 96 KiB (4.8, spawnBodyLimit).
+var bigBodyRows = map[string]int64{
+	"POST /lever/api/rooms/{room}/messages": chatPostLimit,
+	"POST /lever/api/agents":                spawnBodyLimit,
 }
 
 // TestRouteTable: every row has an action, every action a rule, and every
@@ -116,13 +118,12 @@ func TestRouteTable(t *testing.T) {
 		default:
 			t.Errorf("%s: method %s", key, row.method)
 		}
-		switch {
-		case slices.Contains(bigBodyRows, key):
-			if row.maxBody != chatPostLimit {
-				t.Errorf("%s: body cap %d, want %d", key, row.maxBody, chatPostLimit)
+		if want, ok := bigBodyRows[key]; ok {
+			if row.maxBody != want {
+				t.Errorf("%s: body cap %d, want %d", key, row.maxBody, want)
 			}
-		case row.maxBody != 0:
-			t.Errorf("%s: body cap %d; only a chat post may exceed %d", key, row.maxBody, defaultWriteBody)
+		} else if row.maxBody != 0 {
+			t.Errorf("%s: body cap %d; only a chat post and a start may exceed %d", key, row.maxBody, defaultWriteBody)
 		}
 		// A contact's listed-agent action is decided on the path's agent.
 		if actionRules[row.act].listedAgent && !strings.Contains(row.pattern, "/{agent}") {
@@ -318,7 +319,7 @@ func TestContactRefusedOperatorRoutes(t *testing.T) {
 	g := openGate(t, cfg)
 	n := 0
 	for _, row := range g.routes.rows {
-		if !slices.Contains(operatorOnly, row.act) && !row.manager {
+		if !slices.Contains(operatorOnly, row.act) {
 			continue
 		}
 		n++
@@ -448,17 +449,6 @@ func TestAuthorize(t *testing.T) {
 	for _, a := range allActions {
 		if g.authorize(chatOp, a, "") || g.authorize("", a, "") {
 			t.Errorf("empty list authorizes %q", a)
-		}
-	}
-}
-
-// The manager's new conversation is a lifecycle action on the manager.
-func TestNewConversationIsTheManagersLifecycle(t *testing.T) {
-	for _, row := range routeRows() {
-		if row.pattern == newConvPath || row.pattern == newConvStatusPath {
-			if row.act != ActLifecycle || !row.manager {
-				t.Errorf("%s: action %q manager %v", row.pattern, row.act, row.manager)
-			}
 		}
 	}
 }

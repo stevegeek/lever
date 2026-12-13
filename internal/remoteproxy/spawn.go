@@ -30,6 +30,11 @@ type TemplateMemory struct {
 	Bytes int64  `json:"bytes"`
 }
 
+// spawnBodyLimit bounds POST /lever/api/agents: a task of
+// agentrt.MaxTaskBytes (96 KiB) and the rest of the body, as JSON escapes
+// them, fit; the broker checks the task's own cap.
+const spawnBodyLimit = 128 << 10
+
 // SpawnBody is the page's body of POST /lever/api/agents: everything the
 // page may choose. Grants and the creator are not among them.
 type SpawnBody struct {

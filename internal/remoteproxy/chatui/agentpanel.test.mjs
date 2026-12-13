@@ -44,12 +44,12 @@ test('sseParser: an event past the buffer cap drops the stream', () => {
   assert.equal(q.push(`data: ${'x'.repeat(LIVE_BUFFER_MAX / 2 + 1)}\ndata: ${'x'.repeat(LIVE_BUFFER_MAX / 2)}\n`), false, 'counted over the data lines too');
 });
 
-test('liveFrame and its note: too_large carries no text; stale and too_large grey out; truncated says so', () => {
+test('liveFrame and its note: tooLarge carries no text; stale and tooLarge grey out; truncated says so', () => {
   assert.equal(liveFrame('not json'), null);
   assert.equal(liveFrame('7'), null);
   const f = liveFrame(JSON.stringify({ text: 'a\nb', truncated: false, at: '2026-12-13T10:00:00Z' }));
   assert.deepEqual(f, { text: 'a\nb', truncated: false, tooLarge: false, stale: false, at: Date.parse('2026-12-13T10:00:00Z') });
-  assert.equal(liveFrame(JSON.stringify({ text: 'kept?', too_large: true })).text, '', 'too large: no text');
+  assert.equal(liveFrame(JSON.stringify({ text: 'kept?', tooLarge: true })).text, '', 'too large: no text');
   assert.equal(liveFrame(JSON.stringify({ text: 'x'.repeat(100000) })).text.length, 64 * 1024);
   assert.equal(liveFrame(JSON.stringify({ text: 7, at: 'soon' })).text, '');
   assert.deepEqual(liveFrameNote({ tooLarge: true }), { note: 'The pane is too large to show. The text here is older.', grey: true });
@@ -148,9 +148,9 @@ test('outcome: ok, failed, lost, and running', () => {
 
 const NOW = Date.parse('2026-12-13T10:00:00Z');
 const INFO = {
-  name: 'ci-fixer', role: 'spawned', template: 'ci', started_by: 'manager', created: '2026-12-13T08:13:00Z', state: 'running', activity: 'working',
-  activity_since: '2026-12-13T09:15:00Z', doing: 'running the chaos test', model: 'claude-opus-4-1', context_tokens: 90000, context_window: 200000,
-  today_tokens: 1234567, up_since: '2026-12-13T08:58:00Z', restarts: 0, rooms: ['core', 'ops'], folder: 'lever', folder_writable: true, network: 'closed',
+  name: 'ci-fixer', role: 'spawned', template: 'ci', startedBy: 'manager', created: '2026-12-13T08:13:00Z', state: 'running', activity: 'working',
+  activitySince: '2026-12-13T09:15:00Z', doing: 'running the chaos test', model: 'claude-opus-4-1', contextTokens: 90000, contextWindow: 200000,
+  todayTokens: 1234567, upSince: '2026-12-13T08:58:00Z', restarts: 0, rooms: ['core', 'ops'], folder: 'lever', folderWritable: true, network: 'closed',
 };
 
 test('infoRows: the facts, as text, each absent one a dash', () => {
@@ -167,13 +167,13 @@ test('infoRows: the facts, as text, each absent one a dash', () => {
   assert.equal(rows.Rooms, '# core, # ops');
   assert.equal(rows.Folder, 'lever (read-write)');
   assert.equal(rows.Network, 'closed, allow-list only');
-  const bare = Object.fromEntries(infoRows({ name: 'w', role: 'worker', state: 'suspended', rooms: [], context_tokens: 5, folder: 'x' }, NOW));
+  const bare = Object.fromEntries(infoRows({ name: 'w', role: 'worker', state: 'suspended', rooms: [], contextTokens: 5, folder: 'x' }, NOW));
   for (const k of ['Doing', 'Model', 'Context used', 'Tokens today', 'Up for', 'Template', 'Started by', 'Rooms', 'Network']) assert.equal(bare[k], DASH, k);
   assert.equal(bare.State, 'suspended');
   assert.equal(bare.Folder, 'x (read-only)');
   assert.equal(Object.fromEntries(infoRows({ restarts: 2 }, NOW))['Up for'], `${DASH}, 2 restarts`);
-  assert.equal(Object.fromEntries(infoRows({ restarts: 1, up_since: '2026-12-13T09:59:30Z' }, NOW))['Up for'], 'less than a minute, 1 restart');
-  assert.equal(Object.fromEntries(infoRows({ context_tokens: -3, context_window: 0, today_tokens: 'many' }, NOW))['Context used'], DASH);
+  assert.equal(Object.fromEntries(infoRows({ restarts: 1, upSince: '2026-12-13T09:59:30Z' }, NOW))['Up for'], 'less than a minute, 1 restart');
+  assert.equal(Object.fromEntries(infoRows({ contextTokens: -3, contextWindow: 0, todayTokens: 'many' }, NOW))['Context used'], DASH);
   const evil = Object.fromEntries(infoRows({ doing: 'a\u202eb\nc<script>', network: 'weird\u0000word' }, NOW));
   assert.equal(evil.Doing, 'a b c<script>', 'one line: controls and format characters go; the rest is text');
   assert.equal(evil.Network, 'weird word');
@@ -302,7 +302,7 @@ test('the live panel follows the open room\'s agent and shows each capture as te
   assert.equal(liveCalls(env).at(-1), '/lever/api/agents/w1/live');
 });
 
-test('stale and too_large grey the text out; truncated says lines were cut', async () => {
+test('stale and tooLarge grey the text out; truncated says lines were cut', async () => {
   const hub = hubWith();
   const env = await open(hub);
   const s = hub.streams[0];
@@ -316,7 +316,7 @@ test('stale and too_large grey the text out; truncated says lines were cut', asy
   await tick(5);
   assert.equal(env.els.livetext.className, 'livetext');
   assert.equal(env.els.livenote.hidden, true);
-  s.push(pane('', { too_large: true }));
+  s.push(pane('', { tooLarge: true }));
   await tick(5);
   assert.equal(env.els.livetext.textContent, 'two', 'the older text stays');
   assert.equal(env.els.livetext.className, 'livetext grey');
@@ -617,7 +617,7 @@ test('a panel that loads after the lists were read asks for them, and shows at o
   assert.deepEqual(liveCalls(env), []);
   await import('./agentpanel.js?late=1');
   await tick(5);
-  assert.ok(env.roomEvents.some((e) => e.type === 'lever:ask'));
+  assert.ok(env.roomEvents.some((e) => e.type === 'lever:room-request'));
   assert.equal(env.els.live.hidden, false);
   assert.deepEqual(liveCalls(env), ['/lever/api/agents/boss/live']);
 });
@@ -634,7 +634,7 @@ test('a finished press asks chat.js to read the lists again', async () => {
   const env = await open(hub, { store: { 'lever-chat-open': ROOM.w1 } });
   const before = env.count('GET', '/lever/api/agents');
   await click(env.els['live-restart']);
-  assert.ok(env.roomEvents.some((e) => e.type === 'lever:refresh'));
+  assert.ok(env.roomEvents.some((e) => e.type === 'lever:reload'));
   await env.runTimers(2000);
   assert.ok(env.count('GET', '/lever/api/agents') > before, 'the list is read again');
 });

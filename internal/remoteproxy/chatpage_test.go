@@ -404,10 +404,9 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\('aria-activedescendant', `: 1,
 		`setAttribute\('href', `:                  1,
 		`setAttribute\('download', `:              1,
-		`dispatchEvent\(`:                         3,
-		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`:                                                                                        1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:agents', \{ detail: \{ tier: roster\.tier, newConversation: roster\.newConversation === true, agents \} \}\)\)`: 1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:who', \{ detail: \{ login: roster\.login, tier: roster\.tier \} \}\)\)`:                                         1,
+		`dispatchEvent\(`:                         2,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`:                                                                                                              1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:agents', \{ detail: \{ login: roster\.login, tier: roster\.tier, newConversation: roster\.newConversation === true, agents \} \}\)\)`: 1,
 		`new XMLHttpRequest\(`: 1,
 		`\.\s*open\s*\(`:       1,
 		`\bfetch\(`:            2,
@@ -462,8 +461,8 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`const p = terminalPath\(name\)`: 1,
 		"return NAME\\.test\\(str\\(name\\)\\) \\? `/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}` : '';": 1,
 		`dispatchEvent\(`: 2,
-		`document\.dispatchEvent\(new CustomEvent\('lever:ask'\)\)`:     1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:refresh'\)\)`: 1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`: 1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:       1,
 		`\bfetch\(`: 2,
 		`fetch\(path, \{ credentials: 'same-origin', redirect: 'manual'`:                          1,
 		`fetch\(agentPath\(me\.name, 'live'\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
@@ -479,7 +478,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	// roomadmin.js, the room and agent dialogs: plain elements with text
 	// only, fixed lever routes only, two attributes that carry no network
 	// text but the broker's checked names (aria-label on a member's button),
-	// one event back to chat.js.
+	// one event back to chat.js (lever:open-room, or lever:reload).
 	adm, err := chatUI.ReadFile("chatui/roomadmin.js")
 	if err != nil {
 		t.Fatal(err)
@@ -496,17 +495,18 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\('aria-describedby', hint\.id\)`: 1,
 		`setAttribute\('aria-label', isMe\(m\)`:        1,
 		`dispatchEvent\(`:                              1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:open', \{ detail \}\)\)`: 1,
-		`innerText|outerText|\.html\b`:                                             0,
-		`'/lever/api/[^']*'`:                                                       5, // each named below
-		`'/lever/api/rooms'`:                                                       1,
-		`'/lever/api/rooms/candidates'`:                                            2,
-		`'/lever/api/templates'`:                                                   1,
-		`'/lever/api/agents'`:                                                      1,
-		"`\\$\\{roomPath\\(":                                                       3, // members, members/remove, and the members add after a start
-		`roomPath\(r\.id\), \{ method: 'DELETE' \}`:                                1,
-		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`:        0,
-		`localStorage|sessionStorage|document\.cookie`:                             0,
+		`document\.dispatchEvent\(new CustomEvent\(name, \{ detail \}\)\)`:      1,
+		`detail\.room \|\| detail\.agent \? 'lever:open-room' : 'lever:reload'`: 1,
+		`innerText|outerText|\.html\b`:                                          0,
+		`'/lever/api/[^']*'`:                                                    5, // each named below
+		`'/lever/api/rooms'`:                                                    1,
+		`'/lever/api/rooms/candidates'`:                                         2,
+		`'/lever/api/templates'`:                                                1,
+		`'/lever/api/agents'`:                                                   1,
+		"`\\$\\{roomPath\\(":                                                    3, // members, members/remove, and the members add after a start
+		`roomPath\(r\.id\), \{ method: 'DELETE' \}`:                             1,
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`:     0,
+		`localStorage|sessionStorage|document\.cookie`:                          0,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(adm, -1)); got != want {
 			t.Errorf("roomadmin.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)

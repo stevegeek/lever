@@ -34,8 +34,8 @@ const agents = { login: 'op@x', handle: 'op', tier: 'operator', newConversation:
 ] };
 const rooms = { rooms: [{ id: ROOM, name: 'direct', kind: 'dm', canPost: true,
   members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }] }] };
-const info = { name: 'w1', role: 'worker', state: 'running', activity: 'working', model: 'sonnet', context_tokens: 50000, context_window: 200000,
-  today_tokens: 12345, rooms: ['core'], folder: 'lever', folder_writable: true, network: 'closed' };
+const info = { name: 'w1', role: 'worker', state: 'running', activity: 'working', model: 'sonnet', contextTokens: 50000, contextWindow: 200000,
+  todayTokens: 12345, rooms: ['core'], folder: 'lever', folderWritable: true, network: 'closed' };
 const paneText = '<b>not markup</b>\n● Bash(make test)\n  ⎿ PASS';
 
 const browser = await chromium.launch({ executablePath: chrome, headless: true });
@@ -101,7 +101,7 @@ const box = (page, sel) => page.evaluate((s) => {
   check('the terminal link', (await page.getAttribute('#liveterm', 'href')) === '/lever/terminal/w1' && (await page.isVisible('#liveterm')));
   check('the manager has no Stop; a worker has', (await page.isVisible('#live-stop')));
   // The info modal from the message's name.
-  await page.click('#list .meta .from');
+  await page.click('#list .meta [data-agent]');
   check('the info modal opens from a message', await until(() => page.evaluate(() => document.getElementById('agentinfo').open)));
   check('it shows the facts', await until(async () => (await page.textContent('#infofacts')).includes('25% (50,000 of 200,000 tokens)')), await page.textContent('#infofacts'));
   check('the modal\'s terminal link', (await page.getAttribute('#infoterm', 'href')) === '/lever/terminal/w1');

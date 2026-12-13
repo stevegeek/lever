@@ -673,6 +673,8 @@ func TestRoomBookMemberCap(t *testing.T) {
 func TestRoomRoutesWithoutChat(t *testing.T) {
 	f, _ := bookBroker(t)
 	cr := f.create(t, opLogin, "plans", nil, nil, false)
+	// The start's sweep reads these fields: let it end before the swap.
+	f.b.sweepJob.Wait()
 	id := f.b.chatID
 	f.b.chatID = nil
 	t.Cleanup(func() { f.b.chatID = id })

@@ -403,6 +403,8 @@ func TestPageVerbSystemLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The start's sweep reads these fields: let it end before the swap.
+	b.sweepJob.Wait()
 	b.rooms = tbl
 	if r := pageCall(t, b, PageStop, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK {
 		t.Fatalf("%+v", r)

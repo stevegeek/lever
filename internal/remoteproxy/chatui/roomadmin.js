@@ -17,9 +17,11 @@
 // or a name only as an encoded path segment or in a JSON body. A test in the
 // proxy package enforces this.
 //
-// The page's other scripts: chat.js says who is signed in (lever:who) and
-// which room is open, in lever:room; this script asks it to read the lists
-// again and open a room (lever:open).
+// The page's other scripts (the hooks are listed at the top of chat.js):
+// chat.js says who is signed in (lever:agents, lever:room) and which room
+// is open, in lever:room; this script asks it to show a room (lever:open-room,
+// by room id or by the agent of a room of two) or to read the lists again
+// (lever:reload).
 
 import { ROOM_ID, errorText, oneLine, roomPath } from './chatcore.js';
 
@@ -27,9 +29,11 @@ const REQUEST_MS = 60000; // as chat.js: longer than the proxy's wait for the br
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/; // a room, agent or template name
 const TOKEN = /^[\w.:-]{1,512}$/;
 const CONFIRM_MAX = 20000; // the broker's question, shown whole up to this (64 members' names fit)
-// The proxy takes a JSON body of at most 64 KiB, so the whole start
-// request, its task as JSON escapes it, must fit; the broker checks again.
-const BODY_MAX = 64 << 10;
+// A task is at most 96 KiB (plan 4.8, the broker's cap), and the proxy
+// takes a start's JSON body of at most 128 KiB, the task as JSON escapes
+// it; the broker checks again.
+const TASK_MAX = 96 << 10;
+const BODY_MAX = 128 << 10;
 const LABEL_MAX = 60; // the broker's cap, in characters
 const TIERS = new Set(['operator', 'contact']);
 
@@ -125,11 +129,11 @@ export function templatesOf(body) {
   for (const t of body.templates.slice(0, 256)) {
     if (!t || !NAME.test(str(t.name))) continue;
     const sizes = [];
-    for (const m of Array.isArray(t.memory_sizes) ? t.memory_sizes.slice(0, 32) : []) {
+    for (const m of Array.isArray(t.memorySizes) ? t.memorySizes.slice(0, 32) : []) {
       if (m && NAME.test(str(m.name))) sizes.push({ name: m.name, bytes: count(m.bytes) });
     }
-    const def = sizes.some((m) => m.name === t.memory_default) ? t.memory_default : '';
-    out.push({ name: t.name, instances: count(t.instances), max: count(t.max_instances), running: count(t.running), maxRunning: count(t.max_running), sizes, def });
+    const def = sizes.some((m) => m.name === t.memoryDefault) ? t.memoryDefault : '';
+    out.push({ name: t.name, instances: count(t.instances), max: count(t.maxInstances), running: count(t.running), maxRunning: count(t.maxRunning), sizes, def });
   }
   return out;
 }
@@ -203,8 +207,12 @@ function shown(node, text) {
   node.hidden = !text;
 }
 
+// askOpen asks chat.js to open a room ({room} or {agent}), or with neither
+// only to read the lists again.
 function askOpen(detail) {
-  if (typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('lever:open', { detail }));
+  if (typeof CustomEvent !== 'function') return;
+  const name = detail.room || detail.agent ? 'lever:open-room' : 'lever:reload';
+  document.dispatchEvent(new CustomEvent(name, { detail }));
 }
 
 let dialogs = 0;
@@ -612,8 +620,9 @@ async function startAgent(opener) {
     if (text.trim()) body.task = text;
     if (label.value.trim()) body.label = label.value.trim();
     if (t.sizes.length && mem.value) body.memory = mem.value;
-    if (new TextEncoder().encode(JSON.stringify(body)).length > BODY_MAX) {
-      v.error(`Not started: ${SPAWN_WORDS['task-too-long']} (at most about 60 KiB).`);
+    const enc = new TextEncoder();
+    if (enc.encode(text).length > TASK_MAX || enc.encode(JSON.stringify(body)).length > BODY_MAX) {
+      v.error(`Not started: ${SPAWN_WORDS['task-too-long']} (at most 96 KiB).`);
       return;
     }
     setBusy(v, true);
@@ -718,7 +727,7 @@ function renderRoom() {
 // nothing.
 const page = typeof document === 'object' && document !== null;
 
-if (page) document.addEventListener('lever:who', (ev) => {
+if (page) document.addEventListener('lever:agents', (ev) => {
   const d = ev && ev.detail;
   who = { login: d ? oneLine(d.login, 200) : '', tier: d && TIERS.has(str(d.tier)) ? d.tier : '' };
   renderList();
@@ -727,7 +736,7 @@ if (page) document.addEventListener('lever:who', (ev) => {
 if (page) document.addEventListener('lever:room', (ev) => {
   const d = ev && ev.detail;
   room = d && typeof d === 'object' && ROOM_ID.test(str(d.id)) ? d : null;
-  if (room && TIERS.has(str(room.tier))) who = { ...who, tier: room.tier };
+  if (room) who = { login: oneLine(room.login, 200) || who.login, tier: TIERS.has(str(room.tier)) ? room.tier : who.tier };
   if (!isOperator()) {
     room = null;
     renderList();

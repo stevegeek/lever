@@ -1,0 +1,156 @@
+// The room and agent dialogs (roomadmin.js) in Playwright's Chromium
+// (TestRoomAdminInChromium runs it; test support only, not embedded): the
+// list buttons, Add to room with the contact confirm, New room by keyboard,
+// Start an agent, a phone's width. The page is lever's own, served by the
+// real gate with its real policy; the API is scripted here.
+//
+//   NODE_PATH=<dir holding playwright-core> node roomadmin.browser.mjs <base URL> <chrome binary> [screenshot dir]
+//
+// Prints one JSON report; exit 0 when every check passes.
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
+
+const [base, chrome, shots] = process.argv.slice(2);
+const origin = new URL(base).origin;
+const UUID = '11111111-2222-4333-8444-555555555555';
+const rid = (n) => `${UUID}.r${n.toString(16).padStart(32, '0')}`;
+const PAGE = rid(30), CORE = rid(20), TWO = rid(1), NEW = rid(31), W9 = rid(40);
+const ME = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
+const ALICE = { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' };
+const AG = (name) => ({ kind: 'agent', name, state: 'running' });
+const NOTE = 'alice (contact) will be able to message every agent in this room: boss, <img src=x onerror=alert(1)>, and will not see earlier messages.';
+const checks = {};
+const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: chrome, headless: true });
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  await ctx.addInitScript(() => {
+    window.__v = [];
+    document.addEventListener('securitypolicyviolation', (e) => window.__v.push(e.effectiveDirective + ' ' + e.blockedURI));
+  });
+  const urls = [];
+  ctx.on('request', (r) => urls.push(r.url()));
+  const page = await ctx.newPage();
+  const errors = [];
+  const requests = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('dialog', (d) => { errors.push('native dialog ' + d.message()); d.dismiss(); });
+  const s = { rooms: [{ id: TWO, name: 'direct', kind: 'dm', canPost: true, members: [AG('boss'), ME] },
+    { id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true, members: [AG('boss'), ME] },
+    { id: PAGE, name: 'lab', kind: 'page', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] }], posts: [] };
+  await page.route(`${origin}/lever/api/**`, async (route) => {
+    const req = route.request();
+    const u = new URL(req.url());
+    requests.push(req.method() + ' ' + u.pathname);
+    const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (u.pathname === '/lever/api/agents' && req.method() === 'GET') {
+      const agents = [{ name: 'boss', role: 'manager', label: '', access: 'message', state: 'running' }];
+      if (s.rooms.some((r) => r.id === W9)) agents.push({ name: 'w9', role: 'worker', label: '', access: 'message', state: 'running' });
+      return json(200, { login: 'op@x', handle: 'op', tier: 'operator', agents });
+    }
+    if (u.pathname === '/lever/api/rooms' && req.method() === 'GET') return json(200, { rooms: s.rooms });
+    if (u.pathname === '/lever/api/rooms/candidates') return json(200, { agents: [{ kind: 'agent', name: 'boss' }, { kind: 'agent', name: 'w1', label: 'docs' }], people: [ME, { ...ALICE }] });
+    if (u.pathname === '/lever/api/templates') return json(200, { templates: [{ name: 'bench', maxInstances: 3, instances: 1, memorySizes: [{ name: 'small', bytes: 2 ** 31 }], memoryDefault: 'small' }] });
+    if (req.method() === 'POST' && u.pathname.endsWith('/members')) {
+      const b = JSON.parse(req.postData());
+      s.posts.push({ path: u.pathname, body: b, ctype: req.headers()['content-type'] });
+      if (b.token !== 'T1') return json(409, { error: 'confirm', confirm: NOTE, token: 'T1' });
+      s.rooms = s.rooms.map((r) => (r.id === PAGE ? { ...r, members: [...r.members, AG(b.agent)] } : r));
+      return json(200, { id: PAGE, members: s.rooms[2].members });
+    }
+    if (req.method() === 'POST' && u.pathname === '/lever/api/rooms') {
+      const b = JSON.parse(req.postData());
+      s.posts.push({ path: u.pathname, body: b, ctype: req.headers()['content-type'] });
+      s.rooms = [...s.rooms, { id: NEW, name: b.name, kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] }];
+      return json(201, { id: NEW, name: b.name });
+    }
+    if (req.method() === 'POST' && u.pathname === '/lever/api/agents') {
+      s.posts.push({ path: u.pathname, body: JSON.parse(req.postData()) });
+      s.rooms = [...s.rooms, { id: W9, name: 'direct', kind: 'dm', canPost: true, members: [AG('w9'), ME] }];
+      return json(201, { name: 'w9', template: 'bench', phase: 'starting' });
+    }
+    if (u.pathname === '/lever/api/events') return route.fulfill({ status: 204, body: '' });
+    if (u.pathname.endsWith('/messages')) return json(200, { messages: [] });
+    if (u.pathname.endsWith('/read')) return route.fulfill({ status: 204, body: '' });
+    return json(404, { error: 'not-found' });
+  });
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await page.goto(`${base}/lever/chat`);
+  await page.waitForSelector('#listslot button');
+  check('list buttons', (await page.locator('#listslot button').allTextContents()).join('|') === '+ New room|+ Start an agent');
+  // Configured room header.
+  await page.locator('#rooms button', { hasText: '# core' }).click();
+  await page.waitForFunction(() => document.querySelector('#roomslot').textContent.includes('Set in lever.yaml'));
+  check('config room note', true);
+  // Page room: Add to room, confirm round-trip with the note as text.
+  await page.locator('#rooms button', { hasText: '# lab' }).click();
+  const add = page.locator('#roomslot button', { hasText: 'Add to room' });
+  await add.waitFor();
+  await add.click();
+  const dlg = page.locator('dialog.dlg[open]');
+  await dlg.waitFor();
+  check('dialog modal', await page.evaluate(() => document.querySelector('dialog.dlg').matches(':modal')));
+  check('dialog labelled', await page.evaluate(() => { const d = document.querySelector('dialog.dlg'); return document.getElementById(d.getAttribute('aria-labelledby')).textContent === '# lab'; }));
+  await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length > 0);
+  await dlg.locator('select').selectOption('agent:w1');
+  // boss leaves elsewhere; a list read redraws the dialog with boss offered first.
+  s.rooms = s.rooms.map((r) => (r.id === PAGE ? { ...r, members: [ME, ALICE] } : r));
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('lever:reload')));
+  await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length === 2);
+  check('pick survives a redraw', (await dlg.locator('select').inputValue()) === 'agent:w1');
+  s.rooms = s.rooms.map((r) => (r.id === PAGE ? { ...r, members: [AG('boss'), ME, ALICE] } : r));
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('lever:reload')));
+  await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length === 1);
+  if (shots) await page.screenshot({ path: path.join(shots, 'members.png') });
+  await dlg.locator('button', { hasText: /^Add$/ }).click();
+  await dlg.locator('.dlgnote.confirm').waitFor();
+  const noteText = await dlg.locator('.dlgnote.confirm').textContent();
+  check('note verbatim', noteText === NOTE, noteText);
+  check('note no element', await page.evaluate(() => document.querySelector('.dlgnote.confirm').children.length === 0 && !document.querySelector('dialog img')));
+  check('confirm focused', await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Confirm'));
+  if (shots) await page.screenshot({ path: path.join(shots, 'confirm.png') });
+  await dlg.locator('button', { hasText: 'Confirm' }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('dialog.dlg li')].some((li) => li.textContent.startsWith('w1')));
+  check('two posts, token on the second', s.posts.length === 2 && !('token' in s.posts[0].body) && s.posts[1].body.token === 'T1' && s.posts[1].ctype === 'application/json', s.posts);
+  // Escape closes and returns focus.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('dialog.dlg'));
+  check('focus back', await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Add to room'));
+  // New room by keyboard: Enter submits.
+  await page.locator('#listslot button', { hasText: '+ New room' }).click();
+  await dlg.waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('dialog.dlg input[type=checkbox]').length === 3);
+  check('name focused', await page.evaluate(() => document.activeElement && document.activeElement.type === 'text'));
+  if (shots) await page.screenshot({ path: path.join(shots, 'newroom.png') });
+  await page.keyboard.type('bench-talk');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#room').textContent === '# bench-talk', null, { timeout: 8000 });
+  check('new room opened', s.posts.at(-1).body.name === 'bench-talk' && s.posts.filter((p) => p.path === '/lever/api/rooms').length === 1, s.posts.at(-1));
+  // Start an agent.
+  await page.locator('#listslot button', { hasText: '+ Start an agent' }).click();
+  await dlg.waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length > 0);
+  await dlg.locator('textarea').fill('run the bench');
+  if (shots) await page.screenshot({ path: path.join(shots, 'start.png') });
+  await dlg.locator('button', { hasText: /^Start$/ }).click();
+  await page.waitForFunction(() => document.querySelector('#room').textContent === 'w9', null, { timeout: 8000 });
+  check('agent room opened', JSON.stringify(s.posts.at(-1).body) === JSON.stringify({ template: 'bench', task: 'run the bench', memory: 'small' }), s.posts.at(-1));
+  // Phone width: the dialog fits.
+  await page.setViewportSize({ width: 380, height: 700 });
+  await page.locator('#back').click().catch(() => {});
+  await page.locator('#listslot button', { hasText: '+ New room' }).click();
+  await dlg.waitFor();
+  const box = await dlg.boundingBox();
+  check('fits a phone', box && box.x >= 0 && box.x + box.width <= 380, box);
+  if (shots) await page.screenshot({ path: path.join(shots, 'phone.png') });
+  check('no csp violation', (await page.evaluate(() => window.__v)).length === 0, await page.evaluate(() => window.__v));
+  check('no page error', errors.length === 0, errors);
+  check('only lever.test', urls.every((u) => u.startsWith(origin + '/lever/')), urls.filter((u) => !u.startsWith(origin + '/lever/')));
+  console.log(JSON.stringify(checks, null, 1));
+  await browser.close();
+  process.exit(Object.values(checks).every((c) => c.ok) ? 0 : 1);
+})().catch((e) => { console.error(e); process.exit(2); });

@@ -11,11 +11,12 @@ import (
 	"time"
 )
 
-// The manager's new conversation (now one of the lifecycle verbs,
-// lifecycle.go, which also holds its runs): POST /lever/api/new-conversation asks lever
+// The manager's new conversation, one of the lifecycle verbs (lifecycle.go,
+// which also holds its runs and routes): POST
+// /lever/api/agents/{manager}/new-conversation asks lever
 // (Config.NewConversation) to back the manager's conversation up and start it
 // again in a fresh session, and answers with the change's id; POST
-// /lever/api/new-conversation/status with that id says how the change ended.
+// /lever/api/agents/{manager}/status with that id says how the change ended.
 // The page follows the change by its result: the manager can stop and start
 // again between two reads of the list. The operator's logins only: a contact
 // never resets the manager. Refusals are fixed words; lever's text never
@@ -26,7 +27,6 @@ const (
 	DecisionNewConversation       Decision = "remote-new-conversation"
 	DecisionDenyNewConversation   Decision = "deny-new-conversation"
 	DecisionNewConversationResult Decision = "remote-new-conversation-result" // the late answer, one more line
-	DecisionNewConversationStatus Decision = "remote-new-conversation-status" // a read of the run's state
 )
 
 // Config.NewConversation's refusals that changed nothing.
@@ -39,8 +39,6 @@ var (
 )
 
 const (
-	newConvPath       = "/lever/api/new-conversation"
-	newConvStatusPath = newConvPath + "/status"
 	// newConvAnswerWait is how long the route waits before it answers 202:
 	// the refusals (busy, locked) come in seconds, the start takes a minute.
 	newConvAnswerWait = 5 * time.Second
@@ -113,18 +111,6 @@ func (o *newConvOp) status(id string) (body map[string]string, found bool) {
 		return map[string]string{"state": "ok", "backup": o.backup}, true
 	}
 	return map[string]string{"state": "ok"}, true
-}
-
-// serveNewConversation answers the manager's new conversation and its
-// status on their first paths (newConvPath, newConvStatusPath), which the
-// page still calls: the same runs as /lever/api/agents/{manager}/
-// new-conversation and /status (lifecycle.go).
-func (g *gate) serveNewConversation(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer) {
-	if r.URL.Path == newConvStatusPath {
-		g.serveLifecycleStatus(w, r, line, v, g.cfg.ChatAgent, DecisionNewConversationStatus)
-		return
-	}
-	g.serveLifecycle(w, r, line, v, g.cfg.ChatAgent, VerbNewConversation)
 }
 
 func newConvFailure(err error) (int, string) {

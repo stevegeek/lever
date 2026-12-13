@@ -3471,10 +3471,42 @@ test('R5: hooks: data-agent on senders and a room of two\'s title; lever:open-ro
   assert.ok(env.roomEvents.length > ev0);
   assert.equal(env.roomEvents.filter((e) => e.type === 'lever:room').at(-1).detail.id, NEW);
   // room-request sends it once more, now.
-  const rooms = () => env.roomEvents.filter((e) => e.type === 'lever:room').length;
-  const ev1 = rooms();
+  // room-request sends lever:room and lever:agents once more, now; both
+  // name the viewer.
+  const ev1 = env.roomEvents.length;
   env.document.dispatch('lever:room-request');
-  assert.equal(rooms(), ev1 + 1);
-  assert.equal(env.roomEvents.at(-1).type, 'lever:room');
-  assert.equal(env.roomEvents.at(-1).detail.canChange, true);
+  assert.deepEqual(env.roomEvents.slice(ev1).map((e) => e.type), ['lever:room', 'lever:agents']);
+  const [room, agents] = env.roomEvents.slice(ev1).map((e) => e.detail);
+  assert.equal(room.canChange, true);
+  assert.deepEqual([room.login, room.tier, agents.login, agents.tier], ['op@x', 'operator', 'op@x', 'operator']);
+  assert.deepEqual(agents.agents.map((a) => a.name), ['boss', 'w1']);
+  // open-room by agent: the login's room of two with it.
+  env.document.dispatch('lever:open-room', { detail: { agent: 'w1' } });
+  await tick(5);
+  assert.equal(env.els.room.attrs['data-agent'], 'w1');
+  // An agent not listed yet: its room opens once a list read holds it...
+  hub.parts.agents = () => roster([BOSS(), A('w1'), A('w9')]);
+  hub.parts.rooms = () => roomsAnswer([...roomsFor(roster([BOSS(), A('w1')])), core(), ...extra]);
+  env.document.dispatch('lever:open-room', { detail: { agent: 'w9' } });
+  await tick(10);
+  assert.equal(env.els.room.attrs['data-agent'], 'w1', 'not listed: nothing opens yet');
+  hub.parts.rooms = () => roomsAnswer([...roomsFor(roster([BOSS(), A('w1'), A('w9')])), core(), ...extra]);
+  env.document.dispatch('lever:reload');
+  await tick(10);
+  assert.equal(env.els.room.attrs['data-agent'], 'w9');
+  // ...unless the person opens another room first.
+  const LATE = rid(78);
+  const late = [{ id: LATE, name: 'late', kind: 'page', source: 'page', canPost: true, canChange: true, members: [AG('w1'), ME()] }];
+  env.document.dispatch('lever:open-room', { detail: { room: LATE } });
+  await tick(10);
+  await env.clickRoom('# core');
+  hub.parts.rooms = () => roomsAnswer([...roomsFor(roster([BOSS(), A('w1'), A('w9')])), core(), ...late]);
+  env.document.dispatch('lever:reload');
+  await tick(10);
+  assert.equal(env.els.room.textContent, '# core');
+  // A malformed agent name is ignored.
+  const lb = lists();
+  env.document.dispatch('lever:open-room', { detail: { agent: '../w1' } });
+  await tick(5);
+  assert.equal(lists(), lb);
 });

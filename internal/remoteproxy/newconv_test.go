@@ -49,6 +49,13 @@ func newConvConfig(t *testing.T, hub *pageHub, n *newConvRec, activity string) C
 	return cfg
 }
 
+// The manager's (boss's) new conversation and its status, as the page calls
+// them.
+const (
+	newConvPath       = "/lever/api/agents/boss/new-conversation"
+	newConvStatusPath = "/lever/api/agents/boss/status"
+)
+
 func newConvPost(h http.Handler, login, body string, hdr ...string) *httptest.ResponseRecorder {
 	return newConvPostTo(h, newConvPath, login, body, hdr...)
 }
@@ -188,7 +195,7 @@ func TestNewConversationStatus(t *testing.T) {
 	if rw := newConvStatus(g, chatOp, id); rw.Code != http.StatusOK || strings.TrimSpace(rw.Body.String()) != `{"state":"running"}` {
 		t.Fatalf("running: %d %s", rw.Code, rw.Body)
 	}
-	if all := lines.all(); all[len(all)-1].Decision != DecisionNewConversationStatus || all[len(all)-1].Reason != "running" {
+	if all := lines.all(); all[len(all)-1].Decision != DecisionLifecycleStatus || all[len(all)-1].Reason != "running" {
 		t.Fatalf("status audit %+v", all[len(all)-1])
 	}
 	// A second change while one runs is refused without spending the minute.

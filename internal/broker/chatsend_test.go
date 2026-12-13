@@ -121,6 +121,8 @@ func TestChatSendSealedCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The start's sweep reads these fields: let it end before the swap.
+	e.b.sweepJob.Wait()
 	e.b.rooms = tbl
 	if out := chatSendAs(t, e.b, "s-mine", e.b.roomID(rooms.DM("s-mine", opLogin)), "hi"); !out.OK {
 		t.Fatalf("unsealed: %+v", out)

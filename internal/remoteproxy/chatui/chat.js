@@ -9,7 +9,9 @@
 // and text nodes): no markup sink, no code evaluation, no URL built from
 // message text. A test in the proxy package enforces this.
 //
-// HOOKS for the page's other scripts (the room dialogs, the info modal):
+// HOOKS for the page's other scripts (agentpanel.js: the live panel, the
+// info modal and the buttons; roomadmin.js: the room and agent dialogs).
+// This block is the one list of them.
 //
 //   Slots: #roomslot (in the room header) and #listslot (under the room
 //   list) are theirs to fill; chat.js never touches their children.
@@ -22,24 +24,24 @@
 //
 //   Events chat.js sends, on document:
 //     lever:room     detail: the open room ({id, name, kind, source,
-//                    canPost, canChange, contacts, members, agent, tier})
-//                    or null. Sent when a room opens or closes, AGAIN ON
-//                    EVERY LIST READ (so its members and states stay
-//                    current), and on lever:room-request.
+//                    canPost, canChange, contacts, members, agent}, plus
+//                    the viewer's login and tier) or null. Sent when a room
+//                    opens or closes, AGAIN ON EVERY LIST READ (so its
+//                    members and states stay current), and on
+//                    lever:room-request.
+//     lever:agents   detail: {login, tier, newConversation, agents: [{name,
+//                    role, access, state, activity}]}, the agent list. Sent
+//                    after every list read and on lever:room-request.
 //
 //   Events chat.js listens for, on document:
-//     lever:open-room     detail: {room: <room id>}. Opens that room; a room
-//                         not in the list yet (just made) is opened once a
-//                         list read that it starts holds it.
+//     lever:open-room     detail: {room: <room id>} or {agent: <name>} (the
+//                         login's room of two with that agent). Opens that
+//                         room; one not in the list yet (just made, or an
+//                         agent just started) opens once a list read holds
+//                         it, unless the person opens another room first.
 //     lever:reload        no detail. Reads the room and agent lists now.
-//     lever:room-request  no detail. Sends lever:room again (a script that
-//                         loaded late asks what is open).
-//
-//   Also (from the live panel): lever:agents (detail: the agent list's
-//   tier, flags and agents), sent with lever:room; lever:ask replays both;
-//   lever:refresh reads the lists again soon. (From the room dialogs):
-//   lever:who (detail: login, tier) before each lever:room; lever:open
-//   (detail: {room} or {agent}, or neither) reads the lists and opens it.
+//     lever:room-request  no detail. Sends lever:room and lever:agents
+//                         again (a script that loaded late asks).
 
 import {
   UPLOAD_MS,
@@ -77,6 +79,7 @@ import {
   contactMark,
   deliveryMarks,
   fromName,
+  AGENT_NAME,
   ROOM_ID,
   hashRoom,
   hiddenNote,
@@ -205,7 +208,7 @@ let listSeq = 0; // counts list requests
 let appliedSeq = 0; // the request whose answer the page shows
 let listing = false; // a list read is under way
 let listAgain = false; // something asked for one while it was
-let wantRoom = ''; // a room lever:open-room named that the list did not hold yet
+let openWant = null; // {room} or {agent}: what lever:open-room named that the list did not hold yet
 let current = ''; // the id of the open room ('' = none)
 let menuOpen = false; // the More menu of the chat's actions (a phone's top bar)
 // The open room: {id, room, agent, unsent, view, sent}; null for
@@ -378,10 +381,9 @@ function managerRoom() {
 // of the list's own words; nothing in it is markup.
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
-  if (roster) document.dispatchEvent(new CustomEvent('lever:who', { detail: { login: roster.login, tier: roster.tier } }));
   const r = chat ? chat.room : null;
   const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
-    members: r.members.map((m) => ({ ...m })), agent: chat.agent, tier: roster ? roster.tier : '' } : null;
+    members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
 
@@ -390,16 +392,9 @@ function emitRoom() {
 function emitAgents() {
   if (!roster || typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const agents = roster.agents.map((a) => ({ name: a.name, role: a.role, access: a.access, state: a.state, activity: a.activity || '' }));
-  document.dispatchEvent(new CustomEvent('lever:agents', { detail: { tier: roster.tier, newConversation: roster.newConversation === true, agents } }));
+  document.dispatchEvent(new CustomEvent('lever:agents', { detail: { login: roster.login, tier: roster.tier, newConversation: roster.newConversation === true, agents } }));
 }
 
-// A script that loads after the lists were read asks for them again.
-document.addEventListener('lever:ask', () => {
-  emitRoom();
-  emitAgents();
-});
-// A script that changed an agent asks for the lists to be read again.
-document.addEventListener('lever:refresh', () => listSoon());
 
 function dotsWanted() {
   if (!chat || !chat.agent || !loaded || toMeOnly) return false;
@@ -589,7 +584,10 @@ function roomRow(r) {
   const chips = span('chips', '');
   for (const m of r.members) chips.append(memberChip(m));
   b.append(head, span('preview', preview(r, roster)), chips);
-  b.addEventListener('click', () => openRoom(r.id));
+  b.addEventListener('click', () => {
+    openWant = null; // the person's choice wins over a room still to be listed
+    openRoom(r.id);
+  });
   li.append(b);
   return li;
 }
@@ -880,9 +878,9 @@ function applyLists(l) {
   if (chat) applyView();
   emitRoom();
   // A room a lever:open-room named before the list held it.
-  if (wantRoom && roomById(wantRoom)) {
-    const id = wantRoom;
-    wantRoom = '';
+  const id = wantedRoom(openWant);
+  if (id) {
+    openWant = null;
     openRoom(id);
   }
   emitAgents();
@@ -1931,34 +1929,6 @@ function openAgentRoom(name) {
   return !!r;
 }
 
-// openListed answers lever:open: the lists are read again (a room just
-// made, or an agent just started, may take a moment to be listed), then the
-// room is opened if it is not open already. Only a listed room opens.
-const OPEN_TRIES = 4;
-const OPEN_RETRY_MS = 1000;
-async function openListed(want) {
-  const room = want && typeof want.room === 'string' ? want.room : '';
-  const agent = want && typeof want.agent === 'string' ? want.agent : '';
-  const was = current;
-  for (let i = 0; i < OPEN_TRIES; i++) {
-    // The person opened another room meanwhile: that one stays.
-    if (current !== was) return;
-    const l = await readList();
-    if (!l.error) applyLists(l);
-    if (room && roomById(room)) {
-      if (current !== room) openRoom(room);
-      return;
-    }
-    if (agent && rooms.some((x) => twoAgent(x, roster) === agent)) {
-      if (!chat || chat.agent !== agent) openAgentRoom(agent);
-      return;
-    }
-    if (!room && !agent) return;
-    await new Promise((done) => setTimeout(done, OPEN_RETRY_MS));
-  }
-  if (current === was) showListNote(agent ? `${agent} is not listed yet: open it from the list when it is.` : 'The new room is not listed yet: open it from the list when it is.');
-}
-document.addEventListener('lever:open', (ev) => void openListed(ev && ev.detail));
 
 function closeChat() {
   cancelDictation();
@@ -2453,21 +2423,36 @@ async function start() {
 }
 
 // The other scripts' events (see HOOKS at the top).
+// wantedRoom is the listed room a lever:open-room detail names, else ''.
+function wantedRoom(w) {
+  if (!w) return '';
+  if (w.room) return roomById(w.room) ? w.room : '';
+  const r = rooms.find((x) => twoAgent(x, roster) === w.agent);
+  return r ? r.id : '';
+}
+
 document.addEventListener('lever:open-room', (ev) => {
-  const id = ev && ev.detail && typeof ev.detail.room === 'string' ? ev.detail.room : '';
-  if (!ROOM_ID.test(id) || !roster) return;
-  if (roomById(id)) {
-    wantRoom = '';
-    openRoom(id);
+  const d = ev && ev.detail;
+  const room = d && typeof d.room === 'string' ? d.room : '';
+  const agent = d && typeof d.agent === 'string' ? d.agent : '';
+  const w = ROOM_ID.test(room) ? { room } : AGENT_NAME.test(agent) ? { agent } : null;
+  if (!w || !roster) return;
+  const id = wantedRoom(w);
+  if (id) {
+    openWant = null;
+    if (id !== current) openRoom(id);
     return;
   }
-  wantRoom = id;
+  openWant = w;
   void reloadList();
 });
 document.addEventListener('lever:reload', () => {
   if (roster) void reloadList();
 });
-document.addEventListener('lever:room-request', () => emitRoom());
+document.addEventListener('lever:room-request', () => {
+  emitRoom();
+  emitAgents();
+});
 
 el.form.addEventListener('submit', (ev) => {
   ev.preventDefault();

@@ -124,8 +124,6 @@ type route struct {
 	rule    writeRule
 	// maxBody overrides defaultWriteBody for a ruleJSON row.
 	maxBody int64
-	// manager: the route acts on the manager, which authorize is told.
-	manager bool
 	// on, when set, says whether the feature behind the row is on; off, the
 	// row is a 404.
 	on func(g *gate, login string) bool
@@ -220,7 +218,7 @@ func routeRows() []route {
 
 		// Starting an agent from a template.
 		{method: "GET", pattern: "/lever/api/templates", act: ActSpawn, serve: serveTemplates},
-		{method: "POST", pattern: chatAgentsPath, act: ActSpawn, rule: ruleJSON, serve: serveSpawn},
+		{method: "POST", pattern: chatAgentsPath, act: ActSpawn, rule: ruleJSON, maxBody: spawnBodyLimit, serve: serveSpawn},
 
 		// One agent.
 		{method: "POST", pattern: "/lever/api/agents/{agent}/wake", act: ActWake, rule: ruleJSON, serve: func(g *gate, c *call) {
@@ -244,8 +242,6 @@ func routeRows() []route {
 		{method: "GET", pattern: terminalPrefix + "{agent}", act: ActTerminal, serve: func(g *gate, c *call) {
 			g.serveTerminal(c.w, c.r, c.line)
 		}},
-		{method: "POST", pattern: newConvPath, act: ActLifecycle, rule: ruleJSON, manager: true, serve: newConversation},
-		{method: "POST", pattern: newConvStatusPath, act: ActLifecycle, rule: ruleJSON, manager: true, serve: newConversation},
 		// The status of a run the lifecycle and new-conversation rows start
 		// (4.5, 4.6), polled with the run's id: the manager's status route
 		// under its new name.
@@ -282,8 +278,6 @@ func lifecycle(verb string) func(g *gate, c *call) {
 		g.serveLifecycle(c.w, c.r, c.line, c.viewer(g), c.params["agent"], verb)
 	}
 }
-
-func newConversation(g *gate, c *call) { g.serveNewConversation(c.w, c.r, c.line, c.viewer(g)) }
 
 func files(g *gate, c *call) {
 	g.serveFiles(c.w, c.r, c.line, c.viewer(g), c.params["agent"], c.params["file"])
@@ -409,15 +403,6 @@ func (t *routeTable) forPath(p string) []rowMatch {
 	return out
 }
 
-// rowAgent is the agent authorize is told for a row: the manager for a
-// manager row, else the path's {agent}.
-func (g *gate) rowAgent(row *route, params map[string]string) string {
-	if row.manager {
-		return g.cfg.ChatAgent
-	}
-	return params["agent"]
-}
-
 // dispatch answers a request that passed admit.
 func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine, login string) {
 	p := r.URL.Path
@@ -453,7 +438,7 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 	}
 	// Who may take the path is decided before its method or its feature: a
 	// login that may take no row of it learns neither.
-	if !slices.ContainsFunc(onPath, func(m rowMatch) bool { return g.authorize(login, m.row.act, g.rowAgent(m.row, m.params)) }) {
+	if !slices.ContainsFunc(onPath, func(m rowMatch) bool { return g.authorize(login, m.row.act, m.params["agent"]) }) {
 		refuse()
 		return
 	}
@@ -472,7 +457,7 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 		return
 	}
 	// Then the row itself: a path's rows can be of different actions.
-	if !g.authorize(login, row.act, g.rowAgent(row, params)) {
+	if !g.authorize(login, row.act, params["agent"]) {
 		refuse()
 		return
 	}

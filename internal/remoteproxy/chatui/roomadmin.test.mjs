@@ -28,8 +28,8 @@ const candidates = { agents: [{ kind: 'agent', name: 'boss', role: 'manager' }, 
   people: [{ kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' }, { kind: 'user', handle: 'op2', tier: 'operator', login: 'op2@x' },
     { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }] };
 const templates = { templates: [
-  { name: 'bench', max_instances: 3, instances: 1, max_running: 2, running: 1, memory_sizes: [{ name: 'small', bytes: 2 * 2 ** 30 }, { name: 'large', bytes: 8 * 2 ** 30 }], memory_default: 'large' },
-  { name: 'full', max_instances: 1, instances: 1, max_running: 1, running: 1 }] };
+  { name: 'bench', maxInstances: 3, instances: 1, maxRunning: 2, running: 1, memorySizes: [{ name: 'small', bytes: 2 * 2 ** 30 }, { name: 'large', bytes: 8 * 2 ** 30 }], memoryDefault: 'large' },
+  { name: 'full', maxInstances: 1, instances: 1, maxRunning: 1, running: 1 }] };
 
 // hub is a scripted proxy. s.rooms is the room list it answers; each admin
 // route answers from the matching function, which may change s.rooms.
@@ -39,7 +39,7 @@ function hub(over = {}) {
     rooms: [two('boss', TWO), core, pageRoom()],
     candidates: () => ({ status: 200, body: candidates }),
     templates: () => ({ status: 200, body: templates }),
-    create: () => ({ status: 201, body: { id: NEW, name: 'new', kind: 'page', source: 'page', can_post: true, can_change: true, members: [ME] } }),
+    create: () => ({ status: 201, body: { id: NEW, name: 'new', kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] } }),
     add: () => ({ status: 200, body: { ...pageRoom(), members: [AG('boss'), ME, ALICE, AG('w1')] } }),
     remove: (body) => {
       const keep = (m) => (body.agent ? m.name !== body.agent : m.login !== body.person);
@@ -136,7 +136,7 @@ test('+ New room: the candidates, a name checked first, then the room is made an
   const h = hub();
   h.s.create = (body) => {
     h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] }];
-    return { status: 201, body: { id: NEW, name: body.name, can_post: true, can_change: true, members: [ME] } };
+    return { status: 201, body: { id: NEW, name: body.name, canPost: true, canChange: true, members: [ME] } };
   };
   const env = await start(h);
   await click(btn(env.els.listslot, '+ New room'));
@@ -354,7 +354,7 @@ test('remove takes no token; delete asks first and sends no body', async () => {
 });
 
 test('a template with sizes but no default lets the broker pick', async () => {
-  const env = await start(hub({ templates: () => ({ status: 200, body: { templates: [{ name: 'bench', max_instances: 2, instances: 0, memory_sizes: [{ name: 'small', bytes: 1 << 20 }] }] } }) }));
+  const env = await start(hub({ templates: () => ({ status: 200, body: { templates: [{ name: 'bench', maxInstances: 2, instances: 0, memorySizes: [{ name: 'small', bytes: 1 << 20 }] }] } }) }));
   await click(btn(env.els.listslot, '+ Start an agent'));
   const d = dialogOf(env);
   const [, mem] = inputs(d, 'select');
@@ -438,11 +438,18 @@ test('a start that is refused, or too long, says so and starts nothing', async (
   const env = await start(hub());
   await click(btn(env.els.listslot, '+ Start an agent'));
   const d = dialogOf(env);
-  // The whole body must fit the proxy's 64 KiB, as JSON escapes the task.
-  inputs(d, 'textarea')[0].value = '"'.repeat(40000);
+  // A task is at most 96 KiB, and the whole body must fit the proxy's
+  // 128 KiB, as JSON escapes the task.
+  for (const task of ['a'.repeat((96 << 10) + 1), '"'.repeat(70000)]) {
+    inputs(d, 'textarea')[0].value = task;
+    await click(btn(d, 'Start'));
+    assert.equal(posts(env).length, 0);
+    assert.equal(textOf(errorLine(d)), 'Not started: the task is too long (at most 96 KiB).');
+  }
+  // A 96 KiB task is sent.
+  inputs(d, 'textarea')[0].value = 'a'.repeat(96 << 10);
   await click(btn(d, 'Start'));
-  assert.equal(posts(env).length, 0);
-  assert.match(textOf(errorLine(d)), /^Not started: the task is too long/);
+  assert.equal(posts(env).length, 1);
   assert.equal(inputs(d, 'input')[0].maxLength, 60);
   // The proxy's own word for a body over its cap reads the same.
   const big = await start(hub({ spawn: () => refuse(413, 'too-long') }));
@@ -514,7 +521,7 @@ test('the readers: rows that do not read are dropped, words map to sentences', (
     { agents: [{ name: 'ok', label: '', role: '' }], people: [{ login: 'a@x', handle: '', tier: '' }] });
   assert.deepEqual(membersOf([{ kind: 'agent', name: 'X' }, { kind: 'user', login: 'a@x', handle: 'a', tier: 'contact' }, null]),
     [{ kind: 'user', login: 'a@x', handle: 'a', tier: 'contact' }]);
-  const t = templatesOf({ templates: [{ name: 'b', max_instances: 0, instances: -1, memory_sizes: [{ name: 'm', bytes: 1 }], memory_default: 'other' }, { name: '' }] });
+  const t = templatesOf({ templates: [{ name: 'b', maxInstances: 0, instances: -1, memorySizes: [{ name: 'm', bytes: 1 }], memoryDefault: 'other' }, { name: '' }] });
   assert.deepEqual(t, [{ name: 'b', instances: 0, max: 0, running: 0, maxRunning: 0, sizes: [{ name: 'm', bytes: 1 }], def: '' }]);
   assert.equal(templateText(t[0]), 'b');
   assert.equal(templatesOf({}), null);

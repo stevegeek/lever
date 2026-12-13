@@ -6,8 +6,10 @@
 // suspend, restart and new conversation for the manager (it has no stop).
 // The terminal link opens /lever/terminal/<agent>.
 //
-// It reads what chat.js tells the page: the "lever:agents" event (the agent
-// list: tier, states, roles) and the "lever:room" event (the open room), and
+// It reads what chat.js tells the page (the hooks are listed at the top of
+// chat.js): the "lever:agents" event (the agent list: tier, states, roles)
+// and the "lever:room" event (the open room); it sends "lever:room-request"
+// at load and "lever:reload" after a button's run, and
 // it fills its own nodes only (#live, #agentinfo, and its own span in
 // #roomslot). A contact gets none of it: the proxy and the broker refuse a
 // contact every route used here all the same.
@@ -98,7 +100,7 @@ export function liveFrame(data) {
   }
   if (!b || typeof b !== 'object') return null;
   const at = Date.parse(str(b.at));
-  const tooLarge = b.too_large === true;
+  const tooLarge = b.tooLarge === true;
   return {
     text: tooLarge ? '' : str(b.text).slice(0, LIVE_TEXT_MAX),
     truncated: b.truncated === true,
@@ -384,7 +386,7 @@ const NETWORK = { closed: 'closed, allow-list only', open: 'open' };
 // infoHead is the modal's sub line: role, who started it and when.
 export function infoHead(info, now) {
   const role = ROLE[str(info.role)] || 'agent';
-  const by = oneLine(info.started_by, 64);
+  const by = oneLine(info.startedBy, 64);
   const at = time(info.created);
   if (by && at) return `${role} · started by ${by} at ${clock(at, now)}`;
   if (by) return `${role} · started by ${by}`;
@@ -396,26 +398,26 @@ export function infoRows(info, now) {
   const rows = [];
   const state = oneLine(info.state, 40) || DASH;
   const activity = oneLine(info.activity, 40);
-  const since = time(info.activity_since);
+  const since = time(info.activitySince);
   rows.push(['State', `${activity && activity !== state ? `${state} · ${activity}` : state}${since ? ` since ${clock(since, now)}` : ''}`]);
   rows.push(['Doing', oneLine(info.doing, 200) || DASH]);
   rows.push(['Model', oneLine(info.model, 80) || DASH]);
-  const used = count(info.context_tokens);
-  const window = count(info.context_window);
+  const used = count(info.contextTokens);
+  const window = count(info.contextWindow);
   rows.push(['Context used', used !== null && window ? `${Math.round((used * 100) / window)}% (${num(used)} of ${num(window)} tokens)` : DASH]);
-  const today = count(info.today_tokens);
+  const today = count(info.todayTokens);
   rows.push(['Tokens today', today !== null ? num(today) : DASH]);
-  const up = time(info.up_since);
+  const up = time(info.upSince);
   const restarts = count(info.restarts);
   const upText = up ? duration(now - up) : DASH;
   const restartText = restarts === null ? '' : restarts === 0 ? 'no restarts' : restarts === 1 ? '1 restart' : `${restarts} restarts`;
   rows.push(['Up for', restartText ? `${upText}, ${restartText}` : upText]);
   rows.push(['Template', oneLine(info.template, 64) || DASH]);
-  rows.push(['Started by', oneLine(info.started_by, 64) || DASH]);
+  rows.push(['Started by', oneLine(info.startedBy, 64) || DASH]);
   const rooms = Array.isArray(info.rooms) ? info.rooms.slice(0, 64).map((r) => oneLine(r, 80)).filter(Boolean) : [];
   rows.push(['Rooms', rooms.length ? rooms.map((r) => `# ${r}`).join(', ') : DASH]);
   const folder = oneLine(info.folder, 200);
-  rows.push(['Folder', folder ? `${folder} (${info.folder_writable === true ? 'read-write' : 'read-only'})` : DASH]);
+  rows.push(['Folder', folder ? `${folder} (${info.folderWritable === true ? 'read-write' : 'read-only'})` : DASH]);
   const net = str(info.network);
   rows.push(['Network', Object.hasOwn(NETWORK, net) ? NETWORK[net] : oneLine(net, 60) || DASH]);
   return rows;
@@ -486,6 +488,7 @@ function start() {
     slot: $('roomslot'),
     members: $('members'),
     list: $('list'),
+    room: $('room'),
   };
   const btn = {};
   for (const where of ['live', 'info']) {
@@ -619,7 +622,7 @@ function start() {
       setResult(name, out.text, out.bad);
     } finally {
       busy.delete(name);
-      document.dispatchEvent(new CustomEvent('lever:refresh'));
+      document.dispatchEvent(new CustomEvent('lever:reload'));
       // A verb that runs the agent again lets the panel follow its new run.
       if (gone && gone.name === name && verb !== 'stop' && verb !== 'suspend') gone.down = true;
       syncAll();
@@ -958,12 +961,13 @@ function start() {
     syncAll();
   });
 
-  // An agent's name opens its info: in the member list and on a message.
+  // An agent's name opens its info: in the member list, on a message and
+  // in a room of two's title (each carries data-agent).
   document.addEventListener('click', (e) => {
     const t = e && e.target;
     if (!t || typeof t.closest !== 'function' || !operator()) return;
     const n = t.closest('[data-agent]');
-    if (!n || !(el.members.contains(n) || el.list.contains(n))) return;
+    if (!n || !(el.members.contains(n) || el.list.contains(n) || n === el.room)) return;
     const name = typeof n.getAttribute === 'function' ? n.getAttribute('data-agent') : '';
     if (NAME.test(str(name)) && agentOf(name)) openInfo(name, n);
   });
@@ -987,7 +991,7 @@ function start() {
     if (infoName) closeInfo();
   });
   // chat.js may have read the lists before this script ran.
-  document.dispatchEvent(new CustomEvent('lever:ask'));
+  document.dispatchEvent(new CustomEvent('lever:room-request'));
   // A hidden tab keeps no stream open.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {

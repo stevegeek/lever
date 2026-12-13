@@ -845,7 +845,7 @@ export const FILE_LIST_MAX = 200;
 export const UPLOAD_MS = 3600000; // the server's own body deadline: 10 min plus max_bytes at 64 KiB/s, at most 1 h
 
 const FILE_ID = /^[0-9a-f]{32}$/;
-const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 export function filesConfig(body) {
   const f = body && typeof body === 'object' ? body.files : null;

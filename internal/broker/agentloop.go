@@ -205,8 +205,10 @@ func (b *Broker) agentsPass(ctx context.Context) {
 // error since the last pass, or that reads error over a newer start than at
 // the last pass: an agent resumed and dead again between two passes is a
 // second crash. The first pass after a broker start logs one
-// for an agent already in error whose record's newest event is not an
-// ERROR: it stopped while the broker was down. The phase and the container
+// for an agent already in error unless its record's newest event is an
+// ERROR logged since the agent's last start: that crash is logged already.
+// A crash after a resume that the broker missed while it restarted (a
+// lever up restarts it) is still logged. The phase and the container
 // status come from the record and podman, which no agent sets.
 func (b *Broker) logCrashes(agents []agentrt.Agent) {
 	if b.activity == nil || b.events == nil {
@@ -216,7 +218,10 @@ func (b *Broker) logCrashes(agents []agentrt.Agent) {
 	w.mu.Lock()
 	first, prev := w.phases == nil, w.phases
 	w.phases = make(map[string]agentPass, len(agents))
-	type crash struct{ name, status string }
+	type crash struct {
+		name, status string
+		started      time.Time
+	}
 	var crashed []crash
 	for _, a := range agents {
 		if !b.eventLogFor(a.Slug) {
@@ -226,7 +231,7 @@ func (b *Broker) logCrashes(agents []agentrt.Agent) {
 		w.phases[a.Slug] = agentPass{phase, a.StartedAt}
 		was := prev[a.Slug]
 		if phase == agentrt.PhaseError && (first || was.phase != agentrt.PhaseError || !was.started.Equal(a.StartedAt)) {
-			crashed = append(crashed, crash{a.Slug, a.ContainerStatus})
+			crashed = append(crashed, crash{a.Slug, a.ContainerStatus, a.StartedAt})
 		}
 	}
 	w.mu.Unlock()
@@ -237,8 +242,13 @@ func (b *Broker) logCrashes(agents []agentrt.Agent) {
 		}
 		if first {
 			last, err := b.events.ForLimit(id, "", false, 1)
-			if err != nil || (len(last) == 1 && last[0]["status"] == EventError) {
+			if err != nil {
 				continue
+			}
+			if len(last) == 1 && last[0]["status"] == EventError {
+				if at, ok := eventTime(last[0]); !ok || !at.Before(c.started) {
+					continue
+				}
 			}
 		}
 		b.logAgentEvent(AgentEvent{AgentID: id, Agent: c.name, Status: EventError,

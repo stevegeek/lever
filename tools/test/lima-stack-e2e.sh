@@ -1785,7 +1785,9 @@ kill_case() {
 		checkx "$what: doctor names the exit code and its hint" '[[ "$r" == *"$hint"* ]]'
 	fi
 	checkx "$what: the broker logs one ERROR event for it" 'waitfor 60 "[ \$(events \"$NAME\" ERROR) -gt $err0 ]"'
+	bpid0=$(cat "$INST/.lever-state/broker.pid" 2>/dev/null)
 	(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-killed.log" 2>&1); rc=$?
+	echo "      | the broker's pid across the up: ${bpid0:-none} -> $(cat "$INST/.lever-state/broker.pid" 2>/dev/null)"
 	grep -E "reads error|exited with code" "$WORK/up-killed.log" | head -2 | mask_secrets | cut -c1-300 | sed 's/^/      | /'
 	checkx "$what: lever up succeeds ($rc)" '[ "$rc" = 0 ]'
 	checkx "$what: it prints no restore step" '! grep -qiE "restor(e|es|ing) (its|the) conversation" "$WORK/up-killed.log"'
@@ -1845,9 +1847,14 @@ checkx "the transcript is gone" '! MG test -e "/home/scion/.claude/projects/-wor
 
 say "lever attach"
 # lever attach needs no hub token: podman exec into the manager's tmux. A
-# detach from the guest ends it with status 0.
-(cd "$INST" && exec script -qec "$LEVER attach" /dev/null < <(sleep 120) > "$WORK/attach.out" 2>&1) &
+# detach from the guest ends it with status 0. Its terminal is script's pty,
+# fed from a fifo this run holds open: podman exec -it returns after the
+# attached process ends only once it reads its terminal again, so a key is
+# sent after the detach, as an operator's terminal would.
+mkfifo "$WORK/attach.in"
+(cd "$INST" && exec script -qec "$LEVER attach" /dev/null < "$WORK/attach.in" > "$WORK/attach.out" 2>&1) &
 apid=$!
+exec 7>"$WORK/attach.in"
 checkx "lever attach puts a client on the manager's session" 'waitfor 30 "MG tmux list-clients -t scion 2>/dev/null | grep -q ."'
 psout=$(ps -eo args 2>/dev/null)
 checkx "no host process carries a hub token" '! grep -q SCION_HUB_TOKEN <<<"$psout"'
@@ -1855,6 +1862,8 @@ check "no hub token is staged in the guest" G sh -c '! ls /run/user/$(id -u)/lev
 MG tmux detach-client -s scion >/dev/null 2>&1
 checkx "the detach leaves no client on the session" 'waitfor 10 "! MG tmux list-clients -t scion 2>/dev/null | grep -q ."'
 t0=$SECONDS
+sleep 2
+printf '\n' >&7
 for _ in $(seq 30); do kill -0 "$apid" 2>/dev/null || break; sleep 1; done
 if kill -0 "$apid" 2>/dev/null; then
 	bad "lever attach did not exit within 30s of the detach"
@@ -1862,6 +1871,7 @@ if kill -0 "$apid" 2>/dev/null; then
 	kill "$apid" 2>/dev/null
 fi
 wait "$apid"; rc=$?
+exec 7>&-
 checkx "the detach ends lever attach with status 0 ($rc, $((SECONDS - t0))s)" '[ "$rc" = 0 ] && [ $((SECONDS - t0)) -le 30 ]'
 check "the manager still runs" mup
 

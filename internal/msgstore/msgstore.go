@@ -41,9 +41,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +55,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/mention"
 )
 
@@ -102,18 +106,37 @@ const (
 
 // Message is one message of a room.
 type Message struct {
-	ID   string    `json:"id"`
-	Room string    `json:"room"`
-	From string    `json:"from"` // a party string: "user:<login>" | "agent:<name>"
+	ID   string `json:"id"`
+	Room string `json:"room"`
+	From string `json:"from"` // a party string: "user:<login>" | "agent:<name>"
+	// To is the parties the sender addressed; empty means every agent in
+	// the room. Set by Post only.
+	To []string `json:"to,omitempty"`
+	// Seq is the store's number for the message in its room: 1, 2, 3 in the
+	// order the room's messages were written, kept across rotation. It is
+	// not signed. Imported rows, and rows written before sequence numbers
+	// existed, have none (0).
+	Seq uint64 `json:"seq,omitempty"`
+	// Kind is KindMsg or KindSystem on a message Post wrote; "" on one Add
+	// wrote.
+	Kind string    `json:"kind,omitempty"`
 	Text string    `json:"text"`
 	Time time.Time `json:"time"`
 	// Tier is the person's tier when they posted (operator or contact).
 	Tier string `json:"tier,omitempty"`
+	// Sig is the sending instance's signature over the message (package
+	// identity). The store keeps it and checks only its shape.
+	Sig string `json:"sig,omitempty"`
 	// Key is the page's idempotency key on a person's post. A post with a
 	// key is the kind the broker delivers, so it alone has a delivery state.
 	Key string `json:"key,omitempty"`
-	// Delivery is set on read from the delivery lines; Add ignores it.
+	// Delivery is set on read from the delivery lines; Add ignores it. It
+	// is the one state of a keyed post written by Add (stage 1's web chat).
 	Delivery string `json:"delivery,omitempty"`
+	// States is a message Post wrote: one delivery state (State*) for each
+	// recipient party. Post takes the first states; SetState moves them.
+	// Server state, not signed.
+	States map[string]string `json:"states,omitempty"`
 	// Imported marks history copied in from the old hub chat. It is shown
 	// and never verifies or reaches an agent.
 	Imported bool `json:"imported,omitempty"`
@@ -149,7 +172,49 @@ var (
 	ErrInvalid   = errors.New("invalid message")
 	ErrKeyReused = errors.New("the key was used for another text")
 	ErrImported  = errors.New("the room is already imported")
+	// ErrConflict is Post's answer to an id the room holds with other
+	// content.
+	ErrConflict = errors.New("the room holds another message with this id")
+	// ErrState is SetState's answer to a move out of a final state.
+	ErrState = errors.New("the delivery state is final")
 )
+
+// Kinds of a message Post writes.
+const (
+	KindMsg    = "msg"    // a party's message
+	KindSystem = "system" // a line the broker wrote (an agent stopped, an agent was started)
+)
+
+// Delivery states of one recipient of a message Post wrote. Pending and
+// queued may move; the other four are final.
+const (
+	StatePending   = "pending"
+	StateQueued    = "queued"
+	StateDelivered = "delivered"
+	StateFailed    = "failed"
+	StateExpired   = "expired"
+	StateSkipped   = "skipped"
+)
+
+// ValidState reports whether s is a delivery state of a recipient.
+func ValidState(s string) bool {
+	switch s {
+	case StatePending, StateQueued, StateDelivered, StateFailed, StateExpired, StateSkipped:
+		return true
+	}
+	return false
+}
+
+// finalState reports a state SetState never moves out of.
+func finalState(s string) bool { return s != StatePending && s != StateQueued }
+
+// MaxParties bounds a message's To and its States: the parties one message
+// names.
+const MaxParties = 64
+
+// maxSig bounds a signature: an Ed25519 signature in padded base64 is 88
+// bytes.
+const maxSig = 128
 
 var (
 	idRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -158,7 +223,7 @@ var (
 )
 
 // ValidRoom reports whether room can name a room: 1 to 400 bytes of valid
-// UTF-8 with no control or hidden characters (see hidden). Leading or trailing white space is
+// UTF-8 with no control or hidden characters (see ids.Hidden). Leading or trailing white space is
 // refused too, so the room file (read back trimmed) always compares exactly.
 func ValidRoom(room string) bool { return validName(room) }
 
@@ -168,7 +233,7 @@ func validName(s string) bool {
 		return false
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) || hidden(r) {
+		if unicode.IsControl(r) || ids.Hidden(r) {
 			return false
 		}
 	}
@@ -177,9 +242,11 @@ func validName(s string) bool {
 	return !unicode.IsSpace(first) && !unicode.IsSpace(last)
 }
 
-// ValidID reports whether id has the shape of a message id (the shape of a
-// sent-ledger ref, so a web post's ref can be its id).
-func ValidID(id string) bool { return idRE.MatchString(id) }
+// ValidID reports whether id has the shape of a message id: 32 hex digits
+// (the shape of a sent-ledger ref, so a stage 1 web post's ref can be its
+// id), or a message id of package ids ("<instance>.<32 hex>"). The store
+// does not check whose id it is; the chat server does.
+func ValidID(id string) bool { return idRE.MatchString(id) || ids.ValidMessage(id) }
 
 // ValidKey reports whether key can be an idempotency key: 1 to 64 of
 // [A-Za-z0-9-].
@@ -197,7 +264,7 @@ func NewID() (string, error) {
 // CheckText refuses text the store will not record: empty or white space
 // only, more than max characters (or max itself out of 1..MaxText), invalid
 // UTF-8, a control character other than newline and tab, an invisible
-// character (see hidden), or, after leading white space, a first character
+// character (see ids.Hidden), or, after leading white space, a first character
 // that mention.Invisible reports (a mark, a joiner, a variation selector or
 // another default-ignorable character: nothing a text can start with, and
 // a way to hide a first mention). The error wraps ErrInvalid. Text is
@@ -210,7 +277,7 @@ func CheckText(text string, max int) error {
 		return fmt.Errorf("%w: text is not valid UTF-8", ErrInvalid)
 	}
 	for _, r := range text {
-		if r != '\n' && r != '\t' && unicode.IsControl(r) || hidden(r) {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || ids.Hidden(r) {
 			return fmt.Errorf("%w: text holds an invisible or control character", ErrInvalid)
 		}
 	}
@@ -251,49 +318,70 @@ func TextReason(text string, max int) string {
 	return ReasonBadText
 }
 
-// hidden reports the characters that are not control characters but still
-// make text read differently from what it holds: every format character
-// (Unicode category Cf: bidi embeddings, overrides, isolates and marks, the
-// zero-width space, the word joiner and the invisible operators, the soft
-// hyphen, the byte order mark and the tag characters, so an emoji tag
-// sequence is refused too), the line and paragraph separators (a line break
-// the page and a pane treat differently) and the Hangul fillers, which draw
-// as blank. The joiners U+200C and U+200D stay allowed, since emoji and
-// several scripts need them.
-func hidden(r rune) bool {
-	switch {
-	case r == 0x200C, r == 0x200D:
-		return false
-	case unicode.Is(unicode.Cf, r),
-		r == 0x2028, r == 0x2029,
-		r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0:
-		return true
-	}
-	return false
-}
-
 // line is one record line. K is "msg", "delivery" or "read". Every line
 // names its room, and a line naming another room is skipped on load.
+//
+// Seq is a msg line's sequence number. Top, on every other line, is the
+// room's highest sequence number when the line was written, so the next
+// number survives a rotation that leaves no msg line in either file.
 type line struct {
-	K        string     `json:"k"`
-	Room     string     `json:"room"`
-	ID       string     `json:"id,omitempty"`
-	From     string     `json:"from,omitempty"`
-	Text     string     `json:"text,omitempty"`
-	Time     *time.Time `json:"time,omitempty"`
-	Tier     string     `json:"tier,omitempty"`
-	Key      string     `json:"key,omitempty"`
-	Imported bool       `json:"imported,omitempty"`
-	State    string     `json:"state,omitempty"` // delivery: ok or failed
-	By       string     `json:"by,omitempty"`    // read: the reader
-	Upto     string     `json:"upto,omitempty"`  // read: the newest message read
+	K        string            `json:"k"`
+	Room     string            `json:"room"`
+	ID       string            `json:"id,omitempty"`
+	From     string            `json:"from,omitempty"`
+	To       []string          `json:"to,omitempty"`
+	Seq      uint64            `json:"seq,omitempty"`
+	Top      uint64            `json:"top,omitempty"`
+	Kind     string            `json:"kind,omitempty"`
+	Text     string            `json:"text,omitempty"`
+	Time     *time.Time        `json:"time,omitempty"`
+	Tier     string            `json:"tier,omitempty"`
+	Sig      string            `json:"sig,omitempty"`
+	Key      string            `json:"key,omitempty"`
+	Imported bool              `json:"imported,omitempty"`
+	States   map[string]string `json:"states,omitempty"` // msg: the first state of each recipient
+	Party    string            `json:"party,omitempty"`  // delivery: the recipient whose state moves
+	State    string            `json:"state,omitempty"`  // delivery: ok or failed, or a State* with Party
+	By       string            `json:"by,omitempty"`     // read: the reader
+	Upto     string            `json:"upto,omitempty"`   // read: the newest message read
 }
 
 func msgLine(m Message) line {
 	t := m.Time
-	return line{K: "msg", Room: m.Room, ID: m.ID, From: m.From, Text: m.Text, Time: &t,
-		Tier: m.Tier, Key: m.Key, Imported: m.Imported}
+	return line{K: "msg", Room: m.Room, ID: m.ID, From: m.From, To: m.To, Seq: m.Seq, Kind: m.Kind,
+		Text: m.Text, Time: &t, Tier: m.Tier, Sig: m.Sig, Key: m.Key, Imported: m.Imported, States: m.States}
 }
+
+// checkPosted checks the fields Post adds: the kind, To, the states and
+// the signature's shape. A message Add wrote has none of them.
+func checkPosted(kind string, to []string, states map[string]string, sig string) error {
+	switch {
+	case kind != KindMsg && kind != KindSystem:
+		return fmt.Errorf("%w: kind", ErrInvalid)
+	case len(to) > MaxParties:
+		return fmt.Errorf("%w: more than %d addressed parties", ErrInvalid, MaxParties)
+	case len(states) > MaxParties:
+		return fmt.Errorf("%w: more than %d recipients", ErrInvalid, MaxParties)
+	case sig == "" || len(sig) > maxSig || !sigRE.MatchString(sig):
+		return fmt.Errorf("%w: signature", ErrInvalid)
+	}
+	seen := make(map[string]bool, len(to))
+	for _, p := range to {
+		if !validName(p) || strings.Contains(p, ",") || seen[p] {
+			return fmt.Errorf("%w: addressed party", ErrInvalid)
+		}
+		seen[p] = true
+	}
+	for p, st := range states {
+		if !validName(p) || !ValidState(st) {
+			return fmt.Errorf("%w: recipient state", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// sigRE is the alphabet of standard base64.
+var sigRE = regexp.MustCompile(`^[A-Za-z0-9+/]+=*$`)
 
 // fileStamp is what a file looked like when the cache read it. Files are
 // only appended to or renamed, so an unchanged inode, size and mtime mean
@@ -334,12 +422,17 @@ func statFiles(d string) (stamps, error) {
 // roomState is one room as parsed from its files.
 type roomState struct {
 	stamps   stamps
+	top      uint64         // the highest sequence number any line names
 	msgs     []Message      // imported, then log.jsonl.1, then log.jsonl
 	index    map[string]int // id -> position in msgs
-	keys     map[string]int // key -> position in msgs
+	keys     map[string]int // key (Add) or postKey (Post) -> position in msgs
 	marks    map[string]string
 	imported bool
 }
+
+// postKey indexes a posted message's key per sender, so one sender's key
+// never answers with another sender's message. A key holds no newline.
+func postKey(from, key string) string { return from + "\n" + key }
 
 func newRoomState() *roomState {
 	return &roomState{index: map[string]int{}, keys: map[string]int{}, marks: map[string]string{}}
@@ -353,32 +446,84 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 	if l.Room != room {
 		return
 	}
+	if !imported && l.K != "msg" && l.Top > rs.top {
+		rs.top = l.Top
+	}
 	switch l.K {
 	case "msg":
+		// Every numbered log line raises the top before any check, so a
+		// number a skipped line holds is never handed out again.
+		prevTop := rs.top
+		if !imported && l.Seq > rs.top {
+			rs.top = l.Seq
+		}
 		if l.Imported != imported || l.Time == nil || !ValidID(l.ID) || !validName(l.From) ||
 			CheckText(l.Text, MaxText) != nil || (l.Tier != "" && !tierRE.MatchString(l.Tier)) {
+			return
+		}
+		// A sequence number is new and only grows; a line that breaks the
+		// order is not the store's and is skipped. Imported rows and stage 1
+		// rows have none.
+		if l.Seq != 0 && (imported || l.Seq <= prevTop) {
+			return
+		}
+		// An unnumbered log row only comes before every numbered one (stage
+		// 1 wrote them; Add numbers every row now), so numbers never step
+		// back through msgs.
+		if !imported && l.Seq == 0 && prevTop != 0 {
+			return
+		}
+		posted := l.Kind != ""
+		if posted && (imported || l.Seq == 0 || checkPosted(l.Kind, l.To, l.States, l.Sig) != nil) {
 			return
 		}
 		if _, dup := rs.index[l.ID]; dup {
 			return // the first line for an id wins
 		}
-		m := Message{ID: l.ID, Room: room, From: l.From, Text: l.Text, Time: l.Time.UTC(),
+		m := Message{ID: l.ID, Room: room, From: l.From, Seq: l.Seq, Text: l.Text, Time: l.Time.UTC(),
 			Tier: l.Tier, Imported: imported}
+		if posted {
+			m.Kind, m.To, m.Sig = l.Kind, l.To, l.Sig
+			m.States = make(map[string]string, len(l.States))
+			for p, st := range l.States {
+				m.States[p] = st
+			}
+		}
 		if !imported && l.Key != "" {
 			if !ValidKey(l.Key) {
 				return
 			}
-			if _, dup := rs.keys[l.Key]; dup {
+			k := l.Key
+			if posted {
+				k = postKey(l.From, l.Key)
+			}
+			if _, dup := rs.keys[k]; dup {
 				return
 			}
-			m.Key, m.Delivery = l.Key, DeliveryPending
-			rs.keys[l.Key] = len(rs.msgs)
+			m.Key = l.Key
+			if !posted {
+				m.Delivery = DeliveryPending
+			}
+			rs.keys[k] = len(rs.msgs)
 		}
 		rs.index[l.ID] = len(rs.msgs)
 		rs.msgs = append(rs.msgs, m)
 	case "delivery":
 		i, ok := rs.index[l.ID]
-		if imported || !ok || rs.msgs[i].Key == "" || (l.State != DeliveryOK && l.State != DeliveryFailed) {
+		if imported || !ok {
+			return
+		}
+		if l.Party != "" {
+			// One recipient of a posted message: only a recipient it was
+			// posted with, never out of a final state.
+			cur, isRecipient := rs.msgs[i].States[l.Party]
+			if !isRecipient || !ValidState(l.State) || finalState(cur) || cur == StateQueued && l.State == StatePending {
+				return
+			}
+			rs.msgs[i].States[l.Party] = l.State
+			return
+		}
+		if rs.msgs[i].Key == "" || rs.msgs[i].Kind != "" || (l.State != DeliveryOK && l.State != DeliveryFailed) {
 			return
 		}
 		rs.msgs[i].Delivery = l.State
@@ -683,6 +828,8 @@ func (s *Store) Add(m Message) (Message, error) {
 		return Message{}, fmt.Errorf("%w: tier", ErrInvalid)
 	case m.Imported:
 		return Message{}, fmt.Errorf("%w: Add does not take imported rows", ErrInvalid)
+	case m.Kind != "" || m.To != nil || m.Sig != "" || m.States != nil || m.Seq != 0:
+		return Message{}, fmt.Errorf("%w: Add takes no kind, addressees, signature, states or number: use Post", ErrInvalid)
 	}
 	if m.ID == "" {
 		id, err := NewID()
@@ -710,6 +857,7 @@ func (s *Store) Add(m Message) (Message, error) {
 		if _, dup := rs.keys[m.Key]; m.Key != "" && dup {
 			return nil, nil, ErrKeyReused
 		}
+		m.Seq = rs.top + 1
 		l := msgLine(m)
 		return &l, &Event{Kind: "message", Room: m.Room, ID: m.ID, From: m.From}, nil
 	})
@@ -719,7 +867,191 @@ func (s *Store) Add(m Message) (Message, error) {
 	return m, nil
 }
 
-// ByKey is the room's post with the idempotency key key, if it holds one.
+// Post records m, a signed message, in room m.Room with the first delivery
+// state of each recipient (m.States), and returns it as stored, with its
+// sequence number. It is idempotent on the id: an id the room already holds
+// with the same content (every field but Seq and States) answers the
+// stored message, and with other content ErrConflict. A key the room holds
+// the same sender used on another id is ErrKeyReused, answered with the
+// message that holds it; keys are per sender.
+//
+// The store checks shapes only: the id, the room, the parties and the
+// signature are opaque here. The chat server checks whose they are and,
+// when it holds the sender's key, the signature.
+func (s *Store) Post(m Message) (Message, error) {
+	if err := CheckText(m.Text, MaxText); err != nil {
+		return Message{}, err
+	}
+	if err := checkPosted(m.Kind, m.To, m.States, m.Sig); err != nil {
+		return Message{}, err
+	}
+	switch {
+	case !ValidRoom(m.Room):
+		return Message{}, fmt.Errorf("%w: room", ErrInvalid)
+	case !ValidID(m.ID):
+		return Message{}, fmt.Errorf("%w: id", ErrInvalid)
+	case !validName(m.From):
+		return Message{}, fmt.Errorf("%w: sender", ErrInvalid)
+	case m.Key != "" && !ValidKey(m.Key):
+		return Message{}, fmt.Errorf("%w: key", ErrInvalid)
+	case m.Tier != "" && !tierRE.MatchString(m.Tier):
+		return Message{}, fmt.Errorf("%w: tier", ErrInvalid)
+	case m.Time.IsZero():
+		return Message{}, fmt.Errorf("%w: a posted message needs its time", ErrInvalid)
+	case m.Time.UTC().Year() < 1 || m.Time.UTC().Year() > 9999:
+		// JSON (RFC 3339) holds years 1 to 9999 only: refused here, before
+		// the room's directory is made, not when the line fails to encode.
+		return Message{}, fmt.Errorf("%w: the time is outside the years 1 to 9999", ErrInvalid)
+	case m.Imported:
+		return Message{}, fmt.Errorf("%w: Post does not take imported rows", ErrInvalid)
+	case m.Seq != 0:
+		return Message{}, fmt.Errorf("%w: the store numbers a message", ErrInvalid)
+	case m.Delivery != "":
+		return Message{}, fmt.Errorf("%w: a posted message has a state for each recipient", ErrInvalid)
+	}
+	m.Time = m.Time.UTC()
+	m.To = slices.Clone(m.To)
+	m.States = maps.Clone(m.States)
+	if m.States == nil {
+		m.States = map[string]string{}
+	}
+	var out Message
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.write(m.Room, true, func(rs *roomState, _ string) (*line, *Event, error) {
+		if i, dup := rs.index[m.ID]; dup {
+			if !samePost(rs.msgs[i], m) {
+				return nil, nil, ErrConflict
+			}
+			out = rs.msgs[i].clone()
+			return nil, nil, nil
+		}
+		if i, dup := rs.keys[postKey(m.From, m.Key)]; m.Key != "" && dup {
+			out = rs.msgs[i].clone()
+			return nil, nil, ErrKeyReused
+		}
+		if rs.top == math.MaxUint64 {
+			return nil, nil, fmt.Errorf("%w: the room's sequence numbers are used up", ErrInvalid)
+		}
+		m.Seq = rs.top + 1
+		out = m.clone()
+		l := msgLine(m)
+		return &l, &Event{Kind: "message", Room: m.Room, ID: m.ID, From: m.From}, nil
+	})
+	if err != nil && !errors.Is(err, ErrKeyReused) {
+		return Message{}, err
+	}
+	return out, err
+}
+
+// samePost reports whether a stored message and a retried post have the
+// same content: every field but the store's own (Seq, the states).
+func samePost(a, b Message) bool {
+	return a.ID == b.ID && a.Room == b.Room && a.From == b.From && slices.Equal(a.To, b.To) &&
+		a.Kind == b.Kind && a.Text == b.Text && a.Time.Equal(b.Time) && a.Tier == b.Tier &&
+		a.Sig == b.Sig && a.Key == b.Key && !a.Imported && !b.Imported
+}
+
+// clone is m with its own To and States, so a caller cannot change the
+// cache and a later state cannot change what a caller holds.
+func (m Message) clone() Message {
+	m.To = slices.Clone(m.To)
+	if m.States != nil {
+		m.States = maps.Clone(m.States)
+	}
+	return m
+}
+
+// SetState moves the delivery state of the recipient party of the posted
+// message id to state. Only a recipient the message was posted with has a
+// state. A state already at state is left as it is; a final state (any but
+// pending and queued) never moves, and a move out of one, or from queued
+// back to pending, is ErrState.
+func (s *Store) SetState(room, id, party, state string) error {
+	if !ValidState(state) {
+		return fmt.Errorf("%w: delivery state %q", ErrInvalid, state)
+	}
+	if !ValidID(id) {
+		return fmt.Errorf("%w: id", ErrInvalid)
+	}
+	if !validName(party) {
+		return fmt.Errorf("%w: recipient", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
+		i, ok := rs.index[id]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: the room holds no message %s", ErrInvalid, id)
+		}
+		cur, ok := rs.msgs[i].States[party]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: %s is not a recipient of %s", ErrInvalid, party, id)
+		}
+		if cur == state {
+			return nil, nil, nil
+		}
+		if finalState(cur) || cur == StateQueued && state == StatePending {
+			return nil, nil, fmt.Errorf("%w: %s is %s", ErrState, party, cur)
+		}
+		t := s.now().UTC()
+		return &line{K: "delivery", Room: room, ID: id, Party: party, State: state, Top: rs.top, Time: &t},
+			&Event{Kind: "delivery", Room: room, ID: id}, nil
+	})
+}
+
+// Page is up to limit messages (at most 200; 0 or less means 200) of room
+// by sequence number, oldest first, and whether more lie beyond the page in
+// the direction it was read.
+//
+// With after set and before 0 the page reads forward: the oldest messages
+// numbered over after, and more says newer ones exist. Otherwise it reads
+// back: the newest messages numbered under before (every message when
+// before is 0) and over after, and more says older ones exist in that
+// range. Messages with no number (imported rows, and rows written before
+// numbers existed) are not paged: no cursor could reach past them. The
+// upgrade's import (stage 4 package 12) must number the rows it writes.
+func (s *Store) Page(room string, before, after uint64, limit int) ([]Message, bool, error) {
+	if limit <= 0 || limit > maxHistory {
+		limit = maxHistory
+	}
+	if before != 0 && before <= after+1 {
+		return nil, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, err := s.view(room)
+	if err != nil {
+		return nil, false, err
+	}
+	// Numbers only grow through msgs, unnumbered rows first, so a search
+	// finds each end, and lo is past every unnumbered row.
+	lo := sort.Search(len(rs.msgs), func(i int) bool { return rs.msgs[i].Seq > after })
+	hi := len(rs.msgs)
+	if before != 0 {
+		hi = sort.Search(len(rs.msgs), func(i int) bool { return rs.msgs[i].Seq >= before })
+	}
+	if lo >= hi {
+		return nil, false, nil
+	}
+	start, end := lo, hi
+	var more bool
+	if after != 0 && before == 0 {
+		end = min(hi, lo+limit)
+		more = end < hi
+	} else {
+		start = max(lo, hi-limit)
+		more = start > lo
+	}
+	out := make([]Message, 0, end-start)
+	for _, m := range rs.msgs[start:end] {
+		out = append(out, m.clone())
+	}
+	return out, more, nil
+}
+
+// ByKey is the room's message written by Add with the idempotency key key,
+// if it holds one. Keys written by Post are per sender and not found here.
 func (s *Store) ByKey(room, key string) (Message, bool, error) {
 	if !ValidKey(key) {
 		return Message{}, false, fmt.Errorf("%w: key", ErrInvalid)
@@ -734,7 +1066,7 @@ func (s *Store) ByKey(room, key string) (Message, bool, error) {
 	if !ok {
 		return Message{}, false, nil
 	}
-	return rs.msgs[i], true, nil
+	return rs.msgs[i].clone(), true, nil
 }
 
 // SetDelivery records the delivery result (DeliveryOK or DeliveryFailed) of
@@ -757,7 +1089,7 @@ func (s *Store) setDelivery(room, id, state string, onlyPending bool) (done bool
 	defer s.mu.Unlock()
 	err = s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
 		i, ok := rs.index[id]
-		if !ok || rs.msgs[i].Key == "" {
+		if !ok || rs.msgs[i].Key == "" || rs.msgs[i].Kind != "" {
 			return nil, nil, fmt.Errorf("%w: no post %s to deliver", ErrInvalid, id)
 		}
 		if rs.msgs[i].Delivery == state || onlyPending && rs.msgs[i].Delivery != DeliveryPending {
@@ -765,7 +1097,7 @@ func (s *Store) setDelivery(room, id, state string, onlyPending bool) (done bool
 		}
 		done = true
 		t := s.now().UTC()
-		return &line{K: "delivery", Room: room, ID: id, State: state, Time: &t},
+		return &line{K: "delivery", Room: room, ID: id, State: state, Top: rs.top, Time: &t},
 			&Event{Kind: "delivery", Room: room, ID: id}, nil
 	})
 	return done && err == nil, err
@@ -899,7 +1231,7 @@ func (s *Store) MarkRead(room, reader, id string) error {
 			}
 		}
 		t := s.now().UTC()
-		return &line{K: "read", Room: room, By: reader, Upto: id, Time: &t},
+		return &line{K: "read", Room: room, By: reader, Upto: id, Top: rs.top, Time: &t},
 			&Event{Kind: "read", Room: room, ID: id, From: reader}, nil
 	})
 }
@@ -932,7 +1264,11 @@ func (s *Store) History(room, before string, limit int) ([]Message, bool, error)
 	start := max(end-limit, 0)
 	// A copy: the cache must not change under the caller, nor the caller
 	// change the cache.
-	return append([]Message(nil), rs.msgs[start:end]...), start > 0, nil
+	out := make([]Message, 0, end-start)
+	for _, m := range rs.msgs[start:end] {
+		out = append(out, m.clone())
+	}
+	return out, start > 0, nil
 }
 
 // Summary is reader's view of room: what it has not read, and the newest

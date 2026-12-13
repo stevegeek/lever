@@ -282,8 +282,40 @@ func TestCheckChatLive(t *testing.T) {
 	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true}, nil)); !r.ok || r.fix != "" {
 		t.Fatalf("on, no drops: %+v", r)
 	}
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Breaches: 2, LastContact: &at}, nil)); !r.ok ||
+		!strings.Contains(r.detail, "last answered") || !strings.Contains(r.detail, "2 answers broke") {
+		t.Fatalf("client stats: %+v", r)
+	}
 	r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Rooms: map[string]uint64{"room:core": 2, "dm:a:b": 1}}, nil))
 	if !r.ok || r.fix == "" || !strings.Contains(r.detail, "3 messages") || !strings.Contains(r.detail, "room:core: 2") {
 		t.Fatalf("drops: %+v", r)
+	}
+}
+
+// The chat server row: local, central with what its operator can do, a
+// pinned card that is the instance's own, and a server that changed.
+func TestCheckChatServer(t *testing.T) {
+	st := state.State{Dir: t.TempDir()}
+	local := &config.App{}
+	if r := checkChatServer(local, st); !r.ok || !strings.Contains(r.detail, "local") || r.fix != "" {
+		t.Fatalf("local: %+v", r)
+	}
+	central := &config.App{Chat: config.Chat{Server: config.ChatServer{URL: "https://relay.example.com:7443", Card: "c",
+		Fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9"}}}
+	if r := checkChatServer(central, st); r.ok {
+		t.Fatalf("central with no card loaded: %+v", r)
+	}
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte("local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); !r.ok || r.fix != "" {
+		t.Fatalf("local, unchanged: %+v", r)
+	}
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte("https://old.example.com:7443 0000 0000 0000 0000 0000 0000 0000 0000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); !r.ok || r.fix == "" || !strings.Contains(r.detail, "old.example.com") {
+		t.Fatalf("changed: %+v", r)
 	}
 }

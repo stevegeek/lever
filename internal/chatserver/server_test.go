@@ -51,7 +51,7 @@ func handlerServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Server{store: st}
+	return &Server{tenants: map[string]*tenant{inst: {instance: inst, store: st}}, now: time.Now}
 }
 
 type answer struct {
@@ -229,7 +229,7 @@ func TestPostRefusals(t *testing.T) {
 			t.Errorf("%s = %d %s, want %d", c.name, a.code, a.body, c.code)
 		}
 	}
-	if ms, _, _ := s.store.Page(rm, 0, 0, 0); len(ms) != 0 {
+	if ms, _, _ := s.tenants[inst].store.Page(rm, 0, 0, 0); len(ms) != 0 {
 		t.Fatalf("refused posts stored %d messages", len(ms))
 	}
 }
@@ -282,6 +282,7 @@ func TestSignatureChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	who := &Caller{Instance: idn.ID(), Key: idn.PublicKey()}
+	s.tenants[idn.ID()] = &tenant{instance: idn.ID(), store: s.tenants[inst].store}
 	room := ids.Room(idn.ID(), "room:plans")
 	from := "user:" + idn.ID() + "/op@example.com"
 	m := msgstore.Message{ID: msgID(idn.ID(), 1), Room: room, From: from, Kind: msgstore.KindMsg, Text: "signed",
@@ -355,7 +356,7 @@ func TestHistoryFitsTheCap(t *testing.T) {
 	for i := 1; i <= 30; i++ {
 		m := message(i)
 		m.Text = text
-		if _, err := s.store.Post(m); err != nil {
+		if _, err := s.tenants[inst].store.Post(m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -427,7 +428,7 @@ func TestSummary(t *testing.T) {
 	for i := 1; i <= 40; i++ {
 		m := message(i)
 		m.From = alpha
-		if _, err := s.store.Post(m); err != nil {
+		if _, err := s.tenants[inst].store.Post(m); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -714,7 +715,7 @@ func TestPostYearOutOfRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{store: st}
+	s := &Server{tenants: map[string]*tenant{inst: {instance: inst, store: st}}, now: time.Now}
 	for name, tm := range map[string]time.Time{
 		"UTC year 0":     time.Date(1, 1, 1, 0, 30, 0, 0, time.FixedZone("east", 3600)),
 		"UTC year 10000": time.Date(9999, 12, 31, 23, 30, 0, 0, time.FixedZone("west", -3600)),
@@ -755,7 +756,7 @@ func TestStrictKeys(t *testing.T) {
 			t.Errorf("%s = %d %s", name, a.code, a.body)
 		}
 	}
-	if ms, _, _ := s.store.Page(rm, 0, 0, 0); len(ms) != 0 {
+	if ms, _, _ := s.tenants[inst].store.Page(rm, 0, 0, 0); len(ms) != 0 {
 		t.Fatalf("refused posts stored %d messages", len(ms))
 	}
 	if a := do(t, s, local, "POST", postPath(rm), good); a.code != 200 {

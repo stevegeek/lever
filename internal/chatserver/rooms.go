@@ -75,13 +75,17 @@ func messageID(w http.ResponseWriter, who Caller, id, what string) bool {
 // key known, the signature must verify. The store numbers it and is
 // idempotent on its id.
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
-	who, _ := callerOf(r)
+	who, ten, ok := s.tenantOf(w, r)
+	if !ok {
+		return
+	}
 	rm, ok := room(w, r, who)
 	if !ok {
 		return
 	}
 	var m msgstore.Message
-	if !decode(w, r, &m) {
+	size, ok := decodeN(w, r, &m)
+	if !ok {
 		return
 	}
 	if m.Room != rm {
@@ -138,7 +142,21 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusForbidden, WordForbidden, "the signature does not verify")
 		return
 	}
-	stored, err := s.store.Post(m)
+	ten.write.Lock()
+	defer ten.write.Unlock()
+	newRoom := false
+	if ten.quota != nil {
+		has, err := ten.store.HasRoom(rm)
+		if err != nil {
+			storeErr(w, "post", err)
+			return
+		}
+		newRoom = !has
+	}
+	if !ten.charge(w, s.now(), true, int64(size), newRoom) {
+		return
+	}
+	stored, err := ten.store.Post(m)
 	if errors.Is(err, msgstore.ErrKeyReused) {
 		writeStatus(w, http.StatusConflict, ErrorAnswer{Error: WordKeyReused, Message: &stored})
 		return
@@ -154,7 +172,10 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 // limit, each at most once, nothing else. The page is trimmed to fit the
 // response cap, and More is then set.
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
-	who, _ := callerOf(r)
+	who, ten, ok := s.tenantOf(w, r)
+	if !ok {
+		return
+	}
 	rm, ok := room(w, r, who)
 	if !ok || !noBody(w, r) {
 		return
@@ -164,7 +185,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the query takes before, after and limit (1 to 200), each once")
 		return
 	}
-	msgs, more, err := s.store.Page(rm, before, after, limit)
+	msgs, more, err := ten.store.Page(rm, before, after, limit)
 	if err != nil {
 		storeErr(w, "history", err)
 		return
@@ -248,13 +269,17 @@ func trimPage(msgs []msgstore.Message, forward bool) ([]msgstore.Message, bool) 
 // mark moves a read mark of one of the caller's parties, or the delivery
 // state of one of the caller's agents on one of its messages.
 func (s *Server) mark(w http.ResponseWriter, r *http.Request) {
-	who, _ := callerOf(r)
+	who, ten, ok := s.tenantOf(w, r)
+	if !ok {
+		return
+	}
 	rm, ok := room(w, r, who)
 	if !ok {
 		return
 	}
 	var mk Mark
-	if !decode(w, r, &mk) {
+	size, ok := decodeN(w, r, &mk)
+	if !ok {
 		return
 	}
 	var err error
@@ -267,7 +292,10 @@ func (s *Server) mark(w http.ResponseWriter, r *http.Request) {
 		if !party(w, who, mk.Reader, "the reader", ids.KindAgent, ids.KindUser) || !messageID(w, who, mk.Upto, "upto") {
 			return
 		}
-		err = s.store.MarkRead(rm, mk.Reader, mk.Upto)
+		if !ten.charge(w, s.now(), false, int64(size), false) {
+			return
+		}
+		err = ten.store.MarkRead(rm, mk.Reader, mk.Upto)
 	case MarkDelivery:
 		if mk.Reader != "" || mk.Upto != "" {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "a delivery state takes id, party and state only")
@@ -280,7 +308,10 @@ func (s *Server) mark(w http.ResponseWriter, r *http.Request) {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "not a delivery state")
 			return
 		}
-		err = s.store.SetState(rm, mk.ID, mk.Party, mk.State)
+		if !ten.charge(w, s.now(), false, int64(size), false) {
+			return
+		}
+		err = ten.store.SetState(rm, mk.ID, mk.Party, mk.State)
 	default:
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the kind must be read or delivery")
 		return
@@ -296,7 +327,10 @@ func (s *Server) mark(w http.ResponseWriter, r *http.Request) {
 // MaxSummaryRooms of the caller's rooms, each room's unread count and its
 // last messages' ids. No text.
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
-	who, _ := callerOf(r)
+	who, ten, ok := s.tenantOf(w, r)
+	if !ok {
+		return
+	}
 	var req SummaryRequest
 	if !decode(w, r, &req) {
 		return
@@ -323,7 +357,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "a room named twice")
 			return
 		}
-		sum, err := s.store.Summary(rm, req.Reader)
+		sum, err := ten.store.Summary(rm, req.Reader)
 		if err != nil {
 			storeErr(w, "summary", err)
 			return

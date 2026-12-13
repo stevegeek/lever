@@ -10,12 +10,15 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/state"
 )
 
 const chatTestInstance = "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa"
 
 func TestChatServeFlags(t *testing.T) {
-	wantSubcommands(t, "chat", "serve")
+	wantSubcommands(t, "chat", "serve", "card")
 	good := chatServeOpts{local: true, state: "/s/chat", socket: "/s/chat.sock", instance: chatTestInstance}
 	if err := good.check(); err != nil {
 		t.Fatal(err)
@@ -33,6 +36,12 @@ func TestChatServeFlags(t *testing.T) {
 		if err := o.check(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	if err := (chatServeOpts{config: "/s/chat-server.yaml"}).check(); err != nil {
+		t.Fatalf("--config: %v", err)
+	}
+	if err := (chatServeOpts{config: "/s/chat-server.yaml", local: true}).check(); err == nil {
+		t.Fatal("--config with --local accepted")
 	}
 	c := newChatServeCmd()
 	c.SetArgs([]string{"--state", "/s/chat", "--socket", "/s/chat.sock", "--instance", chatTestInstance})
@@ -83,4 +92,68 @@ func TestChatServeStopsOnStdinClose(t *testing.T) {
 	if _, err := os.Lstat(o.socket); !os.IsNotExist(err) {
 		t.Fatalf("socket left behind: %v", err)
 	}
+}
+
+// TestCentralChatServe: chat-server.yaml makes a central server with the
+// server's own identity (made once, kept), the pinned instances and their
+// quotas, and the card command prints the same card the server serves.
+func TestCentralChatServe(t *testing.T) {
+	dir := t.TempDir()
+	inst := newHostIdentity(t)
+	card := inst.Card(identity.KindInstance, "home-lab", "")
+	if err := os.WriteFile(filepath.Join(dir, "home.card.json"), card.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(dir, "state")
+	cfgPath := filepath.Join(dir, "chat-server.yaml")
+	body := "listen: 127.0.0.1:17443\nstate: " + stateDir + "\nname: relay\ninstances:\n  - card: home.card.json\n    fingerprint: \"" +
+		card.Fingerprint() + "\"\n    quota: {posts: 5}\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, release, err := centralChatServer(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := centralChatServer(cfgPath); err == nil {
+		t.Fatal("a second server on the same state directory")
+	}
+	q := cfg.Quotas[inst.ID()]
+	if len(cfg.Pins) != 1 || !cfg.Pins[0].Equal(inst.Pin()) || q.Posts != 5 || q.Conns != chatserver.DefaultQuota.Conns {
+		t.Fatalf("config %+v", cfg)
+	}
+	fp := cfg.Server.Fingerprint()
+	release()
+	var out, errOut strings.Builder
+	c := newChatCardCmd()
+	c.SetArgs([]string{"--config", cfgPath})
+	c.SetOut(&out)
+	c.SetErr(&errOut)
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := identity.ParseCard([]byte(strings.TrimSpace(out.String())))
+	if err != nil || got.Kind != identity.KindServer || got.Fingerprint() != fp || got.Name != "relay" ||
+		!strings.Contains(errOut.String(), fp) {
+		t.Fatalf("card %+v %v %q", got, err, errOut.String())
+	}
+}
+
+func newHostIdentity(t *testing.T) *identity.Identity {
+	t.Helper()
+	dir := t.TempDir()
+	iid, err := state.State{Dir: dir}.EnsureInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := identity.Lock(identity.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	id, err := identity.Create(held, iid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

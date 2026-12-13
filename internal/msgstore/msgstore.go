@@ -382,6 +382,7 @@ type roomState struct {
 	keys     map[string]int // postKey -> position in msgs
 	marks    map[string]string
 	imported bool
+	used     uint64 // the Store's clock when the cache last answered with it
 }
 
 // postKey indexes a posted message's key per sender, so one sender's key
@@ -489,6 +490,96 @@ type Store struct {
 
 	mu    sync.Mutex
 	rooms map[string]*roomState // room id -> parsed room, valid while its stamps match
+	clock uint64                // counts cache uses, for eviction
+	limit int                   // the most rooms cached; maxCached when 0
+}
+
+// SetCacheLimit bounds the parsed rooms this store keeps in memory (at
+// least one). A central server keeps a store for each instance and gives
+// each a small limit, so memory follows the number of instances times a
+// few rooms, not their rooms.
+func (s *Store) SetCacheLimit(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.limit = max(n, 1)
+}
+
+// maxCached bounds the parsed rooms a Store keeps in memory. A room holds up
+// to 8 MiB of log, and a central server keeps a store for each instance, so
+// the least recently used room is dropped past it; it is read again from its
+// files when next asked for. A variable so tests can evict.
+var maxCached = 32
+
+// cache keeps rs as room's parsed state and drops the least recently used
+// other room past maxCached. Caller holds s.mu.
+func (s *Store) cache(room string, rs *roomState) {
+	s.touch(rs)
+	s.rooms[room] = rs
+	limit := maxCached
+	if s.limit > 0 {
+		limit = s.limit
+	}
+	for len(s.rooms) > limit {
+		var oldest string
+		var at uint64
+		for k, v := range s.rooms {
+			if k != room && (oldest == "" || v.used < at) {
+				oldest, at = k, v.used
+			}
+		}
+		if oldest == "" {
+			return
+		}
+		delete(s.rooms, oldest)
+	}
+}
+
+// touch marks rs used now. Caller holds s.mu.
+func (s *Store) touch(rs *roomState) {
+	s.clock++
+	rs.used = s.clock
+}
+
+// HasRoom reports whether room has a directory: whether a write made it. A
+// malformed room id has none.
+func (s *Store) HasRoom(room string) (bool, error) {
+	if !ValidRoom(room) {
+		return false, nil
+	}
+	_, err := os.Lstat(s.roomDir(room))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("%s: %w", label, err)
+	}
+	return true, nil
+}
+
+// Usage counts the store's rooms (its directories) and the bytes of the
+// files in them. It reads the directory itself, not the cache; a quota
+// calls it now and then, never on every write.
+func (s *Store) Usage() (rooms int, bytes int64, err error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%s: %w", label, err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		rooms++
+		files, err := os.ReadDir(filepath.Join(s.dir, e.Name()))
+		if err != nil {
+			return 0, 0, fmt.Errorf("%s: %w", label, err)
+		}
+		for _, f := range files {
+			if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() {
+				bytes += fi.Size()
+			}
+		}
+	}
+	return rooms, bytes, nil
 }
 
 // Open opens (creating 0700) the store in dir.
@@ -541,6 +632,7 @@ func (s *Store) view(room string) (*roomState, error) {
 		return nil, err
 	}
 	if rs := s.rooms[room]; rs != nil && rs.stamps == st {
+		s.touch(rs)
 		return rs, nil
 	}
 	unlock, err := lockRoom(d)
@@ -567,7 +659,7 @@ func (s *Store) reload(room, d string) (*roomState, error) {
 			return nil, fmt.Errorf("%s: %s holds logs but no room file", label, d)
 		}
 		rs.stamps = st
-		s.rooms[room] = rs
+		s.cache(room, rs)
 		return rs, nil
 	}
 	if err := checkRoomFile(d, room); err != nil {
@@ -590,7 +682,7 @@ func (s *Store) reload(room, d string) (*roomState, error) {
 	}
 	rs.imported = st[1].ok
 	rs.stamps = st
-	s.rooms[room] = rs
+	s.cache(room, rs)
 	return rs, nil
 }
 
@@ -696,6 +788,8 @@ func (s *Store) write(room string, create bool, fn func(rs *roomState, d string)
 		if rs, err = s.reload(room, d); err != nil {
 			return err
 		}
+	} else {
+		s.touch(rs)
 	}
 	l, err := fn(rs, d)
 	if err != nil {

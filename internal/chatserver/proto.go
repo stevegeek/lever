@@ -38,6 +38,8 @@ const (
 	WordKeyReused       = "key-reused"      // 409: the key is held by another message, which the answer carries
 	WordFinal           = "final"           // 409: the delivery state is final
 	WordStore           = "store"           // 500: the store failed
+	WordQuota           = "quota"           // 429: the instance used its posts or bytes this hour
+	WordFull            = "full"            // 507: the instance's store holds its rooms or its bytes
 )
 
 // Hello is the answer to GET /v1/hello.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -212,6 +213,13 @@ type contactThread struct {
 	since   []time.Time
 }
 
+// A server can hide messages, and hiding the agent's own posts would loosen
+// the rules. So the agent's posts this broker stored in the room (ownPosts)
+// count too when the page lacks them: what a server hides can only make
+// the rules stricter, within this broker's life. A genuine post that aged
+// off the newest page counts too: stricter still, never looser. A restart
+// forgets them; the hourly budget of posts in rooms that hold a contact
+// still holds.
 func (b *Broker) contactThread(ctx context.Context, room, slug string, peer *rooms.Party) (contactThread, error) {
 	agent := rooms.Agent(slug)
 	msgs, _, err := b.readRoom(ctx, agent, room, 0, 0)
@@ -219,7 +227,9 @@ func (b *Broker) contactThread(ctx context.Context, room, slug string, peer *roo
 		return contactThread{}, err
 	}
 	var th contactThread
+	seen := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
+		seen[m.ID] = true
 		if m.Imported || m.Kind != msgstore.KindMsg {
 			continue
 		}
@@ -232,7 +242,71 @@ func (b *Broker) contactThread(ctx context.Context, room, slug string, peer *roo
 			th.since = append(th.since, m.Time)
 		}
 	}
+	added := false
+	for _, p := range b.ownPosts.of(room, slug, b.now()) {
+		if !seen[p.id] && (th.lastOwn == nil || p.at.After(*th.lastOwn)) {
+			th.since = append(th.since, p.at)
+			added = true
+		}
+	}
+	if added {
+		slices.SortFunc(th.since, func(a, c time.Time) int { return a.Compare(c) })
+	}
 	return th, nil
+}
+
+// ownPosts keeps, for each agent and room that holds a contact, the ids and
+// times of the agent's newest posts this broker stored there: at most
+// ownPostsKeep of them, none older than ownPostsTTL.
+type ownPosts struct {
+	mu sync.Mutex
+	m  map[string][]ownPost
+}
+
+type ownPost struct {
+	id string
+	at time.Time
+}
+
+const (
+	ownPostsKeep = 64
+	ownPostsTTL  = 30 * 24 * time.Hour
+)
+
+func ownPostsKey(room, slug string) string { return room + "\x00" + slug }
+
+// add records one stored post.
+func (o *ownPosts) add(room, slug, id string, at time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.m == nil {
+		o.m = map[string][]ownPost{}
+	}
+	k := ownPostsKey(room, slug)
+	list := append(o.m[k], ownPost{id: id, at: at})
+	if len(list) > ownPostsKeep {
+		list = slices.Clone(list[len(list)-ownPostsKeep:])
+	}
+	o.m[k] = list
+}
+
+// of is the agent's recorded posts in room, newer than ownPostsTTL.
+func (o *ownPosts) of(room, slug string, now time.Time) []ownPost {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	k := ownPostsKey(room, slug)
+	var out []ownPost
+	for _, p := range o.m[k] {
+		if now.Sub(p.at) < ownPostsTTL {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		delete(o.m, k)
+	} else {
+		o.m[k] = out
+	}
+	return slices.Clone(out)
 }
 
 // contactStarted is the agent's messages after the contact's last post

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/hubapi"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/jailabi"
@@ -283,6 +285,45 @@ func checkMessageStore(app *config.App, st state.State) checkResult {
 	return checkResult{name, true, fmt.Sprintf("%s/ (%d rooms, 0700)", stateRel(st, p), rooms), ""}
 }
 
+// checkChatServer reports where the instance's chat is kept (plan 1.6,
+// 5.3): the local server, or the central one pinned in lever.yaml, with what
+// that server's operator can see and do; a pinned card that carries this
+// instance's own UUID or key (the broker then refuses chat); and a server
+// that is not the one last used.
+func checkChatServer(app *config.App, st state.State) checkResult {
+	const name = "chat server"
+	change := brokerctl.ChatServerChange(app, st)
+	if !app.Chat.Central() {
+		if change != "" {
+			return warnResult(name, "local; "+change, "nothing to do if you meant to change it; the old history is not moved")
+		}
+		return checkResult{name, true, "local: kept on this host, in " + stateRel(st, st.ChatDir()) + "/", ""}
+	}
+	card, ok := app.ChatServerCard()
+	if !ok {
+		return checkResult{name, false, "central, but the pinned server card is not loaded", "check chat.server.card and chat.server.fingerprint in lever.yaml"}
+	}
+	if iid, err := st.ReadInstanceID(); err == nil {
+		if id, err := identity.Load(identity.Dir(st.Dir), iid); err == nil {
+			if err := id.CheckNotSelf(card.Pin()); err != nil {
+				return checkResult{name, false, "the pinned chat server card carries this instance's own id or key, so the broker refuses chat",
+					"pin the card of the central server itself (`lever chat card` on the server's host), not this instance's"}
+			}
+		}
+	}
+	host := app.Chat.Server.URL
+	if u, err := url.Parse(host); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	detail := fmt.Sprintf("central: chat is kept on %s (fingerprint %s). Its operator can read every room and the logins of the people who post, "+
+		"can drop, delay or hide messages, and can stop all chat, agent messages included; it cannot forge a message or cause a delivery",
+		termsafe.Sanitize(boundedField(host)), card.Fingerprint())
+	if change != "" {
+		return warnResult(name, detail+"; "+change, "nothing to do if you meant to change it; the old history is not moved")
+	}
+	return warnResult(name, detail, "")
+}
+
 // checkChatLive asks the running broker whether chat is on, and how many
 // messages read from the chat server failed acceptMessage, for each room
 // (plan 1.6). get reads broker.PathOperatorChatDropped; nil when no broker
@@ -300,8 +341,15 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 		return checkResult{name, false, "off: there is no web chat, and `msg send` between agents is refused (agent messages travel through chat)",
 			"see the broker log for why (`no chat:` or the chat server restarting)"}
 	}
+	contact := ""
+	if resp.LastContact != nil {
+		contact = "; last answered " + resp.LastContact.Local().Format(time.RFC3339)
+	}
+	if resp.Breaches > 0 {
+		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
+	}
 	if len(resp.Rooms) == 0 {
-		return checkResult{name, true, "on; no message read from the chat server failed its checks", ""}
+		return checkResult{name, true, "on; no message read from the chat server failed its checks" + contact, ""}
 	}
 	var parts []string
 	var total uint64
@@ -315,7 +363,7 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	if len(resp.Rooms) > len(parts) {
 		parts = append(parts, fmt.Sprintf("and %d more rooms", len(resp.Rooms)-len(parts)))
 	}
-	return warnResult(name, fmt.Sprintf("on, but %d messages read from the chat server failed their checks and were dropped (%s)", total, strings.Join(parts, ", ")),
+	return warnResult(name, fmt.Sprintf("on, but %d messages read from the chat server failed their checks and were dropped (%s)%s", total, strings.Join(parts, ", "), contact),
 		"the chat server returned messages that do not verify: its store was changed by something other than lever; see the audit log")
 }
 

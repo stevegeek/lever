@@ -296,9 +296,22 @@ try:
 except OSError:
     pass
 print(n)' "$INST/.lever-state/runtime/events.jsonl" "$1" "$2"; }
-# adial <container> <addr> <port>: curl's exit status dialling addr:port from
-# the container (7 refused, 28 timed out; anything else means an answer).
-adial() { WP exec --user scion "$1" sh -c 'curl -sS --max-time 6 -o /dev/null "http://$1:$2/" 2>/dev/null; echo $?' _ "$2" "$3" | tail -1; }
+# adial <container> <addr> <port>: the outcome of a TCP connect to addr:port
+# from the container, with curl's exit codes: 7 refused (or no route), 28
+# timed out, 0 connected, 6 the name did not resolve. The agent image has
+# python3 and no curl.
+adial() {
+	WP exec --user scion "$1" python3 -c 'import errno, socket, sys
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), 6).close()
+    print(0)
+except socket.timeout:
+    print(28)
+except socket.gaierror:
+    print(6)
+except OSError as e:
+    print(7 if e.errno in (errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH) else 99)' "$2" "$3" 2>/dev/null | tail -1
+}
 # hub <method> <path> [body]: an HTTP status from the jail hub with the
 # controller PAT, which goes over stdin, never argv.
 hub() {
@@ -636,12 +649,12 @@ checkx "the worker holds no hub token and no scion state" '! WK test -e /home/sc
 # from the worker's netns the default gateway, pasta's guest address
 # (169.254.1.2, which podman 5.3+ maps to the guest's own address) and
 # host.containers.internal neither answer on the hub (8080), the runtime
-# broker (9800) nor the guest's sshd (22). curl exit 7 is refused, 28 timed
+# broker (9800) nor the guest's sshd (22). adial's 7 is refused, 28 timed
 # out; anything else means something answered.
 # wgw: the worker netns's default gateway, from /proc/net/route.
 wgw() { WK sh -c 'while read -r i d g r; do [ "$d" = 00000000 ] && { printf "%d.%d.%d.%d\n" $(echo "$g" | sed "s/\(..\)\(..\)\(..\)\(..\)/0x\4 0x\3 0x\2 0x\1/"); break; }; done < /proc/net/route'; }
-# wdial <addr> <port>: curl's exit status dialling addr:port from the worker.
-wdial() { WK sh -c 'curl -sS --max-time 6 -o /dev/null "http://$1:$2/" 2>/dev/null; echo $?' _ "$1" "$2" | tail -1; }
+# wdial <addr> <port>: adial from the worker.
+wdial() { adial lever--worker "$1" "$2"; }
 # hub_unreachable <posture>: the checks above, labelled with the posture.
 hub_unreachable() {
 	local gw a p rc
@@ -1756,8 +1769,18 @@ kill_case() {
 	"$@" >/dev/null 2>&1
 	waitfor 30 '! mup'
 	doctor_run
-	r=$(doctor_row "manager agent"); echo "      | ${r:-(no row)}" | cut -c1-300
-	checkx "$what: doctor reads the manager in error at once" '[[ "$r" == "✗ manager agent"* && "$r" == *error* ]]'
+	r=$(doctor_row "manager agent")
+	if [ "$hint" != - ]; then
+		echo "      | ${r:-(no row)}" | cut -c1-300
+		checkx "$what: doctor reads the manager in error at once" '[[ "$r" == "✗ manager agent"* && "$r" == *'"'"'phase "error"'"'"'* ]]'
+	else
+		# No container at all within podmanrt's starting window (2 minutes
+		# from the last start) reads starting: podman cannot tell it from a
+		# start still under way. Past the window it reads error.
+		for _ in $(seq 16); do [[ "$r" == *'phase "error"'* ]] && break; sleep 10; doctor_run; r=$(doctor_row "manager agent"); done
+		echo "      | ${r:-(no row)}" | cut -c1-300
+		checkx "$what: doctor reads the manager in error once the starting window has passed" '[[ "$r" == "✗ manager agent"* && "$r" == *'"'"'phase "error"'"'"'* ]]'
+	fi
 	if [ "$hint" != - ]; then
 		checkx "$what: doctor names the exit code and its hint" '[[ "$r" == *"$hint"* ]]'
 	fi
@@ -1802,17 +1825,23 @@ checkx "and holds no old transcript" '! MG test -e "/home/scion/.claude/projects
 checkx "the record is new ($fid0 -> $(mrec id))" '[ "$(mrec id)" != "$fid0" ] && [ "$(mrec id)" != none ]'
 checkx "claude runs, with no --continue" 'waitfor 30 mclaude && ! mcontinued'
 checkx "the manager runs lever's image ($(cimage "lever--$NAME"))" '[ "$(cimage "lever--$NAME")" = "$AGENT_IMAGE" ]'
+# --keep-conversation carries the current manager's conversation into the
+# new record: a marker transcript in this home must be in the next one.
+KMARK2="stack-e2e-keep-$$"
+MG sh -c "mkdir -p /home/scion/.claude/projects/-workspace && echo '{\"marker\":\"$KMARK2\"}' > /home/scion/.claude/projects/-workspace/$KMARK2.jsonl"
+fid1=$(mrec id)
 upf --fresh --keep-conversation; rc=$?
 tail -2 "$WORK/up-fresh.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up --fresh --keep-conversation succeeds ($rc)" '[ "$rc" = 0 ] && mup'
-checkx "the old transcript is back" 'MG grep -q "$FMARK" "/home/scion/.claude/projects/-workspace/$FMARK.jsonl"'
+checkx "on a new record ($fid1 -> $(mrec id))" '[ "$(mrec id)" != "$fid1" ]'
+checkx "the conversation is carried over (its marker transcript)" 'MG grep -q "$KMARK2" "/home/scion/.claude/projects/-workspace/$KMARK2.jsonl"'
 checkx "and claude continues it (--continue)" 'waitfor 30 mcontinued'
 fbk2=$(newestbk)
 upf --fresh --no-backup; rc=$?
 tail -2 "$WORK/up-fresh.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up --fresh --no-backup succeeds ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "and takes no backup ($fbk2, $(newestbk))" '[ "$(newestbk)" = "$fbk2" ]'
-checkx "the transcript is gone" '! MG test -e "/home/scion/.claude/projects/-workspace/$FMARK.jsonl"'
+checkx "the transcript is gone" '! MG test -e "/home/scion/.claude/projects/-workspace/$KMARK2.jsonl"'
 
 say "lever attach"
 # lever attach needs no hub token: podman exec into the manager's tmux. A
@@ -1824,10 +1853,16 @@ psout=$(ps -eo args 2>/dev/null)
 checkx "no host process carries a hub token" '! grep -q SCION_HUB_TOKEN <<<"$psout"'
 check "no hub token is staged in the guest" G sh -c '! ls /run/user/$(id -u)/lever/hub-token* >/dev/null 2>&1'
 MG tmux detach-client -s scion >/dev/null 2>&1
+checkx "the detach leaves no client on the session" 'waitfor 10 "! MG tmux list-clients -t scion 2>/dev/null | grep -q ."'
+t0=$SECONDS
 for _ in $(seq 30); do kill -0 "$apid" 2>/dev/null || break; sleep 1; done
-if kill -0 "$apid" 2>/dev/null; then kill "$apid" 2>/dev/null; fi
+if kill -0 "$apid" 2>/dev/null; then
+	bad "lever attach did not exit within 30s of the detach"
+	tr -cd '[:print:]\n' < "$WORK/attach.out" | tail -5 | mask_secrets | cut -c1-200 | sed 's/^/      | /'
+	kill "$apid" 2>/dev/null
+fi
 wait "$apid"; rc=$?
-checkx "the detach ends lever attach with status 0 ($rc)" '[ "$rc" = 0 ]'
+checkx "the detach ends lever attach with status 0 ($rc, $((SECONDS - t0))s)" '[ "$rc" = 0 ] && [ $((SECONDS - t0)) -le 30 ]'
 check "the manager still runs" mup
 
 say "the subscription token stays on the host (broker.oauth_token_file, T2012)"

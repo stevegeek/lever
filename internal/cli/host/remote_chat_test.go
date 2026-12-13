@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -267,11 +268,12 @@ func TestRemoteChatEvents(t *testing.T) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		for _, l := range []string{
 			`{"kind":"ping"}`,
-			`{"kind":"message","room":"` + chatRoomC + `","id":"` + chatMsg1 + `","from_kind":"agent"}`,
+			`{"kind":"message","room":"` + chatRoomC + `","id":"` + chatMsg1 + `","from_kind":"agent","login":"c@x"}`,
 			`not json`,
 			`{"kind":"message","room":"` + chatRoomC + `","id":"x","from_kind":"ghost"}`,
 			`{"kind":"other","room":"` + chatRoomC + `"}`,
-			`{"kind":"read","room":"` + chatRoomCore + `","id":"` + chatMsg2 + `","from_kind":"user"}`,
+			`{"kind":"read","room":"` + chatRoomCore + `","id":"` + chatMsg2 + `","from_kind":"user","login":"c@x"}`,
+			`{"kind":"read","room":"` + chatRoomCore + `","id":"` + chatMsg2 + `","from_kind":"user","login":"C@X y"}`,
 			`{"kind":"delivery","room":"dm:w1:c@x","id":"` + chatMsg2 + `"}`,
 			`{"kind":"delivery","room":"` + chatRoomC + `","id":"` + chatMsg2 + `"}`,
 		} {
@@ -287,6 +289,7 @@ func TestRemoteChatEvents(t *testing.T) {
 		{Kind: "open"},
 		{Kind: "message", Room: chatRoomC, ID: chatMsg1, FromKind: "agent"},
 		{Kind: "message", Room: chatRoomC},
+		{Kind: "read", Room: chatRoomCore, ID: chatMsg2, FromKind: "user", Login: "c@x"},
 		{Kind: "read", Room: chatRoomCore, ID: chatMsg2, FromKind: "user"},
 		{Kind: "delivery", Room: chatRoomC, ID: chatMsg2},
 	}
@@ -345,5 +348,38 @@ func TestRemoteChatNoBroker(t *testing.T) {
 	var ce *remoteproxy.ChatError
 	if _, err := c.Rooms(context.Background(), "op@x"); errors.As(err, &ce) {
 		t.Fatalf("an unreachable broker read as a refusal: %v", err)
+	}
+}
+
+// A room's name is kept only when it matches the pattern, a member's login
+// only when it is a valid login, a last message's text only as a preview,
+// and the list only up to its bound.
+func TestRemoteChatRoomsBounds(t *testing.T) {
+	long := strings.Repeat("é", lastPreview+50)
+	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rs := []broker.ChatRoom{
+			{ID: chatRoomC, Name: "<script>", Kind: "dm", Members: []broker.ChatMember{
+				{Kind: "user", Handle: "a", Login: strings.Repeat("a", ids.MaxLogin+1)},
+				{Kind: "user", Handle: "b", Login: "B@x"}}},
+			{ID: chatRoomCore, Name: "page room 0123abcd", Kind: "page",
+				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0, Text: long}},
+		}
+		for i := range maxPageRooms {
+			rs = append(rs, broker.ChatRoom{ID: ids.Room(chatInst, "room:r"+strconv.Itoa(i)), Name: "r", Kind: "room"})
+		}
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: rs})
+	}))
+	got, err := c.Rooms(context.Background(), "op@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != maxPageRooms {
+		t.Fatalf("%d rooms, want %d", len(got), maxPageRooms)
+	}
+	if got[0].Name != "" || got[0].Members[0].Login != "" || got[0].Members[1].Login != "" {
+		t.Fatalf("an unchecked name or login passed: %+v", got[0])
+	}
+	if got[1].Name != "page room 0123abcd" || got[1].Last == nil || got[1].Last.Text != strings.Repeat("é", lastPreview) {
+		t.Fatalf("the preview: %+v", got[1])
 	}
 }

@@ -46,6 +46,9 @@ type fakeChat struct {
 	end        chan struct{} // a send ends the open Events stream
 	streams    atomic.Int32
 	roomsCalls atomic.Int32
+	// afterRooms, when set, runs in Rooms after the list is read and
+	// before it is answered: a slow broker.
+	afterRooms func(login string)
 }
 
 func dmRoom(id, agent, handle, login string) ChatRoom {
@@ -102,6 +105,17 @@ var errNotAllowed = &ChatError{Status: http.StatusForbidden, Word: "not-allowed"
 
 func (f *fakeChat) Rooms(_ context.Context, login string) ([]ChatRoom, error) {
 	f.roomsCalls.Add(1)
+	f.mu.Lock()
+	after := f.afterRooms
+	f.mu.Unlock()
+	out, err := f.readRooms(login)
+	if after != nil {
+		after(login)
+	}
+	return out, err
+}
+
+func (f *fakeChat) readRooms(login string) ([]ChatRoom, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.roomsErr != nil {
@@ -668,17 +682,23 @@ func TestChatEventsOnlyRoomsTheLoginMayRead(t *testing.T) {
 	defer closeC()
 	e.subscribed(t, 2)
 	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW1, ID: "m1", FromKind: "agent"}
-	e.fc.events <- ChatEvent{Kind: ChatEventRead, Room: roomNoBody, ID: "m2", FromKind: "user"}
+	e.fc.events <- ChatEvent{Kind: ChatEventRead, Room: roomNoBody, ID: "m2", FromKind: "user", Login: chatOp}
 	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: "dm:w1:op@x", ID: "m3"} // no room id: dropped
-	e.fc.events <- ChatEvent{Kind: ChatEventDelivery, Room: roomCore, ID: "m4", FromKind: "agent"}
+	// Another person's mark, and the delivery of an agent's message, in a
+	// room the contact reads: not the contact's.
+	e.fc.events <- ChatEvent{Kind: ChatEventRead, Room: roomCore, ID: "m4", FromKind: "user", Login: chatOp}
+	e.fc.events <- ChatEvent{Kind: ChatEventDelivery, Room: roomCore, ID: "m5"}
+	e.fc.events <- ChatEvent{Kind: ChatEventDelivery, Room: roomCore, ID: "m6", Login: "C@x"}
 	if got := nextEvent(t, op, "operator 1"); got != "update "+roomOpW1 {
 		t.Fatalf("operator got %q", got)
 	}
 	if got := nextEvent(t, op, "operator 2"); got != "update "+roomNoBody {
 		t.Fatalf("operator got %q", got)
 	}
-	if got := nextEvent(t, op, "operator 3"); got != "update "+roomCore {
-		t.Fatalf("operator got %q", got)
+	for i := range 3 {
+		if got := nextEvent(t, op, fmt.Sprint("operator ", 3+i)); got != "update "+roomCore {
+			t.Fatalf("operator got %q", got)
+		}
 	}
 	// The stream is in order: an event of a room the contact may not read
 	// would come before this one.
@@ -745,7 +765,7 @@ func TestChatEventsKeepTheNewerList(t *testing.T) {
 	_, cancel := ev.subscribe("c@x", false) // starts a read at t0
 	defer cancel()
 	now = t0.Add(time.Second)
-	ev.setRooms("c@x", []string{roomCW1})
+	ev.setRooms("c@x", []string{roomCW1}, now)
 	close(release)
 	eventually(t, "the read", func() bool {
 		ev.mu.Lock()
@@ -883,5 +903,158 @@ func TestChatEventsFanOutBounds(t *testing.T) {
 	case got := <-c:
 		t.Fatalf("got %+v", got)
 	default:
+	}
+}
+
+// quiet asserts the stream sends nothing for a while.
+func quiet(t *testing.T, lines <-chan string, what string) {
+	t.Helper()
+	select {
+	case l := <-lines:
+		t.Fatalf("%s: got %q", what, l)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+// settledList waits until login's list is read and no hold is left.
+func (e *chatEventsEnv) settledList(t *testing.T, login string) {
+	t.Helper()
+	eventually(t, "the list read", func() bool {
+		e.g.events.mu.Lock()
+		defer e.g.events.mu.Unlock()
+		ls := e.g.events.subs[login]
+		return ls != nil && ls.rooms != nil && !ls.loading && ls.holdSince.IsZero()
+	})
+}
+
+// A page's room list read that started before a refresh, and answers after
+// it, is not stamped fresh: the refresh's newer list stands.
+func TestChatEventsSlowRoomListIsNotFresh(t *testing.T) {
+	e := startChatEvents(t)
+	c, closeC := eventsStream(t, e.srv, "c@x")
+	defer closeC()
+	e.subscribed(t, 1)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	e.fc.mu.Lock()
+	e.fc.afterRooms = func(string) {
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	e.fc.mu.Unlock()
+	done := make(chan int)
+	go func() { done <- chatDo(e.g, "c@x", "GET", "/lever/api/rooms").Code }()
+	<-entered // the page's read holds the old list: core and the dm
+	cdm, _ := e.fc.readRooms("c@x")
+	e.fc.setRooms("c@x", cdm[:1]) // the contact leaves core
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCore, ID: "m1", FromKind: "system"}
+	if got := nextEvent(t, c, "the reload"); got != "reload" {
+		t.Fatalf("got %q", got)
+	}
+	e.settledList(t, "c@x")
+	close(release)
+	if code := <-done; code != 200 {
+		t.Fatal(code)
+	}
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCore, ID: "m2", FromKind: "user"}
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCW1, ID: "m3", FromKind: "user"}
+	if got := nextEvent(t, c, "own room"); got != "update "+roomCW1 {
+		t.Fatalf("got %q: the slow, older list was taken", got)
+	}
+}
+
+// After a system line nothing passes until a list read after it is taken:
+// not even an event of a room in the old list.
+func TestChatEventsHoldAfterASystemLine(t *testing.T) {
+	e := startChatEvents(t)
+	c, closeC := eventsStream(t, e.srv, "c@x")
+	defer closeC()
+	e.subscribed(t, 1)
+	release := make(chan struct{})
+	e.fc.mu.Lock()
+	e.fc.afterRooms = func(string) { <-release }
+	e.fc.mu.Unlock()
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCore, ID: "m1", FromKind: "system"}
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCW1, ID: "m2", FromKind: "user"}
+	quiet(t, c, "while the list is read")
+	close(release)
+	if got := nextEvent(t, c, "the reload"); got != "reload" {
+		t.Fatalf("got %q", got)
+	}
+	e.settledList(t, "c@x")
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCW1, ID: "m3", FromKind: "user"}
+	if got := nextEvent(t, c, "own room"); got != "update "+roomCW1 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A system line of a room the contact is in neither before nor after, with
+// its list unchanged, gives it nothing: no reload, so no timing of other
+// rooms' changes.
+func TestChatEventsOtherRoomsSystemLineIsSilent(t *testing.T) {
+	e := startChatEvents(t)
+	c, closeC := eventsStream(t, e.srv, "c@x")
+	defer closeC()
+	e.subscribed(t, 1)
+	calls := e.fc.roomsCalls.Load()
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW1, ID: "m1", FromKind: "system"}
+	eventually(t, "the list read again", func() bool { return e.fc.roomsCalls.Load() > calls })
+	e.settledList(t, "c@x")
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomNoBody, ID: "m2", FromKind: "user"}
+	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCW1, ID: "m3", FromKind: "user"}
+	if got := nextEvent(t, c, "own room"); got != "update "+roomCW1 {
+		t.Fatalf("got %q, want no reload for another room's change", got)
+	}
+}
+
+// A list older than roomsTTL whose read fails holds every event; a later
+// read that succeeds sends a reload for the held event of an own room.
+func TestChatEventsHoldAStaleListAfterAFailedRead(t *testing.T) {
+	ev := newChatEvents()
+	var fail atomic.Bool
+	ev.listRooms = func(context.Context, string) ([]string, error) {
+		if fail.Load() {
+			return nil, errors.New("broker down")
+		}
+		return []string{roomCW1}, nil
+	}
+	var mu sync.Mutex
+	now := t0
+	ev.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	idle := func() {
+		eventually(t, "the read", func() bool {
+			ev.mu.Lock()
+			defer ev.mu.Unlock()
+			return !ev.subs["c@x"].loading
+		})
+	}
+	ch, cancel := ev.subscribe("c@x", false)
+	defer cancel()
+	idle()
+	fail.Store(true)
+	mu.Lock()
+	now = now.Add(roomsTTL)
+	mu.Unlock()
+	ev.publish(ChatEvent{Kind: ChatEventMessage, Room: roomCW1, ID: "m1", FromKind: "user"})
+	idle()
+	ev.publish(ChatEvent{Kind: ChatEventMessage, Room: roomCW1, ID: "m2", FromKind: "user"})
+	idle()
+	select {
+	case got := <-ch:
+		t.Fatalf("a stale list passed %+v", got)
+	default:
+	}
+	fail.Store(false)
+	ev.publish(ChatEvent{Kind: ChatEventMessage, Room: roomCW1, ID: "m3", FromKind: "user"})
+	idle()
+	select {
+	case got := <-ch:
+		if got.Kind != ChatEventReload {
+			t.Fatalf("got %+v, want a reload", got)
+		}
+	default:
+		t.Fatal("no reload after the list was read")
 	}
 }

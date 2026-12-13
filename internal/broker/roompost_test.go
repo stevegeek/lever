@@ -1041,8 +1041,8 @@ func TestDeliveryStatesAreWrittenBackLater(t *testing.T) {
 		m := f.seed(t, room, rooms.User(opLogin), time.Now(), map[string]string{f.b.fullParty(rooms.Agent("scratch")): msgstore.StatePending})
 		var up atomic.Bool
 		f.b.chatReady = up.Load
-		f.b.setState(f.id(room), m.ID, rooms.Agent("scratch"), msgstore.StateQueued)
-		f.b.setState(f.id(room), m.ID, rooms.Agent("scratch"), msgstore.StateDelivered)
+		f.b.setState(f.id(room), m.ID, rooms.User(opLogin), rooms.Agent("scratch"), msgstore.StateQueued)
+		f.b.setState(f.id(room), m.ID, rooms.User(opLogin), rooms.Agent("scratch"), msgstore.StateDelivered)
 		if f.b.states.len() != 1 {
 			t.Fatalf("kept %d, want the newest only", f.b.states.len())
 		}

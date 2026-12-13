@@ -29,6 +29,23 @@ import (
 //	POST /lever/api/rooms/{room}/read {id}                  204
 //	GET  /lever/api/events                                  SSE (chatevents.go)
 //
+// The answers' JSON fields, for the page:
+//
+//	{rooms}:     rooms: [ChatRoom]
+//	ChatRoom:    id, name, kind, source, canPost (membership), canChange,
+//	             contacts, members: [ChatMember], unread, last: ChatMessage
+//	ChatMember:  kind, name, handle, tier, login (an operator's reading
+//	             only), state
+//	ChatPage:    messages: [ChatMessage] (oldest first), more, read, unread
+//	ChatMessage: id, seq, kind, fromKind, from, tier, mine, to, text, time,
+//	             states, imported
+//	ChatSent:    message, unresolved, replay (201 new, 200 replay)
+//	errors:      error, and handles on unknown_mention
+//
+// History pages only back, by before (a seq): there is no after=, so each
+// "update" fetches the newest page again. A room list's last.text is a
+// preview, cut short.
+//
 // The route table (routes.go) has already applied the method, origin and
 // body rules. Errors are {"error": "<word>"}, the word from a fixed list:
 // no broker or backend text reaches the page.
@@ -129,9 +146,10 @@ type ChatSent struct {
 // "message", "delivery" or "read", or the proxy's own "reload" (events may
 // have been missed) and "open" (a backend's sign that its stream is up).
 // FromKind is who wrote the message or moved the mark: agent, user or
-// system.
+// system. Login is the one person a read or delivery event concerns (the
+// reader, or the sender of the message); "" for none.
 type ChatEvent struct {
-	Kind, Room, ID, FromKind string
+	Kind, Room, ID, FromKind, Login string
 }
 
 // Chat event kinds.
@@ -275,6 +293,10 @@ func (g *gate) serveRooms(c *call) {
 	}
 	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
 	defer cancel()
+	start := time.Now()
+	if g.events != nil {
+		start = g.events.now()
+	}
 	list, err := g.cfg.Chat.Rooms(ctx, c.login)
 	if err != nil {
 		g.refuseBackend(c, err)
@@ -307,7 +329,7 @@ func (g *gate) serveRooms(c *call) {
 		roomIDs = append(roomIDs, rm.ID)
 	}
 	if g.events != nil {
-		g.events.setRooms(c.login, roomIDs)
+		g.events.setRooms(c.login, roomIDs, start)
 	}
 	n := len(out)
 	c.line.Count = &n

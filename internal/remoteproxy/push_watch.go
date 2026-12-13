@@ -221,6 +221,9 @@ func (q *pushScheduler) runDue() {
 			return
 		}
 		q.done("")
+		// CanPost is membership: the broker lets a login post in a room
+		// only when it is a member (an operator reads every room, but is a
+		// member of its own only).
 		members, listed := map[string]bool{}, map[string]bool{}
 		for _, r := range list {
 			listed[r.ID] = true

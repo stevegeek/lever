@@ -352,7 +352,7 @@ func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Reques
 			if ids.ValidMessage(sums[id].Read) {
 				ans.Read = sums[id].Read
 			}
-			ans.Unread = sums[id].Unread
+			ans.Unread = b.boundUnread(r.Context(), reader, room, sums[id].Unread)
 		}
 	}
 	writeJSON(w, ans)
@@ -394,7 +394,7 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 		b.chatUnavailable(w, actor, "read", err)
 		return
 	}
-	b.publishChat(ChatEvent{Kind: "read", Room: id, ID: req.ID, FromKind: string(rooms.KindUser)})
+	b.publishChat(ChatEvent{Kind: "read", Room: id, ID: req.ID, FromKind: string(rooms.KindUser), Login: reader.Name})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -416,6 +416,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 	reader := rooms.User(login)
 	out := ChatRoomsResponse{Rooms: []ChatRoom{}}
 	var memberOf []string
+	keyOf := map[string]string{} // room id -> key, for the join bound
 	for _, key := range b.readable(login) {
 		members, ok := b.rooms.Members(key)
 		if !ok {
@@ -450,6 +451,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		}
 		if cr.CanPost {
 			memberOf = append(memberOf, cr.ID)
+			keyOf[cr.ID] = key
 		}
 		out.Rooms = append(out.Rooms, cr)
 	}
@@ -459,9 +461,35 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	for i := range out.Rooms {
-		out.Rooms[i].Unread = unread[out.Rooms[i].ID]
+		id := out.Rooms[i].ID
+		out.Rooms[i].Unread = b.boundUnread(r.Context(), reader, keyOf[id], unread[id])
 	}
 	writeJSON(w, out)
+}
+
+// boundUnread caps n, the server's unread count of reader in room, at
+// what others said since reader joined, for a reader the join bound holds
+// (readRoom): a count past its mark could include messages from before the
+// join, which it may not read. A page that reaches the join counts them;
+// a longer run since the join leaves n. A failed read leaves n too.
+func (b *Broker) boundUnread(ctx context.Context, reader rooms.Party, room string, n int) int {
+	if n <= 0 || b.joins == nil || room == "" {
+		return n
+	}
+	if _, bound := b.joins.joined(room, reader); !bound {
+		return n
+	}
+	msgs, more, err := b.readRoom(ctx, reader, room, 0, chatserver.MaxPage)
+	if err != nil || more {
+		return n
+	}
+	self, others := b.fullParty(reader), 0
+	for _, m := range msgs {
+		if m.From != self && !m.Imported {
+			others++
+		}
+	}
+	return min(n, others)
 }
 
 // unread is reader's unread count in each room of ids, from the server's

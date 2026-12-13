@@ -186,6 +186,19 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 // maxPageNames bounds a list of names in one message or room.
 const maxPageNames = 128
 
+const (
+	// maxPageRooms bounds a room list.
+	maxPageRooms = 512
+	// lastPreview bounds, in characters, the text of a room's last
+	// message in a room list: a preview, not the message.
+	lastPreview = 200
+)
+
+// roomName is a room's name as the page may be shown it: a configured
+// room's name, or the broker's own "direct", "manager room" and
+// "page room <8 hex>".
+var roomName = regexp.MustCompile(`^[a-z0-9][a-z0-9 -]{0,62}$`)
+
 // pageRoom is a broker room as the page sees it; false for one it cannot
 // show.
 func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
@@ -197,8 +210,11 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 	default:
 		return remoteproxy.ChatRoom{}, false
 	}
-	out := remoteproxy.ChatRoom{ID: r.ID, Name: r.Name, Kind: r.Kind, CanPost: r.CanPost, CanChange: r.CanChange,
+	out := remoteproxy.ChatRoom{ID: r.ID, Kind: r.Kind, CanPost: r.CanPost, CanChange: r.CanChange,
 		Contacts: r.Contacts, Unread: r.Unread, Members: []remoteproxy.ChatMember{}}
+	if roomName.MatchString(r.Name) {
+		out.Name = r.Name
+	}
 	switch r.Source {
 	case "config", "page":
 		out.Source = r.Source
@@ -211,7 +227,10 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 		case m.Kind == "agent" && pageName.MatchString(m.Name):
 			out.Members = append(out.Members, remoteproxy.ChatMember{Kind: "agent", Name: m.Name})
 		case m.Kind == "user":
-			cm := remoteproxy.ChatMember{Kind: "user", Login: m.Login}
+			cm := remoteproxy.ChatMember{Kind: "user"}
+			if ids.ValidLogin(m.Login) {
+				cm.Login = m.Login
+			}
 			if pageName.MatchString(m.Handle) {
 				cm.Handle = m.Handle
 			}
@@ -224,6 +243,9 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 	}
 	if r.Last != nil {
 		if pm, ok := pageMessage(*r.Last); ok {
+			if t := []rune(pm.Text); len(t) > lastPreview {
+				pm.Text = string(t[:lastPreview])
+			}
 			out.Last = &pm
 		}
 	}
@@ -239,6 +261,9 @@ func (c *chatClient) Rooms(ctx context.Context, login string) ([]remoteproxy.Cha
 	}
 	out := make([]remoteproxy.ChatRoom, 0, len(ans.Rooms))
 	for _, r := range ans.Rooms {
+		if len(out) >= maxPageRooms {
+			break
+		}
 		if pr, ok := pageRoom(r); ok {
 			out = append(out, pr)
 		}
@@ -348,7 +373,11 @@ func (c *chatClient) Events(ctx context.Context, each func(remoteproxy.ChatEvent
 		if !ids.ValidMessage(id) {
 			id = ""
 		}
-		each(remoteproxy.ChatEvent{Kind: ev.Kind, Room: ev.Room, ID: id, FromKind: ev.FromKind})
+		login := ""
+		if ev.Kind != remoteproxy.ChatEventMessage && ids.ValidLogin(ev.Login) {
+			login = ev.Login
+		}
+		each(remoteproxy.ChatEvent{Kind: ev.Kind, Room: ev.Room, ID: id, FromKind: ev.FromKind, Login: login})
 	}
 	if err := sc.Err(); err != nil {
 		return fmt.Errorf("broker chat events: %w", err)

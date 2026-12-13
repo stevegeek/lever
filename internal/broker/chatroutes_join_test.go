@@ -39,8 +39,23 @@ func TestChatRoutesJoinBound(t *testing.T) {
 
 	// Nothing said since the join: no history, no last, and no page before.
 	h, code := f.history(t, contactLogin, room)
-	if code != 200 || len(h.Messages) != 0 || h.More {
+	if code != 200 || len(h.Messages) != 0 || h.More || h.Unread != 0 {
 		t.Fatalf("before any new message: %d %+v", code, h)
+	}
+	unreadIn := func() int {
+		list, _ := f.roomsOf(t, contactLogin)
+		for _, r := range list.Rooms {
+			if r.ID == f.id(room) {
+				return r.Unread
+			}
+		}
+		t.Fatal("the room is not listed")
+		return 0
+	}
+	// The server counts every message past the contact's mark, which it
+	// never set: the count is bounded at the join.
+	if n := unreadIn(); n != 0 {
+		t.Fatalf("the room list counts %d unread from before the join", n)
 	}
 	if list, _ := f.roomsOf(t, contactLogin); len(list.Rooms) == 0 || func() bool {
 		for _, r := range list.Rooms {
@@ -55,8 +70,11 @@ func TestChatRoutesJoinBound(t *testing.T) {
 
 	fresh := f.seed(t, room, rooms.Agent("scratch"), join.Add(time.Minute), nil)
 	h, _ = f.history(t, contactLogin, room)
-	if len(h.Messages) != 1 || h.Messages[0].ID != fresh.ID || h.More {
+	if len(h.Messages) != 1 || h.Messages[0].ID != fresh.ID || h.More || h.Unread != 1 {
 		t.Fatalf("after the join: %+v", h)
+	}
+	if n := unreadIn(); n != 1 {
+		t.Fatalf("the room list counts %d unread, want 1", n)
 	}
 	// A page before the fresh one holds nothing from before the join.
 	q := url.Values{"login": {contactLogin}, "room": {f.id(room)}, "before": {strconv.FormatUint(fresh.Seq, 10)}}

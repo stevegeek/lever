@@ -82,9 +82,10 @@ slate=0
 cleanup() {
 	rc=$?
 	if [ "${KEEP:-0}" = 1 ]; then echo "KEEP=1: leaving $VM and $WORK"; return; fi
-	# By the instance path, not the binary's name: LEVER may name a binary not
+	# By the run's path, not the binary's name: LEVER may name a binary not
 	# called lever, and a daemon left behind keeps any lock this run holds.
-	pkill -f "(broker|remote) serve .*$INST/" 2>/dev/null
+	# $WORK/, not $INST/: the legacy instance's broker is under $WORK/lg.
+	pkill -f "(broker|remote) serve .*$WORK/" 2>/dev/null
 	pkill -f "$WORK/bin/fakeupstream" 2>/dev/null
 	[ "$slate" = 1 ] && limactl delete --force "$VM" >/dev/null 2>&1
 	[ -n "${LG_VM:-}" ] && limactl delete --force "$LG_VM" >/dev/null 2>&1
@@ -1680,7 +1681,12 @@ EOF
 	LP() { LGG sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
 	lgup() { local log=$1; shift; (cd "$LG" && timeout 3600 "$@" apply > "$log" 2>&1); }
 	LMARK="stack-e2e-legacy-$$"
-	LTR="/home/scion/.claude/projects/-workspace/$LMARK.jsonl"
+	# A transcript claude --continue can load (a user message with its uuid,
+	# in a file named by its session id): a file it cannot load starts the
+	# worker fresh instead.
+	LSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+	LTR="/home/scion/.claude/projects/-workspace/$LSID.jsonl"
+	LLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$LSID" "$LMARK")
 	NEWH='~/.lever/agents/lever/worker/home'
 	(cd "$LG" && "$LEGACY_LEVER" init >/dev/null 2>&1)
 	lgup "$WORK/lg-up0.log" "$LEGACY_LEVER"; rc=$?
@@ -1688,19 +1694,30 @@ EOF
 	checkx "the legacy lever brings the instance up ($rc)" '[ "$rc" = 0 ]'
 	(cd "$LG" && timeout 900 "$LEGACY_LEVER" worker start worker > "$WORK/lg-start.log" 2>&1)
 	checkx "the legacy lever runs the worker on scion" 'LP ps --format "{{.Names}}" | grep -qx lever--worker'
-	LP exec --user scion lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "{\"type\":\"user\",\"marker\":\"$2\"}" > "$1"' _ "$LTR" "$LMARK"
+	LP exec --user scion lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$LTR" "$LLINE"
 	(cd "$LG" && timeout 900 "$LEGACY_LEVER" worker suspend worker > "$WORK/lg-suspend.log" 2>&1)
 	OLD=$(LGG sh -c 'ls -d ~/.scion/project-configs/*/.scion/agents/worker/home 2>/dev/null' | head -1)
 	echo "      | scion's home of the worker: ${OLD:-(none)}"
-	checkx "scion's home holds the marker transcript" '[ -n "$OLD" ] && LGG test -s "$OLD/.claude/projects/-workspace/$LMARK.jsonl"'
+	checkx "scion's home holds the marker transcript" '[ -n "$OLD" ] && LGG grep -q "$LMARK" "$OLD/.claude/projects/-workspace/$LSID.jsonl"'
 	checkx "and the worker's hub token directory" 'LGG test -d "$OLD/.scion"'
 
 	# Killed once during migrate-agents: the next up must finish the move.
-	lgup "$WORK/lg-up1.log" "$LEVER" &
+	# lever itself, not a wrapper: with timeout or a subshell between, the
+	# kill ends the wrapper and the next up races the interrupted lever's
+	# cleanup, which still holds the lifecycle lock (exit 6).
+	(cd "$LG" && exec "$LEVER" apply > "$WORK/lg-up1.log" 2>&1) &
 	upid=$!
 	for _ in $(seq 1 1800); do grep -q "migrate-agents" "$WORK/lg-up1.log" 2>/dev/null && break; kill -0 "$upid" 2>/dev/null || break; sleep 1; done
 	sleep 2
-	pkill -TERM -P "$upid" 2>/dev/null; kill -TERM "$upid" 2>/dev/null; wait "$upid" 2>/dev/null
+	kill -TERM "$upid" 2>/dev/null
+	# One SIGTERM fails the step in flight and runs its cleanup; wait for
+	# lever to exit, so the next up does not find the lock held.
+	for _ in $(seq 1 300); do kill -0 "$upid" 2>/dev/null || break; sleep 1; done
+	if kill -0 "$upid" 2>/dev/null; then
+		bad "the interrupted up exits within 300s of its SIGTERM"
+		kill -KILL "$upid" 2>/dev/null
+	fi
+	wait "$upid" 2>/dev/null
 	echo "      | the interrupted up: $(grep -c 'moved worker off scion' "$WORK/lg-up1.log") move line(s)"
 	# Where the kill landed, from the state it left: the next up must finish
 	# from any of them, and the log says which one this run tested.
@@ -1716,7 +1733,7 @@ EOF
 	tail -4 "$WORK/lg-up2.log" | mask_secrets | sed 's/^/      | /'
 	checkx "lever up with this lever finishes the move ($rc)" '[ "$rc" = 0 ]'
 	checkx "an up log names the worker as moved, with a backup id" 'cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -q "moved worker off scion (conversation backed up as "'
-	checkx "the home is at the new path with the marker" 'LGG sh -c "test -s $NEWH/.claude/projects/-workspace/$LMARK.jsonl"'
+	checkx "the home is at the new path with the marker" 'LGG sh -c "grep -q $LMARK $NEWH/.claude/projects/-workspace/$LSID.jsonl"'
 	checkx "scion's old path is gone" '! LGG test -e "$OLD"'
 	checkx "the moved home holds no .scion (hub token, scion's secrets)" '! LGG sh -c "test -e $NEWH/.scion"'
 	checkx "no container of the worker is left (it stays suspended)" '! LP ps -a --format "{{.Names}}" | grep -qx lever--worker'
@@ -1727,12 +1744,21 @@ EOF
 	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) agents moved off scion" | head -1)
 	echo "      | ${r:-(no row)}" | cut -c1-300
 	checkx "doctor: the hub holds only the manager" '[[ "$r" == ✓* ]]'
+	lgsince=$(LGG date +%s)
 	(cd "$LG" && timeout 900 "$LEVER" worker resume worker > "$WORK/lg-resume.log" 2>&1); rc=$?
 	tail -2 "$WORK/lg-resume.log" | sed 's/^/      | /'
+	if [ "$rc" != 0 ]; then
+		# lever removes a container that died at its start, so its log is
+		# read from the journal (since the resume: scion's container had the
+		# same name) when podman has none.
+		echo "      | the worker's container log:"
+		LGG sh -c 'export XDG_RUNTIME_DIR=/run/user/$(id -u); podman logs --tail 40 lever--worker 2>/dev/null || journalctl --user -q -o cat -n 40 --since "@$1" CONTAINER_NAME=lever--worker 2>&1' _ "$lgsince" |
+			grep -v '^[[:space:]]*$' | mask_secrets | cut -c1-400 | sed 's/^/      |   /'
+	fi
 	checkx "the worker resumes on podman ($rc)" '[ "$rc" = 0 ] && LP ps --format "{{.Names}}" | grep -qx lever--worker'
 	checkx "PID 1 in it is lever-agent" '[ "$(LP exec lever--worker cat /proc/1/comm)" = lever-agent ]'
 	checkx "it continues the session (claude --continue)" 'LP exec lever--worker sh -c "cat /proc/[0-9]*/cmdline 2>/dev/null | tr \"\\000\" \" \"" | grep -q -- "--continue"'
-	checkx "the marker transcript is still there" 'LP exec --user scion lever--worker test -s "$LTR"'
+	checkx "the marker transcript is still there" 'LP exec --user scion lever--worker grep -q "$LMARK" "$LTR"'
 	checkx "the worker's settings.json is there" 'LP exec --user scion lever--worker test -s /home/scion/.claude/settings.json'
 	checkx "the first start removed scion's hooks from settings.json" '! LP exec --user scion lever--worker grep -q sciontool /home/scion/.claude/settings.json'
 	checkx "and scion's skills" '! LP exec --user scion lever--worker test -e /home/scion/.claude/skills/scion-messaging'

@@ -2,6 +2,7 @@ package chatclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/ids"
@@ -225,6 +227,14 @@ func TestBreaches(t *testing.T) {
 			func(c *Client) error { _, err := c.Summary(context.Background(), alpha, []string{rm}); return err }},
 		{"a bad card", `{"protocol":1,"caller":"` + inst + `","card":{"v":1}}`,
 			func(c *Client) error { _, err := c.Hello(context.Background()); return err }},
+		{"a post with no number", `{"seq":0}`, func(c *Client) error { _, err := c.Post(context.Background(), message(1)); return err }},
+		{"an empty page with more", `{"messages":[],"more":true}`,
+			func(c *Client) error { _, _, err := c.History(context.Background(), rm, 0, 0, 0); return err }},
+		{"a repeated key", `{"seq":1,"seq":2}`, func(c *Client) error { _, err := c.Post(context.Background(), message(1)); return err }},
+		{"a key in another case", `{"seq":1,"SEQ":2}`, func(c *Client) error { _, err := c.Post(context.Background(), message(1)); return err }},
+		{"a miscased key alone", `{"Seq":1}`, func(c *Client) error { _, err := c.Post(context.Background(), message(1)); return err }},
+		{"a repeated nested key", `{"messages":[{"id":"` + inst + `.` + strings.Repeat("0", 31) + `1","room":"` + rm + `","from":"` + op + `","seq":1,"text":"x","TEXT":"y","time":"2026-12-13T10:00:00Z"}],"more":false}`,
+			func(c *Client) error { _, _, err := c.History(context.Background(), rm, 0, 0, 0); return err }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -237,7 +247,6 @@ func TestBreaches(t *testing.T) {
 			if _, err := c.Hello(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			before := f.conns.Load()
 			f.answer(tc.body)
 			if err := tc.call(c); !errors.Is(err, ErrBreach) {
 				t.Fatalf("call = %v, want ErrBreach", err)
@@ -252,9 +261,6 @@ func TestBreaches(t *testing.T) {
 			clk.t = clk.t.Add(time.Second)
 			if _, err := c.Hello(context.Background()); err != nil {
 				t.Fatalf("after the back-off = %v", err)
-			}
-			if f.conns.Load() == before {
-				t.Fatal("the connection that broke the protocol was used again")
 			}
 		})
 	}
@@ -360,5 +366,55 @@ func TestManyCallsAtOnce(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestKeyReusedOtherRoom: a key-reused refusal that carries a message of
+// another room than the one posted to is a breach.
+func TestKeyReusedOtherRoom(t *testing.T) {
+	held := message(9)
+	held.Room = ids.Room(inst, "room:other")
+	held.Seq = 1
+	body, _ := json.Marshal(chatserver.ErrorAnswer{Error: chatserver.WordKeyReused, Message: &held})
+	f := newFake(t)
+	f.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write(body)
+	}))
+	c := NewLocal(f.sock)
+	t.Cleanup(c.Close)
+	if _, err := c.Post(context.Background(), message(1)); !errors.Is(err, ErrBreach) || c.Stats().Breaches != 1 {
+		t.Fatalf("a message of another room = %v, stats %+v", err, c.Stats())
+	}
+	// The same refusal carrying a message of the room posted to is a plain
+	// refusal.
+	held.Room = rm
+	body, _ = json.Marshal(chatserver.ErrorAnswer{Error: chatserver.WordKeyReused, Message: &held})
+	clk := &clock{t: time.Now().Add(time.Hour)}
+	c.now = clk.now
+	_, err := c.Post(context.Background(), message(1))
+	var e *Error
+	if !errors.As(err, &e) || e.Message == nil || e.Message.ID != held.ID || c.Stats().Breaches != 1 {
+		t.Fatalf("a message of the room = %v", err)
+	}
+}
+
+// TestDetailCapped: a refusal's detail is cut to 1 KiB before anyone can
+// log it.
+func TestDetailCapped(t *testing.T) {
+	body, _ := json.Marshal(chatserver.ErrorAnswer{Error: chatserver.WordBadRequest, Detail: strings.Repeat("\u00e9", 4000)})
+	f := newFake(t)
+	f.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write(body)
+	}))
+	c := NewLocal(f.sock)
+	t.Cleanup(c.Close)
+	_, err := c.Hello(context.Background())
+	var e *Error
+	if !errors.As(err, &e) || len(e.Detail) > maxDetail+3 || !utf8.ValidString(e.Detail) || !strings.HasSuffix(e.Detail, "...") {
+		t.Fatalf("detail of %d bytes: %v", len(e.Detail), err)
 	}
 }

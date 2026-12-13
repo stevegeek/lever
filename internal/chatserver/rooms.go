@@ -3,6 +3,7 @@ package chatserver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -104,6 +105,13 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the kind must be msg or system")
 		return
 	}
+	// A key is a person's idempotency key: only a user's post carries one.
+	if m.Key != "" {
+		if p, _ := ids.ParseParty(m.From); m.Kind != msgstore.KindMsg || p.Kind != ids.KindUser {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "only a user's message carries a key")
+			return
+		}
+	}
 	switch m.Tier {
 	case "", "operator", "contact":
 	default:
@@ -111,7 +119,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(m.To) > msgstore.MaxParties || len(m.States) > msgstore.MaxParties {
-		refuse(w, http.StatusBadRequest, WordBadRequest, "a message names at most 64 parties")
+		refuse(w, http.StatusBadRequest, WordBadRequest, fmt.Sprintf("a message names at most %d parties", msgstore.MaxParties))
 		return
 	}
 	for _, p := range m.To {
@@ -297,7 +305,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Rooms) > MaxSummaryRooms {
-		refuse(w, http.StatusBadRequest, WordBadRequest, "at most 256 rooms")
+		refuse(w, http.StatusBadRequest, WordBadRequest, fmt.Sprintf("at most %d rooms", MaxSummaryRooms))
 		return
 	}
 	out := SummaryAnswer{Rooms: make(map[string]Summary, len(req.Rooms))}

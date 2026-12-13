@@ -335,7 +335,7 @@ func TestSeqLinesChecked(t *testing.T) {
 		{K: "msg", Room: pRoom, ID: msgID(3), From: pOp, Seq: 2, Kind: KindMsg, Text: "replayed number", Time: &tm, Sig: sig},
 		{K: "msg", Room: pRoom, ID: msgID(4), From: pOp, Kind: KindMsg, Text: "no number", Time: &tm, Sig: sig},
 		{K: "msg", Room: pRoom, ID: msgID(5), From: pOp, Seq: 3, Kind: KindMsg, Text: "no sig", Time: &tm},
-		{K: "msg", Room: pRoom, ID: msgID(6), From: pOp, Seq: 3, Kind: KindMsg, Text: "good", Time: &tm, Sig: sig},
+		{K: "msg", Room: pRoom, ID: msgID(6), From: pOp, Seq: 4, Kind: KindMsg, Text: "good", Time: &tm, Sig: sig},
 	} {
 		b, _ := json.Marshal(l)
 		f.Write(append(b, '\n'))
@@ -414,5 +414,79 @@ func TestUnnumberedAfterNumberedSkipped(t *testing.T) {
 	s2, _ := Open(s.dir)
 	if ms, _, _ := s2.History(pRoom, "", 0); strings.Join(texts(ms), ",") != "one" {
 		t.Fatalf("texts = %q", texts(ms))
+	}
+}
+
+// TestSkippedLineNumberNotReused: a numbered msg line skipped on load (here
+// one with no signature) still raises the room's top, so its number is
+// never handed to a new message.
+func TestSkippedLineNumberNotReused(t *testing.T) {
+	s := open(t)
+	post(t, s, posted(1, "one"))
+	p := filepath.Join(hashDir(s, pRoom), logFile)
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+	tm := t0
+	b, _ := json.Marshal(line{K: "msg", Room: pRoom, ID: msgID(2), From: pOp, Seq: 7, Kind: KindMsg, Text: "no sig", Time: &tm})
+	f.Write(append(b, '\n'))
+	f.Close()
+	s2, _ := Open(s.dir)
+	if ms, _, _ := s2.Page(pRoom, 0, 0, 0); strings.Join(texts(ms), ",") != "one" {
+		t.Fatalf("texts = %q", texts(ms))
+	}
+	if m := post(t, s2, posted(3, "three")); m.Seq != 8 {
+		t.Fatalf("seq = %d, want 8 (past the skipped line's 7)", m.Seq)
+	}
+}
+
+// TestPostKeyPerSender: a key is per sender. Another sender's post with
+// the same key is stored as its own message, and never answers with the
+// first sender's; the same sender's reuse still does.
+func TestPostKeyPerSender(t *testing.T) {
+	s := open(t)
+	op2 := "user:" + inst + "/other@example.com"
+	a := posted(1, "from op")
+	a.Key = "k1"
+	first := post(t, s, a)
+	b := posted(2, "from op2")
+	b.From, b.Key = op2, "k1"
+	second, err := s.Post(b)
+	if err != nil || second.ID != b.ID || second.Seq != 2 {
+		t.Fatalf("other sender, same key = %+v, %v", second, err)
+	}
+	c := posted(3, "op again")
+	c.Key = "k1"
+	if held, err := s.Post(c); !errors.Is(err, ErrKeyReused) || held.ID != first.ID {
+		t.Fatalf("same sender reuse = %+v, %v", held, err)
+	}
+	d := posted(4, "op2 again")
+	d.From, d.Key = op2, "k1"
+	if held, err := s.Post(d); !errors.Is(err, ErrKeyReused) || held.ID != second.ID {
+		t.Fatalf("op2 reuse = %+v, %v", held, err)
+	}
+	// The index survives a reload.
+	s2, _ := Open(s.dir)
+	if held, err := s2.Post(d); !errors.Is(err, ErrKeyReused) || held.ID != second.ID {
+		t.Fatalf("op2 reuse after reload = %+v, %v", held, err)
+	}
+}
+
+// TestPostTimeYearRange: a time whose UTC year is outside 1 to 9999 (JSON
+// cannot hold it) is ErrInvalid before any write: no room directory is
+// left behind.
+func TestPostTimeYearRange(t *testing.T) {
+	s := open(t)
+	for name, tm := range map[string]time.Time{
+		"year 10000":            time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
+		"UTC year 0":            time.Date(1, 1, 1, 0, 30, 0, 0, time.FixedZone("east", 3600)),
+		"local 9999, UTC 10000": time.Date(9999, 12, 31, 23, 30, 0, 0, time.FixedZone("west", -3600)),
+	} {
+		m := posted(1, "hi")
+		m.Time = tm
+		if _, err := s.Post(m); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+	if ents, _ := os.ReadDir(s.dir); len(ents) != 0 {
+		t.Fatalf("a refused post left %d entries", len(ents))
 	}
 }

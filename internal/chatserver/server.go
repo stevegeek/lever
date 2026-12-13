@@ -12,8 +12,8 @@
 //
 // Who the caller is comes from the transport only, never from a request.
 // Local mode (auth_unix.go) serves one instance on a Unix socket, 0600 in a
-// directory only its user can write, and checks each connection's peer
-// user. Central mode (stage 4 package 13) adds a TLS transport with pinned
+// private directory no agent mount holds, and checks each connection's
+// peer user (which proves the same host user, not the broker). Central mode (stage 4 package 13) adds a TLS transport with pinned
 // cards; the handlers here do not change for it.
 //
 // Every request is authenticated before any route runs: a connection the
@@ -21,6 +21,7 @@
 package chatserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -63,8 +64,12 @@ type Config struct {
 }
 
 // Caller is who a connection was proved to be: the pinned pair of UUID and
-// key in central mode, the UUID alone in local mode (the socket's peer
-// check is the proof there, and there is no key to check a signature with).
+// key in central mode, the UUID alone in local mode. In local mode the
+// socket's peer check proves only "the same host user", not "the broker";
+// the barrier is that no agent mount holds the socket's path. There is no
+// key there to check a signature with, so read marks and delivery states
+// are unauthenticated, and the broker verifies every message it reads back
+// (stage 4 package 4).
 type Caller struct {
 	Instance string
 	Key      ed25519.PublicKey
@@ -271,19 +276,26 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // decode reads a request body strictly into v: JSON content, at most
-// MaxBody bytes, one value, no unknown field. It answers the refusal itself
-// and reports whether v was filled.
+// MaxBody bytes, one value, no unknown field, no repeated key and no key
+// that differs from its field's name (CheckKeys). It answers the refusal
+// itself and reports whether v was filled.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the body must be application/json")
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
-	dec.DisallowUnknownFields()
-	err := dec.Decode(v)
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 	if err == nil {
-		if _, terr := dec.Token(); !errors.Is(terr, io.EOF) {
-			err = errors.New("data after the body")
+		err = CheckKeys(raw, v)
+	}
+	if err == nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		err = dec.Decode(v)
+		if err == nil {
+			if _, terr := dec.Token(); !errors.Is(terr, io.EOF) {
+				err = errors.New("data after the body")
+			}
 		}
 	}
 	if err != nil {

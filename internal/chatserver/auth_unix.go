@@ -14,11 +14,17 @@ import (
 	"github.com/stevegeek/lever/internal/hostledger"
 )
 
-// The local transport: a Unix socket, 0600, in a directory only this user
-// can write, outside every mount an agent sees (the broker's host state
-// directory). Each connection's peer user is checked as it is accepted, and
-// any user but the server's own is closed before a byte is read. The
-// connection is then the one instance the server serves.
+// The local transport: a Unix socket, 0600, in a private directory (mode
+// 0700 or tighter, owned by this user) that no agent mount holds (the
+// broker's host state directory). Each connection's peer user is checked as
+// it is accepted, and any user but the server's own is closed before a byte
+// is read.
+//
+// The peer check proves "the same host user", not "the broker": any process
+// of that user could connect. The barrier is that no agent mount holds the
+// socket's path, so nothing in a jail can reach it. Read marks and delivery
+// states are therefore unauthenticated beyond that. Messages are signed,
+// and the broker verifies every message it reads back (stage 4 package 4).
 
 // MaxSocketPath is the longest Unix socket path every host platform binds
 // (macOS's sun_path holds 104 bytes with the NUL; Linux's 108).
@@ -41,12 +47,20 @@ var ownUID = os.Getuid
 type unixTransport struct {
 	ln       *peerListener
 	instance string
+	socket   string
+	unlock   func() // releases <socket>.lock
+
+	once sync.Once
+	err  error
 }
 
 // listenUnix binds socket for the one instance. The socket's directory
-// must pass hostledger.CheckDir; a stale socket is removed (the caller
-// holds the state directory's lock, so no live server owns it), and any
-// other file there is refused.
+// must pass hostledger.CheckDir and be private (no group or other bits), so
+// the socket is never reachable by another user, even in the moment between
+// bind and chmod. The server holds <socket>.lock for its lifetime: a second
+// server is turned away at the lock, a stale socket is removed only while
+// holding it, and Close unlinks the socket only while holding it. Any other
+// file at the path is refused.
 func listenUnix(socket, instance string) (*unixTransport, error) {
 	if !filepath.IsAbs(socket) {
 		return nil, errors.New("chatserver: the socket must be an absolute path")
@@ -55,9 +69,34 @@ func listenUnix(socket, instance string) (*unixTransport, error) {
 		return nil, fmt.Errorf("chatserver: %s is %d bytes, longer than a Unix socket path may be (%d); move the state directory to a shorter path",
 			socket, len(socket), MaxSocketPath)
 	}
-	if err := hostledger.CheckDir(filepath.Dir(socket), "chat server socket directory"); err != nil {
+	dir := filepath.Dir(socket)
+	if err := hostledger.CheckDir(dir, "chat server socket directory"); err != nil {
 		return nil, err
 	}
+	if fi, err := os.Lstat(dir); err != nil {
+		return nil, fmt.Errorf("chatserver: %w", err)
+	} else if fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("chatserver: the socket directory %s is %v; it must be private (0700)",
+			dir, fi.Mode().Perm())
+	}
+	unlock, err := hostledger.TryLockFile(socket + ".lock")
+	if errors.Is(err, hostledger.ErrLocked) {
+		return nil, fmt.Errorf("chatserver: a server already serves on %s", socket)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("chatserver: lock the socket: %w", err)
+	}
+	t, err := bindUnix(socket, instance)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	t.unlock = unlock
+	return t, nil
+}
+
+// bindUnix binds socket; the caller holds the socket's lock.
+func bindUnix(socket, instance string) (*unixTransport, error) {
 	fi, err := os.Lstat(socket)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -66,9 +105,9 @@ func listenUnix(socket, instance string) (*unixTransport, error) {
 	case fi.Mode()&fs.ModeSocket == 0:
 		return nil, fmt.Errorf("chatserver: %s exists and is not a socket", socket)
 	default:
-		// The caller's lock covers its state directory, not this path: a
-		// server on another state directory may serve here. One that answers
-		// keeps its socket.
+		// Every server holds the lock while it serves, so a socket here is
+		// stale; one that answers anyway (a server outside the lock) keeps
+		// its socket.
 		if c, err := net.DialTimeout("unix", socket, dialProbe); err == nil {
 			_ = c.Close()
 			return nil, fmt.Errorf("chatserver: a server already serves on %s", socket)
@@ -81,13 +120,18 @@ func listenUnix(socket, instance string) (*unixTransport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chatserver: bind: %w", err)
 	}
+	ul := ln.(*net.UnixListener)
+	// Close unlinks the socket itself, under the lock.
+	ul.SetUnlinkOnClose(false)
 	if err := os.Chmod(socket, 0o600); err != nil {
 		_ = ln.Close()
+		_ = os.Remove(socket)
 		return nil, fmt.Errorf("chatserver: chmod: %w", err)
 	}
 	return &unixTransport{
 		ln:       &peerListener{Listener: ln, slots: make(chan struct{}, maxLocalConns)},
 		instance: instance,
+		socket:   socket,
 	}, nil
 }
 
@@ -100,7 +144,20 @@ func (t *unixTransport) Caller(c net.Conn) (Caller, bool) {
 	return Caller{Instance: t.instance}, true
 }
 
-func (t *unixTransport) Close() error { return t.ln.Close() }
+// Close stops the listener, unlinks the socket while still holding its
+// lock, then releases the lock.
+func (t *unixTransport) Close() error {
+	t.once.Do(func() {
+		t.err = t.ln.Close()
+		if err := os.Remove(t.socket); err != nil && !errors.Is(err, fs.ErrNotExist) && t.err == nil {
+			t.err = err
+		}
+		if t.unlock != nil {
+			t.unlock()
+		}
+	})
+	return t.err
+}
 
 // peerListener answers only connections from the server's own user, at
 // most cap(slots) at once.

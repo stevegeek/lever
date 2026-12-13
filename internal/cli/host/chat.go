@@ -50,7 +50,7 @@ func newChatServeCmd() *cobra.Command {
 		},
 	}
 	f := c.Flags()
-	f.BoolVar(&o.local, "local", false, "serve one instance on a Unix socket, until standard input closes")
+	f.BoolVar(&o.local, "local", false, "serve one instance on a Unix socket; exits when standard input closes")
 	f.StringVar(&o.state, "state", "", "the server's state directory (absolute)")
 	f.StringVar(&o.socket, "socket", "", "the Unix socket to serve on (absolute)")
 	f.StringVar(&o.instance, "instance", "", "the instance UUID the local server serves")

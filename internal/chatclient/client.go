@@ -5,9 +5,9 @@
 // answer: a body over chatserver.MaxResponse bytes, a page of more than
 // chatserver.MaxPage messages (or more than were asked for), a summary of a
 // room nobody asked for, or a body that does not decode strictly is a
-// breach. On a breach it drops the connection, backs off (1 s, doubling to
-// 30 s, while every call fails at once with ErrBackoff), and counts it for
-// doctor (Stats). What a message says is checked by the broker
+// breach. On a breach it drops its idle connections, backs off (1 s,
+// doubling to 30 s, while every call fails at once with ErrBackoff), and
+// counts it for doctor (Stats). What a message says is checked by the broker
 // (acceptMessage), never here.
 //
 // A local client reaches the server over its Unix socket (NewLocal).
@@ -25,11 +25,11 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
@@ -116,23 +116,29 @@ type Client struct {
 // NewLocal is a client of the local chat server on the Unix socket.
 func NewLocal(socket string) *Client {
 	d := net.Dialer{Timeout: dialTimeout}
-	tr := &http.Transport{
+	return newClient("http://chat", &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return d.DialContext(ctx, "unix", socket)
 		},
-		DisableCompression:  true,
-		MaxIdleConns:        4,
-		MaxIdleConnsPerHost: 4,
-		// Under the local server's limit (16), so extra calls wait for a
-		// connection instead of being closed by the server.
-		MaxConnsPerHost:        maxConns,
-		IdleConnTimeout:        time.Minute,
-		ResponseHeaderTimeout:  30 * time.Second,
-		MaxResponseHeaderBytes: maxHeaderBytes,
-		ForceAttemptHTTP2:      false,
-	}
+	})
+}
+
+// newClient is a client of the server at base over tr, whose dialler the
+// caller set (a Unix socket here; central mode adds a TLS dialler). It sets
+// every other limit of tr itself.
+func newClient(base string, tr *http.Transport) *Client {
+	tr.DisableCompression = true
+	tr.MaxIdleConns = 4
+	tr.MaxIdleConnsPerHost = 4
+	// Under the local server's limit (16), so extra calls wait for a
+	// connection instead of being closed by the server.
+	tr.MaxConnsPerHost = maxConns
+	tr.IdleConnTimeout = time.Minute
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	tr.MaxResponseHeaderBytes = maxHeaderBytes
+	tr.ForceAttemptHTTP2 = false
 	return &Client{
-		base: "http://chat",
+		base: base,
 		tr:   tr,
 		hc: &http.Client{
 			Transport: tr,
@@ -186,7 +192,21 @@ func (c *Client) Hello(ctx context.Context) (Hello, error) {
 // message is an *Error whose Message is that message.
 func (c *Client) Post(ctx context.Context, m msgstore.Message) (uint64, error) {
 	var ans chatserver.PostAnswer
-	if err := c.call(ctx, http.MethodPost, "/v1/rooms/"+url.PathEscape(m.Room)+"/messages", m, &ans, nil); err != nil {
+	check := func() error {
+		if ans.Seq == 0 {
+			return fmt.Errorf("%w: a post answered with no sequence number", ErrBreach)
+		}
+		return nil
+	}
+	err := c.call(ctx, http.MethodPost, "/v1/rooms/"+url.PathEscape(m.Room)+"/messages", m, &ans, check)
+	// The message a key-reused refusal carries must be of the room posted
+	// to. (That it is the sender's own, and verifies, is the broker's check:
+	// acceptMessage.)
+	var e *Error
+	if errors.As(err, &e) && e.Message != nil && e.Message.Room != m.Room {
+		return 0, c.breach(fmt.Errorf("%w: a refusal carries a message of another room", ErrBreach))
+	}
+	if err != nil {
 		return 0, err
 	}
 	return ans.Seq, nil
@@ -221,6 +241,10 @@ func (c *Client) History(ctx context.Context, room string, before, after uint64,
 		}
 		if ans.Messages == nil || len(ans.Messages) > want {
 			return fmt.Errorf("%w: a page of %d messages, asked for at most %d", ErrBreach, len(ans.Messages), want)
+		}
+		// More with nothing in the page would have a reader page in place.
+		if ans.More && len(ans.Messages) == 0 {
+			return fmt.Errorf("%w: an empty page that says more lie beyond it", ErrBreach)
 		}
 		// Numbered, rising, and inside the range asked for, so a server
 		// cannot make a reader page in a loop.
@@ -297,24 +321,6 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any, che
 		}
 		body = bytes.NewReader(b)
 	}
-	// The connection the answer came on, so a breach can close it: once
-	// the body is read to its end the transport may already have put it
-	// back in the pool.
-	var conn net.Conn
-	var connMu sync.Mutex
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) {
-		connMu.Lock()
-		conn = i.Conn
-		connMu.Unlock()
-	}})
-	breach := func(err error) error {
-		connMu.Lock()
-		if conn != nil {
-			_ = conn.Close()
-		}
-		connMu.Unlock()
-		return c.breach(err)
-	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return fmt.Errorf("chatclient: %w", err)
@@ -326,35 +332,34 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any, che
 	if err != nil {
 		return fmt.Errorf("chatclient: %w", err)
 	}
-	// Closed unread on a breach, so the connection is dropped, not reused.
 	defer resp.Body.Close()
 	if resp.ContentLength > chatserver.MaxResponse {
-		return breach(fmt.Errorf("%w: an answer of %d bytes", ErrBreach, resp.ContentLength))
+		return c.breach(fmt.Errorf("%w: an answer of %d bytes", ErrBreach, resp.ContentLength))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, chatserver.MaxResponse+1))
 	if err != nil {
 		return fmt.Errorf("chatclient: %w", err)
 	}
 	if len(raw) > chatserver.MaxResponse {
-		return breach(fmt.Errorf("%w: an answer over %d bytes", ErrBreach, chatserver.MaxResponse))
+		return c.breach(fmt.Errorf("%w: an answer over %d bytes", ErrBreach, chatserver.MaxResponse))
 	}
 	if resp.StatusCode != http.StatusOK {
 		e := &Error{Status: resp.StatusCode, Word: "http-" + strconv.Itoa(resp.StatusCode)}
 		var ea chatserver.ErrorAnswer
 		if isJSON(resp) && decodeStrict(raw, &ea) == nil && ea.Error != "" {
-			e.Word, e.Detail, e.Message = ea.Error, ea.Detail, ea.Message
+			e.Word, e.Detail, e.Message = ea.Error, capDetail(ea.Detail), ea.Message
 		}
 		return e
 	}
 	if !isJSON(resp) {
-		return breach(fmt.Errorf("%w: an answer that is not JSON", ErrBreach))
+		return c.breach(fmt.Errorf("%w: an answer that is not JSON", ErrBreach))
 	}
 	if err := decodeStrict(raw, out); err != nil {
-		return breach(fmt.Errorf("%w: %v", ErrBreach, err))
+		return c.breach(fmt.Errorf("%w: %v", ErrBreach, err))
 	}
 	if check != nil {
 		if err := check(); err != nil {
-			return breach(err)
+			return c.breach(err)
 		}
 	}
 	c.mu.Lock()
@@ -363,7 +368,23 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any, che
 	return nil
 }
 
-// breach drops the connections, starts or doubles the back-off, counts the
+// maxDetail bounds the server's detail an Error keeps, so a server cannot
+// fill a log with it.
+const maxDetail = 1 << 10
+
+// capDetail is d cut to maxDetail bytes, on a rune boundary.
+func capDetail(d string) string {
+	if len(d) <= maxDetail {
+		return d
+	}
+	cut := maxDetail
+	for cut > 0 && !utf8.RuneStart(d[cut]) {
+		cut--
+	}
+	return d[:cut] + "..."
+}
+
+// breach drops the idle connections, starts or doubles the back-off, counts the
 // breach and returns err.
 func (c *Client) breach(err error) error {
 	c.tr.CloseIdleConnections()
@@ -380,8 +401,13 @@ func isJSON(resp *http.Response) bool {
 	return err == nil && mt == "application/json"
 }
 
-// decodeStrict decodes exactly one JSON value with no unknown field.
+// decodeStrict decodes exactly one JSON value with no unknown field, no
+// repeated key and no key that differs from its field's name
+// (chatserver.CheckKeys).
 func decodeStrict(raw []byte, v any) error {
+	if err := chatserver.CheckKeys(raw, v); err != nil {
+		return err
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

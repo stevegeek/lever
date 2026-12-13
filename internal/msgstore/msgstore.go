@@ -424,10 +424,14 @@ type roomState struct {
 	top      uint64         // the highest sequence number any line names
 	msgs     []Message      // imported, then log.jsonl.1, then log.jsonl
 	index    map[string]int // id -> position in msgs
-	keys     map[string]int // key -> position in msgs
+	keys     map[string]int // key (Add) or postKey (Post) -> position in msgs
 	marks    map[string]string
 	imported bool
 }
+
+// postKey indexes a posted message's key per sender, so one sender's key
+// never answers with another sender's message. A key holds no newline.
+func postKey(from, key string) string { return from + "\n" + key }
 
 func newRoomState() *roomState {
 	return &roomState{index: map[string]int{}, keys: map[string]int{}, marks: map[string]string{}}
@@ -446,6 +450,12 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 	}
 	switch l.K {
 	case "msg":
+		// Every numbered log line raises the top before any check, so a
+		// number a skipped line holds is never handed out again.
+		prevTop := rs.top
+		if !imported && l.Seq > rs.top {
+			rs.top = l.Seq
+		}
 		if l.Imported != imported || l.Time == nil || !ValidID(l.ID) || !validName(l.From) ||
 			CheckText(l.Text, MaxText) != nil || (l.Tier != "" && !tierRE.MatchString(l.Tier)) {
 			return
@@ -453,13 +463,13 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 		// A sequence number is new and only grows; a line that breaks the
 		// order is not the store's and is skipped. Imported rows and stage 1
 		// rows have none.
-		if l.Seq != 0 && (imported || l.Seq <= rs.top) {
+		if l.Seq != 0 && (imported || l.Seq <= prevTop) {
 			return
 		}
 		// An unnumbered log row only comes before every numbered one (stage
 		// 1 wrote them; Add numbers every row now), so numbers never step
 		// back through msgs.
-		if !imported && l.Seq == 0 && rs.top != 0 {
+		if !imported && l.Seq == 0 && prevTop != 0 {
 			return
 		}
 		posted := l.Kind != ""
@@ -468,9 +478,6 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 		}
 		if _, dup := rs.index[l.ID]; dup {
 			return // the first line for an id wins
-		}
-		if l.Seq != 0 {
-			rs.top = l.Seq
 		}
 		m := Message{ID: l.ID, Room: room, From: l.From, Seq: l.Seq, Text: l.Text, Time: l.Time.UTC(),
 			Tier: l.Tier, Imported: imported}
@@ -485,14 +492,18 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 			if !ValidKey(l.Key) {
 				return
 			}
-			if _, dup := rs.keys[l.Key]; dup {
+			k := l.Key
+			if posted {
+				k = postKey(l.From, l.Key)
+			}
+			if _, dup := rs.keys[k]; dup {
 				return
 			}
 			m.Key = l.Key
 			if !posted {
 				m.Delivery = DeliveryPending
 			}
-			rs.keys[l.Key] = len(rs.msgs)
+			rs.keys[k] = len(rs.msgs)
 		}
 		rs.index[l.ID] = len(rs.msgs)
 		rs.msgs = append(rs.msgs, m)
@@ -860,7 +871,8 @@ func (s *Store) Add(m Message) (Message, error) {
 // sequence number. It is idempotent on the id: an id the room already holds
 // with the same content (every field but Seq and States) answers the
 // stored message, and with other content ErrConflict. A key the room holds
-// on another id is ErrKeyReused, answered with the message that holds it.
+// the same sender used on another id is ErrKeyReused, answered with the
+// message that holds it; keys are per sender.
 //
 // The store checks shapes only: the id, the room, the parties and the
 // signature are opaque here. The chat server checks whose they are and,
@@ -885,6 +897,10 @@ func (s *Store) Post(m Message) (Message, error) {
 		return Message{}, fmt.Errorf("%w: tier", ErrInvalid)
 	case m.Time.IsZero():
 		return Message{}, fmt.Errorf("%w: a posted message needs its time", ErrInvalid)
+	case m.Time.UTC().Year() < 1 || m.Time.UTC().Year() > 9999:
+		// JSON (RFC 3339) holds years 1 to 9999 only: refused here, before
+		// the room's directory is made, not when the line fails to encode.
+		return Message{}, fmt.Errorf("%w: the time is outside the years 1 to 9999", ErrInvalid)
 	case m.Imported:
 		return Message{}, fmt.Errorf("%w: Post does not take imported rows", ErrInvalid)
 	case m.Seq != 0:
@@ -909,7 +925,7 @@ func (s *Store) Post(m Message) (Message, error) {
 			out = rs.msgs[i].clone()
 			return nil, nil, nil
 		}
-		if i, dup := rs.keys[m.Key]; m.Key != "" && dup {
+		if i, dup := rs.keys[postKey(m.From, m.Key)]; m.Key != "" && dup {
 			out = rs.msgs[i].clone()
 			return nil, nil, ErrKeyReused
 		}

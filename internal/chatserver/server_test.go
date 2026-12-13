@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -206,6 +207,10 @@ func TestPostRefusals(t *testing.T) {
 		{"bad text", rm, func(m *msgstore.Message) { m.Text = "a‮b" }, 400},
 		{"too long", rm, func(m *msgstore.Message) { m.Text = strings.Repeat("a", msgstore.MaxText+1) }, 400},
 		{"no time", rm, func(m *msgstore.Message) { m.Time = time.Time{} }, 400},
+		{"key on an agent's message", rm, func(m *msgstore.Message) { m.From, m.Key = alpha, "k1" }, 400},
+		{"key on a system message", rm, func(m *msgstore.Message) {
+			m.Kind, m.From, m.Tier, m.To, m.Key = msgstore.KindSystem, "system:"+inst, "", nil, "k1"
+		}, 400},
 	}
 	many := make([]string, 65)
 	for i := range many {
@@ -693,4 +698,126 @@ func TestOneServerPerStateDir(t *testing.T) {
 		t.Fatalf("a stale socket blocked the start: %v", err)
 	}
 	srv.Close()
+}
+
+// TestPostYearOutOfRange: a time whose UTC year falls outside 1 to 9999
+// (JSON cannot hold it) is 400 before any write, and leaves no room
+// directory behind.
+func TestPostYearOutOfRange(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "store")
+	st, err := msgstore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: st}
+	for name, tm := range map[string]time.Time{
+		"UTC year 0":     time.Date(1, 1, 1, 0, 30, 0, 0, time.FixedZone("east", 3600)),
+		"UTC year 10000": time.Date(9999, 12, 31, 23, 30, 0, 0, time.FixedZone("west", -3600)),
+	} {
+		m := message(1)
+		m.Time = tm
+		if a := do(t, s, local, "POST", postPath(rm), m); a.code != 400 || a.word() != WordBadRequest {
+			t.Errorf("%s = %d %s", name, a.code, a.body)
+		}
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Fatalf("a refused post left %d entries in the store", len(ents))
+	}
+}
+
+// TestStrictKeys: a repeated key, or a key that matches a field only
+// without regard to case, is refused; encoding/json alone would take it.
+func TestStrictKeys(t *testing.T) {
+	s := handlerServer(t)
+	good, _ := json.Marshal(message(1))
+	open := func(tail string) []byte { return append(bytes.Clone(bytes.TrimSuffix(good, []byte("}"))), tail...) }
+	for name, body := range map[string][]byte{
+		"text and TEXT":       open(`,"TEXT":"other"}`),
+		"text twice":          open(`,"text":"other"}`),
+		"a miscased field":    open(`,"Key":"k1"}`),
+		"a state twice":       open(`,"states":{"` + alpha + `":"pending","` + alpha + `":"failed"}}`),
+		"a mark in caps":      []byte(`{"KIND":"read","reader":"` + op + `","upto":"` + msgID(inst, 1) + `"}`),
+		"a summary key twice": []byte(`{"reader":"` + op + `","rooms":[],"reader":"` + alpha + `"}`),
+	} {
+		path := postPath(rm)
+		switch {
+		case strings.HasPrefix(name, "a mark"):
+			path = "/v1/rooms/" + rm + "/marks"
+		case strings.HasPrefix(name, "a summary"):
+			path = "/v1/summary"
+		}
+		if a := do(t, s, local, "POST", path, body); a.code != 400 || a.word() != WordBadRequest {
+			t.Errorf("%s = %d %s", name, a.code, a.body)
+		}
+	}
+	if ms, _, _ := s.store.Page(rm, 0, 0, 0); len(ms) != 0 {
+		t.Fatalf("refused posts stored %d messages", len(ms))
+	}
+	if a := do(t, s, local, "POST", postPath(rm), good); a.code != 200 {
+		t.Fatalf("the good body = %d %s", a.code, a.body)
+	}
+}
+
+// TestSocketDirPrivate: a socket directory that others can read or enter
+// is refused, though no one else can write it.
+func TestSocketDirPrivate(t *testing.T) {
+	d := shortDir(t)
+	loose := filepath.Join(d, "loose")
+	if err := os.Mkdir(loose, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{StateDir: filepath.Join(d, "chat"), Socket: filepath.Join(loose, "chat.sock"), Local: inst}
+	if srv, err := Listen(cfg); err == nil {
+		srv.Close()
+		t.Fatal("a 0750 socket directory was taken")
+	}
+	if _, err := os.Lstat(cfg.Socket); !os.IsNotExist(err) {
+		t.Fatalf("a socket was bound: %v", err)
+	}
+}
+
+// TestSocketLock: while another process holds the socket's lock, a stale
+// socket is neither probed away nor replaced; once the lock is free it is.
+func TestSocketLock(t *testing.T) {
+	d := shortDir(t)
+	cfg := Config{StateDir: filepath.Join(d, "chat"), Socket: filepath.Join(d, "chat.sock"), Local: inst}
+	ln, err := net.Listen("unix", cfg.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	ln.Close()
+	before, _ := os.Lstat(cfg.Socket)
+	unlock, err := hostledger.TryLockFile(cfg.Socket + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srv, err := Listen(cfg); err == nil {
+		srv.Close()
+		t.Fatal("a server started while another held the socket's lock")
+	}
+	if after, err := os.Lstat(cfg.Socket); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the stale socket was touched without the lock: %v", err)
+	}
+	unlock()
+	srv, err := Listen(cfg)
+	if err != nil {
+		t.Fatalf("with the lock free: %v", err)
+	}
+	// The server holds the lock while it is bound.
+	if _, err := hostledger.TryLockFile(cfg.Socket + ".lock"); err == nil {
+		t.Fatal("the socket's lock is free while a server is bound")
+	}
+	srv.Close()
+	if _, err := os.Lstat(cfg.Socket); !os.IsNotExist(err) {
+		t.Fatalf("Close left the socket: %v", err)
+	}
+	unlock, err = hostledger.TryLockFile(cfg.Socket + ".lock")
+	if err != nil {
+		t.Fatalf("Close kept the socket's lock: %v", err)
+	}
+	unlock()
 }

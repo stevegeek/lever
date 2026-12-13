@@ -53,6 +53,10 @@ async function load({ path = '/lever/terminal/w1', server, coarse = false } = {}
   globalThis.location = { pathname: path, host: 'mac.ts.net' };
   globalThis.window = { matchMedia: (q) => ({ matches: q === '(pointer: coarse)' && coarse }), addEventListener() {} };
   globalThis.requestAnimationFrame = (f) => env.frames.push(f);
+  globalThis.getComputedStyle = () => ({ paddingLeft: '8px', paddingRight: '8px', paddingTop: '8px', paddingBottom: '8px' });
+  // The clock: a test moves env.clock.
+  env.clock = 1.8e12;
+  Date.now = () => env.clock;
   delete globalThis.ResizeObserver;
   globalThis.setTimeout = (f, ms) => {
     const t = { f, ms, done: false };
@@ -77,6 +81,7 @@ async function load({ path = '/lever/terminal/w1', server, coarse = false } = {}
   globalThis.fetch = async (url, opts) => {
     env.fetches.push({ url, ...opts });
     const a = answer(++calls);
+    if (a.hold) await a.hold;
     if (a.down) throw new TypeError('network');
     return { status: a.status, json: async () => (a.body === undefined ? Promise.reject(new Error('no body')) : a.body) };
   };
@@ -198,10 +203,11 @@ test('the helpers', async () => {
   assert.equal(m.fitFontSize(14, 400, 200, 4000, 4000), 18);
   assert.equal(m.fitFontSize(14, 4000, 2000, 100, 100), 5);
   assert.equal(m.fitFontSize(14, 0, 0, 100, 100), 14);
-  assert.equal(m.closeAction('resized'), 'now');
-  assert.equal(m.closeAction('expired'), 'now');
-  assert.equal(m.closeAction('too fast'), 'later');
-  assert.equal(m.closeAction(''), 'later');
+  assert.equal(m.closeAction('resized', 3000), 'now');
+  assert.equal(m.closeAction('expired', 60000), 'now');
+  assert.equal(m.closeAction('resized', 2999), 'later');
+  assert.equal(m.closeAction('too fast', 60000), 'later');
+  assert.equal(m.closeAction('', 60000), 'later');
   assert.equal(m.handle('x'.repeat(100)).length, 64);
   assert.equal(m.handle(7), '');
 });
@@ -317,6 +323,7 @@ test('the server takes the keyboard back: idle, the hour, another state', async 
 test('a resized or expired session reopens at once, in Watch', async () => {
   for (const reason of ['resized', 'expired']) {
     const env = await typing();
+    env.clock += 5000;
     env.ws().end(reason);
     assert.equal(env.text('status'), 'Connecting');
     assert.equal(env.term.options.disableStdin, true);
@@ -328,6 +335,13 @@ test('a resized or expired session reopens at once, in Watch', async () => {
     assert.equal(env.text('status'), 'Watching, live');
     assert.deepEqual(env.ws().controls(), [], 'a new session never takes the keyboard by itself');
   }
+});
+
+test('a resized session that lived a moment reconnects after the pause', async () => {
+  const env = await load();
+  env.ws().open();
+  env.ws().end('resized');
+  assert.deepEqual(env.pending(), [1000]);
 });
 
 test('any other close reconnects after a growing pause', async () => {
@@ -436,11 +450,15 @@ test('Pass tmux keys is sent, and off again for a new session', async () => {
   env.els.tmuxkeys.checked = true;
   env.els.tmuxkeys.fire('change');
   assert.deepEqual(env.ws().controls().at(-1), { type: 'tmux-keys', on: true });
+  env.clock += 5000;
   env.ws().end('resized');
   await env.runTimer();
   assert.equal(env.els.tmuxkeys.checked, false);
   env.ws().open();
   assert.equal(env.els.tmuxkeys.disabled, false);
+  // The server's state shows the switch as it holds it.
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: false, tmuxKeys: true });
+  assert.equal(env.els.tmuxkeys.checked, true);
 });
 
 test('Detach gives the keyboard back, closes, and does not reconnect', async () => {
@@ -482,4 +500,55 @@ test('a path with no agent opens nothing', async () => {
   assert.equal(env.terms.length, 0);
   assert.equal(env.text('note'), 'There is no agent here you can open.');
   assert.equal(env.els.type.disabled, true);
+});
+
+test('sticky Ctrl lets go on input of more than one character', async () => {
+  const env = await typing({ coarse: true });
+  env.key('ctrl');
+  env.term.type('ok');
+  env.term.type('c');
+  assert.deepEqual(env.ws().bytes().map(dec), ['ok', 'c']);
+});
+
+test('a keyboard the page did not ask for is given back', async () => {
+  const env = await load();
+  env.ws().open();
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
+  assert.equal(env.text('status'), 'Watching, live');
+  assert.deepEqual(env.ws().controls(), [{ type: 'release' }]);
+  env.term.type('x');
+  assert.deepEqual(env.ws().bytes(), []);
+});
+
+test('a released reason is looked up among the page\'s own words only', async () => {
+  const env = await typing();
+  env.ws().control({ type: 'released', reason: 'constructor' });
+  assert.equal(env.text('note'), 'The keyboard was released. Anything left in the prompt is sent with the next message.');
+});
+
+test('Detach and Reconnect while a ticket is out: one socket, the old answer dropped', async () => {
+  let release;
+  const held = new Promise((r) => (release = r));
+  const tk = (c) => ({ status: 200, body: { ticket: c.repeat(43), cols: 80, rows: 24 } });
+  const env = await load({ server: (n) => (n === 1 ? { ...tk('A'), hold: held } : tk('B')) });
+  env.click('detach');
+  env.click('type');
+  await flush();
+  assert.equal(env.sockets.length, 1);
+  assert.deepEqual(env.ws().protocols[1], 'B'.repeat(43));
+  release();
+  await flush();
+  assert.equal(env.sockets.length, 1, 'the stale answer opens no socket');
+  // A socket that was replaced and opens late is closed at once.
+  const first = env.ws();
+  env.clock += 5000;
+  first.open();
+  first.end('resized');
+  await env.runTimer();
+  const second = env.ws();
+  assert.notEqual(second, first);
+  first.closed = null;
+  first.onopen();
+  assert.deepEqual(first.closed, { code: 1000, reason: 'replaced' });
+  assert.equal(env.ws(), second);
 });

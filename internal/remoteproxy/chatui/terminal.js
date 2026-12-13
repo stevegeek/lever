@@ -12,12 +12,20 @@
 //       page → server: {"type":"take"}, {"type":"release"},
 //                      {"type":"tmux-keys","on":bool}
 //       server → page: {"type":"state","cols":n,"rows":n,"you":bool,
-//                       "typist":"handle","watchers":["handle",...]}
+//                       "typist":"handle","watchers":["handle",...],
+//                       "tmuxKeys":bool}
 //                      {"type":"refused","holder":"handle"}
 //                      {"type":"released","reason":"idle"|"limit"|...}
-//   - a close names its reason: "resized" and "expired" open a new session at
-//     once; any other close reconnects after a pause. Every new session is in
-//     Watch: the page never takes the keyboard by itself.
+//   - a close names its reason (the code is not read): "resized" and
+//     "expired" open a new session at once, unless the session lived under
+//     minLife; any other close reconnects after a pause. Every new session is
+//     in Watch: the page never takes the keyboard by itself, and answers a
+//     "you" it did not ask for with a release.
+//
+// For the server (package 9): xterm.js's own answers to the screen's queries
+// (DA, DSR, OSC 10/11) arrive in the same binary messages as keys; the page
+// cannot tell them apart. A long paste goes out in back-to-back frames with
+// no pacing.
 //
 // The server decides who types (it drops input from a session without the
 // keyboard); the page's Watch only mirrors it. Everything the server sends is
@@ -30,6 +38,12 @@ export const inputChunk = 4096;
 const retryDelays = [1000, 2000, 4000, 8000, 16000, 30000];
 // A session that lived this long resets the pause before the next one.
 const stableSession = 10000;
+// A "resized" or "expired" session shorter than this reconnects after the
+// pause instead of at once, so a server that closes every session at once
+// cannot drive a loop.
+const minLife = 3000;
+// The ticket route's answer is waited for this long.
+const ticketWait = 15000;
 const agentRE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const ticketRE = /^[A-Za-z0-9_-]{16,128}$/;
 const maxHandle = 64;
@@ -91,8 +105,8 @@ export function fitFontSize(fs, w, h, availW, availH) {
 
 // closeAction says what follows a close: 'now' opens a new session at once,
 // 'later' after the pause.
-export function closeAction(reason) {
-  return reason === 'resized' || reason === 'expired' ? 'now' : 'later';
+export function closeAction(reason, lived) {
+  return (reason === 'resized' || reason === 'expired') && lived >= minLife ? 'now' : 'later';
 }
 
 const releaseNote = 'Anything left in the prompt is sent with the next message.';
@@ -153,6 +167,10 @@ function start() {
   let ctrl = false;
   let cols = 0;
   let rows = 0;
+  // gen counts connect()s: an older one that wakes finds itself stale.
+  let gen = 0;
+  // takePending: the page asked for the keyboard and has had no answer.
+  let takePending = false;
   const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
   const encoder = new TextEncoder();
 
@@ -184,7 +202,12 @@ function start() {
     const screen = el.term.querySelector('.xterm-screen');
     if (!screen) return;
     const fs = term.options.fontSize;
-    const next = fitFontSize(fs, screen.offsetWidth, screen.offsetHeight, el.term.clientWidth, el.term.clientHeight);
+    // clientWidth and clientHeight hold the box's padding; the screen gets
+    // what is inside it.
+    const cs = getComputedStyle(el.term);
+    const padW = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const padH = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    const next = fitFontSize(fs, screen.offsetWidth, screen.offsetHeight, el.term.clientWidth - padW, el.term.clientHeight - padH);
     if (Math.abs(next - fs) >= 0.25) {
       term.options.fontSize = next;
       if (tries > 1) requestAnimationFrame(() => fit(tries - 1));
@@ -216,8 +239,9 @@ function start() {
   // Keys and xterm.js's own answers reach the socket only while typing.
   term.onData((d) => {
     if (mode !== 'typing') return;
-    if (ctrl && d.length === 1) {
-      const b = ctrlByte(d);
+    if (ctrl) {
+      // Ctrl holds for the next input only, whatever it is.
+      const b = d.length === 1 ? ctrlByte(d) : '';
       setCtrl(false);
       if (b) d = b;
     }
@@ -264,7 +288,14 @@ function start() {
     if (m.type === 'state') {
       setSize(size(m.cols), size(m.rows));
       showSession(m);
+      if (typeof m.tmuxKeys === 'boolean') el.tmux.checked = m.tmuxKeys;
       if (m.you === true && mode === 'watch') {
+        if (!takePending) {
+          // The page never takes the keyboard by itself.
+          control({ type: 'release' });
+          return;
+        }
+        takePending = false;
         note('');
         setMode('typing');
       } else if (m.you !== true && mode === 'typing') {
@@ -272,11 +303,12 @@ function start() {
         setMode('watch');
       }
     } else if (m.type === 'refused') {
+      takePending = false;
       const who = handle(m.holder);
       note((who || 'Someone else') + ' is typing. One person types at a time.');
     } else if (m.type === 'released') {
       if (mode === 'typing') setMode('watch');
-      note((releasedWords[m.reason] || 'The keyboard was released.') + ' ' + releaseNote);
+      note(((typeof m.reason === 'string' && Object.hasOwn(releasedWords, m.reason) ? releasedWords[m.reason] : 'The keyboard was released.')) + ' ' + releaseNote);
     }
   };
 
@@ -297,12 +329,24 @@ function start() {
     note(text);
   };
 
+  // drop closes the current socket, if any, and forgets it.
+  const drop = (reason) => {
+    const sock = ws;
+    ws = null;
+    if (sock) sock.close(1000, reason);
+  };
+
   async function connect() {
     clearTimeout(timer);
+    drop('replaced');
+    const my = ++gen;
+    takePending = false;
     setMode('connecting');
     el.tmux.checked = false;
     let r;
     let body = null;
+    const limit = new AbortController();
+    const wait = setTimeout(() => limit.abort(), ticketWait);
     try {
       r = await fetch('/lever/api/agents/' + agent + '/terminal', {
         method: 'POST',
@@ -310,13 +354,16 @@ function start() {
         body: '{}',
         credentials: 'same-origin',
         cache: 'no-store',
+        signal: limit.signal,
       });
       body = await r.json().catch(() => null);
     } catch {
-      retry('The terminal is not reachable.');
+      if (my === gen && mode === 'connecting') retry('The terminal is not reachable.');
       return;
+    } finally {
+      clearTimeout(wait);
     }
-    if (mode !== 'connecting') return;
+    if (my !== gen || mode !== 'connecting') return;
     switch (r.status) {
       case 200:
         break;
@@ -351,8 +398,12 @@ function start() {
     }
     sock.binaryType = 'arraybuffer';
     ws = sock;
+    // A socket that is no longer the page's is closed, never used.
     sock.onopen = () => {
-      if (ws !== sock) return;
+      if (ws !== sock) {
+        sock.close(1000, 'replaced');
+        return;
+      }
       if (sock.protocol !== PROTOCOL) {
         sock.close(1000, 'protocol');
         return;
@@ -371,12 +422,13 @@ function start() {
       if (ws !== sock) return;
       ws = null;
       const was = mode;
-      const lived = openedAt && Date.now() - openedAt >= stableSession;
+      const lived = openedAt ? Date.now() - openedAt : 0;
       openedAt = 0;
-      if (lived) retries = 0;
+      takePending = false;
+      if (lived >= stableSession) retries = 0;
       const reason = e && typeof e.reason === 'string' ? e.reason : '';
       const left = was === 'typing' ? ' ' + releaseNote : '';
-      if (closeAction(reason) === 'now') {
+      if (closeAction(reason, lived) === 'now') {
         note((reason === 'resized' ? 'The pane changed size: a new session opens in Watch.' : 'The session reached its hour: a new one opens in Watch.') + left);
         setMode('connecting');
         schedule(0);
@@ -389,6 +441,7 @@ function start() {
   el.type.addEventListener('click', () => {
     if (mode === 'watch') {
       note('');
+      takePending = true;
       control({ type: 'take' });
     } else if (mode === 'typing') {
       control({ type: 'release' });
@@ -403,12 +456,9 @@ function start() {
   el.detach.addEventListener('click', () => {
     const was = mode;
     clearTimeout(timer);
-    const sock = ws;
-    ws = null;
-    if (sock) {
-      if (was === 'typing' && sock.readyState === 1) sock.send(JSON.stringify({ type: 'release' }));
-      sock.close(1000, 'detach');
-    }
+    gen++;
+    if (was === 'typing') control({ type: 'release' });
+    drop('detach');
     stop('Detached.' + (was === 'typing' ? ' ' + releaseNote : ''));
   });
   el.tmux.addEventListener('change', () => control({ type: 'tmux-keys', on: !!el.tmux.checked }));

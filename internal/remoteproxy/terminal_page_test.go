@@ -127,7 +127,8 @@ func TestTerminalDocument(t *testing.T) {
 		if got := rw.Header().Get("Content-Security-Policy"); got != terminalCSPFor(testServeHost) {
 			t.Errorf("%s: CSP %q", agent, got)
 		}
-		for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"} {
+		for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+			"Cross-Origin-Opener-Policy": "same-origin"} {
 			if got := rw.Header().Get(k); got != want {
 				t.Errorf("%s: %s = %q, want %q", agent, k, got, want)
 			}

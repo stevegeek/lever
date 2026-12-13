@@ -246,6 +246,8 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 // agent, and its script reads the name from the URL. An agent that does not
 // exist or is not running is refused by the ticket route.
 func (g *gate) serveTerminal(w http.ResponseWriter, r *http.Request, line *AuditLine) {
+	// A page that opened this one keeps no handle on it.
+	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	g.serveFile(w, r, line, g.chat.terminal, g.chat.termCSP)
 }
 

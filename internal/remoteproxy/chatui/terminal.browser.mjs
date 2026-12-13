@@ -121,6 +121,12 @@ const controlsFrom = (srv) => srv.fromPage.filter((m) => typeof m === 'string').
   const typed = bytesFrom(srv).join('').replace(/\x1b\[\?1;2c|\x1b\[\d+;\d+R|\x1b\]1[01];[^\x1b]*\x1b\\/g, '');
   check('typing sends the keys', typed === 'hi\r\x1b[A', JSON.stringify(bytesFrom(srv)));
   check('no key bar on a desktop', await page.isHidden('#keys'));
+  // While typing, window reports and the clipboard query get no answer, and
+  // OSC 52 set reaches no clipboard (xterm.js has none without its addon).
+  const before = bytesFrom(srv).length;
+  srv.sockets[0].ws.send(Buffer.from('\x1b[14t\x1b[16t\x1b[18t\x1b[19t\x1b[20t\x1b[21t\x1b[13t\x1b[11t\x1b]52;c;SGVsbG8=\x07\x1b]52;c;?\x07'));
+  await sleep(300);
+  check('window reports and OSC 52 get no answer while typing', bytesFrom(srv).length === before, JSON.stringify(bytesFrom(srv).slice(before)));
   await page.click('#type');
   check('Watch gives the keyboard back', await until(async () => (await status(page)) === 'Watching, live') && controlsFrom(srv).includes('release'),
     await page.textContent('#note'));

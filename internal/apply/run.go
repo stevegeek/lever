@@ -512,7 +512,10 @@ func stepLabel(s Step) string {
 }
 
 // scionSteps are the steps that run scion in the jail.
-var scionSteps = []StepKind{KindInitMachine, KindConfigRegistry, KindScionServer, KindHubIdentity, KindRegisterProject}
+// migrate-agents runs scion suspend and delete: the manager's move here, the
+// workers' through the broker's migration (whose scion client checks the
+// tier before each call too).
+var scionSteps = []StepKind{KindInitMachine, KindConfigRegistry, KindScionServer, KindHubIdentity, KindRegisterProject, KindMigrateAgents}
 
 // The default arm is a hard error so a Plan emitting an unknown kind fails
 // loudly.

@@ -132,11 +132,14 @@ project registration needs. The fence that remains:
 - Before every worker start, resume and re-enrol bounce the broker checks the tree's `.scion` the
   way every manager create and resume does (below), and also that its `project-id`, read in the
   guest without following a link, names the hub project lever recorded, or a local ID the jail's
-  scion config pins to it; anything else refuses the start with nothing changed. scion reads the
-  directory at every manager start; this check catches content the host or a worker put there
-  earlier, at the next worker start.
-- The host can still write the tree. Every manager create and resume, and every step of
-  `lever apply` that runs scion (before scion reads the directory), refuses a tree whose `.scion`
+  scion config pins to it; anything else refuses the start with nothing changed. The manager
+  cannot change the directory: Lever binds it read-only over the manager's `/workspace` at every
+  manager start. This check catches content the host or a worker put there earlier, at the next
+  worker start.
+- The host can still write the tree. Every manager create and resume, every step of
+  `lever apply` that runs scion, and every scion suspend or delete of the broker's move off scion
+  and of `lever worker purge NAME --orphan --force` (each before scion reads the directory),
+  refuses a tree whose `.scion`
   holds `templates/` entries, `harness-configs/` entries or a settings file, and names them. lever
   refuses rather than deletes: it cannot tell an operator's file from a planted one, and a delete
   could not be undone. Nothing there is followed: a symbolic link at `.scion` or at a tier entry is

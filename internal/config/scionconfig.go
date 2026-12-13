@@ -65,8 +65,10 @@ const maxTierNames = 3
 // read-only, so content there came from the host or a restored backup, and
 // scion would prefer it to lever's own templates and settings in the next
 // command lever runs on the tree. apply checks it before every step that
-// runs scion, and before every manager start. lever refuses rather than deletes: it cannot tell an operator's
-// file from a planted one, and the delete would not be undoable.
+// runs scion and before every manager start, and the broker before each
+// scion suspend or delete (the move off scion, an orphan purge). lever
+// refuses rather than deletes: it cannot tell an operator's file from a
+// planted one, and the delete would not be undoable.
 //
 // present reports whether the tree has a .scion entry at all. A regular file
 // there is the retired one-file marker, which holds no tier. Nothing is

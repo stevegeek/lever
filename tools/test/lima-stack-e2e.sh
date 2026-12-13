@@ -610,7 +610,11 @@ checkx "a write into the shared folder fails (the manager is no writer)" '! MG s
 # scion's project directory is read-only to the manager on every start,
 # with no config: it cannot plant a tier, rewrite project-id or move it.
 checkx "the manager reads the tree's .scion/project-id" 'MG test -s /workspace/.scion/project-id'
+# A failed MG alone proves nothing (any failure passes): the host must show
+# no new file and the same project-id.
+scion_pid0=$(cat "$INST/workspace/.scion/project-id" 2>/dev/null)
 checkx "a write into the tree's .scion fails" '! MG sh -c "echo x > /workspace/.scion/f" 2>/dev/null && ! MG sh -c "echo x >> /workspace/.scion/project-id" 2>/dev/null'
+checkx "and the host shows no new file in it and the same project-id" '[ ! -e "$INST/workspace/.scion/f" ] && [ -n "$scion_pid0" ] && [ "$(cat "$INST/workspace/.scion/project-id" 2>/dev/null)" = "$scion_pid0" ]'
 checkx "the tree's .scion cannot be renamed away" '! MG mv /workspace/.scion /workspace/s2 2>/dev/null && MG test -d /workspace/.scion'
 checkx "protected2 is writable before it is listed" 'MG sh -c "echo x > /workspace/protected2/before" && rm -f "$INST/workspace/protected2/before"'
 # A second entry takes effect at the next start, with no --fresh, on the same

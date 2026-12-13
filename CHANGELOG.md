@@ -226,8 +226,10 @@ version bump moves the block under the new version heading.
   `manager.read_only` entry it must be a real directory reached through no symbolic link, checked
   before the start and in the container's mount table before anything runs in it. A tree without
   `.scion` refuses the manager's start: `lever apply` makes it before any manager start.
-- **`lever apply` checks scion's project tier before every step that runs scion**, not only
-  before the manager's start, so scion never reads planted templates or settings.
+- **`lever apply` checks scion's project tier before every step that runs scion**, the move off
+  scion included, not only before the manager's start, so scion never reads planted templates or
+  settings. The broker's move off scion and `lever worker purge NAME --orphan --force` check it
+  before each scion suspend or delete too.
 - **An agent's skill reached through a symbolic link, or with a second hard link, cannot be read**
   for its session record or for the contact gate, so its session is not vouched for and contacts'
   posts are refused: a running worker could otherwise change the skill under the other name

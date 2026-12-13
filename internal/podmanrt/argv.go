@@ -358,7 +358,9 @@ func bindMount(src, dst string, ro bool) string {
 // in the tree, and a denylist misses whatever it did not think of. No source
 // may overlap a guarded directory either (the homes root, the run user's
 // runtime directory with every start directory and env file): a damaged
-// record must not hand one agent another's home or a token.
+// record must not hand one agent another's home or a token. Nor may a source
+// lie in the tree's scionProjectDir: config refuses a shared folder there,
+// and this refuses one again in case a record carries it.
 func extraMounts(ms []Mount, start, tree string, guarded []string) ([]Mount, error) {
 	var out []Mount
 	seen := map[string]bool{}
@@ -377,6 +379,11 @@ func extraMounts(ms []Mount, start, tree string, guarded []string) ([]Mount, err
 		}
 		if m.Source == tree || !within(m.Source, tree) {
 			return nil, fmt.Errorf("mount source %q is not a directory below the tree", m.Source)
+		}
+		// Case-folded, as in Record.check: on a case-insensitive host share
+		// .SCION is .scion, which scion reads its project tier from.
+		if first, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(m.Source, tree), "/"), "/"); strings.EqualFold(first, scionProjectDir) {
+			return nil, fmt.Errorf("mount source %q is in the tree's %s, which no agent may mount", m.Source, scionProjectDir)
 		}
 		for _, g := range guarded {
 			if within(m.Source, g) || within(g, m.Source) {

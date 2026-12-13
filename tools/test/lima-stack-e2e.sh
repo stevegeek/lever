@@ -1848,9 +1848,10 @@ checkx "the transcript is gone" '! MG test -e "/home/scion/.claude/projects/-wor
 say "lever attach"
 # lever attach needs no hub token: podman exec into the manager's tmux. A
 # detach from the guest ends it with status 0. Its terminal is script's pty,
-# fed from a fifo this run holds open: podman exec -it returns after the
-# attached process ends only once it reads its terminal again, so a key is
-# sent after the detach, as an operator's terminal would.
+# fed from a fifo this run holds open. podman exec -it can return after the
+# attached process ends only once it reads its terminal again (seen live),
+# so a key is sent after the detach if it still runs, as an operator's
+# terminal would.
 mkfifo "$WORK/attach.in"
 (cd "$INST" && exec script -qec "$LEVER attach" /dev/null < "$WORK/attach.in" > "$WORK/attach.out" 2>&1) &
 apid=$!
@@ -1863,7 +1864,9 @@ MG tmux detach-client -s scion >/dev/null 2>&1
 checkx "the detach leaves no client on the session" 'waitfor 10 "! MG tmux list-clients -t scion 2>/dev/null | grep -q ."'
 t0=$SECONDS
 sleep 2
-printf '\n' >&7
+# Only while it still runs: with no reader the write would end this script
+# (SIGPIPE).
+if kill -0 "$apid" 2>/dev/null; then (trap '' PIPE; printf '\n' >&7) 2>/dev/null || :; fi
 for _ in $(seq 30); do kill -0 "$apid" 2>/dev/null || break; sleep 1; done
 if kill -0 "$apid" 2>/dev/null; then
 	bad "lever attach did not exit within 30s of the detach"

@@ -80,7 +80,7 @@ func TestListTwoAgentsAndForeign(t *testing.T) {
 		{Slug: "alpha", Phase: agentrt.PhaseRunning, Activity: agentrt.ActivityWorking, ContainerStatus: "Up 6 seconds",
 			Image: a.Image, ContainerID: cid('a'), LastActivityEvent: a.ActivityAt},
 		{Slug: "beta", Phase: agentrt.PhaseError, ContainerStatus: "Exited (1) 4 minutes ago", Image: b.Image,
-			LastActivityEvent: b.ActivityAt},
+			LastActivityEvent: b.ActivityAt, StartedAt: b.StartedAt},
 		{Slug: "gamma", Phase: agentrt.PhaseSuspended, Image: c.Image},
 	}
 	if !slices.Equal(got, want) {

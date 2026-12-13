@@ -51,9 +51,15 @@ type agentWatch struct {
 	// retryAt: when a deadline destroy that did not finish may run again.
 	destroying map[string]bool
 	retryAt    map[string]time.Time
-	// phases is the phase of each agent but the manager at the last pass,
+	// phases is the phase and start time of each agent at the last pass,
 	// for the event log's ERROR (logCrashes); nil before the first pass.
-	phases map[string]string
+	phases map[string]agentPass
+}
+
+// agentPass is what logCrashes remembers of an agent from one pass.
+type agentPass struct {
+	phase   string
+	started time.Time
 }
 
 func (w *agentWatch) waiting(name string) *time.Time {
@@ -196,7 +202,9 @@ func (b *Broker) agentsPass(ctx context.Context) {
 }
 
 // logCrashes logs an ERROR event for each podman agent whose phase became
-// error since the last pass. The first pass after a broker start logs one
+// error since the last pass, or that reads error over a newer start than at
+// the last pass: an agent resumed and dead again between two passes is a
+// second crash. The first pass after a broker start logs one
 // for an agent already in error whose record's newest event is not an
 // ERROR: it stopped while the broker was down. The phase and the container
 // status come from the record and podman, which no agent sets.
@@ -207,7 +215,7 @@ func (b *Broker) logCrashes(agents []agentrt.Agent) {
 	w := &b.agentWatch
 	w.mu.Lock()
 	first, prev := w.phases == nil, w.phases
-	w.phases = make(map[string]string, len(agents))
+	w.phases = make(map[string]agentPass, len(agents))
 	type crash struct{ name, status string }
 	var crashed []crash
 	for _, a := range agents {
@@ -215,8 +223,9 @@ func (b *Broker) logCrashes(agents []agentrt.Agent) {
 			continue
 		}
 		phase := agentrt.PhaseLabel(a.Phase)
-		w.phases[a.Slug] = phase
-		if phase == agentrt.PhaseError && (first || prev[a.Slug] != agentrt.PhaseError) {
+		w.phases[a.Slug] = agentPass{phase, a.StartedAt}
+		was := prev[a.Slug]
+		if phase == agentrt.PhaseError && (first || was.phase != agentrt.PhaseError || !was.started.Equal(a.StartedAt)) {
 			crashed = append(crashed, crash{a.Slug, a.ContainerStatus})
 		}
 	}

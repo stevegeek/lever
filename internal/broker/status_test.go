@@ -382,6 +382,24 @@ func TestLogCrashes(t *testing.T) {
 	}
 }
 
+// An agent resumed and dead again between two passes reads error at both,
+// over a newer start: that is a second crash, logged once.
+func TestLogCrashesAResumeAndACrashBetweenPasses(t *testing.T) {
+	b, _, _, _ := statusBroker(t)
+	t0 := time.Now().Add(-time.Hour)
+	pass := func(phase string, started time.Time) {
+		b.logCrashes([]agentrt.Agent{{Slug: "scratch", Phase: phase, ContainerStatus: "Exited (137) 1 second ago", StartedAt: started}})
+	}
+	pass(agentrt.PhaseRunning, t0)
+	pass(agentrt.PhaseError, t0)
+	pass(agentrt.PhaseError, t0)
+	pass(agentrt.PhaseError, t0.Add(time.Minute))
+	pass(agentrt.PhaseError, t0.Add(time.Minute))
+	if events, err := b.events.For("rec-scratch", "", false); err != nil || len(events) != 2 {
+		t.Fatalf("events %+v, %v: want one ERROR per dead start", events, err)
+	}
+}
+
 func TestCrashMessage(t *testing.T) {
 	for status, want := range map[string]string{
 		"":                         "the agent's container stopped while it should be running",

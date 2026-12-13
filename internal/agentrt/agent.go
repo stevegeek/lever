@@ -325,6 +325,9 @@ type Agent struct {
 	// LastActivityEvent is when Activity last changed (zero when the hub has
 	// not reported one).
 	LastActivityEvent time.Time `json:"lastActivityEvent,omitempty"`
+	// StartedAt is when Lever's runtime last started the agent's container
+	// (zero when it is not started): a new value is a new run.
+	StartedAt time.Time `json:"startedAt,omitzero"`
 }
 
 // Activity values for Agent.Activity, the harness-level state scion's Claude

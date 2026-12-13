@@ -122,6 +122,7 @@ func (r *Runtime) List(ctx context.Context, _ string) ([]agentrt.Agent, error) {
 			Activity:          deriveActivity(rec, phase, r.lastHeard(rec.Name), now, r.c.StallAfter),
 			Image:             rec.Image,
 			LastActivityEvent: rec.ActivityAt,
+			StartedAt:         rec.StartedAt,
 		}
 		if row != nil {
 			a.ContainerStatus = row.Status

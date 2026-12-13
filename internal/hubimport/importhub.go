@@ -8,32 +8,41 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// History import. Chats from before lever kept its own message store live in
-// the hub's DMs. The upgrade copies each login's DM with each agent into the
-// broker's store, once per room:
+// History import (plan 5.2). Chats from a 1.x install live in the hub's
+// DMs. The upgrade apply copies each login's DM with each agent onto the
+// chat server once, before the move off scion deletes the hub's agent
+// records:
 //
-//   - only rooms the broker names in the login's summary, and only those it
-//     has not marked imported, are read from the hub;
+//   - the agents are the hub's own records, name to hub id, fetched by the
+//     caller with the controller token;
 //   - the DM is read with the login's own hub session, GET only;
 //   - a row becomes the person's or the agent's by the hub's sender and
-//     sender id; every other row is dropped;
+//     sender id; every other row is dropped, as is one the broker would
+//     skip (its checks are applied here first, so junk rows cannot crowd
+//     real history out of the caps);
 //   - the hub is read newest page first until importRows rows or
-//     importBytes of text are read, and at most importBytes of the newest
-//     are sent, within the broker's body limit; the broker keeps the
-//     newest chatImportRows rows and the store the newest bytes;
-//   - any hub fault imports nothing for that room and leaves no mark, so the
-//     next start tries again.
+//     importBytes of text are read, and the newest importRows rows within
+//     importBytes are handed on;
+//   - the broker checks the room, skips a bad row, signs each kept row in
+//     the import form and posts it marked imported. A row's message id is
+//     derived from its hub id, so a run that stopped half way is run again
+//     without a second copy.
 //
-// The broker checks the room, writes the rows once and marks them imported:
-// they never verify, never count as unread and never push. A contact gets no
-// import while agent messages are on (the caller leaves it out of Logins,
-// and the broker refuses it too): its DM holds agent rows the old fence
-// never showed it.
+// A hub fault or a broker failure ends the import with an error: the step
+// fails, and apply moves no agent. So does a room whose rows the broker
+// skipped every one of. A room the broker refuses, an agent with
+// no usable hub id and a login with no recorded hub user are skipped, each
+// with a note. A contact gets no import while agent messages are on (the
+// caller leaves it out of Logins, and the broker refuses it too): its DM
+// holds agent rows the old fence never showed it.
 
 const (
 	importRows  = 2000
@@ -53,56 +62,88 @@ const (
 	DecisionImportError Decision = "import-error"
 )
 
+// Row is one row of a DM: its id at the hub, which side wrote it ("user"
+// or "agent"), its text and its time.
+type Row struct {
+	Source string
+	From   string
+	Text   string
+	Time   time.Time
+}
+
 // ImportSource is the hub half of the import.
 type ImportSource struct {
 	// Logins are the logins to import for: operators, and contacts while
 	// agent messages are off.
 	Logins []string
+	// Agents maps agent names to hub agent ids, read from the hub's records.
+	Agents map[string]string
 	// Session is each login's own hub session.
 	Session SessionSource
-	// Agents maps agent names to hub agent ids.
-	Agents func(ctx context.Context) (map[string]string, error)
 	// WhoAmI is the hub user id of a session.
 	WhoAmI func(ctx context.Context, cookie string) (string, error)
 	// Get reads a hub path with a session: GET only, no redirect followed.
 	Get func(ctx context.Context, cookie, path string) (int, []byte, error)
 }
 
-// ChatImporter is the broker half of the import.
-type ChatImporter interface {
-	// Imported lists the agents whose room with login is already imported.
-	Imported(ctx context.Context, login string) ([]string, error)
-	// Summary names the agents login has a room with.
-	Summary(ctx context.Context, login string) (map[string]ChatAgentSummary, error)
-	// Import writes msgs (Dir, Text and Time only) to login's room with
-	// agent, once. A room already imported is a *ChatError with status 409.
-	Import(ctx context.Context, login, agent string, msgs []ChatMessage) error
+// Importer is the broker half of the import.
+type Importer interface {
+	// Import posts rows to login's room with agent: imported is the rows
+	// stored (or stored by an earlier run), skipped the rows it refused. A
+	// room it does not import at all is a *Refused.
+	Import(ctx context.Context, login, agent string, rows []Row) (imported, skipped int, err error)
 }
 
-// HubImportSource builds the hub half from the route to the hub and the
-// login driver. It has no source of hub agent ids: the caller, the one-time
-// import at the upgrade apply, sets Agents itself from the hub's records
-// before the move deletes them. With Agents nil ImportHubChats imports
-// nothing.
-func HubImportSource(hub Hub, session SessionSource, logins []string) ImportSource {
-	return ImportSource{Logins: logins, Session: session, WhoAmI: hubWhoAmI(hub), Get: hubGetBody(hub, importAnswerMax)}
+// Refused is the broker's answer for a room it does not import: no such
+// room for the login, or a contact's while agent messages are on.
+type Refused struct{ Reason string }
+
+func (r *Refused) Error() string { return "the room is not imported: " + r.Reason }
+
+// RoomResult is what the import did with one room: the rows read from the
+// hub of the room's two parties, imported and skipped, or why the room (or
+// the login, with Agent "") was skipped.
+type RoomResult struct {
+	Login, Agent string
+	Read         int
+	Imported     int
+	Skipped      int
+	// Note is why the room was skipped; "" for a room imported.
+	Note string
 }
 
-// ImportHubChats imports every login's rooms, one after another, until done
-// or ctx ends.
-func ImportHubChats(ctx context.Context, src ImportSource, b ChatImporter, audit func(AuditLine)) {
-	if b == nil || src.Session == nil || src.Agents == nil || src.WhoAmI == nil || src.Get == nil {
-		return
+// HubImportSource builds the hub half from the route to the hub, the
+// login driver, the logins and the hub's agent ids.
+func HubImportSource(hub Hub, session SessionSource, logins []string, agents map[string]string) ImportSource {
+	return ImportSource{Logins: logins, Agents: agents, Session: session, WhoAmI: hubWhoAmI(hub), Get: hubGetBody(hub, importAnswerMax)}
+}
+
+// ImportHubChats imports every login's rooms, one after another. It returns
+// what it did with each room, and the first error that stopped it.
+func ImportHubChats(ctx context.Context, src ImportSource, b Importer, audit func(AuditLine)) ([]RoomResult, error) {
+	if b == nil || src.Session == nil || src.WhoAmI == nil || src.Get == nil {
+		return nil, errors.New("hub import: not wired")
 	}
 	if audit == nil {
 		audit = func(AuditLine) {}
 	}
-	for _, login := range src.Logins {
-		if ctx.Err() != nil {
-			return
-		}
-		importLogin(ctx, src, b, audit, login)
+	var agents []string
+	for name := range src.Agents {
+		agents = append(agents, name)
 	}
+	slices.Sort(agents)
+	var out []RoomResult
+	for _, login := range src.Logins {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		res, err := importLogin(ctx, src, b, audit, login, agents)
+		out = append(out, res...)
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 func importAudit(audit func(AuditLine), login, agent string, d Decision, count int, err error) {
@@ -117,76 +158,63 @@ func importAudit(audit func(AuditLine), login, agent string, d Decision, count i
 	audit(line)
 }
 
-// brokerCall bounds one call to the broker.
-func brokerCall[T any](ctx context.Context, f func(ctx context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, chatBackendWait)
-	defer cancel()
-	return f(ctx)
-}
+// errNoHubUser: the login has no hub user recorded, so the hub holds no
+// DM of it.
+var errNoHubUser = errors.New("no hub user is recorded for the login")
 
-func importLogin(ctx context.Context, src ImportSource, b ChatImporter, audit func(AuditLine), login string) {
-	done, err := brokerCall(ctx, func(ctx context.Context) ([]string, error) { return b.Imported(ctx, login) })
-	if err != nil {
-		importAudit(audit, login, "", DecisionImportError, 0, fmt.Errorf("imported: %w", err))
-		return
-	}
-	sum, err := brokerCall(ctx, func(ctx context.Context) (map[string]ChatAgentSummary, error) { return b.Summary(ctx, login) })
-	if err != nil {
-		importAudit(audit, login, "", DecisionImportError, 0, fmt.Errorf("summary: %w", err))
-		return
-	}
-	var todo []string
-	for agent := range sum {
-		if !slices.Contains(done, agent) && agentNameRE.MatchString(agent) {
-			todo = append(todo, agent)
-		}
-	}
-	if len(todo) == 0 {
-		return
-	}
-	slices.Sort(todo)
-	ids, err := src.Agents(ctx)
-	if err != nil {
-		importAudit(audit, login, "", DecisionImportError, 0, fmt.Errorf("agent records: %w", err))
-		return
-	}
+func importLogin(ctx context.Context, src ImportSource, b Importer, audit func(AuditLine), login string, agents []string) ([]RoomResult, error) {
+	var out []RoomResult
 	var s *importSession
-	for _, agent := range todo {
-		if ctx.Err() != nil {
-			return
+	for _, agent := range agents {
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
-		id := ids[agent]
-		if !validHubID(id) {
-			// No hub record now: nothing to read. A later start may find one.
+		id := src.Agents[agent]
+		if !agentNameRE.MatchString(agent) || !validHubID(id) {
+			out = append(out, RoomResult{Login: login, Agent: agent, Note: "the hub's record has no usable name or id"})
 			continue
 		}
 		if s == nil {
-			if s, err = newImportSession(ctx, src, login); err != nil {
+			var err error
+			s, err = newImportSession(ctx, src, login)
+			if errors.Is(err, errNoHubUser) {
+				return append(out, RoomResult{Login: login, Note: "no hub user is recorded for this login, so the hub holds no chat of it"}), nil
+			}
+			if err != nil {
 				importAudit(audit, login, "", DecisionImportError, 0, err)
-				return
+				return out, fmt.Errorf("%s: %w", login, err)
 			}
 		}
-		msgs, err := s.readDM(ctx, id)
+		rows, err := s.readDM(ctx, id)
 		if err != nil {
 			importAudit(audit, login, agent, DecisionImportError, 0, err)
-			continue
+			return out, fmt.Errorf("%s with %s: %w", login, agent, err)
 		}
-		err = func() error {
-			ctx, cancel := context.WithTimeout(ctx, chatBackendWait)
-			defer cancel()
-			return b.Import(ctx, login, agent, msgs)
-		}()
-		var ce *ChatError
+		res := RoomResult{Login: login, Agent: agent, Read: len(rows)}
+		ictx, cancel := context.WithTimeout(ctx, importBrokerWait)
+		res.Imported, res.Skipped, err = b.Import(ictx, login, agent, rows)
+		cancel()
+		var rf *Refused
+		if err == nil && res.Read > 0 && res.Imported == 0 {
+			err = fmt.Errorf("the broker skipped all %d rows read from the hub", res.Read)
+		}
 		switch {
-		case errors.As(err, &ce) && ce.Status == http.StatusConflict:
-			// Imported meanwhile (another proxy during a restart).
+		case errors.As(err, &rf):
+			res.Imported, res.Skipped, res.Note = 0, 0, rf.Reason
 		case err != nil:
 			importAudit(audit, login, agent, DecisionImportError, 0, fmt.Errorf("import: %w", err))
+			return out, fmt.Errorf("%s with %s: %w", login, agent, err)
 		default:
-			importAudit(audit, login, agent, DecisionImport, len(msgs), nil)
+			importAudit(audit, login, agent, DecisionImport, res.Imported, nil)
 		}
+		out = append(out, res)
 	}
+	return out, nil
 }
+
+// importBrokerWait bounds one room's import by the broker: up to 2,000
+// posts to the chat server.
+const importBrokerWait = 5 * time.Minute
 
 // importSession is one login's hub session and user id.
 type importSession struct {
@@ -198,6 +226,9 @@ type importSession struct {
 
 func newImportSession(ctx context.Context, src ImportSource, login string) (*importSession, error) {
 	cookie, err := src.Session.Cookie(ctx, login)
+	if errors.Is(err, errNoRecordedUser) {
+		return nil, errNoHubUser
+	}
 	if err != nil {
 		return nil, errors.New("no hub session for the login")
 	}
@@ -246,33 +277,51 @@ type hubRow struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// importRow maps a hub row to the person's ("in") or the agent's ("out")
-// message, or false. A status line the hub writes for an agent (system or
-// state-change) is neither.
-func importRow(r hubRow, uid, agentID string) (ChatMessage, bool) {
-	var dir string
+// importSourceRE is a row's id at the hub as the broker takes it
+// (broker.importSourceRE).
+var importSourceRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// importSkew is how far past now a row's time may be: the broker skips a
+// row later than that.
+const importSkew = 5 * time.Minute
+
+// importNow is the clock importRow checks a row's time against.
+var importNow = time.Now
+
+// importRow maps a hub row to the person's ("user") or the agent's
+// ("agent") row, or false. A status line the hub writes for an agent
+// (system or state-change) is neither, and neither is a row the broker
+// would skip: an unusable id, a time out of range or in the future, or
+// text the store refuses.
+func importRow(r hubRow, uid, agentID string) (Row, bool) {
+	var from string
 	switch {
 	case r.SenderID == uid && strings.HasPrefix(r.Sender, "user:"):
-		dir = "in"
+		from = "user"
 	case r.SenderID == agentID && strings.HasPrefix(r.Sender, "agent:") && r.Type != "system" && r.Type != "state-change":
-		dir = "out"
+		from = "agent"
 	default:
-		return ChatMessage{}, false
+		return Row{}, false
 	}
 	t, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
-	if err != nil || strings.TrimSpace(r.Msg) == "" {
-		return ChatMessage{}, false
+	if err != nil || !importSourceRE.MatchString(r.ID) || msgstore.CheckText(r.Msg, msgstore.MaxText) != nil {
+		return Row{}, false
 	}
-	return ChatMessage{Dir: dir, Text: r.Msg, Time: t.UTC()}, true
+	t = t.UTC()
+	if t.Year() < 1 || t.Year() > 9999 || t.After(importNow().Add(importSkew)) {
+		return Row{}, false
+	}
+	return Row{Source: r.ID, From: from, Text: r.Msg, Time: t}, true
 }
 
 // readDM reads the DM of this session's user with the agent agentID, newest
 // page first, and returns the newest rows it read, oldest first, within
-// the body limit.
-func (s *importSession) readDM(ctx context.Context, agentID string) ([]ChatMessage, error) {
+// the row and byte caps.
+func (s *importSession) readDM(ctx context.Context, agentID string) ([]Row, error) {
 	key := "dm:agent:" + agentID + ":user:" + s.uid
 	base := "/api/v1/chat/conversations/" + url.PathEscape(key) + "/messages"
-	var out []ChatMessage
+	var out []Row
+	seen := map[string]bool{}
 	size, cursor := 0, ""
 	for range importPages {
 		q := url.Values{"limit": {fmt.Sprint(importPage)}}
@@ -295,7 +344,8 @@ func (s *importSession) readDM(ctx context.Context, agentID string) ([]ChatMessa
 			if json.Unmarshal(raw, &r) != nil {
 				continue
 			}
-			if m, ok := importRow(r, s.uid, agentID); ok {
+			if m, ok := importRow(r, s.uid, agentID); ok && !seen[m.Source] {
+				seen[m.Source] = true
 				out = append(out, m)
 				size += rowSize(m)
 			}
@@ -311,21 +361,21 @@ func (s *importSession) readDM(ctx context.Context, agentID string) ([]ChatMessa
 	return fitBody(out), nil
 }
 
-// rowSize is a row's text as JSON carries it, so the import's body stays
-// within the broker's limit whatever the text escapes to.
-func rowSize(m ChatMessage) int {
+// rowSize is a row's text as JSON carries it, and its hub id, so the
+// import's body stays within the broker's limit whatever the text escapes
+// to.
+func rowSize(m Row) int {
 	b, _ := json.Marshal(m.Text)
-	return len(b)
+	return len(b) + len(m.Source)
 }
 
-// fitBody sorts rows oldest first and keeps the newest whose text, as JSON
-// carries it, fits importBytes: the last page read can overshoot, and the
-// broker refuses a body past its limit. The row cap is the broker's
-// (chatImportRows), the byte cap of what is kept the store's.
-func fitBody(rows []ChatMessage) []ChatMessage {
-	slices.SortStableFunc(rows, func(a, b ChatMessage) int { return a.Time.Compare(b.Time) })
+// fitBody sorts rows oldest first and keeps the newest importRows whose
+// size (rowSize) fits importBytes: the last page read can
+// overshoot, and the broker refuses a body past its limit.
+func fitBody(rows []Row) []Row {
+	slices.SortStableFunc(rows, func(a, b Row) int { return a.Time.Compare(b.Time) })
 	first, size := len(rows), 0
-	for first > 0 && size+rowSize(rows[first-1]) <= importBytes {
+	for first > 0 && len(rows)-first < importRows && size+rowSize(rows[first-1]) <= importBytes {
 		first--
 		size += rowSize(rows[first])
 	}

@@ -17,7 +17,7 @@ import (
 )
 
 func newUpCmd(bf BackendFactory) *cobra.Command {
-	var fresh, noAttach, detachOthers, noBackup, keepConv, resetHubIdentity bool
+	var fresh, noAttach, detachOthers, noBackup, keepConv, resetHubIdentity, skipChatImport bool
 	var progressMode string
 	var moveWithoutBackup []string
 	var lockWait time.Duration
@@ -56,12 +56,15 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			if msg := convergeNotice(app, stateFor(path)); msg != "" {
 				rep.Log(msg)
 			}
+			if msg := stage1StoreNotice(stateFor(path)); msg != "" {
+				rep.Log(msg)
+			}
 			// The bring-up runs under a signal-aware context; the attach does not, so the
 			// operator's keys go to the manager.
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
 			rep.Group("jail", 0)
-			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, ResetHubIdentity: resetHubIdentity, Locked: true})
+			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, ResetHubIdentity: resetHubIdentity, Locked: true, SkipChatImport: skipChatImport})
 			if err != nil {
 				return err
 			}
@@ -147,6 +150,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 	c.Flags().BoolVar(&noAttach, "no-attach", false, "bring up but do not attach")
 	c.Flags().BoolVar(&detachOthers, "detach-others", false, detachOthersFlagUsage)
 	c.Flags().StringArrayVar(&moveWithoutBackup, "move-without-backup", nil, "move NAME (a worker, a spawned agent or the manager) off scion without a backup of its conversation, for an agent whose backup keeps failing (repeatable)")
+	c.Flags().BoolVar(&skipChatImport, "skip-chat-import", false, skipChatImportUsage)
 	c.Flags().StringVar(&progressMode, "progress", "", progressFlagUsage)
 	addLockWaitFlag(c, &lockWait, 0)
 	return c

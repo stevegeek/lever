@@ -1,5 +1,5 @@
 // Package hubimport reads the chat history a 1.x install kept in the hub's
-// DMs, so the upgrade can copy it into lever's own chat store once. It holds
+// DMs, so the upgrade can copy it onto lever's own chat server once. It holds
 // the only code that still signs in to the hub as a remote login (the login
 // driver, over hubauth) and the jail dial that reaches the hub. Nothing on a
 // web request path imports it: the remote proxy answers every request itself.
@@ -8,18 +8,14 @@ package hubimport
 import (
 	"context"
 	"regexp"
-	"time"
 
 	"github.com/stevegeek/lever/internal/remoteproxy"
 )
 
-// The import writes the chat page's own types and audit lines.
+// The import writes the remote proxy's audit lines.
 type (
-	AuditLine        = remoteproxy.AuditLine
-	Decision         = remoteproxy.Decision
-	ChatMessage      = remoteproxy.ChatMessage
-	ChatAgentSummary = remoteproxy.ChatAgentSummary
-	ChatError        = remoteproxy.ChatError
+	AuditLine = remoteproxy.AuditLine
+	Decision  = remoteproxy.Decision
 )
 
 // Login audit decisions.
@@ -40,9 +36,6 @@ type SessionSource interface {
 	// one, so a late request cannot discard a session a renewal just installed.
 	Invalidate(login, cookie string)
 }
-
-// chatBackendWait bounds one broker call.
-const chatBackendWait = 30 * time.Second
 
 // maxAuditFieldLen caps hub or caller text in one audit field.
 const maxAuditFieldLen = 200

@@ -71,7 +71,7 @@ func TestPlanOrder(t *testing.T) {
 	for _, s := range steps {
 		kinds = append(kinds, string(s.Kind))
 	}
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "mint-manager-bootstrap", "start-manager"}
+	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "hub-chat-import", "migrate-agents", "mint-manager-bootstrap", "start-manager"}
 	if len(kinds) != len(want) {
 		t.Fatalf("kinds=%v want=%v", kinds, want)
 	}
@@ -97,7 +97,7 @@ func TestPlanOrderWithRemote(t *testing.T) {
 	}
 	steps := Plan(app, PlanOpts{})
 	got := planStepNames(steps)
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "migrate-agents", "mint-manager-bootstrap", "start-manager", "remote-proxy"}
+	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "hub-chat-import", "migrate-agents", "mint-manager-bootstrap", "start-manager", "remote-proxy"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan = %v\nwant   %v", got, want)
 	}

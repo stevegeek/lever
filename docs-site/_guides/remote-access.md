@@ -870,9 +870,9 @@ remote:
 
 ### Where messages are kept
 
-The broker keeps every web chat in its message store, `.lever-state/msgstore/`: one directory per
+The chat server keeps every web chat in its message store, `.lever-state/chat/store/`: one directory per
 chat, named by a hash of the chat's id (so no login or agent name is in a path), holding `room`
-(the id), `log.jsonl`, its rotation `log.jsonl.1`, `imported.jsonl` and `.lock`. Directories are
+(the id), `log.jsonl`, its rotation `log.jsonl.1` and `.lock`. Directories are
 0700 and files 0600, owned by you. The broker is the store's only reader and writer; the proxy
 reads it through the broker's operator socket. The hub keeps no copy of web chat.
 
@@ -903,28 +903,34 @@ cannot store the post twice.
 
 ### History from the hub
 
-**In 2.0 this import finds nothing to import.** It reads each chat through the agent's current
-hub record, and from 2.0 no agent has one: the upgrade moves every agent, the manager included,
-off scion and deletes its hub record. Chats from before 2.0 that were not imported yet stay in the
-hub's database; this release does not import them. A later release imports them once, during the
-upgrade. Chats imported under an earlier release stay in the store.
-
-How the import works: each time `lever remote serve` starts, it copies chats the hub still holds
-into the store, in the background, once per chat. For each login and each agent it may message, it
-reads that login's direct chat with the agent's current hub record, with the login's own hub
-session, and sends the rows to the broker, which writes `imported.jsonl` once. A chat already
-imported is not read again.
+The web chat of a 1.x install lives in the hub's database. The upgrade copies it onto the chat
+server once, in the `hub-chat-import` step of `lever up` (and `lever apply`), right before the
+`migrate-agents` step deletes the hub's agent records it reads. For each login and each agent (the
+manager and the configured workers), it reads that login's direct chat with the agent with the
+login's own hub session, and hands the rows to the broker. The broker checks that the login may
+post in its direct room with the agent, signs each row as an import with the instance's key, and
+posts it to the chat server marked imported.
 
 - **Limits.** The newest 2,000 rows or 4 MiB per chat. A row from anyone but the login or the
-  agent, or with text the store refuses, is skipped.
+  agent, or with text the store refuses, is skipped; one bad row never stops the upgrade.
 - **Contacts with `agent_messages` on get no import.** Their hub history holds agent messages the
   contact was never shown.
-- **Only the current hub record.** Chats with an agent's earlier records are not imported.
-- **Imported rows are marked** on the page. They are not in the sent ledger, so they never verify;
-  they never count as unread, never trigger a notification and never count toward an agent's
-  `chat_send` limits.
-- A hub error imports nothing for that chat and leaves no mark, so the next start tries again.
-  An open page reloads when an import lands.
+- **Imported rows are marked** on the page. They are signed as imports, never as messages, so they
+  never verify as a delivery, never reach an agent, never count as unread and never count toward
+  an agent's `chat_send` limits.
+- **Order.** Imported rows are numbered after any message the chat already holds, so a message
+  sent during the upgrade, before the step (a `lever msg send`, say), shows above the imported
+  history.
+- **Once.** The step writes `.lever-state/chat/hub-import.done` when it is done and does nothing
+  after. A hub with no agent records has nothing to import: the mark is written once
+  `migrate-agents` completes, so a fresh install never imports later. A run that stopped half way is run again without a second copy of any row.
+- **A failure stops the upgrade** before any agent is moved off scion, since the history would be
+  lost with the hub's records. A chat whose rows were all refused, or two hub records with the same
+  name, is a failure too. `lever up` prints why; fix it and run `lever up` again, or run
+  `lever up --skip-chat-import` to go on without the history (it writes the done mark, and the
+  hub's database copy is then the only copy).
+- Chat history from a pre-release build (`.lever-state/msgstore/`) is not read, moved or shown.
+  `lever up` names the directory in one line.
 
 ### What each login sees
 

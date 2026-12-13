@@ -182,6 +182,8 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorChatRead, b.handleOperatorChatRead)
 	mux.HandleFunc("GET "+PathOperatorChatEvents, b.handleOperatorChatEvents)
 	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
+	// apply's hub-chat-import step (chatimport.go).
+	mux.HandleFunc("POST "+PathOperatorChatImport, b.handleOperatorChatImport)
 	// Every operator-socket route of stage 4 is registered now; a later
 	// package's answers 501 until it lands (plan 9.2).
 	for _, route := range laterRoutes {

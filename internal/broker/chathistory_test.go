@@ -170,6 +170,7 @@ func TestChatSendStatesPerRecipient(t *testing.T) {
 // chat_history mark it.
 func TestChatToolsInARoomWithAContact(t *testing.T) {
 	f := chatBroker(t, agentMessagesOn, withNamed(rooms.Named{Name: "club", Members: []string{"scratch"}, People: []string{opLogin, contactLogin}}))
+	startedEarlier(f.b)
 	seedMsg(t, f.b, "room:club", rooms.User(contactLogin), time.Now().Add(-time.Minute), "a question")
 	if out := chatSendAs(t, f.b, "scratch", "club", "@client "+strings.Repeat("x", 51)); out.OK || out.Reason != refuseTooLong {
 		t.Fatalf("over max_chars: %+v", out)
@@ -286,6 +287,7 @@ func TestChatHistoryCertificateCutoff(t *testing.T) {
 // no room, and the one refusal for its template's room.
 func TestChatHistoryRecordCreationAndSealed(t *testing.T) {
 	e := roomsFixture(t)
+	startedEarlier(e.b)
 	now := time.Now()
 	e.b.workers.mu.Lock()
 	e.b.workers.records["s-mine"].CreatedAt = now.Add(-time.Hour)
@@ -361,6 +363,7 @@ func TestChatHistoryJoinBound(t *testing.T) {
 // never returned, and the note says history is information.
 func TestChatHistoryKindsTiersAndNoLogin(t *testing.T) {
 	f := chatBroker(t, withNamed(rooms.Named{Name: "docs", Members: []string{"assistant", "scratch", "worker"}, People: []string{opLogin, contactLogin}}))
+	startedEarlier(f.b)
 	now := time.Now()
 	seedMsg(t, f.b, "room:docs", rooms.User(opLogin), now.Add(-4*time.Minute), "@scratch please", rooms.Agent("scratch"))
 	seedMsg(t, f.b, "room:docs", rooms.User(contactLogin), now.Add(-3*time.Minute), "hello from the contact")
@@ -491,6 +494,7 @@ func withoutScratchInDocs(t *testing.T, f *chatFixture) *rooms.Table {
 // chat_history and counts none unread.
 func TestChatHistoryContactFence(t *testing.T) {
 	f := chatBroker(t, withNamed(rooms.Named{Name: "club", Members: []string{"scratch"}, People: []string{opLogin, contactLogin}}))
+	startedEarlier(f.b)
 	now := time.Now()
 	seedMsg(t, f.b, "room:club", rooms.User(opLogin), now.Add(-2*time.Minute), "from the operator")
 	seedMsg(t, f.b, "room:club", rooms.User(contactLogin), now.Add(-time.Minute), "from the contact")
@@ -536,6 +540,7 @@ func TestChatHistoryRefusalHoldsNoRoomFacts(t *testing.T) {
 	seedMsg(t, f.b, "room:docs", rooms.User(opLogin), time.Now(), "hello")
 	_, unknown := historyAs(t, f.b, "scratch", wire.ChatHistoryRequest{Room: "nope"})
 	tbl := withoutScratchInDocs(t, f)
+	f.b.sweepJob.Wait() // the sweeper reads b.chat: let it end before the swap
 	f.b.chat = hookChat{ChatServer: f.b.chat, hook: func() { f.b.rooms = tbl }}
 	_, raw := historyAs(t, f.b, "scratch", wire.ChatHistoryRequest{Room: "docs"})
 	if raw != unknown || strings.Contains(raw, f.id("room:docs")) || strings.Contains(raw, "hello") {
@@ -566,6 +571,7 @@ func TestChatRoomsOneRoomNotReadable(t *testing.T) {
 	seedMsg(t, f.b, "room:docs", rooms.User(opLogin), time.Now(), "in docs")
 	seedMsg(t, f.b, dm, rooms.User(opLogin), time.Now(), "in the dm")
 	tbl := withoutScratchInDocs(t, f)
+	f.b.sweepJob.Wait() // the sweeper reads b.chat: let it end before the swap
 	f.b.chat = hookChat{ChatServer: f.b.chat, hook: func() { f.b.rooms = tbl }}
 	rs, raw := chatRoomsAs(t, f.b, "scratch")
 	if rs.Reason != "" || roomOf(t, f.b, rs, "room:docs").Unread != 0 || roomOf(t, f.b, rs, dm).Unread != 1 {
@@ -685,3 +691,9 @@ func TestChatHistoryPagesAcrossImportedRows(t *testing.T) {
 		t.Fatalf("unread after reading all: %d", n)
 	}
 }
+
+// startedEarlier moves the broker's start back a day. With no room book
+// every agent's and contact's join in a shared room is bounded at the
+// start (bookJoins, which fails closed), so a test that seeds messages
+// from before New, to test another bound, says the broker was up then.
+func startedEarlier(b *Broker) { b.bookSince = time.Now().Add(-24 * time.Hour) }

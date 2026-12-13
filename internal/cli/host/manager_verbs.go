@@ -282,12 +282,12 @@ var pageVerbPath = map[string]string{
 // worker or spawned agent for the login; the broker decides its tier. Nil
 // when the state directory is inside the tree: the broker binds no
 // operator socket then.
-func remoteAgentVerb(app *config.App, st state.State) func(ctx context.Context, login, agent, verb string) error {
+func remoteAgentVerb(app *config.App, st state.State) func(ctx context.Context, login, agent, verb string, newConv bool) error {
 	if brokerctl.StateInsideTree(app, st) {
 		return nil
 	}
 	client := udsClient(st.OperatorSock())
-	return func(ctx context.Context, login, agent, verb string) error {
+	return func(ctx context.Context, login, agent, verb string, newConv bool) error {
 		path, ok := pageVerbPath[verb]
 		if !ok {
 			return fmt.Errorf("unknown verb %q", verb)
@@ -295,10 +295,23 @@ func remoteAgentVerb(app *config.App, st state.State) func(ctx context.Context, 
 		rec := &reasonRecorder{base: client.Transport}
 		c := *client
 		c.Transport = rec
-		if err := httpjson.Post(ctx, &c, udsURL+path, broker.PageVerbRequest{Worker: agent, Login: login}, nil); err != nil {
+		if err := httpjson.Post(ctx, &c, udsURL+path, broker.PageVerbRequest{Worker: agent, Login: login, NewConversation: newConv}, nil); err != nil {
 			return &remoteproxy.WakeError{Status: httpjson.Status(err), Reason: rec.reason, Changed: rec.changed, Err: err}
 		}
 		return nil
+	}
+}
+
+// remoteManagerLine asks the broker's operator socket to write the system
+// line of a manager button that ran; the broker decides the login's tier.
+// Nil when the state directory is inside the tree.
+func remoteManagerLine(app *config.App, st state.State) func(ctx context.Context, login, verb string) error {
+	if brokerctl.StateInsideTree(app, st) {
+		return nil
+	}
+	client := udsClient(st.OperatorSock())
+	return func(ctx context.Context, login, verb string) error {
+		return httpjson.Post(ctx, client, udsURL+broker.PathOperatorManagerLine, broker.ManagerLineRequest{Login: login, Verb: verb}, nil)
 	}
 }
 

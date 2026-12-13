@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -412,5 +413,38 @@ func TestRemoteSpawnedOverTheOperatorSocket(t *testing.T) {
 	tree := t.TempDir()
 	if remoteSpawned(&config.App{Name: "boss", Tree: tree, Templates: app.Templates}, state.State{Dir: filepath.Join(tree, ".lever-state")}) != nil {
 		t.Fatal("a registry source with the state inside the tree")
+	}
+}
+
+// A worker's Start carries the path the proxy chose (new_conversation) to
+// the broker, and a manager button's line goes to its own route with the
+// login and the verb.
+func TestRemoteAgentVerbAndManagerLineBodies(t *testing.T) {
+	var mu sync.Mutex
+	bodies := map[string]string{}
+	st := fakeOperatorSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies[r.Method+" "+r.URL.Path] = string(raw)
+		mu.Unlock()
+	})
+	app := &config.App{Name: "boss", Tree: t.TempDir()}
+	if err := remoteAgentVerb(app, st)(context.Background(), "op@x", "w1", remoteproxy.VerbStart, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := remoteManagerLine(app, st)(context.Background(), "op@x", remoteproxy.VerbRestart); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := bodies["POST "+broker.PathOperatorWorkerStart]; got != `{"worker":"w1","login":"op@x","new_conversation":true}` {
+		t.Fatalf("start body %q", got)
+	}
+	if got := bodies["POST "+broker.PathOperatorManagerLine]; got != `{"login":"op@x","verb":"restart"}` {
+		t.Fatalf("line body %q", got)
+	}
+	tree := t.TempDir()
+	if remoteManagerLine(&config.App{Name: "boss", Tree: tree}, state.State{Dir: filepath.Join(tree, ".lever-state")}) != nil {
+		t.Fatal("a manager line with the state inside the tree")
 	}
 }

@@ -738,4 +738,8 @@ type spawnExtras struct {
 	// obtain, when not nil, is the restored agent's chosen grants: the old
 	// agent's subset, so a restore never widens what its spawner narrowed.
 	obtain []GrantRef
+	// as, when set, is the actor and the record's creator in the place of
+	// the caller's (the page's spawn: remote:<login>); the spawner's kind,
+	// templates and limits stay the caller's.
+	as string
 }

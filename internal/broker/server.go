@@ -192,6 +192,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	// routes above, with the login (pageOr).
 	mux.HandleFunc("POST "+PathOperatorWorkerRestart, b.pageOr(PageRestart, b.handleOperatorWorkerRestart))
 	mux.HandleFunc("GET "+PathOperatorAgentsInfo, b.handleOperatorAgentsInfo)
+	mux.HandleFunc("POST "+PathOperatorManagerLine, b.handleOperatorManagerLine)
 	// Page rooms (operator_rooms.go): operators only, checked here again.
 	mux.HandleFunc("POST "+PathOperatorRoomsCreate, b.handleOperatorRoomsCreate)
 	mux.HandleFunc("POST "+PathOperatorRoomsAdd, b.handleOperatorRoomsAdd)

@@ -77,7 +77,7 @@ var (
 var beforeChange = map[string]bool{
 	"bad-request": true, "not-a-worker": true, "revoked": true, "not-running": true, "not-asleep": true,
 	"no-record": true, "sessions-off": true, "session-limit": true, "bad-session": true,
-	"phase-changed": true, "already-running": true,
+	"phase-changed": true, "already-running": true, "already-halted": true,
 }
 
 const (
@@ -246,7 +246,10 @@ func (g *gate) serveLifecycle(w http.ResponseWriter, r *http.Request, line *Audi
 			return
 		}
 	} else {
-		run = g.agentRun(v.login, agent, verb)
+		// Start on a stopped worker is a new conversation in the broker:
+		// the broker is told this choice and refuses phase-changed when its
+		// own read disagrees.
+		run = g.agentRun(v.login, agent, verb, verb == VerbStart && state == "stopped")
 		if word := agentRefusal(verb, state); word != "" {
 			refuse(http.StatusConflict, word, map[string]string{"state": state})
 			return
@@ -294,6 +297,9 @@ func (g *gate) serveLifecycle(w http.ResponseWriter, r *http.Request, line *Audi
 		}
 		op.endWith(id, backup, word, reason)
 		done <- err
+		if err == nil && manager && g.cfg.ManagerLine != nil {
+			g.managerLine(v.login, verb)
+		}
 	}()
 	timer := time.NewTimer(g.newConvWait())
 	defer timer.Stop()
@@ -336,12 +342,27 @@ func (g *gate) managerRun(login, verb string, force bool) func(context.Context) 
 	return func(ctx context.Context) (string, error) { return "", g.cfg.ManagerVerb(ctx, login, verb, force) }
 }
 
+// managerLineWait bounds the call that writes a manager button's system
+// line; the broker posts the line itself in the background.
+const managerLineWait = 10 * time.Second
+
+// managerLine asks the broker to write the system line of a manager verb
+// that ran. Best effort: the verb is done whether or not the line is.
+func (g *gate) managerLine(login, verb string) {
+	ctx, cancel := context.WithTimeout(context.Background(), managerLineWait)
+	defer cancel()
+	_ = g.cfg.ManagerLine(ctx, login, verb)
+}
+
 // agentRun is the run of a worker's verb, or nil when it is not wired.
-func (g *gate) agentRun(login, agent, verb string) func(context.Context) (string, error) {
+// newConv is Start's path, as the proxy read the state.
+func (g *gate) agentRun(login, agent, verb string, newConv bool) func(context.Context) (string, error) {
 	if g.cfg.AgentVerb == nil {
 		return nil
 	}
-	return func(ctx context.Context) (string, error) { return "", g.cfg.AgentVerb(ctx, login, agent, verb) }
+	return func(ctx context.Context) (string, error) {
+		return "", g.cfg.AgentVerb(ctx, login, agent, verb, newConv)
+	}
 }
 
 // managerRefusal is why the manager's state refuses verb ("" when it does

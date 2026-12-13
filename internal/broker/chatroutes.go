@@ -53,6 +53,7 @@ const (
 	PathOperatorAgentsTerminal = "/operator/agents/terminal"  // package 9
 	PathOperatorAgentsInfo     = "/operator/agents/info"      // package 10: operator_info.go
 	PathOperatorWorkerRestart  = "/operator/worker/restart"   // package 10: operator_lifecycle.go
+	PathOperatorManagerLine    = "/operator/manager/line"     // package 10: operator_lifecycle.go
 	PathOperatorRoomsCreate    = "/operator/rooms/create"     // package 14
 	PathOperatorRoomsAdd       = "/operator/rooms/add"        // package 14
 	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // package 14

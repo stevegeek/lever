@@ -535,14 +535,13 @@ type Broker struct {
 	chatID         *identity.Identity
 	chatReady      func() bool
 	contactSession func(agent string) error
-	// joins is the room book's join times (bookJoins); nil: none.
+	// joins is the room book's join times (bookJoins), always set by New;
+	// nil only in a broker built without it.
 	joins roomJoins
-	// book is the room book (roombook.go); nil: no page rooms. bookWanted:
-	// a book was configured, so a failed open bounds every join at
-	// bookSince, this broker's start.
-	book       *roomBook
-	bookWanted bool
-	bookSince  time.Time
+	// book is the room book (roombook.go); nil: no page rooms, and every
+	// join is bounded at bookSince, this broker's start.
+	book      *roomBook
+	bookSince time.Time
 	// roomsCfg is the config the rooms table was built from.
 	roomsCfg rooms.Config
 	// roomChanges counts each operator's room changes, and pageSpawns its
@@ -780,9 +779,9 @@ func New(c Config) *Broker {
 	b.roomsCfg = d.Rooms
 	b.openRoomBook(c.Chat.RoomBookDir)
 	b.rooms = b.newRooms(d.Rooms)
-	if b.bookWanted {
-		b.joins = bookJoins{b}
-	}
+	// Always set: with no book (no directory, or one that did not open)
+	// the bound is this start, so it fails closed.
+	b.joins = bookJoins{b}
 	b.startRoomBook()
 	b.term = newTerminals(d.Terminal)
 	b.activity = d.Activity

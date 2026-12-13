@@ -14,6 +14,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/convbackup"
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/usageledger"
 	"github.com/stevegeek/lever/internal/workersession"
@@ -155,6 +156,7 @@ func TestPageNewConversationSavesThenRecords(t *testing.T) {
 	// The same second again: a stored name is never installed, the next
 	// name is used.
 	home.transcript = "{\"conv\":\"web\"}\n"
+	settle(b) // the first call's system line reads the clock in the background
 	b.clock = func() time.Time { return time.Date(2026, 12, 13, 15, 4, 5, 0, time.UTC) }
 	if _, err := store.Save("worker", "web-20261213-150405", strings.NewReader(string(tarGzT(map[string]string{"-workspace/s.jsonl": "x\n"}))), convbackup.Meta{Created: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
@@ -209,7 +211,7 @@ func TestPageStart(t *testing.T) {
 	b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseStopped, nil)
 	home.transcript = "{\"conv\":\"left by the stop\"}\n"
 	n = countSessions(b)
-	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK {
+	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x","new_conversation":true}`); r.code != http.StatusOK {
 		t.Fatalf("stopped: %+v", r)
 	}
 	if has, _ := store.Has("worker", workersession.DefaultSession); !has || home.transcript != "" || n[1] != 1 || len(rt.resumeTasks) != 1 {
@@ -225,6 +227,46 @@ func TestPageStart(t *testing.T) {
 	}
 }
 
+// Start's path is the proxy's choice (new_conversation, from the state it
+// read): when the broker's read disagrees, the start is refused
+// phase-changed with nothing changed and no line, never silently the
+// other verb. new_conversation on any other verb is a bad request.
+func TestPageStartPathChosenByTheProxy(t *testing.T) {
+	for _, tc := range []struct {
+		phase string
+		body  string
+	}{
+		{agentrt.PhaseStopped, `{"worker":"worker","login":"op@x"}`},
+		{agentrt.PhaseSuspended, `{"worker":"worker","login":"op@x","new_conversation":true}`},
+		{agentrt.PhaseRunning, `{"worker":"worker","login":"op@x","new_conversation":true}`},
+	} {
+		b, rt, home, _, _ := sessionsBroker(t, tc.phase, nil)
+		home.transcript = "{\"conv\":\"kept\"}\n"
+		f := chatOf(t, b)
+		n := countSessions(b)
+		r := pageCall(t, b, PageStart, tc.body)
+		if r.code != http.StatusConflict || r.reason != ReasonPhaseChanged {
+			t.Fatalf("%s %s: %+v", tc.phase, tc.body, r)
+		}
+		if !untouched(rt) || home.captures != 0 || n[0] != 0 {
+			t.Fatalf("%s: changed", tc.phase)
+		}
+		settle(b)
+		if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+			t.Fatalf("%s: a line for a refused start: %+v", tc.phase, msgs)
+		}
+	}
+	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
+	for _, verb := range []string{PageSuspend, PageStop, PageRestart, PageNewConversation} {
+		if r := pageCall(t, b, verb, `{"worker":"worker","login":"op@x","new_conversation":true}`); r.code != http.StatusBadRequest {
+			t.Errorf("%s with new_conversation: %+v", verb, r)
+		}
+	}
+	if !untouched(rt) {
+		t.Fatal("a bad request reached the runtime")
+	}
+}
+
 // Suspend and stop are the operator's verbs as they are on the host.
 func TestPageSuspendAndStop(t *testing.T) {
 	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
@@ -233,6 +275,111 @@ func TestPageSuspendAndStop(t *testing.T) {
 	}
 	if r := pageCall(t, b, PageStop, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK || len(rt.stopped) != 1 {
 		t.Fatalf("stop: %+v", r)
+	}
+}
+
+// Suspend of a suspended or stopped agent, and Stop of a stopped one,
+// answer already-halted, change nothing and post no line. A suspended
+// agent can still be stopped. The host's own calls keep their no-op.
+func TestPageHaltAlreadyHalted(t *testing.T) {
+	for _, tc := range []struct{ phase, verb string }{
+		{agentrt.PhaseSuspended, PageSuspend}, {agentrt.PhaseStopped, PageSuspend}, {agentrt.PhaseStopped, PageStop},
+	} {
+		b, rt, _, _, _ := sessionsBroker(t, tc.phase, nil)
+		f := chatOf(t, b)
+		r := pageCall(t, b, tc.verb, `{"worker":"worker","login":"op@x"}`)
+		if r.code != http.StatusConflict || r.reason != ReasonAlreadyHalted || !untouched(rt) {
+			t.Fatalf("%s on %s: %+v", tc.verb, tc.phase, r)
+		}
+		settle(b)
+		if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+			t.Fatalf("%s on %s: a line: %+v", tc.verb, tc.phase, msgs)
+		}
+		if r := pageCall(t, b, tc.verb, `{"worker":"worker"}`); r.code != http.StatusOK {
+			t.Fatalf("host %s on %s: %+v", tc.verb, tc.phase, r)
+		}
+	}
+	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseSuspended, nil)
+	if r := pageCall(t, b, PageStop, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK || len(rt.stopped) != 1 {
+		t.Fatalf("stop of a suspended agent: %+v", r)
+	}
+}
+
+// slowChat holds every post until release closes.
+type slowChat struct {
+	*fakeChat
+	release chan struct{}
+}
+
+func (s slowChat) Post(ctx context.Context, m msgstore.Message) (uint64, error) {
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	return s.fakeChat.Post(ctx, m)
+}
+
+// The system line is posted in the background: a chat server that does
+// not answer does not hold the verb's answer, and the line lands once it
+// does.
+func TestPageVerbLineDoesNotHoldTheAnswer(t *testing.T) {
+	b, _, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
+	b.sweepJob.Wait()
+	f := chatOf(t, b)
+	release := make(chan struct{})
+	b.chat = slowChat{fakeChat: f, release: release}
+	answered := make(chan *httpRecorder, 1)
+	go func() { answered <- pageCall(t, b, PageSuspend, `{"worker":"worker","login":"op@x"}`) }()
+	select {
+	case r := <-answered:
+		if r.code != http.StatusOK {
+			t.Fatalf("%+v", r)
+		}
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("the answer waited for the chat server")
+	}
+	close(release)
+	settle(b)
+	if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 1 || msgs[0].Text != "worker was suspended by an operator" {
+		t.Fatalf("%+v", msgs)
+	}
+}
+
+// The manager's buttons run on the host; the proxy then asks for their
+// line. An operator's call writes it into the manager's rooms with the
+// person's handle; a contact, an unknown login, a bad verb (stop: the
+// manager has none) or a bad body write nothing.
+func TestOperatorManagerLine(t *testing.T) {
+	f := chatBroker(t)
+	room := rooms.DM("assistant", opLogin)
+	call := func(body string) int {
+		return callOperator(t, f.b, http.MethodPost, PathOperatorManagerLine, body).Code
+	}
+	for body, want := range map[string]int{
+		`{"login":"` + contactLogin + `","verb":"start"}`:  http.StatusForbidden,
+		`{"login":"nobody@x","verb":"start"}`:              http.StatusForbidden,
+		`{"login":"","verb":"start"}`:                      http.StatusForbidden,
+		`{"login":"` + opLogin + `","verb":"stop"}`:        http.StatusBadRequest,
+		`{"login":"` + opLogin + `","verb":"start","x":1}`: http.StatusBadRequest,
+		`{"login":"` + opLogin + `","verb":"start"}{}`:     http.StatusBadRequest,
+	} {
+		if got := call(body); got != want {
+			t.Errorf("%s: %d, want %d", body, got, want)
+		}
+	}
+	settle(f.b)
+	if n := f.roomLen(t, room); n != 0 {
+		t.Fatalf("a refused call wrote %d lines", n)
+	}
+	if got := call(`{"login":"` + opLogin + `","verb":"restart"}`); got != http.StatusOK {
+		t.Fatalf("operator: %d", got)
+	}
+	settle(f.b)
+	msgs := f.all(t, room)
+	if len(msgs) != 1 || msgs[0].Kind != "system" || !strings.HasPrefix(msgs[0].Text, "assistant was restarted by ") || strings.Contains(msgs[0].Text, opLogin) {
+		t.Fatalf("%+v", msgs)
 	}
 }
 
@@ -246,6 +393,7 @@ func TestPageVerbSystemLine(t *testing.T) {
 	if r := pageCall(t, b, PageSuspend, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK {
 		t.Fatalf("%+v", r)
 	}
+	settle(b)
 	msgs := f.all(t, room)
 	if len(msgs) != 1 || msgs[0].Kind != "system" || msgs[0].Text != "worker was suspended by an operator" {
 		t.Fatalf("%+v", msgs)
@@ -262,6 +410,7 @@ func TestPageVerbSystemLine(t *testing.T) {
 	if r := pageCall(t, b, PageRestart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusConflict {
 		t.Fatalf("refused restart: %+v", r)
 	}
+	settle(b)
 	msgs = f.all(t, room)
 	if len(msgs) != 2 || msgs[1].Text != "worker was stopped by op" {
 		t.Fatalf("%+v", msgs)
@@ -348,7 +497,7 @@ func TestOperatorAgentsInfo(t *testing.T) {
 func TestPageStartStoppedSessionsOff(t *testing.T) {
 	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseStopped, nil)
 	b.sessions = nil
-	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK || len(rt.resumed) != 1 {
+	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x","new_conversation":true}`); r.code != http.StatusOK || len(rt.resumed) != 1 {
 		t.Fatalf("%+v resumed %v", r, rt.resumed)
 	}
 }
@@ -393,9 +542,9 @@ func pageCallRaw(t *testing.T, b *Broker, verb, body string) *httptest.ResponseR
 // is not resumed (which would start a fresh session with nothing saved).
 // Both answer 409 phase-changed, change nothing and post no line.
 func TestPageStartPhaseChangedMeanwhile(t *testing.T) {
-	for _, tc := range []struct{ name, from, to, status string }{
-		{"stopped, then running", agentrt.PhaseStopped, agentrt.PhaseRunning, "Up 1 second"},
-		{"suspended, then stopped", agentrt.PhaseSuspended, agentrt.PhaseStopped, stoppedDown},
+	for _, tc := range []struct{ name, from, to, status, body string }{
+		{"stopped, then running", agentrt.PhaseStopped, agentrt.PhaseRunning, "Up 1 second", `{"worker":"worker","login":"op@x","new_conversation":true}`},
+		{"suspended, then stopped", agentrt.PhaseSuspended, agentrt.PhaseStopped, stoppedDown, `{"worker":"worker","login":"op@x"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, rt, home, store, _ := sessionsBroker(t, tc.from, nil)
@@ -403,7 +552,7 @@ func TestPageStartPhaseChangedMeanwhile(t *testing.T) {
 			b.runtime = &flipRuntime{phaseRuntime: rt, to: tc.to, status: tc.status}
 			f := chatOf(t, b)
 			n := countSessions(b)
-			r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`)
+			r := pageCall(t, b, PageStart, tc.body)
 			if r.code != http.StatusConflict || r.reason != ReasonPhaseChanged {
 				t.Fatalf("%+v", r)
 			}

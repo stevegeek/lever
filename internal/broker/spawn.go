@@ -417,6 +417,9 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		}
 		actor, limited = req.By, true
 	}
+	if x.as != "" {
+		actor = x.as
+	}
 	t, ok := b.workers.template(req.Template)
 	if !ok || (spawner == "manager" && !t.ManagerMay) {
 		b.audit("agent", actor, "deny", "spawn: no template "+boundedLogin(req.Template)+" for the "+spawner)
@@ -1356,7 +1359,7 @@ func (b *Broker) handleOperatorAgentSuspend(w http.ResponseWriter, r *http.Reque
 	if !ok || !b.runtimeReady(w) {
 		return
 	}
-	b.haltWorker(w, r.Context(), spec, "suspend", by, func(ctx context.Context, name string) error {
+	b.haltWorker(w, r.Context(), spec, "suspend", by, nil, func(ctx context.Context, name string) error {
 		return b.runtime.Suspend(ctx, name, b.instanceProject)
 	})
 }

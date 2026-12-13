@@ -234,12 +234,15 @@ func (b *Broker) operatorWorkerHalt(w http.ResponseWriter, r *http.Request, verb
 	if !b.runtimeReady(w) {
 		return
 	}
-	b.haltWorker(w, r.Context(), spec, verb, operatorActor, do)
+	b.haltWorker(w, r.Context(), spec, verb, operatorActor, nil, do)
 }
 
 // haltWorker is operatorWorkerHalt once the worker is known: actor is the
-// operator, or a remote caller the operator socket speaks for.
-func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec WorkerSpec, verb, actor string, do func(context.Context, string) error) {
+// operator, or a remote caller the operator socket speaks for. halted, when
+// set (the page's verbs), names the phases that already are what the verb
+// would make: those answer 409 already-halted with nothing done, so the
+// page writes no system line for a change that did not happen.
+func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec WorkerSpec, verb, actor string, halted func(phase string) bool, do func(context.Context, string) error) {
 	unlock, ok := b.lockWorkerOrRefuse(w, ctx, actor, verb, spec.Name)
 	if !ok {
 		return
@@ -251,9 +254,15 @@ func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec Wor
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
-	if !slices.ContainsFunc(agents, func(a agentrt.Agent) bool { return a.Slug == spec.Name }) {
+	i := slices.IndexFunc(agents, func(a agentrt.Agent) bool { return a.Slug == spec.Name })
+	if i < 0 {
 		b.audit("worker", actor, "deny", verb+" "+spec.Name+": no record")
 		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); there is nothing to "+verb, http.StatusNotFound)
+		return
+	}
+	if phase := agentrt.PhaseLabel(agents[i].Phase); halted != nil && halted(phase) {
+		b.audit("worker", actor, "deny", verb+" "+spec.Name+": already "+phase)
+		refusePhase(w, ReasonAlreadyHalted, phase, "worker "+spec.Name+" is already "+phase+"; nothing was changed", http.StatusConflict)
 		return
 	}
 	if err := do(ctx, spec.Name); err != nil {

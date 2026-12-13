@@ -80,6 +80,7 @@ const (
 	ReasonResultsTooLarge    = "results-too-large"   // 413 (fetch): results/ is past the fetch limits
 	ReasonPhaseChanged       = "phase-changed"       // 409 (the page's start): the agent's phase changed between the page's read and the verb; nothing was changed
 	ReasonAlreadyRunning     = "already-running"     // 409 (the page's start): the agent is already running; nothing was changed
+	ReasonAlreadyHalted      = "already-halted"      // 409 (the page's suspend and stop): the agent already is what the verb would make it; nothing was changed
 )
 
 // markChanged marks w's answer as one that comes after a change to the

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,7 +91,6 @@ func (b *Broker) openRoomBook(dir string) {
 	if dir == "" {
 		return
 	}
-	b.bookWanted = true
 	if _, err := rand.Read(b.confirmKey[:]); err != nil {
 		b.log.Error("room book: page rooms are off", "err", err)
 		return
@@ -309,26 +309,38 @@ func (b *Broker) confirmNote(r bookRoom, added []rooms.Party) string {
 
 // needConfirm asks for the confirm of a change that gives a contact
 // reach, unless token is the one this change's confirm gave: bound to the
-// login, the room (ref), who is added, the members the room would have and
-// the question shown. Any other change, or the same one after the room
-// moved on, is asked again with a fresh token.
+// login, the room (ref), who is added, the members the room would have,
+// the question shown and the time it was given. Any other change, the same
+// one after the room moved on, or a token older than confirmLife is asked
+// again with a fresh token.
 func (b *Broker) needConfirm(login, ref string, r bookRoom, added []rooms.Party, token string) *refusal {
 	note := b.confirmNote(r, added)
 	if note == "" {
 		return nil
 	}
-	want := b.confirmToken(login, ref, r, added, note)
-	if hmac.Equal([]byte(token), []byte(want)) {
-		return nil
+	now := b.now()
+	if at, _, ok := strings.Cut(token, "."); ok {
+		if secs, err := strconv.ParseInt(at, 10, 64); err == nil {
+			given := time.Unix(secs, 0)
+			if age := now.Sub(given); age >= -time.Minute && age <= confirmLife &&
+				hmac.Equal([]byte(token), []byte(b.confirmToken(login, ref, r, added, note, given))) {
+				return nil
+			}
+		}
 	}
 	rf := roomRefusal(http.StatusConflict, ReasonRoomConfirm, note)
-	rf.token = want
+	rf.token = b.confirmToken(login, ref, r, added, note, now)
 	return rf
 }
 
-// confirmToken is an HMAC, under a key drawn at each start, of what a
-// confirm shows.
-func (b *Broker) confirmToken(login, ref string, r bookRoom, added []rooms.Party, note string) string {
+// confirmLife bounds a confirm token's life: a confirm left open longer
+// is asked again.
+const confirmLife = 10 * time.Minute
+
+// confirmToken is the time it was given (Unix seconds), a dot, and an
+// HMAC, under a key drawn at each start, of that time and what a confirm
+// shows.
+func (b *Broker) confirmToken(login, ref string, r bookRoom, added []rooms.Party, note string, at time.Time) string {
 	names := func(ps []rooms.Party) string {
 		out := make([]string, 0, len(ps))
 		for _, p := range ps {
@@ -341,9 +353,10 @@ func (b *Broker) confirmToken(login, ref string, r bookRoom, added []rooms.Party
 	for _, m := range r.Members {
 		members = append(members, m.Party)
 	}
+	secs := strconv.FormatInt(at.Unix(), 10)
 	mac := hmac.New(sha256.New, b.confirmKey[:])
-	mac.Write([]byte("lever-room-confirm-v1\n" + strings.ToLower(login) + "\n" + ref + "\n" + names(added) + "\n" + names(members) + "\n" + note))
-	return hex.EncodeToString(mac.Sum(nil))
+	mac.Write([]byte("lever-room-confirm-v2\n" + secs + "\n" + strings.ToLower(login) + "\n" + ref + "\n" + names(added) + "\n" + names(members) + "\n" + note))
+	return secs + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
 // roomSystem writes one fixed sentence into a room after a change; the

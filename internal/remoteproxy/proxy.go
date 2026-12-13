@@ -133,9 +133,16 @@ type Config struct {
 	ManagerVerb func(ctx context.Context, login, verb string, force bool) error
 	// AgentVerb runs a worker's or spawned agent's start, suspend, restart,
 	// stop or new-conversation for a login over the broker's operator
-	// socket; the broker decides the login's tier itself. A refusal is a
-	// *WakeError. Nil answers 503.
-	AgentVerb func(ctx context.Context, login, agent, verb string) error
+	// socket; the broker decides the login's tier itself. newConv, for
+	// start, is the path the proxy chose from the state it read (stopped:
+	// a new conversation); the broker refuses phase-changed when its own
+	// read disagrees. A refusal is a *WakeError. Nil answers 503.
+	AgentVerb func(ctx context.Context, login, agent, verb string, newConv bool) error
+	// ManagerLine asks the broker to write the system line of a manager
+	// verb (start, suspend, restart, new-conversation) that a detached run
+	// finished for an operator login; the broker decides the tier again.
+	// Nil: no line for the manager's buttons.
+	ManagerLine func(ctx context.Context, login, verb string) error
 	// AgentInfo reads one agent's info for a login (the broker decides its
 	// tier itself). A refusal is a *WakeError. Nil answers 503.
 	AgentInfo func(ctx context.Context, login, agent string) (AgentInfo, error)

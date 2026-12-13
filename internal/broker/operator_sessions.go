@@ -559,3 +559,35 @@ func (b *Broker) waitWorkerPhase(ctx context.Context, spec WorkerSpec, want stri
 	}
 	return fmt.Errorf("the %s was not confirmed (last seen: %s)", want, last)
 }
+
+// webSessionName is the name of a session the page's New conversation
+// starts: web-<UTC date and time>, with a suffix when a stored session
+// already has the name (a switch to a stored name would install it instead
+// of starting a new one). With sessions off it is only the name: the switch
+// refuses before it is used.
+func (b *Broker) webSessionName(worker string) (string, error) {
+	base := "web-" + b.now().UTC().Format("20060102-150405")
+	if b.sessions == nil || b.sessions.Home == nil {
+		return base, nil
+	}
+	// The session the worker is on is not stored until it is left: a name
+	// equal to it would answer "already on it" and start nothing.
+	cur, err := b.sessions.Store.Active(worker)
+	if err != nil {
+		return "", err
+	}
+	name := base
+	for i := 2; ; i++ {
+		has, err := b.sessions.Store.Has(worker, name)
+		if err != nil {
+			return "", err
+		}
+		if !has && name != cur {
+			return name, nil
+		}
+		if i > 99 {
+			return "", fmt.Errorf("every session name %s-N is taken", base)
+		}
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+}

@@ -230,7 +230,9 @@ func routeRows() []route {
 			c.line.Reason = "not-allowed"
 			g.answerWakeJSON(c.w, c.r, c.line, DecisionDenyWake, http.StatusForbidden, map[string]string{"error": "not-allowed"})
 		}},
-		{method: "GET", pattern: "/lever/api/agents/{agent}/info", act: ActInfo},
+		{method: "GET", pattern: "/lever/api/agents/{agent}/info", act: ActInfo, serve: func(g *gate, c *call) {
+			g.serveInfo(c.w, c.r, c.line, c.viewer(g), c.params["agent"])
+		}},
 		{method: "GET", pattern: "/lever/api/agents/{agent}/live", act: ActLive},
 		{method: "POST", pattern: "/lever/api/agents/{agent}/terminal", act: ActTerminal, rule: ruleJSON},
 		{method: "GET", pattern: "/lever/api/agents/{agent}/terminal/ws", act: ActTerminal, rule: ruleSocket},
@@ -242,7 +244,9 @@ func routeRows() []route {
 		// The status of a run the lifecycle and new-conversation rows start
 		// (4.5, 4.6), polled with the run's id: the manager's status route
 		// under its new name.
-		{method: "POST", pattern: "/lever/api/agents/{agent}/status", act: ActLifecycle, rule: ruleJSON},
+		{method: "POST", pattern: "/lever/api/agents/{agent}/status", act: ActLifecycle, rule: ruleJSON, serve: func(g *gate, c *call) {
+			g.serveLifecycleStatus(c.w, c.r, c.line, c.viewer(g), c.params["agent"], DecisionLifecycleStatus)
+		}},
 
 		// Files, voice, push: stage 1's, each behind its switch.
 		{method: "GET", pattern: "/lever/api/files/{agent}", act: ActFiles, on: filesOn, serve: files, denied: filesDenied},
@@ -257,7 +261,7 @@ func routeRows() []route {
 		{method: "DELETE", pattern: pushSubsPath, act: ActPush, rule: ruleJSON, on: pushOn, serve: push(pushSubsPath)},
 	}
 	for _, verb := range []string{"start", "suspend", "restart", "stop", "new-conversation"} {
-		rows = append(rows, route{method: "POST", pattern: "/lever/api/agents/{agent}/" + verb, act: ActLifecycle, rule: ruleJSON})
+		rows = append(rows, route{method: "POST", pattern: "/lever/api/agents/{agent}/" + verb, act: ActLifecycle, rule: ruleJSON, serve: lifecycle(verb)})
 	}
 	for p := range chatAssets {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
@@ -271,6 +275,12 @@ func routeRows() []route {
 func conversation(sub string) func(g *gate, c *call) {
 	return func(g *gate, c *call) {
 		g.serveConversation(c.w, c.r, c.line, c.viewer(g), c.params["agent"], sub)
+	}
+}
+
+func lifecycle(verb string) func(g *gate, c *call) {
+	return func(g *gate, c *call) {
+		g.serveLifecycle(c.w, c.r, c.line, c.viewer(g), c.params["agent"], verb)
 	}
 }
 

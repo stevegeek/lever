@@ -148,12 +148,12 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("GET "+PathOperatorMsgQueue, b.handleOperatorMsgQueue)
 	mux.HandleFunc("POST "+PathOperatorWorkerResume, b.handleOperatorWorkerResume)
 	mux.HandleFunc("GET "+PathOperatorWorkerList, b.handleOperatorWorkerList)
-	mux.HandleFunc("POST "+PathOperatorWorkerStart, b.handleOperatorWorkerStart)
+	mux.HandleFunc("POST "+PathOperatorWorkerStart, b.pageOr(PageStart, b.handleOperatorWorkerStart))
 	mux.HandleFunc("POST "+PathOperatorWorkerRecycle, b.handleOperatorWorkerRecycle)
-	mux.HandleFunc("POST "+PathOperatorWorkerSuspend, b.handleOperatorWorkerSuspend)
-	mux.HandleFunc("POST "+PathOperatorWorkerStop, b.handleOperatorWorkerStop)
+	mux.HandleFunc("POST "+PathOperatorWorkerSuspend, b.pageOr(PageSuspend, b.handleOperatorWorkerSuspend))
+	mux.HandleFunc("POST "+PathOperatorWorkerStop, b.pageOr(PageStop, b.handleOperatorWorkerStop))
 	mux.HandleFunc("POST "+PathOperatorWorkerNewSession, b.handleOperatorWorkerNewSession)
-	mux.HandleFunc("POST "+PathOperatorWorkerSessionSwitch, b.handleOperatorWorkerSessionSwitch)
+	mux.HandleFunc("POST "+PathOperatorWorkerSessionSwitch, b.pageOr(PageNewConversation, b.handleOperatorWorkerSessionSwitch))
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionDelete, b.handleOperatorWorkerSessionDelete)
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionList, b.handleOperatorWorkerSessionList)
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionExport, b.handleOperatorWorkerSessionExport)
@@ -181,6 +181,11 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorChatRead, b.handleOperatorChatRead)
 	mux.HandleFunc("GET "+PathOperatorChatEvents, b.handleOperatorChatEvents)
 	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
+	// The page's restart and info modal (operator_lifecycle.go,
+	// operator_info.go); the page's other lifecycle verbs come on the worker
+	// routes above, with the login (pageOr).
+	mux.HandleFunc("POST "+PathOperatorWorkerRestart, b.pageOr(PageRestart, b.handleOperatorWorkerRestart))
+	mux.HandleFunc("GET "+PathOperatorAgentsInfo, b.handleOperatorAgentsInfo)
 	// Every operator-socket route of stage 4 is registered now; a later
 	// package's answers 501 until it lands (plan 9.2).
 	for _, route := range laterRoutes {

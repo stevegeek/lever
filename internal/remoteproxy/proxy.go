@@ -115,6 +115,22 @@ type Config struct {
 	// changed nothing is ErrConversationBusy, ErrConversationLocked or
 	// ErrConversationNotAllowed. Nil answers 503 and the page offers no action.
 	NewConversation func(ctx context.Context, login string, force bool) (backup string, err error)
+	// ManagerVerb runs the manager's start, suspend or restart for an
+	// operator login (lifecycle.go): a detached host run through
+	// apply.EnsureManager under the lifecycle lock, as NewConversation is.
+	// force interrupts a turn. It decides the login's tier again from
+	// lever.yaml. A refusal that changed nothing is ErrConversationBusy,
+	// ErrConversationLocked, ErrConversationNotAllowed, ErrConfigChanged or
+	// ErrManagerNoRecord. Nil answers 503.
+	ManagerVerb func(ctx context.Context, login, verb string, force bool) error
+	// AgentVerb runs a worker's or spawned agent's start, suspend, restart,
+	// stop or new-conversation for a login over the broker's operator
+	// socket; the broker decides the login's tier itself. A refusal is a
+	// *WakeError. Nil answers 503.
+	AgentVerb func(ctx context.Context, login, agent, verb string) error
+	// AgentInfo reads one agent's info for a login (the broker decides its
+	// tier itself). A refusal is a *WakeError. Nil answers 503.
+	AgentInfo func(ctx context.Context, login, agent string) (AgentInfo, error)
 	// Files turns on the chat page's file exchange (files.go). Nil: every
 	// /lever/api/files/ path is a 404.
 	Files *FilesConfig
@@ -270,6 +286,9 @@ func navigationReason(r *http.Request) string {
 func NewHandler(cfg Config) http.Handler {
 	g := &gate{cfg: cfg}
 	g.routes = newRouteTable()
+	g.lifeAgent.n, g.lifeAgent.per = 1, lifeEvery
+	g.lifeLogin.n, g.lifeLogin.per = lifeLoginHour, time.Hour
+	g.newConvs.n, g.newConvs.per = newConvHour, time.Hour
 	if cfg.ChatAgent != "" {
 		g.chat = newChatPage(cfg)
 		if cfg.Chat != nil {
@@ -332,8 +351,9 @@ type gate struct {
 	live        liveRequests
 	// revokeEvery overrides revokePoll (tests).
 	revokeEvery time.Duration
-	newConvs    wakeLimiter
-	newConv     newConvOp
+	// The lifecycle limits and runs (lifecycle.go).
+	lifeAgent, lifeLogin, newConvs slidingLimiter
+	ops                            opTable
 	// newConvWaitFor overrides newConvAnswerWait (tests).
 	newConvWaitFor time.Duration
 	spawnedList    spawnedCache

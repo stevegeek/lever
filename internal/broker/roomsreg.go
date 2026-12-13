@@ -52,7 +52,7 @@ func (b *Broker) newRooms(c rooms.Config) *rooms.Table {
 		b.log.Error("rooms: the table's manager is not this broker's; every message between agents is refused", "rooms_manager", c.Manager, "manager", b.managerSlug)
 		return nil
 	}
-	t, err := rooms.New(c, spawnedRegistry{b})
+	t, err := rooms.New(c, spawnedRegistry{b}, nil)
 	if err != nil {
 		b.log.Error("rooms: every message between agents is refused", "err", err)
 		return nil
@@ -90,16 +90,17 @@ func (b *Broker) sealedAgent(name string) bool {
 //
 // A send to oneself is a note, between no two parties, and is recorded in
 // no room (room ""). The manager may always write one, as it always could.
-// Any other agent may while it is in a room with anyone (Between(a, a),
-// plan 1.7): so a sealed agent cannot, and neither can an agent whose
-// every room is gone.
-func (b *Broker) roomBetween(from, to string) (room string, ok bool) {
+// Any other agent may while it is a member of any room (plan 1.7): so a
+// sealed agent cannot, and neither can an agent whose every room is gone.
+//
+// The error is rooms.Table.Between's: rooms.ErrNoRoom, or
+// rooms.ErrContactOnly when the only rooms two agents share hold a contact.
+func (b *Broker) roomBetween(from, to string) (room string, err error) {
 	if from == to {
-		if from == b.managerSlug {
-			return "", true
+		if from == b.managerSlug || len(b.rooms.Rooms(rooms.Agent(from))) > 0 {
+			return "", nil
 		}
-		_, ok := b.rooms.Between(rooms.Agent(from), rooms.Agent(from))
-		return "", ok
+		return "", rooms.ErrNoRoom
 	}
 	return b.rooms.Between(rooms.Agent(from), rooms.Agent(to))
 }

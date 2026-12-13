@@ -52,6 +52,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/mention"
 )
 
 // MaxText bounds one message, in characters. It matches the limit the chat
@@ -195,9 +196,12 @@ func NewID() (string, error) {
 
 // CheckText refuses text the store will not record: empty or white space
 // only, more than max characters (or max itself out of 1..MaxText), invalid
-// UTF-8, a control character other than newline and tab, or an invisible
-// character (see hidden). The error wraps ErrInvalid. Text is refused,
-// never cut.
+// UTF-8, a control character other than newline and tab, an invisible
+// character (see hidden), or, after leading white space, a first character
+// that mention.Invisible reports (a mark, a joiner, a variation selector or
+// another default-ignorable character: nothing a text can start with, and
+// a way to hide a first mention). The error wraps ErrInvalid. Text is
+// refused, never cut.
 func CheckText(text string, max int) error {
 	if max < 1 || max > MaxText {
 		return fmt.Errorf("%w: the text limit %d is not in 1..%d", ErrInvalid, max, MaxText)
@@ -209,6 +213,9 @@ func CheckText(text string, max int) error {
 		if r != '\n' && r != '\t' && unicode.IsControl(r) || hidden(r) {
 			return fmt.Errorf("%w: text holds an invisible or control character", ErrInvalid)
 		}
+	}
+	if r, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(text, unicode.IsSpace)); mention.Invisible(r) {
+		return fmt.Errorf("%w: text starts with an invisible character", ErrInvalid)
 	}
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("%w: text is empty", ErrInvalid)
@@ -222,7 +229,7 @@ func CheckText(text string, max int) error {
 // The words TextReason answers with; the broker's routes and tools refuse
 // text with them.
 const (
-	ReasonBadText = "bad-text" // invalid UTF-8, or an invisible or control character
+	ReasonBadText = "bad-text" // invalid UTF-8, an invisible or control character, or an invisible first character
 	ReasonEmpty   = "empty"    // empty or white space only
 	ReasonTooLong = "too-long" // over the limit
 )

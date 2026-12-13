@@ -457,6 +457,9 @@ func (a *App) Validate() error {
 	if err := a.validateRooms(); err != nil {
 		return err
 	}
+	if err := a.validateHandles(); err != nil {
+		return err
+	}
 	if err := a.validateMemoryFit(); err != nil {
 		return err
 	}
@@ -1128,8 +1131,12 @@ func validRemoteLogin(l string) error {
 		return fmt.Errorf("config: remote: allowed_users contains an empty entry")
 	}
 	for _, r := range l {
-		if r == ',' || r <= ' ' || r == 0x7f {
-			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: no commas, whitespace or control characters", l)
+		// A login is part of a person's id ("<instance>/<login>", split at
+		// the first "/") and of a room key ("dm:<agent>:<login>"). ASCII
+		// only: a lookalike letter or a hidden format character (Cf, all
+		// non-ASCII) must not make two logins that read the same.
+		if r == ',' || r == '/' || r == ':' || r <= ' ' || r >= 0x7f {
+			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: printable ASCII only, no commas, slashes, colons or whitespace", l)
 		}
 	}
 	local, domain, hasAt := strings.Cut(l, "@")

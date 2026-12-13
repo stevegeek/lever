@@ -378,6 +378,12 @@ type Remote struct {
 	// exactly against the IdentityHeader value. The same list names the hub
 	// users the login path creates. See RemoteUser.
 	AllowedUsers []RemoteUser `yaml:"allowed_users"`
+	// RoomContacts is the contacts this instance lets into rooms: each a
+	// tier: contact login of AllowedUsers. It places nobody in a room; a
+	// contact is in a configured room only where its people: lists it, or
+	// in a page room an operator added it to. Empty by default: then a
+	// contact is in no room but its rooms of two.
+	RoomContacts []string `yaml:"room_contacts"`
 	// IdentityHeader is the header the authenticating front puts the
 	// verified login in. The proxy trusts it only because only the front can
 	// reach the listener, and strips it before forwarding to the hub. It may

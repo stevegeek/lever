@@ -175,7 +175,7 @@ func TestMsgRecipientsArePeers(t *testing.T) {
 				agents = append(agents, "agent:"+p.Name)
 			}
 		}
-		if _, ok := e.b.rooms.Between(self, self); ok && self.Name != e.b.managerSlug {
+		if len(e.b.rooms.Rooms(self)) > 0 && self.Name != e.b.managerSlug {
 			agents = append(agents, "agent:"+self.Name)
 		}
 		slices.Sort(agents)

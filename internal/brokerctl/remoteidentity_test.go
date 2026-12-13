@@ -79,8 +79,18 @@ func TestRemoteConfigHashCoversWhatTheProxyCaptures(t *testing.T) {
 func TestRemoteIdentityMirrorsConfigRemote(t *testing.T) {
 	remote := reflect.TypeFor[config.Remote]()
 	identity := reflect.TypeFor[state.RemoteIdentity]()
+	// room_contacts is the broker's (RoomsConfig, in the broker's config
+	// hash); the proxy reads none of it, so it has no counterpart until a
+	// proxy reader exists.
+	notProxy := map[string]bool{"RoomContacts": true}
 	for i := range remote.NumField() {
 		f := remote.Field(i)
+		if notProxy[f.Name] {
+			if _, ok := identity.FieldByName(f.Name); ok {
+				t.Errorf("state.RemoteIdentity.%s exists, but the proxy has no reader for it", f.Name)
+			}
+			continue
+		}
 		g, ok := identity.FieldByName(f.Name)
 		if !ok {
 			t.Errorf("config.Remote.%s has no state.RemoteIdentity counterpart — add it to RemoteConfigHash", f.Name)
@@ -118,8 +128,8 @@ func TestRemoteIdentityMirrorsConfigRemote(t *testing.T) {
 	// Name, Backend, Workers, Tree, Spawned (templates configured), and the
 	// hub identity (HubUsers, HubKey).
 	const appExtras = 5 + 2
-	if got, want := identity.NumField(), remote.NumField()+appExtras; got != want {
-		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote + Name + Backend + Workers + Tree + Spawned + HubUsers + HubKey)", got, want)
+	if got, want := identity.NumField(), remote.NumField()-len(notProxy)+appExtras; got != want {
+		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned + HubUsers + HubKey)", got, want)
 	}
 }
 

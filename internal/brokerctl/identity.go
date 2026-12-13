@@ -201,6 +201,9 @@ func remoteUserKeys(users []config.RemoteUser) []string {
 		if len(u.See) > 0 {
 			out[i] += " see=" + strings.Join(u.See, ",")
 		}
+		if u.Handle != "" {
+			out[i] += " handle=" + u.Handle
+		}
 	}
 	return out
 }

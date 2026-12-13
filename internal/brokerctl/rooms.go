@@ -9,23 +9,34 @@ import (
 
 // RoomsConfig is the host config the broker's rooms table is built from:
 // the manager (by its slug, the app name), the config workers, the
-// configured rooms, and the logins of remote.allowed_users. The logins
-// count only while remote access is on: with it off no person signs in,
-// so no person is in a room.
+// configured rooms, and the logins of remote.allowed_users with their
+// handles, and remote.room_contacts. The logins count only while remote
+// access is on: with it off no person signs in, so no person is in a room,
+// and a configured room's people are left out.
 //
 // It is plain data and goes into ConfigHash, so a change to a room, a
-// worker or the user list restarts the broker. A template's rooms are not
-// here: the broker reads them from its TemplateSpecs at every check.
+// worker, the user list, a handle or room_contacts restarts the broker. A
+// template's rooms are not here: the broker reads them from its
+// TemplateSpecs at every check.
 func RoomsConfig(app *config.App) rooms.Config {
 	c := rooms.Config{Manager: app.Name}
 	for _, w := range app.Workers {
 		c.Workers = append(c.Workers, w.Name)
 	}
+	remote := app.RemoteEnabled()
 	for _, r := range app.Rooms {
-		c.Named = append(c.Named, rooms.Named{Name: r.Name, Members: slices.Clone(r.Members)})
+		n := rooms.Named{Name: r.Name, Members: slices.Clone(r.Members)}
+		if remote {
+			n.People = slices.Clone(r.People)
+		}
+		c.Named = append(c.Named, n)
 	}
-	if !app.RemoteEnabled() {
+	if !remote {
 		return c
+	}
+	c.RoomContacts = slices.Clone(app.Remote.RoomContacts)
+	if h, _ := app.Handles(); len(h) > 0 {
+		c.Handles = h
 	}
 	for _, u := range app.Remote.AllowedUsers {
 		switch u.EffectiveTier() {
@@ -45,6 +56,6 @@ func RoomsConfig(app *config.App) rooms.Config {
 // the table refuses stops the broker at start instead of leaving it with
 // no table, which would refuse every message.
 func checkRooms(c rooms.Config) error {
-	_, err := rooms.New(c, nil)
+	_, err := rooms.New(c, nil, nil)
 	return err
 }

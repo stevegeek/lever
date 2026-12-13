@@ -40,6 +40,7 @@ class FakeNode {
     this.parentNode = null;
   }
   replaceChildren(...nodes) {
+    for (const c of this.children) if (!nodes.includes(c)) c.parentNode = null;
     this.children = [];
     this.append(...nodes);
   }
@@ -50,13 +51,22 @@ class FakeNode {
     for (const f of this.listeners[type] || []) f({ preventDefault() {}, ...ev });
   }
   setAttribute(k, v) {
-    this.attrs[k] = v;
+    this.attrs[k] = String(v);
+  }
+  removeAttribute(k) {
+    delete this.attrs[k];
   }
   focus() {
     FakeNode.focused = this;
   }
   contains(n) {
     return n === this || this.children.some((c) => c.contains(n));
+  }
+  // In the document: under one of the page's own nodes (chat.html's, by id,
+  // and the body). A node removed, or built and never placed, is not.
+  get isConnected() {
+    for (let n = this; n; n = n.parentNode) if (n.root) return true;
+    return false;
   }
   setSelectionRange(a, b) {
     this.selectionStart = a;
@@ -65,6 +75,71 @@ class FakeNode {
   click() {
     this.clicks = (this.clicks || 0) + 1;
   }
+  getAttribute(k) {
+    return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null;
+  }
+  // closest: only the one attribute selector the page uses.
+  closest(sel) {
+    const m = /^\[([\w-]+)\]$/.exec(sel);
+    if (!m) throw new Error(`fakebrowser: closest(${sel}) is not supported`);
+    for (let n = this; n; n = n.parentNode) if (n.attrs && Object.hasOwn(n.attrs, m[1])) return n;
+    return null;
+  }
+  // A <dialog>: open while shown modal; close fires close once.
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.dispatch('close');
+  }
+}
+
+// sseStream is a live stream the scripted server answers with ({status:
+// 200, stream}): the test pushes text, ends it or breaks it; reads counts
+// the readers, and aborted says the page let it go.
+export function sseStream() {
+  const queue = [];
+  let wake = null;
+  const s = {
+    readers: 0,
+    aborted: false,
+    push(text) {
+      queue.push({ value: new TextEncoder().encode(text) });
+      if (wake) wake();
+    },
+    end() {
+      queue.push({ done: true });
+      if (wake) wake();
+    },
+    fail() {
+      queue.push({ error: true });
+      if (wake) wake();
+    },
+    reader(signal) {
+      s.readers++;
+      signal?.addEventListener('abort', () => {
+        s.aborted = true;
+        if (wake) wake();
+      });
+      return {
+        read: async () => {
+          for (;;) {
+            if (s.aborted) throw new Error('aborted');
+            if (queue.length) {
+              const q = queue.shift();
+              if (q.error) throw new Error('network');
+              return q.done ? { done: true, value: undefined } : { done: false, value: q.value };
+            }
+            await new Promise((r) => (wake = r));
+            wake = null;
+          }
+        },
+      };
+    },
+  };
+  return s;
 }
 
 // hub is the scripted server: (method, path, body) → {status, body}, or
@@ -73,14 +148,25 @@ let loads = 0;
 export async function load(hub, opts = {}) {
   const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { ...opts.store }, log: [], pointerFine: true, uploadNotes: [] };
   const doc = new FakeNode('#document');
-  doc.getElementById = (id) => (env.els[id] ||= new FakeNode(id));
+  doc.getElementById = (id) => (env.els[id] ||= Object.assign(new FakeNode(id), { root: true }));
   doc.createElement = (tag) => new FakeNode(tag);
   doc.createDocumentFragment = () => new FakeNode('#fragment');
+  doc.createTextNode = (t) => Object.assign(new FakeNode('#text'), { text: String(t) });
+  // The page's "lever:room" and "lever:agents" events, by detail; each goes
+  // to the document's listeners too (the page's other scripts).
+  env.roomEvents = [];
+  doc.dispatchEvent = (ev) => {
+    env.roomEvents.push({ type: ev.type, detail: ev.detail });
+    doc.dispatch(ev.type, { detail: ev.detail });
+  };
   doc.visibilityState = 'visible';
   doc.title = '';
-  doc.body = new FakeNode('body');
+  doc.body = Object.assign(new FakeNode('body'), { root: true });
   // The state chat.html starts in.
-  for (const id of ['older', 'error', 'terminal', 'console', 'composer', 'ask', 'viewonly', 'listnote', 'note', 'label', 'contacts', 'contacts-title', 'refresh', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload', 'newconv', 'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'activity', 'activitypanel', 'activitynote', 'activitytext']) doc.getElementById(id).hidden = true;
+  for (const id of ['older', 'error', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
+    'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'memberline', 'roombar',
+    'filter', 'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom', 'live', 'livebody', 'liveterm', 'livenote', 'livemsg', 'infonote', 'infomsg', 'infoterm',
+    ...['live', 'info'].flatMap((w) => ['start', 'suspend', 'restart', 'stop', 'new-conversation'].map((v) => `${w}-${v}`))]) doc.getElementById(id).hidden = true;
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
   globalThis.document = doc;
@@ -91,7 +177,8 @@ export async function load(hub, opts = {}) {
   env.confirms = [];
   env.confirmAnswers = [];
   globalThis.window = {
-    matchMedia: () => ({ matches: env.pointerFine }),
+    // opts.narrow: a phone's width (a min-width query does not match).
+    matchMedia: (q) => ({ matches: opts.narrow && /min-width/.test(String(q)) ? false : env.pointerFine }),
     addEventListener: (t, f) => (winListeners[t] ||= []).push(f),
     confirm: (q) => {
       env.confirms.push(q);
@@ -146,6 +233,12 @@ export async function load(hub, opts = {}) {
   env.hide = async () => {
     doc.visibilityState = 'hidden';
     doc.hidden = true;
+    doc.dispatch('visibilitychange');
+    await tick(5);
+  };
+  env.show = async () => {
+    doc.visibilityState = 'visible';
+    doc.hidden = false;
     doc.dispatch('visibilitychange');
     await tick(5);
   };
@@ -354,7 +447,8 @@ export async function load(hub, opts = {}) {
   globalThis.localStorage = { getItem: local((k) => env.local[k] ?? null), setItem: local((k, v) => (env.local[k] = String(v))), removeItem: local((k) => delete env.local[k]) };
   FakeNode.focused = null;
   env.focused = () => FakeNode.focused;
-  globalThis.sessionStorage = { getItem: (k) => env.store[k] ?? null, setItem: (k, v) => (env.store[k] = String(v)), removeItem: (k) => delete env.store[k] };
+  globalThis.sessionStorage = { getItem: (k) => env.store[k] ?? null, setItem: (k, v) => (env.store[k] = String(v)), removeItem: (k) => delete env.store[k],
+    get length() { return Object.keys(env.store).length; }, key: (i) => Object.keys(env.store)[i] ?? null };
   globalThis.EventSource = class {
     static CLOSED = 2;
     constructor(url) {
@@ -391,13 +485,24 @@ export async function load(hub, opts = {}) {
       if (init.redirect === 'error') throw new Error('redirect');
       return { ok: true, status: 200, type: 'basic', text: async () => '<!doctype html><title>Sign in</title>' };
     }
+    // r.stream: a live stream (sseStream), read as a browser's body reader.
+    if (r.stream) {
+      return {
+        ok: r.status >= 200 && r.status < 300,
+        status: r.status,
+        type: 'basic',
+        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
+        body: { getReader: () => r.stream.reader(init.signal) },
+        text: async () => '',
+      };
+    }
     // r.audio: an audio answer (read-aloud), its bytes the given text.
     const text = r.audio !== undefined ? r.audio : typeof r.body === 'string' ? r.body : JSON.stringify(r.body);
     const type = r.audio !== undefined ? 'audio/wav' : typeof r.body === 'string' ? 'text/plain' : 'application/json';
     return {
       ok: r.status >= 200 && r.status < 300,
       status: r.status,
-      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? type : null) },
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? type : (r.headers || {})[k] ?? null) },
       text: async () => text,
       arrayBuffer: async () => new TextEncoder().encode(text).buffer,
     };
@@ -481,24 +586,33 @@ export async function load(hub, opts = {}) {
     await env.runTimers();
   };
   env.rows = () => env.els.list.children.map((r) => `${r.className}: ${r.children.map((c) => c.textContent).join(' / ')}`);
-  // agentRows: each list row as "title | chip | badge[ | view only]".
-  env.agentRows = () => env.els.agents.children.map((li) => li.children[0].children.map((c) => c.textContent).join(' | '));
-  // contactRows: each contact row as its login, then its open agents
-  // as "  title | chip".
-  env.contactRows = () => env.els.contacts.children.flatMap((li) => [
-    li.children[0].children.map((c) => c.textContent).join(' | '),
-    ...(li.children[1] ? li.children[1].children.map((a) => `  ${a.children[0].children.map((c) => c.textContent).join(' | ')}`) : []),
-  ]);
-  env.clickContact = async (i) => {
-    env.els.contacts.children[i].children[0].dispatch('click');
+  // roomRows: each row of a room list (rooms, or others) as
+  // "title | badge | preview | chip, chip", a chip as "[state] name". The
+  // screen reader's words (.sr) are left out; srText reads them alone.
+  const seen = (n) => (n.className === 'sr' ? '' : n.text + n.children.map(seen).join(''));
+  env.srText = (n) => (n.className === 'sr' ? n.textContent : n.children.map(env.srText).join(''));
+  const chip = (c) => (c.children[0] && c.children[0].tag === 'span' && c.children[0].className.startsWith('mdot') ? `[${c.children[0].className.replace('mdot st-', '')}] ` : '') + seen(c);
+  env.roomRows = (list = 'rooms') => env.els[list].children.map((li) => {
+    const [head, prev, chips] = li.children[0].children;
+    return [head.children[0].textContent, seen(head.children[1]), prev.textContent, chips.children.map(chip).join(', ')].join(' | ');
+  });
+  // clickRoom opens the row whose title starts with title.
+  env.clickRoom = async (title, list = 'rooms') => {
+    const li = env.els[list].children.find((x) => x.children[0].children[0].children[0].textContent.startsWith(title));
+    if (!li) throw new Error(`no room row ${title}`);
+    li.children[0].dispatch('click');
     await tick(5);
   };
-  env.clickContactAgent = async (i, j) => {
-    env.els.contacts.children[i].children[1].children[j].children[0].dispatch('click');
-    await tick(5);
-  };
+  env.memberRows = () => env.els.members.children.map((li) => chip(li.children[0]));
   env.count = (method, prefix) => env.calls.filter((c) => c.method === method && c.path.startsWith(prefix)).length;
-  await import(`./chat.js?load=${++loads}`);
+  const n = ++loads;
+  // opts.scripts: the page's other scripts. A browser runs them after
+  // chat.js, whose first events wait for its first answers; here they load
+  // first, so they hear those events however fast the scripted server is.
+  for (const f of opts.scripts || []) await import(`./${f}?load=${n}`);
+  await import(`./chat.js?load=${n}`);
+  // opts.panel: the operator's agent tools too, as chat.html loads them.
+  if (opts.panel) await import(`./agentpanel.js?load=${n}`);
   await tick(5);
   return env;
 }

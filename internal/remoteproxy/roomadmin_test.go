@@ -251,3 +251,18 @@ func TestRoomDeleteNeedsNoBody(t *testing.T) {
 		t.Fatalf("calls %v", f.calls)
 	}
 }
+
+// A start's body fits a task of agentrt.MaxTaskBytes (96 KiB, plan 4.8);
+// a body past spawnBodyLimit is refused before the broker.
+func TestSpawnBodyFitsTheTaskCap(t *testing.T) {
+	f := &fakeAdmin{}
+	h := adminGate(t, f, nil)
+	task := strings.Repeat("a", 96<<10) // agentrt.MaxTaskBytes
+	if rw := serve(h, adminRequest("POST", "/lever/api/agents", chatOp, `{"template":"bench","task":"`+task+`"}`)); rw.Code != http.StatusCreated {
+		t.Fatalf("a 96 KiB task: %d %s", rw.Code, rw.Body)
+	}
+	big := strings.Repeat("a", spawnBodyLimit)
+	if rw := serve(h, adminRequest("POST", "/lever/api/agents", chatOp, `{"template":"bench","task":"`+big+`"}`)); rw.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("a body past the limit: %d", rw.Code)
+	}
+}

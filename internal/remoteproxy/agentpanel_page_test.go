@@ -1,0 +1,73 @@
+package remoteproxy
+
+import (
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// TestAgentPanelInChromium runs chatui/agentpanel.browser.mjs: the chat
+// page's live panel, info modal and a lifecycle button in Playwright's
+// Chromium, the page served by the real gate with its real policy and the
+// API scripted in the browser. It needs what TestTerminalPageInChromium
+// needs (`make test-browser`).
+func TestAgentPanelInChromium(t *testing.T) { runPageInChromium(t, "agentpanel.browser.mjs") }
+
+// TestRoomAdminInChromium runs chatui/roomadmin.browser.mjs, the room and
+// agent dialogs, the same way.
+func TestRoomAdminInChromium(t *testing.T) { runPageInChromium(t, "roomadmin.browser.mjs") }
+
+func runPageInChromium(t *testing.T, script string) {
+	nodePath := os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
+	if nodePath == "" {
+		t.Skip("LEVER_PLAYWRIGHT_NODE_PATH is not set")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	chrome := os.Getenv("LEVER_PLAYWRIGHT_CHROME")
+	if chrome == "" {
+		dir := os.Getenv("PLAYWRIGHT_BROWSERS_PATH")
+		if dir == "" {
+			dir = "/opt/ms-playwright"
+		}
+		found, _ := filepath.Glob(filepath.Join(dir, "chromium-*", "chrome-linux*", "chrome"))
+		if len(found) == 0 {
+			t.Skip("no Playwright Chromium under " + dir)
+		}
+		chrome = found[len(found)-1]
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := chatConfig(t, nil)
+	cfg.ServeHost = ln.Addr().String()
+	gate := newTestHandler(cfg)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Tailscale-User-Login", chatOp)
+		gate.ServeHTTP(w, r)
+	}))
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	cmd := exec.Command(node, script, "https://"+cfg.ServeHost, chrome, os.Getenv("LEVER_PLAYWRIGHT_SHOTS"))
+	cmd.Dir = "chatui"
+	cmd.Env = append(os.Environ(), "NODE_PATH="+nodePath, "NODE_NO_WARNINGS=1")
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, out)
+	}
+	t.Logf("%s", out)
+}

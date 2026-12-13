@@ -97,27 +97,31 @@ const LifeBudget = 25 * time.Minute
 
 // AgentInfo is the info modal's answer (plan 4.7): the broker's view of
 // one agent, and the instance's network posture. The fields are the
-// broker's (broker.AgentInfo) by their JSON names; only these pass.
+// broker's (broker.AgentInfo), copied field by field by the host backend;
+// the page's names are camelCase (plan 4.6), the broker's snake_case.
 type AgentInfo struct {
 	Name          string    `json:"name"`
 	Role          string    `json:"role"`
 	Template      string    `json:"template,omitempty"`
-	StartedBy     string    `json:"started_by,omitempty"`
+	StartedBy     string    `json:"startedBy,omitempty"`
 	Created       time.Time `json:"created,omitzero"`
 	State         string    `json:"state"`
 	Activity      string    `json:"activity,omitempty"`
-	ActivitySince time.Time `json:"activity_since,omitzero"`
+	ActivitySince time.Time `json:"activitySince,omitzero"`
 	Doing         string    `json:"doing,omitempty"`
 	Model         string    `json:"model,omitempty"`
-	ContextTokens *int64    `json:"context_tokens,omitempty"`
-	ContextWindow *int64    `json:"context_window,omitempty"`
+	ContextTokens *int64    `json:"contextTokens,omitempty"`
+	ContextWindow *int64    `json:"contextWindow,omitempty"`
 	// TodayTokens is tokens today: lever counts tokens, never money.
-	TodayTokens    *int64    `json:"today_tokens,omitempty"`
-	UpSince        time.Time `json:"up_since,omitzero"`
+	TodayTokens    *int64    `json:"todayTokens,omitempty"`
+	UpSince        time.Time `json:"upSince,omitzero"`
 	Restarts       *int      `json:"restarts,omitempty"`
 	Rooms          []string  `json:"rooms"`
 	Folder         string    `json:"folder,omitempty"`
-	FolderWritable bool      `json:"folder_writable,omitempty"`
+	FolderWritable bool      `json:"folderWritable,omitempty"`
+	// Queued counts the messages waiting for the agent in the broker's
+	// disk queue; the New conversation confirm names it.
+	Queued *int `json:"queued,omitempty"`
 	// Network is the instance's egress posture (open or closed).
 	Network string `json:"network,omitempty"`
 }

@@ -282,20 +282,47 @@ func TestPageRunsRefuseAChangedConfig(t *testing.T) {
 	}
 }
 
-// The proxy's AgentInfo passes the broker's fields by their JSON names:
-// the two structs have the same tags, apart from the proxy's network.
-func TestAgentInfoTagsMatchTheBroker(t *testing.T) {
-	tags := func(typ reflect.Type) []string {
-		var out []string
-		for i := range typ.NumField() {
-			out = append(out, typ.Field(i).Tag.Get("json"))
+// The proxy's AgentInfo has the broker's fields, apart from its network,
+// and pageAgentInfo copies every one of them.
+func TestPageAgentInfoCopiesEveryField(t *testing.T) {
+	bt, pt := reflect.TypeFor[broker.AgentInfo](), reflect.TypeFor[remoteproxy.AgentInfo]()
+	var b broker.AgentInfo
+	bv := reflect.ValueOf(&b).Elem()
+	for i := range bt.NumField() {
+		f := bt.Field(i)
+		if pf, ok := pt.FieldByName(f.Name); !ok || pf.Type != f.Type {
+			t.Fatalf("the proxy's AgentInfo lacks %s %s", f.Name, f.Type)
 		}
-		slices.Sort(out)
-		return out
+		// A value that is not the zero one, of each kind the struct holds.
+		v := bv.Field(i)
+		switch v.Kind() {
+		case reflect.String:
+			v.SetString("x")
+		case reflect.Bool:
+			v.SetBool(true)
+		case reflect.Pointer:
+			v.Set(reflect.New(f.Type.Elem()))
+		case reflect.Slice:
+			v.Set(reflect.MakeSlice(f.Type, 1, 1))
+		case reflect.Struct:
+			v.Set(reflect.ValueOf(time.Unix(1, 0)))
+		default:
+			t.Fatalf("%s: kind %s", f.Name, v.Kind())
+		}
 	}
-	proxy := slices.DeleteFunc(tags(reflect.TypeFor[remoteproxy.AgentInfo]()), func(s string) bool { return s == "network,omitempty" })
-	if got := tags(reflect.TypeFor[broker.AgentInfo]()); !slices.Equal(got, proxy) {
-		t.Fatalf("broker %v\nproxy  %v", got, proxy)
+	if pt.NumField() != bt.NumField()+1 {
+		t.Fatalf("the proxy's AgentInfo has %d fields, the broker's %d and network", pt.NumField(), bt.NumField())
+	}
+	pv := reflect.ValueOf(pageAgentInfo(b))
+	for i := range bt.NumField() {
+		if pv.FieldByName(bt.Field(i).Name).IsZero() {
+			t.Errorf("pageAgentInfo does not copy %s", bt.Field(i).Name)
+		}
+	}
+	for i := range pt.NumField() {
+		if tag := pt.Field(i).Tag.Get("json"); strings.Contains(tag, "_") {
+			t.Errorf("the page's %s is %q: camelCase", pt.Field(i).Name, tag)
+		}
 	}
 }
 

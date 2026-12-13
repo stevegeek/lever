@@ -175,20 +175,22 @@ all: install
 test-integration:
 	go test -tags integration -timeout 40m ./...
 
-# The terminal page in Playwright's Chromium (TestTerminalPageInChromium).
+# The terminal page and the chat page's agent tools in Playwright's Chromium
+# (TestTerminalPageInChromium, TestAgentPanelInChromium, TestRoomAdminInChromium).
 # It needs node, playwright-core in LEVER_PLAYWRIGHT_NODE_PATH, and that
 # version's Chromium build under PLAYWRIGHT_BROWSERS_PATH (default
-# /opt/ms-playwright). Install both once:
-#   npm install --prefix ~/.cache/lever-playwright playwright-core
+# /opt/ms-playwright). Install both once, at the version the tests run on:
+#   npm install --prefix ~/.cache/lever-playwright playwright-core@1.64.0
 #   PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
 #     ~/.cache/lever-playwright/node_modules/.bin/playwright-core install chromium
+# LEVER_PLAYWRIGHT_NODE_PATH defaults to that install's node_modules.
 # LEVER_PLAYWRIGHT_CHROME names the chrome binary when it is elsewhere, and
 # LEVER_PLAYWRIGHT_SHOTS a directory for screenshots.
 LEVER_PLAYWRIGHT_NODE_PATH ?= $(HOME)/.cache/lever-playwright/node_modules
 .PHONY: test-browser
 test-browser:
 	@test -d "$(LEVER_PLAYWRIGHT_NODE_PATH)/playwright-core" || { echo "no playwright-core in $(LEVER_PLAYWRIGHT_NODE_PATH); see the Makefile's test-browser notes"; exit 1; }
-	LEVER_PLAYWRIGHT_NODE_PATH="$(LEVER_PLAYWRIGHT_NODE_PATH)" go test -count=1 -v -run '^TestTerminalPageInChromium$$' ./internal/remoteproxy/
+	LEVER_PLAYWRIGHT_NODE_PATH="$(LEVER_PLAYWRIGHT_NODE_PATH)" go test -count=1 -v -run '^(TestTerminalPageInChromium|TestAgentPanelInChromium|TestRoomAdminInChromium)$$' ./internal/remoteproxy/
 
 # Live api-key e2e against a fake upstream (no real key). Needs OrbStack and
 # podman.

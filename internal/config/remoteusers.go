@@ -160,9 +160,10 @@ func (r Remote) HubUserEmails() []string {
 
 // validateHandles refuses an explicit handle that is malformed, an agent's
 // name, another person's handle, or the handle another login (one with no
-// handle:) would derive. Only an explicit handle fails the load: a derived
-// one that collides is dropped with a warning (Handles), so an upgrade
-// never fails on a derived handle. No word is reserved.
+// handle:) would derive, or a reserved handle (reservedHandles). Only an
+// explicit handle fails the load: a derived one that collides or is
+// reserved is dropped with a warning (Handles), so an upgrade never fails
+// on a derived handle.
 func (a *App) validateHandles() error {
 	derivedFrom := map[string]string{} // derived handle -> the first login
 	for _, u := range a.Remote.AllowedUsers {
@@ -180,6 +181,8 @@ func (a *App) validateHandles() error {
 			return fmt.Errorf("config: remote: allowed_users %q has handle %q, which must match %s", u.Login, h, nameRE)
 		case a.knownAgent(h):
 			return fmt.Errorf("config: remote: allowed_users %q has handle %q, which is an agent's name", u.Login, h)
+		case reservedHandles[h]:
+			return fmt.Errorf("config: remote: allowed_users %q has handle %q, which is reserved (the handles you, operator, contact and lever are); choose another", u.Login, h)
 		case owner[h] != "":
 			return fmt.Errorf("config: remote: allowed_users %q and %q both have handle %q", owner[h], u.Login, h)
 		case derivedFrom[h] != "":
@@ -204,8 +207,9 @@ func (a *App) HandleWarnings() []string {
 // Handles is each person's handle, by login as allowed_users writes it,
 // and one warning for each derived handle that was dropped. A person's
 // handle is its handle:, or else the part of the login before "@" (all of
-// it with no "@"), lower case, if that matches the name rule and equals no
-// agent's name, no handle: and no other person's derived handle. A person
+// it with no "@"), lower case, if that matches the name rule, is not
+// reserved, and equals no agent's name, no handle: and no other person's
+// derived handle. A person
 // with no handle cannot be mentioned. It assumes a validated config.
 func (a *App) Handles() (handles map[string]string, warnings []string) {
 	handles = map[string]string{}
@@ -237,6 +241,8 @@ func (a *App) Handles() (handles map[string]string, warnings []string) {
 		switch {
 		case a.knownAgent(h):
 			why = "an agent's name"
+		case reservedHandles[h]:
+			why = "reserved"
 		case explicit[h]: // validateHandles refuses this; kept so no handle is given twice
 			why = "another person's handle"
 		case len(logins) > 1:
@@ -251,6 +257,12 @@ func (a *App) Handles() (handles map[string]string, warnings []string) {
 	}
 	return handles, warnings
 }
+
+// reservedHandles are words the page and the system lines use for someone
+// other than a person: "you" (the reader), "operator" and "contact" (a
+// person without a handle is named by its tier), and "lever" (a system
+// line). A person with one of them as a handle would read as that.
+var reservedHandles = map[string]bool{"you": true, "operator": true, "contact": true, "lever": true}
 
 // derivedHandle is the handle a login derives: the part before "@" (all of
 // it with no "@"), lower case, if it matches the name rule; "" otherwise.

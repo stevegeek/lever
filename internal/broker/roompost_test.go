@@ -672,6 +672,8 @@ func TestRoomPostRechecksTheTierAndTheSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The start's sweep reads these fields: let it end before the swap.
+		f.b.sweepJob.Wait()
 		settle(f.b)
 		f.b.rooms = tbl
 		f.setPhase("scratch", "running")

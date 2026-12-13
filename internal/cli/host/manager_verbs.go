@@ -328,12 +328,25 @@ func remoteAgentInfo(app *config.App, st state.State) func(ctx context.Context, 
 		network = "closed"
 	}
 	return func(ctx context.Context, login, agent string) (remoteproxy.AgentInfo, error) {
-		var info remoteproxy.AgentInfo
+		var b broker.AgentInfo
 		q := url.Values{"login": {login}, "agent": {agent}}
-		if err := httpjson.Get(ctx, client, udsURL+broker.PathOperatorAgentsInfo+"?"+q.Encode(), &info); err != nil {
+		if err := httpjson.Get(ctx, client, udsURL+broker.PathOperatorAgentsInfo+"?"+q.Encode(), &b); err != nil {
 			return remoteproxy.AgentInfo{}, &remoteproxy.WakeError{Status: httpjson.Status(err), Err: err}
 		}
+		info := pageAgentInfo(b)
 		info.Network = network
 		return info, nil
+	}
+}
+
+// pageAgentInfo copies the broker's info answer (snake_case) into the
+// page's (camelCase, plan 4.6), field by field.
+func pageAgentInfo(b broker.AgentInfo) remoteproxy.AgentInfo {
+	return remoteproxy.AgentInfo{
+		Name: b.Name, Role: b.Role, Template: b.Template, StartedBy: b.StartedBy, Created: b.Created,
+		State: b.State, Activity: b.Activity, ActivitySince: b.ActivitySince, Doing: b.Doing, Model: b.Model,
+		ContextTokens: b.ContextTokens, ContextWindow: b.ContextWindow, TodayTokens: b.TodayTokens,
+		UpSince: b.UpSince, Restarts: b.Restarts, Rooms: b.Rooms, Folder: b.Folder, FolderWritable: b.FolderWritable,
+		Queued: b.Queued,
 	}
 }

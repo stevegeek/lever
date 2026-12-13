@@ -55,7 +55,7 @@ func sseEvents(body string) [][2]string {
 }
 
 // An operator's stream: every capture is cleaned, a capture whose cleaned
-// text did not change is not sent again, a refused capture is too_large
+// text did not change is not sent again, a refused capture is tooLarge
 // with no text, gone ends the stream, and the audit has an open and a close
 // line and never the text.
 func TestLiveStream(t *testing.T) {
@@ -104,6 +104,10 @@ func TestLiveStream(t *testing.T) {
 	}
 	if strings.ContainsAny(rw.Body.String(), "\x1b\x07‮") {
 		t.Fatalf("a control character reached the page: %q", rw.Body)
+	}
+	// The page's names are camelCase (plan 4.6).
+	if !strings.Contains(evs[1][1], `"tooLarge":true`) {
+		t.Fatalf("too large frame %s", evs[1][1])
 	}
 	if !big.TooLarge || big.Text != "" || big.Truncated {
 		t.Fatalf("too large %+v", big)

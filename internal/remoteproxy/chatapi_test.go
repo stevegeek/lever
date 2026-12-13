@@ -225,7 +225,7 @@ func TestRoomRoutesForwardTheVerifiedLogin(t *testing.T) {
 		if rw.Code != http.StatusOK {
 			t.Fatalf("%s history: %d %s", login, rw.Code, rw.Body)
 		}
-		if rw := chatPost(h, login, roomPath(roomCore, "messages")+"?login=evil@x", `{"text":"hi","key":"k1","whole_room":true}`, spoof...); rw.Code != http.StatusCreated {
+		if rw := chatPost(h, login, roomPath(roomCore, "messages")+"?login=evil@x", `{"text":"hi","key":"k1","wholeRoom":true}`, spoof...); rw.Code != http.StatusCreated {
 			t.Fatalf("%s post: %d %s", login, rw.Code, rw.Body)
 		}
 		if rw := chatPost(h, login, roomPath(roomCore, "read")+"?reader=evil@x", `{"id":"m1"}`, spoof...); rw.Code != http.StatusNoContent {
@@ -233,7 +233,9 @@ func TestRoomRoutesForwardTheVerifiedLogin(t *testing.T) {
 		}
 		// A login, a reader or a sender in the body is not a field of the
 		// route: refused, and the backend never sees it.
-		for _, body := range []string{`{"text":"hi","key":"k2","login":"evil@x"}`, `{"text":"hi","key":"k2","from":"evil@x"}`, `{"text":"hi","key":"k2","to":["w2"]}`} {
+		// The broker's snake_case flag is not the page's field either.
+		for _, body := range []string{`{"text":"hi","key":"k2","login":"evil@x"}`, `{"text":"hi","key":"k2","from":"evil@x"}`, `{"text":"hi","key":"k2","to":["w2"]}`,
+			`{"text":"hi","key":"k2","whole_room":true}`} {
 			if rw := chatPost(h, login, roomPath(roomCore, "messages"), body); rw.Code != http.StatusBadRequest {
 				t.Errorf("%s post %s: %d, want 400", login, body, rw.Code)
 			}
@@ -302,18 +304,76 @@ func TestChatRefusalWords(t *testing.T) {
 }
 
 // An unknown first mention answers the room's handles, each a well-formed
-// handle, so the page can offer "send to the whole room?".
+// handle, and first, the token the server's rules refused, as one line, so
+// the page can offer "send to the whole room?" without parsing the text.
 func TestRoomPostUnknownMention(t *testing.T) {
 	fc := newFakeChat()
 	fc.sendErr = &ChatError{Status: 400, Word: "unknown_mention", Handles: []string{"op", "w1", "<b>", "Op@X"}}
 	h := newTestHandler(chatAPIConfig(t, newPageHub(t), fc))
-	rw := chatPost(h, chatOp, roomPath(roomCore, "messages"), `{"text":"@ci-fixr go","key":"k1"}`)
-	var ans struct {
-		Error   string   `json:"error"`
-		Handles []string `json:"handles"`
+	for text, first := range map[string]string{
+		"@ci-fixr go":                         "ci-fixr",
+		"\u200d@ci-fixr restart":              "ci-fixr",
+		"@ci-fixr\u202e\u202d x":              "ci-fixr",
+		"@ci\u2011fixer go":                   "ci\u2011fixer",
+		"@" + strings.Repeat("a", 80) + " go": strings.Repeat("a", 64),
+	} {
+		body, _ := json.Marshal(map[string]string{"text": text, "key": "k1"})
+		rw := chatPost(h, chatOp, roomPath(roomCore, "messages"), string(body))
+		var ans struct {
+			Error   string   `json:"error"`
+			Handles []string `json:"handles"`
+			First   string   `json:"first"`
+		}
+		if rw.Code != 400 || json.Unmarshal(rw.Body.Bytes(), &ans) != nil || ans.Error != "unknown_mention" || strings.Join(ans.Handles, ",") != "op,w1" || ans.First != first {
+			t.Errorf("%q: %d %s, want first %q", text, rw.Code, rw.Body, first)
+		}
 	}
-	if rw.Code != 400 || json.Unmarshal(rw.Body.Bytes(), &ans) != nil || ans.Error != "unknown_mention" || strings.Join(ans.Handles, ",") != "op,w1" {
-		t.Fatalf("%d %s", rw.Code, rw.Body)
+}
+
+// The page's JSON is camelCase: no field of an answer the chat page or its
+// room and start dialogs read, and no field of a body they send, holds an
+// underscore. (The info answer and the live frames keep the names their
+// plan sections list.)
+func TestPageJSONIsCamelCase(t *testing.T) {
+	msg := ChatMessage{ID: "m", Seq: 1, Kind: "msg", FromKind: "user", From: "op", Tier: "operator", Mine: true, To: []string{"w1"}, Text: "x",
+		Time: t0, States: map[string]string{"w1": "pending"}, Imported: true}
+	for name, v := range map[string]any{
+		"ChatRoom": ChatRoom{ID: "r", Name: "n", Kind: "page", Source: "page", CanPost: true, CanChange: true, Contacts: true,
+			Members: []ChatMember{{Kind: "user", Name: "a", Handle: "h", Tier: "operator", Login: "l", State: "running"}}, Unread: 1, Last: &msg},
+		"ChatPage":       ChatPage{Messages: []ChatMessage{msg}, More: true, Read: "m", Unread: 1},
+		"ChatSent":       ChatSent{Message: msg, Unresolved: []string{"x"}, Replay: true},
+		"ChatPost":       ChatPost{Text: "x", Key: "k", WholeRoom: true},
+		"AdminRoom":      AdminRoom{ID: "r", Name: "n", Kind: "page", Source: "page", CanPost: true, CanChange: true, Contacts: true, Members: []AdminMember{{Kind: "user", Name: "a", Handle: "h", Tier: "t", Login: "l"}}},
+		"RoomCandidates": RoomCandidates{Agents: []RoomCandidate{{Kind: "agent", Name: "a", Label: "l", Role: "worker", Handle: "h", Tier: "t", Login: "l"}}},
+		"RoomCreate":     RoomCreate{Name: "n", Agents: []string{"a"}, People: []string{"p"}, Token: "t"},
+		"RoomMember":     RoomMember{Agent: "a", Person: "p", Token: "t"},
+		"TemplateInfo":   TemplateInfo{Name: "t", MaxInstances: 2, Instances: 1, MaxRunning: 1, Running: 1, MemorySizes: []TemplateMemory{{Name: "8GiB", Bytes: 8}}, MemoryDefault: "8GiB"},
+		"SpawnBody":      SpawnBody{Template: "t", Task: "x", Label: "l", Memory: "m"},
+		"SpawnResult":    SpawnResult{Name: "n", Template: "t", Label: "l", Phase: "running", Memory: "m"},
+	} {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var walk func(any)
+		walk = func(x any) {
+			switch x := x.(type) {
+			case map[string]any:
+				for k, v := range x {
+					if strings.Contains(k, "_") {
+						t.Errorf("%s: field %q is not camelCase", name, k)
+					}
+					walk(v)
+				}
+			case []any:
+				for _, v := range x {
+					walk(v)
+				}
+			}
+		}
+		var tree any
+		_ = json.Unmarshal(raw, &tree)
+		walk(tree)
 	}
 }
 

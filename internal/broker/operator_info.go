@@ -61,6 +61,10 @@ type AgentInfo struct {
 	// are read-only mounts inside it.
 	Folder         string `json:"folder,omitempty"`
 	FolderWritable bool   `json:"folder_writable,omitempty"`
+	// Queued counts the messages waiting in the agent's disk queue: a new
+	// conversation delivers them (plan 4.5). Left out when the broker keeps
+	// no queue.
+	Queued *int `json:"queued,omitempty"`
 }
 
 // doingMax caps Doing, in characters.
@@ -122,6 +126,10 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 	info.Restarts = b.crashCount(name)
 	info.ContextTokens, info.TodayTokens = b.usageToday(usageAgent)
 	info.ContextWindow = contextWindow(info.Model)
+	if b.queue != nil {
+		n := b.queue.count(name)
+		info.Queued = &n
+	}
 	for _, room := range b.rooms.Rooms(rooms.Agent(name)) {
 		info.Rooms = append(info.Rooms, b.roomName(room))
 	}

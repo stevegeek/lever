@@ -17,7 +17,7 @@ import (
 // activityMaxBytes in all) and sent only when the cleaned text changes. The
 // page writes it as text nodes only.
 //
-// Events: "pane" with {"text", "truncated", "at"} ("too_large" with no text
+// Events: "pane" with {"text", "truncated", "at"} ("tooLarge" with no text
 // when a capture was refused for its size; "stale" when the last capture
 // failed and text is the last good one), "gone" when the agent stops, and
 // a comment every chatEventsKeepAlive. "truncated" means a line was cut or
@@ -89,7 +89,7 @@ func liveRefusal(err error) (int, string) {
 type liveEvent struct {
 	Text      string    `json:"text"`
 	Truncated bool      `json:"truncated"`
-	TooLarge  bool      `json:"too_large,omitempty"`
+	TooLarge  bool      `json:"tooLarge,omitempty"`
 	Stale     bool      `json:"stale,omitempty"`
 	At        time.Time `json:"at"`
 }

@@ -238,6 +238,8 @@ func TestMsgListFollowsRooms(t *testing.T) {
 // between agents; the manager's note to itself still goes.
 func TestNoRoomsTableRefusesAll(t *testing.T) {
 	e := roomsFixture(t)
+	// The start's sweep reads these fields: let it end before the swap.
+	e.b.sweepJob.Wait()
 	e.b.rooms = nil
 	for _, tc := range [][2]string{{"test-manager", "worker"}, {"worker", "user:manager"}, {"s-mine", "s-mine2"}, {"worker", "worker"}} {
 		if _, err := e.b.resolveMsgTarget(tc[0], tc[1]); !errors.Is(err, errUnknownRecipient) {

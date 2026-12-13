@@ -36,9 +36,28 @@ func hostRuntime(b backend.Backend, app *config.App, st state.State, _ *scion.Cl
 		return nil, nil, err
 	}
 	if pr == nil {
-		return nil, nil, errors.New("this instance has not been brought up yet; run `lever up`")
+		return notUpRuntime{}, nil, nil
 	}
 	return brokerctl.BrokerRuntime(pr), pr, nil
+}
+
+// errNotUp answers every verb before the first `lever up`.
+var errNotUp = errors.New("this instance has not been brought up yet; run `lever up`")
+
+// notUpRuntime is the runtime before the first `lever up` (no instance id):
+// no agent has run, so it lists none, and every verb refuses.
+type notUpRuntime struct{}
+
+func (notUpRuntime) List(context.Context, string) ([]agentrt.Agent, error) { return nil, nil }
+func (notUpRuntime) Start(context.Context, agentrt.StartOpts) error        { return errNotUp }
+func (notUpRuntime) Resume(context.Context, string, string) error          { return errNotUp }
+func (notUpRuntime) ResumeTask(context.Context, string, string, string) error {
+	return errNotUp
+}
+func (notUpRuntime) Stop(context.Context, string, string) error    { return errNotUp }
+func (notUpRuntime) Suspend(context.Context, string, string) error { return errNotUp }
+func (notUpRuntime) Message(context.Context, agentrt.MsgOpts) error {
+	return fmt.Errorf("%w: %w", agentrt.ErrNotDelivered, errNotUp)
 }
 
 // failingLister lists nothing and answers err: a check that needs the agent

@@ -73,9 +73,9 @@ const stopFleetJSON = `[{"slug":"demo","phase":"running"},{"slug":"scratch","pha
 	`{"slug":"idle","phase":"suspended"},{"slug":"stray","phase":"running"}]`
 
 // TestStopSuspendsRunningWorkers: stop suspends the manager on scion, then
-// runs the worker pass on the split runtime. Workers run on podman: a hub
-// record of a worker is not one of them and is never suspended through scion
-// (before the first `lever up` there is no podman side at all). Worker-pass
+// runs the worker pass on Lever's runtime, which reads no hub record: a hub
+// record of a worker is never suspended through scion (before the first
+// `lever up` the runtime lists no agent). Worker-pass
 // failures only warn. suspendRunningWorkers itself is
 // TestSuspendRunningWorkersReportsInConfigOrder.
 func TestStopSuspendsRunningWorkers(t *testing.T) {
@@ -89,21 +89,15 @@ func TestStopSuspendsRunningWorkers(t *testing.T) {
 		{
 			name:     "a hub worker record is not suspended through scion",
 			scripts:  map[string]string{"scion suspend": "ok", argvScionList: stopFleetJSON},
-			wantArgv: []string{"list", "suspend demo", "list"},
+			wantArgv: []string{"list", "suspend demo"},
 			wantOut:  `stopped`,
-		},
-		{
-			name:     "list fails",
-			scripts:  map[string]string{"scion suspend": "ok"},
-			wantArgv: []string{"list", "suspend demo", "list"},
-			wantOut:  "warning: listing agents failed",
 		},
 		{
 			// The manager's suspend failing only warns; the worker pass still runs.
 			name: "manager suspend fails",
 			// The extra list checks whether the record was already suspended.
 			scripts:  map[string]string{"scion suspend scratch": "ok", argvScionList: stopFleetJSON},
-			wantArgv: []string{"list", "suspend demo", "list", "list"},
+			wantArgv: []string{"list", "suspend demo", "list"},
 			wantOut:  "warning: scion suspend failed",
 		},
 	} {

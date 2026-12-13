@@ -603,6 +603,8 @@ func (r *run) resume(ctx context.Context, jp string, v managerVerb, task string)
 	if v == verbResumeTask && task != "" {
 		return r.d.ManagerVerbs.ResumeTask(ctx, r.app.Name, jp, task)
 	}
+	// An empty-task verbResumeTask is still a fresh start (the record's next
+	// start says so), and fenceFresh fenced it like any other.
 	return r.d.ManagerVerbs.Resume(ctx, r.app.Name, jp)
 }
 

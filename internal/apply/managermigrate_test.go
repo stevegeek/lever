@@ -78,7 +78,8 @@ func (f *fakeMove) Delete(context.Context, string, string) error {
 
 func (f *fakeMove) migration() *ManagerMigration {
 	return &ManagerMigration{
-		Legacy: f,
+		Legacy:    f,
+		HubAgents: func(ctx context.Context) ([]agentrt.Agent, error) { return f.List(ctx, "") },
 		Backup: func(context.Context) (string, error) {
 			if err := f.step("backup"); err != nil {
 				return "", err
@@ -432,5 +433,84 @@ func TestMigrateManagerTicketFailureAfterTheMove(t *testing.T) {
 	f.failAt = "clear"
 	if _, err := migrate(t, f); err == nil {
 		t.Fatal("the run that made the move did not report the ticket it could not remove")
+	}
+}
+
+// An adopted, held manager whose backup keeps failing (no registration of
+// the tree, say) stalls every bring-up before the hub delete; the failure
+// names `lever up --move-without-backup` with the manager's name, and with
+// SkipBackup the next run takes no backup, still deletes and confirms on
+// the hub, and only then releases the hold.
+func TestMigrateManagerMoveWithoutBackupAfterAdopt(t *testing.T) {
+	f := &fakeMove{hubPhase: agentrt.PhaseSuspended, recorded: true, held: true, newHome: true, failAt: "backup"}
+	r, logs := moveRun(f)
+	spec := managerSpec(r.app, "/lever", "")
+	_, err := r.migrateManager(context.Background(), spec)
+	if err == nil || !strings.Contains(err.Error(), "`lever up --move-without-backup mgr`") {
+		t.Fatalf("err = %v", err)
+	}
+	if !f.held || slices.Contains(f.calls, "delete") || slices.Contains(f.calls, "release") {
+		t.Fatalf("the failed backup went on: held %v calls %v", f.held, f.calls)
+	}
+	f.calls = nil
+	r.d.ManagerMigration.SkipBackup = true
+	got, err := r.migrateManager(context.Background(), spec)
+	if err != nil || !got.BackupSkipped || got.Backup != "" {
+		t.Fatalf("skip: %+v %v", got, err)
+	}
+	if slices.Contains(f.calls, "backup") {
+		t.Fatalf("a backup was taken: %v", f.calls)
+	}
+	want := []string{"adopted", "list", "delete", "list", "release", "clear"}
+	if !slices.Equal(f.calls, want) || f.held || f.hubPhase != "" {
+		t.Fatalf("calls %v (want %v) held %v hub %q", f.calls, want, f.held, f.hubPhase)
+	}
+	if !slices.ContainsFunc(*logs, func(l string) bool { return strings.Contains(l, "without a backup") }) {
+		t.Fatalf("no warning of the skipped backup: %q", *logs)
+	}
+	// Skipped, the hub's delete still has to be confirmed before the release.
+	f = &fakeMove{hubPhase: agentrt.PhaseSuspended, recorded: true, held: true, newHome: true, keepHub: true}
+	r, _ = moveRun(f)
+	r.d.ManagerMigration.SkipBackup = true
+	if _, err := r.migrateManager(context.Background(), spec); err == nil || !f.held || slices.Contains(f.calls, "release") {
+		t.Fatalf("an unconfirmed delete released the hold: %v, calls %v", err, f.calls)
+	}
+}
+
+// SkipBackup on the first move takes no backup and logs that, as asked.
+func TestMoveManagerWithoutBackupLogs(t *testing.T) {
+	f := legacyManager()
+	r, logs := moveRun(f)
+	r.d.ManagerMigration.SkipBackup = true
+	if err := r.moveManager(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.backups != 0 || slices.Contains(f.calls, "backup") {
+		t.Fatalf("a backup was taken: %v", f.calls)
+	}
+	if !slices.ContainsFunc(*logs, func(l string) bool {
+		return strings.Contains(l, `moved manager "mgr" off scion (its conversation was not backed up, as asked)`)
+	}) {
+		t.Fatalf("logs %q", *logs)
+	}
+}
+
+// Every hub list of the move is HubAgents, never the scion client's list
+// (which resolves the project through the tree).
+func TestMigrateManagerListsThroughHubAgents(t *testing.T) {
+	f := legacyManager()
+	r, _ := moveRun(f)
+	r.d.ManagerMigration.HubAgents = func(context.Context) ([]agentrt.Agent, error) {
+		return nil, errors.New("no hub project id is recorded")
+	}
+	if _, err := r.migrateManager(context.Background(), managerSpec(r.app, "/lever", "")); err == nil || !strings.Contains(err.Error(), "no hub project id") {
+		t.Fatalf("err = %v", err)
+	}
+	if slices.Contains(f.calls, "list") || f.recorded {
+		t.Fatalf("calls %v recorded %v", f.calls, f.recorded)
+	}
+	r.d.ManagerMigration.HubAgents = nil
+	if _, err := r.migrateManager(context.Background(), managerSpec(r.app, "/lever", "")); err == nil {
+		t.Fatal("an unwired hub list passed")
 	}
 }

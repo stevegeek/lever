@@ -254,7 +254,7 @@ func (o convOps) restore(ctx context.Context, id string, backupFirst bool) (err 
 			case restoredUnknownSkill:
 				o.log("conversation: the backup does not say which lever skill the conversation started with, so contacts cannot post to the manager until it next starts fresh")
 			case brokerctl.UncheckedSkill:
-				o.log("conversation: the conversation comes from a session lever could not record on a skill, so contacts cannot post to the manager until it next starts fresh without --keep-conversation")
+				o.log("conversation: the conversation comes from a session lever could not record on a skill (its skill could not be read, or lever started a fresh session on its own over a skill that changed or could not be read), so contacts cannot post to the manager until it next starts fresh without --keep-conversation")
 			}
 			return nil
 		},

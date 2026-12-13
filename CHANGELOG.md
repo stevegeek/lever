@@ -67,7 +67,9 @@ version bump moves the block under the new version heading.
   waiting; the others are moved and work, and doctor's *agents moved off scion* row names it. Fix
   it (or remove it from the config) and run `lever up` again, which continues where it stopped;
   for an agent whose conversation backup keeps failing, `lever up --move-without-backup NAME`
-  moves it without that backup. A hub record Lever does not know is named and left alone, and
+  moves it without that backup (NAME may be the manager's, as the failure says). Every list of
+  the hub's agents in the move, and the check that the hub holds none, is by the hub project id
+  Lever recorded, never through the tree's `.scion/project-id`; with no recorded id it fails. A hub record Lever does not know is named and left alone, and
   `lever worker purge NAME --orphan --force` deletes it from the hub. Once done, the step is a
   no-op.
 - **Stage 3 of removing scion: the broker drives every agent, the manager included, through
@@ -175,6 +177,9 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **A worker's `dir` may not overlap the manager's skill.** A config whose worker `dir` is
+  `.claude`, `.claude/skills`, `.claude/skills/lever-operator` or a directory inside it fails to
+  load: the worker could write the skill the manager reads at every start.
 - **A worker's or spawned agent's container runs nothing before its mounts are checked.** A start
   is `podman create`, `podman init`, the mount check against the guest kernel's mount table, then
   `podman start`; a container whose mounts are not the planned ones is removed before anything in

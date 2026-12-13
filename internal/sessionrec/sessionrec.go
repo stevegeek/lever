@@ -53,7 +53,7 @@ var ErrUnsafe = hostledger.ErrUnsafe
 // a spawned agent's.
 func SkillRel(app *config.App, agent string) (string, bool) {
 	if agent == app.Name {
-		return ".claude/skills/lever-operator/SKILL.md", true
+		return config.ManagerSkillDir + "/SKILL.md", true
 	}
 	for _, g := range app.Workers {
 		if g.Name == agent {

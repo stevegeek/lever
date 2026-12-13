@@ -91,7 +91,24 @@ func (c *Client) AgentsLargestPage(ctx context.Context, projectNameOrSlug, endpo
 	if err != nil {
 		return nil, 0, err
 	}
+	return c.agentsOf(ctx, id, projectNameOrSlug)
+}
 
+// AgentsByProjectID lists the agent records of the hub project with id
+// projectID, as Agents does, with no lookup by name: for a caller that
+// holds the id lever recorded and must not resolve the project any other
+// way.
+func (c *Client) AgentsByProjectID(ctx context.Context, projectID string) ([]Agent, error) {
+	if projectID == "" {
+		return nil, &APIError{Msg: "no project id to list the agents of"}
+	}
+	agents, _, err := c.agentsOf(ctx, projectID, projectID)
+	return agents, err
+}
+
+// agentsOf lists the agents of project id; label names it in errors.
+func (c *Client) agentsOf(ctx context.Context, id, label string) ([]Agent, int, error) {
+	projectNameOrSlug := label
 	listCtx := WithReplyCap(ctx, AgentListReplyCap)
 	var out []Agent
 	largest := 0

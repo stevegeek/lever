@@ -286,6 +286,7 @@ func (noLegacyHub) Delete(context.Context, string, string) error          { retu
 func noMigration() *ManagerMigration {
 	return &ManagerMigration{
 		Legacy:      noLegacyHub{},
+		HubAgents:   func(context.Context) ([]agentrt.Agent, error) { return nil, nil },
 		Backup:      func(context.Context) (string, error) { return "", nil },
 		MoveHome:    func(context.Context) (bool, error) { return false, errors.New("nothing to move") },
 		Adopt:       func(ManagerSpec, string, string) error { return errors.New("nothing to adopt") },

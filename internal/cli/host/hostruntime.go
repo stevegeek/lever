@@ -11,6 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -62,13 +63,45 @@ func failingLister(err error) func(context.Context, string) ([]agentrt.Agent, er
 	return func(context.Context, string) ([]agentrt.Agent, error) { return nil, err }
 }
 
+// errNoRecordedHubProject: no hub project id is recorded, so the hub's
+// agents cannot be listed without resolving the project through the tree,
+// which the manager can write.
+var errNoRecordedHubProject = errors.New("no hub project id is recorded in the state directory (hub-identity.json), so lever cannot list the hub's agents of this instance without trusting the tree's .scion/project-id; run `lever up`, whose hub-identity step records it")
+
+// recordedHubAgents lists the hub's agent records of the hub project lever
+// recorded (hub-identity.json), by that id, under the controller token. It
+// never resolves the project through the tree's .scion/project-id (as
+// `scion list -g` does), which the manager can write: a list of another
+// project would read "no record" and release the manager's hold or pass
+// the move. No recorded id fails.
+func recordedHubAgents(st state.State, hc *hubapi.Client) func(context.Context) ([]agentrt.Agent, error) {
+	return func(ctx context.Context) ([]agentrt.Agent, error) {
+		rec, found, err := st.LoadHubIdentity()
+		if err != nil {
+			return nil, fmt.Errorf("reading the recorded hub project: %w", err)
+		}
+		if !found || rec.ProjectID == "" {
+			return nil, errNoRecordedHubProject
+		}
+		recs, err := hc.AgentsByProjectID(ctx, rec.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]agentrt.Agent, 0, len(recs))
+		for _, a := range recs {
+			out = append(out, agentrt.Agent{Slug: a.Slug, Phase: a.Phase, Activity: a.Activity, ContainerStatus: a.ContainerStatus})
+		}
+		return out, nil
+	}
+}
+
 // checkHubAgents fails while the hub holds any agent record, the
 // manager's included, while its agents cannot be listed, or while the
 // agents' move off scion is pending: every
 // agent runs on podman, and until `lever up` moves an agent its verbs are
 // refused. unmoved names the agents the move has still to finish; each is
 // named first, since `lever up` warns about them and goes on.
-func checkHubAgents(ctx context.Context, project string, hubList func(context.Context, string) ([]agentrt.Agent, error), pending func() (bool, error), unmoved func() ([]string, error)) checkResult {
+func checkHubAgents(ctx context.Context, hubList func(context.Context) ([]agentrt.Agent, error), pending func() (bool, error), unmoved func() ([]string, error)) checkResult {
 	const check = "the hub holds no agent"
 	if unmoved != nil {
 		names, err := unmoved()
@@ -89,7 +122,7 @@ func checkHubAgents(ctx context.Context, project string, hubList func(context.Co
 	if hubList == nil {
 		return checkResult{check, false, "the hub's agents cannot be listed (no hub client)", "run `lever up`, then `lever doctor` again"}
 	}
-	agents, err := hubList(ctx, project)
+	agents, err := hubList(ctx)
 	if err != nil {
 		return checkResult{check, false, "the hub's agents cannot be listed: " + firstLine(err.Error()), "bring the instance up (`lever up`) so the hub answers, then run `lever doctor` again"}
 	}

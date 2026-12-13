@@ -575,6 +575,11 @@ func (a *App) validateWorker(g Worker) error {
 		// sibling isolation.
 		return fmt.Errorf("config: worker %q dir must be a subdir of the tree, not %q (which collides with the manager's mount root)", g.Name, g.Dir)
 	}
+	if overlapsManagerSkill(g.Dir) {
+		// The worker could write the manager's skill, which the manager
+		// reads at every start and contacts' posts are gated on.
+		return fmt.Errorf("config: worker %q dir %q overlaps the manager's skill (%s); choose a dir outside it", g.Name, g.Dir, ManagerSkillDir)
+	}
 	if g.Image != "" {
 		if err := a.Security.validateImage(fmt.Sprintf("worker %q image", g.Name), g.Image); err != nil {
 			return err
@@ -1348,4 +1353,18 @@ func (a *App) validateImageTarsDistinct() error {
 		}
 	}
 	return nil
+}
+
+// ManagerSkillDir is the manager's lever skill directory, relative to the
+// tree.
+const ManagerSkillDir = ".claude/skills/lever-operator"
+
+// overlapsManagerSkill reports whether the tree-relative dir is the
+// manager's skill directory, a directory inside it, or one of its parents
+// (.claude, .claude/skills). It compares without case: the tree can sit
+// on a case-insensitive filesystem, where .Claude is .claude.
+func overlapsManagerSkill(dir string) bool {
+	d := strings.ToLower(filepath.ToSlash(filepath.Clean(dir)))
+	skill := strings.ToLower(ManagerSkillDir)
+	return d == skill || strings.HasPrefix(d, skill+"/") || strings.HasPrefix(skill, d+"/")
 }

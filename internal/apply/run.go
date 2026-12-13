@@ -593,15 +593,18 @@ func (r *run) migrateAgents(ctx context.Context) error {
 	return r.checkHubEmpty(ctx)
 }
 
-// checkHubEmpty fails while the hub holds any agent record. A list that
-// fails fails the step too: lever cannot show the hub holds none.
+// checkHubEmpty fails while the hub holds any agent record of the recorded
+// hub project (HubAgents, by its id). A list that fails fails the step
+// too: lever cannot show the hub holds none.
 func (r *run) checkHubEmpty(ctx context.Context) error {
 	m := r.d.ManagerMigration
-	if m == nil || m.Legacy == nil {
+	if m == nil {
 		return nil
 	}
-	jp := JailPath(r.app.Tree, r.app.Tree, r.d.JailMount)
-	agents, err := m.Legacy.List(ctx, jp)
+	if m.HubAgents == nil {
+		return errors.New("internal error: the hub's agent list is not wired")
+	}
+	agents, err := m.HubAgents(ctx)
 	if err != nil {
 		return fmt.Errorf("listing the hub's agents to confirm it holds none: %s; run `lever up` again", termsafe.Sanitize(err.Error()))
 	}

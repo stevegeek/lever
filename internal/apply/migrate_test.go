@@ -133,6 +133,7 @@ func TestMigrateAgentsFailsOnAHubRecordLeft(t *testing.T) {
 		r.d.JailMount = "/lever"
 		m := noMigration()
 		m.Legacy = hub
+		m.HubAgents = func(ctx context.Context) ([]agentrt.Agent, error) { return hub.List(ctx, "") }
 		r.d.ManagerMigration = m
 		return r.migrateAgents(context.Background())
 	}

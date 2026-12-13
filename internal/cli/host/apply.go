@@ -1208,7 +1208,8 @@ func (w *applyWiring) wireManager(pr *podmanrt.Runtime) {
 	w.deps.ManagerRecord = brokerctl.ManagerRecord(pr, name)
 	w.deps.StageManagerTicket = managerTicketStager(jr, name)
 	w.deps.ManagerMigration = &apply.ManagerMigration{
-		Legacy: w.sc,
+		Legacy:    w.sc,
+		HubAgents: recordedHubAgents(w.state, w.hub()),
 		Backup: func(ctx context.Context) (string, error) {
 			// No Home: the Guest finds scion's home of the manager.
 			o := convOps{app: w.app, st: w.state, log: w.log,

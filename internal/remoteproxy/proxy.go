@@ -287,6 +287,9 @@ func mintsCredential(method, p string) bool {
 //     (chatapi.go), and nothing may go around it.
 //   - Every agent write (hubAgentWrite): from stage 3 the hub holds no agent
 //     record and must never be made to create or start one.
+//   - Every request, of any method, to an agent's pty, exec, workspace or
+//     ports sub-route (hubAgentLive), and the hub's admin agents view
+//     (/api/v1/admin/agents): the hub must reach into no agent's container.
 //
 // p is the decoded path. It is compared in lower case, and the feature
 // prefixes without a segment boundary, so no spelling the hub might route
@@ -296,7 +299,7 @@ func refusedRoute(method, p string, query url.Values) bool {
 	if p == "/events" {
 		return chatEventsRequest(query)
 	}
-	if hubAgentWrite(method, p) {
+	if hubAgentWrite(method, p) || hubAgentLive(p) {
 		return true
 	}
 	for _, prefix := range refusedPrefixes {
@@ -420,6 +423,51 @@ func hubAgentWrite(method, p string) bool {
 	return false
 }
 
+// hubAgentLiveRoutes are the agent sub-routes that reach into a running
+// agent's container through the hub: its terminal (pty), a command in it
+// (exec), its files (workspace) and its forwarded ports (ports, ports/tunnel,
+// ports/<n>/proxy). Prefixes without a segment boundary, so "ptys",
+// "exec-x" and "workspace-files" go too.
+var hubAgentLiveRoutes = []string{"pty", "exec", "workspace", "ports"}
+
+// hubAgentLive reports a request, of any method (a pty is a GET upgrade), on
+// an agent's live sub-route: /api/v1/agents/<id>/<route>, the
+// /api/v1/agent/<id>/... spelling, and the same under
+// /api/v1/projects/<p>/agents/<id>/ and /api/v1/groves/<p>/.... The agent
+// prefixes stop short of a segment boundary, as in hubAgentWrite. From
+// stage 3 lever's agents are not the hub's, and the hub must reach none of
+// their containers. p is compared in lower case.
+func hubAgentLive(p string) bool {
+	p = strings.ToLower(p)
+	rest, ok := strings.CutPrefix(p, "/api/v1/agent")
+	if !ok {
+		for _, base := range []string{"/api/v1/projects/", "/api/v1/groves/"} {
+			r, found := strings.CutPrefix(p, base)
+			if !found {
+				continue
+			}
+			if _, sub, cut := strings.Cut(r, "/"); cut {
+				rest, ok = strings.CutPrefix(sub, "agent")
+			}
+			break
+		}
+	}
+	if !ok {
+		return false
+	}
+	// rest is what follows "agent": "s/<id>/<route>..." or "/<id>/<route>...".
+	parts := strings.SplitN(rest, "/", 3)
+	if len(parts) < 3 {
+		return false
+	}
+	for _, r := range hubAgentLiveRoutes {
+		if strings.HasPrefix(parts[2], r) {
+			return true
+		}
+	}
+	return false
+}
+
 // chatEventsRequest reports whether an /events request could receive a hub
 // chat or message event: project.<id>.chat.*, user.<id>.chat.*, the message
 // subjects (user.<id>.message, project.<id>.user.message,
@@ -479,6 +527,8 @@ var refusedPrefixes = []string{
 	"/api/v1/command-request",
 	"/api/v1/agent/command-request",
 	"/api/v1/admin/system-one",
+	// The hub's admin view of agents: lever's agents are not the hub's.
+	"/api/v1/admin/agents",
 	"/api/v1/me/usage",
 	"/api/v1/users/me/secret-request",
 	"/api/v1/users/me/command-request",

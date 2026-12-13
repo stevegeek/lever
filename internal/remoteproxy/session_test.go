@@ -56,7 +56,7 @@ func TestAPIRequestRidesTheSession(t *testing.T) {
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1"}, {http.MethodGet, "/api/v1/agents"},
-		{http.MethodPost, "/api/v1/projects/p1/settings"}, {http.MethodGet, "/api/v1/agents/x/pty"},
+		{http.MethodPost, "/api/v1/projects/p1/settings"}, {http.MethodGet, "/api/v1/agents/x"},
 	} {
 		req := proxyRequest(tc.method, tc.path, strings.NewReader(""))
 		req.Header.Set("Tailscale-User-Login", "op@example.test")

@@ -954,8 +954,8 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 		{"POST", "/api/v1/agents/a1/delegations", true},
 		{"GET", "/api/v1/agents/a1/delegations", true},
 		{"POST", "/api/v1/agents/a1/delegations/g1/exchange", true},
-		{"GET", "/api/v1/agents/a1/ports", false},
-		{"GET", "/api/v1/agents/a1/pty", false},
+		{"GET", "/api/v1/agents/a1/ports", true},
+		{"GET", "/api/v1/agents/a1/pty", true},
 		{"GET", "/api/v1/users/me/delegations", false},
 		{"POST", "/api/v1/test-identities", true},
 		{"POST", "/api/v1/test-identities/t1/web-login-code", true},
@@ -982,7 +982,7 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 		{"POST", "/api/v1/broker/inbound/attachments", true},
 		{"GET", "/api/v1/broker", true},
 		{"GET", "/api/v1/brokers", false},
-		{"GET", "/api/v1/agents/a1/ports/8080/proxy/", false},
+		{"GET", "/api/v1/agents/a1/ports/8080/proxy/", true},
 		{"GET", "/api/v1/projects/p1/agents", false},
 		{"GET", "/api/v1/Thread-Groups", true},
 		{"GET", "/api/v1/conversations", true},
@@ -1509,6 +1509,58 @@ func TestConduitSessionRefusedToWebLogins(t *testing.T) {
 		h.ServeHTTP(rw, r)
 		if rw.Code != http.StatusForbidden || hub.hits() != 0 || len(lines) != 1 || lines[0].Decision != DecisionDenyRoute {
 			t.Fatalf("%s: status %d, hub hits %d, audit %+v; want 403 before the hub", target, rw.Code, hub.hits(), lines)
+		}
+	}
+}
+
+// TestHubAgentLiveRoutesRefused: an agent's pty, exec, workspace and ports
+// sub-routes are refused for every method, GET included, in any case and
+// under every spelling of the agent route; the admin agents view too. Other
+// agent reads still pass.
+func TestHubAgentLiveRoutesRefused(t *testing.T) {
+	refused := []string{
+		"/api/v1/agents/x/pty",
+		"/api/v1/agents/x/exec",
+		"/api/v1/agents/x/workspace",
+		"/api/v1/agents/x/workspace/files/a.txt",
+		"/api/v1/agents/x/ports",
+		"/api/v1/agents/x/ports/8080/proxy/",
+		"/api/v1/agents/x/ports/tunnel",
+		"/API/V1/AGENTS/X/PTY",
+		"/api/v1/Agents/x/Exec",
+		"/api/v1/agents/x/WorkSpace",
+		"/api/v1/agents/x/PORTS/9000/proxy",
+		"/api/v1/agents/x/ptys",
+		"/api/v1/agents/x/exec-command",
+		"/api/v1/agent/x/pty",
+		"/api/v1/agents./x/exec",
+		"/api/v1/projects/p/agents/x/pty",
+		"/api/v1/projects/p/agents/x/exec",
+		"/api/v1/projects/p/agents/x/workspace",
+		"/api/v1/projects/p/agents/x/ports",
+		"/api/v1/Projects/P/Agents/X/Pty",
+		"/api/v1/groves/p/agents/x/pty",
+		"/api/v1/groves/p/agents/x/exec",
+		"/api/v1/groves/p/agents/x/workspace",
+		"/api/v1/GROVES/p/AGENTS/x/Ports/22/proxy",
+		"/api/v1/admin/agents",
+		"/api/v1/admin/agents/x",
+		"/api/v1/Admin/Agents/x/stop",
+	}
+	for _, p := range refused {
+		for _, m := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
+			if !refusedRoute(m, p, nil) {
+				t.Errorf("%s %s not refused", m, p)
+			}
+		}
+	}
+	for _, p := range []string{
+		"/api/v1/agents/x", "/api/v1/agents", "/api/v1/agents/x/status",
+		"/api/v1/projects/p/agents/x", "/api/v1/projects/p/workspace/files",
+		"/api/v1/groves/p/agents", "/api/v1/admin/experiments",
+	} {
+		if hubAgentLive(p) || refusedRoute("GET", p, nil) {
+			t.Errorf("GET %s refused", p)
 		}
 	}
 }

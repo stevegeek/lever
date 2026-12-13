@@ -1,17 +1,16 @@
-# The generic Lever agent image: scion's stock claude harness + the lever-agent
-# boot hook + the in-jail lever binaries. This is the minimal, instance-agnostic
-# base every lever instance can run as-is. One image serves every agent: the
-# manager starts through the image's own entrypoint (sciontool init, then the
-# pre-start hook below); a worker or spawned agent runs on Lever's own podman
-# runtime, which starts it with `--entrypoint lever-agent` and the argument
-# `init`, so this image's entrypoint and command never run for it. Instances that need extra runtimes or
+# The generic Lever agent image: scion's stock claude harness + the in-jail
+# lever binaries. This is the minimal, instance-agnostic base every lever
+# instance can run as-is. One image serves every agent, the manager included:
+# Lever's own podman runtime starts each with `--entrypoint lever-agent` and
+# the argument `init`, so this image's entrypoint and command never run, and
+# no scion hook is installed. Instances that need extra runtimes or
 # tools (a language toolchain, a KB CLI) extend it with their own Dockerfile
 # `FROM lever.local/lever-claude:<arch>` (images are tagged by arch, not :latest) — see
 # docs-site "Building the agent image".
 #
 # The bin/ and scionhook/ build-context dirs are staged by `make lever-image`
-# (which cross-compiles the binaries for the image's arch and copies the
-# pre-start hook). Do not commit them; they are build output.
+# (which cross-compiles the binaries for the image's arch and copies the tool
+# shell). Do not commit them; they are build output.
 #
 # SCION_BASE selects the arch-tagged base (scion-claude:arm64 / :amd64) so the
 # two arches never clobber a shared :latest; build-lever-image.sh passes it.
@@ -21,25 +20,14 @@ FROM ${SCION_BASE}
 USER root
 
 # The in-jail lever binaries (pre-built for the image arch by `make lever-image`).
-#  - lever-agent:    enrols the agent's mTLS identity + registers brokered MCP tools (run by the
-#                    manager's hook); PID 1 of a worker or spawned agent (`lever-agent init`)
+#  - lever-agent:    every agent's PID 1 (`lever-agent init`), which enrols the agent's mTLS
+#                    identity and registers the brokered MCP tools
 #  - lever-manager:  the manager's orchestration CLI (agent start/list, msg, watch)
 #  - lever-tool-db:  the reference first-party capability tool (optional; handy for demos)
 COPY bin/lever-agent   /usr/local/bin/lever-agent
 COPY bin/lever-tool-db /usr/local/bin/lever-tool-db
 COPY bin/lever-manager /usr/local/bin/lever-manager
 RUN chmod 0755 /usr/local/bin/lever-agent /usr/local/bin/lever-tool-db /usr/local/bin/lever-manager
-
-# The lever scion pre-start hook, at the user-independent system dir. sciontool
-# searches /etc/scion/hooks before $HOME/.scion/hooks, so this fires for every
-# container sciontool starts (the manager only: workers and spawned agents do not
-# run sciontool, and lever-agent init boots them itself) and survives the
-# per-agent /home/scion bind-mount. The hook runs
-# `lever-agent boot`: generate the agent key IN the container (never leaves),
-# enrol the mTLS identity with the broker, and register the capability MCP.
-RUN mkdir -p /etc/scion/hooks/pre-start.d
-COPY scionhook/pre-start /etc/scion/hooks/pre-start.d/10-lever-agent-boot
-RUN chmod 0755 /etc/scion/hooks/pre-start.d/10-lever-agent-boot
 
 # lever-toolshell: Claude Code's CLAUDE_CODE_SHELL_PREFIX (boot writes it into
 # the managed settings when this file exists). Every tool command runs under a
@@ -117,16 +105,15 @@ ENV DISABLE_AUTOUPDATER=1
 # Own the agent HOME as the runtime user. The jail forces ROOTLESS Docker (the
 # isolated machine's seccomp blocks bpf → rootful runc fails), and the base image
 # leaves /home/scion root-owned; under rootless userns mapping a root-owned home
-# is unwritable by the scion user, which breaks scion's post-start hook (the
-# manager) and lever-agent init's first-run writes (the others). Owning it
+# is unwritable by the scion user, which breaks lever-agent init's first-run
+# writes. Owning it
 # as scion (uid 1000) maps writable under rootless.
 RUN chown -R scion:scion /home/scion
 
 # Claude Code's managed-settings directory, where lever-agent boot writes the
 # agent's claude_settings and after_compact_note, and turns off background
 # agents and agent view, at every start. Under
-# rootless podman the manager's pre-start hook and every other agent's
-# lever-agent init run as scion, not root, so the directory
+# rootless podman lever-agent init runs as scion, not root, so the directory
 # must be scion's: the agent can therefore change the file during a session,
 # and boot rewrites it from lever.yaml at the next start.
 RUN install -d -o scion -g scion -m 0755 /etc/claude-code

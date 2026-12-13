@@ -77,6 +77,9 @@ type AgentProbe struct {
 	R proc.Runner
 }
 
+// HubToken is a stage 3 seam (see stage3seams.go): no agent holds a hub
+// token any more, and it goes with package 4's merge.
+//
 // HubToken reads the agent's hub token expiry and the container clock. Only
 // the exp claim is decoded, and no error repeats what the container printed:
 // the agent can write the file.

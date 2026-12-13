@@ -70,7 +70,8 @@ func TestConfigHash(t *testing.T) {
 // A config that sets none of the claude keys keeps a golden hash, so
 // upgrading lever does not restart the broker for them. The rooms release
 // changed it on purpose: the rooms table's config is always hashed, and
-// broker.messaging lost its removed key.
+// broker.messaging lost its removed key. Stage 3 changed it again: scion
+// lost its removed telemetry key.
 func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 	app := &config.App{
 		Name: "hello", Backend: "orbstack", Tree: "/tmp/tree",
@@ -81,9 +82,9 @@ func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 		},
 		Workers: []config.Worker{{Name: "scratch", Dir: "workers/scratch", Model: "m", InstructionsFile: "w.md"}},
 	}
-	const golden = "ad716563b096258902ee5a2c9d2f6aa78721de1d52ae06380572d559bf6aba46"
+	const golden = "5986db46bb5b605cabab8320ec12dc802b60fd0d1ffe33730c576437682d1565"
 	if got := ConfigHash(app); got != golden {
-		t.Fatalf("ConfigHash = %s, want the rooms-release hash %s (an unset new field must not change it)", got, golden)
+		t.Fatalf("ConfigHash = %s, want the stage 3 hash %s (an unset new field must not change it)", got, golden)
 	}
 }
 

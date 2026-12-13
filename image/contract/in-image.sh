@@ -105,17 +105,17 @@ if [ -n "$found_ti" ]; then ok "xterm-256color terminfo ($found_ti) for scion's 
 if [ -f /usr/share/zoneinfo/UTC ]; then ok "tzdata (/usr/share/zoneinfo)"; else fail "no /usr/share/zoneinfo: a configured TZ silently becomes UTC"; fi
 if [ -s /etc/ssl/certs/ca-certificates.crt ]; then ok "CA bundle"; else fail "no /etc/ssl/certs/ca-certificates.crt: TLS from git and other tools fails"; fi
 
-echo "--- lever (the in-jail binaries, the boot hook, Claude Code's settings)"
+echo "--- lever (the in-jail binaries, no scion hook, Claude Code's settings)"
 for b in lever-agent lever-manager lever-tool-db; do
   need_elf "/usr/local/bin/$b" "lever"
 done
-hook=/etc/scion/hooks/pre-start.d/10-lever-agent-boot
-if [ -f "$hook" ] && [ -x "$hook" ] && [ "$(owner "$hook")" = 0:0 ] && [ ! -w "$hook" ]; then
-  ok "$hook (root's, executable, not writable by the agent)"
+# lever-agent init boots every agent (checked below); no scion pre-start
+# hook may be left to run lever-agent boot a second way.
+if [ -e /etc/scion/hooks/pre-start.d/10-lever-agent-boot ]; then
+  fail "a scion pre-start hook is installed: lever-agent init boots every agent, and no hook may"
 else
-  fail "$hook missing, not executable, or not root's: the agent never enrols"
+  ok "no scion pre-start hook (lever-agent init boots every agent)"
 fi
-if grep -q 'lever-agent boot' "$hook" 2>/dev/null; then ok "the hook runs lever-agent boot"; else fail "the hook does not run lever-agent boot"; fi
 ts=/usr/local/libexec/lever-toolshell
 if [ -f "$ts" ] && [ -x "$ts" ] && [ "$(owner "$ts")" = 0:0 ] && [ ! -w "$ts" ] && [ "$("$ts" "echo 'tool shell ok'" 2>/dev/null)" = "tool shell ok" ]; then
   ok "$ts (root's, runs a command: Claude Code's shell prefix, T0312)"

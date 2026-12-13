@@ -16,14 +16,6 @@ import (
 	"github.com/stevegeek/lever/internal/wait"
 )
 
-// IsExistsResumable reports the hub's refusal of a start over a record it
-// holds suspended, stopped or halted (scion d34ffbc1 on): such a start does not
-// resume it. Its text also says "already exists", so callers check it
-// before AlreadyRunning.
-func IsExistsResumable(err error) bool {
-	return hubRefusal(err, "via hub: agent_exists_resumable: ")
-}
-
 // AlreadyRunning reports whether err is a scion "already running" error, so
 // bring-up steps stay idempotent on re-apply.
 func AlreadyRunning(err error) bool {
@@ -62,128 +54,6 @@ func startGaveUpWaiting(err error) bool {
 		strings.Contains(s, "The server process is still running")
 }
 
-// IsBrokerUnavailable reports whether err is the bring-up race where the hub
-// serves before its runtime broker has registered. scion words it three ways:
-//   - scion start: "No runtime brokers available".
-//   - scion resume: "no runtime broker available".
-//   - either, on a cold VM: "deadline exceeded", when scion's own wait for
-//     the broker times out.
-//
-// A caller that retries on it must check its own ctx between attempts, since
-// a deadline from that ctx matches too.
-func IsBrokerUnavailable(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := err.Error()
-	return strings.Contains(s, "no_runtime_broker") ||
-		strings.Contains(s, "No runtime brokers available") ||
-		strings.Contains(s, "no runtime broker available") ||
-		strings.Contains(s, "deadline exceeded")
-}
-
-// IsRefusedByHub reports whether err from a scion agent verb is the hub
-// REFUSING the caller, as opposed to the agent being broken. A resume that
-// fails this way says nothing about the agent's state, so it must never be
-// "repaired" by deleting the agent. It matches, case-insensitively:
-//   - "already exists in this project": since scion f7155ecb a user token
-//     without agent:lifecycle that resumes an existing agent gets this 409,
-//     and before scion a13b247a so did a resume of a record in the wrong
-//     phase;
-//   - "(status: 403)", "missing required scope", "token does not have
-//     scope": a plain authorization denial;
-//   - IsResumeTransitional: the phase refusals that replaced the 409 above.
-func IsRefusedByHub(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "already exists in this project") ||
-		strings.Contains(msg, "(status: 403)") ||
-		strings.Contains(msg, "missing required scope") ||
-		strings.Contains(msg, "token does not have scope") ||
-		IsResumeTransitional(err)
-}
-
-// resumePhaseRefusals are the hub's 409 answers to a resume of a record in a
-// phase it will not resume from now (scion a13b247a and later). Stop writes
-// stopping before it dispatches, so that window is common.
-var resumePhaseRefusals = []string{
-	" is currently stopping; wait for it to finish stopping",
-	" is currently starting; wait for the transition to complete",
-	" is currently cloning; wait for the transition to complete",
-	" is in the error phase and cannot be resumed without --force",
-}
-
-// ErrResumeTransitional marks the hub's refusal of a resume because the
-// record is stopping, starting, cloning or in error.
-var ErrResumeTransitional = errors.New("the hub cannot resume the record from its phase now")
-
-// IsResumeTransitional reports the hub's refusal of a resume because the
-// record is stopping, starting, cloning or in error. The record is kept and
-// says nothing broken: the caller retries, after a fresh phase read for
-// error, and never purges.
-func IsResumeTransitional(err error) bool {
-	return errors.Is(err, ErrResumeTransitional)
-}
-
-// resumeRefusedForPhase reads scion's error line, the last line on stderr
-// that starts "Error: ": scion writes it after everything else, so a
-// warning before it cannot stand in for it.
-func resumeRefusedForPhase(stderr string) bool {
-	last := ""
-	for line := range strings.Lines(stderr) {
-		if l := strings.TrimSpace(ansiRE.ReplaceAllString(line, "")); strings.HasPrefix(l, "Error: ") {
-			last = strings.ToLower(l)
-		}
-	}
-	if !strings.Contains(last, "(status: 409") {
-		return false
-	}
-	for _, p := range resumePhaseRefusals {
-		if strings.Contains(last, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// IsStopClaimHeld reports the hub's refusal of a start or resume over a stop
-// claim it holds ("A stop is in progress for this agent").
-func IsStopClaimHeld(err error) bool {
-	return hubRefusal(err, "via hub: start_in_progress: a stop is in progress for this agent (since ")
-}
-
-// IsStartClaimHeld reports the hub's refusal of a start or resume over a
-// start claim it still holds ("A start is already in progress for this
-// agent"). A guest killed mid-start leaves one live for its lease (about 12
-// minutes), and the hub names scion stop as the way to cancel it.
-func IsStartClaimHeld(err error) bool {
-	return hubRefusal(err, "via hub: start_in_progress: a start is already in progress for this agent (")
-}
-
-func hubRefusal(err error, phrase string) bool {
-	if err == nil {
-		return false
-	}
-	for line := range strings.Lines(err.Error()) {
-		l := strings.ToLower(line)
-		if strings.Contains(l, phrase) && (strings.Contains(l, "(status: 409)") || strings.Contains(l, "(status: 409, request: ")) {
-			return true
-		}
-	}
-	return false
-}
-
-// RefusalHint is what to do after IsRefusedByHub. It names both causes: an
-// older hub answers a resume of a record in the wrong phase with the same
-// 409 as a missing scope, and a newer one names the phase (stopping,
-// starting, cloning or error).
-const RefusalHint = "Two causes are possible. (1) On scion f7155ecb or later, a controller token without " +
-	"agent:lifecycle: run `lever stop`, then `lever up` (lever re-mints the token). (2) The manager is in a phase " +
-	"that cannot be resumed now (starting, cloning, stopping or error; the hub names it in the cause): wait, check `lever doctor`, then run `lever up` again. " +
-	"To discard the session instead, run `lever up --fresh`"
-
 // ErrSummary reduces a scion CLI error to the lines that say what went wrong,
 // dropping settings warnings and cobra's usage dump, on one bounded line. It
 // returns plain text; the caller sanitizes it for the terminal.
@@ -216,26 +86,6 @@ func boundSummary(s string, limit int) string {
 		return s
 	}
 	return strings.ToValidUTF8(s[:limit], "") + "…"
-}
-
-// IsAgentAbsent reports whether err from a scion agent verb definitively means
-// the named agent cannot be running, as opposed to an unknown failure a caller
-// must not paper over. It matches, case-insensitively:
-//   - "is not responding" / "connection refused": no hub is reachable, and
-//     only apply starts one;
-//   - "project not found": the hub never registered the project;
-//   - "no git origin remote found": scion's fallback when the path is not a
-//     locally registered project; lever projects are never git-resolved, so
-//     this means not registered.
-func IsAgentAbsent(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "is not responding") ||
-		strings.Contains(msg, "connection refused") ||
-		strings.Contains(msg, "project not found") ||
-		strings.Contains(msg, "no git origin remote found")
 }
 
 // hubAliveEvery is how often waitHubReady checks that a scion server is
@@ -1017,14 +867,3 @@ var errBase64Pin = errors.New(
 		"(#1111, 2026-08-10) — raise scion.source/binary to that commit or later, " +
 		"or scion.version to dbf52f22 or later (commits between 4c045fc8 and " +
 		"dbf52f22 cannot be fetched through the Go module proxy at all)")
-
-// EnvSet sets a non-secret Hub env var scoped to one agent's project (bare
-// --project infers it from projectDir as cwd), so it does not leak to other
-// agents. projectDir must be a registered project's dir.
-//
-// --always is needed as in SecretSet: an as_needed variable no harness
-// declares is never delivered.
-func (c *Client) EnvSet(ctx context.Context, projectDir, key, value string) error {
-	_, err := c.run(ctx, projectDir, "hub", "env", "set", "--project", "--always", nonInteractive, key+"="+value)
-	return err
-}

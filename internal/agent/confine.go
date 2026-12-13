@@ -12,13 +12,11 @@ import (
 // write under the agent-writable home is a symbolic link, or exists as
 // something other than the kind of file expected there.
 //
-// lever-agent boot runs in scion's pre-start hook, and every file it touches
-// sits in a tree the agent owns (a worker's read-only bootstrap mount takes
-// the same path). Under rootless podman sciontool drops to the agent user
-// before pre-start hooks, so a planted link gains nothing. On a rootful
-// runtime, or when that drop fails (sciontool logs it and carries on as
-// container root), boot runs as root, and following a link would give the
-// agent a root write or read; a FIFO hangs the read at any uid. Nothing here
+// lever-agent boot runs under init, and every file it touches sits in a tree
+// the agent owns (the read-only bootstrap mount takes the same path). Under
+// rootless keep-id podman it runs as the agent user, so a planted link gains
+// nothing. Were it ever root, following a link would give the agent a root
+// write or read; a FIFO hangs the read at any uid. Nothing here
 // may rely on boot being root or not. So all work goes through an os.Root
 // anchored at the mount point the agent cannot replace, and every
 // agent-controlled component is Lstat-checked and refused if it is a link,

@@ -85,9 +85,6 @@ func (a *App) EffectiveAdminPort() int {
 	return cmp.Or(a.Broker.AdminPort, DefaultBrokerAdminPort)
 }
 
-// SSHEnabled reports whether the operator opted into `lever ssh`.
-func (a *App) SSHEnabled() bool { return a.SSH.Enabled }
-
 // RemoteEnabled reports whether the remote-access proxy is configured on.
 func (a *App) RemoteEnabled() bool { return a.Remote.Enabled }
 
@@ -277,11 +274,6 @@ func (a *App) RemoteWarnings() []string {
 // three constants exhaustively.
 func (a *App) EffectiveAutoReenrol() AutoReenrolMode {
 	return cmp.Or(a.Broker.AutoReenrol, AutoReenrolAll)
-}
-
-// EffectiveScionTelemetry is the agents' sciontool telemetry posture.
-func (a *App) EffectiveScionTelemetry() ScionTelemetryMode {
-	return cmp.Or(a.Scion.Telemetry, ScionTelemetryOff)
 }
 
 func (a *App) brokerLLMAuthDefault() LLMAuthMode {

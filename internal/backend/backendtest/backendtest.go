@@ -547,12 +547,9 @@ func (r *ProbeRunner) Run(ctx context.Context, env map[string]string, name strin
 
 // PastaDropIn mirrors guest.pastaDropInModern, which this package cannot
 // import; TestWarmFixturePastaDropIn in guest pins the two together.
-const PastaDropIn = `[containers]
-host_containers_internal_ip = "169.254.1.2"
-
-[network]
+const PastaDropIn = `[network]
 default_rootless_network_cmd = "pasta"
-pasta_options = ["--map-host-loopback", "169.254.1.2"]
+pasta_options = []
 `
 
 // ProbeBoot is the boot key a WarmItems guest reports.

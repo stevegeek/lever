@@ -101,7 +101,7 @@ func TestReadProjectMarkerStopsARealFlood(t *testing.T) {
 // An image policy probe past its cap fails the check, and what it quotes of
 // the probe's stderr is bounded and terminal-safe.
 func TestAgentImagesEnforcePolicyIsCapped(t *testing.T) {
-	app, _, _ := sshTestApp(t)
+	app := &config.App{Name: "inst", Tree: t.TempDir()}
 	app.Workers = []config.Worker{{Name: "w1", Image: "lever.local/w:1"}, {Name: "w2", Image: "lever.local/w:2"}}
 	f := newCappedFake()
 	f.Script("sh -c", proc.Result{Stderr: "\x1b]0;owned\a" + strings.Repeat("e", 2*smallGuestOutputLimit), Code: 5})

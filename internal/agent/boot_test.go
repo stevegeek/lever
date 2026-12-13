@@ -298,7 +298,7 @@ func TestLoadBootstrapRefusesSymlink(t *testing.T) {
 	if _, err := LoadBootstrap(filepath.Join(dir, "bootstrap.json")); !errors.Is(err, errRefusedPath) {
 		t.Fatalf("LoadBootstrap through a symlink: err = %v, want errRefusedPath", err)
 	}
-	// WriteSidecarSpecs relies on fs.ErrNotExist for an absent bootstrap.
+	// An absent bootstrap is fs.ErrNotExist, so a caller can tell it apart.
 	if _, err := LoadBootstrap(filepath.Join(ws, "missing", "bootstrap.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("absent bootstrap: err = %v, want fs.ErrNotExist", err)
 	}

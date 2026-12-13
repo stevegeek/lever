@@ -206,7 +206,7 @@ func TestCredentialMintRoutesRefused(t *testing.T) {
 		{"DELETE", "/api/v1/auth/tokens/t1", false},
 		{"POST", "/api/v1/auth/tokens/t1/revoke", false},
 		{"GET", "/api/v1/auth/me", false},
-		{"POST", "/api/v1/agents/a1/start", false},
+		{"GET", "/api/v1/agents/a1", false},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			hub := newRecordingHub(t)
@@ -929,7 +929,7 @@ func TestHubRoutesTheProxyNeverForwards(t *testing.T) {
 
 		{"GET", "/api/v1/projects/p1", false},
 		{"GET", "/api/v1/projects/p1/agents", false},
-		{"POST", "/api/v1/projects/p1/agents", false},
+		{"POST", "/api/v1/projects/p1/agents", true},
 		{"POST", "/api/v1/projects/p1/agents/a1/messages", true},
 		{"GET", "/api/v1/projects/cloned-thing/settings", false},
 		{"GET", "/api/v1/groves/p1", false},
@@ -1510,5 +1510,73 @@ func TestConduitSessionRefusedToWebLogins(t *testing.T) {
 		if rw.Code != http.StatusForbidden || hub.hits() != 0 || len(lines) != 1 || lines[0].Decision != DecisionDenyRoute {
 			t.Fatalf("%s: status %d, hub hits %d, audit %+v; want 403 before the hub", target, rw.Code, hub.hits(), lines)
 		}
+	}
+}
+
+// TestHubAgentWritesRefused: from stage 3 the hub holds no agent record, so
+// no login may make it create, start or change one through the proxy. Every
+// method but GET and HEAD on an agent route is refused, in any case; reads
+// still pass.
+func TestHubAgentWritesRefused(t *testing.T) {
+	routes := []string{
+		"/api/v1/agents",
+		"/api/v1/agents/x",
+		"/api/v1/agents/x/start",
+		"/api/v1/agents/x/stop",
+		"/api/v1/projects/p/agents",
+		"/api/v1/projects/p/agents/x/start",
+		"/api/v1/groves/p/agents",
+		"/api/v1/groves/p/agents/x/start",
+		"/API/V1/Agents/X/Start",
+		"/api/v1/Projects/P/AGENTS",
+		"/api/v1/agents.",
+		"/api/v1/agent/x",
+	}
+	for _, p := range routes {
+		for _, m := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+			if !hubAgentWrite(m, p) || !refusedRoute(m, p, nil) {
+				t.Errorf("%s %s not refused", m, p)
+			}
+		}
+		for _, m := range []string{"GET", "HEAD"} {
+			if hubAgentWrite(m, p) {
+				t.Errorf("%s %s refused as a write", m, p)
+			}
+		}
+	}
+	for _, p := range []string{"/api/v1/projects/p", "/api/v1/projects/p/settings", "/api/v1/brokers", "/api/v1/projects"} {
+		if hubAgentWrite("POST", p) {
+			t.Errorf("POST %s refused as an agent write", p)
+		}
+	}
+	// Through the handler: a write is refused and never reaches the hub; an
+	// encoded slash is refused before any route is read; a read passes.
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		decision     Decision
+	}{
+		{"POST", "/api/v1/agents", http.StatusForbidden, DecisionDenyRoute},
+		{"POST", "/api/v1/Projects/p/Agents/x/start", http.StatusForbidden, DecisionDenyRoute},
+		{"DELETE", "/api/v1/groves/p/agents/x", http.StatusForbidden, DecisionDenyRoute},
+		{"POST", "/api/v1/agents%2Fx%2Fstart", http.StatusBadRequest, DecisionDenyPath},
+		{"POST", "/api/v1/projects/p%2Fagents", http.StatusBadRequest, DecisionDenyPath},
+	} {
+		hub := newRecordingHub(t)
+		var lines []AuditLine
+		h := NewHandler(Config{Target: mustURL(t, hub.URL), Session: testSession(),
+			ServeHost: "mac.ts.net", Audit: func(l AuditLine) { lines = append(lines, l) }})
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, proxyRequest(tc.method, tc.path, nil))
+		if rw.Code != tc.status || hub.hits() != 0 || len(lines) != 1 || lines[0].Decision != tc.decision {
+			t.Errorf("%s %s: status %d, hub hits %d, audit %+v; want refused with %s", tc.method, tc.path, rw.Code, hub.hits(), lines, tc.decision)
+		}
+	}
+	hub := newRecordingHub(t)
+	h := NewHandler(Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: "mac.ts.net"})
+	rw := httptest.NewRecorder()
+	h.ServeHTTP(rw, proxyRequest("GET", "/api/v1/projects/p/agents", nil))
+	if rw.Code != 200 || hub.hits() != 1 {
+		t.Fatalf("GET agents: status %d, hub hits %d; want forwarded", rw.Code, hub.hits())
 	}
 }

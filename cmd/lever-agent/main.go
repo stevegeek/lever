@@ -27,8 +27,8 @@ import (
 
 func main() { os.Exit(realMain(os.Args, os.Stderr)) }
 
-// logVerbs run unattended (boot in scion's pre-start hook, the others as
-// sidecars or as Claude Code's MCP server), so only the container log reads
+// logVerbs run unattended (boot under init or the acceptance gate, the others
+// as sidecars or as Claude Code's MCP server), so only the container log reads
 // their stderr and it takes lever's log line shape. The other verbs answer
 // in prose.
 var logVerbs = map[string]bool{"boot": true, "serve-capability": true, "renew": true, "gateway": true}
@@ -209,7 +209,7 @@ var (
 	workerBootstrapPath  = "/run/lever/bootstrap.json"
 )
 
-// defaultBootstrapPath picks the file as the pre-start hook does:
+// defaultBootstrapPath picks the file:
 // $LEVER_BOOTSTRAP (the broker sets it for a worker), else the worker mount
 // when present, else the manager's path. A worker never falls back to the
 // manager's path, which sits in a tree agents can write. It never depends on
@@ -249,8 +249,9 @@ func (f *toolsFlag) Set(v string) error {
 	return nil
 }
 
-// cmdBoot wires the real `claude mcp add` exec into agent.Boot and then
-// emits the sidecar specs.
+// cmdBoot wires the real `claude mcp add` exec into agent.Boot. init runs
+// boot itself and starts the sidecars; the VM acceptance gate runs this verb
+// with --enrol-only.
 func cmdBoot(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("boot", flag.ContinueOnError)
 	bootstrapPath := fs.String("bootstrap", defaultBootstrapPath(), "path to bootstrap.json")
@@ -287,25 +288,7 @@ func cmdBoot(ctx context.Context, args []string) error {
 		cfg.LLMAuth = ""
 		cfg.MCPAdd = nil
 	}
-	if err := agent.Boot(ctx, cfg); err != nil {
-		return err
-	}
-	// The renew sidecar refreshes the cert and, in api-key mode, the LLM token.
-	// Enrol-only mode has no long-running container to run sidecars in.
-	if *enrolOnly {
-		return nil
-	}
-	err := agent.WriteSidecarSpecs(agent.SidecarConfig{
-		HomeDir:       os.Getenv("HOME"),
-		IDDir:         *idDir,
-		BootstrapPath: *bootstrapPath,
-		SettingsPath:  *settingsPath,
-		LLMAuth:       *llmAuth,
-	})
-	if err != nil {
-		return fmt.Errorf("emit renew sidecar: %w", err)
-	}
-	return nil
+	return agent.Boot(ctx, cfg)
 }
 
 // cmdAfterCompact is lever's after-compaction hook (written by
@@ -359,8 +342,7 @@ func cmdHook(args []string, stdin io.Reader, pane string) int {
 	return 0
 }
 
-// mcpAddArgs forces --scope user: the pre-start hook runs boot from the agent
-// HOME but the session runs in /workspace, and the default local scope is
+// mcpAddArgs forces --scope user: boot runs from the agent HOME but the session runs in /workspace, and the default local scope is
 // keyed by the working directory, so a local registration would be invisible
 // to the session. --scope precedes the server name.
 func mcpAddArgs(name string, argv []string) []string {
@@ -397,8 +379,8 @@ func (c claudeMCP) claude() string {
 }
 
 // Add registers an MCP server idempotently. `claude mcp add` exits non-zero
-// if the server exists, and the pre-start hook runs boot under `set -eu` on
-// every start, so a resume would fail the hook. Removing first (ignoring the
+// if the server exists, and boot runs on every start, so a resume would fail
+// it. Removing first (ignoring the
 // non-zero "no such server") makes it an upsert.
 func (c claudeMCP) Add(name string, argv ...string) error {
 	_, _ = c.run(c.claude(), mcpRemoveArgs(name)...) // ignore: absent is fine

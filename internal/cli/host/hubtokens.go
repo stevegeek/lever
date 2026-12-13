@@ -19,7 +19,7 @@ import (
 const uatPrefix = "scion_pat_"
 
 // leverTokens is what makes a controller token lever's: an id lever recorded
-// (the controller and remote PAT records, the `lever ssh` tokens), or a
+// (the controller and remote PAT records, the old `lever ssh` tokens), or a
 // secret lever holds, which the hub's prefix of the token matches.
 type leverTokens struct {
 	ids        map[string]bool
@@ -86,14 +86,12 @@ func (k leverTokens) holds(t hubapi.Token) bool {
 
 // unrecorded sorts the controller's live tokens that are not lever's:
 // revoke are provably neither recorded nor held, unknown are unrecorded but
-// carry no prefix that could show lever does not hold them. A `lever ssh`
-// token is recorded right after its mint, so an unrecorded one that has not
-// expired may belong to a session starting now; it is left alone.
+// carry no prefix that could show lever does not hold them. `lever ssh` is
+// gone, so a token it minted and never recorded is revoked like any other.
 func (k leverTokens) unrecorded(toks []hubapi.Token, now time.Time) (revoke, unknown []hubapi.Token) {
 	for _, t := range toks {
 		switch {
 		case t.Revoked, k.ids[t.ID], k.holds(t):
-		case t.Name == sshTokenName && (t.ExpiresAt.IsZero() || t.ExpiresAt.After(now)):
 		case !prefixUsable(t.Prefix):
 			unknown = append(unknown, t)
 		default:

@@ -73,7 +73,7 @@ func TestPastaDropInModernPasta(t *testing.T) {
 	}
 }
 
-func TestPastaDropInOldPastaUsesGatewayMapping(t *testing.T) {
+func TestPastaDropInOldPasta(t *testing.T) {
 	h := oldPastaHelp
 	got, out, err := runPastaScript(t, &h)
 	if err != nil {
@@ -82,36 +82,28 @@ func TestPastaDropInOldPastaUsesGatewayMapping(t *testing.T) {
 	if got != pastaDropInGateway {
 		t.Fatalf("drop-in:\n%s\nwant:\n%s", got, pastaDropInGateway)
 	}
-	// The old pasta rejects --map-host-loopback and every container would
-	// fail to start.
-	if strings.Contains(got, "--map-host-loopback") {
-		t.Fatal("the gateway drop-in must not pass --map-host-loopback")
-	}
 }
 
-// Both drop-ins must switch podman 4.9 off its slirp4netns default, and must
-// make host.containers.internal reach the hub address.
-func TestPastaDropInsSelectPastaAndHubAddress(t *testing.T) {
+// Both drop-ins must switch podman 4.9 off its slirp4netns default, and
+// neither may map any address to the guest's loopback (the hub): no
+// --map-host-loopback, no --map-gw, no gateway or address of lever's, and no
+// host.containers.internal pin.
+func TestPastaDropInsMapNoLoopback(t *testing.T) {
 	for name, d := range map[string]string{"modern": pastaDropInModern, "gateway": pastaDropInGateway} {
 		if !strings.Contains(d, `default_rootless_network_cmd = "pasta"`) {
 			t.Errorf("%s drop-in does not select pasta", name)
 		}
-		if !strings.Contains(d, `"`+PastaHostAddr+`"`) {
-			t.Errorf("%s drop-in does not name %s", name, PastaHostAddr)
+		for _, bad := range []string{"--map-host-loopback", "--map-gw", "--gateway", "--address", "169.254.1.2", "host_containers_internal_ip", "[containers]"} {
+			if strings.Contains(d, bad) {
+				t.Errorf("%s drop-in holds %s", name, bad)
+			}
 		}
 	}
-	for name, d := range map[string]string{"modern": pastaDropInModern, "gateway": pastaDropInGateway} {
-		if !strings.Contains(d, `host_containers_internal_ip = "`+PastaHostAddr+`"`) {
-			t.Errorf("%s drop-in does not pin host.containers.internal to %s", name, PastaHostAddr)
-		}
+	if pastaDropInModern != "[network]\ndefault_rootless_network_cmd = \"pasta\"\npasta_options = []\n" {
+		t.Errorf("modern drop-in:\n%s", pastaDropInModern)
 	}
-	if !strings.Contains(pastaDropInGateway, `"--map-gw"`) {
-		t.Error("the gateway drop-in needs --map-gw (without it the hub is unreachable)")
-	}
-	// Without -4 pasta copies the guest's IPv6 gateway, and --map-gw maps it
-	// to the guest's ::1.
-	if !strings.Contains(pastaDropInGateway, `"-4"`) {
-		t.Error("the gateway drop-in must keep pasta IPv4-only")
+	if pastaDropInGateway != "[network]\ndefault_rootless_network_cmd = \"pasta\"\npasta_options = [\"-4\"]\n" {
+		t.Errorf("gateway drop-in:\n%s", pastaDropInGateway)
 	}
 }
 
@@ -128,47 +120,16 @@ func TestPastaDropInFailsWithoutPasta(t *testing.T) {
 func TestPastaDropInFailsOnUnknownPasta(t *testing.T) {
 	h := "  -a, --address ADDR\tAssign IPv4 or IPv6 address ADDR"
 	got, out, err := runPastaScript(t, &h)
-	if err == nil || got != "" || !strings.Contains(out, "supports neither") {
+	if err == nil || got != "" || !strings.Contains(out, "does not know") {
 		t.Fatalf("err %v, drop-in %q, output %q; want a refusal and no drop-in", err, got, out)
 	}
 }
 
-// scion picks slirp4netns:allow_host_loopback=true for every agent on podman
-// before 5 whenever slirp4netns is installed, so such a guest is refused.
-func TestPastaDropInRefusesSlirpOnOldPodman(t *testing.T) {
+// slirp4netns installed no longer matters: no scion picks an agent's
+// network, so the drop-in decides it on every podman.
+func TestPastaDropInIgnoresSlirp(t *testing.T) {
 	h := modernPastaHelp
-	for name, version := range map[string]string{
-		"podman 4.9":         "podman version 4.9.3",
-		"unreadable version": "podman version x.y",
-		"huge version":       "podman version 99999999999999999999.0",
-		"no version":         "",
-	} {
-		t.Run(name, func(t *testing.T) {
-			tools := map[string]string{"slirp4netns": "slirp4netns version 1.2.1"}
-			if version != "" {
-				tools["podman"] = version
-			}
-			got, out, err := runPastaScript(t, &h, tools)
-			if err == nil || got != "" || !strings.Contains(out, "slirp4netns") {
-				t.Fatalf("err %v, drop-in %q, output %q; want a slirp4netns refusal and no drop-in", err, got, out)
-			}
-		})
-	}
-}
-
-func TestPastaDropInAllowsSlirpOnPodman5(t *testing.T) {
-	h := modernPastaHelp
-	for _, version := range []string{"podman version 5.4.2", "podman version 10.0.0"} {
-		got, out, err := runPastaScript(t, &h, map[string]string{"slirp4netns": "slirp4netns", "podman": version})
-		if err != nil || got != pastaDropInModern {
-			t.Fatalf("%s: err %v, output %q; want the modern drop-in", version, err, out)
-		}
-	}
-}
-
-func TestPastaDropInOldPodmanWithoutSlirp(t *testing.T) {
-	h := modernPastaHelp
-	got, out, err := runPastaScript(t, &h, map[string]string{"podman": "podman version 4.9.3"})
+	got, out, err := runPastaScript(t, &h, map[string]string{"slirp4netns": "slirp4netns version 1.2.1", "podman": "podman version 4.9.3"})
 	if err != nil || got != pastaDropInModern {
 		t.Fatalf("err %v, output %q; want the modern drop-in", err, out)
 	}

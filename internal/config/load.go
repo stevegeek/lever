@@ -112,6 +112,9 @@ func LoadNoHostChecks(path string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRemovedKeys(b); err != nil {
+		return nil, err
+	}
 	var app App
 	if err := yaml.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -263,4 +266,30 @@ func (a *App) injectLLMGrants() {
 			add(&a.Templates[i].Obtain)
 		}
 	}
+}
+
+// refuseRemovedKeys fails the load on a key lever 2.0 removed, so a config
+// that still sets one never quietly means something else.
+//   - ssh: `lever ssh` is gone; conduit stays off.
+//   - scion.telemetry: scion starts no agent, so there is nothing to apply
+//     it to; agent telemetry is off.
+func refuseRemovedKeys(b []byte) error {
+	var removed struct {
+		SSH   yaml.Node `yaml:"ssh"`
+		Scion struct {
+			Telemetry yaml.Node `yaml:"telemetry"`
+		} `yaml:"scion"`
+	}
+	// A document this cannot read fails the full parse right after, with
+	// the real error. A key that is absent leaves its node's Kind zero.
+	if yaml.Unmarshal(b, &removed) != nil {
+		return nil
+	}
+	if n := removed.SSH; n.Kind != 0 {
+		return fmt.Errorf("config: ssh was removed in lever 2.0 (line %d): `lever ssh` is gone; delete the ssh: block", n.Line)
+	}
+	if n := removed.Scion.Telemetry; n.Kind != 0 {
+		return fmt.Errorf("config: scion.telemetry was removed in lever 2.0 (line %d): scion starts no agent any more and agent telemetry is off; delete the key", n.Line)
+	}
+	return nil
 }

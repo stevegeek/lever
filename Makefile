@@ -65,7 +65,7 @@ lever-agent-linux:
 # The instance's lever-claude image build context.
 LEVER_IMAGE_CTX ?= $(LEVER_INSTANCE)/image/lever-claude
 
-# Stage the in-jail binaries and the scion pre-start hook into LEVER_IMAGE_CTX
+# Stage the in-jail binaries and the tool shell into LEVER_IMAGE_CTX
 # for the instance's build-lever-image.sh.
 .PHONY: lever-image-bins
 lever-image-bins:
@@ -76,8 +76,6 @@ lever-image-bins:
 		go build $(LEVER_BUILDVCS) -ldflags "$(LEVER_TOOL_DB_LDFLAGS)" -o $(LEVER_IMAGE_CTX)/bin/lever-tool-db ./cmd/lever-tool-db
 	GOOS=linux GOARCH=$(LEVER_IMAGE_ARCH) CGO_ENABLED=0 \
 		go build $(LEVER_BUILDVCS) -ldflags "$(LEVER_STAMP_LDFLAGS)" -o $(LEVER_IMAGE_CTX)/bin/lever-manager ./cmd/lever-manager
-	cp cmd/lever-agent/scionhook/pre-start $(LEVER_IMAGE_CTX)/scionhook/pre-start
-	chmod +x $(LEVER_IMAGE_CTX)/scionhook/pre-start
 	cp cmd/lever-agent/scionhook/toolshell $(LEVER_IMAGE_CTX)/scionhook/toolshell
 	chmod +x $(LEVER_IMAGE_CTX)/scionhook/toolshell
 	@file $(LEVER_IMAGE_CTX)/bin/lever-agent $(LEVER_IMAGE_CTX)/bin/lever-tool-db $(LEVER_IMAGE_CTX)/bin/lever-manager
@@ -89,7 +87,7 @@ FRAMEWORK_IMAGE_CTX := image/lever-claude
 lever-image: framework-image-stage
 	LEVER_IMAGE_ARCH=$(LEVER_IMAGE_ARCH) LEVER_IMAGE_VERSION="$(LEVER_IMAGE_VERSION)" LEVER_JAIL_ABI="$(LEVER_JAIL_ABI)" bash $(FRAMEWORK_IMAGE_CTX)/build-lever-image.sh
 
-# Stage the in-jail binaries and the pre-start hook into image/lever-claude, the
+# Stage the in-jail binaries and the tool shell into image/lever-claude, the
 # build context of the lever layer both image flavors share.
 .PHONY: framework-image-stage
 framework-image-stage:
@@ -100,8 +98,6 @@ framework-image-stage:
 		go build $(LEVER_BUILDVCS) -ldflags "$(LEVER_TOOL_DB_LDFLAGS)" -o $(FRAMEWORK_IMAGE_CTX)/bin/lever-tool-db ./cmd/lever-tool-db
 	GOOS=linux GOARCH=$(LEVER_IMAGE_ARCH) CGO_ENABLED=0 \
 		go build $(LEVER_BUILDVCS) -ldflags "$(LEVER_STAMP_LDFLAGS)" -o $(FRAMEWORK_IMAGE_CTX)/bin/lever-manager ./cmd/lever-manager
-	cp cmd/lever-agent/scionhook/pre-start $(FRAMEWORK_IMAGE_CTX)/scionhook/pre-start
-	chmod +x $(FRAMEWORK_IMAGE_CTX)/scionhook/pre-start
 	cp cmd/lever-agent/scionhook/toolshell $(FRAMEWORK_IMAGE_CTX)/scionhook/toolshell
 	chmod +x $(FRAMEWORK_IMAGE_CTX)/scionhook/toolshell
 

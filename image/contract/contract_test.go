@@ -75,7 +75,7 @@ func TestInImageCoversLever(t *testing.T) {
 	}
 }
 
-// What the lever layer bakes in (its binaries, the hook, its ENV lines) is
+// What the lever layer bakes in (its binaries, the tool shell, its ENV lines) is
 // what in-image.sh checks for, so a change to the Dockerfile that the
 // contract does not follow fails here rather than in a built image.
 func TestInImageCoversLeverLayer(t *testing.T) {
@@ -108,6 +108,24 @@ func TestInImageCoversLeverLayer(t *testing.T) {
 	}
 	if copies < 4 || envs < 4 {
 		t.Fatalf("parsed %d COPY and %d ENV lines from the Dockerfile; the parser no longer matches it", copies, envs)
+	}
+}
+
+// lever-agent init boots every agent, the manager included (stage 3): the
+// lever layer installs no scion hook, and the contract fails an image that
+// still holds lever's old one.
+func TestNoScionHook(t *testing.T) {
+	df := read(t, filepath.Join("..", "lever-claude", "Dockerfile"))
+	if strings.Contains(df, "/etc/scion/hooks") || strings.Contains(df, "scionhook/pre-start") {
+		t.Error("the lever layer installs a scion hook")
+	}
+	script := read(t, "in-image.sh")
+	if !strings.Contains(script, `if [ -e /etc/scion/hooks/pre-start.d/10-lever-agent-boot ]; then
+  fail `) {
+		t.Error("in-image.sh does not fail an image holding lever's old pre-start hook")
+	}
+	if !strings.Contains(script, "for v in init harness; do") {
+		t.Error("in-image.sh does not check the lever-agent init verb")
 	}
 }
 

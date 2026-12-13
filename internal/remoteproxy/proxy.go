@@ -285,6 +285,8 @@ func mintsCredential(method, p string) bool {
 //     method, and an /events stream that could carry a chat or message subject
 //     (chatEventsRequest): lever's message store keeps the chats
 //     (chatapi.go), and nothing may go around it.
+//   - Every agent write (hubAgentWrite): from stage 3 the hub holds no agent
+//     record and must never be made to create or start one.
 //
 // p is the decoded path. It is compared in lower case, and the feature
 // prefixes without a segment boundary, so no spelling the hub might route
@@ -293,6 +295,9 @@ func refusedRoute(method, p string, query url.Values) bool {
 	p = strings.ToLower(p)
 	if p == "/events" {
 		return chatEventsRequest(query)
+	}
+	if hubAgentWrite(method, p) {
+		return true
 	}
 	for _, prefix := range refusedPrefixes {
 		if strings.HasPrefix(p, prefix) {
@@ -387,6 +392,33 @@ func refusedRoute(method, p string, query url.Values) bool {
 }
 
 const callbackPath = "/auth/callback"
+
+// hubAgentWrite reports a request that could create, start or change an
+// agent on the hub: any method but GET or HEAD on an agent route
+// (/api/v1/agents, /api/v1/projects/<p>/agents and the /groves spellings,
+// and everything under them). The prefixes stop short of a segment boundary
+// ("agent", not "agents/"), so /api/v1/agent/..., /api/v1/agents. and any
+// later agent* route are refused for writes too. p is compared in lower
+// case.
+func hubAgentWrite(method, p string) bool {
+	if method == http.MethodGet || method == http.MethodHead {
+		return false
+	}
+	p = strings.ToLower(p)
+	if strings.HasPrefix(p, "/api/v1/agent") {
+		return true
+	}
+	for _, base := range []string{"/api/v1/projects/", "/api/v1/groves/"} {
+		rest, ok := strings.CutPrefix(p, base)
+		if !ok {
+			continue
+		}
+		if _, sub, ok := strings.Cut(rest, "/"); ok && strings.HasPrefix(sub, "agent") {
+			return true
+		}
+	}
+	return false
+}
 
 // chatEventsRequest reports whether an /events request could receive a hub
 // chat or message event: project.<id>.chat.*, user.<id>.chat.*, the message

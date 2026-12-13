@@ -299,4 +299,4 @@ when your container stops. Reports are limited to 60 a minute; a refusal
 (`report_status refused (429)`, or 400 for a bad value) changed nothing.
 Do not retry in a loop.
 
-Do not use `sciontool status`: it reaches nothing from your container.
+`scion` and `sciontool` in your image reach nothing: never use them.

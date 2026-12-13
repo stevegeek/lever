@@ -1,8 +1,8 @@
-// Package conduit is lever's side of scion's hub relay (conduit) for `lever
-// ssh`: the hub's conduit policy as lever starts the hub with it, the probe
-// for a jail scion that has the policy settings, the read-back of the policy
-// from the running hub, and the in-jail tunnel argv. It runs only on the
-// host side.
+// Package conduit is lever's side of scion's hub relay (conduit), which
+// lever keeps off (`lever ssh` is gone): the hub's conduit policy as lever
+// starts the hub with it, the probe for a jail scion that has the policy
+// settings, and the read-back of the policy from the running hub. It runs
+// only on the host side.
 package conduit
 
 import (
@@ -267,12 +267,4 @@ func parseLiveHub(out string) (LiveHub, error) {
 		}
 	}
 	return h, nil
-}
-
-// TunnelSSHArgv is the in-jail argv of an SSH tunnel to agent on stdin and
-// stdout (scion tunnel --stdio --ssh), for an ssh ProxyCommand. It pins the
-// hub endpoint and names the project by its hub id, so neither the working
-// directory nor the jail's project config picks them, and carries no token.
-func TunnelSSHArgv(bin, endpoint, projectID, agent string) []string {
-	return []string{"env", "SCION_HUB_ENDPOINT=" + endpoint, bin, "tunnel", "--stdio", "--ssh", "--project", projectID, agent}
 }

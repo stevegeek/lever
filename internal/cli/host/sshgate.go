@@ -63,10 +63,12 @@ type sshGate struct {
 	sc     conduitScion
 }
 
-// newSSHGate probes the jail. ssh.enabled off asks the jail's scion only
-// whether it has the controls (the policy env is set whenever it does).
+// newSSHGate probes the jail. `lever ssh` and ssh.enabled are gone (stage
+// 3), so enabled is never set and conduit stays off: it asks the jail's scion
+// only whether it has the controls (the policy env is set whenever it does).
+// Stage 5 deletes the gate with the hub.
 func newSSHGate(ctx context.Context, app *config.App, sc conduitScion, jr proc.Runner) sshGate {
-	g := sshGate{enabled: app.SSHEnabled(), policy: apply.ConduitPolicy(app), sc: sc}
+	g := sshGate{policy: apply.ConduitPolicy(app), sc: sc}
 	controls, err := sc.ConduitControls(ctx)
 	g.controls = err == nil && controls
 	if err != nil {

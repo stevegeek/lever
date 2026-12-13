@@ -36,8 +36,7 @@ func (r *run) scionServer(ctx context.Context) error {
 		return fmt.Errorf("scion telemetry: %w", err)
 	}
 	if telemetryChanged {
-		r.d.Log("lever: agent telemetry in the jail's scion settings is now %q (scion.telemetry) — agents started from here on use it; "+
-			"a hub or manager that was already running keeps the old setting until `lever stop && lever up`", r.app.EffectiveScionTelemetry())
+		r.d.Log("lever: telemetry in the jail's scion settings is now off; a hub that was already running keeps the old setting until `lever stop && lever up`")
 	}
 	guestRestart, err := r.d.EnsureHubAuth(ctx)
 	if err != nil {

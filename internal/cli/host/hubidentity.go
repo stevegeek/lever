@@ -282,11 +282,6 @@ func (h *hubIdentity) run(ctx context.Context) error {
 
 	lifecycle := h.controllerLifecycle(ctx)
 	perms := controllerRolePermissions(lifecycle)
-	if conduitOn {
-		// `lever ssh` mints its tunnel token as the controller, and a token
-		// carries only what its issuer holds on the project.
-		perms = append(perms, portAccessPermission)
-	}
 	role, err := ensureProjectRole(ctx, h.admin, defs, controllerRoleName, controllerRoleDescription, perms, h.warn)
 	if err != nil {
 		return errHubIdentity("%w", err)

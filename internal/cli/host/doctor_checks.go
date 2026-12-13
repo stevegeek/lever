@@ -244,9 +244,9 @@ func checkRemoteExposure(app *config.App) checkResult {
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
 }
 
-// checkMessageStore reports the broker's message store (package msgstore),
-// where every web chat is kept. The broker refuses a store another user
-// could write, so web chat is then off.
+// checkMessageStore reports the local chat server's message store (package
+// msgstore), where every room is kept. The server refuses a store another
+// user could write, so chat is then off.
 func checkMessageStore(app *config.App, st state.State) checkResult {
 	const name = "message store"
 	if !app.RemoteEnabled() {
@@ -255,7 +255,7 @@ func checkMessageStore(app *config.App, st state.State) checkResult {
 	if inside, what, fix := stateInTree(app, st); inside {
 		return checkResult{name, false, "off: " + what + " (agents mount the tree), so there is no web chat", fix}
 	}
-	p := st.MsgStore()
+	p := st.ChatStore()
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return checkResult{name, true, "no message yet (" + stateRel(st, p) + "/)", ""}

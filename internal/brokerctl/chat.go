@@ -218,6 +218,10 @@ func (c *chatChild) log(msg string) {
 	logging.New(f, "broker").Info(msg)
 }
 
+// chatBinary is the binary the chat server runs from: this one (a test
+// sets another, never the test binary itself).
+var chatBinary = os.Executable
+
 // chatSetup is the broker's chat: the config it hands the broker, and what
 // to release when it stops (the identity lock, the child).
 type chatSetup struct {
@@ -283,7 +287,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		held.Unlock()
 		return off("a central chat server is not supported yet")
 	}
-	self, err := os.Executable()
+	self, err := chatBinary()
 	if err != nil {
 		held.Unlock()
 		return off(err.Error())

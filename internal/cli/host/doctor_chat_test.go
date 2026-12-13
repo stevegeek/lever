@@ -52,7 +52,7 @@ func TestCheckMessageStore(t *testing.T) {
 	})
 	t.Run("a safe directory passes", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
-		if err := os.MkdirAll(filepath.Join(st.MsgStore(), "0123"), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(st.ChatStore(), "0123"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "1 rooms") {
@@ -61,10 +61,10 @@ func TestCheckMessageStore(t *testing.T) {
 	})
 	t.Run("a group-writable directory fails", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
-		if err := os.Mkdir(st.MsgStore(), 0o700); err != nil {
+		if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(st.MsgStore(), 0o770); err != nil {
+		if err := os.Chmod(st.ChatStore(), 0o770); err != nil {
 			t.Fatal(err)
 		}
 		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.fix, "chmod 700") {
@@ -73,7 +73,10 @@ func TestCheckMessageStore(t *testing.T) {
 	})
 	t.Run("a symlink fails", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
-		if err := os.Symlink(t.TempDir(), st.MsgStore()); err != nil {
+		if err := os.MkdirAll(st.ChatDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), st.ChatStore()); err != nil {
 			t.Fatal(err)
 		}
 		if r := checkMessageStore(app, st); r.ok {

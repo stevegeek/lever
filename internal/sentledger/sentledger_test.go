@@ -425,3 +425,36 @@ func TestWebKindHasItsOwnFile(t *testing.T) {
 		t.Fatalf("after reopen: %+v %v %v", got, ok, err)
 	}
 }
+
+// A send that delivers a room post records the post's message id, room,
+// addressees and contact mark, read back after a restart; a malformed post
+// is refused and writes nothing.
+func TestPostRoundTrip(t *testing.T) {
+	l := open(t)
+	id, _ := NewID()
+	post := &Post{MsgID: "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa." + strings.Repeat("ab", 16), Room: "core", To: []string{"scratch"}, Contacts: true}
+	e := Sent{ID: id, Recipient: "scratch", Slug: "scratch", Kind: KindManager, Body: "x", Before: t0, Post: post}
+	if err := l.Begin(e); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(l.Dir(), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := again.ByRef("scratch", id)
+	if err != nil || !ok || got.Post == nil || got.Post.MsgID != post.MsgID || got.Post.Room != "core" || !got.Post.Contacts || len(got.Post.To) != 1 {
+		t.Fatalf("read back %+v %v %v", got.Post, ok, err)
+	}
+	for name, bad := range map[string]*Post{
+		"a bad message id":    {MsgID: "nope", Room: "core"},
+		"no room":             {MsgID: post.MsgID},
+		"a control character": {MsgID: post.MsgID, Room: "co\x1bre"},
+		"an empty handle":     {MsgID: post.MsgID, Room: "core", To: []string{""}},
+		"over 64 addressees":  {MsgID: post.MsgID, Room: "core", To: make([]string, 65)},
+	} {
+		id, _ := NewID()
+		if err := l.Begin(Sent{ID: id, Recipient: "scratch", Kind: KindManager, Body: "x", Before: t0, Post: bad}); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

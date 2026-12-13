@@ -49,7 +49,7 @@ A starting point for the jail VM's `memory`:
 | Each further worker | + 1 GiB, more for heavy workloads |
 
 `memory` below 2 GiB is refused. CPU matters less than memory: agents mostly wait on the model.
-Their bursts are builds and tests; scion limits each container to 2 CPUs unless you set
+Their bursts are builds and tests; Lever limits each container to 2 CPUs unless you set
 `resources.cpu`. A CPU limit only slows a busy container and never stops a job, so on a host that
 runs nothing else you can give the VM all of the host's threads (`cpus`) and set `cpu: none` on
 each agent: they then share every vCPU, and only `resources.memory` stays a hard limit.
@@ -133,9 +133,8 @@ the manager's limit, since its QEMU runs inside the manager's container. Limit t
 you can (`GOMEMLIMIT`, a build's parallelism), so that one build does not take the manager with
 it.
 
-The limits are set when the manager is created: a change reaches it at the next
-`lever up --fresh --keep-conversation` (it backs the conversation up and resumes the new manager
-on it).
+A change to the limits reaches the manager at its next start: `lever stop && lever up` applies
+it, on the same conversation.
 
 A guest panic that reads "Host injected async #PF in kernel mode", or guest tasks stuck in
 `kvm_async_pf_task_wait_schedule`, has another cause: the host swapped the VM's memory out, and no
@@ -179,11 +178,9 @@ What each part does:
   [`guest_profile` row](/reference/config/).
 - **`resources`** caps each agent container (podman `--memory` and `--cpus`). A worker that hits
   its memory limit is killed alone and does not take the manager with it. With zram swap a
-  container may also use up to its limit again in swap first (scion sets no separate swap
-  limit). The limits are set when
-  an agent is created: a change reaches the manager at its next
-  `lever up --fresh --keep-conversation` (it backs the conversation up and resumes the new manager
-  on it) and a worker at its next fresh start.
+  container may also use up to its limit again in swap first (Lever sets no separate swap
+  limit). A change reaches the manager at its next start (`lever stop && lever up`, on the same
+  conversation), and a worker at its next fresh start.
 - **`broker.max_running_workers`** makes the broker refuse a worker start, resume, recycle or wake
   past the cap with a message the manager can act on (suspend or stop a worker first), instead of letting
   the VM run out of memory.

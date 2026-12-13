@@ -41,8 +41,8 @@ path, and the broker will then mount it (see [§9](/security-model/validation/))
 code that drives it.** Constrain the runtime's filesystem and network view, and it can ask for
 anything it likes; it cannot exceed what the environment physically permits. This is why **no
 fork of Scion is needed** for containment. It is enforced by the jail around it. The same jail
-bounds Lever's own runtime, which starts the workers and spawned agents in the jail's rootless
-podman; Scion now starts only the manager.
+bounds Lever's own runtime, which starts every agent, the manager included, in the jail's
+rootless podman. Scion starts no agent from 2.0; its hub still serves web identity.
 
 > This concerns the **host-containment** boundary (host filesystem, credentials, and LAN). A
 > separate, finer boundary — confining each *worker* to its own subtree so siblings cannot read
@@ -61,23 +61,28 @@ podman; Scion now starts only the manager.
 | arbitrary host path bind-mount | accepted by the runtime (hub does no path validation) | bounded to the project tree |
 | host LAN / business network | full reach via host networking | **unreachable** (OrbStack routing; firewall to back it) |
 | host loopback (local tools) | n/a | only allowlisted `host:port`s; rest dropped |
-| real LLM credential in every container | ambient, shared, long-lived OAuth token in every agent | **api-key mode:** no real key in any container, only a CN-bound, short-lived `capability(llm)` token; the broker injects the Console key host-side ([§6.1](/security-model/credentials/)). **Subscription mode:** the token reaches a worker through a 0600 env file that is removed right after the start, never a command line ([§6](/security-model/credentials/)) |
+| real LLM credential in every container | ambient, shared, long-lived OAuth token in every agent | **api-key mode:** no real key in any container, only a CN-bound, short-lived `capability(llm)` token; the broker injects the Console key host-side ([§6.1](/security-model/credentials/)). **Subscription mode:** the token reaches each agent, the manager included, through a 0600 env file that is removed right after the create, never a command line or a hub secret ([§6](/security-model/credentials/)) |
 | exfiltration of in-tree data | n/a | **not bounded** in subscription mode; narrowed (not eliminated) under api-key closed egress, see [§8](/security-model/compromise/) |
 
 **Result:** an injected manager or worker can reach neither host secrets nor the LAN; its blast
 radius is the project subtree it was given, *plus* whatever it can send over allowed internet
 egress ([§8](/security-model/compromise/)).
 
-**The agent records are host records.** What each worker and spawned agent is (its image,
-workspace, mounts, limits, model and auth mode, fixed at create) and what it reported are kept on
-the host, in the state directory, outside every mount: `runtime/agents.json` and the event log
-`runtime/events.jsonl`, both 0600. An agent can write neither. A state directory inside the tree
-would let the manager rewrite them, so Lever then turns workers and spawned agents off and every
-worker verb says so. That layout also has no operator socket, so the web chat reads every agent's
-state as unknown.
+**The agent records are host records.** What each agent is, the manager included (its image,
+workspace, mounts, limits, model and auth mode), and what it reported are kept on the host, in the
+state directory, outside every mount: `runtime/agents.json` and the event log
+`runtime/events.jsonl`, both 0600. An agent can write neither. A worker's record is fixed at create;
+the manager's follows the config at each `lever up` or `lever apply` start, and the broker never
+writes its shape. A state directory inside the tree would let the manager rewrite them, so Lever
+then runs no agent at all: `lever up`, `lever apply` and the broker refuse to start the manager and
+say to keep `lever.yaml` outside the tree. That layout also has no operator socket, so the web chat reads every
+agent's state as unknown.
 
 ## Messages: who may write to whom, and what proves it
 
+- **The broker is the only route.** No agent holds a hub token or can reach the hub, and the hub
+  holds no agent record, so nothing carries a message around the broker. Rooms are the whole
+  boundary for messages ([§4](/security-model/worker-isolation/)).
 - **Membership comes only from host config.** Two parties (agents, or an agent and a login) may
   message each other only if one room holds both. Rooms are computed from `lever.yaml` and the
   broker's own record of each spawned agent; nothing an agent or a web request says can make a room

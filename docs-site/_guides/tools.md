@@ -38,15 +38,16 @@ container. Its tools are not broker tools and take no `_capability` argument: `r
 `share_file`, the `directive_*` tools and `report_status` act for the calling agent only. The
 broker takes the agent from its mTLS certificate, never from the arguments.
 
-`report_status` is how a worker or spawned agent tells lever what it is doing. `status` is
+`report_status` is how an agent, the manager included, tells lever what it is doing. `status` is
 `task_completed`, `ask_user`, `blocked` or `idle`; `message` is optional, one line of at most
 1024 bytes. The broker stores the status as the agent's activity (`completed`,
 `waiting_for_input`, `blocked`, `idle`), and logs each change as an event (`COMPLETED`,
 `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`) that `lever-manager msg list` and `lever worker watch`
 show, the message marked `worker-reported:`. Lever's hooks report the start and end of each turn
 on their own. A status is a hint: it grants nothing, and only display and `idle_suspend` read it.
-The broker takes at most 60 reports a minute from one agent. The manager's reports are accepted
-and ignored.
+The broker takes at most 60 reports a minute from one agent. The manager reports the same way:
+its status updates its record and its events go to the broker's event log, where its own
+`lever-manager msg list` reads them. `sciontool status` no longer works in any agent.
 
 ## The tools
 

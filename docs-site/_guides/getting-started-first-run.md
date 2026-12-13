@@ -72,10 +72,8 @@ You'll see a `backend: <profile summary>` line, then the ordered plan:
   config-registry
   scion-server
   hub-identity            /…/hello-worker/workspace
-  credential              ~/.scion/oauth-token
   register-project        /…/hello-worker/workspace
   migrate-agents
-  agent-template          /…/hello-worker/workspace
   mint-manager-bootstrap  /…/hello-worker/workspace
   start-manager           hello-worker
 ```
@@ -86,14 +84,17 @@ You'll see a `backend: <profile summary>` line, then the ordered plan:
 `scion-server` starts the jail's hub with `--dev-auth=false`, in scion's proxy auth mode: it trusts
 only assertions lever signs with a key held on the host. `hub-identity` then signs in as lever's
 hub admin and controller, registers the instance's project, and has the controller mint the
-controller PAT that drives every later scion verb (see
-[security model §4.2](/security-model/worker-isolation/)). `credential`
-(present because this example sets `credential_file`) stages the manager's Claude OAuth token.
-`register-project` is the one `scion init`/`hub link` for the whole instance; the manager is the
-agent inside it (workers run on Lever's own runtime), and the step also strips scion's default shared scratchpad and writes
+controller PAT (see [security model §4.2](/security-model/worker-isolation/)). The hub serves
+web identity only: it holds no agent record. `register-project` is the one `scion init`/`hub link`
+for the whole instance; the step also strips scion's default shared scratchpad and writes
 the project's agent-role ceiling (see [security model §4.4](/security-model/worker-isolation/)).
-`migrate-agents` moves any worker or spawned agent an older Lever left on scion to Lever's own
-runtime, once; on a new instance it has nothing to do. Workers are not started here; the manager dispatches them on demand
+`migrate-agents` moves any agent an older Lever left on scion, the manager included, to Lever's
+own runtime, once; on a new instance it has nothing to do. `mint-manager-bootstrap` stages the
+manager's one-time enrolment ticket in its start directory in the guest, outside the tree.
+`start-manager` creates the manager as a podman container Lever starts itself, with
+`lever-agent init` as its first process. Because this example sets `credential_file`, the
+manager's Claude OAuth token is read from it at each start and passed in through an env file
+that is removed right after. Workers are not started here; the manager dispatches them on demand
 (step 6).
 
 ## 4. Scaffold the operator skills (`lever init`)
@@ -151,7 +152,7 @@ Notes:
 - **`worker` is the worker's configured name**, not a path. The command is a
   thin client of the capability broker: the broker authenticates the manager, validates the name
   against the config, and starts the worker host-side (with operator identity) — as a podman
-  container Lever starts itself (the manager alone runs on scion), mounted at its own
+  container Lever starts itself, like the manager, mounted at its own
   `workers/worker/` subdir rather than the manager's whole tree.
 - There is no `--image` flag: the broker resolves the worker's image from the config
   (`workers[].image`, else the manager image).

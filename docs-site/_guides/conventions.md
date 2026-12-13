@@ -13,17 +13,17 @@ Two conventions are framework-relevant: **workers** and the **task ↔ agent inv
 
 ## Workers (framework-relevant)
 
-A **worker** is a Scion agent bound to a subdirectory of the instance's tree (`workers/<name>/`), in
-the one Scion project the manager and every worker run in. The worker's subdirectory is a plain,
+A **worker** is an agent bound to a subdirectory of the instance's tree (`workers/<name>/`), in
+the one instance the manager and every worker run in. The worker's subdirectory is a plain,
 non-git directory; any git repositories live *inside* it. This keeps the runtime's project model
-simple (one instance, one Scion project, in-place subdirectory workspaces) and lets a worker's
+simple (one instance, one tree, in-place subdirectory workspaces) and lets a worker's
 directory hold one or several repos. Workers are how the manager hands isolated, bounded work to
 agents.
 
 ## Task ↔ agent invariant (framework-relevant)
 
 When the manager dispatches work to a worker, record it as a tracked task in your instance. The core
-relays Scion's agent events verbatim; correlating an event back to your task is an instance
+relays the agents' events verbatim; correlating an event back to your task is an instance
 convention (e.g. have the agent echo a task id in its messages), not something the core tracks. The
 live agent stream tells you *how it's going*; your task records remain the authority on *what* and
 *whether done*. (See [architecture.md §4](/architecture/) for the dispatch model.)

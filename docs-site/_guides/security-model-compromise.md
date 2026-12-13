@@ -24,11 +24,14 @@ not.
   elsewhere, and `lever revoke <agent>` cuts it off at use time (see [capabilities](/capabilities/)).
 - Other agents' trees and tokens are not reachable — cross-agent authority goes through the broker,
   default-deny.
-- A worker or spawned agent holds no hub credential ([§4.2](/security-model/worker-isolation/)).
-  It cannot message another agent or a person around the broker, and it cannot start, stop or
-  reconfigure any agent, itself included, through the hub. Nothing but Lever starts it.
+- No agent, the manager included, holds a hub credential or can reach the hub
+  ([§4.2, §4.3](/security-model/worker-isolation/)). It cannot message another agent or a person
+  around the broker, and it cannot start, stop or reconfigure any agent, itself included, through
+  the hub. Nothing but Lever starts an agent.
 - It cannot change what its container is. Its image, workspace, mounts, limits, model and auth
-  mode are fixed in its record on the host at create, outside every mount; each start runs the
+  mode are kept in its record on the host, outside every mount. A worker's record is fixed at
+  create. The manager's follows the config at each `lever up` or `lever apply` start; the broker
+  never writes it ([§5](/security-model/config-trust/)). Each start runs the
   record's image with `--pull=never` and checks the container's live mounts from the guest kernel,
   removing a container whose mounts differ ([§4.1](/security-model/worker-isolation/)).
 - It cannot set its phase, and what it reports about itself is bounded. Its status reports name
@@ -46,9 +49,6 @@ not.
   reaches a login only through `share_file`, to a login that may message that agent, and is
   downloaded only from a host-side copy that still matches its recorded sha256. See
   [remote access](/remote-access/#the-chat-page) and [files in the chat](/remote-access/#files-in-the-chat).
-- The manager still holds its own hub token until it leaves scion, so it can run `scion message`
-  around the broker. That reaches no person (no page reads hub chat), and reaches another agent
-  with no ref, so it verifies as nothing.
 
 **What it can do, and you must assume it did:**
 
@@ -61,10 +61,6 @@ not.
   in subscription mode treat the projected OAuth token as exposed.
 - **Exfiltrate in-tree data over its allowed egress.** See §8 — this is not bounded in
   subscription mode, and only narrowed (not eliminated) in api-key mode.
-- **Reach the hub on the jail loopback, with no token.** The guest's podman drop-in maps the
-  jail's loopback into every container for the manager's sake, so a worker can open a connection
-  to the hub and to anything else bound there; it gets only what those answer an unauthenticated
-  caller ([§4.3.1](/security-model/worker-isolation/)).
 - **Put text in front of the operator.** Its tmux pane is its own. `lever attach NAME` carries its
   terminal bytes to the operator's terminal. The web chat's recent-activity view, for operator
   logins only, captures the pane through the broker's host-only operator socket: one fixed
@@ -110,9 +106,8 @@ manager's broker ticket, which is only hashed.
     authorize on the token alone if Claude Code presented no client cert. The shipped code does the
     opposite, `ca.RequireAgent` runs first and returns 403 with no cert, so the `capability(llm)`
     token is always CN-bound; there is no non-bound path.
-- **Containing runtime authority inside the jail.** The architecture depends on the Scion broker
-  (for the manager) and Lever's own runtime (for workers and spawned agents) driving the container
-  runtime. Any agent that holds the rootless podman socket directly can launch
+- **Containing runtime authority inside the jail.** The architecture depends on Lever's own
+  runtime driving the container runtime for every agent, the manager included. Any agent that holds the rootless podman socket directly can launch
   arbitrary (including `--privileged`) containers *within the jail*. (No agent, manager included,
   holds Scion hub authority itself, that lives host-side only, gated by the controller PAT, [§4.2](/security-model/worker-isolation/),
   so an agent driving the hub to launch containers is not a route here.) Containment of direct

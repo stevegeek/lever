@@ -24,7 +24,7 @@ The walkthrough is split across three pages; step numbers are continuous:
 ```
 your machine
 └── OrbStack isolated machine  "lever-hello-worker"   (the jail)
-    ├── rootless podman + scion hub (loopback)
+    ├── rootless podman + scion hub (web identity only)
     ├── manager container        ← edits your tree in place, dispatches workers
     └── worker container         ← runs the dispatched task
 ```

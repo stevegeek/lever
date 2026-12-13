@@ -7,8 +7,8 @@ nav_order: 5.8
 None of lever's existing operator channels work away from the host: `lever attach`, `lever msg
 send`, and `lever directive send` all shell into the jail or use a local UDS. `lever remote`
 closes that gap with a small host-side reverse proxy on your Tailscale tailnet. It serves lever's
-own [chat page](#the-chat-page), whose messages the broker keeps, and the Scion hub's web UI (agent
-details, an xterm.js terminal), injecting credentials so the phone never has to hold one. Tailscale is the default front; any other
+own [chat page](#the-chat-page), whose messages the broker keeps, and the Scion hub's web UI (its
+console pages), injecting credentials so the phone never has to hold one. Tailscale is the default front; any other
 authenticating HTTPS front that sets a verified identity header works too (see
 [non-Tailscale fronts](#non-tailscale-fronts), with exe.dev as the worked example).
 
@@ -328,11 +328,15 @@ decide:
   into agents through the hub), artifacts (`/api/v1/artifacts*`, with its unauthenticated
   `shared/` and `view/` links) and chat thread groups (`/api/v1/thread-groups*`), and every write
   to `/api/v1/admin/experiments`, which switches them on. These experiments are off, and lever
-  keeps them off (see [worker isolation](/security-model-worker-isolation/)), conduit apart when
-  the host operator opts into [`lever ssh`](/ssh/); the proxy refuses them in any case, so no web
-  login opens a tunnel or an SSH session. Reading `/api/v1/admin/experiments` stays admin-only at the hub. The
+  keeps them off (see [worker isolation](/security-model-worker-isolation/)); the proxy refuses
+  them in any case, so no web login opens a tunnel or an SSH session. Reading `/api/v1/admin/experiments` stays admin-only at the hub. The
   federation token route (`POST /api/v1/auth/federation-token`) is refused with every other
   credential route under `/api/v1/auth/`.
+- Every agent write on the hub: any method but `GET` and `HEAD` on `/api/v1/agents*` and on a
+  project's `agents` routes (also under `/api/v1/groves/`). From 2.0 the hub holds no agent record,
+  and no login can make it create or start one.
+- Every request to an agent's terminal (`pty`), `exec`, `workspace` or `ports` route, and the
+  hub's admin agents view (`/api/v1/admin/agents`): the hub must reach into no agent's container.
 - An agent's `ports/tunnel` (the agent side's own socket) and `delegations` (they hand the
   signed-in user's authority to an agent) under `/api/v1/agents/<id>/`, and the test-identity
   routes (`/api/v1/test-identit*`, `/auth/test-identity*`), which mint credentials or sessions.
@@ -658,11 +662,10 @@ persisted host-side only, `.lever-state/remote.pat`, mode `0600`, and **differen
 controller PAT the broker itself uses. It reads and nothing else: it is the controller's token, so
 anything sent with it would carry lever's sender label.
 
-**The proxy uses it for one read.** Every request from the browser rides your hub session (see
-[how the browser is logged in](#how-the-browser-is-logged-in)). The proxy sends the remote PAT only
-on its own read-only `GET`s of the project's agent list, which the [chat page](#the-chat-page)'s
-agent list and the [contact fence](#contacts-chat-only-logins)'s name resolution share. The token
-never enters the jail.
+**The proxy does not send it.** Every request from the browser rides your hub session (see
+[how the browser is logged in](#how-the-browser-is-logged-in)). The [chat page](#the-chat-page)'s
+agent list and the [contact fence](#contacts-chat-only-logins)'s name resolution read agent states
+from the broker's host-only operator socket, not the hub. The token never enters the jail.
 
 **Minted by the controller, while agents run.** The token is minted by lever's controller hub user
 (`lever-controller@lever.local`), the same identity that mints the controller PAT, with a
@@ -888,7 +891,7 @@ post you sent shows one of three marks:
 
 - **pending**: recorded, not yet in the pane. Pending for more than 2 minutes shows "delivery not
   confirmed".
-- **ok**: in the pane (or held for the agent by the hub).
+- **ok**: in the pane.
 - **failed**: shows "not delivered". The post stays in the chat; send it again if it still
   matters. The delivery queue is in memory, so when the broker starts it marks failed every post
   an earlier broker left pending; sending one of them again with the same key answers with its
@@ -900,10 +903,17 @@ cannot store the post twice.
 
 ### History from the hub
 
-Each time `lever remote serve` starts, it copies chats the hub still holds into the store, in the
-background, once per chat. For each login and each agent it may message, it reads that login's
-direct chat with the agent's current hub record, with the login's own hub session, and sends the
-rows to the broker, which writes `imported.jsonl` once. A chat already imported is not read again.
+**In 2.0 this import finds nothing to import.** It reads each chat through the agent's current
+hub record, and from 2.0 no agent has one: the upgrade moves every agent, the manager included,
+off scion and deletes its hub record. Chats from before 2.0 that were not imported yet stay in the
+hub's database; this release does not import them. A later release imports them once, during the
+upgrade. Chats imported under an earlier release stay in the store.
+
+How the import works: each time `lever remote serve` starts, it copies chats the hub still holds
+into the store, in the background, once per chat. For each login and each agent it may message, it
+reads that login's direct chat with the agent's current hub record, with the login's own hub
+session, and sends the rows to the broker, which writes `imported.jsonl` once. A chat already
+imported is not read again.
 
 - **Limits.** The newest 2,000 rows or 4 MiB per chat. A row from anyone but the login or the
   agent, or with text the store refuses, is skipped.
@@ -923,9 +933,9 @@ is given and nothing else.
 
 - **An operator** sees the manager and every configured worker, and may message each one that is
   not sealed.
-  The page also has two links: **Terminal** (per agent, the `>_` icon) opens the hub web UI's terminal for that
-  agent, for the times you need Claude Code itself; **Console** opens the hub's full web UI,
-  which stays at its own paths (`/agents`, `/chat`, ...). Only `/` leads to the chat page. The
+  The page has a **Console** link, which opens the hub's full web UI at its own paths (`/agents`,
+  `/chat`, ...). It has no Terminal link: no agent, the manager included, has a web terminal yet.
+  For Claude Code itself, run `lever attach NAME` on the host. Only `/` leads to the chat page. The
   manager's chat has a **New conversation** button (the speech bubble with a plus)
   ([below](#a-new-conversation-for-the-manager)), and every chat a **Recent activity** button
   (the pulse line) that shows the last lines of the agent's terminal
@@ -1043,8 +1053,8 @@ answer; `remote-new-conversation-status` for each read of the run's state).
 
 ### Recent activity
 
-On a phone the hub's terminal view does not scroll back, so the chip's "working" says little about
-what the agent is doing. An operator's chat has a **Recent activity** button (the pulse line,
+No agent has a web terminal yet, so the chip's "working" says little about what the agent is
+doing. An operator's chat has a **Recent activity** button (the pulse line,
 beside Files). It opens a panel under the header with the last lines of the agent's Claude Code
 pane as plain text, at most about half the screen tall, scrolled to the newest line; the text
 wraps to the screen and scrolls in its own box. **Read again** reads it once more. Nothing is read
@@ -1116,7 +1126,7 @@ operator socket, at most every 3 seconds. Adding the first template restarts the
   template NAME". An agent that is still spawning, being destroyed, or whose template left the
   config is not listed. A contact's lists never include a spawned agent, and the broker refuses a
   contact's wake of one.
-- **What works.** Chat, wake, Terminal, Recent activity and notifications, as for a worker. The
+- **What works.** Chat, wake, Recent activity and notifications, as for a worker. The
   file exchange is not offered for spawned agents yet: the page hides it, and the proxy refuses it.
 - **When the broker does not answer**, the last list is kept for 30 seconds, then spawned agents
   drop out of the page until it answers again. Configured agents are never affected.
@@ -1135,7 +1145,7 @@ operator socket, at most every 3 seconds. Adding the first template restarts the
 
 - **The same session.** A post goes into the agent's one session, the one `lever up` attaches
   your terminal to for the manager. The page shows your posts and what the agent sends you with
-  `chat_send`. It does not show tool calls or the agent's other output; the terminal and Recent
+  `chat_send`. It does not show tool calls or the agent's other output; `lever attach` and Recent
   activity do.
 - **Lever's message path.** The page posts to the proxy's `/lever/api/` chat routes, and the proxy
   passes them to the broker with your verified login. The broker decides who may read and post
@@ -1473,8 +1483,8 @@ covers it.
   a contact this is enforced: the contact fence keeps it to the chat page, so it has no other
   way to the files. For an operator entry, `files: false` only hides lever's chat-page file
   feature (its own file routes, the operator view's files, being a share target); it is not
-  access control, because an operator has the whole hub (the workspace file API, WebDAV, the
-  terminal) and can reach every file in the tree there. Each
+  access control, because an operator has the whole hub (the workspace file API, WebDAV) and can
+  reach every file in the tree there. Each
   change restarts the proxy (and, for shares or a login, the broker) at the next `lever apply`;
   a direction change also rewrites the skills, so run `lever init` first; contacts can then neither post nor upload to an agent until it starts a fresh session (`lever up --fresh` for the manager, purge and start for a worker).
 - **Where files live.** In the agent's own workspace, under `.lever-files/`: `in/<key>/` holds

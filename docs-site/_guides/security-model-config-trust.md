@@ -72,8 +72,9 @@ closes that for the directories it names:
   that overlaps an entry is rejected at config load.
 - Every entry must be a real directory reached through no symlink, and no symlink inside an entry
   may point outside it (code loaded through such a link would read agent-writable content). apply
-  checks this before it acts on the manager record and again right before the create, after a
-  `--fresh` delete has removed the old manager.
+  checks this before every create and resume of the manager, and again right before the create,
+  after a `--fresh` delete has removed the old manager. A path that fails makes `lever up` fail,
+  naming it.
 - Comparisons fold case: on a case-insensitive host (APFS by default) `Assistant/tools` and
   `assistant/tools` are one directory. Inside the container, a case alias of a protected path
   (`TOOLS`, `kb/TOOLS`) reaches the same mounted directory: writes are refused and a rename answers
@@ -85,10 +86,10 @@ closes that for the directories it names:
   re-checks a worker's path on every resume and healer bounce too, because the runtime resolves the
   bind source again on each container start.
 - **Edit protected directories in place; never replace the directory.** The read-only mount is
-  bound to the directory that existed at the manager's create. If the host replaces it (`rm -rf` and
+  bound to the directory that existed at the manager's last start. If the host replaces it (`rm -rf` and
   recreate, a rename-based deploy, a `git checkout` that removes and re-adds it), podman still lists
   the read-only mount but it covers the old directory, and a write from the manager lands in the new
-  one (verified on OrbStack). The protection is gone until the next fresh create. Lima on a Linux
+  one (verified on OrbStack). The protection is gone until the manager's next start. Lima on a Linux
   host (QEMU, 9p) behaved differently in `make test-lima-e2e`: its 9p tree mount reaches a
   directory by its path, so after a rename-based replace of an entry, and after an entry's parent
   was removed and recreated with the entry, a container with the manager's mounts read the new
@@ -99,20 +100,19 @@ closes that for the directories it names:
   and fail or warn when a mount covers another directory than the host has there now; a check that
   cannot run is reported as unconfirmed, never as protected. The same holds for a worker dir (or an
   entry's parent) recreated on the host: the manager's pin stays on the old directory. It is
-  reported, but only a fresh create fixes it. Never recreate those on the host.
-- **A resume mounts what the path names at that moment.** The runtime resolves each mount source
-  again, following symbolic links, when a resume recreates the manager's container. `lever apply`
-  checks the host tree before the resume and refuses a path that is gone or goes through a link,
-  but an agent that can write a mounted directory's parent could swap it for a link in between.
-  So right after the resume `lever apply` reads back from the guest where every tree mount comes
-  from (the kernel's mount table: the parent mount's file system, at the same path) and suspends
-  the manager, failing the bring-up, when one comes from elsewhere, is missing at its place (the
-  runtime resolves the destination in the same tree, so a link moves the mount point too) or is
-  read-write where it should be read-only. That check comes after the
-  container start: until it runs, the manager may hold the wrong mount. Every resume of the
-  manager runs both checks: `lever apply`'s, `lever up`'s own (also after a VM restart),
-  `lever conversation restore`'s (and the resume after a failed restore or backup), and the
-  broker's re-enrol bounce, which refuses to resume the manager when it cannot run them.
+  reported, and the manager's next start (`lever stop`, then `lever up`) fixes it. Never recreate
+  those on the host.
+- **Each start mounts what the path names at that moment.** Podman resolves each mount source
+  again, following symbolic links, at every start of the manager's container. Three checks guard
+  it. On the host, `lever apply` refuses a path that is gone or goes through a link before every
+  create and resume. In the guest, Lever's runtime resolves each read_only entry and pin in the
+  tree and refuses the start unless it is exactly the planned path. After `podman create` and
+  before the container runs anything, the runtime reads where every mount comes from (the guest
+  kernel's mount table: the tree's own mount, at the same path) and removes the container, failing
+  the start, when one comes from elsewhere, is missing at its place or is read-write where it
+  should be read-only; a check that cannot run fails the start the same way. Every start of the
+  manager runs all three: `lever up`, `lever apply`, `lever conversation restore` and `new`, and
+  the broker's re-enrol bounce.
 - The hard-link refusal also catches a pnpm `node_modules` (hard-linked from its store) and the
   objects of a `git clone --local`; keep such things out of protected directories.
 
@@ -121,13 +121,13 @@ closes that for the directories it names:
 that reaches out of the entry, a `Gemfile`, `.bundle/config`, `package.json` or lockfile kept beside
 (not inside) it, the tree's `.git` (hooks, `core.fsmonitor` and other config run code when **you** run
 `git` there), `mise`/`asdf`/`direnv` files a shell picks up on `cd`. Move such files inside an entry,
-or do not trust them. **Create-time only:** scion keeps a record's mounts for life, so the mounts reach
-a manager created after the setting; `lever up --fresh` recreates an existing one (it backs the
-manager's conversation up and starts a new one; `--keep-conversation` carries it over). `lever apply` warns, and `lever doctor`'s *manager
-read-only paths* row fails, when the running manager lacks a mount. The same holds the other way:
-removing an entry leaves it mounted read-only until a fresh create, and its directory must stay until
-then (a resume of a record whose mounted directory is gone fails; apply refuses it up front and names
-the directory).
+or do not trust them. **Applied at the next start:** `lever up` and `lever apply` write the config
+into the manager's record before each create or resume, so a change reaches the manager at its next
+start (`lever stop`, then `lever up`), on the same conversation; no `--fresh` is needed. A running
+manager is never changed: `lever apply` warns, and `lever doctor`'s *manager read-only paths* row
+fails, while the running manager lacks a mount. Removing an entry likewise takes effect at the next
+start. The broker resumes the record as stored and never writes its shape, since its copy of the
+config may be older than the file.
 
 ### 5.2 No walk-up discovery (no planted-parent config)
 
@@ -144,7 +144,7 @@ trusted. Run `lever` from the instance root, or pass an explicit (trusted) path.
 | `name`, worker `name` | `^[a-z0-9][a-z0-9-]{0,62}$` (it becomes the jail machine name and a shell token). |
 | `tree` | confined relative subdir (not `.`/absolute/`..`); also rejected if it is itself a git repository (an ancestor `.git` is allowed), see [§4.1](/security-model/worker-isolation/). |
 | `manager.prompt_file` | confined relative path under the root (no `..`, not absolute), and rejected if it resolves inside the mounted `tree`. |
-| `manager.instructions_file`, `workers[].instructions_file` | confined relative path under the root, like `prompt_file`, and — like it — rejected if it resolves inside the mounted `tree`. The contents become the agent's standing user-level `~/.claude/CLAUDE.md`; scion re-projects its staged copy on every container start, so an agent that rewrites the managed block gets the host's text back. |
+| `manager.instructions_file`, `workers[].instructions_file` | confined relative path under the root, like `prompt_file`, and — like it — rejected if it resolves inside the mounted `tree`. The contents become the agent's standing user-level `~/.claude/CLAUDE.md`: they travel in the start file at every container start, and `lever-agent init` writes them into Lever's managed block, so an agent that rewrites the managed block gets the host's text back. |
 | `manager.image_tar`, `workers[].image_tar` | confined relative path under the root, like `prompt_file`, and — like it — rejected if it resolves inside the mounted `tree`: the archive is the code the agent runs, so an agent must not be able to author the next bring-up's image. Needs a tag-bearing `image` (a digest pin cannot be matched against a tar's tags), the archive must carry that tag (a mismatch is a named error before a byte is streamed), and one image ref may come from only one archive. |
 | `manager.read_only` | each entry a clean ASCII relative path inside `tree` (no `..`, `./`, trailing slash, `.`, `$`, `~`, `:`, `,`); no duplicates or nested entries (case-folded); no worker `dir` equal to, containing or inside an entry; no component `.scion` (case-folded); at bring-up, every entry a real directory reached through no symlink, with no symlink inside it pointing out or failing to resolve and no hard-linked file, and every worker dir reached through no symlink (§5.1.1 above). While `read_only` is set, every worker `dir` is held to the same character and ASCII rules, because it becomes a pin. |
 | `shared_folders` | each `path` held to the `manager.read_only` path rules; folders disjoint from each other, from every `manager.read_only` entry and from every worker `dir`, and no component `.lever`, `.lever-state`, `.lever-files` or `.scion` (case-folded); unique mount names (`^[a-z0-9][a-z0-9._-]{0,62}$`); every writer and reader a declared agent, `"*"` only alone in `readers`, nobody in both lists; `remote.labels_file` not in a folder a worker writes; when the manager is started or resumed, each folder a real directory reached through no symlink, and right before it is created, no file in a folder with a hard link outside it; before every worker start or resume, the folder reached through no symlink and the manager holding its pins ([§4.5](/security-model/worker-isolation/#45-opt-in-shared-folders)). |
@@ -169,7 +169,10 @@ can make such a mount. When the walk
 fails, the path counts as inside: config load refuses it and names the error, and a state
 directory that counts as inside turns off everything lever would keep there for agents not to
 reach (the ledgers, conversation backups, workers' named sessions, push and voice models), with
-doctor naming the error.
+doctor naming the error. Such a state directory also runs no agent at all: the agent records would be
+manager-writable there, so `lever up`, `lever apply` and the broker refuse to start the manager, and
+the broker answers every agent verb with an error saying so. Keep `lever.yaml` (and so its
+`.lever-state` directory) outside the tree.
 
 **A worker's named sessions are kept where it cannot reach them.** `lever worker session switch`
 leaves only the active session's transcripts in the worker's home and keeps every other session in
@@ -180,8 +183,7 @@ continue. What a switch installs is lever's own saved copy, unpacked as plain fi
 prompt history included), so a session's stored record can only have changed while that session
 was the active one. This separates the conversations' records, not the worker: what the worker
 keeps across sessions (its workspace, its `~/.claude` settings, hooks, `CLAUDE.md`, commands and
-skills, `~/.claude.json`, the hub's history of messages sent to it, which its own hub token can
-list, and lever's message queue for it) is shared by all of them, so a hook or instruction one
+skills, `~/.claude.json`, and lever's message queue for it) is shared by all of them, so a hook or instruction one
 conversation leads it to plant runs in the others, and one session can read what readers of
 another sent it. A switch that cannot save the session it leaves fails closed: the worker stays
 suspended, never put back on it. Give a worker that serves untrusted readers nothing worth taking, as for any worker.
@@ -218,8 +220,7 @@ fails at apply with an explanatory error.
 ### 5.4 The manager holds no worker-dispatch authority
 
 Worker lifecycle is owned by the host-side capability broker, not the in-jail manager, and the
-broker itself is the only holder of the controller PAT ([§4.2](/security-model/worker-isolation/)) — the manager has no Scion hub
-credential of its own, in-jail or otherwise. The manager's `agent start/stop/suspend/resume`
+manager has no Scion hub credential, in-jail or otherwise ([§4.2](/security-model/worker-isolation/)). The manager's `agent start/stop/suspend/resume`
 commands (and `agent recycle`) are thin mTLS clients of the broker's `/worker/*` endpoints. Each request is authenticated
 by the manager's certificate CN and authorized against the config: only a worker **declared in the
 config** can be dispatched, and the manager passes a worker **name**, never a filesystem path — the

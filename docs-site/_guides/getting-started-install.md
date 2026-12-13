@@ -68,24 +68,22 @@ binary's own hash: `0.31.0 (bin 3f2a…)`. A `go install …@vX.Y.Z` build shows
 make lever-image
 ```
 
-This cross-compiles the in-jail binaries into `image/lever-claude/`, syncs the pre-start hook, and
-runs `docker build` to produce `lever.local/lever-claude:<arch>`. No registry called `lever.local`
-exists: `lever apply` loads the image into the jail, so scion runs it with no pull. The dotted name
-is what keeps scion from swapping in the hub's image registry, which an agent can change (see
-[worker isolation](/security-model/worker-isolation/)).
+This cross-compiles the in-jail binaries into `image/lever-claude/`, syncs the tool-shell wrapper,
+and runs `docker build` to produce `lever.local/lever-claude:<arch>`. No registry called
+`lever.local` exists: `lever apply` loads the image into the jail, and Lever runs it with
+`--pull=never` (see [worker isolation](/security-model/worker-isolation/)).
 
 **Claude Code version:** the image bakes Claude Code at an explicit pin (`ARG
 CLAUDE_CODE_VERSION` in the Dockerfile) and disables the in-container auto-updater — agents never
 self-update; upgrades happen by rebuild. To bump: edit the ARG (or pass `--build-arg
 CLAUDE_CODE_VERSION=X.Y.Z`), rebuild the image with `make lever-image LEVER_IMAGE_FORCE=1` (the
 build script refuses to overwrite an existing `lever.local/lever-claude:<arch>` without it),
-`lever apply`, and recreate the manager on the new image with `lever up --fresh` — a record keeps
-the image it was created with, so `lever stop && lever up` resumes the old one. `--fresh` starts a
-new conversation after backing up the old one; add `--keep-conversation` to keep it. Don't rely on the scion
+`lever apply`, and `lever stop && lever up`: the manager starts on the image the config names at
+every start, on the same conversation. Don't rely on the scion
 base image's copy: it installs claude unpinned, so it's whatever was current when that base was
 last rebuilt.
 
-**tmux version:** scion runs each agent's harness in a tmux session, and the scion base installs
+**tmux version:** `lever-agent init` runs each agent's harness in a tmux session, and the scion base installs
 Debian trixie's tmux 3.5a, whose server can crash and take the agent with it (see [tmux server
 crashes](/operations/#tmux-server-crashes)). The image replaces it with a pinned tmux from
 trixie-backports (`ARG TMUX_VERSION` in the Dockerfile, recorded in the `tmux_version` label),
@@ -103,7 +101,7 @@ the in-jail compatibility version in a third, `lever_jail_abi` (a number that ch
 code baked into the image changes). `lever doctor`'s `agent lever version` row compares the jail ABI
 with the host `lever`: equal passes, and a different release is shown for information only; a
 different ABI fails. The fix is to rebuild the image from the host lever's source, `lever apply`,
-then `lever up --fresh`. An image without `lever_jail_abi` (built before that label existed) falls back to
+then `lever stop && lever up`. An image without `lever_jail_abi` (built before that label existed) falls back to
 comparing the release in `lever_version` and fails when it differs. An image with neither label
 (built before the labels existed, or by running `build-lever-image.sh` without
 `LEVER_IMAGE_VERSION`) reads as "not checked".
@@ -137,7 +135,7 @@ golangci-lint and bun, and a lever image built on it is about 5 GB. `make lever-
 base (`node:24-trixie-slim`) with only what scion and lever need in an agent container (sciontool
 and scion, the `scion` user, python3 for scion's Claude provisioner, git, zsh, tzdata, procps and
 nano), then the same lever layer as the full image (Claude Code at its pin, installed once, the
-pinned tmux, lever's binaries, the boot hook and `/etc/claude-code`). It should come to about 1 GB;
+pinned tmux, lever's binaries and `/etc/claude-code`). It should come to about 1 GB;
 `make image-contract` prints the built size.
 
 ```sh
@@ -148,8 +146,8 @@ sciontool and scion are cross-compiled on the host from the scion source the jai
 `SCION_VERSION` to your `scion.version`, or `SCION_SRC=/path/to/scion` to the checkout your
 `scion.source` names (the default is the pin the shipped examples use). The slim base records it
 in a `scion_version` label. Then point `manager.image` (and any worker `image:`) at
-`lever.local/lever-claude-slim`, `lever apply`, and recreate the agents on it with `lever up --fresh
---keep-conversation`. The full image stays the default and nothing changes for an instance that
+`lever.local/lever-claude-slim`, `lever apply`, then `lever stop && lever up` for the manager (it
+keeps its conversation) and a purge or recycle for each worker. The full image stays the default and nothing changes for an instance that
 does not opt in.
 
 What the slim image leaves out, on purpose: `sudo` (the agent has no root in its container, so it
@@ -162,12 +160,13 @@ openssh-client and the network utilities. An agent that needs a toolchain gets i
 lever.local/lever-claude-slim:<arch>`, as below.
 
 **Checking an image: `make image-contract`.** `image/contract/check-image.sh` checks a built image
-against what lever and scion rely on: the entrypoint (`sciontool init --`), the `scion` user (uid
-and gid 1000, its home and shell), the labels doctor reads, sciontool, scion, the pinned tmux,
-python3, git, the terminfo and timezone data, lever's binaries for the right arch, the boot hook,
+against what lever relies on: the `scion` user (uid and gid 1000, its home and shell), the labels
+doctor reads, sciontool, scion, the pinned tmux, python3, git, the terminfo and timezone data,
+lever's binaries for the right arch, that no scion pre-start hook is installed,
 `/etc/claude-code`, Claude Code at the labelled version (read from its `package.json`; it never
-runs `claude`), lever's environment variables and the commands lever's probes use. It then starts
-a tmux session shaped like scion's and checks that `lever-agent claude-ready` writes the marker
+runs `claude`), lever's environment variables and the commands lever's probes use. The image's own
+entrypoint is not checked: Lever starts every agent with `--entrypoint /usr/local/bin/lever-agent`
+and `init`. It then starts a tmux session shaped like an agent's and checks that `lever-agent claude-ready` writes the marker
 lever's manager gate waits for. It runs the image with no network and removes the container.
 
 ```sh
@@ -181,12 +180,12 @@ podman). Run it after every image build; it is the check that the slim image sti
 the full one gives lever.
 
 **Extending the image for your instance.** The generic image is minimal: scion's harness plus
-lever's binaries and boot hook. If your agents need a language toolchain or a project CLI, write an
+lever's binaries. If your agents need a language toolchain or a project CLI, write an
 instance Dockerfile `FROM lever.local/lever-claude:<arch>` that adds it, and point `manager.image` (and any
 worker `image:`) at your tag. If your added layer does root-level work
 under `/home/scion`, end it by re-running `RUN chown -R scion:scion /home/scion` and `USER scion`.
-The jail runs rootless podman, where a root-owned home is unwritable by the agent and silently
-breaks its boot hook. Keep instance-specific tooling in that layer, not in the framework image.
+The jail runs rootless podman, where a root-owned home is unwritable by the agent and breaks
+`lever-agent init`'s boot. Keep instance-specific tooling in that layer, not in the framework image.
 An image built `FROM lever.local/lever-claude:<arch>` inherits its labels (`claude_code_version`,
 `lever_version`, `lever_jail_abi`), so doctor reads them from your tag with no extra step; rebuild
 it after each `make lever-image`. An instance Dockerfile that copies the binaries in itself (`make

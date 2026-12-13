@@ -5,11 +5,12 @@ nav_order: 1
 
 # What Lever is
 
-Lever wraps [Scion](https://github.com/GoogleCloudPlatform/scion), Google's
-experimental container-based orchestrator for LLM coding agents, in a security
-boundary. Scion is the engine: it creates per-agent containers, manages their
-lifecycle, and relays typed messages. Lever is everything you wrap around that
-engine to run it safely on your own machine:
+Lever began as a security boundary around
+[Scion](https://github.com/GoogleCloudPlatform/scion), Google's experimental
+container-based orchestrator for LLM coding agents. Lever now starts every
+agent itself, as a rootless podman container, and relays every message through
+its own broker; Scion's hub stays only for web identity, until a later release
+removes it. Lever is what it takes to run agents safely on your own machine:
 
 - a **jail** that contains the whole stack,
 - a **capability broker** that keeps real credentials out of every container,
@@ -39,7 +40,8 @@ Lever draws a boundary *around* Scion:
 | **Operator→agent instructions** | unauthenticated — any text claiming to be "the operator" | SSH-signed, host-verified [operator directives](/operator-directives/), delivered to agents as pointers, never raw content |
 
 Orchestration itself (starting and attaching agents, the directory-project
-model, messaging) is **Scion**, driven through a thin `lever` wrapper.
+model, messaging) is Lever's own: one agent runtime on rootless podman, and the
+capability broker for every message.
 
 ## Where to go next
 

@@ -156,7 +156,7 @@ could present as another agent's identity.
 | Cross-agent redirection via slug recycling | `{cn, generation}` binding; re-enrolment bumps the generation and invalidates the predecessor's directives (§11.4). |
 | Cross-instance replay | The signed statement carries `instance`; a directive for one instance does not verify against another's `allowed_signers`/state. |
 | Manager→worker authority laundering | Authority does not launder — a directive that must reach a worker is signed for that worker directly; a manager's own message is manager-tier, never operator-tier. |
-| A compromised hub reads a directive id off the wire | Accepted: ids are treated as public. Nothing acted-on ever transits the hub — only the pointer does. |
+| A compromised hub reads a directive id off the wire | Nothing transits the hub from 2.0: the broker delivers the pointer into the agent's pane through Lever's runtime. Ids are treated as public anyway, and nothing acted-on ever travels with the pointer. |
 | Notification flood (spam ids at an agent) | Per-agent rate limiting; the bootstrap carve-out treats a flood of ids as inert, not a work queue. |
 | `directive_check` used as an existence/target oracle | Target-gated, same opaque not-found response as consume. |
 | `directive_preview` used as an oracle or to read another agent's directive | Same gate and same opaque not-found as consume; only the target at the current generation reads content. The over-cap `429` is reachable only after that gate. |
@@ -173,12 +173,10 @@ could present as another agent's identity.
   without consuming breaks the bootstrap rule; the host does not stop it (same residual as above).
 - The "this turn, you emitted it" property that the bootstrap carve-out relies on depends on the
   harness rendering tool results distinguishably from message text — bar-raising, not a proof.
-- A compromised hub sits on the delivery path for the pointer and can block a notification or
-  reorder its timing around a genuine consume; `lever directive list` surfaces a
-  notified-but-never-consumed directive so this is at least detectable, not silent.
-- Metadata — a directive's existence, its target, and roughly when it was consumed — can leak to a
-  compromised hub. Accepted, given ids are already treated as public; no directive *content* leaks
-  this way.
+- The pointer reaches the agent as text in its pane, so whatever can type into that pane (the
+  agent itself, an operator's `lever attach`) can hide or delay it around a genuine consume;
+  `lever directive list` surfaces a notified-but-never-consumed directive so this is at least
+  detectable, not silent. The hub is no longer on the delivery path.
 - A worker-targeted directive is consumable only by that worker: since 0.22 a worker's enrolment
   ticket is staged in the guest runtime dir and mounted into that worker's container alone
   ([§4.1](/security-model/worker-isolation/)), so the manager cannot redeem it and hold the

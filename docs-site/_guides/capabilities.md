@@ -17,7 +17,7 @@ can't buy), see [security-model §6](/security-model/credentials/); for the *con
 
 Every agent container proves who it is before it can ask for anything:
 
-1. At first boot, `lever-agent` (baked into the image, run by the pre-start hook) generates a
+1. At first boot, `lever-agent` (baked into the image, run by `lever-agent init`, the container's first process) generates a
    keypair **inside the container** — the private key never leaves it.
 2. It enrols with the broker using a **one-shot bootstrap ticket** the host staged for exactly
    this agent (single-latch: spent on first use, re-armed only by the host).
@@ -152,7 +152,7 @@ Three independent handles, all host-side:
   alone, since the record may still be resumed.
 - **Destroy** — `lever agent destroy` (and `lever-manager agent destroy`) ends a
   [spawned agent](/operations/#spawned-agents): it drops the agent's grants from the policy, then
-  revokes its name as `lever revoke` does, before it touches the workspace or the hub record. A
+  revokes its name as `lever revoke` does, before it touches the workspace or the record. A
   revocation that is not saved stops the destroy. The name is never drawn again, so nothing the
   agent held ever names another agent. A spawned agent's grants are its template's, added to the
   policy when it is spawned and dropped when it is destroyed; a `delegate` to `template:<name>`

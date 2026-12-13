@@ -9,18 +9,16 @@ Part of the [security model](/security-model/). Sections keep their original § 
 ## 6. Credential blast radius, and the capability broker
 
 **The exposure (subscription mode).** Every agent receives the credential read from
-`manager.credential_file` as `CLAUDE_CODE_OAUTH_TOKEN` in its container's environment. For the
-manager, `lever apply` sets it as a Hub secret (`internal/apply/run.go` `runCredential`) and scion
-injects it at start (user/owner scope, single jail = single tenant). For a worker or spawned agent,
-Lever's own runtime reads the file on the host at each start and passes it through an env file
-(below). Every agent therefore holds the real, long-lived OAuth token. Combined with open internet egress for
+`manager.credential_file` as `CLAUDE_CODE_OAUTH_TOKEN` in its container's environment. Lever's own
+runtime reads the file on the host at each start of every agent, the manager included, and passes
+it through an env file (below). It is no hub secret. Every agent therefore holds the real, long-lived OAuth token. Combined with open internet egress for
 the model API ([§8](/security-model/compromise/)), a single prompt-injected worker can read the
 token and exfiltrate it, impersonating the operator's account beyond the jail. The token is ambient,
 shared, and long-lived: the highest-value secret in the system. ([§4](/security-model/worker-isolation/)'s
 proxy-auth/controller-PAT hardening closes the separate risk of a compromised agent driving the
 hub; it does not touch this exposure.) This applies to `llm_auth: subscription` only (§6.1).
 
-**How a worker's token travels.** The runtime reads the token from `manager.credential_file` at
+**How the token travels.** The runtime reads the token from `manager.credential_file` at
 each start and refuses one that is empty or holds a line break or control character. A fixed
 script in the VM writes it from stdin to `/run/user/<uid>/lever/env/<agent>.env` (mode 0600, in a
 0700 directory on the run user's tmpfs); it never appears on a host or guest command line.
@@ -33,8 +31,7 @@ answer.
 
 **Residual.** The token is in the container's environment, so the agent can read it (it must, to
 use it). Podman also keeps a container's environment in its own state on the VM's disk until the
-container is removed, as it does for the manager under scion. Suspend, stop and delete all remove a
-worker's container. Lever never prints a container's environment (`podman inspect` is not run for
+container is removed. Suspend, stop and delete all remove an agent's container. Lever never prints a container's environment (`podman inspect` is not run for
 it). The fix is `broker.oauth_token_file` in an api-key instance (§6.1), which keeps the token on
 the host.
 
@@ -55,25 +52,15 @@ real Anthropic credential**. Adding **`egress: closed`** (valid only for a unifo
 then seals outbound network to the broker alone ([§2.2](/security-model/jail/)), closing the §6 blast radius entirely for that
 instance.
 
-**Mixed instances are unsupported, rejected at config validation.** The manager's OAuth credential
-is set as a single Hub *secret* (`internal/scion/bringup.go:SecretSet`, user/owner scope), gated
-only by `manager.credential_file`, whatever the manager's own `llm_auth` mode. And `egress` is
-jail-wide: a subscription agent needs open egress, so in a *mixed* instance `egress: closed` could
-not seal the api-key agents, and any of them could reach `api.anthropic.com` directly.
+**Mixed instances are unsupported, rejected at config validation.** `egress` is jail-wide: a
+subscription agent needs open egress, so in a *mixed* instance `egress: closed` could not seal the
+api-key agents, and any of them could reach `api.anthropic.com` directly.
 
-Rather than ship that footgun, **an instance must be uniformly api-key OR uniformly subscription**:
-`App.Validate` (`internal/config/validate.go:validateBroker`) rejects any config whose *effective*
-agent modes mix the two (`mixedLLMAuth`), so a mixed instance never reaches apply. The two pure cases
-are both clean: **all-api-key** (the default) = no agent holds a real key, capabilities gated by
-signed tokens, and `egress: closed` is available to seal the network jail-wide; **all-subscription**
-= every agent holds the OAuth key with open egress (the owner/dev trade, by design). This is
-*not* an escalation surface: a worker's mode, and with it whether its start gets the token, is fixed
-in its record from the config the broker reads (nothing the manager can rewrite), so it could never
-*conjure* a token the host did not pass; the
-validation gate is about preventing a misleading config, not about containment.
-
-Supporting mixed instances would require per-container egress. It does not exist; mixed is a hard
-config error.
+**No hub secret, no placeholder.** The manager's token travels like a worker's, through its env
+file at each start (§6, above); api-key mode sets no placeholder key. The first `lever up` or `lever apply` of
+2.0 deletes the `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` hub secrets an older lever stored,
+once and best effort: a failure is a warning, and the next apply tries again
+(`internal/cli/host/hubsecrets.go`).
 
 **A subscription token without the exposure: `broker.oauth_token_file`.** An all-api-key instance
 may give the broker a Claude subscription OAuth token instead of a Console key. Nothing changes in
@@ -136,18 +123,9 @@ and pane capture) are not on
 - **`/bootstrap` is single-use.** The first manager-enrolment ticket latches the broker; every later
   `/bootstrap` returns 403 (`internal/broker/bootstrap.go`). `apply` tolerates that 403 so re-apply is
   idempotent, but the latch bounds manager-identity minting to one per broker process.
-- **No model credential reaches a worker in api-key mode.** Lever's runtime passes no
-  `ANTHROPIC_API_KEY` and no OAuth token to a worker or spawned agent in api-key mode; it holds only
-  its `capability(llm)` token.
-- **The manager's api-key placeholder is a sentinel, not a credential.** scion's start-time auth gate
-  needs *some* credential before the manager's container (and thus `lever-agent boot`) can launch, so
-  api-key mode sets a fixed placeholder `ANTHROPIC_API_KEY` (`sk-ant-placeholder…`) as a Hub secret.
-  It is not a real key: claude sends it as `x-api-key`, which the broker `/llm` proxy **overwrites**
-  with the real Console key host-side. Projecting it is safe precisely because the instance is
-  uniformly api-key (§6.1). lever writes it with `hub env set --secret --always`, not `hub secret set`: both
-  create the same Hub secret row, but only the `env` form can set the injection mode, and a secret
-  stored with scion's default (`as_needed`) is filtered out of the container environment — present
-  in the Hub, never delivered. The same `--always` applies to the non-secret `LEVER_LLM_AUTH` variable.
+- **No model credential reaches an agent in api-key mode.** Lever's runtime passes no
+  `ANTHROPIC_API_KEY`, placeholder or real, and no OAuth token to an api-key agent, the manager
+  included; it holds only its `capability(llm)` token.
 - **Operator directives authenticate the requester; they mint no capability.** A separate,
   operator-signed channel lets an agent verify that an instruction genuinely came from the human
   operator (its own SSH signing key, held to a similar host-side trust posture as the credentials
@@ -193,79 +171,28 @@ root's `.lever-files/whisper/` (which only the manager can write) for any agent 
 capability. See the [whisper tool](/whisper-tool/) guide. `lever-tool-tts` holds no credential
 either; its only operation, `voices`, is read-only. See the [tts tool](/tts-tool/) guide.
 
-**In-jail hub reachability (residual).** The capability broker above is the audited seam for
-agent lifecycle, but the in-jail scion Hub API itself remains reachable from inside an agent
-container. The manager holds its own scion token (distinct from [§4.2](/security-model/worker-isolation/)'s
-host-only controller PAT — this is the per-agent token scion mints for status/heartbeat use).
-Workers and spawned agents hold no hub token: they reach the hub on the jail loopback with none
-([§4.3.1](/security-model/worker-isolation/)). Two controls bound what the manager's token can do:
+**No agent reaches the hub.** The capability broker above is the audited seam for agent
+lifecycle. From 2.0 the in-jail scion hub is no second seam: no agent, the manager included, holds
+a hub token, the hub holds no agent record, and no agent can open a connection to it, under either
+egress posture ([§4.2, §4.3](/security-model/worker-isolation/)). The upgrade removes the
+manager's `~/.scion` (which held its hub token) when it moves the home, and deletes its hub record,
+which voids that token. Nothing mints, refreshes or resets an agent token, and no `sciontool` runs
+in an agent. The controls that bounded the manager's token before 2.0 stay as defence in depth
+while the hub runs:
 
 - **Dev auth is off, hardcoded.** The hub always starts with `--dev-auth=false`
-  (`internal/apply/run.go`, `HubServerOpts`); no config field turns it on, and the scion-server step
+  (`internal/apply/hubsteps.go`, `HubServerOpts`); no config field turns it on, and the scion-server step
   restarts a hub that was started without it. The hub authenticates people and lever itself only
   through assertions signed by a host-held key (§6.4), which no process in the jail can produce.
-- **Every agent is stamped `--role baseline`.** A named scion **role** determines an agent token's
-  scopes. lever passes `--role baseline` on `scion start` for every hub agent, which is the manager
-  (`internal/scion/lifecycle.go`); `scion.agent_role` overrides the role for operators who need a
-  different bundle. Baseline carries `project:read`, `agent:status:update`, `agent:token:refresh`,
-  `project:agent:notify` and `agent:port:forward` — heartbeat, self-token-refresh, and
-  read/enumeration — but **no** `agent:create`, `agent:lifecycle`, or `project:secret:read`. Those
-  verbs 403 on the missing scope, including agent `DELETE`, which scion gates on lifecycle scope plus
-  project isolation.
-
-**The stamp, and a hub-side ceiling behind it.** Scion's own default for an unspecified role is
-**full** (agent create, agent lifecycle, project-secret-read). Its project ceiling (`projectMax`)
-also defaults to full and narrows only when the project's maximum agent role (the
-`scion.io/max-agent-role` annotation) is set; the user ceiling is a pass-through. lever sets it:
-the register-project step of `lever apply` writes the project's maximum and default agent role to
-the role it stamps, through the hub's project-settings route under the host-side controller PAT,
-and reads it back (`internal/hubapi/ceiling.go`; [§4.4](/security-model/worker-isolation/)). The hub
-then refuses a create that asks for a higher role, whoever sends it; a failed write fails the apply,
-and `lever doctor`'s `agent role ceiling` row fails on an unset or different value. The ceiling
-bounds creates only: it does not narrow a record that already exists (next paragraph). lever still
-never relies on a scion default for the stamp: it decides
-whether to pass `--role` by probing the installed binary for the flag, and if the probe cannot answer
-the start fails rather than guessing. The probe does **not** memoise its answer: `scion.source` and
-`scion.binary` name *paths*, so swapping the artifact behind one leaves the broker-identity hash
-byte-identical and a long-lived broker survives it; a remembered answer could disarm the stamp and
-the record guard below silently.
-
-**Stored roles are immutable, and lever refuses unrolled records.** The role is written into the
-agent record on the *create* path only; `scion resume` carries no role flag and the hub exposes no
-route to set a stored role. The hub resolves a record with **no** stored role to full, at dispatch
-and on every token refresh. So `lever apply` reads the hub's record before it keeps an agent and
-**fails the bring-up** when the record stores no role — including for an agent already `running`,
-which refreshes its own token on the same rule. The ways out are to delete the agent so lever
-recreates it with `--role baseline` (losing its conversation), or to stamp `agentRole: baseline`
-into the stored records in `~/.scion/hub.db` with the hub stopped (this only narrows).
-`lever doctor` reports unrolled records (`agent authorization roles` check,
-`internal/cli/host/doctor_checks.go`). A resume of a declared worker with no hub record falls through
-to creation, which stamps the role, under the project ceiling above.
-
-**Expired agent tokens are healed, not widened.** scion's agent hub token lives 10 h, and
-sciontool refreshes it 2 h before expiry with a timer that stands still while the host sleeps; an
-expired token cannot refresh itself. `lever apply` runs `scion reset-auth` for the manager when
-its token expired; workers hold none, and the broker runs no hub-token watch and holds no hub
-client for agents. The call runs host-side under the controller PAT; the hub mints the new token from
-the agent's **stored** role, and the container receives only that agent token, never a user or
-controller token (`scion.Client.ResetAuth`). `lever doctor`'s
-`agent hub tokens` row reports an expired or overdue token. See
-[agent session heals](/operations/#agent-session-heals).
-
-**sciontool's delegation socket grants nothing under lever.** From scion `e8160a10`, sciontool
-serves `~/.scion/delegation.sock` in the manager's container (a worker runs no sciontool). It forwards a request to the hub only
-under a delegation grant, which only a signed-in user can issue, never with the agent's own token,
-and it checks the caller's uid and does not follow symlinks. Lever pins `hub.agent_delegation` off,
-so the hub issues and honours no grant, and the remote proxy refuses `/api/v1/agents/*/delegations`.
-sciontool also adopts a valid token written to `~/.scion/scion-token`; that adds no authority, since
-the only token an agent can obtain is its own.
-
-**Egress mode gives no reduction here**: `egress: closed` still ACCEPTs loopback first specifically
-so the in-machine scion hub keeps working ([§2.2](/security-model/jail/)), so this path is reachable
-identically under `open` or `closed`. The real (if narrow) bound is tenancy: this is a
-single-operator, single-project instance — an operator-run manager and every worker already belong
-to that same operator's own instance, so an agent reaching this path has no cross-tenant blast
-radius to escalate into ([§8](/security-model/compromise/)).
+- **The project's role ceiling.** The register-project step of `lever apply` writes the project's
+  maximum and default agent role to `baseline` (or `scion.agent_role`), through the hub's
+  project-settings route under the host-side controller PAT, and reads it back
+  (`internal/hubapi/ceiling.go`; [§4.4](/security-model/worker-isolation/)). The hub then refuses a
+  create that asks for a higher role, whoever sends it; a failed write fails the apply, and
+  `lever doctor`'s `agent role ceiling` row fails on an unset or different value. Baseline carries
+  no `agent:create`, `agent:lifecycle` or `project:secret:read`.
+- **Agent delegation is pinned off.** Lever pins `hub.agent_delegation` off, so the hub issues and
+  honours no grant, and the remote proxy refuses `/api/v1/agents/*/delegations`.
 
 ### 6.3 Leaf rotation and the re-read invariant
 
@@ -298,8 +225,9 @@ nothing in the jail does. The hub holds only the public half.
   is what this allowlist guards against.
 
 **The workstation-route residual.** Lever runs the hub as a workstation hub, where scion's
-`/api/v1/system/*` routes accept any authenticated loopback caller, including an agent's own
-token, and run no role check. Three of them matter here:
+`/api/v1/system/*` routes accept any authenticated loopback caller and run no role check. From
+2.0 no agent holds a token or can reach the hub, so what follows describes what an agent could do
+before 2.0, and what the repairs still guard against. Three of them matter here:
 
 - `PUT /api/v1/system/identity` renames scion's dev user. On an instance an older lever brought up,
   that row is lever's controller (§4.2). A fresh instance has no dev user, and the rename is a

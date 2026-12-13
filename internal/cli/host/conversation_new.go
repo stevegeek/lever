@@ -133,12 +133,6 @@ func (o convOps) newConversation(ctx context.Context, req newConvRequest) (m con
 		return m, false, cli.WithExitCode(errConvBusy, exitConversationBusy)
 	case errors.Is(err, apply.ErrManagerNotRunning):
 		return m, false, cli.WithExitCode(errConvNotRunning, exitConversationNotRunning)
-	case errors.Is(err, apply.ErrStopUnconfirmed):
-		where := "its home held no conversation to back up"
-		if saved {
-			where = "the conversation is in backup " + m.ID
-		}
-		return m, saved, fmt.Errorf("%w; %s. `lever doctor` shows the manager, `lever up` brings it up", err, where)
 	case errors.Is(err, apply.ErrSessionEnded):
 		return m, saved, o.afterStop(m, saved, err)
 	}

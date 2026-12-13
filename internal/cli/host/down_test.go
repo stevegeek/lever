@@ -18,29 +18,33 @@ import (
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
-func TestClearStagedRuntimeState(t *testing.T) {
-	dir := t.TempDir()
-	tree := filepath.Join(dir, "workspace")
-	if err := os.MkdirAll(filepath.Join(tree, ".lever"), 0o700); err != nil {
+// destroy removes the agent records and their instructions, which describe
+// the machine it deletes; the event log stays.
+func TestRemoveRuntimeRecords(t *testing.T) {
+	st := state.ForConfig(t.TempDir())
+	for _, p := range []string{st.RuntimeAgents(), st.RuntimeInstructions("mgr"), st.RuntimeEvents()} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeRuntimeRecords(st); err != nil {
 		t.Fatal(err)
 	}
-	bootstrap := filepath.Join(tree, ".lever", "bootstrap.json")
-	if err := os.WriteFile(bootstrap, []byte("{}"), 0o600); err != nil {
+	for _, p := range []string{st.RuntimeAgents(), filepath.Dir(st.RuntimeInstructions("mgr"))} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s left: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(st.RuntimeEvents()); err != nil {
+		t.Fatalf("the event log went: %v", err)
+	}
+	// Nothing there is not an error.
+	if err := removeRuntimeRecords(state.ForConfig(t.TempDir())); err != nil {
 		t.Fatal(err)
 	}
-
-	clearStagedRuntimeState(&config.App{Tree: tree})
-
-	if _, err := os.Stat(bootstrap); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("bootstrap.json should be removed, stat err = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(tree, ".lever")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("empty .lever dir should be removed, stat err = %v", err)
-	}
-}
-
-func TestClearStagedRuntimeStateMissingIsNoop(t *testing.T) {
-	clearStagedRuntimeState(&config.App{Tree: t.TempDir()})
 }
 
 // TestRemoveControllerPAT: destroy clears the controller PAT: it is signed

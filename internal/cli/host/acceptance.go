@@ -115,11 +115,16 @@ func runAcceptance(ctx context.Context, cmd *cobra.Command, app *config.App, con
 	// bootstrap step still deposits <mount>/.lever/bootstrap.json.
 	rep := progress.From(ctx)
 	rep.Group("jail", 0)
-	w, err := buildApplyDeps(ctx, app, configPath, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true})
+	w, err := buildApplyDeps(ctx, app, configPath, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true, BrokerOnly: true})
 	if err != nil {
 		return fmt.Errorf("acceptance: bring-up deps: %w", err)
 	}
 	b := w.b
+	// lever-agent runs in the jail itself here, not in a container, and reads
+	// the ticket from the tree.
+	w.deps.StageManagerTicket = func(_ context.Context, m apply.BootstrapMaterial) error {
+		return apply.StageBootstrapMaterial(app.Tree, m)
+	}
 	if err := apply.Run(ctx, app, w.deps, apply.PlanOpts{BrokerOnly: true}); err != nil {
 		return fmt.Errorf("acceptance: apply: %w", err)
 	}

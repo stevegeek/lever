@@ -29,8 +29,9 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 		Short:   "Destroy the jail (delete the machine — full teardown)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// When tearing down the current instance, also stop the host broker and clear
-			// staged state: a surviving broker's spent bootstrap latch would be reused by
-			// the next apply, leaving the new manager unable to enrol.
+			// the state that describes the machine: a surviving broker's spent bootstrap
+			// latch would be reused by the next apply, leaving the new manager unable to
+			// enrol.
 			ia := loadInstanceApp()
 			if *machine != "" && ia.app != nil && *machine == machineName(ia.app.Name) {
 				// This instance's own machine: nothing may act on it while it goes.
@@ -56,7 +57,12 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 					if serr := removeIfPresent(st.RemoteStamp()); serr != nil {
 						cmd.PrintErrf("lever: warning: removing the remote proxy stamp: %v\n", serr)
 					}
-					clearStagedRuntimeState(ia.app)
+					// The VM and every agent's home go with the machine, so the
+					// agent records and their instructions go too. The event log
+					// stays: it is the history.
+					if rerr := removeRuntimeRecords(st); rerr != nil {
+						cmd.PrintErrf("lever: warning: removing the agent records: %v\n", rerr)
+					}
 					// The PATs were minted against the hub database inside the jail, which dies
 					// with the machine; the next `up` must mint fresh ones, or the new hub rejects
 					// them at readiness.
@@ -121,11 +127,15 @@ func lockForDestroy(ctx context.Context, app *config.App, st state.State, force 
 	return func() {}, nil
 }
 
-// clearStagedRuntimeState removes the bootstrap ticket staged in the mount,
-// so it does not point at a torn-down broker.
-func clearStagedRuntimeState(app *config.App) {
-	_ = os.Remove(filepath.Join(app.Tree, ".lever", "bootstrap.json"))
-	_ = os.Remove(filepath.Join(app.Tree, ".lever")) // removed only if now empty
+// removeRuntimeRecords removes the agent records (runtime/agents.json) and
+// their instructions (runtime/instructions/): they describe containers and
+// homes that die with the machine.
+func removeRuntimeRecords(st state.State) error {
+	errs := []error{removeIfPresent(st.RuntimeAgents())}
+	if err := os.RemoveAll(filepath.Dir(st.RuntimeInstructions("x"))); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // removePATs clears both hub tokens, their records, the remote web role

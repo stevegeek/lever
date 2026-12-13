@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,127 +16,203 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
+	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
+// fakeStopRuntime is the one runtime lever stop suspends on: every agent by
+// name and phase, the manager's included.
+type fakeStopRuntime struct {
+	mu     sync.Mutex
+	phases map[string]string
+	fail   map[string]error
+	calls  []string
+	// onSuspend runs at each suspend.
+	onSuspend func()
+}
+
+func newFakeStopRuntime(phases map[string]string) *fakeStopRuntime {
+	return &fakeStopRuntime{phases: phases, fail: map[string]error{}}
+}
+
+func (f *fakeStopRuntime) List(context.Context, string) ([]agentrt.Agent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []agentrt.Agent
+	for name, phase := range f.phases {
+		out = append(out, agentrt.Agent{Slug: name, Phase: phase})
+	}
+	slices.SortFunc(out, func(a, b agentrt.Agent) int { return strings.Compare(a.Slug, b.Slug) })
+	return out, nil
+}
+
+func (f *fakeStopRuntime) halt(verb, agent, phase string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, verb+" "+agent)
+	if f.onSuspend != nil {
+		f.onSuspend()
+	}
+	if err := f.fail[agent]; err != nil {
+		return err
+	}
+	f.phases[agent] = phase
+	return nil
+}
+
+func (f *fakeStopRuntime) Suspend(_ context.Context, agent, _ string) error {
+	return f.halt("suspend", agent, agentrt.PhaseSuspended)
+}
+func (f *fakeStopRuntime) Stop(_ context.Context, agent, _ string) error {
+	return f.halt("stop", agent, agentrt.PhaseStopped)
+}
+
+var errNotAtStop = errors.New("fake: lever stop makes no such change")
+
+func (f *fakeStopRuntime) StartManager(context.Context, apply.ManagerSpec, string) error {
+	return errNotAtStop
+}
+func (f *fakeStopRuntime) Reshape(context.Context, apply.ManagerSpec) error { return errNotAtStop }
+func (f *fakeStopRuntime) Resume(context.Context, string, string) error     { return errNotAtStop }
+func (f *fakeStopRuntime) ResumeTask(context.Context, string, string, string) error {
+	return errNotAtStop
+}
+func (f *fakeStopRuntime) Delete(context.Context, string, string) error { return errNotAtStop }
+func (f *fakeStopRuntime) LastExit(context.Context, string) (int, bool, error) {
+	return 0, false, nil
+}
+
+func (f *fakeStopRuntime) callList() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.calls, ",")
+}
+
+// useStopRuntime makes f the runtime lever stop finds.
+func useStopRuntime(t *testing.T, f *fakeStopRuntime) {
+	t.Helper()
+	old := stopRuntime
+	stopRuntime = func(backend.Backend, *config.App, state.State) (workerSuspender, apply.ManagerRuntime, error) {
+		return f, f, nil
+	}
+	t.Cleanup(func() { stopRuntime = old })
+}
+
 // TestStopSuspendsManager: with a reachable jail, `lever stop` suspends the
-// manager before powering off. It must be `scion suspend`: resume relaunches
-// `claude --continue` from the persistent agent home, while `scion stop`
-// removes the container and discards the session.
+// manager on podman before powering off: a suspended record resumes on its
+// conversation. Nothing goes through scion.
 func TestStopSuspendsManager(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	t.Chdir(dir)
-
-	// The suspend client must keep its HubTokenSource: without it the call goes
-	// anonymously, and the hub refuses it.
-	if err := state.ForConfig(dir).SaveControllerPAT("pat-stop-suspend"); err != nil {
-		t.Fatal(err)
-	}
-
-	f := scionOKRunner()
+	rt := newFakeStopRuntime(map[string]string{"demo": agentrt.PhaseRunning})
+	useStopRuntime(t, rt)
+	f := proc.NewFakeRunner()
 	sb := &stubBackend{runner: f}
 	root := stubRoot(sb)
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&out)
 	root.SetArgs([]string{"stop"})
-
 	if err := root.Execute(); err != nil {
-		t.Fatalf("stop: %v", err)
+		t.Fatalf("stop: %v\n%s", err, out.String())
 	}
 	if !sb.stopped {
 		t.Fatal("stop must call Backend.Stop")
 	}
-	// A list (the park's phase check), then the suspend.
-	if len(f.Calls) != 2 || f.Calls[0].Args[0] != "list" {
-		t.Fatalf("expected a list then the suspend, got %+v", f.Calls)
+	if got := rt.callList(); got != "suspend demo" {
+		t.Fatalf("calls = %q, want one suspend of the manager", got)
 	}
-	call := f.Calls[1]
-	if call.Name != "scion" || len(call.Args) == 0 || call.Args[0] != "suspend" {
-		t.Fatalf("expected `scion suspend ...`, got %+v", call)
-	}
-	if got := call.Env["SCION_HUB_TOKEN"]; got != "pat-stop-suspend" {
-		t.Fatalf("suspend env SCION_HUB_TOKEN = %q, want %q (HubTokenSource dropped)", got, "pat-stop-suspend")
+	if len(f.Calls) != 0 {
+		t.Fatalf("the jail was called: %+v", f.Calls)
 	}
 }
 
 const twoWorkersYAML = scratchWorkerYAML + "  - name: idle\n    dir: workers/idle\n"
 
-// stopFleetJSON: the manager and scratch running, idle suspended, and an
-// agent the config does not declare.
-const stopFleetJSON = `[{"slug":"demo","phase":"running"},{"slug":"scratch","phase":"running"},` +
-	`{"slug":"idle","phase":"suspended"},{"slug":"stray","phase":"running"}]`
-
-// TestStopSuspendsRunningWorkers: stop suspends the manager on scion, then
-// runs the worker pass on Lever's runtime, which reads no hub record: a hub
-// record of a worker is never suspended through scion (before the first
-// `lever up` the runtime lists no agent). Worker-pass
-// failures only warn. suspendRunningWorkers itself is
+// TestStopSuspendsRunningWorkers: stop suspends the manager, then runs the
+// worker pass on the same runtime: a running declared worker is suspended,
+// a suspended one and an agent the config does not declare are left alone.
+// A failed manager suspend only warns, unless the record reads suspended
+// already. suspendRunningWorkers itself is
 // TestSuspendRunningWorkersReportsInConfigOrder.
 func TestStopSuspendsRunningWorkers(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		scripts  map[string]string
-		wantArgv []string
-		wantOut  string
-		alsoOut  string // a second line the output must contain, when set
+		name      string
+		fail      error
+		phase     string // the manager's
+		wantCalls string
+		wantOut   string
 	}{
-		{
-			name:     "a hub worker record is not suspended through scion",
-			scripts:  map[string]string{"scion suspend": "ok", argvScionList: stopFleetJSON},
-			wantArgv: []string{"list", "suspend demo"},
-			wantOut:  `stopped`,
-		},
-		{
-			// The manager's suspend failing only warns; the worker pass still runs.
-			name: "manager suspend fails",
-			// The extra list checks whether the record was already suspended.
-			scripts:  map[string]string{"scion suspend scratch": "ok", argvScionList: stopFleetJSON},
-			wantArgv: []string{"list", "suspend demo", "list"},
-			wantOut:  "warning: scion suspend failed",
-		},
+		{name: "both suspended", phase: agentrt.PhaseRunning, wantCalls: "suspend demo,suspend scratch", wantOut: `worker "scratch" suspended`},
+		{name: "manager suspend fails", phase: agentrt.PhaseRunning, fail: errors.New("podman: \x1b[31mbusy\x1b[0m"),
+			wantCalls: "suspend demo,suspend scratch", wantOut: `warning: suspending manager "demo" failed`},
+		{name: "manager already suspended", phase: agentrt.PhaseSuspended, fail: errors.New("podman: no container"),
+			wantCalls: "suspend demo,suspend scratch", wantOut: `manager "demo" is already suspended`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeInstance(t, managerYAML+twoWorkersYAML)
 			t.Chdir(dir)
-			f := proc.NewFakeRunner()
-			for key, out := range tc.scripts {
-				f.Script(key, proc.Result{Stdout: out})
+			rt := newFakeStopRuntime(map[string]string{"demo": tc.phase, "scratch": agentrt.PhaseRunning,
+				"idle": agentrt.PhaseSuspended, "stray": agentrt.PhaseRunning})
+			if tc.fail != nil {
+				rt.fail["demo"] = tc.fail
 			}
-			sb := &stubBackend{runner: f}
+			useStopRuntime(t, rt)
+			sb := &stubBackend{runner: proc.NewFakeRunner()}
 			root := stubRoot(sb)
 			var out bytes.Buffer
 			root.SetOut(&out)
 			root.SetErr(&out)
 			root.SetArgs([]string{"stop"})
-
 			if err := root.Execute(); err != nil {
-				t.Fatalf("stop must succeed whatever the worker pass does: %v\n%s", err, out.String())
+				t.Fatalf("stop must succeed whatever the suspends do: %v\n%s", err, out.String())
 			}
 			if !sb.stopped {
 				t.Fatal("stop must power the machine off")
 			}
-			if len(f.Calls) != len(tc.wantArgv) {
-				t.Fatalf("scion calls = %+v, want %v", f.Calls, tc.wantArgv)
+			if got := rt.callList(); got != tc.wantCalls {
+				t.Fatalf("calls = %q, want %q", got, tc.wantCalls)
 			}
-			for i, want := range tc.wantArgv {
-				if got := f.Calls[i].Argv(); !strings.HasPrefix(got, "scion "+want+" ") && got != "scion "+want {
-					t.Fatalf("call %d = %q, want `scion %s …`", i, got, want)
-				}
-			}
-			if !strings.Contains(out.String(), tc.wantOut) || !strings.Contains(out.String(), tc.alsoOut) {
-				t.Fatalf("output %q does not contain %q and %q", out.String(), tc.wantOut, tc.alsoOut)
+			if !strings.Contains(out.String(), tc.wantOut) || strings.Contains(out.String(), "\x1b") {
+				t.Fatalf("output %q does not contain %q (or holds an escape)", out.String(), tc.wantOut)
 			}
 			if !strings.Contains(out.String(), "stopped — disk preserved") {
 				t.Fatalf("stop did not report the power-off: %q", out.String())
 			}
 		})
+	}
+}
+
+// parkManager makes one suspend and nothing else; a stopped manager, or
+// none, is left as it is.
+func TestParkManagerOneSuspend(t *testing.T) {
+	for _, tc := range []struct {
+		phase string
+		want  string
+	}{
+		{agentrt.PhaseRunning, "suspend demo"},
+		{agentrt.PhaseError, "suspend demo"},
+		{agentrt.PhaseStopped, ""},
+		{"", ""},
+	} {
+		phases := map[string]string{}
+		if tc.phase != "" {
+			phases["demo"] = tc.phase
+		}
+		rt := newFakeStopRuntime(phases)
+		cmd := &cobra.Command{}
+		var out bytes.Buffer
+		cmd.SetErr(&out)
+		if err := parkManager(context.Background(), cmd, &config.App{Name: "demo", Tree: t.TempDir()}, rt, "/lever"); err != nil {
+			t.Fatalf("%q: %v", tc.phase, err)
+		}
+		if got := rt.callList(); got != tc.want {
+			t.Fatalf("%q: calls %q, want %q", tc.phase, got, tc.want)
+		}
 	}
 }
 
@@ -261,6 +338,13 @@ func TestStopWithExplicitMachineDoesNotStopBroker(t *testing.T) {
 func TestStopOtherMachineFromAnInstanceSuspendsNothing(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	t.Chdir(dir)
+	rt := newFakeStopRuntime(map[string]string{"demo": agentrt.PhaseRunning})
+	useStopRuntime(t, rt)
+	defer func() {
+		if got := rt.callList(); got != "" {
+			t.Fatalf("suspended through another instance's jail: %q", got)
+		}
+	}()
 	f := scionOKRunner()
 	sb := &stubBackend{runner: f}
 	root := stubRoot(sb)
@@ -391,176 +475,8 @@ func TestSuspendRunningWorkersReportsInConfigOrder(t *testing.T) {
 	}
 }
 
-// reportProbe is an apply.AgentSessionProbe for parkManager's heal: a valid
-// token, a live harness, and a count of session reports.
-type reportProbe struct{ reports int }
-
-func (p *reportProbe) HubToken(context.Context, string) (jail.HubTokenTimes, error) {
-	now := time.Now()
-	return jail.HubTokenTimes{Expiry: now.Add(time.Hour * 5), Now: now}, nil
-}
-func (p *reportProbe) HarnessAlive(context.Context, string) (bool, error) { return true, nil }
-func (p *reportProbe) ReportSessionRunning(context.Context, string) error {
-	p.reports++
-	return nil
-}
-
-// TestParkHealsAStoppedManagerBeforeSuspend: a manager whose hub phase reads
-// stopped while its claude still runs is reported running before `lever
-// stop` suspends it, so the next `lever up` resumes the conversation; any
-// other phase is left to the suspend alone.
-func TestParkHealsAStoppedManagerBeforeSuspend(t *testing.T) {
-	for _, tc := range []struct {
-		list        string
-		wantReports int
-	}{
-		{`[{"slug":"demo","phase":"stopped","containerStatus":"Up 2 hours"}]`, 1},
-		{`[{"slug":"demo","phase":"running","containerStatus":"Up 2 hours"}]`, 0},
-		{`[{"slug":"demo","phase":"stopped","containerStatus":"stopped"}]`, 0},
-		{`[]`, 0},
-	} {
-		f := proc.NewFakeRunner()
-		f.Script("scion list", proc.Result{Stdout: tc.list})
-		cmd := &cobra.Command{}
-		var out bytes.Buffer
-		cmd.SetErr(&out)
-		p := &reportProbe{}
-		_ = parkManager(context.Background(), cmd, &config.App{Name: "demo", Tree: t.TempDir()}, scion.New(f, scion.Options{}), p, nil, nil, "/lever")
-		if p.reports != tc.wantReports {
-			t.Fatalf("%s: reports = %d, want %d (%s)", tc.list, p.reports, tc.wantReports, out.String())
-		}
-		if tc.wantReports > 0 && !strings.Contains(out.String(), "lever stop: agent \"demo\"") {
-			t.Fatalf("%s: output %q", tc.list, out.String())
-		}
-	}
-}
-
-// blockingProbe's harness probe hangs until its context ends, like a hung
-// podman exec.
-type blockingProbe struct{ deadline time.Time }
-
-func (p *blockingProbe) HubToken(context.Context, string) (jail.HubTokenTimes, error) {
-	now := time.Now()
-	return jail.HubTokenTimes{Expiry: now.Add(5 * time.Hour), Now: now}, nil
-}
-func (p *blockingProbe) HarnessAlive(ctx context.Context, _ string) (bool, error) {
-	p.deadline, _ = ctx.Deadline()
-	<-ctx.Done()
-	return false, ctx.Err()
-}
-func (p *blockingProbe) ReportSessionRunning(context.Context, string) error { return nil }
-
-type ctxRecordingRunner struct {
-	*proc.FakeRunner
-	suspendCtxErr []error
-}
-
-func (r *ctxRecordingRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if len(args) > 0 && args[0] == "suspend" {
-		r.suspendCtxErr = append(r.suspendCtxErr, ctx.Err())
-	}
-	return r.FakeRunner.RunIn(ctx, dir, env, name, args...)
-}
-func (r *ctxRecordingRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
-}
-
-// TestStopHealCannotEatTheSuspendBudget: a heal that hangs runs out its own
-// budget, and the manager's suspend still runs with a live context.
-func TestStopHealCannotEatTheSuspendBudget(t *testing.T) {
-	dir := writeInstance(t, managerYAML)
-	t.Chdir(dir)
-	oldBudget, oldProbe := stopHealBudget, stopSessionProbe
-	p := &blockingProbe{}
-	stopHealBudget = 50 * time.Millisecond
-	stopSessionProbe = func(proc.Runner) apply.AgentSessionProbe { return p }
-	t.Cleanup(func() { stopHealBudget, stopSessionProbe = oldBudget, oldProbe })
-
-	f := proc.NewFakeRunner()
-	f.Script("scion list", proc.Result{Stdout: `[{"slug":"demo","phase":"stopped","containerStatus":"Up 2 hours"}]`})
-	f.Script("scion suspend", proc.Result{Stdout: "ok"})
-	r := &ctxRecordingRunner{FakeRunner: f}
-	sb := &stubBackend{runner: r}
-	root := stubRoot(sb)
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(&out)
-	root.SetArgs([]string{"stop"})
-	start := time.Now()
-	if err := root.Execute(); err != nil {
-		t.Fatalf("stop: %v\n%s", err, out.String())
-	}
-	if p.deadline.IsZero() || p.deadline.Sub(start) > 5*time.Second {
-		t.Fatalf("the heal ran without its own short budget (deadline %v)", p.deadline)
-	}
-	if len(r.suspendCtxErr) != 1 || r.suspendCtxErr[0] != nil {
-		t.Fatalf("suspend calls / ctx errors = %v, want one live-context suspend", r.suspendCtxErr)
-	}
-}
-
-// expiredThenReportProbe: the token reads expired until a reset-auth has run,
-// and the session report records whether the reset came first.
-type expiredThenReportProbe struct {
-	f                *proc.FakeRunner
-	reportAfterReset []bool
-}
-
-func (p *expiredThenReportProbe) reset() bool {
-	return p.f.Called(proc.ArgvContains("reset-auth demo"))
-}
-func (p *expiredThenReportProbe) HubToken(context.Context, string) (jail.HubTokenTimes, error) {
-	now := time.Now()
-	if p.reset() {
-		return jail.HubTokenTimes{Expiry: now.Add(10 * time.Hour), Now: now}, nil
-	}
-	return jail.HubTokenTimes{Expiry: now.Add(-time.Hour), Now: now}, nil
-}
-func (p *expiredThenReportProbe) HarnessAlive(context.Context, string) (bool, error) {
-	return true, nil
-}
-func (p *expiredThenReportProbe) ReportSessionRunning(context.Context, string) error {
-	p.reportAfterReset = append(p.reportAfterReset, p.reset())
-	return nil
-}
-
-// TestParkResetsAnExpiredTokenFirst: an expired token is reset
-// (behind the role guard) before the session report, which the hub would
-// otherwise refuse; a guard refusal resets nothing.
-func TestParkResetsAnExpiredTokenFirst(t *testing.T) {
-	for _, refuse := range []bool{false, true} {
-		f := proc.NewFakeRunner()
-		f.Script("scion list", proc.Result{Stdout: `[{"slug":"demo","phase":"stopped","containerStatus":"Up 2 hours"}]`})
-		f.Script("scion reset-auth", proc.Result{Stdout: "ok"})
-		p := &expiredThenReportProbe{f: f}
-		var guarded []string
-		verify := func(_ context.Context, project, agent string) error {
-			guarded = append(guarded, project+"/"+agent)
-			if refuse {
-				return errors.New("record stores no role")
-			}
-			return nil
-		}
-		cmd := &cobra.Command{}
-		var out bytes.Buffer
-		cmd.SetErr(&out)
-		_ = parkManager(context.Background(), cmd, &config.App{Name: "demo", Tree: t.TempDir()}, scion.New(f, scion.Options{}), p, verify, nil, "/lever")
-		if len(guarded) != 1 || guarded[0] != "lever/demo" {
-			t.Fatalf("refuse=%v: guard calls %v", refuse, guarded)
-		}
-		if refuse {
-			if p.reset() || !strings.Contains(out.String(), "NOT reset") {
-				t.Fatalf("a refused guard must reset nothing: %q", out.String())
-			}
-			continue
-		}
-		if len(p.reportAfterReset) != 1 || !p.reportAfterReset[0] {
-			t.Fatalf("the session report must follow the reset: %v (%s)", p.reportAfterReset, out.String())
-		}
-	}
-}
-
 // TestStopKeepVM: --keep-vm suspends the manager and stops the hub and host
-// daemons but never powers off. The suspend comes first: it needs the hub.
+// daemons but never powers off. The suspend comes before the hub stop.
 func TestStopKeepVM(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	t.Chdir(dir)
@@ -575,6 +491,10 @@ func TestStopKeepVM(t *testing.T) {
 	}
 
 	f := scionOKRunner()
+	rt := newFakeStopRuntime(map[string]string{"demo": agentrt.PhaseRunning})
+	suspendAt := -1
+	rt.onSuspend = func() { suspendAt = len(f.Calls) }
+	useStopRuntime(t, rt)
 	sb := &stubBackend{runner: f}
 	root := stubRoot(sb)
 	var out bytes.Buffer
@@ -588,10 +508,9 @@ func TestStopKeepVM(t *testing.T) {
 	if sb.stopped || sb.down {
 		t.Fatal("--keep-vm must leave the VM running")
 	}
-	suspend := f.CallIndex(proc.Subcommand("scion", "suspend"))
 	hubStop := f.CallIndex(proc.ArgvPrefix("scion", "server", "stop"))
-	if suspend < 0 || hubStop < 0 || suspend > hubStop {
-		t.Fatalf("want the suspend, then the hub stop; got %+v", f.Calls)
+	if rt.callList() != "suspend demo" || hubStop < 0 || suspendAt < 0 || suspendAt > hubStop {
+		t.Fatalf("want the suspend, then the hub stop; got %q and %+v", rt.callList(), f.Calls)
 	}
 	if _, err := os.Stat(st.RemotePID()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the host daemons must be stopped too: remote.pid stat err = %v", err)
@@ -678,52 +597,16 @@ func TestStopKeepVMRefusals(t *testing.T) {
 	}
 }
 
-// A plain stop after `lever stop --keep-vm` finds the hub down: the
-// suspend warning names that case, and the VM is powered off.
-func TestStopAfterKeepVMHubDown(t *testing.T) {
-	dir := writeInstance(t, twoWorkersYAML)
-	t.Chdir(dir)
-
-	f := hubDownRunner{proc.NewFakeRunner()}
-	sb := &stubBackend{runner: f}
-	root := stubRoot(sb)
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(&out)
-	root.SetArgs([]string{"stop"})
-	if err := root.Execute(); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if !sb.stopped {
-		t.Fatal("the VM must still be powered off")
-	}
-	got := out.String()
-	if !strings.Contains(got, "warning: scion suspend failed: the jail's hub did not answer (after `lever stop --keep-vm`") {
-		t.Errorf("output:\n%s", got)
-	}
-}
-
-type hubDownRunner struct{ *proc.FakeRunner }
-
-func (r hubDownRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
-}
-
-func (r hubDownRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	if name == "scion" {
-		_, _ = r.FakeRunner.RunIn(ctx, dir, env, name, args...)
-		return proc.Result{Code: 1, Stderr: "Error: dial tcp 127.0.0.1:8080: connect: connection refused"}, errors.New("exit status 1")
-	}
-	return r.FakeRunner.RunIn(ctx, dir, env, name, args...)
-}
-
 // A failed suspend under --keep-vm fails the command: that container goes on
 // running in the VM.
 func TestStopKeepVMSuspendFailureFails(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	t.Chdir(dir)
 
-	f := suspendFailsRunner{proc.NewFakeRunner()}
+	f := scionOKRunner()
+	rt := newFakeStopRuntime(map[string]string{"demo": agentrt.PhaseRunning})
+	rt.fail["demo"] = errors.New("podman said no")
+	useStopRuntime(t, rt)
 	sb := &stubBackend{runner: f}
 	root := stubRoot(sb)
 	var out bytes.Buffer
@@ -743,23 +626,6 @@ func TestStopKeepVMSuspendFailureFails(t *testing.T) {
 	if strings.Contains(out.String(), "agents suspended") {
 		t.Errorf("must not claim the agents are suspended:\n%s", out.String())
 	}
-}
-
-type suspendFailsRunner struct{ *proc.FakeRunner }
-
-func (r suspendFailsRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
-	return r.RunIn(ctx, "", env, name, args...)
-}
-
-func (r suspendFailsRunner) RunIn(ctx context.Context, dir string, env map[string]string, name string, args ...string) (proc.Result, error) {
-	res, _ := r.FakeRunner.RunIn(ctx, dir, env, name, args...)
-	if name != "scion" {
-		return res, nil
-	}
-	if len(args) > 0 && args[0] == "suspend" {
-		return proc.Result{Code: 1, Stderr: "Error: the hub said no"}, errors.New("exit status 1")
-	}
-	return proc.Result{Stdout: "ok"}, nil
 }
 
 // TestReportManagerSuspendErrorQuietWhenSuspended: a suspend refused because

@@ -122,10 +122,10 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 	switch {
 	case len(fails) > 0:
 		return checkResult{check, false, strings.Join(append(fails, warns...), "; "),
-			"discard and recreate each agent named (a worker: `lever worker purge <worker>`, or the manager's `agent recycle` for a recyclable one; the manager: `lever up --fresh --keep-conversation`); a folder replaced on the host needs the same, and from then on change its contents in place"}
+			"discard and recreate each worker named (`lever worker purge <worker>`, or the manager's `agent recycle` for a recyclable one); the manager takes the config's folders at its next start (`lever stop && lever up`); a folder replaced on the host needs the same, and from then on change its contents in place"}
 	case len(warns) > 0:
 		return warnResult(check, strings.Join(warns, "; "),
-			"an agent created before a folder was added gets it only when created again (a worker: purge or recycle; the manager: `lever up --fresh --keep-conversation`); bring stopped agents up and re-run doctor for the live check")
+			"a worker created before a folder was added gets it only when created again (purge or recycle); the manager gets it at its next start (`lever stop && lever up`); bring stopped agents up and re-run doctor for the live check")
 	case len(app.SharedFolders) == 0:
 		return checkResult{check, true, "none configured", ""}
 	case len(oks) == 0:

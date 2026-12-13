@@ -336,27 +336,6 @@ func TestEgressAllowlistIgnoresRemoteAccess(t *testing.T) {
 	}
 }
 
-// TestLeverMayClaimTemplate: scion's stock "default" must be claimed, and an
-// operator-chosen template must never be replaced.
-func TestLeverMayClaimTemplate(t *testing.T) {
-	for _, tc := range []struct {
-		current string
-		want    bool
-		why     string
-	}{
-		{"default", true, "scion's stock default is exactly what ships the placeholder prompt"},
-		{"", true, "unset falls back to \"default\" in scion, so the placeholder still applies"},
-		{"  default  ", true, "surrounding whitespace is not a deliberate choice"},
-		{"lever", false, "already ours — a re-apply must not report a change"},
-		{"my-template", false, "an operator's own choice is not lever's to override"},
-		{"Default", false, "template names are resolved as directory names, and case matters"},
-	} {
-		if got := leverMayClaimTemplate(tc.current); got != tc.want {
-			t.Errorf("leverMayClaimTemplate(%q) = %v, want %v — %s", tc.current, got, tc.want, tc.why)
-		}
-	}
-}
-
 // TestEnsureScionTelemetryBindsTheConfiguredMode: unset means off (scion's
 // default makes every hook wait out OTLP timeouts); scion-default hands the key
 // back.

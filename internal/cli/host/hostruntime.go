@@ -12,18 +12,14 @@ import (
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/podmanrt"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
 // hostRuntime is the agent runtime for a host command (brokerctl.HostRuntime),
-// with its broker wrapping. It never writes the instance id. The run user
-// must be resolved first.
-//
-// TEMPORARY SEAM (stage 3, package 3): the signature is the split runtime's,
-// so its callers did not change; package 4 calls brokerctl.HostRuntime
-// directly and drops sc.
-func hostRuntime(b backend.Backend, app *config.App, st state.State, _ *scion.Client) (broker.WorkerRuntime, *podmanrt.Runtime, error) {
+// with its broker wrapping: one runtime for every agent, the manager
+// included. It never writes the instance id. The run user must be resolved
+// first. Before the first `lever up` pr is nil and rt refuses every verb.
+func hostRuntime(b backend.Backend, app *config.App, st state.State) (broker.WorkerRuntime, *podmanrt.Runtime, error) {
 	id, err := st.ReadInstanceID()
 	if errors.Is(err, state.ErrNoInstanceID) {
 		id, err = "", nil
@@ -66,13 +62,13 @@ func failingLister(err error) func(context.Context, string) ([]agentrt.Agent, er
 	return func(context.Context, string) ([]agentrt.Agent, error) { return nil, err }
 }
 
-// checkLegacyAgents fails while the hub still holds a record of anything but
-// the manager, or while the agents' move off scion is pending: workers and
-// spawned agents run on podman, and until `lever up` moves an agent its
-// verbs are refused. unmoved names the agents the move has still to finish;
-// each is named first, since `lever up` warns about them and goes on.
-func checkLegacyAgents(ctx context.Context, project, manager string, hubList func(context.Context, string) ([]agentrt.Agent, error), pending func() (bool, error), unmoved func() ([]string, error)) checkResult {
-	const check = "agents moved off scion"
+// checkHubAgents fails while the hub holds any agent record, the
+// manager's included, or while the agents' move off scion is pending: every
+// agent runs on podman, and until `lever up` moves an agent its verbs are
+// refused. unmoved names the agents the move has still to finish; each is
+// named first, since `lever up` warns about them and goes on.
+func checkHubAgents(ctx context.Context, project string, hubList func(context.Context, string) ([]agentrt.Agent, error), pending func() (bool, error), unmoved func() ([]string, error)) checkResult {
+	const check = "the hub holds no agent"
 	if unmoved != nil {
 		names, err := unmoved()
 		if err != nil {
@@ -94,15 +90,13 @@ func checkLegacyAgents(ctx context.Context, project, manager string, hubList fun
 	if err != nil {
 		return checkResult{check, true, "not checked (could not list the hub's agents): " + firstLine(err.Error()), ""}
 	}
-	var left []string
-	for _, a := range agents {
-		if a.Slug != manager {
+	if len(agents) > 0 {
+		left := make([]string, 0, len(agents))
+		for _, a := range agents {
 			left = append(left, agentrt.BoundedQuote(a.Slug))
 		}
-	}
-	if len(left) > 0 {
-		return checkResult{check, false, fmt.Sprintf("the hub still holds %d record(s) besides the manager: %s", len(left), strings.Join(left, ", ")),
-			"run `lever up`: it moves every worker and spawned agent to Lever's own runtime, keeping its home and conversation; a record lever does not know is named there and left for `lever worker purge NAME --orphan --force`"}
+		return checkResult{check, false, fmt.Sprintf("the hub holds %d agent record(s): %s", len(left), strings.Join(left, ", ")),
+			"run `lever up`: it moves the manager, every worker and every spawned agent to Lever's own runtime, keeping each home and conversation; a record lever does not know is named there and left for `lever worker purge NAME --orphan --force`"}
 	}
 	if pending != nil {
 		p, err := pending()
@@ -113,5 +107,5 @@ func checkLegacyAgents(ctx context.Context, project, manager string, hubList fun
 			return checkResult{check, false, "the move off scion has not finished; every agent it has still to move is refused until it does", "run `lever up`"}
 		}
 	}
-	return checkResult{check, true, "only the manager is on scion", ""}
+	return checkResult{check, true, "no agent record on the hub", ""}
 }

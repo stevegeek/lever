@@ -17,6 +17,7 @@ import (
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/jailabi"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
 	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/servicehost"
@@ -132,19 +133,22 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	jailScion := brokerctl.HostScionClient(jr, state, app.Scion.AgentRole)
 	rolesSupported := jailScion.RolesSupported
 	hubAuth := newDoctorHubAuth(ctx, jr, state)
-	// The split runtime's listing: the manager's scion record (scion's own
-	// listing, with phase and container status, the project named by its
-	// in-jail path) and every podman agent.
+	// The one runtime's listing: every agent's record, the manager's
+	// included, with podman's phase and container status.
 	var listAgents agentLister
 	var migrationPending func() (bool, error)
 	var migrationUnmoved func() ([]string, error)
-	if rt, pr, err := hostRuntime(b, app, state, jailScion); err != nil {
+	var lastExit exitReader
+	var recordVolumes recordVolumeReader
+	if rt, pr, err := hostRuntime(b, app, state); err != nil {
 		listAgents = failingLister(err)
 	} else {
 		listAgents = rt.List
 		if pr != nil {
 			migrationPending = pr.MigrationPending
 			migrationUnmoved = pr.Unmoved
+			lastExit = pr.LastExit
+			recordVolumes = recordVolumesOf(pr)
 		}
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {
@@ -152,9 +156,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	}
 	inspectMountsRW := func(ctx context.Context, ref string) ([]jail.Mount, error) {
 		return jail.ContainerMounts(ctx, jr, ref)
-	}
-	recordVolumes := func(ctx context.Context, project, agent string) ([]jail.Mount, error) {
-		return hubRecordVolumes(ctx, hc, project, agent)
 	}
 	// The live half reads from the guest side, never a program in the container.
 	liveMounts := func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error) {
@@ -191,11 +192,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkInstancePorts(app, state, instancePortsProbesFor(ctx, state, probes))
 		},
 		func() checkResult {
-			return checkManagerLive(ctx, b.MountDest(), app.Name, listAgents, agentSession, agentSession.LogTail, time.Now())
-		},
-		func() checkResult {
-			// Only the manager holds a hub token; podman agents hold none.
-			return checkAgentHubTokens(ctx, b.MountDest(), app.Name, []string{app.Name}, listAgents, agentSession)
+			return checkManagerLive(ctx, b.MountDest(), app.Name, listAgents, lastExit, time.Now())
 		},
 		func() checkResult {
 			return checkClaudeSettings(ctx, b.MountDest(), claudeAgents(app.Name, app.ManagerClaude(), workerNames, workerClaude), listAgents, agentSession.ClaudeSettings)
@@ -308,10 +305,10 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkWorkerTicketMounts(ctx, b.MountDest(), workerNames, listAgents, inspectMounts)
 		},
 		func() checkResult {
-			return checkManagerReadOnly(ctx, b.MountDest(), app.Tree, app.Name, app.ManagerTreeMounts(), listAgents, inspectMountsRW, recordVolumes, liveMounts)
+			return checkManagerReadOnly(ctx, b.MountDest(), app.Name, app.ManagerTreeMounts(), listAgents, inspectMountsRW, liveMounts)
 		},
 		func() checkResult {
-			return checkScionConfig(ctx, b.MountDest(), app.Name, func() error { return brokerctl.ScionConfigLatched(state) }, app.CheckScionProjectTier, listAgents, inspectMountsRW, liveMounts)
+			return checkScionConfig(func() error { return brokerctl.ScionConfigLatched(state) }, app.CheckScionProjectTier)
 		},
 		func() checkResult {
 			return checkSharedFolders(ctx, b.MountDest(), app, listAgents, inspectMountsRW, recordVolumes, liveMounts)
@@ -322,7 +319,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkOrphanRecords(ctx, b.MountDest(), app.Name, append(slices.Clone(workerNames), liveSpawned(spawnedState)...), listAgents)
 		},
 		func() checkResult {
-			return checkLegacyAgents(ctx, b.MountDest(), app.Name, jailScion.List, migrationPending, migrationUnmoved)
+			return checkHubAgents(ctx, b.MountDest(), jailScion.List, migrationPending, migrationUnmoved)
 		},
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {
@@ -353,4 +350,20 @@ func checkScionProjectInJail(ctx context.Context, b backend.Backend) checkResult
 		}
 	}
 	return checkScionProject(st, b.MountDest())
+}
+
+// recordVolumesOf reads an agent's shared mounts from its record, for an
+// agent with no container to inspect.
+func recordVolumesOf(pr *podmanrt.Runtime) recordVolumeReader {
+	return func(ctx context.Context, _, agent string) ([]jail.Mount, error) {
+		vols, err := pr.Volumes(ctx, agent)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]jail.Mount, 0, len(vols))
+		for _, v := range vols {
+			out = append(out, jail.Mount{Source: v.Source, Destination: v.Target, RW: !v.ReadOnly})
+		}
+		return out, nil
+	}
 }

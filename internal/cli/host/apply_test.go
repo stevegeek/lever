@@ -19,12 +19,9 @@ import (
 
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/hubauth"
-	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
@@ -94,6 +91,7 @@ func TestBuildApplyDepsMarkerStepsRunThroughJailRunner(t *testing.T) {
 	}
 	f := proc.NewFakeRunner()
 	f.Script("sh", proc.Result{})
+	scriptGuestHome(f)
 	sb := &stubBackend{runner: f}
 	bf := func(string, string) (backend.Backend, error) { return sb, nil }
 
@@ -243,6 +241,7 @@ func TestBuildApplyDepsWiresHubAuth(t *testing.T) {
 	}
 	f := proc.NewFakeRunner()
 	f.Script("date +%s", proc.Result{Stdout: "1700000000\n"})
+	scriptGuestHome(f)
 	sb := &stubBackend{runner: f}
 	bf := func(string, string) (backend.Backend, error) { return sb, nil }
 
@@ -890,57 +889,6 @@ func TestAwaitListeningHonoursContext(t *testing.T) {
 	}
 }
 
-// recordMounts fails for an absent record, so the check says nothing rather
-// than "no mounts".
-func TestRecordMounts(t *testing.T) {
-	agents := []hubapi.Agent{
-		{Slug: "scratch", Volumes: []hubapi.Volume{{Source: "/x", Target: "/y"}}},
-		{Slug: "hello", Volumes: []hubapi.Volume{
-			{Source: "/lever/kb", Target: "/workspace/kb", ReadOnly: true},
-			{Source: "/lever/a", Target: "/workspace/a"},
-		}},
-	}
-	got, err := recordMounts(agents, "hello")
-	want := []jail.Mount{{Source: "/lever/kb", Destination: "/workspace/kb"}, {Source: "/lever/a", Destination: "/workspace/a", RW: true}}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v, %v", got, err)
-	}
-	if _, err := recordMounts(agents, "nobody"); err == nil {
-		t.Fatal("an absent record must be an error")
-	}
-}
-
-// TestAgentRevoked: the apply heal's revocation check reads the broker's
-// persisted list by cert CN (the manager's slug maps to its CN) and answers
-// revoked when the list cannot be read.
-func TestAgentRevoked(t *testing.T) {
-	dir := writeInstance(t, managerYAML)
-	app, err := config.Load(filepath.Join(dir, config.CanonicalName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := state.ForConfig(dir)
-	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	revoked := agentRevoked(app, st)
-	if revoked(app.Name) || revoked("scratch") {
-		t.Fatal("no list, no revocation")
-	}
-	if err := brokerctl.SaveRevocation(st, broker.RevocationState{Revoked: []string{app.ManagerCN(), "scratch"}}); err != nil {
-		t.Fatal(err)
-	}
-	if !revoked(app.Name) || !revoked("scratch") || revoked("other") {
-		t.Fatal("revoked CNs must read as revoked, by the manager's slug too")
-	}
-	if err := os.WriteFile(st.Revocation(), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !revoked("other") {
-		t.Fatal("an unreadable list must fail closed")
-	}
-}
-
 func outsideTree() bool { return false }
 
 // TestRemoteControllerStartReplacesAProxyInsideTheTree: with the state
@@ -1059,5 +1007,82 @@ func TestAwaitListeningNoticesAChildThatExitedAtOnce(t *testing.T) {
 	testutil.WantErrIs(t, err, errRemoteProxyNotListening)
 	if el := time.Since(start); el > 3*time.Second {
 		t.Fatalf("an exited child took %s to notice, against a 30s budget", el)
+	}
+}
+
+// scriptGuestHome answers the podman runtime's one read of the run user's
+// home in the guest.
+func scriptGuestHome(f *proc.FakeRunner) {
+	f.Script("timeout --kill-after=1s 13s sh -c printf", proc.Result{Stdout: "/home/lever.linux"})
+}
+
+// With the state directory inside the tree, where the manager could rewrite
+// its own record, up and apply refuse before the jail is touched; the
+// broker-only plan (the VM acceptance gate) starts no manager and goes on.
+func TestBuildApplyDepsRefusesStateInTree(t *testing.T) {
+	p := writeTmpConfig(t)
+	app, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Tree = filepath.Dir(p) // the state directory is now inside it
+	f := proc.NewFakeRunner()
+	sb := &stubBackend{runner: f}
+	bf := func(string, string) (backend.Backend, error) { return sb, nil }
+	if _, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts); !errors.Is(err, brokerctl.ErrStateInTree) {
+		t.Fatalf("err = %v, want ErrStateInTree", err)
+	}
+	if sb.up || len(f.Calls) != 0 {
+		t.Fatalf("the jail was touched: up=%v calls=%+v", sb.up, f.Calls)
+	}
+	opts := inertApplyOpts
+	opts.BrokerOnly = true
+	w, err := buildApplyDeps(context.Background(), app, p, bf, opts)
+	if err != nil {
+		t.Fatalf("broker-only: %v", err)
+	}
+	if w.deps.ManagerVerbs != nil || w.pr != nil {
+		t.Fatal("a broker-only plan built the manager's runtime")
+	}
+}
+
+// up and apply wire the manager's lifecycle on the one podman runtime: its
+// verbs, its record, its ticket outside the tree, and its move off scion.
+func TestBuildApplyDepsWiresTheManager(t *testing.T) {
+	p := writeTmpConfig(t)
+	app, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := proc.NewFakeRunner()
+	f.Script("sh", proc.Result{})
+	scriptGuestHome(f)
+	sb := &stubBackend{runner: f}
+	bf := func(string, string) (backend.Backend, error) { return sb, nil }
+	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := w.deps
+	if d.ManagerVerbs == nil || d.ManagerRecord == nil || d.StageManagerTicket == nil || d.ManagerMigration == nil || w.pr == nil {
+		t.Fatalf("not wired: verbs=%v record=%v ticket=%v migration=%v", d.ManagerVerbs != nil, d.ManagerRecord != nil, d.StageManagerTicket != nil, d.ManagerMigration != nil)
+	}
+	if exists, _, err := d.ManagerRecord(); err != nil || exists {
+		t.Fatalf("a new instance has a manager record: %v %v", exists, err)
+	}
+	// The ticket goes to the manager's start directory in the guest, on
+	// stdin, never into the tree.
+	f.Calls = nil
+	if err := d.StageManagerTicket(context.Background(), apply.BootstrapMaterial{Ticket: "tkt-secret", AgentCN: app.ManagerCN()}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Calls) != 1 || !strings.Contains(f.Calls[0].Stdin, "tkt-secret") || strings.Contains(f.Calls[0].Argv(), "tkt-secret") {
+		t.Fatalf("staging calls %+v", f.Calls)
+	}
+	if !strings.Contains(f.Calls[0].Argv(), app.Name) {
+		t.Fatalf("not staged for the manager: %q", f.Calls[0].Argv())
+	}
+	if _, err := os.Stat(filepath.Join(app.Tree, ".lever", "bootstrap.json")); !os.IsNotExist(err) {
+		t.Fatalf("a ticket was written into the tree: %v", err)
 	}
 }

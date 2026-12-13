@@ -66,10 +66,6 @@ type PlanOpts struct {
 	// the detach (CheckManagerAfterDetach). A resume's gate still waits for
 	// claude's session start.
 	Attach bool
-	// FreshWithoutConversation is a stage 3 seam, read by nothing: a resume
-	// never fails for want of a conversation (lever-agent passes --continue
-	// only over a transcript). Package 4 drops it from lever up.
-	FreshWithoutConversation bool
 }
 
 var brokerOnlyKinds = map[StepKind]bool{

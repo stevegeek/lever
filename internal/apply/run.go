@@ -373,25 +373,10 @@ type Deps struct {
 	// the next start, which picks the resume that hands a new session the
 	// boot prompt.
 	ManagerRecord func() (exists, nextFresh bool, err error)
-
-	// Stage 3 seams (see stage3seams.go): read by nothing. Package 4 drops
-	// their wiring, and these fields with it.
-	SetUserSecret              func(ctx context.Context, key, value string) error
-	EnsureAgentTemplate        func(ctx context.Context, projectDir string) (bool, error)
-	BeginUnattendedSession     func(agent string) (UnattendedSession, error)
-	BackupHaltedConversation   func(ctx context.Context, rec *agentrt.Agent) (saved bool, err error)
-	ManagerConversationEmpty   func(ctx context.Context) error
-	BackgroundSessions         func(ctx context.Context, ref string) (jail.BackgroundRecords, error)
-	HarnessLogTail             func(ctx context.Context, ref string) (string, error)
-	RecordVolumes              func(ctx context.Context, project, agent string) ([]jail.Mount, error)
-	ContainerStartedBeforeBoot func(ctx context.Context, ref string) (bool, error)
-	ContainerCreatedBeforeBoot func(ctx context.Context, ref string) (bool, error)
-	GuestBoot                  GuestBoot
-	AgentRevoked               func(agent string) bool
-	StaleContainer             StaleContainerOps
-	VerifyAgentRole            func(ctx context.Context, project, agent string) error
-	BrokerStartRetry           RetryBudget
-	ManagerPhaseWait           RetryBudget
+	// ManagerMigration is the manager's one-time move off scion, run by the
+	// migrate-agents step after the broker's move of the workers. nil: the
+	// step moves no manager (a broker-only plan, tests).
+	ManagerMigration *ManagerMigration
 }
 
 // check refuses Deps with a required collaborator unset. A broker-only plan
@@ -589,6 +574,14 @@ const migrateAgentsTimeout = 2 * time.Hour
 // agent never keeps the manager down. The next apply continues where this
 // one stopped. Only a gate that could not be written fails the step.
 func (r *run) migrateAgents(ctx context.Context) error {
+	if err := r.migrateWorkers(ctx); err != nil {
+		return err
+	}
+	return r.moveManager(ctx)
+}
+
+// migrateWorkers asks the broker to move the workers and spawned agents.
+func (r *run) migrateWorkers(ctx context.Context) error {
 	if r.d.MigrateAgents == nil {
 		// Not wired (tests, a caller with no operator socket): the gate stays
 		// pending and every worker verb says to run `lever up`.

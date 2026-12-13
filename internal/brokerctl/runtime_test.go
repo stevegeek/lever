@@ -84,7 +84,7 @@ func TestBrokerRuntimeHasNoUserRoute(t *testing.T) {
 // error, never the manager.
 func TestManagerRecord(t *testing.T) {
 	pr := testPodmanRuntime(t)
-	read := managerRecord(pr, "assistant")
+	read := ManagerRecord(pr, "assistant")
 	if ok, fresh, err := read(); err != nil || ok || fresh {
 		t.Fatalf("no record: %v %v %v", ok, fresh, err)
 	}
@@ -107,7 +107,7 @@ func TestManagerRecord(t *testing.T) {
 	if err := pr.Adopt(rec, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := managerRecord(pr, "assistant")(); err == nil || !strings.Contains(err.Error(), "not the manager's") {
+	if _, _, err := ManagerRecord(pr, "assistant")(); err == nil || !strings.Contains(err.Error(), "not the manager's") {
 		t.Fatalf("a worker's record under the manager's name: %v", err)
 	}
 }

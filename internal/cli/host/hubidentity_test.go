@@ -1852,22 +1852,6 @@ func TestHubIdentityProbeDefersOnAnOversizedAgentRecord(t *testing.T) {
 	}
 }
 
-// An oversized agent list page in the role check names the recovery; any
-// other error passes through, so the check still fails closed.
-func TestRoleCheckErrOnAnOversizedList(t *testing.T) {
-	big := fmt.Errorf("reading the hub's agent records: %w", &hubapi.APIError{TooLarge: true, Msg: "too large"})
-	if err := roleCheckErr("m", big); !errors.Is(err, agentrt.ErrAgentListTooLarge) || !strings.Contains(err.Error(), "lever up --fresh --keep-conversation") {
-		t.Fatalf("err = %v, want ErrAgentListTooLarge", err)
-	}
-	other := errors.New("no role stored")
-	if err := roleCheckErr("m", other); err != other {
-		t.Fatalf("err = %v, want %v unchanged", err, other)
-	}
-	if err := roleCheckErr("m", nil); err != nil {
-		t.Fatalf("err = %v, want nil", err)
-	}
-}
-
 // TestHubIdentityResetOnAHubWithTheDevUserMigrates: a reset of a hub whose
 // database was kept finds scion's dev user still owning everything, so the
 // hub is migrated (and the controller probed), not bootstrapped as new.

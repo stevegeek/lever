@@ -29,7 +29,7 @@ import (
 type Guest struct {
 	R         proc.Runner // the jail transport, as the run user
 	Workspace string      // the tree's mount point in the jail (Backend.MountDest)
-	Agent     string      // the manager's scion slug (the app name)
+	Agent     string      // the agent's name; with no Home, its home at scion's path (the move off scion)
 	// Home is the agent's home in the guest (podmanrt.Runtime.HomeDir),
 	// computed by Lever from the name, never read from an agent. Set, the
 	// scripts enter it directly; a Home that is a link or not a directory is

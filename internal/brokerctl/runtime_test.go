@@ -171,3 +171,34 @@ func TestDispatchConfigHasNoHubAgentHooks(t *testing.T) {
 		t.Error("broker.ManagerOutcome has MountsUnverified again")
 	}
 }
+
+// The broker's runtime and its purger never start, halt or delete the
+// manager's record: only the manager's own lifecycle does.
+func TestBrokerRuntimeRefusesTheManager(t *testing.T) {
+	pr := testPodmanRuntime(t)
+	o := podmanrt.ManagerOpts{Name: "assistant", Image: "lever.local/agent:1", APIKey: true}
+	if err := pr.AdoptManager(o, podmanrt.DesiredStopped, podmanrt.NextFresh); err != nil {
+		t.Fatal(err)
+	}
+	rt := BrokerRuntime(pr)
+	ctx := context.Background()
+	verbs := map[string]func(string) error{
+		"resume":      func(a string) error { return rt.Resume(ctx, a, "") },
+		"resume-task": func(a string) error { return rt.ResumeTask(ctx, a, "", "task") },
+		"stop":        func(a string) error { return rt.Stop(ctx, a, "") },
+		"suspend":     func(a string) error { return rt.Suspend(ctx, a, "") },
+		"delete":      func(a string) error { return brokerRuntime{pr}.Delete(ctx, a, "") },
+		"purge":       func(a string) error { return jailWorkerPurger{rt: brokerRuntime{pr}}.PurgeWorker(ctx, a) },
+	}
+	for name, verb := range verbs {
+		if err := verb("assistant"); !errors.Is(err, ErrManagerVerb) {
+			t.Errorf("%s of the manager: %v, want ErrManagerVerb", name, err)
+		}
+		if err := verb("w1"); errors.Is(err, ErrManagerVerb) {
+			t.Errorf("%s of a worker refused as the manager: %v", name, err)
+		}
+	}
+	if _, ok, err := pr.Record("assistant"); err != nil || !ok {
+		t.Fatalf("the manager's record is gone: %v %v", ok, err)
+	}
+}

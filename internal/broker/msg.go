@@ -23,9 +23,9 @@ import (
 var errUnknownRecipient = errors.New("unknown recipient")
 
 // msgTarget is a resolved, policy-approved message destination. Every target
-// is an agent: scion has no broker-routable user inbox.
+// is an agent: there is no broker-routable user inbox.
 type msgTarget struct {
-	scionTo string
+	to      string
 	project string
 	// recipientCN is whom the sent ledger records the message for, and who
 	// alone can verify it.
@@ -142,7 +142,7 @@ func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 		return msgTarget{}, unknownRecipient(to)
 	}
 	// The runtime knows the manager by its slug, not its cert CN.
-	return msgTarget{scionTo: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn, room: room}, nil
+	return msgTarget{to: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn, room: room}, nil
 }
 
 func unknownRecipient(to string) error {
@@ -343,7 +343,7 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		compose = func(ref string) string { return relayedWorkerBody(tgt.relayFrom, ref, req.Body) }
 	}
 	// Before sendRecorded: a refused send is not made, so it leaves no record.
-	slug := strings.TrimPrefix(tgt.scionTo, "agent:")
+	slug := strings.TrimPrefix(tgt.to, "agent:")
 	if refusal, reason, phase := b.notRunningCheck(r.Context(), caller, slug, tgt.recipientCN == b.manager); refusal != "" {
 		status, audited := http.StatusConflict, refusal
 		if reason == ReasonNotRunning && b.queue != nil {
@@ -359,19 +359,19 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 				reason, status = ReasonRuntimeError, http.StatusInternalServerError
 			}
 		}
-		b.audit("msg", caller, "deny", "send->"+tgt.scionTo+": "+audited)
+		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+audited)
 		refusePhase(w, reason, phase, refusal, status)
 		return
 	}
 	ref, err := b.sendRecorded(r.Context(), tgt.recipientCN, slug, kind, compose, agentrt.MsgOpts{
-		To: tgt.scionTo, Interrupt: req.Interrupt, Project: tgt.project,
+		To: tgt.to, Interrupt: req.Interrupt, Project: tgt.project,
 	})
 	if errors.Is(err, errNotRecorded) {
 		http.Error(w, "message not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	if errors.Is(err, agentrt.ErrMessageHeld) {
-		b.audit("msg", caller, "allow", "send->"+tgt.scionTo+": held by the hub (the recipient stopped running)", "kind", kind, "ref", ref)
+		b.audit("msg", caller, "allow", "send->"+tgt.to+": held (the recipient stopped running)", "kind", kind, "ref", ref)
 		writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Held: true, Note: heldNote})
 		return
 	}
@@ -382,7 +382,7 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "runtime error", http.StatusBadGateway)
 		return
 	}
-	b.audit("msg", caller, "allow", "send->"+tgt.scionTo, "kind", kind, "ref", ref, "room", tgt.room)
+	b.audit("msg", caller, "allow", "send->"+tgt.to, "kind", kind, "ref", ref, "room", tgt.room)
 	writeJSON(w, wire.MsgSendResponse{OK: true})
 }
 
@@ -436,7 +436,7 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 	// event log, attributed to its record id; an unread read moves the
 	// caller's cursor. A deleted agent's last record is still read (see
 	// listedEvents). Without the log there is no answer.
-	if !b.eventLogFor(subject) {
+	if !b.eventLogWired() {
 		b.audit("msg", caller, "error", "list: the event log is not wired")
 		http.Error(w, "inbox unavailable", http.StatusBadGateway)
 		return

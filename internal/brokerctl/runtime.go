@@ -97,6 +97,65 @@ var (
 // BrokerRuntime wraps pr for the broker's worker and spawned-agent verbs.
 func BrokerRuntime(pr *podmanrt.Runtime) broker.WorkerRuntime { return brokerRuntime{pr} }
 
+// ErrManagerVerb refuses a worker verb on the manager's record: only the
+// manager's lifecycle (apply.EnsureManager, under the lifecycle lock)
+// starts, halts or deletes it.
+var ErrManagerVerb = errors.New("the manager is changed only through its own lifecycle (lever up, stop, conversation), never as a worker")
+
+// refuseManager refuses agent when its record is the manager's. A record
+// that cannot be read refuses too.
+func (r brokerRuntime) refuseManager(agent string) error {
+	rec, ok, err := r.Record(agent)
+	if err != nil {
+		return err
+	}
+	if ok && rec.Kind == podmanrt.KindManager {
+		return fmt.Errorf("%w (agent %q)", ErrManagerVerb, agent)
+	}
+	return nil
+}
+
+// Resume resumes a worker or a spawned agent, never the manager.
+func (r brokerRuntime) Resume(ctx context.Context, agent, project string) error {
+	if err := r.refuseManager(agent); err != nil {
+		return err
+	}
+	return r.Runtime.Resume(ctx, agent, project)
+}
+
+// ResumeTask resumes a worker or a spawned agent with a task, never the
+// manager.
+func (r brokerRuntime) ResumeTask(ctx context.Context, agent, project, task string) error {
+	if err := r.refuseManager(agent); err != nil {
+		return err
+	}
+	return r.Runtime.ResumeTask(ctx, agent, project, task)
+}
+
+// Stop stops a worker or a spawned agent, never the manager.
+func (r brokerRuntime) Stop(ctx context.Context, agent, project string) error {
+	if err := r.refuseManager(agent); err != nil {
+		return err
+	}
+	return r.Runtime.Stop(ctx, agent, project)
+}
+
+// Suspend suspends a worker or a spawned agent, never the manager.
+func (r brokerRuntime) Suspend(ctx context.Context, agent, project string) error {
+	if err := r.refuseManager(agent); err != nil {
+		return err
+	}
+	return r.Runtime.Suspend(ctx, agent, project)
+}
+
+// Delete deletes a worker or a spawned agent, never the manager.
+func (r brokerRuntime) Delete(ctx context.Context, agent, project string) error {
+	if err := r.refuseManager(agent); err != nil {
+		return err
+	}
+	return r.Runtime.Delete(ctx, agent, project)
+}
+
 // StartSpawned creates a spawned agent.
 func (r brokerRuntime) StartSpawned(ctx context.Context, o agentrt.StartOpts) error {
 	return r.StartKind(ctx, o, podmanrt.KindSpawned)

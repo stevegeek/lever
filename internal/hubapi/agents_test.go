@@ -322,3 +322,22 @@ func TestAgentsDecodesRecordVolumes(t *testing.T) {
 		t.Fatalf("volumes = %+v / %+v", got[0].Volumes, got[1].Volumes)
 	}
 }
+
+// AgentsByProjectID lists by the id it is given, with no lookup of the
+// project by name; an empty id is refused before any call.
+func TestAgentsByProjectIDListsByIDOnly(t *testing.T) {
+	f := &fakeDoer{replies: map[string]reply{
+		agentsPath: {status: 200, body: `{"agents":[{"slug":"mgr","phase":"suspended"}]}`},
+	}}
+	got, err := (&Client{T: f}).AgentsByProjectID(context.Background(), leverUUID)
+	if err != nil || len(got) != 1 || got[0].Slug != "mgr" || got[0].Phase != "suspended" {
+		t.Fatalf("AgentsByProjectID: %+v, %v", got, err)
+	}
+	if len(f.calls) != 1 || f.calls[0] != agentsPath {
+		t.Fatalf("calls = %v, want only the list by id", f.calls)
+	}
+	f.calls = nil
+	if _, err := (&Client{T: f}).AgentsByProjectID(context.Background(), ""); err == nil || len(f.calls) != 0 {
+		t.Fatalf("empty id: %v, calls %v", err, f.calls)
+	}
+}

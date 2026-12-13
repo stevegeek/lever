@@ -62,7 +62,7 @@ func TestPlanManagerTable(t *testing.T) {
 		ManagerRestore:    {"error", "error", "suspend+resume", "resume", "error", "error", "error"},
 		ManagerNewSession: {"error", "error", "suspend+stop+resume (new session)", "stop+resume (new session)", "error", "error", "error"},
 		ManagerPark:       {"none", "suspend", "suspend", "suspend", "none", "suspend", "suspend"},
-		ManagerReenrol:    {"error", "error", "suspend+resume", "suspend+resume", "suspend+resume (new session)", "suspend+resume", "error"},
+		ManagerReenrol:    {"error", "error", "suspend+resume", "error", "error", "suspend+resume", "error"},
 	}
 	for intent, row := range want {
 		for i, c := range obs {
@@ -483,8 +483,6 @@ func reenrolRequest(fm *fakeManager) ManagerRequest {
 func TestReenrolHaltsBeforeTheTicket(t *testing.T) {
 	for _, c := range []struct{ phase, want string }{
 		{agentrt.PhaseRunning, "suspend stage resume"},
-		{agentrt.PhaseSuspended, "suspend stage resume"},
-		{agentrt.PhaseStopped, "stop stage resume-task(boot prompt)"},
 		{agentrt.PhaseError, "suspend stage resume"},
 	} {
 		t.Run(c.phase, func(t *testing.T) {
@@ -568,14 +566,14 @@ func TestReenrolNeverCreatesOrReshapes(t *testing.T) {
 	if u.err == nil || fm.called() != "" {
 		t.Fatalf("err %v, verbs %q", u.err, fm.called())
 	}
-	fm = newFakeManager("hello", agentrt.PhaseSuspended)
+	fm = newFakeManager("hello", agentrt.PhaseError)
 	if u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil); u.err != nil || strings.Contains(fm.called(), "reshape") || strings.Contains(fm.called(), "start") {
 		t.Fatalf("err %v, verbs %q", u.err, fm.called())
 	}
 }
 
 func TestReenrolReleasesTheLockBeforeTheGate(t *testing.T) {
-	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
 	released := false
 	listsAtRelease := -1
 	u := ensure(t, upApp(t), fm, reenrolRequest(fm), func(d *Deps) {
@@ -815,5 +813,66 @@ func TestRestoreHostCheckAfterTheSwapRefuses(t *testing.T) {
 	}
 	if got := fm.called(); got != "suspend swap" {
 		t.Fatalf("verbs %q", got)
+	}
+}
+
+// The heal bounces only a record meant to run: a manager suspended or
+// stopped on purpose is refused, and nothing is done to it.
+func TestReenrolRefusesAManagerNotMeantToRun(t *testing.T) {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped} {
+		fm := newFakeManager("hello", phase)
+		u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil)
+		if !errors.Is(u.err, ErrManagerRefused) || fm.called() != "" {
+			t.Fatalf("%s: err %v, verbs %q", phase, u.err, fm.called())
+		}
+	}
+}
+
+// A new session lever starts on its own is fenced first (the session
+// record's skill check), after the old container is gone and right before
+// the resume; a fence that fails, or none wired, starts nothing. A resume
+// that continues a session is not fenced.
+func TestFreshResumeIsFenced(t *testing.T) {
+	fence := func(fm *fakeManager, err error) func(*Deps) {
+		return func(d *Deps) {
+			d.FenceUnattendedSession = func(agent string) error {
+				fm.mu.Lock()
+				fm.note("fence(%s)", agent)
+				fm.mu.Unlock()
+				return err
+			}
+		}
+	}
+	fm := newFakeManager("hello", agentrt.PhaseStopped)
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, fence(fm, nil)); u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "reshape rearm fence(hello) resume-task(boot prompt)" {
+		t.Fatalf("up over a stopped manager: verbs %q", got)
+	}
+	fm = newFakeManager("hello", agentrt.PhaseRunning)
+	fm.initNextFresh = true
+	if u := ensure(t, upApp(t), fm, reenrolRequest(fm), fence(fm, nil)); u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "stop stage fence(hello) resume-task(boot prompt)" {
+		t.Fatalf("heal of a manager whose next start is fresh: verbs %q", got)
+	}
+	fm = newFakeManager("hello", agentrt.PhaseStopped)
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, fence(fm, errors.New("disk full"))); u.err == nil || strings.Contains(fm.called(), "resume") {
+		t.Fatalf("a failed fence: err %v, verbs %q", u.err, fm.called())
+	}
+	fm = newFakeManager("hello", agentrt.PhaseStopped)
+	d := managerDeps(Deps{
+		RearmBootstrap: func(context.Context) error { return nil },
+		Log:            func(string, ...any) {},
+	}, fm)
+	d.FenceUnattendedSession = nil
+	if _, err := EnsureManager(context.Background(), upApp(t), d, ManagerRequest{Intent: ManagerKeep}); err == nil || strings.Contains(fm.called(), "resume") {
+		t.Fatalf("no fence wired: err %v, verbs %q", err, fm.called())
+	}
+	fm = newFakeManager("hello", agentrt.PhaseSuspended)
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, fence(fm, nil)); u.err != nil || strings.Contains(fm.called(), "fence") {
+		t.Fatalf("a continued resume was fenced: err %v, verbs %q", u.err, fm.called())
 	}
 }

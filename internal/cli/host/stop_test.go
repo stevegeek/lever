@@ -450,7 +450,7 @@ func TestSuspendRunningWorkersReportsInConfigOrder(t *testing.T) {
 	f := &fakeSuspender{
 		agents: []agentrt.Agent{
 			{Slug: "first", Phase: "running"}, {Slug: "second", Phase: "running"},
-			{Slug: "third", Phase: "resumed"}, {Slug: "asleep", Phase: "suspended"},
+			{Slug: "third", Phase: "starting"}, {Slug: "asleep", Phase: "suspended"},
 		},
 		suspend: map[string]func(context.Context) error{
 			"first":  func(context.Context) error { time.Sleep(40 * time.Millisecond); return nil },

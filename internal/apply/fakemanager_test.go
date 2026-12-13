@@ -289,9 +289,11 @@ func (noLegacyHub) Delete(context.Context, string, string) error          { retu
 func noMigration() *ManagerMigration {
 	return &ManagerMigration{
 		Legacy:      noLegacyHub{},
+		HubAgents:   func(context.Context) ([]agentrt.Agent, error) { return nil, nil },
 		Backup:      func(context.Context) (string, error) { return "", nil },
 		MoveHome:    func(context.Context) (bool, error) { return false, errors.New("nothing to move") },
 		Adopt:       func(ManagerSpec, string, string) error { return errors.New("nothing to adopt") },
+		Release:     func() error { return nil },
 		Adopted:     func() (bool, error) { return false, nil },
 		Down:        func(context.Context) (bool, error) { return true, nil },
 		ClearTicket: func() error { return nil },
@@ -307,6 +309,9 @@ func managerDeps(d Deps, fm *fakeManager) Deps {
 	}
 	if d.StageManagerTicket == nil {
 		d.StageManagerTicket = func(context.Context, BootstrapMaterial) error { return nil }
+	}
+	if d.FenceUnattendedSession == nil {
+		d.FenceUnattendedSession = func(string) error { return nil }
 	}
 	if d.MintManagerBootstrap == nil {
 		d.MintManagerBootstrap = func(context.Context) (BootstrapMaterial, error) {

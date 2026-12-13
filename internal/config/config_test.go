@@ -201,6 +201,24 @@ func TestValidateRejectsWorkerDirDot(t *testing.T) {
 	}
 }
 
+// A worker dir that is the manager's skill directory, inside it, or one of
+// its parents would let the worker write the manager's skill.
+func TestValidateRejectsWorkerDirOverManagerSkill(t *testing.T) {
+	for _, dir := range []string{".claude", ".claude/", "./.claude/skills", ".claude/skills/lever-operator", ".claude/skills/lever-operator/x", ".Claude/Skills"} {
+		t.Run(dir, func(t *testing.T) {
+			rejectNoHost(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: bad\n    dir: \""+dir+"\"\n",
+				"overlaps the manager's skill")
+		})
+	}
+	// Siblings of the skill pass.
+	for _, dir := range []string{".claude/skills/other", ".claudex", "workers/.claude"} {
+		ok := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: good\n    dir: \""+dir+"\"\n")
+		if _, err := LoadNoHostChecks(ok); err != nil {
+			t.Fatalf("worker dir %q must pass, got %v", dir, err)
+		}
+	}
+}
+
 func TestValidateRejectsGitTree(t *testing.T) {
 	tree := t.TempDir()
 	if err := os.Mkdir(filepath.Join(tree, ".git"), 0o755); err != nil {

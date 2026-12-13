@@ -224,7 +224,7 @@ func (b *Broker) logCrashes(agents []agentrt.Agent) {
 	}
 	var crashed []crash
 	for _, a := range agents {
-		if !b.eventLogFor(a.Slug) {
+		if !b.eventLogWired() {
 			continue
 		}
 		phase := agentrt.PhaseLabel(a.Phase)

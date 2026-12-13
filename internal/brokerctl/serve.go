@@ -398,7 +398,8 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d.Sessions = WorkerSessions(app, st, jr, pr.HomeDir, version)
 	// A recycle, purge or destroy deletes the record, container, home and
 	// ticket.
-	d.Purge = jailWorkerPurger{rt: pr, project: jailMount}
+	// Through the broker's wrapping: a purge never deletes the manager.
+	d.Purge = jailWorkerPurger{rt: brokerRuntime{pr}, project: jailMount}
 	// Every agent's reported status reaches its record, and the broker's
 	// event log (beside the records) holds every agent's events, the
 	// manager's included.
@@ -451,6 +452,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		JailMount:     jailMount,
 		ManagerLock:   managerLock(app, st),
 		AgentSession:  jail.AgentProbe{R: jr},
+		FenceUnattendedSession: func(agent string) error {
+			return FenceUnattendedSession(app, st, version, agent)
+		},
 		ContainerRunning: func(ctx context.Context, ref string) (bool, error) {
 			return jail.ContainerRunning(ctx, jr, ref)
 		},

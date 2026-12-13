@@ -2446,15 +2446,27 @@ the manager starts. For the manager it:
    container to go;
 2. backs up its conversation from scion's home (reason `scion-migration`), into the manager's
    backups (`lever conversation list` shows it). A failed backup stops the move with nothing
-   changed;
+   changed, and names `lever up --move-without-backup NAME` (NAME the manager's), which moves it
+   without that backup; whatever conversation scion's home still holds is then lost. A lookup
+   that finds no scion registration of the tree is a failed backup too: lever cannot tell whether
+   scion keeps the home elsewhere, so it neither moves the home nor deletes the hub record;
 3. moves its home to `~/.lever/agents/<project>/<name>/home` in the VM, and removes the moved
    home's `.scion` (its hub token);
-4. writes its record in `.lever-state/runtime/agents.json`, shaped from the config: suspended,
-   with a continued next start (also when the hub reads it stopped, which is what scion records
-   when the jail powers off under it); or stopped, with a fresh one, when its home was created
-   empty;
-5. deletes its hub record, and confirms with a fresh list that the hub holds none;
+4. writes its record in `.lever-state/runtime/agents.json`, shaped from the config and held so
+   nothing starts it (`lever up`, a restore, a new conversation, the broker's certificate heal):
+   suspended, with a continued next start (also when the hub reads it stopped, which is what
+   scion records when the jail powers off under it); or stopped, with a fresh one, when its home
+   was created empty;
+5. deletes its hub record (after a backup of whatever conversation scion's home still holds,
+   unless `--move-without-backup` names the manager), confirms with a fresh list that the hub
+   holds none, and only then releases the hold. An unconfirmed delete fails the step, and the
+   next `lever up` retries it;
 6. removes the enrolment ticket scion's start left in the tree (`<tree>/.lever/bootstrap.json`).
+
+Every list of the hub's agents in the move is by the hub project id Lever recorded, never through
+the tree's `.scion/project-id`; with no recorded id the step fails. After the workers and the
+manager are moved, the step lists the hub once more and fails, naming each record left, while the
+hub holds any agent record, before the manager starts.
 
 It prints one line:
 

@@ -26,7 +26,7 @@ type WorkerPurger interface {
 // read first: after the delete there is none to name.
 func (b *Broker) purgeRecord(ctx context.Context, name, why string) error {
 	id := ""
-	if b.eventLogFor(name) {
+	if b.eventLogWired() {
 		id, _, _ = b.activity.Record(name)
 	}
 	err := b.purger.PurgeWorker(ctx, name)
@@ -49,7 +49,7 @@ const taskPreviewLen = 60
 // "running, container down", which can still come back.
 func recyclablePhase(phase string) bool {
 	switch phase {
-	case agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError, agentrt.PhaseHalted:
+	case agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError:
 		return true
 	}
 	return false

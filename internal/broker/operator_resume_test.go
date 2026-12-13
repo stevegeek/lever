@@ -155,7 +155,7 @@ func TestOperatorResumeForReasons(t *testing.T) {
 		reason, phse string
 	}{
 		{[]agentrt.Agent{{Slug: "worker", Phase: "stopped"}}, `{"worker":"worker","login":"c@x","tier":"contact"}`, ReasonStoppedByOperator, "stopped"},
-		{[]agentrt.Agent{{Slug: "worker", Phase: "halted"}}, `{"worker":"worker","login":"c@x","tier":"contact"}`, ReasonStoppedByOperator, "halted"},
+		{[]agentrt.Agent{{Slug: "worker", Phase: "halted"}}, `{"worker":"worker","login":"c@x","tier":"contact"}`, ReasonNotAsleep, "halted"},
 		{[]agentrt.Agent{{Slug: "worker", Phase: "error"}}, `{"worker":"worker","login":"c@x"}`, ReasonNotAsleep, "error"},
 		{nil, `{"worker":"worker","login":"c@x"}`, ReasonNoRecord, ""},
 		{nil, `{"worker":"zz","login":"c@x"}`, ReasonNotAWorker, ""},

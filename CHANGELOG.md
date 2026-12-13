@@ -94,7 +94,9 @@ version bump moves the block under the new version heading.
   waiting; the others are moved and work, and doctor's *the hub holds no agent* row names it. Fix
   it (or remove it from the config) and run `lever up` again, which continues where it stopped;
   for an agent whose conversation backup keeps failing, `lever up --move-without-backup NAME`
-  moves it without that backup. A hub record Lever does not know is named and left alone, and
+  moves it without that backup (NAME may be the manager's, as the failure says). Every list of
+  the hub's agents in the move, and the check that the hub holds none, is by the hub project id
+  Lever recorded, never through the tree's `.scion/project-id`; with no recorded id it fails. A hub record Lever does not know is named and left alone, and
   `lever worker purge NAME --orphan --force` deletes it from the hub. Once done, the step is a
   no-op. From stage 3 the same step then moves the manager (see the stage 3 entry below).
 - **Stage 3 of removing scion: the broker drives every agent, the manager included, through
@@ -195,9 +197,31 @@ version bump moves the block under the new version heading.
     refusal. `lever doctor`'s *agent network* row now fails for any agent container not on bare
     `pasta` (a `pasta:` mode with its own options, or slirp4netns): it can reach the guest's
     loopback.
+  - **The bring-up stops while the hub holds any agent record.** After the workers and the
+    manager are moved off scion, `lever up` lists the hub again and fails the migrate-agents step,
+    naming each record left, before the manager starts. An agent that could not be moved still
+    gets its warning and the command that finishes it; a record lever does not know goes with
+    `lever worker purge NAME --orphan --force`. `lever doctor`'s *the hub holds no agent* row now
+    fails when the hub's agents cannot be listed.
+  - **The moved manager does not start until the hub has accepted the delete of its record**,
+    whoever asks (`lever up`, a restore, a new conversation, the broker's certificate heal). The
+    move also stops, rather than deleting the hub record, when scion's registration of the tree
+    cannot be found, since the delete would remove a home lever could not back up.
+  - **The broker's certificate heal never starts a manager that is suspended or stopped**, and
+    the broker's worker verbs and purge refuse the manager's record.
+  - **A new session lever starts on its own** (a stopped manager's resume, the certificate heal)
+    keeps contacts refused when the manager's skill on disk is not the one its last recorded
+    session started with.
+  - **`lever-agent` and `lever-manager` read the enrolment ticket from `$LEVER_BOOTSTRAP`, else
+    `/run/lever/bootstrap.json`**, never from the tree (`/workspace/.lever/bootstrap.json`).
+  - **`lever destroy` removes the agent records only once the machine is gone**, also with
+    `--machine` naming the instance's own machine; a teardown that fails keeps them.
 
 ### Changed
 
+- **A worker's `dir` may not overlap the manager's skill.** A config whose worker `dir` is
+  `.claude`, `.claude/skills`, `.claude/skills/lever-operator` or a directory inside it fails to
+  load: the worker could write the skill the manager reads at every start.
 - **A worker's or spawned agent's container runs nothing before its mounts are checked.** A start
   is `podman create`, `podman init`, the mount check against the guest kernel's mount table, then
   `podman start`; a container whose mounts are not the planned ones is removed before anything in

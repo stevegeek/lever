@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 )
 
@@ -70,9 +71,10 @@ func TestMigrateAgentsStepOutput(t *testing.T) {
 	}
 }
 
-// An agent that could not be moved is a warning: the bring-up goes on to
-// start the manager, and the warning names the agent, the step, and how to
-// finish it (--move-without-backup for a failing backup).
+// An agent that could not be moved is a warning naming the agent, the
+// step, and how to finish it (--move-without-backup for a failing backup);
+// the manager's move still runs. (The hub's final list, which then fails the
+// step, is TestMigrateAgentsFailsOnAHubRecordLeft's.)
 func TestMigrateAgentsStepFails(t *testing.T) {
 	r, logs := migrateRun(MigrateReport{
 		Migrated: []MigratedAgent{{Name: "worker", NextStart: "continue"}, {Name: "w3", NextStart: "fresh", BackupSkipped: true}},
@@ -109,5 +111,45 @@ func TestMigrateAgentsStepFails(t *testing.T) {
 	r = &run{d: Deps{Log: func(format string, a ...any) { unwired = append(unwired, fmt.Sprintf(format, a...)) }}}
 	if err := r.migrateAgents(context.Background()); err != nil || len(unwired) != 0 {
 		t.Fatalf("unwired: %v, %v", err, unwired)
+	}
+}
+
+// listHub is a hub whose list answers agents, or err.
+type listHub struct {
+	noLegacyHub
+	agents []agentrt.Agent
+	err    error
+}
+
+func (h *listHub) List(context.Context, string) ([]agentrt.Agent, error) { return h.agents, h.err }
+
+// Any agent record the hub still holds once the workers and the manager are
+// moved fails the step, naming it, so the manager does not start; and so
+// does a final list that fails.
+func TestMigrateAgentsFailsOnAHubRecordLeft(t *testing.T) {
+	run := func(hub *listHub, rep MigrateReport) error {
+		r, _ := migrateRun(rep, nil)
+		r.app = &config.App{Name: "mgr", Tree: "/t", Manager: config.Manager{Image: "img"}}
+		r.d.JailMount = "/lever"
+		m := noMigration()
+		m.Legacy = hub
+		m.HubAgents = func(ctx context.Context) ([]agentrt.Agent, error) { return hub.List(ctx, "") }
+		r.d.ManagerMigration = m
+		return r.migrateAgents(context.Background())
+	}
+	failed := MigrateReport{Failed: []MigrateFailure{{Name: "a1", Step: "backup", Error: "disk full"}}}
+	err := run(&listHub{agents: []agentrt.Agent{{Slug: "a1"}}}, failed)
+	if err == nil || !strings.Contains(err.Error(), `"a1"`) || !strings.Contains(err.Error(), "manager is not started") {
+		t.Fatalf("a worker left on the hub: %v", err)
+	}
+	left := MigrateReport{Left: []string{"stranger"}, Done: true}
+	if err := run(&listHub{agents: []agentrt.Agent{{Slug: "stranger"}}}, left); err == nil || !strings.Contains(err.Error(), "--orphan") {
+		t.Fatalf("an unknown record left on the hub: %v", err)
+	}
+	if err := run(&listHub{err: errors.New("hub down")}, MigrateReport{Done: true}); err == nil || !strings.Contains(err.Error(), "hub down") {
+		t.Fatalf("a final list that failed: %v", err)
+	}
+	if err := run(&listHub{}, MigrateReport{Done: true}); err != nil {
+		t.Fatalf("an empty hub: %v", err)
 	}
 }

@@ -55,7 +55,7 @@ func countsAsRunning(phase, containerStatus string) bool {
 		return true
 	}
 	switch agentrt.PhaseLabel(phase) {
-	case "", agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError, agentrt.PhaseHalted:
+	case "", agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError:
 		return false
 	}
 	return true

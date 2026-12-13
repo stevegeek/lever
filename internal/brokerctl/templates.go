@@ -51,7 +51,7 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		Recyclable:       g.Recyclable,
 		Claude:           g.Claude(),
 		// Own resources only — never the manager's.
-		Resources:     apply.ScionResources(g.Resources),
+		Resources:     apply.AgentResources(g.Resources),
 		MemoryBytes:   config.AgentMemoryBytes(g.Resources),
 		SkipRmConfirm: g.SkipRmConfirm,
 	}
@@ -216,6 +216,12 @@ func saveAgentConversation(ctx context.Context, app *config.App, st state.State,
 		return "", errBackupInTree
 	}
 	raw, found, _, err := g.Capture(ctx)
+	if errors.Is(err, convbackup.ErrNoRegistration) {
+		// The migration's lookup found no scion registration at all: lever
+		// cannot tell whether scion keeps the home elsewhere, and the hub's
+		// delete that follows would remove it.
+		return "", err
+	}
 	if errors.Is(err, convbackup.ErrNoHome) || (err == nil && !found) {
 		return "", nil
 	}

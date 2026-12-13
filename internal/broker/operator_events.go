@@ -132,7 +132,7 @@ func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Reque
 	if !b.runtimeReady(w) {
 		return
 	}
-	if !b.eventLogFor(spec.Name) {
+	if !b.eventLogWired() {
 		b.audit("worker", operatorActor, "error", "events: the event log is not wired")
 		refuse(w, ReasonRuntimeUnavailable, "worker events unavailable", http.StatusBadGateway)
 		return

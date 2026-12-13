@@ -307,7 +307,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkOrphanRecords(ctx, b.MountDest(), app.Name, append(slices.Clone(workerNames), liveSpawned(spawnedState)...), listAgents)
 		},
 		func() checkResult {
-			return checkHubAgents(ctx, b.MountDest(), jailScion.List, migrationPending, migrationUnmoved)
+			return checkHubAgents(ctx, recordedHubAgents(state, hc), migrationPending, migrationUnmoved)
 		},
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {

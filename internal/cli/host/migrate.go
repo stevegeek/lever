@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/broker"
@@ -67,4 +68,16 @@ func checkMoveWithoutBackup(names []string) error {
 		}
 	}
 	return nil
+}
+
+// skipManagerBackup makes the manager's move off scion take no backup of
+// its conversation when --move-without-backup names the manager: the way
+// past a backup that keeps failing (no registration of the tree, say) once
+// its record is adopted and held, which would otherwise fail every
+// bring-up before the hub delete and never release the hold. The delete
+// and its confirmation still run.
+func skipManagerBackup(m *apply.ManagerMigration, manager string, moveWithoutBackup []string) {
+	if m != nil && slices.Contains(moveWithoutBackup, manager) {
+		m.SkipBackup = true
+	}
 }

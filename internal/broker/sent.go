@@ -129,7 +129,7 @@ func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.Ms
 // not a failure.
 func (b *Broker) deliver(ctx context.Context, slug string, o agentrt.MsgOpts) error {
 	err := b.runtime.Message(ctx, o)
-	if err == nil || errors.Is(err, agentrt.ErrMessageHeld) || !b.eventLogFor(slug) {
+	if err == nil || errors.Is(err, agentrt.ErrMessageHeld) || !b.eventLogWired() {
 		return err
 	}
 	if id, _, ok := b.activity.Record(slug); ok && id != "" {

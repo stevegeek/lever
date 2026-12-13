@@ -24,6 +24,7 @@ type fakeMove struct {
 	scionHome  bool
 	newHome    bool
 	recorded   bool
+	held       bool // the record's hold for the hub delete
 	desired    string
 	next       string
 	ticket     bool
@@ -77,7 +78,8 @@ func (f *fakeMove) Delete(context.Context, string, string) error {
 
 func (f *fakeMove) migration() *ManagerMigration {
 	return &ManagerMigration{
-		Legacy: f,
+		Legacy:    f,
+		HubAgents: func(ctx context.Context) ([]agentrt.Agent, error) { return f.List(ctx, "") },
 		Backup: func(context.Context) (string, error) {
 			if err := f.step("backup"); err != nil {
 				return "", err
@@ -109,7 +111,14 @@ func (f *fakeMove) migration() *ManagerMigration {
 			if o.Name != "mgr" || o.Image == "" {
 				return errors.New("bad spec")
 			}
-			f.recorded, f.desired, f.next = true, desired, next
+			f.recorded, f.held, f.desired, f.next = true, true, desired, next
+			return nil
+		},
+		Release: func() error {
+			if err := f.step("release"); err != nil {
+				return err
+			}
+			f.held = false
 			return nil
 		},
 		Adopted: func() (bool, error) { return f.recorded, f.step("adopted") },
@@ -159,10 +168,10 @@ func TestMigrateManagerMoves(t *testing.T) {
 	if !got.Moved || got.Backup != "b1" || got.NextStart != podmanrt.NextContinue {
 		t.Fatalf("moved %+v", got)
 	}
-	if f.running || f.scionHome || !f.newHome || !f.recorded || f.desired != podmanrt.DesiredSuspended || f.hubPhase != "" || f.ticket {
+	if f.running || f.scionHome || !f.newHome || !f.recorded || f.held || f.desired != podmanrt.DesiredSuspended || f.hubPhase != "" || f.ticket {
 		t.Fatalf("end state %+v", f)
 	}
-	want := []string{"adopted", "list", "down", "suspend", "down", "backup", "down", "move", "adopt", "delete", "list", "clear"}
+	want := []string{"adopted", "list", "down", "suspend", "down", "backup", "down", "move", "adopt", "delete", "list", "release", "clear"}
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("calls %v, want %v", f.calls, want)
 	}
@@ -170,7 +179,7 @@ func TestMigrateManagerMoves(t *testing.T) {
 
 // A run stopped at any step is finished by the next, to the same end.
 func TestMigrateManagerEveryPrefix(t *testing.T) {
-	for _, at := range []string{"adopted", "list", "down", "suspend", "backup", "move", "adopt", "delete", "clear"} {
+	for _, at := range []string{"adopted", "list", "down", "suspend", "backup", "move", "adopt", "delete", "release", "clear"} {
 		t.Run(at, func(t *testing.T) {
 			f := legacyManager()
 			f.failAt = at
@@ -181,7 +190,7 @@ func TestMigrateManagerEveryPrefix(t *testing.T) {
 			if _, err := migrate(t, f); err != nil {
 				t.Fatalf("the second run: %v", err)
 			}
-			if f.running || f.scionHome || !f.newHome || !f.recorded || f.hubPhase != "" || f.ticket {
+			if f.running || f.scionHome || !f.newHome || !f.recorded || f.held || f.hubPhase != "" || f.ticket {
 				t.Fatalf("end state %+v", f)
 			}
 			// A move that failed is retried from a home still at scion's
@@ -286,6 +295,9 @@ func TestMigrateManagerUnconfirmedDelete(t *testing.T) {
 	if !f.recorded {
 		t.Fatal("the record was not written before the delete")
 	}
+	if !f.held || slices.Contains(f.calls, "release") {
+		t.Fatal("the record's hold was released while the hub still holds the manager's record")
+	}
 	if !f.ticket {
 		t.Fatal("the ticket went before the move finished")
 	}
@@ -306,7 +318,8 @@ func TestMoveManagerLogs(t *testing.T) {
 		t.Fatalf("a second run: %v %q", err, *logs)
 	}
 	f.failAt = "list"
-	if err := r.moveManager(context.Background()); err == nil || !strings.Contains(err.Error(), "`lever up` continues") {
+	if err := r.moveManager(context.Background()); err == nil || !strings.Contains(err.Error(), "the next `lever up` continues") ||
+		!strings.Contains(err.Error(), "does not start until the hub has accepted the delete") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -374,5 +387,131 @@ func TestClearTreeTicketLeavesADirectory(t *testing.T) {
 	}
 	if err := ClearTreeTicket(tree); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The hold is released only once the hub's delete is confirmed, and a
+// hold a run left (stopped between the confirmed delete and the release)
+// is released by the next.
+func TestMigrateManagerReleasesTheHoldAfterTheDelete(t *testing.T) {
+	f := legacyManager()
+	f.failAt = "release"
+	if _, err := migrate(t, f); err == nil {
+		t.Fatal("a failed release was not reported")
+	}
+	if !f.held || f.hubPhase != "" {
+		t.Fatalf("state %+v", f)
+	}
+	if i, j := slices.Index(f.calls, "delete"), slices.Index(f.calls, "release"); i < 0 || j < i {
+		t.Fatalf("calls %v: the release must follow the delete", f.calls)
+	}
+	f.failAt, f.calls = "", nil
+	if _, err := migrate(t, f); err != nil || f.held {
+		t.Fatalf("the next run: %v, held %v", err, f.held)
+	}
+	if !slices.Equal(f.calls, []string{"adopted", "list", "release", "clear"}) {
+		t.Fatalf("calls %v", f.calls)
+	}
+}
+
+// The ticket in the tree is the manager's to break once the move is done:
+// a removal that fails only warns on a later bring-up, and fails only the
+// run that made the move.
+func TestMigrateManagerTicketFailureAfterTheMove(t *testing.T) {
+	f := &fakeMove{recorded: true, newHome: true, ticket: true, failAt: "clear"}
+	r, logs := moveRun(f)
+	if _, err := r.migrateManager(context.Background(), managerSpec(r.app, "/lever", "")); err != nil {
+		t.Fatalf("a steady-state bring-up failed on the tree's ticket: %v", err)
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "warning") {
+		t.Fatalf("logs %q", *logs)
+	}
+	f = &fakeMove{ticket: true, failAt: "clear"}
+	if _, err := migrate(t, f); err != nil {
+		t.Fatalf("a fresh install failed on the tree's ticket: %v", err)
+	}
+	f = legacyManager()
+	f.failAt = "clear"
+	if _, err := migrate(t, f); err == nil {
+		t.Fatal("the run that made the move did not report the ticket it could not remove")
+	}
+}
+
+// An adopted, held manager whose backup keeps failing (no registration of
+// the tree, say) stalls every bring-up before the hub delete; the failure
+// names `lever up --move-without-backup` with the manager's name, and with
+// SkipBackup the next run takes no backup, still deletes and confirms on
+// the hub, and only then releases the hold.
+func TestMigrateManagerMoveWithoutBackupAfterAdopt(t *testing.T) {
+	f := &fakeMove{hubPhase: agentrt.PhaseSuspended, recorded: true, held: true, newHome: true, failAt: "backup"}
+	r, logs := moveRun(f)
+	spec := managerSpec(r.app, "/lever", "")
+	_, err := r.migrateManager(context.Background(), spec)
+	if err == nil || !strings.Contains(err.Error(), "`lever up --move-without-backup mgr`") {
+		t.Fatalf("err = %v", err)
+	}
+	if !f.held || slices.Contains(f.calls, "delete") || slices.Contains(f.calls, "release") {
+		t.Fatalf("the failed backup went on: held %v calls %v", f.held, f.calls)
+	}
+	f.calls = nil
+	r.d.ManagerMigration.SkipBackup = true
+	got, err := r.migrateManager(context.Background(), spec)
+	if err != nil || !got.BackupSkipped || got.Backup != "" {
+		t.Fatalf("skip: %+v %v", got, err)
+	}
+	if slices.Contains(f.calls, "backup") {
+		t.Fatalf("a backup was taken: %v", f.calls)
+	}
+	want := []string{"adopted", "list", "delete", "list", "release", "clear"}
+	if !slices.Equal(f.calls, want) || f.held || f.hubPhase != "" {
+		t.Fatalf("calls %v (want %v) held %v hub %q", f.calls, want, f.held, f.hubPhase)
+	}
+	if !slices.ContainsFunc(*logs, func(l string) bool { return strings.Contains(l, "without a backup") }) {
+		t.Fatalf("no warning of the skipped backup: %q", *logs)
+	}
+	// Skipped, the hub's delete still has to be confirmed before the release.
+	f = &fakeMove{hubPhase: agentrt.PhaseSuspended, recorded: true, held: true, newHome: true, keepHub: true}
+	r, _ = moveRun(f)
+	r.d.ManagerMigration.SkipBackup = true
+	if _, err := r.migrateManager(context.Background(), spec); err == nil || !f.held || slices.Contains(f.calls, "release") {
+		t.Fatalf("an unconfirmed delete released the hold: %v, calls %v", err, f.calls)
+	}
+}
+
+// SkipBackup on the first move takes no backup and logs that, as asked.
+func TestMoveManagerWithoutBackupLogs(t *testing.T) {
+	f := legacyManager()
+	r, logs := moveRun(f)
+	r.d.ManagerMigration.SkipBackup = true
+	if err := r.moveManager(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.backups != 0 || slices.Contains(f.calls, "backup") {
+		t.Fatalf("a backup was taken: %v", f.calls)
+	}
+	if !slices.ContainsFunc(*logs, func(l string) bool {
+		return strings.Contains(l, `moved manager "mgr" off scion (its conversation was not backed up, as asked)`)
+	}) {
+		t.Fatalf("logs %q", *logs)
+	}
+}
+
+// Every hub list of the move is HubAgents, never the scion client's list
+// (which resolves the project through the tree).
+func TestMigrateManagerListsThroughHubAgents(t *testing.T) {
+	f := legacyManager()
+	r, _ := moveRun(f)
+	r.d.ManagerMigration.HubAgents = func(context.Context) ([]agentrt.Agent, error) {
+		return nil, errors.New("no hub project id is recorded")
+	}
+	if _, err := r.migrateManager(context.Background(), managerSpec(r.app, "/lever", "")); err == nil || !strings.Contains(err.Error(), "no hub project id") {
+		t.Fatalf("err = %v", err)
+	}
+	if slices.Contains(f.calls, "list") || f.recorded {
+		t.Fatalf("calls %v recorded %v", f.calls, f.recorded)
+	}
+	r.d.ManagerMigration.HubAgents = nil
+	if _, err := r.migrateManager(context.Background(), managerSpec(r.app, "/lever", "")); err == nil {
+		t.Fatal("an unwired hub list passed")
 	}
 }

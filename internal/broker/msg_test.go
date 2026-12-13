@@ -61,8 +61,8 @@ func TestResolveMsgTarget(t *testing.T) {
 			if c.wantErrIs != nil && !errors.Is(err, c.wantErrIs) {
 				t.Fatalf("err = %v, want %v", err, c.wantErrIs)
 			}
-			if err == nil && (tgt.scionTo != c.wantTo || tgt.project != c.wantProj) {
-				t.Fatalf("got (%q,%q), want (%q,%q)", tgt.scionTo, tgt.project, c.wantTo, c.wantProj)
+			if err == nil && (tgt.to != c.wantTo || tgt.project != c.wantProj) {
+				t.Fatalf("got (%q,%q), want (%q,%q)", tgt.to, tgt.project, c.wantTo, c.wantProj)
 			}
 		})
 	}

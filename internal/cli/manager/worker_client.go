@@ -15,9 +15,10 @@ import (
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// managerBootstrapPath is inside the manager container, where scion mounts the
-// tree at /workspace; the jail-level /lever mount does not exist there.
-const managerBootstrapPath = "/workspace/.lever/bootstrap.json"
+// defaultBootstrapPath is the enrolment ticket's read-only mount in every
+// agent's container, the manager's included (lever also sets
+// $LEVER_BOOTSTRAP to it). Never a path in the tree, which agents can write.
+const defaultBootstrapPath = "/run/lever/bootstrap.json"
 
 func managerIDDir() string {
 	home, _ := os.UserHomeDir()
@@ -49,18 +50,17 @@ func (c httpCaller) Call(ctx context.Context, endpoint string, body, out any) er
 	return httpjson.Post(ctx, c.client, c.baseURL+endpoint, body, out)
 }
 
-// bootstrapEnv names a worker's bootstrap.json: the broker sets it to the ticket
-// it mounts read-only at /run/lever (broker.workerTicketEnv).
+// bootstrapEnv names an agent's bootstrap.json: lever sets it to the ticket
+// it mounts read-only at /run/lever.
 const bootstrapEnv = "LEVER_BOOTSTRAP"
 
-// bootstrapPath is $LEVER_BOOTSTRAP when set (a worker), else the manager's
-// path. A worker must not read the manager's path: it can hold a stale copy in
-// the agent-writable tree.
+// bootstrapPath is $LEVER_BOOTSTRAP when set, else the ticket mount. No
+// agent reads a ticket from the tree: a stale or forged copy can sit there.
 func bootstrapPath() string {
 	if p := os.Getenv(bootstrapEnv); p != "" {
 		return p
 	}
-	return managerBootstrapPath
+	return defaultBootstrapPath
 }
 
 // mtlsCaller builds the agent's mTLS client from its bootstrap and identity on

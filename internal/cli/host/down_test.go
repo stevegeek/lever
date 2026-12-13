@@ -276,3 +276,59 @@ func TestLockForDestroy(t *testing.T) {
 	}
 	free()
 }
+
+// The agent records go only once the teardown succeeded, and with the
+// instance's own machine named by --machine too: a failed teardown may leave
+// every home in the VM, and records gone over it would make the next up
+// start new agents over the old homes.
+func TestDestroyRemovesRecordsOnlyAfterTheTeardown(t *testing.T) {
+	dir := writeInstance(t, managerYAML)
+	t.Chdir(dir)
+	ia := loadInstanceApp()
+	if ia.app == nil {
+		t.Fatal(ia.err)
+	}
+	st := stateFor(ia.path)
+	seed := func() {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(st.RuntimeAgents()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(st.RuntimeAgents(), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists := func() bool {
+		_, err := os.Stat(st.RuntimeAgents())
+		return err == nil
+	}
+	seed()
+	sb := &stubBackend{teardownErr: errors.New("limactl failed")}
+	if _, err := clitest.Exec(t, stubRoot(sb), "destroy", "--no-tree-backup"); err == nil {
+		t.Fatal("a failed teardown passed")
+	}
+	if !exists() {
+		t.Fatal("the agent records went before a teardown that failed")
+	}
+	sb.teardownErr = nil
+	if _, err := clitest.Exec(t, stubRoot(sb), "destroy", "--no-tree-backup"); err != nil {
+		t.Fatal(err)
+	}
+	if exists() {
+		t.Fatal("the agent records outlived the machine")
+	}
+	seed()
+	if _, err := clitest.Exec(t, stubRoot(&stubBackend{}), "destroy", "--machine", machineName(ia.app.Name)); err != nil {
+		t.Fatal(err)
+	}
+	if exists() {
+		t.Fatal("destroy --machine of the instance's own machine left its agent records")
+	}
+	seed()
+	if _, err := clitest.Exec(t, stubRoot(&stubBackend{}), "destroy", "--machine", "lever-someone-else"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists() {
+		t.Fatal("destroying another machine removed this instance's agent records")
+	}
+}

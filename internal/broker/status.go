@@ -273,11 +273,11 @@ func (b *Broker) recordName(cn string) string {
 	return cn
 }
 
-// eventLogFor reports whether name's events can be read: every agent's
-// events, the manager's included, are in the broker's event log once the
-// podman runtime's activity and the log are wired. Without them no event is
+// eventLogWired reports whether events can be read: every agent's events,
+// the manager's included, are in the broker's event log once the podman
+// runtime's activity and the log are wired. Without them no event is
 // answered (fail closed).
-func (b *Broker) eventLogFor(string) bool {
+func (b *Broker) eventLogWired() bool {
 	return b.activity != nil && b.events != nil
 }
 

@@ -238,6 +238,13 @@ type Deps struct {
 	// record. A commit error is logged, not fatal: without the record contacts
 	// are refused (fail closed). Nil records nothing.
 	BeginSession func(agent string) (commit func() error)
+	// FenceUnattendedSession runs right before a resume of the manager whose
+	// next start is fresh (a new session lever starts on its own), once no
+	// container of it is left: unless the skill on disk is the one its last
+	// recorded session started with, it records a session that matches no
+	// skill (brokerctl.FenceUnattendedSession). An error refuses the resume.
+	// Such a resume is refused when it is nil.
+	FenceUnattendedSession func(agent string) error
 	// BackupManagerConversation, when set, runs under PlanOpts.Fresh just before
 	// the manager record is deleted (the delete removes its home and
 	// conversation); rec is the manager as the plan read it. An error stops the
@@ -568,16 +575,48 @@ type MigrateFailure struct{ Name, Step, Error string }
 // backup may take minutes.
 const migrateAgentsTimeout = 2 * time.Hour
 
-// migrateAgents runs the migrate-agents step. An agent the broker could not
-// move is a warning, naming it, the step it stopped at and what to do: it
-// stays refused (the gate is per agent) and the bring-up goes on, so one
-// agent never keeps the manager down. The next apply continues where this
-// one stopped. Only a gate that could not be written fails the step.
+// migrateAgents runs the migrate-agents step: the broker moves the workers,
+// then apply moves the manager. An agent the broker could not move, or a
+// hub record lever does not know, is a warning naming it, the step it
+// stopped at and what to do; the manager is still moved. Then the hub is
+// listed once more, and any agent record left on it fails the step, so the
+// manager does not start while the hub still holds an agent (and the hub
+// credential it was issued). The next apply continues where this one
+// stopped.
 func (r *run) migrateAgents(ctx context.Context) error {
 	if err := r.migrateWorkers(ctx); err != nil {
 		return err
 	}
-	return r.moveManager(ctx)
+	if err := r.moveManager(ctx); err != nil {
+		return err
+	}
+	return r.checkHubEmpty(ctx)
+}
+
+// checkHubEmpty fails while the hub holds any agent record of the recorded
+// hub project (HubAgents, by its id). A list that fails fails the step
+// too: lever cannot show the hub holds none.
+func (r *run) checkHubEmpty(ctx context.Context) error {
+	m := r.d.ManagerMigration
+	if m == nil {
+		return nil
+	}
+	if m.HubAgents == nil {
+		return errors.New("internal error: the hub's agent list is not wired")
+	}
+	agents, err := m.HubAgents(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the hub's agents to confirm it holds none: %s; run `lever up` again", termsafe.Sanitize(err.Error()))
+	}
+	if len(agents) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(agents))
+	for _, a := range agents {
+		names = append(names, agentrt.BoundedQuote(a.Slug))
+	}
+	return fmt.Errorf("the hub still holds %d agent record(s) (%s), so the manager is not started. Fix what the warnings above name for each, then run `lever up` again; a record lever does not know goes with `lever worker purge NAME --orphan --force`",
+		len(names), strings.Join(names, ", "))
 }
 
 // migrateWorkers asks the broker to move the workers and spawned agents.
@@ -621,7 +660,7 @@ func (r *run) migrateWorkers(ctx context.Context) error {
 		if f.Step == "backup" {
 			hint += "; to move it without a backup of its conversation, run `lever up --move-without-backup " + f.Name + "`"
 		}
-		r.d.Log("lever: warning: %s was not moved off scion (at %s: %s); it stays refused until it is, and every other agent works. To finish it, %s", f.Name, f.Step, f.Error, hint)
+		r.d.Log("lever: warning: %s was not moved off scion (at %s: %s); it stays refused, and the manager is not started while the hub holds its record. To finish it, %s", f.Name, f.Step, f.Error, hint)
 	}
 	if failed > 0 {
 		progress.From(ctx).Note(fmt.Sprintf("%d moved, %d not moved", len(rep.Migrated), failed))
@@ -920,23 +959,20 @@ func managerSpec(app *config.App, jp, instructions string) ManagerSpec {
 		Instructions:  instructions,
 		APIKey:        app.EffectiveManagerLLMAuth() == config.LLMAuthAPIKey,
 		SkipRmConfirm: app.Manager.SkipRmConfirm,
-		Resources:     ScionResources(app.Manager.Resources),
+		Resources:     AgentResources(app.Manager.Resources),
 		TreeMounts:    tree,
 		Shared:        shared,
 		NestedVirt:    app.NestedVirt,
 	}
 }
 
-// ScionResources is an agent's configured limits in the shape an
+// AgentResources is an agent's configured limits in the shape an
 // agentrt.StartOpts carries; the zero value for none. The broker's worker
 // specs and managerSpec use it.
-func ScionResources(r config.Resources) agentrt.Resources {
+func AgentResources(r config.Resources) agentrt.Resources {
 	mem, cpu := r.ScionLimits()
 	return agentrt.Resources{Memory: mem, CPU: cpu}
 }
-
-// KVMDevice is the device nested_virt gives the manager container.
-const KVMDevice = "/dev/kvm"
 
 // SharedVolumes turns an agent's shared_folders plan into its extra mounts,
 // read-only unless the agent writes the folder. The broker builds a worker's

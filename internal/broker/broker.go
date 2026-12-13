@@ -299,9 +299,9 @@ type DispatchConfig struct {
 	// LiveContainers maps the agent name of every live container in the
 	// jail to its identity (jail.LiveContainerStarts: podman's ID, start
 	// time and pid, which no agent can set). The queue loop checks the
-	// mounts of each worker container it has not seen, however it came up:
-	// the hub starts and resumes agents without the broker (a contact's
-	// wake, the web UI). nil ⇒ no such check.
+	// mounts of each worker container it has not seen, however it came up
+	// (a start lever made in another process, or one it did not make).
+	// nil ⇒ no such check.
 	LiveContainers func(ctx context.Context) (map[string]string, error)
 	// LatchScionConfig records a worker stopped for mounting the tree's
 	// .scion, outside the tree, so ScionConfigCheck refuses every worker

@@ -40,11 +40,10 @@ func pruneImagesArgs(prefix []string, uid string) []string {
 	})
 }
 
-// ScionKeepIDUserns is the user-namespace flag scion's rootless podman runtime
-// starts every agent container with (pkg/runtime/podman.go at the pinned
-// scion). A warm-up run must use exactly this flag, because podman keeps one
-// id-mapped layer copy per mapping.
-const ScionKeepIDUserns = "--userns=keep-id:uid=1000,gid=1000"
+// KeepIDUserns is the user-namespace flag every agent container starts
+// with (podmanrt's run argv). A warm-up run must use exactly this flag,
+// because podman keeps one id-mapped layer copy per mapping.
+const KeepIDUserns = "--userns=keep-id:uid=1000,gid=1000"
 
 // warmImageArgs: the entrypoint is `true` so neither sciontool's hook nor
 // claude runs.
@@ -53,7 +52,7 @@ func warmImageArgs(prefix []string, uid, imageRef string) []string {
 		"env",
 		"XDG_RUNTIME_DIR=/run/user/" + uid,
 		"podman", "run", "--rm", "--pull=never", "--network=none",
-		ScionKeepIDUserns, "--entrypoint", "true", imageRef,
+		KeepIDUserns, "--entrypoint", "true", imageRef,
 	})
 }
 

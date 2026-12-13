@@ -64,7 +64,7 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, agentrt.ErrMessageHeld) {
-		b.audit("msg", "operator", "allow", "note->"+cn+": held by the hub (the recipient stopped running)", "ref", ref)
+		b.audit("msg", "operator", "allow", "note->"+cn+": held (the recipient stopped running)", "ref", ref)
 		writeJSON(w, wire.OperatorNoteResponse{ID: ref, Queued: true, Held: true, Note: heldNote})
 		return
 	}
@@ -193,15 +193,7 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 		refusePhase(w, ReasonStoppedByOperator, phase, "stopped by the operator", http.StatusConflict)
 		return
 	}
-	if phase == agentrt.PhaseHalted && who.Tier != "operator" {
-		// Halted: the platform ended the run. It restarts in a new session,
-		// as a stopped worker does, so it is the operator's to bring back.
-		// The reason code stays the stopped one, which clients know.
-		b.audit("worker", actor, "deny", "wake "+spec.Name+": halted, and the login is not the operator's")
-		refusePhase(w, ReasonStoppedByOperator, phase, "ended by the platform; the operator brings it back", http.StatusConflict)
-		return
-	}
-	if phase != agentrt.PhaseSuspended && phase != agentrt.PhaseStopped && phase != agentrt.PhaseHalted {
+	if phase != agentrt.PhaseSuspended && phase != agentrt.PhaseStopped {
 		b.audit("worker", actor, "deny", "wake "+spec.Name+": not asleep (phase "+cmp.Or(phase, "none")+")")
 		reason := ReasonNotAsleep
 		if phase == "" {

@@ -16,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -230,13 +231,18 @@ func reportManagerSuspendError(cmd *cobra.Command, rt workerSuspender, name, pro
 	return false
 }
 
-// parkManager suspends the manager before the power-off, through its
-// lifecycle (apply.ManagerPark: one suspend), under the lifecycle lock stop
-// holds. It returns the suspend's error.
+// parkManager halts the manager before the power-off, through its
+// lifecycle (apply.ManagerPark: one suspend, or a stop when its next start
+// is fresh, so it stays fresh), under the lifecycle lock stop holds. On the
+// podman runtime the record says whether the next start is fresh. It
+// returns the verb's error.
 func parkManager(ctx context.Context, cmd *cobra.Command, app *config.App, verbs apply.ManagerRuntime, project string) error {
 	d := apply.Deps{
 		ManagerVerbs: verbs, JailMount: project, ManagerLock: apply.HeldManagerLock,
 		Log: func(format string, args ...any) { logLine(cmd.ErrOrStderr(), "lever stop: "+format, args...) },
+	}
+	if pr, ok := verbs.(*podmanrt.Runtime); ok {
+		d.ManagerRecord = brokerctl.ManagerRecord(pr, app.Name)
 	}
 	_, err := apply.EnsureManager(ctx, app, d, apply.ManagerRequest{Intent: apply.ManagerPark, Subject: "lever stop"})
 	return err
@@ -269,7 +275,7 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	agents, err := sc.List(lctx, project)
 	cancel()
 	if err != nil {
-		cmd.PrintErrf("lever: warning: listing agents failed, no worker was suspended (a running worker may not resume cleanly on next up): %s\n", termsafe.Sanitize(scion.ErrSummary(err)))
+		cmd.PrintErrf("lever: warning: listing agents failed, no worker was suspended (a running worker may not resume cleanly on next up): %s\n", termsafe.Sanitize(firstLine(err.Error())))
 		return false
 	}
 	var names []string
@@ -291,7 +297,7 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	for i, name := range names {
 		if errs[i] != nil {
 			ok = false
-			cmd.PrintErrf("lever: warning: suspend of worker %q failed (it may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(scion.ErrSummary(errs[i])))
+			cmd.PrintErrf("lever: warning: suspend of worker %q failed (it may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(firstLine(errs[i].Error())))
 			continue
 		}
 		if slices.Contains(spawned, name) {
@@ -323,10 +329,10 @@ func suspendWorkers(ctx context.Context, sc workerSuspender, names []string, pro
 }
 
 // suspendBeforeStop reports a phase whose container is up or coming up
-// ("resumed" is scion's own, outside the hub enum).
+// (podmanrt's "starting": a start still within its window).
 func suspendBeforeStop(phase string) bool {
 	switch phase {
-	case agentrt.PhaseRunning, "resumed", "starting":
+	case agentrt.PhaseRunning, "starting":
 		return true
 	}
 	return false

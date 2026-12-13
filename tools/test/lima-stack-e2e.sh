@@ -1681,9 +1681,11 @@ EOF
 	LP() { LGG sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
 	lgup() { local log=$1; shift; (cd "$LG" && timeout 3600 "$@" apply > "$log" 2>&1); }
 	LMARK="stack-e2e-legacy-$$"
-	# A transcript claude --continue can load (a user message with its uuid,
-	# in a file named by its session id): a file it cannot load starts the
-	# worker fresh instead.
+	# A transcript claude --continue can load, and the harness counts (a
+	# user message with its uuid, in a file named <session id>.jsonl, the
+	# id a UUID; the harness does not compare the line's sessionId with the
+	# name, but it matches here as claude writes it): a file it cannot
+	# load starts the worker fresh instead.
 	LSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 	LTR="/home/scion/.claude/projects/-workspace/$LSID.jsonl"
 	LLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$LSID" "$LMARK")
@@ -1757,7 +1759,9 @@ EOF
 	fi
 	checkx "the worker resumes on podman ($rc)" '[ "$rc" = 0 ] && LP ps --format "{{.Names}}" | grep -qx lever--worker'
 	checkx "PID 1 in it is lever-agent" '[ "$(LP exec lever--worker cat /proc/1/comm)" = lever-agent ]'
-	checkx "it continues the session (claude --continue)" 'LP exec lever--worker sh -c "cat /proc/[0-9]*/cmdline 2>/dev/null | tr \"\\000\" \" \"" | grep -q -- "--continue"'
+	# --continue on claude's own command line, one process a line.
+	lgcontinued() { LP exec --user scion lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
+	checkx "it continues the session (claude --continue)" 'lgcontinued'
 	checkx "the marker transcript is still there" 'LP exec --user scion lever--worker grep -q "$LMARK" "$LTR"'
 	checkx "the worker's settings.json is there" 'LP exec --user scion lever--worker test -s /home/scion/.claude/settings.json'
 	checkx "the first start removed scion's hooks from settings.json" '! LP exec --user scion lever--worker grep -q sciontool /home/scion/.claude/settings.json'

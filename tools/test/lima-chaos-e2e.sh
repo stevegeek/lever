@@ -255,9 +255,11 @@ consistent() {
 	checkx "$what: lever worker list names the worker (phase ${ph:-none})" '[ -n "$ph" ]'
 	checkx "$what: lever worker list ($ph) agrees with podman ps ($up running)" '[ -n "$ph" ] && { { [ "$ph" = running ] && [ "$up" = 1 ]; } || { [ "$ph" != running ] && [ "$up" = 0 ]; }; }'
 }
-# The worker's marker transcript is one claude --continue can load (a user
-# message with its uuid, in a file named by its session id): lever starts a
-# home holding none fresh.
+# The worker's marker transcript is one claude --continue can load, and the
+# harness counts (a user message with its uuid, in a file named
+# <session id>.jsonl, the id a UUID; the harness does not compare the line's
+# sessionId with the name, but it matches here as claude writes it): lever
+# starts a home holding none fresh.
 WSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 WTR="/home/scion/.claude/projects/-workspace/$WSID.jsonl"
 WLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": "chaos-worker-old"}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$WSID")

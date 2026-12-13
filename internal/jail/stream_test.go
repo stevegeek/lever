@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -148,15 +150,22 @@ func TestHangupClientAndTermSize(t *testing.T) {
 	}
 
 	calls = nil
-	p = AgentProbe{R: codeRunner{proc.Result{Stdout: "200 50\n"}, &calls}}
-	cols, rows, err := p.TermSize(context.Background(), testCID)
-	if err != nil || cols != 200 || rows != 51 {
-		t.Fatalf("size %dx%d %v", cols, rows, err)
+	// The status lines are added only when tmux shows them.
+	for _, c := range []struct {
+		out  string
+		rows int
+	}{{"200 50 on\n", 51}, {"200 50 off\n", 50}, {"200 50 2\n", 52}, {"200 500 off", 500}} {
+		calls = nil
+		p = AgentProbe{R: codeRunner{proc.Result{Stdout: c.out}, &calls}}
+		cols, rows, err := p.TermSize(context.Background(), testCID)
+		if err != nil || cols != 200 || rows != c.rows {
+			t.Fatalf("%q: size %dx%d %v", c.out, cols, rows, err)
+		}
 	}
-	if !strings.HasSuffix(calls[0], "podman exec --user scion "+testCID+" tmux display-message -p -t scion:agent #{window_width} #{window_height}") {
+	if !strings.HasSuffix(calls[0], "podman exec --user scion "+testCID+" tmux display-message -p -t scion:agent #{window_width} #{window_height} #{status}") {
 		t.Fatalf("size argv %q", calls[0])
 	}
-	for _, out := range []string{"", "200", "200 50 1", "x 50", "0 50", "501 50", "200 500", "200 -1", "200 50x"} {
+	for _, out := range []string{"", "200", "200 50", "200 50 1", "200 50 6", "200 50 yes", "x 50 on", "0 50 on", "501 50 on", "200 500 on", "200 -1 on", "200 50x on", "200 50 on x"} {
 		p := AgentProbe{R: codeRunner{proc.Result{Stdout: out}, &calls}}
 		if _, _, err := p.TermSize(context.Background(), testCID); !errors.Is(err, ErrSizeShape) {
 			t.Errorf("%q: %v", out, err)
@@ -165,5 +174,27 @@ func TestHangupClientAndTermSize(t *testing.T) {
 	p = AgentProbe{R: codeRunner{proc.Result{Code: 125, Stderr: "can only create exec sessions on running containers SECRET"}, &calls}}
 	if _, _, err := p.TermSize(context.Background(), testCID); !errors.Is(err, ErrNotRunning) || strings.Contains(err.Error(), "SECRET") {
 		t.Fatalf("not running: %v", err)
+	}
+}
+
+// A grandchild that keeps the exec's stdout open cannot hold Wait after the
+// exec exits: WaitDelay abandons the copy.
+func TestHostStreamWaitWithAGrandchildHoldingStdout(t *testing.T) {
+	s, err := startHostStream([]string{"sh", "-c", "sleep 30 & echo $!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Wait() }()
+	var line [16]byte
+	n, _ := s.Out.Read(line[:])
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(line[:n]))); err == nil {
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	}
+	go func() { _, _ = io.Copy(io.Discard, s.Out) }()
+	select {
+	case <-done:
+	case <-time.After(streamWaitDelay + 3*time.Second):
+		t.Fatal("Wait held by a grandchild's stdout")
 	}
 }

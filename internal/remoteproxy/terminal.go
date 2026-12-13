@@ -292,6 +292,11 @@ func (g *gate) serveTerminalSocket(w http.ResponseWriter, r *http.Request, line 
 		g.term.open = map[*termRelay]struct{}{}
 	}
 	g.term.open[relay] = struct{}{}
+	// closeHijacked may have run since the check above: it cancelled the
+	// relays it found, and this one is ended the same way.
+	if g.term.closing {
+		cancel()
+	}
 	g.term.mu.Unlock()
 	defer func() {
 		g.term.mu.Lock()

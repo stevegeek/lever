@@ -270,8 +270,10 @@ var sendersOutsideRooms = map[string]bool{
 	"deliverGuarded":      true, // the disk queue: queuedStillAllowed (the room) again at delivery
 	"sendRecorded":        true, // sendRecordedPost with no room post
 	"sendRecordedPost":    true, // beginSend then finishSend
-	"finishSend":          true, // the one caller of deliver after a record
-	"deliver":             true, // the one caller of runtime.Message; logs DELIVERY_FAILED
+	"finishSend":          true, // the pane lock, then finishSendLocked
+	"finishSendLocked":    true, // the paste after a record
+	"deliver":             true, // the pane lock, then paste
+	"paste":               true, // the one caller of runtime.Message; logs DELIVERY_FAILED
 	"deliverRoom":         true, // postRoom's delivery to one recipient Address chose; beginSend after the post is stored
 	"drainWeb":            true, // the in-memory queue: finishSend of posts postRoom stored, after stillDeliverable
 }
@@ -311,7 +313,7 @@ func TestSendersAreOnlyTheListedOnes(t *testing.T) {
 				if !ok {
 					return true
 				}
-				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "sendRecordedPost" || sel.Sel.Name == "beginSend" || sel.Sel.Name == "finishSend" || sel.Sel.Name == "deliver"
+				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "sendRecordedPost" || sel.Sel.Name == "beginSend" || sel.Sel.Name == "finishSend" || sel.Sel.Name == "finishSendLocked" || sel.Sel.Name == "deliver" || sel.Sel.Name == "paste"
 				if sel.Sel.Name == "Message" {
 					if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "runtime" {
 						sends = true

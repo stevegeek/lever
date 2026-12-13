@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +33,8 @@ type fakeTermBroker struct {
 	opens     []string
 	ends      chan net.Conn
 	cols, row int
+	// onOpen, when set, runs at the start of each Open.
+	onOpen func()
 }
 
 func (f *fakeTermBroker) Ticket(_ context.Context, login, agent string) (int, int, error) {
@@ -44,6 +48,12 @@ func (f *fakeTermBroker) Ticket(_ context.Context, login, agent string) (int, in
 }
 
 func (f *fakeTermBroker) Open(_ context.Context, login, agent string) (io.ReadWriteCloser, error) {
+	f.mu.Lock()
+	onOpen := f.onOpen
+	f.mu.Unlock()
+	if onOpen != nil {
+		onOpen()
+	}
 	f.mu.Lock()
 	f.opens = append(f.opens, login+" "+agent)
 	err := f.openErr
@@ -472,5 +482,75 @@ func TestTicketFromAndCloseReason(t *testing.T) {
 		if got := closeReason([]byte(in)); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
+	}
+}
+
+// A stop that lands while a socket is opening (after the closing check,
+// before the relay is listed) still ends that socket.
+func TestTerminalShutdownDuringOpen(t *testing.T) {
+	p := newTermProxy(t)
+	p.fb.mu.Lock()
+	p.fb.onOpen = func() {
+		p.g.term.mu.Lock()
+		p.g.term.closing = true
+		p.g.term.mu.Unlock()
+	}
+	p.fb.mu.Unlock()
+	c, _, err := p.dial(t, "w1", termHeaders(chatOp), termProtocol, p.mustTicket(t, chatOp, "w1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.far(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err = c.Read(ctx)
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Reason != "shutdown" {
+		t.Fatalf("close %v", err)
+	}
+}
+
+// The whole stop through Serve: an open socket is told "shutdown", its
+// broker stream is closed, and Serve returns promptly.
+func TestTerminalServeShutdown(t *testing.T) {
+	p := newTermProxy(t)
+	port := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pidPath := filepath.Join(t.TempDir(), "remote.pid")
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, ServeConfig{Port: port, Handler: p.g, PIDPath: pidPath}) }()
+	waitFor(t, 2*time.Second, func() bool { return fileExists(pidPath) })
+	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer dcancel()
+	c, _, err := websocket.Dial(dctx, "ws://127.0.0.1:"+strconv.Itoa(port)+"/lever/api/agents/w1/terminal/ws", &websocket.DialOptions{
+		Host: testServeHost, HTTPHeader: termHeaders(chatOp), Subprotocols: []string{termProtocol, p.mustTicket(t, chatOp, "w1")},
+		CompressionMode: websocket.CompressionDisabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	far := p.far(t)
+	start := time.Now()
+	cancel()
+	_, _, err = c.Read(dctx)
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Reason != "shutdown" {
+		t.Fatalf("close %v", err)
+	}
+	_ = far.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.Copy(io.Discard, far); err != nil {
+		t.Fatalf("the broker stream was not closed: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(7 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+	if d := time.Since(start); d > 7*time.Second {
+		t.Fatalf("took %v", d)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/stevegeek/lever/internal/proc"
 )
@@ -55,6 +56,9 @@ func AttachCommand(container string, rows, cols int) ([]string, error) {
 		"sh", "-c", attachScript, "sh", strconv.Itoa(rows), strconv.Itoa(cols)}, nil
 }
 
+// streamWaitDelay bounds Wait's output copy after the exec exited.
+const streamWaitDelay = 2 * time.Second
+
 // startStream starts argv on the host with pipes, in its own process group;
 // a test seam.
 var startStream = startHostStream
@@ -74,6 +78,9 @@ func startHostStream(argv []string) (*Stream, error) {
 	// Its own group, so a kill reaches every host process it made (the
 	// prefix and its ssh child).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// A grandchild that keeps stdout open cannot hold Wait after the exec
+	// exits: the copy is abandoned after this.
+	cmd.WaitDelay = streamWaitDelay
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -176,8 +183,9 @@ func (p AgentProbe) HangupClient(ctx context.Context, container string, pid int)
 }
 
 // TermSize is the size a terminal client takes so it never resizes the
-// agent's window (spike S2): the window's width, and its height plus one for
-// the status line, read from tmux. Each is checked to be 1 to MaxTermSize.
+// agent's window (spike S2): the window's width, and its height plus the
+// status lines (none when tmux's status is off), read from tmux. Each is
+// checked to be 1 to MaxTermSize.
 func (p AgentProbe) TermSize(ctx context.Context, container string) (cols, rows int, err error) {
 	if !containerIDRE.MatchString(container) {
 		return 0, 0, fmt.Errorf("terminal size: %q is not a container id", container)
@@ -185,7 +193,7 @@ func (p AgentProbe) TermSize(ctx context.Context, container string) (cols, rows 
 	ctx, cancel := BoundAgentExec(ctx)
 	defer cancel()
 	res, err := runGuestBounded(ctx, p.R, "podman", "exec", "--user", AgentUser, container,
-		"tmux", "display-message", "-p", "-t", AttachSession+":agent", "#{window_width} #{window_height}")
+		"tmux", "display-message", "-p", "-t", AttachSession+":agent", "#{window_width} #{window_height} #{status}")
 	if err != nil {
 		if !errors.Is(err, proc.ErrOutputLimit) && notRunning(res.Stderr) {
 			return 0, 0, fmt.Errorf("terminal size in %s: %w", container, ErrNotRunning)
@@ -198,15 +206,29 @@ func (p AgentProbe) TermSize(ctx context.Context, container string) (cols, rows 
 // ErrSizeShape is a size answer that is not two integers in range.
 var ErrSizeShape = errors.New("unexpected output")
 
+// parseTermSize reads "width height status": tmux's status option is "off",
+// "on" (one line) or the number of lines, 2 to 5.
 func parseTermSize(out string) (cols, rows int, err error) {
 	f := strings.Fields(out)
-	if len(f) != 2 {
+	if len(f) != 3 {
 		return 0, 0, ErrSizeShape
 	}
 	w, err1 := strconv.Atoi(f[0])
 	h, err2 := strconv.Atoi(f[1])
-	if err1 != nil || err2 != nil || w < 1 || w > MaxTermSize || h < 1 || h+1 > MaxTermSize {
+	lines := 0
+	switch f[2] {
+	case "off":
+	case "on":
+		lines = 1
+	default:
+		n, err := strconv.Atoi(f[2])
+		if err != nil || n < 2 || n > 5 {
+			return 0, 0, ErrSizeShape
+		}
+		lines = n
+	}
+	if err1 != nil || err2 != nil || w < 1 || w > MaxTermSize || h < 1 || h+lines > MaxTermSize {
 		return 0, 0, ErrSizeShape
 	}
-	return w, h + 1, nil
+	return w, h + lines, nil
 }

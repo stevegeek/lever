@@ -200,13 +200,20 @@ func (b *Broker) drainWeb(slug string) {
 		to := rooms.Agent(slug)
 		// While a web session holds the agent's keyboard the post waits
 		// (plan 3.6); the checks below run after it.
-		b.waitKeyboard(slug)
+		if !b.waitKeyboard(slug) {
+			// The broker is stopping: the post is not sent.
+			return
+		}
 		if why := b.stillDeliverable(d); why != "" {
 			b.endState(d.p, to, msgstore.StateFailed, why)
 			b.noticeDone(d.notice, slug, why)
 			continue
 		}
 		err := b.finishSend(b.background(), d.e, agentrt.MsgOpts{To: "agent:" + slug, Interrupt: d.p.interrupt, Project: b.instanceProject})
+		if errors.Is(err, errPaneWait) {
+			// The broker stopped while the post waited for the pane: not sent.
+			return
+		}
 		if errors.Is(err, agentrt.ErrMessageHeld) && d.p.tier == rooms.TierContact {
 			// The hub would deliver it later, into a session nobody checked
 			// (contactSession): for a contact's post that is a failure.
@@ -258,15 +265,16 @@ func (b *Broker) stillDeliverable(d webDelivery) string {
 	return ""
 }
 
-// waitKeyboard waits while a web terminal session holds slug's keyboard, or
-// until the broker stops. A hold ends after 10 minutes with no key, and
-// after 60 in any case (terminal.go).
-func (b *Broker) waitKeyboard(slug string) {
+// waitKeyboard waits while a web terminal session holds slug's keyboard;
+// false when the broker stopped meanwhile. A hold ends after 10 minutes with
+// no key, and after 60 in any case (terminal.go).
+func (b *Broker) waitKeyboard(slug string) bool {
 	for free := b.keyboardFree(slug); free != nil; free = b.keyboardFree(slug) {
 		select {
 		case <-free:
 		case <-b.background().Done():
-			return
+			return false
 		}
 	}
+	return b.background().Err() == nil
 }

@@ -61,13 +61,25 @@ type fakeTermExec struct {
 	cols, rows int
 	notRunning bool
 	noPID      bool
-	streams    []*fakeTermStream
-	hangups    []string
+	// exitOnDetach: the exec ends by itself on tmux's detach key.
+	exitOnDetach bool
+	// silent: the exec never prints its pid line.
+	silent bool
+	// gate, when set, holds every Container call until it is closed.
+	gate    chan struct{}
+	streams []*fakeTermStream
+	hangups []string
 }
 
 func (f *fakeTermExec) exec() *TerminalExec {
 	return &TerminalExec{
 		Container: func(_ context.Context, agent string) (string, error) {
+			f.mu.Lock()
+			gate := f.gate
+			f.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			if f.notRunning {
@@ -87,29 +99,9 @@ func (f *fakeTermExec) exec() *TerminalExec {
 			s := &fakeTermStream{killed: make(chan struct{}), rows: rows, cols: cols}
 			s.inR, s.inW = io.Pipe()
 			s.outR, s.outW = io.Pipe()
-			go func() {
-				buf := make([]byte, 4096)
-				for {
-					n, err := s.inR.Read(buf)
-					s.mu.Lock()
-					s.got.Write(buf[:n])
-					s.mu.Unlock()
-					if err != nil {
-						return
-					}
-				}
-			}()
 			f.mu.Lock()
-			noPID := f.noPID
-			f.streams = append(f.streams, s)
+			exitOnDetach := f.exitOnDetach
 			f.mu.Unlock()
-			go func() {
-				if noPID {
-					_, _ = s.outW.Write([]byte("hello\r\n"))
-					return
-				}
-				_, _ = s.outW.Write([]byte("pid=4321\r\n"))
-			}()
 			kill := func() {
 				s.once.Do(func() {
 					close(s.killed)
@@ -117,6 +109,37 @@ func (f *fakeTermExec) exec() *TerminalExec {
 					_ = s.inR.Close()
 				})
 			}
+			go func() {
+				buf := make([]byte, 4096)
+				for {
+					n, err := s.inR.Read(buf)
+					s.mu.Lock()
+					s.got.Write(buf[:n])
+					detached := strings.Contains(s.got.String(), termDetachKey)
+					s.mu.Unlock()
+					if detached && exitOnDetach {
+						kill()
+						return
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+			f.mu.Lock()
+			noPID, silent := f.noPID, f.silent
+			f.streams = append(f.streams, s)
+			f.mu.Unlock()
+			go func() {
+				if silent {
+					return
+				}
+				if noPID {
+					_, _ = s.outW.Write([]byte("hello\r\n"))
+					return
+				}
+				_, _ = s.outW.Write([]byte("pid=4321\r\n"))
+			}()
 			return &jail.Stream{In: s.inW, Out: s.outR, Wait: func() error { <-s.killed; return nil }, Kill: kill}, nil
 		},
 		Hangup: func(_ context.Context, container string, pid int) error {
@@ -217,6 +240,12 @@ func (f *termFixture) open(t *testing.T, login, agent string) (*termConn, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return openOn(t, c, login, agent)
+}
+
+// openOn opens a session on the connection c.
+func openOn(t *testing.T, c net.Conn, login, agent string) (*termConn, int) {
+	t.Helper()
 	body := termBody(login, agent)
 	req := "POST " + PathOperatorAgentsTerminal + " HTTP/1.1\r\nHost: lever\r\nConnection: Upgrade\r\nUpgrade: lever-term\r\n" +
 		"Content-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body

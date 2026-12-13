@@ -27,7 +27,8 @@
 //         {"type":"state","cols":n,"rows":n,"you":bool,"typist":"handle",
 //          "watchers":["handle",...],"tmuxKeys":bool}
 //                             "typist" is "" when nobody types; "watchers"
-//                             leaves out the session it is sent to. A take
+//                             leaves out the receiving session and the
+//                             typist. A take
 //                             is answered by a state with "you" true or by
 //                             a refused, before any other state: the next
 //                             state without "you" ends the page's wait;
@@ -398,7 +399,7 @@ function start() {
   const showSession = (s) => {
     el.typing.textContent = s.you ? 'you' : handle(s.typist) || 'nobody';
     const w = Array.isArray(s.watchers) ? s.watchers.map(handle).filter(Boolean) : [];
-    // watchers leaves out this session.
+    // watchers leaves out this session and the typist.
     el.watching.textContent = 'you' + (w.length ? ', ' + w.slice(0, maxWatchers).join(', ') + (w.length > maxWatchers ? ' and ' + (w.length - maxWatchers) + ' more' : '') : '');
   };
 

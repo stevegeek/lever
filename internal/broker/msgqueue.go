@@ -1301,7 +1301,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 	defer unlock()
 	defer b.queue.sendDone(m)
 	slug := m.Slug
-	if errors.Is(err, errNotRecorded) {
+	if errors.Is(err, errNotRecorded) || errors.Is(err, errPaneWait) {
 		// Nothing left: the message waits again. When its file cannot be
 		// renamed back, the next sweep tries again (notSent), and does not
 		// take it for an interrupted send.

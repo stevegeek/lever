@@ -102,10 +102,17 @@ const (
 	termPIDWait       = 15 * time.Second
 	termExecWait      = 20 * time.Second // the size and container reads
 	termCtlQueue      = 64
-	termOutChunk      = 16 << 10
-	termHandleMax     = 64
-	termDetachKey     = "\x02d" // tmux's prefix, then d
-	termCtrlB         = 0x02
+	// termControlCost is what a control frame costs from the input bucket
+	// beyond its length, so take, release and the rest cannot be sent
+	// faster than about 16 a second.
+	termControlCost = 4 << 10
+	// termHangupWait bounds the SIGHUP to the client in the container, so a
+	// stopping broker's wait (closeTerminals) covers a whole teardown.
+	termHangupWait = 2 * time.Second
+	termOutChunk   = 16 << 10
+	termHandleMax  = 64
+	termDetachKey  = "\x02d" // tmux's prefix, then d
+	termCtrlB      = 0x02
 )
 
 // The close reasons the page reads (terminal.js).
@@ -142,12 +149,17 @@ type termSession struct {
 	conn   net.Conn
 	in     io.Reader // the proxy's frames (the hijack's buffered reader)
 	out    io.Reader // the exec's output after the pid line
-	ctl    chan []byte
-	data   chan []byte
-	done   chan struct{}
-	exited chan struct{}
-	once   sync.Once
-	reason string
+	// ctl is the control messages not yet written (terminals.mu), in order;
+	// ctlState marks its last one as a state, which a newer state replaces.
+	// wake tells the writer there are some.
+	ctl      [][]byte
+	ctlState bool
+	wake     chan struct{}
+	data     chan []byte
+	done     chan struct{}
+	exited   chan struct{}
+	once     sync.Once
+	reason   string
 	// rate is the input bucket.
 	tokens float64
 	last   time.Time
@@ -173,8 +185,16 @@ type terminals struct {
 
 	mu     sync.Mutex
 	agents map[string]*termAgent
-	total  int
-	closed bool
+	// The pane lock of each agent (terminals.mu, changes broadcast on
+	// cond): pasting counts the deliveries pasting into the agent's pane,
+	// typed the typist's writes under way. A delivery waits while the
+	// keyboard is held or a typed write is under way; a take waits while a
+	// delivery pastes. So no typed byte lands inside a delivery's paste.
+	cond    *sync.Cond
+	pasting map[string]int
+	typed   map[string]int
+	total   int
+	closed  bool
 	// pending counts the session steps under way, by agent and by
 	// agent and login, so the caps hold whatever runs at once.
 	pending map[string]int
@@ -191,9 +211,57 @@ type terminals struct {
 }
 
 func newTerminals(x *TerminalExec) *terminals {
-	return &terminals{exec: x, agents: map[string]*termAgent{}, pending: map[string]int{},
+	ts := &terminals{exec: x, agents: map[string]*termAgent{}, pending: map[string]int{},
+		pasting: map[string]int{}, typed: map[string]int{},
 		openLogin: newRateWindow(termOpensLogin), openAgent: newRateWindow(termOpensAgent),
 		now: time.Now, tick: termTick, sizeEvery: termSizeEvery, inRate: termInputRate, outRate: termOutputRate}
+	ts.cond = sync.NewCond(&ts.mu)
+	return ts
+}
+
+// errPaneWait is a paste that did not wait its turn to the end: its context
+// ended, or the broker is stopping. Nothing was sent.
+var errPaneWait = errors.New("the paste waited for the web terminal's keyboard and was cancelled")
+
+// paneLock waits until a delivery may paste into agent's pane (nobody holds
+// its keyboard and no typed write is under way) and holds the pane against
+// a take until release is called. It gives up, sending nothing, when ctx
+// ends or the broker stops.
+func (b *Broker) paneLock(ctx context.Context, agent string) (release func(), err error) {
+	ts := b.term
+	if ts == nil {
+		return func() {}, nil
+	}
+	bg := b.background()
+	wake := func() {
+		ts.mu.Lock()
+		ts.cond.Broadcast()
+		ts.mu.Unlock()
+	}
+	stop1, stop2 := context.AfterFunc(ctx, wake), context.AfterFunc(bg, wake)
+	defer stop1()
+	defer stop2()
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	for {
+		if ctx.Err() != nil || bg.Err() != nil {
+			return nil, errPaneWait
+		}
+		a := ts.agents[agent]
+		if (a == nil || a.holder == "") && ts.typed[agent] == 0 {
+			break
+		}
+		ts.cond.Wait()
+	}
+	ts.pasting[agent]++
+	return func() {
+		ts.mu.Lock()
+		if ts.pasting[agent]--; ts.pasting[agent] <= 0 {
+			delete(ts.pasting, agent)
+		}
+		ts.cond.Broadcast()
+		ts.mu.Unlock()
+	}, nil
 }
 
 // typing reports whether a web session holds agent's keyboard: both
@@ -320,6 +388,10 @@ func (b *Broker) terminalSession(w http.ResponseWriter, r *http.Request, ts *ter
 	ts.total++
 	ts.pending[agentKey]++
 	ts.pending[loginKey]++
+	// The step is a job too, so a stopping broker waits for it; added
+	// under the lock that closeTerminals sets closed under.
+	ts.jobs.Add(1)
+	defer ts.jobs.Done()
 	ts.mu.Unlock()
 	// unpendLocked ends the step's count: when the session is registered
 	// (under the same lock, so it is never counted twice), or when it fails.
@@ -357,7 +429,7 @@ func (b *Broker) terminalSession(w http.ResponseWriter, r *http.Request, ts *ter
 	}
 	s := &termSession{ID: newTermID(), Login: login, Agent: req.Agent, Since: ts.now(),
 		handle: b.termHandle(req.Login), container: container, cols: cols, rows: rows,
-		stream: stream, cancel: scancel, ctl: make(chan []byte, termCtlQueue), data: make(chan []byte),
+		stream: stream, cancel: scancel, wake: make(chan struct{}, 1), data: make(chan []byte),
 		done: make(chan struct{}), exited: make(chan struct{}), tokens: float64(ts.inRate), last: ts.now()}
 	ts.jobs.Add(1)
 	go func() {
@@ -365,10 +437,12 @@ func (b *Broker) terminalSession(w http.ResponseWriter, r *http.Request, ts *ter
 		_ = stream.Wait()
 		close(s.exited)
 	}()
-	pid, err := readPID(stream, termPIDWait)
+	pid, err := readPID(r.Context(), stream, termPIDWait)
 	if err != nil {
 		b.killExec(s)
-		b.audit("terminal", actor, "error", "open "+req.Agent+": the exec did not start: "+jail.ProbeErrorClass(err))
+		// No pid: a tmux client the exec may have started in the
+		// container cannot be signalled.
+		b.audit("terminal", actor, "error", "open "+req.Agent+": the exec did not start, no client pid to end: "+jail.ProbeErrorClass(err))
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
@@ -424,8 +498,9 @@ func (b *Broker) terminalSession(w http.ResponseWriter, r *http.Request, ts *ter
 	}
 }
 
-// readPID reads the exec's "pid=N" line within wait.
-func readPID(s *jail.Stream, wait time.Duration) (int, error) {
+// readPID reads the exec's "pid=N" line within wait, or until ctx ends
+// (the open was abandoned).
+func readPID(ctx context.Context, s *jail.Stream, wait time.Duration) (int, error) {
 	type res struct {
 		pid int
 		err error
@@ -439,10 +514,11 @@ func readPID(s *jail.Stream, wait time.Duration) (int, error) {
 	case r := <-ch:
 		return r.pid, r.err
 	case <-time.After(wait):
-		s.Kill()
-		_ = s.Out.Close()
-		return 0, jail.ErrNoPID
+	case <-ctx.Done():
 	}
+	s.Kill()
+	_ = s.Out.Close()
+	return 0, jail.ErrNoPID
 }
 
 func newTermID() string {
@@ -492,18 +568,48 @@ func stateLocked(a *termAgent, s *termSession) termState {
 	return st
 }
 
-// sendLocked queues one control message for s. A session whose queue is
-// full is not reading: it is ended.
+// sendLocked queues one control message for s, in order. A state replaces
+// a state still queued just before it, so a watcher that reads slowly gets
+// the latest state rather than every one. A session with termCtlQueue other
+// messages unread is not reading: it is ended.
 func (b *Broker) sendLocked(s *termSession, v any) {
 	p, err := json.Marshal(v)
 	if err != nil {
 		return
 	}
-	select {
-	case s.ctl <- p:
+	_, state := v.(termState)
+	switch {
+	case state && s.ctlState && len(s.ctl) > 0:
+		s.ctl[len(s.ctl)-1] = p
+	case len(s.ctl) >= termCtlQueue:
+		b.goEndTerm(s, termReasonSlow)
+		return
 	default:
-		go b.endTerm(s, termReasonSlow)
+		s.ctl = append(s.ctl, p)
+		s.ctlState = state
 	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// takeCtlLocked takes s's queued control messages.
+func takeCtlLocked(s *termSession) [][]byte {
+	q := s.ctl
+	s.ctl, s.ctlState = nil, false
+	return q
+}
+
+// goEndTerm ends s from a goroutine of its own, counted in jobs: for a
+// caller that holds terminals.mu or is s's writer.
+func (b *Broker) goEndTerm(s *termSession, reason string) {
+	ts := b.term
+	ts.jobs.Add(1)
+	go func() {
+		defer ts.jobs.Done()
+		b.endTerm(s, reason)
+	}()
 }
 
 // broadcastLocked sends every session of a its state.
@@ -535,6 +641,20 @@ func (b *Broker) takeKeyboard(agent, session string) (holder string, ok bool) {
 	if a.holder != "" && a.holder != session {
 		h := a.sessions[a.holder].handle
 		// The answer to a take comes before any other state.
+		b.sendLocked(s, map[string]string{"type": "refused", "holder": h})
+		ts.mu.Unlock()
+		return h, false
+	}
+	// A delivery pasting into the pane finishes first.
+	for a.holder == "" && ts.pasting[agent] > 0 {
+		ts.cond.Wait()
+		if ts.closed || ts.agents[agent] != a || a.sessions[session] != s {
+			ts.mu.Unlock()
+			return "", false
+		}
+	}
+	if a.holder != "" && a.holder != session {
+		h := a.sessions[a.holder].handle
 		b.sendLocked(s, map[string]string{"type": "refused", "holder": h})
 		ts.mu.Unlock()
 		return h, false
@@ -606,6 +726,8 @@ func (b *Broker) releaseLocked(a *termAgent) *termSession {
 		close(a.free)
 		a.free = nil
 	}
+	ts := b.term
+	ts.cond.Broadcast()
 	if s != nil {
 		s.tmuxKeys = false
 		s.Typing = false
@@ -672,24 +794,7 @@ func (b *Broker) termReader(s *termSession) {
 			if !b.termThrottle(s, len(p)) {
 				return
 			}
-			ts.mu.Lock()
-			a := ts.agents[s.Agent]
-			typing := a != nil && a.holder == s.ID
-			keys := s.tmuxKeys
-			ts.mu.Unlock()
-			if !typing {
-				s.Dropped.Add(1)
-				continue
-			}
-			if !keys {
-				p = bytes.ReplaceAll(p, []byte{termCtrlB}, nil)
-			}
-			// A release between the check above and this write lets this
-			// one frame through after it; a delivery may follow it.
-			if len(p) == 0 {
-				continue
-			}
-			if _, err := s.stream.In.Write(p); err != nil {
+			if !b.termTyped(s, p) {
 				b.endTerm(s, termReasonEnded)
 				return
 			}
@@ -698,9 +803,46 @@ func (b *Broker) termReader(s *termSession) {
 				b.endTerm(s, termReasonFrame)
 				return
 			}
+			// From the same bucket as input, so a loop of takes and
+			// releases cannot flood the audit log and the other sessions.
+			if !b.termThrottle(s, len(p)+termControlCost) {
+				return
+			}
 			b.termControl(s, p)
 		}
 	}
+}
+
+// termTyped writes one input frame of s to the pane if s holds the keyboard,
+// and drops and counts it if not. The write is under way in the pane lock
+// (typed): a delivery waits for it, so after a release no typed byte lands
+// inside a paste. False when the write failed.
+func (b *Broker) termTyped(s *termSession, p []byte) bool {
+	ts := b.term
+	ts.mu.Lock()
+	a := ts.agents[s.Agent]
+	if a == nil || a.holder != s.ID {
+		ts.mu.Unlock()
+		s.Dropped.Add(1)
+		return true
+	}
+	if !s.tmuxKeys {
+		p = bytes.ReplaceAll(p, []byte{termCtrlB}, nil)
+	}
+	if len(p) == 0 {
+		ts.mu.Unlock()
+		return true
+	}
+	ts.typed[s.Agent]++
+	ts.mu.Unlock()
+	_, err := s.stream.In.Write(p)
+	ts.mu.Lock()
+	if ts.typed[s.Agent]--; ts.typed[s.Agent] <= 0 {
+		delete(ts.typed, s.Agent)
+	}
+	ts.cond.Broadcast()
+	ts.mu.Unlock()
+	return err == nil
 }
 
 // termThrottle waits until s may take n more input bytes; false when s
@@ -773,34 +915,36 @@ func (b *Broker) termWriter(s *termSession) {
 	ts := b.term
 	defer ts.jobs.Done()
 	defer s.conn.Close()
+	ctl := func() bool {
+		ts.mu.Lock()
+		q := takeCtlLocked(s)
+		ts.mu.Unlock()
+		for _, p := range q {
+			if termframe.Write(s.conn, termframe.Control, p) != nil {
+				return false
+			}
+		}
+		return true
+	}
 	for {
 		select {
-		case p := <-s.ctl:
-			if termframe.Write(s.conn, termframe.Control, p) != nil {
-				go b.endTerm(s, termReasonClosed)
+		case <-s.wake:
+			if !ctl() {
+				b.goEndTerm(s, termReasonClosed)
 				return
 			}
 		case p := <-s.data:
 			if termframe.Write(s.conn, termframe.Output, p) != nil {
-				go b.endTerm(s, termReasonClosed)
+				b.goEndTerm(s, termReasonClosed)
 				return
 			}
 			s.OutBytes.Add(uint64(len(p)))
 		case <-s.done:
 			// The messages already queued, then the reason.
 			_ = s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		drain:
-			for {
-				select {
-				case p := <-s.ctl:
-					if termframe.Write(s.conn, termframe.Control, p) != nil {
-						return
-					}
-				default:
-					break drain
-				}
+			if ctl() {
+				_ = termframe.Write(s.conn, termframe.Close, []byte(s.reason))
 			}
-			_ = termframe.Write(s.conn, termframe.Close, []byte(s.reason))
 			return
 		}
 	}
@@ -832,6 +976,8 @@ func (b *Broker) endTerm(s *termSession, reason string) {
 		}
 		s.reason = reason
 		close(s.done)
+		// A take of s waiting for a paste gives up.
+		ts.cond.Broadcast()
 		ts.mu.Unlock()
 		if s.conn != nil {
 			// A proxy that stopped reading cannot hold the writer.
@@ -859,13 +1005,17 @@ func (b *Broker) endExec(s *termSession) {
 			_ = s.stream.In.Close()
 			close(wrote)
 		}()
+		// An exec that ended by itself (the detach key worked) took its
+		// client with it: no SIGHUP for a pid that may be another's now.
+		ended := false
 		select {
 		case <-s.exited:
+			ended = true
 		case <-time.After(time.Second):
 		}
 		b.killExec(s)
-		if s.pid > 0 && ts.exec.Hangup != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), termExecWait)
+		if !ended && s.pid > 0 && ts.exec.Hangup != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), termHangupWait)
 			// A container that is gone took the client with it.
 			if err := ts.exec.Hangup(ctx, s.container, s.pid); err != nil && !errors.Is(err, jail.ErrNoContainer) {
 				b.audit("terminal", chatActor(s.Login), "error", "close "+s.Agent+" session="+s.ID+": the client in the container was not signalled: "+jail.ProbeErrorClass(err))

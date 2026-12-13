@@ -79,7 +79,7 @@ func TestRoomsRefusals(t *testing.T) {
 		"name with colon":  {"rooms:\n  - {name: \"a:b\", members: [scratch, api]}\n", "rooms: name"},
 		"declared twice":   {"rooms:\n  - {name: b, members: [scratch, api]}\n  - {name: b, members: [scratch, api]}\n", `rooms: room "b" is declared twice`},
 		"too many rooms":   {manyRooms(MaxRooms+1, 2), "at most 64"},
-		"too many members": {manyRooms(1, MaxRoomMembers+1), "members; at most 64"},
+		"too many members": {manyRooms(1, MaxRoomMembers+1), "members and people; at most 64"},
 		"unknown member":   {"rooms:\n  - {name: b, members: [scratch, nope]}\n", `member "nope", which is not a declared worker`},
 		"instance member":  {"rooms:\n  - {name: b, members: [scratch, s-abc234]}\n" + sessionTmpl, `member "s-abc234"`},
 		"member twice":     {"rooms:\n  - {name: b, members: [scratch, scratch]}\n", `member "scratch" twice`},
@@ -133,4 +133,92 @@ func TestMessagingRemovedKeyFailsTheLoad(t *testing.T) {
 	if q := app.Broker.Messaging.Queue; q == nil || q.MaxMessages != 5 {
 		t.Fatalf("queue = %+v", q)
 	}
+}
+
+// peopleApp has the manager boss, workers w1 and w2, operator op@x, and
+// contacts alice@x (on room_contacts) and bob@x (not on it).
+func peopleApp() *App {
+	return &App{
+		Name:    "boss",
+		Workers: []Worker{{Name: "w1"}, {Name: "w2"}},
+		Remote: Remote{
+			Enabled: true,
+			AllowedUsers: []RemoteUser{
+				{Login: "op@x"},
+				{Login: "Alice@x", Tier: TierContact, Agents: []string{"w1"}},
+				{Login: "bob@x", Tier: TierContact, Agents: []string{"w2"}},
+			},
+			RoomContacts: []string{"alice@X"},
+		},
+		Rooms: []Room{
+			{Name: "core", Members: []string{"boss", "w1"}, People: []string{"op@x"}},
+			{Name: "docs", Members: []string{"w2"}, People: []string{"OP@x", "alice@x"}},
+		},
+	}
+}
+
+func TestRoomPeopleAndRoomContacts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mut  func(a *App)
+		want string // "" = valid
+	}{
+		"valid":                        {func(a *App) {}, ""},
+		"one agent and one person":     {func(a *App) { a.Rooms[0].Members = []string{"w1"} }, ""},
+		"remote off still checks":      {func(a *App) { a.Remote.Enabled = false; a.Rooms[0].People = []string{"x@x"} }, "not in remote.allowed_users"},
+		"person not in allowed_users":  {func(a *App) { a.Rooms[0].People = []string{"nobody@x"} }, `person "nobody@x", which is not in remote.allowed_users`},
+		"person twice":                 {func(a *App) { a.Rooms[0].People = []string{"op@x", "OP@X"} }, "twice"},
+		"contact not on room_contacts": {func(a *App) { a.Rooms[0].People = []string{"bob@x"} }, `contact "bob@x", which remote.room_contacts does not list`},
+		"room_contacts unknown":        {func(a *App) { a.Remote.RoomContacts = []string{"nobody@x"} }, "not in allowed_users"},
+		"room_contacts an operator":    {func(a *App) { a.Remote.RoomContacts = []string{"op@x"} }, "not a tier: contact login"},
+		"room_contacts twice":          {func(a *App) { a.Remote.RoomContacts = []string{"alice@x", "ALICE@x"} }, "twice"},
+		"too many with people": {func(a *App) {
+			for i := range MaxRoomMembers {
+				a.Rooms[0].People = append(a.Rooms[0].People, fmt.Sprintf("u%d@x", i))
+			}
+		}, "members and people; at most 64"},
+		"only one person": {func(a *App) { a.Rooms[0].Members = nil }, "fewer than two parties"},
+		"remote off: people do not count": {func(a *App) {
+			a.Remote.Enabled = false
+			a.Rooms[0].Members = []string{"w1"}
+		}, "fewer than two parties"},
+		"template names a contact room": {func(a *App) {
+			a.Templates = []Template{{Name: "s", MaxInstances: 2, Rooms: []string{"docs"}}}
+		}, `template "s" rooms names "docs", which lists a contact`},
+		"template names a room with an operator": {func(a *App) {
+			a.Templates = []Template{{Name: "s", MaxInstances: 2, Rooms: []string{"core"}}}
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := peopleApp()
+			tc.mut(a)
+			err := a.validateRooms()
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The YAML keys load: people, room_contacts and handle.
+func TestRoomPeopleLoad(t *testing.T) {
+	app, err := LoadNoHostChecks(writeConfig(t, remoteWithWorkers+
+		"  allowed_users:\n    - {login: op@example.com, handle: boss}\n    - {login: alice@example.com, tier: contact, agents: [w1]}\n"+
+		"  room_contacts: [alice@example.com]\n"+
+		"rooms:\n  - {name: docs, members: [w1, w2], people: [op@example.com, alice@example.com]}\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if r := app.Rooms[0]; len(r.People) != 2 || r.People[1] != "alice@example.com" {
+		t.Fatalf("people %+v", r)
+	}
+	if len(app.Remote.RoomContacts) != 1 || app.Remote.AllowedUsers[0].Handle != "boss" {
+		t.Fatalf("remote %+v", app.Remote)
+	}
+	h, warn := app.Handles()
+	if h["op@example.com"] != "boss" || h["alice@example.com"] != "alice" || len(warn) != 0 {
+		t.Fatalf("handles %v %v", h, warn)
+	}
+	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - op@example.com\n    - {login: alice@example.com, tier: contact, agents: [w1]}\n"+
+		"rooms:\n  - {name: docs, members: [w1], people: [alice@example.com]}\n", "remote.room_contacts does not list")
+	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - {login: op@example.com, nick: o}\n", "unknown key")
 }

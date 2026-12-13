@@ -333,7 +333,7 @@ func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
 			c.Workers = append(c.Workers, n)
 		}
 	}
-	tbl, err := rooms.New(c, spawnedRegistry{b})
+	tbl, err := rooms.New(c, spawnedRegistry{b}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

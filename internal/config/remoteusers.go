@@ -36,6 +36,9 @@ type RemoteUser struct {
 	// state) but not message: no history, no input, no id. Contact only;
 	// disjoint from Agents.
 	See []string `yaml:"see"`
+	// Handle is how the person is named in rooms and mentioned. Optional:
+	// without it the handle is derived from the login (Handles).
+	Handle string `yaml:"handle"`
 	// Files and Voice false turn that feature off for this login.
 	Files *bool `yaml:"files"`
 	Voice *bool `yaml:"voice"`
@@ -53,11 +56,11 @@ func (u *RemoteUser) UnmarshalYAML(n *yaml.Node) error {
 		return n.Decode(&u.Login)
 	}
 	if n.Kind != yaml.MappingNode {
-		return fmt.Errorf("config: remote: allowed_users entries are a login or a {login, tier, agents, see, files, voice} map (line %d)", n.Line)
+		return fmt.Errorf("config: remote: allowed_users entries are a login or a {login, tier, handle, agents, see, files, voice} map (line %d)", n.Line)
 	}
 	for i := 0; i < len(n.Content); i += 2 {
-		if k := n.Content[i].Value; !slices.Contains([]string{"login", "tier", "agents", "see", "files", "voice"}, k) {
-			return fmt.Errorf("config: remote: allowed_users entry has unknown key %q (line %d); keys are login, tier, agents, see, files, voice", k, n.Content[i].Line)
+		if k := n.Content[i].Value; !slices.Contains([]string{"login", "tier", "handle", "agents", "see", "files", "voice"}, k) {
+			return fmt.Errorf("config: remote: allowed_users entry has unknown key %q (line %d); keys are login, tier, handle, agents, see, files, voice", k, n.Content[i].Line)
 		}
 	}
 	type plain RemoteUser
@@ -153,4 +156,88 @@ func (r Remote) HubUserEmails() []string {
 		out = append(out, HubEmailFor(u.Login))
 	}
 	return out
+}
+
+// validateHandles refuses an explicit handle that is malformed, an agent's
+// name, or another person's handle. Only an explicit handle fails the load:
+// a derived one that collides is dropped with a warning (Handles), so an
+// upgrade never fails on a derived handle. No word is reserved.
+func (a *App) validateHandles() error {
+	owner := map[string]string{}
+	for _, u := range a.Remote.AllowedUsers {
+		h := u.Handle
+		switch {
+		case h == "":
+			continue
+		case !nameRE.MatchString(h):
+			return fmt.Errorf("config: remote: allowed_users %q has handle %q, which must match %s", u.Login, h, nameRE)
+		case a.knownAgent(h):
+			return fmt.Errorf("config: remote: allowed_users %q has handle %q, which is an agent's name", u.Login, h)
+		case owner[h] != "":
+			return fmt.Errorf("config: remote: allowed_users %q and %q both have handle %q", owner[h], u.Login, h)
+		}
+		owner[h] = u.Login
+	}
+	return nil
+}
+
+// HandleWarnings are Handles' warnings while remote access is on: one
+// sentence for each person whose derived handle was dropped.
+func (a *App) HandleWarnings() []string {
+	if !a.RemoteEnabled() {
+		return nil
+	}
+	_, w := a.Handles()
+	return w
+}
+
+// Handles is each person's handle, by login as allowed_users writes it,
+// and one warning for each derived handle that was dropped. A person's
+// handle is its handle:, or else the part of the login before "@" (all of
+// it with no "@"), lower case, if that matches the name rule and equals no
+// agent's name, no handle: and no other person's derived handle. A person
+// with no handle cannot be mentioned. It assumes a validated config.
+func (a *App) Handles() (handles map[string]string, warnings []string) {
+	handles = map[string]string{}
+	explicit := map[string]bool{}
+	for _, u := range a.Remote.AllowedUsers {
+		if u.Handle != "" {
+			handles[u.Login] = u.Handle
+			explicit[u.Handle] = true
+		}
+	}
+	derived := map[string][]string{} // handle -> logins, in config order
+	var order []string
+	for _, u := range a.Remote.AllowedUsers {
+		if u.Handle != "" {
+			continue
+		}
+		local, _, _ := strings.Cut(strings.ToLower(u.Login), "@")
+		if !nameRE.MatchString(local) {
+			continue
+		}
+		if derived[local] == nil {
+			order = append(order, local)
+		}
+		derived[local] = append(derived[local], u.Login)
+	}
+	for _, h := range order {
+		logins := derived[h]
+		var why string
+		switch {
+		case a.knownAgent(h):
+			why = "an agent's name"
+		case explicit[h]:
+			why = "another person's handle"
+		case len(logins) > 1:
+			why = "also derived from " + strings.Join(logins, ", ")
+		default:
+			handles[logins[0]] = h
+			continue
+		}
+		for _, l := range logins {
+			warnings = append(warnings, fmt.Sprintf("remote: allowed_users %q gets no handle: %q is %s; set handle: to let rooms mention this person", l, h, why))
+		}
+	}
+	return handles, warnings
 }

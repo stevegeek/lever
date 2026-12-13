@@ -52,6 +52,9 @@ type RemoteIdentity struct {
 	// Voice: the tool's socket the proxy posts clips to
 	// and the route's limits. Omitted when off.
 	Voice *VoiceIdentity `json:",omitempty"`
+	// RoomContacts: the contacts the instance lets into rooms. Omitted when
+	// empty, so the stamp is unchanged.
+	RoomContacts []string `json:",omitempty"`
 }
 
 // VoiceIdentity is the part of remote.voice a running proxy captured. The

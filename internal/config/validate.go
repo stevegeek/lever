@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/dailyreset"
@@ -1128,8 +1129,11 @@ func validRemoteLogin(l string) error {
 		return fmt.Errorf("config: remote: allowed_users contains an empty entry")
 	}
 	for _, r := range l {
-		if r == ',' || r <= ' ' || r == 0x7f {
-			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: no commas, whitespace or control characters", l)
+		// A login is part of a person's id ("<instance>/<login>", split at
+		// the first "/") and of a room key ("dm:<agent>:<login>").
+		if r == ',' || r == '/' || r == ':' || r <= ' ' || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) ||
+			r == '\u2028' || r == '\u2029' {
+			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: no commas, slashes, colons, whitespace, control characters or line separators", l)
 		}
 	}
 	local, domain, hasAt := strings.Cut(l, "@")

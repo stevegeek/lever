@@ -52,7 +52,7 @@ func (b *Broker) newRooms(c rooms.Config) *rooms.Table {
 		b.log.Error("rooms: the table's manager is not this broker's; every message between agents is refused", "rooms_manager", c.Manager, "manager", b.managerSlug)
 		return nil
 	}
-	t, err := rooms.New(c, spawnedRegistry{b})
+	t, err := rooms.New(c, spawnedRegistry{b}, nil)
 	if err != nil {
 		b.log.Error("rooms: every message between agents is refused", "err", err)
 		return nil

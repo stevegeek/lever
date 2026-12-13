@@ -379,7 +379,7 @@ func TestChatSendSpawnedAgents(t *testing.T) {
 	e.b.runtime = rt
 	c := chatRooms("appname", []string{"worker"}, rooms.Named{Name: "pool"})
 	c.Contacts = map[string][]string{contactLogin: {"worker"}}
-	tbl, err := rooms.New(c, spawnedRegistry{e.b})
+	tbl, err := rooms.New(c, spawnedRegistry{e.b}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

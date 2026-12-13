@@ -1,6 +1,7 @@
 package brokerctl
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -160,6 +161,7 @@ func remoteIdentity(app *config.App, hub state.HubIdentity) state.RemoteIdentity
 		id.Tree = app.Tree
 		id.LabelsFile = app.Remote.LabelsFile
 		id.Spawned = len(app.Templates) > 0
+		id.RoomContacts = slices.Clone(app.Remote.RoomContacts)
 		if app.FilesOn() {
 			f := &state.FilesIdentity{MaxBytes: app.EffectiveFilesMaxBytes(), Extensions: app.EffectiveFilesExtensions(),
 				Workspaces: []string{app.Name + "=."}}
@@ -200,6 +202,9 @@ func remoteUserKeys(users []config.RemoteUser) []string {
 		// Only when set, so a config without see lists keeps its hash.
 		if len(u.See) > 0 {
 			out[i] += " see=" + strings.Join(u.See, ",")
+		}
+		if u.Handle != "" {
+			out[i] += " handle=" + u.Handle
 		}
 	}
 	return out

@@ -3,17 +3,19 @@
 // room's stored messages only if it is a member, and an operator login may
 // also read every room of its instance.
 //
-// Rooms are computed, never stored: from the host's config (Config) and the
-// broker's registry of spawned agents (Registry). Nothing an agent or a web
-// request says can make a room, name one or add a member, so no function
-// here takes membership from a caller.
+// Rooms are computed from three inputs: the host's config (Config), the
+// broker's registry of spawned agents (Registry), and the room book of rooms
+// made on the page (Book), which only the broker writes. Nothing an agent or
+// a web request says can make a room, name one or add a member, so no
+// function here takes membership from a caller.
 //
-// Table.May is the only place membership is decided. Between and Peers are
-// loops over it, and callers hold room ids as opaque strings built only by
-// DM, AgentRoom and NamedRoom.
+// Table.May is the only place membership is decided, and Table.Address the
+// only place a message's recipients are chosen. Between, Peers and Rooms are
+// loops over the same member lists, and callers hold room keys as opaque
+// strings built only by DM, AgentRoom and NamedRoom, or read from the book.
 //
-// The package is pure: no I/O, and no import of config or broker, so the
-// rule can be read and tested on its own.
+// The package is pure: no I/O, no clock, and no import of config or broker,
+// so the rule can be read and tested on its own.
 package rooms
 
 import (
@@ -23,6 +25,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Kind is what a party is.
@@ -44,12 +47,20 @@ type Party struct {
 // Agent is the party for an agent's slug.
 func Agent(name string) Party { return Party{Kind: KindAgent, Name: name} }
 
-// User is the party for a login. Logins are compared without case (the hub
-// lowercases emails), so the name is lowercased here once.
+// User is the party for a login. Logins are compared without case, so the
+// name is lowercased here once.
 func User(login string) Party { return Party{Kind: KindUser, Name: strings.ToLower(login)} }
 
 // String is "agent:<name>" or "user:<login>".
 func (p Party) String() string { return string(p.Kind) + ":" + p.Name }
+
+// norm lowercases a user's login, the one spelling the table compares.
+func norm(p Party) Party {
+	if p.Kind == KindUser {
+		p.Name = strings.ToLower(p.Name)
+	}
+	return p
+}
 
 // Action is what a party wants to do in a room.
 type Action int
@@ -69,16 +80,20 @@ const (
 type Named struct {
 	Name    string
 	Members []string // agent slugs: the manager or config workers
+	People  []string `json:",omitempty"` // logins; a contact only if Config.RoomContacts lists it
 }
 
 // Config is the part of the host's config rooms are computed from. It is
-// plain data so the broker's config hash can cover it.
+// plain data so the broker's config hash can cover it; a field added since
+// is omitted when empty, so a config that does not set it keeps its hash.
 type Config struct {
-	Manager   string              // the manager's slug
-	Workers   []string            // config workers
-	Operators []string            // logins
-	Contacts  map[string][]string // login -> agent slugs (the manager or config workers)
-	Named     []Named
+	Manager      string              // the manager's slug
+	Workers      []string            // config workers
+	Operators    []string            // logins
+	Contacts     map[string][]string // login -> agent slugs (the manager or config workers)
+	RoomContacts []string            `json:",omitempty"` // contacts that may be members of a configured or page room
+	Handles      map[string]string   `json:",omitempty"` // login -> handle; absent = no handle
+	Named        []Named
 }
 
 // Spawned is what the broker's registry and templates say about a spawned
@@ -93,54 +108,89 @@ type Spawned struct {
 // check, so a spawn, a destroy or a sealed template takes effect at once.
 // Spawned reports spawned agents only; the manager and config workers are
 // never looked up in it, so the registry cannot change what config says
-// about them. A Table is safe for concurrent use if its Registry is.
+// about them. A Table is safe for concurrent use if its Registry and its
+// Book are.
 type Registry interface {
 	Spawned(name string) (Spawned, bool)
 	Names() []string // live spawned agents
 }
 
-// Room id prefixes.
+// PageRoom is one room of the room book, as the broker reads it now.
+type PageRoom struct {
+	Key, Name string  // Key is "page:<32 hex>"
+	Members   []Party // already checked by the broker against the registry
+}
+
+// Book is the table's view of the rooms made on the page, read at every
+// check, like Registry. A nil Book means there are none.
+type Book interface{ PageRooms() []PageRoom }
+
+// Room key prefixes.
 const (
 	dmPrefix    = "dm:"
 	agentPrefix = "agent:"
 	namedPrefix = "room:"
+	pagePrefix  = "page:"
 )
 
 // nameRE is config's agent and room name rule (config/validate.go). It is
 // repeated here because rooms does not import config. It allows no colon,
-// which is what lets a dm: id split at its first two colons.
+// which is what lets a dm: key split at its first two colons.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// pageKeyRE is a page room's key: "page:" and 32 lower-case hex digits.
+var pageKeyRE = regexp.MustCompile(`^page:[0-9a-f]{32}$`)
+
+// ValidPageKey reports whether key has the form of a page room's key.
+func ValidPageKey(key string) bool { return pageKeyRE.MatchString(key) }
+
+// namedRoom is a configured room as the table holds it.
+type namedRoom struct {
+	name    string
+	members []string // agents, config order
+	people  []string // lowercased logins, config order
+	contact bool     // people holds a contact
+}
+
 // Table is the rooms of one instance. Build it with New; it does not change
-// after that, except through what its Registry reports.
+// after that, except through what its Registry and Book report.
 type Table struct {
-	manager   string
-	workers   []string // config order
-	isWorker  map[string]bool
-	operators map[string]bool
-	contacts  map[string]map[string]bool // login -> agents
-	logins    []string                   // every login, sorted
-	named     []Named                    // config order
-	namedIdx  map[string]int
-	reg       Registry
+	manager      string
+	workers      []string // config order
+	isWorker     map[string]bool
+	operators    map[string]bool
+	contacts     map[string]map[string]bool // login -> agents
+	roomContacts map[string]bool
+	handles      map[string]string // lowercased login -> handle
+	logins       []string          // every login, sorted
+	named        []namedRoom       // config order
+	namedIdx     map[string]int
+	reg          Registry
+	book         Book
 }
 
 // New builds the table. It refuses malformed or duplicate names, a login
-// that is both operator and contact, and a contact or room member that is
-// not the manager or a config worker: config validation already refuses
-// these, and a table built from bad input would decide on guesses. A nil
-// Registry means no spawned agents.
-func New(c Config, r Registry) (*Table, error) {
+// that is both operator and contact, a contact or room member that is not
+// the manager or a config worker, a person in a room who is not a login of
+// the config, a contact in a room that RoomContacts does not list, a
+// RoomContacts entry that is not a contact, and a handle that is malformed,
+// repeated, an agent's name or for an unknown login: config validation
+// already refuses these, and a table built from bad input would decide on
+// guesses. A nil Registry means no spawned agents; a nil Book no page rooms.
+func New(c Config, r Registry, book Book) (*Table, error) {
 	if !nameRE.MatchString(c.Manager) {
 		return nil, fmt.Errorf("rooms: manager %q must match %s", c.Manager, nameRE)
 	}
 	t := &Table{
-		manager:   c.Manager,
-		isWorker:  map[string]bool{},
-		operators: map[string]bool{},
-		contacts:  map[string]map[string]bool{},
-		namedIdx:  map[string]int{},
-		reg:       r,
+		manager:      c.Manager,
+		isWorker:     map[string]bool{},
+		operators:    map[string]bool{},
+		contacts:     map[string]map[string]bool{},
+		roomContacts: map[string]bool{},
+		handles:      map[string]string{},
+		namedIdx:     map[string]int{},
+		reg:          r,
+		book:         book,
 	}
 	for _, w := range c.Workers {
 		if !nameRE.MatchString(w) {
@@ -155,8 +205,8 @@ func New(c Config, r Registry) (*Table, error) {
 	configAgent := func(name string) bool { return name == t.manager || t.isWorker[name] }
 	seenLogin := map[string]bool{}
 	addLogin := func(login string) (string, error) {
-		if !validLogin(login) {
-			return "", fmt.Errorf("rooms: login %q must be one login: not empty, no whitespace or control characters", login)
+		if !ValidLogin(login) {
+			return "", fmt.Errorf("rooms: login %q must be one login: not empty, no whitespace, control characters, comma, slash or colon", login)
 		}
 		l := strings.ToLower(login)
 		if seenLogin[l] {
@@ -192,6 +242,34 @@ func New(c Config, r Registry) (*Table, error) {
 		t.contacts[l] = set
 	}
 	slices.Sort(t.logins)
+	for _, login := range c.RoomContacts {
+		l := strings.ToLower(login)
+		if t.contacts[l] == nil {
+			return nil, fmt.Errorf("rooms: room contact %q is not a contact login", login)
+		}
+		if t.roomContacts[l] {
+			return nil, fmt.Errorf("rooms: room contact %q is listed twice", login)
+		}
+		t.roomContacts[l] = true
+	}
+	owner := map[string]string{} // handle -> login
+	for _, login := range slices.Sorted(maps.Keys(c.Handles)) {
+		h, l := c.Handles[login], strings.ToLower(login)
+		switch {
+		case !t.user(l):
+			return nil, fmt.Errorf("rooms: handle %q is for %q, which is not a login of this instance", h, login)
+		case !nameRE.MatchString(h):
+			return nil, fmt.Errorf("rooms: handle %q of %q must match %s", h, login, nameRE)
+		case configAgent(h):
+			return nil, fmt.Errorf("rooms: handle %q of %q is an agent's name", h, login)
+		case owner[h] != "":
+			return nil, fmt.Errorf("rooms: handle %q is given to %q and %q", h, owner[h], login)
+		case t.handles[l] != "":
+			return nil, fmt.Errorf("rooms: login %q has two handles (logins are compared without case)", login)
+		}
+		owner[h] = login
+		t.handles[l] = h
+	}
 	for i, n := range c.Named {
 		if !nameRE.MatchString(n.Name) {
 			return nil, fmt.Errorf("rooms: room name %q must match %s", n.Name, nameRE)
@@ -207,50 +285,66 @@ func New(c Config, r Registry) (*Table, error) {
 				return nil, fmt.Errorf("rooms: room %q lists member %q twice", n.Name, m)
 			}
 		}
+		nr := namedRoom{name: n.Name, members: slices.Clone(n.Members)}
+		for _, login := range n.People {
+			l := strings.ToLower(login)
+			switch {
+			case !t.user(l):
+				return nil, fmt.Errorf("rooms: room %q lists person %q, which is not a login of this instance", n.Name, login)
+			case slices.Contains(nr.people, l):
+				return nil, fmt.Errorf("rooms: room %q lists person %q twice", n.Name, login)
+			case t.contacts[l] != nil && !t.roomContacts[l]:
+				return nil, fmt.Errorf("rooms: room %q lists contact %q, which room contacts does not list", n.Name, login)
+			}
+			nr.contact = nr.contact || t.contacts[l] != nil
+			nr.people = append(nr.people, l)
+		}
 		t.namedIdx[n.Name] = i
-		t.named = append(t.named, Named{Name: n.Name, Members: slices.Clone(n.Members)})
+		t.named = append(t.named, nr)
 	}
 	return t, nil
 }
 
-// validLogin refuses what can never be one verified login. Config applies
-// the full rule (config.validRemoteLogin); this keeps a separator or a
-// control character out of a room id.
-func validLogin(l string) bool {
+// ValidLogin refuses what can never be one verified login. Config applies
+// the full rule (config.validRemoteLogin); this keeps a separator, a
+// control character or a hidden line break out of a room key and an id:
+// no whitespace, no control character, no ",", "/" or ":", and no line or
+// paragraph separator.
+func ValidLogin(l string) bool {
 	if l == "" {
 		return false
 	}
 	for _, r := range l {
-		if r <= ' ' || r == 0x7f || r == ',' {
+		if r <= ' ' || r == 0x7f || r == ',' || r == '/' || r == ':' ||
+			unicode.IsControl(r) || unicode.IsSpace(r) || r == ' ' || r == ' ' {
 			return false
 		}
 	}
 	return true
 }
 
-// DM is the id of the web chat room of an agent and a login:
-// "dm:<agent>:<lowercased login>". An agent name holds no colon, so the id
-// splits at its first two colons whatever the login holds.
+// DM is the key of the room of an agent and a login: "dm:<agent>:<lowercased
+// login>". Neither an agent name nor a login holds a colon.
 func DM(agent, login string) string { return dmPrefix + agent + ":" + strings.ToLower(login) }
 
-// ParseDM splits a dm: id. It accepts only ids DM makes: a well-formed agent
-// name and a non-empty, lowercased login.
+// ParseDM splits a dm: key. It accepts only keys DM makes: a well-formed
+// agent name and a valid, lowercased login.
 func ParseDM(room string) (agent, login string, ok bool) {
 	rest, ok := strings.CutPrefix(room, dmPrefix)
 	if !ok {
 		return "", "", false
 	}
 	agent, login, ok = strings.Cut(rest, ":")
-	if !ok || !nameRE.MatchString(agent) || !validLogin(login) || login != strings.ToLower(login) {
+	if !ok || !nameRE.MatchString(agent) || !ValidLogin(login) || login != strings.ToLower(login) {
 		return "", "", false
 	}
 	return agent, login, true
 }
 
-// AgentRoom is the id of an agent's room with the manager: "agent:<name>".
+// AgentRoom is the key of an agent's room with the manager: "agent:<name>".
 func AgentRoom(name string) string { return agentPrefix + name }
 
-// NamedRoom is the id of a configured room: "room:<name>".
+// NamedRoom is the key of a configured room: "room:<name>".
 func NamedRoom(name string) string { return namedPrefix + name }
 
 // agentState is what the table knows of an agent name.
@@ -282,33 +376,47 @@ func (t *Table) user(login string) bool {
 	return t.operators[login] || t.contacts[login] != nil
 }
 
+// exists is rules 2 and 3 of May: the party is known and not sealed. p is
+// normalised.
+func (t *Table) exists(p Party) bool {
+	switch p.Kind {
+	case KindAgent:
+		st := t.agent(p.Name)
+		return p.Name != "" && st.known && !st.sealed
+	case KindUser:
+		return p.Name != "" && t.user(p.Name)
+	}
+	return false
+}
+
+// roomPerson reports whether a lowercased login may be a member of a
+// configured or page room: an operator, or a contact RoomContacts lists.
+// It is checked at every look, so a contact taken off the list is out of
+// every such room at once.
+func (t *Table) roomPerson(login string) bool {
+	return t.operators[login] || (t.contacts[login] != nil && t.roomContacts[login])
+}
+
 // May is the only place membership is decided. Any step that does not say
 // true ends in false:
 //
-//  1. a nil table, an empty name, an unknown kind or action, or a room id
+//  1. a nil table, an empty name, an unknown kind or action, or a room key
 //     that does not parse: false;
 //  2. the party must exist: the manager, a config worker or a spawned agent
 //     in the registry; or a login in config;
 //  3. a sealed agent: false, for every room and both actions;
-//  4. the room must exist;
-//  5. a member: true, for Post and Read;
+//  4. the room must exist (a page room whose name a configured room has is
+//     not a room);
+//  5. a member: true, for Post and Read. A contact is a member of a
+//     configured or page room only while RoomContacts lists it;
 //  6. an operator login reading: true (an operator reads every room of its
-//     instance, but posts only in its own dm: rooms, by rule 5).
+//     instance, but posts only in rooms it is a member of, by rule 5).
 func (t *Table) May(p Party, act Action, room string) bool {
-	if t == nil || p.Name == "" || (act != Post && act != Read) {
+	if t == nil || (act != Post && act != Read) {
 		return false
 	}
-	switch p.Kind {
-	case KindAgent:
-		if st := t.agent(p.Name); !st.known || st.sealed {
-			return false
-		}
-	case KindUser:
-		p.Name = strings.ToLower(p.Name)
-		if !t.user(p.Name) {
-			return false
-		}
-	default:
+	p = norm(p)
+	if !t.exists(p) {
 		return false
 	}
 	members, ok := t.members(room)
@@ -321,8 +429,18 @@ func (t *Table) May(p Party, act Action, room string) bool {
 	return p.Kind == KindUser && act == Read && t.operators[p.Name]
 }
 
+// Members returns the members of an existing room: false for a malformed
+// key or a room that does not exist now. The slice is the caller's.
+func (t *Table) Members(room string) ([]Party, bool) {
+	if t == nil {
+		return nil, false
+	}
+	return t.members(room)
+}
+
 // members returns the members of an existing room, by the rooms table of
-// the plan: false for a malformed id or a room that does not exist now.
+// the plan: false for a malformed key or a room that does not exist now.
+// It returns a fresh slice.
 func (t *Table) members(room string) ([]Party, bool) {
 	switch {
 	case strings.HasPrefix(room, dmPrefix):
@@ -359,18 +477,78 @@ func (t *Table) members(room string) ([]Party, bool) {
 			return nil, false
 		}
 		n := t.named[i]
-		out := make([]Party, 0, len(n.Members))
-		for _, m := range n.Members {
+		out := make([]Party, 0, len(n.members)+len(n.people))
+		for _, m := range n.members {
 			out = append(out, Agent(m))
 		}
-		for _, s := range t.spawnedNames() {
-			if st := t.agent(s); st.spawned && !st.sealed && slices.Contains(st.sp.Rooms, n.Name) {
-				out = append(out, Agent(s))
+		for _, l := range n.people {
+			if t.roomPerson(l) {
+				out = append(out, User(l))
+			}
+		}
+		// Config refuses a template that names a room with a contact; this
+		// keeps a spawned agent out of such a room even so, so a contact's
+		// reach is only ever agents somebody listed.
+		if !n.contact {
+			for _, s := range t.spawnedNames() {
+				if st := t.agent(s); st.spawned && !st.sealed && slices.Contains(st.sp.Rooms, n.name) {
+					out = append(out, Agent(s))
+				}
 			}
 		}
 		return out, true
+	case strings.HasPrefix(room, pagePrefix):
+		for _, pr := range t.pageRooms() {
+			if pr.Key == room {
+				return t.pageMembers(pr), true
+			}
+		}
 	}
 	return nil, false
+}
+
+// pageMembers is the members of one page room that exist now: an agent
+// known and not sealed, an operator, or a contact RoomContacts lists. The
+// broker checks more at the add and at start (a spawned agent's record);
+// this is the table's own floor.
+func (t *Table) pageMembers(pr PageRoom) []Party {
+	var out []Party
+	for _, p := range pr.Members {
+		p = norm(p)
+		if !t.exists(p) || slices.Contains(out, p) {
+			continue
+		}
+		if p.Kind == KindUser && !t.roomPerson(p.Name) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// pageRooms is the book's rooms that are rooms: a well-formed key and name,
+// the name of no configured room, and no key or name another page room also
+// has (the book keeps both unique; if it did not, neither room is trusted).
+// Book order.
+func (t *Table) pageRooms() []PageRoom {
+	if t.book == nil {
+		return nil
+	}
+	all := t.book.PageRooms()
+	keys, names := map[string]int{}, map[string]int{}
+	for _, pr := range all {
+		keys[pr.Key]++
+		names[pr.Name]++
+	}
+	var out []PageRoom
+	for _, pr := range all {
+		_, configured := t.namedIdx[pr.Name]
+		if !ValidPageKey(pr.Key) || !nameRE.MatchString(pr.Name) || configured || keys[pr.Key] > 1 || names[pr.Name] > 1 {
+			continue
+		}
+		out = append(out, pr)
+	}
+	return out
 }
 
 // spawnedNames is the registry's live agents, well-formed, not a config
@@ -396,36 +574,120 @@ func (t *Table) agentNames() []string {
 	return append(out, t.spawnedNames()...)
 }
 
-// Between returns the room that permits a message from a to b: the first
-// room, in the order dm, agent, then rooms: in config order, where
-// May(a, Post, room) and May(b, Post, room) both hold.
+// allRooms is every room that exists now: dm: rooms, agent: rooms,
+// configured rooms in config order, then page rooms in book order.
+func (t *Table) allRooms() []string {
+	var out []string
+	agents := t.agentNames()
+	for _, a := range agents {
+		for _, l := range t.logins {
+			if _, ok := t.members(DM(a, l)); ok {
+				out = append(out, DM(a, l))
+			}
+		}
+	}
+	for _, a := range agents {
+		if _, ok := t.members(AgentRoom(a)); ok {
+			out = append(out, AgentRoom(a))
+		}
+	}
+	for _, n := range t.named {
+		out = append(out, NamedRoom(n.name))
+	}
+	for _, pr := range t.pageRooms() {
+		out = append(out, pr.Key)
+	}
+	return out
+}
+
+// Rooms lists every room p is a member of, in allRooms' order. Rule 6 does
+// not add to it: an operator reads every room but is a member only of its
+// own.
+func (t *Table) Rooms(p Party) []string {
+	if t == nil {
+		return nil
+	}
+	p = norm(p)
+	if !t.exists(p) {
+		return nil
+	}
+	var out []string
+	for _, r := range t.allRooms() {
+		if m, ok := t.members(r); ok && slices.Contains(m, p) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// HoldsContact reports whether an existing room has a contact among its
+// members now.
+func (t *Table) HoldsContact(room string) bool {
+	if t == nil {
+		return false
+	}
+	m, _ := t.members(room)
+	return slices.ContainsFunc(m, t.isContact)
+}
+
+func (t *Table) isContact(p Party) bool {
+	return p.Kind == KindUser && t.contacts[p.Name] != nil
+}
+
+func holdsPerson(m []Party) bool {
+	return slices.ContainsFunc(m, func(p Party) bool { return p.Kind == KindUser })
+}
+
+// Between returns the room that permits a message from a to b.
 //
-// Only rooms that could hold both are tried. A dm: room holds one agent and
-// one login, and an agent: room one agent and the manager, so for two
-// different parties there is at most one candidate of each of those kinds,
-// and the answer is the same whichever side asks. A party writing to itself
-// may use any room it is in.
+// For an agent and a person it is their dm: room. For two different agents
+// it is the first room, in the order agent: rooms, configured rooms in
+// config order, then page rooms in book order, where both may post, holding
+// no person when such a room exists, and never a room that holds a
+// contact: a message that used to be private must not be read by a contact.
+//
+// For two different parties there is at most one dm: or agent: candidate
+// that holds both, so the answer is the same whichever side asks. A party
+// writing to itself may use any room it is in.
 func (t *Table) Between(a, b Party) (room string, ok bool) {
 	if t == nil {
 		return "", false
 	}
-	for _, r := range t.candidates(a, b) {
-		if t.May(a, Post, r) && t.May(b, Post, r) {
+	a, b = norm(a), norm(b)
+	both := func(r string) bool { return t.May(a, Post, r) && t.May(b, Post, r) }
+	cands := t.candidates(a, b)
+	if a.Kind == KindAgent && b.Kind == KindAgent && a != b {
+		var withPeople []string
+		for _, r := range cands {
+			if !both(r) {
+				continue
+			}
+			m, _ := t.members(r)
+			switch {
+			case slices.ContainsFunc(m, t.isContact):
+			case holdsPerson(m):
+				withPeople = append(withPeople, r)
+			default:
+				return r, true
+			}
+		}
+		if len(withPeople) > 0 {
+			return withPeople[0], true
+		}
+		return "", false
+	}
+	for _, r := range cands {
+		if both(r) {
 			return r, true
 		}
 	}
 	return "", false
 }
 
-// candidates lists, in Between's order, the room ids that could hold both
-// a and b. May decides; this only keeps the search short.
+// candidates lists, in Between's order, the room keys that could hold both
+// a and b. May decides; this only keeps the search short. a and b are
+// normalised.
 func (t *Table) candidates(a, b Party) []string {
-	if a.Kind == KindUser {
-		a.Name = strings.ToLower(a.Name)
-	}
-	if b.Kind == KindUser {
-		b.Name = strings.ToLower(b.Name)
-	}
 	var out []string
 	switch {
 	case a.Kind == KindAgent && b.Kind == KindUser:
@@ -445,23 +707,26 @@ func (t *Table) candidates(a, b Party) []string {
 	case a.Kind == KindAgent && b.Kind == KindAgent:
 		out = append(out, AgentRoom(a.Name), AgentRoom(b.Name))
 	default:
-		// Two people never share a room: people are only in dm: rooms.
+		// Between answers for a message between agents, or an agent and a
+		// person; two people have no room of two.
 		return nil
 	}
 	for _, n := range t.named {
-		out = append(out, NamedRoom(n.Name))
+		out = append(out, NamedRoom(n.name))
+	}
+	for _, pr := range t.pageRooms() {
+		out = append(out, pr.Key)
 	}
 	return out
 }
 
-// Peers lists every party p shares a room with, sorted, without p.
+// Peers lists every party p shares a room with by Between, sorted, without
+// p.
 func (t *Table) Peers(p Party) []Party {
 	if t == nil {
 		return nil
 	}
-	if p.Kind == KindUser {
-		p.Name = strings.ToLower(p.Name)
-	}
+	p = norm(p)
 	var all []Party
 	for _, n := range t.agentNames() {
 		all = append(all, Agent(n))
@@ -480,6 +745,97 @@ func (t *Table) Peers(p Party) []Party {
 	}
 	slices.SortFunc(out, func(x, y Party) int { return cmp.Compare(x.String(), y.String()) })
 	return slices.Compact(out)
+}
+
+// Handle is how a party is named in a room and mentioned: an agent's name,
+// or a person's handle from config; "" for a person with no handle, who
+// cannot be mentioned.
+func (t *Table) Handle(p Party) string {
+	if t == nil {
+		return ""
+	}
+	p = norm(p)
+	switch p.Kind {
+	case KindAgent:
+		return p.Name
+	case KindUser:
+		return t.handles[p.Name]
+	}
+	return ""
+}
+
+// Addressing is who a message is for, by Address.
+type Addressing struct {
+	// To is the resolved mentions: members of the room, never the sender,
+	// in the order they were named.
+	To []Party
+	// Deliver is the agents whose panes get the message: To's agents, or
+	// every agent of the room but the sender when To is empty.
+	Deliver []Party
+	// Unresolved is the names, as the sender wrote them, that are no
+	// member's handle.
+	Unresolved []string
+	// UnknownFirst is the name the text starts with when it is no member's
+	// handle; the caller then refuses the post (unknown_mention), unless a
+	// person confirmed the whole room.
+	UnknownFirst string
+}
+
+// Address is the only place a message's recipients are chosen. names and
+// first are mention.Names of the text. A name is a mention only if it is,
+// compared in lower case, the handle of a current member of the room other
+// than the sender; a handle two members share resolves to neither. false
+// when the sender may not post in the room.
+func (t *Table) Address(sender Party, room string, names []string, first string) (Addressing, bool) {
+	if t == nil || !t.May(sender, Post, room) {
+		return Addressing{}, false
+	}
+	sender = norm(sender)
+	members, _ := t.members(room)
+	byHandle := map[string]Party{}
+	ambiguous := map[string]bool{}
+	for _, m := range members {
+		h := t.Handle(m)
+		if m == sender || h == "" {
+			continue
+		}
+		if _, dup := byHandle[h]; dup {
+			ambiguous[h] = true
+		}
+		byHandle[h] = m
+	}
+	resolve := func(name string) (Party, bool) {
+		h := strings.ToLower(name)
+		p, ok := byHandle[h]
+		return p, ok && !ambiguous[h]
+	}
+	var a Addressing
+	for _, n := range names {
+		p, ok := resolve(n)
+		switch {
+		case !ok:
+			if !slices.ContainsFunc(a.Unresolved, func(u string) bool { return strings.EqualFold(u, n) }) {
+				a.Unresolved = append(a.Unresolved, n)
+			}
+		case !slices.Contains(a.To, p):
+			a.To = append(a.To, p)
+		}
+	}
+	if first != "" {
+		if _, ok := resolve(first); !ok {
+			a.UnknownFirst = first
+		}
+	}
+	from := a.To
+	if len(a.To) == 0 {
+		from = members
+	}
+	for _, p := range from {
+		if p.Kind == KindAgent && p != sender {
+			a.Deliver = append(a.Deliver, p)
+		}
+	}
+	return a, true
 }
 
 // Tier is the login's tier from config: TierOperator, TierContact or "".

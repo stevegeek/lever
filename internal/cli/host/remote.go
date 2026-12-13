@@ -851,7 +851,7 @@ func remoteBindHost(app *config.App) string {
 
 // printRemoteWarnings restates config.App.RemoteWarnings on every bring-up.
 func printRemoteWarnings(cmd *cobra.Command, app *config.App) {
-	for _, w := range app.RemoteWarnings() {
+	for _, w := range append(app.RemoteWarnings(), app.HandleWarnings()...) {
 		cmd.PrintErrf("lever: warning: %s\n", w)
 	}
 }

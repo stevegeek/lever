@@ -287,7 +287,7 @@ func TestFilesShareToAnOperatorRecordsTheConfigSpelling(t *testing.T) {
 // folding but is not the login "s@x".
 func TestFileTargetUsesTheLowercaseFold(t *testing.T) {
 	tbl, err := rooms.New(rooms.Config{Manager: "m", Workers: []string{"w1"}, Operators: []string{"s@x"},
-		Contacts: map[string][]string{"ks@x": {"w1"}}}, nil)
+		Contacts: map[string][]string{"ks@x": {"w1"}}}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

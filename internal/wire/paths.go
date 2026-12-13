@@ -24,10 +24,12 @@ const (
 	PathDirectiveCheck   = "/directive/check"
 	PathDirectivePreview = "/directive/preview"
 	PathMessageVerify    = "/message/verify"
-	// PathContacts lists the people an agent shares a room with.
-	PathContacts = "/contacts"
-	// PathChatSend posts an agent's message to a person's web chat.
+	// PathChatRooms lists the rooms an agent is in (chat_rooms).
+	PathChatRooms = "/chat/rooms"
+	// PathChatSend posts an agent's message in one of its rooms (chat_send).
 	PathChatSend = "/chat/send"
+	// PathChatHistory reads a page of one of an agent's rooms (chat_history).
+	PathChatHistory = "/chat/history"
 	// PathFilesList lists an agent's file exchange (remote.files).
 	PathFilesList = "/files/list"
 	// PathFilesShare records one file an agent shares with a login.

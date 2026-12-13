@@ -32,8 +32,9 @@ func filesOpt(tree, dir string) verifyOpt {
 			Contacts: []FileContactEntry{{Login: "client@example.org", Agents: []string{"scratch", "assistant"}},
 				{Login: "d@example.org", Agents: []string{"worker"}}},
 			Operators: []string{"op@example.com"}}
-		// The tiers come from the rooms table.
+		// The tiers and the handles come from the rooms table.
 		c.Dispatch.Rooms.Operators = []string{"op@example.com"}
+		c.Dispatch.Rooms.Handles = map[string]string{"op@example.com": "op", "client@example.org": "client", "d@example.org": "dee"}
 		c.Dispatch.Rooms.Contacts = map[string][]string{"client@example.org": {"scratch", "assistant"}, "d@example.org": {"worker"}}
 	}
 }
@@ -88,12 +89,17 @@ func outPath(login, name string) string {
 
 func TestFilesListNamesOneLoginAndItsDirs(t *testing.T) {
 	f := newFilesFixture(t)
-	for login, tier := range map[string]string{"op@example.com": "operator", "client@example.org": "contact", "Client@Example.org": "contact"} {
-		out := f.list(t, "scratch", login)
-		k := chatfiles.Key(login)
-		if !out.Enabled || out.Note != "" || out.MaxBytes != 64 || len(out.Contacts) != 1 || out.Contacts[0].Tier != tier ||
+	for name, tc := range map[string]struct{ login, handle, tier string }{
+		"op":     {"op@example.com", "op", "operator"},
+		"client": {"client@example.org", "client", "contact"},
+		f.b.roomID(rooms.DM("scratch", "client@example.org")): {"client@example.org", "client", "contact"},
+	} {
+		out := f.list(t, "scratch", name)
+		k := chatfiles.Key(tc.login)
+		if !out.Enabled || out.Note != "" || out.MaxBytes != 64 || len(out.Contacts) != 1 || out.Contacts[0].Tier != tc.tier ||
+			out.Contacts[0].Handle != tc.handle || out.Contacts[0].Room != f.b.roomID(rooms.DM("scratch", tc.login)) ||
 			out.Contacts[0].OutDir != "/workspace/.lever-files/out/"+k+"/" || out.Contacts[0].InDir != "/workspace/.lever-files/in/"+k+"/" {
-			t.Fatalf("%s: %+v", login, out)
+			t.Fatalf("%s: %+v", name, out)
 		}
 	}
 }
@@ -103,16 +109,19 @@ func TestFilesListNamesOneLoginAndItsDirs(t *testing.T) {
 func TestFilesListNeedsAContactOfTheCaller(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/a.pdf", "x")
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); !res.OK {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "a.pdf")); !res.OK {
 		t.Fatalf("%+v", res)
 	}
-	for contact, word := range map[string]string{"": "contact-required", "d@example.org": "not-a-contact", "x@example.org": "not-a-contact"} {
+	// A login is never a name for a person: agents never see one.
+	for contact, word := range map[string]string{"": "contact-required", "dee": "not-a-contact", "x": "not-a-contact",
+		"client@example.org": "not-a-contact", "op@example.com": "not-a-contact",
+		f.b.roomID(rooms.DM("worker", "client@example.org")): "not-a-contact", f.b.roomID(rooms.DM("worker", "d@example.org")): "not-a-contact"} {
 		out := f.list(t, "scratch", contact)
 		if !out.Enabled || out.Note != word || len(out.Contacts) != 0 || len(out.Shares) != 0 || len(out.Uploads) != 0 {
 			t.Fatalf("%q: %+v", contact, out)
 		}
 	}
-	if out := f.list(t, "scratch", "op@example.com"); len(out.Shares) != 0 {
+	if out := f.list(t, "scratch", "op"); len(out.Shares) != 0 {
 		t.Fatalf("another login's share listed: %+v", out.Shares)
 	}
 }
@@ -120,15 +129,15 @@ func TestFilesListNeedsAContactOfTheCaller(t *testing.T) {
 func TestFilesShareRecordsAndLists(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/v3.xlsm", "WORKBOOK")
-	res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "v3.xlsm"))
+	res := f.share(t, "scratch", "client", outPath("client@example.org", "v3.xlsm"))
 	if !res.OK || len(res.ID) != 32 || res.Size != 8 || len(res.SHA256) != 64 || res.Name != "v3.xlsm" {
 		t.Fatalf("%+v", res)
 	}
-	out := f.list(t, "scratch", "client@example.org")
+	out := f.list(t, "scratch", "client")
 	if len(out.Shares) != 1 || out.Shares[0].ID != res.ID || out.Shares[0].Path != outPath("client@example.org", "v3.xlsm") {
 		t.Fatalf("%+v", out.Shares)
 	}
-	if other := f.list(t, "worker", "client@example.org"); len(other.Shares) != 0 {
+	if other := f.list(t, "worker", "client"); len(other.Shares) != 0 {
 		t.Fatal("another agent sees the caller's records")
 	}
 	l, _ := fileledger.Open(filepath.Join(f.dir, "files-ledger"))
@@ -143,11 +152,11 @@ func TestFilesShareRecordsAndLists(t *testing.T) {
 func TestFilesShareOperatorAndManager(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("op@example.com")+"/a.pdf", "x")
-	if res := f.share(t, "scratch", "op@example.com", outPath("op@example.com", "a.pdf")); !res.OK {
+	if res := f.share(t, "scratch", "op", outPath("op@example.com", "a.pdf")); !res.OK {
 		t.Fatalf("operator: %+v", res)
 	}
 	f.put(t, ".", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/m.pdf", "x")
-	if res := f.share(t, "manager", "client@example.org", outPath("client@example.org", "m.pdf")); !res.OK {
+	if res := f.share(t, "manager", "client", outPath("client@example.org", "m.pdf")); !res.OK {
 		t.Fatalf("manager (workspace = tree): %+v", res)
 	}
 }
@@ -168,19 +177,19 @@ func TestFilesShareRefusals(t *testing.T) {
 	for name, tc := range map[string]struct {
 		to, path, want string
 	}{
-		"not listing": {"d@example.org", outPath("d@example.org", "d.pdf"), "not-a-contact"},
-		"unknown":     {"x@example.org", outPath("x@example.org", "a.pdf"), "not-a-contact"},
-		"in dir":      {"client@example.org", "/workspace/.lever-files/in/" + ck + "/up.pdf", "bad-path"},
-		"other key":   {"client@example.org", "/workspace/.lever-files/out/" + dk + "/d.pdf", "bad-path"},
-		"dotdot":      {"client@example.org", "/workspace/.lever-files/out/" + ck + "/../" + ck + "/ok.pdf", "bad-path"},
-		"absolute":    {"client@example.org", "/etc/passwd", "bad-path"},
-		"hidden":      {"client@example.org", outPath("client@example.org", ".ok.pdf"), "bad-path"},
-		"subdir":      {"client@example.org", outPath("client@example.org", "x/ok.pdf"), "bad-path"},
-		"missing":     {"client@example.org", outPath("client@example.org", "none.pdf"), "not-found"},
-		"link":        {"client@example.org", outPath("client@example.org", "link.pdf"), "symlink"},
-		"fifo":        {"client@example.org", outPath("client@example.org", "fifo.pdf"), "not-a-file"},
-		"too large":   {"client@example.org", outPath("client@example.org", "big.pdf"), "too-large"},
-		"extension":   {"client@example.org", outPath("client@example.org", "a.exe"), "extension"},
+		"not listing": {"dee", outPath("d@example.org", "d.pdf"), "not-a-contact"},
+		"unknown":     {"x", outPath("x@example.org", "a.pdf"), "not-a-contact"},
+		"in dir":      {"client", "/workspace/.lever-files/in/" + ck + "/up.pdf", "bad-path"},
+		"other key":   {"client", "/workspace/.lever-files/out/" + dk + "/d.pdf", "bad-path"},
+		"dotdot":      {"client", "/workspace/.lever-files/out/" + ck + "/../" + ck + "/ok.pdf", "bad-path"},
+		"absolute":    {"client", "/etc/passwd", "bad-path"},
+		"hidden":      {"client", outPath("client@example.org", ".ok.pdf"), "bad-path"},
+		"subdir":      {"client", outPath("client@example.org", "x/ok.pdf"), "bad-path"},
+		"missing":     {"client", outPath("client@example.org", "none.pdf"), "not-found"},
+		"link":        {"client", outPath("client@example.org", "link.pdf"), "symlink"},
+		"fifo":        {"client", outPath("client@example.org", "fifo.pdf"), "not-a-file"},
+		"too large":   {"client", outPath("client@example.org", "big.pdf"), "too-large"},
+		"extension":   {"client", outPath("client@example.org", "a.exe"), "extension"},
 	} {
 		if res := f.share(t, "scratch", tc.to, tc.path); res.OK || res.Reason != tc.want {
 			t.Errorf("%s: %+v, want %s", name, res, tc.want)
@@ -189,7 +198,7 @@ func TestFilesShareRefusals(t *testing.T) {
 	// A link on the directory, not the leaf.
 	_ = os.RemoveAll(filepath.Join(ws, ".lever-files/out", ck))
 	_ = os.Symlink(filepath.Join(ws, ".lever-files/in", ck), filepath.Join(ws, ".lever-files/out", ck))
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "up.pdf")); res.Reason != "symlink" {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "up.pdf")); res.Reason != "symlink" {
 		t.Errorf("dir link: %+v", res)
 	}
 }
@@ -201,12 +210,12 @@ func TestFilesShareRateSurvivesARestart(t *testing.T) {
 		f.put(t, "workers/scratch", fmt.Sprintf(".lever-files/out/%s/f%d.pdf", ck, i), "x")
 	}
 	for i := 0; i < 20; i++ {
-		if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", fmt.Sprintf("f%d.pdf", i))); !res.OK {
+		if res := f.share(t, "scratch", "client", outPath("client@example.org", fmt.Sprintf("f%d.pdf", i))); !res.OK {
 			t.Fatalf("%d: %+v", i, res)
 		}
 	}
 	again := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(f.tree, f.dir)), tree: f.tree, dir: f.dir}
-	if res := again.share(t, "scratch", "client@example.org", outPath("client@example.org", "f20.pdf")); res.Reason != "rate" {
+	if res := again.share(t, "scratch", "client", outPath("client@example.org", "f20.pdf")); res.Reason != "rate" {
 		t.Fatalf("21st after a restart: %+v", res)
 	}
 }
@@ -217,12 +226,12 @@ func TestFilesOffAndUnavailable(t *testing.T) {
 	if out := f.list(t, "scratch", ""); out.Enabled {
 		t.Fatalf("%+v", out)
 	}
-	if res := f.share(t, "scratch", "client@example.org", "x"); res.Reason != "off" {
+	if res := f.share(t, "scratch", "client", "x"); res.Reason != "off" {
 		t.Fatalf("%+v", res)
 	}
 	noLedger := verifyBroker(t, filesOpt(t.TempDir(), t.TempDir()), func(c *Config) { c.Files.LedgerDir = "" })
 	g := &filesFixture{verifyFixture: noLedger}
-	if res := g.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); res.Reason != "unavailable" {
+	if res := g.share(t, "scratch", "client", outPath("client@example.org", "a.pdf")); res.Reason != "unavailable" {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -239,18 +248,29 @@ func TestFilesRoutesNeedAnAgentCert(t *testing.T) {
 	}
 }
 
-// The target check folds case like every lever login, and the record
-// carries the configured spelling.
-func TestFilesShareTargetFoldsCase(t *testing.T) {
+// A share names the person by handle or by the direct room's id, never by
+// login, and the record carries the configured spelling of the login.
+func TestFilesShareNamesThePersonByHandleOrRoom(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/a.pdf", "x")
-	res := f.share(t, "scratch", "Client@Example.org", outPath("client@example.org", "a.pdf"))
+	for _, to := range []string{"client@example.org", "Client@Example.org", "Client", " client"} {
+		if res := f.share(t, "scratch", to, outPath("client@example.org", "a.pdf")); res.OK || res.Reason != "not-a-contact" {
+			t.Fatalf("%q: %+v", to, res)
+		}
+	}
+	res := f.share(t, "scratch", f.b.roomID(rooms.DM("scratch", "client@example.org")), outPath("client@example.org", "a.pdf"))
 	if !res.OK {
 		t.Fatalf("%+v", res)
 	}
 	l, _ := fileledger.Open(filepath.Join(f.dir, "files-ledger"))
 	if r, _, _ := l.Find("scratch", res.ID); r.Login != "client@example.org" {
 		t.Fatalf("record login %q", r.Login)
+	}
+	// The list names the person by handle in every record, never by login.
+	out := f.list(t, "scratch", "client")
+	raw, _ := json.Marshal(out)
+	if len(out.Shares) != 1 || out.Shares[0].Handle != "client" || strings.Contains(string(raw), "@example") {
+		t.Fatalf("list %s", raw)
 	}
 }
 
@@ -259,12 +279,12 @@ func TestFilesShareTargetFoldsCase(t *testing.T) {
 func TestFilesListDropsALoginRemovedFromConfig(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/a.pdf", "x")
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); !res.OK {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "a.pdf")); !res.OK {
 		t.Fatalf("%+v", res)
 	}
 	removed := func(c *Config) { c.Files.Contacts = c.Files.Contacts[1:] } // only d@example.org stays
 	again := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(f.tree, f.dir), removed), tree: f.tree, dir: f.dir}
-	out := again.list(t, "scratch", "client@example.org")
+	out := again.list(t, "scratch", "client")
 	if len(out.Shares) != 0 || out.Note != "not-a-contact" || strings.Contains(fmt.Sprint(out.Contacts), "client@example.org") {
 		t.Fatalf("%+v", out)
 	}
@@ -273,7 +293,7 @@ func TestFilesListDropsALoginRemovedFromConfig(t *testing.T) {
 func TestFilesShareToAnOperatorRecordsTheConfigSpelling(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("op@example.com")+"/a.pdf", "x")
-	res := f.share(t, "scratch", "OP@Example.COM", outPath("op@example.com", "a.pdf"))
+	res := f.share(t, "scratch", "op", outPath("op@example.com", "a.pdf"))
 	if !res.OK {
 		t.Fatalf("%+v", res)
 	}
@@ -320,11 +340,11 @@ func TestFilesShareRateIsCheckedBeforeTheHash(t *testing.T) {
 	ck := chatfiles.Key("client@example.org")
 	for i := 0; i < 20; i++ {
 		f.put(t, "workers/scratch", fmt.Sprintf(".lever-files/out/%s/f%d.pdf", ck, i), "x")
-		if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", fmt.Sprintf("f%d.pdf", i))); !res.OK {
+		if res := f.share(t, "scratch", "client", outPath("client@example.org", fmt.Sprintf("f%d.pdf", i))); !res.OK {
 			t.Fatalf("%d: %+v", i, res)
 		}
 	}
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "none.pdf")); res.Reason != "rate" {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "none.pdf")); res.Reason != "rate" {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -338,7 +358,7 @@ func TestFilesShareRefusesAHardLink(t *testing.T) {
 	if err := os.Link(filepath.Join(ws, "in", ck, "up.pdf"), filepath.Join(ws, "out", ck, "up.pdf")); err != nil {
 		t.Fatal(err)
 	}
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "up.pdf")); res.Reason != "hard-link" {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "up.pdf")); res.Reason != "hard-link" {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -361,14 +381,14 @@ func TestFilesSharesOff(t *testing.T) {
 	ck := chatfiles.Key("client@example.org")
 	f.put(t, "workers/scratch", ".lever-files/out/"+ck+"/a.pdf", "x")
 	f.put(t, "workers/scratch", ".lever-files/out/"+ck+"/b.pdf", "y")
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); !res.OK {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "a.pdf")); !res.OK {
 		t.Fatalf("%+v", res)
 	}
 	off := &filesFixture{verifyFixture: verifyBroker(t, filesOpt(f.tree, f.dir), func(c *Config) { c.Files.NoShares = true }), tree: f.tree, dir: f.dir}
-	if res := off.share(t, "scratch", "client@example.org", outPath("client@example.org", "b.pdf")); res.OK || res.Reason != "shares-off" {
+	if res := off.share(t, "scratch", "client", outPath("client@example.org", "b.pdf")); res.OK || res.Reason != "shares-off" {
 		t.Fatalf("%+v", res)
 	}
-	if out := off.list(t, "scratch", "client@example.org"); !out.Enabled || len(out.Shares) != 1 {
+	if out := off.list(t, "scratch", "client"); !out.Enabled || len(out.Shares) != 1 {
 		t.Fatalf("the share already made is still listed: %+v", out)
 	}
 }
@@ -379,10 +399,10 @@ func TestFilesExcludedLoginIsNoTarget(t *testing.T) {
 		c.Files.Contacts = c.Files.Contacts[1:] // brokerctl drops a files: false login
 	})
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/a.pdf", "x")
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); res.Reason != "not-a-contact" {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "a.pdf")); res.Reason != "not-a-contact" {
 		t.Fatalf("%+v", res)
 	}
-	if out := f.list(t, "scratch", "client@example.org"); out.Note != "not-a-contact" {
+	if out := f.list(t, "scratch", "client"); out.Note != "not-a-contact" {
 		t.Fatalf("%+v", out)
 	}
 }
@@ -393,7 +413,7 @@ func TestFilesExcludedLoginIsNoTarget(t *testing.T) {
 func TestFilesShareRecordsNothingAfterATimeout(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/a.pdf", "x")
-	raw, _ := json.Marshal(wire.FileShareRequest{To: "client@example.org", Path: outPath("client@example.org", "a.pdf")})
+	raw, _ := json.Marshal(wire.FileShareRequest{To: "client", Path: outPath("client@example.org", "a.pdf")})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	afterShareHash = cancel // the deadline passes while the file is hashed
@@ -407,14 +427,14 @@ func TestFilesShareRecordsNothingAfterATimeout(t *testing.T) {
 	if out.OK || out.Reason != "unavailable" {
 		t.Fatalf("%+v", out)
 	}
-	if l := f.list(t, "scratch", "client@example.org"); len(l.Shares) != 0 {
+	if l := f.list(t, "scratch", "client"); len(l.Shares) != 0 {
 		t.Fatalf("a timed-out share was recorded: %+v", l.Shares)
 	}
 	afterShareHash = nil
-	if res := f.share(t, "scratch", "client@example.org", outPath("client@example.org", "a.pdf")); !res.OK {
+	if res := f.share(t, "scratch", "client", outPath("client@example.org", "a.pdf")); !res.OK {
 		t.Fatalf("the retry: %+v", res)
 	}
-	if l := f.list(t, "scratch", "client@example.org"); len(l.Shares) != 1 {
+	if l := f.list(t, "scratch", "client"); len(l.Shares) != 1 {
 		t.Fatalf("shares after the retry: %+v", l.Shares)
 	}
 }
@@ -424,7 +444,7 @@ func TestFilesShareRecordsNothingAfterATimeout(t *testing.T) {
 func TestFilesShareRecordsNothingAfterATimeoutInTheLockWait(t *testing.T) {
 	f := newFilesFixture(t)
 	f.put(t, "workers/scratch", ".lever-files/out/"+chatfiles.Key("client@example.org")+"/a.pdf", "x")
-	raw, _ := json.Marshal(wire.FileShareRequest{To: "client@example.org", Path: outPath("client@example.org", "a.pdf")})
+	raw, _ := json.Marshal(wire.FileShareRequest{To: "client", Path: outPath("client@example.org", "a.pdf")})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// After the hash another writer (the remote proxy) takes the ledger's
@@ -455,7 +475,7 @@ func TestFilesShareRecordsNothingAfterATimeoutInTheLockWait(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 	afterShareHash = nil
-	if l := f.list(t, "scratch", "client@example.org"); len(l.Shares) != 0 {
+	if l := f.list(t, "scratch", "client"); len(l.Shares) != 0 {
 		t.Fatalf("a share that timed out in the lock wait was recorded: %+v", l.Shares)
 	}
 }

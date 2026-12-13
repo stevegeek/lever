@@ -368,7 +368,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	p := roomPost{msg: m, key: room, sender: sender, tier: tier, mentioned: mentioned, wake: opt.wake, interrupt: opt.interrupt,
 		marker: b.roomMarker(room, sender, tier, contacts),
-		post:   sentledger.Post{MsgID: m.ID, Room: roomName(room), Contacts: contacts}}
+		post:   sentledger.Post{MsgID: m.ID, Room: roomName(room), RoomID: m.Room, Contacts: contacts}}
 	for _, q := range a.To {
 		if h := b.rooms.Handle(q); h != "" {
 			p.post.To = append(p.post.To, h)
@@ -853,16 +853,40 @@ var errNotAllowed = errors.New("no such room, or not allowed in it")
 // join bound, and each id once. It never delivers anything, whatever the
 // server returns.
 func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) ([]msgstore.Message, bool, error) {
+	pg, err := b.readRoomPage(ctx, reader, room, before, limit)
+	return pg.msgs, pg.more, err
+}
+
+// roomPage is one page of readRoomPage: the messages that passed, whether
+// the server has older ones, the lowest sequence number of the server's
+// page, passed or not (0 for an empty page: where the next older page
+// starts), and whether the join bound cut a message (everything older is
+// before the join too).
+type roomPage struct {
+	msgs   []msgstore.Message
+	more   bool
+	oldest uint64
+	cut    bool
+}
+
+// readRoomPage is readRoom with the facts of roomPage.
+func (b *Broker) readRoomPage(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) (roomPage, error) {
 	if err := b.chatOn(); err != nil {
-		return nil, false, err
+		return roomPage{}, err
 	}
 	if !b.rooms.May(reader, rooms.Read, room) {
-		return nil, false, errNotAllowed
+		return roomPage{}, errNotAllowed
 	}
 	id := b.roomID(room)
 	msgs, more, err := b.chat.History(ctx, id, before, 0, limit)
 	if err != nil {
-		return nil, false, err
+		return roomPage{}, err
+	}
+	var oldest uint64
+	for _, m := range msgs {
+		if m.Seq != 0 && (oldest == 0 || m.Seq < oldest) {
+			oldest = m.Seq
+		}
 	}
 	joined, bound := time.Time{}, false
 	if b.joins != nil {
@@ -872,18 +896,23 @@ func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, 
 	// it passes.
 	out := make([]msgstore.Message, 0, len(msgs))
 	seen := make(map[string]bool, len(msgs))
+	cut := false
 	for _, m := range msgs {
 		if seen[m.ID] {
 			continue
 		}
 		am, ok := b.acceptMessage(id, m)
-		if !ok || bound && am.Time.Before(joined) {
+		if !ok {
+			continue
+		}
+		if bound && am.Time.Before(joined) {
+			cut = true
 			continue
 		}
 		seen[m.ID] = true
 		out = append(out, am)
 	}
-	return out, more, nil
+	return roomPage{msgs: out, more: more, oldest: oldest, cut: cut}, nil
 }
 
 // sweepOldPending marks failed every recipient an earlier broker left

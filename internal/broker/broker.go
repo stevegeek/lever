@@ -553,12 +553,15 @@ type Broker struct {
 	chatPing time.Duration
 
 	agentMsgs   AgentMessagesConfig
-	contactRate *rateWindow // contacts + chat_send calls
+	contactRate *rateWindow // chat_send calls
 	// sendHour counts agents' posts over the last hour, sendBytes their
 	// text per room, and webPosts each login's posts (chatlimits.go).
 	sendHour  hourBudget
 	sendBytes hourBudget
 	webPosts  hourBudget
+	// chatReads counts each agent's chat_rooms and chat_history calls over
+	// the last hour (chathistory.go).
+	chatReads hourBudget
 
 	files      FilesConfig
 	fileLedger *fileRecord

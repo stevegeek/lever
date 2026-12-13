@@ -471,7 +471,7 @@ func agentMessagesRow(app *config.App, st state.State) checkResult {
 			who = append(who, u.Login+" ("+strings.Join(u.Agents, ", ")+")")
 		}
 	}
-	return checkResult{name, true, fmt.Sprintf("on: follow_up_after %s, max_open %d, max_chars %d; contacts: %s; agents need an image with this release's lever-agent (contacts, chat_send)",
+	return checkResult{name, true, fmt.Sprintf("on: follow_up_after %s, max_open %d, max_chars %d; contacts: %s; agents need an image with this release's lever-agent (chat_rooms, chat_send, chat_history)",
 		shortDuration(app.EffectiveAgentFollowUpAfter()), app.EffectiveAgentMaxOpen(""), app.EffectiveAgentMaxChars(), strings.Join(who, "; ")), ""}
 }
 

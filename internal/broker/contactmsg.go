@@ -1,17 +1,14 @@
 package broker
 
-// The people an agent may write to (contacts), and the limits on messages
-// an agent starts to a contact (remote.agent_messages). The send itself is
-// chat_send (chatsend.go). Both decide by the rooms table and count from
-// the message store; neither reads an agent ledger or the hub.
+// The limits on messages an agent starts to a contact
+// (remote.agent_messages). The send itself is chat_send (chatsend.go); the
+// rules count from the room's verified messages, never from an agent ledger
+// or the hub.
 
 import (
-	"net/http"
 	"time"
 
 	"github.com/stevegeek/lever/internal/msgstore"
-	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/wire"
 )
 
 // AgentMessagesConfig is remote.agent_messages as the broker needs it: on,
@@ -56,11 +53,11 @@ func (c AgentMessagesConfig) maxOpen(agent string) int {
 	return max(c.MaxOpen, 1)
 }
 
-// contactCallLimit keeps refusals from flooding the audit log: contacts and
-// chat_send calls a minute, per agent.
+// contactCallLimit keeps refusals from flooding the audit log: chat_send
+// calls a minute, per agent.
 const contactCallLimit = 60
 
-// The refusal words of contacts, chat_send and the file tools.
+// The refusal words of chat_send, chat_history and the file tools.
 const (
 	refuseNotContact  = "not-a-contact"
 	refuseNotAllowed  = "not-allowed"
@@ -108,65 +105,6 @@ func initiateDecision(initiated []time.Time, lastFromContact time.Time, followUp
 		return true, time.Time{}
 	}
 	return false, next
-}
-
-// handleContacts lists every person the caller shares a room with (the
-// user half of Peers), with whether chat_send would allow a message now,
-// from the verified messages of their room. With chat down it lists the
-// people with can_send false.
-func (b *Broker) handleContacts(w http.ResponseWriter, r *http.Request) {
-	caller, ok := b.requireLiveAgent(w, r, "contact", "")
-	if !ok {
-		return
-	}
-	now := b.now()
-	out := wire.ContactsResponse{Contacts: []wire.ContactInfo{}}
-	if ok, _ := b.contactRate.take(caller, time.Now()); !ok {
-		out.Note = refuseRate
-		writeJSON(w, out)
-		return
-	}
-	p, ok := b.party(caller)
-	if !ok {
-		b.audit("contact", caller, "deny", "contacts: not a party")
-		writeJSON(w, out)
-		return
-	}
-	if b.chatOn() != nil {
-		out.Note = refuseUnavailable
-	}
-	for _, peer := range b.rooms.Peers(p) {
-		if peer.Kind != rooms.KindUser {
-			continue
-		}
-		info := wire.ContactInfo{Login: peer.Name, Tier: b.rooms.Tier(peer.Name)}
-		if out.Note != refuseUnavailable {
-			th, err := b.contactThread(r.Context(), rooms.DM(p.Name, peer.Name), p.Name, &peer)
-			if err != nil {
-				out.Note = refuseUnavailable
-				b.audit("contact", caller, "error", "contacts "+boundedLogin(peer.Name)+": "+err.Error())
-			} else {
-				info.CanSend = true
-				if info.Tier == rooms.TierContact {
-					word, next := b.contactAllowed(p.Name, th, now)
-					info.CanSend, info.NextAllowedAt = word == "", rfc(next)
-					info.MaxOpen = b.agentMsgs.maxOpen(p.Name)
-					info.Open = len(contactStarted(th))
-				}
-				if th.lastOwn != nil {
-					info.LastFromContact = rfc(*th.lastOwn)
-				}
-			}
-		}
-		out.Contacts = append(out.Contacts, info)
-	}
-	if out.Note == refuseUnavailable {
-		for i := range out.Contacts {
-			out.Contacts[i].CanSend = false
-		}
-	}
-	b.audit("contact", caller, "allow", "contacts", "count", len(out.Contacts))
-	writeJSON(w, out)
 }
 
 func rfc(t time.Time) string {

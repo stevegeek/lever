@@ -163,23 +163,24 @@ type Sent struct {
 
 // Post is what message_verify says of a room post beyond its sender: the
 // message id, the room's name as the envelope shows it, the handles it was
-// addressed to (none: the whole room), and whether the room held a contact
-// at the time of the post.
+// addressed to (none: the whole room), whether the room held a contact
+// at the time of the post, and the room's id.
 type Post struct {
 	MsgID    string   `json:"msg_id"`
 	Room     string   `json:"room"`
+	RoomID   string   `json:"room_id,omitempty"`
 	To       []string `json:"to,omitempty"`
 	Contacts bool     `json:"contacts,omitempty"`
 }
 
 // validPost bounds what a post line carries: a message id of package ids,
-// a room name and handles of at most 254 bytes of text with no control
+// a room id of package ids when set, a room name and handles of at most 254 bytes of text with no control
 // character, and at most 64 handles.
 func validPost(p *Post) bool {
 	if p == nil {
 		return true
 	}
-	if !ids.ValidMessage(p.MsgID) || !shortText(p.Room) || len(p.To) > 64 {
+	if !ids.ValidMessage(p.MsgID) || !shortText(p.Room) || len(p.To) > 64 || p.RoomID != "" && !ids.ValidRoom(p.RoomID) {
 		return false
 	}
 	for _, h := range p.To {

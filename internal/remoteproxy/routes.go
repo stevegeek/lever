@@ -231,7 +231,9 @@ func routeRows() []route {
 			g.answerWakeJSON(c.w, c.r, c.line, DecisionDenyWake, http.StatusForbidden, map[string]string{"error": "not-allowed"})
 		}},
 		{method: "GET", pattern: "/lever/api/agents/{agent}/info", act: ActInfo},
-		{method: "GET", pattern: "/lever/api/agents/{agent}/live", act: ActLive},
+		{method: "GET", pattern: "/lever/api/agents/{agent}/live", act: ActLive, serve: func(g *gate, c *call) {
+			g.serveLive(c.w, c.r, c.line, c.login, c.params["agent"])
+		}},
 		{method: "POST", pattern: "/lever/api/agents/{agent}/terminal", act: ActTerminal, rule: ruleJSON, serve: func(g *gate, c *call) {
 			g.serveTerminalTicket(c.w, c.r, c.line, c.login, c.params["agent"])
 		}},

@@ -319,8 +319,8 @@ type DispatchConfig struct {
 	// (migrationReady). nil ⇒ no gate (tests).
 	AgentMigrated func(agent string) (bool, error)
 	// CapturePane prints the last rows of agent's tmux pane, in its
-	// container (jail.AgentProbe.CapturePane): PathOperatorAgentsPane. nil ⇒
-	// the route answers 502.
+	// container (jail.AgentProbe.CapturePane): the live stream
+	// (panewatch.go). nil ⇒ the route answers 502.
 	CapturePane func(ctx context.Context, agent string, rows int) (string, error)
 	// Terminal runs the web terminal's execs (terminal.go). nil: no
 	// terminal on this backend; PathOperatorAgentsTerminal answers 501.
@@ -493,6 +493,7 @@ type Broker struct {
 	migrationPending   func() (bool, error)
 	agentMigrated      func(agent string) (bool, error)
 	capturePane        func(ctx context.Context, agent string, rows int) (string, error)
+	panes              paneWatch // the live output stream (panewatch.go)
 	migration          *MigrationConfig
 	migrateMu          sync.Mutex  // one migration at a time
 	recycleRate        *rateWindow // recycles per worker

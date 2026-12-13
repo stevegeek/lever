@@ -115,6 +115,10 @@ type Config struct {
 	// changed nothing is ErrConversationBusy, ErrConversationLocked or
 	// ErrConversationNotAllowed. Nil answers 503 and the page offers no action.
 	NewConversation func(ctx context.Context, login string, force bool) (backup string, err error)
+	// Live streams an agent's pane captures for a login (live.go) until ctx
+	// ends; the channel closes when the stream does. The broker decides the
+	// tier and the agent again; a refusal is a *LiveError. Nil answers 503.
+	Live func(ctx context.Context, login, agent string) (<-chan LiveFrame, error)
 	// Files turns on the chat page's file exchange (files.go). Nil: every
 	// /lever/api/files/ path is a 404.
 	Files *FilesConfig

@@ -563,7 +563,7 @@ func preBringupChecks(cmd *cobra.Command, app *config.App, st state.State) error
 }
 
 func newApplyCmd(bf BackendFactory) *cobra.Command {
-	var dryRun, resetHubIdentity bool
+	var dryRun, resetHubIdentity, skipChatImport bool
 	var progressMode string
 	var lockWait time.Duration
 	c := &cobra.Command{
@@ -606,10 +606,13 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 			if err := preBringupChecks(cmd, app, stateFor(path)); err != nil {
 				return err
 			}
+			if msg := stage1StoreNotice(stateFor(path)); msg != "" {
+				run.rep.Log(msg)
+			}
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
 			run.rep.Group("jail", 0)
-			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: run.rep, ResetHubIdentity: resetHubIdentity, Locked: true})
+			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: run.rep, ResetHubIdentity: resetHubIdentity, Locked: true, SkipChatImport: skipChatImport})
 			if err != nil {
 				return err
 			}
@@ -625,9 +628,13 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the bring-up plan and exit")
 	c.Flags().StringVar(&progressMode, "progress", "", progressFlagUsage)
 	c.Flags().BoolVar(&resetHubIdentity, "reset-hub-identity", false, resetHubIdentityUsage)
+	c.Flags().BoolVar(&skipChatImport, "skip-chat-import", false, skipChatImportUsage)
 	addLockWaitFlag(c, &lockWait, 0)
 	return c
 }
+
+// skipChatImportUsage is --skip-chat-import's help, on up and apply.
+const skipChatImportUsage = "go on without importing the hub's chat history (when the import keeps failing); it is not imported later"
 
 // brokerReusable reports whether a running broker's /epoch identity matches
 // this binary and broker config. A broker that reports empty identity fields
@@ -865,6 +872,9 @@ type applyOpts struct {
 	// BrokerOnly: the VM acceptance gate's plan, which starts no manager, so
 	// no runtime is built and the ticket goes into the tree.
 	BrokerOnly bool
+	// SkipChatImport: the hub-chat-import step writes its done mark and
+	// imports nothing (`--skip-chat-import`).
+	SkipChatImport bool
 	// SelfExe is the executable re-exec'd as `broker serve` / `remote serve`;
 	// empty means os.Args[0]. Tests must set it: under `go test` os.Args[0] is the
 	// test binary, and the Setsid child outlives the run with nothing to reap it.
@@ -949,6 +959,7 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 		}
 		w.wireManager(pr)
 		bc.stage = w.deps.StageManagerTicket
+		w.deps.HubChatImport = w.hubChatImport(opts.SkipChatImport)
 	}
 	return w, nil
 }

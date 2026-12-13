@@ -9,15 +9,15 @@ import (
 // The cleaner of an agent's pane text. The pane holds whatever the agent
 // printed; before any of it reaches the page it is cleaned here (escape
 // sequences, control and bidi characters gone) and bounded in lines and
-// bytes, and the page writes it as text only. The recent-activity route
-// that used it is gone; the live output stream reuses it.
+// bytes, and the page writes it as text only. The live output stream
+// (live.go) runs it on every capture.
 
 const (
 	// The cleaned answer keeps at most this many of the last lines, each cut
-	// to activityLineRunes, and at most activityMaxBytes in all.
-	activityMaxLines  = 400
-	activityLineRunes = 2000
-	activityMaxBytes  = 64 << 10
+	// to activityLineRunes, and at most activityMaxBytes in all (plan 4.3).
+	activityMaxLines  = 80
+	activityLineRunes = 400
+	activityMaxBytes  = 16 << 10
 	// activityEscapeRunes bounds one escape sequence.
 	activityEscapeRunes = 64
 	// activityMaxCapture bounds the capture: a wide pane times the rows is
@@ -30,7 +30,9 @@ const (
 // control character go, as do format characters (bidi, zero-width, tags) and
 // line separators, which could make one line read as another. A tab stays.
 // Then the trailing blanks of each line and the blank lines at the ends go,
-// and the last lines that fit the limits are kept.
+// and the last lines that fit the limits are kept. The bool reports a line
+// cut or lines dropped by the byte cap; dropping the lines before the last
+// activityMaxLines does not set it, as a long pane always has them.
 //
 // tmux stores a C1 introducer the agent prints as a plain cell and writes it
 // back out, so a sequence never outlives its line or activityEscapeRunes: an
@@ -119,7 +121,7 @@ func cleanActivity(s string) (string, bool) {
 	}
 	truncated := false
 	if len(lines) > activityMaxLines {
-		lines, truncated = lines[len(lines)-activityMaxLines:], true
+		lines = lines[len(lines)-activityMaxLines:]
 	}
 	for i, l := range lines {
 		if utf8.RuneCountInString(l) > activityLineRunes {

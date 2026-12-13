@@ -170,9 +170,10 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorAgentSuspend, b.handleOperatorAgentSuspend)
 	mux.HandleFunc("POST "+PathOperatorAgentResume, b.handleOperatorAgentResume)
 	mux.HandleFunc("POST "+PathOperatorWorkerEvents, b.handleOperatorWorkerEvents)
-	// The remote proxy's agent states and pane captures (operator_agents.go).
+	// The remote proxy's agent states (operator_agents.go) and live output
+	// (panewatch.go).
 	mux.HandleFunc("GET "+PathOperatorAgentsState, b.handleOperatorAgentsState)
-	mux.HandleFunc("POST "+PathOperatorAgentsPane, b.handleOperatorAgentPane)
+	mux.HandleFunc("GET "+PathOperatorAgentsLive, b.handleOperatorLive)
 	// Web chat (chatroutes.go): the proxy passes the login it verified, and
 	// the broker's rooms table decides each request.
 	mux.HandleFunc("GET "+PathOperatorChatRooms, b.handleOperatorChatRooms)
@@ -183,6 +184,8 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
 	// The web terminal (terminal.go): the ticket step, and the session upgraded.
 	mux.HandleFunc("POST "+PathOperatorAgentsTerminal, b.handleOperatorAgentsTerminal)
+	// apply's hub-chat-import step (chatimport.go).
+	mux.HandleFunc("POST "+PathOperatorChatImport, b.handleOperatorChatImport)
 	// Every operator-socket route of stage 4 is registered now; a later
 	// package's answers 501 until it lands (plan 9.2).
 	for _, route := range laterRoutes {

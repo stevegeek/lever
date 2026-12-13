@@ -777,15 +777,13 @@ kept.
 
 ### The message store
 
-`.lever-state/msgstore/` is where the broker keeps web chat. Each chat between a login and an agent
+`.lever-state/chat/store/` is where the chat server keeps web chat. Each chat between a login and an agent
 is one directory, named by a hash of the chat's id, holding `room` (the id), `log.jsonl`, its
-rotation `log.jsonl.1`, `imported.jsonl` (history an earlier release copied from the hub when
-`lever remote serve` started) and `.lock`. Directories are 0700 and files 0600. Only the broker reads and writes it.
+rotation `log.jsonl.1` and `.lock`. Directories are 0700 and files 0600. Only the broker reads and writes it.
 
 - **Back it up** with the state directory. It is the only copy of web chat since the store began.
-  Chats from before then that were never imported stay in the hub's database; this release does
-  not import them (no agent has a hub record to read them by), and a later release imports them
-  once, during the upgrade.
+  Chats from the hub are imported once, during the upgrade
+  ([history from the hub](/remote-access/#history-from-the-hub)).
 - **Retention.** Each chat keeps its newest 4 to 8 MiB. Older messages are dropped at rotation.
 - **`lever doctor`** has a `message store` row: it fails when the directory is not yours, is
   writable by group or others, or is not a directory. The broker checks every directory and file
@@ -905,9 +903,12 @@ hub record and no hub token. Its first process is `lever-agent init`, which star
   tree". There is no
   operator socket then either, so the web chat page shows every agent's state as unknown.
 - **The web page** reads the agents' states from the broker's operator socket
-  (`GET /operator/agents/state`) and an agent's screen through `POST /operator/agents/pane`: one
-  fixed `tmux capture-pane` in the agent's container, capped at 1 MiB, at most one per agent every
-  2 s and two at a time, cleaned before display.
+  (`GET /operator/agents/state`), and an operator follows an agent's screen on the live output
+  stream (`GET /operator/agents/live` on the socket, `/lever/api/agents/{agent}/live` on the
+  page): one fixed `tmux capture-pane` in the agent's container, one capture at a time for every
+  watched agent, every 2 s while the text changes and every 5 s after 10 s without a change. A
+  capture over 256 KiB is refused, not cut; every capture is cleaned before display. A login
+  watches at most 4 agents at once, the instance 8.
 - **Phases.** `lever worker list` (and doctor's *manager agent* row for the manager) reads
   `running`, `starting` (a container started under 2 minutes ago that is not running yet),
   `error` (it should run and does not: its container exited, died or is gone), `suspended` or
@@ -2498,9 +2499,12 @@ What else changes for the manager in 2.0:
 - No web terminal for the manager yet: use `lever attach`, which needs no token.
 - `sciontool status` no longer works in it; it reports with `report_status`, like every agent.
 - `lever ssh` is gone.
-- Web chat history from before 2.0 stays in the hub's database. This release does not import it:
-  the import finds no hub agent record to read. A later release imports it once, during the
-  upgrade.
+- Web chat history from before 2.0 is copied onto the chat server once, in the `hub-chat-import`
+  step, before `migrate-agents` deletes the hub's agent records it reads. Each step line names
+  each chat's count, or why it was skipped. A failure stops the run before any agent is moved:
+  fix what it names and run `lever up` again, or `lever up --skip-chat-import` to go on without
+  the history ([history from the hub](/remote-access/#history-from-the-hub)). Chat history from a
+  pre-release build (`.lever-state/msgstore/`) is not shown; `lever up` names its directory.
 
 ### Upgrading onto Lever's own agent runtime
 

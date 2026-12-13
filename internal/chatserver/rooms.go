@@ -91,6 +91,10 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	if !messageID(w, who, m.ID, "the id") {
 		return
 	}
+	if m.Imported {
+		s.postImported(w, who, m)
+		return
+	}
 	switch m.Kind {
 	case msgstore.KindMsg:
 		if !party(w, who, m.From, "the sender", ids.KindAgent, ids.KindUser) {
@@ -143,6 +147,33 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusConflict, ErrorAnswer{Error: WordKeyReused, Message: &stored})
 		return
 	}
+	if err != nil {
+		storeErr(w, "post", err)
+		return
+	}
+	writeJSON(w, PostAnswer{Seq: stored.Seq})
+}
+
+// postImported stores one row of old hub history (plan 5.2): an ordinary
+// write by the room's owner, from a user or an agent of the caller, with
+// no kind, tier, key, addressees or states, and with the caller's key
+// known, a signature in the import form. The store numbers it and is
+// idempotent on its id, so an import run again stores nothing twice.
+func (s *Server) postImported(w http.ResponseWriter, who Caller, m msgstore.Message) {
+	if !party(w, who, m.From, "the sender", ids.KindAgent, ids.KindUser) {
+		return
+	}
+	if m.Kind != "" || m.Tier != "" || m.Key != "" || len(m.To) != 0 || len(m.States) != 0 {
+		refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row has no kind, tier, key, addressees or states")
+		return
+	}
+	if who.Key != nil && !identity.VerifyImport(who.Key, identity.ImportFields{
+		ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text,
+	}, m.Sig) {
+		refuse(w, http.StatusForbidden, WordForbidden, "the signature does not verify")
+		return
+	}
+	stored, err := s.store.Post(m)
 	if err != nil {
 		storeErr(w, "post", err)
 		return

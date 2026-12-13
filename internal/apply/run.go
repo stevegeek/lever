@@ -100,6 +100,9 @@ type run struct {
 	managerCreated bool
 	// subject prefixes the manager's messages; empty means "start-manager".
 	subject string
+	// chatImportNoRecords: hub-chat-import found no agent record on the
+	// hub, so its done mark is written once migrate-agents completes.
+	chatImportNoRecords bool
 }
 
 func (r *run) subjectName() string {
@@ -299,6 +302,9 @@ type Deps struct {
 	// migrate-agents route) and returns its report. Once the move is done it
 	// is a no-op. nil: the step is skipped, and the agents still on scion stay refused.
 	MigrateAgents func(ctx context.Context) (MigrateReport, error)
+	// HubChatImport is the hub-chat-import step's collaborators (plan 5.2).
+	// nil: the step is skipped (tests, a broker-only plan).
+	HubChatImport *HubChatImport
 	// StopRemoteProxy stops the remote proxy by pidfile, tolerating an absent or
 	// stale one. Run calls it whenever remote access is off, so a proxy left by a
 	// prior apply stops serving traffic the config no longer authorizes.
@@ -546,6 +552,8 @@ func (r *run) step(ctx context.Context, s Step) error {
 		return r.d.EnsureHubIdentity(ctx)
 	case KindRegisterProject:
 		return r.registerProject(ctx, s)
+	case KindHubChatImport:
+		return r.hubChatImport(ctx)
 	case KindMigrateAgents:
 		return r.migrateAgents(ctx)
 	case KindMintManagerBootstrap:
@@ -608,7 +616,10 @@ func (r *run) migrateAgents(ctx context.Context) error {
 	if err := r.moveManager(ctx); err != nil {
 		return err
 	}
-	return r.checkHubEmpty(ctx)
+	if err := r.checkHubEmpty(ctx); err != nil {
+		return err
+	}
+	return r.markChatImportNoRecords()
 }
 
 // checkHubEmpty fails while the hub holds any agent record of the recorded

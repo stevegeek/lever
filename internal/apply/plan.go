@@ -21,6 +21,10 @@ const (
 	// logins (see Deps.EnsureHubIdentity).
 	KindHubIdentity     StepKind = "hub-identity"
 	KindRegisterProject StepKind = "register-project"
+	// KindHubChatImport copies the hub's chat history onto the chat
+	// server once, before migrate-agents deletes the hub's agent records
+	// (see Deps.HubChatImport).
+	KindHubChatImport StepKind = "hub-chat-import"
 	// KindMigrateAgents moves every worker and spawned agent the hub still
 	// holds off scion, once, through the broker's operator socket (see
 	// Deps.MigrateAgents). Once done it is a no-op.
@@ -115,8 +119,9 @@ func Plan(a *config.App, opts PlanOpts) []Step {
 	steps = append(steps, Step{Kind: KindRegisterProject, Target: a.Tree})
 	// After register-project (the hub is up and the controller token works)
 	// and before start-manager: no worker verb runs until it is done, and
-	// the manager's first act may be one.
-	steps = append(steps, Step{Kind: KindMigrateAgents})
+	// the manager's first act may be one. The chat import comes first: the
+	// move deletes the hub's agent records it reads.
+	steps = append(steps, Step{Kind: KindHubChatImport}, Step{Kind: KindMigrateAgents})
 	// The enrol ticket is minted just before spawn so its TTL cannot run out.
 	steps = append(steps, Step{Kind: KindMintManagerBootstrap, Target: a.Tree})
 	steps = append(steps, Step{Kind: KindStartManager, Target: a.Name})

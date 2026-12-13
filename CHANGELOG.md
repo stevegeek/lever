@@ -9,6 +9,13 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **The hub's chat history is imported once, during the upgrade.** A new `hub-chat-import` step
+  of `lever up` and `lever apply`, before `migrate-agents`, copies each login's direct chats with
+  the manager and the workers onto the chat server, signed as imports, and prints a line for each
+  chat. A failure stops the run before any agent is moved; `--skip-chat-import` goes on without
+  it. A message sent during the upgrade can appear above the imported history. Chat history from a pre-release build (`.lever-state/msgstore/`) is not shown, and `lever
+  up` names its directory.
+
 - **Messages between agents travel through the chat server.** `lever-manager msg send` from one
   agent to another is a post in a room they share, stored before it is delivered; while chat is
   off it is refused ("chat is unavailable") and nothing is sent. `lever doctor` shows it in a new
@@ -61,10 +68,7 @@ version bump moves the block under the new version heading.
     starts no agent, and every agent, the manager included, runs Claude Code with telemetry off.
   - **A state directory inside the tree is refused**: `lever up` and `lever apply` refuse to start
     the manager, and the broker runs no agent (see below).
-  - **Hub chat history from before 2.0 is not imported by this release.** Those chats stay in the
-    hub's database. The proxy's history import still runs at `lever remote serve` start, but it
-    finds no agent with a hub record, so it imports nothing. A later release imports them once,
-    during the upgrade.
+  - **Hub chat history from before 2.0 is imported once, during the upgrade** (see above).
   - **No web terminal for the manager yet.** Use `lever attach` on the host.
   - **`sciontool status` no longer works in the manager**, as in workers since stage 2: the
     manager reports with `report_status`. Run `lever init` so its skill says so.
@@ -303,11 +307,14 @@ version bump moves the block under the new version heading.
   `/agent/status`. Claude's `SessionStart`, `UserPromptSubmit`, `Stop`, `Notification` and
   `PostToolUse` hooks run `lever-agent hook`; there is no `SessionEnd` hook. `stalled` means
   `working` with nothing heard for 15 minutes.
-- **Web chat reads agent states and pane captures from the broker's operator socket**
-  (`GET /operator/agents/state`, `POST /operator/agents/pane`), no longer from the hub's agent
-  list and exec route. A capture is one fixed `tmux capture-pane` in the agent's container, capped
-  at 1 MiB, still one per agent per 2 s and two at a time, and cleaned before display. No agent
-  has a web terminal link; the page says to run `lever attach NAME` on the host.
+- **Web chat reads agent states from the broker's operator socket** (`GET /operator/agents/state`),
+  no longer from the hub's agent list. An operator follows an agent's screen on the live output
+  stream (`GET /lever/api/agents/{agent}/live`, server-sent events): the broker runs one fixed
+  `tmux capture-pane` in the agent's container, one capture at a time for every watched agent,
+  every 2 s while the text changes and every 5 s after 10 s without a change. A capture over
+  256 KiB is refused, not cut, and every capture is cleaned before display. A login watches at
+  most 4 agents, the instance 8. The old pane route and the page's activity panel are gone. No
+  agent has a web terminal link; the page says to run `lever attach NAME` on the host.
 - **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
   only if one room holds both. A worker always shares a room with the manager, and so does an
   agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs

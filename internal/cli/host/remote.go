@@ -151,6 +151,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		Labels:          remoteLabels(app),
 		Wake:            remoteWake(app, st),
 		NewConversation: remoteNewConversation(app, st, configPath),
+		Live:            remoteLive(app, st),
 		Push:            push,
 		Files:           remoteFiles(app, st),
 		Voice:           remoteVoiceConfig(app),

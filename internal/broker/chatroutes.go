@@ -43,7 +43,7 @@ type ChatDroppedResponse struct {
 // The operator-socket routes of later stage 4 packages. Each answers 501
 // until its package lands (plan 9.2).
 const (
-	PathOperatorAgentsLive     = "/operator/agents/live"      // package 8
+	PathOperatorAgentsLive     = "/operator/agents/live"      // package 8: panewatch.go
 	PathOperatorAgentsTerminal = "/operator/agents/terminal"  // package 9
 	PathOperatorAgentsInfo     = "/operator/agents/info"      // package 10
 	PathOperatorWorkerRestart  = "/operator/worker/restart"   // package 10
@@ -59,7 +59,7 @@ const ReasonNotBuilt = "not-built" // 501
 
 // laterRoutes are the routes of later packages, with their methods.
 var laterRoutes = []string{
-	"GET " + PathOperatorAgentsLive, "GET " + PathOperatorAgentsInfo,
+	"GET " + PathOperatorAgentsInfo,
 	"POST " + PathOperatorWorkerRestart, "POST " + PathOperatorRoomsCreate, "POST " + PathOperatorRoomsAdd,
 	"POST " + PathOperatorRoomsRemove, "POST " + PathOperatorRoomsDelete, "GET " + PathOperatorRoomsCands,
 }

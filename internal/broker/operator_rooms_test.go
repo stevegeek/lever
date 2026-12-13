@@ -392,6 +392,14 @@ func TestRoomBookFile(t *testing.T) {
 	if at, ok := g.b.joins.joined("room:core", rooms.Agent("scratch")); !ok || !at.Equal(g.b.bookSince) {
 		t.Fatalf("join with no book: %v %v", at, ok)
 	}
+	// No book directory at all fails closed the same way.
+	n := chatBroker(t)
+	if n.b.book != nil || n.b.joins == nil {
+		t.Fatalf("no book dir: book %v joins %v", n.b.book, n.b.joins)
+	}
+	if at, ok := n.b.joins.joined("room:core", rooms.Agent("scratch")); !ok || !at.Equal(n.b.bookSince) {
+		t.Fatalf("join with no book dir: %v %v", at, ok)
+	}
 }
 
 // A page room with a configured room's name is hidden, not merged, and

@@ -20,9 +20,13 @@ type verbRec struct {
 	block chan struct{}
 }
 
-func (v *verbRec) agent(_ context.Context, login, agent, verb string) error {
+func (v *verbRec) agent(_ context.Context, login, agent, verb string, newConv bool) error {
 	v.mu.Lock()
-	v.calls = append(v.calls, login+" "+agent+" "+verb)
+	c := login + " " + agent + " " + verb
+	if newConv {
+		c += " new"
+	}
+	v.calls = append(v.calls, c)
 	v.mu.Unlock()
 	if v.block != nil {
 		<-v.block
@@ -430,6 +434,10 @@ func TestLifecycleStartOnStoppedCountsAsNewConversation(t *testing.T) {
 			t.Fatalf("start %d: %+v", i, r)
 		}
 	}
+	// The broker is told the path the proxy chose.
+	if got := v.got(); len(got) != 6 || got[0] != chatOp+" w1 start new" {
+		t.Fatalf("calls %v", got)
+	}
 	now = now.Add(6 * time.Second)
 	if r := lifePost(g, chatOp, "w1", VerbNewConversation, ""); r.code != http.StatusTooManyRequests {
 		t.Fatalf("seventh: %+v", r)
@@ -469,5 +477,49 @@ func TestLifecycleInfoCached(t *testing.T) {
 	now = now.Add(infoFor)
 	if get(chatOp, "w1") != http.StatusOK || asked != 3 {
 		t.Fatalf("after 5 s: asked %d", asked)
+	}
+}
+
+// A manager button that ran asks the broker for its system line, with the
+// login and the verb; one that failed, and a worker's verb (whose line the
+// broker writes itself), ask for none.
+func TestLifecycleManagerLine(t *testing.T) {
+	v := &verbRec{}
+	recs := map[string]AgentRecord{"boss": {Phase: "suspended"}, "w1": {Phase: "running"}}
+	cfg := lifeConfig(t, v, recs)
+	var mu sync.Mutex
+	var lines []string
+	called := make(chan struct{}, 4)
+	cfg.ManagerLine = func(_ context.Context, login, verb string) error {
+		mu.Lock()
+		lines = append(lines, login+" "+verb)
+		mu.Unlock()
+		called <- struct{}{}
+		return nil
+	}
+	g := newTestHandler(cfg).(*gate)
+	if r := lifePost(g, chatOp, "boss", VerbStart, ""); !done(r) {
+		t.Fatalf("start: %+v", r)
+	}
+	select {
+	case <-called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no manager line asked for")
+	}
+	waitIdle(t, g, "boss")
+	if r := lifePost(g, chatOp, "w1", VerbSuspend, ""); !done(r) {
+		t.Fatalf("worker suspend: %+v", r)
+	}
+	waitIdle(t, g, "w1")
+	g.lifeAgent.hits = nil
+	v.err = ErrManagerNoRecord
+	if r := lifePost(g, chatOp, "boss", VerbStart, ""); r.code != http.StatusConflict {
+		t.Fatalf("failed start: %+v", r)
+	}
+	waitIdle(t, g, "boss")
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(lines, []string{chatOp + " start"}) {
+		t.Fatalf("lines %v", lines)
 	}
 }

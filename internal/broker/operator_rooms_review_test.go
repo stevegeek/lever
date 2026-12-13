@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,7 @@ func TestRoomConfirmTokenBound(t *testing.T) {
 	rec := add(contactLogin, "", "made-up")
 	wantRefusal(t, "a made-up token", rec, http.StatusConflict, ReasonRoomConfirm)
 	tok := confirmToken(rec)
-	if len(tok) != 64 {
+	if at, mac, ok := strings.Cut(tok, "."); !ok || at == "" || len(mac) != 64 {
 		t.Fatalf("token %q", tok)
 	}
 	// Another login cannot use it.
@@ -58,6 +59,29 @@ func TestRoomConfirmTokenBound(t *testing.T) {
 	if rec := roomsPost(t, f.b, PathOperatorRoomsCreate, req); rec.Code != http.StatusCreated {
 		t.Fatalf("confirmed create: %d %s", rec.Code, rec.Body)
 	}
+	// A token has a bounded life: past confirmLife the same change is asked
+	// again with a fresh token, inside it the token confirms.
+	req = RoomCreateRequest{Login: opLogin, Name: "later", Agents: []string{"scratch"}, People: []string{contactLogin}}
+	t0 := time.Now()
+	f.b.clock = func() time.Time { return t0 }
+	req.Token = confirmToken(roomsPost(t, f.b, PathOperatorRoomsCreate, req))
+	f.b.clock = func() time.Time { return t0.Add(confirmLife + time.Minute) }
+	rec = roomsPost(t, f.b, PathOperatorRoomsCreate, req)
+	wantRefusal(t, "an expired token", rec, http.StatusConflict, ReasonRoomConfirm)
+	if again := confirmToken(rec); again == req.Token || again == "" {
+		t.Fatalf("no fresh token after expiry: %q", again)
+	}
+	f.b.clock = func() time.Time { return t0.Add(confirmLife - time.Minute) }
+	if rec := roomsPost(t, f.b, PathOperatorRoomsCreate, req); rec.Code != http.StatusCreated {
+		t.Fatalf("a token inside its life: %d %s", rec.Code, rec.Body)
+	}
+	// A token with its time changed does not verify.
+	req2 := RoomCreateRequest{Login: opLogin, Name: "forged", Agents: []string{"scratch"}, People: []string{contactLogin}}
+	f.b.clock = func() time.Time { return t0 }
+	tok = confirmToken(roomsPost(t, f.b, PathOperatorRoomsCreate, req2))
+	_, mac, _ := strings.Cut(tok, ".")
+	req2.Token = strconv.FormatInt(t0.Add(time.Minute).Unix(), 10) + "." + mac
+	wantRefusal(t, "a token with a changed time", roomsPost(t, f.b, PathOperatorRoomsCreate, req2), http.StatusConflict, ReasonRoomConfirm)
 	// A remove takes no token.
 	wantRefusal(t, "a token on a remove", roomsPost(t, f.b, PathOperatorRoomsRemove, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker", Token: "x"}),
 		http.StatusBadRequest, ReasonBadRequest)

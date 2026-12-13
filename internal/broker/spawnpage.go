@@ -21,8 +21,10 @@ const pageSpawnsPerHour = 10
 // agent spawn`, from the page (plan 4.8). The same route and checks, plus:
 // the login is an operator; the page cannot choose grants (Obtain) or a
 // creator (By); the task holds no control or hidden character; and 10
-// starts an hour for the login. The record's creator is the operator, so
-// the manager cannot reach the agent by itself. A system line goes into
+// starts an hour for the login. The spawn runs with the operator's
+// templates and limits, but its audit lines and the record's creator name
+// the login (remote:<login>), so the manager cannot reach the agent by
+// itself and the info modal names who started it. A system line goes into
 // the agent's room of two with the caller.
 func (b *Broker) pageSpawn(w http.ResponseWriter, r *http.Request, req SpawnRequest) {
 	login := req.Login
@@ -55,7 +57,7 @@ func (b *Broker) pageSpawn(w http.ResponseWriter, r *http.Request, req SpawnRequ
 	b.audit("agent", actor, "allow", "spawn from the page: template "+boundedLogin(req.Template))
 	req.Login = ""
 	cw := newCaptureWriter()
-	b.spawnAgent(r.Context(), cw, req, operatorActor)
+	b.spawnAgentWith(r.Context(), cw, req, operatorActor, spawnExtras{as: actor})
 	if cw.code == http.StatusOK {
 		var res SpawnResponse
 		if json.Unmarshal(cw.body.Bytes(), &res) == nil && res.Name != "" {

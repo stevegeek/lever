@@ -60,9 +60,10 @@ func TestPageSpawnRefusals(t *testing.T) {
 	}
 }
 
-// A start from the page is the host's spawn: the operator is the creator,
-// the template's grants are the agent's, and a system line goes into the
-// agent's room of two with the caller.
+// A start from the page is the host's spawn with the operator's templates:
+// the login (remote:<login>) is the creator, which the info modal shows as
+// started_by, the template's grants are the agent's, and a system line goes
+// into the agent's room of two with the caller.
 func TestPageSpawnStarts(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"login":"op@x","template":"session","task":"review the PR","label":"PR 42"}`)
@@ -71,8 +72,13 @@ func TestPageSpawnStarts(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	r, ok := e.b.workers.record(got.Name)
-	if !ok || r.CreatedBy != operatorActor || r.Obtain != nil || r.Label != "PR 42" {
+	if !ok || r.CreatedBy != "remote:op@x" || r.Obtain != nil || r.Label != "PR 42" {
 		t.Fatalf("record %+v", r)
+	}
+	info := callOperator(t, e.b, http.MethodGet, PathOperatorAgentsInfo+"?login=op@x&agent="+got.Name, "")
+	var ai AgentInfo
+	if info.Code != http.StatusOK || json.Unmarshal(info.Body.Bytes(), &ai) != nil || ai.StartedBy != "remote:op@x" {
+		t.Fatalf("info %d %s", info.Code, info.Body)
 	}
 	if e.b.managerMayReach(got.Name) {
 		t.Fatal("the manager may reach an agent an operator started")

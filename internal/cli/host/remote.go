@@ -157,6 +157,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		Live:            remoteLive(app, st),
 		ManagerVerb:     remoteManagerVerb(app, st, configPath),
 		AgentVerb:       remoteAgentVerb(app, st),
+		ManagerLine:     remoteManagerLine(app, st),
 		AgentInfo:       remoteAgentInfo(app, st),
 		Push:            push,
 		Files:           remoteFiles(app, st),

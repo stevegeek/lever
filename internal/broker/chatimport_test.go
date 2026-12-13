@@ -32,6 +32,12 @@ func (c serverChat) Post(ctx context.Context, m msgstore.Message) (uint64, error
 	return seq, err
 }
 
+// withServerChat wraps the fixture's fake chat server in serverChat before
+// New, so the broker's sweeper never sees the chat change under it.
+func withServerChat() configOpt {
+	return func(c *Config) { c.Chat.Server = serverChat{c.Chat.Server.(*fakeChat)} }
+}
+
 func importChat(t *testing.T, b *Broker, req ChatImportRequest) (int, ChatImportResponse) {
 	t.Helper()
 	raw, _ := json.Marshal(req)
@@ -53,8 +59,7 @@ var importT0 = time.Date(2026, 10, 6, 10, 0, 0, 0, time.UTC)
 // it as unread or puts it in the sent ledger. A second run stores nothing
 // twice.
 func TestChatImport(t *testing.T) {
-	f := chatBroker(t)
-	f.b.chat = serverChat{f.chat}
+	f := chatBroker(t, withServerChat())
 	f.b.clock = func() time.Time { return importT0.Add(time.Hour) }
 	key := rooms.DM("scratch", opLogin)
 	live := f.post(t, opLogin, key, "a live message", "k1")
@@ -166,8 +171,7 @@ func TestChatImportRefused(t *testing.T) {
 // upgrade stops; the rows stored before stay, and a run again completes it
 // with one copy of each.
 func TestChatImportServerFails(t *testing.T) {
-	f := chatBroker(t)
-	f.b.chat = serverChat{f.chat}
+	f := chatBroker(t, withServerChat())
 	key := rooms.DM("scratch", opLogin)
 	req := ChatImportRequest{Login: opLogin, Agent: "scratch", Rows: []ChatImportRow{
 		{Source: "c1", From: "user", Text: "one", Time: importT0},

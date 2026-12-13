@@ -37,10 +37,14 @@ import (
 
 // PageVerbRequest is the body of a page call: the agent and the login the
 // proxy verified. Any other field is refused: the page names no task, no
-// session and no actor.
+// session and no actor. NewConversation, for Start only, is the path the
+// proxy chose from the state it read (true: the agent read stopped, so the
+// start is a new conversation); the broker refuses phase-changed when its
+// own read disagrees, so a start is never silently another verb.
 type PageVerbRequest struct {
-	Worker string `json:"worker"`
-	Login  string `json:"login"`
+	Worker          string `json:"worker"`
+	Login           string `json:"login"`
+	NewConversation bool   `json:"new_conversation,omitempty"`
 }
 
 // The page's verbs.
@@ -107,6 +111,11 @@ func (b *Broker) pageVerb(w http.ResponseWriter, r *http.Request, verb string, r
 		refuse(w, ReasonNotAWorker, "not a worker", http.StatusForbidden)
 		return
 	}
+	if req.NewConversation && verb != PageStart {
+		b.audit("worker", actor, "deny", "page "+verb+": new_conversation on a verb other than start")
+		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
+		return
+	}
 	spec, ok := b.workerSpec(req.Worker)
 	if !ok {
 		b.audit("worker", actor, "deny", "page "+verb+": not a worker")
@@ -120,13 +129,18 @@ func (b *Broker) pageVerb(w http.ResponseWriter, r *http.Request, verb string, r
 	ctx := r.Context()
 	switch verb {
 	case PageStart:
-		b.pageStart(rec, r, spec, actor)
+		b.pageStart(rec, r, spec, actor, req.NewConversation)
 	case PageSuspend:
-		b.haltWorker(rec, ctx, spec, "suspend", actor, func(ctx context.Context, name string) error {
+		// Already halted (suspended or stopped): nothing to suspend.
+		halted := func(p string) bool { return p == agentrt.PhaseSuspended || p == agentrt.PhaseStopped }
+		b.haltWorker(rec, ctx, spec, "suspend", actor, halted, func(ctx context.Context, name string) error {
 			return b.runtime.Suspend(ctx, name, b.instanceProject)
 		})
 	case PageStop:
-		b.haltWorker(rec, ctx, spec, "stop", actor, func(ctx context.Context, name string) error {
+		// A suspended agent can still be stopped (that ends its
+		// conversation); a stopped one has nothing to stop.
+		halted := func(p string) bool { return p == agentrt.PhaseStopped }
+		b.haltWorker(rec, ctx, spec, "stop", actor, halted, func(ctx context.Context, name string) error {
 			return b.runtime.Stop(ctx, name, b.instanceProject)
 		})
 	case PageRestart:
@@ -142,7 +156,7 @@ func (b *Broker) pageVerb(w http.ResponseWriter, r *http.Request, verb string, r
 	switch code := rec.status(); {
 	case code == http.StatusOK:
 		b.audit("worker", actor, "allow", "page "+verb+" "+spec.Name)
-		b.lifecycleLine(spec.Name, rec.verb(verb), req.Login)
+		b.lifecycleLine(rooms.Agent(spec.Name), rec.verb(verb), req.Login)
 	default:
 		decision := "deny"
 		if code >= 500 {
@@ -163,11 +177,22 @@ func (b *Broker) pageVerb(w http.ResponseWriter, r *http.Request, verb string, r
 // The phase is read outside the worker's lock; the verb it picks reads it
 // again under the lock, and refuses phase-changed when the phase it reads
 // there is no longer one this choice was made for.
-func (b *Broker) pageStart(w *statusRecorder, r *http.Request, spec WorkerSpec, actor string) {
+//
+// newConv is the proxy's choice (PageVerbRequest.NewConversation): a
+// stopped agent's start is a new conversation, any other is not. When the
+// broker's read disagrees (the agent moved between the proxy's read and
+// this one) it answers phase-changed and changes nothing, so the page is
+// never told one verb ran when another did.
+func (b *Broker) pageStart(w *statusRecorder, r *http.Request, spec WorkerSpec, actor string, newConv bool) {
 	phase, err := b.phaseOf(r.Context(), spec)
 	if err != nil {
 		b.audit("worker", actor, "error", "page start "+spec.Name+": phase: "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
+		return
+	}
+	if newConv != (phase == agentrt.PhaseStopped) {
+		b.audit("worker", actor, "deny", "page start "+spec.Name+": the page's choice does not match the phase "+cmp.Or(phase, "none"))
+		refusePhase(w, ReasonPhaseChanged, phase, "the agent's phase changed since the page read it; nothing was changed", http.StatusConflict)
 		return
 	}
 	switch {
@@ -315,19 +340,63 @@ func lifecycleText(agent, verb, handle string) string {
 }
 
 // lifecycleLine writes the system line of a page verb into every room the
-// agent is a member of. A failure is only audited: the verb is done.
-func (b *Broker) lifecycleLine(agent, verb, login string) {
-	text := lifecycleText(agent, verb, b.rooms.Handle(rooms.User(login)))
+// agent (a party of the rooms table) is a member of, in the background so a
+// slow chat server never holds the verb's answer; each room has its own
+// timeout, as roomSystem's. A failure is only audited: the verb is done.
+func (b *Broker) lifecycleLine(agent rooms.Party, verb, login string) {
+	text := lifecycleText(agent.Name, verb, b.rooms.Handle(rooms.User(login)))
 	if text == "" || b.chatOn() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), chatCallTimeout)
-	defer cancel()
-	for _, room := range b.rooms.Rooms(rooms.Agent(agent)) {
-		if err := b.postSystem(ctx, room, text); err != nil {
-			b.audit("chat", operatorActor, "error", "system line in "+roomKind(room)+": "+err.Error())
-		}
+	keys := b.rooms.Rooms(agent)
+	if len(keys) == 0 {
+		return
 	}
+	b.webQueue.jobs.Add(1)
+	go func() {
+		defer b.webQueue.jobs.Done()
+		for _, room := range keys {
+			b.roomSystem(context.Background(), room, text)
+		}
+	}()
+}
+
+// ManagerLineRequest is the body of PathOperatorManagerLine: the login the
+// proxy verified and the manager verb a detached run just finished.
+type ManagerLineRequest struct {
+	Login string `json:"login"`
+	Verb  string `json:"verb"`
+}
+
+// handleOperatorManagerLine writes the system line of a manager button
+// (start, suspend, restart, new conversation): the proxy calls it after the
+// detached host run succeeded. The login's tier is decided here, from
+// lever.yaml: only an operator's call writes a line.
+func (b *Broker) handleOperatorManagerLine(w http.ResponseWriter, r *http.Request) {
+	var req ManagerLineRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, workerBodyLimit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		b.audit("rooms", operatorActor, "deny", "manager line: bad body")
+		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
+		return
+	}
+	actor := chatActor(req.Login)
+	if req.Login == "" || b.rooms.Tier(req.Login) != rooms.TierOperator {
+		b.audit("rooms", actor, "deny", "manager line: the login is not an operator in lever.yaml")
+		refuse(w, ReasonRoomNotAllowed, "not allowed", http.StatusForbidden)
+		return
+	}
+	switch req.Verb {
+	case PageStart, PageSuspend, PageRestart, PageNewConversation:
+	default:
+		b.audit("rooms", actor, "deny", "manager line: bad verb")
+		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
+		return
+	}
+	b.audit("rooms", actor, "allow", "manager line: "+req.Verb)
+	b.lifecycleLine(rooms.Agent(b.managerSlug), req.Verb, req.Login)
+	w.WriteHeader(http.StatusOK)
 }
 
 // statusRecorder keeps the status a verb answered with. as, when set, names

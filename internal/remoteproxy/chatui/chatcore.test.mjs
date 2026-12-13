@@ -33,8 +33,7 @@ import {
   placeholder,
   preview,
   segments,
-  mentionNames,
-  invisible,
+  toMark,
   completeAt,
   completions,
   pickCompletion,
@@ -113,7 +112,7 @@ test('roomList keeps well-formed rooms only, and reads every field as data of un
     { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' },
     { kind: 'user', handle: '', tier: '', login: '' },
   ]);
-  assert.deepEqual([l[0].name, l[0].kind, l[0].source, l[0].canPost, l[0].canChange, l[0].contacts, l[0].unread], ['core x', 'room', 'config', true, false, true, 99]);
+  assert.deepEqual([l[0].name, l[0].kind, l[0].source, l[0].canPost, l[0].canChange, l[0].contacts, l[0].unread], ['core x', 'room', 'config', true, false, true, 100]);
   assert.equal(l[0].last.text, 'last');
   assert.deepEqual([l[1].kind, l[1].source, l[1].canPost, l[1].unread, l[1].members, l[1].last], ['room', '', false, 0, [], null]);
   assert.equal(ROOM_ID.test(rid(9)), true);
@@ -192,6 +191,11 @@ test('pageRestarts: a newest page past everything held, with more before it, res
   assert.equal(pageRestarts(page(101, 50), held, true), false, 'it follows on');
   assert.equal(pageRestarts(page(150, 50), held, false), false, 'nothing before it: no hole');
   assert.equal(pageRestarts([], held, true), false);
+  // The login's own message, merged from its post's answer, does not cover
+  // the hole below it.
+  held.set('sent', m({ id: 'sent', seq: 160 }));
+  assert.equal(pageRestarts(page(130, 31), held, true), true);
+  assert.equal(pageRestarts(page(101, 60), held, true), false);
 });
 
 test('classify by who wrote it', () => {
@@ -209,6 +213,9 @@ test('fromName and toMe', () => {
   assert.equal(fromName(m(), roster), 'boss');
   assert.equal(fromName(m({ from: '' }), roster), 'agent');
   assert.equal(fromName(m({ fromKind: 'user', mine: true }), roster), 'You');
+  // R4: a contact reads its own messages under its handle.
+  assert.equal(fromName(m({ fromKind: 'user', mine: true }), { ...roster, tier: 'contact', handle: 'alice' }), 'alice (you)');
+  assert.equal(fromName(m({ fromKind: 'user', mine: true }), { ...roster, tier: 'contact', handle: '' }), 'You');
   assert.equal(fromName(m({ fromKind: 'system' }), roster), 'Lever');
   assert.equal(fromName(m({ fromKind: 'user', from: 'alice', tier: 'contact' }), roster), 'alice (contact)');
   assert.equal(fromName(m({ fromKind: 'user', from: 'alice', tier: 'contact' }), { ...roster, tier: 'contact' }), 'alice', 'the mark is an operator\'s');
@@ -278,31 +285,6 @@ test('preview: who and the last line, one line', () => {
   assert.equal(preview(room(), roster), '');
 });
 
-test('mentionNames follows the server\'s rules (internal/mention; a Go test compares them on many texts)', () => {
-  for (const [text, names, first] of [
-    ['@alice hi', ['alice'], 'alice'],
-    ['hi @alice', ['alice'], ''],
-    ['alice@example.com', [], ''],
-    ['@ci-fixer- go', ['ci-fixer'], 'ci-fixer'],
-    ['@ci/cd is green', [], 'ci/cd'],
-    ['\\@alice', [], ''],
-    ['`@alice` @bob', ['bob'], ''],
-    ['```\n@alice\n```\n@bob', ['bob'], ''],
-    ['```x``` @bob', ['bob'], ''],
-    ['~~~\n@alice', [], ''],
-    ['@Bob and @bob', ['Bob'], 'Bob'],
-    ['‍@ci-fixr restart', [], 'ci-fixr'],
-    ['@ci‑fixer restart', [], 'ci‑fixer'],
-    ['😀@bob', ['bob'], ''],
-  ]) {
-    assert.deepEqual(mentionNames(text), { names, first }, text);
-  }
-  assert.equal(invisible('‍'), true);
-  assert.equal(invisible('ㅤ'), true);
-  assert.equal(invisible('\u{E0020}'), true);
-  assert.equal(invisible('a'), false);
-});
-
 test('segments: chips only for names in to, code as the server skips it, and escapes', () => {
   const seg = (text, to = []) => segments(text, new Set(to)).map((s) => `${s.kind}:${s.text}`);
   assert.deepEqual(seg('hi @bob and @carl', ['bob']), ['text:hi ', 'mention:@bob', 'text: and @carl']);
@@ -327,17 +309,26 @@ test('the completer: where a name may start, which names, and the pick', () => {
   assert.deepEqual(completeAt('ask @bo later', 7), { start: 4, prefix: 'bo' });
   for (const [v, c] of [['a@bo', 4], ['x_@b', 4], ['\\@b', 3], ['ask @bo ', 8], ['ask', 3], ['é@b', 3]]) assert.equal(completeAt(v, c), null, v);
   assert.deepEqual(completions(['boss', 'w1', 'Bob', 'bobby'], 'bo'), ['boss', 'Bob', 'bobby']);
-  assert.deepEqual(completions(['boss', 'w1'], 'boss'), [], 'a name typed in full needs no help');
+  // R1: a name typed in full stays, first, so Enter keeps it.
+  assert.deepEqual(completions(['boss', 'w1'], 'boss'), ['boss']);
+  assert.deepEqual(completions(['bench-12', 'bench-1', 'bench-10'], 'bench-1'), ['bench-1', 'bench-12', 'bench-10']);
+  assert.deepEqual(completions(['Bench-1', 'bench-12'], 'bench-1'), ['Bench-1', 'bench-12'], 'compared in lower case');
+  // No names inside code: a code span or fenced block, closed or still open.
+  for (const [v, c] of [['`@bo', 4], ['see `x @bo', 10], ['```\n@bo', 7], ['~~~\nx\n@bo', 9], ['```@bo', 6]]) assert.equal(completeAt(v, c), null, v);
+  for (const [v, c, start] of [['`x` @bo', 7, 4], ['```\ncode\n```\n@bo', 16, 13], ['``a`b`` @b', 10, 8]]) assert.deepEqual(completeAt(v, c), { start, prefix: v.slice(start + 1, c) }, v);
   assert.equal(completions(Array.from({ length: 20 }, (_, i) => `a${i}`), '').length, 8);
   assert.deepEqual(pickCompletion('ask @bo', 7, { start: 4, prefix: 'bo' }, 'boss'), { value: 'ask @boss ', cursor: 10 });
   assert.deepEqual(pickCompletion('ask @bo now', 7, { start: 4, prefix: 'bo' }, 'boss'), { value: 'ask @boss now', cursor: 9 });
 });
 
 test('the words around a post: the whole-room question, unresolved names, the hidden line', () => {
-  assert.equal(wholeRoomAsk('@ci-fixr restart'), 'No member is called ci-fixr. Send to the whole room?');
-  assert.equal(wholeRoomAsk('‍@ci-fixr restart'), 'No member is called ci-fixr. Send to the whole room?');
-  assert.equal(wholeRoomAsk('@ci-fixr‮‭ x'), 'No member is called ci-fixr. Send to the whole room?', 'the name is one line of text');
-  assert.equal(wholeRoomAsk('restart'), 'The message starts with a name that is no member here. Send to the whole room?');
+  // S1/R6: from the server's refusal, never from the page's reading of the text.
+  assert.equal(wholeRoomAsk({ error: 'unknown_mention', first: 'ci-fixr', handles: ['boss', 'ci-fixer'] }),
+    'No member is called ci-fixr. Members here: boss, ci-fixer. Send to the whole room?');
+  assert.equal(wholeRoomAsk({ first: 'ci-fixr\u202e\u202d x', handles: [] }), 'No member is called ci-fixr x. Send to the whole room?', 'the name is one line of text');
+  assert.equal(wholeRoomAsk({ first: 'x'.repeat(100) }), `No member is called ${'x'.repeat(64)}. Send to the whole room?`);
+  assert.equal(wholeRoomAsk({ handles: ['<b>', 7, 'w1'] }), 'The message starts with a name that is no member here. Members here: w1. Send to the whole room?');
+  for (const junk of [null, 'text', {}, { first: 7, handles: 'x' }]) assert.equal(wholeRoomAsk(junk), 'The message starts with a name that is no member here. Send to the whole room?');
   assert.equal(unresolvedNote({ unresolved: ['property'] }), 'No member is called property: it was sent as plain text.');
   assert.equal(unresolvedNote({ unresolved: ['a', 'b'] }), 'No member is called a, b: they were sent as plain text.');
   for (const junk of [null, {}, { unresolved: 'x' }, { unresolved: [7, ''] }]) assert.equal(unresolvedNote(junk), '');
@@ -484,6 +475,8 @@ test('a contact cannot wake a stopped worker: the operator stopped it on purpose
   assert.equal(inputView(w('stopped'), false, 'contact').ask, false);
   assert.deepEqual(inputView(w('suspended'), true, 'contact'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true });
   assert.deepEqual(inputView(w('stopped'), true, 'operator'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true });
+  // An agent the list does not hold is never woken from the page: no promise of it.
+  assert.deepEqual(inputView({ ...w('suspended'), unlisted: true }, true, 'operator'), { input: true, note: 'asleep – your message waits until it runs', ask: false, wake: false });
   // No tier given reads as a contact: the narrower view.
   assert.equal(inputView(w('stopped'), true).wake, false);
 });
@@ -515,7 +508,8 @@ test('badges, titles, chips, drafts', () => {
   assert.equal(badgeText(0), '');
   assert.equal(badgeText(1), '1');
   assert.equal(badgeText(98), '98');
-  assert.equal(badgeText(99), '99+');
+  assert.equal(badgeText(99), '99');
+  assert.equal(badgeText(100), '99+');
   assert.equal(badgeText(undefined), '');
   assert.equal(badgeText('5'), '');
   assert.equal(chipText({ state: 'running', activity: 'waiting' }), 'waiting');
@@ -824,3 +818,15 @@ test('newConversationOutcome: the change\'s own result, the backup only when it 
   assert.match(newConversationOutcome(404, { error: 'unknown' }, 'boss').note, /lost track/);
 });
 
+
+test('toMark: the server\'s recipients when the page drew no chip for one (S1)', () => {
+  const core = { members: [{ kind: 'agent', name: 'boss' }, { kind: 'agent', name: 'w1' }, { kind: 'agent', name: 'ci-fixer' }, { kind: 'user', handle: 'op' }] };
+  const m = (to) => ({ to });
+  assert.equal(toMark(m(['w1']), core, new Set()), 'to: w1', 'addressed, no chip: named');
+  assert.equal(toMark(m(['w1']), core, new Set(['w1'])), '', 'the chip says it');
+  assert.equal(toMark(m(['w1', 'ci-fixer']), core, new Set(['w1'])), 'to: w1, ci-fixer');
+  assert.equal(toMark(m(['boss', 'w1', 'ci-fixer']), core, new Set()), '', 'every agent: the whole room needs no mark');
+  assert.equal(toMark(m([]), core, new Set()), '');
+  assert.equal(toMark(m(['op']), core, new Set()), '', 'a person addressed is not an agent left without a chip');
+  assert.equal(toMark(m(['w1']), null, new Set()), '');
+});

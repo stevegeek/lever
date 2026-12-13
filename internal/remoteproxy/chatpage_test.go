@@ -222,7 +222,7 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 	h := newTestHandler(chatConfig(t, hub))
 	for _, p := range []string{"/lever", "/lever/", "/lever/nope", "/lever/chat/", "/lever/chat.html", "/lever/chatui/chat.js",
 		"/lever/api/", "/lever/api/chat", "/lever/api/chat/x", "/lever/api/agents/", "/lever/api/agents/w1", "/lever/api/agentsx", "/lever/chatcore.test.mjs", "/lever/chat.test.mjs", "/lever/chatcss.test.mjs",
-		"/lever/fakebrowser.mjs", "/lever/package.json"} {
+		"/lever/fakebrowser.mjs", "/lever/chatfixture.mjs", "/lever/package.json"} {
 		rw := chatDo(h, chatOp, "GET", p)
 		if rw.Code != http.StatusNotFound || rw.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("GET %s: %d (Cache-Control %q), want an uncached 404", p, rw.Code, rw.Header().Get("Cache-Control"))
@@ -377,26 +377,32 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        21,
+		`createElement\(`:        20,
 		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
 		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
 		`createElement\('a'\)`:   1,
-		// A room row's button, a completion's button, a speaker.
-		`createElement\('button'\)`: 3,
+		// A room row's button, a speaker.
+		`createElement\('button'\)`: 2,
 		`createElement\('option'\)`: 1,
 		`createElement\('ul'\)`:     0,
 		`createElement\('span'\)`:   3, // the dots and their fixed spoken words; span() for list text
 		// A message's code, block or mention chip, each set with setText.
 		`createElement\(p\.kind === 'block' \? 'pre' : p\.kind === 'code' \? 'code' : 'span'\)`: 1,
-		`createTextNode\(`: 2,
-		// The mic's name; aria-hidden on dots; data-agent on a member (a
-		// checked name); aria-pressed on All and To me; a completion's role
-		// and aria-selected; aria-expanded on a panel's button.
-		`setAttribute\(`:                        11,
-		`setAttribute\('data-agent', m\.name\)`: 1,
-		`setAttribute\('href', `:                1,
-		`setAttribute\('download', `:            1,
-		`dispatchEvent\(`:                       1,
+		`createTextNode\(`: 3,
+		// The mic's name; aria-hidden on dots; data-agent on a member, an
+		// agent message's sender and a room of two's title (each a checked
+		// name); aria-current on the open room; aria-pressed on All and To
+		// me; a completion's role and aria-selected; the message box's
+		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
+		// on a panel's button.
+		`setAttribute\(`:                          17,
+		`setAttribute\('data-agent', m\.name\)`:   1,
+		`setAttribute\('data-agent', m\.from\)`:   1,
+		`setAttribute\('data-agent', dmAgent\)`:   1,
+		`setAttribute\('aria-activedescendant', `: 1,
+		`setAttribute\('href', `:                  1,
+		`setAttribute\('download', `:              1,
+		`dispatchEvent\(`:                         1,
 		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,
 		`new XMLHttpRequest\(`: 1,
 		`\.\s*open\s*\(`:       1,

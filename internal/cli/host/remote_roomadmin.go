@@ -20,8 +20,8 @@ import (
 // The remote proxy's room and start backends: the broker's page room
 // routes and its spawn and list routes on the 0600 operator socket. Each
 // call carries the login the proxy verified; the broker checks its tier.
-// Answers are decoded into the proxy's types, which keep listed fields
-// only, and a refusal keeps its status, its reason word and, for a
+// Answers are decoded as the broker's types (snake_case) and copied into
+// the proxy's (camelCase, the page's), listed fields only, and a refusal keeps its status, its reason word and, for a
 // confirm, the broker's question.
 
 // roomAdminClient talks to the operator socket.
@@ -97,17 +97,35 @@ func (c *roomAdminClient) do(ctx context.Context, method, path string, in, out a
 	return json.Unmarshal(raw, out)
 }
 
+func pageCandidates(in []broker.RoomCandidate) []remoteproxy.RoomCandidate {
+	out := make([]remoteproxy.RoomCandidate, 0, len(in))
+	for _, x := range in {
+		out = append(out, remoteproxy.RoomCandidate{Kind: x.Kind, Name: x.Name, Label: x.Label, Role: x.Role, Handle: x.Handle, Tier: x.Tier, Login: x.Login})
+	}
+	return out
+}
+
+// adminRoom is the broker's room as the page's AdminRoom.
+func adminRoom(r broker.ChatRoom) remoteproxy.AdminRoom {
+	out := remoteproxy.AdminRoom{ID: r.ID, Name: r.Name, Kind: r.Kind, Source: r.Source, CanPost: r.CanPost, CanChange: r.CanChange,
+		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members))}
+	for _, m := range r.Members {
+		out.Members = append(out.Members, remoteproxy.AdminMember{Kind: m.Kind, Name: m.Name, Handle: m.Handle, Tier: m.Tier, Login: m.Login})
+	}
+	return out
+}
+
 func (c *roomAdminClient) Candidates(ctx context.Context, login string) (remoteproxy.RoomCandidates, error) {
-	var out remoteproxy.RoomCandidates
-	err := c.do(ctx, http.MethodGet, broker.PathOperatorRoomsCands+"?login="+url.QueryEscape(login), nil, &out, http.StatusOK)
-	return out, err
+	var in broker.RoomCandidatesResponse
+	err := c.do(ctx, http.MethodGet, broker.PathOperatorRoomsCands+"?login="+url.QueryEscape(login), nil, &in, http.StatusOK)
+	return remoteproxy.RoomCandidates{Agents: pageCandidates(in.Agents), People: pageCandidates(in.People)}, err
 }
 
 func (c *roomAdminClient) Create(ctx context.Context, login string, req remoteproxy.RoomCreate) (remoteproxy.AdminRoom, error) {
-	var out remoteproxy.AdminRoom
+	var in broker.ChatRoom
 	err := c.do(ctx, http.MethodPost, broker.PathOperatorRoomsCreate, broker.RoomCreateRequest{Login: login, Name: req.Name,
-		Agents: req.Agents, People: req.People, Token: req.Token}, &out, http.StatusCreated)
-	return out, err
+		Agents: req.Agents, People: req.People, Token: req.Token}, &in, http.StatusCreated)
+	return adminRoom(in), err
 }
 
 func (c *roomAdminClient) Member(ctx context.Context, login, room string, add bool, req remoteproxy.RoomMember) (remoteproxy.AdminRoom, error) {
@@ -115,10 +133,10 @@ func (c *roomAdminClient) Member(ctx context.Context, login, room string, add bo
 	if add {
 		path = broker.PathOperatorRoomsAdd
 	}
-	var out remoteproxy.AdminRoom
+	var in broker.ChatRoom
 	err := c.do(ctx, http.MethodPost, path, broker.RoomMemberRequest{Login: login, Room: room, Agent: req.Agent, Person: req.Person,
-		Token: req.Token}, &out, http.StatusOK)
-	return out, err
+		Token: req.Token}, &in, http.StatusOK)
+	return adminRoom(in), err
 }
 
 func (c *roomAdminClient) Delete(ctx context.Context, login, room string) error {
@@ -126,20 +144,27 @@ func (c *roomAdminClient) Delete(ctx context.Context, login, room string) error 
 }
 
 func (c *roomAdminClient) Templates(ctx context.Context, login string) ([]remoteproxy.TemplateInfo, error) {
-	var resp struct {
-		Templates []remoteproxy.TemplateInfo `json:"templates"`
-	}
+	var resp broker.AgentListResponse
 	err := c.do(ctx, http.MethodGet, broker.PathOperatorAgentList+"?registry=1&login="+url.QueryEscape(login), nil, &resp, http.StatusOK)
-	return resp.Templates, err
+	out := make([]remoteproxy.TemplateInfo, 0, len(resp.Templates))
+	for _, t := range resp.Templates {
+		ti := remoteproxy.TemplateInfo{Name: t.Name, MaxInstances: t.MaxInstances, Instances: t.Instances, MaxRunning: t.MaxRunning,
+			Running: t.Running, MemoryDefault: t.MemoryDefault}
+		for _, m := range t.MemorySizes {
+			ti.MemorySizes = append(ti.MemorySizes, remoteproxy.TemplateMemory{Name: m.Name, Bytes: m.Bytes})
+		}
+		out = append(out, ti)
+	}
+	return out, err
 }
 
 func (c *roomAdminClient) Spawn(ctx context.Context, login string, req remoteproxy.SpawnBody) (remoteproxy.SpawnResult, error) {
-	var out remoteproxy.SpawnResult
 	// No login would be the host's own spawn, with no tier check.
 	if login == "" {
-		return out, &remoteproxy.AdminError{Status: http.StatusForbidden, Word: "not-allowed"}
+		return remoteproxy.SpawnResult{}, &remoteproxy.AdminError{Status: http.StatusForbidden, Word: "not-allowed"}
 	}
+	var in broker.SpawnResponse
 	err := c.do(ctx, http.MethodPost, broker.PathOperatorAgentSpawn, broker.SpawnRequest{Login: login, Template: req.Template,
-		Task: req.Task, Label: req.Label, Memory: req.Memory}, &out, http.StatusOK)
-	return out, err
+		Task: req.Task, Label: req.Label, Memory: req.Memory}, &in, http.StatusOK)
+	return remoteproxy.SpawnResult{Name: in.Name, Template: in.Template, Label: in.Label, Phase: in.Phase, Memory: in.Memory}, err
 }

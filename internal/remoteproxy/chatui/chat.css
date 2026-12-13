@@ -114,6 +114,11 @@ body {
 .members { list-style: none; margin: 0 16px 12px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .members .mchip { font-size: 14px; background: transparent; padding: 2px 0; color: var(--text); }
 .youare { margin: 12px 16px; font-size: 14px; color: var(--muted); }
+/* The contact's note in the room view: a phone shows no list beside it. */
+.contactroom { flex: none; margin: 4px 16px; }
+@media (min-width: 720px) {
+  .contactroom { display: none; }
+}
 .note { max-width: 760px; margin: 0 auto 6px; font-size: 14px; color: var(--muted); }
 .ask {
   display: block;
@@ -248,12 +253,15 @@ main {
 /* Mention chips are drawn only for names the message's to holds; code is
    what the server's mention rules skip (plan 3.3). */
 .body .mention { font-weight: 600; color: var(--mine); }
+/* The recipients the server addressed when no chip names one. */
+.body .tomark { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.msg.mine .body .tomark { color: inherit; opacity: .8; }
 .msg.mine .body .mention { color: inherit; text-decoration: underline; }
 .body code, .body pre { font: 0.9em/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--code); color: var(--text); border-radius: 4px; }
 .body code { padding: 0 3px; }
 .body pre { display: block; margin: 4px 0; padding: 6px 8px; overflow-x: auto; white-space: pre; }
 .msg.system { align-self: center; align-items: center; max-width: 100%; }
-.msg.system .meta { display: none; }
+.msg.system .meta { margin: 0 0 2px; }
 .msg.system .body { padding: 4px 12px; border-radius: 10px; background: var(--chip); font-size: 13px; color: var(--muted); text-align: center; }
 .msg .fail { font-size: 12px; color: var(--bad); margin: 2px 6px 0; }
 .msg .fail.late { color: var(--muted); }
@@ -345,8 +353,8 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 .listslot { display: flex; gap: 8px; padding: 10px 16px; }
 /* The handle completer: the room's names under the message box. */
 .complete { list-style: none; max-width: 760px; margin: 0 auto 6px; padding: 4px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
-.complete button { width: 100%; padding: 6px 12px; border: 0; background: transparent; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
-.complete li.current button { background: var(--bg); font-weight: 600; }
+.complete li { padding: 6px 12px; color: var(--text); cursor: pointer; }
+.complete li.current { background: var(--bg); font-weight: 600; }
 .msg .mark { font-size: 12px; color: var(--bad); margin: 2px 6px 0; }
 .msg .mark.imported { color: var(--muted); }
 #attach {

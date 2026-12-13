@@ -324,6 +324,11 @@ func TestHandles(t *testing.T) {
 		"another's derived, before": {app(RemoteUser{Login: "evie@z"}, contact("eve@x", "evie")),
 			`"eve@x" has handle "evie", which is the handle derived from "evie@z"`},
 		"derived without @": {app(RemoteUser{Login: "op@x", Handle: "dave"}, contact("Dave", "")), "derived from"},
+		// The page's own words for others are reserved.
+		"reserved you":      {app(RemoteUser{Login: "op@x", Handle: "you"}), `handle "you", which is reserved`},
+		"reserved operator": {app(contact("c@x", "operator")), `handle "operator", which is reserved`},
+		"reserved contact":  {app(contact("c@x", "contact")), `handle "contact", which is reserved`},
+		"reserved lever":    {app(RemoteUser{Login: "op@x", Handle: "lever"}), `handle "lever", which is reserved`},
 	} {
 		if err := tc.a.validateHandles(); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
@@ -346,6 +351,8 @@ func TestHandles(t *testing.T) {
 		contact("eve@x", "evie"),                 // explicit
 		RemoteUser{Login: "BOSS@x"},              // the manager's name: none
 		contact("x"+strings.Repeat("y", 63), ""), // too long: none, no warning
+		contact("lever@x", ""),                   // reserved: none
+		RemoteUser{Login: "You@x"},               // reserved: none
 	)
 	if err := a.validateHandles(); err != nil {
 		t.Fatalf("a derived collision fails the load: %v", err)
@@ -355,12 +362,15 @@ func TestHandles(t *testing.T) {
 	if !reflect.DeepEqual(h, want) {
 		t.Errorf("handles = %v, want %v", h, want)
 	}
-	for _, l := range []string{"w1@x", "alice@a.example", "alice@b.example", "BOSS@x"} {
+	for _, l := range []string{"w1@x", "alice@a.example", "alice@b.example", "BOSS@x", "lever@x", "You@x"} {
 		if !slices.ContainsFunc(warn, func(w string) bool { return strings.Contains(w, `"`+l+`" gets no handle`) }) {
 			t.Errorf("no warning for %s: %q", l, warn)
 		}
 	}
-	if len(warn) != 4 {
+	if !slices.ContainsFunc(warn, func(w string) bool { return strings.Contains(w, `"lever@x" gets no handle: "lever" is reserved`) }) {
+		t.Errorf("reserved warning: %q", warn)
+	}
+	if len(warn) != 6 {
 		t.Errorf("warnings %q", warn)
 	}
 	// HandleWarnings carries them while remote is on, and they stay out of

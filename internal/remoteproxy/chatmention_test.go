@@ -14,10 +14,11 @@ import (
 )
 
 // The page finds mentions and code by the server's rules (plan 3.3), so
-// what it draws as code is exactly what holds no mention, and its "send to
-// the whole room?" names the token the server refused. chatcore.js's
-// mentionNames must answer as mention.Names does, on the package's own
-// cases and on random text built from the characters the rules turn on.
+// what it draws as code is exactly what holds no mention. chatcore.js's
+// segments, given every name in to, must draw as mentions exactly the
+// names mention.Names finds, on the package's own cases and on random text
+// built from the characters the rules turn on. (The page never works out
+// the first mention itself: the proxy's refusal carries it.)
 func TestPageMentionsMatchServer(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -56,16 +57,9 @@ func TestPageMentionsMatchServer(t *testing.T) {
 		}
 		texts = append(texts, b.String())
 	}
-	type answer struct {
-		Names []string `json:"names"`
-		First string   `json:"first"`
-		// Drawn are the mentions segments draws, from the page only.
-		Drawn []string `json:"drawn,omitempty"`
-	}
-	want := make([]answer, len(texts))
+	want := make([][]string, len(texts))
 	for i, s := range texts {
-		names, first := mention.Names(s)
-		want[i] = answer{Names: names, First: first}
+		want[i], _ = mention.Names(s)
 	}
 	in, err := json.Marshal(texts)
 	if err != nil {
@@ -80,7 +74,7 @@ func TestPageMentionsMatchServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `import { readFileSync } from 'node:fs';
-const { mentionNames, segments } = await import(process.argv[1]);
+const { segments } = await import(process.argv[1]);
 const texts = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 // segments draws the same candidates as mentions when every name is in to.
 const all = { has: () => true };
@@ -94,23 +88,94 @@ const drawn = (s) => {
   }
   return out;
 };
-process.stdout.write(JSON.stringify(texts.map((s) => ({ ...mentionNames(s), drawn: drawn(s) }))));`
+process.stdout.write(JSON.stringify(texts.map(drawn)));`
 	cmd := exec.Command(node, "--input-type=module", "-e", script, "file://"+core, filepath.Join(dir, "in.json"))
 	cmd.Env = append(os.Environ(), "NODE_NO_WARNINGS=1")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("node: %v", err)
 	}
-	var got []answer
+	var got [][]string
 	if err := json.Unmarshal(out, &got); err != nil || len(got) != len(texts) {
 		t.Fatalf("node answered %d of %d: %v", len(got), len(texts), err)
 	}
 	bad := 0
 	for i := range texts {
-		if !slices.Equal(got[i].Names, want[i].Names) || got[i].First != want[i].First || !slices.Equal(got[i].Drawn, want[i].Names) {
+		if !slices.Equal(got[i], want[i]) {
 			if bad++; bad <= 20 {
-				t.Errorf("%q: page %q, %q, drawn %q; server %q, %q", texts[i], got[i].Names, got[i].First, got[i].Drawn, want[i].Names, want[i].First)
+				t.Errorf("%q: page draws %q; server %q", texts[i], got[i], want[i])
 			}
 		}
 	}
+}
+
+// The chat page tests' fake server (chatui/chatfixture.mjs) answers in the
+// proxy's own JSON names: every field of its room, page, sent and refusal
+// samples is a field the proxy's types (or its refusal) carry.
+func TestChatFixtureUsesTheProxysNames(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed; the fixture's names not compared")
+	}
+	fixture, err := filepath.Abs("chatui/chatfixture.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `const { samples } = await import(process.argv[1]); process.stdout.write(JSON.stringify(samples()));`
+	cmd := exec.Command(node, "--input-type=module", "-e", script, "file://"+fixture)
+	cmd.Env = append(os.Environ(), "NODE_NO_WARNINGS=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("node: %v", err)
+	}
+	var got map[string]map[string]any
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	// The names each Go type writes, set in full.
+	msg := ChatMessage{ID: "m", Seq: 1, Kind: "msg", FromKind: "user", From: "op", Tier: "operator", Mine: true, To: []string{"w1"}, Text: "x",
+		Time: t0, States: map[string]string{"w1": "pending"}, Imported: true}
+	names := func(v any) map[string]bool {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		out := map[string]bool{}
+		for k := range m {
+			out[k] = true
+		}
+		return out
+	}
+	room := names(ChatRoom{ID: "r", Name: "n", Kind: "room", Source: "config", CanPost: true, CanChange: true, Contacts: true,
+		Members: []ChatMember{{}}, Unread: 1, Last: &msg})
+	member := names(ChatMember{Kind: "user", Name: "a", Handle: "h", Tier: "t", Login: "l", State: "running"})
+	message := names(msg)
+	page := names(ChatPage{Messages: []ChatMessage{msg}, More: true, Read: "m", Unread: 1})
+	sent := names(ChatSent{Message: msg, Unresolved: []string{"x"}, Replay: true})
+	refusal := map[string]bool{"error": true, "handles": true, "first": true}
+	check := func(what string, obj any, want map[string]bool) {
+		m, ok := obj.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: not an object: %v", what, obj)
+		}
+		for k := range m {
+			if !want[k] {
+				t.Errorf("%s: the fixture's field %q is not one the proxy sends", what, k)
+			}
+		}
+	}
+	check("room", got["room"], room)
+	for _, m := range got["room"]["members"].([]any) {
+		check("room member", m, member)
+	}
+	check("room last", got["room"]["last"], message)
+	check("page", got["page"], page)
+	for _, m := range got["page"]["messages"].([]any) {
+		check("page message", m, message)
+	}
+	check("sent", got["sent"], sent)
+	check("sent message", got["sent"]["message"], message)
+	check("refusal", got["refusal"], refusal)
 }

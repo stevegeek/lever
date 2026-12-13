@@ -24,7 +24,9 @@ const KINDS = new Set(['dm', 'agent', 'room', 'page']);
 const TIERS = new Set(['operator', 'contact']);
 const ROOMS_MAX = 512;
 const MEMBERS_MAX = 128;
+// The list keeps counts up to 100: 99 reads "99", anything more "99+".
 const UNREAD_MAX = 99;
+const UNREAD_KEEP = UNREAD_MAX + 1;
 const PREVIEW_MAX = 80;
 
 // member is a room member as the page shows it, or null: an agent by its
@@ -64,7 +66,7 @@ export function roomList(body) {
       canChange: r.canChange === true,
       contacts: r.contacts === true,
       members,
-      unread: Number.isInteger(r.unread) && r.unread > 0 ? Math.min(r.unread, UNREAD_MAX) : 0,
+      unread: Number.isInteger(r.unread) && r.unread > 0 ? Math.min(r.unread, UNREAD_KEEP) : 0,
       last,
     });
   }
@@ -209,16 +211,19 @@ export function pageMore(body) {
 }
 
 // pageRestarts: the newest page, read again, says there is more before it
-// and starts after the newest sequence number held, so messages may have
-// arrived unseen between the two. The reader restarts from it rather than
-// show a hole. (Messages the broker leaves out leave gaps in the numbers
-// too: a restart for one of those costs a redraw, never a hole.)
+// and does not start right after a sequence number held below it, so
+// messages may have arrived unseen between the two. The reader restarts
+// from it rather than show a hole. Only what is held below the page counts:
+// the login's own message, merged from a post's answer, may stand above a
+// hole. (Messages the broker leaves out leave gaps in the numbers too: a
+// restart for one of those costs a redraw, never a hole.)
 export function pageRestarts(items, held, more) {
   if (!more || !items.length) return false;
-  let top = 0;
-  for (const m of held.values()) if (m.seq > top) top = m.seq;
   const low = Math.min(...items.map((m) => m.seq || Infinity));
-  return low !== Infinity && low > top + 1;
+  if (low === Infinity) return false;
+  let below = 0;
+  for (const m of held.values()) if (m.seq < low && m.seq > below) below = m.seq;
+  return low > below + 1;
 }
 
 export function messageText(m) {
@@ -274,7 +279,8 @@ export function fromName(m, roster) {
     case 'system':
       return 'Lever';
     case 'mine':
-      return 'You';
+      // A contact reads its own name, as the contact view shows it.
+      return roster && roster.tier === 'contact' && roster.handle ? `${roster.handle} (you)` : 'You';
     case 'agent':
       return m.from || 'agent';
     default: {
@@ -319,7 +325,10 @@ export function deliveryMarks(m, now, single) {
 // Mentions, by the server's rules (internal/mention, plan 3.3). The page
 // draws a chip only for a name the message's to holds, so it never claims
 // a mention the server did not resolve; these rules find where such a name
-// stands, and what is code.
+// stands, and what is code. The page never decides what a text mentions:
+// a name the server addressed that the page draws no chip for is named in
+// a "to:" mark (toMark), and the "send to the whole room?" question quotes
+// the server's own refusal (wholeRoomAsk).
 const MAX_NAME = 63;
 const isAlnum = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 const BLOCKS_WIDE = /[\p{L}\p{M}\p{Nd}\p{Pd}\p{Pc}\p{Cf}]/u;
@@ -342,21 +351,6 @@ function charBefore(s, i) {
 }
 
 const charAt = (s, i) => String.fromCodePoint(s.codePointAt(i));
-
-// Default_Ignorable_Code_Point as internal/mention lists it (Unicode 16).
-const IGNORABLE = [[0xad, 0xad], [0x34f, 0x34f], [0x61c, 0x61c], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f],
-  [0x202a, 0x202e], [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfff8],
-  [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe0fff]];
-const SPACE = /^\p{White_Space}$/u;
-const INVISIBLE = /^[\p{Cf}\p{Mn}\p{Me}]$/u;
-
-// invisible is mention.Invisible: white space, Cf, Mn, Me, or a default
-// ignorable code point.
-export function invisible(c) {
-  if (SPACE.test(c) || INVISIBLE.test(c)) return true;
-  const cp = c.codePointAt(0);
-  return IGNORABLE.some(([lo, hi]) => cp >= lo && cp <= hi);
-}
 
 function run(s, i, c) {
   let n = 0;
@@ -464,68 +458,6 @@ function lineParts(text, pos, body, onCode, onName, onText) {
   flush(body.length);
 }
 
-function rawFirst(s) {
-  if (!s.startsWith('@')) return '';
-  const rest = s.slice(1);
-  let k = 0;
-  for (const c of rest) {
-    if (!(invisible(c) && !SPACE.test(c))) break;
-    k += c.length;
-  }
-  const c = k < rest.length ? charAt(rest, k) : '';
-  if (!c || !/^[\p{L}\p{Nd}]$/u.test(c)) return '';
-  let n = 0;
-  let i = 0;
-  for (const ch of rest) {
-    if (SPACE.test(ch) || n === MAX_NAME + 1) return rest.slice(0, i);
-    n++;
-    i += ch.length;
-  }
-  return rest;
-}
-
-// mentionNames is mention.Names: the candidates in order of first
-// appearance, without duplicates (compared in lower case), and first, what
-// the text starts with when that is a mention or a token the rules refuse.
-export function mentionNames(text) {
-  const t = str(text);
-  let skip = 0;
-  for (const c of t) {
-    if (!invisible(c)) break;
-    skip += c.length;
-  }
-  const names = [];
-  const seen = new Set();
-  let first = '';
-  lines(t, (body, pos, kind) => {
-    if (kind) return;
-    let i = 0;
-    while (i < body.length) {
-      if (body[i] === '`') {
-        const n = run(body, i, '`');
-        const end = closingRun(body, i + n, n);
-        i = end >= 0 ? end + n : i + n;
-      } else if (body[i] === '@') {
-        const name = candidateAt(t, pos + i);
-        if (name) {
-          if (pos + i === skip) first = name;
-          if (!seen.has(name.toLowerCase())) {
-            seen.add(name.toLowerCase());
-            names.push(name);
-          }
-          i += 1 + name.length;
-        } else {
-          i++;
-        }
-      } else {
-        i++;
-      }
-    }
-  });
-  if (!first) first = rawFirst(t.slice(skip));
-  return { names, first };
-}
-
 // segments is text cut into what the page draws: {kind: 'text'|'code'|
 // 'block'|'mention', text}. A mention is a candidate whose name to holds
 // (to: lower-case names); any other candidate stays text. "\@" outside code
@@ -575,9 +507,42 @@ export function segments(text, to) {
 
 // The handle completer: completeAt is {start, prefix} when the text before
 // the cursor ends in "@" and the start of a name where a mention may stand,
-// else null. completions are the room's handles that start with the
-// prefix, in the room's order, at most COMPLETE_MAX.
+// outside code, else null. completions are the room's handles that start
+// with the prefix, in the room's order, at most COMPLETE_MAX; a handle the
+// prefix already spells in full comes first, so Enter keeps @bench-1 when
+// bench-12 is also in the room.
 const COMPLETE_MAX = 8;
+
+// inCode: position end of v is inside code by the server's rules, counting
+// a fenced block or a code span opened before end and not yet closed (the
+// person is typing inside it).
+function inCode(v, end) {
+  const before = v.slice(0, end);
+  let code = false;
+  lines(before, (body, pos, kind) => {
+    if (pos + body.length < end) return;
+    // A fence line holds no mention either.
+    if (kind === 'code' || kind === 'fence') {
+      code = true;
+      return;
+    }
+    let i = 0;
+    while (i < body.length) {
+      if (body[i] !== '`') {
+        i++;
+        continue;
+      }
+      const n = run(body, i, '`');
+      const close = closingRun(body, i + n, n);
+      if (close < 0) {
+        code = true;
+        return;
+      }
+      i = close + n;
+    }
+  });
+  return code;
+}
 
 export function completeAt(value, cursor) {
   const v = str(value);
@@ -586,12 +551,15 @@ export function completeAt(value, cursor) {
   if (!m) return null;
   const at = end - m[0].length;
   if (at > 0 && blocks(charBefore(v, at), '_.-/@\\')) return null;
+  if (inCode(v, at)) return null;
   return { start: at, prefix: m[1] || '' };
 }
 
 export function completions(handles, prefix) {
   const p = str(prefix).toLowerCase();
-  return handles.filter((h) => h.toLowerCase().startsWith(p) && h.toLowerCase() !== p).slice(0, COMPLETE_MAX);
+  const hit = handles.filter((h) => h.toLowerCase().startsWith(p));
+  const exact = hit.filter((h) => h.toLowerCase() === p);
+  return [...exact, ...hit.filter((h) => h.toLowerCase() !== p)].slice(0, COMPLETE_MAX);
 }
 
 // pickCompletion puts "@handle " in place of what completeAt found.
@@ -605,10 +573,29 @@ export function pickCompletion(value, cursor, at, handle) {
 }
 
 // The prompt for a post the server refused because it starts with a name
-// that is no member here (unknown_mention).
-export function wholeRoomAsk(text) {
-  const first = oneLine(mentionNames(text).first, 64);
-  return first ? `No member is called ${first}. Send to the whole room?` : 'The message starts with a name that is no member here. Send to the whole room?';
+// that is no member here (unknown_mention): body is the refusal, whose
+// first is the token the server refused and handles the room's names.
+export function wholeRoomAsk(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const first = oneLine(b.first, 64);
+  const names = Array.isArray(b.handles) ? b.handles.filter((h) => NAME.test(str(h))).slice(0, 16) : [];
+  const ask = first ? `No member is called ${first}.` : 'The message starts with a name that is no member here.';
+  return `${ask}${names.length ? ` Members here: ${names.join(', ')}.` : ''} Send to the whole room?`;
+}
+
+// toMark names a message's recipients when the page drew no chip for one
+// of the agents its to holds, unless to is every agent of the room (a
+// message to the whole room needs no mark): a name the server resolved is
+// shown whatever this browser's Unicode tables make of the text. '' for
+// none. drawn: lower-case names drawn as chips.
+export function toMark(m, room, drawn) {
+  if (!m.to.length || !room) return '';
+  const agents = agentsOf(room).map((a) => a.name.toLowerCase());
+  const missing = m.to.some((t) => agents.includes(t.toLowerCase()) && !drawn.has(t.toLowerCase()));
+  if (!missing) return '';
+  const to = new Set(m.to.map((t) => t.toLowerCase()));
+  if (agents.every((a) => to.has(a))) return '';
+  return `to: ${m.to.join(', ')}`;
 }
 
 // unresolvedNote names what a stored post mentioned that is no member.
@@ -760,18 +747,20 @@ export function chipText(a) {
 
 export function badgeText(unread) {
   if (!Number.isInteger(unread) || unread <= 0) return '';
-  return unread >= UNREAD_MAX ? `${UNREAD_MAX}+` : String(unread);
+  return unread > UNREAD_MAX ? `${UNREAD_MAX}+` : String(unread);
 }
 
 const NOTE_STARTING = 'starting – your message waits until it runs';
 const NOTE_ASLEEP = 'asleep – your message wakes it';
+const NOTE_ASLEEP_WAITS = 'asleep – your message waits until it runs';
 const NOTE_OFFLINE = 'the assistant is offline';
 const NOTE_UNKNOWN = 'state unknown – retrying';
 
 // inputView is what a room of two with agent a offers its person: input,
 // note, ask (only when the login may message the manager), wake. The
 // manager is never woken from the page. a is the agent list's row, or the
-// room's member when the list does not hold it.
+// room's member when the list does not hold it (unlisted: true): the page
+// wakes only an agent the list holds, so it promises no wake for one.
 export function inputView(a, canAskManager, tier) {
   const off = { input: false, note: '', ask: false, wake: false };
   if (!a) return { ...off, note: NOTE_UNKNOWN };
@@ -787,6 +776,7 @@ export function inputView(a, canAskManager, tier) {
       // A contact (anything but 'operator') wakes only a suspended worker: a
       // stopped one was stopped by the operator on purpose. The server refuses too.
       if (a.state === 'stopped' && tier !== 'operator') return { ...off, ask: !!canAskManager };
+      if (a.unlisted) return { ...off, input: true, note: NOTE_ASLEEP_WAITS };
       return { ...off, input: true, note: NOTE_ASLEEP, wake: true };
     case 'error':
     case 'no-record':

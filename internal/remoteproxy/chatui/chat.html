@@ -68,6 +68,7 @@
     <div id="filter" class="filter" role="group" aria-label="Show" hidden><button id="showall" type="button" aria-pressed="true">All</button><button id="showme" type="button" aria-pressed="false">To me</button></div>
   </div>
   <p id="contactmark" class="contactmark" hidden></p>
+  <p id="contactroom" class="youare contactroom" hidden></p>
   <main id="scroll">
     <button id="older" type="button" hidden>Load earlier messages</button>
     <p id="hiddennote" class="notice" hidden></p>
@@ -88,7 +89,7 @@
     <div class="row">
       <button id="attach" type="button" aria-label="Attach a file" hidden>📎</button><input id="file" type="file" hidden>
       <button id="mic" type="button" aria-label="Dictate: tap to record, tap again to stop" hidden>🎤</button>
-      <textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-autocomplete="list" aria-controls="complete" disabled></textarea>
+      <textarea id="text" rows="1" placeholder="Message" aria-label="Message" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="complete" disabled></textarea>
       <button id="send" type="submit" disabled>Send</button>
     </div>
   </form>

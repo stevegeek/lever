@@ -1,31 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hubRequests, load, tick } from './fakebrowser.mjs';
+import { AG, CORE, ME, MINE, core, msg, own, rid, sent } from './chatfixture.mjs';
 
-// Room ids as the server makes them (ids.Room).
-const UUID = '11111111-2222-4333-8444-555555555555';
-const rid = (n) => `${UUID}.r${n.toString(16).padStart(32, '0')}`;
 // R.<agent> is the login's room of two with that agent; CORE and DOCS are
 // configured rooms, OTHER a room of two the operator reads but is not in.
 const R = { boss: rid(1), w1: rid(2), w2: rid(3), w3: rid(4), 'deal-3': rid(5), s1: rid(6) };
-const CORE = rid(20);
 const DOCS = rid(21);
 const OTHER = rid(22);
 const roomOf = (name) => R[name] || rid(100 + [...name].reduce((a, c) => a + c.charCodeAt(0), 0));
 const HISTORY = `/lever/api/rooms/${R.boss}/messages`;
-const DRAFT = (name) => `lever-chat-draft:${roomOf(name)}`;
-const UNSENT = (name) => `lever-chat-unsent:${roomOf(name)}`;
+const DRAFT = (name, login = 'op@x') => `lever-chat-draft:${encodeURIComponent(login)}:${roomOf(name)}`;
+const UNSENT = (name, login = 'op@x') => `lever-chat-unsent:${encodeURIComponent(login)}:${roomOf(name)}`;
 
-// A message as the proxy answers it (ChatMessage). The stage 1 words still
-// read: dir "out" is the agent's (boss by default), "in" the person's own,
-// and delivery is that one recipient's state.
-const msg = (i, over = {}) => {
-  const { dir = 'out', delivery, agent = 'boss', ...rest } = over;
-  const base = dir === 'in'
-    ? { fromKind: 'user', from: 'op', tier: 'operator', mine: true, ...(delivery ? { states: { [agent]: delivery === 'ok' ? 'delivered' : delivery } } : {}) }
-    : dir === 'out' ? { fromKind: 'agent', from: agent } : { fromKind: dir };
-  return { id: `m${String(i).padStart(3, '0')}`, seq: i, kind: 'msg', text: `msg ${i}`, time: new Date(1.7e12 + i * 1000).toISOString(), ...base, ...rest };
-};
 // A page of n messages ending at number `last`.
 const page = (last, n = 50) => Array.from({ length: n }, (_, k) => msg(last - k));
 // A list answer from /lever/api/agents, and one agent row in it.
@@ -35,9 +22,6 @@ const BOSS = (over = {}) => A('boss', { role: 'manager', activity: 'working', ..
 const defaultAgents = () => roster([BOSS(), A('w1')]);
 const readAloudAgents = () => roster([BOSS(), A('w1')], { readAloud: true });
 
-// The reader as a room member, and an agent member.
-const ME = (over = {}) => ({ kind: 'user', handle: 'op', tier: 'operator', login: 'op@x', ...over });
-const AG = (name, state = 'running') => ({ kind: 'agent', name, state });
 // roomsFor is the room list a roster implies: the login's room of two with
 // each agent it may message (noRoom: true leaves one out), with the
 // agent's state; unread from the row's unread.
@@ -50,16 +34,8 @@ function roomsFor(r) {
   }));
 }
 const roomsAnswer = (rooms) => ({ status: 200, body: { rooms } });
-// A configured room with the manager, w1, the reader and a contact.
-const core = (over = {}) => ({ id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true,
-  members: [AG('boss'), AG('w1', 'suspended'), ME(), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }], contacts: true, ...over });
-
 // withCore is the room list of the agent list agents gives, and core().
 const withCore = (agents, over = {}) => () => roomsAnswer([...roomsFor(agents()), core(over)]);
-
-// A stored post's answer (ChatSent) for text.
-const sent = (text, over = {}) => ({ status: 201, body: { message: { id: 'sent1', seq: 900, kind: 'msg', fromKind: 'user', from: 'op', mine: true, text, to: [],
-  time: new Date(1.8e12).toISOString(), states: { boss: 'pending' }, ...over } } });
 
 function hubWith(parts = {}) {
   const h = {
@@ -78,26 +54,6 @@ function hubWith(parts = {}) {
     speak: (body) => ({ status: 200, audio: `audio:${body.text}` }),
     ...parts,
   };
-  // A message in the stage 1 shape (dir "in" or "out", no fromKind) reads
-  // as msg() makes it; a post's answer that is one is wrapped as ChatSent.
-  // Anything else is passed on as it is.
-  const old = (m) => {
-    if (!m || typeof m !== 'object' || !('dir' in m) || 'fromKind' in m) return m;
-    const { dir, delivery, ...rest } = m;
-    const base = dir === 'in' ? { fromKind: 'user', from: 'op', tier: 'operator', mine: true, ...(delivery ? { states: { boss: delivery === 'ok' ? 'delivered' : delivery } } : {}) }
-      : dir === 'out' ? { fromKind: 'agent', from: 'boss' } : {};
-    return { kind: 'msg', seq: 900, ...base, ...rest };
-  };
-  const wrap = (r) => {
-    if (!r || typeof r.then === 'function') return r && r.then(wrap);
-    const b = r.body;
-    return b && typeof b === 'object' && b.dir === 'in' ? { ...r, body: { message: old(b) } } : r;
-  };
-  const wrapHistory = (r) => {
-    if (!r || typeof r.then === 'function') return r && r.then(wrapHistory);
-    const b = r.body;
-    return b && typeof b === 'object' && Array.isArray(b.messages) ? { ...r, body: { ...b, messages: b.messages.map(old) } } : r;
-  };
   // The page reads the agent list, then the room list; the default room
   // list follows the agent answer just given.
   let last = null;
@@ -112,8 +68,8 @@ function hubWith(parts = {}) {
     if (path === '/lever/api/voice/transcribe') return h.transcribe(body, path);
     if (path === '/lever/api/voice/speak') return h.speak(body, path);
     if (method === 'POST' && path.endsWith('/read')) return h.read(body, path);
-    if (method === 'POST') return wrap(h.post(body, path));
-    return wrapHistory(h.history(path));
+    if (method === 'POST') return h.post(body, path);
+    return h.history(path);
   };
   fn.parts = h;
   return fn;
@@ -138,7 +94,7 @@ async function type(env, text) {
 
 
 test('start: shows the agent, its state, the links and the history, oldest first', async () => {
-  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(2), msg(1, { dir: 'in' })] } }) }));
+  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(2), msg(1, MINE)] } }) }));
   assert.equal(env.els.room.textContent, 'boss');
   assert.equal(env.els.state.textContent, 'working');
   assert.equal(env.els.state.className, 'state ok');
@@ -165,7 +121,7 @@ test('network text is only ever text, and a link never leaves the origin', async
       core({ name: evil, members: [AG('boss'), AG(evil), ME(), { kind: 'user', handle: evil, tier: evil, login: evil }], last: msg(8, { text: evil }) }),
       { id: evil, name: 'x', kind: 'room', canPost: true, members: [] },
     ]),
-    history: () => ({ status: 200, body: { messages: [msg(1, { text: evil }), msg(2, { text: evil, dir: 'in', delivery: 'failed' }),
+    history: () => ({ status: 200, body: { messages: [msg(1, { text: evil }), msg(2, { text: evil, ...MINE, states: { boss: 'failed' } }),
       msg(3, { text: `@boss ${evil} \`${evil}\`\n\`\`\`\n${evil}\n\`\`\``, from: evil, to: ['boss', evil] }), msg(4, { text: evil, fromKind: 'system', from: evil })] } }),
   }), { store: { 'lever-chat-open': R.boss } });
   // Every node the page made holds text: nothing was parsed, and the only
@@ -173,7 +129,7 @@ test('network text is only ever text, and a link never leaves the origin', async
   const tags = new Set(['div', 'span', 'code', 'pre', 'li', 'button', '#text']);
   const walk = (n) => {
     assert.ok(tags.has(n.tag), n.tag);
-    for (const [k, v] of Object.entries(n.attrs)) assert.ok((k === 'aria-hidden' && v === 'true') || (k === 'data-agent' && /^[a-z0-9-]+$/.test(v)), `${k}=${v}`);
+    for (const [k, v] of Object.entries(n.attrs)) assert.ok(((k === 'aria-hidden' || k === 'aria-current') && v === 'true') || (k === 'data-agent' && /^[a-z0-9-]+$/.test(v)), `${k}=${v}`);
     for (const c of n.children) walk(c);
   };
   for (const list of ['list', 'rooms', 'others', 'members']) for (const n of env.els[list].children) walk(n);
@@ -294,7 +250,7 @@ test('send: posts text and key to the agent\'s chat, shows the message, clears t
 
 test('send: text typed while a send is under way is kept', async () => {
   let release;
-  const env = await loadChat(hubWith({ post: (body) => new Promise((r) => (release = () => r({ status: 201, body: { id: 's', dir: 'in', text: body.text, time: new Date().toISOString() } }))) }));
+  const env = await loadChat(hubWith({ post: (body) => new Promise((r) => (release = () => r({ status: 201, body: own({ id: 's', text: body.text, time: new Date().toISOString() }) }))) }));
   await type(env, 'first');
   env.els.composer.dispatch('submit');
   await tick(5);
@@ -321,7 +277,7 @@ test('send: a refusal shows the reason and keeps the draft', async () => {
 
 test('send: a 401 is not posted again: the draft and its key stay', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 401, body: { error: 'authentication required' } } : { status: 201, body: { id: 's', dir: 'in', text: body.text, time: new Date().toISOString() } }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 401, body: { error: 'authentication required' } } : { status: 201, body: own({ id: 's', text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'again');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -344,18 +300,18 @@ test('send: the limit counts characters, not UTF-16 units', async () => {
 });
 
 test('a failed delivery shows "not delivered" under the message; the answer\'s own words are never shown', async () => {
-  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { dir: 'in', delivery: 'failed', reason: 'agent is\u202E suspended\n\nDelivered.' })] } }) }));
+  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { ...MINE, states: { boss: 'failed' }, reason: 'agent is\u202E suspended\n\nDelivered.' })] } }) }));
   assert.match(env.rows()[0], /^msg mine: You .* \/ msg 1 \/ not delivered$/);
-  const agentSide = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { delivery: 'failed' })] } }) }));
+  const agentSide = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { states: { boss: 'failed' } })] } }) }));
   assert.match(agentSide.rows()[0], /\/ msg 1$/, 'an agent row carries no delivery note');
 });
 
 test('a pending message older than 2 minutes says delivery not confirmed, once it grows late', async () => {
   const now = Date.now();
   const hub = hubWith({ history: () => ({ status: 200, body: { messages: [
-    msg(1, { dir: 'in', delivery: 'pending', time: new Date(now - 3 * 60000).toISOString() }),
-    msg(2, { dir: 'in', delivery: 'pending', time: new Date(now - 60000).toISOString() }),
-    msg(3, { dir: 'in', delivery: 'ok', time: new Date(now - 10 * 60000).toISOString() }),
+    msg(1, { ...MINE, states: { boss: 'pending' }, time: new Date(now - 3 * 60000).toISOString() }),
+    msg(2, { ...MINE, states: { boss: 'pending' }, time: new Date(now - 60000).toISOString() }),
+    msg(3, { ...MINE, states: { boss: 'delivered' }, time: new Date(now - 10 * 60000).toISOString() }),
   ] } }) });
   const env = await loadChat(hub);
   const notes = () => env.els.list.children.filter((r) => !r.className.includes('thinking')).map((r) => (r.children[2] ? `${r.children[2].className}: ${r.children[2].textContent}` : ''));
@@ -374,7 +330,7 @@ test('a pending message older than 2 minutes says delivery not confirmed, once i
 
 test('an imported row shows its mark and no read-aloud', async () => {
   const env = await loadChat(hubWith({ agents: readAloudAgents, history: () => ({ status: 200, body: { messages: [
-    msg(1, { imported: true, text: 'old reply' }), msg(2, { dir: 'in', imported: true, text: 'old question', delivery: 'failed' }), msg(3, { text: 'new reply' })] } }) }), { speech: { voices: [{ voiceURI: 'v', name: 'V', lang: 'en', localService: true }] } });
+    msg(1, { imported: true, text: 'old reply' }), msg(2, { ...MINE, imported: true, text: 'old question', states: { boss: 'failed' } }), msg(3, { text: 'new reply' })] } }) }), { speech: { voices: [{ voiceURI: 'v', name: 'V', lang: 'en', localService: true }] } });
   const rows = env.els.list.children;
   assert.equal(rows[0].className, 'msg agent imported');
   assert.deepEqual(rows[0].children.map((c) => c.className), ['meta', 'body', 'mark imported']);
@@ -448,7 +404,7 @@ test('a failed read after a good one leaves the list and shows no notice', async
 });
 
 test('reads run one at a time, in order, and none is lost', async () => {
-  const pending = (state) => ({ status: 200, body: { messages: [msg(1, { dir: 'in', delivery: state })] } });
+  const pending = (state) => ({ status: 200, body: { messages: [msg(1, { ...MINE, states: { boss: state } })] } });
   const hub = hubWith({ history: () => pending('pending') });
   const env = await loadChat(hub);
   const reads = () => env.count('GET', HISTORY);
@@ -471,8 +427,8 @@ test('reads run one at a time, in order, and none is lost', async () => {
   assert.match(env.rows()[0], / \/ not delivered$/);
 });
 
-test('a row of no known dir is not shown', async () => {
-  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { dir: 'robot' }), msg(2), msg(3, { dir: undefined, fromKind: undefined })] } }) }));
+test('a row of no known sender kind is not shown', async () => {
+  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { fromKind: 'robot' }), msg(2), msg(3, { fromKind: undefined })] } }) }));
   assert.equal(env.rows().length, 1);
   assert.match(env.rows()[0], /^msg agent: boss .* \/ msg 2$/);
 });
@@ -493,7 +449,7 @@ test('send: only a stored message counts as sent', async () => {
 
 test('send: the same text sent again after a network fault keeps its key', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { down: true } : { status: 201, body: { id: `s${n}`, dir: 'in', text: body.text, time: new Date().toISOString() } }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'once only');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -517,7 +473,7 @@ test('send: the same text sent again after a network fault keeps its key', async
 
 test('send: changed text after a failed send is a new message', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { down: true } : { status: 201, body: { id: `s${n}`, dir: 'in', text: body.text, time: new Date().toISOString() } }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'first wording');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -564,11 +520,11 @@ test('a sent message does not hide a hole behind it', async () => {
   // 200 more arrive unseen; then the operator sends. The newest page now
   // holds the sent id, which must not count as overlap with what was shown.
   hub.parts.history = () => ({ status: 502, body: '' });
-  hub.parts.post = (body) => ({ status: 201, body: msg(301, { id: 'sent', text: body.text, dir: 'in' }) });
+  hub.parts.post = (body) => ({ status: 201, body: { message: msg(301, { id: 'sent', text: body.text, ...MINE }) } });
   await type(env, 'hello');
   env.els.composer.dispatch('submit');
   await tick(10);
-  hub.parts.history = () => ({ status: 200, body: { messages: [msg(301, { id: 'sent', text: 'hello', dir: 'in' }), ...page(300, 49)], more: true } });
+  hub.parts.history = () => ({ status: 200, body: { messages: [msg(301, { id: 'sent', text: 'hello', ...MINE }), ...page(300, 49)], more: true } });
   await env.poll();
   const rows = said(env);
   assert.equal(rows.length, 50, 'the list restarts from the newest page');
@@ -678,19 +634,22 @@ function storingHub(lose) {
     post: (body) => {
       posts++;
       const known = stored.find((m) => m.key === body.key);
-      if (known) return { status: 200, body: { id: known.id, dir: 'in', text: body.text } };
+      if (known) return { status: 200, body: own({ id: known.id, text: body.text }) };
       stored.push({ key: body.key, id: `s${stored.length + 1}`, text: body.text });
       if (lose(posts)) return { down: true };
-      return { status: 201, body: { id: `s${stored.length}`, text: body.text, dir: 'in', time: new Date(1.8e12 + stored.length).toISOString() } };
+      return { status: 201, body: own({ id: `s${stored.length}`, text: body.text, time: new Date(1.8e12 + stored.length).toISOString() }) };
     },
-    history: () => ({ status: 200, body: { messages: stored.map((m, i) => msg(i, { id: m.id, text: m.text, dir: 'in' })).reverse() } }),
+    history: () => ({ status: 200, body: { messages: stored.map((m, i) => msg(i, { id: m.id, text: m.text, ...MINE })).reverse() } }),
   });
   hub.stored = stored;
   return hub;
 }
 
-test('send: a stored record that is junk is ignored and removed; a good one keeps its key at any age', async () => {
-  for (const junk of ['{', 'null', '7', '[]', '{"text":1,"key":2}', '{"text":"a","key":""}', '{"text":"a"}', '{"__proto__":{"text":"a","key":"k"}}']) {
+test('send: a stored record that is junk, undated or past 10 minutes is ignored and removed; a fresh one keeps its key', async () => {
+  const old = Date.now() - 11 * 60000;
+  for (const junk of ['{', 'null', '7', '[]', '{"text":1,"key":2}', '{"text":"a","key":""}', '{"text":"a"}', '{"__proto__":{"text":"a","key":"k"}}',
+    JSON.stringify({ text: 'a', key: 'k' }), JSON.stringify({ text: 'a', key: 'k', at: 'now' }), JSON.stringify({ text: 'a', key: 'k', at: old }),
+    JSON.stringify({ text: 'a', key: 'k', at: Date.now() + 11 * 60000 })]) {
     const env = await loadChat(hubWith(), { store: { [UNSENT('boss')]: junk, [DRAFT('boss')]: 'a' } });
     assert.equal(env.els.text.disabled, false, junk);
     assert.equal(env.store[UNSENT('boss')] === junk, false, junk);
@@ -698,9 +657,9 @@ test('send: a stored record that is junk is ignored and removed; a good one keep
     await tick(10);
     assert.notEqual(sends(env)[0].body.key, 'k', junk);
   }
-  // A good one is used, also one written by the hub-era page (its
-  // conversation and count are not needed: the broker finds a repeat by key).
-  for (const good of [JSON.stringify({ text: 'a', key: 'k' }), JSON.stringify({ text: 'a', key: 'k', conversation: 'dm:agent:OLD:user:u1', tries: 3 })]) {
+  // A fresh one is used (other fields are not needed: the broker finds a
+  // repeat by key).
+  for (const good of [JSON.stringify({ text: 'a', key: 'k', at: Date.now() - 60000 }), JSON.stringify({ text: 'a', key: 'k', at: Date.now(), tries: 3 })]) {
     const env = await loadChat(hubWith(), { store: { [UNSENT('boss')]: good, [DRAFT('boss')]: 'a' } });
     env.els.composer.dispatch('submit');
     await tick(10);
@@ -710,7 +669,7 @@ test('send: a stored record that is junk is ignored and removed; a good one keep
 
 test('send: a refused message sent again keeps its key', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: { id: 's', dir: 'in', text: body.text, time: new Date().toISOString() } }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 500, body: 'boom' } : { status: 201, body: own({ id: 's', text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'retry me');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -855,7 +814,7 @@ test('send: stored but the answer was lost: the retry is answered 200, nothing i
 
 test('send: success on 201 and on 200 alike', async () => {
   for (const status of [201, 200]) {
-    const env = await loadChat(hubWith({ post: (body) => ({ status, body: { id: 's1', dir: 'in', text: body.text, time: new Date().toISOString(), delivery: 'pending' } }) }));
+    const env = await loadChat(hubWith({ post: (body) => ({ status, body: own({ id: 's1', text: body.text, time: new Date().toISOString(), states: { boss: 'pending' } }) }) }));
     await type(env, 'hi');
     env.els.composer.dispatch('submit');
     await tick(10);
@@ -869,7 +828,7 @@ test('send: success on 201 and on 200 alike', async () => {
 
 test('send: not stored the first time: the retry stores it once and clears the draft', async () => {
   let n = 0;
-  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 502, body: '' } : { status: 201, body: { id: 's', dir: 'in', text: body.text, time: new Date().toISOString() } }) }));
+  const env = await loadChat(hubWith({ post: (body) => (++n === 1 ? { status: 502, body: '' } : { status: 201, body: own({ id: 's', text: body.text, time: new Date().toISOString() }) }) }));
   await type(env, 'yes');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -885,13 +844,13 @@ test('send: the history never settles a send: only the answer to the key does', 
   // Whatever the history shows after a failed send, the page concludes
   // nothing: the error and the draft stay. Each of these could be guessed
   // as "it arrived", and none of them is the failed send.
-  const own = (over) => msg(1, { text: 'yes', dir: 'in', ...over });
+  const own = (over) => msg(1, { text: 'yes', ...MINE, ...over });
   for (const [name, firstRead, laterRead] of [
     ['an old message with the same words, first read failed', { status: 502, body: '' }, { status: 200, body: { messages: [own()] } }],
     ['a first read that was not a history at all', { status: 200, body: '<html>front</html>' }, { status: 200, body: { messages: [own()] } }],
     ['the same words from another tab', { status: 200, body: { messages: [] } }, { status: 200, body: { messages: [own({ id: 'other-tab' })] } }],
     ['a row with no id', { status: 200, body: { messages: [] } }, { status: 200, body: { messages: [own({ id: undefined })] } }],
-    ['the manager saying the same words', { status: 200, body: { messages: [] } }, { status: 200, body: { messages: [own({ dir: 'out' })] } }],
+    ['the manager saying the same words', { status: 200, body: { messages: [] } }, { status: 200, body: { messages: [own({ fromKind: 'agent', from: 'boss', mine: false })] } }],
   ]) {
     const hub = hubWith({ history: () => firstRead, post: () => ({ down: true }) });
     const env = await loadChat(hub);
@@ -1008,7 +967,7 @@ test('send: a success that is no stored message keeps the draft and the key, and
   // Something in the proxy's place (a front, a cache) answered: the broker
   // may hold the message. Never "stored", and the other party's body is not shown.
   let n = 0;
-  const hub = hubWith({ post: (body) => (++n === 1 ? { status: 200, body: { id: 'x', content: '<b>front page</b>' } } : { status: 200, body: { id: 'x', dir: 'in', text: body.text } }) });
+  const hub = hubWith({ post: (body) => (++n === 1 ? { status: 200, body: { id: 'x', content: '<b>front page</b>' } } : { status: 200, body: own({ id: 'x', text: body.text }) }) });
   const env = await loadChat(hub);
   await type(env, 'yes');
   env.els.composer.dispatch('submit');
@@ -1065,7 +1024,7 @@ test('start shows the list in the server\'s order with chips and badges', async 
 });
 
 test('a tap opens the chat: name, label, state, history', async () => {
-  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1', { label: 'Via Roma 12' })]), history: () => ({ status: 200, body: { messages: [msg(1, { agent: 'w1' })] } }) }));
+  const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1', { label: 'Via Roma 12' })]), history: () => ({ status: 200, body: { messages: [msg(1, { from: 'w1' })] } }) }));
   await env.clickRoom('w1');
   assert.equal(env.document.body.classList.contains('chatting'), true);
   assert.equal(env.els.room.textContent, 'w1');
@@ -1303,7 +1262,7 @@ test('an open chat that left the list goes back to the list', async () => {
 
 test('a send to one agent stays with it when another chat opens meanwhile', async () => {
   let release;
-  const hub = hubWith({ post: (body) => new Promise((r) => (release = () => r({ status: 201, body: { id: 's', dir: 'in', text: body.text, time: new Date().toISOString() } }))) });
+  const hub = hubWith({ post: (body) => new Promise((r) => (release = () => r({ status: 201, body: own({ id: 's', text: body.text, time: new Date().toISOString() }) }))) });
   const env = await loadChat(hub);
   await type(env, 'to boss');
   env.els.composer.dispatch('submit');
@@ -1340,7 +1299,7 @@ test('wake: a message to an asleep worker wakes it, then goes under its first ke
   assert.equal(env.els.send.disabled, true);
   assert.equal(sends(env).length, 0, 'nothing is posted to an agent that is not running');
   const record = JSON.parse(env.store[UNSENT('w1')]);
-  assert.deepEqual(Object.keys(record).sort(), ['key', 'text']);
+  assert.deepEqual(Object.keys(record).sort(), ['at', 'key', 'text']);
   assert.equal(record.text, 'hello', 'the text is kept before the wake');
   // Still starting: the page waits.
   await env.runTimers(3000);
@@ -1460,7 +1419,7 @@ test('wake: a list that cannot be read during the wake is waited out', async () 
 });
 
 test('wake: a reload during the wake keeps the text and its key', async () => {
-  const record = JSON.stringify({ text: 'hello', key: 'k-wake' });
+  const record = JSON.stringify({ text: 'hello', key: 'k-wake', at: Date.now() });
   // Still asleep after the reload: the same key goes with the wake and the post.
   let state = 'suspended';
   const env = await load(hubWith({
@@ -1487,7 +1446,7 @@ test('wake: a reload during the wake keeps the text and its key', async () => {
 });
 
 test('wake: an earlier unclear send keeps its key through a wake', async () => {
-  const record = JSON.stringify({ text: 'hello', key: 'k-old' });
+  const record = JSON.stringify({ text: 'hello', key: 'k-old', at: Date.now() });
   let state = 'suspended';
   const env = await load(hubWith({
     agents: () => roster([A('w1', { state })]),
@@ -1735,7 +1694,7 @@ test('an upload after a send that was not stored posts no note, and the resend k
   let n = 0;
   const env = await loadChat(hubWith({
     agents: withFiles([BOSS()]),
-    post: (body) => (++n === 1 ? { down: true } : { status: 201, body: { id: `s${n}`, dir: 'in', text: body.text, time: new Date().toISOString() } }),
+    post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }),
   }));
   await type(env, 'hello');
   env.els.composer.dispatch('submit');
@@ -2014,7 +1973,7 @@ test('mic: leaving the chat while recording drops the clip', async () => {
 });
 
 test('read-aloud: a speaker on each agent message, on-device voices only, cleaned text, stop control', async () => {
-  const hist = () => ({ status: 200, body: { messages: [msg(1, { text: 'See **this**:\n```\nrm -rf /\n```\nand [docs](https://example.com/x)' }), msg(2, { dir: 'in', text: 'mine' }), msg(3, { text: 'second' })] } });
+  const hist = () => ({ status: 200, body: { messages: [msg(1, { text: 'See **this**:\n```\nrm -rf /\n```\nand [docs](https://example.com/x)' }), msg(2, { ...MINE, text: 'mine' }), msg(3, { text: 'second' })] } });
   const env = await loadChat(hubWith({ agents: readAloudAgents, history: hist }), { speech: { voices: [NETWORK, LOCAL] } });
   const speakers = () => env.els.list.children.map((r) => r.children.find((c) => c.className === 'speak'));
   const [first, mine, third] = speakers();
@@ -2704,7 +2663,7 @@ test('auto read-aloud: only new replies, after the first tap, one after another'
   await tick(5);
   assert.equal(env.els.readhint.hidden, true);
   assert.deepEqual(env.speech.spoken.map((u) => u.text), ['', 'msg 2'], 'the tap wakes the device voice, then the waiting reply plays');
-  await replyArrives(env, hub, [msg(5), msg(4, { dir: 'in' }), msg(3), msg(2), msg(1)]);
+  await replyArrives(env, hub, [msg(5), msg(4, MINE), msg(3), msg(2), msg(1)]);
   assert.deepEqual(env.speech.spoken.map((u) => u.text), ['', 'msg 2'], 'queued behind the one playing; the login\'s own message is never read');
   env.endSpeech();
   await tick(5);
@@ -2716,7 +2675,7 @@ test('auto read-aloud: only new replies, after the first tap, one after another'
   await tick(5);
   assert.equal(env.speech.spoken.length, 4);
   // The hint shows once a visit.
-  await replyArrives(env, hub, [msg(6), msg(5), msg(4, { dir: 'in' }), msg(3), msg(2), msg(1)]);
+  await replyArrives(env, hub, [msg(6), msg(5), msg(4, MINE), msg(3), msg(2), msg(1)]);
   assert.equal(env.els.readhint.hidden, true);
 });
 
@@ -2846,7 +2805,7 @@ test('auto read-aloud: a tap that opens the chat from the list allows playing; a
 
 test('auto-send: after a send that was not stored, or with the chat unable to take a message, the dictation waits', async () => {
   let n = 0;
-  const hub = hubWith({ agents: bothAgents(), post: (body) => (++n === 1 ? { down: true } : { status: 201, body: { id: `s${n}`, dir: 'in', text: body.text, time: new Date().toISOString() } }) });
+  const hub = hubWith({ agents: bothAgents(), post: (body) => (++n === 1 ? { down: true } : { status: 201, body: own({ id: `s${n}`, text: body.text, time: new Date().toISOString() }) }) });
   let env = await loadChat(hub, { media: {}, local: { [AUTO_SEND]: '1' } });
   await type(env, 'transfer the money');
   env.els.composer.dispatch('submit');
@@ -2886,7 +2845,7 @@ test('thinking: a stored send shows the dots at once, before any list read says 
   const row = env.els.list.children.at(-1);
   assert.deepEqual(row.children[1].children.slice(1).map((d) => `${d.className} ${d.attrs['aria-hidden']}`), ['dot true', 'dot true', 'dot true']);
   // The agent's reply ends them.
-  hub.parts.history = () => ({ status: 200, body: { messages: [msg(901, { time: new Date(1.9e12).toISOString() }), { id: 'sent1', text: 'hello', dir: 'in', time: new Date(1.8e12).toISOString() }] } });
+  hub.parts.history = () => ({ status: 200, body: { messages: [msg(901, { time: new Date(1.9e12).toISOString() }), { id: 'sent1', kind: 'msg', seq: 900, text: 'hello', ...MINE, time: new Date(1.8e12).toISOString() }] } });
   env.streams[0].emit('update', { data: JSON.stringify({ room: roomOf('boss') }) });
   await env.poll();
   assert.deepEqual(dots(env), []);
@@ -2947,7 +2906,7 @@ test('thinking: an unknown state keeps a pending send\'s dots', async () => {
 });
 
 test('thinking: the dots come and go without rebuilding the messages', async () => {
-  const hub = hubWith({ agents: idle, history: () => ({ status: 200, body: { messages: [msg(2, { dir: 'in' }), msg(1)] } }) });
+  const hub = hubWith({ agents: idle, history: () => ({ status: 200, body: { messages: [msg(2, MINE), msg(1)] } }) });
   const env = await loadChat(hub);
   assert.deepEqual(dots(env), []);
   const first = env.els.list.children[0];
@@ -2962,21 +2921,21 @@ test('thinking: the dots come and go without rebuilding the messages', async () 
 });
 
 test('thinking: an agent working on the last, unanswered message shows the dots after a reload', async () => {
-  const mine = (over = {}) => ({ status: 200, body: { messages: [msg(2, { dir: 'in', ...over }), msg(1)] } });
+  const mine = (over = {}) => ({ status: 200, body: { messages: [msg(2, { ...MINE, ...over }), msg(1)] } });
   let env = await loadChat(hubWith({ history: () => mine() }));
   assert.equal(dots(env).length, 1);
   env = await loadChat(hubWith({ agents: idle, history: () => mine() }));
   assert.deepEqual(dots(env), [], 'idle: nothing is on its way');
-  env = await loadChat(hubWith({ history: () => mine({ delivery: 'failed' }) }));
+  env = await loadChat(hubWith({ history: () => mine({ states: { boss: 'failed' } }) }));
   assert.deepEqual(dots(env), [], 'a failed send waits for nobody');
-  env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(2), msg(1, { dir: 'in' })] } }) }));
+  env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(2), msg(1, MINE)] } }) }));
   assert.deepEqual(dots(env), [], 'answered already');
 });
 
 test('thinking: the dots belong to the chat they were sent in', async () => {
   const hub = hubWith({ agents: idle });
   const env = await loadChat(hub);
-  hub.parts.history = () => ({ status: 200, body: { messages: [{ id: 'sent1', text: 'hello', dir: 'in', time: new Date(1.8e12).toISOString(), delivery: 'pending' }] } });
+  hub.parts.history = () => ({ status: 200, body: { messages: [{ id: 'sent1', kind: 'msg', seq: 900, text: 'hello', ...MINE, time: new Date(1.8e12).toISOString(), states: { boss: 'pending' } }] } });
   await type(env, 'hello');
   env.els.composer.dispatch('submit');
   await tick(10);
@@ -2995,7 +2954,7 @@ test('thinking: activity counts while another chat is open', async () => {
   await type(env, 'hello');
   env.els.composer.dispatch('submit');
   await tick(10);
-  hub.parts.history = () => ({ status: 200, body: { messages: [{ id: 'sent1', msg: 'hello', dir: 'in', createdAt: new Date(1.8e12).toISOString() }] } });
+  hub.parts.history = () => ({ status: 200, body: { messages: [{ id: 'sent1', kind: 'msg', seq: 900, msg: 'hello', ...MINE, createdAt: new Date(1.8e12).toISOString() }] } });
   env.els.back.dispatch('click');
   hub.parts.agents = defaultAgents;
   await env.poll();
@@ -3114,8 +3073,8 @@ test('viewport: a browser without visualViewport or ResizeObserver still runs', 
 // Last in the file, so it sees every request the tests above made.
 test('rooms: the login\'s rooms, then the rooms an operator reads but is not in', async () => {
   const other = { id: OTHER, name: 'direct', kind: 'dm', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }],
-    last: msg(4, { text: 'from alice', fromKind: 'user', from: 'alice', tier: 'contact', agent: undefined }) };
-  const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core({ unread: 3, last: msg(7, { agent: 'w1', text: 'line one\nline two', to: ['op'] }) }), other]) }));
+    last: msg(4, { text: 'from alice', fromKind: 'user', from: 'alice', tier: 'contact' }) };
+  const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core({ unread: 3, last: msg(7, { from: 'w1', text: 'line one\nline two', to: ['op'] }) }), other]) }));
   assert.deepEqual(env.roomRows(), [
     'boss |  |  | [running] boss, you',
     'w1 |  |  | [running] w1, you',
@@ -3217,7 +3176,7 @@ test('system lines are shown as the room\'s own, never read aloud or marked', as
 
 test('people: another person by handle, a contact marked for an operator, a person with no handle by tier', async () => {
   const env = await load(hubWith({ rooms: withCore(defaultAgents), history: () => ({ status: 200, body: { messages: [
-    msg(1, { fromKind: 'user', from: 'alice', tier: 'contact', agent: undefined }),
+    msg(1, { fromKind: 'user', from: 'alice', tier: 'contact' }),
     msg(2, { fromKind: 'user', from: undefined, tier: 'operator' }),
     msg(3, { fromKind: 'user', from: 'op2', tier: 'operator' })] } }) }), { store: { 'lever-chat-open': CORE } });
   const metas = env.els.list.children.map((r) => `${r.className}: ${r.children[0].textContent}`);
@@ -3254,17 +3213,19 @@ test('an unknown first name: the page asks, and on yes sends to the whole room u
     rooms: withCore(defaultAgents),
     post: (body) => {
       posts.push(body);
-      return body.whole_room ? sent(body.text, { states: { boss: 'pending', w1: 'queued' } }) : { status: 400, body: { error: 'unknown_mention', handles: ['boss', 'w1', 'alice'] } };
+      return body.wholeRoom ? sent(body.text, { states: { boss: 'pending', w1: 'queued' } })
+        : { status: 400, body: { error: 'unknown_mention', handles: ['boss', 'w1', 'alice'], first: body.text.startsWith('@ci-fixr') ? 'ci-fixr' : 'what\u202ethe-server-said' } };
     },
   });
   const env = await load(hub, { store: { 'lever-chat-open': CORE } });
   await type(env, '@ci-fixr restart the deploy');
   env.els.composer.dispatch('submit');
   await tick(10);
-  assert.deepEqual(env.confirms, ['No member is called ci-fixr. Send to the whole room?']);
+  assert.deepEqual(env.confirms, ['No member is called ci-fixr. Members here: boss, w1, alice. Send to the whole room?']);
   assert.equal(posts.length, 2);
   assert.deepEqual(Object.keys(posts[0]).sort(), ['key', 'text']);
-  assert.equal(posts[1].whole_room, true);
+  assert.deepEqual(Object.keys(posts[1]).sort(), ['key', 'text', 'wholeRoom'], 'the page\'s field is camelCase');
+  assert.equal(posts[1].wholeRoom, true);
   assert.equal(posts[1].key, posts[0].key, 'the refusal stored nothing; the same key is safe');
   assert.equal(env.els.text.value, '');
   assert.match(said(env)[0], /^msg mine: You .* \/ @ci-fixr restart the deploy \/ w1: waits until it runs$/);
@@ -3276,7 +3237,13 @@ test('an unknown first name: the page asks, and on yes sends to the whole room u
   assert.equal(posts.length, 3);
   assert.equal(env.els.text.value, '@ci-fixr hold on');
   assert.equal(env.els.error.textContent, 'Not sent. Your message is kept: name a member, or send it to the whole room.');
-  assert.equal(env.store[`lever-chat-unsent:${CORE}`], undefined);
+  assert.equal(env.store[`lever-chat-unsent:op%40x:${CORE}`], undefined);
+  // The question quotes the server's token, whatever the page would make of the text.
+  env.confirmAnswers.push(false);
+  await type(env, '\u200d@ci\u2011fixer go');
+  env.els.composer.dispatch('submit');
+  await tick(10);
+  assert.equal(env.confirms.at(-1), 'No member is called what the-server-said. Members here: boss, w1, alice. Send to the whole room?');
 });
 
 test('a name that is no member, after the start, is sent as text, and the page says so', async () => {
@@ -3294,7 +3261,7 @@ test('a name that is no member, after the start, is sent as text, and the page s
 
 test('delivery marks: each recipient that did not get it now, by name in a room of more', async () => {
   const env = await load(hubWith({ rooms: withCore(defaultAgents), history: () => ({ status: 200, body: { messages: [
-    msg(1, { dir: 'in', states: { boss: 'delivered', w1: 'queued', w2: 'skipped', w3: 'failed', w4: 'expired', w5: 'pending', '<x>': 'failed', w6: 'odd' } }),
+    msg(1, { ...MINE, states: { boss: 'delivered', w1: 'queued', w2: 'skipped', w3: 'failed', w4: 'expired', w5: 'pending', '<x>': 'failed', w6: 'odd' } }),
     msg(2, { states: { w1: 'failed' } })] } }) }), { store: { 'lever-chat-open': CORE } });
   const row = env.els.list.children[0];
   assert.deepEqual(row.children.slice(2).map((c) => `${c.className}: ${c.textContent}`), [
@@ -3306,7 +3273,7 @@ test('delivery marks: each recipient that did not get it now, by name in a room 
   ]);
   assert.equal(env.els.list.children[1].children.length, 2, 'an agent\'s message carries no marks');
   // In a room of two the agent is not named.
-  const two = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { dir: 'in', delivery: 'queued' })] } }) }));
+  const two = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { ...MINE, states: { boss: 'queued' } })] } }) }));
   assert.match(two.rows()[0], / \/ msg 1 \/ waits until it runs$/);
 });
 
@@ -3318,7 +3285,7 @@ test('the hidden-history line: the server has older messages the page will never
   env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(40), msg(41)] } }) }));
   assert.equal(env.els.hiddennote.hidden, false);
   assert.equal(env.els.hiddennote.textContent, 'Older messages are hidden: they were signed with a key this instance no longer uses, or are no longer kept.');
-  const contact = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' }), history: () => ({ status: 200, body: { messages: [msg(40, { agent: 'w1' })] } }) }),
+  const contact = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' }), history: () => ({ status: 200, body: { messages: [msg(40, { from: 'w1' })] } }) }),
     { store: { 'lever-chat-open': R.w1 } });
   assert.match(contact.els.hiddennote.textContent, /sent before you joined/);
   // An empty newest page that says there is more: the line, no Load
@@ -3347,14 +3314,14 @@ test('a contact: told who it is, sees rooms by handle, and no contact mark', asy
     members: [AG('docs-writer'), AG('boss'), { kind: 'user', handle: 'alice', tier: 'contact' }, { kind: 'user', handle: 'op', tier: 'operator' }] };
   const env = await load(hubWith({ agents, rooms: () => roomsAnswer([docs]), history: () => ({ status: 200, body: { messages: [
     msg(1, { fromKind: 'user', from: 'alice', tier: 'contact', mine: true, text: '@docs-writer a page please', to: ['docs-writer'] }),
-    msg(2, { agent: 'boss', text: '@alice merged', to: ['alice'] })] } }) }), { store: { 'lever-chat-open': DOCS } });
+    msg(2, { from: 'boss', text: '@alice merged', to: ['alice'] })] } }) }), { store: { 'lever-chat-open': DOCS } });
   assert.equal(env.els.contactnote.hidden, false);
   assert.equal(env.els.contactnote.textContent, 'You are alice (contact). You see the rooms you are in, and only their agents can hear you.');
   assert.equal(env.els.whoami.textContent, 'alice · contact');
   assert.equal(env.els.memberline.textContent, 'docs-writer, boss, you, op');
   assert.equal(env.els.contactmark.hidden, true, 'the mark is an operator\'s warning');
   assert.equal(env.els.composemark.hidden, true);
-  assert.match(env.rows()[0], /^msg mine: You /);
+  assert.match(env.rows()[0], /^msg mine: alice \(you\) /, 'a contact reads its own name');
   assert.match(env.rows()[1], /^msg agent tome: boss /);
   assert.equal(env.roomRows()[0], '# docs |  |  | [running] docs-writer, [running] boss, you, op');
 });
@@ -3381,19 +3348,28 @@ test('the handle completer offers the room\'s names after an @, and a pick puts 
   assert.equal(env.els.text.value, 'ask @alice ');
   assert.equal(sends(env).length, 0, 'Enter picks a name; it does not send');
   assert.equal(offered(), null);
-  assert.equal(env.store[`lever-chat-draft:${CORE}`], 'ask @alice ');
+  assert.equal(env.store[`lever-chat-draft:op%40x:${CORE}`], 'ask @alice ');
   // A click picks too, and the rest of the text stays.
   env.els.text.value = 'hi @w and more';
   env.els.text.selectionEnd = 5;
   env.els.text.dispatch('input');
   assert.deepEqual(offered(), ['>@w1']);
-  env.els.complete.children[0].children[0].dispatch('click');
+  const li = env.els.complete.children[0];
+  assert.deepEqual([li.id, li.attrs.role, li.children.length], ['complete-0', 'option', 0], 'an option, with no button inside');
+  li.dispatch('click');
   assert.equal(env.els.text.value, 'hi @w1 and more');
-  // Escape closes it; a name typed in full needs no help.
+  // Escape closes it; a name typed in full stays offered, first.
   await type(env, 'x @a');
+  assert.equal(env.els.text.attrs['aria-expanded'], 'true');
+  assert.equal(env.els.text.attrs['aria-activedescendant'], 'complete-0');
   env.els.text.dispatch('keydown', { key: 'Escape' });
   assert.equal(offered(), null);
+  assert.equal(env.els.text.attrs['aria-expanded'], 'false');
+  assert.equal(env.els.text.attrs['aria-activedescendant'], undefined);
   await type(env, 'x @alice');
+  assert.deepEqual(offered(), ['>@alice']);
+  // No names inside code.
+  await type(env, 'run `@a');
   assert.equal(offered(), null);
   // Nothing to offer where the login cannot post.
   const other = { id: OTHER, name: 'direct', kind: 'dm', canPost: false, members: [AG('w1'), { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }] };
@@ -3534,4 +3510,150 @@ test('a list read during a send clears an old "cannot be read" note', async () =
 
 test('no request in any test went to the hub\'s /api/v1 or /events', () => {
   assert.deepEqual(hubRequests, []);
+});
+
+// --- Package 11a review fixes ---
+
+test('S1: a name the server addressed that got no chip is named in a "to:" mark', async () => {
+  const env = await load(hubWith({ rooms: withCore(defaultAgents), history: () => ({ status: 200, body: { messages: [
+    msg(1, { ...MINE, text: 'hello there', to: ['w1'] }),
+    msg(2, { ...MINE, text: '@w1 hi', to: ['w1'] }),
+    msg(3, { ...MINE, text: 'all of you', to: ['boss', 'w1'] }),
+    msg(4, { ...MINE, text: '`code` and more', to: ['boss'] })] } }) }), { store: { 'lever-chat-open': CORE } });
+  const marks = env.els.list.children.map((row) => row.children[1].children.filter((c) => c.className === 'tomark').map((c) => c.textContent).join());
+  assert.deepEqual(marks, ['to: w1', '', '', 'to: boss']);
+  assert.match(said(env)[0], /\/ hello thereto: w1$/);
+});
+
+test('S2: drafts and unsent records are kept by login and room; another login clears them', async () => {
+  const env = await loadChat(hubWith());
+  await type(env, 'half typed');
+  assert.equal(env.store[DRAFT('boss')], 'half typed');
+  assert.equal(env.store['lever-chat-login'], 'op@x');
+  // The tab's next page load is another login: nothing of op@x's shows.
+  const store = { ...env.store };
+  const other = await load(hubWith({ agents: () => roster([BOSS()], { login: 'op2@x', handle: 'op2' }) }), { store });
+  assert.equal(other.els.text.value, '');
+  assert.equal(Object.keys(other.store).filter((k) => k.startsWith('lever-chat-') && k !== 'lever-chat-login' && k !== 'lever-chat-open').length, 0, JSON.stringify(other.store));
+  assert.equal(other.store['lever-chat-login'], 'op2@x');
+  // The same login keeps them.
+  const same = await load(hubWith(), { store: { ...env.store } });
+  assert.equal(same.els.text.value, 'half typed');
+});
+
+test('S3: an unsent record ends when the room shows the login\'s message with its text, newer than the record', async () => {
+  const hub = hubWith({ post: () => ({ down: true }) });
+  const env = await loadChat(hub);
+  await type(env, 'ok');
+  env.els.composer.dispatch('submit');
+  await tick(10);
+  const key = JSON.parse(env.store[UNSENT('boss')]).key;
+  // An older message with the same words does not end it.
+  hub.parts.history = () => ({ status: 200, body: { messages: [msg(1, { ...MINE, text: 'ok' })] } });
+  await env.poll();
+  assert.equal(JSON.parse(env.store[UNSENT('boss')]).key, key);
+  // The lost post shows, stored after the record: the record ends, so a
+  // later "ok" gets a key of its own and is not taken for the retry.
+  hub.parts.history = () => ({ status: 200, body: { messages: [msg(2, { ...MINE, text: 'ok', time: new Date(Date.now() + 1000).toISOString() })] } });
+  await env.poll();
+  assert.equal(env.store[UNSENT('boss')], undefined);
+  hub.parts.post = (body) => sent(body.text);
+  env.els.composer.dispatch('submit');
+  await tick(10);
+  assert.notEqual(sends(env).at(-1).body.key, key);
+});
+
+test('S4: a room whose agent changed blocks the send; nothing is woken or posted', async () => {
+  let agent = 'w1';
+  const hub = hubWith({
+    agents: () => roster([A('w1', { state: 'suspended' }), A('w2', { state: 'suspended' })]),
+    rooms: () => roomsAnswer([{ id: roomOf('w1'), name: 'direct', kind: 'dm', canPost: true, members: [AG(agent, 'suspended'), ME()] }]),
+  });
+  const env = await load(hub, { store: { 'lever-chat-open': roomOf('w1') } });
+  await type(env, 'hello');
+  agent = 'w2';
+  env.els.composer.dispatch('submit');
+  await tick(10);
+  assert.equal(env.calls.filter((c) => c.path.endsWith('/wake')).length, 0);
+  assert.equal(sends(env).length, 0);
+});
+
+test('an asleep agent the list does not hold: no promise that the message wakes it', async () => {
+  const env = await load(hubWith({ agents: () => roster([]), rooms: () => roomsAnswer([{ id: roomOf('w9'), name: 'direct', kind: 'dm', canPost: true, members: [AG('w9', 'suspended'), ME()] }]) }),
+    { store: { 'lever-chat-open': roomOf('w9') } });
+  assert.equal(env.els.note.textContent, 'asleep – your message waits until it runs');
+});
+
+test('R3: room rows: the state of each agent and the unread count for a screen reader, and the open row is current', async () => {
+  const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), core({ unread: 3 })]) }), { store: { 'lever-chat-open': CORE } });
+  const coreRow = env.els.rooms.children.find((li) => li.children[0].children[0].children[0].textContent === '# core');
+  const b = coreRow.children[0];
+  assert.equal(b.attrs['aria-current'], 'true');
+  assert.equal(env.srText(b.children[0].children[1]), ' unread');
+  assert.equal(env.srText(b.children[2]), ' (running) (asleep)');
+  const bossRow = env.els.rooms.children.find((li) => li.children[0].children[0].children[0].textContent === 'boss');
+  assert.equal(bossRow.children[0].attrs['aria-current'], undefined);
+  assert.equal(env.srText(bossRow.children[0].children[0].children[1]), '', 'no unread: no words');
+});
+
+test('unread: 99 reads 99, more reads 99+', async () => {
+  for (const [n, want] of [[99, '99'], [100, '99+'], [5000, '99+']]) {
+    const env = await load(hubWith({ rooms: () => roomsAnswer([core({ unread: n })]) }));
+    assert.equal(env.roomRows()[0].split(' | ')[1], want, String(n));
+  }
+});
+
+test('R4: a contact sees its note in the room view too (a phone shows no list beside it)', async () => {
+  const env = await load(hubWith({ agents: () => roster([A('w1')], { login: 'c@x', handle: 'cee', tier: 'contact' }) }), { store: { 'lever-chat-open': roomOf('w1') } });
+  assert.equal(env.els.contactroom.hidden, false);
+  assert.equal(env.els.contactroom.textContent, env.els.contactnote.textContent);
+  const op = await loadChat(hubWith());
+  assert.equal(op.els.contactroom.hidden, true);
+});
+
+test('system lines show their time', async () => {
+  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [msg(1, { kind: 'system', fromKind: 'system', from: undefined, text: 'op added w1' })] } }) }));
+  const meta = env.els.list.children[0].children[0];
+  assert.match(meta.textContent, /^Lever \S/);
+});
+
+test('R5: hooks: data-agent on senders and a room of two\'s title; lever:open-room, lever:reload, lever:room-request', async () => {
+  const hub = hubWith({ rooms: withCore(defaultAgents), history: () => ({ status: 200, body: { messages: [msg(1, { from: 'w1' }), msg(2, { ...MINE })] } }) });
+  const env = await loadChat(hub);
+  assert.equal(env.els.room.attrs['data-agent'], 'boss');
+  const metas = env.els.list.children.filter((r) => !r.className.includes('thinking')).map((r) => r.children[0].children[0].attrs['data-agent']);
+  assert.deepEqual(metas, ['w1', undefined], 'an agent sender carries its name; the reader does not');
+  // open-room: a room the list holds opens at once.
+  env.document.dispatch('lever:open-room', { detail: { room: CORE } });
+  await tick(5);
+  assert.equal(env.els.room.textContent, '# core');
+  assert.equal(env.els.room.attrs['data-agent'], undefined);
+  // A room not in the list yet opens once a list read holds it.
+  const NEW = rid(77);
+  let extra = [];
+  hub.parts.rooms = () => roomsAnswer([...roomsFor(defaultAgents()), core(), ...extra]);
+  extra = [{ id: NEW, name: 'fresh', kind: 'page', source: 'page', canPost: true, canChange: true, members: [AG('w1'), ME()] }];
+  const lists = () => env.calls.filter((c) => c.path === '/lever/api/rooms').length;
+  const l0 = lists();
+  env.document.dispatch('lever:open-room', { detail: { room: NEW } });
+  await tick(10);
+  assert.equal(lists(), l0 + 1, 'it reads the list');
+  assert.equal(env.els.room.textContent, '# fresh');
+  // A malformed id is ignored.
+  env.document.dispatch('lever:open-room', { detail: { room: '../x' } });
+  await tick(5);
+  assert.equal(env.els.room.textContent, '# fresh');
+  // reload reads the lists; every list read sends lever:room again.
+  const ev0 = env.roomEvents.length;
+  env.document.dispatch('lever:reload');
+  await tick(10);
+  assert.equal(lists(), l0 + 2);
+  assert.ok(env.roomEvents.length > ev0);
+  assert.equal(env.roomEvents.at(-1).detail.id, NEW);
+  // room-request sends it once more, now.
+  const ev1 = env.roomEvents.length;
+  env.document.dispatch('lever:room-request');
+  assert.equal(env.roomEvents.length, ev1 + 1);
+  assert.equal(env.roomEvents.at(-1).type, 'lever:room');
+  assert.equal(env.roomEvents.at(-1).detail.canChange, true);
 });

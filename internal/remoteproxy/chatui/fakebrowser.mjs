@@ -50,7 +50,10 @@ class FakeNode {
     for (const f of this.listeners[type] || []) f({ preventDefault() {}, ...ev });
   }
   setAttribute(k, v) {
-    this.attrs[k] = v;
+    this.attrs[k] = String(v);
+  }
+  removeAttribute(k) {
+    delete this.attrs[k];
   }
   focus() {
     FakeNode.focused = this;
@@ -86,7 +89,7 @@ export async function load(hub, opts = {}) {
   // The state chat.html starts in.
   for (const id of ['older', 'error', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload', 'newconv',
     'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'memberline', 'roombar',
-    'filter', 'contactmark', 'composemark', 'complete', 'hiddennote']) doc.getElementById(id).hidden = true;
+    'filter', 'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom']) doc.getElementById(id).hidden = true;
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
   globalThis.document = doc;
@@ -360,7 +363,8 @@ export async function load(hub, opts = {}) {
   globalThis.localStorage = { getItem: local((k) => env.local[k] ?? null), setItem: local((k, v) => (env.local[k] = String(v))), removeItem: local((k) => delete env.local[k]) };
   FakeNode.focused = null;
   env.focused = () => FakeNode.focused;
-  globalThis.sessionStorage = { getItem: (k) => env.store[k] ?? null, setItem: (k, v) => (env.store[k] = String(v)), removeItem: (k) => delete env.store[k] };
+  globalThis.sessionStorage = { getItem: (k) => env.store[k] ?? null, setItem: (k, v) => (env.store[k] = String(v)), removeItem: (k) => delete env.store[k],
+    get length() { return Object.keys(env.store).length; }, key: (i) => Object.keys(env.store)[i] ?? null };
   globalThis.EventSource = class {
     static CLOSED = 2;
     constructor(url) {
@@ -488,11 +492,14 @@ export async function load(hub, opts = {}) {
   };
   env.rows = () => env.els.list.children.map((r) => `${r.className}: ${r.children.map((c) => c.textContent).join(' / ')}`);
   // roomRows: each row of a room list (rooms, or others) as
-  // "title | badge | preview | chip, chip", a chip as "[state] name".
-  const chip = (c) => (c.children[0] && c.children[0].tag === 'span' ? `[${c.children[0].className.replace('mdot st-', '')}] ` : '') + c.textContent;
+  // "title | badge | preview | chip, chip", a chip as "[state] name". The
+  // screen reader's words (.sr) are left out; srText reads them alone.
+  const seen = (n) => (n.className === 'sr' ? '' : n.text + n.children.map(seen).join(''));
+  env.srText = (n) => (n.className === 'sr' ? n.textContent : n.children.map(env.srText).join(''));
+  const chip = (c) => (c.children[0] && c.children[0].tag === 'span' && c.children[0].className.startsWith('mdot') ? `[${c.children[0].className.replace('mdot st-', '')}] ` : '') + seen(c);
   env.roomRows = (list = 'rooms') => env.els[list].children.map((li) => {
     const [head, prev, chips] = li.children[0].children;
-    return [head.children[0].textContent, head.children[1].textContent, prev.textContent, chips.children.map(chip).join(', ')].join(' | ');
+    return [head.children[0].textContent, seen(head.children[1]), prev.textContent, chips.children.map(chip).join(', ')].join(' | ');
   });
   // clickRoom opens the row whose title starts with title.
   env.clickRoom = async (title, list = 'rooms') => {

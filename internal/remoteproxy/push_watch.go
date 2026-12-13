@@ -3,18 +3,24 @@ package remoteproxy
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/stevegeek/lever/internal/ids"
 )
 
 // The push watcher. Run subscribes once to the proxy's chat events
-// (chatevents.go), which come from the broker's message store. A message
-// from an agent, or a read, for a login with a subscription makes that
-// login's scheduler run check (push_trigger.go), which reads the broker's
-// summary itself: the event is only a hint. A reload (the broker stream
-// came up again, so events may have been missed) runs the catch-up check of
-// every subscribed login, as a new subscription does.
+// (chatevents.go), which come from the broker's rooms. A message in a room
+// makes the scheduler of every login with a subscription that is a member
+// of the room, by its last room list, check that room (push_trigger.go),
+// which reads the room as the login itself: the event is only a hint. A
+// system line in a room the login is not in reads its room list again (the
+// broker writes one for every change of members). A reload (the broker
+// stream came up again, so events may have been missed) runs the catch-up
+// check of every room of every subscribed login, as a new subscription
+// does.
 
 func (p *Push) Run(ctx context.Context) {
 	if p.g == nil {
@@ -54,17 +60,6 @@ func (p *Push) Run(ctx context.Context) {
 			wg.Go(sched.run)
 		}
 	}
-	// forLogin is the watcher of an event's login, matched as the broker's
-	// rooms match logins (in lower case).
-	forLogin := func(login string) *pushScheduler {
-		want := eventLogin(login)
-		for l, w := range watchers {
-			if eventLogin(l) == want {
-				return w.sched
-			}
-		}
-		return nil
-	}
 	reconcile()
 	for {
 		select {
@@ -84,29 +79,19 @@ func (p *Push) Run(ctx context.Context) {
 					w.sched.add("", 0, true)
 				}
 			case ChatEventMessage:
-				// The person's own message never pushes.
-				if !ev.FromAgent || !agentNameRE.MatchString(ev.Agent) {
+				if !ids.ValidRoom(ev.Room) {
 					continue
 				}
-				if s := forLogin(ev.Login); s != nil {
-					s.add(ev.Agent, 0, false)
-				}
-			case ChatEventRead:
-				// A read moves the mark, so a later catch-up does not push what was
-				// read.
-				if !agentNameRE.MatchString(ev.Agent) {
-					continue
-				}
-				if s := forLogin(ev.Login); s != nil {
-					s.add(ev.Agent, 0, false)
+				for _, w := range watchers {
+					w.sched.event(ev.Room, ev.FromKind == "system")
 				}
 			}
 		}
 	}
 }
 
-// pushScheduler runs one login's checks one at a time (key: an agent name,
-// "" = every agent of the login's summary). A failed check is retried with
+// pushScheduler runs one login's checks one at a time (key: a room id, ""
+// = every room the login is a member of). A failed check is retried with
 // backoff up to maxCheckRetries and keeps its catch-up flag: a message
 // stored in a reconnect gap is found only by that pass.
 type pushScheduler struct {
@@ -118,6 +103,26 @@ type pushScheduler struct {
 	catch map[string]bool
 	tries map[string]int
 	wake  chan struct{}
+	// members are the rooms the login is a member of, and listed every
+	// room it may read, by its last room list; nil: not read yet.
+	members, listed map[string]bool
+}
+
+// event is a message in room: a check of the room for a member; for a
+// login whose rooms are not known yet, a room its list did not hold (a new
+// room), or a system line (which never pushes) in a room it is not in, a
+// pass over every room, which reads its room list again. A system line in
+// a member's room is no check.
+func (q *pushScheduler) event(room string, system bool) {
+	q.mu.Lock()
+	known, member, listed := q.members != nil, q.members[room], q.listed[room]
+	q.mu.Unlock()
+	switch {
+	case !known || !listed || system && !member:
+		q.add("", 0, false)
+	case member && !system:
+		q.add(room, 0, false)
+	}
 }
 
 const maxCheckRetries = 5
@@ -202,37 +207,54 @@ func (q *pushScheduler) runDue() {
 	if len(keys) == 0 {
 		return
 	}
-	chats, err := q.p.g.pushSummary(q.ctx, q.login)
-	if err != nil {
-		if q.ctx.Err() == nil {
-			q.p.record(q.login, "", "", DecisionPushFailed, 0, "summary")
-			for k := range keys {
-				q.retry(k, catch[k])
+	// The room list is read only for a pass over every room.
+	lasts := map[string]*ChatMessage{}
+	if keys[""] {
+		list, err := q.p.g.pushRooms(q.ctx, q.login)
+		if err != nil {
+			if q.ctx.Err() == nil {
+				q.p.record(q.login, "", "", DecisionPushFailed, 0, "rooms")
+				for k := range keys {
+					q.retry(k, catch[k])
+				}
+			}
+			return
+		}
+		q.done("")
+		// CanPost is membership: the broker lets a login post in a room
+		// only when it is a member (an operator reads every room, but is a
+		// member of its own only).
+		members, listed := map[string]bool{}, map[string]bool{}
+		for _, r := range list {
+			listed[r.ID] = true
+			if r.CanPost && ids.ValidRoom(r.ID) {
+				members[r.ID] = true
 			}
 		}
-		return
+		q.mu.Lock()
+		q.members, q.listed = members, listed
+		q.mu.Unlock()
+		for _, r := range list {
+			// Only a member is pushed for.
+			if r.CanPost && ids.ValidRoom(r.ID) {
+				keys[r.ID], lasts[r.ID] = true, r.Last
+				if r.Last == nil {
+					lasts[r.ID] = &ChatMessage{}
+				}
+			}
+		}
+		delete(keys, "")
 	}
-	q.done("")
-	names := make([]string, 0, len(chats))
-	for n := range chats {
-		names = append(names, n)
-	}
-	slices.Sort(names)
-	for _, n := range names {
+	for _, room := range slices.Sorted(maps.Keys(keys)) {
 		if q.ctx.Err() != nil {
 			return
 		}
-		// An agent the summary does not name has no chat with the login: no
-		// push, whatever an event said.
-		if !keys[""] && !keys[n] {
-			continue
-		}
-		c := catch[""] || catch[n]
-		switch err := q.p.check(q.ctx, q.login, n, chats[n], c, func(a string, after time.Duration) { q.add(a, after, false) }); {
+		c := catch[""] || catch[room]
+		switch err := q.p.check(q.ctx, q.login, room, lasts[room], c, func(r string, after time.Duration) { q.add(r, after, false) }); {
 		case err == nil:
-			q.done(n)
+			q.done(room)
 		case errors.Is(err, errCheck) && q.ctx.Err() == nil:
-			q.retry(n, c)
+			q.retry(room, c)
 		}
 	}
 }

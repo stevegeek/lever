@@ -8,19 +8,17 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 // The chat page's agent list (GET /lever/api/agents), built per login from
-// lever.yaml, the broker's agent states (its operator socket), the labels
-// file and the broker's chat summary. An agent outside the login's lists never
-// appears; a see-only agent carries no unread count or activity. Whether
-// the login may message an agent (canMessage) and its unread count come
-// from the summary alone: the broker's rooms decide, never this list.
+// lever.yaml, the broker's agent states (its operator socket) and the labels
+// file: states, labels and the feature flags. An agent outside the login's
+// lists never appears; a see-only agent carries no activity. Who may
+// message whom, and unread counts, are the rooms' (GET /lever/api/rooms):
+// the broker's rooms decide, never this list.
 
 // AgentRecord is one agent's state as the chat page may use it. Phase and
 // Activity are agent-reported text, already reduced to known words.
@@ -42,9 +40,6 @@ type agentEntry struct {
 	Access   string `json:"access"` // "message" | "see"
 	State    string `json:"state"`
 	Activity string `json:"activity,omitempty"`
-	// CanMessage: the broker holds a chat of this login with the agent.
-	CanMessage bool `json:"canMessage,omitempty"`
-	Unread     *int `json:"unread,omitempty"`
 	// Template: the agent was spawned from it (operator only).
 	Template string `json:"template,omitempty"`
 	// NoFiles: the file exchange is not offered for this agent (a spawned
@@ -53,7 +48,10 @@ type agentEntry struct {
 }
 
 type agentsAnswer struct {
-	Login     string       `json:"login"`
+	Login string `json:"login"`
+	// Handle is the login's own handle in rooms ("" for none): the page's
+	// "To me" filter matches it against a message's to.
+	Handle    string       `json:"handle,omitempty"`
 	Tier      string       `json:"tier"`
 	Agents    []agentEntry `json:"agents"`
 	Files     *filesInfo   `json:"files,omitempty"` // remote.files on
@@ -179,10 +177,9 @@ func managerFirst(mgr string, names []string) []string {
 func (v viewer) mayMessage(name string) bool { return slices.Contains(v.message, name) }
 
 // buildAgents: the manager first, then message agents in config order, then
-// see agents. fresh is Config.ContactSession. chats is the broker's summary
-// (nil: unknown, so no agent is messageable and no count is shown).
+// see agents. fresh is Config.ContactSession.
 func buildAgents(v viewer, manager string, recs map[string]AgentRecord, recordsUnknown bool,
-	labels map[string]string, fresh func(string) error, chats map[string]ChatAgentSummary) agentsAnswer {
+	labels map[string]string, fresh func(string) error) agentsAnswer {
 	ans := agentsAnswer{Login: v.login, Tier: v.tier, Agents: []agentEntry{}}
 	entry := func(name, access string) agentEntry {
 		e := agentEntry{Name: name, Role: "worker", Label: labels[name], Access: access}
@@ -195,13 +192,8 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, recordsU
 			e.Activity = ""
 			return e
 		}
-		if v.tier == config.TierContact && !contactFresh(e.State, name, fresh) {
+		if v.tier != config.TierOperator && !contactFresh(e.State, name, fresh) {
 			e.State, e.Activity = "not-fresh", ""
-		}
-		if sum, ok := chats[name]; ok {
-			e.CanMessage = true
-			n := min(max(sum.Unread, 0), msgstore.MaxUnread)
-			e.Unread = &n
 		}
 		return e
 	}
@@ -253,24 +245,6 @@ func contactFresh(state, name string, fresh func(string) error) bool {
 	return fresh != nil && fresh(name) == nil
 }
 
-// chatSummaryWait bounds the summary read for one agent list.
-const chatSummaryWait = 5 * time.Second
-
-// chatSummary is the broker's answer for login, or nil on any fault or
-// without a backend: no agent is then messageable.
-func (g *gate) chatSummary(ctx context.Context, login string) map[string]ChatAgentSummary {
-	if g.cfg.Chat == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, chatSummaryWait)
-	defer cancel()
-	sum, err := g.cfg.Chat.Summary(ctx, login)
-	if err != nil || sum == nil {
-		return nil
-	}
-	return sum
-}
-
 // records: no source is an error (every state reads "unknown").
 func (g *gate) records(ctx context.Context) (map[string]AgentRecord, error) {
 	if g.cfg.AgentRecords == nil {
@@ -286,7 +260,7 @@ func (g *gate) labels() map[string]string {
 	return g.cfg.Labels()
 }
 
-// agentsAnswerTTL: one list costs a records read and a broker summary.
+// agentsAnswerTTL: one list costs a records read.
 const agentsAnswerTTL = 2 * time.Second
 
 type cachedAnswer struct {
@@ -295,37 +269,20 @@ type cachedAnswer struct {
 }
 
 // cachedAgents is keyed by login alone: an answer is never handed to another
-// login. It also returns the cache's epoch, for storeAgents.
-func (c *chatPage) cachedAgents(login string) ([]byte, bool, uint64) {
+// login.
+func (c *chatPage) cachedAgents(login string) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	a, ok := c.answers[login]
 	if !ok || c.now().Sub(a.at) >= agentsAnswerTTL {
-		return nil, false, c.epoch
+		return nil, false
 	}
-	return a.body, true, c.epoch
+	return a.body, true
 }
 
-// forgetAgents drops login's cached list (every login's for ""): its
-// unread counts changed, by a read mark, a post or a chat event. The epoch
-// moves too, so a list read before the change is not stored after it.
-func (c *chatPage) forgetAgents(login string) {
-	if c == nil {
-		return
-	}
+func (c *chatPage) storeAgents(login string, body []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.epoch++
-	maps.DeleteFunc(c.answers, func(k string, _ cachedAnswer) bool { return login == "" || strings.EqualFold(k, login) })
-}
-
-// storeAgents keeps body unless the cache was forgotten since epoch.
-func (c *chatPage) storeAgents(login string, body []byte, epoch uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if epoch != c.epoch {
-		return
-	}
 	if c.answers == nil {
 		c.answers = map[string]cachedAnswer{}
 	}
@@ -349,14 +306,15 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 			w.Header().Set("Content-Security-Policy", "sandbox")
 		}, body, r)
 	}
-	body, ok, epoch := g.chat.cachedAgents(v.login)
+	body, ok := g.chat.cachedAgents(v.login)
 	if ok {
 		answer(body)
 		return
 	}
 	ctx := r.Context()
 	recs, err := g.records(ctx)
-	ans := buildAgents(v, g.cfg.ChatAgent, recs, err != nil, g.labels(), g.cfg.ContactSession, g.chatSummary(ctx, v.login))
+	ans := buildAgents(v, g.cfg.ChatAgent, recs, err != nil, g.labels(), g.cfg.ContactSession)
+	ans.Handle = g.cfg.Handles[v.login]
 	if v.tier == config.TierOperator {
 		markSpawned(&ans, spawnedInfo(g.liveSpawned(ctx)))
 	}
@@ -373,6 +331,6 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 		g.answerChat(w, line, DecisionChatUnavailable, http.StatusBadGateway, nil, []byte("cannot encode the agent list\n"), r)
 		return
 	}
-	g.chat.storeAgents(v.login, body, epoch)
+	g.chat.storeAgents(v.login, body)
 	answer(body)
 }

@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -58,25 +61,63 @@ func TestRemoteChatOffWhenStateIsInsideTheTree(t *testing.T) {
 	}
 }
 
-// fakeRooms answers the rooms route: op@x (an operator) sees the room of
-// two of w1 and c@x with logins; c@x sees its own room without them.
+const chatInst = "3f2a6c1e-8b4d-4a2f-9c3e-1d2b3c4d5e6f"
+
+var (
+	chatRoomC    = ids.Room(chatInst, "dm:w1:c@x")
+	chatRoomCore = ids.Room(chatInst, "room:core")
+	chatMsg1     = chatInst + ".00000000000000000000000000000001"
+	chatMsg2     = chatInst + ".00000000000000000000000000000002"
+)
+
+// fakeRooms answers the rooms route: op@x (an operator) reads logins, c@x
+// does not; rows the page cannot show are in the answer too.
 func fakeRooms(w http.ResponseWriter, r *http.Request) {
-	members := []broker.ChatMember{{Kind: "agent", Name: "w1"}, {Kind: "user", Handle: "c", Tier: "contact"}}
-	login := r.URL.Query().Get("login")
-	switch login {
+	members := []broker.ChatMember{{Kind: "agent", Name: "w1"}, {Kind: "user", Handle: "client", Tier: "contact"},
+		{Kind: "robot", Name: "x"}, {Kind: "agent", Name: "<b>"}, {Kind: "user", Handle: "Bad Handle", Tier: "boss"}}
+	switch r.URL.Query().Get("login") {
 	case "op@x":
 		members[1].Login = "c@x"
 		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{
-			{ID: "room-c", Kind: "dm", Members: members},
-			{ID: "room-op", Kind: "dm", CanPost: true, Unread: 3, Members: []broker.ChatMember{{Kind: "agent", Name: "w1"}, {Kind: "user", Login: "op@x"}},
-				Last: &broker.ChatMessage{ID: "m7", FromKind: "agent", From: "w1", Time: chatT0}},
-			{ID: "room-core", Kind: "room", CanPost: true, Members: members},
+			{ID: chatRoomC, Name: "direct", Kind: "dm", Members: members},
+			{ID: chatRoomCore, Name: "core", Kind: "room", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: members,
+				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0}},
+			{ID: "dm:w1:op@x", Kind: "dm"},
+			{ID: chatInst + ".rnothex", Kind: "dm"},
+			{ID: ids.Room(chatInst, "other"), Kind: "secret"},
 		}})
 	case "c@x":
-		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{{ID: "room-c", Kind: "dm", CanPost: true, Members: members}}})
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: []broker.ChatRoom{{ID: chatRoomC, Name: "direct", Kind: "dm", CanPost: true, Members: members[:2]}}})
 	default:
-		w.Header().Set(broker.ReasonHeader, broker.ReasonChatUnavailable)
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		w.Header().Set(broker.ReasonHeader, broker.ReasonChatNotAllowed)
+		http.Error(w, "not allowed", http.StatusForbidden)
+	}
+}
+
+// The room list keeps only rooms and members the page can show, and listed
+// words; the login passed is the one given.
+func TestRemoteChatRooms(t *testing.T) {
+	c, _ := chatSocket(t, http.HandlerFunc(fakeRooms))
+	ctx := context.Background()
+	got, err := c.Rooms(ctx, "op@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMembers := []remoteproxy.ChatMember{{Kind: "agent", Name: "w1"}, {Kind: "user", Handle: "client", Tier: "contact", Login: "c@x"}, {Kind: "user"}}
+	want := []remoteproxy.ChatRoom{
+		{ID: chatRoomC, Name: "direct", Kind: "dm", Members: wantMembers},
+		{ID: chatRoomCore, Name: "core", Kind: "room", Source: "config", CanPost: true, Contacts: true, Unread: 3, Members: wantMembers,
+			Last: &remoteproxy.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rooms\n got %+v\nwant %+v", got, want)
+	}
+	if got, err := c.Rooms(ctx, "c@x"); err != nil || len(got) != 1 || got[0].Members[1].Login != "" {
+		t.Fatalf("contact rooms %+v %v", got, err)
+	}
+	var ce *remoteproxy.ChatError
+	if _, err := c.Rooms(ctx, "x@x"); !errors.As(err, &ce) || ce.Status != http.StatusForbidden || ce.Word != "not-allowed" {
+		t.Fatalf("refusal: %v", err)
 	}
 }
 
@@ -84,10 +125,6 @@ func TestRemoteChatSend(t *testing.T) {
 	var mu sync.Mutex
 	var got []broker.ChatSendRequest
 	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == broker.PathOperatorChatRooms {
-			fakeRooms(w, r)
-			return
-		}
 		if r.URL.Path != broker.PathOperatorChatSend || r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
 			http.NotFound(w, r)
 			return
@@ -105,138 +142,125 @@ func TestRemoteChatSend(t *testing.T) {
 			w.Header().Set(broker.ReasonHeader, broker.ReasonChatKeyReused)
 			http.Error(w, "the key was used for another text", http.StatusConflict)
 			return
+		case "mention":
+			w.Header().Set(broker.ReasonHeader, broker.ReasonChatUnknownMention)
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(broker.ChatRefusal{Reason: "unknown_mention", Note: "no member of this room is called x",
+				Handles: []string{"client", "w1", "<b>", "op@x"}})
+			return
 		case "agent":
 			// Not the person's message: never shown as sent.
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(broker.ChatSendResponse{Message: broker.ChatMessage{ID: "x", FromKind: "agent", From: "w1", Text: "no", Time: chatT0}})
+			_ = json.NewEncoder(w).Encode(broker.ChatSendResponse{Message: broker.ChatMessage{ID: chatMsg2, Kind: "msg", FromKind: "agent", From: "w1", Text: "no", Time: chatT0}})
 			return
 		}
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(broker.ChatSendResponse{Message: broker.ChatMessage{ID: "m1", FromKind: "user", Mine: true, Text: req.Text,
-			Time: chatT0, Tier: "contact", States: map[string]string{"w1": "queued"}}})
+		_ = json.NewEncoder(w).Encode(broker.ChatSendResponse{Message: broker.ChatMessage{ID: chatMsg1, Seq: 4, Kind: "msg", FromKind: "user", From: "client",
+			Mine: true, Text: req.Text, Time: chatT0, Tier: "contact", To: []string{"w1", "<b>"},
+			States: map[string]string{"w1": "skipped", "w2": "queued", "w3": "lost", "<b>": "queued"}},
+			Unresolved: []string{"Nobody", "<b>"}, Replay: req.Key == "replay"})
 	}))
 	ctx := context.Background()
-	m, created, err := c.Send(ctx, "c@x", "w1", "k1", "hello")
-	want := remoteproxy.ChatMessage{ID: "m1", Dir: "in", Text: "hello", Time: chatT0, Delivery: "pending"}
-	if err != nil || !created || m != want {
-		t.Fatalf("send: %+v %v %v", m, created, err)
+	sent, created, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "hello", Key: "k1", WholeRoom: true})
+	want := remoteproxy.ChatSent{Message: remoteproxy.ChatMessage{ID: chatMsg1, Seq: 4, Kind: "msg", FromKind: "user", From: "client", Mine: true,
+		Text: "hello", Time: chatT0, Tier: "contact", To: []string{"w1"}, States: map[string]string{"w1": "skipped", "w2": "queued"}},
+		Unresolved: []string{"Nobody"}}
+	if err != nil || !created || !reflect.DeepEqual(sent, want) {
+		t.Fatalf("send: %+v %v %v", sent, created, err)
 	}
-	if m, created, err := c.Send(ctx, "c@x", "w1", "replay", "hello"); err != nil || created || m.ID != "m1" {
-		t.Fatalf("replay: %+v %v %v", m, created, err)
+	if got[0] != (broker.ChatSendRequest{Login: "c@x", Room: chatRoomCore, Text: "hello", Key: "k1", WholeRoom: true}) {
+		t.Fatalf("request %+v", got[0])
+	}
+	if sent, created, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "hello", Key: "replay"}); err != nil || created || !sent.Replay {
+		t.Fatalf("replay: %v %v %v", sent, created, err)
 	}
 	var ce *remoteproxy.ChatError
-	if _, _, err := c.Send(ctx, "c@x", "w1", "taken", "hello"); !errors.As(err, &ce) || ce.Status != http.StatusConflict || ce.Word != "key-reused" {
-		t.Fatalf("refusal: %v", err)
+	if _, _, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "x", Key: "taken"}); !errors.As(err, &ce) || ce.Status != http.StatusConflict || ce.Word != "key-reused" {
+		t.Fatalf("taken: %v", err)
 	}
-	if _, _, err := c.Send(ctx, "c@x", "w1", "agent", "hello"); err == nil {
-		t.Fatal("an agent's message passed as the person's post")
+	if _, _, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "@x", Key: "mention"}); !errors.As(err, &ce) || ce.Word != "unknown_mention" ||
+		strings.Join(ce.Handles, ",") != "client,w1" {
+		t.Fatalf("unknown mention: %v %+v", err, ce)
 	}
-	if _, _, err := c.Send(ctx, "c@x", "w9", "k2", "hello"); !errors.As(err, &ce) || ce.Status != http.StatusForbidden {
-		t.Fatalf("no room with w9: %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if got[0] != (broker.ChatSendRequest{Login: "c@x", Room: "room-c", Text: "hello", Key: "k1"}) {
-		t.Fatalf("request %+v", got[0])
+	if _, _, err := c.Send(ctx, "c@x", chatRoomCore, remoteproxy.ChatPost{Text: "x", Key: "agent"}); err == nil {
+		t.Fatal("an agent's message read as the person's post")
 	}
 }
 
+// Scroll-back: before is the sequence number, passed as given; the mark and
+// count are kept; a message the page cannot show is dropped.
 func TestRemoteChatHistory(t *testing.T) {
-	var query string
+	var query url.Values
 	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == broker.PathOperatorChatRooms {
-			fakeRooms(w, r)
-			return
-		}
-		if r.URL.Path != broker.PathOperatorChatHistory || r.Method != http.MethodGet {
+		if r.URL.Path != broker.PathOperatorChatHistory {
 			http.NotFound(w, r)
 			return
 		}
-		query = r.URL.RawQuery
-		_ = json.NewEncoder(w).Encode(broker.ChatHistoryResponse{More: true, Messages: []broker.ChatMessage{
-			{ID: "m1", FromKind: "user", Text: "hi", Time: chatT0, Tier: "contact", States: map[string]string{"w1": "failed"}},
-			{ID: "m2", FromKind: "agent", From: "w1", Text: "hello", Time: chatT0.Add(time.Minute)},
-			{ID: "m3", FromKind: "system", Text: "odd", Time: chatT0},
-			{ID: "", FromKind: "agent", Text: "no id", Time: chatT0},
-			{ID: "m4", FromKind: "user", Text: "old", Time: chatT0.Add(-time.Hour), Imported: true},
-			{ID: "m5", FromKind: "user", Text: "delivered", Time: chatT0, States: map[string]string{"w1": "delivered"}},
+		query = r.URL.Query()
+		if query.Get("room") != chatRoomC {
+			w.Header().Set(broker.ReasonHeader, broker.ReasonChatNotAllowed)
+			http.Error(w, "not allowed", http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(broker.ChatHistoryResponse{More: true, Read: chatMsg1, Unread: 1, Messages: []broker.ChatMessage{
+			{ID: chatMsg1, Seq: 3, Kind: "msg", FromKind: "user", From: "client", Mine: true, Text: "hi", Time: chatT0},
+			{ID: "not-an-id", Kind: "msg", FromKind: "agent", Text: "x", Time: chatT0},
+			{ID: chatMsg2, Kind: "msg", FromKind: "ghost", Text: "x", Time: chatT0},
+			{ID: chatMsg2, Kind: "html", FromKind: "agent", Text: "x", Time: chatT0},
+			{ID: chatMsg2, Kind: "msg", FromKind: "agent", Text: "x"},
+			{ID: chatMsg2, Seq: 4, Kind: "system", FromKind: "system", Text: "op added client", Time: chatT0},
 		}})
 	}))
-	// An operator reads the contact's room by the login the rooms list
-	// names.
-	page, err := c.History(context.Background(), "op@x", "c@x", "w1", "", 50)
+	ctx := context.Background()
+	page, err := c.History(ctx, "c@x", chatRoomC, 9, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if query != "limit=50&login=op%40x&room=room-c" {
-		t.Fatalf("query %q", query)
+	if query.Get("login") != "c@x" || query.Get("before") != "9" || query.Get("limit") != "200" {
+		t.Fatalf("query %v", query)
 	}
-	want := remoteproxy.ChatPage{More: true, Messages: []remoteproxy.ChatMessage{
-		{ID: "m1", Dir: "in", Text: "hi", Time: chatT0, Delivery: "failed"},
-		{ID: "m2", Dir: "out", Text: "hello", Time: chatT0.Add(time.Minute)},
-		{ID: "m4", Dir: "in", Text: "old", Time: chatT0.Add(-time.Hour), Imported: true},
-		{ID: "m5", Dir: "in", Text: "delivered", Time: chatT0, Delivery: "ok"},
-	}}
-	if !reflect.DeepEqual(page, want) {
-		t.Fatalf("page\n got %+v\nwant %+v", page, want)
+	if !page.More || page.Read != chatMsg1 || page.Unread != 1 || len(page.Messages) != 2 || page.Messages[1].Kind != "system" {
+		t.Fatalf("page %+v", page)
 	}
-	// A page before the newest is not carried yet: empty, no more.
-	query = ""
-	if p, err := c.History(context.Background(), "c@x", "c@x", "w1", "m1", 0); err != nil || len(p.Messages) != 0 || p.More || query != "" {
-		t.Fatalf("before: %+v %v %q", p, err, query)
+	if _, err := c.History(ctx, "c@x", chatRoomC, 0, 0); err != nil || query.Has("before") || query.Has("limit") {
+		t.Fatalf("newest page: %v %v", query, err)
 	}
 	var ce *remoteproxy.ChatError
-	if _, err := c.History(context.Background(), "c@x", "c@x", "w9", "", 0); !errors.As(err, &ce) || ce.Status != http.StatusForbidden || ce.Word != "not-allowed" {
-		t.Fatalf("refusal: %v", err)
+	if _, err := c.History(ctx, "c@x", chatRoomCore, 0, 0); !errors.As(err, &ce) || ce.Status != http.StatusForbidden {
+		t.Fatalf("a room the contact is not in: %v", err)
 	}
 }
 
-func TestRemoteChatMarkReadAndSummary(t *testing.T) {
+func TestRemoteChatMarkRead(t *testing.T) {
 	var read broker.ChatReadRequest
 	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == broker.PathOperatorChatRooms:
-			fakeRooms(w, r)
-		case r.URL.Path == broker.PathOperatorChatRead && r.Method == http.MethodPost:
-			_ = json.NewDecoder(r.Body).Decode(&read)
-			if read.ID == "bad" {
-				w.Header().Set(broker.ReasonHeader, broker.ReasonChatBadID)
-				http.Error(w, "no such message", http.StatusBadRequest)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-		default:
+		if r.URL.Path != broker.PathOperatorChatRead || r.Method != http.MethodPost {
 			http.NotFound(w, r)
+			return
 		}
+		_ = json.NewDecoder(r.Body).Decode(&read)
+		if read.ID == "bad" {
+			w.Header().Set(broker.ReasonHeader, broker.ReasonChatBadID)
+			http.Error(w, "no such message", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	ctx := context.Background()
-	if err := c.MarkRead(ctx, "c@x", "w1", "m7"); err != nil || read != (broker.ChatReadRequest{Login: "c@x", Room: "room-c", ID: "m7"}) {
+	if err := c.MarkRead(ctx, "c@x", chatRoomC, chatMsg1); err != nil || read != (broker.ChatReadRequest{Login: "c@x", Room: chatRoomC, ID: chatMsg1}) {
 		t.Fatalf("read: %v %+v", err, read)
 	}
 	var ce *remoteproxy.ChatError
-	if err := c.MarkRead(ctx, "c@x", "w1", "bad"); !errors.As(err, &ce) || ce.Status != http.StatusBadRequest || ce.Word != "bad-id" {
+	if err := c.MarkRead(ctx, "c@x", chatRoomC, "bad"); !errors.As(err, &ce) || ce.Status != http.StatusBadRequest || ce.Word != "bad-id" {
 		t.Fatalf("read refusal: %v", err)
-	}
-	// Only the rooms of two the login is a member of.
-	sum, err := c.Summary(ctx, "op@x")
-	want := map[string]remoteproxy.ChatAgentSummary{"w1": {Unread: 3, LastOther: chatT0, LastID: "m7"}}
-	if err != nil || !reflect.DeepEqual(sum, want) {
-		t.Fatalf("summary %+v %v", sum, err)
-	}
-	if _, err := c.Summary(ctx, "x@x"); !errors.As(err, &ce) || ce.Status != http.StatusServiceUnavailable {
-		t.Fatalf("summary refusal: %v", err)
 	}
 }
 
-// The ndjson stream: open first, then each event of a room the client can
-// name (from a rooms list it read), pings and unknown, broken or unnamed
-// lines skipped, and the stream's end returned.
+// The ndjson stream: open first, then each event naming a room id, with its
+// sender kind; pings and unknown, broken or roomless lines skipped, and the
+// stream's end returned.
 func TestRemoteChatEvents(t *testing.T) {
 	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == broker.PathOperatorChatRooms {
-			fakeRooms(w, r)
-			return
-		}
 		if r.URL.Path != broker.PathOperatorChatEvents {
 			http.NotFound(w, r)
 			return
@@ -244,20 +268,18 @@ func TestRemoteChatEvents(t *testing.T) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		for _, l := range []string{
 			`{"kind":"ping"}`,
-			`{"kind":"message","room":"room-c","id":"m1","from_kind":"agent"}`,
+			`{"kind":"message","room":"` + chatRoomC + `","id":"` + chatMsg1 + `","from_kind":"agent","login":"c@x"}`,
 			`not json`,
-			`{"kind":"message","room":"room-c","id":"m2","from_kind":"user"}`,
-			`{"kind":"other","room":"room-c"}`,
-			`{"kind":"read","room":"room-op","id":"m3","from_kind":"user"}`,
-			`{"kind":"delivery","room":"room-unknown","id":"m2"}`,
-			`{"kind":"delivery","room":"room-c","id":"m2"}`,
+			`{"kind":"message","room":"` + chatRoomC + `","id":"x","from_kind":"ghost"}`,
+			`{"kind":"other","room":"` + chatRoomC + `"}`,
+			`{"kind":"read","room":"` + chatRoomCore + `","id":"` + chatMsg2 + `","from_kind":"user","login":"c@x"}`,
+			`{"kind":"read","room":"` + chatRoomCore + `","id":"` + chatMsg2 + `","from_kind":"user","login":"C@X y"}`,
+			`{"kind":"delivery","room":"dm:w1:c@x","id":"` + chatMsg2 + `"}`,
+			`{"kind":"delivery","room":"` + chatRoomC + `","id":"` + chatMsg2 + `"}`,
 		} {
 			_, _ = io.WriteString(w, l+"\n")
 		}
 	}))
-	if _, err := c.Summary(context.Background(), "op@x"); err != nil {
-		t.Fatal(err)
-	}
 	var got []remoteproxy.ChatEvent
 	err := c.Events(context.Background(), func(e remoteproxy.ChatEvent) { got = append(got, e) })
 	if !errors.Is(err, io.EOF) {
@@ -265,10 +287,11 @@ func TestRemoteChatEvents(t *testing.T) {
 	}
 	want := []remoteproxy.ChatEvent{
 		{Kind: "open"},
-		{Kind: "message", Login: "c@x", Agent: "w1", ID: "m1", FromAgent: true},
-		{Kind: "message", Login: "c@x", Agent: "w1", ID: "m2"},
-		{Kind: "read", Login: "op@x", Agent: "w1", ID: "m3"},
-		{Kind: "delivery", Login: "c@x", Agent: "w1", ID: "m2"},
+		{Kind: "message", Room: chatRoomC, ID: chatMsg1, FromKind: "agent"},
+		{Kind: "message", Room: chatRoomC},
+		{Kind: "read", Room: chatRoomCore, ID: chatMsg2, FromKind: "user", Login: "c@x"},
+		{Kind: "read", Room: chatRoomCore, ID: chatMsg2, FromKind: "user"},
+		{Kind: "delivery", Room: chatRoomC, ID: chatMsg2},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("events\n got %+v\nwant %+v", got, want)
@@ -319,11 +342,44 @@ func TestRemoteChatEventsIdleAndRefusal(t *testing.T) {
 func TestRemoteChatNoBroker(t *testing.T) {
 	c, srv := chatSocket(t, http.NotFoundHandler())
 	srv.Close()
-	if _, err := c.Summary(context.Background(), "op@x"); err == nil || strings.Contains(err.Error(), "ChatError") {
+	if _, err := c.Rooms(context.Background(), "op@x"); err == nil || strings.Contains(err.Error(), "ChatError") {
 		t.Fatalf("no broker: %v", err)
 	}
 	var ce *remoteproxy.ChatError
-	if _, err := c.Summary(context.Background(), "op@x"); errors.As(err, &ce) {
+	if _, err := c.Rooms(context.Background(), "op@x"); errors.As(err, &ce) {
 		t.Fatalf("an unreachable broker read as a refusal: %v", err)
+	}
+}
+
+// A room's name is kept only when it matches the pattern, a member's login
+// only when it is a valid login, a last message's text only as a preview,
+// and the list only up to its bound.
+func TestRemoteChatRoomsBounds(t *testing.T) {
+	long := strings.Repeat("é", lastPreview+50)
+	c, _ := chatSocket(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rs := []broker.ChatRoom{
+			{ID: chatRoomC, Name: "<script>", Kind: "dm", Members: []broker.ChatMember{
+				{Kind: "user", Handle: "a", Login: strings.Repeat("a", ids.MaxLogin+1)},
+				{Kind: "user", Handle: "b", Login: "B@x"}}},
+			{ID: chatRoomCore, Name: "page room 0123abcd", Kind: "page",
+				Last: &broker.ChatMessage{ID: chatMsg1, Kind: "msg", FromKind: "agent", From: "w1", Time: chatT0, Text: long}},
+		}
+		for i := range maxPageRooms {
+			rs = append(rs, broker.ChatRoom{ID: ids.Room(chatInst, "room:r"+strconv.Itoa(i)), Name: "r", Kind: "room"})
+		}
+		_ = json.NewEncoder(w).Encode(broker.ChatRoomsResponse{Rooms: rs})
+	}))
+	got, err := c.Rooms(context.Background(), "op@x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != maxPageRooms {
+		t.Fatalf("%d rooms, want %d", len(got), maxPageRooms)
+	}
+	if got[0].Name != "" || got[0].Members[0].Login != "" || got[0].Members[1].Login != "" {
+		t.Fatalf("an unchecked name or login passed: %+v", got[0])
+	}
+	if got[1].Name != "page room 0123abcd" || got[1].Last == nil || got[1].Last.Text != strings.Repeat("é", lastPreview) {
+		t.Fatalf("the preview: %+v", got[1])
 	}
 }

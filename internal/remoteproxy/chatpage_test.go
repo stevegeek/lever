@@ -452,7 +452,8 @@ func TestServiceWorkerIsPushOnly(t *testing.T) {
 		`importScripts`:                         0,
 		`skipWaiting|clients\.claim`:            0,
 		`\bfetch\(`:                             1,
-		`fetch\('/lever/api/agents'`:            1,
+		`getList\('/lever/api/agents'\)`:        1,
+		`getList\('/lever/api/rooms'\)`:         1,
 		`openWindow\(`:                          1,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {

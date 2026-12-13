@@ -47,55 +47,129 @@ func newTriggerEnv(t *testing.T) *triggerEnv {
 	e := &triggerEnv{fs: &fakeSender{}, chat: newFakeChat(), lines: &lockedLines{}, now: t0}
 	cfg, p := pushConfig(t, page, e.fs, e.lines)
 	cfg.Chat = e.chat
+	cfg.Handles = map[string]string{chatOp: "op", "c@x": "client"}
 	e.g = newTestHandler(cfg).(*gate)
 	e.p = p
 	p.now = func() time.Time { return e.now }
 	return e
 }
 
-func (e *triggerEnv) check(login, agent string, s ChatAgentSummary, catchUp bool) error {
-	return e.p.check(context.Background(), login, agent, s, catchUp, func(a string, after time.Duration) {
-		e.sched = append(e.sched, fmt.Sprintf("%s %s", a, after))
+// check decides (login, room) with page as the room's newest page.
+func (e *triggerEnv) check(login, room string, page ChatPage, catchUp bool) error {
+	e.chat.setPage(login, room, page)
+	return e.p.check(context.Background(), login, room, nil, catchUp, func(r string, after time.Duration) {
+		e.sched = append(e.sched, fmt.Sprintf("%s %s", r, after))
 	})
 }
 
-func unread(id string, at time.Time) ChatAgentSummary {
-	return ChatAgentSummary{Unread: 1, LastOther: at, LastID: id}
+// agentPost is w1's post to the whole room.
+func agentPost(id string, at time.Time) ChatMessage {
+	return ChatMessage{ID: id, Kind: "msg", FromKind: "agent", From: "w1", Text: "secret text", Time: at}
 }
+
+// unread is a page of ms, all unread.
+func unread(ms ...ChatMessage) ChatPage { return ChatPage{Messages: ms, Unread: len(ms)} }
 
 func TestCheckPushesANewMessageWithoutText(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
-	e.p.store.SetMark(chatOp, "w1", PushMark{ID: "m0", At: t0.Add(-time.Minute)})
-	if err := e.check(chatOp, "w1", unread("m1", t0), false); err != nil {
+	e.p.store.SetMark(chatOp, roomOpW1, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), false); err != nil {
 		t.Fatal(err)
 	}
 	sent := e.fs.all()
-	if len(sent) != 1 || !strings.HasSuffix(sent[0], ` {"v":1,"agent":"w1"}`) {
+	if len(sent) != 1 || !strings.HasSuffix(sent[0], ` {"v":1,"room":"`+roomOpW1+`"}`) || strings.Contains(sent[0], "secret") {
 		t.Fatalf("sent %v", sent)
 	}
-	if m, _ := e.p.store.Mark(chatOp, "w1"); m.ID != "m1" || !m.At.Equal(t0) {
+	if m, _ := e.p.store.Mark(chatOp, roomOpW1); m.ID != "m1" || !m.At.Equal(t0) {
 		t.Fatalf("mark %+v", m)
 	}
 	// The same message again: no second push.
-	if err := e.check(chatOp, "w1", unread("m1", t0), false); err != nil || len(e.fs.all()) != 1 {
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), false); err != nil || len(e.fs.all()) != 1 {
 		t.Fatalf("a second push for one message: %v %v", err, e.fs.all())
 	}
 }
 
-// A read chat moves the mark without a push.
+// Who a message pushes for (plan 3.4): a mention of the login's handle, by
+// anyone but itself, or an agent's post to the whole room. Never a post
+// addressed to others, a person's post to the whole room, a system line or
+// an imported row.
+func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
+	at := t0
+	msg := func(fromKind, from string, to []string, mod func(*ChatMessage)) ChatMessage {
+		at = at.Add(time.Second)
+		m := ChatMessage{ID: fmt.Sprint("m", at.Unix()), Kind: "msg", FromKind: fromKind, From: from, To: to, Text: "x", Time: at}
+		if mod != nil {
+			mod(&m)
+		}
+		return m
+	}
+	for _, c := range []struct {
+		name string
+		m    ChatMessage
+		push bool
+	}{
+		{"an agent to the whole room", msg("agent", "w1", nil, nil), true},
+		{"an agent mentions the login", msg("agent", "w1", []string{"w2", "op"}, nil), true},
+		{"a contact mentions the login", msg("user", "client", []string{"op"}, nil), true},
+		{"an agent to another agent", msg("agent", "w1", []string{"w2"}, nil), false},
+		{"a person to the whole room", msg("user", "client", nil, nil), false},
+		{"the login's own post", msg("user", "op", []string{"op"}, func(m *ChatMessage) { m.Mine = true }), false},
+		{"a system line", msg("system", "", nil, func(m *ChatMessage) { m.Kind = "system" }), false},
+		{"an imported row", msg("agent", "w1", nil, func(m *ChatMessage) { m.Kind, m.Imported = "", true }), false},
+	} {
+		e := newTriggerEnv(t)
+		e.p.store.Add(chatOp, sub("op"))
+		e.p.store.SetMark(chatOp, roomCore, PushMark{ID: "m0", At: t0})
+		if err := e.check(chatOp, roomCore, unread(c.m), false); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(e.fs.all()) == 1; got != c.push {
+			t.Errorf("%s: pushed %v, want %v", c.name, got, c.push)
+		}
+		if m, _ := e.p.store.Mark(chatOp, roomCore); m.ID != c.m.ID {
+			t.Errorf("%s: mark %+v", c.name, m)
+		}
+	}
+}
+
+// A message at or before the login's read mark never pushes, nor does a
+// page with nothing unread.
 func TestCheckNoPushWhenRead(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
-	e.p.store.SetMark(chatOp, "w1", PushMark{ID: "m0", At: t0.Add(-time.Minute)})
-	if err := e.check(chatOp, "w1", ChatAgentSummary{LastOther: t0, LastID: "m1"}, false); err != nil {
+	e.p.store.SetMark(chatOp, roomOpW1, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
+	page := ChatPage{Messages: []ChatMessage{agentPost("m1", t0)}}
+	if err := e.check(chatOp, roomOpW1, page, false); err != nil {
+		t.Fatal(err)
+	}
+	page = ChatPage{Messages: []ChatMessage{agentPost("m2", t0.Add(time.Second)), agentPost("m3", t0.Add(2*time.Second))}, Read: "m3", Unread: 1}
+	if err := e.check(chatOp, roomOpW1, page, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.fs.all()) != 0 {
 		t.Fatal("pushed a message the login has read")
 	}
-	if m, _ := e.p.store.Mark(chatOp, "w1"); m.ID != "m1" {
-		t.Fatalf("mark %+v, want moved to m1", m)
+	if m, _ := e.p.store.Mark(chatOp, roomOpW1); m.ID != "m3" {
+		t.Fatalf("mark %+v, want moved to m3", m)
+	}
+}
+
+// A room the login may not read is no push and no mark, whatever an event
+// said.
+func TestCheckRoomTheLoginMayNotRead(t *testing.T) {
+	e := newTriggerEnv(t)
+	e.p.store.Add("c@x", sub("c"))
+	e.chat.setPage(chatOp, roomOpW1, unread(agentPost("m1", t0)))
+	if err := e.p.check(context.Background(), "c@x", roomOpW1, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.p.store.Mark("c@x", roomOpW1); ok || len(e.fs.all()) != 0 {
+		t.Fatalf("a push or a mark for a room the contact is not in: %v", e.fs.all())
+	}
+	e.chat.histErr = errors.New("broker down")
+	if err := e.p.check(context.Background(), "c@x", roomCW1, nil, false, nil); !errors.Is(err, errCheck) {
+		t.Fatalf("a failed read: %v, want errCheck", err)
 	}
 }
 
@@ -103,11 +177,11 @@ func TestCheckCatchUp(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
 	// First sight on a catch-up: the mark only.
-	if err := e.check(chatOp, "w1", unread("m1", t0), true); err != nil || len(e.fs.all()) != 0 {
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), true); err != nil || len(e.fs.all()) != 0 {
 		t.Fatalf("first sight: %v %v", err, e.fs.all())
 	}
 	// A newer message stored while the stream was down: pushed.
-	if err := e.check(chatOp, "w1", unread("m2", t0.Add(time.Minute)), true); err != nil || len(e.fs.all()) != 1 {
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m2", t0.Add(time.Minute))), true); err != nil || len(e.fs.all()) != 1 {
 		t.Fatalf("a missed message: %v %v", err, e.fs.all())
 	}
 }
@@ -115,56 +189,60 @@ func TestCheckCatchUp(t *testing.T) {
 func TestCheckCatchUpEmptyChatThenMessage(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
-	if err := e.check(chatOp, "w1", ChatAgentSummary{}, true); err != nil {
+	if err := e.check(chatOp, roomOpW1, ChatPage{}, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := e.p.store.Mark(chatOp, "w1"); !ok {
-		t.Fatal("an empty chat left no mark")
+	if _, ok := e.p.store.Mark(chatOp, roomOpW1); !ok {
+		t.Fatal("an empty room left no mark")
 	}
-	if err := e.check(chatOp, "w1", unread("m1", t0), true); err != nil || len(e.fs.all()) != 1 {
-		t.Fatalf("the first message of a seen empty chat: %v %v", err, e.fs.all())
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), true); err != nil || len(e.fs.all()) != 1 {
+		t.Fatalf("the first message of a seen empty room: %v %v", err, e.fs.all())
 	}
 }
 
 func TestCheckCatchUpSkipsOldMessages(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
-	e.p.store.SetMark(chatOp, "w1", PushMark{ID: "m0", At: t0.Add(-3 * time.Hour)})
-	if err := e.check(chatOp, "w1", unread("m1", t0.Add(-2*time.Hour)), true); err != nil || len(e.fs.all()) != 0 {
+	e.p.store.SetMark(chatOp, roomOpW1, PushMark{ID: "m0", At: t0.Add(-3 * time.Hour)})
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m1", t0.Add(-2*time.Hour))), true); err != nil || len(e.fs.all()) != 0 {
 		t.Fatalf("an old message pushed on a catch-up: %v %v", err, e.fs.all())
 	}
-	if m, _ := e.p.store.Mark(chatOp, "w1"); m.ID != "m1" {
+	if m, _ := e.p.store.Mark(chatOp, roomOpW1); m.ID != "m1" {
 		t.Fatalf("mark %+v", m)
 	}
 }
 
-func TestCheckCoalescesPerLoginAndAgent(t *testing.T) {
+func TestCheckCoalescesPerLoginAndRoom(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
-	e.p.store.SetMark(chatOp, "w1", PushMark{ID: "m0", At: t0.Add(-time.Minute)})
-	_ = e.check(chatOp, "w1", unread("m1", t0), false)
+	e.p.store.SetMark(chatOp, roomOpW1, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
+	_ = e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), false)
 	e.now = t0.Add(10 * time.Second)
-	_ = e.check(chatOp, "w1", unread("m2", t0.Add(5*time.Second)), false)
+	_ = e.check(chatOp, roomOpW1, unread(agentPost("m1", t0), agentPost("m2", t0.Add(5*time.Second))), false)
 	if n := len(e.fs.all()); n != 1 {
 		t.Fatalf("%d pushes within the slot", n)
 	}
-	if len(e.sched) != 1 || e.sched[0] != "w1 50s" {
+	if len(e.sched) != 1 || e.sched[0] != roomOpW1+" 50s" {
 		t.Fatalf("trailing check %v", e.sched)
 	}
-	if m, _ := e.p.store.Mark(chatOp, "w1"); m.ID != "m1" {
+	if m, _ := e.p.store.Mark(chatOp, roomOpW1); m.ID != "m1" {
 		t.Fatalf("the held message moved the mark: %+v", m)
+	}
+	// The agent's own "waiting" push is held back by the message push.
+	if wait, _ := e.p.takeSlot(chatOp, "w1"); wait <= 0 {
+		t.Fatal("the agent's slot was not taken")
 	}
 }
 
 func TestCheckFailedMarkFreesTheSlot(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
-	e.p.store.SetMark(chatOp, "w1", PushMark{ID: "m0", At: t0.Add(-time.Minute)})
+	e.p.store.SetMark(chatOp, roomOpW1, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
 	if err := os.Chmod(e.p.dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(e.p.dir, 0o700) })
-	if err := e.check(chatOp, "w1", unread("m1", t0), false); !errors.Is(err, errCheck) {
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), false); !errors.Is(err, errCheck) {
 		t.Fatalf("a failed mark: %v, want errCheck", err)
 	}
 	if len(e.fs.all()) != 0 {
@@ -172,22 +250,26 @@ func TestCheckFailedMarkFreesTheSlot(t *testing.T) {
 	}
 	os.Chmod(e.p.dir, 0o700)
 	e.now = t0.Add(time.Second)
-	if err := e.check(chatOp, "w1", unread("m1", t0), false); err != nil || len(e.fs.all()) != 1 || len(e.sched) != 0 {
+	if err := e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), false); err != nil || len(e.fs.all()) != 1 || len(e.sched) != 0 {
 		t.Fatalf("the retry: %v, sent %v, scheduled %v: the failed write kept the slot", err, e.fs.all(), e.sched)
 	}
 }
 
-func TestPushSummaryOfARevokedLoginIsEmpty(t *testing.T) {
+func TestPushReadsOfARevokedLoginAreEmpty(t *testing.T) {
 	e := newTriggerEnv(t)
 	rev := &revocation{}
 	e.g.cfg.LoginCurrent = rev.current
 	rev.revoke(chatOp)
-	got, err := e.g.pushSummary(context.Background(), chatOp)
+	e.chat.setPage(chatOp, roomOpW1, unread(agentPost("m1", t0)))
+	got, err := e.g.pushRooms(context.Background(), chatOp)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("%v %v", got, err)
 	}
+	if page, err := e.g.pushHistory(context.Background(), chatOp, roomOpW1); err != nil || len(page.Messages) != 0 {
+		t.Fatalf("%v %v", page, err)
+	}
 	e.g.cfg.Chat = nil
-	if _, err := e.g.pushSummary(context.Background(), "c@x"); err == nil {
+	if _, err := e.g.pushRooms(context.Background(), "c@x"); err == nil {
 		t.Fatal("no backend answered")
 	}
 }
@@ -266,7 +348,7 @@ func TestPushSentRecordsTheServicesStatus(t *testing.T) {
 	e.fs.status = http.StatusAccepted
 	e.p.store.Add(chatOp, sub("op"))
 	e.p.store.SetMark(chatOp, "w1", PushMark{ID: "m0", At: t0.Add(-time.Minute)})
-	_ = e.check(chatOp, "w1", unread("m1", t0), false)
+	_ = e.check(chatOp, roomOpW1, unread(agentPost("m1", t0)), false)
 	var sent []AuditLine
 	for _, l := range e.lines.all() {
 		if l.Decision == DecisionPushSent {
@@ -306,27 +388,27 @@ func TestSchedulerRetryBackoffDoubles(t *testing.T) {
 	}
 }
 
-// A failed summary is retried, a bounded number of times, and a success
+// A failed room list is retried, a bounded number of times, and a success
 // resets the count.
-func TestSchedulerRetriesAFailedSummary(t *testing.T) {
+func TestSchedulerRetriesAFailedRoomList(t *testing.T) {
 	e := newTriggerEnv(t)
 	e.p.store.Add(chatOp, sub("op"))
 	e.p.debounce, e.p.backoffMin, e.p.backoffMax = time.Millisecond, time.Millisecond, time.Millisecond
 	q := newPushScheduler(context.Background(), e.p, chatOp)
 	run := func(fail bool) bool {
 		e.chat.mu.Lock()
-		e.chat.sumErr = nil
+		e.chat.roomsErr = nil
 		if fail {
-			e.chat.sumErr = errors.New("broker down")
+			e.chat.roomsErr = errors.New("broker down")
 		}
 		e.chat.mu.Unlock()
 		q.mu.Lock()
-		q.due["w1"] = time.Now().Add(-time.Millisecond)
+		q.due[""] = time.Now().Add(-time.Millisecond)
 		q.mu.Unlock()
 		q.runDue()
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		_, again := q.due["w1"]
+		_, again := q.due[""]
 		return again
 	}
 	if !run(true) {
@@ -345,27 +427,26 @@ func TestSchedulerRetriesAFailedSummary(t *testing.T) {
 	}
 }
 
-// An agent the summary does not name gets no check, whatever the event said.
-func TestSchedulerChecksOnlyTheSummarysAgents(t *testing.T) {
+// A pass over every room checks only the rooms the login is a member of:
+// an operator reads every room, but is pushed only for its own.
+func TestSchedulerChecksOnlyTheLoginsRooms(t *testing.T) {
 	e := newTriggerEnv(t)
-	e.p.store.Add("c@x", sub("c"))
-	e.p.store.SetMark("c@x", "w2", PushMark{ID: "m0", At: t0.Add(-time.Minute)})
-	e.p.store.SetMark("c@x", "w1", PushMark{ID: "m0", At: t0.Add(-time.Minute)})
-	q := newPushScheduler(context.Background(), e.p, "c@x")
-	q.mu.Lock()
-	q.due["w2"] = time.Now().Add(-time.Millisecond)
-	q.due["boss"] = time.Now().Add(-time.Millisecond)
-	q.mu.Unlock()
-	q.runDue()
-	if n := len(e.fs.all()); n != 0 {
-		t.Fatalf("%d pushes for agents outside the login's chats", n)
+	e.p.store.Add(chatOp, sub("op"))
+	rs, _ := e.chat.Rooms(context.Background(), chatOp)
+	rs[2].CanPost = false // core: read by rule 6 only
+	e.chat.setRooms(chatOp, rs)
+	for _, room := range []string{roomOpW1, roomCore} {
+		e.p.store.SetMark(chatOp, room, PushMark{ID: "m0", At: t0.Add(-time.Minute)})
+		e.chat.setPage(chatOp, room, unread(agentPost("m-"+room, t0)))
 	}
+	q := newPushScheduler(context.Background(), e.p, chatOp)
 	q.mu.Lock()
-	q.due["w1"] = time.Now().Add(-time.Millisecond)
+	q.due[""] = time.Now().Add(-time.Millisecond)
 	q.mu.Unlock()
 	q.runDue()
-	if n := len(e.fs.all()); n != 1 {
-		t.Fatalf("%d pushes for the login's own chat, want 1", n)
+	sent := e.fs.all()
+	if len(sent) != 1 || !strings.Contains(sent[0], roomOpW1) {
+		t.Fatalf("pushes %v, want one for the operator's own room", sent)
 	}
 }
 
@@ -396,63 +477,83 @@ func startRun(t *testing.T, before func(e *runEnv)) *runEnv {
 	return e
 }
 
-func (e *runEnv) waitMark(t *testing.T, login, agent, id string) {
+func (e *runEnv) waitMark(t *testing.T, login, room, id string) {
 	t.Helper()
-	eventually(t, "mark "+id, func() bool { m, ok := e.p.store.Mark(login, agent); return ok && m.ID == id })
+	eventually(t, "mark "+id, func() bool { m, ok := e.p.store.Mark(login, room); return ok && m.ID == id })
 }
 
-// sentinel sends chatOp a read of w2 (n seconds after now, so each is
-// newer) and waits for its mark. Events reach the scheduler in order, and
-// its checks run in name order, so any check an earlier event for w1 caused
-// has run by then: a test asserts that nothing happened without a sleep.
+// sentinel posts, as the operator, into its room with w2 (n seconds after
+// now, so each is newer) and waits for its mark. Events reach the
+// scheduler in order, and its checks run in room order, so any check an
+// earlier event for the room with w1 caused has run by then: a test
+// asserts that nothing happened without a sleep.
 func (e *runEnv) sentinel(t *testing.T, id string, n int) {
 	t.Helper()
-	e.chat.setSummary(chatOp, "w2", ChatAgentSummary{LastOther: time.Now().Add(time.Duration(n) * time.Second), LastID: id})
-	e.chat.events <- ChatEvent{Kind: ChatEventRead, Login: chatOp, Agent: "w2", ID: id}
-	e.waitMark(t, chatOp, "w2", id)
+	m := ChatMessage{ID: id, Kind: "msg", FromKind: "user", From: "op", Mine: true, Text: "x", Time: time.Now().Add(time.Duration(n) * time.Second)}
+	e.chat.setPage(chatOp, roomOpW2, ChatPage{Messages: []ChatMessage{m}})
+	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW2, ID: id, FromKind: "user"}
+	e.waitMark(t, chatOp, roomOpW2, id)
 }
 
-// A message event from an agent pushes once; one from the person never.
-func TestRunPushesOnAnAgentMessageEvent(t *testing.T) {
+// A message event for a room pushes once; a system line never; the push
+// reads the room, so an event is only a hint.
+func TestRunPushesOnAMessageEvent(t *testing.T) {
 	e := startRun(t, func(e *runEnv) { e.p.store.Add(chatOp, sub("op")) })
-	e.waitMark(t, chatOp, "w1", "m-op") // the catch-up baseline
-	e.chat.setSummary(chatOp, "w1", unread("m2", time.Now()))
-	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: "c@x", Agent: "w1", ID: "m2", FromAgent: true} // another login's
-	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: chatOp, Agent: "w1", ID: "m2"}                 // the person's own
+	e.waitMark(t, chatOp, roomOpW1, "") // the catch-up baseline
+	e.chat.setPage(chatOp, roomOpW1, unread(agentPost("m2", time.Now())))
+	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW1, ID: "m2", FromKind: "system"}
+	e.chat.events <- ChatEvent{Kind: ChatEventRead, Room: roomOpW1, ID: "m2", FromKind: "user"}
 	e.sentinel(t, "s1", 1)
 	if n := len(e.fs.all()); n != 0 {
-		t.Fatalf("%d pushes for an event that was not an agent's message to this login", n)
+		t.Fatalf("%d pushes for a system line or a read", n)
 	}
-	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: chatOp, Agent: "w1", ID: "m2", FromAgent: true}
+	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW1, ID: "m2", FromKind: "agent"}
 	eventually(t, "the push", func() bool { return len(e.fs.all()) == 1 })
-	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: chatOp, Agent: "w1", ID: "m2", FromAgent: true}
+	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW1, ID: "m2", FromKind: "agent"}
 	e.sentinel(t, "s2", 2)
 	if n := len(e.fs.all()); n != 1 {
 		t.Fatalf("%d pushes for one message", n)
 	}
 }
 
-// A read moves the mark without a push.
-func TestRunReadMovesTheMark(t *testing.T) {
-	e := startRun(t, func(e *runEnv) { e.p.store.Add(chatOp, sub("op")) })
-	e.waitMark(t, chatOp, "w1", "m-op")
-	e.chat.setSummary(chatOp, "w1", ChatAgentSummary{LastOther: time.Now(), LastID: "m3"})
-	e.chat.events <- ChatEvent{Kind: ChatEventRead, Login: chatOp, Agent: "w1", ID: "m3"}
-	e.waitMark(t, chatOp, "w1", "m3")
-	if n := len(e.fs.all()); n != 0 {
-		t.Fatalf("%d pushes for a read", n)
+// An event of a room the login is not a member of reads nothing: an
+// operator reads every room, but is pushed only for its own; a system line
+// there reads the login's room list again, and then the new room pushes.
+func TestRunChecksOnlyMemberRooms(t *testing.T) {
+	e := startRun(t, func(e *runEnv) {
+		e.p.store.Add(chatOp, sub("op"))
+		rs, _ := e.chat.Rooms(context.Background(), chatOp)
+		e.chat.setRooms(chatOp, rs[:2]) // not core
+	})
+	e.waitMark(t, chatOp, roomOpW1, "")
+	e.chat.setPage(chatOp, roomCore, unread(agentPost("m1", time.Now())))
+	before := len(e.chat.got())
+	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCore, ID: "m1", FromKind: "agent"}
+	e.sentinel(t, "s1", 1)
+	for _, c := range e.chat.got()[before:] {
+		if strings.Contains(c, roomCore) {
+			t.Fatalf("a room the operator is not in was read: %v", c)
+		}
 	}
+	// The operator is added to core: the broker's system line, then a post.
+	rs, _ := e.chat.Rooms(context.Background(), chatOp)
+	core := newFakeChat().rooms[chatOp][2]
+	e.chat.setRooms(chatOp, append(rs, core))
+	e.chat.setPage(chatOp, roomCore, unread(agentPost("m3", time.Now().Add(time.Second))))
+	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: roomCore, ID: "m2", FromKind: "system"}
+	eventually(t, "the push", func() bool { return len(e.fs.all()) == 1 })
+	e.waitMark(t, chatOp, roomCore, "m3")
 }
 
 // A reload (the broker stream back) runs the catch-up: a message stored
 // while it was down is pushed.
 func TestRunReloadCatchesUp(t *testing.T) {
 	e := startRun(t, func(e *runEnv) { e.p.store.Add(chatOp, sub("op")) })
-	e.waitMark(t, chatOp, "w1", "m-op")
-	e.chat.setSummary(chatOp, "w1", unread("m4", time.Now()))
+	e.waitMark(t, chatOp, roomOpW1, "")
+	e.chat.setPage(chatOp, roomOpW1, unread(agentPost("m4", time.Now())))
 	e.chat.end <- struct{}{}
 	eventually(t, "the catch-up push", func() bool { return len(e.fs.all()) == 1 })
-	e.waitMark(t, chatOp, "w1", "m4")
+	e.waitMark(t, chatOp, roomOpW1, "m4")
 }
 
 // TestRunWaitsForInFlightSends: Run returns only after every check, so a
@@ -468,9 +569,9 @@ func TestRunWaitsForInFlightSends(t *testing.T) {
 			finished.Store(true)
 		}
 	})
-	e.waitMark(t, chatOp, "w1", "m-op")
-	e.chat.setSummary(chatOp, "w1", unread("m2", time.Now()))
-	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Login: chatOp, Agent: "w1", ID: "m2", FromAgent: true}
+	e.waitMark(t, chatOp, roomOpW1, "")
+	e.chat.setPage(chatOp, roomOpW1, unread(agentPost("m2", time.Now())))
+	e.chat.events <- ChatEvent{Kind: ChatEventMessage, Room: roomOpW1, ID: "m2", FromKind: "agent"}
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):

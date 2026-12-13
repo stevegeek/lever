@@ -133,14 +133,17 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		TrustForwardedHost: app.Remote.TrustForwardedHost,
 		BindHost:           remoteBindHost(app),
 		Audit:              auditFn,
-		// The broker's message store keeps and decides every chat (remote_chat.go).
+		// The broker keeps and decides every room (remote_chat.go).
 		Chat: remoteChatBackend(chat),
 		// The tier of every login (remoteproxy.authorize): a login in neither
 		// list is refused.
 		Operators: app.Remote.LoginsWithTier(config.TierOperator),
 		Contacts:  remoteContacts(app),
-		// A contact's post reaches an agent only while its session started fresh with
-		// the current skill on disk (contactSession).
+		// The handles the rooms name people by: the page's "To me" and the push.
+		Handles: remoteHandles(app),
+		// A contact's file and wake reach an agent only while its session started
+		// fresh with the current skill on disk (contactSession); the broker checks
+		// a contact's post itself.
 		ContactSession:  func(agent string) error { return contactSession(app, st, agent) },
 		ChatAgent:       remoteChatAgent(app),
 		Workers:         remoteWorkers(app),
@@ -240,6 +243,13 @@ func remoteChatAgent(app *config.App) string {
 		return ""
 	}
 	return app.Name
+}
+
+// remoteHandles is each person's handle by login, as the broker's rooms
+// have them (brokerctl.RoomsConfig).
+func remoteHandles(app *config.App) map[string]string {
+	h, _ := app.Handles()
+	return h
 }
 
 func remoteContacts(app *config.App) map[string][]string {

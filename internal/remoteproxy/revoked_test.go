@@ -89,7 +89,7 @@ func TestRevokedLoginGetsNoPush(t *testing.T) {
 	if n := len(e.fs.all()); n != 0 {
 		t.Fatalf("%d pushes sent to a revoked login", n)
 	}
-	if got, err := e.g.pushSummary(context.Background(), chatOp); err != nil || len(got) != 0 {
+	if got, err := e.g.pushRooms(context.Background(), chatOp); err != nil || len(got) != 0 {
 		t.Fatalf("the push read chats of a revoked login: %v %v", got, err)
 	}
 }

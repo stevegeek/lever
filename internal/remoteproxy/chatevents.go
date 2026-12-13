@@ -3,22 +3,41 @@ package remoteproxy
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/ids"
 )
 
 // The chat events. The proxy holds one stream from the broker
-// (ChatBackend.Events) and hands each event to the subscribers of its
-// login, matched exactly (in lower case, as the broker's rooms are). An
-// event carries no text: the page and the push only read again. When the
-// stream ends, or comes up again, every subscriber gets "reload", since
-// events may have been missed.
+// (ChatBackend.Events). An event names a room by id and carries no text:
+// the page and the push only read again. Each event reaches only the
+// subscribers of logins that may read its room: an operator reads every
+// room (rule 6); any other login, the rooms the broker last listed for it
+// (setRooms, from its own GET /lever/api/rooms, or read here). A read or
+// delivery event reaches such a login only when it names it (the reader,
+// or the person who sent the message).
+//
+// Such a login's list is held fresh, or nothing passes: an event is held
+// back (it sends nothing, and its room is noted) while the list is not
+// read yet, older than roomsTTL, its last read failed, or a system line
+// came after it was read. The broker writes a system line for every change
+// of a room's members, after the change; so a list read before a system
+// line is not taken as fresh, and the login gets no further event of a
+// room it was removed from. Each held event reads the list again (once at
+// a time). When a fresh list comes, the login's subscribers get "reload"
+// if the list changed or a held event's room is in the old list or the
+// new one: an event of a room the login never could read gives it nothing,
+// not even a reload. When the stream ends, or comes up again, every
+// subscriber gets "reload", since events may have been missed.
 //
 // A browser reads its own login's events at GET /lever/api/events (SSE):
-// "update" with {"agent": "<name>"}, "reload", and a comment every 25 s. The
+// "update" with {"room": "<id>"}, "reload", and a comment every 25 s. The
 // stream is under gate.track, so a revoked login's stream closes.
 
 const (
@@ -28,54 +47,96 @@ const (
 	chatSubBuffer = 32
 	// maxChatSubsPerLogin bounds one login's open streams (tabs, devices).
 	maxChatSubsPerLogin = 64
+	// roomsTTL is how old a login's room list may be before an event makes
+	// the proxy read it again.
+	roomsTTL = 15 * time.Second
+	// roomsWait bounds one read of a login's room list.
+	roomsWait = 15 * time.Second
 )
 
 type chatSub struct{ ch chan ChatEvent }
 
+// loginSubs is one login's subscribers and the rooms its events are
+// filtered by.
+type loginSubs struct {
+	login string // as the first subscriber gave it
+	set   map[*chatSub]struct{}
+	// operator: reads every room. Fixed by the first subscriber: a login's
+	// tier changes only with lever.yaml, and apply then restarts the proxy.
+	operator bool
+	rooms    map[string]bool // nil: not read yet
+	at       time.Time       // when the read of rooms started
+	loading  bool
+	again    bool // asked for again while loading: read once more after
+	failed   bool // the last read failed: hold until one succeeds
+	// holdSince is when the newest system line came while a list was not
+	// yet read after it; zero: none. A list read that started before it
+	// is not taken.
+	holdSince time.Time
+	// held is the rooms of the events held back since the last list
+	// taken; heldAll, more than maxHeld of them.
+	held    map[string]bool
+	heldAll bool
+}
+
+// maxHeld bounds one login's held rooms; past it the next list sends a
+// reload whatever it holds.
+const maxHeld = 256
+
 type chatEvents struct {
 	mu   sync.Mutex
-	subs map[string]map[*chatSub]struct{} // by lower-case login
-	all  map[*chatSub]struct{}            // the push: every login's events
+	subs map[string]*loginSubs // by lower-case login
+	all  map[*chatSub]struct{} // the push: every room's events
 
 	backoffMin, backoffMax, healthy time.Duration
-	// changed, when set, runs before an event or reload is handed on, with
-	// the event's login ("" for every login): the agent list cache.
-	changed func(login string)
+	// listRooms reads the ids of the rooms login may read; nil: no room
+	// event reaches a login that is not an operator.
+	listRooms func(ctx context.Context, login string) ([]string, error)
+	ttl       time.Duration // roomsTTL when zero (tests)
+	now       func() time.Time
+	ctx       context.Context // the stream's, for the reads of room lists
 }
 
 func newChatEvents() *chatEvents {
-	return &chatEvents{subs: map[string]map[*chatSub]struct{}{}, all: map[*chatSub]struct{}{},
-		backoffMin: time.Second, backoffMax: 30 * time.Second, healthy: time.Minute}
+	return &chatEvents{subs: map[string]*loginSubs{}, all: map[*chatSub]struct{}{},
+		backoffMin: time.Second, backoffMax: 30 * time.Second, healthy: time.Minute, now: time.Now}
 }
 
 func eventLogin(login string) string { return strings.ToLower(login) }
 
-// subscribe returns login's events until cancel. A login over its
-// subscriber bound gets a nil channel (no events; the page's poll still
-// runs).
-func (e *chatEvents) subscribe(login string) (<-chan ChatEvent, func()) {
+// subscribe returns login's events until cancel; operator says it reads
+// every room. A login over its subscriber bound gets a nil channel (no
+// events; the page's poll still runs).
+func (e *chatEvents) subscribe(login string, operator bool) (<-chan ChatEvent, func()) {
 	k := eventLogin(login)
 	s := &chatSub{ch: make(chan ChatEvent, chatSubBuffer)}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if login == "" || len(e.subs[k]) >= maxChatSubsPerLogin {
+	ls := e.subs[k]
+	if login == "" || ls != nil && len(ls.set) >= maxChatSubsPerLogin {
 		return nil, func() {}
 	}
-	if e.subs[k] == nil {
-		e.subs[k] = map[*chatSub]struct{}{}
+	if ls == nil {
+		ls = &loginSubs{login: login, set: map[*chatSub]struct{}{}, operator: operator}
+		e.subs[k] = ls
 	}
-	e.subs[k][s] = struct{}{}
+	ls.set[s] = struct{}{}
+	if !ls.operator && ls.rooms == nil {
+		e.refreshLocked(ls)
+	}
 	return s.ch, func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		delete(e.subs[k], s)
-		if len(e.subs[k]) == 0 {
-			delete(e.subs, k)
+		if cur := e.subs[k]; cur != nil {
+			delete(cur.set, s)
+			if len(cur.set) == 0 {
+				delete(e.subs, k)
+			}
 		}
 	}
 }
 
-// subscribeAll returns every login's events until cancel: the push only.
+// subscribeAll returns every room's events until cancel: the push only.
 func (e *chatEvents) subscribeAll() (<-chan ChatEvent, func()) {
 	s := &chatSub{ch: make(chan ChatEvent, chatSubBuffer*4)}
 	e.mu.Lock()
@@ -105,25 +166,128 @@ func (s *chatSub) offer(ev ChatEvent) {
 	}
 }
 
-// publish hands ev to its login's subscribers and to every all-subscriber.
-// An event with no login reaches no browser.
+func (ls *loginSubs) offer(ev ChatEvent) {
+	for s := range ls.set {
+		s.offer(ev)
+	}
+}
+
+// publish hands ev to the subscribers of every login that may read its
+// room, and to every all-subscriber. A login whose room list is not fresh
+// gets nothing: the event is held back and the list read again.
 func (e *chatEvents) publish(ev ChatEvent) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if ev.Login != "" {
-		for s := range e.subs[eventLogin(ev.Login)] {
-			s.offer(ev)
+	now := e.now()
+	for k, ls := range e.subs {
+		if ls.operator {
+			ls.offer(ev)
+			continue
 		}
+		if (ev.Kind == ChatEventRead || ev.Kind == ChatEventDelivery) && eventLogin(ev.Login) != k {
+			continue // another person's mark or post
+		}
+		if ev.Kind == ChatEventMessage && ev.FromKind == "system" {
+			ls.holdSince = now
+		}
+		if ls.rooms != nil && ls.holdSince.IsZero() && !ls.failed && now.Sub(ls.at) < e.roomsTTL() {
+			if ls.rooms[ev.Room] {
+				ls.offer(ev)
+			}
+			continue
+		}
+		if len(ls.held) >= maxHeld {
+			ls.heldAll = true
+		} else {
+			if ls.held == nil {
+				ls.held = map[string]bool{}
+			}
+			ls.held[ev.Room] = true
+		}
+		e.refreshLocked(ls)
 	}
 	for s := range e.all {
 		s.offer(ev)
 	}
 }
 
-func (e *chatEvents) forget(login string) {
-	if e.changed != nil {
-		e.changed(login)
+func (e *chatEvents) roomsTTL() time.Duration {
+	if e.ttl > 0 {
+		return e.ttl
 	}
+	return roomsTTL
+}
+
+// setRooms records the rooms login may read, as the broker listed them in
+// a read that started at at (taken before the read, so a slow read is not
+// stamped fresh).
+func (e *chatEvents) setRooms(login string, roomIDs []string, at time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.setRoomsLocked(e.subs[eventLogin(login)], roomIDs, at)
+}
+
+// setRoomsLocked takes a list whose read started at at. A list older than
+// the one held, or than the newest system line, is dropped. A change from
+// the list before, or a held event of a room in either list, sends the
+// login's subscribers a reload.
+func (e *chatEvents) setRoomsLocked(ls *loginSubs, roomIDs []string, at time.Time) {
+	if ls == nil || ls.operator || ls.rooms != nil && at.Before(ls.at) || at.Before(ls.holdSince) {
+		return
+	}
+	next := make(map[string]bool, len(roomIDs))
+	for _, id := range roomIDs {
+		next[id] = true
+	}
+	reload := ls.heldAll || ls.rooms != nil && !maps.Equal(ls.rooms, next)
+	for r := range ls.held {
+		reload = reload || ls.rooms[r] || next[r]
+	}
+	ls.rooms, ls.at, ls.failed, ls.holdSince = next, at, false, time.Time{}
+	ls.held, ls.heldAll = nil, false
+	if reload {
+		ls.offer(ChatEvent{Kind: ChatEventReload})
+	}
+}
+
+// refreshLocked reads ls's room list again in the background, once at a
+// time; asked while a read runs, it reads once more after it, since that
+// read may have started before the change. A failed read keeps the login
+// held, and is tried again at the next event.
+func (e *chatEvents) refreshLocked(ls *loginSubs) {
+	if e.listRooms == nil {
+		return
+	}
+	if ls.loading {
+		ls.again = true
+		return
+	}
+	ls.loading = true
+	ctx := e.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	start := e.now()
+	go func() {
+		rctx, cancel := context.WithTimeout(ctx, roomsWait)
+		roomIDs, err := e.listRooms(rctx, ls.login)
+		cancel()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		ls.loading = false
+		if e.subs[eventLogin(ls.login)] != ls {
+			return
+		}
+		if err == nil {
+			e.setRoomsLocked(ls, roomIDs, start)
+		} else {
+			ls.failed = true
+		}
+		if ls.again {
+			ls.again = false
+			e.refreshLocked(ls)
+		}
+	}()
 }
 
 // reload tells every subscriber to read again.
@@ -131,10 +295,8 @@ func (e *chatEvents) reload() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	ev := ChatEvent{Kind: ChatEventReload}
-	for _, set := range e.subs {
-		for s := range set {
-			s.offer(ev)
-		}
+	for _, ls := range e.subs {
+		ls.offer(ev)
 	}
 	for s := range e.all {
 		s.offer(ev)
@@ -142,31 +304,31 @@ func (e *chatEvents) reload() {
 }
 
 // run holds the backend stream until ctx ends, reconnecting with jittered
-// backoff. Only the broker's four kinds pass; "open" and the stream's end
-// become a reload.
+// backoff. Only the broker's three kinds, naming a room id, pass; "open"
+// and the stream's end become a reload.
 func (e *chatEvents) run(ctx context.Context, b ChatBackend) {
 	if b == nil {
 		return
 	}
+	e.mu.Lock()
+	e.ctx = ctx
+	e.mu.Unlock()
 	backoff := e.backoffMin
 	for {
 		start := time.Now()
 		_ = b.Events(ctx, func(ev ChatEvent) {
 			switch ev.Kind {
 			case ChatEventOpen:
-				e.forget("")
 				e.reload()
-			case ChatEventMessage, ChatEventDelivery, ChatEventRead, ChatEventImport:
-				if ev.Login != "" && ev.Agent != "" {
-					e.forget(ev.Login)
-					e.publish(ChatEvent{Kind: ev.Kind, Login: ev.Login, Agent: ev.Agent, ID: ev.ID, FromAgent: ev.FromAgent})
+			case ChatEventMessage, ChatEventDelivery, ChatEventRead:
+				if ids.ValidRoom(ev.Room) {
+					e.publish(ChatEvent{Kind: ev.Kind, Room: ev.Room, ID: ev.ID, FromKind: ev.FromKind, Login: ev.Login})
 				}
 			}
 		})
 		if ctx.Err() != nil {
 			return
 		}
-		e.forget("")
 		e.reload()
 		if time.Since(start) >= e.healthy {
 			backoff = e.backoffMin
@@ -202,7 +364,7 @@ func (g *gate) serveEvents(w http.ResponseWriter, r *http.Request, line *AuditLi
 		g.refuseChat(w, r, line, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
-	events, cancel := g.events.subscribe(v.login)
+	events, cancel := g.events.subscribe(v.login, v.tier == config.TierOperator)
 	defer cancel()
 	if events == nil {
 		g.refuseChat(w, r, line, http.StatusTooManyRequests, "rate")
@@ -256,17 +418,32 @@ func (g *gate) eventsKeepAlive() time.Duration {
 	return chatEventsKeepAlive
 }
 
-// sseFor is the page's view of an event: the agent's name, nothing else.
+// sseFor is the page's view of an event: the room's id, nothing else.
 func sseFor(ev ChatEvent) string {
 	switch ev.Kind {
 	case ChatEventReload:
 		return "event: reload\ndata: {}\n\n"
-	case ChatEventMessage, ChatEventDelivery, ChatEventRead, ChatEventImport:
-		if !agentNameRE.MatchString(ev.Agent) {
+	case ChatEventMessage, ChatEventDelivery, ChatEventRead:
+		if !ids.ValidRoom(ev.Room) {
 			return ""
 		}
-		b, _ := json.Marshal(map[string]string{"agent": ev.Agent})
+		b, _ := json.Marshal(map[string]string{"room": ev.Room})
 		return "event: update\ndata: " + string(b) + "\n\n"
 	}
 	return ""
+}
+
+// roomIDs is the ids of the rooms login may read, as the broker lists them.
+func (g *gate) roomIDs(ctx context.Context, login string) ([]string, error) {
+	list, err := g.cfg.Chat.Rooms(ctx, login)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(list))
+	for _, r := range list {
+		if ids.ValidRoom(r.ID) {
+			out = append(out, r.ID)
+		}
+	}
+	return out, nil
 }

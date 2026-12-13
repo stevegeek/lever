@@ -446,7 +446,7 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 			// delivers it: say so.
 			st = msgstore.StateFailed
 			prev.States[p] = st
-			b.setStateLater(sent.Room, prev.ID, q, st)
+			b.setStateLater(sent.Room, prev.ID, sender, q, st)
 		}
 		states[q.Name] = st
 	}
@@ -633,24 +633,24 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 		}
 		return b.endState(p, to, msgstore.StateFailed, why), queueAnswer{err: err, phase: phase}
 	}
-	b.setStateLater(p.msg.Room, p.msg.ID, to, msgstore.StateQueued)
+	b.setStateLater(p.msg.Room, p.msg.ID, p.sender, to, msgstore.StateQueued)
 	return msgstore.StateQueued, ans
 }
 
 // endState records a final state of one recipient at once, and audits why.
 func (b *Broker) endState(p roomPost, to rooms.Party, state, why string) string {
 	b.audit("chat", p.sender.String(), "deny", "deliver "+p.msg.ID+" to "+to.Name+": "+why, "delivery", state)
-	b.setStateLater(p.msg.Room, p.msg.ID, to, state)
+	b.setStateLater(p.msg.Room, p.msg.ID, p.sender, to, state)
 	return state
 }
 
 // setStateLater is setState in the background, so a slow server holds no
 // room's lock; settle waits for it.
-func (b *Broker) setStateLater(roomID, msgID string, to rooms.Party, state string) {
+func (b *Broker) setStateLater(roomID, msgID string, from, to rooms.Party, state string) {
 	b.webQueue.jobs.Add(1)
 	go func() {
 		defer b.webQueue.jobs.Done()
-		b.setState(roomID, msgID, to, state)
+		b.setState(roomID, msgID, from, to, state)
 	}()
 }
 
@@ -658,9 +658,10 @@ func (b *Broker) setStateLater(roomID, msgID string, to rooms.Party, state strin
 // The server's states are its own records: nothing in the broker reads them
 // to decide anything. A state that cannot be written now (chat is down, or
 // the call fails) is kept in a bounded retry list and written once a later
-// call succeeds (flushStates).
-func (b *Broker) setState(roomID, msgID string, to rooms.Party, state string) {
-	w := stateWrite{room: roomID, id: msgID, to: to, state: state}
+// call succeeds (flushStates). from is the message's sender: its
+// delivery event names a person sender only.
+func (b *Broker) setState(roomID, msgID string, from, to rooms.Party, state string) {
+	w := stateWrite{room: roomID, id: msgID, from: from, to: to, state: state}
 	s := b.states.stripe(w.key())
 	s.Lock()
 	defer s.Unlock()
@@ -682,7 +683,11 @@ func (b *Broker) markState(w stateWrite) error {
 	defer cancel()
 	err := b.chat.Mark(ctx, w.room, chatclient.Mark{Kind: chatserver.MarkDelivery, ID: w.id, Party: b.fullParty(w.to), State: w.state})
 	if err == nil {
-		b.publishChat(ChatEvent{Kind: "delivery", Room: w.room, ID: w.id})
+		ev := ChatEvent{Kind: "delivery", Room: w.room, ID: w.id}
+		if w.from.Kind == rooms.KindUser {
+			ev.Login = w.from.Name
+		}
+		b.publishChat(ev)
 	}
 	return err
 }
@@ -690,7 +695,7 @@ func (b *Broker) markState(w stateWrite) error {
 // stateWrite is one recipient's delivery state to write.
 type stateWrite struct {
 	room, id string
-	to       rooms.Party
+	from, to rooms.Party
 	state    string
 }
 
@@ -926,7 +931,12 @@ func (b *Broker) readRoomPage(ctx context.Context, reader rooms.Party, room stri
 			continue
 		}
 		if bound && am.Time.Before(joined) {
-			cut = true
+			// What is older still was said before the reader joined too:
+			// there is no page before this one for it. This takes sequence
+			// order for time order; an imported row (an old time, a new
+			// number) breaks it, but rows are imported only into rooms of
+			// two, which have no join bound.
+			cut, more = true, false
 			continue
 		}
 		seen[m.ID] = true
@@ -1092,6 +1102,11 @@ type ChatEvent struct {
 	Room     string `json:"room"` // the room id
 	ID       string `json:"id,omitempty"`
 	FromKind string `json:"from_kind,omitempty"` // agent | user | system: who wrote the message or moved the mark
+	// Login is the one person a read or delivery event concerns: the
+	// reader whose mark moved, or the person who sent the message; ""
+	// for an agent's message. The proxy passes such an event to that
+	// login only.
+	Login string `json:"login,omitempty"`
 }
 
 // chatHub fans the broker's own chat events out to the events streams. A

@@ -141,7 +141,7 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 	recs, err := g.records(r.Context())
 	rec, found := recs[name]
 	state, _ := agentState(rec, found, err != nil)
-	if v.tier == config.TierContact && !contactFresh(state, name, g.cfg.ContactSession) {
+	if v.tier != config.TierOperator && !contactFresh(state, name, g.cfg.ContactSession) {
 		state = "not-fresh"
 	}
 	// A contact wakes only a suspended worker: stopped is the operator's

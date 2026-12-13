@@ -1090,7 +1090,8 @@ func (b *Broker) roomState(m queuedMsg, state string) {
 	if m.Room == nil || b.chatOn() != nil {
 		return
 	}
-	b.setState(b.roomID(m.Room.Room), m.Room.MsgID, rooms.Agent(m.Slug), state)
+	from, _ := parseLocal(m.Room.From)
+	b.setState(b.roomID(m.Room.Room), m.Room.MsgID, from, rooms.Agent(m.Slug), state)
 }
 
 // expired reports m past the queue's expiry at now.

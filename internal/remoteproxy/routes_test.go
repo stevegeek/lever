@@ -54,7 +54,6 @@ var stageRoutes = []string{
 // bigBodyRows are the only rows whose JSON body may exceed defaultWriteBody:
 // a chat post (4.1's second exception, chatPostLimit).
 var bigBodyRows = []string{
-	"POST /lever/api/conversations/{agent}/messages",
 	"POST /lever/api/rooms/{room}/messages",
 }
 

@@ -204,13 +204,10 @@ func routeRows() []route {
 		{method: "GET", pattern: chatEventsPath, act: ActChat, serve: func(g *gate, c *call) {
 			g.serveEvents(c.w, c.r, c.line, c.viewer(g))
 		}},
-		{method: "GET", pattern: "/lever/api/conversations/{agent}/messages", act: ActChat, serve: conversation("messages")},
-		{method: "POST", pattern: "/lever/api/conversations/{agent}/messages", act: ActChat, rule: ruleJSON, maxBody: chatPostLimit, serve: conversation("messages")},
-		{method: "POST", pattern: "/lever/api/conversations/{agent}/read", act: ActChat, rule: ruleJSON, serve: conversation("read")},
-		{method: "GET", pattern: "/lever/api/rooms", act: ActChat},
-		{method: "GET", pattern: "/lever/api/rooms/{room}/messages", act: ActChat},
-		{method: "POST", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, rule: ruleJSON, maxBody: chatPostLimit},
-		{method: "POST", pattern: "/lever/api/rooms/{room}/read", act: ActChat, rule: ruleJSON},
+		{method: "GET", pattern: "/lever/api/rooms", act: ActChat, serve: (*gate).serveRooms},
+		{method: "GET", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, serve: (*gate).serveRoomHistory},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/messages", act: ActChat, rule: ruleJSON, maxBody: chatPostLimit, serve: (*gate).serveRoomPost},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/read", act: ActChat, rule: ruleJSON, serve: (*gate).serveRoomRead},
 
 		// Rooms made on the page.
 		{method: "POST", pattern: "/lever/api/rooms", act: ActRoomsAdmin, rule: ruleJSON},
@@ -268,12 +265,6 @@ func routeRows() []route {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActTerminal, serve: asset})
 	}
 	return rows
-}
-
-func conversation(sub string) func(g *gate, c *call) {
-	return func(g *gate, c *call) {
-		g.serveConversation(c.w, c.r, c.line, c.viewer(g), c.params["agent"], sub)
-	}
 }
 
 func newConversation(g *gate, c *call) { g.serveNewConversation(c.w, c.r, c.line, c.viewer(g)) }

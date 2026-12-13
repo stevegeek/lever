@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -127,5 +129,42 @@ func TestRemoteHandlerRefusesAFencedOffLogin(t *testing.T) {
 	h.ServeHTTP(rw, req.WithContext(ctx))
 	if got != remoteproxy.DecisionDenyRevoked || rw.Code != 403 {
 		t.Fatalf("decision %s status %d, want %s 403", got, rw.Code, remoteproxy.DecisionDenyRevoked)
+	}
+}
+
+// The handler `remote serve` builds fills Operators: a login of
+// allowed_users with no tier is an operator (config's default,
+// EffectiveTier), so it takes an operator-only route, and a contact does
+// not.
+func TestRemoteHandlerFillsOperators(t *testing.T) {
+	app := loadInstance(t, remoteBaseBare+grantsUsers)
+	st := state.ForConfig(t.TempDir())
+	if err := fenceRemoteLogins(app, st, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := buildRemoteHandler(app, st, "", nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(login, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Host = "vm.exe.xyz:8445"
+		req.Header.Set("Tailscale-User-Login", login)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rw := httptest.NewRecorder()
+		h.ServeHTTP(rw, req.WithContext(ctx))
+		return rw
+	}
+	rw := get("op@example.com", "/lever/api/agents")
+	var ans struct{ Tier string }
+	if rw.Code != 200 || json.Unmarshal(rw.Body.Bytes(), &ans) != nil || ans.Tier != config.TierOperator {
+		t.Fatalf("operator's agent list: %d %s", rw.Code, rw.Body)
+	}
+	if rw := get("op@example.com", "/lever/terminal/demo"); rw.Code != 200 {
+		t.Fatalf("operator's terminal page: %d %s", rw.Code, rw.Body)
+	}
+	if rw := get("c1@example.com", "/lever/terminal/demo"); rw.Code != 403 {
+		t.Fatalf("contact's terminal page: %d, want 403", rw.Code)
 	}
 }

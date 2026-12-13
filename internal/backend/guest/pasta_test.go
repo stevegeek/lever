@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +14,24 @@ import (
 // fake tools (name to the text they print).
 func runPastaScript(t *testing.T, help *string, extra ...map[string]string) (dropIn string, out string, err error) {
 	t.Helper()
+	return runPastaScriptOver(t, nil, help, extra...)
+}
+
+// runPastaScriptOver is runPastaScript with a drop-in already in place when
+// prior is non-nil. A fake whose text starts with "#!" is written as is.
+func runPastaScriptOver(t *testing.T, prior *string, help *string, extra ...map[string]string) (dropIn string, out string, err error) {
+	t.Helper()
 	home := t.TempDir()
 	bin := t.TempDir()
+	if prior != nil {
+		dir := filepath.Join(home, ".config/containers/containers.conf.d")
+		if merr := os.MkdirAll(dir, 0o755); merr != nil {
+			t.Fatal(merr)
+		}
+		if werr := os.WriteFile(filepath.Join(dir, "10-lever-pasta.conf"), []byte(*prior), 0o644); werr != nil {
+			t.Fatal(werr)
+		}
+	}
 	fakes := map[string]string{}
 	if help != nil {
 		fakes["pasta"] = *help
@@ -26,11 +43,14 @@ func runPastaScript(t *testing.T, help *string, extra ...map[string]string) (dro
 	}
 	for name, text := range fakes {
 		fake := "#!/bin/sh\ncat <<'EOF'\n" + text + "\nEOF\n"
+		if strings.HasPrefix(text, "#!") {
+			fake = text
+		}
 		if werr := os.WriteFile(filepath.Join(bin, name), []byte(fake), 0o755); werr != nil {
 			t.Fatal(werr)
 		}
 	}
-	for _, tool := range []string{"sh", "cat", "mkdir"} {
+	for _, tool := range []string{"sh", "cat", "mkdir", "cmp", "mv", "rm", "timeout"} {
 		p, lerr := exec.LookPath(tool)
 		if lerr != nil {
 			t.Fatalf("look up %s: %v", tool, lerr)
@@ -102,7 +122,7 @@ func TestPastaDropInsMapNoLoopback(t *testing.T) {
 	if pastaDropInModern != "[network]\ndefault_rootless_network_cmd = \"pasta\"\npasta_options = []\n" {
 		t.Errorf("modern drop-in:\n%s", pastaDropInModern)
 	}
-	if pastaDropInGateway != "[network]\ndefault_rootless_network_cmd = \"pasta\"\npasta_options = [\"-4\"]\n" {
+	if pastaDropInGateway != "[network]\ndefault_rootless_network_cmd = \"pasta\"\npasta_options = [\"-4\", \"--no-map-gw\"]\n" {
 		t.Errorf("gateway drop-in:\n%s", pastaDropInGateway)
 	}
 }
@@ -132,5 +152,49 @@ func TestPastaDropInIgnoresSlirp(t *testing.T) {
 	got, out, err := runPastaScript(t, &h, map[string]string{"slirp4netns": "slirp4netns version 1.2.1", "podman": "podman version 4.9.3"})
 	if err != nil || got != pastaDropInModern {
 		t.Fatalf("err %v, output %q; want the modern drop-in", err, out)
+	}
+}
+
+// The old drop-in (before 2.0) mapped 169.254.1.2 to the guest's loopback.
+const oldLoopbackDropIn = "[network]\ndefault_rootless_network_cmd = \"pasta\"\npasta_options = [\"--map-host-loopback\", \"169.254.1.2\"]\n"
+
+// A changed drop-in while containers run would leave them on the old
+// mapping: the script refuses, keeps the old file, and leaves no temp file.
+func TestPastaDropInRefusesChangeWhileContainersRun(t *testing.T) {
+	h, prior := modernPastaHelp, oldLoopbackDropIn
+	for name, podman := range map[string]string{
+		"running":    "0123456789ab",
+		"ps fails":   "#!/bin/sh\necho 'cannot connect' >&2\nexit 125\n",
+		"ps two ids": "0123456789ab\nba9876543210",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, out, err := runPastaScriptOver(t, &prior, &h, map[string]string{"podman": podman})
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.ExitCode() != pastaExitLive {
+				t.Fatalf("err %v, output %q; want exit %d", err, out, pastaExitLive)
+			}
+			if got != prior {
+				t.Fatalf("drop-in rewritten to %q; want the old one kept", got)
+			}
+			if !strings.Contains(out, "lever stop") {
+				t.Fatalf("output %q does not say what to do", out)
+			}
+		})
+	}
+}
+
+// A changed drop-in with no container running is written; an unchanged one
+// never asks podman (a fake podman that fails proves it).
+func TestPastaDropInChangesWhenNothingRuns(t *testing.T) {
+	h, prior := modernPastaHelp, oldLoopbackDropIn
+	got, out, err := runPastaScriptOver(t, &prior, &h, map[string]string{"podman": ""})
+	if err != nil || got != pastaDropInModern {
+		t.Fatalf("err %v, output %q, drop-in %q; want the modern drop-in", err, out, got)
+	}
+	same := pastaDropInModern
+	failing := "#!/bin/sh\nexit 125\n"
+	got, out, err = runPastaScriptOver(t, &same, &h, map[string]string{"podman": failing})
+	if err != nil || got != pastaDropInModern {
+		t.Fatalf("unchanged: err %v, output %q, drop-in %q", err, out, got)
 	}
 }

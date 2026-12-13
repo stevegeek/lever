@@ -498,27 +498,18 @@ otherwise uses slirp4netns), so each container's `127.0.0.1` is private to that 
 
 Two properties a shared namespace would give for free are preserved without it:
 
-- **Hub reachability.** The manager's Scion runtime connects to the jail-local hub on loopback. With a
-  private netns the hub is not directly reachable, so lever maps `169.254.1.2` to the jail's
-  loopback in a guest `containers.conf.d` drop-in and has podman resolve `host.containers.internal`
-  to it. A pasta with `--map-host-loopback` (passt 2024-08 and later, so Ubuntu 26.04's) gets that
-  flag; an older one (Ubuntu 24.04's passt, on a VM created on 24.04, which rejects the flag) gets
-  a link-local container address with `169.254.1.2` as its gateway, which pasta maps to the host
-  loopback (`--map-gw`). `lever apply`
-  refuses a guest whose pasta can do neither, and `lever doctor`'s **agent network** row fails on
-  any agent container not running pasta. Scion's auto-computed container hub endpoint
-  (`host.containers.internal:PORT` for podman) then reaches the jail-loopback hub across the netns
-  boundary. Seeing that endpoint, Scion's rootless podman runtime also sets the manager's network
-  itself: on podman 5 it passes `pasta:--map-host-loopback,169.254.1.2`, the same mapping as lever's
-  drop-in; on podman before 5 it picks `slirp4netns:allow_host_loopback=true` whenever slirp4netns is
-  installed, which would expose the jail's loopback outside pasta. lever no longer installs
-  slirp4netns, `lever apply` refuses a guest with podman before 5 that has it, and the doctor row
-  fails on any agent running slirp4netns. The drop-in applies to every container, so the mapping
-  exposes the jail's loopback to each agent, workers included, minus the per-agent gateways,
-  which stay private to each container. A worker needs nothing on the jail loopback; it still
-  reaches it, and the hub on it, with no hub token (§4.3.1). Nothing
-  unauthenticated should bind the jail loopback beyond the hub and the allowlisted local tools; the
-  broker's control surfaces are host-side, not on the jail loopback.
+- **No hub reachability.** From stage 3 no agent talks to the jail-local hub, and none can reach
+  it. lever's guest `containers.conf.d` drop-in selects pasta and maps nothing to the jail's
+  loopback: podman passes `--no-map-gw` (the same as `--map-host-loopback none`), and for an older
+  pasta (Ubuntu 24.04's passt, which has no `--map-host-loopback`) lever writes `--no-map-gw` as
+  well. podman 5.3 and later also pass `--map-guest-addr 169.254.1.2`, which pasta translates to
+  the jail's own non-loopback address; the hub binds `127.0.0.1` only, and `LEVER_EGRESS` drops
+  that address in both postures (the closed posture's loopback ACCEPT admits only `127.0.0.0/8`
+  and `::1`). `lever apply` refuses a guest whose pasta it does not know, and refuses to change the
+  drop-in while containers run, since a running container keeps the pasta it started with: power
+  the jail off with `lever stop`, then `lever up`. The stack e2e checks from inside a worker that
+  the netns gateway, `169.254.1.2` and `host.containers.internal` answer on none of 8080, 9800 and
+  22, in both postures.
 - **Egress containment.** The allowlist is enforced on the jail's `OUTPUT` chain. pasta's userspace
   egress re-emerges as `OUTPUT` traffic in the jail netns, so it still traverses `LEVER_EGRESS`
   unchanged — a per-agent bridge/`FORWARD` topology would bypass it, but pasta does not

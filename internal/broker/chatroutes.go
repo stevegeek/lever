@@ -51,8 +51,8 @@ type ChatDroppedResponse struct {
 const (
 	PathOperatorAgentsLive     = "/operator/agents/live"      // package 8: panewatch.go
 	PathOperatorAgentsTerminal = "/operator/agents/terminal"  // package 9
-	PathOperatorAgentsInfo     = "/operator/agents/info"      // package 10
-	PathOperatorWorkerRestart  = "/operator/worker/restart"   // package 10
+	PathOperatorAgentsInfo     = "/operator/agents/info"      // package 10: operator_info.go
+	PathOperatorWorkerRestart  = "/operator/worker/restart"   // package 10: operator_lifecycle.go
 	PathOperatorRoomsCreate    = "/operator/rooms/create"     // package 14
 	PathOperatorRoomsAdd       = "/operator/rooms/add"        // package 14
 	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // package 14
@@ -65,8 +65,8 @@ const ReasonNotBuilt = "not-built" // 501
 
 // laterRoutes are the routes of later packages, with their methods.
 var laterRoutes = []string{
-	"POST " + PathOperatorAgentsTerminal, "GET " + PathOperatorAgentsInfo,
-	"POST " + PathOperatorWorkerRestart, "POST " + PathOperatorRoomsCreate, "POST " + PathOperatorRoomsAdd,
+	"POST " + PathOperatorAgentsTerminal,
+	"POST " + PathOperatorRoomsCreate, "POST " + PathOperatorRoomsAdd,
 	"POST " + PathOperatorRoomsRemove, "POST " + PathOperatorRoomsDelete, "GET " + PathOperatorRoomsCands,
 }
 

@@ -26,6 +26,11 @@ const (
 const (
 	ReasonHeader = "X-Lever-Reason"
 	PhaseHeader  = "X-Lever-Phase"
+	// ChangedHeader is "true" on an answer to a call that changed the agent
+	// before it was refused: a suspend was issued, or its home was replaced.
+	// A caller that counts calls against a limit gives a slot back only for
+	// a refusal without it (markChanged).
+	ChangedHeader = "X-Lever-Changed"
 )
 
 // Reasons. They are a documented interface (docs-site CLI reference): add new
@@ -73,7 +78,16 @@ const (
 	ReasonBadObtain          = "bad-obtain"          // 400 (spawn): an --obtain entry is not one of the template's grants
 	ReasonNoResults          = "no-results"          // 404 (fetch): the agent's workspace or archive holds no results/ directory
 	ReasonResultsTooLarge    = "results-too-large"   // 413 (fetch): results/ is past the fetch limits
+	ReasonPhaseChanged       = "phase-changed"       // 409 (the page's start): the agent's phase changed between the page's read and the verb; nothing was changed
+	ReasonAlreadyRunning     = "already-running"     // 409 (the page's start): the agent is already running; nothing was changed
 )
+
+// markChanged marks w's answer as one that comes after a change to the
+// agent (ChangedHeader). Called before the change is issued, so a refusal
+// written after it carries the mark; a 200 carries it harmlessly.
+func markChanged(w http.ResponseWriter) {
+	w.Header().Set(ChangedHeader, "true")
+}
 
 // refuse writes an error answer with its machine-readable reason. The text is
 // for people; the reason is for programs.

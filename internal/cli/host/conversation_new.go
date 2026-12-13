@@ -316,6 +316,10 @@ func newConversationNewCmd(bf BackendFactory) *cobra.Command {
 					return cli.WithExitCode(fmt.Errorf("the jail is not up (%v): nothing was started or changed", err), exitConversationNotRunning)
 				}
 			}
+			if by == "chat" && !configApplied(app, st) {
+				// A page button must not apply half of an edited lever.yaml.
+				return cli.WithExitCode(errConfigChanged, exitConfigChanged)
+			}
 			// The daily reset keeps no bring-up record: a manager that reports
 			// busy at every retry would otherwise rotate the operator's own
 			// records out each day. Its output is in conversation-new.log.

@@ -1330,8 +1330,9 @@ func convergeNotice(app *config.App, st state.State) string {
 }
 
 // recordConverge notes a bring-up that ran the whole plan, for the next
-// one's convergeNotice. A failure only warns: the record informs, it
-// guards nothing.
+// one's convergeNotice and for the chat page's manager runs, which refuse
+// a config or binary that differs from it (configApplied). A failure only
+// warns: with no record those runs refuse, which is the safe side.
 func recordConverge(app *config.App, st state.State, by string, log func(string, ...any)) {
 	if brokerctl.StateInsideTree(app, st) {
 		return

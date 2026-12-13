@@ -158,7 +158,8 @@ The broker sends the reason in an `X-Lever-Reason` response header (and the work
 (`/operator/worker/{list,start,resume,recycle,new-session,suspend,stop,events}` and
 `/operator/worker/session/{switch,delete,list,export}`; the remote chat
 page's resume for a chat login, on `/operator/worker/resume`, adds `not-asleep` and
-`stopped-by-operator`) and `lever msg send`'s `/operator/note`. The names are stable: new ones may
+`stopped-by-operator`; the page's lifecycle buttons add `phase-changed` and `already-running` on a
+start, and mark a refusal that came after the agent was changed with `X-Lever-Changed: true`) and `lever msg send`'s `/operator/note`. The names are stable: new ones may
 be added, none is renamed. `X-Lever-Phase` (and `--json`'s `phase`) is one of `running`, `starting`, `error`, `suspended`
 and `stopped`. No agent, the manager included, reads any other phase.
 

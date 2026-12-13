@@ -17,7 +17,10 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// conversationNewLog collects the output of the runs lever starts itself.
+// conversationNewLog collects the output of the runs lever starts itself:
+// the chat page's new conversation and manager buttons, and the daily
+// reset. The name is the first of them; the errors that point at it say it
+// holds them all.
 const conversationNewLog = "conversation-new.log"
 
 // remoteNewConversation backs the chat page's new conversation: `lever
@@ -42,6 +45,8 @@ func remoteNewConversation(app *config.App, st state.State, configPath string) f
 			return "", remoteproxy.ErrConversationBusy
 		case code == exitConversationLocked:
 			return "", remoteproxy.ErrConversationLocked
+		case code == exitConfigChanged:
+			return "", remoteproxy.ErrConfigChanged
 		case code != 0:
 			return "", fmt.Errorf("lever conversation new exited %d (see %s)", code, filepath.Join(st.BringupLogDir(), conversationNewLog))
 		}
@@ -86,6 +91,17 @@ var startConversationNew = runConversationNew
 // proxy or broker restart mid-way does not kill it with the manager stopped.
 // It returns the exit code, or ctx's error while the run goes on.
 func runConversationNew(ctx context.Context, st state.State, configPath, by string, force bool) (int, error) {
+	args := []string{"conversation", "new", "--by", by, "--progress", "plain", "--wait", unattendedLockWait[by].String()}
+	if force {
+		args = append(args, "--force")
+	}
+	return runDetached(ctx, st, configPath, args)
+}
+
+// runDetached runs `lever ARGS -- CONFIG` in its own session, its output in
+// conversationNewLog. It returns the exit code, or ctx's error while the
+// run goes on.
+func runDetached(ctx context.Context, st state.State, configPath string, args []string) (int, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return 0, err
@@ -103,10 +119,6 @@ func runConversationNew(ctx context.Context, st state.State, configPath, by stri
 		return 0, err
 	}
 	defer logf.Close()
-	args := []string{"conversation", "new", "--by", by, "--progress", "plain", "--wait", unattendedLockWait[by].String()}
-	if force {
-		args = append(args, "--force")
-	}
 	c := exec.Command(self, append(args, "--", configPath)...)
 	c.Dir = filepath.Dir(configPath)
 	c.Stdin = nil

@@ -2089,12 +2089,13 @@ async function newConversation() {
       if (!window.confirm(newConversationForceAsk(name))) return;
       res = await api(NEW_CONVERSATION_PATH, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) });
     }
-    if (res.status !== 202) {
+    // 200: the run finished within the server's wait, and the body is its outcome.
+    let out = res.status === 200 ? newConversationOutcome(res.status, res.body, name) : null;
+    if (res.status !== 202 && !out) {
       showError(newConversationText(res.status, res.body, name));
       return;
     }
     const id = res.body && typeof res.body === 'object' && typeof res.body.id === 'string' ? res.body.id : '';
-    let out = null;
     for (let i = 0; i < NEW_CONVERSATION_POLLS && !out; i++) {
       await sleep(WAKE_POLL_MS);
       const s = await api(NEW_CONVERSATION_STATUS_PATH, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });

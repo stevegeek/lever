@@ -190,6 +190,7 @@ LEVER_VERSION="$(sed -n 's/^const Version = "\(.*\)"/\1/p' "$REPO_ROOT/internal/
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -ldflags "-X main.Version=$LEVER_VERSION" -o "$BIN/lever-tool-db" ./cmd/lever-tool-db ) || { echo "build lever-tool-db failed"; exit 1; }
 ( cd "$REPO_ROOT" && GOOS=linux GOARCH="$GUESTARCH" CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$BIN/lever-agent" ./cmd/lever-agent ) || { echo "build lever-agent failed"; exit 1; }
 export LEVER_AGENT_BIN="$BIN/lever-agent"
+( cd "$REPO_ROOT" && GOOS=linux GOARCH="$GUESTARCH" CGO_ENABLED=0 go build -o "$BIN/loopprobe" ./tools/test/loopprobe ) || { echo "build loopprobe failed"; exit 1; }
 
 # The acceptance fixture (manager, executor worker `worker`, `db` tool) on
 # backend: lima, with an absolute tool path and a dummy 0600 api-key file for
@@ -294,6 +295,45 @@ run_acceptance() {
   return 1
 }
 
+# loopback_unreachable <posture>: a keep-id container started by the run
+# user with Lever's pasta drop-in cannot connect to the guest's loopback (where
+# the hub listens), on a port a listener holds there: neither through pasta's
+# guest address 169.254.1.2 nor host.containers.internal, and its own
+# 127.0.0.1 is its own. The probe is a static binary imported as a one-file
+# image; the listener is a python one on the guest's 127.0.0.1.
+loopback_unreachable() {
+  local posture=$1 out
+  limactl copy "$BIN/loopprobe" "$MACHINE:/tmp/lever-loopprobe" >/dev/null || { bad "copying the loopback probe into the guest ($posture)"; return; }
+  out=$(limactl shell "$MACHINE" -- sh -s <<'SH' 2>&1
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+port=18631
+while ss -ltnH | awk '{print $4}' | grep -q ":$port\$"; do port=$((port + 1)); done
+setsid nohup python3 -m http.server --bind 127.0.0.1 "$port" >/dev/null 2>&1 < /dev/null &
+lpid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do ss -ltnH | awk '{print $4}' | grep -qx "127.0.0.1:$port" && break; sleep 0.5; done
+ss -ltnH | awk '{print $4}' | grep -qx "127.0.0.1:$port" && echo "listening=127.0.0.1:$port"
+python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 3).close(); print("guest-self=ok")' "$port" 2>/dev/null
+if ! podman image exists localhost/lever-loopprobe-e2e:1; then
+  d=$(mktemp -d); mkdir -p "$d/etc"; cp /tmp/lever-loopprobe "$d/probe"; chmod 755 "$d/probe"
+  tar -C "$d" -c . | podman import -q - localhost/lever-loopprobe-e2e:1 >/dev/null
+  rm -rf "$d"
+fi
+podman run --rm --userns=keep-id localhost/lever-loopprobe-e2e:1 /probe "169.254.1.2:$port" "host.containers.internal:$port" "127.0.0.1:$port" 2>&1
+kill "$lpid" 2>/dev/null
+podman rmi -f localhost/lever-loopprobe-e2e:1 >/dev/null 2>&1
+rm -f /tmp/lever-loopprobe
+SH
+)
+  printf '%s\n' "$out" | sed 's/^/      | /'
+  if ! printf '%s\n' "$out" | grep -q '^listening=' || ! printf '%s\n' "$out" | grep -qx 'guest-self=ok'; then
+    bad "loopback probe ($posture): no listener on the guest's loopback, so the check would test nothing"
+  elif [ "$(printf '%s\n' "$out" | grep -c '^refused ')" != 3 ]; then
+    bad "a keep-id container reaches the guest's loopback, or the probe did not run ($posture egress)"
+  else
+    ok "a keep-id container cannot connect to the guest's loopback (169.254.1.2, host.containers.internal, its own 127.0.0.1) ($posture egress)"
+  fi
+}
+
 # 1. Open posture: full VM bring-up (slow: apt, podman, scion), then the
 #    acceptance checks.
 say "OPEN posture: lever acceptance (first bring-up — several minutes)"
@@ -302,6 +342,8 @@ if run_acceptance; then ok "acceptance PASSED (open egress)"; else bad "acceptan
 if egress_one_reject_in_guest; then ok "LEVER_EGRESS rejects only the metadata /32 (open egress)"; else bad "LEVER_EGRESS REJECT rules are not exactly the metadata /32 (open egress)"; fi
 # Provisioning installs and starts no dockerd (scion runs podman).
 if limactl shell "$MACHINE" pgrep -x dockerd >/dev/null 2>&1; then bad "a dockerd runs in the guest"; else ok "no dockerd in the guest"; fi
+say "no route from a container to the guest's loopback (open egress)"
+loopback_unreachable open
 
 # Rooms, on the broker the acceptance run left up: the acceptance identities
 # call the jail port over mTLS from the guest. This bring-up has no scion, no
@@ -415,8 +457,11 @@ fi
 # (TestPodmanRuntimeLiveInRealGuest): keep-id ownership of the home and the
 # workspace, a start's argv and staging, tmux session and window names,
 # deliveries with none lost, suspend, resume, stop, a kill that reads error,
-# delete, and the env file gone after a start. It needs an image with sh
-# and tmux: the agent image, from IMAGE_TAR.
+# delete, and the env file gone after a start; then the manager's record over
+# the whole tree: its read-only entry and pins held, an entry swapped for a
+# link refused, a reshape taking effect at the next start, and the KVM device
+# when the guest has one. It needs an image with sh and tmux: the agent image,
+# from IMAGE_TAR.
 say "podman runtime live check (Lever's own agent runtime)"
 if [ -z "${IMAGE_TAR:-}" ]; then
   echo "$(date -u +%H:%M:%SZ)   SKIP: podman runtime live check (set IMAGE_TAR to the agent image archive)"
@@ -442,7 +487,7 @@ podman ps -a --format '{{.Names}}' | grep '^pmrte2e[0-9a-f]*--' | xargs -r podma
 podman images --format '{{.Repository}}' | grep '^localhost/lever-podmanrt-e2e-' | xargs -r podman rmi -f
 SH
   if grep -q '^--- PASS: TestPodmanRuntimeLiveInRealGuest' "$rtout"; then
-    ok "podman runtime: keep-id ownership, start, delivery, suspend, resume, stop, a kill that reads error, delete"
+    ok "podman runtime: keep-id ownership, start, delivery, suspend, resume, stop, a kill that reads error, delete; the manager's tree mounts held, a swapped entry refused, a reshape taking effect, the KVM device when present"
   else
     bad "podman runtime live check (output above)"
   fi
@@ -502,6 +547,8 @@ write_config closed
 if run_acceptance; then ok "acceptance PASSED (closed egress)"; else bad "acceptance FAILED (closed egress)"; fi
 if egress_closed_in_guest; then ok "LEVER_EGRESS chain is closed (catch-all DROP present)"; else bad "closed posture did not install the catch-all DROP"; fi
 if egress_one_reject_in_guest; then ok "LEVER_EGRESS rejects only the metadata /32 (closed egress)"; else bad "LEVER_EGRESS REJECT rules are not exactly the metadata /32 (closed egress)"; fi
+say "no route from a container to the guest's loopback (closed egress)"
+loopback_unreachable closed
 
 # 4. Idempotent closed re-apply: re-run the gate without tearing down,
 #    against the running broker and the live closed chain. ApplyEgress must

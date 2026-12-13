@@ -115,7 +115,8 @@ env_tok="$(inctr 'cat /home/scion/.claude/settings.json' | tr ',{}' '\n' | grep 
 inctr 'cat /home/scion/.claude/settings.json' | grep -q 'ANTHROPIC_BASE_URL.*:'"$JAIL_PORT"'/llm' && ok "ANTHROPIC_BASE_URL points at the broker /llm" || bad "ANTHROPIC_BASE_URL wrong"
 realct="$(inctr "grep -rl '$FAKEKEY' /home/scion 2>/dev/null | wc -l")"
 [ "${realct:-1}" = "0" ] && ok "real key in NO container byte under /home/scion" || bad "real key LEAKED into the container ($realct files)"
-inctr 'printenv ANTHROPIC_API_KEY' | grep -q 'placeholder' && ok "container ANTHROPIC_API_KEY is the placeholder sentinel" || bad "container ANTHROPIC_API_KEY is not the placeholder"
+# From 2.0 api-key mode sets no placeholder key: the container holds none.
+[ -z "$(inctr 'printenv ANTHROPIC_API_KEY')" ] && ok "container has no ANTHROPIC_API_KEY (no placeholder)" || bad "container has an ANTHROPIC_API_KEY"
 
 say "assert: G2 renew sidecar running"
 inctr 'ps aux | grep -q "[l]ever-agent renew --loop" && echo yes' | grep -q yes && ok "lever-renew sidecar is running" || bad "renew sidecar not running"

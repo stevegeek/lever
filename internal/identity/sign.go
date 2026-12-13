@@ -1,0 +1,125 @@
+package identity
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"strings"
+	"time"
+)
+
+// Each signed byte string starts with its own line, so a signature made for
+// one use (a card, a message, an imported row) is never accepted for
+// another, nor confused with TLS 1.3's own prefixed transcript.
+const (
+	msgDomain    = "lever-msg-v1\n"
+	importDomain = "lever-import-v1\n"
+)
+
+// signedTime is RFC 3339 with nine fraction digits, in UTC: a fixed width,
+// so one instant has one spelling.
+const signedTime = "2006-01-02T15:04:05.000000000Z07:00"
+
+// MessageFields are what a message signature covers. Every id and party in
+// it is in the full form of package ids.
+type MessageFields struct {
+	ID   string
+	Room string
+	From string
+	To   []string
+	Kind string
+	Tier string
+	Time time.Time
+	Text string
+}
+
+// ImportFields are what an imported row's signature covers.
+type ImportFields struct {
+	ID   string
+	Room string
+	From string
+	Time time.Time
+	Text string
+}
+
+// MessageBytes is the byte string a message signature covers:
+//
+//	lever-msg-v1\n<id>\n<room>\n<from>\n<to, comma-joined>\n<kind>\n<tier>\n<time>\n<hex sha256 of the text>
+//
+// It does not validate; VerifyMessage refuses fields that could make it
+// ambiguous.
+func MessageBytes(m MessageFields) []byte {
+	return []byte(msgDomain + m.ID + "\n" + m.Room + "\n" + m.From + "\n" + strings.Join(m.To, ",") + "\n" +
+		m.Kind + "\n" + m.Tier + "\n" + m.Time.UTC().Format(signedTime) + "\n" + textHash(m.Text))
+}
+
+// ImportBytes is the byte string an imported row's signature covers:
+//
+//	lever-import-v1\n<id>\n<room>\n<from>\n<time>\n<hex sha256 of the text>
+func ImportBytes(m ImportFields) []byte {
+	return []byte(importDomain + m.ID + "\n" + m.Room + "\n" + m.From + "\n" +
+		m.Time.UTC().Format(signedTime) + "\n" + textHash(m.Text))
+}
+
+func textHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// SignMessage signs m with the identity's key; the signature is standard
+// base64.
+func (i *Identity) SignMessage(m MessageFields) string { return i.sign(MessageBytes(m)) }
+
+// SignImport signs an imported row with the identity's key.
+func (i *Identity) SignImport(m ImportFields) string { return i.sign(ImportBytes(m)) }
+
+func (i *Identity) sign(b []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(i.priv, b))
+}
+
+// Verify reports whether sig (standard padded base64, 64 bytes) is key's
+// signature over signed. A malformed key or signature is false.
+func Verify(key ed25519.PublicKey, signed []byte, sig string) bool {
+	if len(key) != ed25519.PublicKeySize {
+		return false
+	}
+	s, err := decodeB64(sig, ed25519.SignatureSize)
+	if err != nil {
+		return false
+	}
+	return ed25519.Verify(key, signed, s)
+}
+
+// VerifyMessage is Verify over MessageBytes(m), refusing first a field that
+// holds a newline or a "to" entry that holds a comma (package ids refuses
+// both in every id, so a well-formed message never has one).
+func VerifyMessage(key ed25519.PublicKey, m MessageFields, sig string) bool {
+	if hasNewline(m.ID, m.Room, m.From, m.Kind, m.Tier) {
+		return false
+	}
+	for _, t := range m.To {
+		if t == "" || strings.ContainsAny(t, ",\n") {
+			return false
+		}
+	}
+	return Verify(key, MessageBytes(m), sig)
+}
+
+// VerifyImport is Verify over ImportBytes(m), refusing first a field that
+// holds a newline.
+func VerifyImport(key ed25519.PublicKey, m ImportFields, sig string) bool {
+	if hasNewline(m.ID, m.Room, m.From) {
+		return false
+	}
+	return Verify(key, ImportBytes(m), sig)
+}
+
+func hasNewline(fields ...string) bool {
+	for _, f := range fields {
+		if strings.ContainsAny(f, "\n\r") {
+			return true
+		}
+	}
+	return false
+}

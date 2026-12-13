@@ -343,6 +343,9 @@ func (a *App) Validate() error {
 	if err := validateBackend(a.Backend); err != nil {
 		return err
 	}
+	if err := a.validateIdentity(); err != nil {
+		return err
+	}
 	if a.ManagerCN() == operatorName || a.ManagerCN() == brokerName {
 		return fmt.Errorf("config: broker.manager_identity %q is reserved — it is a name the broker's audit log gives the host operator or the broker itself", a.ManagerCN())
 	}

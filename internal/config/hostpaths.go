@@ -134,6 +134,7 @@ func (a *App) hostPaths() []hostPath {
 	add(hostPath{key: "broker.oauth_token_file", path: a.Broker.OAuthTokenFile, kind: hostSecret})
 	add(hostPath{key: "operator.signing_key", path: a.Operator.SigningKey, kind: hostSecret})
 	add(hostPath{key: "operator.allowed_signers", path: a.OperatorAllowedSignersPath(), kind: hostSecret})
+	add(hostPath{key: "chat.server.card", path: a.Chat.Server.Card, kind: hostPrivate})
 	for _, t := range a.Broker.Tools {
 		for _, p := range toolHostPaths(t) {
 			add(p)

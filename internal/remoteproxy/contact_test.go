@@ -137,7 +137,7 @@ func TestContactNavigationGoesToTheChatPage(t *testing.T) {
 func TestContactFenceLeavesOperatorsAlone(t *testing.T) {
 	hub := newContactHub(t)
 	h := contactHandler(t, hub)
-	if rw := contactDo(h, "op@x", "GET", "/api/v1/agents/"+agentW2+"/pty", ""); rw.Code != 200 {
+	if rw := contactDo(h, "op@x", "GET", "/api/v1/agents/"+agentW2, ""); rw.Code != 200 {
 		t.Fatalf("operator request: %d", rw.Code)
 	}
 }

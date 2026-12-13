@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -169,16 +168,6 @@ func TestParseLiveHub(t *testing.T) {
 	}
 }
 
-func TestTunnelSSHArgv(t *testing.T) {
-	got := TunnelSSHArgv("scion", "http://127.0.0.1:8080", "p-1", "w1")
-	want := []string{"env", "SCION_HUB_ENDPOINT=http://127.0.0.1:8080", "scion", "tunnel", "--stdio", "--ssh", "--project", "p-1", "w1"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("argv = %q", got)
-	}
-}
-
-// A decoy hub (an agent's process named like scion's daemon, its pid written
-// into the agent-writable pid file) reads as no hub.
 func TestLiveHubScriptRefusesADecoy(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".scion"), 0o700); err != nil {

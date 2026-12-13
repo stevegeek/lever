@@ -1,3 +1,9 @@
+// Stage 3 seam: no agent starts through scion, so no scion template is
+// needed (stage 3, package 5). Package 4 rewrites internal/cli/host's apply,
+// whose ensureAgentTemplate still calls EnsureLeverTemplate; this file, its
+// test, backend.Backend.EnsureLeverTemplate and apply.Deps.EnsureAgentTemplate
+// go with package 4's merge.
+
 package guest
 
 import (

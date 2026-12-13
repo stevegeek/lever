@@ -150,10 +150,10 @@ func (g Guest) EnsureRuntimes(ctx context.Context, runUser string) error {
 	if err := user(dockerOffScript); err != nil {
 		return fmt.Errorf("disable the unused rootless dockerd: %w", err)
 	}
-	// Agents run in their own pasta netns and reach the VM-loopback hub at
-	// PastaHostAddr.
+	// Agents run in their own pasta netns, with no route to the guest's
+	// loopback (the hub).
 	if err := user(pastaDropInScript()); err != nil {
-		return fmt.Errorf("stage pasta hub mapping: %w", err)
+		return fmt.Errorf("stage the pasta drop-in: %w", err)
 	}
 	if err := user(agentRegistryBlockScript); err != nil {
 		return fmt.Errorf("block pulls from %s: %w", imageref.Registry, err)

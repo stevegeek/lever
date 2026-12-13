@@ -114,29 +114,54 @@ func TestBuildRulesClosedInternetExemptsLoopback(t *testing.T) {
 	open := BuildRules("10.0.0.1", "fd00::1", []int{8443}, false)
 	closed := BuildRules("10.0.0.1", "fd00::1", []int{8443}, true)
 
-	// Closed posture must allow loopback before the catch-all DROP, in both
-	// families, or in-machine localhost traffic is dropped.
+	// Closed posture must allow loopback destinations before the catch-all
+	// DROP, in both families, or in-machine localhost traffic is dropped.
 	for _, fam := range []Family{IPv4, IPv6} {
 		lo := loIdx(closed, fam)
 		if lo < 0 {
-			t.Fatalf("closed posture must ACCEPT loopback (-o lo) for family %v", fam)
+			t.Fatalf("closed posture must ACCEPT loopback destinations for family %v", fam)
 		}
 		if drop := dropIdxFamily(closed, fam); drop >= 0 && lo > drop {
 			t.Fatalf("loopback ACCEPT (idx %d) must precede the catch-all DROP (idx %d) for family %v", lo, drop, fam)
 		}
 	}
-	// The open posture gets no blanket loopback ACCEPT.
+	// The open posture gets no loopback ACCEPT.
 	if loIdx(open, IPv4) >= 0 || loIdx(open, IPv6) >= 0 {
-		t.Fatal("open posture must NOT add a blanket loopback ACCEPT")
+		t.Fatal("open posture must NOT add a loopback ACCEPT")
 	}
 }
 
-// loIdx returns the index of the blanket `-o lo -j ACCEPT` rule for a family,
+// The closed posture's loopback ACCEPT names only loopback destinations:
+// the guest's own non-loopback address (which pasta's --map-guest-addr
+// reaches from an agent netns) also routes via lo and must stay dropped.
+// No ACCEPT may match -o lo without a loopback -d, in either posture,
+// except the metadata REJECT's narrow ICMP answer.
+func TestBuildRulesLoopbackAcceptIsLoopbackOnly(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		for _, r := range BuildRules("192.168.5.2", "fd07::fe", []int{8443}, closed) {
+			if !slices.Contains(r.Args, "lo") || r.Args[len(r.Args)-1] != "ACCEPT" {
+				continue
+			}
+			if slices.Equal(r.Args[2:], rejectReplyAccept()) {
+				continue
+			}
+			want := "127.0.0.0/8"
+			if r.Family == IPv6 {
+				want = "::1/128"
+			}
+			if i := slices.Index(r.Args, "-d"); i < 0 || r.Args[i+1] != want {
+				t.Errorf("closed=%v: lo ACCEPT %q is not limited to %s", closed, r.Render(), want)
+			}
+		}
+	}
+}
+
+// loIdx returns the index of the loopback-destination ACCEPT for a family,
 // or -1; the narrow lo ACCEPT for the metadata REJECT's answer is not it.
 func loIdx(rules []Rule, fam Family) int {
-	blanket := []string{"-A", Chain, "-o", "lo", "-j", "ACCEPT"}
+	want := append([]string{"-A", Chain}, loopbackAccept(fam)...)
 	for i, r := range rules {
-		if r.Family == fam && slices.Equal(r.Args, blanket) {
+		if r.Family == fam && slices.Equal(r.Args, want) {
 			return i
 		}
 	}

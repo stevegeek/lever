@@ -3,8 +3,8 @@
 # scion's scion-claude image (about 5 GB with chromium, gcloud, gcsfuse, Go,
 # kubectl, golangci-lint and bun) under image/lever-claude/Dockerfile, which
 # adds the lever layer on top exactly as it does on scion-claude: Claude Code
-# at its pin, tmux from trixie-backports, the lever binaries, the pre-start
-# hook and /etc/claude-code. So Claude Code is installed once, there, and not
+# at its pin, tmux from trixie-backports, the lever binaries, the tool shell
+# and /etc/claude-code. So Claude Code is installed once, there, and not
 # here.
 #
 # `make lever-image-slim` stages bin/ (sciontool and scion, cross-compiled

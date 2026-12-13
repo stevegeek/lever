@@ -59,11 +59,11 @@ func TestIsSettingsKeysWarning(t *testing.T) {
 func TestSettingsWarningHiddenAndLogged(t *testing.T) {
 	other := "2026/10/02 15:25:35 WARN hub file contains unrecognized keys (these will be ignored) keys=\"[x]\""
 	f := proc.NewFakeRunner()
-	f.Script("scion resume m", proc.Result{
+	f.Script("scion suspend m", proc.Result{
 		Stderr: settingsWarn + "\n" + other + "\nError: failed to start agent\n",
 		Code:   1,
 	})
-	f.Script("scion stop m", proc.Result{Stderr: settingsWarn + "\n"})
+	f.Script("scion delete m", proc.Result{Stderr: settingsWarn + "\n"})
 	f.Script("scion config get --non-interactive default_template", proc.Result{Stdout: "default\n", Stderr: strings.Replace(settingsWarn, "15:25:35", "15:25:36", 1) + "\n"})
 
 	resetWarnSeen()
@@ -71,9 +71,9 @@ func TestSettingsWarningHiddenAndLogged(t *testing.T) {
 	c := New(exitRunner{f}, Options{SettingsWarnLog: func(l string) { logged = append(logged, l) }})
 	ctx := context.Background()
 
-	err := c.Resume(ctx, "m", "")
+	err := c.Suspend(ctx, "m", "")
 	if err == nil {
-		t.Fatal("Resume: want error")
+		t.Fatal("Suspend: want error")
 	}
 	if strings.Contains(err.Error(), "settings file contains") {
 		t.Errorf("error still carries the warning: %q", err)
@@ -83,8 +83,8 @@ func TestSettingsWarningHiddenAndLogged(t *testing.T) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
-	if err := c.Stop(ctx, "m", ""); err != nil {
-		t.Fatalf("Stop: %v", err)
+	if err := c.Delete(ctx, "m", ""); err != nil {
+		t.Fatalf("Delete: %v", err)
 	}
 	if v, err := c.ConfigGetProject(ctx, "", "default_template"); err != nil || v != "default" {
 		t.Fatalf("ConfigGet = %q, %v", v, err)
@@ -107,11 +107,11 @@ func TestSettingsWarningOncePerProcess(t *testing.T) {
 	var logged []string
 	sink := func(l string) { logged = append(logged, l) }
 	f := proc.NewFakeRunner()
-	f.Script("scion stop m", proc.Result{Stdout: "Stopping m", Stderr: settingsWarn + "\nError: boom\n", Code: 1})
+	f.Script("scion suspend m", proc.Result{Stdout: "Suspending m", Stderr: settingsWarn + "\nError: boom\n", Code: 1})
 	for range 2 {
-		err := New(exitRunner{f}, Options{SettingsWarnLog: sink}).Stop(context.Background(), "m", "")
-		if err == nil || strings.Contains(err.Error(), "settings file") || !strings.Contains(err.Error(), "Stopping m") {
-			t.Fatalf("Stop error = %v", err)
+		err := New(exitRunner{f}, Options{SettingsWarnLog: sink}).Suspend(context.Background(), "m", "")
+		if err == nil || strings.Contains(err.Error(), "settings file") || !strings.Contains(err.Error(), "Suspending m") {
+			t.Fatalf("Suspend error = %v", err)
 		}
 	}
 	if len(logged) != 1 {
@@ -122,9 +122,9 @@ func TestSettingsWarningOncePerProcess(t *testing.T) {
 // A client without a sink still hides the warning.
 func TestSettingsWarningHiddenWithoutSink(t *testing.T) {
 	f := proc.NewFakeRunner()
-	f.Script("scion stop m", proc.Result{Stderr: settingsWarn + "\nError: boom\n", Code: 1})
-	err := New(exitRunner{f}, Options{}).Stop(context.Background(), "m", "")
+	f.Script("scion suspend m", proc.Result{Stderr: settingsWarn + "\nError: boom\n", Code: 1})
+	err := New(exitRunner{f}, Options{}).Suspend(context.Background(), "m", "")
 	if err == nil || strings.Contains(err.Error(), "settings file") || !strings.Contains(err.Error(), "boom") {
-		t.Fatalf("Stop error = %v", err)
+		t.Fatalf("Suspend error = %v", err)
 	}
 }

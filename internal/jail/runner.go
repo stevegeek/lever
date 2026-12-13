@@ -46,8 +46,7 @@ type Config struct {
 	// netns keeps each container's 127.0.0.1 private, which is what isolates
 	// one agent's in-container gateway proxy (127.0.0.1:8462) from the others:
 	// under a shared netns any agent could reach another's gateway and act as
-	// it. The hub stays reachable through the guest's pasta mapping of
-	// 169.254.1.2 to the VM loopback (guest.PastaHostAddr).
+	// it.
 	ForceHostNetwork bool
 	// OutputLimit caps each of stdout and stderr of a command whose context
 	// carries no cap of its own (proc.WithOutputLimit); 0 leaves it uncapped.
@@ -172,9 +171,30 @@ func (r *Runner) RunStdin(ctx context.Context, stdin io.Reader, env map[string]s
 }
 
 // AttachArgv builds the host argv to exec an interactive command inside the
-// jail; a TTY handover cannot go through the Runner. inner must carry no hub
-// token: a caller that needs one stages it with StageHubToken and wraps inner
-// in WithHubTokenFromFile, so the host argv stays secret-free.
+// jail; a TTY handover cannot go through the Runner. inner must carry no
+// secret: the host argv is readable by every local user.
 func (r *Runner) AttachArgv(inner []string) []string {
 	return slices.Concat(r.cfg.Prefix, []string{"env"}, r.jailEnv(), inner)
+}
+
+// The controller PAT never rides the host command line: every in-jail
+// command is a host process whose argv any local host user can read with
+// `ps`. Neither prefix binary is relied on to forward the host environment
+// (ssh-backed prefixes do not by default), so the host argv carries only a
+// fixed script, and the token is the first line of the child's stdin, ahead
+// of any payload. A POSIX sh reads a pipe one byte at a time for `read`, so
+// the payload behind it reaches the command untouched.
+
+const hubTokenEnv = "SCION_HUB_TOKEN"
+
+// hubTokenStdinScript: `IFS=` and -r keep the value byte-exact; a missing
+// line is an error, never an empty token.
+const hubTokenStdinScript = `IFS= read -r t || exit 1; export ` + hubTokenEnv + `="$t"; exec "$@"`
+
+// checkHubToken refuses a token the one-line transport could only truncate.
+func checkHubToken(tok string) error {
+	if strings.ContainsAny(tok, "\r\n") {
+		return fmt.Errorf("hub token contains a line break; it cannot be passed to the jail")
+	}
+	return nil
 }

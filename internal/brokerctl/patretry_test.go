@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -156,8 +155,8 @@ func TestPATRetryRunnerAgainstTheFile(t *testing.T) {
 		return scionRefuses(env, in)
 	}
 	sc := HostScionClient(patRetryRunner{r: r, load: controllerPAT(st)}, st, "")
-	if err := sc.Message(context.Background(), agentrt.MsgOpts{To: "agent:worker", Body: "hi", Project: filepath.Join(dir, "proj")}); err != nil {
-		t.Fatalf("message after rotation: %v", err)
+	if err := sc.Suspend(context.Background(), "worker", filepath.Join(dir, "proj")); err != nil {
+		t.Fatalf("suspend after rotation: %v", err)
 	}
 	if got := strings.Join(r.tokens(), ","); got != "old,new" {
 		t.Fatalf("tokens %s", got)

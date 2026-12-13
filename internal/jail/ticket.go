@@ -16,8 +16,8 @@ import (
 // 0700 tmpfs), which only the worker's own container mounts, read-only (see
 // broker.WorkerSpec.TicketDir).
 //
-// As with StageHubToken, the payload rides the child's stdin behind a fixed
-// script, so it never appears on a host argv. The worker name is the one
+// As with the hub token (Runner.argv), the payload rides the child's stdin
+// behind a fixed script, so it never appears on a host argv. The worker name is the one
 // positional, config-validated and re-checked here, never a request value.
 // Both scripts refuse to run without XDG_RUNTIME_DIR rather than fall back
 // to a shared path.

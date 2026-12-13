@@ -737,7 +737,7 @@ func TestRunScionServerEmitsWebFlagsWhenRemoteEnabled(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	j := joinedCalls(f)
-	if want := "server start --web-port 8080 --dev-auth=false --enable-web|"; !strings.Contains(j, want) {
+	if want := "server start --web-port 8080 --dev-auth=false --enable-web --host=127.0.0.1|"; !strings.Contains(j, want) {
 		t.Fatalf("missing scion call %q in: %q", want, j)
 	}
 }
@@ -781,7 +781,7 @@ func TestRunScionServerPointsTheHubAtStagedAssets(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	j := joinedCalls(f)
-	if want := "--enable-web --web-assets-dir=" + layout.WebAssetsDir + "|"; !strings.Contains(j, want) {
+	if want := "--enable-web --web-assets-dir=" + layout.WebAssetsDir + " --host=127.0.0.1|"; !strings.Contains(j, want) {
 		t.Fatalf("missing scion call %q in: %q", want, j)
 	}
 }

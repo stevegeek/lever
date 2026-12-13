@@ -141,7 +141,7 @@ scion:
 backend: lima
 cpus: 4
 memory: ${STACK_MEMORY:-6GiB}
-egress: open
+egress: ${EGRESS:-open}
 tree: workspace
 manager:
   image: $IMAGE
@@ -517,6 +517,38 @@ checkx "the manager lists the worker" 'mgr agent list | grep -q worker'
 checkx "the worker's container carries lever.agent=worker" '[ "$(X ps --filter label=lever.agent=worker --format "{{.Names}}")" = lever--worker ]'
 checkx "PID 1 in it is lever-agent (init)" '[ "$(WK cat /proc/1/comm)" = lever-agent ]'
 checkx "the worker holds no hub token and no scion state" '! WK test -e /home/scion/.scion'
+# The hub's loopback is out of every agent's reach, in both egress postures:
+# from the worker's netns the default gateway, pasta's guest address
+# (169.254.1.2, which podman 5.3+ maps to the guest's own address) and
+# host.containers.internal neither answer on the hub (8080), the runtime
+# broker (9800) nor the guest's sshd (22). curl exit 7 is refused, 28 timed
+# out; anything else means something answered.
+# wgw: the worker netns's default gateway, from /proc/net/route.
+wgw() { WK sh -c 'while read -r i d g r; do [ "$d" = 00000000 ] && { printf "%d.%d.%d.%d\n" $(echo "$g" | sed "s/\(..\)\(..\)\(..\)\(..\)/0x\4 0x\3 0x\2 0x\1/"); break; }; done < /proc/net/route'; }
+# wdial <addr> <port>: curl's exit status dialling addr:port from the worker.
+wdial() { WK sh -c 'curl -sS --max-time 6 -o /dev/null "http://$1:$2/" 2>/dev/null; echo $?' _ "$1" "$2" | tail -1; }
+# hub_unreachable <posture>: the checks above, labelled with the posture.
+hub_unreachable() {
+	local gw a p rc
+	gw=$(wgw)
+	checkx "$1 egress: the worker netns has a default gateway (${gw:-none})" '[ -n "$gw" ]'
+	for a in ${gw:-} 169.254.1.2 host.containers.internal; do
+		for p in 8080 9800 22; do
+			rc=$(wdial "$a" "$p")
+			checkx "$1 egress: $a:$p from the worker is refused or times out (curl $rc)" '[ "$rc" = 7 ] || [ "$rc" = 28 ]'
+		done
+	done
+}
+hub_unreachable open
+# The closed posture is valid here (every agent is api-key); apply rebuilds
+# the egress chain while the worker runs, then the open posture comes back.
+EGRESS=closed write_config "$IMAGE_LINE"
+(cd "$INST" && timeout 900 "$LEVER" apply 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
+check "apply leaves a closed chain (a catch-all DROP)" G sudo iptables -C LEVER_EGRESS -j DROP
+hub_unreachable closed
+write_config "$IMAGE_LINE"
+(cd "$INST" && timeout 900 "$LEVER" apply 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
+check "apply leaves the open chain again (no catch-all DROP)" G sh -c '! sudo iptables -C LEVER_EGRESS -j DROP 2>/dev/null'
 # Names only, never values, read once; HOME must be among them, so a failed read is no pass.
 penv=$(WK sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
 checkx "PID 1's environment is readable (names HOME)" 'printf "%s\n" "$penv" | grep -qx HOME'

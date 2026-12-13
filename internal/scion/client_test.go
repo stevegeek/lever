@@ -107,10 +107,10 @@ func TestDefaultHubEndpointDerivesFromPort(t *testing.T) {
 func TestRunErrorRedactsRuntimeEnvValuesAndTokens(t *testing.T) {
 	const token = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123456789"
 	f := &failingRunner{FakeRunner: proc.NewFakeRunner()}
-	f.Script("scion resume worker", proc.Result{Code: 1, Stderr: "Error: container run failed: podman run -d -e CLAUDE_CODE_OAUTH_TOKEN=" + token +
+	f.Script("scion suspend worker", proc.Result{Code: 1, Stderr: "Error: container run failed: podman run -d -e CLAUDE_CODE_OAUTH_TOKEN=" + token +
 		" -e SCION_AGENT_SLUG=worker --env ANTHROPIC_API_KEY=sk-ant-api03-zzzzzzzzzzzzzzzzzzzz -e=FOO=bar --name w img failed: exit status 125 (output: statfs /run/user/501/lever/tickets/worker: no such file or directory)\nbare " + token + " again\n"})
 	c := New(f, Options{Bin: "scion"})
-	err := c.Resume(context.Background(), "worker", "/lever")
+	err := c.Suspend(context.Background(), "worker", "/lever")
 	if err == nil {
 		t.Fatal("expected an error")
 	}

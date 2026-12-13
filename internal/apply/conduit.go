@@ -13,15 +13,14 @@ import (
 const AgentGatewayPort = 8462
 
 // ConduitPolicy is the conduit restriction lever starts the hub with on a
-// scion that has the controls: SSH off unless the operator opted into
-// `lever ssh`, lever's own listeners in the agent and ssh.deny_ports denied to
-// every tunnel and forward, and no SSH socket forwarding (tmux and podman
-// sockets included). It restricts forwarding only: an SSH shell is the agent's
-// own user and reaches anything the agent can.
+// scion that has the controls: SSH off (`lever ssh` is gone, stage 3),
+// lever's own listener in the agent denied to every tunnel and forward, and
+// no SSH socket forwarding. The hub holds no agent record from stage 3, so
+// conduit reaches no agent either way.
 func ConduitPolicy(app *config.App) conduit.Policy {
 	return conduit.Policy{
-		DisableSSH:                 !app.SSHEnabled(),
-		DenyPorts:                  append([]int{AgentGatewayPort}, app.SSH.DenyPorts...),
+		DisableSSH:                 true,
+		DenyPorts:                  []int{AgentGatewayPort},
 		DisableSSHSocketForwarding: true,
 	}.Normalized()
 }

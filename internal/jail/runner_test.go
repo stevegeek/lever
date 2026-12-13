@@ -185,10 +185,10 @@ func TestScionClientErrorAtTheOutputLimitIsShort(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := scion.New(jr, scion.Options{})
-	err := c.Stop(ctx, "w", "")
+	err := c.Suspend(ctx, "w", "")
 	if err == nil || !errors.Is(err, proc.ErrOutputLimit) || !strings.Contains(err.Error(), "65536-byte limit") ||
 		strings.Contains(err.Error(), "[{}]") || len(err.Error()) > 1000 {
-		t.Fatalf("Stop = %d bytes: %.300q", len(fmt.Sprint(err)), fmt.Sprint(err))
+		t.Fatalf("Suspend = %d bytes: %.300q", len(fmt.Sprint(err)), fmt.Sprint(err))
 	}
 	_, err = c.List(ctx, "")
 	if !errors.Is(err, agentrt.ErrAgentListTooLarge) || !errors.Is(err, proc.ErrOutputLimit) ||

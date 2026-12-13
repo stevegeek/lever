@@ -14,8 +14,9 @@ import (
 )
 
 // seedPreRecordTokens adds tokens an older lever minted as the migrated
-// controller before it kept records: two PATs, an interrupted `lever ssh`
-// one long expired, and one still in its life (a session starting now).
+// controller before it kept records: two PATs and two `lever ssh` ones, one
+// long expired and one still in its life (lever ssh is gone, so both are
+// revoked).
 // Another user's token is never the controller's to list.
 func seedPreRecordTokens(e *hiEnv) {
 	h := e.hub
@@ -23,8 +24,8 @@ func seedPreRecordTokens(e *hiEnv) {
 	h.tokens = append(h.tokens,
 		&hiToken{ID: "tok-pre-ctl", Owner: devUserID, Name: "lever-controller", ProjectID: "proj-1", Secret: "scion_pat_prectl000000x-0123456789", Expires: e.now.Add(200 * 24 * time.Hour)},
 		&hiToken{ID: "tok-pre-remote", Owner: devUserID, Name: "lever-remote", ProjectID: "proj-1", Secret: "scion_pat_prerem000000x-0123456789", Expires: e.now.Add(200 * 24 * time.Hour)},
-		&hiToken{ID: "tok-ssh-old", Owner: devUserID, Name: sshTokenName, ProjectID: "proj-1", Secret: "scion_pat_sshold000000x-0123456789", Expires: e.now.Add(-24 * time.Hour)},
-		&hiToken{ID: "tok-ssh-new", Owner: devUserID, Name: sshTokenName, ProjectID: "proj-1", Secret: "scion_pat_sshnew000000x-0123456789", Expires: time.Now().Add(100 * 365 * 24 * time.Hour)},
+		&hiToken{ID: "tok-ssh-old", Owner: devUserID, Name: "lever-ssh", ProjectID: "proj-1", Secret: "scion_pat_sshold000000x-0123456789", Expires: e.now.Add(-24 * time.Hour)},
+		&hiToken{ID: "tok-ssh-new", Owner: devUserID, Name: "lever-ssh", ProjectID: "proj-1", Secret: "scion_pat_sshnew000000x-0123456789", Expires: time.Now().Add(100 * 365 * 24 * time.Hour)},
 		&hiToken{ID: "tok-eve", Owner: other.ID, Name: "mine", Secret: "scion_pat_eve000000000x-0123456789", Expires: e.now.Add(24 * time.Hour)},
 	)
 }
@@ -52,7 +53,7 @@ func TestHubIdentityRevokesUnrecordedTokens(t *testing.T) {
 	seedPreRecordTokens(d.hiEnv)
 
 	d.mustRun()
-	if got := strings.Join(hiRevoked(d.hub), ","); got != "tok-pre-ctl,tok-pre-remote,tok-ssh-old" {
+	if got := strings.Join(hiRevoked(d.hub), ","); got != "tok-pre-ctl,tok-pre-remote,tok-ssh-new,tok-ssh-old" {
 		t.Fatalf("revoked %s", got)
 	}
 	if !d.diskPATIs(d.st.LoadControllerPAT, "tok-old") {
@@ -79,9 +80,9 @@ func TestHubIdentityRevokesTokensLeftByAnEarlierMigration(t *testing.T) {
 	d.seedMigrated("scion@localhost", false)
 	d.mustRun()
 	seedPreRecordTokens(d.hiEnv)
-	hiWantRow(t, checkHubIdentities(ctx, d.auth()), false, "tok-pre-ctl (lever-controller)", "tok-pre-remote (lever-remote)", "tok-ssh-old")
+	hiWantRow(t, checkHubIdentities(ctx, d.auth()), false, "tok-pre-ctl (lever-controller)", "tok-pre-remote (lever-remote)", "tok-ssh-new", "tok-ssh-old")
 	d.mustRun()
-	if got := strings.Join(hiRevoked(d.hub), ","); got != "tok-pre-ctl,tok-pre-remote,tok-ssh-old" {
+	if got := strings.Join(hiRevoked(d.hub), ","); got != "tok-pre-ctl,tok-pre-remote,tok-ssh-new,tok-ssh-old" {
 		t.Fatalf("revoked %s", got)
 	}
 	hiWantRow(t, checkHubIdentities(ctx, d.auth()), true, "migrated mode")
@@ -169,8 +170,9 @@ func TestRevokeUnrecordedTokensFailsClosed(t *testing.T) {
 }
 
 // TestLeverTokensUnrecorded is the sorting on its own: recorded ids, held
-// secrets, revoked tokens and a live `lever ssh` token are lever's or
-// harmless; a token without a usable prefix is unknown, never revoked.
+// secrets and revoked tokens are lever's or harmless, and an unrecorded
+// `lever ssh` token is revoked live or not (lever ssh is gone); a token
+// without a usable prefix is unknown, never revoked.
 func TestLeverTokensUnrecorded(t *testing.T) {
 	now := time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)
 	k := leverTokens{ids: map[string]bool{"rec": true}, controller: "scion_pat_held11112222333344445555", secrets: []string{"scion_pat_held11112222333344445555"}}
@@ -178,15 +180,15 @@ func TestLeverTokensUnrecorded(t *testing.T) {
 		{ID: "rec", Name: "lever-controller", Prefix: "scion_pat_aaaaaaaaaaaa"},
 		{ID: "held", Name: "lever-controller", Prefix: "scion_pat_held11112222"},
 		{ID: "gone", Name: "lever-controller", Prefix: "scion_pat_bbbbbbbbbbbb", Revoked: true},
-		{ID: "ssh-live", Name: sshTokenName, Prefix: "scion_pat_cccccccccccc", ExpiresAt: now.Add(time.Hour)},
-		{ID: "ssh-dead", Name: sshTokenName, Prefix: "scion_pat_dddddddddddd", ExpiresAt: now.Add(-time.Hour)},
+		{ID: "ssh-live", Name: "lever-ssh", Prefix: "scion_pat_cccccccccccc", ExpiresAt: now.Add(time.Hour)},
+		{ID: "ssh-dead", Name: "lever-ssh", Prefix: "scion_pat_dddddddddddd", ExpiresAt: now.Add(-time.Hour)},
 		{ID: "bare", Name: "lever-remote", Prefix: "scion_pat_"},
 		{ID: "none", Name: "x"},
 		{ID: "odd", Name: "x", Prefix: "other_eeeeeeeeeeee"},
 		{ID: "short", Name: "x", Prefix: "scion_pat_A"},
 		{ID: "old", Name: "lever-remote", Prefix: "scion_pat_ffffffffffff"},
 	}
-	revoke, unknown := k.unrecorded(toks, now)
+	revoke, unknown := k.unrecorded(toks)
 	ids := func(ts []hubapi.Token) string {
 		var out []string
 		for _, t := range ts {
@@ -194,7 +196,7 @@ func TestLeverTokensUnrecorded(t *testing.T) {
 		}
 		return strings.Join(out, ",")
 	}
-	if got := ids(revoke); got != "ssh-dead,old" {
+	if got := ids(revoke); got != "ssh-live,ssh-dead,old" {
 		t.Fatalf("revoke = %s", got)
 	}
 	if got := ids(unknown); got != "bare,none,odd,short" {

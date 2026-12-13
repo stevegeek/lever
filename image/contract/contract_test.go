@@ -75,7 +75,7 @@ func TestInImageCoversLever(t *testing.T) {
 	}
 }
 
-// What the lever layer bakes in (its binaries, the hook, its ENV lines) is
+// What the lever layer bakes in (its binaries, the tool shell, its ENV lines) is
 // what in-image.sh checks for, so a change to the Dockerfile that the
 // contract does not follow fails here rather than in a built image.
 func TestInImageCoversLeverLayer(t *testing.T) {
@@ -108,6 +108,24 @@ func TestInImageCoversLeverLayer(t *testing.T) {
 	}
 	if copies < 4 || envs < 4 {
 		t.Fatalf("parsed %d COPY and %d ENV lines from the Dockerfile; the parser no longer matches it", copies, envs)
+	}
+}
+
+// lever-agent init boots every agent, the manager included (stage 3): the
+// lever layer installs no scion hook, and the contract fails an image that
+// still holds lever's old one.
+func TestNoScionHook(t *testing.T) {
+	df := read(t, filepath.Join("..", "lever-claude", "Dockerfile"))
+	if strings.Contains(df, "/etc/scion/hooks") || strings.Contains(df, "scionhook/pre-start") {
+		t.Error("the lever layer installs a scion hook")
+	}
+	script := read(t, "in-image.sh")
+	if !strings.Contains(script, `if [ -e /etc/scion/hooks/pre-start.d/10-lever-agent-boot ]; then
+  fail `) {
+		t.Error("in-image.sh does not fail an image holding lever's old pre-start hook")
+	}
+	if !strings.Contains(script, "for v in init harness; do") {
+		t.Error("in-image.sh does not check the lever-agent init verb")
 	}
 }
 
@@ -198,6 +216,10 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "contract: "+img+" passes") {
 		t.Fatalf("a good image: exit %d\n%s", code, out)
 	}
+	// lever never runs the image's entrypoint, so any one passes.
+	if out, code := run(t, img, map[string]string{"FAKE_ENTRYPOINT": `["bash"]`}); code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("another entrypoint: exit %d\n%s", code, out)
+	}
 	args := read(t, filepath.Join(dir, "run-args"))
 	for _, w := range []string{"--rm\n", "--network\nnone\n", "--entrypoint\n/bin/sh\n", img + "\n-s\n--\narm64\n2.1.296\n3.6b-1~bpo13+1\n2.47.0\n"} {
 		if !strings.Contains(args, w) {
@@ -214,7 +236,6 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 		img  string
 		want string
 	}{
-		{"entrypoint", map[string]string{"FAKE_ENTRYPOINT": `["bash"]`}, img, "FAIL  entrypoint"},
 		{"user", map[string]string{"FAKE_USER": "root"}, img, "FAIL  image user"},
 		{"arch", map[string]string{"FAKE_ARCH": "amd64"}, img, "FAIL  architecture"},
 		{"no claude label", map[string]string{"FAKE_CLAUDE": ""}, img, "FAIL  no claude_code_version"},

@@ -95,14 +95,14 @@ func TestEnsureRuntimesArgv(t *testing.T) {
 				}
 			}
 
-			// call 4: user stages the pasta host-loopback mapping (per-agent netns).
+			// call 4: user stages the pasta drop-in (per-agent netns).
 			fifth := f.Calls[4]
 			if fifth.Name != shape.userPrefix[0] {
 				t.Fatalf("call 4 should be user-prefixed, got %+v", fifth)
 			}
 			fifthScript := fifth.Args[len(fifth.Args)-1]
 			if !strings.Contains(fifthScript, "containers.conf.d") || !strings.Contains(fifthScript, "map-host-loopback") {
-				t.Errorf("call 4 script missing pasta host-loopback mapping: %q", fifthScript)
+				t.Errorf("call 4 script is not the pasta drop-in: %q", fifthScript)
 			}
 
 			// call 5: user blocks pulls from lever's agent image registry name.

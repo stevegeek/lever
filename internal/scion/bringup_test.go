@@ -34,26 +34,6 @@ func serverStartCall(t *testing.T, f *proc.FakeRunner) proc.Call {
 	return f.Calls[i]
 }
 
-func TestEnvSetArgvAndProjectScope(t *testing.T) {
-	f, c := okScion()
-	if err := c.EnvSet(context.Background(), "/jail/work", "LEVER_LLM_AUTH", "api-key"); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.Calls) != 1 {
-		t.Fatalf("want 1 call, got %d", len(f.Calls))
-	}
-	got := strings.Join(f.Calls[0].Args, " ")
-	// --always is required: an as_needed var no harness declares is never
-	// projected into the container.
-	if got != "hub env set --project --always --non-interactive LEVER_LLM_AUTH=api-key" {
-		t.Errorf("args = %q", got)
-	}
-	// Bare --project infers the project from the working directory.
-	if f.Calls[0].Dir != "/jail/work" {
-		t.Errorf("cwd = %q, want /jail/work (project scope)", f.Calls[0].Dir)
-	}
-}
-
 // TestSecretSetIsAlwaysInjected pins the two properties a Hub secret needs to
 // reach the agent intact: an explicit injection mode, and a plaintext value.
 func TestSecretSetIsAlwaysInjected(t *testing.T) {
@@ -127,7 +107,7 @@ func TestServerStartArgvWithPort(t *testing.T) {
 		t.Fatal("expected at least one call")
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	if got != "server start --web-port 41000 --dev-auth=false" {
+	if got != "server start --web-port 41000 --dev-auth=false --host=127.0.0.1" {
 		t.Errorf("args = %q", got)
 	}
 }
@@ -141,7 +121,7 @@ func TestServerStartArgvWithoutPort(t *testing.T) {
 		t.Fatal("expected at least one call")
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	if got != "server start --dev-auth=true" {
+	if got != "server start --dev-auth=true --host=127.0.0.1" {
 		t.Errorf("args = %q", got)
 	}
 }
@@ -158,7 +138,7 @@ func TestServerStartEmitsEnableWebOnly(t *testing.T) {
 		t.Fatal("expected at least one call")
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	want := "server start --web-port 8080 --dev-auth=false --enable-web"
+	want := "server start --web-port 8080 --dev-auth=false --enable-web --host=127.0.0.1"
 	if got != want {
 		t.Errorf("args = %q, want %q", got, want)
 	}
@@ -173,7 +153,7 @@ func TestServerStartEmitsWebAssetsDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	want := "server start --web-port 8080 --dev-auth=false --enable-web --web-assets-dir=/usr/local/share/scion/web"
+	want := "server start --web-port 8080 --dev-auth=false --enable-web --web-assets-dir=/usr/local/share/scion/web --host=127.0.0.1"
 	if got != want {
 		t.Errorf("args = %q, want %q", got, want)
 	}
@@ -481,53 +461,6 @@ func assertPredicate(t *testing.T, name string, pred func(error) bool, accept []
 	}
 }
 
-func TestIsBrokerUnavailable(t *testing.T) {
-	assertPredicate(t, "IsBrokerUnavailable", IsBrokerUnavailable,
-		[]string{
-			"no_runtime_broker",
-			"start-manager: No runtime brokers available",
-			"resume: no runtime broker available",
-			"context deadline exceeded from the Hub during start-manager",
-		},
-		[]error{nil, errors.New("agent 'x' is not running"), errors.New("permission denied")})
-}
-
-func TestIsAgentAbsent(t *testing.T) {
-	assertPredicate(t, "IsAgentAbsent", IsAgentAbsent,
-		[]string{
-			"Hub is not responding",
-			"dial tcp 127.0.0.1:8080: connect: Connection Refused",
-			"hub: Project Not Found (404)",
-			"no git origin remote found",
-		},
-		[]error{nil, errors.New("No runtime brokers available"), errors.New("timeout")})
-}
-
-func TestIsRefusedByHub(t *testing.T) {
-	for _, s := range []string{
-		`failed to start agent via Hub: conflict: agent "m" already exists in this project (status: 409)`,
-		`failed to suspend agent via Hub: forbidden: Insufficient permissions (status: 403)`,
-		`Missing required scope: agent:lifecycle`,
-	} {
-		if !IsRefusedByHub(errors.New(s)) {
-			t.Errorf("IsRefusedByHub(%q) = false", s)
-		}
-	}
-	for _, s := range []string{
-		`conflict: Agent name is already in use by a stopped container. Please delete the existing agent or choose a different name. (status: 409)`,
-		`Failed to resume agent: container state corrupt`,
-		`authentication failed, login to hub`,
-		`cannot resume agent 'm': agent does not exist`,
-	} {
-		if IsRefusedByHub(errors.New(s)) {
-			t.Errorf("IsRefusedByHub(%q) = true; it must still take the recovery path", s)
-		}
-	}
-	if IsRefusedByHub(nil) {
-		t.Error("IsRefusedByHub(nil) = true")
-	}
-}
-
 // TestErrSummary: the cause line survives; the settings warnings and the
 // usage dump do not; the result is one bounded line.
 func TestErrSummary(t *testing.T) {
@@ -605,88 +538,5 @@ func TestServerStartToleratesScionReadinessGiveUp(t *testing.T) {
 				t.Fatalf("a failed start reads as already running: %v", err)
 			}
 		})
-	}
-}
-
-// The hub-down answer of every agent verb on b41cd6fe, verbatim, still reads
-// as absent.
-func TestIsAgentAbsentMatchesTheNewPinsHubDownWording(t *testing.T) {
-	err := errors.New("scion list --format json -g /lever --non-interactive: Error: hub at http://127.0.0.1:8080 is not responding: " +
-		"request failed: Get \"http://127.0.0.1:8080/healthz\": dial tcp 127.0.0.1:8080: connect: connection refused\n" +
-		"Check the hub with 'scion hub status'.")
-	if !IsAgentAbsent(err) {
-		t.Fatalf("IsAgentAbsent(%q) = false", err)
-	}
-}
-
-func TestIsExistsResumable(t *testing.T) {
-	refusal := `failed to start agent via Hub: agent_exists_resumable: agent "m" already exists (phase: stopped); run 'scion resume m' to resume it, delete it, or use another name (status: 409)`
-	if !IsExistsResumable(errors.New(refusal)) {
-		t.Fatal("the hub's 409 agent_exists_resumable is not recognised")
-	}
-	if !IsExistsResumable(errors.New(strings.Replace(refusal, "(status: 409)", "(status: 409, request: abc)", 1))) {
-		t.Fatal("a refusal with a request id is not recognised")
-	}
-	// The same text also matches AlreadyRunning, which is why callers check
-	// this first.
-	if !AlreadyRunning(errors.New(refusal)) {
-		t.Fatal("AlreadyRunning no longer matches the refusal; the check order is moot")
-	}
-	for _, s := range []string{
-		`failed to start agent via Hub: conflict: agent "m" already exists in this project (status: 409)`,
-		`agent_exists_resumable: agent "m" already exists (status: 409)`,
-		`failed to start agent via Hub: agent_exists_resumable: agent "m" already exists (status: 500)`,
-		"",
-	} {
-		if IsExistsResumable(errors.New(s)) {
-			t.Errorf("IsExistsResumable(%q) = true", s)
-		}
-	}
-	if IsExistsResumable(nil) {
-		t.Error("nil")
-	}
-}
-
-// The hub's phase refusals of a resume (scion a13b247a), exactly as it words
-// them, on the line that carries the 409.
-func TestIsResumeTransitional(t *testing.T) {
-	for _, s := range []string{
-		"\nError: failed to start agent via Hub: conflict: agent \"m\" is currently stopping; wait for it to finish stopping and retry 'scion resume m' (status: 409)\n\n",
-		"Error: conflict: agent \"m\" is currently starting; wait for the transition to complete before resuming (status: 409)",
-		"Error: conflict: agent \"m\" is currently cloning; wait for the transition to complete before resuming (status: 409, request: r1)",
-		"Error: conflict: agent \"m\" is in the error phase and cannot be resumed without --force; inspect its logs or run 'scion resume --force m' to recover (status: 409)",
-		"WARN something\nError: CONFLICT: AGENT \"M\" IS CURRENTLY STOPPING; WAIT FOR IT TO FINISH STOPPING AND RETRY (STATUS: 409)",
-	} {
-		if !resumeRefusedForPhase(s) {
-			t.Errorf("resumeRefusedForPhase(%q) = false", s)
-		}
-	}
-	for _, s := range []string{
-		// The phrase without a 409 on scion's error line: an agent can put
-		// text into scion's output, but not the hub's status.
-		`Error: agent "m" is currently stopping; wait for it to finish stopping`,
-		"Error: agent \"m\" is currently stopping; wait for it to finish stopping\nother: x (status: 409)",
-		`Error: conflict: agent "m" already exists in this project (status: 409)`,
-		`Error: conflict: agent "m" is already running; --force only applies to agents in the error phase (status: 409)`,
-		`Error: internal: agent "m" is currently stopping; wait for it to finish stopping (status: 500)`,
-		// Not on scion's error line, or not on the last one.
-		`conflict: agent "m" is currently stopping; wait for it to finish stopping (status: 409)`,
-		"Warning: conflict: agent \"m\" is currently stopping; wait for it to finish stopping (status: 409)\nError: boom",
-		"Error: conflict: agent \"m\" is currently stopping; wait for it to finish stopping (status: 409)\nError: boom",
-	} {
-		if resumeRefusedForPhase(s) {
-			t.Errorf("resumeRefusedForPhase(%q) = true", s)
-		}
-	}
-	// The marker, not the text, decides: an error that only reads like one
-	// is not one.
-	if IsResumeTransitional(errors.New(`conflict: agent "m" is currently stopping; wait for it to finish stopping (status: 409)`)) {
-		t.Error("IsResumeTransitional matched text")
-	}
-	if !IsResumeTransitional(fmt.Errorf("resume m: %w", ErrResumeTransitional)) || !IsRefusedByHub(fmt.Errorf("resume m: %w", ErrResumeTransitional)) {
-		t.Error("IsResumeTransitional missed the marker")
-	}
-	if IsResumeTransitional(nil) {
-		t.Error("IsResumeTransitional(nil) = true")
 	}
 }

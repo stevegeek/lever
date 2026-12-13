@@ -56,7 +56,7 @@ func TestAPIRequestRidesTheSession(t *testing.T) {
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1"}, {http.MethodGet, "/api/v1/agents"},
-		{http.MethodPost, "/api/v1/agents/x/start"}, {http.MethodGet, "/api/v1/agents/x/pty"},
+		{http.MethodPost, "/api/v1/projects/p1/settings"}, {http.MethodGet, "/api/v1/agents/x"},
 	} {
 		req := proxyRequest(tc.method, tc.path, strings.NewReader(""))
 		req.Header.Set("Tailscale-User-Login", "op@example.test")
@@ -215,7 +215,7 @@ func TestOnlyBodilessMethodsAreRetried(t *testing.T) {
 	}
 	sess := &stubSession{cookie: "sess-value"}
 	h := NewHandler(Config{Target: mustURL(t, hub.URL), ServeHost: "mac.ts.net", Session: sess})
-	for _, path := range []string{"/upload", "/api/v1/agents/x/start"} {
+	for _, path := range []string{"/upload", "/api/v1/projects/p1/settings"} {
 		rw := httptest.NewRecorder()
 		h.ServeHTTP(rw, proxyRequest(http.MethodPost, path, strings.NewReader("body")))
 		if rw.Code != http.StatusUnauthorized {

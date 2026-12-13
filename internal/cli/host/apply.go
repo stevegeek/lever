@@ -1382,7 +1382,8 @@ func (w *applyWiring) assertHub(sign func() (string, error)) *hubapi.Client {
 	return &hubapi.Client{T: &hubapi.AssertCurl{Runner: w.jr, BaseURL: scion.DefaultHubEndpoint, Sign: sign}}
 }
 
-// ensureHubIdentity runs the hub-identity step (hubIdentity.run).
+// ensureHubIdentity runs the hub-identity step (hubIdentity.run), then
+// removes the old model credentials from the hub once (removeOldHubSecrets).
 func (w *applyWiring) ensureHubIdentity(ctx context.Context) error {
 	h := &hubIdentity{
 		app: w.app, st: w.state, jr: w.jr, sc: w.sc,
@@ -1402,7 +1403,11 @@ func (w *applyWiring) ensureHubIdentity(ctx context.Context) error {
 		log:        w.log,
 		warn:       func(format string, args ...any) { w.log("lever: warning: "+format, args...) },
 	}
-	return h.run(ctx)
+	if err := h.run(ctx); err != nil {
+		return err
+	}
+	removeOldHubSecrets(ctx, h.ctl, w.state, h.warn)
+	return nil
 }
 
 // pinExperimentsBeforeRestart pins scion's experiments on the hub the

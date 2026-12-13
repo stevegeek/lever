@@ -65,20 +65,20 @@ if [ "$pw_home" = /home/scion ]; then ok "scion's home is /home/scion"; else fai
 if [ -n "$pw_shell" ] && [ -x "$pw_shell" ]; then ok "scion's login shell $pw_shell exists"; else fail "scion's login shell '$pw_shell' is not executable (tmux's shell window)"; fi
 if [ "${HOME:-}" = /home/scion ]; then ok "HOME=/home/scion"; else fail "HOME is '${HOME:-}', want /home/scion"; fi
 if [ "$(owner /home/scion)" = 1000:1000 ] && [ -w /home/scion ]; then
-  ok "/home/scion is scion's and writable (sciontool pre-flight, the boot hook under rootless podman)"
+  ok "/home/scion is scion's and writable (lever-agent init provisions the home under rootless podman)"
 else
-  fail "/home/scion is $(owner /home/scion), not scion's and writable: the boot hook fails under rootless podman"
+  fail "/home/scion is $(owner /home/scion), not scion's and writable: lever-agent init cannot provision it under rootless podman"
 fi
 if [ -d /home/scion/.scion ]; then ok "/home/scion/.scion exists"; else fail "/home/scion/.scion missing (scion base layout)"; fi
 if [ -d /workspace ] && [ "$(owner /workspace)" = 1000:1000 ]; then ok "/workspace is scion's"; else fail "/workspace missing or not scion's (the agent's work tree mount point)"; fi
 if [ -d /tmp ] && [ -w /tmp ] && [ -k /tmp ]; then ok "/tmp is writable and sticky (the claude-ready marker)"; else fail "/tmp is not a writable sticky dir: the claude-ready marker cannot be written"; fi
 
-echo "--- scion runtime (sciontool init, the claude harness provisioner)"
-need_elf "$(command -v sciontool 2>/dev/null || echo /usr/local/bin/sciontool)" "scion: the image entrypoint, sciontool init"
+echo "--- the scion base layer (no agent runs sciontool or scion from stage 3; they go with the base)"
+need_elf "$(command -v sciontool 2>/dev/null || echo /usr/local/bin/sciontool)" "the scion base layer (lever never runs the image entrypoint)"
 if sciontool version >/dev/null 2>&1; then ok "sciontool version: $(sciontool version 2>/dev/null | head -n 1)"; else fail "sciontool version failed"; fi
-need_elf "$(command -v scion 2>/dev/null || echo /usr/local/bin/scion)" "agents: scion message"
+need_elf "$(command -v scion 2>/dev/null || echo /usr/local/bin/scion)" "the scion base layer (agents message through lever)"
 if scion version >/dev/null 2>&1; then ok "scion version: $(scion version 2>/dev/null | head -n 1)"; else fail "scion version failed"; fi
-need_cmd tmux "scion: the harness runs in a tmux session; lever's probes list its panes"
+need_cmd tmux "lever-agent init runs the harness in a tmux session; lever's probes list its panes"
 tmux_want="tmux ${tmux_label%%-*}"
 if [ -z "$tmux_label" ]; then
   fail "no tmux_version label: the lever layer (image/lever-claude/Dockerfile) did not install the pinned tmux"
@@ -87,16 +87,16 @@ elif [ "$(tmux -V 2>/dev/null)" = "$tmux_want" ]; then
 else
   fail "tmux -V is '$(tmux -V 2>/dev/null)', the tmux_version label says '$tmux_want'"
 fi
-need_cmd python3 "scion: the claude harness provisioner (provision.py)"
-if python3 -c 'import argparse, json, os, subprocess, sys, tempfile, typing' 2>/dev/null; then ok "python3 runs with the stdlib modules provision.py imports"; else fail "python3 cannot import the stdlib modules provision.py needs"; fi
-for c in usermod groupmod sed; do need_cmd "$c" "sciontool init: remapping the scion user"; done
-need_cmd bash "scion: the image's default command"
-need_cmd sh "scion: sh -c around tmux and the harness; lever's probe scripts"
-need_cmd git "the agent's work in /workspace, sciontool's workspace setup"
+need_cmd python3 "the scion base layer (lever-agent init provisions the harness itself)"
+if python3 -c 'import argparse, json, os, subprocess, sys, tempfile, typing' 2>/dev/null; then ok "python3 runs with the stdlib modules scion's provision.py imports"; else fail "python3 cannot import the stdlib modules scion's provision.py imports"; fi
+for c in usermod groupmod sed; do need_cmd "$c" "the scion base layer (sciontool init's user remap; podman's keep-id userns maps the user for lever)"; done
+need_cmd bash "the agent user's shell; the image's default command"
+need_cmd sh "sh -c around tmux and the harness; lever's probe scripts"
+need_cmd git "the agent's work in /workspace"
 git_have=$(git --version 2>/dev/null | awk '{print $3}')
 if [ -n "$git_have" ] && ver_ge "$git_have" "$git_min"; then ok "git $git_have >= $git_min"; else fail "git '${git_have:-none}' < $git_min (the floor of the scion commit checked against)"; fi
 if git --version 2>&1 >/dev/null | grep -q .; then fail "git writes to stderr on --version"; else ok "git writes nothing to stderr"; fi
-need_cmd pgrep "sciontool doctor"
+need_cmd pgrep "the scion base layer (sciontool doctor)"
 found_ti=
 for d in /usr/share/terminfo /lib/terminfo /usr/lib/terminfo /etc/terminfo; do
   [ -e "$d/x/xterm-256color" ] && found_ti=$d
@@ -105,17 +105,17 @@ if [ -n "$found_ti" ]; then ok "xterm-256color terminfo ($found_ti) for scion's 
 if [ -f /usr/share/zoneinfo/UTC ]; then ok "tzdata (/usr/share/zoneinfo)"; else fail "no /usr/share/zoneinfo: a configured TZ silently becomes UTC"; fi
 if [ -s /etc/ssl/certs/ca-certificates.crt ]; then ok "CA bundle"; else fail "no /etc/ssl/certs/ca-certificates.crt: TLS from git and other tools fails"; fi
 
-echo "--- lever (the in-jail binaries, the boot hook, Claude Code's settings)"
+echo "--- lever (the in-jail binaries, no scion hook, Claude Code's settings)"
 for b in lever-agent lever-manager lever-tool-db; do
   need_elf "/usr/local/bin/$b" "lever"
 done
-hook=/etc/scion/hooks/pre-start.d/10-lever-agent-boot
-if [ -f "$hook" ] && [ -x "$hook" ] && [ "$(owner "$hook")" = 0:0 ] && [ ! -w "$hook" ]; then
-  ok "$hook (root's, executable, not writable by the agent)"
+# lever-agent init boots every agent (checked below); no scion pre-start
+# hook may be left to run lever-agent boot a second way.
+if [ -e /etc/scion/hooks/pre-start.d/10-lever-agent-boot ]; then
+  fail "a scion pre-start hook is installed: lever-agent init boots every agent, and no hook may"
 else
-  fail "$hook missing, not executable, or not root's: the agent never enrols"
+  ok "no scion pre-start hook (lever-agent init boots every agent)"
 fi
-if grep -q 'lever-agent boot' "$hook" 2>/dev/null; then ok "the hook runs lever-agent boot"; else fail "the hook does not run lever-agent boot"; fi
 ts=/usr/local/libexec/lever-toolshell
 if [ -f "$ts" ] && [ -x "$ts" ] && [ "$(owner "$ts")" = 0:0 ] && [ ! -w "$ts" ] && [ "$("$ts" "echo 'tool shell ok'" 2>/dev/null)" = "tool shell ok" ]; then
   ok "$ts (root's, runs a command: Claude Code's shell prefix, T0312)"
@@ -128,7 +128,7 @@ else
   fail "/etc/claude-code missing or not writable by scion: boot cannot write the managed settings"
 fi
 need_cmd node "Claude Code's npm install and node-based MCP servers"
-need_cmd claude "scion: the harness command"
+need_cmd claude "lever-agent init: the harness command"
 claude_bin=$(command -v claude 2>/dev/null)
 claude_real=$(readlink -f "$claude_bin" 2>/dev/null)
 claude_pkg=

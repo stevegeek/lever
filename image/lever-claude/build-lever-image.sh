@@ -68,7 +68,7 @@ for t in "${TARGETS[@]}"; do TAG_ARGS+=(-t "${t}"); done
 
 for d in bin scionhook; do
   [ -d "${CTX}/${d}" ] || {
-    echo "build context ${CTX}/${d} is missing — run \`make lever-image\` (it stages the binaries + hook)." >&2
+    echo "build context ${CTX}/${d} is missing — run \`make lever-image\` (it stages the binaries and the tool shell)." >&2
     exit 1
   }
 done
@@ -128,8 +128,8 @@ EOF
 }
 
 # docker build does not check the ELF arch of the COPYed binaries, so a
-# base/binary mismatch would only die at boot with `exec format error` on the
-# pre-start hook. Verify the base's real architecture in case the tag lies.
+# base/binary mismatch would only die at boot with `exec format error` on
+# lever-agent init. Verify the base's real architecture in case the tag lies.
 BASE_ARCH="$(docker image inspect "${BASE}" --format '{{.Architecture}}' 2>/dev/null || true)"
 if [ -n "${BASE_ARCH}" ] && [ "${BASE_ARCH}" != "${ARCH}" ]; then
   cat >&2 <<EOF

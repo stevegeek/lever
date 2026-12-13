@@ -187,6 +187,18 @@ You may message an agent or a person only if you share a room with them.
 `lever-manager msg recipients` lists the agents, and the `contacts` tool
 lists the people. `scion message` to a person reaches no one; never use it.
 
+## Reporting your status
+
+Tell lever what you are doing with the `report_status` tool
+(lever-capability MCP server). Call it with `status`: `ask_user` when you
+wait for the operator, `blocked` when you wait for something else (a worker,
+an answer you asked for), `idle` when you have nothing to do. `message` is
+optional: one short line, at most 1024 bytes. Status is a hint and grants
+nothing. Call it when your status changes, not as a heartbeat; reports are
+limited to 60 a minute.
+
+`scion` and `sciontool` in your image reach nothing: never use them.
+
 ## Dispatching workers
 
 Workers are sibling jailed agents, declared by the operator in the instance

@@ -352,9 +352,6 @@ func (a *App) Validate() error {
 	if err := a.validateBrokerLimits(); err != nil {
 		return err
 	}
-	if !a.Scion.Telemetry.valid() {
-		return fmt.Errorf("config: scion.telemetry %q must be one of off|scion-default (or unset = off)", a.Scion.Telemetry)
-	}
 	if err := validateDisk(a.Disk); err != nil {
 		return err
 	}
@@ -477,15 +474,6 @@ func (a *App) Validate() error {
 	}
 	if err := a.validateRemote(); err != nil {
 		return err
-	}
-	return a.validateSSH()
-}
-
-func (a *App) validateSSH() error {
-	for _, p := range a.SSH.DenyPorts {
-		if p < 1 || p > 65535 {
-			return fmt.Errorf("config: ssh.deny_ports: port %d is outside 1-65535", p)
-		}
 	}
 	return nil
 }

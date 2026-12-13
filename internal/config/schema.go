@@ -331,31 +331,6 @@ type ScionConfig struct {
 	// authority the jail model exists to withhold. Naming any role on a scion
 	// with no --role flag is a hard error, never a silent downgrade.
 	AgentRole string `yaml:"agent_role"`
-	// Telemetry selects the jail's ~/.scion/settings.yaml `telemetry:` block,
-	// which scion turns into every agent's SCION_TELEMETRY_* env.
-	Telemetry ScionTelemetryMode `yaml:"telemetry"`
-}
-
-// ScionTelemetryMode selects the agents' sciontool telemetry posture.
-//
-//   - off (the default): lever writes `telemetry.enabled: false`. sciontool
-//     telemetry defaults on, but with no cloud destination the in-container
-//     OTLP receiver does not start, so every Claude hook (every tool call
-//     included) dials 127.0.0.1:4317, is refused, and waits out a ~10 s export
-//     and a 5 s shutdown timeout. Without a cloud exporter nothing is kept
-//     anyway.
-//   - scion-default: lever leaves the key to scion and the operator, removing
-//     only the exact block `off` wrote. A cloud destination is new egress and
-//     a credential in the jail, so lever does not manage it.
-type ScionTelemetryMode string
-
-const (
-	ScionTelemetryOff          ScionTelemetryMode = "off"
-	ScionTelemetryScionDefault ScionTelemetryMode = "scion-default"
-)
-
-func (m ScionTelemetryMode) valid() bool {
-	return m == "" || m == ScionTelemetryOff || m == ScionTelemetryScionDefault
 }
 
 // scionAgentRoles are scion's roles, checked so a typo fails at config load
@@ -384,17 +359,6 @@ type Operator struct {
 	SigningKey         string        `yaml:"signing_key"`
 	DirectiveExpiry    time.Duration `yaml:"directive_expiry"`
 	DirectiveExpiryMax time.Duration `yaml:"directive_expiry_max"`
-}
-
-// SSH is the opt-in `lever ssh`: an SSH session into an agent over scion's
-// hub relay (conduit), for the host operator only. Off, lever keeps the
-// relay pinned off. On, it needs a scion with the hub's conduit controls,
-// and lever keeps the relay off until it can prove they are in force.
-type SSH struct {
-	Enabled bool `yaml:"enabled"`
-	// DenyPorts are agent-local ports no tunnel or SSH forward may reach,
-	// added to the ones lever always denies (its own listeners in the agent).
-	DenyPorts []int `yaml:"deny_ports"`
 }
 
 // Remote configures the opt-in remote-access proxy: a host-side reverse
@@ -569,8 +533,6 @@ type App struct {
 	GuestProfile string `yaml:"guest_profile"`
 	// TreeBackup snapshots the tree on the host (off by default).
 	TreeBackup TreeBackup `yaml:"tree_backup"`
-	// SSH opts the operator into `lever ssh` (off by default).
-	SSH SSH `yaml:"ssh"`
 
 	dir string // instance root (the config file's directory)
 }

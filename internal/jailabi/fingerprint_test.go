@@ -39,15 +39,14 @@ var jailRoots = []string{
 	"./internal/wire",
 }
 
-// jailExtraFiles are non-Go files that shape the image: the pre-start hook
-// it copies in, and the Dockerfile (its ENV lines are a host-jail contract).
+// jailExtraFiles are non-Go files that shape the image: the tool shell it
+// copies in, and the Dockerfile (its ENV lines are a host-jail contract).
 // Both image flavors build that Dockerfile. The slim flavor's base,
 // image/scion-slim/Dockerfile, is not here: like scion-claude under the full
 // flavor it carries scion's side of the container (sciontool, the scion user)
 // and nothing lever's host code speaks to, and image/contract checks a built
 // image of either flavor for what lever relies on.
 var jailExtraFiles = []string{
-	"cmd/lever-agent/scionhook/pre-start",
 	"cmd/lever-agent/scionhook/toolshell",
 	"image/lever-claude/Dockerfile",
 }

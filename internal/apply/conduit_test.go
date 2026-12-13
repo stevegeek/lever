@@ -24,21 +24,17 @@ func TestAgentGatewayPortIsTheAgentsGateway(t *testing.T) {
 	}
 }
 
+// lever ssh is gone (stage 3): the policy is fixed, with SSH off, socket
+// forwarding off and the agent's gateway denied.
 func TestConduitPolicy(t *testing.T) {
-	off := &config.App{}
-	p := ConduitPolicy(off)
+	p := ConduitPolicy(&config.App{})
 	if !p.DisableSSH || !p.DisableSSHSocketForwarding || !slices.Equal(p.DenyPorts, []int{AgentGatewayPort}) {
-		t.Fatalf("ssh off: %+v; want SSH off, sockets off, the gateway denied", p)
-	}
-	on := &config.App{SSH: config.SSH{Enabled: true, DenyPorts: []int{5432, AgentGatewayPort, 22}}}
-	p = ConduitPolicy(on)
-	if p.DisableSSH || !p.DisableSSHSocketForwarding || !slices.Equal(p.DenyPorts, []int{22, 5432, AgentGatewayPort}) {
-		t.Fatalf("ssh on: %+v; want SSH on, sockets off, the gateway and ssh.deny_ports denied", p)
+		t.Fatalf("%+v; want SSH off, sockets off, the gateway denied", p)
 	}
 }
 
 func TestHubEnvCarriesThePolicyOnlyWithControls(t *testing.T) {
-	app := &config.App{SSH: config.SSH{Enabled: true}}
+	app := &config.App{}
 	without := HubEnv("i", "fp", app, false)
 	for k := range without {
 		if strings.HasPrefix(k, conduit.EnvPrefix) {
@@ -64,7 +60,6 @@ func TestHubEnvCarriesThePolicyOnlyWithControls(t *testing.T) {
 // kept, one that lacks it (or carries another) is restarted.
 func TestScionServerComparesTheConduitPolicy(t *testing.T) {
 	app := helloApp("")
-	app.SSH.Enabled = true
 	want := HubEnv("inst1", "sha256:fp1", app, true)
 	for name, tc := range map[string]struct {
 		live        map[string]string
@@ -74,7 +69,7 @@ func TestScionServerComparesTheConduitPolicy(t *testing.T) {
 	}{
 		"policy live":  {live: ConduitPolicy(app).HubEnv()},
 		"no policy":    {live: map[string]string{}, wantRestart: true},
-		"other policy": {live: ConduitPolicy(&config.App{}).HubEnv(), wantRestart: true},
+		"other policy": {live: conduit.Policy{DisableSSH: true, DenyPorts: []int{22}}.HubEnv(), wantRestart: true},
 		"unreadable":   {readErr: errors.New("boom"), wantErr: true},
 		"stale extra key": {live: func() map[string]string {
 			m := ConduitPolicy(app).HubEnv()
@@ -84,7 +79,6 @@ func TestScionServerComparesTheConduitPolicy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := helloApp(t.TempDir())
-			app.SSH.Enabled = true
 			f := scionOKRunner()
 			scriptRunningHub(f, runningHubOut(42, matchingHubArgv(app), testHubAuthEnv()))
 			sink := &logSink{}

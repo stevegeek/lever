@@ -125,6 +125,9 @@ var assertionRoutes = []assertionRoute{
 	{http.MethodGet, "/api/v1/hooks/00000000-0000-0000-0000-000000000000", false},
 	{http.MethodPut, "/api/v1/admin/project-defaults", false},
 	{http.MethodPut, "/api/v1/secrets/{id}", false},
+	// The one-time removal of the model credentials stage 2 kept as hub
+	// secrets (DeleteUserSecret).
+	{http.MethodDelete, "/api/v1/secrets/{id}", false},
 	{http.MethodPut, "/api/v1/system/identity", false},
 	{http.MethodPut, "/api/v1/system/registry", false},
 	{http.MethodGet, "/api/v1/system/runtime", false},

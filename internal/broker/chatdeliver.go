@@ -1,6 +1,8 @@
 package broker
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"sync"
 
@@ -10,107 +12,174 @@ import (
 	"github.com/stevegeek/lever/internal/sentledger"
 )
 
-// webQueueCap bounds one agent's queue of web posts waiting for delivery.
-// Each holds a body of up to msgstore.MaxText characters. A post past the
-// cap is already recorded and stored, so it is marked failed rather than
-// held in memory without bound; the page shows it as not delivered.
-const webQueueCap = 64
+// The in-memory delivery queue: room posts for agents that run. Each
+// agent's queue holds at most webQueueCap posts, shared out so no flood
+// takes the operators' or the manager's slots (plan 3.6): operators
+// together webQueueOperators, the manager webQueueManager, contacts
+// together webQueueContacts and one contact webQueueOneContact, the other
+// agents together webQueueAgents and one agent webQueueOneAgent. The shares
+// sum to the cap. A post past a share fails for that recipient only. The
+// manager's share mirrors the disk queue's manager pool: workers cannot
+// fill a recipient's queue against the manager.
+const (
+	webQueueCap        = 80
+	webQueueOperators  = 32
+	webQueueManager    = 16
+	webQueueContacts   = 16
+	webQueueOneContact = 8
+	webQueueAgents     = 16
+	webQueueOneAgent   = 8
+)
 
-// webDelivery is one recorded, stored post waiting to go to its agent.
+// webDelivery is one stored, recorded post waiting to go to one agent.
 type webDelivery struct {
-	m    msgstore.Message
+	p    roomPost
 	e    sentledger.Sent
 	slug string
+	cn   string
+	gen  string // the recipient's generation when queued (queueGeneration)
+	// senderGen is an agent sender's generation when it posted.
+	senderGen string
+	// notice gathers the post's failures for one notice to an agent
+	// sender; nil for a person's post.
+	notice *postNotice
 }
 
-// webQueues delivers web posts after the send route has answered: one queue
-// and at most one draining goroutine per agent, so an agent gets its posts
-// in the order they were stored, and a slow send to one agent holds up no
-// other. Delivery runs under the broker's background context, never the
-// request's: a page that gives up cancels nothing (T2030).
+// postNotice is one post's failures in the in-memory queue, told to its
+// agent sender in one queue notice naming every recipient it failed for
+// (plan 3.6), once the last of its deliveries ends. left counts the
+// deliveries still under way, and one hold postRoom keeps until it has
+// queued them all.
+type postNotice struct {
+	mu     sync.Mutex
+	left   int
+	failed []string // "slug (why)"
+	sender string   // the sender's CN
+	gen    string   // the sender's generation when it posted
+	msgID  string
+}
+
+// hold counts one more delivery under way.
+func (n *postNotice) hold() {
+	n.mu.Lock()
+	n.left++
+	n.mu.Unlock()
+}
+
+// done ends one delivery: failed with why, or delivered when why is "".
+// The last one sends the notice, when anything failed.
+func (b *Broker) noticeDone(n *postNotice, slug, why string) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	if why != "" {
+		n.failed = append(n.failed, slug+" ("+why+")")
+	}
+	n.left--
+	last := n.left == 0
+	failed := slices.Clone(n.failed)
+	n.mu.Unlock()
+	if last && len(failed) > 0 {
+		b.queueNotice(n.sender, n.gen, "Your message "+n.msgID+" was not delivered to "+strings.Join(failed, ", ")+".")
+	}
+}
+
+// webQueues delivers posts after the post has answered: one queue and at
+// most one draining goroutine per agent, so an agent gets its posts in the
+// order they were stored and a slow send to one agent holds up no other.
+// Delivery runs under the broker's background context, never a request's.
 //
 // The queues are in memory. A broker that stops with posts queued leaves
-// them pending in the store, and the page shows them as not delivered; the
-// sent ledger already holds their records.
+// them pending on the chat server, and the next broker marks them failed
+// (sweepOldPending); the sent ledger already holds their records.
 type webQueues struct {
 	mu       sync.Mutex
 	pending  map[string][]webDelivery // agent slug -> posts in store order
 	inflight map[string]webDelivery   // agent slug -> the post being delivered now
 	draining map[string]bool
 	jobs     sync.WaitGroup // the drainers running, for tests
+	b        *Broker
 }
 
-// full is fullLocked under the queue's lock: the send route asks it before
-// it records a post, so a post past a share is refused, not stored and
-// failed.
-func (q *webQueues) full(slug, from, tier string) string {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.fullLocked(slug, from, tier)
+// shareClass is the share a sender's posts count against; manager is the
+// manager's slug.
+func shareClass(p roomPost, manager string) (class string, all, one int) {
+	switch {
+	case p.sender.Kind == rooms.KindAgent && p.sender.Name == manager:
+		return "manager", webQueueManager, webQueueManager
+	case p.sender.Kind == rooms.KindAgent:
+		return "agent", webQueueAgents, webQueueOneAgent
+	case p.tier == rooms.TierOperator:
+		return "operator", webQueueOperators, webQueueOperators
+	}
+	return "contact", webQueueContacts, webQueueOneContact
 }
 
-// fullLocked says why slug's queue takes no post from the party from of
-// tier, or "": the whole queue (webQueueCap), the login's share, or, for a
-// contact, the contacts' share. Caller holds q.mu.
-func (q *webQueues) fullLocked(slug, from, tier string) string {
-	list := q.pending[slug]
+// fullLocked says why slug's queue takes no post from d's sender, or "".
+// Caller holds q.mu.
+func (q *webQueues) fullLocked(d webDelivery) string {
+	list := q.pending[d.slug]
+	if f, ok := q.inflight[d.slug]; ok {
+		list = append(list[:len(list):len(list)], f) // it still holds its place
+	}
 	if len(list) >= webQueueCap {
 		return "the agent's delivery queue is full"
 	}
-	own, contacts := 0, 0
-	// The post being delivered still holds its place.
-	if d, ok := q.inflight[slug]; ok {
-		list = append(list[:len(list):len(list)], d)
+	manager := ""
+	if q.b != nil {
+		manager = q.b.managerSlug
 	}
-	for _, d := range list {
-		if d.m.From == from {
+	class, all, one := shareClass(d.p, manager)
+	inClass, own := 0, 0
+	for _, x := range list {
+		if c, _, _ := shareClass(x.p, manager); c == class {
+			inClass++
+		}
+		if x.p.sender == d.p.sender {
 			own++
 		}
-		if d.m.Tier != rooms.TierOperator {
-			contacts++
-		}
 	}
-	share := webQueueOperatorShare
-	if tier != rooms.TierOperator {
-		share = webQueueContactShare
-		if contacts >= webQueueContactsShare {
-			return "the contacts' share of the agent's delivery queue is full"
-		}
-	}
-	if own >= share {
-		return "the login's share of the agent's delivery queue is full"
+	switch {
+	case class == "manager" && inClass >= all:
+		return "the manager's share of the agent's delivery queue is full"
+	case inClass >= all:
+		return "the " + class + "s' share of the agent's delivery queue is full"
+	case own >= one:
+		return "the sender's share of the agent's delivery queue is full"
 	}
 	return ""
 }
 
-// deliverWeb queues a stored post for delivery and returns at once.
-func (b *Broker) deliverWeb(m msgstore.Message, e sentledger.Sent, slug string) {
-	q := &b.webQueue
+// add queues d and starts its agent's drainer; it says why not when a share
+// is full.
+func (q *webQueues) add(d webDelivery) string {
 	q.mu.Lock()
 	if q.pending == nil {
 		q.pending, q.inflight, q.draining = map[string][]webDelivery{}, map[string]webDelivery{}, map[string]bool{}
 	}
-	if why := q.fullLocked(slug, m.From, m.Tier); why != "" {
+	if why := q.fullLocked(d); why != "" {
 		q.mu.Unlock()
-		b.audit("chat", e.Recipient, "error", "deliver "+m.ID+": "+why)
-		b.setWebDelivery(m, msgstore.DeliveryFailed)
-		return
+		return why
 	}
-	q.pending[slug] = append(q.pending[slug], webDelivery{m: m, e: e, slug: slug})
-	start := !q.draining[slug]
-	q.draining[slug] = true
+	q.pending[d.slug] = append(q.pending[d.slug], d)
+	start := !q.draining[d.slug]
+	q.draining[d.slug] = true
 	if start {
 		q.jobs.Add(1)
 	}
 	q.mu.Unlock()
 	if start {
-		go b.drainWeb(slug)
+		go q.b.drainWeb(d.slug)
 	}
+	return ""
 }
 
-// drainWeb delivers slug's queue in order until it is empty. It is the web
-// delivery queue on the reviewed list of senders (TestSendersAreOnlyTheListedOnes):
-// every post it sends passed chatRoom (the rooms table) when it was stored.
+// drainWeb delivers slug's queue in order until it is empty. It is the
+// room delivery queue on the reviewed list of senders
+// (TestSendersAreOnlyTheListedOnes): every post it sends passed postRoom
+// (the rooms table) when it was stored, and passes stillDeliverable again
+// just before the paste.
 func (b *Broker) drainWeb(slug string) {
 	q := &b.webQueue
 	defer q.jobs.Done()
@@ -128,47 +197,60 @@ func (b *Broker) drainWeb(slug string) {
 		q.pending[slug] = list[1:]
 		q.inflight[slug] = d
 		q.mu.Unlock()
-		// The room was allowed when the post was stored; ask again just
-		// before the paste, since a room can close (a sealed or removed
-		// agent) while the post waits.
-		if why := b.webStillAllowed(d); why != "" {
-			b.audit("chat", d.e.Recipient, "deny", "deliver "+d.m.ID+": "+why, "delivery", msgstore.DeliveryFailed)
-			b.setWebDelivery(d.m, msgstore.DeliveryFailed)
+		to := rooms.Agent(slug)
+		if why := b.stillDeliverable(d); why != "" {
+			b.endState(d.p, to, msgstore.StateFailed, why)
+			b.noticeDone(d.notice, slug, why)
 			continue
 		}
-		err := b.finishSend(b.background(), d.e, agentrt.MsgOpts{To: "agent:" + d.slug, Project: b.instanceProject})
-		state := deliveryState(err)
-		if err != nil {
-			// The scion error text can echo argv; audit redacts it.
-			b.audit("chat", d.e.Recipient, "error", "deliver "+d.m.ID+": "+err.Error(), "delivery", state)
-		} else {
-			b.audit("chat", d.e.Recipient, "allow", "deliver "+d.m.ID)
+		err := b.finishSend(b.background(), d.e, agentrt.MsgOpts{To: "agent:" + slug, Interrupt: d.p.interrupt, Project: b.instanceProject})
+		if errors.Is(err, agentrt.ErrMessageHeld) && d.p.tier == rooms.TierContact {
+			// The hub would deliver it later, into a session nobody checked
+			// (contactSession): for a contact's post that is a failure.
+			b.audit("chat", d.cn, "deny", "deliver "+d.p.msg.ID+": a contact's post held by the hub counts as failed", "delivery", msgstore.StateFailed)
+			b.setState(d.p.msg.Room, d.p.msg.ID, to, msgstore.StateFailed)
+			continue
 		}
-		b.setWebDelivery(d.m, state)
+		if err != nil && !errors.Is(err, agentrt.ErrMessageHeld) {
+			// The runtime's text can echo argv; audit redacts it.
+			b.audit("chat", d.cn, "error", "deliver "+d.p.msg.ID+": "+err.Error(), "delivery", msgstore.StateFailed)
+			b.setState(d.p.msg.Room, d.p.msg.ID, to, msgstore.StateFailed)
+			b.noticeDone(d.notice, slug, "the send failed")
+			continue
+		}
+		b.audit("chat", d.cn, "allow", "deliver "+d.p.msg.ID)
+		b.setState(d.p.msg.Room, d.p.msg.ID, to, msgstore.StateDelivered)
+		b.noticeDone(d.notice, slug, "")
 	}
 }
 
-// webStillAllowed is "" when the post's login may still post in its room
-// with d.slug, else why not. The rooms table, and so a login's tier, is
-// fixed while the broker runs; the agent's identity is not.
-func (b *Broker) webStillAllowed(d webDelivery) string {
-	login, ok := strings.CutPrefix(d.m.From, "user:")
-	if !ok {
-		return "not a person's post"
+// stillDeliverable is "" when d may still be pasted, else why not: the
+// recipient is the same identity as when it was queued, an agent sender is
+// not revoked and is the same identity, and the sender and the recipient
+// are both still members of the post's room (a member can be removed while
+// a post waits).
+func (b *Broker) stillDeliverable(d webDelivery) string {
+	cn, slug, _, ok := b.identity(d.slug)
+	if !ok || cn != d.cn || slug != d.slug || b.queueGeneration(cn, slug) != d.gen {
+		return "the recipient is no longer the agent it was queued for"
 	}
-	room, _, _, ok := b.chatRoom(login, d.slug, "", rooms.Post)
-	if !ok || room != d.m.Room {
-		return "the room is gone, or the login may no longer post in it"
+	if d.p.sender.Kind == rooms.KindAgent {
+		scn := b.senderCN(d.p.sender)
+		if b.isRevoked(scn) || b.senderGeneration(scn) != d.senderGen {
+			return "its sender is revoked, or no longer the agent that sent it"
+		}
+	}
+	if !b.rooms.May(d.p.sender, rooms.Post, d.p.key) || !b.rooms.May(rooms.Agent(slug), rooms.Post, d.p.key) {
+		return "the sender or the recipient is no longer a member of the room"
+	}
+	if d.p.sender.Kind == rooms.KindUser && b.rooms.Tier(d.p.sender.Name) != d.p.tier {
+		return "the sender's tier changed"
+	}
+	if d.p.tier == rooms.TierContact {
+		// The session may have changed while the post waited.
+		if b.contactSession == nil || b.contactSession(slug) != nil {
+			return "the agent's session is not fresh"
+		}
 	}
 	return ""
-}
-
-func (b *Broker) setWebDelivery(m msgstore.Message, state string) {
-	st, err := b.store.get()
-	if err == nil {
-		err = st.SetDelivery(m.Room, m.ID, state)
-	}
-	if err != nil {
-		b.audit("chat", "remote", "error", "deliver "+m.ID+": recording "+state+": "+err.Error())
-	}
 }

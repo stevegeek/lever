@@ -476,15 +476,15 @@ func TestIDs(t *testing.T) {
 	}
 	// A login holds no separator, control character or hidden line break.
 	for _, l := range []string{"", "a:b@x", "a/b@x", "a,b@x", "a b@x", "a\tb", "a\u2028b", "a\u2029b", "a\u0085b", "a\u00a0b", "a\x7fb", "a\u200db", "a\ufeffb"} {
-		if ValidLogin(l) {
-			t.Errorf("ValidLogin(%q)", l)
-		}
 		if _, _, ok := ParseDM("dm:a:" + l); ok {
 			t.Errorf("ParseDM accepts login %q", l)
 		}
 	}
-	if !ValidLogin("alice@example.com") || !ValidLogin("é@x") {
-		t.Error("ValidLogin refuses a plain login")
+	if _, _, ok := ParseDM("dm:a:alice@example.com"); !ok {
+		t.Error("ParseDM refuses a plain login")
+	}
+	if _, _, ok := ParseDM("dm:a:é@x"); !ok {
+		t.Error("ParseDM refuses a non-ASCII login")
 	}
 	if !ValidPageKey(pk1) || ValidPageKey(pkBad) || ValidPageKey("page:"+strings.Repeat("1", 31)) ||
 		ValidPageKey("page:"+strings.Repeat("1", 33)) || ValidPageKey("room:"+strings.Repeat("1", 32)) {

@@ -17,7 +17,12 @@ const identityBase = "name: demo\nbackend: orbstack\ntree: ws\n"
 // serverCard makes a fresh chat server identity and returns its card.
 func serverCard(t *testing.T, kind string) identity.Card {
 	t.Helper()
-	id, err := identity.Create(filepath.Join(t.TempDir(), "identity"), strings.Repeat("ab", 16))
+	held, err := identity.Lock(filepath.Join(t.TempDir(), "identity"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	id, err := identity.Create(held, strings.Repeat("ab", 16))
 	if err != nil {
 		t.Fatal(err)
 	}

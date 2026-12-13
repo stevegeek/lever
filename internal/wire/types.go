@@ -326,6 +326,13 @@ type VerifiedMessage struct {
 	// Text is the recorded body; for a web post, the person's text without
 	// lever's first line.
 	Text string `json:"text,omitempty"`
+	// Room is the name of the room a room post was made in, as the
+	// envelope shows it; To the handles it was addressed to (none: the
+	// whole room); Contacts that the room held a contact at the time of the
+	// post. All from the record the broker wrote, never from the body.
+	Room     string   `json:"room,omitempty"`
+	To       []string `json:"to,omitempty"`
+	Contacts bool     `json:"contacts,omitempty"`
 	// Repeat marks a message this agent already verified at FirstVerified,
 	// within the grace period. A repeat carries no text and is not a second
 	// authority: act on it only if the message was not acted on yet.

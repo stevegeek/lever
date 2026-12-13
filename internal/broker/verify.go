@@ -156,6 +156,9 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 		found.msg = wire.VerifiedMessage{Source: wire.VerifyLever, Kind: s.Kind,
 			Timestamp: stamp, MessageID: s.ID, Text: s.Body}
 	}
+	if s.Post != nil {
+		found.msg.Room, found.msg.To, found.msg.Contacts = s.Post.Room, s.Post.To, s.Post.Contacts
+	}
 	return b.answerFound(caller, branch, what, found, now)
 }
 

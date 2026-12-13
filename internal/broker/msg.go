@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
@@ -33,8 +34,7 @@ type msgTarget struct {
 	// relayFrom is the sending worker's slug, "" for the manager.
 	relayFrom string
 	// room is the room that permits the message (rooms.Table.Between),
-	// "" for a note to oneself. Stage 1 stores no agent-to-agent text, so
-	// it is only audited.
+	// "" for a note to oneself. The message is a post in it.
 	room string
 }
 
@@ -291,9 +291,16 @@ func (b *Broker) notRunningCheck(ctx context.Context, actor, slug string, toMana
 		b.audit("msg", actor, "error", "send->agent:"+slug+": phase: "+err.Error()+" (sending without the check)")
 		return "", "", ""
 	}
-	switch {
-	case phase == agentrt.PhaseRunning:
+	if phase == agentrt.PhaseRunning {
 		return "", "", phase
+	}
+	return notRunningText(actor, slug, toManager, phase)
+}
+
+// notRunningText is the refusal of a send to slug in phase, which is not
+// running, with its reason and the phase.
+func notRunningText(actor, slug string, toManager bool, phase string) (refusal, reason, label string) {
+	switch {
 	case toManager && phase == "":
 		return "the manager has no record; the operator starts it with `lever up`", ReasonNoRecord, phase
 	case toManager:
@@ -345,32 +352,17 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	if !b.runtimeReady(w) {
 		return
 	}
-	// The kind comes from the caller's identity, never from the request.
+	slug := strings.TrimPrefix(tgt.to, "agent:")
+	if tgt.room != "" {
+		b.msgSendRoom(w, r, caller, tgt, slug, req)
+		return
+	}
+	// A note to oneself is in no room: it goes straight to the caller's own
+	// pane, which runs.
 	kind, compose := sentledger.KindManager, func(ref string) string { return markedBody(managerMarker, ref, req.Body) }
 	if tgt.relayFrom != "" {
 		kind = sentledger.WorkerKind(tgt.relayFrom)
 		compose = func(ref string) string { return relayedWorkerBody(tgt.relayFrom, ref, req.Body) }
-	}
-	// Before sendRecorded: a refused send is not made, so it leaves no record.
-	slug := strings.TrimPrefix(tgt.to, "agent:")
-	if refusal, reason, phase := b.notRunningCheck(r.Context(), caller, slug, tgt.recipientCN == b.manager); refusal != "" {
-		status, audited := http.StatusConflict, refusal
-		if reason == ReasonNotRunning && b.queue != nil {
-			ans, err := b.enqueue(r.Context(), queuedSend{caller: caller, to: req.To, recipientCN: tgt.recipientCN, slug: slug,
-				kind: kind, phase: phase, body: req.Body, interrupt: req.Interrupt, wake: req.Wake})
-			if err == nil {
-				writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Waiting: ans.waiting, Phase: phaseToken(phase), Waking: ans.waking, Note: ans.note})
-				return
-			}
-			refusal, audited = b.queueRefusal(caller, refusal, err)
-			reason = ReasonQueueFull
-			if !errors.As(err, new(*queueFullError)) {
-				reason, status = ReasonRuntimeError, http.StatusInternalServerError
-			}
-		}
-		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+audited)
-		refusePhase(w, reason, phase, refusal, status)
-		return
 	}
 	ref, err := b.sendRecorded(r.Context(), tgt.recipientCN, slug, kind, compose, agentrt.MsgOpts{
 		To: tgt.to, Interrupt: req.Interrupt, Project: tgt.project,
@@ -379,20 +371,68 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "message not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if errors.Is(err, agentrt.ErrMessageHeld) {
-		b.audit("msg", caller, "allow", "send->"+tgt.to+": held (the recipient stopped running)", "kind", kind, "ref", ref)
-		writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Held: true, Note: heldNote})
-		return
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, agentrt.ErrMessageHeld) {
 		b.audit("msg", caller, "error", "send->"+req.To+" "+ref+": "+err.Error())
 		// Generic wire body: the scion error text can echo argv. The detail
 		// stays in the audit log.
 		http.Error(w, "runtime error", http.StatusBadGateway)
 		return
 	}
-	b.audit("msg", caller, "allow", "send->"+tgt.to, "kind", kind, "ref", ref, "room", tgt.room)
+	b.audit("msg", caller, "allow", "send->"+tgt.to+" (a note to itself)", "kind", kind, "ref", ref)
 	writeJSON(w, wire.MsgSendResponse{OK: true})
+}
+
+// msgSendRoom is msg send between two agents: a post in the room Between
+// gave, addressed to the target by the broker (never parsed from the text),
+// on the one post path. Others in that room can read it. The answer comes
+// once the post is stored and the target's queue chosen: the in-memory
+// queue for a target that runs (the paste follows; a failure is the queue
+// notice), the disk queue for one that does not.
+func (b *Broker) msgSendRoom(w http.ResponseWriter, r *http.Request, caller string, tgt msgTarget, slug string, req wire.MsgSendRequest) {
+	self, ok := b.party(caller)
+	if !ok {
+		refuse(w, ReasonChatNotAllowed, "not a party", http.StatusForbidden)
+		return
+	}
+	to := rooms.Agent(slug)
+	res, rf := b.postRoom(r.Context(), self, tgt.room, req.Body, "", postOpts{to: &to, wake: req.Wake, interrupt: req.Interrupt})
+	if rf == refusedOff {
+		// Every message between agents is a post on the chat server: with
+		// chat off, nothing is sent (plan 1.6, chat fails closed).
+		rf = refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+			"chat is unavailable, and messages between agents travel through chat: nothing was sent; try again later, or tell the operator (`lever doctor` names why)")
+	}
+	if rf != nil {
+		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+rf.word)
+		refuse(w, rf.word, rf.note, rf.status)
+		return
+	}
+	q := res.queued
+	switch st := res.States[slug]; {
+	case st == msgstore.StatePending:
+		writeJSON(w, wire.MsgSendResponse{OK: true})
+	case st == msgstore.StateQueued:
+		writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Waiting: q.waiting, Phase: phaseToken(q.phase), Waking: q.waking, Note: q.note})
+	case errors.Is(q.err, errNotRecorded):
+		http.Error(w, "message not sent: "+errNotRecorded.Error(), http.StatusBadGateway)
+	case q.err != nil:
+		// The target is not running and its queue could not take the
+		// message: the answer it always had. The message stays in the room,
+		// marked failed for the target.
+		refusal, reason, phase := notRunningText(caller, slug, slug == b.managerSlug, q.phase)
+		status, audited := http.StatusConflict, refusal
+		if !errors.Is(q.err, errQueueOff) {
+			refusal, audited = b.queueRefusal(caller, refusal, q.err)
+			reason = ReasonQueueFull
+			if !errors.As(q.err, new(*queueFullError)) {
+				reason, status = ReasonRuntimeError, http.StatusInternalServerError
+			}
+		}
+		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+audited)
+		refusePhase(w, reason, phase, refusal, status)
+	default:
+		refuse(w, ReasonRuntimeError, "message stored as "+res.Msg.ID+" but not delivered to "+slug+" ("+st+")", http.StatusConflict)
+	}
 }
 
 // handleMsgRecipients is uncapped: the config bounds it.

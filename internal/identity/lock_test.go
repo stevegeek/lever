@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
@@ -12,15 +11,16 @@ import (
 // keep refuse and change nothing; once it is free they work.
 func TestLockRefusesVerbs(t *testing.T) {
 	dir := newDir(t)
-	id, err := Create(dir, instA)
+	id, err := createLocked(dir, instA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(Path(dir))
-	unlock, err := Lock(dir)
+	held, err := Lock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlock := held.Unlock
 	if _, err := Lock(dir); !errors.Is(err, ErrBusy) {
 		t.Fatalf("a second Lock = %v, want ErrBusy", err)
 	}
@@ -48,22 +48,22 @@ func TestLockRefusesVerbs(t *testing.T) {
 		t.Fatal("Rotate changed the UUID")
 	}
 	// Each verb released the lock it took.
-	unlock, err = Lock(dir)
+	held, err = Lock(dir)
 	if err != nil {
 		t.Fatalf("Lock after the verbs: %v", err)
 	}
-	unlock()
+	held.Unlock()
 }
 
 // Lock makes a missing identity directory 0700, so new can take it before
 // there is an identity.
 func TestLockMakesDirectory(t *testing.T) {
 	dir := newDir(t)
-	unlock, err := Lock(dir)
+	held, err := Lock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock()
+	held.Unlock()
 	if m := mode(t, dir); m != 0o700 {
 		t.Fatalf("directory mode %v, want 0700", m)
 	}
@@ -73,7 +73,7 @@ func TestLockMakesDirectory(t *testing.T) {
 // another state directory is ErrOtherInstance and keeps its key.
 func TestRotateChecksBinding(t *testing.T) {
 	dir := newDir(t)
-	id, err := Create(dir, instA)
+	id, err := createLocked(dir, instA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestRotateChecksBinding(t *testing.T) {
 // Replace without force keeps an identity that is already this instance's.
 func TestReplaceRefusesOwn(t *testing.T) {
 	dir := newDir(t)
-	id, err := Create(dir, instA)
+	id, err := createLocked(dir, instA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestReplaceRefusesOwn(t *testing.T) {
 // Lock removes the temporary files of a writer that died.
 func TestLockSweepsTempFiles(t *testing.T) {
 	dir := newDir(t)
-	if _, err := Create(dir, instA); err != nil {
+	if _, err := createLocked(dir, instA); err != nil {
 		t.Fatal(err)
 	}
 	stale := filepath.Join(dir, tmpPrefix+"123456")
@@ -134,16 +134,21 @@ func TestLockSweepsTempFiles(t *testing.T) {
 
 func TestLoadOrCreate(t *testing.T) {
 	dir := newDir(t)
-	id, err := LoadOrCreate(dir, instA)
+	held, err := Lock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := LoadOrCreate(dir, instA)
+	defer held.Unlock()
+	id, err := LoadOrCreate(held, instA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := LoadOrCreate(held, instA)
 	if err != nil || again.ID() != id.ID() || !again.PublicKey().Equal(id.PublicKey()) {
 		t.Fatalf("a second LoadOrCreate made another identity (%v)", err)
 	}
 	// A moved or copied directory is never given a new identity here.
-	if _, err := LoadOrCreate(dir, instB); !errors.Is(err, ErrOtherInstance) {
+	if _, err := LoadOrCreate(held, instB); !errors.Is(err, ErrOtherInstance) {
 		t.Fatalf("LoadOrCreate for another instance id = %v, want ErrOtherInstance", err)
 	}
 	if got, _ := Load(dir, instA); got.ID() != id.ID() {
@@ -151,29 +156,41 @@ func TestLoadOrCreate(t *testing.T) {
 	}
 }
 
-// Creators that race all end with the one identity that won.
-func TestLoadOrCreateRace(t *testing.T) {
+// Create and LoadOrCreate need the lock's handle: without it, or after it
+// is released, they refuse and write nothing.
+func TestCreateNeedsTheLock(t *testing.T) {
 	dir := newDir(t)
-	var wg sync.WaitGroup
-	got := make([]string, 16)
-	for i := range got {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			id, err := LoadOrCreate(dir, instA)
-			if err != nil {
-				t.Errorf("LoadOrCreate: %v", err)
-				return
-			}
-			got[i] = id.ID()
-		}()
+	if _, err := Create(nil, instA); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("Create without the lock = %v, want ErrNotHeld", err)
 	}
-	wg.Wait()
-	for _, g := range got {
-		if g != got[0] {
-			t.Fatalf("racing creators got %q and %q", got[0], g)
-		}
+	if _, err := LoadOrCreate(nil, instA); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("LoadOrCreate without the lock = %v, want ErrNotHeld", err)
 	}
+	held, err := Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.Unlock()
+	held.Unlock() // a second release does nothing
+	if _, err := Create(held, instA); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("Create after Unlock = %v, want ErrNotHeld", err)
+	}
+	if _, err := LoadOrCreate(held, instA); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("LoadOrCreate after Unlock = %v, want ErrNotHeld", err)
+	}
+	if _, err := os.Lstat(Path(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an identity was written without the lock (%v)", err)
+	}
+}
+
+// createLocked is Create under the lock, released after.
+func createLocked(dir, instanceID string) (*Identity, error) {
+	held, err := Lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer held.Unlock()
+	return Create(held, instanceID)
 }
 
 func TestErrNoneText(t *testing.T) {

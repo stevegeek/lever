@@ -67,6 +67,8 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 )
 
@@ -137,8 +139,23 @@ type queuedMsg struct {
 	Body             string    `json:"body"`
 	Interrupt        bool      `json:"interrupt,omitempty"`
 	QueuedAt         time.Time `json:"queued_at"`
+	// Room is the room post this message is; nil for an operator note.
+	// Sender is then the sender's CN, or a person's local party string.
+	Room *queuedRoom `json:"room,omitempty"`
 
 	file string // the file's base name
+}
+
+// queuedRoom is what a queued room post carries beside its text: the room's
+// local key, the stored message's id, the sender's local party string and
+// tier, the envelope's first line, and what the sent ledger records.
+type queuedRoom struct {
+	Room   string          `json:"room"`
+	MsgID  string          `json:"msg_id"`
+	From   string          `json:"from"`
+	Tier   string          `json:"tier,omitempty"`
+	Marker string          `json:"marker"`
+	Post   sentledger.Post `json:"post"`
 }
 
 const queuedMsgVersion = 1
@@ -522,10 +539,10 @@ const (
 // queuePool is the pool of a message from sender; manager is the manager's
 // cert CN.
 func queuePool(sender, manager string) string {
-	switch sender {
-	case operatorActor:
+	switch {
+	case sender == operatorActor, strings.HasPrefix(sender, "user:"):
 		return poolOperator
-	case manager:
+	case sender == manager:
 		return poolManager
 	}
 	return poolAgents
@@ -812,6 +829,10 @@ type queuedSend struct {
 	recipientCN, slug string
 	kind, phase, body string
 	interrupt, wake   bool
+	// waker is who wakes the recipient, for wakeRefusal: the operator, or
+	// the manager's CN. caller when empty.
+	waker string
+	room  *queuedRoom
 }
 
 // queueAnswer is what a queued send answers.
@@ -819,6 +840,10 @@ type queueAnswer struct {
 	waiting int
 	waking  bool
 	note    string
+	phase   string // the recipient's phase when queued
+	// err is why a room post could not be queued or recorded for this
+	// recipient (deliverRoom); it then failed.
+	err error
 }
 
 // errQueueOff: there is no queue (the state directory is inside the tree).
@@ -837,18 +862,20 @@ func (b *Broker) enqueue(ctx context.Context, s queuedSend) (queueAnswer, error)
 	}
 	senderGen := b.senderGeneration(s.caller)
 	m := queuedMsg{ID: id, Recipient: s.recipientCN, Slug: s.slug, Generation: b.queueGeneration(s.recipientCN, s.slug),
-		Sender: s.caller, SenderGeneration: senderGen, To: s.to, Kind: s.kind, Phase: s.phase, Body: s.body, Interrupt: s.interrupt, QueuedAt: b.now().UTC()}
+		Sender: s.caller, SenderGeneration: senderGen, To: s.to, Kind: s.kind, Phase: s.phase, Body: s.body, Interrupt: s.interrupt, QueuedAt: b.now().UTC(),
+		Room: s.room}
 	n, err := b.queue.add(ctx, m, b.manager)
 	if err != nil {
 		return queueAnswer{}, err
 	}
 	b.audit("msg", s.caller, "allow", "queue->agent:"+s.slug+" (phase "+s.phase+")", "kind", s.kind, "queue_id", id, "waiting", n)
-	ans := queueAnswer{waiting: n}
+	ans := queueAnswer{waiting: n, phase: s.phase}
 	if s.wake {
-		if why := b.wakeRefusal(ctx, s.caller, s.slug); why != "" {
+		waker := cmp.Or(s.waker, s.caller)
+		if why := b.wakeRefusal(ctx, waker, s.slug); why != "" {
 			b.audit("msg", s.caller, "deny", "wake agent:"+s.slug+": "+why)
 			ans.note = "not woken: " + why
-		} else if b.startWake(s.caller, senderGen, s.slug) {
+		} else if b.startWake(waker, senderGen, s.slug) {
 			ans.waking = true
 		} else {
 			ans.note = "not woken: too many wakes are under way; it is delivered when the agent next runs"
@@ -994,35 +1021,38 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 	if b.queueGeneration(cn, slug) != m.Generation {
 		return "the recipient was destroyed, purged or recycled since it was queued"
 	}
-	if m.Sender == operatorActor {
-		if m.Kind != sentledger.KindOperatorNote {
+	if m.Room == nil {
+		if m.Sender != operatorActor || m.Kind != sentledger.KindOperatorNote {
 			return "it is not a message lever queued"
 		}
 		return ""
 	}
-	if b.isRevoked(m.Sender) {
-		return "its sender is revoked"
+	from, ok := parseLocal(m.Room.From)
+	if !ok {
+		return "it is not a message lever queued"
 	}
-	if b.senderGeneration(m.Sender) != m.SenderGeneration {
-		return "its sender was destroyed, purged or recycled since it was sent"
+	if from.Kind == rooms.KindAgent {
+		if b.isRevoked(m.Sender) {
+			return "its sender is revoked"
+		}
+		if b.senderGeneration(m.Sender) != m.SenderGeneration {
+			return "its sender was destroyed, purged or recycled since it was sent"
+		}
 	}
-	tgt, err := b.resolveMsgTarget(m.Sender, m.To)
-	if err != nil || tgt.recipientCN != m.Recipient {
-		return "the messaging policy no longer lets its sender reach the recipient"
+	// For a room post: the sender and the recipient are both still members
+	// of the message's room.
+	if !b.rooms.May(from, rooms.Post, m.Room.Room) || !b.rooms.May(rooms.Agent(slug), rooms.Post, m.Room.Room) {
+		return "the sender or the recipient is no longer a member of the room"
 	}
-	if queuedKind(tgt) != m.Kind {
+	if from.Kind == rooms.KindUser && (m.Room.Tier != rooms.TierOperator || b.rooms.Tier(from.Name) != m.Room.Tier) {
+		// Only an operator's post is ever queued, and it pastes only while
+		// the login is still an operator.
+		return "the sender's tier changed"
+	}
+	if b.ledgerKind(from, m.Room.Tier) != m.Kind {
 		return "its sender's kind changed"
 	}
 	return ""
-}
-
-// queuedKind is the kind a send to tgt is recorded with: from the caller's
-// identity, never the request.
-func queuedKind(tgt msgTarget) string {
-	if tgt.relayFrom != "" {
-		return sentledger.WorkerKind(tgt.relayFrom)
-	}
-	return sentledger.KindManager
 }
 
 // queuedMarker is the marker of a message of kind, as a live send of it has.
@@ -1047,7 +1077,20 @@ func queuedLine(m queuedMsg) string {
 }
 
 func queuedBody(m queuedMsg, ref string) string {
-	return refLine(queuedMarker(m.Kind), ref) + "\n" + queuedLine(m) + "\n" + neutraliseMarkers(m.Body)
+	marker := queuedMarker(m.Kind)
+	if m.Room != nil {
+		marker = m.Room.Marker
+	}
+	return refLine(marker, ref) + "\n" + queuedLine(m) + "\n" + neutraliseMarkers(m.Body)
+}
+
+// roomState writes a queued room post's state for its recipient back to the
+// chat server.
+func (b *Broker) roomState(m queuedMsg, state string) {
+	if m.Room == nil || b.chatOn() != nil {
+		return
+	}
+	b.setState(b.roomID(m.Room.Room), m.Room.MsgID, rooms.Agent(m.Slug), state)
 }
 
 // expired reports m past the queue's expiry at now.
@@ -1058,6 +1101,13 @@ func (q *msgQueue) expired(m queuedMsg, now time.Time) bool {
 // dropQueued removes m and has its sender told why (queueNotice: never
 // sent under the lock). The caller holds m's recipient's lock.
 func (b *Broker) dropQueued(m queuedMsg, why string) {
+	b.dropQueuedAs(m, why, msgstore.StateFailed)
+}
+
+// dropQueuedAs is dropQueued with the recipient's final state for a room
+// post.
+func (b *Broker) dropQueuedAs(m queuedMsg, why, state string) {
+	defer b.roomState(m, state)
 	if err := b.queue.remove(m); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		b.audit("msg", m.Sender, "error", "queue->agent:"+m.Slug+": removing "+m.ID+": "+err.Error())
 	}
@@ -1149,7 +1199,7 @@ func (b *Broker) sweepLocked(slug string) (keep []queuedMsg, held uint64, ok boo
 	}
 	for _, m := range waiting {
 		if b.queue.expired(m, now) {
-			b.dropQueued(m, "it waited "+b.queue.cfg.Expiry.String()+", the queue's expiry, and the recipient did not run")
+			b.dropQueuedAs(m, "it waited "+b.queue.cfg.Expiry.String()+", the queue's expiry, and the recipient did not run", msgstore.StateExpired)
 			continue
 		}
 		if why := b.queuedStillAllowed(m); why != "" {
@@ -1225,7 +1275,12 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 			b.audit("msg", m.Sender, "error", "queue->agent:"+slug+": "+err.Error())
 			return sent
 		}
-		ref, err := b.sendRecorded(ctx, m.Recipient, slug, m.Kind, func(ref string) string { return queuedBody(m, ref) },
+		var post *sentledger.Post
+		if m.Room != nil {
+			p := m.Room.Post
+			post = &p
+		}
+		ref, err := b.sendRecordedPost(ctx, m.Recipient, slug, m.Kind, post, func(ref string) string { return queuedBody(m, ref) },
 			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt, Project: b.instanceProject})
 		if !b.endQueuedSend(m, ref, err) {
 			return sent
@@ -1257,6 +1312,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 		// with what still waits here. Sending it again would deliver it
 		// twice. The next phase read stops the drain.
 		b.audit("msg", m.Sender, "allow", "queued send->agent:"+slug+": held (the recipient stopped running)", "kind", m.Kind, "ref", ref, "queue_id", m.ID)
+		b.roomState(m, msgstore.StateDelivered)
 		if err := b.queue.endSend(m); err != nil {
 			b.audit("msg", m.Sender, "error", "queue->agent:"+slug+": removing "+m.ID+" after its send: "+err.Error()+"; marked sent, it is not sent again")
 		}
@@ -1274,6 +1330,7 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 		b.audit("msg", m.Sender, "error", "queue->agent:"+slug+": removing "+m.ID+" after its send: "+err.Error()+"; marked sent, it is not sent again")
 	}
 	b.audit("msg", m.Sender, "allow", "queued send->agent:"+slug, "kind", m.Kind, "ref", ref, "queue_id", m.ID)
+	b.roomState(m, msgstore.StateDelivered)
 	return true
 }
 
@@ -1350,7 +1407,7 @@ type queueNotices struct {
 // audit log only.
 func (b *Broker) queueNotice(sender, gen, text string) {
 	b.audit("msg", "lever", "allow", "queue notice for "+sender+": "+text)
-	if sender == operatorActor || b.runtime == nil {
+	if sender == operatorActor || strings.HasPrefix(sender, "user:") || b.runtime == nil {
 		return
 	}
 	n := &b.notices

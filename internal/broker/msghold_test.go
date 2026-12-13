@@ -14,15 +14,16 @@ import (
 var errHeldForTest = fmt.Errorf("scion message agent:scratch: %w", agentrt.ErrMessageHeld)
 
 // A send the hub held (the recipient was suspended between the phase read and
-// the send) is answered as held and queued, not as delivered, is not put in
+// the paste) is the hub's to deliver: it is marked delivered, is not put in
 // the broker's queue as well, and stays verifiable.
 func TestMsgSendHeldByTheHub(t *testing.T) {
 	f := queueBroker(t, "running")
 	f.rt.sendErr = errHeldForTest
 	resp, res := f.send(t, "manager", `{"to":"scratch","body":"go"}`)
 	mustOK(t, resp, "send")
-	if !res.OK || !res.Queued || !res.Held || !strings.Contains(res.Note, "hub holds it") {
-		t.Fatalf("answer %+v; want ok, queued and held with the hub's note", res)
+	settle(f.b)
+	if !res.OK || res.Queued {
+		t.Fatalf("answer %+v; want ok", res)
 	}
 	if n := f.b.queue.count("scratch"); n != 0 {
 		t.Fatalf("%d queued: a held message queued here too would be delivered twice", n)
@@ -34,15 +35,19 @@ func TestMsgSendHeldByTheHub(t *testing.T) {
 	if s := recorded(t, f.sentDir, "scratch", ref); !s.OK {
 		t.Fatalf("record %+v; a held send is recorded as made, so it verifies when it arrives", s)
 	}
+	if !strings.Contains(f.audit.String(), "allow") {
+		t.Fatalf("audit: %s", f.audit)
+	}
 }
 
-// Any other send error is still a runtime error.
+// Any other send error fails the recipient, and the sender is told.
 func TestMsgSendErrorIsNotHeld(t *testing.T) {
 	f := queueBroker(t, "running")
 	f.rt.sendErr = fmt.Errorf("scion message: %w", errHeldLookalike)
 	rec := callWorker(t, f.b, wire.PathMsgSend, `{"to":"scratch","body":"go"}`, "manager")
-	if rec.Code != 502 {
-		t.Fatalf("%d %s, want 502", rec.Code, rec.Body)
+	settle(f.b)
+	if rec.Code != 200 || !strings.Contains(f.audit.String(), "delivery=failed") {
+		t.Fatalf("%d %s, audit %s", rec.Code, rec.Body, f.audit)
 	}
 }
 

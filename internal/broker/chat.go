@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/sentledger"
 )
 
@@ -25,11 +26,20 @@ type ChatConfig struct {
 	// inside the tree: sends go out unrecorded and no lever message can be
 	// verified.
 	SentLedgerDir string
-	// StoreDir is the message store (msgstore): web chat posts, agents'
-	// replies, read marks and delivery results. "" means the state
-	// directory is inside the tree: there is no web chat, and every
-	// /operator/chat/ route answers 503.
-	StoreDir string
+	// Server is the chat server, which keeps every room's messages, and
+	// Identity the instance identity that signs each message and verifies
+	// each one read back. Without both there is no chat: every chat route
+	// answers 503 and no party message is posted or delivered, agent
+	// messaging included.
+	Server   ChatServer
+	Identity *identity.Identity
+	// Ready reports the chat server up (nil: always). While it is down chat
+	// answers 503 and nothing is delivered.
+	Ready func() bool
+	// ContactSession reports why a contact's post may not reach the agent
+	// now (its session is not fresh), or nil. nil: a contact's post reaches
+	// no agent.
+	ContactSession func(agent string) error
 }
 
 // chatRepeatGrace is how long a verified message still verifies for the same

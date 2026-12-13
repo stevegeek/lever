@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/sentledger"
@@ -57,6 +58,19 @@ func checkSentLedger(app *config.App, st state.State) checkResult {
 		return checkResult{name, false, "the sent ledger is unsafe: " + err.Error(), fix}
 	}
 	return checkResult{name, true, fmt.Sprintf("%s/ (%d files, 0700)%s", stateRel(st, p), n, sock), ""}
+}
+
+// chatLiveGetter reads the running broker's chat answer for checkChatLive,
+// or is nil when no broker runs.
+func chatLiveGetter(ctx context.Context, st state.State) func(*broker.ChatDroppedResponse) error {
+	if !brokerRunning(st) {
+		return nil
+	}
+	return func(out *broker.ChatDroppedResponse) error {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return operatorGet(ctx, st.OperatorSock(), broker.PathOperatorChatDropped, out)
+	}
 }
 
 func brokerRunning(st state.State) bool {

@@ -9,6 +9,11 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **Messages between agents travel through the chat server.** `lever-manager msg send` from one
+  agent to another is a post in a room they share, stored before it is delivered; while chat is
+  off it is refused ("chat is unavailable") and nothing is sent. `lever doctor` shows it in a new
+  `chat` row, with any message read from the chat server that failed its checks.
+
 - **Jail ABI 25.** The in-jail code moved to Lever's own agent runtime package (no change in
   behaviour; the first step of removing scion). Rebuild the agent image (`lever apply` says so).
 - **Stage 1 of removing scion: rooms, and web chat on Lever's message store.** What to change:

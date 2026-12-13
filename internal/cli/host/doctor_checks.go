@@ -24,6 +24,7 @@ import (
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/guest"
 	"github.com/stevegeek/lever/internal/backend/types"
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
@@ -41,6 +42,7 @@ import (
 	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/internal/termsafe"
 	"github.com/stevegeek/lever/internal/webpush"
 )
 
@@ -244,18 +246,16 @@ func checkRemoteExposure(app *config.App) checkResult {
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
 }
 
-// checkMessageStore reports the broker's message store (package msgstore),
-// where every web chat is kept. The broker refuses a store another user
-// could write, so web chat is then off.
+// checkMessageStore reports the local chat server's message store (package
+// msgstore), where every room is kept: web chat and every message between
+// agents (msg send). The server refuses a store another user could write,
+// so chat is then off.
 func checkMessageStore(app *config.App, st state.State) checkResult {
 	const name = "message store"
-	if !app.RemoteEnabled() {
-		return checkResult{name, true, "remote access disabled (no web chat)", ""}
-	}
 	if inside, what, fix := stateInTree(app, st); inside {
-		return checkResult{name, false, "off: " + what + " (agents mount the tree), so there is no web chat", fix}
+		return checkResult{name, false, "off: " + what + " (agents mount the tree), so there is no chat: no web chat, and `msg send` between agents is refused", fix}
 	}
-	p := st.MsgStore()
+	p := st.ChatStore()
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return checkResult{name, true, "no message yet (" + stateRel(st, p) + "/)", ""}
@@ -265,10 +265,10 @@ func checkMessageStore(app *config.App, st state.State) checkResult {
 	}
 	switch {
 	case !fi.IsDir():
-		return checkResult{name, false, "the message store " + stateRel(st, p) + " is not a directory (a symlink?), so web chat is unavailable",
+		return checkResult{name, false, "the message store " + stateRel(st, p) + " is not a directory (a symlink?), so chat is unavailable (web chat and `msg send`)",
 			"move " + p + " aside; the broker makes a new one (the chats in it are then not shown)"}
 	case fi.Mode().Perm()&0o022 != 0:
-		return checkResult{name, false, fmt.Sprintf("the message store %s is %v: another user can add a file, so web chat is unavailable", stateRel(st, p), fi.Mode().Perm()), "chmod 700 " + p}
+		return checkResult{name, false, fmt.Sprintf("the message store %s is %v: another user can add a file, so chat is unavailable (web chat and `msg send`)", stateRel(st, p), fi.Mode().Perm()), "chmod 700 " + p}
 	}
 	if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
 		return checkResult{name, false, fmt.Sprintf("the message store %s belongs to uid %d, not to you (uid %d)", stateRel(st, p), owner, os.Getuid()), "check " + p}
@@ -281,6 +281,50 @@ func checkMessageStore(app *config.App, st state.State) checkResult {
 		}
 	}
 	return checkResult{name, true, fmt.Sprintf("%s/ (%d rooms, 0700)", stateRel(st, p), rooms), ""}
+}
+
+// checkChatLive asks the running broker whether chat is on, and how many
+// messages read from the chat server failed acceptMessage, for each room
+// (plan 1.6). get reads broker.PathOperatorChatDropped; nil when no broker
+// runs.
+func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult {
+	const name = "chat"
+	if get == nil {
+		return checkResult{name, true, "the broker is not running", ""}
+	}
+	var resp broker.ChatDroppedResponse
+	if err := get(&resp); err != nil {
+		return warnResult(name, "the broker did not answer: "+termsafe.Sanitize(err.Error()), "restart the broker (`lever apply`)")
+	}
+	if !resp.On {
+		return checkResult{name, false, "off: there is no web chat, and `msg send` between agents is refused (agent messages travel through chat)",
+			"see the broker log for why (`no chat:` or the chat server restarting)"}
+	}
+	if len(resp.Rooms) == 0 {
+		return checkResult{name, true, "on; no message read from the chat server failed its checks", ""}
+	}
+	var parts []string
+	var total uint64
+	for _, room := range slices.Sorted(maps.Keys(resp.Rooms)) {
+		n := resp.Rooms[room]
+		total += n
+		if len(parts) < 10 {
+			parts = append(parts, fmt.Sprintf("%s: %d", termsafe.Sanitize(boundedField(room)), n))
+		}
+	}
+	if len(resp.Rooms) > len(parts) {
+		parts = append(parts, fmt.Sprintf("and %d more rooms", len(resp.Rooms)-len(parts)))
+	}
+	return warnResult(name, fmt.Sprintf("on, but %d messages read from the chat server failed their checks and were dropped (%s)", total, strings.Join(parts, ", ")),
+		"the chat server returned messages that do not verify: its store was changed by something other than lever; see the audit log")
+}
+
+// boundedField cuts a broker-supplied name to 80 bytes for a doctor line.
+func boundedField(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "..."
+	}
+	return s
 }
 
 // agentMsgsLive is what the running broker and remote proxy were started with.

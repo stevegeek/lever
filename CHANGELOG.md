@@ -13,7 +13,7 @@ version bump moves the block under the new version heading.
   of `lever up` and `lever apply`, before `migrate-agents`, copies each login's direct chats with
   the manager and the workers onto the chat server, signed as imports, and prints a line for each
   chat. A failure stops the run before any agent is moved; `--skip-chat-import` goes on without
-  it. Chat history from a pre-release build (`.lever-state/msgstore/`) is not shown, and `lever
+  it. A message sent during the upgrade can appear above the imported history. Chat history from a pre-release build (`.lever-state/msgstore/`) is not shown, and `lever
   up` names its directory.
 
 - **Messages between agents travel through the chat server.** `lever-manager msg send` from one

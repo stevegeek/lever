@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/broker"
@@ -20,6 +21,7 @@ import (
 	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/hubimport"
 	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -48,14 +50,27 @@ func (w *applyWiring) hubChatImport(skip bool) *apply.HubChatImport {
 			if err != nil {
 				return nil, err
 			}
-			src, err := w.hubImportSource(ctx, logins, agents)
-			if err != nil {
-				return nil, err
-			}
-			res, err := hubimport.ImportHubChats(ctx, src, brokerImporter{sock: sock}, nil)
-			return chatImportRooms(res), err
+			return runChatImport(ctx, st, brokerImporter{sock: sock}, func(audit func(hubimport.AuditLine)) (hubimport.ImportSource, error) {
+				return w.hubImportSource(ctx, logins, agents, audit)
+			})
 		},
 	}
+}
+
+// runChatImport runs the import with the remote proxy's audit log as its
+// sink: each login's hub sign-in and each room's import are recorded there.
+func runChatImport(ctx context.Context, st state.State, imp hubimport.Importer, source func(audit func(hubimport.AuditLine)) (hubimport.ImportSource, error)) ([]apply.ChatImportRoom, error) {
+	audit, closer, err := remoteproxy.OpenAudit(st.RemoteAudit())
+	if err != nil {
+		return nil, err
+	}
+	defer closer.Close()
+	src, err := source(audit)
+	if err != nil {
+		return nil, err
+	}
+	res, err := hubimport.ImportHubChats(ctx, src, imp, audit)
+	return chatImportRooms(res), err
 }
 
 // chatImportDone reports whether the done mark exists.
@@ -106,8 +121,17 @@ func hubAgentIDs(ctx context.Context, st state.State, hc *hubapi.Client) (map[st
 	if err != nil {
 		return nil, err
 	}
+	return hubAgentMap(recs)
+}
+
+// hubAgentMap maps the hub's records by name. A name the hub holds twice
+// fails: lever cannot tell which record's DMs are the agent's.
+func hubAgentMap(recs []hubapi.Agent) (map[string]string, error) {
 	out := make(map[string]string, len(recs))
 	for _, a := range recs {
+		if _, dup := out[a.Slug]; dup {
+			return nil, fmt.Errorf("the hub holds two agent records named %s, so lever cannot tell whose chat history is whose", agentrt.BoundedQuote(a.Slug))
+		}
 		out[a.Slug] = a.ID
 	}
 	return out, nil
@@ -129,7 +153,7 @@ func chatImportLogins(app *config.App) []string {
 // hubImportSource builds the hub half: the hub's address inside the guest,
 // reached through the jail, and the login driver that signs each login in
 // to the hub as itself.
-func (w *applyWiring) hubImportSource(ctx context.Context, logins []string, agents map[string]string) (hubimport.ImportSource, error) {
+func (w *applyWiring) hubImportSource(ctx context.Context, logins []string, agents map[string]string, audit func(hubimport.AuditLine)) (hubimport.ImportSource, error) {
 	target, err := url.Parse(scion.DefaultHubEndpoint)
 	if err != nil {
 		return hubimport.ImportSource{}, err
@@ -149,7 +173,7 @@ func (w *applyWiring) hubImportSource(ctx context.Context, logins []string, agen
 	if err != nil {
 		return hubimport.ImportSource{}, err
 	}
-	driver := hubimport.NewLoginDriver(hubimport.LoginConfig{Hub: target, DialContext: dial, Sign: login.sign, HubUserID: login.hubUserID})
+	driver := hubimport.NewLoginDriver(hubimport.LoginConfig{Hub: target, DialContext: dial, Sign: login.sign, HubUserID: login.hubUserID, Audit: audit})
 	return hubimport.HubImportSource(hubimport.Hub{Target: target, DialContext: dial}, driver, logins, agents), nil
 }
 
@@ -157,20 +181,40 @@ func (w *applyWiring) hubImportSource(ctx context.Context, logins []string, agen
 // operator socket.
 type brokerImporter struct{ sock string }
 
+// chatImportRetryFor is how long an import the broker answers with chat
+// unavailable (503) is tried again: the chat server may still be starting
+// after the broker came up. chatImportRetryEvery is the pause between tries.
+var (
+	chatImportRetryFor   = 30 * time.Second
+	chatImportRetryEvery = time.Second
+)
+
 func (b brokerImporter) Import(ctx context.Context, login, agent string, rows []hubimport.Row) (int, int, error) {
 	req := broker.ChatImportRequest{Login: login, Agent: agent, Rows: make([]broker.ChatImportRow, 0, len(rows))}
 	for _, r := range rows {
 		req.Rows = append(req.Rows, broker.ChatImportRow{Source: r.Source, From: r.From, Text: r.Text, Time: r.Time})
 	}
 	var resp broker.ChatImportResponse
+	deadline := time.Now().Add(chatImportRetryFor)
 	err := operatorPost(ctx, b.sock, broker.PathOperatorChatImport, req, &resp)
+	for {
+		var ref *operatorRefusal
+		if !errors.As(err, &ref) || ref.Status != http.StatusServiceUnavailable || ref.Reason != broker.ReasonChatUnavailable || !time.Now().Before(deadline) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		case <-time.After(chatImportRetryEvery):
+		}
+		err = operatorPost(ctx, b.sock, broker.PathOperatorChatImport, req, &resp)
+	}
 	if ref, ok := operatorFailure(err, broker.PathOperatorChatImport); ok {
-		if ref.Status == http.StatusForbidden {
-			reason := "the room does not exist for this login"
-			if ref.Reason == broker.ReasonChatImportOff {
-				reason = "a contact gets no import while agent messages are on"
-			}
-			return 0, 0, &hubimport.Refused{Reason: reason}
+		switch {
+		case ref.Status == http.StatusForbidden && ref.Reason == broker.ReasonChatNotAllowed:
+			return 0, 0, &hubimport.Refused{Reason: "the room does not exist for this login"}
+		case ref.Status == http.StatusForbidden && ref.Reason == broker.ReasonChatImportOff:
+			return 0, 0, &hubimport.Refused{Reason: "a contact gets no import while agent messages are on"}
 		}
 		if ref.Reason != "" {
 			return 0, 0, fmt.Errorf("%w (reason %s)", ref, ref.Reason)

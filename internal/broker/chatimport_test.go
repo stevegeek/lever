@@ -55,6 +55,7 @@ var importT0 = time.Date(2026, 10, 6, 10, 0, 0, 0, time.UTC)
 func TestChatImport(t *testing.T) {
 	f := chatBroker(t)
 	f.b.chat = serverChat{f.chat}
+	f.b.clock = func() time.Time { return importT0.Add(time.Hour) }
 	key := rooms.DM("scratch", opLogin)
 	live := f.post(t, opLogin, key, "a live message", "k1")
 	if live.Code != http.StatusCreated {
@@ -72,9 +73,10 @@ func TestChatImport(t *testing.T) {
 		{Source: "", From: "user", Text: "no id", Time: importT0},
 		{Source: "t0", From: "user", Text: "no time"},
 		{Source: "c1", From: "user", Text: "the same id again", Time: importT0},
+		{Source: "f1", From: "user", Text: "from the future", Time: importT0.Add(time.Hour + chatImportSkew + time.Second)},
 	}}
 	code, ans := importChat(t, f.b, req)
-	if code != http.StatusOK || ans.Imported != 2 || ans.Skipped != 7 {
+	if code != http.StatusOK || ans.Imported != 2 || ans.Skipped != 8 {
 		t.Fatalf("import = %d %+v", code, ans)
 	}
 	settle(f.b)

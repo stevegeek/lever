@@ -100,6 +100,9 @@ type run struct {
 	managerCreated bool
 	// subject prefixes the manager's messages; empty means "start-manager".
 	subject string
+	// chatImportNoRecords: hub-chat-import found no agent record on the
+	// hub, so its done mark is written once migrate-agents completes.
+	chatImportNoRecords bool
 }
 
 func (r *run) subjectName() string {
@@ -613,7 +616,10 @@ func (r *run) migrateAgents(ctx context.Context) error {
 	if err := r.moveManager(ctx); err != nil {
 		return err
 	}
-	return r.checkHubEmpty(ctx)
+	if err := r.checkHubEmpty(ctx); err != nil {
+		return err
+	}
+	return r.markChatImportNoRecords()
 }
 
 // checkHubEmpty fails while the hub holds any agent record of the recorded

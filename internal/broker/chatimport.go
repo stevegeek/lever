@@ -39,6 +39,8 @@ const (
 	// chatImportRows is the most rows one room keeps from an import, the
 	// newest.
 	chatImportRows = 2000
+	// chatImportSkew is how far past now an imported row's time may be.
+	chatImportSkew = 5 * time.Minute
 )
 
 // importSourceRE is a row's id at the hub: the import derives the row's
@@ -73,8 +75,8 @@ type ChatImportResponse struct {
 
 // handleOperatorChatImport writes one room's old hub history. The room is
 // login's DM with agent, and login must be allowed to post there. A row
-// that fails a check (another sender, no usable id, no time, text the
-// store refuses, an id given twice) is skipped, never the whole room, so a
+// that fails a check (another sender, no usable id, no time or one past now
+// and chatImportSkew, text the store refuses, an id given twice) is skipped, never the whole room, so a
 // row planted in the hub cannot stop the upgrade. The newest
 // chatImportRows rows are kept, in time order.
 func (b *Broker) handleOperatorChatImport(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +113,7 @@ func (b *Broker) handleOperatorChatImport(w http.ResponseWriter, r *http.Request
 	}
 	rows := make([]row, 0, len(req.Rows))
 	seen := make(map[string]bool, len(req.Rows))
+	latest := b.now().Add(chatImportSkew)
 	for _, m := range req.Rows {
 		var from string
 		switch m.From {
@@ -122,7 +125,7 @@ func (b *Broker) handleOperatorChatImport(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		if !importSourceRE.MatchString(m.Source) || seen[m.Source] || m.Time.IsZero() ||
-			m.Time.UTC().Year() < 1 || m.Time.UTC().Year() > 9999 || msgstore.CheckText(m.Text, msgstore.MaxText) != nil {
+			m.Time.UTC().Year() < 1 || m.Time.UTC().Year() > 9999 || m.Time.After(latest) || msgstore.CheckText(m.Text, msgstore.MaxText) != nil {
 			continue
 		}
 		seen[m.Source] = true
@@ -133,8 +136,9 @@ func (b *Broker) handleOperatorChatImport(w http.ResponseWriter, r *http.Request
 		rows = rows[len(rows)-chatImportRows:]
 	}
 	// The room's posts are stored in order: a live post waits for the
-	// import (up to chatImportRows posts, at the upgrade), and the import
-	// for it.
+	// import, and the import for it. The lock is held for the whole
+	// import, up to chatImportRows posts to the chat server, at the
+	// upgrade.
 	rl := b.lockFor("room\x00" + room)
 	rl.Lock()
 	defer rl.Unlock()

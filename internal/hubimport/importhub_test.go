@@ -97,6 +97,8 @@ type fakeImporter struct {
 	rooms map[string][]string
 	got   map[string][]Row // login/agent -> rows
 	fail  error
+	// skipAll: the broker skips every row it is handed.
+	skipAll bool
 }
 
 func (f *fakeImporter) Import(_ context.Context, login, agent string, rows []Row) (int, int, error) {
@@ -112,6 +114,9 @@ func (f *fakeImporter) Import(_ context.Context, login, agent string, rows []Row
 		f.got = map[string][]Row{}
 	}
 	f.got[login+"/"+agent] = rows
+	if f.skipAll {
+		return 0, len(rows), nil
+	}
 	return len(rows), 0, nil
 }
 
@@ -287,5 +292,93 @@ func TestFitBodyCaps(t *testing.T) {
 	}
 	if got := fitBody(many); len(got) != importRows || !got[0].Time.Equal(t0.Add(5*time.Second)) {
 		t.Fatalf("kept %d rows", len(got))
+	}
+}
+
+// importRow drops every row the broker would skip, before it counts toward
+// the caps.
+func TestImportRowChecks(t *testing.T) {
+	now := time.Now().UTC()
+	ok := hubRow{ID: "m1", Sender: "user:c@x", SenderID: "u", Msg: "hello", CreatedAt: now.Format(time.RFC3339Nano)}
+	if _, good := importRow(ok, "u", "a"); !good {
+		t.Fatal("a good row was dropped")
+	}
+	soon := ok
+	soon.CreatedAt = now.Add(importSkew - time.Minute).Format(time.RFC3339Nano)
+	if _, good := importRow(soon, "u", "a"); !good {
+		t.Fatal("a row within the skew was dropped")
+	}
+	for name, mod := range map[string]func(*hubRow){
+		"no id":        func(r *hubRow) { r.ID = "" },
+		"bad id":       func(r *hubRow) { r.ID = "a b" },
+		"long id":      func(r *hubRow) { r.ID = strings.Repeat("x", 129) },
+		"blank text":   func(r *hubRow) { r.Msg = " \n" },
+		"control text": func(r *hubRow) { r.Msg = "bell\a" },
+		"long text":    func(r *hubRow) { r.Msg = strings.Repeat("x", 16001) },
+		"year 0":       func(r *hubRow) { r.CreatedAt = "0000-01-01T00:00:00Z" },
+		"future":       func(r *hubRow) { r.CreatedAt = now.Add(importSkew + time.Minute).Format(time.RFC3339Nano) },
+		"no time":      func(r *hubRow) { r.CreatedAt = "" },
+	} {
+		r := ok
+		mod(&r)
+		if _, good := importRow(r, "u", "a"); good {
+			t.Errorf("%s: kept", name)
+		}
+	}
+}
+
+// A row's size counts its hub id as well as its text as JSON carries it.
+func TestRowSizeCountsTheID(t *testing.T) {
+	if n := rowSize(Row{Source: "abcd", Text: "x\n"}); n != 4+len(`"x\n"`) {
+		t.Fatalf("rowSize = %d", n)
+	}
+}
+
+// Rows the broker would skip do not count toward the 2,000-row cap: real
+// rows behind 2,200 future-dated ones are still read and imported.
+func TestImportHubChatsJunkDoesNotCrowd(t *testing.T) {
+	hub := newImportHub(t)
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	hub.pages = map[string]string{}
+	for p := range 11 {
+		var rows []string
+		for i := range 200 {
+			rows = append(rows, fmt.Sprintf(`{"id":"j%d-%d","sender":"user:c@x","senderId":"u-contact","msg":"junk","createdAt":"%s"}`, p, i, future))
+		}
+		cur := ""
+		if p > 0 {
+			cur = fmt.Sprintf("p%d", p)
+		}
+		hub.pages[cur] = `{"messages":[` + strings.Join(rows, ",") + `],"nextCursor":"` + fmt.Sprintf("p%d", p+1) + `"}`
+	}
+	hub.pages["p11"] = `{"messages":[
+ {"id":"a1","sender":"agent:w1","senderId":"id-w1","msg":"real answer","createdAt":"2026-10-06T10:01:00Z"},
+ {"id":"c1","sender":"user:c@x","senderId":"u-contact","msg":"real question","createdAt":"2026-10-06T10:00:00Z"}]}`
+	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1"}}}
+	src := importSource(t, hub)
+	src.Agents = map[string]string{"w1": agentW1}
+	res, err := ImportHubChats(context.Background(), src, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsOf(b.got["c@x/w1"]); got != "user real question|agent real answer|" || res[0].Read != 2 {
+		t.Fatalf("rows %s, results %s", got, resultsOf(res))
+	}
+}
+
+// A room that read rows but had every one skipped by the broker fails the
+// import, naming the room.
+func TestImportHubChatsAllSkippedFails(t *testing.T) {
+	hub := newImportHub(t)
+	b := &fakeImporter{rooms: map[string][]string{"c@x": {"w1"}}, skipAll: true}
+	var audit viewAudit
+	src := importSource(t, hub)
+	src.Agents = map[string]string{"w1": agentW1}
+	_, err := ImportHubChats(context.Background(), src, b, audit.add)
+	if err == nil || !strings.Contains(err.Error(), "c@x with w1") || !strings.Contains(err.Error(), "skipped all 4 rows") {
+		t.Fatalf("err = %v", err)
+	}
+	if audit.last().Decision != DecisionImportError {
+		t.Fatalf("audit %+v", audit.last())
 	}
 }

@@ -8,9 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 // History import (plan 5.2). Chats from a 1.x install live in the hub's
@@ -22,7 +25,9 @@ import (
 //     caller with the controller token;
 //   - the DM is read with the login's own hub session, GET only;
 //   - a row becomes the person's or the agent's by the hub's sender and
-//     sender id; every other row is dropped;
+//     sender id; every other row is dropped, as is one the broker would
+//     skip (its checks are applied here first, so junk rows cannot crowd
+//     real history out of the caps);
 //   - the hub is read newest page first until importRows rows or
 //     importBytes of text are read, and the newest importRows rows within
 //     importBytes are handed on;
@@ -32,7 +37,8 @@ import (
 //     without a second copy.
 //
 // A hub fault or a broker failure ends the import with an error: the step
-// fails, and apply moves no agent. A room the broker refuses, an agent with
+// fails, and apply moves no agent. So does a room whose rows the broker
+// skipped every one of. A room the broker refuses, an agent with
 // no usable hub id and a login with no recorded hub user are skipped, each
 // with a note. A contact gets no import while agent messages are on (the
 // caller leaves it out of Logins, and the broker refuses it too): its DM
@@ -189,6 +195,9 @@ func importLogin(ctx context.Context, src ImportSource, b Importer, audit func(A
 		res.Imported, res.Skipped, err = b.Import(ictx, login, agent, rows)
 		cancel()
 		var rf *Refused
+		if err == nil && res.Read > 0 && res.Imported == 0 {
+			err = fmt.Errorf("the broker skipped all %d rows read from the hub", res.Read)
+		}
 		switch {
 		case errors.As(err, &rf):
 			res.Imported, res.Skipped, res.Note = 0, 0, rf.Reason
@@ -268,9 +277,22 @@ type hubRow struct {
 	CreatedAt string `json:"createdAt"`
 }
 
+// importSourceRE is a row's id at the hub as the broker takes it
+// (broker.importSourceRE).
+var importSourceRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// importSkew is how far past now a row's time may be: the broker skips a
+// row later than that.
+const importSkew = 5 * time.Minute
+
+// importNow is the clock importRow checks a row's time against.
+var importNow = time.Now
+
 // importRow maps a hub row to the person's ("user") or the agent's
 // ("agent") row, or false. A status line the hub writes for an agent
-// (system or state-change) is neither.
+// (system or state-change) is neither, and neither is a row the broker
+// would skip: an unusable id, a time out of range or in the future, or
+// text the store refuses.
 func importRow(r hubRow, uid, agentID string) (Row, bool) {
 	var from string
 	switch {
@@ -282,10 +304,14 @@ func importRow(r hubRow, uid, agentID string) (Row, bool) {
 		return Row{}, false
 	}
 	t, err := time.Parse(time.RFC3339Nano, r.CreatedAt)
-	if err != nil || strings.TrimSpace(r.Msg) == "" || r.ID == "" {
+	if err != nil || !importSourceRE.MatchString(r.ID) || msgstore.CheckText(r.Msg, msgstore.MaxText) != nil {
 		return Row{}, false
 	}
-	return Row{Source: r.ID, From: from, Text: r.Msg, Time: t.UTC()}, true
+	t = t.UTC()
+	if t.Year() < 1 || t.Year() > 9999 || t.After(importNow().Add(importSkew)) {
+		return Row{}, false
+	}
+	return Row{Source: r.ID, From: from, Text: r.Msg, Time: t}, true
 }
 
 // readDM reads the DM of this session's user with the agent agentID, newest
@@ -295,6 +321,7 @@ func (s *importSession) readDM(ctx context.Context, agentID string) ([]Row, erro
 	key := "dm:agent:" + agentID + ":user:" + s.uid
 	base := "/api/v1/chat/conversations/" + url.PathEscape(key) + "/messages"
 	var out []Row
+	seen := map[string]bool{}
 	size, cursor := 0, ""
 	for range importPages {
 		q := url.Values{"limit": {fmt.Sprint(importPage)}}
@@ -317,7 +344,8 @@ func (s *importSession) readDM(ctx context.Context, agentID string) ([]Row, erro
 			if json.Unmarshal(raw, &r) != nil {
 				continue
 			}
-			if m, ok := importRow(r, s.uid, agentID); ok {
+			if m, ok := importRow(r, s.uid, agentID); ok && !seen[m.Source] {
+				seen[m.Source] = true
 				out = append(out, m)
 				size += rowSize(m)
 			}
@@ -333,15 +361,16 @@ func (s *importSession) readDM(ctx context.Context, agentID string) ([]Row, erro
 	return fitBody(out), nil
 }
 
-// rowSize is a row's text as JSON carries it, so the import's body stays
-// within the broker's limit whatever the text escapes to.
+// rowSize is a row's text as JSON carries it, and its hub id, so the
+// import's body stays within the broker's limit whatever the text escapes
+// to.
 func rowSize(m Row) int {
 	b, _ := json.Marshal(m.Text)
-	return len(b)
+	return len(b) + len(m.Source)
 }
 
 // fitBody sorts rows oldest first and keeps the newest importRows whose
-// text, as JSON carries it, fits importBytes: the last page read can
+// size (rowSize) fits importBytes: the last page read can
 // overshoot, and the broker refuses a body past its limit.
 func fitBody(rows []Row) []Row {
 	slices.SortStableFunc(rows, func(a, b Row) int { return a.Time.Compare(b.Time) })

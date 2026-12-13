@@ -919,11 +919,14 @@ posts it to the chat server marked imported.
   never verify as a delivery, never reach an agent, never count as unread and never count toward
   an agent's `chat_send` limits.
 - **Order.** Imported rows are numbered after any message the chat already holds, so a message
-  posted before the step (a `lever msg send`, say) shows above the imported history.
+  sent during the upgrade, before the step (a `lever msg send`, say), shows above the imported
+  history.
 - **Once.** The step writes `.lever-state/chat/hub-import.done` when it is done and does nothing
-  after. A run that stopped half way is run again without a second copy of any row.
+  after. A hub with no agent records has nothing to import: the mark is written once
+  `migrate-agents` completes, so a fresh install never imports later. A run that stopped half way is run again without a second copy of any row.
 - **A failure stops the upgrade** before any agent is moved off scion, since the history would be
-  lost with the hub's records. `lever up` prints why; fix it and run `lever up` again, or run
+  lost with the hub's records. A chat whose rows were all refused, or two hub records with the same
+  name, is a failure too. `lever up` prints why; fix it and run `lever up` again, or run
   `lever up --skip-chat-import` to go on without the history (it writes the done mark, and the
   hub's database copy is then the only copy).
 - Chat history from a pre-release build (`.lever-state/msgstore/`) is not read, moved or shown.

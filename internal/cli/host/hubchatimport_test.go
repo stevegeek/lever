@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/hubimport"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -118,6 +120,7 @@ func (opSession) Invalidate(string, string)                      {}
 // and the broker's refusals become notes, never errors; a broker that
 // fails fails the import.
 func TestHubChatImportToBroker(t *testing.T) {
+	shortImportRetry(t)
 	var mu sync.Mutex
 	var got []broker.ChatImportRequest
 	fail := false
@@ -180,5 +183,105 @@ func TestHubChatImportToBroker(t *testing.T) {
 	var rf *hubimport.Refused
 	if _, _, err := (brokerImporter{sock: st.OperatorSock()}).Import(context.Background(), "op@x", "w1", nil); errors.As(err, &rf) || err == nil {
 		t.Fatalf("a 503 = %v", err)
+	}
+}
+
+func shortImportRetry(t *testing.T) {
+	for _, v := range []*time.Duration{&chatImportRetryFor, &chatImportRetryEvery} {
+		old := *v
+		t.Cleanup(func() { *v = old })
+	}
+	chatImportRetryFor, chatImportRetryEvery = 300*time.Millisecond, 10*time.Millisecond
+}
+
+// statusSocket answers the import route with each status and reason in
+// turn, the last one from then on, and counts the calls.
+func statusSocket(t *testing.T, answers ...[2]string) (state.State, func() int) {
+	var mu sync.Mutex
+	calls := 0
+	st := fakeOperatorSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		a := answers[min(calls, len(answers)-1)]
+		calls++
+		mu.Unlock()
+		if a[0] == "200" {
+			_ = json.NewEncoder(w).Encode(broker.ChatImportResponse{Imported: 3})
+			return
+		}
+		w.Header().Set(broker.ReasonHeader, a[1])
+		if a[0] == "503" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else {
+			w.WriteHeader(http.StatusForbidden)
+		}
+	})
+	return st, func() int { mu.Lock(); defer mu.Unlock(); return calls }
+}
+
+// A 503 chat-unavailable is tried again while the chat server starts; one
+// that lasts past the window fails the import.
+func TestBrokerImporterRetriesUnavailable(t *testing.T) {
+	shortImportRetry(t)
+	st, calls := statusSocket(t, [2]string{"503", broker.ReasonChatUnavailable}, [2]string{"503", broker.ReasonChatUnavailable}, [2]string{"200"})
+	n, _, err := brokerImporter{sock: st.OperatorSock()}.Import(context.Background(), "op@x", "w1", nil)
+	if err != nil || n != 3 || calls() != 3 {
+		t.Fatalf("imported %d, %v after %d calls", n, err, calls())
+	}
+	st, calls = statusSocket(t, [2]string{"503", broker.ReasonChatUnavailable})
+	if _, _, err := (brokerImporter{sock: st.OperatorSock()}).Import(context.Background(), "op@x", "w1", nil); err == nil || calls() < 2 {
+		t.Fatalf("a lasting 503 = %v after %d calls", err, calls())
+	}
+}
+
+// Only a 403 not-allowed or import-off is a refused room; any other 403 is
+// an error that stops the import.
+func TestBrokerImporterOther403IsAnError(t *testing.T) {
+	for _, reason := range []string{"", "rate-limited", "contact-off"} {
+		st, _ := statusSocket(t, [2]string{"403", reason})
+		var rf *hubimport.Refused
+		if _, _, err := (brokerImporter{sock: st.OperatorSock()}).Import(context.Background(), "op@x", "w1", nil); err == nil || errors.As(err, &rf) {
+			t.Fatalf("403 %q = %v", reason, err)
+		}
+	}
+	for _, reason := range []string{broker.ReasonChatNotAllowed, broker.ReasonChatImportOff} {
+		st, _ := statusSocket(t, [2]string{"403", reason})
+		var rf *hubimport.Refused
+		if _, _, err := (brokerImporter{sock: st.OperatorSock()}).Import(context.Background(), "op@x", "w1", nil); !errors.As(err, &rf) {
+			t.Fatalf("403 %q = %v", reason, err)
+		}
+	}
+}
+
+// A name the hub holds twice fails the list, naming it.
+func TestHubAgentMapDuplicate(t *testing.T) {
+	m, err := hubAgentMap([]hubapi.Agent{{Slug: "w1", ID: "a"}, {Slug: "boss", ID: "b"}})
+	if err != nil || m["w1"] != "a" || m["boss"] != "b" {
+		t.Fatalf("%v, %v", m, err)
+	}
+	if _, err := hubAgentMap([]hubapi.Agent{{Slug: "w1", ID: "a"}, {Slug: "w1", ID: "c"}}); err == nil || !strings.Contains(err.Error(), "w1") {
+		t.Fatalf("a duplicate = %v", err)
+	}
+}
+
+// The import writes its audit lines, the hub sign-ins' among them, to the
+// remote proxy's audit log.
+func TestRunChatImportAudits(t *testing.T) {
+	st, _ := statusSocket(t, [2]string{"200"})
+	hub := importHub(t)
+	target, _ := url.Parse(hub.URL)
+	var gotAudit bool
+	_, err := runChatImport(context.Background(), st, brokerImporter{sock: st.OperatorSock()}, func(audit func(hubimport.AuditLine)) (hubimport.ImportSource, error) {
+		gotAudit = audit != nil
+		return hubimport.HubImportSource(hubimport.Hub{Target: target}, opSession{}, []string{"op@x"}, map[string]string{"w1": "id-w1"}), nil
+	})
+	if err != nil || !gotAudit {
+		t.Fatalf("%v, audit passed %v", err, gotAudit)
+	}
+	raw, err := os.ReadFile(st.RemoteAudit())
+	if err != nil || !strings.Contains(string(raw), `"import"`) || !strings.Contains(string(raw), "op@x") {
+		t.Fatalf("audit log %q, %v", raw, err)
+	}
+	if fi, _ := os.Stat(st.RemoteAudit()); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("audit mode %v", fi.Mode())
 	}
 }

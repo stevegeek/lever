@@ -123,12 +123,55 @@ func TestHubChatImportSkip(t *testing.T) {
 	}
 }
 
-// A hub with no agent records has nothing to import: no import and no mark.
+// A hub with no agent records has nothing to import: no import, and the
+// done mark is written once migrate-agents completes (a fresh install never
+// imports later), not before.
 func TestHubChatImportNoRecords(t *testing.T) {
 	f := &fakeImport{}
 	r, _ := importRun(f, false)
 	if err := r.step(context.Background(), Step{Kind: KindHubChatImport}); err != nil || !slices.Equal(f.calls, []string{"done?", "list"}) {
 		t.Fatalf("%v, calls %v", err, f.calls)
+	}
+	if f.done {
+		t.Fatal("the mark was written before migrate-agents")
+	}
+	if err := r.step(context.Background(), Step{Kind: KindMigrateAgents}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.done || slices.Contains(f.calls, "import") {
+		t.Fatalf("after migrate-agents: mark %v, calls %v", f.done, f.calls)
+	}
+}
+
+// A failed migrate-agents writes no mark for a hub with no records.
+func TestHubChatImportNoRecordsMigrateFails(t *testing.T) {
+	f := &fakeImport{}
+	r, _ := importRun(f, false)
+	r.d.MigrateAgents = func(context.Context) (MigrateReport, error) { return MigrateReport{}, errors.New("broker down") }
+	if err := r.step(context.Background(), Step{Kind: KindHubChatImport}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.step(context.Background(), Step{Kind: KindMigrateAgents}); err == nil || f.done {
+		t.Fatalf("err %v, mark %v", err, f.done)
+	}
+}
+
+// A hub whose records name none of the configured agents imports an empty
+// map, names each configured agent it lacks, and still writes the mark.
+func TestHubChatImportNoConfiguredAgents(t *testing.T) {
+	f := &fakeImport{records: map[string]string{"spawned-1": "id-s1"}}
+	r, logs := importRun(f, false)
+	if err := r.step(context.Background(), Step{Kind: KindHubChatImport}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.calls, []string{"done?", "list", "import", "mark"}) || len(f.agents) != 0 {
+		t.Fatalf("calls %v, agents %v", f.calls, f.agents)
+	}
+	all := strings.Join(*logs, "\n")
+	for _, name := range []string{"boss", "w1", "w2"} {
+		if !strings.Contains(all, "chat import: "+name+": the hub holds no record of it") {
+			t.Fatalf("no line for %s in\n%s", name, all)
+		}
 	}
 }
 

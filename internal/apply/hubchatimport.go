@@ -41,7 +41,9 @@ type ChatImportRoom struct {
 }
 
 // hubChatImport runs the hub-chat-import step. It runs only while no done
-// mark exists and the hub lists at least one agent record. It imports the
+// mark exists. A hub that lists no agent record has nothing to import: the
+// done mark is written once migrate-agents completes, so a fresh install
+// never imports later. Otherwise it imports the
 // DMs with the manager and the config workers, prints one line for each
 // room, and writes the done mark. A failure stops the apply here, before
 // any agent is moved off scion: the history would otherwise be lost with
@@ -76,14 +78,18 @@ func (r *run) hubChatImport(ctx context.Context) error {
 		return fmt.Errorf("listing the hub's agents for the chat import: %s; run `lever up` again, or `lever up --skip-chat-import` to go on without the hub's chat history", termsafe.Sanitize(err.Error()))
 	}
 	if len(all) == 0 {
+		r.chatImportNoRecords = true
 		progress.From(ctx).Note("the hub holds no agent records")
 		return nil
 	}
 	agents := map[string]string{}
 	for _, name := range r.chatImportAgents() {
-		if id, ok := all[name]; ok {
-			agents[name] = id
+		id, ok := all[name]
+		if !ok {
+			r.d.Log("lever: chat import: %s: the hub holds no record of it, so none of its chat history is imported", termsafe.Sanitize(name))
+			continue
 		}
+		agents[name] = id
 	}
 	rooms, err := h.Import(ctx, agents)
 	r.logChatImport(rooms)
@@ -127,4 +133,19 @@ func (r *run) logChatImport(rooms []ChatImportRoom) {
 			r.d.Log("lever: chat import: %s with %s: %d messages imported", login, agent, rm.Imported)
 		}
 	}
+}
+
+// markChatImportNoRecords writes the done mark after migrate-agents
+// completed, when this run's hub-chat-import found no agent record on the
+// hub.
+func (r *run) markChatImportNoRecords() error {
+	h := r.d.HubChatImport
+	if !r.chatImportNoRecords || h == nil || h.MarkDone == nil {
+		return nil
+	}
+	if err := h.MarkDone(); err != nil {
+		return fmt.Errorf("writing the hub chat import's done mark: %w", err)
+	}
+	r.chatImportNoRecords = false
+	return nil
 }

@@ -68,9 +68,9 @@ type Config struct {
 	BindHost string
 	// Audit receives one line per decision; nil disables (tests).
 	Audit func(line AuditLine)
-	// Chat is the broker's message store, which keeps and decides every chat
-	// (chatapi.go). Nil answers every chat route 503: an instance whose state
-	// directory is inside the tree has no web chat.
+	// Chat is the broker's rooms, which it keeps on the chat server and
+	// decides (chatapi.go). Nil answers every room route 503: an instance
+	// whose state directory is inside the tree has no web chat.
 	Chat ChatBackend
 	// Operators are the operator-tier logins of AllowedUsers.
 	Operators []string
@@ -78,10 +78,14 @@ type Config struct {
 	// A login in neither Operators nor Contacts is refused before any route:
 	// no login is an operator by default.
 	Contacts map[string][]string
-	// ContactSession reports why a contact may not post to the agent now, or
-	// nil: the session must have started fresh with the current lever skill,
-	// since an older skill may trust a marker a contact can type. Nil refuses
-	// every contact post.
+	// Handles is each person's handle in rooms, by login (absent: none).
+	Handles map[string]string
+	// ContactSession reports why a contact's words may not reach the agent
+	// now, or nil: the session must have started fresh with the current
+	// lever skill, since an older skill may trust a marker a contact can
+	// type. The agent list shows "not-fresh" by it, and a contact's file and
+	// wake follow it; the broker checks a contact's post itself. Nil counts
+	// every session as not fresh.
 	ContactSession func(agent string) error
 	// ChatAgent is the manager's name. Empty refuses every /lever/ route but
 	// "/" with 503: there is no page without a manager.
@@ -274,7 +278,7 @@ func NewHandler(cfg Config) http.Handler {
 		g.chat = newChatPage(cfg)
 		if cfg.Chat != nil {
 			g.events = newChatEvents()
-			g.events.changed = g.chat.forgetAgents
+			g.events.listRooms = g.roomIDs
 		}
 		if cfg.Files != nil {
 			g.files = newFilesState(*cfg.Files)

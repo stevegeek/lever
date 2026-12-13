@@ -6,35 +6,35 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
+	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// The chat routes. The broker keeps every chat (its message store) and
+// The room routes. The broker keeps every room (on the chat server) and
 // decides every request by its rooms table; the proxy only says who asks.
-// It passes the login the gate verified, as both the reader and the room's
-// person, and never a body, query or header value in their place. It makes
-// no room decision of its own: a broker 403 is the page's 403, for an
-// operator and a contact alike. The one check it adds is the contact gate
-// (Config.ContactSession): a contact's post waits until the agent's session
-// started fresh with the current skill.
+// It passes the login the gate verified, and never a body, query or header
+// value in its place. It makes no room decision of its own: a broker 403 is
+// the page's 403, for an operator and a contact alike, and an unknown room
+// reads the same as a room the login may not read.
 //
-//	GET  /lever/api/conversations/{agent}/messages?before=&limit=  200 ChatPage
-//	POST /lever/api/conversations/{agent}/messages {text, key}     201 new, 200 replay
-//	POST /lever/api/conversations/{agent}/read {id}                204
-//	GET  /lever/api/events                                         SSE (chatevents.go)
+//	GET  /lever/api/rooms                                   200 {rooms}
+//	GET  /lever/api/rooms/{room}/messages?before=&limit=    200 ChatPage
+//	POST /lever/api/rooms/{room}/messages {text, key, whole_room?}  201 new, 200 replay
+//	POST /lever/api/rooms/{room}/read {id}                  204
+//	GET  /lever/api/events                                  SSE (chatevents.go)
 //
-// Errors are {"error": "<word>"}, the word from a fixed list: no broker or
-// backend text reaches the page.
+// The route table (routes.go) has already applied the method, origin and
+// body rules. Errors are {"error": "<word>"}, the word from a fixed list:
+// no broker or backend text reaches the page.
 
 const (
-	chatConversationsPath = "/lever/api/conversations/"
-	chatEventsPath        = "/lever/api/events"
+	chatEventsPath = "/lever/api/events"
 	// chatPostLimit bounds a post: 16,000 characters of up to four bytes,
 	// JSON-escaped, fit with room to spare.
 	chatPostLimit = 256 << 10
@@ -55,34 +55,83 @@ const (
 	DecisionDenyChat Decision = "deny-chat"
 )
 
-// ChatMessage is one message as the page shows it.
-type ChatMessage struct {
-	ID string `json:"id"`
-	// Dir is "in" from the person, "out" from the agent; the backend derives
-	// it from the broker's sender.
-	Dir      string    `json:"dir"`
-	Text     string    `json:"text"`
-	Time     time.Time `json:"time"`
-	Delivery string    `json:"delivery,omitempty"`
-	Imported bool      `json:"imported,omitempty"`
+// ChatMember is one member of a room. People are named by handle; Login is
+// set only for an operator's reading. State is an agent's state, from the
+// proxy's own agent records.
+type ChatMember struct {
+	Kind   string `json:"kind"`             // agent | user
+	Name   string `json:"name,omitempty"`   // an agent's name
+	Handle string `json:"handle,omitempty"` // a person's handle; "" for none
+	Tier   string `json:"tier,omitempty"`   // a person's tier
+	Login  string `json:"login,omitempty"`  // a person's login, for an operator only
+	State  string `json:"state,omitempty"`  // an agent's state
 }
 
-// ChatPage is one page of a chat, newest last.
+// ChatMessage is one message as the page shows it: people by handle,
+// agents by name.
+type ChatMessage struct {
+	ID       string    `json:"id"`
+	Seq      uint64    `json:"seq,omitempty"`
+	Kind     string    `json:"kind,omitempty"` // msg | system; "" for an imported row
+	FromKind string    `json:"fromKind"`       // agent | user | system
+	From     string    `json:"from,omitempty"` // an agent's name or a person's handle
+	Tier     string    `json:"tier,omitempty"`
+	Mine     bool      `json:"mine,omitempty"` // the reading login wrote it
+	To       []string  `json:"to,omitempty"`   // empty: the whole room
+	Text     string    `json:"text"`
+	Time     time.Time `json:"time"`
+	// States is each recipient agent's delivery state, by name.
+	States   map[string]string `json:"states,omitempty"`
+	Imported bool              `json:"imported,omitempty"`
+}
+
+// ChatRoom is one room a login may read.
+type ChatRoom struct {
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Kind      string       `json:"kind"`             // dm | agent | room | page
+	Source    string       `json:"source,omitempty"` // config | page; "" for a room of two
+	CanPost   bool         `json:"canPost"`
+	CanChange bool         `json:"canChange,omitempty"`
+	Contacts  bool         `json:"contacts,omitempty"` // the room holds a contact
+	Members   []ChatMember `json:"members"`
+	Unread    int          `json:"unread,omitempty"`
+	Last      *ChatMessage `json:"last,omitempty"`
+}
+
+// ChatPage is one page of a room, oldest first. Read and Unread are the
+// login's own mark and count, for a member only.
 type ChatPage struct {
 	Messages []ChatMessage `json:"messages"`
 	More     bool          `json:"more"`
-	// Unread is the ids of Messages the room's person has not read: from the
-	// agent, after its mark. The operator view marks them; a person's own
-	// page never sends it.
-	Unread []string `json:"-"`
+	Read     string        `json:"read,omitempty"`
+	Unread   int           `json:"unread,omitempty"`
 }
 
-// ChatEvent is a hint that a chat changed: no text. Kind is the broker's
+// ChatPost is a person's post: the page's idempotency key, and WholeRoom
+// to confirm "send to the whole room" after an unknown first mention.
+type ChatPost struct {
+	Text      string `json:"text"`
+	Key       string `json:"key"`
+	WholeRoom bool   `json:"whole_room,omitempty"`
+}
+
+// ChatSent answers a post: the message with its recipients and their
+// states, the names that resolved to no member, and whether the key named
+// a post already stored.
+type ChatSent struct {
+	Message    ChatMessage `json:"message"`
+	Unresolved []string    `json:"unresolved,omitempty"`
+	Replay     bool        `json:"replay,omitempty"`
+}
+
+// ChatEvent is a hint that a room changed: no text. Kind is the broker's
 // "message", "delivery" or "read", or the proxy's own "reload" (events may
 // have been missed) and "open" (a backend's sign that its stream is up).
+// FromKind is who wrote the message or moved the mark: agent, user or
+// system.
 type ChatEvent struct {
-	Kind, Login, Agent, ID string
-	FromAgent              bool
+	Kind, Room, ID, FromKind string
 }
 
 // Chat event kinds.
@@ -90,61 +139,43 @@ const (
 	ChatEventMessage  = "message"
 	ChatEventDelivery = "delivery"
 	ChatEventRead     = "read"
-	ChatEventImport   = "import" // old hub history was written to the room
 	ChatEventReload   = "reload"
 	ChatEventOpen     = "open"
 )
 
-// ChatAgentSummary is a login's view of its chat with one agent.
-type ChatAgentSummary struct {
-	Unread    int
-	LastOther time.Time // the newest message from the agent; zero: none
-	LastID    string
-}
-
-// ChatError is a broker refusal: its HTTP status and its reason word. The
-// proxy turns it into one of the page's fixed words (chatRefusal).
+// ChatError is a broker refusal: its HTTP status and its reason word, and
+// on unknown_mention the room's handles. The proxy turns it into one of the
+// page's fixed words (chatRefusal).
 type ChatError struct {
-	Status int
-	Word   string
+	Status  int
+	Word    string
+	Handles []string
 }
 
 func (e *ChatError) Error() string {
 	return "chat: HTTP " + strconv.Itoa(e.Status) + " " + e.Word
 }
 
-// ChatBackend is the broker's chat, over its operator socket.
+// ChatBackend is the broker's rooms, over its operator socket. login is
+// always the login the gate verified; room is a room id the broker
+// resolves among the rooms login may read.
 type ChatBackend interface {
-	// Send posts text as login's into its chat with agent. created is false
-	// for a replay of key with the same text.
-	Send(ctx context.Context, login, agent, key, text string) (m ChatMessage, created bool, err error)
-	// History reads the room of (login, agent) as reader. reader == login for a person's own chat.
-	History(ctx context.Context, reader, login, agent, before string, limit int) (ChatPage, error)
-	MarkRead(ctx context.Context, login, agent, id string) error
-	// Summary answers for every agent login has a chat with, and only those.
-	Summary(ctx context.Context, login string) (map[string]ChatAgentSummary, error)
-	// Events streams every chat's changes. It calls each with Kind "open"
+	// Rooms lists every room login may read.
+	Rooms(ctx context.Context, login string) ([]ChatRoom, error)
+	// History is a page of room as login reads it: before is a sequence
+	// number (0: the newest page).
+	History(ctx context.Context, login, room string, before uint64, limit int) (ChatPage, error)
+	// Send posts as login. created is false for a replay of the key.
+	Send(ctx context.Context, login, room string, post ChatPost) (sent ChatSent, created bool, err error)
+	// MarkRead moves login's own read mark in room to id.
+	MarkRead(ctx context.Context, login, room, id string) error
+	// Events streams every room's changes. It calls each with Kind "open"
 	// once the stream is up, and blocks until the stream ends.
 	Events(ctx context.Context, each func(ChatEvent)) error
 }
 
-// conversationTarget splits a path under /lever/api/conversations/: agent
-// and sub ("messages" or "read") of a well-formed path, or "" for any other
-// path there.
-func conversationTarget(p string) (agent, sub string, under bool) {
-	rest, ok := strings.CutPrefix(p, chatConversationsPath)
-	if !ok {
-		if p == strings.TrimSuffix(chatConversationsPath, "/") {
-			return "", "", true
-		}
-		return "", "", false
-	}
-	name, s, ok := strings.Cut(rest, "/")
-	if !ok || !agentNameRE.MatchString(name) || (s != "messages" && s != "read") {
-		return "", "", true
-	}
-	return name, s, true
-}
+// handleRE is a handle as the page may be shown it.
+var handleRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // chatRefusal is the page's status and word for a backend error. Only
 // fixed words leave: a ChatError's word passes only when listed for its
@@ -157,25 +188,17 @@ func chatRefusal(err error) (int, string) {
 	switch ce.Status {
 	case http.StatusBadRequest:
 		switch ce.Word {
-		case "bad-text", "too-long", "empty", "bad-key", "bad-id", "bad-query":
+		case "bad-text", "too-long", "empty", "bad-key", "bad-id", "bad-query", "unknown_mention":
 			return http.StatusBadRequest, ce.Word
 		}
 		return http.StatusBadRequest, "bad-request"
 	case http.StatusForbidden:
 		return http.StatusForbidden, "not-allowed"
 	case http.StatusTooManyRequests:
-		switch ce.Word {
-		case "rate", "busy":
-			return http.StatusTooManyRequests, ce.Word
-		}
 		return http.StatusTooManyRequests, "rate"
 	case http.StatusConflict:
-		switch ce.Word {
-		case "key-reused":
+		if ce.Word == "key-reused" {
 			return http.StatusConflict, ce.Word
-		case "not-running", "no-record":
-			// The page wakes the agent and posts again.
-			return http.StatusConflict, "not-running"
 		}
 		return http.StatusConflict, "conflict"
 	}
@@ -205,83 +228,132 @@ func (g *gate) refuseChat(w http.ResponseWriter, r *http.Request, line *AuditLin
 	g.answerChatJSON(w, r, line, DecisionDenyChat, status, map[string]string{"error": word})
 }
 
-// serveConversation answers the three conversation routes for v. agent is
-// a well-formed name ("" for a malformed path) and sub its route.
-func (g *gate) serveConversation(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent, sub string) {
-	if agent == "" {
-		g.refuseChat(w, r, line, http.StatusNotFound, "not-found")
-		return
-	}
-	line.Agent = agent
-	allow := "POST"
-	if sub == "messages" {
-		allow = "GET, HEAD, POST"
-	}
-	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	if r.Method != http.MethodPost && !(sub == "messages" && read) {
-		w.Header().Set("Allow", allow)
-		g.refuseChat(w, r, line, http.StatusMethodNotAllowed, "method")
-		return
-	}
-	b := g.cfg.Chat
-	if b == nil {
-		g.refuseChat(w, r, line, http.StatusServiceUnavailable, "unavailable")
-		return
-	}
-	if r.Method == http.MethodPost {
-		// checkOrigin lets a request with no Origin through; a post is a browser
-		// write, so the proxy's own Origin is required.
-		if !sameOriginWrite(r, g.cfg.ServeHost) {
-			g.refuseChat(w, r, line, http.StatusForbidden, "origin")
-			return
+// refuseBackend answers a backend error in the page's words. An unknown
+// first mention carries the room's handles, each a well-formed handle.
+func (g *gate) refuseBackend(c *call, err error) {
+	status, word := chatRefusal(err)
+	var ce *ChatError
+	if word == "unknown_mention" && errors.As(err, &ce) {
+		hs := []string{}
+		for _, h := range ce.Handles {
+			if handleRE.MatchString(h) && len(hs) < maxMembers {
+				hs = append(hs, h)
+			}
 		}
-		// JSON only: a cross-site form cannot send it without a preflight.
-		if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-			g.refuseChat(w, r, line, http.StatusUnsupportedMediaType, "content-type")
-			return
-		}
+		c.line.Reason = word
+		g.answerChatJSON(c.w, c.r, c.line, DecisionDenyChat, status, map[string]any{"error": word, "handles": hs})
+		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), chatBackendWait)
-	defer cancel()
-	switch {
-	case read:
-		g.serveHistory(ctx, w, r, line, v, agent)
-	case sub == "messages":
-		g.servePost(ctx, w, r, line, v, agent)
-	default:
-		g.serveMarkRead(ctx, w, r, line, v, agent)
-	}
+	g.refuseChat(c.w, c.r, c.line, status, word)
 }
 
-// serveHistory takes only before and limit from the query.
-func (g *gate) serveHistory(ctx context.Context, w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent string) {
-	q := r.URL.Query()
+// maxMembers bounds a member or handle list the page is given.
+const maxMembers = 128
+
+// chatRoom is the call's room id, or false after a refusal: no backend, or
+// a path segment that is no room id (a 404, as for an unknown path).
+func (g *gate) chatRoom(c *call) (string, bool) {
+	if g.cfg.Chat == nil {
+		g.refuseChat(c.w, c.r, c.line, http.StatusServiceUnavailable, "unavailable")
+		return "", false
+	}
+	room := c.params["room"]
+	if !ids.ValidRoom(room) {
+		g.refuseChat(c.w, c.r, c.line, http.StatusNotFound, "not-found")
+		return "", false
+	}
+	return room, true
+}
+
+// serveRooms lists the rooms the login may read. An agent member carries
+// its state; a person's login is kept for an operator only. The list also
+// refreshes the login's room set for the events stream.
+func (g *gate) serveRooms(c *call) {
+	if g.cfg.Chat == nil {
+		g.refuseChat(c.w, c.r, c.line, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
+	defer cancel()
+	list, err := g.cfg.Chat.Rooms(ctx, c.login)
+	if err != nil {
+		g.refuseBackend(c, err)
+		return
+	}
+	operator := g.tierFor(c.login) == config.TierOperator
+	recs, recErr := g.records(ctx)
+	out := make([]ChatRoom, 0, len(list))
+	roomIDs := make([]string, 0, len(list))
+	for _, rm := range list {
+		if !ids.ValidRoom(rm.ID) {
+			continue
+		}
+		if len(rm.Members) > maxMembers {
+			rm.Members = rm.Members[:maxMembers]
+		}
+		for i := range rm.Members {
+			m := &rm.Members[i]
+			if !operator {
+				m.Login = ""
+			}
+			m.State = ""
+			if m.Kind == "agent" {
+				rec, found := recs[m.Name]
+				m.State, _ = agentState(rec, found, recErr != nil)
+			}
+		}
+		rm.Unread = min(max(rm.Unread, 0), msgstore.MaxUnread)
+		out = append(out, rm)
+		roomIDs = append(roomIDs, rm.ID)
+	}
+	if g.events != nil {
+		g.events.setRooms(c.login, roomIDs)
+	}
+	n := len(out)
+	c.line.Count = &n
+	g.answerChatJSON(c.w, c.r, c.line, DecisionChat, http.StatusOK, map[string]any{"rooms": out})
+}
+
+// serveRoomHistory takes only before (a sequence number) and limit from
+// the query.
+func (g *gate) serveRoomHistory(c *call) {
+	room, ok := g.chatRoom(c)
+	if !ok {
+		return
+	}
+	q := c.r.URL.Query()
 	limit := 0
 	if s := q.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 || n > chatPageMax {
-			g.refuseChat(w, r, line, http.StatusBadRequest, "bad-query")
+			g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, "bad-query")
 			return
 		}
 		limit = n
 	}
-	before := q.Get("before")
-	if len(before) > maxChatIDLen {
-		g.refuseChat(w, r, line, http.StatusBadRequest, "bad-query")
-		return
+	var before uint64
+	if s := q.Get("before"); s != "" {
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil || n == 0 {
+			g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, "bad-query")
+			return
+		}
+		before = n
 	}
-	page, err := g.cfg.Chat.History(ctx, v.login, v.login, agent, before, limit)
+	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
+	defer cancel()
+	page, err := g.cfg.Chat.History(ctx, c.login, room, before, limit)
 	if err != nil {
-		status, word := chatRefusal(err)
-		g.refuseChat(w, r, line, status, word)
+		g.refuseBackend(c, err)
 		return
 	}
 	if page.Messages == nil {
 		page.Messages = []ChatMessage{}
 	}
+	page.Unread = min(max(page.Unread, 0), msgstore.MaxUnread)
 	n := len(page.Messages)
-	line.Count = &n
-	g.answerChatJSON(w, r, line, DecisionChat, http.StatusOK, page)
+	c.line.Count = &n
+	g.answerChatJSON(c.w, c.r, c.line, DecisionChat, http.StatusOK, page)
 }
 
 // readChatBody decodes exactly one JSON object with only the fields of
@@ -302,57 +374,56 @@ func readChatBody(r *http.Request, limit int64, out any) (word string, ok bool) 
 	return "", true
 }
 
-func (g *gate) servePost(ctx context.Context, w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent string) {
-	var in struct {
-		Text string `json:"text"`
-		Key  string `json:"key"`
-	}
-	if word, ok := readChatBody(r, chatPostLimit, &in); !ok {
-		g.refuseChat(w, r, line, http.StatusBadRequest, word)
+// serveRoomPost posts as the login. A contact's post is decided by the
+// broker like anyone's; it reaches only a running agent whose session is
+// fresh, and every other recipient's state is "skipped".
+func (g *gate) serveRoomPost(c *call) {
+	room, ok := g.chatRoom(c)
+	if !ok {
 		return
 	}
-	if v.tier != config.TierOperator {
-		// A contact's words reach an agent only through a post, and a session
-		// that may follow an older skill could trust a marker the contact
-		// types. A nil check refuses every contact post.
-		if fresh := g.cfg.ContactSession; fresh == nil || fresh(agent) != nil {
-			g.refuseChat(w, r, line, http.StatusConflict, "not-fresh")
-			return
-		}
+	var in ChatPost
+	if word, ok := readChatBody(c.r, chatPostLimit, &in); !ok {
+		g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, word)
+		return
 	}
-	m, created, err := g.cfg.Chat.Send(ctx, v.login, agent, in.Key, in.Text)
+	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
+	defer cancel()
+	sent, created, err := g.cfg.Chat.Send(ctx, c.login, room, in)
 	if err != nil {
-		status, word := chatRefusal(err)
-		g.refuseChat(w, r, line, status, word)
+		g.refuseBackend(c, err)
 		return
 	}
-	g.chat.forgetAgents(v.login)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	line.MessageID, line.Chars = truncateAudit(m.ID), len([]rune(in.Text))
-	g.answerChatJSON(w, r, line, DecisionChat, status, m)
+	c.line.MessageID, c.line.Chars = truncateAudit(sent.Message.ID), len([]rune(in.Text))
+	g.answerChatJSON(c.w, c.r, c.line, DecisionChat, status, sent)
 }
 
-func (g *gate) serveMarkRead(ctx context.Context, w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent string) {
+// serveRoomRead moves the login's own read mark.
+func (g *gate) serveRoomRead(c *call) {
+	room, ok := g.chatRoom(c)
+	if !ok {
+		return
+	}
 	var in struct {
 		ID string `json:"id"`
 	}
-	if word, ok := readChatBody(r, chatReadLimit, &in); !ok {
-		g.refuseChat(w, r, line, http.StatusBadRequest, word)
+	if word, ok := readChatBody(c.r, chatReadLimit, &in); !ok {
+		g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, word)
 		return
 	}
 	if in.ID == "" || len(in.ID) > maxChatIDLen {
-		g.refuseChat(w, r, line, http.StatusBadRequest, "bad-id")
+		g.refuseChat(c.w, c.r, c.line, http.StatusBadRequest, "bad-id")
 		return
 	}
-	if err := g.cfg.Chat.MarkRead(ctx, v.login, agent, in.ID); err != nil {
-		status, word := chatRefusal(err)
-		g.refuseChat(w, r, line, status, word)
+	ctx, cancel := context.WithTimeout(c.r.Context(), chatBackendWait)
+	defer cancel()
+	if err := g.cfg.Chat.MarkRead(ctx, c.login, room, in.ID); err != nil {
+		g.refuseBackend(c, err)
 		return
 	}
-	// The list's unread count must not outlive the mark (agentsAnswerTTL).
-	g.chat.forgetAgents(v.login)
-	g.answerChatJSON(w, r, line, DecisionChat, http.StatusNoContent, nil)
+	g.answerChatJSON(c.w, c.r, c.line, DecisionChat, http.StatusNoContent, nil)
 }

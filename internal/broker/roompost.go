@@ -877,6 +877,14 @@ func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, 
 			continue
 		}
 		am, ok := b.acceptMessage(id, m)
+		if ok && bound && am.Time.Before(joined) {
+			// What is older still was said before the reader joined too:
+			// there is no page before this one for it. This takes sequence
+			// order for time order; an imported row (an old time, a new
+			// number) breaks it, but rows are imported only into rooms of
+			// two, which have no join bound.
+			more = false
+		}
 		if !ok || bound && am.Time.Before(joined) {
 			continue
 		}

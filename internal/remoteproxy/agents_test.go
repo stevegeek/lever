@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 func TestAgentState(t *testing.T) {
@@ -59,12 +57,10 @@ func TestAgentState(t *testing.T) {
 func TestBuildAgentsOperator(t *testing.T) {
 	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss", "w1", "w2"}}
 	recs := map[string]AgentRecord{"boss": {Phase: "running", Activity: "working"}, "w1": {Phase: "suspended"}}
-	chats := map[string]ChatAgentSummary{"boss": {}, "w1": {Unread: 3}}
-	got := buildAgents(v, "boss", recs, false, map[string]string{"w1": "Via Roma 12", "zz": "x"}, nil, chats)
-	zero, three := 0, 3
+	got := buildAgents(v, "boss", recs, false, map[string]string{"w1": "Via Roma 12", "zz": "x"}, nil)
 	want := []agentEntry{
-		{Name: "boss", Role: "manager", Access: "message", State: "running", Activity: "working", CanMessage: true, Unread: &zero},
-		{Name: "w1", Role: "worker", Label: "Via Roma 12", Access: "message", State: "suspended", CanMessage: true, Unread: &three},
+		{Name: "boss", Role: "manager", Access: "message", State: "running", Activity: "working"},
+		{Name: "w1", Role: "worker", Label: "Via Roma 12", Access: "message", State: "suspended"},
 		{Name: "w2", Role: "worker", Access: "message", State: "no-record"},
 	}
 	if !reflect.DeepEqual(got.Agents, want) || got.Tier != "operator" || got.Login != "op@x" {
@@ -82,12 +78,9 @@ func TestBuildAgentsContact(t *testing.T) {
 		}
 		return nil
 	}
-	// The summary names w2 and w9 too: a see-only or hidden agent stays so.
-	chats := map[string]ChatAgentSummary{"w1": {Unread: 1}, "w2": {Unread: 5}, "w9": {}}
-	got := buildAgents(v, "boss", recs, false, nil, fresh, chats)
-	one := 1
+	got := buildAgents(v, "boss", recs, false, nil, fresh)
 	want := []agentEntry{
-		{Name: "w1", Role: "worker", Access: "message", State: "running", CanMessage: true, Unread: &one},
+		{Name: "w1", Role: "worker", Access: "message", State: "running"},
 		{Name: "w3", Role: "worker", Access: "message", State: "not-fresh"},
 		{Name: "w2", Role: "worker", Access: "see", State: "running"}, // no activity, no count
 	}
@@ -96,7 +89,7 @@ func TestBuildAgentsContact(t *testing.T) {
 	}
 	// No session check wired: every contact post would be refused, so not
 	// fresh.
-	if got := buildAgents(v, "boss", recs, false, nil, nil, chats); got.Agents[0].State != "not-fresh" {
+	if got := buildAgents(v, "boss", recs, false, nil, nil); got.Agents[0].State != "not-fresh" {
 		t.Fatalf("nil fresh: %+v", got.Agents[0])
 	}
 }
@@ -104,21 +97,13 @@ func TestBuildAgentsContact(t *testing.T) {
 // The manager comes first even when a contact may only see it.
 func TestBuildAgentsManagerFirst(t *testing.T) {
 	v := viewer{login: "c@x", tier: config.TierContact, message: []string{"w1"}, see: []string{"boss", "w2"}}
-	got := buildAgents(v, "boss", nil, false, nil, func(string) error { return nil }, nil)
+	got := buildAgents(v, "boss", nil, false, nil, func(string) error { return nil })
 	var names []string
 	for _, a := range got.Agents {
 		names = append(names, a.Name+"/"+a.Access)
 	}
 	if strings.Join(names, ",") != "boss/see,w1/message,w2/see" {
 		t.Fatalf("order %v", names)
-	}
-}
-
-func TestBuildAgentsUnreadIsBounded(t *testing.T) {
-	v := viewer{login: "op@x", tier: config.TierOperator, message: []string{"boss", "w1"}}
-	got := buildAgents(v, "boss", nil, false, nil, nil, map[string]ChatAgentSummary{"boss": {Unread: 500}, "w1": {Unread: -2}})
-	if *got.Agents[0].Unread != msgstore.MaxUnread || *got.Agents[1].Unread != 0 {
-		t.Fatalf("counts %d %d", *got.Agents[0].Unread, *got.Agents[1].Unread)
 	}
 }
 
@@ -208,51 +193,25 @@ func TestAgentsListHubDown(t *testing.T) {
 	}
 }
 
-// canMessage and the counts come from the broker's summary alone: an agent
-// in it is messageable, any other is not, and a fault makes none so.
-func TestAgentsListCanMessageFromTheSummary(t *testing.T) {
+// The list carries states, labels and the login's handle; who may
+// message whom and the counts are the rooms', not the list's.
+func TestAgentsListHasNoChatState(t *testing.T) {
 	fc := newFakeChat()
-	cfg := chatAPIConfig(t, newPageHub(t), fc)
-	g := newTestHandler(cfg).(*gate)
+	g := newTestHandler(chatAPIConfig(t, newPageHub(t), fc)).(*gate)
 	rw, ans := agentsAs(t, g, chatOp)
-	if rw.Code != http.StatusOK {
+	if rw.Code != http.StatusOK || ans.Handle != "op" {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
-	got := map[string]string{}
-	for _, a := range ans.Agents {
-		n := "-"
-		if a.Unread != nil {
-			n = fmt.Sprint(*a.Unread)
-		}
-		got[a.Name] = fmt.Sprintf("%v/%s", a.CanMessage, n)
-	}
-	want := map[string]string{"boss": "true/0", "w1": "true/2", "w2": "true/0", "w3": "false/-"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-	for _, leak := range []string{"userId", `"id"`, "conversation", "dm:agent"} {
+	for _, leak := range []string{"canMessage", "unread", "userId", `"id"`, "conversation", "dm:agent"} {
 		if strings.Contains(rw.Body.String(), leak) {
 			t.Errorf("the list carries %q: %s", leak, rw.Body)
 		}
 	}
-	if calls := fc.got(); len(calls) != 1 || calls[0] != "summary "+chatOp {
+	if calls := fc.got(); len(calls) != 0 || fc.roomsCalls.Load() != 0 {
 		t.Fatalf("backend calls %v", calls)
 	}
-	// A fault: no agent is messageable and no count is shown.
-	fc.sumErr = errors.New("broker down")
-	g.chat.nowFn = func() time.Time { return time.Now().Add(time.Minute) } // past the cache
-	_, ans = agentsAs(t, g, chatOp)
-	for _, a := range ans.Agents {
-		if a.CanMessage || a.Unread != nil {
-			t.Errorf("broker down: %+v", a)
-		}
-	}
-	// No backend: the same.
-	_, ans = agentsAs(t, newTestHandler(chatConfig(t, newPageHub(t))), "c@x")
-	for _, a := range ans.Agents {
-		if a.CanMessage || a.Unread != nil {
-			t.Errorf("no backend: %+v", a)
-		}
+	if _, c := agentsAs(t, g, "c@x"); c.Handle != "client" {
+		t.Fatalf("contact %+v", c)
 	}
 }
 
@@ -267,8 +226,8 @@ func TestAgentsListIsCachedPerLogin(t *testing.T) {
 	g.chat.nowFn = func() time.Time { return now }
 	_, a1 := agentsAs(t, g, chatOp)
 	_, a2 := agentsAs(t, g, chatOp)
-	if recCalls.Load() != 1 || len(fc.got()) != 1 || !reflect.DeepEqual(a1, a2) {
-		t.Fatalf("a quick second list asked again: records %d, summaries %v", recCalls.Load(), fc.got())
+	if recCalls.Load() != 1 || !reflect.DeepEqual(a1, a2) {
+		t.Fatalf("a quick second list asked again: records %d", recCalls.Load())
 	}
 	_, c := agentsAs(t, g, "c@x")
 	if c.Login != "c@x" || c.Tier != "contact" || recCalls.Load() != 2 {
@@ -282,94 +241,4 @@ func TestAgentsListIsCachedPerLogin(t *testing.T) {
 	if recCalls.Load() != 3 {
 		t.Fatalf("after the cache window: records %d", recCalls.Load())
 	}
-}
-
-// unreadOf is the agent's unread count in login's list, -1 for none.
-func unreadOf(t *testing.T, h http.Handler, login, agent string) int {
-	t.Helper()
-	_, ans := agentsAs(t, h, login)
-	for _, a := range ans.Agents {
-		if a.Name == agent && a.Unread != nil {
-			return *a.Unread
-		}
-	}
-	return -1
-}
-
-// The stack e2e's failure: a read mark answered 204, and the list read at
-// once after it still counted the message unread from the cached answer.
-// A login's own read mark or post drops its cached list; another login's
-// stays cached.
-func TestAgentsListForgetsTheLoginsReadMarkAndPost(t *testing.T) {
-	fc := newFakeChat()
-	g := newTestHandler(chatAPIConfig(t, newPageHub(t), fc)).(*gate)
-	now := time.Unix(1000, 0)
-	g.chat.nowFn = func() time.Time { return now } // the cache never ages
-	if n := unreadOf(t, g, chatOp, "w1"); n != 2 {
-		t.Fatalf("before the mark: %d", n)
-	}
-	if n := unreadOf(t, g, "c@x", "w1"); n != 1 {
-		t.Fatalf("contact before: %d", n)
-	}
-	fc.setSummary(chatOp, "w1", ChatAgentSummary{})
-	fc.setSummary("c@x", "w1", ChatAgentSummary{})
-	if rw := chatPost(g, chatOp, "/lever/api/conversations/w1/read", `{"id":"m-op"}`); rw.Code != http.StatusNoContent {
-		t.Fatalf("read mark: %d %s", rw.Code, rw.Body)
-	}
-	if n := unreadOf(t, g, chatOp, "w1"); n != 0 {
-		t.Fatalf("after the read mark (204) the count is %d, want 0", n)
-	}
-	if n := unreadOf(t, g, "c@x", "w1"); n != 1 {
-		t.Fatalf("the contact's list was dropped by the operator's mark: %d", n)
-	}
-	fc.setSummary(chatOp, "w1", ChatAgentSummary{Unread: 5})
-	if rw := chatPost(g, chatOp, "/lever/api/conversations/w1/messages", `{"text":"hi","key":"k1"}`); rw.Code != http.StatusCreated {
-		t.Fatalf("post: %d %s", rw.Code, rw.Body)
-	}
-	if n := unreadOf(t, g, chatOp, "w1"); n != 5 {
-		t.Fatalf("after a post the count is %d, want 5", n)
-	}
-	// A refused mark changes nothing, so the list stays cached.
-	fc.readErr = &ChatError{Status: http.StatusBadRequest, Word: "bad-id"}
-	fc.setSummary(chatOp, "w1", ChatAgentSummary{Unread: 7})
-	chatPost(g, chatOp, "/lever/api/conversations/w1/read", `{"id":"m-x"}`)
-	if n := unreadOf(t, g, chatOp, "w1"); n != 5 {
-		t.Fatalf("a refused mark dropped the cache: %d", n)
-	}
-}
-
-// A list read before a change is not stored after it: a forget in between
-// moves the epoch.
-func TestAgentsListNotStoredAcrossAForget(t *testing.T) {
-	g := newTestHandler(chatAPIConfig(t, newPageHub(t), newFakeChat())).(*gate)
-	_, _, epoch := g.chat.cachedAgents(chatOp)
-	g.chat.forgetAgents("c@x")
-	g.chat.storeAgents(chatOp, []byte("{}"), epoch)
-	if _, ok, _ := g.chat.cachedAgents(chatOp); ok {
-		t.Fatal("a list read before the forget was stored")
-	}
-}
-
-// A broker chat event for a login (an agent's message, a read on another
-// tab) drops that login's cached list before the browser hears of it, and
-// the stream's return drops every login's.
-func TestAgentsListForgetsOnChatEvents(t *testing.T) {
-	e := startChatEvents(t)
-	now := time.Unix(1000, 0)
-	e.g.chat.nowFn = func() time.Time { return now }
-	if n := unreadOf(t, e.g, chatOp, "w1"); n != 2 {
-		t.Fatalf("before: %d", n)
-	}
-	if n := unreadOf(t, e.g, "c@x", "w1"); n != 1 {
-		t.Fatalf("contact before: %d", n)
-	}
-	e.fc.setSummary(chatOp, "w1", ChatAgentSummary{Unread: 3})
-	e.fc.setSummary("c@x", "w1", ChatAgentSummary{Unread: 4})
-	e.fc.events <- ChatEvent{Kind: ChatEventMessage, Login: "OP@X", Agent: "w1", ID: "m9", FromAgent: true}
-	eventually(t, "the operator's list after the event", func() bool { return unreadOf(t, e.g, chatOp, "w1") == 3 })
-	if n := unreadOf(t, e.g, "c@x", "w1"); n != 1 {
-		t.Fatalf("another login's event dropped the contact's list: %d", n)
-	}
-	e.fc.end <- struct{}{}
-	eventually(t, "the contact's list after the stream's end", func() bool { return unreadOf(t, e.g, "c@x", "w1") == 4 })
 }

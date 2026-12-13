@@ -13,14 +13,24 @@ import (
 	"github.com/stevegeek/lever/internal/remoteproxy"
 )
 
-// The import writes the chat page's own types and audit lines.
+// The import writes the chat page's audit lines.
 type (
-	AuditLine        = remoteproxy.AuditLine
-	Decision         = remoteproxy.Decision
-	ChatMessage      = remoteproxy.ChatMessage
-	ChatAgentSummary = remoteproxy.ChatAgentSummary
-	ChatError        = remoteproxy.ChatError
+	AuditLine = remoteproxy.AuditLine
+	Decision  = remoteproxy.Decision
+	ChatError = remoteproxy.ChatError
 )
+
+// ChatMessage is one row of an old hub DM: from the person ("in") or the
+// agent ("out").
+type ChatMessage struct {
+	Dir  string    `json:"dir"`
+	Text string    `json:"text"`
+	Time time.Time `json:"time"`
+}
+
+// ChatAgentSummary is the broker's word that login has a room with an
+// agent.
+type ChatAgentSummary struct{}
 
 // Login audit decisions.
 const (

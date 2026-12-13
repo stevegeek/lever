@@ -4,36 +4,57 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/stevegeek/lever/internal/webpush"
 )
 
-// A push check reads the broker's summary of the login's chats and takes
-// the newest message the agent wrote, and whether the login has read it.
+// A push check reads a room's newest page as the login and pushes for the
+// newest message there that is for the login: one that mentions its handle,
+// or an agent's post to the whole room (plan 3.4), unread, and newer than
+// the mark of the last decision. Only a member has a read mark and an
+// unread count, so a room an operator reads but is not in never pushes.
 // The mark is stored before the push goes out, so a restart never sends one
-// message twice. Imported rows are never in the summary, so they never push.
+// message twice. Imported rows and system lines never push.
 
 const (
 	pushEvery   = 60 * time.Second
 	pushCatchUp = time.Hour
-	// pushSummaryWait bounds one summary read.
+	// pushSummaryWait bounds one room list or page read.
 	pushSummaryWait = 15 * time.Second
+	// pushPage is how many of a room's newest messages a check reads.
+	pushPage = 50
 )
 
-// pushSummary is the broker's answer for login: the agents it has a chat
-// with. A login whose access changed gets none.
-func (g *gate) pushSummary(ctx context.Context, login string) (map[string]ChatAgentSummary, error) {
+// pushRooms is the rooms login may read, from the broker. A login whose
+// access changed gets none.
+func (g *gate) pushRooms(ctx context.Context, login string) ([]ChatRoom, error) {
 	if g.cfg.Chat == nil {
 		return nil, errNoChat
 	}
 	if !g.loginCurrent(login) {
-		return map[string]ChatAgentSummary{}, nil
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, pushSummaryWait)
 	defer cancel()
-	return g.cfg.Chat.Summary(ctx, login)
+	return g.cfg.Chat.Rooms(ctx, login)
+}
+
+// pushHistory is room's newest page as login reads it. A login whose
+// access changed reads nothing.
+func (g *gate) pushHistory(ctx context.Context, login, room string) (ChatPage, error) {
+	if g.cfg.Chat == nil {
+		return ChatPage{}, errNoChat
+	}
+	if !g.loginCurrent(login) {
+		return ChatPage{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, pushSummaryWait)
+	defer cancel()
+	return g.cfg.Chat.History(ctx, login, room, 0, pushPage)
 }
 
 var errNoChat = errors.New("no chat backend")
@@ -43,54 +64,105 @@ func newerRow(at time.Time, id string, than time.Time, thanID string) bool {
 	return c > 0 || c == 0 && id > thanID
 }
 
+// pushesFor reports whether m asks the reader whose handle is handle for a
+// push: a message of another party (no system line, no imported row) that
+// mentions the handle, or an agent's post to the whole room.
+func pushesFor(m ChatMessage, handle string) bool {
+	if m.Mine || m.Imported || m.Kind != "msg" {
+		return false
+	}
+	if handle != "" && slices.Contains(m.To, handle) {
+		return true
+	}
+	return m.FromKind == "agent" && len(m.To) == 0
+}
+
 // errCheck: the check decided nothing (the store failed); it is retried.
 var errCheck = errors.New("push check: no decision")
 
-// check decides one (login, agent) from its summary. On catchUp (a new
-// subscription, or the broker stream back) a chat never seen only sets the
-// mark, and a message older than pushCatchUp only moves it. A message the
-// login has read (no unread) moves the mark without a push. schedule asks
-// for a later check (the trailing push); nil: none.
-func (p *Push) check(ctx context.Context, login, agent string, sum ChatAgentSummary, catchUp bool, schedule func(agent string, after time.Duration)) error {
-	mark, had := p.store.Mark(login, agent)
-	if sum.LastID == "" || sum.LastOther.IsZero() {
-		// An empty chat on a catch-up is seen too (an empty mark): its first
+// check decides one (login, room). last, when known, is the room's newest
+// message from its list: a room with nothing past the mark is not read. On
+// catchUp (a new subscription, or the broker stream back) a room never seen
+// only sets the mark, and a message older than pushCatchUp only moves it. A
+// page with nothing for the login, or nothing unread, moves the mark
+// without a push. schedule asks for a later check (the trailing push); nil:
+// none.
+func (p *Push) check(ctx context.Context, login, room string, last *ChatMessage, catchUp bool, schedule func(room string, after time.Duration)) error {
+	mark, had := p.store.Mark(login, room)
+	if last != nil && had && !newerRow(last.Time, last.ID, mark.At, mark.ID) {
+		return nil
+	}
+	page, err := p.g.pushHistory(ctx, login, room)
+	var ce *ChatError
+	if errors.As(err, &ce) && ce.Status == http.StatusForbidden {
+		return nil // not a room of the login (any more)
+	}
+	if err != nil {
+		p.record(login, room, "", DecisionPushFailed, 0, "history")
+		return errCheck
+	}
+	if len(page.Messages) == 0 {
+		// An empty room on a catch-up is seen too (an empty mark): its first
 		// message, even one stored while the stream was down, is then new.
 		if catchUp && !had {
-			_ = p.store.SetMark(login, agent, PushMark{})
+			_ = p.store.SetMark(login, room, PushMark{})
 		}
 		return nil
 	}
-	if had && !newerRow(sum.LastOther, sum.LastID, mark.At, mark.ID) {
+	newest := page.Messages[len(page.Messages)-1]
+	if had && !newerRow(newest.Time, newest.ID, mark.At, mark.ID) {
 		return nil
 	}
-	next := PushMark{ID: sum.LastID, At: sum.LastOther}
-	if catchUp && (!had || p.now().Sub(sum.LastOther) > pushCatchUp) {
-		_ = p.store.SetMark(login, agent, next)
+	next := PushMark{ID: newest.ID, At: newest.Time}
+	if catchUp && (!had || p.now().Sub(newest.Time) > pushCatchUp) {
+		_ = p.store.SetMark(login, room, next)
 		return nil
 	}
-	if sum.Unread <= 0 {
-		_ = p.store.SetMark(login, agent, next)
+	// The newest message for the login after its read mark and the mark.
+	read := -1
+	for i, m := range page.Messages {
+		if page.Read != "" && m.ID == page.Read {
+			read = i
+		}
+	}
+	var hit *ChatMessage
+	handle := p.g.cfg.Handles[login]
+	for i := len(page.Messages) - 1; i > read; i-- {
+		m := page.Messages[i]
+		if had && !newerRow(m.Time, m.ID, mark.At, mark.ID) {
+			break
+		}
+		if pushesFor(m, handle) {
+			hit = &m
+			break
+		}
+	}
+	if page.Unread <= 0 || hit == nil {
+		_ = p.store.SetMark(login, room, next)
 		return nil
 	}
-	wait, release := p.takeSlot(login, agent)
+	wait, release := p.takeSlot(login, room)
 	if wait > 0 {
 		// The trailing push: checked again once the slot is free.
 		if schedule != nil {
-			schedule(agent, wait)
+			schedule(room, wait)
 		}
 		return nil
 	}
-	if err := p.store.SetMark(login, agent, next); err != nil {
+	if err := p.store.SetMark(login, room, next); err != nil {
 		// Nothing went out: the retry may push at once. The mark is not
 		// stored, so the retry decides the same message again, not a second.
 		release()
-		p.record(login, agent, "", DecisionPushFailed, 0, "store")
+		p.record(login, room, "", DecisionPushFailed, 0, "store")
 		return errCheck
+	}
+	if hit.FromKind == "agent" && agentNameRE.MatchString(hit.From) {
+		// That agent's "waiting" push would say the same again.
+		p.takeSlot(login, hit.From)
 	}
 	// The mark is stored: the sends must outlive the check. notify bounds
 	// them itself.
-	p.notify(context.WithoutCancel(ctx), login, agent)
+	p.notify(context.WithoutCancel(ctx), login, room)
 	return nil
 }
 
@@ -119,25 +191,34 @@ func (p *Push) takeSlot(login, agent string) (wait time.Duration, release func()
 	}
 }
 
-// notify sends the content-free push to every subscription at once, each
-// bounded by SendTimeout, so a slow push service holds the login's checks for
-// one send time. After Run stops the sends get shutdownGrace more.
-func (p *Push) notify(ctx context.Context, login, agent string) {
-	p.notifyKind(ctx, login, agent, "")
+// notify sends the content-free push for a message in room: its id only.
+func (p *Push) notify(ctx context.Context, login, room string) {
+	payload, _ := json.Marshal(struct {
+		V    int    `json:"v"`
+		Room string `json:"room"`
+	}{1, room})
+	p.sendAll(ctx, login, room, payload)
 }
 
-// notifyKind is notify with a kind: "" for a message, pushKindWaiting for
-// an agent waiting at its prompt. The kind is lever's constant, never text
-// from an agent.
+// notifyKind is the push for an agent: pushKindWaiting for one waiting at
+// its prompt. The kind is lever's constant, never text from an agent.
 func (p *Push) notifyKind(ctx context.Context, login, agent, kind string) {
-	if p.g != nil && !p.g.loginCurrent(login) {
-		return
-	}
 	payload, _ := json.Marshal(struct {
 		V     int    `json:"v"`
 		Agent string `json:"agent"`
 		Kind  string `json:"kind,omitempty"`
 	}{1, agent, kind})
+	p.sendAll(ctx, login, agent, payload)
+}
+
+// sendAll sends payload to every subscription of login at once, each bounded
+// by SendTimeout, so a slow push service holds the login's checks for one
+// send time. After Run stops the sends get shutdownGrace more. key (a room
+// id or an agent's name) names the push in the audit.
+func (p *Push) sendAll(ctx context.Context, login, key string, payload []byte) {
+	if p.g != nil && !p.g.loginCurrent(login) {
+		return
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -164,13 +245,13 @@ func (p *Push) notifyKind(ctx context.Context, login, agent, kind string) {
 			host := endpointHost(sub.Endpoint)
 			switch {
 			case err == nil:
-				p.record(login, agent, host, DecisionPushSent, status, "sent")
+				p.record(login, key, host, DecisionPushSent, status, "sent")
 			case webpush.Gone(err):
 				_, _ = p.store.Remove(login, sub.Endpoint)
 				p.kick()
-				p.record(login, agent, host, DecisionPushGone, webpush.StatusOf(err), "gone")
+				p.record(login, key, host, DecisionPushGone, webpush.StatusOf(err), "gone")
 			default:
-				p.record(login, agent, host, DecisionPushFailed, webpush.StatusOf(err), sendFault(err))
+				p.record(login, key, host, DecisionPushFailed, webpush.StatusOf(err), sendFault(err))
 			}
 		})
 	}
@@ -190,14 +271,14 @@ func sendFault(err error) string {
 }
 
 // record audits one push decision and keeps the last outcome for doctor.
-// Path names the agent; the endpoint appears as its host only.
-func (p *Push) record(login, agent, host string, d Decision, status int, reason string) {
-	p.recordCount(login, agent, host, d, status, reason, nil)
+// Path names the room or the agent; the endpoint appears as its host only.
+func (p *Push) record(login, key, host string, d Decision, status int, reason string) {
+	p.recordCount(login, key, host, d, status, reason, nil)
 }
 
-func (p *Push) recordCount(login, agent, host string, d Decision, status int, reason string, count *int) {
+func (p *Push) recordCount(login, key, host string, d Decision, status int, reason string, count *int) {
 	if p.audit != nil {
-		p.audit(AuditLine{Time: p.now().UTC(), TSLogin: truncateAudit(login), Method: "PUSH", Path: "/lever/push/" + agent,
+		p.audit(AuditLine{Time: p.now().UTC(), TSLogin: truncateAudit(login), Method: "PUSH", Path: "/lever/push/" + key,
 			Decision: d, Status: status, Reason: reason, Error: host, Count: count})
 	}
 	if host != "" {

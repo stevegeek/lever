@@ -407,7 +407,7 @@ func (g *gate) serveUpload(w http.ResponseWriter, r *http.Request, line *AuditLi
 		g.refuseFile(w, r, line, http.StatusTooManyRequests, "rate")
 		return
 	}
-	if v.tier == config.TierContact {
+	if v.tier != config.TierOperator {
 		// Only to an agent whose session started fresh on the current skill, like
 		// a contact's post. An unknown state or no record is no pass here.
 		recs, err := g.records(r.Context())

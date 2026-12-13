@@ -357,12 +357,20 @@ func TestQueuedNeverPending(t *testing.T) {
 	}
 }
 
-// TestPageSkipsUnnumbered: imported and stage 1 rows have no number and
-// are not paged, so no page reports more it cannot reach; a numbered page
-// after them is whole.
+// TestPageSkipsUnnumbered: stage 1 rows have no number and are not paged,
+// so no page reports more it cannot reach; a numbered page after them is
+// whole.
 func TestPageSkipsUnnumbered(t *testing.T) {
 	s := open(t)
-	if err := s.Import(pRoom, []Message{{ID: msgID(900), From: pOp, Text: "old", Time: t0}}); err != nil {
+	if err := os.MkdirAll(hashDir(s, pRoom), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hashDir(s, pRoom), roomFile), []byte(pRoom+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tm := t0
+	b, _ := json.Marshal(line{K: "msg", Room: pRoom, ID: msgID(900), From: pOp, Text: "old", Time: &tm})
+	if err := os.WriteFile(filepath.Join(hashDir(s, pRoom), logFile), append(b, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	post(t, s, posted(1, "one"))
@@ -374,7 +382,7 @@ func TestPageSkipsUnnumbered(t *testing.T) {
 		}
 	}
 	if ms, _, _ := historyOf(s, pRoom); len(ms) != 3 {
-		t.Fatalf("History lost the imported row: %d", len(ms))
+		t.Fatalf("History lost the stage 1 row: %d", len(ms))
 	}
 }
 

@@ -205,6 +205,24 @@ func NewMessage(instance string) (string, error) {
 	return instance + "." + hex.EncodeToString(b[:]), nil
 }
 
+// importDomain separates an imported row's id hash from every other use of
+// sha256 here.
+const importDomain = "lever-import-id-v1\n"
+
+// ImportedMessage is the message id of a row the upgrade imports from the
+// hub's history: "<instance>.<32 hex>", the hex the first 16 bytes of
+// sha256 over the room id and the row's id at the source. The same row
+// gets the same id on every run, so an import that stopped half way is run
+// again without a second copy of any row. It is "" for an invalid instance
+// or room, or an empty source.
+func ImportedMessage(instance, room, source string) string {
+	if !ValidInstance(instance) || !ValidRoom(room) || source == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(importDomain + room + "\n" + source))
+	return instance + "." + hex.EncodeToString(sum[:16])
+}
+
 // MessageInstance returns the instance a message id carries.
 func MessageInstance(id string) (string, bool) {
 	inst, tail, ok := splitInstance(id, ".")

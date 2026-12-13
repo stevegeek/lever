@@ -1284,7 +1284,7 @@ const (
 func (b *Broker) waitWorkerLive(ctx context.Context, spec WorkerSpec) error {
 	err := agentrt.WaitAgentLive(ctx, func(c context.Context) ([]agentrt.Agent, error) {
 		return b.runtime.List(c, b.instanceProject)
-	}, spec.Name, agentrt.LiveBudget{Attempts: b.liveAttempts, Interval: b.liveInterval, Settle: b.liveSettle})
+	}, spec.Name, agentrt.LiveBudget{Attempts: b.liveAttempts, Interval: b.liveInterval, Settle: b.liveSettle, Runtime: agentrt.RuntimePodman})
 	if err == nil {
 		return nil
 	}

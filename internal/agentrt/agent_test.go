@@ -152,6 +152,30 @@ func TestWaitAgentLiveSettleFailsWhenTheRecordFlips(t *testing.T) {
 	}
 }
 
+// On lever's podman runtime nothing of scion started the agent: neither
+// error may say scion reported success, and both name init's log.
+func TestWaitAgentLivePodmanWording(t *testing.T) {
+	list, _ := scriptedList(liveMgr, liveMgr, deadMgr)
+	clk, _ := stepClock()
+	died := waitAgentLive(context.Background(), list, "mgr", LiveBudget{Attempts: 3, Interval: time.Millisecond, Settle: 200 * time.Millisecond, Runtime: RuntimePodman}, clk)
+	never := WaitAgentLive(context.Background(), func(context.Context) ([]Agent, error) { return []Agent{deadMgr[0]}, nil }, "mgr",
+		LiveBudget{Attempts: 2, Interval: time.Millisecond, Runtime: RuntimePodman})
+	if !errors.Is(died, ErrAgentDied) || !errors.Is(never, ErrAgentNotLive) {
+		t.Fatalf("got %v and %v", died, never)
+	}
+	for _, err := range []error{died, never} {
+		if strings.Contains(err.Error(), "scion") || !strings.Contains(err.Error(), "init's last output") {
+			t.Fatalf("podman wording: %v", err)
+		}
+	}
+	// The scion wording stays for the manager.
+	list, _ = scriptedList(liveMgr, liveMgr, deadMgr)
+	clk, _ = stepClock()
+	if err := waitAgentLive(context.Background(), list, "mgr", LiveBudget{Attempts: 3, Interval: time.Millisecond, Settle: 200 * time.Millisecond}, clk); !strings.Contains(err.Error(), "scion reported success") {
+		t.Fatalf("scion wording: %v", err)
+	}
+}
+
 // A record that vanishes mid-settle is a death too.
 func TestWaitAgentLiveSettleFailsWhenTheRecordVanishes(t *testing.T) {
 	list, _ := scriptedList(liveMgr, []Agent{{Slug: "other", Phase: "running", ContainerStatus: "running"}})

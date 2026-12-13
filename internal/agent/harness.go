@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +22,9 @@ import (
 // claudePath is the claude the harness runs: wire.AgentClaudePath; tests
 // point it at a stand-in.
 var claudePath = wire.AgentClaudePath
+
+// transcriptCheck is hasTranscript; tests wrap it.
+var transcriptCheck = hasTranscript
 
 // HarnessExitPath is where the harness leaves Claude's exit status for init.
 const HarnessExitPath = "/tmp/lever-harness-exit"
@@ -49,11 +55,29 @@ func HarnessArgv(sf StartFile, haveTranscript bool) []string {
 	return argv
 }
 
+// maxTranscriptScan bounds what hasTranscript reads of one transcript: a
+// conversation's first user line is near its start. maxTranscriptLine bounds
+// one line of it (a longer line is skipped).
+const (
+	maxTranscriptScan = 4 << 20
+	maxTranscriptLine = 1 << 20
+)
+
+// maxTranscriptFiles bounds how many transcripts hasTranscript reads.
+const maxTranscriptFiles = 8
+
 // hasTranscript reports whether home holds a transcript of a /workspace
-// session: a non-empty regular *.jsonl file in transcriptDirRel. The home is
-// the agent's, so the walk is confined to it and a linked directory or file
-// does not count. Any doubt reads as no transcript: the worst the agent can
-// do is make its own session start fresh.
+// session that claude --continue can load: a regular file in
+// transcriptDirRel named as claude names a session's transcript (its
+// session id, a UUID, then ".jsonl"; transcriptName) with a conversation
+// line in it (conversationLine). Any other non-empty file (a home moved
+// from scion or restored from a backup can hold one) would make claude
+// --continue exit 1 with "No conversation found to continue", and the
+// agent's container with it, at every start. The home is the agent's: the
+// directories walked must not be links, a transcript must be a regular file
+// when listed and when opened, and the open (through os.Root) cannot leave
+// the home. Any doubt reads as no transcript: the worst the agent can do is
+// make its own session start fresh.
 func hasTranscript(home string) bool {
 	r, err := os.OpenRoot(home)
 	if err != nil {
@@ -71,16 +95,23 @@ func hasTranscript(home string) bool {
 		return false
 	}
 	defer f.Close()
-	seen := 0
+	seen, read := 0, 0
 	for seen < maxTranscriptEntries {
 		ents, err := f.ReadDir(256)
 		for _, e := range ents {
 			seen++
-			if !strings.HasSuffix(e.Name(), ".jsonl") || !e.Type().IsRegular() {
+			if !transcriptName(e.Name()) || !e.Type().IsRegular() {
 				continue
 			}
-			fi, err := r.Lstat(transcriptDirRel + "/" + e.Name())
-			if err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			p := transcriptDirRel + "/" + e.Name()
+			fi, err := r.Lstat(p)
+			if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+				continue
+			}
+			if read++; read > maxTranscriptFiles {
+				return false
+			}
+			if transcriptFileHasConversation(r, p) {
 				return true
 			}
 		}
@@ -89,6 +120,112 @@ func hasTranscript(home string) bool {
 		}
 	}
 	return false
+}
+
+// transcriptName reports whether name is a session id (a UUID in lower-case
+// hex, as claude writes it) followed by ".jsonl".
+func transcriptName(name string) bool {
+	id, ok := strings.CutSuffix(name, ".jsonl")
+	if !ok || len(id) != 36 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// transcriptFileHasConversation opens p in r (which keeps the open, and any
+// link it follows, inside the home) without blocking, so a FIFO swapped in
+// after the Lstat cannot hang the start, and reports whether it is a
+// regular file holding a conversation line.
+func transcriptFileHasConversation(r *os.Root, p string) bool {
+	f, err := r.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	return hasConversationLine(f)
+}
+
+// hasConversationLine reports whether the JSON lines in rd hold one
+// conversationLine, reading at most maxTranscriptScan bytes and skipping
+// lines over maxTranscriptLine. A last line the cap cut short does not
+// count.
+func hasConversationLine(rd io.Reader) bool {
+	lr := &io.LimitedReader{R: rd, N: maxTranscriptScan}
+	br := bufio.NewReaderSize(lr, 64<<10)
+	var line []byte
+	long := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !long && len(line)+len(chunk) <= maxTranscriptLine {
+			line = append(line, chunk...)
+		} else {
+			line, long = line[:0], true
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		// At the end of what was read, a line with no newline is whole
+		// only if the file ended there, not the cap.
+		cut := err != nil && lr.N == 0 && !bytes.HasSuffix(line, []byte("\n"))
+		if !long && !cut && conversationLine(line) {
+			return true
+		}
+		line, long = line[:0], false
+		if err != nil {
+			return false
+		}
+	}
+}
+
+// conversationLine reports whether line is a message of a Claude Code
+// conversation: a JSON object whose "type" is "user" or "assistant", with
+// its own "uuid", not on a side chain ("isSidechain" true: a subagent's
+// message, which --continue does not resume), and a "message" object
+// holding a "role" or "content". Keys match in exact case. A file with
+// lines of other kinds only (a summary, a file-history snapshot, anything
+// else) is no transcript claude --continue can resume. The line's
+// "sessionId" is not compared with the file's name.
+func conversationLine(line []byte) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(bytes.TrimSpace(line), &m) != nil {
+		return false
+	}
+	var typ, uuid string
+	if json.Unmarshal(m["type"], &typ) != nil || (typ != "user" && typ != "assistant") {
+		return false
+	}
+	if json.Unmarshal(m["uuid"], &uuid) != nil || uuid == "" {
+		return false
+	}
+	if sc, ok := m["isSidechain"]; ok {
+		var side bool
+		if json.Unmarshal(sc, &side) != nil || side {
+			return false
+		}
+	}
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(m["message"], &msg) != nil || msg == nil {
+		return false
+	}
+	_, role := msg["role"]
+	_, content := msg["content"]
+	return role || content
 }
 
 // Harness is `lever-agent harness`, the tmux pane's process: it reads the
@@ -110,13 +247,25 @@ func runHarness(ctx context.Context, startPath, home string, stderr io.Writer) i
 		fmt.Fprintf(stderr, "lever-agent harness: %v\n", err)
 		return ExitBadStart
 	}
-	argv := HarnessArgv(sf, hasTranscript(home))
-	guardTestExec(argv[0])
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Notify before the transcript scan: a signal during it must not kill
+	// the harness before it writes an exit status.
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer signal.Stop(sigs)
+	argv := HarnessArgv(sf, transcriptCheck(home))
+	// A signal that came during the scan stops the start: claude never
+	// runs, and the status is the one a killed claude would report.
+	select {
+	case s := <-sigs:
+		if n, ok := s.(syscall.Signal); ok {
+			return 128 + int(n)
+		}
+		return 128 + int(syscall.SIGTERM)
+	default:
+	}
+	guardTestExec(argv[0])
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(stderr, "lever-agent harness: start claude: %v\n", err)
 		return 127

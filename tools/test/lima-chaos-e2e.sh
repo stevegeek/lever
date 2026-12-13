@@ -255,9 +255,17 @@ consistent() {
 	checkx "$what: lever worker list names the worker (phase ${ph:-none})" '[ -n "$ph" ]'
 	checkx "$what: lever worker list ($ph) agrees with podman ps ($up running)" '[ -n "$ph" ] && { { [ "$ph" = running ] && [ "$up" = 1 ]; } || { [ "$ph" != running ] && [ "$up" = 0 ]; }; }'
 }
-wold() { P exec --user scion lever--worker test -s /home/scion/.claude/projects/-workspace/chaos-worker-old.jsonl; }
+# The worker's marker transcript is one claude --continue can load, and the
+# harness counts (a user message with its uuid, in a file named
+# <session id>.jsonl, the id a UUID; the harness does not compare the line's
+# sessionId with the name, but it matches here as claude writes it): lever
+# starts a home holding none fresh.
+WSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+WTR="/home/scion/.claude/projects/-workspace/$WSID.jsonl"
+WLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": "chaos-worker-old"}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$WSID")
+wold() { P exec --user scion lever--worker grep -q chaos-worker-old "$WTR"; }
 wcontinued() { P exec --user scion lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
-P exec --user scion lever--worker sh -c 'mkdir -p /home/scion/.claude/projects/-workspace && echo chaos-worker-old > /home/scion/.claude/projects/-workspace/chaos-worker-old.jsonl'
+P exec --user scion lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$WTR" "$WLINE"
 check "the worker holds a marker transcript" wold
 # wresumed <what>: a resume brings the worker back on its conversation.
 wresumed() {

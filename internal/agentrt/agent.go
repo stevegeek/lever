@@ -36,7 +36,14 @@ type LiveBudget struct {
 	Attempts int
 	Interval time.Duration
 	Settle   time.Duration
+	// Runtime names what started the agent, for the error's wording:
+	// RuntimePodman for lever's own podman runtime, "" for scion.
+	Runtime string
 }
+
+// RuntimePodman is LiveBudget.Runtime for an agent lever started on its own
+// podman runtime, whose container's first process is lever-agent init.
+const RuntimePodman = "podman"
 
 // WaitAgentLive polls list until the agent named slug shows both
 // Phase=="running" and a live container, or attempts run out; then, when the
@@ -65,13 +72,13 @@ func WaitAgentLive(ctx context.Context, list func(context.Context) ([]Agent, err
 
 // waitAgentLive is WaitAgentLive with the settle window's clock injected.
 func waitAgentLive(ctx context.Context, list func(context.Context) ([]Agent, error), slug string, b LiveBudget, clk settleClock) error {
-	if err := waitLiveOnce(ctx, list, slug, b.Attempts, b.Interval); err != nil {
+	if err := waitLiveOnce(ctx, list, slug, b.Attempts, b.Interval, b.Runtime); err != nil {
 		return err
 	}
 	if b.Settle <= 0 {
 		return nil
 	}
-	return holdLive(ctx, list, slug, b.Interval, b.Settle, clk)
+	return holdLive(ctx, list, slug, b.Interval, b.Settle, clk, b.Runtime)
 }
 
 // settleClock lets tests substitute a clock on which every wait returns at
@@ -91,14 +98,14 @@ func HoldAgentLive(ctx context.Context, list func(context.Context) ([]Agent, err
 	if settle <= 0 {
 		return nil
 	}
-	return holdLive(ctx, list, slug, interval, settle, wallClock)
+	return holdLive(ctx, list, slug, interval, settle, wallClock, "")
 }
 
-func waitLiveOnce(ctx context.Context, list func(context.Context) ([]Agent, error), slug string, attempts int, interval time.Duration) error {
+func waitLiveOnce(ctx context.Context, list func(context.Context) ([]Agent, error), slug string, attempts int, interval time.Duration, runtime string) error {
 	var lastPhase, lastContainer string
 	var lastErr error
 	if attempts <= 0 {
-		return notLiveErr(lastPhase, lastContainer)
+		return notLiveErr(lastPhase, lastContainer, runtime)
 	}
 	err := wait.For(ctx, wait.Attempts(wait.ManagerRunning.Name, attempts, interval), func(ctx context.Context) wait.Result {
 		agents, err := list(ctx)
@@ -130,7 +137,7 @@ func waitLiveOnce(ctx context.Context, list func(context.Context) ([]Agent, erro
 		// cancellation.
 		return fmt.Errorf("%w (last error observing agents: %v)", ErrAgentNotLive, lastErr)
 	}
-	return notLiveErr(lastPhase, lastContainer)
+	return notLiveErr(lastPhase, lastContainer, runtime)
 }
 
 // holdLive observes every interval until settle has elapsed since the record
@@ -143,7 +150,7 @@ func waitLiveOnce(ctx context.Context, list func(context.Context) ([]Agent, erro
 // few polls past its deadline; if no observation succeeds (a dying VM), the
 // window ends as unverified. A list error between two non-live readings does
 // not break the chain; ErrAgentListTooLarge ends the hold.
-func holdLive(ctx context.Context, list func(context.Context) ([]Agent, error), slug string, interval, settle time.Duration, clk settleClock) error {
+func holdLive(ctx context.Context, list func(context.Context) ([]Agent, error), slug string, interval, settle time.Duration, clk settleClock, runtime string) error {
 	if interval <= 0 {
 		// Never spin on a zero interval.
 		interval = time.Second
@@ -182,8 +189,8 @@ func holdLive(ctx context.Context, list func(context.Context) ([]Agent, error), 
 				// they are, like a list error.
 			default:
 				if strikes++; strikes >= 2 {
-					return fmt.Errorf("%w after %s (%s) — scion reported success and the record was live, then the harness died; its container log in the guest holds the last output",
-						ErrAgentDied, clk.now().Sub(start).Round(100*time.Millisecond), describeReading(lastPhase, lastContainer))
+					return fmt.Errorf("%w after %s (%s) — %s",
+						ErrAgentDied, clk.now().Sub(start).Round(100*time.Millisecond), describeReading(lastPhase, lastContainer), diedHow(runtime))
 				}
 			}
 		}
@@ -201,6 +208,15 @@ func holdLive(ctx context.Context, list func(context.Context) ([]Agent, error), 
 		return fmt.Errorf("%w during the %s settle window (no observation succeeded; last error observing agents: %v); run `lever doctor` for the manager row", ErrAgentUnverified, settle, lastErr)
 	}
 	return nil
+}
+
+// diedHow says what a death in the settle window means on runtime.
+func diedHow(runtime string) string {
+	if runtime == RuntimePodman {
+		return "lever started its container and it was live, then lever-agent init exited (Claude ended, or a step of init failed); " +
+			"init's last output is in the container's log in the guest (podman logs, or journalctl --user CONTAINER_NAME=<container> once lever has removed it)"
+	}
+	return "scion reported success and the record was live, then the harness died; its container log in the guest holds the last output"
 }
 
 func describeReading(phase, container string) string {
@@ -229,18 +245,23 @@ var ErrAgentUnverified = errors.New("could not be verified live")
 // ErrAgentNotLive) holds for it.
 type NotLiveError struct {
 	Phase, Container string
+	Runtime          string // LiveBudget.Runtime
 }
 
 func (e *NotLiveError) Error() string {
 	// Labels, not the raw strings: this error reaches the manager, and both
 	// fields are text an agent can set for itself on the hub.
-	return fmt.Sprintf("%v (last phase %q, container %q) — scion reported success but the harness is not live", ErrAgentNotLive, PhaseLabel(e.Phase), ContainerLabel(e.Container))
+	how := "scion reported success but the harness is not live"
+	if e.Runtime == RuntimePodman {
+		how = "lever started its container but it is not live; init's last output is in the container's log in the guest (podman logs, or journalctl --user CONTAINER_NAME=<container> once lever has removed it)"
+	}
+	return fmt.Sprintf("%v (last phase %q, container %q) — %s", ErrAgentNotLive, PhaseLabel(e.Phase), ContainerLabel(e.Container), how)
 }
 
 func (e *NotLiveError) Is(target error) bool { return target == ErrAgentNotLive }
 
-func notLiveErr(lastPhase, lastContainer string) error {
-	return &NotLiveError{Phase: lastPhase, Container: lastContainer}
+func notLiveErr(lastPhase, lastContainer, runtime string) error {
+	return &NotLiveError{Phase: lastPhase, Container: lastContainer, Runtime: runtime}
 }
 
 // ObserveAgent returns the record for slug as scion lists it now, retrying a

@@ -358,6 +358,14 @@ func TestEntryNavigation(t *testing.T) {
 		{"user activation", "GET", "/", []string{"Sec-Fetch-User", "?1"}, http.StatusFound, ReasonCrossSiteNavigation},
 		{"upper-case values", "GET", "/", []string{"Sec-Fetch-Mode", "Navigate", "Sec-Fetch-Dest", "Document"}, http.StatusFound, ReasonCrossSiteNavigation},
 		{"same-origin keeps no reason", "GET", "/", []string{"Sec-Fetch-Site", "same-origin"}, http.StatusFound, ""},
+		{"cross-site GET terminal document", "GET", "/lever/terminal/w1", nil, http.StatusOK, ReasonCrossSiteNavigation},
+
+		{"terminal script", "GET", "/lever/terminal.js", nil, http.StatusForbidden, ""},
+		{"terminal ticket", "POST", "/lever/api/agents/w1/terminal", nil, http.StatusForbidden, ""},
+		{"terminal socket", "GET", "/lever/api/agents/w1/terminal/ws", nil, http.StatusForbidden, ""},
+		{"terminal document, bad name", "GET", "/lever/terminal/W1", nil, http.StatusForbidden, ""},
+		{"terminal document, deeper", "GET", "/lever/terminal/w1/x", nil, http.StatusForbidden, ""},
+		{"terminal prefix", "GET", "/lever/terminal/", nil, http.StatusForbidden, ""},
 
 		{"lever API", "GET", chatAgentsPath, nil, http.StatusForbidden, ""},
 		{"push key", "GET", "/lever/api/push/key", nil, http.StatusForbidden, ""},

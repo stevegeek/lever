@@ -484,9 +484,21 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,sw.js"
+	want := "apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,sw.js," +
+		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)
+	}
+	vendor, err := chatUI.ReadDir("chatui/vendor/xterm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names = nil
+	for _, e := range vendor {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, ","); got != "LICENSE,xterm.css,xterm.js" {
+		t.Fatalf("embedded vendor/xterm: %s", got)
 	}
 }
 

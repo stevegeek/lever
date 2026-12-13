@@ -216,8 +216,11 @@ func secFetchSiteAllowed(v string) bool {
 // entryNavigation admits the one cross-site exception: a top-level GET/HEAD
 // page load of an entry page (a link from elsewhere, or a front's login
 // redirect), with no Origin header and Sec-Fetch-Mode navigate /
-// Sec-Fetch-Dest document. Entry pages change nothing on GET and forbid
-// framing, and the page's later requests meet the strict rule.
+// Sec-Fetch-Dest document. Entry pages forbid framing, and the page's later
+// requests meet the strict rule. Their GET changes nothing, except that the
+// terminal document, once visible, opens an audited Watch session (the
+// ticket POST, a same-origin request); it never takes the keyboard by
+// itself.
 func entryNavigation(r *http.Request, site string) bool {
 	switch strings.ToLower(site) {
 	case "cross-site", "same-site":
@@ -235,11 +238,14 @@ func topLevelNavigation(r *http.Request) bool {
 		len(dest) == 1 && strings.EqualFold(dest[0], "document")
 }
 
-// entryPage: "/", the chat page and its stable agent links (/lever/go/).
-// p is the decoded path.
+// entryPage: "/", the chat page, its stable agent links (/lever/go/) and
+// the terminal document (/lever/terminal/{agent}). p is the decoded path.
 func entryPage(p string) bool {
 	if p == "/" || p == chatPagePath {
 		return true
+	}
+	if name, ok := strings.CutPrefix(p, terminalPrefix); ok {
+		return agentNameRE.MatchString(name)
 	}
 	name, _, under := goTarget(p)
 	return under && name != ""

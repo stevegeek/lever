@@ -98,9 +98,6 @@ func TestOperatorWorkerNewSessionRefusesBeforeTheStop(t *testing.T) {
 		"flag task": {`{"worker":"worker","task":"-x"}`, nil, http.StatusBadRequest, ReasonBadTask},
 		"no record": {`{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.listFirst = [][]agentrt.Agent{{}} }, http.StatusNotFound, ReasonNoRecord},
 		"task_file": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) { setTaskPath(b, "/nonexistent/task.md") }, http.StatusInternalServerError, ReasonConfigFile},
-		"role": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.verifyRole = func(context.Context, string) error { return errors.New("stored role is not baseline") }
-		}, http.StatusConflict, ReasonRoleMismatch},
 		"workspace gone": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
 			b.readOnlyDirs, b.tree = []string{"protected"}, workerSpecOf(b, "worker").HostWorkspace+"/../.."
 			if err := os.RemoveAll(workerSpecOf(b, "worker").HostWorkspace); err != nil {

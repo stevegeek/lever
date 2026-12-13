@@ -3,34 +3,30 @@ package broker
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
-func stagedCN(t *testing.T, dir string) string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dir, "bootstrap.json"))
-	if err != nil {
+func managerStagedCN(rt *fakeRuntime) string {
+	ps := rt.staged["appname"]
+	if len(ps) == 0 {
 		return ""
 	}
-	// crude but sufficient: the envelope carries the CN as a JSON string value.
-	s := string(raw)
-	for _, cn := range []string{"scratch", "test-manager"} {
-		if strings.Contains(s, `"`+cn+`"`) {
-			return cn
-		}
+	var bs wire.Bootstrap
+	if json.Unmarshal(ps[len(ps)-1], &bs) != nil {
+		return "?"
 	}
-	return "?"
+	return bs.AgentCN
 }
 
 // A lapsed RUNNING worker: healed by stage + Suspend + Resume.
@@ -38,7 +34,7 @@ func TestHealLapsedRunningWorker(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "running", ContainerStatus: "Up 2 minutes"}},
 	}}
-	b, spec, _ := reenrolBroker(t, rt, "all")
+	b, spec := reenrolBroker(t, rt, "all")
 	b.healLapse(context.Background(), "scratch")
 
 	if bs := rt.lastStaged(t, spec.Name); bs.AgentCN != "scratch" {
@@ -58,14 +54,14 @@ func TestHealLapsedErrorWorkerResumes(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "error"}},
 	}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	b.healLapse(context.Background(), "scratch")
 
 	if len(rt.suspend) != 0 {
 		t.Fatalf("suspend calls = %v, want none for error phase", rt.suspend)
 	}
-	if len(rt.resumed) != 1 || rt.resumed[0] != "scratch" || len(rt.resumeForced) != 0 {
-		t.Fatalf("resume calls = %v forced = %v, want one plain resume", rt.resumed, rt.resumeForced)
+	if len(rt.resumed) != 1 || rt.resumed[0] != "scratch" {
+		t.Fatalf("resume calls = %v, want one plain resume", rt.resumed)
 	}
 }
 
@@ -75,47 +71,48 @@ func TestHealUnbounceablePhaseAuditsOnly(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "starting"}},
 	}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	b.healLapse(context.Background(), "scratch")
 
-	if len(rt.suspend)+len(rt.resumed)+len(rt.resumeForced) != 0 {
-		t.Fatalf("verbs fired for unbounceable phase: suspend %v resume %v force %v",
-			rt.suspend, rt.resumed, rt.resumeForced)
+	if len(rt.suspend)+len(rt.resumed) != 0 {
+		t.Fatalf("verbs fired for unbounceable phase: suspend %v resume %v",
+			rt.suspend, rt.resumed)
 	}
 }
 
-// A lapsed suspended, stopped or halted worker: plain Resume.
+// A lapsed suspended or stopped worker: plain Resume.
 func TestHealLapsedSuspendedWorkerPlainResume(t *testing.T) {
-	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseHalted} {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped} {
 		t.Run(phase, func(t *testing.T) {
 			rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 				testInstanceProject: {{Slug: "scratch", Phase: phase}},
 			}}
-			b, _, _ := reenrolBroker(t, rt, "all")
+			b, _ := reenrolBroker(t, rt, "all")
 			b.healLapse(context.Background(), "scratch")
 
-			if len(rt.suspend) != 0 || len(rt.resumeForced) != 0 || len(rt.resumed) != 1 {
-				t.Fatalf("verbs = suspend %v force %v resume %v, want plain resume only",
-					rt.suspend, rt.resumeForced, rt.resumed)
+			if len(rt.suspend) != 0 || len(rt.resumed) != 1 {
+				t.Fatalf("verbs = suspend %v resume %v, want plain resume only",
+					rt.suspend, rt.resumed)
 			}
 		})
 	}
 }
 
-// The MANAGER lapses: ticket staged to the manager bootstrap dir under the
-// manager cert CN, bounce addressed to the manager's scion SLUG.
+// The MANAGER lapses: its ticket is staged in the guest, in the start
+// directory of its record (the slug), under the manager cert CN, and the
+// bounce is addressed to the slug. Nothing is written into the tree.
 func TestHealLapsedManager(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "appname", Phase: "running", ContainerStatus: "Up 5 minutes"}},
 	}}
-	b, _, managerDir := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	b.healLapse(context.Background(), "test-manager")
 
-	if cn := stagedCN(t, managerDir); cn != "test-manager" {
+	if cn := managerStagedCN(rt); cn != "test-manager" {
 		t.Fatalf("staged manager bootstrap CN = %q, want test-manager", cn)
 	}
 	if len(rt.suspend) != 1 || rt.suspend[0] != "appname" {
-		t.Fatalf("suspend calls = %v, want [appname] (the scion slug, not the CN)", rt.suspend)
+		t.Fatalf("suspend calls = %v, want [appname] (the record's name, not the CN)", rt.suspend)
 	}
 	if len(rt.resumed) != 1 || rt.resumed[0] != "appname" {
 		t.Fatalf("resume calls = %v, want [appname]", rt.resumed)
@@ -128,7 +125,7 @@ func TestHealLapsedWorkerSkipsTheManagersLifecycle(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "suspended", ContainerStatus: "stopped"}},
 	}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	lc := &fakeLifecycle{rt: rt}
 	b.ensureManager = lc.ensure
 	b.healLapse(context.Background(), "scratch")
@@ -142,14 +139,14 @@ func TestHealRefusesRevoked(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "error"}},
 	}}
-	b, spec, _ := reenrolBroker(t, rt, "all")
+	b, spec := reenrolBroker(t, rt, "all")
 	b.Revoke("scratch")
 	b.healLapse(context.Background(), "scratch")
 
 	if len(rt.staged[spec.Name]) != 0 {
 		t.Fatal("revoked identity must not get a staged ticket")
 	}
-	if len(rt.resumed)+len(rt.resumeForced)+len(rt.suspend) != 0 {
+	if len(rt.resumed)+len(rt.suspend) != 0 {
 		t.Fatal("revoked identity must not be bounced")
 	}
 }
@@ -157,9 +154,9 @@ func TestHealRefusesRevoked(t *testing.T) {
 // Gate: unknown CNs (not the manager, not a configured worker) are ignored.
 func TestHealIgnoresUnknownCN(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	b.healLapse(context.Background(), "интруder")
-	if len(rt.resumed)+len(rt.resumeForced)+len(rt.suspend) != 0 {
+	if len(rt.resumed)+len(rt.suspend) != 0 {
 		t.Fatal("unknown CN must not trigger any runtime verb")
 	}
 }
@@ -173,24 +170,24 @@ func TestHealModeGate(t *testing.T) {
 				{Slug: "appname", Phase: "error"},
 			},
 		}}
-		b, _, _ := reenrolBroker(t, rt, mode)
+		b, _ := reenrolBroker(t, rt, mode)
 		return b, rt
 	}
 
 	b, rt := mk("manager")
 	b.healLapse(context.Background(), "scratch")
-	if len(rt.resumeForced) != 0 {
+	if len(rt.resumed) != 0 {
 		t.Fatal("mode=manager must not heal a worker")
 	}
 	b.healLapse(context.Background(), "test-manager")
-	if len(rt.resumeForced) != 1 || rt.resumeForced[0] != "appname" {
-		t.Fatalf("mode=manager must heal the manager, got %v", rt.resumeForced)
+	if len(rt.resumed) != 1 || rt.resumed[0] != "appname" {
+		t.Fatalf("mode=manager must heal the manager, got %v", rt.resumed)
 	}
 
 	b, rt = mk("off")
 	b.healLapse(context.Background(), "test-manager")
 	b.healLapse(context.Background(), "scratch")
-	if len(rt.resumeForced)+len(rt.resumed)+len(rt.suspend) != 0 {
+	if len(rt.resumed)+len(rt.suspend) != 0 {
 		t.Fatal("mode=off must heal nothing")
 	}
 	if b.lapseFunc() != nil {
@@ -205,7 +202,7 @@ func TestHealCooldownAndCap(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "error"}},
 	}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	now := time.Unix(1_700_000_000, 0)
 	b.reenrolNow = func() time.Time { return now }
 	rt.resumeErr = context.DeadlineExceeded // every heal attempt FAILS
@@ -250,7 +247,7 @@ func TestHealSkipsAWorkerWhoseLockIsHeld(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "running", ContainerStatus: "Up 2 minutes"}},
 	}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	var buf bytes.Buffer
 	b.log = slog.New(slog.NewTextHandler(&buf, nil))
 	b.reenrolLockWait = 20 * time.Millisecond
@@ -294,7 +291,7 @@ func TestHealRechecksRevocationAfterTheLockWait(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "running", ContainerStatus: "Up 2 minutes"}},
 	}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	var buf bytes.Buffer
 	b.log = slog.New(slog.NewTextHandler(&buf, nil))
 	b.reenrolLockWait = 5 * time.Second
@@ -348,11 +345,6 @@ func (g *gatedRuntime) ResumeTask(ctx context.Context, w, p, task string) error 
 	defer g.mu.Unlock()
 	return g.f.ResumeTask(ctx, w, p, task)
 }
-func (g *gatedRuntime) ResumeForce(ctx context.Context, w, p string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.f.ResumeForce(ctx, w, p)
-}
 func (g *gatedRuntime) Stop(ctx context.Context, w, p string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -367,11 +359,6 @@ func (g *gatedRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.f.Message(ctx, o)
-}
-func (g *gatedRuntime) Inbox(ctx context.Context, u bool, p string) ([]agentrt.Event, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.f.Inbox(ctx, u, p)
 }
 func (g *gatedRuntime) StageWorkerTicket(ctx context.Context, w string, payload []byte) error {
 	g.mu.Lock()
@@ -402,7 +389,7 @@ func reenrolTriesOf(b *Broker, cn string) int {
 // Run with -race.
 func TestHealAndManualResumeAreSerialised(t *testing.T) {
 	g := newGatedRuntime("suspended")
-	b, _, _ := reenrolBroker(t, g, "all")
+	b, _ := reenrolBroker(t, g, "all")
 	b.liveAttempts, b.liveInterval = 5, time.Millisecond
 	waiting := make(chan string, 1)
 	b.onWorkerLockWait = func(name string) { waiting <- name }
@@ -441,7 +428,7 @@ func TestHealAndManualResumeAreSerialised(t *testing.T) {
 // count that earlier failed heals left. Run with -race.
 func TestManualResumeDuringHealResetsTheAttemptCount(t *testing.T) {
 	g := newGatedRuntime("suspended")
-	b, _, _ := reenrolBroker(t, g, "all")
+	b, _ := reenrolBroker(t, g, "all")
 	b.liveAttempts, b.liveInterval = 5, time.Millisecond
 	b.reenrolLockWait = 20 * time.Millisecond
 	b.reenrolMu.Lock()
@@ -480,7 +467,7 @@ func TestSkippedHealNeverLeavesANegativeCount(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "scratch", Phase: "suspended"}},
 	}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	b.reenrolLockWait = 20 * time.Millisecond
 	unlock, err := b.lockWorker(context.Background(), "scratch")
 	if err != nil {
@@ -494,51 +481,11 @@ func TestSkippedHealNeverLeavesANegativeCount(t *testing.T) {
 	}
 }
 
-// A heal refused for the record's stored role stages nothing: the role check
-// runs before the ticket is staged, so no fresh one-use ticket is left
-// behind for a worker (guest channel) or the manager (bootstrap dir).
-func TestHealRefusedForRoleStagesNoTicket(t *testing.T) {
-	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
-		testInstanceProject: {
-			{Slug: "scratch", Phase: "running", ContainerStatus: "Up 2 minutes"},
-			{Slug: "appname", Phase: "running", ContainerStatus: "Up 5 minutes"},
-		},
-	}}
-	b, _, managerDir := reenrolBroker(t, rt, "all")
-	var checked []string
-	b.verifyRole = func(_ context.Context, agent string) error {
-		checked = append(checked, agent)
-		return errors.New("stored role reads as full")
-	}
-	// The manager's role is checked by its lifecycle, before the stage.
-	b.ensureManager = (&fakeLifecycle{rt: rt, refuse: errors.New("stored role reads as full")}).ensure
-	var buf bytes.Buffer
-	b.log = slog.New(slog.NewTextHandler(&buf, nil))
-	b.healLapse(context.Background(), "scratch")
-	b.healLapse(context.Background(), "test-manager")
-
-	if len(rt.staged) != 0 {
-		t.Fatalf("a role-refused worker heal staged %d ticket(s)", len(rt.staged["scratch"]))
-	}
-	if cn := stagedCN(t, managerDir); cn != "" {
-		t.Fatalf("a role-refused manager heal staged a bootstrap (CN %q)", cn)
-	}
-	if len(rt.suspend) != 0 || len(rt.resumed) != 0 {
-		t.Fatalf("a role-refused heal bounced: suspend=%v resume=%v", rt.suspend, rt.resumed)
-	}
-	if len(checked) != 1 || checked[0] != "scratch" {
-		t.Fatalf("role checked for %v, want [scratch] (the manager's is its lifecycle's)", checked)
-	}
-	if strings.Count(buf.String(), "refusing to bounce") != 2 {
-		t.Fatalf("want two deny lines:\n%s", buf.String())
-	}
-}
-
 // A fresh start of a worker (absent record: stage, scion start, live) also
 // clears the count earlier failed heals left, as a resume does.
 func TestFreshStartResetsTheAttemptCount(t *testing.T) {
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
-	b, _, _ := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	b.liveAttempts, b.liveInterval = 5, time.Millisecond
 	b.reenrolMu.Lock()
 	b.reenrolTries["scratch"] = reenrolMaxAttempts
@@ -555,7 +502,7 @@ func TestFreshStartResetsTheAttemptCount(t *testing.T) {
 // The manager's heal is its lifecycle's (DispatchConfig.EnsureManager):
 // unwired, nothing is staged or bounced; a check's refusal is a deny, a
 // failure an error, and only a heal resets the count and says how it
-// healed, with a warning when the mounts could not be read back.
+// healed. Each heal is one EnsureManager(ManagerReenrol).
 func TestHealManagerLifecycleOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -570,8 +517,6 @@ func TestHealManagerLifecycleOutcomes(t *testing.T) {
 			wantAudit: "refusing to bounce appname: the manager's checks refused the change: kb mounted"},
 		{name: "failed", lc: &fakeLifecycle{fail: errors.New("resume failed: hook failed")}, wantStaged: true,
 			wantAudit: "the manager's bounce failed: resume failed: hook failed"},
-		{name: "unverified", lc: &fakeLifecycle{unverified: true}, wantStaged: true, wantHeal: true,
-			wantAudit: "could not be checked after the resume"},
 		{name: "verified", lc: &fakeLifecycle{}, wantStaged: true, wantHeal: true, wantAudit: "healed via resume"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -579,10 +524,9 @@ func TestHealManagerLifecycleOutcomes(t *testing.T) {
 				testInstanceProject: {{Slug: "appname", Phase: "suspended", ContainerStatus: "stopped"}},
 			}}
 			var buf bytes.Buffer
-			managerDir := filepath.Join(t.TempDir(), ".lever")
 			b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt), withAudit(&buf),
 				func(c *Config) {
-					c.Dispatch.AutoReenrol, c.Dispatch.ManagerBootstrapDir = "all", managerDir
+					c.Dispatch.AutoReenrol = "all"
 					if !tc.unwired {
 						tc.lc.rt = rt
 						c.Dispatch.EnsureManager = tc.lc.ensure
@@ -592,7 +536,7 @@ func TestHealManagerLifecycleOutcomes(t *testing.T) {
 			b.reenrolTries["test-manager"] = 1
 			b.reenrolMu.Unlock()
 			b.healLapse(context.Background(), "test-manager")
-			if staged := stagedCN(t, managerDir) != ""; staged != tc.wantStaged {
+			if staged := managerStagedCN(rt) != ""; staged != tc.wantStaged {
 				t.Fatalf("staged = %v, want %v", staged, tc.wantStaged)
 			}
 			if !strings.Contains(buf.String(), tc.wantAudit) || strings.Contains(buf.String(), "healed via") != tc.wantHeal {
@@ -601,8 +545,13 @@ func TestHealManagerLifecycleOutcomes(t *testing.T) {
 			if tries := reenrolTriesOf(b, "test-manager"); (tries == 0) != tc.wantHeal {
 				t.Fatalf("attempt count %d after the heal (healed %v)", tries, tc.wantHeal)
 			}
-			if !tc.unwired && tc.lc.calls[0].What == "" {
-				t.Fatal("the lifecycle's lock is not told who asks")
+			if !tc.unwired {
+				if len(tc.lc.calls) != 1 || tc.lc.calls[0].Kind != ManagerReenrol {
+					t.Fatalf("lifecycle calls %+v, want one re-enrol", tc.lc.calls)
+				}
+				if tc.lc.calls[0].What == "" {
+					t.Fatal("the lifecycle's lock is not told who asks")
+				}
 			}
 		})
 	}
@@ -615,7 +564,7 @@ func TestHealSkipsTheManagerWhileLeverChangesIt(t *testing.T) {
 	rt := &fakeRuntime{staticPhases: true, agents: map[string][]agentrt.Agent{
 		testInstanceProject: {{Slug: "appname", Phase: "stopped", ContainerStatus: "Exited (0)"}},
 	}}
-	b, _, managerDir := reenrolBroker(t, rt, "all")
+	b, _ := reenrolBroker(t, rt, "all")
 	var buf bytes.Buffer
 	b.log = slog.New(slog.NewTextHandler(&buf, nil))
 	held, during := true, false
@@ -627,7 +576,7 @@ func TestHealSkipsTheManagerWhileLeverChangesIt(t *testing.T) {
 		return func() { during = false }, nil
 	}}).ensure
 	b.healLapse(context.Background(), "test-manager")
-	if len(rt.staged) != 0 || len(rt.resumed) != 0 || stagedCN(t, managerDir) != "" {
+	if len(rt.staged) != 0 || len(rt.resumed) != 0 || managerStagedCN(rt) != "" {
 		t.Fatalf("a heal ran under lever's lock: staged=%d resume=%v", len(rt.staged), rt.resumed)
 	}
 	if !strings.Contains(buf.String(), "lever is changing the manager") {

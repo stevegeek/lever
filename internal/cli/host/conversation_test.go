@@ -45,17 +45,19 @@ type fakeConvScion struct {
 }
 
 // The verbs no conversation command makes.
-func (f *fakeConvScion) Start(context.Context, agentrt.StartOpts) error {
+func (f *fakeConvScion) StartManager(context.Context, apply.ManagerSpec, string) error {
 	return errors.New("fake: no create here")
 }
-func (f *fakeConvScion) ResumeForce(context.Context, string, string) error {
-	return errors.New("fake: no forced resume here")
+func (f *fakeConvScion) Reshape(context.Context, apply.ManagerSpec) error {
+	return errors.New("fake: no reshape here")
 }
 func (f *fakeConvScion) Delete(context.Context, string, string) error {
 	return errors.New("fake: no delete here")
 }
-func (f *fakeConvScion) ResetAuth(context.Context, string, string) error {
-	return errors.New("fake: no token reset here")
+
+// LastExit reports a container that has not exited.
+func (f *fakeConvScion) LastExit(context.Context, string) (int, bool, error) {
+	return 0, false, nil
 }
 
 func (f *fakeConvScion) List(context.Context, string) ([]agentrt.Agent, error) {

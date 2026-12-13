@@ -251,8 +251,8 @@ and tokens can never name another agent.
   `on_destroy: keep` template left in the tree is not touched. Run gc from a timer if you like.
 - **In the web page.** With remote access on, the operator's logins see each active spawned
   agent after the workers, labelled with its spawn label (or its template), and can chat with it
-  and wake it. Only the manager has a web terminal: for a worker or a spawned agent the terminal
-  link opens a page that says to run `lever attach NAME` on the host. Every agent has a stable link,
+  and wake it. No agent has a web terminal, the manager included: the terminal link opens a page
+  that says to run `lever attach NAME` on the host. Every agent has a stable link,
   `https://<host>/lever/go/<name>/chat` or `.../terminal`; because names are never reused, a link
   always means the same agent, and after its destroy it says when and names its conversation backup
   (see [Remote access](/remote-access/#spawned-agents-and-stable-links)). Contacts never see
@@ -861,9 +861,6 @@ new token from the manager's stored role, so nothing widens.
 - `lever apply` and `lever up` heal the manager when its container is live and its phase is
   `running` or `stopped`.
 - `lever stop` heals a manager in phase `stopped` before it suspends it.
-- The broker reads the manager's token once at its start and then every 5 minutes, and resets an
-  expired token of a `running` manager itself, at most once in 15 minutes. `broker.auto_reenrol:
-  off` turns this off. Each outcome is a `broker.log` line with `op=hub-token`.
 - A revoked agent (`lever revoke`) is never healed, and a record from before scion's stored roles
   is refused (the pre-role record guard).
 
@@ -927,7 +924,7 @@ starts itself, with no hub record and no hub token.
   workers and spawned agents. Worker telemetry is off.
 - **Attach** with `lever attach NAME`: it runs `podman exec -it --user scion <project>--<name> tmux
   attach -t scion` in the jail. The agent's tmux has no client of its own, so `--detach-others`
-  detaches every other terminal. There is no web terminal for a worker or a spawned agent.
+  detaches every other terminal. There is no web terminal for any agent, the manager included.
 
 **What to back up.** For the workers and spawned agents, back up `.lever-state/runtime/` on the
 host and `~/.lever/agents/` in the VM. Copy the homes with the agents suspended (`lever stop
@@ -1938,7 +1935,7 @@ Both open the hub database directly; `recover-authz` refuses while a hub runs. T
 | Doctor's `agent lever version` row fails | the agent image's in-jail code does not match the host `lever`: its `lever_jail_abi` label differs from the host's jail ABI (or, on an image without that label, its `lever_version` release differs). The tag names only the arch, so any `make lever-image` on the host (a throwaway instance, another checkout) replaces it. A release that changed no in-jail code keeps the jail ABI, so the row passes and shows the release difference as information | rebuild from the host lever's source: `make lever-image LEVER_IMAGE_FORCE=1`, then any instance image built `FROM` it; `lever apply`; `lever up --fresh` to recreate the manager on it (the conversation is discarded) |
 | On `lima` with `egress: open`, every agent turn ends in `Request timed out` (about 4.5 min) while `lever up` looks fine; doctor's `guest DNS` row fails | the guest resolver is a nat DNAT to the host alias on a per-boot port, which the `LEVER_EGRESS` alias DROP swallowed (lever < 0.22.2, lever#34); in the guest, `sudo iptables -L LEVER_EGRESS -v -n` shows the `-d <alias> DROP` counter climbing with every lookup | upgrade lever and re-run `lever apply` — the open posture now ACCEPTs the live `LIMADNS` DNAT targets ahead of the alias DROP; `lever doctor`'s `guest DNS` row confirms a lookup completes |
 | Doctor's `manager agent` row says the harness is `stalled` (or `crashed`/`offline`) over an `Up` container | the harness stopped completing turns: it cannot reach the model API (guest DNS, an outage), or its credential expired; the hub marks `stalled` after its `stalled_threshold` (default 5 min without an activity event) | `lever attach` shows the harness (a stuck call ends in `Request timed out`); check the `guest DNS` and credential rows; `lever stop` then `lever up` restarts the harness. If scion's `auto_suspend_stalled` is on, the hub suspends the manager itself and `lever up` resumes it into the same state until the cause is fixed |
-| After the host slept, the manager's replies, status updates and heartbeats fail with `401 … token is expired` (agent.log: `AUTH_LOST`); doctor's `manager agent` or `agent hub tokens` row fails with "hub token expired" | scion's agent hub token lives 10 h and sciontool refreshes it 2 h before expiry with a timer that stands still while the host sleeps; an expired token cannot refresh itself. Doctor warns earlier, when a refresh is overdue | `lever apply` (or `lever up` on a running manager) runs `scion reset-auth` for every running or stopped agent whose token expired — no restart, the conversation is kept. The broker also checks every 5 min and resets a running agent's lapsed token itself (governed by `broker.auto_reenrol`; audit `op=hub-token`); see [agent session heals](#agent-session-heals). By hand, in the guest: `scion reset-auth <agent> -g <mount>` with the controller PAT |
+| After the host slept, the manager's replies, status updates and heartbeats fail with `401 … token is expired` (agent.log: `AUTH_LOST`); doctor's `manager agent` or `agent hub tokens` row fails with "hub token expired" | scion's agent hub token lives 10 h and sciontool refreshes it 2 h before expiry with a timer that stands still while the host sleeps; an expired token cannot refresh itself. Doctor warns earlier, when a refresh is overdue | `lever apply` (or `lever up` on a running manager) runs `scion reset-auth` for every running or stopped agent whose token expired — no restart, the conversation is kept. See [agent session heals](#agent-session-heals). By hand, in the guest: `scion reset-auth <agent> -g <mount>` with the controller PAT |
 | Doctor's `manager agent` row: "session ended in the hub (phase stopped), but claude still runs in its container"; `lever attach` refuses | another claude process in the manager's container — e.g. `podman exec … claude mcp list` — exited and fired the SessionEnd hook every claude there shares; sciontool reports any SessionEnd as phase stopped. The hub resumes a stopped record in a NEW claude session (only a suspended one gets `--continue`) | `lever apply`: it has the agent report its session running again, and the conversation continues; `lever stop` does the same before it suspends. Do not run `claude` in an agent container through `podman exec` |
 | Doctor's `manager agent` row: "claude has exited (phase stopped)", or `lever up` logs that a stopped record resumes in a new claude session | the session really ended (or the record was stopped while the machine was down); scion's hub resumes a stopped record without `--continue` | `lever up`, then `lever attach` and `/resume` to pick the old conversation (it stays in the agent home) |
 | `lever-manager agent resume <w>` returns 502 after `lever stop && lever up`; the audit detail ends in `statfs …/lever/tickets/<w>: no such file or directory` | the worker's ticket directory is a tmpfs under the run user's `XDG_RUNTIME_DIR` and the jail restart emptied it; before 0.22.4 the resume verb never re-staged a ticket (lever#36) | upgrade lever; on an older version, stage one through the admin route (`curl -X POST 127.0.0.1:8444/worker-ticket -d '{"worker":"<w>"}'`) and resume again |

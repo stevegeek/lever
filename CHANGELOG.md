@@ -9,7 +9,7 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
-- **Jail ABI 25.** The in-jail code moved to Lever's own agent runtime package (no change in
+- **Jail ABI 26.** The in-jail code moved to Lever's own agent runtime package (no change in
   behaviour; the first step of removing scion). Rebuild the agent image (`lever apply` says so).
 - **Stage 1 of removing scion: rooms, and web chat on Lever's message store.** What to change:
   - **`broker.messaging.worker_to_worker` becomes a `rooms:` entry.** A config that still sets
@@ -66,10 +66,33 @@ version bump moves the block under the new version heading.
   moves it without that backup. A hub record Lever does not know is named and left alone, and
   `lever worker purge NAME --orphan --force` deletes it from the hub. Once done, the step is a
   no-op.
-- **A state directory inside the tree turns workers and spawned agents off**: the records file
-  would be manager-writable. Every worker verb then fails with a message that says so; the
-  manager is unaffected. Web chat already had no operator socket in that layout, and its agent
-  states now read unknown.
+- **Stage 3 of removing scion: the broker drives every agent, the manager included, through
+  Lever's own podman runtime.** There is no split between scion and podman any more. What changes
+  for the operator:
+  - **The broker's hub-token watch is gone**, with its `op=hub-token` heals: no agent the broker
+    drives holds a hub token, and the broker builds no hub client for agents. It keeps a scion
+    client only for the move off scion, and for `lever worker purge NAME --orphan --force`, which
+    still deletes a hub record the move left alone (apply and doctor fail while the hub holds one).
+  - **The manager's status reports are kept.** Its `report_status` calls and Claude's hooks update
+    its record, and its events (`COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`, `ERROR`) go to
+    the broker's event log like any agent's. `lever-manager msg list` (and `watch`) read the
+    manager's own inbox from that log; nothing is read from the hub's notifications. A crashed
+    manager logs one `ERROR`.
+  - **The manager's certificate heal stages its ticket in the guest**, in the manager's own start
+    directory, after the manager is suspended; it no longer writes `<tree>/.lever/bootstrap.json`.
+    The heal resumes the manager's record as stored; only `lever up` and `lever apply` change its
+    shape.
+  - **No web terminal for any agent, the manager included**, until Lever serves its own. The chat
+    page shows no terminal link, and `/lever/go/NAME/terminal` answers a page that says to run
+    `lever attach NAME` on the host.
+  - **No worker verb reaches the manager's name**: start, resume, stop and the other worker verbs
+    refuse it as not a worker.
+  - **A worker's resume no longer checks a hub role**, and the `role-mismatch` refusal is gone: a
+    podman record has no hub role.
+- **A state directory inside the tree runs no agent at all**: the records file would be
+  manager-writable. The broker builds no agent runtime and does not wire the manager's lifecycle;
+  every agent verb answers 502, and `broker.log` names `broker.state_dir`. Move the state
+  directory outside the tree. Web chat already had no operator socket in that layout.
 - **`sciontool status` no longer works in a worker or spawned agent.** They report with the
   `report_status` tool on the `lever-capability` MCP server (`task_completed`, `ask_user`,
   `blocked`, `idle`). A worker's events in `msg list --worker` and `lever worker watch` come from
@@ -164,8 +187,7 @@ version bump moves the block under the new version heading.
   session that should start working.
 - **`lever attach NAME` to a worker or spawned agent is `podman exec … tmux attach`** in the jail,
   with no hub token staged.
-- **Workers hold no hub token**: the hub-token watch, its `op=hub-token` heals and doctor's
-  *agent hub tokens* row cover the manager only. The heals for a worker's stranded created
+- **Workers hold no hub token.** The heals for a worker's stranded created
   container and the hub's start and stop claims are gone, as is the refusal of a worker record on
   an unqualified image name (podman runs the record's image with `--pull=never`). A worker in
   phase `error` resumes on a plain resume.
@@ -181,9 +203,8 @@ version bump moves the block under the new version heading.
 - **Web chat reads agent states and pane captures from the broker's operator socket**
   (`GET /operator/agents/state`, `POST /operator/agents/pane`), no longer from the hub's agent
   list and exec route. A capture is one fixed `tmux capture-pane` in the agent's container, capped
-  at 1 MiB, still one per agent per 2 s and two at a time, and cleaned before display. Only the
-  manager keeps a web terminal link; for a worker or spawned agent the page says to run
-  `lever attach NAME` on the host.
+  at 1 MiB, still one per agent per 2 s and two at a time, and cleaned before display. No agent
+  has a web terminal link; the page says to run `lever attach NAME` on the host.
 - **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
   only if one room holds both. A worker always shares a room with the manager, and so does an
   agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs

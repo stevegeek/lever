@@ -412,9 +412,6 @@ func (g *gate) serveUpload(w http.ResponseWriter, r *http.Request, line *AuditLi
 		// a contact's post. An unknown state or no record is no pass here.
 		recs, err := g.records(r.Context())
 		rec, found := recs[agent]
-		if found && !usableRecord(rec) {
-			err = errBadUserID
-		}
 		if state, _ := agentState(rec, found, err != nil); state == "unknown" {
 			line.Error = "the agent's hub state cannot be read"
 			w.Header().Set("Retry-After", "30")

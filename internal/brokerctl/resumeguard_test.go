@@ -3,43 +3,26 @@ package brokerctl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// The broker's bounce of the manager runs the manager's lifecycle: a check
-// that refuses (here a mount whose directory is gone) reads as the broker's
-// refusal, before any ticket is staged; an unknown change is refused.
+// The broker reads the manager's lifecycle's refusal as its own, and an
+// unknown change is refused.
 func TestManagerLifecycleMapsRefusals(t *testing.T) {
-	f := proc.NewFakeRunner()
-	f.Script("scion list", proc.Result{Stdout: `[{"slug":"assistant","phase":"suspended","containerStatus":"stopped","image":"lever.local/lever-claude:1"}]`})
+	err := error(refusedChange{fmt.Errorf("%w: a read-only path is gone", apply.ErrManagerRefused)})
+	if !errors.Is(err, broker.ErrManagerRefused) || !errors.Is(err, apply.ErrManagerRefused) {
+		t.Fatalf("%v does not read as the broker's refusal", err)
+	}
 	app := &config.App{Name: "assistant", Tree: t.TempDir()}
-	staged := false
-	d := apply.Deps{
-		Scion: scion.New(f, scion.Options{}), Log: func(string, ...any) {}, JailMount: "/lever",
-		ManagerLock:     apply.HeldManagerLock,
-		VerifyAgentRole: func(context.Context, string, string) error { return nil },
-		InspectContainerMounts: func(context.Context, string) ([]jail.Mount, error) {
-			return []jail.Mount{{Source: "/lever/kb", Destination: "/workspace/kb"}}, nil
-		},
-		CheckLiveMounts: func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) { return nil, nil },
-	}
-	ensure := managerLifecycle(app, d)
-	_, err := ensure(context.Background(), broker.ManagerChange{Kind: broker.ManagerReenrol,
-		StageTicket: func(context.Context) error { staged = true; return nil }})
-	if !errors.Is(err, broker.ErrManagerRefused) || !strings.Contains(err.Error(), "cannot be resumed") || staged {
-		t.Fatalf("err = %v staged %v, want the gone directory refused before the stage", err, staged)
-	}
+	ensure := managerLifecycle(app, apply.Deps{Log: func(string, ...any) {}, JailMount: "/lever", ManagerLock: apply.HeldManagerLock})
 	if _, err := ensure(context.Background(), broker.ManagerChange{Kind: 99}); err == nil {
 		t.Fatal("an unknown change was accepted")
 	}

@@ -83,11 +83,6 @@ func (b *Broker) handleOperatorWorkerNewSession(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	if err := b.checkAgentRole(ctx, spec.Name); err != nil {
-		b.audit("worker", operatorActor, "deny", verb+": "+err.Error())
-		refuse(w, ReasonRoleMismatch, err.Error(), http.StatusConflict)
-		return
-	}
 	// Before the stop: the resume after it would refuse the record.
 	if !b.recordImageOK(ctx, w, spec, operatorActor, "new-session") {
 		return

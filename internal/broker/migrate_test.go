@@ -628,8 +628,8 @@ func TestRecycleLogsDeleted(t *testing.T) {
 	}
 }
 
-// A failed delivery to a podman agent logs DELIVERY_FAILED, with fixed text;
-// one to the manager, and a held message, log nothing.
+// A failed delivery to any agent, the manager included, logs
+// DELIVERY_FAILED, with fixed text; a held message logs nothing.
 func TestDeliveryFailedIsLogged(t *testing.T) {
 	b, act, _, _ := statusBroker(t)
 	act.ids[b.managerSlug] = "rec-manager"
@@ -644,8 +644,8 @@ func TestDeliveryFailedIsLogged(t *testing.T) {
 		t.Fatalf("events %v, want one DELIVERY_FAILED with fixed text", got)
 	}
 	_ = b.deliver(context.Background(), b.managerSlug, agentrt.MsgOpts{To: "agent:" + b.managerSlug, Body: "x"})
-	if got, _ := b.events.For("rec-manager", "", false); len(got) != 0 {
-		t.Fatalf("the manager's failed delivery was logged: %v", got)
+	if got, _ := b.events.For("rec-manager", "", false); len(got) != 1 || got[0]["status"] != EventDeliveryFailed || got[0]["agent"] != b.managerSlug {
+		t.Fatalf("the manager's failed delivery: %v, want one DELIVERY_FAILED", got)
 	}
 	rt.msgErr = agentrt.ErrMessageHeld
 	_ = b.deliver(context.Background(), "worker", agentrt.MsgOpts{To: "agent:worker", Body: "x"})

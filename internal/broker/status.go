@@ -214,27 +214,29 @@ func (b *Broker) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many status reports", http.StatusTooManyRequests)
 		return
 	}
-	// The manager's reports are accepted and ignored until stage 3.
-	if caller == b.manager || b.activity == nil {
+	if b.activity == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// The record is the agent's name: the manager's is its slug, not its
+	// certificate CN.
+	name := b.recordName(caller)
 	if rep.Event == wire.StatusEventTool {
-		b.activity.Touch(caller, now)
+		b.activity.Touch(name, now)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	b.status.mu.Lock()
 	defer b.status.mu.Unlock()
-	id, cur, ok := b.activity.Record(caller)
+	id, cur, ok := b.activity.Record(name)
 	if !ok {
 		http.Error(w, "this agent has no record", http.StatusConflict)
 		return
 	}
 	next, logged := nextActivity(cur, rep)
 	if next == cur {
-		b.activity.Touch(caller, now)
-	} else if err := b.activity.ReportActivity(caller, next, now); err != nil {
+		b.activity.Touch(name, now)
+	} else if err := b.activity.ReportActivity(name, next, now); err != nil {
 		b.audit("status", caller, "error", "storing activity "+next+": "+err.Error())
 		http.Error(w, "status not recorded", http.StatusInternalServerError)
 		return
@@ -242,7 +244,7 @@ func (b *Broker) handleAgentStatus(w http.ResponseWriter, r *http.Request) {
 	if logged {
 		b.audit("status", caller, "allow", "report "+rep.Status)
 		if ok, audit := b.status.allowLog(caller, min(len(rep.Message), maxEventMessage), now); ok {
-			b.logAgentEvent(AgentEvent{AgentID: id, Agent: caller, CreatedAt: now,
+			b.logAgentEvent(AgentEvent{AgentID: id, Agent: name, CreatedAt: now,
 				Status: strings.ToUpper(next), Message: rep.Message, Source: EventSourceTool})
 		} else if audit {
 			b.audit("status", caller, "deny", "event not logged: over the event log's per-agent cap (further ones this minute are not audited)")
@@ -262,11 +264,21 @@ func (b *Broker) logAgentEvent(e AgentEvent) {
 	}
 }
 
-// eventLogFor reports whether name's events are in the broker's event log
-// rather than scion's notifications: every agent but the manager, once the
-// podman runtime's activity and the log are wired.
-func (b *Broker) eventLogFor(name string) bool {
-	return b.activity != nil && b.events != nil && name != b.managerSlug && name != b.manager
+// recordName is the runtime record name of the agent with certificate CN
+// cn: the manager's slug for the manager, the CN itself for any other agent.
+func (b *Broker) recordName(cn string) string {
+	if cn == b.manager {
+		return b.managerSlug
+	}
+	return cn
+}
+
+// eventLogFor reports whether name's events can be read: every agent's
+// events, the manager's included, are in the broker's event log once the
+// podman runtime's activity and the log are wired. Without them no event is
+// answered (fail closed).
+func (b *Broker) eventLogFor(string) bool {
+	return b.activity != nil && b.events != nil
 }
 
 // loggedEvents are the event log's events of name's current record, for

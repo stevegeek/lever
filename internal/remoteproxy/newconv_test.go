@@ -41,7 +41,7 @@ func (n *newConvRec) got() []bool {
 func newConvConfig(t *testing.T, hub *pageHub, n *newConvRec, activity string) Config {
 	cfg := chatConfig(t, hub) // boss manager (running); contact c@x
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {
-		return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "running", Activity: activity}}, nil
+		return map[string]AgentRecord{"boss": {Phase: "running", Activity: activity}}, nil
 	}
 	cfg.NewConversation = n.fn
 	return cfg
@@ -281,7 +281,7 @@ func TestNewConversationBusyAndState(t *testing.T) {
 
 	cfg := newConvConfig(t, hub, n, "")
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {
-		return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "stopped"}}, nil
+		return map[string]AgentRecord{"boss": {Phase: "stopped"}}, nil
 	}
 	if rw := newConvPost(NewHandler(cfg), chatOp, ""); rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), `"not-running"`) {
 		t.Fatalf("stopped: %d %s", rw.Code, rw.Body)

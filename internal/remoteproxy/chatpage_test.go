@@ -77,8 +77,8 @@ func chatConfig(t *testing.T, hub *pageHub) Config {
 		Workers:        []string{"w1", "w2", "w3"},
 		ContactSee:     map[string][]string{"c@x": {"w2"}},
 		AgentRecords: func(context.Context) (map[string]AgentRecord, error) {
-			return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "running"}, "w1": {ID: agentW1, Phase: "running"},
-				"w2": {ID: "id-w2", Phase: "running"}, "w3": {ID: "id-w3", Phase: "suspended"}}, nil
+			return map[string]AgentRecord{"boss": {Phase: "running"}, "w1": {Phase: "running"},
+				"w2": {Phase: "running"}, "w3": {Phase: "suspended"}}, nil
 		}}
 }
 

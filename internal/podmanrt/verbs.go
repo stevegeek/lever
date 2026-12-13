@@ -325,13 +325,6 @@ func (r *Runtime) ResumeTask(ctx context.Context, agent, _, task string) error {
 	return r.resume(ctx, agent, task, true)
 }
 
-// ResumeForce is Resume: a podman agent in phase error is started again by
-// a plain resume. It stays only while agentrt.Runtime still names it; it
-// goes with that method when the broker moves to one runtime.
-func (r *Runtime) ResumeForce(ctx context.Context, agent, project string) error {
-	return r.Resume(ctx, agent, project)
-}
-
 func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool) error {
 	unlock, err := r.lockAgent(ctx, agent)
 	if err != nil {

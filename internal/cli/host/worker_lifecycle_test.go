@@ -159,7 +159,6 @@ func TestWorkerVerbExitCodes(t *testing.T) {
 		{"suspend", broker.PathOperatorWorkerSuspend, http.StatusBadGateway, broker.ReasonRuntimeError, 3},
 		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusNotFound, broker.ReasonNoRecord, 8},
 		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusBadGateway, broker.ReasonRuntimeError, 3},
-		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusConflict, broker.ReasonRoleMismatch, 10},
 		{"resume", broker.PathOperatorWorkerResume, http.StatusConflict, broker.ReasonImageUnqualified, 10},
 		{"start", broker.PathOperatorWorkerStart, http.StatusConflict, broker.ReasonImageUnqualified, 10},
 		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusConflict, broker.ReasonImageUnqualified, 10},

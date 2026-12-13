@@ -367,10 +367,8 @@ after it. The proxy admits such a request only when all of these hold:
   [Spawned agents and stable links](#spawned-agents-and-stable-links)).
 
 None of these pages changes anything on `GET`. A stable link only answers with a redirect to the
-chat page, a short page, or (for a terminal link, and only when `Sec-Fetch-Site` is exactly
-`same-origin`) a redirect to the agent's terminal: a terminal link that arrives from another site,
-from an app outside the browser, a bookmark or a typed address gets a page with an **Open it**
-link instead, so no link can drop the operator straight into a live terminal. `/` is the chat
+chat page or a short page: no agent has a web terminal, so a terminal link answers a page that
+says to run `lever attach NAME` on the host, and never redirects. `/` is the chat
 page's fixed redirect; `/lever/chat` is a file from the lever binary. Every answer
 to them forbids framing (`frame-ancestors 'none'` and `X-Frame-Options: DENY`), and a page on
 another site cannot read what a cross-origin page shows. The requests the page makes after it
@@ -1125,11 +1123,10 @@ operator socket, at most every 3 seconds. Adding the first template restarts the
 - **When the broker does not answer**, the last list is kept for 30 seconds, then spawned agents
   drop out of the page until it answers again. Configured agents are never affected.
 - **Stable links.** `GET /lever/go/<name>/chat` opens the chat page on that agent, and
-  `GET /lever/go/<name>/terminal` (operator logins only) opens its terminal. A link from another
-  site lands on them, like `/`: they are entry pages, change nothing, and cannot be framed. The
-  terminal is a live session, so a terminal link followed from another site, an app, a bookmark or
-  a typed address shows a page with an **Open it** link, which you click yourself; from lever's
-  own pages it opens directly. They work
+  `GET /lever/go/<name>/terminal` (operator logins only) answers a page that says to run
+  `lever attach NAME` on the host: no agent, the manager included, has a web terminal. A link
+  from another site lands on them, like `/`: they are entry pages, change nothing, and cannot be
+  framed. They work
   for configured agents too, when the name is lower-case letters, digits and hyphens. Spawned
   names are never reused, so a link stored elsewhere (a ticket, a tracker) means the same agent for
   its whole life. Once the agent is destroyed, the link answers 410 with when it was destroyed and

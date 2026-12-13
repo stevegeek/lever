@@ -132,7 +132,8 @@ func (e *WorkerTaskTooLongError) Error() string {
 // CheckWorkerTask is CheckTask for a worker or spawned agent on Lever's own
 // runtime: a *WorkerTaskTooLongError past MaxTaskBytes and a *TaskFlagError
 // when the task is flag-shaped (claude reads its prompt as an argument, and
-// a task is never a flag). CheckTask stays for the manager's scion start.
+// a task is never a flag), the manager's boot prompt included. CheckTask
+// stays for the scion client until package 5 deletes it.
 func CheckWorkerTask(task string) error {
 	if n := len(task); n > MaxTaskBytes {
 		return &WorkerTaskTooLongError{Bytes: n}

@@ -49,10 +49,6 @@ const (
 	// resumed. The broker's certificate heal; it never creates, deletes or
 	// reshapes.
 	ManagerReenrol
-	// ManagerTokenReset is a stage 3 seam: the manager holds no hub token any
-	// more, so EnsureManager does nothing for it. Package 3 deletes the
-	// broker's token watch, its last caller, and this constant with it.
-	ManagerTokenReset
 )
 
 // ErrManagerRefused marks a change a check refused before or after it acted:
@@ -105,8 +101,6 @@ func (i ManagerIntent) String() string {
 		return "park"
 	case ManagerReenrol:
 		return "reenrol"
-	case ManagerTokenReset:
-		return "token-reset"
 	}
 	return fmt.Sprintf("intent(%d)", int(i))
 }
@@ -176,9 +170,6 @@ type ManagerResult struct {
 	Verb string
 	// Created: this call created the record.
 	Created bool
-	// MountsUnverified is a stage 3 seam, always false: a start whose mounts
-	// podman could not verify fails. Package 3 drops its last reader.
-	MountsUnverified bool
 }
 
 // ManagerLock takes the lifecycle lock for what, without waiting, and
@@ -241,9 +232,6 @@ func EnsureManager(ctx context.Context, app *config.App, d Deps, q ManagerReques
 			return ManagerResult{}, notWired
 		}
 	case ManagerPark:
-	case ManagerTokenReset:
-		// Seam: nothing to reset.
-		return ManagerResult{}, nil
 	default:
 		return ManagerResult{}, fmt.Errorf("%s: internal error: unknown manager intent %s", subject, q.Intent)
 	}

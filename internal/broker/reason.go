@@ -37,7 +37,6 @@ const (
 	ReasonRuntimeUnavailable = "runtime-unavailable" // 502: the broker has no scion runtime
 	ReasonBusy               = "busy"                // 503: another start, resume, stop, remote wake or heal of the worker is under way
 	ReasonWorkerCap          = "worker-cap"          // 409: too many workers are running
-	ReasonRoleMismatch       = "role-mismatch"       // 409: the record's stored role is not the configured one
 	ReasonNoRecord           = "no-record"           // 404 (resume) or 409 (note, a resume for a chat login): the hub has no record of the worker
 	ReasonNotRunning         = "not-running"         // 409 (note): the worker is not running; PhaseHeader names its phase
 	ReasonNotAsleep          = "not-asleep"          // 409 (a resume for a chat login): the worker is neither suspended nor stopped

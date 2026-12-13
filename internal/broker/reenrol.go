@@ -60,12 +60,11 @@ func (b *Broker) runHealer(ctx context.Context) {
 	}
 }
 
-// reenrolHealTimeout bounds a whole heal. The manager's bounce may wait out
-// a hub stop claim (the manager's stop-claim recovery): about 3 minutes, started
-// again after a removal that can come up to 3 minutes in, then its
-// liveness gate (up to 2 minutes for claude's pane and 2 for its session
-// start); the bound leaves room for those and the steps around them. A heal
-// cut short after a removal would leave the manager down until `lever up`.
+// reenrolHealTimeout bounds a whole heal. The manager's bounce is a suspend
+// and a resume, then its liveness gate (up to 2 minutes for claude's pane
+// and 2 for its session start); the bound leaves ample room for those and
+// the steps around them. A heal cut short after the suspend would leave the
+// manager down until `lever up`.
 const reenrolHealTimeout = 13 * time.Minute
 
 // errHealRevoked: a revoke landed before the heal held its lock.
@@ -123,18 +122,10 @@ func (b *Broker) healLapse(ctx context.Context, cn string) {
 		b.audit("reenrol", cn, "deny", "revoked identity presented an expired leaf — not healing")
 		return
 	}
-	// Bounded: the scion CLI has no timeout, and a hung hub would otherwise
-	// hold the worker's lifecycle lock for good.
+	// Bounded: a hung podman would otherwise hold the worker's lifecycle
+	// lock for good.
 	hctx, hcancel := context.WithTimeout(ctx, reenrolHealTimeout)
 	defer hcancel()
-	// The bounce is a resume, so it meets the pre-role record hazard
-	// (DispatchConfig.VerifyAgentRole). Abandoning the heal is safe: a lapsed
-	// leaf costs the agent its tools, full hub authority costs containment.
-	// Before the stage, so a refusal leaves no ticket behind.
-	if err := b.checkAgentRole(hctx, slug); err != nil {
-		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
-		return
-	}
 	if err := stage(hctx); err != nil {
 		b.audit("reenrol", cn, "error", err.Error())
 		return
@@ -185,12 +176,8 @@ func (b *Broker) healLapsedManager(ctx context.Context, cn, slug string, stage f
 		b.audit("reenrol", cn, "error", "natural lapse: the manager's bounce failed: "+err.Error())
 		return
 	}
-	verb := out.Verb
-	if out.MountsUnverified {
-		verb += "; warning: the manager's tree mounts could not be checked after the resume, run `lever doctor` (row \"manager read-only paths\")"
-	}
 	b.resetReenrolTries(cn)
-	b.audit("reenrol", cn, "allow", "natural lapse: ticket re-staged, healed via "+verb)
+	b.audit("reenrol", cn, "allow", "natural lapse: ticket re-staged, healed via "+out.Verb)
 }
 
 // uncountReenrol takes back a heal attempt that was skipped for a busy lock.
@@ -210,8 +197,9 @@ func (b *Broker) resetReenrolTries(cn string) {
 }
 
 // healTarget applies the policy gates (mode, configured identity) and returns
-// the re-stage step and slug to bounce. A worker's ticket goes to the guest,
-// never the tree.
+// the re-stage step and slug to bounce. Every ticket, the manager's
+// included, goes to the agent's own start directory in the guest, never the
+// tree.
 func (b *Broker) healTarget(cn string) (stage func(context.Context) error, slug string, ok bool) {
 	switch b.autoReenrol {
 	case autoReenrolOff:
@@ -228,12 +216,7 @@ func (b *Broker) healTarget(cn string) (stage func(context.Context) error, slug 
 	if isWorker {
 		return func(ctx context.Context) error { return b.stageWorkerTicket(ctx, spec) }, spec.Name, true
 	}
-	return func(context.Context) error {
-		if b.managerBootstrapDir == "" {
-			return errors.New("no bootstrap dir configured for this identity")
-		}
-		return b.stageFreshTicket(cn, b.managerBootstrapDir)
-	}, b.managerSlug, true
+	return func(ctx context.Context) error { return b.stageManagerTicket(ctx, cn) }, b.managerSlug, true
 }
 
 // admitReenrol is the per-CN cooldown and attempt cap. It runs BEFORE the
@@ -275,29 +258,28 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		phase = agentrt.PhaseLabel(rec.Phase)
 	}
 	// A resume re-resolves the workspace bind source (as in resumeRecord).
+	// The manager never comes here: its heal goes through EnsureManager.
 	spec, isWorker := b.workerSpec(slug)
-	if !isWorker && cn != b.manager {
+	if !isWorker {
 		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": no longer a worker")
 		return "", false
 	}
-	if isWorker {
-		if err = b.checkScionConfig(ctx); err != nil {
-			b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
-			return "", false
-		}
-		if err = b.verifyStrictWorkspace(spec); err != nil {
-			b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": workspace dir: "+err.Error())
-			return "", false
-		}
-		if err = b.checkSharedAccess(ctx, spec, true); err != nil {
-			b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
-			return "", false
-		}
+	if err = b.checkScionConfig(ctx); err != nil {
+		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
+		return "", false
+	}
+	if err = b.verifyStrictWorkspace(spec); err != nil {
+		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": workspace dir: "+err.Error())
+		return "", false
+	}
+	if err = b.checkSharedAccess(ctx, spec, true); err != nil {
+		b.audit("reenrol", cn, "deny", "natural lapse: refusing to bounce "+slug+": "+err.Error())
+		return "", false
 	}
 	// Resuming a non-running worker takes a slot; a running one holds its
 	// own.
-	resumes := phase == agentrt.PhaseSuspended || phase == agentrt.PhaseStopped || phase == agentrt.PhaseError || phase == agentrt.PhaseHalted
-	if _, isWorker := b.workerSpec(slug); isWorker && resumes {
+	resumes := phase == agentrt.PhaseSuspended || phase == agentrt.PhaseStopped || phase == agentrt.PhaseError
+	if resumes {
 		release, err := b.admitWorker(ctx, slug)
 		if err != nil {
 			outcome := "error"
@@ -309,19 +291,15 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		}
 		defer release()
 	}
-	// A worker's resume of any stopped shape is one form: podman starts a
-	// record in phase error again on a plain resume, and podmanrt's agent
-	// lock keeps another host process out meanwhile. The manager is still on
-	// scion, where only resume --force recovers phase error.
+	// A resume of any stopped shape is one form: podman starts a record in
+	// phase error again on a plain resume, and podmanrt's agent lock keeps
+	// another host process out meanwhile.
 	switch {
 	case phase == agentrt.PhaseRunning:
 		verb = "suspend+resume"
 		if err = b.runtime.Suspend(ctx, slug, b.instanceProject); err == nil {
 			err = b.runtime.Resume(ctx, slug, b.instanceProject)
 		}
-	case phase == agentrt.PhaseError && !isWorker:
-		verb = "resume --force"
-		err = b.runtime.ResumeForce(ctx, slug, b.instanceProject)
 	case resumes:
 		verb = "resume"
 		err = b.runtime.Resume(ctx, slug, b.instanceProject)
@@ -333,11 +311,9 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 		b.audit("reenrol", cn, "error", "natural lapse: "+verb+" failed: "+err.Error())
 		return "", false
 	}
-	if isWorker {
-		if _, err := b.stopIfScionConfigMounted(ctx, spec, false); err != nil {
-			b.audit("reenrol", cn, "deny", "natural lapse: after the "+verb+" of "+slug+": "+err.Error())
-			return "", false
-		}
+	if _, err := b.stopIfScionConfigMounted(ctx, spec, false); err != nil {
+		b.audit("reenrol", cn, "deny", "natural lapse: after the "+verb+" of "+slug+": "+err.Error())
+		return "", false
 	}
 	return verb, true
 }

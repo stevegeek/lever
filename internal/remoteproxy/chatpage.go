@@ -215,10 +215,6 @@ func chatManifestFor(instance string) chatManifest {
 	}
 }
 
-// usableRecord reports a record whose hub id, if any, is valid: only the
-// manager has one (its hub terminal link); a podman agent has none.
-func usableRecord(rec AgentRecord) bool { return rec.ID == "" || validHubID(rec.ID) }
-
 // validHubID reports whether a hub id is safe to put in a URL path and a
 // conversation key on the operator's origin. Hub ids are UUIDs; anything with
 // a separator is refused rather than escaped.

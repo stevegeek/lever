@@ -78,7 +78,6 @@ func TestWorkerResumeExitCodes(t *testing.T) {
 		{http.StatusBadGateway, broker.ReasonNotLive, "", 3},
 		{http.StatusBadGateway, broker.ReasonRuntimeError, "error", 3},
 		{http.StatusForbidden, broker.ReasonRevoked, "", 10},
-		{http.StatusConflict, broker.ReasonRoleMismatch, "", 10},
 		{http.StatusConflict, broker.ReasonWorkspaceMissing, "", 10},
 		{http.StatusBadGateway, broker.ReasonRuntimeUnavailable, "", 11},
 		{http.StatusInternalServerError, "", "", 1},

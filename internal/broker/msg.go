@@ -120,13 +120,12 @@ func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 		relayFrom = callerSlug
 	}
 	name := to
-	// scion refuses user-addressed sends from outside an agent container, so
-	// user:* is honoured only when it plainly means the manager; anything
-	// else is denied by name. A bare "user:" falls through to the
-	// unknown-recipient deny.
+	// No runtime delivers to a person, so user:* is honoured only when it
+	// plainly means the manager; anything else is denied by name. A bare
+	// "user:" falls through to the unknown-recipient deny.
 	if who, ok := strings.CutPrefix(to, "user:"); ok && who != "" {
 		if _, _, toManager, known := b.identity(who); who != "manager" && (!known || !toManager) {
-			return msgTarget{}, fmt.Errorf("user-addressed recipient %q is not broker-routable (scion supports user messaging only inside agent containers); message the manager agent instead", to)
+			return msgTarget{}, fmt.Errorf("user-addressed recipient %q is not broker-routable (lever delivers only to agents); message the manager agent instead", to)
 		}
 		name = b.managerSlug
 	} else if rest, ok := strings.CutPrefix(to, "agent:"); ok && rest != "" {
@@ -142,7 +141,7 @@ func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 	if !ok {
 		return msgTarget{}, unknownRecipient(to)
 	}
-	// scion knows the manager by its slug, not its cert CN.
+	// The runtime knows the manager by its slug, not its cert CN.
 	return msgTarget{scionTo: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn, room: room}, nil
 }
 
@@ -250,13 +249,6 @@ func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
 	return slug, nil
 }
 
-func errText(err error) string {
-	if err == nil {
-		return "hub returned no id for it"
-	}
-	return err.Error()
-}
-
 // eventsForAgent keeps only the events the hub attributes to agentID. An
 // event with no agentId is dropped: what cannot be attributed is shown to no
 // one.
@@ -294,7 +286,7 @@ func (b *Broker) notRunningCheck(ctx context.Context, actor, slug string, toMana
 	case phase == agentrt.PhaseRunning:
 		return "", "", phase
 	case toManager && phase == "":
-		return "the manager has no record on the hub; the operator starts it with `lever up`", ReasonNoRecord, phase
+		return "the manager has no record; the operator starts it with `lever up`", ReasonNoRecord, phase
 	case toManager:
 		return "the manager is not running (phase " + phase + "); the operator resumes it with `lever up`", ReasonNotRunning, phase
 	case phase == "" && actor == operatorActor:
@@ -440,50 +432,26 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 	if !b.runtimeReady(w) {
 		return
 	}
-	// A podman agent's events are in the broker's event log, attributed to
-	// its record id; an unread read moves the caller's cursor. A deleted
-	// agent's last record is still read (see listedEvents).
-	if b.eventLogFor(subject) {
-		events, err := b.listedEvents(subject, caller, !req.All)
-		if err != nil {
-			b.audit("msg", caller, "error", "list "+subject+": "+err.Error())
-			http.Error(w, "inbox unavailable", http.StatusBadGateway)
-			return
-		}
-		b.audit("msg", caller, "allow", "list "+subject)
-		for i, e := range events {
-			events[i] = workerReportedEvent(e)
-		}
-		writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: events})
-		return
-	}
-	// Without an id to attribute events there is no safe answer: the raw feed
-	// would leak (DispatchConfig.ResolveAgentID).
-	if b.resolveAgentID == nil {
-		b.audit("msg", caller, "error", "list: agent id resolver not wired")
+	// Every agent's events, the manager's included, are in the broker's
+	// event log, attributed to its record id; an unread read moves the
+	// caller's cursor. A deleted agent's last record is still read (see
+	// listedEvents). Without the log there is no answer.
+	if !b.eventLogFor(subject) {
+		b.audit("msg", caller, "error", "list: the event log is not wired")
 		http.Error(w, "inbox unavailable", http.StatusBadGateway)
 		return
 	}
-	subjectID, err := b.resolveAgentID(r.Context(), subject)
-	if err != nil || subjectID == "" {
-		b.audit("msg", caller, "error", "list: resolving agent id for "+subject+": "+errText(err))
-		http.Error(w, "inbox unavailable", http.StatusBadGateway)
-		return
-	}
-	events, err := b.runtime.Inbox(r.Context(), !req.All, b.instanceProject)
+	events, err := b.listedEvents(subject, caller, !req.All)
 	if err != nil {
-		b.audit("msg", caller, "error", "list: "+err.Error())
-		http.Error(w, "runtime error", http.StatusBadGateway)
+		b.audit("msg", caller, "error", "list "+subject+": "+err.Error())
+		http.Error(w, "inbox unavailable", http.StatusBadGateway)
 		return
 	}
 	b.audit("msg", caller, "allow", "list "+subject)
-	// Each event embeds the worker's own text: mark, bound and sanitize it so
-	// no reader takes it for lever's statement.
-	kept := eventsForAgent(events, subjectID)
-	for i, e := range kept {
-		kept[i] = agentrt.WorkerReported(e)
+	for i, e := range events {
+		events[i] = workerReportedEvent(e)
 	}
-	writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: kept})
+	writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: events})
 }
 
 // maxLoggedEventsAnswer bounds the event log events of one /msg/list

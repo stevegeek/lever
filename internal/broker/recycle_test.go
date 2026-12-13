@@ -55,7 +55,7 @@ func TestWorkerRecycle_suspendedDeletesRecordAndStartsFresh(t *testing.T) {
 			if len(rt.started) != 1 || rt.started[0].Task != "close deal 42" || rt.started[0].Worker != "worker" {
 				t.Fatalf("started = %+v, want one fresh start with the new task", rt.started)
 			}
-			if len(rt.resumed)+len(rt.resumeForced) != 0 {
+			if len(rt.resumed) != 0 {
 				t.Fatal("a recycle must never resume the old record")
 			}
 			// The old ticket went with the purge; the start staged one fresh one.
@@ -140,7 +140,7 @@ func TestWorkerRecycle_refusesTheManager(t *testing.T) {
 		assertNothingRecycled(t, rt)
 	}
 	// A spec that carries the manager's slug (config validation refuses one;
-	// the broker checks again).
+	// the broker checks again: such a spec is no worker).
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "appname", Phase: "suspended"}}}}
 	var buf bytes.Buffer
 	b := New(testConfig(t, withManager("test-manager", "appname"),
@@ -150,7 +150,7 @@ func TestWorkerRecycle_refusesTheManager(t *testing.T) {
 		t.Fatalf("manager-slug spec: status = %d, want 403", rec.Code)
 	}
 	assertNothingRecycled(t, rt)
-	if !strings.Contains(buf.String(), "the manager is never recycled") {
+	if !strings.Contains(buf.String(), "unknown worker: appname") {
 		t.Fatalf("audit:\n%s", buf.String())
 	}
 }
@@ -325,8 +325,8 @@ func TestWorkerStartConflictPointsARecyclableWorkerAtRecycle(t *testing.T) {
 
 func assertNothingRecycled(t *testing.T, rt *fakeRuntime) {
 	t.Helper()
-	if len(rt.purged) != 0 || len(rt.started) != 0 || len(rt.resumed) != 0 || len(rt.resumeForced) != 0 {
-		t.Fatalf("purged %v, started %d, resumed %v/%v: want no lifecycle call", rt.purged, len(rt.started), rt.resumed, rt.resumeForced)
+	if len(rt.purged) != 0 || len(rt.started) != 0 || len(rt.resumed) != 0 {
+		t.Fatalf("purged %v, started %d, resumed %v: want no lifecycle call", rt.purged, len(rt.started), rt.resumed)
 	}
 }
 

@@ -140,11 +140,7 @@ func (g *gate) serveContactList(w http.ResponseWriter, r *http.Request, line *Au
 		e := contactEntry{Login: login, Agents: []contactAgent{}, NoFiles: g.files != nil && !g.filesOnFor(login)}
 		for _, n := range managerFirst(g.cfg.ChatAgent, g.cfg.Contacts[login]) {
 			rec, found := recs[n]
-			down := err != nil
-			if found && !usableRecord(rec) {
-				rec, down = AgentRecord{}, true
-			}
-			state, _ := agentState(rec, found, down)
+			state, _ := agentState(rec, found, err != nil)
 			e.Agents = append(e.Agents, contactAgent{Name: n, Label: labels[n], State: state})
 		}
 		ans.Contacts = append(ans.Contacts, e)

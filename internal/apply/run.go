@@ -374,8 +374,8 @@ type Deps struct {
 	// boot prompt.
 	ManagerRecord func() (exists, nextFresh bool, err error)
 
-	// Stage 3 seams (see stage3seams.go): read by nothing. Packages 3 and 4
-	// drop their wiring, and these fields with it.
+	// Stage 3 seams (see stage3seams.go): read by nothing. Package 4 drops
+	// their wiring, and these fields with it.
 	SetUserSecret              func(ctx context.Context, key, value string) error
 	EnsureAgentTemplate        func(ctx context.Context, projectDir string) (bool, error)
 	BeginUnattendedSession     func(agent string) (UnattendedSession, error)

@@ -267,8 +267,8 @@ func TestActivityCaptureFailures(t *testing.T) {
 	}
 }
 
-// A podman agent has no hub id: its pane is read all the same.
-func TestActivityAgentWithoutHubID(t *testing.T) {
+// An agent's record carries no hub id: its pane is read all the same.
+func TestActivityAgentRecord(t *testing.T) {
 	hub, ex := activityHub(t)
 	cfg := activityConfig(t, hub, ex)
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {

@@ -161,9 +161,6 @@ func (g *gate) serveActivity(w http.ResponseWriter, r *http.Request, line *Audit
 	defer cancel()
 	recs, err := g.records(ctx)
 	rec, found := recs[name]
-	if found && !usableRecord(rec) {
-		rec, found, err = AgentRecord{}, false, errBadUserID
-	}
 	if state, _ := agentState(rec, found, err != nil); state != "running" {
 		refuse(http.StatusConflict, "not-running", map[string]string{"state": state})
 		return

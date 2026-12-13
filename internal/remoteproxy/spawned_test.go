@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-const spawnedID = "id-s-abc234"
-
 // spawnedConfig is chatConfig with a registry: s-abc234 live (and suspended
 // in the hub), s-new222 still spawning, s-old777 destroyed, s-orph55 with
 // its template gone, and a registry entry named like the worker w1.
@@ -22,7 +20,7 @@ func spawnedConfig(t *testing.T, hub *pageHub, calls *atomic.Int32) Config {
 	recs := cfg.AgentRecords
 	cfg.AgentRecords = func(ctx context.Context) (map[string]AgentRecord, error) {
 		m, err := recs(ctx)
-		m["s-abc234"] = AgentRecord{ID: spawnedID, Phase: "suspended"}
+		m["s-abc234"] = AgentRecord{Phase: "suspended"}
 		return m, err
 	}
 	cfg.Spawned = func(context.Context) ([]SpawnedAgent, error) {
@@ -70,8 +68,7 @@ func TestSpawnedAgentsListedForTheOperatorOnly(t *testing.T) {
 		t.Fatalf("operator roster %v", got)
 	}
 	s := ans.Agents[4]
-	if s.Template != "session" || s.Label != "Fix the build" || s.Role != "worker" || s.State != "suspended" ||
-		s.Terminal != "/agents/"+spawnedID+"/terminal" {
+	if s.Template != "session" || s.Label != "Fix the build" || s.Role != "worker" || s.State != "suspended" {
 		t.Fatalf("spawned row %+v", s)
 	}
 	if ans.Agents[1].Template != "" {
@@ -219,28 +216,24 @@ func TestGoLinks(t *testing.T) {
 		t.Fatalf("a config worker's chat link: %d", rw.Code)
 	}
 
-	// From the operator's own page, straight to the terminal.
-	rw = goGet(h, chatOp, "/lever/go/s-abc234/terminal")
-	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "/agents/"+spawnedID+"/terminal" {
-		t.Fatalf("terminal link: %d %q", rw.Code, rw.Header().Get("Location"))
-	}
-	// With no Fetch Metadata (or a cross-site arrival): a page with a link
-	// the operator follows, never an automatic hop.
-	rw = chatDo(h, chatOp, "GET", "/lever/go/s-abc234/terminal")
-	body := rw.Body.String()
-	if rw.Code != http.StatusOK || !strings.Contains(body, `href="/agents/`+spawnedID+`/terminal"`) ||
-		strings.Contains(body, "refresh") || strings.Contains(body, "<script") || strings.Contains(body, "style=") {
-		t.Fatalf("terminal page: %d %s", rw.Code, body)
-	}
-	for k, v := range map[string]string{"X-Frame-Options": "DENY", "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"} {
-		if got := rw.Header().Get(k); got != v {
-			t.Errorf("%s = %q, want %q", k, got, v)
+	// No agent has a web terminal: the link answers a page that names
+	// lever attach, from any origin, and never hops anywhere.
+	for _, site := range []string{"same-origin", "none", ""} {
+		var hdr []string
+		if site != "" {
+			hdr = []string{"Sec-Fetch-Site", site}
 		}
-	}
-	// Sec-Fetch-Site "none" is a link from a mail or chat app, a bookmark or
-	// a typed address: the Open it page too.
-	if rw := chatDo(h, chatOp, "GET", "/lever/go/s-abc234/terminal", "Sec-Fetch-Site", "none"); rw.Code != http.StatusOK || rw.Header().Get("Location") != "" {
-		t.Fatalf("an arrival from outside the browser hops to the terminal: %d %q", rw.Code, rw.Header().Get("Location"))
+		rw = chatDo(h, chatOp, "GET", "/lever/go/s-abc234/terminal", hdr...)
+		body := rw.Body.String()
+		if rw.Code != http.StatusConflict || rw.Header().Get("Location") != "" || !strings.Contains(body, "lever attach s-abc234") ||
+			strings.Contains(body, "/agents/") || strings.Contains(body, "refresh") || strings.Contains(body, "<script") || strings.Contains(body, "style=") {
+			t.Fatalf("terminal page (%q): %d %s", site, rw.Code, body)
+		}
+		for k, v := range map[string]string{"X-Frame-Options": "DENY", "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"} {
+			if got := rw.Header().Get(k); got != v {
+				t.Errorf("%s = %q, want %q", k, got, v)
+			}
+		}
 	}
 	if rw := chatDo(h, chatOp, "HEAD", "/lever/go/s-abc234/chat", "Sec-Fetch-Site", "same-origin"); rw.Code != http.StatusSeeOther || rw.Body.Len() != 0 {
 		t.Errorf("HEAD: %d %q", rw.Code, rw.Body)
@@ -303,12 +296,12 @@ func TestGoLinksAreEntryPages(t *testing.T) {
 	h := NewHandler(spawnedConfig(t, hub, nil))
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, navRequest("GET", "/lever/go/s-abc234/terminal", chatOp))
-	if rw.Code != http.StatusOK || strings.Contains(rw.Body.String(), "refresh") || rw.Header().Get("Location") != "" {
+	if rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "refresh") || rw.Header().Get("Location") != "" {
 		t.Fatalf("a link from another site hops to the terminal: %d %s", rw.Code, rw.Body)
 	}
 	for p, want := range map[string]int{
 		"/lever/go/s-abc234/chat":     http.StatusSeeOther,
-		"/lever/go/s-abc234/terminal": http.StatusOK,
+		"/lever/go/s-abc234/terminal": http.StatusConflict,
 		"/lever/go/s-abc234":          http.StatusForbidden,
 		"/lever/go/s-abc234/x":        http.StatusForbidden,
 		"/lever/go":                   http.StatusForbidden,
@@ -376,8 +369,8 @@ func TestSpawnedReadIsSharedAndAlwaysEnds(t *testing.T) {
 	}
 }
 
-// A podman agent has no hub id: its record is used for its state, and its
-// terminal link is a page that names lever attach, never a hub path.
+// No agent, the manager included, has a web terminal: the terminal link of
+// a running agent is a page that names lever attach, never a hub path.
 func TestGoTerminalOfAPodmanAgent(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := spawnedConfig(t, hub, nil)
@@ -387,9 +380,12 @@ func TestGoTerminalOfAPodmanAgent(t *testing.T) {
 		m["s-abc234"] = AgentRecord{Phase: "running"}
 		return m, err
 	}
-	rw := goGet(NewHandler(cfg), chatOp, "/lever/go/s-abc234/terminal")
-	body := rw.Body.String()
-	if rw.Code != http.StatusConflict || rw.Header().Get("Location") != "" || !strings.Contains(body, "lever attach s-abc234") || strings.Contains(body, "/agents/") {
-		t.Fatalf("%d %q %s", rw.Code, rw.Header().Get("Location"), body)
+	for _, name := range []string{"s-abc234", "boss"} {
+		rw := goGet(NewHandler(cfg), chatOp, "/lever/go/"+name+"/terminal")
+		body := rw.Body.String()
+		if rw.Code != http.StatusConflict || rw.Header().Get("Location") != "" || !strings.Contains(body, "No web terminal") ||
+			!strings.Contains(body, "lever attach "+name) || strings.Contains(body, "/agents/") {
+			t.Fatalf("%s: %d %q %s", name, rw.Code, rw.Header().Get("Location"), body)
+		}
 	}
 }

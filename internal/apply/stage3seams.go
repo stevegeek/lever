@@ -23,8 +23,8 @@ import (
 // What they name is kept here, read by nothing in this package, so the
 // build holds until those packages drop it. The four packages ship in one
 // release; this file goes with the last of them. The other seams are
-// ManagerTokenReset, ManagerRequest.HealBudget, ManagerResult.MountsUnverified,
-// PlanOpts.FreshWithoutConversation and the last block of Deps.
+// ManagerRequest.HealBudget, PlanOpts.FreshWithoutConversation and the last
+// block of Deps.
 
 // UnattendedSession is a seam (brokerctl.BeginUnattendedSession, package
 // 4): lever starts no manager fresh on its own any more.
@@ -33,7 +33,7 @@ type UnattendedSession struct {
 	Begin   func() (commit func() error, err error)
 }
 
-// GuestBoot is a seam (brokerctl.GuestBootFor, package 3): the record and
+// GuestBoot is a seam (brokerctl.GuestBootFor, package 4): the record and
 // podman tell a dead container apart from a live one, with no boot id.
 type GuestBoot interface {
 	Current(ctx context.Context) (string, error)
@@ -41,8 +41,8 @@ type GuestBoot interface {
 	Record(id string) error
 }
 
-// StaleContainerOps is a seam (jail.ContainerJanitor in the deps, packages
-// 3 and 4): podmanrt removes the manager's containers itself.
+// StaleContainerOps is a seam (jail.ContainerJanitor in the deps, package
+// 4): podmanrt removes the manager's containers itself.
 type StaleContainerOps interface {
 	State(ctx context.Context, ref string) (jail.ContainerState, error)
 	Remove(ctx context.Context, id string) error

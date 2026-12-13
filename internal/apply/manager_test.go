@@ -598,14 +598,6 @@ func TestReenrolReleasesTheLockBeforeTheGate(t *testing.T) {
 	}
 }
 
-func TestTokenResetIsANoOp(t *testing.T) {
-	fm := newFakeManager("hello", agentrt.PhaseRunning)
-	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerTokenReset}, nil)
-	if u.err != nil || u.res.Verb != "" || fm.lists != 0 {
-		t.Fatalf("err %v, verb %q, lists %d", u.err, u.res.Verb, fm.lists)
-	}
-}
-
 func newSessionRequest(fm *fakeManager, backupErr, beginErr error) ManagerRequest {
 	return ManagerRequest{
 		Intent: ManagerNewSession, Subject: "conversation", Task: "new task",

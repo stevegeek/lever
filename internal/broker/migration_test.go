@@ -69,7 +69,7 @@ func TestMigrationPendingRefusesEveryWorkerVerb(t *testing.T) {
 		b, rt, _, _ := recycleBroker(t, tc.phase, true)
 		b.agentMigrated = pendingGate
 		assertMigrationRefusal(t, tc.name, tc.call(t, b))
-		if len(rt.started)+len(rt.resumed)+len(rt.resumeForced)+len(rt.stopped)+len(rt.suspend)+len(rt.purged)+len(rt.staged) != 0 {
+		if len(rt.started)+len(rt.resumed)+len(rt.stopped)+len(rt.suspend)+len(rt.purged)+len(rt.staged) != 0 {
 			t.Fatalf("%s: a refusal changed something: started=%d resumed=%d stopped=%d suspended=%d purged=%d staged=%d", tc.name,
 				len(rt.started), len(rt.resumed), len(rt.stopped), len(rt.suspend), len(rt.purged), len(rt.staged))
 		}

@@ -136,8 +136,8 @@ func managerArgvRecord() Record {
 
 func managerHead(rec Record) []string {
 	h := head(rec)
-	h[3] = "proj--mgr"
-	h[7] = "lever.agent=mgr"
+	h[slices.Index(h, "proj--worker")] = "proj--mgr"
+	h[slices.Index(h, "lever.agent=worker")] = "lever.agent=mgr"
 	return h
 }
 
@@ -351,14 +351,14 @@ func TestStartManagerRefusesBadOpts(t *testing.T) {
 			}
 		})
 	}
-	if len(g.callsOf("run")) != 0 {
-		t.Fatal("a refused start reached podman run")
+	if len(g.callsOf("create")) != 0 {
+		t.Fatal("a refused start reached podman create")
 	}
 }
 
 func TestStartManagerFailedLaunchRemovesRecord(t *testing.T) {
 	r, g, _ := verbRuntime(t)
-	g.fail["run"] = 125
+	g.fail["create"] = 125
 	if err := r.StartManager(context.Background(), managerOpts(), "p"); err == nil {
 		t.Fatal("a failed run succeeded")
 	}
@@ -377,7 +377,7 @@ func TestManagerLaunchRefusesMovedTreeMount(t *testing.T) {
 	if !errors.Is(err, ErrTreeMountMoved) {
 		t.Fatalf("StartManager = %v", err)
 	}
-	if len(g.callsOf("run")) != 0 || len(g.callsOf("stage-start")) != 0 {
+	if len(g.callsOf("create")) != 0 || len(g.callsOf("stage-start")) != 0 {
 		t.Fatalf("a refused start went on: %q", g.steps())
 	}
 	if _, ok, _ := r.Record("mgr"); ok {
@@ -389,8 +389,8 @@ func TestManagerLaunchRefusesMovedTreeMount(t *testing.T) {
 	if err := r.StartManager(context.Background(), managerOpts(), "p"); err == nil {
 		t.Fatal("a tree that resolves elsewhere was accepted")
 	}
-	if len(g.callsOf("run")) != 0 {
-		t.Fatal("a refused start reached podman run")
+	if len(g.callsOf("create")) != 0 {
+		t.Fatal("a refused start reached podman create")
 	}
 }
 
@@ -402,8 +402,8 @@ func TestManagerLaunchChecksKVM(t *testing.T) {
 	if err := r.StartManager(context.Background(), o, "p"); err == nil || !strings.Contains(err.Error(), "not a character device") {
 		t.Fatalf("StartManager without a KVM device = %v", err)
 	}
-	if len(g.callsOf("run")) != 0 {
-		t.Fatal("a refused start reached podman run")
+	if len(g.callsOf("create")) != 0 {
+		t.Fatal("a refused start reached podman create")
 	}
 	if cs := g.callsOf("check-char"); len(cs) != 1 || cs[0].argv[len(cs[0].argv)-1] != "/dev/kvm" {
 		t.Fatalf("device check calls %q", cs)
@@ -412,7 +412,7 @@ func TestManagerLaunchChecksKVM(t *testing.T) {
 	if err := r.StartManager(context.Background(), o, "p"); err != nil {
 		t.Fatal(err)
 	}
-	run := g.callsOf("run")
+	run := g.callsOf("create")
 	if len(run) != 1 || !slices.Contains(run[0].argv, "type=bind,src=/dev/kvm,dst=/dev/kvm") {
 		t.Fatalf("run argv %q", run)
 	}
@@ -501,7 +501,7 @@ func TestReshape(t *testing.T) {
 	if err := r.Resume(ctx, "mgr", ""); err != nil {
 		t.Fatal(err)
 	}
-	run := g.callsOf("run")
+	run := g.callsOf("create")
 	if len(run) != 1 || !slices.Contains(run[0].argv, "type=bind,src=/mnt/tree/notes,dst=/workspace/notes,ro") ||
 		!slices.Contains(run[0].argv, "lever.local/agent:2") {
 		t.Fatalf("resume argv %q", run)
@@ -622,8 +622,8 @@ func TestWorkerWorkspaceResolvingToTreeRefused(t *testing.T) {
 	if err := r.Start(context.Background(), startOpts("w1")); err == nil {
 		t.Fatal("a worker got the whole tree")
 	}
-	if len(g.callsOf("run")) != 0 {
-		t.Fatal("the refused start reached podman run")
+	if len(g.callsOf("create")) != 0 {
+		t.Fatal("the refused start reached podman create")
 	}
 	if _, ok, _ := r.Record("w1"); ok {
 		t.Fatal("the record is left")

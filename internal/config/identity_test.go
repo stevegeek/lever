@@ -260,7 +260,7 @@ func TestSlugRuleMatchesNameRE(t *testing.T) {
 func TestRemoteLoginUsesIDsRule(t *testing.T) {
 	for _, bad := range []string{"a/b@x.com", "a:b@x.com", "a​b@x.com", "a b@x.com", strings.Repeat("a", ids.MaxLogin) + "@x.com"} {
 		t.Run(bad, func(t *testing.T) {
-			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users", "person id")
+			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users", "login")
 		})
 	}
 	// Upper case is fine: ids.Person lower-cases it.

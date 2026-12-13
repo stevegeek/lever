@@ -203,9 +203,9 @@ func (b *Broker) contactRule(ctx context.Context, slug, room string) *refusal {
 }
 
 // contactThread is a room that holds a contact as the rules see it for one
-// agent: the last post of any contact (of peer, when peer is set), and the
-// times of the agent's own posts since (all of them when no such post
-// exists), from the room's newest page of verified messages only, read as
+// agent: the newest post, by signed time, of any contact (of peer, when
+// peer is set), and the times of the agent's own posts after it (all of
+// them when no such post exists), each counted once by id, from the room's newest page of verified messages only, read as
 // the agent. A contact's post is a person's post signed with the contact
 // tier. The server's counts decide nothing.
 type contactThread struct {
@@ -226,32 +226,39 @@ func (b *Broker) contactThread(ctx context.Context, room, slug string, peer *roo
 	if err != nil {
 		return contactThread{}, err
 	}
+	// Decide by each message's signed time, never by the server's order:
+	// a server can move or replay posts, but not re-sign them.
 	var th contactThread
-	seen := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
-		seen[m.ID] = true
 		if m.Imported || m.Kind != msgstore.KindMsg {
 			continue
 		}
-		switch {
-		case peer != nil && m.From == peer.String(),
-			peer == nil && m.Tier == rooms.TierContact && strings.HasPrefix(m.From, string(rooms.KindUser)+":"):
-			t := m.Time
-			th.lastOwn, th.since = &t, nil
-		case m.From == agent.String():
+		if peer != nil && m.From == peer.String() ||
+			peer == nil && m.Tier == rooms.TierContact && strings.HasPrefix(m.From, string(rooms.KindUser)+":") {
+			if th.lastOwn == nil || m.Time.After(*th.lastOwn) {
+				t := m.Time
+				th.lastOwn = &t
+			}
+		}
+	}
+	after := func(t time.Time) bool { return th.lastOwn == nil || t.After(*th.lastOwn) }
+	seen := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		if m.Imported || m.Kind != msgstore.KindMsg || m.From != agent.String() || seen[m.ID] {
+			continue
+		}
+		seen[m.ID] = true
+		if after(m.Time) {
 			th.since = append(th.since, m.Time)
 		}
 	}
-	added := false
 	for _, p := range b.ownPosts.of(room, slug, b.now()) {
-		if !seen[p.id] && (th.lastOwn == nil || p.at.After(*th.lastOwn)) {
+		if !seen[p.id] && after(p.at) {
+			seen[p.id] = true
 			th.since = append(th.since, p.at)
-			added = true
 		}
 	}
-	if added {
-		slices.SortFunc(th.since, func(a, c time.Time) int { return a.Compare(c) })
-	}
+	slices.SortFunc(th.since, func(a, c time.Time) int { return a.Compare(c) })
 	return th, nil
 }
 

@@ -843,7 +843,9 @@ func TestRoomPostContactRulesInEveryContactRoom(t *testing.T) {
 		t.Fatalf("past the answers: %v", rf)
 	}
 	// A room with no contact has no such rule.
-	if _, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:core", "status", "", postOpts{}); rf != nil {
+	_, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:core", "status", "", postOpts{})
+	settle(f.b)
+	if rf != nil {
 		t.Fatalf("a room with no contact: %v", rf)
 	}
 }

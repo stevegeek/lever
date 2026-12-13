@@ -15,6 +15,10 @@ import (
 // Bytes counts the request bodies of posts and marks. Rooms and Store bound
 // the instance's store: its rooms, and the bytes of their files. Conns
 // bounds its connections at once.
+//
+// A store that reaches Store or Rooms refuses posts for good: nothing ages
+// out of it, and only its operator can make room. Every accepted write is
+// charged, a client's retry and a post that reuses an earlier key included.
 type Quota struct {
 	Posts int
 	Bytes int64

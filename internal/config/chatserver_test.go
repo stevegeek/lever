@@ -84,3 +84,32 @@ func TestLoadChatServer(t *testing.T) {
 		t.Fatalf("a linked card: %v", err)
 	}
 }
+
+// chat-server.yaml itself is refused behind a symbolic link, or when its
+// group or others may write it.
+func TestLoadChatServerFileItself(t *testing.T) {
+	a := serverCard(t, identity.KindInstance)
+	body := "listen: 127.0.0.1:7443\nstate: /var/lib/lever-chat\nname: relay\ninstances:\n  - card: a\n    fingerprint: \"" + a.Fingerprint() + "\"\n"
+	p := chatServerFile(t, body, map[string]identity.Card{"a": a})
+	if _, err := LoadChatServer(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []os.FileMode{0o664, 0o646} {
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadChatServer(p); err == nil || !strings.Contains(err.Error(), "writable") {
+			t.Errorf("mode %04o: %v", mode, err)
+		}
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(filepath.Dir(p), "link.yaml")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadChatServer(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("a symbolic link: %v", err)
+	}
+}

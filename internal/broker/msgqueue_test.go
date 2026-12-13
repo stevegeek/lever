@@ -51,7 +51,7 @@ func queueBroker(t *testing.T, phase string, opts ...configOpt) queueFixture {
 		}}, opts...)
 	f.b = New(testConfig(t, opts...))
 	// Before the temp directories go: notices are sent in the background.
-	t.Cleanup(f.b.queueJobs.Wait)
+	t.Cleanup(func() { settle(f.b); f.b.queueJobs.Wait() })
 	return f
 }
 

@@ -293,6 +293,9 @@ func checkMessageStore(app *config.App, st state.State) checkResult {
 func checkChatServer(app *config.App, st state.State) checkResult {
 	const name = "chat server"
 	change := brokerctl.ChatServerChange(app, st)
+	if change == "" {
+		change = brokerctl.ChatServerRecentChange(app, st, time.Now())
+	}
 	if !app.Chat.Central() {
 		if change != "" {
 			return warnResult(name, "local; "+change, "nothing to do if you meant to change it; the old history is not moved")
@@ -315,7 +318,7 @@ func checkChatServer(app *config.App, st state.State) checkResult {
 	if u, err := url.Parse(host); err == nil && u.Host != "" {
 		host = u.Host
 	}
-	detail := fmt.Sprintf("central: chat is kept on %s (fingerprint %s). Its operator can read every room and the logins of the people who post, "+
+	detail := fmt.Sprintf("central: chat is kept on %s (fingerprint %s). Its operator can read every room and the logins of the people who post, read or are addressed, "+
 		"can drop, delay or hide messages, and can stop all chat, agent messages included; it cannot forge a message or cause a delivery",
 		termsafe.Sanitize(boundedField(host)), card.Fingerprint())
 	if change != "" {

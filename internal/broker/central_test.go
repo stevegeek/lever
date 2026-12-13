@@ -238,3 +238,69 @@ func TestContactRuleCountsHiddenOwnPosts(t *testing.T) {
 		t.Fatalf("a fourth answer with the answers hidden: %+v", out)
 	}
 }
+
+// A server that moves the contact's post to the end of the page does not
+// reopen the answers: the rule reads signed times, not the server's order.
+func TestContactRuleIgnoresServerOrder(t *testing.T) {
+	f := chatBroker(t)
+	room := rooms.DM("scratch", contactLogin)
+	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
+	for i := range contactRepliesPerPost {
+		if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
+			t.Fatalf("answer %d: %+v", i, out)
+		}
+	}
+	scratch := f.b.fullParty(rooms.Agent("scratch"))
+	f.chat.mu.Lock()
+	f.chat.tamper = func(msgs []msgstore.Message) []msgstore.Message {
+		var own, rest []msgstore.Message
+		for _, m := range msgs {
+			if m.From == scratch {
+				own = append(own, m)
+			} else {
+				rest = append(rest, m)
+			}
+		}
+		out := append(own, rest...)
+		for i := range out {
+			out[i].Seq = uint64(i + 1)
+		}
+		return out
+	}
+	f.chat.mu.Unlock()
+	for i := range 5 {
+		if out := f.chatSend(t, "scratch", contactLogin, "more"); out.OK {
+			t.Fatalf("answer %d past the cap of %d with the contact's post moved last", i, contactRepliesPerPost)
+		}
+	}
+}
+
+// A server that replays an older contact post last does not reset the
+// count: the newest contact post by signed time decides.
+func TestContactRuleIgnoresReplayedOlderPost(t *testing.T) {
+	f := chatBroker(t)
+	room := rooms.DM("scratch", contactLogin)
+	older := f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-2*time.Hour), nil)
+	f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
+	for i := range contactRepliesPerPost {
+		if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
+			t.Fatalf("answer %d: %+v", i, out)
+		}
+	}
+	f.chat.mu.Lock()
+	f.chat.tamper = func(msgs []msgstore.Message) []msgstore.Message {
+		var out []msgstore.Message
+		for _, m := range msgs {
+			if m.ID != older.ID {
+				out = append(out, m)
+			}
+		}
+		replay := older
+		replay.Seq = uint64(len(out) + 1)
+		return append(out, replay)
+	}
+	f.chat.mu.Unlock()
+	if out := f.chatSend(t, "scratch", contactLogin, "more"); out.OK || out.Reason != refuseLimit {
+		t.Fatalf("an answer past the cap with an older contact post replayed last: %+v", out)
+	}
+}

@@ -138,7 +138,9 @@ func (c *chatRemote) log(msg string) {
 }
 
 // chatServerUsedFile records which chat server the broker last used (plan
-// 5.3): "local", or the central server's URL and fingerprint.
+// 5.3), one line each: its name ("local", or the central server's URL and
+// fingerprint), then the server used before it and when it changed
+// (RFC 3339), when it ever changed.
 const chatServerUsedFile = "chat-server-used"
 
 // ChatServerUsedPath is the record of the chat server last used.
@@ -152,27 +154,62 @@ func ChatServerName(app *config.App) string {
 	return app.Chat.Server.URL + " " + app.Chat.Server.Fingerprint
 }
 
+// chatServerRecord is the record read back.
+type chatServerRecord struct {
+	current, previous string
+	changed           time.Time
+}
+
+func readChatServerRecord(st state.State) chatServerRecord {
+	f, err := os.Open(ChatServerUsedPath(st))
+	if err != nil {
+		return chatServerRecord{}
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 2<<10))
+	if err != nil {
+		return chatServerRecord{}
+	}
+	lines := strings.Split(string(b), "\n")
+	for len(lines) < 3 {
+		lines = append(lines, "")
+	}
+	r := chatServerRecord{current: strings.TrimSpace(lines[0]), previous: strings.TrimSpace(lines[1])}
+	if r.previous != "" {
+		if r.changed, err = time.Parse(time.RFC3339, strings.TrimSpace(lines[2])); err != nil {
+			r.previous = ""
+		}
+	}
+	return r
+}
+
+// chatServerChangeShown is how long doctor shows a change of chat server.
+const chatServerChangeShown = 7 * 24 * time.Hour
+
 // ChatServerChange is the line to print when the configured chat server is
 // not the one last used: history stays on the server that holds it, and
 // the rooms start empty on the new one. "" when nothing changed or no
 // server was used yet.
 func ChatServerChange(app *config.App, st state.State) string {
-	f, err := os.Open(ChatServerUsedPath(st))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 1<<10))
-	if err != nil {
-		return ""
-	}
-	last := strings.TrimSpace(string(b))
+	last := readChatServerRecord(st).current
 	now := ChatServerName(app)
 	if last == "" || last == now {
 		return ""
 	}
 	return fmt.Sprintf("the chat server changed (was %s, now %s): history stays on the old server, and the rooms start empty on this one",
 		describeChatServer(last), describeChatServer(now))
+}
+
+// ChatServerRecentChange is the line doctor shows for chatServerChangeShown
+// after the broker moved to the configured chat server from another; ""
+// when it did not, or longer ago.
+func ChatServerRecentChange(app *config.App, st state.State, now time.Time) string {
+	r := readChatServerRecord(st)
+	if r.previous == "" || r.current != ChatServerName(app) || now.Sub(r.changed) >= chatServerChangeShown || r.changed.After(now) {
+		return ""
+	}
+	return fmt.Sprintf("the chat server changed on %s (was %s, now %s): history stays on the old server",
+		r.changed.UTC().Format("2006-01-02 15:04 UTC"), describeChatServer(r.previous), describeChatServer(r.current))
 }
 
 // describeChatServer is a record's name in words: the local server, or the
@@ -194,13 +231,23 @@ func describeChatServer(name string) string {
 }
 
 // recordChatServer writes the record, and logs the change when the server
-// is not the one last used.
+// is not the one last used. A server used again leaves the record as it
+// is, so the change it holds keeps its time.
 func recordChatServer(app *config.App, st state.State, logPath string) {
+	r := readChatServerRecord(st)
+	name := ChatServerName(app)
+	if r.current == name {
+		return
+	}
 	if line := ChatServerChange(app, st); line != "" && logPath != "" {
 		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			logging.New(f, "broker").Warn(line)
 			f.Close()
 		}
 	}
-	_ = fsutil.WriteFileAtomic(ChatServerUsedPath(st), []byte(ChatServerName(app)+"\n"), 0o600)
+	body := name + "\n"
+	if r.current != "" {
+		body += r.current + "\n" + time.Now().UTC().Format(time.RFC3339) + "\n"
+	}
+	_ = fsutil.WriteFileAtomic(ChatServerUsedPath(st), []byte(body), 0o600)
 }

@@ -2,12 +2,15 @@ package brokerctl
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/identity"
@@ -139,5 +142,134 @@ func TestChatServerChange(t *testing.T) {
 	}
 	if fi, err := os.Stat(ChatServerUsedPath(st)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("record %v %v", fi, err)
+	}
+	// The record keeps the server before and when it changed: doctor shows
+	// it for seven days, and using the server again keeps the time.
+	now := time.Now()
+	if line := ChatServerRecentChange(central, st, now); !strings.Contains(line, "was the local chat server") ||
+		!strings.Contains(line, "relay.example.com") {
+		t.Fatalf("recent change: %q", line)
+	}
+	before, _ := os.ReadFile(ChatServerUsedPath(st))
+	recordChatServer(central, st, log)
+	if after, _ := os.ReadFile(ChatServerUsedPath(st)); string(after) != string(before) {
+		t.Fatalf("the same server rewrote the record: %q -> %q", before, after)
+	}
+	if line := ChatServerRecentChange(central, st, now.Add(8*24*time.Hour)); line != "" {
+		t.Fatalf("after seven days: %q", line)
+	}
+	if line := ChatServerRecentChange(local, st, now); line != "" {
+		t.Fatalf("for another server: %q", line)
+	}
+}
+
+// centralState makes a state directory outside any tree with its identity
+// made, and a lever.yaml that pins card (fingerprint and all) at url.
+func centralState(t *testing.T, url string, card func(self *identity.Identity) identity.Card) (*config.App, state.State, *identity.Identity) {
+	t.Helper()
+	root, err := os.MkdirTemp("/tmp", "lcc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	st := state.State{Dir: filepath.Join(root, "state")}
+	iid, err := st.EnsureInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := identity.Lock(identity.Dir(st.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := identity.Create(held, iid)
+	held.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := filepath.Join(root, "inst")
+	if err := os.MkdirAll(filepath.Join(inst, "ws"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := card(self)
+	if err := os.WriteFile(filepath.Join(inst, "relay.card.json"), c.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nchat:\n  server:\n    url: " + url +
+		"\n    card: relay.card.json\n    fingerprint: \"" + c.Fingerprint() + "\"\n"
+	p := filepath.Join(inst, "lever.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app, err := config.LoadNoHostChecks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app, st, self
+}
+
+// startChat in central mode: with the server unreachable it starts no
+// local child and makes no socket, and chat is not ready; the client it
+// hands the broker is the pinned TLS client, ready once the server at the
+// URL answers.
+func TestStartChatCentralUnreachable(t *testing.T) {
+	old := chatBinary
+	chatBinary = func() (string, error) {
+		t.Error("a local chat server was started in central mode")
+		return "/bin/false", nil
+	}
+	t.Cleanup(func() { chatBinary = old })
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := free.Addr().String()
+	free.Close()
+	srvID := newID(t)
+	app, st, self := centralState(t, "https://"+addr, func(*identity.Identity) identity.Card {
+		return srvID.Card(identity.KindServer, "relay", "")
+	})
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	defer s.stop()
+	if s.cfg.Server == nil || s.cfg.Ready == nil {
+		t.Fatal("no chat client in central mode")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if s.cfg.Ready() {
+		t.Fatal("ready with the server unreachable")
+	}
+	if _, err := os.Lstat(st.ChatSock()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a local socket: %v", err)
+	}
+	if _, err := os.Lstat(st.ChatDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a local store: %v", err)
+	}
+	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: addr, Server: srvID, Pins: []identity.Pin{self.Pin()}})
+	if err != nil {
+		t.Skip("the port was taken meanwhile:", err)
+	}
+	sctx, stop := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { _ = srv.Serve(sctx); close(served) }()
+	defer func() { stop(); <-served }()
+	waitTrue(t, s.cfg.Ready)
+	client, ok := s.cfg.Server.(*chatclient.Client)
+	if !ok {
+		t.Fatalf("the chat server is a %T", s.cfg.Server)
+	}
+	h, err := client.Hello(context.Background())
+	if err != nil || h.Caller != self.ID() {
+		t.Fatalf("hello through the broker's client: %+v %v", h, err)
+	}
+}
+
+// A pinned server card that is the instance's own: no chat.
+func TestStartChatCentralRefusesOwnCard(t *testing.T) {
+	app, st, _ := centralState(t, "https://127.0.0.1:1", func(self *identity.Identity) identity.Card {
+		return self.Card(identity.KindServer, "me", "")
+	})
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	defer s.stop()
+	if s.cfg.Server != nil || s.cfg.Identity != nil {
+		t.Fatal("chat with the instance's own card pinned as the server")
 	}
 }

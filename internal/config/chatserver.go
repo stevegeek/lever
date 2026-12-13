@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"syscall"
 
+	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
 	"gopkg.in/yaml.v3"
 )
@@ -76,7 +77,7 @@ type chatServerInstYAML struct {
 // instances it pins.
 const (
 	maxChatServerFile = 1 << 20
-	maxChatInstances  = 1000
+	maxChatInstances  = 64
 	maxQuotaValue     = 1 << 20
 )
 
@@ -156,7 +157,7 @@ func LoadChatServer(path string) (*ChatServerFile, error) {
 			q = *in.Quota
 			for _, v := range []int{q.Posts, q.BytesMiB, q.Rooms, q.StoreMiB} {
 				if v < 0 || v > maxQuotaValue {
-					return nil, fmt.Errorf("%s: a quota is between 1 and %d (0 or left out: the default)", what, maxQuotaValue)
+					return nil, fmt.Errorf("%s: a quota is at most %d (0 or left out: the default)", what, maxQuotaValue)
 				}
 			}
 		}
@@ -169,11 +170,16 @@ func LoadChatServer(path string) (*ChatServerFile, error) {
 	return out, nil
 }
 
-// readSmallFile reads a regular file of at most max bytes. O_NONBLOCK: a
-// FIFO does not hang the open; the regular-file check then refuses it.
+// readSmallFile reads a regular file of at most max bytes that is no
+// symbolic link and that neither its group nor others may write: the file
+// names who may reach the server. O_NONBLOCK: a FIFO does not hang the
+// open; the regular-file check then refuses it.
 func readSmallFile(p string, max int64) ([]byte, error) {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(p, os.O_RDONLY|hostledger.ONoFollow|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("is a symbolic link; name the file itself")
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -183,6 +189,9 @@ func readSmallFile(p string, max int64) ([]byte, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, errors.New("is not a regular file")
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("is writable by its group or others (mode %04o); chmod go-w it", fi.Mode().Perm())
 	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {

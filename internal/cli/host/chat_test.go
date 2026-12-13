@@ -123,7 +123,8 @@ func TestCentralChatServe(t *testing.T) {
 		t.Fatalf("config %+v", cfg)
 	}
 	fp := cfg.Server.Fingerprint()
-	release()
+	// The card prints while the server holds the identity lock.
+	defer release()
 	var out, errOut strings.Builder
 	c := newChatCardCmd()
 	c.SetArgs([]string{"--config", cfgPath})

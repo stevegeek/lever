@@ -318,4 +318,19 @@ func TestCheckChatServer(t *testing.T) {
 	if r := checkChatServer(local, st); !r.ok || r.fix == "" || !strings.Contains(r.detail, "old.example.com") {
 		t.Fatalf("changed: %+v", r)
 	}
+	// Once the broker has used the new server, the change shows for 7 days.
+	recent := "local\nhttps://old.example.com:7443 0000\n" + time.Now().Add(-time.Hour).UTC().Format(time.RFC3339) + "\n"
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte(recent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); r.fix == "" || !strings.Contains(r.detail, "changed on") || !strings.Contains(r.detail, "old.example.com") {
+		t.Fatalf("recently changed: %+v", r)
+	}
+	old := "local\nhttps://old.example.com:7443 0000\n" + time.Now().Add(-8*24*time.Hour).UTC().Format(time.RFC3339) + "\n"
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); !r.ok || r.fix != "" {
+		t.Fatalf("changed long ago: %+v", r)
+	}
 }

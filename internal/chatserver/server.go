@@ -26,6 +26,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -182,16 +184,22 @@ func Listen(cfg Config) (*Server, error) {
 		}
 		return s, nil
 	}
-	// Each instance's store is its own directory, named by its UUID, so
-	// one instance's rooms never share a directory, a cache or a quota with
-	// another's.
+	// Each instance's store is its own directory, named by its UUID and
+	// bound to its pinned key, so one instance's rooms never share a
+	// directory, a cache or a quota with another's, nor pass to a later
+	// card that claims the same UUID.
 	for _, p := range cfg.Pins {
-		st, err := msgstore.Open(filepath.Join(cfg.StateDir, storeDir, p.ID))
+		dir := filepath.Join(cfg.StateDir, storeDir, p.ID)
+		if err := bindStore(dir, p); err != nil {
+			unlock()
+			return nil, err
+		}
+		st, err := msgstore.Open(dir)
 		if err != nil {
 			unlock()
 			return nil, err
 		}
-		st.SetCacheLimit(tenantCachedRooms)
+		st.SetCacheLimit(max(1, totalCachedRooms/len(cfg.Pins)))
 		q := cfg.quotaOf(p.ID)
 		s.tenants[p.ID] = &tenant{instance: p.ID, store: st, quota: &q}
 	}
@@ -202,9 +210,41 @@ func Listen(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// tenantCachedRooms is how many parsed rooms a central server keeps in
-// memory for each instance (each up to 8 MiB of log).
-const tenantCachedRooms = 4
+// bindStore ties an instance's store to its pinned key: the store's
+// directory holds a file naming the key (dir + ".key"), written before the
+// store is first made. A card that claims the UUID with another key (a new
+// pin after an unpin) cannot read the old key's history: the server
+// refuses to start until the operator moves that store away.
+func bindStore(dir string, p identity.Pin) error {
+	keyFile := dir + ".key"
+	want := base64.StdEncoding.EncodeToString(p.Key) + "\n"
+	got, err := os.ReadFile(keyFile)
+	switch {
+	case err == nil:
+		if string(got) != want {
+			return fmt.Errorf("chatserver: the store of %s belongs to another key than the pinned card's (fingerprint %s); "+
+				"move %s and %s away to start that instance afresh", p.ID, p.Fingerprint(), dir, keyFile)
+		}
+		return nil
+	case !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("chatserver: %w", err)
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		return fmt.Errorf("chatserver: the store of %s names no key (%s is missing); move %s away", p.ID, keyFile, dir)
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return fmt.Errorf("chatserver: %w", err)
+	}
+	if err := fsutil.WriteFileAtomic(keyFile, []byte(want), 0o600); err != nil {
+		return fmt.Errorf("chatserver: %w", err)
+	}
+	return nil
+}
+
+// totalCachedRooms is how many parsed rooms a central server keeps in
+// memory across its instances (each up to 8 MiB of log), shared evenly,
+// at least one each (chat-server.yaml pins at most 64 instances).
+const totalCachedRooms = 64
 
 // check refuses a config that does not make a server of its mode.
 func (cfg Config) check(central bool) error {

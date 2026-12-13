@@ -215,6 +215,26 @@ func TestCentralTenants(t *testing.T) {
 	if r := do(t, f.srv, whoB, "GET", postPath(ids.Room(a.ID(), "room:plans")), nil); r.code != 403 {
 		t.Fatalf("B reads A's room: %d", r.code)
 	}
+	// The same read over real TLS: the caller is the pinned key the
+	// handshake proved, and B still cannot read A's room.
+	c, err := f.dial(t, b, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(c, "GET "+postPath(ids.Room(a.ID(), "room:plans"))+" HTTP/1.1\r\nHost: chat\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 403 || strings.Contains(string(body), "hello") {
+		t.Fatalf("B reads A's room over TLS: %d %s", resp.StatusCode, body)
+	}
 	for _, id := range []*identity.Identity{a, b} {
 		if fi, err := os.Stat(filepath.Join(f.dir, storeDir, id.ID())); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
 			t.Fatalf("store of %s: %v %v", id.ID(), fi, err)
@@ -465,5 +485,81 @@ func TestAddrGroup(t *testing.T) {
 	a, b := addrGroup("2001:db8:1:2::1"), addrGroup("2001:db8:1:2:ffff::9")
 	if a != b || a == addrGroup("2001:db8:1:3::1") {
 		t.Fatalf("IPv6: %s %s", a, b)
+	}
+}
+
+// TestCentralStoreBoundToKey: an instance's store is bound to its pinned
+// key. After A is unpinned, a card that claims A's UUID with another key
+// cannot open A's history: the server refuses to start, naming the UUID.
+func TestCentralStoreBoundToKey(t *testing.T) {
+	srvID, a, b := newIdentity(t), newIdentity(t), newIdentity(t)
+	dir := t.TempDir()
+	start := func(pins ...identity.Pin) error {
+		srv, err := Listen(Config{StateDir: dir, Listen: "127.0.0.1:0", Server: srvID, Pins: pins})
+		if err == nil {
+			srv.Close()
+		}
+		return err
+	}
+	if err := start(a.Pin()); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(b.Pin()); err != nil { // A unpinned
+		t.Fatal(err)
+	}
+	impostor := newIdentity(t)
+	if err := start(identity.Pin{ID: a.ID(), Key: impostor.PublicKey()}); err == nil || !strings.Contains(err.Error(), a.ID()) {
+		t.Fatalf("an impostor alone opened A's store: %v", err)
+	}
+	if err := start(a.Pin()); err != nil {
+		t.Fatalf("A itself: %v", err)
+	}
+}
+
+// TestCentralProvedLeaveAddressCount: proved connections do not count
+// against the per-address bound of unproved handshakes, so an instance
+// with a quota above maxPerAddr holds all of it from one address, and a
+// handshake from that address still gets through.
+func TestCentralProvedLeaveAddressCount(t *testing.T) {
+	srvID, a := newIdentity(t), newIdentity(t)
+	q := DefaultQuota
+	q.Conns = maxPerAddr + 2
+	f := startCentral(t, srvID, map[string]Quota{a.ID(): q}, a.Pin())
+	for i := range q.Conns {
+		c, err := f.dial(t, a, nil, nil)
+		if err != nil {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+		defer c.Close()
+		if _, code, err := hello(c); err != nil || code != 200 {
+			t.Fatalf("connection %d: %d %v", i, code, err)
+		}
+	}
+	f.srv.t.(*tlsTransport).mu.Lock()
+	n := len(f.srv.t.(*tlsTransport).perAddr)
+	f.srv.t.(*tlsTransport).mu.Unlock()
+	if n != 0 {
+		t.Fatalf("proved connections still counted per address: %d groups", n)
+	}
+}
+
+// TestRateLogLocked: a cause logs once a minute, with the count of the
+// refusals the line stands for.
+func TestRateLogLocked(t *testing.T) {
+	tr := &tlsTransport{shown: map[string]*logMark{}}
+	if n, ok := tr.rateLogLocked("x"); !ok || n != 1 {
+		t.Fatalf("first: %d %v", n, ok)
+	}
+	for range 4 {
+		if _, ok := tr.rateLogLocked("x"); ok {
+			t.Fatal("logged twice in a minute")
+		}
+	}
+	if n, ok := tr.rateLogLocked("y"); !ok || n != 1 {
+		t.Fatalf("another cause: %d %v", n, ok)
+	}
+	tr.shown["x"].at = time.Now().Add(-time.Minute)
+	if n, ok := tr.rateLogLocked("x"); !ok || n != 5 {
+		t.Fatalf("after a minute: %d %v", n, ok)
 	}
 }

@@ -28,14 +28,18 @@ import (
 //
 // The listener is reachable before any authentication, so the transport
 // bounds what an unauthenticated peer can hold: a handshake has handshakeWait
-// to finish, one address holds at most maxPerAddr connections (handshaking
-// or proved), and at most maxHandshakes handshakes run at once. Handshakes
+// to finish, one address holds at most maxPerAddr handshakes still
+// unproved, and at most maxHandshakes handshakes run at once. A proved
+// connection leaves that count: its instance's quota (Quota.Conns) bounds
+// it. The server's address must not be reachable from agents' egress: an
+// agent that could reach it could spend these handshake slots. Handshakes
 // run in parallel, off http.Server's one accept loop, and only proved
 // connections reach Accept, from a queue: one slow client holds up nobody.
 //
 // After the handshake each instance holds at most its quota of connections
-// (Quota.Conns), and from one source address at a time: a proved connection
-// from a second address while the first holds any is refused and logged
+// (Quota.Conns), and from one address group (an IPv4 address or an IPv6
+// /64) at a time: a proved connection from a second group while the first
+// holds any is refused and logged
 // (plan 2.3, a copied state directory on another host signs as the same
 // instance). An instance whose address changes is refused until its old
 // connections close (the server's idle timeout, 2 minutes).
@@ -44,7 +48,7 @@ import (
 var handshakeWait = 10 * time.Second
 
 const (
-	// maxPerAddr bounds the connections of one source address.
+	// maxPerAddr bounds the unproved handshakes of one address group.
 	maxPerAddr = 8
 	// maxHandshakes bounds the handshakes running at once. An attacker
 	// needs maxHandshakes/maxPerAddr addresses (IPv6 /64 networks) to hold
@@ -69,12 +73,12 @@ type tlsTransport struct {
 	wg    sync.WaitGroup
 
 	mu       sync.Mutex
-	perAddr  map[string]int        // source IP -> connections, handshaking or proved
+	perAddr  map[string]int        // address group -> handshakes not yet proved
 	byInst   map[string]int        // instance -> proved connections
-	instAddr map[string]string     // instance -> the address its connections come from
+	instAddr map[string]string     // instance -> the address group its connections come from
 	open     map[*tlsConn]struct{} // proved connections not yet closed
 	pending  map[net.Conn]struct{} // connections still handshaking
-	shown    map[string]time.Time  // instance -> when a second address was last logged
+	shown    map[string]*logMark   // log cause -> when it was last logged, and how often since
 	once     sync.Once
 	closeErr error
 }
@@ -167,7 +171,7 @@ func listenTLS(addr string, self *identity.Identity, pins []identity.Pin, conns 
 		ready: make(chan net.Conn, acceptBacklog), done: make(chan struct{}),
 		shake:   make(chan struct{}, maxHandshakes),
 		perAddr: map[string]int{}, byInst: map[string]int{}, instAddr: map[string]string{},
-		open: map[*tlsConn]struct{}{}, pending: map[net.Conn]struct{}{}, shown: map[string]time.Time{},
+		open: map[*tlsConn]struct{}{}, pending: map[net.Conn]struct{}{}, shown: map[string]*logMark{},
 	}
 	t.wg.Add(1)
 	go t.acceptLoop()
@@ -261,7 +265,12 @@ func (t *tlsTransport) acceptLoop() {
 		select {
 		case t.shake <- struct{}{}:
 		default:
-			slog.Warn("chat server: refused a connection: too many handshakes at once", "limit", maxHandshakes)
+			t.mu.Lock()
+			n, show := t.rateLogLocked("handshakes")
+			t.mu.Unlock()
+			if show {
+				slog.Warn("chat server: refused connections: too many handshakes at once", "limit", maxHandshakes, "count", n)
+			}
 			t.release(group)
 			_ = c.Close()
 			continue
@@ -336,12 +345,12 @@ func (t *tlsTransport) handshake(c net.Conn, ip, group string) {
 		t.release(group)
 		return
 	}
-	pc, why := t.prove(tc, pin, ip, group)
+	pc, why, n := t.prove(tc, pin, group)
 	if pc == nil {
 		_ = c.Close()
 		t.release(group)
 		if why != "" {
-			slog.Warn("chat server: refused a connection of "+pin.ID+": "+why, "addr", ip)
+			slog.Warn("chat server: refused connections of "+pin.ID+": "+why, "addr", ip, "count", n)
 		}
 		return
 	}
@@ -353,28 +362,60 @@ func (t *tlsTransport) handshake(c net.Conn, ip, group string) {
 }
 
 // prove applies the per-instance limits to a connection whose key is pin's:
-// its connection quota, and one source address at a time. why is the
-// refusal; "" when it was not worth a log line.
-func (t *tlsTransport) prove(tc *tls.Conn, pin identity.Pin, ip, group string) (*tlsConn, string) {
+// its connection quota, and one address group at a time. A proved
+// connection leaves the per-address count of unproved handshakes: the
+// instance's quota (Quota.Conns) bounds it from then on. why is the
+// refusal, and n how many such refusals it stands for; why is "" when it
+// was logged less than a minute ago.
+func (t *tlsTransport) prove(tc *tls.Conn, pin identity.Pin, group string) (*tlsConn, string, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if a, there := t.instAddr[pin.ID]; there && a != ip {
-		now := time.Now()
-		if last, seen := t.shown[pin.ID]; seen && now.Sub(last) < time.Minute {
-			return nil, ""
+	if a, there := t.instAddr[pin.ID]; there && a != group {
+		n, show := t.rateLogLocked("addr\x00" + pin.ID)
+		if !show {
+			return nil, "", 0
 		}
-		t.shown[pin.ID] = now
 		return nil, "it already has connections from " + a + "; one instance is served from one address at a time " +
-			"(two hosts with one identity: a copied state directory?)"
+			"(two hosts with one identity: a copied state directory?)", n
 	}
 	if limit := t.conns(pin.ID); t.byInst[pin.ID] >= limit {
-		return nil, fmt.Sprintf("it holds its %d connections", limit)
+		n, show := t.rateLogLocked("conns\x00" + pin.ID)
+		if !show {
+			return nil, "", 0
+		}
+		return nil, fmt.Sprintf("it holds its %d connections", limit), n
 	}
 	t.byInst[pin.ID]++
-	t.instAddr[pin.ID] = ip
-	pc := &tlsConn{Conn: tc, pin: pin, group: group, t: t}
+	t.instAddr[pin.ID] = group
+	t.releaseLocked(group)
+	pc := &tlsConn{Conn: tc, pin: pin, t: t}
 	t.open[pc] = struct{}{}
-	return pc, ""
+	return pc, "", 0
+}
+
+// logMark is one log cause's last line and the refusals since.
+type logMark struct {
+	at time.Time
+	n  int
+}
+
+// rateLogLocked counts one refusal of cause and reports whether to log it:
+// once a minute per cause, with the count of refusals that line stands
+// for. Caller holds t.mu.
+func (t *tlsTransport) rateLogLocked(cause string) (int, bool) {
+	now := time.Now()
+	m := t.shown[cause]
+	if m == nil {
+		m = &logMark{}
+		t.shown[cause] = m
+	}
+	m.n++
+	if !m.at.IsZero() && now.Sub(m.at) < time.Minute {
+		return 0, false
+	}
+	n := m.n
+	m.at, m.n = now, 0
+	return n, true
 }
 
 // closed releases a proved connection's counts.
@@ -386,7 +427,6 @@ func (t *tlsTransport) closed(c *tlsConn) {
 		delete(t.byInst, c.pin.ID)
 		delete(t.instAddr, c.pin.ID)
 	}
-	t.releaseLocked(c.group)
 }
 
 // addrGroup is the key the per-address limit counts by: the IP itself for
@@ -433,10 +473,9 @@ func (l *tlsListener) Addr() net.Addr { return l.raw.Addr() }
 // pin is who it is.
 type tlsConn struct {
 	*tls.Conn
-	pin   identity.Pin
-	group string // the address group the per-address limit counted it in
-	t     *tlsTransport
-	once  sync.Once
+	pin  identity.Pin
+	t    *tlsTransport
+	once sync.Once
 }
 
 func (c *tlsConn) Close() error {

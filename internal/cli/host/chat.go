@@ -188,6 +188,32 @@ func chatServerIdentity(stateDir string) (*identity.Identity, *identity.Held, er
 	return id, held, nil
 }
 
+// chatCardIdentity is the server's identity for its card: read without the
+// identity lock when it exists, so the card prints while the server runs;
+// made under the lock on first use.
+func chatCardIdentity(stateDir string) (*identity.Identity, func(), error) {
+	st := state.State{Dir: stateDir}
+	if iid, err := st.ReadInstanceID(); err == nil {
+		if err := hostledger.CheckDir(stateDir, "chat server state"); err != nil {
+			return nil, nil, err
+		}
+		id, err := identity.Load(identity.Dir(stateDir), iid)
+		switch {
+		case err == nil:
+			return id, func() {}, nil
+		case errors.Is(err, identity.ErrOtherInstance):
+			return nil, nil, fmt.Errorf("the state directory %s was moved or copied: its identity belongs to the old place", stateDir)
+		case !errors.Is(err, identity.ErrNone):
+			return nil, nil, err
+		}
+	}
+	id, held, err := chatServerIdentity(stateDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return id, held.Unlock, nil
+}
+
 // runCentralChatServe runs a central server until ctx ends. It prints the
 // server's fingerprint first: the operators of the instances pin it.
 func runCentralChatServe(ctx context.Context, w io.Writer, path string) error {
@@ -215,7 +241,7 @@ func newChatCardCmd() *cobra.Command {
 		Short: "Print a central chat server's card, and its fingerprint on standard error",
 		Long: "Print the central chat server's identity card on standard output, and its fingerprint on standard " +
 			"error. Send the card to each instance's operator, and the fingerprint by another channel: they pin " +
-			"both in lever.yaml (chat.server). Makes the identity on first use; refused while the server runs.",
+			"both in lever.yaml (chat.server). Makes the identity on first use.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if path == "" {
 				return cli.WithExitCode(errors.New("chat card: --config is required"), 2)
@@ -224,11 +250,11 @@ func newChatCardCmd() *cobra.Command {
 			if err != nil {
 				return cli.WithExitCode(fmt.Errorf("chat card: %w", err), 1)
 			}
-			id, held, err := chatServerIdentity(f.State)
+			id, release, err := chatCardIdentity(f.State)
 			if err != nil {
 				return cli.WithExitCode(fmt.Errorf("chat card: %w", err), 1)
 			}
-			defer held.Unlock()
+			defer release()
 			name := f.Name
 			if name == "" {
 				name = "chat server"

@@ -104,6 +104,7 @@ func TestChatPageServesItsFiles(t *testing.T) {
 		"/lever/chat.css":              "text/css; charset=utf-8",
 		"/lever/chat.js":               "text/javascript; charset=utf-8",
 		"/lever/chatcore.js":           "text/javascript; charset=utf-8",
+		"/lever/roomadmin.js":          "text/javascript; charset=utf-8",
 		chatManifestPath:               "application/manifest+json",
 		"/lever/icon-192.png":          "image/png",
 		"/lever/icon-512.png":          "image/png",
@@ -342,7 +343,7 @@ func TestMarkupSinkRuleOpen(t *testing.T) {
 // The page shows agent text on the operator's origin, so its script may only
 // ever write text.
 func TestChatPageHasNoMarkupSink(t *testing.T) {
-	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/roomadmin.js", "chatui/sw.js"} {
 		b, err := chatUI.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -359,7 +360,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Error("sw.js must call openWindow( exactly once")
 	}
 	// The one method named open is chat.js's upload XMLHttpRequest.
-	for _, name := range []string{"chatui/chatcore.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chatcore.js", "chatui/roomadmin.js", "chatui/sw.js"} {
 		b, _ := chatUI.ReadFile(name)
 		if m := regexp.MustCompile(`\.\s*open\s*\(`).Find(b); m != nil {
 			t.Errorf("%s contains %q: no script but chat.js calls a method named open", name, m)
@@ -396,8 +397,9 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\('data-agent', m\.name\)`: 1,
 		`setAttribute\('href', `:                1,
 		`setAttribute\('download', `:            1,
-		`dispatchEvent\(`:                       1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,
+		`dispatchEvent\(`:                       2,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`:                                                1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:who', \{ detail: \{ login: roster\.login, tier: roster\.tier \} \}\)\)`: 1,
 		`new XMLHttpRequest\(`: 1,
 		`\.\s*open\s*\(`:       1,
 		`\bfetch\(`:            2,
@@ -425,6 +427,42 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {
 			t.Errorf("chat.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
+		}
+	}
+	// roomadmin.js, the room and agent dialogs: plain elements with text
+	// only, fixed lever routes only, two attributes that carry no network
+	// text but the broker's checked names (aria-label on a member's button),
+	// one event back to chat.js.
+	adm, err := chatUI.ReadFile("chatui/roomadmin.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for re, want := range map[string]int{
+		`createElement\(`:                              1, // make()
+		`createElement\(tag\)`:                         1,
+		`createTextNode\(`:                             1,
+		`\bfetch\(`:                                    1, // the api helper
+		`setAttribute\(`:                               6,
+		`setAttribute\('aria-labelledby', id\)`:        1,
+		`setAttribute\('role', 'alert'\)`:              2,
+		`setAttribute\('aria-label', 'Members'\)`:      1,
+		`setAttribute\('aria-describedby', hint\.id\)`: 1,
+		`setAttribute\('aria-label', isMe\(m\)`:        1,
+		`dispatchEvent\(`:                              1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:open', \{ detail \}\)\)`: 1,
+		`innerText|outerText|\.html\b`:                                             0,
+		`'/lever/api/[^']*'`:                                                       5, // each named below
+		`'/lever/api/rooms'`:                                                       1,
+		`'/lever/api/rooms/candidates'`:                                            2,
+		`'/lever/api/templates'`:                                                   1,
+		`'/lever/api/agents'`:                                                      1,
+		"`\\$\\{roomPath\\(":                                                       3, // members, members/remove, and the members add after a start
+		`roomPath\(r\.id\), \{ method: 'DELETE' \}`:                                1,
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`:        0,
+		`localStorage|sessionStorage|document\.cookie`:                             0,
+	} {
+		if got := len(regexp.MustCompile(re).FindAll(adm, -1)); got != want {
+			t.Errorf("roomadmin.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
 		}
 	}
 	page, err := chatUI.ReadFile("chatui/chat.html")
@@ -496,7 +534,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,sw.js," +
+	want := "apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sw.js," +
 		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)
@@ -598,7 +636,7 @@ func TestChatPageForContacts(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []string{chatPagePath, "/lever/chat.js", "/lever/chatcore.js", "/lever/chat.css", "/lever/icon-192.png", chatManifestPath, chatAgentsPath} {
+	for _, p := range []string{chatPagePath, "/lever/chat.js", "/lever/chatcore.js", "/lever/roomadmin.js", "/lever/chat.css", "/lever/icon-192.png", chatManifestPath, chatAgentsPath} {
 		if rw := chatDo(h, "c@x", "GET", p); rw.Code != http.StatusOK {
 			t.Errorf("GET %s as a contact: %d", p, rw.Code)
 		}

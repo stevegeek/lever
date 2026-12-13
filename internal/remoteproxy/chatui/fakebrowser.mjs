@@ -65,6 +65,15 @@ class FakeNode {
   click() {
     this.clicks = (this.clicks || 0) + 1;
   }
+  // A <dialog>: open while shown modal; close fires close once.
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.dispatch('close');
+  }
 }
 
 // hub is the scripted server: (method, path, body) → {status, body}, or
@@ -77,9 +86,13 @@ export async function load(hub, opts = {}) {
   doc.createElement = (tag) => new FakeNode(tag);
   doc.createDocumentFragment = () => new FakeNode('#fragment');
   doc.createTextNode = (t) => Object.assign(new FakeNode('#text'), { text: String(t) });
-  // The page's "lever:room" events, by detail.
+  // The page's "lever:room" events, by detail; each also reaches the
+  // document's listeners (the page's other scripts).
   env.roomEvents = [];
-  doc.dispatchEvent = (ev) => env.roomEvents.push({ type: ev.type, detail: ev.detail });
+  doc.dispatchEvent = (ev) => {
+    env.roomEvents.push({ type: ev.type, detail: ev.detail });
+    doc.dispatch(ev.type, { detail: ev.detail });
+  };
   doc.visibilityState = 'visible';
   doc.title = '';
   doc.body = new FakeNode('body');
@@ -503,7 +516,12 @@ export async function load(hub, opts = {}) {
   };
   env.memberRows = () => env.els.members.children.map((li) => chip(li.children[0]));
   env.count = (method, prefix) => env.calls.filter((c) => c.method === method && c.path.startsWith(prefix)).length;
-  await import(`./chat.js?load=${++loads}`);
+  // opts.scripts: the page's other scripts. A browser runs them after
+  // chat.js, whose first events wait for its first answers; here they load
+  // first, so they hear those events however fast the scripted server is.
+  const n = ++loads;
+  for (const f of opts.scripts || []) await import(`./${f}?load=${n}`);
+  await import(`./chat.js?load=${n}`);
   await tick(5);
   return env;
 }

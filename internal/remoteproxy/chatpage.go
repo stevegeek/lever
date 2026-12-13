@@ -33,7 +33,7 @@ import (
 // page.
 
 //go:generate go run chaticons_gen.go
-//go:embed chatui/chat.html chatui/chat.css chatui/chat.js chatui/chatcore.js chatui/sw.js chatui/*.png
+//go:embed chatui/chat.html chatui/chat.css chatui/chat.js chatui/chatcore.js chatui/roomadmin.js chatui/sw.js chatui/*.png
 //go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
 //go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS

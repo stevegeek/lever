@@ -13,7 +13,9 @@
 // #listslot (under the room list) are theirs to fill; each agent in the
 // room's member list (#members) carries data-agent; and the document gets
 // a "lever:room" event (detail: the open room, or null) whenever the open
-// room or the lists change.
+// room or the lists change, after a "lever:who" event (detail: the login
+// and its tier). A "lever:open" event from them (detail: {room} or {agent},
+// or neither) reads the lists again and opens that room once it is listed.
 
 import {
   UPLOAD_MS,
@@ -349,6 +351,7 @@ function managerRoom() {
 // of the list's own words; nothing in it is markup.
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+  if (roster) document.dispatchEvent(new CustomEvent('lever:who', { detail: { login: roster.login, tier: roster.tier } }));
   const r = chat ? chat.room : null;
   const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
     members: r.members.map((m) => ({ ...m })), agent: chat.agent, tier: roster ? roster.tier : '' } : null;
@@ -1821,6 +1824,31 @@ function openAgentRoom(name) {
   if (r) openRoom(r.id);
   return !!r;
 }
+
+// openListed answers lever:open: the lists are read again (a room just
+// made, or an agent just started, may take a moment to be listed), then the
+// room is opened if it is not open already. Only a listed room opens.
+const OPEN_TRIES = 4;
+const OPEN_RETRY_MS = 1000;
+async function openListed(want) {
+  const room = want && typeof want.room === 'string' ? want.room : '';
+  const agent = want && typeof want.agent === 'string' ? want.agent : '';
+  for (let i = 0; i < OPEN_TRIES; i++) {
+    const l = await readList();
+    if (!l.error) applyLists(l);
+    if (room && roomById(room)) {
+      if (current !== room) openRoom(room);
+      return;
+    }
+    if (agent && rooms.some((x) => twoAgent(x, roster) === agent)) {
+      if (!chat || chat.agent !== agent) openAgentRoom(agent);
+      return;
+    }
+    if (!room && !agent) return;
+    await new Promise((done) => setTimeout(done, OPEN_RETRY_MS));
+  }
+}
+document.addEventListener('lever:open', (ev) => void openListed(ev && ev.detail));
 
 function closeChat() {
   cancelDictation();

@@ -179,8 +179,7 @@ test('a phone folds the chat actions into the More menu', () => {
 test('the chat header controls are named icons', () => {
   const html = readFileSync(new URL('./chat.html', import.meta.url), 'utf8');
   const header = /<section id="pane-chat"[\s\S]*?<header>([\s\S]*?)<\/header>/.exec(html)[1];
-  for (const [id, tag, name] of [['back', 'button', 'Back to the room list'], ['newconv', 'button', 'New conversation'],
-    ['files', 'button', 'Files'], ['settings', 'button', 'Settings']]) {
+  for (const [id, tag, name] of [['back', 'button', 'Back to the room list'], ['files', 'button', 'Files'], ['settings', 'button', 'Settings']]) {
     const m = new RegExp(`<${tag} id="${id}"([^>]*)>([\\s\\S]*?)</${tag}>`).exec(header);
     assert.ok(m, id);
     assert.match(m[1], new RegExp(`aria-label="${name}"`), `${id} aria-label`);

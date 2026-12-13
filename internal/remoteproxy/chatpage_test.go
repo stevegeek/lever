@@ -104,6 +104,7 @@ func TestChatPageServesItsFiles(t *testing.T) {
 		"/lever/chat.css":              "text/css; charset=utf-8",
 		"/lever/chat.js":               "text/javascript; charset=utf-8",
 		"/lever/chatcore.js":           "text/javascript; charset=utf-8",
+		"/lever/agentpanel.js":         "text/javascript; charset=utf-8",
 		chatManifestPath:               "application/manifest+json",
 		"/lever/icon-192.png":          "image/png",
 		"/lever/icon-512.png":          "image/png",
@@ -342,7 +343,7 @@ func TestMarkupSinkRuleOpen(t *testing.T) {
 // The page shows agent text on the operator's origin, so its script may only
 // ever write text.
 func TestChatPageHasNoMarkupSink(t *testing.T) {
-	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/sw.js"} {
 		b, err := chatUI.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -359,7 +360,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Error("sw.js must call openWindow( exactly once")
 	}
 	// The one method named open is chat.js's upload XMLHttpRequest.
-	for _, name := range []string{"chatui/chatcore.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chatcore.js", "chatui/agentpanel.js", "chatui/sw.js"} {
 		b, _ := chatUI.ReadFile(name)
 		if m := regexp.MustCompile(`\.\s*open\s*\(`).Find(b); m != nil {
 			t.Errorf("%s contains %q: no script but chat.js calls a method named open", name, m)
@@ -402,8 +403,9 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`setAttribute\('aria-activedescendant', `: 1,
 		`setAttribute\('href', `:                  1,
 		`setAttribute\('download', `:              1,
-		`dispatchEvent\(`:                         1,
-		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,
+		`dispatchEvent\(`:                         2,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`:                                                                                        1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:agents', \{ detail: \{ tier: roster\.tier, newConversation: roster\.newConversation === true, agents \} \}\)\)`: 1,
 		`new XMLHttpRequest\(`: 1,
 		`\.\s*open\s*\(`:       1,
 		`\bfetch\(`:            2,
@@ -431,6 +433,45 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {
 			t.Errorf("chat.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
+		}
+	}
+	// agentpanel.js, the operator's agent tools, counted the same way:
+	// list text in span, button, option, dt and dd, set as text; one text
+	// node (a header button's name); href only on lever's terminal route,
+	// from terminalPath (a checked, encoded agent name); fetches only via
+	// its api helper and its live stream reader; one event, asking chat.js
+	// for the lists again and one for them to be read again; no other
+	// origin.
+	panel, err := chatUI.ReadFile("chatui/agentpanel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for re, want := range map[string]int{
+		`createElement\(`:           6,
+		`createElement\('span'\)`:   2,
+		`createElement\('button'\)`: 1,
+		`createElement\('option'\)`: 1,
+		`createElement\('dt'\)`:     1,
+		`createElement\('dd'\)`:     1,
+		`createTextNode\(`:          1,
+		// href from terminalPath; aria-expanded, aria-hidden, aria-label.
+		`setAttribute\(`:                 4,
+		`setAttribute\('href', p\)`:      1,
+		`const p = terminalPath\(name\)`: 1,
+		"return NAME\\.test\\(str\\(name\\)\\) \\? `/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}` : '';": 1,
+		`dispatchEvent\(`: 2,
+		`document\.dispatchEvent\(new CustomEvent\('lever:ask'\)\)`:     1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:refresh'\)\)`: 1,
+		`\bfetch\(`: 2,
+		`fetch\(path, \{ credentials: 'same-origin', redirect: 'manual'`:                          1,
+		`fetch\(agentPath\(me\.name, 'live'\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
+		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                   0,
+		`https?:|//[a-z]`:           0,
+		`createPolicy|trustedTypes`: 0,
+		`\.style\b`:                 0,
+	} {
+		if got := len(regexp.MustCompile(re).FindAll(panel, -1)); got != want {
+			t.Errorf("agentpanel.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
 		}
 	}
 	page, err := chatUI.ReadFile("chatui/chat.html")
@@ -502,7 +543,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,sw.js," +
+	want := "agentpanel.js,apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,sw.js," +
 		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)

@@ -175,7 +175,8 @@ all: install
 test-integration:
 	go test -tags integration -timeout 40m ./...
 
-# The terminal page in Playwright's Chromium (TestTerminalPageInChromium).
+# The terminal page and the chat page's agent tools in Playwright's Chromium
+# (TestTerminalPageInChromium, TestAgentPanelInChromium).
 # It needs node, playwright-core in LEVER_PLAYWRIGHT_NODE_PATH, and that
 # version's Chromium build under PLAYWRIGHT_BROWSERS_PATH (default
 # /opt/ms-playwright). Install both once:
@@ -188,7 +189,7 @@ LEVER_PLAYWRIGHT_NODE_PATH ?= $(HOME)/.cache/lever-playwright/node_modules
 .PHONY: test-browser
 test-browser:
 	@test -d "$(LEVER_PLAYWRIGHT_NODE_PATH)/playwright-core" || { echo "no playwright-core in $(LEVER_PLAYWRIGHT_NODE_PATH); see the Makefile's test-browser notes"; exit 1; }
-	LEVER_PLAYWRIGHT_NODE_PATH="$(LEVER_PLAYWRIGHT_NODE_PATH)" go test -count=1 -v -run '^TestTerminalPageInChromium$$' ./internal/remoteproxy/
+	LEVER_PLAYWRIGHT_NODE_PATH="$(LEVER_PLAYWRIGHT_NODE_PATH)" go test -count=1 -v -run '^(TestTerminalPageInChromium|TestAgentPanelInChromium)$$' ./internal/remoteproxy/
 
 # Live api-key e2e against a fake upstream (no real key). Needs OrbStack and
 # podman.

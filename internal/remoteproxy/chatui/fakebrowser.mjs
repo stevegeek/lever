@@ -68,6 +68,70 @@ class FakeNode {
   click() {
     this.clicks = (this.clicks || 0) + 1;
   }
+  getAttribute(k) {
+    return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null;
+  }
+  // closest: only the one attribute selector the page uses.
+  closest(sel) {
+    const m = /^\[([\w-]+)\]$/.exec(sel);
+    if (!m) throw new Error(`fakebrowser: closest(${sel}) is not supported`);
+    for (let n = this; n; n = n.parentNode) if (n.attrs && Object.hasOwn(n.attrs, m[1])) return n;
+    return null;
+  }
+  // A dialog's.
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    this.open = false;
+    this.dispatch('close');
+  }
+}
+
+// sseStream is a live stream the scripted server answers with ({status:
+// 200, stream}): the test pushes text, ends it or breaks it; reads counts
+// the readers, and aborted says the page let it go.
+export function sseStream() {
+  const queue = [];
+  let wake = null;
+  const s = {
+    readers: 0,
+    aborted: false,
+    push(text) {
+      queue.push({ value: new TextEncoder().encode(text) });
+      if (wake) wake();
+    },
+    end() {
+      queue.push({ done: true });
+      if (wake) wake();
+    },
+    fail() {
+      queue.push({ error: true });
+      if (wake) wake();
+    },
+    reader(signal) {
+      s.readers++;
+      signal?.addEventListener('abort', () => {
+        s.aborted = true;
+        if (wake) wake();
+      });
+      return {
+        read: async () => {
+          for (;;) {
+            if (s.aborted) throw new Error('aborted');
+            if (queue.length) {
+              const q = queue.shift();
+              if (q.error) throw new Error('network');
+              return q.done ? { done: true, value: undefined } : { done: false, value: q.value };
+            }
+            await new Promise((r) => (wake = r));
+            wake = null;
+          }
+        },
+      };
+    },
+  };
+  return s;
 }
 
 // hub is the scripted server: (method, path, body) → {status, body}, or
@@ -80,16 +144,21 @@ export async function load(hub, opts = {}) {
   doc.createElement = (tag) => new FakeNode(tag);
   doc.createDocumentFragment = () => new FakeNode('#fragment');
   doc.createTextNode = (t) => Object.assign(new FakeNode('#text'), { text: String(t) });
-  // The page's "lever:room" events, by detail.
+  // The page's "lever:room" and "lever:agents" events, by detail; each goes
+  // to the document's listeners too (the page's other scripts).
   env.roomEvents = [];
-  doc.dispatchEvent = (ev) => env.roomEvents.push({ type: ev.type, detail: ev.detail });
+  doc.dispatchEvent = (ev) => {
+    env.roomEvents.push({ type: ev.type, detail: ev.detail });
+    doc.dispatch(ev.type, { detail: ev.detail });
+  };
   doc.visibilityState = 'visible';
   doc.title = '';
   doc.body = new FakeNode('body');
   // The state chat.html starts in.
-  for (const id of ['older', 'error', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload', 'newconv',
+  for (const id of ['older', 'error', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
     'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'memberline', 'roombar',
-    'filter', 'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom']) doc.getElementById(id).hidden = true;
+    'filter', 'contactmark', 'composemark', 'complete', 'hiddennote', 'contactroom', 'live', 'livebody', 'liveterm', 'livenote', 'livemsg', 'infonote', 'infomsg', 'infoterm',
+    ...['live', 'info'].flatMap((w) => ['start', 'suspend', 'restart', 'stop', 'new-conversation'].map((v) => `${w}-${v}`))]) doc.getElementById(id).hidden = true;
   // fieldsEnabled: what a browser that restores form state over a reload leaves.
   for (const id of ['text', 'send']) doc.getElementById(id).disabled = !opts.fieldsEnabled;
   globalThis.document = doc;
@@ -100,7 +169,8 @@ export async function load(hub, opts = {}) {
   env.confirms = [];
   env.confirmAnswers = [];
   globalThis.window = {
-    matchMedia: () => ({ matches: env.pointerFine }),
+    // opts.narrow: a phone's width (a min-width query does not match).
+    matchMedia: (q) => ({ matches: opts.narrow && /min-width/.test(String(q)) ? false : env.pointerFine }),
     addEventListener: (t, f) => (winListeners[t] ||= []).push(f),
     confirm: (q) => {
       env.confirms.push(q);
@@ -155,6 +225,12 @@ export async function load(hub, opts = {}) {
   env.hide = async () => {
     doc.visibilityState = 'hidden';
     doc.hidden = true;
+    doc.dispatch('visibilitychange');
+    await tick(5);
+  };
+  env.show = async () => {
+    doc.visibilityState = 'visible';
+    doc.hidden = false;
     doc.dispatch('visibilitychange');
     await tick(5);
   };
@@ -401,13 +477,24 @@ export async function load(hub, opts = {}) {
       if (init.redirect === 'error') throw new Error('redirect');
       return { ok: true, status: 200, type: 'basic', text: async () => '<!doctype html><title>Sign in</title>' };
     }
+    // r.stream: a live stream (sseStream), read as a browser's body reader.
+    if (r.stream) {
+      return {
+        ok: r.status >= 200 && r.status < 300,
+        status: r.status,
+        type: 'basic',
+        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
+        body: { getReader: () => r.stream.reader(init.signal) },
+        text: async () => '',
+      };
+    }
     // r.audio: an audio answer (read-aloud), its bytes the given text.
     const text = r.audio !== undefined ? r.audio : typeof r.body === 'string' ? r.body : JSON.stringify(r.body);
     const type = r.audio !== undefined ? 'audio/wav' : typeof r.body === 'string' ? 'text/plain' : 'application/json';
     return {
       ok: r.status >= 200 && r.status < 300,
       status: r.status,
-      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? type : null) },
+      headers: { get: (k) => (k.toLowerCase() === 'content-type' ? type : (r.headers || {})[k] ?? null) },
       text: async () => text,
       arrayBuffer: async () => new TextEncoder().encode(text).buffer,
     };
@@ -511,6 +598,8 @@ export async function load(hub, opts = {}) {
   env.memberRows = () => env.els.members.children.map((li) => chip(li.children[0]));
   env.count = (method, prefix) => env.calls.filter((c) => c.method === method && c.path.startsWith(prefix)).length;
   await import(`./chat.js?load=${++loads}`);
+  // opts.panel: the operator's agent tools too, as chat.html loads them.
+  if (opts.panel) await import(`./agentpanel.js?load=${loads}`);
   await tick(5);
   return env;
 }

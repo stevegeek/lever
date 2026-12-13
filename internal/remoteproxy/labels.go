@@ -29,7 +29,12 @@ const (
 var ErrLabelsShape = errors.New("not a JSON object of strings")
 
 // CleanLabel applies the page's oneLine rules (chatcore.js).
-func CleanLabel(s string) string {
+func CleanLabel(s string) string { return oneLine(s, MaxLabelRunes) }
+
+// oneLine is chatcore.js's oneLine: control and format characters and
+// blank glyphs become spaces, runs of white space one space, at most max
+// characters.
+func oneLine(s string, max int) string {
 	var b strings.Builder
 	for _, r := range s {
 		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
@@ -39,8 +44,8 @@ func CleanLabel(s string) string {
 		b.WriteRune(r)
 	}
 	out := []rune(strings.Join(strings.Fields(b.String()), " "))
-	if len(out) > MaxLabelRunes {
-		out = out[:MaxLabelRunes]
+	if len(out) > max {
+		out = out[:max]
 	}
 	return string(out)
 }

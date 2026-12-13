@@ -16,12 +16,12 @@ type Spawner interface {
 // TemplateInfo is one template an operator may start an agent from.
 type TemplateInfo struct {
 	Name          string           `json:"name"`
-	MaxInstances  int              `json:"max_instances"`
+	MaxInstances  int              `json:"maxInstances"`
 	Instances     int              `json:"instances"`
-	MaxRunning    int              `json:"max_running"`
+	MaxRunning    int              `json:"maxRunning"`
 	Running       int              `json:"running"`
-	MemorySizes   []TemplateMemory `json:"memory_sizes,omitempty"`
-	MemoryDefault string           `json:"memory_default,omitempty"`
+	MemorySizes   []TemplateMemory `json:"memorySizes,omitempty"`
+	MemoryDefault string           `json:"memoryDefault,omitempty"`
 }
 
 // TemplateMemory is one memory size a start may choose.

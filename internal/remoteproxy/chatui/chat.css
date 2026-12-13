@@ -9,6 +9,9 @@
   --agent: #ffffff;
   --bad: #b3261e;
   --ok: #1b7f3b;
+  --warn: #b07400;
+  --chip: #f0f0ec;
+  --code: #f0f0ec;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -22,6 +25,9 @@
     --agent: #262623;
     --bad: #f2867f;
     --ok: #6fcf8e;
+    --warn: #f2c46f;
+    --chip: #2c2c29;
+    --code: #2c2c29;
   }
 }
 * { box-sizing: border-box; }
@@ -74,30 +80,45 @@ body {
 .label { font-weight: 400; color: var(--muted); }
 .label::before { content: "· "; }
 .listscroll { padding-left: 0; padding-right: 0; }
-.agents { list-style: none; margin: 0; padding: 0; }
-.agents li { border-bottom: 1px solid var(--line); }
-.agents button {
+/* The room list: each room its title and unread count, its last line, and
+   its members as chips (an agent with its state's dot). */
+.rooms { list-style: none; margin: 0; padding: 0; }
+.rooms li { border-bottom: 1px solid var(--line); }
+.rooms button {
   width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  padding: 12px max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
   border: 0;
   background: transparent;
   color: var(--text);
   font: inherit;
   text-align: start;
+  cursor: pointer;
 }
-.agents li.current button { background: var(--panel); }
-.agents li.view { opacity: 0.6; }
-.agents .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agents .chip { font-size: 13px; color: var(--muted); }
-.agents .chip.running { color: var(--ok); }
-.agents .chip.error, .agents .chip.no-record, .agents .chip.not-fresh { color: var(--bad); }
-.agents .badge { min-width: 22px; padding: 0 6px; border-radius: 11px; background: var(--mine); color: var(--mine-text); font-size: 12px; font-weight: 600; text-align: center; }
-.agents .badge:empty { display: none; }
-.agents .viewtag { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+.rooms li.current button { background: var(--panel); box-shadow: inset 3px 0 0 var(--mine); }
+.rooms .rhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rooms .title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rooms .badge { min-width: 22px; padding: 0 6px; border-radius: 11px; background: var(--mine); color: var(--mine-text); font-size: 12px; font-weight: 600; text-align: center; }
+.rooms .badge:empty { display: none; }
+.rooms .preview { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rooms .preview:empty { display: none; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.mchip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 6px; background: var(--chip); color: var(--muted); font-size: 12px; }
+.mdot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.mdot.st-running { background: var(--ok); }
+.mdot.st-starting { background: var(--warn); }
+.mdot.st-suspended, .mdot.st-stopped, .mdot.st-unknown { background: transparent; border: 2px solid var(--muted); }
+.mdot.st-error, .mdot.st-no-record, .mdot.st-not-fresh { background: var(--bad); }
+.members { list-style: none; margin: 0 16px 12px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.members .mchip { font-size: 14px; background: transparent; padding: 2px 0; color: var(--text); }
+.youare { margin: 12px 16px; font-size: 14px; color: var(--muted); }
+/* The contact's note in the room view: a phone shows no list beside it. */
+.contactroom { flex: none; margin: 4px 16px; }
+@media (min-width: 720px) {
+  .contactroom { display: none; }
+}
 .note { max-width: 760px; margin: 0 auto 6px; font-size: 14px; color: var(--muted); }
 .ask {
   display: block;
@@ -226,9 +247,22 @@ main {
 .msg.mine { align-self: flex-end; align-items: flex-end; }
 .msg.mine .body { background: var(--mine); color: var(--mine-text); border-bottom-right-radius: 4px; }
 .msg.agent { align-self: flex-start; align-items: flex-start; }
-.msg.agent .body { background: var(--agent); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
-.msg.system { align-self: center; max-width: 100%; }
-.msg.system .body { padding: 0; font-size: 12px; color: var(--muted); text-align: center; }
+.msg.agent .body, .msg.user .body { background: var(--agent); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.msg.user { align-self: flex-start; align-items: flex-start; }
+.msg.tome:not(.mine) .body { box-shadow: inset 3px 0 0 var(--mine); }
+/* Mention chips are drawn only for names the message's to holds; code is
+   what the server's mention rules skip (plan 3.3). */
+.body .mention { font-weight: 600; color: var(--mine); }
+/* The recipients the server addressed when no chip names one. */
+.body .tomark { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.msg.mine .body .tomark { color: inherit; opacity: .8; }
+.msg.mine .body .mention { color: inherit; text-decoration: underline; }
+.body code, .body pre { font: 0.9em/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--code); color: var(--text); border-radius: 4px; }
+.body code { padding: 0 3px; }
+.body pre { display: block; margin: 4px 0; padding: 6px 8px; overflow-x: auto; white-space: pre; }
+.msg.system { align-self: center; align-items: center; max-width: 100%; }
+.msg.system .meta { margin: 0 0 2px; }
+.msg.system .body { padding: 4px 12px; border-radius: 10px; background: var(--chip); font-size: 13px; color: var(--muted); text-align: center; }
 .msg .fail { font-size: 12px; color: var(--bad); margin: 2px 6px 0; }
 .msg .fail.late { color: var(--muted); }
 .msg.imported .body { opacity: 0.85; }
@@ -300,13 +334,27 @@ textarea {
 }
 #send:disabled { opacity: 0.45; }
 .error { max-width: 760px; margin: 0 auto 6px; font-size: 14px; color: var(--bad); overflow-wrap: anywhere; }
+/* Above the message box, and shown in a room the login only reads. */
+#pane-chat > .error { flex: none; width: 100%; margin: 0 auto; padding: 6px 16px; }
 .section { margin: 16px 16px 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
-.agents .note { font-size: 12px; color: var(--muted); }
-.agents.nested { padding-inline-start: 16px; }
-.msg.contact { align-self: flex-end; align-items: flex-end; }
-.msg.contact .body { background: var(--mine); color: var(--mine-text); border-bottom-right-radius: 4px; }
-.msg.pending .body { outline: 2px dotted var(--muted); outline-offset: 2px; }
-.msg.pending .mark { color: var(--muted); }
+/* Under a room's header: the delivery rule and the All / To me filter. */
+.roombar { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px max(16px, env(safe-area-inset-right)) 6px max(16px, env(safe-area-inset-left)); background: var(--panel); border-bottom: 1px solid var(--line); }
+.rule { flex: 1; min-width: 0; margin: 0; font-size: 12px; color: var(--muted); }
+.filter { display: flex; flex: none; }
+.filter button { padding: 4px 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.filter button:first-child { border-radius: 8px 0 0 8px; }
+.filter button:last-child { border-radius: 0 8px 8px 0; border-left: 0; }
+.filter button[aria-pressed="true"] { background: var(--mine); border-color: var(--mine); color: var(--mine-text); }
+/* A room a contact reads says so, above the messages and by the box. */
+.contactmark { flex: none; margin: 0; padding: 4px max(16px, env(safe-area-inset-right)) 4px max(16px, env(safe-area-inset-left)); font-size: 13px; color: var(--warn); }
+form .contactmark { padding: 0; margin: 0 auto 6px; }
+.roomslot { display: flex; flex: none; gap: 8px; }
+.roomslot:empty, .listslot:empty { display: none; }
+.listslot { display: flex; gap: 8px; padding: 10px 16px; }
+/* The handle completer: the room's names under the message box. */
+.complete { list-style: none; max-width: 760px; margin: 0 auto 6px; padding: 4px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.complete li { padding: 6px 12px; color: var(--text); cursor: pointer; }
+.complete li.current { background: var(--bg); font-weight: 600; }
 .msg .mark { font-size: 12px; color: var(--bad); margin: 2px 6px 0; }
 .msg .mark.imported { color: var(--muted); }
 #attach {
@@ -398,57 +446,6 @@ textarea {
   border-radius: 50%;
   background: var(--mine);
 }
-/* Recent activity: a panel under the chat header, never taller than about
-   half the screen, so the chat stays in view; the terminal text scrolls in
-   its own box and wraps to the screen's width. */
-#activity[aria-expanded="true"] { background: var(--mine); border-color: var(--mine); color: var(--mine-text); }
-.activity {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  max-height: calc(var(--vvh, 100dvh) * .55);
-  padding: 8px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left));
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-}
-.activityhead { display: flex; align-items: center; gap: 8px; max-width: 760px; width: 100%; margin: 0 auto 6px; }
-.activityhead h2 { margin: 0; font-size: 14px; font-weight: 600; }
-.activitywhen { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); }
-#activityreload {
-  padding: 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-#activityreload:disabled { opacity: .5; cursor: default; }
-.activitynote { max-width: 760px; width: 100%; margin: 2px auto 6px; font-size: 13px; color: var(--muted); }
-.activitytext {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-width: 760px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 8px 10px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--text);
-  font: 12px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  tab-size: 4;
-}
-@media (min-width: 720px) {
-  .activitytext { font-size: 13px; }
-}
-
 /* The stable-link pages (/lever/go/): plain text that wraps and scrolls. */
 .go { box-sizing: border-box; height: 100%; overflow: auto; padding: 16px; }
 .go h1 { white-space: normal; margin-bottom: 12px; }

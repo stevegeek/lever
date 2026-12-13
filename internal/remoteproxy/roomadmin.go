@@ -16,7 +16,9 @@ import (
 // remove a member, delete a room, list who may be added; list the
 // templates and start an agent. Operators only: authorize refuses a
 // contact before the handler, the handler checks the tier again, and the
-// broker checks it a third time on its own route. A body is decoded
+// broker checks it a third time on its own route. The page's JSON is
+// camelCase (canPost, maxInstances); the backend converts the broker's
+// snake_case answers into these types. A body is decoded
 // strictly, so a field the page may not choose (a creator, grants) is
 // refused, not ignored. Only listed words of the broker's refusals reach
 // the page.
@@ -74,8 +76,8 @@ type AdminRoom struct {
 	Name      string        `json:"name"`
 	Kind      string        `json:"kind"`
 	Source    string        `json:"source,omitempty"`
-	CanPost   bool          `json:"can_post"`
-	CanChange bool          `json:"can_change,omitempty"`
+	CanPost   bool          `json:"canPost"`
+	CanChange bool          `json:"canChange,omitempty"`
 	Contacts  bool          `json:"contacts,omitempty"`
 	Members   []AdminMember `json:"members"`
 }

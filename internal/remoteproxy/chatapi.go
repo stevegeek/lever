@@ -13,6 +13,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/mention"
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
@@ -25,7 +26,7 @@ import (
 //
 //	GET  /lever/api/rooms                                   200 {rooms}
 //	GET  /lever/api/rooms/{room}/messages?before=&limit=    200 ChatPage
-//	POST /lever/api/rooms/{room}/messages {text, key, whole_room?}  201 new, 200 replay
+//	POST /lever/api/rooms/{room}/messages {text, key, wholeRoom?}  201 new, 200 replay
 //	POST /lever/api/rooms/{room}/read {id}                  204
 //	GET  /lever/api/events                                  SSE (chatevents.go)
 //
@@ -40,7 +41,10 @@ import (
 //	ChatMessage: id, seq, kind, fromKind, from, tier, mine, to, text, time,
 //	             states, imported
 //	ChatSent:    message, unresolved, replay (201 new, 200 replay)
-//	errors:      error, and handles on unknown_mention
+//	errors:      error, and handles and first on unknown_mention
+//
+// Every field the page reads or sends is camelCase; the broker's own JSON
+// (snake_case) never reaches the page as it is.
 //
 // History pages only back, by before (a seq): there is no after=, so each
 // "update" fetches the newest page again. A room list's last.text is a
@@ -130,7 +134,7 @@ type ChatPage struct {
 type ChatPost struct {
 	Text      string `json:"text"`
 	Key       string `json:"key"`
-	WholeRoom bool   `json:"whole_room,omitempty"`
+	WholeRoom bool   `json:"wholeRoom,omitempty"`
 }
 
 // ChatSent answers a post: the message with its recipients and their
@@ -247,8 +251,14 @@ func (g *gate) refuseChat(w http.ResponseWriter, r *http.Request, line *AuditLin
 }
 
 // refuseBackend answers a backend error in the page's words. An unknown
-// first mention carries the room's handles, each a well-formed handle.
+// first mention carries the room's handles, each a well-formed handle, and
+// first, the token the server refused (firstMention).
 func (g *gate) refuseBackend(c *call, err error) {
+	g.refuseBackendPost(c, err, "")
+}
+
+// refuseBackendPost is refuseBackend for a post of text.
+func (g *gate) refuseBackendPost(c *call, err error, text string) {
 	status, word := chatRefusal(err)
 	var ce *ChatError
 	if word == "unknown_mention" && errors.As(err, &ce) {
@@ -259,10 +269,19 @@ func (g *gate) refuseBackend(c *call, err error) {
 			}
 		}
 		c.line.Reason = word
-		g.answerChatJSON(c.w, c.r, c.line, DecisionDenyChat, status, map[string]any{"error": word, "handles": hs})
+		g.answerChatJSON(c.w, c.r, c.line, DecisionDenyChat, status, map[string]any{"error": word, "handles": hs, "first": firstMention(text)})
 		return
 	}
 	g.refuseChat(c.w, c.r, c.line, status, word)
+}
+
+// firstMention is the first mention of text by the server's own rules
+// (mention.Names), the token it refused on unknown_mention, as one line of
+// at most 64 characters: the page quotes it in its question and never
+// parses the text itself.
+func firstMention(text string) string {
+	_, first := mention.Names(text)
+	return oneLine(first, 64)
 }
 
 // maxMembers bounds a member or handle list the page is given.
@@ -413,7 +432,7 @@ func (g *gate) serveRoomPost(c *call) {
 	defer cancel()
 	sent, created, err := g.cfg.Chat.Send(ctx, c.login, room, in)
 	if err != nil {
-		g.refuseBackend(c, err)
+		g.refuseBackendPost(c, err, in.Text)
 		return
 	}
 	status := http.StatusOK

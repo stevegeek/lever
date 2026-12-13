@@ -222,7 +222,7 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 	h := newTestHandler(chatConfig(t, hub))
 	for _, p := range []string{"/lever", "/lever/", "/lever/nope", "/lever/chat/", "/lever/chat.html", "/lever/chatui/chat.js",
 		"/lever/api/", "/lever/api/chat", "/lever/api/chat/x", "/lever/api/agents/", "/lever/api/agents/w1", "/lever/api/agentsx", "/lever/chatcore.test.mjs", "/lever/chat.test.mjs", "/lever/chatcss.test.mjs",
-		"/lever/fakebrowser.mjs", "/lever/package.json"} {
+		"/lever/fakebrowser.mjs", "/lever/chatfixture.mjs", "/lever/package.json"} {
 		rw := chatDo(h, chatOp, "GET", p)
 		if rw.Code != http.StatusNotFound || rw.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("GET %s: %d (Cache-Control %q), want an uncached 404", p, rw.Code, rw.Header().Get("Cache-Control"))
@@ -365,31 +365,48 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 			t.Errorf("%s contains %q: no script but chat.js calls a method named open", name, m)
 		}
 	}
-	// What the script may build and reach, counted: elements div, li, ul,
-	// button, span, a (file download) and option (voice name, set as text);
-	// href only on the two fixed links and lever's own download route; fetches
-	// only via the api helper and read-aloud's to lever's speak route; one
-	// XMLHttpRequest for upload. A new element, attribute or request shows up
-	// here to be reviewed.
+	// What the script may build and reach, counted: elements div, li,
+	// button, span, code and pre (message text, set as text), a (file
+	// download) and option (voice name, set as text); text nodes; href only
+	// on lever's own download route; fetches only via the api helper and
+	// read-aloud's to lever's speak route; one XMLHttpRequest for upload; one
+	// event for the page's other scripts. A new element, attribute or request
+	// shows up here to be reviewed.
 	js, err := chatUI.ReadFile("chatui/chat.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:            25,
-		`createElement\('div'\)`:     11, // the thinking dots' row, meta and body
-		`createElement\('li'\)`:      4,
-		`createElement\('a'\)`:       1,
-		`createElement\('button'\)`:  4,
-		`createElement\('option'\)`:  1,
-		`createElement\('ul'\)`:      1,
-		`createElement\('span'\)`:    3, // the dots and their fixed spoken words
-		`setAttribute\(`:             6, // the mic's name says when dictation is sent at once; a dot is aria-hidden
-		`setAttribute\('href', `:     2,
-		`setAttribute\('download', `: 1,
-		`new XMLHttpRequest\(`:       1,
-		`\.\s*open\s*\(`:             1,
-		`\bfetch\(`:                  2,
+		`createElement\(`:        20,
+		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
+		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
+		`createElement\('a'\)`:   1,
+		// A room row's button, a speaker.
+		`createElement\('button'\)`: 2,
+		`createElement\('option'\)`: 1,
+		`createElement\('ul'\)`:     0,
+		`createElement\('span'\)`:   3, // the dots and their fixed spoken words; span() for list text
+		// A message's code, block or mention chip, each set with setText.
+		`createElement\(p\.kind === 'block' \? 'pre' : p\.kind === 'code' \? 'code' : 'span'\)`: 1,
+		`createTextNode\(`: 3,
+		// The mic's name; aria-hidden on dots; data-agent on a member, an
+		// agent message's sender and a room of two's title (each a checked
+		// name); aria-current on the open room; aria-pressed on All and To
+		// me; a completion's role and aria-selected; the message box's
+		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
+		// on a panel's button.
+		`setAttribute\(`:                          17,
+		`setAttribute\('data-agent', m\.name\)`:   1,
+		`setAttribute\('data-agent', m\.from\)`:   1,
+		`setAttribute\('data-agent', dmAgent\)`:   1,
+		`setAttribute\('aria-activedescendant', `: 1,
+		`setAttribute\('href', `:                  1,
+		`setAttribute\('download', `:              1,
+		`dispatchEvent\(`:                         1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,
+		`new XMLHttpRequest\(`: 1,
+		`\.\s*open\s*\(`:       1,
+		`\bfetch\(`:            2,
 		`serviceWorker\.register\(swScriptURL\(\), \{ scope: '/lever/' \}\)`: 1,
 		// The one Trusted Types policy, whose only output is the worker URL.
 		`createPolicy\(`: 1,

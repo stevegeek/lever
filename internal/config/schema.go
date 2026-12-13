@@ -5,6 +5,8 @@ package config
 import (
 	"cmp"
 	"time"
+
+	"github.com/stevegeek/lever/internal/identity"
 )
 
 // Grant is a self-obtain capability grant on an agent (mint a token for itself).
@@ -506,7 +508,11 @@ const (
 )
 
 type App struct {
-	Name    string      `yaml:"name"`
+	Name string `yaml:"name"`
+	// Description goes into the instance's identity card (config/identity.go).
+	Description string `yaml:"description"`
+	// Chat is where the instance's chat is kept: local, or a central server.
+	Chat    Chat        `yaml:"chat"`
 	Backend string      `yaml:"backend"`
 	Egress  EgressMode  `yaml:"egress"`
 	Tree    string      `yaml:"tree"`
@@ -541,4 +547,7 @@ type App struct {
 	TreeBackup TreeBackup `yaml:"tree_backup"`
 
 	dir string // instance root (the config file's directory)
+	// chatServerCard is the verified card of a central chat.server, set by
+	// loadChatServerCard.
+	chatServerCard *identity.Card
 }

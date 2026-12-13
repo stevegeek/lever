@@ -1,0 +1,302 @@
+package host
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/internal/testutil"
+)
+
+func runIdentity(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	root := NewRoot()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs(append([]string{"identity"}, args...))
+	err := root.Execute()
+	return out.String(), err
+}
+
+// identityInstance writes an instance and, when withIdentity, gives it an
+// instance id and an identity as the broker's first start would.
+func identityInstance(t *testing.T, withIdentity bool) (cfg string, st state.State, id *identity.Identity) {
+	t.Helper()
+	dir := writeInstance(t, "description: \"Build agents\"\n")
+	cfg = filepath.Join(dir, config.CanonicalName)
+	st = state.ForConfig(dir)
+	if !withIdentity {
+		return cfg, st, nil
+	}
+	instID, err := st.EnsureInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err = identity.Create(identity.Dir(st.Dir), instID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg, st, id
+}
+
+// splitShow separates show's card from its fingerprint line.
+func splitShow(t *testing.T, out string) (identity.Card, string) {
+	t.Helper()
+	i := strings.LastIndex(out, "fingerprint: ")
+	if i < 0 {
+		t.Fatalf("no fingerprint in %q", out)
+	}
+	c, err := identity.ParseCard([]byte(out[:i]))
+	if err != nil {
+		t.Fatalf("show printed a card ParseCard refuses: %v\n%s", err, out)
+	}
+	return c, strings.TrimSpace(strings.SplitN(out[i+len("fingerprint: "):], "\n", 2)[0])
+}
+
+func TestIdentitySubcommands(t *testing.T) {
+	wantSubcommands(t, "identity", "show", "card", "check", "rotate", "new", "keep")
+}
+
+func TestIdentityShowAndCard(t *testing.T) {
+	cfg, st, id := identityInstance(t, true)
+	out, err := runIdentity(t, "show", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, fp := splitShow(t, out)
+	if c.ID != id.ID() || c.Kind != identity.KindInstance || c.Name != "demo" || c.Description != "Build agents" {
+		t.Fatalf("show card = %+v", c)
+	}
+	if fp != id.Fingerprint() {
+		t.Fatalf("fingerprint %q, want %q", fp, id.Fingerprint())
+	}
+	raw, err := os.ReadFile(identity.Path(identity.Dir(st.Dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec struct{ Seed string }
+	if err := json.Unmarshal(raw, &rec); err != nil || rec.Seed == "" {
+		t.Fatalf("identity file: %v", err)
+	}
+	if strings.Contains(out, rec.Seed) {
+		t.Fatal("show printed the private key")
+	}
+
+	out, err = runIdentity(t, "card", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc, err := identity.ParseCard([]byte(out))
+	if err != nil {
+		t.Fatalf("card output is not only a card: %v\n%s", err, out)
+	}
+	if cc != c {
+		t.Fatal("card and show disagree")
+	}
+
+	// check reads the card file and prints its fingerprint.
+	cardFile := filepath.Join(t.TempDir(), "demo.card.json")
+	if err := os.WriteFile(cardFile, []byte(out), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runIdentity(t, "check", cardFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "fingerprint: "+id.Fingerprint()) || !strings.Contains(out, "id:          "+id.ID()) {
+		t.Fatalf("check output %q", out)
+	}
+	tampered := strings.Replace(string(cc.Marshal()), `"name": "demo"`, `"name": "dem0"`, 1)
+	if err := os.WriteFile(cardFile, []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = runIdentity(t, "check", cardFile)
+	testutil.WantErrContaining(t, err, "signature does not verify")
+}
+
+func TestIdentityNone(t *testing.T) {
+	cfg, st, _ := identityInstance(t, false)
+	for _, verb := range []string{"show", "card", "rotate"} {
+		_, err := runIdentity(t, verb, cfg)
+		testutil.WantErrContaining(t, err, "no identity yet")
+		if strings.Contains(err.Error(), "broker makes") {
+			t.Fatalf("%s: the error promises what the broker does not do yet: %v", verb, err)
+		}
+	}
+	if _, err := st.EnsureInstanceID(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runIdentity(t, "show", cfg)
+	testutil.WantErrContaining(t, err, "no identity yet")
+	_, err = runIdentity(t, "keep", cfg)
+	testutil.WantErrContaining(t, err, "no identity to keep")
+	// new makes one where there is none.
+	out, err := runIdentity(t, "new", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	splitShow(t, out)
+	if _, err := runIdentity(t, "show", cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An identity whose instance-id.json is gone is not "none": keep or new.
+func TestIdentityInstanceIDDeleted(t *testing.T) {
+	cfg, st, _ := identityInstance(t, true)
+	if err := os.Remove(st.InstanceIDFile()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runIdentity(t, "show", cfg)
+	testutil.WantErrContaining(t, err, "moved or copied")
+}
+
+func TestIdentityRotate(t *testing.T) {
+	cfg, _, id := identityInstance(t, true)
+	out, err := runIdentity(t, "rotate", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, fp := splitShow(t, out)
+	if c.ID != id.ID() {
+		t.Fatal("rotate changed the UUID")
+	}
+	if c.Key == id.Card(identity.KindInstance, "demo", "").Key || fp == id.Fingerprint() {
+		t.Fatal("rotate kept the key")
+	}
+	if !strings.Contains(out, "lever stop") {
+		t.Fatalf("rotate does not say a running broker keeps the old key: %q", out)
+	}
+	out, err = runIdentity(t, "show", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fp2 := splitShow(t, out); fp2 != fp {
+		t.Fatal("show does not give the rotated card")
+	}
+}
+
+func TestIdentityNewRefusesOwnIdentity(t *testing.T) {
+	cfg, _, id := identityInstance(t, true)
+	_, err := runIdentity(t, "new", cfg)
+	testutil.WantErrContaining(t, err, "already this state directory's own", "--force")
+	out, err := runIdentity(t, "show", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := splitShow(t, out); c.ID != id.ID() {
+		t.Fatal("a refused new changed the identity")
+	}
+	out, err = runIdentity(t, "new", "--force", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := splitShow(t, out); c.ID == id.ID() {
+		t.Fatal("new --force kept the UUID")
+	}
+}
+
+// A copied instance has chat off until keep or new, and says so.
+func TestIdentityCopiedInstance(t *testing.T) {
+	cfg, st, id := identityInstance(t, true)
+	cpDir := filepath.Join(t.TempDir(), "copy")
+	copyDir(t, filepath.Dir(cfg), cpDir)
+	cpCfg := filepath.Join(cpDir, config.CanonicalName)
+
+	for _, verb := range []string{"show", "card", "rotate"} {
+		_, err := runIdentity(t, verb, cpCfg)
+		testutil.WantErrContaining(t, err, "moved or copied", "lever identity keep", "lever identity new")
+	}
+	_, err := runIdentity(t, "show", cpCfg)
+	testutil.WantErrContaining(t, err, "Chat and agent messages are off")
+
+	// keep: the same identity, now this directory's.
+	out, err := runIdentity(t, "keep", cpCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := splitShow(t, out); c.ID != id.ID() {
+		t.Fatal("keep changed the UUID")
+	}
+	if _, err := runIdentity(t, "show", cpCfg); err != nil {
+		t.Fatalf("show after keep: %v", err)
+	}
+	// The original is untouched.
+	if _, err := identity.Load(identity.Dir(st.Dir), mustInstanceID(t, st)); err != nil {
+		t.Fatalf("the original: %v", err)
+	}
+
+	// A second copy takes new.
+	cp2 := filepath.Join(t.TempDir(), "copy2")
+	copyDir(t, filepath.Dir(cfg), cp2)
+	out, err = runIdentity(t, "new", filepath.Join(cp2, config.CanonicalName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := splitShow(t, out); c.ID == id.ID() {
+		t.Fatal("new on a copy kept the UUID")
+	}
+}
+
+func mustInstanceID(t *testing.T, st state.State) string {
+	t.Helper()
+	id, err := st.ReadInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func copyDir(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.Walk(src, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		out := filepath.Join(dst, rel)
+		if fi.IsDir() {
+			return os.MkdirAll(out, fi.Mode().Perm())
+		}
+		if !fi.Mode().IsRegular() {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(out, b, fi.Mode().Perm())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While another process holds the identity lock (a running broker),
+// rotate, new and keep refuse and say how to proceed.
+func TestIdentityVerbsRefuseWhileLocked(t *testing.T) {
+	cfg, st, id := identityInstance(t, true)
+	unlock, err := identity.Lock(identity.Dir(st.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"rotate", cfg}, {"new", "--force", cfg}, {"keep", cfg}} {
+		_, err := runIdentity(t, args...)
+		testutil.WantErrContaining(t, err, "a broker is running", "lever stop")
+	}
+	unlock()
+	out, err := runIdentity(t, "show", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, fp := splitShow(t, out); c.ID != id.ID() || fp != id.Fingerprint() {
+		t.Fatal("a refused verb changed the identity")
+	}
+}

@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/dailyreset"
 	"github.com/stevegeek/lever/internal/egress"
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/hubauth"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/state"
@@ -341,6 +343,9 @@ func (a *App) Validate() error {
 		return fmt.Errorf("config: name %q must match %s (it becomes the jail machine name and a shell token)", a.Name, nameRE)
 	}
 	if err := validateBackend(a.Backend); err != nil {
+		return err
+	}
+	if err := a.validateIdentity(); err != nil {
 		return err
 	}
 	if a.ManagerCN() == operatorName || a.ManagerCN() == brokerName {
@@ -1138,6 +1143,12 @@ func validRemoteLogin(l string) error {
 		if r == ',' || r == '/' || r == ':' || r <= ' ' || r >= 0x7f {
 			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: printable ASCII only, no commas, slashes, colons or whitespace", l)
 		}
+	}
+	// The login becomes part of a person id (ids.Person lower-cases it), so
+	// it must pass the one login rule of package ids.
+	if !utf8.ValidString(l) || !ids.ValidLogin(strings.ToLower(l)) {
+		return fmt.Errorf("config: remote: allowed_users entry %q is not a login a person id can carry "+
+			"(no \"/\", \":\", hidden characters or invalid UTF-8, at most %d bytes)", l, ids.MaxLogin)
 	}
 	local, domain, hasAt := strings.Cut(l, "@")
 	switch {

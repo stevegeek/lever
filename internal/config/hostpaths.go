@@ -28,8 +28,8 @@ const (
 	// a manager.read_only mount does not excuse it.
 	hostProgramOutside
 	// hostPrivate is a host path an agent must neither replace nor reach
-	// (the voice tools' models and sockets). Never safe in the tree,
-	// read-only or not.
+	// (the voice tools' models and sockets, the chat server's card). Never
+	// safe in the tree, read-only or not.
 	hostPrivate
 	// hostUnchecked is a known flag whose value is not a host program or
 	// secret. It is consumed so it is not mistaken for anything else.
@@ -110,9 +110,9 @@ func knownFlag(whisper, tts bool, name string) (hostPathKind, bool) {
 	return 0, false
 }
 
-// hostPaths lists every host-run program and host secret the config names,
-// absolute against the instance dir, which is also every tool's working
-// directory.
+// hostPaths lists every host-run program, host secret and private host path
+// the config names, absolute against the instance dir, which is also every
+// tool's working directory.
 func (a *App) hostPaths() []hostPath {
 	var out []hostPath
 	add := func(p hostPath) {
@@ -134,6 +134,7 @@ func (a *App) hostPaths() []hostPath {
 	add(hostPath{key: "broker.oauth_token_file", path: a.Broker.OAuthTokenFile, kind: hostSecret})
 	add(hostPath{key: "operator.signing_key", path: a.Operator.SigningKey, kind: hostSecret})
 	add(hostPath{key: "operator.allowed_signers", path: a.OperatorAllowedSignersPath(), kind: hostSecret})
+	add(hostPath{key: "chat.server.card", path: a.Chat.Server.Card, kind: hostPrivate})
 	for _, t := range a.Broker.Tools {
 		for _, p := range toolHostPaths(t) {
 			add(p)

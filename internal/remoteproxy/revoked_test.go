@@ -48,7 +48,7 @@ func TestRevokedLoginIsRefusedOnEveryRoute(t *testing.T) {
 	cfg := wakeConfig(t, hub, wr)
 	cfg.LoginCurrent = rev.current
 	cfg.Audit = lines.add
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := chatDo(h, "c@x", "GET", chatPagePath); rw.Code != http.StatusOK {
 		t.Fatalf("before the removal: chat page %d", rw.Code)
 	}
@@ -118,7 +118,7 @@ func TestRevocationEndsAnOpenStream(t *testing.T) {
 	rev := &revocation{}
 	cfg := chatAPIConfig(t, hub, newFakeChat())
 	cfg.LoginCurrent = rev.current
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	h.revokeEvery = 20 * time.Millisecond
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)

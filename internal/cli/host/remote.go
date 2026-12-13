@@ -135,9 +135,10 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		Audit:              auditFn,
 		// The broker's message store keeps and decides every chat (remote_chat.go).
 		Chat: remoteChatBackend(chat),
-		// The tier of every login: a login here is a contact, any other allowed
-		// login an operator (remoteproxy.authorize).
-		Contacts: remoteContacts(app),
+		// The tier of every login (remoteproxy.authorize): a login in neither
+		// list is refused.
+		Operators: app.Remote.LoginsWithTier(config.TierOperator),
+		Contacts:  remoteContacts(app),
 		// A contact's post reaches an agent only while its session started fresh with
 		// the current skill on disk (contactSession).
 		ContactSession:  func(agent string) error { return contactSession(app, st, agent) },
@@ -656,12 +657,6 @@ func newRemoteStatusCmd() *cobra.Command {
 				// Reachable only with remote disabled: an enabled block without base_url is
 				// rejected at config load.
 				cmd.Println("base_url not set — remote access needs both `remote.enabled: true` and `remote.base_url` (the front's public https origin) set in lever.yaml; set both, then `lever apply`")
-			}
-
-			if _, err := os.Stat(st.RemotePAT()); err == nil {
-				cmd.Println("remote PAT: present")
-			} else {
-				cmd.Println("remote PAT: absent — run `lever apply` to mint it")
 			}
 			return nil
 		},

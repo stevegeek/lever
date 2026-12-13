@@ -20,6 +20,11 @@ type Room struct {
 	Members []string `yaml:"members"`
 }
 
+// ReservedRoomName is no room's name or id: the page's route
+// /lever/api/rooms/candidates must never read as a room. Page rooms
+// (stage 4 package 14) refuse it too.
+const ReservedRoomName = "candidates"
+
 // MaxRooms bounds rooms:, and MaxRoomMembers one room's members: every
 // message check may walk them.
 const (
@@ -37,6 +42,9 @@ func (a *App) validateRooms() error {
 	for _, r := range a.Rooms {
 		if !nameRE.MatchString(r.Name) {
 			return fmt.Errorf("config: rooms: name %q must match %s", r.Name, nameRE)
+		}
+		if r.Name == ReservedRoomName {
+			return fmt.Errorf("config: rooms: name %q is reserved (the page's room candidates route); choose another", r.Name)
 		}
 		if declared[r.Name] {
 			return fmt.Errorf("config: rooms: room %q is declared twice", r.Name)

@@ -83,7 +83,7 @@ func upload(t *testing.T, h http.Handler, login, agent, name, content string, hd
 
 func TestFilesRoutesAbsentWhenOff(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, m := range []string{"GET", "POST"} {
 		if rw := chatDo(h, "c@x", m, "/lever/api/files/w1"); rw.Code != http.StatusNotFound {
 			t.Fatalf("%s off = %d", m, rw.Code)
@@ -99,7 +99,7 @@ func TestUploadStoresTheFileAndRecord(t *testing.T) {
 	cfg, tree, ledger := filesCfg(t, hub)
 	var lines lockedLines
 	cfg.Audit = lines.add
-	rw := upload(t, NewHandler(cfg), "c@x", "w1", "Report (final).pdf", "%PDF-1.7")
+	rw := upload(t, newTestHandler(cfg), "c@x", "w1", "Report (final).pdf", "%PDF-1.7")
 	if rw.Code != http.StatusCreated {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -163,7 +163,7 @@ func TestUploadGate(t *testing.T) {
 		"no record, stale":  {noRecord, "c@x", "w1", nil, 409, "not-fresh"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rw := upload(t, NewHandler(tc.cfg), tc.login, tc.agent, "a.pdf", "x", tc.hdr...)
+			rw := upload(t, newTestHandler(tc.cfg), tc.login, tc.agent, "a.pdf", "x", tc.hdr...)
 			if rw.Code != tc.status || tc.word != "" && !strings.Contains(rw.Body.String(), `"error":"`+tc.word+`"`) {
 				t.Fatalf("%d %s", rw.Code, rw.Body)
 			}
@@ -177,7 +177,7 @@ func TestUploadGate(t *testing.T) {
 func TestUploadFormRules(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	raw := func(ctype, body string) func() (string, io.Reader) {
 		return func() (string, io.Reader) { return ctype, strings.NewReader(body) }
 	}
@@ -210,7 +210,7 @@ func TestUploadOneFileOnly(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, ledger := filesCfg(t, hub)
 	ct, b := multipartBody(t, [3]string{"file", "a.pdf", "x"}, [3]string{"file", "b.pdf", "y"})
-	rw := uploadDo(t, NewHandler(cfg), "c@x", "w1", ct, b)
+	rw := uploadDo(t, newTestHandler(cfg), "c@x", "w1", ct, b)
 	if rw.Code != 400 || !strings.Contains(rw.Body.String(), "one-file") {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -226,7 +226,7 @@ func TestUploadOneFileOnly(t *testing.T) {
 func TestUploadSizeLimits(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := upload(t, h, "c@x", "w1", "a.pdf", strings.Repeat("x", 65)); rw.Code != 413 {
 		t.Fatalf("part over max = %d %s", rw.Code, rw.Body)
 	}
@@ -274,7 +274,7 @@ func TestUploadNeverFollowsALink(t *testing.T) {
 			if err := os.Symlink(outside, link); err != nil {
 				t.Fatal(err)
 			}
-			rw := upload(t, NewHandler(cfg), "c@x", "w1", "a.pdf", "x")
+			rw := upload(t, newTestHandler(cfg), "c@x", "w1", "a.pdf", "x")
 			if rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), "workspace") {
 				t.Fatalf("%d %s", rw.Code, rw.Body)
 			}
@@ -288,7 +288,7 @@ func TestUploadNeverFollowsALink(t *testing.T) {
 func TestUploadRateAndQuota(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	now := time.Date(2026, 10, 7, 9, 0, 0, 0, time.UTC)
 	h.files.now = func() time.Time { return now }
 	for i := 0; i < uploadsPerHour; i++ {
@@ -360,7 +360,7 @@ func TestUploadConcurrencyCap(t *testing.T) {
 func TestFileListPerLogin(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, u := range [][2]string{{"c@x", "c.pdf"}, {"d@x", "d.pdf"}, {chatOp, "op.pdf"}} {
 		if rw := upload(t, h, u[0], "w1", u[1], "x"); rw.Code != 201 {
 			t.Fatal(u, rw.Code, rw.Body)
@@ -385,11 +385,11 @@ func TestFileListPerLogin(t *testing.T) {
 func TestAgentsAnswerCarriesFilesLimits(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	rw := chatDo(NewHandler(cfg), "c@x", "GET", "/lever/api/agents")
+	rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/agents")
 	if !strings.Contains(rw.Body.String(), `"files":{"maxBytes":64,"extensions":["pdf","xlsm","txt"],"uploads":true,"shares":true}`) {
 		t.Fatalf("%s", rw.Body)
 	}
-	rw = chatDo(NewHandler(chatConfig(t, hub)), "c@x", "GET", "/lever/api/agents")
+	rw = chatDo(newTestHandler(chatConfig(t, hub)), "c@x", "GET", "/lever/api/agents")
 	if strings.Contains(rw.Body.String(), `"files"`) {
 		t.Fatalf("off: %s", rw.Body)
 	}
@@ -398,7 +398,7 @@ func TestAgentsAnswerCarriesFilesLimits(t *testing.T) {
 func TestContactStillCannotUseHubAttachments(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	rw := chatDo(NewHandler(cfg), "c@x", "POST", "/api/v1/chat/attachments", "Origin", "https://"+testServeHost)
+	rw := chatDo(newTestHandler(cfg), "c@x", "POST", "/api/v1/chat/attachments", "Origin", "https://"+testServeHost)
 	if rw.Code != http.StatusNotFound {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -427,7 +427,7 @@ func TestDownloadHeaders(t *testing.T) {
 	id, _ := shareRec(t, cfg, "w1", "c@x", "v3 final.xlsm", html)
 	var lines lockedLines
 	cfg.Audit = lines.add
-	rw := chatDo(NewHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id)
+	rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id)
 	if rw.Code != 200 || rw.Body.String() != html {
 		t.Fatalf("%d %q", rw.Code, rw.Body)
 	}
@@ -458,7 +458,7 @@ func TestDownloadHeaders(t *testing.T) {
 func TestDownloadRefusesSwappedBytes(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for name, tc := range map[string]struct {
 		swap   func(t *testing.T, p string)
 		status int
@@ -487,7 +487,7 @@ func TestDownloadRefusesSwappedBytes(t *testing.T) {
 func TestDownloadCrossLogin(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	id, _ := shareRec(t, cfg, "w1", "c@x", "c.xlsm", "for c")
 	if rw := chatDo(h, "d@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
 		t.Fatalf("another contact = %d %s", rw.Code, rw.Body)
@@ -512,7 +512,7 @@ func TestDownloadCrossLogin(t *testing.T) {
 func TestDownloadMethods(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	id, _ := shareRec(t, cfg, "w1", "c@x", "c.xlsm", "x")
 	for _, m := range []string{"POST", "HEAD", "DELETE", "PUT"} {
 		if rw := chatDo(h, "c@x", m, "/lever/api/files/w1/"+id, "Origin", "https://"+testServeHost); rw.Code != 405 {
@@ -524,7 +524,7 @@ func TestDownloadMethods(t *testing.T) {
 func TestDownloadOwnUpload(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	rw := upload(t, h, "c@x", "w1", "mine.pdf", "%PDF")
 	var ans struct{ ID string }
 	_ = json.Unmarshal(rw.Body.Bytes(), &ans)
@@ -540,7 +540,7 @@ func TestDownloadRefusesAHardLink(t *testing.T) {
 	if err := os.Link(p, p+".2"); err != nil {
 		t.Fatal(err)
 	}
-	if rw := chatDo(NewHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 409 || !strings.Contains(rw.Body.String(), "changed") {
+	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 409 || !strings.Contains(rw.Body.String(), "changed") {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
 }
@@ -570,7 +570,7 @@ func TestDownloadRefusesARecordOutsideItsDirectory(t *testing.T) {
 	id, _ := fileledger.NewID()
 	_ = l.Add(fileledger.Record{V: 1, Op: fileledger.OpShare, ID: id, Agent: "w1", Login: "c@x", Name: "d.xlsm", Rel: st.Rel,
 		SHA256: st.SHA256, Size: st.Size, At: time.Now()}, nil)
-	if rw := chatDo(NewHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
+	if rw := chatDo(newTestHandler(cfg), "c@x", "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
 }
@@ -584,7 +584,7 @@ func TestContentDispositionRefusesAnUnsanitizedName(t *testing.T) {
 func TestUploadNeedsTheUploadHeader(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, v := range []string{"", "0", "true"} {
 		if rw := upload(t, h, "c@x", "w1", "a.pdf", "x", uploadHeader, v); rw.Code != 403 || !strings.Contains(rw.Body.String(), `"origin"`) {
 			t.Fatalf("%q: %d %s", v, rw.Code, rw.Body)
@@ -600,7 +600,7 @@ func TestUploadNeedsTheUploadHeader(t *testing.T) {
 func TestUploadRefusedByTheLedgerLeavesNothing(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, _ := filesCfg(t, hub)
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	h.files.bytesPerDay = 10
 	if rw := upload(t, h, "c@x", "w1", "q.pdf", strings.Repeat("x", 20)); rw.Code != 429 || !strings.Contains(rw.Body.String(), `"quota"`) {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
@@ -616,7 +616,7 @@ func TestUploadRefusedByTheLedgerLeavesNothing(t *testing.T) {
 func TestUploadBusyThroughTheHandler(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, _ := filesCfg(t, hub)
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	for i := 0; i < uploadsPerLogin; i++ {
 		if _, ok := h.files.beginUpload("c@x", false); !ok {
 			t.Fatal(i)
@@ -648,7 +648,7 @@ func TestUploadBusyThroughTheHandler(t *testing.T) {
 func TestUploadRemovesTheCopyWhenTheRecordFails(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, ledger := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := upload(t, h, "d@x", "w1", "first.pdf", "x"); rw.Code != 201 {
 		t.Fatal(rw.Code)
 	}
@@ -673,7 +673,7 @@ func TestUploadComparesTheCopyWithTheStagedFile(t *testing.T) {
 	setAfterStage(t, func(f *os.File) {
 		_, _ = f.WriteAt([]byte("Z"), 0)
 	})
-	rw := upload(t, NewHandler(cfg), "c@x", "w1", "a.pdf", "abc")
+	rw := upload(t, newTestHandler(cfg), "c@x", "w1", "a.pdf", "abc")
 	if rw.Code != 500 || !strings.Contains(rw.Body.String(), `"failed"`) {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -690,7 +690,7 @@ func TestUploadComparesTheCopyWithTheStagedFile(t *testing.T) {
 func TestUploadReservationsCount(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	h.files.bytesPerDay = 10
 	led, err := h.files.led()
 	if err != nil {
@@ -720,7 +720,7 @@ func TestUploadReservationsCount(t *testing.T) {
 func TestUploadAttemptsAreLimited(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for i := 0; i < uploadTriesPerHour; i++ {
 		if rw := upload(t, h, "c@x", "w1", "a.exe", "x"); rw.Code != 415 {
 			t.Fatalf("%d: %d", i, rw.Code)
@@ -737,7 +737,7 @@ func TestUploadAttemptsAreLimited(t *testing.T) {
 func TestListAndDownloadRates(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	now := time.Date(2026, 10, 7, 9, 0, 0, 0, time.UTC)
 	h.files.now = func() time.Time { return now }
 	for i := 0; i < listsPerMinute; i++ {
@@ -801,7 +801,7 @@ func TestDownloadSlots(t *testing.T) {
 func TestDownloadBusyThroughTheHandler(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	id, _ := shareRec(t, cfg, "w1", "c@x", "a.xlsm", "x")
 	for i := 0; i < downloadsPerLogin; i++ {
 		if _, ok := h.files.beginDownload("c@x", false); !ok {
@@ -841,7 +841,7 @@ func TestUploadAuditsAnOrphanCopy(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	h.files.afterCopy = func() { _ = os.Chmod(dir, 0o500) }
 	defer os.Chmod(dir, 0o700)
 	rw := upload(t, h, "c@x", "w1", "a.pdf", "secret-bytes")
@@ -858,13 +858,13 @@ func TestUploadAuditsAnOrphanCopy(t *testing.T) {
 func TestUploadsOff(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := upload(t, h, "c@x", "w1", "before.pdf", "x"); rw.Code != 201 {
 		t.Fatal(rw.Code)
 	}
 	var ans struct{ ID string }
 	cfg.Files.NoUploads = true
-	off := NewHandler(cfg)
+	off := newTestHandler(cfg)
 	rw := upload(t, off, "c@x", "w1", "a.pdf", "x")
 	if rw.Code != 403 || !strings.Contains(rw.Body.String(), `"uploads-off"`) {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
@@ -893,7 +893,7 @@ func TestUploadsOffBeforeTheBody(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
 	cfg.Files.NoUploads = true
-	if rw := upload(t, NewHandler(cfg), "c@x", "w1", "a.pdf", strings.Repeat("x", 1000)); rw.Code != 403 || !strings.Contains(rw.Body.String(), `"uploads-off"`) {
+	if rw := upload(t, newTestHandler(cfg), "c@x", "w1", "a.pdf", strings.Repeat("x", 1000)); rw.Code != 403 || !strings.Contains(rw.Body.String(), `"uploads-off"`) {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
 }
@@ -902,11 +902,11 @@ func TestSharesOffRefusesShareDownloads(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
 	id, _ := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "wb")
-	if rw := upload(t, NewHandler(cfg), "c@x", "w1", "mine.pdf", "x"); rw.Code != 201 {
+	if rw := upload(t, newTestHandler(cfg), "c@x", "w1", "mine.pdf", "x"); rw.Code != 201 {
 		t.Fatal(rw.Code)
 	}
 	cfg.Files.NoShares = true
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	list := chatDo(h, "c@x", "GET", "/lever/api/files/w1")
 	if !strings.Contains(list.Body.String(), "v.xlsm") || !strings.Contains(list.Body.String(), "mine.pdf") {
 		t.Fatalf("the records stay listed: %s", list.Body)
@@ -938,8 +938,8 @@ func TestExcludedLoginHasNoFiles(t *testing.T) {
 	cfg, _, _ := filesCfg(t, hub)
 	id, _ := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "wb")
 	cfg.Files.Excluded = []string{"C@X"}
-	h := NewHandler(cfg)
-	offBody := chatDo(NewHandler(chatConfig(t, hub)), "c@x", "GET", "/lever/api/files/w1").Body.String()
+	h := newTestHandler(cfg)
+	offBody := chatDo(newTestHandler(chatConfig(t, hub)), "c@x", "GET", "/lever/api/files/w1").Body.String()
 	for _, req := range []struct{ method, path string }{{"GET", "/lever/api/files/w1"}, {"GET", "/lever/api/files/w1/" + id}} {
 		if rw := chatDo(h, "c@x", req.method, req.path); rw.Code != 404 || rw.Body.String() != offBody {
 			t.Fatalf("%s %s = %d %s", req.method, req.path, rw.Code, rw.Body)
@@ -955,7 +955,7 @@ func TestExcludedLoginHasNoFiles(t *testing.T) {
 		t.Fatalf("another login keeps its files: %d", rw.Code)
 	}
 	cfg.Files.Excluded = []string{chatOp}
-	h = NewHandler(cfg)
+	h = newTestHandler(cfg)
 	if rw := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 404 {
 		t.Fatalf("operator download = %d", rw.Code)
 	}
@@ -968,11 +968,11 @@ func TestOperatorCannotDownloadAnExcludedLoginsRecord(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _, _ := filesCfg(t, hub)
 	id, _ := shareRec(t, cfg, "w1", "c@x", "v.xlsm", "wb")
-	if rw := chatDo(NewHandler(cfg), chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 200 {
+	if rw := chatDo(newTestHandler(cfg), chatOp, "GET", "/lever/api/files/w1/"+id); rw.Code != 200 {
 		t.Fatalf("before = %d", rw.Code)
 	}
 	cfg.Files.Excluded = []string{"c@x"}
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	got := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+id)
 	unknown := chatDo(h, chatOp, "GET", "/lever/api/files/w1/"+strings.Repeat("0", 32))
 	if got.Code != 404 || got.Body.String() != unknown.Body.String() {
@@ -1009,7 +1009,7 @@ func (d *deadlineBody) Read(p []byte) (int, error) {
 func TestUploadBodyDeadlineIsATimeout(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, tree, _ := filesCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	ct, full := multipartBody(t, [3]string{"file", "a.pdf", "0123456789"})
 	whole := full.String()
 	head := whole[:strings.Index(whole, "0123")]

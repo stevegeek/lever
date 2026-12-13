@@ -90,7 +90,7 @@ func pushWrite(h http.Handler, login, method, body string, hdr ...string) *httpt
 func TestPushKeyRoute(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, p := pushConfig(t, hub, &fakeSender{}, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, login := range []string{chatOp, "c@x"} {
 		rw := chatDo(h, login, "GET", pushKeyPath)
 		var body map[string]string
@@ -110,7 +110,7 @@ func TestPushKeyRoute(t *testing.T) {
 
 func TestPushOffHasNoRoutesAndNoWorker(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, tc := range []struct {
 		method, path string
 		want         int
@@ -129,7 +129,7 @@ func TestPushSubscribeAndUnsubscribe(t *testing.T) {
 	hub := newPageHub(t)
 	var lines lockedLines
 	cfg, p := pushConfig(t, hub, &fakeSender{}, &lines)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := pushWrite(h, chatOp, "POST", subBody("op1")); rw.Code != 201 {
 		t.Fatalf("subscribe %d %s", rw.Code, rw.Body.String())
 	}
@@ -160,7 +160,7 @@ func TestPushSubscribeAndUnsubscribe(t *testing.T) {
 func TestPushRoutesEndpointMovesBetweenLogins(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, p := pushConfig(t, hub, &fakeSender{}, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	pushWrite(h, chatOp, "POST", subBody("same"))
 	pushWrite(h, "c@x", "POST", subBody("same"))
 	if len(p.store.Subs(chatOp)) != 0 || len(p.store.Subs("c@x")) != 1 {
@@ -176,7 +176,7 @@ func TestPushWritesAreRateLimited(t *testing.T) {
 	cfg, p := pushConfig(t, hub, &fakeSender{}, &lines)
 	now := time.Now()
 	p.now = func() time.Time { return now }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for i := range pushWritesPerMinute {
 		method, body := "POST", subBody("op")
 		if i%2 == 1 {
@@ -207,7 +207,7 @@ func TestPushWritesAreRateLimited(t *testing.T) {
 func TestPushRoutesEndpointTakenWithOtherKeys(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, p := pushConfig(t, hub, &fakeSender{}, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	pushWrite(h, chatOp, "POST", subBody("same"))
 	rw := pushWrite(h, "c@x", "POST", strings.Replace(subBody("same"), testAuth, "AAAAAAAAAAAAAAAAAAAAAA", 1))
 	if rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), `"error":"endpoint-taken"`) {
@@ -221,7 +221,7 @@ func TestPushRoutesEndpointTakenWithOtherKeys(t *testing.T) {
 func TestPushSubscribeRefusals(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, p := pushConfig(t, hub, &fakeSender{}, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	big := `{"endpoint":"https://fcm.googleapis.com/fcm/send/` + strings.Repeat("a", 5000) + `"}`
 	for name, tc := range map[string]struct {
 		method, body string
@@ -264,7 +264,7 @@ func TestPushSubscribeRefusals(t *testing.T) {
 func TestServiceWorkerServedOnlyWithPush(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _ := pushConfig(t, hub, &fakeSender{}, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, login := range []string{chatOp, "c@x"} {
 		rw := chatDo(h, login, "GET", chatSWPath)
 		if rw.Code != 200 || rw.Header().Get("Content-Type") != "text/javascript; charset=utf-8" ||
@@ -293,10 +293,10 @@ func TestChatCSPAllowsTheWorkerFromLeverOnly(t *testing.T) {
 func TestChatPageCSPFollowsPush(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _ := pushConfig(t, hub, &fakeSender{}, nil)
-	if got := chatDo(NewHandler(cfg), chatOp, "GET", chatPagePath).Header().Get("Content-Security-Policy"); !strings.Contains(got, "trusted-types lever-sw") {
+	if got := chatDo(newTestHandler(cfg), chatOp, "GET", chatPagePath).Header().Get("Content-Security-Policy"); !strings.Contains(got, "trusted-types lever-sw") {
 		t.Fatalf("push on: %s", got)
 	}
-	if got := chatDo(NewHandler(chatConfig(t, hub)), chatOp, "GET", chatPagePath).Header().Get("Content-Security-Policy"); got != chatCSPFor(testServeHost, false) ||
+	if got := chatDo(newTestHandler(chatConfig(t, hub)), chatOp, "GET", chatPagePath).Header().Get("Content-Security-Policy"); got != chatCSPFor(testServeHost, false) ||
 		strings.Contains(got, "lever-sw") {
 		t.Fatalf("push off: %s", got)
 	}
@@ -305,7 +305,7 @@ func TestChatPageCSPFollowsPush(t *testing.T) {
 func TestPushKeyRouteIsReadOnly(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _ := pushConfig(t, hub, &fakeSender{}, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, m := range []string{"POST", "DELETE", "PUT"} {
 		rw := chatDo(h, chatOp, m, pushKeyPath, "Origin", "https://"+testServeHost)
 		if rw.Code != http.StatusMethodNotAllowed || rw.Header().Get("Allow") != "GET, HEAD" {
@@ -376,7 +376,7 @@ func (failingBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 func TestPushSubscribeReadErrorIsBadBody(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, p := pushConfig(t, hub, &fakeSender{}, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	req := proxyRequest("POST", pushSubsPath, failingBody{})
 	req.Header.Set("Tailscale-User-Login", chatOp)
 	for k, v := range map[string]string{"Origin": "https://" + testServeHost, "Sec-Fetch-Site": "same-origin", "Content-Type": "application/json"} {

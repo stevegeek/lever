@@ -67,9 +67,10 @@ var actionRules = map[Action]actionRule{
 
 // authorize reports whether login may take act, on agent when one is named.
 // It is the only place a route's tier is decided. A login outside
-// AllowedUsers, an unknown action and an empty login are refused: no route
-// falls back to an unnamed operator. The broker decides again on every route
-// that reaches it.
+// AllowedUsers, a login of neither tier (Operators, Contacts), an unknown
+// action and an empty login are refused: no route falls back to an unnamed
+// or default operator. A contact's listedAgent action needs a named agent of
+// its list. The broker decides again on every route that reaches it.
 func (g *gate) authorize(login string, act Action, agent string) bool {
 	if login == "" || !slices.Contains(g.cfg.AllowedUsers, login) {
 		return false
@@ -85,7 +86,7 @@ func (g *gate) authorize(login string, act Action, agent string) bool {
 		if !rule.contact {
 			return false
 		}
-		return !rule.listedAgent || agent == "" || slices.Contains(g.cfg.Contacts[login], agent)
+		return !rule.listedAgent || agent != "" && slices.Contains(g.cfg.Contacts[login], agent)
 	}
 	return false
 }
@@ -215,6 +216,10 @@ func routeRows() []route {
 		{method: "GET", pattern: "/lever/terminal/{agent}", act: ActTerminal},
 		{method: "POST", pattern: newConvPath, act: ActLifecycle, rule: ruleJSON, manager: true, serve: newConversation},
 		{method: "POST", pattern: newConvStatusPath, act: ActLifecycle, rule: ruleJSON, manager: true, serve: newConversation},
+		// The status of a run the lifecycle and new-conversation rows start
+		// (4.5, 4.6), polled with the run's id: the manager's status route
+		// under its new name.
+		{method: "POST", pattern: "/lever/api/agents/{agent}/status", act: ActLifecycle, rule: ruleJSON},
 
 		// Files, voice, push: stage 1's, each behind its switch.
 		{method: "GET", pattern: "/lever/api/files/{agent}", act: ActFiles, on: filesOn, serve: files, denied: filesDenied},
@@ -222,7 +227,7 @@ func routeRows() []route {
 		{method: "GET", pattern: "/lever/api/files/{agent}/{file}", act: ActFiles, on: filesOn, serve: files, denied: filesDenied},
 		{method: "POST", pattern: voicePath, act: ActVoice, rule: ruleAudio, on: func(g *gate, _ string) bool { return g.voice != nil },
 			serve: func(g *gate, c *call) { g.serveVoice(c.w, c.r, c.line, c.viewer(g)) }},
-		{method: "POST", pattern: speakPath, act: ActVoice, rule: ruleJSON, maxBody: speakBody, on: func(g *gate, _ string) bool { return g.speak != nil },
+		{method: "POST", pattern: speakPath, act: ActVoice, rule: ruleJSON, on: func(g *gate, _ string) bool { return g.speak != nil },
 			serve: func(g *gate, c *call) { g.serveSpeak(c.w, c.r, c.line, c.viewer(g)) }},
 		{method: "GET", pattern: pushKeyPath, act: ActPush, on: pushOn, serve: push(pushKeyPath)},
 		{method: "POST", pattern: pushSubsPath, act: ActPush, rule: ruleJSON, on: pushOn, serve: push(pushSubsPath)},
@@ -271,8 +276,9 @@ func segmentOK(name, v string) bool {
 		return fileIDRE.MatchString(v)
 	case "room":
 		// The room's package checks the id; here it is bounded, and a
-		// character a URL or a log could read two ways is refused.
-		if v == "" || len(v) > maxRoomSegment {
+		// character a URL or a log could read two ways is refused. The
+		// candidates route's word is never a room.
+		if v == "" || len(v) > maxRoomSegment || v == config.ReservedRoomName {
 			return false
 		}
 		for _, c := range []byte(v) {
@@ -351,6 +357,32 @@ func (t *routeTable) match(method, p string, visible func(*route) bool) (row *ro
 	return nil, nil, allow
 }
 
+// rowMatch is a row whose pattern fits a path, with its wildcard values.
+type rowMatch struct {
+	row    *route
+	params map[string]string
+}
+
+// forPath is every row whose pattern fits p, whatever its method or feature.
+func (t *routeTable) forPath(p string) []rowMatch {
+	var out []rowMatch
+	for i := range t.rows {
+		if params, _, ok := matchPattern(t.rows[i].pattern, p); ok {
+			out = append(out, rowMatch{&t.rows[i], params})
+		}
+	}
+	return out
+}
+
+// rowAgent is the agent authorize is told for a row: the manager for a
+// manager row, else the path's {agent}.
+func (g *gate) rowAgent(row *route, params map[string]string) string {
+	if row.manager {
+		return g.cfg.ChatAgent
+	}
+	return params["agent"]
+}
+
 // dispatch answers a request that passed admit.
 func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine, login string) {
 	p := r.URL.Path
@@ -368,9 +400,28 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 		g.answerPlain(w, r, line, DecisionNotFound, http.StatusNotFound, "not found")
 		return
 	}
-	// A row whose feature is off is not there: the path is a 404 whatever
-	// the method, never anyone else's.
+	// A path that is no row is a 404 for everyone.
+	onPath := g.routes.forPath(p)
+	if len(onPath) == 0 {
+		g.answerPlain(w, r, line, DecisionNotFound, http.StatusNotFound, "not found")
+		return
+	}
+	// A row whose feature is off is not there.
 	row, params, allow := g.routes.match(r.Method, p, func(rt *route) bool { return rt.on == nil || rt.on(g, login) })
+	refuse := func() {
+		if row != nil && row.denied != nil {
+			row.denied(g, &call{w: w, r: r, line: line, login: login, params: params})
+			return
+		}
+		line.Reason = "not-allowed"
+		g.answerPlain(w, r, line, DecisionDenyAction, http.StatusForbidden, "not-allowed")
+	}
+	// Who may take the path is decided before its method or its feature: a
+	// login that may take no row of it learns neither.
+	if !slices.ContainsFunc(onPath, func(m rowMatch) bool { return g.authorize(login, m.row.act, g.rowAgent(m.row, m.params)) }) {
+		refuse()
+		return
+	}
 	if row == nil {
 		if len(allow) > 0 {
 			w.Header().Set("Allow", strings.Join(allow, ", "))
@@ -385,17 +436,9 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 		g.answerPlain(w, r, line, DecisionChatUnavailable, http.StatusServiceUnavailable, "the chat page is not configured")
 		return
 	}
-	agent := params["agent"]
-	if row.manager {
-		agent = g.cfg.ChatAgent
-	}
-	if !g.authorize(login, row.act, agent) {
-		if row.denied != nil {
-			row.denied(g, &call{w: w, r: r, line: line, login: login, params: params})
-			return
-		}
-		line.Reason = "not-allowed"
-		g.answerPlain(w, r, line, DecisionDenyAction, http.StatusForbidden, "not-allowed")
+	// Then the row itself: a path's rows can be of different actions.
+	if !g.authorize(login, row.act, g.rowAgent(row, params)) {
+		refuse()
 		return
 	}
 	if status, word := checkWrite(w, r, row, g.cfg.ServeHost); status != 0 {

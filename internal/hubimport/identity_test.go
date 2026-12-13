@@ -10,7 +10,7 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 )
 
-// HubUserEmails must agree with identityFor, so the hub users recorded are
+// config.HubEmailFor must agree with identityFor, so the hub users recorded are
 // the ones the login driver signs in.
 func TestIdentityForUserIDs(t *testing.T) {
 	if got := identityFor("usr_01HZX"); got.Email != "usr_01HZX@"+IDEmailDomain || got.Name != "usr_01HZX" || got.Subject != "lever-remote:usr_01HZX" {
@@ -19,9 +19,11 @@ func TestIdentityForUserIDs(t *testing.T) {
 	if got := identityFor("me@example.com"); got.Email != "me@example.com" {
 		t.Fatalf("identityFor(email) = %+v", got)
 	}
-	got := HubUserEmails([]string{"me@example.com", "usr_01HZX"})
-	if len(got) != 2 || got[0] != "me@example.com" || got[1] != "usr_01HZX@"+IDEmailDomain {
-		t.Fatalf("HubUserEmails = %v", got)
+	// apply binds config.HubEmailFor's emails; sign-in must create the same.
+	for _, l := range []string{"me@example.com", "usr_01HZX", ""} {
+		if got, want := identityFor(l).Email, config.HubEmailFor(l); got != want {
+			t.Fatalf("identityFor(%q).Email = %q, config.HubEmailFor = %q", l, got, want)
+		}
 	}
 }
 

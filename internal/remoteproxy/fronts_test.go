@@ -36,7 +36,7 @@ func frontProbe(t *testing.T, cfg Config, host string, hdr http.Header) int {
 		}
 	}
 	rw := httptest.NewRecorder()
-	NewHandler(cfg).ServeHTTP(rw, req)
+	newTestHandler(cfg).ServeHTTP(rw, req)
 	return rw.Code
 }
 
@@ -72,7 +72,7 @@ func TestIdentityHeaderDecidesAllowedUsers(t *testing.T) {
 func TestDefaultHeaderRefusesCommaJoinedLogin(t *testing.T) {
 	for _, v := range []string{"a@github,b@github", "b@github, a@github"} {
 		var lines []AuditLine
-		h := NewHandler(Config{ServeHost: testServeHost, ChatAgent: "boss",
+		h := newTestHandler(Config{ServeHost: testServeHost, ChatAgent: "boss",
 			AllowedUsers: []string{"a@github", "a@github,b@github", "b@github, a@github"}, Audit: func(l AuditLine) { lines = append(lines, l) }})
 		req := proxyRequest("GET", chatPagePath, nil)
 		req.Header.Set("Tailscale-User-Login", v)
@@ -91,7 +91,7 @@ func TestDefaultHeaderRefusesCommaJoinedLogin(t *testing.T) {
 // page is built for; a client's Tailscale-User-Login beside it counts for
 // nothing.
 func TestIdentityHeaderIsTheLogin(t *testing.T) {
-	h := NewHandler(Config{ServeHost: testServeHost, ChatAgent: "boss",
+	h := newTestHandler(Config{ServeHost: testServeHost, ChatAgent: "boss",
 		IdentityHeader: exeHeader, AllowedUsers: []string{"me@example.com", "someone-else@github"}})
 	req := proxyRequest("GET", chatAgentsPath, nil)
 	req.Header.Set(exeHeader, "me@example.com")

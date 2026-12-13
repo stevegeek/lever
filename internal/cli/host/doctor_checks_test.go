@@ -822,31 +822,20 @@ func TestCheckRemoteNoPIDFile(t *testing.T) {
 	}
 }
 
-func TestCheckRemotePATMissing(t *testing.T) {
+// Nothing in the web path reads remote.pat: the check passes without it, and
+// a world-readable one is the hub tokens row's finding, not this one's.
+func TestCheckRemoteIgnoresThePAT(t *testing.T) {
 	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
-	st := state.ForConfig(t.TempDir())
-	writeRemotePID(t, st, os.Getpid())
-	r := checkRemote(context.Background(), app, st, okProbes, nil)
-	if r.ok {
-		t.Fatal("missing remote.pat must fail")
-	}
-	if !strings.Contains(r.fix, "lever apply") {
-		t.Fatalf("fix should point at lever apply: %q", r.fix)
-	}
-}
-
-// A group/other-accessible remote.pat fails, as for checkCredentialFile.
-func TestCheckRemotePATBadPermissions(t *testing.T) {
-	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
-	st := state.ForConfig(t.TempDir())
-	writeRemotePID(t, st, os.Getpid())
-	writeRemotePAT(t, st, 0o644)
-	r := checkRemote(context.Background(), app, st, okProbes, nil)
-	if r.ok {
-		t.Fatal("a group/other-readable remote.pat must fail")
-	}
-	if strings.Contains(r.detail, "scion_pat_x") {
-		t.Fatalf("detail leaked the PAT value: %q", r.detail)
+	for _, mode := range []os.FileMode{0, 0o644} {
+		st := state.ForConfig(t.TempDir())
+		writeRemotePID(t, st, os.Getpid())
+		if mode != 0 {
+			writeRemotePAT(t, st, mode)
+		}
+		r := checkRemote(context.Background(), app, st, healthyRemoteProbes(), nil)
+		if !r.ok || strings.Contains(r.detail, "PAT") || strings.Contains(r.detail, "scion_pat_x") {
+			t.Fatalf("mode %04o: %+v", mode, r)
+		}
 	}
 }
 
@@ -854,7 +843,6 @@ func TestCheckRemoteHealthz500(t *testing.T) {
 	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
-	writeRemotePAT(t, st, 0o600)
 
 	p := healthyRemoteProbes()
 	p.remoteHealthz = func(healthzProbe) (int, error) { return 500, nil }
@@ -872,22 +860,20 @@ func TestCheckRemoteHealthy(t *testing.T) {
 	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
-	writeRemotePAT(t, st, 0o600)
 
 	r := checkRemote(context.Background(), app, st, healthyRemoteProbes(), nil)
 	if !r.ok {
-		t.Fatalf("pid alive + listening + PAT present + healthz 200 must pass: %+v", r)
+		t.Fatalf("pid alive + listening + chat page 200 must pass: %+v", r)
 	}
 }
 
 // The proxy's allowed_users gate trusts the identity header. Doctor runs
-// host-side, as trusted as the PAT file, so it sends the first allowed user, or
+// host-side, as trusted as the state it reads, so it sends the first allowed user, or
 // a pinned instance would 403 its own check.
 func TestCheckRemoteHealthzProbeUsesFirstAllowedUser(t *testing.T) {
 	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [\"steve@example.com\", \"other@example.com\"]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
-	writeRemotePAT(t, st, 0o600)
 
 	var got healthzProbe
 	p := healthyRemoteProbes()
@@ -914,7 +900,6 @@ func TestCheckRemoteHealthzProbeFollowsIdentityHeaderAndBind(t *testing.T) {
 		"  identity_header: x-exedev-email\n  bind: 10.0.0.5\n  allowed_users: [\"me@example.com\"]\n")
 	st := state.ForConfig(t.TempDir())
 	writeRemotePID(t, st, os.Getpid())
-	writeRemotePAT(t, st, 0o600)
 
 	var got healthzProbe
 	var dialed string

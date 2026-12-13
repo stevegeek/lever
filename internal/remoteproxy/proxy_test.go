@@ -26,6 +26,20 @@ func (s *auditSink) all() []AuditLine {
 	return append([]AuditLine(nil), s.lines...)
 }
 
+// newTestHandler is NewHandler with Operators filled as lever.yaml would
+// fill it, when a test leaves it nil: every login of AllowedUsers that is
+// not a contact. TestTierFailsClosed calls NewHandler itself.
+func newTestHandler(cfg Config) http.Handler {
+	if cfg.Operators == nil {
+		for _, l := range cfg.AllowedUsers {
+			if _, ok := cfg.Contacts[l]; !ok {
+				cfg.Operators = append(cfg.Operators, l)
+			}
+		}
+	}
+	return NewHandler(cfg)
+}
+
 // gateConfig is the least config that serves the chat page to chatOp.
 func gateConfig(serveHost string) Config {
 	return Config{ServeHost: serveHost, AllowedUsers: []string{chatOp}, ChatAgent: "boss"}
@@ -35,7 +49,7 @@ func gateConfig(serveHost string) Config {
 // repeated key in hdr sends every value.
 func gateProbe(t *testing.T, serveHost string, hdr http.Header) int {
 	t.Helper()
-	h := NewHandler(gateConfig(serveHost))
+	h := newTestHandler(gateConfig(serveHost))
 	req := proxyRequest("GET", chatPagePath, nil)
 	req.Header.Set("Tailscale-User-Login", chatOp)
 	for k, vs := range hdr {
@@ -107,7 +121,7 @@ func TestAllowedUsersPinning(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sink := &auditSink{}
-			h := NewHandler(Config{ServeHost: "mac.ts.net", AllowedUsers: tc.allowed, ChatAgent: "boss", Audit: sink.add})
+			h := newTestHandler(Config{ServeHost: "mac.ts.net", AllowedUsers: tc.allowed, ChatAgent: "boss", Audit: sink.add})
 			req := proxyRequest("GET", chatPagePath, nil)
 			if tc.loginHdr != "" {
 				req.Header.Set("Tailscale-User-Login", tc.loginHdr)
@@ -195,7 +209,7 @@ func proxyRequest(method, target string, body io.Reader) *http.Request {
 // the Host check stops a rebound page; its Host is always the attacker's
 // name.
 func TestHostGateRefusesDNSRebinding(t *testing.T) {
-	h := NewHandler(Config{ServeHost: testServeHost, ListenPort: 8445, AllowedUsers: []string{"victim@example.com"}, ChatAgent: "boss"})
+	h := newTestHandler(Config{ServeHost: testServeHost, ListenPort: 8445, AllowedUsers: []string{"victim@example.com"}, ChatAgent: "boss"})
 	for _, tc := range []struct {
 		name, host string
 		want       int
@@ -241,7 +255,7 @@ func TestAuditFieldsAreBoundedOnEveryDecisionPath(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sink := &auditSink{}
-			h := NewHandler(Config{ServeHost: testServeHost, ListenPort: 8445, AllowedUsers: tc.allowed, ChatAgent: "boss", Audit: sink.add})
+			h := newTestHandler(Config{ServeHost: testServeHost, ListenPort: 8445, AllowedUsers: tc.allowed, ChatAgent: "boss", Audit: sink.add})
 			req := httptest.NewRequest(huge, "/"+huge, nil)
 			req.Host = tc.host
 			req.Header.Set("Tailscale-User-Login", huge+"@example.com")
@@ -277,7 +291,7 @@ func TestTheGateDecidesOnTheWholeLoginNotTheAuditCopy(t *testing.T) {
 	twin := prefix + "-impostor@example.com"
 
 	sink := &auditSink{}
-	h := NewHandler(Config{ServeHost: testServeHost, AllowedUsers: []string{allowed}, ChatAgent: "boss", Audit: sink.add})
+	h := newTestHandler(Config{ServeHost: testServeHost, AllowedUsers: []string{allowed}, ChatAgent: "boss", Audit: sink.add})
 
 	req := proxyRequest("GET", chatPagePath, nil)
 	req.Header.Set("Tailscale-User-Login", allowed)
@@ -381,7 +395,7 @@ func TestEntryNavigation(t *testing.T) {
 			cfg := chatConfig(t, nil)
 			cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
 			rw := httptest.NewRecorder()
-			NewHandler(cfg).ServeHTTP(rw, navRequest(tc.method, tc.path, chatOp, tc.hdr...))
+			newTestHandler(cfg).ServeHTTP(rw, navRequest(tc.method, tc.path, chatOp, tc.hdr...))
 			if rw.Code != tc.want {
 				t.Fatalf("status %d, want %d (%s)", rw.Code, tc.want, rw.Body)
 			}
@@ -412,7 +426,7 @@ func TestEntryNavigation(t *testing.T) {
 func TestNoManagerNoPage(t *testing.T) {
 	cfg := chatConfig(t, nil)
 	cfg.ChatAgent = ""
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := chatDo(h, chatOp, "GET", "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
 		t.Fatalf("GET /: %d %q, want 302 to the chat page", rw.Code, rw.Header().Get("Location"))
 	}
@@ -430,7 +444,7 @@ func TestRefusedNavigationIsAPage(t *testing.T) {
 	var lines []AuditLine
 	cfg := chatConfig(t, nil)
 	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, navRequest("GET", "/agents", chatOp))
@@ -503,7 +517,7 @@ func TestRefusedNavigationCarriesNoReason(t *testing.T) {
 	cfg := chatConfig(t, nil)
 	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
 	rw := httptest.NewRecorder()
-	NewHandler(cfg).ServeHTTP(rw, navRequest("GET", "/", "stranger@x"))
+	newTestHandler(cfg).ServeHTTP(rw, navRequest("GET", "/", "stranger@x"))
 	if rw.Code != http.StatusForbidden {
 		t.Fatalf("status %d, want 403", rw.Code)
 	}

@@ -81,10 +81,11 @@ const (
 )
 
 // agentState: anything outside scion's known words is "unknown" (state) or
-// left out (activity).
-func agentState(rec AgentRecord, found, hubDown bool) (string, string) {
+// left out (activity). recordsUnknown: the broker's agent states could not be
+// read, so every state is "unknown".
+func agentState(rec AgentRecord, found, recordsUnknown bool) (string, string) {
 	switch {
-	case hubDown:
+	case recordsUnknown:
 		return "unknown", ""
 	case !found:
 		return "no-record", ""
@@ -128,25 +129,38 @@ func activityWord(a string) string {
 
 // viewerFor: an operator messages the manager, every worker and every live
 // spawned agent; a contact messages its agents: list and sees its see: list.
+// A login of neither tier gets no tier and no agent (admit refuses it first).
 func (g *gate) viewerFor(ctx context.Context, login string) viewer {
 	mgr := g.cfg.ChatAgent
-	if names, ok := g.cfg.Contacts[login]; ok {
+	switch g.tierFor(login) {
+	case config.TierContact:
 		return viewer{login: login, tier: config.TierContact,
-			message: managerFirst(mgr, names), see: managerFirst(mgr, g.cfg.ContactSee[login])}
+			message: managerFirst(mgr, g.cfg.Contacts[login]), see: managerFirst(mgr, g.cfg.ContactSee[login])}
+	case config.TierOperator:
+		msg := append([]string{mgr}, g.cfg.Workers...)
+		for _, a := range g.liveSpawned(ctx) {
+			msg = append(msg, a.Name)
+		}
+		return viewer{login: login, tier: config.TierOperator, message: msg}
 	}
-	msg := append([]string{mgr}, g.cfg.Workers...)
-	for _, a := range g.liveSpawned(ctx) {
-		msg = append(msg, a.Name)
-	}
-	return viewer{login: login, tier: config.TierOperator, message: msg}
+	return viewer{login: login}
 }
 
-// tierFor is viewerFor's tier alone, without the registry read.
+// tierFor is viewerFor's tier alone, without the registry read: contact for
+// a login of Contacts, operator for one of Operators, "" for any other. No
+// login is an operator by default. A login in both lists is a contact, the
+// smaller tier (config refuses it anyway).
 func (g *gate) tierFor(login string) string {
+	if login == "" {
+		return ""
+	}
 	if _, ok := g.cfg.Contacts[login]; ok {
 		return config.TierContact
 	}
-	return config.TierOperator
+	if slices.Contains(g.cfg.Operators, login) {
+		return config.TierOperator
+	}
+	return ""
 }
 
 func managerFirst(mgr string, names []string) []string {
@@ -167,7 +181,7 @@ func (v viewer) mayMessage(name string) bool { return slices.Contains(v.message,
 // buildAgents: the manager first, then message agents in config order, then
 // see agents. fresh is Config.ContactSession. chats is the broker's summary
 // (nil: unknown, so no agent is messageable and no count is shown).
-func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown bool,
+func buildAgents(v viewer, manager string, recs map[string]AgentRecord, recordsUnknown bool,
 	labels map[string]string, fresh func(string) error, chats map[string]ChatAgentSummary) agentsAnswer {
 	ans := agentsAnswer{Login: v.login, Tier: v.tier, Agents: []agentEntry{}}
 	entry := func(name, access string) agentEntry {
@@ -176,7 +190,7 @@ func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown 
 			e.Role = "manager"
 		}
 		rec, found := recs[name]
-		e.State, e.Activity = agentState(rec, found, hubDown)
+		e.State, e.Activity = agentState(rec, found, recordsUnknown)
 		if access == accessSee {
 			e.Activity = ""
 			return e

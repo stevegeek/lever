@@ -48,6 +48,14 @@ var stageRoutes = []string{
 	"POST /lever/api/agents/{agent}/restart",
 	"POST /lever/api/agents/{agent}/stop",
 	"POST /lever/api/agents/{agent}/new-conversation",
+	"POST /lever/api/agents/{agent}/status",
+}
+
+// bigBodyRows are the only rows whose JSON body may exceed defaultWriteBody:
+// a chat post (4.1's second exception, chatPostLimit).
+var bigBodyRows = []string{
+	"POST /lever/api/conversations/{agent}/messages",
+	"POST /lever/api/rooms/{room}/messages",
 }
 
 // TestRouteTable: every row has an action, every action a rule, and every
@@ -109,8 +117,17 @@ func TestRouteTable(t *testing.T) {
 		default:
 			t.Errorf("%s: method %s", key, row.method)
 		}
-		if row.maxBody > chatPostLimit {
-			t.Errorf("%s: body cap %d", key, row.maxBody)
+		switch {
+		case slices.Contains(bigBodyRows, key):
+			if row.maxBody != chatPostLimit {
+				t.Errorf("%s: body cap %d, want %d", key, row.maxBody, chatPostLimit)
+			}
+		case row.maxBody != 0:
+			t.Errorf("%s: body cap %d; only a chat post may exceed %d", key, row.maxBody, defaultWriteBody)
+		}
+		// A contact's listed-agent action is decided on the path's agent.
+		if actionRules[row.act].listedAgent && !strings.Contains(row.pattern, "/{agent}") {
+			t.Errorf("%s: action %q is decided per agent, the row names none", key, row.act)
 		}
 	}
 	for _, r := range stageRoutes {
@@ -125,7 +142,7 @@ func TestRouteTable(t *testing.T) {
 // runs.
 func openGate(t *testing.T, cfg Config) *gate {
 	t.Helper()
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	for i := range g.routes.rows {
 		g.routes.rows[i].on = nil
 	}
@@ -175,17 +192,28 @@ func TestEveryWriteRouteChecksItsWrite(t *testing.T) {
 		if rw := serve(g, noOrigin); rw.Code != http.StatusForbidden || lines.last().Decision != DecisionDenyWrite {
 			t.Errorf("%s with no Origin: %d %s", key, rw.Code, lines.last().Decision)
 		}
-		for _, hdr := range [][2]string{{"Origin", "https://evil.test"}, {"Sec-Fetch-Site", "cross-site"}, {"Origin", "null"}} {
+		// admit refuses these before the table; checkWrite must refuse them
+		// too on its own, so each is asked of it directly.
+		for _, hdr := range [][2]string{{"Origin", "https://evil.test"}, {"Sec-Fetch-Site", "cross-site"}, {"Origin", "null"}, {"Origin", "+two"}} {
 			req := writeRequest(row, chatOp)
-			req.Header.Set(hdr[0], hdr[1])
-			if rw := serve(g, req); rw.Code != http.StatusForbidden {
-				t.Errorf("%s with %s %s: %d", key, hdr[0], hdr[1], rw.Code)
+			if hdr[1] == "+two" {
+				req.Header.Add(hdr[0], "https://"+testServeHost)
+			} else {
+				req.Header.Set(hdr[0], hdr[1])
+			}
+			if rw := serve(g, req); rw.Code != http.StatusForbidden || lines.last().Decision != DecisionDenyOrigin {
+				t.Errorf("%s with %s %s: %d %s, want 403 deny-origin", key, hdr[0], hdr[1], rw.Code, lines.last().Decision)
+			}
+			r := row
+			if status, word := checkWrite(httptest.NewRecorder(), req, &r, testServeHost); status != http.StatusForbidden || word != "origin" {
+				t.Errorf("checkWrite %s with %s %s: %d %q, want 403 origin", key, hdr[0], hdr[1], status, word)
 			}
 		}
-		twoOrigins := writeRequest(row, chatOp)
-		twoOrigins.Header.Add("Origin", "https://"+testServeHost)
-		if rw := serve(g, twoOrigins); rw.Code != http.StatusForbidden {
-			t.Errorf("%s with two Origins: %d", key, rw.Code)
+		sameSite := writeRequest(row, chatOp)
+		sameSite.Header.Set("Sec-Fetch-Site", "same-site")
+		r := row
+		if status, word := checkWrite(httptest.NewRecorder(), sameSite, &r, testServeHost); status != http.StatusForbidden || word != "origin" {
+			t.Errorf("checkWrite %s same-site: %d %q", key, status, word)
 		}
 		if row.rule != ruleJSON {
 			continue
@@ -337,7 +365,7 @@ func TestUnbuiltRoutesAnswer501(t *testing.T) {
 // row answers for an operator and a contact (no 502, no hang).
 func TestEveryRouteAnswersWithNoHub(t *testing.T) {
 	cfg := chatConfig(t, nil)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, row := range newRouteTable().rows {
 		for _, login := range []string{chatOp, "c@x"} {
 			req := writeRequest(row, login)
@@ -359,7 +387,8 @@ func TestRouteMatch(t *testing.T) {
 		allow              []string
 	}{
 		{"GET", "/lever/api/rooms/candidates", "GET /lever/api/rooms/candidates", nil},
-		{"DELETE", "/lever/api/rooms/candidates", "DELETE /lever/api/rooms/{room}", nil},
+		{"DELETE", "/lever/api/rooms/candidates", "", []string{"GET", "HEAD"}},
+		{"POST", "/lever/api/rooms/candidates/read", "", nil},
 		{"HEAD", chatPagePath, "GET " + chatPagePath, nil},
 		{"POST", "/lever/api/agents", "POST /lever/api/agents", nil},
 		{"POST", "/lever/api/agents/w1/stop", "POST /lever/api/agents/{agent}/stop", nil},
@@ -390,7 +419,7 @@ func TestRouteMatch(t *testing.T) {
 
 // TestAuthorize: one function, deny by default.
 func TestAuthorize(t *testing.T) {
-	g := NewHandler(chatConfig(t, nil)).(*gate) // operator op@x; contact c@x agents [w1]
+	g := newTestHandler(chatConfig(t, nil)).(*gate) // operator op@x; contact c@x agents [w1]
 	for _, tc := range []struct {
 		login string
 		act   Action
@@ -411,6 +440,8 @@ func TestAuthorize(t *testing.T) {
 		{"c@x", ActWake, "w2", false},
 		{"c@x", ActFiles, "w3", false},
 		{"c@x", ActFiles, "w1", true},
+		{"c@x", ActFiles, "", false},
+		{"c@x", ActWake, "", false},
 		{"c@x", ActLive, "w1", false},
 		{"c@x", ActInfo, "w1", false},
 		{"c@x", ActTerminal, "w1", false},
@@ -426,7 +457,7 @@ func TestAuthorize(t *testing.T) {
 	// An empty list authorizes nothing.
 	cfg := chatConfig(t, nil)
 	cfg.AllowedUsers = nil
-	g = NewHandler(cfg).(*gate)
+	g = newTestHandler(cfg).(*gate)
 	for _, a := range allActions {
 		if g.authorize(chatOp, a, "") || g.authorize("", a, "") {
 			t.Errorf("empty list authorizes %q", a)
@@ -483,4 +514,71 @@ func (l *lockedLines) last() AuditLine {
 		return AuditLine{}
 	}
 	return all[len(all)-1]
+}
+
+// TestTierFailsClosed: a login of AllowedUsers that is in neither Operators
+// nor Contacts has no tier. It is refused before any route, "/" included,
+// and authorize gives it nothing; no login is an operator by default.
+func TestTierFailsClosed(t *testing.T) {
+	var lines lockedLines
+	cfg := chatConfig(t, nil)
+	cfg.AllowedUsers = append(cfg.AllowedUsers, "lost@x")
+	cfg.Operators = []string{chatOp}
+	cfg.Audit = lines.add
+	g := NewHandler(cfg).(*gate)
+	if got := g.tierFor("lost@x"); got != "" {
+		t.Fatalf("tierFor(lost@x) = %q", got)
+	}
+	if g.tierFor(chatOp) != "operator" || g.tierFor("c@x") != "contact" {
+		t.Fatalf("tiers %q %q", g.tierFor(chatOp), g.tierFor("c@x"))
+	}
+	for _, a := range allActions {
+		if g.authorize("lost@x", a, "w1") {
+			t.Errorf("a login of no tier may take %q", a)
+		}
+	}
+	for _, row := range append([]route{{method: "GET", pattern: "/"}}, g.routes.rows...) {
+		if rw := serve(g, writeRequest(row, "lost@x")); rw.Code != http.StatusForbidden || lines.last().Decision != DecisionDenyUser {
+			t.Errorf("%s %s by a login of no tier: %d %s", row.method, row.pattern, rw.Code, lines.last().Decision)
+		}
+	}
+	// With no Operators at all, the operator's login is refused too.
+	cfg.Operators = nil
+	g = NewHandler(cfg).(*gate)
+	if rw := chatDo(g, chatOp, "GET", chatPagePath); rw.Code != http.StatusForbidden {
+		t.Fatalf("no Operators: %d", rw.Code)
+	}
+	if rw := chatDo(g, "c@x", "GET", chatPagePath); rw.Code != http.StatusOK {
+		t.Fatalf("contact with no Operators: %d", rw.Code)
+	}
+}
+
+// TestAuthorizeBeforeMethodAndFeature: a login that may take no row of a
+// path is refused before the method (405) or a feature that is off (404)
+// tells it anything; an unknown path is still a 404.
+func TestAuthorizeBeforeMethodAndFeature(t *testing.T) {
+	var lines lockedLines
+	cfg := chatConfig(t, nil) // files, voice and push off
+	cfg.Audit = lines.add
+	g := newTestHandler(cfg)
+	for _, tc := range []struct {
+		login, method, path string
+		status              int
+		decision            Decision
+	}{
+		{"c@x", "PUT", "/lever/api/agents/w1/terminal", http.StatusForbidden, DecisionDenyAction},
+		{"c@x", "GET", "/lever/api/agents/w1/stop", http.StatusForbidden, DecisionDenyAction},
+		{"c@x", "GET", "/lever/api/files/w3", http.StatusForbidden, DecisionDenyAction},
+		{"c@x", "GET", "/lever/api/files/w1", http.StatusNotFound, DecisionNotFound},
+		{"c@x", "PUT", "/lever/api/rooms", http.StatusMethodNotAllowed, DecisionDenyWrite},
+		{"c@x", "GET", "/lever/api/nothing", http.StatusNotFound, DecisionNotFound},
+		{chatOp, "PUT", "/lever/api/agents/w1/terminal", http.StatusMethodNotAllowed, DecisionDenyWrite},
+		{chatOp, "GET", "/lever/api/files/w3", http.StatusNotFound, DecisionNotFound},
+		{chatOp, "GET", "/lever/api/nothing", http.StatusNotFound, DecisionNotFound},
+	} {
+		rw := chatDo(g, tc.login, tc.method, tc.path)
+		if rw.Code != tc.status || lines.last().Decision != tc.decision {
+			t.Errorf("%s %s as %s: %d %s, want %d %s", tc.method, tc.path, tc.login, rw.Code, lines.last().Decision, tc.status, tc.decision)
+		}
+	}
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hubauth"
-	"github.com/stevegeek/lever/internal/hubimport"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -53,7 +52,7 @@ func loadRemoteHubLogin(app *config.App, st state.State, clock func() (hubauth.C
 	if !found {
 		return remoteHubLogin{}, fmt.Errorf("remote proxy: no hub identity record (%s); run `lever apply`", st.HubIdentityFile())
 	}
-	emails := hubimport.HubUserEmails(app.Remote.Logins())
+	emails := app.Remote.HubUserEmails()
 	for i, e := range emails {
 		emails[i] = strings.ToLower(e)
 	}

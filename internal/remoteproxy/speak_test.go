@@ -88,11 +88,11 @@ func speakPost(h http.Handler, login string, body []byte, hdr ...string) *httpte
 func TestSpeakRouteAbsentWithoutSpeech(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _ := voiceCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := speakPost(h, chatOp, speakJSON("boss", "m1", "Hello.", "")); rw.Code != http.StatusNotFound {
 		t.Fatalf("no speech = %d", rw.Code)
 	}
-	if rw := speakPost(NewHandler(chatConfig(t, hub)), chatOp, speakJSON("boss", "m1", "Hello.", "")); rw.Code != http.StatusNotFound {
+	if rw := speakPost(newTestHandler(chatConfig(t, hub)), chatOp, speakJSON("boss", "m1", "Hello.", "")); rw.Code != http.StatusNotFound {
 		t.Fatalf("voice off = %d", rw.Code)
 	}
 	if len(hub.reached()) != 0 {
@@ -105,7 +105,7 @@ func TestSpeakSpeaks(t *testing.T) {
 	cfg, rec := speakCfg(t, hub)
 	var lines lockedLines
 	cfg.Audit = lines.add
-	rw := speakPost(NewHandler(cfg), "c@x", speakJSON("w1", "msg-1", " Hello\nthere, secret words. ", "am_adam"))
+	rw := speakPost(newTestHandler(cfg), "c@x", speakJSON("w1", "msg-1", " Hello\nthere, secret words. ", "am_adam"))
 	if rw.Code != http.StatusOK || rw.Body.String() != "RIFF-audio" {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -127,7 +127,7 @@ func TestSpeakSpeaks(t *testing.T) {
 		t.Fatal("the text reached the audit log")
 	}
 	// The default voice, and an agent the contact may only see.
-	if rw := speakPost(NewHandler(cfg), "c@x", speakJSON("w2", "msg-2", "Hi.", "")); rw.Code != http.StatusOK {
+	if rw := speakPost(newTestHandler(cfg), "c@x", speakJSON("w2", "msg-2", "Hi.", "")); rw.Code != http.StatusOK {
 		t.Fatalf("seen agent: %d %s", rw.Code, rw.Body)
 	}
 	if rec.texts[1] != "|Hi." {
@@ -174,9 +174,9 @@ func TestSpeakRefusals(t *testing.T) {
 			cfg.Audit = lines.add
 			var rw *httptest.ResponseRecorder
 			if tc.body == nil {
-				rw = chatDo(NewHandler(cfg), tc.login, "GET", speakPath)
+				rw = chatDo(newTestHandler(cfg), tc.login, "GET", speakPath)
 			} else {
-				rw = speakPost(NewHandler(cfg), tc.login, tc.body, tc.hdr...)
+				rw = speakPost(newTestHandler(cfg), tc.login, tc.body, tc.hdr...)
 			}
 			if rw.Code != tc.status || errorWord(rw) != tc.word {
 				t.Fatalf("%d %s, want %d %s", rw.Code, rw.Body, tc.status, tc.word)
@@ -199,7 +199,7 @@ func TestSpeakRefusals(t *testing.T) {
 func TestSpeakLimits(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, rec := speakCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	g := h.(*gate)
 	now := time.Unix(1_800_000_000, 0)
 	g.speak.now = func() time.Time { return now }
@@ -230,7 +230,7 @@ func TestSpeakLimits(t *testing.T) {
 		t.Fatalf("over the day: %d %s", rw.Code, rw.Body)
 	}
 	cfg2, rec2 := speakCfg(t, hub)
-	h2 := NewHandler(cfg2)
+	h2 := newTestHandler(cfg2)
 	rec2.err = errNotSentTest
 	for range n + 5 {
 		if rw := speakPost(h2, chatOp, speakJSON("boss", "m", text, "")); errorWord(rw) != "unavailable" {
@@ -250,7 +250,7 @@ func TestSpeakSlots(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, rec := speakCfg(t, hub)
 	rec.block = make(chan struct{})
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	g := h.(*gate)
 	var wg sync.WaitGroup
 	codes := make(chan int, 4)
@@ -295,7 +295,7 @@ func TestAgentsAnswerCarriesSpeech(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, rec := speakCfg(t, hub)
 	for login, want := range map[string]bool{chatOp: true, "c@x": true, "nov@x": false} {
-		rw := chatDo(NewHandler(cfg), login, "GET", "/lever/api/agents")
+		rw := chatDo(newTestHandler(cfg), login, "GET", "/lever/api/agents")
 		var ans struct {
 			Speech *speechInfo `json:"speech"`
 		}
@@ -308,12 +308,12 @@ func TestAgentsAnswerCarriesSpeech(t *testing.T) {
 		}
 	}
 	rec.up.Store(false)
-	if rw := chatDo(NewHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"speech"`) || !strings.Contains(rw.Body.String(), `"readAloud":true`) {
+	if rw := chatDo(newTestHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"speech"`) || !strings.Contains(rw.Body.String(), `"readAloud":true`) {
 		t.Fatalf("tool down: %s", rw.Body)
 	}
 	cfg.Voice.ReadAloud = false
 	rec.up.Store(true)
-	if rw := chatDo(NewHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"speech"`) {
+	if rw := chatDo(newTestHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"speech"`) {
 		t.Fatalf("read aloud off: %s", rw.Body)
 	}
 }

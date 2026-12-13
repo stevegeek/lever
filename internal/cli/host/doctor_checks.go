@@ -196,13 +196,12 @@ func remoteHealthzProbe(p healthzProbe) (int, error) {
 }
 
 // checkRemote verifies the remote-access proxy when configured: the process is
-// alive and listening on EffectiveRemotePort, the remote PAT apply mints is not
-// group/other-accessible (a world-readable token is a leak even unsent), and
-// the proxy serves its chat page to allowed_users[0]. The proxy answers it
-// itself, with no hub call.
+// alive and listening on EffectiveRemotePort, and it serves its chat page to
+// allowed_users[0]. The proxy answers it itself, with no hub call and no hub
+// token: nothing in the web path reads remote.pat, so it is not checked here
+// (the hub tokens row still checks the token apply mints until the hub goes).
 //
-// Disabled is a pass: remote access is opt-in. PAT expiry is not checked:
-// lever has no cheap read for it.
+// Disabled is a pass: remote access is opt-in.
 func checkRemote(ctx context.Context, app *config.App, st state.State, p doctorProbes, jr proc.Runner) checkResult {
 	const name = "remote access"
 	if !app.RemoteEnabled() {
@@ -217,13 +216,6 @@ func checkRemote(ctx context.Context, app *config.App, st state.State, p doctorP
 	if !alive.ok {
 		return alive
 	}
-	fi, err := os.Stat(st.RemotePAT())
-	switch {
-	case err != nil:
-		return checkResult{name, false, "remote.pat is missing", applyFix}
-	case fi.Mode().Perm()&0o077 != 0:
-		return checkResult{name, false, fmt.Sprintf("remote.pat has mode %04o (group/other-accessible, want 0600)", fi.Mode().Perm()), "chmod 600 " + st.RemotePAT()}
-	}
 	status, err := p.remoteHealthz(healthzProbe{Addr: addr, Port: port,
 		Header: app.EffectiveRemoteIdentityHeader(), Login: firstOrEmpty(app.Remote.Logins())})
 	if err != nil {
@@ -232,7 +224,7 @@ func checkRemote(ctx context.Context, app *config.App, st state.State, p doctorP
 	if status != http.StatusOK {
 		return checkResult{name, false, fmt.Sprintf("GET %s from the proxy returned %d, want 200", remoteProbePath, status), "inspect " + remoteLog + " and " + stateRel(st, st.RemoteAudit())}
 	}
-	return checkResult{name, true, alive.detail + ", PAT present, chat page OK", ""}
+	return checkResult{name, true, alive.detail + ", chat page OK", ""}
 }
 
 // checkRemoteExposure warns per remote setting that weakens a default

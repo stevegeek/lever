@@ -142,7 +142,7 @@ func chatPost(h http.Handler, login, target, body string, hdr ...string) *httpte
 func TestChatRoutesForwardTheVerifiedLogin(t *testing.T) {
 	for _, login := range []string{chatOp, "c@x"} {
 		fc := newFakeChat()
-		h := NewHandler(chatAPIConfig(t, newPageHub(t), fc))
+		h := newTestHandler(chatAPIConfig(t, newPageHub(t), fc))
 		spoof := []string{"X-Lever-Login", "evil@x", "X-Forwarded-User", "evil@x", "Cookie", "login=evil@x"}
 		rw := chatDo(h, login, "GET", "/lever/api/conversations/w1/messages?login=evil@x&reader=evil@x&before=m9&limit=5", spoof...)
 		if rw.Code != http.StatusOK {
@@ -182,7 +182,7 @@ func TestChatBackendRefusalIsThePagesRefusal(t *testing.T) {
 		fc := newFakeChat()
 		no := &ChatError{Status: http.StatusForbidden, Word: "secret broker text"}
 		fc.sendErr, fc.histErr, fc.readErr = no, no, no
-		h := NewHandler(chatAPIConfig(t, newPageHub(t), fc))
+		h := newTestHandler(chatAPIConfig(t, newPageHub(t), fc))
 		for _, rw := range []*httptest.ResponseRecorder{
 			chatDo(h, login, "GET", "/lever/api/conversations/w3/messages"),
 			chatPost(h, login, "/lever/api/conversations/w3/messages", `{"text":"hi","key":"k1"}`),
@@ -228,7 +228,7 @@ func TestChatContactPostNeedsAFreshSession(t *testing.T) {
 	fc := newFakeChat()
 	cfg := chatAPIConfig(t, newPageHub(t), fc)
 	cfg.ContactSession = func(agent string) error { return errors.New("started before the skill changed") }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	rw := chatPost(h, "c@x", "/lever/api/conversations/w1/messages", `{"text":"hi","key":"k1"}`)
 	if rw.Code != http.StatusConflict || errorWord(rw) != "not-fresh" || strings.Contains(rw.Body.String(), "skill") {
 		t.Fatalf("contact post: %d %s", rw.Code, rw.Body)
@@ -240,7 +240,7 @@ func TestChatContactPostNeedsAFreshSession(t *testing.T) {
 		t.Fatalf("operator post: %d", rw.Code)
 	}
 	cfg.ContactSession = nil
-	h = NewHandler(cfg)
+	h = newTestHandler(cfg)
 	if rw := chatPost(h, "c@x", "/lever/api/conversations/w1/messages", `{"text":"hi","key":"k2"}`); rw.Code != http.StatusConflict {
 		t.Fatalf("no session check: %d, want 409", rw.Code)
 	}
@@ -249,7 +249,7 @@ func TestChatContactPostNeedsAFreshSession(t *testing.T) {
 // 201 for a new post and 200 for a replay, both with the message.
 func TestChatPostCreatedAndReplay(t *testing.T) {
 	fc := newFakeChat()
-	h := NewHandler(chatAPIConfig(t, newPageHub(t), fc))
+	h := newTestHandler(chatAPIConfig(t, newPageHub(t), fc))
 	for _, replay := range []bool{false, true} {
 		fc.replay = replay
 		rw := chatPost(h, chatOp, "/lever/api/conversations/w1/messages", `{"text":"hello","key":"k1"}`)
@@ -269,7 +269,7 @@ func TestChatPostCreatedAndReplay(t *testing.T) {
 
 func TestChatPostRefusals(t *testing.T) {
 	fc := newFakeChat()
-	h := NewHandler(chatAPIConfig(t, newPageHub(t), fc))
+	h := newTestHandler(chatAPIConfig(t, newPageHub(t), fc))
 	path := "/lever/api/conversations/w1/messages"
 	for _, c := range []struct {
 		name, body string
@@ -317,7 +317,7 @@ func TestChatPostRefusals(t *testing.T) {
 func TestChatHistoryAnswer(t *testing.T) {
 	fc := newFakeChat()
 	fc.page = ChatPage{Messages: []ChatMessage{{ID: "m1", Dir: "out", Text: "hello", Time: t0}}, More: true, Unread: []string{"m1"}}
-	h := NewHandler(chatAPIConfig(t, newPageHub(t), fc))
+	h := newTestHandler(chatAPIConfig(t, newPageHub(t), fc))
 	rw := chatDo(h, chatOp, "GET", "/lever/api/conversations/w1/messages")
 	var page map[string]json.RawMessage
 	if rw.Code != http.StatusOK || json.Unmarshal(rw.Body.Bytes(), &page) != nil {
@@ -334,7 +334,7 @@ func TestChatHistoryAnswer(t *testing.T) {
 
 // Without a backend every chat route answers 503.
 func TestChatRoutesWithoutABackend(t *testing.T) {
-	h := NewHandler(chatConfig(t, newPageHub(t)))
+	h := newTestHandler(chatConfig(t, newPageHub(t)))
 	for _, rw := range []*httptest.ResponseRecorder{
 		chatDo(h, chatOp, "GET", "/lever/api/conversations/w1/messages"),
 		chatPost(h, chatOp, "/lever/api/conversations/w1/messages", `{"text":"hi","key":"k1"}`),
@@ -351,7 +351,7 @@ func TestChatRoutesWithoutABackend(t *testing.T) {
 // method; a hub chat route, a hub event stream and the hub console are 404s
 // answered by the proxy itself.
 func TestHubRoutesAre404(t *testing.T) {
-	h := NewHandler(chatAPIConfig(t, nil, newFakeChat()))
+	h := newTestHandler(chatAPIConfig(t, nil, newFakeChat()))
 	paths := []string{
 		"/api/v1/chat/conversations/dm:agent:x:user:y/messages", "/api/v1/chat/dms", "/api/v1/messages",
 		"/api/v1/agents/a1/message", "/api/v1/agents/a1/pty", "/api/v1/conduit", "/api/v1/auth/tokens",
@@ -423,7 +423,7 @@ func startChatEvents(t *testing.T) *chatEventsEnv {
 	e := &chatEventsEnv{fc: newFakeChat(), rev: &revocation{}}
 	cfg := chatAPIConfig(t, newPageHub(t), e.fc)
 	cfg.LoginCurrent = e.rev.current
-	e.g = NewHandler(cfg).(*gate)
+	e.g = newTestHandler(cfg).(*gate)
 	e.g.revokeEvery = 20 * time.Millisecond
 	e.g.events.backoffMin, e.g.events.backoffMax = 10*time.Millisecond, 20*time.Millisecond
 	e.srv = httptest.NewServer(e.g)

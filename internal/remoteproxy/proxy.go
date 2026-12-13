@@ -72,9 +72,11 @@ type Config struct {
 	// (chatapi.go). Nil answers every chat route 503: an instance whose state
 	// directory is inside the tree has no web chat.
 	Chat ChatBackend
+	// Operators are the operator-tier logins of AllowedUsers.
+	Operators []string
 	// Contacts maps each contact-tier login to the agents it may chat with.
-	// A login of AllowedUsers not in the map is an operator; a login in
-	// neither is refused before any route.
+	// A login in neither Operators nor Contacts is refused before any route:
+	// no login is an operator by default.
 	Contacts map[string][]string
 	// ContactSession reports why a contact may not post to the agent now, or
 	// nil: the session must have started fresh with the current lever skill,
@@ -107,10 +109,12 @@ type Config struct {
 	Wake func(ctx context.Context, login, worker string) error
 	// NewConversation backs the manager's conversation up and starts it again
 	// in a fresh session, for an operator login (newconv.go); force interrupts
-	// a turn. It returns the backup's id, "" when the home held no
-	// conversation. A refusal that changed nothing is ErrConversationBusy or
-	// ErrConversationLocked. Nil answers 503 and the page offers no action.
-	NewConversation func(ctx context.Context, force bool) (backup string, err error)
+	// a turn. It decides the login's tier again from lever.yaml and refuses
+	// any but an operator with ErrConversationNotAllowed. It returns the
+	// backup's id, "" when the home held no conversation. A refusal that
+	// changed nothing is ErrConversationBusy, ErrConversationLocked or
+	// ErrConversationNotAllowed. Nil answers 503 and the page offers no action.
+	NewConversation func(ctx context.Context, login string, force bool) (backup string, err error)
 	// Files turns on the chat page's file exchange (files.go). Nil: every
 	// /lever/api/files/ path is a 404.
 	Files *FilesConfig
@@ -156,7 +160,8 @@ const (
 	DecisionChatUnavailable Decision = "chat-unavailable"
 )
 
-// AuditLine is emitted once per request. It never carries the session value.
+// AuditLine is emitted once per request. It never carries message text,
+// audio or a credential.
 type AuditLine struct {
 	Time time.Time `json:"time"`
 	// TSLogin is the identity header's value. The name and JSON key are kept
@@ -213,7 +218,7 @@ func secFetchSiteAllowed(v string) bool {
 // redirect), with no Origin header and Sec-Fetch-Mode navigate /
 // Sec-Fetch-Dest document. Entry pages change nothing on GET and forbid
 // framing, and the page's later requests meet the strict rule.
-func entryNavigation(r *http.Request, site string, chatPage bool) bool {
+func entryNavigation(r *http.Request, site string) bool {
 	switch strings.ToLower(site) {
 	case "cross-site", "same-site":
 	default:
@@ -221,7 +226,7 @@ func entryNavigation(r *http.Request, site string, chatPage bool) bool {
 	}
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 		len(r.Header.Values("Origin")) == 0 &&
-		topLevelNavigation(r) && entryPage(r.URL.Path, chatPage)
+		topLevelNavigation(r) && entryPage(r.URL.Path)
 }
 
 func topLevelNavigation(r *http.Request) bool {
@@ -232,14 +237,8 @@ func topLevelNavigation(r *http.Request) bool {
 
 // entryPage: "/", the chat page and its stable agent links (/lever/go/).
 // p is the decoded path.
-func entryPage(p string, chatPage bool) bool {
-	if p == "/" {
-		return true
-	}
-	if !chatPage {
-		return false
-	}
-	if p == chatPagePath {
+func entryPage(p string) bool {
+	if p == "/" || p == chatPagePath {
 		return true
 	}
 	name, _, under := goTarget(p)
@@ -292,7 +291,7 @@ func NewHandler(cfg Config) http.Handler {
 // equal to https://<serveHost>; at most one Sec-Fetch-Site, same-origin or
 // none unless entryNavigation admits it. A request with neither header
 // passes; hostAllowed covers that case.
-func checkOrigin(r *http.Request, serveHost string, chatPage bool) (Decision, string) {
+func checkOrigin(r *http.Request, serveHost string) (Decision, string) {
 	if origins := r.Header.Values("Origin"); len(origins) > 0 {
 		if len(origins) > 1 {
 			return DecisionDenyOrigin, "multiple Origin headers refused"
@@ -305,7 +304,7 @@ func checkOrigin(r *http.Request, serveHost string, chatPage bool) (Decision, st
 		if len(sfs) > 1 {
 			return DecisionDenyOrigin, "multiple Sec-Fetch-Site headers refused"
 		}
-		if !secFetchSiteAllowed(sfs[0]) && !entryNavigation(r, sfs[0], chatPage) {
+		if !secFetchSiteAllowed(sfs[0]) && !entryNavigation(r, sfs[0]) {
 			return DecisionDenyOrigin, "cross-site request refused"
 		}
 	}
@@ -420,7 +419,7 @@ func (g *gate) admit(w http.ResponseWriter, r *http.Request, line *AuditLine, lo
 		return false
 	}
 
-	if decision, msg := checkOrigin(r, cfg.ServeHost, true); decision != "" {
+	if decision, msg := checkOrigin(r, cfg.ServeHost); decision != "" {
 		if topLevelNavigation(r) {
 			g.denyNavigation(w, r, line, http.StatusForbidden, decision, msg)
 		} else {
@@ -452,8 +451,9 @@ func (g *gate) checkIdentity(r *http.Request, login string) string {
 		return "multiple " + hdr + " headers refused"
 	case strings.Contains(login, ","):
 		return "a comma-joined " + hdr + " value refused"
-	case login == "" || !slices.Contains(g.cfg.AllowedUsers, login):
-		// An empty list holds no login, so it refuses everyone.
+	case login == "" || !slices.Contains(g.cfg.AllowedUsers, login) || g.tierFor(login) == "":
+		// An empty list holds no login, so it refuses everyone; a login of
+		// neither tier is refused too.
 		return "identity not allowed"
 	}
 	return ""

@@ -33,7 +33,7 @@ var unsafePathSpellings = []string{
 }
 
 func TestUnsafePathRefusedForEveryTier(t *testing.T) {
-	h := NewHandler(chatConfig(t, nil))
+	h := newTestHandler(chatConfig(t, nil))
 	for _, login := range []string{"c@x", chatOp} {
 		for _, p := range unsafePathSpellings {
 			for _, m := range []string{http.MethodGet, http.MethodPost} {
@@ -49,7 +49,7 @@ func TestUnsafePathRefusedForEveryTier(t *testing.T) {
 // A path unsafePath leaves alone goes on to the route table: a page route
 // is answered, anything else is the table's own 404.
 func TestSafePathsStillPass(t *testing.T) {
-	h := NewHandler(chatConfig(t, nil))
+	h := newTestHandler(chatConfig(t, nil))
 	for p, want := range map[string]int{
 		chatPagePath:             http.StatusOK,
 		"/lever/chat.js":         http.StatusOK,
@@ -73,7 +73,7 @@ func TestUnsafePathAuditDecision(t *testing.T) {
 	var lines []AuditLine
 	cfg := chatConfig(t, nil)
 	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, proxyRequest(http.MethodGet, "/assets/%2e%2e/api/v1/agents", nil))
 	if rw.Code != http.StatusBadRequest {

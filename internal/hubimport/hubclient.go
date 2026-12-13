@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 )
 
@@ -69,47 +68,4 @@ func hubWhoAmI(hub Hub) func(ctx context.Context, cookie string) (string, error)
 		}
 		return me.ID, nil
 	}
-}
-
-// HubDoer is a hubapi.Doer over the route to the hub with the remote PAT,
-// the controller's read-only token: it sends GET only, so even a wider token
-// could not act through it.
-type HubDoer struct {
-	Target      *url.URL
-	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
-	Token       func() (string, error)
-	client      *http.Client
-	once        sync.Once
-}
-
-func (d *HubDoer) Do(ctx context.Context, method, p string) (int, []byte, error) {
-	if method != http.MethodGet {
-		return 0, nil, fmt.Errorf("hubimport: the remote PAT is sent with GET only, not %s", method)
-	}
-	d.once.Do(func() {
-		d.client = &http.Client{Timeout: 15 * time.Second}
-		if d.DialContext != nil {
-			d.client.Transport = jailTransport(d.DialContext)
-		}
-	})
-	u, err := d.Target.Parse(p)
-	if err != nil {
-		return 0, nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	tok, err := d.Token()
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	return resp.StatusCode, b, err
 }

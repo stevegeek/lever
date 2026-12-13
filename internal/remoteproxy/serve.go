@@ -158,11 +158,14 @@ const (
 // deadline is then reset to ReadTimeout's zero) and IdleTimeout. Never add
 // WriteTimeout, which would kill the event and push streams, or
 // ReadTimeout, which would turn the header deadline into a whole-request one.
+// DisableGeneralOptionsHandler: "OPTIONS *" goes to the gate like every
+// other request, which refuses it, instead of net/http's 200.
 func newServer(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           h,
-		ReadHeaderTimeout: serverReadHeaderTimeout,
-		IdleTimeout:       serverIdleTimeout,
+		Handler:                      h,
+		ReadHeaderTimeout:            serverReadHeaderTimeout,
+		IdleTimeout:                  serverIdleTimeout,
+		DisableGeneralOptionsHandler: true,
 	}
 }
 

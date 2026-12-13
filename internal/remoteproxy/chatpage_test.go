@@ -98,7 +98,7 @@ func chatDo(h http.Handler, login, method, target string, hdr ...string) *httpte
 
 func TestChatPageServesItsFiles(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for path, ctype := range map[string]string{
 		"/lever/chat":                  "text/html; charset=utf-8",
 		"/lever/chat.css":              "text/css; charset=utf-8",
@@ -192,7 +192,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 
 func TestChatPageRootRedirect(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, target := range []string{"/", "/?returnTo=//evil.test", "/?x=https://evil.test/lever/chat"} {
 		for _, method := range []string{"GET", "HEAD"} {
 			rw := chatDo(h, chatOp, method, target)
@@ -219,7 +219,7 @@ func TestChatPageRootRedirect(t *testing.T) {
 
 func TestChatPageOwnsItsPrefix(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, p := range []string{"/lever", "/lever/", "/lever/nope", "/lever/chat/", "/lever/chat.html", "/lever/chatui/chat.js",
 		"/lever/api/", "/lever/api/chat", "/lever/api/chat/x", "/lever/api/agents/", "/lever/api/agents/w1", "/lever/api/agentsx", "/lever/chatcore.test.mjs", "/lever/chat.test.mjs", "/lever/chatcss.test.mjs",
 		"/lever/fakebrowser.mjs", "/lever/package.json"} {
@@ -251,7 +251,7 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 
 func TestChatPageStaysBehindTheGate(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for name, hdr := range map[string][]string{
 		"unknown login":      {"Tailscale-User-Login", "stranger@x"},
 		"cross origin":       {"Origin", "https://evil.test"},
@@ -288,7 +288,7 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 	var mu sync.Mutex
 	var lines []AuditLine
 	cfg.Audit = func(l AuditLine) { mu.Lock(); lines = append(lines, l); mu.Unlock() }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, c := range []struct {
 		method, path string
 		status       int
@@ -492,7 +492,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 
 func TestChatManifest(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	rw := chatDo(h, chatOp, "GET", chatManifestPath)
 	if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != "application/manifest+json" {
 		t.Fatalf("%d %q, want 200 application/manifest+json", rw.Code, rw.Header().Get("Content-Type"))
@@ -563,7 +563,7 @@ func TestChatPageForContacts(t *testing.T) {
 	var lines []AuditLine
 	cfg := chatConfig(t, nil)
 	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, m := range []string{"GET", "HEAD"} {
 		if rw := chatDo(h, "c@x", m, "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
 			t.Errorf("%s / as a contact: %d %q, want 302 %s", m, rw.Code, rw.Header().Get("Location"), chatPagePath)
@@ -600,7 +600,7 @@ func TestChatPageForContacts(t *testing.T) {
 
 func TestContactManifestIsGeneric(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	c := chatDo(h, "c@x", "GET", chatManifestPath)
 	o := chatDo(h, chatOp, "GET", chatManifestPath)
 	if strings.Contains(c.Body.String(), "boss") || !strings.Contains(o.Body.String(), "boss") {

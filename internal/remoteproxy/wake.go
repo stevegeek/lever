@@ -35,7 +35,10 @@ type WakeError struct {
 	Status int
 	// Reason is the broker's X-Lever-Reason on a refusal (broker.Reason*).
 	Reason string
-	Err    error
+	// Changed is the broker's X-Lever-Changed: the refusal came after the
+	// call changed the agent, so its rate-limit slots are spent.
+	Changed bool
+	Err     error
 }
 
 func (e *WakeError) Error() string {

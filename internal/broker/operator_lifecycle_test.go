@@ -1,11 +1,14 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,7 +220,7 @@ func TestPageStart(t *testing.T) {
 	}
 
 	b, rt, _, _, _ = sessionsBroker(t, agentrt.PhaseRunning, nil)
-	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusConflict || r.reason != ReasonNotAsleep || !untouched(rt) {
+	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusConflict || r.reason != ReasonAlreadyRunning || !untouched(rt) {
 		t.Fatalf("running: %+v", r)
 	}
 }
@@ -360,5 +363,196 @@ func TestWebSessionNameSkipsTheActiveSession(t *testing.T) {
 	}
 	if name, err := b.webSessionName("worker"); err != nil || name != "web-20261213-150405-2" {
 		t.Fatalf("%q %v", name, err)
+	}
+}
+
+// flipRuntime changes the worker's phase right after the first List: the
+// page's Start reads the phase outside the worker's lock, and the agent
+// moves before the verb it picked takes the lock.
+type flipRuntime struct {
+	phaseRuntime
+	once       sync.Once
+	to, status string
+}
+
+func (f *flipRuntime) List(ctx context.Context, project string) ([]agentrt.Agent, error) {
+	agents, err := f.phaseRuntime.List(ctx, project)
+	f.once.Do(func() { f.set(f.to, f.status) })
+	return agents, err
+}
+
+// pageCallRaw is pageCall with the whole answer.
+func pageCallRaw(t *testing.T, b *Broker, verb, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return callOperator(t, b, http.MethodPost, pagePaths[verb], body)
+}
+
+// The page's Start picks its verb from a phase read outside the lock, and
+// the verb reads it again under the lock: a stopped worker that started
+// meanwhile is not switched, and a suspended one that was stopped meanwhile
+// is not resumed (which would start a fresh session with nothing saved).
+// Both answer 409 phase-changed, change nothing and post no line.
+func TestPageStartPhaseChangedMeanwhile(t *testing.T) {
+	for _, tc := range []struct{ name, from, to, status string }{
+		{"stopped, then running", agentrt.PhaseStopped, agentrt.PhaseRunning, "Up 1 second"},
+		{"suspended, then stopped", agentrt.PhaseSuspended, agentrt.PhaseStopped, stoppedDown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, rt, home, store, _ := sessionsBroker(t, tc.from, nil)
+			home.transcript = "{\"conv\":\"kept\"}\n"
+			b.runtime = &flipRuntime{phaseRuntime: rt, to: tc.to, status: tc.status}
+			f := chatOf(t, b)
+			n := countSessions(b)
+			r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`)
+			if r.code != http.StatusConflict || r.reason != ReasonPhaseChanged {
+				t.Fatalf("%+v", r)
+			}
+			if !untouched(rt) || home.captures != 0 || home.replaces != 0 || n[0] != 0 {
+				t.Fatalf("changed: suspend %v stop %v resume %v captures %d", rt.suspend, rt.stopped, rt.resumed, home.captures)
+			}
+			if list, _ := store.List("worker"); slices.ContainsFunc(list, func(i workersession.Info) bool { return !i.Active }) {
+				t.Fatalf("a session was stored: %+v", list)
+			}
+			if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+				t.Fatalf("a system line for a refused start: %+v", msgs)
+			}
+		})
+	}
+}
+
+// A Start that finds the worker already running under the lock answers
+// already-running and posts no system line: nothing was started.
+func TestPageStartAlreadyRunningUnderTheLock(t *testing.T) {
+	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseSuspended, nil)
+	b.runtime = &flipRuntime{phaseRuntime: rt, to: agentrt.PhaseRunning, status: "Up 1 second"}
+	f := chatOf(t, b)
+	if r := pageCall(t, b, PageStart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusConflict || r.reason != ReasonAlreadyRunning || !untouched(rt) {
+		t.Fatalf("%+v", r)
+	}
+	if msgs := f.all(t, b.roomID(rooms.DM("worker", "c@x"))); len(msgs) != 0 {
+		t.Fatalf("a system line for a start that did nothing: %+v", msgs)
+	}
+	// The host's own start keeps its no-op.
+	if r := pageCall(t, b, PageStart, `{"worker":"worker"}`); r.code != http.StatusOK || !untouched(rt) {
+		t.Fatalf("host start: %+v", r)
+	}
+}
+
+// Restart asks admission before the suspend: a cap that refuses leaves the
+// worker running, untouched, and the refusal is not marked changed.
+func TestPageRestartAdmitsBeforeTheSuspend(t *testing.T) {
+	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
+	b.maxRunningWorkers = 1
+	rt.mu.Lock()
+	rt.agents[testInstanceProject] = []agentrt.Agent{
+		{Slug: "worker", Phase: agentrt.PhaseRunning, ContainerStatus: "Up 1 minute"},
+		{Slug: "other", Phase: agentrt.PhaseRunning, ContainerStatus: "Up 1 minute"},
+	}
+	rt.mu.Unlock()
+	rec := pageCallRaw(t, b, PageRestart, `{"worker":"worker","login":"op@x"}`)
+	if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonWorkerCap || !untouched(rt) {
+		t.Fatalf("%d %s suspend %v", rec.Code, rec.Header().Get(ReasonHeader), rt.suspend)
+	}
+	if rec.Header().Get(ChangedHeader) != "" {
+		t.Fatal("a refusal before the suspend is marked changed")
+	}
+}
+
+// A refusal after the verb changed the agent is marked: the switch whose
+// session cannot be saved after the suspend, and the restart whose worker is
+// revoked meanwhile. One before any change is not.
+func TestPageRefusalAfterAChangeIsMarked(t *testing.T) {
+	b, rt, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, func() (int, int64, time.Duration) { return 500, 16, time.Hour })
+	home.transcript = strings.Repeat("{\"conv\":\"big\"}\n", 100)
+	rec := pageCallRaw(t, b, PageNewConversation, `{"worker":"worker","login":"op@x"}`)
+	if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonSessionTooLarge || rec.Header().Get(ChangedHeader) != "true" || len(rt.suspend) != 1 {
+		t.Fatalf("after the suspend: %d %s %q suspend %v", rec.Code, rec.Header().Get(ReasonHeader), rec.Header().Get(ChangedHeader), rt.suspend)
+	}
+
+	b, rt, _, _, _ = sessionsBroker(t, agentrt.PhaseSuspended, nil)
+	rec = pageCallRaw(t, b, PageRestart, `{"worker":"worker","login":"op@x"}`)
+	if rec.Code != http.StatusConflict || rec.Header().Get(ChangedHeader) != "" || !untouched(rt) {
+		t.Fatalf("before any change: %d %q", rec.Code, rec.Header().Get(ChangedHeader))
+	}
+}
+
+// Every audit line of a page call names the login, the switch's own lines
+// included; a failed call ends with a line that has the verb and the
+// result word.
+func TestPageVerbAuditNamesTheLogin(t *testing.T) {
+	b, _, home, _, audit := sessionsBroker(t, agentrt.PhaseRunning, nil)
+	home.transcript = "{\"conv\":\"old\"}\n"
+	audit.Reset()
+	if r := pageCall(t, b, PageNewConversation, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusOK {
+		t.Fatalf("%+v", r)
+	}
+	lines := strings.Split(strings.TrimSpace(audit.String()), "\n")
+	switchLines := 0
+	for _, l := range lines {
+		if !strings.Contains(l, "op=worker") {
+			continue
+		}
+		if !strings.Contains(l, "caller=remote:op@x") {
+			t.Errorf("a line without the login: %s", l)
+		}
+		if strings.Contains(l, "session switch") {
+			switchLines++
+		}
+	}
+	if switchLines == 0 {
+		t.Fatalf("no line from the switch: %s", audit)
+	}
+
+	b, _, _, _, audit = sessionsBroker(t, agentrt.PhaseSuspended, nil)
+	audit.Reset()
+	if r := pageCall(t, b, PageRestart, `{"worker":"worker","login":"op@x"}`); r.code != http.StatusConflict {
+		t.Fatalf("%+v", r)
+	}
+	if !strings.Contains(audit.String(), `detail="page restart worker: not-running"`) || !strings.Contains(audit.String(), "caller=remote:op@x decision=deny") {
+		t.Fatalf("no closing line for the refused call: %s", audit)
+	}
+}
+
+// Info: the manager's model and folder come from the config, a known model
+// gives its context window and an unknown one none, and the crashes lever
+// logged for the record are counted.
+func TestOperatorAgentsInfoWindowRestartsManager(t *testing.T) {
+	b, rt, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
+	rt.mu.Lock()
+	rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: "running", ContainerStatus: "Up 1 minute"}}
+	rt.mu.Unlock()
+	b.managerModel = "claude-opus-5[1m]"
+	get := func(agent string) (AgentInfo, string) {
+		rec := callOperator(t, b, http.MethodGet, PathOperatorAgentsInfo+"?login=op@x&agent="+agent, "")
+		var info AgentInfo
+		_ = json.Unmarshal(rec.Body.Bytes(), &info)
+		return info, rec.Body.String()
+	}
+	info, body := get("appname")
+	if info.Model != "claude-opus-5[1m]" || info.Folder != "." || !info.FolderWritable || info.ContextWindow == nil || *info.ContextWindow != 1_000_000 {
+		t.Fatalf("manager: %s", body)
+	}
+	if info, body := get("worker"); info.Restarts != nil || strings.Contains(body, "restarts") {
+		t.Fatalf("restarts with no event log: %s", body)
+	}
+	b.activity = newFakeActivity("worker")
+	b.events = newEventLog(t.TempDir())
+	for _, e := range []AgentEvent{
+		{AgentID: "rec-worker", Agent: "worker", Status: EventError, Source: EventSourceLever, Message: "exited 1"},
+		{AgentID: "rec-worker", Agent: "worker", Status: EventError, Source: EventSourceTool, Message: "said so"},
+		{AgentID: "rec-worker", Agent: "worker", Status: EventError, Source: EventSourceLever, Message: "exited 137"},
+		{AgentID: "rec-old", Agent: "worker", Status: EventError, Source: EventSourceLever, Message: "an older record"},
+		{AgentID: "rec-worker", Agent: "worker", Status: EventIdle, Source: EventSourceTool},
+	} {
+		b.logAgentEvent(e)
+	}
+	if info, body := get("worker"); info.Restarts == nil || *info.Restarts != 2 {
+		t.Fatalf("restarts: %s", body)
+	}
+	for model, want := range map[string]int64{"opus": 200_000, "claude-sonnet-4-5": 200_000, "haiku": 200_000, "sonnet[1m]": 1_000_000, "": 0, "gpt-9": 0, "claude-unknown-1": 0} {
+		got := contextWindow(model)
+		if want == 0 && got != nil || want != 0 && (got == nil || *got != want) {
+			t.Errorf("%q: %v", model, got)
+		}
 	}
 }

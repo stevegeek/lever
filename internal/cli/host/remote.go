@@ -533,8 +533,9 @@ func remoteWake(app *config.App, st state.State) func(ctx context.Context, login
 // reasonRecorder keeps the broker's refusal reason header of the answer it
 // carries.
 type reasonRecorder struct {
-	base   http.RoundTripper
-	reason string
+	base    http.RoundTripper
+	reason  string
+	changed bool // the broker's X-Lever-Changed
 }
 
 func (r *reasonRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -545,6 +546,7 @@ func (r *reasonRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := base.RoundTrip(req)
 	if resp != nil {
 		r.reason = resp.Header.Get(broker.ReasonHeader)
+		r.changed = resp.Header.Get(broker.ChangedHeader) == "true"
 	}
 	return resp, err
 }

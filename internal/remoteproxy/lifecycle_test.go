@@ -50,8 +50,12 @@ func (v *verbRec) got() []string {
 	return slices.Clone(v.calls)
 }
 
+// chatOp2 is a second operator.
+const chatOp2 = "op2@x"
+
 func lifeConfig(t *testing.T, v *verbRec, recs map[string]AgentRecord) Config {
 	cfg := chatConfig(t, newPageHub(t)) // boss manager; w1..w3; contact c@x (w1)
+	cfg.AllowedUsers = append(cfg.AllowedUsers, chatOp2)
 	if recs != nil {
 		cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) { return recs, nil }
 	}
@@ -160,7 +164,7 @@ func TestLifecycleStateRefusals(t *testing.T) {
 	}
 	// force lets the manager's turn be interrupted, and says so.
 	recs["boss"] = AgentRecord{Phase: "running", Activity: "working"}
-	if r := lifePost(h, chatOp, "boss", VerbRestart, `{"force":true}`); r.code != http.StatusAccepted {
+	if r := lifePost(h, chatOp, "boss", VerbRestart, `{"force":true}`); !done(r) {
 		t.Fatalf("forced restart: %+v", r)
 	}
 	if got := v.got(); !slices.Equal(got, []string{chatOp + " manager restart force"}) {
@@ -179,10 +183,21 @@ func TestLifecycleRunsAndStatus(t *testing.T) {
 	cfg.Audit = lines.add
 	g := newTestHandler(cfg).(*gate)
 	g.newConvWaitFor = 2 * time.Second
+	// A run that ends within the wait answers its outcome.
+	if r := lifePost(g, chatOp, "w2", VerbSuspend, ""); !done(r) {
+		t.Fatalf("done within the wait: %+v", r)
+	}
+	v.mu.Lock()
+	v.calls = nil
+	v.mu.Unlock()
+	g.newConvWaitFor = 10 * time.Millisecond
 	for _, tc := range []struct{ agent, verb string }{
 		{"w1", VerbRestart}, {"w3", VerbStart}, {"boss", VerbStart},
 	} {
+		v.block = make(chan struct{})
 		r := lifePost(g, chatOp, tc.agent, tc.verb, "")
+		close(v.block)
+		waitIdle(t, g, tc.agent)
 		var ans map[string]string
 		if r.code != http.StatusAccepted || json.Unmarshal([]byte(r.body), &ans) != nil || ans["state"] != "starting" || len(ans["id"]) != 32 {
 			t.Fatalf("%s %s: %+v", tc.agent, tc.verb, r)
@@ -231,6 +246,28 @@ func TestLifecycleRunsAndStatus(t *testing.T) {
 	if r := lifePost(g, chatOp, "boss", VerbStart, ""); r.code != http.StatusConflict || r.body != `{"error":"config-changed"}` {
 		t.Fatalf("config changed: %+v", r)
 	}
+	// A restart that suspended the manager and failed to start it says so.
+	v6 := &verbRec{err: ErrManagerSuspendedStartFailed}
+	recs["boss"] = AgentRecord{Phase: "running"}
+	g = newTestHandler(lifeConfig(t, v6, recs)).(*gate)
+	if r := lifePost(g, chatOp, "boss", VerbRestart, ""); r.code != http.StatusBadGateway || r.body != `{"error":"suspended-start-failed"}` {
+		t.Fatalf("suspended, start failed: %+v", r)
+	}
+	if r := lifePost(g, chatOp, "boss", VerbRestart, ""); r.code != http.StatusTooManyRequests {
+		t.Fatalf("suspended, start failed gave its slot back: %+v", r)
+	}
+}
+
+// waitIdle waits until agent's run has ended.
+func waitIdle(t *testing.T, g *gate, agent string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for g.ops.of(agent).busy() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s's run did not end", agent)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // One run at a time for each agent: a second press while one runs answers
@@ -256,6 +293,9 @@ func TestLifecycleOneRunAtATime(t *testing.T) {
 	}
 }
 
+// done is the answer of a run that finished within the wait.
+func done(r *httpResult) bool { return r.code == http.StatusOK && r.body == `{"state":"ok"}` }
+
 // The limits: one call for each agent every 5 seconds, 30 an hour for each
 // login, 6 new conversations an hour for each agent. A refusal that changed
 // nothing gives its slots back; one after a change does not.
@@ -265,20 +305,43 @@ func TestLifecycleLimits(t *testing.T) {
 	v := &verbRec{}
 	g := newTestHandler(lifeConfig(t, v, nil)).(*gate)
 	g.lifeAgent.now, g.lifeLogin.now, g.newConvs.now = clock, clock, clock
-	if r := lifePost(g, chatOp, "w1", VerbSuspend, ""); r.code != http.StatusAccepted {
+	if r := lifePost(g, chatOp, "w1", VerbSuspend, ""); !done(r) {
 		t.Fatalf("%+v", r)
 	}
 	if r := lifePost(g, chatOp, "w1", VerbStop, ""); r.code != http.StatusTooManyRequests || r.hdr.Get("Retry-After") != "5" {
 		t.Fatalf("within 5 s: %+v", r)
 	}
 	now = now.Add(5 * time.Second)
-	if r := lifePost(g, chatOp, "w1", VerbStop, ""); r.code != http.StatusAccepted {
+	if r := lifePost(g, chatOp, "w1", VerbStop, ""); !done(r) {
 		t.Fatalf("after 5 s: %+v", r)
 	}
+
+	// 30 an hour for the login: the clock moves 2 s a call across three
+	// agents, so each agent's 5 s always passes; every call runs, and the
+	// 31st is refused.
+	now = now.Add(time.Hour)
+	agents := []string{"w1", "w2", "w3"}
+	for i := range 30 {
+		now = now.Add(2 * time.Second)
+		if r := lifePost(g, chatOp, agents[i%3], VerbSuspend, ""); !done(r) {
+			t.Fatalf("call %d: %+v", i+1, r)
+		}
+	}
+	now = now.Add(2 * time.Second)
+	if r := lifePost(g, chatOp, agents[30%3], VerbSuspend, ""); r.code != http.StatusTooManyRequests {
+		t.Fatalf("31st: %+v", r)
+	}
+	// Another login has its own 30.
+	now = now.Add(5 * time.Second)
+	if r := lifePost(g, chatOp2, "w1", VerbSuspend, ""); !done(r) {
+		t.Fatalf("other login: %+v", r)
+	}
+
 	// Six new conversations an hour for an agent.
+	now = now.Add(time.Hour)
 	for i := range 6 {
 		now = now.Add(6 * time.Second)
-		if r := lifePost(g, chatOp, "w2", VerbNewConversation, ""); r.code != http.StatusAccepted {
+		if r := lifePost(g, chatOp, "w2", VerbNewConversation, ""); !done(r) {
 			t.Fatalf("new conversation %d: %+v", i, r)
 		}
 	}
@@ -286,28 +349,31 @@ func TestLifecycleLimits(t *testing.T) {
 	if r := lifePost(g, chatOp, "w2", VerbNewConversation, ""); r.code != http.StatusTooManyRequests {
 		t.Fatalf("seventh: %+v", r)
 	}
-	// 30 an hour for the login: 2 + 6 spent, and the seventh gave its back.
-	for i := range 22 {
-		if r := lifePost(g, chatOp, []string{"w1", "w2", "w3"}[i%3], VerbSuspend, ""); r.code != http.StatusAccepted {
-			now = now.Add(6 * time.Second)
-			if r := lifePost(g, chatOp, []string{"w1", "w2", "w3"}[i%3], VerbSuspend, ""); r.code != http.StatusAccepted {
-				t.Fatalf("call %d: %+v", i, r)
-			}
-		}
-	}
-	now = now.Add(6 * time.Second)
-	if r := lifePost(g, chatOp, "w3", VerbSuspend, ""); r.code != http.StatusTooManyRequests {
-		t.Fatalf("31st: %+v", r)
-	}
 	now = now.Add(time.Hour)
 
 	// A broker refusal before it acted gives the slots back.
-	v.err = &WakeError{Status: http.StatusConflict, Reason: "not-running", Err: errors.New("x")}
-	if r := lifePost(g, chatOp, "w1", VerbRestart, ""); r.code != http.StatusConflict {
-		t.Fatalf("refused: %+v", r)
+	for _, reason := range []string{"not-running", "phase-changed", "already-running"} {
+		v.err = &WakeError{Status: http.StatusConflict, Reason: reason, Err: errors.New("x")}
+		for i := range 2 {
+			if r := lifePost(g, chatOp, "w1", VerbRestart, ""); r.code != http.StatusConflict {
+				t.Fatalf("%s %d: %+v (the slot was spent)", reason, i, r)
+			}
+		}
 	}
-	if r := lifePost(g, chatOp, "w1", VerbRestart, ""); r.code != http.StatusConflict {
-		t.Fatalf("refused again at once: %+v (the slot was spent)", r)
+	// A refusal the broker marks changed keeps them, whatever its reason,
+	// and so does a cap refusal (it may follow a suspend).
+	for _, we := range []*WakeError{
+		{Status: http.StatusForbidden, Reason: "revoked", Changed: true, Err: errors.New("x")},
+		{Status: http.StatusConflict, Reason: "worker-cap", Err: errors.New("x")},
+	} {
+		v.err = we
+		now = now.Add(5 * time.Second)
+		if r := lifePost(g, chatOp, "w1", VerbRestart, ""); r.code == http.StatusTooManyRequests {
+			t.Fatalf("%+v: %+v", we, r)
+		}
+		if r := lifePost(g, chatOp, "w1", VerbRestart, ""); r.code != http.StatusTooManyRequests {
+			t.Fatalf("%+v gave its slot back: %+v", we, r)
+		}
 	}
 	// A failure after the broker acted keeps it.
 	v.err = &WakeError{Status: http.StatusBadGateway, Err: errors.New("x")}
@@ -360,7 +426,7 @@ func TestLifecycleStartOnStoppedCountsAsNewConversation(t *testing.T) {
 	g.lifeAgent.now, g.lifeLogin.now, g.newConvs.now = clock, clock, clock
 	for i := range 6 {
 		now = now.Add(6 * time.Second)
-		if r := lifePost(g, chatOp, "w1", VerbStart, ""); r.code != http.StatusAccepted {
+		if r := lifePost(g, chatOp, "w1", VerbStart, ""); !done(r) {
 			t.Fatalf("start %d: %+v", i, r)
 		}
 	}
@@ -375,5 +441,33 @@ func TestLifecycleStartOnStoppedCountsAsNewConversation(t *testing.T) {
 	}
 	if r := lifePost(g, chatOp, "w2", VerbNewConversation, ""); r.code != http.StatusTooManyRequests {
 		t.Fatalf("a refusal after a suspend gave its slot back: %+v", r)
+	}
+}
+
+// The info answer is cached for each agent for 5 seconds: the broker is
+// asked once in that time, whoever asks; the tier is checked every time.
+func TestLifecycleInfoCached(t *testing.T) {
+	cfg := lifeConfig(t, &verbRec{}, nil)
+	asked := 0
+	cfg.AgentInfo = func(_ context.Context, login, agent string) (AgentInfo, error) {
+		asked++
+		return AgentInfo{Name: agent, Role: "worker", State: "running", Rooms: []string{"r"}}, nil
+	}
+	g := newTestHandler(cfg).(*gate)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	g.infos.now = func() time.Time { return now }
+	get := func(login, agent string) int { return chatDo(g, login, "GET", "/lever/api/agents/"+agent+"/info").Code }
+	if get(chatOp, "w1") != http.StatusOK || get(chatOp2, "w1") != http.StatusOK || asked != 1 {
+		t.Fatalf("asked %d", asked)
+	}
+	if get("c@x", "w1") != http.StatusForbidden {
+		t.Fatal("a contact read the cached info")
+	}
+	if get(chatOp, "w2") != http.StatusOK || asked != 2 {
+		t.Fatalf("another agent: asked %d", asked)
+	}
+	now = now.Add(infoFor)
+	if get(chatOp, "w1") != http.StatusOK || asked != 3 {
+		t.Fatalf("after 5 s: asked %d", asked)
 	}
 }

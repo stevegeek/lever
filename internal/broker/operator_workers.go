@@ -184,7 +184,7 @@ func (b *Broker) handleOperatorWorkerStart(w http.ResponseWriter, r *http.Reques
 	if !b.runtimeReady(w) {
 		return
 	}
-	b.startWorker(r.Context(), w, spec, req.Task, true, operatorActor)
+	b.startWorker(r.Context(), w, spec, req.Task, true, operatorActor, nil)
 }
 
 // handleOperatorWorkerRecycle is `lever worker recycle NAME`: the manager's

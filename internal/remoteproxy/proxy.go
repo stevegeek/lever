@@ -354,6 +354,8 @@ type gate struct {
 	// The lifecycle limits and runs (lifecycle.go).
 	lifeAgent, lifeLogin, newConvs slidingLimiter
 	ops                            opTable
+	// infos caches each agent's info answer (infoCache).
+	infos infoCache
 	// newConvWaitFor overrides newConvAnswerWait (tests).
 	newConvWaitFor time.Duration
 	spawnedList    spawnedCache

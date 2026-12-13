@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -805,7 +806,7 @@ func (b *Broker) handleWorkerStart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	b.startWorker(r.Context(), w, spec, req.Task, false, b.manager)
+	b.startWorker(r.Context(), w, spec, req.Task, false, b.manager, nil)
 }
 
 // startWorker is the start verb after its caller is authorized: the manager's
@@ -813,7 +814,13 @@ func (b *Broker) handleWorkerStart(w http.ResponseWriter, r *http.Request) {
 // worker is a no-op, an existing record is resumed, and a worker with no
 // record is started fresh with task. configTask lets a fresh start with no
 // task take the worker's task_file; only the operator's verbs set it.
-func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec WorkerSpec, task string, configTask bool, actor string) {
+//
+// onlyIf, when set, is the page's guard (pageStart): the phase the page read
+// outside the lock picked this verb, and a phase read under the lock that
+// onlyIf refuses answers 409 phase-changed with nothing changed. A guarded
+// start also answers a running worker 409 already-running instead of the
+// no-op, so the page writes no system line for a start that did nothing.
+func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec WorkerSpec, task string, configTask bool, actor string, onlyIf func(phase string) bool) {
 	// scion inlines the task into a tmux command capped at 16 KiB, so a
 	// longer one fails the container with a generic error: refuse it by name,
 	// whatever the phase. A flag-shaped task is refused too (the start argv
@@ -839,7 +846,13 @@ func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec Wo
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
+	if !b.phaseStill(w, actor, "start "+spec.Name, phase, onlyIf) {
+		return
+	}
 	switch {
+	case phase == agentrt.PhaseRunning && onlyIf != nil:
+		b.audit("worker", actor, "deny", "start "+spec.Name+": already running")
+		refusePhase(w, ReasonAlreadyRunning, phase, "worker "+spec.Name+" is already running; nothing was changed", http.StatusConflict)
 	case phase == agentrt.PhaseRunning:
 		// Already running: a no-op. A new task is ignored; a running worker's
 		// task is fixed too.
@@ -854,6 +867,17 @@ func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec Wo
 	default:
 		b.startFreshWorker(ctx, w, spec, task, configTask, actor)
 	}
+}
+
+// phaseStill applies a page's guard (onlyIf) to the phase read under the
+// worker's lock: false, with a 409 phase-changed written, when it refuses.
+func (b *Broker) phaseStill(w http.ResponseWriter, actor, verb, phase string, onlyIf func(string) bool) bool {
+	if onlyIf == nil || onlyIf(phase) {
+		return true
+	}
+	b.audit("worker", actor, "deny", verb+": the phase changed to "+cmp.Or(phase, "none")+" before the lock")
+	refusePhase(w, ReasonPhaseChanged, phase, "the agent's phase changed meanwhile; nothing was changed. Look again and retry", http.StatusConflict)
+	return false
 }
 
 // taskOK refuses a task no worker may start with (agentrt.CheckTask).
@@ -986,6 +1010,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 			commit = b.beginSession(spec.Name)
 		}
 	}
+	markChanged(w)
 	err := resume(ctx, spec.Name, b.instanceProject)
 	if err != nil {
 		b.audit("worker", actor, "error", "resume "+spec.Name+" (phase "+phase+"): "+err.Error())

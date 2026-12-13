@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -63,14 +64,20 @@ var (
 	ErrManagerNoRecord = errors.New("the manager has no record")
 	// ErrManagerNotRunning: the run found the manager not running.
 	ErrManagerNotRunning = errors.New("the manager is not running")
+	// ErrManagerSuspendedStartFailed: a restart suspended the manager and
+	// its start failed. Not a refusal: the suspend changed it.
+	ErrManagerSuspendedStartFailed = errors.New("the manager was suspended; its start failed")
 )
 
 // beforeChange are the broker's refusal reasons given before it changed
 // anything; a refusal with another reason may come after a suspend (a
-// session that cannot be saved), so it keeps its slots.
+// session that cannot be saved), so it keeps its slots. A refusal the broker
+// marks changed (WakeError.Changed: a revoke or a lost record after the
+// suspend) keeps them whatever its reason.
 var beforeChange = map[string]bool{
 	"bad-request": true, "not-a-worker": true, "revoked": true, "not-running": true, "not-asleep": true,
-	"no-record": true, "sessions-off": true, "session-limit": true, "bad-session": true, "worker-cap": true,
+	"no-record": true, "sessions-off": true, "session-limit": true, "bad-session": true,
+	"phase-changed": true, "already-running": true,
 }
 
 const (
@@ -80,28 +87,34 @@ const (
 	lifeLoginHour = 30
 	// newConvHour: new conversations an hour for each agent.
 	newConvHour = 6
-	// lifeBudget bounds a worker's verb, which outlives the request (a
-	// session switch has 15 minutes of its own in the broker).
-	lifeBudget = 16 * time.Minute
 )
+
+// LifeBudget bounds a verb's run, which outlives the request: a worker's
+// session switch has 15 minutes of its own in the broker, and a manager
+// run waits up to 3 minutes for the lifecycle lock and then has 20 of its
+// own (cli/host tests it against both).
+const LifeBudget = 25 * time.Minute
 
 // AgentInfo is the info modal's answer (plan 4.7): the broker's view of
 // one agent, and the instance's network posture. The fields are the
 // broker's (broker.AgentInfo) by their JSON names; only these pass.
 type AgentInfo struct {
-	Name           string    `json:"name"`
-	Role           string    `json:"role"`
-	Template       string    `json:"template,omitempty"`
-	StartedBy      string    `json:"started_by,omitempty"`
-	Created        time.Time `json:"created,omitzero"`
-	State          string    `json:"state"`
-	Activity       string    `json:"activity,omitempty"`
-	ActivitySince  time.Time `json:"activity_since,omitzero"`
-	Doing          string    `json:"doing,omitempty"`
-	Model          string    `json:"model,omitempty"`
-	ContextTokens  *int64    `json:"context_tokens,omitempty"`
+	Name          string    `json:"name"`
+	Role          string    `json:"role"`
+	Template      string    `json:"template,omitempty"`
+	StartedBy     string    `json:"started_by,omitempty"`
+	Created       time.Time `json:"created,omitzero"`
+	State         string    `json:"state"`
+	Activity      string    `json:"activity,omitempty"`
+	ActivitySince time.Time `json:"activity_since,omitzero"`
+	Doing         string    `json:"doing,omitempty"`
+	Model         string    `json:"model,omitempty"`
+	ContextTokens *int64    `json:"context_tokens,omitempty"`
+	ContextWindow *int64    `json:"context_window,omitempty"`
+	// TodayTokens is tokens today: lever counts tokens, never money.
 	TodayTokens    *int64    `json:"today_tokens,omitempty"`
 	UpSince        time.Time `json:"up_since,omitzero"`
+	Restarts       *int      `json:"restarts,omitempty"`
 	Rooms          []string  `json:"rooms"`
 	Folder         string    `json:"folder,omitempty"`
 	FolderWritable bool      `json:"folder_writable,omitempty"`
@@ -271,7 +284,7 @@ func (g *gate) serveLifecycle(w http.ResponseWriter, r *http.Request, line *Audi
 	}
 	done := make(chan error, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), lifeBudget)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), LifeBudget)
 		defer cancel()
 		backup, err := run(ctx)
 		word, reason := "", ""
@@ -298,6 +311,11 @@ func (g *gate) serveLifecycle(w http.ResponseWriter, r *http.Request, line *Audi
 			refuse(status, word, extra)
 			return
 		}
+		// Done within the wait: the outcome itself, as the status route
+		// would answer it.
+		ans, _ := op.status(id)
+		g.answerWakeJSON(w, r, line, ok, http.StatusOK, ans)
+		return
 	case <-timer.C:
 		go g.auditLateLifecycle(*line, verb, done)
 	}
@@ -400,14 +418,15 @@ func (g *gate) takeLifeSlots(login, agent, verb string) (giveBack func(), wait t
 }
 
 // changedNothing: a refusal before anything changed, which gives its slots
-// back: lever's own, and the broker's 4xx with a reason of beforeChange.
+// back: lever's own, and the broker's 4xx with a reason of beforeChange
+// that the broker did not mark changed.
 func changedNothing(err error) bool {
 	if errors.Is(err, ErrConversationBusy) || errors.Is(err, ErrConversationLocked) || errors.Is(err, ErrConversationNotAllowed) ||
 		errors.Is(err, ErrConfigChanged) || errors.Is(err, ErrManagerNoRecord) || errors.Is(err, ErrManagerNotRunning) {
 		return true
 	}
 	var we *WakeError
-	return errors.As(err, &we) && we.Status >= 400 && we.Status < 500 && beforeChange[we.Reason]
+	return errors.As(err, &we) && we.Status >= 400 && we.Status < 500 && beforeChange[we.Reason] && !we.Changed
 }
 
 // lifeFailure maps a run's error to the page's status, word, and the
@@ -420,6 +439,8 @@ func lifeFailure(err error) (int, string, string) {
 		return http.StatusConflict, "no-record", ""
 	case errors.Is(err, ErrManagerNotRunning):
 		return http.StatusConflict, "not-running", ""
+	case errors.Is(err, ErrManagerSuspendedStartFailed):
+		return http.StatusBadGateway, "suspended-start-failed", ""
 	}
 	var we *WakeError
 	if errors.As(err, &we) && we.Status != 0 {
@@ -483,6 +504,62 @@ func (g *gate) serveLifecycleStatus(w http.ResponseWriter, r *http.Request, line
 	g.answerWakeJSON(w, r, line, decision, http.StatusOK, ans)
 }
 
+// infoFor is how long an agent's info answer is served from the cache: a
+// page that opens the modal again, or many pages, ask the broker (which
+// reads the runtime, the event log and the usage ledger) once in that time.
+// The answer is the same for every operator; the tier is checked before
+// the cache is read.
+const infoFor = 5 * time.Second
+
+// infoCache holds the latest info answer of each agent.
+type infoCache struct {
+	mu  sync.Mutex
+	m   map[string]infoEntry
+	now func() time.Time // nil: time.Now (tests set it)
+}
+
+type infoEntry struct {
+	at   time.Time
+	info AgentInfo
+}
+
+func (c *infoCache) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *infoCache) get(agent string) (AgentInfo, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[agent]
+	if !ok || c.clock().Sub(e.at) >= infoFor {
+		return AgentInfo{}, false
+	}
+	info := e.info
+	info.Rooms = slices.Clone(e.info.Rooms)
+	return info, true
+}
+
+func (c *infoCache) put(agent string, info AgentInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.clock()
+	if c.m == nil {
+		c.m = map[string]infoEntry{}
+	}
+	// Only fresh entries are kept: the map stays as small as the agents
+	// asked about in the last few seconds.
+	for k, e := range c.m {
+		if now.Sub(e.at) >= infoFor {
+			delete(c.m, k)
+		}
+	}
+	info.Rooms = slices.Clone(info.Rooms)
+	c.m[agent] = infoEntry{at: now, info: info}
+}
+
 // serveInfo answers the info modal for an operator.
 func (g *gate) serveInfo(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, agent string) {
 	refuse := func(status int, word string) {
@@ -497,7 +574,14 @@ func (g *gate) serveInfo(w http.ResponseWriter, r *http.Request, line *AuditLine
 		refuse(http.StatusServiceUnavailable, "unavailable")
 		return
 	}
-	info, err := g.cfg.AgentInfo(r.Context(), v.login, agent)
+	info, cached := g.infos.get(agent)
+	var err error
+	if !cached {
+		info, err = g.cfg.AgentInfo(r.Context(), v.login, agent)
+		if err == nil {
+			g.infos.put(agent, info)
+		}
+	}
 	if err != nil {
 		var we *WakeError
 		if errors.As(err, &we) && we.Status == http.StatusForbidden {

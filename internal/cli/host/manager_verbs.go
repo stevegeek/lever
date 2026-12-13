@@ -36,6 +36,9 @@ const (
 	// exitManagerNoRecord: Start found no manager record; `lever up` makes
 	// one.
 	exitManagerNoRecord = 14
+	// exitManagerSuspendedStartFailed: a restart suspended the manager and
+	// its start failed: the manager is suspended, its conversation kept.
+	exitManagerSuspendedStartFailed = 15
 )
 
 var (
@@ -44,13 +47,19 @@ var (
 )
 
 // configApplied reports whether app, as loaded from lever.yaml now, is the
-// config the last bring-up that ran the whole plan converged on. A button
-// must not be a way to apply half of an edited config: ManagerKeep reshapes
-// the manager from the config on disk. No record, or one lever cannot read,
-// is not applied.
+// config the last bring-up that ran the whole plan converged on, with this
+// lever binary. A button must not be a way to apply half of an edited
+// config, or to bring up a new binary's shape of the manager: ManagerKeep
+// reshapes it from the config on disk. No record, one lever cannot read, or
+// one with no digest is not applied.
 func configApplied(app *config.App, st state.State) bool {
 	l, err := st.LoadLifecycle()
-	return err == nil && l.LastConverge != nil && l.LastConverge.Config == convergeDigest(app)
+	if err != nil || l.LastConverge == nil {
+		return false
+	}
+	last := l.LastConverge
+	digest := convergeDigest(app)
+	return digest != "" && last.Config == digest && last.Version == cli.VersionString()
 }
 
 // managerVerbs are the hidden command's verbs.
@@ -192,8 +201,11 @@ func managerVerb(ctx context.Context, app *config.App, d apply.Deps, verb string
 		if _, err := ensureManager(ctx, app, d, apply.ManagerRequest{Intent: apply.ManagerPark, Subject: subject, UnderLock: running}); err != nil {
 			return err
 		}
-		_, err := ensureManager(ctx, app, d, apply.ManagerRequest{Intent: apply.ManagerKeep, Subject: subject})
-		return err
+		if _, err := ensureManager(ctx, app, d, apply.ManagerRequest{Intent: apply.ManagerKeep, Subject: subject}); err != nil {
+			// The suspend held: the page says so, not a bare failure.
+			return cli.WithExitCode(fmt.Errorf("the manager was suspended and did not start again (its conversation is kept; the page's Start or `lever up` starts it): %w", err), exitManagerSuspendedStartFailed)
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown manager verb %q", verb)
 }
@@ -246,8 +258,11 @@ func detachedExit(what string, code int, st state.State) error {
 		return remoteproxy.ErrManagerNoRecord
 	case exitConversationNotRunning:
 		return remoteproxy.ErrManagerNotRunning
+	case exitManagerSuspendedStartFailed:
+		return remoteproxy.ErrManagerSuspendedStartFailed
 	}
-	return fmt.Errorf("%s exited %d (see %s)", what, code, filepath.Join(st.BringupLogDir(), conversationNewLog))
+	// Every run the page starts writes to the one log, whatever its verb.
+	return fmt.Errorf("%s exited %d (see %s, the log of the chat page's runs)", what, code, filepath.Join(st.BringupLogDir(), conversationNewLog))
 }
 
 // startManagerRun is a seam: tests must not start a real `lever` process.
@@ -281,7 +296,7 @@ func remoteAgentVerb(app *config.App, st state.State) func(ctx context.Context, 
 		c := *client
 		c.Transport = rec
 		if err := httpjson.Post(ctx, &c, udsURL+path, broker.PageVerbRequest{Worker: agent, Login: login}, nil); err != nil {
-			return &remoteproxy.WakeError{Status: httpjson.Status(err), Reason: rec.reason, Err: err}
+			return &remoteproxy.WakeError{Status: httpjson.Status(err), Reason: rec.reason, Changed: rec.changed, Err: err}
 		}
 		return nil
 	}

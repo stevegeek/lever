@@ -17,7 +17,10 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// conversationNewLog collects the output of the runs lever starts itself.
+// conversationNewLog collects the output of the runs lever starts itself:
+// the chat page's new conversation and manager buttons, and the daily
+// reset. The name is the first of them; the errors that point at it say it
+// holds them all.
 const conversationNewLog = "conversation-new.log"
 
 // remoteNewConversation backs the chat page's new conversation: `lever

@@ -104,7 +104,7 @@ func TestNewConversationOperatorOnly(t *testing.T) {
 	}
 	// None of that spent the minute's change.
 	rw := newConvPost(h, chatOp, "")
-	if rw.Code != http.StatusAccepted || newConvID(t, rw) == "" {
+	if rw.Code != http.StatusOK || strings.TrimSpace(rw.Body.String()) != `{"state":"ok"}` {
 		t.Fatalf("operator: %d %s", rw.Code, rw.Body)
 	}
 	if !slices.Equal(n.got(), []bool{false}) {
@@ -289,7 +289,7 @@ func TestNewConversationBusyAndState(t *testing.T) {
 	if rw := newConvPost(h, chatOp, ""); rw.Code != http.StatusConflict || strings.TrimSpace(rw.Body.String()) != `{"error":"busy"}` {
 		t.Fatalf("busy: %d %s", rw.Code, rw.Body)
 	}
-	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusAccepted {
+	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusOK {
 		t.Fatalf("forced: %d %s", rw.Code, rw.Body)
 	}
 	if !slices.Equal(n.got(), []bool{true}) {
@@ -321,7 +321,7 @@ func TestNewConversationBusyAndState(t *testing.T) {
 		t.Fatalf("lever busy: %d", rw.Code)
 	}
 	n.err = nil
-	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusAccepted {
+	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusOK {
 		t.Fatalf("forced after lever's busy: %d", rw.Code)
 	}
 
@@ -333,7 +333,7 @@ func TestNewConversationBusyAndState(t *testing.T) {
 	} {
 		n := &newConvRec{err: err}
 		rw := newConvPost(newTestHandler(newConvConfig(t, hub, n, "")), chatOp, "")
-		if rw.Code == http.StatusAccepted || !strings.Contains(rw.Body.String(), `"`+want+`"`) || strings.Contains(rw.Body.String(), "secret") {
+		if rw.Code == http.StatusOK || !strings.Contains(rw.Body.String(), `"`+want+`"`) || strings.Contains(rw.Body.String(), "secret") {
 			t.Errorf("%v: %d %s", err, rw.Code, rw.Body)
 		}
 	}

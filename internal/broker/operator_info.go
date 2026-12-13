@@ -36,16 +36,29 @@ type AgentInfo struct {
 	// ContextTokens is the input of the agent's last complete request today
 	// (input, cache reads and cache writes), from the usage ledger.
 	ContextTokens *int64 `json:"context_tokens,omitempty"`
-	// TodayTokens is every token the agent's requests used since local
-	// midnight, from the usage ledger.
+	// ContextWindow is the model's context window in tokens, from a small
+	// table of the model ids lever knows (contextWindows); left out for any
+	// other model, so the page shows the context used as a share only when
+	// it has both.
+	ContextWindow *int64 `json:"context_window,omitempty"`
+	// TodayTokens is the spend: every token the agent's requests used
+	// since local midnight ("tokens today"), from the usage ledger. Lever
+	// counts tokens, not money, and makes no estimate of a price.
 	TodayTokens *int64 `json:"today_tokens,omitempty"`
 	// UpSince is when the runtime last started the agent's container, while
 	// it runs.
 	UpSince time.Time `json:"up_since,omitzero"`
+	// Restarts counts the crashes lever logged for the agent's record (the
+	// event log's ERROR events from lever: a container that stopped while it
+	// should run). Left out when the broker keeps no event log.
+	Restarts *int `json:"restarts,omitempty"`
 	// Rooms are the names of the rooms the agent is a member of.
 	Rooms []string `json:"rooms"`
-	// Folder is the workspace, relative to the tree, and FolderWritable
-	// whether the agent may write it (a worker's workspace always is).
+	// Folder is the workspace, relative to the tree ("." for the manager,
+	// which mounts the whole tree), and FolderWritable whether the agent may
+	// write it. podmanrt mounts every agent's workspace read-write
+	// (argv.go: the /workspace bind); the manager's read_only directories
+	// are read-only mounts inside it.
 	Folder         string `json:"folder,omitempty"`
 	FolderWritable bool   `json:"folder_writable,omitempty"`
 }
@@ -72,6 +85,8 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 	case isManager:
 		info.Role = "manager"
 		usageAgent = b.manager
+		info.Model = b.managerModel
+		info.Folder, info.FolderWritable = ".", true
 	case isWorker:
 		info.Role = "worker"
 		info.Model = spec.Model
@@ -104,7 +119,9 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 		}
 	}
 	info.Doing = b.lastDoing(name)
+	info.Restarts = b.crashCount(name)
 	info.ContextTokens, info.TodayTokens = b.usageToday(usageAgent)
+	info.ContextWindow = contextWindow(info.Model)
 	for _, room := range b.rooms.Rooms(rooms.Agent(name)) {
 		info.Rooms = append(info.Rooms, roomName(room))
 	}
@@ -127,6 +144,58 @@ func (b *Broker) lastDoing(name string) string {
 	}
 	msg, _ := events[len(events)-1]["message"].(string)
 	return cleanDoing(msg)
+}
+
+// crashCount counts the ERROR events lever logged for name's record, or nil
+// with no event log or no record.
+func (b *Broker) crashCount(name string) *int {
+	if !b.eventLogWired() {
+		return nil
+	}
+	id, _, ok := b.activity.Record(name)
+	if !ok || id == "" {
+		return nil
+	}
+	events, err := b.events.ForLimit(id, "", false, 0)
+	if err != nil {
+		return nil
+	}
+	n := 0
+	for _, e := range events {
+		if e["status"] == EventError && e["source"] == EventSourceLever {
+			n++
+		}
+	}
+	return &n
+}
+
+// contextWindows is the context window of each model family lever knows,
+// in tokens. A model is named by its family alias ("opus") or by an id that
+// starts claude-<family>; the "[1m]" suffix asks for the long window.
+var contextWindows = map[string]int64{
+	"opus":   200_000,
+	"sonnet": 200_000,
+	"haiku":  200_000,
+}
+
+// longContextWindow is the window of a model id that ends "[1m]".
+const longContextWindow = 1_000_000
+
+// contextWindow is model's window from contextWindows, or nil for a model
+// lever does not know (or none configured): the page shows no share then.
+func contextWindow(model string) *int64 {
+	m := strings.ToLower(strings.TrimSpace(model))
+	long := strings.HasSuffix(m, "[1m]")
+	m = strings.TrimPrefix(strings.TrimSuffix(m, "[1m]"), "claude-")
+	family, _, _ := strings.Cut(m, "-")
+	w, ok := contextWindows[family]
+	if !ok {
+		return nil
+	}
+	if long {
+		w = longContextWindow
+	}
+	return &w
 }
 
 // cleanDoing keeps an agent's status text to one line of printable

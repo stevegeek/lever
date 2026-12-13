@@ -125,8 +125,11 @@ type IdentityConfig struct {
 	// ManagerClaude is carried in every envelope the broker stages for the
 	// manager. nil when none is configured.
 	ManagerClaude *wire.Claude
-	GrantTTL      time.Duration
-	TicketTTL     time.Duration
+	// ManagerModel is manager.model, shown on the page's info modal. Empty
+	// when the config names none.
+	ManagerModel string
+	GrantTTL     time.Duration
+	TicketTTL    time.Duration
 }
 
 // PersistenceConfig seeds the broker's persisted state at construction and
@@ -442,6 +445,7 @@ type Broker struct {
 	instanceProject string
 	managerSlug     string // the manager's scion agent slug (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
+	managerModel    string // manager.model, for the page's info ("" when none is set)
 	// rooms decides who may message whom (roomsreg.go); nil refuses every
 	// message between agents.
 	rooms *rooms.Table
@@ -682,7 +686,7 @@ func New(c Config) *Broker {
 	}
 	b := &Broker{
 		keys: id.Keys, ca: id.CA, tickets: id.Tickets, rules: id.Rules, reg: id.Registry,
-		manager: id.ManagerIdentity, managerSlug: id.ManagerSlug, managerClaude: id.ManagerClaude,
+		manager: id.ManagerIdentity, managerSlug: id.ManagerSlug, managerClaude: id.ManagerClaude, managerModel: id.ManagerModel,
 		grantTTL: id.GrantTTL, ticketTTL: id.TicketTTL,
 		log: c.Log, version: c.Version, configHash: c.ConfigHash, epochInstanceID: c.InstanceID, toolSecret: c.ToolSecret,
 		serviceHosts: c.ServiceHosts,

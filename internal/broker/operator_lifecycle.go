@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -131,13 +132,23 @@ func (b *Broker) pageVerb(w http.ResponseWriter, r *http.Request, verb string, r
 	case PageRestart:
 		b.restartWorker(rec, ctx, spec, actor)
 	case PageNewConversation:
-		b.pageNewConversation(rec, r, spec, actor)
+		b.pageNewConversation(rec, r, spec, actor, nil)
 	default:
 		refuse(rec, ReasonBadRequest, "bad request", http.StatusBadRequest)
 	}
-	if rec.status() == http.StatusOK {
+	// One closing line for each call, with the login, the agent, the verb
+	// and the result word (plan 4.5); the lines above it, from the verb
+	// itself, carry the same actor.
+	switch code := rec.status(); {
+	case code == http.StatusOK:
 		b.audit("worker", actor, "allow", "page "+verb+" "+spec.Name)
 		b.lifecycleLine(spec.Name, rec.verb(verb), req.Login)
+	default:
+		decision := "deny"
+		if code >= 500 {
+			decision = "error"
+		}
+		b.audit("worker", actor, decision, "page "+verb+" "+spec.Name+": "+cmp.Or(rec.Header().Get(ReasonHeader), http.StatusText(code)))
 	}
 }
 
@@ -150,7 +161,8 @@ func (b *Broker) pageVerb(w http.ResponseWriter, r *http.Request, verb string, r
 // inside the tree) a stopped agent is resumed as the host's start does:
 // there is no store to save to, and no session record is kept there.
 // The phase is read outside the worker's lock; the verb it picks reads it
-// again under the lock.
+// again under the lock, and refuses phase-changed when the phase it reads
+// there is no longer one this choice was made for.
 func (b *Broker) pageStart(w *statusRecorder, r *http.Request, spec WorkerSpec, actor string) {
 	phase, err := b.phaseOf(r.Context(), spec)
 	if err != nil {
@@ -161,31 +173,39 @@ func (b *Broker) pageStart(w *statusRecorder, r *http.Request, spec WorkerSpec, 
 	switch {
 	case phase == agentrt.PhaseStopped && b.sessions != nil && b.sessions.Home != nil:
 		w.as = PageNewConversation
-		b.pageNewConversation(w, r, spec, actor)
+		b.pageNewConversation(w, r, spec, actor, func(p string) bool { return p == agentrt.PhaseStopped })
 	case phase == agentrt.PhaseRunning:
 		b.audit("worker", actor, "deny", "page start "+spec.Name+": already running")
-		refusePhase(w, ReasonNotAsleep, phase, "already running", http.StatusConflict)
+		refusePhase(w, ReasonAlreadyRunning, phase, "already running", http.StatusConflict)
+	case b.sessions != nil && b.sessions.Home != nil:
+		// A stopped agent must take the path above: one that read
+		// otherwise here and stopped meanwhile is refused.
+		b.startWorker(r.Context(), w, spec, "", true, actor, func(p string) bool { return p != agentrt.PhaseStopped })
 	default:
-		b.startWorker(r.Context(), w, spec, "", true, actor)
+		// Sessions off: a stopped agent is resumed too, as the host's start
+		// does; only a running one is told apart.
+		b.startWorker(r.Context(), w, spec, "", true, actor, func(string) bool { return true })
 	}
 }
 
 // pageNewConversation is the page's New conversation: the session switch to
 // a new session with a generated name (webSessionName). The switch saves the
-// session the agent is on first, or refuses and changes nothing.
-func (b *Broker) pageNewConversation(w http.ResponseWriter, r *http.Request, spec WorkerSpec, actor string) {
+// session the agent is on first, or refuses and changes nothing. onlyIf is
+// the switch's guard (nil from the button itself).
+//
+// The name is picked outside the worker's lock, so two calls in the same
+// second could pick the same one; the proxy allows one lifecycle call for
+// each agent every 5 seconds and runs one at a time, and a switch to a name
+// that meanwhile became the active session answers "already on it" without
+// a change.
+func (b *Broker) pageNewConversation(w http.ResponseWriter, r *http.Request, spec WorkerSpec, actor string, onlyIf func(string) bool) {
 	name, err := b.webSessionName(spec.Name)
 	if err != nil {
 		b.audit("worker", actor, "error", "page new-conversation "+spec.Name+": "+err.Error())
 		refuse(w, ReasonSessionStore, "the host's session store is unreadable; nothing was changed", http.StatusInternalServerError)
 		return
 	}
-	body, _ := json.Marshal(WorkerSessionRequest{Worker: spec.Name, Session: name})
-	r2 := r.Clone(r.Context())
-	r2.Body = io.NopCloser(bytes.NewReader(body))
-	r2.ContentLength = int64(len(body))
-	b.audit("worker", actor, "allow", "page new-conversation "+spec.Name+": session "+name)
-	b.handleOperatorWorkerSessionSwitch(w, r2)
+	b.switchSession(w, r.Context(), spec, WorkerSessionRequest{Worker: spec.Name, Session: name}, actor, onlyIf)
 }
 
 // handleOperatorWorkerRestart is the restart verb for the host's own
@@ -235,8 +255,10 @@ func (b *Broker) restartWorker(w http.ResponseWriter, ctx context.Context, spec 
 		return
 	}
 	// What would refuse the resume is checked before the suspend, so a
-	// refusal leaves the worker running. (Admission is asked after the
-	// suspend, which frees the worker's own slot.)
+	// refusal leaves the worker running. Admission is asked here too and
+	// held to the end, as the session switch does: the worker's own slot
+	// is not counted against it, and no other start can take that slot
+	// while the container is down.
 	if !b.recordImageOK(ctx, w, spec, actor, "restart") {
 		return
 	}
@@ -244,11 +266,17 @@ func (b *Broker) restartWorker(w http.ResponseWriter, ctx context.Context, spec 
 		b.refuseScionConfig(w, spec, actor, "restart", err)
 		return
 	}
+	release, ok := b.admitOrRefuse(ctx, w, actor, "restart", spec.Name)
+	if !ok {
+		return
+	}
+	defer release()
 	if !b.resumeChecks(ctx, w, spec, actor) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartBudget)
 	defer cancel()
+	markChanged(w)
 	if err := b.runtime.Suspend(ctx, spec.Name, b.instanceProject); err != nil {
 		b.audit("worker", actor, "error", "restart "+spec.Name+": suspend: "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error: worker "+spec.Name+" did not suspend; see the broker log", http.StatusBadGateway)

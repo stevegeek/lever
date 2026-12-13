@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/remoteproxy"
@@ -134,6 +136,29 @@ func TestManagerVerbIntents(t *testing.T) {
 	}
 }
 
+// A restart whose suspend held and whose start failed says so, with its
+// own exit code: the manager is suspended, not in an unknown state.
+func TestManagerRestartSuspendedStartFailed(t *testing.T) {
+	var got []apply.ManagerIntent
+	old := ensureManager
+	ensureManager = func(_ context.Context, _ *config.App, _ apply.Deps, q apply.ManagerRequest) (apply.ManagerResult, error) {
+		got = append(got, q.Intent)
+		if q.Intent == apply.ManagerKeep {
+			return apply.ManagerResult{}, errors.New("image pull failed")
+		}
+		return apply.ManagerResult{}, nil
+	}
+	t.Cleanup(func() { ensureManager = old })
+	m := &mgrVerbs{present: true, phase: agentrt.PhaseRunning}
+	err := managerVerb(context.Background(), &config.App{Name: "mgr", Tree: "/tree"}, apply.Deps{ManagerVerbs: m}, "restart", false)
+	if exitCode(err) != exitManagerSuspendedStartFailed || !strings.Contains(err.Error(), "suspended") {
+		t.Fatalf("%v", err)
+	}
+	if !slices.Equal(got, []apply.ManagerIntent{apply.ManagerPark, apply.ManagerKeep}) {
+		t.Fatalf("intents %v", got)
+	}
+}
+
 // Through the real EnsureManager, Suspend is one suspend of the record.
 func TestManagerSuspendIsOnePark(t *testing.T) {
 	m := &mgrVerbs{present: true, phase: agentrt.PhaseRunning}
@@ -180,10 +205,11 @@ func TestRemoteManagerVerb(t *testing.T) {
 		t.Fatalf("args %q", a)
 	}
 	for c, want := range map[int]error{
-		exitConversationBusy:   remoteproxy.ErrConversationBusy,
-		exitConversationLocked: remoteproxy.ErrConversationLocked,
-		exitConfigChanged:      remoteproxy.ErrConfigChanged,
-		exitManagerNoRecord:    remoteproxy.ErrManagerNoRecord,
+		exitConversationBusy:            remoteproxy.ErrConversationBusy,
+		exitConversationLocked:          remoteproxy.ErrConversationLocked,
+		exitConfigChanged:               remoteproxy.ErrConfigChanged,
+		exitManagerNoRecord:             remoteproxy.ErrManagerNoRecord,
+		exitManagerSuspendedStartFailed: remoteproxy.ErrManagerSuspendedStartFailed,
 	} {
 		code = c
 		if err := run(context.Background(), "op@x", "start", false); !errors.Is(err, want) {
@@ -204,7 +230,21 @@ func TestConfigApplied(t *testing.T) {
 	if configApplied(app, st) {
 		t.Fatal("no record, yet applied")
 	}
-	if err := st.RecordConverge("apply", convergeDigest(app), "v", time.Now()); err != nil {
+	// Converged by another lever binary: not applied by this one.
+	if err := st.RecordConverge("apply", convergeDigest(app), "v-other", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if configApplied(app, st) {
+		t.Fatal("another binary's bring-up reads applied")
+	}
+	// A record with no digest is not applied.
+	if err := st.RecordConverge("apply", "", cli.VersionString(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if configApplied(app, st) {
+		t.Fatal("a record with no digest reads applied")
+	}
+	if err := st.RecordConverge("apply", convergeDigest(app), cli.VersionString(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if !configApplied(app, st) {
@@ -239,5 +279,31 @@ func TestPageRunsRefuseAChangedConfig(t *testing.T) {
 			t.Errorf("%s: the jail was brought up", name)
 		}
 		_ = os.RemoveAll(stateFor(p).Dir)
+	}
+}
+
+// The proxy's AgentInfo passes the broker's fields by their JSON names:
+// the two structs have the same tags, apart from the proxy's network.
+func TestAgentInfoTagsMatchTheBroker(t *testing.T) {
+	tags := func(typ reflect.Type) []string {
+		var out []string
+		for i := range typ.NumField() {
+			out = append(out, typ.Field(i).Tag.Get("json"))
+		}
+		slices.Sort(out)
+		return out
+	}
+	proxy := slices.DeleteFunc(tags(reflect.TypeFor[remoteproxy.AgentInfo]()), func(s string) bool { return s == "network,omitempty" })
+	if got := tags(reflect.TypeFor[broker.AgentInfo]()); !slices.Equal(got, proxy) {
+		t.Fatalf("broker %v\nproxy  %v", got, proxy)
+	}
+}
+
+// A run of the page outlives the request for as long as the longest run
+// can take: a manager run's wait for the lifecycle lock and its own
+// deadline, with a margin.
+func TestLifeBudgetCoversTheManagerRuns(t *testing.T) {
+	if need := unattendedLockWait["chat"] + conversationNewDeadline + time.Minute; remoteproxy.LifeBudget < need {
+		t.Fatalf("LifeBudget %v < %v", remoteproxy.LifeBudget, need)
 	}
 }

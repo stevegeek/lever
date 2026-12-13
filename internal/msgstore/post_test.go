@@ -59,7 +59,7 @@ func TestPostNumbersAndStates(t *testing.T) {
 		}
 		m := ms[0]
 		if m.Seq != 1 || m.Kind != KindMsg || m.Sig != sig || len(m.To) != 1 || m.To[0] != pA ||
-			m.States[pA] != StatePending || m.States[pB] != StateQueued || m.Delivery != "" {
+			m.States[pA] != StatePending || m.States[pB] != StateQueued {
 			t.Fatalf("read back %+v", m)
 		}
 	}
@@ -132,7 +132,6 @@ func TestPostRefuses(t *testing.T) {
 		"seq set":         func(m *Message) { m.Seq = 9 },
 		"zero time":       func(m *Message) { m.Time = time.Time{} },
 		"imported":        func(m *Message) { m.Imported = true },
-		"stage 1 state":   func(m *Message) { m.Delivery = DeliveryPending },
 		"bad id":          func(m *Message) { m.ID = "x" },
 		"empty text":      func(m *Message) { m.Text = " " },
 		"control in text": func(m *Message) { m.Text = "a\x1b[201~b" },
@@ -178,10 +177,6 @@ func TestSetState(t *testing.T) {
 		if !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v, want ErrInvalid", name, err)
 		}
-	}
-	// The stage 1 path does not touch a posted message.
-	if err := s.SetDelivery(pRoom, m.ID, DeliveryOK); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("SetDelivery on a posted message = %v", err)
 	}
 	s2, _ := Open(s.dir)
 	ms, _, _ := s2.Page(pRoom, 0, 0, 0)
@@ -349,24 +344,6 @@ func TestSeqLinesChecked(t *testing.T) {
 	}
 }
 
-// TestAddTakesNoPostedFields: Add refuses what only Post writes, so no
-// message is stored that its own load would skip.
-func TestAddTakesNoPostedFields(t *testing.T) {
-	s := open(t)
-	for name, m := range map[string]Message{
-		"kind":   {Kind: KindMsg},
-		"to":     {To: []string{pA}},
-		"sig":    {Sig: sig},
-		"states": {States: map[string]string{pA: StatePending}},
-		"seq":    {Seq: 3},
-	} {
-		m.Room, m.From, m.Text = pRoom, pOp, "hi"
-		if _, err := s.Add(m); !errors.Is(err, ErrInvalid) {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-}
-
 // TestQueuedNeverPending: a queued recipient does not move back to
 // pending.
 func TestQueuedNeverPending(t *testing.T) {
@@ -396,7 +373,7 @@ func TestPageSkipsUnnumbered(t *testing.T) {
 			t.Fatalf("Page(%d, %d) = %q, %v, %v", c.before, c.after, texts(ms), more, err)
 		}
 	}
-	if ms, _, _ := s.History(pRoom, "", 0); len(ms) != 3 {
+	if ms, _, _ := historyOf(s, pRoom); len(ms) != 3 {
 		t.Fatalf("History lost the imported row: %d", len(ms))
 	}
 }
@@ -413,7 +390,7 @@ func TestUnnumberedAfterNumberedSkipped(t *testing.T) {
 	f.Write(append(b, '\n'))
 	f.Close()
 	s2, _ := Open(s.dir)
-	if ms, _, _ := s2.History(pRoom, "", 0); strings.Join(texts(ms), ",") != "one" {
+	if ms, _, _ := historyOf(s2, pRoom); strings.Join(texts(ms), ",") != "one" {
 		t.Fatalf("texts = %q", texts(ms))
 	}
 }

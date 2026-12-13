@@ -3,14 +3,14 @@ package broker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
@@ -43,35 +43,27 @@ func (f *chatFixture) chatSend(t *testing.T, cn, to, text string) wire.ChatSendR
 	return chatSendAs(t, f.b, cn, to, text)
 }
 
-// seed stores a message in room from from, at time at.
-func (f *chatFixture) seed(t *testing.T, room, from string, at time.Time) {
-	t.Helper()
-	if _, err := f.storeOf(t).Add(msgstore.Message{Room: room, From: from, Text: "seeded", Time: at}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // An operator login is in a room with every agent: the manager and a worker
 // may both write to it, and the message is stored from the agent, with one
 // event.
 func TestChatSendToAnOperator(t *testing.T) {
 	f := chatBroker(t)
-	events, cancel := f.storeOf(t).Subscribe()
+	events, cancel := f.b.chatEvents.subscribe()
 	defer cancel()
 	for _, cn := range []string{"manager", "scratch"} {
 		slug := map[string]string{"manager": "assistant", "scratch": "scratch"}[cn]
 		out := f.chatSend(t, cn, opLogin, "the build is green")
-		if !out.OK || !msgstore.ValidID(out.ID) || out.Reason != "" {
+		if !out.OK || !ids.ValidMessage(out.ID) || out.Reason != "" {
 			t.Fatalf("%s: %+v", cn, out)
 		}
-		msgs, _, err := f.storeOf(t).History(rooms.DM(slug, opLogin), "", 0)
-		if err != nil || len(msgs) != 1 || msgs[0].ID != out.ID || msgs[0].From != "agent:"+slug ||
-			msgs[0].Text != "the build is green" || msgs[0].Delivery != "" {
-			t.Fatalf("%s: history %+v %v", cn, msgs, err)
+		msgs := f.all(t, rooms.DM(slug, opLogin))
+		if len(msgs) != 1 || msgs[0].ID != out.ID || msgs[0].From != f.b.fullParty(rooms.Agent(slug)) ||
+			msgs[0].Text != "the build is green" || len(msgs[0].States) != 0 {
+			t.Fatalf("%s: history %+v", cn, msgs)
 		}
 		select {
 		case e := <-events:
-			if e.Kind != "message" || e.ID != out.ID || e.From != "agent:"+slug || e.Room != rooms.DM(slug, opLogin) {
+			if e.Kind != "message" || e.ID != out.ID || e.From != "agent:"+slug || e.Room != f.id(rooms.DM(slug, opLogin)) {
 				t.Fatalf("%s: event %+v", cn, e)
 			}
 		case <-time.After(time.Second):
@@ -133,15 +125,13 @@ func TestChatSendSealedCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.b.rooms = tbl
-	e.b.store = &chatStore{dir: filepath.Join(t.TempDir(), "msgstore")}
 	if out := chatSendAs(t, e.b, "s-mine", opLogin, "hi"); !out.OK {
 		t.Fatalf("unsealed: %+v", out)
 	}
 	if out := chatSendAs(t, e.b, "s-sealed", opLogin, "hi"); out.OK || out.Reason != refuseNotAllowed || out.Note != notAllowedNote {
 		t.Fatalf("sealed: %+v", out)
 	}
-	st, _ := e.b.store.get()
-	if msgs, _, _ := st.History(rooms.DM("s-sealed", opLogin), "", 0); len(msgs) != 0 {
+	if msgs := chatOf(t, e.b).all(t, e.b.roomID(rooms.DM("s-sealed", opLogin))); len(msgs) != 0 {
 		t.Fatalf("sealed stored %d", len(msgs))
 	}
 }
@@ -156,7 +146,7 @@ func TestChatSendRepliesToAContact(t *testing.T) {
 		}
 		f := chatBroker(t, opts...)
 		room := rooms.DM("scratch", contactLogin)
-		f.seed(t, room, "user:"+contactLogin, time.Now().Add(-time.Hour))
+		f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
 		for i := range 3 {
 			if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
 				t.Fatalf("on=%v answer %d: %+v", on, i, out)
@@ -165,7 +155,7 @@ func TestChatSendRepliesToAContact(t *testing.T) {
 		if out := f.chatSend(t, "scratch", contactLogin, "a fourth"); out.OK || out.Reason != refuseLimit || out.NextAllowedAt != "" {
 			t.Fatalf("on=%v fourth: %+v", on, out)
 		}
-		f.seed(t, room, "user:"+contactLogin, time.Now())
+		f.seed(t, room, rooms.User(contactLogin), time.Now(), nil)
 		if out := f.chatSend(t, "scratch", contactLogin, "after their post"); !out.OK {
 			t.Fatalf("on=%v after a new post: %+v", on, out)
 		}
@@ -183,14 +173,14 @@ func TestChatSendStartRule(t *testing.T) {
 		off := chatBroker(t)
 		room := rooms.DM("scratch", contactLogin)
 		if wrote {
-			off.seed(t, room, "user:"+contactLogin, time.Now().Add(-25*time.Hour))
+			off.seed(t, room, rooms.User(contactLogin), time.Now().Add(-25*time.Hour), nil)
 		}
 		if out := off.chatSend(t, "scratch", contactLogin, "news"); out.OK || out.Reason != refuseLimit || !strings.Contains(out.Note, "24 hours") {
 			t.Fatalf("wrote=%v off: %+v", wrote, out)
 		}
 		on := chatBroker(t, agentMessagesOn)
 		if wrote {
-			on.seed(t, room, "user:"+contactLogin, time.Now().Add(-25*time.Hour))
+			on.seed(t, room, rooms.User(contactLogin), time.Now().Add(-25*time.Hour), nil)
 		}
 		if out := on.chatSend(t, "scratch", contactLogin, "news"); !out.OK {
 			t.Fatalf("wrote=%v on, first: %+v", wrote, out)
@@ -200,39 +190,37 @@ func TestChatSendStartRule(t *testing.T) {
 			t.Fatalf("wrote=%v on, second: %+v, want limit with next_allowed_at", wrote, out)
 		}
 	}
-	// Spacing and max_open, from the store's summary.
+	// Spacing and max_open, from the room's verified messages.
 	f := chatBroker(t, agentMessagesOn)
 	now := time.Now()
-	last := &msgstore.Stamp{Time: now.Add(-30 * time.Hour)}
+	last := now.Add(-30 * time.Hour)
 	for name, tc := range map[string]struct {
-		sum    msgstore.Summary
+		th     contactThread
 		reason string
 		next   bool
 	}{
-		"never wrote, none":          {msgstore.Summary{}, "", false},
-		"never wrote, one fresh":     {msgstore.Summary{OtherSinceOwn: []time.Time{now.Add(-time.Minute)}}, refuseLimit, true},
-		"never wrote, one spaced":    {msgstore.Summary{OtherSinceOwn: []time.Time{now.Add(-2 * time.Hour)}}, "", false},
-		"never wrote, max_open":      {msgstore.Summary{OtherSinceOwn: []time.Time{now.Add(-3 * time.Hour), now.Add(-2 * time.Hour)}}, refuseLimit, false},
-		"replies do not count":       {msgstore.Summary{LastOwn: last, OtherSinceOwn: []time.Time{now.Add(-29 * time.Hour), now.Add(-28 * time.Hour), now.Add(-27 * time.Hour)}}, "", false},
-		"started after the window":   {msgstore.Summary{LastOwn: last, OtherSinceOwn: []time.Time{now.Add(-29 * time.Hour), now.Add(-5 * time.Hour), now.Add(-2 * time.Hour)}}, refuseLimit, false},
-		"one started after a window": {msgstore.Summary{LastOwn: last, OtherSinceOwn: []time.Time{now.Add(-5 * time.Hour)}}, "", false},
+		"never wrote, none":          {contactThread{}, "", false},
+		"never wrote, one fresh":     {contactThread{since: []time.Time{now.Add(-time.Minute)}}, refuseLimit, true},
+		"never wrote, one spaced":    {contactThread{since: []time.Time{now.Add(-2 * time.Hour)}}, "", false},
+		"never wrote, max_open":      {contactThread{since: []time.Time{now.Add(-3 * time.Hour), now.Add(-2 * time.Hour)}}, refuseLimit, false},
+		"replies do not count":       {contactThread{lastOwn: &last, since: []time.Time{now.Add(-29 * time.Hour), now.Add(-28 * time.Hour), now.Add(-27 * time.Hour)}}, "", false},
+		"started after the window":   {contactThread{lastOwn: &last, since: []time.Time{now.Add(-29 * time.Hour), now.Add(-5 * time.Hour), now.Add(-2 * time.Hour)}}, refuseLimit, false},
+		"one started after a window": {contactThread{lastOwn: &last, since: []time.Time{now.Add(-5 * time.Hour)}}, "", false},
 	} {
-		reason, next := f.b.chatSendAllowed("scratch", rooms.TierContact, tc.sum, now)
+		reason, next := f.b.contactAllowed("scratch", tc.th, now)
 		if reason != tc.reason || next.IsZero() == tc.next {
 			t.Errorf("%s: %q next=%v, want %q next=%v", name, reason, next, tc.reason, tc.next)
 		}
 	}
-	if reason, _ := f.b.chatSendAllowed("scratch", "", msgstore.Summary{}, now); reason != refuseNotAllowed {
-		t.Fatalf("an unknown tier: %q", reason)
-	}
 }
 
-// The hourly limits answer rate: 120 to operators, 30 to all contacts.
+// The hourly limits answer rate: 120 addressed posts, 30 in rooms that hold
+// a contact.
 func TestChatSendHourlyRate(t *testing.T) {
 	f := chatBroker(t)
 	now := time.Now()
-	for range operatorSendsPerHour {
-		f.b.sendHour.take(sendKey(rooms.TierOperator, "scratch"), now, 0, 0, 0)
+	for range agentAddressedPerHour {
+		f.b.sendHour.take("addressed\x00scratch", now, 0, 0, 0)
 	}
 	if out := f.chatSend(t, "scratch", opLogin, "one more"); out.OK || out.Reason != refuseRate {
 		t.Fatalf("operator: %+v", out)
@@ -240,11 +228,12 @@ func TestChatSendHourlyRate(t *testing.T) {
 	if out := f.chatSend(t, "worker", opLogin, "another agent"); !out.OK {
 		t.Fatalf("the limit is per agent: %+v", out)
 	}
-	f.seed(t, rooms.DM("scratch", contactLogin), "user:"+contactLogin, now.Add(-time.Minute))
-	for range contactSendsPerHour {
-		f.b.sendHour.take(sendKey(rooms.TierContact, "scratch"), now, 0, 0, 0)
+	f.seed(t, rooms.DM("scratch", contactLogin), rooms.User(contactLogin), now.Add(-time.Minute), nil)
+	for range agentContactRoomPerHour {
+		f.b.sendHour.take("contact-rooms\x00worker", now, 0, 0, 0)
 	}
-	if out := f.chatSend(t, "scratch", contactLogin, "one more"); out.OK || out.Reason != refuseRate {
+	f.seed(t, rooms.DM("worker", otherContact), rooms.User(otherContact), now.Add(-time.Minute), nil)
+	if out := f.chatSend(t, "worker", otherContact, "one more"); out.OK || out.Reason != refuseRate {
 		t.Fatalf("contact: %+v", out)
 	}
 	var h hourBudget
@@ -261,7 +250,7 @@ func TestChatSendHourlyRate(t *testing.T) {
 func TestChatSendRefusesText(t *testing.T) {
 	f := chatBroker(t, agentMessagesOn)
 	contactRoom := rooms.DM("scratch", contactLogin)
-	f.seed(t, contactRoom, "user:"+contactLogin, time.Now().Add(-time.Minute))
+	f.seed(t, contactRoom, rooms.User(contactLogin), time.Now().Add(-time.Minute), nil)
 	for _, tc := range []struct{ to, text, reason string }{
 		{contactLogin, strings.Repeat("x", 51), refuseTooLong},
 		{opLogin, strings.Repeat("x", msgstore.MaxText+1), refuseTooLong},
@@ -288,26 +277,21 @@ func TestChatSendRefusesText(t *testing.T) {
 	}
 }
 
-// A store that is not safe, or none at all, answers unavailable and
-// stores nothing.
+// A chat server that fails, or none at all, answers unavailable and stores
+// nothing.
 func TestChatSendUnavailable(t *testing.T) {
 	f := chatBroker(t)
-	f.storeOf(t)
-	if err := os.Chmod(f.store, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	f.chat.setFail(errors.New("the server is down"))
 	if out := f.chatSend(t, "scratch", opLogin, "hi"); out.OK || out.Reason != refuseUnavailable {
-		t.Fatalf("unsafe store: %+v", out)
+		t.Fatalf("failing server: %+v", out)
 	}
-	if err := os.Chmod(f.store, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	f.chat.setFail(nil)
 	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 {
 		t.Fatalf("stored %d", n)
 	}
-	none := chatBroker(t, func(c *Config) { c.Chat.StoreDir = "" })
+	none := chatBroker(t, withoutChat())
 	if out := none.chatSend(t, "scratch", opLogin, "hi"); out.OK || out.Reason != refuseUnavailable {
-		t.Fatalf("no store: %+v", out)
+		t.Fatalf("no chat: %+v", out)
 	}
 }
 
@@ -375,14 +359,14 @@ func TestContactsIsTheUserHalfOfPeers(t *testing.T) {
 			}
 		}
 	}
-	f.seed(t, rooms.DM("scratch", contactLogin), "user:"+contactLogin, time.Now())
+	f.seed(t, rooms.DM("scratch", contactLogin), rooms.User(contactLogin), time.Now(), nil)
 	for _, c := range contactsOf(t, f.b, "scratch").Contacts {
 		if c.Login == contactLogin && (!c.CanSend || c.LastFromContact == "" || c.Open != 0) {
 			t.Errorf("after their post: %+v", c)
 		}
 	}
-	// No store: the people are listed, none can be sent to.
-	none := chatBroker(t, func(c *Config) { c.Chat.StoreDir = "" })
+	// No chat: the people are listed, none can be sent to.
+	none := chatBroker(t, withoutChat())
 	out := contactsOf(t, none.b, "scratch")
 	if out.Note != refuseUnavailable || len(out.Contacts) != 2 {
 		t.Fatalf("no store: %+v", out)
@@ -400,7 +384,7 @@ func TestContactsIsTheUserHalfOfPeers(t *testing.T) {
 func TestChatSendRoomByteBudget(t *testing.T) {
 	f := chatBroker(t)
 	long := strings.Repeat("<", msgstore.MaxText) // 6 bytes each as JSON
-	want := chatSendOperatorBytesPerHour / jsonSize(long)
+	want := agentRoomBytesPerHour / jsonSize(long)
 	for i := range want {
 		if out := f.chatSend(t, "scratch", opLogin, long); !out.OK {
 			t.Fatalf("send %d: %+v", i, out)

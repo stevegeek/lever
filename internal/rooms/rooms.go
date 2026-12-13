@@ -26,7 +26,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
+
+	"github.com/stevegeek/lever/internal/ids"
 )
 
 // Kind is what a party is.
@@ -206,8 +207,8 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 	configAgent := func(name string) bool { return name == t.manager || t.isWorker[name] }
 	seenLogin := map[string]bool{}
 	addLogin := func(login string) (string, error) {
-		if !ValidLogin(login) {
-			return "", fmt.Errorf("rooms: login %q must be one login: not empty, no whitespace, control characters, comma, slash or colon", login)
+		if !ids.ValidLogin(strings.ToLower(login)) {
+			return "", fmt.Errorf("rooms: login %q must be one login: not empty, no whitespace, control or hidden characters, comma, slash or colon", login)
 		}
 		l := strings.ToLower(login)
 		if seenLogin[l] {
@@ -306,24 +307,6 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 	return t, nil
 }
 
-// ValidLogin refuses what can never be one verified login. Config applies
-// the full rule (config.validRemoteLogin); this keeps a separator, a
-// control character or a hidden line break out of a room key and an id:
-// no whitespace, no control or format character, no ",", "/" or ":", and
-// no line or paragraph separator.
-func ValidLogin(l string) bool {
-	if l == "" {
-		return false
-	}
-	for _, r := range l {
-		if r <= ' ' || r == 0x7f || r == ',' || r == '/' || r == ':' || unicode.IsControl(r) ||
-			unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
-			return false
-		}
-	}
-	return true
-}
-
 // DM is the key of the room of an agent and a login: "dm:<agent>:<lowercased
 // login>". Neither an agent name nor a login holds a colon.
 func DM(agent, login string) string { return dmPrefix + agent + ":" + strings.ToLower(login) }
@@ -336,7 +319,7 @@ func ParseDM(room string) (agent, login string, ok bool) {
 		return "", "", false
 	}
 	agent, login, ok = strings.Cut(rest, ":")
-	if !ok || !nameRE.MatchString(agent) || !ValidLogin(login) || login != strings.ToLower(login) {
+	if !ok || !nameRE.MatchString(agent) || !ids.ValidLogin(login) {
 		return "", "", false
 	}
 	return agent, login, true
@@ -620,6 +603,15 @@ func (v view) allRooms() []string {
 		out = append(out, pr.Key)
 	}
 	return out
+}
+
+// AllRooms lists every room that exists now, in Between's order: dm:
+// rooms, agent: rooms, configured rooms, then page rooms.
+func (t *Table) AllRooms() []string {
+	if t == nil {
+		return nil
+	}
+	return t.look().allRooms()
 }
 
 // Rooms lists every room p is a member of, in allRooms' order. Rule 6 does

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,9 +34,46 @@ func open(t *testing.T) *Store {
 	return s
 }
 
+// addN numbers addMsg's ids, apart from posted's.
+var addN atomic.Uint64
+
+// addMsg posts m with what Post needs filled in: an id, the kind, a
+// signature of the right shape and the store's time.
+func addMsg(s *Store, m Message) (Message, error) {
+	if m.ID == "" {
+		m.ID = msgID(1_000_000 + int(addN.Add(1)))
+	}
+	if m.Kind == "" {
+		m.Kind = KindMsg
+	}
+	if m.Sig == "" {
+		m.Sig = sig
+	}
+	if m.Time.IsZero() {
+		m.Time = s.now()
+	}
+	return s.Post(m)
+}
+
+// historyOf is every row the room holds, imported and unnumbered ones
+// included, oldest first.
+func historyOf(s *Store, room string) ([]Message, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, err := s.view(room)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]Message, 0, len(rs.msgs))
+	for _, m := range rs.msgs {
+		out = append(out, m.clone())
+	}
+	return out, false, nil
+}
+
 func add(t *testing.T, s *Store, room, from, text string) Message {
 	t.Helper()
-	m, err := s.Add(Message{Room: room, From: from, Text: text})
+	m, err := addMsg(s, Message{Room: room, From: from, Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,10 +101,10 @@ func hashDir(s *Store, room string) string {
 	return filepath.Join(s.dir, hex.EncodeToString(h[:])[:32])
 }
 
-// TestHistoryPagesAcrossFiles: a page reaches from the log back through the
-// rotation into the imported rows, oldest first, and more is false only at
-// the start.
-func TestHistoryPagesAcrossFiles(t *testing.T) {
+// TestPagesAcrossFiles: pages reach from the log back through the rotation,
+// oldest first, and more is false only at the start. Imported rows are held
+// but not paged.
+func TestPagesAcrossFiles(t *testing.T) {
 	smallCap(t, 600)
 	s := open(t)
 	if err := s.Import(roomA, []Message{
@@ -84,9 +121,9 @@ func TestHistoryPagesAcrossFiles(t *testing.T) {
 		t.Fatalf("no rotation: %v", err)
 	}
 	var all []Message
-	before := ""
+	var before uint64
 	for {
-		page, more, err := s.History(roomA, before, 3)
+		page, more, err := s.Page(roomA, before, 0, 3)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,27 +134,22 @@ func TestHistoryPagesAcrossFiles(t *testing.T) {
 		if !more {
 			break
 		}
-		before = page[0].ID
+		before = page[0].Seq
 	}
 	got := texts(all)
-	if got[0] != "old 1" || got[1] != "old 2" || !all[0].Imported || got[len(got)-1] != "new 11" {
-		t.Fatalf("history = %q", got)
+	if got[len(got)-1] != "new 11" || all[0].Imported {
+		t.Fatalf("pages = %q", got)
 	}
 	// The surviving new rows are contiguous and in order.
-	for i := 3; i < len(got); i++ {
+	for i := 1; i < len(got); i++ {
 		if got[i-1] >= got[i] {
 			t.Fatalf("out of order: %q", got)
 		}
 	}
-	full, more, err := s.History(roomA, "", 0)
-	if err != nil || more || len(full) != len(all) {
-		t.Fatalf("full = %d, %v, %v; paged = %d", len(full), more, err, len(all))
-	}
-	if page, more, err := s.History(roomA, strings.Repeat("0", 32), 10); err != nil || more || page != nil {
-		t.Fatalf("unknown before = %v, %v, %v", page, more, err)
-	}
-	if _, _, err := s.History(roomA, "nope", 10); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("bad before = %v", err)
+	// The imported rows are held, first, but not paged.
+	full, _, err := historyOf(s, roomA)
+	if err != nil || len(full) != len(all)+2 || full[0].Text != "old 1" || full[1].Text != "old 2" || !full[0].Imported {
+		t.Fatalf("held = %q, %v; paged = %d", texts(full), err, len(all))
 	}
 }
 
@@ -140,14 +172,14 @@ func TestRotationKeepsNewestTwo(t *testing.T) {
 	if strings.Join(names, ",") != ".lock,log.jsonl,log.jsonl.1,room" {
 		t.Fatalf("files = %v", names)
 	}
-	ms, _, _ := s.History(roomA, "", 0)
+	ms, _, _ := historyOf(s, roomA)
 	got := texts(ms)
 	if got[0] == "m00" || got[len(got)-1] != "m39" || len(got) >= 40 {
 		t.Fatalf("history = %q", got)
 	}
 	// A fresh store reads the same.
 	s2, _ := Open(s.dir)
-	ms2, _, _ := s2.History(roomA, "", 0)
+	ms2, _, _ := historyOf(s2, roomA)
 	if strings.Join(texts(ms2), ",") != strings.Join(got, ",") {
 		t.Fatalf("reopened = %q", texts(ms2))
 	}
@@ -157,26 +189,23 @@ func TestRotationKeepsNewestTwo(t *testing.T) {
 // marks.
 func TestRoomsAreSeparate(t *testing.T) {
 	s := open(t)
-	a, err := s.Add(Message{Room: roomA, From: op, Text: "to api", Key: "k1", Tier: "operator"})
+	a, err := addMsg(s, Message{Room: roomA, From: op, Text: "to api", Key: "k1", Tier: "operator"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Add(Message{Room: roomB, From: op, Text: "to web", Key: "k1", Tier: "operator"})
+	b, err := addMsg(s, Message{Room: roomB, From: op, Text: "to web", Key: "k1", Tier: "operator"})
 	if err != nil {
 		t.Fatalf("same key in another room: %v", err)
 	}
-	ha, _, _ := s.History(roomA, "", 0)
-	hb, _, _ := s.History(roomB, "", 0)
+	ha, _, _ := historyOf(s, roomA)
+	hb, _, _ := historyOf(s, roomB)
 	if len(ha) != 1 || ha[0].ID != a.ID || len(hb) != 1 || hb[0].ID != b.ID {
 		t.Fatalf("a = %v, b = %v", ha, hb)
-	}
-	if m, ok, _ := s.ByKey(roomB, "k1"); !ok || m.ID != b.ID {
-		t.Fatalf("ByKey b = %v, %v", m, ok)
 	}
 	if err := s.MarkRead(roomA, api, b.ID); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("mark with another room's id = %v", err)
 	}
-	if err := s.SetDelivery(roomA, b.ID, DeliveryOK); !errors.Is(err, ErrInvalid) {
+	if err := s.SetState(roomA, b.ID, api, StateDelivered); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("delivery of another room's id = %v", err)
 	}
 	if err := s.MarkRead(roomA, api, a.ID); err != nil {
@@ -207,24 +236,24 @@ func TestDirIsHashAndRoomFileChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2, _ := Open(s.dir)
-	if _, _, err := s2.History(roomA, "", 0); err == nil {
+	if _, _, err := historyOf(s2, roomA); err == nil {
 		t.Fatal("history of a directory owned by another room")
 	}
-	if _, err := s2.Add(Message{Room: roomA, From: op, Text: "x"}); err == nil {
+	if _, err := addMsg(s2, Message{Room: roomA, From: op, Text: "x"}); err == nil {
 		t.Fatal("add to a directory owned by another room")
 	}
 	// The first store's cache does not hide the change.
-	if _, _, err := s.History(roomA, "", 0); err == nil {
+	if _, _, err := historyOf(s, roomA); err == nil {
 		t.Fatal("cached history of a directory owned by another room")
 	}
 	// Logs without a room file name no room.
 	if err := os.Remove(filepath.Join(d, roomFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s2.History(roomA, "", 0); err == nil {
+	if _, _, err := historyOf(s2, roomA); err == nil {
 		t.Fatal("history of logs with no room file")
 	}
-	if _, err := s2.Add(Message{Room: roomA, From: op, Text: "x"}); err == nil {
+	if _, err := addMsg(s2, Message{Room: roomA, From: op, Text: "x"}); err == nil {
 		t.Fatal("add to logs with no room file")
 	}
 }
@@ -232,14 +261,11 @@ func TestDirIsHashAndRoomFileChecked(t *testing.T) {
 // TestReadsCreateNothing: reads of a room with no directory answer empty.
 func TestReadsCreateNothing(t *testing.T) {
 	s := open(t)
-	if ms, more, err := s.History(roomA, "", 0); err != nil || more || len(ms) != 0 {
+	if ms, more, err := historyOf(s, roomA); err != nil || more || len(ms) != 0 {
 		t.Fatalf("history = %v, %v, %v", ms, more, err)
 	}
 	if sum, err := s.Summary(roomA, op); err != nil || sum.Unread != 0 || sum.LastOther != nil {
 		t.Fatalf("summary = %+v, %v", sum, err)
-	}
-	if _, ok, err := s.ByKey(roomA, "k"); ok || err != nil {
-		t.Fatalf("ByKey = %v, %v", ok, err)
 	}
 	if ok, err := s.Imported(roomA); ok || err != nil {
 		t.Fatalf("imported = %v, %v", ok, err)
@@ -258,7 +284,7 @@ func TestUnread(t *testing.T) {
 	if err := s.Import(roomA, []Message{{From: api, Text: "old", Time: t0}}); err != nil {
 		t.Fatal(err)
 	}
-	old, _, _ := s.History(roomA, "", 0)
+	old, _, _ := historyOf(s, roomA)
 	a1 := add(t, s, roomA, api, "a1")
 	add(t, s, roomA, op, "o1")
 	a2 := add(t, s, roomA, api, "a2")
@@ -283,27 +309,14 @@ func TestUnread(t *testing.T) {
 	if sum, _ = s.Summary(roomA, op); sum.Unread != 1 {
 		t.Fatalf("mark: %+v", sum)
 	}
-	// The same rule by id: only a3 is from the agent, after the mark, and
-	// not imported; an id the room does not hold is left out.
-	all, _, _ := s.History(roomA, "", 0)
-	ids := []string{strings.Repeat("f", 32)}
-	for _, m := range all {
-		ids = append(ids, m.ID)
-	}
-	if u, err := s.Unread(roomA, op, ids); err != nil || len(u) != 1 || !u[all[len(all)-1].ID] {
-		t.Fatalf("unread ids = %v, %v", u, err)
-	}
-	if _, err := s.Unread(roomA, "", ids); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("no reader: %v", err)
-	}
 	// Rotate a1..a3 and the mark away, then add 120 more.
 	for i := range 120 {
 		add(t, s, roomA, api, fmt.Sprintf("flood %03d", i))
 	}
-	if ms, _, _ := s.History(roomA, "", 0); ms[1].ID == a1.ID {
+	if ms, _, _ := historyOf(s, roomA); ms[1].ID == a1.ID {
 		t.Fatal("did not rotate")
 	}
-	ms, _, _ := s.History(roomA, "", 0)
+	ms, _, _ := historyOf(s, roomA)
 	others := 0
 	for _, m := range ms {
 		if m.From != op && !m.Imported {
@@ -362,15 +375,8 @@ func TestMarkReadRefuses(t *testing.T) {
 	if err := s.MarkRead(roomA, op, m1.ID); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("backwards = %v", err)
 	}
-	events, cancel := s.Subscribe()
-	defer cancel()
 	if err := s.MarkRead(roomA, op, m2.ID); err != nil {
 		t.Fatalf("same mark = %v", err)
-	}
-	select {
-	case e := <-events:
-		t.Fatalf("event for a mark that did not move: %+v", e)
-	default:
 	}
 	if err := s.MarkRead(roomA, "bad\nreader", m2.ID); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad reader = %v", err)
@@ -395,7 +401,7 @@ func TestTornLine(t *testing.T) {
 	f.Close()
 	add(t, s, roomA, api, "after")
 	for _, st := range []*Store{s, must(Open(s.dir))} {
-		ms, _, err := st.History(roomA, "", 0)
+		ms, _, err := historyOf(st, roomA)
 		if err != nil || strings.Join(texts(ms), ",") != "before,after" {
 			t.Fatalf("history = %q, %v", texts(ms), err)
 		}
@@ -418,7 +424,7 @@ func TestConcurrentAdd(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := s.Add(Message{Room: roomA, From: op, Text: fmt.Sprintf("m%d", i), Key: fmt.Sprintf("k%d", i)})
+			_, err := addMsg(s, Message{Room: roomA, From: op, Text: fmt.Sprintf("m%d", i), Key: fmt.Sprintf("k%d", i)})
 			errs <- err
 		}()
 	}
@@ -430,7 +436,7 @@ func TestConcurrentAdd(t *testing.T) {
 		}
 	}
 	for _, st := range []*Store{s, must(Open(s.dir))} {
-		ms, _, err := st.History(roomA, "", 0)
+		ms, _, err := historyOf(st, roomA)
 		if err != nil || len(ms) != 50 {
 			t.Fatalf("history = %d, %v", len(ms), err)
 		}
@@ -441,62 +447,6 @@ func TestConcurrentAdd(t *testing.T) {
 		if len(ids) != 50 {
 			t.Fatalf("%d distinct ids", len(ids))
 		}
-	}
-}
-
-// TestKeys: a post with a key is pending, found by key after a reopen, and
-// its key cannot be used again.
-func TestKeys(t *testing.T) {
-	s := open(t)
-	m, err := s.Add(Message{Room: roomA, From: op, Text: "hello", Key: "abc-1", Tier: "contact", Delivery: DeliveryOK})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.Delivery != DeliveryPending {
-		t.Fatalf("delivery = %q", m.Delivery)
-	}
-	if _, err := s.Add(Message{Room: roomA, From: op, Text: "hello", Key: "abc-1"}); !errors.Is(err, ErrKeyReused) {
-		t.Fatalf("same key = %v", err)
-	}
-	s2, _ := Open(s.dir)
-	got, ok, err := s2.ByKey(roomA, "abc-1")
-	if err != nil || !ok || got.ID != m.ID || got.Text != "hello" || got.Tier != "contact" || got.Delivery != DeliveryPending {
-		t.Fatalf("ByKey = %+v, %v, %v", got, ok, err)
-	}
-	if _, err := s2.Add(Message{Room: roomA, From: op, Text: "other", Key: "abc-1"}); !errors.Is(err, ErrKeyReused) {
-		t.Fatalf("same key after reopen = %v", err)
-	}
-	if _, err := s2.Add(Message{Room: roomA, From: op, Text: "dup id", ID: m.ID}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("same id = %v", err)
-	}
-	for _, k := range []string{"", strings.Repeat("a", 65), "a b", "ä", "a_b"} {
-		if _, err := s.Add(Message{Room: roomA, From: op, Text: "x", Key: k}); k != "" && !errors.Is(err, ErrInvalid) {
-			t.Fatalf("key %q = %v", k, err)
-		}
-	}
-	if !ValidKey(strings.Repeat("a", 64)) || !ValidKey("Ab-9") {
-		t.Fatal("good key refused")
-	}
-}
-
-// TestDelivery: the result of a post is recorded and read back; a message
-// with no key has none.
-func TestDelivery(t *testing.T) {
-	s := open(t)
-	post, _ := s.Add(Message{Room: roomA, From: op, Text: "post", Key: "k"})
-	reply := add(t, s, roomA, api, "reply")
-	if err := s.SetDelivery(roomA, reply.ID, DeliveryOK); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("delivery of a reply = %v", err)
-	}
-	if err := s.SetDelivery(roomA, post.ID, DeliveryPending); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("pending = %v", err)
-	}
-	if err := s.SetDelivery(roomA, post.ID, DeliveryFailed); err != nil {
-		t.Fatal(err)
-	}
-	ms, _, _ := must(Open(s.dir)).History(roomA, "", 0)
-	if ms[0].Delivery != DeliveryFailed || ms[1].Delivery != "" {
-		t.Fatalf("deliveries = %q, %q", ms[0].Delivery, ms[1].Delivery)
 	}
 }
 
@@ -515,19 +465,16 @@ func TestImport(t *testing.T) {
 	}
 	if err := s.Import(roomB, []Message{
 		{From: api, Text: "later", Time: t0.Add(time.Minute), Key: "k"},
-		{From: op, Text: "earlier", Time: t0, Delivery: DeliveryOK},
+		{From: op, Text: "earlier", Time: t0},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := must(Open(s.dir)).Import(roomB, []Message{{From: op, Text: "x", Time: t0}}); !errors.Is(err, ErrImported) {
 		t.Fatalf("second import from another store = %v", err)
 	}
-	ms, _, _ := s.History(roomB, "", 0)
-	if strings.Join(texts(ms), ",") != "earlier,later" || !ms[0].Imported || ms[1].Key != "" || ms[0].Delivery != "" {
+	ms, _, _ := historyOf(s, roomB)
+	if strings.Join(texts(ms), ",") != "earlier,later" || !ms[0].Imported || ms[1].Key != "" {
 		t.Fatalf("imported = %+v", ms)
-	}
-	if _, ok, _ := s.ByKey(roomB, "k"); ok {
-		t.Fatal("an imported row holds a key")
 	}
 	// Bad rows refuse the whole import and write nothing.
 	for _, bad := range [][]Message{
@@ -542,64 +489,6 @@ func TestImport(t *testing.T) {
 	}
 	if ok, _ := s.Imported("dm:c:op@x"); ok {
 		t.Fatal("a refused import marked the room")
-	}
-}
-
-// TestSubscribers: events carry ids only, and a subscriber that falls
-// behind is closed while others are not.
-func TestSubscribers(t *testing.T) {
-	s := open(t)
-	slow, cancelSlow := s.Subscribe()
-	defer cancelSlow()
-	fast, cancelFast := s.Subscribe()
-	defer cancelFast()
-	m, _ := s.Add(Message{Room: roomA, From: op, Text: "secret text", Key: "k"})
-	e := <-fast
-	if e != (Event{Kind: "message", Room: roomA, ID: m.ID, From: op}) {
-		t.Fatalf("event = %+v", e)
-	}
-	if err := s.SetDelivery(roomA, m.ID, DeliveryOK); err != nil {
-		t.Fatal(err)
-	}
-	if e := <-fast; e != (Event{Kind: "delivery", Room: roomA, ID: m.ID}) {
-		t.Fatalf("event = %+v", e)
-	}
-	if err := s.MarkRead(roomA, api, m.ID); err != nil {
-		t.Fatal(err)
-	}
-	if e := <-fast; e != (Event{Kind: "read", Room: roomA, ID: m.ID, From: api}) {
-		t.Fatalf("event = %+v", e)
-	}
-	// An import tells an open page to read the room again; a refused one
-	// says nothing.
-	if err := s.Import(roomB, []Message{{From: op, Text: "old", Time: t0}}); err != nil {
-		t.Fatal(err)
-	}
-	if e := <-fast; e != (Event{Kind: "import", Room: roomB}) {
-		t.Fatalf("event = %+v", e)
-	}
-	if err := s.Import(roomB, nil); !errors.Is(err, ErrImported) {
-		t.Fatal(err)
-	}
-	for i := range subBuffer {
-		add(t, s, roomA, api, fmt.Sprintf("m%d", i))
-		<-fast
-	}
-	n := 0
-	for range slow {
-		n++
-	}
-	if n != subBuffer {
-		t.Fatalf("slow got %d events before close", n)
-	}
-	add(t, s, roomA, api, "still")
-	if e, ok := <-fast; !ok || e.Kind != "message" {
-		t.Fatalf("fast = %+v, %v", e, ok)
-	}
-	cancelSlow() // after the store closed it: no double close
-	cancelFast()
-	if _, ok := <-fast; ok {
-		t.Fatal("cancel did not close")
 	}
 }
 
@@ -628,7 +517,7 @@ func TestUnsafe(t *testing.T) {
 	if err := os.Chmod(dir, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.History(roomA, "", 0); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, _, err := historyOf(s, roomA); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("store made group-writable after open = %v", err)
 	}
 	_ = os.Chmod(dir, 0o700)
@@ -637,10 +526,10 @@ func TestUnsafe(t *testing.T) {
 	if err := os.Chmod(d, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.History(roomA, "", 0); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, _, err := historyOf(s, roomA); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("group-writable room dir = %v", err)
 	}
-	if _, err := s.Add(Message{Room: roomA, From: op, Text: "x"}); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, err := addMsg(s, Message{Room: roomA, From: op, Text: "x"}); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("add to group-writable room dir = %v", err)
 	}
 	_ = os.Chmod(d, 0o700)
@@ -649,7 +538,7 @@ func TestUnsafe(t *testing.T) {
 	if err := os.Chmod(log, 0o660); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.History(roomA, "", 0); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, _, err := historyOf(s, roomA); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("group-writable log = %v", err)
 	}
 	_ = os.Chmod(log, 0o600)
@@ -662,10 +551,10 @@ func TestUnsafe(t *testing.T) {
 	if err := os.Symlink(other, log); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.History(roomA, "", 0); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, _, err := historyOf(s, roomA); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("symlinked log = %v", err)
 	}
-	if _, err := s.Add(Message{Room: roomA, From: op, Text: "x"}); err == nil {
+	if _, err := addMsg(s, Message{Room: roomA, From: op, Text: "x"}); err == nil {
 		t.Fatal("add through a symlinked log")
 	}
 }
@@ -682,12 +571,12 @@ func TestText(t *testing.T) {
 		// An invisible first character, after any white space (mention.Invisible).
 		"\uFE0F@ci-fixr go", "\u034F@ci-fixr go", " \u200D@a go", "\n\u200Cx", "\u0301x", "\u20DDx", "\uFE00x",
 		"flag \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", strings.Repeat("é", MaxText+1), "\xff"} {
-		if _, err := s.Add(Message{Room: roomA, From: op, Text: bad}); !errors.Is(err, ErrInvalid) {
+		if _, err := addMsg(s, Message{Room: roomA, From: op, Text: bad}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("text %q = %v", bad[:min(len(bad), 10)], err)
 		}
 	}
 	for _, good := range []string{strings.Repeat("é", MaxText), "line\n\tindented", "family \U0001F468\u200D\U0001F469", "non\u200Cjoiner", "emoji \u2764\uFE0F", "\u2764\uFE0F @a", " e\u0301"} {
-		m, err := s.Add(Message{Room: roomA, From: op, Text: good})
+		m, err := addMsg(s, Message{Room: roomA, From: op, Text: good})
 		if err != nil || m.Text != good {
 			t.Fatalf("good text = %v", err)
 		}
@@ -698,13 +587,13 @@ func TestText(t *testing.T) {
 	if err := CheckText("hello", 4); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("over a smaller limit = %v", err)
 	}
-	if _, err := s.Add(Message{Room: roomA, From: "", Text: "x"}); !errors.Is(err, ErrInvalid) {
+	if _, err := addMsg(s, Message{Room: roomA, From: "", Text: "x"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("no sender = %v", err)
 	}
-	if _, err := s.Add(Message{Room: roomA, From: op, Text: "x", Imported: true}); !errors.Is(err, ErrInvalid) {
+	if _, err := addMsg(s, Message{Room: roomA, From: op, Text: "x", Imported: true}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("imported add = %v", err)
 	}
-	if _, err := s.Add(Message{Room: roomA, From: op, Text: "x", Tier: "Op erator"}); !errors.Is(err, ErrInvalid) {
+	if _, err := addMsg(s, Message{Room: roomA, From: op, Text: "x", Tier: "Op erator"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad tier = %v", err)
 	}
 }
@@ -716,10 +605,10 @@ func TestRoomIDs(t *testing.T) {
 		if ValidRoom(bad) {
 			t.Fatalf("ValidRoom(%q)", bad)
 		}
-		if _, err := s.Add(Message{Room: bad, From: op, Text: "x"}); !errors.Is(err, ErrInvalid) {
+		if _, err := addMsg(s, Message{Room: bad, From: op, Text: "x"}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("add to %q = %v", bad, err)
 		}
-		if _, _, err := s.History(bad, "", 0); !errors.Is(err, ErrInvalid) {
+		if _, _, err := historyOf(s, bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("history of %q = %v", bad, err)
 		}
 	}
@@ -727,7 +616,7 @@ func TestRoomIDs(t *testing.T) {
 		t.Fatalf("created %v", ents)
 	}
 	long := strings.Repeat("r", 400)
-	if _, err := s.Add(Message{Room: long, From: op, Text: "x"}); err != nil {
+	if _, err := addMsg(s, Message{Room: long, From: op, Text: "x"}); err != nil {
 		t.Fatalf("400-byte room = %v", err)
 	}
 	if !ValidRoom("dm:api:a:b:c@x") {
@@ -744,11 +633,11 @@ func TestCacheReloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	m1 := add(t, s1, roomA, op, "from s1")
-	if ms, _, _ := s1.History(roomA, "", 0); len(ms) != 1 {
+	if ms, _, _ := historyOf(s1, roomA); len(ms) != 1 {
 		t.Fatalf("s1 = %d", len(ms))
 	}
 	add(t, s2, roomA, api, "from s2")
-	ms, _, err := s1.History(roomA, "", 0)
+	ms, _, err := historyOf(s1, roomA)
 	if err != nil || strings.Join(texts(ms), ",") != "from s1,from s2" {
 		t.Fatalf("s1 after s2 = %q, %v", texts(ms), err)
 	}
@@ -759,10 +648,10 @@ func TestCacheReloads(t *testing.T) {
 		t.Fatalf("s1 summary = %+v", sum)
 	}
 	// A key one store took is taken for the other too.
-	if _, err := s2.Add(Message{Room: roomA, From: op, Text: "k", Key: "shared"}); err != nil {
+	if _, err := addMsg(s2, Message{Room: roomA, From: op, Text: "k", Key: "shared"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s1.Add(Message{Room: roomA, From: op, Text: "k", Key: "shared"}); !errors.Is(err, ErrKeyReused) {
+	if _, err := addMsg(s1, Message{Room: roomA, From: op, Text: "k", Key: "shared"}); !errors.Is(err, ErrKeyReused) {
 		t.Fatalf("key across stores = %v", err)
 	}
 }
@@ -790,7 +679,7 @@ func TestBadLinesSkipped(t *testing.T) {
 		}
 	}
 	f.Close()
-	ms, _, err := s.History(roomA, "", 0)
+	ms, _, err := historyOf(s, roomA)
 	if err != nil || strings.Join(texts(ms), ",") != "good" {
 		t.Fatalf("history = %q, %v", texts(ms), err)
 	}
@@ -804,7 +693,7 @@ func TestRefusedWritesCreateNothing(t *testing.T) {
 	if err := s.MarkRead(roomA, op, id); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("mark = %v", err)
 	}
-	if err := s.SetDelivery(roomA, id, DeliveryOK); !errors.Is(err, ErrInvalid) {
+	if err := s.SetState(roomA, id, api, StateFailed); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("delivery = %v", err)
 	}
 	if ents, _ := os.ReadDir(s.dir); len(ents) != 0 {
@@ -833,7 +722,7 @@ func TestUnsafeOtherFiles(t *testing.T) {
 			if err := os.Symlink(other, p); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := must(Open(s.dir)).History(roomA, "", 0); !errors.Is(err, hostledger.ErrUnsafe) {
+			if _, _, err := historyOf(must(Open(s.dir)), roomA); !errors.Is(err, hostledger.ErrUnsafe) {
 				t.Fatalf("history = %v", err)
 			}
 		})
@@ -846,10 +735,10 @@ func TestUnsafeOtherFiles(t *testing.T) {
 	if err := os.Symlink(real, hashDir(s, roomA)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Add(Message{Room: roomA, From: op, Text: "x"}); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, err := addMsg(s, Message{Room: roomA, From: op, Text: "x"}); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("add through a symlinked room dir = %v", err)
 	}
-	if _, _, err := s.History(roomA, "", 0); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, _, err := historyOf(s, roomA); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("history through a symlinked room dir = %v", err)
 	}
 }
@@ -866,7 +755,7 @@ func TestTwoStoresRotate(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := range 100 {
-				if _, err := s.Add(Message{Room: roomA, From: op, Text: fmt.Sprintf("m%03d", i)}); err != nil {
+				if _, err := addMsg(s, Message{Room: roomA, From: op, Text: fmt.Sprintf("m%03d", i)}); err != nil {
 					t.Error(err)
 					return
 				}
@@ -884,73 +773,9 @@ func TestTwoStoresRotate(t *testing.T) {
 		lines += strings.Count(string(b), "\n")
 	}
 	for _, s := range []*Store{s1, s2} {
-		ms, _, err := s.History(roomA, "", 0)
+		ms, _, err := historyOf(s, roomA)
 		if err != nil || len(ms) != lines {
 			t.Fatalf("history = %d, files hold %d, %v", len(ms), lines, err)
 		}
-	}
-}
-
-// TestFailPending: a post left pending before the cutoff is marked failed
-// in every room; one written after it, one already delivered and a reply
-// are left as they are, and a second sweep marks nothing.
-func TestFailPending(t *testing.T) {
-	s := open(t)
-	s.now = func() time.Time { return t0 }
-	oldA, _ := s.Add(Message{Room: roomA, From: op, Text: "old a", Key: "a1"})
-	oldB, _ := s.Add(Message{Room: roomB, From: op, Text: "old b", Key: "b1"})
-	okA, _ := s.Add(Message{Room: roomA, From: op, Text: "delivered", Key: "a2"})
-	if err := s.SetDelivery(roomA, okA.ID, DeliveryOK); err != nil {
-		t.Fatal(err)
-	}
-	add(t, s, roomA, api, "reply")
-	s.now = func() time.Time { return t0.Add(time.Hour) }
-	newA, _ := s.Add(Message{Room: roomA, From: op, Text: "new", Key: "a3"})
-	// A directory with no room file yet is skipped.
-	if err := os.Mkdir(filepath.Join(s.dir, strings.Repeat("0", 32)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	n, failed, err := must(Open(s.dir)).FailPending(t0.Add(time.Minute), nil)
-	if err != nil || n != 2 || failed != nil {
-		t.Fatalf("FailPending = %d, %v, %v", n, failed, err)
-	}
-	r := must(Open(s.dir))
-	want := map[string]string{oldA.ID: DeliveryFailed, oldB.ID: DeliveryFailed, okA.ID: DeliveryOK, newA.ID: DeliveryPending}
-	for _, room := range []string{roomA, roomB} {
-		ms, _, _ := r.History(room, "", 0)
-		for _, m := range ms {
-			if w, ok := want[m.ID]; ok && m.Delivery != w {
-				t.Errorf("%q: delivery %q, want %q", m.Text, m.Delivery, w)
-			}
-		}
-	}
-	if n, _, err := r.FailPending(t0.Add(time.Minute), nil); err != nil || n != 0 {
-		t.Fatalf("second sweep = %d, %v", n, err)
-	}
-	// A room file that names another room is an error, and the rest are
-	// still swept.
-	if err := os.WriteFile(filepath.Join(s.dir, strings.Repeat("0", 32), "room"), []byte(roomA+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bad := strings.Repeat("0", 32)
-	_, failed, err = r.FailPending(t0.Add(2*time.Hour), nil)
-	if err == nil || !slices.Equal(failed, []string{bad}) {
-		t.Fatalf("a misplaced room file was not reported: %v, %v", failed, err)
-	}
-	if ms, _, _ := r.History(roomA, "", 0); ms[len(ms)-1].Delivery != DeliveryFailed {
-		t.Fatalf("the sweep stopped at the bad room: %+v", ms[len(ms)-1])
-	}
-	// A retry sweeps only the rooms that failed: a post pending elsewhere
-	// is not touched, and a fixed room finishes.
-	r.now = func() time.Time { return t0.Add(time.Hour) }
-	other, _ := r.Add(Message{Room: roomB, From: op, Text: "after", Key: "b2"})
-	if err := os.RemoveAll(filepath.Join(s.dir, bad)); err != nil {
-		t.Fatal(err)
-	}
-	if n, failed, err := r.FailPending(t0.Add(2*time.Hour), failed); err != nil || n != 0 || failed != nil {
-		t.Fatalf("retry = %d, %v, %v", n, failed, err)
-	}
-	if m, _, _ := r.ByKey(roomB, "b2"); m.ID != other.ID || m.Delivery != DeliveryPending {
-		t.Fatalf("the retry swept a room that had not failed: %+v", m)
 	}
 }

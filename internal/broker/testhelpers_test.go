@@ -105,6 +105,8 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 		Dispatch: DispatchConfig{Workers: []WorkerSpec{{Name: "worker"}}},
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	testIdentity(t)
+	withChat(newFakeChat(t))(&cfg)
 	for _, o := range opts {
 		o(&cfg)
 	}

@@ -175,13 +175,16 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorAgentsPane, b.handleOperatorAgentPane)
 	// Web chat (chatroutes.go): the proxy passes the login it verified, and
 	// the broker's rooms table decides each request.
+	mux.HandleFunc("GET "+PathOperatorChatRooms, b.handleOperatorChatRooms)
 	mux.HandleFunc("POST "+PathOperatorChatSend, b.handleOperatorChatSend)
 	mux.HandleFunc("GET "+PathOperatorChatHistory, b.handleOperatorChatHistory)
 	mux.HandleFunc("POST "+PathOperatorChatRead, b.handleOperatorChatRead)
-	mux.HandleFunc("GET "+PathOperatorChatSummary, b.handleOperatorChatSummary)
 	mux.HandleFunc("GET "+PathOperatorChatEvents, b.handleOperatorChatEvents)
-	mux.HandleFunc("GET "+PathOperatorChatImport, b.handleOperatorChatImported)
-	mux.HandleFunc("POST "+PathOperatorChatImport, b.handleOperatorChatImport)
+	// Every operator-socket route of stage 4 is registered now; a later
+	// package's answers 501 until it lands (plan 9.2).
+	for _, route := range laterRoutes {
+		mux.HandleFunc(route, handleNotBuilt)
+	}
 	return mux
 }
 

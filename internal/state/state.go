@@ -120,6 +120,11 @@ func (s State) ConversationLock() string { return filepath.Join(s.Dir, "conversa
 func (s State) DailyReset() string     { return filepath.Join(s.Dir, "daily-reset.json") }
 func (s State) DailyResetLock() string { return filepath.Join(s.Dir, "daily-reset.lock") }
 
+// ChatSock is the local chat server's UNIX socket (0600), beside the
+// operator socket; ChatDir is its state directory (its lock and store).
+func (s State) ChatSock() string { return filepath.Join(s.Dir, "chat.sock") }
+func (s State) ChatDir() string  { return filepath.Join(s.Dir, "chat") }
+
 // OperatorSock is the broker's UNIX socket for `lever msg send` (0600,
 // bound only when the state directory is outside the tree).
 func (s State) OperatorSock() string { return filepath.Join(s.Dir, "operator.sock") }

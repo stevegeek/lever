@@ -12,8 +12,8 @@
 //
 // One lock, <state>/identity/lock (Lock), serializes every writer. Rotate,
 // Replace and Keep take it themselves and hold it across their check, read
-// and write. The broker (stage 4 package 4) takes it with Lock before it
-// calls Load, Create or LoadOrCreate and holds it for its whole life, so
+// and write. Create and LoadOrCreate take its handle (Held). The broker takes it with Lock before it
+// calls Load or LoadOrCreate and holds it for its whole life, so
 // the identity verbs refuse while a broker runs and a running broker never
 // sees its identity change under it.
 //
@@ -38,6 +38,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -205,10 +206,18 @@ func Load(dir, instanceID string) (*Identity, error) {
 	return id, nil
 }
 
-// Create makes a new identity in dir for instanceID: a fresh UUID and key.
-// It never replaces one: an existing file is ErrExists, even when two
-// callers race. The caller holds Lock.
-func Create(dir, instanceID string) (*Identity, error) {
+// Create makes a new identity for instanceID, a fresh UUID and key, in the
+// directory whose lock h holds. It never replaces one: an existing file is
+// ErrExists. A nil or released h is refused: only the lock holder writes.
+func Create(h *Held, instanceID string) (*Identity, error) {
+	dir, err := h.held()
+	if err != nil {
+		return nil, err
+	}
+	return create(dir, instanceID)
+}
+
+func create(dir, instanceID string) (*Identity, error) {
 	id, err := fresh(instanceID)
 	if err != nil {
 		return nil, err
@@ -222,33 +231,76 @@ func Create(dir, instanceID string) (*Identity, error) {
 	return id, nil
 }
 
-// LoadOrCreate loads the identity in dir made for instanceID, or makes one
-// when there is none. A creator that loses a race to another loads the
-// winner's. ErrOtherInstance and every other Load error are returned as they
-// are: a moved or copied state directory never gets a new identity here.
-// The caller holds Lock.
-func LoadOrCreate(dir, instanceID string) (*Identity, error) {
+// LoadOrCreate loads the identity made for instanceID in the directory whose
+// lock h holds, or makes one when there is none. ErrOtherInstance and every
+// other Load error are returned as they are: a moved or copied state
+// directory never gets a new identity here.
+func LoadOrCreate(h *Held, instanceID string) (*Identity, error) {
+	dir, err := h.held()
+	if err != nil {
+		return nil, err
+	}
 	id, err := Load(dir, instanceID)
 	if !errors.Is(err, ErrNone) {
 		return id, err
 	}
-	id, err = Create(dir, instanceID)
-	if errors.Is(err, ErrExists) {
-		return Load(dir, instanceID)
+	return create(dir, instanceID)
+}
+
+// Held is the identity lock of one directory, held. Create and LoadOrCreate
+// take it, so only its holder makes an identity. Unlock releases it.
+type Held struct {
+	dir    string
+	mu     sync.Mutex
+	unlock func()
+}
+
+// ErrNotHeld is a Create or LoadOrCreate without the lock.
+var ErrNotHeld = errors.New("identity: the identity lock is not held")
+
+func (h *Held) held() (string, error) {
+	if h == nil {
+		return "", ErrNotHeld
 	}
-	return id, err
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.unlock == nil {
+		return "", ErrNotHeld
+	}
+	return h.dir, nil
+}
+
+// Dir is the directory the lock is of.
+func (h *Held) Dir() string { return h.dir }
+
+// Unlock releases the lock. A second call does nothing.
+func (h *Held) Unlock() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.unlock != nil {
+		h.unlock()
+		h.unlock = nil
+	}
 }
 
 // Lock takes the identity lock, <state>/identity/lock, making the directory
 // 0700 when missing. It does not wait: ErrBusy while another process holds
 // it. Under the lock it removes temporary files a writer that died left
-// behind. The caller runs the returned function to release it.
+// behind. The caller releases it with Held.Unlock.
 //
-// Rotate, Replace and Keep take it themselves. The broker (stage 4 package
-// 4) takes it before Load, Create or LoadOrCreate and holds it for its
-// lifetime. A second Lock in the same process also answers ErrBusy (flock
-// locks an open file, not a process), so a holder never calls the verbs.
-func Lock(dir string) (func(), error) {
+// Rotate, Replace and Keep take it themselves. The broker takes it before
+// Load or LoadOrCreate and holds it for its lifetime. A second Lock in the
+// same process also answers ErrBusy (flock locks an open file, not a
+// process), so a holder never calls the verbs.
+func Lock(dir string) (*Held, error) {
+	unlock, err := lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &Held{dir: dir, unlock: unlock}, nil
+}
+
+func lock(dir string) (func(), error) {
 	if err := ensureDir(dir); err != nil {
 		return nil, err
 	}
@@ -292,7 +344,7 @@ func Replace(dir, instanceID string, force bool) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := Lock(dir)
+	unlock, err := lock(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +369,7 @@ func Keep(dir, instanceID string) (*Identity, error) {
 	if !state.ValidInstanceID(instanceID) {
 		return nil, fmt.Errorf("identity: invalid instance id")
 	}
-	unlock, err := Lock(dir)
+	unlock, err := lock(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +393,7 @@ func Rotate(dir, instanceID string) (*Identity, error) {
 	if !state.ValidInstanceID(instanceID) {
 		return nil, fmt.Errorf("identity: invalid instance id")
 	}
-	unlock, err := Lock(dir)
+	unlock, err := lock(dir)
 	if err != nil {
 		return nil, err
 	}

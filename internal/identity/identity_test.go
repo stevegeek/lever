@@ -39,7 +39,7 @@ func TestCreateLoad(t *testing.T) {
 	if _, err := Load(dir, instA); !errors.Is(err, ErrNone) {
 		t.Fatalf("Load with no directory = %v, want ErrNone", err)
 	}
-	id, err := Create(dir, instA)
+	id, err := createLocked(dir, instA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,15 +59,15 @@ func TestCreateLoad(t *testing.T) {
 	if got.ID() != id.ID() || !got.PublicKey().Equal(id.PublicKey()) {
 		t.Fatal("Load gave another identity")
 	}
-	if _, err := Create(dir, instA); !errors.Is(err, ErrExists) {
+	if _, err := createLocked(dir, instA); !errors.Is(err, ErrExists) {
 		t.Fatalf("second Create = %v, want ErrExists", err)
 	}
 	if again, _ := Load(dir, instA); again.ID() != id.ID() {
 		t.Fatal("a refused Create changed the identity")
 	}
 	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("the directory holds %d entries, want only the identity file", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("the directory holds %d entries, want only the identity file and the lock", len(entries))
 	}
 }
 
@@ -96,7 +96,7 @@ func TestCreateRace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := Create(dir, instA)
+			_, err := create(dir, instA)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -116,8 +116,8 @@ func TestCreateRace(t *testing.T) {
 func TestBadInstanceID(t *testing.T) {
 	dir := newDir(t)
 	for _, bad := range []string{"", "xyz", strings.ToUpper(instA), instA + "0"} {
-		if _, err := Create(dir, bad); err == nil {
-			t.Errorf("Create(%q) accepted", bad)
+		if _, err := createLocked(dir, bad); err == nil {
+			t.Errorf("createLocked(%q) accepted", bad)
 		}
 		if _, err := Load(dir, bad); err == nil {
 			t.Errorf("Load(%q) accepted", bad)
@@ -134,7 +134,7 @@ func TestCopiedStateDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := Create(Dir(orig.Dir), instID)
+	id, err := createLocked(Dir(orig.Dir), instID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func copyTree(t *testing.T, src, dst string) {
 
 func TestRotate(t *testing.T) {
 	dir := newDir(t)
-	id, err := Create(dir, instA)
+	id, err := createLocked(dir, instA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestUnsafeFiles(t *testing.T) {
 	for what, spoil := range cases {
 		t.Run(what, func(t *testing.T) {
 			dir := newDir(t)
-			if _, err := Create(dir, instA); err != nil {
+			if _, err := createLocked(dir, instA); err != nil {
 				t.Fatal(err)
 			}
 			spoil(t, dir)
@@ -308,7 +308,7 @@ func TestUnsafeFiles(t *testing.T) {
 
 func TestDirectoryIsSymlink(t *testing.T) {
 	real := newDir(t)
-	if _, err := Create(real, instA); err != nil {
+	if _, err := createLocked(real, instA); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(t.TempDir(), DirName)
@@ -318,7 +318,7 @@ func TestDirectoryIsSymlink(t *testing.T) {
 	if _, err := Load(link, instA); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("Load through a symlinked directory = %v, want ErrUnsafe", err)
 	}
-	if _, err := Create(link, instB); err == nil {
+	if _, err := createLocked(link, instB); err == nil {
 		t.Fatal("Create through a symlinked directory was accepted")
 	}
 }
@@ -329,7 +329,7 @@ func TestCreateRefusesLooseDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	chmod(t, dir, 0o755) // past the umask
-	if _, err := Create(dir, instA); !errors.Is(err, hostledger.ErrUnsafe) {
+	if _, err := createLocked(dir, instA); !errors.Is(err, hostledger.ErrUnsafe) {
 		t.Fatalf("Create in a 0755 directory = %v, want ErrUnsafe", err)
 	}
 	if m := mode(t, dir); m != 0o755 {

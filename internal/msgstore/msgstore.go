@@ -1,18 +1,11 @@
-// Package msgstore is Lever's record of chat, one log per room: the posts
-// people make on the web page and the replies agents send through the
-// broker, in order, with each reader's read mark and each post's delivery
-// result.
+// Package msgstore is the chat server's record of chat, one log per room:
+// every signed message in order, each recipient's delivery state and each
+// reader's read mark.
 //
 // A room is an opaque id here. The store makes no decision about who may
-// read or write a room: its only callers are broker handlers that have
-// already asked the rooms table. It does not import that package, so it
-// cannot drift into a second copy of the rule.
-//
-// The broker is the only writer and the only reader. The web page reads
-// through the broker, never from a file, so what a person sees is only what
-// the broker wrote: a post the broker accepted from a verified login, or a
-// reply an agent sent through the broker's tool. Nothing an agent types into
-// a hub or a pane reaches it.
+// read or write a room and checks only shapes: its one caller is the chat
+// server (package chatserver), which decides which instance may touch which
+// room, and the broker decides everything inside an instance.
 //
 // Layout, under the directory given to Open:
 //
@@ -63,15 +56,6 @@ import (
 // page and the agents already work to.
 const MaxText = 16000
 
-// Delivery states of a person's post. Every post that carries a key starts
-// pending; the broker records the result once the agent has it or the send
-// failed.
-const (
-	DeliveryPending = "pending"
-	DeliveryOK      = "ok"
-	DeliveryFailed  = "failed"
-)
-
 const (
 	label = "message store"
 
@@ -81,11 +65,8 @@ const (
 	maxImport = 8 << 20
 	// maxRoom bounds a room id and a party string, in bytes.
 	maxRoom = 400
-	// maxHistory is the largest History page.
+	// maxHistory is the largest page.
 	maxHistory = 200
-	// subBuffer is how many events a slow subscriber may fall behind before
-	// the store drops it; its reader then reconnects and reads again.
-	subBuffer = 64
 )
 
 // MaxUnread caps Summary.Unread; the page shows "99+" past it.
@@ -117,8 +98,7 @@ type Message struct {
 	// not signed. Imported rows, and rows written before sequence numbers
 	// existed, have none (0).
 	Seq uint64 `json:"seq,omitempty"`
-	// Kind is KindMsg or KindSystem on a message Post wrote; "" on one Add
-	// wrote.
+	// Kind is KindMsg or KindSystem; "" on an imported row.
 	Kind string    `json:"kind,omitempty"`
 	Text string    `json:"text"`
 	Time time.Time `json:"time"`
@@ -127,12 +107,8 @@ type Message struct {
 	// Sig is the sending instance's signature over the message (package
 	// identity). The store keeps it and checks only its shape.
 	Sig string `json:"sig,omitempty"`
-	// Key is the page's idempotency key on a person's post. A post with a
-	// key is the kind the broker delivers, so it alone has a delivery state.
+	// Key is a person's idempotency key, per sender.
 	Key string `json:"key,omitempty"`
-	// Delivery is set on read from the delivery lines; Add ignores it. It
-	// is the one state of a keyed post written by Add (stage 1's web chat).
-	Delivery string `json:"delivery,omitempty"`
 	// States is a message Post wrote: one delivery state (State*) for each
 	// recipient party. Post takes the first states; SetState moves them.
 	// Server state, not signed.
@@ -140,17 +116,6 @@ type Message struct {
 	// Imported marks history copied in from the old hub chat. It is shown
 	// and never verifies or reaches an agent.
 	Imported bool `json:"imported,omitempty"`
-}
-
-// Event tells a subscriber that a room changed. It carries ids only, never
-// text: the reader treats it as a hint to read again, and a bug in whatever
-// fans it out can then leak at most a name.
-type Event struct {
-	Kind string `json:"kind"` // "message" | "delivery" | "read" | "import"
-	Room string `json:"room"`
-	ID   string `json:"id"` // empty for "import"
-	// From is the sender of a message, or the reader who moved a mark.
-	From string `json:"from,omitempty"`
 }
 
 // Stamp names one message and when it was written.
@@ -341,7 +306,7 @@ type line struct {
 	Imported bool              `json:"imported,omitempty"`
 	States   map[string]string `json:"states,omitempty"` // msg: the first state of each recipient
 	Party    string            `json:"party,omitempty"`  // delivery: the recipient whose state moves
-	State    string            `json:"state,omitempty"`  // delivery: ok or failed, or a State* with Party
+	State    string            `json:"state,omitempty"`  // delivery: a State* of Party
 	By       string            `json:"by,omitempty"`     // read: the reader
 	Upto     string            `json:"upto,omitempty"`   // read: the newest message read
 }
@@ -353,7 +318,7 @@ func msgLine(m Message) line {
 }
 
 // checkPosted checks the fields Post adds: the kind, To, the states and
-// the signature's shape. A message Add wrote has none of them.
+// the signature's shape.
 func checkPosted(kind string, to []string, states map[string]string, sig string) error {
 	switch {
 	case kind != KindMsg && kind != KindSystem:
@@ -425,7 +390,7 @@ type roomState struct {
 	top      uint64         // the highest sequence number any line names
 	msgs     []Message      // imported, then log.jsonl.1, then log.jsonl
 	index    map[string]int // id -> position in msgs
-	keys     map[string]int // key (Add) or postKey (Post) -> position in msgs
+	keys     map[string]int // postKey -> position in msgs
 	marks    map[string]string
 	imported bool
 }
@@ -468,7 +433,7 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 			return
 		}
 		// An unnumbered log row only comes before every numbered one (stage
-		// 1 wrote them; Add numbers every row now), so numbers never step
+		// 1 wrote them; Post numbers every row), so numbers never step
 		// back through msgs.
 		if !imported && l.Seq == 0 && prevTop != 0 {
 			return
@@ -501,9 +466,6 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 				return
 			}
 			m.Key = l.Key
-			if !posted {
-				m.Delivery = DeliveryPending
-			}
 			rs.keys[k] = len(rs.msgs)
 		}
 		rs.index[l.ID] = len(rs.msgs)
@@ -513,20 +475,13 @@ func (rs *roomState) apply(room string, l line, imported bool) {
 		if imported || !ok {
 			return
 		}
-		if l.Party != "" {
-			// One recipient of a posted message: only a recipient it was
-			// posted with, never out of a final state.
-			cur, isRecipient := rs.msgs[i].States[l.Party]
-			if !isRecipient || !ValidState(l.State) || finalState(cur) || cur == StateQueued && l.State == StatePending {
-				return
-			}
-			rs.msgs[i].States[l.Party] = l.State
+		// One recipient of a posted message: only a recipient it was posted
+		// with, never out of a final state.
+		cur, isRecipient := rs.msgs[i].States[l.Party]
+		if !isRecipient || !ValidState(l.State) || finalState(cur) || cur == StateQueued && l.State == StatePending {
 			return
 		}
-		if rs.msgs[i].Key == "" || rs.msgs[i].Kind != "" || (l.State != DeliveryOK && l.State != DeliveryFailed) {
-			return
-		}
-		rs.msgs[i].Delivery = l.State
+		rs.msgs[i].States[l.Party] = l.State
 	case "read":
 		if imported || !validName(l.By) || !ValidID(l.Upto) {
 			return
@@ -545,7 +500,6 @@ type Store struct {
 
 	mu    sync.Mutex
 	rooms map[string]*roomState // room id -> parsed room, valid while its stamps match
-	subs  map[chan Event]struct{}
 }
 
 // Open opens (creating 0700) the store in dir.
@@ -556,7 +510,7 @@ func Open(dir string) (*Store, error) {
 	if err := hostledger.CheckDir(dir, label); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir, now: time.Now, rooms: map[string]*roomState{}, subs: map[chan Event]struct{}{}}, nil
+	return &Store{dir: dir, now: time.Now, rooms: map[string]*roomState{}}, nil
 }
 
 // roomDir is the room's directory: a hash of its id, so any id is one safe
@@ -700,9 +654,9 @@ func writeOnce(p string, data []byte) error {
 // result) passes create false, so a refused call leaves nothing on disk.
 // fn returns
 // the line to append (nil for none: nothing changed, or fn wrote a file
-// itself and the stamps will show it) and the event to publish after it.
+// itself and the stamps will show it).
 // Caller holds s.mu.
-func (s *Store) write(room string, create bool, fn func(rs *roomState, d string) (*line, *Event, error)) error {
+func (s *Store) write(room string, create bool, fn func(rs *roomState, d string) (*line, error)) error {
 	if !ValidRoom(room) {
 		return fmt.Errorf("%w: room", ErrInvalid)
 	}
@@ -712,7 +666,7 @@ func (s *Store) write(room string, create bool, fn func(rs *roomState, d string)
 	d := s.roomDir(room)
 	if !create {
 		if _, err := os.Lstat(d); errors.Is(err, fs.ErrNotExist) {
-			_, _, err := fn(newRoomState(), d)
+			_, err := fn(newRoomState(), d)
 			if err == nil {
 				err = fmt.Errorf("%w: the room holds no messages", ErrInvalid)
 			}
@@ -754,7 +708,7 @@ func (s *Store) write(room string, create bool, fn func(rs *roomState, d string)
 			return err
 		}
 	}
-	l, ev, err := fn(rs, d)
+	l, err := fn(rs, d)
 	if err != nil {
 		return err
 	}
@@ -762,9 +716,6 @@ func (s *Store) write(room string, create bool, fn func(rs *roomState, d string)
 		if err := s.appendLine(room, d, rs, *l); err != nil {
 			return err
 		}
-	}
-	if ev != nil {
-		s.publish(*ev)
 	}
 	return nil
 }
@@ -806,67 +757,6 @@ func (s *Store) appendLine(room, d string, rs *roomState, l line) error {
 	return nil
 }
 
-// Add records m in room m.Room and tells subscribers. An empty ID gets a
-// fresh one and a zero Time gets now. A message with a Key is a person's
-// post and is stored pending. Bad text, a bad id, key, sender or tier, an
-// id the room already holds, or an Imported message is ErrInvalid; a key
-// the room already holds is ErrKeyReused, whatever the text. The caller is
-// expected to have asked ByKey first under its own lock, to answer a replay
-// with the first record.
-func (s *Store) Add(m Message) (Message, error) {
-	if err := CheckText(m.Text, MaxText); err != nil {
-		return Message{}, err
-	}
-	switch {
-	case !ValidRoom(m.Room):
-		return Message{}, fmt.Errorf("%w: room", ErrInvalid)
-	case !validName(m.From):
-		return Message{}, fmt.Errorf("%w: sender", ErrInvalid)
-	case m.Key != "" && !ValidKey(m.Key):
-		return Message{}, fmt.Errorf("%w: key", ErrInvalid)
-	case m.Tier != "" && !tierRE.MatchString(m.Tier):
-		return Message{}, fmt.Errorf("%w: tier", ErrInvalid)
-	case m.Imported:
-		return Message{}, fmt.Errorf("%w: Add does not take imported rows", ErrInvalid)
-	case m.Kind != "" || m.To != nil || m.Sig != "" || m.States != nil || m.Seq != 0:
-		return Message{}, fmt.Errorf("%w: Add takes no kind, addressees, signature, states or number: use Post", ErrInvalid)
-	}
-	if m.ID == "" {
-		id, err := NewID()
-		if err != nil {
-			return Message{}, err
-		}
-		m.ID = id
-	} else if !ValidID(m.ID) {
-		return Message{}, fmt.Errorf("%w: id", ErrInvalid)
-	}
-	if m.Time.IsZero() {
-		m.Time = s.now()
-	}
-	m.Time = m.Time.UTC()
-	m.Delivery = ""
-	if m.Key != "" {
-		m.Delivery = DeliveryPending
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	err := s.write(m.Room, true, func(rs *roomState, _ string) (*line, *Event, error) {
-		if _, dup := rs.index[m.ID]; dup {
-			return nil, nil, fmt.Errorf("%w: the room already holds id %s", ErrInvalid, m.ID)
-		}
-		if _, dup := rs.keys[m.Key]; m.Key != "" && dup {
-			return nil, nil, ErrKeyReused
-		}
-		m.Seq = rs.top + 1
-		l := msgLine(m)
-		return &l, &Event{Kind: "message", Room: m.Room, ID: m.ID, From: m.From}, nil
-	})
-	if err != nil {
-		return Message{}, err
-	}
-	return m, nil
-}
-
 // Post records m, a signed message, in room m.Room with the first delivery
 // state of each recipient (m.States), and returns it as stored, with its
 // sequence number. It is idempotent on the id: an id the room already holds
@@ -906,8 +796,6 @@ func (s *Store) Post(m Message) (Message, error) {
 		return Message{}, fmt.Errorf("%w: Post does not take imported rows", ErrInvalid)
 	case m.Seq != 0:
 		return Message{}, fmt.Errorf("%w: the store numbers a message", ErrInvalid)
-	case m.Delivery != "":
-		return Message{}, fmt.Errorf("%w: a posted message has a state for each recipient", ErrInvalid)
 	}
 	m.Time = m.Time.UTC()
 	m.To = slices.Clone(m.To)
@@ -918,25 +806,25 @@ func (s *Store) Post(m Message) (Message, error) {
 	var out Message
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	err := s.write(m.Room, true, func(rs *roomState, _ string) (*line, *Event, error) {
+	err := s.write(m.Room, true, func(rs *roomState, _ string) (*line, error) {
 		if i, dup := rs.index[m.ID]; dup {
 			if !samePost(rs.msgs[i], m) {
-				return nil, nil, ErrConflict
+				return nil, ErrConflict
 			}
 			out = rs.msgs[i].clone()
-			return nil, nil, nil
+			return nil, nil
 		}
 		if i, dup := rs.keys[postKey(m.From, m.Key)]; m.Key != "" && dup {
 			out = rs.msgs[i].clone()
-			return nil, nil, ErrKeyReused
+			return nil, ErrKeyReused
 		}
 		if rs.top == math.MaxUint64 {
-			return nil, nil, fmt.Errorf("%w: the room's sequence numbers are used up", ErrInvalid)
+			return nil, fmt.Errorf("%w: the room's sequence numbers are used up", ErrInvalid)
 		}
 		m.Seq = rs.top + 1
 		out = m.clone()
 		l := msgLine(m)
-		return &l, &Event{Kind: "message", Room: m.Room, ID: m.ID, From: m.From}, nil
+		return &l, nil
 	})
 	if err != nil && !errors.Is(err, ErrKeyReused) {
 		return Message{}, err
@@ -979,24 +867,23 @@ func (s *Store) SetState(room, id, party, state string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
+	return s.write(room, false, func(rs *roomState, _ string) (*line, error) {
 		i, ok := rs.index[id]
 		if !ok {
-			return nil, nil, fmt.Errorf("%w: the room holds no message %s", ErrInvalid, id)
+			return nil, fmt.Errorf("%w: the room holds no message %s", ErrInvalid, id)
 		}
 		cur, ok := rs.msgs[i].States[party]
 		if !ok {
-			return nil, nil, fmt.Errorf("%w: %s is not a recipient of %s", ErrInvalid, party, id)
+			return nil, fmt.Errorf("%w: %s is not a recipient of %s", ErrInvalid, party, id)
 		}
 		if cur == state {
-			return nil, nil, nil
+			return nil, nil
 		}
 		if finalState(cur) || cur == StateQueued && state == StatePending {
-			return nil, nil, fmt.Errorf("%w: %s is %s", ErrState, party, cur)
+			return nil, fmt.Errorf("%w: %s is %s", ErrState, party, cur)
 		}
 		t := s.now().UTC()
-		return &line{K: "delivery", Room: room, ID: id, Party: party, State: state, Top: rs.top, Time: &t},
-			&Event{Kind: "delivery", Room: room, ID: id}, nil
+		return &line{K: "delivery", Room: room, ID: id, Party: party, State: state, Top: rs.top, Time: &t}, nil
 	})
 }
 
@@ -1050,160 +937,6 @@ func (s *Store) Page(room string, before, after uint64, limit int) ([]Message, b
 	return out, more, nil
 }
 
-// ByKey is the room's message written by Add with the idempotency key key,
-// if it holds one. Keys written by Post are per sender and not found here.
-func (s *Store) ByKey(room, key string) (Message, bool, error) {
-	if !ValidKey(key) {
-		return Message{}, false, fmt.Errorf("%w: key", ErrInvalid)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rs, err := s.view(room)
-	if err != nil {
-		return Message{}, false, err
-	}
-	i, ok := rs.keys[key]
-	if !ok {
-		return Message{}, false, nil
-	}
-	return rs.msgs[i].clone(), true, nil
-}
-
-// SetDelivery records the delivery result (DeliveryOK or DeliveryFailed) of
-// the post id. Only a post the room holds that carries a key has one.
-func (s *Store) SetDelivery(room, id, state string) error {
-	_, err := s.setDelivery(room, id, state, false)
-	return err
-}
-
-// setDelivery is SetDelivery; onlyPending leaves a post that already has a
-// result as it is. done reports whether a line was written.
-func (s *Store) setDelivery(room, id, state string, onlyPending bool) (done bool, err error) {
-	if state != DeliveryOK && state != DeliveryFailed {
-		return false, fmt.Errorf("%w: delivery state %q", ErrInvalid, state)
-	}
-	if !ValidID(id) {
-		return false, fmt.Errorf("%w: id", ErrInvalid)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	err = s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
-		i, ok := rs.index[id]
-		if !ok || rs.msgs[i].Key == "" || rs.msgs[i].Kind != "" {
-			return nil, nil, fmt.Errorf("%w: no post %s to deliver", ErrInvalid, id)
-		}
-		if rs.msgs[i].Delivery == state || onlyPending && rs.msgs[i].Delivery != DeliveryPending {
-			return nil, nil, nil
-		}
-		done = true
-		t := s.now().UTC()
-		return &line{K: "delivery", Room: room, ID: id, State: state, Top: rs.top, Time: &t},
-			&Event{Kind: "delivery", Room: room, ID: id}, nil
-	})
-	return done && err == nil, err
-}
-
-// FailPending marks failed every post still pending that was written
-// before before, in the rooms of the store, and returns how many it
-// marked. The broker calls it when it starts: its delivery queue is in
-// memory, so a post an earlier broker left pending will never be
-// delivered, and the page must not show it as on its way. A post marked ok
-// or failed meanwhile is left as it is.
-//
-// dirs names the room directories to sweep, as an earlier call returned
-// them; nil sweeps every room. A room or a post that cannot be read or
-// written is skipped and named in the error, and its directory is in
-// failed, so a later call can sweep only those; the others are still
-// swept. When the store directory itself cannot be read, failed is dirs.
-func (s *Store) FailPending(before time.Time, dirs []string) (n int, failed []string, err error) {
-	if err := hostledger.CheckDir(s.dir, label); err != nil {
-		return 0, dirs, err
-	}
-	var entries []os.DirEntry
-	if dirs == nil {
-		if entries, err = os.ReadDir(s.dir); err != nil {
-			return 0, dirs, fmt.Errorf("%s: %w", label, err)
-		}
-	} else {
-		for _, d := range dirs {
-			fi, err := os.Lstat(filepath.Join(s.dir, d))
-			if errors.Is(err, fs.ErrNotExist) {
-				continue // gone: nothing left to sweep
-			}
-			if err != nil {
-				return 0, dirs, fmt.Errorf("%s: %w", label, err)
-			}
-			entries = append(entries, fs.FileInfoToDirEntry(fi))
-		}
-	}
-	var errs []error
-	for _, e := range entries {
-		if !e.IsDir() || !roomDirRE.MatchString(e.Name()) {
-			continue
-		}
-		room, err := s.roomOf(filepath.Join(s.dir, e.Name()))
-		if err != nil {
-			errs, failed = append(errs, err), append(failed, e.Name())
-			continue
-		}
-		if room == "" {
-			continue // a directory a writer made and has not claimed yet
-		}
-		s.mu.Lock()
-		var ids []string
-		rs, err := s.view(room)
-		if err == nil {
-			for _, m := range rs.msgs {
-				if m.Key != "" && m.Delivery == DeliveryPending && m.Time.Before(before) {
-					ids = append(ids, m.ID)
-				}
-			}
-		}
-		s.mu.Unlock()
-		if err != nil {
-			errs, failed = append(errs, err), append(failed, e.Name())
-			continue
-		}
-		bad := false
-		for _, id := range ids {
-			done, err := s.setDelivery(room, id, DeliveryFailed, true)
-			if err != nil {
-				errs, bad = append(errs, err), true
-				continue
-			}
-			if done {
-				n++
-			}
-		}
-		if bad {
-			failed = append(failed, e.Name())
-		}
-	}
-	return n, failed, errors.Join(errs...)
-}
-
-// roomDirRE is the name of a room's directory (roomDir).
-var roomDirRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
-// roomOf reads the room id a room directory names: "" when it has no room
-// file yet. A room file whose id does not hash to its directory is an
-// error.
-func (s *Store) roomOf(d string) (string, error) {
-	if _, err := os.Lstat(filepath.Join(d, roomFile)); errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	var lines []string
-	if err := hostledger.ReadFile(filepath.Join(d, roomFile), label, func(raw []byte) {
-		lines = append(lines, string(raw))
-	}); err != nil {
-		return "", err
-	}
-	if len(lines) != 1 || !ValidRoom(lines[0]) || s.roomDir(lines[0]) != d {
-		return "", fmt.Errorf("%s: %s holds a room file that does not name it", label, d)
-	}
-	return lines[0], nil
-}
-
 // MarkRead moves reader's mark in room to the message id. Marks are per
 // reader. The id must be one the room holds and at or after the reader's
 // current mark, so a stale tab cannot move it back and an unknown id cannot
@@ -1217,58 +950,22 @@ func (s *Store) MarkRead(room, reader, id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(room, false, func(rs *roomState, _ string) (*line, *Event, error) {
+	return s.write(room, false, func(rs *roomState, _ string) (*line, error) {
 		i, ok := rs.index[id]
 		if !ok {
-			return nil, nil, fmt.Errorf("%w: the room holds no message %s", ErrInvalid, id)
+			return nil, fmt.Errorf("%w: the room holds no message %s", ErrInvalid, id)
 		}
 		if cur, ok := rs.index[rs.marks[reader]]; ok {
 			if i < cur {
-				return nil, nil, fmt.Errorf("%w: the read mark cannot move back", ErrInvalid)
+				return nil, fmt.Errorf("%w: the read mark cannot move back", ErrInvalid)
 			}
 			if i == cur {
-				return nil, nil, nil
+				return nil, nil
 			}
 		}
 		t := s.now().UTC()
-		return &line{K: "read", Room: room, By: reader, Upto: id, Top: rs.top, Time: &t},
-			&Event{Kind: "read", Room: room, ID: id, From: reader}, nil
+		return &line{K: "read", Room: room, By: reader, Upto: id, Top: rs.top, Time: &t}, nil
 	})
-}
-
-// History is up to limit messages (at most 200; 0 or less means 200) of
-// room before the message before (the newest when before is empty), oldest
-// first, and whether older ones exist. An id the room no longer holds gives
-// an empty page.
-func (s *Store) History(room, before string, limit int) ([]Message, bool, error) {
-	if before != "" && !ValidID(before) {
-		return nil, false, fmt.Errorf("%w: id", ErrInvalid)
-	}
-	if limit <= 0 || limit > maxHistory {
-		limit = maxHistory
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rs, err := s.view(room)
-	if err != nil {
-		return nil, false, err
-	}
-	end := len(rs.msgs)
-	if before != "" {
-		i, ok := rs.index[before]
-		if !ok {
-			return nil, false, nil
-		}
-		end = i
-	}
-	start := max(end-limit, 0)
-	// A copy: the cache must not change under the caller, nor the caller
-	// change the cache.
-	out := make([]Message, 0, end-start)
-	for _, m := range rs.msgs[start:end] {
-		out = append(out, m.clone())
-	}
-	return out, start > 0, nil
 }
 
 // Summary is reader's view of room: what it has not read, and the newest
@@ -1306,36 +1003,6 @@ func (s *Store) Summary(room, reader string) (Summary, error) {
 		}
 	}
 	return sum, nil
-}
-
-// Unread is the ids, of ids, that reader has not read in room: messages
-// from someone else after reader's mark, not imported (as Summary counts
-// them). An id the room does not hold is left out.
-func (s *Store) Unread(room, reader string, ids []string) (map[string]bool, error) {
-	if !validName(reader) {
-		return nil, fmt.Errorf("%w: reader", ErrInvalid)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rs, err := s.view(room)
-	if err != nil {
-		return nil, err
-	}
-	mark := -1
-	if i, ok := rs.index[rs.marks[reader]]; ok {
-		mark = i
-	}
-	out := map[string]bool{}
-	for _, id := range ids {
-		i, ok := rs.index[id]
-		if !ok || i <= mark {
-			continue
-		}
-		if m := rs.msgs[i]; m.From != reader && !m.Imported {
-			out[id] = true
-		}
-	}
-	return out, nil
 }
 
 // Import writes msgs to the room's imported.jsonl, once. They are stored
@@ -1402,24 +1069,24 @@ func (s *Store) Import(room string, msgs []Message) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.write(room, true, func(rs *roomState, d string) (*line, *Event, error) {
+	return s.write(room, true, func(rs *roomState, d string) (*line, error) {
 		if rs.imported {
-			return nil, nil, ErrImported
+			return nil, ErrImported
 		}
 		for _, m := range rows[first:] {
 			if _, dup := rs.index[m.ID]; dup {
-				return nil, nil, fmt.Errorf("%w: the room already holds id %s", ErrInvalid, m.ID)
+				return nil, fmt.Errorf("%w: the room already holds id %s", ErrInvalid, m.ID)
 			}
 		}
 		err := writeOnce(filepath.Join(d, importedFile), data)
 		if errors.Is(err, fs.ErrExist) {
-			return nil, nil, ErrImported
+			return nil, ErrImported
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		// An open page reads the room again and shows the old rows.
-		return nil, &Event{Kind: "import", Room: room}, nil
+		return nil, nil
 	})
 }
 
@@ -1432,37 +1099,4 @@ func (s *Store) Imported(room string) (bool, error) {
 		return false, err
 	}
 	return rs.imported, nil
-}
-
-// Subscribe returns a channel of every room's events and its cancel. The
-// channel is closed on cancel, or when the subscriber falls subBuffer
-// events behind.
-func (s *Store) Subscribe() (<-chan Event, func()) {
-	ch := make(chan Event, subBuffer)
-	s.mu.Lock()
-	s.subs[ch] = struct{}{}
-	s.mu.Unlock()
-	var once sync.Once
-	return ch, func() {
-		once.Do(func() {
-			s.mu.Lock()
-			if _, ok := s.subs[ch]; ok {
-				delete(s.subs, ch)
-				close(ch)
-			}
-			s.mu.Unlock()
-		})
-	}
-}
-
-// publish never blocks: a full subscriber is dropped. Caller holds s.mu.
-func (s *Store) publish(e Event) {
-	for ch := range s.subs {
-		select {
-		case ch <- e:
-		default:
-			delete(s.subs, ch)
-			close(ch)
-		}
-	}
 }

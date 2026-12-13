@@ -272,7 +272,12 @@ func TestStrictBodies(t *testing.T) {
 func TestSignatureChecked(t *testing.T) {
 	s := handlerServer(t)
 	dir := filepath.Join(t.TempDir(), "id")
-	idn, err := identity.Create(dir, strings.Repeat("ab", 16))
+	held, err := identity.Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	idn, err := identity.Create(held, strings.Repeat("ab", 16))
 	if err != nil {
 		t.Fatal(err)
 	}

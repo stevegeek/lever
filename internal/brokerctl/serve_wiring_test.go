@@ -318,14 +318,14 @@ func TestBindSocketRefusesAnOverlongPath(t *testing.T) {
 }
 
 // TestDecorateConfigWiresVerification: outside the tree the broker keeps the
-// sent ledger, the record of uses and the message store in the state dir,
-// with remote access on or off.
+// sent ledger and the record of uses in the state dir, with remote access on
+// or off. The chat server is Serve's (startChat), not decorateConfig's.
 func TestDecorateConfigWiresVerification(t *testing.T) {
 	app := wiringApp(t.TempDir(), "")
 	app.Remote = config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{{Login: "Me@Example.com"}}}
 	cfg, st := decorateForTest(t, app, "v1")
 	c := cfg.Chat
-	if c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() || c.StoreDir != st.MsgStore() {
+	if c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() || c.Server != nil {
 		t.Fatalf("chat config = %+v", c)
 	}
 	if q := cfg.MessageQueue; q.Dir != st.MessageQueue() || q.MaxMessages != config.DefaultQueueMaxMessages || q.MaxBytes != config.DefaultQueueMaxBytes || q.Expiry != config.DefaultQueueExpiry {
@@ -333,7 +333,7 @@ func TestDecorateConfigWiresVerification(t *testing.T) {
 	}
 	app.Remote = config.Remote{}
 	cfg, st = decorateForTest(t, app, "v1")
-	if c := cfg.Chat; c.SentLedgerDir != st.SentLedger() || c.StoreDir != st.MsgStore() {
+	if c := cfg.Chat; c.SentLedgerDir != st.SentLedger() {
 		t.Fatalf("remote off: chat config = %+v", c)
 	}
 }

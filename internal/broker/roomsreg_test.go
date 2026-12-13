@@ -261,17 +261,18 @@ func TestNoRoomsTableRefusesAll(t *testing.T) {
 // web chat send and its delivery queue, which run chatRoom, and the send
 // primitives themselves. A new caller fails this test until it is reviewed.
 var sendersOutsideRooms = map[string]bool{
-	"handleOperatorNote":     true, // the host user's socket
-	"handleDirectiveSend":    true,
-	"announceHostBack":       true,
-	"sendQueueNotice":        true,
-	"handleMsgSend":          true, // resolveMsgTarget
-	"deliverGuarded":         true, // resolveMsgTarget again at delivery (queuedDropReason)
-	"sendRecorded":           true, // beginSend then finishSend
-	"finishSend":             true, // the one caller of deliver after a record
-	"deliver":                true, // the one caller of runtime.Message; logs DELIVERY_FAILED
-	"handleOperatorChatSend": true, // chatRoom, then beginSend before the post is stored
-	"drainWeb":               true, // the web delivery queue: finishSend of posts chatRoom allowed
+	"handleOperatorNote":  true, // the host user's socket
+	"handleDirectiveSend": true,
+	"announceHostBack":    true,
+	"sendQueueNotice":     true,
+	"handleMsgSend":       true, // a note to oneself only; every other send is postRoom's
+	"deliverGuarded":      true, // the disk queue: queuedStillAllowed (the room) again at delivery
+	"sendRecorded":        true, // sendRecordedPost with no room post
+	"sendRecordedPost":    true, // beginSend then finishSend
+	"finishSend":          true, // the one caller of deliver after a record
+	"deliver":             true, // the one caller of runtime.Message; logs DELIVERY_FAILED
+	"deliverRoom":         true, // postRoom's delivery to one recipient Address chose; beginSend after the post is stored
+	"drainWeb":            true, // the in-memory queue: finishSend of posts postRoom stored, after stillDeliverable
 }
 
 // Every call of sendRecorded, beginSend, finishSend, deliver or runtime.Message in the broker's
@@ -309,7 +310,7 @@ func TestSendersAreOnlyTheListedOnes(t *testing.T) {
 				if !ok {
 					return true
 				}
-				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "beginSend" || sel.Sel.Name == "finishSend" || sel.Sel.Name == "deliver"
+				sends := sel.Sel.Name == "sendRecorded" || sel.Sel.Name == "sendRecordedPost" || sel.Sel.Name == "beginSend" || sel.Sel.Name == "finishSend" || sel.Sel.Name == "deliver"
 				if sel.Sel.Name == "Message" {
 					if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "runtime" {
 						sends = true

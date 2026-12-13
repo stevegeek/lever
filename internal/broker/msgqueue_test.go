@@ -166,8 +166,8 @@ func TestQueueDeliversInOrderOnResume(t *testing.T) {
 		t.Fatalf("delivered %d, want 3: %+v", len(f.rt.sent), f.rt.sent)
 	}
 	want := []struct{ kind, marker, text string }{
-		{sentledger.KindManager, managerMarker, "one"},
-		{sentledger.WorkerKind("worker"), "[lever: relayed from worker worker]", "two (quoted lever marker: sent at"},
+		{sentledger.KindManager, "[lever: manager room from assistant (agent)]", "one"},
+		{sentledger.WorkerKind("worker"), "[lever: room pair from worker (agent)]", "two (quoted lever marker: sent at"},
 		{sentledger.KindOperatorNote, operatorNoteMarker, "three"},
 	}
 	for i, w := range want {
@@ -304,7 +304,7 @@ func TestQueuePolicyNotWidened(t *testing.T) {
 		if f.b.queue.count("scratch") != 0 {
 			t.Fatal("still queued")
 		}
-		if len(f.rt.sent) != 1 || f.rt.sent[0].To != "agent:worker" || !strings.Contains(f.rt.sent[0].Body, "policy no longer lets its sender reach") {
+		if len(f.rt.sent) != 1 || f.rt.sent[0].To != "agent:worker" || !strings.Contains(f.rt.sent[0].Body, "no longer a member of the room") {
 			t.Fatalf("sent %+v, want only the notice", f.rt.sent)
 		}
 	})
@@ -1134,7 +1134,7 @@ func TestQueueSpawnedPolicyAtDelivery(t *testing.T) {
 				t.Fatalf("delivered with no room: %q", m.Body)
 			}
 		}
-		if e.b.queue.count(c) != 0 || !strings.Contains(fmt.Sprint(rt.sent), "policy no longer lets its sender reach") {
+		if e.b.queue.count(c) != 0 || !strings.Contains(fmt.Sprint(rt.sent), "no longer a member of the room") {
 			t.Fatalf("queued %d, sent %+v", e.b.queue.count(c), rt.sent)
 		}
 	})

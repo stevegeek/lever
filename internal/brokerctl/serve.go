@@ -42,6 +42,10 @@ type ServeEnv struct {
 	// cert as an IP SAN and used as the broker URL host under closed-internet
 	// egress.
 	HostAliasIP string
+	// ContactSession reports why a contact's post may not reach an agent
+	// now (broker.ChatConfig.ContactSession). Set by the caller, not the
+	// environment; nil: a contact's post reaches no agent.
+	ContactSession func(agent string) error
 }
 
 func ServeEnvFromOS() ServeEnv {
@@ -134,6 +138,13 @@ func Serve(ctx context.Context, app *config.App, st state.State, version string,
 		return err
 	}
 	cfg.ToolSecret = toolSecret
+
+	// The chat server starts before any listener is bound, and the
+	// identity lock is held until the broker stops.
+	chat := startChat(ctx, app, st, env)
+	defer chat.stop()
+	chat.cfg.UsedPath, chat.cfg.SentLedgerDir = cfg.Chat.UsedPath, cfg.Chat.SentLedgerDir
+	cfg.Chat = chat.cfg
 
 	b := broker.New(cfg)
 
@@ -243,9 +254,6 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
-		// The message store holds what a person sees and what was posted
-		// in their name, so an agent must not be able to write it.
-		cfg.Chat.StoreDir = st.MsgStore()
 		// Token usage is host-side too: an agent that could write it could
 		// rewrite what its calls cost.
 		cfg.Usage = broker.UsageConfig{Dir: st.UsageLedger()}

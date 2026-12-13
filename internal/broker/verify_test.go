@@ -52,7 +52,7 @@ func verifyBroker(t *testing.T, opts ...verifyOpt) *verifyFixture {
 	cfg := testConfig(t, withAudit(f.audit), withManager("manager", "assistant"), withRuntime(f.rt, msgWorkers...),
 		func(c *Config) {
 			c.Dispatch.Rooms.Named = []rooms.Named{{Name: "pair", Members: []string{"scratch", "worker"}}}
-			c.Chat = ChatConfig{UsedPath: f.used, SentLedgerDir: f.sent}
+			c.Chat.UsedPath, c.Chat.SentLedgerDir = f.used, f.sent
 		})
 	for _, o := range opts {
 		o(&cfg)
@@ -87,6 +87,7 @@ func (f *verifyFixture) send(t *testing.T, caller, to, body string) agentrt.MsgO
 	if rec := callWorker(t, f.b, "/msg/send", string(raw), caller); rec.Code != http.StatusOK {
 		t.Fatalf("send %s->%s: %d %s", caller, to, rec.Code, rec.Body)
 	}
+	settle(f.b)
 	return f.rt.sent[len(f.rt.sent)-1]
 }
 

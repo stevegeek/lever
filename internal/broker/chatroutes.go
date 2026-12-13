@@ -1,39 +1,66 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/sentledger"
 )
 
-// The web chat routes of the 0600 operator socket. The remote proxy calls
-// them with the login it verified; the broker decides every one by the
-// rooms table (chatRoom), derives the tier itself, and takes no room, tier,
-// id or sender from a request. They live here, not in internal/wire: wire is
-// in the jail's import graph, and these routes are host-only.
+// The chat routes of the 0600 operator socket. The remote proxy calls them
+// with the login it verified; the broker decides every one by the rooms
+// table, derives the tier itself, and takes no sender, tier or recipient
+// from a request. A room is named by its id, and resolved only among the
+// rooms the login may read. People are named by handle in every answer:
+// a login appears only in a member list read by an operator. They live
+// here, not in internal/wire: wire is in the jail's import graph, and these
+// routes are host-only.
 const (
+	PathOperatorChatRooms   = "/operator/chat/rooms"   // GET ?login
 	PathOperatorChatSend    = "/operator/chat/send"    // POST
-	PathOperatorChatHistory = "/operator/chat/history" // GET ?reader&login&agent&before&limit
+	PathOperatorChatHistory = "/operator/chat/history" // GET ?login&room&before&limit
 	PathOperatorChatRead    = "/operator/chat/read"    // POST
-	PathOperatorChatSummary = "/operator/chat/summary" // GET ?login
 	PathOperatorChatEvents  = "/operator/chat/events"  // GET, ndjson
-	PathOperatorChatImport  = "/operator/chat/import"  // GET ?login, POST
 )
 
-// The refusal reasons of the chat routes, in ReasonHeader. The proxy maps
-// them to the page's words.
+// The operator-socket routes of later stage 4 packages. Each answers 501
+// until its package lands (plan 9.2).
+const (
+	PathOperatorAgentsLive     = "/operator/agents/live"      // package 8
+	PathOperatorAgentsTerminal = "/operator/agents/terminal"  // package 9
+	PathOperatorAgentsInfo     = "/operator/agents/info"      // package 10
+	PathOperatorWorkerRestart  = "/operator/worker/restart"   // package 10
+	PathOperatorRoomsCreate    = "/operator/rooms/create"     // package 14
+	PathOperatorRoomsAdd       = "/operator/rooms/add"        // package 14
+	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // package 14
+	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // package 14
+	PathOperatorRoomsCands     = "/operator/rooms/candidates" // package 14
+)
+
+// ReasonNotBuilt answers a route whose package has not landed.
+const ReasonNotBuilt = "not-built" // 501
+
+// laterRoutes are the routes of later packages, with their methods.
+var laterRoutes = []string{
+	"GET " + PathOperatorAgentsLive, "POST " + PathOperatorAgentsTerminal, "GET " + PathOperatorAgentsInfo,
+	"POST " + PathOperatorWorkerRestart, "POST " + PathOperatorRoomsCreate, "POST " + PathOperatorRoomsAdd,
+	"POST " + PathOperatorRoomsRemove, "POST " + PathOperatorRoomsDelete, "GET " + PathOperatorRoomsCands,
+}
+
+func handleNotBuilt(w http.ResponseWriter, _ *http.Request) {
+	refuse(w, ReasonNotBuilt, "not built yet", http.StatusNotImplemented)
+}
+
+// The refusal reasons of the chat routes, in ReasonHeader and the body's
+// "reason". The proxy maps them to the page's words.
 const (
 	ReasonChatBadText     = msgstore.ReasonBadText // 400: an invisible or control character, or invalid UTF-8
 	ReasonChatTooLong     = msgstore.ReasonTooLong // 400: over msgstore.MaxText characters
@@ -41,353 +68,176 @@ const (
 	ReasonChatBadKey      = "bad-key"              // 400: the idempotency key is not 1 to 64 of [A-Za-z0-9-]
 	ReasonChatKeyReused   = "key-reused"           // 409: the key was used for another text in this room
 	ReasonChatNotAllowed  = "not-allowed"          // 403: no such room, or the login may not do this in it
-	ReasonChatUnavailable = "unavailable"          // 503: no store or no sent ledger, or one cannot be used
-	ReasonChatImported    = "imported"             // 409: the room is already imported
+	ReasonChatUnavailable = "unavailable"          // 503: no chat server, or it is down or failed
 	ReasonChatBadID       = "bad-id"               // 400: a read mark on an id the room does not hold, or before the current mark
 	ReasonChatBadQuery    = "bad-query"            // 400: a malformed before or limit
-	ReasonChatNoImport    = "import-off"           // 403: a contact with agent messages on gets no import
-	ReasonChatBadImport   = "bad-import"           // 400: the import body did not decode
 	ReasonChatBadRequest  = ReasonBadRequest       // 400: a body that did not decode
-	ReasonChatRate        = "rate"                 // 429: the login's posts or bytes this hour are used up
-	ReasonChatBusy        = "busy"                 // 429: the login's share of the agent's delivery queue is full
+	ReasonChatRate        = "rate"                 // 429: the sender's posts or bytes this hour are used up
 )
 
-// ChatSendRequest is the body of POST PathOperatorChatSend: a person's post.
-// Login is the login the proxy verified; Key is the page's idempotency key.
+// ChatSendRequest is the body of POST PathOperatorChatSend: a person's
+// post. Login is the login the proxy verified; Key is the page's
+// idempotency key; WholeRoom confirms "send to the whole room" after an
+// unknown first mention.
 type ChatSendRequest struct {
-	Login string `json:"login"`
-	Agent string `json:"agent"`
-	Text  string `json:"text"`
-	Key   string `json:"key"`
+	Login     string `json:"login"`
+	Room      string `json:"room"`
+	Text      string `json:"text"`
+	Key       string `json:"key"`
+	WholeRoom bool   `json:"whole_room,omitempty"`
 }
 
-// ChatHistoryResponse is the answer of GET PathOperatorChatHistory.
-type ChatHistoryResponse struct {
-	Messages []msgstore.Message `json:"messages"`
-	More     bool               `json:"more"`
-	Read     string             `json:"read,omitempty"` // the read mark of `login`
-	// Unread is the ids of Messages that `login` has not read: from the
-	// agent, after its mark, not imported.
-	Unread []string `json:"unread,omitempty"`
-}
-
-// ChatReadRequest is the body of POST PathOperatorChatRead: move login's
-// read mark in its room with Agent to ID. Only login itself moves its mark:
-// the proxy sends the login it verified, so an operator viewing a
-// contact's room can never move the contact's mark.
+// ChatReadRequest is the body of POST PathOperatorChatRead: move login's own
+// read mark in Room to ID. Only a member moves its own mark.
 type ChatReadRequest struct {
 	Login string `json:"login"`
-	Agent string `json:"agent"`
-	ID    string `json:"id"`
-}
-
-// ChatAgentSummary is one room of a login in the summary.
-type ChatAgentSummary struct {
-	Unread    int             `json:"unread"`
-	LastOther *msgstore.Stamp `json:"last_other,omitempty"`
-}
-
-// ChatSummaryResponse is the answer of GET PathOperatorChatSummary.
-type ChatSummaryResponse struct {
-	Agents map[string]ChatAgentSummary `json:"agents"` // exactly the login's dm rooms
-}
-
-// ChatEvent is one line of the events stream. It carries no text: the
-// proxy uses it as a hint to read again, so a fan-out bug leaks a name at
-// most.
-type ChatEvent struct {
-	Kind  string `json:"kind"`
 	Room  string `json:"room"`
-	Login string `json:"login"`
-	Agent string `json:"agent"`
 	ID    string `json:"id"`
-	From  string `json:"from,omitempty"`
 }
 
-// ChatImportRequest is the body of POST PathOperatorChatImport: old hub
-// history of one room.
-type ChatImportRequest struct {
-	Login    string             `json:"login"`
-	Agent    string             `json:"agent"`
-	Messages []msgstore.Message `json:"messages"` // from (user or agent), text, time only are read
+// ChatMessage is a message as the routes show it: people by handle, agents
+// by name, never a login.
+type ChatMessage struct {
+	ID       string    `json:"id"`
+	Seq      uint64    `json:"seq,omitempty"`
+	Kind     string    `json:"kind,omitempty"` // msg | system; "" for an imported row
+	FromKind string    `json:"from_kind"`      // agent | user | system
+	From     string    `json:"from,omitempty"` // an agent's name or a person's handle; "" for a person with none
+	Tier     string    `json:"tier,omitempty"`
+	Mine     bool      `json:"mine,omitempty"` // the reading login wrote it
+	To       []string  `json:"to,omitempty"`   // handles and agent names; empty: the whole room
+	Text     string    `json:"text"`
+	Time     time.Time `json:"time"`
+	// States is each recipient agent's delivery state: the chat server's
+	// record, information only.
+	States   map[string]string `json:"states,omitempty"`
+	Imported bool              `json:"imported,omitempty"`
 }
 
-// ChatImportedResponse is the answer of GET PathOperatorChatImport: the
-// agents whose room with the login is imported.
-type ChatImportedResponse struct {
-	Agents []string `json:"agents"`
+// ChatSendResponse answers a post: the message, the names that resolved to
+// no member, and whether the key named a post already stored.
+type ChatSendResponse struct {
+	Message    ChatMessage `json:"message"`
+	Unresolved []string    `json:"unresolved,omitempty"`
+	Replay     bool        `json:"replay,omitempty"`
+}
+
+// ChatRefusal is the body of a refused post.
+type ChatRefusal struct {
+	Reason string `json:"reason"`
+	Note   string `json:"note,omitempty"`
+	// Handles are the room's handles, on unknown_mention.
+	Handles []string `json:"handles,omitempty"`
+}
+
+// ChatHistoryResponse is the answer of GET PathOperatorChatHistory, oldest
+// first.
+type ChatHistoryResponse struct {
+	Messages []ChatMessage `json:"messages"`
+	More     bool          `json:"more"`
+	Read     string        `json:"read,omitempty"` // the login's read mark, for a member
+	Unread   int           `json:"unread,omitempty"`
+}
+
+// ChatMember is one member of a room. Login is set only for an operator's
+// reading.
+type ChatMember struct {
+	Kind   string `json:"kind"` // agent | user
+	Name   string `json:"name,omitempty"`
+	Handle string `json:"handle,omitempty"`
+	Tier   string `json:"tier,omitempty"`
+	Login  string `json:"login,omitempty"`
+}
+
+// ChatRoom is one room a login may read.
+type ChatRoom struct {
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Kind      string       `json:"kind"`             // dm | agent | room | page
+	Source    string       `json:"source,omitempty"` // config | page; "" for a room of two
+	CanPost   bool         `json:"can_post"`
+	CanChange bool         `json:"can_change,omitempty"`
+	Contacts  bool         `json:"contacts,omitempty"`
+	Members   []ChatMember `json:"members"`
+	Unread    int          `json:"unread,omitempty"`
+	Last      *ChatMessage `json:"last,omitempty"`
+}
+
+// ChatRoomsResponse answers GET PathOperatorChatRooms.
+type ChatRoomsResponse struct {
+	Rooms []ChatRoom `json:"rooms"`
 }
 
 const (
 	// chatBodyLimit bounds a post: msgstore.MaxText characters of up to
 	// four bytes each, JSON-escaped, fit with room to spare.
 	chatBodyLimit = 256 << 10
-	// chatImportBodyLimit bounds an import: the proxy sends at most 4 MiB
-	// of rows; JSON escaping may double that.
-	chatImportBodyLimit = 8 << 20
-	// chatImportRows is the most rows one import keeps, the newest.
-	chatImportRows = 2000
 	// chatPingDefault is the events stream's keep-alive interval.
 	chatPingDefault = 20 * time.Second
 )
-
-// chatStore opens the message store on first use and again after a
-// failure, so a directory fixed while the broker runs is picked up.
-type chatStore struct {
-	dir string // "" = off: the state directory is inside the tree
-
-	mu    sync.Mutex
-	store *msgstore.Store
-}
-
-// sweepRetry is how long the pending sweep waits before it tries again the
-// rooms (or the store) it could not finish.
-const sweepRetry = time.Minute
-
-var errStoreOff = errors.New("the message store is off: the state directory is inside the tree")
-
-func (s *chatStore) get() (*msgstore.Store, error) {
-	if s == nil || s.dir == "" {
-		return nil, errStoreOff
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.store == nil {
-		st, err := msgstore.Open(s.dir)
-		if err != nil {
-			return nil, err
-		}
-		s.store = st
-	}
-	return s.store, nil
-}
-
-// sweepPending marks failed every post an earlier broker left pending in
-// cs before started (msgstore.FailPending). The delivery queue is in memory: a
-// post left pending by an earlier broker will never be delivered, so the
-// page must show it as not delivered, and a replay of its key answers with
-// the failed record. New runs it once in its own goroutine, never under the
-// store's lock, so a room that stays bad delays no chat request. Only the
-// rooms that failed are tried again, every sweepRetry, until each is done,
-// the serving context ends or sweepStop is closed.
-func (b *Broker) sweepPending(cs *chatStore, started time.Time) {
-	defer b.sweepJob.Done()
-	var dirs []string // nil: every room
-	for {
-		st, err := cs.get()
-		n := 0
-		if err == nil {
-			n, dirs, err = st.FailPending(started, dirs)
-		}
-		if err != nil {
-			b.audit("chat", "broker", "error", "start: marking posts left pending as failed: "+err.Error(), "failed", n)
-		} else if n > 0 {
-			b.audit("chat", "broker", "allow", "start: posts left pending by an earlier broker marked failed", "failed", n)
-		}
-		if err == nil {
-			return
-		}
-		t := time.NewTimer(sweepRetry)
-		select {
-		case <-b.sweepStop:
-			t.Stop()
-			return
-		case <-b.background().Done():
-			t.Stop()
-			return
-		case <-t.C:
-		}
-	}
-}
 
 // chatActor is the audit actor of a web chat request: the login the proxy
 // verified, kept to one safe token.
 func chatActor(login string) string { return "remote:" + boundedLogin(login) }
 
-// chatRoom is the only place the web routes turn a login and an agent into
-// a room, and it always asks the rooms table. reader is who acts: "" means
-// login itself. The agent must be named by its slug and be one the broker
-// can route to (identity), so a room is never answered for a name that is
-// only an alias. cn and slug are the agent's certificate CN and slug.
-func (b *Broker) chatRoom(login, agent string, reader string, act rooms.Action) (room, cn, slug string, ok bool) {
-	if login == "" || agent == "" {
-		return "", "", "", false
+// readable is the rooms login may read: every room for an operator (rule
+// 6), its own rooms for anyone else.
+func (b *Broker) readable(login string) []string {
+	if b.rooms.Tier(login) == rooms.TierOperator {
+		return b.rooms.AllRooms()
 	}
-	cn, slug, _, known := b.identity(agent)
-	if !known || slug != agent {
-		return "", "", "", false
-	}
-	room = rooms.DM(slug, login)
-	// DM lowercases the login; ParseDM accepts only a well-formed id, so a
-	// login with a space or comma names no room.
-	if a, _, ok := rooms.ParseDM(room); !ok || a != slug {
-		return "", "", "", false
-	}
-	who := login
-	if reader != "" {
-		who = reader
-	}
-	if !b.rooms.May(rooms.User(who), act, room) {
-		return "", "", "", false
-	}
-	return room, cn, slug, true
+	return b.rooms.Rooms(rooms.User(login))
 }
 
-// chatAgents lists the agents login shares a dm: room with, sorted: the
-// rooms the summary and the import list answer for, each through chatRoom.
-func (b *Broker) chatAgents(login string) []string {
-	var out []string
-	for _, p := range b.rooms.Peers(rooms.User(login)) {
-		if p.Kind != rooms.KindAgent {
-			continue
-		}
-		if _, _, _, ok := b.chatRoom(login, p.Name, "", rooms.Post); ok {
-			out = append(out, p.Name)
+// chatRoomFor resolves a room id for login among the rooms it may read.
+func (b *Broker) chatRoomFor(login, id string) (string, bool) {
+	if login == "" || b.rooms.Tier(login) == "" {
+		return "", false
+	}
+	return b.roomKey(id, b.readable(login))
+}
+
+// viewMessage is m (local form, from acceptMessage) as login reads it.
+func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
+	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
+	switch p, ok := parseLocal(m.From); {
+	case !ok:
+		v.FromKind = partySystem
+	case p.Kind == rooms.KindAgent:
+		v.FromKind, v.From = string(rooms.KindAgent), p.Name
+	default:
+		v.FromKind, v.From, v.Mine = string(rooms.KindUser), b.rooms.Handle(p), p == rooms.User(login)
+	}
+	for _, t := range m.To {
+		if p, ok := parseLocal(t); ok {
+			if n := b.partyName(p); n != "" {
+				v.To = append(v.To, n)
+			}
 		}
 	}
-	slices.Sort(out)
-	return out
-}
-
-// chatStoreOr503 is the store, or a 503 written.
-func (b *Broker) chatStoreOr503(w http.ResponseWriter, actor, what string) (*msgstore.Store, bool) {
-	st, err := b.store.get()
-	if err != nil {
-		b.audit("chat", actor, "error", what+": "+err.Error())
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-		return nil, false
-	}
-	return st, true
-}
-
-func (b *Broker) chatRefuseRoom(w http.ResponseWriter, actor, what string) {
-	b.audit("chat", actor, "deny", what+": no such room, or not allowed in it")
-	refuse(w, ReasonChatNotAllowed, "not allowed", http.StatusForbidden)
-}
-
-// roomLock is the mutex of one room: it keeps a send's idempotency check,
-// its record and its place in the delivery queue together. Only a room
-// chatRoom allowed gets one, so the map grows with the rooms that exist
-// (logins times agents), never with what a request names; it is not
-// pruned. A key "agent:<slug>" (never a room id) is that agent's lock for
-// contacts' posts.
-func (b *Broker) roomLock(room string) *sync.Mutex {
-	m, _ := b.chatLocks.LoadOrStore(room, &sync.Mutex{})
-	return m.(*sync.Mutex)
-}
-
-// handleOperatorChatSend records a person's post, answers, and only then
-// delivers it (plan 2.3, the T2030 fix). In order: the room (403), the text
-// and key (400), a replay by key (200 with the first record, or 409 for
-// other text), the agent's phase (409, nothing stored), the login's share of
-// the agent's queue and its hourly budget (429, nothing stored), the
-// sent-ledger record, the store, the answer (201), and the delivery through
-// the agent's queue under the broker's own context. Nothing the request says reaches
-// the ledger kind but the login, and the tier is the rooms table's.
-func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) {
-	var req ChatSendRequest
-	if err := decodeBody(w, r, chatBodyLimit, &req); err != nil {
-		b.audit("chat", "remote", "deny", "send: bad body")
-		refuse(w, ReasonChatBadRequest, "bad request", http.StatusBadRequest)
-		return
-	}
-	actor := chatActor(req.Login)
-	st, ok := b.chatStoreOr503(w, actor, "send")
-	if !ok {
-		return
-	}
-	room, cn, slug, ok := b.chatRoom(req.Login, req.Agent, "", rooms.Post)
-	if !ok {
-		b.chatRefuseRoom(w, actor, "send->"+boundedLogin(req.Agent))
-		return
-	}
-	login := rooms.User(req.Login).Name
-	tier := b.rooms.Tier(login)
-	if reason := msgstore.TextReason(req.Text, msgstore.MaxText); reason != "" {
-		b.audit("chat", actor, "deny", "send->"+slug+": "+reason)
-		refuse(w, reason, "the text is refused: "+reason, http.StatusBadRequest)
-		return
-	}
-	if !msgstore.ValidKey(req.Key) {
-		b.audit("chat", actor, "deny", "send->"+slug+": bad key")
-		refuse(w, ReasonChatBadKey, "the key is not 1 to 64 of [A-Za-z0-9-]", http.StatusBadRequest)
-		return
-	}
-	mu := b.roomLock(room)
-	mu.Lock()
-	defer mu.Unlock()
-	if prev, found, err := st.ByKey(room, req.Key); err != nil {
-		b.audit("chat", actor, "error", "send->"+slug+": "+err.Error())
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-		return
-	} else if found {
-		if prev.Text != req.Text {
-			b.audit("chat", actor, "deny", "send->"+slug+": key reused", "id", prev.ID)
-			refuse(w, ReasonChatKeyReused, "the key was used for another text", http.StatusConflict)
-			return
+	if len(m.States) > 0 {
+		v.States = map[string]string{}
+		for p, st := range m.States {
+			if q, ok := parseLocal(p); ok && q.Kind == rooms.KindAgent {
+				v.States[q.Name] = st
+			}
 		}
-		b.audit("chat", actor, "allow", "send->"+slug+": replay", "id", prev.ID)
-		writeJSONStatus(w, http.StatusOK, prev)
-		return
 	}
-	if b.runtime == nil {
-		b.audit("chat", actor, "error", "send->"+slug+": runtime not wired")
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-		return
+	return v
+}
+
+// partyName is how a party is named in an answer: an agent's name or a
+// person's handle ("" for none).
+func (b *Broker) partyName(p rooms.Party) string {
+	if p.Kind == rooms.KindAgent {
+		return p.Name
 	}
-	if refusal, reason, phase := b.notRunningCheck(r.Context(), actor, slug, cn == b.manager); refusal != "" {
-		b.audit("chat", actor, "deny", "send->"+slug+": "+refusal)
-		refusePhase(w, reason, phase, refusal, http.StatusConflict)
-		return
-	}
-	// Only a post that will be recorded counts: a replay, a refusal and a
-	// post to an agent that is not running are free.
-	from := rooms.User(login).String()
-	if tier != rooms.TierOperator {
-		// Contacts' posts to one agent are taken one at a time from here
-		// to the queue, so two contacts cannot both pass the contacts'
-		// share (each holds only its own room's lock). Operators never
-		// wait on it. Lock order: the room's, then the agent's.
-		al := b.roomLock("agent:" + slug)
-		al.Lock()
-		defer al.Unlock()
-	}
-	if why := b.webQueue.full(slug, from, tier); why != "" {
-		b.audit("chat", actor, "deny", "send->"+slug+": "+why)
-		refuse(w, ReasonChatBusy, "the agent has too many of your posts waiting; try again shortly", http.StatusTooManyRequests)
-		return
-	}
-	if uses, bytes := webPostLimits(tier); !b.webPosts.take(from, time.Now(), jsonSize(req.Text), uses, bytes) {
-		b.audit("chat", actor, "deny", "send->"+slug+": hourly post budget")
-		refuse(w, ReasonChatRate, "too many posts this hour", http.StatusTooManyRequests)
-		return
-	}
-	kind := sentledger.WebKind(tier, login)
-	e, err := b.beginSend(cn, slug, kind, func(ref string) string {
-		return markedBody(fmt.Sprintf(webChatMarkerFormat, login, tier), ref, req.Text)
-	})
-	if err != nil {
-		// Nothing is stored or sent: a post that cannot be recorded could
-		// never verify.
-		refuse(w, ReasonChatUnavailable, "the post cannot be recorded", http.StatusServiceUnavailable)
-		return
-	}
-	m, err := st.Add(msgstore.Message{ID: e.ID, Room: room, From: rooms.User(login).String(), Text: req.Text, Tier: tier, Key: req.Key})
-	if err != nil {
-		// The ledger holds a ref no agent was ever shown; it verifies
-		// nothing on its own.
-		b.audit("chat", actor, "error", "send->"+slug+" "+e.ID+": store: "+err.Error())
-		if errors.Is(err, msgstore.ErrKeyReused) {
-			refuse(w, ReasonChatKeyReused, "the key was used for another text", http.StatusConflict)
-			return
-		}
-		refuse(w, ReasonChatUnavailable, "the post cannot be stored", http.StatusServiceUnavailable)
-		return
-	}
-	b.audit("chat", actor, "allow", "send->"+slug, "id", m.ID, "chars", utf8.RuneCountInString(m.Text), "tier", tier)
-	writeJSONStatus(w, http.StatusCreated, m)
-	// Under the room lock, so posts of one room queue in the order stored.
-	b.deliverWeb(m, e, slug)
+	return b.rooms.Handle(p)
+}
+
+func writeChatRefusal(w http.ResponseWriter, r *refusal) {
+	w.Header().Set(ReasonHeader, r.word)
+	writeJSONStatus(w, r.status, ChatRefusal{Reason: r.word, Note: r.note, Handles: r.handles})
 }
 
 func writeJSONStatus(w http.ResponseWriter, code int, v any) {
@@ -396,81 +246,112 @@ func writeJSONStatus(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// handleOperatorChatHistory is a page of login's room with agent, read by
-// reader: the login itself (Post: a member), or an operator reading a
-// contact's room (Read, which only an operator holds for a room it is not
-// in).
-func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	login, agent, reader := q.Get("login"), q.Get("agent"), q.Get("reader")
-	actor := chatActor(login)
-	act := rooms.Post
-	if reader == "" {
-		reader = login
-	}
-	if rooms.User(reader) != rooms.User(login) {
-		act = rooms.Read
-		actor = chatActor(reader) + " for " + boundedLogin(login)
-	}
-	st, ok := b.chatStoreOr503(w, actor, "history")
-	if !ok {
+func (b *Broker) chatUnavailable(w http.ResponseWriter, actor, what string, err error) {
+	b.audit("chat", actor, "error", what+": "+err.Error())
+	refuse(w, ReasonChatUnavailable, "chat is unavailable", http.StatusServiceUnavailable)
+}
+
+func (b *Broker) chatRefuseRoom(w http.ResponseWriter, actor, what string) {
+	b.audit("chat", actor, "deny", what+": no such room, or not allowed in it")
+	refuse(w, ReasonChatNotAllowed, "not allowed", http.StatusForbidden)
+}
+
+// handleOperatorChatSend posts a person's message (postRoom) and answers
+// 201 with it, or 200 with the stored post a replayed key names.
+func (b *Broker) handleOperatorChatSend(w http.ResponseWriter, r *http.Request) {
+	var req ChatSendRequest
+	if err := decodeBody(w, r, chatBodyLimit, &req); err != nil {
+		b.audit("chat", "remote", "deny", "send: bad body")
+		refuse(w, ReasonChatBadRequest, "bad request", http.StatusBadRequest)
 		return
 	}
-	room, _, slug, ok := b.chatRoom(login, agent, reader, act)
+	actor := chatActor(req.Login)
+	if b.chatOn() != nil {
+		b.chatUnavailable(w, actor, "send", errChatOff)
+		return
+	}
+	room, ok := b.chatRoomFor(req.Login, req.Room)
 	if !ok {
-		b.chatRefuseRoom(w, actor, "history "+boundedLogin(agent))
+		b.chatRefuseRoom(w, actor, "send")
+		return
+	}
+	res, rf := b.postRoom(r.Context(), rooms.User(req.Login), room, req.Text, req.Key, postOpts{wholeRoom: req.WholeRoom})
+	if rf != nil {
+		b.audit("chat", actor, "deny", "send in "+roomKind(room)+" room: "+rf.word)
+		writeChatRefusal(w, rf)
+		return
+	}
+	code := http.StatusCreated
+	if res.Replay {
+		code = http.StatusOK
+	}
+	writeJSONStatus(w, code, ChatSendResponse{Message: b.viewMessage(res.Msg, req.Login), Unresolved: res.Unresolved, Replay: res.Replay})
+}
+
+// handleOperatorChatHistory is a page of a room as login reads it
+// (readRoom): a member, or an operator reading any room (rule 6).
+func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	login := q.Get("login")
+	actor := chatActor(login)
+	if b.chatOn() != nil {
+		b.chatUnavailable(w, actor, "history", errChatOff)
+		return
+	}
+	room, ok := b.chatRoomFor(login, q.Get("room"))
+	if !ok {
+		b.chatRefuseRoom(w, actor, "history")
 		return
 	}
 	limit := 0
 	if s := q.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 {
+		if err != nil || n < 1 || n > chatserver.MaxPage {
 			refuse(w, ReasonChatBadQuery, "bad limit", http.StatusBadRequest)
 			return
 		}
 		limit = n
 	}
-	before := q.Get("before")
-	if before != "" && !msgstore.ValidID(before) {
-		refuse(w, ReasonChatBadQuery, "bad before", http.StatusBadRequest)
-		return
-	}
-	msgs, more, err := st.History(room, before, limit)
-	if err != nil {
-		b.audit("chat", actor, "error", "history "+slug+": "+err.Error())
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	sum, err := st.Summary(room, rooms.User(login).String())
-	if err != nil {
-		b.audit("chat", actor, "error", "history "+slug+": "+err.Error())
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	ids := make([]string, len(msgs))
-	for i, m := range msgs {
-		ids[i] = m.ID
-	}
-	unread, err := st.Unread(room, rooms.User(login).String(), ids)
-	if err != nil {
-		b.audit("chat", actor, "error", "history "+slug+": "+err.Error())
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	ans := ChatHistoryResponse{Messages: msgs, More: more, Read: sum.Read}
-	for _, id := range ids {
-		if unread[id] {
-			ans.Unread = append(ans.Unread, id)
+	var before uint64
+	if s := q.Get("before"); s != "" {
+		n, err := strconv.ParseUint(s, 10, 64)
+		if err != nil || n == 0 {
+			refuse(w, ReasonChatBadQuery, "bad before", http.StatusBadRequest)
+			return
 		}
+		before = n
 	}
-	if ans.Messages == nil {
-		ans.Messages = []msgstore.Message{}
+	reader := rooms.User(login)
+	msgs, more, err := b.readRoom(r.Context(), reader, room, before, limit)
+	if errors.Is(err, errNotAllowed) {
+		b.chatRefuseRoom(w, actor, "history")
+		return
+	}
+	if err != nil {
+		b.chatUnavailable(w, actor, "history", err)
+		return
+	}
+	ans := ChatHistoryResponse{Messages: make([]ChatMessage, 0, len(msgs)), More: more}
+	for _, m := range msgs {
+		ans.Messages = append(ans.Messages, b.viewMessage(m, login))
+	}
+	// Only a member has a mark and a count: an operator reading a room it
+	// is not in has neither.
+	if b.rooms.May(reader, rooms.Post, room) {
+		id := b.roomID(room)
+		if sums, err := b.chat.Summary(r.Context(), b.fullParty(reader), []string{id}); err == nil {
+			if ids.ValidMessage(sums[id].Read) {
+				ans.Read = sums[id].Read
+			}
+			ans.Unread = sums[id].Unread
+		}
 	}
 	writeJSON(w, ans)
 }
 
 // handleOperatorChatRead moves login's own read mark. It needs Post, so an
-// operator reading a contact's room cannot move the contact's mark.
+// operator reading a room it is not in moves no one's mark. The server's
+// marks are its own records: nothing in the broker decides on them.
 func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) {
 	var req ChatReadRequest
 	if err := decodeBody(w, r, smallBodyLimit, &req); err != nil {
@@ -479,63 +360,130 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	actor := chatActor(req.Login)
-	st, ok := b.chatStoreOr503(w, actor, "read")
-	if !ok {
+	if b.chatOn() != nil {
+		b.chatUnavailable(w, actor, "read", errChatOff)
 		return
 	}
-	room, _, slug, ok := b.chatRoom(req.Login, req.Agent, "", rooms.Post)
-	if !ok {
-		b.chatRefuseRoom(w, actor, "read "+boundedLogin(req.Agent))
+	room, ok := b.chatRoomFor(req.Login, req.Room)
+	reader := rooms.User(req.Login)
+	if !ok || !b.rooms.May(reader, rooms.Post, room) {
+		b.chatRefuseRoom(w, actor, "read")
 		return
 	}
-	if err := st.MarkRead(room, rooms.User(req.Login).String(), req.ID); err != nil {
-		if errors.Is(err, msgstore.ErrInvalid) {
-			refuse(w, ReasonChatBadID, "no such message, or before the current mark", http.StatusBadRequest)
-			return
-		}
-		b.audit("chat", actor, "error", "read "+slug+": "+err.Error())
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
+	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() {
+		refuse(w, ReasonChatBadID, "not a message id", http.StatusBadRequest)
 		return
 	}
+	id := b.roomID(room)
+	err := b.chat.Mark(r.Context(), id, chatclient.Mark{Kind: chatserver.MarkRead, Reader: b.fullParty(reader), Upto: req.ID})
+	var ce *chatclient.Error
+	if errors.As(err, &ce) && ce.Status == http.StatusBadRequest {
+		refuse(w, ReasonChatBadID, "no such message, or before the current mark", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		b.chatUnavailable(w, actor, "read", err)
+		return
+	}
+	b.publishChat(ChatEvent{Kind: "read", Room: id, ID: req.ID, From: reader.String()})
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleOperatorChatSummary answers for exactly the rooms login may post
-// in. A store fault fails the whole answer, so the proxy marks no agent
-// messageable rather than some.
-func (b *Broker) handleOperatorChatSummary(w http.ResponseWriter, r *http.Request) {
+// handleOperatorChatRooms lists every room login may read, with its members
+// by handle, whether it may post there, and for a member its unread count;
+// last is the newest message it may read, verified.
+func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request) {
 	login := r.URL.Query().Get("login")
 	actor := chatActor(login)
-	st, ok := b.chatStoreOr503(w, actor, "summary")
-	if !ok {
+	if b.chatOn() != nil {
+		b.chatUnavailable(w, actor, "rooms", errChatOff)
 		return
 	}
-	out := ChatSummaryResponse{Agents: map[string]ChatAgentSummary{}}
-	reader := rooms.User(login).String()
-	for _, agent := range b.chatAgents(login) {
-		sum, err := st.Summary(rooms.DM(agent, login), reader)
-		if err != nil {
-			b.audit("chat", actor, "error", "summary "+agent+": "+err.Error())
-			refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
+	tier := b.rooms.Tier(login)
+	if login == "" || tier == "" {
+		b.chatRefuseRoom(w, actor, "rooms")
+		return
+	}
+	reader := rooms.User(login)
+	out := ChatRoomsResponse{Rooms: []ChatRoom{}}
+	var memberOf []string
+	for _, key := range b.readable(login) {
+		members, ok := b.rooms.Members(key)
+		if !ok {
+			continue
+		}
+		cr := ChatRoom{ID: b.roomID(key), Name: roomName(key), Kind: roomKind(key), Contacts: b.rooms.HoldsContact(key),
+			CanPost: b.rooms.May(reader, rooms.Post, key), Members: []ChatMember{}}
+		switch cr.Kind {
+		case "room":
+			cr.Source = "config"
+		case "page":
+			cr.Source, cr.CanChange = "page", tier == rooms.TierOperator
+		}
+		for _, m := range members {
+			cm := ChatMember{Kind: string(m.Kind)}
+			if m.Kind == rooms.KindAgent {
+				cm.Name = m.Name
+			} else {
+				cm.Handle, cm.Tier = b.rooms.Handle(m), b.rooms.Tier(m.Name)
+				if tier == rooms.TierOperator {
+					cm.Login = m.Name
+				}
+			}
+			cr.Members = append(cr.Members, cm)
+		}
+		if msgs, _, err := b.readRoom(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
+			last := b.viewMessage(msgs[0], login)
+			cr.Last = &last
+		} else if err != nil {
+			b.chatUnavailable(w, actor, "rooms", err)
 			return
 		}
-		out.Agents[agent] = ChatAgentSummary{Unread: sum.Unread, LastOther: sum.LastOther}
+		if cr.CanPost {
+			memberOf = append(memberOf, cr.ID)
+		}
+		out.Rooms = append(out.Rooms, cr)
+	}
+	unread, err := b.unread(r.Context(), reader, memberOf)
+	if err != nil {
+		b.chatUnavailable(w, actor, "rooms", err)
+		return
+	}
+	for i := range out.Rooms {
+		out.Rooms[i].Unread = unread[out.Rooms[i].ID]
 	}
 	writeJSON(w, out)
 }
 
-// handleOperatorChatEvents streams every room's changes as ndjson, one
-// stream for the whole proxy. An event is written only for a dm: room that
-// exists now, with its login and agent from the id, and never with text.
-// The stream ends when the store drops a slow subscriber; the proxy then
-// reconnects and reads again.
+// unread is reader's unread count in each room of ids, from the server's
+// summary (its own count: information only).
+func (b *Broker) unread(ctx context.Context, reader rooms.Party, roomIDs []string) (map[string]int, error) {
+	out := map[string]int{}
+	for len(roomIDs) > 0 {
+		n := min(len(roomIDs), chatserver.MaxSummaryRooms)
+		sums, err := b.chat.Summary(ctx, b.fullParty(reader), roomIDs[:n])
+		if err != nil {
+			return nil, err
+		}
+		for id, s := range sums {
+			out[id] = s.Unread
+		}
+		roomIDs = roomIDs[n:]
+	}
+	return out, nil
+}
+
+// handleOperatorChatEvents streams the broker's own chat events as ndjson,
+// one stream for the whole proxy. An event names a room by id and carries
+// no text. The stream ends when the broker drops a slow subscriber; the
+// proxy then reconnects and reads again.
 func (b *Broker) handleOperatorChatEvents(w http.ResponseWriter, r *http.Request) {
-	st, ok := b.chatStoreOr503(w, "remote", "events")
-	if !ok {
+	if b.chatOn() != nil {
+		b.chatUnavailable(w, "remote", "events", errChatOff)
 		return
 	}
 	rc := http.NewResponseController(w)
-	events, cancel := st.Subscribe()
+	events, cancel := b.chatEvents.subscribe()
 	defer cancel()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-store")
@@ -558,11 +506,7 @@ func (b *Broker) handleOperatorChatEvents(w http.ResponseWriter, r *http.Request
 			if !open {
 				return
 			}
-			ev, ok := b.chatEvent(e)
-			if !ok {
-				continue
-			}
-			if enc.Encode(ev) != nil || rc.Flush() != nil {
+			if enc.Encode(e) != nil || rc.Flush() != nil {
 				return
 			}
 		}
@@ -574,121 +518,4 @@ func cmpDuration(d, def time.Duration) time.Duration {
 		return d
 	}
 	return def
-}
-
-// chatEvent names the room's login and agent, or drops an event whose room
-// is not a dm: room that exists now.
-func (b *Broker) chatEvent(e msgstore.Event) (ChatEvent, bool) {
-	agent, login, ok := rooms.ParseDM(e.Room)
-	if !ok || !b.rooms.May(rooms.User(login), rooms.Post, e.Room) {
-		return ChatEvent{}, false
-	}
-	return ChatEvent{Kind: e.Kind, Room: e.Room, Login: login, Agent: agent, ID: e.ID, From: e.From}, true
-}
-
-// importAllowed refuses a contact's import while agent messages are on:
-// its hub history holds agent rows the old fence never showed it (plan
-// 2.6). The proxy skips such a login too; this keeps the broker closed if
-// it does not.
-func (b *Broker) importAllowed(login string) bool {
-	return !(b.agentMsgs.Enabled && b.rooms.Tier(login) == rooms.TierContact)
-}
-
-// handleOperatorChatImported lists the agents whose room with login holds
-// an import.
-func (b *Broker) handleOperatorChatImported(w http.ResponseWriter, r *http.Request) {
-	login := r.URL.Query().Get("login")
-	actor := chatActor(login)
-	st, ok := b.chatStoreOr503(w, actor, "imported")
-	if !ok {
-		return
-	}
-	out := ChatImportedResponse{Agents: []string{}}
-	for _, agent := range b.chatAgents(login) {
-		done, err := st.Imported(rooms.DM(agent, login))
-		if err != nil {
-			b.audit("chat", actor, "error", "imported "+agent+": "+err.Error())
-			refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if done {
-			out.Agents = append(out.Agents, agent)
-		}
-	}
-	writeJSON(w, out)
-}
-
-// handleOperatorChatImport writes old hub history into a room, once. Only
-// a row's sender side, text and time are read: the sender becomes one of
-// the room's two parties, and the store marks every row imported, so no
-// row carries a key, an id, a tier or a delivery state from the request.
-// Imported rows are never in the sent ledger, so none can verify. A row
-// from neither side, without a time, or with text the store refuses is
-// skipped; the newest chatImportRows are kept.
-func (b *Broker) handleOperatorChatImport(w http.ResponseWriter, r *http.Request) {
-	var req ChatImportRequest
-	if err := decodeBody(w, r, chatImportBodyLimit, &req); err != nil {
-		b.audit("chat", "remote", "deny", "import: bad body")
-		refuse(w, ReasonChatBadImport, "bad request", http.StatusBadRequest)
-		return
-	}
-	actor := chatActor(req.Login)
-	st, ok := b.chatStoreOr503(w, actor, "import")
-	if !ok {
-		return
-	}
-	room, _, slug, ok := b.chatRoom(req.Login, req.Agent, "", rooms.Post)
-	if !ok {
-		b.chatRefuseRoom(w, actor, "import "+boundedLogin(req.Agent))
-		return
-	}
-	if !b.importAllowed(req.Login) {
-		b.audit("chat", actor, "deny", "import "+slug+": a contact with agent messages on")
-		refuse(w, ReasonChatNoImport, "no import for a contact while agent messages are on", http.StatusForbidden)
-		return
-	}
-	user, agent := rooms.User(req.Login).String(), rooms.Agent(slug).String()
-	rows := make([]msgstore.Message, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		var from string
-		switch {
-		case m.From == "user" || strings.HasPrefix(m.From, "user:"):
-			from = user
-		case m.From == "agent" || strings.HasPrefix(m.From, "agent:"):
-			from = agent
-		default:
-			continue
-		}
-		if m.Time.IsZero() || msgstore.CheckText(m.Text, msgstore.MaxText) != nil {
-			continue
-		}
-		rows = append(rows, msgstore.Message{From: from, Text: m.Text, Time: m.Time})
-	}
-	slices.SortStableFunc(rows, func(x, y msgstore.Message) int { return x.Time.Compare(y.Time) })
-	if len(rows) > chatImportRows {
-		rows = rows[len(rows)-chatImportRows:]
-	}
-	if err := st.Import(room, rows); err != nil {
-		if errors.Is(err, msgstore.ErrImported) {
-			b.audit("chat", actor, "deny", "import "+slug+": already imported")
-			refuse(w, ReasonChatImported, "the room is already imported", http.StatusConflict)
-			return
-		}
-		b.audit("chat", actor, "error", "import "+slug+": "+err.Error())
-		refuse(w, ReasonChatUnavailable, "web chat is unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	b.audit("chat", actor, "allow", "import "+slug, "rows", len(rows), "skipped", len(req.Messages)-len(rows))
-	writeJSON(w, struct {
-		Imported int `json:"imported"`
-	}{len(rows)})
-}
-
-// deliveryState is the store's word for a delivery result. A send the hub
-// held reached it and is delivered when the agent next runs: ok.
-func deliveryState(err error) string {
-	if err == nil || errors.Is(err, agentrt.ErrMessageHeld) {
-		return msgstore.DeliveryOK
-	}
-	return msgstore.DeliveryFailed
 }

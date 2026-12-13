@@ -12,12 +12,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -60,22 +60,13 @@ func remoteChatBackend(c *chatClient) remoteproxy.ChatBackend {
 	return c
 }
 
-// remoteImportLogins are the logins whose hub history is imported:
-// operators, and contacts while agent messages are off (plan 2.6).
-func remoteImportLogins(app *config.App) []string {
-	var out []string
-	for _, u := range app.Remote.AllowedUsers {
-		if u.EffectiveTier() == config.TierOperator || !app.AgentMessagesOn() {
-			out = append(out, u.Login)
-		}
-	}
-	return out
-}
-
 type chatClient struct {
 	client *http.Client // no timeout: the events stream is long; each call has its context
 	base   string
 	idle   time.Duration // chatEventsIdle when zero (tests)
+
+	mu    sync.Mutex
+	chats map[string][2]string // room id -> login and agent, for the events stream
 }
 
 // chatRefusal is the broker's refusal: its status and reason header.
@@ -130,16 +121,95 @@ func (c *chatClient) do(ctx context.Context, method, path string, in any, max in
 	return resp.StatusCode, nil
 }
 
-// pageMessage is a stored message as the page sees it, or false for one
-// the page must not show: a sender that is neither a person nor an agent,
-// or no id or time. Dir comes from the sender alone: the broker already
-// keeps a room to its own two parties.
-func pageMessage(m msgstore.Message) (remoteproxy.ChatMessage, bool) {
+// The page still speaks of chats of a person and an agent; the broker
+// speaks of rooms. Until the page's room routes (stage 4 package 7), this
+// client maps a (login, agent) chat to the room of two the broker lists
+// for the login, and keeps the ids it has seen so the events stream can
+// name the chat. Paging back (before) is not carried yet: the newest page
+// is answered, and a page before it is empty.
+
+// dmRoom is the id of the room of two of login and agent, from the rooms
+// the broker lists for reader: login's own, or an operator reading all.
+func (c *chatClient) dmRoom(ctx context.Context, reader, login, agent string) (string, error) {
+	list, err := c.rooms(ctx, reader)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range list {
+		l, a, ok := dmParties(r)
+		if l == "" {
+			l = reader // a person who is no operator lists only its own rooms
+		}
+		if ok && a == agent && strings.EqualFold(l, login) {
+			return r.ID, nil
+		}
+	}
+	return "", &remoteproxy.ChatError{Status: http.StatusForbidden, Word: broker.ReasonChatNotAllowed}
+}
+
+// dmParties is the login and the agent of a room of two, when the member
+// list names the login (an operator's reading, or the reader itself).
+func dmParties(r broker.ChatRoom) (login, agent string, ok bool) {
+	if r.Kind != "dm" || len(r.Members) != 2 {
+		return "", "", false
+	}
+	for _, m := range r.Members {
+		switch m.Kind {
+		case "agent":
+			agent = m.Name
+		case "user":
+			login = m.Login
+		}
+	}
+	return login, agent, agent != ""
+}
+
+// rooms lists the rooms reader may read, and records each room of two it
+// can name for the events stream.
+func (c *chatClient) rooms(ctx context.Context, reader string) ([]broker.ChatRoom, error) {
+	var ans broker.ChatRoomsResponse
+	if _, err := c.do(ctx, http.MethodGet, broker.PathOperatorChatRooms+"?"+url.Values{"login": {reader}}.Encode(),
+		nil, chatAnswerMax, &ans, http.StatusOK); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.chats == nil {
+		c.chats = map[string][2]string{}
+	}
+	for _, r := range ans.Rooms {
+		login, agent, ok := dmParties(r)
+		if login == "" {
+			login = reader // a person who is no operator lists only its own rooms
+		}
+		if ok && len(c.chats) < maxChatRooms {
+			c.chats[r.ID] = [2]string{strings.ToLower(login), agent}
+		}
+	}
+	return ans.Rooms, nil
+}
+
+// maxChatRooms bounds the ids the client keeps.
+const maxChatRooms = 4096
+
+func dmAgent(r broker.ChatRoom) string {
+	for _, m := range r.Members {
+		if m.Kind == "agent" {
+			return m.Name
+		}
+	}
+	return ""
+}
+
+// pageMessage is a message as the page sees it: from the person ("in") or
+// the agent ("out"); a system line is not shown yet. The delivery state of
+// a person's post is its one agent's, in the page's three words.
+func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 	var dir string
-	switch {
-	case strings.HasPrefix(m.From, "user:"):
+	switch m.FromKind {
+	case "user":
 		dir = "in"
-	case strings.HasPrefix(m.From, "agent:"):
+	case "agent":
 		dir = "out"
 	default:
 		return remoteproxy.ChatMessage{}, false
@@ -148,42 +218,57 @@ func pageMessage(m msgstore.Message) (remoteproxy.ChatMessage, bool) {
 		return remoteproxy.ChatMessage{}, false
 	}
 	out := remoteproxy.ChatMessage{ID: m.ID, Dir: dir, Text: m.Text, Time: m.Time, Imported: m.Imported}
-	switch m.Delivery {
-	case msgstore.DeliveryPending, msgstore.DeliveryOK, msgstore.DeliveryFailed:
-		if dir == "in" && !m.Imported {
-			out.Delivery = m.Delivery
+	if dir == "in" && !m.Imported {
+		for _, st := range m.States {
+			switch st {
+			case "pending", "queued":
+				out.Delivery = "pending"
+			case "delivered":
+				out.Delivery = "ok"
+			default:
+				out.Delivery = "failed"
+			}
 		}
 	}
 	return out, true
 }
 
 func (c *chatClient) Send(ctx context.Context, login, agent, key, text string) (remoteproxy.ChatMessage, bool, error) {
-	var m msgstore.Message
-	status, err := c.do(ctx, http.MethodPost, broker.PathOperatorChatSend,
-		broker.ChatSendRequest{Login: login, Agent: agent, Text: text, Key: key}, chatSmallMax, &m, http.StatusCreated, http.StatusOK)
+	room, err := c.dmRoom(ctx, login, login, agent)
 	if err != nil {
 		return remoteproxy.ChatMessage{}, false, err
 	}
-	pm, ok := pageMessage(m)
-	if !ok || pm.Dir != "in" {
+	var ans broker.ChatSendResponse
+	status, err := c.do(ctx, http.MethodPost, broker.PathOperatorChatSend,
+		broker.ChatSendRequest{Login: login, Room: room, Text: text, Key: key}, chatSmallMax, &ans, http.StatusCreated, http.StatusOK)
+	if err != nil {
+		return remoteproxy.ChatMessage{}, false, err
+	}
+	pm, ok := pageMessage(ans.Message)
+	if !ok || pm.Dir != "in" || !ans.Message.Mine {
 		return remoteproxy.ChatMessage{}, false, errors.New("broker chat: the send answer is not the person's message")
 	}
 	return pm, status == http.StatusCreated, nil
 }
 
 func (c *chatClient) History(ctx context.Context, reader, login, agent, before string, limit int) (remoteproxy.ChatPage, error) {
-	q := url.Values{"reader": {reader}, "login": {login}, "agent": {agent}}
-	if before != "" {
-		q.Set("before", before)
+	room, err := c.dmRoom(ctx, reader, login, agent)
+	if err != nil {
+		return remoteproxy.ChatPage{}, err
 	}
+	page := remoteproxy.ChatPage{Messages: []remoteproxy.ChatMessage{}}
+	if before != "" {
+		return page, nil
+	}
+	q := url.Values{"login": {reader}, "room": {room}}
 	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
+		q.Set("limit", strconv.Itoa(min(limit, 200)))
 	}
 	var ans broker.ChatHistoryResponse
 	if _, err := c.do(ctx, http.MethodGet, broker.PathOperatorChatHistory+"?"+q.Encode(), nil, chatAnswerMax, &ans, http.StatusOK); err != nil {
 		return remoteproxy.ChatPage{}, err
 	}
-	page := remoteproxy.ChatPage{Messages: make([]remoteproxy.ChatMessage, 0, len(ans.Messages)), More: ans.More, Unread: ans.Unread}
+	page.More = ans.More
 	for _, m := range ans.Messages {
 		if pm, ok := pageMessage(m); ok {
 			page.Messages = append(page.Messages, pm)
@@ -193,61 +278,40 @@ func (c *chatClient) History(ctx context.Context, reader, login, agent, before s
 }
 
 func (c *chatClient) MarkRead(ctx context.Context, login, agent, id string) error {
-	_, err := c.do(ctx, http.MethodPost, broker.PathOperatorChatRead,
-		broker.ChatReadRequest{Login: login, Agent: agent, ID: id}, 0, nil, http.StatusNoContent, http.StatusOK)
+	room, err := c.dmRoom(ctx, login, login, agent)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPost, broker.PathOperatorChatRead,
+		broker.ChatReadRequest{Login: login, Room: room, ID: id}, 0, nil, http.StatusNoContent, http.StatusOK)
 	return err
 }
 
+// Summary answers for every room of two login is a member of.
 func (c *chatClient) Summary(ctx context.Context, login string) (map[string]remoteproxy.ChatAgentSummary, error) {
-	var ans broker.ChatSummaryResponse
-	if _, err := c.do(ctx, http.MethodGet, broker.PathOperatorChatSummary+"?"+url.Values{"login": {login}}.Encode(),
-		nil, chatSmallMax, &ans, http.StatusOK); err != nil {
+	list, err := c.rooms(ctx, login)
+	if err != nil {
 		return nil, err
 	}
-	if ans.Agents == nil {
-		return nil, errors.New("broker chat: the summary names no agents list")
-	}
-	out := make(map[string]remoteproxy.ChatAgentSummary, len(ans.Agents))
-	for name, s := range ans.Agents {
-		sum := remoteproxy.ChatAgentSummary{Unread: max(s.Unread, 0)}
-		if s.LastOther != nil && s.LastOther.ID != "" && !s.LastOther.Time.IsZero() {
-			sum.LastOther, sum.LastID = s.LastOther.Time, s.LastOther.ID
+	out := map[string]remoteproxy.ChatAgentSummary{}
+	for _, r := range list {
+		agent := dmAgent(r)
+		if r.Kind != "dm" || !r.CanPost || agent == "" {
+			continue
 		}
-		out[name] = sum
+		sum := remoteproxy.ChatAgentSummary{Unread: max(r.Unread, 0)}
+		if l := r.Last; l != nil && l.FromKind == "agent" && l.ID != "" && !l.Time.IsZero() {
+			sum.LastOther, sum.LastID = l.Time, l.ID
+		}
+		out[agent] = sum
 	}
 	return out, nil
 }
 
-func (c *chatClient) Imported(ctx context.Context, login string) ([]string, error) {
-	var ans broker.ChatImportedResponse
-	if _, err := c.do(ctx, http.MethodGet, broker.PathOperatorChatImport+"?"+url.Values{"login": {login}}.Encode(),
-		nil, chatSmallMax, &ans, http.StatusOK); err != nil {
-		return nil, err
-	}
-	if ans.Agents == nil {
-		return nil, errors.New("broker chat: the import answer names no agents list")
-	}
-	return ans.Agents, nil
-}
-
-// Import sends only each row's side, text and time: the broker gives every
-// row its id and marks it imported.
-func (c *chatClient) Import(ctx context.Context, login, agent string, msgs []remoteproxy.ChatMessage) error {
-	req := broker.ChatImportRequest{Login: login, Agent: agent, Messages: make([]msgstore.Message, 0, len(msgs))}
-	for _, m := range msgs {
-		from := "agent"
-		if m.Dir == "in" {
-			from = "user"
-		}
-		req.Messages = append(req.Messages, msgstore.Message{From: from, Text: m.Text, Time: m.Time})
-	}
-	_, err := c.do(ctx, http.MethodPost, broker.PathOperatorChatImport, req, 0, nil, http.StatusOK)
-	return err
-}
-
 // Events holds the broker's ndjson stream. Each line is one event or a
-// ping; a line of another kind, or that does not decode, is skipped. A
-// silent stream (no ping within the idle time) is ended.
+// ping; a line of another kind, one that does not decode, or one for a room
+// this client cannot name is skipped. A silent stream (no ping within the
+// idle time) is ended.
 func (c *chatClient) Events(ctx context.Context, each func(remoteproxy.ChatEvent)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -279,14 +343,17 @@ func (c *chatClient) Events(ctx context.Context, each func(remoteproxy.ChatEvent
 			continue
 		}
 		switch ev.Kind {
-		case remoteproxy.ChatEventMessage, remoteproxy.ChatEventDelivery, remoteproxy.ChatEventRead, remoteproxy.ChatEventImport:
+		case remoteproxy.ChatEventMessage, remoteproxy.ChatEventDelivery, remoteproxy.ChatEventRead:
 		default:
 			continue // a ping, or a kind this proxy does not know
 		}
-		if ev.Login == "" || ev.Agent == "" {
+		c.mu.Lock()
+		chat, ok := c.chats[ev.Room]
+		c.mu.Unlock()
+		if !ok {
 			continue
 		}
-		each(remoteproxy.ChatEvent{Kind: ev.Kind, Login: ev.Login, Agent: ev.Agent, ID: ev.ID,
+		each(remoteproxy.ChatEvent{Kind: ev.Kind, Login: chat[0], Agent: chat[1], ID: ev.ID,
 			FromAgent: strings.HasPrefix(ev.From, "agent:")})
 	}
 	if err := sc.Err(); err != nil {

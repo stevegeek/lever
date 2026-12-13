@@ -20,6 +20,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/rooms"
@@ -519,28 +520,38 @@ type Broker struct {
 	verifyMissRate *rateWindow // verify calls that match no record
 	chatUses       *chatUses
 	sent           *sentRecord
-	// store is the message store, opened on first use (chatStore); web
-	// posts queue for delivery in webQueue (chatdeliver.go), and chatLocks
-	// holds one mutex per room for the idempotency check of a send.
-	store *chatStore
-	// sweepJob is the pending sweep New starts (sweepPending), and
-	// sweepStop ends one that is waiting to retry, for tests.
-	sweepJob  sync.WaitGroup
-	sweepStop chan struct{}
+	// chat is the chat server and chatID the identity that signs every
+	// message (roompost.go); nil: no chat. chatReady says the server is up
+	// (nil: always). contactSession checks a contact's recipient's session.
+	chat           ChatServer
+	chatID         *identity.Identity
+	chatReady      func() bool
+	contactSession func(agent string) error
+	// joins is the room book's join times (package 14); nil: none.
+	joins roomJoins
+	// dropped counts the messages acceptMessage refused, by room.
+	dropped dropCounts
+	// chatEvents fans the broker's own chat events out to the streams.
+	chatEvents chatHub
+	// sweepJob is the sweep of old pending states New starts
+	// (sweepOldPending), and sweepStop ends one that is waiting to retry,
+	// for tests; sweepEvery is its retry (sweepRetry when zero).
+	sweepJob   sync.WaitGroup
+	sweepStop  chan struct{}
+	sweepEvery time.Duration
+	// webQueue is the in-memory delivery queue (chatdeliver.go), and
+	// chatLocks one mutex per room and per sender (lockFor).
 	webQueue  webQueues
-	chatLocks sync.Map // room id, or "agent:<slug>" -> *sync.Mutex
+	chatLocks sync.Map
 	// chatPing is the events stream's keep-alive (chatPingDefault when
 	// zero); a field so tests need not wait 20 s.
 	chatPing time.Duration
 
 	agentMsgs   AgentMessagesConfig
 	contactRate *rateWindow // contacts + chat_send calls
-	// sendHour counts chat_send messages per agent and tier over the last
-	// hour; chatSendMu holds one send's count, record and rate together.
-	sendHour   hourBudget
-	chatSendMu sync.Mutex
-	// sendBytes is chat_send's text per agent and room over the last hour,
-	// and webPosts each login's web posts (chatlimits.go).
+	// sendHour counts agents' posts over the last hour, sendBytes their
+	// text per room, and webPosts each login's posts (chatlimits.go).
+	sendHour  hourBudget
 	sendBytes hourBudget
 	webPosts  hourBudget
 
@@ -703,9 +714,9 @@ func New(c Config) *Broker {
 		dirAudit: newDirectiveAudit(dir.AuditPath), directiveExpiryMax: dir.ExpiryMax,
 		dirRate:    newRateWindow(directiveRateLimit),
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
-		chatUses:    newChatUses(c.Chat.UsedPath, time.Now()),
-		sent:        &sentRecord{dir: c.Chat.SentLedgerDir},
-		store:       &chatStore{dir: c.Chat.StoreDir},
+		chatUses: newChatUses(c.Chat.UsedPath, time.Now()),
+		sent:     &sentRecord{dir: c.Chat.SentLedgerDir},
+		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, contactSession: c.Chat.ContactSession,
 		sweepStop:   make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
@@ -721,9 +732,10 @@ func New(c Config) *Broker {
 	if d.EventDir != "" {
 		b.events = newEventLog(d.EventDir)
 	}
-	if b.store.dir != "" {
+	b.webQueue.b = b
+	if b.chat != nil && b.chatID != nil && b.rooms != nil {
 		b.sweepJob.Add(1)
-		go b.sweepPending(b.store, time.Now())
+		go b.sweepOldPending(time.Now())
 	}
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions

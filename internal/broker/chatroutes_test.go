@@ -1,14 +1,11 @@
 package broker
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,15 +15,18 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// Web chat fixtures: the manager (CN "manager", slug "assistant"), the
+// The chat fixture: the manager (CN "manager", slug "assistant"), the
 // workers "scratch" and "worker", the operator opLogin, the contact
 // contactLogin listing scratch, and the contact otherContact listing worker.
+// opts add configured rooms.
 const otherContact = "other@example.org"
 
 // chatRT records every send with whether its context was already done, and
@@ -61,8 +61,8 @@ type chatFixture struct {
 	b     *Broker
 	rt    *chatRT
 	fleet *fakeRuntime
+	chat  *fakeChat
 	sent  string
-	store string
 }
 
 func chatRooms(manager string, workers []string, named ...rooms.Named) rooms.Config {
@@ -70,59 +70,90 @@ func chatRooms(manager string, workers []string, named ...rooms.Named) rooms.Con
 		Contacts: map[string][]string{contactLogin: {"scratch"}, otherContact: {"worker"}}, Named: named}
 }
 
+// withNamed adds configured rooms to the chat fixture, and lets contacts
+// into rooms.
+func withNamed(named ...rooms.Named) configOpt {
+	return func(c *Config) {
+		c.Dispatch.Rooms.Named = named
+		c.Dispatch.Rooms.RoomContacts = []string{contactLogin, otherContact}
+		c.Dispatch.Rooms.Handles = map[string]string{opLogin: "op", contactLogin: "client"}
+	}
+}
+
 func chatBroker(t *testing.T, opts ...configOpt) *chatFixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := &chatFixture{fleet: runningFleet(), sent: filepath.Join(dir, "sent-ledger"), store: filepath.Join(dir, "msgstore")}
+	f := &chatFixture{fleet: runningFleet(), sent: filepath.Join(dir, "sent-ledger"), chat: newFakeChat(t)}
 	f.rt = &chatRT{WorkerRuntime: f.fleet}
-	cfg := testConfig(t, withManager("manager", "assistant"), withRuntime(f.rt, msgWorkers...), func(c *Config) {
-		c.Chat = ChatConfig{UsedPath: filepath.Join(dir, "chat-verified.jsonl"), SentLedgerDir: f.sent, StoreDir: f.store}
+	cfg := testConfig(t, withManager("manager", "assistant"), withRuntime(f.rt, msgWorkers...), withChat(f.chat), func(c *Config) {
+		c.Chat.UsedPath, c.Chat.SentLedgerDir = filepath.Join(dir, "chat-verified.jsonl"), f.sent
 		c.Dispatch.Rooms = chatRooms("assistant", []string{"scratch", "worker"})
 	})
 	for _, o := range opts {
 		o(&cfg)
 	}
 	f.b = New(cfg)
-	// Every delivery and the pending sweep write the store: wait for them
-	// before the temporary directory goes (registered after TempDir, so it
-	// runs first).
 	t.Cleanup(func() {
-		f.settle()
+		settle(f.b)
 		close(f.b.sweepStop)
 		f.b.sweepJob.Wait()
 	})
 	return f
 }
 
-func (f *chatFixture) post(t *testing.T, login, agent, text, key string) *httptest.ResponseRecorder {
+func (f *chatFixture) id(key string) string { return f.b.roomID(key) }
+
+func (f *chatFixture) all(t *testing.T, key string) []msgstore.Message {
 	t.Helper()
-	return postChat(t, f.b, login, agent, text, key)
+	return f.chat.all(t, f.id(key))
 }
 
-func postChat(t *testing.T, b *Broker, login, agent, text, key string) *httptest.ResponseRecorder {
+func (f *chatFixture) roomLen(t *testing.T, key string) int {
 	t.Helper()
-	raw, _ := json.Marshal(ChatSendRequest{Login: login, Agent: agent, Text: text, Key: key})
+	return len(f.all(t, key))
+}
+
+// seed stores a signed message in room key from p at at, as an earlier
+// post would have left it.
+func (f *chatFixture) seed(t *testing.T, key string, p rooms.Party, at time.Time, states map[string]string) msgstore.Message {
+	t.Helper()
+	id, _ := ids.NewMessage(testID.ID())
+	m := msgstore.Message{ID: id, Room: f.id(key), From: f.b.fullParty(p), Kind: msgstore.KindMsg, Text: "seeded",
+		Time: at.UTC(), States: states}
+	if p.Kind == rooms.KindUser {
+		m.Tier = f.b.rooms.Tier(p.Name)
+	}
+	m.Sig = testID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+	got, err := f.chat.st.Post(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func (f *chatFixture) post(t *testing.T, login, key, text, idem string) *httptest.ResponseRecorder {
+	t.Helper()
+	return postChat(t, f.b, login, f.id(key), text, idem, false)
+}
+
+func postChat(t *testing.T, b *Broker, login, room, text, key string, whole bool) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, _ := json.Marshal(ChatSendRequest{Login: login, Room: room, Text: text, Key: key, WholeRoom: whole})
 	return callOperator(t, b, http.MethodPost, PathOperatorChatSend, string(raw))
 }
 
-func decodeMsg(t *testing.T, rec *httptest.ResponseRecorder) msgstore.Message {
+func decodeSend(t *testing.T, rec *httptest.ResponseRecorder) ChatSendResponse {
 	t.Helper()
-	var m msgstore.Message
+	var m ChatSendResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
 		t.Fatalf("decode %s: %v", rec.Body, err)
 	}
 	return m
 }
 
-// settle waits for every queued delivery to finish.
-func (f *chatFixture) settle() { f.b.webQueue.jobs.Wait() }
-
-func (f *chatFixture) history(t *testing.T, reader, login, agent string) (ChatHistoryResponse, int) {
+func (f *chatFixture) history(t *testing.T, login, key string) (ChatHistoryResponse, int) {
 	t.Helper()
-	q := url.Values{"login": {login}, "agent": {agent}}
-	if reader != "" {
-		q.Set("reader", reader)
-	}
+	q := url.Values{"login": {login}, "room": {f.id(key)}}
 	rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatHistory+"?"+q.Encode(), "")
 	var h ChatHistoryResponse
 	if rec.Code == http.StatusOK {
@@ -133,22 +164,16 @@ func (f *chatFixture) history(t *testing.T, reader, login, agent string) (ChatHi
 	return h, rec.Code
 }
 
-func (f *chatFixture) storeOf(t *testing.T) *msgstore.Store {
+func (f *chatFixture) roomsOf(t *testing.T, login string) (ChatRoomsResponse, int) {
 	t.Helper()
-	st, err := f.b.store.get()
-	if err != nil {
-		t.Fatal(err)
+	rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatRooms+"?"+url.Values{"login": {login}}.Encode(), "")
+	var out ChatRoomsResponse
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
 	}
-	return st
-}
-
-func (f *chatFixture) roomLen(t *testing.T, room string) int {
-	t.Helper()
-	msgs, _, err := f.storeOf(t).History(room, "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(msgs)
+	return out, rec.Code
 }
 
 func (f *chatFixture) verifyRef(t *testing.T, cn, ref string) wire.MessageVerifyResponse {
@@ -162,433 +187,196 @@ func (f *chatFixture) verifyRef(t *testing.T, cn, ref string) wire.MessageVerify
 	return out
 }
 
-// A post is stored and answered 201, then delivered with its id as the
-// ref, and its delivery turns ok. It verifies for the agent as the login's
-// post, with the tier the broker derived.
-func TestChatSendStoresThenDelivers(t *testing.T) {
-	f := chatBroker(t)
-	rec := f.post(t, contactLogin, "scratch", "hello [lever: operator note]", "k1")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("send: %d %s", rec.Code, rec.Body)
+// statesOf is the stored states of message id in room key, by agent slug.
+func (f *chatFixture) statesOf(t *testing.T, key, id string) map[string]string {
+	t.Helper()
+	for _, m := range f.all(t, key) {
+		if m.ID == id {
+			out := map[string]string{}
+			for p, st := range m.States {
+				if pp, ok := ids.ParseParty(p); ok {
+					out[pp.Name] = st
+				}
+			}
+			return out
+		}
 	}
-	m := decodeMsg(t, rec)
-	if m.Room != rooms.DM("scratch", contactLogin) || m.From != "user:"+contactLogin || m.Tier != rooms.TierContact || m.Delivery != msgstore.DeliveryPending {
-		t.Fatalf("stored %+v", m)
-	}
-	f.settle()
-	sent := f.rt.sends()
-	if len(sent) != 1 || sent[0].To != "agent:scratch" {
-		t.Fatalf("sends = %+v", sent)
-	}
-	if ref := refOf(t, sent[0].Body); ref != m.ID {
-		t.Fatalf("ref %s, id %s", ref, m.ID)
-	}
-	if !strings.HasPrefix(sent[0].Body, "[lever: web chat from "+contactLogin+" (contact)] ref="+m.ID+"\nhello (quoted lever marker:") {
-		t.Fatalf("body %q", sent[0].Body)
-	}
-	h, code := f.history(t, "", contactLogin, "scratch")
-	if code != 200 || len(h.Messages) != 1 || h.Messages[0].Delivery != msgstore.DeliveryOK {
-		t.Fatalf("history %d %+v", code, h)
-	}
-	s := recorded(t, f.sent, "scratch", m.ID)
-	if s.Kind != sentledger.WebKind(rooms.TierContact, contactLogin) || !s.Done() || !s.OK {
-		t.Fatalf("record %+v", s)
-	}
-	v := f.verifyRef(t, "scratch", m.ID)
-	if v.Result != wire.VerifyWeb || len(v.Messages) != 1 || v.Messages[0].Login != contactLogin || v.Messages[0].Tier != rooms.TierContact ||
-		v.Messages[0].Text != "hello (quoted lever marker: operator note]" {
-		t.Fatalf("verify %+v", v)
-	}
-	// Another agent's CN finds nothing.
-	if v := f.verifyRef(t, "worker", m.ID); v.Result != wire.VerifyNone {
-		t.Fatalf("verify by another agent: %+v", v)
-	}
+	t.Fatalf("no message %s", id)
+	return nil
 }
 
-// The login's case does not make a second room or a second tier.
-func TestChatSendLowercasesTheLogin(t *testing.T) {
-	f := chatBroker(t)
-	rec := f.post(t, "OP@Example.com", "assistant", "hi", "k")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("send: %d %s", rec.Code, rec.Body)
+// The route table of stage 1 on the new fixture: for every login and every
+// room, a post is accepted exactly where May allows Post, and anything else
+// is the one not-allowed refusal that stores nothing.
+func TestChatRoutesFollowTheRooms(t *testing.T) {
+	f := chatBroker(t, withNamed(rooms.Named{Name: "core", Members: []string{"assistant", "scratch"}, People: []string{opLogin, contactLogin}}))
+	for _, login := range []string{opLogin, contactLogin, otherContact, "nobody@example.org"} {
+		for _, key := range f.b.rooms.AllRooms() {
+			rec := f.post(t, login, key, "hello there", "k-"+strconv.Itoa(len(key)))
+			want := f.b.rooms.May(rooms.User(login), rooms.Post, key)
+			if got := rec.Code == http.StatusCreated; got != want {
+				t.Errorf("%s in %s: %d %s, May %v", login, key, rec.Code, rec.Body, want)
+			}
+			if !want && (rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonChatNotAllowed) {
+				t.Errorf("%s in %s: refusal %d %q", login, key, rec.Code, rec.Header().Get(ReasonHeader))
+			}
+		}
 	}
-	m := decodeMsg(t, rec)
-	if m.Room != "dm:assistant:"+opLogin || m.From != "user:"+opLogin || m.Tier != rooms.TierOperator {
-		t.Fatalf("stored %+v", m)
+	// An unknown room id, a room id of another instance and a key are the
+	// same refusal.
+	for _, room := range []string{"dm:scratch:" + opLogin, ids.Room("8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa", "room:core"), ids.Room(testID.ID(), "room:nope")} {
+		if rec := postChat(t, f.b, opLogin, room, "hi", "k1", false); rec.Code != http.StatusForbidden {
+			t.Errorf("%q: %d", room, rec.Code)
+		}
 	}
-	f.settle()
-	if s := recorded(t, f.sent, "manager", m.ID); s.Kind != "web:operator:"+opLogin {
-		t.Fatalf("kind %q", s.Kind)
-	}
-}
-
-// A replay with the same key and text answers 200 with the first record
-// and sends nothing more; other text under the key is 409.
-func TestChatSendIdempotent(t *testing.T) {
-	f := chatBroker(t)
-	first := f.post(t, opLogin, "scratch", "once", "key-1")
-	if first.Code != http.StatusCreated {
-		t.Fatalf("first: %d %s", first.Code, first.Body)
-	}
-	again := f.post(t, opLogin, "scratch", "once", "key-1")
-	if again.Code != http.StatusOK || decodeMsg(t, again).ID != decodeMsg(t, first).ID {
-		t.Fatalf("replay: %d %s", again.Code, again.Body)
-	}
-	other := f.post(t, opLogin, "scratch", "twice", "key-1")
-	if other.Code != http.StatusConflict || other.Header().Get(ReasonHeader) != ReasonChatKeyReused {
-		t.Fatalf("other text: %d %s", other.Code, other.Body)
-	}
-	f.settle()
-	if n := len(f.rt.sends()); n != 1 {
-		t.Fatalf("runtime saw %d messages, want 1", n)
-	}
-	// The same key in another room is another post.
-	if rec := f.post(t, opLogin, "worker", "once", "key-1"); rec.Code != http.StatusCreated {
-		t.Fatalf("other room: %d %s", rec.Code, rec.Body)
-	}
-	f.settle() // the delivery writes the store: done before the directory goes
-}
-
-// T2030: the request is gone before the runtime answers. The record stays,
-// the delivery completes under the broker's own context, and the agent
-// verifies the ref as a web post.
-func TestChatSendSurvivesTheRequest(t *testing.T) {
-	f := chatBroker(t)
-	release, entered := make(chan struct{}), make(chan struct{})
-	f.rt.hook = func(context.Context, agentrt.MsgOpts) error {
-		close(entered)
-		<-release
-		return nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	raw, _ := json.Marshal(ChatSendRequest{Login: opLogin, Agent: "scratch", Text: "long post", Key: "t2030"})
-	req := httptest.NewRequest(http.MethodPost, PathOperatorChatSend, strings.NewReader(string(raw))).WithContext(ctx)
+	// The routes are on the operator socket only.
+	req := httptest.NewRequest(http.MethodPost, PathOperatorChatSend, strings.NewReader(`{}`))
+	req.TLS = fakeTLSWithCN("manager")
 	rec := httptest.NewRecorder()
-	f.b.OperatorHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("send: %d %s", rec.Code, rec.Body)
-	}
-	id := decodeMsg(t, rec).ID
-	<-entered
-	cancel()
-	close(release)
-	f.settle()
-	if errs := f.rt.ctxErr; len(errs) != 1 || errs[0] != nil {
-		t.Fatalf("delivery context: %v", errs)
-	}
-	if h, _ := f.history(t, "", opLogin, "scratch"); len(h.Messages) != 1 || h.Messages[0].Delivery != msgstore.DeliveryOK {
-		t.Fatalf("history %+v", h)
-	}
-	if v := f.verifyRef(t, "scratch", id); v.Result != wire.VerifyWeb || v.Messages[0].Text != "long post" {
-		t.Fatalf("verify %+v", v)
+	f.b.JailHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("the jail listener answers %d", rec.Code)
 	}
 }
 
-// A runtime error marks the post failed, and it still verifies (the hub may
-// have delivered it); a send the hub held is ok.
-func TestChatSendDeliveryResults(t *testing.T) {
-	for _, tc := range []struct {
-		err  error
-		want string
-	}{
-		{errors.New("scion failed"), msgstore.DeliveryFailed},
-		{agentrt.ErrMessageHeld, msgstore.DeliveryOK},
-	} {
-		f := chatBroker(t)
-		f.rt.hook = func(context.Context, agentrt.MsgOpts) error { return tc.err }
-		rec := f.post(t, opLogin, "scratch", "x", "k")
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("send: %d %s", rec.Code, rec.Body)
-		}
-		f.settle()
-		h, _ := f.history(t, "", opLogin, "scratch")
-		if len(h.Messages) != 1 || h.Messages[0].Delivery != tc.want {
-			t.Fatalf("%v: history %+v", tc.err, h)
-		}
-		if v := f.verifyRef(t, "scratch", decodeMsg(t, rec).ID); v.Result != wire.VerifyWeb {
-			t.Fatalf("%v: verify %+v", tc.err, v)
-		}
-	}
-}
-
-// Posts to one agent are delivered in the order they were stored, even
-// when each send is slow.
-func TestChatSendDeliversInOrder(t *testing.T) {
+// Every operator-socket route of the stage is registered; a later
+// package's answers 501.
+func TestLaterRoutesAnswerNotBuilt(t *testing.T) {
 	f := chatBroker(t)
-	f.rt.hook = func(context.Context, agentrt.MsgOpts) error {
-		time.Sleep(20 * time.Millisecond)
-		return nil
-	}
-	var ids []string
-	for i, login := range []string{opLogin, contactLogin, opLogin, contactLogin, opLogin} {
-		rec := f.post(t, login, "scratch", "post", "k"+string(rune('a'+i)))
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("send %d: %d %s", i, rec.Code, rec.Body)
-		}
-		ids = append(ids, decodeMsg(t, rec).ID)
-	}
-	f.settle()
-	var got []string
-	for _, o := range f.rt.sends() {
-		got = append(got, refOf(t, o.Body))
-	}
-	if !slices.Equal(got, ids) {
-		t.Fatalf("delivered %v, stored %v", got, ids)
-	}
-}
-
-// The route half of the rooms table test: each refused post is 403 and
-// stores nothing.
-func TestChatSendFollowsRooms(t *testing.T) {
-	f := chatBroker(t)
-	for _, tc := range []struct{ login, agent string }{
-		{contactLogin, "worker"},    // a contact to an agent it does not list
-		{contactLogin, "assistant"}, // nor the manager
-		{"nobody@example.org", "scratch"},
-		{opLogin, "nope"},
-		{opLogin, "manager"}, // the manager's CN is not its slug
-		{"", "scratch"},
-		{opLogin, ""},
-		{"op@example.com,", "scratch"},
-	} {
-		rec := f.post(t, tc.login, tc.agent, "x", "k")
-		if rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonChatNotAllowed {
-			t.Errorf("%q -> %q: %d %s", tc.login, tc.agent, rec.Code, rec.Body)
-		}
-	}
-	f.settle()
-	if n := len(f.rt.sends()); n != 0 {
-		t.Fatalf("%d sends for refused posts", n)
-	}
-	for _, room := range []string{rooms.DM("worker", contactLogin), rooms.DM("scratch", "nobody@example.org"), rooms.DM("assistant", contactLogin)} {
-		if n := f.roomLen(t, room); n != 0 {
-			t.Fatalf("%s holds %d", room, n)
+	for _, route := range laterRoutes {
+		method, path, _ := strings.Cut(route, " ")
+		rec := callOperator(t, f.b, method, path, `{}`)
+		if rec.Code != http.StatusNotImplemented || rec.Header().Get(ReasonHeader) != ReasonNotBuilt {
+			t.Errorf("%s: %d", route, rec.Code)
 		}
 	}
 }
 
-// Spawned agents: an operator may post to one it spawned; a sealed agent,
-// a destroyed one and one with no record are in no room, and a contact
-// lists none of them.
-func TestChatSendSpawnedAgents(t *testing.T) {
-	e := roomsFixture(t)
-	dir := t.TempDir()
-	e.b.sent = &sentRecord{dir: filepath.Join(dir, "sent")}
-	e.b.store = &chatStore{dir: filepath.Join(dir, "store")}
-	rt := &chatRT{WorkerRuntime: e.rt}
-	e.b.runtime = rt
-	c := chatRooms("appname", []string{"worker"}, rooms.Named{Name: "pool"})
-	c.Contacts = map[string][]string{contactLogin: {"worker"}}
-	tbl, err := rooms.New(c, spawnedRegistry{e.b}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.b.rooms = tbl
-	for _, n := range []string{"appname", "worker", "s-mine", "s-theirs", "s-sealed", "s-dead"} {
-		e.setAgentPhase(n, "running")
-	}
-	for _, tc := range []struct {
-		login, agent string
-		want         int
-	}{
-		{opLogin, "s-theirs", http.StatusCreated},
-		{opLogin, "s-mine", http.StatusCreated},
-		{opLogin, "s-sealed", http.StatusForbidden},
-		{opLogin, "s-dead", http.StatusForbidden},
-		{opLogin, "s-absent", http.StatusForbidden},
-		{contactLogin, "s-mine", http.StatusForbidden},
-	} {
-		rec := postChat(t, e.b, tc.login, tc.agent, "x", "k")
-		if rec.Code != tc.want {
-			t.Errorf("%s -> %s: %d %s, want %d", tc.login, tc.agent, rec.Code, rec.Body, tc.want)
-		}
-	}
-	e.b.webQueue.jobs.Wait()
-	if n := len(rt.sends()); n != 2 {
-		t.Fatalf("%d sends, want 2", n)
-	}
-}
-
-// An agent that is not running is 409 with the reason and phase headers,
-// and nothing is stored, recorded or sent.
-func TestChatSendNotRunning(t *testing.T) {
-	f := chatBroker(t)
-	f.fleet.mu.Lock()
-	for i, a := range f.fleet.agents[testInstanceProject] {
-		if a.Slug == "scratch" {
-			f.fleet.agents[testInstanceProject][i].Phase = "suspended"
-		}
-	}
-	f.fleet.mu.Unlock()
-	rec := f.post(t, opLogin, "scratch", "x", "k")
-	if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonNotRunning || rec.Header().Get(PhaseHeader) != "suspended" {
-		t.Fatalf("send: %d %v %s", rec.Code, rec.Header(), rec.Body)
-	}
-	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 || len(f.rt.sends()) != 0 {
-		t.Fatalf("stored %d, sent %d", n, len(f.rt.sends()))
-	}
-	if n, err := sentledger.Count(f.sent); err == nil && n != 0 {
-		t.Fatalf("%d ledger records", n)
-	}
-}
-
-// A sent ledger that refuses Begin stores nothing and sends nothing.
-func TestChatSendUnrecordable(t *testing.T) {
-	dir := failingLedgerDir(t)
-	f := chatBroker(t, func(c *Config) { c.Chat.SentLedgerDir = dir })
-	rec := f.post(t, opLogin, "scratch", "x", "k")
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("send: %d %s", rec.Code, rec.Body)
-	}
-	f.settle()
-	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 || len(f.rt.sends()) != 0 {
-		t.Fatalf("stored %d, sent %d", n, len(f.rt.sends()))
-	}
-	// With the ledger off (state inside the tree) a post is refused too:
-	// it could never verify.
-	g := chatBroker(t, func(c *Config) { c.Chat.SentLedgerDir = "" })
-	if rec := g.post(t, opLogin, "scratch", "x", "k"); rec.Code != http.StatusServiceUnavailable || len(g.rt.sends()) != 0 {
-		t.Fatalf("ledger off: %d, sent %d", rec.Code, len(g.rt.sends()))
-	}
-}
-
-// Text and key checks: refused with their word, nothing stored.
-func TestChatSendChecksTextAndKey(t *testing.T) {
-	f := chatBroker(t)
-	for _, tc := range []struct{ text, key, reason string }{
-		{"", "k", ReasonChatEmpty},
-		{" \n\t", "k", ReasonChatEmpty},
-		{strings.Repeat("é", msgstore.MaxText+1), "k", ReasonChatTooLong},
-		{"bell\a", "k", ReasonChatBadText},
-		{"rtl‮", "k", ReasonChatBadText},
-		{"ok", "", ReasonChatBadKey},
-		{"ok", "bad key", ReasonChatBadKey},
-		{"ok", strings.Repeat("k", 65), ReasonChatBadKey},
-	} {
-		rec := f.post(t, opLogin, "scratch", tc.text, tc.key)
-		if rec.Code != http.StatusBadRequest || rec.Header().Get(ReasonHeader) != tc.reason {
-			t.Errorf("%.20q %q: %d %q %s", tc.text, tc.key, rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
-		}
-	}
-	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 {
-		t.Fatalf("stored %d", n)
-	}
-}
-
-// With the state directory inside the tree there is no store: every chat
-// route answers 503.
-func TestChatRoutesWithoutAStore(t *testing.T) {
-	f := chatBroker(t, func(c *Config) { c.Chat.StoreDir = "" })
-	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodPost, PathOperatorChatSend, `{"login":"` + opLogin + `","agent":"scratch","text":"x","key":"k"}`},
-		{http.MethodGet, PathOperatorChatHistory + "?login=" + opLogin + "&agent=scratch", ""},
-		{http.MethodPost, PathOperatorChatRead, `{"login":"` + opLogin + `","agent":"scratch","id":"` + strings.Repeat("a", 32) + `"}`},
-		{http.MethodGet, PathOperatorChatSummary + "?login=" + opLogin, ""},
-		{http.MethodGet, PathOperatorChatEvents, ""},
-		{http.MethodGet, PathOperatorChatImport + "?login=" + opLogin, ""},
-		{http.MethodPost, PathOperatorChatImport, `{"login":"` + opLogin + `","agent":"scratch","messages":[]}`},
-	} {
-		if rec := callOperator(t, f.b, tc.method, tc.path, tc.body); rec.Code != http.StatusServiceUnavailable {
-			t.Errorf("%s %s: %d %s", tc.method, tc.path, rec.Code, rec.Body)
-		}
-	}
-}
-
-// History: a person reads its own room; an operator reads a contact's; a
-// contact cannot read as, or for, anyone else; and only the login itself
-// moves its read mark.
+// History reads only verified messages, oldest first, by sequence; an
+// operator reads every room (rule 6) but has a mark only where it is a
+// member; a read mark moves only for a member.
 func TestChatHistoryAndReadMarks(t *testing.T) {
 	f := chatBroker(t)
-	rec := f.post(t, contactLogin, "scratch", "from the contact", "k")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("send: %d %s", rec.Code, rec.Body)
+	room := rooms.DM("scratch", contactLogin)
+	a := decodeSend(t, f.post(t, contactLogin, room, "first", "k1")).Message
+	settle(f.b)
+	f.seed(t, room, rooms.Agent("scratch"), time.Now(), nil)
+	h, code := f.history(t, contactLogin, room)
+	if code != 200 || len(h.Messages) != 2 || h.Messages[0].ID != a.ID || !h.Messages[0].Mine || h.Messages[1].FromKind != "agent" || h.Unread != 1 {
+		t.Fatalf("history %d %+v", code, h)
 	}
-	f.settle()
-	agentMsg, err := f.storeOf(t).Add(msgstore.Message{Room: rooms.DM("scratch", contactLogin), From: "agent:scratch", Text: "reply"})
-	if err != nil {
-		t.Fatal(err)
+	if h.Messages[0].States["scratch"] != msgstore.StateDelivered {
+		t.Fatalf("states %v", h.Messages[0].States)
 	}
-	if h, code := f.history(t, "", contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 || h.Read != "" {
-		t.Fatalf("own history: %d %+v", code, h)
+	op, code := f.history(t, opLogin, room)
+	if code != 200 || len(op.Messages) != 2 || op.Read != "" || op.Unread != 0 || op.Messages[0].Mine {
+		t.Fatalf("operator's reading %d %+v", code, op)
 	}
-	if h, code := f.history(t, opLogin, contactLogin, "scratch"); code != 200 || len(h.Messages) != 2 ||
-		!slices.Equal(h.Unread, []string{agentMsg.ID}) {
-		t.Fatalf("operator's view: %d %+v", code, h)
+	if _, code := f.history(t, otherContact, room); code != http.StatusForbidden {
+		t.Fatalf("another contact reads %d", code)
 	}
-	for _, reader := range []string{otherContact, "nobody@example.org"} {
-		if _, code := f.history(t, reader, contactLogin, "scratch"); code != http.StatusForbidden {
-			t.Errorf("%s reading the contact's room: %d", reader, code)
-		}
-	}
-	if _, code := f.history(t, contactLogin, contactLogin, "worker"); code != http.StatusForbidden {
-		t.Errorf("contact reading a room it is not in: %d", code)
-	}
-	if _, code := f.history(t, contactLogin, opLogin, "scratch"); code != http.StatusForbidden {
-		t.Errorf("contact reading the operator's room: %d", code)
-	}
-	read := func(login, id string) int {
-		raw, _ := json.Marshal(ChatReadRequest{Login: login, Agent: "scratch", ID: id})
+	mark := func(login, id string) int {
+		raw, _ := json.Marshal(ChatReadRequest{Login: login, Room: f.id(room), ID: id})
 		return callOperator(t, f.b, http.MethodPost, PathOperatorChatRead, string(raw)).Code
 	}
-	if code := read(contactLogin, strings.Repeat("a", 32)); code != http.StatusBadRequest {
-		t.Fatalf("unknown id: %d", code)
+	if c := mark(opLogin, h.Messages[1].ID); c != http.StatusForbidden {
+		t.Fatalf("an operator moved a contact's mark: %d", c)
 	}
-	if code := read(contactLogin, agentMsg.ID); code != http.StatusNoContent {
-		t.Fatalf("own mark: %d", code)
+	if c := mark(contactLogin, h.Messages[1].ID); c != http.StatusNoContent {
+		t.Fatalf("mark %d", c)
 	}
-	if h, _ := f.history(t, opLogin, contactLogin, "scratch"); h.Read != agentMsg.ID || len(h.Unread) != 0 {
-		t.Fatalf("the operator's view does not carry the contact's mark: %+v", h)
+	if c := mark(contactLogin, "nope"); c != http.StatusBadRequest {
+		t.Fatalf("a bad id %d", c)
 	}
-	q := url.Values{"login": {contactLogin}, "agent": {"scratch"}, "limit": {"x"}}
-	if rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatHistory+"?"+q.Encode(), ""); rec.Code != http.StatusBadRequest {
-		t.Fatalf("bad limit: %d", rec.Code)
+	if h, _ := f.history(t, contactLogin, room); h.Read != h.Messages[1].ID || h.Unread != 0 {
+		t.Fatalf("after the mark %+v", h)
 	}
-	q.Set("limit", "1")
-	if rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatHistory+"?"+q.Encode(), ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"more":true`) {
-		t.Fatalf("limit 1: %d %s", rec.Code, rec.Body)
+	// Paging back by sequence.
+	q := url.Values{"login": {contactLogin}, "room": {f.id(room)}, "before": {strconv.FormatUint(h.Messages[1].Seq, 10)}}
+	rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatHistory+"?"+q.Encode(), "")
+	var page ChatHistoryResponse
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Messages) != 1 || page.Messages[0].ID != a.ID {
+		t.Fatalf("page before %d %s", rec.Code, rec.Body)
+	}
+	for _, bad := range []string{"limit=0", "limit=201", "limit=x", "before=0", "before=-1"} {
+		rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatHistory+"?login="+contactLogin+"&room="+f.id(room)+"&"+bad, "")
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", bad, rec.Code)
+		}
 	}
 }
 
-// The summary answers for exactly the login's rooms, with unread counts
-// from others' messages.
-func TestChatSummary(t *testing.T) {
-	f := chatBroker(t)
-	if _, err := f.storeOf(t).Add(msgstore.Message{Room: rooms.DM("scratch", contactLogin), From: "agent:scratch", Text: "hi"}); err != nil {
-		t.Fatal(err)
+// The rooms route lists what a login may read, with members by handle; an
+// operator also sees logins. Unread and last are for a member.
+func TestChatRoomsRoute(t *testing.T) {
+	f := chatBroker(t, withNamed(rooms.Named{Name: "core", Members: []string{"assistant", "scratch"}, People: []string{opLogin, contactLogin}}))
+	decodeSend(t, f.post(t, contactLogin, "room:core", "hello all", "k1"))
+	settle(f.b)
+	out, code := f.roomsOf(t, contactLogin)
+	if code != 200 {
+		t.Fatalf("rooms %d", code)
 	}
-	summary := func(login string) ChatSummaryResponse {
-		rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatSummary+"?"+url.Values{"login": {login}}.Encode(), "")
-		var s ChatSummaryResponse
-		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &s) != nil {
-			t.Fatalf("summary %s: %d %s", login, rec.Code, rec.Body)
+	var keys []string
+	for _, r := range out.Rooms {
+		keys = append(keys, r.Kind+":"+r.Name)
+		if r.ID == f.id("room:core") {
+			if !r.CanPost || !r.Contacts || r.Source != "config" || r.Last == nil || r.Last.Text != "hello all" || len(r.Members) != 4 {
+				t.Fatalf("core %+v", r)
+			}
 		}
-		return s
 	}
-	keys := func(s ChatSummaryResponse) []string {
-		var out []string
-		for k := range s.Agents {
-			out = append(out, k)
+	if len(out.Rooms) != 2 {
+		t.Fatalf("a contact's rooms %v", keys)
+	}
+	op, _ := f.roomsOf(t, opLogin)
+	if len(op.Rooms) != len(f.b.rooms.AllRooms()) {
+		t.Fatalf("an operator reads %d of %d rooms", len(op.Rooms), len(f.b.rooms.AllRooms()))
+	}
+	sawLogin := false
+	for _, r := range op.Rooms {
+		for _, m := range r.Members {
+			sawLogin = sawLogin || m.Login != ""
 		}
-		slices.Sort(out)
-		return out
+		if r.Kind == "dm" && slices.ContainsFunc(r.Members, func(m ChatMember) bool { return m.Login == contactLogin }) && r.CanPost {
+			t.Fatalf("an operator may post in a contact's room of two: %+v", r)
+		}
 	}
-	if got := keys(summary(opLogin)); !slices.Equal(got, []string{"assistant", "scratch", "worker"}) {
-		t.Fatalf("operator: %v", got)
+	if !sawLogin {
+		t.Fatal("an operator sees no login")
 	}
-	c := summary(contactLogin)
-	if got := keys(c); !slices.Equal(got, []string{"scratch"}) || c.Agents["scratch"].Unread != 1 || c.Agents["scratch"].LastOther == nil {
-		t.Fatalf("contact: %+v", c)
-	}
-	if got := keys(summary("nobody@example.org")); len(got) != 0 {
-		t.Fatalf("unknown login: %v", got)
+	if _, code := f.roomsOf(t, "nobody@example.org"); code != http.StatusForbidden {
+		t.Fatalf("an unknown login: %d", code)
 	}
 }
 
-// The events stream names each change's room, login and agent, carries no
-// text, and pings.
+// A contact never gets another login: the whole JSON of every chat route it
+// reads holds no login but its own.
+func TestContactRoutesHoldNoOtherLogin(t *testing.T) {
+	f := chatBroker(t, withNamed(rooms.Named{Name: "core", Members: []string{"assistant", "scratch"}, People: []string{opLogin, contactLogin, otherContact}}))
+	decodeSend(t, f.post(t, opLogin, "room:core", "@client please look", "k1"))
+	sent := f.post(t, contactLogin, "room:core", "@op done", "k2")
+	settle(f.b)
+	bodies := []string{sent.Body.String()}
+	out := callOperator(t, f.b, http.MethodGet, PathOperatorChatRooms+"?login="+contactLogin, "")
+	bodies = append(bodies, out.Body.String())
+	for _, key := range f.b.rooms.Rooms(rooms.User(contactLogin)) {
+		rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatHistory+"?login="+contactLogin+"&room="+f.id(key), "")
+		bodies = append(bodies, rec.Body.String())
+	}
+	for _, b := range bodies {
+		for _, other := range []string{opLogin, otherContact} {
+			if strings.Contains(b, other) {
+				t.Fatalf("a contact's answer holds %s: %s", other, b)
+			}
+		}
+	}
+}
+
+// The events stream carries the broker's own writes: a message, its
+// delivery, a read mark, each naming the room id and no text.
 func TestChatEvents(t *testing.T) {
 	f := chatBroker(t)
-	f.b.chatPing = 30 * time.Millisecond
+	f.b.chatPing = 10 * time.Millisecond
 	srv := httptest.NewServer(f.b.OperatorHandler())
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + PathOperatorChatEvents)
@@ -596,445 +384,63 @@ func TestChatEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/x-ndjson" {
-		t.Fatalf("events: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
-	}
-	lines := make(chan string, 64)
-	go func() {
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-		close(lines)
-	}()
-	rec := f.post(t, contactLogin, "scratch", "secret text", "k")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("send: %d %s", rec.Code, rec.Body)
-	}
-	id := decodeMsg(t, rec).ID
-	f.settle()
-	raw, _ := json.Marshal(ChatReadRequest{Login: contactLogin, Agent: "scratch", ID: id})
-	if rec := callOperator(t, f.b, http.MethodPost, PathOperatorChatRead, string(raw)); rec.Code != http.StatusNoContent {
-		t.Fatalf("read: %d %s", rec.Code, rec.Body)
-	}
-	want := map[string]bool{"message": false, "delivery": false, "read": false, "ping": false}
-	deadline := time.After(5 * time.Second)
-	for slices.Contains(mapValues(want), false) {
-		select {
-		case l, ok := <-lines:
-			if !ok {
-				t.Fatal("stream ended")
-			}
-			if strings.Contains(l, "secret") {
-				t.Fatalf("an event carries text: %s", l)
-			}
+	dec := json.NewDecoder(resp.Body)
+	next := func() ChatEvent {
+		for {
 			var e ChatEvent
-			if err := json.Unmarshal([]byte(l), &e); err != nil {
-				t.Fatalf("line %q: %v", l, err)
+			if err := dec.Decode(&e); err != nil {
+				t.Fatal(err)
 			}
-			want[e.Kind] = true
-			if e.Kind == "ping" {
-				if l != `{"kind":"ping"}` {
-					t.Fatalf("ping %q", l)
-				}
-				continue
-			}
-			if e.Room != rooms.DM("scratch", contactLogin) || e.Login != contactLogin || e.Agent != "scratch" || e.ID != id {
-				t.Fatalf("event %+v", e)
-			}
-		case <-deadline:
-			t.Fatalf("events seen: %v", want)
-		}
-	}
-}
-
-func mapValues(m map[string]bool) []bool {
-	var out []bool
-	for _, v := range m {
-		out = append(out, v)
-	}
-	return out
-}
-
-// An event for a room that does not exist (any more) is dropped.
-func TestChatEventDropsRoomsThatDoNotExist(t *testing.T) {
-	f := chatBroker(t)
-	for _, room := range []string{rooms.DM("worker", contactLogin), "dm:scratch:nobody@example.org", rooms.AgentRoom("scratch"), "nonsense"} {
-		if e, ok := f.b.chatEvent(msgstore.Event{Kind: "message", Room: room, ID: strings.Repeat("a", 32)}); ok {
-			t.Errorf("%s: %+v", room, e)
-		}
-	}
-	if _, ok := f.b.chatEvent(msgstore.Event{Kind: "message", Room: rooms.DM("scratch", contactLogin)}); !ok {
-		t.Fatal("an existing room's event was dropped")
-	}
-	// An import names its room, so an open page reads it again.
-	if e, ok := f.b.chatEvent(msgstore.Event{Kind: "import", Room: rooms.DM("scratch", contactLogin)}); !ok ||
-		e.Kind != "import" || e.Agent != "scratch" || e.Login != contactLogin {
-		t.Fatalf("import event = %+v, %v", e, ok)
-	}
-}
-
-// Import: once, into a room the login may post in; rows become the room's
-// two parties, are marked imported, and are never in the sent ledger.
-func TestChatImport(t *testing.T) {
-	f := chatBroker(t)
-	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	body := func(login, agent string) string {
-		raw, _ := json.Marshal(ChatImportRequest{Login: login, Agent: agent, Messages: []msgstore.Message{
-			{From: "user:" + login, Text: "old question", Time: at, Key: "k", ID: strings.Repeat("b", 32), Tier: "operator"},
-			{From: "agent:someone-else", Text: "old answer", Time: at.Add(time.Minute)},
-			{From: "hub", Text: "neither side", Time: at},
-			{From: "user", Text: "no time"},
-			{From: "user", Text: "bad\a", Time: at},
-		}})
-		return string(raw)
-	}
-	imported := func(login string) []string {
-		rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatImport+"?login="+url.QueryEscape(login), "")
-		var out ChatImportedResponse
-		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
-			t.Fatalf("imported: %d %s", rec.Code, rec.Body)
-		}
-		return out.Agents
-	}
-	if got := imported(opLogin); len(got) != 0 {
-		t.Fatalf("before: %v", got)
-	}
-	if rec := callOperator(t, f.b, http.MethodPost, PathOperatorChatImport, body(opLogin, "scratch")); rec.Code != 200 {
-		t.Fatalf("import: %d %s", rec.Code, rec.Body)
-	}
-	if rec := callOperator(t, f.b, http.MethodPost, PathOperatorChatImport, body(opLogin, "scratch")); rec.Code != http.StatusConflict {
-		t.Fatalf("second import: %d %s", rec.Code, rec.Body)
-	}
-	if rec := callOperator(t, f.b, http.MethodPost, PathOperatorChatImport, body(contactLogin, "worker")); rec.Code != http.StatusForbidden {
-		t.Fatalf("import into a room that does not exist: %d %s", rec.Code, rec.Body)
-	}
-	if got := imported(opLogin); !slices.Equal(got, []string{"scratch"}) {
-		t.Fatalf("after: %v", got)
-	}
-	h, _ := f.history(t, "", opLogin, "scratch")
-	if len(h.Messages) != 2 {
-		t.Fatalf("history %+v", h)
-	}
-	l, err := sentledger.Open(f.sent, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, m := range h.Messages {
-		wantFrom := []string{"user:" + opLogin, "agent:scratch"}[i]
-		if !m.Imported || m.From != wantFrom || m.Key != "" || m.Tier != "" || m.Delivery != "" || m.ID == strings.Repeat("b", 32) {
-			t.Fatalf("row %d: %+v", i, m)
-		}
-		if _, found, _ := l.ByRef("scratch", m.ID); found {
-			t.Fatalf("an imported row is in the sent ledger: %+v", m)
-		}
-	}
-	if n := len(f.rt.sends()); n != 0 {
-		t.Fatalf("an import sent %d messages", n)
-	}
-	// A contact gets no import while agent messages are on.
-	g := chatBroker(t, func(c *Config) { c.AgentMessages.Enabled = true })
-	if rec := callOperator(t, g.b, http.MethodPost, PathOperatorChatImport, body(contactLogin, "scratch")); rec.Code != http.StatusForbidden {
-		t.Fatalf("contact import with agent messages on: %d %s", rec.Code, rec.Body)
-	}
-}
-
-// No /operator/chat/ route is on any listener but the operator socket.
-func TestChatRoutesOnlyOnTheOperatorSocket(t *testing.T) {
-	f := chatBroker(t)
-	paths := []string{PathOperatorChatSend, PathOperatorChatHistory, PathOperatorChatRead, PathOperatorChatSummary, PathOperatorChatEvents, PathOperatorChatImport}
-	for name, h := range map[string]http.Handler{"jail": f.b.JailHandler(), "admin": f.b.AdminHandler(), "directive": f.b.DirectiveAdminHandler()} {
-		for _, p := range paths {
-			for _, m := range []string{http.MethodGet, http.MethodPost} {
-				req := httptest.NewRequest(m, p, strings.NewReader("{}"))
-				req.TLS = fakeTLSWithCN("manager")
-				rec := httptest.NewRecorder()
-				h.ServeHTTP(rec, req)
-				if rec.Code != http.StatusNotFound {
-					t.Errorf("%s %s %s: %d", name, m, p, rec.Code)
-				}
+			if e.Kind != "ping" {
+				return e
 			}
 		}
 	}
-}
-
-// blockFirstSend makes the runtime hold its first send until release is
-// closed; entered is closed once it holds it.
-func (f *chatFixture) blockFirstSend() (release, entered chan struct{}) {
-	release, entered = make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	f.rt.hook = func(context.Context, agentrt.MsgOpts) error {
-		first := false
-		once.Do(func() { first = true })
-		if first {
-			close(entered)
-			<-release
-		}
-		return nil
-	}
-	return release, entered
-}
-
-func deliveryOf(t *testing.T, f *chatFixture, login, agent, id string) string {
-	t.Helper()
-	h, code := f.history(t, "", login, agent)
-	if code != http.StatusOK {
-		t.Fatalf("history: %d", code)
-	}
-	for _, m := range h.Messages {
-		if m.ID == id {
-			return m.Delivery
-		}
-	}
-	t.Fatalf("no message %s", id)
-	return ""
-}
-
-// Security check 1: a contact flooding an agent that is busy fills only its
-// own share of the agent's delivery queue; past it a post is refused (429,
-// nothing stored), and the operator's post still queues and is delivered.
-func TestChatSendContactFloodLeavesTheOperatorRoom(t *testing.T) {
-	f := chatBroker(t)
-	release, entered := f.blockFirstSend()
-	if rec := f.post(t, contactLogin, "scratch", "first", "c-0"); rec.Code != http.StatusCreated {
-		t.Fatalf("first: %d %s", rec.Code, rec.Body)
-	}
-	<-entered
-	// The post being delivered keeps its place in the share.
-	for i := range webQueueContactShare - 1 {
-		if rec := f.post(t, contactLogin, "scratch", "flood", "c-"+strconv.Itoa(i+1)); rec.Code != http.StatusCreated {
-			t.Fatalf("post %d inside the share: %d %s", i, rec.Code, rec.Body)
-		}
-	}
-	rec := f.post(t, contactLogin, "scratch", "flood", "c-over")
-	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonChatBusy {
-		t.Fatalf("past the share: %d %s", rec.Code, rec.Body)
-	}
-	if n := f.roomLen(t, rooms.DM("scratch", contactLogin)); n != webQueueContactShare {
-		t.Fatalf("the refused post was stored: %d rows", n)
-	}
-	op := f.post(t, opLogin, "scratch", "the operator still gets through", "op-1")
-	if op.Code != http.StatusCreated {
-		t.Fatalf("operator: %d %s", op.Code, op.Body)
-	}
-	close(release)
-	f.settle()
-	if d := deliveryOf(t, f, opLogin, "scratch", decodeMsg(t, op).ID); d != msgstore.DeliveryOK {
-		t.Fatalf("operator post delivery %q", d)
-	}
-}
-
-// The queue's shares: one login at most its tier's share, contacts together
-// at most theirs, and the whole queue at most webQueueCap.
-func TestWebQueueShares(t *testing.T) {
-	var q webQueues
-	q.pending = map[string][]webDelivery{}
-	add := func(from, tier string, n int) {
-		for range n {
-			q.pending["a"] = append(q.pending["a"], webDelivery{m: msgstore.Message{From: from, Tier: tier}})
-		}
-	}
-	add("user:c1", rooms.TierContact, webQueueContactShare)
-	if q.full("a", "user:c1", rooms.TierContact) == "" {
-		t.Fatal("a contact past its share")
-	}
-	if q.full("a", "user:c2", rooms.TierContact) != "" || q.full("a", "user:op", rooms.TierOperator) != "" {
-		t.Fatal("another login refused")
-	}
-	for i := 2; i <= webQueueContactsShare/webQueueContactShare; i++ {
-		add("user:c"+strconv.Itoa(i), rooms.TierContact, webQueueContactShare)
-	}
-	if q.full("a", "user:c9", rooms.TierContact) == "" {
-		t.Fatal("contacts past their share together")
-	}
-	if q.full("a", "user:op", rooms.TierOperator) != "" {
-		t.Fatal("the operator lost its room to contacts")
-	}
-	add("user:op", rooms.TierOperator, webQueueOperatorShare)
-	if q.full("a", "user:op", rooms.TierOperator) == "" {
-		t.Fatal("an operator past its share")
-	}
-	if len(q.pending["a"]) != webQueueCap || q.full("a", "user:op2", rooms.TierOperator) == "" {
-		t.Fatal("a full queue took a post")
-	}
-	// The post being delivered counts in its login's share.
-	var r webQueues
-	r.pending = map[string][]webDelivery{"a": nil}
-	r.inflight = map[string]webDelivery{"a": {m: msgstore.Message{From: "user:c1", Tier: rooms.TierContact}}}
-	for range webQueueContactShare - 1 {
-		r.pending["a"] = append(r.pending["a"], webDelivery{m: msgstore.Message{From: "user:c1", Tier: rooms.TierContact}})
-	}
-	if r.full("a", "user:c1", rooms.TierContact) == "" {
-		t.Fatal("the post in flight was not counted")
-	}
-}
-
-// A sweep that fails somewhere still sweeps the other rooms, and while a
-// room stays bad and the sweep waits to retry it, chat still answers.
-func TestChatStoreSweepRoomStaysBad(t *testing.T) {
 	room := rooms.DM("scratch", opLogin)
-	var old msgstore.Message
-	f := chatBroker(t, func(c *Config) {
-		st, err := msgstore.Open(c.Chat.StoreDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if old, err = st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "old", Tier: rooms.TierOperator, Key: "k1",
-			Time: time.Now().Add(-time.Hour)}); err != nil {
-			t.Fatal(err)
-		}
-		// A directory whose room file names a room another holds: the
-		// sweep fails on it every time.
-		bad := filepath.Join(c.Chat.StoreDir, strings.Repeat("0", 32))
-		if err := os.Mkdir(bad, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(bad, "room"), []byte(room+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	})
-	st, err := f.b.store.get()
-	if err != nil {
-		t.Fatal(err)
+	m := decodeSend(t, f.post(t, opLogin, room, "the secret text", "k1")).Message
+	settle(f.b)
+	e := next()
+	if e.Kind != "message" || e.Room != f.id(room) || e.ID != m.ID || e.From != "user:"+opLogin {
+		t.Fatalf("event %+v", e)
 	}
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		if m, _, _ := st.ByKey(room, "k1"); m.ID == old.ID && m.Delivery == msgstore.DeliveryFailed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the good room was not swept")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	// The sweep is waiting to retry the bad room; chat answers meanwhile.
-	done := make(chan struct{})
-	go func() { f.b.sweepJob.Wait(); close(done) }()
-	select {
-	case <-done:
-		t.Fatal("the sweep finished with a room still bad")
-	default:
-	}
-	rec := f.post(t, opLogin, "scratch", "still answers", "k2")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("post: %d %s", rec.Code, rec.Body)
-	}
-	f.settle()
-	if h, code := f.history(t, "", opLogin, "scratch"); code != http.StatusOK || len(h.Messages) != 2 {
-		t.Fatalf("history: %d %+v", code, h)
-	}
-	close(f.b.sweepStop)
-	<-done
-	f.b.sweepStop = make(chan struct{}) // for the fixture's cleanup
-}
-
-// Security check 1: a login's posts per hour and bytes per hour are
-// bounded, a contact's more tightly; a replay is free, and one login's
-// budget is not another's.
-func TestChatSendHourlyBudget(t *testing.T) {
-	f := chatBroker(t)
-	for i := range webContactPostsPerHour {
-		if rec := f.post(t, contactLogin, "scratch", "short", "n-"+strconv.Itoa(i)); rec.Code != http.StatusCreated {
-			t.Fatalf("post %d: %d %s", i, rec.Code, rec.Body)
-		}
-		f.settle()
-	}
-	if rec := f.post(t, contactLogin, "scratch", "short", "n-0"); rec.Code != http.StatusOK {
-		t.Fatalf("a replay counts: %d %s", rec.Code, rec.Body)
-	}
-	rec := f.post(t, contactLogin, "scratch", "one more", "n-over")
-	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(ReasonHeader) != ReasonChatRate {
-		t.Fatalf("past the count: %d %s", rec.Code, rec.Body)
-	}
-	if rec := f.post(t, opLogin, "scratch", "the operator's own budget", "op-n"); rec.Code != http.StatusCreated {
-		t.Fatalf("operator: %d %s", rec.Code, rec.Body)
-	}
-	f.settle()
-
-	g := chatBroker(t)
-	long := strings.Repeat("<", 4000) // 6 bytes each as JSON
-	n := 0
-	for ; n < webContactPostsPerHour; n++ {
-		rec := g.post(t, contactLogin, "scratch", long, "b-"+strconv.Itoa(n))
-		g.settle()
-		if rec.Code == http.StatusTooManyRequests {
-			if rec.Header().Get(ReasonHeader) != ReasonChatRate {
-				t.Fatalf("bytes: %d %s", rec.Code, rec.Body)
-			}
-			break
-		}
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("post %d: %d %s", n, rec.Code, rec.Body)
-		}
-	}
-	if want := webContactPostBytesPerHour / jsonSize(long); n != want {
-		t.Fatalf("%d long posts passed, want %d", n, want)
-	}
-	var h hourBudget
-	now := time.Now()
-	if !h.take("k", now.Add(-61*time.Minute), 10, 1, 10) || !h.take("k", now, 10, 1, 10) || h.take("k", now, 1, 0, 10) {
-		t.Fatal("the hour is not a sliding hour")
+	if e := next(); e.Kind != "delivery" || e.ID != m.ID {
+		t.Fatalf("event %+v", e)
 	}
 }
 
-// Security check 6: the room is asked again just before the paste. A post
-// whose room closed while it waited is not delivered and is marked failed.
-func TestChatDeliveryRechecksTheRoom(t *testing.T) {
-	f := chatBroker(t)
-	release, entered := f.blockFirstSend()
-	if rec := f.post(t, opLogin, "scratch", "holds the queue", "op-1"); rec.Code != http.StatusCreated {
-		t.Fatalf("first: %d", rec.Code)
+// With no chat server, or one that is down, every chat route answers 503.
+func TestChatRoutesWhileChatIsDown(t *testing.T) {
+	up := true
+	f := chatBroker(t, func(c *Config) { c.Chat.Ready = func() bool { return up } })
+	room := rooms.DM("scratch", opLogin)
+	if rec := f.post(t, opLogin, room, "hi", "k1"); rec.Code != http.StatusCreated {
+		t.Fatalf("up: %d", rec.Code)
 	}
-	<-entered
-	rec := f.post(t, contactLogin, "scratch", "waits", "c-1")
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("contact: %d %s", rec.Code, rec.Body)
+	settle(f.b)
+	up = false
+	checks := map[string]*httptest.ResponseRecorder{
+		"send":    f.post(t, opLogin, room, "hi again", "k2"),
+		"rooms":   callOperator(t, f.b, http.MethodGet, PathOperatorChatRooms+"?login="+opLogin, ""),
+		"history": callOperator(t, f.b, http.MethodGet, PathOperatorChatHistory+"?login="+opLogin+"&room="+f.id(room), ""),
+		"read":    callOperator(t, f.b, http.MethodPost, PathOperatorChatRead, `{"login":"`+opLogin+`","room":"`+f.id(room)+`","id":"x"}`),
+		"events":  callOperator(t, f.b, http.MethodGet, PathOperatorChatEvents, ""),
 	}
-	cfg := chatRooms("assistant", []string{"scratch", "worker"})
-	delete(cfg.Contacts, contactLogin)
-	f.b.rooms = f.b.newRooms(cfg)
-	close(release)
-	f.settle()
+	for what, rec := range checks {
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d", what, rec.Code)
+		}
+	}
 	if n := len(f.rt.sends()); n != 1 {
-		t.Fatalf("runtime saw %d messages, want only the operator's", n)
+		t.Fatalf("%d sends", n)
 	}
-	msgs, _, err := f.storeOf(t).History(rooms.DM("scratch", contactLogin), "", 0)
-	if err != nil || len(msgs) != 1 || msgs[0].Delivery != msgstore.DeliveryFailed {
-		t.Fatalf("contact post: %+v %v", msgs, err)
+	none := chatBroker(t, withoutChat())
+	if rec := postChat(t, none.b, opLogin, f.id(room), "hi", "k1", false); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("no chat: %d", rec.Code)
 	}
 }
 
-// Security check 7: a post an earlier broker left pending is marked failed
-// by the sweep New starts, and a replay of its key answers with the failed
-// record: nothing is sent, and the page is not told it is on its way.
-func TestChatPendingFromBeforeTheStartFails(t *testing.T) {
-	room := rooms.DM("scratch", opLogin)
-	var old msgstore.Message
-	f := chatBroker(t, func(c *Config) {
-		st, err := msgstore.Open(c.Chat.StoreDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		old, err = st.Add(msgstore.Message{Room: room, From: "user:" + opLogin, Text: "left pending", Tier: rooms.TierOperator,
-			Key: "old-1", Time: time.Now().Add(-time.Minute)})
-		if err != nil || old.Delivery != msgstore.DeliveryPending {
-			t.Fatalf("seed: %+v %v", old, err)
-		}
-	})
-	f.b.sweepJob.Wait()
-	rec := f.post(t, opLogin, "scratch", "left pending", "old-1")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("replay: %d %s", rec.Code, rec.Body)
-	}
-	if m := decodeMsg(t, rec); m.ID != old.ID || m.Delivery != msgstore.DeliveryFailed {
-		t.Fatalf("replay answered %+v", m)
-	}
-	if n := len(f.rt.sends()); n != 0 {
-		t.Fatalf("runtime saw %d messages", n)
-	}
-	// A post of this broker stays pending until delivered.
-	rec = f.post(t, opLogin, "scratch", "new", "new-1")
-	f.settle()
-	if d := deliveryOf(t, f, opLogin, "scratch", decodeMsg(t, rec).ID); d != msgstore.DeliveryOK {
-		t.Fatalf("new post %q", d)
-	}
+// recordOf is the sent-ledger record of ref for cn.
+func (f *chatFixture) recordOf(t *testing.T, cn, ref string) sentledger.Sent {
+	t.Helper()
+	return recorded(t, f.sent, cn, ref)
 }

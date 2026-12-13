@@ -39,7 +39,12 @@ func identityInstance(t *testing.T, withIdentity bool) (cfg string, st state.Sta
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err = identity.Create(identity.Dir(st.Dir), instID)
+	held, err := identity.Lock(identity.Dir(st.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	id, err = identity.Create(held, instID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,10 +288,11 @@ func copyDir(t *testing.T, src, dst string) {
 // rotate, new and keep refuse and say how to proceed.
 func TestIdentityVerbsRefuseWhileLocked(t *testing.T) {
 	cfg, st, id := identityInstance(t, true)
-	unlock, err := identity.Lock(identity.Dir(st.Dir))
+	held, err := identity.Lock(identity.Dir(st.Dir))
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlock := held.Unlock
 	for _, args := range [][]string{{"rotate", cfg}, {"new", "--force", cfg}, {"keep", cfg}} {
 		_, err := runIdentity(t, args...)
 		testutil.WantErrContaining(t, err, "a broker is running", "lever stop")

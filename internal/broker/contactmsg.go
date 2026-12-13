@@ -111,16 +111,17 @@ func initiateDecision(initiated []time.Time, lastFromContact time.Time, followUp
 }
 
 // handleContacts lists every person the caller shares a room with (the
-// user half of Peers), with whether chat_send would allow a message now.
-// A store that cannot be read lists the people with can_send false.
+// user half of Peers), with whether chat_send would allow a message now,
+// from the verified messages of their room. With chat down it lists the
+// people with can_send false.
 func (b *Broker) handleContacts(w http.ResponseWriter, r *http.Request) {
 	caller, ok := b.requireLiveAgent(w, r, "contact", "")
 	if !ok {
 		return
 	}
-	now := time.Now()
+	now := b.now()
 	out := wire.ContactsResponse{Contacts: []wire.ContactInfo{}}
-	if ok, _ := b.contactRate.take(caller, now); !ok {
+	if ok, _ := b.contactRate.take(caller, time.Now()); !ok {
 		out.Note = refuseRate
 		writeJSON(w, out)
 		return
@@ -131,35 +132,38 @@ func (b *Broker) handleContacts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, out)
 		return
 	}
-	st, err := b.store.get()
-	if err != nil {
+	if b.chatOn() != nil {
 		out.Note = refuseUnavailable
-		b.audit("contact", caller, "error", "contacts: "+err.Error())
 	}
 	for _, peer := range b.rooms.Peers(p) {
 		if peer.Kind != rooms.KindUser {
 			continue
 		}
 		info := wire.ContactInfo{Login: peer.Name, Tier: b.rooms.Tier(peer.Name)}
-		if st != nil {
-			sum, err := st.Summary(rooms.DM(p.Name, peer.Name), peer.String())
+		if out.Note != refuseUnavailable {
+			th, err := b.contactThread(r.Context(), rooms.DM(p.Name, peer.Name), peer)
 			if err != nil {
 				out.Note = refuseUnavailable
 				b.audit("contact", caller, "error", "contacts "+boundedLogin(peer.Name)+": "+err.Error())
 			} else {
-				reason, next := b.chatSendAllowed(p.Name, info.Tier, sum, now)
-				info.CanSend = reason == ""
-				info.NextAllowedAt = rfc(next)
-				if sum.LastOwn != nil {
-					info.LastFromContact = rfc(sum.LastOwn.Time)
-				}
+				info.CanSend = true
 				if info.Tier == rooms.TierContact {
+					word, next := b.contactAllowed(p.Name, th, now)
+					info.CanSend, info.NextAllowedAt = word == "", rfc(next)
 					info.MaxOpen = b.agentMsgs.maxOpen(p.Name)
-					info.Open = len(contactStarted(sum))
+					info.Open = len(contactStarted(th))
+				}
+				if th.lastOwn != nil {
+					info.LastFromContact = rfc(*th.lastOwn)
 				}
 			}
 		}
 		out.Contacts = append(out.Contacts, info)
+	}
+	if out.Note == refuseUnavailable {
+		for i := range out.Contacts {
+			out.Contacts[i].CanSend = false
+		}
 	}
 	b.audit("contact", caller, "allow", "contacts", "count", len(out.Contacts))
 	writeJSON(w, out)

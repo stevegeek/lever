@@ -60,7 +60,12 @@ func newBrokerServeCmd() *cobra.Command {
 			if j := dailyResetJob(app, st, path); j != nil {
 				jobs = append(jobs, j)
 			}
-			return brokerctl.Serve(ctx, app, st, cli.VersionString(), brokerctl.ServeEnvFromOS(), jobs...)
+			env := brokerctl.ServeEnvFromOS()
+			// A contact's post reaches an agent only while its session is
+			// fresh: the check the proxy makes, made again by the broker for
+			// every recipient of a room post.
+			env.ContactSession = func(agent string) error { return contactSession(app, st, agent) }
+			return brokerctl.Serve(ctx, app, st, cli.VersionString(), env, jobs...)
 		},
 	}
 }

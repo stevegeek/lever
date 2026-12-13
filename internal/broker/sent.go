@@ -65,7 +65,12 @@ func refLine(marker, ref string) string {
 // hub may have delivered the bytes. With the ledger off the send goes out
 // unrecorded and every verify answers unavailable.
 func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind string, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
-	e, err := b.beginSend(recipientCN, slug, kind, compose)
+	return b.sendRecordedPost(ctx, recipientCN, slug, kind, nil, compose, o)
+}
+
+// sendRecordedPost is sendRecorded for a room post, whose record names it.
+func (b *Broker) sendRecordedPost(ctx context.Context, recipientCN, slug, kind string, post *sentledger.Post, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
+	e, err := b.beginSend(recipientCN, slug, kind, post, compose)
 	if errors.Is(err, errSentOff) {
 		o.Body = compose("")
 		return "", b.deliver(ctx, slug, o)
@@ -80,9 +85,8 @@ func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind strin
 // body compose builds around it, and the "send" line. It returns errSentOff
 // when the ledger is off (the state directory is inside the tree), and
 // errNotRecorded for any other failure, in which case nothing may be sent.
-// The web path stores the post between this and finishSend, so a post is
-// recorded before it is shown and shown before it is delivered.
-func (b *Broker) beginSend(recipientCN, slug, kind string, compose func(ref string) string) (sentledger.Sent, error) {
+// post names the room post the send delivers (nil for none).
+func (b *Broker) beginSend(recipientCN, slug, kind string, post *sentledger.Post, compose func(ref string) string) (sentledger.Sent, error) {
 	led, err := b.sent.get(time.Now())
 	if errors.Is(err, errSentOff) {
 		b.audit("msg", recipientCN, "error", "send "+kind+" unrecorded: "+err.Error())
@@ -97,7 +101,7 @@ func (b *Broker) beginSend(recipientCN, slug, kind string, compose func(ref stri
 		b.audit("msg", recipientCN, "error", "send "+kind+": "+err.Error())
 		return sentledger.Sent{}, errNotRecorded
 	}
-	e := sentledger.Sent{ID: id, Recipient: recipientCN, Slug: slug, Kind: kind, Body: compose(id), Before: time.Now()}
+	e := sentledger.Sent{ID: id, Recipient: recipientCN, Slug: slug, Kind: kind, Body: compose(id), Before: time.Now(), Post: post}
 	if err := led.Begin(e); err != nil {
 		b.audit("msg", recipientCN, "error", "send "+kind+": "+err.Error())
 		return sentledger.Sent{}, errNotRecorded
@@ -113,6 +117,9 @@ func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.Ms
 	mctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	merr := b.deliver(mctx, e.Slug, o)
 	cancel()
+	if e.ID == "" {
+		return merr // an unrecorded send (no ledger)
+	}
 	led, err := b.sent.get(time.Now())
 	if err == nil {
 		err = led.Done(e, time.Now(), merr == nil || errors.Is(merr, agentrt.ErrMessageHeld))

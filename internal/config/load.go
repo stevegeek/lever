@@ -106,7 +106,9 @@ func Load(path string) (*App, error) {
 	return app, nil
 }
 
-// LoadNoHostChecks is Load without CheckHost.
+// LoadNoHostChecks is Load without CheckHost. It still refuses host paths in
+// the tree and still reads and verifies a central chat.server card: a
+// missing, unreadable or mismatched card file fails the load.
 func LoadNoHostChecks(path string) (*App, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

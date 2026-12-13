@@ -28,8 +28,8 @@ const (
 	// a manager.read_only mount does not excuse it.
 	hostProgramOutside
 	// hostPrivate is a host path an agent must neither replace nor reach
-	// (the voice tools' models and sockets). Never safe in the tree,
-	// read-only or not.
+	// (the voice tools' models and sockets, the chat server's card). Never
+	// safe in the tree, read-only or not.
 	hostPrivate
 	// hostUnchecked is a known flag whose value is not a host program or
 	// secret. It is consumed so it is not mistaken for anything else.
@@ -110,9 +110,9 @@ func knownFlag(whisper, tts bool, name string) (hostPathKind, bool) {
 	return 0, false
 }
 
-// hostPaths lists every host-run program and host secret the config names,
-// absolute against the instance dir, which is also every tool's working
-// directory.
+// hostPaths lists every host-run program, host secret and private host path
+// the config names, absolute against the instance dir, which is also every
+// tool's working directory.
 func (a *App) hostPaths() []hostPath {
 	var out []hostPath
 	add := func(p hostPath) {

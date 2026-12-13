@@ -7,12 +7,10 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"unicode"
-	"unicode/utf8"
+	"syscall"
 
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
-	"github.com/stevegeek/lever/internal/ids"
 	"gopkg.in/yaml.v3"
 )
 
@@ -78,8 +76,8 @@ func (c Chat) Central() bool { return c.Server.URL != "" }
 // validateIdentity checks `description:` and `chat:`. It reads no file;
 // loadChatServerCard does that.
 func (a *App) validateIdentity() error {
-	if err := checkCardText("description", a.Description, identity.MaxDescription); err != nil {
-		return err
+	if err := identity.CheckText("description", a.Description, identity.MaxDescription); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 	if !a.Chat.Central() {
 		return nil
@@ -92,23 +90,6 @@ func (a *App) validateIdentity() error {
 	}
 	if !fingerprintRE.MatchString(s.Fingerprint) {
 		return fmt.Errorf("config: chat.server.fingerprint must be eight groups of four lower-case hex digits separated by single spaces, as `lever identity check` prints it")
-	}
-	return nil
-}
-
-// checkCardText: the description goes into the identity card, which refuses
-// a control or hidden character.
-func checkCardText(key, s string, max int) error {
-	if !utf8.ValidString(s) {
-		return fmt.Errorf("config: %s is not valid UTF-8", key)
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || ids.Hidden(r) {
-			return fmt.Errorf("config: %s holds a control or hidden character (newlines included); write it on one line", key)
-		}
-	}
-	if n := utf8.RuneCountInString(s); n > max {
-		return fmt.Errorf("config: %s is %d characters, over %d", key, n, max)
 	}
 	return nil
 }
@@ -155,9 +136,10 @@ func (a *App) ChatServerCard() (identity.Card, bool) {
 }
 
 // readCardFile opens p without following a final symbolic link and requires
-// a regular file of at most identity.MaxCardBytes.
+// a regular file of at most identity.MaxCardBytes. O_NONBLOCK: a FIFO does
+// not hang the open; the regular-file check then refuses it.
 func readCardFile(p string) ([]byte, error) {
-	f, err := os.OpenFile(p, os.O_RDONLY|hostledger.ONoFollow, 0)
+	f, err := os.OpenFile(p, os.O_RDONLY|hostledger.ONoFollow|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("is a symbolic link; name the card file itself")

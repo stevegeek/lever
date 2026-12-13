@@ -298,22 +298,22 @@ func TestCheckPins(t *testing.T) {
 
 // A card claiming the local UUID is a valid card (it is only a claim) and
 // is refused as the chat server's pin, as is one carrying the local key.
-func TestCheckServerPin(t *testing.T) {
+func TestCheckNotSelf(t *testing.T) {
 	self := fixedIdentity(t, 1, testUUID)
 	claim := fixedIdentity(t, 5, testUUID).Card(KindServer, "home-lab", "")
 	pc, err := ParseCard(claim.Marshal())
 	if err != nil {
 		t.Fatalf("a card claiming another's UUID still parses: %v", err)
 	}
-	if err := self.CheckServerPin(pc.Pin()); err == nil {
+	if err := self.CheckNotSelf(pc.Pin()); err == nil {
 		t.Error("a server card with the local UUID was accepted")
 	}
 	sameKey := fixedIdentity(t, 1, "0b6e2f10-9d4c-4a8e-b1f3-77c2d9e05a61").Card(KindServer, "relay", "")
-	if err := self.CheckServerPin(sameKey.Pin()); err == nil {
+	if err := self.CheckNotSelf(sameKey.Pin()); err == nil {
 		t.Error("a server card with the local key was accepted")
 	}
 	other := fixedIdentity(t, 6, "0b6e2f10-9d4c-4a8e-b1f3-77c2d9e05a61").Card(KindServer, "relay", "")
-	if err := self.CheckServerPin(other.Pin()); err != nil {
+	if err := self.CheckNotSelf(other.Pin()); err != nil {
 		t.Errorf("another server's card: %v", err)
 	}
 }

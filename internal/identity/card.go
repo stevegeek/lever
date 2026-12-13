@@ -169,14 +169,18 @@ func (c Card) check() error {
 	if c.Name == "" {
 		return fmt.Errorf("%w: name is empty", ErrCard)
 	}
-	if err := checkText("name", c.Name, MaxName); err != nil {
-		return err
+	if err := CheckText("name", c.Name, MaxName); err != nil {
+		return fmt.Errorf("%w: %v", ErrCard, err)
 	}
-	if err := checkText("description", c.Description, MaxDescription); err != nil {
-		return err
+	if err := CheckText("description", c.Description, MaxDescription); err != nil {
+		return fmt.Errorf("%w: %v", ErrCard, err)
 	}
-	if _, err := decodeB64(c.Key, ed25519.PublicKeySize); err != nil {
+	key, err := decodeB64(c.Key, ed25519.PublicKeySize)
+	if err != nil {
 		return fmt.Errorf("%w: key: %v", ErrCard, err)
+	}
+	if LowOrderKey(key) {
+		return fmt.Errorf("%w: key is a point of small order", ErrCard)
 	}
 	if _, err := decodeB64(c.Sig, ed25519.SignatureSize); err != nil {
 		return fmt.Errorf("%w: sig: %v", ErrCard, err)
@@ -184,17 +188,22 @@ func (c Card) check() error {
 	return nil
 }
 
-// checkText refuses a control character (newline and tab included), a
-// hidden character, U+FFFD (what encoding/json makes of an escaped lone
-// surrogate), or more than max characters.
-func checkText(field, s string, max int) error {
+// CheckText is the one rule for card text (a name or a description, and
+// config's description, which goes into the card): it refuses invalid
+// UTF-8, a control character (newline and tab included), a hidden
+// character, U+FFFD (what encoding/json makes of an escaped lone surrogate,
+// and of invalid bytes), or more than max characters. The error names field.
+func CheckText(field, s string, max int) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("%s is not valid UTF-8", field)
+	}
 	for _, r := range s {
 		if unicode.IsControl(r) || ids.Hidden(r) || r == utf8.RuneError {
-			return fmt.Errorf("%w: %s holds a control, hidden or replacement character", ErrCard, field)
+			return fmt.Errorf("%s holds a control, hidden or replacement character (newlines included); write it on one line", field)
 		}
 	}
 	if n := utf8.RuneCountInString(s); n > max {
-		return fmt.Errorf("%w: %s is %d characters, over %d", ErrCard, field, n, max)
+		return fmt.Errorf("%s is %d characters, over %d", field, n, max)
 	}
 	return nil
 }
@@ -271,14 +280,18 @@ func (p Pin) Fingerprint() string { return Fingerprint(p.ID, p.Key) }
 // Equal reports whether two pins are the same pair.
 func (p Pin) Equal(q Pin) bool { return p.ID == q.ID && p.Key.Equal(q.Key) }
 
-// CheckPins refuses a pin list with an invalid pin, two pins with one UUID,
-// or two with one key. A party is the pair, so neither half may be shared.
+// CheckPins refuses a pin list with an invalid pin (a key of small order
+// included), two pins with one UUID, or two with one key. A party is the
+// pair, so neither half may be shared.
 func CheckPins(pins []Pin) error {
 	byID := map[string]bool{}
 	keys := map[string]bool{}
 	for _, p := range pins {
 		if !ids.ValidInstance(p.ID) || len(p.Key) != ed25519.PublicKeySize {
 			return fmt.Errorf("identity: a pin is not a UUID and a 32-byte key")
+		}
+		if LowOrderKey(p.Key) {
+			return fmt.Errorf("identity: the pin for %s has a key of small order", p.ID)
 		}
 		if byID[p.ID] {
 			return fmt.Errorf("identity: two pinned cards carry the id %s", p.ID)

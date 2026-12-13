@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/cli"
@@ -46,28 +47,50 @@ func identityEnv(verb string, args []string) (*config.App, state.State, string, 
 	return app, st, identity.Dir(st.Dir), nil
 }
 
-// loadIdentity loads this state directory's identity, explaining each way
-// there is none.
-func loadIdentity(verb string, st state.State, dir string) (*identity.Identity, error) {
+// identityNoneMsg is true today and stays true when the broker makes the
+// identity (stage 4 package 4).
+const identityNoneMsg = "this instance has no identity yet"
+
+// identityInstanceID is this state directory's instance id, explaining each
+// way there is none.
+func identityInstanceID(verb string, st state.State, dir string) (string, error) {
 	instanceID, err := st.ReadInstanceID()
 	if errors.Is(err, state.ErrNoInstanceID) {
 		_, statErr := os.Lstat(identity.Path(dir))
 		if st.FromAnotherDir() || statErr == nil {
-			return nil, cli.WithExitCode(fmt.Errorf("identity %s: %s", verb, identityMovedMsg), 1)
+			return "", cli.WithExitCode(fmt.Errorf("identity %s: %s", verb, identityMovedMsg), 1)
 		}
-		return nil, cli.WithExitCode(fmt.Errorf("identity %s: this instance has no identity yet; the broker makes it at its first start (`lever up`)", verb), 1)
+		return "", cli.WithExitCode(fmt.Errorf("identity %s: %s", verb, identityNoneMsg), 1)
 	}
 	if err != nil {
-		return nil, cli.WithExitCode(fmt.Errorf("identity %s: %w", verb, err), 1)
+		return "", cli.WithExitCode(fmt.Errorf("identity %s: %w", verb, err), 1)
 	}
-	id, err := identity.Load(dir, instanceID)
+	return instanceID, nil
+}
+
+// identityErr explains an error of package identity's.
+func identityErr(verb string, err error) error {
 	switch {
 	case errors.Is(err, identity.ErrNone):
-		return nil, cli.WithExitCode(fmt.Errorf("identity %s: this instance has no identity yet; the broker makes it at its first start (`lever up`)", verb), 1)
+		return cli.WithExitCode(fmt.Errorf("identity %s: %s", verb, identityNoneMsg), 1)
 	case errors.Is(err, identity.ErrOtherInstance):
-		return nil, cli.WithExitCode(fmt.Errorf("identity %s: %s", verb, identityMovedMsg), 1)
-	case err != nil:
-		return nil, cli.WithExitCode(fmt.Errorf("identity %s: %w", verb, err), 1)
+		return cli.WithExitCode(fmt.Errorf("identity %s: %s", verb, identityMovedMsg), 1)
+	case errors.Is(err, identity.ErrBusy):
+		return cli.WithExitCode(fmt.Errorf("identity %s: a broker is running: run `lever stop` first", verb), 1)
+	}
+	return cli.WithExitCode(fmt.Errorf("identity %s: %w", verb, err), 1)
+}
+
+// loadIdentity loads this state directory's identity, explaining each way
+// there is none.
+func loadIdentity(verb string, st state.State, dir string) (*identity.Identity, error) {
+	instanceID, err := identityInstanceID(verb, st, dir)
+	if err != nil {
+		return nil, err
+	}
+	id, err := identity.Load(dir, instanceID)
+	if err != nil {
+		return nil, identityErr(verb, err)
 	}
 	return id, nil
 }
@@ -155,13 +178,23 @@ func newIdentityCheckCmd() *cobra.Command {
 }
 
 // readCheckedCard reads at most one byte over the card limit, so ParseCard
-// refuses a huge file without it all being read.
+// refuses a huge file without it all being read. It follows a symbolic link
+// on purpose: the operator names a file to check, and nothing is trusted
+// from it but what ParseCard verifies. It requires a regular file, and opens
+// with O_NONBLOCK so a FIFO does not hang the open.
 func readCheckedCard(p string) ([]byte, error) {
-	f, err := os.Open(p)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
 	return io.ReadAll(io.LimitReader(f, identity.MaxCardBytes+1))
 }
 
@@ -178,12 +211,13 @@ func newIdentityRotateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := loadIdentity("rotate", st, dir); err != nil {
+			instanceID, err := identityInstanceID("rotate", st, dir)
+			if err != nil {
 				return err
 			}
-			id, err := identity.Rotate(dir)
+			id, err := identity.Rotate(dir, instanceID)
 			if err != nil {
-				return cli.WithExitCode(fmt.Errorf("identity rotate: %w", err), 1)
+				return identityErr("rotate", err)
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
@@ -211,17 +245,13 @@ func newIdentityNewCmd() *cobra.Command {
 			if err != nil {
 				return cli.WithExitCode(fmt.Errorf("identity new: %w", err), 1)
 			}
-			_, lerr := identity.Load(dir, instanceID)
-			switch {
-			case lerr == nil && !force:
+			id, err := identity.Replace(dir, instanceID, force)
+			if errors.Is(err, identity.ErrOwn) {
 				return cli.WithExitCode(errors.New("identity new: this identity is already this state directory's own; "+
 					"use `lever identity rotate` for a new key, or pass --force for a new id as well"), 1)
-			case lerr != nil && !errors.Is(lerr, identity.ErrNone) && !errors.Is(lerr, identity.ErrOtherInstance):
-				return cli.WithExitCode(fmt.Errorf("identity new: %w", lerr), 1)
 			}
-			id, err := identity.Replace(dir, instanceID)
 			if err != nil {
-				return cli.WithExitCode(fmt.Errorf("identity new: %w", err), 1)
+				return identityErr("new", err)
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)
@@ -254,7 +284,7 @@ func newIdentityKeepCmd() *cobra.Command {
 				return cli.WithExitCode(errors.New("identity keep: this state directory has no identity to keep"), 1)
 			}
 			if err != nil {
-				return cli.WithExitCode(fmt.Errorf("identity keep: %w", err), 1)
+				return identityErr("keep", err)
 			}
 			w := cmd.OutOrStdout()
 			printCard(w, instanceCard(id, app), true)

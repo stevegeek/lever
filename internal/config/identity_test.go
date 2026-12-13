@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,16 +107,23 @@ func TestDescription(t *testing.T) {
 		}
 	}
 	bad := map[string]string{
-		`"a\nb"`:      "control or hidden",
-		`"a\tb"`:      "control or hidden",
-		`"a\u202eb"`:  "control or hidden",
-		`"a\u200bb"`:  "control or hidden",
-		`"a\u2028b"`:  "control or hidden",
-		"|\n  a\n  b": "control or hidden",
+		`"a\nb"`:      "control, hidden",
+		`"a\tb"`:      "control, hidden",
+		`"a\u202eb"`:  "control, hidden",
+		`"a\u200bb"`:  "control, hidden",
+		`"a\u2028b"`:  "control, hidden",
+		"|\n  a\n  b": "control, hidden",
 		`"` + strings.Repeat("d", identity.MaxDescription+1) + `"`: "over 500",
 	}
 	for d, want := range bad {
 		rejectNoHost(t, identityBase+"description: "+d+"\n", "description", want)
+	}
+	// One text rule with the card: U+FFFD is refused here as ParseCard
+	// refuses it, so a description that loads always makes a card that
+	// parses.
+	rejectNoHost(t, identityBase+"description: \"a\ufffdb\"\n", "description", "replacement")
+	if err := identity.CheckText("description", "a\ufffdb", identity.MaxDescription); err == nil {
+		t.Fatal("identity.CheckText accepted U+FFFD")
 	}
 }
 
@@ -242,15 +250,21 @@ func TestChatServerCardRefused(t *testing.T) {
 
 // ids keeps its own copy of the agent name rule; it must be nameRE.
 func TestSlugRuleMatchesNameRE(t *testing.T) {
-	for _, s := range []string{
-		"", "a", "manager", "ci-fixer", "-a", "a-", "A", "a_b", "a.b", "a/b", "0", "9lives",
-		strings.Repeat("a", 63), strings.Repeat("a", 64), "a b", "\u00e9",
-	} {
-		if ids.ValidSlug(s) != nameRE.MatchString(s) {
-			t.Errorf("%q: ids.ValidSlug %v, nameRE %v", s, ids.ValidSlug(s), nameRE.MatchString(s))
-		}
+	if nameRE.String() != ids.SlugPattern {
+		t.Fatalf("nameRE %q and ids.SlugPattern %q differ", nameRE.String(), ids.SlugPattern)
 	}
-	if ids.ValidSlug("a\n") || nameRE.MatchString("a\n") {
-		t.Error("a trailing newline must not match")
+}
+
+// A remote login becomes part of a person id, so config applies
+// ids.ValidLogin (after lower-casing, as ids.Person does).
+func TestRemoteLoginUsesIDsRule(t *testing.T) {
+	for _, bad := range []string{"a/b@x.com", "a:b@x.com", "a​b@x.com", "a b@x.com", strings.Repeat("a", ids.MaxLogin) + "@x.com"} {
+		t.Run(bad, func(t *testing.T) {
+			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users", "person id")
+		})
+	}
+	// Upper case is fine: ids.Person lower-cases it.
+	if _, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [\"Me@Example.com\"]\n")); err != nil {
+		t.Fatalf("an upper-case login: %v", err)
 	}
 }

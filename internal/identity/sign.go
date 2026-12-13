@@ -79,9 +79,10 @@ func (i *Identity) sign(b []byte) string {
 }
 
 // Verify reports whether sig (standard padded base64, 64 bytes) is key's
-// signature over signed. A malformed key or signature is false.
+// signature over signed. A malformed key, a key of small order or a
+// malformed signature is false.
 func Verify(key ed25519.PublicKey, signed []byte, sig string) bool {
-	if len(key) != ed25519.PublicKeySize {
+	if len(key) != ed25519.PublicKeySize || LowOrderKey(key) {
 		return false
 	}
 	s, err := decodeB64(sig, ed25519.SignatureSize)

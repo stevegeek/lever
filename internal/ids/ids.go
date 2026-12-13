@@ -36,11 +36,13 @@ const instanceLen = 36
 
 var (
 	instanceRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	// slugRE is config's nameRE (config/validate.go); a config test pins
-	// that the two agree.
-	slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	hex32  = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	slugRE     = regexp.MustCompile(SlugPattern)
+	hex32      = regexp.MustCompile(`^[0-9a-f]{32}$`)
 )
+
+// SlugPattern is an agent's local name: config's nameRE (config/validate.go).
+// A config test pins that the two patterns are the same string.
+const SlugPattern = `^[a-z0-9][a-z0-9-]{0,62}$`
 
 // MaxLogin bounds a login in a person id (an email address is at most 254).
 const MaxLogin = 254
@@ -102,7 +104,10 @@ func ValidLogin(l string) bool {
 }
 
 // Person is "<instance>/<login>" with the login lower-cased, or "" when
-// either part is invalid.
+// either part is invalid. It lower-cases because lever treats a login (an
+// email address) without case: config refuses two allowed_users entries
+// that differ only by case, so Alice@x and alice@x are one person, and one
+// person must have one id and sign one byte string.
 func Person(instance, login string) string {
 	if !utf8.ValidString(login) { // ToLower would turn invalid bytes into U+FFFD
 		return ""

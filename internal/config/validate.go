@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/dailyreset"
 	"github.com/stevegeek/lever/internal/egress"
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/hubauth"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/state"
@@ -1134,6 +1136,12 @@ func validRemoteLogin(l string) error {
 		if r == ',' || r <= ' ' || r == 0x7f {
 			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: no commas, whitespace or control characters", l)
 		}
+	}
+	// The login becomes part of a person id (ids.Person lower-cases it), so
+	// it must pass the one login rule of package ids.
+	if !utf8.ValidString(l) || !ids.ValidLogin(strings.ToLower(l)) {
+		return fmt.Errorf("config: remote: allowed_users entry %q is not a login a person id can carry "+
+			"(no \"/\", \":\", hidden characters or invalid UTF-8, at most %d bytes)", l, ids.MaxLogin)
 	}
 	local, domain, hasAt := strings.Cut(l, "@")
 	switch {

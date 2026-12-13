@@ -79,7 +79,7 @@ func TestLoadNoFile(t *testing.T) {
 	if _, err := Load(dir, instA); !errors.Is(err, ErrNone) {
 		t.Fatalf("Load = %v, want ErrNone", err)
 	}
-	if _, err := Rotate(dir); !errors.Is(err, ErrNone) {
+	if _, err := Rotate(dir, instA); !errors.Is(err, ErrNone) {
 		t.Fatalf("Rotate = %v, want ErrNone", err)
 	}
 	if _, err := Keep(dir, instA); !errors.Is(err, ErrNone) {
@@ -171,7 +171,7 @@ func TestCopiedStateDirectory(t *testing.T) {
 	}
 
 	// new: another UUID and key.
-	fresh, err := Replace(Dir(cp.Dir), cpID)
+	fresh, err := Replace(Dir(cp.Dir), cpID, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestRotate(t *testing.T) {
 	m := testMessage()
 	oldSig := id.SignMessage(m)
 	oldFile, _ := os.ReadFile(Path(dir))
-	rot, err := Rotate(dir)
+	rot, err := Rotate(dir, instA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,8 @@ func TestRotate(t *testing.T) {
 			t.Fatalf("%s still holds the old key", e.Name())
 		}
 	}
-	if len(entries) != 1 || string(oldFile) == "" {
+	// The identity file and the lock file, nothing else.
+	if len(entries) != 2 || string(oldFile) == "" {
 		t.Fatalf("the directory holds %d entries", len(entries))
 	}
 	if mm := mode(t, Path(dir)); mm != 0o600 {
@@ -295,7 +296,7 @@ func TestUnsafeFiles(t *testing.T) {
 			if _, err := Load(dir, instA); err == nil {
 				t.Fatal("Load accepted it")
 			}
-			if _, err := Rotate(dir); err == nil {
+			if _, err := Rotate(dir, instA); err == nil {
 				t.Fatal("Rotate accepted it")
 			}
 			if _, err := Keep(dir, instB); err == nil {

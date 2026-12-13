@@ -10,6 +10,13 @@
 // chooses: Replace (a copy: a new identity) or Keep (a move or a restore).
 // Rotate makes a new key under the same UUID; the old key is not kept.
 //
+// One lock, <state>/identity/lock (Lock), serializes every writer. Rotate,
+// Replace and Keep take it themselves and hold it across their check, read
+// and write. The broker (stage 4 package 4) takes it with Lock before it
+// calls Load, Create or LoadOrCreate and holds it for its whole life, so
+// the identity verbs refuse while a broker runs and a running broker never
+// sees its identity change under it.
+//
 // The private key is never an argument, an environment value, a log field
 // or part of an error.
 package identity
@@ -30,6 +37,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/stevegeek/lever/internal/hostledger"
@@ -43,17 +52,29 @@ const DirName = "identity"
 // fileName is the identity file's name in its directory.
 const fileName = "identity.json"
 
+// lockName is the lock file's name in the identity directory.
+const lockName = "lock"
+
+// tmpPrefix starts the name of write's temporary files.
+const tmpPrefix = ".identity-"
+
 // maxFile bounds the identity file; a real one is under 200 bytes.
 const maxFile = 4 << 10
 
 var (
 	// ErrNone means there is no identity file yet.
-	ErrNone = errors.New("identity: none yet")
+	ErrNone = errors.New("identity: no identity file")
 	// ErrOtherInstance means the identity was made for another
 	// instance-id.json value: the state directory was moved or copied.
 	ErrOtherInstance = errors.New("identity: made for another state directory")
 	// ErrExists means Create found an identity already there.
 	ErrExists = errors.New("identity: already exists")
+	// ErrBusy means another process holds the identity lock: a broker runs
+	// (or another identity verb does).
+	ErrBusy = errors.New("identity: a broker is running: run `lever stop` first")
+	// ErrOwn means Replace without force found an identity already made for
+	// this instance id.
+	ErrOwn = errors.New("identity: the identity is already this state directory's own")
 )
 
 // Dir is the identity directory of a state directory.
@@ -105,15 +126,15 @@ func (i *Identity) Pin() Pin { return Pin{ID: i.id, Key: i.PublicKey()} }
 // Fingerprint is the identity's fingerprint (see Card.Fingerprint).
 func (i *Identity) Fingerprint() string { return Fingerprint(i.id, i.PublicKey()) }
 
-// CheckServerPin refuses a pinned server card that carries this identity's
-// UUID or key: the server would then be this instance, or claim to be. The
-// broker runs it before it starts chat.
-func (i *Identity) CheckServerPin(p Pin) error {
+// CheckNotSelf refuses a pin that carries this identity's UUID or key: the
+// other party would then be this instance, or claim to be. The broker runs
+// it on a central chat server's pin before it starts chat.
+func (i *Identity) CheckNotSelf(p Pin) error {
 	switch {
 	case p.ID == i.id:
-		return fmt.Errorf("identity: the pinned chat server card carries this instance's own id %s", i.id)
+		return fmt.Errorf("identity: the pinned card carries this instance's own id %s", i.id)
 	case p.Key.Equal(i.PublicKey()):
-		return errors.New("identity: the pinned chat server card carries this instance's own key")
+		return errors.New("identity: the pinned card carries this instance's own key")
 	}
 	return nil
 }
@@ -137,6 +158,9 @@ func (i *Identity) Card(kind, name, description string) Card {
 // TLSCertificate is a self-signed certificate for the identity's key, for
 // both ends of a central server's TLS: each side pins the other's key, so
 // names and dates in it decide nothing.
+//
+// The returned tls.Certificate holds the private key (PrivateKey, and the
+// seed in it): never log, print or format it.
 func (i *Identity) TLSCertificate() (tls.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 	if err != nil {
@@ -183,7 +207,7 @@ func Load(dir, instanceID string) (*Identity, error) {
 
 // Create makes a new identity in dir for instanceID: a fresh UUID and key.
 // It never replaces one: an existing file is ErrExists, even when two
-// callers race.
+// callers race. The caller holds Lock.
 func Create(dir, instanceID string) (*Identity, error) {
 	id, err := fresh(instanceID)
 	if err != nil {
@@ -198,16 +222,87 @@ func Create(dir, instanceID string) (*Identity, error) {
 	return id, nil
 }
 
+// LoadOrCreate loads the identity in dir made for instanceID, or makes one
+// when there is none. A creator that loses a race to another loads the
+// winner's. ErrOtherInstance and every other Load error are returned as they
+// are: a moved or copied state directory never gets a new identity here.
+// The caller holds Lock.
+func LoadOrCreate(dir, instanceID string) (*Identity, error) {
+	id, err := Load(dir, instanceID)
+	if !errors.Is(err, ErrNone) {
+		return id, err
+	}
+	id, err = Create(dir, instanceID)
+	if errors.Is(err, ErrExists) {
+		return Load(dir, instanceID)
+	}
+	return id, err
+}
+
+// Lock takes the identity lock, <state>/identity/lock, making the directory
+// 0700 when missing. It does not wait: ErrBusy while another process holds
+// it. Under the lock it removes temporary files a writer that died left
+// behind. The caller runs the returned function to release it.
+//
+// Rotate, Replace and Keep take it themselves. The broker (stage 4 package
+// 4) takes it before Load, Create or LoadOrCreate and holds it for its
+// lifetime. A second Lock in the same process also answers ErrBusy (flock
+// locks an open file, not a process), so a holder never calls the verbs.
+func Lock(dir string) (func(), error) {
+	if err := ensureDir(dir); err != nil {
+		return nil, err
+	}
+	unlock, err := hostledger.TryLockFile(filepath.Join(dir, lockName))
+	if errors.Is(err, hostledger.ErrLocked) {
+		return nil, ErrBusy
+	}
+	if err != nil {
+		return nil, fmt.Errorf("identity: lock: %w", err)
+	}
+	if err := sweep(dir); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// sweep removes write's leftover temporary files. Only a lock holder may:
+// every writer holds the lock, so none is mid-write.
+func sweep(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("identity: %w", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tmpPrefix) {
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("identity: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 // Replace makes a new identity in dir for instanceID, replacing any there
 // (`lever identity new`: a copied state directory becomes an instance of its
-// own). The old UUID and key are gone.
-func Replace(dir, instanceID string) (*Identity, error) {
+// own). The old UUID and key are gone. Without force, an identity that
+// already loads for instanceID is ErrOwn and is kept. It holds Lock.
+func Replace(dir, instanceID string, force bool) (*Identity, error) {
 	id, err := fresh(instanceID)
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureDir(dir); err != nil {
+	unlock, err := Lock(dir)
+	if err != nil {
 		return nil, err
+	}
+	defer unlock()
+	_, lerr := Load(dir, instanceID)
+	switch {
+	case lerr == nil && !force:
+		return nil, ErrOwn
+	case lerr != nil && !errors.Is(lerr, ErrNone) && !errors.Is(lerr, ErrOtherInstance):
+		return nil, lerr
 	}
 	if err := write(dir, id, true); err != nil {
 		return nil, err
@@ -216,11 +311,17 @@ func Replace(dir, instanceID string) (*Identity, error) {
 }
 
 // Keep binds the identity in dir to instanceID (`lever identity keep`: the
-// state directory was moved or restored, and is still this instance).
+// state directory was moved or restored, and is still this instance). It
+// holds Lock.
 func Keep(dir, instanceID string) (*Identity, error) {
 	if !state.ValidInstanceID(instanceID) {
 		return nil, fmt.Errorf("identity: invalid instance id")
 	}
+	unlock, err := Lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	id, err := read(dir)
 	if err != nil {
 		return nil, err
@@ -232,11 +333,20 @@ func Keep(dir, instanceID string) (*Identity, error) {
 	return id, nil
 }
 
-// Rotate gives the identity in dir a new key under the same UUID and
-// instance id. The old key is overwritten and kept nowhere, so nothing it
-// signed verifies again.
-func Rotate(dir string) (*Identity, error) {
-	id, err := read(dir)
+// Rotate gives the identity in dir made for instanceID a new key under the
+// same UUID and instance id. The old key is overwritten and kept nowhere,
+// so nothing it signed verifies again. It holds Lock, and loads under it,
+// so the instance-id check and the write see one file.
+func Rotate(dir, instanceID string) (*Identity, error) {
+	if !state.ValidInstanceID(instanceID) {
+		return nil, fmt.Errorf("identity: invalid instance id")
+	}
+	unlock, err := Lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	id, err := Load(dir, instanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +412,8 @@ func read(dir string) (*Identity, error) {
 		return nil, err
 	}
 	p := Path(dir)
-	f, err := os.OpenFile(p, os.O_RDONLY|hostledger.ONoFollow, 0)
+	// O_NONBLOCK: a FIFO in its place does not hang the open.
+	f, err := os.OpenFile(p, os.O_RDONLY|hostledger.ONoFollow|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNone
 	}
@@ -372,7 +483,7 @@ func write(dir string, id *Identity, replace bool) error {
 	if err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".identity-*")
+	tmp, err := os.CreateTemp(dir, tmpPrefix+"*")
 	if err != nil {
 		return fmt.Errorf("identity: %w", err)
 	}

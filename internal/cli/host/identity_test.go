@@ -125,7 +125,10 @@ func TestIdentityNone(t *testing.T) {
 	cfg, st, _ := identityInstance(t, false)
 	for _, verb := range []string{"show", "card", "rotate"} {
 		_, err := runIdentity(t, verb, cfg)
-		testutil.WantErrContaining(t, err, "no identity yet", "lever up")
+		testutil.WantErrContaining(t, err, "no identity yet")
+		if strings.Contains(err.Error(), "broker makes") {
+			t.Fatalf("%s: the error promises what the broker does not do yet: %v", verb, err)
+		}
 	}
 	if _, err := st.EnsureInstanceID(); err != nil {
 		t.Fatal(err)
@@ -273,5 +276,27 @@ func copyDir(t *testing.T, src, dst string) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// While another process holds the identity lock (a running broker),
+// rotate, new and keep refuse and say how to proceed.
+func TestIdentityVerbsRefuseWhileLocked(t *testing.T) {
+	cfg, st, id := identityInstance(t, true)
+	unlock, err := identity.Lock(identity.Dir(st.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"rotate", cfg}, {"new", "--force", cfg}, {"keep", cfg}} {
+		_, err := runIdentity(t, args...)
+		testutil.WantErrContaining(t, err, "a broker is running", "lever stop")
+	}
+	unlock()
+	out, err := runIdentity(t, "show", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, fp := splitShow(t, out); c.ID != id.ID() || fp != id.Fingerprint() {
+		t.Fatal("a refused verb changed the identity")
 	}
 }

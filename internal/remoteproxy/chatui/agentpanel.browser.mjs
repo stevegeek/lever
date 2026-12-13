@@ -138,6 +138,8 @@ const box = (page, sel) => page.evaluate((s) => {
   check('phone: the bar sits above the message box', bar.bottom <= composer.y + 1 && bar.w >= 380, { bar, composer });
   await page.tap('#livetoggle');
   check('phone: it opens and reads the pane', await until(async () => (await page.isVisible('#livetext')) && (await page.textContent('#livetext')) === paneText));
+  // The panel's buttons are in Details on a phone; Details stays.
+  check('phone: no buttons in the panel, Details shown', (await page.isHidden('#live .acts')) && (await page.isVisible('#liveabout')));
   const doc = await page.evaluate(() => document.documentElement.scrollWidth);
   check('phone: nothing wider than the screen', doc <= 390, doc);
   const v = await page.evaluate(() => window.__violations);

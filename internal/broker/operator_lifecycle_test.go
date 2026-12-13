@@ -16,6 +16,7 @@ import (
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/usageledger"
 	"github.com/stevegeek/lever/internal/workersession"
 )
@@ -459,6 +460,23 @@ func TestOperatorAgentsInfo(t *testing.T) {
 	}
 	if strings.Contains(body, "c@x") {
 		t.Fatalf("a login in the info: %s", body)
+	}
+	if info.Queued != nil || strings.Contains(body, "queued") {
+		t.Fatalf("a queue count with no queue: %s", body)
+	}
+
+	// The messages waiting in the agent's disk queue.
+	b.queue = newMsgQueue(MessageQueueConfig{Dir: filepath.Join(t.TempDir(), "q")})
+	if _, info, body = get("login=op@x&agent=worker"); info.Queued == nil || *info.Queued != 0 {
+		t.Fatalf("empty queue: %s", body)
+	}
+	for _, id := range []string{"00000000000000a1", "00000000000000a2"} {
+		if _, err := b.queue.add(context.Background(), queuedMsg{ID: id, Recipient: "worker", Slug: "worker", Sender: "appname", Kind: sentledger.WorkerKind("appname"), Body: "x", QueuedAt: time.Now()}, "appname"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, info, body = get("login=op@x&agent=worker"); info.Queued == nil || *info.Queued != 2 {
+		t.Fatalf("two queued: %s", body)
 	}
 
 	// With a usage ledger.

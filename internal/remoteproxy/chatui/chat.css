@@ -490,6 +490,11 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 }
 .livetext.grey { opacity: .5; }
 .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+/* A phone keeps the live panel to its output: the buttons are in Details
+   (the info modal), as the mockup has them. */
+@media (max-width: 719.98px) {
+  #live .acts { display: none; }
+}
 .verb {
   display: inline-flex;
   align-items: center;
@@ -516,7 +521,8 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 .agentchip { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 36px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
 /* The info modal: facts only, then the terminal link and the buttons. */
 .agentinfo { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; border: 0; border-radius: 14px; background: var(--panel); color: var(--text); }
-.agentinfo::backdrop { background: rgba(28, 28, 26, .45); }
+/* One backdrop for every dialog of the page: the info modal and the room dialogs. */
+.agentinfo::backdrop, .dlg::backdrop { background: rgba(28, 28, 26, .45); }
 .infohead { display: flex; align-items: center; gap: 12px; }
 .infohead h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 .infohead .mdot { width: 12px; height: 12px; }
@@ -559,7 +565,6 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
   overflow: auto;
 }
 .dlg .dlgform { padding: 0; background: none; border: 0; }
-.dlg::backdrop { background: rgba(0, 0, 0, 0.35); }
 .dlg h2 { margin: 0 0 12px; font-size: 18px; }
 .dlg h3 { margin: 0 0 6px; font-size: 14px; color: var(--muted); }
 .dlgbody { display: flex; flex-direction: column; gap: 12px; }

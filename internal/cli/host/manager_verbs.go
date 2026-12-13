@@ -347,5 +347,6 @@ func pageAgentInfo(b broker.AgentInfo) remoteproxy.AgentInfo {
 		State: b.State, Activity: b.Activity, ActivitySince: b.ActivitySince, Doing: b.Doing, Model: b.Model,
 		ContextTokens: b.ContextTokens, ContextWindow: b.ContextWindow, TodayTokens: b.TodayTokens,
 		UpSince: b.UpSince, Restarts: b.Restarts, Rooms: b.Rooms, Folder: b.Folder, FolderWritable: b.FolderWritable,
+		Queued: b.Queued,
 	}
 }

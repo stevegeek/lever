@@ -111,8 +111,13 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   const noteText = await dlg.locator('.dlgnote.confirm').textContent();
   check('note verbatim', noteText === NOTE, noteText);
   check('note no element', await page.evaluate(() => document.querySelector('.dlgnote.confirm').children.length === 0 && !document.querySelector('dialog img')));
-  check('confirm focused', await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Confirm'));
+  check('cancel focused, not confirm', await page.evaluate(() => document.activeElement && document.activeElement.textContent === 'Cancel'));
   if (shots) await page.screenshot({ path: path.join(shots, 'confirm.png') });
+  // A click as soon as the question shows is not taken; one after half a second is.
+  await dlg.locator('button', { hasText: 'Confirm' }).click();
+  await page.waitForTimeout(100);
+  check('an early confirm is ignored', s.posts.length === 1 && (await dlg.locator('.dlgnote.confirm').isVisible()), s.posts.length);
+  await page.waitForTimeout(500);
   await dlg.locator('button', { hasText: 'Confirm' }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('dialog.dlg li')].some((li) => li.textContent.startsWith('w1')));
   check('two posts, token on the second', s.posts.length === 2 && !('token' in s.posts[0].body) && s.posts[1].body.token === 'T1' && s.posts[1].ctype === 'application/json', s.posts);

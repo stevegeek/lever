@@ -20,10 +20,7 @@
 // list, checked against the name rule and encoded. A test in the proxy
 // package enforces this.
 
-import { chipText, oneLine } from './chatcore.js';
-
-const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const str = (v) => (typeof v === 'string' ? v : '');
+import { NAME, api, chipText, oneLine, postJSON, shown, str } from './chatcore.js';
 
 export const VERBS = ['start', 'suspend', 'restart', 'stop', 'new-conversation'];
 export const VERB_LABEL = { start: 'Start', suspend: 'Suspend', restart: 'Restart', stop: 'Stop', 'new-conversation': 'New conversation' };
@@ -55,9 +52,12 @@ export function liveBackoff(n, rate) {
 
 // sseParser reads server-sent events from text chunks and calls onEvent(type,
 // data) for each. push answers false when an event grows past the buffer
-// cap: the stream is then dropped.
+// cap: the stream is then dropped. It keeps where its search for a line end
+// stopped (scan), so a long line that comes in many chunks is searched once,
+// not again from its start on every chunk.
 export function sseParser(onEvent) {
   let buf = '';
+  let scan = 0; // buf holds no line end before here
   let type = '';
   let data = [];
   const line = (l) => {
@@ -78,12 +78,26 @@ export function sseParser(onEvent) {
   return {
     push(chunk) {
       buf += chunk;
+      const end = /[\r\n]/g;
+      let start = 0; // the first character not yet read as a line
       for (;;) {
-        const m = /\r\n|\r|\n/.exec(buf);
+        end.lastIndex = Math.max(start, scan);
+        const m = end.exec(buf);
+        if (!m) {
+          scan = buf.length;
+          break;
+        }
         // A lone \r at the end may be half of a \r\n.
-        if (!m || (m[0] === '\r' && m.index === buf.length - 1)) break;
-        line(buf.slice(0, m.index));
-        buf = buf.slice(m.index + m[0].length);
+        if (m[0] === '\r' && m.index === buf.length - 1) {
+          scan = m.index;
+          break;
+        }
+        line(buf.slice(start, m.index));
+        start = m.index + (m[0] === '\r' && buf[m.index + 1] === '\n' ? 2 : 1);
+      }
+      if (start) {
+        buf = buf.slice(start);
+        scan -= start;
       }
       return buf.length + data.reduce((n, d) => n + d.length, 0) <= LIVE_BUFFER_MAX;
     },
@@ -172,8 +186,17 @@ export function verbsFor(a, roster) {
   return out;
 }
 
+// queuedText names the messages a new conversation delivers: '' when there
+// are none or the count is not known.
+export function queuedText(queued) {
+  if (!Number.isSafeInteger(queued) || queued <= 0) return '';
+  return queued === 1 ? ' 1 waiting message will be delivered to the new conversation.' : ` ${queued} waiting messages will be delivered to the new conversation.`;
+}
+
 // confirmText is the question asked before a verb is sent (always asked).
-export function confirmText(verb, a) {
+// queued is the agent's waiting messages (info's queued), for New
+// conversation; undefined when not known.
+export function confirmText(verb, a, queued) {
   const n = a.name;
   const manager = a.role === 'manager';
   const working = a.state === 'running' && a.activity === 'working' ? ` ${n} is working now: its turn is cut off.` : '';
@@ -190,8 +213,8 @@ export function confirmText(verb, a) {
     case 'stop':
       return `Stop ends ${n}'s conversation. Suspend keeps it. Stop ${n}?${working}`;
     case 'new-conversation':
-      if (manager) return `Start ${n} on a new conversation? lever backs up the current one (it can be restored on the host) and ${n} starts again with its boot prompt. Its context is cleared.${working}`;
-      return `Start a new conversation for ${n}? The current one is saved on the host first. Messages waiting for ${n} are delivered to the new one.${working}`;
+      if (manager) return `Start ${n} on a new conversation? lever backs up the current one (it can be restored on the host) and ${n} starts again with its boot prompt. Its context is cleared.${queuedText(queued)}${working}`;
+      return `Start a new conversation for ${n}? The current one is saved on the host first.${queuedText(queued)}${working}`;
   }
   return '';
 }
@@ -269,6 +292,12 @@ function reasonText(reason, verb, a) {
       return `${n} is past its template's longest run time.`;
     case 'busy':
       return `lever is already changing ${n}; try again when it is done.`;
+    case 'not-a-worker':
+      return `${n} is not an agent lever can change from here; nothing was changed.`;
+    case 'revoked':
+      return `${n}'s identity is revoked, so lever will not change it; nothing was changed. \`lever doctor\` on the host shows why.`;
+    case 'bad-session':
+      return `lever could not name ${n}'s new conversation; nothing was changed. Try again.`;
   }
   return '';
 }
@@ -413,7 +442,7 @@ export function infoRows(info, now) {
   const restartText = restarts === null ? '' : restarts === 0 ? 'no restarts' : restarts === 1 ? '1 restart' : `${restarts} restarts`;
   rows.push(['Up for', restartText ? `${upText}, ${restartText}` : upText]);
   rows.push(['Template', oneLine(info.template, 64) || DASH]);
-  rows.push(['Started by', oneLine(info.startedBy, 64) || DASH]);
+  // Who started it is in the head line (infoHead), not here again.
   const rooms = Array.isArray(info.rooms) ? info.rooms.slice(0, 64).map((r) => oneLine(r, 80)).filter(Boolean) : [];
   rows.push(['Rooms', rooms.length ? rooms.map((r) => `# ${r}`).join(', ') : DASH]);
   const folder = oneLine(info.folder, 200);
@@ -453,11 +482,19 @@ export function pickAgent(agents, room, picked, shownName) {
 // The page. Only runs where chat.html's nodes are.
 
 const POLL_MS = 3000;
-// A verb's status is read every POLL_MS for up to 15 min: a worker's new
-// conversation has 15 minutes in the broker, the manager's runs wait for
-// lever's lock first. The proxy's own budget is longer.
-const POLLS = 300;
-const REQUEST_MS = 60000;
+// A verb's status is read every POLL_MS until POLL_DEADLINE_MS have passed:
+// a worker's new conversation has 15 minutes in the broker, and the
+// proxy's budget for a run (remoteproxy.LifeBudget) is 25. A deadline, not
+// a count of reads, so a slow read or a wait after a 429 never stretches
+// it. A 429 doubles the wait, up to POLL_MAX_MS, and the page keeps waiting.
+export const POLL_DEADLINE_MS = 30 * 60000;
+const POLL_MAX_MS = 60000;
+// The info answer is used again for this long (the proxy caches it as long).
+const INFO_MS = 5000;
+// A stream that ends sooner than this is a failure for the backoff, even
+// one that carried frames: a server that drops each stream at once is not
+// reconnected to every 5 s.
+export const LIVE_SHORT_MS = 30000;
 const WHEN_MS = 5000;
 // After gone, a list that still says running this much later is a new run.
 const GONE_MS = 40000;
@@ -509,6 +546,7 @@ function start() {
 
   let roster = null; // {tier, newConversation, agents}
   let room = null; // the open room, as chat.js last told it
+  let roomSeen = false; // chat.js has told it once
   let roomId = '';
   let picked = ''; // the agent the person chose in the panel
   let liveName = ''; // the agent the panel shows
@@ -523,6 +561,7 @@ function start() {
   let infoName = ''; // the agent the modal shows
   let infoSeq = 0;
   let opener = null; // focus goes back here when the modal closes
+  const infos = new Map(); // agent → {at, body}: the last info answer
   const busy = new Set(); // agents with a verb running
   const results = new Map(); // agent → {text, bad}: the last verb's end
 
@@ -530,34 +569,6 @@ function start() {
   const agents = () => (roster ? roster.agents.filter((a) => a.access === 'message') : []);
   const agentOf = (name) => agents().find((a) => a.name === name) || null;
 
-  function shown(node, text) {
-    node.textContent = text;
-    node.hidden = !text;
-  }
-
-  async function api(path, init) {
-    const limit = new AbortController();
-    const timer = setTimeout(() => limit.abort(), REQUEST_MS);
-    try {
-      const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
-      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return { status: 0, body: null, retryAfter: '' };
-      const raw = await res.text();
-      let body = null;
-      try {
-        body = JSON.parse(raw);
-      } catch {
-        // not JSON: no word to read
-      }
-      const retryAfter = res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') || '' : '';
-      return { status: res.status, body, retryAfter };
-    } catch {
-      return { status: 0, body: null, retryAfter: '' };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  const jsonPost = (body) => ({ method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function link(a, name) {
@@ -588,22 +599,51 @@ function start() {
     syncAll();
   }
 
+  // readInfo is name's info answer: the one read in the last INFO_MS, else a
+  // new read. {status, body}; a failed read is not kept.
+  async function readInfo(name) {
+    const had = infos.get(name);
+    if (had && Date.now() - had.at < INFO_MS) return { status: 200, body: had.body };
+    const res = await api(agentPath(name, 'info'));
+    if (res.status === 200 && res.body && typeof res.body === 'object') infos.set(name, { at: Date.now(), body: res.body });
+    return res;
+  }
+
+  // The verbs ask with the browser's own confirm, not a question in the
+  // page as the room dialogs do: the panel's buttons sit on the page, not in
+  // a dialog with room for one, and window.confirm is modal, keeps the focus
+  // and cannot be pressed by a click meant for something else that moved
+  // under the pointer. The room dialogs show the broker's question, which
+  // can be long, inside their own modal.
   async function press(name, verb) {
-    const a = agentOf(name);
+    let a = agentOf(name);
     if (!a || busy.has(name) || !verbsFor(a, roster)[verb].enabled) return;
-    if (!window.confirm(confirmText(verb, a))) return;
+    let queued;
+    if (verb === 'new-conversation') {
+      busy.add(name);
+      syncAll();
+      const info = await readInfo(name);
+      busy.delete(name);
+      syncAll();
+      const q = info.status === 200 && info.body && typeof info.body === 'object' ? info.body.queued : undefined;
+      queued = Number.isSafeInteger(q) ? q : undefined;
+      // The list may have changed while the info was read.
+      a = agentOf(name);
+      if (!a || busy.has(name) || !verbsFor(a, roster)[verb].enabled) return;
+    }
+    if (!window.confirm(confirmText(verb, a, queued))) return;
     const wasStopped = a.state === 'stopped';
     busy.add(name);
     setResult(name, pendingText(verb, name), false);
     try {
       const path = agentPath(name, verb);
-      let res = await api(path, jsonPost({}));
+      let res = await postJSON(path, {});
       if (res.status === 409 && res.body && res.body.error === 'busy' && a.role === 'manager') {
         if (!window.confirm(forceText(verb, name))) {
           setResult(name, '', false);
           return;
         }
-        res = await api(path, jsonPost({ force: true }));
+        res = await postJSON(path, { force: true });
       }
       let out = res.status === 200 ? outcome(verb, a, res.status, res.body, wasStopped) : null;
       if (res.status !== 202 && !out) {
@@ -611,9 +651,17 @@ function start() {
         return;
       }
       const id = res.body && typeof res.body.id === 'string' ? res.body.id : '';
-      for (let i = 0; i < POLLS && !out; i++) {
-        await sleep(POLL_MS);
-        const s = await api(agentPath(name, 'status'), jsonPost({ id }));
+      const deadline = Date.now() + POLL_DEADLINE_MS;
+      let wait = POLL_MS;
+      while (!out && Date.now() < deadline) {
+        await sleep(wait);
+        const s = await postJSON(agentPath(name, 'status'), { id });
+        // Too many reads: wait longer, and keep waiting.
+        if (s.status === 429) {
+          wait = Math.min(wait * 2, POLL_MAX_MS);
+          continue;
+        }
+        wait = POLL_MS;
         out = outcome(verb, a, s.status, s.body, wasStopped);
         // A refused read will not pass by waiting (a lost tier, a bad id).
         if (!out && s.status >= 400 && s.status < 500) out = { text: refusalText(verb, a, s.status, s.body, s.retryAfter), bad: true };
@@ -622,6 +670,7 @@ function start() {
       setResult(name, out.text, out.bad);
     } finally {
       busy.delete(name);
+      infos.delete(name);
       document.dispatchEvent(new CustomEvent('lever:reload'));
       // A verb that runs the agent again lets the panel follow its new run.
       if (gone && gone.name === name && verb !== 'stop' && verb !== 'suspend') gone.down = true;
@@ -703,7 +752,9 @@ function start() {
     const f = liveFrame(data);
     if (!f) return;
     me.got = true;
-    liveFails = 0;
+    // Only a stream that has lasted ends the failures in a row: one that
+    // drops at once after each first frame keeps backing off.
+    if (Date.now() - me.at >= LIVE_SHORT_MS) liveFails = 0;
     const n = liveFrameNote(f);
     if (!f.tooLarge) {
       const end = el.text.scrollHeight - el.text.scrollTop - el.text.clientHeight < 40;
@@ -724,7 +775,7 @@ function start() {
       return;
     }
     const ctl = new AbortController();
-    const me = { name: liveName, ctl, got: false };
+    const me = { name: liveName, ctl, got: false, at: Date.now() };
     live = me;
     syncWhenTimer();
     if (!el.text.textContent) showLiveNote(`Connecting to ${me.name}…`);
@@ -764,19 +815,22 @@ function start() {
     }
     if (live !== me) return;
     // The stream ended: the server's 30 minutes, a restart or a fault. One
-    // that carried frames reconnects after the server's retry time, quietly.
+    // that carried frames reconnects quietly: after the server's retry time
+    // when it lasted, else after a growing backoff.
     ctl.abort();
     live = null;
     if (!me.got || !ok) {
       retryLive(503);
       return;
     }
-    liveFails = 0;
+    let wait = LIVE_BASE_MS;
+    if (Date.now() - me.at < LIVE_SHORT_MS) wait = liveBackoff(liveFails++, false);
+    else liveFails = 0;
     clearTimeout(liveTimer);
     liveTimer = setTimeout(() => {
       liveTimer = 0;
       if (!live && wantLive()) void connect();
-    }, LIVE_BASE_MS);
+    }, wait);
   }
 
   function renderOptions() {
@@ -846,20 +900,35 @@ function start() {
 
   // ---- the room header ---------------------------------------------------
 
+  // The chips are built again only when the agents' names change; a state
+  // change only sets each dot's class, so a list read never takes the focus
+  // from a chip.
+  let chipNames = '';
+  const chipDots = new Map(); // agent → its chip's dot
   function renderChips() {
-    const members = operator() && room ? room.members.filter((m) => m && m.kind === 'agent' && agentOf(m.name)) : [];
-    chips.replaceChildren(...members.slice(0, 12).map((m) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'agentchip';
-      const dot = document.createElement('span');
-      dot.className = `mdot st-${agentOf(m.name).state}`;
-      dot.setAttribute('aria-hidden', 'true');
-      b.append(dot, document.createTextNode(m.name));
-      b.setAttribute('aria-label', `About ${m.name}`);
-      b.addEventListener('click', () => openInfo(m.name, b));
-      return b;
-    }));
+    const members = (operator() && room ? room.members.filter((m) => m && m.kind === 'agent' && agentOf(m.name)) : []).slice(0, 12);
+    const names = members.map((m) => m.name).join(' ');
+    if (names !== chipNames) {
+      chipNames = names;
+      chipDots.clear();
+      chips.replaceChildren(...members.map((m) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'agentchip';
+        const dot = document.createElement('span');
+        dot.setAttribute('aria-hidden', 'true');
+        chipDots.set(m.name, dot);
+        b.append(dot, document.createTextNode(m.name));
+        b.setAttribute('aria-label', `About ${m.name}`);
+        b.addEventListener('click', () => openInfo(m.name, b));
+        return b;
+      }));
+    }
+    for (const m of members) {
+      const cls = `mdot st-${agentOf(m.name).state}`;
+      const dot = chipDots.get(m.name);
+      if (dot.className !== cls) dot.className = cls;
+    }
   }
 
   // ---- the info modal ----------------------------------------------------
@@ -888,7 +957,8 @@ function start() {
 
   async function loadInfo(name) {
     const seq = ++infoSeq;
-    const res = await api(agentPath(name, 'info'));
+    infos.delete(name); // the modal shows a fresh read
+    const res = await readInfo(name);
     if (seq !== infoSeq || infoName !== name) return;
     if (res.status !== 200 || !res.body || typeof res.body !== 'object') {
       shown(el.infonote, infoError(res.status, name));
@@ -927,7 +997,10 @@ function start() {
     } else {
       el.info.hidden = true;
     }
-    if (opener && typeof opener.focus === 'function') opener.focus();
+    // The opener may be gone (a list read drew the member list again): then
+    // the panel's Details.
+    const back = opener && opener.isConnected !== false ? opener : el.about;
+    if (back && typeof back.focus === 'function') back.focus();
     opener = null;
   }
 
@@ -949,10 +1022,13 @@ function start() {
         name: a.name, role: a.role === 'manager' ? 'manager' : 'worker', access: a.access === 'message' ? 'message' : 'see', state: str(a.state) || 'unknown', activity: str(a.activity),
       })),
     };
-    syncAll();
+    // chat.js sends the room right after the agents: until the first one,
+    // the panel would pick an agent before it knows the room.
+    if (roomSeen) syncAll();
   });
 
   document.addEventListener('lever:room', (e) => {
+    roomSeen = true;
     const d = e ? e.detail : null;
     room = d && typeof d === 'object' && Array.isArray(d.members) ? d : null;
     const id = room ? str(room.id) : '';
@@ -962,14 +1038,27 @@ function start() {
   });
 
   // An agent's name opens its info: in the member list, on a message and
-  // in a room of two's title (each carries data-agent).
-  document.addEventListener('click', (e) => {
+  // in a room of two's title (each carries data-agent). A keyboard opens it
+  // too: chat.js makes the member chips and the senders' names controls
+  // (role button, tabindex 0), and Enter or Space on one opens it.
+  const agentNode = (e) => {
     const t = e && e.target;
-    if (!t || typeof t.closest !== 'function' || !operator()) return;
+    if (!t || typeof t.closest !== 'function' || !operator()) return null;
     const n = t.closest('[data-agent]');
-    if (!n || !(el.members.contains(n) || el.list.contains(n) || n === el.room)) return;
+    if (!n || !(el.members.contains(n) || el.list.contains(n) || n === el.room)) return null;
     const name = typeof n.getAttribute === 'function' ? n.getAttribute('data-agent') : '';
-    if (NAME.test(str(name)) && agentOf(name)) openInfo(name, n);
+    return NAME.test(str(name)) && agentOf(name) ? { n, name } : null;
+  };
+  document.addEventListener('click', (e) => {
+    const hit = agentNode(e);
+    if (hit) openInfo(hit.name, hit.n);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!e || (e.key !== 'Enter' && e.key !== ' ')) return;
+    const hit = agentNode(e);
+    if (!hit || hit.n.getAttribute('role') !== 'button') return;
+    e.preventDefault();
+    openInfo(hit.name, hit.n);
   });
 
   el.agent.addEventListener('change', () => {

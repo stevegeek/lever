@@ -1,6 +1,9 @@
 // The chat page's logic that needs no browser; chat.js does the DOM and the
 // network. Everything from the server is data of unknown shape: a field of
-// the wrong type reads as absent, never as a fault.
+// the wrong type reads as absent, never as a fault. The few helpers the
+// page's three scripts (chat.js, agentpanel.js, roomadmin.js) share are
+// here too, so there is one copy of each: api, postJSON, shown, str, NAME
+// and REQUEST_MS.
 
 // MAX_MESSAGE is the cap on one message, counted in characters, not UTF-16
 // units.
@@ -12,14 +15,60 @@ export function messageLength(text) {
   return n;
 }
 
-const str = (v) => (typeof v === 'string' ? v : '');
+export const str = (v) => (typeof v === 'string' ? v : '');
+
+// NAME is a config name: an agent, a room or a template.
+export const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+// No request may wait for ever: a network change can leave one unsettled.
+// Longer than the proxy's 30 s wait for the broker, so its answer comes first.
+export const REQUEST_MS = 60000;
+
+// api never throws. It answers {ok, status, body, retryAfter, redirect}:
+// body is the answer's JSON, else its text; a network fault or no answer in
+// time is status 0 with a sentence for body. A redirect is never followed:
+// a front that wants a new sign-in answers with one, which followed would
+// read as a 200; it is status 0 with redirect set.
+export async function api(path, init, ms = REQUEST_MS) {
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), ms);
+  try {
+    const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      return { ok: false, status: 0, redirect: true, retryAfter: '', body: 'sign-in is needed again: reload the page' };
+    }
+    const raw = await res.text();
+    let body = raw;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      // not JSON: keep the text
+    }
+    const retryAfter = res.headers && typeof res.headers.get === 'function' ? str(res.headers.get('Retry-After')) : '';
+    return { ok: res.ok, status: res.status, body, retryAfter };
+  } catch {
+    return { ok: false, status: 0, retryAfter: '', body: limit.signal.aborted ? 'no answer in time' : 'cannot reach the server' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// postJSON posts body as JSON through api.
+export function postJSON(path, body, ms) {
+  return api(path, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, ms);
+}
+
+// shown writes text into node, as text, and hides it when there is none.
+export function shown(node, text) {
+  node.textContent = text;
+  node.hidden = !text;
+}
 
 // Rooms (GET /lever/api/rooms). The broker decides who reads and posts
 // where; the page only shows what the list says. A room id is the server's
 // (ids.Room: "<instance uuid>.r<32 hex>"); a row with any other id is left
 // out, so no path is ever built from a malformed one.
 export const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.r[0-9a-f]{32}$/;
-const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const KINDS = new Set(['dm', 'agent', 'room', 'page']);
 const TIERS = new Set(['operator', 'contact']);
 const ROOMS_MAX = 512;
@@ -845,7 +894,7 @@ export const FILE_LIST_MAX = 200;
 export const UPLOAD_MS = 3600000; // the server's own body deadline: 10 min plus max_bytes at 64 KiB/s, at most 1 h
 
 const FILE_ID = /^[0-9a-f]{32}$/;
-export const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const AGENT_NAME = NAME;
 
 export function filesConfig(body) {
   const f = body && typeof body === 'object' ? body.files : null;

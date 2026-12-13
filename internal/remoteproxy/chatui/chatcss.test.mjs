@@ -209,3 +209,19 @@ test('the settings panel labels its controls', () => {
   assert.match(css, /\.settings \{\n {2}position: absolute;/);
   assert.match(css, /#mic\.autosend::after/);
 });
+
+// A phone shows the live panel's output only: its buttons are in the info
+// modal (Details), which keeps them at every width.
+test('a phone hides the live panel\'s buttons, not the info modal\'s', () => {
+  const all = rules(css);
+  const acts = { tag: 'div', id: '', classes: ['acts'] };
+  const live = { tag: 'aside', id: 'live', classes: ['live'] };
+  const info = { tag: 'dialog', id: 'agentinfo', classes: ['agentinfo'] };
+  for (const width of [320, 719]) {
+    assert.equal(display(all, acts, [live], width), 'none', `live at ${width}px`);
+    assert.equal(display(all, acts, [info], width), 'flex', `info at ${width}px`);
+  }
+  for (const width of [720, 1280]) assert.equal(display(all, acts, [live], width), 'flex', `live at ${width}px`);
+  assert.equal((css.match(/::backdrop/g) || []).length, 2, 'one backdrop rule for both dialogs');
+  assert.match(css, /\.agentinfo::backdrop, \.dlg::backdrop \{/);
+});

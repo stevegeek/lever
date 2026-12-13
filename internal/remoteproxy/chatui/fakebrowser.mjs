@@ -40,6 +40,7 @@ class FakeNode {
     this.parentNode = null;
   }
   replaceChildren(...nodes) {
+    for (const c of this.children) if (!nodes.includes(c)) c.parentNode = null;
     this.children = [];
     this.append(...nodes);
   }
@@ -60,6 +61,12 @@ class FakeNode {
   }
   contains(n) {
     return n === this || this.children.some((c) => c.contains(n));
+  }
+  // In the document: under one of the page's own nodes (chat.html's, by id,
+  // and the body). A node removed, or built and never placed, is not.
+  get isConnected() {
+    for (let n = this; n; n = n.parentNode) if (n.root) return true;
+    return false;
   }
   setSelectionRange(a, b) {
     this.selectionStart = a;
@@ -141,7 +148,7 @@ let loads = 0;
 export async function load(hub, opts = {}) {
   const env = { els: {}, calls: [], streams: [], intervals: [], timers: [], reloads: 0, store: { ...opts.store }, log: [], pointerFine: true, uploadNotes: [] };
   const doc = new FakeNode('#document');
-  doc.getElementById = (id) => (env.els[id] ||= new FakeNode(id));
+  doc.getElementById = (id) => (env.els[id] ||= Object.assign(new FakeNode(id), { root: true }));
   doc.createElement = (tag) => new FakeNode(tag);
   doc.createDocumentFragment = () => new FakeNode('#fragment');
   doc.createTextNode = (t) => Object.assign(new FakeNode('#text'), { text: String(t) });
@@ -154,7 +161,7 @@ export async function load(hub, opts = {}) {
   };
   doc.visibilityState = 'visible';
   doc.title = '';
-  doc.body = new FakeNode('body');
+  doc.body = Object.assign(new FakeNode('body'), { root: true });
   // The state chat.html starts in.
   for (const id of ['older', 'error', 'composer', 'ask', 'listnote', 'note', 'label', 'readonly', 'push', 'pushnote', 'attach', 'files', 'filespanel', 'filesnote', 'upload',
     'readvoicerow', 'settings', 'settingspanel', 'more', 'autosendrow', 'autoreadrow', 'readhint', 'others', 'others-title', 'members', 'members-title', 'contactnote', 'memberline', 'roombar',

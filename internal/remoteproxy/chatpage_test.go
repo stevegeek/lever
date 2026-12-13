@@ -396,10 +396,13 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// name); aria-current on the open room; aria-pressed on All and To
 		// me; a completion's role and aria-selected; the message box's
 		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
-		// on a panel's button.
-		`setAttribute\(`:                          17,
+		// on a panel's button; role button and tabindex 0 on an operator's
+		// member chip and sender (agentHook, the keyboard's way to the info).
+		`setAttribute\(`:                          19,
 		`setAttribute\('data-agent', m\.name\)`:   1,
-		`setAttribute\('data-agent', m\.from\)`:   1,
+		`setAttribute\('data-agent', agent\)`:     1,
+		`setAttribute\('role', 'button'\)`:        1,
+		`setAttribute\('tabindex', '0'\)`:         1,
 		`setAttribute\('data-agent', dmAgent\)`:   1,
 		`setAttribute\('aria-activedescendant', `: 1,
 		`setAttribute\('href', `:                  1,
@@ -409,7 +412,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`document\.dispatchEvent\(new CustomEvent\('lever:agents', \{ detail: \{ login: roster\.login, tier: roster\.tier, newConversation: roster\.newConversation === true, agents \} \}\)\)`: 1,
 		`new XMLHttpRequest\(`: 1,
 		`\.\s*open\s*\(`:       1,
-		`\bfetch\(`:            2,
+		`\bfetch\(`:            1, // read-aloud's; the rest go through chatcore.js's api
 		`serviceWorker\.register\(swScriptURL\(\), \{ scope: '/lever/' \}\)`: 1,
 		// The one Trusted Types policy, whose only output is the worker URL.
 		`createPolicy\(`: 1,
@@ -463,8 +466,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`dispatchEvent\(`: 2,
 		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`: 1,
 		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:       1,
-		`\bfetch\(`: 2,
-		`fetch\(path, \{ credentials: 'same-origin', redirect: 'manual'`:                          1,
+		`\bfetch\(`: 1,
 		`fetch\(agentPath\(me\.name, 'live'\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
 		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                   0,
 		`https?:|//[a-z]`:           0,
@@ -487,7 +489,7 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`createElement\(`:                              1, // make()
 		`createElement\(tag\)`:                         1,
 		`createTextNode\(`:                             1,
-		`\bfetch\(`:                                    1, // the api helper
+		`\bfetch\(`:                                    0, // chatcore.js's api helper
 		`setAttribute\(`:                               6,
 		`setAttribute\('aria-labelledby', id\)`:        1,
 		`setAttribute\('role', 'alert'\)`:              2,
@@ -510,6 +512,24 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(adm, -1)); got != want {
 			t.Errorf("roomadmin.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
+		}
+	}
+	// chatcore.js: the one api helper the three scripts share, to a path its
+	// caller gives (each a fixed lever route or one built from a checked
+	// name or id), credentials same-origin, never following a redirect.
+	core, err := chatUI.ReadFile("chatui/chatcore.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for re, want := range map[string]int{
+		`\bfetch\(`: 1,
+		`fetch\(path, \{ credentials: 'same-origin', redirect: 'manual'`:    1,
+		`createElement\(|createTextNode\(|setAttribute\(|dispatchEvent\(`:   0,
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`: 0,
+		`https?:|//[a-z]`: 0,
+	} {
+		if got := len(regexp.MustCompile(re).FindAll(core, -1)); got != want {
+			t.Errorf("chatcore.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
 		}
 	}
 	page, err := chatUI.ReadFile("chatui/chat.html")

@@ -81,6 +81,9 @@ import {
   fromName,
   AGENT_NAME,
   ROOM_ID,
+  api,
+  postJSON,
+  shown,
   hashRoom,
   hiddenNote,
   memberName,
@@ -126,9 +129,6 @@ import {
 const PAGE = 50; // messages per history request
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
 const RETRY_MS = 5000; // between attempts to start while the broker is away
-// No request may wait for ever: a network change can leave one unsettled.
-// Longer than the proxy's 30 s wait for the broker, so its answer comes first.
-const REQUEST_MS = 60000;
 // Per-tab storage (sessionStorage), every key "lever-chat-…". Drafts and
 // unsent records are kept by login and room, and all of them are cleared
 // when the tab's stored login is another (claimStorage): what one login
@@ -208,7 +208,14 @@ let listSeq = 0; // counts list requests
 let appliedSeq = 0; // the request whose answer the page shows
 let listing = false; // a list read is under way
 let listAgain = false; // something asked for one while it was
-let openWant = null; // {room} or {agent}: what lever:open-room named that the list did not hold yet
+// openWant: what lever:open-room named that the list did not hold yet,
+// {room} or {agent}, with when it was asked (at) and the list reads since
+// (reads). It lapses after OPEN_WANT_MS or OPEN_WANT_READS reads, and on a
+// close or a send: a room that turns up much later never takes the page
+// from what the person is doing.
+let openWant = null;
+const OPEN_WANT_MS = 60000;
+const OPEN_WANT_READS = 3;
 let current = ''; // the id of the open room ('' = none)
 let menuOpen = false; // the More menu of the chat's actions (a phone's top bar)
 // The open room: {id, room, agent, unsent, view, sent}; null for
@@ -252,41 +259,8 @@ let streamFailed = false;
 // completing: the handle completer while it shows: {at, items, index}.
 let completing = null;
 
-// api never throws: a network fault is status 0. A redirect is never
-// followed: a front that wants a new sign-in answers with one, which
-// followed would read as a 200.
-async function api(path, init, ms = REQUEST_MS) {
-  const limit = new AbortController();
-  const timer = setTimeout(() => limit.abort(), ms);
-  try {
-    const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
-    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
-      return { ok: false, status: 0, redirect: true, body: 'sign-in is needed again: reload the page' };
-    }
-    const raw = await res.text();
-    let body = raw;
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      // not JSON: keep the text
-    }
-    return { ok: res.ok, status: res.status, body };
-  } catch {
-    return { ok: false, status: 0, body: limit.signal.aborted ? 'no answer in time' : 'cannot reach the server' };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-const jsonPost = (body) => ({ method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-
 function setText(node, text) {
   node.textContent = text;
-}
-
-function shown(node, text) {
-  setText(node, text);
-  node.hidden = !text;
 }
 
 const showError = (text) => shown(el.error, text);
@@ -508,7 +482,7 @@ function render(toBottom) {
     meta.className = 'meta';
     // The sender, then the time: "Lever 08:52" for a system line too.
     const name = span('who', fromName(m, roster));
-    if (kind === 'agent' && m.from) name.setAttribute('data-agent', m.from);
+    if (kind === 'agent' && m.from) agentHook(name, m.from);
     meta.append(name);
     const at = when(m);
     if (at) meta.append(document.createTextNode(` ${at}`));
@@ -554,16 +528,29 @@ function span(className, text) {
   return s;
 }
 
+// agentHook marks node as naming agent (data-agent, a hook). An operator's
+// opens the agent's info (agentpanel.js), so it is a control a keyboard
+// reaches too: Enter or Space opens it (agentpanel.js listens).
+function agentHook(node, agent) {
+  node.setAttribute('data-agent', agent);
+  if (roster && roster.tier === 'operator') {
+    node.setAttribute('role', 'button');
+    node.setAttribute('tabindex', '0');
+  }
+}
+
 // memberChip is one member in a list: an agent with its state's dot (a
 // fixed word, prefixed, as its class: .error is the page's own), a person
 // by name.
-function memberChip(m) {
+function memberChip(m, control) {
   const s = span(`mchip ${m.kind}`, '');
   if (m.kind === 'agent') {
     const dot = span(`mdot st-${m.state}`, '');
     dot.setAttribute('aria-hidden', 'true');
     s.append(dot);
-    s.setAttribute('data-agent', m.name);
+    // A room row's chips sit in its button: not a control of their own.
+    if (control) agentHook(s, m.name);
+    else s.setAttribute('data-agent', m.name);
   }
   s.append(document.createTextNode(memberName(m, roster)));
   // The dot's state, for a screen reader.
@@ -614,7 +601,7 @@ function renderMembers() {
   setText(el.membersTitle, r ? `In ${roomTitle(r, roster)}` : '');
   el.members.replaceChildren(...(r ? r.members : []).map((m) => {
     const li = document.createElement('li');
-    li.append(memberChip(m));
+    li.append(memberChip(m, true));
     return li;
   }));
 }
@@ -670,7 +657,7 @@ async function markRead(c) {
   const newest = sortedMessages(messages).pop();
   if (!newest || lastMarked.get(c.id) === newest.id) return;
   lastMarked.set(c.id, newest.id);
-  const res = await api(`${roomPath(c.id)}/read`, jsonPost({ id: newest.id }));
+  const res = await postJSON(`${roomPath(c.id)}/read`, { id: newest.id });
   if (res.ok) {
     listSoon();
     return;
@@ -857,6 +844,9 @@ function applyLists(l) {
   const busy = thinking && agentRow(thinking.agent);
   if (busy) noteActivity(busy);
   syncWho();
+  // The agent list first: the other scripts read the room against it.
+  emitAgents();
+  if (openWant && (++openWant.reads > OPEN_WANT_READS || Date.now() - openWant.at > OPEN_WANT_MS)) openWant = null;
   if (current) {
     const r = roomById(current);
     if (!r) {
@@ -883,7 +873,6 @@ function applyLists(l) {
     openWant = null;
     openRoom(id);
   }
-  emitAgents();
 }
 
 // Every state goes unknown, so the composer of a room of two stays off until
@@ -1931,6 +1920,7 @@ function openAgentRoom(name) {
 
 
 function closeChat() {
+  openWant = null;
   cancelDictation();
   closeMenu(false);
   closeComplete();
@@ -2014,7 +2004,7 @@ function newKey() {
 // whole: the person confirmed "send to the whole room" after the server
 // refused a first name that is no member.
 function post(c, text, key, whole) {
-  return api(`${roomPath(c.id)}/messages`, jsonPost(whole ? { text, key, wholeRoom: true } : { text, key }));
+  return postJSON(`${roomPath(c.id)}/messages`, whole ? { text, key, wholeRoom: true } : { text, key });
 }
 
 // unclear: no answer, or a fault in between. The broker may have stored the
@@ -2069,6 +2059,7 @@ async function send() {
     return;
   }
   sending = true;
+  openWant = null;
   closeComplete();
   syncSend();
   showError('');
@@ -2443,15 +2434,15 @@ document.addEventListener('lever:open-room', (ev) => {
     if (id !== current) openRoom(id);
     return;
   }
-  openWant = w;
+  openWant = { ...w, at: Date.now(), reads: 0 };
   void reloadList();
 });
 document.addEventListener('lever:reload', () => {
   if (roster) void reloadList();
 });
 document.addEventListener('lever:room-request', () => {
-  emitRoom();
   emitAgents();
+  emitRoom();
 });
 
 el.form.addEventListener('submit', (ev) => {

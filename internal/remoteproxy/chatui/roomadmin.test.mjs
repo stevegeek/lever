@@ -3,7 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, tick } from './fakebrowser.mjs';
-import { candidatesOf, confirmOf, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
+import { ASK_GUARD_MS, HOLD_MS, candidatesOf, confirmOf, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
+
+// The page's clock, moved on by a test: a question's Confirm takes no click
+// in its first ASK_GUARD_MS.
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + skew;
+const wait = (ms) => {
+  skew += ms;
+};
 
 const UUID = '11111111-2222-4333-8444-555555555555';
 const rid = (n) => `${UUID}.r${n.toString(16).padStart(32, '0')}`;
@@ -97,6 +106,11 @@ async function click(b) {
   assert.equal(b.disabled, false, `${textOf(b)} is disabled`);
   b.dispatch('click');
   await tick(5);
+}
+// confirmLater presses a question's Confirm once it takes a click.
+async function confirmLater(d) {
+  wait(ASK_GUARD_MS);
+  await click(btn(d, 'Confirm'));
 }
 const posts = (env, path) => env.calls.filter((c) => c.method !== 'GET' && (!path || c.path === path || c.path.endsWith(path)));
 const errorLine = (d) => all(d, (n) => n.tag === 'p' && n.className === 'error')[0];
@@ -194,7 +208,7 @@ test('the contact confirm: the broker\'s question shown as text, resent only wit
   assert.equal(seen.length, 1);
   await click(btn(d, 'Make room'));
   assert.equal(seen[1].token, undefined);
-  await click(btn(d, 'Confirm'));
+  await confirmLater(d);
   assert.deepEqual(seen[2], { name: 'lab2', agents: [], people: ['alice@x'], token: 'T1' });
   assert.equal(seen.length, 3);
   assert.equal(dialogOf(env), null);
@@ -227,12 +241,12 @@ test('an expired token is asked again with a fresh one; a confirm with no usable
   await click(btn(d, 'Make room'));
   const again = all(d, (n) => n.className === 'dlghint' && /Asked again/.test(n.text))[0];
   assert.equal(again.hidden, true);
-  await click(btn(d, 'Confirm'));
+  await confirmLater(d);
   // T1 went stale: the broker asks again, and the page waits.
   assert.deepEqual(seen, [undefined, 'T1']);
   assert.equal(askNote(d).text, `${NOTE} again`);
   assert.equal(again.hidden, false);
-  await click(btn(d, 'Confirm'));
+  await confirmLater(d);
   assert.deepEqual(seen, [undefined, 'T1', 'T2']);
   assert.equal(dialogOf(env), null);
 
@@ -300,7 +314,7 @@ test('Add to room: members with Remove, who may be added, a confirm on the add',
   await click(btn(d, 'Add'));
   assert.deepEqual(adds[0], { body: { agent: 'w1' }, path: `/lever/api/rooms/${encodeURIComponent(PAGE)}/members` });
   assert.equal(askNote(d).text, NOTE);
-  await click(btn(d, 'Confirm'));
+  await confirmLater(d);
   assert.deepEqual(adds[1].body, { agent: 'w1', token: 'TA' });
   assert.deepEqual(rows(), ['boss | Remove', 'you | Leave', 'alice (contact) | Remove', 'w1 | Remove']);
   assert.equal(pick.children.length, 1);
@@ -317,12 +331,21 @@ test('remove takes no token; delete asks first and sends no body', async () => {
   let d = dialogOf(env);
   const removeAlice = all(d, (n) => n.tag === 'button' && n.attrs['aria-label'] === 'Remove alice (contact) from # lab')[0];
   await click(removeAlice);
+  // Asked first, naming who goes; Keep sends nothing.
+  assert.equal(posts(env, '/members/remove').length, 0);
+  assert.equal(all(d, (n) => n.tag === 'p' && n.text === 'Remove alice (contact) from # lab?').length, 1);
+  assert.equal(env.focused(), btn(d, 'Keep'));
+  await click(btn(d, 'Keep'));
+  assert.equal(env.focused(), removeAlice);
+  await click(removeAlice);
+  await click(btn(d, 'Remove alice (contact)'));
   const [rm] = posts(env, '/members/remove');
   assert.deepEqual(rm.body, { person: 'alice@x' });
   assert.equal(all(d, (n) => n.tag === 'li').length, 2);
   // A refused remove says so.
   h.s.remove = () => refuse(429, 'rate');
   await click(btn(d, 'Remove'));
+  await click(btn(d, 'Remove boss'));
   assert.equal(textOf(errorLine(d)), 'boss was not removed: at most 60 room changes an hour: try again later.');
 
   // Delete: a second step, then DELETE with no body and no content type.
@@ -440,11 +463,12 @@ test('a start that is refused, or too long, says so and starts nothing', async (
   const d = dialogOf(env);
   // A task is at most 96 KiB, and the whole body must fit the proxy's
   // 128 KiB, as JSON escapes the task.
-  for (const task of ['a'.repeat((96 << 10) + 1), '"'.repeat(70000)]) {
+  for (const [task, want] of [['a'.repeat((96 << 10) + 1), 'Not started: the task is too long (at most 96 KiB).'],
+    ['"'.repeat(70000), "Not started: the task is too long: as sent, escaped, it is over the request's 128 KiB cap."]]) {
     inputs(d, 'textarea')[0].value = task;
     await click(btn(d, 'Start'));
     assert.equal(posts(env).length, 0);
-    assert.equal(textOf(errorLine(d)), 'Not started: the task is too long (at most 96 KiB).');
+    assert.equal(textOf(errorLine(d)), want);
   }
   // A 96 KiB task is sent.
   inputs(d, 'textarea')[0].value = 'a'.repeat(96 << 10);
@@ -487,7 +511,7 @@ test('started from a page room, the agent may be added to it, through the confir
   assert.equal(askNote(d).text, NOTE);
   // The agent runs: Start is gone, so a second click cannot start another.
   assert.deepEqual(buttons(d).map(textOf).filter((t) => t === 'Start'), []);
-  await click(btn(d, 'Confirm'));
+  await confirmLater(d);
   assert.deepEqual(adds[1], { agent: 'w9', token: 'TS' });
   assert.equal(dialogOf(env), null);
   await env.runTimers();
@@ -527,4 +551,80 @@ test('the readers: rows that do not read are dropped, words map to sentences', (
   assert.equal(templatesOf({}), null);
   assert.equal(refusalText({ status: 409, body: { error: 'config-room' } }, ROOM_WORDS), 'this room is set in lever.yaml');
   assert.equal(refusalText({ status: 409, body: { error: 'toString' } }, ROOM_WORDS), 'toString (HTTP 409)');
+});
+
+// ---- review fixes --------------------------------------------------------
+
+test('a question focuses Cancel, and its Confirm takes no click in its first half second', async () => {
+  const h = hub();
+  const seen = [];
+  h.s.create = (body) => {
+    seen.push(body);
+    return body.token === 'T1' ? { status: 201, body: { id: NEW } } : confirm('T1');
+  };
+  const env = await start(h);
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  inputs(d, 'input').find((n) => n.type === 'text').value = 'lab2';
+  checks(d)[3].checked = true;
+  await click(btn(d, 'Make room'));
+  assert.equal(env.focused(), btn(d, 'Cancel'), 'the focus is on Cancel, not Confirm');
+  // A second click of a double click, or one meant for Make room: nothing.
+  await click(btn(d, 'Confirm'));
+  wait(ASK_GUARD_MS - 100);
+  await click(btn(d, 'Confirm'));
+  assert.equal(seen.length, 1);
+  assert.equal(askBox(d).hidden, false, 'the question stays');
+  wait(100);
+  await click(btn(d, 'Confirm'));
+  assert.deepEqual(seen[1], { name: 'lab2', agents: [], people: ['alice@x'], token: 'T1' });
+});
+
+test('the broker\'s question loses format and control characters, and keeps its lines', () => {
+  const c = confirmOf(confirm('T', 'alice\u202e will see\u200b it\u0007\nsecond line\u2066'));
+  assert.equal(c.note, 'alice will see it\nsecond line');
+});
+
+test('Leave asks first, naming the room', async () => {
+  const env = await start(hub(), PAGE);
+  await click(btn(env.els.roomslot, 'Add to room'));
+  const d = dialogOf(env);
+  await click(btn(d, 'Leave'));
+  assert.equal(posts(env, '/members/remove').length, 0);
+  assert.equal(all(d, (n) => n.tag === 'p' && n.text === 'Leave # lab? You are no longer one of its members.').length, 1);
+  assert.equal(env.focused(), btn(d, 'Stay'));
+  const leave = buttons(d).filter((b) => textOf(b) === 'Leave');
+  assert.equal(leave.length, 2, 'the row\'s Leave, and the question\'s');
+  await click(leave[1]);
+  assert.deepEqual(posts(env, '/members/remove').map((c) => c.body), [{ person: 'op@x' }]);
+});
+
+test('the members list is not drawn again while a pointer is down, nor just after', async () => {
+  const h = hub();
+  const env = await start(h, PAGE);
+  await click(btn(env.els.roomslot, 'Add to room'));
+  const d = dialogOf(env);
+  const rows = () => all(d, (n) => n.tag === 'li').length;
+  assert.equal(rows(), 3);
+  d.dispatch('pointerdown');
+  h.s.rooms = [two('boss', TWO), core, pageRoom({ members: [AG('boss'), ME] })];
+  await env.poll();
+  assert.equal(rows(), 3, 'held while the pointer is down');
+  wait(HOLD_MS * 2);
+  await env.runTimers(HOLD_MS);
+  assert.equal(rows(), 3, 'still down');
+  d.dispatch('pointerup');
+  await env.runTimers(HOLD_MS);
+  assert.equal(rows(), 3, 'and just after');
+  wait(HOLD_MS);
+  await env.runTimers(HOLD_MS);
+  assert.equal(rows(), 2, 'then drawn, with the newest members');
+  // A pointer that never came up holds it 10 s at most.
+  d.dispatch('pointerdown');
+  h.s.rooms = [two('boss', TWO), core, pageRoom({ members: [ME] })];
+  await env.poll();
+  assert.equal(rows(), 2);
+  wait(10000);
+  await env.runTimers(HOLD_MS);
+  assert.equal(rows(), 1);
 });

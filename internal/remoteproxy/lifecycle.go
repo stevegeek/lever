@@ -119,6 +119,9 @@ type AgentInfo struct {
 	Rooms          []string  `json:"rooms"`
 	Folder         string    `json:"folder,omitempty"`
 	FolderWritable bool      `json:"folderWritable,omitempty"`
+	// Queued counts the messages waiting for the agent in the broker's
+	// disk queue; the New conversation confirm names it.
+	Queued *int `json:"queued,omitempty"`
 	// Network is the instance's egress posture (open or closed).
 	Network string `json:"network,omitempty"`
 }

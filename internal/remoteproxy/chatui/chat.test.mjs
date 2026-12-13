@@ -125,7 +125,8 @@ test('network text is only ever text, and a link never leaves the origin', async
   const tags = new Set(['div', 'span', 'code', 'pre', 'li', 'button', '#text']);
   const walk = (n) => {
     assert.ok(tags.has(n.tag), n.tag);
-    for (const [k, v] of Object.entries(n.attrs)) assert.ok(((k === 'aria-hidden' || k === 'aria-current') && v === 'true') || (k === 'data-agent' && /^[a-z0-9-]+$/.test(v)), `${k}=${v}`);
+    for (const [k, v] of Object.entries(n.attrs)) assert.ok(((k === 'aria-hidden' || k === 'aria-current') && v === 'true') || (k === 'data-agent' && /^[a-z0-9-]+$/.test(v)) ||
+      (k === 'role' && v === 'button') || (k === 'tabindex' && v === '0'), `${k}=${v}`);
     for (const c of n.children) walk(c);
   };
   for (const list of ['list', 'rooms', 'others', 'members']) for (const n of env.els[list].children) walk(n);
@@ -3475,8 +3476,8 @@ test('R5: hooks: data-agent on senders and a room of two\'s title; lever:open-ro
   // name the viewer.
   const ev1 = env.roomEvents.length;
   env.document.dispatch('lever:room-request');
-  assert.deepEqual(env.roomEvents.slice(ev1).map((e) => e.type), ['lever:room', 'lever:agents']);
-  const [room, agents] = env.roomEvents.slice(ev1).map((e) => e.detail);
+  assert.deepEqual(env.roomEvents.slice(ev1).map((e) => e.type), ['lever:agents', 'lever:room'], 'the agents first: the room is read against them');
+  const [agents, room] = env.roomEvents.slice(ev1).map((e) => e.detail);
   assert.equal(room.canChange, true);
   assert.deepEqual([room.login, room.tier, agents.login, agents.tier], ['op@x', 'operator', 'op@x', 'operator']);
   assert.deepEqual(agents.agents.map((a) => a.name), ['boss', 'w1']);
@@ -3509,4 +3510,70 @@ test('R5: hooks: data-agent on senders and a room of two\'s title; lever:open-ro
   env.document.dispatch('lever:open-room', { detail: { agent: '../w1' } });
   await tick(5);
   assert.equal(lists(), lb);
+});
+
+test('a room lever:open-room named lapses: after 3 list reads, after 60 s, on a close and on a send', async () => {
+  const hub = hubWith({ rooms: withCore(defaultAgents) });
+  const env = await loadChat(hub);
+  const shown = () => env.els.room.attrs['data-agent'];
+  const reload = async () => {
+    env.document.dispatch('lever:reload');
+    await tick(10);
+  };
+  const late = (on) => {
+    const r = roster(on ? [BOSS(), A('w1'), A('w9')] : [BOSS(), A('w1')]);
+    hub.parts.agents = () => r;
+    hub.parts.rooms = () => roomsAnswer([...roomsFor(r), core()]);
+  };
+  // ask names w9 while the list the page holds has no room with it.
+  const ask = async () => {
+    late(false);
+    await reload();
+    env.document.dispatch('lever:open-room', { detail: { agent: 'w9' } });
+    await tick(10);
+  };
+  // Held for three reads: the third may still open it...
+  await ask();
+  await reload();
+  late(true);
+  await reload();
+  assert.equal(shown(), 'w9');
+  env.document.dispatch('lever:open-room', { detail: { agent: 'boss' } });
+  await tick(10);
+  assert.equal(shown(), 'boss');
+  // ...the fourth no longer.
+  await ask();
+  await reload();
+  await reload();
+  late(true);
+  await reload();
+  assert.equal(shown(), 'boss', 'lapsed after three reads');
+  // After 60 s.
+  await ask();
+  const real = Date.now;
+  Date.now = () => real() + 61000;
+  try {
+    late(true);
+    await reload();
+  } finally {
+    Date.now = real;
+  }
+  assert.equal(shown(), 'boss', 'lapsed after 60 s');
+  // A close drops it.
+  await ask();
+  env.els.back.dispatch('click');
+  await tick(5);
+  late(true);
+  await reload();
+  assert.equal(shown(), undefined, 'closed: nothing opens');
+  env.document.dispatch('lever:open-room', { detail: { agent: 'boss' } });
+  await tick(10);
+  // A send drops it.
+  await ask();
+  await type(env, 'hello');
+  env.els.composer.dispatch('submit');
+  await tick(10);
+  late(true);
+  await reload();
+  assert.equal(shown(), 'boss', 'a send: the person is busy here');
 });

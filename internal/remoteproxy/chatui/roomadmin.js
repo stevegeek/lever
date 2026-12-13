@@ -23,10 +23,8 @@
 // by room id or by the agent of a room of two) or to read the lists again
 // (lever:reload).
 
-import { ROOM_ID, errorText, oneLine, roomPath } from './chatcore.js';
+import { NAME, ROOM_ID, api, errorText, oneLine, postJSON as post, roomPath, shown, str } from './chatcore.js';
 
-const REQUEST_MS = 60000; // as chat.js: longer than the proxy's wait for the broker
-const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/; // a room, agent or template name
 const TOKEN = /^[\w.:-]{1,512}$/;
 const CONFIRM_MAX = 20000; // the broker's question, shown whole up to this (64 members' names fit)
 // A task is at most 96 KiB (plan 4.8, the broker's cap), and the proxy
@@ -36,6 +34,12 @@ const TASK_MAX = 96 << 10;
 const BODY_MAX = 128 << 10;
 const LABEL_MAX = 60; // the broker's cap, in characters
 const TIERS = new Set(['operator', 'contact']);
+// A question's Confirm takes no click this soon after it shows: a second
+// click meant for the button it replaced lands on nothing.
+export const ASK_GUARD_MS = 500;
+// The members list is not drawn again while a pointer is down in the
+// dialog, nor this soon after: a row never moves under a press.
+export const HOLD_MS = 400;
 
 // What each refusal word means, by route family. A word not listed falls
 // back to the server's own words (errorText).
@@ -71,8 +75,6 @@ export const SPAWN_WORDS = {
   unavailable: 'agents cannot be started now',
 };
 
-const str = (v) => (typeof v === 'string' ? v : '');
-
 export function refusalText(res, words) {
   const word = res && res.body && typeof res.body === 'object' ? str(res.body.error) : '';
   if (word && Object.hasOwn(words, word)) return words[word];
@@ -86,7 +88,9 @@ export function refusalText(res, words) {
 export function confirmOf(res) {
   const b = res && res.status === 409 && res.body && typeof res.body === 'object' ? res.body : null;
   if (!b || b.error !== 'confirm') return null;
-  const note = str(b.confirm);
+  // Its lines are kept; format characters (a direction override would
+  // reorder its words) and other control characters are not.
+  const note = str(b.confirm).replace(/[\p{Cf}]|[^\P{Cc}\n]/gu, '');
   const token = str(b.token);
   if (!note.trim() || note.length > CONFIRM_MAX || !TOKEN.test(token)) return null;
   return { note, token };
@@ -161,33 +165,6 @@ let roomDialog = null; // the open members dialog: {id, render}
 const isOperator = () => who.tier === 'operator';
 const isMe = (p) => !!p.login && !!who.login && p.login.toLowerCase() === who.login.toLowerCase();
 
-// api never throws: a network fault is status 0. A redirect is never
-// followed (a front that wants a new sign-in answers with one).
-async function api(path, init) {
-  const limit = new AbortController();
-  const timer = setTimeout(() => limit.abort(), REQUEST_MS);
-  try {
-    const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
-    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
-      return { ok: false, status: 0, body: 'sign-in is needed again: reload the page' };
-    }
-    const raw = await res.text();
-    let body = raw;
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      // not JSON: keep the text
-    }
-    return { ok: res.ok, status: res.status, body };
-  } catch {
-    return { ok: false, status: 0, body: limit.signal.aborted ? 'no answer in time' : 'cannot reach the server' };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-const post = (path, body) => api(path, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-
 function make(tag, className, text) {
   const n = document.createElement(tag);
   if (className) n.className = className;
@@ -200,11 +177,6 @@ function button(text, className, onClick) {
   b.type = 'button';
   b.addEventListener('click', onClick);
   return b;
-}
-
-function shown(node, text) {
-  node.textContent = text;
-  node.hidden = !text;
 }
 
 // askOpen asks chat.js to open a room ({room} or {agent}), or with neither
@@ -259,6 +231,7 @@ function dialog(title, opener) {
   // pending is the one request a confirm may send again: its path, body
   // and the token the broker gave for it.
   let pending = null;
+  let askedAt = 0; // when the question showed
   const view = {
     d,
     form,
@@ -279,7 +252,10 @@ function dialog(title, opener) {
       for (const b of row.children) b.disabled = true;
       askYes.disabled = false;
       askNo.disabled = false;
-      askYes.focus();
+      // The focus goes to Cancel: an Enter or a click meant for what was
+      // there before does not confirm.
+      askNo.focus();
+      askedAt = Date.now();
       view.resend = send;
     },
     dropConfirm() {
@@ -291,7 +267,7 @@ function dialog(title, opener) {
   };
   askYes.addEventListener('click', () => {
     const p = pending;
-    if (!p || view.busy) return;
+    if (!p || view.busy || Date.now() - askedAt < ASK_GUARD_MS) return;
     view.dropConfirm();
     void view.resend(p);
   });
@@ -449,15 +425,46 @@ async function members(opener) {
   const sureRow = make('div', 'dlgrow');
   sureRow.append(sureYes, sureNo);
   sure.append(sureText, sureRow);
-  v.body.append(make('h3', '', 'Members'), ul, addRow, none, sure);
+  // Remove and Leave ask first too, naming who goes.
+  const out = make('div', 'dlgask');
+  out.hidden = true;
+  const outText = make('p', 'dlgnote', '');
+  let outParty = null; // {party, text, me, key}: the member the question is about
+  const outYes = button('Remove', 'danger', () => {
+    const o = outParty;
+    if (o) void remove(o.party, o.text);
+  });
+  const outNo = button('Keep', '', () => dropOut(true));
+  const outRow = make('div', 'dlgrow');
+  outRow.append(outYes, outNo);
+  out.append(outText, outRow);
+  const dropOut = (refocus) => {
+    const o = outParty;
+    outParty = null;
+    out.hidden = true;
+    const b = o && removeBtns.find((x) => parties.get(x) === o.key);
+    if (refocus && b) b.focus();
+  };
+  const askOut = (party, text, me, key) => {
+    sure.hidden = true;
+    v.error('');
+    outParty = { party, text, me, key };
+    outText.textContent = me ? `Leave # ${r.name}? You are no longer one of its members.` : `Remove ${text} from # ${r.name}?`;
+    outYes.textContent = me ? 'Leave' : `Remove ${text}`;
+    outNo.textContent = me ? 'Stay' : 'Keep';
+    out.hidden = false;
+    outNo.focus();
+  };
+  v.body.append(make('h3', '', 'Members'), ul, out, addRow, none, sure);
   const delBtn = button('Delete room', 'danger', () => {
+    dropOut(false);
     sure.hidden = false;
     sureNo.focus();
   });
   v.row.append(button('Close', '', v.close), delBtn);
   let cands = null;
   const removeBtns = [];
-  v.extra = () => [addBtn, sureYes, sureNo, delBtn, ...removeBtns];
+  v.extra = () => [addBtn, sureYes, sureNo, outYes, outNo, delBtn, ...removeBtns];
   const parties = new WeakMap(); // a Remove button's member
   const render = () => {
     // What the operator chose, and where the focus was, survive a redraw.
@@ -471,10 +478,11 @@ async function members(opener) {
       li.append(make('span', 'dlgname', text));
       const party = m.kind === 'agent' ? { agent: m.name } : { person: m.login };
       if (m.kind === 'agent' || m.login) {
-        const b = button(isMe(m) ? 'Leave' : 'Remove', '', () => void remove(party, text));
+        const key = m.kind === 'agent' ? `agent:${m.name}` : `person:${m.login}`;
+        const b = button(isMe(m) ? 'Leave' : 'Remove', '', () => askOut(party, text, isMe(m), key));
         b.setAttribute('aria-label', isMe(m) ? `Leave # ${r.name}` : `Remove ${text} from # ${r.name}`);
         b.disabled = v.busy;
-        parties.set(b, m.kind === 'agent' ? `agent:${m.name}` : `person:${m.login}`);
+        parties.set(b, key);
         removeBtns.push(b);
         li.append(b);
       }
@@ -494,13 +502,43 @@ async function members(opener) {
     addRow.hidden = !opts.length;
     shown(none, cands && !opts.length ? 'Everyone who may be added is in this room.' : '');
   };
-  // A room change elsewhere shows here, unless a request is under way.
-  roomDialog = { id: r.id, update: (m) => {
-    const next = membersOf(m);
+  // A room change elsewhere shows here, unless a request is under way. It
+  // waits while a pointer is down in the dialog and for HOLD_MS after, so a
+  // row never moves under a press; the newest waits, and is drawn then.
+  let pointerDown = false;
+  let pointerAt = 0;
+  let waiting = null; // the members a redraw waits to show
+  let later = 0;
+  v.d.addEventListener('pointerdown', () => {
+    pointerDown = true;
+    pointerAt = Date.now();
+  });
+  for (const t of ['pointerup', 'pointercancel']) {
+    v.d.addEventListener(t, () => {
+      pointerDown = false;
+      pointerAt = Date.now();
+    });
+  }
+  // A pointer let go outside the page sends no pointerup here: a press is
+  // held for 10 s at most.
+  const holding = () => Date.now() - pointerAt < (pointerDown ? 10000 : HOLD_MS);
+  const redraw = () => {
+    later = 0;
+    if (!waiting || !v.d.open) return;
+    if (holding()) {
+      later = setTimeout(redraw, HOLD_MS);
+      return;
+    }
+    const next = waiting;
+    waiting = null;
     if (!v.busy && JSON.stringify(next) !== JSON.stringify(list)) {
       list = next;
       render();
     }
+  };
+  roomDialog = { id: r.id, update: (m) => {
+    waiting = membersOf(m);
+    if (!later) redraw();
   }, close: v.close };
   v.d.addEventListener('close', () => {
     if (roomDialog && roomDialog.id === r.id) roomDialog = null;
@@ -520,6 +558,7 @@ async function members(opener) {
   // A remove takes no token: it gives nobody reach.
   const remove = async (party, text) => {
     if (v.busy) return;
+    dropOut(false);
     v.dropConfirm();
     setBusy(v, true);
     for (const b of removeBtns) b.disabled = true;
@@ -621,8 +660,14 @@ async function startAgent(opener) {
     if (label.value.trim()) body.label = label.value.trim();
     if (t.sizes.length && mem.value) body.memory = mem.value;
     const enc = new TextEncoder();
-    if (enc.encode(text).length > TASK_MAX || enc.encode(JSON.stringify(body)).length > BODY_MAX) {
+    if (enc.encode(text).length > TASK_MAX) {
       v.error(`Not started: ${SPAWN_WORDS['task-too-long']} (at most 96 KiB).`);
+      return;
+    }
+    // Within 96 KiB, a task of quotes, backslashes or control characters can
+    // still pass the request's cap once JSON escapes it.
+    if (enc.encode(JSON.stringify(body)).length > BODY_MAX) {
+      v.error(`Not started: ${SPAWN_WORDS['task-too-long']}: as sent, escaped, it is over the request's 128 KiB cap.`);
       return;
     }
     setBusy(v, true);

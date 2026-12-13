@@ -4,6 +4,9 @@ import { load, sseStream, tick } from './fakebrowser.mjs';
 import {
   DASH,
   LIVE_BUFFER_MAX,
+  LIVE_SHORT_MS,
+  POLL_DEADLINE_MS,
+  queuedText,
   agentPath,
   ago,
   confirmText,
@@ -155,7 +158,7 @@ const INFO = {
 
 test('infoRows: the facts, as text, each absent one a dash', () => {
   const rows = Object.fromEntries(infoRows(INFO, NOW));
-  assert.deepEqual(Object.keys(rows), ['State', 'Doing', 'Model', 'Context used', 'Tokens today', 'Up for', 'Template', 'Started by', 'Rooms', 'Folder', 'Network']);
+  assert.deepEqual(Object.keys(rows), ['State', 'Doing', 'Model', 'Context used', 'Tokens today', 'Up for', 'Template', 'Rooms', 'Folder', 'Network'], 'who started it is in the head line only');
   assert.match(rows.State, /^running · working since \d\d:\d\d\b/);
   assert.equal(rows.Doing, 'running the chaos test');
   assert.equal(rows.Model, 'claude-opus-4-1');
@@ -163,12 +166,11 @@ test('infoRows: the facts, as text, each absent one a dash', () => {
   assert.equal(rows['Tokens today'], '1,234,567');
   assert.equal(rows['Up for'], '1 h 02 min, no restarts');
   assert.equal(rows.Template, 'ci');
-  assert.equal(rows['Started by'], 'manager');
   assert.equal(rows.Rooms, '# core, # ops');
   assert.equal(rows.Folder, 'lever (read-write)');
   assert.equal(rows.Network, 'closed, allow-list only');
   const bare = Object.fromEntries(infoRows({ name: 'w', role: 'worker', state: 'suspended', rooms: [], contextTokens: 5, folder: 'x' }, NOW));
-  for (const k of ['Doing', 'Model', 'Context used', 'Tokens today', 'Up for', 'Template', 'Started by', 'Rooms', 'Network']) assert.equal(bare[k], DASH, k);
+  for (const k of ['Doing', 'Model', 'Context used', 'Tokens today', 'Up for', 'Template', 'Rooms', 'Network']) assert.equal(bare[k], DASH, k);
   assert.equal(bare.State, 'suspended');
   assert.equal(bare.Folder, 'x (read-only)');
   assert.equal(Object.fromEntries(infoRows({ restarts: 2 }, NOW))['Up for'], `${DASH}, 2 restarts`);
@@ -447,7 +449,7 @@ test('the info modal opens from a member, a message and the room header, and sho
   assert.equal(env.els.infoname.textContent, 'boss');
   assert.equal(env.focused(), env.els.infoclose);
   const facts = env.els.infofacts.children.map((n) => n.textContent);
-  assert.equal(facts.length, 22);
+  assert.equal(facts.length, 20);
   assert.deepEqual(facts.slice(6, 10), ['Context used', '45% (90,000 of 200,000 tokens)', 'Tokens today', '1,234,567']);
   assert.match(env.els.infosub.textContent, /^spawned agent · started by manager at/);
   assert.equal(env.els.infoterm.attrs.href, '/lever/terminal/boss');
@@ -588,15 +590,37 @@ test('the manager\'s buttons: suspend asks with the way back; a start on a suspe
   assert.equal(env.els.livemsg.textContent, 'boss is starting.');
 });
 
-test('a run whose status is never known ends with a note after the wait', async () => {
-  const hub = hubWith({ status: () => ({ status: 200, body: { state: 'running' } }) });
+test('a run whose status is never known ends with a note at the deadline; a 429 keeps waiting, longer', async () => {
+  let answer = { status: 429, body: { error: 'rate-limited' } };
+  const hub = hubWith({ status: () => answer });
   const env = await open(hub, { store: { 'lever-chat-open': ROOM.w1 } });
-  await click(env.els['live-restart']);
-  for (let i = 0; i < 299; i++) await env.runTimers(3000);
-  assert.equal(env.els.livemsg.textContent, 'restarting w1…');
-  await env.runTimers(3000);
-  assert.match(env.els.livemsg.textContent, /lost track of the change to w1/);
-  assert.equal(env.els['live-restart'].disabled, false);
+  const reads = () => env.calls.filter((c) => c.path === '/lever/api/agents/w1/status').length;
+  const real = Date.now;
+  let skew = 0;
+  Date.now = () => real() + skew;
+  try {
+    await click(env.els['live-restart']);
+    await env.runTimers(3000);
+    assert.equal(reads(), 1);
+    // A 429 is not an end: the next read waits twice as long.
+    await env.runTimers(3000);
+    assert.equal(reads(), 1);
+    await env.runTimers(6000);
+    assert.equal(reads(), 2);
+    answer = { status: 200, body: { state: 'running' } };
+    await env.runTimers(12000);
+    assert.equal(reads(), 3);
+    await env.runTimers(3000);
+    assert.equal(reads(), 4, 'an answer brings the wait back to 3 s');
+    assert.equal(env.els.livemsg.textContent, 'restarting w1…');
+    // However many reads, the wait ends at the deadline.
+    skew = POLL_DEADLINE_MS + 1000;
+    await env.runTimers(3000);
+    assert.match(env.els.livemsg.textContent, /lost track of the change to w1/);
+    assert.equal(env.els['live-restart'].disabled, false);
+  } finally {
+    Date.now = real;
+  }
 });
 
 test('a configured room: the panel shows a running agent of it, and its header lists its agents', async () => {
@@ -664,4 +688,160 @@ test('after gone, a list that still says running a while later is a new run', as
     Date.now = real;
   }
   assert.equal(liveCalls(env).length, 2);
+});
+
+// ---- review fixes --------------------------------------------------------
+
+test('sseParser: a long line in many small chunks, and a CRLF split across them, read as one', () => {
+  const got = [];
+  const p = sseParser((type, data) => got.push([type, data]));
+  const text = 'x'.repeat(5000);
+  p.push('event: pane\r');
+  p.push('\ndata: ');
+  for (let i = 0; i < text.length; i += 7) assert.equal(p.push(text.slice(i, i + 7)), true);
+  p.push('\r');
+  p.push('\n\r\n');
+  p.push('data: b\n\n');
+  assert.deepEqual(got, [['pane', text], ['message', 'b']]);
+});
+
+test('confirmText names the waiting messages of a new conversation, only when there are some', () => {
+  assert.equal(queuedText(3), ' 3 waiting messages will be delivered to the new conversation.');
+  assert.equal(queuedText(1), ' 1 waiting message will be delivered to the new conversation.');
+  for (const q of [0, undefined, -1, 1.5, '3']) assert.equal(queuedText(q), '');
+  assert.equal(confirmText('new-conversation', W('running'), 3),
+    'Start a new conversation for ci-fixer? The current one is saved on the host first. 3 waiting messages will be delivered to the new conversation.');
+  assert.equal(confirmText('new-conversation', W('running'), 0), 'Start a new conversation for ci-fixer? The current one is saved on the host first.');
+  assert.match(confirmText('new-conversation', M('running', { activity: 'working' }), 2), /2 waiting messages will be delivered to the new conversation\. boss is working now/);
+});
+
+test('refusalText: not-a-worker, revoked and bad-session have fixed sentences', () => {
+  const w = W('running');
+  assert.equal(refusalText('start', w, 403, { error: 'refused', reason: 'not-a-worker' }), 'ci-fixer is not an agent lever can change from here; nothing was changed.');
+  assert.match(refusalText('start', w, 403, { error: 'refused', reason: 'revoked' }), /^ci-fixer's identity is revoked, so lever will not change it; nothing was changed\./);
+  assert.equal(refusalText('new-conversation', w, 400, { error: 'refused', reason: 'bad-session' }), "lever could not name ci-fixer's new conversation; nothing was changed. Try again.");
+});
+
+test('New conversation reads the info (kept 5 s) and says how many messages wait', async () => {
+  let queued = 2;
+  const hub = hubWith({ info: (name) => ({ status: 200, body: { ...INFO, name, queued } }), verb: () => ({ status: 200, body: { state: 'ok' } }) });
+  const env = await open(hub, { store: { 'lever-chat-open': ROOM.w1 } });
+  const infos = () => env.count('GET', '/lever/api/agents/w1/info');
+  env.confirmAnswers.push(false);
+  await click(env.els['live-new-conversation']);
+  assert.equal(infos(), 1);
+  assert.match(env.confirms[0], / 2 waiting messages will be delivered to the new conversation\.$/);
+  assert.deepEqual(verbCalls(env), [], 'declined: nothing sent');
+  // Read again within 5 s: the kept answer.
+  queued = 0;
+  env.confirmAnswers.push(false);
+  await click(env.els['live-new-conversation']);
+  assert.equal(infos(), 1);
+  assert.match(env.confirms[1], /2 waiting messages/);
+  // Later, a new read; none waiting: not named.
+  const real = Date.now;
+  Date.now = () => real() + 6000;
+  try {
+    await click(env.els['live-new-conversation']);
+  } finally {
+    Date.now = real;
+  }
+  assert.equal(infos(), 2);
+  assert.equal(env.confirms[2], 'Start a new conversation for w1? The current one is saved on the host first.');
+  assert.equal(verbCalls(env).length, 1);
+  // An info that cannot be read leaves the count out, and the verb is still asked.
+  hub.parts.info = () => ({ status: 503, body: { error: 'unavailable' } });
+  const e2 = await open(hub, { store: { 'lever-chat-open': ROOM.w1 } });
+  e2.confirmAnswers.push(false);
+  await click(e2.els['live-new-conversation']);
+  assert.equal(e2.confirms[0], 'Start a new conversation for w1? The current one is saved on the host first.');
+});
+
+test('a list read keeps the header chips, and the focus on one; the dots follow the states', async () => {
+  let state = 'running';
+  const hub = hubWith({ agents: () => roster([BOSS({ state }), A('w1')], { newConversation: true }) });
+  const env = await open(hub);
+  const chip = env.els.roomslot.children[0].children[0];
+  chip.focus();
+  assert.equal(chip.children[0].className, 'mdot st-running');
+  state = 'suspended';
+  await env.poll();
+  assert.equal(env.els.roomslot.children[0].children[0], chip, 'not built again');
+  assert.equal(chip.children[0].className, 'mdot st-suspended');
+  assert.equal(env.focused(), chip);
+});
+
+test('closing the info goes back to Details when its opener is gone', async () => {
+  const hub = hubWith();
+  const env = await open(hub);
+  const chip = env.els.members.children[0].children[0];
+  env.document.dispatch('click', { target: chip });
+  await tick(5);
+  assert.equal(env.els.agentinfo.open, true);
+  // A list read draws the member list again: the chip that opened it is gone.
+  await env.poll();
+  assert.equal(chip.isConnected, false);
+  await click(env.els.infoclose);
+  assert.equal(env.focused(), env.els.liveabout);
+});
+
+test('member chips and senders are keyboard controls for an operator: Enter or Space opens the info', async () => {
+  const hub = hubWith({ history: () => ({ status: 200, body: { messages: [{ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'boss', text: 'hi', time: new Date().toISOString() }] } }) });
+  const env = await open(hub);
+  const chip = env.els.members.children[0].children[0];
+  const who = env.els.list.children[0].children[0].children[0];
+  for (const n of [chip, who]) assert.deepEqual([n.attrs.role, n.attrs.tabindex], ['button', '0']);
+  let prevented = 0;
+  env.document.dispatch('keydown', { target: chip, key: 'Enter', preventDefault: () => prevented++ });
+  await tick(5);
+  assert.equal(env.els.agentinfo.open, true);
+  assert.equal(prevented, 1);
+  env.els.agentinfo.close();
+  await tick(5);
+  env.document.dispatch('keydown', { target: who, key: ' ', preventDefault: () => prevented++ });
+  await tick(5);
+  assert.equal(env.els.agentinfo.open, true);
+  assert.equal(prevented, 2);
+  env.els.agentinfo.close();
+  await tick(5);
+  env.document.dispatch('keydown', { target: who, key: 'a', preventDefault: () => prevented++ });
+  await tick(5);
+  assert.equal(env.els.agentinfo.open, false);
+  // A contact's are plain names.
+  const c = await open(hubWith({ agents: () => roster([BOSS(), A('w1')], { tier: 'contact', handle: 'c', login: 'c@x' }) }));
+  const m = c.els.members.children[0].children[0];
+  assert.equal(m.attrs['data-agent'], 'boss');
+  assert.deepEqual([m.attrs.role, m.attrs.tabindex], [undefined, undefined]);
+});
+
+test('a stream that ends soon after it opened backs off growing, frames or not; one that lasted reconnects in 5 s', async () => {
+  const hub = hubWith();
+  const env = await open(hub);
+  const real = Date.now;
+  let skew = 0;
+  Date.now = () => real() + skew;
+  try {
+    for (const [i, wait] of [[0, 5000], [1, 10000], [2, 20000]]) {
+      hub.streams[i].push(pane('a'));
+      await tick(5);
+      hub.streams[i].end();
+      await tick(5);
+      await env.runTimers(wait - 1);
+      assert.equal(liveCalls(env).length, i + 1, `not before ${wait} ms`);
+      await env.runTimers(wait);
+      assert.equal(liveCalls(env).length, i + 2);
+    }
+    // One that lasts 30 s: back to the server's retry time.
+    hub.streams[3].push(pane('a'));
+    await tick(5);
+    skew = LIVE_SHORT_MS + 1000;
+    hub.streams[3].push(pane('b'));
+    await tick(5);
+    hub.streams[3].end();
+    await tick(5);
+    await env.runTimers(5000);
+    assert.equal(liveCalls(env).length, 5);
+  } finally {
+    Date.now = real;
+  }
 });

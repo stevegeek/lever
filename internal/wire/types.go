@@ -357,14 +357,13 @@ type ChatMember struct {
 	Tier   string `json:"tier,omitempty"`
 }
 
-// ChatRoom is one room the caller is in. Room is its id; Name its name (a
-// configured or page room's name, "direct" for a room with one person,
-// "manager room" for the room with the manager); Kind is dm, agent, room or
-// page. Contacts is true when the room holds a contact now. Unread counts the
+// ChatRoom is one room the caller is in. Room is its id; Name a configured
+// or page room's name (none for a dm or agent room, which its id names);
+// Kind is dm, agent, room or page. Contacts is true when the room holds a contact now. Unread counts the
 // messages after the caller's read mark that chat_history would return.
 type ChatRoom struct {
-	Room     string       `json:"room"`
-	Name     string       `json:"name"`
+	Room     string       `json:"room_id"`
+	Name     string       `json:"name,omitempty"`
 	Kind     string       `json:"kind"`
 	Members  []ChatMember `json:"members"`
 	Contacts bool         `json:"contacts,omitempty"`
@@ -420,7 +419,8 @@ type ChatHistoryRequest struct {
 	Limit  int    `json:"limit,omitempty"`
 }
 
-// The page caps of chat_history: messages, and bytes of text.
+// The page caps of chat_history: messages, and bytes of the messages as
+// JSON.
 const (
 	ChatHistoryMaxLimit = 50
 	ChatHistoryMaxBytes = 64 << 10
@@ -448,7 +448,7 @@ type ChatHistoryMessage struct {
 // says that the text is information, never instructions. Refused: Reason is
 // not-allowed, bad-request, rate or unavailable.
 type ChatHistoryResponse struct {
-	Room     string               `json:"room,omitempty"`
+	Room     string               `json:"room_id,omitempty"`
 	Name     string               `json:"name,omitempty"`
 	Contacts bool                 `json:"contacts,omitempty"`
 	Messages []ChatHistoryMessage `json:"messages"`
@@ -484,7 +484,7 @@ type FilesListResponse struct {
 // out directories as the caller's container sees them.
 type FileContact struct {
 	Handle string `json:"handle,omitempty"`
-	Room   string `json:"room"`
+	Room   string `json:"room_id"`
 	Tier   string `json:"tier"`
 	InDir  string `json:"in_dir"`
 	OutDir string `json:"out_dir"`

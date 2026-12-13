@@ -12,6 +12,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -30,7 +31,7 @@ const (
 	chatReadsPerHour = 120
 
 	// historyPagesPerCall bounds the server pages one chat_history call
-	// reads while it finds nothing the caller may read.
+	// reads to fill one page past rows the caller may not read.
 	historyPagesPerCall = 4
 
 	// roomNotYoursNote is the one note for a room the caller cannot use: an
@@ -95,15 +96,34 @@ func (b *Broker) readBound(slug, room string) time.Time {
 }
 
 // agentReadable is whether an agent may read m under bound: not an
-// imported row, and signed after bound.
-func agentReadable(m msgstore.Message, bound time.Time) bool {
-	return !m.Imported && m.Time.After(bound)
+// imported row, signed after bound, and not a contact's post when fenced.
+func agentReadable(m msgstore.Message, bound time.Time, fenced bool) bool {
+	return !m.Imported && m.Time.After(bound) && !(fenced && m.Tier == rooms.TierContact)
+}
+
+// contactFenced is whether slug may not read a contact's posts: the
+// contact rule of delivery (contactSession) holds for reading too, so an
+// agent whose session is not fresh, or a broker with no session check,
+// reads no contact's text.
+func (b *Broker) contactFenced(slug string) bool {
+	return b.contactSession == nil || b.contactSession(slug) != nil
+}
+
+// agentRoomName is a room's name as the agent tools show it: a configured
+// or page room's name. A dm or agent room has none: its id names it.
+func agentRoomName(key string) string {
+	switch roomKind(key) {
+	case "room", "page":
+		return roomName(key)
+	}
+	return ""
 }
 
 // agentMessage is m (local form, from acceptMessage) as chat_history shows
-// it: agents by name, people by handle.
+// it: agents by name, people by handle, and text that looks like a lever
+// marker quoted, as in a delivered body.
 func (b *Broker) agentMessage(m msgstore.Message) wire.ChatHistoryMessage {
-	v := wire.ChatHistoryMessage{ID: m.ID, Tier: m.Tier, Text: m.Text, Time: m.Time.UTC().Format(time.RFC3339Nano)}
+	v := wire.ChatHistoryMessage{ID: m.ID, Tier: m.Tier, Text: neutraliseMarkers(m.Text), Time: m.Time.UTC().Format(time.RFC3339Nano)}
 	switch p, ok := parseLocal(m.From); {
 	case !ok:
 		v.Kind = partySystem
@@ -171,7 +191,7 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, k := range keys {
-		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: roomName(k), Kind: roomKind(k),
+		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: agentRoomName(k), Kind: roomKind(k),
 			Members: b.agentMembers(k), Contacts: b.rooms.HoldsContact(k), Unread: unread[k]})
 	}
 	b.audit("chat", caller, "allow", "chat_rooms", "count", len(out.Rooms))
@@ -179,37 +199,50 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentUnread is p's unread count in each room of keys: the messages after
-// its read mark, by others, that chat_history would return to it, counted
-// in the room's newest page. The read mark is the server's record and
-// decides nothing but this count.
+// its read mark, by others, that chat_history would return to it. A room
+// the server counts nothing unread in is not read; otherwise its newest
+// min(unread+1, chatserver.MaxPage) messages are, enough to reach the mark
+// unless the caller's own or imported rows sit between (then the count is
+// of that page only). A room the caller may not read counts 0. The read
+// mark is the server's record and decides nothing but this count.
 func (b *Broker) agentUnread(ctx context.Context, p rooms.Party, keys []string) (map[string]int, error) {
-	marks := map[string]string{}
+	sums := map[string]chatclient.Summary{}
 	for i := 0; i < len(keys); i += chatserver.MaxSummaryRooms {
 		var roomIDs []string
 		for _, k := range keys[i:min(i+chatserver.MaxSummaryRooms, len(keys))] {
 			roomIDs = append(roomIDs, b.roomID(k))
 		}
-		sums, err := b.chat.Summary(ctx, b.fullParty(p), roomIDs)
+		got, err := b.chat.Summary(ctx, b.fullParty(p), roomIDs)
 		if err != nil {
 			return nil, err
 		}
-		for id, s := range sums {
-			marks[id] = s.Read
+		for id, s := range got {
+			sums[id] = s
 		}
 	}
 	out := map[string]int{}
+	fenced := b.contactFenced(p.Name)
 	for _, k := range keys {
-		msgs, _, err := b.readRoom(ctx, p, k, 0, chatserver.MaxPage)
+		sum := sums[b.roomID(k)]
+		if sum.Unread <= 0 {
+			out[k] = 0
+			continue
+		}
+		msgs, _, err := b.readRoom(ctx, p, k, 0, min(sum.Unread+1, chatserver.MaxPage))
+		if errors.Is(err, errNotAllowed) {
+			out[k] = 0
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		bound, read, n := b.readBound(p.Name, k), marks[b.roomID(k)], 0
+		bound, n := b.readBound(p.Name, k), 0
 		for i := len(msgs) - 1; i >= 0; i-- {
 			m := msgs[i]
-			if m.ID == read {
+			if m.ID == sum.Read {
 				break
 			}
-			if m.From != p.String() && agentReadable(m, bound) {
+			if m.From != p.String() && agentReadable(m, bound, fenced) {
 				n++
 			}
 		}
@@ -220,8 +253,9 @@ func (b *Broker) agentUnread(ctx context.Context, p rooms.Party, keys []string) 
 
 // handleChatHistory answers a page of one of the caller's rooms, newest
 // first: at most wire.ChatHistoryMaxLimit messages and
-// wire.ChatHistoryMaxBytes of text, within the caller's bounds. A read of
-// the newest page moves the caller's read mark. Every answer is HTTP 200.
+// wire.ChatHistoryMaxBytes of messages as JSON, within the caller's bounds.
+// A read of the newest page that reaches the caller's read mark (or the
+// oldest message it may read) moves the mark. Every answer is HTTP 200.
 func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 	caller, ok := b.requireLiveAgent(w, r, "chat", "")
 	if !ok {
@@ -261,15 +295,28 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := b.roomID(room)
-	ans.Room, ans.Name, ans.Contacts = id, roomName(room), b.rooms.HoldsContact(room)
-	// A text is at most msgstore.MaxText characters of up to 4 bytes, under
-	// the byte cap, so the first message always fits. Rows the agent may not
-	// read (imported ones) are skipped; up to historyPagesPerCall server
-	// pages are read so that such rows do not answer empty pages.
-	bound, size := b.readBound(p.Name, room), 0
-	before, more, cursor := req.Before, false, uint64(0)
+	// The read mark before this read: a read of the newest page moves it
+	// only when the page reached it (or nothing older is left), so a short
+	// page does not mark unread what it never showed.
+	mark, markable := "", false
+	if req.Before == 0 {
+		if sums, err := b.chat.Summary(r.Context(), b.fullParty(p), []string{id}); err == nil {
+			mark, markable = sums[id].Read, true
+		}
+	}
+	// A message is counted by its JSON size, under the byte cap. A text is
+	// at most msgstore.MaxText characters, and the first message is always
+	// taken. Rows the agent may not read (imported ones, and a contact's
+	// when fenced) are skipped; up to historyPagesPerCall server pages are
+	// read to fill the page, so that such rows do not answer short or empty
+	// pages.
+	bound, size, fenced := b.readBound(p.Name, room), 0, b.contactFenced(p.Name)
+	before, more, cursor, reached := req.Before, false, uint64(0), false
+	// Each server page holds one message past limit: it says truly whether
+	// more follow, and a page that holds exactly the unread messages still
+	// reaches the read mark.
 	for range historyPagesPerCall {
-		pg, err := b.readRoomPage(r.Context(), p, room, before, limit)
+		pg, err := b.readRoomPage(r.Context(), p, room, before, limit+1)
 		if errors.Is(err, errNotAllowed) {
 			refuse(refuseNotAllowed, roomNotYoursNote, "not allowed")
 			return
@@ -285,33 +332,44 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		last, full := uint64(0), false
 		for i := len(pg.msgs) - 1; i >= 0; i-- {
 			m := pg.msgs[i]
+			if markable && m.ID == mark {
+				reached = true
+			}
+			// Signed times rise with sequence numbers: a broker signs a
+			// post just before the server numbers it, and imported rows,
+			// the only old times, are numbered before any post. So the
+			// first message at or before the bound ends the read.
 			if !m.Time.After(bound) {
-				more = false // everything older is older still
+				more = false
 				break
 			}
-			if m.Imported {
+			if !agentReadable(m, bound, fenced) {
 				continue
 			}
-			if len(ans.Messages) == limit || len(ans.Messages) > 0 && size+len(m.Text) > wire.ChatHistoryMaxBytes {
+			v := b.agentMessage(m)
+			raw, _ := json.Marshal(v)
+			if len(ans.Messages) == limit || len(ans.Messages) > 0 && size+len(raw) > wire.ChatHistoryMaxBytes {
 				full = true
 				break
 			}
-			ans.Messages = append(ans.Messages, b.agentMessage(m))
-			size, last = size+len(m.Text), m.Seq
+			ans.Messages = append(ans.Messages, v)
+			size, last = size+len(raw), m.Seq
 		}
 		if full {
 			more, cursor = last != 0, last
 			break
 		}
-		if !more || len(ans.Messages) > 0 {
+		if !more {
 			break
 		}
 		before = cursor
 	}
+	// Room facts only once the room was read: a refusal says nothing of it.
+	ans.Room, ans.Name, ans.Contacts = id, agentRoomName(room), b.rooms.HoldsContact(room)
 	if more && cursor != 0 {
 		ans.More, ans.Before = true, cursor
 	}
-	if req.Before == 0 && len(ans.Messages) > 0 {
+	if markable && len(ans.Messages) > 0 && (reached || !ans.More) {
 		b.markAgentRead(r.Context(), p, id, ans.Messages[0].ID)
 	}
 	b.audit("chat", caller, "allow", "chat_history in "+roomKind(room)+" room", "count", len(ans.Messages))

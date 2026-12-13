@@ -184,17 +184,17 @@ func TestAgentMessagesOnTeachesStartingAMessage(t *testing.T) {
 		"operator": {Operator("1", true, true, false), Operator("1", true, false, false)},
 	} {
 		s := string(pair[0])
-		for _, want := range []string{"chat_send", "chat_rooms", "max_open", "next_allowed_at", "limit", "never secrets", "up to 3 answers"} {
+		for _, want := range []string{"chat_send", "chat_rooms", "the instance's limit", "next_allowed_at", "limit", "never secrets", "up to 3 answers"} {
 			if !strings.Contains(strings.ToLower(s), strings.ToLower(want)) {
 				t.Errorf("%s on: missing %q", name, want)
 			}
 		}
-		for _, gone := range []string{"contact_message", "reply_to_ref", "body_file", "not-a-contact", "contacts()", "can_send"} {
+		for _, gone := range []string{"contact_message", "reply_to_ref", "body_file", "not-a-contact", "contacts()", "can_send", "max_open"} {
 			if strings.Contains(s, gone) {
 				t.Errorf("%s on: still teaches %q", name, gone)
 			}
 		}
-		if off := string(pair[1]); !strings.Contains(off, "you may only answer") || strings.Contains(off, "max_open") {
+		if off := string(pair[1]); !strings.Contains(off, "you may only answer") || strings.Contains(off, "the instance's limit") {
 			t.Errorf("%s off: must teach answers only", name)
 		}
 		if strings.Contains(s, "lever:agent-messages") || strings.Contains(string(pair[1]), "lever:agent-messages") {

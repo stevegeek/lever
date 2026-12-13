@@ -62,7 +62,7 @@ func TestChatSendNeedsRoomAndText(t *testing.T) {
 
 // chat_rooms posts an empty object and returns the broker's list unchanged.
 func TestChatRoomsReturnsTheBrokersAnswer(t *testing.T) {
-	answer := `{"rooms":[{"room":"r","name":"docs","kind":"room","members":[],"unread":0}]}`
+	answer := `{"rooms":[{"room_id":"r","name":"docs","kind":"room","members":[],"unread":0}]}`
 	s, path, got := chatEcho(t, answer)
 	if text := rpcText(t, s, callTool("chat_rooms", `{"room":"ignored"}`)); strings.TrimSpace(text) != answer {
 		t.Fatalf("result %q", text)

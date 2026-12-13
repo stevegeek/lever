@@ -10,9 +10,15 @@ package broker
 // (5) the caps: 64 page rooms, 64 members, 60 changes an hour for the
 // login; then a contact's new reach is confirmed; (6) the book is written.
 // Only then does the change count and its system line go into the room.
+// Steps 3 to 6 run under the book's lock, so parallel changes cannot pass
+// the rate or a confirm together.
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"slices"
@@ -21,6 +27,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/chatserver"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
@@ -28,25 +35,26 @@ import (
 const roomChangesPerHour = 60
 
 // RoomCreateRequest is the body of POST PathOperatorRoomsCreate. Agents
-// are agent names, People logins; the caller is the first member. Confirm
-// answers ReasonRoomConfirm.
+// are agent names, People logins; the caller is the first member. Token
+// is the one a ReasonRoomConfirm refusal gave (ChatRefusal.Token): it
+// confirms that change and no other.
 type RoomCreateRequest struct {
-	Login   string   `json:"login"`
-	Name    string   `json:"name"`
-	Agents  []string `json:"agents,omitempty"`
-	People  []string `json:"people,omitempty"`
-	Confirm bool     `json:"confirm,omitempty"`
+	Login  string   `json:"login"`
+	Name   string   `json:"name"`
+	Agents []string `json:"agents,omitempty"`
+	People []string `json:"people,omitempty"`
+	Token  string   `json:"token,omitempty"`
 }
 
 // RoomMemberRequest is the body of POST PathOperatorRoomsAdd and
 // PathOperatorRoomsRemove: exactly one of Agent and Person. Room is the
-// room's id.
+// room's id. Token as for RoomCreateRequest (an add only).
 type RoomMemberRequest struct {
-	Login   string `json:"login"`
-	Room    string `json:"room"`
-	Agent   string `json:"agent,omitempty"`
-	Person  string `json:"person,omitempty"`
-	Confirm bool   `json:"confirm,omitempty"`
+	Login  string `json:"login"`
+	Room   string `json:"room"`
+	Agent  string `json:"agent,omitempty"`
+	Person string `json:"person,omitempty"`
+	Token  string `json:"token,omitempty"`
 }
 
 // RoomDeleteRequest is the body of POST PathOperatorRoomsDelete.
@@ -83,6 +91,10 @@ func (b *Broker) openRoomBook(dir string) {
 		return
 	}
 	b.bookWanted = true
+	if _, err := rand.Read(b.confirmKey[:]); err != nil {
+		b.log.Error("room book: page rooms are off", "err", err)
+		return
+	}
 	k, err := openBook(dir)
 	if err != nil {
 		b.log.Error("room book: page rooms are off", "err", err)
@@ -93,6 +105,7 @@ func (b *Broker) openRoomBook(dir string) {
 	k.configured = func(name string) bool {
 		return slices.ContainsFunc(b.roomsCfg.Named, func(n rooms.Named) bool { return n.Name == name })
 	}
+	k.tier = func(login string) string { return b.rooms.Tier(login) }
 	b.book = k
 }
 
@@ -103,12 +116,19 @@ func (b *Broker) startRoomBook() {
 	if b.book == nil || b.rooms == nil {
 		return
 	}
-	lines, err := b.book.prune()
+	lines, rejoined, err := b.book.prune()
 	for _, l := range lines {
 		b.audit("rooms", "broker", "allow", l)
 	}
 	if err != nil {
 		b.log.Error("room book: the prune was not written; the table drops those members anyway", "err", err)
+	}
+	// Best effort: chat may not be up yet, and the unread count is clamped
+	// to the join anyway (boundedUnread).
+	for key, ps := range rejoined {
+		for _, p := range ps {
+			b.markJoined(context.Background(), key, p)
+		}
 	}
 	members := map[string][]rooms.Party{}
 	for _, n := range b.roomsCfg.Named {
@@ -197,8 +217,14 @@ func (b *Broker) roomOperator(login string) *refusal {
 
 // pageRoomFor is step 2: the room id names a page room that exists now. A
 // configured room answers config-room; anything else, a room of two
-// included, no-room.
-func (b *Broker) pageRoomFor(id string) (string, *refusal) {
+// included, no-room. hidden: a page room a configured room's name hides
+// is found too (to delete it).
+func (b *Broker) pageRoomFor(id string, hidden bool) (string, *refusal) {
+	if hidden && ids.ValidRoom(id) {
+		if key := b.book.keyOfID(id, b.roomID); key != "" {
+			return key, nil
+		}
+	}
 	key, ok := b.roomKey(id, b.rooms.AllRooms())
 	switch {
 	case ok && strings.HasPrefix(key, "page:"):
@@ -209,13 +235,23 @@ func (b *Broker) pageRoomFor(id string) (string, *refusal) {
 	return "", refusedNoPageRoom
 }
 
-// roomRate is step 5's limit, checked before the write and counted only
-// after it.
-func (b *Broker) roomRate(login string) *refusal {
-	if !b.roomChanges.fits(strings.ToLower(login), b.now(), 0, roomChangesPerHour, 0) {
-		return roomRefusal(http.StatusTooManyRequests, ReasonRoomRate, fmt.Sprintf("at most %d room changes an hour", roomChangesPerHour))
+// roomChange is step 5's limit and then confirm (nil: none) as a change of
+// the book: checked under the book's lock before the write, and counted
+// under it once the write succeeded.
+func (b *Broker) roomChange(login string, confirm func(r bookRoom) *refusal) bookChange {
+	key := strings.ToLower(login)
+	return bookChange{
+		last: func(r bookRoom) *refusal {
+			if !b.roomChanges.fits(key, b.now(), 0, roomChangesPerHour, 0) {
+				return roomRefusal(http.StatusTooManyRequests, ReasonRoomRate, fmt.Sprintf("at most %d room changes an hour", roomChangesPerHour))
+			}
+			if confirm != nil {
+				return confirm(r)
+			}
+			return nil
+		},
+		commit: func() { b.roomChanges.take(key, b.now(), 0, 0, 0) },
 	}
-	return nil
 }
 
 // partyWords is how a system line or a confirm names a party: an agent's
@@ -271,11 +307,43 @@ func (b *Broker) confirmNote(r bookRoom, added []rooms.Party) string {
 	return fmt.Sprintf("%s (contact) reads this room and can message %s.", who, every)
 }
 
-func (b *Broker) needConfirm(r bookRoom, added []rooms.Party, confirmed bool) *refusal {
-	if note := b.confirmNote(r, added); note != "" && !confirmed {
-		return roomRefusal(http.StatusConflict, ReasonRoomConfirm, note)
+// needConfirm asks for the confirm of a change that gives a contact
+// reach, unless token is the one this change's confirm gave: bound to the
+// login, the room (ref), who is added, the members the room would have and
+// the question shown. Any other change, or the same one after the room
+// moved on, is asked again with a fresh token.
+func (b *Broker) needConfirm(login, ref string, r bookRoom, added []rooms.Party, token string) *refusal {
+	note := b.confirmNote(r, added)
+	if note == "" {
+		return nil
 	}
-	return nil
+	want := b.confirmToken(login, ref, r, added, note)
+	if hmac.Equal([]byte(token), []byte(want)) {
+		return nil
+	}
+	rf := roomRefusal(http.StatusConflict, ReasonRoomConfirm, note)
+	rf.token = want
+	return rf
+}
+
+// confirmToken is an HMAC, under a key drawn at each start, of what a
+// confirm shows.
+func (b *Broker) confirmToken(login, ref string, r bookRoom, added []rooms.Party, note string) string {
+	names := func(ps []rooms.Party) string {
+		out := make([]string, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, p.String())
+		}
+		slices.Sort(out)
+		return strings.Join(out, ",")
+	}
+	members := make([]rooms.Party, 0, len(r.Members))
+	for _, m := range r.Members {
+		members = append(members, m.Party)
+	}
+	mac := hmac.New(sha256.New, b.confirmKey[:])
+	mac.Write([]byte("lever-room-confirm-v1\n" + strings.ToLower(login) + "\n" + ref + "\n" + names(added) + "\n" + names(members) + "\n" + note))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // roomSystem writes one fixed sentence into a room after a change; the
@@ -361,17 +429,13 @@ func (b *Broker) handleOperatorRoomsCreate(w http.ResponseWriter, r *http.Reques
 	for _, l := range req.People {
 		members = append(members, rooms.User(l))
 	}
-	room, rf := b.book.create(req.Login, req.Name, members, func(nr bookRoom) *refusal {
-		if rf := b.roomRate(req.Login); rf != nil {
-			return rf
-		}
-		return b.needConfirm(nr, members, req.Confirm)
-	})
+	room, rf := b.book.create(req.Login, req.Name, members, b.roomChange(req.Login, func(nr bookRoom) *refusal {
+		return b.needConfirm(req.Login, "new:"+req.Name, nr, members, req.Token)
+	}))
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, "create", rf)
 		return
 	}
-	b.roomChanges.take(strings.ToLower(req.Login), b.now(), 0, 0, 0)
 	b.audit("rooms", chatActor(req.Login), "allow", "made page room "+room.Name, "members", len(room.Members))
 	b.roomSystem(r.Context(), room.Key, b.partyWords(rooms.User(req.Login), false)+" made this room")
 	writeJSONStatus(w, http.StatusCreated, b.pageRoomView(room.Key))
@@ -401,7 +465,7 @@ func (b *Broker) roomMember(w http.ResponseWriter, r *http.Request, add bool) {
 	var req RoomMemberRequest
 	err := decodeStrict(w, r, smallBodyLimit, &req)
 	p, one := memberParty(req)
-	if err != nil || !one {
+	if err != nil || !one || !add && req.Token != "" {
 		b.writeRoomRefusal(w, req.Login, what, roomRefusal(http.StatusBadRequest, ReasonBadRequest, "bad request: name one agent or one person"))
 		return
 	}
@@ -412,30 +476,22 @@ func (b *Broker) roomMember(w http.ResponseWriter, r *http.Request, add bool) {
 	if !b.bookOn(w, req.Login, what) {
 		return
 	}
-	key, rf := b.pageRoomFor(req.Room)
+	key, rf := b.pageRoomFor(req.Room, false)
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, what, rf)
 		return
-	}
-	last := func(nr bookRoom) *refusal {
-		if rf := b.roomRate(req.Login); rf != nil {
-			return rf
-		}
-		if add {
-			return b.needConfirm(nr, []rooms.Party{p}, req.Confirm)
-		}
-		return nil
 	}
 	if add {
-		rf = b.book.add(req.Login, key, p, last)
+		rf = b.book.add(req.Login, key, p, b.roomChange(req.Login, func(nr bookRoom) *refusal {
+			return b.needConfirm(req.Login, key, nr, []rooms.Party{p}, req.Token)
+		}))
 	} else {
-		rf = b.book.remove(req.Login, key, p, last)
+		rf = b.book.remove(req.Login, key, p, b.roomChange(req.Login, nil))
 	}
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, what, rf)
 		return
 	}
-	b.roomChanges.take(strings.ToLower(req.Login), b.now(), 0, 0, 0)
 	b.audit("rooms", chatActor(req.Login), "allow", what+" "+boundedLogin(p.String())+" in page room "+b.roomName(key))
 	by := b.partyWords(rooms.User(req.Login), false)
 	if add {
@@ -460,17 +516,17 @@ func (b *Broker) handleOperatorRoomsDelete(w http.ResponseWriter, r *http.Reques
 	if !b.bookOn(w, req.Login, "delete") {
 		return
 	}
-	key, rf := b.pageRoomFor(req.Room)
+	// A page room a configured room's name hides can be deleted.
+	key, rf := b.pageRoomFor(req.Room, true)
 	if rf != nil {
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
 		return
 	}
 	name := b.roomName(key)
-	if rf := b.book.delete(req.Login, key, func(bookRoom) *refusal { return b.roomRate(req.Login) }); rf != nil {
+	if rf := b.book.delete(key, b.roomChange(req.Login, nil)); rf != nil {
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
 		return
 	}
-	b.roomChanges.take(strings.ToLower(req.Login), b.now(), 0, 0, 0)
 	b.audit("rooms", chatActor(req.Login), "allow", "deleted page room "+name)
 	w.WriteHeader(http.StatusNoContent)
 }

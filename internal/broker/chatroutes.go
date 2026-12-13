@@ -136,6 +136,9 @@ type ChatRefusal struct {
 	Note   string `json:"note,omitempty"`
 	// Handles are the room's handles, on unknown_mention.
 	Handles []string `json:"handles,omitempty"`
+	// Token, on ReasonRoomConfirm, is what a resend carries to confirm
+	// exactly the change the note describes.
+	Token string `json:"token,omitempty"`
 }
 
 // ChatHistoryResponse is the answer of GET PathOperatorChatHistory, oldest
@@ -245,7 +248,7 @@ func (b *Broker) partyName(p rooms.Party) string {
 
 func writeChatRefusal(w http.ResponseWriter, r *refusal) {
 	w.Header().Set(ReasonHeader, r.word)
-	writeJSONStatus(w, r.status, ChatRefusal{Reason: r.word, Note: r.note, Handles: r.handles})
+	writeJSONStatus(w, r.status, ChatRefusal{Reason: r.word, Note: r.note, Handles: r.handles, Token: r.token})
 }
 
 func writeJSONStatus(w http.ResponseWriter, code int, v any) {
@@ -351,7 +354,7 @@ func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Reques
 			if ids.ValidMessage(sums[id].Read) {
 				ans.Read = sums[id].Read
 			}
-			ans.Unread = sums[id].Unread
+			ans.Unread = b.boundedUnread(r.Context(), reader, room, sums[id])
 		}
 	}
 	writeJSON(w, ans)
@@ -415,6 +418,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 	reader := rooms.User(login)
 	out := ChatRoomsResponse{Rooms: []ChatRoom{}}
 	var memberOf []string
+	keyOf := map[string]string{}
 	for _, key := range b.readable(login) {
 		members, ok := b.rooms.Members(key)
 		if !ok {
@@ -449,6 +453,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		}
 		if cr.CanPost {
 			memberOf = append(memberOf, cr.ID)
+			keyOf[cr.ID] = key
 		}
 		out.Rooms = append(out.Rooms, cr)
 	}
@@ -458,15 +463,17 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	for i := range out.Rooms {
-		out.Rooms[i].Unread = unread[out.Rooms[i].ID]
+		if sum, ok := unread[out.Rooms[i].ID]; ok {
+			out.Rooms[i].Unread = b.boundedUnread(r.Context(), reader, keyOf[out.Rooms[i].ID], sum)
+		}
 	}
 	writeJSON(w, out)
 }
 
-// unread is reader's unread count in each room of ids, from the server's
-// summary (its own count: information only).
-func (b *Broker) unread(ctx context.Context, reader rooms.Party, roomIDs []string) (map[string]int, error) {
-	out := map[string]int{}
+// unread is reader's summary in each room of ids, from the server (its
+// own count: information only).
+func (b *Broker) unread(ctx context.Context, reader rooms.Party, roomIDs []string) (map[string]chatserver.Summary, error) {
+	out := map[string]chatserver.Summary{}
 	for len(roomIDs) > 0 {
 		n := min(len(roomIDs), chatserver.MaxSummaryRooms)
 		sums, err := b.chat.Summary(ctx, b.fullParty(reader), roomIDs[:n])
@@ -474,11 +481,36 @@ func (b *Broker) unread(ctx context.Context, reader rooms.Party, roomIDs []strin
 			return nil, err
 		}
 		for id, s := range sums {
-			out[id] = s.Unread
+			out[id] = s
 		}
 		roomIDs = roomIDs[n:]
 	}
 	return out, nil
+}
+
+// boundedUnread is sum's unread count, for a reader the join bound holds
+// (plan 3.9) never more than the others' messages it may read after its
+// read mark: the server counts from a mark that may be before the join,
+// or from the room's start. A read that fails counts nothing.
+func (b *Broker) boundedUnread(ctx context.Context, reader rooms.Party, key string, sum chatserver.Summary) int {
+	if sum.Unread == 0 || b.joins == nil {
+		return sum.Unread
+	}
+	if _, bound := b.joins.joined(key, reader); !bound {
+		return sum.Unread
+	}
+	msgs, _, err := b.readRoom(ctx, reader, key, 0, msgstore.MaxUnread+1)
+	if err != nil {
+		return 0
+	}
+	self := b.fullParty(reader)
+	n := 0
+	for i := len(msgs) - 1; i >= 0 && msgs[i].ID != sum.Read; i-- {
+		if msgs[i].From != self {
+			n++
+		}
+	}
+	return min(n, sum.Unread)
 }
 
 // handleOperatorChatEvents streams the broker's own chat events as ndjson,

@@ -166,6 +166,7 @@ type refusal struct {
 	note    string
 	next    time.Time
 	handles []string // unknown_mention: the room's handles
+	token   string   // ReasonRoomConfirm: the token that confirms this change
 }
 
 func (r *refusal) Error() string { return r.word + ": " + r.note }

@@ -44,9 +44,10 @@ func (b *Broker) pageSpawn(w http.ResponseWriter, r *http.Request, req SpawnRequ
 			return
 		}
 	}
-	key := strings.ToLower(login)
-	// Checked here, counted only for a start that came up.
-	if !b.pageSpawns.fits(key, b.now(), 0, pageSpawnsPerHour, 0) {
+	// Every attempt that passed the checks above counts, whether it then
+	// starts or not: checked and counted in one step, so parallel starts
+	// cannot pass the limit together.
+	if !b.pageSpawns.take(strings.ToLower(login), b.now(), 0, pageSpawnsPerHour, 0) {
 		b.audit("agent", actor, "deny", "spawn from the page: rate limited")
 		refuse(w, ReasonRateLimited, fmt.Sprintf("rate limited: at most %d agents an hour from the page", pageSpawnsPerHour), http.StatusTooManyRequests)
 		return
@@ -56,12 +57,14 @@ func (b *Broker) pageSpawn(w http.ResponseWriter, r *http.Request, req SpawnRequ
 	cw := newCaptureWriter()
 	b.spawnAgent(r.Context(), cw, req, operatorActor)
 	if cw.code == http.StatusOK {
-		b.pageSpawns.take(key, b.now(), 0, 0, 0)
 		var res SpawnResponse
 		if json.Unmarshal(cw.body.Bytes(), &res) == nil && res.Name != "" {
 			b.audit("agent", actor, "allow", "spawn from the page: started "+res.Name)
-			b.roomSystem(r.Context(), rooms.DM(res.Name, login),
-				b.partyWords(rooms.User(login), false)+" started "+res.Name+" from the template "+res.Template)
+			// The room of two exists only when the table has the agent.
+			dm := rooms.DM(res.Name, login)
+			if _, ok := b.rooms.Members(dm); ok {
+				b.roomSystem(r.Context(), dm, b.partyWords(rooms.User(login), false)+" started "+res.Name+" from the template "+res.Template)
+			}
 		}
 	}
 	cw.replay(w)

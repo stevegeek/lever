@@ -10,8 +10,8 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// Doctor names a page room that a room of lever.yaml hides, and refuses a
-// book that is not private.
+// Doctor warns of a page room that a room of lever.yaml hides, and refuses
+// a book that is not private.
 func TestCheckRoomBook(t *testing.T) {
 	st := state.State{Dir: t.TempDir()}
 	app := &config.App{Name: "assistant", Tree: t.TempDir()}
@@ -29,8 +29,12 @@ func TestCheckRoomBook(t *testing.T) {
 		t.Fatalf("one room: %+v", r)
 	}
 	app.Rooms = []config.Room{{Name: "plans", Members: []string{"assistant"}}}
-	if r := checkRoomBook(app, st); r.ok || !strings.Contains(r.detail, "page room plans") || !strings.Contains(r.detail, "hidden") {
+	// A warning, not a failure; lever up prints the same line.
+	if r := checkRoomBook(app, st); !r.ok || r.fix == "" || !strings.Contains(r.detail, "page room plans") || !strings.Contains(r.detail, "hidden") {
 		t.Fatalf("hidden: %+v", r)
+	}
+	if n := hiddenPageRoomsNotice(app, st); !strings.Contains(n, "page room plans") {
+		t.Fatalf("up notice %q", n)
 	}
 	if err := os.Chmod(filepath.Join(st.RoomBook(), "book.json"), 0o644); err != nil {
 		t.Fatal(err)

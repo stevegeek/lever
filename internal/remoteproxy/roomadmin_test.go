@@ -31,7 +31,7 @@ func (f *fakeAdmin) Candidates(_ context.Context, login string) (RoomCandidates,
 }
 
 func (f *fakeAdmin) Create(_ context.Context, login string, req RoomCreate) (AdminRoom, error) {
-	return AdminRoom{ID: "r1", Name: req.Name}, f.note("create " + login + " " + req.Name + " " + strings.Join(req.Agents, ","))
+	return AdminRoom{ID: "r1", Name: req.Name}, f.note("create " + login + " " + req.Name + " " + strings.Join(req.Agents, ",") + " " + req.Token)
 }
 
 func (f *fakeAdmin) Member(_ context.Context, login, room string, add bool, req RoomMember) (AdminRoom, error) {
@@ -110,7 +110,7 @@ func TestRoomAdminRoutes(t *testing.T) {
 		call               string
 	}{
 		{"GET", "/lever/api/rooms/candidates", "", http.StatusOK, "candidates " + chatOp},
-		{"POST", "/lever/api/rooms", `{"name":"plans","agents":["w1"],"people":["c@x"],"confirm":true}`, http.StatusCreated, "create " + chatOp + " plans w1"},
+		{"POST", "/lever/api/rooms", `{"name":"plans","agents":["w1"],"people":["c@x"],"token":"t1"}`, http.StatusCreated, "create " + chatOp + " plans w1 t1"},
 		{"POST", "/lever/api/rooms/r1/members", `{"agent":"w2"}`, http.StatusOK, "add " + chatOp + " r1 w2"},
 		{"POST", "/lever/api/rooms/r1/members/remove", `{"person":"op@x"}`, http.StatusOK, "remove " + chatOp + " r1 op@x"},
 		{"DELETE", "/lever/api/rooms/r1", "", http.StatusOK, "delete " + chatOp + " r1"},
@@ -148,7 +148,8 @@ func TestRoomAdminRefusals(t *testing.T) {
 		{"no body", "POST", "/lever/api/rooms", chatOp, "", http.StatusBadRequest, "bad-request"},
 		{"no party", "POST", "/lever/api/rooms/r1/members", chatOp, `{}`, http.StatusBadRequest, "bad-request"},
 		{"two parties", "POST", "/lever/api/rooms/r1/members", chatOp, `{"agent":"w1","person":"op@x"}`, http.StatusBadRequest, "bad-request"},
-		{"a confirm on a remove", "POST", "/lever/api/rooms/r1/members/remove", chatOp, `{"agent":"w1","confirm":true}`, http.StatusBadRequest, "bad-request"},
+		{"a token on a remove", "POST", "/lever/api/rooms/r1/members/remove", chatOp, `{"agent":"w1","token":"t1"}`, http.StatusBadRequest, "bad-request"},
+		{"the old confirm flag", "POST", "/lever/api/rooms/r1/members", chatOp, `{"agent":"w1","confirm":true}`, http.StatusBadRequest, "bad-request"},
 		{"a body on a delete", "DELETE", "/lever/api/rooms/r1", chatOp, `{"x":1}`, http.StatusBadRequest, "bad-request"},
 		{"grants", "POST", "/lever/api/agents", chatOp, `{"template":"bench","obtain":["db.read"]}`, http.StatusBadRequest, "bad-request"},
 		{"a creator", "POST", "/lever/api/agents", chatOp, `{"template":"bench","by":"ssh:x"}`, http.StatusBadRequest, "bad-request"},
@@ -184,8 +185,8 @@ func TestRoomAdminRefusals(t *testing.T) {
 }
 
 // Only listed words of the broker's refusals reach the page, with their
-// status; the confirm question rides only with its word; anything else is
-// unavailable.
+// status; the confirm question and its token ride only with their word;
+// anything else is unavailable.
 func TestRoomAdminRefusalWords(t *testing.T) {
 	f := &fakeAdmin{}
 	h := adminGate(t, f, nil)
@@ -196,7 +197,7 @@ func TestRoomAdminRefusalWords(t *testing.T) {
 		word    string
 		confirm string
 	}{
-		{&AdminError{Status: 409, Word: "confirm", Confirm: "alice (contact) will be able to message w1"}, "/lever/api/rooms", 409, "confirm", "alice (contact) will be able to message w1"},
+		{&AdminError{Status: 409, Word: "confirm", Confirm: "alice (contact) will be able to message w1", Token: "t1"}, "/lever/api/rooms", 409, "confirm", "alice (contact) will be able to message w1"},
 		{&AdminError{Status: 409, Word: "config-room"}, "/lever/api/rooms", 409, "config-room", ""},
 		{&AdminError{Status: 403, Word: "contact-not-allowed", Confirm: "x"}, "/lever/api/rooms", 403, "contact-not-allowed", ""},
 		{&AdminError{Status: 429, Word: "rate"}, "/lever/api/rooms", 429, "rate", ""},
@@ -215,8 +216,38 @@ func TestRoomAdminRefusalWords(t *testing.T) {
 		}
 		rw := serve(h, adminRequest("POST", c.path, chatOp, body))
 		got := adminBody(t, rw)
-		if rw.Code != c.status || got["error"] != c.word || got["confirm"] != c.confirm {
+		wantToken := map[bool]string{true: "t1"}[c.confirm != ""]
+		if rw.Code != c.status || got["error"] != c.word || got["confirm"] != c.confirm || got["token"] != wantToken {
 			t.Errorf("%v on %s: %d %v", c.err, c.path, rw.Code, got)
 		}
+	}
+}
+
+// DELETE /lever/api/rooms/{room} needs no body and no content type: a
+// real HTTP request with neither reaches the backend and answers
+// {"deleted":true}.
+func TestRoomDeleteNeedsNoBody(t *testing.T) {
+	f := &fakeAdmin{}
+	srv := httptest.NewServer(adminGate(t, f, nil))
+	defer srv.Close()
+	req, err := http.NewRequest(http.MethodDelete, srv.URL+"/lever/api/rooms/r1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = testServeHost
+	req.Header.Set("Tailscale-User-Login", chatOp)
+	req.Header.Set("Origin", "https://"+testServeHost)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got map[string]bool
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != http.StatusOK || !got["deleted"] {
+		t.Fatalf("%d %v %v", resp.StatusCode, got, err)
+	}
+	if f.last() != "delete "+chatOp+" r1" {
+		t.Fatalf("calls %v", f.calls)
 	}
 }

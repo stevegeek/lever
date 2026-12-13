@@ -3,7 +3,10 @@ package broker
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,5 +108,38 @@ func TestTemplateListOperatorOnly(t *testing.T) {
 	rec := callOperator(t, e.b, http.MethodGet, PathOperatorAgentList+"?registry=1&login=op@x", "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"session"`) {
 		t.Fatalf("an operator: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The page's limit holds under parallel starts: every attempt that passed
+// the checks counts, in one step with the check, so 20 at once let exactly
+// 10 through to the spawn (most then find the template full, and count).
+func TestPageSpawnLimitParallel(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{})
+	var wg sync.WaitGroup
+	var limited atomic.Int32
+	for range 2 * pageSpawnsPerHour {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if code, word := pageSpawn(t, e, `{"login":"op@x","template":"session","task":"x"}`); code == http.StatusTooManyRequests && word == ReasonRateLimited {
+				limited.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if limited.Load() != pageSpawnsPerHour {
+		t.Fatalf("%d rate-limited of %d", limited.Load(), 2*pageSpawnsPerHour)
+	}
+}
+
+// Only pageSpawn takes a login: a spawn that reaches spawnAgent with one
+// is refused.
+func TestSpawnRefusesALoginPastThePage(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{})
+	rec := httptest.NewRecorder()
+	e.b.spawnAgent(t.Context(), rec, SpawnRequest{Template: "session", Task: "x", Login: "op@x"}, "test-manager")
+	if rec.Code != http.StatusBadRequest || len(e.rt.started) != 0 {
+		t.Fatalf("%d, started %v", rec.Code, e.rt.started)
 	}
 }

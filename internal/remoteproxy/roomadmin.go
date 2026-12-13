@@ -30,11 +30,13 @@ const (
 )
 
 // AdminError is the broker's refusal of a room or start route: its status,
-// its one word, and for ReasonConfirm the question the page asks.
+// its one word, and for a confirm the question the page asks and the token
+// its resend carries.
 type AdminError struct {
 	Status  int
 	Word    string
 	Confirm string
+	Token   string
 }
 
 func (e *AdminError) Error() string { return "broker: HTTP " + strconv.Itoa(e.Status) + " " + e.Word }
@@ -48,20 +50,21 @@ type RoomAdmin interface {
 	Delete(ctx context.Context, login, room string) error
 }
 
-// RoomCreate is the page's body of POST /lever/api/rooms.
+// RoomCreate is the page's body of POST /lever/api/rooms. Token is the one
+// a confirm refusal gave: it confirms that change and no other.
 type RoomCreate struct {
-	Name    string   `json:"name"`
-	Agents  []string `json:"agents,omitempty"`
-	People  []string `json:"people,omitempty"`
-	Confirm bool     `json:"confirm,omitempty"`
+	Name   string   `json:"name"`
+	Agents []string `json:"agents,omitempty"`
+	People []string `json:"people,omitempty"`
+	Token  string   `json:"token,omitempty"`
 }
 
 // RoomMember is the page's body of the members routes: one agent or one
-// person; Confirm answers a confirm refusal (add only).
+// person; Token as for RoomCreate (add only).
 type RoomMember struct {
-	Agent   string `json:"agent,omitempty"`
-	Person  string `json:"person,omitempty"`
-	Confirm bool   `json:"confirm,omitempty"`
+	Agent  string `json:"agent,omitempty"`
+	Person string `json:"person,omitempty"`
+	Token  string `json:"token,omitempty"`
 }
 
 // AdminRoom is a page room as the routes answer it (the broker's ChatRoom,
@@ -124,13 +127,13 @@ var spawnWords = map[int][]string{
 
 // adminRefusal is the page's status and body for a backend error: a listed
 // word keeps its status; anything else is 503 unavailable. The confirm
-// question rides only with its word.
+// question and its token ride only with their word.
 func adminRefusal(err error, words map[int][]string) (int, map[string]string) {
 	var ae *AdminError
 	if errors.As(err, &ae) && slices.Contains(words[ae.Status], ae.Word) {
 		body := map[string]string{"error": ae.Word}
-		if ae.Word == "confirm" && ae.Confirm != "" {
-			body["confirm"] = ae.Confirm
+		if ae.Word == "confirm" && ae.Confirm != "" && ae.Token != "" {
+			body["confirm"], body["token"] = ae.Confirm, ae.Token
 		}
 		return ae.Status, body
 	}
@@ -227,7 +230,7 @@ func serveRoomMember(add bool) func(g *gate, c *call) {
 			return
 		}
 		var req RoomMember
-		if decodePage(c.r, &req, false) != nil || (req.Agent == "") == (req.Person == "") || (!add && req.Confirm) {
+		if decodePage(c.r, &req, false) != nil || (req.Agent == "") == (req.Person == "") || (!add && req.Token != "") {
 			a.refuse(http.StatusBadRequest, "bad-request")
 			return
 		}

@@ -64,15 +64,41 @@ func wantRefusal(t *testing.T, what string, rec *httptest.ResponseRecorder, stat
 	}
 }
 
-// create makes a page room as login and returns it.
+// confirmToken is the token of a confirm refusal, or "".
+func confirmToken(rec *httptest.ResponseRecorder) string {
+	var rf ChatRefusal
+	if reasonOf(rec) != ReasonRoomConfirm || json.Unmarshal(rec.Body.Bytes(), &rf) != nil {
+		return ""
+	}
+	return rf.Token
+}
+
+// create makes a page room as login and returns it; confirm answers a
+// confirm with its token.
 func (f *chatFixture) create(t *testing.T, login, name string, agents, people []string, confirm bool) ChatRoom {
 	t.Helper()
-	rec := roomsPost(t, f.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: login, Name: name, Agents: agents, People: people, Confirm: confirm})
+	req := RoomCreateRequest{Login: login, Name: name, Agents: agents, People: people}
+	rec := roomsPost(t, f.b, PathOperatorRoomsCreate, req)
+	if tok := confirmToken(rec); confirm && tok != "" {
+		req.Token = tok
+		rec = roomsPost(t, f.b, PathOperatorRoomsCreate, req)
+	}
 	var cr ChatRoom
 	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &cr) != nil {
 		t.Fatalf("create %s: %d %s", name, rec.Code, rec.Body)
 	}
 	return cr
+}
+
+// addConfirmed adds as req says, answering a confirm with its token.
+func addConfirmed(t *testing.T, b *Broker, req RoomMemberRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := roomsPost(t, b, PathOperatorRoomsAdd, req)
+	if tok := confirmToken(rec); tok != "" {
+		req.Token = tok
+		rec = roomsPost(t, b, PathOperatorRoomsAdd, req)
+	}
+	return rec
 }
 
 func (f *chatFixture) keyOf(t *testing.T, id string) string {
@@ -231,7 +257,7 @@ func TestRoomMembersAndDelete(t *testing.T) {
 	}
 	// A contact into a room with agents: asked first.
 	wantRefusal(t, "a contact unconfirmed", member(opLogin, "", contactLogin, true), http.StatusConflict, ReasonRoomConfirm)
-	if rec := roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Person: contactLogin, Confirm: true}); rec.Code != http.StatusOK {
+	if rec := addConfirmed(t, f.b, RoomMemberRequest{Login: opLogin, Room: cr.ID, Person: contactLogin}); rec.Code != http.StatusOK {
 		t.Fatalf("confirmed add: %d %s", rec.Code, rec.Body)
 	}
 	// An agent into a room that holds a contact: asked too.
@@ -404,11 +430,20 @@ func TestPageRoomHiddenAndNamesNotReused(t *testing.T) {
 		t.Fatal("the two rooms were merged")
 	}
 	wantRefusal(t, "a hidden room's name", roomsPost(t, g.b, PathOperatorRoomsCreate, RoomCreateRequest{Login: opLogin, Name: "plans"}), http.StatusConflict, ReasonRoomNameTaken)
-	wantRefusal(t, "a hidden room", roomsPost(t, g.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}), http.StatusNotFound, ReasonRoomNoRoom)
+	wantRefusal(t, "an add to a hidden room", roomsPost(t, g.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "worker"}), http.StatusNotFound, ReasonRoomNoRoom)
 
 	h := chatBroker(t, bookOpts(dir)...)
 	if !h.b.rooms.May(rooms.Agent("scratch"), rooms.Post, key) || len(h.b.book.hidden()) != 0 {
 		t.Fatal("the page room did not come back")
+	}
+
+	// A hidden page room can be deleted, through the book.
+	i := chatBroker(t, append(bookOpts(dir), func(c *Config) { c.Dispatch.Rooms.Named = append(c.Dispatch.Rooms.Named, plans) })...)
+	if rec := roomsPost(t, i.b, PathOperatorRoomsDelete, RoomDeleteRequest{Login: opLogin, Room: cr.ID}); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete a hidden room: %d %s", rec.Code, rec.Body)
+	}
+	if len(i.b.book.hidden()) != 0 || len(i.b.book.PageRooms()) != 0 {
+		t.Fatal("the hidden room was not deleted")
 	}
 }
 
@@ -440,9 +475,9 @@ func TestJoinBoundPageRoom(t *testing.T) {
 	key := f.keyOf(t, cr.ID)
 	f.seed(t, key, rooms.User(opLogin), now.Add(time.Minute), nil) // before the adds
 	now = now.Add(2 * time.Minute)
-	for _, rq := range []RoomMemberRequest{{Agent: "scratch"}, {Person: contactLogin, Confirm: true}} {
+	for _, rq := range []RoomMemberRequest{{Agent: "scratch"}, {Person: contactLogin}} {
 		rq.Login, rq.Room = opLogin, cr.ID
-		if rec := roomsPost(t, f.b, PathOperatorRoomsAdd, rq); rec.Code != http.StatusOK {
+		if rec := addConfirmed(t, f.b, rq); rec.Code != http.StatusOK {
 			t.Fatalf("add %d %s", rec.Code, rec.Body)
 		}
 	}
@@ -460,7 +495,7 @@ func TestJoinBoundPageRoom(t *testing.T) {
 	roomsPost(t, f.b, PathOperatorRoomsRemove, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "scratch"})
 	f.seed(t, key, rooms.User(opLogin), now.Add(time.Minute), nil)
 	now = now.Add(2 * time.Minute)
-	roomsPost(t, f.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "scratch", Confirm: true})
+	addConfirmed(t, f.b, RoomMemberRequest{Login: opLogin, Room: cr.ID, Agent: "scratch"})
 	f.seed(t, key, rooms.User(opLogin), now.Add(time.Minute), nil)
 	if count(rooms.Agent("scratch")) != 1 || count(rooms.User(contactLogin)) != 3 {
 		t.Fatalf("after re-add: agent %d contact %d", count(rooms.Agent("scratch")), count(rooms.User(contactLogin)))
@@ -569,7 +604,8 @@ func TestDestroyedAgentLeavesTheBook(t *testing.T) {
 	}
 }
 
-// A message queued for a member that is then removed is not pasted.
+// A message queued (in the disk queue) for a member that is then removed
+// is not pasted, and leaves the disk queue.
 func TestRemovedMemberGetsNoQueuedMessage(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "rooms")
 	f := roomBroker(t, "suspended", withBook(dir))
@@ -595,6 +631,10 @@ func TestRemovedMemberGetsNoQueuedMessage(t *testing.T) {
 	if got := f.stored(t, key, out.Message.ID); got["scratch"] == msgstore.StateDelivered {
 		t.Fatalf("states %v", got)
 	}
+	// The disk queue holds nothing for it any more.
+	if waiting, sending, _, _, err := f.b.queue.read("scratch"); err != nil || len(waiting)+len(sending) != 0 {
+		t.Fatalf("on disk: waiting %d sending %d %v", len(waiting), len(sending), err)
+	}
 }
 
 // The book's own caps, with every party allowed: 64 members a room.
@@ -608,14 +648,14 @@ func TestRoomBookMemberCap(t *testing.T) {
 	for i := range maxPageMembers {
 		many = append(many, rooms.Agent("a"+string(rune('a'+i/26))+string(rune('a'+i%26))))
 	}
-	if _, rf := k.create(opLogin, "big", many, nil); rf == nil || rf.word != ReasonRoomTooManyMembers {
+	if _, rf := k.create(opLogin, "big", many, bookChange{}); rf == nil || rf.word != ReasonRoomTooManyMembers {
 		t.Fatalf("65 members: %v", rf)
 	}
-	r, rf := k.create(opLogin, "big", many[:maxPageMembers-1], nil)
+	r, rf := k.create(opLogin, "big", many[:maxPageMembers-1], bookChange{})
 	if rf != nil {
 		t.Fatal(rf)
 	}
-	if rf := k.add(opLogin, r.Key, rooms.Agent("zz"), nil); rf == nil || rf.word != ReasonRoomTooManyMembers {
+	if rf := k.add(opLogin, r.Key, rooms.Agent("zz"), bookChange{}); rf == nil || rf.word != ReasonRoomTooManyMembers {
 		t.Fatalf("the 65th add: %v", rf)
 	}
 }

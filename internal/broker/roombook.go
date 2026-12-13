@@ -36,6 +36,10 @@ import (
 const (
 	bookFileName = "book.json"
 	bookLockName = "book.lock"
+	// bookStampName holds the start time of the last broker that opened the
+	// directory, written before the book is read: a start whose join sync
+	// never reached the book is seen by the next one (syncJoins).
+	bookStampName = "started"
 	// maxPageRooms and maxPageMembers are 3.9's caps: 64 page rooms beside
 	// the 64 configured ones, 64 members a room.
 	maxPageRooms   = 64
@@ -48,6 +52,9 @@ const (
 // pageNameRE is config's room name rule (nameRE).
 var pageNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// pageKeyRE is a page room's key, as newPageKey draws it.
+var pageKeyRE = regexp.MustCompile(`^page:[0-9a-f]{32}$`)
+
 // bookRoom is one page room.
 type bookRoom struct {
 	Key     string       `json:"key"` // "page:<32 hex>", random, never reused
@@ -59,12 +66,14 @@ type bookRoom struct {
 
 // bookMember is one member of a page room. RecordCreated is a spawned
 // agent's record creation time at the add: an agent that reuses the name
-// is not a member.
+// is not a member. Tier is a person's tier when it was last checked: an
+// operator made a contact joins again (prune).
 type bookMember struct {
 	Party         rooms.Party `json:"party"`
 	AddedBy       string      `json:"added_by"`
 	AddedAt       time.Time   `json:"added_at"`
 	RecordCreated time.Time   `json:"record_created,omitzero"`
+	Tier          string      `json:"tier,omitempty"`
 }
 
 // bookJoin is when this broker first saw an agent or a contact in a
@@ -76,10 +85,12 @@ type bookJoin struct {
 	RecordCreated time.Time   `json:"record_created,omitzero"`
 }
 
-// bookLine is one line of the file: one room or one join.
+// bookLine is one line of the file: one room, one join, or the start
+// whose join sync the book holds (at most one line).
 type bookLine struct {
-	Room *bookRoom `json:"room,omitempty"`
-	Join *bookJoin `json:"join,omitempty"`
+	Room   *bookRoom  `json:"room,omitempty"`
+	Join   *bookJoin  `json:"join,omitempty"`
+	Synced *time.Time `json:"synced,omitempty"`
 }
 
 // memberCheck says whether p may be a member of a page room now, by 3.9's
@@ -101,12 +112,19 @@ type roomBook struct {
 	member memberCheck
 	// configured reports a configured room's name.
 	configured func(name string) bool
+	// tier is a login's tier now (rooms.Table.Tier); nil: none.
+	tier func(login string) string
 	// writeFile replaces the file (writeBookFile); a test seam.
 	writeFile func(dir, path string, data []byte) error
 
 	mu    sync.Mutex
 	rooms []bookRoom
 	joins []bookJoin
+	// synced is the start whose join sync the file holds; clean is whether
+	// that was the start before this one (the stamp it left), so every
+	// join the book keeps was checked against the rooms of the last run.
+	synced time.Time
+	clean  bool
 }
 
 // openBook opens the book in dir, creating dir 0700 when it is missing. A
@@ -121,18 +139,60 @@ func openBook(dir string) (*roomBook, error) {
 		return nil, err
 	}
 	k := &roomBook{dir: dir, path: filepath.Join(dir, bookFileName), lock: filepath.Join(dir, bookLockName),
-		since: time.Now(), now: time.Now, writeFile: writeBookFile}
+		since: time.Now().UTC().Round(0), now: time.Now, writeFile: writeBookFile}
+	// The stamp is read and replaced before the book is read, so a start
+	// whose book does not open still leaves its mark.
+	prev, stampErr := readStamp(dir)
+	if err := writeStamp(dir, k.since); err != nil && stampErr == nil {
+		stampErr = err
+	}
 	if _, err := os.Lstat(k.path); err == nil {
 		if err := checkPrivate(k.path, false); err != nil {
 			return nil, err
 		}
 	}
-	rs, js, err := readBook(k.path)
+	rs, js, synced, err := readBook(k.path)
 	if err != nil {
 		return nil, err
 	}
-	k.rooms, k.joins = rs, js
+	k.rooms, k.joins, k.synced = rs, js, synced
+	k.clean = stampErr == nil && prev.Equal(synced)
 	return k, nil
+}
+
+// readStamp is the start time the last broker left in dir; zero when there
+// is none.
+func readStamp(dir string) (time.Time, error) {
+	p := filepath.Join(dir, bookStampName)
+	if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err := checkPrivate(p, false); err != nil {
+		return time.Time{}, err
+	}
+	var at time.Time
+	var bad error
+	n := 0
+	err := hostledger.ReadFile(p, "room book stamp", func(line []byte) {
+		n++
+		t, err := time.Parse(time.RFC3339Nano, string(line))
+		if err != nil {
+			bad = cmpErr(bad, fmt.Errorf("room book stamp: %w", err))
+		}
+		at = t
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	if bad == nil && n != 1 {
+		bad = errors.New("room book stamp: not one line")
+	}
+	return at, bad
+}
+
+// writeStamp replaces dir's stamp with at.
+func writeStamp(dir string, at time.Time) error {
+	return writeBookFile(dir, filepath.Join(dir, bookStampName), []byte(at.Format(time.RFC3339Nano)+"\n"))
 }
 
 // checkPrivate refuses a path that is a link, of the wrong type, open to
@@ -157,33 +217,74 @@ func checkPrivate(p string, dir bool) error {
 }
 
 // readBook reads the file through hostledger.ReadFile's checks. A missing
-// file is an empty book.
-func readBook(p string) ([]bookRoom, []bookJoin, error) {
+// file is an empty book. Every line must parse and hold one thing; a line
+// too long to read, a key not of newPageKey's shape, a name that breaks the
+// room name rule, and a room, a member, a join or a sync stamp twice are
+// refused, so a book that was not written by this broker is not used.
+func readBook(p string) ([]bookRoom, []bookJoin, time.Time, error) {
 	var rs []bookRoom
 	var js []bookJoin
+	var synced time.Time
 	var bad error
-	err := hostledger.ReadFile(p, "room book", func(line []byte) {
+	fail := func(err error) { bad = cmpErr(bad, err) }
+	keys, names, joins := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	err := hostledger.ReadFileStrict(p, "room book", func(line []byte) {
 		var l bookLine
 		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.DisallowUnknownFields()
-		switch err := dec.Decode(&l); {
-		case err != nil:
-			bad = cmpErr(bad, fmt.Errorf("room book: a line does not parse: %w", err))
-		case l.Room != nil && l.Join == nil:
-			rs = append(rs, *l.Room)
-		case l.Join != nil && l.Room == nil:
-			js = append(js, *l.Join)
+		if err := dec.Decode(&l); err != nil {
+			fail(fmt.Errorf("room book: a line does not parse: %w", err))
+			return
+		}
+		switch {
+		case l.Room != nil && l.Join == nil && l.Synced == nil:
+			r := *l.Room
+			switch {
+			case !pageKeyRE.MatchString(r.Key):
+				fail(errors.New("room book: a room key is not a page key"))
+			case !pageNameRE.MatchString(r.Name) || r.Name == reservedRoomName:
+				fail(errors.New("room book: a room name breaks the rule"))
+			case keys[r.Key] || names[r.Name]:
+				fail(errors.New("room book: a room is there twice"))
+			case len(r.Members) > maxPageMembers:
+				fail(errors.New("room book: a room has too many members"))
+			}
+			keys[r.Key], names[r.Name] = true, true
+			seen := map[rooms.Party]bool{}
+			for _, m := range r.Members {
+				if seen[m.Party] {
+					fail(errors.New("room book: a member is there twice"))
+				}
+				seen[m.Party] = true
+			}
+			rs = append(rs, r)
+		case l.Join != nil && l.Room == nil && l.Synced == nil:
+			j := *l.Join
+			id := j.Room + "\n" + j.Party.String()
+			if !strings.HasPrefix(j.Room, "room:") || joins[id] {
+				fail(errors.New("room book: a join is not of a configured room, or is there twice"))
+			}
+			joins[id] = true
+			js = append(js, j)
+		case l.Synced != nil && l.Room == nil && l.Join == nil:
+			if !synced.IsZero() {
+				fail(errors.New("room book: two sync stamps"))
+			}
+			synced = *l.Synced
 		default:
-			bad = cmpErr(bad, errors.New("room book: a line holds neither one room nor one join"))
+			fail(errors.New("room book: a line holds not exactly one room, join or stamp"))
 		}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, time.Time{}, err
 	}
 	if bad != nil {
-		return nil, nil, bad
+		return nil, nil, time.Time{}, bad
 	}
-	return rs, js, nil
+	if len(rs) > maxPageRooms {
+		return nil, nil, time.Time{}, errors.New("room book: too many rooms")
+	}
+	return rs, js, synced, nil
 }
 
 func cmpErr(a, b error) error {
@@ -245,6 +346,11 @@ func (k *roomBook) saveLocked(rs []bookRoom, js []bookJoin) error {
 	}
 	for i := range js {
 		if err := enc.Encode(bookLine{Join: &js[i]}); err != nil {
+			return err
+		}
+	}
+	if !k.synced.IsZero() {
+		if err := enc.Encode(bookLine{Synced: &k.synced}); err != nil {
 			return err
 		}
 	}
@@ -313,6 +419,36 @@ func newPageKey() (string, error) {
 	return "page:" + hex.EncodeToString(b[:]), nil
 }
 
+// bookChange is what a route adds to a change of the book, both run under
+// the book's lock: last, after the book's own checks and before the write
+// (the rate and the confirm; nil: none), with the room as it would be; and
+// commit, only once the write succeeded (the rate's count; nil: none).
+type bookChange struct {
+	last   func(r bookRoom) *refusal
+	commit func()
+}
+
+func (c bookChange) check(r bookRoom) *refusal {
+	if c.last == nil {
+		return nil
+	}
+	return c.last(r)
+}
+
+func (c bookChange) done() {
+	if c.commit != nil {
+		c.commit()
+	}
+}
+
+// tierOf is login's tier now, or "".
+func (k *roomBook) tierOf(p rooms.Party) string {
+	if p.Kind != rooms.KindUser || k.tier == nil {
+		return ""
+	}
+	return k.tier(p.Name)
+}
+
 // checkMember is k.member, refusing all when unset.
 func (k *roomBook) checkMember(p rooms.Party) (time.Time, string) {
 	if k.member == nil {
@@ -340,10 +476,8 @@ func (k *roomBook) nameFreeLocked(name string) *refusal {
 	return nil
 }
 
-// create makes a page room of members, the caller first. last runs under
-// the book's lock after the book's own checks and before the write: the
-// route's rate and confirm (nil: none).
-func (k *roomBook) create(login, name string, members []rooms.Party, last func(r bookRoom) *refusal) (bookRoom, *refusal) {
+// create makes a page room of members, the caller first.
+func (k *roomBook) create(login, name string, members []rooms.Party, ch bookChange) (bookRoom, *refusal) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if rf := k.nameFreeLocked(name); rf != nil {
@@ -359,7 +493,7 @@ func (k *roomBook) create(login, name string, members []rooms.Party, last func(r
 		if word != "" {
 			return bookRoom{}, memberRefusal(p, word)
 		}
-		r.Members = append(r.Members, bookMember{Party: p, AddedBy: r.MadeBy, AddedAt: now, RecordCreated: created})
+		r.Members = append(r.Members, bookMember{Party: p, AddedBy: r.MadeBy, AddedAt: now, RecordCreated: created, Tier: k.tierOf(p)})
 	}
 	if len(k.rooms) >= maxPageRooms {
 		return bookRoom{}, roomRefusal(http.StatusConflict, ReasonRoomTooMany, fmt.Sprintf("there are %d page rooms, the most allowed; delete one first", maxPageRooms))
@@ -367,10 +501,8 @@ func (k *roomBook) create(login, name string, members []rooms.Party, last func(r
 	if len(r.Members) > maxPageMembers {
 		return bookRoom{}, roomRefusal(http.StatusConflict, ReasonRoomTooManyMembers, fmt.Sprintf("a room holds at most %d members", maxPageMembers))
 	}
-	if last != nil {
-		if rf := last(r); rf != nil {
-			return bookRoom{}, rf
-		}
+	if rf := ch.check(r); rf != nil {
+		return bookRoom{}, rf
 	}
 	key, err := newPageKey()
 	if err != nil {
@@ -381,6 +513,7 @@ func (k *roomBook) create(login, name string, members []rooms.Party, last func(r
 	if err := k.saveLocked(next, slices.Clone(k.joins)); err != nil {
 		return bookRoom{}, refusedBookWrite
 	}
+	ch.done()
 	return r, nil
 }
 
@@ -389,9 +522,8 @@ func (k *roomBook) roomIndexLocked(key string) int {
 	return slices.IndexFunc(k.rooms, func(r bookRoom) bool { return r.Key == key })
 }
 
-// add adds p to the page room key. last as for create, with the room as it
-// would be.
-func (k *roomBook) add(login, key string, p rooms.Party, last func(r bookRoom) *refusal) *refusal {
+// add adds p to the page room key.
+func (k *roomBook) add(login, key string, p rooms.Party, ch bookChange) *refusal {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	i := k.roomIndexLocked(key)
@@ -409,20 +541,20 @@ func (k *roomBook) add(login, key string, p rooms.Party, last func(r bookRoom) *
 		return roomRefusal(http.StatusConflict, ReasonRoomTooManyMembers, fmt.Sprintf("a room holds at most %d members", maxPageMembers))
 	}
 	next := cloneRooms(k.rooms)
-	next[i].Members = append(next[i].Members, bookMember{Party: p, AddedBy: strings.ToLower(login), AddedAt: k.now().UTC(), RecordCreated: created})
-	if last != nil {
-		if rf := last(next[i]); rf != nil {
-			return rf
-		}
+	next[i].Members = append(next[i].Members, bookMember{Party: p, AddedBy: strings.ToLower(login), AddedAt: k.now().UTC(), RecordCreated: created,
+		Tier: k.tierOf(p)})
+	if rf := ch.check(next[i]); rf != nil {
+		return rf
 	}
 	if err := k.saveLocked(next, slices.Clone(k.joins)); err != nil {
 		return refusedBookWrite
 	}
+	ch.done()
 	return nil
 }
 
 // remove takes p out of the page room key. An operator may remove itself.
-func (k *roomBook) remove(login, key string, p rooms.Party, last func(r bookRoom) *refusal) *refusal {
+func (k *roomBook) remove(login, key string, p rooms.Party, ch bookChange) *refusal {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	i := k.roomIndexLocked(key)
@@ -435,36 +567,47 @@ func (k *roomBook) remove(login, key string, p rooms.Party, last func(r bookRoom
 	}
 	next := cloneRooms(k.rooms)
 	next[i].Members = slices.Delete(next[i].Members, j, j+1)
-	if last != nil {
-		if rf := last(next[i]); rf != nil {
-			return rf
-		}
+	if rf := ch.check(next[i]); rf != nil {
+		return rf
 	}
 	if err := k.saveLocked(next, slices.Clone(k.joins)); err != nil {
 		return refusedBookWrite
 	}
+	ch.done()
 	return nil
 }
 
 // delete removes the page room key. Its key is never drawn again, so a new
 // room of the same name is empty.
-func (k *roomBook) delete(login, key string, last func(r bookRoom) *refusal) *refusal {
+func (k *roomBook) delete(key string, ch bookChange) *refusal {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	i := k.roomIndexLocked(key)
 	if i < 0 {
 		return refusedNoPageRoom
 	}
-	if last != nil {
-		if rf := last(k.rooms[i]); rf != nil {
-			return rf
-		}
+	if rf := ch.check(k.rooms[i]); rf != nil {
+		return rf
 	}
 	next := slices.Delete(cloneRooms(k.rooms), i, i+1)
 	if err := k.saveLocked(next, slices.Clone(k.joins)); err != nil {
 		return refusedBookWrite
 	}
+	ch.done()
 	return nil
+}
+
+// keyOfID is the key of the page room whose chat id is id (roomID), hidden
+// rooms included, or "".
+func (k *roomBook) keyOfID(id string, roomID func(key string) string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, r := range k.rooms {
+		if roomID(r.Key) == id {
+			return r.Key
+		}
+	}
+	return ""
 }
 
 // room is the page room key as the book holds it.
@@ -491,10 +634,11 @@ func (k *roomBook) PageRooms() []rooms.PageRoom {
 	rs := cloneRooms(k.rooms)
 	k.mu.Unlock()
 	out := make([]rooms.PageRoom, 0, len(rs))
+	checks := memberChecks{}
 	for _, r := range rs {
 		pr := rooms.PageRoom{Key: r.Key, Name: r.Name}
 		for _, m := range r.Members {
-			if k.stillMember(m) {
+			if k.stillMember(m, checks) {
 				pr.Members = append(pr.Members, m.Party)
 			}
 		}
@@ -503,11 +647,26 @@ func (k *roomBook) PageRooms() []rooms.PageRoom {
 	return out
 }
 
+// memberChecks memoises checkMember within one look at the book: a party
+// is checked once however many rooms hold it.
+type memberChecks map[rooms.Party]memberAnswer
+
+type memberAnswer struct {
+	created time.Time
+	word    string
+}
+
 // stillMember checks m by 3.9's table again: the party may be a member,
-// and a spawned agent is the record that was added.
-func (k *roomBook) stillMember(m bookMember) bool {
-	created, word := k.checkMember(m.Party)
-	return word == "" && created.Equal(m.RecordCreated)
+// and a spawned agent is the record that was added. checks may be nil.
+func (k *roomBook) stillMember(m bookMember, checks memberChecks) bool {
+	a, ok := checks[m.Party]
+	if !ok {
+		a.created, a.word = k.checkMember(m.Party)
+		if checks != nil {
+			checks[m.Party] = a
+		}
+	}
+	return a.word == "" && a.created.Equal(m.RecordCreated)
 }
 
 // joined is when p joined room: the add, for a page room; the first time
@@ -523,7 +682,7 @@ func (k *roomBook) joined(room string, p rooms.Party) (time.Time, bool) {
 		defer k.mu.Unlock()
 		if i := k.roomIndexLocked(room); i >= 0 {
 			for _, m := range k.rooms[i].Members {
-				if m.Party == p && k.stillMember(m) {
+				if m.Party == p && k.stillMember(m, nil) {
 					return m.AddedAt, true
 				}
 			}
@@ -535,8 +694,22 @@ func (k *roomBook) joined(room string, p rooms.Party) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// firstSeen is when a party first seen now joined a configured room: a
+// spawned agent (created set) at its record's creation, or when the book
+// was opened if that is later; anyone else now. k.mu is held.
+func (k *roomBook) firstSeen(created time.Time) time.Time {
+	if created.IsZero() {
+		return k.now().UTC()
+	}
+	if created.Before(k.since) {
+		return k.since.UTC()
+	}
+	return created.UTC()
+}
+
 // configuredJoin is p's join of the configured room, recorded at the
-// first look.
+// first look. A failed write still keeps it in memory: the bound does not
+// move with each look, and a look does not write again.
 func (k *roomBook) configuredJoin(room string, p rooms.Party) time.Time {
 	created, _ := k.checkMember(p)
 	k.mu.Lock()
@@ -546,35 +719,33 @@ func (k *roomBook) configuredJoin(room string, p rooms.Party) time.Time {
 			return j.At
 		}
 	}
-	at := k.now().UTC()
-	if !created.IsZero() {
-		at = created.UTC()
-		if at.Before(k.since) {
-			at = k.since.UTC()
-		}
-	}
+	at := k.firstSeen(created)
 	js := slices.DeleteFunc(slices.Clone(k.joins), func(j bookJoin) bool { return j.Room == room && j.Party == p })
-	// Not written is still bounded at at: only a later look could then
-	// give a later time, never an earlier one.
-	_ = k.saveLocked(cloneRooms(k.rooms), append(js, bookJoin{Room: room, Party: p, At: at, RecordCreated: created}))
+	js = append(js, bookJoin{Room: room, Party: p, At: at, RecordCreated: created})
+	if err := k.saveLocked(cloneRooms(k.rooms), js); err != nil {
+		k.joins = js
+	}
 	return at
 }
 
 // syncJoins records, at start, a join for every agent and contact now in
 // a configured room (members: room key -> its members), and forgets the
 // joins of parties no longer there: one that is added again joins again
-// and does not read the gap.
+// and does not read the gap. When the start before this one did not leave
+// its sync in the book (its book did not open, or the write failed), a
+// party may have left and come back unseen: every kept join is raised to
+// now. A failed write still changes the memory copy.
 func (k *roomBook) syncJoins(members map[string][]rooms.Party) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	now := k.now().UTC()
 	var js []bookJoin
-	changed := false
 	for _, j := range k.joins {
 		if slices.Contains(members[j.Room], j.Party) {
+			if !k.clean && j.At.Before(now) {
+				j.At = now
+			}
 			js = append(js, j)
-		} else {
-			changed = true
 		}
 	}
 	for _, room := range sortedKeys(members) {
@@ -583,14 +754,16 @@ func (k *roomBook) syncJoins(members map[string][]rooms.Party) error {
 				continue
 			}
 			created, _ := k.checkMember(p)
-			js = append(js, bookJoin{Room: room, Party: p, At: now, RecordCreated: created})
-			changed = true
+			js = append(js, bookJoin{Room: room, Party: p, At: k.firstSeen(created), RecordCreated: created})
 		}
 	}
-	if !changed {
-		return nil
+	old := k.synced
+	k.synced = k.since
+	if err := k.saveLocked(cloneRooms(k.rooms), js); err != nil {
+		k.synced, k.joins = old, js
+		return err
 	}
-	return k.saveLocked(cloneRooms(k.rooms), js)
+	return nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -604,25 +777,51 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // prune checks every member of every page room by 3.9's table, at start,
 // and removes the ones that fail. It returns one audit line for each. A
-// room left with fewer than two parties stays.
-func (k *roomBook) prune() ([]string, error) {
+// room left with fewer than two parties stays. A person whose tier was
+// operator and is now contact joins again now: it does not read what was
+// said while it was an operator (rejoined lists them, by room key).
+func (k *roomBook) prune() (lines []string, rejoined map[string][]rooms.Party, err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	var lines []string
+	now := k.now().UTC()
+	changed := false
+	checks := memberChecks{}
 	next := cloneRooms(k.rooms)
 	for i := range next {
 		next[i].Members = slices.DeleteFunc(next[i].Members, func(m bookMember) bool {
-			if k.stillMember(m) {
+			if k.stillMember(m, checks) {
 				return false
 			}
 			lines = append(lines, "pruned "+boundedLogin(m.Party.String())+" from page room "+next[i].Name)
 			return true
 		})
+		for j := range next[i].Members {
+			m := &next[i].Members[j]
+			t := k.tierOf(m.Party)
+			if t == m.Tier {
+				continue
+			}
+			if t == rooms.TierContact {
+				m.AddedAt = now
+				if rejoined == nil {
+					rejoined = map[string][]rooms.Party{}
+				}
+				rejoined[next[i].Key] = append(rejoined[next[i].Key], m.Party)
+				lines = append(lines, "rejoined "+boundedLogin(m.Party.String())+" in page room "+next[i].Name+": now a contact")
+			}
+			m.Tier = t
+			changed = true
+		}
 	}
-	if len(lines) == 0 {
-		return nil, nil
+	if len(lines) == 0 && !changed {
+		return nil, nil, nil
 	}
-	return lines, k.saveLocked(next, slices.Clone(k.joins))
+	if err := k.saveLocked(next, slices.Clone(k.joins)); err != nil {
+		// The table checks members itself; the new join times are kept.
+		k.rooms = next
+		return lines, rejoined, err
+	}
+	return lines, rejoined, nil
 }
 
 // dropAgent removes a destroyed agent from every page room and every join.
@@ -671,7 +870,7 @@ func ReadRoomBookNames(dir string) ([]string, error) {
 	if err := checkPrivate(p, false); err != nil {
 		return nil, err
 	}
-	rs, _, err := readBook(p)
+	rs, _, _, err := readBook(p)
 	if err != nil {
 		return nil, err
 	}

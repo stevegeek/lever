@@ -86,7 +86,7 @@ func (c *roomAdminClient) do(ctx context.Context, method, path string, in, out a
 		if ae.Word == broker.ReasonRoomConfirm {
 			var rf broker.ChatRefusal
 			if json.Unmarshal(raw, &rf) == nil {
-				ae.Confirm = rf.Note
+				ae.Confirm, ae.Token = rf.Note, rf.Token
 			}
 		}
 		return ae
@@ -106,7 +106,7 @@ func (c *roomAdminClient) Candidates(ctx context.Context, login string) (remotep
 func (c *roomAdminClient) Create(ctx context.Context, login string, req remoteproxy.RoomCreate) (remoteproxy.AdminRoom, error) {
 	var out remoteproxy.AdminRoom
 	err := c.do(ctx, http.MethodPost, broker.PathOperatorRoomsCreate, broker.RoomCreateRequest{Login: login, Name: req.Name,
-		Agents: req.Agents, People: req.People, Confirm: req.Confirm}, &out, http.StatusCreated)
+		Agents: req.Agents, People: req.People, Token: req.Token}, &out, http.StatusCreated)
 	return out, err
 }
 
@@ -117,7 +117,7 @@ func (c *roomAdminClient) Member(ctx context.Context, login, room string, add bo
 	}
 	var out remoteproxy.AdminRoom
 	err := c.do(ctx, http.MethodPost, path, broker.RoomMemberRequest{Login: login, Room: room, Agent: req.Agent, Person: req.Person,
-		Confirm: req.Confirm}, &out, http.StatusOK)
+		Token: req.Token}, &out, http.StatusOK)
 	return out, err
 }
 

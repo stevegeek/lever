@@ -541,6 +541,8 @@ type Broker struct {
 	// agents started from the page, over the last hour.
 	roomChanges hourBudget
 	pageSpawns  hourBudget
+	// confirmKey keys the room confirm tokens (needConfirm); drawn at start.
+	confirmKey [32]byte
 	// drawID draws a spawned agent's name (newInstanceID when nil); a test
 	// seam.
 	drawID func() (string, error)

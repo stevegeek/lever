@@ -396,6 +396,13 @@ func (b *Broker) spawnAgent(ctx context.Context, w http.ResponseWriter, req Spaw
 // spawnAgentWith is spawnAgent with a restore's extras: a seed step after
 // the workspace is created and before the start.
 func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req SpawnRequest, actor string, x spawnExtras) {
+	// Only pageSpawn takes a login, and clears it once checked: one here is
+	// a caller that skipped those checks.
+	if req.Login != "" {
+		b.audit("agent", actor, "deny", "spawn: a login on a route that takes none")
+		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
+		return
+	}
 	spawner := "operator"
 	if actor != operatorActor {
 		spawner = "manager"

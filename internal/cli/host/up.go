@@ -56,6 +56,9 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			if msg := convergeNotice(app, stateFor(path)); msg != "" {
 				rep.Log(msg)
 			}
+			if msg := hiddenPageRoomsNotice(app, stateFor(path)); msg != "" {
+				rep.Log(msg)
+			}
 			// The bring-up runs under a signal-aware context; the attach does not, so the
 			// operator's keys go to the manager.
 			ctx, stop := applySignalContext(pctx)

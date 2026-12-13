@@ -139,6 +139,20 @@ func CheckDir(dir, label string) error {
 // owned by another user, or one swapped while it was opened is ErrUnsafe. A
 // line longer than MaxLine is skipped; each decides what a torn line means.
 func ReadFile(p, label string, each func(line []byte)) error {
+	return readFile(p, label, each, false)
+}
+
+// ErrLineTooLong is ReadFileStrict's refusal of a line over MaxLine.
+var ErrLineTooLong = errors.New("a line is longer than the most allowed")
+
+// ReadFileStrict is ReadFile, but a line longer than MaxLine is an error
+// (ErrLineTooLong), not skipped: for a file only this program writes, where
+// such a line means the file is not what it wrote.
+func ReadFileStrict(p, label string, each func(line []byte)) error {
+	return readFile(p, label, each, true)
+}
+
+func readFile(p, label string, each func(line []byte), strict bool) error {
 	// Lstat first: a symlink could point at a file some other process can
 	// write, whatever its own mode says.
 	li, err := os.Lstat(p)
@@ -171,7 +185,10 @@ func ReadFile(p, label string, each func(line []byte)) error {
 	}
 	rd := bufio.NewReaderSize(f, 64<<10)
 	for {
-		line, err := readLine(rd)
+		line, tooLong, err := readLine(rd)
+		if tooLong && strict {
+			return fmt.Errorf("%s: %w", label, ErrLineTooLong)
+		}
 		if len(line) > 0 {
 			each(line)
 		}
@@ -185,10 +202,10 @@ func ReadFile(p, label string, each func(line []byte)) error {
 }
 
 // readLine returns the next line without its newline, or nil when the line
-// is longer than MaxLine (the rest of it is consumed and dropped).
-func readLine(rd *bufio.Reader) ([]byte, error) {
+// is longer than MaxLine (the rest of it is consumed and dropped), with
+// tooLong set.
+func readLine(rd *bufio.Reader) (_ []byte, tooLong bool, _ error) {
 	var buf []byte
-	tooLong := false
 	for {
 		chunk, err := rd.ReadSlice('\n')
 		if !tooLong {
@@ -202,8 +219,8 @@ func readLine(rd *bufio.Reader) ([]byte, error) {
 			continue
 		}
 		if tooLong {
-			return nil, err
+			return nil, true, err
 		}
-		return bytes.TrimSpace(buf), err
+		return bytes.TrimSpace(buf), false, err
 	}
 }

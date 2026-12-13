@@ -24,7 +24,7 @@ func TestRoomAdminClient(t *testing.T) {
 		case broker.PathOperatorRoomsCreate:
 			w.Header().Set(broker.ReasonHeader, broker.ReasonRoomConfirm)
 			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(broker.ChatRefusal{Reason: broker.ReasonRoomConfirm, Note: "alice (contact) will be able to message w1"})
+			_ = json.NewEncoder(w).Encode(broker.ChatRefusal{Reason: broker.ReasonRoomConfirm, Note: "alice (contact) will be able to message w1", Token: "t1"})
 		case broker.PathOperatorRoomsAdd:
 			w.Header().Set(broker.ReasonHeader, broker.ReasonRoomConfig)
 			w.WriteHeader(http.StatusConflict)
@@ -39,10 +39,15 @@ func TestRoomAdminClient(t *testing.T) {
 	c := &roomAdminClient{client: srv.Client(), base: srv.URL}
 	_, err := c.Create(t.Context(), "op@x", remoteproxy.RoomCreate{Name: "plans", Agents: []string{"w1"}})
 	var ae *remoteproxy.AdminError
-	if !errors.As(err, &ae) || ae.Status != http.StatusConflict || ae.Word != "confirm" || ae.Confirm != "alice (contact) will be able to message w1" {
+	if !errors.As(err, &ae) || ae.Status != http.StatusConflict || ae.Word != "confirm" || ae.Confirm != "alice (contact) will be able to message w1" || ae.Token != "t1" {
 		t.Fatalf("create: %v", err)
 	}
-	if got["login"] != "op@x" || got["name"] != "plans" {
+	if got["login"] != "op@x" || got["name"] != "plans" || got["token"] != nil {
+		t.Fatalf("create body %v", got)
+	}
+	// The resend carries the token.
+	_, _ = c.Create(t.Context(), "op@x", remoteproxy.RoomCreate{Name: "plans", Agents: []string{"w1"}, Token: "t1"})
+	if got["token"] != "t1" {
 		t.Fatalf("create body %v", got)
 	}
 	_, err = c.Member(t.Context(), "op@x", "r1", true, remoteproxy.RoomMember{Agent: "w2"})

@@ -213,15 +213,15 @@ func routeRows() []route {
 		{method: "POST", pattern: "/lever/api/rooms/{room}/read", act: ActChat, rule: ruleJSON},
 
 		// Rooms made on the page.
-		{method: "POST", pattern: "/lever/api/rooms", act: ActRoomsAdmin, rule: ruleJSON},
-		{method: "GET", pattern: "/lever/api/rooms/candidates", act: ActRoomsAdmin},
-		{method: "POST", pattern: "/lever/api/rooms/{room}/members", act: ActRoomsAdmin, rule: ruleJSON},
-		{method: "POST", pattern: "/lever/api/rooms/{room}/members/remove", act: ActRoomsAdmin, rule: ruleJSON},
-		{method: "DELETE", pattern: "/lever/api/rooms/{room}", act: ActRoomsAdmin, rule: ruleJSON},
+		{method: "POST", pattern: "/lever/api/rooms", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomCreate},
+		{method: "GET", pattern: "/lever/api/rooms/candidates", act: ActRoomsAdmin, serve: serveRoomCandidates},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/members", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(true)},
+		{method: "POST", pattern: "/lever/api/rooms/{room}/members/remove", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(false)},
+		{method: "DELETE", pattern: "/lever/api/rooms/{room}", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomDelete},
 
 		// Starting an agent from a template.
-		{method: "GET", pattern: "/lever/api/templates", act: ActSpawn},
-		{method: "POST", pattern: chatAgentsPath, act: ActSpawn, rule: ruleJSON},
+		{method: "GET", pattern: "/lever/api/templates", act: ActSpawn, serve: serveTemplates},
+		{method: "POST", pattern: chatAgentsPath, act: ActSpawn, rule: ruleJSON, serve: serveSpawn},
 
 		// One agent.
 		{method: "POST", pattern: "/lever/api/agents/{agent}/wake", act: ActWake, rule: ruleJSON, serve: func(g *gate, c *call) {

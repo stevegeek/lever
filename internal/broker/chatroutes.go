@@ -60,8 +60,7 @@ const ReasonNotBuilt = "not-built" // 501
 // laterRoutes are the routes of later packages, with their methods.
 var laterRoutes = []string{
 	"GET " + PathOperatorAgentsLive, "POST " + PathOperatorAgentsTerminal, "GET " + PathOperatorAgentsInfo,
-	"POST " + PathOperatorWorkerRestart, "POST " + PathOperatorRoomsCreate, "POST " + PathOperatorRoomsAdd,
-	"POST " + PathOperatorRoomsRemove, "POST " + PathOperatorRoomsDelete, "GET " + PathOperatorRoomsCands,
+	"POST " + PathOperatorWorkerRestart,
 }
 
 func handleNotBuilt(w http.ResponseWriter, _ *http.Request) {
@@ -421,7 +420,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 		if !ok {
 			continue
 		}
-		cr := ChatRoom{ID: b.roomID(key), Name: roomName(key), Kind: roomKind(key), Contacts: b.rooms.HoldsContact(key),
+		cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: roomKind(key), Contacts: b.rooms.HoldsContact(key),
 			CanPost: b.rooms.May(reader, rooms.Post, key), Members: []ChatMember{}}
 		switch cr.Kind {
 		case "room":

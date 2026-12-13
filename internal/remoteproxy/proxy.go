@@ -124,6 +124,10 @@ type Config struct {
 	// Push is the Web Push service (push.go); the caller runs Push.Run. Needs
 	// ChatAgent.
 	Push *Push
+	// RoomAdmin is the broker's page room routes, and Spawner its template
+	// list and spawn (plan 4.8); nil: those routes answer 503.
+	RoomAdmin RoomAdmin
+	Spawner   Spawner
 }
 
 // DefaultIdentityHeader is Config.IdentityHeader when unset: the header

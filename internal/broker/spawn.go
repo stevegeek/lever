@@ -58,6 +58,12 @@ type SpawnRequest struct {
 	// ValidRemoteCaller): it is recorded as the agent's creator and is the
 	// key of its rate limits. Operator socket only.
 	By string `json:"by,omitempty"`
+	// Login is the operator the remote proxy verified, for a start from the
+	// page (plan 4.8): its tier is checked here, Obtain and By are refused,
+	// the task must pass msgstore's text check, and the login has its own
+	// hourly limit. The creator is the operator, as for a spawn from the
+	// host. Operator socket only.
+	Login string `json:"login,omitempty"`
 }
 
 // SpawnResponse answers a spawn.
@@ -214,6 +220,10 @@ func (b *Broker) handleOperatorAgentSpawn(w http.ResponseWriter, r *http.Request
 		refuse(w, ReasonBadRequest, "bad request: "+firstLineOf(err.Error()), http.StatusBadRequest)
 		return
 	}
+	if req.Login != "" {
+		b.pageSpawn(w, r, req)
+		return
+	}
 	if !b.checkBy(w, "spawn", req.By) {
 		return
 	}
@@ -235,6 +245,12 @@ func (b *Broker) handleOperatorAgentDestroy(w http.ResponseWriter, r *http.Reque
 
 func (b *Broker) handleOperatorAgentList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	// The page's template list names its login: an operator only.
+	if q.Has("login") && b.roomOperator(q.Get("login")) != nil {
+		b.audit("agent", chatActor(q.Get("login")), "deny", "list: not an operator")
+		refuse(w, ReasonRoomNotAllowed, "only an operator starts agents", http.StatusForbidden)
+		return
+	}
 	all := q.Get("all") == "1"
 	// The registry alone, with no hub read: the remote proxy asks every few
 	// seconds and reads the hub's phases itself.
@@ -466,13 +482,18 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		refuse(w, ReasonRateLimited, fmt.Sprintf("rate limited: %s may spawn at most %d agents a day; ask the operator", spawnerName(spawner, req.By), managerSpawnDailyLimit), http.StatusTooManyRequests)
 		return
 	}
+	draw := b.drawID
+	if draw == nil {
+		draw = newInstanceID
+	}
 	// taken runs under the registry's lock: it must not read the registry.
+	// A person's handle is never an agent's name (plan 3.2).
 	rec, err := b.workers.reserve(t, size, actor, req.Label, b.now(), func(name string) bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		_, sup := b.superseded[name]
-		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug
-	}, newInstanceID, reserveOpt{obtain: obtain})
+		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug || b.personHandle(name)
+	}, draw, reserveOpt{obtain: obtain})
 	if errors.Is(err, errTemplateFull) {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonTemplateFull, "template "+t.Name+" is at max_instances ("+fmt.Sprint(t.MaxInstances)+"); destroy one of its agents first. Nothing was changed.", http.StatusConflict)
@@ -959,6 +980,12 @@ func (b *Broker) pruneAgentState(name string) {
 	// Its queue goes with it, not into its archive: its senders are told,
 	// in the background, so this holds the worker lock for file changes only.
 	b.dropQueue(name, "the recipient was destroyed")
+	// And its page rooms: the table already refuses a destroyed record.
+	if b.book != nil {
+		if err := b.book.dropAgent(name); err != nil {
+			b.log.Error("room book: a destroyed agent was not removed; the table refuses it anyway", "agent", name, "err", err)
+		}
+	}
 }
 
 // ReconcileAgents settles what a broker that stopped mid-spawn or

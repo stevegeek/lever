@@ -1,0 +1,85 @@
+package broker
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/mention"
+	"github.com/stevegeek/lever/internal/rooms"
+)
+
+// pageSpawnsPerHour is 3.6's limit on the agents one operator starts from
+// the page, beside the template's own limits.
+const pageSpawnsPerHour = 10
+
+// pageSpawn is POST PathOperatorAgentSpawn with a login: the host's `lever
+// agent spawn`, from the page (plan 4.8). The same route and checks, plus:
+// the login is an operator; the page cannot choose grants (Obtain) or a
+// creator (By); the task holds no control or hidden character; and 10
+// starts an hour for the login. The record's creator is the operator, so
+// the manager cannot reach the agent by itself. A system line goes into
+// the agent's room of two with the caller.
+func (b *Broker) pageSpawn(w http.ResponseWriter, r *http.Request, req SpawnRequest) {
+	login := req.Login
+	actor := chatActor(login)
+	if b.roomOperator(login) != nil {
+		b.audit("agent", actor, "deny", "spawn from the page: not an operator")
+		refuse(w, ReasonRoomNotAllowed, "only an operator starts agents", http.StatusForbidden)
+		return
+	}
+	if len(req.Obtain) > 0 || req.By != "" {
+		b.audit("agent", actor, "deny", "spawn from the page: obtain or by")
+		refuse(w, ReasonBadRequest, "bad request: the page may not choose grants or a creator", http.StatusBadRequest)
+		return
+	}
+	if req.Task != "" {
+		if !pageTaskText(req.Task) {
+			b.audit("agent", actor, "deny", "spawn from the page: task: a control or hidden character")
+			refuse(w, ReasonBadTask, "the task holds a control or hidden character, or is not valid text", http.StatusBadRequest)
+			return
+		}
+	}
+	key := strings.ToLower(login)
+	// Checked here, counted only for a start that came up.
+	if !b.pageSpawns.fits(key, b.now(), 0, pageSpawnsPerHour, 0) {
+		b.audit("agent", actor, "deny", "spawn from the page: rate limited")
+		refuse(w, ReasonRateLimited, fmt.Sprintf("rate limited: at most %d agents an hour from the page", pageSpawnsPerHour), http.StatusTooManyRequests)
+		return
+	}
+	b.audit("agent", actor, "allow", "spawn from the page: template "+boundedLogin(req.Template))
+	req.Login = ""
+	cw := newCaptureWriter()
+	b.spawnAgent(r.Context(), cw, req, operatorActor)
+	if cw.code == http.StatusOK {
+		b.pageSpawns.take(key, b.now(), 0, 0, 0)
+		var res SpawnResponse
+		if json.Unmarshal(cw.body.Bytes(), &res) == nil && res.Name != "" {
+			b.audit("agent", actor, "allow", "spawn from the page: started "+res.Name)
+			b.roomSystem(r.Context(), rooms.DM(res.Name, login),
+				b.partyWords(rooms.User(login), false)+" started "+res.Name+" from the template "+res.Template)
+		}
+	}
+	cw.replay(w)
+}
+
+// pageTaskText is msgstore.CheckText's character rules for a task, whose
+// size agentrt.CheckTask bounds instead (a task may be longer than a
+// message): valid UTF-8, no control character but newline and tab, no
+// hidden character, and no invisible first character.
+func pageTaskText(task string) bool {
+	if !utf8.ValidString(task) {
+		return false
+	}
+	for _, r := range task {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) || ids.Hidden(r) {
+			return false
+		}
+	}
+	r, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(task, unicode.IsSpace))
+	return !mention.Invisible(r)
+}

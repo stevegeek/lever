@@ -125,6 +125,10 @@ func (s State) DailyResetLock() string { return filepath.Join(s.Dir, "daily-rese
 func (s State) ChatSock() string { return filepath.Join(s.Dir, "chat.sock") }
 func (s State) ChatDir() string  { return filepath.Join(s.Dir, "chat") }
 
+// RoomBook is the room book's directory: the rooms made on the page and the
+// join times (broker/roombook.go), written only by the broker.
+func (s State) RoomBook() string { return filepath.Join(s.Dir, "rooms") }
+
 // ChatStore is the local chat server's message store (package msgstore).
 func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }
 

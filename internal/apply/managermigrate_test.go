@@ -245,14 +245,15 @@ func TestMigrateManagerBackupFailure(t *testing.T) {
 	}
 }
 
-// A record and a hub record left over: only the delete runs.
+// A record and a hub record left over: only the delete runs, after a
+// backup of whatever scion's home still holds (nothing here).
 func TestMigrateManagerOnlyDeleteLeft(t *testing.T) {
 	f := &fakeMove{hubPhase: agentrt.PhaseSuspended, recorded: true, newHome: true}
 	got, err := migrate(t, f)
 	if err != nil || got.Moved {
 		t.Fatalf("%+v %v", got, err)
 	}
-	for _, c := range []string{"suspend", "backup", "move", "adopt"} {
+	for _, c := range []string{"suspend", "move", "adopt"} {
 		if slices.Contains(f.calls, c) {
 			t.Fatalf("%s ran: %v", c, f.calls)
 		}
@@ -342,5 +343,35 @@ func TestClearTreeTicket(t *testing.T) {
 	must(ClearTreeTicket(tree))
 	if _, err := os.Stat(filepath.Join(outside, "bootstrap.json")); err != nil {
 		t.Fatalf("the link's target was removed: %v", err)
+	}
+}
+
+// A record created while the hub listing missed the manager, then the hub
+// record seen again: scion's home, which the hub delete removes, is backed
+// up first.
+func TestMigrateManagerBacksUpBeforeALateDelete(t *testing.T) {
+	f := &fakeMove{hubPhase: agentrt.PhaseStopped, recorded: true, scionHome: true}
+	got, err := migrate(t, f)
+	if err != nil || got.Backup != "b1" || f.backups != 1 {
+		t.Fatalf("%+v %v backups %d", got, err, f.backups)
+	}
+	if i, j := slices.Index(f.calls, "backup"), slices.Index(f.calls, "delete"); i < 0 || i > j {
+		t.Fatalf("calls %v: the backup must come before the delete", f.calls)
+	}
+	// A failed backup deletes nothing.
+	f = &fakeMove{hubPhase: agentrt.PhaseStopped, recorded: true, scionHome: true, failAt: "backup"}
+	if _, err := migrate(t, f); err == nil || slices.Contains(f.calls, "delete") {
+		t.Fatalf("err %v calls %v", err, f.calls)
+	}
+}
+
+// A bootstrap.json an agent made a directory is left alone, not an error.
+func TestClearTreeTicketLeavesADirectory(t *testing.T) {
+	tree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tree, ".lever", "bootstrap.json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearTreeTicket(tree); err != nil {
+		t.Fatal(err)
 	}
 }

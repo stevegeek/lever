@@ -162,14 +162,29 @@ func (r *run) migrateManager(ctx context.Context, spec ManagerSpec) (ManagerMove
 		out.Moved, out.NextStart = true, next
 	}
 	if hub != nil {
-		if err := m.Legacy.Delete(ctx, name, jp); err != nil {
-			return out, fmt.Errorf("deleting its hub record: %s", termsafe.Sanitize(err.Error()))
+		if adopted {
+			// The hub's delete removes scion's home of the manager with its
+			// record. A record that exists does not prove that home was moved
+			// (an earlier run may have read no hub record and created the
+			// manager fresh), so whatever conversation it holds is saved
+			// first; "" once it is gone.
+			id, err := m.Backup(ctx)
+			if err != nil {
+				return out, fmt.Errorf("backing up its conversation before the hub delete: %w", err)
+			}
+			out.Backup = id
 		}
+		derr := m.Legacy.Delete(ctx, name, jp)
+		// The list decides, never the delete's answer alone.
 		agents, err := m.Legacy.List(ctx, jp)
-		if err != nil {
+		switch {
+		case err != nil && derr != nil:
+			return out, fmt.Errorf("deleting its hub record: %s", termsafe.Sanitize(derr.Error()))
+		case err != nil:
 			return out, fmt.Errorf("confirming the delete of its hub record: %s", termsafe.Sanitize(err.Error()))
-		}
-		if agentrt.FindAgent(agents, name) != nil {
+		case agentrt.FindAgent(agents, name) != nil && derr != nil:
+			return out, fmt.Errorf("deleting its hub record: %s", termsafe.Sanitize(derr.Error()))
+		case agentrt.FindAgent(agents, name) != nil:
 			return out, errors.New("the hub still holds its record after the delete")
 		}
 	}
@@ -218,8 +233,13 @@ func clearTicket(m *ManagerMigration) error {
 // in the tree (<tree>/.lever/bootstrap.json), and .lever when it is then
 // empty. The tree is agent-writable, so no link on the way is followed: a
 // .lever that is a link is left alone, and a bootstrap.json that is a link
-// is removed itself, never its target. Nothing there is not an error.
+// is removed itself, never its target. Nothing there is not an error, and
+// neither is a bootstrap.json that is a directory: no ticket of lever's is
+// there, and an agent must not be able to fail every bring-up with one.
 func ClearTreeTicket(tree string) error {
+	if fi, err := os.Lstat(filepath.Join(tree, ".lever", "bootstrap.json")); err == nil && fi.IsDir() {
+		return nil
+	}
 	err := fsutil.RemoveInTreeNoLinks(tree, ".lever/bootstrap.json")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		if fi, lerr := os.Lstat(filepath.Join(tree, ".lever")); lerr == nil && !fi.IsDir() {

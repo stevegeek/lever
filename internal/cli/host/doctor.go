@@ -244,7 +244,9 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkGuestAsyncPF(app.Backend, p, err)
 		},
 		func() checkResult {
-			return checkScionTelemetry(ctx, app.EffectiveScionTelemetry(), readJailScionSettings(jr), b.MountDest(), app.Name, listAgents, readContainerEnv)
+			// The jail's settings only: no agent is started by scion, so no
+			// container carries scion's telemetry variable.
+			return checkScionTelemetry(ctx, app.EffectiveScionTelemetry(), readJailScionSettings(jr), b.MountDest(), app.Name, nil, nil)
 		},
 		func() checkResult { return checkAgentCert(state, time.Now()) },
 		func() checkResult { return checkLastBringup(state, time.Now()) },

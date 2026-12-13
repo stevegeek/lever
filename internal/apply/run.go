@@ -374,8 +374,8 @@ type Deps struct {
 	// boot prompt.
 	ManagerRecord func() (exists, nextFresh bool, err error)
 	// ManagerMigration is the manager's one-time move off scion, run by the
-	// migrate-agents step after the broker's move of the workers. nil: the
-	// step moves no manager (a broker-only plan, tests).
+	// migrate-agents step after the broker's move of the workers. Required
+	// unless the plan is broker-only.
 	ManagerMigration *ManagerMigration
 }
 
@@ -423,6 +423,7 @@ func (d Deps) check(opts PlanOpts) error {
 			{"ManagerVerbs", d.ManagerVerbs == nil},
 			{"ManagerRecord", d.ManagerRecord == nil},
 			{"StageManagerTicket", d.StageManagerTicket == nil},
+			{"ManagerMigration", d.ManagerMigration == nil},
 		}...)
 	}
 	for _, r := range required {

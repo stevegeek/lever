@@ -17,6 +17,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
+	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/proc"
@@ -694,5 +695,23 @@ func TestStopEndsTheBrokersHold(t *testing.T) {
 			t.Fatalf("%s: output %q", c.holder, out.String())
 		}
 		unlock()
+	}
+}
+
+// With the state directory inside the tree no agent can run (lever up
+// refuses to start one), so stop has nothing to suspend and says nothing.
+func TestSuspendAgentsStateInTree(t *testing.T) {
+	old := stopRuntime
+	stopRuntime = func(backend.Backend, *config.App, state.State) (workerSuspender, apply.ManagerRuntime, error) {
+		return nil, nil, brokerctl.ErrStateInTree
+	}
+	t.Cleanup(func() { stopRuntime = old })
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	if !suspendAgents(cmd, &stubBackend{}, &config.App{Name: "demo"}, state.State{}) || out.Len() != 0 {
+		t.Fatalf("output %q", out.String())
 	}
 }

@@ -173,6 +173,11 @@ func stopKeepVM(cmd *cobra.Command, hub hubStopper, machine string, suspended bo
 // needed suspend took.
 func suspendAgents(cmd *cobra.Command, b backend.Backend, app *config.App, st state.State) bool {
 	rt, verbs, err := stopRuntime(b, app, st)
+	if errors.Is(err, brokerctl.ErrStateInTree) {
+		// No agent runs with the state directory inside the tree: lever up
+		// refuses to start one there.
+		return true
+	}
 	if err != nil {
 		cmd.PrintErrf("lever: warning: the agent runtime cannot be reached (%s); no agent was suspended\n", termsafe.Sanitize(err.Error()))
 		return false

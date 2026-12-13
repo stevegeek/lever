@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,11 +52,25 @@ func HarnessArgv(sf StartFile, haveTranscript bool) []string {
 	return argv
 }
 
+// maxTranscriptScan bounds what hasTranscript reads of one transcript, and
+// maxTranscriptLine one line of it (a longer line is skipped).
+const (
+	maxTranscriptScan = 16 << 20
+	maxTranscriptLine = 4 << 20
+)
+
+// maxTranscriptFiles bounds how many transcripts hasTranscript reads.
+const maxTranscriptFiles = 64
+
 // hasTranscript reports whether home holds a transcript of a /workspace
-// session: a non-empty regular *.jsonl file in transcriptDirRel. The home is
-// the agent's, so the walk is confined to it and a linked directory or file
-// does not count. Any doubt reads as no transcript: the worst the agent can
-// do is make its own session start fresh.
+// session that claude --continue can load: a regular *.jsonl file in
+// transcriptDirRel with a conversation line in it (conversationLine). Any
+// other non-empty file (a home moved from scion or restored from a backup
+// can hold one) would make claude --continue exit 1 with "No conversation
+// found to continue", and the agent's container with it, at every start.
+// The home is the agent's, so the walk is confined to it and a linked
+// directory or file does not count. Any doubt reads as no transcript: the
+// worst the agent can do is make its own session start fresh.
 func hasTranscript(home string) bool {
 	r, err := os.OpenRoot(home)
 	if err != nil {
@@ -71,16 +88,23 @@ func hasTranscript(home string) bool {
 		return false
 	}
 	defer f.Close()
-	seen := 0
-	for seen < maxTranscriptEntries {
+	seen, read := 0, 0
+	for seen < maxTranscriptEntries && read < maxTranscriptFiles {
 		ents, err := f.ReadDir(256)
 		for _, e := range ents {
 			seen++
 			if !strings.HasSuffix(e.Name(), ".jsonl") || !e.Type().IsRegular() {
 				continue
 			}
-			fi, err := r.Lstat(transcriptDirRel + "/" + e.Name())
-			if err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			p := transcriptDirRel + "/" + e.Name()
+			fi, err := r.Lstat(p)
+			if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+				continue
+			}
+			if read++; read > maxTranscriptFiles {
+				return false
+			}
+			if transcriptFileHasConversation(r, p) {
 				return true
 			}
 		}
@@ -89,6 +113,67 @@ func hasTranscript(home string) bool {
 		}
 	}
 	return false
+}
+
+// transcriptFileHasConversation opens p in r (which keeps the open inside
+// the home) without blocking, so a FIFO swapped in after the Lstat cannot
+// hang the start, and reports whether it is a regular file holding a
+// conversation line.
+func transcriptFileHasConversation(r *os.Root, p string) bool {
+	f, err := r.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	return hasConversationLine(f)
+}
+
+// hasConversationLine reports whether the JSON lines in rd hold one
+// conversationLine, reading at most maxTranscriptScan bytes and skipping
+// lines over maxTranscriptLine.
+func hasConversationLine(rd io.Reader) bool {
+	br := bufio.NewReaderSize(io.LimitReader(rd, maxTranscriptScan), 64<<10)
+	var line []byte
+	long := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !long && len(line)+len(chunk) <= maxTranscriptLine {
+			line = append(line, chunk...)
+		} else {
+			line, long = line[:0], true
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if !long && conversationLine(line) {
+			return true
+		}
+		line, long = line[:0], false
+		if err != nil {
+			return false
+		}
+	}
+}
+
+// conversationLine reports whether line is a message of a Claude Code
+// conversation: a JSON object of type "user" or "assistant" with its own
+// uuid and a message object. A file with lines of other kinds only (a
+// summary, a file-history snapshot, anything else) is no transcript claude
+// --continue can resume.
+func conversationLine(line []byte) bool {
+	var m struct {
+		Type    string          `json:"type"`
+		UUID    string          `json:"uuid"`
+		Message json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(line), &m) != nil {
+		return false
+	}
+	return (m.Type == "user" || m.Type == "assistant") && m.UUID != "" &&
+		len(m.Message) > 0 && m.Message[0] == '{'
 }
 
 // Harness is `lever-agent harness`, the tmux pane's process: it reads the

@@ -56,6 +56,9 @@ version bump moves the block under the new version heading.
   (removing the hub token and scion's secrets from it), writes its podman record and deletes its
   hub record. Each agent is left suspended (stopped if it was stopped, or if its template is gone)
   and continues its conversation at its next start: resume it yourself, or let the manager do it.
+  A continued start passes `claude --continue` only when the home holds a conversation Claude can
+  load (a transcript line of a user or assistant message); a home with other `.jsonl` files only
+  starts fresh, where `--continue` would exit at once and take the container with it.
   An agent stays waiting until its hub record's delete is confirmed (the hub's delete revokes its
   hub credentials). An agent whose template is gone gets the configured default image, never the
   image its hub record names. An agent that cannot be moved is a warning, named with the step, the

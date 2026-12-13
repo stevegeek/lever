@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,11 +62,57 @@ func TestHasTranscript(t *testing.T) {
 	if hasTranscript(home) {
 		t.Fatal("a linked transcript: want false")
 	}
-	if err := os.WriteFile(filepath.Join(dir, "c.jsonl"), []byte("{}\n"), 0o600); err != nil {
+	// Non-empty files claude --continue cannot load (it exits 1 with "No
+	// conversation found to continue"): a marker, an object, a line of
+	// another kind, a message with no uuid or no message object.
+	for i, body := range []string{
+		"marker\n",
+		"{}\n",
+		`{"type":"user","marker":"m"}` + "\n",
+		`{"type":"summary","summary":"s","leafUuid":"u"}` + "\n",
+		`{"type":"file-history-snapshot","messageId":"u","snapshot":{}}` + "\n",
+		`{"type":"user","message":{"role":"user","content":"hi"}}` + "\n",
+		`{"type":"user","uuid":"u","message":"hi"}` + "\n",
+		`{"type":"user","uuid":"u","message":{"role":"user","content":"hi"}` + "\n", // cut short
+	} {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("junk%d.jsonl", i)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if hasTranscript(home) {
+			t.Fatalf("only files with no conversation line (last %q): want false", body)
+		}
+	}
+	// A conversation line after other kinds, and after a line over the cap.
+	conv := strings.Repeat("x", maxTranscriptLine+10) + "\n" +
+		`{"type":"summary","summary":"s"}` + "\n" +
+		`{"parentUuid":null,"sessionId":"s","type":"user","message":{"role":"user","content":"hi"},"uuid":"u1"}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "c.jsonl"), []byte(conv), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if !hasTranscript(home) {
 		t.Fatal("a transcript: want true")
+	}
+	// An assistant line counts too, with no trailing newline.
+	home3 := t.TempDir()
+	dir3 := filepath.Join(home3, transcriptDirRel)
+	if err := os.MkdirAll(dir3, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir3, "a.jsonl"), []byte(`{"type":"assistant","uuid":"u2","message":{"role":"assistant","content":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !hasTranscript(home3) {
+		t.Fatal("an assistant line with no newline: want true")
+	}
+	// A FIFO named like a transcript neither counts nor hangs.
+	if err := syscall.Mkfifo(filepath.Join(dir3, "f.jsonl"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir3, "a.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if hasTranscript(home3) {
+		t.Fatal("a FIFO: want false")
 	}
 
 	// A linked projects directory does not count.
@@ -111,6 +158,38 @@ func TestHarnessRunsClaudeAndWritesItsStatus(t *testing.T) {
 	want := []string{"--no-chrome", "--dangerously-skip-permissions", "a task\nwith lines"}
 	if !slices.Equal(argv, want) {
 		t.Fatalf("claude argv = %q, want %q (no --continue without a transcript)", argv, want)
+	}
+}
+
+// A home moved from scion holds a transcript file claude cannot load: a
+// continued start runs claude fresh instead of with --continue, which would
+// exit 1 at once and take the container with it.
+func TestHarnessContinuesOnlyALoadableConversation(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"marker only", `{"type":"user","marker":"m"}` + "\n", []string{"--no-chrome", "--dangerously-skip-permissions"}},
+		{"a conversation", `{"type":"user","uuid":"u","sessionId":"s","message":{"role":"user","content":"hi"}}` + "\n",
+			[]string{"--no-chrome", "--dangerously-skip-permissions", "--continue"}},
+	} {
+		log := fakeClaude(t, "0")
+		home := t.TempDir()
+		dir := filepath.Join(home, transcriptDirRel)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		start := writeStart(t, `{"v":1,"mode":"continue"}`)
+		if code := Harness(context.Background(), start, home, filepath.Join(t.TempDir(), "exit")); code != 0 {
+			t.Fatalf("%s: code = %d, want 0", tc.name, code)
+		}
+		argv := strings.Split(strings.TrimSuffix(string(mustRead(t, log)), "\x00"), "\x00")
+		if !slices.Equal(argv, tc.want) {
+			t.Fatalf("%s: claude argv = %q, want %q", tc.name, argv, tc.want)
+		}
 	}
 }
 

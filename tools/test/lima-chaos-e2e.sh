@@ -243,7 +243,6 @@ converged() {
 	checkx "$what: nothing was started fresh" '! grep -q "starting FRESH" "$log"'
 	check "$what: the old transcript is in the home" old_transcript
 	check "$what: claude runs" claude_soon
-	checkx "$what: claude continues the conversation (--continue)" 'waitfor 30 mcontinued'
 	checkx "$what: no ticket in the tree" '! tree_ticket'
 	check "$what: the lifecycle lock is free" lock_free
 	mconsistent "$what"
@@ -505,6 +504,9 @@ mfault() {
 		checkx "$kind: init exited 70 ($(X inspect -f '{{.State.ExitCode}}' "lever--$NAME" 2>/dev/null))" '[ "$(X inspect -f "{{.State.ExitCode}}" "lever--$NAME" 2>/dev/null)" = 70 ]'
 	fi
 	converged "$kind" "$WORK/mfault-$kind.up.log" "$ID"
+	# A resume continues the conversation (a race's conversation new, above,
+	# leaves claude on a new session, so converged cannot ask this).
+	checkx "$kind: claude continues the conversation (--continue)" 'waitfor 30 mcontinued'
 	if [ "$kind" = tmux-killed ]; then
 		checkx "$kind: lever up printed the tmux hint" 'grep -q "exited with code 70: the tmux server ended" "$WORK/mfault-$kind.up.log"'
 	fi

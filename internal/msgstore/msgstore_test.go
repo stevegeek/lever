@@ -679,12 +679,14 @@ func TestText(t *testing.T) {
 		// operators, the soft hyphen and the Hangul fillers (security check 4).
 		"a\u00ADb", "a\u2060b", "a\u2061b", "a\u2064b", "a\u180Eb", "a\U000E0041b", "a\U000E007Fb", "a\U000E0001b",
 		"a\u115Fb", "a\u1160b", "a\u3164b", "a\uFFA0b", "a\u206Ab", "a\U0001D173b",
+		// An invisible first character, after any white space (mention.Invisible).
+		"\uFE0F@ci-fixr go", "\u034F@ci-fixr go", " \u200D@a go", "\n\u200Cx", "\u0301x", "\u20DDx", "\uFE00x",
 		"flag \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", strings.Repeat("é", MaxText+1), "\xff"} {
 		if _, err := s.Add(Message{Room: roomA, From: op, Text: bad}); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("text %q = %v", bad[:min(len(bad), 10)], err)
 		}
 	}
-	for _, good := range []string{strings.Repeat("é", MaxText), "line\n\tindented", "family \U0001F468\u200D\U0001F469", "non\u200Cjoiner", "emoji \u2764\uFE0F"} {
+	for _, good := range []string{strings.Repeat("é", MaxText), "line\n\tindented", "family \U0001F468\u200D\U0001F469", "non\u200Cjoiner", "emoji \u2764\uFE0F", "\u2764\uFE0F @a", " e\u0301"} {
 		m, err := s.Add(Message{Room: roomA, From: op, Text: good})
 		if err != nil || m.Text != good {
 			t.Fatalf("good text = %v", err)

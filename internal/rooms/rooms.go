@@ -814,7 +814,8 @@ type Addressing struct {
 	Unresolved []string
 	// UnknownFirst is the name the text starts with (mention.Names' first)
 	// when it is not a resolved mention: no member's handle, or a token
-	// rules 1 to 3 of mention refuse. The sender's own handle is plain
+	// rules 1 to 3 of mention refuse, unless the same name is also a valid
+	// mention later in the text. The sender's own handle is plain
 	// text, never UnknownFirst. The caller then refuses the post
 	// (unknown_mention), unless a person confirmed the whole room
 	// (whole_room). That resend goes to the whole room, so when
@@ -867,8 +868,10 @@ func (t *Table) Address(sender Party, room string, names []string, first string)
 			a.To = append(a.To, p)
 		}
 	}
-	// first resolves only if it is also one of names: a raw token from a
-	// refused candidate never is, even when it spells a member's handle.
+	// first resolves only if it is also one of names. A raw token from a
+	// refused candidate is one of names only when the same name appears
+	// later in the text as a valid mention ("\u200d@a hi @a" names a);
+	// otherwise it is unknown even when it spells a member's handle.
 	if first != "" && !strings.EqualFold(first, t.Handle(sender)) {
 		_, ok := resolve(first)
 		if !ok || !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, first) }) {

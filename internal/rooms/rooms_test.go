@@ -818,6 +818,10 @@ func TestAddress(t *testing.T) {
 			deliver: "agent:mgr agent:a", unknownFirst: "ci_fixer"},
 		{name: "a raw first token spelling a handle", sender: User("op@x"), room: NamedRoom("core"), first: "a",
 			deliver: "agent:mgr agent:a", unknownFirst: "a"},
+		// Nit: the same raw token resolves when it is also a valid mention
+		// later in the text (mention.Names then lists it in names).
+		{name: "a raw first token that is also a later mention", sender: User("op@x"), room: NamedRoom("core"), names: []string{"a"}, first: "a",
+			to: "agent:a", deliver: "agent:a"},
 		// The sender's own handle first is plain text, not unknown.
 		{name: "the sender first is text", sender: Agent("a"), room: NamedRoom("core"), names: []string{"a"}, first: "a",
 			deliver: "agent:mgr", unresolved: []string{"a"}},
@@ -927,7 +931,17 @@ func TestAddressWithMentions(t *testing.T) {
 		{"\u200d@ci-fixr restart", "agent:mgr agent:a", "ci-fixr"},
 		{"\u200d@a restart", "agent:mgr agent:a", "a"},
 		{"\ufeff@a restart", "agent:mgr agent:a", "a"},
-		{"\u200d@a restart, @a", "agent:a", ""},
+		{"\u200d@a restart, @a", "agent:a", ""}, // resolves only through the later valid @a
+		{"\u3164@a restart, @a", "agent:a", ""},
+		{"@\u200da restart, @a", "agent:mgr agent:a", "\u200da"}, // spelled differently: unknown
+		// Invisible characters before or after the "@" (mention.Invisible).
+		{"\ufe0f@ci-fixr go", "agent:mgr agent:a", "ci-fixr"},
+		{"\u034f@ci-fixr go", "agent:mgr agent:a", "ci-fixr"},
+		{"\u3164@ci-fixr go", "agent:mgr agent:a", "ci-fixr"},
+		{"\u200b@ci-fixr go", "agent:mgr agent:a", "ci-fixr"},
+		{"@\u200dci-fixr go", "agent:mgr agent:a", "\u200dci-fixr"},
+		{"\u3164@a go", "agent:mgr agent:a", "a"},
+		{"```x``` @a", "agent:a", ""}, // a span, not a fence
 		// S1: a lookalike or a hidden joiner is no mention of a.
 		{"hi @a\u200dx", "agent:mgr agent:a", ""},
 		{"hi @a\u2011x", "agent:mgr agent:a", ""},

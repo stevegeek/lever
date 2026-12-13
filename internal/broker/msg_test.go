@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -65,6 +66,27 @@ func TestResolveMsgTarget(t *testing.T) {
 				t.Fatalf("got (%q,%q), want (%q,%q)", tgt.to, tgt.project, c.wantTo, c.wantProj)
 			}
 		})
+	}
+}
+
+// Two workers whose only shared room holds a contact: msg send refuses
+// with the reason (plan 3.7), not the unknown-recipient text, and a worker
+// it shares no room with still gets the unknown text.
+func TestResolveMsgTargetContactOnlyRoom(t *testing.T) {
+	const con = "con@example.org"
+	b := New(testConfig(t, withManager("manager", "assistant"), withRuntime(nil, msgWorkers...), func(c *Config) {
+		c.Dispatch.Rooms.Contacts = map[string][]string{con: {"scratch"}}
+		c.Dispatch.Rooms.RoomContacts = []string{con}
+		c.Dispatch.Rooms.Named = []rooms.Named{{Name: "help", Members: []string{"scratch", "worker"}, People: []string{con}}}
+	}))
+	for _, pair := range [][2]string{{"scratch", "worker"}, {"worker", "agent:scratch"}} {
+		_, err := b.resolveMsgTarget(pair[0], pair[1])
+		if !errors.Is(err, errContactOnlyRoom) || errors.Is(err, errUnknownRecipient) || !strings.Contains(err.Error(), "use chat_send in such a room on purpose") {
+			t.Errorf("%s -> %s: %v", pair[0], pair[1], err)
+		}
+	}
+	if _, err := msgBroker(t, false).resolveMsgTarget("scratch", "worker"); !errors.Is(err, errUnknownRecipient) {
+		t.Errorf("no shared room: %v", err)
 	}
 }
 

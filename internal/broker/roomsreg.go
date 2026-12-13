@@ -92,13 +92,15 @@ func (b *Broker) sealedAgent(name string) bool {
 // no room (room ""). The manager may always write one, as it always could.
 // Any other agent may while it is a member of any room (plan 1.7): so a
 // sealed agent cannot, and neither can an agent whose every room is gone.
-func (b *Broker) roomBetween(from, to string) (room string, ok bool) {
+//
+// The error is rooms.Table.Between's: rooms.ErrNoRoom, or
+// rooms.ErrContactOnly when the only rooms two agents share hold a contact.
+func (b *Broker) roomBetween(from, to string) (room string, err error) {
 	if from == to {
-		if from == b.managerSlug {
-			return "", true
+		if from == b.managerSlug || len(b.rooms.Rooms(rooms.Agent(from))) > 0 {
+			return "", nil
 		}
-		return "", len(b.rooms.Rooms(rooms.Agent(from))) > 0
+		return "", rooms.ErrNoRoom
 	}
-	room, err := b.rooms.Between(rooms.Agent(from), rooms.Agent(to))
-	return room, err == nil
+	return b.rooms.Between(rooms.Agent(from), rooms.Agent(to))
 }

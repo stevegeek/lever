@@ -22,17 +22,21 @@
 //     a digit or "-": the first two refuse it.
 //  4. Code holds no mention: text inside a fenced block, and text in a code
 //     span. A fence is a line that starts with three or more backticks or
-//     three or more tildes; the block ends at a line that starts with a run
-//     of the same character at least as long, followed only by spaces and
-//     tabs, or at the end of the text. A code span is a run of backticks
+//     three or more tildes (a backtick fence line holds no other
+//     backtick); the block ends at a line that starts with a run of the
+//     same character at least as long, followed only by spaces and tabs,
+//     or at the end of the text. A code span is a run of backticks
 //     and the next run of the same length on the same line; a run with no
 //     such partner is plain text. A backslash does not escape a backtick.
 //  5. The same name twice (compared in lower case) is one candidate.
 //
-// The first mention: when the text, after leading white space and format
-// characters, starts with "@" and a letter or a digit, Names reports that
-// token as first even when rules 1 to 3 refuse it, so that a mistyped first
-// mention is refused rather than sent to the whole room.
+// The first mention: when the text, after leading invisible characters
+// (see Invisible), starts with "@" and, after any invisible characters, a
+// letter or a digit, Names reports that token as first even when rules 1
+// to 3 refuse it, so that a mistyped first mention is refused rather than
+// sent to the whole room. A refused token is not a candidate, so it
+// resolves (rooms.Table.Address) only when the same name also appears
+// later in the text as a valid mention: "\u200d@bob hi @bob" names bob.
 package mention
 
 import (
@@ -48,12 +52,13 @@ const maxName = 63
 // each as written the first time it appears, without duplicates (compared in
 // lower case).
 //
-// first is what the text starts with, after leading white space and format
-// characters, when that is "@" and a letter or a digit: the candidate there
-// as written, or, if rules 1 to 3 refuse one there, the raw token (the text
-// after the "@" up to the next white space, at most 64 characters). first is
-// then not in names, and Address treats it as unknown. "" when the text does
-// not start with "@" and a letter or a digit.
+// first is what the text starts with, after leading invisible characters,
+// when that is "@" and (after any invisible characters) a letter or a
+// digit: the candidate there as written, or, if rules 1 to 3 refuse one
+// there, the raw token (the text after the "@" up to the next white space,
+// at most 64 characters). A raw token is in names only when the same name
+// appears later as a valid mention; otherwise Address treats it as
+// unknown. "" when the text does not start that way.
 func Names(text string) (names []string, first string) {
 	seen := map[string]bool{}
 	firstPos := leadingSkip(text)
@@ -92,26 +97,33 @@ func Names(text string) (names []string, first string) {
 
 // fenceRun is the fence character and the length of the run of it a line
 // starts with, when the run is three or more backticks or tildes; 0, 0
-// otherwise.
+// otherwise. As in CommonMark, a backtick run followed by a backtick
+// later on the line is no fence ("```x``` @bob" is a code span, then a
+// mention).
 func fenceRun(body string) (byte, int) {
 	if body == "" || (body[0] != '`' && body[0] != '~') {
 		return 0, 0
 	}
-	if n := run(body, 0, body[0]); n >= 3 {
-		return body[0], n
+	n := run(body, 0, body[0])
+	if n < 3 || body[0] == '`' && strings.Contains(body[n:], "`") {
+		return 0, 0
 	}
-	return 0, 0
+	return body[0], n
 }
 
-// rawFirst is the first token of s when s starts with "@" and a letter or
-// a digit: the text after the "@" up to the next white space, at most 64
+// rawFirst is the first token of s when s starts with "@" and, after any
+// invisible characters other than white space, a letter or a digit: the text after the "@" up to
+// the next white space, invisible characters included, at most 64
 // characters. "" otherwise.
 func rawFirst(s string) string {
 	rest, ok := strings.CutPrefix(s, "@")
 	if !ok {
 		return ""
 	}
-	if r, _ := utf8.DecodeRuneInString(rest); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+	// White space ends the token, so only the other invisible characters
+	// are skipped.
+	hidden := func(r rune) bool { return Invisible(r) && !unicode.IsSpace(r) }
+	if r, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(rest, hidden)); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 		return ""
 	}
 	n := 0
@@ -221,10 +233,44 @@ func blocks(r rune, ascii string) bool {
 		unicode.In(r, unicode.Pd, unicode.Pc, unicode.Cf)
 }
 
-// leadingSkip is the offset of the first character that is neither white
-// space nor a format character (such as U+200D or U+FEFF).
+// leadingSkip is the offset of the first character that is not invisible.
 func leadingSkip(s string) int {
-	return len(s) - len(strings.TrimLeftFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
-	}))
+	return len(s) - len(strings.TrimLeftFunc(s, Invisible))
+}
+
+// Invisible reports whether r draws as nothing on its own, or only changes
+// the character before it: white space, a format character (Cf, such as
+// U+200D or U+FEFF), a nonspacing or enclosing mark (Mn, Me, such as
+// U+FE0F), or a Unicode Default_Ignorable_Code_Point (such as U+034F or
+// the Hangul filler U+3164, which is a letter). Leading invisible
+// characters are skipped when looking for the first mention, and msgstore
+// refuses a text that starts with one.
+func Invisible(r rune) bool {
+	return unicode.IsSpace(r) || unicode.In(r, unicode.Cf, unicode.Mn, unicode.Me, defaultIgnorable)
+}
+
+// defaultIgnorable is Default_Ignorable_Code_Point from the Unicode
+// DerivedCoreProperties.txt (Unicode 16).
+var defaultIgnorable = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0x00AD, Hi: 0x00AD, Stride: 1},
+		{Lo: 0x034F, Hi: 0x034F, Stride: 1},
+		{Lo: 0x061C, Hi: 0x061C, Stride: 1},
+		{Lo: 0x115F, Hi: 0x1160, Stride: 1},
+		{Lo: 0x17B4, Hi: 0x17B5, Stride: 1},
+		{Lo: 0x180B, Hi: 0x180F, Stride: 1},
+		{Lo: 0x200B, Hi: 0x200F, Stride: 1},
+		{Lo: 0x202A, Hi: 0x202E, Stride: 1},
+		{Lo: 0x2060, Hi: 0x206F, Stride: 1},
+		{Lo: 0x3164, Hi: 0x3164, Stride: 1},
+		{Lo: 0xFE00, Hi: 0xFE0F, Stride: 1},
+		{Lo: 0xFEFF, Hi: 0xFEFF, Stride: 1},
+		{Lo: 0xFFA0, Hi: 0xFFA0, Stride: 1},
+		{Lo: 0xFFF0, Hi: 0xFFF8, Stride: 1},
+	},
+	R32: []unicode.Range32{
+		{Lo: 0x1BCA0, Hi: 0x1BCA3, Stride: 1},
+		{Lo: 0x1D173, Hi: 0x1D17A, Stride: 1},
+		{Lo: 0xE0000, Hi: 0xE0FFF, Stride: 1},
+	},
 }

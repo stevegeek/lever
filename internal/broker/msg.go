@@ -137,13 +137,22 @@ func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 	if !known {
 		return msgTarget{}, unknownRecipient(to)
 	}
-	room, ok := b.roomBetween(callerSlug, slug)
-	if !ok {
+	room, err := b.roomBetween(callerSlug, slug)
+	if errors.Is(err, rooms.ErrContactOnly) {
+		// The caller shares rooms with the recipient, so naming the reason
+		// tells it nothing new (plan 3.7).
+		return msgTarget{}, fmt.Errorf("recipient %q: %w", to, errContactOnlyRoom)
+	}
+	if err != nil {
 		return msgTarget{}, unknownRecipient(to)
 	}
 	// The runtime knows the manager by its slug, not its cert CN.
 	return msgTarget{to: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn, room: room}, nil
 }
+
+// errContactOnlyRoom refuses a msg send to an agent the caller shares only
+// rooms that hold a contact: msg send never picks such a room.
+var errContactOnlyRoom = errors.New("the only rooms you share with this agent hold a contact; use chat_send in such a room on purpose")
 
 func unknownRecipient(to string) error {
 	return fmt.Errorf("%w %q: no such agent, or none you share a room with", errUnknownRecipient, to)
@@ -170,7 +179,7 @@ func (b *Broker) msgRecipients(caller string) []string {
 	}
 	toManager := false
 	var agents []string
-	if _, ok := b.roomBetween(self.Name, self.Name); ok && self.Name != b.managerSlug {
+	if _, err := b.roomBetween(self.Name, self.Name); err == nil && self.Name != b.managerSlug {
 		agents = append(agents, self.Name)
 	}
 	for _, p := range b.rooms.Peers(self) {
@@ -231,7 +240,7 @@ func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
 		return "", errSealedCaller
 	}
 	if worker == "" {
-		if _, ok := b.roomBetween(self.Name, self.Name); !ok {
+		if _, err := b.roomBetween(self.Name, self.Name); err != nil {
 			return "", fmt.Errorf("this agent shares no room with anyone, so it has no inbox to read")
 		}
 		return self.Name, nil
@@ -243,7 +252,7 @@ func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
 	if !known {
 		return "", fmt.Errorf("unknown worker %q", worker)
 	}
-	if _, ok := b.roomBetween(self.Name, slug); !ok {
+	if _, err := b.roomBetween(self.Name, slug); err != nil {
 		return "", fmt.Errorf("unknown worker %q", worker)
 	}
 	return slug, nil

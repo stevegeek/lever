@@ -29,7 +29,7 @@ func TestNames(t *testing.T) {
 		{"9@a", nil, ""},
 		{"é@a", nil, ""},                 // a non-ASCII letter blocks a start
 		{"josé@example.com hi", nil, ""}, // S1
-		{"\u0301@a", nil, ""},            // a mark
+		{"\u0301@a", nil, "a"},           // a mark (invisible, so a raw first token)
 		{"\u0663@a", nil, ""},            // a non-ASCII digit
 		{"\u2011@a", nil, ""},            // a dash (Pd)
 		{"\u203f@a", nil, ""},            // a connector (Pc)
@@ -106,7 +106,10 @@ func TestNames(t *testing.T) {
 		{"```\n~~~\n@alice\n```\n@bob", []string{"bob"}, ""},
 		{"```\n@alice\n``` x\n@y\n```\t\n@bob", []string{"bob"}, ""},
 		{"~~\n@alice", []string{"alice"}, ""},
-		{"```x``` @bob", nil, ""}, // a fence line, not a span
+		{"```x``` @bob", []string{"bob"}, ""}, // a backtick in the info string: a span, not a fence
+		{"```x`\n@bob", []string{"bob"}, ""},
+		{"~~~x`\n@alice\n~~~\n@bob", []string{"bob"}, ""},          // a tilde fence may hold a backtick
+		{"```\n@alice\n``` `\n@x\n```\n@bob", []string{"bob"}, ""}, // nor does it close one
 		{"~~~\n@alice", nil, ""},
 		{"@x ```\n@alice\n```", []string{"x", "alice"}, "x"},
 		// Duplicates count once, first spelling kept.
@@ -135,6 +138,19 @@ func TestNames(t *testing.T) {
 		{"@_x go", nil, ""},
 		{"x @ci_fixer", nil, ""},
 		{"`@ci_fixer`", nil, ""},
+		// Invisible characters (Invisible) before the "@" and after it.
+		{"\ufe0f@ci-fixr go", nil, "ci-fixr"},
+		{"\u034f@ci-fixr go", nil, "ci-fixr"},
+		{"\u3164@ci-fixr go", nil, "ci-fixr"},
+		{"\u200b@ci-fixr go", nil, "ci-fixr"},
+		{"\u00ad\u180e\U000E0020 @ci-fixr go", []string{"ci-fixr"}, "ci-fixr"},
+		{"@\u200dci-fixr go", nil, "\u200dci-fixr"},
+		{"@\ufe0f\u034fci-fixr go", nil, "\ufe0f\u034fci-fixr"},
+		{"@\u200d go", nil, ""},
+		// Nit: a refused first token resolves only when the same name is
+		// also a valid mention later; spelled differently, it does not.
+		{"\u3164@bob hi @bob", []string{"bob"}, "bob"},
+		{"@\u200dbob hi @bob", []string{"bob"}, "\u200dbob"},
 	} {
 		names, first := Names(tc.text)
 		if !slices.Equal(names, tc.names) || first != tc.first {
@@ -144,6 +160,21 @@ func TestNames(t *testing.T) {
 }
 
 // Every candidate is a valid name in form, whatever the input.
+func TestInvisible(t *testing.T) {
+	for _, r := range []rune{' ', '\n', 0x00a0, 0x00ad, 0x034f, 0x061c, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180b, 0x180f,
+		0x200b, 0x200c, 0x200d, 0x200f, 0x202a, 0x202e, 0x2060, 0x206f, 0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0,
+		0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0000, 0xe0fff, 0x0301, 0x20dd} {
+		if !Invisible(r) {
+			t.Errorf("Invisible(%U) = false", r)
+		}
+	}
+	for _, r := range []rune{'a', '@', '-', '`', 0x00e9, 0x0430, 0x2011, 0x00bb, 0x1f600, 0xe1000, 0xfffd} {
+		if Invisible(r) {
+			t.Errorf("Invisible(%U) = true", r)
+		}
+	}
+}
+
 func FuzzNames(f *testing.F) {
 	for _, s := range []string{"@a", "x@b", "`@c`", "```\n@d", "@e/f", "\\@g", "@h-", "@\xff", "\xff@i", "~~~\n@j", "\u200d@k_", "@l\u200dm"} {
 		f.Add(s)
@@ -162,7 +193,7 @@ func FuzzNames(f *testing.F) {
 		}
 		// first is a candidate, or the raw token the text starts with.
 		if first != "" && !slices.Contains(names, first) &&
-			!strings.HasPrefix(strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) }), "@"+first) {
+			!strings.HasPrefix(strings.TrimLeftFunc(s, Invisible), "@"+first) {
 			t.Fatalf("Names(%q): first %q is neither a candidate nor the first token", s, first)
 		}
 		if strings.ContainsFunc(first, unicode.IsSpace) || utf8.RuneCountInString(first) > maxName+1 {

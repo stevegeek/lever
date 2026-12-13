@@ -23,7 +23,9 @@ class Node {
     (this.listeners[t] ||= []).push(f);
   }
   fire(t, ev = {}) {
-    for (const f of this.listeners[t] || []) f({ preventDefault() {}, ...ev });
+    const e = { preventDefault() { e.prevented = true; }, stopImmediatePropagation() { e.stopped = true; }, ...ev };
+    for (const f of this.listeners[t] || []) f(e);
+    return e;
   }
   querySelector(sel) {
     return this.children[sel] || null;
@@ -37,21 +39,29 @@ let loads = 0;
 
 // load starts terminal.js on a fresh page at path. server answers the ticket
 // POST: (call number) → {status, body} or {down: true}.
-async function load({ path = '/lever/terminal/w1', server, coarse = false } = {}) {
+async function load({ path = '/lever/terminal/w1', server, coarse = false, visibility = 'visible' } = {}) {
   const env = { els: {}, fetches: [], sockets: [], timers: [], terms: [], frames: [] };
   const $ = (id) => (env.els[id] ||= new Node(id));
   for (const id of ['keys', 'note']) $(id).hidden = true;
   const keys = $('keys');
-  for (const k of ['esc', 'ctrl', 'tab', 'up', 'down', 'stab', 'cc', 'left', 'right', 'enter']) {
+  for (const k of ['esc', 'ctrl', 'tab', 'up', 'down', 'stab', 'cc', 'left', 'right', 'enter', 'tmux']) {
     const b = new Node('key-' + k);
     b.attrs['data-key'] = k;
     keys.children[`[data-key="${k}"]`] = b;
   }
   env.key = (k) => keys.fire('click', { target: keys.children[`[data-key="${k}"]`] });
   env.click = (id) => $(id).fire('click');
-  globalThis.document = { title: '', getElementById: $ };
+  const doc = new Node('document');
+  globalThis.document = Object.assign(doc, { title: '', getElementById: $, visibilityState: visibility });
+  // env.show sets the tab's visibility, as the browser does.
+  env.show = (v) => {
+    doc.visibilityState = v;
+    doc.fire('visibilitychange');
+  };
   globalThis.location = { pathname: path, host: 'mac.ts.net' };
-  globalThis.window = { matchMedia: (q) => ({ matches: q === '(pointer: coarse)' && coarse }), addEventListener() {} };
+  const win = new Node('window');
+  globalThis.window = Object.assign(win, { matchMedia: (q) => ({ matches: q === '(pointer: coarse)' && coarse }) });
+  env.window = win;
   globalThis.requestAnimationFrame = (f) => env.frames.push(f);
   globalThis.getComputedStyle = () => ({ paddingLeft: '8px', paddingRight: '8px', paddingTop: '8px', paddingBottom: '8px' });
   // The clock: a test moves env.clock.
@@ -150,7 +160,11 @@ async function load({ path = '/lever/terminal/w1', server, coarse = false } = {}
     onBinary(f) {
       this.binFns.push(f);
     }
-    // xterm.js turns input into onData; a test types with it too.
+    // xterm.js turns input and pastes into onData; a test types with it too.
+    paste(d) {
+      this.pasted = (this.pasted || []).concat(d);
+      this.type(d);
+    }
     input(d) {
       this.inputs.push(d);
       this.type(d);
@@ -167,10 +181,12 @@ async function load({ path = '/lever/terminal/w1', server, coarse = false } = {}
   return env;
 }
 
-// typing opens a session and takes the keyboard.
+// typing opens a session and takes the keyboard. Start typing is clicked
+// past the guard that follows its enabling.
 async function typing(opts) {
   const env = await load(opts);
   env.ws().open();
+  env.clock += 1000;
   env.click('type');
   env.ws().control({ type: 'state', cols: 120, rows: 37, you: true, typist: 'op', watchers: ['op'] });
   return env;
@@ -196,6 +212,9 @@ test('the helpers', async () => {
   assert.equal(m.keySequence('cc'), '\x03');
   assert.equal(m.keySequence('enter'), '\r');
   assert.equal(m.keySequence('nope'), '');
+  assert.equal(m.keySequence('constructor'), '');
+  assert.equal(m.keySequence('down', true), '\x1bOB');
+  assert.equal(m.cleanPaste('a\tb\r\nc\x1b[201~d\x00\x07\x7f\x9b2J\u00e9'), 'a\tb\r\nc[201~d2J\u00e9');
   assert.equal(m.size(500), 500);
   for (const v of [0, 501, 1.5, '80', null, -1]) assert.equal(m.size(v), 0);
   assert.deepEqual(m.chunks(new Uint8Array(9000)).map((c) => c.length), [4096, 4096, 808]);
@@ -203,11 +222,12 @@ test('the helpers', async () => {
   assert.equal(m.fitFontSize(14, 400, 200, 4000, 4000), 18);
   assert.equal(m.fitFontSize(14, 4000, 2000, 100, 100), 5);
   assert.equal(m.fitFontSize(14, 0, 0, 100, 100), 14);
-  assert.equal(m.closeAction('resized', 3000), 'now');
-  assert.equal(m.closeAction('expired', 60000), 'now');
-  assert.equal(m.closeAction('resized', 2999), 'later');
-  assert.equal(m.closeAction('too fast', 60000), 'later');
-  assert.equal(m.closeAction('', 60000), 'later');
+  assert.equal(m.closeAction('resized', 1e6, -Infinity), 'now');
+  assert.equal(m.closeAction('resized', 1e6, 1e6 - 60000), 'now');
+  assert.equal(m.closeAction('resized', 1e6, 1e6 - 59999), 'later');
+  assert.equal(m.closeAction('expired', 1e6, -Infinity), 'later');
+  assert.equal(m.closeAction('too fast', 1e6, -Infinity), 'stop');
+  assert.equal(m.closeAction('', 1e6, -Infinity), 'later');
   assert.equal(m.handle('x'.repeat(100)).length, 64);
   assert.equal(m.handle(7), '');
 });
@@ -258,8 +278,13 @@ test('Start typing asks for the keyboard and types only once it is given', async
   const env = await load();
   const ws = env.ws();
   ws.open();
+  env.clock += 1000;
   env.click('type');
   assert.deepEqual(ws.controls(), [{ type: 'take' }]);
+  assert.equal(env.text('type'), 'Asking…');
+  assert.equal(env.els.type.disabled, true);
+  env.click('type');
+  assert.deepEqual(ws.controls(), [{ type: 'take' }], 'one take while one is out');
   env.term.type('x');
   assert.deepEqual(ws.bytes(), [], 'no key before the server gives the keyboard');
   ws.control({ type: 'state', cols: 120, rows: 37, you: true, typist: 'op', watchers: ['op', 'other@x'] });
@@ -268,7 +293,7 @@ test('Start typing asks for the keyboard and types only once it is given', async
   assert.equal(env.term.options.disableStdin, false);
   assert.ok(env.term.focused > 0);
   assert.equal(env.text('s-typing'), 'you');
-  assert.equal(env.text('s-watching'), 'op, other@x');
+  assert.equal(env.text('s-watching'), 'you, op, other@x');
   assert.match(env.text('banner'), /You hold the keyboard/);
   env.term.type('hé\r');
   assert.deepEqual(ws.bytes().map((b) => Array.from(b)), [[0x68, 0xc3, 0xa9, 0x0d]]);
@@ -281,10 +306,13 @@ test('Start typing asks for the keyboard and types only once it is given', async
 test('a refusal names the typist as text', async () => {
   const env = await load();
   env.ws().open();
+  env.clock += 1000;
   env.click('type');
   env.ws().control({ type: 'refused', holder: '<b>other@x</b>' });
   assert.equal(env.text('note'), '<b>other@x</b> is typing. One person types at a time.');
   assert.equal(env.text('status'), 'Watching, live');
+  assert.equal(env.text('type'), 'Start typing');
+  assert.equal(env.els.type.disabled, false);
   env.ws().control({ type: 'state', cols: 120, rows: 37, you: false, typist: 'other@x', watchers: [] });
   assert.equal(env.text('s-typing'), 'other@x');
   assert.equal(env.text('s-watching'), 'you');
@@ -313,6 +341,7 @@ test('the server takes the keyboard back: idle, the hour, another state', async 
   env.ws().control({ type: 'released', reason: 'idle' });
   assert.equal(env.text('status'), 'Watching, live');
   assert.match(env.text('note'), /^The keyboard was released after 10 minutes with no key\. Anything left/);
+  env.clock += 1000;
   env.click('type');
   env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
   env.ws().control({ type: 'state', cols: 120, rows: 37, you: false, typist: 'x@y' });
@@ -320,11 +349,11 @@ test('the server takes the keyboard back: idle, the hour, another state', async 
   assert.equal(env.text('note'), 'Anything left in the prompt is sent with the next message.');
 });
 
-test('a resized or expired session reopens at once, in Watch', async () => {
-  for (const reason of ['resized', 'expired']) {
+test('a resized session reopens at once, in Watch', async () => {
+  {
     const env = await typing();
     env.clock += 5000;
-    env.ws().end(reason);
+    env.ws().end('resized');
     assert.equal(env.text('status'), 'Connecting');
     assert.equal(env.term.options.disableStdin, true);
     assert.match(env.text('note'), /opens in Watch\. Anything left in the prompt/);
@@ -337,18 +366,52 @@ test('a resized or expired session reopens at once, in Watch', async () => {
   }
 });
 
-test('a resized session that lived a moment reconnects after the pause', async () => {
+test('resized reopens at once only once a minute; then it backs off', async () => {
   const env = await load();
   env.ws().open();
   env.ws().end('resized');
-  assert.deepEqual(env.pending(), [1000]);
+  assert.equal(await env.runTimer(), 0);
+  env.ws().open();
+  env.clock += 59000;
+  env.ws().end('resized');
+  assert.match(env.text('note'), /^The pane changed size again\. Trying again in 1 s\.$/);
+  assert.equal(await env.runTimer(), 1000);
+  env.ws().open();
+  env.clock += 20000;
+  env.ws().end('resized');
+  // A minute has passed since the last at once; the long session did not
+  // reset the pause, because it ended resized.
+  assert.equal(await env.runTimer(), 0);
+  env.ws().open();
+  env.ws().end('resized');
+  assert.equal(await env.runTimer(), 2000);
+  // expired is no reason of the protocol's: the pause.
+  env.ws().open();
+  env.clock += 60000;
+  env.ws().end('expired');
+  assert.deepEqual(env.pending(), [1000], 'a long session that did not end resized resets the pause');
+});
+
+test('too fast stops; Reconnect opens a new session', async () => {
+  const env = await typing();
+  env.clock += 60000;
+  env.ws().end('too fast');
+  assert.equal(env.text('status'), 'Closed');
+  assert.equal(env.text('note'), 'The screen sent output too fast, so the session closed. Reconnect opens a new one. Anything left in the prompt is sent with the next message.');
+  assert.equal(env.text('type'), 'Reconnect');
+  assert.equal(env.els.banner.hidden, true);
+  assert.deepEqual(env.pending(), []);
+  env.click('type');
+  await flush();
+  assert.equal(env.sockets.length, 2);
+  assert.equal(env.els.banner.hidden, false);
 });
 
 test('any other close reconnects after a growing pause', async () => {
   const env = await load();
   env.ws().open();
-  env.ws().end('too fast');
-  assert.match(env.text('note'), /^The screen sent output too fast\. Trying again in 1 s\.$/);
+  env.ws().end('something new');
+  assert.match(env.text('note'), /^The session ended\. Trying again in 1 s\.$/);
   assert.equal(await env.runTimer(), 1000);
   env.ws().end('', 1006);
   assert.match(env.text('note'), /Trying again in 2 s/);
@@ -358,6 +421,7 @@ test('any other close reconnects after a growing pause', async () => {
 
 test('the ticket route refuses: no socket, and the right words', async () => {
   const cases = [
+    [401, 'Sign in again, then Reconnect.', 'Reconnect'],
     [404, 'There is no agent here you can open.', 'Reconnect'],
     [403, 'You may not open this terminal.', 'Reconnect'],
     [409, 'The agent is not running. Start it from the chat, then Reconnect.', 'Reconnect'],
@@ -369,6 +433,7 @@ test('the ticket route refuses: no socket, and the right words', async () => {
     assert.equal(env.text('note'), words);
     assert.equal(env.text('status'), 'Closed');
     assert.equal(env.text('type'), button);
+    assert.equal(env.els.banner.hidden, true, 'no Watch banner once closed');
     assert.deepEqual(env.pending(), [], 'no retry');
   }
   // Reconnect tries again.
@@ -393,6 +458,7 @@ test('a socket that does not speak lever-term.v1 is closed', async () => {
   env.ws().open('');
   assert.deepEqual(env.ws().closed, { code: 1000, reason: 'protocol' });
   assert.equal(env.text('status'), 'Connecting');
+  assert.deepEqual(env.pending(), [1000]);
 });
 
 test('the key bar: a phone only, typing only, sticky Ctrl, arrows by mode', async () => {
@@ -404,6 +470,7 @@ test('the key bar: a phone only, typing only, sticky Ctrl, arrows by mode', asyn
   assert.equal(env.els.keys.hidden, true, 'no key bar in Watch');
   env.key('enter');
   assert.deepEqual(env.term.inputs, []);
+  env.clock += 1000;
   env.click('type');
   ws.control({ type: 'state', cols: 120, rows: 37, you: true });
   assert.equal(env.els.keys.hidden, false);
@@ -445,17 +512,28 @@ test('a long paste goes in frames of at most 4 KiB', async () => {
   assert.deepEqual(env.ws().bytes().map((b) => b.length), [4096, 4096, 1808]);
 });
 
-test('Pass tmux keys is sent, and off again for a new session', async () => {
-  const env = await typing();
+test('Pass tmux keys: typing only, per session, from the panel or the key bar', async () => {
+  const env = await typing({ coarse: true });
+  const bar = env.els.keys.children['[data-key="tmux"]'];
+  assert.equal(env.els.tmuxkeys.disabled, false);
   env.els.tmuxkeys.checked = true;
   env.els.tmuxkeys.fire('change');
   assert.deepEqual(env.ws().controls().at(-1), { type: 'tmux-keys', on: true });
+  assert.equal(bar.attrs['aria-pressed'], 'true');
+  env.key('tmux');
+  assert.deepEqual(env.ws().controls().at(-1), { type: 'tmux-keys', on: false });
+  assert.equal(env.els.tmuxkeys.checked, false);
+  assert.equal(bar.attrs['aria-pressed'], 'false');
+  env.key('tmux');
+  assert.equal(env.els.tmuxkeys.checked, true);
+  assert.deepEqual(env.term.inputs, [], 'the toggle sends no key');
   env.clock += 5000;
   env.ws().end('resized');
   await env.runTimer();
   assert.equal(env.els.tmuxkeys.checked, false);
+  assert.equal(bar.attrs['aria-pressed'], 'false');
   env.ws().open();
-  assert.equal(env.els.tmuxkeys.disabled, false);
+  assert.equal(env.els.tmuxkeys.disabled, true, 'only the one who types passes tmux keys');
   // The server's state shows the switch as it holds it.
   env.ws().control({ type: 'state', cols: 120, rows: 37, you: false, tmuxKeys: true });
   assert.equal(env.els.tmuxkeys.checked, true);
@@ -500,6 +578,7 @@ test('a path with no agent opens nothing', async () => {
   assert.equal(env.terms.length, 0);
   assert.equal(env.text('note'), 'There is no agent here you can open.');
   assert.equal(env.els.type.disabled, true);
+  assert.equal(env.els.banner.hidden, true);
 });
 
 test('sticky Ctrl lets go on input of more than one character', async () => {
@@ -551,4 +630,165 @@ test('Detach and Reconnect while a ticket is out: one socket, the old answer dro
   first.onopen();
   assert.deepEqual(first.closed, { code: 1000, reason: 'replaced' });
   assert.equal(env.ws(), second);
+});
+
+test('a hidden tab gives the keyboard back and closes after the grace; shown, it reopens in Watch', async () => {
+  const env = await typing();
+  const ws = env.ws();
+  env.show('hidden');
+  assert.deepEqual(env.pending(), [30000]);
+  assert.equal(env.text('status'), 'Typing', 'a short look away keeps the session');
+  env.show('visible');
+  assert.deepEqual(env.pending(), []);
+  env.show('hidden');
+  assert.equal(await env.runTimer(), 30000);
+  assert.deepEqual(ws.controls().at(-1), { type: 'release' });
+  assert.deepEqual(ws.closed, { code: 1000, reason: 'hidden' });
+  assert.equal(env.text('status'), 'Paused');
+  assert.match(env.text('note'), /^The tab was hidden, so the session closed\. It opens again in Watch when you come back\. Anything left/);
+  assert.equal(env.els.banner.hidden, true);
+  assert.equal(env.fetches.length, 1);
+  env.show('visible');
+  await flush();
+  assert.equal(env.fetches.length, 2);
+  env.ws().open();
+  assert.equal(env.text('status'), 'Watching, live');
+  assert.deepEqual(env.ws().controls(), [], 'the new session is in Watch');
+});
+
+test('the page never connects by itself while hidden', async () => {
+  const hidden = await load({ visibility: 'hidden' });
+  assert.equal(hidden.fetches.length, 0);
+  assert.equal(hidden.text('status'), 'Paused');
+  hidden.show('visible');
+  await flush();
+  assert.equal(hidden.fetches.length, 1);
+  // A retry that comes due while hidden waits for the tab.
+  const env = await load({ server: (n) => (n === 1 ? { down: true } : { status: 200, body: { ticket: 'T'.repeat(43), cols: 80, rows: 24 } }) });
+  assert.deepEqual(env.pending(), [1000]);
+  globalThis.document.visibilityState = 'hidden';
+  await env.runTimer();
+  assert.equal(env.fetches.length, 1);
+  assert.equal(env.text('status'), 'Paused');
+  // A resized close while hidden waits too.
+  env.show('visible');
+  await flush();
+  env.ws().open();
+  globalThis.document.visibilityState = 'hidden';
+  env.ws().end('resized');
+  await env.runTimer();
+  assert.equal(env.fetches.length, 2);
+  assert.equal(env.text('status'), 'Paused');
+  // Detach while hidden stays detached when shown.
+  env.click('detach');
+  env.show('visible');
+  await flush();
+  assert.equal(env.fetches.length, 2);
+  assert.equal(env.text('status'), 'Closed');
+});
+
+test('active: from keys, pastes and the key bar while typing, once per 10 s, never from onData', async () => {
+  const env = await typing({ coarse: true });
+  const actives = () => env.ws().controls().filter((c) => c.type === 'active').length;
+  env.term.type('x');
+  env.term.type('\x1b[?1;2c');
+  assert.equal(actives(), 0, 'onData sends no active');
+  env.els.term.fire('keydown');
+  assert.equal(actives(), 1);
+  env.els.term.fire('keydown');
+  env.key('enter');
+  env.els.term.fire('paste', { clipboardData: { getData: () => 'p' } });
+  env.clock += 9999;
+  env.els.term.fire('keydown');
+  assert.equal(actives(), 1);
+  env.clock += 1;
+  env.key('esc');
+  assert.equal(actives(), 2);
+  env.clock += 10000;
+  env.els.term.fire('paste', { clipboardData: { getData: () => 'p' } });
+  assert.equal(actives(), 3);
+  // In Watch, nothing.
+  env.click('type');
+  env.clock += 10000;
+  env.els.term.fire('keydown');
+  env.els.term.fire('paste', { clipboardData: { getData: () => 'p' } });
+  assert.equal(actives(), 3);
+  // A new session sends its first at once.
+  env.clock += 1000;
+  env.click('type');
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
+  env.els.term.fire('keydown');
+  assert.equal(actives(), 4);
+});
+
+test('a paste is cleaned of control characters before xterm.js pastes it', async () => {
+  const env = await typing();
+  const e = env.els.term.fire('paste', { clipboardData: { getData: (t) => (t === 'text/plain' ? 'ls\x1b[201~\x03rm -rf ~\x1b[200~\r\n\x9b' : '') } });
+  assert.ok(e.prevented && e.stopped, 'xterm.js never sees the raw paste');
+  assert.deepEqual(env.term.pasted, ['ls[201~rm -rf ~[200~\r\n']);
+  assert.deepEqual(env.ws().bytes().map(dec), ['ls[201~rm -rf ~[200~\r\n']);
+  // In Watch the paste is stopped and goes nowhere.
+  env.click('type');
+  const w = env.els.term.fire('paste', { clipboardData: { getData: () => 'x' } });
+  assert.ok(w.prevented && w.stopped);
+  assert.equal(env.term.pasted.length, 1);
+});
+
+test('a take with no answer expires; so does one the next state answers without you', async () => {
+  const env = await load();
+  env.ws().open();
+  env.clock += 1000;
+  env.click('type');
+  assert.equal(env.text('type'), 'Asking…');
+  assert.equal(await env.runTimer(), 5000);
+  assert.equal(env.text('type'), 'Start typing');
+  assert.equal(env.els.type.disabled, false);
+  assert.equal(env.text('note'), 'No answer to Start typing. Try again.');
+  // A late keyboard is given back.
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
+  assert.equal(env.text('status'), 'Watching, live');
+  assert.deepEqual(env.ws().controls().at(-1), { type: 'release' });
+  env.clock += 1000;
+  env.click('type');
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: false, typist: 'other@x' });
+  assert.equal(env.text('type'), 'Start typing');
+  assert.deepEqual(env.pending(), []);
+  env.ws().control({ type: 'state', cols: 120, rows: 37, you: true });
+  assert.equal(env.text('status'), 'Watching, live');
+});
+
+test('a socket that does not open in 15 s is dropped and retried', async () => {
+  const env = await load();
+  const ws = env.ws();
+  assert.deepEqual(env.pending(), [15000]);
+  assert.equal(await env.runTimer(), 15000);
+  assert.deepEqual(ws.closed, { code: 1000, reason: 'timeout' });
+  assert.match(env.text('note'), /^The terminal did not answer\. Trying again in 1 s\.$/);
+  assert.equal(await env.runTimer(), 1000);
+  assert.equal(env.sockets.length, 2);
+  // A late open of the dropped socket is closed.
+  ws.closed = null;
+  ws.open();
+  assert.deepEqual(ws.closed, { code: 1000, reason: 'replaced' });
+});
+
+test('Start typing ignores clicks just after it is enabled or the page gains the focus', async () => {
+  const env = await load();
+  env.ws().open();
+  env.click('type');
+  env.clock += 699;
+  env.click('type');
+  assert.deepEqual(env.ws().controls(), [], 'too soon after the button was enabled');
+  env.clock += 1;
+  env.window.fire('focus');
+  env.clock += 600;
+  env.click('type');
+  assert.deepEqual(env.ws().controls(), [], 'too soon after the focus');
+  env.clock += 100;
+  env.click('type');
+  assert.deepEqual(env.ws().controls(), [{ type: 'take' }]);
+  // A refusal enables the button again, behind the guard.
+  env.ws().control({ type: 'refused', holder: 'x@y' });
+  env.click('type');
+  assert.deepEqual(env.ws().controls(), [{ type: 'take' }]);
 });

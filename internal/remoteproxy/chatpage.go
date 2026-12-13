@@ -238,6 +238,10 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 		g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
 		return
 	}
+	if _, ok := terminalAssets[p]; ok {
+		// No other site may load the terminal's files.
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	}
 	g.serveFile(w, r, line, f, "")
 }
 
@@ -248,6 +252,7 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 func (g *gate) serveTerminal(w http.ResponseWriter, r *http.Request, line *AuditLine) {
 	// A page that opened this one keeps no handle on it.
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	g.serveFile(w, r, line, g.chat.terminal, g.chat.termCSP)
 }
 

@@ -101,7 +101,7 @@ header button:disabled { opacity: .5; cursor: default; }
 .secret { margin: 0; font-size: 12px; color: var(--muted); }
 .keys {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
   padding: 8px 0;
 }

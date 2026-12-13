@@ -128,7 +128,7 @@ func TestTerminalDocument(t *testing.T) {
 			t.Errorf("%s: CSP %q", agent, got)
 		}
 		for k, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
-			"Cross-Origin-Opener-Policy": "same-origin"} {
+			"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"} {
 			if got := rw.Header().Get(k); got != want {
 				t.Errorf("%s: %s = %q, want %q", agent, k, got, want)
 			}
@@ -148,8 +148,12 @@ func TestTerminalDocument(t *testing.T) {
 		"/lever/vendor/xterm/LICENSE": "chatui/vendor/xterm/LICENSE"}
 	for p, name := range files {
 		want, _ := chatUI.ReadFile(name)
-		if rw := chatDo(h, chatOp, "GET", p); rw.Code != http.StatusOK || rw.Body.String() != string(want) || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
+		rw := chatDo(h, chatOp, "GET", p)
+		if rw.Code != http.StatusOK || rw.Body.String() != string(want) || rw.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("GET %s: %d, want the file", p, rw.Code)
+		}
+		if got := rw.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+			t.Errorf("GET %s: Cross-Origin-Resource-Policy %q, want same-origin", p, got)
 		}
 	}
 	// A contact has no terminal: neither the document nor its files.
@@ -192,6 +196,7 @@ func TestTerminalPageHasNoMarkupSink(t *testing.T) {
 		`new WebSocket\('wss://' \+ location\.host \+ '/lever/api/agents/' \+ agent \+ '/terminal/ws', \[PROTOCOL, ticket\]\)`: 1,
 		`\.\s*open\s*\(`:      1, // term.open, xterm.js's
 		`\.input\(`:           1, // the key bar, through xterm.js
+		`\.paste\(`:           1, // a cleaned paste, through xterm.js
 		`\.write\(`:           1, // the pane's output, into xterm.js
 		`textContent\s*=`:     12,
 		`localStorage|cookie`: 0,
@@ -230,6 +235,7 @@ func TestTerminalPageHasNoMarkupSink(t *testing.T) {
 // installed under PLAYWRIGHT_BROWSERS_PATH (default /opt/ms-playwright), and
 // LEVER_PLAYWRIGHT_CHROME names that build's chrome binary when it is not the
 // one found there.
+// make test-browser runs it; the Makefile says how to install playwright-core.
 func TestTerminalPageInChromium(t *testing.T) {
 	nodePath := os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
 	if nodePath == "" {

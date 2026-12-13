@@ -216,8 +216,11 @@ func secFetchSiteAllowed(v string) bool {
 // entryNavigation admits the one cross-site exception: a top-level GET/HEAD
 // page load of an entry page (a link from elsewhere, or a front's login
 // redirect), with no Origin header and Sec-Fetch-Mode navigate /
-// Sec-Fetch-Dest document. Entry pages change nothing on GET and forbid
-// framing, and the page's later requests meet the strict rule.
+// Sec-Fetch-Dest document. Entry pages forbid framing, and the page's later
+// requests meet the strict rule. Their GET changes nothing, except that the
+// terminal document, once visible, opens an audited Watch session (the
+// ticket POST, a same-origin request); it never takes the keyboard by
+// itself.
 func entryNavigation(r *http.Request, site string) bool {
 	switch strings.ToLower(site) {
 	case "cross-site", "same-site":

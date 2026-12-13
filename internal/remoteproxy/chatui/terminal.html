@@ -20,7 +20,7 @@
     <h1 id="title">Terminal</h1>
     <p class="sub">The agent's tmux pane in its container. Every session is in the audit log.</p>
   </div>
-  <span id="status" class="status">Connecting</span>
+  <span id="status" class="status" role="status">Connecting</span>
   <button id="type" type="button" class="primary" disabled>Start typing</button>
   <button id="detach" type="button">Detach</button>
 </header>
@@ -40,6 +40,7 @@
       <button type="button" data-key="left" aria-label="Left">&#8592;</button>
       <button type="button" data-key="right" aria-label="Right">&#8594;</button>
       <button type="button" data-key="enter" aria-label="Enter">&#9166;</button>
+      <button type="button" data-key="tmux" aria-pressed="false" aria-label="Pass tmux keys">tmux</button>
     </div>
     <p class="secret">Never type a secret here: the agent owns this screen and can draw a false prompt.</p>
   </div>
@@ -52,7 +53,7 @@
       <dt>Size</dt><dd id="s-size"></dd>
       <dt>Since</dt><dd id="s-since"></dd>
     </dl>
-    <p class="hint">Keys that leave this page go only to the agent's tmux. Ctrl-B is passed to tmux only when you turn it on.</p>
+    <p class="hint">Keys that leave this page go only to the agent's tmux. While you type, Ctrl-B is passed to tmux only when you turn it on, for this session.</p>
     <label class="switch"><input id="tmuxkeys" type="checkbox">Pass tmux keys</label>
     <p class="hint">The same screen as <code id="attach">lever attach</code> on the host.</p>
   </aside>

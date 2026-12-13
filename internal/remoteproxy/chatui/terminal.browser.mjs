@@ -111,7 +111,8 @@ const controlsFrom = (srv) => srv.fromPage.filter((m) => typeof m === 'string').
   await page.keyboard.type('ls');
   await sleep(100);
   check('Watch sends no key', bytesFrom(srv).length === 0, bytesFrom(srv));
-  // Start typing, then type.
+  // Start typing (past the guard after the page loads), then type.
+  await sleep(800);
   await page.click('#type');
   check('Start typing takes the keyboard', await until(async () => (await status(page)) === 'Typing'), controlsFrom(srv));
   await page.keyboard.type('hi');
@@ -121,6 +122,22 @@ const controlsFrom = (srv) => srv.fromPage.filter((m) => typeof m === 'string').
   const typed = bytesFrom(srv).join('').replace(/\x1b\[\?1;2c|\x1b\[\d+;\d+R|\x1b\]1[01];[^\x1b]*\x1b\\/g, '');
   check('typing sends the keys', typed === 'hi\r\x1b[A', JSON.stringify(bytesFrom(srv)));
   check('no key bar on a desktop', await page.isHidden('#keys'));
+  check('real keys send one active, xterm.js\'s answers none', controlsFrom(srv).filter((c) => c === 'active').length === 1, controlsFrom(srv));
+  // A paste in bracketed mode: its ESC goes, so it cannot end the bracket.
+  srv.sockets[0].ws.send(Buffer.from('\x1b[?2004h'));
+  await sleep(100);
+  const pasteFrom = bytesFrom(srv).length;
+  const handled = await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', 'ls\x1b[201~\x03echo pwned\r');
+    const e = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+    document.querySelector('#term textarea').dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  await until(() => bytesFrom(srv).slice(pasteFrom).join('').includes('\x1b[201~'), 2000);
+  const pasted = bytesFrom(srv).slice(pasteFrom).join('');
+  check('a paste is cleaned and bracketed by xterm.js', handled && pasted === '\x1b[200~ls[201~echo pwned\r\x1b[201~', JSON.stringify(pasted));
+  srv.sockets[0].ws.send(Buffer.from('\x1b[?2004l'));
   // While typing, window reports and the clipboard query get no answer, and
   // OSC 52 set reaches no clipboard (xterm.js has none without its addon).
   const before = bytesFrom(srv).length;
@@ -150,6 +167,7 @@ const controlsFrom = (srv) => srv.fromPage.filter((m) => typeof m === 'string').
   const { ctx, page, srv } = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
   check('phone: Watch, live', await until(async () => (await status(page)) === 'Watching, live'), await status(page));
   check('phone: no key bar in Watch', await page.isHidden('#keys'));
+  await sleep(800);
   await page.tap('#type');
   check('phone: typing', await until(async () => (await status(page)) === 'Typing'));
   check('phone: the key bar shows', await page.isVisible('#keys'));
@@ -164,6 +182,10 @@ const controlsFrom = (srv) => srv.fromPage.filter((m) => typeof m === 'string').
   await until(() => bytesFrom(srv).join('').endsWith('ok'), 2000);
   const sent = bytesFrom(srv).join('').replace(/\x1b\[\?1;2c|\x1b\[\d+;\d+R|\x1b\]1[01];[^\x1b]*\x1b\\/g, '');
   check('phone: sticky Ctrl, the bar and the soft keyboard type', sent === '\x03\x1b[A\x1b[Z\x1b\x03\rok', JSON.stringify(sent));
+  await page.tap('[data-key="tmux"]');
+  await until(() => srv.fromPage.some((m) => typeof m === 'string' && m === '{"type":"tmux-keys","on":true}'), 2000);
+  check('phone: the key bar passes tmux keys', srv.fromPage.includes('{"type":"tmux-keys","on":true}') &&
+    (await page.getAttribute('[data-key="tmux"]', 'aria-pressed')) === 'true', controlsFrom(srv));
   const fit = await page.evaluate(() => {
     const s = document.querySelector('.xterm-screen').getBoundingClientRect();
     const t = document.getElementById('term').getBoundingClientRect();

@@ -497,6 +497,26 @@ func OpenInTreeNoLinks(tree, rel string, max int64) (*os.File, fs.FileInfo, erro
 	return f, st, nil
 }
 
+// ReadInTreeOneName reads the regular file at rel below tree as
+// OpenInTreeNoLinks opens it: no symbolic link on any component and one
+// name only, so a file whose content another agent can change under a
+// second name (a link into its directory) is refused.
+func ReadInTreeOneName(tree, rel string, max int64) ([]byte, error) {
+	f, _, err := OpenInTreeNoLinks(tree, rel, max)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(tree, rel), ErrFileTooLarge)
+	}
+	return b, nil
+}
+
 // ErrHardLink reports a regular file with more than one name: a second name
 // in the agent's directory says nothing about where the inode came from.
 var ErrHardLink = errors.New("hard link refused")

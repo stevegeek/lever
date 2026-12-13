@@ -54,11 +54,7 @@ const scionScratchpadSharedDir = "scratchpad"
 // hubJailTransport is curl inside the jail carrying the controller PAT, so
 // callers address the same hub the in-jail scion CLI does.
 func hubJailTransport(jr proc.Runner, state state.State) *hubapi.JailCurl {
-	return &hubapi.JailCurl{
-		Runner:  jr,
-		BaseURL: scion.DefaultHubEndpoint,
-		Token:   func() string { t, _ := state.LoadControllerPAT(); return t },
-	}
+	return brokerctl.HubJailTransport(jr, state)
 }
 
 // hubProjectKey is the hub's name for an instance's project: the jail mount's

@@ -57,9 +57,11 @@ func withExitHint(ctx context.Context, d Deps, err error, name string) error {
 
 // noteExitBeforeResume logs the exit code of the manager's container, and
 // its fixed hint, before lever up resumes a manager that reads error, so the
-// operator learns why it died. A read that fails, or a container podman does
-// not list as exited (removed, say), logs nothing.
-func noteExitBeforeResume(ctx context.Context, d Deps, subject, name string) {
+// operator learns why it died, and says which start follows: fresh (the
+// record's next start is a new session) or on its conversation. A read that
+// fails, or a container podman does not list as exited (removed, say), logs
+// nothing.
+func noteExitBeforeResume(ctx context.Context, d Deps, subject, name string, fresh bool) {
 	if d.ManagerVerbs == nil || d.Log == nil {
 		return
 	}
@@ -72,6 +74,10 @@ func noteExitBeforeResume(ctx context.Context, d Deps, subject, name string) {
 	msg := fmt.Sprintf("%s: manager %q reads error: its container exited with code %d", subject, name, code)
 	if hint := ExitHint(code); hint != "" {
 		msg += ": " + hint
+	}
+	if fresh {
+		d.Log("%s; starting it in a new session", msg)
+		return
 	}
 	d.Log("%s; resuming it on its conversation", msg)
 }

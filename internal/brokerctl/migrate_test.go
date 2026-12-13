@@ -1,6 +1,8 @@
 package brokerctl
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,7 +48,7 @@ func adoptionOpts(name string) agentrt.StartOpts {
 // start the migration chose; the gate opens only through SetDone.
 func TestMigrationConfigOnPodmanRuntime(t *testing.T) {
 	pr := testPodmanRuntime(t)
-	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, pr, "/lever", "test")
+	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, nil, pr, "/lever", "test")
 	if err := m.Begin([]string{"worker", "stuck"}); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +114,7 @@ func TestMigrationConfigOnPodmanRuntime(t *testing.T) {
 // Reported status reaches the record through the broker's ActivitySink.
 func TestPodmanActivity(t *testing.T) {
 	pr := testPodmanRuntime(t)
-	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, pr, "/lever", "test")
+	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, nil, pr, "/lever", "test")
 	if err := m.Adopt(broker.AgentAdoption{Opts: adoptionOpts("worker")}); err != nil {
 		t.Fatal(err)
 	}
@@ -130,5 +132,48 @@ func TestPodmanActivity(t *testing.T) {
 	}
 	if _, _, ok := act.Record("../x"); ok {
 		t.Fatal("a bad name read a record")
+	}
+}
+
+type countingLegacy struct{ suspends, deletes int }
+
+func (l *countingLegacy) Suspend(context.Context, string, string) error { l.suspends++; return nil }
+func (l *countingLegacy) Delete(context.Context, string, string) error  { l.deletes++; return nil }
+
+// The migration's scion suspend and delete, and the orphan purge's delete
+// (the same Legacy), run only while the tree's scion project tier is empty:
+// scion would read the project's settings there.
+func TestMigrationLegacyChecksScionProjectTier(t *testing.T) {
+	if m := migrationConfig(&config.App{Tree: t.TempDir()}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, nil, testPodmanRuntime(t), "/lever", "test"); m.Legacy != nil {
+		t.Fatal("no scion client wired, yet Legacy is set")
+	}
+	tree := t.TempDir()
+	app := &config.App{Tree: tree}
+	legacy := &countingLegacy{}
+	m := migrationConfig(app, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, legacy, nil, testPodmanRuntime(t), "/lever", "test")
+	ctx := context.Background()
+	if err := m.Legacy.Suspend(ctx, "w", "lever"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Legacy.Delete(ctx, "w", "lever"); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.suspends != 1 || legacy.deletes != 1 {
+		t.Fatalf("suspends=%d deletes=%d, want 1 and 1", legacy.suspends, legacy.deletes)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, ".scion"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, ".scion", "settings.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Legacy.Suspend(ctx, "w", "lever"); err == nil || !strings.Contains(err.Error(), "settings.yaml") {
+		t.Fatalf("suspend with a planted settings file: %v", err)
+	}
+	if err := m.Legacy.Delete(ctx, "w", "lever"); err == nil || !strings.Contains(err.Error(), "settings.yaml") {
+		t.Fatalf("delete with a planted settings file: %v", err)
+	}
+	if legacy.suspends != 1 || legacy.deletes != 1 {
+		t.Fatalf("scion ran with a planted tier: suspends=%d deletes=%d", legacy.suspends, legacy.deletes)
 	}
 }

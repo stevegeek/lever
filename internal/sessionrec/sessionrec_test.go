@@ -143,3 +143,50 @@ func TestSkillHashReadsTheAgentsSkill(t *testing.T) {
 		t.Fatal("an undeclared agent hashed")
 	}
 }
+
+// TestSkillHashRefusesLinks: a skill that is a symbolic link within the
+// tree, sits below a linked directory, or has a second name (a hard link
+// into a worker's dir) is unreadable, so the fence records an unchecked
+// skill: a running worker could swap the content around the fence's read.
+func TestSkillHashRefusesLinks(t *testing.T) {
+	tree := t.TempDir()
+	app := &config.App{Name: "hello", Tree: tree, Workers: []config.Worker{{Name: "scratch", Dir: "workers/scratch"}}}
+	rel, _ := SkillRel(app, "hello")
+	other := "workers/scratch/notes.md"
+	if err := fsutil.WriteInTree(tree, other, []byte("worker text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(tree, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(skill), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, plant := range map[string]func() error{
+		"symlink":   func() error { return os.Symlink(filepath.Join(tree, other), skill) },
+		"relative":  func() error { return os.Symlink("../../../workers/scratch/notes.md", skill) },
+		"hard link": func() error { return os.Link(filepath.Join(tree, other), skill) },
+	} {
+		if err := plant(); err != nil {
+			t.Fatal(err)
+		}
+		if h, err := SkillHash(app, "hello"); err == nil {
+			t.Errorf("%s: hashed %q, want a refusal", name, h)
+		}
+		if err := os.Remove(skill); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A linked directory on the way.
+	dir := filepath.Dir(skill)
+	if err := os.Rename(dir, filepath.Join(tree, "workers/scratch/skill")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "workers/scratch/skill/SKILL.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(tree, "workers/scratch/skill"), dir); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := SkillHash(app, "hello"); err == nil {
+		t.Errorf("linked directory: hashed %q, want a refusal", h)
+	}
+}

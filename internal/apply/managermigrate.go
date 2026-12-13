@@ -137,10 +137,14 @@ func (r *run) logManagerMoved(ctx context.Context, moved ManagerMoved) {
 //  5. Its home is moved (it loses .scion, which holds its hub token), then
 //     its record is written, held so nothing starts it: suspended with a
 //     continued next start, or stopped with a fresh one for a home made
-//     empty. A hub phase of stopped continues too: no lever verb left a
-//     manager stopped on scion, and the phase is what scion records when the
-//     jail powers off under it, which the upgrade asks for (`lever stop`,
-//     then `lever up`, while agents run with the old pasta drop-in).
+//     empty. A hub phase of stopped continues too: it is what scion records
+//     when the jail powers off under the manager, which the upgrade asks for
+//     (`lever stop`, then `lever up`, while agents run with the old pasta
+//     drop-in). The one lever verb that left a manager stopped on scion is an
+//     older version's `lever conversation new` interrupted between its stop
+//     and its fresh start; continuing that conversation keeps the session the
+//     manager already had (and its session record), and the operator runs
+//     `lever conversation new` again for the new one.
 //  6. Its hub record is deleted (after a backup of whatever conversation
 //     scion's home still holds, unless SkipBackup), and the delete
 //     confirmed by a fresh list. An unconfirmed delete fails; the next run

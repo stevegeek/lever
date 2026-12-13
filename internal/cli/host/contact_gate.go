@@ -132,7 +132,8 @@ func contactSession(app *config.App, st state.State, agent string) error {
 			want = t.content
 		}
 	}
-	onDisk, err := fsutil.ReadInTree(app.Tree, rel)
+	// As sessionrec.SkillHash reads it: no link of either kind.
+	onDisk, err := fsutil.ReadInTreeOneName(app.Tree, rel, fsutil.MaxTreeFileSize)
 	if err != nil {
 		return errors.New("its lever skill cannot be read")
 	}

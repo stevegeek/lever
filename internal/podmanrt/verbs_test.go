@@ -46,6 +46,9 @@ type fakeGuest struct {
 	// resolveTo answers the in-tree resolve of a tree-relative path with
 	// another real path (a symbolic link on the way).
 	resolveTo map[string]string
+	// resolveFail fails the in-tree resolve of a tree-relative path with
+	// an exit status (22: it cannot be entered, as for a missing one).
+	resolveFail map[string]int
 }
 
 type call struct {
@@ -172,6 +175,9 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		}
 		return proc.Result{}, nil
 	case "resolve":
+		if code, ok := g.resolveFail[argv[5]]; ok {
+			return proc.Result{Code: code}, fmt.Errorf("exit status %d", code)
+		}
 		if to, ok := g.resolveTo[argv[5]]; ok {
 			return proc.Result{Stdout: to}, nil
 		}

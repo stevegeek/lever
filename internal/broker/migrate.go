@@ -16,10 +16,10 @@ import (
 // socket: the one-time move of every worker and spawned agent off scion.
 const PathOperatorMigrateAgents = "/operator/migrate-agents"
 
-// LegacyAgents is scion as the migration reads it: the hub's records, and
-// the two verbs that take an agent off it.
+// LegacyAgents is the two scion verbs that take an agent off the hub. The
+// hub's records are read with MigrationConfig.HubAgents, never with a scion
+// list that resolves the project through the tree.
 type LegacyAgents interface {
-	List(ctx context.Context, project string) ([]agentrt.Agent, error)
 	Suspend(ctx context.Context, agent, project string) error
 	Delete(ctx context.Context, agent, project string) error
 }
@@ -38,6 +38,12 @@ type AgentAdoption struct {
 // jail. Every field is required.
 type MigrationConfig struct {
 	Legacy LegacyAgents
+	// HubAgents lists the hub's agent records of the hub project lever
+	// recorded, by its id (brokerctl.RecordedHubAgents). It never resolves
+	// the project through the tree's .scion, which the manager writes: a
+	// list of another project would read "no record" and confirm a delete
+	// or pass a move. No recorded id is an error.
+	HubAgents func(ctx context.Context) ([]agentrt.Agent, error)
 	// Backup saves agent's conversation from scion's home on the host
 	// (reason scion-migration) and returns the backup's id; "" with no
 	// error: there was nothing to save.
@@ -71,7 +77,7 @@ type MigrationConfig struct {
 }
 
 func (m *MigrationConfig) complete() bool {
-	return m != nil && m.Legacy != nil && m.Backup != nil && m.CheckAdopt != nil && m.MoveHome != nil &&
+	return m != nil && m.Legacy != nil && m.HubAgents != nil && m.Backup != nil && m.CheckAdopt != nil && m.MoveHome != nil &&
 		m.Adopt != nil && m.Adopted != nil && m.Begin != nil && m.Release != nil && m.SetDone != nil
 }
 
@@ -217,7 +223,7 @@ func (b *Broker) handleOperatorMigrateAgents(w http.ResponseWriter, r *http.Requ
 // move without a conversation backup.
 func (b *Broker) migrateAgents(ctx context.Context, skip map[string]bool) (MigrateReport, error) {
 	rep := MigrateReport{Migrated: []MigratedAgent{}, Left: []string{}, Failed: []MigrateFailure{}}
-	hub, err := b.migration.Legacy.List(ctx, b.instanceProject)
+	hub, err := b.migration.HubAgents(ctx)
 	if err != nil {
 		return rep, err
 	}
@@ -442,7 +448,7 @@ func (b *Broker) migrateAgent(ctx context.Context, name string, hub agentrt.Agen
 	if err := m.Legacy.Delete(ctx, name, b.instanceProject); err != nil {
 		return out, stepErr(migrateStepDelete, err)
 	}
-	agents, err := m.Legacy.List(ctx, b.instanceProject)
+	agents, err := m.HubAgents(ctx)
 	if err != nil {
 		return out, stepErr(migrateStepDelete, fmt.Errorf("confirming the delete: %w", err))
 	}
@@ -517,7 +523,7 @@ func (b *Broker) migrateDown(ctx context.Context, name string) (bool, error) {
 		}
 		return !up, nil
 	}
-	agents, err := b.migration.Legacy.List(ctx, b.instanceProject)
+	agents, err := b.migration.HubAgents(ctx)
 	if err != nil {
 		return false, err
 	}

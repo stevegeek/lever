@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,9 +36,9 @@ func TestPlanMigrateAgentsPlace(t *testing.T) {
 	}
 }
 
-func migrateRun(rep MigrateReport, err error) (*run, *[]string) {
+func migrateRun(t *testing.T, rep MigrateReport, err error) (*run, *[]string) {
 	var logs []string
-	r := &run{d: Deps{
+	r := &run{app: &config.App{Tree: t.TempDir()}, d: Deps{
 		Log: func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) },
 		MigrateAgents: func(context.Context) (MigrateReport, error) {
 			return rep, err
@@ -45,8 +47,32 @@ func migrateRun(rep MigrateReport, err error) (*run, *[]string) {
 	return r, &logs
 }
 
+// The migrate-agents step runs scion suspend and delete, so content in the
+// tree's scion project tier stops it before it asks the broker to migrate.
+func TestMigrateAgentsStepRefusesAProjectTier(t *testing.T) {
+	migrated := false
+	tree := t.TempDir()
+	r := &run{app: &config.App{Tree: tree}, d: Deps{
+		Log: func(string, ...any) {},
+		MigrateAgents: func(context.Context) (MigrateReport, error) {
+			migrated = true
+			return MigrateReport{Done: true}, nil
+		},
+	}}
+	if err := os.MkdirAll(filepath.Join(tree, ".scion", "harness-configs", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := r.step(context.Background(), Step{Kind: KindMigrateAgents})
+	if err == nil || !strings.Contains(err.Error(), "harness-configs") {
+		t.Fatalf("err = %v, want the project tier refusal", err)
+	}
+	if migrated {
+		t.Fatal("the migration ran over a project tier")
+	}
+}
+
 func TestMigrateAgentsStepOutput(t *testing.T) {
-	r, logs := migrateRun(MigrateReport{
+	r, logs := migrateRun(t, MigrateReport{
 		Migrated: []MigratedAgent{{Name: "worker", Backup: "20261212-abc", NextStart: "continue"}, {Name: "s-1", NextStart: "fresh"}},
 		Left:     []string{"stranger"},
 		Done:     true,
@@ -65,7 +91,7 @@ func TestMigrateAgentsStepOutput(t *testing.T) {
 		}
 	}
 	// Done with nothing to move prints nothing.
-	r, logs = migrateRun(MigrateReport{Done: true}, nil)
+	r, logs = migrateRun(t, MigrateReport{Done: true}, nil)
 	if err := r.migrateAgents(context.Background()); err != nil || len(*logs) != 0 {
 		t.Fatalf("no-op: %v, %v", err, *logs)
 	}
@@ -76,7 +102,7 @@ func TestMigrateAgentsStepOutput(t *testing.T) {
 // the manager's move still runs. (The hub's final list, which then fails the
 // step, is TestMigrateAgentsFailsOnAHubRecordLeft's.)
 func TestMigrateAgentsStepFails(t *testing.T) {
-	r, logs := migrateRun(MigrateReport{
+	r, logs := migrateRun(t, MigrateReport{
 		Migrated: []MigratedAgent{{Name: "worker", NextStart: "continue"}, {Name: "w3", NextStart: "fresh", BackupSkipped: true}},
 		Failed:   []MigrateFailure{{Name: "a1", Step: "backup", Error: "disk full"}, {Name: "a2", Step: "move-home", Error: "both exist"}},
 	}, nil)
@@ -94,15 +120,15 @@ func TestMigrateAgentsStepFails(t *testing.T) {
 		t.Errorf("a move failure offered --move-without-backup:\n%s", all)
 	}
 	// The gate itself not written fails the step.
-	r, _ = migrateRun(MigrateReport{Failed: []MigrateFailure{{Step: "gate", Error: "disk full"}}}, nil)
+	r, _ = migrateRun(t, MigrateReport{Failed: []MigrateFailure{{Step: "gate", Error: "disk full"}}}, nil)
 	if err := r.migrateAgents(context.Background()); err == nil || !strings.Contains(err.Error(), "gate") {
 		t.Fatalf("a gate failure: %v", err)
 	}
-	r, _ = migrateRun(MigrateReport{}, errors.New("no socket"))
+	r, _ = migrateRun(t, MigrateReport{}, errors.New("no socket"))
 	if err := r.migrateAgents(context.Background()); err == nil || !strings.Contains(err.Error(), "no socket") {
 		t.Fatalf("a broker error: %v", err)
 	}
-	r, _ = migrateRun(MigrateReport{}, nil)
+	r, _ = migrateRun(t, MigrateReport{}, nil)
 	if err := r.migrateAgents(context.Background()); err == nil {
 		t.Fatal("an unfinished migration passed")
 	}
@@ -128,7 +154,7 @@ func (h *listHub) List(context.Context, string) ([]agentrt.Agent, error) { retur
 // does a final list that fails.
 func TestMigrateAgentsFailsOnAHubRecordLeft(t *testing.T) {
 	run := func(hub *listHub, rep MigrateReport) error {
-		r, _ := migrateRun(rep, nil)
+		r, _ := migrateRun(t, rep, nil)
 		r.app = &config.App{Name: "mgr", Tree: "/t", Manager: config.Manager{Image: "img"}}
 		r.d.JailMount = "/lever"
 		m := noMigration()

@@ -346,6 +346,11 @@ func liveManager(t *testing.T, ctx context.Context, r *Runtime, sh func(string) 
 			t.Fatal(err)
 		}
 	}
+	// Every manager start binds the tree's .scion read-only, and refuses a
+	// tree without it (lever apply's scion init makes it).
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(hostScratch), scionProjectDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	phase := func() string {
 		t.Helper()
 		agents, err := r.List(ctx, "")
@@ -399,6 +404,9 @@ func liveManager(t *testing.T, ctx context.Context, r *Runtime, sh func(string) 
 	ws := "/workspace/" + scratch
 	if try("touch " + ws + "/kb/x") {
 		t.Fatal("the manager wrote a read-only entry")
+	}
+	if try("touch /workspace/.scion/x") || try("mv /workspace/.scion /workspace/.scion-moved") {
+		t.Fatal("the manager wrote or moved the tree's .scion")
 	}
 	if try("mv " + ws + " " + ws + "-moved") {
 		t.Fatal("the manager renamed a pinned ancestor")

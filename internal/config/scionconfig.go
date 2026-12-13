@@ -13,11 +13,12 @@ import (
 	"github.com/stevegeek/lever/internal/scion/layout"
 )
 
-// scionConfigDir is scion's in-tree project configuration directory. scion's
-// broker reads templates, harness-configs and settings from it ahead of the
-// global tier at every agent start (layout.ProjectTierEntries), so whoever
-// writes it chooses the image, volumes, env and template of every agent.
-// scion mounts it read-only over the manager's /workspace and no other agent
+// scionConfigDir is scion's in-tree project configuration directory. scion
+// reads templates, harness-configs and settings from it ahead of the global
+// tier (layout.ProjectTierEntries), in the commands lever runs on the tree
+// (scion init, hub link, config get) and at any agent start of its broker,
+// so whoever writes it steers scion. lever's runtime always mounts it
+// read-only over the manager's /workspace (podmanrt) and no other agent
 // mounts the tree root, so no lever-declared mount may name it.
 const scionConfigDir = layout.ProjectMarker
 
@@ -33,10 +34,10 @@ func inScionConfig(rel string) bool {
 
 // validateScionConfigFence refuses every tree path lever mounts into an agent
 // (or pins in the manager) that is, or lies inside, scion's configuration
-// directory: a read-write mount of it anywhere but under scion's own
-// read-only one would let that agent rewrite the project tier.
+// directory: a read-write mount of it anywhere but under the manager's
+// built-in read-only one would let that agent rewrite the project tier.
 func (a *App) validateScionConfigFence() error {
-	const why = "scion's project configuration directory, which scion's broker reads templates and settings from at every agent start; no agent may mount it"
+	const why = "scion's project configuration directory, which scion reads templates and settings from; no agent may mount it"
 	for _, d := range a.AgentDirs() {
 		if inScionConfig(d.Dir) {
 			return fmt.Errorf("config: %s is or lies inside %s, %s; move it", d, scionConfigDir, why)
@@ -45,7 +46,7 @@ func (a *App) validateScionConfigFence() error {
 	for _, e := range a.Manager.ReadOnly {
 		if inScionConfig(e) {
 			// A read_only entry is also pinned read-write at each ancestor.
-			return fmt.Errorf("config: manager.read_only entry %q is or lies inside %s, %s (scion already mounts it read-only in the manager); remove the entry", e, scionConfigDir, why)
+			return fmt.Errorf("config: manager.read_only entry %q is or lies inside %s, %s (lever already mounts it read-only in the manager); remove the entry", e, scionConfigDir, why)
 		}
 	}
 	for _, s := range a.SharedFolders {
@@ -60,11 +61,14 @@ func (a *App) validateScionConfigFence() error {
 const maxTierNames = 3
 
 // CheckScionProjectTier refuses an in-tree scion project tier that holds
-// anything: lever writes nothing there and the manager sees it read-only, so
-// content there came from the host or a restored backup, and scion's broker
-// would prefer it to lever's own templates and settings at the next agent
-// start. lever refuses rather than deletes: it cannot tell an operator's
-// file from a planted one, and the delete would not be undoable.
+// anything: lever writes nothing there and the manager always has it
+// read-only, so content there came from the host or a restored backup, and
+// scion would prefer it to lever's own templates and settings in the next
+// command lever runs on the tree. apply checks it before every step that
+// runs scion and before every manager start, and the broker before each
+// scion suspend or delete (the move off scion, an orphan purge). lever
+// refuses rather than deletes: it cannot tell an operator's file from a
+// planted one, and the delete would not be undoable.
 //
 // present reports whether the tree has a .scion entry at all. A regular file
 // there is the retired one-file marker, which holds no tier. Nothing is
@@ -118,7 +122,7 @@ func (a *App) CheckScionProjectTier() (present bool, err error) {
 }
 
 func tierRefusal(p, what string) error {
-	return fmt.Errorf("config: %s %s: scion's broker reads it as the project's configuration, ahead of lever's own templates and settings, at every agent start. lever puts nothing there and the manager sees it read-only, so it came from the host, a restored backup or a manager without that mount; lever does not delete it for you. Move it out of the tree, then run the command again", p, what)
+	return fmt.Errorf("config: %s %s: scion reads it as the project's configuration, ahead of lever's own templates and settings. lever puts nothing there and the manager has it read-only, so it came from the host, a restored backup or a manager started by an older lever without that mount; lever does not delete it for you. Move it out of the tree, then run the command again", p, what)
 }
 
 // dirNamesNoFollow lists up to n names of the directory p, which Lstat gave

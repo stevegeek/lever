@@ -2588,8 +2588,8 @@ scion now keeps a project's marker in the tree as a directory, `<tree>/.scion/`,
 no agent starts, resumes or lists. The first `lever apply` (or `up`, or `reload`) on this release
 converts it before any other step, through the jail's own view of the tree. It converts only
 while no container runs in the jail: the manager can write the tree root, and one running across
-the conversion could reach into the new directory around the read-only mount scion gives `.scion`
-when it creates a container. With the manager or any worker running, lever stops and says so; run
+the conversion could reach into the new directory before the read-only bind of `.scion` that
+every manager start makes covers it. With the manager or any worker running, lever stops and says so; run
 `lever stop`, then `lever up`, and the conversion runs before anything starts. lever asks podman
 again once the conversion is done: if a container started meanwhile, or podman cannot say, the
 apply fails, since the converted `.scion` may have been written; check that it holds only

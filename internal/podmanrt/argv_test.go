@@ -219,6 +219,19 @@ func TestRunArgvRefusals(t *testing.T) {
 		"the whole tree": func(r *Record, _ *Config, _, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree", Target: "/s"})
 		},
+		// The tree's .scion, case-folded (a case-insensitive host share).
+		"the tree's .scion": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.scion", Target: "/s", ReadOnly: true})
+		},
+		"inside the tree's .scion": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.scion/templates", Target: "/s"})
+		},
+		"the tree's .SCION": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.SCION/x", Target: "/s"})
+		},
+		"the tree's .ſcion": func(r *Record, _ *Config, _, _ *string) {
+			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.ſcion", Target: "/s"})
+		},
 		"home inside the tree": func(_ *Record, c *Config, _, _ *string) { c.GuestHome = "/mnt/tree/home" },
 		"bad instance id":      func(_ *Record, c *Config, _, _ *string) { c.InstanceID = "--privileged" },
 		"bad project":          func(_ *Record, c *Config, _, _ *string) { c.Project = "-p" },

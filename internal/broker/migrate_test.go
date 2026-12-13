@@ -57,7 +57,7 @@ func (f *fakeWorld) fail(step string) bool {
 	return false
 }
 
-func (f *fakeWorld) List(context.Context, string) ([]agentrt.Agent, error) {
+func (f *fakeWorld) HubAgents(context.Context) ([]agentrt.Agent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "list")
@@ -107,6 +107,7 @@ func (f *fakeWorld) Delete(_ context.Context, agent, _ string) error {
 func (f *fakeWorld) config() *MigrationConfig {
 	return &MigrationConfig{
 		Legacy:       f,
+		HubAgents:    f.HubAgents,
 		DefaultImage: "lever.local/default:1",
 		Backup: func(_ context.Context, agent string) (string, error) {
 			f.mu.Lock()
@@ -651,5 +652,34 @@ func TestDeliveryFailedIsLogged(t *testing.T) {
 	_ = b.deliver(context.Background(), "worker", agentrt.MsgOpts{To: "agent:worker", Body: "x"})
 	if got, _ := b.events.For("rec-worker", "", false); len(got) != 1 {
 		t.Fatalf("a held message was logged: %v", got)
+	}
+}
+
+// TestMigrateListsTheHubByTheRecordedProject: the hub's records come from
+// MigrationConfig.HubAgents (the recorded hub project id), never from a
+// scion list through the tree. With no recorded id the list fails, and the
+// migration and the hub-orphan purge fail closed: nothing is begun,
+// suspended or deleted. A config without the lister is not wired at all.
+func TestMigrateListsTheHubByTheRecordedProject(t *testing.T) {
+	errNoID := errors.New("no hub project id is recorded")
+	b, w := migrateBroker(t)
+	w.onHub("worker", agentrt.PhaseRunning)
+	w.onHub("hubghost", agentrt.PhaseStopped)
+	b.migration.HubAgents = func(context.Context) ([]agentrt.Agent, error) { return nil, errNoID }
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorMigrateAgents, `{}`); rec.Code != http.StatusBadGateway {
+		t.Fatalf("migrate with no recorded project: %d %s", rec.Code, rec.Body)
+	}
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"hubghost","orphan":true}`); rec.Code != http.StatusBadGateway {
+		t.Fatalf("purge with no recorded project: %d %s", rec.Code, rec.Body)
+	}
+	if w.begun || len(w.records) != 0 || len(w.calls) != 0 {
+		t.Fatalf("a failed hub list changed something: begun=%v records=%v calls=%v", w.begun, w.records, w.calls)
+	}
+	b.migration.HubAgents = nil
+	if b.migration.complete() {
+		t.Fatal("a migration config without HubAgents is complete")
+	}
+	if rec := callOperator(t, b, http.MethodPost, PathOperatorMigrateAgents, `{}`); rec.Code != http.StatusBadGateway {
+		t.Fatalf("migrate without a hub lister: %d %s", rec.Code, rec.Body)
 	}
 }

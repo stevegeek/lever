@@ -102,21 +102,25 @@ func TestWithExitHintLeavesOtherErrorsAlone(t *testing.T) {
 // longer lists as exited (removed) says nothing, and the resume still runs.
 func TestEnsureUpOverAnErrorRecordLogsTheExitHint(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		gone bool
-		want string
+		name  string
+		gone  bool
+		fresh bool
+		want  string
+		then  string
 	}{
-		{"tmux killed", false, "exited with code 70: the tmux server ended without Claude's status"},
-		{"container removed", true, ""},
+		{"tmux killed", false, false, "exited with code 70: the tmux server ended without Claude's status", "resuming it on its conversation"},
+		{"tmux killed, next start fresh", false, true, "exited with code 70: the tmux server ended without Claude's status", "starting it in a new session"},
+		{"container removed", true, false, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fm := newFakeManager("hello", agentrt.PhaseError)
+			fm.initNextFresh = c.fresh
 			fm.exitCode, fm.containerGone = 70, c.gone
 			u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
 			if u.err != nil {
 				t.Fatal(u.err)
 			}
-			if got := fm.called(); !strings.HasSuffix(got, "resume") {
+			if got := fm.called(); !strings.HasSuffix(got, "resume") && !(c.fresh && strings.Contains(got, "resume-task")) {
 				t.Fatalf("verbs %q, want a resume", got)
 			}
 			var hit string
@@ -131,7 +135,7 @@ func TestEnsureUpOverAnErrorRecordLogsTheExitHint(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(hit, c.want) || !strings.Contains(hit, "resuming it on its conversation") {
+			if !strings.Contains(hit, c.want) || !strings.Contains(hit, c.then) {
 				t.Fatalf("log %q, want %q", u.log.lines, c.want)
 			}
 		})

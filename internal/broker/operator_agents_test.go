@@ -1,7 +1,6 @@
 package broker
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +10,6 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
 )
 
 // The state route lists the manager and the workers with known words only:
@@ -57,76 +54,5 @@ func TestOperatorAgentsState(t *testing.T) {
 	b.runtime = nil
 	if rec := callOperator(t, b, http.MethodGet, PathOperatorAgentsState, ""); rec.Code != http.StatusBadGateway {
 		t.Fatalf("no runtime: %d", rec.Code)
-	}
-}
-
-// The pane route captures the manager's, a worker's or a live spawned
-// agent's pane, refuses anything else before the capture, and answers a
-// container that is down, an oversized capture and a failure with fixed
-// words.
-func TestOperatorAgentPane(t *testing.T) {
-	e := newSpawnEnv(t, AgentsState{})
-	got := e.spawn(t, `{"template":"session","task":"review"}`)
-	b := e.b
-	var asked []string
-	var answer string
-	var fail error
-	b.capturePane = func(_ context.Context, agent string, rows int) (string, error) {
-		asked = append(asked, fmt.Sprintf("%s/%d", agent, rows))
-		return answer, fail
-	}
-	pane := func(body string) (int, string, string) {
-		rec := callOperator(t, b, http.MethodPost, PathOperatorAgentsPane, body)
-		return rec.Code, rec.Header().Get(ReasonHeader), rec.Body.String()
-	}
-	answer = "hello from the pane\n"
-	for _, name := range []string{"appname", "worker", got.Name} {
-		code, _, body := pane(`{"agent":"` + name + `"}`)
-		var ans AgentPaneResponse
-		if code != http.StatusOK || json.Unmarshal([]byte(body), &ans) != nil || ans.Text != answer {
-			t.Fatalf("%s: %d %s", name, code, body)
-		}
-	}
-	if strings.Join(asked, " ") != "appname/200 worker/200 "+got.Name+"/200" {
-		t.Fatalf("captures %q", asked)
-	}
-	asked = nil
-	for body, want := range map[string]int{
-		`{"agent":"nobody"}`:       http.StatusForbidden,
-		`{"agent":"../x"}`:         http.StatusForbidden,
-		`{"agent":"test-manager"}`: http.StatusForbidden,
-		`{"agent":"worker","x":1}`: http.StatusBadRequest,
-		`not json`:                 http.StatusBadRequest,
-	} {
-		if code, _, _ := pane(body); code != want {
-			t.Errorf("%s: %d, want %d", body, code, want)
-		}
-	}
-	if len(asked) != 0 {
-		t.Fatalf("a refused request was captured: %q", asked)
-	}
-	for _, c := range []struct {
-		err    error
-		code   int
-		reason string
-	}{
-		{fmt.Errorf("capture: %w", jail.ErrNotRunning), http.StatusConflict, ReasonNotRunning},
-		{fmt.Errorf("capture: %w", jail.ErrNoContainer), http.StatusConflict, ReasonNotRunning},
-		{fmt.Errorf("capture: %w", proc.ErrOutputLimit), http.StatusBadGateway, ReasonPaneTooLarge},
-		{errors.New("tmux said SECRET"), http.StatusBadGateway, ReasonRuntimeError},
-	} {
-		fail = c.err
-		code, reason, body := pane(`{"agent":"worker"}`)
-		if code != c.code || reason != c.reason || strings.Contains(body, "SECRET") {
-			t.Errorf("%v: %d %q %s", c.err, code, reason, body)
-		}
-	}
-	fail, answer = nil, strings.Repeat("x", jail.PaneOutputLimit+1)
-	if code, reason, _ := pane(`{"agent":"worker"}`); code != http.StatusBadGateway || reason != ReasonPaneTooLarge {
-		t.Fatalf("an oversized capture: %d %q", code, reason)
-	}
-	b.capturePane = nil
-	if code, _, _ := pane(`{"agent":"worker"}`); code != http.StatusBadGateway {
-		t.Fatalf("no capture wired: %d", code)
 	}
 }

@@ -9,15 +9,15 @@ import (
 // The cleaner of an agent's pane text. The pane holds whatever the agent
 // printed; before any of it reaches the page it is cleaned here (escape
 // sequences, control and bidi characters gone) and bounded in lines and
-// bytes, and the page writes it as text only. The recent-activity route
-// that used it is gone; the live output stream reuses it.
+// bytes, and the page writes it as text only. The live output stream
+// (live.go) runs it on every capture.
 
 const (
 	// The cleaned answer keeps at most this many of the last lines, each cut
-	// to activityLineRunes, and at most activityMaxBytes in all.
-	activityMaxLines  = 400
-	activityLineRunes = 2000
-	activityMaxBytes  = 64 << 10
+	// to activityLineRunes, and at most activityMaxBytes in all (plan 4.3).
+	activityMaxLines  = 80
+	activityLineRunes = 400
+	activityMaxBytes  = 16 << 10
 	// activityEscapeRunes bounds one escape sequence.
 	activityEscapeRunes = 64
 	// activityMaxCapture bounds the capture: a wide pane times the rows is

@@ -289,30 +289,47 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		return postResult{}, refuseChat(http.StatusForbidden, ReasonChatNotAllowed, errContactOnlyRoom.Error())
 	}
 	size := jsonSize(text)
-	// The reads come before the locks, so a slow chat server or runtime
-	// holds up no room and no other post of the sender: the budgets first
-	// (cheap, and a sender past them causes no read), then the contact
-	// rules from the room's newest page, then the recipients' phases. The
-	// budgets are checked again and taken under the locks; the contact
-	// rules are not, and two posts racing past them are still bounded by
-	// the budget of posts in rooms that hold a contact.
+	// An agent sender's failure notice is released once every delivery is
+	// queued, and after the locks below: deferred first, it runs last.
+	var notice *postNotice
+	defer func() { b.noticeDone(notice, "", "") }()
+	// The reads come before the room and sender locks, so a slow chat
+	// server or runtime holds up no room and no other post of the sender:
+	// the budgets first (cheap, and a sender past them causes no read),
+	// then the contact rules from the room's newest page, then the
+	// recipients' phases. The budgets are checked again and taken under
+	// the locks. The contact rules hold the agent's own lock for the room
+	// from their read until the post is stored, so two posts of one agent
+	// cannot both pass them on the same page.
 	if _, r := b.postBudget(sender, tier, room, a, contacts, size, b.now()); r != nil {
 		return postResult{}, r
 	}
 	if sender.Kind == rooms.KindAgent && contacts {
+		cl := b.lockFor("contact\x00" + sender.Name + "\x00" + room)
+		cl.Lock()
+		defer cl.Unlock()
 		if r := b.contactRule(ctx, sender.Name, room); r != nil {
 			return postResult{}, r
 		}
 	}
 	phases := b.phases(a.Deliver)
 	// One room's posts are stored and queued in order, and one sender's
-	// budgets are checked and taken together.
+	// budgets are checked and taken together. Lock order: contact, room,
+	// sender.
 	rl := b.lockFor("room\x00" + room)
 	rl.Lock()
 	defer rl.Unlock()
 	sl := b.lockFor("sender\x00" + sender.String())
 	sl.Lock()
 	defer sl.Unlock()
+	if b.rooms.HoldsContact(room) != contacts {
+		// A contact was added or removed during the reads: the rules
+		// checked, or skipped, no longer apply. The sender sends again.
+		if opt.to != nil {
+			return postResult{}, refuseChat(http.StatusForbidden, ReasonChatNotAllowed, errContactOnlyRoom.Error())
+		}
+		return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "the room changed during the post; send again")
+	}
 	now := b.now()
 	takes, r := b.postBudget(sender, tier, room, a, contacts, size, now)
 	if r != nil {
@@ -380,7 +397,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	if sender.Kind == rooms.KindAgent {
 		scn := b.senderCN(sender)
 		p.notice = &postNotice{left: 1, sender: scn, gen: b.senderGeneration(scn), msgID: m.ID}
-		defer b.noticeDone(p.notice, "", "") // postRoom's hold, released once every delivery is queued
+		notice = p.notice // postRoom's hold, released once every delivery is queued
 	}
 	b.audit("chat", sender.String(), "allow", "post in "+roomKind(room)+" room", "id", m.ID, "tier", tier,
 		"chars", utf8.RuneCountInString(text), "to", len(a.To), "deliver", len(a.Deliver))

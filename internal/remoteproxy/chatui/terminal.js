@@ -274,6 +274,9 @@ function start() {
     if (!typing) setCtrl(false);
   };
   const setMode = (m) => {
+    // The button flips from Watch to Start typing in place: a click aimed
+    // at Watch must not take the keyboard back.
+    if (mode === 'typing' && m !== 'typing') guardUntil = Date.now() + clickGuard;
     mode = m;
     render();
     if (m === 'typing') term.focus();
@@ -480,6 +483,8 @@ function start() {
   async function connect() {
     clearTimeout(timer);
     drop('replaced');
+    // A socket that never opens must not count as a long session.
+    openedAt = 0;
     const my = ++gen;
     takePending = false;
     clearTimeout(takeTimer);

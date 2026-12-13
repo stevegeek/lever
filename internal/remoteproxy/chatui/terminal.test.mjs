@@ -792,3 +792,32 @@ test('Start typing ignores clicks just after it is enabled or the page gains the
   env.click('type');
   assert.deepEqual(env.ws().controls(), [{ type: 'take' }]);
 });
+
+test('a click aimed at Watch does not take the keyboard back when the server releases it', async () => {
+  const env = await typing();
+  env.clock += 5000;
+  env.ws().control({ type: 'released', reason: 'idle' });
+  assert.equal(env.els.type.textContent, 'Start typing');
+  env.click('type');
+  assert.equal(env.ws().controls().filter((c) => c.type === 'take').length, 1, 'the click within the guard took nothing');
+  env.clock += 1000;
+  env.click('type');
+  assert.equal(env.ws().controls().filter((c) => c.type === 'take').length, 2);
+});
+
+test('a socket that never opens after a paused long session does not reset the pause', async () => {
+  const env = await load();
+  env.ws().end('', 1006);
+  assert.equal(await env.runTimer(), 1000);
+  env.ws().end('', 1006);
+  assert.equal(await env.runTimer(), 2000);
+  env.ws().open();
+  env.clock += 120000;
+  env.show('hidden');
+  assert.equal(await env.runTimer(), 30000);
+  assert.equal(env.text('status'), 'Paused');
+  env.show('visible');
+  await flush();
+  env.ws().end('', 1006);
+  assert.match(env.text('note'), /Trying again in 4 s/, 'a socket that never opened is not a long session');
+});

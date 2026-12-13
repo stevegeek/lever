@@ -1,16 +1,16 @@
 package broker
 
-// chat_send: an agent's message to a person, in their room of two, on the
-// one post path (postRoom). The caller is the certificate CN, and only to
-// and text are read from the request. The audit line holds the length and
-// the id, never the text.
+// chat_send: an agent's message in one of its rooms, on the one post path
+// (postRoom). The caller is the certificate CN, and only room and text are
+// read from the request. The audit line holds the length and the id, never
+// the text.
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/stevegeek/lever/internal/msgstore"
-	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -25,40 +25,40 @@ const (
 	chatSendBodyLimit = 256 << 10
 )
 
-// notAllowedNote is the one note for every room refusal: an unknown login,
-// a login with no room with the caller, and a sealed caller read the same,
-// so a refusal tells an agent nothing about which logins exist.
-const notAllowedNote = "you share no web chat with that login: to must be a login from contacts()"
-
-// handleChatSend posts an agent's message in its room with a person. Every
-// answer is HTTP 200.
+// handleChatSend posts an agent's message in one of its rooms. Every
+// answer is HTTP 200; a stored post lists each recipient agent by its state.
 func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 	caller, ok := b.requireLiveAgent(w, r, "chat", "")
 	if !ok {
 		return
 	}
 	var req wire.ChatSendRequest
-	refuse := func(word, note, detail string, next time.Time) {
-		b.audit("chat", caller, "deny", "chat_send to="+boundedLogin(req.To)+": "+detail, "reason", word)
-		writeJSON(w, wire.ChatSendResponse{Reason: word, Note: note, NextAllowedAt: rfc(next)})
+	refuse := func(word, note, detail string, next time.Time, handles []string) {
+		b.audit("chat", caller, "deny", "chat_send: "+detail, "reason", word)
+		writeJSON(w, wire.ChatSendResponse{Reason: word, Note: note, NextAllowedAt: rfc(next), Handles: handles})
 	}
 	if ok, _ := b.contactRate.take(caller, time.Now()); !ok {
-		refuse(refuseRate, "too many calls this minute", "call rate", time.Time{})
+		refuse(refuseRate, "too many calls this minute", "call rate", time.Time{}, nil)
 		return
 	}
 	if err := decodeBody(w, r, chatSendBodyLimit, &req); err != nil {
-		refuse(refuseBadText, "the request was not valid JSON", "bad body", time.Time{})
+		refuse(refuseBadText, "the request was not valid JSON", "bad body", time.Time{}, nil)
 		return
 	}
-	// The room is built from the CN and to, and only the table decides.
+	if b.chatOn() != nil {
+		refuse(refuseUnavailable, "chat is unavailable", "chat is off", time.Time{}, nil)
+		return
+	}
+	// The room is resolved among the caller's own rooms, and only the table
+	// decides.
 	p, isParty := b.party(caller)
-	room := rooms.DM(p.Name, req.To)
-	if a, _, ok := rooms.ParseDM(room); !isParty || req.To == "" || !ok || a != p.Name {
-		refuse(refuseNotAllowed, notAllowedNote, "no room", time.Time{})
+	room, ok := b.agentRoom(p, req.Room)
+	if !isParty || !ok {
+		refuse(refuseNotAllowed, roomNotYoursNote, "no room", time.Time{}, nil)
 		return
 	}
 	limit := msgstore.MaxText
-	if b.rooms.Tier(req.To) == rooms.TierContact {
+	if b.rooms.HoldsContact(room) {
 		limit = min(b.agentMsgs.MaxChars, msgstore.MaxText)
 	}
 	res, rf := b.postRoom(r.Context(), p, room, req.Text, "", postOpts{limit: limit})
@@ -66,12 +66,34 @@ func (b *Broker) handleChatSend(w http.ResponseWriter, r *http.Request) {
 		note := rf.note
 		switch rf.word {
 		case ReasonChatNotAllowed:
-			note = notAllowedNote
+			note = roomNotYoursNote
 		case msgstore.ReasonBadText, msgstore.ReasonEmpty, msgstore.ReasonTooLong:
 			note = "the text is refused: see the skill's text rules"
 		}
-		refuse(rf.word, note, rf.word, rf.next)
+		refuse(rf.word, note, rf.word+" in "+roomKind(room)+" room", rf.next, rf.handles)
 		return
 	}
-	writeJSON(w, wire.ChatSendResponse{OK: true, ID: res.Msg.ID})
+	writeJSON(w, sendAnswer(res))
+}
+
+// sendAnswer is a stored post as chat_send answers it: each recipient agent
+// in the list of its state at the answer.
+func sendAnswer(res postResult) wire.ChatSendResponse {
+	out := wire.ChatSendResponse{OK: true, ID: res.Msg.ID, Unresolved: res.Unresolved}
+	for slug, st := range res.States {
+		switch st {
+		case msgstore.StatePending, msgstore.StateDelivered:
+			out.DeliveredTo = append(out.DeliveredTo, slug)
+		case msgstore.StateQueued:
+			out.QueuedFor = append(out.QueuedFor, slug)
+		case msgstore.StateSkipped:
+			out.SkippedFor = append(out.SkippedFor, slug)
+		default:
+			out.FailedFor = append(out.FailedFor, slug)
+		}
+	}
+	for _, l := range [][]string{out.DeliveredTo, out.QueuedFor, out.SkippedFor, out.FailedFor} {
+		slices.Sort(l)
+	}
+	return out
 }

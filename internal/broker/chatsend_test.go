@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,12 +23,13 @@ func agentMessagesOn(c *Config) {
 	c.AgentMessages = AgentMessagesConfig{Enabled: true, FollowUpAfter: time.Hour, MaxChars: 50}
 }
 
-func chatSendAs(t *testing.T, b *Broker, cn, to, text string) wire.ChatSendResponse {
+// chatSendAs posts text as cn into room: a room id or a room name.
+func chatSendAs(t *testing.T, b *Broker, cn, room, text string) wire.ChatSendResponse {
 	t.Helper()
-	raw, _ := json.Marshal(wire.ChatSendRequest{To: to, Text: text})
+	raw, _ := json.Marshal(wire.ChatSendRequest{Room: room, Text: text})
 	rec := callWorker(t, b, wire.PathChatSend, string(raw), cn)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("chat_send %s->%s = %d %s", cn, to, rec.Code, rec.Body)
+		t.Fatalf("chat_send %s->%s = %d %s", cn, room, rec.Code, rec.Body)
 	}
 	var out wire.ChatSendResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
@@ -38,9 +38,11 @@ func chatSendAs(t *testing.T, b *Broker, cn, to, text string) wire.ChatSendRespo
 	return out
 }
 
-func (f *chatFixture) chatSend(t *testing.T, cn, to, text string) wire.ChatSendResponse {
+// chatSend posts text as cn into its direct room with the person login.
+func (f *chatFixture) chatSend(t *testing.T, cn, login, text string) wire.ChatSendResponse {
 	t.Helper()
-	return chatSendAs(t, f.b, cn, to, text)
+	_, slug, _, _ := f.b.identity(cn)
+	return chatSendAs(t, f.b, cn, f.id(rooms.DM(slug, login)), text)
 }
 
 // An operator login is in a room with every agent: the manager and a worker
@@ -75,32 +77,27 @@ func TestChatSendToAnOperator(t *testing.T) {
 		default:
 		}
 	}
-	// The login is the same party in any case.
-	if out := f.chatSend(t, "scratch", strings.ToUpper(opLogin), "again"); !out.OK {
-		t.Fatalf("upper case login: %+v", out)
-	}
 }
 
-// Every room refusal reads the same and stores nothing: a contact that
-// does not list the caller, an unknown login, a malformed login, and no
-// login at all.
+// Every room refusal reads the same and stores nothing: a direct room of
+// another agent, a room with a person who does not list the caller, an id
+// that is no room, a login where a room belongs, and no room at all.
 func TestChatSendNotAllowed(t *testing.T) {
 	audit := &bytes.Buffer{}
 	f := chatBroker(t, withAudit(audit))
-	for _, tc := range []struct{ cn, to string }{
-		{"scratch", otherContact},
-		{"manager", contactLogin},
-		{"scratch", "nobody@example.org"},
-		{"scratch", ""},
-		{"scratch", " " + contactLogin},
-		{"scratch", contactLogin + ",x"},
+	for _, room := range []string{
+		f.id(rooms.DM("worker", opLogin)),
+		f.id(rooms.DM("scratch", otherContact)),
+		f.id(rooms.DM("assistant", contactLogin)),
+		f.id(rooms.DM("scratch", "nobody@example.org")),
+		opLogin, contactLogin, "", " " + f.id(rooms.DM("scratch", opLogin)), "direct", "manager room",
 	} {
-		out := f.chatSend(t, tc.cn, tc.to, "hello")
-		if out.OK || out.Reason != refuseNotAllowed || out.Note != notAllowedNote || out.ID != "" {
-			t.Errorf("%s->%q: %+v", tc.cn, tc.to, out)
+		out := chatSendAs(t, f.b, "scratch", room, "hello")
+		if out.OK || out.Reason != refuseNotAllowed || out.Note != roomNotYoursNote || out.ID != "" {
+			t.Errorf("scratch->%q: %+v", room, out)
 		}
 	}
-	for _, room := range []string{rooms.DM("scratch", otherContact), rooms.DM("assistant", contactLogin), rooms.DM("scratch", "nobody@example.org")} {
+	for _, room := range []string{rooms.DM("worker", opLogin), rooms.DM("scratch", otherContact), rooms.DM("assistant", contactLogin), rooms.DM("scratch", "nobody@example.org")} {
 		if n := f.roomLen(t, room); n != 0 {
 			t.Errorf("%s holds %d", room, n)
 		}
@@ -125,10 +122,10 @@ func TestChatSendSealedCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.b.rooms = tbl
-	if out := chatSendAs(t, e.b, "s-mine", opLogin, "hi"); !out.OK {
+	if out := chatSendAs(t, e.b, "s-mine", e.b.roomID(rooms.DM("s-mine", opLogin)), "hi"); !out.OK {
 		t.Fatalf("unsealed: %+v", out)
 	}
-	if out := chatSendAs(t, e.b, "s-sealed", opLogin, "hi"); out.OK || out.Reason != refuseNotAllowed || out.Note != notAllowedNote {
+	if out := chatSendAs(t, e.b, "s-sealed", e.b.roomID(rooms.DM("s-sealed", opLogin)), "hi"); out.OK || out.Reason != refuseNotAllowed || out.Note != roomNotYoursNote {
 		t.Fatalf("sealed: %+v", out)
 	}
 	if msgs := chatOf(t, e.b).all(t, e.b.roomID(rooms.DM("s-sealed", opLogin))); len(msgs) != 0 {
@@ -290,13 +287,13 @@ func TestChatSendUnavailable(t *testing.T) {
 		t.Fatalf("stored %d", n)
 	}
 	none := chatBroker(t, withoutChat())
-	if out := none.chatSend(t, "scratch", opLogin, "hi"); out.OK || out.Reason != refuseUnavailable {
+	if out := chatSendAs(t, none.b, "scratch", "anything", "hi"); out.OK || out.Reason != refuseUnavailable {
 		t.Fatalf("no chat: %+v", out)
 	}
 }
 
-// The audit line of an allowed send names the login, the id and the
-// length, never the text.
+// The audit line of an allowed send names the id and the length, never the
+// text.
 func TestChatSendAuditHoldsNoText(t *testing.T) {
 	audit := &bytes.Buffer{}
 	f := chatBroker(t, withAudit(audit))
@@ -307,74 +304,6 @@ func TestChatSendAuditHoldsNoText(t *testing.T) {
 	log := audit.String()
 	if strings.Contains(log, "secret plan") || !strings.Contains(log, out.ID) || !strings.Contains(log, "chars=15") {
 		t.Fatalf("audit: %s", log)
-	}
-}
-
-func contactsOf(t *testing.T, b *Broker, cn string) wire.ContactsResponse {
-	t.Helper()
-	rec := callWorker(t, b, wire.PathContacts, `{}`, cn)
-	var out wire.ContactsResponse
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
-		t.Fatalf("contacts %s = %d %s", cn, rec.Code, rec.Body)
-	}
-	return out
-}
-
-// contacts lists exactly the user half of Peers, with each tier, and
-// can_send as chat_send would decide.
-func TestContactsIsTheUserHalfOfPeers(t *testing.T) {
-	f := chatBroker(t, agentMessagesOn)
-	for cn, slug := range map[string]string{"manager": "assistant", "scratch": "scratch", "worker": "worker"} {
-		var want []string
-		for _, p := range f.b.rooms.Peers(rooms.Agent(slug)) {
-			if p.Kind == rooms.KindUser {
-				want = append(want, p.Name)
-			}
-		}
-		out := contactsOf(t, f.b, cn)
-		var got []string
-		for _, c := range out.Contacts {
-			got = append(got, c.Login)
-			if c.Tier != f.b.rooms.Tier(c.Login) || !c.CanSend {
-				t.Errorf("%s: %+v", cn, c)
-			}
-		}
-		if !slices.Equal(got, want) || len(want) == 0 || out.Note != "" {
-			t.Errorf("%s: contacts %v, peers %v, note %q", cn, got, want, out.Note)
-		}
-	}
-	// The limits show: after one message started, the contact waits.
-	if out := f.chatSend(t, "scratch", contactLogin, "news"); !out.OK {
-		t.Fatalf("%+v", out)
-	}
-	for _, c := range contactsOf(t, f.b, "scratch").Contacts {
-		switch c.Login {
-		case contactLogin:
-			if c.CanSend || c.NextAllowedAt == "" || c.Open != 1 || c.MaxOpen != 2 || c.Tier != rooms.TierContact {
-				t.Errorf("contact: %+v", c)
-			}
-		case opLogin:
-			if !c.CanSend || c.MaxOpen != 0 || c.Tier != rooms.TierOperator {
-				t.Errorf("operator: %+v", c)
-			}
-		}
-	}
-	f.seed(t, rooms.DM("scratch", contactLogin), rooms.User(contactLogin), time.Now(), nil)
-	for _, c := range contactsOf(t, f.b, "scratch").Contacts {
-		if c.Login == contactLogin && (!c.CanSend || c.LastFromContact == "" || c.Open != 0) {
-			t.Errorf("after their post: %+v", c)
-		}
-	}
-	// No chat: the people are listed, none can be sent to.
-	none := chatBroker(t, withoutChat())
-	out := contactsOf(t, none.b, "scratch")
-	if out.Note != refuseUnavailable || len(out.Contacts) != 2 {
-		t.Fatalf("no store: %+v", out)
-	}
-	for _, c := range out.Contacts {
-		if c.CanSend {
-			t.Fatalf("no store: %+v", c)
-		}
 	}
 }
 

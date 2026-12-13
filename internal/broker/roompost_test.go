@@ -275,14 +275,14 @@ func TestRoomEnvelopeAndVerify(t *testing.T) {
 		return out.Messages[0]
 	}
 	for _, tc := range []struct {
-		login, key, text, marker, tier, room string
-		contacts                             bool
-		to                                   []string
+		login, key, text, marker, tier, room, handle string
+		contacts                                     bool
+		to                                           []string
 	}{
-		{"op@x", "room:club", "@scratch look", "[lever: room club (contacts) from op (operator)]", "operator", "club", true, []string{"scratch"}},
-		{"c@x", "room:club", "@scratch a question", "[lever: room club (contacts) from cee (contact)]", "contact", "club", true, []string{"scratch"}},
-		{"op@x", "room:core", "@scratch look", "[lever: room core from op (operator)]", "operator", "core", false, []string{"scratch"}},
-		{"op@x", rooms.DM("scratch", "op@x"), "just us", "[lever: direct from op (operator)]", "operator", "direct", false, nil},
+		{"op@x", "room:club", "@scratch look", "[lever: room club (contacts) from op (operator)]", "operator", "club", "op", true, []string{"scratch"}},
+		{"c@x", "room:club", "@scratch a question", "[lever: room club (contacts) from cee (contact)]", "contact", "club", "cee", true, []string{"scratch"}},
+		{"op@x", "room:core", "@scratch look", "[lever: room core from op (operator)]", "operator", "core", "op", false, []string{"scratch"}},
+		{"op@x", rooms.DM("scratch", "op@x"), "just us", "[lever: direct from op (operator)]", "operator", "direct", "op", false, nil},
 	} {
 		before := len(f.sentTo("scratch"))
 		if code, out := f.postAs(t, tc.login, tc.key, tc.text, "k"+strconv.Itoa(before), false); code != http.StatusCreated {
@@ -297,7 +297,10 @@ func TestRoomEnvelopeAndVerify(t *testing.T) {
 			t.Fatalf("envelope %q, want %q", first, tc.marker)
 		}
 		v := verify("scratch", o)
-		if v.Source != wire.VerifyWeb || v.Tier != tc.tier || v.Room != tc.room || v.Contacts != tc.contacts || !slices.Equal(v.To, tc.to) {
+		// The person is named by handle, never by login, and the room by
+		// its id too, to answer in it with chat_send.
+		if v.Source != wire.VerifyWeb || v.Tier != tc.tier || v.Room != tc.room || v.Contacts != tc.contacts || !slices.Equal(v.To, tc.to) ||
+			v.Handle != tc.handle || v.RoomID != f.b.roomID(tc.key) {
 			t.Fatalf("%s: verify %+v", tc.marker, v)
 		}
 	}
@@ -309,7 +312,8 @@ func TestRoomEnvelopeAndVerify(t *testing.T) {
 	}
 	got := f.sentTo("scratch")
 	o := got[len(got)-1]
-	if v := verify("scratch", o); v.Source != wire.VerifyLever || v.Kind != sentledger.KindManager || v.Room != "manager room" || !slices.Equal(v.To, []string{"scratch"}) {
+	if v := verify("scratch", o); v.Source != wire.VerifyLever || v.Kind != sentledger.KindManager || v.Room != "manager room" || !slices.Equal(v.To, []string{"scratch"}) ||
+		v.RoomID != f.b.roomID(rooms.AgentRoom("scratch")) {
 		t.Fatalf("manager's message: %+v", v)
 	}
 	res, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:club", "@scratch done", "", postOpts{})
@@ -554,7 +558,8 @@ func TestReadPathDeliversNothing(t *testing.T) {
 		}
 	}
 	f.roomsOf(t, opLogin)
-	callWorker(t, f.b, wire.PathContacts, `{}`, "scratch")
+	callWorker(t, f.b, wire.PathChatRooms, `{}`, "scratch")
+	callWorker(t, f.b, wire.PathChatHistory, `{"room":"`+f.id(room)+`"}`, "scratch")
 	settle(f.b)
 	f.b.queueJobs.Wait()
 	if n := len(f.rt.sends()); n != sends {

@@ -432,7 +432,8 @@ func TestWebKindHasItsOwnFile(t *testing.T) {
 func TestPostRoundTrip(t *testing.T) {
 	l := open(t)
 	id, _ := NewID()
-	post := &Post{MsgID: "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa." + strings.Repeat("ab", 16), Room: "core", To: []string{"scratch"}, Contacts: true}
+	post := &Post{MsgID: "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa." + strings.Repeat("ab", 16), Room: "core", To: []string{"scratch"}, Contacts: true,
+		RoomID: "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa.r" + strings.Repeat("cd", 16)}
 	e := Sent{ID: id, Recipient: "scratch", Slug: "scratch", Kind: KindManager, Body: "x", Before: t0, Post: post}
 	if err := l.Begin(e); err != nil {
 		t.Fatal(err)
@@ -442,7 +443,7 @@ func TestPostRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok, err := again.ByRef("scratch", id)
-	if err != nil || !ok || got.Post == nil || got.Post.MsgID != post.MsgID || got.Post.Room != "core" || !got.Post.Contacts || len(got.Post.To) != 1 {
+	if err != nil || !ok || got.Post == nil || got.Post.MsgID != post.MsgID || got.Post.Room != "core" || !got.Post.Contacts || len(got.Post.To) != 1 || got.Post.RoomID != post.RoomID {
 		t.Fatalf("read back %+v %v %v", got.Post, ok, err)
 	}
 	for name, bad := range map[string]*Post{
@@ -451,6 +452,7 @@ func TestPostRoundTrip(t *testing.T) {
 		"a control character": {MsgID: post.MsgID, Room: "co\x1bre"},
 		"an empty handle":     {MsgID: post.MsgID, Room: "core", To: []string{""}},
 		"over 64 addressees":  {MsgID: post.MsgID, Room: "core", To: make([]string, 65)},
+		"a bad room id":       {MsgID: post.MsgID, Room: "core", RoomID: "core"},
 	} {
 		id, _ := NewID()
 		if err := l.Begin(Sent{ID: id, Recipient: "scratch", Kind: KindManager, Body: "x", Before: t0, Post: bad}); err == nil {

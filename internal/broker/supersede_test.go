@@ -281,3 +281,31 @@ func TestRenewRechecksTheCutoff(t *testing.T) {
 		t.Fatalf("renew of a superseded leaf: %d", rec.Code)
 	}
 }
+
+// A config worker that left the config since the last start is superseded
+// at the next: a name declared again is a new identity. Names still
+// declared, and a first start with no saved names, supersede nothing; the
+// config's names are saved for the next start.
+func TestConfigWorkerLeavingIsSuperseded(t *testing.T) {
+	var saved []AgentsState
+	cfg := testConfig(t, func(c *Config) {
+		c.Persistence.Agents.Declared = []string{"gone", "worker"}
+		c.Persistence.PersistAgents = func(s AgentsState) error { saved = append(saved, s); return nil }
+	})
+	b := New(cfg)
+	if b.leafFrom("gone").IsZero() || !b.leafFrom("worker").IsZero() {
+		t.Fatalf("cutoffs: gone %v, worker %v", b.leafFrom("gone"), b.leafFrom("worker"))
+	}
+	if len(saved) != 1 || len(saved[0].Declared) != 1 || saved[0].Declared[0] != "worker" {
+		t.Fatalf("saved %+v", saved)
+	}
+	// The same config again: nothing left, nothing saved.
+	saved = nil
+	cfg2 := testConfig(t, func(c *Config) {
+		c.Persistence.Agents.Declared = []string{"worker"}
+		c.Persistence.PersistAgents = func(s AgentsState) error { saved = append(saved, s); return nil }
+	})
+	if b2 := New(cfg2); !b2.leafFrom("worker").IsZero() || len(saved) != 0 {
+		t.Fatalf("an unchanged config: cutoff %v, saved %+v", b2.leafFrom("worker"), saved)
+	}
+}

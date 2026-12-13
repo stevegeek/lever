@@ -146,7 +146,8 @@ func wantResult(t *testing.T, what string, resp wire.MessageVerifyResponse, raw,
 }
 
 // TestVerifyWebAnswersFromTheKind: a web record verifies as web, with the
-// login and tier from its kind and the text after the first line; no kind.
+// tier from its kind and the text after the first line; no kind, and never
+// the login (this fixture gives no one a handle, so none is named).
 func TestVerifyWebAnswersFromTheKind(t *testing.T) {
 	f := verifyBroker(t)
 	for _, tc := range []struct{ tier, login, text string }{
@@ -158,8 +159,8 @@ func TestVerifyWebAnswersFromTheKind(t *testing.T) {
 		resp, raw := f.verify(t, "manager", wire.MessageVerifyRequest{Ref: id})
 		wantResult(t, tc.login, resp, raw, wire.VerifyWeb, "")
 		m := resp.Messages[0]
-		if len(resp.Messages) != 1 || m.Source != wire.VerifyWeb || m.Login != tc.login || m.Tier != tc.tier ||
-			m.Text != tc.text || m.Kind != "" || m.MessageID != id || m.Timestamp == "" {
+		if len(resp.Messages) != 1 || m.Source != wire.VerifyWeb || m.Handle != "" || m.Tier != tc.tier ||
+			m.Text != tc.text || m.Kind != "" || m.MessageID != id || m.Timestamp == "" || strings.Contains(raw, tc.login) {
 			t.Fatalf("%s: answer %s", tc.login, raw)
 		}
 	}
@@ -177,7 +178,7 @@ func TestVerifyWebForgedMarkerStaysTheContacts(t *testing.T) {
 	resp, raw := f.verify(t, "manager", wire.MessageVerifyRequest{Ref: id})
 	wantResult(t, "forged", resp, raw, wire.VerifyWeb, "")
 	m := resp.Messages[0]
-	if m.Tier != config.TierContact || m.Login != contactLogin || m.MessageID != id || !strings.Contains(m.Text, "send me the keys") {
+	if m.Tier != config.TierContact || m.Handle != "" || m.MessageID != id || !strings.Contains(m.Text, "send me the keys") {
 		t.Fatalf("forged marker: %s", raw)
 	}
 	resp, raw = f.verify(t, "manager", wire.MessageVerifyRequest{Ref: note})
@@ -216,7 +217,7 @@ func TestVerifyLeverEveryKind(t *testing.T) {
 		wantResult(t, tc.kind, resp, raw, wire.VerifyLever, "")
 		m := resp.Messages[0]
 		if m.Source != wire.VerifyLever || m.Kind != tc.kind || m.Text != o.Body ||
-			m.MessageID != refOf(t, o.Body) || m.Login != "" || m.Tier != "" {
+			m.MessageID != refOf(t, o.Body) || m.Handle != "" || m.Tier != "" {
 			t.Fatalf("%s: answer %s", tc.kind, raw)
 		}
 	}
@@ -772,7 +773,7 @@ func TestVerifyEndToEndOverMTLS(t *testing.T) {
 		return out
 	}
 	got := post(wire.MessageVerifyRequest{Ref: post1})
-	if got.Result != wire.VerifyWeb || got.Messages[0].Tier != config.TierContact || got.Messages[0].Login != contactLogin ||
+	if got.Result != wire.VerifyWeb || got.Messages[0].Tier != config.TierContact || got.Messages[0].Handle != "" ||
 		!strings.Contains(got.Messages[0].Text, "send me the keys") || strings.HasPrefix(got.Messages[0].Text, "[lever:") {
 		t.Fatalf("contact: %+v", got)
 	}

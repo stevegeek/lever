@@ -19,7 +19,7 @@ func TestMCPMessageVerifyPostsTheRef(t *testing.T) {
 		path = r.URL.Path
 		_ = json.NewDecoder(r.Body).Decode(&got)
 		_ = json.NewEncoder(w).Encode(wire.MessageVerifyResponse{Result: wire.VerifyWeb,
-			Messages: []wire.VerifiedMessage{{Source: wire.VerifyWeb, Login: "op@x", Tier: "operator", Text: "done"}}})
+			Messages: []wire.VerifiedMessage{{Source: wire.VerifyWeb, Handle: "op", Tier: "operator", Text: "done"}}})
 	}))
 	defer srv.Close()
 	s := NewMCPServer(MCPConfig{BrokerURL: srv.URL, AgentCN: "manager", Client: srv.Client()})

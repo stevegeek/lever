@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -109,7 +110,7 @@ func retrySeconds(d time.Duration) int {
 
 // verify answers from the sent ledger only: the record with this ref sent to
 // the caller's CN. A record whose kind is a web kind answers as a web post,
-// with the login and tier the kind holds; any other answers as lever's.
+// with the person's handle and the tier the kind holds; any other answers as lever's.
 func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, now time.Time) verifyAnswer {
 	var req wire.MessageVerifyRequest
 	if err := decodeBody(w, r, smallBodyLimit, &req); err != nil {
@@ -147,17 +148,18 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 	stamp := s.Before.UTC().Truncate(time.Second).Format(time.RFC3339)
 	branch := "lever"
 	if tier, login, web := sentledger.ParseWebKind(s.Kind); web {
-		// The tier and login come from the kind the broker wrote at post
-		// time, never from the body, which holds the person's own text.
+		// The tier and the person come from the kind the broker wrote at
+		// post time, never from the body, which holds the person's own text.
+		// The person is named by handle, never by login (plan 7.3, row 37).
 		branch = "web"
-		found.msg = wire.VerifiedMessage{Source: wire.VerifyWeb, Login: login, Tier: tier,
+		found.msg = wire.VerifiedMessage{Source: wire.VerifyWeb, Handle: b.rooms.Handle(rooms.User(login)), Tier: tier,
 			Timestamp: stamp, MessageID: s.ID, Text: webText(s.Body)}
 	} else {
 		found.msg = wire.VerifiedMessage{Source: wire.VerifyLever, Kind: s.Kind,
 			Timestamp: stamp, MessageID: s.ID, Text: s.Body}
 	}
 	if s.Post != nil {
-		found.msg.Room, found.msg.To, found.msg.Contacts = s.Post.Room, s.Post.To, s.Post.Contacts
+		found.msg.Room, found.msg.To, found.msg.Contacts, found.msg.RoomID = s.Post.Room, s.Post.To, s.Post.Contacts, s.Post.RoomID
 	}
 	return b.answerFound(caller, branch, what, found, now)
 }

@@ -30,6 +30,8 @@ type agentRegistry struct {
 	templates map[string]TemplateSpec
 	// retired are the names gc dropped the records of (AgentsState.Retired).
 	retired map[string]bool
+	// declared are the config workers' names, sorted (AgentsState.Declared).
+	declared []string
 	// persist saves the records, under mu; nil: not saved (tests).
 	persist func(AgentsState) error
 }
@@ -119,6 +121,9 @@ type AgentsState struct {
 	// Retired are the names of destroyed agents whose records `lever agent
 	// gc` dropped: a name only, kept for good, so it is never drawn again.
 	Retired []string `json:"retired,omitempty"`
+	// Declared are the config workers' names when a broker last started, so
+	// that the next one knows which left the config (leftConfig).
+	Declared []string `json:"declared,omitempty"`
 }
 
 // TemplateSpec is one template, from config only.
@@ -211,8 +216,36 @@ func newAgentRegistry(specs []WorkerSpec) *agentRegistry {
 	r := &agentRegistry{specs: make(map[string]WorkerSpec, len(specs)), records: map[string]*AgentRecord{}, templates: map[string]TemplateSpec{}}
 	for _, s := range specs {
 		r.specs[s.Name] = s
+		r.declared = append(r.declared, s.Name)
 	}
+	slices.Sort(r.declared)
 	return r
+}
+
+// leftConfig is the names of prev (an earlier start's Declared) that are no
+// config worker now and no spawned agent's record.
+func (r *agentRegistry) leftConfig(prev []string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []string
+	for _, n := range prev {
+		if _, ok := r.records[n]; ok || slices.Contains(r.declared, n) || n == "" {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// saveDeclared saves the registry when prev (the saved Declared) is not
+// the config workers' names now.
+func (r *agentRegistry) saveDeclared(prev []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slices.Equal(prev, r.declared) {
+		return nil
+	}
+	return r.saveLocked()
 }
 
 // load adds the templates and the saved records. An agent that is not
@@ -459,7 +492,7 @@ func (r *agentRegistry) saveLocked() error {
 	if r.persist == nil {
 		return nil
 	}
-	return r.persist(AgentsState{Agents: r.recordListLocked(), Retired: r.retiredListLocked()})
+	return r.persist(AgentsState{Agents: r.recordListLocked(), Retired: r.retiredListLocked(), Declared: slices.Clone(r.declared)})
 }
 
 func (r *agentRegistry) retiredListLocked() []string {

@@ -558,12 +558,15 @@ type Broker struct {
 	chatPing time.Duration
 
 	agentMsgs   AgentMessagesConfig
-	contactRate *rateWindow // contacts + chat_send calls
+	contactRate *rateWindow // chat_send calls
 	// sendHour counts agents' posts over the last hour, sendBytes their
 	// text per room, and webPosts each login's posts (chatlimits.go).
 	sendHour  hourBudget
 	sendBytes hourBudget
 	webPosts  hourBudget
+	// chatReads counts each agent's chat_rooms and chat_history calls over
+	// the last hour (chathistory.go).
+	chatReads hourBudget
 
 	files      FilesConfig
 	fileLedger *fileRecord
@@ -671,6 +674,17 @@ func New(c Config) *Broker {
 			addRevoked = true
 		}
 	}
+	// A config worker that left the config since the last start is
+	// superseded (as a purge does): a name declared again is a new
+	// identity, which reads no history and gets no queued delivery of the
+	// old one (readBound, queueGeneration), and the old leaves are refused.
+	cutoff := time.Now().Truncate(time.Second).Add(time.Second)
+	for _, name := range workers.leftConfig(pe.Agents.Declared) {
+		if superseded[name].Before(cutoff) {
+			superseded[name] = cutoff
+			addRevoked = true
+		}
+	}
 	if id.Rules != nil {
 		mgr := id.ManagerIdentity
 		id.Rules.SetTemplateResolver(func(requester, agent string) (string, bool) {
@@ -751,10 +765,21 @@ func New(c Config) *Broker {
 		sc := d.Sessions
 		b.sessions = &sc
 	}
+	saved := true
 	if addRevoked {
 		b.mu.Lock()
-		b.persistLocked()
+		if err := b.saveRevocationLocked(); err != nil {
+			b.log.Error("broker.persist_revocation", "err", err.Error())
+			saved = false
+		}
 		b.mu.Unlock()
+	}
+	// The config's names are saved only once the cutoffs of those that left
+	// are: a start that could not save them sees them leave again.
+	if saved {
+		if err := workers.saveDeclared(pe.Agents.Declared); err != nil {
+			b.log.Error("broker.persist_agents", "err", err.Error())
+		}
 	}
 	return b
 }

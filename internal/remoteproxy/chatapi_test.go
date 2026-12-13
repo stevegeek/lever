@@ -282,7 +282,7 @@ func TestChatPostRefusals(t *testing.T) {
 		{"a form", `text=a`, []string{"Content-Type", "application/x-www-form-urlencoded"}, 415, "content-type"},
 		{"not json", `hello`, nil, 400, "bad-request"},
 		{"two objects", `{"text":"a","key":"k"}{}`, nil, 400, "bad-request"},
-		{"too big", `{"text":"` + strings.Repeat("a", chatPostLimit) + `","key":"k"}`, nil, 400, "too-long"},
+		{"too big", `{"text":"` + strings.Repeat("a", chatPostLimit) + `","key":"k"}`, nil, 413, "too-long"},
 	} {
 		rw := chatPost(h, chatOp, path, c.body, c.hdr...)
 		if rw.Code != c.status || (c.word != "" && errorWord(rw) != c.word) {
@@ -347,57 +347,24 @@ func TestChatRoutesWithoutABackend(t *testing.T) {
 	}
 }
 
-// Every method on each hub chat prefix is refused for an operator and a
-// contact, before the hub sees it; so is an events stream that could carry
-// a chat subject.
-func TestHubChatRoutesAreRefused(t *testing.T) {
-	hub := newPageHub(t)
-	h := NewHandler(chatAPIConfig(t, hub, newFakeChat()))
+// TestHubRoutesAre404: nothing outside /lever/ is served, for any login or
+// method; a hub chat route, a hub event stream and the hub console are 404s
+// answered by the proxy itself.
+func TestHubRoutesAre404(t *testing.T) {
+	h := NewHandler(chatAPIConfig(t, nil, newFakeChat()))
 	paths := []string{
-		"/api/v1/chat/conversations/dm:agent:x:user:y/messages", "/api/v1/chat/dms", "/api/v1/chat/spaces", "/api/v1/chat",
-		"/api/v1/Chat/dms", "/api/v1/messages", "/api/v1/messages/m1", "/api/v1/message-channels", "/api/v1/conversations",
-		"/api/v1/conversations/c1/messages", "/api/v1/conversations/resolve", "/api/v1/notifications",
-		"/api/v1/agents/a1/message", "/api/v1/agents/a1/messages/stream", "/api/v1/agents/a1/outbound-message",
-		"/api/v1/agents/a1/message-logs", "/api/v1/projects/p1/agents/a1/message", "/api/v1/projects/p1/agents/a1/messages",
-		"/api/v1/projects/p1/message-logs/stream",
+		"/api/v1/chat/conversations/dm:agent:x:user:y/messages", "/api/v1/chat/dms", "/api/v1/messages",
+		"/api/v1/agents/a1/message", "/api/v1/agents/a1/pty", "/api/v1/conduit", "/api/v1/auth/tokens",
+		"/events?sub=user.u-op.chat.>", "/events", "/agents", "/auth/login", "/auth/callback/x", "/assets/x.js",
+		"/favicon.svg", "/healthz",
 	}
 	for _, login := range []string{chatOp, "c@x"} {
 		for _, p := range paths {
 			for _, m := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"} {
-				if rw := chatDo(h, login, m, p, "Origin", "https://"+testServeHost); rw.Code != http.StatusForbidden {
-					t.Errorf("%s %s %s: %d, want 403", login, m, p, rw.Code)
+				if rw := chatDo(h, login, m, p, "Origin", "https://"+testServeHost); rw.Code != http.StatusNotFound {
+					t.Errorf("%s %s %s: %d, want 404", login, m, p, rw.Code)
 				}
 			}
-		}
-		for _, q := range []string{"", "sub=user.u-op.chat.>", "sub=user.u-op.chat.dm", "sub=project.p1.>", "sub=project.>",
-			"sub=project.p1.CHAT.message", "sub=user.>", "sub=project.*.chat.message", "sub=user.u-op.*",
-			"sub=project.p1.agent.>&sub=project.p1.chat.topic"} {
-			if rw := chatDo(h, login, "GET", "/events?"+q); rw.Code != http.StatusForbidden {
-				t.Errorf("%s /events?%s: %d, want 403", login, q, rw.Code)
-			}
-		}
-	}
-	if got := hub.reached(); len(got) != 0 {
-		t.Fatalf("the hub was reached: %v", got)
-	}
-	// An operator's stream of agent states still reaches the hub.
-	if rw := chatDo(h, chatOp, "GET", "/events?sub=project.p1.agent.status&sub=broker.>"); rw.Code != http.StatusOK {
-		t.Fatalf("an agent stream: %d", rw.Code)
-	}
-}
-
-func TestChatEventsRequest(t *testing.T) {
-	for q, refused := range map[string]bool{
-		"": true, "sub=": false, "sub=project.p1.agent.>": true, "sub=project.*.agent.>": true,
-		"sub=notification.>": true, "sub=user.u1.notification": true, "sub=chat": true, "sub=a.b.c.chat": true,
-		"sub=project.p1.agent.chat": true, "sub=agent.a1.>": true, "sub=agent.>": true, "sub=>": true, "sub=*.p1.chat": true,
-		"sub=user.u1.*": true, "sub=Notification.>": true, "sub=agent.a1.chat": true, "sub=agent.a1.status": false,
-		"sub=user.u1.message": true, "sub=project.p1.user.message": true, "sub=agent.a1.Message": true,
-		"sub=project.p1.agent.status": false, "sub=project.p1.agent.*": true, "sub=broker.>": false,
-	} {
-		req := proxyRequest("GET", "/events?"+q, nil)
-		if got := chatEventsRequest(req.URL.Query()); got != refused {
-			t.Errorf("?%s: refused %v, want %v", q, got, refused)
 		}
 	}
 }

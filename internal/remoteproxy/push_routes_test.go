@@ -114,7 +114,7 @@ func TestPushOffHasNoRoutesAndNoWorker(t *testing.T) {
 	for _, tc := range []struct {
 		method, path string
 		want         int
-	}{{"GET", pushKeyPath, 404}, {"GET", chatSWPath, 404}, {"POST", pushSubsPath, 405}, {"DELETE", pushSubsPath, 405}} {
+	}{{"GET", pushKeyPath, 404}, {"GET", chatSWPath, 404}, {"POST", pushSubsPath, 404}, {"DELETE", pushSubsPath, 404}} {
 		rw := chatDo(h, chatOp, tc.method, tc.path, "Origin", "https://"+testServeHost)
 		if rw.Code != tc.want {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, rw.Code, tc.want)

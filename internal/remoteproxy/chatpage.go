@@ -13,49 +13,40 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 )
 
-// The chat page. With Config.ChatAgent set, the proxy serves its own page
-// under /lever/ and sends "/" there:
+// The chat page. The proxy serves its own page under /lever/ and sends "/"
+// there (routes.go):
 //
 //   - It reads and sends chats through the broker's message store
-//     (chatapi.go, Config.Chat), which decides every request; the hub's own
-//     chat routes are refused (refusedRoute). Nothing here signs, records or
-//     delivers a message.
+//     (chatapi.go, Config.Chat), which decides every request. Nothing here
+//     signs, records or delivers a message.
 //   - Everything is answered only for a verified login that passed the gate,
 //     built server-side from its tier and lists (agents.go): a contact never
 //     learns of an agent outside its lists.
 //   - lever serves only fixed bytes: embedded files, a manifest per tier and
-//     the agent list (config, hub records reduced to fixed words, cleaned
-//     labels), and to an operator an agent's cleaned terminal text
-//     (activity.go). The page writes hub and agent data as text only, and its
-//     CSP allows no inline script.
+//     the agent list (config, agent states reduced to fixed words, cleaned
+//     labels). The page writes agent data as text only, and its CSP allows
+//     no inline script.
 //
-// The whole /lever/ prefix is lever's: an unknown path under it is a 404,
-// never forwarded, so a route added here cannot shadow a hub route. The
-// service worker exists only with remote.push and is push-only (no fetch
-// handler, no cache), so it cannot serve a stale page.
+// The whole /lever/ prefix is lever's and nothing is forwarded: an unknown
+// path under it is a 404. The service worker exists only with remote.push
+// and is push-only (no fetch handler, no cache), so it cannot serve a stale
+// page.
 
 //go:generate go run chaticons_gen.go
 //go:embed chatui/chat.html chatui/chat.css chatui/chat.js chatui/chatcore.js chatui/sw.js chatui/*.png
 var chatUI embed.FS
-
-// DecisionChatUnavailable audits a chat page request the proxy could not
-// answer (no usable identity or agent from the hub).
-const DecisionChatUnavailable Decision = "chat-unavailable"
 
 const (
 	chatPrefix       = "/lever/"
 	chatPagePath     = "/lever/chat"
 	chatAgentsPath   = "/lever/api/agents"
 	chatManifestPath = "/lever/manifest.webmanifest"
-	// chatConsolePath is the hub's agent list, since "/" leads to the chat page.
-	chatConsolePath = "/agents"
 )
 
 // chatCSPFor is the page's policy: script, style and manifest only from
 // lever's own /lever/ path, connections only to its own origin, nothing
-// inline, no frame, no form target. The path matters: the hub serves
-// agent-written files under /api/ with a type from the file name, so 'self'
-// would admit an agent's .js. A serveHost the policy cannot name (cspHost)
+// inline, no frame, no form target. The path keeps the policy to the page's
+// own files whatever else the origin ever serves. A serveHost the policy cannot name (cspHost)
 // falls back to 'self'. Opened under any name but base_url's host, the page's
 // own files are blocked; those names are not for a browser.
 //
@@ -65,7 +56,7 @@ const (
 func chatCSPFor(serveHost string, push bool) string {
 	own, img := "'self'", "'self'"
 	if cspHost(serveHost) {
-		own, img = serveHost+chatPrefix, serveHost+"/favicon.svg "+serveHost+chatPrefix
+		own, img = serveHost+chatPrefix, serveHost+chatPrefix
 	}
 	worker, tt := "", "'none'"
 	if push {
@@ -137,16 +128,7 @@ func newChatPage(cfg Config) *chatPage {
 		return chatFile{contentType: contentType, body: body, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
 	}
 	add := func(route, contentType string, body []byte) { p.files[route] = file(contentType, body) }
-	for route, f := range map[string]struct{ name, contentType string }{
-		chatPagePath:                   {"chatui/chat.html", "text/html; charset=utf-8"},
-		"/lever/chat.css":              {"chatui/chat.css", "text/css; charset=utf-8"},
-		"/lever/chat.js":               {"chatui/chat.js", "text/javascript; charset=utf-8"},
-		"/lever/chatcore.js":           {"chatui/chatcore.js", "text/javascript; charset=utf-8"},
-		"/lever/icon-192.png":          {"chatui/icon-192.png", "image/png"},
-		"/lever/icon-512.png":          {"chatui/icon-512.png", "image/png"},
-		"/lever/icon-maskable-512.png": {"chatui/icon-maskable-512.png", "image/png"},
-		"/lever/apple-touch-icon.png":  {"chatui/apple-touch-icon.png", "image/png"},
-	} {
+	for route, f := range chatAssets {
 		body, err := chatUI.ReadFile(f.name)
 		if err != nil {
 			panic("remoteproxy: embedded chat page file: " + err.Error())
@@ -215,127 +197,17 @@ func chatManifestFor(instance string) chatManifest {
 	}
 }
 
-// validHubID reports whether a hub id is safe to put in a URL path and a
-// conversation key on the operator's origin. Hub ids are UUIDs; anything with
-// a separator is refused rather than escaped.
-func validHubID(s string) bool {
-	if s == "" || len(s) > 128 {
-		return false
-	}
-	for _, c := range []byte(s) {
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// serveChatPage answers a request the chat page owns and reports true, or
-// false for one that goes on (to the contact fence or the hub). The caller
-// has already run authorize.
-func (g *gate) serveChatPage(w http.ResponseWriter, r *http.Request, line *AuditLine, login, cookie string) bool {
-	if g.chat == nil || login == "" {
-		// No verified login (allowed_users empty): nothing the page sent would
-		// verify.
-		return false
-	}
+// serveAsset answers one of the page's own files, or the manifest of the
+// login's tier. The route table has already matched the path.
+func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLine, login string) {
 	p := r.URL.Path
-	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	if p == "/" {
-		if !read {
-			return false
-		}
-		// A fixed target: nothing of the request goes into Location.
-		g.answerChat(w, line, DecisionAllow, http.StatusFound, func() { w.Header().Set("Location", chatPagePath) }, nil, r)
-		return true
-	}
-	if p != strings.TrimSuffix(chatPrefix, "/") && !strings.HasPrefix(p, chatPrefix) {
-		return false
-	}
-	v := g.viewerFor(r.Context(), login)
-	if p == chatContactsPath || strings.HasPrefix(p, chatContactsPath+"/") {
-		// Before the method check: a contact gets the fence's refusal whatever
-		// it sends.
-		g.serveOperatorView(w, r, line, v)
-		return true
-	}
-	if agent, sub, under := conversationTarget(p); under {
-		// Before the method check: the routes take a POST.
-		g.serveConversation(w, r, line, v, agent, sub)
-		return true
-	}
-	if p == chatEventsPath {
-		g.serveEvents(w, r, line, v)
-		return true
-	}
-	if p == newConvPath || p == newConvStatusPath {
-		g.serveNewConversation(w, r, line, v)
-		return true
-	}
-	if name, ok := activityTarget(p); ok {
-		g.serveActivity(w, r, line, v, name)
-		return true
-	}
-	if name, view, under := goTarget(p); under {
-		if !read {
-			w.Header().Set("Allow", "GET, HEAD")
-			g.answerChat(w, line, DecisionAllow, http.StatusMethodNotAllowed, nil, []byte("method not allowed\n"), r)
-			return true
-		}
-		g.serveGo(w, r, line, v, name, view)
-		return true
-	}
-	if name, under := wakeTarget(p); under {
-		if name == "" {
-			g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
-			return true
-		}
-		g.serveWake(w, r, line, v, name)
-		return true
-	}
-	if agent, id, under := filesTarget(p); under {
-		if !g.filesOnFor(v.login) || agent == "" {
-			// The prefix is lever's even when off; never forward it.
-			g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
-			return true
-		}
-		g.serveFiles(w, r, line, v, agent, id)
-		return true
-	}
-	if p == strings.TrimSuffix(voicePrefix, "/") || strings.HasPrefix(p, voicePrefix) {
-		switch {
-		case g.voice != nil && p == voicePath:
-			g.serveVoice(w, r, line, v)
-		case g.speak != nil && p == speakPath:
-			g.serveSpeak(w, r, line, v)
-		default:
-			// The prefix is lever's even when off; never forward it.
-			g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
-		}
-		return true
-	}
-	if g.push != nil && (p == pushKeyPath || p == pushSubsPath) {
-		g.servePush(w, r, line, v, p)
-		return true
-	}
-	if !read {
-		w.Header().Set("Allow", "GET, HEAD")
-		g.answerChat(w, line, DecisionAllow, http.StatusMethodNotAllowed, nil, []byte("method not allowed\n"), r)
-		return true
-	}
-	if p == chatAgentsPath {
-		g.serveAgents(w, r, line, v)
-		return true
-	}
 	f, ok := g.chat.files[p]
 	if p == chatManifestPath {
-		f, ok = g.chat.manifests[v.tier]
+		f, ok = g.chat.manifests[g.tierFor(login)]
 	}
 	if !ok {
 		g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
-		return true
+		return
 	}
 	hdr := func() {
 		w.Header().Set("Content-Type", f.contentType)
@@ -347,10 +219,9 @@ func (g *gate) serveChatPage(w http.ResponseWriter, r *http.Request, line *Audit
 	}
 	if etagMatches(r.Header.Get("If-None-Match"), f.etag) {
 		g.answerChat(w, line, DecisionAllow, http.StatusNotModified, hdr, nil, r)
-		return true
+		return
 	}
 	g.answerChat(w, line, DecisionAllow, http.StatusOK, hdr, f.body, r)
-	return true
 }
 
 // etagMatches accepts weak tags: a compressing front weakens the tag.
@@ -364,14 +235,19 @@ func etagMatches(header, etag string) bool {
 	return false
 }
 
-// answerChat audits and writes one of the page's own answers. Every answer
-// carries the page's CSP, so even a 404 text is inert.
+// answerChat audits and writes one of the proxy's own answers. Every answer
+// carries the page's CSP (or, with no page, one that allows nothing), so
+// even a 404 text is inert.
 func (g *gate) answerChat(w http.ResponseWriter, line *AuditLine, decision Decision, status int, headers func(), body []byte, r *http.Request) {
 	line.Decision, line.Status = decision, status
 	g.audit(*line)
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
-	h.Set("Content-Security-Policy", g.chat.csp)
+	csp := "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	if g.chat != nil {
+		csp = g.chat.csp
+	}
+	h.Set("Content-Security-Policy", csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")

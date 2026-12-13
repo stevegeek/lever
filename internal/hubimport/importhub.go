@@ -1,4 +1,4 @@
-package remoteproxy
+package hubimport
 
 import (
 	"context"
@@ -14,8 +14,8 @@ import (
 )
 
 // History import. Chats from before lever kept its own message store live in
-// the hub's DMs. At `remote serve` start the proxy copies each login's DM
-// with each agent into the broker's store, once per room:
+// the hub's DMs. The upgrade copies each login's DM with each agent into the
+// broker's store, once per room:
 //
 //   - only rooms the broker names in the login's summary, and only those it
 //     has not marked imported, are read from the hub;
@@ -79,15 +79,13 @@ type ChatImporter interface {
 	Import(ctx context.Context, login, agent string, msgs []ChatMessage) error
 }
 
-// HubImportSource builds the hub half from the proxy's own config: its route
-// to the hub and the login driver. It has no source of hub agent ids: the
-// broker no longer reads the hub, and after the move off scion no agent has
-// a hub record, so Agents is nil and ImportHubChats imports nothing. The
-// import stays for the one-time import at the upgrade apply (decision 7 of
-// stage 3), which must supply the hub's agent ids itself, before the move
-// deletes the hub records.
-func HubImportSource(cfg Config, logins []string) ImportSource {
-	return ImportSource{Logins: logins, Session: cfg.Session, WhoAmI: hubWhoAmI(cfg), Get: hubGetBody(cfg, importAnswerMax)}
+// HubImportSource builds the hub half from the route to the hub and the
+// login driver. It has no source of hub agent ids: the caller, the one-time
+// import at the upgrade apply, sets Agents itself from the hub's records
+// before the move deletes them. With Agents nil ImportHubChats imports
+// nothing.
+func HubImportSource(hub Hub, session SessionSource, logins []string) ImportSource {
+	return ImportSource{Logins: logins, Session: session, WhoAmI: hubWhoAmI(hub), Get: hubGetBody(hub, importAnswerMax)}
 }
 
 // ImportHubChats imports every login's rooms, one after another, until done
@@ -337,17 +335,17 @@ func fitBody(rows []ChatMessage) []ChatMessage {
 var errHubAnswerTooBig = errors.New("the hub's answer is too big")
 
 // hubGetBody: GET only, no redirect followed, at most max bytes of a 200.
-func hubGetBody(cfg Config, max int64) func(ctx context.Context, cookie, path string) (int, []byte, error) {
+func hubGetBody(hub Hub, max int64) func(ctx context.Context, cookie, path string) (int, []byte, error) {
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: noRedirect}
-	if cfg.DialContext != nil {
-		client.Transport = jailTransport(cfg.DialContext)
+	if hub.DialContext != nil {
+		client.Transport = jailTransport(hub.DialContext)
 	}
 	return func(ctx context.Context, cookie, path string) (int, []byte, error) {
 		ref, err := url.Parse(path)
 		if err != nil {
 			return 0, nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Target.ResolveReference(ref).String(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, hub.Target.ResolveReference(ref).String(), nil)
 		if err != nil {
 			return 0, nil, err
 		}

@@ -63,7 +63,7 @@ func TestMigrationPendingRefusesEveryWorkerVerb(t *testing.T) {
 			return callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"worker"}`)
 		}},
 		{"chat wake", "suspended", func(t *testing.T, b *Broker) *httptest.ResponseRecorder {
-			return postWake(t, b, `{"worker":"worker","login":"c@x","tier":"operator"}`)
+			return postWake(t, b, `{"worker":"worker","login":"op@x"}`)
 		}},
 	} {
 		b, rt, _, _ := recycleBroker(t, tc.phase, true)

@@ -2087,7 +2087,7 @@ async function newConversation() {
     const word = (r) => (r.body && typeof r.body === 'object' ? r.body.error : '');
     if (res.status === 409 && word(res) === 'busy') {
       if (!window.confirm(newConversationForceAsk(name))) return;
-      res = await api(NEW_CONVERSATION_PATH, { method: 'POST', body: JSON.stringify({ force: true }) });
+      res = await api(NEW_CONVERSATION_PATH, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ force: true }) });
     }
     if (res.status !== 202) {
       showError(newConversationText(res.status, res.body, name));
@@ -2097,7 +2097,7 @@ async function newConversation() {
     let out = null;
     for (let i = 0; i < NEW_CONVERSATION_POLLS && !out; i++) {
       await sleep(WAKE_POLL_MS);
-      const s = await api(NEW_CONVERSATION_STATUS_PATH, { method: 'POST', body: JSON.stringify({ id }) });
+      const s = await api(NEW_CONVERSATION_STATUS_PATH, { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
       out = newConversationOutcome(s.status, s.body, name);
     }
     if (!out) out = { note: newConversationLostText(name) };

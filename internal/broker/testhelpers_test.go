@@ -115,6 +115,13 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 		for _, w := range cfg.Dispatch.Workers {
 			cfg.Dispatch.Rooms.Workers = append(cfg.Dispatch.Rooms.Workers, w.Name)
 		}
+		// The remote logins the wake tests use: op@x an operator, c@x a
+		// contact that may reach every declared worker. The broker reads a
+		// login's tier from here, never from a request.
+		if cfg.Dispatch.Rooms.Operators == nil && cfg.Dispatch.Rooms.Contacts == nil {
+			cfg.Dispatch.Rooms.Operators = []string{"op@x"}
+			cfg.Dispatch.Rooms.Contacts = map[string][]string{"c@x": slices.Clone(cfg.Dispatch.Rooms.Workers)}
+		}
 	}
 	return cfg
 }

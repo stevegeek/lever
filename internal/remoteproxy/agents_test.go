@@ -67,7 +67,7 @@ func TestBuildAgentsOperator(t *testing.T) {
 		{Name: "w1", Role: "worker", Label: "Via Roma 12", Access: "message", State: "suspended", CanMessage: true, Unread: &three},
 		{Name: "w2", Role: "worker", Access: "message", State: "no-record"},
 	}
-	if !reflect.DeepEqual(got.Agents, want) || got.Console != "/agents" || got.Tier != "operator" || got.Login != "op@x" {
+	if !reflect.DeepEqual(got.Agents, want) || got.Tier != "operator" || got.Login != "op@x" {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -91,7 +91,7 @@ func TestBuildAgentsContact(t *testing.T) {
 		{Name: "w3", Role: "worker", Access: "message", State: "not-fresh"},
 		{Name: "w2", Role: "worker", Access: "see", State: "running"}, // no activity, no count
 	}
-	if !reflect.DeepEqual(got.Agents, want) || got.Console != "" {
+	if !reflect.DeepEqual(got.Agents, want) {
 		t.Fatalf("got %+v", got)
 	}
 	// No session check wired: every contact post would be refused, so not
@@ -159,7 +159,7 @@ func TestAgentsListOperatorOrderAndLinks(t *testing.T) {
 	if strings.Contains(rw.Body.String(), "terminal") {
 		t.Fatalf("an agent has a terminal link: %s", rw.Body)
 	}
-	if !reflect.DeepEqual(got, want) || ans.Console != chatConsolePath || ans.Login != chatOp || ans.Tier != "operator" {
+	if !reflect.DeepEqual(got, want) || ans.Login != chatOp || ans.Tier != "operator" {
 		t.Fatalf("got %v\nwant %v\n%+v", got, want, ans)
 	}
 	if head := chatDo(NewHandler(cfg), chatOp, "HEAD", chatAgentsPath); head.Code != 200 || head.Body.Len() != 0 {

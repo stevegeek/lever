@@ -55,7 +55,6 @@ type agentEntry struct {
 type agentsAnswer struct {
 	Login     string       `json:"login"`
 	Tier      string       `json:"tier"`
-	Console   string       `json:"console,omitempty"` // operator only
 	Agents    []agentEntry `json:"agents"`
 	Files     *filesInfo   `json:"files,omitempty"` // remote.files on
 	Voice     *voiceInfo   `json:"voice,omitempty"` // remote.voice on for this login, transcriber up
@@ -170,11 +169,7 @@ func (v viewer) mayMessage(name string) bool { return slices.Contains(v.message,
 // (nil: unknown, so no agent is messageable and no count is shown).
 func buildAgents(v viewer, manager string, recs map[string]AgentRecord, hubDown bool,
 	labels map[string]string, fresh func(string) error, chats map[string]ChatAgentSummary) agentsAnswer {
-	op := v.tier == config.TierOperator
 	ans := agentsAnswer{Login: v.login, Tier: v.tier, Agents: []agentEntry{}}
-	if op {
-		ans.Console = chatConsolePath
-	}
 	entry := func(name, access string) agentEntry {
 		e := agentEntry{Name: name, Role: "worker", Label: labels[name], Access: access}
 		if name == manager {
@@ -277,7 +272,7 @@ func (g *gate) labels() map[string]string {
 	return g.cfg.Labels()
 }
 
-// agentsAnswerTTL: one list costs a hub records read and a broker summary.
+// agentsAnswerTTL: one list costs a records read and a broker summary.
 const agentsAnswerTTL = 2 * time.Second
 
 type cachedAnswer struct {
@@ -336,7 +331,7 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 	answer := func(body []byte) {
 		g.answerChat(w, line, DecisionAllow, http.StatusOK, func() {
 			w.Header().Set("Content-Type", "application/json")
-			// Like every forwarded /api/ answer: opened as a page, an inert document.
+			// Opened as a page, an inert document.
 			w.Header().Set("Content-Security-Policy", "sandbox")
 		}, body, r)
 	}

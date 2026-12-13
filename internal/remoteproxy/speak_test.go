@@ -152,7 +152,7 @@ func TestSpeakRefusals(t *testing.T) {
 		"cross origin":    {chatOp, speakJSON("boss", "m", "Hi.", ""), []string{"Origin", "https://evil.example"}, nil, http.StatusForbidden, ""},
 		"cross site":      {chatOp, speakJSON("boss", "m", "Hi.", ""), []string{"Sec-Fetch-Site", "cross-site"}, nil, http.StatusForbidden, ""},
 		"tool down":       {chatOp, speakJSON("boss", "m", "Hi.", ""), nil, func(_ *Config, r *speakRec) { r.up.Store(false) }, http.StatusServiceUnavailable, "unavailable"},
-		"form":            {chatOp, speakJSON("boss", "m", "Hi.", ""), []string{"Content-Type", "text/plain"}, nil, http.StatusUnsupportedMediaType, "bad-request"},
+		"form":            {chatOp, speakJSON("boss", "m", "Hi.", ""), []string{"Content-Type", "text/plain"}, nil, http.StatusUnsupportedMediaType, "content-type"},
 		"not json":        {chatOp, []byte("Hi."), nil, nil, http.StatusBadRequest, "bad-request"},
 		"extra field":     {chatOp, []byte(`{"agent":"boss","id":"m","text":"Hi.","ssml":"<x/>"}`), nil, nil, http.StatusBadRequest, "bad-request"},
 		"no id":           {chatOp, speakJSON("boss", "", "Hi.", ""), nil, nil, http.StatusBadRequest, "bad-request"},

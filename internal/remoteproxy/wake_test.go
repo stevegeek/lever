@@ -16,15 +16,13 @@ import (
 type wakeRec struct {
 	mu    sync.Mutex
 	calls []string
-	tiers []string
 	err   error
 	block chan struct{}
 }
 
-func (w *wakeRec) fn(ctx context.Context, login, tier, worker string) error {
+func (w *wakeRec) fn(ctx context.Context, login, worker string) error {
 	w.mu.Lock()
 	w.calls = append(w.calls, login+" "+worker)
-	w.tiers = append(w.tiers, tier)
 	w.mu.Unlock()
 	if w.block != nil {
 		<-w.block
@@ -81,8 +79,8 @@ func TestWakeASuspendedWorker(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got, v)
 		}
 	}
-	if !slices.Equal(wr.got(), []string{"c@x w1"}) || !slices.Equal(wr.tiers, []string{"contact"}) {
-		t.Fatalf("broker calls %v tiers %v", wr.got(), wr.tiers)
+	if !slices.Equal(wr.got(), []string{"c@x w1"}) {
+		t.Fatalf("broker calls %v", wr.got())
 	}
 	all := lines.all()
 	last := all[len(all)-1]

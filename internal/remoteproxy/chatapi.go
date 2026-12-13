@@ -195,7 +195,7 @@ func (g *gate) answerChatJSON(w http.ResponseWriter, r *http.Request, line *Audi
 		if b != nil {
 			w.Header().Set("Content-Type", "application/json")
 		}
-		// Like every forwarded /api/ answer: opened as a page, an inert document.
+		// Opened as a page, an inert document.
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	}, b, r)
 }

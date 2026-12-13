@@ -56,6 +56,9 @@ func newConvPostTo(h http.Handler, path, login, body string, hdr ...string) *htt
 	req.Header.Set("Tailscale-User-Login", login)
 	req.Header.Set("Origin", "https://"+testServeHost)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	for i := 0; i+1 < len(hdr); i += 2 {
 		if hdr[i+1] == "" {
 			req.Header.Del(hdr[i])

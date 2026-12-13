@@ -133,12 +133,18 @@ func (b *Broker) roomKey(id string, keys []string) (string, bool) {
 	return "", false
 }
 
-// roomName is how the envelope and message_verify name a room.
-func roomName(key string) string {
+// roomName is how the envelope, message_verify and the room list name a
+// room: a page room by its name in the book.
+func (b *Broker) roomName(key string) string {
 	switch {
 	case strings.HasPrefix(key, "room:"):
 		return strings.TrimPrefix(key, "room:")
 	case strings.HasPrefix(key, "page:"):
+		if b.book != nil {
+			if name, ok := b.book.name(key); ok {
+				return name
+			}
+		}
 		return "page room " + strings.TrimPrefix(key, "page:")[:8]
 	case strings.HasPrefix(key, "agent:"):
 		return "manager room"
@@ -160,6 +166,7 @@ type refusal struct {
 	note    string
 	next    time.Time
 	handles []string // unknown_mention: the room's handles
+	token   string   // ReasonRoomConfirm: the token that confirms this change
 }
 
 func (r *refusal) Error() string { return r.word + ": " + r.note }
@@ -388,7 +395,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	p := roomPost{msg: m, key: room, sender: sender, tier: tier, mentioned: mentioned, wake: opt.wake, interrupt: opt.interrupt,
 		marker: b.roomMarker(room, sender, tier, contacts),
-		post:   sentledger.Post{MsgID: m.ID, Room: roomName(room), RoomID: m.Room, Contacts: contacts}}
+		post:   sentledger.Post{MsgID: m.ID, Room: b.roomName(room), RoomID: m.Room, Contacts: contacts}}
 	for _, q := range a.To {
 		if h := b.rooms.Handle(q); h != "" {
 			p.post.To = append(p.post.To, h)
@@ -493,7 +500,7 @@ func (b *Broker) roomMarker(room string, sender rooms.Party, tier string, contac
 	case "agent":
 		return "[lever: manager room from " + from + "]"
 	}
-	name := roomName(room)
+	name := b.roomName(room)
 	if contacts {
 		name += " (contacts)"
 	}

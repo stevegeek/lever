@@ -190,6 +190,12 @@ func (b *Broker) OperatorHandler() http.Handler {
 	// routes above, with the login (pageOr).
 	mux.HandleFunc("POST "+PathOperatorWorkerRestart, b.pageOr(PageRestart, b.handleOperatorWorkerRestart))
 	mux.HandleFunc("GET "+PathOperatorAgentsInfo, b.handleOperatorAgentsInfo)
+	// Page rooms (operator_rooms.go): operators only, checked here again.
+	mux.HandleFunc("POST "+PathOperatorRoomsCreate, b.handleOperatorRoomsCreate)
+	mux.HandleFunc("POST "+PathOperatorRoomsAdd, b.handleOperatorRoomsAdd)
+	mux.HandleFunc("POST "+PathOperatorRoomsRemove, b.handleOperatorRoomsRemove)
+	mux.HandleFunc("POST "+PathOperatorRoomsDelete, b.handleOperatorRoomsDelete)
+	mux.HandleFunc("GET "+PathOperatorRoomsCands, b.handleOperatorRoomsCandidates)
 	// Every operator-socket route of stage 4 is registered now; a later
 	// package's answers 501 until it lands (plan 9.2).
 	for _, route := range laterRoutes {

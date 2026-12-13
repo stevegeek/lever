@@ -325,7 +325,7 @@ func (b *Broker) lifecycleLine(agent, verb, login string) {
 	defer cancel()
 	for _, room := range b.rooms.Rooms(rooms.Agent(agent)) {
 		if err := b.postSystem(ctx, room, text); err != nil {
-			b.audit("chat", operatorActor, "error", "system line in "+roomName(room)+": "+err.Error())
+			b.audit("chat", operatorActor, "error", "system line in "+roomKind(room)+": "+err.Error())
 		}
 	}
 }

@@ -532,8 +532,25 @@ type Broker struct {
 	chatID         *identity.Identity
 	chatReady      func() bool
 	contactSession func(agent string) error
-	// joins is the room book's join times (package 14); nil: none.
+	// joins is the room book's join times (bookJoins); nil: none.
 	joins roomJoins
+	// book is the room book (roombook.go); nil: no page rooms. bookWanted:
+	// a book was configured, so a failed open bounds every join at
+	// bookSince, this broker's start.
+	book       *roomBook
+	bookWanted bool
+	bookSince  time.Time
+	// roomsCfg is the config the rooms table was built from.
+	roomsCfg rooms.Config
+	// roomChanges counts each operator's room changes, and pageSpawns its
+	// agents started from the page, over the last hour.
+	roomChanges hourBudget
+	pageSpawns  hourBudget
+	// confirmKey keys the room confirm tokens (needConfirm); drawn at start.
+	confirmKey [32]byte
+	// drawID draws a spawned agent's name (newInstanceID when nil); a test
+	// seam.
+	drawID func() (string, error)
 	// dropped counts the messages acceptMessage refused, by room.
 	dropped dropCounts
 	// chatEvents fans the broker's own chat events out to the streams.
@@ -755,7 +772,13 @@ func New(c Config) *Broker {
 		spawnRate:  newRateWindow(managerSpawnRateLimit), inheritedUnsettled: inherited,
 		queue: newMsgQueue(c.MessageQueue), wakeSem: make(chan struct{}, queueWakesAtOnce),
 	}
+	b.roomsCfg = d.Rooms
+	b.openRoomBook(c.Chat.RoomBookDir)
 	b.rooms = b.newRooms(d.Rooms)
+	if b.bookWanted {
+		b.joins = bookJoins{b}
+	}
+	b.startRoomBook()
 	b.activity = d.Activity
 	if d.EventDir != "" {
 		b.events = newEventLog(d.EventDir)

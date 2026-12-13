@@ -59,7 +59,7 @@ func (b *Broker) agentRoom(p rooms.Party, s string) (string, bool) {
 	for _, k := range keys {
 		switch roomKind(k) {
 		case "room", "page":
-			if roomName(k) != s {
+			if b.roomName(k) != s {
 				continue
 			}
 			if found != "" {
@@ -111,10 +111,10 @@ func (b *Broker) contactFenced(slug string) bool {
 
 // agentRoomName is a room's name as the agent tools show it: a configured
 // or page room's name. A dm or agent room has none: its id names it.
-func agentRoomName(key string) string {
+func (b *Broker) agentRoomName(key string) string {
 	switch roomKind(key) {
 	case "room", "page":
-		return roomName(key)
+		return b.roomName(key)
 	}
 	return ""
 }
@@ -191,7 +191,7 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, k := range keys {
-		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: agentRoomName(k), Kind: roomKind(k),
+		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: b.agentRoomName(k), Kind: roomKind(k),
 			Members: b.agentMembers(k), Contacts: b.rooms.HoldsContact(k), Unread: unread[k]})
 	}
 	b.audit("chat", caller, "allow", "chat_rooms", "count", len(out.Rooms))
@@ -365,7 +365,7 @@ func (b *Broker) handleChatHistory(w http.ResponseWriter, r *http.Request) {
 		before = cursor
 	}
 	// Room facts only once the room was read: a refusal says nothing of it.
-	ans.Room, ans.Name, ans.Contacts = id, agentRoomName(room), b.rooms.HoldsContact(room)
+	ans.Room, ans.Name, ans.Contacts = id, b.agentRoomName(room), b.rooms.HoldsContact(room)
 	if more && cursor != 0 {
 		ans.More, ans.Before = true, cursor
 	}

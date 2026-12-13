@@ -123,7 +123,7 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 	info.ContextTokens, info.TodayTokens = b.usageToday(usageAgent)
 	info.ContextWindow = contextWindow(info.Model)
 	for _, room := range b.rooms.Rooms(rooms.Agent(name)) {
-		info.Rooms = append(info.Rooms, roomName(room))
+		info.Rooms = append(info.Rooms, b.roomName(room))
 	}
 	writeJSON(w, info)
 }

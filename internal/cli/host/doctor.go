@@ -265,6 +265,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkMemoryBudget(app) },
 		func() checkResult { return checkPush(app, state) },
 		func() checkResult { return checkFiles(app, state) },
+		func() checkResult { return checkRoomBook(app, state) },
 		func() checkResult { return checkVoice(app) },
 		func() checkResult { return checkVoiceTool(ctx, app) },
 		func() checkResult { return checkVoiceModel(app) },

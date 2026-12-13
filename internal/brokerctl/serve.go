@@ -144,6 +144,10 @@ func Serve(ctx context.Context, app *config.App, st state.State, version string,
 	chat := startChat(ctx, app, st, env)
 	defer chat.stop()
 	chat.cfg.UsedPath, chat.cfg.SentLedgerDir = cfg.Chat.UsedPath, cfg.Chat.SentLedgerDir
+	// The room book, like the store, lies outside the tree, or there is none.
+	if !StateInsideTree(app, st) {
+		chat.cfg.RoomBookDir = st.RoomBook()
+	}
 	cfg.Chat = chat.cfg
 
 	b := broker.New(cfg)

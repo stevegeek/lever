@@ -40,6 +40,9 @@ type ChatConfig struct {
 	// now (its session is not fresh), or nil. nil: a contact's post reaches
 	// no agent.
 	ContactSession func(agent string) error
+	// RoomBookDir is the room book's directory (roombook.go). "": no book,
+	// as with the state directory inside the tree.
+	RoomBookDir string
 }
 
 // chatRepeatGrace is how long a verified message still verifies for the same

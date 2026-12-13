@@ -154,6 +154,8 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		Push:            push,
 		Files:           remoteFiles(app, st),
 		Voice:           remoteVoiceConfig(app),
+		// The web terminal, through the broker (remote_terminal.go).
+		Terminal: remoteTerminal(app, st),
 	}
 	return remoteproxy.NewHandler(cfg), push, nil
 }

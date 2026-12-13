@@ -198,6 +198,9 @@ func (b *Broker) drainWeb(slug string) {
 		q.inflight[slug] = d
 		q.mu.Unlock()
 		to := rooms.Agent(slug)
+		// While a web session holds the agent's keyboard the post waits
+		// (plan 3.6); the checks below run after it.
+		b.waitKeyboard(slug)
 		if why := b.stillDeliverable(d); why != "" {
 			b.endState(d.p, to, msgstore.StateFailed, why)
 			b.noticeDone(d.notice, slug, why)
@@ -253,4 +256,17 @@ func (b *Broker) stillDeliverable(d webDelivery) string {
 		}
 	}
 	return ""
+}
+
+// waitKeyboard waits while a web terminal session holds slug's keyboard, or
+// until the broker stops. A hold ends after 10 minutes with no key, and
+// after 60 in any case (terminal.go).
+func (b *Broker) waitKeyboard(slug string) {
+	for free := b.keyboardFree(slug); free != nil; free = b.keyboardFree(slug) {
+		select {
+		case <-free:
+		case <-b.background().Done():
+			return
+		}
+	}
 }

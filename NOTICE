@@ -24,3 +24,19 @@ authors, Copyright (c) 2014-2016 SourceLair Private Company, Copyright (c)
 in internal/remoteproxy/chatui/vendor/xterm/, unmodified, with its LICENSE,
 and are embedded in the binary for the web terminal's page; the licence is
 served at /lever/vendor/xterm/LICENSE.
+
+This product includes the Go module github.com/coder/websocket v1.8.16
+(https://github.com/coder/websocket), Copyright (c) 2025 Coder, licensed
+under the ISC License, for the web terminal's WebSocket. Its licence:
+
+  Permission to use, copy, modify, and distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

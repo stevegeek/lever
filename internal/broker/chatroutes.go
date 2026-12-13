@@ -59,7 +59,7 @@ const ReasonNotBuilt = "not-built" // 501
 
 // laterRoutes are the routes of later packages, with their methods.
 var laterRoutes = []string{
-	"GET " + PathOperatorAgentsLive, "POST " + PathOperatorAgentsTerminal, "GET " + PathOperatorAgentsInfo,
+	"GET " + PathOperatorAgentsLive, "GET " + PathOperatorAgentsInfo,
 	"POST " + PathOperatorWorkerRestart, "POST " + PathOperatorRoomsCreate, "POST " + PathOperatorRoomsAdd,
 	"POST " + PathOperatorRoomsRemove, "POST " + PathOperatorRoomsDelete, "GET " + PathOperatorRoomsCands,
 }

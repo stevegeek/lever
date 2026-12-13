@@ -78,6 +78,9 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 
 	select {
 	case <-ctx.Done():
+		// Shutdown leaves hijacked connections open: the terminal's
+		// sockets are closed here (spike S5).
+		defer closeHijacked(cfg.Handler)
 		graceCtx, cancelGrace := context.WithTimeout(context.Background(), shutdownGrace)
 		err := srv.Shutdown(graceCtx)
 		cancelGrace()
@@ -196,4 +199,11 @@ func OpenAudit(path string) (func(AuditLine), io.Closer, error) {
 		}
 	}
 	return write, f, nil
+}
+
+// closeHijacked ends the terminal sockets of a gate.
+func closeHijacked(h http.Handler) {
+	if g, ok := h.(*gate); ok {
+		g.closeHijacked()
+	}
 }

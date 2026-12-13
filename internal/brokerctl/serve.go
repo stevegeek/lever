@@ -429,6 +429,19 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		}
 		return jail.AgentProbe{R: jr}.CapturePane(ctx, id, rows)
 	}
+	// The web terminal, on Lima only: spike S2 passed there. OrbStack has no
+	// terminal until it is run there (plan 4.4, Backends).
+	if app.Backend == config.BackendLima {
+		if runner, ok := jr.(*jail.Runner); ok {
+			probe := jail.AgentProbe{R: jr}
+			d.Terminal = &broker.TerminalExec{
+				Container: pr.LiveContainer,
+				Size:      probe.TermSize,
+				Attach:    runner.Attach,
+				Hangup:    probe.HangupClient,
+			}
+		}
+	}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
 	}

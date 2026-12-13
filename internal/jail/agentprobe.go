@@ -66,7 +66,7 @@ func ProbeErrorClass(err error) string {
 		return "timed out"
 	case errors.Is(err, proc.ErrOutputLimit):
 		return "output over its limit"
-	case errors.Is(err, ErrClaudeShape), errors.Is(err, ErrSessionsShape), errors.Is(err, ErrReadyShape):
+	case errors.Is(err, ErrClaudeShape), errors.Is(err, ErrSessionsShape), errors.Is(err, ErrReadyShape), errors.Is(err, ErrSizeShape), errors.Is(err, ErrNoPID):
 		return "unexpected output"
 	case errors.As(err, &exit):
 		return exit.Error()

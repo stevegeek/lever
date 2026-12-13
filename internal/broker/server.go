@@ -181,6 +181,8 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorChatRead, b.handleOperatorChatRead)
 	mux.HandleFunc("GET "+PathOperatorChatEvents, b.handleOperatorChatEvents)
 	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
+	// The web terminal (terminal.go): the ticket step, and the session upgraded.
+	mux.HandleFunc("POST "+PathOperatorAgentsTerminal, b.handleOperatorAgentsTerminal)
 	// Every operator-socket route of stage 4 is registered now; a later
 	// package's answers 501 until it lands (plan 9.2).
 	for _, route := range laterRoutes {
@@ -263,7 +265,9 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 		numServers++
 		go func() { errc <- operatorSrv.Serve(operatorLn) }()
 	}
+	shutDone := make(chan struct{})
 	go func() {
+		defer close(shutDone)
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -275,6 +279,9 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 		if operatorSrv != nil {
 			_ = operatorSrv.Shutdown(shutCtx)
 		}
+		// Shutdown leaves hijacked connections open: the terminal's
+		// sessions are ended here.
+		b.closeTerminals(5 * time.Second)
 	}()
 	// Wait for every server: returning while one still serves would let the
 	// caller remove the pid file under a live listener.
@@ -285,5 +292,9 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 			cancel()
 		}
 	}
+	// The terminal's sessions are ended before the broker returns: its
+	// caller exits next, which would leave their clients in the guest.
+	cancel()
+	<-shutDone
 	return first
 }

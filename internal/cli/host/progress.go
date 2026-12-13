@@ -132,8 +132,7 @@ const tailTimeout = 10 * time.Second
 
 // stepTail names, per apply step, the log that explains its failure: the host
 // broker and proxy logs, and the guest hub log for hub steps. The manager
-// container's log is the agent's word (jail.AgentProbe.LogTail): matched for
-// fixed phrases, never printed.
+// container's log is the agent's word and is never printed.
 func (w *applyWiring) stepTail(kind apply.StepKind) func() (string, []string) {
 	switch kind {
 	case apply.KindBrokerUp, apply.KindMigrateAgents:
@@ -142,8 +141,7 @@ func (w *applyWiring) stepTail(kind apply.StepKind) func() (string, []string) {
 	case apply.KindRemoteProxy:
 		p := w.state.RemoteLog()
 		return func() (string, []string) { return p, fileTail(p, tailLines) }
-	case apply.KindScionServer, apply.KindRegisterProject, apply.KindAgentTemplate,
-		apply.KindCredential, apply.KindStartManager:
+	case apply.KindScionServer, apply.KindRegisterProject:
 		return func() (string, []string) {
 			return "the hub's log in the jail (~/" + layout.ServerLogRel + ")", w.guestTail(layout.ServerLogRel)
 		}

@@ -151,10 +151,6 @@ type ManagerRequest struct {
 	// ResumeHow names the conversation a resume after a failure continues
 	// ("on its own conversation"); nil leaves it out.
 	ResumeHow func() string
-
-	// HealBudget is a stage 3 seam, read by nothing: the session heal it
-	// bounded is gone. Package 4 drops it from lever stop.
-	HealBudget time.Duration
 }
 
 func (q ManagerRequest) subject() string {

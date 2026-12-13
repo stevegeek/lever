@@ -154,7 +154,7 @@ func contactSession(app *config.App, st state.State, agent string) error {
 	case r.SkillHash == restoredUnknownSkill:
 		return errors.New("its conversation was restored from a backup that does not say which skill it started with")
 	case r.SkillHash == brokerctl.UncheckedSkill:
-		return errors.New("lever started it fresh on its own while its skill differed from its last session's")
+		return errors.New("its session started while its skill could not be read")
 	case r.SkillHash != skills.ContentHash(onDisk):
 		// ContentHash leaves out the release stamp, so a release that renders the same
 		// skill text keeps the session fresh.

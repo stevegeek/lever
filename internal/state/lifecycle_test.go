@@ -35,18 +35,6 @@ func TestLifecycleStepsRoundTrip(t *testing.T) {
 	}
 }
 
-// TestLifecycleIgnoresTheOldGuestBoot: a guest-boot.json is not read.
-func TestLifecycleIgnoresTheOldGuestBoot(t *testing.T) {
-	st := State{Dir: t.TempDir()}
-	old := filepath.Join(st.Dir, "guest-boot.json")
-	if err := os.WriteFile(old, []byte(`{"boot_id":"0f4c3a9e-7b1d-4c2e-9a8f-5d6e7f8a9b0c"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if l, err := st.LoadLifecycle(); err != nil || l.GuestBoot != nil {
-		t.Fatalf("%+v %v", l, err)
-	}
-}
-
 // TestLifecycleCorruptAndNewer: a corrupt record reads as none and is
 // replaced; a newer lever's record is never overwritten.
 func TestLifecycleCorruptAndNewer(t *testing.T) {

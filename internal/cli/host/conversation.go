@@ -13,18 +13,19 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
+	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/progress"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/sessionrec"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-// `lever up --fresh` deletes the manager's record, and scion deletes the home
-// with it, where Claude Code keeps the transcripts. So --fresh backs them up
+// `lever up --fresh` deletes the manager's record and its home, where
+// Claude Code keeps the transcripts. So --fresh backs them up
 // first (package convbackup), and --keep-conversation or `lever conversation
 // restore` puts them back into the new record's home.
 
@@ -49,12 +50,18 @@ func newConvOps(w *applyWiring, app *config.App, st state.State) convOps {
 	return convOps{
 		app:      app,
 		st:       st,
-		guest:    convbackup.Guest{R: w.b.JailRunner(), Workspace: w.b.MountDest(), Agent: app.Name},
+		guest:    managerGuest(w.b, w.pr, app),
 		log:      w.deps.Log,
 		deps:     w.deps,
 		session:  func() sessionBegin { return beginFreshSession(app, st) },
 		bootTask: func() (string, error) { return apply.ManagerTask(app) },
 	}
+}
+
+// managerGuest is the manager's home in the guest, as podmanrt computes it
+// from the name.
+func managerGuest(b backend.Backend, pr *podmanrt.Runtime, app *config.App) convbackup.Guest {
+	return convbackup.Guest{R: b.JailRunner(), Workspace: b.MountDest(), Agent: app.Name, Home: pr.HomeDir(app.Name)}
 }
 
 // ensure runs the manager's lifecycle for a conversation command.
@@ -92,13 +99,6 @@ func (o convOps) clock() time.Time {
 func (o convOps) backup(ctx context.Context, reason string) (m convbackup.Meta, found bool, err error) {
 	return o.backupIf(ctx, reason, false)
 }
-
-// haltedBackupReason marks the backup taken before a halted manager's
-// resume; haltedBackupKeep of those are kept, apart from the store's Keep.
-const (
-	haltedBackupReason = "up (halted)"
-	haltedBackupKeep   = 3
-)
 
 // backupIf with skipEmpty saves and prunes nothing when the transcripts hold no
 // bytes, so an agent that empties its transcripts cannot push the real backups
@@ -141,15 +141,7 @@ func (o convOps) backupIf(ctx context.Context, reason string, skipEmpty bool) (m
 		o.log("conversation: note: %d links or special files in the manager's .claude/projects were not backed up", m.Skipped)
 	}
 	o.log("conversation: backed up manager %q's conversation (%d files, %s) to %s", o.app.Name, m.Files, humanBytes(m.Bytes), store.Path(m.ID))
-	if reason == haltedBackupReason {
-		// The manager can halt itself (exceed its memory) as often as it
-		// likes: its halted backups rotate among themselves only.
-		if removed, perr := store.PruneReason(reason, haltedBackupKeep, m.ID); perr != nil {
-			o.log("conversation: warning: removing old halted backups: %v", perr)
-		} else if len(removed) > 0 {
-			o.log("conversation: removed %d older halted backup(s); lever keeps the last %d of those", len(removed), haltedBackupKeep)
-		}
-	} else if removed, perr := store.Prune(convbackup.Keep, m.ID); perr != nil {
+	if removed, perr := store.Prune(convbackup.Keep, m.ID); perr != nil {
 		o.log("conversation: warning: removing old backups: %v", perr)
 	} else if len(removed) > 0 {
 		o.log("conversation: removed %d older backup(s); lever keeps the last %d", len(removed), convbackup.Keep)
@@ -162,21 +154,11 @@ func (o convOps) backupIf(ctx context.Context, reason string, skipEmpty bool) (m
 // conversation as it ends). *saved is set when there was a conversation to
 // save.
 func (o convOps) backupBeforeDelete(saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
-	return o.backupBeforeDeleteAs(saved, "up --fresh", false)
-}
-
-// backupBeforeNoConversationFresh is BackupManagerConversation for the fresh
-// start of a manager with no conversation: empty transcripts are not saved.
-func (o convOps) backupBeforeNoConversationFresh(saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
-	return o.backupBeforeDeleteAs(saved, "up (no conversation)", true)
-}
-
-func (o convOps) backupBeforeDeleteAs(saved **convbackup.Meta, reason string, skipEmpty bool) func(ctx context.Context, rec *agentrt.Agent) error {
 	return func(ctx context.Context, _ *agentrt.Agent) error {
-		m, found, err := o.backupIf(ctx, reason, skipEmpty)
+		m, found, err := o.backupIf(ctx, "up --fresh", false)
 		if errors.Is(err, convbackup.ErrNoHome) {
-			// scion will delete a home lever could not find: no proof there is nothing to
-			// lose.
+			// The delete removes a home lever could not find: no proof there is
+			// nothing to lose.
 			err = fmt.Errorf("%w for the record it is about to delete, so it cannot tell whether a conversation would be lost", err)
 		}
 		if err != nil {
@@ -189,74 +171,6 @@ func (o convOps) backupBeforeDeleteAs(saved **convbackup.Meta, reason string, sk
 		*saved = &m
 		return nil
 	}
-}
-
-// backupBeforeHaltedResume is BackupHaltedConversation for `lever up`. The
-// hub restarts a halted manager (an OOM kill, a VM reboot, a missing
-// container) in a new claude session, so the conversation it had is saved
-// first, from the home the dead container left, and *saved is set for the
-// restore once the manager is up. Empty transcripts are not saved.
-func (o convOps) backupBeforeHaltedResume(saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) (bool, error) {
-	return func(ctx context.Context, _ *agentrt.Agent) (bool, error) {
-		m, found, err := o.backupIf(ctx, haltedBackupReason, true)
-		if err != nil {
-			return false, err
-		}
-		if !found {
-			o.log("conversation: halted manager %q's home holds no conversation; it starts a new one", o.app.Name)
-			return false, nil
-		}
-		*saved = &m
-		return true, nil
-	}
-}
-
-// haltedRestore wires the backup of a halted manager's conversation into
-// deps, for a command that brings the manager up through apply.Run. after
-// runs once apply.Run returned: on success it restores the backup, if one
-// was taken, into the manager that came back in a new session; on failure it
-// names the backup.
-// rep, when not nil, shows the restore as a step.
-func (o convOps) haltedRestore(deps *apply.Deps, rep *progress.Reporter) (after func(ctx context.Context, runErr error) error) {
-	var halted *convbackup.Meta
-	deps.BackupHaltedConversation = o.backupBeforeHaltedResume(&halted)
-	return func(ctx context.Context, runErr error) error {
-		if halted == nil {
-			return runErr
-		}
-		if runErr != nil {
-			return fmt.Errorf("%w. Manager %q was halted; its previous conversation is backed up as %s: once the manager is up, `lever conversation restore %s` brings it back", runErr, o.app.Name, halted.ID, halted.ID)
-		}
-		var done func(error)
-		if rep != nil {
-			rep.Group("conversation", 0)
-			done = rep.Start("restore halted conversation").Done
-		}
-		err := o.restore(ctx, halted.ID, false)
-		if done != nil {
-			done(err)
-		}
-		if err != nil {
-			return fmt.Errorf("%w. Manager %q was halted and came back in a new session; its previous conversation is backed up as %s: `lever conversation restore %s` tries again", err, o.app.Name, halted.ID, halted.ID)
-		}
-		return nil
-	}
-}
-
-// conversationEmpty is nil only when the guest shows the manager's home holds
-// no transcript (convbackup.TranscriptsNone). Any other answer is why lever
-// does not start the manager fresh on its own.
-func (o convOps) conversationEmpty(ctx context.Context) error {
-	t, err := o.guest.Transcripts(ctx)
-	switch {
-	case err != nil:
-		return err
-	case t == convbackup.TranscriptsNone:
-		return nil
-	case t == convbackup.TranscriptsSome:
-		return errors.New("its .claude/projects holds transcripts, so claude --continue may have looked for another working directory's conversation")
-	}
-	return errors.New("its .claude holds links, special files or another projects directory, which lever does not read")
 }
 
 // restore puts backup id ("" = newest) into the manager's home and resumes it.
@@ -340,7 +254,7 @@ func (o convOps) restore(ctx context.Context, id string, backupFirst bool) (err 
 			case restoredUnknownSkill:
 				o.log("conversation: the backup does not say which lever skill the conversation started with, so contacts cannot post to the manager until it next starts fresh")
 			case brokerctl.UncheckedSkill:
-				o.log("conversation: the conversation comes from a fresh start lever made on its own over a changed skill, so contacts cannot post to the manager until it next starts fresh without --keep-conversation")
+				o.log("conversation: the conversation comes from a session lever could not record on a skill, so contacts cannot post to the manager until it next starts fresh without --keep-conversation")
 			}
 			return nil
 		},
@@ -456,8 +370,15 @@ func newConversationBackupCmd(bf BackendFactory) *cobra.Command {
 			if err := b.ResolveRunUser(cmd.Context()); err != nil {
 				return fmt.Errorf("the jail is not up (%w); the manager's home lives there", err)
 			}
+			_, pr, err := hostRuntime(b, app, st)
+			if err != nil {
+				return err
+			}
+			if pr == nil {
+				return errNotUp
+			}
 			o := convOps{app: app, st: st, log: func(format string, args ...any) { logLine(cmd.ErrOrStderr(), format, args...) },
-				guest: convbackup.Guest{R: b.JailRunner(), Workspace: b.MountDest(), Agent: app.Name}}
+				guest: managerGuest(b, pr, app)}
 			m, found, err := o.backup(cmd.Context(), "manual")
 			if err != nil {
 				return err

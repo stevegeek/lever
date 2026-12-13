@@ -102,11 +102,11 @@ func (r brokerRuntime) StartSpawned(ctx context.Context, o agentrt.StartOpts) er
 	return r.StartKind(ctx, o, podmanrt.KindSpawned)
 }
 
-// managerRecord reports the manager's record for apply.Deps.ManagerRecord:
+// ManagerRecord reports the manager's record for apply.Deps.ManagerRecord:
 // whether one exists and whether its next start is a fresh session. A
 // record of any other kind under the manager's name is an error (fail
 // closed), never a manager.
-func managerRecord(pr *podmanrt.Runtime, name string) func() (exists, nextFresh bool, err error) {
+func ManagerRecord(pr *podmanrt.Runtime, name string) func() (exists, nextFresh bool, err error) {
 	return func() (bool, bool, error) {
 		rec, ok, err := pr.Record(name)
 		if err != nil || !ok {

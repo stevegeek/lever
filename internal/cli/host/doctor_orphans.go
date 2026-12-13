@@ -11,11 +11,11 @@ import (
 )
 
 // checkOrphanRecords warns about the project's agent records (the runtime's:
-// the manager's hub record and every podman record) that are neither the
-// manager nor a declared worker or spawned agent: no lever verb drives them,
+// every agent's record) that are neither the manager nor a declared worker
+// or spawned agent: no lever verb drives them,
 // `lever stop` leaves them running, and a running one counts against
 // broker.max_running_workers. A worker removed from the config leaves one.
-// A hub record of anything but the manager is checkLegacyAgents' row.
+// A hub record is checkHubAgents' row.
 func checkOrphanRecords(ctx context.Context, project, manager string, workers []string, list agentLister) checkResult {
 	const check = "orphan agent records"
 	if list == nil {

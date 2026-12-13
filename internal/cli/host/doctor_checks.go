@@ -783,46 +783,26 @@ func checkAgentRoles(ctx context.Context, project string, rolesSupported func(co
 			"--role baseline (its conversation is LOST), or pin a scion older than scion#1089"}
 }
 
-// agentSessionReader reads an agent's hub token expiry and whether its harness
-// runs, from inside its container. Both are the agent's own word: doctor turns
-// them into a verdict and a time and never prints what the container said.
-type agentSessionReader interface {
-	HubToken(ctx context.Context, ref string) (jail.HubTokenTimes, error)
-	HarnessAlive(ctx context.Context, ref string) (bool, error)
-}
-
-// strandedReader is the optional part of an agentSessionReader that asks
-// podman whether a created container was made in an earlier guest boot
-// (jail.ContainerStrandedCreated).
-type strandedReader interface {
-	StrandedCreated(ctx context.Context, ref string) (bool, error)
-}
-
-// agentLister reads scion's agent records: phase and container status, which
-// the hub's record (hubapi.Agent) lacks.
+// agentLister reads the agent records: phase and container status.
 type agentLister func(ctx context.Context, project string) ([]agentrt.Agent, error)
 
+// exitReader reports the exit code of an agent's container when podman
+// lists it exited (podmanrt.Runtime.LastExit).
+type exitReader func(ctx context.Context, agent string) (code int, exited bool, err error)
+
 // checkManagerLive reports whether the manager is actually up: a record, a
-// running phase, a live container, and a harness still turning. It is the one
-// row that says the agent works, not just the plumbing.
+// running phase (the record and podman agree), and a harness still turning.
+// It is the one row that says the agent works, not just the plumbing.
 //
-// Activity is what scion's Claude Code hooks report (scion.Activity*), with
-// its age. Crashed and offline fail. Stalled passes: the hub's stall sweeper
-// marks an idle manager the same way as a stuck one, so the row names both
-// readings (the guest DNS row fails on the common cause). A list error is "not
-// checked", never a pass.
+// Activity is the agent's own report (its hooks and report_status), with
+// its age. Crashed and offline fail. Stalled passes: an idle manager reads
+// the same way as a stuck one, so the row names both readings. A list error
+// is "not checked", never a pass.
 //
-// The session reader (nil = not probed) exposes two faults behind a live
-// container. An expired hub token fails the row whatever the activity:
-// sciontool's refresh timer stands still while the host sleeps and an expired
-// token cannot refresh itself. A stopped phase over a running container is
-// told apart by whether claude still runs (another claude firing the shared
-// SessionEnd hook leaves it running).
-//
-// A forced resume that died because claude --continue found no conversation
-// is named as such: logTail (nil = not read) is matched for a fixed phrase only
-// (apply.NoConversationInLog) and never printed.
-func checkManagerLive(ctx context.Context, project, name string, list agentLister, session agentSessionReader, logTail containerLogReader, now time.Time) checkResult {
+// A container that exited is named with its exit code and the fixed hint
+// for it (apply.ExitHint); lastExit nil reads none. The code is the
+// agent's to forge, so it only picks one of the fixed hints.
+func checkManagerLive(ctx context.Context, project, name string, list agentLister, lastExit exitReader, now time.Time) checkResult {
 	const check = "manager agent"
 	if list == nil {
 		return checkResult{check, true, "not checked", ""}
@@ -836,19 +816,10 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 		return checkResult{check, false, fmt.Sprintf("no record for manager %q — nothing is running this instance", name),
 			"run `lever up`"}
 	}
-	ref := jail.ContainerName(hubProjectKey(project), name)
-	if a.Phase == "running" && agentrt.ContainerLive(a.ContainerStatus) {
-		if session != nil {
-			if tok, err := session.HubToken(ctx, ref); err == nil && tok.Expired() {
-				return checkResult{check, false,
-					fmt.Sprintf("%q is running (container %s; %s), but its hub token expired at %s (%s ago by the guest clock): every reply, status update and heartbeat it sends fails with 401 — the agent's token refresh timer stands still while the host sleeps, and an expired token cannot refresh itself",
-						name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now), tok.Expiry.Format(time.RFC3339), tok.Now.Sub(tok.Expiry).Truncate(time.Second)),
-					hubTokenFix(name, project)}
-			}
-		}
+	if a.Phase == agentrt.PhaseRunning {
 		if a.Activity == agentrt.ActivityStalled {
-			// The stall sweeper also marks a manager idle at its prompt as stalled, the
-			// normal state of an instance nobody talked to, so it cannot fail the row. The
+			// An idle manager at its prompt reads stalled too, the normal state
+			// of an instance nobody talked to, so it cannot fail the row. The
 			// detail says how to tell a stuck turn apart.
 			return checkResult{check, true,
 				fmt.Sprintf("%q is running (container %s; %s) — idle at its prompt, or a turn that never finished: `lever attach` shows which (a stuck LLM call ends in `Request timed out`; then check the `guest DNS` and credential rows)",
@@ -862,8 +833,7 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 		if agentrt.ActivityTurnFailed(a.Activity) {
 			// The harness is alive at its prompt, but its last turn ended on a
 			// model, API or auth error, and every turn fails the same way until
-			// the cause is fixed. The stall sweeper leaves it alone, so this row
-			// is where it shows.
+			// the cause is fixed.
 			return checkResult{check, false,
 				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a model, API or auth error — it answers nothing until that is fixed", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
 				"`lever attach` shows the error; check the credential row, and on lima the `guest DNS` row; the next message to the manager retries the turn"}
@@ -875,164 +845,34 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 		}
 		return checkResult{check, true, fmt.Sprintf("%q is running (container %s; %s)", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 	}
-	if a.Phase == "running" && a.ContainerStatus == "" {
-		// The container column comes from the runtime broker's heartbeat; a blank is
-		// "cannot tell", never a death or a pass.
-		return checkResult{check, true, fmt.Sprintf("%q is running; not checked further (no container status reported yet)", name), ""}
+	detail := fmt.Sprintf("manager %q is not live: phase %s", name, agentrt.BoundedQuote(a.Phase))
+	if a.ContainerStatus != "" {
+		detail += ", container " + agentrt.BoundedQuote(a.ContainerStatus)
 	}
-	if a.Phase == agentrt.PhaseStopped && agentrt.ContainerLive(a.ContainerStatus) && session != nil {
-		alive, err := session.HarnessAlive(ctx, ref)
-		switch {
-		case err == nil && alive:
-			return checkResult{check, false,
-				fmt.Sprintf("manager %q's session ended in the hub (phase stopped), but claude still runs in its container (%s) — another claude process in the container (such as `claude mcp list` through podman exec) fired the shared SessionEnd hook; the hub refuses `lever attach`, and a resume would start a new session (no --continue)",
-					name, agentrt.ContainerLabel(a.ContainerStatus)),
-				"run `lever apply`: it has the agent report its session running again, and the conversation continues (`lever stop` does the same before it suspends)"}
-		case err == nil:
-			return checkResult{check, false,
-				fmt.Sprintf("manager %q's claude has exited (phase stopped; container %s)", name, agentrt.ContainerLabel(a.ContainerStatus)),
-				stoppedResumeFix}
-		}
-	}
-	if strings.EqualFold(a.ContainerStatus, "created") &&
-		(a.Phase == agentrt.PhaseStopped || a.Phase == agentrt.PhaseSuspended || a.Phase == agentrt.PhaseError || a.Phase == agentrt.PhaseHalted) {
-		return checkResult{check, false,
-			fmt.Sprintf("manager %q is not live: phase %s over a container podman lists as created (a start the VM's power-off interrupted leaves one) — the hub counts a created container as running, so a stop claim it holds on the manager is released only once that container is removed, and every resume is refused with `start_in_progress: A stop is in progress`",
-				name, agentrt.BoundedQuote(a.Phase)),
-			"run `lever up`: when the hub refuses the resume that way, lever removes the stopped container (its writable layer, files outside the agent home and the tree, is lost as on any scion resume), waits for the hub to release the claim and resumes (the conversation is in the agent home and is kept). " + apply.StopClaimManualFix(ref)}
-	}
-	if a.Phase == agentrt.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
-		if sr, ok := session.(strandedReader); ok {
-			if stranded, err := sr.StrandedCreated(ctx, ref); err == nil && stranded {
-				return checkResult{check, false,
-					fmt.Sprintf("manager %q is not live: the hub says running, but podman created its container in an earlier guest boot and never started it (the guest stopped between podman's create and its start), and nothing will start it now", name),
-					"run `lever up`: it removes that container (its writable layer, files outside the agent home and the tree, is lost as on any scion resume) and resumes the manager. When the hub still holds the start the guest interrupted, lever stops the record first to cancel it, and the manager comes back in a new claude session: the old conversation stays in the agent home (`lever attach`, then /resume)"}
+	var fix string
+	switch a.Phase {
+	case agentrt.PhaseSuspended:
+		fix = "run `lever up` to resume it on its conversation"
+	case agentrt.PhaseStopped:
+		fix = stoppedResumeFix
+	case agentrt.PhaseError:
+		fix = "run `lever up`: it resumes the manager on its conversation (`lever up --fresh` discards it, after a backup)"
+		if lastExit != nil {
+			if code, exited, err := lastExit(ctx, name); err == nil && exited {
+				detail += fmt.Sprintf(" — its container exited with code %d", code)
+				if hint := apply.ExitHint(code); hint != "" {
+					detail += ": " + hint
+				}
 			}
 		}
-	}
-	fix := "run `lever up` to resume it"
-	if a.Phase == agentrt.PhaseStopped {
-		fix = stoppedResumeFix
-	}
-	if a.Phase == agentrt.PhaseHalted {
-		fix = haltedResumeFix
-	}
-	if a.Phase == "error" {
-		fix = "run `lever up` (an error-phase record is resumed with --force; if that fails the record and its conversation are kept, and `lever up --fresh` is the way to discard them) — its container log in the guest holds the harness's last output"
-	}
-	detail := fmt.Sprintf("manager %q is not live: phase %s, container %s", name, agentrt.BoundedQuote(a.Phase), agentrt.BoundedQuote(a.ContainerStatus))
-	// Only an error-phase record: `lever up` resumes it with --force and
-	// --continue. A stopped record resumes in a new session anyway.
-	if a.Phase == agentrt.PhaseError && logTail != nil {
-		if tail, err := logTail(ctx, ref); (err == nil || tail != "") && apply.NoConversationInLog(tail) {
-			return checkResult{check, false, detail + " — its claude found no conversation to continue, so the manager was most likely never used", noConversationFix}
-		}
+	default:
+		fix = "run `lever doctor` again in a minute; if it stays so, `lever up`"
 	}
 	return checkResult{check, false, detail, fix}
 }
 
-// containerLogReader reads the tail of an agent container's log: the agent's
-// word, matched for fixed phrases and never printed.
-type containerLogReader func(ctx context.Context, ref string) (string, error)
-
-// noConversationFix is the fix for a manager whose claude found no
-// conversation to continue.
-const noConversationFix = "run `lever up`: it starts the manager fresh on its own once it has checked from the guest that the agent home holds no transcript. " +
-	"`lever up --fresh` starts it fresh in any case, and loses nothing: it backs up any transcript first"
-
-// stoppedResumeFix: scion's hub resumes a stopped record with a fresh harness
-// session (only a suspended one gets --continue).
-// haltedResumeFix is the fix for a halted record: the platform ended the run
-// (an OOM kill, a VM reboot, a container that went missing), and scion
-// resumes it like a stopped one; lever up backs the conversation up first and
-// restores it once the manager is up.
-const haltedResumeFix = "run `lever up` — the platform ended the manager's run (an OOM kill, a VM reboot or a container that went missing; scion's phase halted). scion resumes it in a new claude session (no --continue), so lever up backs its conversation up first and restores it once the manager is up"
-
-const stoppedResumeFix = "run `lever up` — scion resumes a stopped record in a new claude session (no --continue); the old conversation stays in the agent home: `lever attach`, then `/resume`"
-
-func hubTokenFix(name, project string) string {
-	return "run `lever apply` — it runs `scion reset-auth` for each running agent whose hub token expired (no restart; the conversation is kept). By hand, in the guest: `scion reset-auth " + name + " -g " + project + "` with the controller PAT"
-}
-
-// checkAgentHubTokens fails on an expired hub token of the manager or any live
-// configured worker: everything that agent sends fails with 401 while its other
-// rows stay green. A token past its refresh point (2 h before expiry) warns:
-// sciontool's refresh timer counts the guest's monotonic clock, which stands
-// still while the host sleeps. An unreadable token is "not checked".
-//
-// Only a running or stopped agent fails, the phases `lever apply` heals; under
-// other phases the needed resume issues a new token. A running manager's
-// expired token is already the manager row's failure, so here it only warns.
-func checkAgentHubTokens(ctx context.Context, project, manager string, agents []string, list agentLister, session agentSessionReader) checkResult {
-	const check = "agent hub tokens"
-	if list == nil || session == nil {
-		return checkResult{check, true, "not checked", ""}
-	}
-	recs, err := list(ctx, project)
-	if err != nil {
-		return checkResult{check, true, "not checked (could not list agents): " + firstLine(err.Error()), ""}
-	}
-	var good, overdue, expired, otherPhase, unread []string
-	managerExpired := false
-	var fixFor string
-	for _, name := range agents {
-		a := agentrt.FindAgent(recs, name)
-		if a == nil || !agentrt.ContainerLive(a.ContainerStatus) {
-			continue
-		}
-		tok, err := session.HubToken(ctx, jail.ContainerName(hubProjectKey(project), name))
-		switch {
-		case err != nil:
-			unread = append(unread, name+" ("+jail.ProbeErrorClass(err)+")")
-		case tok.Expired() && name == manager && a.Phase == agentrt.PhaseRunning:
-			managerExpired = true
-		case tok.Expired() && (a.Phase == agentrt.PhaseRunning || a.Phase == agentrt.PhaseStopped):
-			expired = append(expired, fmt.Sprintf("%s (expired %s ago)", name, tok.Now.Sub(tok.Expiry).Truncate(time.Second)))
-			if fixFor == "" {
-				fixFor = name
-			}
-		case tok.Expired():
-			otherPhase = append(otherPhase, fmt.Sprintf("%s (expired, phase %s)", name, agentrt.BoundedQuote(agentrt.PhaseLabel(a.Phase))))
-		case tok.RefreshOverdue():
-			overdue = append(overdue, fmt.Sprintf("%s (refresh due %s ago, expires in %s)", name,
-				tok.Now.Sub(tok.Expiry.Add(-jail.AgentTokenRefreshMargin)).Truncate(time.Second), tok.Expiry.Sub(tok.Now).Truncate(time.Second)))
-		default:
-			good = append(good, fmt.Sprintf("%s (valid %s)", name, tok.Expiry.Sub(tok.Now).Truncate(time.Minute)))
-		}
-	}
-	notChecked := ""
-	if len(unread) > 0 {
-		notChecked = "; not checked (token unreadable): " + strings.Join(unread, ", ")
-	}
-	var warns, fixes []string
-	if managerExpired {
-		warns = append(warns, manager+"'s token expired (the manager agent row reports it)")
-		fixes = append(fixes, hubTokenFix(manager, project))
-	}
-	if len(otherPhase) > 0 {
-		warns = append(warns, "expired under a phase `lever apply` does not heal: "+strings.Join(otherPhase, ", "))
-		fixes = append(fixes, "bring the agent back to running (`lever up` for the manager, a resume for a worker): the resume issues it a new token")
-	}
-	if len(overdue) > 0 {
-		warns = append(warns, "refresh overdue: "+strings.Join(overdue, ", ")+" — sciontool's refresh timer stands still while the host sleeps; it may still fire in time")
-		fixes = append(fixes, "if the token expires first, `lever apply` resets it (`scion reset-auth`, no restart)")
-	}
-	switch {
-	case len(expired) > 0:
-		detail := "expired: " + strings.Join(expired, ", ") + " — every reply, status update and heartbeat from these agents fails with 401, and an expired token cannot refresh itself"
-		if len(warns) > 0 {
-			detail += "; also " + strings.Join(warns, "; ")
-		}
-		return checkResult{check, false, detail + notChecked, hubTokenFix(fixFor, project)}
-	case len(warns) > 0:
-		return warnResult(check, strings.Join(warns, "; ")+notChecked, strings.Join(fixes, "; "))
-	case len(good) == 0 && len(unread) == 0:
-		return checkResult{check, true, "no running agent", ""}
-	case len(good) == 0:
-		return checkResult{check, true, strings.TrimPrefix(notChecked, "; "), ""}
-	}
-	return checkResult{check, true, strings.Join(good, ", ") + notChecked, ""}
-}
+// stoppedResumeFix: a stopped record's next start is a new claude session.
+const stoppedResumeFix = "run `lever up` — a stopped manager starts in a new claude session; the old conversation stays in the agent home: `lever attach`, then `/resume`"
 
 // guestDNSProbeName is the name every subscription-mode agent must resolve on
 // its first turn.
@@ -1129,12 +969,12 @@ func activityAge(a *agentrt.Agent, now time.Time) string {
 	return fmt.Sprintf("activity %s, %s ago", activity, now.Sub(a.LastActivityEvent).Truncate(time.Second))
 }
 
-// checkManagerImage compares the image the manager record was created with
-// against manager.image, under the name agents run it as (imageref.Agent). A
-// record keeps its image for life, so after an edit the version row (which
-// inspects the configured image) reads green while the manager runs something
-// else. Podman may qualify the ref (docker.io/, localhost/), so refs are
-// compared normalised.
+// checkManagerImage compares the image in the manager's record against
+// manager.image, under the name agents run it as (imageref.Agent). lever up
+// and apply write the config into the record only at the next start, so
+// after an edit the version row (which inspects the configured image) reads
+// green while a running manager still runs the old one. Podman may qualify
+// the ref (docker.io/, localhost/), so refs are compared normalised.
 //
 // A record on an unqualified name, or with no image, fails, for the manager
 // and for a worker, which lever and the broker refuse to keep or resume:
@@ -1167,16 +1007,16 @@ func checkManagerImage(ctx context.Context, project, name, configured string, li
 	if len(bare) > 0 {
 		bareDetail = fmt.Sprintf("%s created on an unqualified image name or none, which scion rewrites to the hub's image registry at every start; an agent can point that registry at its own between applies, so lever refuses to start these records", strings.Join(bare, ", "))
 	}
-	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager with `lever up --fresh --keep-conversation`, a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
+	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager takes manager.image at its next start (`lever stop && lever up`), a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
 	a := agentrt.FindAgent(agents, name)
 	switch {
 	case a != nil && a.Image != "" && !jail.SameImageRef(a.Image, want) && !jail.SameImageRef(a.Image, configured):
-		detail := fmt.Sprintf("manager %q was created on %s but manager.image is now %s — a resume keeps the record's image", name, a.Image, want)
+		detail := fmt.Sprintf("manager %q's record runs %s but manager.image is now %s", name, a.Image, want)
 		if bareDetail != "" {
 			detail += "; " + bareDetail
 		}
 		return checkResult{check, false, detail,
-			"run `lever up --fresh --keep-conversation` to recreate the manager on the configured image and keep its conversation (plain `--fresh` starts a new one; both back the old one up first)"}
+			"run `lever stop && lever up`: the manager takes the configured image at its next start, on its conversation"}
 	case bareDetail != "":
 		return checkResult{check, false, bareDetail, bareFix}
 	case a == nil:
@@ -1338,8 +1178,8 @@ type mountInspector func(ctx context.Context, ref string) ([]jail.Mount, error)
 // of its manager.read_only plan (apply.ManagerTreeMountGaps): each entry
 // read-only in place; each pin (an entry's ancestors, every worker dir and its
 // ancestors) a mount point, which cannot be renamed away; each from the same
-// directory of the in-jail tree. scion keeps a record's volumes for life, so
-// only a fresh create adds a new entry's mount.
+// directory of the in-jail tree. The record takes the plan at each start, so
+// a new entry is mounted from the manager's next start.
 //
 // The inspect is not enough: when the host replaces a protected directory
 // after the create, podman still lists the read-only mount while container
@@ -1349,13 +1189,7 @@ type mountInspector func(ctx context.Context, ref string) ([]jail.Mount, error)
 // container, which the agent controls). A check that cannot run, or a stopped
 // container, warns, never passes. A first process in a namespace made inside
 // the container fails the row.
-//
-// The row also reports stale mounts (apply.ManagerStaleTreeMounts): one the
-// config dropped, or whose host directory is gone, which fails because the
-// next resume cannot recreate the container. That half runs even with
-// read_only unset, and with no container it reads the hub record's volumes
-// (record; nil skips it).
-func checkManagerReadOnly(ctx context.Context, project, tree, name string, want []config.TreeMount, list agentLister, inspect mountInspector, record recordVolumeReader, live liveMountChecker) checkResult {
+func checkManagerReadOnly(ctx context.Context, project, name string, want []config.TreeMount, list agentLister, inspect mountInspector, live liveMountChecker) checkResult {
 	const check = "manager read-only paths"
 	notChecked := func(detail string) checkResult {
 		if len(want) == 0 {
@@ -1378,39 +1212,17 @@ func checkManagerReadOnly(ctx context.Context, project, tree, name string, want 
 	if ref == "" {
 		ref = jail.ContainerName(hubProjectKey(project), name)
 	}
+	if len(want) == 0 {
+		return checkResult{check, true, "none configured", ""}
+	}
 	mounts, err := inspect(ctx, ref)
 	if err != nil {
-		if record != nil {
-			if vols, rerr := record(ctx, hubProjectKey(project), name); rerr == nil {
-				if stale := apply.ManagerStaleTreeMounts(project, tree, want, vols); !stale.Empty() {
-					r := staleTreeMountsResult(check, name, stale)
-					r.detail += " (read from the hub record: no manager container to inspect)"
-					return r
-				}
-			}
-		}
 		if errors.Is(err, jail.ErrNoContainer) {
 			return notChecked("not checked (no manager container)")
 		}
 		return notChecked("not checked (could not inspect the manager container): " + firstLine(err.Error()))
 	}
-	stale := apply.ManagerStaleTreeMounts(project, tree, want, mounts)
-	if len(want) == 0 {
-		if !stale.Empty() {
-			return staleTreeMountsResult(check, name, stale)
-		}
-		return checkResult{check, true, "none configured", ""}
-	}
-	r := managerReadOnlyGaps(ctx, check, project, name, ref, a.ContainerStatus, want, mounts, live)
-	if stale.Empty() {
-		return r
-	}
-	sr := staleTreeMountsResult(check, name, stale)
-	if r.fix == "" {
-		return sr
-	}
-	// Both: the row fails if either does, and names both, with both fixes.
-	return checkResult{check, r.ok && sr.ok, r.detail + "; also " + stale.String(), r.fix + "; and " + sr.fix}
+	return managerReadOnlyGaps(ctx, check, project, name, ref, a.ContainerStatus, want, mounts, live)
 }
 
 // managerReadOnlyGaps is checkManagerReadOnly's half for the current plan.
@@ -1449,16 +1261,6 @@ func managerReadOnlyGaps(ctx context.Context, check, project, name, ref, contain
 		}
 	}
 	return checkResult{check, true, fmt.Sprintf("%d path(s) read-only in %q, %d pin(s) mounted (checked live from the guest: each a mount point over the host's directory)", entries, name, pins), ""}
-}
-
-// staleTreeMountsResult: a gone directory fails (the next resume fails), a
-// dropped mount warns.
-func staleTreeMountsResult(check, name string, stale apply.StaleTreeMounts) checkResult {
-	detail := fmt.Sprintf("manager %q: %s", name, stale)
-	if len(stale.Gone) > 0 {
-		return checkResult{check, false, detail, stale.Fix()}
-	}
-	return warnResult(check, detail, stale.Fix())
 }
 
 // checkWorkerTreeBootstraps finds a bootstrap.json under a worker's own tree.
@@ -2056,7 +1858,7 @@ func checkClaudeVersion(imageRef, tarPath string, p doctorProbes) checkResult {
 	if v == "" {
 		return checkResult{name, true, "no claude_code_version label on " + source + " (pre-label image; rebuild to record it)", ""}
 	}
-	return checkResult{name, true, "baked " + v + " in " + source + " (a manager keeps the image it was created on until recreated: `lever up --fresh`; the manager image row compares the two)", ""}
+	return checkResult{name, true, "baked " + v + " in " + source + " (a running manager keeps its image until its next start: `lever stop && lever up`; the manager image row compares the two)", ""}
 }
 
 // checkLeverVersion compares the in-jail code baked into the manager image with
@@ -2072,7 +1874,7 @@ func checkClaudeVersion(imageRef, tarPath string, p doctorProbes) checkResult {
 func checkLeverVersion(imageRef, tarPath, host, hostFull string, hostABI int, p doctorProbes) checkResult {
 	const name = "agent lever version"
 	const rebuildFix = "rebuild the agent image from this lever's source (`make lever-image LEVER_IMAGE_FORCE=1`, then any instance image built FROM it), " +
-		"then `lever apply`; a running manager keeps its image until `lever up --fresh --keep-conversation`"
+		"then `lever apply`; a running manager keeps its image until its next start (`lever stop && lever up`)"
 	source := imageRef
 	var v, abi string
 	var err error

@@ -3,6 +3,7 @@ package host
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,26 +22,25 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/guest"
 	"github.com/stevegeek/lever/internal/backend/registry"
 	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/conduit"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/httpjson"
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/progress"
 	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/retry"
 	"github.com/stevegeek/lever/internal/scion"
-	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 	"github.com/stevegeek/lever/internal/wire"
@@ -617,8 +617,7 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			afterRun := newConvOps(w, app, stateFor(path)).haltedRestore(&w.deps, run.rep)
-			if err := afterRun(ctx, apply.Run(ctx, app, w.deps, apply.PlanOpts{})); err != nil {
+			if err := apply.Run(ctx, app, w.deps, apply.PlanOpts{}); err != nil {
 				return err
 			}
 			recordConverge(app, stateFor(path), "apply", w.log)
@@ -660,6 +659,9 @@ type brokerController struct {
 	// admin's timeout bounds every /epoch and /bootstrap call, so a wedged broker
 	// cannot hang an apply step whose ctx has no deadline.
 	admin *http.Client
+	// stage stages a re-armed ticket (Deps.StageManagerTicket); nil stages
+	// into the tree (the broker-only plan).
+	stage func(ctx context.Context, m apply.BootstrapMaterial) error
 }
 
 const brokerAdminTimeout = 5 * time.Second
@@ -782,12 +784,12 @@ func (bc *brokerController) Mint(ctx context.Context) (apply.BootstrapMaterial, 
 	}, nil
 }
 
-// Rearm backs Deps.RearmBootstrap: a freshly created scion agent has no home
-// to reuse and always re-enrols, which a spent latch would refuse. It restarts
-// the broker to re-arm the single-use latch (the CA and signing keys are on
-// disk, so existing certs and tokens keep working), waits for health, mints,
-// and stages the result into app.Tree/.lever/bootstrap.json. Staging happens
-// here because only this controller has app.Tree in scope.
+// Rearm backs Deps.RearmBootstrap: a start with no fresh ticket would find
+// the single-use latch spent. It restarts the broker to re-arm the latch
+// (the CA and signing keys are on disk, so existing certs and tokens keep
+// working), waits for health, mints, and stages the result as
+// Deps.StageManagerTicket does (bc.stage); with none (the broker-only plan)
+// into app.Tree/.lever/bootstrap.json.
 func (bc *brokerController) Rearm(ctx context.Context) error {
 	if err := brokerctl.StopBroker(bc.state); err != nil {
 		return fmt.Errorf("stopping the broker to re-arm its bootstrap latch: %w", err)
@@ -802,31 +804,27 @@ func (bc *brokerController) Rearm(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("minting bootstrap material from the re-armed broker: %w", err)
 	}
-	if err := apply.StageBootstrapMaterial(bc.app.Tree, m); err != nil {
+	stage := bc.stage
+	if stage == nil {
+		stage = func(_ context.Context, m apply.BootstrapMaterial) error {
+			return apply.StageBootstrapMaterial(bc.app.Tree, m)
+		}
+	}
+	if err := stage(ctx, m); err != nil {
 		return fmt.Errorf("staging re-armed bootstrap material: %w", err)
 	}
 	return nil
 }
 
-// leverMayClaimTemplate reports whether lever may point default_template at
-// its overlay. Only scion's stock "default" is lever's to take, and an empty
-// value (unset, so scion falls back to "default"). Anything else is already
-// lever's or the operator's deliberate choice, which lever must not override.
-func leverMayClaimTemplate(current string) bool {
-	switch strings.TrimSpace(current) {
-	case "default", "":
-		return true
-	default:
-		return false
-	}
-}
-
 // applyWiring is what buildApplyDeps resolved for one apply. Its methods are
 // the Deps closures that need more than a one-line forward.
 type applyWiring struct {
-	deps  apply.Deps
-	b     backend.Backend
-	sc    *scion.Client
+	deps apply.Deps
+	b    backend.Backend
+	sc   *scion.Client
+	// pr is the one podman runtime, the manager's included; nil for a
+	// broker-only plan.
+	pr    *podmanrt.Runtime
 	app   *config.App
 	jr    proc.Runner
 	state state.State
@@ -867,6 +865,9 @@ type applyOpts struct {
 	// Deps.ManagerLock is apply.HeldManagerLock. Otherwise it is nil and
 	// apply.EnsureManager refuses.
 	Locked bool
+	// BrokerOnly: the VM acceptance gate's plan, which starts no manager, so
+	// no runtime is built and the ticket goes into the tree.
+	BrokerOnly bool
 	// SelfExe is the executable re-exec'd as `broker serve` / `remote serve`;
 	// empty means os.Args[0]. Tests must set it: under `go test` os.Args[0] is the
 	// test binary, and the Setsid child outlives the run with nothing to reap it.
@@ -877,6 +878,13 @@ type applyOpts struct {
 // first so the run user and uid are known before the jail runner and scion
 // client are built; that is why the plan has no jail-up step.
 func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf BackendFactory, opts applyOpts) (*applyWiring, error) {
+	// The manager's record would be manager-writable inside the tree: refuse
+	// before the jail is touched.
+	if !opts.BrokerOnly {
+		if err := refuseStateInTree(app, stateFor(configPath)); err != nil {
+			return nil, err
+		}
+	}
 	b, err := bringUpBackend(ctx, app, bf, stateFor(configPath), (&applyWiring{cmd: opts.Cmd, rep: opts.Rep}).log)
 	if err != nil {
 		return nil, err
@@ -936,7 +944,33 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 	if opts.Locked {
 		w.deps.ManagerLock = apply.HeldManagerLock
 	}
+	if !opts.BrokerOnly {
+		// initHubAuth made the instance id, so the runtime is never nil here.
+		pr, err := brokerctl.HostRuntime(app, st, jr, b.RunUID(), w.instanceID)
+		if err != nil {
+			return nil, err
+		}
+		if pr == nil {
+			return nil, errors.New("internal error: no agent runtime after the instance id was made")
+		}
+		w.wireManager(pr)
+		bc.stage = w.deps.StageManagerTicket
+	}
 	return w, nil
+}
+
+// refuseStateInTree refuses a command that would run the manager while the
+// state directory is inside the tree: the manager mounts the tree
+// read-write and could rewrite its own record there.
+func refuseStateInTree(app *config.App, st state.State) error {
+	inside, err := brokerctl.StateInsideTreeErr(app, st)
+	if err != nil {
+		return fmt.Errorf("%w (%v)", brokerctl.ErrStateInTree, err)
+	}
+	if inside {
+		return brokerctl.ErrStateInTree
+	}
+	return nil
 }
 
 // initHubAuth loads (or creates) the host's assertion key and reads the guest
@@ -1101,17 +1135,15 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		},
 
 		StripProjectSharedDirs: w.stripProjectSharedDirs,
-		SetUserSecret:          w.setUserSecret,
 		EnsureAgentRoleCeiling: w.ensureAgentRoleCeiling,
 		RepairScionHubEndpoint: w.repairScionHubEndpoint,
-		VerifyAgentRole:        w.verifyAgentRole,
 
 		StartBroker:          bc.Start,
 		BrokerHealthy:        bc.Healthy,
 		MintManagerBootstrap: bc.Mint,
 
-		// The runtime broker registers asynchronously after the Hub API, so a first
-		// create/resume would race it. Fail-soft: it never fails bring-up.
+		// The scion-server step's wait for the hub's runtime broker. Fail-soft:
+		// it never fails bring-up.
 		WaitBrokerReady: w.waitBrokerReady,
 		BrokerOnline:    w.brokerOnline,
 
@@ -1136,14 +1168,9 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		BeginSession: func(agent string) func() error {
 			return brokerctl.BeginSession(w.app, st, cli.VersionString(), agent)
 		},
-		// BeginUnattendedSession records a fresh start lever makes on its own, only
-		// over an unchanged skill.
-		BeginUnattendedSession: func(agent string) (apply.UnattendedSession, error) {
-			return brokerctl.BeginUnattendedSession(w.app, st, cli.VersionString(), agent)
-		},
-		// InspectContainerMounts lets apply warn when a kept or resumed manager lacks
-		// the manager.read_only mounts (create-time only), and refuse a resume whose
-		// record mounts a directory that is gone.
+		// InspectContainerMounts and CheckLiveMounts let apply warn when a manager
+		// it kept running lacks the manager.read_only mounts the config asks for
+		// now; a start checks its own mounts in podmanrt.
 		InspectContainerMounts: func(ctx context.Context, ref string) ([]jail.Mount, error) {
 			return jail.ContainerMounts(ctx, b.JailRunner(), ref)
 		},
@@ -1154,36 +1181,73 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 			return jail.ContainerHasCharDevice(ctx, b.JailRunner(), ref, path)
 		},
 		ReadClaudeSettings: jail.AgentProbe{R: b.JailRunner()}.ClaudeSettings,
-		BackgroundSessions: jail.AgentProbe{R: b.JailRunner()}.BackgroundSessions,
-		HarnessLogTail:     jail.AgentProbe{R: b.JailRunner()}.LogTail,
-		RecordVolumes:      w.recordVolumes,
 		AgentSession:       jail.AgentProbe{R: b.JailRunner()},
-		// ContainerRunning asks podman itself, not the hub's heartbeat.
+		// ContainerRunning asks podman itself.
 		ContainerRunning: func(ctx context.Context, ref string) (bool, error) {
 			return jail.ContainerRunning(ctx, b.JailRunner(), ref)
 		},
-		// ContainerStartedBeforeBoot is the guest-restart recovery's evidence when no
-		// boot id was kept.
-		ContainerStartedBeforeBoot: func(ctx context.Context, ref string) (bool, error) {
-			return jail.ContainerStartedBeforeBoot(ctx, b.JailRunner(), ref)
-		},
-		// ContainerCreatedBeforeBoot tells a created container a guest kill
-		// stranded from a start under way.
-		ContainerCreatedBeforeBoot: func(ctx context.Context, ref string) (bool, error) {
-			return jail.ContainerCreatedBeforeBoot(ctx, b.JailRunner(), ref)
-		},
-		// StaleContainer lets a manager resume clear a hub stop claim that only
-		// removing the manager's stopped container releases.
-		StaleContainer: jail.ContainerJanitor{R: b.JailRunner()},
-		AgentRevoked:   agentRevoked(w.app, st),
-		// GuestBoot lets start-manager and up recover a manager record a hard VM kill
-		// left "running".
-		GuestBoot: brokerctl.GuestBootFor(w.app, st, b.JailRunner()),
 
 		EnsureScionTelemetry: w.ensureScionTelemetry,
-		EnsureAgentTemplate:  w.ensureAgentTemplate,
 		Log:                  w.log,
 		StepTail:             w.stepTail,
+	}
+}
+
+// wireManager wires the manager's lifecycle on the one podman runtime pr:
+// its verbs, its record, the ticket staged in its start directory in the
+// guest, and its one-time move off scion. Only lever up and apply build it,
+// with the config in hand, so only they write the record's shape.
+func (w *applyWiring) wireManager(pr *podmanrt.Runtime) {
+	name, jr, project := w.app.Name, w.jr, w.b.MountDest()
+	w.pr = pr
+	w.deps.ManagerVerbs = pr
+	w.deps.ManagerRecord = brokerctl.ManagerRecord(pr, name)
+	w.deps.StageManagerTicket = managerTicketStager(jr, name)
+	w.deps.ManagerMigration = &apply.ManagerMigration{
+		Legacy: w.sc,
+		Backup: func(ctx context.Context) (string, error) {
+			// No Home: the Guest finds scion's home of the manager.
+			o := convOps{app: w.app, st: w.state, log: w.log,
+				guest: convbackup.Guest{R: jr, Workspace: project, Agent: name}}
+			m, found, err := o.backup(ctx, migrationBackupReason)
+			if errors.Is(err, convbackup.ErrNoHome) || (err == nil && !found) {
+				// No home at scion's path (an earlier run moved it) or no
+				// conversation in it: nothing to back up.
+				return "", nil
+			}
+			return m.ID, err
+		},
+		MoveHome: func(ctx context.Context) (bool, error) {
+			res, err := jail.AdoptScionHome(ctx, jr, project, name, pr.HomeDir(name))
+			return res == jail.HomeCreatedEmpty, err
+		},
+		Adopt: pr.AdoptManager,
+		Adopted: func() (bool, error) {
+			_, ok, err := pr.Record(name)
+			return ok, err
+		},
+		Down: func(ctx context.Context) (bool, error) {
+			up, err := jail.ContainerRunning(ctx, jr, jail.ContainerName(hubProjectKey(project), name))
+			return !up, err
+		},
+		ClearTicket: func() error { return apply.ClearTreeTicket(w.app.Tree) },
+	}
+}
+
+// migrationBackupReason names the manager's backup taken before its move
+// off scion.
+const migrationBackupReason = "scion-migration"
+
+// managerTicketStager stages the manager's enrolment ticket in its start
+// directory in the guest (mounted read-only into its container only),
+// never in the tree.
+func managerTicketStager(jr proc.Runner, name string) func(ctx context.Context, m apply.BootstrapMaterial) error {
+	return func(ctx context.Context, m apply.BootstrapMaterial) error {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return fmt.Errorf("encoding the enrolment ticket: %w", err)
+		}
+		return jail.StageWorkerTicket(ctx, jr, name, raw)
 	}
 }
 
@@ -1258,81 +1322,12 @@ func (w *applyWiring) migrateProjectMarker(ctx context.Context, jp string) error
 	}, w.log)
 }
 
-func (w *applyWiring) recordVolumes(ctx context.Context, projectName, agentName string) ([]jail.Mount, error) {
-	return hubRecordVolumes(ctx, w.hub(), projectName, agentName)
-}
-
-// hubRecordVolumes is agentName's record volumes from the hub's agent listing,
-// as read-only jail mounts, for when the manager has no container to inspect.
-func hubRecordVolumes(ctx context.Context, hc *hubapi.Client, projectName, agentName string) ([]jail.Mount, error) {
-	agents, err := hc.Agents(ctx, projectName, scion.DefaultHubEndpoint)
-	if err != nil {
-		return nil, err
-	}
-	return recordMounts(agents, agentName)
-}
-
-func recordMounts(agents []hubapi.Agent, agentName string) ([]jail.Mount, error) {
-	for _, a := range agents {
-		if a.Slug != agentName {
-			continue
-		}
-		out := make([]jail.Mount, 0, len(a.Volumes))
-		for _, v := range a.Volumes {
-			out = append(out, jail.Mount{Source: v.Source, Destination: v.Target, RW: !v.ReadOnly})
-		}
-		return out, nil
-	}
-	return nil, fmt.Errorf("no hub record for agent %q", agentName)
-}
-
 // hub is the Hub REST client, run in the jail with the controller PAT: the hub
 // binds the jail's loopback and the Lima template suppresses guest-to-host
 // forwards, so a host-side call could not reach it. The PAT is read per call so
 // a re-mint is picked up.
 func (w *applyWiring) hub() *hubapi.Client {
 	return &hubapi.Client{T: hubJailTransport(w.jr, w.state)}
-}
-
-// setUserSecret sets a user-scope secret of the controller. It goes through
-// the hub's REST route as the controller (setUserSecretAsController), which
-// keeps the value off every command line: the scion CLI takes it only as an
-// argument, and from scion e8160a10 on the hub refuses it to the controller
-// PAT anyway (8ee1dbd2f wants an interactive login, which a hub assertion
-// is). Only a hub without that route (404, an older scion) or an instance
-// with no recorded controller falls back to the CLI.
-func (w *applyWiring) setUserSecret(ctx context.Context, key, value string) error {
-	rec, found, err := w.state.LoadHubIdentity()
-	if err != nil {
-		return fmt.Errorf("setting %s: reading the hub identity record: %w", key, err)
-	}
-	if !found || rec.ControllerID == "" {
-		return w.sc.SecretSet(ctx, key, value)
-	}
-	err = setUserSecretAsController(ctx, w.assertHub(w.signer.Controller), rec.ControllerID, key, value)
-	var ae *hubapi.APIError
-	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-		return w.sc.SecretSet(ctx, key, value)
-	}
-	return err
-}
-
-// setUserSecretAsController writes the secret only after the controller's
-// assertion resolves to the recorded controller: the hub resolves an
-// assertion by email, and on a migrated hub another user could hold the
-// controller's address, which would then receive the credential.
-func setUserSecretAsController(ctx context.Context, hc *hubapi.Client, controllerID, key, value string) error {
-	me, err := hc.Me(ctx)
-	if err != nil {
-		return fmt.Errorf("setting %s as the controller: asserting the controller: %w", key, err)
-	}
-	if me.ID != controllerID {
-		return fmt.Errorf("setting %s as the controller: the controller's assertion resolves to hub user %s, not the controller %s; nothing was written", key, me.ID, controllerID)
-	}
-	if err := hc.SetUserSecret(ctx, key, value); err != nil {
-		return fmt.Errorf("setting %s as the controller: %w", key, err)
-	}
-	return nil
 }
 
 // stripProjectSharedDirs removes scion's default cross-agent `scratchpad` mount
@@ -1366,22 +1361,6 @@ func ensureAgentRoleCeiling(ctx context.Context, rolesSupported func(context.Con
 // the real hub when the registration names another port.
 func (w *applyWiring) repairScionHubEndpoint(ctx context.Context, wp string) error {
 	return w.b.RepairScionHubEndpoint(ctx, wp, scion.DefaultHubEndpoint)
-}
-
-// verifyAgentRole refuses to keep an agent whose hub record predates scion's
-// roles: that agent holds full hub authority (see apply.Deps.VerifyAgentRole).
-// It fails closed on any question it cannot answer.
-func (w *applyWiring) verifyAgentRole(ctx context.Context, projectName, agentName string) error {
-	return roleCheckErr(agentName, hubapi.VerifyAgentRole(ctx, w.sc.RolesSupported, w.hub(), projectName, agentName))
-}
-
-// roleCheckErr gives an agent list page over the reply cap the same recovery
-// as scion's oversized list: the role check reads every record in the project.
-func roleCheckErr(agentName string, err error) error {
-	if tooLarge(err) {
-		return fmt.Errorf("checking %q's stored role: %w", agentName, agentrt.ErrAgentListTooLarge)
-	}
-	return err
 }
 
 // ensureHubAuth installs the assertion public key and the hub's auth block
@@ -1477,58 +1456,6 @@ func (w *applyWiring) ensureScionTelemetry(ctx context.Context) (bool, error) {
 	return w.b.EnsureScionTelemetry(ctx, w.app.EffectiveScionTelemetry() == config.ScionTelemetryOff)
 }
 
-// projectConfig reads and writes scion settings at project scope.
-type projectConfig interface {
-	ConfigGetProject(ctx context.Context, projectDir, key string) (string, error)
-	ConfigSetProject(ctx context.Context, projectDir, key, value string) error
-}
-
-// ensureWorkspacePath records the tree as the project's workspace_path in the
-// project's settings outside the tree. scion resolves a worker's relative
-// --workspace against it, and without it against the project-configs
-// directory, where no worker dir exists; `scion init` no longer writes it.
-func ensureWorkspacePath(ctx context.Context, sc projectConfig, projectDir string) error {
-	cur, err := sc.ConfigGetProject(ctx, projectDir, layout.WorkspacePathKey)
-	if err != nil {
-		return fmt.Errorf("read %s: %w", layout.WorkspacePathKey, err)
-	}
-	if cur == projectDir {
-		return nil
-	}
-	if err := sc.ConfigSetProject(ctx, projectDir, layout.WorkspacePathKey, projectDir); err != nil {
-		return fmt.Errorf("set %s: %w", layout.WorkspacePathKey, err)
-	}
-	return nil
-}
-
-// ensureAgentTemplate puts lever's overlay template in front of scion's stock
-// `default` (see guest.EnsureLeverTemplate).
-//
-// The file is written before the setting: a default_template naming a missing
-// template would fail every provision, while an unselected template is inert.
-// The setting is read first so an operator's own template is kept, and so a
-// re-apply stays quiet (`config set` cannot report a change).
-func (w *applyWiring) ensureAgentTemplate(ctx context.Context, projectDir string) (bool, error) {
-	if err := ensureWorkspacePath(ctx, w.sc, projectDir); err != nil {
-		return false, err
-	}
-	wrote, err := w.b.EnsureLeverTemplate(ctx)
-	if err != nil {
-		return false, err
-	}
-	cur, err := w.sc.ConfigGetProject(ctx, projectDir, "default_template")
-	if err != nil {
-		return false, fmt.Errorf("read default_template: %w", err)
-	}
-	if !leverMayClaimTemplate(cur) {
-		return wrote, nil
-	}
-	if err := w.sc.ConfigSetProject(ctx, projectDir, "default_template", guest.LeverTemplateName); err != nil {
-		return false, fmt.Errorf("set default_template: %w", err)
-	}
-	return true, nil
-}
-
 // log prints user-facing lines on the command's stderr, or os.Stderr when cmd
 // is nil.
 func (w *applyWiring) log(format string, args ...any) {
@@ -1541,21 +1468,4 @@ func (w *applyWiring) log(format string, args ...any) {
 		return
 	}
 	logLine(os.Stderr, format, args...)
-}
-
-// agentRevoked reads the broker's revocation list at each call, since a `lever
-// revoke` may land between two heals. The list holds cert CNs. A list that
-// cannot be read answers revoked.
-func agentRevoked(app *config.App, st state.State) func(agent string) bool {
-	return func(agent string) bool {
-		rs, err := brokerctl.LoadRevocation(st)
-		if err != nil {
-			return true
-		}
-		cn := agent
-		if agent == app.Name {
-			cn = app.ManagerCN()
-		}
-		return slices.Contains(rs.Revoked, cn)
-	}
 }

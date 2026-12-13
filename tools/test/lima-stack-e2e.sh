@@ -1180,8 +1180,9 @@ check "doctor: remote access" row_ok "remote access"
 check "doctor: hub authentication" row_ok "hub authentication"
 check "doctor: hub identities" row_ok "hub identities"
 check "doctor: remote web role (bound before any sign-in)" row_ok "remote web role"
-check "doctor: the hub holds only the manager" row_ok "agents moved off scion"
-checkx "doctor: no hub-token row names the worker" '! doctor_row "agent hub tokens" | grep -q worker'
+check "doctor: the hub holds no agent" row_ok "the hub holds no agent"
+checkx "doctor: no agent hub tokens row" '[ -z "$(doctor_row "agent hub tokens")" ]'
+check "doctor: the manager row reads the record" row_ok "manager agent"
 check "doctor: message store" row_ok "message store"
 checkx "doctor has no verified chat row (gone with the hub chat reader)" '[ -z "$(doctor_row "verified chat")" ]'
 check "doctor: no failed row" no_failed_row
@@ -1636,9 +1637,10 @@ say "teardown"
 if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$VM"; then bad "VM $VM still present after destroy"; else ok "VM torn down"; fi
 
 say "legacy migration: the first lever up moves the agents off scion"
-# A second instance, brought up by the last lever that ran workers on scion,
-# with a worker holding a marker transcript and suspended; then lever up with
-# this lever, killed once during migrate-agents, and once more to finish.
+# A second instance, brought up by the last lever that ran the manager and
+# workers on scion, with a worker holding a marker transcript and suspended
+# and the manager running with one; then lever up with this lever, killed
+# once during migrate-agents, and once more to finish.
 if [ -z "${LEGACY_LEVER:-}" ]; then
 	echo "$(ts)   SKIP: legacy migration (set LEGACY_LEVER to the last lever that ran workers on scion)"
 else
@@ -1690,6 +1692,11 @@ EOF
 	LTR="/home/scion/.claude/projects/-workspace/$LSID.jsonl"
 	LLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$LSID" "$LMARK")
 	NEWH='~/.lever/agents/lever/worker/home'
+	NEWMH="~/.lever/agents/lever/$LGNAME/home"
+	MMARK="stack-e2e-legacy-mgr-$$"
+	MSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+	MTR="/home/scion/.claude/projects/-workspace/$MSID.jsonl"
+	MLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$MSID" "$MMARK")
 	(cd "$LG" && "$LEGACY_LEVER" init >/dev/null 2>&1)
 	lgup "$WORK/lg-up0.log" "$LEGACY_LEVER"; rc=$?
 	tail -3 "$WORK/lg-up0.log" | mask_secrets | sed 's/^/      | /'
@@ -1702,6 +1709,13 @@ EOF
 	echo "      | scion's home of the worker: ${OLD:-(none)}"
 	checkx "scion's home holds the marker transcript" '[ -n "$OLD" ] && LGG grep -q "$LMARK" "$OLD/.claude/projects/-workspace/$LSID.jsonl"'
 	checkx "and the worker's hub token directory" 'LGG test -d "$OLD/.scion"'
+	# The manager runs on scion, with a marker transcript in its home.
+	checkx "the legacy lever runs the manager on scion" 'LP ps --format "{{.Names}}" | grep -qx "lever--$LGNAME"'
+	LP exec --user scion "lever--$LGNAME" sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$MTR" "$MLINE"
+	OLDM=$(LGG sh -c "ls -d ~/.scion/project-configs/*/.scion/agents/$LGNAME/home 2>/dev/null" | head -1)
+	echo "      | scion's home of the manager: ${OLDM:-(none)}"
+	checkx "scion's home of the manager holds the marker transcript" '[ -n "$OLDM" ] && LGG grep -q "$MMARK" "$OLDM/.claude/projects/-workspace/$MSID.jsonl"'
+	checkx "and the manager's hub token directory" 'LGG test -d "$OLDM/.scion"'
 
 	# Killed once during migrate-agents: the next up must finish the move.
 	# lever itself, not a wrapper: with timeout or a subshell between, the
@@ -1731,6 +1745,13 @@ EOF
 		lgcase="before the home moved"
 	fi
 	echo "      | the kill landed $lgcase"
+	if python3 -c 'import json,sys; f=json.load(open(sys.argv[1])); sys.exit(0 if any(a.get("kind") == "manager" for a in f.get("agents") or []) else 1)' "$LG/.lever-state/runtime/agents.json" 2>/dev/null; then
+		echo "      | for the manager: after its record was written"
+	elif LGG sh -c "test -d $NEWMH" 2>/dev/null; then
+		echo "      | for the manager: after its home moved, before the record"
+	else
+		echo "      | for the manager: before its home moved"
+	fi
 	lgup "$WORK/lg-up2.log" "$LEVER"; rc=$?
 	tail -4 "$WORK/lg-up2.log" | mask_secrets | sed 's/^/      | /'
 	checkx "lever up with this lever finishes the move ($rc)" '[ "$rc" = 0 ]'
@@ -1743,9 +1764,32 @@ EOF
 		'python3 -c "import json,sys; f=json.load(open(sys.argv[1])); a={r[\"name\"]: r for r in f[\"agents\"]}; w=a[\"worker\"]; sys.exit(0 if f[\"migration\"] == \"done\" and w[\"desired\"] == \"suspended\" and w[\"next_start\"] == \"continue\" else 1)" "$LG/.lever-state/runtime/agents.json"'
 	checkx "a conversation backup of the worker is on the host" '[ -n "$(ls -A "$LG/.lever-state/agent-conversations/worker" 2>/dev/null)" ]'
 	lg_doctor=$(cd "$LG" && timeout 900 "$LEVER" doctor 2>&1)
-	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) agents moved off scion" | head -1)
+	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) the hub holds no agent" | head -1)
 	echo "      | ${r:-(no row)}" | cut -c1-300
-	checkx "doctor: the hub holds only the manager" '[[ "$r" == ✓* ]]'
+	checkx "doctor: the hub holds no agent, the manager's included" '[[ "$r" == ✓* ]]'
+	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) manager agent" | head -1)
+	echo "      | ${r:-(no row)}" | cut -c1-300
+	checkx "doctor: the manager row reads the record (running)" '[[ "$r" == ✓* ]]'
+	checkx "doctor: no agent hub tokens row" '! printf "%s\n" "$lg_doctor" | grep -q "agent hub tokens"'
+	# The manager: moved, recorded, and resumed on its conversation by the
+	# same up's start-manager.
+	checkx "an up log names the manager as moved, with a backup id" 'cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -q "moved manager \"$LGNAME\" off scion (conversation backed up as "'
+	checkx "the manager's home is at the new path with the marker" 'LGG sh -c "grep -q $MMARK $NEWMH/.claude/projects/-workspace/$MSID.jsonl"'
+	checkx "scion's old path of the manager is gone" '! LGG test -e "$OLDM"'
+	checkx "the manager's moved home holds no .scion (its hub token)" '! LGG sh -c "test -e $NEWMH/.scion"'
+	checkx "the runtime file holds the manager's record: kind manager, workspace ." \
+		'python3 -c "import json,sys; f=json.load(open(sys.argv[1])); m=[r for r in f[\"agents\"] if r[\"name\"] == sys.argv[2]]; sys.exit(0 if len(m) == 1 and m[0][\"kind\"] == \"manager\" and m[0][\"workspace\"] == \".\" else 1)" "$LG/.lever-state/runtime/agents.json" "$LGNAME"'
+	checkx "a conversation backup of the manager is on the host" '[ -n "$(ls -A "$LG/.lever-state/conversations" 2>/dev/null)" ]'
+	checkx "the tree holds no enrolment ticket" '! test -e "$LG/workspace/.lever/bootstrap.json"'
+	checkx "the manager runs on podman" 'LP ps --format "{{.Names}} {{.Labels}}" | grep "^lever--$LGNAME " | grep -q "lever.agent:$LGNAME"'
+	checkx "PID 1 in the manager is lever-agent" '[ "$(LP exec "lever--$LGNAME" cat /proc/1/comm)" = lever-agent ]'
+	checkx "the manager continues its session (claude --continue)" 'LP exec "lever--$LGNAME" sh -c "cat /proc/[0-9]*/cmdline 2>/dev/null | tr \"\\000\" \" \"" | grep -q -- "--continue"'
+	checkx "the manager's marker transcript is still there" 'LP exec --user scion "lever--$LGNAME" grep -q "$MMARK" "$MTR"'
+	checkx "the manager's home has no .scion" '! LP exec --user scion "lever--$LGNAME" test -e /home/scion/.scion'
+	mpenv=$(LP exec "lever--$LGNAME" sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
+	checkx "PID 1's environment in the manager has no SCION_ name (names only)" 'printf "%s\n" "$mpenv" | grep -qx HOME && ! printf "%s\n" "$mpenv" | grep -q "^SCION_"'
+	checkx "the manager's first start removed scion's hooks from settings.json" '! LP exec --user scion "lever--$LGNAME" grep -q sciontool /home/scion/.claude/settings.json'
+	checkx "and scion's skills" '! LP exec --user scion "lever--$LGNAME" test -e /home/scion/.claude/skills/scion-messaging'
 	lgsince=$(LGG date +%s)
 	(cd "$LG" && timeout 900 "$LEVER" worker resume worker > "$WORK/lg-resume.log" 2>&1); rc=$?
 	tail -2 "$WORK/lg-resume.log" | sed 's/^/      | /'

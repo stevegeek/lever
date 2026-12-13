@@ -9,7 +9,7 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
-- **Jail ABI 26.** The in-jail code moved to Lever's own agent runtime package (no change in
+- **Jail ABI 25.** The in-jail code moved to Lever's own agent runtime package (no change in
   behaviour; the first step of removing scion). Rebuild the agent image (`lever apply` says so).
 - **Stage 1 of removing scion: rooms, and web chat on Lever's message store.** What to change:
   - **`broker.messaging.worker_to_worker` becomes a `rooms:` entry.** A config that still sets

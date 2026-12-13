@@ -26,9 +26,11 @@ import { ROOM_ID, errorText, oneLine, roomPath } from './chatcore.js';
 const REQUEST_MS = 60000; // as chat.js: longer than the proxy's wait for the broker
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/; // a room, agent or template name
 const TOKEN = /^[\w.:-]{1,512}$/;
-const CONFIRM_MAX = 2000; // the broker's question, shown whole up to this
-const TASK_MAX = 96 << 10; // bytes; the broker checks it again
-const LABEL_MAX = 80;
+const CONFIRM_MAX = 20000; // the broker's question, shown whole up to this (64 members' names fit)
+// The proxy takes a JSON body of at most 64 KiB, so the whole start
+// request, its task as JSON escapes it, must fit; the broker checks again.
+const BODY_MAX = 64 << 10;
+const LABEL_MAX = 60; // the broker's cap, in characters
 const TIERS = new Set(['operator', 'contact']);
 
 // What each refusal word means, by route family. A word not listed falls
@@ -60,6 +62,7 @@ export const SPAWN_WORDS = {
   'template-busy': 'the template already has as many agents running as it allows',
   'memory-busy': 'not enough memory is free: stop or suspend an agent first',
   'task-too-long': 'the task is too long',
+  'too-long': 'the task is too long',
   'rate-limited': 'at most 10 agents an hour may be started from the page: try again later',
   unavailable: 'agents cannot be started now',
 };
@@ -238,7 +241,10 @@ function dialog(title, opener) {
   form.addEventListener('submit', (ev) => ev.preventDefault());
   d.addEventListener('close', () => {
     d.remove();
-    if (opener && typeof opener.focus === 'function') opener.focus();
+    // The opener may be gone (the room was deleted, or left): then the
+    // first control under the room list.
+    const back = opener && opener.isConnected !== false ? opener : listBox && listBox.children[0];
+    if (back && typeof back.focus === 'function') back.focus();
   });
   document.body.append(d);
   const close = () => d.close();
@@ -252,6 +258,8 @@ function dialog(title, opener) {
     row,
     close,
     busy: false,
+    held: new Set(),
+    extra: () => [],
     error: (text) => shown(error, text),
     // confirm shows the broker's question; Confirm sends req again with its
     // token, through send. Anything else the operator does drops it.
@@ -270,7 +278,7 @@ function dialog(title, opener) {
       pending = null;
       ask.hidden = true;
       askText.textContent = '';
-      for (const b of row.children) b.disabled = view.busy;
+      for (const b of row.children) b.disabled = view.busy || view.held.has(b);
     },
   };
   askYes.addEventListener('click', () => {
@@ -291,9 +299,11 @@ function dialog(title, opener) {
   return view;
 }
 
+// setBusy turns the dialog's buttons off while a request runs, and back
+// on after, except those held off (a Start with no template to start).
 function setBusy(v, on) {
   v.busy = on;
-  for (const b of v.row.children) b.disabled = on;
+  for (const b of [...v.row.children, ...v.extra()]) b.disabled = on || v.held.has(b);
 }
 
 // change runs one room change: path and body, the token when the operator
@@ -439,7 +449,13 @@ async function members(opener) {
   v.row.append(button('Close', '', v.close), delBtn);
   let cands = null;
   const removeBtns = [];
+  v.extra = () => [addBtn, sureYes, sureNo, delBtn, ...removeBtns];
+  const parties = new WeakMap(); // a Remove button's member
   const render = () => {
+    // What the operator chose, and where the focus was, survive a redraw.
+    const picked = pick.value;
+    const focused = removeBtns.find((b) => document.activeElement === b);
+    const focusKey = focused ? parties.get(focused) : '';
     removeBtns.length = 0;
     ul.replaceChildren(...list.map((m) => {
       const li = make('li', '');
@@ -450,6 +466,7 @@ async function members(opener) {
         const b = button(isMe(m) ? 'Leave' : 'Remove', '', () => void remove(party, text));
         b.setAttribute('aria-label', isMe(m) ? `Leave # ${r.name}` : `Remove ${text} from # ${r.name}`);
         b.disabled = v.busy;
+        parties.set(b, m.kind === 'agent' ? `agent:${m.name}` : `person:${m.login}`);
         removeBtns.push(b);
         li.append(b);
       }
@@ -462,6 +479,10 @@ async function members(opener) {
       for (const p of cands.people) if (!inRoom({ kind: 'user', ...p })) opts.push(option(`person:${p.login}`, `${personName(p)}${contactMark(p)}${p.handle && p.handle !== p.login ? ` · ${p.login}` : ''}`));
     }
     pick.replaceChildren(...opts);
+    if (opts.some((o) => o.value === picked)) pick.value = picked;
+    const refocus = focusKey && removeBtns.find((b) => parties.get(b) === focusKey);
+    if (refocus) refocus.focus();
+    else if (focused) pick.focus();
     addRow.hidden = !opts.length;
     shown(none, cands && !opts.length ? 'Everyone who may be added is in this room.' : '');
   };
@@ -558,6 +579,7 @@ async function startAgent(opener) {
   }
   const startBtn = button('Start', 'primary', () => void submit());
   startBtn.disabled = true;
+  v.held.add(startBtn); // until the templates are read
   const cancelBtn = button('Cancel', '', () => v.close());
   v.row.append(startBtn, cancelBtn);
   v.d.showModal();
@@ -571,8 +593,10 @@ async function startAgent(opener) {
   const syncMemory = () => {
     const t = templates.find((x) => x.name === tpl.value);
     const sizes = t ? t.sizes : [];
-    mem.replaceChildren(...sizes.map((m) => option(m.name, m.bytes ? `${m.name} (${bytesText(m.bytes)})` : m.name)));
-    if (t && t.def) mem.value = t.def;
+    // No default named: the broker picks, unless the operator does.
+    const first = sizes.length && !(t && t.def) ? [option('', 'Default')] : [];
+    mem.replaceChildren(...first, ...sizes.map((m) => option(m.name, m.bytes ? `${m.name} (${bytesText(m.bytes)})` : m.name)));
+    mem.value = t && t.def ? t.def : '';
     memField.hidden = !sizes.length;
   };
   tpl.addEventListener('change', syncMemory);
@@ -584,14 +608,14 @@ async function startAgent(opener) {
       return;
     }
     const text = task.value;
-    if (new TextEncoder().encode(text).length > TASK_MAX) {
-      v.error(`Not started: ${SPAWN_WORDS['task-too-long']} (at most 96 KiB).`);
-      return;
-    }
     const body = { template: t.name };
     if (text.trim()) body.task = text;
     if (label.value.trim()) body.label = label.value.trim();
     if (t.sizes.length && mem.value) body.memory = mem.value;
+    if (new TextEncoder().encode(JSON.stringify(body)).length > BODY_MAX) {
+      v.error(`Not started: ${SPAWN_WORDS['task-too-long']} (at most about 60 KiB).`);
+      return;
+    }
     setBusy(v, true);
     v.error('');
     const res = await post('/lever/api/agents', body);
@@ -626,7 +650,9 @@ async function startAgent(opener) {
     return;
   }
   templates = list;
+  v.held.delete(startBtn);
   if (!list.length) {
+    v.held.add(startBtn);
     v.error('No template may be started from: lever.yaml declares none.');
     return;
   }
@@ -638,6 +664,7 @@ async function startAgent(opener) {
   const first = list.find((t) => !(t.max > 0 && t.instances >= t.max));
   if (first) tpl.value = first.name;
   syncMemory();
+  if (!first) v.held.add(startBtn);
   startBtn.disabled = !first;
   if (!first) v.error('Every template already has as many agents as it allows.');
 }

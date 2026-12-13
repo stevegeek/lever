@@ -1833,7 +1833,10 @@ const OPEN_RETRY_MS = 1000;
 async function openListed(want) {
   const room = want && typeof want.room === 'string' ? want.room : '';
   const agent = want && typeof want.agent === 'string' ? want.agent : '';
+  const was = current;
   for (let i = 0; i < OPEN_TRIES; i++) {
+    // The person opened another room meanwhile: that one stays.
+    if (current !== was) return;
     const l = await readList();
     if (!l.error) applyLists(l);
     if (room && roomById(room)) {
@@ -1847,6 +1850,7 @@ async function openListed(want) {
     if (!room && !agent) return;
     await new Promise((done) => setTimeout(done, OPEN_RETRY_MS));
   }
+  if (current === was) showListNote(agent ? `${agent} is not listed yet: open it from the list when it is.` : 'The new room is not listed yet: open it from the list when it is.');
 }
 document.addEventListener('lever:open', (ev) => void openListed(ev && ev.detail));
 

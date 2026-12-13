@@ -353,6 +353,33 @@ test('remove takes no token; delete asks first and sends no body', async () => {
   }
 });
 
+test('a template with sizes but no default lets the broker pick', async () => {
+  const env = await start(hub({ templates: () => ({ status: 200, body: { templates: [{ name: 'bench', max_instances: 2, instances: 0, memory_sizes: [{ name: 'small', bytes: 1 << 20 }] }] } }) }));
+  await click(btn(env.els.listslot, '+ Start an agent'));
+  const d = dialogOf(env);
+  const [, mem] = inputs(d, 'select');
+  assert.deepEqual(mem.children.map((o) => [o.value, textOf(o)]), [['', 'Default'], ['small', 'small (1 MiB)']]);
+  assert.equal(mem.value, '');
+  await click(btn(d, 'Start'));
+  assert.deepEqual(posts(env, '/lever/api/agents')[0].body, { template: 'bench' });
+});
+
+test('a redraw keeps what the operator picked', async () => {
+  const h = hub();
+  const env = await start(h, PAGE);
+  await click(btn(env.els.roomslot, 'Add to room'));
+  const d = dialogOf(env);
+  const [pick] = inputs(d, 'select');
+  pick.value = 'person:op2@x';
+  // boss leaves elsewhere: the list is drawn again, and boss is offered first.
+  h.s.rooms = [two('boss', TWO), core, pageRoom({ members: [ME, ALICE] })];
+  await env.poll();
+  assert.equal(pick.children[0].value, 'agent:boss');
+  assert.equal(pick.value, 'person:op2@x');
+  await click(btn(d, 'Add'));
+  assert.deepEqual(posts(env, '/members')[0].body, { person: 'op2@x' });
+});
+
 test('the members dialog follows its room and closes when the room goes', async () => {
   const h = hub();
   const env = await start(h, PAGE);
@@ -411,10 +438,17 @@ test('a start that is refused, or too long, says so and starts nothing', async (
   const env = await start(hub());
   await click(btn(env.els.listslot, '+ Start an agent'));
   const d = dialogOf(env);
-  inputs(d, 'textarea')[0].value = 'é'.repeat(50000);
+  // The whole body must fit the proxy's 64 KiB, as JSON escapes the task.
+  inputs(d, 'textarea')[0].value = '"'.repeat(40000);
   await click(btn(d, 'Start'));
   assert.equal(posts(env).length, 0);
   assert.match(textOf(errorLine(d)), /^Not started: the task is too long/);
+  assert.equal(inputs(d, 'input')[0].maxLength, 60);
+  // The proxy's own word for a body over its cap reads the same.
+  const big = await start(hub({ spawn: () => refuse(413, 'too-long') }));
+  await click(btn(big.els.listslot, '+ Start an agent'));
+  await click(btn(dialogOf(big), 'Start'));
+  assert.equal(textOf(errorLine(dialogOf(big))), 'Not started: the task is too long.');
   // No template to start from.
   const none = await start(hub({ templates: () => ({ status: 200, body: { templates: [] } }) }));
   await click(btn(none.els.listslot, '+ Start an agent'));
@@ -475,7 +509,7 @@ test('started from a page room, the agent may be added to it, through the confir
 test('the readers: rows that do not read are dropped, words map to sentences', () => {
   assert.equal(confirmOf({ status: 409, body: { error: 'confirm', confirm: 'q', token: '1700000000.abcdef' } }).token, '1700000000.abcdef');
   assert.equal(confirmOf({ status: 400, body: { error: 'confirm', confirm: 'q', token: 't' } }), null);
-  assert.equal(confirmOf({ status: 409, body: { error: 'confirm', confirm: 'x'.repeat(2001), token: 't' } }), null);
+  assert.equal(confirmOf({ status: 409, body: { error: 'confirm', confirm: 'x'.repeat(20001), token: 't' } }), null);
   assert.deepEqual(candidatesOf({ agents: [{ name: '../x' }, { name: 'ok' }], people: [{ login: '' }, { login: 'a@x', handle: 'A!', tier: 'root' }] }),
     { agents: [{ name: 'ok', label: '', role: '' }], people: [{ login: 'a@x', handle: '', tier: '' }] });
   assert.deepEqual(membersOf([{ kind: 'agent', name: 'X' }, { kind: 'user', login: 'a@x', handle: 'a', tier: 'contact' }, null]),

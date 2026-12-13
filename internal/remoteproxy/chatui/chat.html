@@ -17,6 +17,7 @@
 <link rel="apple-touch-icon" href="/lever/apple-touch-icon.png">
 <link rel="stylesheet" href="/lever/chat.css">
 <script type="module" src="/lever/chat.js"></script>
+<script type="module" src="/lever/agentpanel.js"></script>
 </head>
 <body>
 <div id="app" class="app">
@@ -53,7 +54,6 @@
     <div id="roomslot" class="roomslot"></div>
     <button id="more" class="iconbtn" type="button" aria-label="More" title="More" aria-controls="tools" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5.5h.01"/><path d="M12 12h.01"/><path d="M12 18.5h.01"/></svg></button>
     <nav id="tools" class="tools" aria-label="Chat actions">
-      <button id="newconv" class="iconbtn" type="button" aria-label="New conversation" title="New conversation" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 14.5a2 2 0 0 1-2 2H8l-4 4v-14a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/><path d="M12 7.5v6M9 10.5h6"/></svg></button>
       <button id="files" class="iconbtn" type="button" aria-label="Files" title="Files" aria-controls="filespanel" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg></button>
       <button id="settings" class="iconbtn" type="button" aria-label="Settings" title="Settings" aria-controls="settingspanel" aria-expanded="false" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><path d="M15 4v4M9 10v4M17 16v4"/></svg></button>
     </nav>
@@ -76,6 +76,21 @@
     <section id="filespanel" class="filespanel" hidden aria-label="Files"><p id="filesnote" class="notice" hidden></p><ul id="filelist" class="filelist"></ul></section>
     <div id="list" role="log" aria-live="polite"></div>
   </main>
+  <aside id="live" class="live" aria-label="Live output" hidden>
+    <div class="livehead">
+      <button id="livetoggle" class="livetoggle" type="button" aria-expanded="false" aria-controls="livebody"><span id="livedot" class="mdot st-unknown" aria-hidden="true"></span>Live</button>
+      <label for="liveagent" class="sr">Agent shown</label><select id="liveagent"></select>
+      <span id="livewhen" class="livewhen"></span>
+      <button id="liveabout" class="livelink" type="button">Details</button>
+      <a id="liveterm" class="livelink" target="_blank" rel="noopener noreferrer" hidden>Terminal</a>
+    </div>
+    <div id="livebody" class="livebody" hidden>
+      <p id="livenote" class="livenote" role="status" hidden></p>
+      <pre id="livetext" class="livetext" tabindex="0" aria-label="The agent's terminal, as last read"></pre>
+      <div class="acts" role="group" aria-label="Agent actions"><button id="live-start" class="verb" type="button" hidden>Start</button><button id="live-suspend" class="verb" type="button" hidden>Suspend</button><button id="live-restart" class="verb" type="button" hidden>Restart</button><button id="live-stop" class="verb danger" type="button" hidden>Stop</button><button id="live-new-conversation" class="verb" type="button" hidden>New conversation</button></div>
+      <p id="livemsg" class="agentmsg" role="status" hidden></p>
+    </div>
+  </aside>
   <p id="error" class="error" role="alert" hidden></p>
   <form id="composer" hidden>
     <p id="note" class="note" hidden></p>
@@ -94,6 +109,17 @@
   </form>
 </section>
 </div>
+<dialog id="agentinfo" class="agentinfo" aria-labelledby="infoname">
+  <div class="infohead">
+    <span id="infodot" class="mdot st-unknown" aria-hidden="true"></span>
+    <div class="who"><h2 id="infoname"></h2><p id="infosub" class="state"></p></div>
+    <button id="infoclose" class="iconbtn" type="button" aria-label="Close" title="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <p id="infonote" class="notice" role="status" hidden></p>
+  <dl id="infofacts" class="facts"></dl>
+  <div class="acts" role="group" aria-label="Agent actions"><a id="infoterm" class="verb" target="_blank" rel="noopener noreferrer" hidden>Open terminal</a><button id="info-start" class="verb" type="button" hidden>Start</button><button id="info-suspend" class="verb" type="button" hidden>Suspend</button><button id="info-restart" class="verb" type="button" hidden>Restart</button><button id="info-stop" class="verb danger" type="button" hidden>Stop</button><button id="info-new-conversation" class="verb" type="button" hidden>New conversation</button></div>
+  <p id="infomsg" class="agentmsg" role="status" hidden></p>
+</dialog>
 <noscript><p class="notice">This page needs JavaScript.</p></noscript>
 </body>
 </html>

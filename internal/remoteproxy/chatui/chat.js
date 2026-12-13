@@ -11,9 +11,11 @@
 //
 // Hooks for the page's other scripts: #roomslot (the room header) and
 // #listslot (under the room list) are theirs to fill; each agent in the
-// room's member list (#members) carries data-agent; and the document gets
-// a "lever:room" event (detail: the open room, or null) whenever the open
-// room or the lists change.
+// room's member list (#members) and each agent's name on a message carries
+// data-agent; and the document gets a "lever:agents" event (detail: the
+// agent list's tier, flags and agents) and a "lever:room" event (detail: the
+// open room, or null) whenever the open room or the lists change, and on a
+// "lever:ask" event; a "lever:refresh" event reads the lists again soon.
 
 import {
   UPLOAD_MS,
@@ -69,9 +71,6 @@ import {
   unresolvedNote,
   wholeRoomAsk,
   sendErrorText,
-  NEW_CONVERSATION_PATH,
-  NEW_CONVERSATION_POLLS,
-  NEW_CONVERSATION_STATUS_PATH,
   WAKE_POLLS,
   WAKE_POLL_MS,
   agentList,
@@ -87,12 +86,6 @@ import {
   mergeMessages,
   messageLength,
   messageText,
-  newConversationAsk,
-  newConversationForceAsk,
-  newConversationLostText,
-  newConversationOffered,
-  newConversationOutcome,
-  newConversationText,
   oneLine,
   pushKeyBytes,
   pushView,
@@ -168,7 +161,6 @@ const el = {
   autoread: $('autoread'),
   autoreadrow: $('autoreadrow'),
   readhint: $('readhint'),
-  newconv: $('newconv'),
 };
 
 let roster = null; // the agent list as last applied (agentList shape)
@@ -206,8 +198,6 @@ let uploading = false; // a file upload is under way
 let filesOpen = false; // the Files panel is open
 let filesSeq = 0; // counts Files panel reads and closes
 let waking = ''; // the agent a send is waking ('' = none)
-let renewing = ''; // the agent a new conversation is starting ('' = none)
-let renewed = null; // {name, text, error}: how the last one ended, until a send
 // thinking: {room, seq, saw} from a stored send until THINKING_MS pass, or
 // until the agent, having reported working (saw), reports anything else.
 // See thinkingShown.
@@ -355,6 +345,22 @@ function emitRoom() {
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
 
+// emitAgents tells the page's other scripts the agent list: its own words,
+// already checked (agentList).
+function emitAgents() {
+  if (!roster || typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+  const agents = roster.agents.map((a) => ({ name: a.name, role: a.role, access: a.access, state: a.state, activity: a.activity || '' }));
+  document.dispatchEvent(new CustomEvent('lever:agents', { detail: { tier: roster.tier, newConversation: roster.newConversation === true, agents } }));
+}
+
+// A script that loads after the lists were read asks for them again.
+document.addEventListener('lever:ask', () => {
+  emitRoom();
+  emitAgents();
+});
+// A script that changed an agent asks for the lists to be read again.
+document.addEventListener('lever:refresh', () => listSoon());
+
 function dotsWanted() {
   if (!chat || !chat.agent || !loaded || toMeOnly) return false;
   const a = twoView(chat);
@@ -461,7 +467,16 @@ function render(toBottom) {
     row.className = `msg ${kind}${imported ? ' imported' : ''}${toMe(m, roster ? roster.handle : '') ? ' tome' : ''}`;
     const meta = document.createElement('div');
     meta.className = 'meta';
-    setText(meta, `${fromName(m, roster)} ${when(m)}`.trim());
+    const at = when(m);
+    if (kind === 'agent' && m.from) {
+      // An agent's name: the page's other scripts open its details from it.
+      const who = span('from', m.from);
+      who.setAttribute('data-agent', m.from);
+      meta.append(who);
+      if (at) meta.append(document.createTextNode(` ${at}`));
+    } else {
+      setText(meta, `${fromName(m, roster)} ${at}`.trim());
+    }
     row.append(meta, messageBody(m));
     // An imported row is not read aloud: it is history, not a reply.
     if (kind === 'agent' && !imported && readAloudOn()) row.append(speakButton(m));
@@ -777,6 +792,7 @@ function applyLists(l) {
   syncAttach();
   if (chat) applyView();
   emitRoom();
+  emitAgents();
 }
 
 // Every state goes unknown, so the composer of a room of two stays off until
@@ -849,9 +865,7 @@ function applyView() {
   el.text.placeholder = placeholder(r, roster);
   el.text.disabled = !v.input;
   syncSend();
-  const after = renewed && c.agent && renewed.name === c.agent ? renewed.text : '';
-  showNote(waking && waking === c.agent ? `waking ${c.agent}…` : renewing && renewing === c.agent ? `starting ${c.agent} on a new conversation…` : v.note || after || c.sent || '');
-  syncNewConversation(a);
+  showNote(waking && waking === c.agent ? `waking ${c.agent}…` : v.note || c.sent || '');
   el.ask.hidden = !v.ask;
   setText(el.ask, v.ask ? `Ask the manager to start ${c.agent}` : '');
   if (!v.input) closeComplete();
@@ -1588,7 +1602,7 @@ function closeSettings(refocus) {
 // The More menu: on a phone (chat.css) the chat's actions are not in the top
 // bar but in a menu that More opens. The same buttons serve both layouts;
 // only chat.css moves them. More shows while any action does.
-const actions = () => [el.newconv, el.files, el.settings];
+const actions = () => [el.files, el.settings];
 
 function syncMore() {
   el.more.hidden = actions().every((b) => b.hidden);
@@ -1796,11 +1810,6 @@ function openRoom(id) {
   setFilter(false);
   showError('');
   chat = { id: r.id, room: r, agent, unsent: null, view: null, sent: '' };
-  // A failure that ended while another room was open is shown once here.
-  if (renewed && agent && renewed.name === agent && renewed.error) {
-    showError(renewed.error);
-    renewed = null;
-  }
   renderRooms();
   el.form.hidden = !r.canPost;
   el.readonly.hidden = r.canPost;
@@ -1834,7 +1843,6 @@ function closeChat() {
   setText(el.room, 'Chat');
   setText(el.label, '');
   el.label.hidden = true;
-  syncNewConversation(null);
   showState('', true);
   shown(el.memberline, '');
   el.roombar.hidden = true;
@@ -1964,7 +1972,6 @@ async function send() {
   closeComplete();
   syncSend();
   showError('');
-  renewed = null;
   c.sent = '';
   const out = await deliver(c, text);
   sending = false;
@@ -2091,56 +2098,6 @@ async function wake(c, text) {
   } finally {
     waking = '';
     showWakeView();
-  }
-}
-
-function syncNewConversation(a) {
-  el.newconv.hidden = !newConversationOffered(roster, a);
-  el.newconv.disabled = !!renewing;
-  syncMore();
-}
-
-// The manager's new conversation, from the login's room of two with it:
-// asked twice when it is mid-turn, then followed by its own status until
-// lever says how it ended. The draft stays in the box throughout.
-async function newConversation() {
-  const c = chat;
-  if (!c || !c.agent || renewing) return;
-  const name = c.agent;
-  if (!window.confirm(newConversationAsk(name))) return;
-  showError('');
-  renewed = null;
-  renewing = name;
-  showWakeView();
-  try {
-    let res = await api(NEW_CONVERSATION_PATH, { method: 'POST' });
-    const word = (r) => (r.body && typeof r.body === 'object' ? r.body.error : '');
-    if (res.status === 409 && word(res) === 'busy') {
-      if (!window.confirm(newConversationForceAsk(name))) return;
-      res = await api(NEW_CONVERSATION_PATH, jsonPost({ force: true }));
-    }
-    // 200: the run finished within the server's wait, and the body is its outcome.
-    let out = res.status === 200 ? newConversationOutcome(res.status, res.body, name) : null;
-    if (res.status !== 202 && !out) {
-      showError(newConversationText(res.status, res.body, name));
-      return;
-    }
-    const id = res.body && typeof res.body === 'object' && typeof res.body.id === 'string' ? res.body.id : '';
-    for (let i = 0; i < NEW_CONVERSATION_POLLS && !out; i++) {
-      await sleep(WAKE_POLL_MS);
-      const s = await api(NEW_CONVERSATION_STATUS_PATH, jsonPost({ id }));
-      out = newConversationOutcome(s.status, s.body, name);
-    }
-    if (!out) out = { note: newConversationLostText(name) };
-    if (out.error && chat && chat.agent === name) {
-      showError(out.error);
-    } else {
-      renewed = { name, text: out.note || '', error: out.error || '' };
-    }
-  } finally {
-    renewing = '';
-    showWakeView();
-    listSoon();
   }
 }
 
@@ -2388,7 +2345,6 @@ el.older.addEventListener('click', () => void loadOlder());
 el.showall.addEventListener('click', () => setFilter(false));
 el.showme.addEventListener('click', () => setFilter(true));
 el.back.addEventListener('click', closeChat);
-el.newconv.addEventListener('click', () => void newConversation());
 el.ask.addEventListener('click', askManager);
 el.push.addEventListener('click', () => void togglePush());
 el.attach.addEventListener('click', () => {

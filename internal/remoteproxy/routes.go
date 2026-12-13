@@ -158,6 +158,7 @@ var chatAssets = map[string]pageAsset{
 	"/lever/chat.css":              {"chatui/chat.css", "text/css; charset=utf-8"},
 	"/lever/chat.js":               {"chatui/chat.js", "text/javascript; charset=utf-8"},
 	"/lever/chatcore.js":           {"chatui/chatcore.js", "text/javascript; charset=utf-8"},
+	"/lever/agentpanel.js":         {"chatui/agentpanel.js", "text/javascript; charset=utf-8"},
 	"/lever/icon-192.png":          {"chatui/icon-192.png", "image/png"},
 	"/lever/icon-512.png":          {"chatui/icon-512.png", "image/png"},
 	"/lever/icon-maskable-512.png": {"chatui/icon-maskable-512.png", "image/png"},

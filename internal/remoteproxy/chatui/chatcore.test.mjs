@@ -62,9 +62,6 @@ import {
   inputView,
   askDraft,
   wakeText,
-  newConversationOffered,
-  newConversationOutcome,
-  newConversationText,
   WAKE_POLL_MS,
   WAKE_POLLS,
   LIST_MS,
@@ -788,39 +785,10 @@ test('speakErrorText: the proxy words in the page words', () => {
   assert.equal(speakErrorText(500, { error: 'weird' }), 'weird (HTTP 500)');
 });
 
-test('new conversation: the operator\'s manager only, and fixed text', () => {
+test('the agent list keeps the new conversation flag for the operator only', () => {
   const l = (over) => agentList({ tier: 'operator', newConversation: true, agents: [], ...over });
   assert.equal(l({}).newConversation, true);
   assert.equal(l({ tier: 'contact' }).newConversation, false, 'only the operator');
   assert.equal(l({ newConversation: 'yes' }).newConversation, false, 'only true');
-  const mgr = { role: 'manager', access: 'message' };
-  assert.equal(newConversationOffered(l({}), mgr), true);
-  assert.equal(newConversationOffered(l({}), { ...mgr, role: 'worker' }), false);
-  assert.equal(newConversationOffered(l({}), { ...mgr, access: 'see' }), false);
-  assert.equal(newConversationOffered(l({ tier: 'contact' }), mgr), false);
-  assert.equal(newConversationOffered(null, mgr), false);
-  assert.equal(newConversationOffered(l({}), null), false);
-  for (const w of ['busy', 'in-progress', 'not-running', 'rate-limited', 'not-allowed', 'unavailable', 'failed', 'origin']) {
-    assert.ok(!newConversationText(409, { error: w }, 'boss').includes('HTTP'), w);
-  }
-  assert.equal(newConversationText(500, { error: '<b>own</b>' }, 'boss'), "boss's new conversation could not be started (HTTP 500).");
-  assert.equal(newConversationText(500, { error: 'constructor' }, 'boss'), "boss's new conversation could not be started (HTTP 500).");
-  assert.match(newConversationText(0, null, 'boss'), /may have started/);
-  assert.ok(!newConversationText(200, { error: 'timeout' }, 'boss').includes('HTTP'));
-});
-
-test('newConversationOutcome: the change\'s own result, the backup only when it is one', () => {
-  assert.equal(newConversationOutcome(200, { state: 'running' }, 'boss'), null);
-  assert.equal(newConversationOutcome(0, 'cannot reach the server', 'boss'), null);
-  assert.equal(newConversationOutcome(502, 'bad gateway', 'boss'), null);
-  assert.equal(newConversationOutcome(200, null, 'boss'), null);
-  assert.deepEqual(newConversationOutcome(200, { state: 'ok', backup: '20261019T054104Z-2' }, 'boss'),
-    { note: 'boss is on a new conversation. The old one is backup 20261019T054104Z-2: `lever conversation restore 20261019T054104Z-2` on the host puts it back.' });
-  for (const backup of [undefined, '', 7, '../x', '20261019T054104Z; rm', '<b>x</b>']) {
-    assert.deepEqual(newConversationOutcome(200, { state: 'ok', backup }, 'boss'), { note: 'boss is on a new conversation.' }, String(backup));
-  }
-  assert.deepEqual(newConversationOutcome(200, { state: 'failed', error: 'failed' }, 'boss'), { error: newConversationText(200, { error: 'failed' }, 'boss') });
-  assert.deepEqual(newConversationOutcome(200, { state: 'failed', error: 'in-progress' }, 'boss'), { error: newConversationText(409, { error: 'in-progress' }, 'boss') });
-  assert.match(newConversationOutcome(404, { error: 'unknown' }, 'boss').note, /lost track/);
 });
 

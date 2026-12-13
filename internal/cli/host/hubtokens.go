@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/state"
@@ -88,7 +87,7 @@ func (k leverTokens) holds(t hubapi.Token) bool {
 // revoke are provably neither recorded nor held, unknown are unrecorded but
 // carry no prefix that could show lever does not hold them. `lever ssh` is
 // gone, so a token it minted and never recorded is revoked like any other.
-func (k leverTokens) unrecorded(toks []hubapi.Token, now time.Time) (revoke, unknown []hubapi.Token) {
+func (k leverTokens) unrecorded(toks []hubapi.Token) (revoke, unknown []hubapi.Token) {
 	for _, t := range toks {
 		switch {
 		case t.Revoked, k.ids[t.ID], k.holds(t):
@@ -159,7 +158,7 @@ func (h *hubIdentity) revokeUnrecordedTokens(ctx context.Context, mode, controll
 		h.warn(skip + "the hub's list does not show the controller token lever holds, so lever cannot tell its own tokens apart")
 		return
 	}
-	revoke, unknown := keep.unrecorded(toks, h.guestNow())
+	revoke, unknown := keep.unrecorded(toks)
 	for _, t := range unknown {
 		h.warn("hub-identity: the controller holds token %s that lever did not record, and the hub lists no prefix that shows whether lever uses it; it is not revoked", tokenLabel(t))
 	}
@@ -176,8 +175,8 @@ func (h *hubIdentity) revokeUnrecordedTokens(ctx context.Context, mode, controll
 
 // unrecordedTokenProblem is doctor's view of the same list: "" when the
 // controller holds only lever's tokens.
-func unrecordedTokenProblem(keep leverTokens, toks []hubapi.Token, now time.Time) string {
-	revoke, unknown := keep.unrecorded(toks, now)
+func unrecordedTokenProblem(keep leverTokens, toks []hubapi.Token) string {
+	revoke, unknown := keep.unrecorded(toks)
 	var parts []string
 	if len(revoke) > 0 {
 		parts = append(parts, "the controller holds tokens lever did not record: "+tokenLabels(revoke))

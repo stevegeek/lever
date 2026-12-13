@@ -188,7 +188,7 @@ func TestLeverTokensUnrecorded(t *testing.T) {
 		{ID: "short", Name: "x", Prefix: "scion_pat_A"},
 		{ID: "old", Name: "lever-remote", Prefix: "scion_pat_ffffffffffff"},
 	}
-	revoke, unknown := k.unrecorded(toks, now)
+	revoke, unknown := k.unrecorded(toks)
 	ids := func(ts []hubapi.Token) string {
 		var out []string
 		for _, t := range ts {

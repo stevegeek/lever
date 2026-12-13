@@ -93,10 +93,8 @@ jail, and lever's egress policy drops the `100.64/10` range — so every agent w
 address it can never call back on, breaking status updates, notifications, and the roughly
 ten-hourly agent token refresh.
 
-Worse, the damage is silent. Scion rewrites a **loopback** hub endpoint to the container-reachable
-`host.containers.internal` form, which lever's pasta `--map-host-loopback` mapping makes work. A
-non-loopback endpoint skips that rewrite entirely, so passing the tailnet URL removes the very step
-that makes agent callbacks work. lever therefore starts the hub with `--enable-web` alone, leaving
+Worse, the damage is silent: a non-loopback endpoint changes what scion hands out as the hub
+address. lever therefore starts the hub with `--enable-web` alone, leaving
 its endpoint on loopback, and keeps the public origin on the host side where the proxy needs it.
 
 The web UI does not miss it: the Scion SPA builds every URL relative to the page it was served

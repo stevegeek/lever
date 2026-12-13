@@ -216,6 +216,10 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "contract: "+img+" passes") {
 		t.Fatalf("a good image: exit %d\n%s", code, out)
 	}
+	// lever never runs the image's entrypoint, so any one passes.
+	if out, code := run(t, img, map[string]string{"FAKE_ENTRYPOINT": `["bash"]`}); code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("another entrypoint: exit %d\n%s", code, out)
+	}
 	args := read(t, filepath.Join(dir, "run-args"))
 	for _, w := range []string{"--rm\n", "--network\nnone\n", "--entrypoint\n/bin/sh\n", img + "\n-s\n--\narm64\n2.1.296\n3.6b-1~bpo13+1\n2.47.0\n"} {
 		if !strings.Contains(args, w) {
@@ -232,7 +236,6 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 		img  string
 		want string
 	}{
-		{"entrypoint", map[string]string{"FAKE_ENTRYPOINT": `["bash"]`}, img, "FAIL  entrypoint"},
 		{"user", map[string]string{"FAKE_USER": "root"}, img, "FAIL  image user"},
 		{"arch", map[string]string{"FAKE_ARCH": "amd64"}, img, "FAIL  architecture"},
 		{"no claude label", map[string]string{"FAKE_CLAUDE": ""}, img, "FAIL  no claude_code_version"},

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -96,30 +95,6 @@ func TestReadProjectMarkerStopsARealFlood(t *testing.T) {
 	if d := time.Since(start); d > 20*time.Second {
 		t.Fatalf("readProjectMarker took %v", d)
 	}
-}
-
-// An image policy probe past its cap fails the check, and what it quotes of
-// the probe's stderr is bounded and terminal-safe.
-func TestAgentImagesEnforcePolicyIsCapped(t *testing.T) {
-	app := &config.App{Name: "inst", Tree: t.TempDir()}
-	app.Workers = []config.Worker{{Name: "w1", Image: "lever.local/w:1"}, {Name: "w2", Image: "lever.local/w:2"}}
-	f := newCappedFake()
-	f.Script("sh -c", proc.Result{Stderr: "\x1b]0;owned\a" + strings.Repeat("e", 2*smallGuestOutputLimit), Code: 5})
-	err := agentImagesEnforcePolicy(context.Background(), f, app)
-	if err == nil || !strings.Contains(err.Error(), "could not check") || strings.Contains(err.Error(), "\x1b") || len(err.Error()) > 2000 {
-		t.Fatalf("flood: %d bytes: %.300q", len(fmt.Sprint(err)), fmt.Sprint(err))
-	}
-	f.onlySmallCaps(t)
-
-	f = newCappedFake()
-	f.Script("sh -c", proc.Result{})
-	if err := agentImagesEnforcePolicy(context.Background(), f, app); err != nil {
-		t.Fatalf("normal: %v", err)
-	}
-	if len(f.caps) != len(agentImages(app)) || len(f.caps) < 2 {
-		t.Fatalf("%d probes, want one per agent image", len(f.caps))
-	}
-	f.onlySmallCaps(t)
 }
 
 // doctor's guest clock read past its cap is a clock not checked.

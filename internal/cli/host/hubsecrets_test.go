@@ -71,12 +71,32 @@ func TestRemoveOldHubSecrets(t *testing.T) {
 			}
 		})
 	}
-	// No controller recorded: a warning, no call, no marker.
-	st := state.State{Dir: t.TempDir()}
-	d := &oldSecretsDoer{me: "c1", status: 204}
-	warned := 0
-	removeOldHubSecrets(context.Background(), &hubapi.Client{T: d}, st, func(string, ...any) { warned++ })
-	if warned != 1 || len(d.deleted) != 0 {
-		t.Fatalf("warned %d, deleted %v", warned, d.deleted)
+}
+
+// With no controller recorded nothing was ever stored as one: the step is
+// done, silently, and asks the hub nothing, now or at the next apply.
+func TestRemoveOldHubSecretsNoController(t *testing.T) {
+	for name, rec := range map[string]*state.HubIdentity{
+		"no record":     nil,
+		"no controller": {Version: state.HubIdentityVersion, Mode: state.HubModeFresh},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := state.State{Dir: t.TempDir()}
+			if rec != nil {
+				if err := st.SaveHubIdentity(*rec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := &oldSecretsDoer{me: "c1", status: 204}
+			var warned []string
+			warn := func(f string, a ...any) { warned = append(warned, fmt.Sprintf(f, a...)) }
+			removeOldHubSecrets(context.Background(), &hubapi.Client{T: d}, st, warn)
+			if len(warned) != 0 || len(d.deleted) != 0 {
+				t.Fatalf("warned %q, deleted %v", warned, d.deleted)
+			}
+			if _, err := os.Stat(hubSecretsRemovedFile(st)); err != nil {
+				t.Fatalf("no done marker: %v", err)
+			}
+		})
 	}
 }

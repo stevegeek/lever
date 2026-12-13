@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Check a built lever agent image against what lever and scion need in it: the
-# image config (entrypoint, user, labels), then in-image.sh in a throwaway
+# image config (user, labels), then in-image.sh in a throwaway
 # container of the image. Runs against either flavor (lever-claude, built on
 # scion-claude, or lever-claude-slim), so it is also the parity check between
 # them. `make image-contract IMAGE=...` runs it.
@@ -58,12 +58,9 @@ case "$arch" in
 esac
 if [ "$image_arch" = "$arch" ]; then ok "architecture ${arch}"; else fail "architecture is ${image_arch}, want ${arch}"; fi
 
-entrypoint="$(inspect '{{json .Config.Entrypoint}}')"
-if [ "$entrypoint" = '["sciontool","init","--"]' ]; then
-  ok "entrypoint sciontool init --"
-else
-  fail "entrypoint is ${entrypoint}, want [\"sciontool\",\"init\",\"--\"]: scion starts the agent through it"
-fi
+# The image's own entrypoint is not checked: lever starts every agent with
+# --entrypoint /usr/local/bin/lever-agent init (internal/podmanrt/argv.go),
+# which in-image.sh checks is there, and never runs the image's.
 
 user="$(inspect '{{.Config.User}}')"
 if [ "$user" = scion ]; then ok "user scion"; else fail "image user is '${user}', want scion"; fi

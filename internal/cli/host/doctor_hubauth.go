@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/config"
@@ -252,7 +251,7 @@ func checkHubIdentities(ctx context.Context, d doctorHubAuth) checkResult {
 		problems = append(problems, "could not read lever's token records: "+err.Error())
 	} else if toks, err := d.client(d.signer.Controller).ListTokens(ctx); err != nil {
 		problems = append(problems, "could not list the controller's tokens: "+err.Error())
-	} else if p := unrecordedTokenProblem(keep, toks, time.Now()); p != "" {
+	} else if p := unrecordedTokenProblem(keep, toks); p != "" {
 		problems = append(problems, p)
 	}
 	dev, devFound, err := admin.GetUser(ctx, devUserID)

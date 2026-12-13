@@ -151,10 +151,11 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 // to clear one, through the migration's own scion client
 // (MigrationConfig.Legacy), and the only scion delete outside the migration
 // route. It deletes the record with `scion delete` and confirms the delete
-// by a fresh list. It reports whether it answered; false leaves the request
-// to the runtime path (a runtime record, or no record anywhere).
+// by a fresh list of the recorded hub project (MigrationConfig.HubAgents).
+// It reports whether it answered; false leaves the request to the runtime
+// path (a runtime record, or no record anywhere).
 func (b *Broker) purgeHubOrphan(w http.ResponseWriter, ctx context.Context, name, verb string) bool {
-	if b.migration == nil || b.migration.Legacy == nil {
+	if b.migration == nil || b.migration.Legacy == nil || b.migration.HubAgents == nil {
 		return false
 	}
 	unlock, ok := b.tryLockWorker(name)
@@ -173,7 +174,7 @@ func (b *Broker) purgeHubOrphan(w http.ResponseWriter, ctx context.Context, name
 	if agentrt.FindAgent(agents, name) != nil {
 		return false
 	}
-	hub, err := b.migration.Legacy.List(ctx, b.instanceProject)
+	hub, err := b.migration.HubAgents(ctx)
 	if err != nil {
 		b.audit("worker", operatorActor, "error", verb+": hub list: "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error: the hub's records could not be read; nothing was deleted", http.StatusBadGateway)
@@ -189,7 +190,7 @@ func (b *Broker) purgeHubOrphan(w http.ResponseWriter, ctx context.Context, name
 		refuse(w, ReasonRuntimeError, "runtime error: the hub record of "+name+" was not deleted; check `lever doctor`, then purge again.", http.StatusBadGateway)
 		return true
 	}
-	after, err := b.migration.Legacy.List(ctx, b.instanceProject)
+	after, err := b.migration.HubAgents(ctx)
 	if err != nil || agentrt.FindAgent(after, name) != nil {
 		b.audit("worker", operatorActor, "error", verb+": the hub delete is not confirmed (phase "+was+")")
 		refuse(w, ReasonRuntimeError, "runtime error: the delete of the hub record of "+name+" was not confirmed; check `lever doctor`, then purge again.", http.StatusBadGateway)

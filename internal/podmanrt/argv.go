@@ -273,6 +273,23 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 	return append(argv, "--", rec.Image, "init"), nil
 }
 
+// scionProjectDir is scion's in-tree project directory (layout.ProjectMarker;
+// podmanrt imports nothing of scion). The guest's scion reads and writes it
+// (scion init, hub link, scion config get) and its broker reads the project
+// tier there, so the manager, which writes the rest of the tree, always has
+// it read-only: managerTreeMounts adds the bind to every manager start. It
+// must be a real directory reached through no link (checkManagerPaths): a
+// missing one fails the start rather than being made here, since lever apply
+// makes it (scion init in hub-identity) before any manager start.
+const scionProjectDir = ".scion"
+
+// managerTreeMounts is the manager's tree mounts: the read-only bind of
+// scionProjectDir, which no record carries and Record.check refuses in one,
+// then the record's own.
+func managerTreeMounts(rec Record) []TreeMount {
+	return append([]TreeMount{{Rel: scionProjectDir, ReadOnly: true}}, rec.TreeMounts...)
+}
+
 // treeMountPlan is the manager's tree mounts as binds: each <tree>/<rel>
 // over /workspace/<rel>, sorted by path so a parent comes before its child
 // (a string sort puts every path before its extensions). The source is
@@ -294,11 +311,9 @@ func treeMountPlan(c Config, rec Record) ([]Mount, error) {
 			return nil, fmt.Errorf("the tree overlaps %s", g)
 		}
 	}
-	if len(rec.TreeMounts) == 0 {
-		return nil, nil
-	}
-	out := make([]Mount, 0, len(rec.TreeMounts))
-	for _, t := range rec.TreeMounts {
+	mounts := managerTreeMounts(rec)
+	out := make([]Mount, 0, len(mounts))
+	for _, t := range mounts {
 		if !isLocalClean(t.Rel) || t.Rel == "." {
 			return nil, fmt.Errorf("tree mount %q is not a clean tree-relative directory below the tree", t.Rel)
 		}

@@ -86,10 +86,17 @@ agent scion started. From 2.0 scion starts no agent, the manager included, so no
 plants there shapes an agent start. lever writes nothing in `<tree>/.scion` beyond what scion's
 project registration needs. The fence that remains:
 
-- The manager mounts the whole tree read-write, `.scion` included: Lever's runtime puts no
-  read-only bind over it, as scion did. A manager can therefore write it. What it plants is
-  refused rather than read: a non-empty tier refuses the manager's next create or resume (below),
-  and a rewritten `project-id` makes `lever apply` refuse rather than re-register (§4.3.1).
+- The manager mounts the whole tree read-write, except `.scion`: every manager start binds
+  `<tree>/.scion` read-only over `/workspace/.scion`, whatever the config says, so the manager
+  can neither write it (a planted tier, a rewritten `project-id` that would make every `lever up`
+  refuse, or a race with the scion commands `lever apply` runs on the tree) nor rename or remove
+  it (a mount point). Like a `manager.read_only` entry, it must be a real directory reached
+  through no symbolic link, checked in the guest before the start, and the mount table is checked
+  after the container is created and before anything runs in it. A tree without `.scion` refuses
+  the manager's start rather than lever making one: `lever apply` makes it (scion init in the
+  hub-identity step) before any manager start, so a missing one means something removed it, and
+  `lever up` says how to restore it. As for any read-only entry, the bind covers the directory
+  that existed at the manager's start.
 - No other mount reaches it. A worker `dir`, a template `dir_root` and a shared folder can never be
   the tree root, and config validation refuses `.scion` (case-folded) as any component of a worker
   `dir`, a template `dir_root`, a `manager.read_only` entry or a shared folder path. The manager's
@@ -128,7 +135,8 @@ project registration needs. The fence that remains:
   scion config pins to it; anything else refuses the start with nothing changed. scion reads the
   directory at every manager start; this check catches content the host or a worker put there
   earlier, at the next worker start.
-- The host can still write the tree. Every manager create and resume refuses a tree whose `.scion`
+- The host can still write the tree. Every manager create and resume, and every step of
+  `lever apply` that runs scion (before scion reads the directory), refuses a tree whose `.scion`
   holds `templates/` entries, `harness-configs/` entries or a settings file, and names them. lever
   refuses rather than deletes: it cannot tell an operator's file from a planted one, and a delete
   could not be undone. Nothing there is followed: a symbolic link at `.scion` or at a tier entry is

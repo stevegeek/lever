@@ -2494,3 +2494,29 @@ func TestStartManagerClearsScionConfigLatchFirst(t *testing.T) {
 		}
 	}
 }
+
+// TestRunRefusesAProjectTierBeforeAnyScionStep: content in the tree's scion
+// project tier stops the run before the first step that runs scion, so
+// scion never reads it (hub-identity's scion config get and init, the
+// register-project link), not only at the manager's start.
+func TestRunRefusesAProjectTierBeforeAnyScionStep(t *testing.T) {
+	f := scionOKRunner()
+	app := helloApp(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(app.Tree, ".scion"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app.Tree, ".scion", "settings.yaml"), []byte("hub: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hubIdentity := false
+	err := runApply(app, Deps{
+		Scion:             hubScion(f, app),
+		EnsureHubIdentity: func(context.Context) error { hubIdentity = true; return nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "settings.yaml") {
+		t.Fatalf("err = %v, want the project tier refusal", err)
+	}
+	if hubIdentity || strings.Contains(joinedCalls(f), "init") {
+		t.Fatalf("a scion step ran over a project tier: hub-identity %v, calls %q", hubIdentity, joinedCalls(f))
+	}
+}

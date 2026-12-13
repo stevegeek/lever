@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
@@ -311,6 +312,11 @@ func (r Record) checkManagerFields() error {
 	for _, m := range r.TreeMounts {
 		if !isLocalClean(m.Rel) || m.Rel == "." {
 			return fmt.Errorf("agent %q: tree mount %q is not a clean tree-relative directory below the tree", r.Name, m.Rel)
+		}
+		// Case-folded: the tree may be a share of a case-insensitive host
+		// filesystem, where .SCION is .scion.
+		if first, _, _ := strings.Cut(m.Rel, "/"); strings.EqualFold(first, scionProjectDir) {
+			return fmt.Errorf("agent %q: tree mount %q is in %s, which the manager always has read-only", r.Name, m.Rel, scionProjectDir)
 		}
 		if seen[m.Rel] {
 			return fmt.Errorf("agent %q: tree mount %q listed twice", r.Name, m.Rel)

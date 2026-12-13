@@ -219,6 +219,22 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
+- **The tree's `.scion` is read-only to the manager on every start.** Every manager start binds
+  `<tree>/.scion` read-only over `/workspace/.scion`, with no config, as scion did before stage 3:
+  the manager can no longer plant a project tier, rewrite `project-id` (which made every
+  `lever up` refuse), or race the scion commands `lever apply` runs on the tree. Like a
+  `manager.read_only` entry it must be a real directory reached through no symbolic link, checked
+  before the start and in the container's mount table before anything runs in it. A tree without
+  `.scion` refuses the manager's start: `lever apply` makes it before any manager start.
+- **`lever apply` checks scion's project tier before every step that runs scion**, not only
+  before the manager's start, so scion never reads planted templates or settings.
+- **An agent's skill reached through a symbolic link, or with a second hard link, cannot be read**
+  for its session record or for the contact gate, so its session is not vouched for and contacts'
+  posts are refused: a running worker could otherwise change the skill under the other name
+  around the read.
+- **`lever worker purge NAME --orphan --force` and the broker's move off scion list the hub's
+  agents by the hub project id Lever recorded**, never with `scion list` through the tree's
+  `.scion`; with no recorded id they fail and change nothing.
 - **A worker's `dir` may not overlap the manager's skill.** A config whose worker `dir` is
   `.claude`, `.claude/skills`, `.claude/skills/lever-operator` or a directory inside it fails to
   load: the worker could write the skill the manager reads at every start.

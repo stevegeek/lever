@@ -363,3 +363,50 @@ func TestContactGateRefusesAnOldScionSourceForAgentMessages(t *testing.T) {
 		t.Fatalf("agent messages off: err = %v, asked %q", err, asked)
 	}
 }
+
+// TestContactSessionRefusesALinkedSkill: a current skill reached through a
+// symbolic link or holding a second name (a hard link into a worker's dir)
+// cannot be read for the gate, so the session is refused even with a
+// matching record.
+func TestContactSessionRefusesALinkedSkill(t *testing.T) {
+	app, tree, st := scaffoldFixture(t)
+	app.Name = "hello"
+	withContact(app)
+	if _, err := syncSkills(app, st, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := brokerctl.BeginSession(app, st, cli.VersionString(), "scratch")(); err != nil {
+		t.Fatal(err)
+	}
+	if err := contactSession(app, st, "scratch"); err != nil {
+		t.Fatalf("fresh session refused: %v", err)
+	}
+	skill := filepath.Join(tree, "workers/scratch/.claude/skills/lever-agent/SKILL.md")
+	copyAt := filepath.Join(tree, "workers/scratch/copy.md")
+	for name, plant := range map[string]func() error{
+		"hard link": func() error { return os.Link(skill, copyAt) },
+		"symlink": func() error {
+			if err := os.Rename(skill, copyAt); err != nil {
+				return err
+			}
+			return os.Symlink(copyAt, skill)
+		},
+	} {
+		if err := plant(); err != nil {
+			t.Fatal(err)
+		}
+		if err := contactSession(app, st, "scratch"); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+			t.Errorf("%s: %v, want the unreadable refusal", name, err)
+		}
+		if fi, err := os.Lstat(skill); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(skill); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(copyAt, skill); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(copyAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

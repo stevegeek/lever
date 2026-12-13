@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -510,9 +511,23 @@ func stepLabel(s Step) string {
 	return string(s.Kind)
 }
 
+// scionSteps are the steps that run scion in the jail.
+var scionSteps = []StepKind{KindInitMachine, KindConfigRegistry, KindScionServer, KindHubIdentity, KindRegisterProject}
+
 // The default arm is a hard error so a Plan emitting an unknown kind fails
 // loudly.
+//
+// Before every step that runs scion, the tree's scion project tier must be
+// empty (config.App.CheckScionProjectTier): scion reads the project's
+// settings there in hub-identity and register-project (scion config get,
+// init, hub link), so content there must stop the run before scion reads
+// it, not only at the manager's start.
 func (r *run) step(ctx context.Context, s Step) error {
+	if slices.Contains(scionSteps, s.Kind) {
+		if _, err := r.app.CheckScionProjectTier(); err != nil {
+			return err
+		}
+	}
 	switch s.Kind {
 	case KindBrokerUp:
 		return runBrokerUp(ctx, r.d)

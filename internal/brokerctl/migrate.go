@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
@@ -39,8 +40,9 @@ func (a podmanActivity) Record(agent string) (string, string, bool) {
 	return rec.ID, rec.Activity, true
 }
 
-// legacyAgents is what the migration reads and changes on scion: the hub's
-// records, suspend and delete (*scion.Client).
+// legacyAgents is what the migration changes on scion: suspend and delete
+// (*scion.Client). The hub's records are read by the recorded project id
+// (RecordedHubAgents).
 type legacyAgents = broker.LegacyAgents
 
 // adoptArgs maps an adoption to the podman record's kind, desired state and
@@ -59,12 +61,14 @@ func adoptArgs(a broker.AgentAdoption) (kind, desired, next string) {
 	return kind, desired, next
 }
 
-// migrationConfig wires the one-time move of the agents off scion: scion's
-// list, suspend and delete; the conversation backup from scion's home; the
+// migrationConfig wires the one-time move of the agents off scion: the
+// hub's records by the recorded project id (hubAgents), scion's suspend and
+// delete; the conversation backup from scion's home; the
 // home move in the guest; and the podman records.
-func migrationConfig(app *config.App, st state.State, jr proc.Runner, legacy legacyAgents, pr *podmanrt.Runtime, jailMount, version string) *broker.MigrationConfig {
+func migrationConfig(app *config.App, st state.State, jr proc.Runner, legacy legacyAgents, hubAgents func(context.Context) ([]agentrt.Agent, error), pr *podmanrt.Runtime, jailMount, version string) *broker.MigrationConfig {
 	return &broker.MigrationConfig{
-		Legacy: legacy,
+		Legacy:    legacy,
+		HubAgents: hubAgents,
 		Backup: func(ctx context.Context, agent string) (string, error) {
 			// No Home: the Guest finds scion's home of agent.
 			g := convbackup.Guest{R: jr, Workspace: jailMount, Agent: agent}

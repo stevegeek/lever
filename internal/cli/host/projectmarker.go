@@ -128,9 +128,11 @@ mv -T -- "$t" "$m" || { rm -rf -- "$t"; echo "$1/$m reappeared while lever conve
 // It converts only while live, podman's own view of the jail, names no
 // container, asked before the conversion and again after it: the manager
 // writes the tree root, and one running across the conversion could plant
-// files in, or hold open, the directory that becomes .scion, around the
-// read-only bind scion gives .scion only when it creates a container. Recreating the manager needs the hub and the lifecycle lock,
-// which this pre-step does not have, so the operator stops the jail instead.
+// files in, or hold open, the directory that becomes .scion: the manager's
+// read-only bind of .scion (podmanrt) holds the directory it found at its
+// start, not the one the conversion puts in place. Recreating the manager
+// needs the hub and the lifecycle lock, which this pre-step does not have,
+// so the operator stops the jail instead.
 func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, live func(context.Context) ([]string, error), log func(string, ...any)) error {
 	marker := path.Join(jp, layout.ProjectMarker)
 	res, err := jr.Run(proc.WithOutputLimit(ctx, smallGuestOutputLimit), nil, "sh", "-c", legacyMarkerScript, "_", jp)
@@ -185,7 +187,7 @@ func migrateProjectMarker(ctx context.Context, jr proc.Runner, jp string, live f
 			marker, err, why, marker, projectmarker.ProjectIDFile, id)
 	}
 	// A container that started during the conversion could have reached
-	// into the new directory before scion's read-only mount covers it, and
+	// into the new directory before a read-only bind covers it, and
 	// the next apply finds a directory and converts nothing.
 	again, err := live(ctx)
 	if err == nil && len(again) > 0 {

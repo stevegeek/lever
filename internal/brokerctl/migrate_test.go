@@ -46,7 +46,7 @@ func adoptionOpts(name string) agentrt.StartOpts {
 // start the migration chose; the gate opens only through SetDone.
 func TestMigrationConfigOnPodmanRuntime(t *testing.T) {
 	pr := testPodmanRuntime(t)
-	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, pr, "/lever", "test")
+	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, nil, pr, "/lever", "test")
 	if err := m.Begin([]string{"worker", "stuck"}); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestMigrationConfigOnPodmanRuntime(t *testing.T) {
 // Reported status reaches the record through the broker's ActivitySink.
 func TestPodmanActivity(t *testing.T) {
 	pr := testPodmanRuntime(t)
-	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, pr, "/lever", "test")
+	m := migrationConfig(&config.App{}, state.State{Dir: t.TempDir()}, &proc.FakeRunner{}, nil, nil, pr, "/lever", "test")
 	if err := m.Adopt(broker.AgentAdoption{Opts: adoptionOpts("worker")}); err != nil {
 		t.Fatal(err)
 	}

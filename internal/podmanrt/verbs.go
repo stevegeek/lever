@@ -486,7 +486,8 @@ var ErrTreeMountMoved = errors.New("podmanrt: a tree mount of the manager resolv
 
 // checkManagerPaths is the guest-side half of the manager's mount checks,
 // before podman binds anything: its workspace must resolve to the tree's
-// mount point itself, each tree mount to exactly <tree>/<rel>, and under
+// mount point itself, each tree mount (with the read-only .scion) to exactly
+// <tree>/<rel>, so each is a real directory reached through no link, and under
 // nested virtualization /dev/kvm must be a character device reached
 // through no link. A worker's record has none of these (Record.check).
 func (r *Runtime) checkManagerPaths(ctx context.Context, rec Record, ws string) error {
@@ -496,9 +497,12 @@ func (r *Runtime) checkManagerPaths(ctx context.Context, rec Record, ws string) 
 	if ws != r.c.Tree {
 		return fmt.Errorf("%w: the workspace", ErrTreeMountMoved)
 	}
-	for _, t := range rec.TreeMounts {
+	for _, t := range managerTreeMounts(rec) {
 		got, err := jail.ResolveInTree(ctx, r.c.Runner, r.c.Tree, t.Rel)
 		if err != nil {
+			if t.Rel == scionProjectDir {
+				return fmt.Errorf("podmanrt: the tree's %s, which the manager mounts read-only, must be a real directory (lever apply makes it): %w", scionProjectDir, err)
+			}
 			return fmt.Errorf("podmanrt: tree mount %q of %q: %w", t.Rel, rec.Name, err)
 		}
 		if got != path.Join(r.c.Tree, t.Rel) {

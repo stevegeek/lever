@@ -541,3 +541,56 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 @media (min-width: 1100px) {
   #live:not(.open) #liveagent, #live:not(.open) #livewhen, #live:not(.open) #liveabout, #live:not(.open) #liveterm { display: none; }
 }
+/* The room and agent dialogs (roomadmin.js), operators only: + New room and
+   + Start an agent under the room list, Add to room or "Set in lever.yaml"
+   in a room's header, and their modal dialogs. */
+.adminbox { display: flex; flex: 1; gap: 8px; align-items: center; }
+.adminbox .dashed { flex: 1; min-height: 40px; padding: 0 10px; border: 1px dashed var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.adminbox .slotbtn { min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.adminbox .slotnote { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.dlg {
+  width: min(480px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  overflow: auto;
+}
+.dlg .dlgform { padding: 0; background: none; border: 0; }
+.dlg::backdrop { background: rgba(0, 0, 0, 0.35); }
+.dlg h2 { margin: 0 0 12px; font-size: 18px; }
+.dlg h3 { margin: 0 0 6px; font-size: 14px; color: var(--muted); }
+.dlgbody { display: flex; flex-direction: column; gap: 12px; }
+.dlgfield { display: flex; flex-direction: column; gap: 4px; }
+.dlgfield label { font-size: 14px; font-weight: 600; }
+.dlg input[type="text"], .dlg select, .dlg textarea {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.dlg textarea { flex: none; max-height: 40dvh; border-radius: 8px; resize: vertical; }
+.dlgset { margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.dlgset legend { padding: 0 4px; font-size: 14px; font-weight: 600; }
+.dlgcheck { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; min-height: 32px; }
+.dlghint { margin: 0; font-size: 13px; color: var(--muted); }
+.dlglist { list-style: none; margin: 0; padding: 0; }
+.dlglist li { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-height: 44px; border-bottom: 1px solid var(--line); }
+.dlgname { overflow-wrap: anywhere; }
+.dlgadd { display: flex; gap: 8px; align-items: flex-end; }
+.dlgadd .dlgfield { flex: 1; }
+.dlgask { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; }
+.dlgnote { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dlgrow { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.dlgask .dlgrow { margin-top: 0; }
+.dlg button { min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.dlg button.primary { background: var(--mine); border-color: var(--mine); color: var(--mine-text); }
+.dlg button.danger { border-color: var(--bad); color: var(--bad); }
+.dlg button:disabled { opacity: 0.5; cursor: default; }
+.dlg .error { margin: 8px 0 0; }

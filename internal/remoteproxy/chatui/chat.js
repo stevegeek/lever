@@ -37,7 +37,9 @@
 //
 //   Also (from the live panel): lever:agents (detail: the agent list's
 //   tier, flags and agents), sent with lever:room; lever:ask replays both;
-//   lever:refresh reads the lists again soon.
+//   lever:refresh reads the lists again soon. (From the room dialogs):
+//   lever:who (detail: login, tier) before each lever:room; lever:open
+//   (detail: {room} or {agent}, or neither) reads the lists and opens it.
 
 import {
   UPLOAD_MS,
@@ -376,6 +378,7 @@ function managerRoom() {
 // of the list's own words; nothing in it is markup.
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+  if (roster) document.dispatchEvent(new CustomEvent('lever:who', { detail: { login: roster.login, tier: roster.tier } }));
   const r = chat ? chat.room : null;
   const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
     members: r.members.map((m) => ({ ...m })), agent: chat.agent, tier: roster ? roster.tier : '' } : null;
@@ -1927,6 +1930,35 @@ function openAgentRoom(name) {
   if (r) openRoom(r.id);
   return !!r;
 }
+
+// openListed answers lever:open: the lists are read again (a room just
+// made, or an agent just started, may take a moment to be listed), then the
+// room is opened if it is not open already. Only a listed room opens.
+const OPEN_TRIES = 4;
+const OPEN_RETRY_MS = 1000;
+async function openListed(want) {
+  const room = want && typeof want.room === 'string' ? want.room : '';
+  const agent = want && typeof want.agent === 'string' ? want.agent : '';
+  const was = current;
+  for (let i = 0; i < OPEN_TRIES; i++) {
+    // The person opened another room meanwhile: that one stays.
+    if (current !== was) return;
+    const l = await readList();
+    if (!l.error) applyLists(l);
+    if (room && roomById(room)) {
+      if (current !== room) openRoom(room);
+      return;
+    }
+    if (agent && rooms.some((x) => twoAgent(x, roster) === agent)) {
+      if (!chat || chat.agent !== agent) openAgentRoom(agent);
+      return;
+    }
+    if (!room && !agent) return;
+    await new Promise((done) => setTimeout(done, OPEN_RETRY_MS));
+  }
+  if (current === was) showListNote(agent ? `${agent} is not listed yet: open it from the list when it is.` : 'The new room is not listed yet: open it from the list when it is.');
+}
+document.addEventListener('lever:open', (ev) => void openListed(ev && ev.detail));
 
 function closeChat() {
   cancelDictation();

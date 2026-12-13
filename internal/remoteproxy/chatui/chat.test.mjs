@@ -3471,9 +3471,10 @@ test('R5: hooks: data-agent on senders and a room of two\'s title; lever:open-ro
   assert.ok(env.roomEvents.length > ev0);
   assert.equal(env.roomEvents.filter((e) => e.type === 'lever:room').at(-1).detail.id, NEW);
   // room-request sends it once more, now.
-  const ev1 = env.roomEvents.length;
+  const rooms = () => env.roomEvents.filter((e) => e.type === 'lever:room').length;
+  const ev1 = rooms();
   env.document.dispatch('lever:room-request');
-  assert.equal(env.roomEvents.length, ev1 + 1);
+  assert.equal(rooms(), ev1 + 1);
   assert.equal(env.roomEvents.at(-1).type, 'lever:room');
   assert.equal(env.roomEvents.at(-1).detail.canChange, true);
 });

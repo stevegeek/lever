@@ -78,11 +78,12 @@ class FakeNode {
     for (let n = this; n; n = n.parentNode) if (n.attrs && Object.hasOwn(n.attrs, m[1])) return n;
     return null;
   }
-  // A dialog's.
+  // A <dialog>: open while shown modal; close fires close once.
   showModal() {
     this.open = true;
   }
   close() {
+    if (!this.open) return;
     this.open = false;
     this.dispatch('close');
   }
@@ -597,9 +598,14 @@ export async function load(hub, opts = {}) {
   };
   env.memberRows = () => env.els.members.children.map((li) => chip(li.children[0]));
   env.count = (method, prefix) => env.calls.filter((c) => c.method === method && c.path.startsWith(prefix)).length;
-  await import(`./chat.js?load=${++loads}`);
+  const n = ++loads;
+  // opts.scripts: the page's other scripts. A browser runs them after
+  // chat.js, whose first events wait for its first answers; here they load
+  // first, so they hear those events however fast the scripted server is.
+  for (const f of opts.scripts || []) await import(`./${f}?load=${n}`);
+  await import(`./chat.js?load=${n}`);
   // opts.panel: the operator's agent tools too, as chat.html loads them.
-  if (opts.panel) await import(`./agentpanel.js?load=${loads}`);
+  if (opts.panel) await import(`./agentpanel.js?load=${n}`);
   await tick(5);
   return env;
 }

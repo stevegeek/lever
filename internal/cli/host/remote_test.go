@@ -205,8 +205,8 @@ func TestRemoteStatusNotRunningNoConfig(t *testing.T) {
 	if !strings.Contains(out, "base_url") {
 		t.Errorf("output should mention base_url guidance when unset, got: %q", out)
 	}
-	if !strings.Contains(out, "PAT: absent") {
-		t.Errorf("output should report PAT absent, got: %q", out)
+	if strings.Contains(out, "PAT") {
+		t.Errorf("output should not report the remote PAT, got: %q", out)
 	}
 }
 
@@ -225,7 +225,7 @@ func TestRemoteStatusShowsBaseURLWhenSet(t *testing.T) {
 	}
 }
 
-func TestRemoteStatusNeverPrintsPATValue(t *testing.T) {
+func TestRemoteStatusNeverReportsThePAT(t *testing.T) {
 	dir := t.TempDir()
 	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n"))
 	t.Chdir(dir)
@@ -247,8 +247,9 @@ func TestRemoteStatusNeverPrintsPATValue(t *testing.T) {
 	if strings.Contains(out, secret) {
 		t.Fatal("remote status output must never contain the PAT value")
 	}
-	if !strings.Contains(out, "PAT: present") {
-		t.Errorf("output should report PAT present, got: %q", out)
+	// Nothing in the web path reads the remote PAT, so status does not report it.
+	if strings.Contains(out, "PAT") {
+		t.Errorf("output should not report the remote PAT, got: %q", out)
 	}
 }
 

@@ -1,4 +1,4 @@
-package remoteproxy
+package hubimport
 
 import (
 	"bufio"
@@ -267,100 +267,6 @@ func TestJailDialCarriesHTTPKeepAlive(t *testing.T) {
 	}
 	if n := conns.Load(); n != 1 {
 		t.Fatalf("server saw %d connections, want 1 — the conn is not keep-alive-clean", n)
-	}
-}
-
-// TestJailDialCarriesWebSocketUpgrade: a real 101 and two-way exchange over
-// a jailConn through NewHandler; fails if Transport is swapped for a
-// RoundTripper that breaks upgrades.
-func TestJailDialCarriesWebSocketUpgrade(t *testing.T) {
-	var gotAuth, gotCookie string
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth, gotCookie = r.Header.Get("Authorization"), r.Header.Get("Cookie")
-		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			http.Error(w, "not an upgrade request", http.StatusBadRequest)
-			return
-		}
-		conn, buf, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Errorf("hijack: %v", err)
-			return
-		}
-		defer conn.Close()
-		if _, err := buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"); err != nil {
-			return
-		}
-		if err := buf.Flush(); err != nil {
-			return
-		}
-		line, err := buf.ReadString('\n')
-		if err != nil {
-			return
-		}
-		_, _ = buf.WriteString("echo:" + line)
-		_ = buf.Flush()
-	}))
-	defer hub.Close()
-
-	// Target names a dead address, so a handler keeping the default dialer
-	// fails here.
-	t.Setenv(helperAddrEnv, mustURL(t, hub.URL).Host)
-	proxy := httptest.NewServer(NewHandler(Config{
-		Target:      mustURL(t, "http://127.0.0.1:1"),
-		Session:     testSession(),
-		ServeHost:   "mac.ts.net",
-		DialContext: JailDial(staticPrefix(helperPrefix(t)...)),
-	}))
-	defer proxy.Close()
-
-	c, err := net.Dial("tcp", proxy.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("dial proxy: %v", err)
-	}
-	defer c.Close()
-	if err := c.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
-		t.Fatalf("SetDeadline: %v", err)
-	}
-	_, err = c.Write([]byte("GET /api/v1/agents/x/attach HTTP/1.1\r\nHost: mac.ts.net\r\n" +
-		"Upgrade: websocket\r\nConnection: Upgrade\r\n" +
-		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
-		"Authorization: Bearer attacker\r\nCookie: scion_sess=evil\r\n\r\n"))
-	if err != nil {
-		t.Fatalf("write upgrade request: %v", err)
-	}
-
-	br := bufio.NewReader(c)
-	status, err := br.ReadString('\n')
-	if err != nil {
-		t.Fatalf("read status line: %v", err)
-	}
-	if !strings.Contains(status, "101") {
-		t.Fatalf("status line = %q, want 101 Switching Protocols", strings.TrimSpace(status))
-	}
-	for {
-		h, err := br.ReadString('\n')
-		if err != nil {
-			t.Fatalf("read headers: %v", err)
-		}
-		if h == "\r\n" {
-			break
-		}
-	}
-	if _, err := c.Write([]byte("ping\n")); err != nil {
-		t.Fatalf("write after upgrade: %v", err)
-	}
-	echo, err := br.ReadString('\n')
-	if err != nil {
-		t.Fatalf("read after upgrade: %v", err)
-	}
-	if echo != "echo:ping\n" {
-		t.Fatalf("tunnelled reply = %q, want %q", echo, "echo:ping\n")
-	}
-	if gotAuth != "" {
-		t.Errorf("Authorization = %q — the client's header must not survive the upgrade path", gotAuth)
-	}
-	if gotCookie != sessionCookieName+"="+testCookie {
-		t.Errorf("Cookie = %q through the upgrade path, want only the injected session", gotCookie)
 	}
 }
 

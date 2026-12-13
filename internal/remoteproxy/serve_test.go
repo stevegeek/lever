@@ -1,6 +1,7 @@
 package remoteproxy
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -408,6 +409,41 @@ func TestServerTimeouts(t *testing.T) {
 	}
 	if srv.Handler == nil {
 		t.Error("Handler must be wired")
+	}
+}
+
+// TestOptionsStarReachesTheGate: net/http answers "OPTIONS *" 200 itself
+// unless told not to; the gate refuses it (an unrooted path) and audits it.
+func TestOptionsStarReachesTheGate(t *testing.T) {
+	var lines lockedLines
+	cfg := gateConfig(testServeHost)
+	cfg.Audit = lines.add
+	srv := newServer(newTestHandler(cfg))
+	if !srv.DisableGeneralOptionsHandler {
+		t.Fatal("DisableGeneralOptionsHandler is off")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(conn, "OPTIONS * HTTP/1.1\r\nHost: "+testServeHost+"\r\nTailscale-User-Login: "+chatOp+"\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodOptions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || lines.last().Decision != DecisionDenyPath {
+		t.Fatalf("OPTIONS *: %d %+v, want the gate's 400 deny-path", resp.StatusCode, lines.last())
 	}
 }
 

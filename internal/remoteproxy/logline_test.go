@@ -2,12 +2,8 @@ package remoteproxy
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"log"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,17 +29,6 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	var b bytes.Buffer
 	slog.SetDefault(logging.New(&b, "remote-proxy"))
 	return &b
-}
-
-func TestUpstreamFailureWithoutAuditIsAWarnLine(t *testing.T) {
-	buf := captureLog(t)
-	r := httptest.NewRequest(http.MethodGet, "/x", nil)
-	r = r.WithContext(context.WithValue(r.Context(), ctxStateKey{}, &ctxState{line: &AuditLine{}}))
-	upstreamFailed(nil)(httptest.NewRecorder(), r, errors.New("dial tcp 127.0.0.1:1: connection refused"))
-	line := strings.TrimSpace(buf.String())
-	if !logLineRE.MatchString(line) || !strings.Contains(line, `msg="upstream request failed" component=remote-proxy err="dial tcp 127.0.0.1:1: connection refused"`) {
-		t.Fatalf("line: %q", line)
-	}
 }
 
 func TestAuditWriteFailureIsAWarnLine(t *testing.T) {

@@ -59,7 +59,7 @@ func names(ans agentsAnswer) []string {
 
 func TestSpawnedAgentsListedForTheOperatorOnly(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(spawnedConfig(t, hub, nil))
+	h := newTestHandler(spawnedConfig(t, hub, nil))
 	rw, ans := agentsAs(t, h, chatOp)
 	if rw.Code != http.StatusOK {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
@@ -92,7 +92,7 @@ func TestSpawnedListIsCachedAndFailsToNone(t *testing.T) {
 	hub := newPageHub(t)
 	var calls atomic.Int32
 	cfg := spawnedConfig(t, hub, &calls)
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	for range 3 {
 		g.viewerFor(context.Background(), chatOp)
 	}
@@ -109,7 +109,7 @@ func TestSpawnedListIsCachedAndFailsToNone(t *testing.T) {
 		}
 		return good(ctx)
 	}
-	g = NewHandler(cfg).(*gate)
+	g = newTestHandler(cfg).(*gate)
 	g.viewerFor(context.Background(), chatOp)
 	fail.Store(true)
 	g.spawnedList.at = g.spawnedList.at.Add(-spawnedTTL)
@@ -144,7 +144,7 @@ func TestFilesNotOfferedForSpawnedAgents(t *testing.T) {
 	cfg := spawnedConfig(t, hub, nil)
 	cfg.Files = &FilesConfig{Tree: t.TempDir(), MaxBytes: 1 << 20, Extensions: []string{".txt"}, LedgerDir: t.TempDir(),
 		Workspaces: map[string]string{"boss": ".", "w1": "workers/w1", "w2": "workers/w2", "w3": "workers/w3"}}
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	_, ans := agentsAs(t, h, chatOp)
 	for _, a := range ans.Agents {
 		if a.NoFiles != (a.Name == "s-abc234") {
@@ -163,7 +163,7 @@ func TestWakeASpawnedAgent(t *testing.T) {
 	wr := &wakeRec{}
 	cfg := spawnedConfig(t, hub, nil)
 	cfg.Wake = wr.fn
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := wakePost(h, chatOp, "s-abc234"); rw.Code != http.StatusAccepted {
 		t.Fatalf("operator wake: %d %s", rw.Code, rw.Body)
 	}
@@ -206,7 +206,7 @@ func goGet(h http.Handler, login, p string) *httptest.ResponseRecorder {
 
 func TestGoLinks(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(spawnedConfig(t, hub, nil))
+	h := newTestHandler(spawnedConfig(t, hub, nil))
 
 	rw := goGet(h, chatOp, "/lever/go/s-abc234/chat")
 	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "/lever/chat#agent=s-abc234" {
@@ -284,7 +284,7 @@ func TestGoTerminalWithNoRecord(t *testing.T) {
 		delete(m, "s-abc234")
 		return m, err
 	}
-	if rw := goGet(NewHandler(cfg), chatOp, "/lever/go/s-abc234/terminal"); rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "/agents/") {
+	if rw := goGet(newTestHandler(cfg), chatOp, "/lever/go/s-abc234/terminal"); rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "/agents/") {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
 }
@@ -293,7 +293,7 @@ func TestGoTerminalWithNoRecord(t *testing.T) {
 // shape under /lever/go/ stays refused cross-site.
 func TestGoLinksAreEntryPages(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(spawnedConfig(t, hub, nil))
+	h := newTestHandler(spawnedConfig(t, hub, nil))
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, navRequest("GET", "/lever/go/s-abc234/terminal", chatOp))
 	if rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "refresh") || rw.Header().Get("Location") != "" {
@@ -332,7 +332,7 @@ func TestSpawnedReadIsSharedAndAlwaysEnds(t *testing.T) {
 		<-release
 		return good(ctx)
 	}
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	done := make(chan []SpawnedAgent, 8)
 	for range 8 {
 		go func() { done <- g.spawned(context.Background()) }()
@@ -357,7 +357,7 @@ func TestSpawnedReadIsSharedAndAlwaysEnds(t *testing.T) {
 	}
 
 	cfg.Spawned = func(context.Context) ([]SpawnedAgent, error) { panic("boom") }
-	g = NewHandler(cfg).(*gate)
+	g = newTestHandler(cfg).(*gate)
 	if got := g.spawned(context.Background()); got != nil {
 		t.Fatalf("%v", got)
 	}
@@ -381,7 +381,7 @@ func TestGoTerminalOfAPodmanAgent(t *testing.T) {
 		return m, err
 	}
 	for _, name := range []string{"s-abc234", "boss"} {
-		rw := goGet(NewHandler(cfg), chatOp, "/lever/go/"+name+"/terminal")
+		rw := goGet(newTestHandler(cfg), chatOp, "/lever/go/"+name+"/terminal")
 		body := rw.Body.String()
 		if rw.Code != http.StatusConflict || rw.Header().Get("Location") != "" || !strings.Contains(body, "No web terminal") ||
 			!strings.Contains(body, "lever attach "+name) || strings.Contains(body, "/agents/") {

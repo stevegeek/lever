@@ -16,15 +16,13 @@ import (
 type wakeRec struct {
 	mu    sync.Mutex
 	calls []string
-	tiers []string
 	err   error
 	block chan struct{}
 }
 
-func (w *wakeRec) fn(ctx context.Context, login, tier, worker string) error {
+func (w *wakeRec) fn(ctx context.Context, login, worker string) error {
 	w.mu.Lock()
 	w.calls = append(w.calls, login+" "+worker)
-	w.tiers = append(w.tiers, tier)
 	w.mu.Unlock()
 	if w.block != nil {
 		<-w.block
@@ -72,7 +70,7 @@ func TestWakeASuspendedWorker(t *testing.T) {
 	var lines lockedLines
 	cfg := wakeConfig(t, hub, wr)
 	cfg.Audit = lines.add
-	rw := wakePost(NewHandler(cfg), "c@x", "w1")
+	rw := wakePost(newTestHandler(cfg), "c@x", "w1")
 	if rw.Code != http.StatusAccepted || strings.TrimSpace(rw.Body.String()) != `{"state":"starting"}` {
 		t.Fatalf("%d %s", rw.Code, rw.Body.String())
 	}
@@ -81,8 +79,8 @@ func TestWakeASuspendedWorker(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got, v)
 		}
 	}
-	if !slices.Equal(wr.got(), []string{"c@x w1"}) || !slices.Equal(wr.tiers, []string{"contact"}) {
-		t.Fatalf("broker calls %v tiers %v", wr.got(), wr.tiers)
+	if !slices.Equal(wr.got(), []string{"c@x w1"}) {
+		t.Fatalf("broker calls %v", wr.got())
 	}
 	all := lines.all()
 	last := all[len(all)-1]
@@ -90,7 +88,7 @@ func TestWakeASuspendedWorker(t *testing.T) {
 		t.Fatalf("audit %+v", all)
 	}
 	// The operator wakes a stopped worker the same way.
-	if rw := wakePost(NewHandler(cfg), chatOp, "w3"); rw.Code != http.StatusAccepted {
+	if rw := wakePost(newTestHandler(cfg), chatOp, "w3"); rw.Code != http.StatusAccepted {
 		t.Fatalf("operator: %d", rw.Code)
 	}
 }
@@ -101,7 +99,7 @@ func TestWakeRefusesWhatTheLoginMayNotMessage(t *testing.T) {
 	var lines lockedLines
 	cfg := wakeConfig(t, hub, wr)
 	cfg.Audit = lines.add
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	var first string
 	for _, tc := range []struct{ login, name string }{
 		{"c@x", "boss"}, {"c@x", "w2"}, {"c@x", "w3"}, {"c@x", "nope"}, {chatOp, "boss"}, {chatOp, "nope"},
@@ -136,7 +134,7 @@ func TestWakeRefusesWhatTheLoginMayNotMessage(t *testing.T) {
 func TestWakeOriginRules(t *testing.T) {
 	hub := newPageHub(t)
 	wr := &wakeRec{}
-	h := NewHandler(wakeConfig(t, hub, wr))
+	h := newTestHandler(wakeConfig(t, hub, wr))
 	for name, hdr := range map[string][]string{
 		"no origin":    {"Origin", ""},
 		"cross origin": {"Origin", "https://evil.test"},
@@ -189,7 +187,7 @@ func TestWakeRateLimitIsPerAgentAcrossLogins(t *testing.T) {
 	wr := &wakeRec{}
 	cfg := wakeConfig(t, hub, wr)
 	now := time.Unix(1000, 0)
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	h.wakes.now = func() time.Time { return now }
 	if rw := wakePost(h, "c@x", "w1"); rw.Code != http.StatusAccepted {
 		t.Fatalf("first: %d", rw.Code)
@@ -253,7 +251,7 @@ func TestWakeStateAndBrokerAnswers(t *testing.T) {
 			wr := &wakeRec{}
 			cfg := wakeConfig(t, hub, wr)
 			tc.mut(&cfg, wr)
-			rw := wakePost(NewHandler(cfg), tc.login, "w1")
+			rw := wakePost(newTestHandler(cfg), tc.login, "w1")
 			var body map[string]string
 			_ = json.Unmarshal(rw.Body.Bytes(), &body)
 			if rw.Code != tc.code || body["error"] != tc.word || body["state"] != tc.state || len(wr.got()) != tc.brokers {
@@ -288,7 +286,7 @@ func TestWakeBrokerRefusalGivesTheSlotBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			hub := newPageHub(t)
 			wr := &wakeRec{err: tc.err}
-			h := NewHandler(wakeConfig(t, hub, wr))
+			h := newTestHandler(wakeConfig(t, hub, wr))
 			wakePost(h, "c@x", "w1")
 			if rw := wakePost(h, "c@x", "w1"); rw.Code != tc.secondCode || len(wr.got()) != tc.calls {
 				t.Fatalf("second wake: %d %s, broker calls %d; want %d, %d calls", rw.Code, rw.Body, len(wr.got()), tc.secondCode, tc.calls)
@@ -305,7 +303,7 @@ func TestWakeAnswersBeforeTheResumeEnds(t *testing.T) {
 	var lines lockedLines
 	cfg := wakeConfig(t, hub, wr)
 	cfg.Audit = lines.add
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	g.wakeWaitFor = 10 * time.Millisecond
 	if rw := wakePost(g, "c@x", "w1"); rw.Code != http.StatusAccepted {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
@@ -332,7 +330,7 @@ func TestWakeAnswersBeforeTheResumeEnds(t *testing.T) {
 func TestWakeRouteShape(t *testing.T) {
 	hub := newPageHub(t)
 	wr := &wakeRec{}
-	h := NewHandler(wakeConfig(t, hub, wr))
+	h := newTestHandler(wakeConfig(t, hub, wr))
 	for _, p := range []string{"/lever/api/agents/w1%2Fx/wake", "/lever/api/agents/W1/wake", "/lever/api/agents//wake",
 		"/lever/api/agents/w1/wake/", "/lever/api/agents/w1/wakeup", "/lever/api/agents/-w1/wake", "/lever/api/agents/w1/x/wake",
 		"/lever/api/agents/" + strings.Repeat("a", 64) + "/wake"} {
@@ -359,7 +357,7 @@ func TestWakeRefusesTheManagerByName(t *testing.T) {
 	cfg := wakeConfig(t, hub, wr)
 	cfg.Contacts = map[string][]string{"c@x": {"boss", "w1"}}
 	cfg.Workers = append(cfg.Workers, "boss")
-	rw := wakePost(NewHandler(cfg), "c@x", "boss")
+	rw := wakePost(newTestHandler(cfg), "c@x", "boss")
 	if rw.Code != http.StatusForbidden || strings.TrimSpace(rw.Body.String()) != `{"error":"not-allowed"}` || len(wr.got()) != 0 {
 		t.Fatalf("%d %s calls=%v", rw.Code, rw.Body, wr.got())
 	}
@@ -370,7 +368,7 @@ func TestWakeRefusesTheManagerByName(t *testing.T) {
 func TestWakeRouteOriginRuleItself(t *testing.T) {
 	hub := newPageHub(t)
 	wr := &wakeRec{}
-	g := NewHandler(wakeConfig(t, hub, wr)).(*gate)
+	g := newTestHandler(wakeConfig(t, hub, wr)).(*gate)
 	for name, origins := range map[string][]string{"null": {"null"}, "empty": {""}, "none": nil, "two": {"https://" + testServeHost, "https://" + testServeHost},
 		"http": {"http://" + testServeHost}, "other host": {"https://evil.test"}, "other port": {"https://" + testServeHost + ":8443"}} {
 		req := proxyRequest("POST", "/lever/api/agents/w1/wake", nil)

@@ -3,7 +3,6 @@ package remoteproxy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image/png"
 	"io"
@@ -68,9 +67,11 @@ func (h *pageHub) reached() []string {
 	return append([]string(nil), h.seen...)
 }
 
+// chatConfig is the chat page's config for an operator (chatOp) and a
+// contact (c@x). hub is unused: nothing is forwarded.
 func chatConfig(t *testing.T, hub *pageHub) Config {
 	t.Helper()
-	return Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: testServeHost,
+	return Config{ServeHost: testServeHost,
 		AllowedUsers: []string{chatOp, "c@x"}, Contacts: map[string][]string{"c@x": {"w1"}},
 		ContactSession: func(string) error { return nil },
 		ChatAgent:      "boss",
@@ -97,7 +98,7 @@ func chatDo(h http.Handler, login, method, target string, hdr ...string) *httpte
 
 func TestChatPageServesItsFiles(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for path, ctype := range map[string]string{
 		"/lever/chat":                  "text/html; charset=utf-8",
 		"/lever/chat.css":              "text/css; charset=utf-8",
@@ -160,7 +161,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 		}
 	}
 	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/;", "style-src mac.ts.net/lever/;",
-		"img-src mac.ts.net/favicon.svg mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+		"img-src mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 		"require-trusted-types-for 'script'", "trusted-types 'none'"} {
 		if !strings.Contains(csp, need) {
 			t.Errorf("chat CSP lacks %q: %s", need, csp)
@@ -170,7 +171,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 		t.Errorf("push off: the CSP names a worker source: %s", csp)
 	}
 	if want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/; connect-src 'self'; " +
-		"img-src mac.ts.net/favicon.svg mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
+		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"; csp != want {
 		t.Errorf("chat CSP\n got %s\nwant %s", csp, want)
 	}
@@ -191,7 +192,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 
 func TestChatPageRootRedirect(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, target := range []string{"/", "/?returnTo=//evil.test", "/?x=https://evil.test/lever/chat"} {
 		for _, method := range []string{"GET", "HEAD"} {
 			rw := chatDo(h, chatOp, method, target)
@@ -206,20 +207,19 @@ func TestChatPageRootRedirect(t *testing.T) {
 	if got := hub.reached(); len(got) != 0 {
 		t.Fatalf("the root redirect reached the hub: %v", got)
 	}
-	for _, c := range [][2]string{{"POST", "/"}, {"GET", "/agents"}, {"GET", "/chat"}, {"GET", "/leverage"}, {"GET", "/api/v1/agents"}} {
-		rw := chatDo(h, chatOp, c[0], c[1])
-		if rw.Code != http.StatusOK || rw.Header().Get("Location") != "" {
-			t.Errorf("%s %s: %d, want it forwarded", c[0], c[1], rw.Code)
-		}
+	if rw := chatDo(h, chatOp, "POST", "/", "Origin", "https://"+testServeHost); rw.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /: %d, want 405", rw.Code)
 	}
-	if got := strings.Join(hub.reached(), ","); got != "POST /,GET /agents,GET /chat,GET /leverage,GET /api/v1/agents" {
-		t.Fatalf("forwarded %q", got)
+	for _, p := range []string{"/agents", "/chat", "/leverage", "/api/v1/agents"} {
+		if rw := chatDo(h, chatOp, "GET", p); rw.Code != http.StatusNotFound || rw.Header().Get("Location") != "" {
+			t.Errorf("GET %s: %d, want 404", p, rw.Code)
+		}
 	}
 }
 
 func TestChatPageOwnsItsPrefix(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, p := range []string{"/lever", "/lever/", "/lever/nope", "/lever/chat/", "/lever/chat.html", "/lever/chatui/chat.js",
 		"/lever/api/", "/lever/api/chat", "/lever/api/chat/x", "/lever/api/agents/", "/lever/api/agents/w1", "/lever/api/agentsx", "/lever/chatcore.test.mjs", "/lever/chat.test.mjs", "/lever/chatcss.test.mjs",
 		"/lever/fakebrowser.mjs", "/lever/package.json"} {
@@ -238,7 +238,7 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 		t.Errorf("GET /lever/../api/v1/agents: %d, want 400", rw.Code)
 	}
 	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH", "OPTIONS"} {
-		for _, p := range []string{chatPagePath, chatAgentsPath, "/lever/chat.js", chatManifestPath, "/lever/icon-192.png"} {
+		for _, p := range []string{chatPagePath, "/lever/chat.js", chatManifestPath, "/lever/icon-192.png"} {
 			if rw := chatDo(h, chatOp, m, p); rw.Code != http.StatusMethodNotAllowed || rw.Header().Get("Allow") != "GET, HEAD" {
 				t.Errorf("%s %s: %d Allow %q, want 405 and the allowed methods", m, p, rw.Code, rw.Header().Get("Allow"))
 			}
@@ -249,37 +249,9 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 	}
 }
 
-func TestChatPageOffLeavesEveryPathToTheHub(t *testing.T) {
-	hub := newPageHub(t)
-	cfg := chatConfig(t, hub)
-	cfg.ChatAgent = ""
-	h := NewHandler(cfg)
-	paths := []string{"/", chatPagePath, "/lever/chat.js", chatAgentsPath, "/lever/nope"}
-	for _, p := range paths {
-		if rw := chatDo(h, chatOp, "GET", p); rw.Code != http.StatusOK || rw.Body.String() != "{}" {
-			t.Errorf("GET %s: %d %q, want the hub's answer", p, rw.Code, rw.Body)
-		}
-	}
-	if got := hub.reached(); len(got) != len(paths) {
-		t.Fatalf("the hub saw %v, want all of %v", got, paths)
-	}
-}
-
-func TestChatPageNeedsAVerifiedLogin(t *testing.T) {
-	hub := newPageHub(t)
-	cfg := chatConfig(t, hub)
-	cfg.AllowedUsers, cfg.Contacts = nil, nil
-	h := NewHandler(cfg)
-	for _, p := range []string{"/", chatPagePath, chatAgentsPath} {
-		if rw := chatDo(h, chatOp, "GET", p); rw.Code != http.StatusOK || rw.Body.String() != "{}" {
-			t.Errorf("GET %s: %d %q, want it forwarded", p, rw.Code, rw.Body)
-		}
-	}
-}
-
 func TestChatPageStaysBehindTheGate(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for name, hdr := range map[string][]string{
 		"unknown login":      {"Tailscale-User-Login", "stranger@x"},
 		"cross origin":       {"Origin", "https://evil.test"},
@@ -308,24 +280,6 @@ func TestChatPageStaysBehindTheGate(t *testing.T) {
 	if rw.Code != http.StatusForbidden {
 		t.Errorf("foreign Host: %d, want 403", rw.Code)
 	}
-	cfg := chatConfig(t, hub)
-	cfg.Session = &stubSession{err: errors.New("login failed")}
-	if rw := chatDo(NewHandler(cfg), chatOp, "GET", chatPagePath); rw.Code != http.StatusBadGateway {
-		t.Errorf("no hub session: %d, want 502", rw.Code)
-	}
-}
-
-func TestValidHubID(t *testing.T) {
-	for _, good := range []string{"a", "id-mgr", "0191f2c4-7b1e-7c3a-9d2e-3f4a5b6c7d8e", "A_b-9", strings.Repeat("a", 128)} {
-		if !validHubID(good) {
-			t.Errorf("validHubID(%q) = false", good)
-		}
-	}
-	for _, bad := range []string{"", " ", "a b", "a/b", "a:b", "a.b", "..", "a%2f", "a\n", "a\x00", "é", "a\"", "a'", "<a>", strings.Repeat("a", 129)} {
-		if validHubID(bad) {
-			t.Errorf("validHubID(%q) = true", bad)
-		}
-	}
 }
 
 func TestChatPageAuditsEveryAnswer(t *testing.T) {
@@ -334,7 +288,7 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 	var mu sync.Mutex
 	var lines []AuditLine
 	cfg.Audit = func(l AuditLine) { mu.Lock(); lines = append(lines, l); mu.Unlock() }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, c := range []struct {
 		method, path string
 		status       int
@@ -343,13 +297,26 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 		{"GET", chatPagePath, http.StatusOK},
 		{"GET", "/lever/chat.js", http.StatusOK},
 		{"GET", chatAgentsPath, http.StatusOK},
-		{"GET", "/lever/nope", http.StatusNotFound},
-		{"POST", chatPagePath, http.StatusMethodNotAllowed},
 	} {
 		lines = nil
 		chatDo(h, chatOp, c.method, c.path)
 		if len(lines) != 1 || lines[0].Decision != DecisionAllow || lines[0].Status != c.status || lines[0].Path != c.path || lines[0].TSLogin != chatOp {
 			t.Errorf("%s %s: audit %+v, want one allow line with status %d", c.method, c.path, lines, c.status)
+		}
+	}
+	for _, c := range []struct {
+		method, path string
+		status       int
+		decision     Decision
+	}{
+		{"GET", "/lever/nope", http.StatusNotFound, DecisionNotFound},
+		{"GET", "/agents", http.StatusNotFound, DecisionNotFound},
+		{"POST", chatPagePath, http.StatusMethodNotAllowed, DecisionDenyWrite},
+	} {
+		lines = nil
+		chatDo(h, chatOp, c.method, c.path)
+		if len(lines) != 1 || lines[0].Decision != c.decision || lines[0].Status != c.status {
+			t.Errorf("%s %s: audit %+v, want one %s line with status %d", c.method, c.path, lines, c.decision, c.status)
 		}
 	}
 }
@@ -525,7 +492,7 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 
 func TestChatManifest(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	rw := chatDo(h, chatOp, "GET", chatManifestPath)
 	if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != "application/manifest+json" {
 		t.Fatalf("%d %q, want 200 application/manifest+json", rw.Code, rw.Header().Get("Content-Type"))
@@ -591,18 +558,19 @@ func TestChatManifestShortName(t *testing.T) {
 	}
 }
 
-// A contact lands on the page and never gets the hub's shell or console.
+// A contact lands on the page; nothing else is there for it.
 func TestChatPageForContacts(t *testing.T) {
-	hub := newPageHub(t)
 	var lines []AuditLine
-	cfg := chatConfig(t, hub)
+	cfg := chatConfig(t, nil)
 	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
-	h := NewHandler(cfg)
-	for _, p := range []string{"/", "/agents", "/chat/dm/" + url.PathEscape("dm:agent:"+agentW1+":user:u-c"), "/settings", "/agents/" + chatMgrID + "/terminal"} {
-		for _, m := range []string{"GET", "HEAD"} {
-			rw := chatDo(h, "c@x", m, p)
-			if rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath || rw.Header().Get("Cache-Control") != "no-store" {
-				t.Errorf("%s %s as a contact: %d %q, want 302 %s", m, p, rw.Code, rw.Header().Get("Location"), chatPagePath)
+	h := newTestHandler(cfg)
+	for _, m := range []string{"GET", "HEAD"} {
+		if rw := chatDo(h, "c@x", m, "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
+			t.Errorf("%s / as a contact: %d %q, want 302 %s", m, rw.Code, rw.Header().Get("Location"), chatPagePath)
+		}
+		for _, p := range []string{"/agents", "/chat/dm/" + url.PathEscape("dm:agent:id-w1:user:u-c"), "/settings", "/agents/" + chatMgrID + "/terminal"} {
+			if rw := chatDo(h, "c@x", m, p); rw.Code != http.StatusNotFound {
+				t.Errorf("%s %s as a contact: %d, want 404", m, p, rw.Code)
 			}
 		}
 	}
@@ -616,17 +584,15 @@ func TestChatPageForContacts(t *testing.T) {
 			t.Errorf("GET %s: %d, want %d", p, rw.Code, code)
 		}
 	}
-	for _, p := range []string{chatPagePath, chatAgentsPath} {
-		if rw := chatDo(h, "c@x", "POST", p, "Origin", "https://"+testServeHost); rw.Code != http.StatusMethodNotAllowed {
-			t.Errorf("POST %s: %d, want 405", p, rw.Code)
-		}
+	if rw := chatDo(h, "c@x", "POST", chatPagePath, "Origin", "https://"+testServeHost); rw.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST %s: %d, want 405", chatPagePath, rw.Code)
 	}
-	// Nothing of the page reaches the hub.
-	for _, r := range hub.reached() {
-		t.Errorf("the hub saw a page request: %s", r)
+	// POST /lever/api/agents starts an agent: an operator's action.
+	if rw := chatDo(h, "c@x", "POST", chatAgentsPath, "Origin", "https://"+testServeHost); rw.Code != http.StatusForbidden {
+		t.Errorf("POST %s as a contact: %d, want 403", chatAgentsPath, rw.Code)
 	}
 	for _, l := range lines {
-		if l.TSLogin != "c@x" || (l.Decision != DecisionAllow) {
+		if l.TSLogin != "c@x" || (l.Decision != DecisionAllow && l.Decision != DecisionNotFound && l.Decision != DecisionDenyAction && l.Decision != DecisionDenyWrite) {
 			t.Errorf("audit %+v", l)
 		}
 	}
@@ -634,7 +600,7 @@ func TestChatPageForContacts(t *testing.T) {
 
 func TestContactManifestIsGeneric(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	c := chatDo(h, "c@x", "GET", chatManifestPath)
 	o := chatDo(h, chatOp, "GET", chatManifestPath)
 	if strings.Contains(c.Body.String(), "boss") || !strings.Contains(o.Body.String(), "boss") {
@@ -646,20 +612,5 @@ func TestContactManifestIsGeneric(t *testing.T) {
 	}
 	if c.Header().Get("ETag") == o.Header().Get("ETag") {
 		t.Fatal("two manifests share an ETag")
-	}
-}
-
-func TestContactWithoutChatPage(t *testing.T) {
-	hub := newPageHub(t)
-	cfg := chatConfig(t, hub)
-	cfg.ChatAgent = ""
-	h := NewHandler(cfg)
-	for _, p := range []string{"/", chatPagePath, "/agents", chatAgentsPath} {
-		if rw := chatDo(h, "c@x", "GET", p); rw.Code != http.StatusForbidden {
-			t.Fatalf("%s: %d %s, want 403", p, rw.Code, rw.Body.String())
-		}
-	}
-	if got := hub.reached(); len(got) != 0 {
-		t.Fatalf("the hub was reached: %v", got)
 	}
 }

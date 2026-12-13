@@ -114,54 +114,6 @@ func TestRemoteAgentStatesOverTheOperatorSocket(t *testing.T) {
 	}
 }
 
-// The pane comes from the broker's operator socket: its refusals map to the
-// proxy's errors, and an answer over the limit is refused.
-func TestRemoteAgentPaneOverTheOperatorSocket(t *testing.T) {
-	var asked []string
-	st := fakeOperatorSocket(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != broker.PathOperatorAgentsPane || r.Method != http.MethodPost {
-			http.NotFound(w, r)
-			return
-		}
-		var req broker.AgentPaneRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		asked = append(asked, req.Agent)
-		switch req.Agent {
-		case "down":
-			w.Header().Set(broker.ReasonHeader, broker.ReasonNotRunning)
-			http.Error(w, "down is not running", http.StatusConflict)
-		case "big":
-			w.Header().Set(broker.ReasonHeader, broker.ReasonPaneTooLarge)
-			http.Error(w, "over", http.StatusBadGateway)
-		case "huge":
-			_ = json.NewEncoder(w).Encode(broker.AgentPaneResponse{Text: strings.Repeat("x", 1<<20+1)})
-		case "odd":
-			w.Header().Set(broker.ReasonHeader, "SECRET reason that is far too long to be repeated whole anywhere")
-			http.Error(w, "SECRET", http.StatusBadGateway)
-		default:
-			_ = json.NewEncoder(w).Encode(broker.AgentPaneResponse{Text: "pane of " + req.Agent + "\n"})
-		}
-	})
-	pane := remoteAgentPane(&config.App{Name: "boss", Tree: t.TempDir()}, st)
-	if got, err := pane(context.Background(), "w1"); err != nil || got != "pane of w1\n" {
-		t.Fatalf("%q %v", got, err)
-	}
-	if _, err := pane(context.Background(), "down"); !errors.Is(err, remoteproxy.ErrPaneNotRunning) {
-		t.Fatalf("down: %v", err)
-	}
-	for _, name := range []string{"big", "huge"} {
-		if _, err := pane(context.Background(), name); !errors.Is(err, remoteproxy.ErrPaneTooLarge) {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if _, err := pane(context.Background(), "odd"); err == nil || strings.Contains(err.Error(), "far too long to be repeated") {
-		t.Fatalf("odd: %v", err)
-	}
-	if !slices.Equal(asked, []string{"w1", "down", "big", "huge", "odd"}) {
-		t.Fatalf("asked %v", asked)
-	}
-}
-
 func TestRemoteWakeOverTheOperatorSocket(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "lw") // short: socket paths are capped
 	if err != nil {
@@ -195,15 +147,15 @@ func TestRemoteWakeOverTheOperatorSocket(t *testing.T) {
 	}
 	// For is always set, so the broker applies the chat page's narrower
 	// rules whatever the login.
-	if err := wake(context.Background(), "c@x", "contact", "w1"); err != nil || got.Worker != "" || got.For == nil || *got.For != (broker.ResumeFor{Worker: "w1", Login: "c@x", Tier: "contact"}) {
+	if err := wake(context.Background(), "c@x", "w1"); err != nil || got.Worker != "" || got.For == nil || *got.For != (broker.ResumeFor{Worker: "w1", Login: "c@x"}) {
 		t.Fatalf("%v %+v", err, got)
 	}
 	var we *remoteproxy.WakeError
-	if err := wake(context.Background(), "c@x", "contact", "w-busy"); !errors.As(err, &we) || we.Status != http.StatusConflict {
+	if err := wake(context.Background(), "c@x", "w-busy"); !errors.As(err, &we) || we.Status != http.StatusConflict {
 		t.Fatalf("refusal: %v", err)
 	}
 	srv.Close()
-	if err := wake(context.Background(), "c@x", "contact", "w1"); !errors.As(err, &we) || we.Status != 0 {
+	if err := wake(context.Background(), "c@x", "w1"); !errors.As(err, &we) || we.Status != 0 {
 		t.Fatalf("no broker: %v", err)
 	}
 }

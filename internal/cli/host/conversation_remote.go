@@ -22,13 +22,17 @@ const conversationNewLog = "conversation-new.log"
 
 // remoteNewConversation backs the chat page's new conversation: `lever
 // conversation new --by chat` as the host user, the proxy's own authority.
-// Nil when the state directory is inside the tree: lever keeps no backup
-// there, and makes no reset without one.
-func remoteNewConversation(app *config.App, st state.State, configPath string) func(ctx context.Context, force bool) (string, error) {
+// It runs only for a login lever.yaml makes an operator, whatever the proxy
+// decided. Nil when the state directory is inside the tree: lever keeps no
+// backup there, and makes no reset without one.
+func remoteNewConversation(app *config.App, st state.State, configPath string) func(ctx context.Context, login string, force bool) (string, error) {
 	if brokerctl.StateInsideTree(app, st) {
 		return nil
 	}
-	return func(ctx context.Context, force bool) (string, error) {
+	return func(ctx context.Context, login string, force bool) (string, error) {
+		if remoteLoginTier(app, login) != config.TierOperator {
+			return "", remoteproxy.ErrConversationNotAllowed
+		}
 		start := time.Now()
 		code, err := startConversationNew(ctx, st, configPath, "chat", force)
 		switch {
@@ -123,4 +127,18 @@ func runConversationNew(ctx context.Context, st state.State, configPath, by stri
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
+}
+
+// remoteLoginTier is login's tier from lever.yaml's remote.allowed_users, or
+// "" for a login it does not list.
+func remoteLoginTier(app *config.App, login string) string {
+	if login == "" {
+		return ""
+	}
+	for _, u := range app.Remote.AllowedUsers {
+		if u.Login == login {
+			return u.EffectiveTier()
+		}
+	}
+	return ""
 }

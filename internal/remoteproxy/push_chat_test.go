@@ -47,7 +47,7 @@ func newTriggerEnv(t *testing.T) *triggerEnv {
 	e := &triggerEnv{fs: &fakeSender{}, chat: newFakeChat(), lines: &lockedLines{}, now: t0}
 	cfg, p := pushConfig(t, page, e.fs, e.lines)
 	cfg.Chat = e.chat
-	e.g = NewHandler(cfg).(*gate)
+	e.g = newTestHandler(cfg).(*gate)
 	e.p = p
 	p.now = func() time.Time { return e.now }
 	return e

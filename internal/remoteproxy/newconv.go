@@ -39,6 +39,9 @@ const (
 var (
 	ErrConversationBusy   = errors.New("the manager is in the middle of a turn")
 	ErrConversationLocked = errors.New("another change to the manager is running")
+	// ErrConversationNotAllowed: lever.yaml does not make the login an
+	// operator (Config.NewConversation decides it again).
+	ErrConversationNotAllowed = errors.New("the login is not an operator")
 )
 
 const (
@@ -188,7 +191,7 @@ func (g *gate) serveNewConversation(w http.ResponseWriter, r *http.Request, line
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), newConvBudget)
 		defer cancel()
-		backup, err := g.cfg.NewConversation(ctx, req.Force)
+		backup, err := g.cfg.NewConversation(ctx, v.login, req.Force)
 		word := ""
 		if err != nil {
 			_, word = newConvFailure(err)
@@ -202,7 +205,7 @@ func (g *gate) serveNewConversation(w http.ResponseWriter, r *http.Request, line
 	select {
 	case err := <-done:
 		if err != nil {
-			if errors.Is(err, ErrConversationBusy) || errors.Is(err, ErrConversationLocked) {
+			if errors.Is(err, ErrConversationBusy) || errors.Is(err, ErrConversationLocked) || errors.Is(err, ErrConversationNotAllowed) {
 				g.newConvs.give(g.cfg.ChatAgent)
 			}
 			status, word := newConvFailure(err)
@@ -242,6 +245,8 @@ func newConvFailure(err error) (int, string) {
 		return http.StatusConflict, "busy"
 	case errors.Is(err, ErrConversationLocked):
 		return http.StatusConflict, "in-progress"
+	case errors.Is(err, ErrConversationNotAllowed):
+		return http.StatusForbidden, "not-allowed"
 	case errors.Is(err, context.DeadlineExceeded):
 		// The run goes on in its own session; the proxy stopped waiting.
 		return http.StatusGatewayTimeout, "timeout"

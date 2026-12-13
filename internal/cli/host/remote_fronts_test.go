@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -29,14 +28,11 @@ func hostDecision(t *testing.T, yaml, host string) remoteproxy.Decision {
 	var mu sync.Mutex
 	var decisions []remoteproxy.Decision
 	audit := func(l remoteproxy.AuditLine) { mu.Lock(); decisions = append(decisions, l.Decision); mu.Unlock() }
-	dial := func(context.Context, string, string) (net.Conn, error) {
-		return nil, errors.New("no jail in this test")
-	}
-	h, _, _, err := buildRemoteHandler(app, st, "", dial, remoteHubLogin{}, audit, io.Discard)
+	h, _, err := buildRemoteHandler(app, st, "", audit, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest("GET", "/api/v1/agents", nil)
+	req := httptest.NewRequest("GET", "/lever/chat", nil)
 	req.Host = host
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -90,12 +86,11 @@ func TestRemoteHandlerWiresTrustForwardedHost(t *testing.T) {
 				got = l.Decision
 			}
 		}
-		dial := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no jail") }
-		h, _, _, err := buildRemoteHandler(app, state.ForConfig(t.TempDir()), "", dial, remoteHubLogin{}, audit, io.Discard)
+		h, _, err := buildRemoteHandler(app, state.ForConfig(t.TempDir()), "", audit, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest("GET", "/api/v1/agents", nil)
+		req := httptest.NewRequest("GET", "/lever/chat", nil)
 		req.Host = "10.9.9.9:9000"
 		req.Header.Set("X-Forwarded-Host", "vm.exe.xyz:8445")
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

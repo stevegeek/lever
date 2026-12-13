@@ -33,52 +33,47 @@ var unsafePathSpellings = []string{
 }
 
 func TestUnsafePathRefusedForEveryTier(t *testing.T) {
-	hub := newContactHub(t)
-	h := contactHandler(t, hub)
-	for _, login := range []string{"c@x", "op@x"} {
+	h := newTestHandler(chatConfig(t, nil))
+	for _, login := range []string{"c@x", chatOp} {
 		for _, p := range unsafePathSpellings {
 			for _, m := range []string{http.MethodGet, http.MethodPost} {
-				rw := contactDo(h, login, m, p, "")
+				rw := chatDo(h, login, m, p)
 				if rw.Code != http.StatusBadRequest {
 					t.Errorf("%s %s %s: %d %s, want 400", login, m, p, rw.Code, rw.Body)
 				}
 			}
 		}
 	}
-	if got := hub.reached(); len(got) != 0 {
-		t.Errorf("hub reached by %q", got)
-	}
 }
 
+// A path unsafePath leaves alone goes on to the route table: a page route
+// is answered, anything else is the table's own 404.
 func TestSafePathsStillPass(t *testing.T) {
-	hub := newContactHub(t)
-	h := contactHandler(t, hub)
-	contact := []string{
-		"/assets/app.js",
-		"/assets/index-B1x.2.js",
-		"/assets/..app.js",
-		"/assets/app..js",
-		"/shoelace/assets/icons/x.svg",
-		"/favicon.svg",
-	}
-	for _, p := range contact {
-		if rw := contactDo(h, "c@x", http.MethodGet, p, ""); rw.Code != http.StatusOK {
-			t.Errorf("contact GET %s: %d %s, want forwarded", p, rw.Code, rw.Body)
-		}
-	}
-	operator := []string{"/", "/assets/app.js", "/api/v1/agents", "/api/v1/auth/%74okens", "/api/v1/projects/p1/agents"}
-	for _, p := range operator {
-		if rw := contactDo(h, "op@x", http.MethodGet, p, ""); rw.Code != http.StatusOK {
-			t.Errorf("operator GET %s: %d %s, want forwarded", p, rw.Code, rw.Body)
+	h := newTestHandler(chatConfig(t, nil))
+	for p, want := range map[string]int{
+		chatPagePath:             http.StatusOK,
+		"/lever/chat.js":         http.StatusOK,
+		"/":                      http.StatusFound,
+		"/assets/app.js":         http.StatusNotFound,
+		"/assets/..app.js":       http.StatusNotFound,
+		"/favicon.svg":           http.StatusNotFound,
+		"/api/v1/auth/%74okens":  http.StatusNotFound,
+		"/lever/api/agents/x..y": http.StatusNotFound,
+		"/lever/chat.js/":        http.StatusNotFound,
+	} {
+		for _, login := range []string{"c@x", chatOp} {
+			if rw := chatDo(h, login, http.MethodGet, p); rw.Code != want {
+				t.Errorf("%s GET %s: %d %s, want %d", login, p, rw.Code, rw.Body, want)
+			}
 		}
 	}
 }
 
 func TestUnsafePathAuditDecision(t *testing.T) {
 	var lines []AuditLine
-	hub := newContactHub(t)
-	h := NewHandler(Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: testServeHost,
-		Audit: func(l AuditLine) { lines = append(lines, l) }})
+	cfg := chatConfig(t, nil)
+	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
+	h := newTestHandler(cfg)
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, proxyRequest(http.MethodGet, "/assets/%2e%2e/api/v1/agents", nil))
 	if rw.Code != http.StatusBadRequest {

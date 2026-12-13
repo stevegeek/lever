@@ -1,4 +1,4 @@
-package remoteproxy
+package hubimport
 
 import (
 	"context"

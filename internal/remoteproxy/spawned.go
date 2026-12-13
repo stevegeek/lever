@@ -280,8 +280,7 @@ func (g *gate) serveGo(w http.ResponseWriter, r *http.Request, line *AuditLine, 
 		notFound()
 		return
 	}
-	// No agent has a web terminal until Lever serves its own; the hub's
-	// reaches no agent.
+	// No agent has a web terminal until Lever serves its own.
 	g.goPage(w, r, line, http.StatusConflict, "No web terminal",
 		"Agent "+name+" has no web terminal. On the host, run: lever attach "+name)
 }

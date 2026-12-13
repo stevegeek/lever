@@ -111,7 +111,7 @@ func TestMemoryBudgetWakeRefusalIsShort(t *testing.T) {
 	b, rt, _ := memBroker(t, 10*gib,
 		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
 		agentrt.Agent{Slug: "b", Phase: "suspended"})
-	rec := postWake(t, b, `{"worker":"b","login":"c@x","tier":"operator"}`)
+	rec := postWake(t, b, `{"worker":"b","login":"op@x"}`)
 	if rec.Code != http.StatusConflict || len(rt.resumed) != 0 {
 		t.Fatalf("status = %d resumed=%v (%s)", rec.Code, rt.resumed, rec.Body.String())
 	}

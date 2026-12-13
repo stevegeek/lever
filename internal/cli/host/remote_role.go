@@ -10,7 +10,6 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/hubauth"
-	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -19,7 +18,7 @@ import (
 //
 // The proxy sends the browser's hub session on every hub request, so the web
 // UI runs as a hub user (one per allowed login, see
-// remoteproxy.HubUserEmails); this role and the ceiling below are where the
+// config.Remote.HubUserEmails); this role and the ceiling below are where the
 // remote surface is narrowed. A signed-in user otherwise holds only the
 // hub-members binding, so chat and /events answer 403. Role and binding admin
 // is hub-admin only, so hub-identity grants it as lever-admin.
@@ -125,12 +124,12 @@ func remoteUsersFor(app *config.App) []remoteUser {
 	if !app.RemoteEnabled() {
 		return nil
 	}
-	contacts := remoteproxy.HubUserEmails(app.Remote.LoginsWithTier(config.TierContact))
-	if len(app.Remote.LoginsWithTier(config.TierContact)) == 0 {
-		contacts = nil
+	var contacts []string
+	for _, l := range app.Remote.LoginsWithTier(config.TierContact) {
+		contacts = append(contacts, config.HubEmailFor(l))
 	}
 	var out []remoteUser
-	for _, e := range remoteproxy.HubUserEmails(app.Remote.Logins()) {
+	for _, e := range app.Remote.HubUserEmails() {
 		e = strings.ToLower(e)
 		out = append(out, remoteUser{Email: e, Contact: slices.ContainsFunc(contacts, func(c string) bool { return strings.EqualFold(c, e) })})
 	}

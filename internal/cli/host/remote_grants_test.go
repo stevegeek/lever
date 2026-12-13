@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"net"
 	"net/http/httptest"
 	"os"
 	"testing"
@@ -115,12 +114,11 @@ func TestRemoteHandlerRefusesAFencedOffLogin(t *testing.T) {
 			got = l.Decision
 		}
 	}
-	dial := func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no jail") }
-	h, _, _, err := buildRemoteHandler(app, st, "", dial, remoteHubLogin{}, audit, io.Discard)
+	h, _, err := buildRemoteHandler(app, st, "", audit, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest("GET", "/api/v1/agents", nil)
+	req := httptest.NewRequest("GET", "/lever/chat", nil)
 	req.Host = "vm.exe.xyz:8445"
 	req.Header.Set("Tailscale-User-Login", "c1@example.com")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

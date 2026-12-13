@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -77,14 +78,14 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, wire.OperatorNoteResponse{ID: ref})
 }
 
-// ResumeFor is the remote chat page's resume of Worker for a chat login. The
-// login is for the audit line only; the socket's file mode is the
-// authority. Only Tier "operator" may resume a stopped worker; any other
-// value reads as a contact, which resumes only a suspended one.
+// ResumeFor is the remote chat page's resume of Worker for a chat login.
+// The broker derives the login's tier from lever.yaml (rooms.Table.Tier),
+// never from the request: a login with no tier is refused, only an operator
+// may resume a stopped worker or a spawned agent, and a contact only a
+// worker in its agents: list (its room of two).
 type ResumeFor struct {
 	Worker string `json:"worker"`
 	Login  string `json:"login"`
-	Tier   string `json:"tier"`
 }
 
 // WorkerResumeRequest is the body of POST PathOperatorWorkerResume: Worker
@@ -147,10 +148,22 @@ func (b *Broker) handleOperatorWorkerResume(w http.ResponseWriter, r *http.Reque
 // login. Its answers are short words: the proxy shows none of them.
 func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) {
 	actor := "remote:" + boundedLogin(who.Login)
+	tier := b.rooms.Tier(who.Login)
+	if tier != rooms.TierOperator && tier != rooms.TierContact {
+		b.audit("worker", actor, "deny", "wake: the login has no tier in lever.yaml")
+		refuse(w, ReasonNotAWorker, "not a worker", http.StatusForbidden)
+		return
+	}
 	// A spawned agent (any state) is on the operator's logins' pages only:
-	// a contact's wake of one gets the answer of a name that is no worker.
+	// a contact's wake of one, or of a worker outside its list, gets the
+	// answer of a name that is no worker.
 	spec, ok := b.workerSpec(who.Worker)
-	if !ok || who.Tier != "operator" && b.workers.spawned(who.Worker) {
+	if ok && tier == rooms.TierContact {
+		// A contact's agents: list decides wake, as it decides its rooms of
+		// two: the room of two exists only for a listed agent.
+		ok = !b.workers.spawned(who.Worker) && b.rooms.May(rooms.User(who.Login), rooms.Post, rooms.DM(who.Worker, who.Login))
+	}
+	if !ok {
 		b.audit("worker", actor, "deny", "wake: not a declared worker")
 		refuse(w, ReasonNotAWorker, "not a worker", http.StatusForbidden)
 		return
@@ -187,7 +200,7 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 		return
 	}
-	if phase == agentrt.PhaseStopped && who.Tier != "operator" {
+	if phase == agentrt.PhaseStopped && tier != rooms.TierOperator {
 		// Stopped is the operator's decision; a contact may not undo it.
 		b.audit("worker", actor, "deny", "wake "+spec.Name+": stopped, and the login is not the operator's")
 		refusePhase(w, ReasonStoppedByOperator, phase, "stopped by the operator", http.StatusConflict)

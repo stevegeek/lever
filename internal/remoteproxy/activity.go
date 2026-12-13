@@ -1,44 +1,18 @@
 package remoteproxy
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"maps"
-	"math"
-	"net/http"
-	"strconv"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/stevegeek/lever/internal/config"
 )
 
-// The recent-activity route: POST /lever/api/agents/<name>/activity answers
-// an operator the last lines of the agent's Claude Code pane, as plain text.
-//
-// The proxy asks the broker, on its 0600 operator socket, for one capture
-// of the agent's pane (Config.AgentPane): the broker runs one fixed tmux
-// command in the agent's container, for the manager as for a worker.
-// Nothing of the request reaches the broker but the agent's name, matched
-// against config and the login's lists first. A contact never gets here:
-// the proxy refuses it first.
-//
-// The pane holds whatever the agent printed. The answer is cleaned here
-// (escape sequences, control and bidi characters gone) and bounded in lines
-// and bytes; the page writes it as text only.
-
-// Activity audit decisions. The pane's text never goes into the audit line.
-const (
-	DecisionActivity     Decision = "agent-activity"
-	DecisionDenyActivity Decision = "deny-agent-activity"
-)
+// The cleaner of an agent's pane text. The pane holds whatever the agent
+// printed; before any of it reaches the page it is cleaned here (escape
+// sequences, control and bidi characters gone) and bounded in lines and
+// bytes, and the page writes it as text only. The recent-activity route
+// that used it is gone; the live output stream reuses it.
 
 const (
-	chatActivitySuffix = "/activity"
 	// The cleaned answer keeps at most this many of the last lines, each cut
 	// to activityLineRunes, and at most activityMaxBytes in all.
 	activityMaxLines  = 400
@@ -47,149 +21,9 @@ const (
 	// activityEscapeRunes bounds one escape sequence.
 	activityEscapeRunes = 64
 	// activityMaxCapture bounds the capture: a wide pane times the rows is
-	// far below it, and anything above is refused, not cut. The broker caps
-	// it the same.
+	// far below it, and anything above is refused, not cut.
 	activityMaxCapture = 1 << 20
-	activityBudget     = 20 * time.Second
-	// One capture per agent per activityEvery, across logins, and at most
-	// activityInFlight at a time: each one is a process in a container.
-	activityEvery    = 2 * time.Second
-	activityInFlight = 2
 )
-
-// The errors Config.AgentPane answers with besides its own.
-var (
-	// ErrPaneNotRunning: the agent's container is not running.
-	ErrPaneNotRunning = errors.New("the agent is not running")
-	// ErrPaneTooLarge: the capture is over its limit.
-	ErrPaneTooLarge = errors.New("the pane capture is over its limit")
-)
-
-// activityTarget reports a well-formed activity path's agent name.
-func activityTarget(p string) (string, bool) {
-	rest, ok := strings.CutPrefix(p, chatAgentsPrefix)
-	if !ok {
-		return "", false
-	}
-	n, ok := strings.CutSuffix(rest, chatActivitySuffix)
-	if !ok || !agentNameRE.MatchString(n) {
-		return "", false
-	}
-	return n, true
-}
-
-type activityLimiter struct {
-	mu       sync.Mutex
-	last     map[string]time.Time
-	busy     map[string]bool // agents with a capture under way
-	inFlight int
-	now      func() time.Time
-}
-
-// take reserves a capture of name; release must follow a true answer.
-func (l *activityLimiter) take(name string) (ok bool, wait time.Duration) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	if l.now != nil {
-		now = l.now()
-	}
-	if t, seen := l.last[name]; seen && now.Sub(t) < activityEvery {
-		return false, activityEvery - now.Sub(t)
-	}
-	// A capture that hangs holds its agent, never the other slot too.
-	if l.busy[name] || l.inFlight >= activityInFlight {
-		return false, activityEvery
-	}
-	if l.last == nil {
-		l.last = map[string]time.Time{}
-	}
-	maps.DeleteFunc(l.last, func(_ string, t time.Time) bool { return now.Sub(t) >= activityEvery })
-	l.last[name] = now
-	if l.busy == nil {
-		l.busy = map[string]bool{}
-	}
-	l.busy[name] = true
-	l.inFlight++
-	return true, 0
-}
-
-func (l *activityLimiter) release(name string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.busy, name)
-	l.inFlight--
-}
-
-type activityAnswer struct {
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated,omitempty"`
-}
-
-func (g *gate) serveActivity(w http.ResponseWriter, r *http.Request, line *AuditLine, v viewer, name string) {
-	refuse := func(status int, word string, extra map[string]string) {
-		line.Reason = word
-		body := map[string]string{"error": word}
-		maps.Copy(body, extra)
-		g.answerWakeJSON(w, r, line, DecisionDenyActivity, status, body)
-	}
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		refuse(http.StatusMethodNotAllowed, "method", nil)
-		return
-	}
-	// A POST, from the page only: each read runs a process in the agent's
-	// container, and a cross-site form must not start one.
-	if !sameOriginWrite(r, g.cfg.ServeHost) {
-		refuse(http.StatusForbidden, "origin", nil)
-		return
-	}
-	// One answer for a contact, a hidden agent and a name that does not
-	// exist.
-	if v.tier != config.TierOperator || !v.mayMessage(name) {
-		refuse(http.StatusForbidden, "not-allowed", nil)
-		return
-	}
-	line.Agent = name
-	if ok, wait := g.activity.take(name); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		refuse(http.StatusTooManyRequests, "rate-limited", nil)
-		return
-	}
-	defer g.activity.release(name)
-	ctx, cancel := context.WithTimeout(r.Context(), activityBudget)
-	defer cancel()
-	recs, err := g.records(ctx)
-	rec, found := recs[name]
-	if state, _ := agentState(rec, found, err != nil); state != "running" {
-		refuse(http.StatusConflict, "not-running", map[string]string{"state": state})
-		return
-	}
-	if g.cfg.AgentPane == nil {
-		refuse(http.StatusBadGateway, "unavailable", nil)
-		return
-	}
-	out, err := g.cfg.AgentPane(ctx, name)
-	switch {
-	case errors.Is(err, ErrPaneNotRunning):
-		refuse(http.StatusConflict, "not-running", map[string]string{"state": "error"})
-		return
-	case errors.Is(err, ErrPaneTooLarge) || err == nil && len(out) > activityMaxCapture:
-		refuse(http.StatusBadGateway, "too-large", nil)
-		return
-	case err != nil:
-		// The broker's answer carries no text from the container.
-		line.Error = truncateAudit(err.Error())
-		refuse(http.StatusBadGateway, "unavailable", nil)
-		return
-	}
-	text, truncated := cleanActivity(out)
-	body, _ := json.Marshal(activityAnswer{Text: text, Truncated: truncated})
-	g.answerChat(w, line, DecisionActivity, http.StatusOK, func() {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Security-Policy", "sandbox")
-	}, append(body, '\n'), r)
-}
 
 // cleanActivity reduces captured pane text to printable lines: escape
 // sequences (CSI, OSC, DCS and the rest, 7- and 8-bit) and every other

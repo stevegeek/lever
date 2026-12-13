@@ -127,7 +127,7 @@ func TestWorkerCapRefusesResumeAndWake(t *testing.T) {
 	})
 	t.Run("wake", func(t *testing.T) {
 		b, rt, _ := capBroker(t, 1, agents...)
-		rec := postWake(t, b, `{"worker":"b","login":"c@x","tier":"operator"}`)
+		rec := postWake(t, b, `{"worker":"b","login":"op@x"}`)
 		if rec.Code != http.StatusConflict || len(rt.resumed) != 0 {
 			t.Fatalf("status = %d resumed=%v (%s)", rec.Code, rt.resumed, rec.Body.String())
 		}

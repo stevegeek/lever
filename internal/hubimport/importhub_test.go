@@ -1,4 +1,4 @@
-package remoteproxy
+package hubimport
 
 import (
 	"context"
@@ -114,7 +114,7 @@ func (f *fakeImporter) Import(_ context.Context, login, agent string, msgs []Cha
 }
 
 func importSource(t *testing.T, hub *importHub) ImportSource {
-	cfg := Config{Target: mustURL(t, hub.URL)}
+	cfg := Hub{Target: mustURL(t, hub.URL)}
 	return ImportSource{Logins: []string{"c@x"}, Session: contactSession{},
 		Agents: func(context.Context) (map[string]string, error) {
 			return map[string]string{"w1": agentW1, "w2": agentW2, "boss": agentMgr}, nil

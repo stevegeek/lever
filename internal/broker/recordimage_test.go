@@ -27,7 +27,7 @@ var imagePaths = map[string]func(t *testing.T, b *Broker) *httptest.ResponseReco
 		return callOperator(t, b, http.MethodPost, PathOperatorWorkerStart, `{"worker":"worker"}`)
 	},
 	"chat resume": func(t *testing.T, b *Broker) *httptest.ResponseRecorder {
-		return postWake(t, b, `{"worker":"worker","login":"c@x","tier":"operator"}`)
+		return postWake(t, b, `{"worker":"worker","login":"op@x"}`)
 	},
 }
 

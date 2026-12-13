@@ -1,4 +1,4 @@
-package remoteproxy
+package hubimport
 
 import (
 	"context"
@@ -389,17 +389,4 @@ func identityFor(login string) Identity {
 		return Identity{Subject: unnamedOperator, Email: unnamedOperatorEmail, Name: "Lever operator"}
 	}
 	return Identity{Subject: "lever-remote:" + login, Email: config.HubEmailFor(login), Name: login}
-}
-
-// HubUserEmails returns the hub user emails sign-ins can create: one per
-// allowed login, or the placeholder operator when the list is empty.
-func HubUserEmails(allowedUsers []string) []string {
-	if len(allowedUsers) == 0 {
-		return []string{config.HubEmailFor("")}
-	}
-	out := make([]string, 0, len(allowedUsers))
-	for _, l := range allowedUsers {
-		out = append(out, identityFor(l).Email)
-	}
-	return out
 }

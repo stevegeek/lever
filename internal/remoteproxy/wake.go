@@ -166,7 +166,7 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), wakeBudget)
 		defer cancel()
-		done <- g.cfg.Wake(ctx, v.login, v.tier, name)
+		done <- g.cfg.Wake(ctx, v.login, name)
 	}()
 	timer := time.NewTimer(g.wakeWait())
 	defer timer.Stop()

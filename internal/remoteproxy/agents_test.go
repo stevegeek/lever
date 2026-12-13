@@ -67,7 +67,7 @@ func TestBuildAgentsOperator(t *testing.T) {
 		{Name: "w1", Role: "worker", Label: "Via Roma 12", Access: "message", State: "suspended", CanMessage: true, Unread: &three},
 		{Name: "w2", Role: "worker", Access: "message", State: "no-record"},
 	}
-	if !reflect.DeepEqual(got.Agents, want) || got.Console != "/agents" || got.Tier != "operator" || got.Login != "op@x" {
+	if !reflect.DeepEqual(got.Agents, want) || got.Tier != "operator" || got.Login != "op@x" {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -91,7 +91,7 @@ func TestBuildAgentsContact(t *testing.T) {
 		{Name: "w3", Role: "worker", Access: "message", State: "not-fresh"},
 		{Name: "w2", Role: "worker", Access: "see", State: "running"}, // no activity, no count
 	}
-	if !reflect.DeepEqual(got.Agents, want) || got.Console != "" {
+	if !reflect.DeepEqual(got.Agents, want) {
 		t.Fatalf("got %+v", got)
 	}
 	// No session check wired: every contact post would be refused, so not
@@ -138,7 +138,7 @@ func TestAgentsListOperatorOrderAndLinks(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub)
 	cfg.Labels = func() map[string]string { return map[string]string{"w2": "Via Roma 12", "nobody": "x"} }
-	rw, ans := agentsAs(t, NewHandler(cfg), chatOp)
+	rw, ans := agentsAs(t, newTestHandler(cfg), chatOp)
 	if rw.Code != 200 {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -159,10 +159,10 @@ func TestAgentsListOperatorOrderAndLinks(t *testing.T) {
 	if strings.Contains(rw.Body.String(), "terminal") {
 		t.Fatalf("an agent has a terminal link: %s", rw.Body)
 	}
-	if !reflect.DeepEqual(got, want) || ans.Console != chatConsolePath || ans.Login != chatOp || ans.Tier != "operator" {
+	if !reflect.DeepEqual(got, want) || ans.Login != chatOp || ans.Tier != "operator" {
 		t.Fatalf("got %v\nwant %v\n%+v", got, want, ans)
 	}
-	if head := chatDo(NewHandler(cfg), chatOp, "HEAD", chatAgentsPath); head.Code != 200 || head.Body.Len() != 0 {
+	if head := chatDo(newTestHandler(cfg), chatOp, "HEAD", chatAgentsPath); head.Code != 200 || head.Body.Len() != 0 {
 		t.Errorf("HEAD: %d with %d bytes", head.Code, head.Body.Len())
 	}
 }
@@ -170,7 +170,7 @@ func TestAgentsListOperatorOrderAndLinks(t *testing.T) {
 func TestAgentsListHidesWhatALoginMayNotSee(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub) // contact c@x: agents [w1]; see [w2]; hidden w3; manager boss
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	rw := httptest.NewRecorder()
 	line := AuditLine{}
 	g.serveAgents(rw, proxyRequest("GET", chatAgentsPath, nil), &line, g.viewerFor(context.Background(), "c@x"))
@@ -193,7 +193,7 @@ func TestAgentsListHubDown(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub)
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) { return nil, errors.New("down") }
-	rw, ans := agentsAs(t, NewHandler(cfg), chatOp)
+	rw, ans := agentsAs(t, newTestHandler(cfg), chatOp)
 	if rw.Code != 200 || len(ans.Agents) == 0 {
 		t.Fatalf("%d %s", rw.Code, rw.Body.String())
 	}
@@ -203,7 +203,7 @@ func TestAgentsListHubDown(t *testing.T) {
 		}
 	}
 	cfg.AgentRecords = nil
-	if _, ans := agentsAs(t, NewHandler(cfg), chatOp); len(ans.Agents) == 0 || ans.Agents[0].State != "unknown" {
+	if _, ans := agentsAs(t, newTestHandler(cfg), chatOp); len(ans.Agents) == 0 || ans.Agents[0].State != "unknown" {
 		t.Errorf("no records source: %+v", ans)
 	}
 }
@@ -213,7 +213,7 @@ func TestAgentsListHubDown(t *testing.T) {
 func TestAgentsListCanMessageFromTheSummary(t *testing.T) {
 	fc := newFakeChat()
 	cfg := chatAPIConfig(t, newPageHub(t), fc)
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	rw, ans := agentsAs(t, g, chatOp)
 	if rw.Code != http.StatusOK {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
@@ -248,7 +248,7 @@ func TestAgentsListCanMessageFromTheSummary(t *testing.T) {
 		}
 	}
 	// No backend: the same.
-	_, ans = agentsAs(t, NewHandler(chatConfig(t, newPageHub(t))), "c@x")
+	_, ans = agentsAs(t, newTestHandler(chatConfig(t, newPageHub(t))), "c@x")
 	for _, a := range ans.Agents {
 		if a.CanMessage || a.Unread != nil {
 			t.Errorf("no backend: %+v", a)
@@ -262,7 +262,7 @@ func TestAgentsListIsCachedPerLogin(t *testing.T) {
 	var recCalls atomic.Int32
 	inner := cfg.AgentRecords
 	cfg.AgentRecords = func(ctx context.Context) (map[string]AgentRecord, error) { recCalls.Add(1); return inner(ctx) }
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	now := time.Unix(1000, 0)
 	g.chat.nowFn = func() time.Time { return now }
 	_, a1 := agentsAs(t, g, chatOp)
@@ -302,7 +302,7 @@ func unreadOf(t *testing.T, h http.Handler, login, agent string) int {
 // stays cached.
 func TestAgentsListForgetsTheLoginsReadMarkAndPost(t *testing.T) {
 	fc := newFakeChat()
-	g := NewHandler(chatAPIConfig(t, newPageHub(t), fc)).(*gate)
+	g := newTestHandler(chatAPIConfig(t, newPageHub(t), fc)).(*gate)
 	now := time.Unix(1000, 0)
 	g.chat.nowFn = func() time.Time { return now } // the cache never ages
 	if n := unreadOf(t, g, chatOp, "w1"); n != 2 {
@@ -341,7 +341,7 @@ func TestAgentsListForgetsTheLoginsReadMarkAndPost(t *testing.T) {
 // A list read before a change is not stored after it: a forget in between
 // moves the epoch.
 func TestAgentsListNotStoredAcrossAForget(t *testing.T) {
-	g := NewHandler(chatAPIConfig(t, newPageHub(t), newFakeChat())).(*gate)
+	g := newTestHandler(chatAPIConfig(t, newPageHub(t), newFakeChat())).(*gate)
 	_, _, epoch := g.chat.cachedAgents(chatOp)
 	g.chat.forgetAgents("c@x")
 	g.chat.storeAgents(chatOp, []byte("{}"), epoch)

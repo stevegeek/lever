@@ -159,6 +159,10 @@ func checkBrokerAlive(st state.State, jailPort int, p doctorProbes) checkResult 
 		"run `lever apply` or `lever up`", func() (int, bool, bool) { return state.PIDStatus(st.PID()) }, fmt.Sprintf("127.0.0.1:%d", jailPort), p.dial)
 }
 
+// remoteProbePath is the page doctor asks the proxy for; the proxy answers it
+// itself.
+const remoteProbePath = "/lever/chat"
+
 type healthzProbe struct {
 	// Addr is config.App.RemoteProbeAddr.
 	Addr string
@@ -170,12 +174,12 @@ type healthzProbe struct {
 	Header, Login string
 }
 
-// remoteHealthzProbe issues GET /healthz against the local proxy. Doctor runs
-// host-side, as trusted as the remote.pat it reads, so it sends the first
-// allowed user in the identity header rather than let a pinned instance 403
-// its own probe; an unpinned instance sends no header.
+// remoteHealthzProbe GETs the chat page from the local proxy. Doctor runs
+// host-side, as trusted as the state it reads, so it sends the first allowed
+// user in the identity header: the proxy refuses a request that names no
+// allowed login.
 func remoteHealthzProbe(p healthzProbe) (int, error) {
-	req, err := http.NewRequest(http.MethodGet, "http://"+p.Addr+"/healthz", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://"+p.Addr+remoteProbePath, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -192,15 +196,12 @@ func remoteHealthzProbe(p healthzProbe) (int, error) {
 }
 
 // checkRemote verifies the remote-access proxy when configured: the process is
-// alive and listening on EffectiveRemotePort, the remote PAT apply mints is not
-// group/other-accessible (a world-readable token is a leak even unsent), and
-// GET /healthz through the proxy returns 200. The proxy opens a hub web
-// session with a lever assertion before forwarding, so a 200 proves the
-// sign-in; it signs in an invited login (allowed_users[0], or the unnamed
-// operator), never creates one.
+// alive and listening on EffectiveRemotePort, and it serves its chat page to
+// allowed_users[0]. The proxy answers it itself, with no hub call and no hub
+// token: nothing in the web path reads remote.pat, so it is not checked here
+// (the hub tokens row still checks the token apply mints until the hub goes).
 //
-// Disabled is a pass: remote access is opt-in. PAT expiry is not checked:
-// lever has no cheap read for it.
+// Disabled is a pass: remote access is opt-in.
 func checkRemote(ctx context.Context, app *config.App, st state.State, p doctorProbes, jr proc.Runner) checkResult {
 	const name = "remote access"
 	if !app.RemoteEnabled() {
@@ -215,22 +216,15 @@ func checkRemote(ctx context.Context, app *config.App, st state.State, p doctorP
 	if !alive.ok {
 		return alive
 	}
-	fi, err := os.Stat(st.RemotePAT())
-	switch {
-	case err != nil:
-		return checkResult{name, false, "remote.pat is missing", applyFix}
-	case fi.Mode().Perm()&0o077 != 0:
-		return checkResult{name, false, fmt.Sprintf("remote.pat has mode %04o (group/other-accessible, want 0600)", fi.Mode().Perm()), "chmod 600 " + st.RemotePAT()}
-	}
 	status, err := p.remoteHealthz(healthzProbe{Addr: addr, Port: port,
 		Header: app.EffectiveRemoteIdentityHeader(), Login: firstOrEmpty(app.Remote.Logins())})
 	if err != nil {
-		return checkResult{name, false, fmt.Sprintf("GET /healthz through the proxy failed: %v", err), "inspect " + remoteLog + " — the hub may be down, or the proxy misconfigured"}
+		return checkResult{name, false, fmt.Sprintf("GET %s from the proxy failed: %v", remoteProbePath, err), "inspect " + remoteLog + " — the proxy may be misconfigured"}
 	}
 	if status != http.StatusOK {
-		return checkResult{name, false, fmt.Sprintf("GET /healthz through the proxy returned %d, want 200", status), "inspect " + remoteLog + " and " + stateRel(st, st.RemoteAudit())}
+		return checkResult{name, false, fmt.Sprintf("GET %s from the proxy returned %d, want 200", remoteProbePath, status), "inspect " + remoteLog + " and " + stateRel(st, st.RemoteAudit())}
 	}
-	return checkResult{name, true, alive.detail + ", PAT present, healthz OK (the proxy signed in with a lever assertion)", ""}
+	return checkResult{name, true, alive.detail + ", chat page OK", ""}
 }
 
 // checkRemoteExposure warns per remote setting that weakens a default

@@ -1,48 +1,8 @@
 package scion
 
 import (
-	"context"
-	"strings"
 	"testing"
-
-	"github.com/stevegeek/lever/internal/proc"
 )
-
-func TestSecretSetErrorRedactsToken(t *testing.T) {
-	f := proc.NewFakeRunner()
-	// Leave the command unscripted: FakeRunner returns a non-zero Result
-	// with an error for unscripted commands.
-	c := New(f, Options{})
-	err := c.SecretSet(context.Background(), "CLAUDE_CODE_OAUTH_TOKEN", "sk-secret-123")
-	if err == nil {
-		t.Fatal("expected error from a failing secret write")
-	}
-	msg := err.Error()
-	if strings.Contains(msg, "sk-secret-123") {
-		t.Fatalf("error leaked raw secret: %q", msg)
-	}
-	if !strings.Contains(msg, "***") {
-		t.Fatalf("error should contain redaction marker ***: %q", msg)
-	}
-	if !strings.Contains(msg, "CLAUDE_CODE_OAUTH_TOKEN") {
-		t.Fatalf("error should keep the key name visible: %q", msg)
-	}
-}
-
-// TestSecretSetScrubsFlagLookingValue: a value starting with "-" looks like a
-// flag, which redactArgs cannot mask and cobra echoes back.
-func TestSecretSetScrubsFlagLookingValue(t *testing.T) {
-	const secret = "-leading-dash-secret-value"
-	f := proc.NewFakeRunner()
-	c := New(f, Options{})
-	err := c.SecretSet(context.Background(), "CLAUDE_CODE_OAUTH_TOKEN", secret)
-	if err == nil {
-		t.Fatal("expected an error from an unscripted command")
-	}
-	if strings.Contains(err.Error(), secret) {
-		t.Fatalf("error leaked a flag-shaped secret: %q", err)
-	}
-}
 
 func TestRedactArgs(t *testing.T) {
 	cases := []struct {
@@ -51,7 +11,7 @@ func TestRedactArgs(t *testing.T) {
 		want string
 	}{
 		{"secret set", []string{"hub", "secret", "set", "K", "V"}, "hub secret set K ***"},
-		// The shape SecretSet actually emits. Flags must stay visible.
+		// Flags must stay visible.
 		{"env set --secret", []string{"hub", "env", "set", "--secret", "--always", "K", "V"},
 			"hub env set --secret --always K ***"},
 		// Base64 padding must not be mistaken for a KEY=VALUE separator.

@@ -143,10 +143,10 @@ func TestScionServerWaitsForTheImageLoad(t *testing.T) {
 			return nil
 		},
 		// scion-server's first call.
-		EnsureScionTelemetry: func(context.Context) (bool, error) {
+		EnsureScionSettings: func(context.Context) error {
 			started.Store(true)
 			ok.Store(loaded.Load())
-			return false, nil
+			return nil
 		},
 	})
 	if err != nil {
@@ -164,9 +164,9 @@ func TestImageLoadFailureStopsTheRunBeforeScionServer(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 			return errBoom
 		},
-		EnsureScionTelemetry: func(context.Context) (bool, error) {
+		EnsureScionSettings: func(context.Context) error {
 			started.Store(true)
-			return false, nil
+			return nil
 		},
 	})
 	testutil.WantErrIs(t, err, errBoom)
@@ -295,9 +295,9 @@ func TestLaneFailureStopsAStepWaitingForAnotherLane(t *testing.T) {
 			}()
 			return errBoom
 		},
-		EnsureScionTelemetry: func(context.Context) (bool, error) {
+		EnsureScionSettings: func(context.Context) error {
 			started.Store(true)
-			return false, nil
+			return nil
 		},
 	}, out)
 	testutil.WantErrIs(t, err, errBoom)
@@ -322,9 +322,9 @@ func TestInterruptListsLaneStepsAsStopped(t *testing.T) {
 			cancel()
 			return nil
 		}}),
-		EnsureScionTelemetry: func(context.Context) (bool, error) {
+		EnsureScionSettings: func(context.Context) error {
 			started.Store(true)
-			return false, nil
+			return nil
 		},
 	}, out)
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "load-image") {

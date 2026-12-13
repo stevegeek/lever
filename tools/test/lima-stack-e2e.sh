@@ -1671,8 +1671,9 @@ if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$VM"; then bad "VM 
 say "legacy migration: the first lever up moves the agents off scion"
 # A second instance, brought up by the last lever that ran the manager and
 # workers on scion, with a worker holding a marker transcript and suspended
-# and the manager running with one; then lever up with this lever, killed
-# once during migrate-agents, and once more to finish.
+# and the manager running with one; then lever up with this lever, refused
+# while the manager runs, lever stop, lever up killed once during
+# migrate-agents, and once more to finish.
 if [ -z "${LEGACY_LEVER:-}" ]; then
 	echo "$(ts)   SKIP: legacy migration (set LEGACY_LEVER to the last lever that ran workers on scion)"
 else
@@ -1748,6 +1749,19 @@ EOF
 	echo "      | scion's home of the manager: ${OLDM:-(none)}"
 	checkx "scion's home of the manager holds the marker transcript" '[ -n "$OLDM" ] && LGG grep -q "$MMARK" "$OLDM/.claude/projects/-workspace/$MSID.jsonl"'
 	checkx "and the manager's hub token directory" 'LGG test -d "$OLDM/.scion"'
+
+	# The manager runs in a container with the old pasta drop-in (its
+	# loopback mapping), so this lever's first up refuses to change the
+	# drop-in and names the fix; this lever's stop powers the jail off, which
+	# ends every container. The killed manager's hub phase is not stopped, so
+	# the move below still continues its conversation.
+	(cd "$LG" && timeout 900 "$LEVER" apply > "$WORK/lg-refused.log" 2>&1); rc=$?
+	tail -2 "$WORK/lg-refused.log" | mask_secrets | sed 's/^/      | /'
+	checkx "this lever's first up refuses the drop-in change while the manager runs ($rc)" '[ "$rc" != 0 ] && grep -q "run \`lever stop\`, then \`lever up\`" "$WORK/lg-refused.log"'
+	checkx "and moved nothing" '! grep -q "off scion (" "$WORK/lg-refused.log"'
+	(cd "$LG" && timeout 900 "$LEVER" stop > "$WORK/lg-stop.log" 2>&1); rc=$?
+	tail -2 "$WORK/lg-stop.log" | mask_secrets | sed 's/^/      | /'
+	checkx "this lever's stop powers the legacy jail off ($rc)" '[ "$rc" = 0 ] && [ "$(limactl list --format "{{.Status}}" "$LG_VM" 2>/dev/null)" = Stopped ]'
 
 	# Killed once during migrate-agents: the next up must finish the move.
 	# lever itself, not a wrapper: with timeout or a subshell between, the

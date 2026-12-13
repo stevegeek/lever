@@ -5,74 +5,14 @@ import (
 	"strings"
 )
 
-// TaskArgvBudget bounds the task on scion's tmux command line. scion start
-// hands the task to tmux new-session as one word, and tmux's client sends the
-// whole command in a single imsg capped at 16384 bytes (MAX_IMSGSIZE); a task
-// past that never starts its agent, and the only trace is "command too long"
-// in the container log.
-//
-// Measured against the claude harness at the pinned scion (tmux 3.6b), the
-// fixed part of the command costs 261 bytes, leaving 16101 for the task; the
-// budget keeps 741 in reserve against harness-arg drift.
-//
-// It covers the task only: a template system_prompt would add uncounted text,
-// so lever's overlay template keeps it empty. Standing instructions travel as
-// a file instead (see CheckInstructions).
-const TaskArgvBudget = 15 * 1024
-
-// apostropheArgvCost is what one apostrophe adds beyond its own byte: scion's
-// shellQuote rewrites each as four bytes (quote, backslash, quote, quote).
-// scion's second quoting pass is stripped by the container's sh -c before
-// tmux sees it, so only the first counts.
-const apostropheArgvCost = 3
-
-// TaskArgvBytes is the size the task occupies on scion's tmux command line:
-// its bytes plus the expansion of every apostrophe under scion's quoting.
-// Fixed overhead is accounted for in TaskArgvBudget, not here.
-func TaskArgvBytes(task string) int {
-	return len(task) + apostropheArgvCost*strings.Count(task, "'")
-}
-
-// TaskTooLongError reports a task that cannot start its agent because it
-// would push scion's tmux command past the imsg cap. Bytes is TaskArgvBytes
-// of the task; Budget is TaskArgvBudget.
-type TaskTooLongError struct {
-	Bytes  int
-	Budget int
-}
-
-func (e *TaskTooLongError) Error() string {
-	return fmt.Sprintf("agent task is %d argv bytes (its size plus %d per apostrophe), over lever's %d-byte budget: "+
-		"scion passes the task on the command line, where tmux caps the whole start command at 16 KiB, "+
-		"so the container would exit with \"command too long\" before the agent ran; "+
-		"move standing instructions into instructions_file and keep the task a short first turn",
-		e.Bytes, apostropheArgvCost, e.Budget)
-}
-
-// TaskFlagError reports a flag-shaped task (see flagShaped). scion start
-// parses interspersed flags, so such a task would bind as one of scion's own
-// flags (--config=<path> authors the agent's inline config). Client.Start
-// also places the task behind --; this is the second layer.
+// TaskFlagError reports a flag-shaped task (see flagShaped): claude reads
+// its prompt as an argument, and a task is never a flag.
 type TaskFlagError struct {
 	Prefix string
 }
 
 func (e *TaskFlagError) Error() string {
-	return fmt.Sprintf("agent task begins with %q: a task is never a flag, and scion would read it as one; start the task with a word", e.Prefix)
-}
-
-// CheckTask returns a *TaskTooLongError when task cannot start an agent and a
-// *TaskFlagError when it is flag-shaped; nil otherwise. Call it as early as
-// the task is known; scion's Client.Start calls it again as the backstop.
-func CheckTask(task string) error {
-	if n := TaskArgvBytes(task); n > TaskArgvBudget {
-		return &TaskTooLongError{Bytes: n, Budget: TaskArgvBudget}
-	}
-	if flagShaped(task) {
-		prefix, _, _ := strings.Cut(task, " ")
-		return &TaskFlagError{Prefix: prefix}
-	}
-	return nil
+	return fmt.Sprintf("agent task begins with %q: a task is never a flag; start the task with a word", e.Prefix)
 }
 
 // flagShaped reports whether task's first token would parse as a flag: one or
@@ -115,28 +55,25 @@ func CheckInstructions(text string) error {
 	return nil
 }
 
-// MaxTaskBytes caps a podman agent's task. The task travels in the agent's
-// start file, not on a command line, so scion's tmux budget does not apply;
-// the cap only bounds what one start may carry.
+// MaxTaskBytes caps an agent's task. The task travels in the agent's start
+// file, not on a command line; the cap only bounds what one start may carry.
 const MaxTaskBytes = 96 << 10
 
-// WorkerTaskTooLongError reports a podman agent's task over MaxTaskBytes.
-type WorkerTaskTooLongError struct {
+// TaskTooLongError reports an agent's task over MaxTaskBytes.
+type TaskTooLongError struct {
 	Bytes int
 }
 
-func (e *WorkerTaskTooLongError) Error() string {
+func (e *TaskTooLongError) Error() string {
 	return fmt.Sprintf("agent task is %d bytes, over lever's %d-byte cap; move standing instructions into instructions_file and keep the task a first turn", e.Bytes, MaxTaskBytes)
 }
 
-// CheckWorkerTask is CheckTask for a worker or spawned agent on Lever's own
-// runtime: a *WorkerTaskTooLongError past MaxTaskBytes and a *TaskFlagError
-// when the task is flag-shaped (claude reads its prompt as an argument, and
-// a task is never a flag), the manager's boot prompt included. CheckTask
-// stays for the scion client until package 5 deletes it.
-func CheckWorkerTask(task string) error {
+// CheckTask returns a *TaskTooLongError past MaxTaskBytes and a
+// *TaskFlagError when the task is flag-shaped, for every agent, the
+// manager's boot prompt included.
+func CheckTask(task string) error {
 	if n := len(task); n > MaxTaskBytes {
-		return &WorkerTaskTooLongError{Bytes: n}
+		return &TaskTooLongError{Bytes: n}
 	}
 	if flagShaped(task) {
 		prefix, _, _ := strings.Cut(task, " ")

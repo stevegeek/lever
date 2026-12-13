@@ -20,7 +20,7 @@ import (
 // could point the read at any file the operator can read, and the task is
 // handed to a worker. It must be a regular file (a FIFO would hang the
 // read), non-empty, and a task a worker may start with
-// (agentrt.CheckWorkerTask).
+// (agentrt.CheckTask).
 func readTaskFile(app *config.App, path string) (string, error) {
 	raw, err := fsutil.ReadFileNoTreeLinks(path, app.Tree, broker.MaxTaskFileBytes)
 	if err != nil {
@@ -30,9 +30,9 @@ func readTaskFile(app *config.App, path string) (string, error) {
 	if task == "" {
 		return "", &reasonError{reasonTaskFile, fmt.Errorf("--task-file %s is empty; omit the flag to use the worker's task_file", path)}
 	}
-	if err := agentrt.CheckWorkerTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		reason := broker.ReasonBadTask
-		var tooLong *agentrt.WorkerTaskTooLongError
+		var tooLong *agentrt.TaskTooLongError
 		if errors.As(err, &tooLong) {
 			reason = broker.ReasonTaskTooLong
 		}

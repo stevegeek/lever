@@ -1878,59 +1878,6 @@ func TestCheckAgentRoleCeilingSkipsAPreRolesScion(t *testing.T) {
 	}
 }
 
-func TestCheckScionTelemetry(t *testing.T) {
-	settings := func(s string) settingsReader {
-		return func(context.Context) ([]byte, error) { return []byte(s), nil }
-	}
-	listing := func(agents ...agentrt.Agent) agentLister {
-		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
-	}
-	mgr := listing(agentrt.Agent{Slug: "assistant", Phase: "running", ContainerID: "c1"})
-	envIs := func(v string, set bool) envReader {
-		return func(_ context.Context, ref, key string) (string, bool, error) {
-			if ref != "c1" || key != "SCION_TELEMETRY_ENABLED" {
-				return "", false, fmt.Errorf("unexpected %s %s", ref, key)
-			}
-			return v, set, nil
-		}
-	}
-	const off = "telemetry:\n  enabled: false\n"
-	cases := []struct {
-		label      string
-		mode       config.ScionTelemetryMode
-		read       settingsReader
-		list       agentLister
-		env        envReader
-		ok         bool
-		wantDetail string
-		wantFix    string
-	}{
-		{"off, converged, manager matches", config.ScionTelemetryOff, settings(off), mgr, envIs("false", true), true, "SCION_TELEMETRY_ENABLED=false", ""},
-		{"off, settings missing the block", config.ScionTelemetryOff, settings("version: 1\n"), mgr, envIs("false", true), false, "scion's default", "lever apply"},
-		{"off, manager predates it", config.ScionTelemetryOff, settings(off), mgr, envIs("", false), false, "unset", "lever stop && lever up"},
-		{"off, manager started with true", config.ScionTelemetryOff, settings(off), mgr, envIs("true", true), false, "=true", "lever stop && lever up"},
-		{"off, no manager record", config.ScionTelemetryOff, settings(off), listing(), envIs("", false), true, "no manager record", ""},
-		{"off, no container", config.ScionTelemetryOff, settings(off), mgr,
-			func(context.Context, string, string) (string, bool, error) { return "", false, jail.ErrNoContainer }, true, "no manager container", ""},
-		{"scion-default leaves scion's telemetry alone", config.ScionTelemetryScionDefault, settings(""), mgr, envIs("", false), true, "scion's default", ""},
-		{"settings unreadable", config.ScionTelemetryOff,
-			func(context.Context) ([]byte, error) { return nil, fmt.Errorf("machine down") }, mgr, envIs("", false), true, "not checked", ""},
-		{"settings garbage", config.ScionTelemetryOff, settings("telemetry:\n  enabled: maybe\n"), mgr, envIs("", false), false, "cannot be read", "lever apply"},
-	}
-	for _, c := range cases {
-		r := checkScionTelemetry(context.Background(), c.mode, c.read, "/lever", "assistant", c.list, c.env)
-		if r.ok != c.ok {
-			t.Fatalf("%s: ok=%v, want %v (%+v)", c.label, r.ok, c.ok, r)
-		}
-		if !strings.Contains(r.detail, c.wantDetail) {
-			t.Errorf("%s: detail %q should mention %q", c.label, r.detail, c.wantDetail)
-		}
-		if !strings.Contains(r.fix, c.wantFix) {
-			t.Errorf("%s: fix %q should mention %q", c.label, r.fix, c.wantFix)
-		}
-	}
-}
-
 func TestCheckAgentNetwork(t *testing.T) {
 	listing := func(agents ...agentrt.Agent) agentLister {
 		return func(context.Context, string) ([]agentrt.Agent, error) { return agents, nil }
@@ -1961,11 +1908,12 @@ func TestCheckAgentNetwork(t *testing.T) {
 		wantFix    string
 	}{
 		{"all pasta", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "pasta", "proj--w2": "pasta"}), true, "3 agent container(s) run pasta", ""},
-		{"slirp4netns manager (lever#35)", fleet, modesOf(map[string]string{"cm": "slirp4netns", "c1": "pasta"}), false, "assistant (slirp4netns)", "`lever stop` and `lever up`"},
-		{"scion's pasta options are pasta", fleet, modesOf(map[string]string{"cm": "pasta:--map-host-loopback,169.254.1.2", "c1": "pasta", "proj--w2": "pasta:--map-host-loopback,169.254.1.2"}), true, "3 agent container(s) run pasta", ""},
-		{"scion's slirp4netns loopback is refused", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "slirp4netns:allow_host_loopback=true"}), false, "w1 (slirp4netns:allow_host_loopback=true)", "remove the slirp4netns package"},
-		{"pasta lookalike", fleet, modesOf(map[string]string{"cm": "pastax", "c1": "pasta"}), false, "assistant (pastax)", "`lever apply`"},
-		{"host network worker by container name", fleet, modesOf(map[string]string{"cm": "pasta", "proj--w2": "host"}), false, "w2 (host)", "recreates"},
+		{"slirp4netns manager (lever#35)", fleet, modesOf(map[string]string{"cm": "slirp4netns", "c1": "pasta"}), false, "assistant (slirp4netns)", "lever stop`, then `lever up"},
+		{"pasta with its own options reaches loopback", fleet, modesOf(map[string]string{"cm": "pasta:--map-host-loopback,169.254.1.2", "c1": "pasta"}), false, "can reach the guest's loopback", "lever stop`, then `lever up"},
+		{"slirp4netns loopback is refused", fleet, modesOf(map[string]string{"cm": "pasta", "c1": "slirp4netns:allow_host_loopback=true"}), false, "w1 (slirp4netns:allow_host_loopback=true)", "lever stop`, then `lever up"},
+		{"pasta lookalike", fleet, modesOf(map[string]string{"cm": "pastax", "c1": "pasta"}), false, "assistant (pastax)", "lever stop`, then `lever up"},
+		{"host network worker by container name", fleet, modesOf(map[string]string{"cm": "pasta", "proj--w2": "host"}), false, "w2 (host)", "recreated"},
+		{"loopback and host both named", fleet, modesOf(map[string]string{"cm": "slirp4netns", "proj--w2": "host"}), false, "w2 (host)", "lever up"},
 		{"no containers", fleet, modesOf(nil), true, "no agent containers", ""},
 		{"inspect failure is not a finding", fleet, modesOf(map[string]string{"cm": "pasta"}, "c1"), true, "could not inspect w1", ""},
 		{"list failure", func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, modesOf(nil), true, "not checked (could not list agents)", ""},
@@ -1973,22 +1921,11 @@ func TestCheckAgentNetwork(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.label, func(t *testing.T) {
-			r := checkAgentNetwork(context.Background(), "/lever/proj", agents, false, c.list, c.modes)
+			r := checkAgentNetwork(context.Background(), "/lever/proj", agents, c.list, c.modes)
 			if r.ok != c.ok || !strings.Contains(r.detail, c.wantDetail) || !strings.Contains(r.fix, c.wantFix) {
 				t.Fatalf("got ok=%v detail=%q fix=%q; want ok=%v detail~%q fix~%q", r.ok, r.detail, r.fix, c.ok, c.wantDetail, c.wantFix)
 			}
 		})
-	}
-}
-
-func TestCheckAgentNetworkForceHostNetwork(t *testing.T) {
-	list := func(context.Context, string) ([]agentrt.Agent, error) {
-		return []agentrt.Agent{{Slug: "assistant", ContainerID: "cm"}}, nil
-	}
-	modes := func(context.Context, string) (string, error) { return "host", nil }
-	r := checkAgentNetwork(context.Background(), "/lever/proj", []string{"assistant"}, true, list, modes)
-	if !r.ok || !strings.Contains(r.detail, jail.ForceHostNetworkEnv) {
-		t.Fatalf("got ok=%v detail=%q; the escape hatch is deliberate, not a finding", r.ok, r.detail)
 	}
 }
 

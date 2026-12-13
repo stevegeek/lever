@@ -38,7 +38,7 @@ func (b *Broker) spawnTaskOK(w http.ResponseWriter, actor, verb, task string) bo
 const MaxAgentLabel = 60
 
 // spawnBodyLimit bounds a spawn body: the task is checked by
-// agentrt.CheckWorkerTask (MaxTaskFileBytes).
+// agentrt.CheckTask (MaxTaskFileBytes).
 // JSON may spend 6 bytes on one byte of the task (\u003c).
 const spawnBodyLimit = 6*MaxTaskFileBytes + 4<<10
 

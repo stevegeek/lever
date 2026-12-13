@@ -143,6 +143,16 @@ version bump moves the block under the new version heading.
     `thinking` and `executing` activities no longer hold it off.
   - **`lever up` no longer exits 4** (the hub refused the resume): the hub takes no part in the
     manager's start.
+  - **Upgrading with agents running: `lever stop`, then `lever up`.** Agents no longer reach the
+    guest's loopback: the pasta drop-in loses its loopback mapping. A running container keeps the
+    mapping it started with, so the first `lever up` or `lever apply` after the upgrade changes
+    nothing and fails, naming `lever stop`, then `lever up`, while any container in the jail runs
+    (as the manager does on a 1.0 instance that is up). `lever stop` powers the jail off, which
+    ends them; the next `lever up` writes the new drop-in and moves the agents off scion, each on
+    its conversation. Stopping the instance with the old lever before upgrading avoids the
+    refusal. `lever doctor`'s *agent network* row now fails for any agent container not on bare
+    `pasta` (a `pasta:` mode with its own options, or slirp4netns): it can reach the guest's
+    loopback.
 
 ### Changed
 

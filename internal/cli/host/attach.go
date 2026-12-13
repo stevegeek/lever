@@ -22,23 +22,22 @@ import (
 
 // attachTarget resolves NAME ("" = manager) to an agent name: the manager,
 // a worker, or a spawned agent (whether it exists is the runtime's to say).
-// project is mountDest, the instance project every agent is in. An unknown
-// name errors with the valid targets.
-func attachTarget(app *config.App, mountDest, name string) (slug, project string, err error) {
+// An unknown name errors with the valid targets.
+func attachTarget(app *config.App, name string) (string, error) {
 	if name == "" || name == app.Name {
-		return app.Name, mountDest, nil
+		return app.Name, nil
 	}
 	names := []string{app.Name}
 	for _, g := range app.Workers {
 		if g.Name == name {
-			return g.Name, mountDest, nil
+			return g.Name, nil
 		}
 		names = append(names, g.Name)
 	}
 	if _, ok := app.TemplateOf(name); ok {
-		return name, mountDest, nil
+		return name, nil
 	}
-	return "", "", fmt.Errorf("attach: unknown agent %q (valid: %s)", name, strings.Join(names, ", "))
+	return "", fmt.Errorf("attach: unknown agent %q (valid: %s)", name, strings.Join(names, ", "))
 }
 
 // attachArgv builds the host argv that attaches to an agent: one path for
@@ -212,7 +211,7 @@ func newAttachCmd(bf BackendFactory) *cobra.Command {
 			if err := b.ResolveRunUser(cmd.Context()); err != nil {
 				return fmt.Errorf("attach: %w (%v) — run `lever up` first", errJailNotUp, err)
 			}
-			slug, _, err := attachTarget(app, b.MountDest(), argOrEmpty(args))
+			slug, err := attachTarget(app, argOrEmpty(args))
 			if err != nil {
 				return err
 			}

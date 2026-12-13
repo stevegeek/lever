@@ -328,12 +328,8 @@ func (b *Base) EnsureHubAuth(ctx context.Context, spec types.HubAuth) (string, e
 	return b.Guest().EnsureHubAuth(ctx, spec)
 }
 
-func (b *Base) EnsureLeverTemplate(ctx context.Context) (bool, error) {
-	return b.Guest().EnsureLeverTemplate(ctx)
-}
-
-func (b *Base) EnsureScionTelemetry(ctx context.Context, off bool) (bool, error) {
-	return b.Guest().EnsureScionTelemetry(ctx, off)
+func (b *Base) EnsureScionSettings(ctx context.Context) error {
+	return b.Guest().EnsureScionSettings(ctx)
 }
 
 func (b *Base) ReadScionProjectState(ctx context.Context) (types.ScionProjectState, error) {

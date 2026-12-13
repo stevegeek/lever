@@ -53,7 +53,7 @@ func hostMsgSend() *cobra.Command {
 				return err
 			}
 			// A friendly local error for a name the broker would refuse.
-			if _, _, err := attachTarget(app, "", to); err != nil {
+			if _, err := attachTarget(app, to); err != nil {
 				return fmt.Errorf("msg: %w", err)
 			}
 			if brokerctl.StateInsideTree(app, st) {

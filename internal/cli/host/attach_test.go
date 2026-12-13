@@ -28,12 +28,12 @@ func attachApp() *config.App {
 
 func wantAttachTarget(t *testing.T, to, wantSlug string) {
 	t.Helper()
-	slug, project, err := attachTarget(attachApp(), "/lever", to)
+	slug, err := attachTarget(attachApp(), to)
 	if err != nil {
 		t.Fatalf("attachTarget: %v", err)
 	}
-	if slug != wantSlug || project != "/lever" {
-		t.Fatalf("got (%q, %q), want (%s, /lever)", slug, project, wantSlug)
+	if slug != wantSlug {
+		t.Fatalf("got %q, want %s", slug, wantSlug)
 	}
 }
 
@@ -44,7 +44,7 @@ func TestAttachTargetManagerByName(t *testing.T) { wantAttachTarget(t, "assistan
 func TestAttachTargetWorker(t *testing.T) { wantAttachTarget(t, "scratch", "scratch") }
 
 func TestAttachTargetUnknownListsValidNames(t *testing.T) {
-	_, _, err := attachTarget(attachApp(), "/lever", "nope")
+	_, err := attachTarget(attachApp(), "nope")
 	if err == nil {
 		t.Fatal("want error for unknown name")
 	}

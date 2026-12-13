@@ -227,10 +227,9 @@ type Deps struct {
 	// hub-identity converges them after the restart and restarts again if it
 	// must.
 	BeforeHubRestart func(ctx context.Context) error
-	// EnsureScionTelemetry converges the telemetry block of the guest's
-	// ~/.scion/settings.yaml on config scion.telemetry and reports whether it
-	// changed. A change is only logged.
-	EnsureScionTelemetry func(ctx context.Context) (bool, error)
+	// EnsureScionSettings converges the guest's ~/.scion/settings.yaml for
+	// the hub before the scion-server step reads it.
+	EnsureScionSettings func(ctx context.Context) error
 	// BeginSession, when set, is called before the manager is created and returns
 	// what records that fresh start (package sessionrec): it notes the skill on
 	// disk now, and commit writes the record once the record is created. It is
@@ -402,7 +401,7 @@ func (d Deps) check(opts PlanOpts) error {
 		{"MintManagerBootstrap", d.MintManagerBootstrap == nil},
 		{"RearmBootstrap", d.RearmBootstrap == nil},
 		{"EnsureHubAuth", d.EnsureHubAuth == nil},
-		{"EnsureScionTelemetry", d.EnsureScionTelemetry == nil},
+		{"EnsureScionSettings", d.EnsureScionSettings == nil},
 		{"StartRemoteProxy", d.StartRemoteProxy == nil},
 		{"StopRemoteProxy", d.StopRemoteProxy == nil},
 		{"FenceRemoteLogins", d.FenceRemoteLogins == nil},
@@ -876,7 +875,7 @@ func ManagerTask(app *config.App) (string, error) {
 	task := strings.TrimSpace(string(b))
 	// The task travels in start.json, under the cap init and podmanrt apply.
 	// Fail here, naming the file, before anything is changed.
-	if err := agentrt.CheckWorkerTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		return "", fmt.Errorf("manager prompt %s: %w", p, err)
 	}
 	return task, nil

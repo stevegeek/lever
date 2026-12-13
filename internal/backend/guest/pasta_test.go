@@ -1,12 +1,15 @@
 package guest
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stevegeek/lever/internal/proc"
 )
 
 // runPastaScript runs pastaDropInScript under bash with HOME in a temp dir
@@ -196,5 +199,26 @@ func TestPastaDropInChangesWhenNothingRuns(t *testing.T) {
 	got, out, err = runPastaScriptOver(t, &same, &h, map[string]string{"podman": failing})
 	if err != nil || got != pastaDropInModern {
 		t.Fatalf("unchanged: err %v, output %q, drop-in %q", err, out, got)
+	}
+}
+
+// pastaLiveRunner answers the pasta drop-in script with its refusal (exit
+// pastaExitLive) and every other command with success.
+type pastaLiveRunner struct{ proc.FakeRunner }
+
+func (r *pastaLiveRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
+	if len(args) > 0 && strings.Contains(args[len(args)-1], ".lever-new") {
+		return proc.Result{Code: pastaExitLive, Stderr: "lever: the pasta drop-in changes"}, errors.New("exit status 4")
+	}
+	return proc.Result{}, nil
+}
+
+// The refusal reaches the operator with the commands that clear it, not as
+// a bare exit status.
+func TestEnsureRuntimesNamesTheFixForALiveDropInChange(t *testing.T) {
+	g := Guest{Host: &pastaLiveRunner{}, UserPrefix: []string{"orb", "-m", "m"}, RootPrefix: []string{"orb", "-u", "root", "-m", "m"}}
+	err := g.EnsureRuntimes(context.Background(), "devuser")
+	if err == nil || !strings.Contains(err.Error(), "`lever stop`, then `lever up`") {
+		t.Fatalf("err = %v; want the refusal naming lever stop and lever up", err)
 	}
 }

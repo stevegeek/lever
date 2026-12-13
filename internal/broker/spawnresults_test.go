@@ -80,9 +80,6 @@ func TestObtainSubsetSurvivesRestartAndRestore(t *testing.T) {
 func TestSpawnLongBriefIsTheTask(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 3 })
 	long := strings.Repeat("research this carefully. ", 1000) // ~25 KiB
-	if agentrt.CheckTask(long) == nil {
-		t.Fatal("the test brief fits scion's command line")
-	}
 	e.spawn(t, `{"template":"session","task":"`+long+`"}`)
 	if task := e.rt.started[0].Task; task != long {
 		t.Fatalf("task is %d bytes, want the %d-byte brief", len(task), len(long))

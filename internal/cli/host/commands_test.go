@@ -31,9 +31,6 @@ type stubBackend struct {
 	hubAuthChanged    string   // EnsureHubAuth's restart answer
 	hubAuthErr        error
 	hubAuthCalls      []types.HubAuth
-	telemetryCalls    []bool         // EnsureScionTelemetry "off" arguments, in call order
-	telemetryChanged  bool           // EnsureScionTelemetry's "the file changed" answer
-	leverTemplates    int            // EnsureLeverTemplate call count
 	upCfg             backend.Config // the Config the last EnsureUp received
 }
 
@@ -79,14 +76,7 @@ func (s *stubBackend) EnsureHubAuth(_ context.Context, spec types.HubAuth) (stri
 	s.hubAuthCalls = append(s.hubAuthCalls, spec)
 	return s.hubAuthChanged, s.hubAuthErr
 }
-func (s *stubBackend) EnsureScionTelemetry(_ context.Context, off bool) (bool, error) {
-	s.telemetryCalls = append(s.telemetryCalls, off)
-	return s.telemetryChanged, nil
-}
-func (s *stubBackend) EnsureLeverTemplate(context.Context) (bool, error) {
-	s.leverTemplates++
-	return true, nil
-}
+func (s *stubBackend) EnsureScionSettings(context.Context) error { return nil }
 func (s *stubBackend) ReadScionProjectState(context.Context) (types.ScionProjectState, error) {
 	return s.scionState, s.scionErr
 }

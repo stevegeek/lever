@@ -198,7 +198,7 @@ func TestPinExperimentsOff(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newFakeExperimentsHub()
 			tc.setup(h)
-			rec, err := pinExperimentsOff(context.Background(), &hubapi.Client{T: h}, now)
+			rec, err := pinExperiments(context.Background(), &hubapi.Client{T: h}, now)
 			for _, put := range h.puts {
 				for n, v := range put {
 					if v == nil || *v {
@@ -247,7 +247,7 @@ func TestEnsureHubExperimentsOffCorruptRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newFakeExperimentsHub()
-	_, err := ensureHubExperiments(context.Background(), experimentsPin{admin: &hubapi.Client{T: h}, st: st,
+	err := ensureHubExperiments(context.Background(), experimentsPin{admin: &hubapi.Client{T: h}, st: st,
 		known: knowsExperiments(true), now: time.Now, log: func(string, ...any) {}, warn: func(string, ...any) {}})
 	if err == nil || len(h.calls) != 0 {
 		t.Fatalf("err = %v calls = %v, want a failure before any hub call", err, h.calls)
@@ -323,7 +323,7 @@ func TestEnsureHubExperimentsOff(t *testing.T) {
 				log:        func(string, ...any) {},
 				warn:       func(string, ...any) { warns++ },
 			}
-			_, err := ensureHubExperiments(context.Background(), p)
+			err := ensureHubExperiments(context.Background(), p)
 			if tc.wantErr == "" && err != nil {
 				t.Fatal(err)
 			}
@@ -372,120 +372,15 @@ func (a *secondProbeHub) DoBody(ctx context.Context, method, path string, body [
 	return a.fakeExperimentsHub.DoBody(ctx, method, path, body)
 }
 
-func TestEnsureHubExperimentsConduitOn(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		// liveBefore: conduit already on and served.
-		liveBefore bool
-		// policy answers conduitPolicyLive, one entry per call (the last
-		// repeats); nil func when noCheck.
-		policy      []error
-		noCheck     bool
-		olderScion  bool
-		wantOn      bool
-		wantRestart int
-		wantErr     string
-		wantWarn    bool
-		wantTrueOut bool // the hub ends with conduit overridden on
-	}{
-		{name: "policy live: on, hub restarted", policy: []error{nil}, wantOn: true, wantRestart: 1, wantTrueOut: true},
-		{name: "already on: no restart", liveBefore: true, policy: []error{nil}, wantOn: true, wantTrueOut: true},
-		{name: "policy not live: stays off", policy: []error{errors.New("not lever's")}, wantWarn: true},
-		{name: "policy not live, conduit was on: pinned off and restarted", liveBefore: true, policy: []error{errors.New("not lever's")},
-			wantWarn: true, wantRestart: 1},
-		{name: "no way to check the policy: stays off", noCheck: true, wantWarn: true},
-		{name: "policy lost in the restart: backed off", policy: []error{nil, errors.New("gone")}, wantRestart: 2,
-			wantErr: "lever pinned conduit off again"},
-		{name: "no hub experiments: stays off", olderScion: true, policy: []error{nil}, wantWarn: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := state.ForConfig(t.TempDir())
-			h := newFakeExperimentsHub()
-			if tc.liveBefore {
-				h.overrides["hub.conduit"] = true
-			}
-			restarts, warns, checks := 0, 0, 0
-			p := experimentsPin{
-				admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(!tc.olderScion), now: time.Now,
-				restartHub: func(context.Context) error { restarts++; return nil },
-				conduitOn:  true,
-				log:        func(string, ...any) {},
-				warn:       func(string, ...any) { warns++ },
-			}
-			if !tc.noCheck {
-				p.conduitPolicyLive = func(context.Context) error {
-					e := tc.policy[min(checks, len(tc.policy)-1)]
-					checks++
-					return e
-				}
-			}
-			on, err := ensureHubExperiments(context.Background(), p)
-			if tc.wantErr == "" && err != nil {
-				t.Fatal(err)
-			}
-			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
-				t.Fatalf("err = %v, want %q", err, tc.wantErr)
-			}
-			if on != tc.wantOn || restarts != tc.wantRestart || (warns > 0) != tc.wantWarn {
-				t.Fatalf("on=%v restarts=%d warns=%d; want on=%v restarts=%d warn=%v (%v)", on, restarts, warns, tc.wantOn, tc.wantRestart, tc.wantWarn, h.calls)
-			}
-			if h.overrides["hub.conduit"] != tc.wantTrueOut {
-				t.Fatalf("hub.conduit override = %v, want %v", h.overrides["hub.conduit"], tc.wantTrueOut)
-			}
-			for _, put := range h.puts {
-				for n, v := range put {
-					if v != nil && *v && n != "hub.conduit" {
-						t.Fatalf("PUT turned %s on", n)
-					}
-				}
-			}
-			for _, n := range []string{"hub.artifacts", "hub.chat_thread_groups", "federation.project_visitors"} {
-				if !tc.olderScion && h.overrides[n] {
-					t.Fatalf("%s left on", n)
-				}
-			}
-			rec, found, _ := st.LoadHubExperimentsRecord()
-			if tc.olderScion {
-				return
-			}
-			if !found || slices.Contains(rec.On, "hub.conduit") != tc.wantTrueOut || slices.Contains(rec.Off, "hub.conduit") == tc.wantTrueOut {
-				t.Fatalf("record = %+v (found %v)", rec, found)
-			}
-		})
-	}
-}
-
-func TestPinExperimentsConduitOnTouchesOnlyConduit(t *testing.T) {
-	h := newFakeExperimentsHub()
-	h.overrides["web.agent_edit"] = true
-	rec, err := pinExperiments(context.Background(), &hubapi.Client{T: h}, time.Now(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(rec.On, []string{"hub.conduit"}) || slices.Contains(rec.Off, "hub.conduit") || len(rec.Off) != 3 {
-		t.Fatalf("record = %+v", rec)
-	}
-	if !h.overrides["hub.conduit"] || !h.overrides["web.agent_edit"] || h.overrides["hub.artifacts"] {
-		t.Fatalf("overrides = %v", h.overrides)
-	}
-	h = newFakeExperimentsHub()
-	h.registered = []string{"hub.artifacts"}
-	if _, err := pinExperiments(context.Background(), &hubapi.Client{T: h}, time.Now(), true); err == nil {
-		t.Fatal("a hub without hub.conduit cannot have it turned on")
-	}
-}
-
-// TestPrePinExperiments: before a restart lever pins every experiment off
-// and keeps conduit on only where `lever ssh` wants it and the hub serves it
-// already, so the one restart takes the pin and hub-identity has none left
-// to restart for; it never turns conduit on, and writes nothing on a hub
-// that has no experiments or that it cannot ask.
+// TestPrePinExperiments: before a restart lever pins every experiment off,
+// so the one restart takes the pin and hub-identity has none left to restart
+// for; it writes nothing on a hub that has no experiments or that it cannot
+// ask.
 func TestPrePinExperiments(t *testing.T) {
 	now := func() time.Time { return time.Unix(0, 0) }
 	for _, c := range []struct {
 		name               string
 		on                 []string
-		conduitWanted      bool
 		has                bool
 		probeErr           error
 		wantErr            bool
@@ -493,8 +388,6 @@ func TestPrePinExperiments(t *testing.T) {
 		wantPuts, wantSave bool
 	}{
 		{name: "stray experiments go off", on: []string{"hub.artifacts", "hub.conduit"}, has: true, wantPuts: true, wantSave: true},
-		{name: "conduit wanted and served stays on", on: []string{"hub.conduit", "hub.artifacts"}, conduitWanted: true, has: true, wantOn: []string{"hub.conduit"}, wantPuts: true, wantSave: true},
-		{name: "conduit wanted but not served is not turned on", conduitWanted: true, has: true, wantPuts: true, wantSave: true},
 		{name: "no experiments at the jail's scion", on: []string{"hub.artifacts"}, has: false},
 		{name: "a probe that gets no answer writes nothing", on: []string{"hub.artifacts"}, has: true, probeErr: errors.New("jail exec"), wantErr: true},
 	} {
@@ -509,7 +402,7 @@ func TestPrePinExperiments(t *testing.T) {
 				t.Fatal(err)
 			}
 			err := prePinExperiments(context.Background(), experimentsPin{admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(c.has),
-				now: now, conduitOn: c.conduitWanted, log: func(string, ...any) {}, warn: func(string, ...any) {}})
+				now: now, log: func(string, ...any) {}, warn: func(string, ...any) {}})
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err = %v", err)
 			}
@@ -554,14 +447,14 @@ func TestEnsureHubExperimentsOnGraduatedThreadGroups(t *testing.T) {
 	newScionExperiments(h)
 	st := state.ForConfig(t.TempDir())
 	restarts := 0
-	on, err := ensureHubExperiments(context.Background(), experimentsPin{
+	err := ensureHubExperiments(context.Background(), experimentsPin{
 		admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
 		now:        func() time.Time { return time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC) },
 		restartHub: func(context.Context) error { restarts++; return nil },
 		log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
 	})
-	if err != nil || on {
-		t.Fatalf("on=%v err=%v (%v)", on, err, h.calls)
+	if err != nil {
+		t.Fatalf("err=%v (%v)", err, h.calls)
 	}
 	if restarts != 0 {
 		t.Fatalf("restarts = %d: no probed experiment was on", restarts)
@@ -578,7 +471,7 @@ func TestEnsureHubExperimentsOnGraduatedThreadGroups(t *testing.T) {
 	if !found || !slices.Equal(rec.Off, newScionPinned) || !slices.Contains(rec.Asked, threadGroupsExperiment) {
 		t.Fatalf("record = %+v (found %v)", rec, found)
 	}
-	r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h})
+	r := checkHubExperiments(context.Background(), st, knowsExperiments(true), &hubapi.Client{T: h})
 	if !r.ok || r.fix != "" || !strings.Contains(r.detail, "chat thread groups are always on in this scion") {
 		t.Fatalf("doctor row = %+v", r)
 	}
@@ -609,14 +502,14 @@ func TestEnsureHubExperimentsOnD34ffbc1(t *testing.T) {
 			maps.Copy(h.overrides, tc.on)
 			st := state.ForConfig(t.TempDir())
 			restarts := 0
-			on, err := ensureHubExperiments(context.Background(), experimentsPin{
+			err := ensureHubExperiments(context.Background(), experimentsPin{
 				admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
 				now:        func() time.Time { return time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC) },
 				restartHub: func(context.Context) error { restarts++; return nil },
 				log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
 			})
-			if err != nil || on || restarts != tc.wantRestarts {
-				t.Fatalf("on=%v err=%v restarts=%d (%v)", on, err, restarts, h.calls)
+			if err != nil || restarts != tc.wantRestarts {
+				t.Fatalf("err=%v restarts=%d (%v)", err, restarts, h.calls)
 			}
 			for _, n := range d34ffbcPinned {
 				if v, ok := h.overrides[n]; !ok || v || h.enabled(n) {
@@ -633,7 +526,7 @@ func TestEnsureHubExperimentsOnD34ffbc1(t *testing.T) {
 			if !found || !slices.Equal(rec.Off, d34ffbcPinned) {
 				t.Fatalf("record = %+v (found %v)", rec, found)
 			}
-			if r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
+			if r := checkHubExperiments(context.Background(), st, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
 				t.Fatalf("doctor row = %+v", r)
 			}
 		})
@@ -670,7 +563,7 @@ func TestEnsureHubExperimentsOn493f962f(t *testing.T) {
 	h.overrides["hub.scim_provisioning"] = true
 	h.overrides["project.template_bundles"] = true
 	st := state.ForConfig(t.TempDir())
-	if _, err := ensureHubExperiments(context.Background(), experimentsPin{
+	if err := ensureHubExperiments(context.Background(), experimentsPin{
 		admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
 		now:        func() time.Time { return time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC) },
 		restartHub: func(context.Context) error { return nil },
@@ -690,7 +583,7 @@ func TestEnsureHubExperimentsOn493f962f(t *testing.T) {
 	if !found || !slices.Equal(rec.Off, p493f962Pinned) {
 		t.Fatalf("record = %+v (found %v)", rec, found)
 	}
-	if r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
+	if r := checkHubExperiments(context.Background(), st, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
 		t.Fatalf("doctor row = %+v", r)
 	}
 }
@@ -722,14 +615,14 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 			maps.Copy(h.overrides, tc.on)
 			st := state.ForConfig(t.TempDir())
 			restarts := 0
-			on, err := ensureHubExperiments(context.Background(), experimentsPin{
+			err := ensureHubExperiments(context.Background(), experimentsPin{
 				admin: &hubapi.Client{T: h}, st: st, known: knowsExperiments(true),
 				now:        func() time.Time { return time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC) },
 				restartHub: func(context.Context) error { restarts++; return nil },
 				log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
 			})
-			if err != nil || on || restarts != 1 {
-				t.Fatalf("on=%v err=%v restarts=%d (%v)", on, err, restarts, h.calls)
+			if err != nil || restarts != 1 {
+				t.Fatalf("err=%v restarts=%d (%v)", err, restarts, h.calls)
 			}
 			for _, n := range ddb48b0Pinned {
 				if v, ok := h.overrides[n]; !ok || v || h.enabled(n) {
@@ -751,7 +644,7 @@ func TestEnsureHubExperimentsOnDdb48b02(t *testing.T) {
 				!slices.Contains(rec.Asked, accessConstraintsExperiment) || !slices.Contains(rec.Asked, terminalKeyBarExperiment) {
 				t.Fatalf("record = %+v (found %v)", rec, found)
 			}
-			if r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
+			if r := checkHubExperiments(context.Background(), st, knowsExperiments(true), &hubapi.Client{T: h}); !r.ok || r.fix != "" {
 				t.Fatalf("doctor row = %+v", r)
 			}
 		})
@@ -764,7 +657,7 @@ func TestPinExperimentsSkipsUnregisteredPinnedOn(t *testing.T) {
 	h := newFakeExperimentsHub()
 	newScionExperiments(h)
 	h.registered = slices.Clone(d34ffbcPinned)
-	rec, err := pinExperimentsOff(context.Background(), &hubapi.Client{T: h}, time.Now())
+	rec, err := pinExperiments(context.Background(), &hubapi.Client{T: h}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -789,17 +682,17 @@ func TestEnsureHubExperimentsKeyBarNoRestart(t *testing.T) {
 		restartHub: func(context.Context) error { restarts++; return nil },
 		log:        func(string, ...any) {}, warn: func(f string, a ...any) { t.Errorf("warn: "+f, a...) },
 	}
-	if _, err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
+	if err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
 		t.Fatalf("first apply: err=%v restarts=%d", err, restarts)
 	}
 	h.overrides[terminalKeyBarExperiment] = false
-	if _, err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
+	if err := ensureHubExperiments(context.Background(), pin); err != nil || restarts != 0 {
 		t.Fatalf("second apply: err=%v restarts=%d", err, restarts)
 	}
 	if v, ok := h.overrides[terminalKeyBarExperiment]; !ok || !v || !h.enabled(terminalKeyBarExperiment) {
 		t.Fatalf("key bar override = %v, %v; want pinned on again", v, ok)
 	}
-	r := checkHubExperiments(context.Background(), st, false, knowsExperiments(true), &hubapi.Client{T: h})
+	r := checkHubExperiments(context.Background(), st, knowsExperiments(true), &hubapi.Client{T: h})
 	if !r.ok || !strings.Contains(r.detail, terminalKeyBarExperiment+" pinned on") {
 		t.Fatalf("doctor row = %+v", r)
 	}

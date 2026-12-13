@@ -842,8 +842,9 @@ type applyWiring struct {
 	// that record could not be read.
 	priorHubProject string
 	priorHubErr     error
-	// ssh is this apply's `lever ssh` decision.
-	ssh sshGate
+	// conduitControls: the jail's scion validates lever's conduit policy
+	// settings, so the hub starts with the policy env (hubConduitControls).
+	conduitControls bool
 	// brokerHost is what agents dial the host by:
 	// the host-alias IP when the backend has one. Under closed-internet egress DNS
 	// is dropped; the IP is allowlisted and is a SAN on the broker cert.
@@ -916,10 +917,7 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 	if err := w.initHubAuth(ctx); err != nil {
 		return nil, err
 	}
-	w.ssh = newSSHGate(ctx, app, jailConduit{jr}, jr)
-	if w.ssh.why != "" {
-		w.log("lever: warning: %s", w.ssh.why)
-	}
+	w.conduitControls = hubConduitControls(ctx, jailConduit{jr})
 	aliasV4 := b.HostAliasV4()
 	w.brokerHost = cmp.Or(aliasV4, b.HostToolAlias())
 	selfExe := cmp.Or(opts.SelfExe, os.Args[0])
@@ -1108,7 +1106,7 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		EnsureHubIdentity: w.ensureHubIdentity,
 		EnsureHubAuth:     w.ensureHubAuth,
 		BeforeHubRestart:  w.pinExperimentsBeforeRestart,
-		HubAuthEnv:        apply.HubEnv(w.instanceID, w.hubKey.Fingerprint(), w.app, w.ssh.controls),
+		HubAuthEnv:        apply.HubEnv(w.instanceID, w.hubKey.Fingerprint(), w.app, w.conduitControls),
 		HubConduitEnv: func(ctx context.Context) (map[string]string, error) {
 			live, err := conduit.ReadLiveHub(ctx, w.jr)
 			return live.Env, err
@@ -1187,9 +1185,9 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 			return jail.ContainerRunning(ctx, b.JailRunner(), ref)
 		},
 
-		EnsureScionTelemetry: w.ensureScionTelemetry,
-		Log:                  w.log,
-		StepTail:             w.stepTail,
+		EnsureScionSettings: w.b.EnsureScionSettings,
+		Log:                 w.log,
+		StepTail:            w.stepTail,
 	}
 }
 
@@ -1395,7 +1393,6 @@ func (w *applyWiring) ensureHubIdentity(ctx context.Context) error {
 		guestNow:  w.clock.Now,
 		runStart:  w.runStart,
 		reset:     w.resetHubIdentity,
-		ssh:       w.ssh,
 		restartHub: func(ctx context.Context) error {
 			return apply.RestartHub(ctx, w.app, w.deps, "")
 		},
@@ -1415,7 +1412,6 @@ func (w *applyWiring) ensureHubIdentity(ctx context.Context) error {
 func (w *applyWiring) pinExperimentsBeforeRestart(ctx context.Context) error {
 	return prePinExperiments(ctx, experimentsPin{
 		admin: w.assertHub(w.signer.Admin), st: w.state, known: w.sc.KnowsUATScope, now: w.clock.Now,
-		conduitOn: w.ssh.on, conduitPolicyLive: w.ssh.policyLive,
 		log: w.log, warn: func(format string, args ...any) { w.log("lever: warning: "+format, args...) },
 	})
 }
@@ -1455,10 +1451,6 @@ func treeLinkedTo(ctx context.Context, jr proc.Runner, get func(ctx context.Cont
 		return false, err
 	}
 	return hubID == want, nil
-}
-
-func (w *applyWiring) ensureScionTelemetry(ctx context.Context) (bool, error) {
-	return w.b.EnsureScionTelemetry(ctx, w.app.EffectiveScionTelemetry() == config.ScionTelemetryOff)
 }
 
 // log prints user-facing lines on the command's stderr, or os.Stderr when cmd

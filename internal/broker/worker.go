@@ -856,16 +856,16 @@ func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec Wo
 	}
 }
 
-// taskOK refuses a task no worker may start with (agentrt.CheckWorkerTask).
+// taskOK refuses a task no worker may start with (agentrt.CheckTask).
 // suffix is appended to the refusal text.
 func (b *Broker) taskOK(w http.ResponseWriter, actor, verb, task, suffix string) bool {
-	err := agentrt.CheckWorkerTask(task)
+	err := agentrt.CheckTask(task)
 	if err == nil {
 		return true
 	}
 	b.audit("worker", actor, "deny", verb+": "+err.Error())
 	reason, status := ReasonBadTask, http.StatusBadRequest
-	var tooLong *agentrt.WorkerTaskTooLongError
+	var tooLong *agentrt.TaskTooLongError
 	if errors.As(err, &tooLong) {
 		reason, status = ReasonTaskTooLong, http.StatusRequestEntityTooLarge
 	}
@@ -1266,7 +1266,7 @@ func readWorkerTask(spec WorkerSpec) (string, error) {
 		return "", fmt.Errorf("reading task_file %s: %w", spec.TaskPath, err)
 	}
 	task := strings.TrimSpace(string(raw))
-	if err := agentrt.CheckWorkerTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		return "", fmt.Errorf("task_file %s: %w", spec.TaskPath, err)
 	}
 	return task, nil

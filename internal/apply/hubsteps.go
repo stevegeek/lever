@@ -31,12 +31,8 @@ type HubClient = scion.Client
 // settings changed in a way the hub reads only at startup: a restart drops
 // every agent's hub connection.
 func (r *run) scionServer(ctx context.Context) error {
-	telemetryChanged, err := r.d.EnsureScionTelemetry(ctx)
-	if err != nil {
-		return fmt.Errorf("scion telemetry: %w", err)
-	}
-	if telemetryChanged {
-		r.d.Log("lever: telemetry in the jail's scion settings is now off; a hub that was already running keeps the old setting until `lever stop && lever up`")
+	if err := r.d.EnsureScionSettings(ctx); err != nil {
+		return fmt.Errorf("scion settings: %w", err)
 	}
 	guestRestart, err := r.d.EnsureHubAuth(ctx)
 	if err != nil {

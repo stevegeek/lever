@@ -34,51 +34,11 @@ func serverStartCall(t *testing.T, f *proc.FakeRunner) proc.Call {
 	return f.Calls[i]
 }
 
-// TestSecretSetIsAlwaysInjected pins the two properties a Hub secret needs to
-// reach the agent intact: an explicit injection mode, and a plaintext value.
-func TestSecretSetIsAlwaysInjected(t *testing.T) {
-	f, c := okScion()
-	if err := c.SecretSet(context.Background(), "ANTHROPIC_API_KEY", "sk-ant-placeholder"); err != nil {
-		t.Fatal(err)
-	}
-	got := strings.Join(f.Calls[0].Args, " ")
-	want := "hub env set --secret --always --non-interactive ANTHROPIC_API_KEY sk-ant-placeholder"
-	if got != want {
-		t.Errorf("args = %q, want %q", got, want)
-	}
-	if strings.Contains(got, "hub secret set") {
-		t.Error("hub secret set cannot set an injection mode; the secret would never be projected")
-	}
-}
-
-// TestSecretSetOldPinErrorNamesTheCause turns scion's 400 into the actual
-// problem, which is the pin, not the value.
-func TestSecretSetOldPinErrorNamesTheCause(t *testing.T) {
-	// scion's real wording, traced through APIError.Error() and the CLI wrapper.
-	raw := errors.New("scion hub env set --secret --always K ***: " +
-		"Error: failed to set secret: invalid_request: value must be base64-encoded (status: 400)")
-	err := secretSetErr("ANTHROPIC_API_KEY", raw)
-	if !errors.Is(err, errBase64Pin) {
-		t.Fatalf("err = %v, want errBase64Pin", err)
-	}
-	if !strings.Contains(err.Error(), "ce96122c") {
-		t.Errorf("error should name the pin floor: %q", err)
-	}
-	if !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
-		t.Errorf("error should name the key: %q", err)
-	}
-	other := errors.New("scion hub env set: connection refused")
-	if got := secretSetErr("K", other); got != other {
-		t.Errorf("unrelated errors must pass through unchanged, got %v", got)
-	}
-}
-
 func TestBringupArgv(t *testing.T) {
 	f, c := okScion()
 	_ = c.InitMachine(context.Background())
 	_ = c.ConfigSetGlobal(context.Background(), "image_registry", "scionlocal")
 	_ = c.ServerStart(context.Background(), ServerOpts{WebPort: 8080, DevAuth: false})
-	_ = c.SecretSet(context.Background(), "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-rawtoken")
 	all := []string{}
 	for _, cc := range f.Calls {
 		all = append(all, strings.Join(cc.Args, " "))
@@ -88,9 +48,6 @@ func TestBringupArgv(t *testing.T) {
 		"init --machine --non-interactive",
 		"config set --global --non-interactive image_registry scionlocal",
 		"server start --web-port 8080 --dev-auth=false",
-		// plaintext: scion stamps encoding=raw since ce96122c, so an encoded
-		// value would be stored verbatim.
-		"hub env set --secret --always --non-interactive CLAUDE_CODE_OAUTH_TOKEN sk-ant-rawtoken",
 	} {
 		if !strings.Contains(j, want) {
 			t.Fatalf("missing %q in %q", want, j)
@@ -222,7 +179,7 @@ func TestServerStartOmitsSessionSecretWhenEmpty(t *testing.T) {
 }
 
 // A failed start's error renders the argv, which carries the secret:
-// ServerStart must scrub it (runSecret).
+// ServerStart must scrub it (runSecretEnv).
 func TestServerStartFailureRedactsSessionSecret(t *testing.T) {
 	// Nothing scripted: the fake fails every call.
 	f := proc.NewFakeRunner()

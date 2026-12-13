@@ -780,13 +780,10 @@ func TestWorkerStart_oversizedTaskIs413WithoutStart(t *testing.T) {
 	if len(rt.started) != 0 {
 		t.Fatalf("no start may be attempted for an oversized task; got %d", len(rt.started))
 	}
-	// 20 KiB is past scion's command line but well within a worker's cap.
+	// 20 KiB is well within a worker's cap.
 	body, _ = json.Marshal(map[string]string{"worker": "worker", "task": strings.Repeat("y", 20<<10)})
 	if rec := callWorker(t, b, "/worker/start", string(body), "test-manager"); rec.Code != http.StatusOK || len(rt.started) != 1 || len(rt.started[0].Task) != 20<<10 {
 		t.Fatalf("a 20 KiB task: %d %s started=%d", rec.Code, rec.Body, len(rt.started))
-	}
-	if agentrt.CheckTask(rt.started[0].Task) == nil {
-		t.Fatal("the manager's scion start must still refuse a 20 KiB task")
 	}
 }
 

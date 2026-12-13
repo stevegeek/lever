@@ -54,7 +54,6 @@ func TestInImageCoversLever(t *testing.T) {
 		"ts=" + wire.ToolShellPath + "\n",
 		"'" + wire.ReadyHookCommand + ";",
 		`[ "$(id -un)" = ` + jail.AgentUser + " ]",
-		"[ -d " + path.Dir(jail.AgentTokenPath) + " ]",
 		`[ "$pw_home" = ` + path.Dir(path.Dir(jail.AgentSessionsDir)) + " ]",
 		"list-panes -t scion:agent",
 		"sciontool version",

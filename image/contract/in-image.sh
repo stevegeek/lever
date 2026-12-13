@@ -69,7 +69,6 @@ if [ "$(owner /home/scion)" = 1000:1000 ] && [ -w /home/scion ]; then
 else
   fail "/home/scion is $(owner /home/scion), not scion's and writable: lever-agent init cannot provision it under rootless podman"
 fi
-if [ -d /home/scion/.scion ]; then ok "/home/scion/.scion exists"; else fail "/home/scion/.scion missing (scion base layout)"; fi
 if [ -d /workspace ] && [ "$(owner /workspace)" = 1000:1000 ]; then ok "/workspace is scion's"; else fail "/workspace missing or not scion's (the agent's work tree mount point)"; fi
 if [ -d /tmp ] && [ -w /tmp ] && [ -k /tmp ]; then ok "/tmp is writable and sticky (the claude-ready marker)"; else fail "/tmp is not a writable sticky dir: the claude-ready marker cannot be written"; fi
 

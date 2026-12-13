@@ -45,7 +45,7 @@ func TestRunGuestBoundedTimeout(t *testing.T) {
 		if _, err := runGuestBounded(context.Background(), r, "podman", "exec", "c", "true"); !errors.Is(err, ErrProbeTimedOut) {
 			t.Fatalf("code %d: err = %v, want ErrProbeTimedOut", code, err)
 		}
-		if ProbeErrorClass(func() error { _, err := (AgentProbe{R: r}).HubToken(context.Background(), "c"); return err }()) != "timed out" {
+		if ProbeErrorClass(func() error { _, err := (AgentProbe{R: r}).ClaudeSettings(context.Background(), "c"); return err }()) != "timed out" {
 			t.Fatalf("code %d: a guest timeout must read as timed out", code)
 		}
 	}
@@ -69,15 +69,12 @@ func TestAgentExecsRunUnderGuestTimeout(t *testing.T) {
 	r := codeRunner{res: proc.Result{Code: 1}, calls: &calls}
 	p := AgentProbe{R: r}
 	ctx := context.Background()
-	_, _ = p.HubToken(ctx, "c")
 	_, _ = p.HarnessAlive(ctx, "c")
-	_ = p.ReportSessionRunning(ctx, "c")
 	_, _ = p.ClaudeSettings(ctx, "c")
 	_, _ = p.BackgroundSessions(ctx, "c")
-	_, _ = p.LogTail(ctx, "c")
 	_, _ = ContainerHasCharDevice(ctx, r, "c", "/dev/kvm")
 	_, _ = p.DetachClients(ctx, "c")
-	if len(calls) != 8 {
+	if len(calls) != 5 {
 		t.Fatalf("calls = %q", calls)
 	}
 	for _, c := range calls {
@@ -107,10 +104,9 @@ func TestAgentProbeErrorClasses(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	probes := map[string]func(ctx context.Context, p AgentProbe) error{
-		"HubToken":             func(ctx context.Context, p AgentProbe) error { _, err := p.HubToken(ctx, "c"); return err },
-		"HarnessAlive":         func(ctx context.Context, p AgentProbe) error { _, err := p.HarnessAlive(ctx, "c"); return err },
-		"ReportSessionRunning": func(ctx context.Context, p AgentProbe) error { return p.ReportSessionRunning(ctx, "c") },
-		"DetachClients":        func(ctx context.Context, p AgentProbe) error { _, err := p.DetachClients(ctx, "c"); return err },
+		"ClaudeSettings": func(ctx context.Context, p AgentProbe) error { _, err := p.ClaudeSettings(ctx, "c"); return err },
+		"HarnessAlive":   func(ctx context.Context, p AgentProbe) error { _, err := p.HarnessAlive(ctx, "c"); return err },
+		"DetachClients":  func(ctx context.Context, p AgentProbe) error { _, err := p.DetachClients(ctx, "c"); return err },
 	}
 	for name, probe := range probes {
 		for _, c := range []struct {

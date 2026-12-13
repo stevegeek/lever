@@ -87,9 +87,6 @@ type hubIdentity struct {
 	// restartHub stops and starts the live hub and waits for its broker; only
 	// a pinned-off scion experiment found on needs it.
 	restartHub func(ctx context.Context) error
-	// ssh is the `lever ssh` decision for this apply (sshGate); the zero
-	// value keeps conduit off.
-	ssh sshGate
 	// linkBroker makes the project at a jail path list a runtime broker
 	// (ensureProjectProvider); nil skips it.
 	linkBroker func(ctx context.Context, jp string) error
@@ -222,12 +219,10 @@ func (h *hubIdentity) run(ctx context.Context) error {
 	if err := h.suspendRemovedLogins(ctx, &rec, defs); err != nil {
 		return err
 	}
-	conduitOn, err := ensureHubExperiments(ctx, experimentsPin{
+	if err := ensureHubExperiments(ctx, experimentsPin{
 		admin: h.admin, st: h.st, known: h.scopeKnown(), now: h.guestNow,
-		restartHub: h.restartHub, conduitOn: h.ssh.on, conduitPolicyLive: h.ssh.policyLive,
-		log: h.log, warn: h.warn,
-	})
-	if err != nil {
+		restartHub: h.restartHub, log: h.log, warn: h.warn,
+	}); err != nil {
 		return errHubIdentity("%w", err)
 	}
 	h.raiseRunningCap(ctx)
@@ -300,9 +295,7 @@ func (h *hubIdentity) run(ctx context.Context) error {
 	if err := h.mintPATs(ctx, mode, rec.ProjectID, controllerPATScopes(lifecycle, h.controllerInbox(ctx), h.controllerProjectList(ctx))); err != nil {
 		return err
 	}
-	if !conduitOn {
-		h.revokeSSHTokens(ctx, mode)
-	}
+	h.revokeSSHTokens(ctx, mode)
 	h.revokeUnrecordedTokens(ctx, mode, rec.ControllerID)
 
 	// The PAT cannot register a project, so the link comes after the REST
@@ -1041,8 +1034,8 @@ func forbidden(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusForbidden
 }
 
-// revokeSSHTokens revokes, best effort, the tunnel tokens `lever ssh` minted
-// and did not revoke itself (a killed process), once conduit is off: each
+// revokeSSHTokens revokes, best effort, the tunnel tokens an older lever's
+// `lever ssh` minted and did not revoke itself (a killed process): each
 // carries agent:attach and agent:port_access, which reach agents through
 // routes other than conduit too. A failure leaves the record for the next
 // apply.

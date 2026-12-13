@@ -2,8 +2,6 @@ package jail
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,45 +11,8 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 )
 
-// AgentTokenPath is where scion keeps an agent's hub token inside its
-// container (scion pkg/sciontool/hub/client.go TokenFilePath).
-const AgentTokenPath = "/home/scion/.scion/scion-token"
-
-// agentTokenScript prints the container's clock and only the payload segment
-// of the JWT in $1: without the signature the payload is no credential.
-// `cut -s` prints nothing for a line without a dot, so a file that is not a
-// JWT (or a bare secret) never leaves the container whole. The read is
-// bounded.
-const agentTokenScript = `date -u +%s && head -c 16384 "$1" | cut -s -d. -f2 | head -c 8192`
-
-// HubTokenTimes is an agent hub token's expiry and the container's clock at
-// the read. The container clock is the guest's, which the hub also checks
-// expiry against, so the two compare directly even when the guest clock
-// drifted from the host's.
-type HubTokenTimes struct {
-	Expiry time.Time
-	Now    time.Time
-}
-
-// Expired reports whether the hub refuses the token now. An expired agent
-// token cannot refresh itself (sciontool logs AUTH_LOST): every agent-to-hub
-// call fails with 401 until a new token is injected.
-func (t HubTokenTimes) Expired() bool { return !t.Now.Before(t.Expiry) }
-
-// RefreshOverdue reports a token past its refresh time but not yet expired.
-// sciontool's refresh timer counts the guest's monotonic clock, which stands
-// still while the host sleeps, so a refresh can be late enough to expire.
-func (t HubTokenTimes) RefreshOverdue() bool {
-	return !t.Expired() && !t.Now.Before(t.Expiry.Add(-AgentTokenRefreshMargin))
-}
-
-// AgentTokenRefreshMargin is how long before expiry sciontool refreshes an
-// agent's hub token (scion cmd/sciontool/commands/init.go).
-const AgentTokenRefreshMargin = 2 * time.Hour
-
-// AgentUser is the user every probe execs as: scion's own execs run as
-// "scion" (scion pkg/runtime/podman.go), the owner of the harness's tmux
-// server and the token file, whatever USER the image declares.
+// AgentUser is the user every probe execs as, whatever USER the image
+// declares: it owns the agent's tmux server.
 const AgentUser = "scion"
 
 // Every exec into an agent container runs a program, or reads a file, the
@@ -69,39 +30,11 @@ func BoundAgentExec(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(proc.WithOutputLimit(ctx, agentExecOutputLimit), agentExecTimeout)
 }
 
-// AgentProbe reads (and, for ReportSessionRunning, nudges) an agent's
-// session from inside its container. Everything it returns is the agent's
-// own word: only a time, a boolean or an error, and no error carries text
-// from the container.
+// AgentProbe reads an agent's session from inside its container.
+// Everything it returns is the agent's own word: only a time, a boolean or
+// an error, and no error carries text from the container.
 type AgentProbe struct {
 	R proc.Runner
-}
-
-// HubToken is a stage 3 seam (see stage3seams.go): no agent holds a hub
-// token any more, and it goes with package 4's merge.
-//
-// HubToken reads the agent's hub token expiry and the container clock. Only
-// the exp claim is decoded, and no error repeats what the container printed:
-// the agent can write the file.
-func (p AgentProbe) HubToken(ctx context.Context, ref string) (HubTokenTimes, error) {
-	if err := checkRef(ref); err != nil {
-		return HubTokenTimes{}, fmt.Errorf("reading agent hub token: %w", err)
-	}
-	ctx, cancel := BoundAgentExec(ctx)
-	defer cancel()
-	res, err := runGuestBounded(ctx, p.R, "podman", "exec", "--user", AgentUser, ref, "sh", "-c", agentTokenScript, "sh", AgentTokenPath)
-	if err != nil {
-		switch {
-		case noSuchContainer(res.Stderr):
-			return HubTokenTimes{}, fmt.Errorf("reading agent hub token in %s: %w", ref, ErrNoContainer)
-		case errors.Is(err, proc.ErrOutputLimit):
-			return HubTokenTimes{}, fmt.Errorf("reading agent hub token in %s: %w", ref, proc.ErrOutputLimit)
-		case ctx.Err() != nil, errors.Is(err, ErrProbeTimedOut):
-			return HubTokenTimes{}, fmt.Errorf("reading agent hub token in %s: %w", ref, ErrProbeTimedOut)
-		}
-		return HubTokenTimes{}, fmt.Errorf("reading agent hub token in %s: %w", ref, &ProbeExitError{Code: res.Code})
-	}
-	return parseHubTokenTimes(res.Stdout)
 }
 
 // ErrNoTmuxServer is HarnessAlive's answer when tmux in the container finds
@@ -133,42 +66,12 @@ func ProbeErrorClass(err error) string {
 		return "timed out"
 	case errors.Is(err, proc.ErrOutputLimit):
 		return "output over its limit"
-	case errors.Is(err, ErrTokenShape), errors.Is(err, ErrClaudeShape), errors.Is(err, ErrSessionsShape), errors.Is(err, ErrReadyShape):
+	case errors.Is(err, ErrClaudeShape), errors.Is(err, ErrSessionsShape), errors.Is(err, ErrReadyShape):
 		return "unexpected output"
 	case errors.As(err, &exit):
 		return exit.Error()
 	}
 	return "error"
-}
-
-// ErrTokenShape is every way the probe's output can fail to parse. It names
-// no part of the output.
-var ErrTokenShape = errors.New("reading agent hub token: unexpected output (no clock line, or a token without a readable exp claim)")
-
-func parseHubTokenTimes(out string) (HubTokenTimes, error) {
-	clock, payload, ok := strings.Cut(strings.TrimSpace(out), "\n")
-	if !ok {
-		return HubTokenTimes{}, ErrTokenShape
-	}
-	now, err := strconv.ParseInt(strings.TrimSpace(clock), 10, 64)
-	if err != nil {
-		return HubTokenTimes{}, ErrTokenShape
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(payload), "="))
-	if err != nil {
-		return HubTokenTimes{}, ErrTokenShape
-	}
-	var claims struct {
-		Exp json.Number `json:"exp"`
-	}
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		return HubTokenTimes{}, ErrTokenShape
-	}
-	exp, err := claims.Exp.Int64()
-	if err != nil || exp <= 0 {
-		return HubTokenTimes{}, ErrTokenShape
-	}
-	return HubTokenTimes{Expiry: time.Unix(exp, 0).UTC(), Now: time.Unix(now, 0).UTC()}, nil
 }
 
 // HarnessAlive reports whether the pane of scion's `agent` tmux window is
@@ -213,25 +116,7 @@ func (p AgentProbe) HarnessAlive(ctx context.Context, ref string) (bool, error) 
 	return false, fmt.Errorf("probing agent harness in %s: %w", ref, &ProbeExitError{Code: res.Code})
 }
 
-// ReportSessionRunning makes the agent report its own session running to the
-// hub, as Claude Code's SessionStart hook does, with the agent's own hub
-// token. Nothing new enters the container. sciontool exits 0 even when the
-// hub call fails, so the caller re-reads the phase to learn whether it
-// worked.
-func (p AgentProbe) ReportSessionRunning(ctx context.Context, ref string) error {
-	if err := checkRef(ref); err != nil {
-		return fmt.Errorf("reporting agent session: %w", err)
-	}
-	ctx, cancel := BoundAgentExec(ctx)
-	defer cancel()
-	res, err := runGuestBounded(ctx, p.R, "podman", "exec", "--user", AgentUser, ref, "sciontool", "hook", "--dialect=claude", "SessionStart")
-	if err != nil {
-		return fmt.Errorf("reporting agent session in %s: %w", ref, probeFailure(ctx, err, res))
-	}
-	return nil
-}
-
-// probeFailure classes a failed probe exec as HubToken does: a missing
+// probeFailure classes a failed probe exec: a missing
 // container, the output cap, the deadline (the host's or the guest's), or
 // else the bare exit code. It carries no text from the container.
 func probeFailure(ctx context.Context, err error, res proc.Result) error {

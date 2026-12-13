@@ -72,6 +72,9 @@ var deliverBufferRE = regexp.MustCompile(`^lever-msg-[0-9a-f]{16}-[0-9]{1,20}$`)
 // is not a full podman id, a buffer name of the wrong shape, or no body.
 var ErrDeliverArgs = errors.New("delivery refused: invalid container id, buffer name or body")
 
+// containerIDRE is a full podman container id.
+var containerIDRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // DeliverPane pastes body into claude's pane (scion:agent) in container
 // containerID with deliverScript, in one podman exec with a fixed argv. The
 // body goes on stdin only. Only the exit status is read: stdout and stderr

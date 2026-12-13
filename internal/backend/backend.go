@@ -156,14 +156,9 @@ type Backend interface {
 	// block), "" when nothing did; a running hub must restart to read it. See
 	// guest.EnsureHubAuth.
 	EnsureHubAuth(ctx context.Context, spec types.HubAuth) (string, error)
-	// EnsureLeverTemplate creates lever's overlay agent template in the guest,
-	// reporting whether it wrote anything. See guest.EnsureLeverTemplate.
-	EnsureLeverTemplate(ctx context.Context) (bool, error)
-	// EnsureScionTelemetry converges the top-level `telemetry:` block of the
-	// guest's ~/.scion/settings.yaml: off=true writes `enabled: false`;
-	// off=false removes only the exact block lever wrote. It reports whether
-	// the file changed. See guest.EnsureScionTelemetry.
-	EnsureScionTelemetry(ctx context.Context, off bool) (bool, error)
+	// EnsureScionSettings converges the guest's ~/.scion/settings.yaml for
+	// the hub. See guest.EnsureScionSettings.
+	EnsureScionSettings(ctx context.Context) error
 	Teardown(ctx context.Context) error
 	// Stop powers the machine off but keeps its disk, unlike Teardown.
 	// Idempotent; a stopped machine is resumed by a subsequent EnsureUp.

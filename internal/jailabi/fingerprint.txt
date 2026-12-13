@@ -2,8 +2,8 @@
 # After changing in-jail code: bump JailABI in jailabi.go, then run
 #   go test ./internal/jailabi -run TestJailFingerprint -update
 jail_abi 25
-sha256 435f17f4c7a3969cebf767adb454cbc3e5b9ce6a7b82d95878afa4236cead1f7
-# hashed: go.mod's go 1.26.9, the files cmd/lever-agent/scionhook/pre-start, cmd/lever-agent/scionhook/toolshell, image/lever-claude/Dockerfile,
+sha256 51edb543e447c2469df4e2dee15a1e657277693dc12bf96f5ea7020906143220
+# hashed: go.mod's go 1.26.9, the files cmd/lever-agent/scionhook/toolshell, image/lever-claude/Dockerfile,
 # the external modules
 #   github.com/dustin/go-humanize@v1.0.1
 #   github.com/google/uuid@v1.6.0
@@ -11,7 +11,6 @@ sha256 435f17f4c7a3969cebf767adb454cbc3e5b9ce6a7b82d95878afa4236cead1f7
 #   github.com/spf13/cobra@v1.10.2
 #   github.com/spf13/pflag@v1.0.9
 #   golang.org/x/sys@v0.48.0
-#   gopkg.in/yaml.v3@v3.0.1
 #   modernc.org/libc@v1.77.1
 #   modernc.org/mathutil@v1.7.1
 #   modernc.org/memory@v1.12.1
@@ -32,7 +31,6 @@ sha256 435f17f4c7a3969cebf767adb454cbc3e5b9ce6a7b82d95878afa4236cead1f7
 #   github.com/stevegeek/lever/internal/jailabi
 #   github.com/stevegeek/lever/internal/logging
 #   github.com/stevegeek/lever/internal/mcp
-#   github.com/stevegeek/lever/internal/scion/layout
 #   github.com/stevegeek/lever/internal/termsafe
 #   github.com/stevegeek/lever/internal/wait
 #   github.com/stevegeek/lever/internal/wire

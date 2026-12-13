@@ -167,11 +167,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	inspectNetMode := func(ctx context.Context, ref string) (string, error) {
 		return jail.ContainerNetworkMode(ctx, jr, ref)
 	}
-	// One variable of a container's env, filtered in the guest (see
-	// jail.ContainerEnvValue).
-	readContainerEnv := func(ctx context.Context, ref, key string) (string, bool, error) {
-		return jail.ContainerEnvValue(ctx, jr, ref, key)
-	}
 	// Only a time and a boolean come back from the agent's container.
 	agentSession := jail.AgentProbe{R: jr}
 	guestKernel := sync.OnceValues(func() (guestKernelProbe, error) { return readGuestKernelProbe(ctx, jr) })
@@ -243,11 +238,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			}
 			return checkGuestAsyncPF(app.Backend, p, err)
 		},
-		func() checkResult {
-			// The jail's settings only: no agent is started by scion, so no
-			// container carries scion's telemetry variable.
-			return checkScionTelemetry(ctx, app.EffectiveScionTelemetry(), readJailScionSettings(jr), b.MountDest(), app.Name, nil, nil)
-		},
 		func() checkResult { return checkAgentCert(state, time.Now()) },
 		func() checkResult { return checkLastBringup(state, time.Now()) },
 		func() checkResult { return checkToolBackends(app.Broker.Tools, app.InstanceDir(), probes) },
@@ -290,7 +280,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkHubIdentities(ctx, hubAuth) },
 		func() checkResult { return checkRemoteWebRole(ctx, app, hubAuth) },
 		func() checkResult {
-			return checkHubExperiments(ctx, state, false, jailScion.KnowsUATScope, hc)
+			return checkHubExperiments(ctx, state, jailScion.KnowsUATScope, hc)
 		},
 		func() checkResult { return checkHubRuntime(ctx, hc) },
 		func() checkResult { return checkProjectSharedDirs(ctx, project, listSharedDirs) },
@@ -321,7 +311,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		},
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {
-			return checkAgentNetwork(ctx, b.MountDest(), networkCheckedAgents(app.Name, workerNames), jail.ForceHostNetworkFromEnv(), listAgents, inspectNetMode)
+			return checkAgentNetwork(ctx, b.MountDest(), networkCheckedAgents(app.Name, workerNames), listAgents, inspectNetMode)
 		},
 		func() checkResult { return checkScionProjectInJail(ctx, b) },
 	}

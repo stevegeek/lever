@@ -272,23 +272,3 @@ func TestControllerProjectList(t *testing.T) {
 		t.Fatalf("ungrantedScopes = %v: a mint that drops project:list must be caught", got)
 	}
 }
-
-type secretDoer struct {
-	me  string
-	put bool
-}
-
-func (d *secretDoer) Do(ctx context.Context, method, path string) (int, []byte, error) {
-	return d.DoBody(ctx, method, path, nil)
-}
-
-func (d *secretDoer) DoBody(_ context.Context, method, path string, _ []byte) (int, []byte, error) {
-	switch {
-	case method == "GET" && path == "/api/v1/auth/me":
-		return 200, []byte(`{"id":"` + d.me + `","email":"lever-controller@lever.local"}`), nil
-	case method == "PUT" && path == "/api/v1/secrets/CLAUDE_CODE_OAUTH_TOKEN":
-		d.put = true
-		return 200, []byte(`{}`), nil
-	}
-	return 404, nil, nil
-}

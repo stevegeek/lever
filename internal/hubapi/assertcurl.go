@@ -40,8 +40,8 @@ const assertCurlScript = `IFS= read -r t || exit 1; [ -n "$t" ] || exit 1; ` +
 // stdin as fd 4, and runs curl with the header on fd 3 (-H @/dev/fd/3, a
 // pipe from printf) and the body on stdin (--data-binary @-). Neither is in
 // any argv or environment, in the jail or on the host, whose argv the jail
-// runner builds from the environment. A secret in the body (a user secret,
-// SetUserSecret) stays out of every process list.
+// runner builds from the environment. A secret in a body stays out of every
+// process list.
 const assertCurlBodyScript = `IFS= read -r t || exit 1; [ -n "$t" ] || exit 1; ` +
 	`{ printf '` + AssertionHeader + `: %s\n' "$t" | ` +
 	`exec curl -q -g -sS --noproxy '*' --connect-timeout 5 --max-time 20 --max-filesize "$3" ` +
@@ -124,7 +124,6 @@ var assertionRoutes = []assertionRoute{
 	// reads the request.
 	{http.MethodGet, "/api/v1/hooks/00000000-0000-0000-0000-000000000000", false},
 	{http.MethodPut, "/api/v1/admin/project-defaults", false},
-	{http.MethodPut, "/api/v1/secrets/{id}", false},
 	// The one-time removal of the model credentials stage 2 kept as hub
 	// secrets (DeleteUserSecret).
 	{http.MethodDelete, "/api/v1/secrets/{id}", false},

@@ -107,8 +107,8 @@ func fillDeps(d Deps) Deps {
 	if d.EnsureHubAuth == nil {
 		d.EnsureHubAuth = func(context.Context) (string, error) { return "", nil }
 	}
-	if d.EnsureScionTelemetry == nil {
-		d.EnsureScionTelemetry = func(context.Context) (bool, error) { return false, nil }
+	if d.EnsureScionSettings == nil {
+		d.EnsureScionSettings = func(context.Context) error { return nil }
 	}
 	if d.StartRemoteProxy == nil {
 		d.StartRemoteProxy = func(context.Context) error { return nil }
@@ -2014,73 +2014,38 @@ func TestHubLinkRetriesNoRuntimeBroker(t *testing.T) {
 	}
 }
 
-// TestScionServerConvergesTelemetryWithoutRestarting: the telemetry edit runs
-// before the hub starts, a failure fails the apply, and a change is only
-// logged; it never restarts a running hub, which would drop every agent's
-// connection.
-func TestScionServerConvergesTelemetryWithoutRestarting(t *testing.T) {
-	run := func(t *testing.T, changed bool, ensureErr error) (calls []proc.Call, logs []string, ensured int, err error) {
+// TestScionServerConvergesSettingsBeforeTheHub: the settings edit runs
+// before the hub starts, and a failure fails the apply.
+func TestScionServerConvergesSettingsBeforeTheHub(t *testing.T) {
+	run := func(t *testing.T, ensureErr error) (ensured int, err error) {
 		t.Helper()
 		f := scionOKRunner()
 		app := &config.App{Name: "hello", Backend: "orbstack", Tree: t.TempDir(),
 			Manager: config.Manager{Image: "img"}}
 		deps := Deps{
 			Scion: hubScion(f, app),
-			EnsureScionTelemetry: func(context.Context) (bool, error) {
+			EnsureScionSettings: func(context.Context) error {
 				ensured++
 				for _, c := range f.Calls {
 					if c.Name == "scion" && len(c.Args) >= 2 && c.Args[0] == "server" && c.Args[1] == "start" {
-						t.Error("telemetry converged after the hub started — a first bring-up would start it on scion's default")
+						t.Error("settings converged after the hub started")
 					}
 				}
-				return changed, ensureErr
+				return ensureErr
 			},
-			Log: func(format string, a ...any) { logs = append(logs, fmt.Sprintf(format, a...)) },
 		}
 		err = runApply(app, deps)
-		return f.Calls, logs, ensured, err
+		return ensured, err
 	}
-	stopped := func(calls []proc.Call) bool {
-		for _, c := range calls {
-			if c.Name == "scion" && len(c.Args) >= 2 && c.Args[0] == "server" && c.Args[1] == "stop" {
-				return true
-			}
-		}
-		return false
-	}
-	mentions := func(logs []string) bool {
-		for _, l := range logs {
-			if strings.Contains(l, "telemetry") && strings.Contains(l, "lever stop && lever up") {
-				return true
-			}
-		}
-		return false
-	}
-
-	calls, logs, ensured, err := run(t, false, nil)
+	ensured, err := run(t, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if ensured != 1 {
-		t.Fatalf("EnsureScionTelemetry called %d times, want 1", ensured)
+		t.Fatalf("EnsureScionSettings called %d times, want 1", ensured)
 	}
-	if stopped(calls) || mentions(logs) {
-		t.Fatalf("a converged telemetry block restarted the hub or logged a change: logs=%q", logs)
-	}
-
-	calls, logs, _, err = run(t, true, nil)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if stopped(calls) {
-		t.Fatal("a telemetry change restarted the hub — lever must not bounce a running hub for it")
-	}
-	if !mentions(logs) {
-		t.Fatalf("a telemetry change did not tell the operator how to apply it: %q", logs)
-	}
-
-	if _, _, _, err := run(t, false, errors.New("guest unreachable")); err == nil {
-		t.Fatal("EnsureScionTelemetry's failure did not fail the apply")
+	if _, err := run(t, errors.New("guest unreachable")); err == nil {
+		t.Fatal("EnsureScionSettings's failure did not fail the apply")
 	}
 }
 

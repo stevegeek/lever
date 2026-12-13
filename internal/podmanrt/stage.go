@@ -88,7 +88,7 @@ func (r *Runtime) stageStart(ctx context.Context, rec Record, mode, task string)
 	}
 	// The broker checks tasks first; this is the same check (init's cap,
 	// never flag-shaped), so a start init would refuse is never staged.
-	if err := agentrt.CheckWorkerTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		return fmt.Errorf("podmanrt: the task for %q: %w", rec.Name, err)
 	}
 	if strings.ContainsRune(task, 0) || !utf8.ValidString(task) {

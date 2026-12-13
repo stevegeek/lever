@@ -183,14 +183,10 @@ type outputLimitError struct{ msg string }
 func (e *outputLimitError) Error() string { return e.msg }
 func (e *outputLimitError) Unwrap() error { return proc.ErrOutputLimit }
 
-// runSecret is run for a command whose argv carries a credential. It scrubs
-// the literal value from the whole error, which position-based redaction
-// cannot do: a value starting with "-" parses as a flag, and cobra echoes an
-// unknown flag back. Callers that pass a credential must use this.
-func (c *Client) runSecret(ctx context.Context, secret string, args ...string) (string, error) {
-	return c.runSecretEnv(ctx, nil, secret, args...)
-}
-
+// runSecretEnv is run for a command whose argv carries a credential. It
+// scrubs the literal value from the whole error, which position-based
+// redaction cannot do: a value starting with "-" parses as a flag, and cobra
+// echoes an unknown flag back. Callers that pass a credential must use this.
 func (c *Client) runSecretEnv(ctx context.Context, extra map[string]string, secret string, args ...string) (string, error) {
 	out, err := c.runEnv(ctx, "", extra, args...)
 	// Short values would scrub unrelated text; nothing lever treats as a
@@ -203,11 +199,11 @@ func (c *Client) runSecretEnv(ctx context.Context, extra map[string]string, secr
 
 // redactArgs renders args for a user-visible error or log, masking secret
 // values by position for hub secret set and hub env set --secret. It is the
-// backstop under runSecret.
+// backstop under runSecretEnv.
 //
 // It masks every positional after the first, and a lone KEY=VALUE positional
 // as key plus value. Over-masking a separated flag value is the safe
-// direction. It cannot mask a value that looks like a flag; hence runSecret.
+// direction. It cannot mask a value that looks like a flag; hence runSecretEnv.
 func redactArgs(args []string) string {
 	if !carriesSecret(args) {
 		return strings.Join(args, " ")

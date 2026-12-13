@@ -537,6 +537,10 @@ type Broker struct {
 	// lostPosts holds the ids of posts whose store failed as far as this
 	// broker knows (replay answers them failed).
 	lostPosts lostSet
+	// ownPosts is each agent's posts in rooms that hold a contact, as this
+	// broker stored them: the contact rules count them even when the
+	// server hides them.
+	ownPosts ownPosts
 	// states is the delivery states waiting to be written back (setState).
 	states stateRetry
 	// sweepJob is the sweep of old pending states New starts

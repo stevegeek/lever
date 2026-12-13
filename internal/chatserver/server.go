@@ -13,8 +13,10 @@
 // Who the caller is comes from the transport only, never from a request.
 // Local mode (auth_unix.go) serves one instance on a Unix socket, 0600 in a
 // private directory no agent mount holds, and checks each connection's
-// peer user (which proves the same host user, not the broker). Central mode (stage 4 package 13) adds a TLS transport with pinned
-// cards; the handlers here do not change for it.
+// peer user (which proves the same host user, not the broker). Central
+// mode (auth_tls.go) serves the pinned instances over TLS 1.3, each with a
+// store of its own under the state directory and a quota (quota.go); the
+// handlers are the same in both modes.
 //
 // Every request is authenticated before any route runs: a connection the
 // transport did not prove answers 401 on every path, hello included.
@@ -24,6 +26,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -52,15 +56,28 @@ type Config struct {
 	StateDir string
 	// Socket is the Unix socket of local mode.
 	Socket string
-	// Listen is the TCP address of central mode (package 13; refused here).
+	// Listen is the TCP address of central mode.
 	Listen string
 	// Local is the one instance a local server serves.
 	Local string
 	// Server is the server's own identity: its card in hello, and its TLS
 	// certificate in central mode. A local server may have none.
 	Server *identity.Identity
-	// Pins are the instances a central server serves (package 13).
+	// Pins are the instances a central server serves.
 	Pins []identity.Pin
+	// Quotas is each pinned instance's quota, by its UUID; DefaultQuota
+	// for one not named.
+	Quotas map[string]Quota
+	// Name and Description are the text of the server's card.
+	Name, Description string
+}
+
+// quotaOf is instance's quota in cfg.
+func (cfg Config) quotaOf(instance string) Quota {
+	if q, ok := cfg.Quotas[instance]; ok {
+		return q
+	}
+	return DefaultQuota
 }
 
 // Caller is who a connection was proved to be: the pinned pair of UUID and
@@ -90,10 +107,11 @@ type transport interface {
 
 // Server is a bound chat server; Serve runs it.
 type Server struct {
-	cfg   Config
-	t     transport
-	store *msgstore.Store
-	card  json.RawMessage
+	cfg     Config
+	t       transport
+	tenants map[string]*tenant // by instance UUID
+	card    json.RawMessage
+	now     func() time.Time
 
 	unlock func()
 	once   sync.Once
@@ -123,21 +141,14 @@ func Serve(ctx context.Context, cfg Config) error {
 	return s.Serve(ctx)
 }
 
-// Listen checks cfg, takes the state directory's lock, opens the store and
-// binds the transport. Once it returns, clients can connect. The caller
-// must run Serve, which releases everything when it returns, or Close.
+// Listen checks cfg, takes the state directory's lock, opens the store (a
+// store for each pinned instance in central mode) and binds the transport.
+// Once it returns, clients can connect. The caller must run Serve, which
+// releases everything when it returns, or Close.
 func Listen(cfg Config) (*Server, error) {
-	switch {
-	case cfg.Listen != "":
-		return nil, errors.New("chatserver: central mode is not built yet")
-	case cfg.Socket == "" || cfg.Local == "":
-		return nil, errors.New("chatserver: local mode needs a socket and an instance")
-	case !ids.ValidInstance(cfg.Local):
-		return nil, fmt.Errorf("chatserver: %q is not an instance id", cfg.Local)
-	case len(cfg.Pins) != 0:
-		return nil, errors.New("chatserver: a local server takes no pins")
-	case cfg.StateDir == "" || !filepath.IsAbs(cfg.StateDir):
-		return nil, errors.New("chatserver: the state directory must be an absolute path")
+	central := cfg.Listen != ""
+	if err := cfg.check(central); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("chatserver: %w", err)
@@ -152,19 +163,147 @@ func Listen(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chatserver: lock: %w", err)
 	}
-	s := &Server{cfg: cfg, unlock: unlock}
+	s := &Server{cfg: cfg, unlock: unlock, tenants: map[string]*tenant{}, now: time.Now}
 	if cfg.Server != nil {
-		s.card = json.RawMessage(cfg.Server.Card(identity.KindServer, "chat server", "").Marshal())
+		name := cfg.Name
+		if name == "" {
+			name = "chat server"
+		}
+		s.card = json.RawMessage(cfg.Server.Card(identity.KindServer, name, cfg.Description).Marshal())
 	}
-	if s.store, err = msgstore.Open(filepath.Join(cfg.StateDir, storeDir)); err != nil {
-		unlock()
-		return nil, err
+	if !central {
+		st, err := msgstore.Open(filepath.Join(cfg.StateDir, storeDir))
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		s.tenants[cfg.Local] = &tenant{instance: cfg.Local, store: st}
+		if s.t, err = listenUnix(cfg.Socket, cfg.Local); err != nil {
+			unlock()
+			return nil, err
+		}
+		return s, nil
 	}
-	if s.t, err = listenUnix(cfg.Socket, cfg.Local); err != nil {
+	// Each instance's store is its own directory, named by its UUID and
+	// bound to its pinned key, so one instance's rooms never share a
+	// directory, a cache or a quota with another's, nor pass to a later
+	// card that claims the same UUID.
+	for _, p := range cfg.Pins {
+		dir := filepath.Join(cfg.StateDir, storeDir, p.ID)
+		if err := bindStore(dir, p); err != nil {
+			unlock()
+			return nil, err
+		}
+		st, err := msgstore.Open(dir)
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		st.SetCacheLimit(max(1, totalCachedRooms/len(cfg.Pins)))
+		q := cfg.quotaOf(p.ID)
+		s.tenants[p.ID] = &tenant{instance: p.ID, store: st, quota: &q}
+	}
+	if s.t, err = listenTLS(cfg.Listen, cfg.Server, cfg.Pins, func(inst string) int { return cfg.quotaOf(inst).Conns }); err != nil {
 		unlock()
 		return nil, err
 	}
 	return s, nil
+}
+
+// bindStore ties an instance's store to its pinned key: the store's
+// directory holds a file naming the key (dir + ".key"), written before the
+// store is first made. A card that claims the UUID with another key (a new
+// pin after an unpin) cannot read the old key's history: the server
+// refuses to start until the operator moves that store away.
+func bindStore(dir string, p identity.Pin) error {
+	keyFile := dir + ".key"
+	want := base64.StdEncoding.EncodeToString(p.Key) + "\n"
+	got, err := os.ReadFile(keyFile)
+	switch {
+	case err == nil:
+		if string(got) != want {
+			return fmt.Errorf("chatserver: the store of %s belongs to another key than the pinned card's (fingerprint %s); "+
+				"move %s and %s away to start that instance afresh", p.ID, p.Fingerprint(), dir, keyFile)
+		}
+		return nil
+	case !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("chatserver: %w", err)
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		return fmt.Errorf("chatserver: the store of %s names no key (%s is missing); move %s away", p.ID, keyFile, dir)
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return fmt.Errorf("chatserver: %w", err)
+	}
+	if err := fsutil.WriteFileAtomic(keyFile, []byte(want), 0o600); err != nil {
+		return fmt.Errorf("chatserver: %w", err)
+	}
+	return nil
+}
+
+// totalCachedRooms is how many parsed rooms a central server keeps in
+// memory across its instances (each up to 8 MiB of log), shared evenly,
+// at least one each (chat-server.yaml pins at most 64 instances).
+const totalCachedRooms = 64
+
+// check refuses a config that does not make a server of its mode.
+func (cfg Config) check(central bool) error {
+	switch {
+	case cfg.StateDir == "" || !filepath.IsAbs(cfg.StateDir):
+		return errors.New("chatserver: the state directory must be an absolute path")
+	case identity.CheckText("name", cfg.Name, identity.MaxName) != nil ||
+		identity.CheckText("description", cfg.Description, identity.MaxDescription) != nil:
+		return errors.New("chatserver: the card's name or description holds a control or hidden character, or is too long")
+	}
+	if !central {
+		switch {
+		case cfg.Socket == "" || cfg.Local == "":
+			return errors.New("chatserver: local mode needs a socket and an instance")
+		case !ids.ValidInstance(cfg.Local):
+			return fmt.Errorf("chatserver: %q is not an instance id", cfg.Local)
+		case len(cfg.Pins) != 0 || len(cfg.Quotas) != 0:
+			return errors.New("chatserver: a local server takes no pins and no quotas")
+		}
+		return nil
+	}
+	switch {
+	case cfg.Socket != "" || cfg.Local != "":
+		return errors.New("chatserver: a central server takes no socket and no local instance")
+	case cfg.Server == nil:
+		return errors.New("chatserver: a central server needs its own identity")
+	case len(cfg.Pins) == 0:
+		return errors.New("chatserver: a central server needs at least one pinned instance card")
+	}
+	if err := identity.CheckPins(cfg.Pins); err != nil {
+		return fmt.Errorf("chatserver: %w", err)
+	}
+	pinned := map[string]bool{}
+	for _, p := range cfg.Pins {
+		// A card that claims the server's own UUID or key would be the
+		// server, or pose as it.
+		if err := cfg.Server.CheckNotSelf(p); err != nil {
+			return fmt.Errorf("chatserver: %w", err)
+		}
+		pinned[p.ID] = true
+	}
+	for inst, q := range cfg.Quotas {
+		if !pinned[inst] {
+			return fmt.Errorf("chatserver: a quota for %s, which is not pinned", inst)
+		}
+		if err := q.Check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Addr is the address a central server listens on (for a test that binds
+// port 0); nil for a local server.
+func (s *Server) Addr() net.Addr {
+	if t, ok := s.t.(*tlsTransport); ok {
+		return t.Addr()
+	}
+	return nil
 }
 
 // Serve answers requests until ctx ends, then shuts down and releases the
@@ -219,6 +358,19 @@ type callerKey struct{}
 func callerOf(r *http.Request) (Caller, bool) {
 	c, ok := r.Context().Value(callerKey{}).(Caller)
 	return c, ok && ids.ValidInstance(c.Instance)
+}
+
+// tenantOf is the proved caller and its store, or answers 401. A caller
+// the transport proved always has one; the check keeps a route from ever
+// reaching another instance's store.
+func (s *Server) tenantOf(w http.ResponseWriter, r *http.Request) (Caller, *tenant, bool) {
+	who, ok := callerOf(r)
+	t := s.tenants[who.Instance]
+	if !ok || t == nil {
+		refuse(w, http.StatusUnauthorized, WordUnauthenticated, "")
+		return Caller{}, nil, false
+	}
+	return who, t, true
 }
 
 // Handler is the server's routes behind the authentication check.
@@ -280,9 +432,15 @@ func noBody(w http.ResponseWriter, r *http.Request) bool {
 // that differs from its field's name (CheckKeys). It answers the refusal
 // itself and reports whether v was filled.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	_, ok := decodeN(w, r, v)
+	return ok
+}
+
+// decodeN is decode that also answers the body's size.
+func decodeN(w http.ResponseWriter, r *http.Request, v any) (int, bool) {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the body must be application/json")
-		return false
+		return 0, false
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 	if err == nil {
@@ -302,12 +460,12 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			refuse(w, http.StatusRequestEntityTooLarge, WordTooLarge, fmt.Sprintf("the body is over %d bytes", MaxBody))
-			return false
+			return 0, false
 		}
 		refuse(w, http.StatusBadRequest, WordBadRequest, "the body is not one valid request")
-		return false
+		return 0, false
 	}
-	return true
+	return len(raw), true
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

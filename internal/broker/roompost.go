@@ -371,6 +371,9 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	for _, t := range takes {
 		t.take(now)
 	}
+	if sender.Kind == rooms.KindAgent && contacts {
+		b.ownPosts.add(room, sender.Name, m.ID, m.Time)
+	}
 	b.flushStatesLater() // chat answers again: write what it missed
 	local := m
 	local.From, local.To, local.States = sender.String(), nil, map[string]string{}
@@ -1008,11 +1011,19 @@ func (b *Broker) sweepRooms(keys []string, started time.Time) (failed []string) 
 	return failed
 }
 
+// sweepPages bounds the pages one room's sweep reads: a room keeps 8 MiB,
+// far fewer messages than this many pages hold, so only a server that pages
+// for ever reaches it. The rest stays pending: a state decides nothing.
+const sweepPages = 256
+
 func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
 	var before uint64
-	for {
+	for page := 0; ; page++ {
+		if page == sweepPages {
+			return n, errBadPaging
+		}
 		msgs, more, err := b.chat.History(ctx, id, before, 0, chatserver.MaxPage)
 		if err != nil {
 			return n, err

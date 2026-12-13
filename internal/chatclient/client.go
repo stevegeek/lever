@@ -10,14 +10,16 @@
 // counts it for doctor (Stats). What a message says is checked by the broker
 // (acceptMessage), never here.
 //
-// A local client reaches the server over its Unix socket (NewLocal).
-// Central mode (stage 4 package 13) adds a TLS client with the same
-// methods.
+// A local client reaches the server over its Unix socket (NewLocal). A
+// central client (NewCentral) reaches it over TLS 1.3, presenting the
+// instance's own certificate and accepting only the server key pinned in
+// lever.yaml; the methods are the same.
 package chatclient
 
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,9 +125,64 @@ func NewLocal(socket string) *Client {
 	})
 }
 
+// NewCentral is a client of the central chat server at url (https, a host
+// and a port, no path), which must present the key of server, the card
+// pinned in lever.yaml. The client presents self's certificate; the server
+// knows the instance by it. Host names and certificate authorities play no
+// part, and no proxy is used.
+func NewCentral(rawURL string, server identity.Pin, self *identity.Identity) (*Client, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return nil, fmt.Errorf("chatclient: %q is not https://<host>[:<port>]", rawURL)
+	}
+	if self == nil {
+		return nil, errors.New("chatclient: a central client needs the instance's identity")
+	}
+	if err := identity.CheckPins([]identity.Pin{server}); err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	if err := self.CheckNotSelf(server); err != nil {
+		return nil, fmt.Errorf("chatclient: %w", err)
+	}
+	conf, err := chatserver.ClientTLSConfig(self, server)
+	if err != nil {
+		return nil, err
+	}
+	host := u.Host
+	if u.Port() == "" {
+		host = net.JoinHostPort(u.Hostname(), "443")
+	}
+	d := &net.Dialer{Timeout: dialTimeout}
+	td := &tls.Dialer{NetDialer: d, Config: conf}
+	c := newClient("https://"+host, &http.Transport{
+		// The transport's own TLS (TLSClientConfig) would add HTTP/2 and
+		// name checks; this dialler does the handshake with the pinned
+		// config only, bounded like any dial.
+		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, dialTimeout+tlsHandshakeTimeout)
+			defer cancel()
+			return td.DialContext(ctx, network, host)
+		},
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("chatclient: a central server is reached over TLS only")
+		},
+	})
+	// A central server holds at most 4 connections for an instance
+	// (chatserver.DefaultQuota.Conns): more would be closed at once.
+	c.tr.MaxConnsPerHost = centralConns
+	c.tr.MaxIdleConns, c.tr.MaxIdleConnsPerHost = centralConns, centralConns
+	return c, nil
+}
+
+const (
+	tlsHandshakeTimeout = 10 * time.Second
+	centralConns        = 4
+)
+
 // newClient is a client of the server at base over tr, whose dialler the
-// caller set (a Unix socket here; central mode adds a TLS dialler). It sets
-// every other limit of tr itself.
+// caller set (a Unix socket, or the pinned TLS dialler). It sets every
+// other limit of tr itself.
 func newClient(base string, tr *http.Transport) *Client {
 	tr.DisableCompression = true
 	tr.MaxIdleConns = 4

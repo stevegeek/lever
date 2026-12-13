@@ -493,3 +493,43 @@ func TestSeqUsedUp(t *testing.T) {
 		t.Fatalf("Post after the largest number: %v", err)
 	}
 }
+
+// TestCacheEvicts: past maxCached rooms the least recently used is dropped
+// from memory, and reads it again from its files, whole.
+func TestCacheEvicts(t *testing.T) {
+	old := maxCached
+	maxCached = 2
+	t.Cleanup(func() { maxCached = old })
+	s := open(t)
+	room := func(i int) string { return fmt.Sprintf("%s.r%032x", inst, i) }
+	for i := 1; i <= 4; i++ {
+		m := posted(i, fmt.Sprintf("in room %d", i))
+		m.Room = room(i)
+		post(t, s, m)
+		if len(s.rooms) > 2 {
+			t.Fatalf("%d rooms cached", len(s.rooms))
+		}
+	}
+	for i := 1; i <= 4; i++ {
+		ms, _, err := s.Page(room(i), 0, 0, 0)
+		if err != nil || len(ms) != 1 || ms[0].Text != fmt.Sprintf("in room %d", i) {
+			t.Fatalf("room %d: %v %v", i, ms, err)
+		}
+	}
+	if len(s.rooms) > 2 {
+		t.Fatalf("%d rooms cached", len(s.rooms))
+	}
+	if has, err := s.HasRoom(room(1)); !has || err != nil {
+		t.Fatalf("HasRoom = %v %v", has, err)
+	}
+	if has, _ := s.HasRoom(room(9)); has {
+		t.Fatal("HasRoom of an empty room")
+	}
+	if has, _ := s.HasRoom("../x"); has {
+		t.Fatal("HasRoom of a bad id")
+	}
+	n, bytes, err := s.Usage()
+	if err != nil || n != 4 || bytes <= 0 {
+		t.Fatalf("Usage = %d %d %v", n, bytes, err)
+	}
+}

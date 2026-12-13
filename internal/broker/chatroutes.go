@@ -35,9 +35,15 @@ const (
 // ChatDroppedResponse answers GET PathOperatorChatDropped: whether chat is
 // on now, and for each room (its local key) how many messages read from the
 // chat server failed acceptMessage since the broker started (plan 1.6).
+//
+// Breaches and LastContact are the chat client's: answers that broke the
+// protocol, and the end of the last call the server answered well (doctor
+// shows them for a central server, plan row 9).
 type ChatDroppedResponse struct {
-	On    bool              `json:"on"`
-	Rooms map[string]uint64 `json:"rooms"`
+	On          bool              `json:"on"`
+	Rooms       map[string]uint64 `json:"rooms"`
+	Breaches    uint64            `json:"breaches,omitempty"`
+	LastContact *time.Time        `json:"last_contact,omitempty"`
 }
 
 // The operator-socket routes of later stage 4 packages. Each answers 501
@@ -534,6 +540,13 @@ func cmpDuration(d, def time.Duration) time.Duration {
 // operator's own CLI on the operator socket.
 func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Request) {
 	out := ChatDroppedResponse{On: b.chatOn() == nil, Rooms: map[string]uint64{}}
+	if sc, ok := b.chat.(interface{ Stats() chatclient.Stats }); ok {
+		st := sc.Stats()
+		out.Breaches = st.Breaches
+		if !st.LastContact.IsZero() {
+			out.LastContact = &st.LastContact
+		}
+	}
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
 		keys = b.rooms.AllRooms()

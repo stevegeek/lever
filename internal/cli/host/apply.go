@@ -559,6 +559,9 @@ func preBringupChecks(cmd *cobra.Command, app *config.App, st state.State) error
 		return err
 	}
 	printContactSessionWarnings(cmd, app, st)
+	if line := brokerctl.ChatServerChange(app, st); line != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+line)
+	}
 	return nil
 }
 

@@ -85,6 +85,7 @@ type chatChild struct {
 
 	first, most time.Duration // backoff
 	helloWait   time.Duration // how long a new child has to answer hello
+	onUp        func()        // run once, when a child first proves itself (nil: none)
 
 	up   atomic.Bool
 	done chan struct{}
@@ -160,6 +161,10 @@ func (c *chatChild) once(ctx context.Context) error {
 		return err
 	}
 	c.up.Store(true)
+	if c.onUp != nil {
+		c.onUp()
+		c.onUp = nil
+	}
 	c.log("the chat server is up")
 	select {
 	case err := <-exited:
@@ -230,7 +235,8 @@ type chatSetup struct {
 }
 
 // startChat takes the identity lock, loads or makes the identity, and
-// starts the local chat server. It holds the lock for the broker's whole
+// starts the local chat server, or connects to the central one pinned in
+// lever.yaml (never one for the other). It holds the lock for the broker's whole
 // life (stop releases it), so the identity never changes under a running
 // broker. Any reason for no chat is logged and leaves cfg without a server:
 // chat answers 503, and the broker serves everything else.
@@ -249,7 +255,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		}
 		return off("the state directory is inside the tree, where agents could reach the chat store")
 	}
-	if len(st.ChatSock()) > maxSocketPath {
+	if !app.Chat.Central() && len(st.ChatSock()) > maxSocketPath {
 		return off(fmt.Sprintf("the chat socket %s is longer than a UNIX socket path may be (%d bytes); move the state directory to a shorter path", st.ChatSock(), maxSocketPath))
 	}
 	instanceID, err := st.EnsureInstanceID()
@@ -275,17 +281,24 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 			held.Unlock()
 			return off("the pinned chat server card is not loaded")
 		}
-		pins := []identity.Pin{card.Pin()}
-		if err := identity.CheckPins(pins); err != nil {
+		client, pin, err := centralClient(app.Chat.Server.URL, card, id)
+		if err != nil {
 			held.Unlock()
 			return off(err.Error())
 		}
-		if err := id.CheckNotSelf(pins[0]); err != nil {
-			held.Unlock()
-			return off(err.Error())
+		remote := &chatRemote{client: client, instance: id.ID(), server: pin, logPath: st.Log(),
+			first: chatBackoffFirst, most: chatBackoffMost, every: chatRemoteEvery, done: make(chan struct{}),
+			onUp: func() { recordChatServer(app, st, st.Log()) }}
+		cctx, cancel := context.WithCancel(ctx)
+		go remote.run(cctx)
+		return chatSetup{
+			cfg: broker.ChatConfig{Server: client, Identity: id, Ready: remote.Ready, ContactSession: env.ContactSession},
+			stop: func() {
+				cancel()
+				<-remote.done
+				held.Unlock()
+			},
 		}
-		held.Unlock()
-		return off("a central chat server is not supported yet")
 	}
 	self, err := chatBinary()
 	if err != nil {
@@ -297,6 +310,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		instance: id.ID(), client: chatclient.NewLocal(st.ChatSock()), logPath: st.Log(),
 		first: chatBackoffFirst, most: chatBackoffMost, helloWait: chatHelloWait, done: make(chan struct{}),
 	}
+	child.onUp = func() { recordChatServer(app, st, st.Log()) }
 	cctx, cancel := context.WithCancel(ctx)
 	go child.run(cctx)
 	return chatSetup{

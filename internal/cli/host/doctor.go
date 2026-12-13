@@ -258,6 +258,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkDirectives(app, state) },
 		func() checkResult { return checkRemote(ctx, app, state, probes, jr) },
 		func() checkResult { return checkRemoteExposure(app) },
+		func() checkResult { return checkChatServer(app, state) },
 		func() checkResult { return checkMessageStore(app, state) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
 		func() checkResult { return checkChatLabels(app) },

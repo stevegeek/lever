@@ -24,6 +24,7 @@ type fakeMove struct {
 	scionHome  bool
 	newHome    bool
 	recorded   bool
+	held       bool // the record's hold for the hub delete
 	desired    string
 	next       string
 	ticket     bool
@@ -109,7 +110,14 @@ func (f *fakeMove) migration() *ManagerMigration {
 			if o.Name != "mgr" || o.Image == "" {
 				return errors.New("bad spec")
 			}
-			f.recorded, f.desired, f.next = true, desired, next
+			f.recorded, f.held, f.desired, f.next = true, true, desired, next
+			return nil
+		},
+		Release: func() error {
+			if err := f.step("release"); err != nil {
+				return err
+			}
+			f.held = false
 			return nil
 		},
 		Adopted: func() (bool, error) { return f.recorded, f.step("adopted") },
@@ -159,10 +167,10 @@ func TestMigrateManagerMoves(t *testing.T) {
 	if !got.Moved || got.Backup != "b1" || got.NextStart != podmanrt.NextContinue {
 		t.Fatalf("moved %+v", got)
 	}
-	if f.running || f.scionHome || !f.newHome || !f.recorded || f.desired != podmanrt.DesiredSuspended || f.hubPhase != "" || f.ticket {
+	if f.running || f.scionHome || !f.newHome || !f.recorded || f.held || f.desired != podmanrt.DesiredSuspended || f.hubPhase != "" || f.ticket {
 		t.Fatalf("end state %+v", f)
 	}
-	want := []string{"adopted", "list", "down", "suspend", "down", "backup", "down", "move", "adopt", "delete", "list", "clear"}
+	want := []string{"adopted", "list", "down", "suspend", "down", "backup", "down", "move", "adopt", "delete", "list", "release", "clear"}
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("calls %v, want %v", f.calls, want)
 	}
@@ -170,7 +178,7 @@ func TestMigrateManagerMoves(t *testing.T) {
 
 // A run stopped at any step is finished by the next, to the same end.
 func TestMigrateManagerEveryPrefix(t *testing.T) {
-	for _, at := range []string{"adopted", "list", "down", "suspend", "backup", "move", "adopt", "delete", "clear"} {
+	for _, at := range []string{"adopted", "list", "down", "suspend", "backup", "move", "adopt", "delete", "release", "clear"} {
 		t.Run(at, func(t *testing.T) {
 			f := legacyManager()
 			f.failAt = at
@@ -181,7 +189,7 @@ func TestMigrateManagerEveryPrefix(t *testing.T) {
 			if _, err := migrate(t, f); err != nil {
 				t.Fatalf("the second run: %v", err)
 			}
-			if f.running || f.scionHome || !f.newHome || !f.recorded || f.hubPhase != "" || f.ticket {
+			if f.running || f.scionHome || !f.newHome || !f.recorded || f.held || f.hubPhase != "" || f.ticket {
 				t.Fatalf("end state %+v", f)
 			}
 			// A move that failed is retried from a home still at scion's
@@ -285,6 +293,9 @@ func TestMigrateManagerUnconfirmedDelete(t *testing.T) {
 	if !f.recorded {
 		t.Fatal("the record was not written before the delete")
 	}
+	if !f.held || slices.Contains(f.calls, "release") {
+		t.Fatal("the record's hold was released while the hub still holds the manager's record")
+	}
 	if !f.ticket {
 		t.Fatal("the ticket went before the move finished")
 	}
@@ -305,7 +316,8 @@ func TestMoveManagerLogs(t *testing.T) {
 		t.Fatalf("a second run: %v %q", err, *logs)
 	}
 	f.failAt = "list"
-	if err := r.moveManager(context.Background()); err == nil || !strings.Contains(err.Error(), "`lever up` continues") {
+	if err := r.moveManager(context.Background()); err == nil || !strings.Contains(err.Error(), "the next `lever up` continues") ||
+		!strings.Contains(err.Error(), "does not start until the hub has accepted the delete") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -373,5 +385,52 @@ func TestClearTreeTicketLeavesADirectory(t *testing.T) {
 	}
 	if err := ClearTreeTicket(tree); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The hold is released only once the hub's delete is confirmed, and a
+// hold a run left (stopped between the confirmed delete and the release)
+// is released by the next.
+func TestMigrateManagerReleasesTheHoldAfterTheDelete(t *testing.T) {
+	f := legacyManager()
+	f.failAt = "release"
+	if _, err := migrate(t, f); err == nil {
+		t.Fatal("a failed release was not reported")
+	}
+	if !f.held || f.hubPhase != "" {
+		t.Fatalf("state %+v", f)
+	}
+	if i, j := slices.Index(f.calls, "delete"), slices.Index(f.calls, "release"); i < 0 || j < i {
+		t.Fatalf("calls %v: the release must follow the delete", f.calls)
+	}
+	f.failAt, f.calls = "", nil
+	if _, err := migrate(t, f); err != nil || f.held {
+		t.Fatalf("the next run: %v, held %v", err, f.held)
+	}
+	if !slices.Equal(f.calls, []string{"adopted", "list", "release", "clear"}) {
+		t.Fatalf("calls %v", f.calls)
+	}
+}
+
+// The ticket in the tree is the manager's to break once the move is done:
+// a removal that fails only warns on a later bring-up, and fails only the
+// run that made the move.
+func TestMigrateManagerTicketFailureAfterTheMove(t *testing.T) {
+	f := &fakeMove{recorded: true, newHome: true, ticket: true, failAt: "clear"}
+	r, logs := moveRun(f)
+	if _, err := r.migrateManager(context.Background(), managerSpec(r.app, "/lever", "")); err != nil {
+		t.Fatalf("a steady-state bring-up failed on the tree's ticket: %v", err)
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "warning") {
+		t.Fatalf("logs %q", *logs)
+	}
+	f = &fakeMove{ticket: true, failAt: "clear"}
+	if _, err := migrate(t, f); err != nil {
+		t.Fatalf("a fresh install failed on the tree's ticket: %v", err)
+	}
+	f = legacyManager()
+	f.failAt = "clear"
+	if _, err := migrate(t, f); err == nil {
+		t.Fatal("the run that made the move did not report the ticket it could not remove")
 	}
 }

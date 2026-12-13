@@ -7,12 +7,11 @@ import (
 	"testing"
 )
 
-// managerBootstrapPath must be under the container's /workspace mount: /lever
-// does not exist in the manager container, and LoadBootstrap returns an empty
-// Bootstrap for an absent file, so every worker would silently fail to enrol.
-func TestManagerBootstrapPathIsContainerWorkspace(t *testing.T) {
-	if !strings.HasPrefix(managerBootstrapPath, "/workspace/") {
-		t.Fatalf("managerBootstrapPath = %q; must be under the container /workspace mount, not the jail-level /lever", managerBootstrapPath)
+// The default ticket is the read-only start-directory mount, never in the
+// tree (/workspace), which every agent can write.
+func TestDefaultBootstrapPathIsNotInTheTree(t *testing.T) {
+	if strings.HasPrefix(defaultBootstrapPath, "/workspace/") || !strings.HasPrefix(defaultBootstrapPath, "/run/lever/") {
+		t.Fatalf("defaultBootstrapPath = %q; must be the /run/lever ticket mount", defaultBootstrapPath)
 	}
 }
 

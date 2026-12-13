@@ -38,7 +38,8 @@ type Guest struct {
 }
 
 const (
-	exitNoHome      = 10 // no registration for the workspace, or no agent home
+	exitNoHome      = 10 // no agent home
+	exitNoReg       = 16 // no scion registration claims the workspace
 	exitNoProjects  = 11 // the home has no .claude/projects
 	exitAmbiguous   = 12 // more than one registration claims the workspace
 	exitNotPlainDir = 13 // .claude or .claude/projects is a link or not a directory
@@ -84,13 +85,13 @@ done
 `
 
 // homeScript resolves the agent home into $h and enters it, or exits with
-// exitNoHome / exitAmbiguous. $1 (workspace) and $2 (agent) are lever
+// exitNoReg / exitNoHome / exitAmbiguous. $1 (workspace) and $2 (agent) are lever
 // constants passed as arguments, never spliced into the script.
 var homeScript = `set -u
 ` + projectmarker.ProjectShell + ScionEntryShell + `ws=$1; agent=$2
 lever_scion_entry "$ws"
 [ "$n" -le 1 ] || { echo "$n scion registrations claim $ws" >&2; exit 12; }
-[ "$n" -eq 1 ] || exit 10
+[ "$n" -eq 1 ] || exit 16
 h=$entry/agents/$agent/home
 [ -d "$h" ] && [ ! -L "$h" ] || exit 10
 cd -P -- "$h" || exit 2
@@ -266,8 +267,8 @@ func (g Guest) Transcripts(ctx context.Context) (Transcripts, error) {
 	}
 	if err != nil {
 		switch res.Code {
-		case exitNoHome:
-			return 0, ErrNoHome
+		case exitNoHome, exitNoReg:
+			return 0, noHome(res.Code)
 		case exitNotPlainDir:
 			return 0, ErrNotPlainDir
 		}
@@ -287,6 +288,21 @@ func (g Guest) Transcripts(ctx context.Context) (Transcripts, error) {
 // ErrNoHome means lever found no home for the manager in the jail: no
 // registration claims the workspace, or the record has no home directory.
 var ErrNoHome = errors.New("lever found no home for the manager in the jail")
+
+// ErrNoRegistration is the ErrNoHome of a lookup that found no scion
+// registration of the workspace at all: lever cannot tell whether scion
+// still keeps a home of the agent somewhere it did not find. It Is
+// ErrNoHome.
+var ErrNoRegistration = fmt.Errorf("%w: no scion registration claims the workspace", ErrNoHome)
+
+// noHome is the error of a home lookup's exit code (exitNoHome or
+// exitNoReg).
+func noHome(code int) error {
+	if code == exitNoReg {
+		return ErrNoRegistration
+	}
+	return ErrNoHome
+}
 
 // ErrNotSwapped wraps an Install error known to have left .claude/projects
 // as it was. Any other Install error may have come after the swap.
@@ -331,8 +347,8 @@ func (g Guest) CaptureMax(ctx context.Context, max int64) (archive string, found
 		return "", false, false, fmt.Errorf("%w: reading the conversation printed more than %d MiB (the compressed archive, or warnings); nothing was saved", ErrTooLarge, max>>20)
 	}
 	switch res.Code {
-	case exitNoHome:
-		return "", false, false, ErrNoHome
+	case exitNoHome, exitNoReg:
+		return "", false, false, noHome(res.Code)
 	case exitNoProjects:
 		return "", false, false, nil
 	case exitNotPlainDir:
@@ -373,8 +389,8 @@ func (g Guest) Install(ctx context.Context, archive io.Reader, stamp string) (pa
 	}
 	if err != nil {
 		switch res.Code {
-		case exitNoHome:
-			return "", fmt.Errorf("%w: %w (is its record there? `lever up` first)", ErrNotSwapped, ErrNoHome)
+		case exitNoHome, exitNoReg:
+			return "", fmt.Errorf("%w: %w (is its record there? `lever up` first)", ErrNotSwapped, noHome(res.Code))
 		case exitNotPlainDir:
 			return "", fmt.Errorf("%w: %w", ErrNotSwapped, ErrNotPlainDir)
 		case exitNotSwapped:
@@ -426,8 +442,8 @@ func (g Guest) Replace(ctx context.Context, archive io.Reader, stamp string) err
 	}
 	if err != nil {
 		switch res.Code {
-		case exitNoHome:
-			return fmt.Errorf("%w: %w", ErrNotSwapped, ErrNoHome)
+		case exitNoHome, exitNoReg:
+			return fmt.Errorf("%w: %w", ErrNotSwapped, noHome(res.Code))
 		case exitNotPlainDir:
 			return fmt.Errorf("%w: %w", ErrNotSwapped, ErrNotPlainDir)
 		case exitNotSwapped:

@@ -11,6 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/internal/podmanrt"
 )
 
 // The warnings about a manager apply kept running. A start applies the
@@ -268,7 +269,7 @@ func (r *run) warnManagerNestedVirt(ctx context.Context, jp string) {
 		}
 		return
 	}
-	has, err := r.d.ProbeContainerDevice(ctx, jail.ContainerName(path.Base(jp), r.app.Name), KVMDevice)
+	has, err := r.d.ProbeContainerDevice(ctx, jail.ContainerName(path.Base(jp), r.app.Name), podmanrt.KVMDevice)
 	if err != nil {
 		if on {
 			r.d.Log("start-manager: warning: nested_virt is on and lever could not probe manager %q for /dev/kvm (%v); run `lever doctor`", r.app.Name, err)

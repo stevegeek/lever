@@ -110,7 +110,7 @@ func TestQueueDrainHeldByTheHub(t *testing.T) {
 	if tries != 1 {
 		t.Fatalf("%d sends to scratch, want 1", tries)
 	}
-	if !strings.Contains(f.audit.String(), "held by the hub") {
+	if !strings.Contains(f.audit.String(), "held (the recipient stopped running)") {
 		t.Fatalf("audit lacks the hold: %s", f.audit)
 	}
 }

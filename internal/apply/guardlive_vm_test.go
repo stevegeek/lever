@@ -112,7 +112,7 @@ for b in /usr/bin/sleep /usr/bin/unshare; do
 done
 tar -C "$t" -cf - . | podman import - ` + image + ` >/dev/null`)
 
-	run := "podman run -d --pull=never --network=none " + jail.ScionKeepIDUserns + " -v " + jp + ":" + agentrt.ContainerWorkspace
+	run := "podman run -d --pull=never --network=none " + jail.KeepIDUserns + " -v " + jp + ":" + agentrt.ContainerWorkspace
 	spec := managerSpec(app, jp, "")
 	var vols []agentrt.VolumeMount
 	for _, m := range spec.TreeMounts {

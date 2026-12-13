@@ -243,6 +243,15 @@ func TestRunArgvManagerRefusals(t *testing.T) {
 			t.Fatalf("a tree in the runtime directory accepted (tree mounts %v)", trees)
 		}
 	}
+	// So is a tree anywhere in the run user's home, outside the homes root
+	// too (the hub's state and scion's homes lie there), or above it.
+	for _, tree := range []string{"/home/lever/tree", "/home/lever/.scion", "/home"} {
+		c3 := testConfig(t)
+		c3.Tree = tree
+		if _, err := runArgv(c3, managerArgvRecord(), c3.Tree, ""); err == nil {
+			t.Fatalf("a tree at %s, in or over the run user's home, accepted", tree)
+		}
+	}
 }
 
 func TestPlannedMountsManager(t *testing.T) {
@@ -582,6 +591,63 @@ func TestAdoptManager(t *testing.T) {
 	r3, _, _ := verbRuntime(t)
 	if err := r3.Adopt(managerRecord(), ""); err == nil {
 		t.Fatal("Adopt wrote a manager record")
+	}
+}
+
+// An adopted manager is held while the hub still holds its record (and a
+// hub credential that works): no resume starts it, a suspend, a stop and a
+// reshape keep the hold, and only ReleaseManagerHold lets it start.
+func TestAdoptedManagerHeldUntilReleased(t *testing.T) {
+	r, g, _ := verbRuntime(t)
+	ctx := context.Background()
+	if err := r.AdoptManager(managerOpts(), DesiredSuspended, NextContinue); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mustRecord(t, r, "mgr"); !rec.HubDeletePending {
+		t.Fatalf("adopted without the hold: %+v", rec)
+	}
+	if err := r.Resume(ctx, "mgr", ""); !errors.Is(err, ErrMigrationPending) {
+		t.Fatalf("resume while held = %v", err)
+	}
+	if err := r.ResumeTask(ctx, "mgr", "", "task"); !errors.Is(err, ErrMigrationPending) {
+		t.Fatalf("resume with a task while held = %v", err)
+	}
+	if err := r.Reshape(ctx, managerOpts()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Stop(ctx, "mgr", ""); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mustRecord(t, r, "mgr"); !rec.HubDeletePending {
+		t.Fatalf("a reshape or a stop dropped the hold: %+v", rec)
+	}
+	if slices.Contains(g.steps(), "run") {
+		t.Fatalf("a held manager was started: %q", g.steps())
+	}
+	if err := r.ReleaseManagerHold("mgr"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := mustRecord(t, r, "mgr"); rec.HubDeletePending {
+		t.Fatalf("still held: %+v", rec)
+	}
+	if err := r.Resume(ctx, "mgr", ""); err != nil {
+		t.Fatalf("resume after the release = %v", err)
+	}
+	// Nothing to release is not an error.
+	if err := r.ReleaseManagerHold("mgr"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ReleaseManagerHold("nobody"); err != nil {
+		t.Fatal(err)
+	}
+	// A worker's record never carries the hold.
+	w := testRecord("w1")
+	if err := w.check(); err != nil {
+		t.Fatal(err)
+	}
+	w.HubDeletePending = true
+	if err := w.check(); err == nil {
+		t.Fatal("a worker record held for the hub delete passed its check")
 	}
 }
 

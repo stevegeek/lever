@@ -1166,6 +1166,12 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		BeginSession: func(agent string) func() error {
 			return brokerctl.BeginSession(w.app, st, cli.VersionString(), agent)
 		},
+		// A new session lever starts on its own (a stopped manager's resume)
+		// does not carry the last session's skill over to a skill the
+		// manager may have written since.
+		FenceUnattendedSession: func(agent string) error {
+			return brokerctl.FenceUnattendedSession(w.app, st, cli.VersionString(), agent)
+		},
 		// InspectContainerMounts and CheckLiveMounts let apply warn when a manager
 		// it kept running lacks the manager.read_only mounts the config asks for
 		// now; a start checks its own mounts in podmanrt.
@@ -1207,19 +1213,14 @@ func (w *applyWiring) wireManager(pr *podmanrt.Runtime) {
 			// No Home: the Guest finds scion's home of the manager.
 			o := convOps{app: w.app, st: w.state, log: w.log,
 				guest: convbackup.Guest{R: jr, Workspace: project, Agent: name}}
-			m, found, err := o.backup(ctx, migrationBackupReason)
-			if errors.Is(err, convbackup.ErrNoHome) || (err == nil && !found) {
-				// No home at scion's path (an earlier run moved it) or no
-				// conversation in it: nothing to back up.
-				return "", nil
-			}
-			return m.ID, err
+			return migrationBackup(o.backup(ctx, migrationBackupReason))
 		},
 		MoveHome: func(ctx context.Context) (bool, error) {
 			res, err := jail.AdoptScionHome(ctx, jr, project, name, pr.HomeDir(name))
 			return res == jail.HomeCreatedEmpty, err
 		},
-		Adopt: pr.AdoptManager,
+		Adopt:   pr.AdoptManager,
+		Release: func() error { return pr.ReleaseManagerHold(name) },
 		Adopted: func() (bool, error) {
 			_, ok, err := pr.Record(name)
 			return ok, err
@@ -1235,6 +1236,25 @@ func (w *applyWiring) wireManager(pr *podmanrt.Runtime) {
 // migrationBackupReason names the manager's backup taken before its move
 // off scion.
 const migrationBackupReason = "scion-migration"
+
+// migrationBackup reads the manager's backup before its move off scion
+// (and before the hub's delete, which removes scion's home of it): "" for
+// nothing to back up. Only a registration that was found with no home in
+// it (an earlier run moved the home) or no conversation is nothing; a
+// lookup that found no registration of the workspace at all is an error,
+// since lever cannot tell whether scion keeps the home where it did not
+// look, and the delete must not run over it.
+func migrationBackup(m convbackup.Meta, found bool, err error) (string, error) {
+	switch {
+	case errors.Is(err, convbackup.ErrNoRegistration):
+		return "", fmt.Errorf("%w; lever cannot tell whether scion still keeps the manager's home, so it does not move it or delete its hub record. Check the hub's registration of this tree (`lever doctor`)", err)
+	case errors.Is(err, convbackup.ErrNoHome), err == nil && !found:
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	return m.ID, nil
+}
 
 // managerTicketStager stages the manager's enrolment ticket in its start
 // directory in the guest (mounted read-only into its container only),

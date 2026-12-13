@@ -46,8 +46,9 @@ const (
 	// ManagerReenrol bounces the manager so its boot re-enrols with a fresh
 	// ticket (ManagerRequest.StageTicket): the record is halted (podman
 	// confirms its container gone), the ticket staged, and the record
-	// resumed. The broker's certificate heal; it never creates, deletes or
-	// reshapes.
+	// resumed. Only a record meant to run (phase running or error) is
+	// bounced; a suspended or stopped one is refused. The broker's
+	// certificate heal; it never creates, deletes or reshapes.
 	ManagerReenrol
 )
 
@@ -388,10 +389,15 @@ func planManager(q ManagerRequest, name string, o managerObservation) (managerPl
 		switch {
 		case !o.present:
 			return managerPlan{}, errors.New("there is no manager record to bounce; run `lever up`")
-		case o.phase == agentrt.PhaseRunning, o.phase == agentrt.PhaseSuspended, o.phase == agentrt.PhaseStopped, o.phase == agentrt.PhaseError:
-			// Every record is halted first, so podman confirms no container
-			// of it is left before the ticket is staged.
+		case o.phase == agentrt.PhaseRunning, o.phase == agentrt.PhaseError:
+			// Only a record meant to run (error: meant to run, its container
+			// not running) is bounced. Every one is halted first, so podman
+			// confirms no container of it is left before the ticket is staged.
 			return managerPlan{suspend: true, verb: resumeVerbFor(o.nextFresh)}, nil
+		case o.phase == agentrt.PhaseSuspended, o.phase == agentrt.PhaseStopped:
+			// Suspended or stopped on purpose (a stop, a new conversation, a
+			// restore): the heal never starts it.
+			return managerPlan{}, refused(fmt.Errorf("manager %q is %s, so the broker does not bounce it; `lever up` starts it", name, o.phase))
 		}
 		return managerPlan{}, unknown("the broker does not bounce it; run `lever up`")
 	}
@@ -567,7 +573,26 @@ func (r *run) actUp(ctx context.Context, jp string, o managerObservation, p mana
 		if err := checkBeforeResume(r.app, r.subjectName()); err != nil {
 			return refused(err)
 		}
+		if err := r.fenceFresh(p.verb); err != nil {
+			return err
+		}
 		return resumeError(r.subjectName(), p.verb.String(), r.resume(ctx, jp, p.verb, task))
+	}
+	return nil
+}
+
+// fenceFresh runs Deps.FenceUnattendedSession before a resume whose next
+// start is fresh; the caller has made sure no container of the manager is
+// left. Any other resume continues the session it had, and needs nothing.
+func (r *run) fenceFresh(v managerVerb) error {
+	if v != verbResumeTask {
+		return nil
+	}
+	if r.d.FenceUnattendedSession == nil {
+		return fmt.Errorf("%s: internal error: no session fence is wired, so lever does not start the manager in a new session on its own", r.subjectName())
+	}
+	if err := r.d.FenceUnattendedSession(r.app.Name); err != nil {
+		return fmt.Errorf("%s: recording the manager's new session for the contact gate failed, so it was not started: %w", r.subjectName(), err)
 	}
 	return nil
 }
@@ -910,6 +935,10 @@ func (r *run) reenrol(ctx context.Context, jp string, q ManagerRequest, release 
 	}
 	if err := checkBeforeResume(r.app, r.subjectName()); err != nil {
 		return res, refused(fmt.Errorf("%w; the manager stays halted: fix that, then run `lever up`", err))
+	}
+	// The halt confirmed the old container gone.
+	if err := r.fenceFresh(p.verb); err != nil {
+		return res, err
 	}
 	if err := r.resume(ctx, jp, p.verb, task); err != nil {
 		if errors.Is(err, podmanrt.ErrMountMismatch) {

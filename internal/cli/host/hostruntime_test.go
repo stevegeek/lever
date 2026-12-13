@@ -41,8 +41,12 @@ func TestCheckHubAgents(t *testing.T) {
 	if r := checkHubAgents(ctx, "/lever", hub(), func() (bool, error) { return false, errors.New("bad file") }, nil); r.ok {
 		t.Fatalf("an unreadable gate passed: %+v", r)
 	}
-	if r := checkHubAgents(ctx, "/lever", failingLister(errors.New("hub down")), done, nil); !r.ok || !strings.Contains(r.detail, "not checked") {
+	// A hub that cannot be listed does not pass: it may still hold an agent.
+	if r := checkHubAgents(ctx, "/lever", failingLister(errors.New("hub down")), done, nil); r.ok || !strings.Contains(r.detail, "hub down") || r.fix == "" {
 		t.Fatalf("hub down: %+v", r)
+	}
+	if r := checkHubAgents(ctx, "/lever", nil, done, nil); r.ok {
+		t.Fatalf("no hub client: %+v", r)
 	}
 	// An agent the move could not finish is named, with the way to finish
 	// one whose backup keeps failing.

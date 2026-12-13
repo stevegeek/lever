@@ -63,7 +63,8 @@ func failingLister(err error) func(context.Context, string) ([]agentrt.Agent, er
 }
 
 // checkHubAgents fails while the hub holds any agent record, the
-// manager's included, or while the agents' move off scion is pending: every
+// manager's included, while its agents cannot be listed, or while the
+// agents' move off scion is pending: every
 // agent runs on podman, and until `lever up` moves an agent its verbs are
 // refused. unmoved names the agents the move has still to finish; each is
 // named first, since `lever up` warns about them and goes on.
@@ -83,12 +84,14 @@ func checkHubAgents(ctx context.Context, project string, hubList func(context.Co
 				"run `lever up`: it moves them and warns, naming why, about each it cannot; for one whose conversation backup keeps failing, `lever up --move-without-backup NAME` moves it without that backup"}
 		}
 	}
+	// A list that cannot be read fails: the hub may still hold an agent and
+	// the credential it was issued.
 	if hubList == nil {
-		return checkResult{check, true, "not checked", ""}
+		return checkResult{check, false, "the hub's agents cannot be listed (no hub client)", "run `lever up`, then `lever doctor` again"}
 	}
 	agents, err := hubList(ctx, project)
 	if err != nil {
-		return checkResult{check, true, "not checked (could not list the hub's agents): " + firstLine(err.Error()), ""}
+		return checkResult{check, false, "the hub's agents cannot be listed: " + firstLine(err.Error()), "bring the instance up (`lever up`) so the hub answers, then run `lever doctor` again"}
 	}
 	if len(agents) > 0 {
 		left := make([]string, 0, len(agents))

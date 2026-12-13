@@ -17,6 +17,7 @@ import (
 
 type stubBackend struct {
 	up, down, stopped bool
+	teardownErr       error // when set, Teardown fails with it
 	scionState        types.ScionProjectState
 	scionErr          error
 	resolveRunUserErr error       // when set, ResolveRunUser returns it instead of nil
@@ -41,12 +42,18 @@ func (s *stubBackend) EnsureUp(_ context.Context, cfg backend.Config) error {
 func (s *stubBackend) HostToolAlias() string                          { return "host.orb.internal" }
 func (s *stubBackend) MountDest() string                              { return "/lever" }
 func (s *stubBackend) ApplyEgress(context.Context, []int, bool) error { return nil }
-func (s *stubBackend) Teardown(context.Context) error                 { s.down = true; return nil }
-func (s *stubBackend) Stop(context.Context) error                     { s.stopped = true; return nil }
-func (s *stubBackend) Profile() backend.Profile                       { return backend.Profile{Name: "stub"} }
-func (s *stubBackend) HostAliasV4() string                            { return "" }
-func (s *stubBackend) RunUser() string                                { return "stub" }
-func (s *stubBackend) RunUID() string                                 { return "501" }
+func (s *stubBackend) Teardown(context.Context) error {
+	if s.teardownErr != nil {
+		return s.teardownErr
+	}
+	s.down = true
+	return nil
+}
+func (s *stubBackend) Stop(context.Context) error { s.stopped = true; return nil }
+func (s *stubBackend) Profile() backend.Profile   { return backend.Profile{Name: "stub"} }
+func (s *stubBackend) HostAliasV4() string        { return "" }
+func (s *stubBackend) RunUser() string            { return "stub" }
+func (s *stubBackend) RunUID() string             { return "501" }
 func (s *stubBackend) ResolveRunUser(context.Context) error {
 	s.resolvedRunUser = true
 	return s.resolveRunUserErr

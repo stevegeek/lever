@@ -33,6 +33,7 @@ import (
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/jailabi"
 	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/provision/webassets"
@@ -939,7 +940,7 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 		}
 		return checkResult{check, true, "guest ready; manager container not checked", ""}
 	}
-	has, err := probe(ctx, managerRef, apply.KVMDevice)
+	has, err := probe(ctx, managerRef, podmanrt.KVMDevice)
 	if err != nil {
 		if !on {
 			return checkResult{check, true, "nested_virt off; manager container not checked: " + firstLine(err.Error()), ""}

@@ -75,12 +75,13 @@ func TestMTLSCaller_missingBootstrapOrIdentity(t *testing.T) {
 	testutil.WantErrContaining(t, err, "agent identity not found in "+c.idDir)
 }
 
-// TestBootstrapPath_workerTicket: a worker reads the ticket $LEVER_BOOTSTRAP
-// names, never the manager's path (where its writable tree may hold a stale copy).
+// TestBootstrapPath_workerTicket: an agent reads the ticket $LEVER_BOOTSTRAP
+// names, else the read-only ticket mount: never a path in the tree, which
+// agents can write.
 func TestBootstrapPath_workerTicket(t *testing.T) {
 	t.Setenv(bootstrapEnv, "")
-	if got := bootstrapPath(); got != managerBootstrapPath {
-		t.Fatalf("no $LEVER_BOOTSTRAP: %q, want the manager path %q", got, managerBootstrapPath)
+	if got := bootstrapPath(); got != "/run/lever/bootstrap.json" {
+		t.Fatalf("no $LEVER_BOOTSTRAP: %q, want the ticket mount", got)
 	}
 	t.Setenv(bootstrapEnv, "/run/lever/bootstrap.json")
 	if got := newMTLSCaller().bootstrapPath; got != "/run/lever/bootstrap.json" {

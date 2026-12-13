@@ -33,6 +33,9 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 			// latch would be reused by the next apply, leaving the new manager unable to
 			// enrol.
 			ia := loadInstanceApp()
+			// ownMachine: the machine going is this instance's, so the agent
+			// records describing its containers and homes go with it.
+			ownMachine := ia.app != nil && (*machine == "" || *machine == machineName(ia.app.Name))
 			if *machine != "" && ia.app != nil && *machine == machineName(ia.app.Name) {
 				// This instance's own machine: nothing may act on it while it goes.
 				// Another instance's state directory is not known here, so its machine
@@ -57,12 +60,6 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 					if serr := removeIfPresent(st.RemoteStamp()); serr != nil {
 						cmd.PrintErrf("lever: warning: removing the remote proxy stamp: %v\n", serr)
 					}
-					// The VM and every agent's home go with the machine, so the
-					// agent records and their instructions go too. The event log
-					// stays: it is the history.
-					if rerr := removeRuntimeRecords(st); rerr != nil {
-						cmd.PrintErrf("lever: warning: removing the agent records: %v\n", rerr)
-					}
 					// The PATs were minted against the hub database inside the jail, which dies
 					// with the machine; the next `up` must mint fresh ones, or the new hub rejects
 					// them at readiness.
@@ -84,9 +81,21 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 				return err
 			}
 			if err := b.Teardown(cmd.Context()); err != nil {
+				// The machine may still hold every home: its records stay, so
+				// the next up resumes them rather than making new agents over
+				// them.
 				return err
 			}
 			cmd.Printf("jail %q destroyed\n", m)
+			if ownMachine {
+				// The VM and every agent's home went with the machine, so the
+				// agent records, the migration gate and the instructions go
+				// too, only now that the teardown succeeded. The event log
+				// stays: it is the history.
+				if rerr := removeRuntimeRecords(stateFor(ia.path)); rerr != nil {
+					cmd.PrintErrf("lever: warning: removing the agent records: %v\n", rerr)
+				}
+			}
 			if *machine == "" && ia.app != nil && !noTreeBackup {
 				treeSnapshotAt(cmd, ia.app, stateFor(ia.path), treebackup.TriggerDestroy, quiescentAfterStop(b))
 			}

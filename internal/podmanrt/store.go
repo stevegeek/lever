@@ -106,6 +106,11 @@ type Record struct {
 	CreatedAt   time.Time         `json:"created_at"`
 	TreeMounts  []TreeMount       `json:"tree_mounts,omitempty"` // manager only
 	NestedVirt  bool              `json:"nested_virt,omitempty"` // manager only: /dev/kvm
+	// HubDeletePending (manager only): the scion migration adopted this
+	// record while the hub still holds the manager's, and with it a hub
+	// credential that works. No start is made until the migration confirms
+	// the hub's delete and clears it (ReleaseManagerHold).
+	HubDeletePending bool `json:"hub_delete_pending,omitempty"`
 }
 
 // TreeMount is one directory of the manager.read_only plan, mounted over its
@@ -237,7 +242,7 @@ func (f File) check() error {
 		seen[r.Name] = true
 		if r.Kind == KindManager {
 			if manager != "" {
-				return fmt.Errorf("two manager records (%q and %q)", manager, r.Name)
+				return fmt.Errorf("two manager records (%q and %q); the instance's name was likely changed while a manager record of the old name was kept: put the old name back in the config, or `lever destroy` and `lever up` to start over", manager, r.Name)
 			}
 			manager = r.Name
 		}
@@ -294,6 +299,8 @@ func (r Record) checkManagerFields() error {
 			return fmt.Errorf("agent %q: only the manager has tree mounts", r.Name)
 		case r.NestedVirt:
 			return fmt.Errorf("agent %q: only the manager has nested virtualization", r.Name)
+		case r.HubDeletePending:
+			return fmt.Errorf("agent %q: only the manager is held for its hub record's delete", r.Name)
 		}
 		return nil
 	}

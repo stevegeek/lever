@@ -36,8 +36,13 @@ type ManagerMigration struct {
 	// (jail.AdoptScionHome); empty when neither existed and an empty home
 	// was made.
 	MoveHome func(ctx context.Context) (empty bool, err error)
-	// Adopt writes the manager's record (podmanrt.AdoptManager).
+	// Adopt writes the manager's record (podmanrt.AdoptManager), held: no
+	// start is made until Release.
 	Adopt func(o ManagerSpec, desired, next string) error
+	// Release clears the hold Adopt put on the record
+	// (podmanrt.ReleaseManagerHold). It is called only while the hub holds
+	// no record of the manager; a record not held is left as it is.
+	Release func() error
 	// Adopted reports whether the manager has a record.
 	Adopted func() (bool, error)
 	// Down reports whether podman shows no running container of the
@@ -50,7 +55,7 @@ type ManagerMigration struct {
 
 func (m *ManagerMigration) wired() bool {
 	return m.Legacy != nil && m.Backup != nil && m.MoveHome != nil && m.Adopt != nil &&
-		m.Adopted != nil && m.Down != nil && m.ClearTicket != nil
+		m.Release != nil && m.Adopted != nil && m.Down != nil && m.ClearTicket != nil
 }
 
 // LegacyManager is the part of the scion client the move uses.
@@ -84,7 +89,7 @@ func (r *run) moveManager(ctx context.Context) error {
 	jp := JailPath(r.app.Tree, r.app.Tree, r.d.JailMount)
 	moved, err := r.migrateManager(ctx, managerSpec(r.app, jp, instructions))
 	if err != nil {
-		return fmt.Errorf("moving manager %q off scion: %w; nothing more was changed, and `lever up` continues the move", r.app.Name, err)
+		return fmt.Errorf("moving manager %q off scion: %w. Every step done so far is kept and the next `lever up` continues from there; the manager does not start until the hub has accepted the delete of its record", r.app.Name, err)
 	}
 	if moved.Moved {
 		backup := "nothing to back up"
@@ -102,17 +107,20 @@ func (r *run) moveManager(ctx context.Context) error {
 //  1. A record exists: an earlier run adopted it; only the hub delete (6)
 //     may be left.
 //  2. No hub record for the manager: a fresh install, or a move finished
-//     earlier. The stale ticket in the tree is removed, and nothing else.
+//     earlier. A hold left on the record is released and the stale ticket
+//     in the tree removed (a failure there only warns: the tree is the
+//     manager's to break), and nothing else.
 //  3. A manager podman shows running is suspended through scion, and its
 //     container must go within managerMoveStopWait.
 //  4. Its conversation is backed up from scion's home. A failure stops the
 //     move with nothing changed.
 //  5. Its home is moved (it loses .scion, which holds its hub token), then
-//     its record is written: suspended with a continued next start, or
-//     stopped with a fresh one for a hub phase of stopped or a home made
-//     empty.
+//     its record is written, held so nothing starts it: suspended with a
+//     continued next start, or stopped with a fresh one for a hub phase of
+//     stopped or a home made empty.
 //  6. Its hub record is deleted, and the delete confirmed by a fresh list.
-//     An unconfirmed delete fails; the next run retries it.
+//     An unconfirmed delete fails; the next run retries it. Only then is
+//     the hold released.
 //  7. The ticket scion's start staged in the tree is removed.
 func (r *run) migrateManager(ctx context.Context, spec ManagerSpec) (ManagerMoved, error) {
 	m := r.d.ManagerMigration
@@ -131,10 +139,19 @@ func (r *run) migrateManager(ctx context.Context, spec ManagerSpec) (ManagerMove
 	}
 	hub := agentrt.FindAgent(agents, name)
 	var out ManagerMoved
-	if !adopted {
-		if hub == nil {
-			return out, clearTicket(m)
+	if hub == nil {
+		// The steady state of every later bring-up.
+		if adopted {
+			if err := m.Release(); err != nil {
+				return out, fmt.Errorf("releasing its record's hold: %w", err)
+			}
 		}
+		if err := clearTicket(m); err != nil {
+			r.d.Log("lever: warning: %v; it is left there, and nothing of lever's reads it", err)
+		}
+		return out, nil
+	}
+	if !adopted {
 		if err := r.suspendForMove(ctx, m, jp); err != nil {
 			return out, err
 		}
@@ -160,34 +177,36 @@ func (r *run) migrateManager(ctx context.Context, spec ManagerSpec) (ManagerMove
 			return out, fmt.Errorf("writing its record: %w", err)
 		}
 		out.Moved, out.NextStart = true, next
-	}
-	if hub != nil {
-		if adopted {
-			// The hub's delete removes scion's home of the manager with its
-			// record. A record that exists does not prove that home was moved
-			// (an earlier run may have read no hub record and created the
-			// manager fresh), so whatever conversation it holds is saved
-			// first; "" once it is gone.
-			id, err := m.Backup(ctx)
-			if err != nil {
-				return out, fmt.Errorf("backing up its conversation before the hub delete: %w", err)
-			}
-			out.Backup = id
+	} else {
+		// The hub's delete removes scion's home of the manager with its
+		// record. A record that exists does not prove that home was moved
+		// (an earlier run may have read no hub record and created the
+		// manager fresh), so whatever conversation it holds is saved first;
+		// "" once it is gone.
+		id, err := m.Backup(ctx)
+		if err != nil {
+			return out, fmt.Errorf("backing up its conversation before the hub delete: %w", err)
 		}
-		derr := m.Legacy.Delete(ctx, name, jp)
-		// The list decides, never the delete's answer alone.
-		agents, err := m.Legacy.List(ctx, jp)
-		switch {
-		case err != nil && derr != nil:
-			return out, fmt.Errorf("deleting its hub record: %s", termsafe.Sanitize(derr.Error()))
-		case err != nil:
-			return out, fmt.Errorf("confirming the delete of its hub record: %s", termsafe.Sanitize(err.Error()))
-		case agentrt.FindAgent(agents, name) != nil && derr != nil:
-			return out, fmt.Errorf("deleting its hub record: %s", termsafe.Sanitize(derr.Error()))
-		case agentrt.FindAgent(agents, name) != nil:
-			return out, errors.New("the hub still holds its record after the delete")
-		}
+		out.Backup = id
 	}
+	derr := m.Legacy.Delete(ctx, name, jp)
+	// The list decides, never the delete's answer alone.
+	agents, err = m.Legacy.List(ctx, jp)
+	switch {
+	case err != nil && derr != nil:
+		return out, fmt.Errorf("deleting its hub record: %s", termsafe.Sanitize(derr.Error()))
+	case err != nil:
+		return out, fmt.Errorf("confirming the delete of its hub record: %s", termsafe.Sanitize(err.Error()))
+	case agentrt.FindAgent(agents, name) != nil && derr != nil:
+		return out, fmt.Errorf("deleting its hub record: %s", termsafe.Sanitize(derr.Error()))
+	case agentrt.FindAgent(agents, name) != nil:
+		return out, errors.New("the hub still holds its record after the delete")
+	}
+	if err := m.Release(); err != nil {
+		return out, fmt.Errorf("releasing its record's hold after the hub delete: %w", err)
+	}
+	// This run made the move, so the ticket scion's start staged must go
+	// now: a failure fails the step.
 	return out, clearTicket(m)
 }
 

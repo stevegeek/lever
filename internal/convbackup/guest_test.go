@@ -143,12 +143,14 @@ func TestCaptureNothingToBackUp(t *testing.T) {
 	}
 	g := guest()
 	g.Agent = "other"
-	if _, _, _, err := g.Capture(context.Background()); !errors.Is(err, ErrNoHome) {
+	if _, _, _, err := g.Capture(context.Background()); !errors.Is(err, ErrNoHome) || errors.Is(err, ErrNoRegistration) {
 		t.Fatalf("no home: %v", err)
 	}
+	// No registration is told apart: lever cannot tell whether scion keeps
+	// a home it did not find.
 	g = guest()
 	g.Workspace = "/elsewhere"
-	if _, _, _, err := g.Capture(context.Background()); !errors.Is(err, ErrNoHome) {
+	if _, _, _, err := g.Capture(context.Background()); !errors.Is(err, ErrNoRegistration) || !errors.Is(err, ErrNoHome) {
 		t.Fatalf("no registration: %v", err)
 	}
 }

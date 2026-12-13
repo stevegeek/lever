@@ -69,7 +69,7 @@ func plannedMounts(c Config, rec Record, workspace string) ([]jail.LiveMount, er
 		want = append(want, jail.LiveMount{Target: m.Target, Source: m.Source, ReadOnly: m.ReadOnly})
 	}
 	if rec.NestedVirt {
-		want = append(want, jail.LiveMount{Target: kvmDevice, Source: kvmDevice})
+		want = append(want, jail.LiveMount{Target: KVMDevice, Source: KVMDevice})
 	}
 	return want, nil
 }

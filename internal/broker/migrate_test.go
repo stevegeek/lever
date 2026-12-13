@@ -371,7 +371,7 @@ func TestMigrateNextStart(t *testing.T) {
 		agentrt.PhaseStopped:   "fresh",
 		agentrt.PhaseSuspended: "continue",
 		agentrt.PhaseError:     "continue",
-		agentrt.PhaseHalted:    "continue",
+		"halted":               "continue",
 		agentrt.PhaseRunning:   "continue",
 	} {
 		b, w := migrateBroker(t)

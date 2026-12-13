@@ -35,11 +35,11 @@ const (
 	llmAuthEnv        = "LEVER_LLM_AUTH"
 )
 
-// kvmDevice is the device nested virtualization gives the manager: a bind
+// KVMDevice is the device nested virtualization gives the manager: a bind
 // of the guest's /dev/kvm to itself, as rootless podman turns --device into
 // the same bind. It is a constant, switched by Record.NestedVirt, never a
 // path from a record or the config.
-const kvmDevice = "/dev/kvm"
+const KVMDevice = "/dev/kvm"
 
 // defaultCPUs is the CPU limit of an agent whose record sets none (decision
 // 5 of the stage 2 plan): one agent cannot take the whole VM. "0" removes it.
@@ -231,7 +231,7 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		"--label", LabelRecord + "=" + rec.ID,
 		"--label", LabelStart + "=" + rec.StartID,
 		"--pull=never",
-		jail.ScionKeepIDUserns,
+		jail.KeepIDUserns,
 		"--user", "1000:1000",
 		"--workdir", agentrt.ContainerWorkspace,
 		// By absolute path: the image's PATH may name a directory of the
@@ -268,7 +268,7 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		argv = append(argv, "--mount", bindMount(m.Source, m.Target, m.ReadOnly))
 	}
 	if rec.NestedVirt {
-		argv = append(argv, "--mount", bindMount(kvmDevice, kvmDevice, false))
+		argv = append(argv, "--mount", bindMount(KVMDevice, KVMDevice, false))
 	}
 	return append(argv, "--", rec.Image, "init"), nil
 }
@@ -278,7 +278,7 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 // (a string sort puts every path before its extensions). The source is
 // computed from the tree here and never stored. A worker's record has none
 // (Record.check). The tree, and so every source, must stay clear of the
-// homes root and the run user's runtime directory.
+// run user's home in the guest and its runtime directory.
 func treeMountPlan(c Config, rec Record) ([]Mount, error) {
 	if rec.Kind != KindManager {
 		if len(rec.TreeMounts) > 0 {
@@ -287,8 +287,9 @@ func treeMountPlan(c Config, rec Record) ([]Mount, error) {
 		return nil, nil
 	}
 	// The manager mounts the whole tree read-write, with or without tree
-	// mounts: it must not reach any agent's home or start directory.
-	for _, g := range []string{homesRoot(c), "/run/user/" + c.UID} {
+	// mounts: it must not reach the run user's home (every agent's home,
+	// the hub's state and scion's homes lie in it) or any start directory.
+	for _, g := range []string{c.GuestHome, "/run/user/" + c.UID} {
 		if within(c.Tree, g) || within(g, c.Tree) {
 			return nil, fmt.Errorf("the tree overlaps %s", g)
 		}

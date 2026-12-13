@@ -341,6 +341,11 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 	if !ok {
 		return fmt.Errorf("%w for agent %q", ErrNoRecord, agent)
 	}
+	if old.HubDeletePending {
+		// The hub still holds the manager's record and a credential that
+		// works: nothing starts it until the migration confirms the delete.
+		return fmt.Errorf("%w (agent %q: the hub's delete of its record is not confirmed yet)", ErrMigrationPending, agent)
+	}
 	row, err := r.containerByName(ctx, agent)
 	if err != nil {
 		return err
@@ -501,7 +506,7 @@ func (r *Runtime) checkManagerPaths(ctx context.Context, rec Record, ws string) 
 		}
 	}
 	if rec.NestedVirt {
-		if err := jail.CheckCharDevice(ctx, r.c.Runner, kvmDevice); err != nil {
+		if err := jail.CheckCharDevice(ctx, r.c.Runner, KVMDevice); err != nil {
 			return fmt.Errorf("podmanrt: nested virtualization for %q: %w", rec.Name, err)
 		}
 	}

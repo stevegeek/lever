@@ -163,7 +163,9 @@ func (r *Runtime) Reshape(ctx context.Context, o ManagerOpts) error {
 
 // AdoptManager writes the record the scion migration builds: desired is
 // DesiredSuspended or DesiredStopped, next NextContinue or NextFresh. It
-// refuses an existing record.
+// refuses an existing record. The record is held (HubDeletePending): no
+// start is made until ReleaseManagerHold, which the migration calls once
+// the hub's delete of the manager's record is confirmed.
 func (r *Runtime) AdoptManager(o ManagerOpts, desired, next string) error {
 	if next != NextContinue && next != NextFresh {
 		return fmt.Errorf("podmanrt: adopt manager %q: next start must be %s or %s", o.Name, NextContinue, NextFresh)
@@ -174,11 +176,32 @@ func (r *Runtime) AdoptManager(o ManagerOpts, desired, next string) error {
 	}
 	rec.Desired, rec.NextStart = desired, next
 	rec.StartID, rec.StartedAt = "", time.Time{}
+	rec.HubDeletePending = true
 	rec, err = r.prepareAdopt(rec)
 	if err != nil {
 		return err
 	}
 	return r.adopt(rec, o.Instructions)
+}
+
+// ReleaseManagerHold clears the hold AdoptManager put on the manager's
+// record. The migration calls it only once the hub's delete of the
+// manager's record is confirmed: that delete voids every credential the hub
+// issued it. No record, or one not held, is left as it is.
+func (r *Runtime) ReleaseManagerHold(name string) error {
+	if err := CheckName(name); err != nil {
+		return err
+	}
+	// Every bring-up calls it: a record not held is not written.
+	if rec, ok, err := r.c.Store.Get(name); err != nil || !ok || !rec.HubDeletePending {
+		return err
+	}
+	return r.c.Store.Update(func(f *File) error {
+		if i := f.index(name); i >= 0 && f.Agents[i].Kind == KindManager {
+			f.Agents[i].HubDeletePending = false
+		}
+		return nil
+	})
 }
 
 // LastExit reports the exit code of agent's container when podman lists it

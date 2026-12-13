@@ -153,6 +153,25 @@ version bump moves the block under the new version heading.
     refusal. `lever doctor`'s *agent network* row now fails for any agent container not on bare
     `pasta` (a `pasta:` mode with its own options, or slirp4netns): it can reach the guest's
     loopback.
+  - **The bring-up stops while the hub holds any agent record.** After the workers and the
+    manager are moved off scion, `lever up` lists the hub again and fails the migrate-agents step,
+    naming each record left, before the manager starts. An agent that could not be moved still
+    gets its warning and the command that finishes it; a record lever does not know goes with
+    `lever worker purge NAME --orphan --force`. `lever doctor`'s *the hub holds no agent* row now
+    fails when the hub's agents cannot be listed.
+  - **The moved manager does not start until the hub has accepted the delete of its record**,
+    whoever asks (`lever up`, a restore, a new conversation, the broker's certificate heal). The
+    move also stops, rather than deleting the hub record, when scion's registration of the tree
+    cannot be found, since the delete would remove a home lever could not back up.
+  - **The broker's certificate heal never starts a manager that is suspended or stopped**, and
+    the broker's worker verbs and purge refuse the manager's record.
+  - **A new session lever starts on its own** (a stopped manager's resume, the certificate heal)
+    keeps contacts refused when the manager's skill on disk is not the one its last recorded
+    session started with.
+  - **`lever-agent` and `lever-manager` read the enrolment ticket from `$LEVER_BOOTSTRAP`, else
+    `/run/lever/bootstrap.json`**, never from the tree (`/workspace/.lever/bootstrap.json`).
+  - **`lever destroy` removes the agent records only once the machine is gone**, also with
+    `--machine` naming the instance's own machine; a teardown that fails keeps them.
 
 ### Changed
 

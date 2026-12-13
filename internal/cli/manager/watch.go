@@ -35,8 +35,8 @@ var _ bridge.Inboxer = brokerInboxer{}
 func newWatchCmd(c brokerCaller) *cobra.Command {
 	var file string
 	var interval int
-	cmd := &cobra.Command{Use: "watch", Short: "Bridge Scion agent events to a file the manager Monitors",
-		Long: "Bridge Scion agent events to a file the manager Monitors.\n\n" +
+	cmd := &cobra.Command{Use: "watch", Short: "Bridge agent events to a file the manager Monitors",
+		Long: "Bridge agent events (the broker's event log) to a file the manager Monitors.\n\n" +
 			"A poll the broker does not answer, or answers with 5xx, 408 or 429, is logged to stderr\n" +
 			"and retried, waiting up to a minute between tries. Any other error ends the command.",
 		RunE: func(cmd *cobra.Command, _ []string) error {

@@ -1,16 +1,19 @@
-# The generic Lever agent image: scion's stock claude harness + the in-jail
+# The generic Lever agent image: scion's claude base image + the in-jail
 # lever binaries. This is the minimal, instance-agnostic base every lever
 # instance can run as-is. One image serves every agent, the manager included:
-# Lever's own podman runtime starts each with `--entrypoint lever-agent` and
-# the argument `init`, so this image's entrypoint and command never run, and
-# no scion hook is installed. Instances that need extra runtimes or
+# Lever's own podman runtime starts each with
+# `--entrypoint /usr/local/bin/lever-agent` and the argument `init`, so this
+# image's entrypoint and command never run. lever-agent init is PID 1: it
+# enrols the agent, starts the sidecars and runs claude in tmux. No scion hook
+# (no pre-start hook) is installed. Instances that need extra runtimes or
 # tools (a language toolchain, a KB CLI) extend it with their own Dockerfile
 # `FROM lever.local/lever-claude:<arch>` (images are tagged by arch, not :latest) — see
 # docs-site "Building the agent image".
 #
 # The bin/ and scionhook/ build-context dirs are staged by `make lever-image`
 # (which cross-compiles the binaries for the image's arch and copies the tool
-# shell). Do not commit them; they are build output.
+# shell; scionhook/ holds only the tool shell now, despite its name). Do not
+# commit them; they are build output.
 #
 # SCION_BASE selects the arch-tagged base (scion-claude:arm64 / :amd64) so the
 # two arches never clobber a shared :latest; build-lever-image.sh passes it.
@@ -36,8 +39,8 @@ RUN chmod 0755 /usr/local/bin/lever-agent /usr/local/bin/lever-tool-db /usr/loca
 COPY scionhook/toolshell /usr/local/libexec/lever-toolshell
 RUN chmod 0755 /usr/local/libexec/lever-toolshell
 
-# Point Claude Code at the agent's enrolled mTLS identity (written by the hook at
-# boot) so it presents a client cert and trusts the broker CA when connecting to
+# Point Claude Code at the agent's enrolled mTLS identity (written by
+# lever-agent init at each start) so it presents a client cert and trusts the broker CA when connecting to
 # the broker's /mcp/<tool>/ gateway over mutual TLS. Real Claude Code env vars; a
 # client cert is sent only when the server requests one, so these are inert for
 # the Anthropic API connection itself.
@@ -61,8 +64,8 @@ RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
   && npm cache clean --force \
   && claude --version
 
-# tmux from trixie-backports (lever#201). scion runs the harness in a tmux
-# session, and the scion-claude base installs Debian trixie's tmux 3.5a
+# tmux from trixie-backports (lever#201). lever-agent init runs claude in a
+# tmux session, and the scion-claude base installs Debian trixie's tmux 3.5a
 # (3.5a-3), whose server segfaulted in a manager about 2.5 minutes in and took
 # the harness with it. The crash was a read past the end of a pane's grid in
 # grid_line_length, the function an upstream 3.5a crash report (tmux issue

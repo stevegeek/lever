@@ -98,15 +98,13 @@ func ProfileFor(name string) (backend.Profile, bool) {
 }
 
 // Select builds the named backend for a jail machine. An empty name uses
-// Default. The host-network escape hatch is read from the environment here
-// and in JailRunner, the only construction sites, so backends and transports
-// stay pure.
+// Default.
 func Select(name string, r proc.Runner, machine string) (backend.Backend, error) {
 	e, err := lookup(name)
 	if err != nil {
 		return nil, err
 	}
-	return e.New(r, machine, common.Options{ForceHostNetwork: jail.ForceHostNetworkFromEnv()}), nil
+	return e.New(r, machine, common.Options{}), nil
 }
 
 // JailArgv returns the argv prefix that runs a command INSIDE the jail for the
@@ -129,9 +127,8 @@ func JailRunner(name string, host proc.Runner, machine, user, uid string) (proc.
 		return nil, err
 	}
 	return jail.New(jail.Config{
-		Host:             host,
-		Prefix:           argv,
-		UID:              uid,
-		ForceHostNetwork: jail.ForceHostNetworkFromEnv(),
+		Host:   host,
+		Prefix: argv,
+		UID:    uid,
 	}), nil
 }

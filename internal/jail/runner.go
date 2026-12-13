@@ -12,10 +12,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/stevegeek/lever/internal/proc"
@@ -23,31 +21,11 @@ import (
 
 var _ proc.Runner = (*Runner)(nil)
 
-// ForceHostNetworkEnv is a debugging escape hatch that makes in-jail scion
-// commands run agents under --network=host. It is not isolation-safe; see
-// Config.ForceHostNetwork.
-const ForceHostNetworkEnv = "LEVER_FORCE_HOST_NETWORK"
-
-// ForceHostNetworkFromEnv is the only place ForceHostNetworkEnv is read. Any
-// value that does not parse as true stays off, so a surprising value on this
-// security knob never re-opens the shared loopback.
-func ForceHostNetworkFromEnv() bool {
-	force, _ := strconv.ParseBool(os.Getenv(ForceHostNetworkEnv))
-	return force
-}
-
 // Config is everything a Runner needs to reach one jail.
 type Config struct {
 	Host   proc.Runner // the prefix binary runs on the host
 	Prefix []string
 	UID    string // run-user uid, for XDG_RUNTIME_DIR
-	// ForceHostNetwork re-emits scion's SCION_FORCE_HOST_NETWORK so agents run
-	// under --network=host instead of their own pasta netns. The per-agent
-	// netns keeps each container's 127.0.0.1 private, which is what isolates
-	// one agent's in-container gateway proxy (127.0.0.1:8462) from the others:
-	// under a shared netns any agent could reach another's gateway and act as
-	// it.
-	ForceHostNetwork bool
 	// OutputLimit caps each of stdout and stderr of a command whose context
 	// carries no cap of its own (proc.WithOutputLimit); 0 leaves it uncapped.
 	OutputLimit int
@@ -65,9 +43,6 @@ func (r *Runner) jailEnv() []string {
 	env := []string{
 		"XDG_RUNTIME_DIR=/run/user/" + r.cfg.UID,
 		"PATH=/usr/local/bin:/usr/bin:/bin",
-	}
-	if r.cfg.ForceHostNetwork {
-		env = append(env, "SCION_FORCE_HOST_NETWORK=1")
 	}
 	return env
 }

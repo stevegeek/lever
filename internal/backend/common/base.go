@@ -50,13 +50,9 @@ type Hooks struct {
 	DNSProbe *guest.DNSProbe
 }
 
-// Options is the caller-supplied part of a backend's construction.
-type Options struct {
-	// ForceHostNetwork is the debugging escape hatch (jail.ForceHostNetworkEnv)
-	// that makes every in-jail scion command use a shared netns. Base never
-	// consults the environment itself.
-	ForceHostNetwork bool
-}
+// Options is the caller-supplied part of a backend's construction. It holds
+// nothing now; it stays so a backend option needs no constructor change.
+type Options struct{}
 
 // Config is what a Base needs from its embedder, set once at construction.
 type Config struct {
@@ -282,11 +278,10 @@ func (b *Base) JailRunner() proc.Runner {
 
 func (b *Base) jail() *jail.Runner {
 	return jail.New(jail.Config{
-		Host:             b.r,
-		Prefix:           b.jailPrefix(),
-		UID:              b.RunUID(),
-		ForceHostNetwork: b.opts.ForceHostNetwork,
-		OutputLimit:      guest.OutputLimit,
+		Host:        b.r,
+		Prefix:      b.jailPrefix(),
+		UID:         b.RunUID(),
+		OutputLimit: guest.OutputLimit,
 	})
 }
 

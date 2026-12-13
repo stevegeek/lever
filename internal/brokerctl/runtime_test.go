@@ -52,8 +52,8 @@ func TestHostRuntime(t *testing.T) {
 			t.Fatalf("inside the tree (id %q): pr=%v err=%v", id, pr, err)
 		}
 	}
-	if !strings.Contains(ErrStateInTree.Error(), "broker.state_dir") {
-		t.Fatal("the refusal must name broker.state_dir")
+	if !strings.Contains(ErrStateInTree.Error(), "keep lever.yaml outside the tree") {
+		t.Fatal("the refusal must say how to fix it")
 	}
 }
 
@@ -153,7 +153,7 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 		d.BackupConversation != nil || d.Sessions.Home != nil || d.Activity != nil || d.Migration != nil {
 		t.Fatal("inside the tree nothing that drives an agent may be wired")
 	}
-	if !strings.Contains(logged.String(), "the manager's lifecycle is not wired") || !strings.Contains(logged.String(), "broker.state_dir") {
+	if !strings.Contains(logged.String(), "the manager's lifecycle is not wired") || !strings.Contains(logged.String(), "keep lever.yaml outside the tree") {
 		t.Fatalf("the reason is not logged:\n%s", logged.String())
 	}
 }

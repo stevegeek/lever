@@ -66,50 +66,11 @@ func TestPrefixIsBackendShaped(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	got := append([]string{host.Calls[0].Name}, host.Calls[0].Args...)
-	// Default (LEVER_FORCE_HOST_NETWORK unset): agents run in their own pasta
-	// netns, so SCION_FORCE_HOST_NETWORK is NOT emitted.
 	want := []string{"limactl", "shell", "lever-x", "env",
 		"XDG_RUNTIME_DIR=/run/user/501", "PATH=/usr/local/bin:/usr/bin:/bin",
 		"A=1", "true"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("argv =\n %v\nwant\n %v", got, want)
-	}
-}
-
-func TestForceHostNetworkEscapeHatch(t *testing.T) {
-	// Only a truthy value re-emits SCION_FORCE_HOST_NETWORK; =0, =false and
-	// unparseable values stay off, so a surprising value on this security
-	// knob never re-opens host networking.
-	cases := []struct {
-		val  string
-		want bool
-	}{
-		{"1", true}, {"true", true}, {"t", true},
-		{"0", false}, {"false", false}, {"", false}, {"yes", false},
-	}
-	for _, c := range cases {
-		t.Run("val="+c.val, func(t *testing.T) {
-			t.Setenv(ForceHostNetworkEnv, c.val)
-			if got := ForceHostNetworkFromEnv(); got != c.want {
-				t.Fatalf("ForceHostNetworkFromEnv() with %q = %v, want %v", c.val, got, c.want)
-			}
-		})
-	}
-	// The transport itself is pure: it emits the knob iff Config says so.
-	for _, force := range []bool{false, true} {
-		host := proc.NewFakeRunner()
-		host.Script("orb", proc.Result{})
-		jr := New(Config{Host: host, Prefix: orbPrefix("lever-x", "leveruser"), UID: "501", ForceHostNetwork: force})
-		if _, err := jr.Run(context.Background(), nil, "true"); err != nil {
-			t.Fatalf("run: %v", err)
-		}
-		got := append([]string{host.Calls[0].Name}, host.Calls[0].Args...)
-		if has := slices.Contains(got, "SCION_FORCE_HOST_NETWORK=1"); has != force {
-			t.Fatalf("ForceHostNetwork=%v: host-net emitted=%v; argv=%v", force, has, got)
-		}
-		if has := slices.Contains(jr.AttachArgv([]string{"true"}), "SCION_FORCE_HOST_NETWORK=1"); has != force {
-			t.Fatalf("ForceHostNetwork=%v: AttachArgv host-net emitted=%v", force, has)
-		}
 	}
 }
 

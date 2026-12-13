@@ -59,7 +59,7 @@ type pinnedExperiment struct {
 //
 // From scion d6d6abc7: hub.command_requests lets an agent ask a user to
 // approve a shell command that the hub then runs in a container over
-// conduit, which lever turns on for `lever ssh`. hub.template_drift_warning
+// conduit. hub.template_drift_warning
 // makes outbound GitHub calls from the hub at agent creation.
 // hub.agent_move_bundle carries an agent's workspace and home through hub
 // storage to another broker. tokenomics.usage_ledger adds an agent-to-hub

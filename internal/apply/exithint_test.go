@@ -96,3 +96,44 @@ func TestWithExitHintLeavesOtherErrorsAlone(t *testing.T) {
 		t.Fatal("nil became an error")
 	}
 }
+
+// lever up over a manager that reads error says why it died before it
+// resumes it: init's exit code and its fixed hint. A container podman no
+// longer lists as exited (removed) says nothing, and the resume still runs.
+func TestEnsureUpOverAnErrorRecordLogsTheExitHint(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		gone bool
+		want string
+	}{
+		{"tmux killed", false, "exited with code 70: the tmux server ended without Claude's status"},
+		{"container removed", true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fm := newFakeManager("hello", agentrt.PhaseError)
+			fm.exitCode, fm.containerGone = 70, c.gone
+			u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
+			if u.err != nil {
+				t.Fatal(u.err)
+			}
+			if got := fm.called(); !strings.HasSuffix(got, "resume") {
+				t.Fatalf("verbs %q, want a resume", got)
+			}
+			var hit string
+			for _, l := range u.log.lines {
+				if strings.Contains(l, "exited with code") {
+					hit = l
+				}
+			}
+			if c.want == "" {
+				if hit != "" {
+					t.Fatalf("logged %q for a removed container", hit)
+				}
+				return
+			}
+			if !strings.Contains(hit, c.want) || !strings.Contains(hit, "resuming it on its conversation") {
+				t.Fatalf("log %q, want %q", u.log.lines, c.want)
+			}
+		})
+	}
+}

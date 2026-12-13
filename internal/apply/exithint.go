@@ -53,3 +53,24 @@ func withExitHint(ctx context.Context, d Deps, err error, name string) error {
 	}
 	return fmt.Errorf("%w; its container exited with code %d", err, code)
 }
+
+// noteExitBeforeResume logs the exit code of the manager's container, and
+// its fixed hint, before lever up resumes a manager that reads error, so the
+// operator learns why it died. A read that fails, or a container podman does
+// not list as exited (removed, say), logs nothing.
+func noteExitBeforeResume(ctx context.Context, d Deps, subject, name string) {
+	if d.ManagerVerbs == nil || d.Log == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), exitHintTimeout)
+	defer cancel()
+	code, exited, err := d.ManagerVerbs.LastExit(cctx, name)
+	if err != nil || !exited {
+		return
+	}
+	msg := fmt.Sprintf("%s: manager %q reads error: its container exited with code %d", subject, name, code)
+	if hint := ExitHint(code); hint != "" {
+		msg += ": " + hint
+	}
+	d.Log("%s; resuming it on its conversation", msg)
+}

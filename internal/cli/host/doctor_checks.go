@@ -635,16 +635,17 @@ func hubAnswered(err error) bool {
 	return errors.As(err, &apiErr)
 }
 
-// checkProjectSharedDirs reports any directory the hub mounts into every agent
-// of the project. scion stamps a writable `scratchpad` on new projects, a
-// read/write channel between the manager and every worker that defeats subtree
-// isolation, so apply strips it; an entry here means the strip did not run or
-// something re-added one.
+// checkProjectSharedDirs reports any shared directory in the hub's project
+// record. scion stamps a writable `scratchpad` on new projects, which the hub
+// would mount into every agent it started: a read/write channel between agents
+// that defeats subtree isolation. The hub starts no agent (Lever runs them
+// all, and the remote proxy refuses the hub's agent writes), but apply still
+// strips the list so the project record stays clean; an entry here means the
+// strip did not run or something re-added one.
 //
 // An unreachable hub is not a finding (the broker check covers a stopped
 // instance), but anything the hub answered unusably (401, 403, an unlisted
-// project) fails; the detail says which. An agent started before the removal
-// keeps its bind mount until it restarts, so a pass speaks for new agents.
+// project) fails; the detail says which.
 func checkProjectSharedDirs(ctx context.Context, project string, list sharedDirLister) checkResult {
 	const name = "project shared directories"
 	if list == nil {
@@ -661,8 +662,7 @@ func checkProjectSharedDirs(ctx context.Context, project string, list sharedDirL
 		return checkResult{name, true, "not checked (hub not reachable): " + err.Error(), ""}
 	}
 	if len(dirs) == 0 {
-		return checkResult{name, true,
-			"none in the hub record — no directory is shared into newly started agents", ""}
+		return checkResult{name, true, "none in the hub's project record", ""}
 	}
 	var names []string
 	for _, d := range dirs {
@@ -673,8 +673,8 @@ func checkProjectSharedDirs(ctx context.Context, project string, list sharedDirL
 		names = append(names, d.Name)
 	}
 	return checkResult{name, false,
-		fmt.Sprintf("the hub mounts %d shared director(y/ies) into EVERY agent of %s: %s",
-			len(dirs), project, strings.Join(names, ", ")),
+		fmt.Sprintf("the hub's project record for %s lists %d shared director(y/ies), which the hub would mount into every agent it started: %s",
+			project, len(dirs), strings.Join(names, ", ")),
 		"run `lever apply` to strip scion's default scratchpad; remove any other entry with " +
 			"`DELETE /api/v1/projects/<project-uuid>/shared-dirs/<name>` against the hub"}
 }
@@ -977,14 +977,14 @@ func activityAge(a *agentrt.Agent, now time.Time) string {
 // the ref (docker.io/, localhost/), so refs are compared normalised.
 //
 // A record on an unqualified name, or with no image, fails, for the manager
-// and for a worker, which lever and the broker refuse to keep or resume:
-// scion rewrites that name, or the default a record with none runs, to the
-// hub's image registry at every start, and any agent can set the registry
-// between applies.
+// and for a worker: Lever writes every record on the qualified name the
+// image is loaded under (imageref.Agent), so such a record is not one Lever
+// wrote, and podman could resolve its name against a registry instead of the
+// loaded image.
 func checkManagerImage(ctx context.Context, project, name, configured string, list agentLister) checkResult {
 	const check = "manager image"
 	if configured == "" {
-		return checkResult{check, false, "manager.image is not set, so a new agent record would run a default image name the hub rewrites to its image registry; lever refuses to start the manager or a fresh worker", "set manager.image in " + config.CanonicalName + " (e.g. " + imageref.Registry + "/lever-claude)"}
+		return checkResult{check, false, "manager.image is not set, so lever has no image to start an agent on; it refuses to start the manager or a fresh worker", "set manager.image in " + config.CanonicalName + " (e.g. " + imageref.Registry + "/lever-claude)"}
 	}
 	if list == nil {
 		return checkResult{check, true, "not checked", ""}
@@ -1005,7 +1005,7 @@ func checkManagerImage(ctx context.Context, project, name, configured string, li
 	}
 	bareDetail := ""
 	if len(bare) > 0 {
-		bareDetail = fmt.Sprintf("%s created on an unqualified image name or none, which scion rewrites to the hub's image registry at every start; an agent can point that registry at its own between applies, so lever refuses to start these records", strings.Join(bare, ", "))
+		bareDetail = fmt.Sprintf("%s recorded on an unqualified image name or none, which lever never writes: podman could resolve such a name against a registry instead of the image lever loaded", strings.Join(bare, ", "))
 	}
 	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager takes manager.image at its next start (`lever stop && lever up`), a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
 	a := agentrt.FindAgent(agents, name)
@@ -1099,11 +1099,12 @@ type mountLister func(ctx context.Context, ref string) ([]string, error)
 // broker.WorkerSpec.TicketDir).
 const workerTicketMount = "/run/lever"
 
-// checkWorkerTicketMounts finds worker records without the /run/lever mount:
-// scion keeps a record's volumes for life, so such a worker's next re-enrolment
-// cannot find a ticket (the broker stages none in the tree). The fix is a
-// purge and a re-dispatch. The container is found by the id scion reports or
-// else by scion's container name. A listing or inspect failure is "not
+// checkWorkerTicketMounts finds worker containers without the /run/lever
+// mount: Lever's runtime binds each worker's start directory there at every
+// start, and the broker stages a worker's ticket nowhere else (never in the
+// tree), so such a container's next enrolment cannot find one. The fix is a
+// purge and a re-dispatch. The container is found by the id the runtime
+// reports or else by its name. A listing or inspect failure is "not
 // checked", never a pass.
 func checkWorkerTicketMounts(ctx context.Context, project string, workers []string, list agentLister, mounts mountLister) checkResult {
 	const check = "worker ticket mounts"
@@ -1143,7 +1144,7 @@ func checkWorkerTicketMounts(ctx context.Context, project string, workers []stri
 	}
 	if len(stale) > 0 {
 		return checkResult{check, false,
-			fmt.Sprintf("worker %s was created before the guest ticket channel (no %s mount): its next enrolment cannot find a ticket",
+			fmt.Sprintf("worker %s runs in a container without the %s mount, which lever's runtime gives every worker it starts: its next enrolment cannot find a ticket",
 				braceList(stale), workerTicketMount),
 			fmt.Sprintf("run `lever worker purge %s --force`, then dispatch it again from the manager (its work product in the tree is kept)", braceList(stale))}
 	}

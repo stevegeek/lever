@@ -47,6 +47,9 @@ type fakeManager struct {
 	liveLists         int
 	exitCode          int
 	exited            bool
+	// containerGone: podman lists no container of the record (removed), so
+	// LastExit reads nothing.
+	containerGone bool
 	// onList runs on every list, under the lock, before it answers.
 	onList func(f *fakeManager)
 
@@ -269,7 +272,7 @@ func (f *fakeManager) LastExit(context.Context, string) (int, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.init()
-	return f.exitCode, f.exited && f.phase != agentrt.PhaseRunning, nil
+	return f.exitCode, f.exited && !f.containerGone && f.phase != agentrt.PhaseRunning, nil
 }
 
 var _ ManagerRuntime = (*fakeManager)(nil)

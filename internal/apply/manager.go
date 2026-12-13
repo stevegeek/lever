@@ -540,6 +540,9 @@ func (r *run) actUp(ctx context.Context, jp string, o managerObservation, p mana
 		}
 		return r.create(ctx, spec, task)
 	case verbResume, verbResumeTask:
+		if o.phase == agentrt.PhaseError {
+			noteExitBeforeResume(ctx, r.d, r.subjectName(), r.app.Name)
+		}
 		if p.reshape {
 			err := sc.Reshape(ctx, spec)
 			if errors.Is(err, podmanrt.ErrManagerRunning) && o.phase == agentrt.PhaseError {

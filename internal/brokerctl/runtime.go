@@ -20,7 +20,7 @@ import (
 // ErrStateInTree refuses Lever's agent runtime when the state directory is
 // inside the tree: the manager mounts the tree read-write, so it could
 // rewrite the agent records there.
-var ErrStateInTree = errors.New("the state directory is inside the tree, where the manager could rewrite the agent records; move broker.state_dir outside the tree")
+var ErrStateInTree = errors.New("the state directory (.lever-state, beside lever.yaml) is inside the tree, where the manager could rewrite the agent records; keep lever.yaml outside the tree")
 
 // resolveGuestHome is podmanrt.ResolveGuestHome; a test seam.
 var resolveGuestHome = podmanrt.ResolveGuestHome

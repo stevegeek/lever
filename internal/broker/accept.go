@@ -1,7 +1,9 @@
 package broker
 
 import (
+	"maps"
 	"sync"
+	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -23,15 +25,18 @@ import (
 // "user:<login>" or "system", and only the states of this instance's agents
 // in a known state, keyed by the agent's local party string. The states are
 // the server's own records and decide nothing. A message that fails is
-// dropped and counted for its room.
+// dropped and counted for its room; doctor shows the counts.
 func (b *Broker) acceptMessage(room string, m msgstore.Message) (msgstore.Message, bool) {
 	if b.chatID == nil {
 		return msgstore.Message{}, false
 	}
 	out, ok := b.checkMessage(room, m)
 	if !ok {
-		b.dropped.add(room)
-		b.audit("chat", "lever", "deny", "a message read from the chat server failed its checks; dropped", "room", room)
+		// Counted always, audited at most once a room each dropAuditEvery:
+		// a hostile server must not flood the audit log.
+		if n, audit := b.dropped.add(room, b.now()); audit {
+			b.audit("chat", "lever", "deny", "messages read from the chat server failed their checks; dropped", "room", room, "dropped", n)
+		}
 		return msgstore.Message{}, false
 	}
 	return out, true
@@ -105,20 +110,34 @@ func (b *Broker) checkMessage(room string, m msgstore.Message) (msgstore.Message
 	return out, true
 }
 
-// dropCounts counts, for each room id, the messages acceptMessage dropped:
-// what doctor shows.
+// dropCounts counts, for each room id, the messages acceptMessage dropped
+// (what doctor shows), and when each room's drops were last audited.
 type dropCounts struct {
-	mu sync.Mutex
-	n  map[string]uint64
+	mu      sync.Mutex
+	n       map[string]uint64
+	audited map[string]time.Time
 }
 
-func (d *dropCounts) add(room string) {
+// dropAuditEvery is the least time between two audit lines about one
+// room's drops.
+const dropAuditEvery = 10 * time.Minute
+
+// add counts one drop in room at now. It returns the room's count, and
+// true when the drop is to be audited: the first one, or the first since
+// dropAuditEvery.
+func (d *dropCounts) add(room string, now time.Time) (uint64, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.n == nil {
-		d.n = map[string]uint64{}
+		d.n, d.audited = map[string]uint64{}, map[string]time.Time{}
 	}
 	d.n[room]++
+	last, ok := d.audited[room]
+	if ok && now.Sub(last) < dropAuditEvery && !now.Before(last) {
+		return d.n[room], false
+	}
+	d.audited[room] = now
+	return d.n[room], true
 }
 
 // count is how many messages of room were dropped.
@@ -126,4 +145,11 @@ func (d *dropCounts) count(room string) uint64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.n[room]
+}
+
+// all is every room's count.
+func (d *dropCounts) all() map[string]uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.n)
 }

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -156,14 +158,25 @@ func TestSendRuntimeErrorStillRecorded(t *testing.T) {
 	}
 }
 
-// TestSendWithTheLedgerOffIsUnrecorded: with the state directory inside the
-// tree (no ledger), messages still go out, without a ref.
-func TestSendWithTheLedgerOffIsUnrecorded(t *testing.T) {
+// TestRoomPostWithTheLedgerOffFailsClosed: with no ledger (the state
+// directory inside the tree) a room post is not sent unrecorded: msg send
+// answers it was not sent, nothing reaches the pane, and the stored state
+// is failed.
+func TestRoomPostWithTheLedgerOffFailsClosed(t *testing.T) {
 	b, rt, _ := newMsgTestBroker(t, true)
+	b.sent = &sentRecord{}
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"x"}`, "manager")
 	settle(b)
-	if rec.Code != http.StatusOK || len(rt.sent) != 1 || strings.Contains(rt.sent[0].Body, "ref=") {
+	if rec.Code != http.StatusBadGateway || len(rt.sent) != 0 {
 		t.Fatalf("status %d, sent %+v", rec.Code, rt.sent)
+	}
+	room, err := b.roomBetween("assistant", "scratch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := chatOf(t, b).all(t, b.roomID(room))
+	if len(msgs) != 1 || msgs[0].States[b.fullParty(rooms.Agent("scratch"))] != msgstore.StateFailed {
+		t.Fatalf("stored %+v", msgs)
 	}
 }
 

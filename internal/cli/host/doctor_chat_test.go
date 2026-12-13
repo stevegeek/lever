@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/provision/scionbin"
@@ -30,17 +31,17 @@ func messageStoreFixture(t *testing.T, users ...string) (*config.App, state.Stat
 }
 
 func TestCheckMessageStore(t *testing.T) {
-	t.Run("remote off", func(t *testing.T) {
+	t.Run("remote off still checks the store: msg send uses it", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
 		app.Remote.Enabled = false
-		if r := checkMessageStore(app, st); !r.ok || r.fix != "" {
+		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
 			t.Fatalf("row = %+v, want a plain pass", r)
 		}
 	})
 	t.Run("state inside the tree fails", func(t *testing.T) {
 		app, st := messageStoreFixture(t, "op@example.com")
 		app.Tree = filepath.Dir(st.Dir)
-		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.detail, "no web chat") {
+		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.detail, "no web chat") || !strings.Contains(r.detail, "msg send") {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
@@ -260,5 +261,29 @@ func TestCheckAgentMessagesSkipsTheBrokerProbeWhenItCannotBeOn(t *testing.T) {
 	app.Remote = config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{{Login: "op@x"}}}
 	if checkAgentMessages(app, st, live); !probed {
 		t.Fatal("remote on, setting off: a broker started with it on must still be found")
+	}
+}
+
+// The chat row: the broker's live answer, chat off naming msg send, and
+// the drops of acceptMessage by room.
+func TestCheckChatLive(t *testing.T) {
+	answer := func(resp broker.ChatDroppedResponse, err error) func(*broker.ChatDroppedResponse) error {
+		return func(out *broker.ChatDroppedResponse) error { *out = resp; return err }
+	}
+	if r := checkChatLive(nil); !r.ok || !strings.Contains(r.detail, "not running") {
+		t.Fatalf("no broker: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{}, errors.New("refused"))); !r.ok || r.fix == "" {
+		t.Fatalf("no answer warns: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: false}, nil)); r.ok || !strings.Contains(r.detail, "msg send") {
+		t.Fatalf("chat off: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true}, nil)); !r.ok || r.fix != "" {
+		t.Fatalf("on, no drops: %+v", r)
+	}
+	r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Rooms: map[string]uint64{"room:core": 2, "dm:a:b": 1}}, nil))
+	if !r.ok || r.fix == "" || !strings.Contains(r.detail, "3 messages") || !strings.Contains(r.detail, "room:core: 2") {
+		t.Fatalf("drops: %+v", r)
 	}
 }

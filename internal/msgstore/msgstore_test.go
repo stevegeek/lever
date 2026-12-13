@@ -108,8 +108,8 @@ func TestPagesAcrossFiles(t *testing.T) {
 	smallCap(t, 600)
 	s := open(t)
 	if err := s.Import(roomA, []Message{
-		{From: op, Text: "old 1", Time: t0.Add(-2 * time.Hour)},
-		{From: api, Text: "old 2", Time: t0.Add(-time.Hour)},
+		{ID: msgID(1), From: op, Text: "old 1", Time: t0.Add(-2 * time.Hour)},
+		{ID: msgID(2), From: api, Text: "old 2", Time: t0.Add(-time.Hour)},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestReadsCreateNothing(t *testing.T) {
 func TestUnread(t *testing.T) {
 	smallCap(t, 1500)
 	s := open(t)
-	if err := s.Import(roomA, []Message{{From: api, Text: "old", Time: t0}}); err != nil {
+	if err := s.Import(roomA, []Message{{ID: msgID(1), From: api, Text: "old", Time: t0}}); err != nil {
 		t.Fatal(err)
 	}
 	old, _, _ := historyOf(s, roomA)
@@ -365,7 +365,7 @@ func TestMarkReadRefuses(t *testing.T) {
 	s := open(t)
 	m1 := add(t, s, roomA, api, "one")
 	m2 := add(t, s, roomA, api, "two")
-	unknown, _ := NewID()
+	unknown := msgID(999_999)
 	if err := s.MarkRead(roomA, op, unknown); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown id = %v", err)
 	}
@@ -464,12 +464,12 @@ func TestImport(t *testing.T) {
 		t.Fatalf("second import = %v", err)
 	}
 	if err := s.Import(roomB, []Message{
-		{From: api, Text: "later", Time: t0.Add(time.Minute), Key: "k"},
-		{From: op, Text: "earlier", Time: t0},
+		{ID: msgID(1), From: api, Text: "later", Time: t0.Add(time.Minute), Key: "k"},
+		{ID: msgID(2), From: op, Text: "earlier", Time: t0},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := must(Open(s.dir)).Import(roomB, []Message{{From: op, Text: "x", Time: t0}}); !errors.Is(err, ErrImported) {
+	if err := must(Open(s.dir)).Import(roomB, []Message{{ID: msgID(3), From: op, Text: "x", Time: t0}}); !errors.Is(err, ErrImported) {
 		t.Fatalf("second import from another store = %v", err)
 	}
 	ms, _, _ := historyOf(s, roomB)
@@ -478,10 +478,12 @@ func TestImport(t *testing.T) {
 	}
 	// Bad rows refuse the whole import and write nothing.
 	for _, bad := range [][]Message{
-		{{From: op, Text: "no time"}},
-		{{From: op, Text: "", Time: t0}},
-		{{From: op, Text: "x", Time: t0, Room: roomB}},
+		{{ID: msgID(4), From: op, Text: "no time"}},
+		{{ID: msgID(4), From: op, Text: "", Time: t0}},
+		{{ID: msgID(4), From: op, Text: "x", Time: t0, Room: roomB}},
 		{{From: op, Text: "x", Time: t0, ID: "x"}},
+		{{From: op, Text: "no id", Time: t0}},
+		{{From: op, Text: "a 32-hex id", Time: t0, ID: "0123456789abcdef0123456789abcdef"}},
 	} {
 		if err := s.Import("dm:c:op@x", bad); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("import %+v = %v", bad, err)
@@ -666,7 +668,7 @@ func TestBadLinesSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _ := NewID()
+	id := msgID(999_998)
 	ts := t0.Format(time.RFC3339)
 	for _, l := range []string{
 		`{"k":"msg","room":"dm:web:op@x","id":"` + id + `","from":"user:op@x","text":"other room","time":"` + ts + `"}`,
@@ -689,7 +691,7 @@ func TestBadLinesSkipped(t *testing.T) {
 // room with no directory is refused and leaves nothing on disk.
 func TestRefusedWritesCreateNothing(t *testing.T) {
 	s := open(t)
-	id, _ := NewID()
+	id := msgID(999_998)
 	if err := s.MarkRead(roomA, op, id); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("mark = %v", err)
 	}

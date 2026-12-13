@@ -69,8 +69,13 @@ func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind strin
 }
 
 // sendRecordedPost is sendRecorded for a room post, whose record names it.
+// A room post is never sent unrecorded: with the ledger off it fails closed
+// (errNotRecorded).
 func (b *Broker) sendRecordedPost(ctx context.Context, recipientCN, slug, kind string, post *sentledger.Post, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
 	e, err := b.beginSend(recipientCN, slug, kind, post, compose)
+	if errors.Is(err, errSentOff) && post != nil {
+		return "", errNotRecorded
+	}
 	if errors.Is(err, errSentOff) {
 		o.Body = compose("")
 		return "", b.deliver(ctx, slug, o)

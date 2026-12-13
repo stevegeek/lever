@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,10 +169,12 @@ func TestRoomPostFullQueue(t *testing.T) {
 	}
 }
 
-// The in-memory queue's shares sum to its cap: operators 32, contacts 16
-// (8 each), agents 16 (8 each), so no flood takes the operators' slots.
+// The in-memory queue's shares sum to its cap: operators 32, the manager
+// 16, contacts 16 (8 each), other agents 16 (8 each), so no flood takes the
+// operators' or the manager's slots.
 func TestWebQueueShares(t *testing.T) {
-	q := &webQueues{pending: map[string][]webDelivery{}, inflight: map[string]webDelivery{}, draining: map[string]bool{}}
+	q := &webQueues{pending: map[string][]webDelivery{}, inflight: map[string]webDelivery{}, draining: map[string]bool{},
+		b: &Broker{managerSlug: "assistant"}}
 	from := func(p rooms.Party, tier string) webDelivery {
 		return webDelivery{slug: "scratch", p: roomPost{sender: p, tier: tier}}
 	}
@@ -198,6 +201,15 @@ func TestWebQueueShares(t *testing.T) {
 	if why := q.fullLocked(a3); !strings.Contains(why, "agents' share") {
 		t.Fatalf("agents past 16: %q", why)
 	}
+	// Workers that filled their share leave the manager its own.
+	mgr := from(rooms.Agent("assistant"), "")
+	if why := q.fullLocked(mgr); why != "" {
+		t.Fatalf("the workers took the manager's slots: %q", why)
+	}
+	fill(mgr, webQueueManager)
+	if why := q.fullLocked(mgr); !strings.Contains(why, "manager's share") {
+		t.Fatalf("manager past 16: %q", why)
+	}
 	op := from(rooms.User("op@x"), rooms.TierOperator)
 	if why := q.fullLocked(op); why != "" {
 		t.Fatalf("the operators' slots were taken: %q", why)
@@ -206,7 +218,7 @@ func TestWebQueueShares(t *testing.T) {
 	if why := q.fullLocked(op); why == "" {
 		t.Fatal("the queue holds more than its cap")
 	}
-	if webQueueOperators+webQueueContacts+webQueueAgents != webQueueCap {
+	if webQueueOperators+webQueueManager+webQueueContacts+webQueueAgents != webQueueCap {
 		t.Fatal("the shares do not sum to the cap")
 	}
 }
@@ -390,7 +402,7 @@ func TestRoomPostLimits(t *testing.T) {
 	whole := rooms.Addressing{Deliver: []rooms.Party{rooms.Agent("scratch"), rooms.Agent("worker")}}
 	check := func(name string, ok bool, sender rooms.Party, tier, room string, a rooms.Addressing, contacts bool, size int) {
 		t.Helper()
-		_, r := b.postBudget(context.Background(), sender, tier, room, a, contacts, size, now)
+		_, r := b.postBudget(sender, tier, room, a, contacts, size, now)
 		if (r == nil) != ok {
 			t.Errorf("%s: refusal %v, want ok %v", name, r, ok)
 		}
@@ -739,5 +751,387 @@ func TestRoomPostLostThenReplayed(t *testing.T) {
 	}
 	if len(f.rt.sends()) != 0 {
 		t.Fatal("a lost post was delivered")
+	}
+}
+
+// Row 8: "the same id is shown once". A server that repeats a signed
+// message (with other numbers) shows it once.
+func TestReadRoomShowsEachIDOnce(t *testing.T) {
+	f := chatBroker(t)
+	room := rooms.DM("scratch", opLogin)
+	decodeSend(t, f.post(t, opLogin, room, "hello", "k1"))
+	settle(f.b)
+	f.chat.mu.Lock()
+	f.chat.tamper = func(msgs []msgstore.Message) []msgstore.Message {
+		out := slices.Clone(msgs)
+		for _, m := range msgs {
+			m.Seq += 100
+			out = append(out, m, m)
+		}
+		return out
+	}
+	f.chat.mu.Unlock()
+	if h, _ := f.history(t, opLogin, room); len(h.Messages) != 1 {
+		t.Fatalf("a repeated id is shown %d times", len(h.Messages))
+	}
+}
+
+// The phase read is the broker's own: a request dropped right after the
+// store still queues the post for a suspended recipient.
+func TestRoomPostPhaseReadOutlivesTheRequest(t *testing.T) {
+	f := roomBroker(t, "suspended")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// A whole-room post: it wakes nobody, so the post waits in the queue.
+	res, rf := f.b.postRoom(ctx, rooms.User("op@x"), "room:core", "hello all", "k1", postOpts{})
+	settle(f.b)
+	f.b.queueJobs.Wait()
+	if rf != nil {
+		t.Fatalf("refused: %v", rf)
+	}
+	if res.States["scratch"] != msgstore.StateQueued || f.b.queue.count("scratch") != 1 {
+		t.Fatalf("states %v, disk queue %d", res.States, f.b.queue.count("scratch"))
+	}
+}
+
+// A contact's post to an agent whose phase cannot be read is skipped,
+// never sent: unknown is not running for a contact.
+func TestRoomPostContactUnknownPhaseIsSkipped(t *testing.T) {
+	f := roomBroker(t, "running")
+	f.fleet.mu.Lock()
+	f.fleet.listErr = errors.New("hub down")
+	f.fleet.mu.Unlock()
+	code, out := f.postAs(t, "c@x", "room:club", "@scratch hello", "k1", false)
+	if code != http.StatusCreated {
+		t.Fatalf("post %d", code)
+	}
+	if got := f.stored(t, "room:club", out.Message.ID); got["scratch"] != msgstore.StateSkipped {
+		t.Fatalf("stored %v", got)
+	}
+	if len(f.sentTo("scratch")) != 0 {
+		t.Fatal("a contact's post went to an agent of unknown phase")
+	}
+	// An operator's post is still sent: unknown is running for everyone else.
+	code, out = f.postAs(t, "op@x", "room:core", "@scratch hello", "k2", false)
+	if got := f.stored(t, "room:core", out.Message.ID); code != http.StatusCreated || got["scratch"] != msgstore.StateDelivered {
+		t.Fatalf("operator: %d %v", code, got)
+	}
+}
+
+// Stage 1's answer and start rules hold in every room that holds a
+// contact, counted for that room: an agent may answer a contact's post (3
+// answers), and may not start with agent messages off.
+func TestRoomPostContactRulesInEveryContactRoom(t *testing.T) {
+	f := roomBroker(t, "running")
+	post := func(text string) *refusal {
+		_, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:club", text, "", postOpts{})
+		settle(f.b)
+		return rf
+	}
+	if rf := post("@scratch unprompted"); rf == nil || rf.word != refuseLimit {
+		t.Fatalf("a start in a room with a contact: %v", rf)
+	}
+	if code, _ := f.postAs(t, "c@x", "room:club", "@worker question", "k1", false); code != http.StatusCreated {
+		t.Fatalf("contact post %d", code)
+	}
+	for i := range contactRepliesPerPost {
+		if rf := post("answer"); rf != nil {
+			t.Fatalf("answer %d: %v", i, rf)
+		}
+	}
+	if rf := post("one too many"); rf == nil || rf.word != refuseLimit {
+		t.Fatalf("past the answers: %v", rf)
+	}
+	// A room with no contact has no such rule.
+	if _, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:core", "status", "", postOpts{}); rf != nil {
+		t.Fatalf("a room with no contact: %v", rf)
+	}
+}
+
+// msg send never posts into a room that holds a contact, even when the
+// room gained one after Between chose it.
+func TestRoomPostMsgSendNeverIntoAContactRoom(t *testing.T) {
+	f := roomBroker(t, "running")
+	to := rooms.Agent("scratch")
+	_, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:club", "hi", "", postOpts{to: &to})
+	if rf == nil || rf.status != http.StatusForbidden || rf.word != ReasonChatNotAllowed {
+		t.Fatalf("refusal %v", rf)
+	}
+	if n := len(chatOf(t, f.b).all(t, f.b.roomID("room:club"))); n != 0 {
+		t.Fatalf("stored %d", n)
+	}
+}
+
+// slowHistory holds every History call until gate closes.
+type slowHistory struct {
+	*fakeChat
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (s slowHistory) History(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.gate
+	return s.fakeChat.History(ctx, room, before, after, limit)
+}
+
+// The contact rules' read runs before the room's lock: a slow read for one
+// agent's post holds up no other post in the room.
+func TestRoomPostReadsBeforeTheLocks(t *testing.T) {
+	f := roomBroker(t, "running")
+	f.b.sweepJob.Wait()
+	slow := slowHistory{fakeChat: chatOf(t, f.b), entered: make(chan struct{}, 1), gate: make(chan struct{})}
+	f.b.chat = slow
+	done := make(chan *refusal, 1)
+	go func() {
+		_, rf := f.b.postRoom(context.Background(), rooms.Agent("worker"), "room:club", "hi", "", postOpts{})
+		done <- rf
+	}()
+	<-slow.entered
+	posted := make(chan *refusal, 1)
+	go func() {
+		_, rf := f.b.postRoom(context.Background(), rooms.User("op@x"), "room:club", "@scratch hello", "k1", postOpts{})
+		posted <- rf
+	}()
+	select {
+	case rf := <-posted:
+		if rf != nil {
+			t.Fatalf("operator post: %v", rf)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a slow read for one post held up another post in the room")
+	}
+	close(slow.gate)
+	<-done
+	settle(f.b)
+}
+
+// A key-reused answer to an agent's post (which has no key) is a server
+// that lies: refused, nothing delivered.
+func TestRoomPostKeyReusedWithNoKey(t *testing.T) {
+	f := chatBroker(t)
+	room := rooms.DM("scratch", opLogin)
+	mine := f.seed(t, room, rooms.Agent("scratch"), time.Now(), nil)
+	f.b.sweepJob.Wait()
+	f.b.chat = keyReusedServer{fakeChat: f.chat, held: mine}
+	if _, rf := f.b.postRoom(context.Background(), rooms.Agent("scratch"), room, "seeded", "", postOpts{}); rf != refusedNoStore {
+		t.Fatalf("refusal %v", rf)
+	}
+	settle(f.b)
+	if len(f.rt.sends()) != 0 {
+		t.Fatal("delivered")
+	}
+}
+
+// pagingLiar says every room has more, and pages back to number 0.
+type pagingLiar struct{ *fakeChat }
+
+func (p pagingLiar) History(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, error) {
+	msgs, _, err := p.fakeChat.History(ctx, room, before, after, limit)
+	for i := range msgs {
+		msgs[i].Seq = 0
+	}
+	return msgs, true, err
+}
+
+// The restart sweep stops on a server that says there is more but pages
+// back to number 0 (it would loop for ever).
+func TestSweepStopsOnBadPaging(t *testing.T) {
+	f := chatBroker(t)
+	f.b.sweepJob.Wait()
+	room := rooms.DM("scratch", opLogin)
+	f.seed(t, room, rooms.User(opLogin), time.Now(), nil)
+	f.b.chat = pagingLiar{f.chat}
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.b.sweepRoom(f.id(room), time.Now().Add(-time.Hour))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errBadPaging) {
+			t.Fatalf("err %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep loops")
+	}
+}
+
+// The lost posts are kept a day, and at most lostPostsMax.
+func TestLostPostsArePruned(t *testing.T) {
+	var l lostSet
+	t0 := time.Now()
+	l.add("old", t0)
+	l.add("new", t0.Add(lostPostTTL-time.Minute))
+	if !l.has("old") || !l.has("new") {
+		t.Fatal("lost too soon")
+	}
+	l.add("later", t0.Add(lostPostTTL))
+	if l.has("old") || !l.has("new") {
+		t.Fatal("not pruned after the TTL")
+	}
+	for i := range lostPostsMax + 10 {
+		l.add(strconv.Itoa(i), t0.Add(lostPostTTL+time.Duration(i)*time.Millisecond))
+	}
+	if len(l.ids) > lostPostsMax || l.has("0") || !l.has(strconv.Itoa(lostPostsMax+9)) {
+		t.Fatalf("holds %d", len(l.ids))
+	}
+}
+
+// A contact's post the hub held (the agent stopped as it went out) counts
+// as failed: the hub would deliver it into a session nobody checked. An
+// operator's held post counts as delivered.
+func TestRoomPostContactHeldIsFailed(t *testing.T) {
+	f := roomBroker(t, "running")
+	f.rt.mu.Lock()
+	f.rt.sendErr = agentrt.ErrMessageHeld
+	f.rt.mu.Unlock()
+	_, out := f.postAs(t, "c@x", "room:club", "@scratch hello", "k1", false)
+	if got := f.stored(t, "room:club", out.Message.ID); got["scratch"] != msgstore.StateFailed {
+		t.Fatalf("contact: %v", got)
+	}
+	_, out = f.postAs(t, "op@x", "room:core", "@scratch hello", "k2", false)
+	if got := f.stored(t, "room:core", out.Message.ID); got["scratch"] != msgstore.StateDelivered {
+		t.Fatalf("operator: %v", got)
+	}
+}
+
+// markFails fails every Mark while fail is set.
+type markFails struct {
+	*fakeChat
+	fail *atomic.Bool
+}
+
+func (m markFails) Mark(ctx context.Context, room string, mk chatclient.Mark) error {
+	if m.fail.Load() {
+		return errors.New("down")
+	}
+	return m.fakeChat.Mark(ctx, room, mk)
+}
+
+// A state that cannot be written (the call fails, or chat is down) is
+// kept and written once a later call succeeds.
+func TestDeliveryStatesAreWrittenBackLater(t *testing.T) {
+	t.Run("the call fails", func(t *testing.T) {
+		f := chatBroker(t)
+		f.b.sweepJob.Wait()
+		var fail atomic.Bool
+		fail.Store(true)
+		f.b.chat = markFails{fakeChat: f.chat, fail: &fail}
+		room := rooms.DM("scratch", opLogin)
+		first := decodeSend(t, f.post(t, opLogin, room, "one", "k1"))
+		settle(f.b)
+		if got := f.statesOf(t, room, first.Message.ID); got["scratch"] != msgstore.StatePending || f.b.states.len() != 1 {
+			t.Fatalf("while failing: %v, kept %d", got, f.b.states.len())
+		}
+		fail.Store(false)
+		decodeSend(t, f.post(t, opLogin, room, "two", "k2"))
+		settle(f.b)
+		if got := f.statesOf(t, room, first.Message.ID); got["scratch"] != msgstore.StateDelivered || f.b.states.len() != 0 {
+			t.Fatalf("after: %v, kept %d", got, f.b.states.len())
+		}
+	})
+	t.Run("chat is down", func(t *testing.T) {
+		f := chatBroker(t)
+		f.b.sweepJob.Wait()
+		room := rooms.DM("scratch", opLogin)
+		m := f.seed(t, room, rooms.User(opLogin), time.Now(), map[string]string{f.b.fullParty(rooms.Agent("scratch")): msgstore.StatePending})
+		var up atomic.Bool
+		f.b.chatReady = up.Load
+		f.b.setState(f.id(room), m.ID, rooms.Agent("scratch"), msgstore.StateQueued)
+		f.b.setState(f.id(room), m.ID, rooms.Agent("scratch"), msgstore.StateDelivered)
+		if f.b.states.len() != 1 {
+			t.Fatalf("kept %d, want the newest only", f.b.states.len())
+		}
+		up.Store(true)
+		decodeSend(t, f.post(t, opLogin, room, "back", "k1"))
+		settle(f.b)
+		if got := f.statesOf(t, room, m.ID); got["scratch"] != msgstore.StateDelivered || f.b.states.len() != 0 {
+			t.Fatalf("after: %v, kept %d", got, f.b.states.len())
+		}
+	})
+}
+
+// An agent's post that fails for several recipients in the in-memory queue
+// gets one notice naming them all (plan 3.6).
+func TestRoomPostOneFailureNotice(t *testing.T) {
+	f := roomBroker(t, "running")
+	f.rt.mu.Lock()
+	f.rt.sendErr = errors.New("boom")
+	f.rt.mu.Unlock()
+	if _, rf := f.b.postRoom(context.Background(), rooms.Agent("assistant"), "room:core", "status for all", "", postOpts{}); rf != nil {
+		t.Fatalf("refused: %v", rf)
+	}
+	settle(f.b)
+	f.b.queueJobs.Wait()
+	var notices []string
+	f.rt.mu.Lock()
+	for _, s := range f.rt.sent {
+		if strings.Contains(s.Body, "was not delivered to") {
+			notices = append(notices, s.Body)
+		}
+	}
+	f.rt.mu.Unlock()
+	if len(notices) != 1 || !strings.Contains(notices[0], "scratch (") || !strings.Contains(notices[0], "worker (") {
+		t.Fatalf("notices %q", notices)
+	}
+}
+
+// Drops are counted always and audited at most once a room each
+// dropAuditEvery.
+func TestDropCountsAuditOncePerInterval(t *testing.T) {
+	var d dropCounts
+	t0 := time.Now()
+	for i, c := range []struct {
+		room  string
+		at    time.Duration
+		n     uint64
+		audit bool
+	}{
+		{"a", 0, 1, true}, {"a", time.Minute, 2, false}, {"b", time.Minute, 1, true},
+		{"a", dropAuditEvery + time.Second, 3, true}, {"a", dropAuditEvery + 2*time.Second, 4, false},
+	} {
+		if n, audit := d.add(c.room, t0.Add(c.at)); n != c.n || audit != c.audit {
+			t.Fatalf("%d: %d %v, want %d %v", i, n, audit, c.n, c.audit)
+		}
+	}
+}
+
+// Doctor's route: chat on or off, and the drops by room key.
+func TestChatDroppedRoute(t *testing.T) {
+	f := chatBroker(t)
+	room := rooms.DM("scratch", opLogin)
+	bad := f.seed(t, room, rooms.User(opLogin), time.Now(), nil)
+	bad.Text = "changed"
+	f.b.acceptMessage(f.id(room), bad)
+	var out ChatDroppedResponse
+	rec := callOperator(t, f.b, http.MethodGet, PathOperatorChatDropped, "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if !out.On || out.Rooms[room] != 1 {
+		t.Fatalf("%+v", out)
+	}
+	f.b.sweepJob.Wait()
+	f.b.chatReady = func() bool { return false }
+	rec = callOperator(t, f.b, http.MethodGet, PathOperatorChatDropped, "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.On {
+		t.Fatalf("chat off: %s", rec.Body)
+	}
+}
+
+// msg send rides on chat: with chat off it is refused, clearly, and
+// nothing is sent.
+func TestMsgSendWithChatOff(t *testing.T) {
+	b, rt, _ := newMsgTestBroker(t, true)
+	b.sweepJob.Wait()
+	b.chatReady = func() bool { return false }
+	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"x"}`, "manager")
+	settle(b)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "messages between agents travel through chat") || len(rt.sent) != 0 {
+		t.Fatalf("%d %q, sent %d", rec.Code, rec.Body, len(rt.sent))
 	}
 }

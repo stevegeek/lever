@@ -141,7 +141,7 @@ func (b *Broker) handleContacts(w http.ResponseWriter, r *http.Request) {
 		}
 		info := wire.ContactInfo{Login: peer.Name, Tier: b.rooms.Tier(peer.Name)}
 		if out.Note != refuseUnavailable {
-			th, err := b.contactThread(r.Context(), rooms.DM(p.Name, peer.Name), peer)
+			th, err := b.contactThread(r.Context(), rooms.DM(p.Name, peer.Name), p.Name, &peer)
 			if err != nil {
 				out.Note = refuseUnavailable
 				b.audit("contact", caller, "error", "contacts "+boundedLogin(peer.Name)+": "+err.Error())

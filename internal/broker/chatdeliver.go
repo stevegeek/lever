@@ -2,6 +2,8 @@ package broker
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/stevegeek/lever/internal/agentrt"
@@ -12,13 +14,17 @@ import (
 
 // The in-memory delivery queue: room posts for agents that run. Each
 // agent's queue holds at most webQueueCap posts, shared out so no flood
-// takes the operators' slots (plan 3.6): operators together webQueueOperators,
-// contacts together webQueueContacts and one contact webQueueOneContact,
-// agents together webQueueAgents and one agent webQueueOneAgent. A post past
-// a share fails for that recipient only.
+// takes the operators' or the manager's slots (plan 3.6): operators
+// together webQueueOperators, the manager webQueueManager, contacts
+// together webQueueContacts and one contact webQueueOneContact, the other
+// agents together webQueueAgents and one agent webQueueOneAgent. The shares
+// sum to the cap. A post past a share fails for that recipient only. The
+// manager's share mirrors the disk queue's manager pool: workers cannot
+// fill a recipient's queue against the manager.
 const (
-	webQueueCap        = 64
+	webQueueCap        = 80
 	webQueueOperators  = 32
+	webQueueManager    = 16
 	webQueueContacts   = 16
 	webQueueOneContact = 8
 	webQueueAgents     = 16
@@ -34,6 +40,49 @@ type webDelivery struct {
 	gen  string // the recipient's generation when queued (queueGeneration)
 	// senderGen is an agent sender's generation when it posted.
 	senderGen string
+	// notice gathers the post's failures for one notice to an agent
+	// sender; nil for a person's post.
+	notice *postNotice
+}
+
+// postNotice is one post's failures in the in-memory queue, told to its
+// agent sender in one queue notice naming every recipient it failed for
+// (plan 3.6), once the last of its deliveries ends. left counts the
+// deliveries still under way, and one hold postRoom keeps until it has
+// queued them all.
+type postNotice struct {
+	mu     sync.Mutex
+	left   int
+	failed []string // "slug (why)"
+	sender string   // the sender's CN
+	gen    string   // the sender's generation when it posted
+	msgID  string
+}
+
+// hold counts one more delivery under way.
+func (n *postNotice) hold() {
+	n.mu.Lock()
+	n.left++
+	n.mu.Unlock()
+}
+
+// done ends one delivery: failed with why, or delivered when why is "".
+// The last one sends the notice, when anything failed.
+func (b *Broker) noticeDone(n *postNotice, slug, why string) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	if why != "" {
+		n.failed = append(n.failed, slug+" ("+why+")")
+	}
+	n.left--
+	last := n.left == 0
+	failed := slices.Clone(n.failed)
+	n.mu.Unlock()
+	if last && len(failed) > 0 {
+		b.queueNotice(n.sender, n.gen, "Your message "+n.msgID+" was not delivered to "+strings.Join(failed, ", ")+".")
+	}
 }
 
 // webQueues delivers posts after the post has answered: one queue and at
@@ -53,9 +102,12 @@ type webQueues struct {
 	b        *Broker
 }
 
-// shareClass is the share a sender's posts count against.
-func shareClass(p roomPost) (class string, all, one int) {
+// shareClass is the share a sender's posts count against; manager is the
+// manager's slug.
+func shareClass(p roomPost, manager string) (class string, all, one int) {
 	switch {
+	case p.sender.Kind == rooms.KindAgent && p.sender.Name == manager:
+		return "manager", webQueueManager, webQueueManager
 	case p.sender.Kind == rooms.KindAgent:
 		return "agent", webQueueAgents, webQueueOneAgent
 	case p.tier == rooms.TierOperator:
@@ -74,10 +126,14 @@ func (q *webQueues) fullLocked(d webDelivery) string {
 	if len(list) >= webQueueCap {
 		return "the agent's delivery queue is full"
 	}
-	class, all, one := shareClass(d.p)
+	manager := ""
+	if q.b != nil {
+		manager = q.b.managerSlug
+	}
+	class, all, one := shareClass(d.p, manager)
 	inClass, own := 0, 0
 	for _, x := range list {
-		if c, _, _ := shareClass(x.p); c == class {
+		if c, _, _ := shareClass(x.p, manager); c == class {
 			inClass++
 		}
 		if x.p.sender == d.p.sender {
@@ -85,6 +141,8 @@ func (q *webQueues) fullLocked(d webDelivery) string {
 		}
 	}
 	switch {
+	case class == "manager" && inClass >= all:
+		return "the manager's share of the agent's delivery queue is full"
 	case inClass >= all:
 		return "the " + class + "s' share of the agent's delivery queue is full"
 	case own >= one:
@@ -142,19 +200,27 @@ func (b *Broker) drainWeb(slug string) {
 		to := rooms.Agent(slug)
 		if why := b.stillDeliverable(d); why != "" {
 			b.endState(d.p, to, msgstore.StateFailed, why)
-			b.noticeFailed(d, why)
+			b.noticeDone(d.notice, slug, why)
 			continue
 		}
 		err := b.finishSend(b.background(), d.e, agentrt.MsgOpts{To: "agent:" + slug, Interrupt: d.p.interrupt, Project: b.instanceProject})
+		if errors.Is(err, agentrt.ErrMessageHeld) && d.p.tier == rooms.TierContact {
+			// The hub would deliver it later, into a session nobody checked
+			// (contactSession): for a contact's post that is a failure.
+			b.audit("chat", d.cn, "deny", "deliver "+d.p.msg.ID+": a contact's post held by the hub counts as failed", "delivery", msgstore.StateFailed)
+			b.setState(d.p.msg.Room, d.p.msg.ID, to, msgstore.StateFailed)
+			continue
+		}
 		if err != nil && !errors.Is(err, agentrt.ErrMessageHeld) {
 			// The runtime's text can echo argv; audit redacts it.
 			b.audit("chat", d.cn, "error", "deliver "+d.p.msg.ID+": "+err.Error(), "delivery", msgstore.StateFailed)
 			b.setState(d.p.msg.Room, d.p.msg.ID, to, msgstore.StateFailed)
-			b.noticeFailed(d, "the send failed")
+			b.noticeDone(d.notice, slug, "the send failed")
 			continue
 		}
 		b.audit("chat", d.cn, "allow", "deliver "+d.p.msg.ID)
 		b.setState(d.p.msg.Room, d.p.msg.ID, to, msgstore.StateDelivered)
+		b.noticeDone(d.notice, slug, "")
 	}
 }
 
@@ -187,13 +253,4 @@ func (b *Broker) stillDeliverable(d webDelivery) string {
 		}
 	}
 	return ""
-}
-
-// noticeFailed tells an agent sender that its post did not reach one
-// recipient (the queue notice); a person sees the state on the page.
-func (b *Broker) noticeFailed(d webDelivery, why string) {
-	if d.p.sender.Kind != rooms.KindAgent {
-		return
-	}
-	b.queueNotice(b.senderCN(d.p.sender), d.senderGen, "Your message "+d.p.msg.ID+" was not delivered to "+d.slug+": "+why+".")
 }

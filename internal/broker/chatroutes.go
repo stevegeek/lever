@@ -29,7 +29,16 @@ const (
 	PathOperatorChatHistory = "/operator/chat/history" // GET ?login&room&before&limit
 	PathOperatorChatRead    = "/operator/chat/read"    // POST
 	PathOperatorChatEvents  = "/operator/chat/events"  // GET, ndjson
+	PathOperatorChatDropped = "/operator/chat/dropped" // GET, for doctor
 )
+
+// ChatDroppedResponse answers GET PathOperatorChatDropped: whether chat is
+// on now, and for each room (its local key) how many messages read from the
+// chat server failed acceptMessage since the broker started (plan 1.6).
+type ChatDroppedResponse struct {
+	On    bool              `json:"on"`
+	Rooms map[string]uint64 `json:"rooms"`
+}
 
 // The operator-socket routes of later stage 4 packages. Each answers 501
 // until its package lands (plan 9.2).
@@ -518,4 +527,25 @@ func cmpDuration(d, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+// handleOperatorChatDropped is doctor's view of the chat: on or off, and
+// the drop counts. It names rooms by their local key; it is read by the
+// operator's own CLI on the operator socket.
+func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Request) {
+	out := ChatDroppedResponse{On: b.chatOn() == nil, Rooms: map[string]uint64{}}
+	var keys []string
+	if b.rooms != nil && b.chatID != nil {
+		keys = b.rooms.AllRooms()
+	}
+	for id, n := range b.dropped.all() {
+		name := id
+		if b.chatID != nil {
+			if k, ok := b.roomKey(id, keys); ok {
+				name = k
+			}
+		}
+		out.Rooms[name] = n
+	}
+	writeJSON(w, out)
 }

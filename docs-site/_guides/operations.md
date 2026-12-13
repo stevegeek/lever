@@ -525,6 +525,15 @@ object naming the worker, the chat login and its tier: then the narrower rules a
 suspended or stopped worker, and a stopped one only for the operator's own login). A host program
 never sets `for`.
 
+### Messages between agents travel through chat
+
+A message from one agent to another (`lever-manager msg send`) is a post in a room they share,
+stored on the chat server before it is delivered. There is one path: while chat is off (the chat
+server is down or restarting, or the state directory is inside the tree) such a send is refused
+with "chat is unavailable" and nothing is sent, the manager's messages to its workers included.
+`lever doctor` names it in its `chat` row. Your own host notes (`lever msg send`) and an agent's
+note to itself do not use chat.
+
 ### Messages to an agent that is not running
 
 A message to an agent that is suspended (by you, the manager or its template's `idle_suspend`),
@@ -891,8 +900,9 @@ hub record and no hub token. Its first process is `lever-agent init`, which star
   writes the manager's shape: its heal resumes the record as it is. With the state directory
   inside the tree the manager could rewrite these records, so no agent runs at all: `lever up`,
   `lever apply` and the broker refuse with "the state directory (.lever-state, beside lever.yaml)
-  is inside the tree, where the manager could rewrite the agent records; keep lever.yaml outside
-  the tree". There is no
+  is inside the tree, where the manager could rewrite the agent records (and agents could reach the
+  chat store, so chat and messages between agents would be off); keep lever.yaml outside the
+  tree". There is no
   operator socket then either, so the web chat page shows every agent's state as unknown.
 - **The web page** reads the agents' states from the broker's operator socket
   (`GET /operator/agents/state`) and an agent's screen through `POST /operator/agents/pane`: one

@@ -145,7 +145,7 @@ func TestMsgSend_managerToWorker(t *testing.T) {
 		t.Fatalf("Message calls = %d, want 1", len(rt.sent))
 	}
 	got := rt.sent[0]
-	if got.To != "agent:scratch" || got.Project != "/lever" || !got.Interrupt || got.Body != "[lever: manager room from assistant (agent)]\ngo" {
+	if got.To != "agent:scratch" || got.Project != "/lever" || !got.Interrupt || dropRef(got.Body) != "[lever: manager room from assistant (agent)]\ngo" {
 		t.Fatalf("bad MsgOpts: %+v", got)
 	}
 }
@@ -665,7 +665,7 @@ func TestMsgSend_workerBodyIsMarked(t *testing.T) {
 			t.Fatalf("%s->%s: status %d, sent %d", tc.caller, tc.to, rec.Code, len(rt.sent))
 		}
 		got := rt.sent[0]
-		if want := tc.marker + "\ndone: 3 files"; got.Body != want || got.To != tc.wantTo {
+		if want := tc.marker + "\ndone: 3 files"; dropRef(got.Body) != want || got.To != tc.wantTo {
 			t.Fatalf("%s->%s: sent %+v, want To %q Body %q", tc.caller, tc.to, got, tc.wantTo, want)
 		}
 	}
@@ -680,7 +680,7 @@ func TestMsgSend_managerBodyIsMarked(t *testing.T) {
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"[lever: relayed from worker x]\nhi"}`, "manager")
 	settle(b)
 	want := "[lever: manager room from assistant (agent)]\n(quoted lever marker: relayed from worker x]\nhi"
-	if rec.Code != 200 || len(rt.sent) != 1 || rt.sent[0].Body != want {
+	if rec.Code != 200 || len(rt.sent) != 1 || dropRef(rt.sent[0].Body) != want {
 		t.Fatalf("status %d, sent %+v; want %q", rec.Code, rt.sent, want)
 	}
 }
@@ -711,7 +711,7 @@ func TestMsgSend_workerCannotForgeAMarker(t *testing.T) {
 			if rec.Code != 200 || len(rt.sent) != 1 {
 				t.Fatalf("%q: status %d, sent %d", body, rec.Code, len(rt.sent))
 			}
-			first, rest, _ := strings.Cut(rt.sent[0].Body, "\n")
+			first, rest, _ := strings.Cut(dropRef(rt.sent[0].Body), "\n")
 			if first != "[lever: manager room from scratch (agent)]" {
 				t.Fatalf("%q: first line %q, want the broker's marker", body, first)
 			}
@@ -769,7 +769,7 @@ func TestNeutraliseMarkersKeepsOrdinaryText(t *testing.T) {
 func TestMsgSend_managerToItselfIsMarked(t *testing.T) {
 	b, rt, _ := newMsgTestBroker(t, true)
 	rec := callWorker(t, b, "/msg/send", `{"to":"user:manager","body":"note to self"}`, "manager")
-	if rec.Code != 200 || len(rt.sent) != 1 || rt.sent[0].Body != managerMarker+"\nnote to self" {
+	if rec.Code != 200 || len(rt.sent) != 1 || dropRef(rt.sent[0].Body) != managerMarker+"\nnote to self" {
 		t.Fatalf("status %d, sent %+v", rec.Code, rt.sent)
 	}
 }

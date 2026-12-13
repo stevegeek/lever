@@ -396,6 +396,12 @@ func (b *Broker) msgSendRoom(w http.ResponseWriter, r *http.Request, caller stri
 	}
 	to := rooms.Agent(slug)
 	res, rf := b.postRoom(r.Context(), self, tgt.room, req.Body, "", postOpts{to: &to, wake: req.Wake, interrupt: req.Interrupt})
+	if rf == refusedOff {
+		// Every message between agents is a post on the chat server: with
+		// chat off, nothing is sent (plan 1.6, chat fails closed).
+		rf = refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+			"chat is unavailable, and messages between agents travel through chat: nothing was sent; try again later, or tell the operator (`lever doctor` names why)")
+	}
 	if rf != nil {
 		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+rf.word)
 		refuse(w, rf.word, rf.note, rf.status)

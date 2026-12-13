@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,8 +145,10 @@ func (t budgetTake) take(now time.Time) {
 
 // postBudget checks a post against every budget it counts for and returns
 // the counts to take once it is stored, or the refusal. a is the post's
-// addressing; size its text's size.
-func (b *Broker) postBudget(ctx context.Context, sender rooms.Party, tier, room string, a rooms.Addressing, contacts bool, size int, now time.Time) ([]budgetTake, *refusal) {
+// addressing; size its text's size. A contact's post counts once for each
+// agent it is addressed to for delivery, skipped ones included: the skip is
+// decided later, and the stricter count is the simpler one.
+func (b *Broker) postBudget(sender rooms.Party, tier, room string, a rooms.Addressing, contacts bool, size int, now time.Time) ([]budgetTake, *refusal) {
 	var takes []budgetTake
 	if sender.Kind == rooms.KindUser {
 		t := budgetTake{h: &b.webPosts, key: sender.String(), uses: 1, n: size,
@@ -178,33 +181,40 @@ func (b *Broker) postBudget(ctx context.Context, sender rooms.Party, tier, room 
 			return nil, refuseChat(http.StatusTooManyRequests, ReasonChatRate, "too many messages, or too much text, this hour; send less, or wait")
 		}
 	}
-	// In a room of two with a contact, stage 1's answer and start rules
-	// (remote.agent_messages) apply as before.
-	if _, login, ok := rooms.ParseDM(room); ok && b.rooms.Tier(login) == rooms.TierContact {
-		th, err := b.contactThread(ctx, room, rooms.User(login))
-		if err != nil {
-			return nil, refusedNoStore
-		}
-		if word, next := b.contactAllowed(slug, th, now); word != "" {
-			r := refuseChat(http.StatusTooManyRequests, word, contactLimitNote(b, th, next, now))
-			r.next = next
-			return nil, r
-		}
-	}
 	return takes, nil
 }
 
-// contactThread is an agent's dm room with a contact as the rules see it:
-// the contact's last post, and the times of the others' posts since (all of
-// them when the contact never wrote), from the newest page of verified
-// messages only. The server's counts decide nothing.
+// contactRule applies stage 1's answer and start rules
+// (remote.agent_messages) to an agent's post in a room that holds a
+// contact, counted for that room (plan 3.6): nil when it may post.
+func (b *Broker) contactRule(ctx context.Context, slug, room string) *refusal {
+	th, err := b.contactThread(ctx, room, slug, nil)
+	if err != nil {
+		return refusedNoStore
+	}
+	now := b.now()
+	if word, next := b.contactAllowed(slug, th, now); word != "" {
+		r := refuseChat(http.StatusTooManyRequests, word, contactLimitNote(b, th, next, now))
+		r.next = next
+		return r
+	}
+	return nil
+}
+
+// contactThread is a room that holds a contact as the rules see it for one
+// agent: the last post of any contact (of peer, when peer is set), and the
+// times of the agent's own posts since (all of them when no such post
+// exists), from the room's newest page of verified messages only, read as
+// the agent. A contact's post is a person's post signed with the contact
+// tier. The server's counts decide nothing.
 type contactThread struct {
 	lastOwn *time.Time
 	since   []time.Time
 }
 
-func (b *Broker) contactThread(ctx context.Context, room string, contact rooms.Party) (contactThread, error) {
-	msgs, _, err := b.readRoom(ctx, contact, room, 0, 0)
+func (b *Broker) contactThread(ctx context.Context, room, slug string, peer *rooms.Party) (contactThread, error) {
+	agent := rooms.Agent(slug)
+	msgs, _, err := b.readRoom(ctx, agent, room, 0, 0)
 	if err != nil {
 		return contactThread{}, err
 	}
@@ -213,12 +223,14 @@ func (b *Broker) contactThread(ctx context.Context, room string, contact rooms.P
 		if m.Imported || m.Kind != msgstore.KindMsg {
 			continue
 		}
-		if m.From == contact.String() {
+		switch {
+		case peer != nil && m.From == peer.String(),
+			peer == nil && m.Tier == rooms.TierContact && strings.HasPrefix(m.From, string(rooms.KindUser)+":"):
 			t := m.Time
 			th.lastOwn, th.since = &t, nil
-			continue
+		case m.From == agent.String():
+			th.since = append(th.since, m.Time)
 		}
-		th.since = append(th.since, m.Time)
 	}
 	return th, nil
 }

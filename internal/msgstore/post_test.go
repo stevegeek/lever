@@ -362,7 +362,7 @@ func TestQueuedNeverPending(t *testing.T) {
 // after them is whole.
 func TestPageSkipsUnnumbered(t *testing.T) {
 	s := open(t)
-	if err := s.Import(pRoom, []Message{{From: pOp, Text: "old", Time: t0}}); err != nil {
+	if err := s.Import(pRoom, []Message{{ID: msgID(900), From: pOp, Text: "old", Time: t0}}); err != nil {
 		t.Fatal(err)
 	}
 	post(t, s, posted(1, "one"))

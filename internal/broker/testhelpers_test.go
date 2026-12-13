@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -369,8 +370,25 @@ func newMsgTestBroker(t *testing.T, paired bool) (*Broker, *fakeMsgRuntime, *byt
 	t.Helper()
 	var buf bytes.Buffer
 	rt := &fakeMsgRuntime{WorkerRuntime: runningFleet()}
-	b := New(testConfig(t, withAudit(&buf), withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withPair(paired)))
+	// A room post is never sent unrecorded (msg send is one), so the
+	// fixture has a ledger.
+	b := New(testConfig(t, withAudit(&buf), withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withPair(paired), func(c *Config) {
+		c.Chat.SentLedgerDir = filepath.Join(t.TempDir(), "sent-ledger")
+	}))
 	return b, rt, &buf
+}
+
+// dropRef is body without the ref on its first line: what a test compares
+// when the ref is fresh each time.
+func dropRef(body string) string {
+	first, rest, ok := strings.Cut(body, "\n")
+	if i := strings.Index(first, " ref="); i >= 0 {
+		first = first[:i]
+	}
+	if !ok {
+		return first
+	}
+	return first + "\n" + rest
 }
 
 // directiveTestBroker builds a Broker wired for the directive admin channel:

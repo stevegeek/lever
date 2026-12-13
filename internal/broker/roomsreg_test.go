@@ -119,6 +119,7 @@ func TestMsgRoutesFollowRooms(t *testing.T) {
 	e := roomsFixture(t)
 	rt := &fakeMsgRuntime{WorkerRuntime: e.rt}
 	e.b.runtime = rt
+	e.b.sent = &sentRecord{dir: filepath.Join(t.TempDir(), "sent-ledger")} // a room post is never sent unrecorded
 	for _, n := range []string{"appname", "worker", "s-mine", "s-mine2", "s-theirs", "s-sealed"} {
 		e.setAgentPhase(n, "running")
 	}

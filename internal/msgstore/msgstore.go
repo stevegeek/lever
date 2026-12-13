@@ -182,7 +182,6 @@ const MaxParties = 64
 const maxSig = 128
 
 var (
-	idRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	keyRE  = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	tierRE = regexp.MustCompile(`^[a-z]{1,32}$`)
 )
@@ -207,24 +206,14 @@ func validName(s string) bool {
 	return !unicode.IsSpace(first) && !unicode.IsSpace(last)
 }
 
-// ValidID reports whether id has the shape of a message id: 32 hex digits
-// (the shape of a sent-ledger ref, so a stage 1 web post's ref can be its
-// id), or a message id of package ids ("<instance>.<32 hex>"). The store
-// does not check whose id it is; the chat server does.
-func ValidID(id string) bool { return idRE.MatchString(id) || ids.ValidMessage(id) }
+// ValidID reports whether id has the shape of a message id of package ids
+// ("<instance>.<32 hex>"). The store does not check whose id it is; the
+// chat server does.
+func ValidID(id string) bool { return ids.ValidMessage(id) }
 
 // ValidKey reports whether key can be an idempotency key: 1 to 64 of
 // [A-Za-z0-9-].
 func ValidKey(key string) bool { return keyRE.MatchString(key) }
-
-// NewID is a fresh random message id: 16 bytes from crypto/rand, in hex.
-func NewID() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("%s: id: %w", label, err)
-	}
-	return hex.EncodeToString(b[:]), nil
-}
 
 // CheckText refuses text the store will not record: empty or white space
 // only, more than max characters (or max itself out of 1..MaxText), invalid
@@ -622,11 +611,11 @@ func checkRoomFile(d, room string) error {
 // to a private temporary file first and is linked into place, so a crash
 // never leaves a half-written p.
 func writeOnce(p string, data []byte) error {
-	id, err := NewID()
-	if err != nil {
-		return err
+	var rnd [16]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
 	}
-	tmp := p + ".tmp-" + id
+	tmp := p + ".tmp-" + hex.EncodeToString(rnd[:])
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|hostledger.ONoFollow, 0o600)
 	if err != nil {
 		return fmt.Errorf("%s: %w", label, err)
@@ -1008,7 +997,7 @@ func (s *Store) Summary(room, reader string) (Summary, error) {
 // Import writes msgs to the room's imported.jsonl, once. They are stored
 // with Imported set, no key and no delivery state, in time order (stable,
 // so equal times keep the order given). Every message must be valid and
-// have a time; an empty ID gets a fresh one. If the rows exceed the room's
+// have a time and a message id. If the rows exceed the room's
 // budget the oldest are dropped, as rotation would drop them. An empty
 // import still marks the room done. A second import is ErrImported.
 func (s *Store) Import(room string, msgs []Message) error {
@@ -1032,13 +1021,7 @@ func (s *Store) Import(room string, msgs []Message) error {
 		case m.Time.IsZero():
 			return fmt.Errorf("%w: an imported row needs its time", ErrInvalid)
 		}
-		if m.ID == "" {
-			id, err := NewID()
-			if err != nil {
-				return err
-			}
-			m.ID = id
-		} else if !ValidID(m.ID) {
+		if !ValidID(m.ID) {
 			return fmt.Errorf("%w: id", ErrInvalid)
 		}
 		if seen[m.ID] {

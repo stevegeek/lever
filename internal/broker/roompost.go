@@ -221,6 +221,7 @@ type roomPost struct {
 	mentioned []rooms.Party
 	wake      bool
 	interrupt bool
+	notice    *postNotice // an agent sender's one failure notice; nil for a person
 }
 
 // lockFor is the mutex of one key in chatLocks.
@@ -282,6 +283,28 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 	}
 	contacts := b.rooms.HoldsContact(room)
+	if opt.to != nil && contacts {
+		// msg send never posts into a room that holds a contact: Between
+		// chose a room without one, and a contact may have been added since.
+		return postResult{}, refuseChat(http.StatusForbidden, ReasonChatNotAllowed, errContactOnlyRoom.Error())
+	}
+	size := jsonSize(text)
+	// The reads come before the locks, so a slow chat server or runtime
+	// holds up no room and no other post of the sender: the budgets first
+	// (cheap, and a sender past them causes no read), then the contact
+	// rules from the room's newest page, then the recipients' phases. The
+	// budgets are checked again and taken under the locks; the contact
+	// rules are not, and two posts racing past them are still bounded by
+	// the budget of posts in rooms that hold a contact.
+	if _, r := b.postBudget(sender, tier, room, a, contacts, size, b.now()); r != nil {
+		return postResult{}, r
+	}
+	if sender.Kind == rooms.KindAgent && contacts {
+		if r := b.contactRule(ctx, sender.Name, room); r != nil {
+			return postResult{}, r
+		}
+	}
+	phases := b.phases(a.Deliver)
 	// One room's posts are stored and queued in order, and one sender's
 	// budgets are checked and taken together.
 	rl := b.lockFor("room\x00" + room)
@@ -291,7 +314,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	sl.Lock()
 	defer sl.Unlock()
 	now := b.now()
-	takes, r := b.postBudget(ctx, sender, tier, room, a, contacts, jsonSize(text), now)
+	takes, r := b.postBudget(sender, tier, room, a, contacts, size, now)
 	if r != nil {
 		return postResult{}, r
 	}
@@ -323,7 +346,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 		// The server may have stored it anyway; a replay of its key then
 		// answers it failed (replay), never on its way.
-		b.lostPosts.Store(m.ID, struct{}{})
+		b.lostPosts.add(m.ID, now)
 		b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: "+err.Error())
 		return postResult{}, refusedNoStore
 	}
@@ -331,6 +354,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	for _, t := range takes {
 		t.take(now)
 	}
+	b.flushStatesLater() // chat answers again: write what it missed
 	local := m
 	local.From, local.To, local.States = sender.String(), nil, map[string]string{}
 	for _, q := range a.To {
@@ -350,9 +374,13 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			p.post.To = append(p.post.To, h)
 		}
 	}
+	if sender.Kind == rooms.KindAgent {
+		scn := b.senderCN(sender)
+		p.notice = &postNotice{left: 1, sender: scn, gen: b.senderGeneration(scn), msgID: m.ID}
+		defer b.noticeDone(p.notice, "", "") // postRoom's hold, released once every delivery is queued
+	}
 	b.audit("chat", sender.String(), "allow", "post in "+roomKind(room)+" room", "id", m.ID, "tier", tier,
 		"chars", utf8.RuneCountInString(text), "to", len(a.To), "deliver", len(a.Deliver))
-	phases := b.phases(ctx, a.Deliver)
 	for _, to := range a.Deliver {
 		state, qa := b.deliverRoom(p, to, phases[to.Name])
 		res.States[to.Name] = state
@@ -372,6 +400,12 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 // only its room. The same text is a replay and delivers nothing; another
 // text is key-reused.
 func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postResult, *refusal) {
+	if sent.Key == "" {
+		// Only a person's post has a key: a key-reused answer to an agent's
+		// post is a server that lies.
+		b.audit("chat", sender.String(), "error", "post: the server answered key-reused to a post with no key")
+		return postResult{}, refusedNoStore
+	}
 	prev, ok := b.acceptMessage(sent.Room, held)
 	if !ok || prev.From != sender.String() || prev.Kind != msgstore.KindMsg || prev.Key != sent.Key {
 		b.audit("chat", sender.String(), "error", "post: the server answered a reused key with a message that is not the sender's")
@@ -380,7 +414,7 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 	if prev.Text != sent.Text {
 		return postResult{}, refusedReused
 	}
-	_, lost := b.lostPosts.Load(prev.ID)
+	lost := b.lostPosts.has(prev.ID)
 	states := map[string]string{}
 	for p, st := range prev.States {
 		q, ok := parseLocal(p)
@@ -469,15 +503,18 @@ func (b *Broker) senderCN(p rooms.Party) string {
 	return p.String()
 }
 
-// phases reads, once, the phase of each agent of to. A failed read leaves
-// every phase unknown (""), and such a recipient is treated as running: the
-// send then fails or succeeds on its own.
-func (b *Broker) phases(ctx context.Context, to []rooms.Party) map[string]string {
+// phases reads, once, the phase of each agent of to. It runs on the
+// broker's own context with the phase timeout, never the request's: a
+// caller that drops its request must not change where a stored post goes.
+// A failed read leaves every phase phaseUnknown: deliverRoom then treats
+// the recipient as running (the send fails or succeeds on its own), except
+// for a contact's post, which is skipped.
+func (b *Broker) phases(to []rooms.Party) map[string]string {
 	out := map[string]string{}
 	if len(to) == 0 || b.runtime == nil {
 		return out
 	}
-	pctx, cancel := context.WithTimeout(ctx, cmp.Or(b.msgPhaseTimeout, msgPhaseTimeoutDefault))
+	pctx, cancel := context.WithTimeout(b.background(), cmp.Or(b.msgPhaseTimeout, msgPhaseTimeoutDefault))
 	defer cancel()
 	agents, err := b.runtime.List(pctx, b.instanceProject)
 	if err != nil {
@@ -517,8 +554,13 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 	running := phase == agentrt.PhaseRunning || phase == phaseUnknown
 	if p.tier == rooms.TierContact {
 		// Stage 1's rule in every room: a contact's post reaches only a
-		// running agent whose session is fresh; it is never queued.
-		if !running {
+		// running agent whose session is fresh; it is never queued. A phase
+		// that could not be read is not running.
+		switch phase {
+		case agentrt.PhaseRunning:
+		case phaseUnknown:
+			return b.endState(p, to, msgstore.StateSkipped, "its phase could not be read"), queueAnswer{}
+		default:
 			return b.endState(p, to, msgstore.StateSkipped, "not running"), queueAnswer{}
 		}
 		if b.contactSession == nil {
@@ -533,19 +575,18 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 		post := p.post
 		compose := func(ref string) string { return markedBody(p.marker, ref, p.msg.Text) }
 		e, err := b.beginSend(cn, slug, kind, &post, compose)
-		if errors.Is(err, errSentOff) {
-			// No ledger (tests only: chat needs the state directory outside
-			// the tree): the post goes out unrecorded and cannot verify.
-			e, err = sentledger.Sent{Recipient: cn, Slug: slug, Kind: kind, Body: compose("")}, nil
-		}
 		if err != nil {
+			// errSentOff included: a post that cannot be recorded is not
+			// sent (fail closed), since it could never verify.
 			return b.endState(p, to, msgstore.StateFailed, "the delivery cannot be recorded"), queueAnswer{err: errNotRecorded}
 		}
-		d := webDelivery{p: p, e: e, slug: slug, cn: cn, gen: b.queueGeneration(cn, slug)}
-		if p.sender.Kind == rooms.KindAgent {
-			d.senderGen = b.senderGeneration(b.senderCN(p.sender))
+		d := webDelivery{p: p, e: e, slug: slug, cn: cn, gen: b.queueGeneration(cn, slug), notice: p.notice}
+		if p.notice != nil {
+			d.senderGen = p.notice.gen
+			p.notice.hold()
 		}
 		if why := b.webQueue.add(d); why != "" {
+			b.noticeDone(p.notice, slug, "") // in the answer, not the notice
 			return b.endState(p, to, msgstore.StateFailed, why), queueAnswer{}
 		}
 		return msgstore.StatePending, queueAnswer{}
@@ -595,19 +636,186 @@ func (b *Broker) setStateLater(roomID, msgID string, to rooms.Party, state strin
 
 // setState writes one recipient's delivery state back to the chat server.
 // The server's states are its own records: nothing in the broker reads them
-// to decide anything, so a failure is audited only.
+// to decide anything. A state that cannot be written now (chat is down, or
+// the call fails) is kept in a bounded retry list and written once a later
+// call succeeds (flushStates).
 func (b *Broker) setState(roomID, msgID string, to rooms.Party, state string) {
+	w := stateWrite{room: roomID, id: msgID, to: to, state: state}
+	s := b.states.stripe(w.key())
+	s.Lock()
+	defer s.Unlock()
 	if b.chatOn() != nil {
+		b.states.put(b, w)
 		return
 	}
+	if err := b.markState(w); err != nil {
+		b.audit("chat", "lever", "error", "deliver "+msgID+": recording "+state+": "+err.Error()+" (kept to retry)")
+		b.states.put(b, w)
+		return
+	}
+	b.states.drop(w)
+	b.flushStatesLater()
+}
+
+func (b *Broker) markState(w stateWrite) error {
 	ctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	defer cancel()
-	err := b.chat.Mark(ctx, roomID, chatclient.Mark{Kind: chatserver.MarkDelivery, ID: msgID, Party: b.fullParty(to), State: state})
-	if err != nil {
-		b.audit("chat", "lever", "error", "deliver "+msgID+": recording "+state+": "+err.Error())
+	err := b.chat.Mark(ctx, w.room, chatclient.Mark{Kind: chatserver.MarkDelivery, ID: w.id, Party: b.fullParty(w.to), State: w.state})
+	if err == nil {
+		b.publishChat(ChatEvent{Kind: "delivery", Room: w.room, ID: w.id})
+	}
+	return err
+}
+
+// stateWrite is one recipient's delivery state to write.
+type stateWrite struct {
+	room, id string
+	to       rooms.Party
+	state    string
+}
+
+func (w stateWrite) key() string { return w.id + "\x00" + w.to.String() }
+
+// stateRetry is the delivery states that could not be written, newest per
+// message and recipient, oldest first, at most stateRetryMax. A stripe lock
+// keeps one recipient's writes of one message in order, so a retried
+// state never overwrites a newer one.
+type stateRetry struct {
+	mu       sync.Mutex
+	kept     map[string]stateWrite
+	order    []string // keys, oldest first; may hold keys no longer kept
+	flushing bool
+	stripes  [32]sync.Mutex
+}
+
+// stateRetryMax bounds the kept states; past it the oldest is dropped.
+const stateRetryMax = 1024
+
+func (r *stateRetry) stripe(key string) *sync.Mutex {
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h = (h ^ uint32(key[i])) * 16777619
+	}
+	return &r.stripes[h%uint32(len(r.stripes))]
+}
+
+// put keeps w, in place of any older state of its message and recipient.
+func (r *stateRetry) put(b *Broker, w stateWrite) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.kept == nil {
+		r.kept = map[string]stateWrite{}
+	}
+	k := w.key()
+	if _, ok := r.kept[k]; !ok {
+		r.order = append(r.order, k)
+	}
+	r.kept[k] = w
+	for len(r.kept) > stateRetryMax && len(r.order) > 0 {
+		old := r.order[0]
+		r.order = r.order[1:]
+		if x, ok := r.kept[old]; ok {
+			delete(r.kept, old)
+			b.audit("chat", "lever", "error", "deliver "+x.id+": recording "+x.state+": dropped, too many states wait to be written")
+		}
+	}
+	if len(r.order) > 2*stateRetryMax {
+		// Keys drop forgot are stale in order: keep each kept key once.
+		seen := map[string]bool{}
+		out := r.order[:0]
+		for _, k := range r.order {
+			if _, ok := r.kept[k]; ok && !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+		r.order = out
+	}
+}
+
+// drop forgets any kept state of w's message and recipient: a newer one was
+// written.
+func (r *stateRetry) drop(w stateWrite) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.kept, w.key())
+}
+
+// next is the oldest kept state, or false.
+func (r *stateRetry) next() (stateWrite, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for len(r.order) > 0 {
+		k := r.order[0]
+		r.order = r.order[1:]
+		if w, ok := r.kept[k]; ok {
+			return w, true
+		}
+	}
+	return stateWrite{}, false
+}
+
+// len is how many states are kept.
+func (r *stateRetry) len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.kept)
+}
+
+// flushStatesLater writes the kept states in the background, one flusher
+// at a time; settle waits for it.
+func (b *Broker) flushStatesLater() {
+	r := &b.states
+	r.mu.Lock()
+	if r.flushing || len(r.kept) == 0 {
+		r.mu.Unlock()
 		return
 	}
-	b.publishChat(ChatEvent{Kind: "delivery", Room: roomID, ID: msgID})
+	r.flushing = true
+	r.mu.Unlock()
+	b.webQueue.jobs.Add(1)
+	go func() {
+		defer b.webQueue.jobs.Done()
+		b.flushStates()
+		r.mu.Lock()
+		r.flushing = false
+		r.mu.Unlock()
+	}()
+}
+
+// flushStates writes the kept states, oldest first, and stops at the first
+// failure (chat is still down): that state stays kept.
+func (b *Broker) flushStates() {
+	r := &b.states
+	for b.chatOn() == nil {
+		w, ok := r.next()
+		if !ok {
+			return
+		}
+		s := r.stripe(w.key())
+		s.Lock()
+		r.mu.Lock()
+		cur, ok := r.kept[w.key()]
+		r.mu.Unlock()
+		if !ok {
+			s.Unlock() // written meanwhile
+			continue
+		}
+		// Under the stripe no other write of this state runs: cur is the
+		// newest kept, perhaps newer than w.
+		w = cur
+		if err := b.markState(w); err != nil {
+			r.mu.Lock()
+			r.order = append([]string{w.key()}, r.order...)
+			r.mu.Unlock()
+			s.Unlock()
+			return
+		}
+		r.mu.Lock()
+		delete(r.kept, w.key())
+		r.mu.Unlock()
+		s.Unlock()
+	}
 }
 
 // chatCallTimeout bounds one call to the chat server from background work.
@@ -641,8 +849,9 @@ func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 var errNotAllowed = errors.New("no such room, or not allowed in it")
 
 // readRoom is a page of room as reader may read it: May(reader, Read,
-// room), then the server's page, then acceptMessage on every message and
-// the join bound. It never delivers anything, whatever the server returns.
+// room), then the server's page, then acceptMessage on every message, the
+// join bound, and each id once. It never delivers anything, whatever the
+// server returns.
 func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) ([]msgstore.Message, bool, error) {
 	if err := b.chatOn(); err != nil {
 		return nil, false, err
@@ -659,12 +868,19 @@ func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, 
 	if b.joins != nil {
 		joined, bound = b.joins.joined(room, reader)
 	}
+	// A server may repeat a message: each id is shown once, the first time
+	// it passes.
 	out := make([]msgstore.Message, 0, len(msgs))
+	seen := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
+		if seen[m.ID] {
+			continue
+		}
 		am, ok := b.acceptMessage(id, m)
 		if !ok || bound && am.Time.Before(joined) {
 			continue
 		}
+		seen[m.ID] = true
 		out = append(out, am)
 	}
 	return out, more, nil
@@ -702,6 +918,53 @@ func (b *Broker) sweepOldPending(started time.Time) {
 		case <-t.C:
 		}
 	}
+}
+
+// errBadPaging: the chat server said a room has older messages but did not
+// page back to them.
+var errBadPaging = errors.New("the chat server did not page back")
+
+// lostSet is the ids of posts whose store failed, each kept lostPostTTL
+// and at most lostPostsMax of them: a retry of the same key comes soon.
+type lostSet struct {
+	mu  sync.Mutex
+	ids map[string]time.Time
+}
+
+const (
+	lostPostTTL  = 24 * time.Hour
+	lostPostsMax = 4096
+)
+
+func (l *lostSet) add(id string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ids == nil {
+		l.ids = map[string]time.Time{}
+	}
+	for k, t := range l.ids {
+		if now.Sub(t) >= lostPostTTL || now.Before(t) {
+			delete(l.ids, k)
+		}
+	}
+	for len(l.ids) >= lostPostsMax {
+		var oldest string
+		var at time.Time
+		for k, t := range l.ids {
+			if oldest == "" || t.Before(at) {
+				oldest, at = k, t
+			}
+		}
+		delete(l.ids, oldest)
+	}
+	l.ids[id] = now
+}
+
+func (l *lostSet) has(id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.ids[id]
+	return ok
 }
 
 // sweepRetry is how long the pending sweep waits before it looks again.
@@ -753,10 +1016,13 @@ func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
 				n++
 			}
 		}
-		// A server that does not page back (the same or a later number)
-		// would loop: stop.
-		if !more || len(msgs) == 0 || before != 0 && msgs[0].Seq >= before {
+		if !more || len(msgs) == 0 {
 			return n, nil
+		}
+		// A server that says there is more but does not page back (a
+		// number 0, the same or a later one) would loop: a breach, stop.
+		if msgs[0].Seq == 0 || before != 0 && msgs[0].Seq >= before {
+			return n, errBadPaging
 		}
 		before = msgs[0].Seq
 	}

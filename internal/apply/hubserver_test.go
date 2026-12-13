@@ -150,6 +150,9 @@ func TestHubRestartReason(t *testing.T) {
 		{"web assets dir added", scion.RunningHub{Running: true, Env: env, Argv: base}, wantAssets, true},
 		{"web assets dir removed", scion.RunningHub{Running: true, Env: env, Argv: argv("--web-assets-dir=/x")}, want, true},
 		{"web assets dir equal", scion.RunningHub{Running: true, Env: env, Argv: argv("--web-assets-dir=/x")}, wantAssets, false},
+		{"host loopback", scion.RunningHub{Running: true, Env: env, Argv: argv("--host=127.0.0.1")}, want, false},
+		{"host all addresses", scion.RunningHub{Running: true, Env: env, Argv: argv("--host=0.0.0.0")}, want, true},
+		{"host guest address", scion.RunningHub{Running: true, Env: env, Argv: argv("--host", "192.168.5.15")}, want, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := HubRestartReason(tc.live, tc.want)

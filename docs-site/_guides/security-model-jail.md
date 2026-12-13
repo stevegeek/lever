@@ -117,8 +117,10 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   resolver, and scoped to those exact `proto:port` pairs. Never emitted in the closed posture. See
   [backends](/reference/backends/#lima--the-non-orbstack-path).
 - **`egress: closed`:** additionally a **catch-all DROP** for both families at the end of the chain,
-  with loopback (`-o lo`) ACCEPTed *first* so the in-machine scion hub (127.0.0.1:8080) and host-alias
-  tools keep working. The jail can then reach **only** the already-ACCEPTed broker port; arbitrary
+  with loopback destinations (`127.0.0.0/8`, `::1`) ACCEPTed *first* so the in-machine scion hub
+  (127.0.0.1:8080) and host-alias tools keep working. Only loopback destinations: the guest's own
+  address also leaves over `lo` (pasta's `--map-guest-addr` turns an agent's dial of `169.254.1.2`
+  into one), and it falls to the private-range DROP as in the open posture. The jail can then reach **only** the already-ACCEPTed broker port; arbitrary
   public-internet egress is closed. **`closed` is valid only for a uniformly api-key instance** (a
   subscription agent needs direct internet to reach Anthropic), enforced at config load.
 - **Reachability under closed egress.** With the catch-all DROP, DNS/53 is dropped too, so an agent

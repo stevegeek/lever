@@ -149,8 +149,8 @@ func hubBrokerOnline(ctx context.Context, d Deps, s wait.Spec) error {
 
 // HubRestartReason says why a running hub does not match the start opts, or ""
 // when it does (or none runs). It compares the env lever pins, dev auth (a hub
-// an operator started by hand gets scion's dev-auth default) and the web
-// assets argv that toggling remote access changes. scion re-execs its daemon
+// an operator started by hand gets scion's dev-auth default), a non-loopback
+// --host and the web assets argv that toggling remote access changes. scion re-execs its daemon
 // with a normalised argv, so the argv is compared flag by flag, not as a whole.
 func HubRestartReason(live scion.RunningHub, want scion.ServerOpts) string {
 	if !live.Running {
@@ -168,6 +168,11 @@ func HubRestartReason(live scion.RunningHub, want scion.ServerOpts) string {
 	}
 	if flagValue(live.Argv, "--dev-auth") != "false" {
 		return "it was started without --dev-auth=false"
+	}
+	// No --host is scion's workstation default, 127.0.0.1; any other
+	// value is a hub listening beyond guest loopback.
+	if got := flagValue(live.Argv, "--host"); got != "" && got != scion.HubBindHost {
+		return fmt.Sprintf("it binds %q, lever wants %s", got, scion.HubBindHost)
 	}
 	if got := flagValue(live.Argv, "--web-assets-dir"); got != want.WebAssetsDir {
 		return fmt.Sprintf("its web assets argv is %q, lever wants %q", got, want.WebAssetsDir)

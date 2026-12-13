@@ -369,6 +369,12 @@ func (c *Client) runServerStart(ctx context.Context, extra map[string]string, se
 	return strings.TrimSpace(out), nil
 }
 
+// HubBindHost is the address the hub's API and web port bind to: guest
+// loopback only. The egress chain's closed-posture loopback ACCEPT and the
+// pasta drop-in (no address in an agent netns maps to guest loopback) both
+// rely on the hub not listening on the guest's own non-loopback address.
+const HubBindHost = "127.0.0.1"
+
 // ServerStart starts the workstation daemon (Hub API + broker); it daemonises
 // and returns once waitHubReady sees the hub answer.
 //
@@ -395,6 +401,14 @@ func (c *Client) ServerStart(ctx context.Context, o ServerOpts) error {
 			args = append(args, "--web-assets-dir="+o.WebAssetsDir)
 		}
 	}
+	// Bind the Hub API and web port to loopback explicitly. scion's
+	// workstation mode already defaults the hub to 127.0.0.1 when --host is
+	// unset; naming it keeps that from resting on a default. The runtime
+	// broker's bind is separate (brokerHostExplicit in scion's
+	// server_foreground.go): 127.0.0.1 unless scion's settings name another
+	// host, and --host does not change it. Equals form, as the daemon
+	// re-exec forwards it, so HubRestartReason reads one spelling.
+	args = append(args, "--host="+HubBindHost)
 	err := c.startHubOnce(ctx, o, args)
 	var first *HubExitedError
 	if !errors.As(err, &first) {

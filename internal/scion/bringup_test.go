@@ -107,7 +107,7 @@ func TestServerStartArgvWithPort(t *testing.T) {
 		t.Fatal("expected at least one call")
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	if got != "server start --web-port 41000 --dev-auth=false" {
+	if got != "server start --web-port 41000 --dev-auth=false --host=127.0.0.1" {
 		t.Errorf("args = %q", got)
 	}
 }
@@ -121,7 +121,7 @@ func TestServerStartArgvWithoutPort(t *testing.T) {
 		t.Fatal("expected at least one call")
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	if got != "server start --dev-auth=true" {
+	if got != "server start --dev-auth=true --host=127.0.0.1" {
 		t.Errorf("args = %q", got)
 	}
 }
@@ -138,7 +138,7 @@ func TestServerStartEmitsEnableWebOnly(t *testing.T) {
 		t.Fatal("expected at least one call")
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	want := "server start --web-port 8080 --dev-auth=false --enable-web"
+	want := "server start --web-port 8080 --dev-auth=false --enable-web --host=127.0.0.1"
 	if got != want {
 		t.Errorf("args = %q, want %q", got, want)
 	}
@@ -153,7 +153,7 @@ func TestServerStartEmitsWebAssetsDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(serverStartCall(t, f).Args, " ")
-	want := "server start --web-port 8080 --dev-auth=false --enable-web --web-assets-dir=/usr/local/share/scion/web"
+	want := "server start --web-port 8080 --dev-auth=false --enable-web --web-assets-dir=/usr/local/share/scion/web --host=127.0.0.1"
 	if got != want {
 		t.Errorf("args = %q, want %q", got, want)
 	}

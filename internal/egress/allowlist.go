@@ -52,11 +52,21 @@ func metadataReject() []string {
 // rejectReplyAccept lets the REJECT's ICMP answer reach the dialling socket.
 // The kernel sends it from and to the guest's own address through lo and
 // OUTPUT; on Lima that address is in 192.168/16, whose DROP would swallow it
-// and hang the dial. (The closed posture's lo ACCEPT already covers it.)
+// and hang the dial. (The closed posture's loopback ACCEPT does not cover it:
+// that ACCEPT admits only 127.0.0.0/8 and ::1 destinations.)
 // Only host-prohibited, only on lo (never leaving the guest), and only
 // RELATED to a connection conntrack saw.
 func rejectReplyAccept() []string {
 	return []string{"-o", "lo", "-p", "icmp", "--icmp-type", "host-prohibited", "-m", "conntrack", "--ctstate", "RELATED", "-j", "ACCEPT"}
+}
+
+// loopbackAccept is the closed posture's ACCEPT for loopback destinations
+// only (see BuildRulesDNS, rule 0).
+func loopbackAccept(f Family) []string {
+	if f == IPv6 {
+		return []string{"-d", "::1/128", "-o", "lo", "-j", "ACCEPT"}
+	}
+	return []string{"-d", "127.0.0.0/8", "-o", "lo", "-j", "ACCEPT"}
 }
 
 // BuildRules returns ordered OUTPUT rules. aliasV4/aliasV6 are the resolved
@@ -154,13 +164,19 @@ func BuildRulesDNS(aliasV4, aliasV6 string, allowedPorts []int, closedInternet b
 	sort.Ints(ports)
 	var rules []Rule
 
-	// 0) Closed posture: ACCEPT loopback first, or the catch-all DROP also
-	// breaks in-machine localhost services (the scion hub on 127.0.0.1:8080,
-	// host-loopback tools). The open posture's default ACCEPT covers it.
+	// 0) Closed posture: ACCEPT loopback destinations first, or the
+	// catch-all DROP also breaks in-machine localhost services (the scion
+	// hub on 127.0.0.1:8080, host-loopback tools). The open posture's
+	// default ACCEPT covers it. Only 127.0.0.0/8 and ::1, never all of
+	// -o lo: the guest's own non-loopback address also routes through lo,
+	// and pasta's --map-guest-addr (169.254.1.2 under podman 5) turns an
+	// agent's dial into a dial of that address. It must fall to the
+	// private-range DROP below, as in the open posture. Args are in
+	// `iptables -S` order (-d before -o) so ListingMatches holds.
 	if closedInternet {
 		rules = append(rules,
-			Rule{IPv4, out("-o", "lo", "-j", "ACCEPT")},
-			Rule{IPv6, out("-o", "lo", "-j", "ACCEPT")},
+			Rule{IPv4, out(loopbackAccept(IPv4)...)},
+			Rule{IPv6, out(loopbackAccept(IPv6)...)},
 		)
 	}
 

@@ -34,7 +34,7 @@ const listingFixture6 = `-N LEVER_EGRESS
 // The closed ruleset BuildRulesDNS("192.168.5.2", "fd07::fe", {8443},
 // true, nil), as iptables -S prints it, written out by hand.
 const closedFixture4 = `-N LEVER_EGRESS
--A LEVER_EGRESS -o lo -j ACCEPT
+-A LEVER_EGRESS -d 127.0.0.0/8 -o lo -j ACCEPT
 -A LEVER_EGRESS -d 192.168.5.2/32 -p tcp -m tcp --dport 8443 -j ACCEPT
 -A LEVER_EGRESS -d 192.168.5.2/32 -m conntrack --ctstate ESTABLISHED -j ACCEPT
 -A LEVER_EGRESS -d 192.168.5.2/32 -j DROP
@@ -49,7 +49,7 @@ const closedFixture4 = `-N LEVER_EGRESS
 `
 
 const closedFixture6 = `-N LEVER_EGRESS
--A LEVER_EGRESS -o lo -j ACCEPT
+-A LEVER_EGRESS -d ::1/128 -o lo -j ACCEPT
 -A LEVER_EGRESS -d fd07::fe/128 -p tcp -m tcp --dport 8443 -j ACCEPT
 -A LEVER_EGRESS -d fd07::fe/128 -m conntrack --ctstate ESTABLISHED -j ACCEPT
 -A LEVER_EGRESS -d fd07::fe/128 -j DROP
@@ -62,6 +62,26 @@ func TestListingMatchesClosedPrintedForm(t *testing.T) {
 	rules := BuildRulesDNS("192.168.5.2", "fd07::fe", []int{8443}, true, nil)
 	if !ListingMatches(rules, IPv4, closedFixture4) || !ListingMatches(rules, IPv6, closedFixture6) {
 		t.Fatalf("closed listing does not match:\n%s\n%s", strings.Join(Listing(rules, IPv4), "\n"), strings.Join(Listing(rules, IPv6), "\n"))
+	}
+}
+
+// A live closed chain with the old blanket `-o lo -j ACCEPT` (or any wider
+// loopback ACCEPT) must not match, so a re-apply replaces it.
+func TestListingMatchesClosedRejectsBlanketLoopback(t *testing.T) {
+	rules := BuildRulesDNS("192.168.5.2", "fd07::fe", []int{8443}, true, nil)
+	for name, c := range map[string]struct {
+		f    Family
+		live string
+	}{
+		"v4 blanket": {IPv4, strings.Replace(closedFixture4, "-d 127.0.0.0/8 -o lo", "-o lo", 1)},
+		"v4 wider":   {IPv4, strings.Replace(closedFixture4, "-d 127.0.0.0/8 -o lo", "-d 0.0.0.0/0 -o lo", 1)},
+		"v4 no lo":   {IPv4, strings.Replace(closedFixture4, "-d 127.0.0.0/8 -o lo", "-d 127.0.0.0/8", 1)},
+		"v6 blanket": {IPv6, strings.Replace(closedFixture6, "-d ::1/128 -o lo", "-o lo", 1)},
+		"v6 wider":   {IPv6, strings.Replace(closedFixture6, "-d ::1/128 -o lo", "-d ::/0 -o lo", 1)},
+	} {
+		if ListingMatches(rules, c.f, c.live) {
+			t.Errorf("%s: matched, want a mismatch", name)
+		}
 	}
 }
 

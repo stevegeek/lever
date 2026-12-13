@@ -71,7 +71,8 @@ func (b *Broker) checkMessage(room string, m msgstore.Message) (msgstore.Message
 	}
 	key := b.chatID.PublicKey()
 	if m.Imported {
-		if m.Kind != "" || from == partySystem || len(m.To) != 0 ||
+		// The tier is not in the import form, so an imported row has none.
+		if m.Kind != "" || m.Tier != "" || from == partySystem || len(m.To) != 0 ||
 			!identity.VerifyImport(key, identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text}, m.Sig) {
 			return msgstore.Message{}, false
 		}

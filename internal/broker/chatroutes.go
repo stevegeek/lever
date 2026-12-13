@@ -385,7 +385,7 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 		b.chatUnavailable(w, actor, "read", err)
 		return
 	}
-	b.publishChat(ChatEvent{Kind: "read", Room: id, ID: req.ID, From: reader.String()})
+	b.publishChat(ChatEvent{Kind: "read", Room: id, ID: req.ID, FromKind: string(rooms.KindUser)})
 	w.WriteHeader(http.StatusNoContent)
 }
 

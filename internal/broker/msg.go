@@ -389,7 +389,11 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 // queue for a target that runs (the paste follows; a failure is the queue
 // notice), the disk queue for one that does not.
 func (b *Broker) msgSendRoom(w http.ResponseWriter, r *http.Request, caller string, tgt msgTarget, slug string, req wire.MsgSendRequest) {
-	self, _ := b.party(caller)
+	self, ok := b.party(caller)
+	if !ok {
+		refuse(w, ReasonChatNotAllowed, "not a party", http.StatusForbidden)
+		return
+	}
 	to := rooms.Agent(slug)
 	res, rf := b.postRoom(r.Context(), self, tgt.room, req.Body, "", postOpts{to: &to, wake: req.Wake, interrupt: req.Interrupt})
 	if rf != nil {

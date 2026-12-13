@@ -204,8 +204,13 @@ func withoutChat() configOpt {
 	return func(c *Config) { c.Chat.Server, c.Chat.Identity = nil, nil }
 }
 
-// settle waits for every in-memory delivery to finish.
-func settle(b *Broker) { b.webQueue.jobs.Wait() }
+// settle waits for every in-memory delivery, state write and queue notice
+// to finish.
+func settle(b *Broker) {
+	b.webQueue.jobs.Wait()
+	b.queueJobs.Wait()
+	b.webQueue.jobs.Wait()
+}
 
 // chatOf is the fake chat server a test broker was built with.
 func chatOf(t *testing.T, b *Broker) *fakeChat {

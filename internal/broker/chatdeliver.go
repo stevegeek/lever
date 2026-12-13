@@ -104,9 +104,6 @@ func (q *webQueues) add(d webDelivery) string {
 		q.mu.Unlock()
 		return why
 	}
-	if d.p.sender.Kind == rooms.KindAgent {
-		d.senderGen = q.b.senderGeneration(q.b.senderCN(d.p.sender))
-	}
 	q.pending[d.slug] = append(q.pending[d.slug], d)
 	start := !q.draining[d.slug]
 	q.draining[d.slug] = true
@@ -179,6 +176,15 @@ func (b *Broker) stillDeliverable(d webDelivery) string {
 	}
 	if !b.rooms.May(d.p.sender, rooms.Post, d.p.key) || !b.rooms.May(rooms.Agent(slug), rooms.Post, d.p.key) {
 		return "the sender or the recipient is no longer a member of the room"
+	}
+	if d.p.sender.Kind == rooms.KindUser && b.rooms.Tier(d.p.sender.Name) != d.p.tier {
+		return "the sender's tier changed"
+	}
+	if d.p.tier == rooms.TierContact {
+		// The session may have changed while the post waited.
+		if b.contactSession == nil || b.contactSession(slug) != nil {
+			return "the agent's session is not fresh"
+		}
 	}
 	return ""
 }

@@ -533,6 +533,9 @@ type Broker struct {
 	dropped dropCounts
 	// chatEvents fans the broker's own chat events out to the streams.
 	chatEvents chatHub
+	// lostPosts holds the ids of posts whose store failed as far as this
+	// broker knows (replay answers them failed).
+	lostPosts sync.Map
 	// sweepJob is the sweep of old pending states New starts
 	// (sweepOldPending), and sweepStop ends one that is waiting to retry,
 	// for tests; sweepEvery is its retry (sweepRetry when zero).

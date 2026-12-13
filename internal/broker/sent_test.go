@@ -146,8 +146,9 @@ func TestSendRuntimeErrorStillRecorded(t *testing.T) {
 	rt.sendErr = errors.New("dispatch timed out")
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"x"}`, "manager")
 	settle(b)
-	if rec.Code != http.StatusOK || len(rt.sent) != 1 {
-		t.Fatalf("status %d, sent %d", rec.Code, len(rt.sent))
+	// The delivery, then the queue notice that tells the manager it failed.
+	if rec.Code != http.StatusOK || len(rt.sent) != 2 || rt.sent[0].To != "agent:scratch" || !strings.Contains(rt.sent[1].Body, "was not delivered to scratch") {
+		t.Fatalf("status %d, sent %+v", rec.Code, rt.sent)
 	}
 	s := recorded(t, dir, "scratch", refOf(t, rt.sent[0].Body))
 	if !s.Done() || s.OK {

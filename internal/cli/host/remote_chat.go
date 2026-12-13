@@ -354,7 +354,7 @@ func (c *chatClient) Events(ctx context.Context, each func(remoteproxy.ChatEvent
 			continue
 		}
 		each(remoteproxy.ChatEvent{Kind: ev.Kind, Login: chat[0], Agent: chat[1], ID: ev.ID,
-			FromAgent: strings.HasPrefix(ev.From, "agent:")})
+			FromAgent: ev.FromKind == "agent"})
 	}
 	if err := sc.Err(); err != nil {
 		return fmt.Errorf("broker chat events: %w", err)

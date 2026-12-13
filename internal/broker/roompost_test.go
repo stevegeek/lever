@@ -470,6 +470,7 @@ func TestRoomPostHostileKeyReused(t *testing.T) {
 	theirs := f.seed(t, room, rooms.Agent("scratch"), time.Now(), nil)
 	forged := theirs
 	forged.Text = "changed"
+	f.b.sweepJob.Wait()
 	for name, held := range map[string]msgstore.Message{"another sender's": theirs, "a forged one": forged} {
 		f.b.chat = keyReusedServer{fakeChat: f.chat, held: held}
 		if rec := f.post(t, contactLogin, room, "seeded", "k1"); rec.Code != http.StatusServiceUnavailable {
@@ -637,5 +638,106 @@ func TestRoomPostOverTheRealServer(t *testing.T) {
 	}
 	if len(f.rt.sends()) != 1 {
 		t.Fatalf("%d sends", len(f.rt.sends()))
+	}
+}
+
+// A post waiting in either queue pastes only while its person keeps the
+// tier it posted with, and a contact's only while the session is fresh.
+func TestRoomPostRechecksTheTierAndTheSession(t *testing.T) {
+	t.Run("disk queue", func(t *testing.T) {
+		f := roomBroker(t, "suspended")
+		_, out := f.postAs(t, "op@x", "room:core", "steer", "k1", false)
+		// As a broker restarted on a config where op@x is a contact still
+		// in the room.
+		c := rooms.Config{Manager: f.b.managerSlug, Workers: []string{"scratch", "worker"}, Contacts: map[string][]string{"op@x": {"scratch"}},
+			RoomContacts: []string{"op@x"}, Named: []rooms.Named{{Name: "core", Members: []string{"assistant", "scratch", "worker"}, People: []string{"op@x"}}}}
+		tbl, err := rooms.New(c, spawnedRegistry{f.b}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settle(f.b)
+		f.b.rooms = tbl
+		f.setPhase("scratch", "running")
+		f.b.deliverQueued(context.Background(), "scratch")
+		settle(f.b)
+		if len(f.sentTo("scratch")) != 0 || f.stored(t, "room:core", out.Message.ID)["scratch"] != msgstore.StateFailed {
+			t.Fatalf("a demoted operator's post pasted: %+v", f.sentTo("scratch"))
+		}
+	})
+	t.Run("memory queue", func(t *testing.T) {
+		f := roomBroker(t, "running")
+		d := webDelivery{p: roomPost{msg: msgstore.Message{ID: "x"}, key: "room:club", sender: rooms.User("c@x"), tier: rooms.TierContact},
+			slug: "scratch", cn: "scratch", gen: f.b.queueGeneration("scratch", "scratch")}
+		if why := f.b.stillDeliverable(d); why != "" {
+			t.Fatalf("fresh: %q", why)
+		}
+		f.b.contactSession = func(string) error { return errors.New("stale") }
+		if why := f.b.stillDeliverable(d); !strings.Contains(why, "not fresh") {
+			t.Fatalf("a stale session: %q", why)
+		}
+		d.p.tier = rooms.TierOperator
+		if why := f.b.stillDeliverable(d); !strings.Contains(why, "tier changed") {
+			t.Fatalf("another tier: %q", why)
+		}
+	})
+}
+
+// The manager's msg send with wake wakes a worker it may reach; a whole
+// room confirmed after an unknown first mention never wakes.
+func TestRoomWakeByTheManagerAndNotByAConfirmedWholeRoom(t *testing.T) {
+	f := roomBroker(t, "suspended")
+	resp, res := f.send(t, "manager", `{"to":"scratch","body":"now","wake":true}`)
+	mustOK(t, resp, "send")
+	f.b.queueJobs.Wait()
+	if !res.Waking || !slices.Contains(f.fleet.resumed, "scratch") {
+		t.Fatalf("answer %+v, resumed %v", res, f.fleet.resumed)
+	}
+	g := roomBroker(t, "suspended")
+	if code, _ := g.postAs(t, "op@x", "room:core", "@nobody and @scratch, wake", "k1", true); code != http.StatusCreated {
+		t.Fatalf("post %d", code)
+	}
+	g.b.queueJobs.Wait()
+	if len(g.fleet.resumed) != 0 {
+		t.Fatalf("a confirmed whole-room post woke %v", g.fleet.resumed)
+	}
+}
+
+// failOnceChat stores a post but answers the first one with an error, as a
+// connection lost after the server took it.
+type failOnceChat struct {
+	*fakeChat
+	failed bool
+}
+
+func (c *failOnceChat) Post(ctx context.Context, m msgstore.Message) (uint64, error) {
+	seq, err := c.fakeChat.Post(ctx, m)
+	if err == nil && !c.failed {
+		c.failed = true
+		return 0, errors.New("the connection broke")
+	}
+	return seq, err
+}
+
+// A post whose store failed as far as the broker knows is never delivered,
+// and a replay of its key says so (failed), not pending.
+func TestRoomPostLostThenReplayed(t *testing.T) {
+	f := chatBroker(t)
+	f.b.sweepJob.Wait()
+	f.b.chat = &failOnceChat{fakeChat: f.chat}
+	room := rooms.DM("scratch", opLogin)
+	if rec := f.post(t, opLogin, room, "deploy", "k1"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("first %d", rec.Code)
+	}
+	rec := f.post(t, opLogin, room, "deploy", "k1")
+	settle(f.b)
+	out := decodeSend(t, rec)
+	if rec.Code != http.StatusOK || !out.Replay || out.Message.States["scratch"] != msgstore.StateFailed {
+		t.Fatalf("replay %d %+v", rec.Code, out)
+	}
+	if got := f.statesOf(t, room, out.Message.ID); got["scratch"] != msgstore.StateFailed {
+		t.Fatalf("stored %v", got)
+	}
+	if len(f.rt.sends()) != 0 {
+		t.Fatal("a lost post was delivered")
 	}
 }

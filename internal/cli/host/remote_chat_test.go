@@ -244,11 +244,11 @@ func TestRemoteChatEvents(t *testing.T) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		for _, l := range []string{
 			`{"kind":"ping"}`,
-			`{"kind":"message","room":"room-c","id":"m1","from":"agent:w1"}`,
+			`{"kind":"message","room":"room-c","id":"m1","from_kind":"agent"}`,
 			`not json`,
-			`{"kind":"message","room":"room-c","id":"m2","from":"user:c@x"}`,
+			`{"kind":"message","room":"room-c","id":"m2","from_kind":"user"}`,
 			`{"kind":"other","room":"room-c"}`,
-			`{"kind":"read","room":"room-op","id":"m3","from":"user:op@x"}`,
+			`{"kind":"read","room":"room-op","id":"m3","from_kind":"user"}`,
 			`{"kind":"delivery","room":"room-unknown","id":"m2"}`,
 			`{"kind":"delivery","room":"room-c","id":"m2"}`,
 		} {

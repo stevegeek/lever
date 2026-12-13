@@ -63,7 +63,7 @@ func TestChatSendToAnOperator(t *testing.T) {
 		}
 		select {
 		case e := <-events:
-			if e.Kind != "message" || e.ID != out.ID || e.From != "agent:"+slug || e.Room != f.id(rooms.DM(slug, opLogin)) {
+			if e.Kind != "message" || e.ID != out.ID || e.FromKind != "agent" || e.Room != f.id(rooms.DM(slug, opLogin)) {
 				t.Fatalf("%s: event %+v", cn, e)
 			}
 		case <-time.After(time.Second):

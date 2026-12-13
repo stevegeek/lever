@@ -261,6 +261,9 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	var a rooms.Addressing
 	if opt.to != nil {
+		if !b.rooms.May(*opt.to, rooms.Post, room) {
+			return postResult{}, refusedNoRoom
+		}
 		a = rooms.Addressing{To: []rooms.Party{*opt.to}}
 		if opt.to.Kind == rooms.KindAgent {
 			a.Deliver = []rooms.Party{*opt.to}
@@ -307,12 +310,20 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	m.Sig = b.chatID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
 		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
-	seq, err := b.chat.Post(ctx, m)
+	// The post runs on the broker's own context, not the request's: a
+	// caller that drops its request mid-post must not leave a stored
+	// message no budget counted.
+	pctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
+	seq, err := b.chat.Post(pctx, m)
+	cancel()
 	if err != nil {
 		var ce *chatclient.Error
 		if errors.As(err, &ce) && ce.Word == chatserver.WordKeyReused && ce.Message != nil {
 			return b.replay(sender, m, *ce.Message)
 		}
+		// The server may have stored it anyway; a replay of its key then
+		// answers it failed (replay), never on its way.
+		b.lostPosts.Store(m.ID, struct{}{})
 		b.audit("chat", sender.String(), "error", "post in "+roomKind(room)+" room: "+err.Error())
 		return postResult{}, refusedNoStore
 	}
@@ -320,10 +331,18 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	for _, t := range takes {
 		t.take(now)
 	}
-	local, _ := b.acceptMessage(m.Room, m)
-	b.publishChat(ChatEvent{Kind: "message", Room: m.Room, ID: m.ID, From: local.From})
+	local := m
+	local.From, local.To, local.States = sender.String(), nil, map[string]string{}
+	for _, q := range a.To {
+		local.To = append(local.To, q.String())
+	}
+	b.publishChat(ChatEvent{Kind: "message", Room: m.Room, ID: m.ID, FromKind: string(sender.Kind)})
 	res := postResult{Msg: local, States: map[string]string{}, Unresolved: a.Unresolved}
-	p := roomPost{msg: m, key: room, sender: sender, tier: tier, mentioned: a.To, wake: opt.wake, interrupt: opt.interrupt,
+	mentioned := a.To
+	if a.UnknownFirst != "" {
+		mentioned = nil // a confirmed whole-room post: it never wakes
+	}
+	p := roomPost{msg: m, key: room, sender: sender, tier: tier, mentioned: mentioned, wake: opt.wake, interrupt: opt.interrupt,
 		marker: b.roomMarker(room, sender, tier, contacts),
 		post:   sentledger.Post{MsgID: m.ID, Room: roomName(room), Contacts: contacts}}
 	for _, q := range a.To {
@@ -361,13 +380,22 @@ func (b *Broker) replay(sender rooms.Party, sent, held msgstore.Message) (postRe
 	if prev.Text != sent.Text {
 		return postResult{}, refusedReused
 	}
+	_, lost := b.lostPosts.Load(prev.ID)
 	states := map[string]string{}
 	for p, st := range prev.States {
-		if q, ok := parseLocal(p); ok {
-			states[q.Name] = st
+		q, ok := parseLocal(p)
+		if !ok {
+			continue
 		}
+		if lost && st == msgstore.StatePending {
+			// Its first post failed as far as this broker knows, so nothing
+			// delivers it: say so.
+			st = msgstore.StateFailed
+			prev.States[p] = st
+			b.setStateLater(sent.Room, prev.ID, q, st)
+		}
+		states[q.Name] = st
 	}
-	prev.States = states
 	return postResult{Msg: prev, States: states, Replay: true}, nil
 }
 
@@ -513,7 +541,11 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 		if err != nil {
 			return b.endState(p, to, msgstore.StateFailed, "the delivery cannot be recorded"), queueAnswer{err: errNotRecorded}
 		}
-		if why := b.webQueue.add(webDelivery{p: p, e: e, slug: slug, cn: cn, gen: b.queueGeneration(cn, slug)}); why != "" {
+		d := webDelivery{p: p, e: e, slug: slug, cn: cn, gen: b.queueGeneration(cn, slug)}
+		if p.sender.Kind == rooms.KindAgent {
+			d.senderGen = b.senderGeneration(b.senderCN(p.sender))
+		}
+		if why := b.webQueue.add(d); why != "" {
 			return b.endState(p, to, msgstore.StateFailed, why), queueAnswer{}
 		}
 		return msgstore.StatePending, queueAnswer{}
@@ -540,15 +572,25 @@ func (b *Broker) deliverRoom(p roomPost, to rooms.Party, phase string) (string, 
 		}
 		return b.endState(p, to, msgstore.StateFailed, why), queueAnswer{err: err, phase: phase}
 	}
-	b.setState(p.msg.Room, p.msg.ID, to, msgstore.StateQueued)
+	b.setStateLater(p.msg.Room, p.msg.ID, to, msgstore.StateQueued)
 	return msgstore.StateQueued, ans
 }
 
 // endState records a final state of one recipient at once, and audits why.
 func (b *Broker) endState(p roomPost, to rooms.Party, state, why string) string {
 	b.audit("chat", p.sender.String(), "deny", "deliver "+p.msg.ID+" to "+to.Name+": "+why, "delivery", state)
-	b.setState(p.msg.Room, p.msg.ID, to, state)
+	b.setStateLater(p.msg.Room, p.msg.ID, to, state)
 	return state
+}
+
+// setStateLater is setState in the background, so a slow server holds no
+// room's lock; settle waits for it.
+func (b *Broker) setStateLater(roomID, msgID string, to rooms.Party, state string) {
+	b.webQueue.jobs.Add(1)
+	go func() {
+		defer b.webQueue.jobs.Done()
+		b.setState(roomID, msgID, to, state)
+	}()
 }
 
 // setState writes one recipient's delivery state back to the chat server.
@@ -590,7 +632,7 @@ func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 	if _, err := b.chat.Post(ctx, m); err != nil {
 		return err
 	}
-	b.publishChat(ChatEvent{Kind: "message", Room: m.Room, ID: m.ID, From: partySystem})
+	b.publishChat(ChatEvent{Kind: "message", Room: m.Room, ID: m.ID, FromKind: partySystem})
 	return nil
 }
 
@@ -711,7 +753,9 @@ func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
 				n++
 			}
 		}
-		if !more || len(msgs) == 0 {
+		// A server that does not page back (the same or a later number)
+		// would loop: stop.
+		if !more || len(msgs) == 0 || before != 0 && msgs[0].Seq >= before {
 			return n, nil
 		}
 		before = msgs[0].Seq
@@ -721,10 +765,10 @@ func (b *Broker) sweepRoom(id string, started time.Time) (n int, err error) {
 // ChatEvent is one line of the events stream: a hint that a room changed.
 // It carries ids and the sender's local party, never text.
 type ChatEvent struct {
-	Kind string `json:"kind"` // message | delivery | read
-	Room string `json:"room"` // the room id
-	ID   string `json:"id,omitempty"`
-	From string `json:"from,omitempty"`
+	Kind     string `json:"kind"` // message | delivery | read
+	Room     string `json:"room"` // the room id
+	ID       string `json:"id,omitempty"`
+	FromKind string `json:"from_kind,omitempty"` // agent | user | system: who wrote the message or moved the mark
 }
 
 // chatHub fans the broker's own chat events out to the events streams. A

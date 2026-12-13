@@ -1044,6 +1044,11 @@ func (b *Broker) queuedStillAllowed(m queuedMsg) string {
 	if !b.rooms.May(from, rooms.Post, m.Room.Room) || !b.rooms.May(rooms.Agent(slug), rooms.Post, m.Room.Room) {
 		return "the sender or the recipient is no longer a member of the room"
 	}
+	if from.Kind == rooms.KindUser && (m.Room.Tier != rooms.TierOperator || b.rooms.Tier(from.Name) != m.Room.Tier) {
+		// Only an operator's post is ever queued, and it pastes only while
+		// the login is still an operator.
+		return "the sender's tier changed"
+	}
 	if b.ledgerKind(from, m.Room.Tier) != m.Kind {
 		return "its sender's kind changed"
 	}

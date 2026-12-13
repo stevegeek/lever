@@ -93,6 +93,10 @@ func TestAcceptMessageTable(t *testing.T) {
 			m.Imported = true
 			return m
 		},
+		"an import with a tier": func(m msgstore.Message) msgstore.Message {
+			m.Kind, m.To, m.Imported, m.Seq = "", nil, true, 0
+			return sign(m, testID) // the tier is outside the import form
+		},
 		"an unsigned import": func(m msgstore.Message) msgstore.Message {
 			m.Kind, m.Tier, m.To, m.Imported, m.Seq = "", "", nil, true, 0
 			return m

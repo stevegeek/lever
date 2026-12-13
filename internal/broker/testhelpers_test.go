@@ -346,6 +346,10 @@ func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The table is fixed while a broker runs: let the start's sweep finish
+	// before the test swaps it.
+	b.sweepJob.Wait()
+	settle(b)
 	b.rooms = tbl
 }
 

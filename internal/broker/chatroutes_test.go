@@ -400,7 +400,7 @@ func TestChatEvents(t *testing.T) {
 	m := decodeSend(t, f.post(t, opLogin, room, "the secret text", "k1")).Message
 	settle(f.b)
 	e := next()
-	if e.Kind != "message" || e.Room != f.id(room) || e.ID != m.ID || e.From != "user:"+opLogin {
+	if e.Kind != "message" || e.Room != f.id(room) || e.ID != m.ID || e.FromKind != "user" {
 		t.Fatalf("event %+v", e)
 	}
 	if e := next(); e.Kind != "delivery" || e.ID != m.ID {

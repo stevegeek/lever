@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Terminal</title>
+<link rel="icon" href="/lever/icon-192.png">
+<link rel="stylesheet" href="/lever/vendor/xterm/xterm.css">
+<link rel="stylesheet" href="/lever/terminal.css">
+<script src="/lever/vendor/xterm/xterm.js" defer></script>
+<script type="module" src="/lever/terminal.js"></script>
+</head>
+<body>
+<div class="app">
+<header>
+  <a id="back" class="back" href="/lever/chat">Chat</a>
+  <div class="who">
+    <h1 id="title">Terminal</h1>
+    <p class="sub">The agent's tmux pane in its container. Every session is in the audit log.</p>
+  </div>
+  <span id="status" class="status">Connecting</span>
+  <button id="type" type="button" class="primary" disabled>Start typing</button>
+  <button id="detach" type="button">Detach</button>
+</header>
+<p id="banner" class="banner">Watch only: your keys go nowhere. Start typing to take the keyboard; one person types at a time, and the audit log records it.</p>
+<p id="note" class="note" role="status" hidden></p>
+<div class="main">
+  <div class="screen">
+    <div id="term" class="term"></div>
+    <div id="keys" class="keys" role="toolbar" aria-label="Keys the phone keyboard has no key for" hidden>
+      <button type="button" data-key="esc">Esc</button>
+      <button type="button" data-key="ctrl" aria-pressed="false">Ctrl</button>
+      <button type="button" data-key="tab">Tab</button>
+      <button type="button" data-key="up" aria-label="Up">&#8593;</button>
+      <button type="button" data-key="down" aria-label="Down">&#8595;</button>
+      <button type="button" data-key="stab" aria-label="Shift Tab">&#8679;Tab</button>
+      <button type="button" data-key="cc" aria-label="Control C">^C</button>
+      <button type="button" data-key="left" aria-label="Left">&#8592;</button>
+      <button type="button" data-key="right" aria-label="Right">&#8594;</button>
+      <button type="button" data-key="enter" aria-label="Enter">&#9166;</button>
+    </div>
+    <p class="secret">Never type a secret here: the agent owns this screen and can draw a false prompt.</p>
+  </div>
+  <aside class="panel">
+    <h2>Session</h2>
+    <dl>
+      <dt>Agent</dt><dd id="s-agent"></dd>
+      <dt>Typing</dt><dd id="s-typing">nobody</dd>
+      <dt>Watching</dt><dd id="s-watching"></dd>
+      <dt>Size</dt><dd id="s-size"></dd>
+      <dt>Since</dt><dd id="s-since"></dd>
+    </dl>
+    <p class="hint">Keys that leave this page go only to the agent's tmux. Ctrl-B is passed to tmux only when you turn it on.</p>
+    <label class="switch"><input id="tmuxkeys" type="checkbox">Pass tmux keys</label>
+    <p class="hint">The same screen as <code id="attach">lever attach</code> on the host.</p>
+  </aside>
+</div>
+</div>
+</body>
+</html>

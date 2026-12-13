@@ -1,0 +1,141 @@
+/* The terminal document (terminal.html). Colours follow chat.css. */
+:root {
+  --bg: #f6f6f4;
+  --panel: #ffffff;
+  --text: #1c1c1a;
+  --muted: #6b6b66;
+  --line: #deded8;
+  --accent: #1f4fd8;
+  --accent-text: #ffffff;
+  --ok: #1b7f3b;
+  --bad: #b3261e;
+  --typing: #b07400;
+  --banner: #eef2fd;
+  --banner-line: #cfdaf7;
+  --banner-text: #1c3a8f;
+  --screen: #141413;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131312;
+    --panel: #1e1e1c;
+    --text: #ecece8;
+    --muted: #9a9a93;
+    --line: #33332f;
+    --accent: #3d6df0;
+    --ok: #6fcf8e;
+    --bad: #f2867f;
+    --typing: #f2c46f;
+    --banner: #1b2440;
+    --banner-line: #2b3a63;
+    --banner-text: #c9d6ff;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+[hidden] { display: none !important; }
+.app { display: flex; flex-direction: column; height: 100%; }
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: calc(8px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.back { display: flex; align-items: center; min-height: 44px; color: var(--text); text-decoration: none; }
+.back::before { content: "‹"; font-size: 22px; margin-right: 6px; }
+.who { flex: 1; min-width: 0; }
+h1 { margin: 0; font-size: 16px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub { margin: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.status::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+.status.live::before { background: var(--ok); }
+.status.off::before { background: var(--bad); }
+header button {
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+header button.primary { border: 0; background: var(--accent); color: var(--accent-text); font-weight: 600; }
+header button:disabled { opacity: .5; cursor: default; }
+.banner, .note {
+  margin: 0;
+  padding: 8px max(16px, env(safe-area-inset-left));
+  font-size: 13px;
+}
+.banner { background: var(--banner); border-bottom: 1px solid var(--banner-line); color: var(--banner-text); }
+.note { background: var(--panel); border-bottom: 1px solid var(--line); }
+.main { flex: 1; display: flex; min-height: 0; }
+.screen {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px;
+  gap: 8px;
+}
+/* The terminal's box takes the space left; its size never follows its
+   content, so the font can be scaled to fit it (terminal.js, fit). */
+.term {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--screen);
+}
+.secret { margin: 0; font-size: 12px; color: var(--muted); }
+.keys {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 0;
+}
+.keys button {
+  height: 44px;
+  border: 1px solid #44443f;
+  border-radius: 8px;
+  background: #262623;
+  color: #ecece8;
+  font: 14px ui-monospace, Menlo, monospace;
+  touch-action: manipulation;
+}
+.keys button[aria-pressed="true"] { border-color: #8fb4ff; background: #2b3a63; color: #ffffff; }
+.panel {
+  flex: 0 0 300px;
+  padding: 20px;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+}
+h2 { margin: 0; font-size: 15px; }
+dl { display: grid; grid-template-columns: 90px 1fr; row-gap: 8px; margin: 0; font-size: 13px; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+.hint { margin: 0; font-size: 12px; color: var(--muted); }
+.switch { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 13px; }
+/* A phone: the screen and the key bar only; the panel and the subtitle go. */
+@media (max-width: 719.98px) {
+  .panel, .sub { display: none; }
+  header { gap: 8px; padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+  header button { height: 36px; padding: 0 10px; font-size: 14px; }
+  .screen { padding: 6px; gap: 4px; }
+  .term { padding: 4px; border-radius: 6px; }
+}

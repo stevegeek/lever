@@ -235,11 +235,14 @@ func topLevelNavigation(r *http.Request) bool {
 		len(dest) == 1 && strings.EqualFold(dest[0], "document")
 }
 
-// entryPage: "/", the chat page and its stable agent links (/lever/go/).
-// p is the decoded path.
+// entryPage: "/", the chat page, its stable agent links (/lever/go/) and
+// the terminal document (/lever/terminal/{agent}). p is the decoded path.
 func entryPage(p string) bool {
 	if p == "/" || p == chatPagePath {
 		return true
+	}
+	if name, ok := strings.CutPrefix(p, terminalPrefix); ok {
+		return agentNameRE.MatchString(name)
 	}
 	name, _, under := goTarget(p)
 	return under && name != ""

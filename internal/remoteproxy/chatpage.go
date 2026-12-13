@@ -34,6 +34,8 @@ import (
 
 //go:generate go run chaticons_gen.go
 //go:embed chatui/chat.html chatui/chat.css chatui/chat.js chatui/chatcore.js chatui/sw.js chatui/*.png
+//go:embed chatui/terminal.html chatui/terminal.css chatui/terminal.js
+//go:embed chatui/vendor/xterm/xterm.js chatui/vendor/xterm/xterm.css chatui/vendor/xterm/LICENSE
 var chatUI embed.FS
 
 const (
@@ -67,6 +69,22 @@ func chatCSPFor(serveHost string, push bool) string {
 	return "default-src 'none'; script-src " + own + "; style-src " + own + "; connect-src 'self'; " +
 		"img-src " + img + "; manifest-src " + own + "; " + worker + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
 		"require-trusted-types-for 'script'; trusted-types " + tt
+}
+
+// terminalCSPFor is the terminal document's policy (4.4, and spike S1 in
+// the plan's section 15): the chat page's with push off, and two changes.
+// style-src adds 'unsafe-inline', because xterm.js draws its colours and
+// cell sizes with style elements and inline styles; script-src is the chat
+// page's, and Trusted Types still allows no policy, so no markup or script
+// sink works. connect-src names wss://<serve host> as well as 'self'.
+func terminalCSPFor(serveHost string) string {
+	own, img, connect := "'self'", "'self'", "'self'"
+	if cspHost(serveHost) {
+		own, img, connect = serveHost+chatPrefix, serveHost+chatPrefix, "'self' wss://"+serveHost
+	}
+	return "default-src 'none'; script-src " + own + "; style-src " + own + " 'unsafe-inline'; connect-src " + connect + "; " +
+		"img-src " + img + "; manifest-src " + own + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; " +
+		"require-trusted-types-for 'script'; trusted-types 'none'"
 }
 
 // chatSWPolicy only turns the literal "/lever/sw.js" into a script URL
@@ -110,6 +128,10 @@ type chatFile struct {
 type chatPage struct {
 	csp   string
 	files map[string]chatFile
+	// terminal is the terminal document, the same bytes for every agent,
+	// and termCSP its policy.
+	terminal chatFile
+	termCSP  string
 	// manifests is per tier: a contact's is generic so it names no agent.
 	manifests map[string]chatFile
 
@@ -121,20 +143,27 @@ type chatPage struct {
 
 // newChatPage panics on a missing embedded file: that is a build fault.
 func newChatPage(cfg Config) *chatPage {
-	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil),
+	p := &chatPage{csp: chatCSPFor(cfg.ServeHost, cfg.Push != nil), termCSP: terminalCSPFor(cfg.ServeHost),
 		files: map[string]chatFile{}, manifests: map[string]chatFile{}}
 	file := func(contentType string, body []byte) chatFile {
 		sum := sha256.Sum256(body)
 		return chatFile{contentType: contentType, body: body, etag: `"` + hex.EncodeToString(sum[:16]) + `"`}
 	}
 	add := func(route, contentType string, body []byte) { p.files[route] = file(contentType, body) }
-	for route, f := range chatAssets {
-		body, err := chatUI.ReadFile(f.name)
-		if err != nil {
-			panic("remoteproxy: embedded chat page file: " + err.Error())
+	for _, assets := range []map[string]pageAsset{chatAssets, terminalAssets} {
+		for route, f := range assets {
+			body, err := chatUI.ReadFile(f.name)
+			if err != nil {
+				panic("remoteproxy: embedded chat page file: " + err.Error())
+			}
+			add(route, f.contentType, body)
 		}
-		add(route, f.contentType, body)
 	}
+	doc, err := chatUI.ReadFile(terminalDocument)
+	if err != nil {
+		panic("remoteproxy: embedded terminal document: " + err.Error())
+	}
+	p.terminal = file("text/html; charset=utf-8", doc)
 	if cfg.Push != nil {
 		body, err := chatUI.ReadFile("chatui/sw.js")
 		if err != nil {
@@ -209,7 +238,24 @@ func (g *gate) serveAsset(w http.ResponseWriter, r *http.Request, line *AuditLin
 		g.answerChat(w, line, DecisionAllow, http.StatusNotFound, nil, []byte("not found\n"), r)
 		return
 	}
+	g.serveFile(w, r, line, f, "")
+}
+
+// serveTerminal answers the terminal document under its own policy. The
+// route has checked the agent's name; the document is the same for every
+// agent, and its script reads the name from the URL. An agent that does not
+// exist or is not running is refused by the ticket route.
+func (g *gate) serveTerminal(w http.ResponseWriter, r *http.Request, line *AuditLine) {
+	g.serveFile(w, r, line, g.chat.terminal, g.chat.termCSP)
+}
+
+// serveFile answers one embedded file, or 304 for its ETag. csp, when set,
+// replaces the chat page's policy.
+func (g *gate) serveFile(w http.ResponseWriter, r *http.Request, line *AuditLine, f chatFile, csp string) {
 	hdr := func() {
+		if csp != "" {
+			w.Header().Set("Content-Security-Policy", csp)
+		}
 		w.Header().Set("Content-Type", f.contentType)
 		w.Header().Set("ETag", f.etag)
 		// private: the manifest differs per tier. No Vary: the login comes

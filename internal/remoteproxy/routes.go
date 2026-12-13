@@ -149,8 +149,11 @@ type call struct {
 
 func (c *call) viewer(g *gate) viewer { return g.viewerFor(c.r.Context(), c.login) }
 
+// pageAsset is one embedded file and its type.
+type pageAsset struct{ name, contentType string }
+
 // chatAssets are the page's embedded files by route.
-var chatAssets = map[string]struct{ name, contentType string }{
+var chatAssets = map[string]pageAsset{
 	chatPagePath:                   {"chatui/chat.html", "text/html; charset=utf-8"},
 	"/lever/chat.css":              {"chatui/chat.css", "text/css; charset=utf-8"},
 	"/lever/chat.js":               {"chatui/chat.js", "text/javascript; charset=utf-8"},
@@ -159,6 +162,24 @@ var chatAssets = map[string]struct{ name, contentType string }{
 	"/lever/icon-512.png":          {"chatui/icon-512.png", "image/png"},
 	"/lever/icon-maskable-512.png": {"chatui/icon-maskable-512.png", "image/png"},
 	"/lever/apple-touch-icon.png":  {"chatui/apple-touch-icon.png", "image/png"},
+}
+
+// terminalDocument is the terminal page, served at terminalPrefix + agent.
+const (
+	terminalDocument = "chatui/terminal.html"
+	terminalPrefix   = "/lever/terminal/"
+)
+
+// terminalAssets are the terminal document's files by route: its own script
+// and style, and the vendored xterm.js (@xterm/xterm 6.0.0, unmodified, MIT;
+// TestTerminalVendoredFiles pins it). They are an operator's only, as the
+// terminal is.
+var terminalAssets = map[string]pageAsset{
+	"/lever/terminal.js":            {"chatui/terminal.js", "text/javascript; charset=utf-8"},
+	"/lever/terminal.css":           {"chatui/terminal.css", "text/css; charset=utf-8"},
+	"/lever/vendor/xterm/xterm.js":  {"chatui/vendor/xterm/xterm.js", "text/javascript; charset=utf-8"},
+	"/lever/vendor/xterm/xterm.css": {"chatui/vendor/xterm/xterm.css", "text/css; charset=utf-8"},
+	"/lever/vendor/xterm/LICENSE":   {"chatui/vendor/xterm/LICENSE", "text/plain; charset=utf-8"},
 }
 
 // routeRows is every /lever/ route of the web side.
@@ -213,7 +234,9 @@ func routeRows() []route {
 		{method: "GET", pattern: "/lever/api/agents/{agent}/live", act: ActLive},
 		{method: "POST", pattern: "/lever/api/agents/{agent}/terminal", act: ActTerminal, rule: ruleJSON},
 		{method: "GET", pattern: "/lever/api/agents/{agent}/terminal/ws", act: ActTerminal, rule: ruleSocket},
-		{method: "GET", pattern: "/lever/terminal/{agent}", act: ActTerminal},
+		{method: "GET", pattern: terminalPrefix + "{agent}", act: ActTerminal, serve: func(g *gate, c *call) {
+			g.serveTerminal(c.w, c.r, c.line)
+		}},
 		{method: "POST", pattern: newConvPath, act: ActLifecycle, rule: ruleJSON, manager: true, serve: newConversation},
 		{method: "POST", pattern: newConvStatusPath, act: ActLifecycle, rule: ruleJSON, manager: true, serve: newConversation},
 		// The status of a run the lifecycle and new-conversation rows start
@@ -238,6 +261,9 @@ func routeRows() []route {
 	}
 	for p := range chatAssets {
 		rows = append(rows, route{method: "GET", pattern: p, act: ActPage, serve: asset})
+	}
+	for p := range terminalAssets {
+		rows = append(rows, route{method: "GET", pattern: p, act: ActTerminal, serve: asset})
 	}
 	return rows
 }

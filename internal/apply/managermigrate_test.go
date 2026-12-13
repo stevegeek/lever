@@ -200,13 +200,14 @@ func TestMigrateManagerEveryPrefix(t *testing.T) {
 	}
 }
 
-// A hub phase of stopped, or a home made empty, adopts stopped with a fresh
-// next start.
+// A hub phase of stopped (what scion records when the jail powers off under
+// a running manager, as the upgrade's lever stop does) continues the
+// conversation; a home made empty adopts stopped with a fresh next start.
 func TestMigrateManagerFresh(t *testing.T) {
 	f := legacyManager()
 	f.hubPhase, f.running = agentrt.PhaseStopped, false
 	got, err := migrate(t, f)
-	if err != nil || got.NextStart != podmanrt.NextFresh || f.desired != podmanrt.DesiredStopped {
+	if err != nil || got.NextStart != podmanrt.NextContinue || f.desired != podmanrt.DesiredSuspended {
 		t.Fatalf("stopped: %+v %v (%s)", got, err, f.desired)
 	}
 	if slices.Contains(f.calls, "suspend") {

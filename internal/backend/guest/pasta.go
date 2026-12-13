@@ -42,6 +42,11 @@ const (
 	pastaExitLive    = 4 // the drop-in would change while containers run
 )
 
+// pastaLiveFix ends both of the script's live-change refusals on stderr.
+// The caller recognises the refusal by it as well as by pastaExitLive: the
+// exit status reached lever as 1 through Lima's shell in a live run.
+const pastaLiveFix = "run lever stop, then lever up"
+
 // pastaDropInScript writes the podman drop-in that matches the guest's pasta,
 // deciding in the guest from `pasta --help`. Agents run in their own pasta
 // netns, which keeps each container's 127.0.0.1 private. Both drop-ins set
@@ -91,12 +96,12 @@ esac
 if [ -e "$dropin" ] && ! cmp -s "$next" "$dropin"; then
   if ! running=$(timeout 60 podman ps -q); then
     rm -f "$next"
-    echo "lever: the pasta drop-in changes, and podman could not list the running containers; run lever stop, then lever up" >&2
+    echo "lever: the pasta drop-in changes, and podman could not list the running containers; ` + pastaLiveFix + `" >&2
     exit ` + strconv.Itoa(pastaExitLive) + `
   fi
   if [ -n "$running" ]; then
     rm -f "$next"
-    echo "lever: the pasta drop-in changes, but containers are running with the old one (they keep its network mapping until they end); run lever stop, then lever up" >&2
+    echo "lever: the pasta drop-in changes, but containers are running with the old one (they keep its network mapping until they end); ` + pastaLiveFix + `" >&2
     exit ` + strconv.Itoa(pastaExitLive) + `
   fi
 fi

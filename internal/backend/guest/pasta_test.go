@@ -3,6 +3,7 @@ package guest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -203,22 +204,37 @@ func TestPastaDropInChangesWhenNothingRuns(t *testing.T) {
 }
 
 // pastaLiveRunner answers the pasta drop-in script with its refusal (exit
-// pastaExitLive) and every other command with success.
-type pastaLiveRunner struct{ proc.FakeRunner }
+// code, with stderr) and every other command with success.
+type pastaLiveRunner struct {
+	proc.FakeRunner
+	code   int
+	stderr string
+}
 
 func (r *pastaLiveRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
 	if len(args) > 0 && strings.Contains(args[len(args)-1], ".lever-new") {
-		return proc.Result{Code: pastaExitLive, Stderr: "lever: the pasta drop-in changes"}, errors.New("exit status 4")
+		return proc.Result{Code: r.code, Stderr: r.stderr}, fmt.Errorf("exit status %d", r.code)
 	}
 	return proc.Result{}, nil
 }
 
 // The refusal reaches the operator with the commands that clear it, not as
-// a bare exit status.
+// a bare exit status: by its exit status, or by its stderr when the
+// transport loses the status (Lima's shell answered 1 in a live run).
 func TestEnsureRuntimesNamesTheFixForALiveDropInChange(t *testing.T) {
-	g := Guest{Host: &pastaLiveRunner{}, UserPrefix: []string{"orb", "-m", "m"}, RootPrefix: []string{"orb", "-u", "root", "-m", "m"}}
-	err := g.EnsureRuntimes(context.Background(), "devuser")
-	if err == nil || !strings.Contains(err.Error(), "`lever stop`, then `lever up`") {
-		t.Fatalf("err = %v; want the refusal naming lever stop and lever up", err)
+	for _, r := range []*pastaLiveRunner{
+		{code: pastaExitLive, stderr: "lever: the pasta drop-in changes"},
+		{code: 1, stderr: "lever: the pasta drop-in changes, but containers are running with the old one; " + pastaLiveFix},
+	} {
+		g := Guest{Host: r, UserPrefix: []string{"orb", "-m", "m"}, RootPrefix: []string{"orb", "-u", "root", "-m", "m"}}
+		err := g.EnsureRuntimes(context.Background(), "devuser")
+		if err == nil || !strings.Contains(err.Error(), "`lever stop`, then `lever up`") {
+			t.Fatalf("code %d: err = %v; want the refusal naming lever stop and lever up", r.code, err)
+		}
+	}
+	// Any other failure keeps its own error.
+	g := Guest{Host: &pastaLiveRunner{code: 1, stderr: "something else"}, UserPrefix: []string{"orb", "-m", "m"}, RootPrefix: []string{"orb", "-u", "root", "-m", "m"}}
+	if err := g.EnsureRuntimes(context.Background(), "devuser"); err == nil || strings.Contains(err.Error(), "`lever stop`") {
+		t.Fatalf("err = %v; want the plain failure", err)
 	}
 }

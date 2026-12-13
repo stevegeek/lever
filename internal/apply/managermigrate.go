@@ -109,8 +109,11 @@ func (r *run) moveManager(ctx context.Context) error {
 //     move with nothing changed.
 //  5. Its home is moved (it loses .scion, which holds its hub token), then
 //     its record is written: suspended with a continued next start, or
-//     stopped with a fresh one for a hub phase of stopped or a home made
-//     empty.
+//     stopped with a fresh one for a home made empty. A hub phase of stopped
+//     continues too: no lever verb left a manager stopped on scion, and the
+//     phase is what scion records when the jail powers off under it, which
+//     the upgrade asks for (`lever stop`, then `lever up`, while agents run
+//     with the old pasta drop-in).
 //  6. Its hub record is deleted, and the delete confirmed by a fresh list.
 //     An unconfirmed delete fails; the next run retries it.
 //  7. The ticket scion's start staged in the tree is removed.
@@ -153,7 +156,7 @@ func (r *run) migrateManager(ctx context.Context, spec ManagerSpec) (ManagerMove
 			return out, fmt.Errorf("moving its home: %w", err)
 		}
 		desired, next := podmanrt.DesiredSuspended, podmanrt.NextContinue
-		if empty || agentrt.PhaseLabel(hub.Phase) == agentrt.PhaseStopped {
+		if empty {
 			desired, next = podmanrt.DesiredStopped, podmanrt.NextFresh
 		}
 		if err := m.Adopt(spec, desired, next); err != nil {

@@ -2450,8 +2450,9 @@ the manager starts. For the manager it:
 3. moves its home to `~/.lever/agents/<project>/<name>/home` in the VM, and removes the moved
    home's `.scion` (its hub token);
 4. writes its record in `.lever-state/runtime/agents.json`, shaped from the config: suspended,
-   with a continued next start; or stopped, with a fresh one, when it was stopped on the hub or
-   its home was created empty;
+   with a continued next start (also when the hub reads it stopped, which is what scion records
+   when the jail powers off under it); or stopped, with a fresh one, when its home was created
+   empty;
 5. deletes its hub record, and confirms with a fresh list that the hub holds none;
 6. removes the enrolment ticket scion's start left in the tree (`<tree>/.lever/bootstrap.json`).
 

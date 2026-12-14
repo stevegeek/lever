@@ -316,7 +316,9 @@ func TestRoomPostRechecksInThePaneLock(t *testing.T) {
 	t.Run("memory queue", func(t *testing.T) {
 		f := roomBroker(t, "running")
 		free := holdPane(t, f.b, "scratch")
-		rec := postChat(t, f.b, "op@x", f.b.roomID("room:core"), "hello", "k1", false)
+		// To scratch alone: another recipient's delivery would read the rooms
+		// table while free swaps it.
+		rec := postChat(t, f.b, "op@x", f.b.roomID("room:core"), "@scratch hello", "k1", false)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("post %d %s", rec.Code, rec.Body)
 		}

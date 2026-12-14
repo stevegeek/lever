@@ -17,10 +17,12 @@ ENV PATH=/usr/local/go/bin:/home/lever/go/bin:$PATH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf make git file curl procps openssh-client ca-certificates gcc libc6-dev jq ripgrep less iproute2 \
  && rm -rf /var/lib/apt/lists/*
+# --no-same-owner, --no-overwrite-dir: else /usr/local/bin, which holds lever-agent,
+# takes the tarball's owner instead of root (make image-contract checks it).
 RUN test -n "$LIMA_VERSION" && test -n "$LIMA_SHA256" \
  && curl -fsSLo /tmp/lima.tgz "https://github.com/lima-vm/lima/releases/download/v${LIMA_VERSION}/lima-${LIMA_VERSION}-Linux-x86_64.tar.gz" \
  && echo "${LIMA_SHA256}  /tmp/lima.tgz" | sha256sum -c - \
- && tar -xzf /tmp/lima.tgz -C /usr/local && rm /tmp/lima.tgz
+ && tar -xzf /tmp/lima.tgz --no-same-owner --no-overwrite-dir -C /usr/local && rm /tmp/lima.tgz
 # Playwright's Chromium, for lever's browser tests of the chat page. It lives
 # outside the home: lever mounts the agent's home over /home/lever at runtime,
 # which would hide a browser installed under ~/.cache.

@@ -36,7 +36,9 @@ import (
 //     (conv-NAME.tgz), copy the hub database, checked against its sha256
 //     in the VM (hub.db, and its -wal and -shm when present), and copy the
 //     1.x hub files of the state directory (state.NAME), for a rollback;
-//  4. write the manifest and rename the bundle into place.
+//  4. add to chat.json the DMs each agent had under its earlier hub ids,
+//     read from the copy of the hub database;
+//  5. write the manifest and rename the bundle into place.
 func Export(ctx context.Context, e *Env) error {
 	if err := e.check(true); err != nil {
 		return err
@@ -104,6 +106,9 @@ func Export(ctx context.Context, e *Env) error {
 	}
 	if err := e.copyHubDB(ctx, part); err != nil {
 		return fmt.Errorf("%w. Run export again", err)
+	}
+	if err := e.addEarlierChats(ctx, part, hub); err != nil {
+		return fmt.Errorf("reading the earlier chats: %w. Run export again", err)
 	}
 	if err := copyStateFiles(st, part); err != nil {
 		return err

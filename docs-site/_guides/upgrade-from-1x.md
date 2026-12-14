@@ -22,9 +22,10 @@ pass `--config PATH`).
 
 - Run the latest 1.x release first. An install from before the hub identity
   record (`hub-identity.json`) is refused by export.
-- `lever.yaml` must load under 2.0. Remove any key 2.0 no longer reads; 1.x
-  ignores what it does not need. In particular, delete the `scion:` block:
-  2.0 refuses it, and 1.x keeps running on the scion already in the jail.
+- `lever.yaml` must load under 2.0, apart from the `scion:` block and
+  `remote.landing`: `lever-upgrade-1x` ignores those two. Leave them in place
+  until the import is done, since 1.x needs `landing: chat` while `remote.push`
+  is on. Remove any other key 2.0 no longer reads.
 - If `lever.yaml` sets `chat.server` (a central chat server), remove it for
   the upgrade and set it again afterwards. The chat history is imported into
   the instance's local store only.
@@ -44,8 +45,10 @@ pass `--config PATH`).
    1.x `lever` is not first on `PATH`). The agents are suspended, the hub and
    the host daemons stop, and the VM keeps running. Last, it saves each
    agent's conversation, a copy of the hub database and a copy of the 1.x
-   hub files of the state directory. All of it goes into
-   `.lever-state/upgrade/1x-bundle/` (mode 0700, files 0600). Its
+   hub files of the state directory. The hub's API serves only an agent's
+   current chat, and 1.x started a new one at each `lever up --fresh`, so
+   export adds the earlier ones from the copy of the hub database. All of it
+   goes into `.lever-state/upgrade/1x-bundle/` (mode 0700, files 0600). Its
    `manifest.json` records the format, the instance id, the time and the
    sha256 of every file.
 
@@ -92,7 +95,8 @@ pass `--config PATH`).
      state directory (`controller.pat`, `remote.pat`, `hub-identity.json`,
      `hub-auth.key` and their records), and the bundle is marked imported.
 
-4. **Run `lever up`.**
+4. **Delete the `scion:` block and `remote.landing` from `lever.yaml`** (2.0
+   refuses both), then **run `lever up`.**
 
 Each step is done once. A run that stops anywhere is finished by running the
 same command again. Steps out of order are refused:

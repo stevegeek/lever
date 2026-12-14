@@ -48,6 +48,10 @@ A fleet is a **manager** agent with the whole project tree as its workspace and
 broker-granted authority to orchestrate the others, plus **worker** agents each
 confined to a subtree with narrower tool grants.
 
+You talk to them in **rooms**, with other people too, from a web page that also
+shows each agent's live output, a terminal, and buttons to start and stop
+agents; see [what Lever is](/introduction/#what-you-can-do-from-the-web-page).
+
 **Platforms:** macOS on Apple Silicon with [OrbStack](https://orbstack.dev), or
 Lima (macOS `vz`, Linux QEMU/KVM; Lima >= 2.0.0, checked at bring-up). The
 Linux/Lima path is validated end-to-end. `lever stop` -> `lever up` resumes the manager conversation; if the resume fails, lever keeps the record, and `lever up --fresh` is how you start a new one.

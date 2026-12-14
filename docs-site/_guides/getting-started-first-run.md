@@ -166,6 +166,12 @@ To see a worker's session directly, run `lever attach worker` from your host (an
 instance root). To message an agent from the host without attaching, use `lever msg send "…" --to
 worker` (or `--to hello-worker` for the manager); the note lands as the agent's next user turn.
 
+Messages between agents (`lever-manager msg send`) are posts in a **room** the two share, kept by
+the [chat server](/chat-server/) (local to the host; nothing to set up). A host note from
+`lever msg send` is not a room post. This example does not turn on the web page. With `remote.enabled` you can read and post in the rooms from a browser, mention
+agents with `@name`, watch their live output, open a terminal, start and stop them, make rooms and
+start agents: see [remote access](/remote-access/#the-chat-page).
+
 When `worker` finishes, the file it wrote (`workers/worker/haiku.md`) is there on your host; it was
 mounted in place.
 

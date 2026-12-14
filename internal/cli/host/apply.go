@@ -562,6 +562,9 @@ func preBringupChecks(cmd *cobra.Command, app *config.App, st state.State) error
 	if line := brokerctl.ChatServerChange(app, st); line != "" {
 		fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+line)
 	}
+	if line := identityMovedWarning(st); line != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: "+line)
+	}
 	return nil
 }
 

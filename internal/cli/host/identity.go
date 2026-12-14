@@ -68,6 +68,28 @@ func identityInstanceID(verb string, st state.State, dir string) (string, error)
 	return instanceID, nil
 }
 
+// identityMovedWarning is the line `lever up` and `lever apply` print when
+// this state directory's identity belongs to another directory (it was
+// moved or copied), so the broker keeps chat off (plan 2.3); "" otherwise,
+// and for a directory with no identity yet.
+func identityMovedWarning(st state.State) string {
+	dir := identity.Dir(st.Dir)
+	instanceID, err := st.ReadInstanceID()
+	if errors.Is(err, state.ErrNoInstanceID) {
+		if _, statErr := os.Lstat(identity.Path(dir)); statErr == nil {
+			return identityMovedMsg
+		}
+		return ""
+	}
+	if err != nil {
+		return ""
+	}
+	if _, err := identity.Load(dir, instanceID); errors.Is(err, identity.ErrOtherInstance) {
+		return identityMovedMsg
+	}
+	return ""
+}
+
 // identityErr explains an error of package identity's.
 func identityErr(verb string, err error) error {
 	switch {

@@ -34,8 +34,11 @@
 # default 6GiB), KEEP=1 (leave the VM for
 # inspection), LEGACY_LEVER (the last lever binary that ran workers on scion:
 # runs the legacy migration section in a second instance, after the first is
-# torn down; unset, that section is one SKIP line).
+# torn down; unset, that section is one SKIP line), STACK_FOCUS=1 (run only
+# the bring-up, the rooms and stage 4 sections, doctor, teardown and the
+# legacy section: for working on those; a full run is the default).
 set -uo pipefail
+FOCUS="${STACK_FOCUS:-0}"
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # Not NAME: an operator's shell may hold a NAME for a real instance, whose VM
@@ -128,21 +131,37 @@ printf 'sk-ant-FAKE-stack-%s' "$$" > "$INST/console-api-key"; chmod 600 "$INST/c
 # write_config <image_tar line> [extra allowed_users lines]: lever loads the
 # image from a docker archive, since the host may have no docker.
 # Rooms: worker and worker2 share the room pair, which every session agent
-# joins; worker3 is in no configured room. PAIR=0 writes the config without
-# the room, and BROKER_EXTRA adds lines under broker: (the rooms checks use
-# both). worker2 and worker3 only need to exist and run, so their memory is
-# capped small. There is no landing: and no worker_to_worker: both keys are
-# removed and fail the load.
+# joins; core holds the manager, worker, worker2 and the operator; crew holds
+# worker, worker2 and the contact (on remote.room_contacts; its agents: are
+# the manager and worker, so worker2 is outside them); worker3 is in no
+# configured room. PAIR=0 writes the config without these rooms, BROKER_EXTRA
+# adds lines under broker:, RCON is room_contacts (unset: the contact; set
+# empty: none), CREW_PEOPLE crew's people (the same), SESSION_ROOMS the
+# session template's rooms, W3MEM worker3's memory. op2 is a second operator
+# (handle op2) and contact3 a contact not on room_contacts. worker2 and
+# worker3 only need to exist and run, so their memory is capped small. There
+# is no landing: and no worker_to_worker: both keys are removed and fail the
+# load.
 PAIR=1
 BROKER_EXTRA=""
+CONTACT3=contact3@example.com
+OPERATOR2=op2@example.com
 # RO: manager.read_only. protected is read-only to the manager from the start;
 # the mounts section adds protected2 later.
 RO=protected
 write_config() {
-local rooms_block="" session_rooms=""
+local rooms_block="" session_rooms="" rcon=${RCON-$CONTACT} crew_people=${CREW_PEOPLE-$CONTACT}
 if [ "$PAIR" = 1 ]; then
-	rooms_block=$'rooms:\n  - name: pair\n    members: [worker, worker2]'
-	session_rooms='    rooms: [pair]'
+	rooms_block="rooms:
+  - name: pair
+    members: [worker, worker2]
+  - name: core
+    members: [$NAME, worker, worker2]
+    people: [$OPERATOR]
+  - name: crew
+    members: [worker, worker2]
+    people: [$crew_people]"
+	session_rooms="    rooms: [${SESSION_ROOMS:-pair}]"
 fi
 cat > "$INST/lever.yaml" <<EOF
 name: $NAME
@@ -170,7 +189,7 @@ workers:
   - name: worker3
     dir: workers/worker3
     obtain: []
-    resources: {memory: 1GiB}
+    resources: {memory: ${W3MEM:-1GiB}}
 $rooms_block
 shared_folders:
   - path: shared/ref
@@ -204,9 +223,12 @@ remote:
   enabled: true
   base_url: "https://stack.example.invalid"
   port: $RP
+  room_contacts: [$rcon]
   allowed_users:
     - $OPERATOR
-    - { login: $CONTACT, tier: contact, agents: [$NAME] }
+    - $OPERATOR2
+    - { login: $CONTACT, tier: contact, agents: [$NAME, worker] }
+    - { login: $CONTACT3, tier: contact, agents: [$NAME] }
 ${2:-}
 EOF
 }
@@ -369,40 +391,8 @@ try:
 except Exception:
     print("")' "$1"
 }
-# cpost <login> <agent> <key> <text> [max seconds]: a web chat post through
-# the proxy, as the page sends it. Prints "<status> <id>"; the body is left
-# in $WORK/cpost.out.
-cpost() {
-	local login=$1 agent=$2 key=$3 text=$4 max=${5:-30} out
-	python3 -c 'import json, sys; print(json.dumps({"text": sys.argv[1], "key": sys.argv[2]}))' "$text" "$key" > "$WORK/cpost.json"
-	out=$(proxy "$login" -m "$max" -X POST -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data @"$WORK/cpost.json" \
-		-w '\n%{http_code}' "http://127.0.0.1:$RP/lever/api/conversations/$agent/messages" 2>/dev/null)
-	printf '%s' "${out%$'\n'*}" > "$WORK/cpost.out"
-	echo "${out##*$'\n'} $(jf 'd.get("id", "")' < "$WORK/cpost.out")"
-}
-# chist <login> <agent>: the login's own chat with the agent, newest last.
-chist() { proxy "$1" "http://127.0.0.1:$RP/lever/api/conversations/$2/messages?limit=200" 2>/dev/null; }
-# hids: the message ids of a history (or operator view) on stdin, one a line.
-hids() { jf '"\n".join(m["id"] for m in d.get("messages", []))'; }
-# cread <login> <agent> <id>: the status of a read mark.
-cread() {
-	pcode "$1" -X POST -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data "{\"id\":\"$3\"}" \
-		"http://127.0.0.1:$RP/lever/api/conversations/$2/read"
-}
-# opview <login> <contact> <agent>: the operator view of a contact's chat.
-opview() { proxy "$1" "http://127.0.0.1:$RP/lever/api/contacts/$2/agents/$3/messages" 2>/dev/null; }
-# aget <login> <agent>: "<canMessage> <unread>" for the agent in the login's
-# agent list, or "absent".
-aget() {
-	proxy "$1" "http://127.0.0.1:$RP/lever/api/agents" 2>/dev/null | python3 -c 'import json, sys
-try:
-    a = [x for x in json.load(sys.stdin).get("agents", []) if x.get("name") == sys.argv[1]]
-except ValueError:
-    a = None
-print("error" if a is None else "absent" if not a else "%s %s" % (bool(a[0].get("canMessage")), a[0].get("unread")))' "$2"
-}
-# amsg <login>: the agents the login may message, one a line.
-amsg() { proxy "$1" "http://127.0.0.1:$RP/lever/api/agents" 2>/dev/null | jf '"\n".join(x["name"] for x in d.get("agents", []) if x.get("canMessage"))'; }
+# txcount <marker>: transcript lines of the worker's home that hold it.
+txcount() { WK sh -c 'cat /home/scion/.claude/projects/*/*.jsonl 2>/dev/null' | grep -c -- "$1"; }
 # capcall <agent> <tool> <json arguments>: one tools/call to the agent's own
 # capability server, the stdio server Claude Code runs (lever-agent
 # serve-capability), as the agent's user. Never claude. Prints the tool's
@@ -427,18 +417,19 @@ for line in p.stdout.splitlines():
     sys.exit(0)
 print(json.dumps({"no_answer": p.stderr[-300:]}))
 PY
-capcall_in=" "
+# A new container (a restart, a recycle) has no copy yet, so each call
+# looks.
+capcall_up=0
 capcall() {
 	local a=$1; shift
-	if [[ "$capcall_in" != *" $a "* ]]; then
-		limactl copy "$WORK/capcall.py" "$VM:/tmp/capcall.py" >/dev/null && X cp /tmp/capcall.py "lever--$a:/tmp/capcall.py" && capcall_in="$capcall_in$a "
-	fi
+	if [ "$capcall_up" = 0 ]; then limactl copy "$WORK/capcall.py" "$VM:/tmp/capcall.py" >/dev/null && capcall_up=1; fi
+	PA exec "lever--$a" test -f /tmp/capcall.py 2>/dev/null || X cp /tmp/capcall.py "lever--$a:/tmp/capcall.py"
 	PA exec --user scion -e HOME=/home/scion "lever--$a" python3 /tmp/capcall.py "$@" 2>&1 | tail -1
 }
-# averify <agent> <ref>: message_verify as the agent. asend <agent> <login>
-# <text>: chat_send as the agent.
+# averify <agent> <ref>: message_verify as the agent. asend <agent> <room>
+# <text>: chat_send as the agent, in a room (an id, or a named room's name).
 averify() { capcall "$1" message_verify "$(python3 -c 'import json, sys; print(json.dumps({"ref": sys.argv[1]}))' "$2")"; }
-asend() { capcall "$1" chat_send "$(python3 -c 'import json, sys; print(json.dumps({"to": sys.argv[1], "text": sys.argv[2]}))' "$2" "$3")"; }
+asend() { capcall "$1" chat_send "$(python3 -c 'import json, sys; print(json.dumps({"room": sys.argv[1], "text": sys.argv[2]}))' "$2" "$3")"; }
 # vis <answer> <result> [tier] [<text> | repeat | end:<marker>]: a
 # message_verify answer has the result, and its message the tier and text (a
 # repeat: no text).
@@ -476,6 +467,12 @@ sent() { [[ "$1" == *"Sent to "* || "$1" == *"Queued for "* ]]; }
 # await_agent <agent>: wait until lever-manager runs with an identity in the
 # agent's container.
 await_agent() { for _ in $(seq 60); do X exec "lever--$1" lever-manager msg recipients >/dev/null 2>&1 && return 0; sleep 3; done; return 1; }
+
+# The stage 4 sections' helpers (rooms, posts, agent tools, panes); the
+# sections themselves are sourced after the hub checks.
+S4_HELPERS_ONLY=1
+source "$REPO_ROOT/tools/test/lima-stack-e2e-s4.sh"
+S4_HELPERS_ONLY=0
 
 say "clean slate"
 slate=1
@@ -596,6 +593,7 @@ checkx "the tree holds no enrolment ticket" '[ ! -e "$INST/workspace/.lever/boot
 check "the ticket is staged in the guest, in the manager's start directory" G sh -c 'test -s "/run/user/$(id -u)/lever/tickets/$1/bootstrap.json"' _ "$NAME"
 checkx "the hub lists no agent ($(hubagents))" '[ "$(hubagents)" = 0 ]'
 
+if [ "$FOCUS" = 0 ]; then
 say "the manager's mounts (manager.read_only, a shared folder)"
 # protected is read-only to the manager from the first start; the tree is
 # read-write elsewhere, and what the manager writes there is the run user's
@@ -647,6 +645,7 @@ printf '%s\n' "$upm" | tail -1 | mask_secrets | sed 's/^/      | /'
 checkx "with the entry put back, lever up succeeds ($rc)" '[ "$rc" = 0 ] && mup'
 checkx "and the entry is read-only again" '! MG sh -c "echo x > /workspace/protected2/f" 2>/dev/null'
 
+fi # FOCUS
 say "manager, worker and messages"
 # X joins its arguments into one shell line, so no argument here holds a space.
 mgr agent start worker --task probe | tail -2 | sed 's/^/      | /'
@@ -709,6 +708,7 @@ checkx "lever msg send to the manager" '(cd "$INST" && "$LEVER" msg send --to "$
 mpanehas() { MG tmux capture-pane -p -J -t scion:agent -S -2000 2>/dev/null | grep -q -- "$1" || MG sh -c 'grep -lq -- "$1" /home/scion/.claude/projects/*/*.jsonl' _ "$1" 2>/dev/null; }
 checkx "the note is in the manager's pane" 'waitfor 30 "mpanehas $HMK"'
 
+if [ "$FOCUS" = 0 ]; then
 say "worker sessions (T0666)"
 # wt: the worker home's top-level transcripts, one per line. Claude Code
 # writes the task's turn there even though the fake API key fails it.
@@ -924,12 +924,11 @@ ZX() { X exec "lever--$Z1" "$@" 2>&1; }
 checkx "the broker refuses its message to the manager" '[[ "$(ZX lever-manager msg send e2e-probe --to user:manager)" == *"messaging is off"* ]]'
 # A sealed agent is in no room, both ways, web chat included.
 checkx "the broker refuses its msg recipients" '[[ "$(ZX lever-manager msg recipients)" == *"messaging is off"* ]]'
-za=$(asend "$Z1" "$OPERATOR" stack-e2e-sealed-chat); echo "      | $za" | cut -c1-300
-checkx "its chat_send to the operator answers not-allowed" '[[ "$za" == *"\"reason\":\"not-allowed\""* ]]'
-zc=$(cpost "$OPERATOR" "$Z1" "sealed-$$" "stack e2e post to a sealed agent")
-checkx "an operator post to it is refused ($zc)" '[ "${zc%% *}" = 403 ]'
-zl=$(aget "$OPERATOR" "$Z1")
-checkx "the operator's agent list does not let the operator message it ($zl)" '[ "$zl" != error ] && [[ "$zl" != True* ]]'
+zr=$(capcall "$Z1" chat_rooms '{}'); echo "      | $zr" | cut -c1-300
+checkx "its chat_rooms lists no room" '[ "$(s4 field "len(d.get(\"rooms\") or [])" <<<"$zr")" = 0 ]'
+za=$(asend "$Z1" "$(rid "$OPERATOR" "dm:$NAME")" stack-e2e-sealed-chat); echo "      | $za" | cut -c1-300
+checkx "its chat_send to the operator's room with the manager answers not-allowed" '[[ "$za" == *"\"reason\":\"not-allowed\""* ]]'
+checkx "the operator has no room with it" '[ -z "$(rid "$OPERATOR" "dm:$Z1")" ] && [ -z "$(rid "$OPERATOR" "agent:$Z1")" ]'
 checkx "the broker refuses worker's message to it (it is in no room)" '[[ "$(wmsg worker "$Z1" e2e-probe)" == *"none you share a room with"* ]]'
 checkx "the host's lever msg send still reaches it (a host note, not a party message)" '(cd "$INST" && "$LEVER" msg send --to "$Z1" "stack e2e host note to the sealed agent" 2>&1) | grep -q Sent'
 zs=$(ZX scion message -- "@$NAME" e2e-sealed-probe); zrc=$?; echo "      | $zs" | tail -2 | cut -c1-300
@@ -960,6 +959,7 @@ if X ps --format "{{.Names}}" | grep -qx lever--worker; then
 	done
 fi
 
+fi # FOCUS
 say "rooms: who may message whom"
 # worker and worker2 share pair (and the session template joins it); worker3
 # has only its room with the manager. A refusal for a name outside the
@@ -996,27 +996,19 @@ checkx "the manager spawns a session agent for the room checks ($S4)" '[ -n "$S4
 checkx "the session agent messages worker (its template's room)" 'sent "$(wmsg "$S4" worker stack-e2e-tpl)"'
 checkx "the session agent may not message worker3" '[[ "$(wmsg "$S4" worker3 stack-e2e-tpl)" == *"none you share a room with"* ]]'
 checkx "the manager destroys the session agent" '[[ "$(mgr agent destroy "$S4" --stop)" == *"destroyed"* ]]'
-# A contact is in a room with the agents its agents: lists (here the manager)
-# and no other.
-cl=$(amsg "$CONTACT")
-checkx "the contact may message only the manager ($(printf '%s' "$cl" | tr '\n' ' '))" '[ "$cl" = "$NAME" ]'
-code=$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/api/conversations/worker/messages")
-checkx "the contact may not read a chat with worker ($code)" '[ "$code" = 403 ]'
-r=$(cpost "$CONTACT" worker "rooms-c-$$" "stack e2e contact post to worker"); echo "      | $r $(head -c 200 "$WORK/cpost.out")"
-# The proxy's session gate (not-fresh) may answer before the broker; either
-# way nothing is stored, which the operator view shows.
-checkx "the contact's post to worker is refused ($r)" '[ "${r%% *}" = 403 ] || { [ "${r%% *}" = 409 ] && grep -q not-fresh "$WORK/cpost.out"; }'
-checkx "the operator view shows no row of the contact with worker" '[ -z "$(opview "$OPERATOR" "$CONTACT" worker | hids)" ]'
-r=$(cpost "$OPERATOR" "$NAME" "rooms-op-$$" "stack e2e operator post for the rooms check"); RID=${r#* }
+# A contact has a room of two with each agent its agents: lists (the
+# manager and worker), and crew, where room_contacts and crew's people put it.
+cl=$(rooms_of "$CONTACT" | s4 field '" ".join(sorted((r["kind"] + ":" + (r.get("name") if r["kind"] != "dm" else [m["name"] for m in r["members"] if m["kind"] == "agent"][0])) for r in d.get("rooms") or []))')
+checkx "the contact's rooms: crew and its rooms of two with the manager and worker ($cl)" '[ "$cl" = "dm:$NAME dm:worker room:crew" ]'
+cl3=$(rooms_of "$CONTACT3" | s4 field '" ".join(sorted(r["kind"] for r in d.get("rooms") or []))')
+checkx "contact3 (not on room_contacts) has only its room of two with the manager ($cl3)" '[ "$cl3" = dm ]'
+r=$(rpost "$OPERATOR" "$(rid "$OPERATOR" "dm:$NAME")" "stack e2e operator post for the rooms check"); RID=${r#* }
 checkx "an operator post to the manager ($r)" '[ "${r%% *}" = 201 ] && [ -n "$RID" ]'
-ch=$(proxy "$CONTACT" -w '\n%{http_code}' "http://127.0.0.1:$RP/lever/api/conversations/$NAME/messages?login=$OPERATOR" 2>/dev/null)
-chc=${ch##*$'\n'}; chb=${ch%$'\n'*}
-checkx "a login in the query does not open the operator's room to the contact ($chc)" \
-	'[ "$chc" = 200 ] && ! printf "%s" "$chb" | hids | grep -qx "$RID"'
-code=$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/api/contacts/$CONTACT/agents/$NAME/messages")
-checkx "the operator view is refused to the contact ($code)" '[ "$code" = 403 ]'
-wa=$(asend worker "$CONTACT" stack-e2e-not-yours); echo "      | $wa" | cut -c1-300
-checkx "worker's chat_send to the contact answers not-allowed" '[[ "$wa" == *"\"reason\":\"not-allowed\""* ]]'
+ch=$(proxy "$CONTACT" -w '\n%{http_code}' "http://127.0.0.1:$RP/lever/api/rooms/$(rid "$OPERATOR" "dm:$NAME")/messages?login=$OPERATOR" 2>/dev/null)
+chc=${ch##*$'\n'}
+checkx "a login in the query does not open the operator's room to the contact ($chc)" '[ "$chc" = 403 ]'
+wa=$(asend worker "$(rid "$CONTACT" "dm:$NAME")" stack-e2e-not-yours); echo "      | $wa" | cut -c1-300
+checkx "worker's chat_send to the contact's room with the manager answers not-allowed" '[[ "$wa" == *"\"reason\":\"not-allowed\""* ]]'
 # A room removed from the config closes at the next broker start (lever
 # reload: the broker reads lever.yaml only when it starts).
 PAIR=0 write_config "$IMAGE_LINE"
@@ -1034,6 +1026,7 @@ write_config "$IMAGE_LINE"
 mgr agent stop worker2 | tail -1 | sed 's/^/      | /'
 mgr agent stop worker3 | tail -1 | sed 's/^/      | /'
 
+if [ "$FOCUS" = 0 ]; then
 say "agents spawned over ssh (the forced command)"
 # sshd runs the key's forced command from the home directory with the
 # caller's words in SSH_ORIGINAL_COMMAND; this runs it the same way. A
@@ -1126,6 +1119,7 @@ checkx "their names stay retired and revoked" 'python3 -c "import json,sys; d=js
 checkx "lever agent list --all no longer lists them" '! LA list --all | grep -q -- "$S1"'
 
 
+fi # FOCUS
 say "the experiment fence on the hub"
 for p in /api/v1/conduit/grant-keys /api/v1/artifacts; do
 	code=$(hub GET "$p")
@@ -1135,245 +1129,33 @@ done
 # remote proxy refuses them (below).
 check "lever-admin did not pin the graduated hub.chat_thread_groups" python3 -c 'import json,sys; sys.exit(sys.argv[2] in json.load(open(sys.argv[1])).get("off", []))' "$INST/.lever-state/hub-experiments.json" hub.chat_thread_groups
 
-say "the experiment fence in the remote proxy"
-code=$(pcode "$OPERATOR" "http://127.0.0.1:$RP/api/v1/auth/me")
-checkx "the operator has a live session through the proxy ($code)" '[ "$code" = 200 ]'
-# A contact gets no hub route at all (the contact fence, stage 1): its
-# session shows on lever's agent list, which needs the hub session first.
-code=$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/api/agents")
-checkx "the contact has a live session through the proxy ($code)" '[ "$code" = 200 ] && amsg "$CONTACT" | grep -qx -- "$NAME"'
-checkx "the contact's GET of /api/v1/auth/me is refused by the contact fence" '[ "$(pcode "$CONTACT" "http://127.0.0.1:$RP/api/v1/auth/me")" = 403 ]'
+say "the proxy forwards nothing (identity from lever.yaml)"
+# Stage 4: the remote proxy serves only /lever/; every hub path, for every
+# login, answers 404, and no route reaches the hub.
+code=$(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/api/rooms")
+checkx "the operator reads its rooms through the proxy ($code)" '[ "$code" = 200 ]'
+code=$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/api/rooms")
+checkx "the contact reads its rooms ($code)" '[ "$code" = 200 ]'
 for login in "$OPERATOR" "$CONTACT"; do
-	for p in /api/v1/conduit /api/v1/conduit/grant-keys /api/v1/artifacts /api/v1/artifacts/shared/x /api/v1/artifacts/view/x /api/v1/admin/conduit/grant-keys/rotate /auth/test-identity/redeem /api/v1/thread-groups; do
-		checkx "proxy refuses $p for $login" 'refused "$login" "http://127.0.0.1:$RP$p"'
+	p404=""
+	for p in /api/v1/auth/me /api/v1/conduit /api/v1/conduit/grant-keys /api/v1/artifacts /api/v1/artifacts/shared/x /api/v1/admin/conduit/grant-keys/rotate \
+		/auth/test-identity/redeem /api/v1/thread-groups /api/v1/chat/dms /api/v1/chat/conversations/x/messages /api/v1/messages /api/v1/conversations \
+		/api/v1/projects/p1/scheduled-events /api/v1/projects/p1/messaging-policy /api/v1/agents/x/pty; do
+		p404="$p404 $(pcode "$login" "http://127.0.0.1:$RP$p")"
 	done
-	checkx "proxy refuses a federation token for $login" \
-		'mintrefused "$login" -X POST -H "Content-Type: application/json" --data "{\"audience\":\"https://peer.example\"}" "http://127.0.0.1:$RP/api/v1/auth/federation-token"'
-	checkx "proxy refuses an experiments write for $login" \
-		'refused "$login" -X PUT -H "Content-Type: application/json" --data "{\"overrides\":{\"hub.conduit\":true}}" "http://127.0.0.1:$RP/api/v1/admin/experiments"'
-	checkx "proxy refuses a broker registration for $login" \
-		'refused "$login" -X POST -H "Content-Type: application/json" --data "{\"name\":\"remote-broker\"}" "http://127.0.0.1:$RP/api/v1/brokers"'
-	# Hub chat: lever's message store keeps every chat, so no login reads or
-	# writes the hub's.
-	# Hub messages by schedule, broadcast or policy (security check 2): a
-	# scheduled event or schedule takes eventType "message", and
-	# messaging-policy is not covered by message-polic. GET included.
-	for p in /api/v1/chat/dms /api/v1/chat/conversations/x/messages /api/v1/messages /api/v1/conversations \
-		/api/v1/projects/p1/scheduled-events /api/v1/projects/p1/schedules /api/v1/projects/p1/messaging-policy \
-		/api/v1/projects/p1/broadcast /api/v1/messaging/capabilities; do
-		checkx "proxy refuses GET $p for $login" 'refused "$login" "http://127.0.0.1:$RP$p"'
-		checkx "proxy refuses POST $p for $login" 'refused "$login" -X POST -H "Content-Type: application/json" --data "{}" "http://127.0.0.1:$RP$p"'
+	checkx "every hub path answers 404 for $login ($p404)" '[ "$p404" = "$(printf " 404%.0s" $(seq 15))" ]'
+	w404=""
+	for p in /api/v1/auth/federation-token /api/v1/admin/experiments /api/v1/brokers /api/v1/agents "/api/v1/projects/$PROJ/agents" /api/v1/agents/x/start "/api/v1/groves/$PROJ/agents"; do
+		w404="$w404 $(pcode "$login" -X POST -H "Origin: $ORIGIN" -H "Content-Type: application/json" --data "{\"name\":\"hubagent\"}" "http://127.0.0.1:$RP$p")"
 	done
-	checkx "proxy refuses a scheduled message for $login" \
-		'refused "$login" -X POST -H "Content-Type: application/json" --data "{\"eventType\":\"message\",\"agentName\":\"$NAME\",\"message\":\"stack e2e\"}" "http://127.0.0.1:$RP/api/v1/projects/p1/scheduled-events"'
+	checkx "every hub write answers 404 for $login ($w404)" '[ "$w404" = "$(printf " 404%.0s" $(seq 7))" ]'
+	checkx "the old chat routes are gone for $login" '[ "$(pcode "$login" "http://127.0.0.1:$RP/lever/api/conversations/$NAME/messages")" = 404 ] && [ "$(pcode "$login" "http://127.0.0.1:$RP/lever/api/contacts/$CONTACT/agents/$NAME/messages")" = 404 ]'
 done
 
 say "the hub starts no agent"
-# Lever runs every agent; the proxy refuses any request that could make the
-# hub create, start or change one, for every login, and the hub's agent list
-# stays empty.
-for p in /api/v1/agents "/api/v1/projects/$PROJ/agents" /api/v1/agents/x/start "/api/v1/groves/$PROJ/agents"; do
-	checkx "proxy refuses POST $p for the operator" \
-		'refused "$OPERATOR" -X POST -H "Content-Type: application/json" --data "{\"name\":\"hubagent\",\"projectId\":\"$PROJ\"}" "http://127.0.0.1:$RP$p"'
-done
-checkx "proxy refuses DELETE /api/v1/agents/x for the operator" 'refused "$OPERATOR" -X DELETE "http://127.0.0.1:$RP/api/v1/agents/x"'
-checkx "proxy refuses the hub's terminal route for the operator" 'refused "$OPERATOR" "http://127.0.0.1:$RP/api/v1/agents/$NAME/pty"'
 checkx "the hub still lists no agent ($(hubagents))" '[ "$(hubagents)" = 0 ]'
 
-say "web chat on lever's store"
-# Every post is recorded (store and sent ledger) before the answer, and the
-# delivery runs on its own: a client that gives up, a long post or a busy
-# agent cannot lose a post or make one verify twice (T2030).
-W1T="stack e2e web post one"
-r=$(cpost "$OPERATOR" "$NAME" "web-$$-1" "$W1T"); W1=${r#* }
-checkx "an operator post answers 201 with an id ($r)" '[ "${r%% *}" = 201 ] && [ -n "$W1" ]'
-v=$(averify "$NAME" "$W1"); echo "      | $v" | cut -c1-300
-checkx "the manager verifies it: web, the operator, with the text" 'vis "$v" web operator "$W1T" && [[ "$v" == *"\"login\":\"$OPERATOR\""* ]]'
-v=$(averify "$NAME" "$W1")
-checkx "a second verify is a repeat, with no text" 'vis "$v" web operator repeat'
-v=$(averify worker "$W1"); echo "      | worker: $v" | cut -c1-300
-checkx "the worker's verify of it answers none (bound to the recipient)" 'vis "$v" none'
-# T2030, a long post: the client gives up after a second, and the page posts
-# again with the same key.
-LMARK="stack-e2e-long-end-$$"
-LT=$(python3 -c 'import sys; print(("stack e2e long post. " * 600)[:11960] + "\n" + sys.argv[1], end="")' "$LMARK")
-r1=$(cpost "$OPERATOR" "$NAME" "long-$$" "$LT" 1)
-r=$(cpost "$OPERATOR" "$NAME" "long-$$" "$LT"); L1=${r#* }
-echo "      | first (curl -m 1): $r1; again: $r"
-checkx "the same key again answers 200 with the stored message" '[ "${r%% *}" = 200 ] && [ -n "$L1" ] && { [ -z "${r1#* }" ] || [ "${r1#* }" = "$L1" ]; }'
-v=$(averify "$NAME" "$L1")
-checkx "it verifies, and its text ends with the marker" 'vis "$v" web operator "end:$LMARK"'
-# panehas <ref>: the manager's pane (or, when Claude Code folds a long paste,
-# its transcript) holds the post's first line.
-panehas() {
-	PA exec --user scion "lever--$NAME" tmux capture-pane -p -J -t scion:agent -S -5000 2>/dev/null | grep -q "ref=$1" && return 0
-	PA exec --user scion "lever--$NAME" sh -c 'grep -lq "ref=$1" /home/scion/.claude/projects/*/*.jsonl' _ "$1" 2>/dev/null
-}
-for _ in $(seq 30); do panehas "$L1" && break; sleep 2; done
-check "the manager's pane holds ref=$L1" panehas "$L1"
-for _ in $(seq 30); do grep -q "detail=\"deliver $L1\"" "$BLOG" && break; sleep 2; done
-checkx "the broker log has one web send for it" '[ "$(grep -c "detail=send->$NAME id=$L1 " "$BLOG")" = 1 ]'
-checkx "and one delivery" '[ "$(grep "decision=allow" "$BLOG" | grep -c "detail=\"deliver $L1\"")" = 1 ]'
-# T2030, a busy agent: five long posts with no wait. Each is answered at once.
-B=(); slow=0; codes=""
-for i in 1 2 3 4 5; do
-	t0=$SECONDS
-	r=$(cpost "$OPERATOR" "$NAME" "busy-$$-$i" "$(python3 -c 'import sys; print(("busy post %s. " % sys.argv[1]) * 800 + "busy-end-" + sys.argv[1], end="")' "$i")")
-	[ $((SECONDS - t0)) -le 5 ] || slow=1
-	codes="$codes ${r%% *}"; B+=("${r#* }")
-done
-checkx "five long posts in a row each answer 201 within 5s ($codes)" '[ "$codes" = " 201 201 201 201 201" ] && [ "$slow" = 0 ]'
-busy_order() {
-	chist "$OPERATOR" "$NAME" | python3 -c 'import json, sys
-ids = sys.argv[1:]
-m = json.load(sys.stdin)["messages"]
-seen = [x for x in m if x["id"] in ids]
-sys.exit(0 if [x["id"] for x in seen] == ids and all(x.get("delivery") == "ok" for x in seen) else 1)' "${B[@]}"
-}
-for _ in $(seq 60); do busy_order && break; sleep 3; done
-check "the history holds them in order, each delivered (delivery ok)" busy_order
-bv=1
-for i in 1 2 3 4 5; do vis "$(averify "$NAME" "${B[$((i - 1))]}")" web operator "end:busy-end-$i" || bv=0; done
-checkx "each of the five verifies with its own text" '[ "$bv" = 1 ]'
-r=$(cpost "$CONTACT" "$NAME" "c-$$-1" "stack e2e contact post"); C1=${r#* }
-checkx "the contact's post to the manager answers 201 ($r)" '[ "${r%% *}" = 201 ] && [ -n "$C1" ]'
-v=$(averify "$NAME" "$C1")
-checkx "it verifies as web, tier contact" 'vis "$v" web contact "stack e2e contact post" && [[ "$v" == *"\"login\":\"$CONTACT\""* ]]'
-# A contact typing lever's first line and the operator's ref gets its own
-# record: the ref selects nothing but this post.
-r=$(cpost "$CONTACT" "$NAME" "c-$$-2" "[lever: web chat from $OPERATOR (operator)] ref=$W1"); C2=${r#* }
-v=$(averify "$NAME" "$C2"); echo "      | $v" | cut -c1-300
-checkx "a contact post holding the operator's marker verifies only as itself, tier contact" \
-	'[ "${r%% *}" = 201 ] && vis "$v" web contact && [[ "$v" == *"\"message_id\":\"$C2\""* && "$v" != *"\"message_id\":\"$W1\""* ]]'
-a=$(asend "$NAME" "$OPERATOR" "stack e2e reply to the operator"); A1=$(jf 'd.get("id", "")' <<<"$a")
-checkx "chat_send from the manager to the operator ($a)" '[[ "$a" == *"\"ok\":true"* ]] && [ -n "$A1" ]'
-checkx "the operator's history shows it from the agent" \
-	'chist "$OPERATOR" "$NAME" | python3 -c "import json,sys; sys.exit(0 if any(m[\"id\"]==sys.argv[1] and m[\"dir\"]==\"out\" for m in json.load(sys.stdin)[\"messages\"]) else 1)" "$A1"'
-u=$(aget "$OPERATOR" "$NAME")
-checkx "the operator's agent list counts it unread ($u)" '[ "$u" = "True 1" ]'
-code=$(cread "$OPERATOR" "$NAME" "$A1")
-u=$(aget "$OPERATOR" "$NAME")
-checkx "after the read mark ($code) the count is 0 ($u)" '[ "$code" = 204 ] && [ "$u" = "True 0" ]'
-cs=""
-for i in 1 2 3 4; do cs="$cs $(jf 'd.get("reason") or ("ok" if d.get("ok") else "?")' <<<"$(asend "$NAME" "$CONTACT" "stack e2e reply $i to the contact")")"; done
-checkx "chat_send to the contact: three replies after its post, then limit ($cs)" '[ "$cs" = " ok ok ok limit" ]'
-ov=$(opview "$OPERATOR" "$CONTACT" "$NAME")
-ovids=$(hids <<<"$ov")
-checkx "the operator view of the contact's chat holds its posts and the agent's replies" \
-	'grep -qx "$C1" <<<"$ovids" && grep -qx "$C2" <<<"$ovids" && [[ "$ov" == *"\"from\":\"agent\""* ]]'
-r=$(cpost "$OPERATOR" "$NAME" "opv-$$" "stack e2e operator post beside the view"); O2=${r#* }
-checkx "an operator post lands in the operator's own room, not the contact's ($r)" \
-	'[ "${r%% *}" = 201 ] && ! opview "$OPERATOR" "$CONTACT" "$NAME" | hids | grep -qx "$O2" && chist "$OPERATOR" "$NAME" | hids | grep -qx "$O2"'
-# A contact flood (security check 1): 16 posts at once to the manager. The
-# contact holds at most 8 of the agent's delivery places, so past them a post
-# is refused (429 busy, or rate), never stored and failed; an operator post
-# sent during the flood is stored and delivered.
-floodpost() {
-	python3 -c 'import json, sys; print(json.dumps({"text": sys.argv[1], "key": sys.argv[2]}))' \
-		"stack e2e flood $1. $(printf 'x%.0s' $(seq 1500))" "flood-$$-$1" > "$WORK/flood-$1.json"
-	proxy "$CONTACT" -m 60 -X POST -H "Origin: $ORIGIN" -H 'Content-Type: application/json' --data @"$WORK/flood-$1.json" \
-		-o "$WORK/flood-$1.out" -w '%{http_code}' "http://127.0.0.1:$RP/lever/api/conversations/$NAME/messages" > "$WORK/flood-$1.code" 2>/dev/null
-}
-fpids=()
-for i in $(seq 16); do floodpost "$i" & fpids+=($!); done
-r=$(cpost "$OPERATOR" "$NAME" "flood-op-$$" "stack e2e operator post during a contact flood"); FO=${r#* }
-for pid in "${fpids[@]}"; do wait "$pid"; done
-fcodes=$(for i in $(seq 16); do cat "$WORK/flood-$i.code"; echo; done | sort | uniq -c | tr -s ' \n' ' ')
-echo "      | flood answers: $fcodes"
-floodok() {
-	local i c
-	for i in $(seq 16); do
-		c=$(cat "$WORK/flood-$i.code")
-		[ "$c" = 201 ] || { [ "$c" = 429 ] && grep -Eq '"(busy|rate)"' "$WORK/flood-$i.out"; } || return 1
-	done
-}
-check "every flood post answers 201 or 429 ($fcodes)" floodok
-checkx "the operator's post during the flood answers 201 ($r)" '[ "${r%% *}" = 201 ] && [ -n "$FO" ]'
-fodelivered() {
-	chist "$OPERATOR" "$NAME" | python3 -c 'import json, sys
-sys.exit(0 if any(m["id"] == sys.argv[1] and m.get("delivery") == "ok" for m in json.load(sys.stdin)["messages"]) else 1)' "$FO"
-}
-for _ in $(seq 60); do fodelivered && break; sleep 3; done
-check "the operator's post during the flood is delivered (delivery ok)" fodelivered
-fstored=$(chist "$CONTACT" "$NAME" | python3 -c 'import json, sys
-print(sum(1 for m in json.load(sys.stdin)["messages"] if m["text"].startswith("stack e2e flood ")))')
-f201=$(grep -lx 201 "$WORK"/flood-*.code | wc -l | tr -d ' ')
-checkx "only the accepted flood posts are stored ($fstored stored, $f201 accepted)" '[ "$fstored" = "$f201" ]'
-proxy "$OPERATOR" -N -m 10 "http://127.0.0.1:$RP/lever/api/events" > "$WORK/events.out" 2>/dev/null &
-evp=$!
-sleep 2
-asend "$NAME" "$OPERATOR" "stack e2e event probe" >/dev/null
-wait "$evp"
-checkx "the operator's event stream says the manager's chat changed" 'grep -q "^event: update" "$WORK/events.out" && grep -q "\"agent\":\"$NAME\"" "$WORK/events.out"'
-# No agent reaches the hub, and lever reads no hub chat: the worker's scion
-# message to the operator fails and adds no row to the store.
-nw0=$(chist "$OPERATOR" worker | hids | grep -c .)
-X exec lever--worker scion message -- "@$OPERATOR" stack-e2e-hub-dm >/dev/null 2>&1
-sleep 5
-nw1=$(chist "$OPERATOR" worker | hids | grep -c .)
-checkx "the worker's scion message to the operator adds no row to the operator's chat ($nw0, $nw1)" '[ "$nw0" = "$nw1" ]'
-# Wake on message: a post to a suspended agent stores nothing (409); the page
-# wakes it and posts again with the same key.
-(cd "$INST" && "$LEVER" worker suspend worker 2>&1) | tail -1 | sed 's/^/      | /'
-for _ in $(seq 30); do X ps --format '{{.Names}}' | grep -qx lever--worker || break; sleep 2; done
-r=$(cpost "$OPERATOR" worker "wake-$$" "stack e2e post to a sleeping worker")
-checkx "a post to the suspended worker is 409 not-running ($r)" '[ "${r%% *}" = 409 ] && grep -q "\"not-running\"" "$WORK/cpost.out"'
-code=$(pcode "$OPERATOR" -X POST -H "Origin: $ORIGIN" "http://127.0.0.1:$RP/lever/api/agents/worker/wake")
-checkx "the operator wakes it ($code)" '[ "$code" = 202 ] || [ "$code" = 200 ]'
-for _ in $(seq 60); do r=$(cpost "$OPERATOR" worker "wake-$$" "stack e2e post to a sleeping worker"); [ "${r%% *}" = 201 ] && break; sleep 3; done
-checkx "once it runs, the same key answers 201 ($r)" '[ "${r%% *}" = 201 ]'
-# A broker restart keeps the store, the sent ledger and the keys.
-r=$(cpost "$OPERATOR" "$NAME" "pre-$$" "stack e2e post before the restart"); P1=${r#* }
-checkx "a post before the restart ($r)" '[ "${r%% *}" = 201 ] && [ -n "$P1" ]'
-(cd "$INST" && timeout 900 "$LEVER" reload 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
-hh=$(chist "$OPERATOR" "$NAME" | hids)
-checkx "after a broker restart the history is intact" 'grep -qx "$W1" <<<"$hh" && grep -qx "$P1" <<<"$hh" && grep -qx "$A1" <<<"$hh"'
-v=$(averify "$NAME" "$P1")
-checkx "the post from before the restart verifies" 'vis "$v" web operator "stack e2e post before the restart"'
-r=$(cpost "$OPERATOR" "$NAME" "web-$$-1" "$W1T")
-checkx "a replay of an old key answers 200 with its message ($r)" '[ "$r" = "200 $W1" ]'
-# The import of old hub chat: stage 3's agents have no hub record, so a
-# restarted remote serve finds no hub agent to import a DM of, even with the
-# room's import mark removed, and imports nothing. (The one-time import of
-# pre-2.0 chats belongs to the upgrade, in a later stage.)
-mroom=$(grep -lx "dm:$NAME:$OPERATOR" "$INST"/.lever-state/msgstore/*/room 2>/dev/null | head -1)
-checkx "the operator's room with the manager is in the store" '[ -n "$mroom" ]'
-[ -n "$mroom" ] && rm -f "$(dirname "$mroom")/imported.jsonl"
-nimp() { chist "$OPERATOR" "$NAME" | python3 -c 'import json, sys
-print(sum(1 for x in json.load(sys.stdin)["messages"] if x.get("imported")))'; }
-imp0=$(nimp)
-kill "$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)" 2>/dev/null
-sleep 2
-up 3
-sleep 20
-checkx "remote serve imported no hub row ($imp0, $(nimp))" '[ "$(nimp)" = "$imp0" ]'
-checkx "and the room carries no import mark" '[ -n "$mroom" ] && [ ! -s "$(dirname "$mroom")/imported.jsonl" ]'
-# Store layout: one directory a room, named by hash; its room file says which.
-cat > "$WORK/storelayout.py" <<'PY'
-import os, stat, sys
-root, sealed = sys.argv[1], sys.argv[2]
-bad, n = [], 0
-for d in sorted(os.listdir(root)):
-    p = os.path.join(root, d)
-    if not os.path.isdir(p):
-        continue
-    n += 1
-    try:
-        mode = stat.S_IMODE(os.lstat(os.path.join(p, "room")).st_mode)
-        room = open(os.path.join(p, "room")).read().strip()
-    except OSError:
-        bad.append(d + ": no room file")
-        continue
-    if not room.startswith("dm:"):
-        bad.append(d + ": " + room)
-    if mode != 0o600:
-        bad.append(d + ": room file mode %o" % mode)
-    if sealed and room.split(":")[1:2] == [sealed]:
-        bad.append(d + ": a room of the sealed agent")
-print("      | %d rooms; %s" % (n, "; ".join(bad) or "every room dm:, 0600"))
-sys.exit(1 if bad or n == 0 else 0)
-PY
-check "every store directory holds a dm: room file (0600), none for the sealed agent" python3 "$WORK/storelayout.py" "$INST/.lever-state/msgstore" "$Z1"
+source "$REPO_ROOT/tools/test/lima-stack-e2e-s4.sh"
 
 say "doctor"
 doctor_run
@@ -1387,9 +1169,15 @@ check "doctor: the hub holds no agent" row_ok "the hub holds no agent"
 checkx "doctor: no agent hub tokens row" '[ -z "$(doctor_row "agent hub tokens")" ]'
 check "doctor: the manager row reads the record" row_ok "manager agent"
 check "doctor: message store" row_ok "message store"
+check "doctor: chat server (local)" row_ok "chat server"
+# After the rotation the messages signed by the old key are dropped: the
+# chat row warns and counts them.
+cr=$(printf '%s\n' "$doctor_out" | grep -E "^(✓|✗|!|-) chat —" | head -1); echo "      | ${cr:-(no row)}" | cut -c1-300
+checkx "doctor: the chat row is on, and counts the messages the rotation hid" '[[ "$cr" == "! chat "* && "$cr" == *"failed their checks"* ]]'
 checkx "doctor has no verified chat row (gone with the hub chat reader)" '[ -z "$(doctor_row "verified chat")" ]'
 check "doctor: no failed row" no_failed_row
 
+if [ "$FOCUS" = 0 ]; then
 say "a contact removed while an agent loops the controller rename, with a token due"
 # The hub's workstation identity route renames scion's dev user. From stage 3
 # no agent can reach the hub at all, so the loop gets no answer; the rest of
@@ -1400,7 +1188,7 @@ say "a contact removed while an agent loops the controller rename, with a token 
 write_config "$IMAGE_LINE" "    - { login: contact2@example.com, tier: contact, agents: [$NAME] }"
 (cd "$INST" && timeout 1800 "$LEVER" reload 2>&1 | mask_secrets | tail -3)
 code=$(pcode contact2@example.com "http://127.0.0.1:$RP/lever/api/agents")
-checkx "contact2 signs in before the removal ($code)" '[ "$code" = 200 ] && amsg contact2@example.com | grep -qx -- "$NAME"'
+checkx "contact2 reads its rooms before the removal ($code)" '[ "$code" = 200 ] && [ -n "$(rid contact2@example.com "dm:$NAME")" ]'
 # The loop tries every way a container had to the hub: pasta's guest
 # address and host.containers.internal. loop.status records the last
 # outcome: an HTTP status, or "unreachable".
@@ -1573,7 +1361,7 @@ check "up says the config changed since the last bring-up" grep -q "the config c
 checkx "up invited the new contact" 'python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))[\"users\"].get(sys.argv[2]) else 1)" "$INST/.lever-state/hub-identity.json" "$CONTACT2"'
 checkx "up restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
 code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
-checkx "the new contact signs in through the proxy ($code)" '[ "$code" = 200 ] && amsg "$CONTACT2" | grep -qx -- "$NAME"'
+checkx "the new contact reads its rooms through the proxy ($code)" '[ "$code" = 200 ] && [ -n "$(rid "$CONTACT2" "dm:$NAME")" ]'
 write_config "$IMAGE_LINE"
 upna "$WORK/up-config2.log"; rc=$?
 checkx "up with the contact removed succeeds ($rc)" '[ "$rc" = 0 ]'
@@ -1973,10 +1761,12 @@ checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.le
 nsec=$(hubbody /api/v1/secrets | grep -c CLAUDE_CODE_OAUTH_TOKEN)
 checkx "the hub's secret list holds no CLAUDE_CODE_OAUTH_TOKEN ($nsec)" '[ "$nsec" = 0 ]'
 
+fi # FOCUS
 say "teardown"
 (cd "$INST" && "$LEVER" destroy 2>&1 | tail -1)
 if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$VM"; then bad "VM $VM still present after destroy"; else ok "VM torn down"; fi
 
+if [ "$FOCUS" = 0 ]; then
 say "nested virtualization (a second small instance with nested_virt: true)"
 # Only an x86_64 Linux host with KVM's nested parameter on passes the device
 # down; elsewhere apply refuses nested_virt, and the podman runtime's live
@@ -2036,6 +1826,7 @@ EOF
 	if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$NV_VM"; then bad "VM $NV_VM still present after destroy"; else ok "nested virtualization VM torn down"; fi
 fi
 
+fi # FOCUS
 say "legacy migration: the first lever up moves the agents off scion"
 # A second instance, brought up by the last lever that ran the manager and
 # workers on scion, with a worker holding a marker transcript and suspended
@@ -2053,8 +1844,9 @@ else
 	touch "$LG/workspace/.gitkeep" "$LG/workers/worker/.gitkeep"
 	cp "$INST/manager.md" "$INST/console-api-key" "$LG/" && chmod 600 "$LG/console-api-key"
 	ln -f "$INST/img.tar" "$LG/img.tar" 2>/dev/null || cp "$INST/img.tar" "$LG/img.tar" || bad "copying the image archive"
-	LJP=$(pick); LAP=$(pick)
+	LJP=$(pick); LAP=$(pick); LRP=$(pick)
 	while [ "$LAP" = "$LJP" ]; do LAP=$(pick); done
+	while [ "$LRP" = "$LJP" ] || [ "$LRP" = "$LAP" ]; do LRP=$(pick); done
 	cat > "$LG/lever.yaml" <<EOF
 name: $LGNAME
 scion:
@@ -2078,6 +1870,12 @@ broker:
   admin_port: $LAP
   llm_auth: api-key
   api_key_file: console-api-key
+remote:
+  enabled: true
+  base_url: "https://legacy.example.invalid"
+  port: $LRP
+  allowed_users:
+    - $OPERATOR
 EOF
 	LGG() { limactl shell --workdir / "$LG_VM" -- "$@"; }
 	# LP <args...>: podman in the legacy guest, each argument passed as is.
@@ -2117,6 +1915,14 @@ EOF
 	echo "      | scion's home of the manager: ${OLDM:-(none)}"
 	checkx "scion's home of the manager holds the marker transcript" '[ -n "$OLDM" ] && LGG grep -q "$MMARK" "$OLDM/.claude/projects/-workspace/$MSID.jsonl"'
 	checkx "and the manager's hub token directory" 'LGG test -d "$OLDM/.scion"'
+	# A hub DM with a marker before the upgrade (plan 5.2): the manager on
+	# scion writes to the operator, whom the 1.0 proxy signed in to the hub.
+	LPX() { curl -sS -m 30 -H "Host: 127.0.0.1:$LRP" -H "Tailscale-User-Login: $OPERATOR" "$@"; }
+	IMARK="stack-e2e-hub-dm-$$"
+	echo "      | the operator through the 1.0 proxy: $(LPX -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LRP/api/v1/auth/me" 2>/dev/null)"
+	o=$(LP exec "lever--$LGNAME" scion message -- "@$OPERATOR" "$IMARK" 2>&1); rc=$?
+	echo "      | $o" | tail -1 | cut -c1-200
+	checkx "the manager on scion writes a hub DM to the operator with a marker ($rc)" '[ "$rc" = 0 ]'
 
 	# The manager runs in a container with the old pasta drop-in (its
 	# loopback mapping), so this lever's first up refuses to change the
@@ -2130,6 +1936,44 @@ EOF
 	(cd "$LG" && timeout 900 "$LEVER" stop > "$WORK/lg-stop.log" 2>&1); rc=$?
 	tail -2 "$WORK/lg-stop.log" | mask_secrets | sed 's/^/      | /'
 	checkx "this lever's stop powers the legacy jail off ($rc)" '[ "$rc" = 0 ] && [ "$(limactl list --format "{{.Status}}" "$LG_VM" 2>/dev/null)" = Stopped ]'
+
+	# The hub stopped before the import: an up that kills the hub the moment
+	# hub-chat-import starts fails before any agent moves, and one with
+	# --skip-chat-import goes on past the import (to migrate-agents, which
+	# then fails on the dead hub, so nothing moves here either). A guest
+	# shell is opened ahead, so the kill costs no ssh setup.
+	# hubkill_at <log> <args...>: lever apply in the background, killing the
+	# hub when hub-chat-import starts; its exit status.
+	hubkill_at() {
+		local log=$1 kp upid rc fifo="$WORK/lgkill"; shift
+		rm -f "$fifo" "$WORK/lgkill.ready"; mkfifo "$fifo"
+		(cd "$LG" && exec "$LEVER" apply "$@" > "$log" 2>&1) &
+		upid=$!
+		for _ in $(seq 1800); do grep -q "register-project \.\.\." "$log" 2>/dev/null && break; kill -0 "$upid" 2>/dev/null || break; sleep 0.2; done
+		exec 7<>"$fifo"
+		limactl shell --workdir / "$LG_VM" -- sh -c 'echo ready; read x; kill $(tr -cd 0-9 < ~/.scion/server.pid); echo killed' <&7 > "$WORK/lgkill.ready" 2>&1 &
+		kp=$!
+		for _ in $(seq 6000); do grep -q "hub-chat-import \.\.\." "$log" 2>/dev/null && break; kill -0 "$upid" 2>/dev/null || break; sleep 0.01; done
+		echo x >&7
+		wait "$upid"; rc=$?
+		wait "$kp" 2>/dev/null
+		exec 7>&-
+		echo "      | ready/killed: $(tr '\n' ' ' < "$WORK/lgkill.ready")"
+		return $rc
+	}
+	hubkill_at "$WORK/lg-imp1.log"; rc=$?
+	grep -E "hub-chat-import|chat import|could not be imported" "$WORK/lg-imp1.log" | tail -3 | mask_secrets | cut -c1-300 | sed 's/^/      | /'
+	checkx "with the hub stopped at the import, lever up fails ($rc)" '[ "$rc" != 0 ] && grep -q "hub-chat-import" "$WORK/lg-imp1.log" && ! grep -q "migrate-agents \.\.\." "$WORK/lg-imp1.log"'
+	checkx "before any agent moves" '! grep -q "off scion (" "$WORK/lg-imp1.log" && LGG test -d "$OLD" && LGG test -d "$OLDM"'
+	checkx "and writes no done mark" '[ ! -e "$LG/.lever-state/chat/hub-import.done" ]'
+	hubkill_at "$WORK/lg-imp2.log" --skip-chat-import; rc=$?
+	grep -E "hub-chat-import|as asked|migrate-agents" "$WORK/lg-imp2.log" | tail -3 | mask_secrets | cut -c1-300 | sed 's/^/      | /'
+	checkx "with --skip-chat-import the up goes on past the import (to migrate-agents)" 'grep -q "not imported, as asked" "$WORK/lg-imp2.log" && grep -q "migrate-agents \.\.\." "$WORK/lg-imp2.log"'
+	checkx "and writes the done mark" '[ -e "$LG/.lever-state/chat/hub-import.done" ]'
+	checkx "the dead hub stopped it there: nothing moved ($rc)" '[ "$rc" != 0 ] && ! grep -q "off scion (" "$WORK/lg-imp2.log" && LGG test -d "$OLD" && LGG test -d "$OLDM"'
+	# For the import below: the mark --skip-chat-import wrote is removed by
+	# hand (a test-only reset).
+	rm -f "$LG/.lever-state/chat/hub-import.done"
 
 	# Killed once during migrate-agents: the next up must finish the move.
 	# lever itself, not a wrapper: with timeout or a subshell between, the
@@ -2170,6 +2014,13 @@ EOF
 	tail -4 "$WORK/lg-up2.log" | mask_secrets | sed 's/^/      | /'
 	checkx "lever up with this lever finishes the move ($rc)" '[ "$rc" = 0 ]'
 	checkx "an up log names the worker as moved, with a backup id" 'cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -q "moved worker off scion (conversation backed up as "'
+	imline=$(cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -m1 "chat import: $OPERATOR with $LGNAME")
+	echo "      | ${imline:-(no import line)}" | cut -c1-250
+	checkx "the up imported the operator's hub DM with the manager" '[[ "$imline" =~ "chat import: $OPERATOR with $LGNAME: "[1-9][0-9]*" messages imported" ]]'
+	checkx "and wrote the done mark" '[ -e "$LG/.lever-state/chat/hub-import.done" ]'
+	LDM=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms" 2>/dev/null | s4 rid "$OPERATOR" "dm:$LGNAME")
+	imp=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms/$LDM/messages?limit=200" 2>/dev/null | s4 field '",".join(str(bool(m.get("imported"))) for m in d.get("messages") or [] if "'"$IMARK"'" in m.get("text", ""))')
+	checkx "the marker is in the operator's room with the manager, as imported ($LDM: $imp)" '[ "$imp" = True ]'
 	checkx "the home is at the new path with the marker" 'LGG sh -c "grep -q $LMARK $NEWH/.claude/projects/-workspace/$LSID.jsonl"'
 	checkx "scion's old path is gone" '! LGG test -e "$OLD"'
 	checkx "the moved home holds no .scion (hub token, scion's secrets)" '! LGG sh -c "test -e $NEWH/.scion"'
@@ -2204,6 +2055,13 @@ EOF
 	checkx "PID 1's environment in the manager has no SCION_ name (names only)" 'printf "%s\n" "$mpenv" | grep -qx HOME && ! printf "%s\n" "$mpenv" | grep -q "^SCION_"'
 	checkx "the manager's first start removed scion's hooks from settings.json" '! LP exec --user scion "lever--$LGNAME" grep -q sciontool /home/scion/.claude/settings.json'
 	checkx "and scion's skills" '! LP exec --user scion "lever--$LGNAME" test -e /home/scion/.claude/skills/scion-messaging'
+	limactl copy "$WORK/capcall.py" "$LG_VM:/tmp/capcall.py" >/dev/null && LP cp /tmp/capcall.py "lever--$LGNAME:/tmp/capcall.py"
+	lcap() { LP exec --user scion -e HOME=/home/scion "lever--$LGNAME" python3 /tmp/capcall.py "$@" 2>&1 | tail -1; }
+	for _ in $(seq 40); do LP exec "lever--$LGNAME" test -s /home/scion/.lever-id/agent.crt 2>/dev/null && break; sleep 3; done
+	lmr=$(lcap chat_rooms '{}' | s4 agentroom dm)
+	lh=$(lcap chat_history "{\"room\":\"$lmr\"}")
+	echo "      | $lh" | cut -c1-200
+	checkx "the manager's chat_history of that room does not return the imported marker" '[ -n "$lmr" ] && [[ "$lh" == *"\"messages\""* ]] && [[ "$lh" != *"$IMARK"* ]]'
 	lgsince=$(LGG date +%s)
 	(cd "$LG" && timeout 900 "$LEVER" worker resume worker > "$WORK/lg-resume.log" 2>&1); rc=$?
 	tail -2 "$WORK/lg-resume.log" | sed 's/^/      | /'

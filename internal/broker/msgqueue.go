@@ -1073,8 +1073,12 @@ func queuedLine(m queuedMsg) string {
 	if m.Phase == agentrt.PhaseSuspended || m.Phase == agentrt.PhaseStopped {
 		was = m.Phase
 	}
-	return "[lever: sent at " + m.QueuedAt.UTC().Format(time.RFC3339) + ", queued while you were " + was + "]"
+	return queuedLinePrefix + m.QueuedAt.UTC().Format(time.RFC3339) + ", queued while you were " + was + "]"
 }
+
+// queuedLinePrefix starts queuedLine; webText drops that line from a
+// queued web post's verified text.
+const queuedLinePrefix = "[lever: sent at "
 
 func queuedBody(m queuedMsg, ref string) string {
 	marker := queuedMarker(m.Kind)

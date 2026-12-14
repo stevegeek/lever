@@ -195,6 +195,12 @@ func TestWebText(t *testing.T) {
 		"[lever: web chat from a (operator)] ref=x\nline 1\nline 2": "line 1\nline 2",
 		"[lever: web chat from a (operator)] ref=x\n":               "",
 		"[lever: web chat from a (operator)] ref=x":                 "",
+		// A post that waited in the disk queue: the queue's line is the
+		// broker's, not the person's.
+		"[lever: room core from a (operator)] ref=x\n[lever: sent at 2026-01-01T00:00:00Z, queued while you were suspended]\nhi": "hi",
+		"[lever: room core from a (operator)] ref=x\n" + queuedLine(queuedMsg{Phase: "suspended"}) + "\nline 1\nline 2":          "line 1\nline 2",
+		// The person's own text: an escaped marker is kept as written.
+		"[lever: web chat from a (operator)] ref=x\n(quoted lever marker: sent at x]\nhi": "(quoted lever marker: sent at x]\nhi",
 	} {
 		if got := webText(body); got != want {
 			t.Errorf("webText(%q) = %q, want %q", body, got, want)

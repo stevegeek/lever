@@ -1305,6 +1305,10 @@ func TestStateRel(t *testing.T) {
 	if got := stateRel(st, st.Log()); got != ".lever-state/broker.log" {
 		t.Fatalf("stateRel = %q", got)
 	}
+	// A path deeper in it keeps its parents: the chat store is chat/store.
+	if got := stateRel(st, st.ChatStore()); got != ".lever-state/chat/store" {
+		t.Fatalf("stateRel = %q", got)
+	}
 	if got := stateDirName(); got != ".lever-state" {
 		t.Fatalf("stateDirName = %q", got)
 	}

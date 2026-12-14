@@ -125,7 +125,7 @@ func TestSkillsTeachHostRecordVerification(t *testing.T) {
 
 // TestSkillsRouteRepliesFromTheVerifyResult: a web reply is one chat_send
 // into the room the broker returned from the host record, never into a room
-// or to a login copied from the session, and never a scion message.
+// or to a login copied from the session.
 func TestSkillsRouteRepliesFromTheVerifyResult(t *testing.T) {
 	for name, fn := range map[string]func(string, bool, bool, bool) []byte{"operator": Operator, "agent": Agent} {
 		got := string(fn("1", true, false, false))
@@ -375,10 +375,9 @@ func TestAgentSealedBlock(t *testing.T) {
 	}
 }
 
-// Every render: rooms decide whom an agent may message, scion message
-// appears only in the line that says never to use it, and worker_to_worker
-// is gone.
-func TestSkillsTeachRoomsAndNoScionMessage(t *testing.T) {
+// Every render: rooms decide whom an agent may message, Lever 1.x's engine
+// is never named, and worker_to_worker is gone.
+func TestSkillsTeachRoomsAndNoLegacyEngine(t *testing.T) {
 	var renders []string
 	for _, chat := range []bool{false, true} {
 		for _, am := range []bool{false, true} {
@@ -388,10 +387,9 @@ func TestSkillsTeachRoomsAndNoScionMessage(t *testing.T) {
 			}
 		}
 	}
-	never := "`scion message` to a person reaches no one; never use it."
 	for i, got := range renders {
-		if strings.Count(got, "scion message") != 1 || !strings.Contains(got, never) {
-			t.Errorf("render %d: scion message outside the one line that forbids it", i)
+		if strings.Contains(strings.ToLower(got), "sci"+"on") {
+			t.Errorf("render %d: names Lever 1.x's engine", i)
 		}
 		if !strings.Contains(got, "only if you share a room with them") || !strings.Contains(got, "msg recipients") || !strings.Contains(got, "`chat_rooms` tool") ||
 			strings.Contains(got, "`contacts` tool") {

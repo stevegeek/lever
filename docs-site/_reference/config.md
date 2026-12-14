@@ -187,7 +187,7 @@ For subscription mode instead: drop `egress`, set `broker.llm_auth: subscription
 
 ### Removed keys
 
-A config that sets `scion:` or `ssh:` fails to load, naming the line. Delete the block.
+A config that sets `ssh:`, or Lever 1.x's engine block, fails to load, naming the line. Delete the block (a 1.x install is carried over first: see [upgrading from 1.x](/upgrade-from-1x/)).
 
 ### `manager`
 

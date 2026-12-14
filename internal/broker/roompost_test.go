@@ -259,6 +259,100 @@ func TestRoomPostRechecksAtThePaste(t *testing.T) {
 	})
 }
 
+// holdPane marks a typed write under way into slug's pane, so a paste waits
+// at the pane lock; the returned func swaps in the rooms table built from
+// named (when not nil) and ends the write, both under the terminals' lock.
+func holdPane(t *testing.T, b *Broker, slug string) func(named []rooms.Named) {
+	t.Helper()
+	ts := b.term
+	ts.mu.Lock()
+	ts.typed[slug]++
+	ts.mu.Unlock()
+	return func(named []rooms.Named) {
+		var tbl *rooms.Table
+		if named != nil {
+			c := rooms.Config{Manager: b.managerSlug, Named: named}
+			for _, n := range b.workers.names() {
+				if !b.workers.spawned(n) {
+					c.Workers = append(c.Workers, n)
+				}
+			}
+			var err error
+			if tbl, err = rooms.New(c, spawnedRegistry{b}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts.mu.Lock()
+		if tbl != nil {
+			b.rooms = tbl
+		}
+		delete(ts.typed, slug)
+		ts.cond.Broadcast()
+		ts.mu.Unlock()
+	}
+}
+
+// A member removed while a send waits at the pane lock is not pasted, in
+// both queues: the policy is checked again once the lock is held.
+func TestRoomPostRechecksInThePaneLock(t *testing.T) {
+	// op@x is no longer in core.
+	without := []rooms.Named{{Name: "core", Members: []string{"assistant", "scratch", "worker"}}}
+	t.Run("disk queue", func(t *testing.T) {
+		f := roomBroker(t, "suspended")
+		_, out := f.postAs(t, "op@x", "room:core", "hello", "k1", false)
+		f.setPhase("scratch", "running")
+		free := holdPane(t, f.b, "scratch")
+		done := make(chan int, 1)
+		go func() { done <- f.b.deliverQueued(context.Background(), "scratch") }()
+		time.Sleep(100 * time.Millisecond) // the send waits at the pane
+		free(without)
+		if n := <-done; n != 0 || len(f.sentTo("scratch")) != 0 || f.b.queue.count("scratch") != 0 {
+			t.Fatalf("sent %d %+v, %d queued", n, f.sentTo("scratch"), f.b.queue.count("scratch"))
+		}
+		if got := f.stored(t, "room:core", out.Message.ID); got["scratch"] != msgstore.StateFailed {
+			t.Fatalf("state %v", got)
+		}
+	})
+	t.Run("memory queue", func(t *testing.T) {
+		f := roomBroker(t, "running")
+		free := holdPane(t, f.b, "scratch")
+		rec := postChat(t, f.b, "op@x", f.b.roomID("room:core"), "hello", "k1", false)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("post %d %s", rec.Code, rec.Body)
+		}
+		var out ChatSendResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		time.Sleep(100 * time.Millisecond) // the post waits at the pane
+		free(without)
+		settle(f.b)
+		if len(f.sentTo("scratch")) != 0 {
+			t.Fatalf("pasted after the sender left: %+v", f.sentTo("scratch"))
+		}
+		if got := f.stored(t, "room:core", out.Message.ID); got["scratch"] != msgstore.StateFailed {
+			t.Fatalf("state %v", got)
+		}
+	})
+}
+
+// The disk queue waits only queuePaneWait for the pane: the message then
+// goes back to the queue, unsent, and a later pass sends it.
+func TestQueuePaneWaitBounded(t *testing.T) {
+	old := queuePaneWait
+	queuePaneWait = 50 * time.Millisecond
+	t.Cleanup(func() { queuePaneWait = old })
+	f := roomBroker(t, "suspended")
+	f.postAs(t, "op@x", "room:core", "hello", "k1", false)
+	f.setPhase("scratch", "running")
+	free := holdPane(t, f.b, "scratch")
+	if n := f.b.deliverQueued(context.Background(), "scratch"); n != 0 || len(f.sentTo("scratch")) != 0 || f.b.queue.count("scratch") != 1 {
+		t.Fatalf("sent %d, %d queued", n, f.b.queue.count("scratch"))
+	}
+	free(nil)
+	if n := f.b.deliverQueued(context.Background(), "scratch"); n != 1 || len(f.sentTo("scratch")) != 1 {
+		t.Fatalf("after the write: sent %d", n)
+	}
+}
+
 // The envelope names the room, the sender and its tier from the broker's
 // facts, marks a room that holds a contact, and message_verify answers the
 // same: the kind, the room, to and contacts, from the sent ledger.

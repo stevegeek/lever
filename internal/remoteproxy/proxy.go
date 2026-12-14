@@ -90,6 +90,10 @@ type Config struct {
 	// ChatAgent is the manager's name. Empty refuses every /lever/ route but
 	// "/" with 503: there is no page without a manager.
 	ChatAgent string
+	// ChatCentral is the central chat server's host when chat is kept on
+	// one ("" for local chat). The page shows it to operators: that server
+	// reads every room (plan 7.1).
+	ChatCentral string
 	// Workers is every configured worker name in config order.
 	Workers []string
 	// Spawned lists the broker's registry of agents spawned from templates

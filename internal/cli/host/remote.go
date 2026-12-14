@@ -146,6 +146,7 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, audi
 		// a contact's post itself.
 		ContactSession:  func(agent string) error { return contactSession(app, st, agent) },
 		ChatAgent:       remoteChatAgent(app),
+		ChatCentral:     remoteChatCentral(app),
 		Workers:         remoteWorkers(app),
 		Spawned:         remoteSpawned(app, st),
 		SpawnedRecord:   remoteSpawnedRecord(app, st),
@@ -683,4 +684,17 @@ func newRemoteStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// remoteChatCentral is the host of the central chat server chat is kept on,
+// "" for local chat: the page shows it to operators.
+func remoteChatCentral(app *config.App) string {
+	if !app.Chat.Central() {
+		return ""
+	}
+	u, err := url.Parse(app.Chat.Server.URL)
+	if err != nil || u.Host == "" {
+		return app.Chat.Server.URL
+	}
+	return u.Host
 }

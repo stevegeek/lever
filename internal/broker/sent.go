@@ -65,7 +65,37 @@ func refLine(marker, ref string) string {
 // hub may have delivered the bytes. With the ledger off the send goes out
 // unrecorded and every verify answers unavailable.
 func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind string, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
-	return b.sendRecordedPost(ctx, recipientCN, slug, kind, nil, compose, o)
+	return b.sendRecordedPost(ctx, recipientCN, slug, kind, nil, compose, nil, 0, o)
+}
+
+// refusedAtPaste is a queued send its check refused once the pane lock was
+// held: the policy no longer allows it (a member removed, a sender revoked
+// while it waited). Nothing was recorded or sent.
+type refusedAtPaste struct{ why string }
+
+func (e refusedAtPaste) Error() string { return "refused at the paste: " + e.why }
+
+// paneLockWithin is paneLock with its wait bounded by wait (0: by ctx
+// alone), then check, run with the lock held: a reason refuses the send
+// (refusedAtPaste) and the lock is let go. check may be nil.
+func (b *Broker) paneLockWithin(ctx context.Context, slug string, wait time.Duration, check func() string) (func(), error) {
+	lctx := ctx
+	if wait > 0 {
+		var cancel context.CancelFunc
+		lctx, cancel = context.WithTimeout(ctx, wait)
+		defer cancel()
+	}
+	release, err := b.paneLock(lctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	if check != nil {
+		if why := check(); why != "" {
+			release()
+			return nil, refusedAtPaste{why}
+		}
+	}
+	return release, nil
 }
 
 // sendRecordedPost is sendRecorded for a room post, whose record names it.
@@ -74,9 +104,13 @@ func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind strin
 //
 // It first waits its turn at the agent's pane (paneLock: while a web
 // terminal session holds the keyboard), before anything is recorded; when
-// the wait is given up (errPaneWait) nothing was recorded or sent.
-func (b *Broker) sendRecordedPost(ctx context.Context, recipientCN, slug, kind string, post *sentledger.Post, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
-	release, err := b.paneLock(ctx, slug)
+// the wait is given up (errPaneWait) nothing was recorded or sent. A queued
+// send bounds that wait (paneWait, 0 for none) and passes check, its policy
+// re-check, which runs once the lock is held and may refuse the send
+// (refusedAtPaste): the policy can change while the send waits.
+func (b *Broker) sendRecordedPost(ctx context.Context, recipientCN, slug, kind string, post *sentledger.Post, compose func(ref string) string,
+	check func() string, paneWait time.Duration, o agentrt.MsgOpts) (string, error) {
+	release, err := b.paneLockWithin(ctx, slug, paneWait, check)
 	if err != nil {
 		return "", err
 	}
@@ -128,9 +162,10 @@ func (b *Broker) beginSend(recipientCN, slug, kind string, post *sentledger.Post
 // only: the record already lets the recipient verify the message.
 //
 // It waits its turn at the agent's pane first (paneLock), outside
-// sendTimeout; a wait given up is errPaneWait, and nothing is sent.
-func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, o agentrt.MsgOpts) error {
-	release, err := b.paneLock(ctx, e.Slug)
+// sendTimeout; a wait given up is errPaneWait, and nothing is sent. check,
+// run once the lock is held, may refuse the send (refusedAtPaste).
+func (b *Broker) finishSend(ctx context.Context, e sentledger.Sent, check func() string, o agentrt.MsgOpts) error {
+	release, err := b.paneLockWithin(ctx, e.Slug, 0, check)
 	if err != nil {
 		return err
 	}

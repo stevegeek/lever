@@ -36,11 +36,48 @@
 # runs the legacy migration section in a second instance, after the first is
 # torn down; unset, that section is one SKIP line), STACK_FOCUS=1 (run only
 # the bring-up, the rooms and stage 4 sections, doctor, teardown and the
-# legacy section: for working on those; a full run is the default).
+# legacy section: for working on those; a full run is the default),
+# E2E_ONLY=<extended regex> (run the bring-up, teardown and only the sections
+# whose title matches it, e.g. E2E_ONLY='manager, worker and messages|gcloud
+# injection': for re-running failed sections; a skipped section still defines
+# its top-level helper functions, but its other state is not made, so name the
+# sections a matching one needs).
 set -uo pipefail
 FOCUS="${STACK_FOCUS:-0}"
 
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO_ROOT="${E2E_REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
+S4="${E2E_S4:-$REPO_ROOT/tools/test/lima-stack-e2e-s4.sh}"
+if [ -n "${E2E_ONLY:-}" ] && [ -z "${E2E_FILTER_DIR:-}" ]; then
+	# Write copies of this script and the stage 4 sections with the
+	# sections that do not match left out, then run the copy.
+	E2E_FILTER_DIR="$(mktemp -d /tmp/lsf.XXXXXX)"
+	# Kept always: the bring-up, teardown, the lines that open and close a
+	# FOCUS block (with a no-op, so an emptied block still parses), sources,
+	# and the tail from end_phase. In a skipped section only top-level
+	# function definitions are kept.
+	only_filter() {
+		awk -v re="$E2E_ONLY" '
+		BEGIN { keep = 1; infn = 0 }
+		/^say "/ {
+			t = $0; sub(/^say "/, "", t); sub(/"$/, "", t)
+			keep = (t ~ /^(build \(|clean slate$|lever up on scion|teardown$)/ || t ~ re)
+			if (!keep) print "echo \"$(ts)   SKIP: " t " (E2E_ONLY)\""
+		}
+		/^if \[ "\$FOCUS" = 0 \]; then$/ { print; print ":"; next }
+		/^fi # FOCUS$/ || /^source / { print; next }
+		/^end_phase$/ { keep = 1 }
+		keep { print; next }
+		infn { print; if ($0 ~ /^}$/) infn = 0; next }
+		/^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { print; if ($0 ~ /\{ *$/) infn = 1; next }
+		' "$1"
+	}
+	only_filter "$0" > "$E2E_FILTER_DIR/stack.sh"
+	only_filter "$S4" > "$E2E_FILTER_DIR/s4.sh"
+	E2E_REPO_ROOT="$REPO_ROOT" E2E_S4="$E2E_FILTER_DIR/s4.sh" E2E_FILTER_DIR="$E2E_FILTER_DIR" bash "$E2E_FILTER_DIR/stack.sh"
+	rc=$?
+	rm -rf "$E2E_FILTER_DIR"
+	exit $rc
+fi
 # Not NAME: an operator's shell may hold a NAME for a real instance, whose VM
 # this run would delete.
 NAME="${STACK_NAME:-stacke2e}"
@@ -471,7 +508,7 @@ await_agent() { for _ in $(seq 60); do X exec "lever--$1" lever-manager msg reci
 # The stage 4 sections' helpers (rooms, posts, agent tools, panes); the
 # sections themselves are sourced after the hub checks.
 S4_HELPERS_ONLY=1
-source "$REPO_ROOT/tools/test/lima-stack-e2e-s4.sh"
+source "$S4"
 S4_HELPERS_ONLY=0
 
 say "clean slate"
@@ -1155,7 +1192,7 @@ done
 say "the hub starts no agent"
 checkx "the hub still lists no agent ($(hubagents))" '[ "$(hubagents)" = 0 ]'
 
-source "$REPO_ROOT/tools/test/lima-stack-e2e-s4.sh"
+source "$S4"
 
 say "doctor"
 doctor_run
@@ -1279,6 +1316,9 @@ for ep in ["http://169.254.1.2:8080", "http://host.containers.internal:8080"]:
         out.append("unreachable")
 print(" ".join(out))
 PY
+# An earlier section may have left the worker stopped.
+X ps --format '{{.Names}}' | grep -qx lever--worker || mgr agent resume worker | tail -1 | sed 's/^/      | /'
+checkx "the worker runs" 'X ps --format "{{.Names}}" | grep -qx lever--worker'
 limactl copy "$WORK/call.py" "$VM:/tmp/call.py"
 X cp /tmp/call.py "lever--$NAME:/tmp/call.py"
 X cp /tmp/call.py lever--worker:/tmp/call.py

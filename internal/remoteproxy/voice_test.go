@@ -610,7 +610,19 @@ func TestVoiceCanceledClipsCount(t *testing.T) {
 	}
 	svc := &slowSvc{started: make(chan struct{}, 1)}
 	queue := &voice.Queue{}
-	srv := voice.NewDictateServer(&voice.DictateHandler{Svc: svc, Queue: queue, MaxSeconds: 2})
+	// arrived and served tell the test when a clip reached the tool and when
+	// the tool was done with it, so the steps do not depend on timing.
+	arrived, served := make(chan struct{}, 1), make(chan struct{}, 1)
+	dh := &voice.DictateHandler{Svc: svc, Queue: queue, MaxSeconds: 2}
+	srv := voice.NewDictateServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dictate" {
+			dh.ServeHTTP(w, r)
+			return
+		}
+		arrived <- struct{}{}
+		dh.ServeHTTP(w, r)
+		served <- struct{}{}
+	}))
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
@@ -642,9 +654,18 @@ func TestVoiceCanceledClipsCount(t *testing.T) {
 	if err := queue.Acquire(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-arrived
+		cancel()
+	}()
 	rw := post(ctx)
 	cancel()
+	select { // the tool saw the browser give up while the clip was queued
+	case <-served:
+	case <-time.After(time.Minute):
+		t.Fatalf("the clip never reached the tool: %d %s", rw.Code, rw.Body)
+	}
 	queue.Release()
 	if rw.Code != http.StatusServiceUnavailable || uses() != 1 {
 		t.Fatalf("canceled while queued: %d %s, %d uses", rw.Code, rw.Body, uses())
@@ -658,6 +679,7 @@ func TestVoiceCanceledClipsCount(t *testing.T) {
 	// The transcription starts, then the browser gives up: counted.
 	ctx, cancel = context.WithCancel(context.Background())
 	go func() {
+		<-arrived
 		<-svc.started
 		cancel()
 	}()

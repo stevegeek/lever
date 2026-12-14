@@ -86,6 +86,9 @@ func TestRouteTable(t *testing.T) {
 			t.Errorf("%s: two rows", key)
 		}
 		seen[key] = true
+		if row.serve == nil {
+			t.Errorf("%s: no handler", key)
+		}
 		if _, ok := actionRules[row.act]; !ok || row.act == "" {
 			t.Errorf("%s: action %q has no rule", key, row.act)
 		}

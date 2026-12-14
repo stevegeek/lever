@@ -107,8 +107,8 @@ The capability model itself — identities, minting, delegation, revocation — 
   that binds the admin listener elsewhere is rejected rather than trusted. The jail reaches the
   broker only via the *separate* mTLS jail listener, never the admin port. The routes that write
   host records for the operator or act for the operator (`lever msg send`'s operator note,
-  `lever worker resume`, the chat page's wake, the remote proxy's agent-message match, agent states
-and pane capture) are not on
+  `lever worker resume`, the chat page's rooms, wake, live output, terminal, buttons, room changes
+and agent starts, agent states) are not on
   the admin port at all: they sit on a 0600 unix
   socket (`.lever-state/operator.sock`), and `ServeListeners` refuses any other listener type
   for it.
@@ -206,9 +206,9 @@ failure mode when the invariant is broken) is on [Agent identity & certificates]
 
 Lever is the hub's authenticating proxy ([§4.2](/security-model/worker-isolation/)). Every hub
 sign-in, whether lever's own governance as `lever-admin@lever.local`, the controller minting its
-PAT, or a remote login's web session, is an assertion signed with one ES256 key,
-`.lever-state/hub-auth.key` (`0600`, directory `0700`). The lever CLI and the remote proxy read it;
-nothing in the jail does. The hub holds only the public half.
+PAT, or the upgrade's chat import signing in as each remote login, is an assertion signed with one
+ES256 key, `.lever-state/hub-auth.key` (`0600`, directory `0700`). Only the lever CLI reads it; the
+remote proxy does not, and nothing in the jail does. The hub holds only the public half.
 
 - **What it is worth.** Admin on this instance's hub, and only with a path to that hub: the hub
   listens on the jail's loopback, so a stolen key also needs a way into the jail. It is strictly
@@ -218,11 +218,10 @@ nothing in the jail does. The hub holds only the public half.
 - **Rotation.** Delete the file and run `lever apply`. Lever makes a new key, installs its public
   half, and restarts the hub once; it finds its hub users again by address. `lever destroy` keeps
   the key, since it is not tied to one hub database.
-- **The remote proxy holds it too.** The proxy signs only the hub addresses of the configured
-  logins (a positive allowlist) and never a reserved address (`lever-admin@lever.local`,
-  `lever-controller@lever.local`, any `@localhost` address), and it strips any client copy of the
-  assertion header. The proxy is a host process the jail cannot reach; a bug in it, not an agent,
-  is what this allowlist guards against.
+- **The chat import signs only configured logins.** It signs only the hub addresses of the
+  configured logins (a positive allowlist) and never a reserved address (`lever-admin@lever.local`,
+  `lever-controller@lever.local`, any `@localhost` address). The remote proxy holds no hub key and
+  no hub session.
 
 **The workstation-route residual.** Lever runs the hub as a workstation hub, where scion's
 `/api/v1/system/*` routes accept any authenticated loopback caller and run no role check. From

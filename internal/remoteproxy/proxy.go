@@ -192,8 +192,6 @@ const (
 	DecisionDenyWrite Decision = "deny-write"
 	// DecisionNotFound: no route; nothing outside /lever/ is served.
 	DecisionNotFound Decision = "not-found"
-	// DecisionNotBuilt: a route of this stage whose handler has not landed.
-	DecisionNotBuilt Decision = "not-built"
 	// DecisionChatUnavailable audits a chat page request the proxy could not
 	// answer.
 	DecisionChatUnavailable Decision = "chat-unavailable"

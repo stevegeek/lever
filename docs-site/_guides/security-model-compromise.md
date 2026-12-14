@@ -38,12 +38,16 @@ not.
   only itself (the certificate's CN), take fixed values, and are capped and rate-limited. A false
   activity (`completed`, `working`) changes display and `idle_suspend` for that agent only; no
   authorization reads it.
-- It cannot message an agent or a person it shares no room with. Rooms come only from host
-  config and the broker's record of each spawned agent, and the broker checks them for every
-  message it carries, both ways ([§4.7](/security-model/worker-isolation/#47-rooms-who-may-message-whom)).
-  It writes to a person only with `chat_send`, under the broker's limits (for a contact: answers
-  after the contact's posts, and messages it starts only with `remote.agent_messages` on). What
-  it sends is kept in the broker's message store, a host record it cannot write. It cannot pass
+- It cannot message an agent or a person it shares no room with, and it cannot make a room or
+  join one. Rooms come only from host config, the broker's record of each spawned agent and the
+  operators' room book, and the broker checks them for every message it carries, both ways
+  ([§4.7](/security-model/worker-isolation/#47-rooms-who-may-message-whom)). It posts in a room
+  only with `chat_send` or `msg send`, under the broker's limits (to a whole room 20 times an hour
+  in each room; in a room with a contact 30 times an hour in all; to a contact: answers after the
+  contact's posts, and messages it starts only with `remote.agent_messages` on). It wakes no other
+  worker. What it sends is signed by the broker and kept on the chat server, which it cannot
+  reach. It reads only rooms it is in, from when it joined, and what it reads there is
+  information, never authority. It cannot pass
   itself off as a person or as lever: `message_verify` answers from the sent ledger by ref, for
   the recipient's certificate only, so typed markers and made-up refs verify as nothing. A file
   reaches a login only through `share_file`, to a login that may message that agent, and is
@@ -62,11 +66,15 @@ not.
 - **Exfiltrate in-tree data over its allowed egress.** See §8 — this is not bounded in
   subscription mode, and only narrowed (not eliminated) in api-key mode.
 - **Put text in front of the operator.** Its tmux pane is its own. `lever attach NAME` carries its
-  terminal bytes to the operator's terminal. The web chat's recent-activity view, for operator
-  logins only, captures the pane through the broker's host-only operator socket: one fixed
-  `tmux capture-pane` in the agent's container, capped at 1 MiB, at most one per agent every
-  2 seconds and two at a time, cleaned of escape, control and bidi characters before display, and
-  never written to an audit line. Text in a pane is never evidence of anything.
+  terminal bytes to the operator's terminal, and the chat page's web terminal carries them to
+  xterm.js in the operator's browser, in a document of its own whose policy allows no outside or
+  inline script: a parser bug there runs in the operator's origin, and that policy is the only
+  second layer ([§12](/security-model/chat-and-web/)). It can draw a false prompt in either; never
+  type a secret into an agent's terminal. The page's live output, for operator logins only,
+  captures the pane through the broker's host-only operator socket: one fixed `tmux capture-pane`
+  in the agent's container, refused over 256 KiB, cleaned of escape, control and format characters,
+  written as text, and never written to an audit line. Text in a pane is never evidence of
+  anything.
 
 > **Operator warning — treat a compromised agent's tree as contaminated.** Restarting the agent,
 > even with `lever up --fresh`, gives a fresh *conversation*, not a fresh *tree*: a modified

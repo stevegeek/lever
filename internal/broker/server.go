@@ -199,11 +199,6 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorRoomsRemove, b.handleOperatorRoomsRemove)
 	mux.HandleFunc("POST "+PathOperatorRoomsDelete, b.handleOperatorRoomsDelete)
 	mux.HandleFunc("GET "+PathOperatorRoomsCands, b.handleOperatorRoomsCandidates)
-	// Every operator-socket route of stage 4 is registered now; a later
-	// package's answers 501 until it lands (plan 9.2).
-	for _, route := range laterRoutes {
-		mux.HandleFunc(route, handleNotBuilt)
-	}
 	return mux
 }
 

@@ -43,7 +43,7 @@ type ChatServer interface {
 	Summary(ctx context.Context, reader string, rooms []string) (map[string]chatclient.Summary, error)
 }
 
-// roomJoins is when a party joined a room (the room book, package 14). nil:
+// roomJoins is when a party joined a room (the room book). nil:
 // every member joined at the start of time.
 type roomJoins interface {
 	joined(room string, p rooms.Party) (time.Time, bool)

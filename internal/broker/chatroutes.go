@@ -46,30 +46,24 @@ type ChatDroppedResponse struct {
 	LastContact *time.Time        `json:"last_contact,omitempty"`
 }
 
-// The operator-socket routes of later stage 4 packages. Each answers 501
-// until its package lands (plan 9.2).
+// The operator-socket routes of the live panel, the terminal, agent info,
+// lifecycle and page rooms. Each checks the operator tier itself.
 const (
-	PathOperatorAgentsLive     = "/operator/agents/live"      // package 8: panewatch.go
-	PathOperatorAgentsTerminal = "/operator/agents/terminal"  // package 9
-	PathOperatorAgentsInfo     = "/operator/agents/info"      // package 10: operator_info.go
-	PathOperatorWorkerRestart  = "/operator/worker/restart"   // package 10: operator_lifecycle.go
-	PathOperatorManagerLine    = "/operator/manager/line"     // package 10: operator_lifecycle.go
-	PathOperatorRoomsCreate    = "/operator/rooms/create"     // package 14
-	PathOperatorRoomsAdd       = "/operator/rooms/add"        // package 14
-	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // package 14
-	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // package 14
-	PathOperatorRoomsCands     = "/operator/rooms/candidates" // package 14
+	PathOperatorAgentsLive     = "/operator/agents/live"      // panewatch.go
+	PathOperatorAgentsTerminal = "/operator/agents/terminal"  // terminal.go
+	PathOperatorAgentsInfo     = "/operator/agents/info"      // operator_info.go
+	PathOperatorWorkerRestart  = "/operator/worker/restart"   // operator_lifecycle.go
+	PathOperatorManagerLine    = "/operator/manager/line"     // operator_lifecycle.go
+	PathOperatorRoomsCreate    = "/operator/rooms/create"     // operator_rooms.go
+	PathOperatorRoomsAdd       = "/operator/rooms/add"        // operator_rooms.go
+	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // operator_rooms.go
+	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // operator_rooms.go
+	PathOperatorRoomsCands     = "/operator/rooms/candidates" // operator_rooms.go
 )
 
-// ReasonNotBuilt answers a route whose package has not landed.
+// ReasonNotBuilt answers the terminal route on a backend with no web
+// terminal (OrbStack, where spike S2 has not been run).
 const ReasonNotBuilt = "not-built" // 501
-
-// laterRoutes are the routes of later packages, with their methods.
-var laterRoutes = []string{}
-
-func handleNotBuilt(w http.ResponseWriter, _ *http.Request) {
-	refuse(w, ReasonNotBuilt, "not built yet", http.StatusNotImplemented)
-}
 
 // The refusal reasons of the chat routes, in ReasonHeader and the body's
 // "reason". The proxy maps them to the page's words.

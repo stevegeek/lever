@@ -59,3 +59,6 @@ two workers; see [system requirements & sizing](/getting-started/requirements/).
 - [security-model.md](/security-model/), trust boundaries, the threat model, and the
   credential flow.
 - `examples/two-agents-comms` and `examples/multi-project`, richer topologies.
+- [remote access](/remote-access/), the web page: rooms with people and agents, live output, a
+  terminal and the agents' buttons. Rooms are kept by the [chat server](/chat-server/).
+- [upgrading from 1.x](/upgrade-from-1x/), if you are moving an existing 1.x install.

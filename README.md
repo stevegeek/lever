@@ -24,7 +24,8 @@ A **project is a directory.** You register a directory with Lever and every agen
 gets that directory bind-mounted in place; no clones, no sync. The **manager**'s workspace is the
 whole tree; each **worker** is confined to its own subdirectory, isolated from the manager and from
 its siblings. The manager dispatches work to workers, watches a typed event stream for progress and
-questions, and is the single thing a human talks to.
+questions, and is the agent a human mainly talks to; on the web page a person can also talk to
+any agent it shares a room with.
 
 ```mermaid
 graph TB
@@ -62,6 +63,37 @@ graph TB
     TREE -.->|"bind-mount: workers/a only"| GA
     TREE -.->|"bind-mount: workers/b only"| GB
 ```
+
+## The parts
+
+- **The jail**: a Lima VM or an OrbStack isolated machine that holds rootless podman and every
+  agent container.
+- **The broker**: a host process outside the jail. It holds the credentials, gates every tool call
+  and relays every message.
+- **The chat server**: keeps every message as a post in a room. By default it is local, a child of
+  the broker on the host, with nothing to set up. An instance can instead use one central server
+  that you run with `lever chat serve`, pinned in `chat.server` by its identity card and
+  fingerprint (`lever identity ...` shows and checks cards). See [the chat server](docs-site/_guides/chat-server.md).
+- **The web page**: with `remote.enabled`, `lever remote serve` serves a chat page on the host,
+  behind Tailscale or another authenticating HTTPS front. See [remote access](docs-site/_guides/remote-access.md).
+
+From the web page an operator can:
+
+- talk in [rooms](docs-site/_guides/remote-access.md#rooms-and-mentions) with people and agents,
+  and choose who gets a message with `@mentions`;
+- watch an agent's [live output](docs-site/_guides/remote-access.md#the-live-output) and open a
+  [terminal](docs-site/_guides/remote-access.md#the-terminal) into it (the terminal runs on Lima);
+- [start, suspend, restart, stop](docs-site/_guides/remote-access.md#the-buttons) an agent, or
+  start it on a new conversation;
+- [make rooms](docs-site/_guides/remote-access.md#rooms-made-on-the-page) and add or remove
+  their members;
+- [start an agent](docs-site/_guides/remote-access.md#starting-an-agent) from a template.
+
+Agents post and read with the `chat_rooms`, `chat_send` and `chat_history`
+[tools](docs-site/_guides/tools.md#levers-own-agent-tools). Contacts, chat-only logins, can be let
+into rooms with `remote.room_contacts` ([contacts in rooms](docs-site/_guides/contacts-in-rooms.md)).
+What this side does and does not protect is in
+[the chat server, rooms, and the web side](docs-site/_guides/security-model-chat-and-web.md).
 
 ## How it stays contained
 
@@ -114,9 +146,15 @@ See [config reference](docs-site/_reference/config.md) for every key.
 
 The everyday surface: `lever up` (bring up and attach), `lever apply` (headless), `lever attach`,
 `lever msg send`, `lever reload` (apply config changes to a running instance), `lever stop`,
-`lever destroy`, `lever init` (scaffold operator skills), `lever doctor`. Inside the manager
+`lever destroy`, `lever init` (scaffold operator skills), `lever doctor`, `lever remote status`
+(the web page), `lever identity show` (the instance's identity card). Inside the manager
 container, `lever-manager agent|msg|watch` dispatches and steers workers through the broker. Every
 command and flag is in the [CLI reference](docs-site/_reference/cli.md).
+
+## Upgrading from 1.x
+
+Lever 2.0 refuses to bring up a 1.x install. The separate `lever-upgrade-1x` tool carries it over;
+see [upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md).
 
 ## Requirements
 
@@ -135,12 +173,14 @@ command and flag is in the [CLI reference](docs-site/_reference/cli.md).
 - [Security model](docs-site/_guides/security-model.md), threat model, the jail, what containment does and does not buy, validation evidence.
 - [Containment backends](docs-site/_reference/backends.md), the jail contract and what OrbStack and Lima each guarantee.
 - [Capabilities](docs-site/_guides/capabilities.md), how agents get authority.
-- [Tools](docs-site/_guides/tools.md), the first-party broker tools: github, whisper and tts.
+- [Tools](docs-site/_guides/tools.md), the first-party broker tools (github, whisper and tts) and lever's own agent tools.
 - [Agent identity](docs-site/_guides/agent-identity.md), certificates, enrolment, renewal.
 - [Core vs instance](docs-site/_guides/core-vs-instance.md), the boundary between the framework and your setup.
 - [Conventions](docs-site/_guides/conventions.md), recommended (not enforced) tree patterns.
 - [Operations](docs-site/_guides/operations.md), recipes for running an instance day to day.
-- [Remote access](docs-site/_guides/remote-access.md), the tailnet proxy to the manager.
+- [Remote access](docs-site/_guides/remote-access.md), the web page: rooms, live output, the terminal and the buttons.
+- [The chat server](docs-site/_guides/chat-server.md), where rooms are kept, local or central, and the instance's identity.
+- [Contacts in rooms](docs-site/_guides/contacts-in-rooms.md), letting chat-only logins into rooms.
 - [Operator directives](docs-site/_guides/operator-directives.md), authenticated directives to running agents.
 - [Upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md), moving a 1.x install to 2.0 with `lever-upgrade-1x`.
 

@@ -24,7 +24,7 @@ func memBroker(t *testing.T, budget int64, agents ...agentrt.Agent) (*Broker, *f
 	}{{"a", 6 * gib}, {"b", 6 * gib}, {"c", 2 * gib}} {
 		specs = append(specs, WorkerSpec{Name: w.n, WorkspaceSubdir: "workers/" + w.n,
 			HostWorkspace: t.TempDir() + "/workers/" + w.n, TicketDir: "/run/user/501/lever/tickets/" + w.n,
-			MemoryBytes: w.mem, Resources: agentrt.Resources{Memory: scionMemory(fmtMemory(w.mem))}})
+			MemoryBytes: w.mem, Resources: agentrt.Resources{Memory: limitMemory(fmtMemory(w.mem))}})
 	}
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: agents}}
 	var buf bytes.Buffer
@@ -134,7 +134,7 @@ func TestMemoryBudgetOff(t *testing.T) {
 }
 
 func withSizes(t *TemplateSpec) {
-	t.Sizes = []MemorySize{{Name: "2GiB", Bytes: 2 * gib, Scion: "2Gi"}, {Name: "4GiB", Bytes: 4 * gib, Scion: "4Gi"}}
+	t.Sizes = []MemorySize{{Name: "2GiB", Bytes: 2 * gib, Limit: "2Gi"}, {Name: "4GiB", Bytes: 4 * gib, Limit: "4Gi"}}
 	t.DefaultMemory = t.Sizes[0]
 	w := t.Worker
 	t.Worker = func(name string) WorkerSpec {
@@ -145,7 +145,7 @@ func withSizes(t *TemplateSpec) {
 }
 
 // A spawn picks one of the template's sizes, matched by value; the size is
-// sent to scion at create and kept in the record.
+// sent to the runtime at create and kept in the record.
 func TestSpawnWithMemorySize(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, withSizes)
 	got := e.spawn(t, `{"template":"session","task":"go","memory":"4096MiB"}`)

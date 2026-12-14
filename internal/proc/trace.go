@@ -80,7 +80,7 @@ func exitCode(res Result, err error) int {
 // traceWord is an argv word TraceHead may show: a plain command or
 // subcommand name, a machine name, a path. Anything else — a flag, a
 // KEY=VALUE, a script, a quoted string — ends the head, since past it a
-// word can be a secret (`hub secret set NAME VALUE`, `--session-secret=…`,
+// word can be a secret (`vault secret set NAME VALUE`, `--session-secret=…`,
 // `-e KEY=VALUE`, a bash -c script).
 var traceWord = regexp.MustCompile(`^[A-Za-z0-9._/:@+-]{1,64}$`)
 

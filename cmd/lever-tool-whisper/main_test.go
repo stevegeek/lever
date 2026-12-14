@@ -45,11 +45,11 @@ func goodArgs(t *testing.T) (tree string, args []string) {
 
 func TestParseFlagsGood(t *testing.T) {
 	_, args := goodArgs(t)
-	o, err := parseFlags(append(args, "-language", "en", "-vocabulary", "Lever, Scion", "-gpu=false", "-max-seconds", "600"))
+	o, err := parseFlags(append(args, "-language", "en", "-vocabulary", "Lever, Podman", "-gpu=false", "-max-seconds", "600"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.name != "whisper" || o.model.Name != voice.DefaultModel || o.prompt != "Lever, Scion" || o.gpu || o.maxSeconds != 600 || o.whisperPort != 8448 {
+	if o.name != "whisper" || o.model.Name != voice.DefaultModel || o.prompt != "Lever, Podman" || o.gpu || o.maxSeconds != 600 || o.whisperPort != 8448 {
 		t.Fatalf("%+v", o)
 	}
 	o, err = parseFlags(args)

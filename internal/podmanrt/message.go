@@ -40,8 +40,8 @@ var (
 	defaultMessageTimeout = time.Minute
 )
 
-// Message pastes o.Body into the agent's claude pane, as scion's message
-// delivery did (see jail.DeliverPane and NOTICE).
+// Message pastes o.Body into the agent's claude pane (see jail.DeliverPane
+// and NOTICE).
 //
 // One delivery at a time runs per agent (paneLock): two pastes that land
 // before either Enter would merge into one turn. Under that lock it finds
@@ -232,9 +232,9 @@ func paneLock(ctx context.Context, cname string) (func(), error) {
 	}
 }
 
-// Buffer names, derived from scion's nextMsgBufferName
-// (pkg/agent/manager.go, Copyright Google LLC, Apache License 2.0, see
-// NOTICE): a random nonce per process and a counter, so no two deliveries
+// Buffer names, derived from nextMsgBufferName in pkg/agent/manager.go of
+// an Apache License 2.0 project, Copyright Google LLC (named in NOTICE): a
+// random nonce per process and a counter, so no two deliveries
 // share a tmux buffer, even from two processes.
 var (
 	bufferSeq   atomic.Uint64

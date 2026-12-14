@@ -119,7 +119,7 @@ func newWorkerNewSessionCmd() *cobra.Command {
 		Short: "Start a worker on a new conversation, keeping its record and workspace",
 		Long: "Stop a declared worker, which ends its session, and resume its stopped record in a new session through the broker,\n" +
 			"with the per-worker lock and the checks of `lever worker resume`, and wait until it is live. The old conversation\n" +
-			"is not backed up. The task is --task-file's, else the worker's task_file, else the one the hub stored on the record.\n" +
+			"is not backed up. The task is --task-file's, else the worker's task_file, else the one stored on the record.\n" +
 			"Every check runs before the stop, so a refusal leaves the worker's session as it was. Exit codes and --json\n" +
 			"reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -3,7 +3,6 @@ package jail
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os/exec"
 	"reflect"
@@ -12,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // orbPrefix mirrors the OrbStack backend's JailPrefix; the jail package
@@ -27,7 +24,7 @@ func TestJailRunnerWrapsWithOrbEnv(t *testing.T) {
 	host := proc.NewFakeRunner()
 	host.Script("orb", proc.Result{Stdout: "ok"})
 	jr := New(Config{Host: host, Prefix: orbPrefix("lever-jail", "leveruser"), UID: "501"})
-	_, err := jr.Run(context.Background(), map[string]string{"SCION_HUB_ENDPOINT": "http://127.0.0.1:8080"}, "scion", "list", "--format", "json")
+	_, err := jr.Run(context.Background(), map[string]string{"LEVER_X": "http://127.0.0.1:8080"}, "podman", "ps", "--format", "json")
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -35,7 +32,7 @@ func TestJailRunnerWrapsWithOrbEnv(t *testing.T) {
 		t.Fatalf("must invoke orb, got %q", host.Calls[0].Name)
 	}
 	got := strings.Join(host.Calls[0].Args, " ")
-	for _, want := range []string{"-m lever-jail", "-u leveruser", "env", "XDG_RUNTIME_DIR=/run/user/501", "SCION_HUB_ENDPOINT=http://127.0.0.1:8080", "scion list --format json"} {
+	for _, want := range []string{"-m lever-jail", "-u leveruser", "env", "XDG_RUNTIME_DIR=/run/user/501", "LEVER_X=http://127.0.0.1:8080", "podman ps --format json"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("orb argv %q missing %q", got, want)
 		}
@@ -46,12 +43,12 @@ func TestJailRunnerRunInUsesEnvChdir(t *testing.T) {
 	host := proc.NewFakeRunner()
 	host.Script("orb", proc.Result{})
 	jr := New(Config{Host: host, Prefix: orbPrefix("lever-jail", "leveruser"), UID: "501"})
-	_, _ = jr.RunIn(context.Background(), "/lever/workers/worker", nil, "scion", "init", "--non-interactive")
+	_, _ = jr.RunIn(context.Background(), "/lever/workers/worker", nil, "git", "init", "--quiet")
 	got := strings.Join(host.Calls[0].Args, " ")
 	if !strings.Contains(got, "env -C /lever/workers/worker") {
 		t.Fatalf("expected env -C <dir>; got %q", got)
 	}
-	if !strings.Contains(got, "scion init --non-interactive") {
+	if !strings.Contains(got, "git init --quiet") {
 		t.Fatalf("missing command; got %q", got)
 	}
 }
@@ -92,21 +89,21 @@ func (r *capRecorder) RunStdin(ctx context.Context, stdin io.Reader, env map[str
 }
 
 // Config.OutputLimit caps a command whose context has no cap, on every run
-// path and with the hub token on stdin too; a cap the caller set wins
+// path; a cap the caller set wins
 // whether it is smaller or larger, and 0 leaves commands uncapped.
 func TestJailRunnerOutputLimit(t *testing.T) {
 	host := &capRecorder{FakeRunner: proc.NewFakeRunner()}
 	host.Script("orb", proc.Result{Stdout: "ok"})
 	jr := New(Config{Host: host, Prefix: orbPrefix("m", "u"), UID: "501", OutputLimit: 1000})
 	ctx := context.Background()
-	tok := map[string]string{hubTokenEnv: "scion_pat_abc"}
-	_, _ = jr.Run(ctx, nil, "scion", "list")
-	_, _ = jr.RunIn(ctx, "/w", tok, "scion", "list")
+	env := map[string]string{"A": "1"}
+	_, _ = jr.Run(ctx, nil, "podman", "ps")
+	_, _ = jr.RunIn(ctx, "/w", env, "podman", "ps")
 	_, _ = jr.RunStdin(ctx, strings.NewReader("x"), nil, "sh")
-	_, _ = jr.RunStdin(ctx, nil, tok, "sh")
+	_, _ = jr.RunStdin(ctx, nil, env, "sh")
 	_, _ = jr.Run(proc.WithOutputLimit(ctx, 10), nil, "date")
 	_, _ = jr.Run(proc.WithOutputLimit(ctx, 5000), nil, "capture")
-	_, _ = New(Config{Host: host, Prefix: orbPrefix("m", "u"), UID: "501"}).Run(ctx, nil, "scion", "list")
+	_, _ = New(Config{Host: host, Prefix: orbPrefix("m", "u"), UID: "501"}).Run(ctx, nil, "podman", "ps")
 	if want := []int{1000, 1000, 1000, 1000, 10, 5000, 0}; !slices.Equal(host.caps, want) {
 		t.Fatalf("caps = %v, want %v", host.caps, want)
 	}
@@ -132,29 +129,6 @@ func TestJailRunnerOutputLimitStopsAFlood(t *testing.T) {
 	res, err = jr.Run(ctx, nil, "echo", "fine")
 	if err != nil || res.Stdout != "fine\n" {
 		t.Fatalf("small output: %q %v", res.Stdout, err)
-	}
-}
-
-// The scion client quotes a failed command's output in its error; past the
-// default cap that is one line naming the cap, not the guest's flood. The
-// agent list keeps none of it and names the cause instead.
-func TestScionClientErrorAtTheOutputLimitIsShort(t *testing.T) {
-	if _, err := exec.LookPath("yes"); err != nil {
-		t.Skip("no yes(1)")
-	}
-	jr := New(Config{Host: proc.RealRunner{}, Prefix: []string{"sh", "-c", "yes '[{}]'", "_"}, UID: "501", OutputLimit: 64 << 10})
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	c := scion.New(jr, scion.Options{})
-	err := c.Suspend(ctx, "w", "")
-	if err == nil || !errors.Is(err, proc.ErrOutputLimit) || !strings.Contains(err.Error(), "65536-byte limit") ||
-		strings.Contains(err.Error(), "[{}]") || len(err.Error()) > 1000 {
-		t.Fatalf("Suspend = %d bytes: %.300q", len(fmt.Sprint(err)), fmt.Sprint(err))
-	}
-	_, err = c.List(ctx, "")
-	if !errors.Is(err, agentrt.ErrAgentListTooLarge) || !errors.Is(err, proc.ErrOutputLimit) ||
-		strings.Contains(err.Error(), "[{}]") || len(err.Error()) > 1000 {
-		t.Fatalf("List = %d bytes: %.300q", len(fmt.Sprint(err)), fmt.Sprint(err))
 	}
 }
 

@@ -94,7 +94,7 @@ func TestSettings(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	if p, err := ParseVocabulary(" Lever, Scion ,mTLS"); err != nil || p != "Lever, Scion, mTLS" {
+	if p, err := ParseVocabulary(" Lever, Podman ,mTLS"); err != nil || p != "Lever, Podman, mTLS" {
 		t.Fatalf("%q %v", p, err)
 	}
 	if p, err := ParseVocabulary(""); err != nil || p != "" {

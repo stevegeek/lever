@@ -106,7 +106,7 @@ func mustOK(t *testing.T, resp *http.Response, what string) {
 }
 
 // A message to a suspended agent is queued host-side, 0600 in a 0700
-// directory: nothing reaches scion and the sent ledger holds nothing yet.
+// directory: nothing reaches the runtime and the sent ledger holds nothing yet.
 func TestQueueOnSuspended(t *testing.T) {
 	f := queueBroker(t, "suspended")
 	resp, res := f.send(t, "manager", `{"to":"scratch","body":"hello"}`)
@@ -488,7 +488,7 @@ func (f *failingMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) erro
 		if f.after != nil {
 			f.after()
 		}
-		return errors.New("scion: message failed")
+		return errors.New("podman: message failed")
 	}
 	return f.fakeMsgRuntime.Message(ctx, o)
 }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
@@ -77,233 +75,6 @@ func TestApplyDryRun(t *testing.T) {
 	}
 	if !strings.Contains(got, "start-manager") {
 		t.Errorf("dry-run output should contain 'start-manager'; got:\n%s", got)
-	}
-}
-
-// TestBuildApplyDepsMarkerStepsRunThroughJailRunner pins the argv of both
-// marker hooks: `sh -c '<script>' _ <tree>` through the jail runner, the tree
-// a positional argument, never spliced into the script.
-func TestBuildApplyDepsMarkerStepsRunThroughJailRunner(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := proc.NewFakeRunner()
-	f.Script("sh", proc.Result{})
-	scriptGuestHome(f)
-	sb := &stubBackend{runner: f}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if deps.RemoveProjectMarker == nil || deps.MigrateProjectMarker == nil {
-		t.Fatal("buildApplyDeps did not wire the project marker hooks")
-	}
-	for _, tc := range []struct {
-		name   string
-		call   func(context.Context, string) error
-		script string
-	}{
-		{"remove", deps.RemoveProjectMarker, removeProjectMarkerScript},
-		{"migrate", deps.MigrateProjectMarker, legacyMarkerScript},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before := len(f.Calls)
-			if err := tc.call(context.Background(), "/lever"); err != nil {
-				t.Fatalf("hook: %v", err)
-			}
-			calls := f.Calls[before:]
-			if len(calls) != 1 {
-				t.Fatalf("expected exactly one jail-runner call, got %+v", calls)
-			}
-			c := calls[0]
-			if c.Name != "sh" || len(c.Args) != 4 || c.Args[0] != "-c" || c.Args[1] != tc.script || c.Args[2] != "_" || c.Args[3] != "/lever" {
-				t.Fatalf("call = %s %q, want sh -c <script> _ /lever", c.Name, c.Args)
-			}
-		})
-	}
-}
-
-// TestBuildApplyDepsEnsuresSessionSecret: buildApplyDeps ensures the session
-// secret (0600, 64 hex) and threads it into Deps.HubSessionSecret; a second
-// build adopts the same value (rotation is deleting the file). Failure
-// messages show length and equality only, never the secret.
-func TestBuildApplyDepsEnsuresSessionSecret(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sb := &stubBackend{}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if len(deps.HubSessionSecret) != 64 {
-		t.Fatalf("Deps.HubSessionSecret length = %d, want 64 (32 bytes hex)", len(deps.HubSessionSecret))
-	}
-	st := stateFor(p)
-	fi, err := os.Stat(st.SessionSecret())
-	if err != nil {
-		t.Fatalf("session-secret not persisted: %v", err)
-	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("session-secret perms = %#o, want 0600", perm)
-	}
-	onDisk, err := st.EnsureSessionSecret()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if onDisk != deps.HubSessionSecret {
-		t.Fatal("Deps.HubSessionSecret differs from the persisted file")
-	}
-
-	w2, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("second buildApplyDeps: %v", err)
-	}
-	deps2 := w2.deps
-	if deps2.HubSessionSecret != deps.HubSessionSecret {
-		t.Fatal("re-apply changed the session secret — must adopt, not rotate")
-	}
-}
-
-func TestBuildApplyDepsWiresRemoveScionProjectConfigs(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sb := &stubBackend{}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if deps.RemoveScionProjectConfigs == nil {
-		t.Fatal("buildApplyDeps did not wire Deps.RemoveScionProjectConfigs")
-	}
-	if err := deps.RemoveScionProjectConfigs(context.Background(), "/lever/workers/worker"); err != nil {
-		t.Fatalf("RemoveScionProjectConfigs: %v", err)
-	}
-	if len(sb.removeScionCalls) != 1 || sb.removeScionCalls[0] != "/lever/workers/worker" {
-		t.Fatalf("backend.RemoveScionProjectConfigs calls = %+v, want exactly one call with \"/lever/workers/worker\"", sb.removeScionCalls)
-	}
-}
-
-func TestBuildApplyDepsWiresScionProjectRegistered(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sb := &stubBackend{registeredResult: true}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if deps.ScionProjectRegistered == nil {
-		t.Fatal("buildApplyDeps did not wire Deps.ScionProjectRegistered")
-	}
-	ok, err := deps.ScionProjectRegistered(context.Background(), "/lever/workers/worker")
-	if err != nil {
-		t.Fatalf("ScionProjectRegistered: %v", err)
-	}
-	if !ok {
-		t.Fatal("expected the stubbed true result to pass through")
-	}
-	if len(sb.registeredCalls) != 1 || sb.registeredCalls[0] != "/lever/workers/worker" {
-		t.Fatalf("backend.ScionProjectRegistered calls = %+v, want exactly one call with \"/lever/workers/worker\"", sb.registeredCalls)
-	}
-}
-
-// buildApplyDeps creates the hub assertion key under the instance's state
-// dir, reads the guest clock through the jail runner, and wires the
-// hub-identity deps; EnsureHubAuth hands the backend this instance's key,
-// issuer and audience.
-func TestBuildApplyDepsWiresHubAuth(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := proc.NewFakeRunner()
-	f.Script("date +%s", proc.Result{Stdout: "1700000000\n"})
-	scriptGuestHome(f)
-	sb := &stubBackend{runner: f}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	st := state.ForConfig(filepath.Dir(p))
-	fi, err := os.Stat(st.HubAuthKey())
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("hub auth key: %v, %v; want a 0600 file under the state dir", fi, err)
-	}
-	if countCalls(f.Calls, func(c proc.Call) bool { return callHasPrefix(c, "date +%s") }) != 1 {
-		t.Fatalf("the guest clock was not read once through the jail runner: %+v", f.Calls)
-	}
-	if off := w.clock.Offset; off > -time.Hour*24*365 && off < time.Hour*24*365 {
-		// 1700000000 is late 2023: a clock read from it is far behind today.
-		t.Fatalf("clock offset %v does not come from the guest reading", off)
-	}
-	d := w.deps
-	if d.EnsureHubIdentity == nil || d.EnsureHubAuth == nil || d.ProjectLinked == nil {
-		t.Fatal("buildApplyDeps did not wire the hub-identity deps")
-	}
-	id, err := st.EnsureInstanceID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(d.HubAuthEnv, apply.HubAuthEnv(id, w.hubKey.Fingerprint())) {
-		t.Fatalf("HubAuthEnv = %v", d.HubAuthEnv)
-	}
-	if _, err := d.EnsureHubAuth(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(sb.hubAuthCalls) != 1 {
-		t.Fatalf("EnsureHubAuth calls = %d, want 1", len(sb.hubAuthCalls))
-	}
-	got := sb.hubAuthCalls[0]
-	if !bytes.Equal(got.PublicKeyPEM, w.hubKey.PublicPEM()) || got.Issuer != hubauth.Issuer(id) ||
-		got.Audience != hubauth.Audience(id) || got.AdminEmail != hubauth.AdminEmail || got.Header != hubauth.Header ||
-		got.RemoteOn != app.RemoteEnabled() {
-		t.Fatalf("EnsureHubAuth spec = %+v", got)
-	}
-
-	// A second build keeps the key.
-	fp := w.hubKey.Fingerprint()
-	w2, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w2.hubKey.Fingerprint() != fp {
-		t.Fatal("a re-apply rotated the hub assertion key")
-	}
-}
-
-// An unreadable guest clock signs on the host clock, with a warning.
-func TestReadGuestClockFallsBackToTheHostClock(t *testing.T) {
-	f := proc.NewFakeRunner()
-	f.Script("date +%s", proc.Result{Stdout: "not a number\n"})
-	var logged []string
-	c := readGuestClock(context.Background(), f, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
-	if c.Offset != 0 || len(logged) != 1 || !strings.Contains(logged[0], "host clock") {
-		t.Fatalf("clock %+v, log %q", c, logged)
 	}
 }
 
@@ -586,21 +357,6 @@ func TestRemoteControllerStartSpawnsWhenNeverStarted(t *testing.T) {
 	if _, serr := os.Stat(st.RemoteLog()); serr != nil {
 		t.Fatalf("remote.log not created by the spawn: %v", serr)
 	}
-}
-
-func callHasPrefix(c proc.Call, prefix string) bool {
-	full := strings.TrimSpace(c.Name + " " + strings.Join(c.Args, " "))
-	return strings.HasPrefix(full, prefix)
-}
-
-func countCalls(calls []proc.Call, pred func(proc.Call) bool) int {
-	n := 0
-	for _, c := range calls {
-		if pred(c) {
-			n++
-		}
-	}
-	return n
 }
 
 // TestRemoteProxyStartFailsLoudlyWhenItNeverBinds: a proxy that died on a bind
@@ -1047,7 +803,7 @@ func TestBuildApplyDepsRefusesStateInTree(t *testing.T) {
 }
 
 // up and apply wire the manager's lifecycle on the one podman runtime: its
-// verbs, its record, its ticket outside the tree, and its move off scion.
+// verbs, its record and its ticket outside the tree.
 func TestBuildApplyDepsWiresTheManager(t *testing.T) {
 	p := writeTmpConfig(t)
 	app, err := config.Load(p)

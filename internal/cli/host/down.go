@@ -60,12 +60,6 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 					if serr := removeIfPresent(st.RemoteStamp()); serr != nil {
 						cmd.PrintErrf("lever: warning: removing the remote proxy stamp: %v\n", serr)
 					}
-					// The PATs were minted against the hub database inside the jail, which dies
-					// with the machine; the next `up` must mint fresh ones, or the new hub rejects
-					// them at readiness.
-					if rerr := removePATs(st); rerr != nil {
-						cmd.PrintErrf("lever: warning: removing stale PATs: %v\n", rerr)
-					}
 					// It describes the machine being deleted: its guest boot and what was
 					// converged in it.
 					if rerr := removeIfPresent(st.LifecycleFile()); rerr != nil {
@@ -143,22 +137,6 @@ func removeRuntimeRecords(st state.State) error {
 	errs := []error{removeIfPresent(st.RuntimeAgents())}
 	if err := os.RemoveAll(filepath.Dir(st.RuntimeInstructions("x"))); err != nil {
 		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
-}
-
-// removePATs clears both hub tokens, their records, the remote web role
-// record, the hub identity record and the experiments pin record: all
-// describe the hub database that dies with the machine, and a leftover token
-// would be reused and rejected by the fresh hub. The assertion key stays: it
-// is not tied to one hub database. Every path is attempted and each failure
-// reported.
-func removePATs(st state.State) error {
-	var errs []error
-	for _, p := range []string{st.ControllerPAT(), st.ControllerPATRecord(), st.RemotePAT(), st.RemotePATRecord(), st.RemoteRole(), st.HubIdentityFile(), st.HubExperiments()} {
-		if err := removeIfPresent(p); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", filepath.Base(p), err))
-		}
 	}
 	return errors.Join(errs...)
 }

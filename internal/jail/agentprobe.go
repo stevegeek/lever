@@ -12,7 +12,8 @@ import (
 )
 
 // AgentUser is the user every probe execs as, whatever USER the image
-// declares: it owns the agent's tmux server.
+// declares: it owns the agent's tmux server. The name is Lever 1.x's, kept so
+// a carried-over home keeps its paths.
 const AgentUser = "scion"
 
 // Every exec into an agent container runs a program, or reads a file, the
@@ -38,8 +39,8 @@ type AgentProbe struct {
 }
 
 // ErrNoTmuxServer is HarnessAlive's answer when tmux in the container finds
-// no server on the socket it tries: scion has not started it yet, it is
-// gone, or the exec reached another socket. Not proof either way.
+// no server on the socket it tries: lever-agent init has not started it
+// yet, it is gone, or the exec reached another socket. Not proof either way.
 var ErrNoTmuxServer = errors.New("no tmux server answered")
 
 // ErrProbeTimedOut is a probe exec that passed its deadline.
@@ -74,9 +75,9 @@ func ProbeErrorClass(err error) string {
 	return "error"
 }
 
-// HarnessAlive reports whether the pane of scion's `agent` tmux window is
-// alive: scion runs claude in that window (the `shell` window keeps the
-// session alive), so the window goes away when claude exits. Only tmux
+// HarnessAlive reports whether the pane of the session's `agent` tmux window
+// is alive: lever-agent init runs claude in that window, so its pane dies
+// when claude exits. Only tmux
 // saying it cannot find the window or session is a false; any other failure
 // is an error.
 func (p AgentProbe) HarnessAlive(ctx context.Context, ref string) (bool, error) {
@@ -85,7 +86,7 @@ func (p AgentProbe) HarnessAlive(ctx context.Context, ref string) (bool, error) 
 	}
 	ctx, cancel := BoundAgentExec(ctx)
 	defer cancel()
-	res, err := runGuestBounded(ctx, p.R, "podman", "exec", "--user", AgentUser, ref, "tmux", "list-panes", "-t", "scion:agent", "-F", "#{pane_dead}")
+	res, err := runGuestBounded(ctx, p.R, "podman", "exec", "--user", AgentUser, ref, "tmux", "list-panes", "-t", "lever:agent", "-F", "#{pane_dead}")
 	if err == nil {
 		for _, ln := range strings.Fields(res.Stdout) {
 			if ln == "0" {
@@ -107,7 +108,7 @@ func (p AgentProbe) HarnessAlive(ctx context.Context, ref string) (bool, error) 
 		return false, nil
 	}
 	// "no server running" and "error connecting to" also mean this exec
-	// reached another socket than scion's (another uid or TMUX_TMPDIR), so
+	// reached another socket than init's (another uid or TMUX_TMPDIR), so
 	// they are not proof the harness exited. A distinct error lets the
 	// manager gate tell "not started yet" from a probe that could not run.
 	if strings.Contains(s, "no server running") || strings.Contains(s, "error connecting to") {
@@ -144,17 +145,16 @@ func noSuchContainer(stderr string) bool {
 	return strings.Contains(s, "no such container") || strings.Contains(s, "no such object")
 }
 
-// AttachSession is scion's tmux session in an agent container, the one
-// `scion attach` attaches to (scion pkg/runtime/podman.go).
-const AttachSession = "scion"
+// AttachSession is the tmux session in an agent container (agent.TmuxSession),
+// the one `lever attach` attaches to.
+const AttachSession = "lever"
 
-// detachClientsScript detaches the tmux clients of the scion session that
+// detachClientsScript detaches the tmux clients of the agent's session that
 // a `podman exec` started, and prints one "d" line for each. $1 is the /proc
 // root (a test seam).
 //
-// It must spare the container's own client: under podman scion's start
-// command ends in a foreground `attach-session -t scion`, the container's
-// main process, and detaching it would stop the agent. An exec'd process has
+// It must spare any client the container's own processes hold: detaching
+// one could stop the agent. An exec'd process has
 // no parent inside the container's pid namespace, so its status reads
 // "PPid: 0"; only those are detached. PID 1 also reads PPid 0 and is never
 // detached. Anything unreadable is left attached.
@@ -172,7 +172,7 @@ done
 exit 0`
 
 // DetachClients detaches the tmux clients that earlier attaches left on the
-// agent's scion session and returns how many. A stale client whose terminal
+// agent's session and returns how many. A stale client whose terminal
 // went away can freeze or misdraw the next attach. Only a count leaves the
 // container.
 func (p AgentProbe) DetachClients(ctx context.Context, ref string) (int, error) {
@@ -205,7 +205,7 @@ const MaxPaneRows = 2000
 var ErrNotRunning = errors.New("the container is not running")
 
 // CapturePane prints the last rows of history and the visible screen of the
-// agent's tmux window (scion:agent), in the manager's container as in a
+// agent's tmux window (lever:agent), in the manager's container as in a
 // worker's. -J joins wrapped rows; without -e tmux writes no escape
 // sequences. The text is the agent's own: the caller cleans it before
 // anyone reads it. No error carries text from the container.

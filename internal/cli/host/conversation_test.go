@@ -24,9 +24,9 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// fakeConvScion is a manager record a restore or a new conversation drives:
+// fakeConvRuntime is a manager record a restore or a new conversation drives:
 // Suspend, Stop and Resume move its phase, and every call is recorded.
-type fakeConvScion struct {
+type fakeConvRuntime struct {
 	mu         sync.Mutex
 	phase      string
 	activity   string
@@ -46,22 +46,22 @@ type fakeConvScion struct {
 }
 
 // The verbs no conversation command makes.
-func (f *fakeConvScion) StartManager(context.Context, apply.ManagerSpec, string) error {
+func (f *fakeConvRuntime) StartManager(context.Context, apply.ManagerSpec, string) error {
 	return errors.New("fake: no create here")
 }
-func (f *fakeConvScion) Reshape(context.Context, apply.ManagerSpec) error {
+func (f *fakeConvRuntime) Reshape(context.Context, apply.ManagerSpec) error {
 	return errors.New("fake: no reshape here")
 }
-func (f *fakeConvScion) Delete(context.Context, string, string) error {
+func (f *fakeConvRuntime) Delete(context.Context, string, string) error {
 	return errors.New("fake: no delete here")
 }
 
 // LastExit reports a container that has not exited.
-func (f *fakeConvScion) LastExit(context.Context, string) (int, bool, error) {
+func (f *fakeConvRuntime) LastExit(context.Context, string) (int, bool, error) {
 	return 0, false, nil
 }
 
-func (f *fakeConvScion) List(context.Context, string) ([]agentrt.Agent, error) {
+func (f *fakeConvRuntime) List(context.Context, string) ([]agentrt.Agent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.phase == "" {
@@ -77,7 +77,7 @@ func (f *fakeConvScion) List(context.Context, string) ([]agentrt.Agent, error) {
 	return []agentrt.Agent{{Slug: "mgr", Phase: f.phase, Activity: f.activity, ContainerStatus: cs, Image: "lever.local/lever-claude:1"}}, nil
 }
 
-func (f *fakeConvScion) Stop(context.Context, string, string) error {
+func (f *fakeConvRuntime) Stop(context.Context, string, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "stop")
@@ -88,7 +88,7 @@ func (f *fakeConvScion) Stop(context.Context, string, string) error {
 	return f.stopErr
 }
 
-func (f *fakeConvScion) Suspend(context.Context, string, string) error {
+func (f *fakeConvRuntime) Suspend(context.Context, string, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "suspend")
@@ -102,7 +102,7 @@ func (f *fakeConvScion) Suspend(context.Context, string, string) error {
 
 // Resume continues a suspended record's session ("resume") and starts a
 // stopped one in a new session ("resume-fresh"), as the hub does.
-func (f *fakeConvScion) Resume(context.Context, string, string) error {
+func (f *fakeConvRuntime) Resume(context.Context, string, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.container = ""
@@ -123,7 +123,7 @@ func (f *fakeConvScion) Resume(context.Context, string, string) error {
 
 // ResumeTask is Resume with a task; on a suspended record the hub would add
 // it to the continued session ("resume-task"), which no caller may do.
-func (f *fakeConvScion) ResumeTask(ctx context.Context, w, p, task string) error {
+func (f *fakeConvRuntime) ResumeTask(ctx context.Context, w, p, task string) error {
 	f.mu.Lock()
 	f.task = task
 	if f.phase != agentrt.PhaseStopped {
@@ -141,7 +141,7 @@ func (f *fakeConvScion) ResumeTask(ctx context.Context, w, p, task string) error
 // the real bash and GNU tar. The manager holds one tree mount, kb, read-only.
 type convFixture struct {
 	ops       convOps
-	sc        *fakeConvScion
+	sc        *fakeConvRuntime
 	agentHome string
 	home      string
 	tree      string
@@ -204,7 +204,7 @@ func newConvFixture(t *testing.T) *convFixture {
 	if err := os.Mkdir(filepath.Join(tree, "kb"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f := &convFixture{sc: &fakeConvScion{phase: agentrt.PhaseRunning}, agentHome: ah, home: home, tree: tree,
+	f := &convFixture{sc: &fakeConvRuntime{phase: agentrt.PhaseRunning}, agentHome: ah, home: home, tree: tree,
 		mounts: &fakeMountChecks{}}
 	app := &config.App{Name: "mgr", Tree: tree}
 	app.Manager.ReadOnly = []string{"kb"}
@@ -212,7 +212,7 @@ func newConvFixture(t *testing.T) *convFixture {
 	f.ops = convOps{
 		app:   app,
 		st:    state.State{Dir: stDir},
-		guest: convbackup.Guest{R: proc.RealRunner{}, Workspace: "/lever", Agent: "mgr", Home: ah},
+		guest: convbackup.Guest{R: proc.RealRunner{}, Agent: "mgr", Home: ah},
 		log:   log,
 		deps: apply.Deps{
 			ManagerVerbs: f.sc, JailMount: "/lever", ManagerLock: apply.HeldManagerLock, Log: log,

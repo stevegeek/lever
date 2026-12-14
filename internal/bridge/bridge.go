@@ -1,5 +1,5 @@
 // Package bridge is the poll-based notification bridge: it appends each new
-// Scion agent event (by id) as one JSON line to an events file, which the Lever
+// agent event (by id) as one JSON line to an events file, which the Lever
 // manager watches with a Monitor. The file is the fixed interface; polling is
 // an internal detail.
 package bridge

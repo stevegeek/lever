@@ -12,11 +12,10 @@ const pastaDropInPath = "$HOME/.config/containers/containers.conf.d/10-lever-pas
 // pastaDropInModern is for a pasta with --map-host-loopback (passt 2024-08
 // and later). lever adds no pasta options. podman adds its own: --no-map-gw
 // (the same as --map-host-loopback none, so no address in an agent's netns
-// is translated to the guest's loopback, where the hub listens), and from
-// podman 5.3 --map-guest-addr 169.254.1.2, which is translated to the
-// guest's own non-loopback address. That address reaches no hub (the hub
-// binds 127.0.0.1 only, scion.HubBindHost) and the egress chain drops it in
-// both postures (192.168/16 on Lima; the closed posture's loopback ACCEPT
+// is translated to the guest's loopback), and from podman 5.3
+// --map-guest-addr 169.254.1.2, which is translated to the guest's own
+// non-loopback address. The egress chain drops that address in both
+// postures (192.168/16 on Lima; the closed posture's loopback ACCEPT
 // admits only 127.0.0.0/8 and ::1). Spike S1: agents still reach the broker
 // through the host alias and DNS behaves as before.
 const pastaDropInModern = `[network]
@@ -56,10 +55,9 @@ const pastaLiveFix = "run lever stop, then lever up"
 //
 // A running container keeps the pasta process, and so the address
 // translation, it started with: a new drop-in reaches only containers
-// started after it. Before 2.0 agents ran with --map-host-loopback
-// 169.254.1.2 (the hub on the guest's loopback), and an agent the
-// migration could not move off scion (a refused record check, a suspend
-// that timed out) keeps running in that container. So when the drop-in
+// started after it. Lever 1.x agents ran with --map-host-loopback
+// 169.254.1.2, and a container left from then keeps that translation. So
+// when the drop-in
 // would change while any container of the run user runs, or podman cannot
 // say, the script changes nothing and fails (exit 4): the operator powers
 // the jail off (`lever stop`), which ends every container, and runs

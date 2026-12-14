@@ -11,25 +11,16 @@ import "github.com/stevegeek/lever/internal/config"
 type StepKind string
 
 const (
-	KindBrokerUp       StepKind = "broker-up"
-	KindLoadImage      StepKind = "load-image"
-	KindInitMachine    StepKind = "init-machine"
-	KindConfigRegistry StepKind = "config-registry"
-	KindScionServer    StepKind = "scion-server"
-	// KindHubIdentity converges lever's hub identities on the live hub: the
-	// admin, the controller, the project, the controller PAT and the remote
-	// logins (see Deps.EnsureHubIdentity).
-	KindHubIdentity     StepKind = "hub-identity"
-	KindRegisterProject StepKind = "register-project"
+	KindBrokerUp  StepKind = "broker-up"
+	KindLoadImage StepKind = "load-image"
 	// KindMintManagerBootstrap mints the manager's enrolment ticket and
 	// stages it in the manager's start directory in the guest (see
 	// Deps.StageManagerTicket).
 	KindMintManagerBootstrap StepKind = "mint-manager-bootstrap"
 	KindStartManager         StepKind = "start-manager"
 	// KindRemoteProxy daemonizes `lever remote serve` (see Deps.StartRemoteProxy).
-	// Plan emits it only when remote is enabled, last: it signs in only logins
-	// hub-identity has already invited and bound. Stopping a stale proxy when
-	// remote is disabled is Run's job, not this step's.
+	// Plan emits it only when remote is enabled, after the manager. Stopping
+	// a stale proxy when remote is disabled is Run's job, not this step's.
 	KindRemoteProxy StepKind = "remote-proxy"
 	// KindWorkerAutostart resumes or starts one worker that sets autostart,
 	// through the broker's operator socket (see Deps.AutostartWorker). Plan
@@ -49,8 +40,8 @@ type Step struct {
 
 type PlanOpts struct {
 	// BrokerOnly reduces the plan to broker-up and mint-manager-bootstrap, for
-	// the VM-level acceptance gate that drives lever-agent directly in the VM
-	// (init-machine would fail there: no scion binary). It starts no manager.
+	// the VM-level acceptance gate that drives lever-agent directly in the VM.
+	// It starts no manager.
 	BrokerOnly bool
 	// Fresh carries `lever up --fresh` into the start-manager step: a present
 	// manager record, whatever its phase, is deleted with its home (after the
@@ -70,7 +61,7 @@ var brokerOnlyKinds = map[StepKind]bool{
 }
 
 // Plan returns the ordered bring-up for an app. Order is load-bearing: images
-// must be loaded and projects registered before the manager starts. Run
+// must be loaded before the manager starts. Run
 // overlaps broker-up and load-image with later steps (see waitsFor). The jail
 // itself is not a step: it is up before Run can be called.
 func Plan(a *config.App, opts PlanOpts) []Step {
@@ -101,14 +92,6 @@ func Plan(a *config.App, opts PlanOpts) []Step {
 		g := t.Worker(t.Name)
 		addLoad(a.WorkerImage(g), a.WorkerImageTarPath(g))
 	}
-	steps = append(steps,
-		Step{Kind: KindInitMachine},
-		Step{Kind: KindConfigRegistry},
-		Step{Kind: KindScionServer},
-		// Needs the live hub, and mints the PAT every later hub call uses.
-		Step{Kind: KindHubIdentity, Target: a.Tree},
-	)
-	steps = append(steps, Step{Kind: KindRegisterProject, Target: a.Tree})
 	// The enrol ticket is minted just before spawn so its TTL cannot run out.
 	steps = append(steps, Step{Kind: KindMintManagerBootstrap, Target: a.Tree})
 	steps = append(steps, Step{Kind: KindStartManager, Target: a.Name})

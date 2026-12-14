@@ -26,13 +26,12 @@ func TestLoadRejectsBootFilesReachedThroughRootSymlink(t *testing.T) {
 		{"image_tar", "manager:\n  image: lever.local/x\n  image_tar: img/x.tar\n"},
 		{"prompt_file", "manager:\n  prompt_file: img/boot.md\n"},
 		{"instructions_file", "manager:\n  instructions_file: img/manual.md\n"},
-		{"scion.binary", "manager: {}\nscion:\n  binary: img/scion\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
 			p := writeConfig(t, "name: demo\nbackend: orbstack\ntree: ws\n"+tc.body)
 			root := filepath.Dir(p)
-			for _, f := range []string{"x.tar", "boot.md", "manual.md", "scion"} {
+			for _, f := range []string{"x.tar", "boot.md", "manual.md"} {
 				mustWrite(t, filepath.Join(root, "ws", f))
 			}
 			if err := os.Symlink("ws", filepath.Join(root, "img")); err != nil {

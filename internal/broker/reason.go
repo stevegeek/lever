@@ -39,7 +39,7 @@ const (
 	ReasonBadRequest         = "bad-request"         // 400: the body did not decode
 	ReasonNotAWorker         = "not-a-worker"        // 403: not a declared worker (the manager included)
 	ReasonRevoked            = "revoked"             // 403: the worker's identity is revoked
-	ReasonRuntimeUnavailable = "runtime-unavailable" // 502: the broker has no scion runtime
+	ReasonRuntimeUnavailable = "runtime-unavailable" // 502: the broker has no agent runtime
 	ReasonBusy               = "busy"                // 503: another start, resume, stop, remote wake or heal of the worker is under way
 	ReasonWorkerCap          = "worker-cap"          // 409: too many workers are running
 	ReasonNoRecord           = "no-record"           // 404 (resume) or 409 (note, a resume for a chat login): the hub has no record of the worker
@@ -53,7 +53,7 @@ const (
 	ReasonNotLive            = "not-live"            // 502: resumed, but the worker did not come live
 	ReasonRuntimeError       = "runtime-error"       // 502 or 500: a runtime or staging error; the record is kept
 	ReasonBadTask            = "bad-task"            // 400: the task is flag-shaped
-	ReasonTaskTooLong        = "task-too-long"       // 413: the task is over scion's command-line budget
+	ReasonTaskTooLong        = "task-too-long"       // 413: the task is over the start's command-line budget
 	ReasonTaskFixed          = "task-fixed"          // 409 (start): a task was given, but the record exists and its task is fixed
 	ReasonConfigFile         = "config-file"         // 500: the worker's instructions_file or task_file cannot be read or is invalid
 	ReasonNotRecyclable      = "not-recyclable"      // 403 (the manager's /worker/recycle): the worker does not set recyclable

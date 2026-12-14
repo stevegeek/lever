@@ -6,10 +6,10 @@ import (
 	"strings"
 )
 
-// The tmux session and window the agent runs in, kept from scion: lever's
-// delivery and probes target scion:agent.
+// The tmux session and window the agent runs in: lever's delivery and
+// probes target lever:agent.
 const (
-	TmuxSession = "scion"
+	TmuxSession = "lever"
 	TmuxWindow  = "agent"
 	tmuxTarget  = TmuxSession + ":" + TmuxWindow
 )

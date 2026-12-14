@@ -111,7 +111,7 @@ type AgentListResponse struct {
 	Templates []AgentTemplate `json:"templates"`
 	Agents    []SpawnedAgent  `json:"agents"`
 	// Memory is the memory budget for running agents and its use; absent
-	// when there is no budget or the hub could not be read.
+	// when there is no budget or the agents could not be read.
 	Memory *MemoryTotals `json:"memory,omitempty"`
 }
 
@@ -176,12 +176,8 @@ type MsgSendRequest struct {
 // other agent its own messages only), and Phase is the recipient's phase. Waking: the broker is resuming it to
 // deliver now. Note says why a wake was not done.
 type MsgSendResponse struct {
-	OK     bool `json:"ok"`
-	Queued bool `json:"queued,omitempty"`
-	// Held is a send the hub took but holds for a recipient that stopped
-	// running as it went out: Queued is set too, and the message is in the
-	// hub's hold, not the broker's queue.
-	Held    bool   `json:"held,omitempty"`
+	OK      bool   `json:"ok"`
+	Queued  bool   `json:"queued,omitempty"`
 	Waiting int    `json:"waiting,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Waking  bool   `json:"waking,omitempty"`
@@ -254,10 +250,8 @@ type OperatorNoteRequest struct {
 // id of the note ("" when the ledger is off or the note was queued), or the
 // queue fields of MsgSendResponse.
 type OperatorNoteResponse struct {
-	ID     string `json:"id"`
-	Queued bool   `json:"queued,omitempty"`
-	// Held is as in MsgSendResponse.
-	Held    bool   `json:"held,omitempty"`
+	ID      string `json:"id"`
+	Queued  bool   `json:"queued,omitempty"`
 	Waiting int    `json:"waiting,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Waking  bool   `json:"waking,omitempty"`
@@ -545,7 +539,7 @@ type DirectiveSendResponse struct {
 }
 
 // DirectiveResolveResponse is the reply of GET /directive/resolve: the target
-// agent's current CN, scion slug and directive generation.
+// agent's current CN, agent name and directive generation.
 type DirectiveResolveResponse struct {
 	CN         string `json:"cn"`
 	Slug       string `json:"slug"`

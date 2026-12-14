@@ -1,7 +1,6 @@
 package host
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,8 +13,6 @@ import (
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/sessionrec"
 	"github.com/stevegeek/lever/internal/skills"
 	"github.com/stevegeek/lever/internal/state"
@@ -37,10 +34,6 @@ import (
 //     at this version): an older skill trusts a lever marker on a message that
 //     fails to verify, and a contact can type one.
 //
-// With remote.agent_messages on, it also refuses a scion.source checkout older
-// than config.AgentMessagesScionFloor: the contact filter trusts the sender
-// the hub sets, and an older hub lets an agent post as its contact.
-//
 // A resumed session keeps the skill text it loaded before; the proxy checks
 // that per agent, per post (contactSession).
 func checkContactGate(app *config.App, st state.State) error {
@@ -60,23 +53,7 @@ func checkContactGate(app *config.App, st state.State) error {
 			"these are not: %s. Run `lever init` (or `lever init --force` over an edited skill), then apply again",
 			cli.Version, strings.Join(stale, ", "))
 	}
-	// A scion.source checkout needs git, so it is checked here (config load checks
-	// a scion.version). A checkout or shallow clone without the floor commit is
-	// refused; a path git cannot answer for is doctor's warning, as a
-	// scion.binary is.
-	if app.AgentMessagesOn() && app.Scion.Version == "" && app.Scion.Source != "" {
-		if bad, note := agentMessagesScion(app, scionSourceHasCommit); bad {
-			return fmt.Errorf("remote: agent_messages needs scion %s (2026-08-28) or later, where the hub sets a message's sender itself; %s. "+
-				"Update the checkout, or turn remote.agent_messages off", config.AgentMessagesScionFloor[:8], note)
-		}
-	}
 	return nil
-}
-
-var scionSourceHasCommit = func(source, commit string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return scionbin.SourceHasCommit(ctx, proc.RealRunner{}, source, commit)
 }
 
 // staleSkillList names each agent skill on disk that is not this version's

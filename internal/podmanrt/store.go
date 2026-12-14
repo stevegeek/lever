@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
@@ -107,10 +106,10 @@ type Record struct {
 	CreatedAt   time.Time         `json:"created_at"`
 	TreeMounts  []TreeMount       `json:"tree_mounts,omitempty"` // manager only
 	NestedVirt  bool              `json:"nested_virt,omitempty"` // manager only: /dev/kvm
-	// HubDeletePending (manager only): the scion migration adopted this
-	// record while the hub still holds the manager's, and with it a hub
-	// credential that works. No start is made until the migration confirms
-	// the hub's delete and clears it (ReleaseManagerHold).
+	// HubDeletePending (manager only): lever-upgrade-1x import adopted this
+	// record while the 1.x install still holds the manager's, and with it a
+	// credential that works. No start is made until the import confirms
+	// that record gone and clears it (ReleaseManagerHold).
 	HubDeletePending bool `json:"hub_delete_pending,omitempty"`
 }
 
@@ -312,11 +311,6 @@ func (r Record) checkManagerFields() error {
 	for _, m := range r.TreeMounts {
 		if !isLocalClean(m.Rel) || m.Rel == "." {
 			return fmt.Errorf("agent %q: tree mount %q is not a clean tree-relative directory below the tree", r.Name, m.Rel)
-		}
-		// Case-folded: the tree may be a share of a case-insensitive host
-		// filesystem, where .SCION is .scion.
-		if first, _, _ := strings.Cut(m.Rel, "/"); strings.EqualFold(first, scionProjectDir) {
-			return fmt.Errorf("agent %q: tree mount %q is in %s, which the manager always has read-only", r.Name, m.Rel, scionProjectDir)
 		}
 		if seen[m.Rel] {
 			return fmt.Errorf("agent %q: tree mount %q listed twice", r.Name, m.Rel)

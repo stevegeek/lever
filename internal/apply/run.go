@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -90,7 +89,7 @@ type run struct {
 	// fresh is PlanOpts.Fresh: discard any present manager record at
 	// start-manager.
 	fresh bool
-	// brokerOnly is PlanOpts.BrokerOnly: no hub, no project, no manager.
+	// brokerOnly is PlanOpts.BrokerOnly: no manager.
 	brokerOnly bool
 	// attach is PlanOpts.Attach: the gate for a manager this run created ends once
 	// claude's pane is alive; a resume's gate still waits for claude's session
@@ -130,8 +129,7 @@ func StageBootstrapMaterial(treeDir string, m BootstrapMaterial) error {
 }
 
 // Deps are the executor's collaborators, injected so Run is testable offline.
-// Scion runs in the jail for the hub steps; the manager runs on podman
-// (ManagerVerbs). Every func field except ImageTagPolicy and the optional
+// The manager runs on podman (ManagerVerbs). Every func field except ImageTagPolicy and the optional
 // probes is required: Run refuses (Deps.check) before its first step when
 // one is nil, so a wiring gap fails loudly instead of skipping a step.
 type Deps struct {
@@ -163,47 +161,10 @@ type Deps struct {
 	// Fingerprints records what a step last converged on, so a converge skips
 	// work that step's own check still vouches for. It never gates a fence.
 	// nil skips nothing.
-	Fingerprints StepFingerprints
-	// Scion is the scion client of the hub steps (hubsteps.go).
-	Scion     *HubClient
-	JailMount string // jail path where app.Tree is bind-mounted (e.g. "/lever"); "" disables translation
-	// HubSessionSecret is the hub's session-cookie signing key, passed to every
-	// hub start (HubServerOpts) so browser sessions survive hub restarts. It is
-	// argv-only: a running hub keeps its old key, and apply does not restart the
-	// hub to adopt it, since a restart would force the logout the key prevents.
-	// "" omits the flag (scion then uses a per-boot random key).
-	HubSessionSecret string
-	StartBroker      func(ctx context.Context) error
-	BrokerHealthy    func(ctx context.Context) error
-	// EnsureHubIdentity runs the hub-identity step against the live hub: the
-	// admin and controller identities, scion's experiments lever keeps off,
-	// the project, the controller PAT and the remote logins (invited and bound
-	// before they first sign in). It is idempotent, never lists containers,
-	// and runs while agents run.
-	EnsureHubIdentity func(ctx context.Context) error
-	// HubAuthEnv pins the hub's auth configuration on every hub start (see
-	// scion.ServerOpts.Env). It also carries the assertion key's fingerprint,
-	// so a hub started before a key change is detected and restarted.
-	HubAuthEnv map[string]string
-	// HubConduitEnv reads the running hub's conduit environment, which
-	// scion's RunningHub does not report, so HubRestartReason compares the
-	// conduit policy HubAuthEnv carries (HubEnv) too. Optional: nil reads
-	// none.
-	HubConduitEnv func(ctx context.Context) (map[string]string, error)
-	// EnsureProjectProvider runs before each hub link (whose agent sync needs a
-	// broker) and again when the project settles: when the instance's hub
-	// project lists no runtime broker, it links the jail's broker to it as
-	// lever-admin, or fails. A project the hub does not list is left alone.
-	EnsureProjectProvider func(ctx context.Context, jailWorkspacePath string) error
-	// WaitBrokerReady blocks until the hub's runtime broker is registered and
-	// online, for a hub the scion-server step found running. It is fail-soft
-	// (nil on timeout) and reports whether it saw the broker online.
-	WaitBrokerReady func(ctx context.Context, project string) (online bool, err error)
-	// BrokerOnline asks the hub once whether it lists an online runtime
-	// broker; seen describes what it listed, for a timeout's evidence. It is
-	// the probe of the hard wait after lever starts or restarts the hub, so
-	// it must work before hub-identity has minted any token.
-	BrokerOnline func(ctx context.Context) (online bool, seen string, err error)
+	Fingerprints  StepFingerprints
+	JailMount     string // jail path where app.Tree is bind-mounted (e.g. "/lever"); "" disables translation
+	StartBroker   func(ctx context.Context) error
+	BrokerHealthy func(ctx context.Context) error
 	// MintManagerBootstrap mints the manager's one-time enrolment ticket at
 	// the broker's single-use /bootstrap latch.
 	MintManagerBootstrap func(ctx context.Context) (BootstrapMaterial, error)
@@ -218,19 +179,6 @@ type Deps struct {
 	// survive), then mints and stages a fresh ticket as StageManagerTicket
 	// does. A start or resume calls it when this apply staged none.
 	RearmBootstrap func(ctx context.Context) error
-	// EnsureHubAuth installs the assertion public key in the guest and
-	// converges the hub's auth settings before the hub starts. It names what
-	// changed that a running hub reads only at start ("" for nothing).
-	EnsureHubAuth func(ctx context.Context) (restart string, err error)
-	// BeforeHubRestart, when set, writes the database settings the hub reads
-	// only at start (scion's experiments) into a hub the scion-server step is
-	// about to restart, so that one restart takes them. An error is logged:
-	// hub-identity converges them after the restart and restarts again if it
-	// must.
-	BeforeHubRestart func(ctx context.Context) error
-	// EnsureScionSettings converges the guest's ~/.scion/settings.yaml for
-	// the hub before the scion-server step reads it.
-	EnsureScionSettings func(ctx context.Context) error
 	// BeginSession, when set, is called before the manager is created and returns
 	// what records that fresh start (package sessionrec): it notes the skill on
 	// disk now, and commit writes the record once the record is created. It is
@@ -302,58 +250,9 @@ type Deps struct {
 	// login may now do, which a running proxy checks on every request, and
 	// stops the proxy when remote access is off. A removed or narrowed login
 	// so loses the proxy at once, whatever a later step does: nothing an
-	// agent can disturb (the hub, the controller's address) stands between
-	// the operator's edit and the revocation.
+	// agent can disturb stands between the operator's edit and the
+	// revocation.
 	FenceRemoteLogins func(ctx context.Context) error
-	// MigrateProjectMarker converts the tree's one-file project marker, which
-	// scions before the directory marker wrote, into the marker directory with
-	// the same project ID, and does nothing to any other marker. scion refuses
-	// every `-g <tree>` verb while the file is there, so Run calls it before any
-	// step.
-	MigrateProjectMarker func(ctx context.Context, jailWorkspacePath string) error
-	// RemoveProjectMarker removes the tree's stale project marker (the
-	// project-id in the .scion directory, or a link or file at .scion) through
-	// the jail's own view, so the removal cannot race the in-jail scion init
-	// across VirtioFS (a host-side unlink is not promptly visible in the guest's
-	// directory cache). It never removes a directory.
-	RemoveProjectMarker func(ctx context.Context, jailWorkspacePath string) error
-	// RemoveScionProjectConfigs removes stale ~/.scion/project-configs
-	// registrations of jailWorkspacePath before the register-project step
-	// re-inits; otherwise every scion init leaves another registration behind.
-	RemoveScionProjectConfigs func(ctx context.Context, jailWorkspacePath string) error
-	// ScionProjectRegistered reports whether jailWorkspacePath already has exactly
-	// one valid scion registration (one project-configs entry and the in-tree
-	// marker). true skips the destructive clean and init. A query error falls
-	// through to the destructive path (fail-open: zero, duplicate or torn
-	// registrations need it).
-	ScionProjectRegistered func(ctx context.Context, jailWorkspacePath string) (bool, error)
-	// RefuseReregister runs before that destructive path. It refuses when
-	// the path would remove any registration of the tree while lever had
-	// recorded a hub project before this run: the marker that sends apply
-	// there is in every agent's reach. nil checks nothing.
-	RefuseReregister func(ctx context.Context, jailWorkspacePath string) error
-	// ClearScionConfigLatch runs at the start of start-manager. While the
-	// broker holds a worker on record whose container mounted the tree's
-	// .scion (and so starts no worker), it clears that record once the
-	// tree's scion project configuration checks out, and errs, failing the
-	// step, when it does not. nil checks nothing.
-	ClearScionConfigLatch func(ctx context.Context, jailWorkspacePath string) error
-	// ProjectLinked reports whether the jail's scion settings for
-	// jailWorkspacePath say the project is hub-linked to the project ID
-	// hub-identity recorded. A sound registration that is not linked is
-	// re-linked, never settled as is.
-	ProjectLinked func(ctx context.Context, jailWorkspacePath string) (bool, error)
-	// StripProjectSharedDirs removes scion's default scratchpad shared dir from
-	// the hub's record of the project. The hub stamps it on every new project.
-	// A failure is fatal to apply. The project name is the workspace basename.
-	StripProjectSharedDirs func(ctx context.Context, projectName string) error
-	// EnsureAgentRoleCeiling writes the project's max and default agent role so
-	// the hub refuses any create above the role lever stamps. It runs on both
-	// register paths, and a failure is fatal.
-	EnsureAgentRoleCeiling func(ctx context.Context, projectName string) error
-	// RepairScionHubEndpoint rewrites the project's recorded hub endpoint when it
-	// differs from the real hub's, on the register step's skip path.
-	RepairScionHubEndpoint func(ctx context.Context, jailWorkspacePath string) error
 	// Log surfaces a user-facing progress or warning line, such as the --fresh
 	// discard notice, which must reach the user.
 	Log func(format string, args ...any)
@@ -378,7 +277,7 @@ type Deps struct {
 }
 
 // check refuses Deps with a required collaborator unset. A broker-only plan
-// starts no manager and touches no hub, so it needs neither.
+// starts no manager, so it needs none of the manager's.
 func (d Deps) check(opts PlanOpts) error {
 	required := []struct {
 		name string
@@ -390,27 +289,13 @@ func (d Deps) check(opts PlanOpts) error {
 		{"ImageLoadedTar", d.ImageLoadedTar == nil},
 		{"PruneImages", d.PruneImages == nil},
 		{"WarmImage", d.WarmImage == nil},
-		{"Scion", d.Scion == nil},
 		{"StartBroker", d.StartBroker == nil},
 		{"BrokerHealthy", d.BrokerHealthy == nil},
-		{"EnsureHubIdentity", d.EnsureHubIdentity == nil},
-		{"EnsureProjectProvider", d.EnsureProjectProvider == nil},
-		{"WaitBrokerReady", d.WaitBrokerReady == nil},
-		{"BrokerOnline", d.BrokerOnline == nil},
 		{"MintManagerBootstrap", d.MintManagerBootstrap == nil},
 		{"RearmBootstrap", d.RearmBootstrap == nil},
-		{"EnsureHubAuth", d.EnsureHubAuth == nil},
-		{"EnsureScionSettings", d.EnsureScionSettings == nil},
 		{"StartRemoteProxy", d.StartRemoteProxy == nil},
 		{"StopRemoteProxy", d.StopRemoteProxy == nil},
 		{"FenceRemoteLogins", d.FenceRemoteLogins == nil},
-		{"MigrateProjectMarker", d.MigrateProjectMarker == nil},
-		{"RemoveProjectMarker", d.RemoveProjectMarker == nil},
-		{"RemoveScionProjectConfigs", d.RemoveScionProjectConfigs == nil},
-		{"ScionProjectRegistered", d.ScionProjectRegistered == nil},
-		{"ProjectLinked", d.ProjectLinked == nil},
-		{"StripProjectSharedDirs", d.StripProjectSharedDirs == nil},
-		{"RepairScionHubEndpoint", d.RepairScionHubEndpoint == nil},
 		{"Log", d.Log == nil},
 	}
 	if !opts.BrokerOnly {
@@ -456,11 +341,6 @@ func Run(ctx context.Context, app *config.App, d Deps, opts PlanOpts) error {
 	if err := d.FenceRemoteLogins(ctx); err != nil {
 		return fmt.Errorf("remote-proxy: %w", err)
 	}
-	if !opts.BrokerOnly {
-		if err := d.MigrateProjectMarker(ctx, JailPath(app.Tree, app.Tree, d.JailMount)); err != nil {
-			return fmt.Errorf("project-marker: %w", err)
-		}
-	}
 	steps := Plan(app, opts)
 	rep := progress.From(ctx)
 	rep.Group("apply", len(steps))
@@ -475,11 +355,6 @@ func Run(ctx context.Context, app *config.App, d Deps, opts PlanOpts) error {
 		if err := d.StopRemoteProxy(ctx); err != nil {
 			return fmt.Errorf("remote-proxy: %w", err)
 		}
-		// The staged hub SPA (layout.WebAssetsDir) is deliberately left in
-		// place. Nothing lever starts reads it with remote access off (no
-		// --web-assets-dir), stagedWebDigest keeps it from going stale, and the
-		// few MB of it are not worth a delete path whose failure mode is 404ing
-		// a UI the hub still serves.
 	}
 	return nil
 }
@@ -501,38 +376,14 @@ func stepLabel(s Step) string {
 	return string(s.Kind)
 }
 
-// scionSteps are the steps that run scion in the jail.
-var scionSteps = []StepKind{KindInitMachine, KindConfigRegistry, KindScionServer, KindHubIdentity, KindRegisterProject}
-
 // The default arm is a hard error so a Plan emitting an unknown kind fails
 // loudly.
-//
-// Before every step that runs scion, the tree's scion project tier must be
-// empty (config.App.CheckScionProjectTier): scion reads the project's
-// settings there in hub-identity and register-project (scion config get,
-// init, hub link), so content there must stop the run before scion reads
-// it, not only at the manager's start.
 func (r *run) step(ctx context.Context, s Step) error {
-	if slices.Contains(scionSteps, s.Kind) {
-		if _, err := r.app.CheckScionProjectTier(); err != nil {
-			return err
-		}
-	}
 	switch s.Kind {
 	case KindBrokerUp:
 		return runBrokerUp(ctx, r.d)
 	case KindLoadImage:
 		return runLoadImage(ctx, s, r.d, r.app)
-	case KindInitMachine:
-		return r.d.Scion.InitMachine(ctx)
-	case KindConfigRegistry:
-		return r.d.Scion.ConfigSetGlobal(ctx, "image_registry", ImageRegistry)
-	case KindScionServer:
-		return r.scionServer(ctx)
-	case KindHubIdentity:
-		return r.d.EnsureHubIdentity(ctx)
-	case KindRegisterProject:
-		return r.registerProject(ctx, s)
 	case KindMintManagerBootstrap:
 		return r.mintManagerBootstrap(ctx, s)
 	case KindStartManager:
@@ -756,12 +607,6 @@ func (r *run) stageTicket(ctx context.Context, tree string, m BootstrapMaterial)
 // (EnsureManager) with what this run knows: the ticket the mint step staged,
 // or left to the create.
 func (r *run) startManager(ctx context.Context, _ Step) error {
-	jp := JailPath(r.app.Tree, r.app.Tree, r.d.JailMount)
-	if r.d.ClearScionConfigLatch != nil {
-		if err := r.d.ClearScionConfigLatch(ctx, jp); err != nil {
-			return err
-		}
-	}
 	intent := ManagerKeep
 	if r.fresh {
 		intent = ManagerFresh
@@ -856,7 +701,7 @@ func managerSpec(app *config.App, jp, instructions string) ManagerSpec {
 // agentrt.StartOpts carries; the zero value for none. The broker's worker
 // specs and managerSpec use it.
 func AgentResources(r config.Resources) agentrt.Resources {
-	mem, cpu := r.ScionLimits()
+	mem, cpu := r.Limits()
 	return agentrt.Resources{Memory: mem, CPU: cpu}
 }
 

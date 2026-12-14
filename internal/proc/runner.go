@@ -1,4 +1,4 @@
-// Package proc is the single seam to external commands (orb, docker, scion,
+// Package proc is the single seam to external commands (orb, limactl, podman,
 // iptables). Real execution uses os/exec; tests inject FakeRunner.
 package proc
 

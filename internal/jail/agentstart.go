@@ -24,7 +24,7 @@ import (
 //     only: the line podman's --env-file reads the OAuth token from. It is
 //     removed right after podman run returns.
 //
-// As with the ticket and the hub token, every payload rides the child's
+// As with the ticket, every payload rides the child's
 // stdin behind a fixed script, so it never appears on a host or guest argv.
 // The agent name is the one positional, checked here. Each script removes
 // the old file first, so the write never follows a planted link and the mode

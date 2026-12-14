@@ -80,7 +80,7 @@ func (f *verifyFixture) verify(t *testing.T, cn string, req wire.MessageVerifyRe
 	return f.verifyRaw(t, cn, string(raw))
 }
 
-// send has caller message to through /msg/send and returns what scion got.
+// send has caller message to through /msg/send and returns what the runtime got.
 func (f *verifyFixture) send(t *testing.T, caller, to, body string) agentrt.MsgOpts {
 	t.Helper()
 	raw, _ := json.Marshal(wire.MsgSendRequest{To: to, Body: body})
@@ -209,7 +209,7 @@ func TestWebText(t *testing.T) {
 }
 
 // TestVerifyLeverEveryKind: each kind of lever send verifies for its
-// recipient, by ref, with the exact text scion got.
+// recipient, by ref, with the exact text the runtime got.
 func TestVerifyLeverEveryKind(t *testing.T) {
 	for _, tc := range []struct{ caller, to, recipient, kind string }{
 		{"scratch", "agent:assistant", "manager", "worker:scratch"},

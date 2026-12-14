@@ -14,7 +14,7 @@ import (
 )
 
 // stopWaitAttempts bounds the wait for a stopped record, at b.liveInterval
-// apart: a container's graceful stop can take scion's whole stop timeout.
+// apart: a container's graceful stop can take podman's whole stop timeout.
 const stopWaitAttempts = 120
 
 // newSessionBudget bounds a new session from its stop to the live worker.
@@ -69,10 +69,10 @@ func (b *Broker) handleOperatorWorkerNewSession(w http.ResponseWriter, r *http.R
 		return
 	}
 	if phase == "" {
-		// scion's resume of a missing record would create the agent from the
-		// project template, not the worker's config.
+		// A missing record has nothing to resume; a start makes one from
+		// the worker's config.
 		b.audit("worker", operatorActor, "deny", verb+": no record")
-		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"` (a spawned agent: destroy it and spawn a new one)", http.StatusNotFound)
+		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"` (a spawned agent: destroy it and spawn a new one)", http.StatusNotFound)
 		return
 	}
 	task := req.Task

@@ -1,7 +1,7 @@
 // Package agentrt is Lever's own model of an agent runtime: the agent record
 // and its phases, the start options, messages and events, and the interfaces
-// the broker and apply drive agents through. Scion is one implementation
-// (internal/scion); Lever's podman runtime replaces it.
+// the broker and apply drive agents through. Lever's podman runtime
+// (internal/podmanrt) implements them.
 package agentrt
 
 import "context"

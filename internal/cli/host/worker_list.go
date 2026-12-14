@@ -61,7 +61,7 @@ func newWorkerListCmd() *cobra.Command {
 		Use:   "list",
 		Args:  cobra.NoArgs,
 		Short: "List the declared workers: phase, activity (worker-reported), container, idle at prompt",
-		Long: "List each declared worker as the broker sees it on the hub. The worker can write every field but its\n" +
+		Long: "List each declared worker as the broker sees it in the agent records. The worker can write every field but its\n" +
 			"name (its hooks report the activity, which idle_at_prompt derives from): treat them as the worker's word.\n" +
 			"--json prints one JSON object on stdout: ok, workers, reason, error, exit.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -133,7 +133,7 @@ func printWorkerTable(cmd *cobra.Command, workers []broker.WorkerListEntry, now 
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, e.Phase, dash(e.Activity), last, dash(e.Container), idle)
 	}
 	_ = tw.Flush()
-	fmt.Fprintln(out, "* hub record fields the worker can write itself: the worker's word, not lever's.")
+	fmt.Fprintln(out, "* record fields the worker can write itself: the worker's word, not lever's.")
 	var queued []string
 	for _, e := range workers {
 		if e.QueuedMessages > 0 {
@@ -150,7 +150,7 @@ func printQueuedLine(out io.Writer, queued []string) {
 	}
 }
 
-// printOrphans names the hub records that are neither the manager nor a
+// printOrphans names the agent records that are neither the manager nor a
 // declared worker, and how to remove them.
 func printOrphans(cmd *cobra.Command, orphans []broker.OrphanEntry, unnamed int) {
 	if len(orphans) == 0 && unnamed == 0 {
@@ -162,7 +162,7 @@ func printOrphans(cmd *cobra.Command, orphans []broker.OrphanEntry, unnamed int)
 		fmt.Fprintf(out, "  %s (%s): `lever worker purge %s --orphan --force` deletes it\n", o.Name, o.Phase, o.Name)
 	}
 	if unnamed > 0 {
-		fmt.Fprintf(out, "  and %d whose name is not an agent name: remove them with scion in the jail\n", unnamed)
+		fmt.Fprintf(out, "  and %d whose name is not an agent name: remove them with podman in the jail\n", unnamed)
 	}
 }
 

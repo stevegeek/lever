@@ -19,7 +19,7 @@ func managedFile(window, note string) string {
 	if window != "" {
 		s += `,"` + wire.AutoCompactWindowEnv + `":"` + window + `"`
 	}
-	s += `},"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"sciontool hook"}]}`
+	s += `},"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"other-hook"}]}`
 	if note != "" {
 		s += `,{"matcher":"compact","hooks":[{"type":"command","command":"` + wire.AfterCompactHookPrefix + base64.StdEncoding.EncodeToString([]byte(note)) + `"}]}`
 	}

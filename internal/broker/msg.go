@@ -38,9 +38,8 @@ type msgTarget struct {
 	room string
 }
 
-// Lever's message markers. Every message goes through the host scion CLI
-// with the controller PAT, so the envelope sender is the controller's hub
-// user whoever wrote the text.
+// Lever's message markers. Every message reaches the recipient's pane
+// through the broker, whoever wrote the text.
 //
 // The markers are readable hints, never evidence: anyone whose text reaches
 // an agent can type one. The sent ledger decides who wrote a message (the
@@ -56,13 +55,11 @@ const (
 	webChatMarkerFormat = "[lever: web chat from %s (%s)]"
 )
 
-// markerLike matches what a reader could take for a lever marker or a scion
-// envelope delimiter, across case, spacing, look-alike brackets and format
+// markerLike matches what a reader could take for a lever marker, across case, spacing, look-alike brackets and format
 // characters (the joiners U+200C and U+200D included) anywhere in a word,
 // so "le<ZWJ>ver" matches as "lever" does. It keeps a session readable; it
 // is not a boundary: the ref check is.
-var markerLike = regexp.MustCompile(`(?i)[\[［⟦〚][\s` + invisible + `]*` + spread("lever") + `[\s` + invisible + `]*[:：]|-{3}[\s` + invisible + `]*(` +
-	spread("begin") + `|` + spread("end") + `)[\s` + invisible + `]+` + spread("scion") + `[\s` + invisible + `]+` + spread("message") + `[\s` + invisible + `]*-{3}`)
+var markerLike = regexp.MustCompile(`(?i)[\[［⟦〚][\s` + invisible + `]*` + spread("lever") + `[\s` + invisible + `]*[:：]`)
 
 // invisible is the inside of a character class of what draws as nothing
 // between letters: every format character (the joiners included), the
@@ -85,12 +82,7 @@ func spread(word string) string {
 }
 
 func neutraliseMarkers(body string) string {
-	return markerLike.ReplaceAllStringFunc(body, func(m string) string {
-		if strings.HasPrefix(m, "-") {
-			return "(quoted scion delimiter)"
-		}
-		return "(quoted lever marker:"
-	})
+	return markerLike.ReplaceAllString(body, "(quoted lever marker:")
 }
 
 func markedBody(marker, ref, text string) string {
@@ -224,9 +216,8 @@ func recipientsHint(addrs []string) string {
 // resolveListSubject resolves whose inbox caller may read, as an agent slug:
 // the manager its own or that of an agent it shares a room with, a worker
 // its own only, and either only while the rooms table lets it write there
-// (roomBetween). A project would not scope anything: the hub scopes `scion
-// notifications` to the controller PAT's user, so the feed is fleet-wide
-// whatever -g says.
+// (roomBetween). The broker's event log holds every agent's events, so the
+// subject is what scopes the feed.
 func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
 	self, ok := b.party(caller)
 	if !ok {
@@ -306,9 +297,9 @@ func notRunningText(actor, slug string, toManager bool, phase string) (refusal, 
 	case toManager:
 		return "the manager is not running (phase " + phase + "); the operator resumes it with `lever up`", ReasonNotRunning, phase
 	case phase == "" && actor == operatorActor:
-		return "worker " + slug + " has no record on the hub (never started, or purged); start it with `lever worker start " + slug + "`", ReasonNoRecord, phase
+		return "worker " + slug + " has no record (never started, or purged); start it with `lever worker start " + slug + "`", ReasonNoRecord, phase
 	case phase == "":
-		return "worker " + slug + " has no record on the hub (never started, or purged); start it first: `lever-manager agent start " + slug + " --task \"…\"`", ReasonNoRecord, phase
+		return "worker " + slug + " has no record (never started, or purged); start it first: `lever-manager agent start " + slug + " --task \"…\"`", ReasonNoRecord, phase
 	case actor == operatorActor:
 		return "worker " + slug + " is not running (phase " + phase + "); resume it with `lever worker resume " + slug + "`", ReasonNotRunning, phase
 	}
@@ -371,9 +362,9 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "message not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if err != nil && !errors.Is(err, agentrt.ErrMessageHeld) {
+	if err != nil {
 		b.audit("msg", caller, "error", "send->"+req.To+" "+ref+": "+err.Error())
-		// Generic wire body: the scion error text can echo argv. The detail
+		// Generic wire body: the runtime's error text can echo argv. The detail
 		// stays in the audit log.
 		http.Error(w, "runtime error", http.StatusBadGateway)
 		return

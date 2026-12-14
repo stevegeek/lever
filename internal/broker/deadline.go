@@ -79,8 +79,8 @@ func (b *Broker) deadlineStop(ctx context.Context, name string) {
 	err := b.stopAndConfirm(sctx, name)
 	cancel()
 	if err != nil {
-		// scion's text can echo the container env: it stays in the audit
-		// log, which is the operator's.
+		// The runtime's text can echo the container env: it stays in the
+		// audit log, which is the operator's.
 		b.audit("agent", brokerActor, "error", "deadline stop "+name+": "+err.Error())
 		return
 	}

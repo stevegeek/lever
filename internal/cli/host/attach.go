@@ -44,7 +44,7 @@ func attachTarget(app *config.App, name string) (string, error) {
 // every agent, the manager included. podman exec runs tmux attach in its
 // container id (containerRef) as the agent's user; no token is staged.
 func attachArgv(b backend.Backend, id string) []string {
-	return b.AttachArgv([]string{"podman", "exec", "-it", "--user", "scion", id, "tmux", "attach", "-t", "scion"})
+	return b.AttachArgv([]string{"podman", "exec", "-it", "--user", jail.AgentUser, id, "tmux", "attach", "-t", jail.AttachSession})
 }
 
 // containerResolver is an agent's running container id, found by this
@@ -89,8 +89,8 @@ const detachOthersFlagUsage = "first detach the other terminals attached to the 
 // detachBeforeAttach detaches the tmux clients earlier attaches left on slug's
 // session, when detachOthers is set: a stale client from a vanished terminal
 // can freeze the view or keep the old size. By default nothing is detached, so
-// a second terminal can attach alongside. Like `tmux attach -d` (scion's
-// attach has no such flag) but sparing the container's own client.
+// a second terminal can attach alongside. Like `tmux attach -d`, but sparing
+// the container's own client.
 // Best-effort: a failure is not reported (the attach that follows reports a
 // missing container).
 func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, ref string, detachOthers bool) {

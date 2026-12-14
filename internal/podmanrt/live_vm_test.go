@@ -30,7 +30,7 @@ import (
 // The image is LEVER_PODMANRT_IMAGE (already in the guest, with sh and
 // tmux; the Lever agent image will do) with two scripts on top: a stand-in
 // for lever-agent init, which records start.json and starts a fake Claude
-// in tmux session scion, and that fake Claude, which writes a transcript and
+// in tmux session lever, and that fake Claude, which writes a transcript and
 // appends every line it reads to /home/scion/fake-claude.log. The stand-in
 // goes once package 3's lever-agent init can boot without a broker.
 //
@@ -40,7 +40,7 @@ import (
 // Gated behind the integration tag and skipped unless all are set:
 //
 //	LEVER_PODMANRT_VM_PREFIX='limactl,shell,<vm>' \
-//	LEVER_PODMANRT_IMAGE=lever.local/lever-claude-slim:amd64 \
+//	LEVER_PODMANRT_IMAGE=lever.local/lever-claude:amd64 \
 //	LEVER_PODMANRT_TREE_HOST=<host tree dir> LEVER_PODMANRT_TREE_GUEST=/lever \
 //	  go test -tags integration ./internal/podmanrt/ -run TestPodmanRuntimeLiveInRealGuest -v
 //
@@ -131,9 +131,9 @@ cat > "$d/lever-agent" <<'EOF'
 cp /run/lever/start.json "$HOME/last-start.json"
 echo "$(id -u):$(id -g)" > "$HOME/init-id"
 printf '%s' "${#CLAUDE_CODE_OAUTH_TOKEN}" > "$HOME/token-len"
-tmux -f /dev/null new-session -d -s scion -n agent /usr/local/bin/fake-claude || exit 4
+tmux -f /dev/null new-session -d -s lever -n agent /usr/local/bin/fake-claude || exit 4
 trap 'tmux kill-server 2>/dev/null; exit 0' TERM INT
-while tmux has-session -t scion 2>/dev/null; do sleep 1 & wait $!; done
+while tmux has-session -t lever 2>/dev/null; do sleep 1 & wait $!; done
 EOF
 cat > "$d/fake-claude" <<'EOF'
 #!/bin/sh
@@ -346,11 +346,6 @@ func liveManager(t *testing.T, ctx context.Context, r *Runtime, sh func(string) 
 			t.Fatal(err)
 		}
 	}
-	// Every manager start binds the tree's .scion read-only, and refuses a
-	// tree without it (lever apply's scion init makes it).
-	if err := os.MkdirAll(filepath.Join(filepath.Dir(hostScratch), scionProjectDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	phase := func() string {
 		t.Helper()
 		agents, err := r.List(ctx, "")
@@ -404,9 +399,6 @@ func liveManager(t *testing.T, ctx context.Context, r *Runtime, sh func(string) 
 	ws := "/workspace/" + scratch
 	if try("touch " + ws + "/kb/x") {
 		t.Fatal("the manager wrote a read-only entry")
-	}
-	if try("touch /workspace/.scion/x") || try("mv /workspace/.scion /workspace/.scion-moved") {
-		t.Fatal("the manager wrote or moved the tree's .scion")
 	}
 	if try("mv " + ws + " " + ws + "-moved") {
 		t.Fatal("the manager renamed a pinned ancestor")

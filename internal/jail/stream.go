@@ -35,7 +35,7 @@ const MaxTermSize = 500
 
 // attachScript prints the shell's pid first: after the exec it is the tmux
 // client's, which the broker ends by it in the container (closing the pipes
-// ends nothing there). Then it sizes the client, and attaches to the scion
+// ends nothing there). Then it sizes the client, and attaches to the agent's
 // session without resizing the window (-f ignore-size). $1 and $2 are the
 // two checked integers; nothing else of a request reaches it.
 const attachScript = `echo "pid=$$"; stty rows "$1" cols "$2"; exec tmux attach-session -f ignore-size -t ` + AttachSession

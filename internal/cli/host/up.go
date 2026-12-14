@@ -17,7 +17,7 @@ import (
 )
 
 func newUpCmd(bf BackendFactory) *cobra.Command {
-	var fresh, noAttach, detachOthers, noBackup, keepConv, resetHubIdentity bool
+	var fresh, noAttach, detachOthers, noBackup, keepConv bool
 	var progressMode string
 	var lockWait time.Duration
 	c := &cobra.Command{
@@ -66,7 +66,7 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
 			rep.Group("jail", 0)
-			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, ResetHubIdentity: resetHubIdentity, Locked: true})
+			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true})
 			if err != nil {
 				return err
 			}
@@ -140,7 +140,6 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&fresh, "fresh", false, "start a fresh manager thread (the old conversation is backed up first)")
-	c.Flags().BoolVar(&resetHubIdentity, "reset-hub-identity", false, resetHubIdentityUsage)
 	c.Flags().BoolVar(&noBackup, "no-backup", false, "with --fresh: discard the old conversation without backing it up")
 	c.Flags().BoolVar(&keepConv, "keep-conversation", false, "with --fresh: recreate the manager and resume it on the old conversation")
 	c.Flags().BoolVar(&noAttach, "no-attach", false, "bring up but do not attach")
@@ -172,7 +171,7 @@ func checkFreshFlags(fresh, noBackup, keepConv bool) error {
 	return nil
 }
 
-// firstLine returns s's first line, trimmed and sanitized: scion's errors can
+// firstLine returns s's first line, trimmed and sanitized: a jail error can
 // carry a usage dump and jail-controlled escape sequences.
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {

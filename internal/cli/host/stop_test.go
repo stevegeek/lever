@@ -105,7 +105,7 @@ func useStopRuntime(t *testing.T, f *fakeStopRuntime) {
 
 // TestStopSuspendsManager: with a reachable jail, `lever stop` suspends the
 // manager on podman before powering off: a suspended record resumes on its
-// conversation. Nothing goes through scion.
+// conversation. Nothing goes through the jail runner.
 func TestStopSuspendsManager(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	t.Chdir(dir)
@@ -346,7 +346,7 @@ func TestStopOtherMachineFromAnInstanceSuspendsNothing(t *testing.T) {
 			t.Fatalf("suspended through another instance's jail: %q", got)
 		}
 	}()
-	f := scionOKRunner()
+	f := proc.NewFakeRunner()
 	sb := &stubBackend{runner: f}
 	root := stubRoot(sb)
 	var out bytes.Buffer
@@ -360,7 +360,7 @@ func TestStopOtherMachineFromAnInstanceSuspendsNothing(t *testing.T) {
 		t.Fatal("stop must call Backend.Stop")
 	}
 	if len(f.Calls) != 0 {
-		t.Fatalf("scion was called on another instance's jail: %+v", f.Calls)
+		t.Fatalf("the jail was called on another instance's machine: %+v", f.Calls)
 	}
 }
 
@@ -491,10 +491,8 @@ func TestStopKeepVM(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f := scionOKRunner()
+	f := proc.NewFakeRunner()
 	rt := newFakeStopRuntime(map[string]string{"demo": agentrt.PhaseRunning})
-	suspendAt := -1
-	rt.onSuspend = func() { suspendAt = len(f.Calls) }
 	useStopRuntime(t, rt)
 	sb := &stubBackend{runner: f}
 	root := stubRoot(sb)
@@ -509,9 +507,8 @@ func TestStopKeepVM(t *testing.T) {
 	if sb.stopped || sb.down {
 		t.Fatal("--keep-vm must leave the VM running")
 	}
-	hubStop := f.CallIndex(proc.ArgvPrefix("scion", "server", "stop"))
-	if rt.callList() != "suspend demo" || hubStop < 0 || suspendAt < 0 || suspendAt > hubStop {
-		t.Fatalf("want the suspend, then the hub stop; got %q and %+v", rt.callList(), f.Calls)
+	if rt.callList() != "suspend demo" {
+		t.Fatalf("want the suspend; got %q", rt.callList())
 	}
 	if _, err := os.Stat(st.RemotePID()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the host daemons must be stopped too: remote.pid stat err = %v", err)
@@ -524,27 +521,6 @@ func TestStopKeepVM(t *testing.T) {
 		}
 	}
 }
-
-// A hub stop that fails is a warning: the agents are suspended, the VM is
-// left running, and the command succeeds.
-func TestStopKeepVMHubStopFailureWarns(t *testing.T) {
-	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetContext(context.Background())
-	if err := stopKeepVM(cmd, failingHub{}, "lever-demo", true); err != nil {
-		t.Fatalf("stopKeepVM: %v", err)
-	}
-	got := out.String()
-	if !strings.Contains(got, "warning: stopping the jail's hub failed") || !strings.Contains(got, "left running") {
-		t.Errorf("output:\n%s", got)
-	}
-}
-
-type failingHub struct{}
-
-func (failingHub) ServerStop(context.Context) error { return errors.New("scion: no answer") }
 
 // With the jail not answering, --keep-vm suspended nothing: it never powers
 // off and fails naming plain `lever stop` (an up VM still runs its agents).
@@ -604,7 +580,7 @@ func TestStopKeepVMSuspendFailureFails(t *testing.T) {
 	dir := writeInstance(t, managerYAML)
 	t.Chdir(dir)
 
-	f := scionOKRunner()
+	f := proc.NewFakeRunner()
 	rt := newFakeStopRuntime(map[string]string{"demo": agentrt.PhaseRunning})
 	rt.fail["demo"] = errors.New("podman said no")
 	useStopRuntime(t, rt)
@@ -620,9 +596,6 @@ func TestStopKeepVMSuspendFailureFails(t *testing.T) {
 	}
 	if sb.stopped {
 		t.Fatal("--keep-vm must leave the VM running")
-	}
-	if !f.Called(proc.ArgvPrefix("scion", "server", "stop")) {
-		t.Errorf("the hub must still be stopped: %+v", f.Calls)
 	}
 	if strings.Contains(out.String(), "agents suspended") {
 		t.Errorf("must not claim the agents are suspended:\n%s", out.String())
@@ -680,7 +653,7 @@ func TestStopEndsTheBrokersHold(t *testing.T) {
 		if got := brokerHoldsLock(st); got != c.stopsBroker {
 			t.Fatalf("%s: brokerHoldsLock = %v", c.holder, got)
 		}
-		sb := &stubBackend{runner: scionOKRunner()}
+		sb := &stubBackend{runner: proc.NewFakeRunner()}
 		root := stubRoot(sb)
 		var out bytes.Buffer
 		root.SetOut(&out)

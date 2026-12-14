@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/stevegeek/lever/internal/httpjson"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stevegeek/lever/internal/httpjson"
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
@@ -218,34 +219,6 @@ func TestRemoteStatusShowsBaseURLWhenSet(t *testing.T) {
 	}
 	if !strings.Contains(out, "https://mac.tail1234.ts.net") {
 		t.Errorf("output should print the configured base_url, got: %q", out)
-	}
-}
-
-func TestRemoteStatusNeverReportsThePAT(t *testing.T) {
-	dir := t.TempDir()
-	p := writeInstanceInto(t, dir, instanceYAML("x", "remote:\n  enabled: true\n  base_url: \"https://mac.tail1234.ts.net\"\n  allowed_users: [op@example.com]\n"))
-	t.Chdir(dir)
-
-	st := state.ForConfig(dir)
-	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	secret := "scion_pat_super_secret_value"
-	if err := st.SaveRemotePAT(secret); err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := newRemoteStatusCmd()
-	out, err := clitest.Exec(t, cmd, p)
-	if err != nil {
-		t.Fatalf("remote status: %v\noutput: %s", err, out)
-	}
-	if strings.Contains(out, secret) {
-		t.Fatal("remote status output must never contain the PAT value")
-	}
-	// Nothing in the web path reads the remote PAT, so status does not report it.
-	if strings.Contains(out, "PAT") {
-		t.Errorf("output should not report the remote PAT, got: %q", out)
 	}
 }
 

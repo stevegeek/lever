@@ -64,11 +64,6 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "note not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if errors.Is(err, agentrt.ErrMessageHeld) {
-		b.audit("msg", "operator", "allow", "note->"+cn+": held (the recipient stopped running)", "ref", ref)
-		writeJSON(w, wire.OperatorNoteResponse{ID: ref, Queued: true, Held: true, Note: heldNote})
-		return
-	}
 	if err != nil {
 		b.audit("msg", "operator", "error", "note->"+cn+" "+ref+": "+err.Error())
 		http.Error(w, "runtime error", http.StatusBadGateway)

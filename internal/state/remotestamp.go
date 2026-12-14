@@ -18,10 +18,6 @@ type RemoteIdentity struct {
 	Port         int
 	BaseURL      string
 	AllowedUsers []string
-	// HubUsers and HubKey are the hub-identity record the proxy signs in
-	// with: each login's recorded hub user ID and the assertion key.
-	HubUsers map[string]string `json:",omitempty"`
-	HubKey   string            `json:",omitempty"`
 	// The front's contract: which header carries the login, where the proxy
 	// listens, and whether the Host check reads X-Forwarded-Host.
 	IdentityHeader     string
@@ -29,7 +25,7 @@ type RemoteIdentity struct {
 	AllowWildcardBind  bool
 	TrustForwardedHost bool
 	// Name selects the jail the proxy dials and Backend its transport: a
-	// rename must not leave a running proxy fronting the old machine's hub.
+	// rename must not leave a running proxy fronting the old machine.
 	Name    string
 	Backend string
 	// The chat page's agent list.
@@ -40,7 +36,7 @@ type RemoteIdentity struct {
 	// lists the broker's spawned agents. Omitted when off, so the stamp is
 	// unchanged.
 	Spawned bool `json:",omitempty"`
-	// AgentMessages: the proxy imports no hub history for contacts.
+	// AgentMessages: contacts may be messaged by agents.
 	// Omitted when off, so the stamp is unchanged.
 	AgentMessages bool `json:",omitempty"`
 	// Push is the VAPID subject while remote.push is on; omitted when off so

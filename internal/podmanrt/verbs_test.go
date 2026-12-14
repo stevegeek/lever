@@ -745,7 +745,7 @@ func TestResumeModes(t *testing.T) {
 }
 
 // A resume after a stop with no task starts a fresh session with no task:
-// the start's task is not kept and replayed (scion replayed its prompt.md),
+// the start's task is not kept and replayed,
 // so such a session takes no first turn until a task or a message comes.
 // A new worker session needs its task passed to ResumeTask.
 func TestFreshResumeCarriesNoEarlierTask(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stevegeek/lever/internal/jail"
 )
 
 const (
@@ -53,7 +55,7 @@ func head(rec Record) []string {
 
 func envFlags(auth, skip string) []string {
 	return []string{
-		"--env", "HOME=/home/scion", "--env", "USER=scion", "--env", "LOGNAME=scion",
+		"--env", "HOME=/home/scion", "--env", "USER=" + jail.AgentUser, "--env", "LOGNAME=" + jail.AgentUser,
 		"--env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin",
 		"--env", "LEVER_BOOTSTRAP=/run/lever/bootstrap.json",
 		"--env", "LEVER_START=/run/lever/start.json",
@@ -218,19 +220,6 @@ func TestRunArgvRefusals(t *testing.T) {
 		},
 		"the whole tree": func(r *Record, _ *Config, _, _ *string) {
 			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree", Target: "/s"})
-		},
-		// The tree's .scion, case-folded (a case-insensitive host share).
-		"the tree's .scion": func(r *Record, _ *Config, _, _ *string) {
-			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.scion", Target: "/s", ReadOnly: true})
-		},
-		"inside the tree's .scion": func(r *Record, _ *Config, _, _ *string) {
-			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.scion/templates", Target: "/s"})
-		},
-		"the tree's .SCION": func(r *Record, _ *Config, _, _ *string) {
-			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.SCION/x", Target: "/s"})
-		},
-		"the tree's .ſcion": func(r *Record, _ *Config, _, _ *string) {
-			r.Mounts = append(r.Mounts, Mount{Source: "/mnt/tree/.ſcion", Target: "/s"})
 		},
 		"home inside the tree": func(_ *Record, c *Config, _, _ *string) { c.GuestHome = "/mnt/tree/home" },
 		"bad instance id":      func(_ *Record, c *Config, _, _ *string) { c.InstanceID = "--privileged" },

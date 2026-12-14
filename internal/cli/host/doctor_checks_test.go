@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/stevegeek/lever/internal/jail"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -17,15 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/jail"
+
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
-	"github.com/stevegeek/lever/internal/provision/webassets"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -211,183 +208,13 @@ func TestCheckToolBackendsRelativeCommandUsesInstanceDir(t *testing.T) {
 	}
 }
 
-func TestCheckProjectSharedDirsNone(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.SharedDir, error) { return nil, nil }
-	r := checkProjectSharedDirs(context.Background(), "lever", list)
-	if !r.ok {
-		t.Fatalf("no shared dirs => pass; got %+v", r)
-	}
-}
-
-func TestCheckProjectSharedDirsFlagsScratchpad(t *testing.T) {
-	// scion's default: a writable dir mounted into every agent must fail, name
-	// itself and offer a fix.
-	list := func(context.Context, string) ([]hubapi.SharedDir, error) {
-		return []hubapi.SharedDir{{Name: "scratchpad"}}, nil
-	}
-	r := checkProjectSharedDirs(context.Background(), "lever", list)
-	if r.ok {
-		t.Fatalf("a shared dir mounted into every agent must fail; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "scratchpad") || !strings.Contains(r.detail, "lever") {
-		t.Errorf("detail should name the dir and the project, got %q", r.detail)
-	}
-	if !strings.Contains(r.fix, "lever apply") {
-		t.Errorf("fix should point at the strip, got %q", r.fix)
-	}
-}
-
-func TestCheckProjectSharedDirsReadOnlyIsLabelled(t *testing.T) {
-	// A read-only entry is still a channel, so it fails, but the detail says it is
-	// not writable.
-	list := func(context.Context, string) ([]hubapi.SharedDir, error) {
-		return []hubapi.SharedDir{{Name: "refs", ReadOnly: true}}, nil
-	}
-	r := checkProjectSharedDirs(context.Background(), "lever", list)
-	if r.ok {
-		t.Fatalf("a read-only shared dir must still fail; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "read-only") {
-		t.Errorf("detail should label a read-only entry, got %q", r.detail)
-	}
-}
-
-func TestCheckProjectSharedDirsSkipsOnUnreachableHub(t *testing.T) {
-	// An unreachable hub passes (the broker check covers it) but says it was
-	// skipped.
-	list := func(context.Context, string) ([]hubapi.SharedDir, error) {
-		return nil, errors.New("connection refused")
-	}
-	r := checkProjectSharedDirs(context.Background(), "lever", list)
-	if !r.ok {
-		t.Fatalf("an unreachable hub must not be a finding; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "not checked") {
-		t.Errorf("detail must say the check was skipped, got %q", r.detail)
-	}
-}
-
-func TestCheckProjectSharedDirsFailsWhenTheHubAnswered(t *testing.T) {
-	// A 403 or an unlisted project is not a down instance: anything the hub
-	// answered must fail rather than hide behind "not checked".
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"forbidden", &hubapi.APIError{Status: 403, Msg: "GET /api/v1/projects: HTTP 403: Forbidden"}},
-		{"no such project", &hubapi.APIError{Msg: `no project named "lever" at hub http://127.0.0.1:8080`}},
-		{"undecodable body", &hubapi.APIError{Msg: "GET /api/v1/projects: decoding response: invalid character '<'"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			list := func(context.Context, string) ([]hubapi.SharedDir, error) { return nil, tc.err }
-			r := checkProjectSharedDirs(context.Background(), "lever", list)
-			if r.ok {
-				t.Fatalf("an answer from the hub must not pass as skipped; got %+v", r)
-			}
-			if !strings.Contains(r.detail, tc.err.Error()) {
-				t.Errorf("detail should carry the hub's answer, got %q", r.detail)
-			}
-			if r.fix == "" {
-				t.Error("a finding must offer a fix")
-			}
-		})
-	}
-}
-
 func TestHubProjectKeyMatchesTheTokenMintKey(t *testing.T) {
 	// The strip and the check must use the key ensureControllerPAT mints with.
-	if got := hubProjectKey("/lever"); got != "lever" {
-		t.Fatalf("hubProjectKey(/lever) = %q, want lever", got)
+	if got := projectKey("/lever"); got != "lever" {
+		t.Fatalf("projectKey(/lever) = %q, want lever", got)
 	}
-	if hubProjectKey("/lever") != filepath.Base(apply.JailPath("/anything", "/anything", "/lever")) {
+	if projectKey("/lever") != filepath.Base(apply.JailPath("/anything", "/anything", "/lever")) {
 		t.Error("hubProjectKey must match the key ensureControllerPAT mints the PAT with")
-	}
-}
-
-func TestCheckScionProjectConsistent(t *testing.T) {
-	st := types.ScionProjectState{
-		MarkerPresent: true, ProjectID: "abc",
-		Entries: []types.ScionProjectEntry{{Name: "lever__abc", WorkspacePath: "/lever"}},
-	}
-	if r := checkScionProject(st, "/lever"); !r.ok {
-		t.Fatalf("one registration + marker present => pass; got %+v", r)
-	}
-	// A scion with the directory marker records no workspace_path.
-	st.Entries = []types.ScionProjectEntry{{Name: "lever__abc"}, {Name: "leverage__abc"}}
-	if r := checkScionProject(st, "/lever"); !r.ok {
-		t.Fatalf("the entry named for the slug and the marker's ID => pass; got %+v", r)
-	}
-}
-
-// The marker names a project whose registration is gone, while another entry
-// for the tree remains: apply would re-register the tree.
-func TestCheckScionProjectMarkerNamesAnotherEntry(t *testing.T) {
-	st := types.ScionProjectState{
-		MarkerPresent: true, ProjectID: "def",
-		Entries: []types.ScionProjectEntry{{Name: "lever__abc"}},
-	}
-	r := checkScionProject(st, "/lever")
-	if r.ok || !strings.Contains(r.detail, "lever__def") || !strings.Contains(r.detail, "lever__abc") {
-		t.Fatalf("got %+v", r)
-	}
-}
-
-// A registration made by the directory-marker scion, with the marker gone, is
-// still the bad-teardown signature.
-func TestCheckScionProjectEntryNamedForTheSlugWithoutMarker(t *testing.T) {
-	st := types.ScionProjectState{Entries: []types.ScionProjectEntry{{Name: "lever__abc"}}}
-	if r := checkScionProject(st, "/lever"); r.ok {
-		t.Fatalf("got %+v", r)
-	}
-}
-
-func TestCheckScionProjectNoRegistration(t *testing.T) {
-	// A worker's registration for a different path must not implicate /lever.
-	st := types.ScionProjectState{
-		MarkerPresent: false,
-		Entries:       []types.ScionProjectEntry{{Name: "scratch__x", WorkspacePath: "/lever/workers/scratch"}},
-	}
-	if r := checkScionProject(st, "/lever"); !r.ok {
-		t.Fatalf("no registration for the tree => pass; got %+v", r)
-	}
-}
-
-func TestCheckScionProjectRegisteredButMarkerGone(t *testing.T) {
-	st := types.ScionProjectState{
-		MarkerPresent: false,
-		Entries: []types.ScionProjectEntry{
-			{Name: "lever__abc", WorkspacePath: "/lever"},
-			{Name: "scratch__x", WorkspacePath: "/lever/workers/scratch"},
-		},
-	}
-	r := checkScionProject(st, "/lever")
-	if r.ok {
-		t.Fatal("registered for /lever but marker gone must fail")
-	}
-	if !strings.Contains(r.detail, "lever__abc") || !strings.Contains(r.detail, "marker") {
-		t.Fatalf("detail should name the entry + the missing marker: %q", r.detail)
-	}
-	if !strings.Contains(r.fix, "lever apply") {
-		t.Fatalf("fix should point at lever apply: %q", r.fix)
-	}
-}
-
-func TestCheckScionProjectDuplicateRegistrations(t *testing.T) {
-	// A duplicate registration that scion init trips over, even with the marker
-	// present.
-	st := types.ScionProjectState{
-		MarkerPresent: true, ProjectID: "new",
-		Entries: []types.ScionProjectEntry{
-			{Name: "old__old", WorkspacePath: "/lever"},
-			{Name: "lever__new"},
-		},
-	}
-	r := checkScionProject(st, "/lever")
-	if r.ok {
-		t.Fatal("two registrations for /lever must fail (duplicate)")
-	}
-	if !strings.Contains(r.detail, "duplicate") {
-		t.Fatalf("detail should say duplicate: %q", r.detail)
 	}
 }
 
@@ -477,110 +304,6 @@ func TestCheckMcpJsonInTreeNested(t *testing.T) {
 	}
 	if !strings.Contains(r.detail, p) {
 		t.Fatalf("detail must name the nested offending path: %q", r.detail)
-	}
-}
-
-// TestCheckGoToolchain: an unresolvable asdf shim otherwise fails as "exit
-// status 126" deep inside apply.
-func TestCheckGoToolchainBuildNotRequired(t *testing.T) {
-	r := checkGoToolchain(config.ScionConfig{}, false, doctorProbes{})
-	if !r.ok {
-		t.Fatalf("no source and no version pinned => no build => pass; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "not required") {
-		t.Fatalf("detail should say a build isn't required: %q", r.detail)
-	}
-}
-
-func TestCheckGoToolchainProbeOK(t *testing.T) {
-	p := doctorProbes{goVersion: func() (string, error) { return "go version go1.26.4 darwin/arm64\n", nil }}
-
-	r := checkGoToolchain(config.ScionConfig{Version: "666333f9"}, false, p)
-	if !r.ok {
-		t.Fatalf("a working go on PATH must pass; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "go1.26.4") {
-		t.Fatalf("detail should report the go version: %q", r.detail)
-	}
-}
-
-func TestCheckGoToolchainNotNeededForAPrebuiltScion(t *testing.T) {
-	p := doctorProbes{goVersion: func() (string, error) { return "", errors.New("executable file not found") }}
-	r := checkGoToolchain(config.ScionConfig{Version: scionbin.ReleasePin}, true, p)
-	if !r.ok || !strings.Contains(r.detail, "prebuilt") {
-		t.Fatalf("a downloaded scion needs no Go; got %+v", r)
-	}
-	ok := doctorProbes{goVersion: func() (string, error) { return "go version go1.26.4 linux/amd64\n", nil }}
-	if r := checkGoToolchain(config.ScionConfig{Version: scionbin.ReleasePin}, true, ok); !r.ok || !strings.Contains(r.detail, "go1.26.4") {
-		t.Fatalf("a working go is still reported; got %+v", r)
-	}
-}
-
-// TestCheckGoToolchainOlderThanThePinNeeds: scion's go.mod names the oldest
-// Go that builds it. An older local Go downloads that toolchain, which the
-// row explains, or refuses the build under GOTOOLCHAIN=local, which fails it.
-func TestCheckGoToolchainOlderThanThePinNeeds(t *testing.T) {
-	probes := func(goVer, toolchain string) doctorProbes {
-		return doctorProbes{
-			goVersion:   func() (string, error) { return "go version " + goVer + " linux/amd64\n", nil },
-			goToolchain: func() (string, error) { return toolchain + "\n", nil },
-		}
-	}
-	pin := config.ScionConfig{Version: scionbin.ReleasePin}
-	need := "go" + scionbin.ReleasePinGo
-
-	r := checkGoToolchain(pin, false, probes("go1.26.9", "auto"))
-	if !r.ok || !strings.Contains(r.detail, "downloads "+need) || !strings.Contains(r.detail, "GOPROXY=off") {
-		t.Fatalf("an older Go under GOTOOLCHAIN=auto passes and explains the download; got %+v", r)
-	}
-	for _, tc := range []string{"local", "path", "go1.26.0+path"} {
-		r = checkGoToolchain(pin, false, probes("go1.26.9", tc))
-		if r.ok || !strings.Contains(r.detail, "GOTOOLCHAIN="+tc) || !strings.Contains(r.fix, "GOTOOLCHAIN=auto") {
-			t.Fatalf("%s: an older Go that may not download a toolchain fails; got %+v", tc, r)
-		}
-	}
-	r = checkGoToolchain(pin, true, probes("go1.26.9", "local"))
-	if !r.ok || !strings.Contains(r.detail, "prebuilt") {
-		t.Fatalf("a prebuilt scion needs no Go; got %+v", r)
-	}
-	for _, v := range []string{need, "go1.27.0"} {
-		if r = checkGoToolchain(pin, false, probes(v, "local")); !r.ok || r.detail != "go version "+v+" linux/amd64" {
-			t.Fatalf("%s is new enough; got %+v", v, r)
-		}
-	}
-	// A pin lever knows nothing about is not judged.
-	if r = checkGoToolchain(config.ScionConfig{Version: "666333f9"}, false, probes("go1.20.1", "local")); !r.ok {
-		t.Fatalf("an unknown pin's requirement is not guessed; got %+v", r)
-	}
-	// A source tree's go.mod decides for itself.
-	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "go.mod"), []byte("module github.com/GoogleCloudPlatform/scion\n\ngo 1.30.2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if r = checkGoToolchain(config.ScionConfig{Source: src}, false, probes(need, "local")); r.ok || !strings.Contains(r.detail, "needs Go 1.30.2") {
-		t.Fatalf("the source tree's go line decides; got %+v", r)
-	}
-}
-
-func TestScionPrebuiltFalseWithoutAMatchingRelease(t *testing.T) {
-	app := &config.App{Scion: config.ScionConfig{Version: "666333f9"}}
-	if scionPrebuilt(app) {
-		t.Fatal("a version this lever carries no release for is built")
-	}
-}
-
-func TestCheckGoToolchainProbeError(t *testing.T) {
-	p := doctorProbes{goVersion: func() (string, error) { return "", errors.New("exit status 126") }}
-
-	r := checkGoToolchain(config.ScionConfig{Source: "/home/devuser/scion"}, false, p)
-	if r.ok {
-		t.Fatal("a broken go (e.g. a dead asdf shim) must fail the check")
-	}
-	if !strings.Contains(r.detail, "126") {
-		t.Fatalf("detail should name the underlying error: %q", r.detail)
-	}
-	if !strings.Contains(r.fix, "PATH") {
-		t.Fatalf("fix should point at PATH: %q", r.fix)
 	}
 }
 
@@ -788,16 +511,6 @@ func TestCheckDirectivesBrokerRunningSocketAbsent(t *testing.T) {
 	}
 }
 
-func writeRemotePAT(t *testing.T, st state.State, mode os.FileMode) {
-	t.Helper()
-	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(st.RemotePAT(), []byte("scion_pat_x"), mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCheckRemoteDisabled(t *testing.T) {
 	app := loadInstance(t, "")
 	st := state.ForConfig(t.TempDir())
@@ -819,23 +532,6 @@ func TestCheckRemoteNoPIDFile(t *testing.T) {
 	}
 	if !strings.Contains(r.fix, "lever apply") {
 		t.Fatalf("fix should point at lever apply: %q", r.fix)
-	}
-}
-
-// Nothing in the web path reads remote.pat: the check passes without it, and
-// a world-readable one is the hub tokens row's finding, not this one's.
-func TestCheckRemoteIgnoresThePAT(t *testing.T) {
-	app := loadInstance(t, "remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n")
-	for _, mode := range []os.FileMode{0, 0o644} {
-		st := state.ForConfig(t.TempDir())
-		writeRemotePID(t, st, os.Getpid())
-		if mode != 0 {
-			writeRemotePAT(t, st, mode)
-		}
-		r := checkRemote(context.Background(), app, st, healthyRemoteProbes(), nil)
-		if !r.ok || strings.Contains(r.detail, "PAT") || strings.Contains(r.detail, "scion_pat_x") {
-			t.Fatalf("mode %04o: %+v", mode, r)
-		}
 	}
 }
 
@@ -1109,194 +805,6 @@ func TestCheckLeverVersionFromTar(t *testing.T) {
 	}
 }
 
-func rolesYes(context.Context) (bool, error) { return true, nil }
-func rolesNo(context.Context) (bool, error)  { return false, nil }
-
-func TestCheckAgentListSize(t *testing.T) {
-	sized := func(n int, err error) agentListSizer {
-		return func(context.Context, string) (int, error) { return n, err }
-	}
-	ctx := context.Background()
-	if r := checkAgentListSize(ctx, "lever", sized(200<<10, nil)); !r.ok || r.fix != "" || !strings.Contains(r.detail, "200 KiB of the 8 MiB") {
-		t.Errorf("a small list passes: %+v", r)
-	}
-	if r := checkAgentListSize(ctx, "lever", sized(hubapi.AgentListReplyCap/2, nil)); r.fix != "" {
-		t.Errorf("exactly half the cap does not warn: %+v", r)
-	}
-	if r := checkAgentListSize(ctx, "lever", sized(hubapi.AgentListReplyCap/2+1, nil)); !r.ok || r.fix == "" {
-		t.Errorf("past half the cap warns without failing: %+v", r)
-	}
-	tooLarge := &hubapi.APIError{TooLarge: true, Msg: "GET /api/v1/agents: too large"}
-	if r := checkAgentListSize(ctx, "lever", sized(0, tooLarge)); r.ok || r.fix == "" {
-		t.Errorf("a page over the cap fails: %+v", r)
-	}
-	lookup := fmt.Errorf("looking up project lever: %v", &hubapi.APIError{TooLarge: true, Msg: "GET /api/v1/projects: too large"})
-	if r := checkAgentListSize(ctx, "lever", sized(0, lookup)); !r.ok {
-		t.Errorf("a project list over its cap is not blamed on the agent list: %+v", r)
-	}
-	if r := checkAgentListSize(ctx, "lever", sized(0, errors.New("down"))); !r.ok || !strings.Contains(r.detail, "not checked") {
-		t.Errorf("an unreachable hub is not checked: %+v", r)
-	}
-}
-
-func TestCheckAgentRolesAllStored(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.Agent, error) {
-		return []hubapi.Agent{{Slug: "assistant", Role: "baseline"}}, nil
-	}
-	r := checkAgentRoles(context.Background(), "lever", rolesYes, list)
-	if !r.ok {
-		t.Fatalf("every record carries a role => pass; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "baseline") {
-		t.Errorf("detail should say what the records hold, got %q", r.detail)
-	}
-}
-
-// The live hazard: this scion reads an unset stored role as full.
-func TestCheckAgentRolesFlagsUnrolledOnRolesAwareScion(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.Agent, error) {
-		return []hubapi.Agent{{Slug: "assistant"}, {Slug: "scratch", Role: "baseline"}}, nil
-	}
-	r := checkAgentRoles(context.Background(), "lever", rolesYes, list)
-	if r.ok {
-		t.Fatalf("an unrolled record on a roles-aware scion must fail; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "assistant") || strings.Contains(r.detail, "scratch") {
-		t.Errorf("detail should name only the unrolled record, got %q", r.detail)
-	}
-	if !strings.Contains(r.fix, "delete") {
-		t.Errorf("fix should state the only route, got %q", r.fix)
-	}
-}
-
-// On a scion without roles the records are harmless, so the row must not fail,
-// but it warns that a bump will promote them.
-func TestCheckAgentRolesWarnsAheadOfABumpWithoutFailing(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.Agent, error) {
-		return []hubapi.Agent{{Slug: "assistant"}}, nil
-	}
-	r := checkAgentRoles(context.Background(), "lever", rolesNo, list)
-	if !r.ok {
-		t.Fatalf("unrolled records on a pre-roles scion are normal; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "assistant") {
-		t.Errorf("detail should still name the record, got %q", r.detail)
-	}
-	if !strings.Contains(r.detail, "scion#1089") {
-		t.Errorf("detail should say what a bump would do, got %q", r.detail)
-	}
-}
-
-func TestCheckAgentRolesUnreachableHubIsNotAFinding(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.Agent, error) {
-		return nil, errors.New("jail is down")
-	}
-	r := checkAgentRoles(context.Background(), "lever", rolesYes, list)
-	if !r.ok {
-		t.Fatalf("a down instance already shows in the broker check; got %+v", r)
-	}
-}
-
-func TestCheckAgentRolesHubAnsweredIsAFinding(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.Agent, error) {
-		return nil, &hubapi.APIError{Status: 403, Msg: "forbidden"}
-	}
-	r := checkAgentRoles(context.Background(), "lever", rolesYes, list)
-	if r.ok {
-		t.Fatalf("a hub that answered 403 must fail the check; got %+v", r)
-	}
-}
-
-func TestCheckAgentRolesProbeFailureIsNotChecked(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.Agent, error) {
-		return []hubapi.Agent{{Slug: "assistant"}}, nil
-	}
-	probeErr := func(context.Context) (bool, error) { return false, errors.New("scion not installed") }
-	r := checkAgentRoles(context.Background(), "lever", probeErr, list)
-	if !r.ok {
-		t.Fatalf("an unanswerable probe is not a finding here; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "not checked") {
-		t.Errorf("detail should say it could not check, got %q", r.detail)
-	}
-}
-
-func TestCheckNodeToolchainNotRequired(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		app  *config.App
-	}{
-		{"remote off", &config.App{Scion: config.ScionConfig{Version: "e82a2a08"}}},
-		// No scion source to build the SPA from; the operator's binary may embed it.
-		{"binary mode", &config.App{
-			Scion:  config.ScionConfig{Binary: "/host/scion"},
-			Remote: config.Remote{Enabled: true},
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := checkNodeToolchain(c.app, false, doctorProbes{})
-			if !r.ok {
-				t.Fatalf("no web UI to build => pass; got %+v", r)
-			}
-			if !strings.Contains(r.detail, "not required") {
-				t.Fatalf("detail should say a build isn't required: %q", r.detail)
-			}
-		})
-	}
-}
-
-func TestCheckNodeToolchainProbeOK(t *testing.T) {
-	p := doctorProbes{nodeToolchain: func() (string, error) { return "v25.9.0", nil }}
-
-	r := checkNodeToolchain(&config.App{
-		Scion:  config.ScionConfig{Version: "e82a2a08"},
-		Remote: config.Remote{Enabled: true},
-	}, false, p)
-	if !r.ok {
-		t.Fatalf("a working node on PATH must pass; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "v25.9.0") {
-		t.Fatalf("detail should report the node version: %q", r.detail)
-	}
-}
-
-func TestCheckNodeToolchainProbeError(t *testing.T) {
-	p := doctorProbes{nodeToolchain: func() (string, error) {
-		return "", fmt.Errorf("%w: node --version: exit status 126", webassets.ErrNodeToolchain)
-	}}
-
-	r := checkNodeToolchain(&config.App{
-		Scion:  config.ScionConfig{Source: "/home/devuser/scion"},
-		Remote: config.Remote{Enabled: true},
-	}, false, p)
-	if r.ok {
-		t.Fatal("a broken node (e.g. a dead asdf shim) must fail the check")
-	}
-	if !strings.Contains(r.detail, "126") {
-		t.Fatalf("detail should name the underlying error: %q", r.detail)
-	}
-	if !strings.Contains(r.fix, "PATH") {
-		t.Fatalf("fix should point at PATH: %q", r.fix)
-	}
-}
-
-func TestCheckNodeToolchainNotNeededForAPrebuiltWebUI(t *testing.T) {
-	app := &config.App{Scion: config.ScionConfig{Version: scionbin.ReleasePin}, Remote: config.Remote{Enabled: true}}
-	missing := doctorProbes{nodeToolchain: func() (string, error) {
-		return "", fmt.Errorf("%w: node --version: executable file not found", webassets.ErrNodeToolchain)
-	}}
-	if r := checkNodeToolchain(app, true, missing); !r.ok || !strings.Contains(r.detail, "prebuilt") {
-		t.Fatalf("a downloaded web UI needs no node; got %+v", r)
-	}
-	if r := checkNodeToolchain(app, false, missing); r.ok {
-		t.Fatalf("without the download, a missing node fails; got %+v", r)
-	}
-	ok := doctorProbes{nodeToolchain: func() (string, error) { return "v22.1.0", nil }}
-	if r := checkNodeToolchain(app, true, ok); !r.ok || !strings.Contains(r.detail, "v22.1.0") {
-		t.Fatalf("a working node is still reported; got %+v", r)
-	}
-}
-
 func TestStateRel(t *testing.T) {
 	st := state.ForConfig(filepath.Join(t.TempDir(), "inst"))
 	if got := stateRel(st, st.RemoteLog()); got != ".lever-state/remote.log" {
@@ -1362,7 +870,7 @@ func TestImageLabelProbe(t *testing.T) {
 // A nil probe would panic the first time a real check reached it.
 func TestProductionProbesWiresEveryField(t *testing.T) {
 	p := productionProbes(proc.NewFakeRunner())
-	if p.dial == nil || p.goVersion == nil || p.nodeToolchain == nil || p.claudeVersion == nil ||
+	if p.dial == nil || p.claudeVersion == nil ||
 		p.claudeVersionTar == nil || p.leverVersion == nil || p.leverVersionTar == nil ||
 		p.jailABI == nil || p.jailABITar == nil ||
 		p.remoteHealthz == nil || p.portHolder == nil {
@@ -1447,15 +955,15 @@ func TestCheckManagerImage(t *testing.T) {
 		wantFix    string
 	}{
 		{"same", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}), true, "lever.local/lever-claude:arm64", ""},
-		{"created by an older lever on the bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "scionlocal/lever-claude:arm64"}), false, "assistant (scionlocal/lever-claude:arm64) recorded on an unqualified image name", "lever stop && lever up"},
-		{"same, podman-qualified bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "localhost/scionlocal/lever-claude:arm64"}), false, "unqualified", "lever stop && lever up"},
+		{"created by an older lever on the bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "oldlocal/lever-claude:arm64"}), false, "assistant (oldlocal/lever-claude:arm64) recorded on an unqualified image name", "lever stop && lever up"},
+		{"same, podman-qualified bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "localhost/oldlocal/lever-claude:arm64"}), false, "unqualified", "lever stop && lever up"},
 		{"unqualified, configured bare", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever-claude:arm64"}), false, "unqualified", "lever stop && lever up"},
-		{"a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64)", "lever worker recycle NAME"},
+		{"a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w", Image: "oldlocal/lever-claude:arm64"}), false, "w (oldlocal/lever-claude:arm64)", "lever worker recycle NAME"},
 		{"a worker with no image", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w"}), false, "w (no image)", "lever worker purge NAME --force"},
 		{"a worker on a digest", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/lever-claude:arm64"}, agentrt.Agent{Slug: "w", Image: "x@sha256:aa"}), true, "as configured", ""},
-		{"drifted", listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", Image: "scionlocal/lever-claude:v1"}), false, "scionlocal/lever-claude:v1", "lever stop && lever up"},
-		{"no manager record, a worker on a bare name", listing(agentrt.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64) recorded on an unqualified", "lever worker recycle NAME"},
-		{"drifted manager, a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/other:arm64"}, agentrt.Agent{Slug: "w", Image: "scionlocal/lever-claude:arm64"}), false, "w (scionlocal/lever-claude:arm64)", "lever stop && lever up"},
+		{"drifted", listing(agentrt.Agent{Slug: "assistant", Phase: "suspended", Image: "oldlocal/lever-claude:v1"}), false, "oldlocal/lever-claude:v1", "lever stop && lever up"},
+		{"no manager record, a worker on a bare name", listing(agentrt.Agent{Slug: "w", Image: "oldlocal/lever-claude:arm64"}), false, "w (oldlocal/lever-claude:arm64) recorded on an unqualified", "lever worker recycle NAME"},
+		{"drifted manager, a worker on a bare name", listing(agentrt.Agent{Slug: "assistant", Phase: "running", Image: "lever.local/other:arm64"}, agentrt.Agent{Slug: "w", Image: "oldlocal/lever-claude:arm64"}), false, "w (oldlocal/lever-claude:arm64)", "lever stop && lever up"},
 		{"no record", listing(agentrt.Agent{Slug: "scratch", Phase: "running", Image: "lever.local/x:1"}), true, "not checked", ""},
 		{"record without image", listing(agentrt.Agent{Slug: "assistant", Phase: "running"}), false, "assistant (no image)", "lever stop && lever up"},
 		{"list fails", func(context.Context, string) ([]agentrt.Agent, error) { return nil, fmt.Errorf("hub down") }, true, "not checked", ""},
@@ -1550,7 +1058,7 @@ func TestCheckWorkerTicketMounts(t *testing.T) {
 		{"manager mount never inspected", []string{"a"}, both,
 			mountsOf(map[string][]string{"ca": {"/run/lever"}}), true, "1 worker", ""},
 		{"no record", []string{"ghost"}, both, mountsOf(nil), true, "no worker container", ""},
-		// No id in the listing: the container is found by scion's name.
+		// No id in the listing: the container is found by its name.
 		{"no container id, found by name", []string{"a"}, listing(agentrt.Agent{Slug: "a", Phase: "running"}),
 			mountsOf(map[string][]string{"lever--a": {"/workspace"}}), false, "worker a runs in a container without the /run/lever mount", "purge a"},
 		{"no container at all", []string{"a"}, listing(agentrt.Agent{Slug: "a", Phase: "stopped"}), mountsOf(nil), true, "no worker container", ""},
@@ -1716,154 +1224,6 @@ func TestCheckGuestDNS(t *testing.T) {
 	}
 	if len(never.Calls) != 0 {
 		t.Fatalf("closed egress must not probe the guest: %+v", never.Calls)
-	}
-}
-
-func TestCheckPATTokensPassesOnACurrentRecord(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	now := time.Now()
-	seedPAT(t, st, "controller", "tok")
-	r := checkPATTokens(context.Background(), st, false, nil, now)
-	if !r.ok {
-		t.Fatalf("a current record must pass; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "expires in") {
-		t.Errorf("detail should say when the token expires, got %q", r.detail)
-	}
-}
-
-// A token with no record: no agent:message and an unknown 90-day expiry.
-func TestCheckPATTokensFailsWithoutARecord(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	if err := st.SaveControllerPAT("tok"); err != nil {
-		t.Fatal(err)
-	}
-	r := checkPATTokens(context.Background(), st, false, nil, time.Now())
-	if r.ok {
-		t.Fatalf("a token without a record must fail; got %+v", r)
-	}
-	if !strings.Contains(r.fix, "lever apply") {
-		t.Errorf("fix should be a re-apply, got %q", r.fix)
-	}
-}
-
-func TestCheckPATTokensFailsOnScopeDrift(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	seedPAT(t, st, "controller", "tok")
-	if err := st.SaveControllerPATRecord(state.PATRecord{Requested: []string{"agent:manage"}, ExpiresAt: time.Now().Add(200 * 24 * time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	r := checkPATTokens(context.Background(), st, false, nil, time.Now())
-	if r.ok || !strings.Contains(r.detail, "scopes") {
-		t.Fatalf("drifted scopes must fail and say so; got %+v", r)
-	}
-}
-
-func TestCheckPATTokensFailsNearExpiry(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	seedPAT(t, st, "controller", "tok")
-	now := time.Now()
-	if err := st.SaveControllerPATRecord(state.PATRecord{Requested: controllerPATScopes(false, false, false), ExpiresAt: now.Add(3 * 24 * time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	r := checkPATTokens(context.Background(), st, false, nil, now)
-	if r.ok || !strings.Contains(r.detail, "expire") {
-		t.Fatalf("a token inside the renew window must fail; got %+v", r)
-	}
-}
-
-func TestCheckPATTokensFailsWhenNoTokenExists(t *testing.T) {
-	r := checkPATTokens(context.Background(), state.ForConfig(t.TempDir()), false, nil, time.Now())
-	if r.ok {
-		t.Fatalf("no controller PAT at all must fail; got %+v", r)
-	}
-}
-
-func TestCheckPATTokensCoversTheRemoteTokenWhenEnabled(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	seedPAT(t, st, "controller", "tok")
-	if err := st.SaveRemotePAT("rtok"); err != nil {
-		t.Fatal(err)
-	}
-	r := checkPATTokens(context.Background(), st, true, nil, time.Now())
-	if r.ok || !strings.Contains(r.detail, "remote") {
-		t.Fatalf("a remote token without a record must fail and name the remote token; got %+v", r)
-	}
-	if r := checkPATTokens(context.Background(), st, false, nil, time.Now()); !r.ok {
-		t.Fatalf("with remote disabled the remote token is nobody's business; got %+v", r)
-	}
-}
-
-func TestCheckAgentRoleCeilingPassesWhenSet(t *testing.T) {
-	read := func(context.Context, string) (hubapi.RoleCeiling, error) {
-		return hubapi.RoleCeiling{Max: "baseline", Default: "baseline"}, nil
-	}
-	r := checkAgentRoleCeiling(context.Background(), "lever", "baseline", rolesYes, read)
-	if !r.ok || !strings.Contains(r.detail, "baseline") {
-		t.Fatalf("got %+v", r)
-	}
-}
-
-func TestCheckAgentRoleCeilingFailsWhenUnsetOrWider(t *testing.T) {
-	for _, c := range []hubapi.RoleCeiling{{}, {Max: "full", Default: "baseline"}, {Max: "baseline", Default: ""}} {
-		read := func(context.Context, string) (hubapi.RoleCeiling, error) { return c, nil }
-		r := checkAgentRoleCeiling(context.Background(), "lever", "baseline", rolesYes, read)
-		if r.ok {
-			t.Fatalf("ceiling %+v must fail", c)
-		}
-		if !strings.Contains(r.fix, "lever apply") {
-			t.Errorf("fix should be a re-apply, got %q", r.fix)
-		}
-	}
-}
-
-func TestCheckAgentRoleCeilingHubDownIsNotChecked(t *testing.T) {
-	read := func(context.Context, string) (hubapi.RoleCeiling, error) {
-		return hubapi.RoleCeiling{}, errors.New("dial: refused")
-	}
-	r := checkAgentRoleCeiling(context.Background(), "lever", "baseline", rolesYes, read)
-	if !r.ok || !strings.Contains(r.detail, "not checked") {
-		t.Fatalf("got %+v", r)
-	}
-	answered := func(context.Context, string) (hubapi.RoleCeiling, error) {
-		return hubapi.RoleCeiling{}, &hubapi.APIError{Status: 403, Msg: "forbidden"}
-	}
-	if r := checkAgentRoleCeiling(context.Background(), "lever", "baseline", rolesYes, answered); r.ok {
-		t.Fatalf("a hub that answered 403 is a finding; got %+v", r)
-	}
-}
-
-// A record scion's migration promoted to full is the same hazard as an
-// unrolled one and must not be listed among the healthy records.
-func TestCheckAgentRolesFlagsGrandfatheredRecords(t *testing.T) {
-	list := func(context.Context, string) ([]hubapi.Agent, error) {
-		return []hubapi.Agent{{Slug: "legacy", Role: "full", RoleGrandfathered: true}, {Slug: "scratch", Role: "baseline"}}, nil
-	}
-	r := checkAgentRoles(context.Background(), "lever", rolesYes, list)
-	if r.ok {
-		t.Fatalf("a grandfathered record must fail; got %+v", r)
-	}
-	if !strings.Contains(r.detail, "legacy") || !strings.Contains(r.detail, "grandfather") {
-		t.Errorf("detail should name the record and the migration, got %q", r.detail)
-	}
-}
-
-// A scion without --role has no ceiling setting: not a finding, and the hub is
-// not asked. A probe that cannot answer is "not checked".
-func TestCheckAgentRoleCeilingSkipsAPreRolesScion(t *testing.T) {
-	asked := false
-	read := func(context.Context, string) (hubapi.RoleCeiling, error) {
-		asked = true
-		return hubapi.RoleCeiling{}, nil
-	}
-	r := checkAgentRoleCeiling(context.Background(), "lever", "baseline", rolesNo, read)
-	if !r.ok || asked || !strings.Contains(r.detail, "predates") {
-		t.Fatalf("got %+v asked=%v", r, asked)
-	}
-	probeErr := func(context.Context) (bool, error) { return false, errors.New("exec: scion: not found") }
-	r = checkAgentRoleCeiling(context.Background(), "lever", "baseline", probeErr, read)
-	if !r.ok || asked || !strings.Contains(r.detail, "not checked") {
-		t.Fatalf("got %+v asked=%v", r, asked)
 	}
 }
 

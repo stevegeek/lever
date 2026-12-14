@@ -114,7 +114,7 @@ func loadRemoteApp(args []string) (string, *config.App, error) {
 }
 
 // buildRemoteHandler builds the proxy from lever.yaml and the broker's
-// operator socket. Nothing in it reaches the hub.
+// operator socket.
 func buildRemoteHandler(app *config.App, st state.State, configPath string, auditFn func(remoteproxy.AuditLine), warn io.Writer) (handler http.Handler, push *remoteproxy.Push, err error) {
 	push, err = remotePush(app, st, auditFn, warn)
 	if err != nil {
@@ -291,7 +291,7 @@ func remoteWorkers(app *config.App) []string {
 }
 
 // remoteSpawned reads the broker's registry of spawned agents over the 0600
-// operator socket, with no hub read (the proxy reads the hub itself). Nil
+// operator socket. Nil
 // when no template is configured, or when the state directory is inside the
 // tree: the broker then binds no operator socket and keeps no registry.
 func remoteSpawned(app *config.App, st state.State) func(ctx context.Context) ([]remoteproxy.SpawnedAgent, error) {

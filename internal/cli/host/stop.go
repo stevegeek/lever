@@ -17,22 +17,21 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/podmanrt"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 	"github.com/stevegeek/lever/internal/treebackup"
 )
 
-// errNoHub labels a keep-vm snapshot whose guest could not be synced.
-var errNoHub = errors.New("the jail did not answer")
+// errNoAnswer labels a keep-vm snapshot whose guest could not be synced.
+var errNoAnswer = errors.New("the jail did not answer")
 
 // newStopCmd powers the jail machine off but keeps its disk, so `lever up`
 // can resume without a re-apply. Unlike `destroy`, it keeps the machine and
 // staged runtime state.
 //
-// With --keep-vm the agents are suspended and the hub and host daemons stopped,
-// but the VM stays running (and keeps its memory): the next `lever up` starts
-// only the hub and the manager.
+// With --keep-vm the agents are suspended and the host daemons stopped, but
+// the VM stays running (and keeps its memory): the next `lever up` starts
+// only the broker and the manager.
 func newStopCmd(factory BackendFactory) *cobra.Command {
 	var machine, backendFlag *string
 	var keepVM, noTreeBackup bool
@@ -90,8 +89,8 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 			// is still stoppable. A suspend error only warns (the VM powers off
 			// regardless).
 			//
-			// hub is set once the jail answers: --keep-vm then has a hub to stop.
-			var hub hubStopper
+			// answered is set once the jail answers.
+			answered := false
 			// suspended stays true only while every suspend took: --keep-vm must not claim
 			// otherwise, since those containers go on running in the VM.
 			suspended := true
@@ -100,9 +99,7 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 			// (as destroy, which locks only its own machine).
 			if appName != "" && (*machine == "" || *machine == machineName(appName)) {
 				if err := b.ResolveRunUser(cmd.Context()); err == nil {
-					// The hub, for --keep-vm's hub stop. HubTokenSource authenticates
-					// with the controller PAT.
-					hub = brokerctl.HostScionClient(b.JailRunner(), st, "")
+					answered = true
 					if !suspendAgents(cmd, b, ia.app, st) {
 						suspended = false
 					}
@@ -112,10 +109,10 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 			// A tree snapshot only for this instance, never for a --machine target.
 			snapshotTree := ia.app != nil && *machine == "" && !noTreeBackup
 			if keepVM {
-				err := stopKeepVM(cmd, hub, m, suspended)
+				err := stopKeepVM(cmd, answered, m, suspended)
 				if snapshotTree {
-					var syncErr error = errNoHub
-					if hub != nil {
+					var syncErr error = errNoAnswer
+					if answered {
 						syncErr = guestSync(cmd.Context(), b)
 					}
 					treeSnapshotAt(cmd, ia.app, st, treebackup.TriggerKeepVM, quiescentKeepVM(suspended, syncErr))
@@ -135,37 +132,22 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 	machine, backendFlag = addJailTargetFlags(cmd)
 	cmd.Flags().BoolVar(&noTreeBackup, "no-tree-backup", false, "do not take the tree snapshot this stop would take (tree_backup.at_stop)")
 	addLockWaitFlag(cmd, &lockWait, 0)
-	cmd.Flags().BoolVar(&keepVM, "keep-vm", false, "suspend the agents and stop the hub and the broker, but leave the VM running (it keeps its memory on the host); the next `lever up` skips the VM boot")
+	cmd.Flags().BoolVar(&keepVM, "keep-vm", false, "suspend the agents and stop the broker, but leave the VM running (it keeps its memory on the host); the next `lever up` skips the VM boot")
 	return cmd
 }
 
-// hubStopTimeout bounds --keep-vm's hub stop and the wait for the daemon to
-// exit. A var so a test can shrink it.
-var hubStopTimeout = 30 * time.Second
-
-type hubStopper interface {
-	ServerStop(ctx context.Context) error
-}
-
-// stopKeepVM stops the jail's hub and leaves the VM running. hub is nil when
-// the jail did not answer: nothing was suspended, and a VM that is up after
-// all still runs its agents, so that is an error naming plain `lever stop`. A
-// failed hub stop only warns (the next `lever up` starts or reuses it). A
-// suspend that did not take is an error: that container keeps running.
-func stopKeepVM(cmd *cobra.Command, hub hubStopper, machine string, suspended bool) error {
-	if hub == nil {
+// stopKeepVM leaves the VM running. answered is false when the jail did not
+// answer: nothing was suspended, and a VM that is up after all still runs
+// its agents, so that is an error naming plain `lever stop`. A suspend that
+// did not take is an error: that container keeps running.
+func stopKeepVM(cmd *cobra.Command, answered bool, machine string, suspended bool) error {
+	if !answered {
 		return fmt.Errorf("stop --keep-vm: machine %q did not answer, so no agent was suspended; if it is running, `lever stop` powers it off (and `lever up` starts it again)", machine)
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), hubStopTimeout)
-	err := hub.ServerStop(ctx)
-	cancel()
-	if err != nil {
-		cmd.PrintErrf("lever: warning: stopping the jail's hub failed (the next `lever up` reuses it): %s\n", termsafe.Sanitize(scion.ErrSummary(err)))
-	}
 	if !suspended {
-		return fmt.Errorf("stop --keep-vm: machine %q left running with the hub and broker stopped, but not every agent was suspended (warnings above); its container goes on running in the VM. `lever stop` powers the VM off", machine)
+		return fmt.Errorf("stop --keep-vm: machine %q left running with the broker stopped, but not every agent was suspended (warnings above); its container goes on running in the VM. `lever stop` powers the VM off", machine)
 	}
-	cmd.Printf("machine %q left running — agents suspended, hub and broker stopped; the VM keeps its memory on the host. Run `lever up` to resume, or `lever stop` to power it off.\n", machine)
+	cmd.Printf("machine %q left running — agents suspended, broker stopped; the VM keeps its memory on the host. Run `lever up` to resume, or `lever stop` to power it off.\n", machine)
 	return nil
 }
 

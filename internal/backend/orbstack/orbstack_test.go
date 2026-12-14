@@ -2,7 +2,6 @@ package orbstack
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,8 +13,6 @@ import (
 	"github.com/stevegeek/lever/internal/backend/backendtest"
 	"github.com/stevegeek/lever/internal/backend/common"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
-	"github.com/stevegeek/lever/internal/provision/webassets"
 )
 
 // TestProfileIsSingleSourced guards against re-hardcoding the profile: OrbStack's
@@ -360,74 +357,6 @@ func TestEnsureUpInstallsPodman(t *testing.T) {
 	}
 }
 
-func TestEnsureScionBuildsAndInstalls(t *testing.T) {
-	f := proc.NewFakeRunner()
-	scriptedMachine(f)
-	f.Script("go build", proc.Result{})
-	f.Script("bash -c", proc.Result{})
-	// The install reads a digest marker first and records one after.
-	f.Script(orbGuest.User+" sh -c", proc.Result{Code: 1})
-	f.Script(orbGuest.Root+" sh -c", proc.Result{})
-	src := t.TempDir() // must exist for the stat check
-	backendtest.StageFakeBuildOutput(t, machine)
-	b := New(f, machine, common.Options{})
-
-	if err := b.EnsureUp(context.Background(), backend.Config{
-		MachineName: machine, ProjectTree: testTree, ScionSource: src,
-	}); err != nil {
-		t.Fatalf("EnsureUp: %v", err)
-	}
-
-	backendtest.AssertScionBuild(t, f, src, machine)
-	sawInstall := f.Called(func(c proc.Call) bool {
-		if !c.HasPrefix("orb", "-u", "root", "-m", machine, "bash", "-c") {
-			return false
-		}
-		script := c.Args[len(c.Args)-1]
-		return strings.Contains(script, "scion.tmp") &&
-			strings.Contains(script, "mv") &&
-			strings.Contains(script, "/usr/local/bin/scion") &&
-			c.Stdin == "fake-scion-"+machine
-	})
-	if !sawInstall {
-		t.Fatalf("expected atomic scion install into jail via the root prefix; calls=%+v", f.Calls)
-	}
-}
-
-func TestEnsureScionSkippedWhenEmpty(t *testing.T) {
-	f := proc.NewFakeRunner()
-	scriptedMachine(f)
-	b := New(f, machine, common.Options{})
-
-	if err := b.EnsureUp(context.Background(), backend.Config{
-		MachineName: machine, ProjectTree: testTree, ScionSource: "",
-	}); err != nil {
-		t.Fatalf("EnsureUp: %v", err)
-	}
-	backendtest.AssertNoSubcommand(t, f, "go", "build")
-	if i := f.CallIndex(func(c proc.Call) bool {
-		return c.Name == "bash" && len(c.Args) >= 2 && strings.Contains(c.Args[1], "/usr/local/bin/scion")
-	}); i >= 0 {
-		t.Fatalf("scion install must NOT be called when ScionSource empty: %+v", f.Calls[i])
-	}
-}
-
-func TestEnsureScionSourceMissing(t *testing.T) {
-	f := proc.NewFakeRunner()
-	scriptedMachine(f)
-	missing := filepath.Join(t.TempDir(), "does-not-exist")
-	b := New(f, machine, common.Options{})
-
-	err := b.EnsureUp(context.Background(), backend.Config{
-		MachineName: machine, ProjectTree: testTree, ScionSource: missing,
-	})
-	var srcErr *scionbin.SourceError
-	if !errors.As(err, &srcErr) || srcErr.Path != missing {
-		t.Fatalf("error should be a scion source error for %q; got: %v", missing, err)
-	}
-	backendtest.AssertNoSubcommand(t, f, "go", "build")
-}
-
 func TestEnsureUpRequiresProjectTree(t *testing.T) {
 	f := proc.NewFakeRunner()
 	// No `orb version` needed: ProjectTree guard fires before the preflight.
@@ -467,7 +396,7 @@ func TestJailTransportMethods(t *testing.T) {
 	if o.JailRunner() == nil {
 		t.Fatal("JailRunner() = nil")
 	}
-	attach := o.AttachArgv([]string{"scion", "attach"})
+	attach := o.AttachArgv([]string{"tmux", "attach"})
 	if attach[0] != "orb" || attach[len(attach)-1] != "attach" {
 		t.Fatalf("AttachArgv = %v", attach)
 	}
@@ -526,11 +455,11 @@ func TestJailRunnerArgv(t *testing.T) {
 
 func TestAttachArgvFullPrefix(t *testing.T) {
 	o := resolvedOrb(t, proc.NewFakeRunner(), "lever-x")
-	attach := o.AttachArgv([]string{"scion", "attach"})
+	attach := o.AttachArgv([]string{"tmux", "attach"})
 	if wantPrefix := []string{"orb", "-m", "lever-x", "-u", "devuser", "env"}; !reflect.DeepEqual(attach[:6], wantPrefix) {
 		t.Fatalf("attach prefix mis-wired: %v", attach[:6])
 	}
-	if last2 := attach[len(attach)-2:]; !reflect.DeepEqual(last2, []string{"scion", "attach"}) {
+	if last2 := attach[len(attach)-2:]; !reflect.DeepEqual(last2, []string{"tmux", "attach"}) {
 		t.Fatalf("inner command not trailing: %v", last2)
 	}
 }
@@ -551,76 +480,6 @@ func TestRunUserUIDAfterEnsureUp(t *testing.T) {
 	if got := b.RunUID(); got != "501" {
 		t.Errorf("RunUID: want %q got %q", "501", got)
 	}
-}
-
-// Binary mode must reach the guest THROUGH EnsureUp: other binary-mode tests
-// call EnsureScion directly and cannot see a guard in EnsureUp that skips it.
-func TestEnsureUpInstallsScionInBinaryMode(t *testing.T) {
-	bin := backendtest.WriteELF64(t, t.TempDir(), backendtest.EMAArch64, backendtest.ETExec)
-
-	f := proc.NewFakeRunner()
-	scriptedMachine(f)
-	orbGuest.ScriptArch(f, "aarch64")
-	f.Script(orbGuest.User+" /usr/bin/sha256sum", proc.Result{Code: 1}) // not installed yet
-	b := New(f, machine, common.Options{})
-
-	if err := b.EnsureUp(context.Background(), backend.Config{
-		MachineName: machine, ProjectTree: testTree, ScionBinary: bin,
-	}); err != nil {
-		t.Fatalf("EnsureUp: %v", err)
-	}
-
-	if i := f.CallIndex(func(c proc.Call) bool { return c.Name == "go" }); i >= 0 {
-		t.Fatalf("binary mode must never invoke go through EnsureUp; got %+v", f.Calls[i])
-	}
-	installed := f.Called(func(c proc.Call) bool {
-		return len(c.Args) > 1 && c.Args[len(c.Args)-2] == "-c" && strings.Contains(c.Args[len(c.Args)-1], "cat > ")
-	})
-	if !installed {
-		t.Fatal("EnsureUp with only ScionBinary set installed nothing")
-	}
-}
-
-// EnsureUp must thread Config.ScionWebUI into the guest's ScionSpec; pinned
-// per backend so one that stops calling Provision correctly is caught.
-func TestEnsureUpBuildsWebAssetsWhenAsked(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-
-	f := proc.NewFakeRunner()
-	scriptedMachine(f)
-	orbGuest.ScriptScionInstall(t, f)
-	b := New(f, machine, common.Options{})
-
-	err := b.EnsureUp(context.Background(), backend.Config{
-		MachineName: machine, ProjectTree: testTree,
-		ScionSource: backendtest.FakeScionCheckout(t), ScionWebUI: true,
-	})
-	// node is deliberately not scripted: the web build stops at its toolchain
-	// probe, which is only reachable if ScionWebUI was threaded through.
-	if !errors.Is(err, webassets.ErrNodeToolchain) {
-		t.Fatalf("want the web-asset build attempted; got %v", err)
-	}
-}
-
-func TestEnsureUpSkipsWebAssetsByDefault(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-
-	f := proc.NewFakeRunner()
-	scriptedMachine(f)
-	orbGuest.ScriptScionInstall(t, f)
-	b := New(f, machine, common.Options{})
-
-	if err := b.EnsureUp(context.Background(), backend.Config{
-		MachineName: machine, ProjectTree: testTree,
-		ScionSource: backendtest.FakeScionCheckout(t),
-	}); err != nil {
-		t.Fatalf("EnsureUp: %v", err)
-	}
-	backendtest.AssertNoNodeTooling(t, f)
 }
 
 func TestMachineStopped(t *testing.T) {

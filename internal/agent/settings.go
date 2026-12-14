@@ -11,8 +11,7 @@ import (
 
 // WriteSettingsEnv merges env into the env block of the claude settings.json
 // at path, preserving existing settings and env keys. Claude Code reads that
-// block at startup; scion's harness env-overlay path is inert for this
-// harness. An empty path is a no-op. Written 0600, parent directory 0700.
+// block at startup. An empty path is a no-op. Written 0600, parent directory 0700.
 //
 // Both the directory and the file are agent-writable and boot may run as
 // root, so the work is confined to the grandparent (which must exist) and a

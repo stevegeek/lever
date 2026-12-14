@@ -306,8 +306,8 @@ func (b *Broker) idleSuspend(ctx context.Context, name string) {
 		err := b.runtime.Suspend(sctx, name, b.instanceProject)
 		cancel()
 		if err != nil {
-			// scion's text can echo the container env: it stays in the
-			// audit log, which is the operator's.
+			// The runtime's text can echo the container env: it stays in
+			// the audit log, which is the operator's.
 			b.audit("agent", "broker", "error", "idle suspend "+name+": "+err.Error())
 			return
 		}

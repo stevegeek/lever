@@ -31,26 +31,16 @@ func flagShaped(task string) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
-// MaxInstructionsBytes caps StartOpts.Instructions. The text travels inside
-// scion's hub create request, and the hub-to-runtime-broker channel caps one
-// message at 1 MiB (pkg/wsprotocol DefaultMaxMessageSize); exceeding it would
-// surface as an opaque transport error.
+// MaxInstructionsBytes caps StartOpts.Instructions: the text is staged in the
+// agent's start directory and projected into its CLAUDE.md at every start,
+// and a bound keeps a config mistake from becoming a huge file there.
 const MaxInstructionsBytes = 512 * 1024
 
-// instructionsURIPrefix: scion resolves agent_instructions through
-// api.ResolveContent, which reads a value with this prefix as a file
-// reference in the jail instead of as text.
-const instructionsURIPrefix = "file://"
-
 // CheckInstructions returns a named error when text cannot be sent as an
-// agent's standing instructions: over MaxInstructionsBytes, or beginning with
-// file://, which scion would silently reinterpret as a path. Empty passes.
+// agent's standing instructions: over MaxInstructionsBytes. Empty passes.
 func CheckInstructions(text string) error {
 	if n := len(text); n > MaxInstructionsBytes {
-		return fmt.Errorf("agent instructions are %d bytes, over lever's %d-byte cap (they travel inside a scion hub request capped at 1 MiB)", n, MaxInstructionsBytes)
-	}
-	if strings.HasPrefix(text, instructionsURIPrefix) {
-		return fmt.Errorf("agent instructions must not begin with %q: scion reads such a value as a file reference, not as text", instructionsURIPrefix)
+		return fmt.Errorf("agent instructions are %d bytes, over lever's %d-byte cap", n, MaxInstructionsBytes)
 	}
 	return nil
 }

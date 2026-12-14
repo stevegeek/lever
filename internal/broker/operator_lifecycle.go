@@ -287,10 +287,6 @@ func (b *Broker) restartWorker(w http.ResponseWriter, ctx context.Context, spec 
 	if !b.recordImageOK(ctx, w, spec, actor, "restart") {
 		return
 	}
-	if err := b.checkScionConfig(ctx); err != nil {
-		b.refuseScionConfig(w, spec, actor, "restart", err)
-		return
-	}
 	release, ok := b.admitOrRefuse(ctx, w, actor, "restart", spec.Name)
 	if !ok {
 		return

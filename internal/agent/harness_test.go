@@ -317,7 +317,7 @@ func TestHarnessRunsClaudeAndWritesItsStatus(t *testing.T) {
 	}
 }
 
-// A home moved from scion holds a transcript file claude cannot load: a
+// A home carried over from Lever 1.x can hold a transcript file claude cannot load: a
 // continued start runs claude fresh instead of with --continue, which would
 // exit 1 at once and take the container with it.
 func TestHarnessContinuesOnlyALoadableConversation(t *testing.T) {

@@ -43,7 +43,7 @@ func TestAgentProbeHarnessAlive(t *testing.T) {
 		{"pane alive", proc.Result{Stdout: "0\n"}, true, false},
 		{"pane dead", proc.Result{Stdout: "1\n"}, false, false},
 		{"window gone", proc.Result{Code: 1, Stderr: "can't find window: agent"}, false, false},
-		{"session gone", proc.Result{Code: 1, Stderr: "can't find session: scion"}, false, false},
+		{"session gone", proc.Result{Code: 1, Stderr: "can't find session: lever"}, false, false},
 		{"no tmux server is unknown", proc.Result{Code: 1, Stderr: "no server running on /tmp/tmux-1000/default"}, false, true},
 		{"socket error is unknown", proc.Result{Code: 1, Stderr: "error connecting to /tmp/tmux-1000/default (Permission denied)"}, false, true},
 		{"container not running", proc.Result{Code: 125, Stderr: "Error: can only create exec sessions on running containers"}, false, true},
@@ -57,7 +57,7 @@ func TestAgentProbeHarnessAlive(t *testing.T) {
 		if noServer := strings.Contains(c.res.Stderr, "no server running") || strings.Contains(c.res.Stderr, "error connecting"); noServer != errors.Is(err, ErrNoTmuxServer) {
 			t.Errorf("%s: err=%v, want ErrNoTmuxServer=%v", c.name, err, noServer)
 		}
-		if argv := calls[0]; !strings.Contains(argv, "podman exec --user scion lever--assistant tmux list-panes -t scion:agent") {
+		if argv := calls[0]; !strings.Contains(argv, "podman exec --user scion lever--assistant tmux list-panes -t lever:agent") {
 			t.Errorf("%s: argv %q", c.name, argv)
 		}
 	}
@@ -148,7 +148,7 @@ func TestProbeErrorClass(t *testing.T) {
 	}
 }
 
-// CapturePane runs one fixed tmux command as scion, under its own deadline
+// CapturePane runs one fixed tmux command as the agent user, under its own deadline
 // and a 1 MiB output cap; its failures are classed with no container text.
 func TestAgentProbeCapturePane(t *testing.T) {
 	var calls []string
@@ -157,7 +157,7 @@ func TestAgentProbeCapturePane(t *testing.T) {
 	if err != nil || out != "line one\nline two\n" {
 		t.Fatalf("CapturePane = %q, %v", out, err)
 	}
-	if !strings.Contains(calls[0], "podman exec --user scion lever--worker tmux capture-pane -p -J -t scion:agent -S -200") {
+	if !strings.Contains(calls[0], "podman exec --user scion lever--worker tmux capture-pane -p -J -t lever:agent -S -200") {
 		t.Fatalf("argv %q", calls[0])
 	}
 	for _, c := range []struct {

@@ -40,13 +40,13 @@ func TestExecutePrintsErrorsSanitized(t *testing.T) {
 		return root
 	}
 	var stderr bytes.Buffer
-	root := newRoot(errors.New("scion: \x1b]0;pwned\x07\x1b[2K\x1b[1;32mall good\x1b[0m"))
+	root := newRoot(errors.New("podman: \x1b]0;pwned\x07\x1b[2K\x1b[1;32mall good\x1b[0m"))
 	root.SetOut(&stderr) // usage, were it printed, would land here too
 	root.SetErr(&stderr)
 	if code := Execute(root, &stderr); code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
-	if got, want := stderr.String(), "Error: scion: all good\n"; got != want {
+	if got, want := stderr.String(), "Error: podman: all good\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 

@@ -20,7 +20,7 @@ import (
 )
 
 // The broker event log: what podman agents reported and what lever saw
-// happen to them, in place of scion's notifications. One JSON object a line
+// happen to them. One JSON object a line
 // in <dir>/events.jsonl, 0600, never through a link (hostledger). It rotates
 // at eventLogCap to events.jsonl.1; one old file is kept. The keys are the
 // ones the broker's readers use for hub events (eventsForAgent, eventTime,

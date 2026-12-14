@@ -47,58 +47,6 @@ func TestRemoveRuntimeRecords(t *testing.T) {
 	}
 }
 
-// TestRemoveControllerPAT: destroy clears the controller PAT: it is signed
-// against the hub database that died with the machine, and reusing it fails
-// the new hub's readiness auth.
-func TestRemoveControllerPAT(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pat := st.ControllerPAT()
-	if err := os.WriteFile(pat, []byte("stale-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := removeIfPresent(st.ControllerPAT()); err != nil {
-		t.Fatalf("removeIfPresent: %v", err)
-	}
-	if _, err := os.Stat(pat); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("controller.pat should be removed, stat err = %v", err)
-	}
-}
-
-func TestRemoveControllerPATMissingIsNoop(t *testing.T) {
-	if err := removeIfPresent(state.ForConfig(t.TempDir()).ControllerPAT()); err != nil {
-		t.Fatalf("missing PAT must be a no-op, got %v", err)
-	}
-}
-
-// TestRemoveRemotePAT: destroy clears the remote PAT too, minted against the
-// same dead hub database; left behind, ensureControllerPAT would skip its
-// re-mint after a fresh `up`.
-func TestRemoveRemotePAT(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	pat := st.RemotePAT()
-	if err := os.WriteFile(pat, []byte("stale-remote-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := removeIfPresent(st.RemotePAT()); err != nil {
-		t.Fatalf("removeIfPresent: %v", err)
-	}
-	if _, err := os.Stat(pat); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("remote.pat should be removed, stat err = %v", err)
-	}
-}
-
-func TestRemoveRemotePATMissingIsNoop(t *testing.T) {
-	if err := removeIfPresent(state.ForConfig(t.TempDir()).RemotePAT()); err != nil {
-		t.Fatalf("missing remote PAT must be a no-op, got %v", err)
-	}
-}
-
 // TestDestroyAlsoStopsRemoteProxy: destroy must stop the remote proxy as stop
 // does. A surviving proxy keeps its listeners and the tailscale front pointed
 // at a machine that is gone, and with its stamp left the next `lever up`
@@ -162,56 +110,6 @@ func wantTeardownVia(t *testing.T, verb string) {
 	}
 	if !sb.down {
 		t.Fatalf("`lever %s` must call Backend.Teardown", verb)
-	}
-}
-
-// The records go with the tokens: a stale record would describe the wrong
-// token. The remote web role record goes too, or the fresh hub would never
-// get the role, and so does the experiments pin record, or the fresh hub
-// would read as pinned.
-func TestRemovePATsClearsTokensAndRecords(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	seedPAT(t, st, "controller", "c")
-	seedPAT(t, st, "remote", "r")
-	if err := st.SaveRemoteRoleRecord(state.RemoteRoleRecord{RoleID: "role"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SaveHubExperimentsRecord(state.HubExperimentsRecord{Off: []string{"hub.conduit"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := removePATs(st); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{st.ControllerPAT(), st.ControllerPATRecord(), st.RemotePAT(), st.RemotePATRecord(), st.RemoteRole(), st.HubExperiments()} {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s should be removed, stat err = %v", p, err)
-		}
-	}
-	if err := removePATs(st); err != nil {
-		t.Fatalf("a second removal must be a no-op, got %v", err)
-	}
-}
-
-// One failed removal must not shield the others: a remote.pat left behind is
-// reused and rejected by the fresh hub. Every path is attempted.
-func TestRemovePATsAttemptsEveryFileOnFailure(t *testing.T) {
-	st := state.ForConfig(t.TempDir())
-	seedPAT(t, st, "controller", "c")
-	seedPAT(t, st, "remote", "r")
-	if err := os.Remove(st.ControllerPAT()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(st.ControllerPAT(), "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	err := removePATs(st)
-	if err == nil || !strings.Contains(err.Error(), "controller.pat") {
-		t.Fatalf("want an error naming controller.pat, got %v", err)
-	}
-	for _, p := range []string{st.ControllerPATRecord(), st.RemotePAT(), st.RemotePATRecord()} {
-		if _, serr := os.Stat(p); !errors.Is(serr, os.ErrNotExist) {
-			t.Errorf("%s should still be removed, stat err = %v", p, serr)
-		}
 	}
 }
 

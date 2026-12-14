@@ -413,7 +413,7 @@ func (g *gate) serveUpload(w http.ResponseWriter, r *http.Request, line *AuditLi
 		recs, err := g.records(r.Context())
 		rec, found := recs[agent]
 		if state, _ := agentState(rec, found, err != nil); state == "unknown" {
-			line.Error = "the agent's hub state cannot be read"
+			line.Error = "the agent's record cannot be read"
 			w.Header().Set("Retry-After", "30")
 			g.refuseFile(w, r, line, http.StatusServiceUnavailable, "try-again")
 			return

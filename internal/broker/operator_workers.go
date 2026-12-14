@@ -19,8 +19,7 @@ import (
 // are the same for both callers.
 
 // WorkerActivitySource marks WorkerListEntry.Activity as the worker's own
-// word: scion's harness hooks inside the worker's container report it. Phase
-// and Container are hub text the worker can set too.
+// word: the worker reports it from inside its container (/agent/status).
 const WorkerActivitySource = "worker-reported"
 
 // PhaseNone is WorkerListEntry.Phase for a declared worker the hub has no
@@ -220,10 +219,9 @@ func (b *Broker) handleOperatorWorkerStop(w http.ResponseWriter, r *http.Request
 }
 
 // operatorWorkerHalt is the manager's stop or suspend verb (workerVerb) for
-// the operator, under the worker's lock: scion is always asked, since the
-// phase is hub text a worker can set and a worker that claims to be stopped
-// must not escape a stop. A worker with no record is refused, since scion
-// has nothing to act on. Neither verb checks revocation: both take authority
+// the operator, under the worker's lock: the runtime is always asked, so a
+// worker that looks stopped cannot escape a stop. A worker with no record
+// is refused, since the runtime has nothing to act on. Neither verb checks revocation: both take authority
 // away.
 func (b *Broker) operatorWorkerHalt(w http.ResponseWriter, r *http.Request, verb string, do func(context.Context, string) error) {
 	var req wire.WorkerRequest
@@ -257,7 +255,7 @@ func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec Wor
 	i := slices.IndexFunc(agents, func(a agentrt.Agent) bool { return a.Slug == spec.Name })
 	if i < 0 {
 		b.audit("worker", actor, "deny", verb+" "+spec.Name+": no record")
-		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); there is nothing to "+verb, http.StatusNotFound)
+		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); there is nothing to "+verb, http.StatusNotFound)
 		return
 	}
 	if phase := agentrt.PhaseLabel(agents[i].Phase); halted != nil && halted(phase) {
@@ -266,8 +264,8 @@ func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec Wor
 		return
 	}
 	if err := do(ctx, spec.Name); err != nil {
-		// The detail stays in the audit log: scion's text can echo the
-		// container env.
+		// The detail stays in the audit log: the runtime's text can echo
+		// the container env.
 		b.audit("worker", actor, "error", verb+" "+spec.Name+": "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error: worker "+spec.Name+" did not "+verb+"; see the broker log", http.StatusBadGateway)
 		return

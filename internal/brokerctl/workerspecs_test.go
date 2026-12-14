@@ -33,7 +33,7 @@ func TestWorkerSpecs(t *testing.T) {
 	if w.Name != "worker" || w.WorkspaceSubdir != "workers/worker" ||
 		w.HostWorkspace != filepath.Join("/host/tree", "workers/worker") ||
 		w.TicketDir != "/run/user/501/lever/tickets/worker" ||
-		w.Image != "lever.local/mgr:img" /* inherits manager, under the name scion never rewrites */ || w.Model != "mgr-model" /* ditto */ || !w.APIKey {
+		w.Image != "lever.local/mgr:img" /* inherits manager */ || w.Model != "mgr-model" /* ditto */ || !w.APIKey {
 		t.Fatalf("bad worker spec: %+v", w)
 	}
 	if w.SkipRmConfirm || !specs[1].SkipRmConfirm {
@@ -60,7 +60,7 @@ func TestWorkerSpecs(t *testing.T) {
 	if w.InstructionsPath != "" {
 		t.Fatalf("worker without instructions_file must get none, got %q", w.InstructionsPath)
 	}
-	// resources: the worker's own, in scion's notation; never the manager's.
+	// resources: the worker's own, in the runtime's notation; never the manager's.
 	if want := (agentrt.Resources{Memory: "1536Mi", CPU: "500m"}); specs[1].Resources != want {
 		t.Fatalf("helper Resources = %+v, want %+v", specs[1].Resources, want)
 	}

@@ -125,11 +125,10 @@ func TestRemoteIdentityMirrorsConfigRemote(t *testing.T) {
 			t.Errorf("state.RemoteIdentity.%s is %s, config.Remote.%s is %s", f.Name, g.Type, f.Name, f.Type)
 		}
 	}
-	// Name, Backend, Workers, Tree, Spawned (templates configured), and the
-	// hub identity (HubUsers, HubKey).
-	const appExtras = 5 + 2
+	// Name, Backend, Workers, Tree and Spawned (templates configured).
+	const appExtras = 5
 	if got, want := identity.NumField(), remote.NumField()-len(notProxy)+appExtras; got != want {
-		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned + HubUsers + HubKey)", got, want)
+		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned)", got, want)
 	}
 }
 
@@ -208,35 +207,5 @@ func TestRemoteConfigHashPush(t *testing.T) {
 	app.Remote.Push.TestHosts = []string{"127.0.0.1:9447"}
 	if RemoteConfigHash(app, state.State{}) == subj {
 		t.Fatal("the test hosts are captured at start: a change must restart the proxy")
-	}
-}
-
-// TestRemoteConfigHashTracksTheHubIdentity: the proxy signs in with the key
-// and checks each login's recorded hub user id, both read once at startup, so
-// a change to either must restart it.
-func TestRemoteConfigHashTracksTheHubIdentity(t *testing.T) {
-	app := &config.App{Name: "x", Backend: "lima"}
-	app.Remote.Enabled = true
-	st := state.State{Dir: t.TempDir()}
-	h0 := RemoteConfigHash(app, st)
-	rec := state.HubIdentity{Version: state.HubIdentityVersion, Mode: state.HubModeFresh,
-		KeyFingerprint: "sha256:aa", Users: map[string]string{"a@example.com": "u1"}}
-	if err := st.SaveHubIdentity(rec); err != nil {
-		t.Fatal(err)
-	}
-	h1 := RemoteConfigHash(app, st)
-	if h1 == h0 {
-		t.Fatal("a new hub identity record did not change the proxy hash")
-	}
-	rec.Users["a@example.com"] = "u2"
-	_ = st.SaveHubIdentity(rec)
-	if RemoteConfigHash(app, st) == h1 {
-		t.Fatal("a login's new hub user id did not change the proxy hash")
-	}
-	h2 := RemoteConfigHash(app, st)
-	rec.KeyFingerprint = "sha256:bb"
-	_ = st.SaveHubIdentity(rec)
-	if RemoteConfigHash(app, st) == h2 {
-		t.Fatal("a new key did not change the proxy hash")
 	}
 }

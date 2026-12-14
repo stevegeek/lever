@@ -72,10 +72,10 @@ func ValidateAfterCompactNote(note string) error {
 // ManagedSettingsPath is Claude Code's managed-settings file on Linux: the
 // highest-precedence scope, merged over ~/.claude/settings.json (its env keys
 // win, its hooks run beside the user's). It ranks above the agent's own
-// settings files, which scion's harness also writes into.
+// settings files.
 //
 // It is not a boundary: under rootless podman boot runs as the agent user in
-// scion's pre-start hook and owns /etc/claude-code, so the agent can change
+// lever-agent init and owns /etc/claude-code, so the agent can change
 // the file during a session; boot rewrites it at the next start.
 const ManagedSettingsPath = "/etc/claude-code/managed-settings.json"
 

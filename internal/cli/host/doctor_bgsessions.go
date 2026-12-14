@@ -34,7 +34,7 @@ func checkBackgroundSessions(ctx context.Context, project string, agents []strin
 		if rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
 			continue
 		}
-		got, err := read(ctx, jail.ContainerName(hubProjectKey(project), name))
+		got, err := read(ctx, jail.ContainerName(projectKey(project), name))
 		if err != nil {
 			unread = append(unread, name+" ("+jail.ProbeErrorClass(err)+")")
 			continue

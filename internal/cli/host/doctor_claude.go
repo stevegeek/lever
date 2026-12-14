@@ -12,7 +12,7 @@ import (
 
 type claudeSettingsReader func(ctx context.Context, ref string) (jail.ClaudeDelivered, error)
 
-// claudeAgent is an agent's scion slug and its configured Claude config (nil =
+// claudeAgent is an agent's name and its configured Claude config (nil =
 // none).
 type claudeAgent struct {
 	name string
@@ -57,7 +57,7 @@ func checkClaudeSettings(ctx context.Context, project string, agents []claudeAge
 			}
 			continue
 		}
-		got, err := read(ctx, jail.ContainerName(hubProjectKey(project), a.name))
+		got, err := read(ctx, jail.ContainerName(projectKey(project), a.name))
 		if err == nil {
 			viewRead++
 			if !got.AgentViewOff {

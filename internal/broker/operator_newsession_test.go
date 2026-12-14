@@ -135,7 +135,7 @@ func TestOperatorWorkerNewSessionRefusesBeforeTheStop(t *testing.T) {
 // new session.
 func TestOperatorWorkerNewSessionNeedsAConfirmedStop(t *testing.T) {
 	for name, setup := range map[string]func(*Broker, *fakeRuntime){
-		"stop fails": func(_ *Broker, rt *fakeRuntime) { rt.stopErr = errors.New("scion: SECRET=1") },
+		"stop fails": func(_ *Broker, rt *fakeRuntime) { rt.stopErr = errors.New("podman: SECRET=1") },
 		"container still running": func(b *Broker, _ *fakeRuntime) {
 			b.containerRunning = func(context.Context, string) (bool, error) { return true, nil }
 		},

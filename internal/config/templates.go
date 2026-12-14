@@ -43,7 +43,7 @@ type Template struct {
 	MemorySizes   []string `yaml:"memory_sizes" json:",omitempty"`
 	SkipRmConfirm bool     `yaml:"even_more_dangerously_skip_permissions" json:",omitempty"`
 	// MaxInstances bounds the instances that exist (any phase), so disk and
-	// hub records stay bounded.
+	// agent records stay bounded.
 	MaxInstances int `yaml:"max_instances"`
 	// MaxRunning bounds the instances running at once.
 	MaxRunning int               `yaml:"max_running"`
@@ -55,9 +55,8 @@ type Template struct {
 	// long (0, the default, never does). Suspend keeps the conversation.
 	IdleSuspend time.Duration `yaml:"idle_suspend" json:",omitempty"`
 	// Messaging is "" (lever's messaging as for any worker) or "none": the
-	// broker refuses every message to and from an instance, and scion starts
-	// it in message mode "owner", so no agent reaches it, or is reached by
-	// it, through the hub either.
+	// broker refuses every message to and from an instance, so no agent
+	// reaches it, or is reached by it.
 	Messaging string `yaml:"messaging" json:",omitempty"`
 	// Rooms are configured rooms every instance joins, whoever spawned it.
 	// Refused with messaging: none, which means in no room.
@@ -128,26 +127,7 @@ const InstanceIDLen = 6
 // instanceIDRE is the random part: lowercase base32, no padding.
 var instanceIDRE = regexp.MustCompile(`^[a-z2-7]{6}$`)
 
-// scionRunningCap is scion's cap on agents running at once on one runtime
-// broker, the manager included: the hub's max_agents_per_broker, which lever
-// leaves at the hub's seeded default (pkg/hub/seed.go). It was 12 from scion
-// cf16e4b0 and is 100 at ScionRunningCapPin. A pin bump must re-read it.
-const scionRunningCap = 100
-
-// ScionRunningCap is scionRunningCap, for apply, which raises a hub seeded
-// with the old default (ScionOldRunningCap) to it.
-const ScionRunningCap = scionRunningCap
-
-// ScionOldRunningCap is the max_agents_per_broker default scion seeded from
-// cf16e4b0 until it moved to 100. scion seeds insert-only, so a hub first
-// started on an older pin keeps it.
-const ScionOldRunningCap = 12
-
-// ScionRunningCapPin is the scion pin scionRunningCap was read at; a test
-// fails when the release pin moves without it.
-const ScionRunningCapPin = "493f962f"
-
-// agentOverheadMemory is the guest and hub's share of the VM in the memory
+// agentOverheadMemory is the guest's own share of the VM in the memory
 // fit check.
 const agentOverheadMemory = 1 << 30
 
@@ -291,7 +271,7 @@ func (a *App) validateTemplates() error {
 		seenPrefix[p] = t.Name
 	}
 	// No fixed name may look like an instance: an instance would then share
-	// its certificate CN and scion slug.
+	// its certificate CN and container name.
 	fixed := []string{a.Name, a.ManagerCN(), managerAlias, operatorName}
 	for _, g := range a.Workers {
 		fixed = append(fixed, g.Name)
@@ -306,10 +286,7 @@ func (a *App) validateTemplates() error {
 			return fmt.Errorf("config: template name %q is already the name of an agent (or reserved); rename the template", t.Name)
 		}
 	}
-	if err := a.checkDelegationsToManagerTemplates(); err != nil {
-		return err
-	}
-	return a.validateTemplateFit()
+	return a.checkDelegationsToManagerTemplates()
 }
 
 func (a *App) validateTemplate(t Template) error {
@@ -450,26 +427,6 @@ func (a *App) checkDelegationsToManagerTemplates() error {
 	return nil
 }
 
-// validateTemplateFit refuses templates whose running instances, with the
-// manager and the workers, would exceed scion's running cap.
-func (a *App) validateTemplateFit() error {
-	if len(a.Templates) == 0 {
-		return nil
-	}
-	running := len(a.Workers)
-	for _, t := range a.Templates {
-		running += t.MaxRunning
-	}
-	if c := a.Broker.MaxRunningWorkers; c > 0 && c < running {
-		running = c
-	}
-	if running+1 > scionRunningCap {
-		return fmt.Errorf("config: the manager, the workers and every template's max_running come to %d agents running at once, past scion's cap of %d; lower max_running or set broker.max_running_workers to at most %d",
-			running+1, scionRunningCap, scionRunningCap-1)
-	}
-	return nil
-}
-
 // MaxMemorySizes bounds a template's memory_sizes.
 const MaxMemorySizes = 8
 
@@ -505,8 +462,8 @@ type TemplateMemorySize struct {
 	// Name is the size as the config spells it ("8GiB").
 	Name  string
 	Bytes int64
-	// Scion is the limit in scion's spelling ("8Gi").
-	Scion string
+	// Limit is the limit as an agent start takes it ("8Gi").
+	Limit string
 }
 
 // Sizes are the memory sizes t's instances may be spawned with, smallest
@@ -522,10 +479,10 @@ func (t Template) Sizes() []TemplateMemorySize {
 		if !ok {
 			continue
 		}
-		sc, _ := Resources{Memory: m}.ScionLimits()
+		sc, _ := Resources{Memory: m}.Limits()
 		// One spelling whatever the config wrote ("8Gi", "8192MiB"): the
 		// name is what a spawn, the record and every list carry.
-		out = append(out, TemplateMemorySize{Name: CanonicalMemory(n), Bytes: n, Scion: sc})
+		out = append(out, TemplateMemorySize{Name: CanonicalMemory(n), Bytes: n, Limit: sc})
 	}
 	slices.SortFunc(out, func(x, y TemplateMemorySize) int { return cmp.Compare(x.Bytes, y.Bytes) })
 	return out

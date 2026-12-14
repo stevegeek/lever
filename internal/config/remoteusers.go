@@ -10,8 +10,7 @@ import (
 )
 
 // Remote user tiers: what a web chat post from the login counts as (the
-// broker records the tier with the post), and which hub role and proxy fence
-// apply.
+// broker records the tier with the post), and which proxy fence applies.
 const (
 	// TierOperator is the operator's own login: every agent, the full
 	// lever-remote web role, and verified chat that is operator steering.
@@ -122,38 +121,6 @@ func (r Remote) LoginsWithTier(tier string) []string {
 		if u.EffectiveTier() == tier {
 			out = append(out, u.Login)
 		}
-	}
-	return out
-}
-
-// ScionDevUserID is scion's fixed ID for its dev-auth user (scion
-// pkg/hub/devauth.go). On a hub that once ran with dev auth it owns the
-// project and every agent, so it stays lever's controller; any agent can
-// rename it through scion's workstation identity route, so no remote login may
-// ever resolve to it.
-const ScionDevUserID = "be67fbc9-c869-5d43-b15d-c28ca3e8d355"
-
-// HubEmailFor is the hub user email a remote sign-in as login becomes; it
-// must agree with remoteproxy's identityFor.
-func HubEmailFor(login string) string {
-	switch {
-	case login == "":
-		return remoteUnnamedOperatorKey
-	case strings.Contains(login, "@"):
-		return login
-	}
-	return login + "@" + remoteIDEmailDomain
-}
-
-// HubUserEmails is the set of hub user emails the proxy's sign-ins can
-// create.
-func (r Remote) HubUserEmails() []string {
-	if len(r.AllowedUsers) == 0 {
-		return []string{HubEmailFor("")}
-	}
-	out := make([]string, 0, len(r.AllowedUsers))
-	for _, u := range r.AllowedUsers {
-		out = append(out, HubEmailFor(u.Login))
 	}
 	return out
 }

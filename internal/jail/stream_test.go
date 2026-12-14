@@ -22,8 +22,8 @@ func TestAttachCommandIsFixed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"podman", "exec", "-i", "-t", "--detach-keys", "", "--user", "scion", testCID,
-		"sh", "-c", `echo "pid=$$"; stty rows "$1" cols "$2"; exec tmux attach-session -f ignore-size -t scion`,
+	want := []string{"podman", "exec", "-i", "-t", "--detach-keys", "", "--user", AgentUser, testCID,
+		"sh", "-c", `echo "pid=$$"; stty rows "$1" cols "$2"; exec tmux attach-session -f ignore-size -t lever`,
 		"sh", "41", "120"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("argv\n %q\nwant\n %q", got, want)
@@ -162,7 +162,7 @@ func TestHangupClientAndTermSize(t *testing.T) {
 			t.Fatalf("%q: size %dx%d %v", c.out, cols, rows, err)
 		}
 	}
-	if !strings.HasSuffix(calls[0], "podman exec --user scion "+testCID+" tmux display-message -p -t scion:agent #{window_width} #{window_height} #{status}") {
+	if !strings.HasSuffix(calls[0], "podman exec --user scion "+testCID+" tmux display-message -p -t lever:agent #{window_width} #{window_height} #{status}") {
 		t.Fatalf("size argv %q", calls[0])
 	}
 	for _, out := range []string{"", "200", "200 50", "200 50 1", "200 50 6", "200 50 yes", "x 50 on", "0 50 on", "501 50 on", "200 500 on", "200 -1 on", "200 50x on", "200 50 on x"} {

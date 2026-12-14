@@ -2,7 +2,7 @@ package brokerctl
 
 // The broker-side single-project dispatch proof: the real config ->
 // WorkerSpecs -> BuildBroker -> broker.New chain for two workers, with only
-// the scion runtime faked. Both workers start in the same instance project,
+// the agent runtime faked. Both workers start in the same instance project,
 // each with its own --workspace subdir, the host workspace dirs are created,
 // and `list` is exactly one runtime call for the whole fleet.
 

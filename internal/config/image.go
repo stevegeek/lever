@@ -47,13 +47,13 @@ func (a *App) WorkerImage(g Worker) string {
 	return a.ManagerImage()
 }
 
-// ManagerAgentImage is the name scion starts the manager on: the jail's
+// ManagerAgentImage is the name the manager's container runs: the jail's
 // podman holds ManagerImage under it (see imageref.Agent).
 func (a *App) ManagerAgentImage() string {
 	return imageref.Agent(a.ManagerImage())
 }
 
-// WorkerAgentImage is WorkerImage under the name scion starts the worker on.
+// WorkerAgentImage is WorkerImage under the name the worker's container runs.
 func (a *App) WorkerAgentImage(g Worker) string {
 	return imageref.Agent(a.WorkerImage(g))
 }

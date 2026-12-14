@@ -11,37 +11,25 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion/layout"
-	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-// Guest reaches the manager's home in the jail. The home is scion's:
-// <run user's home>/.scion/project-configs/<entry>/.scion/agents/<agent>/home
-// (scion GetAgentHomePath), where <entry> is the one registration of
-// Workspace: named <slug>__<short id> for the workspace's slug, or, made by
-// an older scion, recording workspace_path Workspace. The container sees it
-// as /home/scion, so the agent can write anything inside it but nothing
-// above it.
-//
-// A podman agent's home is Lever's own and its path is known: Home set
-// replaces the lookup, and Workspace is then not read.
+// Guest reaches an agent's home in the jail. The home's path is Lever's
+// own (podmanrt.Runtime.HomeDir); the container sees it as the agent user's
+// home, so the agent can write anything inside it but nothing above it.
 type Guest struct {
-	R         proc.Runner // the jail transport, as the run user
-	Workspace string      // the tree's mount point in the jail (Backend.MountDest)
-	Agent     string      // the agent's name; with no Home, its home at scion's path (the move off scion)
+	R     proc.Runner // the jail transport, as the run user
+	Agent string      // the agent's name
 	// Home is the agent's home in the guest (podmanrt.Runtime.HomeDir),
-	// computed by Lever from the name, never read from an agent. Set, the
-	// scripts enter it directly; a Home that is a link or not a directory is
+	// computed by Lever from the name, never read from an agent. The scripts
+	// enter it directly; a Home that is a link or not a directory is
 	// ErrNoHome.
 	Home string
 }
 
 const (
 	exitNoHome      = 10 // no agent home
-	exitNoReg       = 16 // no scion registration claims the workspace
 	exitNoProjects  = 11 // the home has no .claude/projects
-	exitAmbiguous   = 12 // more than one registration claims the workspace
 	exitNotPlainDir = 13 // .claude or .claude/projects is a link or not a directory
 	exitTooLarge    = 14 // a file or the whole is past the limits
 	exitNotSwapped  = 15 // a restore failed before the swap: projects is as it was
@@ -56,48 +44,6 @@ var (
 	installTimeout = 10 * time.Minute
 )
 
-// ScionEntryShell defines lever_scion_entry WS, which sets $entry to the
-// scion registration of the workspace WS under the run user's home and $n to
-// the number of registrations that claim it (the caller refuses n > 1 and
-// n = 0). It needs projectmarker.ProjectShell. WS is a lever constant passed
-// as an argument, never spliced into the script. The entry is chosen by its
-// name and settings, never by the tree's project-id, which the agent can
-// rewrite; and the agent cannot reach anything above its home, so the path
-// to it is not its to change. jail.AdoptScionHome finds scion's home the
-// same way.
-const ScionEntryShell = `lever_scion_entry() {
-home=${HOME:-}
-[ -n "$home" ] || { echo "HOME is not set in the jail" >&2; exit 2; }
-slug=$(lever_project_slug "$1") || slug=
-entry=; n=0
-for s in "$home"/` + layout.ProjectConfigsRel + `/*/` + layout.SettingsRel + `; do
-  [ -f "$s" ] || continue
-  d=${s%/` + layout.SettingsRel + `}; d=${d##*/}
-  mine=0
-  if [ -n "$slug" ]; then case $d in "$slug"__*) mine=1 ;; esac; fi
-  if [ "$mine" = 0 ]; then
-    wp=$(grep -E '^` + layout.WorkspacePathKey + `:' "$s" 2>/dev/null | head -1 | sed 's/^` + layout.WorkspacePathKey + `:[[:space:]]*//')
-    [ "$wp" = "$1" ] && mine=1
-  fi
-  if [ "$mine" = 1 ]; then entry=${s%/settings.yaml}; n=$((n+1)); fi
-done
-}
-`
-
-// homeScript resolves the agent home into $h and enters it, or exits with
-// exitNoReg / exitNoHome / exitAmbiguous. $1 (workspace) and $2 (agent) are lever
-// constants passed as arguments, never spliced into the script.
-var homeScript = `set -u
-` + projectmarker.ProjectShell + ScionEntryShell + `ws=$1; agent=$2
-lever_scion_entry "$ws"
-[ "$n" -le 1 ] || { echo "$n scion registrations claim $ws" >&2; exit 12; }
-[ "$n" -eq 1 ] || exit 16
-h=$entry/agents/$agent/home
-[ -d "$h" ] && [ ! -L "$h" ] || exit 10
-cd -P -- "$h" || exit 2
-real=$(pwd -P)
-`
-
 // directHomeScript enters the home named by $1 into $h, or exits with
 // exitNoHome when it is missing, not a directory or a link. $2 (the agent)
 // is unused, kept so the later arguments keep their places.
@@ -111,9 +57,6 @@ real=$(pwd -P)
 // script returns the script for body with the home lookup Guest needs, and
 // the first two arguments that lookup reads.
 func (g Guest) script(body string) (script, first, second string, err error) {
-	if g.Home == "" {
-		return homeScript + body, g.Workspace, g.Agent, nil
-	}
 	if !path.IsAbs(g.Home) || path.Clean(g.Home) != g.Home || g.Home == "/" ||
 		strings.ContainsFunc(g.Home, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
 		return "", "", "", fmt.Errorf("conversation: unusable agent home %q", g.Home)
@@ -267,8 +210,8 @@ func (g Guest) Transcripts(ctx context.Context) (Transcripts, error) {
 	}
 	if err != nil {
 		switch res.Code {
-		case exitNoHome, exitNoReg:
-			return 0, noHome(res.Code)
+		case exitNoHome:
+			return 0, ErrNoHome
 		case exitNotPlainDir:
 			return 0, ErrNotPlainDir
 		}
@@ -285,24 +228,9 @@ func (g Guest) Transcripts(ctx context.Context) (Transcripts, error) {
 	return 0, errors.New("reading the manager's transcripts in the jail: unexpected output")
 }
 
-// ErrNoHome means lever found no home for the manager in the jail: no
-// registration claims the workspace, or the record has no home directory.
+// ErrNoHome means lever found no home for the agent in the jail: the record
+// has no home directory.
 var ErrNoHome = errors.New("lever found no home for the manager in the jail")
-
-// ErrNoRegistration is the ErrNoHome of a lookup that found no scion
-// registration of the workspace at all: lever cannot tell whether scion
-// still keeps a home of the agent somewhere it did not find. It Is
-// ErrNoHome.
-var ErrNoRegistration = fmt.Errorf("%w: no scion registration claims the workspace", ErrNoHome)
-
-// noHome is the error of a home lookup's exit code (exitNoHome or
-// exitNoReg).
-func noHome(code int) error {
-	if code == exitNoReg {
-		return ErrNoRegistration
-	}
-	return ErrNoHome
-}
 
 // ErrNotSwapped wraps an Install error known to have left .claude/projects
 // as it was. Any other Install error may have come after the swap.
@@ -347,8 +275,8 @@ func (g Guest) CaptureMax(ctx context.Context, max int64) (archive string, found
 		return "", false, false, fmt.Errorf("%w: reading the conversation printed more than %d MiB (the compressed archive, or warnings); nothing was saved", ErrTooLarge, max>>20)
 	}
 	switch res.Code {
-	case exitNoHome, exitNoReg:
-		return "", false, false, noHome(res.Code)
+	case exitNoHome:
+		return "", false, false, ErrNoHome
 	case exitNoProjects:
 		return "", false, false, nil
 	case exitNotPlainDir:
@@ -389,8 +317,8 @@ func (g Guest) Install(ctx context.Context, archive io.Reader, stamp string) (pa
 	}
 	if err != nil {
 		switch res.Code {
-		case exitNoHome, exitNoReg:
-			return "", fmt.Errorf("%w: %w (is its record there? `lever up` first)", ErrNotSwapped, noHome(res.Code))
+		case exitNoHome:
+			return "", fmt.Errorf("%w: %w (is its record there? `lever up` first)", ErrNotSwapped, ErrNoHome)
 		case exitNotPlainDir:
 			return "", fmt.Errorf("%w: %w", ErrNotSwapped, ErrNotPlainDir)
 		case exitNotSwapped:
@@ -442,8 +370,8 @@ func (g Guest) Replace(ctx context.Context, archive io.Reader, stamp string) err
 	}
 	if err != nil {
 		switch res.Code {
-		case exitNoHome, exitNoReg:
-			return fmt.Errorf("%w: %w", ErrNotSwapped, noHome(res.Code))
+		case exitNoHome:
+			return fmt.Errorf("%w: %w", ErrNotSwapped, ErrNoHome)
 		case exitNotPlainDir:
 			return fmt.Errorf("%w: %w", ErrNotSwapped, ErrNotPlainDir)
 		case exitNotSwapped:

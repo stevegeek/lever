@@ -244,7 +244,7 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	b.bgMu.Lock()
 	b.bgCtx = ctx
 	b.bgMu.Unlock()
-	if b.queueLoopEnabled() || b.mountWatchEnabled() {
+	if b.queueLoopEnabled() {
 		go b.runQueueLoop(ctx)
 	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)

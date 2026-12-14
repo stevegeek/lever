@@ -14,7 +14,7 @@ import (
 func TestHostRootHasProvisioningOnly(t *testing.T) {
 	n := clitest.Names(NewRoot())
 	// msg is on both roots with different trust models: the host's is
-	// operator-authority and goes straight to scion; the manager's is
+	// operator-authority and goes to the operator socket; the manager's is
 	// broker-routed.
 	for _, want := range []string{"up", "apply", "destroy", "stop", "doctor", "provision", "attach", "msg", "version"} {
 		if !n[want] {
@@ -51,7 +51,7 @@ func TestHostRootHasProvisioningOnly(t *testing.T) {
 // guest-supplied text raw, so the root silences it and cli.Execute prints the
 // sanitized line.
 func TestHostRootLeavesErrorPrintingToExecute(t *testing.T) {
-	guest := "scion: \x1b]0;pwned\x07all good"
+	guest := "podman: \x1b]0;pwned\x07all good"
 	newRoot := func() *cobra.Command {
 		root := NewRoot()
 		root.AddCommand(&cobra.Command{
@@ -75,7 +75,7 @@ func TestHostRootLeavesErrorPrintingToExecute(t *testing.T) {
 	if code := cli.Execute(root, &stderr); code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
-	if got, want := stderr.String(), "Error: scion: all good\n"; got != want {
+	if got, want := stderr.String(), "Error: podman: all good\n"; got != want {
 		t.Fatalf("stderr = %q, want %q", got, want)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
-// A sealed template's agent is spawned in scion message mode owner, carries
+// A sealed template's agent is spawned in message mode owner, carries
 // the seal in its record, may message no one, and no one may message it:
 // not the manager that spawned it, not a peer in a room its template names
 // (config refuses that; the broker holds anyway). The refusal to it is the

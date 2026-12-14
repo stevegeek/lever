@@ -11,6 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/cli/clitest"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
@@ -98,7 +99,7 @@ func TestAttachOnePathForEveryAgent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("prepareAttach %s: %v", agent, err)
 		}
-		want := []string{"stub-attach", "podman", "exec", "-it", "--user", "scion", id, "tmux", "attach", "-t", "scion"}
+		want := []string{"stub-attach", "podman", "exec", "-it", "--user", jail.AgentUser, id, "tmux", "attach", "-t", "lever"}
 		if strings.Join(argv, " ") != strings.Join(want, " ") {
 			t.Fatalf("%s: argv = %q, want %q", agent, argv, want)
 		}

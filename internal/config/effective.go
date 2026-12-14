@@ -88,15 +88,6 @@ func (a *App) EffectiveAdminPort() int {
 // RemoteEnabled reports whether the remote-access proxy is configured on.
 func (a *App) RemoteEnabled() bool { return a.Remote.Enabled }
 
-// ScionWebAssets reports whether lever builds scion's SPA and stages it into
-// the guest, and so whether it passes `--web-assets-dir` to the hub and
-// whether doctor needs node. These must not disagree: with the flag but no
-// staged assets, scion serves an empty directory instead of its embedded
-// UI. Must agree with guest.ScionSpec.BuildsWebAssets.
-func (a *App) ScionWebAssets() bool {
-	return a.RemoteEnabled() && a.Scion.Binary == "" && (a.Scion.Source != "" || a.Scion.Version != "")
-}
-
 // EffectiveRemotePort is the proxy's host loopback port.
 func (a *App) EffectiveRemotePort() int {
 	return cmp.Or(max(a.Remote.Port, 0), DefaultRemotePort)
@@ -260,7 +251,7 @@ func (a *App) RemoteWarnings() []string {
 	var out []string
 	if !a.RemoteBindLoopback() {
 		out = append(out, fmt.Sprintf("remote.bind is %s, not loopback: anything that can reach %s can set %s to any login "+
-			"and ride the operator's hub session, so the host firewall must admit only the authenticating front to that port",
+			"and ride the operator's session, so the host firewall must admit only the authenticating front to that port",
 			a.EffectiveRemoteBind(), a.RemoteListenAddr(), a.EffectiveRemoteIdentityHeader()))
 	}
 	if a.Remote.TrustForwardedHost {

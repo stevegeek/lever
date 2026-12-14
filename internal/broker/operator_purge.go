@@ -33,8 +33,8 @@ type WorkerPurgeResponse struct {
 	CutoffUnsaved bool   `json:"cutoff_unsaved,omitempty"`
 }
 
-// purgeNameRE mirrors config.nameRE. An orphan's name is hub text, so it is
-// checked before it reaches the audit log or the scion argv.
+// purgeNameRE mirrors config.nameRE. An orphan's name is record text, so it
+// is checked before it reaches the audit log or a runtime argv.
 var purgeNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // IsAgentName reports whether s has the shape of an agent name.

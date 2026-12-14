@@ -24,7 +24,7 @@ func purgeRequestOf(t *testing.T, rec *reqRecorder) broker.WorkerPurgeRequest {
 	return got
 }
 
-// Purge asks the broker's operator socket, never scion: the broker deletes
+// Purge asks the broker's operator socket, never the jail: the broker deletes
 // the record under the worker's lock. The workspace is not touched.
 func TestWorkerPurgePostsToTheOperatorSocket(t *testing.T) {
 	dir := msgDir(t)
@@ -49,7 +49,7 @@ func TestWorkerPurgePostsToTheOperatorSocket(t *testing.T) {
 	if len(fr.Calls) != 0 {
 		t.Fatalf("purge called the jail itself: %+v", fr.Calls)
 	}
-	if !strings.Contains(out, `worker "scratch" purged: scion record deleted (it was suspended)`) || !strings.Contains(out, ws) {
+	if !strings.Contains(out, `worker "scratch" purged: record deleted (it was suspended)`) || !strings.Contains(out, ws) {
 		t.Fatalf("output %q", out)
 	}
 	if b, err := os.ReadFile(product); err != nil || string(b) != "keep me" {

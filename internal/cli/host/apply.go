@@ -13,8 +13,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,40 +23,23 @@ import (
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/registry"
-	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/conduit"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/hubapi"
-	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/retry"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// scionScratchpadSharedDir is the shared directory scion stamps on every new
-// project. It is mounted read-write into every agent of the project, so lever
-// removes it (see Deps.StripProjectSharedDirs).
-const scionScratchpadSharedDir = "scratchpad"
-
-// hubJailTransport is curl inside the jail carrying the controller PAT, so
-// callers address the same hub the in-jail scion CLI does.
-func hubJailTransport(jr proc.Runner, state state.State) *hubapi.JailCurl {
-	return brokerctl.HubJailTransport(jr, state)
-}
-
-// hubProjectKey is the hub's name for an instance's project: the jail mount's
-// basename, the name the project is registered and looked up under.
-func hubProjectKey(jailMount string) string { return filepath.Base(jailMount) }
+// projectKey is an instance's project name: the jail mount's basename,
+// which names its containers (jail.ContainerName).
+func projectKey(jailMount string) string { return filepath.Base(jailMount) }
 
 // detachedSelfCmd re-execs this binary in its own session (Setsid, no
 // controlling TTY), with stdout and stderr appended to outLog so a bind failure
@@ -118,7 +99,7 @@ func (f logFunc) printf(format string, args ...any) {
 }
 
 // logLine sanitizes every line (termsafe.Sanitize): the arguments wrap jail
-// and hub errors such as scion's stderr. Lines are serialized because the
+// errors such as podman's stderr. Lines are serialized because the
 // manager start logs its progress from another goroutine.
 func logLine(w io.Writer, format string, args ...any) {
 	line := termsafe.Sanitize(fmt.Sprintf(format, args...))
@@ -142,7 +123,7 @@ type remoteController struct {
 	probeHost string
 	version   string // this binary, for the reuse stamp
 	// cfgHash is brokerctl.RemoteConfigHash, for the reuse stamp. It is read at
-	// Start: hub-identity rewrites the record it covers earlier in the run.
+	// Start, so it covers what the run changed before.
 	cfgHash func() string
 	// startTimeout/startInterval bound the waits for bind and pid file; zero
 	// means remoteProxyStartTimeout/Interval.
@@ -361,174 +342,6 @@ func (rc *remoteController) awaitListening(ctx context.Context, child *watchedCh
 
 func lastLogLine(path string) string { return lastFileLine(path, 4<<10) }
 
-// controllerPATScopes is the exact scope set the controller PAT is minted
-// with. agent:attach gates scion's start/stop/suspend/restart for a user
-// caller; agent:message gates message sends on newer scions (attach does not
-// expand to it); project:update is needed for the shared-dir strip and the
-// agent-role ceiling on the project settings route (agent:manage does not
-// expand to it). Changing this set makes the next apply re-mint.
-//
-// The skill, template and harness_config reads let the token create a
-// baseline agent: a newer hub caps a token-created agent's role at what the
-// token's scopes cover, and baseline's project:read covers those reads. They
-// are read-only and every supported scion knows them.
-//
-// lifecycle adds agent:lifecycle, which a hub that has it requires for start,
-// stop, suspend and resume of an existing agent by a user token; a refused
-// resume answers 409 "already exists". inbox adds inbox:read, which a hub that
-// has it requires to list notifications (the broker inbox and the manager
-// watch). projectList adds project:list, which a hub from scion e8160a10 on
-// requires of a token to list projects (de77b8ae9 puts the token ceiling on
-// every list): without it `scion hub projects` comes back empty and lever
-// would register the project again. An older hub rejects an unknown scope, so
-// each is added only when the jail's scion knows it.
-func controllerPATScopes(lifecycle, inbox, projectList bool) []string {
-	s := []string{"agent:manage", "agent:attach", "agent:message", "project:read", "project:update",
-		"skill:read", "skill:list", "template:read", "template:list", "harness_config:read", "harness_config:list"}
-	if lifecycle {
-		s = append(s, lifecycleScope)
-	}
-	if inbox {
-		s = append(s, inboxReadScope)
-	}
-	if projectList {
-		s = append(s, projectListScope)
-	}
-	return s
-}
-
-// projectListScope is the UAT scope that lists projects.
-const projectListScope = "project:list"
-
-// controllerProjectList decides whether a PAT whose record is rec carries
-// project:list, as controllerInbox does for inbox:read. The remote proxy's
-// PAT is decided the same way, from its own record.
-func controllerProjectList(ctx context.Context, known scopeKnownFunc, rec state.PATRecord) bool {
-	if known != nil {
-		if has, err := known(ctx, projectListScope); err == nil {
-			return has
-		}
-	}
-	return slices.Contains(rec.Requested, projectListScope)
-}
-
-// inboxReadScope is the UAT scope that lists the caller's notifications.
-const inboxReadScope = "inbox:read"
-
-// controllerInbox decides whether the controller PAT carries inbox:read, as
-// controllerLifecycle does for agent:lifecycle: what the jail's scion says or,
-// when it cannot be asked, what the token on disk was minted with. No alias
-// expands to it.
-func controllerInbox(ctx context.Context, known scopeKnownFunc, rec state.PATRecord) bool {
-	if known != nil {
-		if has, err := known(ctx, inboxReadScope); err == nil {
-			return has
-		}
-	}
-	return slices.Contains(rec.Requested, inboxReadScope)
-}
-
-// controllerLifecycle decides whether the controller PAT carries
-// agent:lifecycle: what the jail's scion says or, when it cannot be asked,
-// what the token on disk was minted with, so an unanswered probe never forces
-// a re-mint. A token whose Granted set already holds the scope (agent:manage
-// expands to it at mint) keeps its requested set.
-func controllerLifecycle(ctx context.Context, known scopeKnownFunc, rec state.PATRecord) bool {
-	if slices.Contains(rec.Granted, lifecycleScope) && !slices.Contains(rec.Requested, lifecycleScope) {
-		return false
-	}
-	if known != nil {
-		if has, err := known(ctx, lifecycleScope); err == nil {
-			return has
-		}
-	}
-	return slices.Contains(rec.Requested, lifecycleScope)
-}
-
-// remotePATScopes is the exact scope set of the remote proxy's PAT: the proxy
-// only lists the project's agents with it (the chat page and the contact
-// fence), so it reads and nothing else. It is the controller's token, so
-// anything sent with it would wear lever's sender label. projectList adds
-// project:list, which the agent list needs from scion e8160a10 on: it finds
-// the project by listing projects (controllerProjectList decides it).
-func remotePATScopes(projectList bool) []string {
-	s := []string{"agent:read", "agent:list", "project:read"}
-	if projectList {
-		s = append(s, projectListScope)
-	}
-	return s
-}
-
-// patRenewWindow is how long before expiry apply re-mints.
-const patRenewWindow = 30 * 24 * time.Hour
-
-const patReasonAbsent = "no token on disk"
-
-// patMintReason says why a token must be (re)minted, or "" when the stored one
-// is still wanted. A token without a record is re-minted: it may lack a scope
-// and carries scion's 90-day default expiry. An unknown expiry on a record is
-// not a reason, or a scion that prints none would force a mint on every apply.
-func patMintReason(tok string, rec state.PATRecord, found bool, want []string, now time.Time) string {
-	if tok == "" {
-		return patReasonAbsent
-	}
-	if !found {
-		return "the token has no record of its scopes or expiry (minted by an older lever)"
-	}
-	if !sameScopeSet(rec.Requested, want) {
-		return fmt.Sprintf("the token was minted with scopes %s; this lever needs %s",
-			strings.Join(rec.Requested, ","), strings.Join(want, ","))
-	}
-	if !rec.ExpiresAt.IsZero() {
-		if !rec.ExpiresAt.After(now) {
-			return fmt.Sprintf("the token expired on %s", rec.ExpiresAt.Format(time.RFC3339))
-		}
-		if rec.ExpiresAt.Before(now.Add(patRenewWindow)) {
-			return fmt.Sprintf("the token expires on %s (within %s)", rec.ExpiresAt.Format(time.RFC3339), patRenewWindow)
-		}
-	}
-	return ""
-}
-
-// patUrgent reports whether a token must be minted before apply can go on:
-// every mint reason except the renew window, where the token still works.
-func patUrgent(tok string, rec state.PATRecord, found bool, want []string, now time.Time) bool {
-	if patMintReason(tok, rec, found, want, now) == "" {
-		return false
-	}
-	renewOnly := tok != "" && found && sameScopeSet(rec.Requested, want) &&
-		(rec.ExpiresAt.IsZero() || rec.ExpiresAt.After(now))
-	return !renewOnly
-}
-
-func sameScopeSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	seen := make(map[string]bool, len(a))
-	for _, s := range a {
-		seen[s] = true
-	}
-	for _, s := range b {
-		if !seen[s] {
-			return false
-		}
-	}
-	return true
-}
-
-func expiryText(t time.Time) string {
-	if t.IsZero() {
-		return "its expiry (unknown)"
-	}
-	return t.Format(time.RFC3339)
-}
-
-// resetHubIdentityUsage: a hub whose database was reset loses lever's role,
-// users and tokens; lever re-bootstraps on its own only with positive evidence
-// (hubIdentity.markerGone), and this flag is the operator's explicit say-so.
-const resetHubIdentityUsage = "forget lever's recorded hub identities and tokens and bootstrap the hub as new (after a deliberate hub database reset)"
-
 // applySignalContext returns a context that SIGINT or SIGTERM cancels, so the
 // step in flight fails and its cleanup runs. Without it a signal kills lever
 // at once, mid-step. The first signal restores the default action, so a second
@@ -568,7 +381,7 @@ func preBringupChecks(cmd *cobra.Command, app *config.App, st state.State) error
 }
 
 func newApplyCmd(bf BackendFactory) *cobra.Command {
-	var dryRun, resetHubIdentity bool
+	var dryRun bool
 	var progressMode string
 	var lockWait time.Duration
 	c := &cobra.Command{
@@ -620,7 +433,7 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
 			run.rep.Group("jail", 0)
-			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: run.rep, ResetHubIdentity: resetHubIdentity, Locked: true})
+			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: run.rep, Locked: true})
 			if err != nil {
 				return err
 			}
@@ -635,7 +448,6 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the bring-up plan and exit")
 	c.Flags().StringVar(&progressMode, "progress", "", progressFlagUsage)
-	c.Flags().BoolVar(&resetHubIdentity, "reset-hub-identity", false, resetHubIdentityUsage)
 	addLockWaitFlag(c, &lockWait, 0)
 	return c
 }
@@ -828,30 +640,14 @@ func (bc *brokerController) Rearm(ctx context.Context) error {
 type applyWiring struct {
 	deps apply.Deps
 	b    backend.Backend
-	sc   *scion.Client
 	// pr is the one podman runtime, the manager's included; nil for a
 	// broker-only plan.
 	pr    *podmanrt.Runtime
 	app   *config.App
 	jr    proc.Runner
 	state state.State
-	// hubKey signs every assertion; instanceID names the hub in iss and aud;
-	// clock is the guest's, read once per run.
-	hubKey     *hubauth.Key
+	// instanceID names the instance (state.EnsureInstanceID).
 	instanceID string
-	clock      hubauth.Clock
-	// runStart is clock.Now() when the run began.
-	runStart         time.Time
-	signer           *hubauth.Signer
-	resetHubIdentity bool
-	// priorHubProject is the hub project lever had recorded when this run
-	// began ("" for none, or with --reset-hub-identity), and priorHubErr why
-	// that record could not be read.
-	priorHubProject string
-	priorHubErr     error
-	// conduitControls: the jail's scion validates lever's conduit policy
-	// settings, so the hub starts with the policy env (hubConduitControls).
-	conduitControls bool
 	// brokerHost is what agents dial the host by:
 	// the host-alias IP when the backend has one. Under closed-internet egress DNS
 	// is dropped; the IP is allowlisted and is a SAN on the broker cert.
@@ -866,9 +662,6 @@ type applyOpts struct {
 	Cmd *cobra.Command
 	// Rep is the bring-up's progress list; nil prints Log lines directly.
 	Rep *progress.Reporter
-	// ResetHubIdentity forgets the recorded hub identities and bootstraps the
-	// hub as new (`--reset-hub-identity`).
-	ResetHubIdentity bool
 	// Locked: the command holds the lifecycle lock for its whole run, so
 	// Deps.ManagerLock is apply.HeldManagerLock. Otherwise it is nil and
 	// apply.EnsureManager refuses.
@@ -883,8 +676,8 @@ type applyOpts struct {
 }
 
 // buildApplyDeps wires the live dependencies for apply.Run. It calls EnsureUp
-// first so the run user and uid are known before the jail runner and scion
-// client are built; that is why the plan has no jail-up step.
+// first so the run user and uid are known before the jail runner is built;
+// that is why the plan has no jail-up step.
 func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf BackendFactory, opts applyOpts) (*applyWiring, error) {
 	// Every command that converges (up, apply, reload, the conversation and
 	// manager verbs) refuses a 1.x install before the jail is touched.
@@ -904,32 +697,11 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 	}
 	jr := b.JailRunner()
 
-	// state must exist before sc: sc's HubTokenSource reads the controller PAT at
-	// call time, so verbs pick it up once hub-identity mints it mid-apply.
 	st := stateFor(configPath)
-	sc := brokerctl.HostScionClient(jr, st, app.Scion.AgentRole)
-
-	// The hub's session signing key is generated once and never rotated by lever
-	// (see EnsureSessionSecret).
-	sessionSecret, err := st.EnsureSessionSecret()
-	if err != nil {
+	w := &applyWiring{b: b, app: app, jr: jr, state: st, cmd: opts.Cmd, rep: opts.Rep}
+	if w.instanceID, err = st.EnsureInstanceID(); err != nil {
 		return nil, err
 	}
-
-	w := &applyWiring{b: b, sc: sc, app: app, jr: jr, state: st, cmd: opts.Cmd, rep: opts.Rep, resetHubIdentity: opts.ResetHubIdentity}
-	if !opts.ResetHubIdentity {
-		// Read before hub-identity runs, which records a fresh bootstrap's
-		// project.
-		if rec, found, err := st.LoadHubIdentity(); err != nil {
-			w.priorHubErr = err
-		} else if found {
-			w.priorHubProject = rec.ProjectID
-		}
-	}
-	if err := w.initHubAuth(ctx); err != nil {
-		return nil, err
-	}
-	w.conduitControls = hubConduitControls(ctx, jailConduit{jr})
 	aliasV4 := b.HostAliasV4()
 	w.brokerHost = cmp.Or(aliasV4, b.HostToolAlias())
 	selfExe := cmp.Or(opts.SelfExe, os.Args[0])
@@ -950,12 +722,12 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 
 	rc := newRemoteController(app, st, configPath, selfExe, w.log)
 
-	w.deps = w.newDeps(bc, rc, sessionSecret)
+	w.deps = w.newDeps(bc, rc)
 	if opts.Locked {
 		w.deps.ManagerLock = apply.HeldManagerLock
 	}
 	if !opts.BrokerOnly {
-		// initHubAuth made the instance id, so the runtime is never nil here.
+		// The instance id is made above, so the runtime is never nil here.
 		pr, err := brokerctl.HostRuntime(app, st, jr, b.RunUID(), w.instanceID)
 		if err != nil {
 			return nil, err
@@ -983,47 +755,6 @@ func refuseStateInTree(app *config.App, st state.State) error {
 	return nil
 }
 
-// initHubAuth loads (or creates) the host's assertion key and reads the guest
-// clock once: assertions are signed relative to the clock the hub checks them
-// against.
-func (w *applyWiring) initHubAuth(ctx context.Context) error {
-	k, created, err := hubauth.EnsureKey(w.state.HubAuthKey())
-	if err != nil {
-		return fmt.Errorf("hub auth key: %w", err)
-	}
-	if created {
-		w.log("lever: created the hub assertion key %s (%s)", w.state.HubAuthKey(), k.Fingerprint())
-	}
-	id, err := w.state.EnsureInstanceID()
-	if err != nil {
-		return err
-	}
-	w.hubKey, w.instanceID = k, id
-	w.clock = readGuestClock(ctx, w.jr, w.log)
-	w.signer = hubauth.NewSigner(k, id, w.clock)
-	w.runStart = w.clock.Now()
-	return nil
-}
-
-// smallGuestOutputLimit caps a jail command whose real output is a line or
-// a small file (a clock read, a marker file, a probe's exit status).
-const smallGuestOutputLimit = 64 << 10
-
-// readGuestClock reads `date +%s` in the jail. A failed read signs on the
-// host clock: the jail is then unreachable for the assertions too, and doctor
-// reports a large skew.
-func readGuestClock(ctx context.Context, jr proc.Runner, log func(string, ...any)) hubauth.Clock {
-	at := time.Now()
-	res, err := jr.Run(proc.WithOutputLimit(ctx, smallGuestOutputLimit), nil, "date", "+%s")
-	if err == nil {
-		if epoch, perr := strconv.ParseInt(strings.TrimSpace(res.Stdout), 10, 64); perr == nil {
-			return hubauth.ClockFromGuestEpoch(epoch, at)
-		}
-	}
-	log("lever: warning: could not read the jail's clock (%v); signing hub assertions on the host clock", err)
-	return hubauth.Clock{}
-}
-
 // bringUpBackend brings the jail up so the run user and host alias are known
 // before anything is built over the jail runner.
 func bringUpBackend(ctx context.Context, app *config.App, bf BackendFactory, st state.State, warn logFunc) (backend.Backend, error) {
@@ -1043,28 +774,10 @@ func bringUpBackend(ctx context.Context, app *config.App, bf BackendFactory, st 
 			warn("jail: warning: the state directory (%s) is inside the tree the agents mount, so lever saves no copy of the VM's console logs", state.DirName)
 		}
 	}
-	// The host's scion build runs while the VM boots; the scion step takes it once
-	// the guest confirms the architecture.
-	cfg.ScionPrebuild = startScionPrebuild(ctx, b, cfg)
-	defer cfg.ScionPrebuild.Stop()
 	if err := b.EnsureUp(ctx, cfg); err != nil {
 		return nil, err
 	}
 	return b, nil
-}
-
-// startScionPrebuild returns nil when the backend has no host runner or there
-// is nothing to build.
-func startScionPrebuild(ctx context.Context, b backend.Backend, cfg backend.Config) *scionbin.Prebuild {
-	hr, ok := b.(interface{ Runner() proc.Runner })
-	if !ok || !cfg.HasScion() {
-		return nil
-	}
-	return scionbin.StartPrebuild(ctx, hr.Runner(), scionbin.Spec{
-		Binary:  cfg.ScionBinary,
-		Source:  cfg.ScionSource,
-		Version: cfg.ScionVersion,
-	}, runtime.GOARCH, cfg.MachineName)
 }
 
 func backendConfigFor(app *config.App, machine string) backend.Config {
@@ -1072,10 +785,6 @@ func backendConfigFor(app *config.App, machine string) backend.Config {
 		MachineName:    machine,
 		ProjectTree:    app.Tree,
 		AllowedPorts:   app.EffectiveAllowedPorts(),
-		ScionSource:    app.Scion.Source,
-		ScionVersion:   app.Scion.Version,
-		ScionBinary:    app.Scion.Binary,
-		ScionWebUI:     app.ScionWebAssets(),
 		ClosedInternet: app.ClosedInternetEgress(),
 		Disk:           app.Disk,
 		CPUs:           app.CPUs,
@@ -1087,8 +796,8 @@ func backendConfigFor(app *config.App, machine string) backend.Config {
 	}
 }
 
-func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessionSecret string) apply.Deps {
-	b, sc, st := w.b, w.sc, w.state
+func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController) apply.Deps {
+	b, st := w.b, w.state
 	return apply.Deps{
 		LoadImage: b.LoadImage,
 		// ImageLoaded skips a re-import when the jail holds the same image ID.
@@ -1101,61 +810,15 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		ImageTagPolicy: w.app.Security.ImageTagPolicy(),
 		// Best-effort: the step logs and never fails on error.
 		PruneImages: b.PruneJailImages,
-		// WarmImage builds podman's id-mapped layer copy before scion's agent start
-		// needs it. Best-effort.
-		WarmImage:        b.WarmJailImage,
-		Fingerprints:     stepFingerprints(w.app, st),
-		Scion:            sc,
-		JailMount:        b.MountDest(),
-		HubSessionSecret: sessionSecret,
-
-		// Both go through the jail runner so they share the jail's filesystem
-		// view with the `scion init` that follows (a VirtioFS unlink/init race;
-		// see the register-project case in internal/apply/run.go).
-		MigrateProjectMarker: w.migrateProjectMarker,
-		RemoveProjectMarker:  w.removeProjectMarker,
-
-		EnsureHubIdentity: w.ensureHubIdentity,
-		EnsureHubAuth:     w.ensureHubAuth,
-		BeforeHubRestart:  w.pinExperimentsBeforeRestart,
-		HubAuthEnv:        apply.HubEnv(w.instanceID, w.hubKey.Fingerprint(), w.app, w.conduitControls),
-		HubConduitEnv: func(ctx context.Context) (map[string]string, error) {
-			live, err := conduit.ReadLiveHub(ctx, w.jr)
-			return live.Env, err
-		},
-		ProjectLinked:         w.projectLinked,
-		EnsureProjectProvider: w.ensureProjectProvider,
-
-		// RemoveScionProjectConfigs clears stale ~/.scion/project-configs entries
-		// before re-init, so apply does not add a duplicate registration every run.
-		RemoveScionProjectConfigs: b.RemoveScionProjectConfigs,
-
-		// ScionProjectRegistered gates the destructive clean+init, so a re-apply does
-		// not orphan a resumable scion agent record.
-		ScionProjectRegistered: b.ScionProjectRegistered,
-		RefuseReregister: func(ctx context.Context, jp string) error {
-			return refuseReregister(ctx, w.priorHubProject, w.priorHubErr, jp, b.ReadScionProjectState)
-		},
-		ClearScionConfigLatch: func(ctx context.Context, jp string) error {
-			return clearScionConfigLatch(ctx, w.state, jp, func(ctx context.Context, jp string) error {
-				return brokerctl.ScionConfigSound(ctx, w.app, w.state, w.jr, w.sc.ConfigGetProject, jp)
-			}, func(ctx context.Context) ([]string, error) {
-				return liveWorkerContainers(ctx, func(ctx context.Context) ([]string, error) { return jail.LiveContainers(ctx, w.jr) }, filepath.Base(jp), w.app.Name)
-			}, w.log)
-		},
-
-		StripProjectSharedDirs: w.stripProjectSharedDirs,
-		EnsureAgentRoleCeiling: w.ensureAgentRoleCeiling,
-		RepairScionHubEndpoint: w.repairScionHubEndpoint,
+		// WarmImage builds podman's id-mapped layer copy before the first agent
+		// start needs it. Best-effort.
+		WarmImage:    b.WarmJailImage,
+		Fingerprints: stepFingerprints(w.app, st),
+		JailMount:    b.MountDest(),
 
 		StartBroker:          bc.Start,
 		BrokerHealthy:        bc.Healthy,
 		MintManagerBootstrap: bc.Mint,
-
-		// The scion-server step's wait for the hub's runtime broker. Fail-soft:
-		// it never fails bring-up.
-		WaitBrokerReady: w.waitBrokerReady,
-		BrokerOnline:    w.brokerOnline,
 
 		RearmBootstrap: bc.Rearm,
 
@@ -1198,9 +861,8 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 			return jail.ContainerRunning(ctx, b.JailRunner(), ref)
 		},
 
-		EnsureScionSettings: w.b.EnsureScionSettings,
-		Log:                 w.log,
-		StepTail:            w.stepTail,
+		Log:      w.log,
+		StepTail: w.stepTail,
 	}
 }
 
@@ -1289,149 +951,6 @@ func recordConverge(app *config.App, st state.State, by string, log func(string,
 	if err := st.RecordConverge(by, convergeDigest(app), cli.VersionString(), time.Now()); err != nil {
 		log("lever: warning: could not record this bring-up in %s: %v", st.LifecycleFile(), err)
 	}
-}
-
-func (w *applyWiring) removeProjectMarker(ctx context.Context, jp string) error {
-	return removeProjectMarker(ctx, w.jr, jp)
-}
-
-func (w *applyWiring) migrateProjectMarker(ctx context.Context, jp string) error {
-	return migrateProjectMarker(ctx, w.jr, jp, func(ctx context.Context) ([]string, error) {
-		return jail.LiveContainers(ctx, w.jr)
-	}, w.log)
-}
-
-// hub is the Hub REST client, run in the jail with the controller PAT: the hub
-// binds the jail's loopback and the Lima template suppresses guest-to-host
-// forwards, so a host-side call could not reach it. The PAT is read per call so
-// a re-mint is picked up.
-func (w *applyWiring) hub() *hubapi.Client {
-	return &hubapi.Client{T: hubJailTransport(w.jr, w.state)}
-}
-
-// stripProjectSharedDirs removes scion's default cross-agent `scratchpad` mount
-// through the hub (see apply.Deps.StripProjectSharedDirs).
-func (w *applyWiring) stripProjectSharedDirs(ctx context.Context, projectName string) error {
-	return w.hub().StripSharedDir(ctx, projectName, scion.DefaultHubEndpoint, scionScratchpadSharedDir)
-}
-
-// The role is the one the `scion start` stamp uses, so the two cannot drift.
-func (w *applyWiring) ensureAgentRoleCeiling(ctx context.Context, projectName string) error {
-	return ensureAgentRoleCeiling(ctx, w.sc.RolesSupported, w.hub(), projectName, scion.EffectiveAgentRole(w.app.Scion.AgentRole))
-}
-
-// ensureAgentRoleCeiling asks the hub to cap every agent create in the project
-// at role, on a scion that has roles. The ceiling setting shipped with
-// `--role`, so the flag probe is an exact gate. A probe that cannot answer
-// fails closed, as the --role stamp does in scion.Client.Start.
-func ensureAgentRoleCeiling(ctx context.Context, rolesSupported func(context.Context) (bool, error), hub *hubapi.Client, projectName, role string) error {
-	supported, err := rolesSupported(ctx)
-	if err != nil {
-		return fmt.Errorf("determining scion agent-role support before writing the project's role ceiling: %w", err)
-	}
-	if !supported {
-		return nil
-	}
-	_, err = hub.EnsureAgentRoleCeiling(ctx, projectName, scion.DefaultHubEndpoint, role)
-	return err
-}
-
-// repairScionHubEndpoint points the project's recorded hub endpoint back at
-// the real hub when the registration names another port.
-func (w *applyWiring) repairScionHubEndpoint(ctx context.Context, wp string) error {
-	return w.b.RepairScionHubEndpoint(ctx, wp, scion.DefaultHubEndpoint)
-}
-
-// ensureHubAuth installs the assertion public key and the hub's auth block
-// in the guest (see guest.EnsureHubAuth).
-func (w *applyWiring) ensureHubAuth(ctx context.Context) (string, error) {
-	return w.b.EnsureHubAuth(ctx, types.HubAuth{
-		PublicKeyPEM: w.hubKey.PublicPEM(),
-		Issuer:       hubauth.Issuer(w.instanceID),
-		Audience:     hubauth.Audience(w.instanceID),
-		AdminEmail:   hubauth.AdminEmail,
-		Header:       hubauth.Header,
-		RemoteOn:     w.app.RemoteEnabled(),
-	})
-}
-
-// assertHub is the hub REST client in the jail authenticated as one of
-// lever's identities by a fresh assertion per request.
-func (w *applyWiring) assertHub(sign func() (string, error)) *hubapi.Client {
-	return &hubapi.Client{T: &hubapi.AssertCurl{Runner: w.jr, BaseURL: scion.DefaultHubEndpoint, Sign: sign}}
-}
-
-// ensureHubIdentity runs the hub-identity step (hubIdentity.run), then
-// removes the old model credentials from the hub once (removeOldHubSecrets).
-func (w *applyWiring) ensureHubIdentity(ctx context.Context) error {
-	h := &hubIdentity{
-		app: w.app, st: w.state, jr: w.jr, sc: w.sc,
-		admin:     w.assertHub(w.signer.Admin),
-		ctl:       w.assertHub(w.signer.Controller),
-		pat:       w.hub(),
-		jailMount: w.b.MountDest(),
-		keyFP:     w.hubKey.Fingerprint(),
-		guestNow:  w.clock.Now,
-		runStart:  w.runStart,
-		reset:     w.resetHubIdentity,
-		restartHub: func(ctx context.Context) error {
-			return apply.RestartHub(ctx, w.app, w.deps, "")
-		},
-		linkBroker: w.ensureProjectProvider,
-		log:        w.log,
-		warn:       func(format string, args ...any) { w.log("lever: warning: "+format, args...) },
-	}
-	if err := h.run(ctx); err != nil {
-		return err
-	}
-	removeOldHubSecrets(ctx, h.ctl, w.state, h.warn)
-	return nil
-}
-
-// pinExperimentsBeforeRestart pins scion's experiments on the hub the
-// scion-server step is about to restart (prePinExperiments).
-func (w *applyWiring) pinExperimentsBeforeRestart(ctx context.Context) error {
-	return prePinExperiments(ctx, experimentsPin{
-		admin: w.assertHub(w.signer.Admin), st: w.state, known: w.sc.KnowsUATScope, now: w.clock.Now,
-		log: w.log, warn: func(format string, args ...any) { w.log("lever: warning: "+format, args...) },
-	})
-}
-
-// projectLinked is the register-project soundness predicate's link half
-// (treeLinkedTo) for the project hub-identity recorded.
-func (w *applyWiring) projectLinked(ctx context.Context, jp string) (bool, error) {
-	rec, found, err := w.state.LoadHubIdentity()
-	if err != nil || !found || rec.ProjectID == "" {
-		return false, err
-	}
-	return treeLinkedTo(ctx, w.jr, w.sc.ConfigGetProject, jp, rec.ProjectID)
-}
-
-// treeLinkedTo reports whether the jail's scion says the tree's project is
-// linked, and to hub project want: by the marker scion init wrote or, after
-// register-project's re-init gave the tree a new local ID, by the
-// hub.projectId pinHubProject wrote into the jail user's scion config, out of
-// the agents' reach.
-func treeLinkedTo(ctx context.Context, jr proc.Runner, get func(ctx context.Context, dir, key string) (string, error), jp, want string) (bool, error) {
-	linked, err := get(ctx, jp, "hub.linked")
-	if err != nil {
-		return false, err
-	}
-	if linked != "true" {
-		return false, nil
-	}
-	id, _, err := readProjectMarker(ctx, jr, jp)
-	if err != nil {
-		return false, err
-	}
-	if id == want {
-		return true, nil
-	}
-	hubID, err := get(ctx, jp, "hub.projectId")
-	if err != nil {
-		return false, err
-	}
-	return hubID == want, nil
 }
 
 // log prints user-facing lines on the command's stderr, or os.Stderr when cmd

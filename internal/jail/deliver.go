@@ -27,11 +27,12 @@ const (
 // deliverScript pastes stdin into claude's pane as one bracketed paste and
 // submits it. $1 is the tmux buffer name, $2 is 1 for an interrupt.
 //
-// Derived from scion's message delivery (pkg/agent/manager.go, the
+// Derived from the message delivery in pkg/agent/manager.go of an Apache
+// License 2.0 project, Copyright Google LLC (named in NOTICE): the
 // load-buffer, paste-buffer -p, Enter sequence and the interrupt keys sent
-// first; Copyright Google LLC, Apache License 2.0, see NOTICE). Scion runs
-// each step as its own exec; Lever runs the same steps as one script in one
-// exec, and targets the window by name, scion:agent, not scion:0.
+// first. That code runs each step as its own exec; Lever runs the same steps
+// as one script in one exec, and targets the window by name, lever:agent,
+// not by index.
 //
 //   - load-buffer reads the body from stdin: a body on tmux's command line
 //     is capped at 16 KiB.
@@ -43,7 +44,7 @@ const (
 //
 // The exit status says how far it got: 10, 11 and 13 before anything was
 // pasted, 12 after the paste.
-const deliverScript = `t=scion:agent
+const deliverScript = `t=lever:agent
 if [ "$2" = 1 ]; then
   tmux send-keys -t "$t" Escape || exit 13
   tmux send-keys -t "$t" C-c || exit 13
@@ -75,7 +76,7 @@ var ErrDeliverArgs = errors.New("delivery refused: invalid container id, buffer 
 // containerIDRE is a full podman container id.
 var containerIDRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// DeliverPane pastes body into claude's pane (scion:agent) in container
+// DeliverPane pastes body into claude's pane (lever:agent) in container
 // containerID with deliverScript, in one podman exec with a fixed argv. The
 // body goes on stdin only. Only the exit status is read: stdout and stderr
 // are capped and discarded, and no error carries text from the container.

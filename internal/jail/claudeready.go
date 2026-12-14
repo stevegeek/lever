@@ -26,8 +26,8 @@ const (
 	// no claude-ready hook (an older image, or a boot that could not write
 	// the file): no marker will come.
 	ClaudeReadyNoHook
-	// ClaudeReadyPaneGone: tmux did not list a live pane in scion's agent
-	// window. The caller reads the pane again (HarnessAlive) to tell a dead
+	// ClaudeReadyPaneGone: tmux did not list a live pane in the session's
+	// agent window. The caller reads the pane again (HarnessAlive) to tell a dead
 	// claude from a tmux that did not answer.
 	ClaudeReadyPaneGone
 )
@@ -58,7 +58,7 @@ set -- $st
 eval "st=\${20}"
 hooked= i=0
 while :; do
-  panes=$(tmux list-panes -t scion:agent -F '#{pane_dead} #{pane_id}' 2>/dev/null) || { echo gone; exit 0; }
+  panes=$(tmux list-panes -t lever:agent -F '#{pane_dead} #{pane_id}' 2>/dev/null) || { echo gone; exit 0; }
   live=$(printf '%s\n' "$panes" | while read -r dead id; do if [ "$dead" = 0 ]; then printf '%s\n' "$id"; fi; done)
   [ -n "$live" ] || { echo gone; exit 0; }
   if [ -z "$hooked" ]; then

@@ -8,9 +8,7 @@ import (
 	"strings"
 )
 
-// LLM-auth mode values: how an agent obtains its LLM credential. Deliberately
-// not shared with scion's --harness-auth vocabulary, which is scion's contract
-// and only coincides.
+// LLM-auth mode values: how an agent obtains its LLM credential.
 const (
 	LLMAuthAPIKey       = "api-key"
 	LLMAuthSubscription = "subscription"
@@ -25,7 +23,7 @@ const (
 // fullscreen default draws on the alternate screen, which tmux copy-mode and
 // a browser terminal's scrollback cannot see. It must be set before the
 // process starts: /tui default relaunches, and Claude Code refuses to
-// relaunch with the --system-prompt flag scion's harness passes. Claude Code
+// relaunch with a --system-prompt flag. Claude Code
 // 2.1.226 honours it (no ESC[?1049h).
 func HarnessEnvOverlay() map[string]string {
 	return map[string]string{

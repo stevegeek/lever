@@ -53,8 +53,8 @@ aroom() { achatrooms "$1" | s4 agentroom "$2" ${3:+"$3"}; }
 # inpane <agent> <text>: the agent's pane, or its transcripts (Claude Code
 # folds a long paste), hold the text.
 inpane() {
-	PA exec --user scion "lever--$1" sh -c 'tmux capture-pane -p -J -t lever:agent -S -5000 2>/dev/null | grep -qF -- "$1" ||
-		grep -lqF -- "$1" /home/scion/.claude/projects/*/*.jsonl 2>/dev/null' _ "$2" 2>/dev/null
+	PA exec --user lever "lever--$1" sh -c 'tmux capture-pane -p -J -t lever:agent -S -5000 2>/dev/null | grep -qF -- "$1" ||
+		grep -lqF -- "$1" /home/lever/.claude/projects/*/*.jsonl 2>/dev/null' _ "$2" 2>/dev/null
 }
 # mref <agent> <message id>: the ref of the message's delivery to the agent,
 # from the sent ledger.
@@ -365,7 +365,7 @@ PY
 limactl copy "$WORK/capflood.py" "$VM:/tmp/capflood.py" >/dev/null && X cp /tmp/capflood.py lever--worker:/tmp/capflood.py
 # An agent flood (worker's whole-room posts in pair) and a contact flood (20
 # posts at once in crew), with an operator's post in core between them.
-PA exec --user scion -e HOME=/home/scion lever--worker python3 /tmp/capflood.py chat_send '{"room":"pair","text":"stack e2e agent flood"}' 21 > "$WORK/aflood.out" 2>&1 &
+PA exec --user lever -e HOME=/home/lever lever--worker python3 /tmp/capflood.py chat_send '{"room":"pair","text":"stack e2e agent flood"}' 21 > "$WORK/aflood.out" 2>&1 &
 afpid=$!
 cflood() {
 	python3 -c 'import json, sys; print(json.dumps({"text": "stack e2e contact flood " + sys.argv[1], "key": "cflood-" + sys.argv[2] + "-" + sys.argv[1]}))' "$1" "$$" > "$WORK/cflood-$1.json"
@@ -451,8 +451,8 @@ while True:
     os.write(1, "".join(out).encode("utf-8", "replace"))
 PY
 limactl copy "$WORK/standin.py" "$VM:/tmp/standin.py" >/dev/null && X cp /tmp/standin.py lever--worker3:/tmp/standin.py && X exec lever--worker3 chmod 0755 /tmp/standin.py
-PA exec --user scion lever--worker3 tmux respawn-pane -k -t lever:agent "python3 /tmp/standin.py $LIVEMARK"
-checkx "worker3's pane runs the stand-in" 'waitfor 10 "PA exec --user scion lever--worker3 tmux capture-pane -p -t lever:agent | grep -q $LIVEMARK"'
+PA exec --user lever lever--worker3 tmux respawn-pane -k -t lever:agent "python3 /tmp/standin.py $LIVEMARK"
+checkx "worker3's pane runs the stand-in" 'waitfor 10 "PA exec --user lever lever--worker3 tmux capture-pane -p -t lever:agent | grep -q $LIVEMARK"'
 proxy "$OPERATOR" -N -m 15 "http://127.0.0.1:$RP/lever/api/agents/worker3/live" > "$WORK/live.out" 2>/dev/null
 checkx "an operator's stream carries the marker the agent printed" 'grep -q "^event: pane" "$WORK/live.out" && grep -q "$LIVEMARK" "$WORK/live.out"'
 checkx "with the escape sequence removed" '! grep -qi "\\\\u001b" "$WORK/live.out" && ! grep -q $'"'"'\x1b'"'"' "$WORK/live.out"'
@@ -482,7 +482,7 @@ print(json.dumps({"port": int(a[1]), "chrome": a[2], "agent": "worker3", "mark":
 if [ -z "$CHROME" ] || [ ! -d "$PWNODE/playwright-core" ]; then
 	bad "the terminal checks need Playwright's Chromium and playwright-core ($CHROME, $PWNODE)"
 else
-	SIZE_CMD="limactl shell --workdir / $VM -- sh -c 'XDG_RUNTIME_DIR=/run/user/\$(id -u) podman exec --user scion lever--worker3 tmux display -p -t lever:agent \"#{pane_width}x#{pane_height}\"'" \
+	SIZE_CMD="limactl shell --workdir / $VM -- sh -c 'XDG_RUNTIME_DIR=/run/user/\$(id -u) podman exec --user lever lever--worker3 tmux display -p -t lever:agent \"#{pane_width}x#{pane_height}\"'" \
 		NODE_PATH="$PWNODE" NODE_NO_WARNINGS=1 timeout 600 node "$REPO_ROOT/tools/test/stack-e2e-terminal.mjs" "$WORK/term.json" > "$WORK/term.out" 2>"$WORK/term.err"
 	python3 -c 'import json, sys
 try:
@@ -497,7 +497,7 @@ for k, c in d["checks"].items():
 	done < "$WORK/term.checks"
 	[ -s "$WORK/term.err" ] && tail -5 "$WORK/term.err" | sed 's/^/      | /'
 fi
-checkx "the typed text is in the pane (capture-pane)" 'PA exec --user scion lever--worker3 tmux capture-pane -p -J -t lever:agent -S -2000 | grep -qF "typed$TAG<CR>"'
+checkx "the typed text is in the pane (capture-pane)" 'PA exec --user lever lever--worker3 tmux capture-pane -p -J -t lever:agent -S -2000 | grep -qF "typed$TAG<CR>"'
 code=$(areq "$OPERATOR" POST /lever/api/agents/worker3/terminal '{}'); TK=$(aout 'd.get("ticket", "")')
 checkx "the ticket route answers a ticket and the pane's size ($code)" '[ "$code" = 200 ] && [ -n "$TK" ] && [ -n "$(aout "d.get(\"cols\", \"\")")" ]'
 # wscode <login> <origin or -> <ticket or ->: the status of a WebSocket
@@ -673,7 +673,7 @@ checkx "worker2 removed ($code), the message queued for it is not pasted" '[ "$c
 checkx "a contact gets 403 making, changing and deleting rooms" '[ "$(areq "$CONTACT" POST /lever/api/rooms "{\"name\":\"x2\",\"agents\":[\"worker\"]}")" = 403 ] && [ "$(areq "$CONTACT" POST "/lever/api/rooms/$PR/members" "{\"agent\":\"worker\"}")" = 403 ] && [ "$(areq "$CONTACT" DELETE "/lever/api/rooms/$PR")" = 403 ] && [ "$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/api/rooms/candidates")" = 403 ]'
 cat > "$WORK/jailcall.py" <<'PY'
 import glob, json, os, ssl, sys, urllib.error, urllib.request
-d = "/home/scion/.lever-id"
+d = "/home/lever/.lever-id"
 url = ""
 for p in [os.environ.get("LEVER_BOOTSTRAP", ""), "/run/lever/bootstrap.json"]:
     try:
@@ -698,7 +698,7 @@ limactl copy "$WORK/jailcall.py" "$VM:/tmp/jailcall.py" >/dev/null && X cp /tmp/
 jailcall() {
 	local out
 	for _ in 1 2 3; do
-		out=$(PA exec --user scion -e HOME=/home/scion lever--worker python3 /tmp/jailcall.py "$1" "$2" 2>&1 | tail -1)
+		out=$(PA exec --user lever -e HOME=/home/lever lever--worker python3 /tmp/jailcall.py "$1" "$2" 2>&1 | tail -1)
 		[[ "$out" == 000* ]] || break
 		sleep 2
 	done

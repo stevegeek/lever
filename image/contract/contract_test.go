@@ -56,7 +56,6 @@ func TestInImageCoversLever(t *testing.T) {
 		`[ "$(id -un)" = ` + jail.AgentUser + " ]",
 		`[ "$pw_home" = ` + path.Dir(path.Dir(jail.AgentSessionsDir)) + " ]",
 		"list-panes -t lever:agent",
-		"for c in sciontool scion; do",
 		"tmux -V",
 		`lever-agent "$v" --contract-probe`,
 		"for v in init harness; do",
@@ -111,28 +110,23 @@ func TestInImageCoversLeverLayer(t *testing.T) {
 }
 
 // lever-agent init boots every agent, the manager included: the lever
-// layer installs no pre-start hook, and the contract fails an image that
-// still holds Lever 1.x's.
+// layer installs no pre-start hook.
 func TestNoPreStartHook(t *testing.T) {
 	df := read(t, filepath.Join("..", "lever-claude", "Dockerfile"))
 	if strings.Contains(df, "/hooks/") || strings.Contains(df, "pre-start") {
 		t.Error("the lever layer installs a pre-start hook")
 	}
 	script := read(t, "in-image.sh")
-	if !strings.Contains(script, `if [ -e /etc/scion/hooks/pre-start.d/10-lever-agent-boot ]; then
-  fail `) {
-		t.Error("in-image.sh does not fail an image holding Lever 1.x's pre-start hook")
-	}
 	if !strings.Contains(script, "for v in init harness; do") {
 		t.Error("in-image.sh does not check the lever-agent init verb")
 	}
 }
 
 // The base adds no Claude Code of its own (the lever layer pins it once)
-// and nothing of Lever 1.x's engine, and the lever layer builds FROM it.
+// and no entrypoint, and the lever layer builds FROM it.
 func TestBaseShape(t *testing.T) {
 	df := read(t, filepath.Join("..", "lever-agent", "Dockerfile"))
-	for _, bad := range []string{"@anthropic-ai/claude-code", "sciontool", "bin/scion", "ENTRYPOINT"} {
+	for _, bad := range []string{"@anthropic-ai/claude-code", "ENTRYPOINT"} {
 		if strings.Contains(df, bad) {
 			t.Errorf("the base holds %q", bad)
 		}
@@ -184,7 +178,7 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 		"FAKE_IMAGE":      img,
 		"FAKE_ARCH":       "arm64",
 		"FAKE_ENTRYPOINT": `["bash"]`,
-		"FAKE_USER":       "scion",
+		"FAKE_USER":       "lever",
 		"FAKE_SIZE":       "900000000",
 		"FAKE_CLAUDE":     "2.1.296",
 		"FAKE_ABI":        "3",

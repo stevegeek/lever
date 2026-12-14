@@ -47,16 +47,15 @@ RUN apt-get update \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
-# The agent user keeps the name Lever 1.x gave it, so a home carried over
-# from 1.x keeps its paths.
-RUN useradd -m -s /bin/zsh -u 1000 -U scion \
-  && test "$(id -u scion):$(id -g scion)" = 1000:1000
+# The agent user, lever, home /home/lever.
+RUN useradd -m -s /bin/zsh -u 1000 -U lever \
+  && test "$(id -u lever):$(id -g lever)" = 1000:1000
 
 # The npm global prefix is the agent user's, so the agent can npm install -g
 # its own tools. The lever layer installs Claude Code into it as root.
-RUN mkdir -p /home/scion/.claude /workspace \
+RUN mkdir -p /home/lever/.claude /workspace \
     /usr/local/share/npm-global/bin /usr/local/share/npm-global/lib/node_modules \
-  && chown -R scion:scion /home/scion /workspace /usr/local/share/npm-global
+  && chown -R lever:lever /home/lever /workspace /usr/local/share/npm-global
 
 ENV NPM_CONFIG_PREFIX=/usr/local/share/npm-global
 ENV PATH=/usr/local/share/npm-global/bin:${PATH}

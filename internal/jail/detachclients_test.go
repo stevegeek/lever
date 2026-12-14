@@ -34,7 +34,7 @@ func TestAgentProbeDetachClients(t *testing.T) {
 			if err != nil && strings.Contains(err.Error(), "exec sessions") {
 				t.Errorf("no container text may reach the error: %v", err)
 			}
-			if len(calls) != 1 || !strings.Contains(calls[0], "podman exec --user scion lever--assistant sh -c") {
+			if len(calls) != 1 || !strings.Contains(calls[0], "podman exec --user lever lever--assistant sh -c") {
 				t.Errorf("calls %q", calls)
 			}
 		})

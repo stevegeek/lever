@@ -528,7 +528,7 @@ func TestInitStopDuringBootIs0(t *testing.T) {
 // Init runs tmux by its absolute path, and everything under the fixed PATH,
 // whatever PATH the container's env held (a home directory first, say).
 func TestInitDefaultsFixedPaths(t *testing.T) {
-	c := InitConfig{Env: []string{"PATH=/home/scion/go/bin:/usr/bin", "A=1"}}
+	c := InitConfig{Env: []string{"PATH=/home/lever/go/bin:/usr/bin", "A=1"}}
 	c.defaults()
 	if c.Tmux != "/usr/bin/tmux" {
 		t.Fatalf("Tmux = %q", c.Tmux)

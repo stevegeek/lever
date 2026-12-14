@@ -40,7 +40,7 @@ func TestAgentProbeClaudeSettings(t *testing.T) {
 	if got.Matches(&wire.Claude{AutoCompactWindow: 400000, AfterCompactNote: "other"}) || got.Matches(nil) {
 		t.Fatal("a different note or no config must not match")
 	}
-	if !strings.Contains(calls[0], "podman exec --user scion lever--assistant sh -c") || !strings.HasSuffix(calls[0], "sh "+wire.ManagedSettingsPath) {
+	if !strings.Contains(calls[0], "podman exec --user lever lever--assistant sh -c") || !strings.HasSuffix(calls[0], "sh "+wire.ManagedSettingsPath) {
 		t.Fatalf("argv %q", calls[0])
 	}
 }

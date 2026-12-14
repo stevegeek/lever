@@ -60,7 +60,7 @@ if [ "$image_arch" = "$arch" ]; then ok "architecture ${arch}"; else fail "archi
 # which in-image.sh checks is there, and never runs the image's.
 
 user="$(inspect '{{.Config.User}}')"
-if [ "$user" = scion ]; then ok "image user is the agent user"; else fail "image user is '${user}', want the agent user (USER scion)"; fi
+if [ "$user" = lever ]; then ok "image user is the agent user"; else fail "image user is '${user}', want the agent user (USER lever)"; fi
 
 # An image with no labels at all makes docker's index fail; that reads as a
 # missing label, which the checks below report.

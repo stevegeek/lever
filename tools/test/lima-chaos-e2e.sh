@@ -201,7 +201,7 @@ except (OSError, ValueError):
 print(a[0].get("desired", "") if a else "none")' "$RREC" "$NAME"
 }
 # MG <args...>: a command in the manager's container as the agent user.
-MG() { P exec --user scion "lever--$NAME" "$@"; }
+MG() { P exec --user lever "lever--$NAME" "$@"; }
 mcontinued() { MG sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
 # mconsistent <what>: the record agrees with podman ps: at most one container
 # of the manager, running exactly when the record wants it running.
@@ -214,7 +214,7 @@ mconsistent() {
 	checkx "$what: the record ($d) agrees with podman ps ($up running)" '{ [ "$d" = running ] && [ "$up" = 1 ]; } || { [ "$d" != running ] && [ "$up" = 0 ]; }'
 }
 started() { X inspect -f '{{.State.StartedAt}}' "lever--$NAME" 2>/dev/null; }
-old_transcript() { P exec --user scion "lever--$NAME" test -s /home/scion/.claude/projects/-workspace/chaos-old.jsonl; }
+old_transcript() { P exec --user lever "lever--$NAME" test -s /home/lever/.claude/projects/-workspace/chaos-old.jsonl; }
 claude_soon() { local _; for _ in $(seq 1 30); do claude_up && return 0; sleep 2; done; return 1; }
 # fits <secs> <scenario>: the scenario is selected and fits what is left of
 # the budget; otherwise it is reported as skipped.
@@ -255,7 +255,7 @@ checkx "the first up succeeds ($rc)" '[ "$rc" = 0 ]'
 if running; then ok "the manager runs"; else bad "the manager runs"; exit 1; fi
 lv "$WORK/wstart.log" 600 worker start worker --task-file "$WORK/task.txt" --json; rc=$?
 checkx "the worker starts ($rc)" '[ "$rc" = 0 ]'
-P exec --user scion "lever--$NAME" sh -c 'mkdir -p /home/scion/.claude/projects/-workspace && echo chaos-old > /home/scion/.claude/projects/-workspace/chaos-old.jsonl'
+P exec --user lever "lever--$NAME" sh -c 'mkdir -p /home/lever/.claude/projects/-workspace && echo chaos-old > /home/lever/.claude/projects/-workspace/chaos-old.jsonl'
 ID=$(mgrid)
 checkx "the manager has a record ($ID)" '[ -n "$ID" ] && [ "$ID" != none ]'
 
@@ -292,11 +292,11 @@ consistent() {
 # sessionId with the name, but it matches here as claude writes it): lever
 # starts a home holding none fresh.
 WSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
-WTR="/home/scion/.claude/projects/-workspace/$WSID.jsonl"
+WTR="/home/lever/.claude/projects/-workspace/$WSID.jsonl"
 WLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": "chaos-worker-old"}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$WSID")
-wold() { P exec --user scion lever--worker grep -q chaos-worker-old "$WTR"; }
-wcontinued() { P exec --user scion lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
-P exec --user scion lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$WTR" "$WLINE"
+wold() { P exec --user lever lever--worker grep -q chaos-worker-old "$WTR"; }
+wcontinued() { P exec --user lever lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
+P exec --user lever lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$WTR" "$WLINE"
 check "the worker holds a marker transcript" wold
 # wresumed <what>: a resume brings the worker back on its conversation.
 wresumed() {
@@ -521,7 +521,7 @@ fresh_killed() {
 	mconsistent "fresh-killed"
 	# The later scenarios run on this record and conversation.
 	ID=$(mgrid)
-	P exec --user scion "lever--$NAME" sh -c 'mkdir -p /home/scion/.claude/projects/-workspace && echo chaos-old > /home/scion/.claude/projects/-workspace/chaos-old.jsonl'
+	P exec --user lever "lever--$NAME" sh -c 'mkdir -p /home/lever/.claude/projects/-workspace && echo chaos-old > /home/lever/.claude/projects/-workspace/chaos-old.jsonl'
 }
 
 # wfault <kind>: a fault under the running worker.

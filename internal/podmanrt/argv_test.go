@@ -55,7 +55,7 @@ func head(rec Record) []string {
 
 func envFlags(auth, skip string) []string {
 	return []string{
-		"--env", "HOME=/home/scion", "--env", "USER=" + jail.AgentUser, "--env", "LOGNAME=" + jail.AgentUser,
+		"--env", "HOME=/home/lever", "--env", "USER=" + jail.AgentUser, "--env", "LOGNAME=" + jail.AgentUser,
 		"--env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin",
 		"--env", "LEVER_BOOTSTRAP=/run/lever/bootstrap.json",
 		"--env", "LEVER_START=/run/lever/start.json",
@@ -66,7 +66,7 @@ func envFlags(auth, skip string) []string {
 
 var fixedMounts = []string{
 	"--mount", "type=bind,src=/mnt/tree/workers/worker,dst=/workspace",
-	"--mount", "type=bind,src=/home/lever/.lever/agents/proj/worker/home,dst=/home/scion",
+	"--mount", "type=bind,src=/home/lever/.lever/agents/proj/worker/home,dst=/home/lever",
 	"--mount", "type=bind,src=/run/user/501/lever/tickets/worker,dst=/run/lever,ro",
 }
 

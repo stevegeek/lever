@@ -143,7 +143,7 @@ func managerHead(rec Record) []string {
 
 var managerFixedMounts = []string{
 	"--mount", "type=bind,src=/mnt/tree,dst=/workspace",
-	"--mount", "type=bind,src=/home/lever/.lever/agents/proj/mgr/home,dst=/home/scion",
+	"--mount", "type=bind,src=/home/lever/.lever/agents/proj/mgr/home,dst=/home/lever",
 	"--mount", "type=bind,src=/run/user/501/lever/tickets/mgr,dst=/run/lever,ro",
 }
 
@@ -222,7 +222,7 @@ func TestRunArgvManagerRefusals(t *testing.T) {
 		"worker tree mounts":  {func(r *Record) { *r = argvRecord(); r.TreeMounts = []TreeMount{{Rel: "kb"}} }, testTree + "/workers/worker"},
 		"worker nested virt":  {func(r *Record) { *r = argvRecord(); r.NestedVirt = true }, testTree + "/workers/worker"},
 		"shared at workspace": {func(r *Record) { r.Mounts = []Mount{{Source: "/mnt/tree/x", Target: "/workspace/x"}} }, testTree},
-		"shared at home":      {func(r *Record) { r.Mounts = []Mount{{Source: "/mnt/tree/x", Target: "/home/scion/x"}} }, testTree},
+		"shared at home":      {func(r *Record) { r.Mounts = []Mount{{Source: "/mnt/tree/x", Target: "/home/lever/x"}} }, testTree},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := managerArgvRecord()
@@ -266,7 +266,7 @@ func TestPlannedMountsManager(t *testing.T) {
 	}
 	exp := []jail.LiveMount{
 		{Target: "/workspace", Source: "/mnt/tree"},
-		{Target: "/home/scion", Source: "/home/lever/.lever/agents/proj/mgr/home"},
+		{Target: "/home/lever", Source: "/home/lever/.lever/agents/proj/mgr/home"},
 		{Target: "/run/lever", Source: "/run/user/501/lever/tickets/mgr", ReadOnly: true},
 		{Target: "/workspace/kb", Source: "/mnt/tree/kb"},
 		{Target: "/workspace/kb/private", Source: "/mnt/tree/kb/private", ReadOnly: true},

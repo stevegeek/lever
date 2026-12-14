@@ -875,7 +875,7 @@ Every agent, the manager included, is a plain podman container that Lever starts
   a suspended agent continues its conversation at the next start (`claude --continue`), a stopped
   one starts a new one.
 - **The home** is `~/.lever/agents/<project>/<name>/home` in the VM (the jail run user's home),
-  mounted at `/home/scion`. It holds the conversation. A recycle, purge or destroy deletes a
+  mounted at `/home/lever`. It holds the conversation. A recycle, purge or destroy deletes a
   worker's; `lever up --fresh` deletes the manager's, after a conversation backup.
 - **The records** are on the host, in `.lever-state/runtime/` (see
   [what lever writes](#what-lever-writes-and-what-to-retain)). A worker's image, workspace,
@@ -906,7 +906,7 @@ Every agent, the manager included, is a plain podman container that Lever starts
   Code's hooks and the agent's `report_status` calls) and `stalled` (working, and nothing heard for
   15 minutes), for the manager as for every other agent. `harness_error`, `quota_exhausted` and
   `degenerate_output` are not reported on Lever's runtime. Agent telemetry is off.
-- **Attach** with `lever attach NAME`: it runs `podman exec -it --user scion <project>--<name> tmux
+- **Attach** with `lever attach NAME`: it runs `podman exec -it --user lever <project>--<name> tmux
   attach -t lever` in the jail, for the manager too. No token is staged for it. The agent's tmux
   has no client of its own, so `--detach-others` detaches every other terminal, the chat page's
   [web terminals](/remote-access/#the-terminal) too (on Lima; OrbStack has none).
@@ -1272,7 +1272,7 @@ manager:
   the manager when apply mints its ticket, for a worker before every dispatch and resume. At every
   container start, `lever-agent boot` (run by `lever-agent init`, in every agent) writes them into
   Claude Code's managed-settings file, `/etc/claude-code/managed-settings.json` (lever's image
-  creates that directory for the `scion` user, because under rootless podman boot runs as that user):
+  creates that directory for the `lever` user, because under rootless podman boot runs as that user):
   `auto_compact_window` as `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`, the note as a `SessionStart` hook
   with matcher `compact` (the session start that follows a compaction), which runs
   `lever-agent after-compact` and gives the agent the note, marked
@@ -1288,7 +1288,7 @@ manager:
   what lever wrote until its next start. `lever apply` warns while the running manager differs,
   and doctor's `claude settings` row compares each running agent with the config.
 - **What the agent can change.** The settings are a configuration aid, not a boundary. The
-  managed-settings file is in the agent's own container and belongs to the `scion` user that runs
+  managed-settings file is in the agent's own container and belongs to the `lever` user that runs
   Claude Code, so the agent can change it during a session; boot writes it again from your
   lever.yaml at the next start, unless it cannot (the agent can also make the file or its
   directory unwritable; boot then logs `claude settings not delivered`, or, with no claude config,
@@ -1437,7 +1437,7 @@ not been reproduced.
   running", and exits, which ends the container. `lever apply` or `lever up` then reports the
   manager `came up, then died`, with the container's exit code. Lever no longer names this cause
   in that error (it reads no container log); doctor's row and the recovery below cover it.
-- **Recovery.** In the agent home (`/home/scion` in the agent's container), move aside the
+- **Recovery.** In the agent home (`/home/lever` in the agent's container), move aside the
   `~/.claude/sessions/*.json` records that hold `"kind":"bg"` or a `"parkedJobId"`, and
   `~/.claude/jobs/` and `~/.claude/daemon*`. The conversation transcript is not touched and
   stays. Then `lever stop && lever up` for the manager, or `lever worker resume NAME` for a worker

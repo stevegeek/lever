@@ -132,7 +132,7 @@ func ContainerName(project, agent string) string { return jail.ContainerName(pro
 // HomesRoot is the directory of this project's agent homes in the guest.
 func (r *Runtime) HomesRoot() string { return homesRoot(r.c) }
 
-// HomeDir is agent's home in the guest, mounted at /home/scion. It is
+// HomeDir is agent's home in the guest, mounted at /home/lever. It is
 // computed from the name at every use and never stored.
 func (r *Runtime) HomeDir(agent string) string { return homeDir(r.c, agent) }
 

@@ -13,7 +13,7 @@ import (
 
 // AgentSessionsDir is where Claude Code (2.1.322) keeps one <pid>.json per
 // running claude, interactive or in the background.
-const AgentSessionsDir = "/home/scion/.claude/sessions"
+const AgentSessionsDir = "/home/lever/.claude/sessions"
 
 // A record is a few hundred bytes; the total stays under the exec cap.
 const (

@@ -52,30 +52,27 @@ need_elf() { # need_elf <path> <who needs it>
 
 owner() { stat -c %u:%g "$1" 2>/dev/null; }
 
-echo "--- the agent user (podman's keep-id mapping, every lever probe: podman exec --user scion)"
-if [ "$(id -un)" = scion ] && [ "$(id -u):$(id -g)" = 1000:1000 ]; then
+echo "--- the agent user (podman's keep-id mapping, every lever probe: podman exec --user lever)"
+if [ "$(id -un)" = lever ] && [ "$(id -u):$(id -g)" = 1000:1000 ]; then
   ok "runs as the agent user, uid 1000, gid 1000"
 else
   fail "runs as $(id -un) ($(id -u):$(id -g)), want the agent user (1000:1000): image USER and podman's keep-id mapping"
 fi
-pw=$(getent passwd scion)
+pw=$(getent passwd lever)
 pw_home=$(printf '%s' "$pw" | cut -d: -f6)
 pw_shell=$(printf '%s' "$pw" | cut -d: -f7)
-if [ "$pw_home" = /home/scion ]; then ok "the agent user's home is /home/scion"; else fail "the agent user's home is '$pw_home', want /home/scion"; fi
+if [ "$pw_home" = /home/lever ]; then ok "the agent user's home is /home/lever"; else fail "the agent user's home is '$pw_home', want /home/lever"; fi
 if [ -n "$pw_shell" ] && [ -x "$pw_shell" ]; then ok "the agent user's login shell $pw_shell exists"; else fail "the agent user's login shell '$pw_shell' is not executable (tmux's shell window)"; fi
-if [ "${HOME:-}" = /home/scion ]; then ok "HOME=/home/scion"; else fail "HOME is '${HOME:-}', want /home/scion"; fi
-if [ "$(owner /home/scion)" = 1000:1000 ] && [ -w /home/scion ]; then
-  ok "/home/scion is the agent user's and writable (lever-agent init provisions the home under rootless podman)"
+if [ "${HOME:-}" = /home/lever ]; then ok "HOME=/home/lever"; else fail "HOME is '${HOME:-}', want /home/lever"; fi
+if [ "$(owner /home/lever)" = 1000:1000 ] && [ -w /home/lever ]; then
+  ok "/home/lever is the agent user's and writable (lever-agent init provisions the home under rootless podman)"
 else
-  fail "/home/scion is $(owner /home/scion), not the agent user's and writable: lever-agent init cannot provision it under rootless podman"
+  fail "/home/lever is $(owner /home/lever), not the agent user's and writable: lever-agent init cannot provision it under rootless podman"
 fi
 if [ -d /workspace ] && [ "$(owner /workspace)" = 1000:1000 ]; then ok "/workspace is the agent user's"; else fail "/workspace missing or not the agent user's (the agent's work tree mount point)"; fi
 if [ -d /tmp ] && [ -w /tmp ] && [ -k /tmp ]; then ok "/tmp is writable and sticky (the claude-ready marker)"; else fail "/tmp is not a writable sticky dir: the claude-ready marker cannot be written"; fi
 
 echo "--- the base layer (image/lever-agent)"
-for c in sciontool scion; do
-  if command -v "$c" >/dev/null 2>&1; then fail "$c is on PATH: Lever 2.0's image carries nothing of 1.x's engine"; fi
-done
 need_cmd tmux "lever-agent init runs the harness in a tmux session; lever's probes list its panes"
 tmux_want="tmux ${tmux_label%%-*}"
 if [ -z "$tmux_label" ]; then
@@ -102,17 +99,10 @@ if [ -n "$found_ti" ]; then ok "xterm-256color terminfo ($found_ti) for init's t
 if [ -f /usr/share/zoneinfo/UTC ]; then ok "tzdata (/usr/share/zoneinfo)"; else fail "no /usr/share/zoneinfo: a configured TZ silently becomes UTC"; fi
 if [ -s /etc/ssl/certs/ca-certificates.crt ]; then ok "CA bundle"; else fail "no /etc/ssl/certs/ca-certificates.crt: TLS from git and other tools fails"; fi
 
-echo "--- lever (the in-jail binaries, no pre-start hook, Claude Code's settings)"
+echo "--- lever (the in-jail binaries, Claude Code's settings)"
 for b in lever-agent lever-manager lever-tool-db; do
   need_elf "/usr/local/bin/$b" "lever"
 done
-# lever-agent init boots every agent (checked below); no 1.x pre-start
-# hook may be left to run lever-agent boot a second way.
-if [ -e /etc/scion/hooks/pre-start.d/10-lever-agent-boot ]; then
-  fail "a Lever 1.x pre-start hook is installed: lever-agent init boots every agent, and no hook may"
-else
-  ok "no pre-start hook (lever-agent init boots every agent)"
-fi
 ts=/usr/local/libexec/lever-toolshell
 if [ -f "$ts" ] && [ -x "$ts" ] && [ "$(owner "$ts")" = 0:0 ] && [ ! -w "$ts" ] && [ "$("$ts" "echo 'tool shell ok'" 2>/dev/null)" = "tool shell ok" ]; then
   ok "$ts (root's, runs a command: Claude Code's shell prefix, T0312)"
@@ -158,9 +148,9 @@ expect_env() { # expect_env <name> <value>: compares without printing the value
   eval "v=\${$1-}"
   if [ "$v" = "$2" ]; then ok "$1 as lever sets it"; else fail "$1 is not what image/lever-claude/Dockerfile sets"; fi
 }
-expect_env CLAUDE_CODE_CLIENT_CERT /home/scion/.lever-id/agent.crt
-expect_env CLAUDE_CODE_CLIENT_KEY /home/scion/.lever-id/agent.key
-expect_env NODE_EXTRA_CA_CERTS /home/scion/.lever-id/ca.crt
+expect_env CLAUDE_CODE_CLIENT_CERT /home/lever/.lever-id/agent.crt
+expect_env CLAUDE_CODE_CLIENT_KEY /home/lever/.lever-id/agent.key
+expect_env NODE_EXTRA_CA_CERTS /home/lever/.lever-id/ca.crt
 expect_env DISABLE_AUTOUPDATER 1
 expect_env LC_ALL C.UTF-8
 for c in head tr cut date readlink grep sleep wc stat od; do need_cmd "$c" "lever's probe scripts (internal/jail)"; done
@@ -224,7 +214,7 @@ case "$claude_ver" in
   [0-9]*.[0-9]*.[0-9]*) ok "claude --version runs ($claude_ver): init writes it into ~/.claude.json" ;;
   *) fail "claude --version printed '$claude_ver', not a version: init cannot write the version keys" ;;
 esac
-# /etc/claude-code writable and /home/scion owned by uid 1000 are checked
+# /etc/claude-code writable and /home/lever owned by uid 1000 are checked
 # above; init needs both as well (boot, first-run state).
 
 echo "--- end to end: the claude-ready hook in init's tmux session"

@@ -200,7 +200,7 @@ func TestAgentProbeAwaitClaudeReady(t *testing.T) {
 			t.Fatalf("%q: got %v, %v; want %v", c.out, got, err, c.want)
 		}
 		argv := host.Calls[0].Argv()
-		if !strings.Contains(argv, "podman exec --user scion lever--assistant sh -c") ||
+		if !strings.Contains(argv, "podman exec --user lever lever--assistant sh -c") ||
 			!strings.HasSuffix(argv, "sh "+wire.ReadyMarkerPath+" 20 "+wire.ReadyHookCommand+" "+wire.ManagedSettingsPath+" /proc") {
 			t.Fatalf("argv %q", argv)
 		}

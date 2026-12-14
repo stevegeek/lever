@@ -121,7 +121,7 @@ func cmdInit(args []string, l *slog.Logger) int {
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	home := os.Getenv("HOME")
 	if !filepath.IsAbs(home) {
-		home = "/home/scion"
+		home = "/home/lever"
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -151,7 +151,7 @@ func cmdHarness(args []string, l *slog.Logger) int {
 	}
 	home := os.Getenv("HOME")
 	if !filepath.IsAbs(home) {
-		home = "/home/scion"
+		home = "/home/lever"
 	}
 	return agent.Harness(context.Background(), envOr("LEVER_START", agent.DefaultStartPath), home, agent.HarnessExitPath)
 }

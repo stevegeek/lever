@@ -97,8 +97,8 @@ comparing the release in `lever_version` and fails when it differs. An image wit
 Cross-build for another arch with `LEVER_IMAGE_ARCH=amd64` (it tags the output `:amd64`).
 
 **The base image.** The image is built on Lever's base image, `image/lever-agent/`:
-a Debian trixie base (`node:24-trixie-slim`) with only what an agent container needs (the `scion`
-user, uid and gid 1000, home `/home/scion`, login shell zsh; git, tzdata, ca-certificates, procps
+a Debian trixie base (`node:24-trixie-slim`) with only what an agent container needs (the `lever`
+user, uid and gid 1000, home `/home/lever`, login shell zsh; git, tzdata, ca-certificates, procps
 and nano). The lever layer goes on top: Claude Code at its pin, the pinned tmux, lever's binaries
 and `/etc/claude-code`. The image comes to about 1 GB; `make image-contract` prints the built
 size. No base image has to be built or pulled from anywhere else.
@@ -110,7 +110,7 @@ such as curl, wget, jq, ripgrep, make, g++, vim, rsync and openssh-client. An ag
 of them gets it from an instance Dockerfile `FROM lever.local/lever-claude:<arch>`, as below.
 
 **Checking an image: `make image-contract`.** `image/contract/check-image.sh` checks a built image
-against what lever relies on: the `scion` user (uid and gid 1000, its home and shell), the labels
+against what lever relies on: the `lever` user (uid and gid 1000, its home and shell), the labels
 doctor reads, the pinned tmux, git, the terminfo and timezone data, lever's binaries for the right
 arch, `/etc/claude-code`, Claude Code at the labelled version (read from its `package.json`; it never
 runs `claude`), lever's environment variables and the commands lever's probes use. The image's own
@@ -131,7 +131,7 @@ every image build.
 lever's binaries. If your agents need a language toolchain or a project CLI, write an
 instance Dockerfile `FROM lever.local/lever-claude:<arch>` that adds it, and point `manager.image` (and any
 worker `image:`) at your tag. If your added layer does root-level work
-under `/home/scion`, end it by re-running `RUN chown -R scion:scion /home/scion` and `USER scion`.
+under `/home/lever`, end it by re-running `RUN chown -R lever:lever /home/lever` and `USER lever`.
 The jail runs rootless podman, where a root-owned home is unwritable by the agent and breaks
 `lever-agent init`'s boot. Keep instance-specific tooling in that layer, not in the framework image.
 An image built `FROM lever.local/lever-claude:<arch>` inherits its labels (`claude_code_version`,

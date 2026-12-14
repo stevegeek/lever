@@ -137,7 +137,7 @@ func TestHangupClientAndTermSize(t *testing.T) {
 	if err := p.HangupClient(context.Background(), testCID, 4321); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(calls[0], "podman exec --user scion "+testCID+" kill -HUP 4321") || !strings.HasPrefix(calls[0], "timeout ") {
+	if !strings.HasSuffix(calls[0], "podman exec --user lever "+testCID+" kill -HUP 4321") || !strings.HasPrefix(calls[0], "timeout ") {
 		t.Fatalf("hangup argv %q", calls[0])
 	}
 	for _, c := range []struct {
@@ -162,7 +162,7 @@ func TestHangupClientAndTermSize(t *testing.T) {
 			t.Fatalf("%q: size %dx%d %v", c.out, cols, rows, err)
 		}
 	}
-	if !strings.HasSuffix(calls[0], "podman exec --user scion "+testCID+" tmux display-message -p -t lever:agent #{window_width} #{window_height} #{status}") {
+	if !strings.HasSuffix(calls[0], "podman exec --user lever "+testCID+" tmux display-message -p -t lever:agent #{window_width} #{window_height} #{status}") {
 		t.Fatalf("size argv %q", calls[0])
 	}
 	for _, out := range []string{"", "200", "200 50", "200 50 1", "200 50 6", "200 50 yes", "x 50 on", "0 50 on", "501 50 on", "200 500 on", "200 -1 on", "200 50x on", "200 50 on x"} {

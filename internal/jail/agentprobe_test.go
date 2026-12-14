@@ -57,7 +57,7 @@ func TestAgentProbeHarnessAlive(t *testing.T) {
 		if noServer := strings.Contains(c.res.Stderr, "no server running") || strings.Contains(c.res.Stderr, "error connecting"); noServer != errors.Is(err, ErrNoTmuxServer) {
 			t.Errorf("%s: err=%v, want ErrNoTmuxServer=%v", c.name, err, noServer)
 		}
-		if argv := calls[0]; !strings.Contains(argv, "podman exec --user scion lever--assistant tmux list-panes -t lever:agent") {
+		if argv := calls[0]; !strings.Contains(argv, "podman exec --user lever lever--assistant tmux list-panes -t lever:agent") {
 			t.Errorf("%s: argv %q", c.name, argv)
 		}
 	}
@@ -157,7 +157,7 @@ func TestAgentProbeCapturePane(t *testing.T) {
 	if err != nil || out != "line one\nline two\n" {
 		t.Fatalf("CapturePane = %q, %v", out, err)
 	}
-	if !strings.Contains(calls[0], "podman exec --user scion lever--worker tmux capture-pane -p -J -t lever:agent -S -200") {
+	if !strings.Contains(calls[0], "podman exec --user lever lever--worker tmux capture-pane -p -J -t lever:agent -S -200") {
 		t.Fatalf("argv %q", calls[0])
 	}
 	for _, c := range []struct {

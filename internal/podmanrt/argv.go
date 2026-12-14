@@ -26,7 +26,7 @@ const (
 
 // Fixed paths inside the container.
 const (
-	containerHome     = "/home/scion"
+	containerHome     = "/home/lever"
 	containerStartDir = "/run/lever"
 	bootstrapEnv      = "LEVER_BOOTSTRAP"
 	bootstrapPath     = containerStartDir + "/bootstrap.json"
@@ -338,7 +338,7 @@ func bindMount(src, dst string, ro bool) string {
 // (the broker passes the ticket mount), but only exactly as runArgv makes
 // it, and it is then dropped as already there. Every other mount must have
 // clean paths, a target of its own, and stay clear of the fixed targets: a
-// mount over or under /workspace, /home/scion or /run/lever would change
+// mount over or under /workspace, /home/lever or /run/lever would change
 // what the post-start check and init rely on.
 //
 // Every other source must lie strictly below the tree: an allowlist, since

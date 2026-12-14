@@ -31,7 +31,7 @@ import (
 // tmux; the Lever agent image will do) with two scripts on top: a stand-in
 // for lever-agent init, which records start.json and starts a fake Claude
 // in tmux session lever, and that fake Claude, which writes a transcript and
-// appends every line it reads to /home/scion/fake-claude.log. The stand-in
+// appends every line it reads to /home/lever/fake-claude.log. The stand-in
 // goes once package 3's lever-agent init can boot without a broker.
 //
 // The tree must be the guest mount point of a host directory, as Lever's

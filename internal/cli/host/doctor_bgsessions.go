@@ -73,6 +73,6 @@ func checkBackgroundSessions(ctx context.Context, project string, agents []strin
 	return checkResult{check, true, strings.Join(parts, "; "), ""}
 }
 
-const bgSessionsFix = "in the agent's container (its home is /home/scion), move aside the ~/.claude/sessions/*.json records that hold " +
+const bgSessionsFix = "in the agent's container (its home is /home/lever), move aside the ~/.claude/sessions/*.json records that hold " +
 	"\"kind\":\"bg\" or a \"parkedJobId\", and ~/.claude/jobs/ and ~/.claude/daemon*; the conversation transcript stays. " +
 	"Do not use /background, /bg or the left-arrow key in an agent tmux. See the operations guide, \"Background sessions and /login\""

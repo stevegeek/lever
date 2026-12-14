@@ -47,9 +47,9 @@ RUN chmod 0755 /usr/local/libexec/lever-toolshell
 # "KEY" name — a false positive: these values are FILE PATHS, not secrets. The
 # key material is generated in the container at boot and never baked in. Don't
 # "fix" the warning by removing these; the harness needs the paths.)
-ENV CLAUDE_CODE_CLIENT_CERT=/home/scion/.lever-id/agent.crt
-ENV CLAUDE_CODE_CLIENT_KEY=/home/scion/.lever-id/agent.key
-ENV NODE_EXTRA_CA_CERTS=/home/scion/.lever-id/ca.crt
+ENV CLAUDE_CODE_CLIENT_CERT=/home/lever/.lever-id/agent.crt
+ENV CLAUDE_CODE_CLIENT_KEY=/home/lever/.lever-id/agent.key
+ENV NODE_EXTRA_CA_CERTS=/home/lever/.lever-id/ca.crt
 
 # Claude Code is baked at an EXPLICIT version. Bump this ARG deliberately (or pass
 # --build-arg CLAUDE_CODE_VERSION=...), rebuild, `lever apply`; running
@@ -105,7 +105,7 @@ ENV DISABLE_AUTOUPDATER=1
 # podman, and under its userns mapping a root-owned home is unwritable by the
 # agent, which breaks lever-agent init's first-run writes. The npm install
 # above runs as root and can leave root-owned files in it.
-RUN chown -R scion:scion /home/scion
+RUN chown -R lever:lever /home/lever
 
 # Claude Code's managed-settings directory, where lever-agent boot writes the
 # agent's claude_settings and after_compact_note, and turns off background
@@ -113,7 +113,7 @@ RUN chown -R scion:scion /home/scion
 # rootless podman lever-agent init runs as the agent user, not root, so the
 # directory must be the agent's: the agent can therefore change the file during a session,
 # and boot rewrites it from lever.yaml at the next start.
-RUN install -d -o scion -g scion -m 0755 /etc/claude-code
+RUN install -d -o lever -g lever -m 0755 /etc/claude-code
 
 # The lever version the binaries above were built from (what `lever version`
 # prints for that source; build-lever-image.sh passes it). `lever doctor`
@@ -128,4 +128,4 @@ LABEL lever_version="${LEVER_VERSION}"
 ARG LEVER_JAIL_ABI=
 LABEL lever_jail_abi="${LEVER_JAIL_ABI}"
 
-USER scion
+USER lever

@@ -12,9 +12,8 @@ import (
 )
 
 // AgentUser is the user every probe execs as, whatever USER the image
-// declares: it owns the agent's tmux server. The name is Lever 1.x's, kept so
-// a carried-over home keeps its paths.
-const AgentUser = "scion"
+// declares: it owns the agent's tmux server. Its home is /home/lever.
+const AgentUser = "lever"
 
 // Every exec into an agent container runs a program, or reads a file, the
 // agent may have replaced (lever treats the agent as root there; a FIFO makes

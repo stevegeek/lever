@@ -1,0 +1,77 @@
+package config
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// A key that is not one a template or a worker has would be ignored, and a
+// misspelt egress would leave its agents open: the load refuses it.
+func TestUnknownAgentKeysAreRefused(t *testing.T) {
+	worker := strings.Replace(templateBase, "dir: workers/scratch}", "dir: workers/scratch, KEY}", 1)
+	for name, tc := range map[string]struct{ body, want string }{
+		"template typo":      {templateBase + sessionTmpl + "    egres: closed\n", `templates[session] has unknown key "egres"`},
+		"template case":      {templateBase + sessionTmpl + "    Egress: closed\n", `unknown key "Egress"`},
+		"template nested":    {templateBase + sessionTmpl + "    on_destroy: {worspace: keep}\n", `templates[session].on_destroy has unknown key "worspace"`},
+		"template in a list": {templateBase + sessionTmpl + "    obtain: [{tool: db, op: read, oops: 1}]\n", `templates[session].obtain[0] has unknown key "oops"`},
+		"merged":             {"x-base: &b\n  egres: closed\n" + templateBase + strings.Replace(sessionTmpl, "    prefix: s\n", "    prefix: s\n    <<: *b\n", 1), `unknown key "egres"`},
+		"an alias":           {"x-list: &l\n  - {name: session, egres: closed}\n" + templateBase + "templates: *l\n", `unknown key "egres"`},
+		"worker typo":        {strings.Replace(worker, "KEY", "recycleable: true", 1), `workers[scratch] has unknown key "recycleable"`},
+		"worker egress":      {strings.Replace(worker, "KEY", "egress: closed", 1), "only a template"},
+		"worker input_root":  {strings.Replace(worker, "KEY", "input_root: x", 1), `unknown key "input_root"`},
+	} {
+		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
+	}
+	// A merged map whose keys are all known loads.
+	loadTemplates(t, "x-base: &b\n  idle_suspend: 2h\n"+templateBase+strings.Replace(sessionTmpl, "    prefix: s\n", "    prefix: s\n    <<: *b\n", 1))
+	// lever-upgrade-1x reads a 1.x config as 1.x did.
+	p := writeConfig(t, templateBase+sessionTmpl+"    egres: closed\n")
+	if _, err := loadNoHostChecks(p, true); err != nil {
+		t.Errorf("a 1.x load: %v", err)
+	}
+}
+
+var yamlBlockRE = regexp.MustCompile("(?s)```ya?ml\n(.*?)```")
+
+// Every configuration in the docs and the examples holds known keys only.
+func TestDocumentedConfigsHaveKnownKeys(t *testing.T) {
+	checked := 0
+	for _, root := range []string{"../../docs-site", "../../examples", "../../README.md"} {
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			var docs []string
+			b, err := os.ReadFile(p)
+			switch {
+			case err != nil:
+				return err
+			case strings.HasSuffix(p, ".yaml"):
+				docs = []string{string(b)}
+			case strings.HasSuffix(p, ".md"):
+				for _, m := range yamlBlockRE.FindAllStringSubmatch(string(b), -1) {
+					docs = append(docs, m[1])
+				}
+			}
+			for _, doc := range docs {
+				if strings.Contains(doc, "workers:") || strings.Contains(doc, "templates:") {
+					checked++
+				}
+				if err := refuseUnknownAgentKeys([]byte(doc)); err != nil && strings.Contains(err.Error(), "config:") {
+					t.Errorf("%s: %v", p, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if checked < 5 {
+		t.Fatalf("only %d configs found: the walk is broken", checked)
+	}
+}

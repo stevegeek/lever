@@ -213,6 +213,8 @@ A config that sets `ssh:`, or Lever 1.x's engine block, fails to load, naming th
 
 ### `workers[]`
 
+An unknown key in an entry of `workers[]` or `templates[]`, at any depth, is refused at load.
+
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
 | `name` | string | **yes** | - | Worker identity: its agent name, and its container `<project>--<name>`. |

@@ -131,6 +131,11 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	if err := yaml.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if !lever1x {
+		if err := refuseUnknownAgentKeys(b); err != nil {
+			return nil, err
+		}
+	}
 	app.dir = filepath.Dir(path)
 	// The instance root holds the config and boot material and must not be
 	// mounted, or a compromised agent could rewrite the config the host

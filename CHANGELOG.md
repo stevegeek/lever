@@ -24,6 +24,12 @@ version bump moves the block under the new version heading.
 - **`lever agent list` shows egress**, for templates and agents, and so do `--json`, remote-verb
   `list --json` and doctor's *spawned agents* row.
 
+### Changed
+
+- **An unknown key in a `workers[]` or `templates[]` entry is refused at load**, at any depth and
+  with its line. It was ignored, so a misspelt `egress: closed` would have left its agents open.
+  Remove or correct such a key before you upgrade.
+
 ## [2.0.0-alpha.2] - 2026-12-14
 
 ### Fixed

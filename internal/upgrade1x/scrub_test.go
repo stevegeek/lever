@@ -107,3 +107,80 @@ func TestImportScrubsTheHomes(t *testing.T) {
 		t.Fatalf("the manager's skills link was touched: %v %v", fi, err)
 	}
 }
+
+func TestRewriteHomePaths(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"a": "/home/scion/.local/bin/x", "b": "/home/scion"}`, `{"a": "/home/lever/.local/bin/x", "b": "/home/lever"}`},
+		{"PATH=/home/scion/go/bin:/home/scion/bin\n", "PATH=/home/lever/go/bin:/home/lever/bin\n"},
+		{`{"/home/scion": {"x": 1}}`, `{"/home/lever": {"x": 1}}`},
+		{"/home/scion", "/home/lever"},
+	} {
+		out, changed := rewriteHomePaths([]byte(c.in))
+		if !changed || string(out) != c.want {
+			t.Errorf("%q: got %q %v, want %q", c.in, out, changed, c.want)
+		}
+	}
+	// Another user's home, or none: left as it is.
+	for _, in := range []string{`{"a": "/home/scionist/x"}`, `{"a": "/home/scion2"}`, `{"a": "/workspace"}`, `/home/scion.old`} {
+		if out, changed := rewriteHomePaths([]byte(in)); changed || string(out) != in {
+			t.Errorf("%q: got %q %v", in, out, changed)
+		}
+	}
+}
+
+// The import rewrites the home's /home/scion paths in the files Claude and
+// lever read, and leaves the transcripts as they are.
+func TestImportRewritesTheHomePaths(t *testing.T) {
+	f := newFixture(t)
+	entry := filepath.Join(f.home, ".scion", "project-configs", "lever__c857bb16", ".scion", "agents")
+	w1 := filepath.Join(entry, "w1", "home")
+	files := map[string]string{
+		".claude.json":                           `{"projects": {"/workspace": {}, "/home/scion": {"allowedTools": []}}, "mcpServers": {"x": {"command": "/home/scion/bin/x"}}}`,
+		".claude/settings.json":                  `{"env": {"PATH": "/home/scion/go/bin:/usr/bin"}, "hooks": ` + scionHooks + `}`,
+		".claude/settings.local.json":            `{"statusLine": {"command": "/home/scion/.claude/status.sh"}}`,
+		".claude/plugins/installed_plugins.json": `{"p": {"installPath": "/home/scion/.claude/plugins/cache/p"}}`,
+		".claude/sessions/1234.json":             `{"pid": 1234, "cwd": "/home/scion"}`,
+		".claude/CLAUDE.md":                      "notes in /home/scion/notes.md\n",
+	}
+	for rel, body := range files {
+		write(t, filepath.Join(w1, rel), body)
+	}
+	transcript := `{"cwd": "/home/scion/x"}` + "\n"
+	write(t, filepath.Join(w1, ".claude", "projects", "-workspace", "old.jsonl"), transcript)
+	// A link in the sessions directory's place is not followed.
+	demo := filepath.Join(entry, "demo", "home", ".claude")
+	outside := filepath.Join(t.TempDir(), "sessions")
+	write(t, filepath.Join(outside, "9.json"), `{"cwd": "/home/scion"}`)
+	if err := os.Symlink(outside, filepath.Join(demo, "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	f.export()
+	var out bytes.Buffer
+	f.env.Out = &out
+	if err := Import(context.Background(), f.env, ImportOpts{}); err != nil {
+		t.Fatalf("import: %v\n%s", err, out.String())
+	}
+	h := f.runtime().HomeDir("w1")
+	for rel := range files {
+		b, err := os.ReadFile(filepath.Join(h, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "/home/scion") || !strings.Contains(string(b), "/home/lever") {
+			t.Errorf("~/%s is not rewritten: %s", rel, b)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(h, ".claude", "settings.json")); strings.Contains(string(b), "sciontool") {
+		t.Errorf("settings.json keeps a scion hook: %s", b)
+	}
+	if b, err := os.ReadFile(filepath.Join(h, ".claude", "projects", "-workspace", "old.jsonl")); err != nil || string(b) != transcript {
+		t.Errorf("the transcript changed: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(outside, "9.json")); err != nil || !strings.Contains(string(b), "/home/scion") {
+		t.Errorf("a file through the sessions link was rewritten: %q %v", b, err)
+	}
+	if !strings.Contains(out.String(), "w1: removed scion's state from its home and rewrote its /home/scion paths to /home/lever") ||
+		!strings.Contains(out.String(), "its records were left as they are") {
+		t.Fatalf("the rewrite is not reported:\n%s", out.String())
+	}
+}

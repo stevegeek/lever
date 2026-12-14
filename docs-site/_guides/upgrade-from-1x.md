@@ -67,6 +67,17 @@ directory of `lever.yaml` (or pass `--config PATH`).
      conversation. Every record is held, so no agent can start, until the
      last step. A hub record 2.0 does not know is named and not moved: its
      home goes with `~/.scion`, and its conversation is in the bundle.
+   - **The homes' paths.** 1.x's agent user was `scion`, its home
+     `/home/scion`; 2.0's is `lever`, home `/home/lever` (the same uid and
+     gid, 1000). In each moved home, import removes scion's hooks, managed
+     instruction blocks and skills, and rewrites the absolute `/home/scion`
+     paths to `/home/lever` in the files Claude Code and lever read:
+     `~/.claude.json`, `~/.claude/settings.json`,
+     `~/.claude/settings.local.json`, `~/.claude/CLAUDE.md`, the plugin
+     records in `~/.claude/plugins/` and the session records in
+     `~/.claude/sessions/`. The transcripts are history and stay as they
+     are. A path anywhere else (your own scripts in the home, the tree's
+     files) is yours to change.
    - **The chat history** is written into the local chat store, each row
      signed by the instance's identity and marked imported. An imported row
      shows on the chat page, never reaches an agent and never counts as

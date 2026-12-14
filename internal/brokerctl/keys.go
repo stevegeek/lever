@@ -10,11 +10,28 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
+// makePrivate takes group and other access off dir. A state directory from
+// an early 1.x is 0755, and the chat server refuses to put its socket in a
+// directory others can reach. A link is left for that check to refuse.
+func makePrivate(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() || fi.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	return os.Chmod(dir, fi.Mode().Perm()&0o700)
+}
+
 // EnsureKeys loads the CA and capability-signing keypair from the state dir,
 // generating them (0600) on first use, so issued agent certs survive a
 // broker restart.
 func EnsureKeys(st state.State) (token.KeyPair, *ca.CA, error) {
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
+		return token.KeyPair{}, nil, fmt.Errorf("brokerctl: state dir: %w", err)
+	}
+	if err := makePrivate(st.Dir); err != nil {
 		return token.KeyPair{}, nil, fmt.Errorf("brokerctl: state dir: %w", err)
 	}
 	kp, err := loadOrGenerate(st.BrokerKey(),

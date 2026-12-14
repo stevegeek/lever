@@ -119,3 +119,24 @@ func TestSaveDirectivesIsAtomicAndReplaces(t *testing.T) {
 		}
 	}
 }
+
+// A state directory from an early 1.x is 0755; the chat server needs 0700.
+func TestEnsureKeysMakesTheStateDirPrivate(t *testing.T) {
+	s := state.ForConfig(t.TempDir())
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := EnsureKeys(s); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Fatalf("state dir is %v, want 0700", fi.Mode().Perm())
+	}
+}

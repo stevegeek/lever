@@ -122,6 +122,9 @@ var doctorHTTPClient = &http.Client{Timeout: 3 * time.Second}
 // stateRel renders a state-dir file relative to the instance root, as fix
 // text names it.
 func stateRel(st state.State, path string) string {
+	if rel, err := filepath.Rel(st.Dir, path); err == nil && filepath.IsLocal(rel) {
+		return filepath.Join(filepath.Base(st.Dir), rel)
+	}
 	return filepath.Join(filepath.Base(st.Dir), filepath.Base(path))
 }
 

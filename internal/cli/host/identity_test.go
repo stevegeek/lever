@@ -306,3 +306,31 @@ func TestIdentityVerbsRefuseWhileLocked(t *testing.T) {
 		t.Fatal("a refused verb changed the identity")
 	}
 }
+
+// TestIdentityMovedWarning: `lever up` says why chat is off in a copied
+// state directory, before and after the broker's first start there made it
+// an instance id of its own, and says nothing for the original or for a
+// directory with no identity.
+func TestIdentityMovedWarning(t *testing.T) {
+	cfg, st, _ := identityInstance(t, true)
+	if w := identityMovedWarning(st); w != "" {
+		t.Fatalf("the original: %q", w)
+	}
+	_, none, _ := identityInstance(t, false)
+	if w := identityMovedWarning(none); w != "" {
+		t.Fatalf("no identity: %q", w)
+	}
+	cpDir := filepath.Join(t.TempDir(), "copy")
+	copyDir(t, filepath.Dir(cfg), cpDir)
+	cp := state.ForConfig(cpDir)
+	if w := identityMovedWarning(cp); !strings.Contains(w, "moved or copied") || !strings.Contains(w, "lever identity new") {
+		t.Fatalf("the copy: %q", w)
+	}
+	// The broker's start there gives the copy an instance id of its own.
+	if _, err := cp.EnsureInstanceID(); err != nil {
+		t.Fatal(err)
+	}
+	if w := identityMovedWarning(cp); !strings.Contains(w, "moved or copied") {
+		t.Fatalf("the copy, after its first start: %q", w)
+	}
+}

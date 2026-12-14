@@ -82,6 +82,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			Skill:        skill,
 			IdleSuspend:  t.IdleSuspend,
 			EgressClosed: t.EgressSealed(),
+			InputRoot:    t.InputRoot,
 			Sealed:       t.Messaging == config.MessagingNone,
 			Rooms:        slices.Clone(t.Rooms),
 			MaxRuntime:   t.MaxRuntime,

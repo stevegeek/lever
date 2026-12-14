@@ -40,6 +40,8 @@ type SpawnShape struct {
 	// EgressClosed gives the agent's container its own rules: the broker's
 	// jail port and loopback, nothing else.
 	EgressClosed bool
+	// Input: the workspace's InputDir is mounted read-only.
+	Input bool
 }
 
 // ShapedRuntime is a WorkerRuntime that can start an agent with a SpawnShape
@@ -53,11 +55,11 @@ type ShapedRuntime interface {
 	EgressClosed(agent string) (bool, error)
 }
 
-var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent")
+var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input")
 
 // startSpawned starts a new spawned agent with spec's shape.
 func (b *Broker) startSpawned(ctx context.Context, spec WorkerSpec, o agentrt.StartOpts) error {
-	if sh := (SpawnShape{EgressClosed: spec.EgressClosed}); sh != (SpawnShape{}) {
+	if sh := (SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input}); sh != (SpawnShape{}) {
 		sr, ok := b.runtime.(ShapedRuntime)
 		if !ok {
 			return errNoShapedRuntime
@@ -151,6 +153,8 @@ type WorkerSpec struct {
 	MessageMode string
 	// EgressClosed is the template's egress: closed as configured now.
 	EgressClosed bool
+	// Input: the agent was spawned with one (AgentRecord.Input).
+	Input bool
 	// spawned is set by the registry for an agent spawned from a template.
 	spawned bool
 }

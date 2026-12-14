@@ -16,6 +16,11 @@ version bump moves the block under the new version heading.
   leaves no container. The template needs `llm_auth: api-key`, and `egress: open` in an instance
   whose `egress` is closed is refused at load. An agent keeps its own posture: a resume tightens it
   to its template's and never opens it. Existing templates and agents are unchanged.
+- **A spawn can take an input.** `templates[].input_root` names a host directory, and `--input NAME`
+  (`lever agent spawn` and the ssh `spawn`) copies its subdirectory `NAME` into the new agent's
+  workspace, read-only to the agent at `/workspace/input` at every start. A missing, unsafe or
+  too large input is refused (`bad-input`) before anything is created. Destroy never touches the
+  original.
 - **`lever agent list` shows egress**, for templates and agents, and so do `--json`, remote-verb
   `list --json` and doctor's *spawned agents* row.
 

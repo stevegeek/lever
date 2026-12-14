@@ -83,6 +83,9 @@ type AgentRecord struct {
 	// Obtain is the subset of its template's obtain its spawner chose
 	// (spawn --obtain), fixed at spawn; nil: the template's whole obtain.
 	Obtain []GrantRef `json:"obtain"`
+	// Input is the directory under its template's input_root its spawner
+	// named (spawn --input), copied into its workspace at InputDir.
+	Input string `json:"input,omitempty"`
 }
 
 // GrantRef is one (tool, op) capability grant, as a record keeps it.
@@ -113,6 +116,7 @@ func agentObtain(t TemplateSpec, rec AgentRecord) []rules.Grant {
 // reserveOpt is what a spawn records beyond the template's own fields.
 type reserveOpt struct {
 	obtain []GrantRef
+	input  string
 }
 
 // AgentsState is the registry file.
@@ -151,6 +155,9 @@ type TemplateSpec struct {
 	// EgressClosed is egress: closed: the template's agents get their own
 	// closed rules.
 	EgressClosed bool
+	// InputRoot is the host directory a spawn's --input is named under ("":
+	// it takes none).
+	InputRoot string
 	// Sealed is messaging: none (AgentRecord.Sealed).
 	Sealed bool
 	// Rooms are the configured rooms every agent of the template is in
@@ -310,7 +317,7 @@ func bareSpec(rec AgentRecord, tree string) WorkerSpec {
 func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
-	s.EgressClosed = t.EgressClosed
+	s.EgressClosed, s.Input = t.EgressClosed, rec.Input != ""
 	if rec.Sealed {
 		s.MessageMode = agentrt.MessageModeOwner
 	}
@@ -595,6 +602,7 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 		if o.obtain != nil {
 			rec.Obtain = append([]GrantRef{}, o.obtain...)
 		}
+		rec.Input = o.input
 	}
 	r.records[name] = rec
 	if err := r.saveLocked(); err != nil {

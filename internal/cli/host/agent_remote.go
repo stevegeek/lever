@@ -72,7 +72,7 @@ var remoteGrantRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.[A-Za-z0-9_*:
 var remoteSinceRE = regexp.MustCompile(`^([0-9]{1,4}[dh]|[0-9]{4}-[0-9]{2}-[0-9]{2}|today)$`)
 
 // remoteGrammar is the whole grammar, for refusals.
-const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
+const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
 	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | usage [--since WHEN]"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
@@ -108,6 +108,8 @@ func remoteRefusal(reason string) string {
 		return "the results are past the fetch limits (64 MiB, 10,000 entries, 16 levels)"
 	case broker.ReasonBadObtain:
 		return "an --obtain entry is not one of the template's grants"
+	case broker.ReasonBadInput:
+		return "the --input is missing, unsafe or too large, or the template takes none; nothing was spawned"
 	case broker.ReasonPastDeadline:
 		return "the agent is past its template's max_runtime: destroy it"
 	case broker.ReasonNoArchive:
@@ -129,6 +131,7 @@ type remoteVerb struct {
 	label    string   // spawn, restore
 	memory   string   // spawn, restore; "" for the default
 	obtain   []string // spawn; nil for the template's whole obtain
+	input    string   // spawn; "" for none
 	name     string   // destroy, suspend, resume, restore, archive-delete
 	stop     bool     // destroy
 	since    string   // usage; "" for the last 7 days
@@ -206,6 +209,28 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			rest = append(append([]string{}, rest[:at]...), rest[at+2:]...)
 		} else if len(rest) > at && strings.HasPrefix(rest[at], "--obtain") {
 			return remoteVerb{}, errors.New("write --obtain LIST, with a space, after the template and any --memory SIZE")
+		}
+		// --input comes last before the label. A spawn must never lose one it
+		// was given, so a word that looks like it anywhere else is refused,
+		// and so is a flag after it that would end in the label.
+		if at = 0; len(rest) >= 2 && rest[0] == "--memory" {
+			at = 2
+		}
+		flags := []string{"--input"}
+		if len(rest) > at && rest[at] == "--input" {
+			if len(rest) < at+2 || !broker.ValidInputName(rest[at+1]) {
+				return remoteVerb{}, errors.New("--input needs the name of a directory under the template's input_root")
+			}
+			v.input = rest[at+1]
+			rest = append(append([]string{}, rest[:at]...), rest[at+2:]...)
+			flags = append(flags, "--memory", "--obtain")
+		}
+		for _, word := range rest[min(at, len(rest)):] {
+			for _, f := range flags {
+				if strings.HasPrefix(word, f) {
+					return remoteVerb{}, fmt.Errorf("%s is out of place: write spawn TEMPLATE [--memory SIZE] [--obtain LIST] [--input NAME] [LABEL...]", f)
+				}
+			}
 		}
 		if err := sizeAndLabel(rest); err != nil {
 			return remoteVerb{}, err
@@ -307,6 +332,8 @@ type remoteTemplate struct {
 	// Egress is "closed" when its agents reach nothing but the broker, else
 	// "open".
 	Egress string `json:"egress,omitempty"`
+	// TakesInput: a spawn from it may name an --input.
+	TakesInput bool `json:"takes_input,omitempty"`
 }
 
 // remoteUsage is `usage`: the caller's own agents' token use, by agent.
@@ -349,6 +376,8 @@ type remoteAgent struct {
 	// Egress is the agent's own posture, "closed" or "open"; absent when its
 	// record was not read.
 	Egress string `json:"egress,omitempty"`
+	// Input is the --input it was spawned with.
+	Input string `json:"input,omitempty"`
 	// QueuedMessages counts the messages the broker holds for it until it
 	// runs again.
 	QueuedMessages int `json:"queued_messages"`
@@ -522,13 +551,14 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			return fail(err, broker.ReasonBadRequest, exitWorkerRefused)
 		}
 		var resp broker.SpawnResponse
-		if err := post(broker.PathOperatorAgentSpawn, broker.SpawnRequest{Template: v.template, Task: brief, Label: v.label, Memory: v.memory, Obtain: v.obtain, By: by}, &resp); err != nil {
+		if err := post(broker.PathOperatorAgentSpawn, broker.SpawnRequest{Template: v.template, Task: brief, Label: v.label, Memory: v.memory, Obtain: v.obtain, Input: v.input, By: by}, &resp); err != nil {
 			return err
 		}
 		res.OK, res.Name, res.Phase = true, safeToken(resp.Name), safeToken(resp.Phase)
 		if _, ok := broker.ParseMemorySize(resp.Memory); ok {
 			res.Memory = resp.Memory
 		}
+		res.Input = v.input
 	case "destroy":
 		if err := own(); err != nil {
 			return err
@@ -687,7 +717,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				if _, ok := broker.ParseMemorySize(t.MemoryDefault); ok {
 					rt.MemoryDefault = t.MemoryDefault
 				}
-				rt.Egress = remoteEgress(t.Egress)
+				rt.Egress, rt.TakesInput = remoteEgress(t.Egress), t.TakesInput
 				out.Templates = append(out.Templates, rt)
 			}
 		}
@@ -699,6 +729,9 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 					ra.Memory, ra.MemoryBytes = a.Memory, a.MemoryBytes
 				}
 				ra.Egress = remoteEgress(a.Egress)
+				if broker.ValidInputName(a.Input) {
+					ra.Input = a.Input
+				}
 				ra.WaitingSince, ra.Report = a.WaitingSince, a.Report
 				if a.OnDeadline == broker.OnDeadlineStop || a.OnDeadline == broker.OnDeadlineDestroy {
 					ra.Deadline, ra.OnDeadline = a.Deadline, a.OnDeadline

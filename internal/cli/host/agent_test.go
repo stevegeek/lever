@@ -40,6 +40,28 @@ func TestAgentSpawnPostsToTheOperatorSocket(t *testing.T) {
 	}
 }
 
+// --input is sent; an empty or unsafe one is refused before anything is
+// sent, never taken as no input.
+func TestAgentSpawnInput(t *testing.T) {
+	dir := msgDir(t)
+	t.Chdir(dir)
+	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentSpawn: {body: `{"name":"s-abc234","template":"session","phase":"running","input":"t-412"}`}})
+	for _, bad := range []string{"", "../x", "a/b"} {
+		out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "spawn", "session", "--json", "--input", bad)
+		if exitCodeOf(err) != exitWorkerRefused || len(rec.all()) != 0 || !strings.Contains(out, broker.ReasonBadInput) {
+			t.Fatalf("%q: %v (%s), %d requests", bad, err, out, len(rec.all()))
+		}
+	}
+	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "spawn", "session", "--json", "--input", "t-412")
+	if err != nil || !strings.Contains(out, `"input":"t-412"`) {
+		t.Fatalf("%v (%s)", err, out)
+	}
+	var got broker.SpawnRequest
+	if reqs := rec.all(); len(reqs) != 1 || json.Unmarshal([]byte(reqs[0].body), &got) != nil || got.Input != "t-412" {
+		t.Fatalf("%+v", rec.all())
+	}
+}
+
 // A refusal keeps its reason and exit code, in --json too.
 func TestAgentSpawnRefusals(t *testing.T) {
 	for _, tc := range []struct {
@@ -51,6 +73,7 @@ func TestAgentSpawnRefusals(t *testing.T) {
 		{http.StatusConflict, broker.ReasonTemplateBusy, exitWorkerBusy},
 		{http.StatusNotFound, broker.ReasonNoTemplate, exitWorkerRefused},
 		{http.StatusBadRequest, broker.ReasonBadLabel, exitWorkerRefused},
+		{http.StatusBadRequest, broker.ReasonBadInput, exitWorkerRefused},
 		{http.StatusBadGateway, broker.ReasonNotLive, exitWorkerResumeFailed},
 	} {
 		dir := msgDir(t)

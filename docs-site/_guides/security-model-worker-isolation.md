@@ -254,7 +254,8 @@ An agent spawned from a template is a worker in every check above: it mounts onl
 `<dir_root>/<name>`, holds only its template's grants, and is started and resumed through the same
 broker checks. What spawning adds, and how it is held:
 
-- **The spawner chooses only the task, a label and a memory size.** The size must be one of the
+- **The spawner chooses only the task, a label, a memory size and, on the host or over ssh, a subset
+  of the template's grants and an input.** The size must be one of the
   template's `memory_sizes`, matched by value; the broker refuses a spawn body with any other
   field, picks the name itself and builds the spec from the template alone. A template the manager
   may spawn from may obtain and delegate only what the manager obtains (config load enforces it),
@@ -412,6 +413,19 @@ broker checks. What spawning adds, and how it is held:
   some; only the operator can suspend another's agents. Bound each template with `max_running`
   and its `memory_sizes`, so that what the manager's and each key's templates can hold at once
   leaves room for the rest, or set `broker.memory_budget` with that in mind.
+
+**A spawn's input.** A template's `input_root` is the one host directory outside the tree the broker
+takes agent files from (`internal/broker/input.go`), on the word of the operator or an ssh caller,
+never the manager's or the page's. Config load refuses a root that holds or lies in the tree or the state directory, or
+that holds the config, the operator's home or a secret the config names, compared by identity, and
+each spawn compares it with the tree again. The caller gives one path component; the broker opens
+it as a real directory and walks it by handles, following no link and running nothing, checks it
+whole before it draws a name, and copies it through the new workspace's own handle. A link is
+copied only when it is relative and cannot lead out of the input. A hard link is a plain file to
+it: who may write to `input_root` decides what is in it. The runtime record says the
+agent has an input, so every start binds the copy read-only over `/workspace/input`, with the same
+kernel-side mount check as the workspace. The manager can read the copy; it cannot change it,
+since it sees every `dir_root` read-only.
 
 ### 4.7 Rooms: who may message whom
 

@@ -248,6 +248,7 @@ $session_rooms
     max_instances: 2
     max_running: 1
     egress: ${SHUT_EGRESS:-closed}
+    input_root: inputs
 broker:
   jail_port: $JP
   admin_port: $AP
@@ -953,6 +954,36 @@ checkx "a closed agent whose rules fail does not start" '[[ "$out" == *"\"ok\":f
 checkx "and leaves no container" '! X ps -a --format "{{.Names}}" | grep -q "^lever--c-"'
 checkx "and no runtime record" '! grep -qE "\"name\": *\"c-" "$INST/.lever-state/runtime/agents.json"'
 checkx "the open agent still runs" 'X ps --format "{{.Names}}" | grep -qx "lever--$O1"'
+
+say "a spawn's input (templates[].input_root, --input)"
+mkdir -p "$INST/inputs/t-1/src" "$INST/inputs/bad"
+echo "input $$" > "$INST/inputs/t-1/src/f.txt"; ln -s src/f.txt "$INST/inputs/t-1/l"
+ln -s /etc/passwd "$INST/inputs/bad/l"; ln -s t-1 "$INST/inputs/alias"
+for i in missing bad alias ../inputs/t-1; do
+	out=$(LA spawn shut --task-file "$WORK/brief.md" --input "$i" --json)
+	checkx "the input $i is refused" '[[ "$out" == *"\"reason\":\"bad-input\""* ]]'
+done
+checkx "and nothing was created for them" '[ -z "$(ls -A "$INST/workspace/shut" 2>/dev/null)" ]'
+I1=$(LA spawn shut --task-file "$WORK/brief.md" --input t-1 --json | jname)
+check "an agent spawns with an input ($I1)" await_agent "$I1"
+IX() { WP exec --user "$1" "lever--$I1" sh -c "$2" 2>/dev/null; }
+# input_checks <when>
+input_checks() {
+	checkx "$1: it reads its input, through a link too" '[ "$(IX lever "cat /workspace/input/src/f.txt /workspace/input/l | sort -u")" = "input $$" ]'
+	for u in lever root; do
+		checkx "$1: $u may not write, add, remove or rename in it" '[ "$(IX $u "cd /workspace; for c in \"echo x >> input/src/f.txt\" \"touch input/n\" \"rm -f input/l\" \"mv input i2\" \"mount -o remount,rw /workspace/input\"; do sh -c \"\$c\" && echo wrote; done; echo end")" = end ]'
+	done
+	checkx "$1: it may write beside it" 'IX lever "echo x > /workspace/out.txt"'
+}
+input_checks "spawned"
+echo changed > "$INST/inputs/t-1/src/f.txt"
+(cd "$INST" && "$LEVER" worker suspend "$I1" 2>&1; "$LEVER" worker resume "$I1" 2>&1) | tail -1 | sed 's/^/      | /'
+check "it resumes" await_agent "$I1"
+input_checks "resumed, the original changed"
+checkx "lever agent list --json names its input" 'LA list --json | grep -q "\"input\": *\"t-1\""'
+LA destroy "$I1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
+checkx "destroy leaves the operator's input" '[ "$(cat "$INST/inputs/t-1/src/f.txt")" = changed ] && [ ! -e "$INST/workspace/shut/$I1" ]'
+
 LA destroy "$O1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
 
 say "a sealed template with a deadline (messaging: none, max_runtime)"
@@ -1080,6 +1111,9 @@ checkx "the fetch holds no link" '! tar -tf "$WORK/fetch-live.tar" | grep -q bri
 checkx "another key may not fetch them" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="fetch $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key lists it, and no other agent" 'o=$(RV list </dev/null); [[ "$o" == *"\"$S3\""* && "$o" != *"$S1"* && "$o" != *"$S2"* ]]'
 checkx "a shell command is refused" 'o=$(RV "sh -c id" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
+out=$(RV "spawn session --input t-1 x" < "$WORK/brief.md")
+checkx "an --input for a template that takes none is refused" '[[ "$out" == *"\"reason\":\"bad-input\""* ]]'
+checkx "a misplaced --input is refused" 'o=$(RV "spawn session x --input t-1" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 checkx "a template not listed is refused" 'o=$(RV "spawn other" </dev/null); [[ "$o" == *"\"reason\":\"no-template\""* ]]'
 checkx "a destroyed agent of the operator's is not the key's" 'o=$(RV "destroy $S1" </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key suspends its agent" 'RV "suspend $S3" </dev/null | grep -q "\"ok\":true"'

@@ -270,6 +270,8 @@ func (r *Runtime) StartKind(ctx context.Context, o agentrt.StartOpts, kind strin
 type Shape struct {
 	// EgressClosed: Record.Egress is EgressClosed.
 	EgressClosed bool
+	// Input: Record.Input is set. InputDir is already in the workspace.
+	Input bool
 }
 
 // StartShaped is StartKind with sh.
@@ -281,6 +283,7 @@ func (r *Runtime) StartShaped(ctx context.Context, o agentrt.StartOpts, kind str
 	if sh.EgressClosed {
 		rec.Egress = EgressClosed
 	}
+	rec.Input = sh.Input
 	if err := r.checkStartable(rec); err != nil {
 		return err
 	}

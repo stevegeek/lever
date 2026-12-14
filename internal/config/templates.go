@@ -56,6 +56,10 @@ type Template struct {
 	// alias, by rules in its own network namespace). It narrows the jail's
 	// posture and never widens it.
 	Egress EgressMode `yaml:"egress" json:",omitempty"`
+	// InputRoot is a host directory outside the tree whose direct
+	// subdirectories a spawn may name (--input): a copy of the one named is
+	// read-only in the new agent. "": its spawns take no input.
+	InputRoot string `yaml:"input_root" json:",omitempty"`
 	// IdleSuspend suspends an instance that has waited at its prompt this
 	// long (0, the default, never does). Suspend keeps the conversation.
 	IdleSuspend time.Duration `yaml:"idle_suspend" json:",omitempty"`

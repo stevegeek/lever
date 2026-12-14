@@ -54,6 +54,10 @@ type SpawnRequest struct {
 	// Obtain narrows the agent's grants to these of its template's
 	// ("tool.op"); absent: the template's whole obtain.
 	Obtain []string `json:"obtain,omitempty"`
+	// Input names a directory directly under the template's input_root; a
+	// copy of it is read-only at InputDir in the agent's workspace.
+	// Operator socket only.
+	Input string `json:"input,omitempty"`
 	// By names a remote caller the operator socket speaks for (see
 	// ValidRemoteCaller): it is recorded as the agent's creator and is the
 	// key of its rate limits. Operator socket only.
@@ -73,6 +77,8 @@ type SpawnResponse struct {
 	Label    string `json:"label,omitempty"`
 	Phase    string `json:"phase"`
 	Memory   string `json:"memory,omitempty"`
+	// Input is the input copied into its workspace.
+	Input string `json:"input,omitempty"`
 	// Restored is what a restore seeded (archives.go).
 	Restored *RestoreInfo `json:"restored,omitempty"`
 }
@@ -153,6 +159,8 @@ type TemplateEntry struct {
 	// MemoryDefault the one it gets when it names none.
 	MemorySizes   []MemorySize `json:"memory_sizes,omitempty"`
 	MemoryDefault string       `json:"memory_default,omitempty"`
+	// TakesInput: it sets an input_root, so a spawn may name an input.
+	TakesInput bool `json:"takes_input,omitempty"`
 	// Egress is "closed" when its agents have no internet, by the
 	// template's own setting or the instance's, else "open".
 	Egress string `json:"egress"`
@@ -324,7 +332,7 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 	counts := map[string]*TemplateEntry{}
 	for _, t := range b.workers.templateList() {
 		out.Templates = append(out.Templates, TemplateEntry{Name: t.Name, Prefix: t.Prefix, MaxInstances: t.MaxInstances, MaxRunning: t.MaxRunning, ManagerMay: t.ManagerMay,
-			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name, Egress: egressName(t.EgressClosed || b.jailClosed)})
+			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name, Egress: egressName(t.EgressClosed || b.jailClosed), TakesInput: t.InputRoot != ""})
 	}
 	for i := range out.Templates {
 		counts[out.Templates[i].Name] = &out.Templates[i]
@@ -510,6 +518,20 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		refuse(w, ReasonMemoryBusy, b.memoryBusyText(busy, actor), http.StatusConflict)
 		return
 	}
+	// Checked whole before anything is made, and held open to be copied.
+	var input *spawnInput
+	if req.Input != "" {
+		if input, err = b.openInput(ctx, t.InputRoot, req.Input); err != nil {
+			b.audit("agent", actor, "deny", verb+": input "+boundedLogin(req.Input)+": "+err.Error())
+			msg := "the input could not be read"
+			if errors.Is(err, errInputRefused) {
+				msg = err.Error()
+			}
+			refuse(w, ReasonBadInput, msg+"; nothing was changed", http.StatusBadRequest)
+			return
+		}
+		defer input.close()
+	}
 	// Counted last, so only a spawn that passed every other check uses up
 	// the day's quota.
 	if limited && !b.takeDailySpawn(actor, time.Now()) {
@@ -528,7 +550,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		defer b.mu.Unlock()
 		_, sup := b.superseded[name]
 		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug || b.personHandle(name)
-	}, draw, reserveOpt{obtain: obtain})
+	}, draw, reserveOpt{obtain: obtain, input: req.Input})
 	if errors.Is(err, errTemplateFull) {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonTemplateFull, "template "+t.Name+" is at max_instances ("+fmt.Sprint(t.MaxInstances)+"); destroy one of its agents first. Nothing was changed.", http.StatusConflict)
@@ -612,8 +634,16 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		if x.seed != nil {
 			restored, serr = x.seed(ctx, dir)
 		}
+		var ierr error
+		if serr == nil && input != nil {
+			ierr = input.copyTo(ctx, dir)
+		}
 		dir.Close()
 		parent.Close()
+		if ierr != nil {
+			fail(http.StatusBadRequest, ReasonBadInput, "the input could not be copied into the new workspace", "input: "+ierr.Error())
+			return
+		}
 		if serr != nil {
 			fail(http.StatusUnprocessableEntity, ReasonArchiveRefused, "the archive could not be restored into the new workspace ("+firstLineOf(serr.Error())+")", serr.Error())
 			return
@@ -647,7 +677,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.audit("agent", actor, "error", verb+": "+name+": recording it active: "+err.Error())
 	}
 	b.audit("agent", actor, "allow", verb+": "+name+" running")
-	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Restored: restored})
+	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Input: req.Input, Restored: restored})
 }
 
 // rollbackSpawn undoes a spawn that did not come up, its caller holding

@@ -110,6 +110,9 @@ type Record struct {
 	// network rules, installed at every start (egress.go). Never the
 	// manager's. Fixed at create but for CloseEgress, which only closes.
 	Egress string `json:"egress,omitempty"`
+	// Input (a spawned agent's only): its workspace's InputDir is the input
+	// its spawner named, bound over itself read-only at every start.
+	Input bool `json:"input,omitempty"`
 	// HubDeletePending (manager only): lever-upgrade-1x import adopted this
 	// record while the 1.x install still holds the manager's, and with it a
 	// credential that works. No start is made until the import confirms
@@ -287,6 +290,9 @@ func (r Record) check() error {
 		if !slices.Contains(c.ok, c.v) {
 			return fmt.Errorf("agent %q: invalid %s %q", r.Name, c.field, c.v)
 		}
+	}
+	if r.Input && r.Kind != KindSpawned {
+		return fmt.Errorf("agent %q: only a spawned agent has an input", r.Name)
 	}
 	if r.Egress == EgressClosed {
 		if r.Kind == KindManager {

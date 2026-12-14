@@ -174,6 +174,7 @@ templates:
     on_deadline: destroy      # optional: stop (the default) or destroy
     messaging: none           # optional: it messages no one, and no agent messages it
     egress: closed            # optional: it reaches the broker and nothing else
+    input_root: ~/inputs      # optional: a spawn may name a directory here as its input
 ```
 
 After `lever reload` (the broker reads templates at start):
@@ -280,6 +281,38 @@ and tokens can never name another agent.
   [Spawning over ssh](#spawning-over-ssh).
 - **Not yet.** Doctor's per-agent network row skips spawned agents.
 
+### Giving an agent an input
+
+A template with `input_root` takes an input: a directory you (or the program that spawns) put
+directly under it before the spawn, such as a checkout to review.
+
+```console
+$ ls ~/inputs
+pr-412
+$ lever agent spawn reviewer --task-file brief.md --input pr-412
+```
+
+- **What the agent gets.** The broker copies `~/inputs/pr-412` into the new workspace as `input/`,
+  before the start, and the agent sees it at `/workspace/input`, mounted read-only from outside its
+  container. It is a snapshot: a later change to your directory does not reach it, and every
+  resume sees the same copy. Say in the task that it is there.
+- **What is refused.** The name is one plain directory name (letters, digits, `.`, `_` and `-`, at
+  most 128, starting with a letter or digit), and the directory a real one, not a link. The broker
+  reads all of it before it creates anything, and refuses the spawn (`bad-input`) when it is
+  missing, holds more than 2 GiB, 100,000 entries or 64 levels, holds a device, FIFO or socket, or
+  holds a symbolic link that is absolute or may lead out of it. Other links are copied as links.
+  The broker follows none, and runs nothing on the files, git included.
+- **Yours stays yours.** The broker only reads `input_root`. Destroy archives or removes the copy
+  with the workspace; delete your directory when you no longer need it. The copy counts towards the
+  workspace archive's size. An agent restored from that archive gets `input/` as ordinary files,
+  which it can change.
+- **Who can name what.** Anyone who may spawn from the template may name any directory under its
+  `input_root`, so give ssh callers that must not read each other's inputs a template and an
+  `input_root` each. The manager and the chat page cannot name one. The copy lies in the tree, where
+  the manager can read it, but not change it.
+- **The content is not trusted.** An agent that reads a checkout reads what its author wrote,
+  `CLAUDE.md` files included. Pair an input you do not trust with `egress: closed` and few grants.
+
 ### Spawning over ssh
 
 Give the caller its own ssh key, and add it to the host user's `~/.ssh/authorized_keys` with a
@@ -312,7 +345,7 @@ $ ssh lever-host restore s-k3f7qa --memory 16GiB < /dev/null
 $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 ```
 
-The whole grammar is `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...]`,
+The whole grammar is `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...]`,
 `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
 `restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME` and `fetch NAME`. Each answer but a
 fetch's is one JSON line, with `ok`, and on a refusal
@@ -340,6 +373,12 @@ refused with `bad-obtain`. The choice is kept in the agent's record: a broker re
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
 `delegate` grants are unchanged.
+
+`--input NAME` gives the new agent a copy of the directory `NAME` under the template's `input_root`
+([above](#giving-an-agent-an-input)), and comes after `--memory` and `--obtain` and before the label.
+Written anywhere else, or as `--input=NAME`, it refuses the command, so a spawn never silently goes
+without its input. A missing or unsafe one is refused with `bad-input`, and nothing is created.
+`list --json` gives `takes_input: true` for a template with an `input_root`, and each agent's `input`.
 
 `fetch NAME` writes a tar of the agent's `results/` directory to stdout: of a live agent from its
 workspace, of a destroyed one from its workspace archive (with `on_destroy: archive`). It sends

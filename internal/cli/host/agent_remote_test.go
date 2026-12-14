@@ -41,14 +41,16 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory 8GiB":            {verb: "spawn", template: "session", memory: "8GiB"},
 		"spawn session --memory 1536MiB PR 7":    {verb: "spawn", template: "session", memory: "1536MiB", label: "PR 7"},
 		"spawn session PR --memory 8GiB":         {verb: "spawn", template: "session", label: "PR --memory 8GiB"},
-		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel):  {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
-		"spawn session --obtain web.search":                           {verb: "spawn", template: "session", obtain: []string{"web.search"}},
-		"spawn session --memory 8GiB --obtain web.search,github.* PR": {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
-		"spawn session PR --obtain web.search":                        {verb: "spawn", template: "session", label: "PR --obtain web.search"},
-		"fetch s-abc234":                                              {verb: "fetch", name: "s-abc234"},
-		"usage":                                                       {verb: "usage"},
-		"usage --since 30d":                                           {verb: "usage", since: "30d"},
-		"usage --since 2026-12-01":                                    {verb: "usage", since: "2026-12-01"},
+		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel):     {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
+		"spawn session --obtain web.search":                              {verb: "spawn", template: "session", obtain: []string{"web.search"}},
+		"spawn session --memory 8GiB --obtain web.search,github.* PR":    {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
+		"spawn session --input t-412":                                    {verb: "spawn", template: "session", input: "t-412"},
+		"spawn session --memory 8GiB --obtain web.search --input a.b PR": {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search"}, input: "a.b", label: "PR"},
+		"spawn session PR --obtain web.search":                           {verb: "spawn", template: "session", label: "PR --obtain web.search"},
+		"fetch s-abc234":                                                 {verb: "fetch", name: "s-abc234"},
+		"usage":                                                          {verb: "usage"},
+		"usage --since 30d":                                              {verb: "usage", since: "30d"},
+		"usage --since 2026-12-01":                                       {verb: "usage", since: "2026-12-01"},
 	}
 	for line, want := range ok {
 		got, err := parseRemoteVerb(line)
@@ -66,6 +68,9 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session \xff",
 		"spawn session --obtain", "spawn session --obtain web", "spawn session --obtain web.search,", "spawn session --obtain=web.search",
 		"spawn session --obtain ../x.y",
+		"spawn session --input", "spawn session --input=x", "spawn session --input ../x", "spawn session --input a/b", "spawn session --input .git",
+		"spawn session --input -x", "spawn session PR --input x", "spawn session --input x --input y", "spawn session --inputs x",
+		"spawn session --input x --memory 8GiB", "spawn session --input x --obtain web.search", "spawn session --input " + strings.Repeat("x", 129),
 		"fetch", "fetch s-abc234 results", "fetch ../x", "fetch S-ABC",
 		"usage --since", "usage --since 7 days", "usage --since=7d", "usage s-abc234", "usage --since ../x",
 		"destroy", "destroy s-abc234 --force", "destroy s-abc234 --stop --stop", "destroy --stop s-abc234", "destroy S-ABC",
@@ -162,8 +167,8 @@ func remoteExec(t *testing.T, command, stdin string, flags ...string) (agentResu
 
 // registryWith is the broker's registry list: one agent of the caller's,
 // one the operator spawned, one of another template and one destroyed.
-var registryWith = canned{body: `{"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},"templates":[{"name":"session","prefix":"s","max_instances":4,"max_running":2,"instances":3,"running":1,"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592},{"name":"x;rm","bytes":1}],"memory_default":"4GiB","egress":"closed"},{"name":"secret","prefix":"x","max_instances":1,"max_running":1}],"agents":[` +
-	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592,"waiting_since":"2026-11-22T12:20:00Z","egress":"open;rm","deadline":"2026-11-22T12:30:00Z","on_deadline":"destroy","sealed":true},` +
+var registryWith = canned{body: `{"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},"templates":[{"name":"session","prefix":"s","max_instances":4,"max_running":2,"instances":3,"running":1,"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592},{"name":"x;rm","bytes":1}],"memory_default":"4GiB","egress":"closed","takes_input":true},{"name":"secret","prefix":"x","max_instances":1,"max_running":1}],"agents":[` +
+	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592,"waiting_since":"2026-11-22T12:20:00Z","egress":"open;rm","deadline":"2026-11-22T12:30:00Z","on_deadline":"destroy","sealed":true,"input":"t-412"},` +
 	`{"name":"s-theirs","template":"session","created_by":"operator","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
 	`{"name":"s-other1","template":"session","created_by":"ssh:other","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
 	`{"name":"x-mine02","template":"secret","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
@@ -189,6 +194,27 @@ func TestRemoteVerbSpawn(t *testing.T) {
 	}
 	if strings.Count(out, "\n") != 1 {
 		t.Fatalf("not one line: %q", out)
+	}
+}
+
+// --input goes to the broker, and its refusal has a fixed text.
+func TestRemoteVerbSpawnInput(t *testing.T) {
+	dir := msgDir(t)
+	t.Chdir(dir)
+	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentSpawn: {body: `{"name":"s-abc234","template":"session","phase":"running","input":"t-412"}`}})
+	res, out, err := remoteExec(t, "spawn session --input t-412 PR 412", "")
+	if err != nil || !res.OK || res.Input != "t-412" || res.Label != "PR 412" {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var got broker.SpawnRequest
+	if reqs := rec.all(); len(reqs) != 1 || json.Unmarshal([]byte(reqs[0].body), &got) != nil || got.Input != "t-412" || got.By != "ssh:scheduler" {
+		t.Fatalf("%+v", rec.all())
+	}
+	if text := remoteRefusal(broker.ReasonBadInput); !strings.Contains(text, "--input") {
+		t.Fatalf("%q", text)
+	}
+	if code := agentExit(broker.ReasonBadInput); code != exitWorkerRefused {
+		t.Fatalf("exit %d", code)
 	}
 }
 
@@ -394,6 +420,9 @@ func TestRemoteVerbList(t *testing.T) {
 	}
 	if a := got.Agents[0]; a.WaitingSince == nil || a.WaitingSince.Minute() != 20 || a.Deadline.Minute() != 30 || a.OnDeadline != "destroy" {
 		t.Fatalf("deadline and wait %+v", a)
+	}
+	if !got.Templates[0].TakesInput || got.Agents[0].Input != "t-412" {
+		t.Fatalf("input %+v %+v", got.Templates[0], got.Agents[0])
 	}
 	if got.Templates[0].Egress != "closed" || got.Agents[0].Egress != "" {
 		t.Fatalf("egress %+v %+v", got.Templates[0], got.Agents[0])

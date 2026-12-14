@@ -35,7 +35,8 @@ tree. The manager's ticket is therefore no longer staged in the tree, where othe
 mount it. Lever computes these paths, and the manager's tree mount sources, from the agent's name
 and the tree at every use and never stores them, so a damaged record cannot aim a mount. The
 manager also gets the `manager.read_only` mounts ([§5.1.1](/security-model/config-trust/)) and,
-under `nested_virt`, `/dev/kvm` (§2.4). Three checks keep those mounts where they should be: on
+under `nested_virt`, `/dev/kvm` (§2.4); a spawned agent with an input, that directory of its
+workspace over itself, read-only ([§4.6](/security-model/worker-isolation/)). Three checks keep those mounts where they should be: on
 the host before every start, in the guest before `podman create`, and from the guest kernel's mount
 table before the container runs anything, which removes a container whose mounts differ.
 

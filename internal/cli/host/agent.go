@@ -34,6 +34,7 @@ type agentResult struct {
 	Template   string   `json:"template,omitempty"`
 	Label      string   `json:"label,omitempty"`
 	Memory     string   `json:"memory,omitempty"`
+	Input      string   `json:"input,omitempty"`
 	OK         bool     `json:"ok"`
 	Phase      string   `json:"phase,omitempty"`
 	Was        string   `json:"was,omitempty"`
@@ -57,7 +58,7 @@ func agentExit(reason string) int {
 		return exitWorkerBusy
 	case broker.ReasonRunning:
 		return exitWorkerNotStopped
-	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadObtain, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
+	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadObtain, broker.ReasonBadInput, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
 		broker.ReasonNoArchive, broker.ReasonArchiveRefused, broker.ReasonNoResults, broker.ReasonResultsTooLarge:
 		return exitWorkerRefused
 	case broker.ReasonBackupFailed:
@@ -95,7 +96,7 @@ func agentRun(cmd *cobra.Command, verb, path string, body, out any, res *agentRe
 }
 
 func newAgentSpawnCmd() *cobra.Command {
-	var taskFile, label, memory string
+	var taskFile, label, memory, input string
 	var obtain []string
 	var asJSON bool
 	c := &cobra.Command{
@@ -106,10 +107,19 @@ func newAgentSpawnCmd() *cobra.Command {
 			"in --task-file. The broker picks its name (<prefix>-<6 characters>, never used before), creates its\n" +
 			"workspace under the template's dir_root and grants it the template's capabilities. The label is shown\n" +
 			"in lists only. --memory picks one of the template's memory_sizes (default: its resources.memory); the\n" +
-			"spawn is refused when the memory budget has too little free.\nExit codes and --json reasons: see the CLI reference.",
+			"spawn is refused when the memory budget has too little free. --input names a directory directly under the\n" +
+			"template's input_root: the agent gets a copy, read-only, at /workspace/input.\nExit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res := agentResult{Template: args[0], Label: label, Memory: memory}
-			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Obtain: obtain}
+			res := agentResult{Template: args[0], Label: label, Memory: memory, Input: input}
+			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Obtain: obtain, Input: input}
+			if cmd.Flags().Changed("input") && !broker.ValidInputName(input) {
+				err := errors.New("--input is not the plain name of a directory under the template's input_root")
+				if asJSON {
+					res.Reason, res.Error, res.Exit = broker.ReasonBadInput, err.Error(), exitWorkerRefused
+					printJSONLine(cmd, res)
+				}
+				return cli.WithExitCode(fmt.Errorf("agent spawn: %w", err), exitWorkerRefused)
+			}
 			if taskFile != "" {
 				app, _, err := loadAppAndState(nil)
 				if err != nil {
@@ -148,6 +158,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	c.Flags().StringVar(&taskFile, "task-file", "", "a file holding the new agent's task")
 	c.Flags().StringVar(&label, "label", "", fmt.Sprintf("a title shown in lists (at most %d characters)", broker.MaxAgentLabel))
 	c.Flags().StringVar(&memory, "memory", "", "the new agent's memory limit, one of the template's memory_sizes such as 8GiB (default: its resources.memory)")
+	c.Flags().StringVar(&input, "input", "", "a directory directly under the template's input_root, copied into the new agent's workspace as input/, read-only to it")
 	c.Flags().StringSliceVar(&obtain, "obtain", nil, "grant only these of the template's obtain, as TOOL.OP (comma-separated; default: all of them)")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, template, memory, ok, phase, reason, error, exit")
 	return c

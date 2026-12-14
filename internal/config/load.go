@@ -203,6 +203,12 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	app.Broker.OAuthTokenFile = resolvePath(app.Broker.OAuthTokenFile, app.dir)
 	app.Operator.SigningKey = resolvePath(app.Operator.SigningKey, app.dir)
 	app.Chat.Server.Card = resolvePath(app.Chat.Server.Card, app.dir)
+	inputRoots := make([]string, len(app.Templates))
+	for i := range app.Templates {
+		t := &app.Templates[i]
+		inputRoots[i] = t.InputRoot
+		t.InputRoot = resolvePath(t.InputRoot, app.dir)
+	}
 	app.injectLLMGrants()
 	app.markServiceHostTools()
 	if err := app.Validate(); err != nil {
@@ -211,6 +217,9 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	// After Validate, so manager.read_only and the worker dirs it consults
 	// are well formed.
 	if err := app.checkHostPathsOutsideTree(); err != nil {
+		return nil, err
+	}
+	if err := app.checkInputRoots(inputRoots); err != nil {
 		return nil, err
 	}
 	if err := app.loadChatServerCard(); err != nil {

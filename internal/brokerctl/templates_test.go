@@ -37,7 +37,10 @@ func TestTemplateSpecs(t *testing.T) {
 	if ts.EgressClosed {
 		t.Fatal("a template with no egress is closed")
 	}
-	app.Templates[0].Egress = config.EgressClosed
+	app.Templates[0].Egress, app.Templates[0].InputRoot = config.EgressClosed, "/srv/inputs"
+	if got := TemplateSpecs(app, "/lever", "1000", "v1")[0].InputRoot; got != "/srv/inputs" {
+		t.Fatalf("input root %q", got)
+	}
 	if !TemplateSpecs(app, "/lever", "1000", "v1")[0].EgressClosed {
 		t.Fatal("egress: closed is not in the spec")
 	}

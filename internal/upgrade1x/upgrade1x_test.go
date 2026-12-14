@@ -81,6 +81,9 @@ func (g guestRunner) RunIn(ctx context.Context, _ string, env map[string]string,
 }
 
 func (g guestRunner) RunStdin(ctx context.Context, stdin io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
+	if name == "podman" {
+		name = g.podman
+	}
 	return proc.RealRunner{}.RunStdin(ctx, stdin, g.env, name, args...)
 }
 

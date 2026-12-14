@@ -125,7 +125,7 @@ func Import(ctx context.Context, e *Env, opts ImportOpts) error {
 	if err := mark(dir, markImported); err != nil {
 		return err
 	}
-	e.logf("the upgrade is done. Run `lever up`. The bundle stays in %s (it holds the hub database copy, for a rollback)", dir)
+	e.logf("the upgrade is done. Delete lever.yaml's scion: block if it still has one, then run `lever up`. The bundle stays in %s (it holds the hub database copy, for a rollback)", dir)
 	return nil
 }
 
@@ -243,6 +243,8 @@ func (e *Env) moveAgent(ctx context.Context, dir, name, phase string, ad *broker
 	}
 	if mv == homeCreatedEmpty {
 		a.Fresh = true
+	} else if err := e.scrubHome(ctx, name, pr.HomeDir(name)); err != nil {
+		return err
 	}
 	rec, err := pr.AdoptRecord(a.Opts, adoptKind(a), adoptDesired(a), adoptNext(a))
 	if err != nil {
@@ -275,6 +277,11 @@ func (e *Env) moveManager(ctx context.Context, dir string, pr *podmanrt.Runtime)
 	mv, err := moveHome(ctx, e.Jail, e.JailMount, name, pr.HomeDir(name))
 	if err != nil {
 		return err
+	}
+	if mv != homeCreatedEmpty {
+		if err := e.scrubHome(ctx, name, pr.HomeDir(name)); err != nil {
+			return err
+		}
 	}
 	// A hub phase of stopped continues too: scion records it when the VM
 	// powers off under the manager.

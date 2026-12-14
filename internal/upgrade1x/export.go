@@ -325,7 +325,7 @@ func (e *Env) saveConversation(ctx context.Context, part, agent string) error {
 	if err != nil {
 		return err
 	}
-	raw, found, _, err := convbackup.Guest{R: e.Jail, Workspace: e.JailMount, Agent: agent, Home: home}.Capture(ctx)
+	raw, found, _, err := convbackup.Guest{R: e.Jail, Agent: agent, Home: home}.Capture(ctx)
 	if errors.Is(err, convbackup.ErrNoHome) || (err == nil && !found) {
 		e.logf("%s: no conversation to save", agent)
 		return nil

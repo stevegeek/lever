@@ -124,9 +124,9 @@ func buildEnv(ctx context.Context, cfgPath string, out io.Writer) (cmdEnv, error
 		}
 		cfgPath = filepath.Join(wd, config.CanonicalName)
 	}
-	app, err := config.Load(cfgPath)
+	app, err := config.LoadLever1x(cfgPath)
 	if err != nil {
-		return cmdEnv{}, fmt.Errorf("loading %s: %w (it must load under Lever 2.0's format; see the upgrade guide)", cfgPath, err)
+		return cmdEnv{}, fmt.Errorf("loading %s: %w (apart from its scion: block, it must load under Lever 2.0's format; see the upgrade guide)", cfgPath, err)
 	}
 	st := state.ForConfig(filepath.Dir(cfgPath))
 	machine := "lever-" + app.Name

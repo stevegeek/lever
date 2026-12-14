@@ -63,6 +63,9 @@ type agentsAnswer struct {
 	// NewConversation: the page offers the manager's new conversation
 	// (operator only).
 	NewConversation bool `json:"newConversation,omitempty"`
+	// ChatServer is the central chat server's host, when chat is kept on
+	// one (operator only).
+	ChatServer string `json:"chatServer,omitempty"`
 }
 
 // filesInfo is checked by the page; the proxy checks it again.
@@ -323,6 +326,9 @@ func (g *gate) serveAgents(w http.ResponseWriter, r *http.Request, line *AuditLi
 			Uploads: !g.files.cfg.NoUploads, Shares: !g.files.cfg.NoShares}
 	}
 	ans.NewConversation = v.tier == config.TierOperator && g.cfg.NewConversation != nil
+	if v.tier == config.TierOperator {
+		ans.ChatServer = g.cfg.ChatCentral
+	}
 	ans.Voice = g.voiceInfoFor(v.login)
 	ans.ReadAloud = g.readAloudFor(v.login)
 	ans.Speech = g.speechInfoFor(v.login)

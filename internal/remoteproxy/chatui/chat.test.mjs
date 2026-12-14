@@ -1020,6 +1020,15 @@ test('start shows the list in the server\'s order with chips and badges', async 
   assert.equal(env.els.members.hidden, true, 'no room, no member list');
 });
 
+test('with chat on a central server the list says where chat is kept, as text', async () => {
+  const env = await load(hubWith({ agents: () => roster([BOSS()], { chatServer: '<b>relay.example.com</b>' }) }));
+  assert.equal(env.els.chathost.hidden, false);
+  assert.equal(env.els.chathost.textContent, 'Chat is kept on <b>relay.example.com</b>');
+  assert.equal(env.els.chathost.children.length, 0, 'a text node, never markup');
+  const local = await load(hubWith({ agents: () => roster([BOSS()]) }));
+  assert.equal(local.els.chathost.hidden, true, 'local chat: no line');
+});
+
 test('a tap opens the chat: name, label, state, history', async () => {
   const env = await load(hubWith({ agents: () => roster([BOSS(), A('w1', { label: 'Via Roma 12' })]), history: () => ({ status: 200, body: { messages: [msg(1, { from: 'w1' })] } }) }));
   await env.clickRoom('w1');

@@ -150,6 +150,7 @@ const el = {
   members: $('members'),
   membersTitle: $('members-title'),
   whoami: $('whoami'),
+  chathost: $('chathost'),
   contactnote: $('contactnote'),
   contactroom: $('contactroom'),
   listnote: $('listnote'),
@@ -610,6 +611,8 @@ function syncWho() {
   if (!roster) return;
   const me = roster.handle || roster.login;
   setText(el.whoami, `${me} · ${roster.tier}`);
+  // A central server reads every room: the page says where chat is kept.
+  shown(el.chathost, roster.chatServer ? `Chat is kept on ${roster.chatServer}` : '');
   const note = roster.tier === 'contact'
     ? `You are ${roster.handle || 'a contact'} (contact). You see the rooms you are in, and only their agents can hear you.` : '';
   shown(el.contactnote, note);

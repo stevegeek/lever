@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/cli/clitest"
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -197,5 +198,18 @@ func TestRemoteChatAgentIsTheInstance(t *testing.T) {
 	on := loadInstance(t, remoteBase)
 	if got := remoteChatAgent(on); got == "" || got != on.Name {
 		t.Fatalf("chat agent %q, want the instance name %q", got, on.Name)
+	}
+}
+
+// The page names a central chat server by its URL's host; local chat names
+// none.
+func TestRemoteChatCentralIsTheHost(t *testing.T) {
+	app := &config.App{}
+	if got := remoteChatCentral(app); got != "" {
+		t.Fatalf("local: %q", got)
+	}
+	app.Chat.Server.URL = "https://relay.example.com:8443/"
+	if got := remoteChatCentral(app); got != "relay.example.com:8443" {
+		t.Fatalf("central: %q", got)
 	}
 }

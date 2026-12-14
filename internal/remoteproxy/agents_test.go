@@ -174,6 +174,26 @@ func TestAgentsListHidesWhatALoginMayNotSee(t *testing.T) {
 	}
 }
 
+// With chat on a central server, an operator's answer names its host (the
+// page shows where chat is kept); a contact's never does, and local chat
+// names none.
+func TestAgentsListNamesTheCentralServer(t *testing.T) {
+	cfg := chatConfig(t, newPageHub(t))
+	if _, ans := agentsAs(t, newTestHandler(cfg), chatOp); ans.ChatServer != "" {
+		t.Fatalf("local chat: %q", ans.ChatServer)
+	}
+	cfg.ChatCentral = "relay.example.com:8443"
+	if _, ans := agentsAs(t, newTestHandler(cfg), chatOp); ans.ChatServer != "relay.example.com:8443" {
+		t.Fatalf("operator: %q", ans.ChatServer)
+	}
+	g := newTestHandler(cfg).(*gate)
+	rw := httptest.NewRecorder()
+	g.serveAgents(rw, proxyRequest("GET", chatAgentsPath, nil), &AuditLine{}, g.viewerFor(context.Background(), "c@x"))
+	if rw.Code != 200 || strings.Contains(rw.Body.String(), "relay") {
+		t.Fatalf("contact: %d %s", rw.Code, rw.Body)
+	}
+}
+
 func TestAgentsListHubDown(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := chatConfig(t, hub)

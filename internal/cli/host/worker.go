@@ -24,21 +24,21 @@ type workerPurgeResult struct {
 	CutoffUnsaved bool   `json:"cutoff_unsaved,omitempty"`
 }
 
-// newWorkerPurgeCmd deletes a worker's scion record and staged ticket so it
-// can be dispatched fresh with a new task (scion pins the task at creation).
+// newWorkerPurgeCmd deletes a worker's record and staged ticket so it can be
+// dispatched fresh with a new task (the record pins the task at creation).
 // The broker does it under the worker's lock and supersedes the certificates
 // issued to the worker. It never deletes the worker's workspace, its work
-// product. Destructive, so it requires --force. --orphan purges a hub record
-// that is neither the manager nor a declared worker.
+// product. Destructive, so it requires --force. --orphan purges an agent
+// record that is neither the manager nor a declared worker.
 func newWorkerPurgeCmd() *cobra.Command {
 	var force, orphan, asJSON bool
 	c := &cobra.Command{
 		Use:   "purge NAME",
 		Args:  cobra.ExactArgs(1),
-		Short: "Delete a worker's scion record + staged ticket (keeps its work product)",
-		Long: "Delete a declared worker's scion record and staged ticket through the broker, under the worker's lock,\n" +
+		Short: "Delete a worker's record + staged ticket (keeps its work product)",
+		Long: "Delete a declared worker's record and staged ticket through the broker, under the worker's lock,\n" +
 			"so it can run a new task; certificates issued to it before the purge are refused from then on. Its work\n" +
-			"product in the workspace is kept. --orphan deletes a hub record of this instance that is neither the\n" +
+			"product in the workspace is kept. --orphan deletes an agent record of this instance that is neither the\n" +
 			"manager nor a declared worker (`lever worker list` and `lever doctor` name them).\n" +
 			"Exit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -51,9 +51,9 @@ func newWorkerPurgeCmd() *cobra.Command {
 				}
 				return cli.WithExitCode(fmt.Errorf("worker purge %s: %w", name, err), code)
 			}
-			what := "the worker's scion record and staged ticket so it can run a new task (its work product in the workspace is KEPT)"
+			what := "the worker's record and staged ticket so it can run a new task (its work product in the workspace is KEPT)"
 			if orphan {
-				what = "the orphan hub record " + name
+				what = "the orphan record " + name
 			}
 			if !force {
 				return fail(fmt.Errorf("this deletes %s; re-run with --force to proceed", what), reasonNoForce, exitWorkerRefused)
@@ -83,9 +83,9 @@ func newWorkerPurgeCmd() *cobra.Command {
 			if resp.CutoffUnsaved {
 				cmd.PrintErrf("lever: warning: the certificate cutoff for %q was not saved (see the broker log): it holds until the broker restarts\n", name)
 			}
-			deleted := "scion record deleted (it was " + res.Was + ")"
+			deleted := "record deleted (it was " + res.Was + ")"
 			if res.Was == broker.PhaseNone {
-				deleted = "no scion record to delete"
+				deleted = "no record to delete"
 			}
 			if orphan {
 				cmd.Printf("orphan %q purged: %s.\n", name, deleted)
@@ -102,7 +102,7 @@ func newWorkerPurgeCmd() *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&force, "force", false, "confirm the destructive purge (required)")
-	c.Flags().BoolVar(&orphan, "orphan", false, "purge a hub record that is neither the manager nor a declared worker")
+	c.Flags().BoolVar(&orphan, "orphan", false, "purge an agent record that is neither the manager nor a declared worker")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: worker, ok, was, reason, error, exit")
 	return c
 }

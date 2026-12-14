@@ -7,10 +7,10 @@ import (
 	"strings"
 )
 
-// Resources is the memory and CPU limits of one agent container, passed to
-// scion as resources.limits (podman's --memory and --cpus). Unset fields get
-// scion's defaults: a 2-CPU limit and no memory limit. Create-time only:
-// scion stores them in the agent record and a resume reuses them.
+// Resources is the memory and CPU limits of one agent container (podman's
+// --memory and --cpus). Unset fields get the defaults: a 2-CPU limit and no
+// memory limit. Create-time only: the agent record stores them and a resume
+// reuses them.
 type Resources struct {
 	// Memory is the hard limit past which the container is OOM-killed, which
 	// keeps one agent from taking the VM down.
@@ -20,14 +20,13 @@ type Resources struct {
 }
 
 // CPUNone as resources.cpu runs the container with no CPU limit, sharing
-// all of the VM's vCPUs. An unset cpu is not the same: it gets scion's
-// 2-CPU default.
+// all of the VM's vCPUs. An unset cpu is not the same: it gets the 2-CPU
+// default.
 const CPUNone = "none"
 
-// scionNoCPULimit is how CPUNone reaches scion. scion fills in its default
-// at every start only when limits.cpu is empty, and passes this on as
-// "--cpus 0", which podman and docker read as no limit.
-const scionNoCPULimit = "0"
+// noCPULimit is how CPUNone reaches the runtime: the default fills in only
+// an empty cpu, and "0" reaches podman as "--cpus 0", no limit.
+const noCPULimit = "0"
 
 func (r Resources) IsZero() bool { return r.Memory == "" && r.CPU == "" }
 
@@ -78,16 +77,16 @@ func agentCPUMillis(s string) (int64, bool) {
 	return w*1000 + f, true
 }
 
-// ScionLimits returns the limits in the form scion's ResourceList takes:
-// scion's parser reads "Gi", not "GiB".
-func (r Resources) ScionLimits() (memory, cpu string) {
+// Limits returns the limits in the form an agent start takes (agentrt):
+// "Gi", not "GiB".
+func (r Resources) Limits() (memory, cpu string) {
 	memory = r.Memory
 	if strings.HasSuffix(memory, "iB") {
 		memory = strings.TrimSuffix(memory, "B")
 	}
 	cpu = r.CPU
 	if cpu == CPUNone {
-		cpu = scionNoCPULimit
+		cpu = noCPULimit
 	}
 	return memory, cpu
 }

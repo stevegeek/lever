@@ -18,8 +18,7 @@ const PathOperatorWorkerEvents = "/operator/worker/events"
 
 const (
 	MaxEventsWait = 30 * time.Second
-	// eventsPollDefault spaces the hub reads of one long poll: each is a
-	// scion process in the jail.
+	// eventsPollDefault spaces the event log reads of one long poll.
 	eventsPollDefault = 3 * time.Second
 	// maxEventsAnswer bounds the events of one answer; the cursor resumes
 	// after the last one sent.

@@ -16,9 +16,8 @@ const (
 	WAVHeaderLen   = 44
 	// MinClipBytes is a tenth of a second: anything shorter holds no word.
 	MinClipBytes = BytesPerSecond / 10
-	// MaxText is the chat message limit (scion's
-	// messages.MaxMessageLength, chatcore.js MAX_MESSAGE): CleanText cuts to
-	// it.
+	// MaxText is the chat message limit (chatcore.js MAX_MESSAGE):
+	// CleanText cuts to it.
 	MaxText = 16000
 )
 

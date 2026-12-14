@@ -25,7 +25,7 @@ func fakeProc(t *testing.T, boot, start string) string {
 		t.Fatal(err)
 	}
 	// Fields 3..21, then 22 (start time), then more.
-	stat := "1 (scion tool) S 0 1 1 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 " + start + " 1000 200 18446744073709551615\n"
+	stat := "1 (lever tool) S 0 1 1 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 " + start + " 1000 200 18446744073709551615\n"
 	if err := os.WriteFile(filepath.Join(root, "1/stat"), []byte(stat), 0o644); err != nil {
 		t.Fatal(err)
 	}

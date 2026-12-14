@@ -72,7 +72,7 @@ type AgentRecord struct {
 	// RestoredFrom names the destroyed agent whose archive seeded it.
 	RestoredFrom string `json:"restored_from,omitempty"`
 	// Sealed: its template set messaging: none when it was spawned. Fixed
-	// at spawn, like scion's message mode, so a later config change never
+	// at spawn, like its record's message mode, so a later config change never
 	// opens a running agent.
 	Sealed bool `json:"sealed,omitempty"`
 	// Deadline is its spawn time plus its template's max_runtime (zero: no
@@ -166,10 +166,10 @@ type TemplateSpec struct {
 
 // MemorySize is one memory limit an agent may be spawned with.
 type MemorySize struct {
-	// Name is the config's spelling ("8GiB"), Scion scion's ("8Gi").
+	// Name is the config's spelling ("8GiB"), Limit an agent start's ("8Gi").
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
-	Scion string `json:"-"`
+	Limit string `json:"-"`
 }
 
 // size finds the template's size of n bytes.
@@ -312,14 +312,14 @@ func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	}
 	if rec.MemoryBytes > 0 {
 		s.MemoryBytes = rec.MemoryBytes
-		s.Resources.Memory = scionMemory(rec.Memory)
+		s.Resources.Memory = limitMemory(rec.Memory)
 	}
 	return s
 }
 
-// scionMemory is a config size in scion's spelling: scion reads "Gi", not
-// "GiB".
-func scionMemory(m string) string {
+// limitMemory is a config size as an agent start takes it (agentrt):
+// "Gi", not "GiB".
+func limitMemory(m string) string {
 	if strings.HasSuffix(m, "iB") {
 		return strings.TrimSuffix(m, "B")
 	}

@@ -15,8 +15,8 @@ func TestTraceHead(t *testing.T) {
 	}{
 		{"limactl", []string{"start", "--tty=false", "lever-dev"}, "limactl start …(+2)"},
 		{"/usr/bin/limactl", []string{"shell", "lever-dev", "bash", "-lc", "echo secret"}, "limactl shell lever-dev bash …(+2)"},
-		{"scion", []string{"hub", "secret", "set", "NAME", "VALUE"}, "scion hub …"},
-		{"scion", []string{"server", "start", "--session-secret=abc"}, "scion server start …(+1)"},
+		{"tool", []string{"vault", "secret", "set", "NAME", "VALUE"}, "tool vault …"},
+		{"tool", []string{"server", "start", "--session-secret=abc"}, "tool server start …(+1)"},
 		{"podman", []string{"run", "-e", "TOKEN=sk-ant-oat01-xxxxxxxxxxxx"}, "podman run …(+2)"},
 		{"git", []string{"status"}, "git status"},
 		{"x", []string{"a", "b", "c", "d", "e", "f"}, "x a b c d …(+2)"},

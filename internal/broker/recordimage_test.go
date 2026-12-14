@@ -41,7 +41,7 @@ func imageRuntime(phase, image string) *fakeRuntime {
 // with, --pull=never, so no registry rewrites an unqualified name.
 func TestWorkerPathsResumeAFixedRecordImage(t *testing.T) {
 	for name, call := range imagePaths {
-		for _, image := range []string{"lever.local/lever-claude:1", "ghcr.io/org/x:1", "scionlocal/x@sha256:abc", "evil:1"} {
+		for _, image := range []string{"lever.local/lever-claude:1", "ghcr.io/org/x:1", "localhost/x@sha256:abc", "evil:1"} {
 			rt := imageRuntime(agentrt.PhaseSuspended, image)
 			rec := call(t, newTestBroker(t, rt, imageSpec))
 			if rec.Code != http.StatusOK || len(rt.resumed) != 1 {
@@ -73,8 +73,8 @@ func TestFreshStartRefusesNoImage(t *testing.T) {
 	}
 }
 
-// A record that is gone by the image check is not resumed: scion would
-// create it from the template, with no image.
+// A record that is gone by the image check is not resumed: there is
+// nothing left to resume.
 func TestResumeRefusesARecordGoneByTheImageCheck(t *testing.T) {
 	rt := &fakeRuntime{listFirst: [][]agentrt.Agent{{{Slug: "worker", Phase: agentrt.PhaseSuspended}}, {}}, agents: map[string][]agentrt.Agent{}}
 	b := newTestBroker(t, rt, imageSpec)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/backend"
@@ -60,62 +59,4 @@ func (notUpRuntime) Message(context.Context, agentrt.MsgOpts) error {
 // list then reads "not checked".
 func failingLister(err error) func(context.Context, string) ([]agentrt.Agent, error) {
 	return func(context.Context, string) ([]agentrt.Agent, error) { return nil, err }
-}
-
-// recordedHubAgents is brokerctl.RecordedHubAgents: the hub's agents of
-// the recorded hub project id, never resolved through the tree.
-var recordedHubAgents = brokerctl.RecordedHubAgents
-
-// errNoRecordedHubProject is brokerctl.ErrNoRecordedHubProject.
-var errNoRecordedHubProject = brokerctl.ErrNoRecordedHubProject
-
-// checkHubAgents fails while the hub holds any agent record, the
-// manager's included, while its agents cannot be listed, or while the
-// agents' move off scion is pending: every
-// agent runs on podman, and until `lever up` moves an agent its verbs are
-// refused. unmoved names the agents the move has still to finish; each is
-// named first, since `lever up` warns about them and goes on.
-func checkHubAgents(ctx context.Context, hubList func(context.Context) ([]agentrt.Agent, error), pending func() (bool, error), unmoved func() ([]string, error)) checkResult {
-	const check = "the hub holds no agent"
-	if unmoved != nil {
-		names, err := unmoved()
-		if err != nil {
-			return checkResult{check, false, "the agent records cannot be read: " + firstLine(err.Error()), "check the state directory's runtime/agents.json"}
-		}
-		if len(names) > 0 {
-			quoted := make([]string, 0, len(names))
-			for _, n := range names {
-				quoted = append(quoted, agentrt.BoundedQuote(n))
-			}
-			return checkResult{check, false, fmt.Sprintf("%d agent(s) not yet moved off scion, each refused until it is: %s", len(names), strings.Join(quoted, ", ")),
-				"run `lever up`: it moves them and warns, naming why, about each it cannot; for one whose conversation backup keeps failing, `lever up --move-without-backup NAME` moves it without that backup"}
-		}
-	}
-	// A list that cannot be read fails: the hub may still hold an agent and
-	// the credential it was issued.
-	if hubList == nil {
-		return checkResult{check, false, "the hub's agents cannot be listed (no hub client)", "run `lever up`, then `lever doctor` again"}
-	}
-	agents, err := hubList(ctx)
-	if err != nil {
-		return checkResult{check, false, "the hub's agents cannot be listed: " + firstLine(err.Error()), "bring the instance up (`lever up`) so the hub answers, then run `lever doctor` again"}
-	}
-	if len(agents) > 0 {
-		left := make([]string, 0, len(agents))
-		for _, a := range agents {
-			left = append(left, agentrt.BoundedQuote(a.Slug))
-		}
-		return checkResult{check, false, fmt.Sprintf("the hub holds %d agent record(s): %s", len(left), strings.Join(left, ", ")),
-			"run `lever up`: it moves the manager, every worker and every spawned agent to Lever's own runtime, keeping each home and conversation; a record lever does not know is named there and left for `lever worker purge NAME --orphan --force`"}
-	}
-	if pending != nil {
-		p, err := pending()
-		if err != nil {
-			return checkResult{check, false, "the agent records cannot be read: " + firstLine(err.Error()), "check the state directory's runtime/agents.json"}
-		}
-		if p {
-			return checkResult{check, false, "the move off scion has not finished; every agent it has still to move is refused until it does", "run `lever up`"}
-		}
-	}
-	return checkResult{check, true, "no agent record on the hub", ""}
 }

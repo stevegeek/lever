@@ -5,9 +5,10 @@ import (
 	"slices"
 )
 
-// MigrationPending reports whether the one-time move of the agents off
-// scion is still to finish: the records file's gate is not "done" (an
-// absent file is pending). The migration runs again while it is.
+// MigrationPending reports whether the upgrade from Lever 1.x
+// (lever-upgrade-1x import) is still to finish moving the agents: the
+// records file's gate is not "done" (an absent file is pending). The import
+// runs again while it is.
 func (r *Runtime) MigrationPending() (bool, error) {
 	f, err := r.c.Store.Load()
 	if err != nil {
@@ -17,9 +18,9 @@ func (r *Runtime) MigrationPending() (bool, error) {
 }
 
 // AgentMigrated reports whether agent's lifecycle verbs may run: the gate
-// is done, or a migration read the hub and agent is not among the agents
-// it has still to move. agent "" is a new agent (a spawn before its name
-// is drawn): it needs only a migration that has read the hub.
+// is done, or the import has started (partial) and agent is not among the
+// agents it has still to move. agent "" is a new agent (a spawn before its
+// name is drawn): it needs only an import that has started.
 func (r *Runtime) AgentMigrated(agent string) (bool, error) {
 	f, err := r.c.Store.Load()
 	if err != nil {

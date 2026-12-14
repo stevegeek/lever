@@ -109,10 +109,9 @@ func newAcceptanceCmd(bf BackendFactory) *cobra.Command {
 // operation through the in-jail `lever-agent`; a check that cannot be driven
 // records a failure, never a vacuous pass.
 func runAcceptance(ctx context.Context, cmd *cobra.Command, app *config.App, configPath string, bf BackendFactory) error {
-	// Bring the jail up broker-only: the gate drives lever-agent directly and never
-	// invokes scion, so the scion, container and registration steps are omitted
-	// (init-machine would need a scion binary the fresh machine lacks). The
-	// bootstrap step still deposits <mount>/.lever/bootstrap.json.
+	// Bring the jail up broker-only: the gate drives lever-agent directly, so
+	// the image and manager steps are omitted. The bootstrap step still
+	// deposits <mount>/.lever/bootstrap.json.
 	rep := progress.From(ctx)
 	rep.Group("jail", 0)
 	w, err := buildApplyDeps(ctx, app, configPath, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true, BrokerOnly: true})

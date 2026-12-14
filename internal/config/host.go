@@ -109,7 +109,7 @@ func checkSecretFile(key, path string) error {
 }
 
 // checkNonGitTree refuses a tree that is itself a git repository: sibling
-// isolation assumes a non-git tree. Ancestors are not checked: scion mounts
+// isolation assumes a non-git tree. Ancestors are not checked: lever mounts
 // the exact tree dir, so an ancestor .git is never exposed.
 func (a *App) checkNonGitTree() error {
 	if treeIsGitRepo(a.Tree) {

@@ -333,7 +333,7 @@ func TestInitExitsWithClaudesStatus(t *testing.T) {
 	if last := argv[len(argv)-1]; last != "exec "+filepath.Join(d, "lever-agent")+" harness" {
 		t.Errorf("pane command = %q", last)
 	}
-	if !slices.Contains(argv, "new-session") || !slices.Contains(argv, "scion") || !slices.Contains(argv, "agent") {
+	if !slices.Contains(argv, "new-session") || !slices.Contains(argv, "lever") || !slices.Contains(argv, "agent") {
 		t.Errorf("tmux argv = %q", argv)
 	}
 	if env := strings.TrimSpace(string(mustRead(t, filepath.Join(d, "tmux.env")))); env != "disabled:" {
@@ -478,7 +478,7 @@ func TestTmuxStartArgv(t *testing.T) {
 	}
 	joined := strings.Join(argv, " ")
 	for _, want := range []string{"tmux -f /dev/null start-server ;", "set-option -g allow-passthrough off", "set-option -s set-clipboard off",
-		"set-option -as terminal-features xterm*:extkeys", "new-session -d -P -F #{pid} -s scion -n agent -x 200 -y 50 -c /workspace exec /usr/local/bin/lever-agent harness"} {
+		"set-option -as terminal-features xterm*:extkeys", "new-session -d -P -F #{pid} -s lever -n agent -x 200 -y 50 -c /workspace exec /usr/local/bin/lever-agent harness"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv lacks %q: %s", want, joined)
 		}
@@ -528,7 +528,7 @@ func TestInitStopDuringBootIs0(t *testing.T) {
 // Init runs tmux by its absolute path, and everything under the fixed PATH,
 // whatever PATH the container's env held (a home directory first, say).
 func TestInitDefaultsFixedPaths(t *testing.T) {
-	c := InitConfig{Env: []string{"PATH=/home/scion/go/bin:/usr/bin", "A=1"}}
+	c := InitConfig{Env: []string{"PATH=/home/lever/go/bin:/usr/bin", "A=1"}}
 	c.defaults()
 	if c.Tmux != "/usr/bin/tmux" {
 		t.Fatalf("Tmux = %q", c.Tmux)

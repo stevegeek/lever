@@ -38,10 +38,9 @@ var (
 )
 
 // MetadataV4 is the cloud instance-metadata address. It lies inside
-// 169.254/16 but is the one address REJECTed rather than dropped: the scion
-// hub looks up a GCP project ID there at every start, and a dropped dial
-// costs it about 13 s of retried timeouts, while EHOSTUNREACH ends the
-// lookup at once. A REJECT still delivers nothing to the address, and every
+// 169.254/16 but is the one address REJECTed rather than dropped: a cloud
+// SDK in the guest that looks it up retries a dropped dial for seconds,
+// while EHOSTUNREACH ends the lookup at once. A REJECT still delivers nothing to the address, and every
 // other link-local address stays dropped.
 const MetadataV4 = "169.254.169.254"
 
@@ -165,8 +164,8 @@ func BuildRulesDNS(aliasV4, aliasV6 string, allowedPorts []int, closedInternet b
 	var rules []Rule
 
 	// 0) Closed posture: ACCEPT loopback destinations first, or the
-	// catch-all DROP also breaks in-machine localhost services (the scion
-	// hub on 127.0.0.1:8080, host-loopback tools). The open posture's
+	// catch-all DROP also breaks in-machine localhost services
+	// (host-loopback tools). The open posture's
 	// default ACCEPT covers it. Only 127.0.0.0/8 and ::1, never all of
 	// -o lo: the guest's own non-loopback address also routes through lo,
 	// and pasta's --map-guest-addr (169.254.1.2 under podman 5) turns an

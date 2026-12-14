@@ -12,7 +12,6 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion/layout"
 )
 
 func managerRecord() Record {
@@ -61,9 +60,6 @@ func TestStoreRefusesManagerFieldsElsewhere(t *testing.T) {
 			*r = managerRecord()
 			r.TreeMounts = []TreeMount{{Rel: "kb"}, {Rel: "kb", ReadOnly: true}}
 		},
-		"manager rel .scion":     func(r *Record) { *r = managerRecord(); r.TreeMounts = []TreeMount{{Rel: ".scion"}} },
-		"manager rel in .scion":  func(r *Record) { *r = managerRecord(); r.TreeMounts = []TreeMount{{Rel: ".scion/templates"}} },
-		"manager rel .SCION":     func(r *Record) { *r = managerRecord(); r.TreeMounts = []TreeMount{{Rel: ".SCION", ReadOnly: true}} },
 		"manager workspace dir":  func(r *Record) { *r = managerRecord(); r.Workspace = "workers/mgr" },
 		"manager unknown kind":   func(r *Record) { *r = managerRecord(); r.Kind = "boss" },
 		"manager bad activity":   func(r *Record) { *r = managerRecord(); r.Activity = "x" },
@@ -147,10 +143,8 @@ func managerHead(rec Record) []string {
 
 var managerFixedMounts = []string{
 	"--mount", "type=bind,src=/mnt/tree,dst=/workspace",
-	"--mount", "type=bind,src=/home/lever/.lever/agents/proj/mgr/home,dst=/home/scion",
+	"--mount", "type=bind,src=/home/lever/.lever/agents/proj/mgr/home,dst=/home/lever",
 	"--mount", "type=bind,src=/run/user/501/lever/tickets/mgr,dst=/run/lever,ro",
-	// Built in for every manager start, first of the tree mounts by path.
-	"--mount", "type=bind,src=/mnt/tree/.scion,dst=/workspace/.scion,ro",
 }
 
 func TestRunArgvManagerGolden(t *testing.T) {
@@ -228,7 +222,7 @@ func TestRunArgvManagerRefusals(t *testing.T) {
 		"worker tree mounts":  {func(r *Record) { *r = argvRecord(); r.TreeMounts = []TreeMount{{Rel: "kb"}} }, testTree + "/workers/worker"},
 		"worker nested virt":  {func(r *Record) { *r = argvRecord(); r.NestedVirt = true }, testTree + "/workers/worker"},
 		"shared at workspace": {func(r *Record) { r.Mounts = []Mount{{Source: "/mnt/tree/x", Target: "/workspace/x"}} }, testTree},
-		"shared at home":      {func(r *Record) { r.Mounts = []Mount{{Source: "/mnt/tree/x", Target: "/home/scion/x"}} }, testTree},
+		"shared at home":      {func(r *Record) { r.Mounts = []Mount{{Source: "/mnt/tree/x", Target: "/home/lever/x"}} }, testTree},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := managerArgvRecord()
@@ -250,8 +244,8 @@ func TestRunArgvManagerRefusals(t *testing.T) {
 		}
 	}
 	// So is a tree anywhere in the run user's home, outside the homes root
-	// too (the hub's state and scion's homes lie there), or above it.
-	for _, tree := range []string{"/home/lever/tree", "/home/lever/.scion", "/home"} {
+	// too, or above it.
+	for _, tree := range []string{"/home/lever/tree", "/home/lever/.config", "/home"} {
 		c3 := testConfig(t)
 		c3.Tree = tree
 		if _, err := runArgv(c3, managerArgvRecord(), c3.Tree, ""); err == nil {
@@ -272,9 +266,8 @@ func TestPlannedMountsManager(t *testing.T) {
 	}
 	exp := []jail.LiveMount{
 		{Target: "/workspace", Source: "/mnt/tree"},
-		{Target: "/home/scion", Source: "/home/lever/.lever/agents/proj/mgr/home"},
+		{Target: "/home/lever", Source: "/home/lever/.lever/agents/proj/mgr/home"},
 		{Target: "/run/lever", Source: "/run/user/501/lever/tickets/mgr", ReadOnly: true},
-		{Target: "/workspace/.scion", Source: "/mnt/tree/.scion", ReadOnly: true},
 		{Target: "/workspace/kb", Source: "/mnt/tree/kb"},
 		{Target: "/workspace/kb/private", Source: "/mnt/tree/kb/private", ReadOnly: true},
 		{Target: "/shared/docs", Source: "/mnt/tree/shared/docs", ReadOnly: true},
@@ -284,7 +277,7 @@ func TestPlannedMountsManager(t *testing.T) {
 		t.Fatalf("plan:\n got %+v\nwant %+v", want, exp)
 	}
 	plan := treePlan(testTree, want)
-	expPlan := map[string]string{"/workspace": ".", "/workspace/.scion": ".scion", "/workspace/kb": "kb", "/workspace/kb/private": "kb/private", "/shared/docs": "shared/docs"}
+	expPlan := map[string]string{"/workspace": ".", "/workspace/kb": "kb", "/workspace/kb/private": "kb/private", "/shared/docs": "shared/docs"}
 	if fmt.Sprint(plan) != fmt.Sprint(expPlan) {
 		t.Fatalf("tree plan = %v, want %v", plan, expPlan)
 	}
@@ -321,10 +314,10 @@ func TestStartManager(t *testing.T) {
 	for _, c := range g.callsOf("resolve") {
 		resolved = append(resolved, c.argv[5])
 	}
-	if !slices.Equal(resolved, []string{".", ".scion", "kb"}) {
+	if !slices.Equal(resolved, []string{".", "kb"}) {
 		t.Fatalf("resolved %q", resolved)
 	}
-	if len(m.treeCalls) != 1 || m.treeCalls[0]["/workspace"] != "." || m.treeCalls[0]["/workspace/kb"] != "kb" || m.treeCalls[0]["/workspace/.scion"] != ".scion" {
+	if len(m.treeCalls) != 1 || m.treeCalls[0]["/workspace"] != "." || m.treeCalls[0]["/workspace/kb"] != "kb" {
 		t.Fatalf("tree check %v", m.treeCalls)
 	}
 	if st := lastStart(t, g); st.Mode != ModeFresh || st.Task != "the prompt" || st.Instructions != "be the manager" || st.Model != "opus" {
@@ -722,63 +715,5 @@ func TestReshapeRestoresInstructionsOnFailedWrite(t *testing.T) {
 	}
 	if instr, _ := r.readInstructions("mgr"); instr != "be the manager" {
 		t.Fatalf("instructions after a failed reshape: %q", instr)
-	}
-}
-
-// TestManagerAlwaysHasScionReadOnly: every manager start binds the tree's
-// .scion read-only over /workspace/.scion, with no tree mount configured
-// too, and the post-start check holds it to its exact path on the tree's
-// mount. Before the start it must resolve to itself in the guest: a
-// missing .scion, or one that is a link, refuses the start before podman
-// creates anything.
-func TestManagerAlwaysHasScionReadOnly(t *testing.T) {
-	c := testConfig(t)
-	got, err := runArgv(c, managerArgvRecord(), testTree, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(got, "type=bind,src=/mnt/tree/.scion,dst=/workspace/.scion,ro") {
-		t.Fatalf("no read-only .scion bind: %q", got)
-	}
-	want, err := plannedMounts(c, managerArgvRecord(), testTree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(want, jail.LiveMount{Target: "/workspace/.scion", Source: "/mnt/tree/.scion", ReadOnly: true}) {
-		t.Fatalf("the post-start plan has no read-only .scion: %+v", want)
-	}
-	if treePlan(testTree, want)["/workspace/.scion"] != ".scion" {
-		t.Fatal("the tree check does not hold .scion to its path")
-	}
-	// A worker has none.
-	if got, err := runArgv(c, argvRecord(), testTree+"/workers/worker", ""); err != nil || slices.ContainsFunc(got, func(a string) bool { return strings.Contains(a, ".scion") }) {
-		t.Fatalf("worker argv %q %v", got, err)
-	}
-
-	for name, set := range map[string]func(*fakeGuest){
-		"missing": func(g *fakeGuest) { g.resolveFail = map[string]int{".scion": 22} },
-		"a link":  func(g *fakeGuest) { g.resolveTo = map[string]string{".scion": testTree + "/workers/w1"} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			r, g, _ := verbRuntime(t)
-			set(g)
-			o := managerOpts()
-			o.TreeMounts = nil
-			err := r.StartManager(context.Background(), o, "p")
-			if err == nil || !strings.Contains(err.Error(), ".scion") {
-				t.Fatalf("StartManager = %v, want a .scion refusal", err)
-			}
-			if len(g.callsOf("create")) != 0 || len(g.callsOf("stage-start")) != 0 {
-				t.Fatalf("a refused start went on: %q", g.steps())
-			}
-		})
-	}
-}
-
-// podmanrt imports nothing of scion, so its name for scion's in-tree
-// project directory is checked against scion's layout here.
-func TestScionProjectDirIsScionsMarker(t *testing.T) {
-	if scionProjectDir != layout.ProjectMarker {
-		t.Fatalf("scionProjectDir %q, scion's marker %q", scionProjectDir, layout.ProjectMarker)
 	}
 }

@@ -549,7 +549,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	}
 	if busy, err := b.templateAtMaxRunning(ctx, t); err != nil {
 		b.audit("agent", actor, "error", verb+": "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was changed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was changed", http.StatusBadGateway)
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
@@ -558,7 +558,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	}
 	if busy, err := b.memoryBusyFor(ctx, "from template "+t.Name, size.Bytes); err != nil {
 		b.audit("agent", actor, "error", verb+": "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was changed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was changed", http.StatusBadGateway)
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())

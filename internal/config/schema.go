@@ -211,15 +211,14 @@ type Manager struct {
 	// root-confined like PromptFile: the tar decides what code runs as the
 	// agent, so an agent in the mounted tree must not be able to author it.
 	ImageTar string `yaml:"image_tar"`
-	// Model is passed verbatim as `scion start --model`. Empty leaves the
-	// choice to scion, whose default can move with the pin.
+	// Model is passed verbatim as claude's --model. Empty leaves the choice
+	// to Claude Code, whose default can move with its version.
 	Model      string `yaml:"model"`
 	PromptFile string `yaml:"prompt_file"`
-	// InstructionsFile is the agent's standing instructions, delivered through
-	// scion's `agent_instructions` channel into the agent's user-level
-	// ~/.claude/CLAUDE.md, never through argv: PromptFile, the boot task,
-	// rides scion's argv into a single tmux word capped at 16 KiB. Host-only
-	// and root-confined like PromptFile. Create-time only.
+	// InstructionsFile is the agent's standing instructions, delivered as a
+	// file lever-agent init writes into the agent's user-level
+	// ~/.claude/CLAUDE.md, never through argv. Host-only and root-confined
+	// like PromptFile. Create-time only.
 	InstructionsFile string `yaml:"instructions_file"`
 	// ReadOnly lists tree directories (tree-relative, forward slashes) the
 	// manager container sees read-only: a tree can hold code the host also
@@ -230,7 +229,7 @@ type Manager struct {
 	// the parent away and creates a writable directory at the protected path.
 	// Workers never see these mounts, so no worker dir may overlap an entry.
 	// Every entry must be a real directory reached through no symlink.
-	// Create-time only: scion stores a record's volumes for life.
+	// Create-time only: the agent record stores its mounts for life.
 	ReadOnly []string `yaml:"read_only"`
 	// ClaudeSettings and AfterCompactNote are applied at every start, a
 	// resume included.
@@ -311,34 +310,6 @@ type WorkerSessions struct {
 	Expiry time.Duration `yaml:"expiry" json:",omitempty"`
 }
 
-type ScionConfig struct {
-	// Binary is a host path to an already-built linux scion binary, installed
-	// as-is, so the jail host needs no Go toolchain or egress. Mutually
-	// exclusive with Source and Version.
-	Binary string `yaml:"binary"`
-	// Source is a host path to a scion source checkout to cross-compile.
-	// Mutually exclusive with Version.
-	Source string `yaml:"source"`
-	// Version pins a scion module version or commit that lever fetches and
-	// cross-compiles.
-	Version string `yaml:"version"`
-	// AgentRole overrides the role lever passes to `scion start`. Empty means
-	// `baseline` whenever the installed scion has a --role flag. lever probes
-	// the binary for the flag rather than guessing from the pin, because
-	// scion's default for an unspecified role is full, which would give an
-	// agent hub authority (agent create, lifecycle, project-secret-read).
-	//
-	// `baseline` is heartbeat and self-token-refresh only. `readonly` cannot
-	// heartbeat, so a live agent cannot run on it. `full` grants exactly the
-	// authority the jail model exists to withhold. Naming any role on a scion
-	// with no --role flag is a hard error, never a silent downgrade.
-	AgentRole string `yaml:"agent_role"`
-}
-
-// scionAgentRoles are scion's roles, checked so a typo fails at config load
-// rather than as an opaque scion start error.
-var scionAgentRoles = []string{"none", "readonly", "baseline", "full"}
-
 // Security holds opt-in image policy, applied to the manager's and every
 // worker's image.
 type Security struct {
@@ -363,22 +334,19 @@ type Operator struct {
 	DirectiveExpiryMax time.Duration `yaml:"directive_expiry_max"`
 }
 
-// Remote configures the opt-in remote-access proxy: a host-side reverse
-// proxy that injects the operator's hub session behind an authenticating
-// front that sets a verified identity header. The hub web UI is enabled only
-// when this is on.
+// Remote configures the opt-in remote-access proxy: the host-side chat page
+// and terminal, behind an authenticating front that sets a verified
+// identity header.
 type Remote struct {
 	Enabled bool `yaml:"enabled"`
 	// Port is the host loopback port the proxy binds.
 	Port int `yaml:"port"`
 	// BaseURL is the public origin the operator reaches this instance on. Its
 	// host becomes the proxy's ServeHost, which every Origin-bearing request
-	// must match. It is not passed to the hub as --base-url, which would also
-	// become the agents' SCION_HUB_ENDPOINT, unreachable from the jail.
+	// must match.
 	BaseURL string `yaml:"base_url"`
 	// AllowedUsers, when non-empty, pins requests to these logins, matched
-	// exactly against the IdentityHeader value. The same list names the hub
-	// users the login path creates. See RemoteUser.
+	// exactly against the IdentityHeader value. See RemoteUser.
 	AllowedUsers []RemoteUser `yaml:"allowed_users"`
 	// RoomContacts is the contacts this instance lets into rooms: each a
 	// tier: contact login of AllowedUsers. It places nobody in a room; a
@@ -388,9 +356,8 @@ type Remote struct {
 	RoomContacts []string `yaml:"room_contacts"`
 	// IdentityHeader is the header the authenticating front puts the
 	// verified login in. The proxy trusts it only because only the front can
-	// reach the listener, and strips it before forwarding to the hub. It may
-	// not name a header that carries a browser credential, routing, or an
-	// identity scion reads.
+	// reach the listener. It may not name a header that carries a browser
+	// credential or routing, or one any hop can set.
 	IdentityHeader string `yaml:"identity_header"`
 	// Bind is the address the proxy listens on. Whatever can reach it can
 	// assert any identity header, so a non-loopback address must be one the
@@ -483,8 +450,7 @@ const (
 	// a short run of messages; spacing is at least 1h each.
 	MaxAgentMaxOpen      = 10
 	DefaultAgentMaxChars = 4000
-	// MaxAgentMaxChars is scion's own cap on one message
-	// (messages.MaxMessageLength): a longer text could never be sent.
+	// MaxAgentMaxChars is the cap on one message an agent sends a contact.
 	MaxAgentMaxChars = 16000
 )
 
@@ -512,13 +478,12 @@ type App struct {
 	// Description goes into the instance's identity card (config/identity.go).
 	Description string `yaml:"description"`
 	// Chat is where the instance's chat is kept: local, or a central server.
-	Chat    Chat        `yaml:"chat"`
-	Backend string      `yaml:"backend"`
-	Egress  EgressMode  `yaml:"egress"`
-	Tree    string      `yaml:"tree"`
-	Manager Manager     `yaml:"manager"`
-	Scion   ScionConfig `yaml:"scion"`
-	Workers []Worker    `yaml:"workers"`
+	Chat    Chat       `yaml:"chat"`
+	Backend string     `yaml:"backend"`
+	Egress  EgressMode `yaml:"egress"`
+	Tree    string     `yaml:"tree"`
+	Manager Manager    `yaml:"manager"`
+	Workers []Worker   `yaml:"workers"`
 	// Templates are the shapes of agents spawned at runtime.
 	Templates []Template `yaml:"templates"`
 	// Rooms are the configured rooms: agents in one room may message each

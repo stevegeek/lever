@@ -218,14 +218,7 @@ func (b *Broker) drainWeb(slug string) {
 			b.noticeDone(d.notice, slug, refused.why)
 			continue
 		}
-		if errors.Is(err, agentrt.ErrMessageHeld) && d.p.tier == rooms.TierContact {
-			// The hub would deliver it later, into a session nobody checked
-			// (contactSession): for a contact's post that is a failure.
-			b.audit("chat", d.cn, "deny", "deliver "+d.p.msg.ID+": a contact's post held by the hub counts as failed", "delivery", msgstore.StateFailed)
-			b.setState(d.p.msg.Room, d.p.msg.ID, d.p.sender, to, msgstore.StateFailed)
-			continue
-		}
-		if err != nil && !errors.Is(err, agentrt.ErrMessageHeld) {
+		if err != nil {
 			// The runtime's text can echo argv; audit redacts it.
 			b.audit("chat", d.cn, "error", "deliver "+d.p.msg.ID+": "+err.Error(), "delivery", msgstore.StateFailed)
 			b.setState(d.p.msg.Room, d.p.msg.ID, d.p.sender, to, msgstore.StateFailed)

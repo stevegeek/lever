@@ -57,8 +57,8 @@ var (
 )
 
 // Key names one login in paths as a hash, so no login text (an email)
-// appears in the agent's tree. It is case-folded because the hub lowercases
-// emails.
+// appears in the agent's tree. It is case-folded, as a person id lowercases
+// the login.
 func Key(login string) string {
 	h := sha256.Sum256([]byte("lever-files\x00" + strings.ToLower(login)))
 	return "k" + hex.EncodeToString(h[:12])

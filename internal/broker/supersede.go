@@ -8,7 +8,7 @@ import (
 	"github.com/stevegeek/lever/internal/cap/ca"
 )
 
-// Supersede records that name's scion record is gone: from now on a client
+// Supersede records that name's record is gone: from now on a client
 // certificate of that name issued before this call is refused on every jail
 // route (supersededGate), so a copy of the deleted agent's key and leaf
 // carries no authority, while the name enrols afresh. Revoke, by contrast,

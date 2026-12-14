@@ -47,7 +47,7 @@ show, the message marked `worker-reported:`. Lever's hooks report the start and 
 on their own. A status is a hint: it grants nothing, and only display and `idle_suspend` read it.
 The broker takes at most 60 reports a minute from one agent. The manager reports the same way:
 its status updates its record and its events go to the broker's event log, where its own
-`lever-manager msg list` reads them. `sciontool status` no longer works in any agent.
+`lever-manager msg list` reads them.
 
 ## The tools
 

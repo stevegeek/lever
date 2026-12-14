@@ -78,41 +78,6 @@ func TestOperatorPurgeOrphan(t *testing.T) {
 	}
 }
 
-// An orphan that is a hub record only (the runtime lists no podman record
-// of it) is deleted through scion's client, the delete confirmed by a fresh
-// list; a delete the hub does not carry out is a runtime error.
-func TestOperatorPurgeHubOnlyOrphan(t *testing.T) {
-	b, rt, audit := purgeBroker(t, agentrt.PhaseSuspended)
-	world := newFakeWorld()
-	world.onHub("hubghost", agentrt.PhaseStopped)
-	b.migration = world.config()
-	got := purgeAnswer(t, callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"hubghost","orphan":true}`))
-	if got.Worker != "hubghost" || got.Was != agentrt.PhaseStopped || len(rt.purged) != 0 || !superseded(b, "hubghost") {
-		t.Fatalf("%+v purged %v", got, rt.purged)
-	}
-	if _, ok := world.hub["hubghost"]; ok || !strings.Contains(strings.Join(world.calls, ","), "delete hubghost") {
-		t.Fatalf("hub %v calls %v", world.hub, world.calls)
-	}
-	if !strings.Contains(audit.String(), "purge orphan hubghost: hub record deleted (was stopped)") {
-		t.Fatalf("audit\n%s", audit)
-	}
-	// A podman orphan still goes through the runtime, not the hub.
-	got = purgeAnswer(t, callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"ghost","orphan":true}`))
-	if len(rt.purged) != 1 || rt.purged[0] != "ghost" || got.Was != agentrt.PhaseRunning {
-		t.Fatalf("%+v purged %v", got, rt.purged)
-	}
-	// Nowhere at all: 404.
-	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"nobody","orphan":true}`); rec.Code != http.StatusNotFound {
-		t.Fatalf("no record: %d %s", rec.Code, rec.Body)
-	}
-	// A delete that answers success but leaves the record is not confirmed.
-	world.onHub("stuck", agentrt.PhaseStopped)
-	world.keepOnDelete = true
-	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"stuck","orphan":true}`); rec.Code != http.StatusBadGateway || superseded(b, "stuck") {
-		t.Fatalf("unconfirmed: %d %s", rec.Code, rec.Body)
-	}
-}
-
 // Every refusal deletes nothing and supersedes nothing.
 func TestOperatorPurgeRefusals(t *testing.T) {
 	for name, tc := range map[string]struct {

@@ -15,11 +15,11 @@ import (
 func pendingGate(string) (bool, error) { return false, nil }
 
 // assertMigrationRefusal checks the 503 every lifecycle verb answers while
-// the agents' move off scion is pending.
+// the upgrade from 1.x has still to move the agent.
 func assertMigrationRefusal(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 	t.Helper()
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(ReasonHeader) != ReasonBusy || !strings.Contains(rec.Body.String(), "lever up") {
-		t.Fatalf("%s: %d %q %s; want 503 busy naming `lever up`", what, rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get(ReasonHeader) != ReasonBusy || !strings.Contains(rec.Body.String(), "lever-upgrade-1x import") {
+		t.Fatalf("%s: %d %q %s; want 503 busy naming `lever-upgrade-1x import`", what, rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
 	}
 }
 
@@ -105,7 +105,7 @@ func TestMigrationGateIsPerAgent(t *testing.T) {
 	}
 	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerResume, `{"worker":"worker"}`)
 	assertMigrationRefusal(t, "resume worker", rec)
-	for _, want := range []string{"agent worker ", "remove worker from the config"} {
+	for _, want := range []string{"agent worker ", "lever-upgrade-1x import"} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("refusal %q does not say %q", rec.Body, want)
 		}

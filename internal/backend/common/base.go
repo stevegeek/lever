@@ -11,7 +11,6 @@ import (
 
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/egress"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
@@ -139,8 +138,8 @@ func (b *Base) ReadRunUser(ctx context.Context) error {
 }
 
 // Provision is the shared tail of every embedder's EnsureUp, run once the
-// machine exists: resolve the run user, install the guest runtimes, install
-// scion when cfg asks for one, then apply egress.
+// machine exists: resolve the run user, install the guest runtimes, then
+// apply egress.
 //
 // It starts with the warm-path probe (guest.Probe). When the provisioning
 // stamp matches, the runtimes are left alone and the egress chains are
@@ -188,26 +187,7 @@ func (b *Base) Provision(ctx context.Context, cfg backend.Config) error {
 	if err != nil {
 		return err
 	}
-	if cfg.HasScion() {
-		s = rep.Start(scionStepLabel(cfg))
-		err := g.EnsureScionFrom(ctx, guest.ScionSpec{
-			Binary:   cfg.ScionBinary,
-			Source:   cfg.ScionSource,
-			Version:  cfg.ScionVersion,
-			WebUI:    cfg.ScionWebUI,
-			Prebuilt: cfg.ScionPrebuild,
-		}, snap)
-		s.Done(err)
-		if err != nil {
-			return err
-		}
-	}
 	s = rep.Start("egress firewall")
-	if cfg.HasScion() {
-		// The scion step can take minutes (a build): judge the chains as
-		// they are now, not as the probe found them before it.
-		g.RefreshEgress(ctx, snap)
-	}
 	if v4, ok := snap.VerifyEgress(cfg.AllowedPorts, cfg.ClosedInternet, b.hooks.DNSForward != nil, b.hooks.DNSProbe); ok {
 		b.aliasV4 = v4
 		s.Note("verified, unchanged")
@@ -233,9 +213,6 @@ func (b *Base) probeSpec(cfg backend.Config) guest.ProbeSpec {
 			spec.DNSChain, spec.ResolvConf = p.NATChain, p.ResolvConf
 		}
 	}
-	if cfg.HasScion() {
-		spec.HashPaths = []string{guest.ScionProbePath}
-	}
 	return spec
 }
 
@@ -243,18 +220,6 @@ func (b *Base) probeSpec(cfg backend.Config) guest.ProbeSpec {
 // for an embedder's own later steps; nil when Provision took the full path,
 // in which case those steps must take it too.
 func (b *Base) WarmSnapshot() *guest.Snapshot { return b.warm }
-
-func scionStepLabel(cfg backend.Config) string {
-	switch {
-	case cfg.ScionBinary != "":
-		return "scion (prebuilt binary)"
-	case len(cfg.ScionVersion) > 12:
-		return "scion " + cfg.ScionVersion[:12]
-	case cfg.ScionVersion != "":
-		return "scion " + cfg.ScionVersion
-	}
-	return "scion"
-}
 
 // ApplyEgress applies the LEVER_EGRESS ruleset through the guest and records
 // the resolved host alias, preserving the I2 no-reopen property. Only the IPv4
@@ -271,7 +236,7 @@ func (b *Base) ApplyEgress(ctx context.Context, allowedPorts []int, closedIntern
 // JailRunner returns the command transport into the jail; see
 // backend.Backend for its use before EnsureUp. A command run without a cap
 // of its own gets guest.OutputLimit: the guest and the agents in it shape
-// what scion and the probes print, and the host holds all of it in memory.
+// what podman and the probes print, and the host holds all of it in memory.
 func (b *Base) JailRunner() proc.Runner {
 	return b.jail()
 }
@@ -317,28 +282,4 @@ func (b *Base) WarmJailImage(ctx context.Context, imageRef string) error {
 
 func (b *Base) InstallGuestBinary(ctx context.Context, localPath, destPath string) error {
 	return b.Guest().InstallRootBinary(ctx, localPath, destPath)
-}
-
-func (b *Base) EnsureHubAuth(ctx context.Context, spec types.HubAuth) (string, error) {
-	return b.Guest().EnsureHubAuth(ctx, spec)
-}
-
-func (b *Base) EnsureScionSettings(ctx context.Context) error {
-	return b.Guest().EnsureScionSettings(ctx)
-}
-
-func (b *Base) ReadScionProjectState(ctx context.Context) (types.ScionProjectState, error) {
-	return b.Guest().ReadScionProjectState(ctx, MountDest)
-}
-
-func (b *Base) RemoveScionProjectConfigs(ctx context.Context, wp string) error {
-	return b.Guest().RemoveScionProjectConfigs(ctx, wp)
-}
-
-func (b *Base) RepairScionHubEndpoint(ctx context.Context, wp, endpoint string) error {
-	return b.Guest().RepairScionHubEndpoint(ctx, wp, endpoint)
-}
-
-func (b *Base) ScionProjectRegistered(ctx context.Context, workspacePath string) (bool, error) {
-	return b.Guest().ScionProjectRegistered(ctx, workspacePath)
 }

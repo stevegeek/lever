@@ -109,7 +109,7 @@ func TestPastaDropInOldPasta(t *testing.T) {
 }
 
 // Both drop-ins must switch podman 4.9 off its slirp4netns default, and
-// neither may map any address to the guest's loopback (the hub): no
+// neither may map any address to the guest's loopback: no
 // --map-host-loopback, no --map-gw, no gateway or address of lever's, and no
 // host.containers.internal pin.
 func TestPastaDropInsMapNoLoopback(t *testing.T) {
@@ -149,7 +149,7 @@ func TestPastaDropInFailsOnUnknownPasta(t *testing.T) {
 	}
 }
 
-// slirp4netns installed no longer matters: no scion picks an agent's
+// slirp4netns installed no longer matters: nothing else picks an agent's
 // network, so the drop-in decides it on every podman.
 func TestPastaDropInIgnoresSlirp(t *testing.T) {
 	h := modernPastaHelp

@@ -17,9 +17,8 @@ import (
 )
 
 func newUpCmd(bf BackendFactory) *cobra.Command {
-	var fresh, noAttach, detachOthers, noBackup, keepConv, resetHubIdentity, skipChatImport bool
+	var fresh, noAttach, detachOthers, noBackup, keepConv bool
 	var progressMode string
-	var moveWithoutBackup []string
 	var lockWait time.Duration
 	c := &cobra.Command{
 		Use:   "up [CONFIG]",
@@ -29,11 +28,11 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			if err := checkFreshFlags(fresh, noBackup, keepConv); err != nil {
 				return err
 			}
-			if err := checkMoveWithoutBackup(moveWithoutBackup); err != nil {
-				return err
-			}
 			path, app, err := loadAppPath(args)
 			if err != nil {
+				return err
+			}
+			if err := refuseLever1x(stateFor(path), true); err != nil {
 				return err
 			}
 			unlock, err := lockLifecycle(cmd.Context(), app, stateFor(path), "lever up", lockWait, lockNotice(cmd))
@@ -67,18 +66,12 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
 			rep.Group("jail", 0)
-			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, ResetHubIdentity: resetHubIdentity, Locked: true, SkipChatImport: skipChatImport})
+			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true})
 			if err != nil {
 				return err
 			}
 			deps, b := w.deps, w.b
 			project := b.MountDest() // in-jail project path == mount root
-			if len(moveWithoutBackup) > 0 && deps.MigrateAgents != nil {
-				deps.MigrateAgents = func(ctx context.Context) (apply.MigrateReport, error) {
-					return migrateAgents(ctx, w.app, stateFor(path), moveWithoutBackup)
-				}
-			}
-			skipManagerBackup(deps.ManagerMigration, app.Name, moveWithoutBackup)
 
 			// On a terminal the operator attaches to a manager the run created as soon
 			// as claude runs, and the manager is checked after the detach. A resume
@@ -147,13 +140,10 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&fresh, "fresh", false, "start a fresh manager thread (the old conversation is backed up first)")
-	c.Flags().BoolVar(&resetHubIdentity, "reset-hub-identity", false, resetHubIdentityUsage)
 	c.Flags().BoolVar(&noBackup, "no-backup", false, "with --fresh: discard the old conversation without backing it up")
 	c.Flags().BoolVar(&keepConv, "keep-conversation", false, "with --fresh: recreate the manager and resume it on the old conversation")
 	c.Flags().BoolVar(&noAttach, "no-attach", false, "bring up but do not attach")
 	c.Flags().BoolVar(&detachOthers, "detach-others", false, detachOthersFlagUsage)
-	c.Flags().StringArrayVar(&moveWithoutBackup, "move-without-backup", nil, "move NAME (a worker, a spawned agent or the manager) off scion without a backup of its conversation, for an agent whose backup keeps failing (repeatable)")
-	c.Flags().BoolVar(&skipChatImport, "skip-chat-import", false, skipChatImportUsage)
 	c.Flags().StringVar(&progressMode, "progress", "", progressFlagUsage)
 	addLockWaitFlag(c, &lockWait, 0)
 	return c
@@ -181,7 +171,7 @@ func checkFreshFlags(fresh, noBackup, keepConv bool) error {
 	return nil
 }
 
-// firstLine returns s's first line, trimmed and sanitized: scion's errors can
+// firstLine returns s's first line, trimmed and sanitized: a jail error can
 // carry a usage dump and jail-controlled escape sequences.
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {

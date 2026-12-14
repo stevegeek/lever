@@ -20,7 +20,7 @@ import (
 // claude: every one must be there exactly once. It also checks that no
 // lever-msg buffer is left.
 //
-// The container needs tmux session scion, window agent, running as the
+// The container needs tmux session lever, window agent, running as the
 // agent user, with a stub claude that appends each line it reads to the log.
 // The stub's tty must be as claude's is, not canonical: -isig, so the C-c
 // of an interrupt does not kill it, and -icanon, since a canonical tty

@@ -275,7 +275,7 @@ func waitHarness(ctx context.Context, h harnessCheck, list func(context.Context)
 			unknownRun, notAliveRun = 0, 0
 		}
 		if notAliveRun >= notAliveDeath {
-			return false, fmt.Errorf("%w: claude exited before it came up — the tmux server in its container answers but claude's pane (scion:agent) was not alive in %d readings in a row, after %s (a failed --continue, an auth failure); `lever attach` shows the session, its container log in the guest the last output",
+			return false, fmt.Errorf("%w: claude exited before it came up — the tmux server in its container answers but claude's pane (lever:agent) was not alive in %d readings in a row, after %s (a failed --continue, an auth failure); `lever attach` shows the session, its container log in the guest the last output",
 				agentrt.ErrAgentDied, notAliveRun, time.Since(start).Round(100*time.Millisecond))
 		}
 		if list != nil {
@@ -304,7 +304,7 @@ func waitHarness(ctx context.Context, h harnessCheck, list func(context.Context)
 	}
 	switch {
 	case last.state == harnessNotAlive:
-		return false, fmt.Errorf("%w: the record reads running and the container runs, but claude's tmux pane (scion:agent) was not alive after %s — `lever attach` shows the session, `lever doctor` the manager row",
+		return false, fmt.Errorf("%w: the record reads running and the container runs, but claude's tmux pane (lever:agent) was not alive after %s — `lever attach` shows the session, `lever doctor` the manager row",
 			agentrt.ErrAgentNotLive, wait)
 	case last.state == harnessNoServer:
 		return false, fmt.Errorf("%w: the record reads running and the container runs, but no tmux server answered in it after %s — claude never started (init's boot still running or hung); its container log in the guest holds the last output, `lever doctor` the manager row",
@@ -338,7 +338,7 @@ func confirmHarnessPane(ctx context.Context, h harnessCheck, settle time.Duratio
 	case r.state == harnessNoServer:
 		return false, fmt.Errorf("%w: the tmux server in its container went away during the %s settle window, over a running container; its container log in the guest holds the last output", agentrt.ErrAgentDied, settle)
 	case r.state == harnessNotAlive:
-		return false, fmt.Errorf("%w: claude's tmux pane (scion:agent) died during the %s settle window, over a running container; its container log in the guest holds the last output", agentrt.ErrAgentDied, settle)
+		return false, fmt.Errorf("%w: claude's tmux pane (lever:agent) died during the %s settle window, over a running container; its container log in the guest holds the last output", agentrt.ErrAgentDied, settle)
 	case r.containerUp:
 		return false, nil
 	}
@@ -608,7 +608,7 @@ func waitClaudeReady(ctx context.Context, h harnessCheck, rp claudeReadyProbe, l
 				return 0, fmt.Errorf("%w: its container stopped after claude's tmux pane came up, before claude reported its session started, after %s; its container log in the guest holds the last output",
 					agentrt.ErrAgentDied, since())
 			case harnessNotAlive:
-				return 0, fmt.Errorf("%w: claude's tmux pane (scion:agent) died before claude reported its session started, after %s, over a running container (a failed --continue exits so); `lever attach` shows the session, its container log in the guest the last output",
+				return 0, fmt.Errorf("%w: claude's tmux pane (lever:agent) died before claude reported its session started, after %s, over a running container (a failed --continue exits so); `lever attach` shows the session, its container log in the guest the last output",
 					agentrt.ErrAgentDied, since())
 			case harnessNoServer:
 				return 0, fmt.Errorf("%w: the tmux server in its container went away before claude reported its session started, after %s, over a running container; its container log in the guest holds the last output",
@@ -715,7 +715,7 @@ func checkAfterDetach(ctx context.Context, d Deps, name, project string) error {
 		case harnessContainerDown:
 			return fmt.Errorf("%w: its container stopped", agentrt.ErrAgentDied)
 		case harnessNotAlive:
-			return fmt.Errorf("%w: claude's tmux pane (scion:agent) is not alive over a running container", agentrt.ErrAgentDied)
+			return fmt.Errorf("%w: claude's tmux pane (lever:agent) is not alive over a running container", agentrt.ErrAgentDied)
 		case harnessNoServer:
 			return fmt.Errorf("%w: no tmux server answers in its container", agentrt.ErrAgentDied)
 		}

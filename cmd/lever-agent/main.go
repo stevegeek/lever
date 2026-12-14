@@ -121,7 +121,7 @@ func cmdInit(args []string, l *slog.Logger) int {
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
 	home := os.Getenv("HOME")
 	if !filepath.IsAbs(home) {
-		home = "/home/scion"
+		home = "/home/lever"
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -151,7 +151,7 @@ func cmdHarness(args []string, l *slog.Logger) int {
 	}
 	home := os.Getenv("HOME")
 	if !filepath.IsAbs(home) {
-		home = "/home/scion"
+		home = "/home/lever"
 	}
 	return agent.Harness(context.Background(), envOr("LEVER_START", agent.DefaultStartPath), home, agent.HarnessExitPath)
 }
@@ -305,7 +305,7 @@ func cmdAfterCompact(args []string, out io.Writer) error {
 // cmdClaudeReady is lever's claude-ready hook (written by
 // agent.WriteManagedSettings): Claude Code runs it at every session start,
 // and it writes the marker the manager gate waits for
-// (agent.WriteReadyMarker). A session outside a tmux pane is not scion's
+// (agent.WriteReadyMarker). A session outside a tmux pane is not lever's
 // harness and writes nothing. It prints nothing on stdout (Claude Code would
 // add it to the session's context) and takes no flags: the command line is
 // in a file the agent can rewrite, so nothing it passes may change what the
@@ -348,7 +348,7 @@ func mcpRemoveArgs(name string) []string {
 
 // claudeMCP registers MCP servers through the `claude` CLI. run returns one
 // command's combined output; tests substitute a recorder. bin is the claude
-// it runs: "claude" by PATH for the scion hook, wire.AgentClaudePath in
+// it runs: "claude" by PATH for `lever-agent boot`, wire.AgentClaudePath in
 // init.
 type claudeMCP struct {
 	bin string

@@ -34,7 +34,7 @@ func TestAgentProbeDetachClients(t *testing.T) {
 			if err != nil && strings.Contains(err.Error(), "exec sessions") {
 				t.Errorf("no container text may reach the error: %v", err)
 			}
-			if len(calls) != 1 || !strings.Contains(calls[0], "podman exec --user scion lever--assistant sh -c") {
+			if len(calls) != 1 || !strings.Contains(calls[0], "podman exec --user lever lever--assistant sh -c") {
 				t.Errorf("calls %q", calls)
 			}
 		})
@@ -89,10 +89,9 @@ func runDetachScript(t *testing.T, clients string, ppids map[string]string, list
 	return string(out), string(logged)
 }
 
-// TestDetachClientsScriptSparesTheContainersClient: under podman the
-// container's main process is itself a tmux client of the scion session
-// (scion's start command ends in attach-session). Detaching it would stop
-// the agent, so only clients a podman exec started (PPid 0 in the
+// TestDetachClientsScriptSparesTheContainersClient: a tmux client the
+// container's own processes hold (its main process, say) must stay:
+// detaching it could stop the agent, so only clients a podman exec started (PPid 0 in the
 // container's pid namespace) are detached.
 func TestDetachClientsScriptSparesTheContainersClient(t *testing.T) {
 	clients := "7 /dev/pts/0\n412 /dev/pts/1\n530 /dev/pts/2\n"

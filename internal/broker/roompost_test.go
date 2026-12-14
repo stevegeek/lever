@@ -1084,24 +1084,6 @@ func TestLostPostsArePruned(t *testing.T) {
 	}
 }
 
-// A contact's post the hub held (the agent stopped as it went out) counts
-// as failed: the hub would deliver it into a session nobody checked. An
-// operator's held post counts as delivered.
-func TestRoomPostContactHeldIsFailed(t *testing.T) {
-	f := roomBroker(t, "running")
-	f.rt.mu.Lock()
-	f.rt.sendErr = agentrt.ErrMessageHeld
-	f.rt.mu.Unlock()
-	_, out := f.postAs(t, "c@x", "room:club", "@scratch hello", "k1", false)
-	if got := f.stored(t, "room:club", out.Message.ID); got["scratch"] != msgstore.StateFailed {
-		t.Fatalf("contact: %v", got)
-	}
-	_, out = f.postAs(t, "op@x", "room:core", "@scratch hello", "k2", false)
-	if got := f.stored(t, "room:core", out.Message.ID); got["scratch"] != msgstore.StateDelivered {
-		t.Fatalf("operator: %v", got)
-	}
-}
-
 // markFails fails every Mark while fail is set.
 type markFails struct {
 	*fakeChat

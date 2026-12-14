@@ -61,7 +61,7 @@ func recorded(t *testing.T, dir, cn, ref string) sentledger.Sent {
 }
 
 // TestSendRecordsEveryKind: every broker send is recorded, with the kind the
-// caller's identity gives, the recipient's CN, and the exact body scion got.
+// caller's identity gives, the recipient's CN, and the exact body the runtime got.
 func TestSendRecordsEveryKind(t *testing.T) {
 	for _, tc := range []struct {
 		caller, to, wantCN, wantKind, wantMarker string
@@ -114,19 +114,19 @@ func failingLedgerDir(t *testing.T) string {
 }
 
 // TestSendIsNotMadeWhenItCannotBeRecorded: a send whose record cannot be
-// written never reaches scion, and the caller gets 502.
+// written never reaches the runtime, and the caller gets 502.
 func TestSendIsNotMadeWhenItCannotBeRecorded(t *testing.T) {
 	dir := failingLedgerDir(t)
 	rt := &fakeMsgRuntime{WorkerRuntime: runningFleet()}
 	b := New(testConfig(t, withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withSentLedger(&dir)))
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"x"}`, "manager")
 	if rec.Code != http.StatusBadGateway || len(rt.sent) != 0 {
-		t.Fatalf("status %d, sent %d; want 502 and no scion call", rec.Code, len(rt.sent))
+		t.Fatalf("status %d, sent %d; want 502 and no runtime call", rec.Code, len(rt.sent))
 	}
 }
 
 // TestSendIsNotMadeWhenTheDirectoryIsUnsafe: a group-writable ledger
-// directory is refused before scion is called.
+// directory is refused before the runtime is called.
 func TestSendIsNotMadeWhenTheDirectoryIsUnsafe(t *testing.T) {
 	b, rt, dir := sentBroker(t, true)
 	if rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"first"}`, "manager"); rec.Code != http.StatusOK {
@@ -137,11 +137,11 @@ func TestSendIsNotMadeWhenTheDirectoryIsUnsafe(t *testing.T) {
 	}
 	rec := callWorker(t, b, "/msg/send", `{"to":"scratch","body":"second"}`, "manager")
 	if rec.Code != http.StatusBadGateway || len(rt.sent) != 1 {
-		t.Fatalf("status %d, sent %d; want 502 and no second scion call", rec.Code, len(rt.sent))
+		t.Fatalf("status %d, sent %d; want 502 and no second runtime call", rec.Code, len(rt.sent))
 	}
 }
 
-// TestSendRuntimeErrorStillRecorded: a scion failure leaves a record (the
+// TestSendRuntimeErrorStillRecorded: a runtime failure leaves a record (the
 // hub may have delivered it) with ok false.
 func TestSendRuntimeErrorStillRecorded(t *testing.T) {
 	b, rt, dir := sentBroker(t, true)
@@ -285,7 +285,7 @@ func TestDirectiveWhoseNoticeFailsIsRevoked(t *testing.T) {
 	id := "11111111-2222-4333-8444-5555555555c1"
 	code, body := postSend(t, client, priv, directiveStatement(id, "manager", 1, instructionAction("x")))
 	if code != http.StatusBadGateway || !strings.Contains(string(body), "revoked") || strings.Contains(string(body), "agent_not_running") {
-		t.Fatalf("%d %s, want 502 that says revoked and does not echo the scion error", code, body)
+		t.Fatalf("%d %s, want 502 that says revoked and does not echo the runtime error", code, body)
 	}
 	if recs := b.directives.List(time.Now()); len(recs) != 1 || recs[0].State != DirectiveRevoked {
 		t.Fatalf("records %+v, want one revoked", recs)
@@ -295,8 +295,8 @@ func TestDirectiveWhoseNoticeFailsIsRevoked(t *testing.T) {
 	}
 }
 
-// TestDirectiveConsumedBeforeAReportedDeliveryFailureIsNotCalledRevoked: scion
-// can deliver the notice and still report an error. If the agent consumes the
+// TestDirectiveConsumedBeforeAReportedDeliveryFailureIsNotCalledRevoked: the
+// runtime can deliver the notice and still report an error. If the agent consumes the
 // directive in that window, the revoke does nothing — and the answer must not
 // say "revoked, send again", or the operator signs a second authority for one
 // intent.
@@ -564,10 +564,10 @@ func fleetWith(slug, phase string) *fakeRuntime {
 	return rt
 }
 
-// TestSendToAnAgentThatIsNotRunningIsRefused: the hub refuses a message to an
-// agent in any phase but running (scion's interim "resumed" included). The
+// TestSendToAnAgentThatIsNotRunningIsRefused: a message to an agent in any
+// phase but running (the interim "resumed" included) is refused. The
 // broker answers 409 by name before it records anything, so nothing reaches
-// scion and the sent ledger holds no entry for a message that was not sent.
+// the runtime and the sent ledger holds no entry for a message that was not sent.
 func TestSendToAnAgentThatIsNotRunningIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		caller, to, slug, phase, want string
@@ -575,7 +575,7 @@ func TestSendToAnAgentThatIsNotRunningIsRefused(t *testing.T) {
 		{"manager", "scratch", "scratch", "suspended", "worker scratch is not running (phase suspended); resume it first: `lever-manager agent resume scratch`"},
 		{"manager", "agent:scratch", "scratch", "resumed", "worker scratch is not running (phase resumed)"},
 		{"manager", "scratch", "scratch", "error", "worker scratch is not running (phase error)"},
-		{"manager", "scratch", "scratch", "", "worker scratch has no record on the hub"},
+		{"manager", "scratch", "scratch", "", "worker scratch has no record"},
 		{"worker", "scratch", "scratch", "stopped", "worker scratch is not running (phase stopped)"},
 		{"scratch", "user:manager", "assistant", "suspended", "the manager is not running (phase suspended)"},
 	} {
@@ -587,7 +587,7 @@ func TestSendToAnAgentThatIsNotRunningIsRefused(t *testing.T) {
 			t.Fatalf("%s->%s (%s): %d %q, want 409 with %q", tc.caller, tc.to, tc.phase, rec.Code, rec.Body.String(), tc.want)
 		}
 		if len(rt.sent) != 0 {
-			t.Fatalf("%s->%s (%s): %d scion message calls, want none", tc.caller, tc.to, tc.phase, len(rt.sent))
+			t.Fatalf("%s->%s (%s): %d runtime message calls, want none", tc.caller, tc.to, tc.phase, len(rt.sent))
 		}
 		if n, _ := sentledger.Count(dir); n != 0 {
 			t.Fatalf("%s->%s (%s): %d record files after a refused send", tc.caller, tc.to, tc.phase, n)

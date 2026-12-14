@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
@@ -58,39 +57,6 @@ workers:
 	}
 }
 
-func TestScionSourceResolved(t *testing.T) {
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  source: relative/scion\n")
-	app, err := LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	want := filepath.Join(filepath.Dir(p), "relative", "scion")
-	if app.Scion.Source != want {
-		t.Fatalf("relative scion source: want %q got %q", want, app.Scion.Source)
-	}
-	if !filepath.IsAbs(app.Scion.Source) {
-		t.Fatalf("scion source not absolute: %q", app.Scion.Source)
-	}
-
-	p = writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  source: /abs/scion-src\n")
-	app, err = LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if app.Scion.Source != "/abs/scion-src" {
-		t.Fatalf("absolute scion source: want /abs/scion-src got %q", app.Scion.Source)
-	}
-
-	p = writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n")
-	app, err = LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if app.Scion.Source != "" {
-		t.Fatalf("empty scion source: want \"\" got %q", app.Scion.Source)
-	}
-}
-
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -112,12 +78,12 @@ func TestCredentialFileResolved(t *testing.T) {
 
 	home, _ := os.UserHomeDir()
 	cfg2 := filepath.Join(dir, "l2.yaml")
-	mustWriteFile(t, cfg2, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager:\n  credential_file: ~/.scion/oauth-token\n")
+	mustWriteFile(t, cfg2, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager:\n  credential_file: ~/.lever/oauth-token\n")
 	app2, err := Load(cfg2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if app2.Manager.CredentialFile != filepath.Join(home, ".scion/oauth-token") {
+	if app2.Manager.CredentialFile != filepath.Join(home, ".lever/oauth-token") {
 		t.Fatalf("CredentialFile ~ expand = %q", app2.Manager.CredentialFile)
 	}
 
@@ -228,41 +194,6 @@ func TestValidateRejectsGitTree(t *testing.T) {
 	a.Broker.LLMAuth = "subscription"
 	if err := a.checkNonGitTree(); err == nil {
 		t.Fatalf("expected rejection: tree is itself a git repo")
-	}
-}
-
-func TestValidateRejectsScionSourceAndVersionTogether(t *testing.T) {
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  source: ./scion-src\n  version: abc123\n")
-	if _, err := LoadNoHostChecks(p); err == nil {
-		t.Fatal("expected error: scion.source and scion.version are mutually exclusive")
-	}
-}
-
-func TestScionAgentRoleValidation(t *testing.T) {
-	// A typo must fail at load, not as an opaque `scion start` error at
-	// bring-up, where an unknown --role value surfaces from deep in the hub.
-	bad := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  version: abc123\n  agent_role: baselien\n")
-	if _, err := LoadNoHostChecks(bad); err == nil {
-		t.Fatal("expected error: unknown scion.agent_role")
-	}
-	for _, role := range []string{"baseline", "none", "readonly", "full"} {
-		p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  version: abc123\n  agent_role: "+role+"\n")
-		if _, err := LoadNoHostChecks(p); err != nil {
-			t.Errorf("agent_role %q must load: %v", role, err)
-		}
-	}
-}
-
-func TestScionAgentRoleDefaultsToUnset(t *testing.T) {
-	// Unset is the default on purpose: lever picks the role only when the
-	// installed scion has --role.
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  version: abc123\n")
-	a, err := LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.Scion.AgentRole != "" {
-		t.Errorf("scion.agent_role = %q, want empty (flag omitted)", a.Scion.AgentRole)
 	}
 }
 
@@ -400,7 +331,7 @@ func TestWorkerModelFallsBackToManagerModel(t *testing.T) {
 func TestModelUnsetResolvesEmpty(t *testing.T) {
 	app := &App{Workers: []Worker{{Name: "plain", Dir: "workers/plain"}}}
 	if got := app.ManagerModel(); got != "" {
-		t.Fatalf("ManagerModel with no model: = %q, want \"\" (no --model, scion decides)", got)
+		t.Fatalf("ManagerModel with no model: = %q, want \"\" (no --model, Claude Code decides)", got)
 	}
 	plain, _ := app.WorkerByName("plain")
 	if got := app.WorkerModel(plain); got != "" {
@@ -569,7 +500,7 @@ func TestValidateRejectsWorkerNameCollidingWithManagerIdentity(t *testing.T) {
 	}
 }
 
-// A worker named like the app would share the manager's scion agent slug, so
+// A worker named like the app would share the manager's agent name, so
 // messages to it would route to the manager.
 func TestValidateRejectsWorkerNameCollidingWithAppName(t *testing.T) {
 	rejectNoHost(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: demo\n    dir: workers/demo\n", "collides with the manager agent")
@@ -1318,68 +1249,6 @@ func TestAutoReenrolKnob(t *testing.T) {
 	}
 }
 
-func TestScionBinaryIsMutuallyExclusive(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"binary+source", "scion:\n  binary: ./dist/scion\n  source: ./scion-src\n"},
-		{"binary+version", "scion:\n  binary: ./dist/scion\n  version: abc123\n"},
-		{"source+version", "scion:\n  source: ./scion-src\n  version: abc123\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"+tc.body)
-			if _, err := Load(p); err == nil {
-				t.Fatal("expected a mutual-exclusion error")
-			}
-		})
-	}
-}
-
-func TestScionBinaryResolvesRelativeToInstanceDir(t *testing.T) {
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  binary: dist/scion-linux-amd64\n")
-	a, err := Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filepath.IsAbs(a.Scion.Binary) {
-		t.Fatalf("scion.binary must resolve against the instance dir, got %q", a.Scion.Binary)
-	}
-	if !strings.HasSuffix(a.Scion.Binary, filepath.Join("dist", "scion-linux-amd64")) {
-		t.Fatalf("resolved path lost the configured suffix: %q", a.Scion.Binary)
-	}
-}
-
-func TestConfigWithoutScionBlockStillLoads(t *testing.T) {
-	// Commands that bring nothing up load configs with no scion block; the
-	// missing mode is reported at bring-up.
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n")
-	if _, err := LoadNoHostChecks(p); err != nil {
-		t.Fatalf("a config with no scion block must still load: %v", err)
-	}
-}
-
-func TestScionBinaryAndSourceRejectedInsideTree(t *testing.T) {
-	// A binary or checkout in the tree would let a compromised agent choose
-	// its own engine.
-	for _, tc := range []struct{ name, body string }{
-		{"binary in tree", "scion:\n  binary: tree/dist/scion\n"},
-		{"source in tree", "scion:\n  source: tree/scion-src\n"},
-		{"binary deeper in tree", "scion:\n  binary: tree/workers/appa/scion\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"+tc.body)
-			_, err := Load(p)
-			testutil.WantErrContaining(t, err, "inside the mounted tree")
-		})
-	}
-}
-
-func TestScionBinaryOutsideTreeIsAccepted(t *testing.T) {
-	// The normal shape: built elsewhere, kept beside the config, outside the mount.
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  binary: dist/scion-linux-amd64\n")
-	if _, err := Load(p); err != nil {
-		t.Fatalf("a binary outside the tree must load: %v", err)
-	}
-}
-
 func TestRemoteDefaults(t *testing.T) {
 	app, err := LoadNoHostChecks(writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"))
 	if err != nil {
@@ -1507,40 +1376,6 @@ func TestRemoteAcceptedOnBothBackends(t *testing.T) {
 	}
 }
 
-// ScionWebAssets decides three things that must not disagree: build the SPA,
-// stage it, and pass --web-assets-dir.
-func TestScionWebAssets(t *testing.T) {
-	cases := []struct {
-		name string
-		app  App
-		want bool
-	}{
-		{"remote + version", App{
-			Scion:  ScionConfig{Version: "e82a2a08"},
-			Remote: Remote{Enabled: true},
-		}, true},
-		{"remote + source", App{
-			Scion:  ScionConfig{Source: "/home/devuser/scion"},
-			Remote: Remote{Enabled: true},
-		}, true},
-		{"remote off", App{Scion: ScionConfig{Version: "e82a2a08"}}, false},
-		// A prebuilt binary carries no source to build the SPA from, and may
-		// already embed one — claiming staged assets would replace it with 404s.
-		{"remote + binary", App{
-			Scion:  ScionConfig{Binary: "/host/scion-linux-arm64"},
-			Remote: Remote{Enabled: true},
-		}, false},
-		{"remote + no scion", App{Remote: Remote{Enabled: true}}, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := c.app.ScionWebAssets(); got != c.want {
-				t.Fatalf("ScionWebAssets()=%v want %v", got, c.want)
-			}
-		})
-	}
-}
-
 // Turning remote access on grants the jail no extra host port.
 func TestEffectiveAllowedPortsIgnoresRemote(t *testing.T) {
 	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager:\n  allow_ports: [3305]\n"
@@ -1594,13 +1429,13 @@ func TestRemoteIdentityHeader(t *testing.T) {
 	}
 }
 
-// A header the browser or any hop sets, or that scion reads as an identity,
+// A header the browser or any hop sets
 // must never become the login source; neither may something that is not a
 // header name at all.
 func TestRemoteIdentityHeaderRefusals(t *testing.T) {
 	for _, h := range []string{
 		"Authorization", "cookie", "Host", "Origin", "X-Forwarded-For", "X-Forwarded-Host",
-		"Forwarded", "X-Real-IP", "Sec-Fetch-Site", "X-Scion-Agent-Token", "X-Forwarded-User-Email",
+		"Forwarded", "X-Real-IP", "Sec-Fetch-Site", "X-Forwarded-User-Email",
 		"X-API-Key", "X-Goog-IAP-JWT-Assertion", "Proxy-Authorization", "Transfer-Encoding",
 		"\"X Email\"", "\"X-Email:\"", "\"X-Émail\"",
 	} {
@@ -1697,10 +1532,8 @@ func TestRemoteTrustForwardedHostWarns(t *testing.T) {
 	}
 }
 
-// allowed_users entries are compared exactly with the header and become hub
-// emails, so each must be one login: no comma, whitespace or control
-// character; a user id (no "@") must make a plain local part; and lever's
-// own synthesized addresses are not listable.
+// allowed_users entries are compared exactly with the header, so each must
+// be one login: no comma, whitespace, slash, colon or control character.
 func TestRemoteAllowedUsersShape(t *testing.T) {
 	ok := []string{"you@github", "me@example.com", "usr_01HZX.a-b+c", "12345"}
 	app, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n"))
@@ -1712,33 +1545,10 @@ func TestRemoteAllowedUsersShape(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"a@x.com, b@x.com", "a@x.com,b@x.com", "me @example.com", "tab\there", "usr/1", "usr:1",
-		"alice@id.lever.local", "lever-operator@lever.local",
 	} {
 		t.Run(bad, func(t *testing.T) {
 			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users")
 		})
-	}
-}
-
-// Lever's own hub identities and scion's dev user (<os-user>@localhost) are
-// never a remote login, in any case and in either allowed_users form.
-func TestRemoteAllowedUsersRefusesReservedAddresses(t *testing.T) {
-	for _, bad := range []string{
-		"lever-admin@lever.local", "LEVER-ADMIN@lever.local", "Lever-Controller@Lever.Local",
-		"lever-controller@lever.local", "dev@localhost", "Dev@LocalHost", "scion@localhost", "X@LOCALHOST",
-	} {
-		t.Run(bad, func(t *testing.T) {
-			if !hubauth.IsReserved(HubEmailFor(bad)) {
-				t.Fatalf("hubauth.IsReserved(%q) = false", bad)
-			}
-			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users", "reserved")
-			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users:\n    - login: %q\n      tier: contact\n      agents: [manager]\n", bad), "reserved")
-		})
-	}
-	// Logins with no "@" become @id.lever.local addresses, never reserved.
-	ok := []string{"lever-admin", "localhost", "scion", "me@localhost.example.com"}
-	if _, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n")); err != nil {
-		t.Fatalf("%v must load: %v", ok, err)
 	}
 }
 
@@ -1761,12 +1571,12 @@ func TestRemoteBindTailnetAddress(t *testing.T) {
 	}
 }
 
-// scion lowercases emails, so entries equal under case folding are one hub
-// user; refuse them rather than let the proxy treat them as two logins.
+// A person id lowercases the login, so entries equal under case folding are
+// one person; refuse them rather than let the proxy treat them as two logins.
 func TestRemoteAllowedUsersCaseFoldDuplicates(t *testing.T) {
-	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"Me@Example.com\", \"me@example.com\"]\n", "allowed_users", "same user")
-	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"a@x.com\", \"a@x.com\"]\n", "allowed_users", "same user")
-	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"USR_1\", \"usr_1\"]\n", "allowed_users", "same user")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"Me@Example.com\", \"me@example.com\"]\n", "allowed_users", "same login")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"a@x.com\", \"a@x.com\"]\n", "allowed_users", "same login")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"USR_1\", \"usr_1\"]\n", "allowed_users", "same login")
 }
 
 // Tailscale's display-name and avatar headers are user-chosen and not
@@ -1871,23 +1681,5 @@ func TestExampleLeverDevLoads(t *testing.T) {
 	}
 	if !app.NestedVirt || app.Backend != BackendLima || app.CPUs != 8 || app.Memory != "24GiB" {
 		t.Fatalf("unexpected: %+v", app)
-	}
-}
-
-// Keys lever 2.0 removed fail the load, naming the release.
-func TestRemovedKeysFailTheLoad(t *testing.T) {
-	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"
-	for _, tc := range []struct{ body, want string }{
-		{"scion:\n  version: abc123\n  telemetry: off\n", "scion.telemetry was removed in lever 2.0"},
-		{"scion:\n  telemetry: scion-default\n", "scion.telemetry was removed in lever 2.0"},
-		{"ssh:\n  enabled: true\n  deny_ports: [5432]\n", "ssh was removed in lever 2.0"},
-		{"ssh: {}\n", "ssh was removed in lever 2.0"},
-	} {
-		if _, err := LoadNoHostChecks(writeConfig(t, base+tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%q: err %v, want %q", tc.body, err, tc.want)
-		}
-	}
-	if _, err := LoadNoHostChecks(writeConfig(t, base+"scion:\n  version: abc123\n")); err != nil {
-		t.Fatalf("a config without them: %v", err)
 	}
 }

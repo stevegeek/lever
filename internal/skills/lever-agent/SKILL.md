@@ -70,7 +70,6 @@ can read it with `chat_history`.
 You may message an agent or a person only if you share a room with them.
 `lever-manager msg recipients` lists the agents, and the `chat_rooms` tool
 lists your rooms and their members.
-`scion message` to a person reaches no one; never use it.
 
 ### Rooms
 
@@ -345,5 +344,3 @@ not as a heartbeat. Lever already sees when a turn starts and ends, and
 when your container stops. Reports are limited to 60 a minute; a refusal
 (`report_status refused (429)`, or 400 for a bad value) changed nothing.
 Do not retry in a loop.
-
-`scion` and `sciontool` in your image reach nothing: never use them.

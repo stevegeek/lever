@@ -81,7 +81,7 @@ const (
 	accessSee     = "see"
 )
 
-// agentState: anything outside scion's known words is "unknown" (state) or
+// agentState: anything outside the runtime's known words is "unknown" (state) or
 // left out (activity). recordsUnknown: the broker's agent states could not be
 // read, so every state is "unknown".
 func agentState(rec AgentRecord, found, recordsUnknown bool) (string, string) {
@@ -98,16 +98,14 @@ func agentState(rec AgentRecord, found, recordsUnknown bool) (string, string) {
 		}
 		return "running", activityWord(rec.Activity)
 	case "resumed", "created", "provisioning", "cloning", "starting":
-		// "resumed" is scion's interim phase after a resume: the hub refuses a
-		// message until the agent runs.
+		// Interim phases: a message is refused until the agent runs.
 		return "starting", ""
 	case "suspended":
 		return "suspended", ""
 	case "stopping", "stopped":
 		return "stopped", ""
 	case "error", "halted":
-		// halted: the platform ended a run that should still run (scion
-		// e8160a10 on); it read "error" before.
+		// halted: the platform ended a run that should still run.
 		return "error", ""
 	}
 	return "unknown", ""

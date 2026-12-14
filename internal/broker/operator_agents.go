@@ -9,10 +9,8 @@ import (
 )
 
 // The remote proxy's view of the agents, on the operator socket: their
-// states from the broker's runtime (podman for the workers and spawned
-// agents, scion for the manager). An agent's pane is read by the live
-// stream (panewatch.go). The proxy no longer reads the hub's agent list or
-// runs the hub's exec route.
+// states from the broker's podman runtime. An agent's pane is read by the
+// live stream (panewatch.go).
 const PathOperatorAgentsState = "/operator/agents/state"
 
 // AgentState is one agent as the remote proxy may show it. Phase and
@@ -25,7 +23,7 @@ type AgentState struct {
 	// ContainerDown: the record says running and its container is not live.
 	ContainerDown bool `json:"container_down,omitempty"`
 	// ContainerCreated: the record says running over a container that was
-	// created and never started (scion's manager after a guest kill); the
+	// created and never started (a manager after a guest kill); the
 	// proxy shows it down once it stays so.
 	ContainerCreated bool      `json:"container_created,omitempty"`
 	LastActivity     time.Time `json:"last_activity,omitzero"`

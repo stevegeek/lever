@@ -1,6 +1,6 @@
 title: Lever
 description: >-
-  Run Scion coding agents in a sealed jail where the real API key never enters
+  Run coding agents in a sealed jail where the real API key never enters
   the container and the agent can reach nothing but a capability broker.
 url: ""
 baseurl: ""

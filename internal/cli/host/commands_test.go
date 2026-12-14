@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
@@ -17,21 +16,11 @@ import (
 
 type stubBackend struct {
 	up, down, stopped bool
-	teardownErr       error // when set, Teardown fails with it
-	scionState        types.ScionProjectState
-	scionErr          error
-	resolveRunUserErr error       // when set, ResolveRunUser returns it instead of nil
-	resolvedRunUser   bool        // ResolveRunUser was called
-	runnerBeforeUser  bool        // JailRunner was called before ResolveRunUser
-	runner            proc.Runner // JailRunner override; nil ⇒ proc.RealRunner{}
-	removeScionCalls  []string    // workspace paths passed to RemoveScionProjectConfigs
-	removeScionErr    error
-	registeredResult  bool // ScionProjectRegistered return value
-	registeredErr     error
-	registeredCalls   []string // workspace paths passed to ScionProjectRegistered
-	hubAuthChanged    string   // EnsureHubAuth's restart answer
-	hubAuthErr        error
-	hubAuthCalls      []types.HubAuth
+	teardownErr       error          // when set, Teardown fails with it
+	resolveRunUserErr error          // when set, ResolveRunUser returns it instead of nil
+	resolvedRunUser   bool           // ResolveRunUser was called
+	runnerBeforeUser  bool           // JailRunner was called before ResolveRunUser
+	runner            proc.Runner    // JailRunner override; nil ⇒ proc.RealRunner{}
 	upCfg             backend.Config // the Config the last EnsureUp received
 }
 
@@ -65,7 +54,18 @@ func (s *stubBackend) JailRunner() proc.Runner {
 	if s.runner != nil {
 		return s.runner
 	}
-	return proc.RealRunner{}
+	return stubJailRunner{}
+}
+
+// stubJailRunner is proc.RealRunner but for the 1.x VM check, which finds
+// nothing: the host is not the VM, and the check must not look at it.
+type stubJailRunner struct{ proc.RealRunner }
+
+func (r stubJailRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
+	if name == "sh" && len(args) > 1 && args[1] == config.Lever1xGuestScript {
+		return proc.Result{}, nil
+	}
+	return r.RealRunner.Run(ctx, env, name, args...)
 }
 func (s *stubBackend) AttachArgv(inner []string) []string {
 	return append([]string{"stub-attach"}, inner...)
@@ -79,27 +79,6 @@ func (s *stubBackend) ImageLoadedTar(context.Context, string, string) bool      
 func (s *stubBackend) PruneJailImages(context.Context) error                    { return nil }
 func (s *stubBackend) WarmJailImage(context.Context, string) error              { return nil }
 func (s *stubBackend) InstallGuestBinary(context.Context, string, string) error { return nil }
-func (s *stubBackend) EnsureHubAuth(_ context.Context, spec types.HubAuth) (string, error) {
-	s.hubAuthCalls = append(s.hubAuthCalls, spec)
-	return s.hubAuthChanged, s.hubAuthErr
-}
-func (s *stubBackend) EnsureScionSettings(context.Context) error { return nil }
-func (s *stubBackend) ReadScionProjectState(context.Context) (types.ScionProjectState, error) {
-	return s.scionState, s.scionErr
-}
-func (s *stubBackend) RemoveScionProjectConfigs(_ context.Context, workspacePath string) error {
-	s.removeScionCalls = append(s.removeScionCalls, workspacePath)
-	return s.removeScionErr
-}
-func (s *stubBackend) RepairScionHubEndpoint(_ context.Context, _, _ string) error {
-	return nil
-}
-
-func (s *stubBackend) ScionProjectRegistered(_ context.Context, workspacePath string) (bool, error) {
-	s.registeredCalls = append(s.registeredCalls, workspacePath)
-	return s.registeredResult, s.registeredErr
-}
-
 func TestUpCommandCallsEnsureUp(t *testing.T) {
 	sb := &stubBackend{}
 	root := stubRoot(sb)

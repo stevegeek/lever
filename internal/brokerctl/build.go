@@ -105,7 +105,7 @@ func BuildBroker(app *config.App, keys token.KeyPair, caInst *ca.CA, tickets *ca
 			Rules:           pol,
 			Registry:        reg,
 			ManagerIdentity: app.ManagerCN(),
-			// The manager's scion slug is the app name, not the manager cert CN.
+			// The manager's agent name is the app name, not the manager cert CN.
 			ManagerSlug:   app.Name,
 			ManagerClaude: app.ManagerClaude(),
 			ManagerModel:  app.ManagerModel(),

@@ -59,7 +59,7 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 		}
 		ref := a.ContainerID
 		if ref == "" {
-			ref = jail.ContainerName(hubProjectKey(project), name)
+			ref = jail.ContainerName(projectKey(project), name)
 		}
 		mounts, err := inspect(ctx, ref)
 		fromRecord := false
@@ -70,7 +70,7 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 				}
 				continue
 			}
-			vols, rerr := record(ctx, hubProjectKey(project), name)
+			vols, rerr := record(ctx, projectKey(project), name)
 			if rerr != nil {
 				if len(plan.want) > 0 {
 					warns = append(warns, fmt.Sprintf("%s: not checked (no container, and the record could not be read)", name))

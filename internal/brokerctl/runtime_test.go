@@ -128,7 +128,7 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime == nil || d.Tickets == nil || d.MigrationPending == nil || d.AgentMigrated == nil || d.Purge == nil ||
+	if d.Runtime == nil || d.Tickets == nil || d.AgentMigrated == nil || d.Purge == nil ||
 		d.BackupConversation == nil || d.DailyBackup == nil || d.Sessions.Home == nil || d.Activity == nil || d.EventDir == "" ||
 		d.EnsureManager == nil || d.CapturePane == nil {
 		t.Fatalf("the runtime is not wired: %+v", d)
@@ -136,8 +136,8 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 	if _, ok := d.Runtime.(broker.SpawnedStarter); !ok {
 		t.Fatal("the broker's runtime cannot start a spawned agent")
 	}
-	if pending, err := d.MigrationPending(); err != nil || !pending {
-		t.Fatalf("gate: %v %v", pending, err)
+	if ok, err := d.AgentMigrated("w1"); err != nil || ok {
+		t.Fatalf("gate: %v %v", ok, err)
 	}
 
 	var logged bytes.Buffer
@@ -149,8 +149,8 @@ func TestDispatchConfigWiresOneRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Runtime != nil || d.EnsureManager != nil || d.Tickets != nil || d.MigrationPending != nil || d.Purge != nil ||
-		d.BackupConversation != nil || d.Sessions.Home != nil || d.Activity != nil || d.Migration != nil {
+	if d.Runtime != nil || d.EnsureManager != nil || d.Tickets != nil || d.AgentMigrated != nil || d.Purge != nil ||
+		d.BackupConversation != nil || d.Sessions.Home != nil || d.Activity != nil {
 		t.Fatal("inside the tree nothing that drives an agent may be wired")
 	}
 	if !strings.Contains(logged.String(), "the manager's lifecycle is not wired") || !strings.Contains(logged.String(), "keep lever.yaml outside the tree") {

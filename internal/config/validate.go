@@ -20,7 +20,6 @@ import (
 	"github.com/stevegeek/lever/internal/dailyreset"
 	"github.com/stevegeek/lever/internal/egress"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/opsig"
@@ -166,8 +165,8 @@ func validateBackend(name string) error {
 	return nil
 }
 
-// nameRE: an instance or worker name becomes a jail machine name and a shell
-// token in the scion-install path.
+// nameRE: an instance or worker name becomes a jail machine name, a
+// container name and a shell token in guest commands.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 var diskRE = regexp.MustCompile(`^[0-9]+(MiB|GiB|MB|GB)$`)
@@ -303,16 +302,6 @@ func (s Security) validateImage(field, ref string) error {
 	if !imageRE.MatchString(ref) {
 		return fmt.Errorf("config: %s %q has invalid characters", field, ref)
 	}
-	// A host's docker can still hold a stale lever image under scionlocal/,
-	// which a config naming it would load and run; docker and podman also
-	// spell that name with docker.io/, index.docker.io/ or localhost/.
-	bare := ref
-	for _, p := range []string{"docker.io/", "index.docker.io/", "localhost/"} {
-		bare = strings.TrimPrefix(bare, p)
-	}
-	if name, ok := strings.CutPrefix(bare, "scionlocal/"); ok {
-		return fmt.Errorf("config: %s %q: lever's images are named %s/<name>; use %s/%s (make lever-image builds it)", field, ref, imageref.Registry, imageref.Registry, name)
-	}
 	if len(s.AllowedImageRegistries) > 0 && !registryAllowed(ref, s.AllowedImageRegistries) {
 		return fmt.Errorf("config: %s %q is not from an allowed registry (allowed: %s)", field, ref, strings.Join(s.AllowedImageRegistries, ", "))
 	}
@@ -322,8 +311,8 @@ func (s Security) validateImage(field, ref string) error {
 	return nil
 }
 
-// registryAllowed matches whole path components, so "scionlocal" does not
-// allow "scionlocalevil/x".
+// registryAllowed matches whole path components, so "lever.local" does not
+// allow "lever.localevil/x".
 func registryAllowed(ref string, prefixes []string) bool {
 	for _, p := range prefixes {
 		if ref == p || strings.HasPrefix(ref, p+"/") {
@@ -435,9 +424,6 @@ func (a *App) Validate() error {
 		}
 	}
 	if err := a.validateWorkerDirsDisjoint(); err != nil {
-		return err
-	}
-	if err := a.validateScionConfigFence(); err != nil {
 		return err
 	}
 	if err := a.validateManagerReadOnly(); err != nil {
@@ -570,9 +556,8 @@ func (a *App) validateWorker(g Worker) error {
 		return fmt.Errorf("config: worker name %q is reserved — it is a name the broker's audit log gives the host operator or the broker itself", g.Name)
 	}
 	if g.Name == a.Name {
-		// The manager's scion agent slug is the app name and the broker
-		// routes by slug, so messages to such a worker would reach the
-		// manager.
+		// The manager's agent name is the app name and the broker routes
+		// by name, so messages to such a worker would reach the manager.
 		return fmt.Errorf("config: worker name %q collides with the manager agent (the app name) — rename the worker or the app", g.Name)
 	}
 	if filepath.IsAbs(g.Dir) || strings.HasPrefix(filepath.Clean(g.Dir), "..") {
@@ -683,10 +668,10 @@ func (a *App) validateRemote() error {
 		// identity header only because just the authenticating front reaches
 		// it. A port in manager.allow_ports gets an egress ACCEPT from the
 		// jail, so any agent could set the header itself and ride the
-		// operator's hub session (agent.attach on every agent).
+		// operator's session (every agent's chat and terminal).
 		return fmt.Errorf("config: remote: manager.allow_ports lists %d, which is the remote proxy's own port — "+
 			"that grant lets any jailed agent reach the proxy directly and forge the %s header "+
-			"it trusts, riding the operator's hub session (agent.attach on every agent in the project); remove %d from "+
+			"it trusts, riding the operator's session (every agent's chat and terminal); remove %d from "+
 			"manager.allow_ports, or move the proxy with remote.port", rp, a.EffectiveRemoteIdentityHeader(), rp)
 	}
 	if a.Remote.BaseURL == "" {
@@ -711,11 +696,12 @@ func (a *App) validateRemote() error {
 		if err := a.validRemoteUserTier(u); err != nil {
 			return err
 		}
-		// scion lowercases emails, so two entries that differ only in case
-		// would be one hub user while the proxy treats them as two logins.
+		// A person id lowercases the login (ids.Person), so two entries
+		// that differ only in case would be one person while the proxy
+		// treats them as two logins.
 		key := strings.ToLower(au)
 		if prev, dup := seen[key]; dup {
-			return fmt.Errorf("config: remote: allowed_users lists %q and %q, which the hub treats as the same user (it lowercases emails); keep one", prev, au)
+			return fmt.Errorf("config: remote: allowed_users lists %q and %q, which lever treats as the same login (it lowercases logins); keep one", prev, au)
 		}
 		seen[key] = au
 	}
@@ -734,9 +720,6 @@ func (a *App) validateRemote() error {
 	}
 	if am.Enabled && len(a.Remote.LoginsWithTier(TierContact)) == 0 {
 		return fmt.Errorf("config: remote: agent_messages is enabled but allowed_users has no tier: contact entry; agents message only contacts")
-	}
-	if am.Enabled && a.ScionVersionPredatesAgentMessages() {
-		return fmt.Errorf("config: remote: agent_messages needs scion %s (2026-08-28) or later, where the hub sets a message's sender itself; scion.version %s is older, so an agent could post as its contact", AgentMessagesScionFloor[:8], a.Scion.Version)
 	}
 	if lf := a.Remote.LabelsFile; lf != "" {
 		if strings.Contains(lf, `\`) || path.Clean(lf) != lf || lf == "." || !filepath.IsLocal(filepath.FromSlash(lf)) {
@@ -1057,8 +1040,8 @@ func inTailnetRange(ip net.IP) bool {
 
 // refusedIdentityHeaders are headers the proxy must never take a login from:
 // each is set by the browser or by any hop rather than overwritten by the
-// front alone, or is one scion's own auth reads, so trusting it would let a
-// browser or an appending hop choose the identity.
+// front alone, so trusting it would let a browser or an appending hop choose
+// the identity.
 var refusedIdentityHeaders = []string{
 	// Tailscale's display name and avatar: set by `tailscale serve`, but
 	// chosen by the user and not unique, so never an identity.
@@ -1071,9 +1054,10 @@ var refusedIdentityHeaders = []string{
 	"X-Api-Key", "X-Goog-Iap-Jwt-Assertion",
 }
 
-// refusedIdentityHeaderPrefixes: Sec-* is browser fetch metadata; X-Scion-*
-// and X-Forwarded-User-* are scion's identity headers.
-var refusedIdentityHeaderPrefixes = []string{"Sec-", "X-Scion-", "X-Forwarded-User-", "Access-Control-"}
+// refusedIdentityHeaderPrefixes: Sec-* is browser fetch metadata,
+// Access-Control-* is CORS, and X-Forwarded-User-* is a hop's header any
+// earlier hop can append to.
+var refusedIdentityHeaderPrefixes = []string{"Sec-", "X-Forwarded-User-", "Access-Control-"}
 
 // validRemoteIdentityHeader takes h in canonical form.
 func validRemoteIdentityHeader(h string) error {
@@ -1099,8 +1083,8 @@ func validRemoteIdentityHeader(h string) error {
 	}
 	for _, p := range refusedIdentityHeaderPrefixes {
 		if len(h) >= len(p) && strings.EqualFold(h[:len(p)], p) {
-			return fmt.Errorf("config: remote: identity_header %q is refused: %s* headers are set by the browser or read by "+
-				"scion as an identity, never a login only the front sets", h, p)
+			return fmt.Errorf("config: remote: identity_header %q is refused: %s* headers are set by the browser or by "+
+				"any hop, never a login only the front sets", h, p)
 		}
 	}
 	return nil
@@ -1115,20 +1099,8 @@ func isHeaderTokenChar(c byte) bool {
 	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
-// remoteIDEmailDomain is the domain remoteproxy.identityFor gives a login
-// with no "@" so that it becomes a hub email; remoteproxy_test pins that the
-// constants agree.
-const (
-	remoteIDEmailDomain      = "id.lever.local"
-	remoteUnnamedOperatorKey = "lever-operator@lever.local"
-)
-
-// userIDChars are what a login without "@" may carry: it becomes the local
-// part of a synthesized hub email, and must stay one without quoting.
-var userIDChars = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
-
 // validRemoteLogin: an entry is compared exactly with the front's header
-// value and becomes a hub user's email, so it must be one login. The proxy
+// value, so it must be one login. The proxy
 // refuses a comma-joined header value outright, so such an entry could never
 // match.
 func validRemoteLogin(l string) error {
@@ -1150,22 +1122,6 @@ func validRemoteLogin(l string) error {
 		return fmt.Errorf("config: remote: allowed_users entry %q is not a login a person id can carry "+
 			"(no \"/\", \":\", hidden characters or invalid UTF-8, at most %d bytes)", l, ids.MaxLogin)
 	}
-	local, domain, hasAt := strings.Cut(l, "@")
-	switch {
-	case !hasAt && !userIDChars.MatchString(local):
-		return fmt.Errorf("config: remote: allowed_users entry %q has no \"@\", so it becomes the hub email %q; "+
-			"use only letters, digits and . _ + - in it", l, l+"@"+remoteIDEmailDomain)
-	case hasAt && (strings.EqualFold(domain, remoteIDEmailDomain) || strings.EqualFold(l, remoteUnnamedOperatorKey)):
-		// Listing one of lever's synthesized addresses would make two
-		// different logins the same hub user.
-		return fmt.Errorf("config: remote: allowed_users entry %q is an address lever synthesizes for other logins; list the login itself", l)
-	case hubauth.IsReserved(HubEmailFor(l)):
-		// A login that became one of these hub users would act as lever
-		// itself (admin, or the controller every message is sent as) or as
-		// scion's dev user.
-		return fmt.Errorf("config: remote: allowed_users entry %q is reserved for lever's own hub identities "+
-			"(%s, %s) or scion's dev user (any @localhost address); list another login", l, hubauth.AdminEmail, hubauth.ControllerEmail)
-	}
 	return nil
 }
 
@@ -1184,7 +1140,7 @@ func (a *App) validateBroker() error {
 		}
 	}
 	// Mixed instances are unsupported: the OAuth credential is one jail-wide
-	// hub secret and egress is jail-wide, so a subscription agent would put
+	// secret and egress is jail-wide, so a subscription agent would put
 	// the real token and open egress into the api-key agents' containers.
 	// Resolved modes are compared, so a default that disagrees with a worker
 	// override is caught too.

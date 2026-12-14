@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/logging"
 )
 
 // Git runs the git CLI with a scrubbed environment and fixed hardening
@@ -65,7 +65,7 @@ func Scrub(s, token string) string {
 		s = strings.ReplaceAll(s, base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)), "[REDACTED]")
 		s = strings.ReplaceAll(s, token, "[REDACTED]")
 	}
-	return scion.RedactSecrets(s)
+	return logging.Redact(s)
 }
 
 // Run executes git in dir and returns stdout. Errors carry scrubbed stderr.

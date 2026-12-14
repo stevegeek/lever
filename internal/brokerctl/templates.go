@@ -39,11 +39,11 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 	}
 	spec := broker.WorkerSpec{
 		Name:            g.Name,
-		WorkspaceSubdir: g.Dir,                          // relative to the project root (/lever); scion mounts this subtree at /workspace
-		HostWorkspace:   filepath.Join(app.Tree, g.Dir), // <tree>/<dir>, made before start (scion's guard requires it to exist)
+		WorkspaceSubdir: g.Dir,                          // relative to the project root (/lever); mounted at /workspace
+		HostWorkspace:   filepath.Join(app.Tree, g.Dir), // <tree>/<dir>, made before start
 		TicketDir:       ticketDir,
 		Image:           app.WorkerAgentImage(g),
-		Model:           app.WorkerModel(g), // own model:, else the manager's; empty ⇒ scion decides
+		Model:           app.WorkerModel(g), // own model:, else the manager's; empty ⇒ Claude Code's default
 		// Own instructions_file only, never the manager's. Read at dispatch.
 		InstructionsPath: app.WorkerInstructionsPath(g),
 		TaskPath:         app.WorkerTaskPath(g),
@@ -91,7 +91,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 		}
 		def := config.AgentMemoryBytes(t.Resources)
 		for _, sz := range t.Sizes() {
-			ms := broker.MemorySize{Name: sz.Name, Bytes: sz.Bytes, Scion: sz.Scion}
+			ms := broker.MemorySize{Name: sz.Name, Bytes: sz.Bytes, Limit: sz.Limit}
 			ts.Sizes = append(ts.Sizes, ms)
 			if sz.Bytes == def {
 				ts.DefaultMemory = ms
@@ -209,19 +209,12 @@ func podmanGuest(jr proc.Runner, homeOf func(agent string) string, agent string)
 
 // saveAgentConversation captures agent's conversation from its home in the
 // guest, through g, and saves it under the state directory with reason. ""
-// with no error: there was nothing to save. The scion migration passes a
-// Guest that finds scion's home instead.
+// with no error: there was nothing to save.
 func saveAgentConversation(ctx context.Context, app *config.App, st state.State, g convbackup.Guest, version, agent, reason string) (string, error) {
 	if StateInsideTree(app, st) {
 		return "", errBackupInTree
 	}
 	raw, found, _, err := g.Capture(ctx)
-	if errors.Is(err, convbackup.ErrNoRegistration) {
-		// The migration's lookup found no scion registration at all: lever
-		// cannot tell whether scion keeps the home elsewhere, and the hub's
-		// delete that follows would remove it.
-		return "", err
-	}
 	if errors.Is(err, convbackup.ErrNoHome) || (err == nil && !found) {
 		return "", nil
 	}

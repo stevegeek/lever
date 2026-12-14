@@ -22,8 +22,7 @@ type Mount struct {
 }
 
 // ContainerMounts returns the mounts of the jail container named by ref, an
-// id or a name. scion's listing carries neither the mounts nor, on some
-// scion versions, the id, so callers may pass ContainerName.
+// id or a name; callers may pass ContainerName.
 func ContainerMounts(ctx context.Context, r proc.Runner, ref string) ([]Mount, error) {
 	if strings.TrimSpace(ref) == "" || strings.HasPrefix(ref, "-") {
 		return nil, fmt.Errorf("inspecting container mounts: invalid container reference %q", ref)
@@ -84,8 +83,8 @@ func ContainerHasCharDevice(ctx context.Context, r proc.Runner, ref, path string
 	return false, fmt.Errorf("probing container %s device %s: %w", ref, path, err)
 }
 
-// ContainerName is the name scion gives an agent's container (scion
-// pkg/agent/run.go containerName). project is the hub project key.
+// ContainerName is the name lever gives an agent's container. project is
+// the instance's project key (the jail mount's basename).
 func ContainerName(project, agent string) string {
 	return project + "--" + agent
 }

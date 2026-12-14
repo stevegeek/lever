@@ -78,6 +78,10 @@ func brokerRunning(st state.State) bool {
 	return found && alive
 }
 
+// smallGuestOutputLimit caps a jail command whose real output is a line or
+// a small file (a clock read, a marker file, a probe's exit status).
+const smallGuestOutputLimit = 64 << 10
+
 // guestClockWarn is the guest/host clock difference doctor starts to report.
 const guestClockWarn = 2 * time.Second
 

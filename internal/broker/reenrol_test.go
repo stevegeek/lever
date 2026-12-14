@@ -481,7 +481,7 @@ func TestSkippedHealNeverLeavesANegativeCount(t *testing.T) {
 	}
 }
 
-// A fresh start of a worker (absent record: stage, scion start, live) also
+// A fresh start of a worker (absent record: stage, runtime start, live) also
 // clears the count earlier failed heals left, as a resume does.
 func TestFreshStartResetsTheAttemptCount(t *testing.T) {
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}

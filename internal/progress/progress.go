@@ -345,7 +345,7 @@ func (rep *Reporter) newStepLocked(label string, bg bool) *Step {
 	return s
 }
 
-// Detail names what the step waits for now ("hub not answering yet").
+// Detail names what the step waits for now ("broker not answering yet").
 func (s *Step) Detail(text string) {
 	if s == nil {
 		return

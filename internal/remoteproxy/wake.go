@@ -179,9 +179,9 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 			status, word := wakeFailure(err)
 			// A broker 4xx refused before any resume started (not a worker,
 			// revoked, role mismatch, not asleep, the worker cap): it gives
-			// the slot back, like a refusal here. The hub refusing a resume
+			// the slot back, like a refusal here. A runtime refusing a resume
 			// the broker did start keeps it spent: that refusal came after
-			// a ticket was staged and scion ran, and can persist, so it must
+			// a ticket was staged and the runtime ran, and can persist, so it must
 			// not be retried faster than once a minute. So do busy (another
 			// resume under way), a runtime error or an unreachable broker.
 			if status == http.StatusConflict && wakeReason(err) != ReasonHubRefused {

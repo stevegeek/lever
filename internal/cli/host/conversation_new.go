@@ -255,7 +255,7 @@ func takeManagerLock(ctx context.Context, st state.State, verb, from string, max
 }
 
 // conversationNewDeadline bounds a whole new conversation: it holds the lock
-// that lever stop also takes, so a stalled hub must not keep the operator from
+// that lever stop also takes, so a stalled runtime must not keep the operator from
 // powering off. Recovery steps run on their own budget past it.
 const conversationNewDeadline = 20 * time.Minute
 

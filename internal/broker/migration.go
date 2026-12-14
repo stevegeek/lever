@@ -7,14 +7,14 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 )
 
-// migrationRefusal is what a lifecycle verb answers for an agent the move
-// off scion has still to take: name, or "" for a new agent (a spawn) while
-// no migration has read the hub yet.
+// migrationRefusal is what a lifecycle verb answers for an agent the
+// upgrade from 1.x has still to move (podmanrt's records file gate, held by
+// lever-upgrade-1x import): name, or "" for a new agent (a spawn).
 func migrationRefusal(name string) string {
 	if name == "" {
-		return "busy: the agents' move off scion has not run yet; run `lever up` to finish the upgrade, then try again"
+		return "busy: the upgrade from Lever 1.x has not finished; run `lever-upgrade-1x import`, then try again"
 	}
-	return "busy: agent " + name + " has not been moved off scion yet; run `lever up` to finish its move, or remove " + name + " from the config"
+	return "busy: agent " + name + " has not been moved by the upgrade from Lever 1.x yet; run `lever-upgrade-1x import` to finish it"
 }
 
 // migrationReady refuses a lifecycle verb on name with 503 while the
@@ -33,7 +33,7 @@ func (b *Broker) migrationReady(w http.ResponseWriter, actor, verb, name string)
 	case err != nil:
 		b.audit("worker", actor, "error", verb+" "+what+": reading the migration gate: "+err.Error())
 	case !ok:
-		b.audit("worker", actor, "deny", verb+" "+what+": its move off scion is pending")
+		b.audit("worker", actor, "deny", verb+" "+what+": its move by the upgrade is pending")
 	default:
 		return true
 	}
@@ -47,7 +47,7 @@ func (b *Broker) refuseMigrationErr(w http.ResponseWriter, actor, verb, name str
 	if !errors.Is(err, agentrt.ErrMigrationPending) {
 		return false
 	}
-	b.audit("worker", actor, "deny", verb+" "+name+": its move off scion is pending")
+	b.audit("worker", actor, "deny", verb+" "+name+": its move by the upgrade is pending")
 	refuse(w, ReasonBusy, migrationRefusal(name), http.StatusServiceUnavailable)
 	return true
 }

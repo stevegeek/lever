@@ -35,7 +35,7 @@ func msgDir(t *testing.T) string {
 }
 
 // The note goes to the operator socket with the recipient, joined body and
-// interrupt flag, never to scion directly.
+// interrupt flag, never to the jail directly.
 func TestHostMsgSendPostsToTheOperatorSocket(t *testing.T) {
 	for _, tc := range []struct {
 		args      []string
@@ -82,7 +82,7 @@ func TestHostMsgSendWithoutTheBrokerRefuses(t *testing.T) {
 	_, err := clitest.Exec(t, stubRoot(&stubBackend{runner: fr}), "msg", "send", "hi", "--to", "assistant")
 	testutil.WantErrContaining(t, err, "no operator socket", "lever up", "lever attach")
 	if len(fr.Calls) != 0 {
-		t.Fatal("msg send must never call scion itself")
+		t.Fatal("msg send must never call into the jail itself")
 	}
 }
 
@@ -182,21 +182,5 @@ func TestHostMsgListNamesUnreadableQueues(t *testing.T) {
 	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "msg", "list")
 	if err != nil || !strings.Contains(out, "the queue of worker could not be read") || !strings.Contains(out, "no messages are queued") {
 		t.Fatalf("output %q: %v", out, err)
-	}
-}
-
-// A note the hub held says so, with its ref, and not that it is in the
-// broker's queue.
-func TestHostMsgSendHeld(t *testing.T) {
-	dir := msgDir(t)
-	t.Chdir(dir)
-	startOperatorUDS(t, dir, canned{body: `{"id":"0123456789abcdef0123456789abcdef","queued":true,"held":true,"note":"the hub holds it\u001b[2J"}`})
-	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "msg", "send", "hi", "--to", "scratch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "Held for scratch, not delivered (ref 0123456789abcdef0123456789abcdef)") || !strings.Contains(out, "the hub holds it") ||
-		strings.Contains(out, "message(s) wait") || strings.Contains(out, "\x1b") {
-		t.Fatalf("output %q", out)
 	}
 }

@@ -2,9 +2,7 @@ package host
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -38,62 +36,6 @@ func (f *cappedFake) onlySmallCaps(t *testing.T) {
 		if n != smallGuestOutputLimit {
 			t.Fatalf("call %d (%s) ran with cap %d, want %d", i, f.Calls[i].Argv(), n, smallGuestOutputLimit)
 		}
-	}
-}
-
-// A guest clock read past its cap signs on the host clock, even when the
-// flood would still parse as an epoch.
-func TestReadGuestClockIsCapped(t *testing.T) {
-	logf := func(logged *[]string) func(string, ...any) {
-		return func(format string, args ...any) { *logged = append(*logged, fmt.Sprintf(format, args...)) }
-	}
-	f := newCappedFake()
-	f.Script("date +%s", proc.Result{Stdout: "1\n" + strings.Repeat(" ", smallGuestOutputLimit)})
-	var logged []string
-	c := readGuestClock(context.Background(), f, logf(&logged))
-	if c.Offset != 0 || len(logged) != 1 || !strings.Contains(logged[0], proc.ErrOutputLimit.Error()) {
-		t.Fatalf("flood: clock %+v, log %q", c, logged)
-	}
-	f.onlySmallCaps(t)
-
-	f = newCappedFake()
-	f.Script("date +%s", proc.Result{Stdout: fmt.Sprintf("%d\n", time.Now().Add(time.Hour).Unix())})
-	logged = nil
-	c = readGuestClock(context.Background(), f, logf(&logged))
-	if c.Offset < 59*time.Minute || len(logged) != 0 {
-		t.Fatalf("normal: clock %+v, log %q", c, logged)
-	}
-	f.onlySmallCaps(t)
-}
-
-// A project marker past its cap is a read failure, not a marker.
-func TestReadProjectMarkerIsCapped(t *testing.T) {
-	f := newCappedFake()
-	f.Script("sh -c", proc.Result{Stdout: "p1\n" + strings.Repeat("#", smallGuestOutputLimit)})
-	if _, _, err := readProjectMarker(context.Background(), f, "/w/tree"); !errors.Is(err, proc.ErrOutputLimit) {
-		t.Fatalf("flood: %v", err)
-	}
-	f.onlySmallCaps(t)
-
-	f = newCappedFake()
-	f.Script("sh -c", proc.Result{Stdout: "p1\n"})
-	if id, slug, err := readProjectMarker(context.Background(), f, "/w/tree"); err != nil || id != "p1" || slug != "tree" {
-		t.Fatalf("normal: %q %q %v", id, slug, err)
-	}
-	f.onlySmallCaps(t)
-}
-
-// The marker read against a guest that really floods is killed at the cap.
-func TestReadProjectMarkerStopsARealFlood(t *testing.T) {
-	if _, err := exec.LookPath("yes"); err != nil {
-		t.Skip("no yes(1)")
-	}
-	start := time.Now()
-	if _, _, err := readProjectMarker(context.Background(), floodRunner{}, "/w/tree"); !errors.Is(err, proc.ErrOutputLimit) {
-		t.Fatalf("readProjectMarker = %v, want the output limit", err)
-	}
-	if d := time.Since(start); d > 20*time.Second {
-		t.Fatalf("readProjectMarker took %v", d)
 	}
 }
 

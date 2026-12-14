@@ -9,6 +9,30 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **Stage 5: scion is gone.** Lever 2.0 holds no scion code. What breaks:
+  - **A 1.x install is refused.** `lever up` and `lever apply` on an install that still has scion
+    state stop with "this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the
+    upgrade guide)". The upgrade is a separate tool, `lever-upgrade-1x` (built with `make
+    lever-upgrade-1x`, not installed by `make install`; shipped as its own release artifact):
+    `lever-upgrade-1x export` with 1.x still running, install 2.0, `lever-upgrade-1x import`, then
+    `lever up`. See the upgrade guide (`docs-site/_guides/upgrade-from-1x.md`).
+  - **The in-lever migration is removed:** the `hub-chat-import` and `migrate-agents` steps,
+    `--skip-chat-import` and `--move-without-backup`. `lever-upgrade-1x import` does that work.
+  - **The hub is removed:** the `scion-server`, `hub-identity`, `register-project`,
+    `init-machine` and `config-registry` steps, the hub tokens and `remote.pat`,
+    `controller.pat`, `hub-identity.json` and `hub-auth.key`, `--reset-hub-identity`, the hub's
+    web UI build (no node or npm needed), the scion compile (no Go toolchain needed at run time),
+    and `lever doctor`'s hub and scion rows. The plan is now jail, `broker-up`, `load-image`,
+    `mint-manager-bootstrap`, `start-manager`, `remote-proxy` and `worker-autostart`.
+  - **A `scion:` block in `lever.yaml` fails config load.** Delete it.
+  - **The tree's `.scion` directory is no longer made or fenced.**
+  - **The agent's tmux session is `lever`** (it was `scion`); the window is still `agent`. A
+    script that attaches with `tmux attach -t scion` must change.
+  - **The agent image builds on Lever's own base, `image/lever-agent`** (it was
+    `image/scion-slim`, or scion's `scion-claude`), with no scion CLI and no sciontool in it.
+    The jail ABI changes: rebuild the image (`make lever-image`), `lever apply`, then `lever stop
+    && lever up`. The `scion` user and `/home/scion` stay.
+
 - **Stage 4: a chat server, rooms for everyone, instance identity, the web terminal, the hub out
   of the web path.** What breaks:
   - **`chat_send` takes a room**: `chat_send {room, text}`, where `room` is a room id or a named

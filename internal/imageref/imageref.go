@@ -1,40 +1,39 @@
 // Package imageref names an agent image the way the jail's podman holds it and
-// scion is told to run it. It is a stdlib-only leaf so config validation, the
+// lever's runtime starts it. It is a stdlib-only leaf so config validation, the
 // load step and the agent starts all derive the same name.
 package imageref
 
 import "strings"
 
-// Registry is the registry host of every agent image name lever hands scion.
-// No registry by this name exists; the image is always loaded into the jail
-// before an agent starts on it.
+// Registry is the registry host of every agent image name lever starts an
+// agent on. No registry by this name exists; the image is always loaded into
+// the jail before an agent starts on it.
 //
-// The name must keep a "." in its first component. scion rewrites a reference
-// whose first component holds neither "." nor ":" to the hub's image_registry
-// at every agent start (config.RewriteImageRegistry, on the hub's dispatch and
-// in the broker), and any loopback caller, an agent included, can set that
-// registry live. A qualified name is never rewritten.
+// The name must keep a "." in its first component: podman resolves a
+// reference whose first component holds neither "." nor ":" through its
+// short-name rules (a search registry, or localhost/), so an unqualified
+// name could start something other than the image lever loaded. A qualified
+// name resolves to itself.
 const Registry = "lever.local"
 
 // Qualified reports whether ref names its registry host, which is what keeps
-// scion from rewriting it.
+// podman from resolving it through its short-name rules.
 func Qualified(ref string) bool {
 	i := strings.Index(ref, "/")
 	return i > 0 && strings.ContainsAny(ref[:i], ".:")
 }
 
-// Fixed reports whether an agent record on ref runs it whatever the hub's
-// image registry reads: a qualified name, or a digest-pinned one, whose
-// rewrite can only fail the pull. An empty ref is not fixed: the runtime then
-// resolves the template's or harness's default image, which scion rewrites.
+// Fixed reports whether an agent record on ref names one image whatever the
+// short-name rules read: a qualified name, or a digest-pinned one. An empty
+// ref is not fixed.
 func Fixed(ref string) bool {
-	// scion keeps only the last path component, so a digest elsewhere is lost.
+	// Only a digest on the last path component pins the image.
 	return ref != "" && (strings.Contains(ref[strings.LastIndex(ref, "/")+1:], "@") || Qualified(ref))
 }
 
 // Agent returns the name an agent runs the configured image ref under. A
 // qualified or digest-pinned ref is returned unchanged: podman cannot tag a
-// digest, and scion's rewrite of a digest-pinned ref can only fail the pull.
+// digest, and a digest names one image already.
 func Agent(ref string) string {
 	if ref == "" || strings.Contains(ref, "@") || Qualified(ref) {
 		return ref

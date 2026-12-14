@@ -13,7 +13,7 @@ ARG LIMA_SHA256
 ARG PLAYWRIGHT_VERSION
 USER root
 COPY --from=go /usr/local/go /usr/local/go
-ENV PATH=/usr/local/go/bin:/home/scion/go/bin:$PATH
+ENV PATH=/usr/local/go/bin:/home/lever/go/bin:$PATH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf make git file curl procps openssh-client ca-certificates gcc libc6-dev jq ripgrep less iproute2 \
  && rm -rf /var/lib/apt/lists/*
@@ -22,14 +22,14 @@ RUN test -n "$LIMA_VERSION" && test -n "$LIMA_SHA256" \
  && echo "${LIMA_SHA256}  /tmp/lima.tgz" | sha256sum -c - \
  && tar -xzf /tmp/lima.tgz -C /usr/local && rm /tmp/lima.tgz
 # Playwright's Chromium, for lever's browser tests of the chat page. It lives
-# outside the home: scion mounts the agent's home over /home/scion at runtime,
+# outside the home: lever mounts the agent's home over /home/lever at runtime,
 # which would hide a browser installed under ~/.cache.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN test -n "$PLAYWRIGHT_VERSION" \
  && npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
  && chmod -R a+rX /opt/ms-playwright
 # Lima's sockets must live on container-local disk, not the 9p tree mount.
-ENV LIMA_HOME=/home/scion/.lima
+ENV LIMA_HOME=/home/lever/.lima
 LABEL go_version=${GO_VERSION} lima_version=${LIMA_VERSION} playwright_version=${PLAYWRIGHT_VERSION}
-RUN chown -R scion:scion /home/scion
-USER scion
+RUN chown -R lever:lever /home/lever
+USER lever

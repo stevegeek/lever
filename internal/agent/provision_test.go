@@ -39,7 +39,7 @@ func TestMergeClaudeJSONBaseline(t *testing.T) {
 	}
 	projects := m["projects"].(map[string]any)
 	if len(projects) != 1 {
-		t.Fatalf("projects = %v, want only /workspace (no scion path)", projects)
+		t.Fatalf("projects = %v, want only /workspace", projects)
 	}
 	ws := projects["/workspace"].(map[string]any)
 	if ws["hasTrustDialogAccepted"] != true || ws["projectOnboardingSeenCount"] != 1.0 || len(ws) != 10 {
@@ -101,20 +101,6 @@ func TestMergeClaudeJSONNotAnObject(t *testing.T) {
 	}
 }
 
-// scionHooks is what a migrated home holds: ten events of sciontool hooks.
-const scionHooks = `{
-  "SessionStart": [{"matcher": "*", "hooks": [{"name": "scion-status", "type": "command", "command": "sciontool hook --dialect=claude"}]}],
-  "SessionEnd": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}],
-  "UserPromptSubmit": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}],
-  "Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}, {"type": "command", "command": "my-own-hook"}]}],
-  "StopFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}],
-  "SubagentStop": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}],
-  "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}, {"matcher": "Bash", "hooks": [{"type": "command", "command": "guard.sh"}]}],
-  "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}],
-  "PostToolUseFailure": [{"matcher": "*", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}],
-  "Notification": [{"matcher": "permission_prompt", "hooks": [{"type": "command", "command": "sciontool hook --dialect=claude"}]}]
-}`
-
 func TestMergeUserSettings(t *testing.T) {
 	b, err := mergeUserSettings(nil)
 	if err != nil {
@@ -132,7 +118,8 @@ func TestMergeUserSettings(t *testing.T) {
 	}
 
 	existing := `{"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8462/llm", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"},
-	  "includeCoAuthoredBy": true, "skipDangerousModePermissionPrompt": false, "hooks": ` + scionHooks + `}`
+	  "includeCoAuthoredBy": true, "skipDangerousModePermissionPrompt": false,
+	  "hooks": {"Stop": [{"matcher": "*", "hooks": [{"type": "command", "command": "my-own-hook"}]}]}}`
 	b, err = mergeUserSettings([]byte(existing))
 	if err != nil {
 		t.Fatal(err)
@@ -148,29 +135,10 @@ func TestMergeUserSettings(t *testing.T) {
 	if m["skipDangerousModePermissionPrompt"] != true || m["disableArtifacts"] != true {
 		t.Errorf("baseline keys not filled: %v", m)
 	}
-	if strings.Contains(string(b), "sciontool") {
-		t.Errorf("a sciontool hook is left:\n%s", b)
-	}
 	hooks := m["hooks"].(map[string]any)
-	if len(hooks) != 2 {
-		t.Fatalf("hook events left = %v, want Stop and PreToolUse", hooks)
-	}
 	stop := hooks["Stop"].([]any)[0].(map[string]any)["hooks"].([]any)
-	if len(stop) != 1 || stop[0].(map[string]any)["command"] != "my-own-hook" {
-		t.Errorf("Stop = %v", stop)
-	}
-	pre := hooks["PreToolUse"].([]any)
-	if len(pre) != 1 || pre[0].(map[string]any)["matcher"] != "Bash" {
-		t.Errorf("PreToolUse = %v", pre)
-	}
-
-	// Only scion's hooks: the hooks key goes.
-	b, err = mergeUserSettings([]byte(`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sciontool hook"}]}]}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := decode(t, b)["hooks"]; ok {
-		t.Error("an empty hooks key is left")
+	if len(hooks) != 1 || len(stop) != 1 || stop[0].(map[string]any)["command"] != "my-own-hook" {
+		t.Errorf("the agent's hooks changed: %v", hooks)
 	}
 	if _, err := mergeUserSettings([]byte("[")); !errors.Is(err, errNotObject) {
 		t.Errorf("bad JSON: err = %v", err)
@@ -184,13 +152,11 @@ func TestMergeInstructions(t *testing.T) {
 	for _, tc := range []struct{ name, existing, instr, want string }{
 		{"new file", "", "do this", block("do this")},
 		{"replace a Lever block", block("old") + "\nmy notes\n", "new", block("new") + "\nmy notes\n"},
-		{"remove a scion block", "<!-- BEGIN SCION MANAGED -->\n# Agent Instructions\nrun sciontool\n<!-- END SCION MANAGED -->\n\nmine\n", "lever's", block("lever's") + "\nmine\n"},
-		{"legacy scion markers", "a\n<!-- SCION_MANAGED_BEGIN -->x<!-- SCION_MANAGED_END -->\n", "", "a\n"},
 		{"keep unmanaged text, no instructions", "just mine", "", "just mine\n"},
 		{"empty instructions and no other text", block("old"), "", ""},
 		{"nothing at all", "", "  \n", ""},
-		{"unmatched begin keeps the text", "<!-- BEGIN SCION MANAGED -->\nkeep me", "", "<!-- BEGIN SCION MANAGED -->\nkeep me\n"},
-		{"both blocks", block("old") + "<!-- BEGIN SCION MANAGED -->s<!-- END SCION MANAGED -->\nmine", "new", block("new") + "\nmine\n"},
+		{"unmatched begin keeps the text", leverManagedBegin + "\nkeep me", "", leverManagedBegin + "\nkeep me\n"},
+		{"two blocks", block("old") + block("older") + "\nmine", "new", block("new") + "\nmine\n"},
 	} {
 		if got := mergeInstructions(tc.existing, tc.instr); got != tc.want {
 			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
@@ -269,41 +235,19 @@ func TestProvisionClaudeSetsAsideBadJSON(t *testing.T) {
 	}
 }
 
-func TestProvisionClaudeRemovesScionSkills(t *testing.T) {
-	home := provisionHome(t)
-	for _, s := range []string{"scion-messaging", "team-creation", "my-skill"} {
-		if err := os.MkdirAll(filepath.Join(home, claudeSkillsRel, s), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(home, claudeSkillsRel, s, "SKILL.md"), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := ProvisionClaude(ProvisionConfig{Home: home, Workspace: "/workspace"}); err != nil {
-		t.Fatal(err)
-	}
-	ents, err := os.ReadDir(filepath.Join(home, claudeSkillsRel))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ents) != 1 || ents[0].Name() != "my-skill" {
-		t.Errorf("skills left = %v, want only my-skill", ents)
-	}
-}
-
 func TestProvisionClaudeRefusesLinks(t *testing.T) {
 	outside := t.TempDir()
 	target := filepath.Join(outside, "target")
 	if err := os.WriteFile(target, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{claudeJSONRel, claudeSettingsRel, claudeMDRel, claudeDirRel, claudeSkillsRel} {
+	for _, rel := range []string{claudeJSONRel, claudeSettingsRel, claudeMDRel, claudeDirRel} {
 		home := provisionHome(t)
 		if err := os.MkdirAll(filepath.Join(home, filepath.Dir(rel)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		link := target
-		if rel == claudeDirRel || rel == claudeSkillsRel {
+		if rel == claudeDirRel {
 			link = outside
 		}
 		if err := os.Symlink(link, filepath.Join(home, rel)); err != nil {

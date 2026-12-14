@@ -15,7 +15,6 @@ import (
 // or spawned agent: no lever verb drives them,
 // `lever stop` leaves them running, and a running one counts against
 // broker.max_running_workers. A worker removed from the config leaves one.
-// A hub record is checkHubAgents' row.
 func checkOrphanRecords(ctx context.Context, project, manager string, workers []string, list agentLister) checkResult {
 	const check = "orphan agent records"
 	if list == nil {

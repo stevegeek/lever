@@ -37,8 +37,8 @@ const (
 	// the manager. The record and its conversation are kept; `lever up
 	// --fresh` is the way to discard them.
 	ExitManagerResumeFailed = 3
-	// ExitHubRefusedResume: the hub refused the resume call (a token without
-	// the lifecycle scope, or a phase that cannot be resumed now). The
+	// ExitHubRefusedResume: the runtime refused the resume call (a phase that
+	// cannot be resumed now). The
 	// manager is kept; do NOT answer this with --fresh.
 	ExitHubRefusedResume = 4
 )
@@ -58,7 +58,7 @@ func WithExitCode(err error, code int) error { return &ExitError{Code: code, Err
 // Execute runs root and returns the process exit code: 0, the code of an
 // ExitError, or 1 for any other error. Execute prints the error itself, through
 // termsafe.Sanitize, and silences cobra's: an error can wrap text the jail chose
-// (scion's stderr, a hub slug, a container status).
+// (podman's stderr, an agent name, a container status).
 func Execute(root *cobra.Command, stderr io.Writer) int {
 	root.SilenceErrors = true
 	if err := root.Execute(); err != nil {

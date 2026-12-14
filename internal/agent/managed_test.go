@@ -99,7 +99,7 @@ func TestWriteManagedSettingsWritesWindowAndHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	if fi.Mode().Perm() != 0o644 {
-		t.Errorf("mode = %v, want 0644 (claude runs as the scion user and must read it)", fi.Mode().Perm())
+		t.Errorf("mode = %v, want 0644 (claude runs as the agent user and must read it)", fi.Mode().Perm())
 	}
 	m := readManaged(t, p)
 	if env := m["env"].(map[string]any); env[AutoCompactWindowEnv] != "400000" || env[DisableAgentViewEnv] != "1" {
@@ -125,8 +125,8 @@ func TestWriteManagedSettingsMergesAndReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreign := `{"permissions":{"deny":["WebFetch"]},"env":{"OTHER":"keep","CLAUDE_CODE_DISABLE_AGENT_VIEW":"0"},"disableAgentView":false,` +
-		`"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"sciontool hook --dialect=claude"}]}],` +
-		`"Stop":[{"matcher":"*","hooks":[{"type":"command","command":"sciontool hook --dialect=claude"}]}]}}`
+		`"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"other-hook --dialect=claude"}]}],` +
+		`"Stop":[{"matcher":"*","hooks":[{"type":"command","command":"other-hook --dialect=claude"}]}]}}`
 	if err := os.WriteFile(p, []byte(foreign), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestWriteManagedSettingsMergesAndReplaces(t *testing.T) {
 		t.Error("dropped a foreign hook event")
 	}
 	cmds := sessionStartCommands(t, m)
-	if cmds["sciontool hook --dialect=claude"] != "*" {
+	if cmds["other-hook --dialect=claude"] != "*" {
 		t.Errorf("dropped the foreign SessionStart hook: %v", cmds)
 	}
 	if _, ready := cmds[ReadyHookCommand]; cmds[AfterCompactHookCommand("second")] != "compact" || !ready || len(cmds) != 3 {
@@ -169,7 +169,7 @@ func TestWriteManagedSettingsMergesAndReplaces(t *testing.T) {
 	if env[DisableAgentViewEnv] != "1" || env["OTHER"] != "keep" || m[DisableAgentViewSetting] != true {
 		t.Errorf("after unset env = %v, %s = %v; want agent view off and the foreign key kept", env, DisableAgentViewSetting, m[DisableAgentViewSetting])
 	}
-	if cmds := sessionStartCommands(t, m); len(cmds) != 2 || cmds["sciontool hook --dialect=claude"] == "" {
+	if cmds := sessionStartCommands(t, m); len(cmds) != 2 || cmds["other-hook --dialect=claude"] == "" {
 		t.Errorf("after unset SessionStart hooks = %v, want the foreign one and the claude-ready hook only", cmds)
 	}
 }

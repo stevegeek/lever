@@ -137,7 +137,7 @@ func (a *App) validateSharedFolders() error {
 			return fmt.Errorf("config: shared_folders path %q must be a clean relative path inside the tree (no leading \"/\", \"./\" or trailing slash, no \"..\", not \".\")", p)
 		}
 		if strings.ContainsAny(p, readOnlyForbiddenChars) {
-			return fmt.Errorf("config: shared_folders path %q must not contain any of %q (scion expands $VAR and ~ in a mount path, and the runtime splits mount options on : and ,)", p, readOnlyForbiddenChars)
+			return fmt.Errorf("config: shared_folders path %q must not contain any of %q (the runtime splits mount options on : and , and a shell would expand $VAR and ~)", p, readOnlyForbiddenChars)
 		}
 		if !isASCII(p) {
 			return fmt.Errorf("config: shared_folders path %q must be ASCII — APFS treats the composed and decomposed spellings of an accented name as one directory, so a non-ASCII path can have a second spelling that every comparison here misses", p)

@@ -119,7 +119,7 @@ func (c MessageQueueConfig) withDefaults() MessageQueueConfig {
 type queuedMsg struct {
 	V  int    `json:"v"`
 	ID string `json:"id"`
-	// Recipient is the recipient's cert CN, Slug its scion name, and
+	// Recipient is the recipient's cert CN, Slug its agent name, and
 	// Generation its identity's generation when the message was queued
 	// (queueGeneration).
 	Recipient  string `json:"recipient"`
@@ -1333,22 +1333,10 @@ func (b *Broker) endQueuedSend(m queuedMsg, ref string, err error) bool {
 		}
 		return false
 	}
-	if errors.Is(err, agentrt.ErrMessageHeld) {
-		// The recipient stopped running after the phase read: the hub has
-		// the message and delivers it at the next resume, maybe out of order
-		// with what still waits here. Sending it again would deliver it
-		// twice. The next phase read stops the drain.
-		b.audit("msg", m.Sender, "allow", "queued send->agent:"+slug+": held (the recipient stopped running)", "kind", m.Kind, "ref", ref, "queue_id", m.ID)
-		b.roomState(m, msgstore.StateDelivered)
-		if err := b.queue.endSend(m); err != nil {
-			b.audit("msg", m.Sender, "error", "queue->agent:"+slug+": removing "+m.ID+" after its send: "+err.Error()+"; marked sent, it is not sent again")
-		}
-		return true
-	}
 	if err != nil {
 		b.audit("msg", m.Sender, "error", "queued send->agent:"+slug+" "+ref+": "+err.Error())
 		// A runtime error cannot tell a refusal from a send that arrived
-		// (a timeout after the hub took it), so the message is never
+		// (a timeout after the paste began), so the message is never
 		// sent again. The rest wait in order.
 		b.dropQueued(m, "the send failed with a runtime error after it began, so it may or may not have arrived; it is not sent again")
 		return false
@@ -1506,8 +1494,7 @@ func (b *Broker) sendQueueNotice(ctx context.Context, it queueNoticeItem) {
 }
 
 // runQueueLoop delivers to recipients that run again and drops expired
-// messages, every queueEvery. Each pass first checks the mounts of worker
-// containers that came up since the last (watchWorkerMounts).
+// messages, every queueEvery.
 func (b *Broker) runQueueLoop(ctx context.Context) {
 	t := time.NewTicker(cmp.Or(b.queueEvery, queueEvery))
 	defer t.Stop()
@@ -1524,7 +1511,6 @@ func (b *Broker) runQueueLoop(ctx context.Context) {
 // queuePass is one pass of the queue loop. It reads the hub only when a
 // queue is not empty.
 func (b *Broker) queuePass(ctx context.Context) {
-	b.watchWorkerMounts(ctx)
 	if b.queue == nil {
 		return
 	}

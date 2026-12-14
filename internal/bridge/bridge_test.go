@@ -22,7 +22,7 @@ import (
 type errInbox struct{}
 
 func (errInbox) Inbox(context.Context, bool, string) ([]agentrt.Event, error) {
-	return nil, errors.New("scion unreachable")
+	return nil, errors.New("runtime unreachable")
 }
 
 func TestPollOncePropagatesInboxErrorWithoutWriting(t *testing.T) {

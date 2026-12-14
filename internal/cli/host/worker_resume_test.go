@@ -36,7 +36,7 @@ func exitCodeOf(err error) int {
 	return 1
 }
 
-// The command asks the broker's operator socket, never scion, and prints
+// The command asks the broker's operator socket, never the jail, and prints
 // the phase the broker reports.
 func TestWorkerResumePostsToTheOperatorSocket(t *testing.T) {
 	dir := msgDir(t)

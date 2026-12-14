@@ -108,7 +108,7 @@ func TestManagerGateContainerGoneIsADeath(t *testing.T) {
 	}
 }
 
-// claude's pane is dead with tmux answering over a live container: scion's
+// claude's pane is dead with tmux answering over a live container: the
 // shell window keeps tmux up, so only the pane shows claude exited. It is a
 // death within notAliveDeath probes, not a timeout after the whole wait.
 func TestManagerGateClaudeDeadFromTheFirstProbeIsADeath(t *testing.T) {
@@ -190,7 +190,7 @@ func TestHarnessWaitProgressShowsFreshHubReadings(t *testing.T) {
 		t.Fatalf("want up, got %v", err)
 	}
 	if !strings.Contains(line, `container "Up 42 seconds"`) {
-		t.Fatalf("progress line %q does not show the fresh hub reading", line)
+		t.Fatalf("progress line %q does not show the fresh record reading", line)
 	}
 }
 
@@ -243,7 +243,7 @@ func TestManagerGateUnprobeablePaneFallsBackToTheContainer(t *testing.T) {
 	}
 }
 
-// A path that acted on nothing (settle 0) keeps its single hub look: the
+// A path that acted on nothing (settle 0) keeps its single record look: the
 // in-container check belongs to the full gate.
 func TestManagerGateZeroSettleDoesNotProbeTheHarness(t *testing.T) {
 	p := &gateProbe{alive: []harnessAnswer{{alive: false}}, running: []runningAnswer{{up: false}}}
@@ -306,12 +306,12 @@ func TestProgressPrintsAtTheIntervalWithStageAndElapsed(t *testing.T) {
 	ft := newFakeTicks()
 	sink := newLineSink()
 	d := Deps{Log: sink.logf, clock: ft.now, progressTicker: ft.ticker}
-	p := StartProgress(context.Background(), d, "up", "hello", "asking scion to resume the container")
+	p := StartProgress(context.Background(), d, "up", "hello", "asking podman to resume the container")
 	if got := time.Duration(ft.interval.Load()); got != 15*time.Second {
 		t.Fatalf("ticker interval = %s, want 15s", got)
 	}
 	ft.tick()
-	if l := <-sink.ch; !strings.Contains(l, `up: manager "hello" still starting — asking scion to resume the container`) ||
+	if l := <-sink.ch; !strings.Contains(l, `up: manager "hello" still starting — asking podman to resume the container`) ||
 		!strings.Contains(l, "no reading") || !strings.HasSuffix(l, "15s elapsed") {
 		t.Fatalf("first line = %q", l)
 	}
@@ -322,11 +322,11 @@ func TestProgressPrintsAtTheIntervalWithStageAndElapsed(t *testing.T) {
 		!strings.Contains(l, `phase "running", container "Up 20 seconds"`) || !strings.HasSuffix(l, "30s elapsed") {
 		t.Fatalf("second line = %q", l)
 	}
-	// Agent-set hub text is never echoed raw.
+	// Agent-set record text is never echoed raw.
 	p.observe("running; rm -rf", "Up and away")
 	ft.tick()
 	if l := <-sink.ch; strings.Contains(l, "rm -rf") || strings.Contains(l, "away") {
-		t.Fatalf("hub text echoed raw: %q", l)
+		t.Fatalf("record text echoed raw: %q", l)
 	}
 	p.Stop()
 	select {
@@ -341,7 +341,7 @@ func TestProgressPrintsAtTheIntervalWithStageAndElapsed(t *testing.T) {
 }
 
 // The progress line runs through the real start-manager gate: while the gate
-// waits for claude's pane, a tick prints that stage with the hub's reading.
+// waits for claude's pane, a tick prints that stage with the record's reading.
 func TestStartManagerPrintsProgressWhileWaitingForTheHarness(t *testing.T) {
 	app, f := newObserveFirstApp(t)
 	ft := newFakeTicks()

@@ -17,7 +17,7 @@ func TestNewLineShapeAndRedaction(t *testing.T) {
 	l := New(&b, "broker")
 	l.Info("start podman run -e CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdefghijklmnop", "detail", "token ghs_ABCDEFGHIJKLMNOPQRSTUV", "err", errors.New("Authorization: Bearer abcdefghijklmnopqrstuvwxyz"))
 	l.Info("raw sk-ant-api03-abcdefghijklmnop")
-	l.Warn("x", "flag", "scion server start --session-secret=hunter2hunter2")
+	l.Warn("x", "flag", "tool server start --session-secret=hunter2hunter2")
 	out := b.String()
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		if !lineRE.MatchString(line) {
@@ -88,8 +88,7 @@ func TestRedactMasksCredentialShapes(t *testing.T) {
 		"authorization=Bearer abcdefghijklmnopqrstuvwx":        "authorization=Bearer ***",
 		"X-Lever-Token: 0123456789abcdef":                      "X-Lever-Token: ***",
 		"token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig-part": "token: eyJ***",
-		"pat scion_pat_abcdefghijkl in use":                    "pat scion_pat_*** in use",
-		"scion server start --session-secret VALUE123":         "scion server start --session-secret ***",
+		"tool server start --session-secret VALUE123":          "tool server start --session-secret ***",
 		"x --api-token=abc":                                    "x --api-token=***",
 		"use bearer abcdefghijklmnopqrstuvwxyz now":            "use bearer *** now",
 	}

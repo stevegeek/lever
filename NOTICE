@@ -14,7 +14,7 @@ Derived code:
   (deliverImmediate, nextMsgBufferName): the interrupt keys sent first,
   tmux load-buffer from stdin into a buffer named per delivery, paste-buffer
   -p -d, then Enter and two further Enters. Lever runs the steps as one
-  shell script in one exec, targets the window scion:agent by name, and
+  shell script in one exec, targets the window lever:agent by name, and
   maps the script's exit status to a delivery result.
 
 This product includes xterm.js (@xterm/xterm 6.0.0,

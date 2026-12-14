@@ -11,9 +11,9 @@ import (
 )
 
 // Bring-up steps that the first foreground steps do not need (broker-up,
-// load-image) run in background lanes alongside them: the image lane
-// overlaps the machine setup before scion-server, the broker lane runs on
-// until a step that needs the broker.
+// load-image) run in background lanes alongside them: the image lane runs
+// on until start-manager, the broker lane until a step that needs the
+// broker.
 //
 // Each lane runs its steps in plan order on its own goroutine, so two image
 // loads never compete for the guest's disk. A step that needs a lane
@@ -21,7 +21,7 @@ import (
 //
 // A lane failure stops the run before the next foreground step starts; the
 // foreground step already running is left to finish, since interrupting a
-// hub start halfway helps nobody. A foreground failure cancels the lanes:
+// step halfway helps nobody. A foreground failure cancels the lanes:
 // their running step is listed as stopped, not failed. The error returned
 // names every step that really failed.
 
@@ -38,17 +38,10 @@ func lane(k StepKind) string {
 
 // waitsFor names the lanes a foreground step needs finished before it
 // starts. mint-manager-bootstrap asks the broker for the enrol ticket, and
-// the remote proxy, worker autostart, hub-chat-import and migrate-agents
-// reach the broker's operator socket. scion's server probes podman once as
-// it starts, with a short timeout, and a probe that times out (podman load
-// holds the storage lock) leaves it treating rootless podman as rootful for
-// its whole life: agents then start without keep-id and cannot write their
-// own home.
+// the remote proxy and worker autostart reach the broker's operator socket.
 func waitsFor(k StepKind) []string {
 	switch k {
-	case KindScionServer:
-		return []string{"images"}
-	case KindMintManagerBootstrap, KindRemoteProxy, KindWorkerAutostart, KindHubChatImport, KindMigrateAgents:
+	case KindMintManagerBootstrap, KindRemoteProxy, KindWorkerAutostart:
 		return []string{"broker"}
 	case KindStartManager:
 		return []string{"broker", "images"}

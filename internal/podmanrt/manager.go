@@ -10,7 +10,7 @@ import (
 )
 
 // The manager is one record of kind manager. Only apply makes it
-// (StartManager, or AdoptManager in the scion migration) and only apply
+// (StartManager, or AdoptManager in lever-upgrade-1x import) and only apply
 // writes its shape (Reshape), with the config in hand; every other caller
 // resumes the record as stored. Its workspace is the whole tree, mounted
 // read-write, with the manager.read_only plan bound over it and, under
@@ -161,11 +161,11 @@ func (r *Runtime) Reshape(ctx context.Context, o ManagerOpts) error {
 	return nil
 }
 
-// AdoptManager writes the record the scion migration builds: desired is
+// AdoptManager writes the record lever-upgrade-1x import builds: desired is
 // DesiredSuspended or DesiredStopped, next NextContinue or NextFresh. It
 // refuses an existing record. The record is held (HubDeletePending): no
-// start is made until ReleaseManagerHold, which the migration calls once
-// the hub's delete of the manager's record is confirmed.
+// start is made until ReleaseManagerHold, which the import calls once the
+// 1.x install's own record of the manager is gone.
 func (r *Runtime) AdoptManager(o ManagerOpts, desired, next string) error {
 	if next != NextContinue && next != NextFresh {
 		return fmt.Errorf("podmanrt: adopt manager %q: next start must be %s or %s", o.Name, NextContinue, NextFresh)
@@ -185,9 +185,9 @@ func (r *Runtime) AdoptManager(o ManagerOpts, desired, next string) error {
 }
 
 // ReleaseManagerHold clears the hold AdoptManager put on the manager's
-// record. The migration calls it only once the hub's delete of the
-// manager's record is confirmed: that delete voids every credential the hub
-// issued it. No record, or one not held, is left as it is.
+// record. The import calls it only once the 1.x install's record of the
+// manager, and every credential it held, is gone. No record, or one not
+// held, is left as it is.
 func (r *Runtime) ReleaseManagerHold(name string) error {
 	if err := CheckName(name); err != nil {
 		return err

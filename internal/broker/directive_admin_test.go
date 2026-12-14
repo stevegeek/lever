@@ -48,8 +48,8 @@ type fakeDirectiveRuntime struct {
 	fakeRuntime
 	messages []agentrt.MsgOpts
 	msgErr   error // every Message fails with it, and nothing is captured
-	// beforeMsgErr runs before msgErr is returned: what happened on the hub
-	// side of a send that scion then reported as failed.
+	// beforeMsgErr runs before msgErr is returned: what happened in the
+	// jail during a send the runtime then reported as failed.
 	beforeMsgErr func()
 }
 

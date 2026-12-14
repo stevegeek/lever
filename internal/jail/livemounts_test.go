@@ -293,7 +293,7 @@ func TestContainerLiveMountsSelfMount(t *testing.T) {
 		{"held", miRoot + miTree + miPin + miEntry, nil},
 		// The runtime followed a link to a guest path when it mounted the
 		// entry: another device and root.
-		{"link to the guest", miRoot + miTree + miPin + "512 511 252:1 /home/u/.scion /workspace/a/tools ro,relatime - ext4 /dev/vda1 rw\n",
+		{"link to the guest", miRoot + miTree + miPin + "512 511 252:1 /home/u/.config /workspace/a/tools ro,relatime - ext4 /dev/vda1 rw\n",
 			[]LiveMountProblem{{"/workspace/a/tools", LiveMountElsewhere}}},
 		// A link to another tree directory: same device, another root.
 		{"link inside the tree", miRoot + miTree + miPin + "512 511 0:60 /lever/b /workspace/a/tools ro,relatime - virtiofs mac rw\n",
@@ -405,63 +405,3 @@ const (
 	miGuestTree = "30 1 0:60 / /lever rw,relatime - virtiofs mac rw\n"
 	miWorker    = "510 500 0:60 /work/w1 /workspace rw,relatime - virtiofs mac rw\n"
 )
-
-func TestContainerMountsInside(t *testing.T) {
-	cases := []struct {
-		name string
-		r    liveRunner
-		want []string
-		err  error // nil = no error expected; errLiveMounts = any error
-	}{
-		{"own workspace", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker, guest: miGuestTree}, nil, nil},
-		// The worker dir was a link to .scion when podman mounted it.
-		{"workspace swapped for .scion", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /.scion /workspace rw - virtiofs mac rw\n", guest: miGuestTree},
-			[]string{"/workspace"}, nil},
-		{"inside .scion, case-folded", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker + "511 510 0:60 /.SCION/templates /workspace/t rw - virtiofs mac rw\n", guest: miGuestTree},
-			[]string{"/workspace/t"}, nil},
-		{"covered by a later mount", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /.scion /workspace rw - virtiofs mac rw\n" + "511 500 0:60 /work/w1 /workspace rw - virtiofs mac rw\n", guest: miGuestTree},
-			[]string{"/workspace"}, nil},
-		{"a name that only starts like it", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /.scionx /workspace rw - virtiofs mac rw\n", guest: miGuestTree}, nil, nil},
-		{"a worker's own .scion below the tree root", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /work/w1/.scion /workspace rw - virtiofs mac rw\n", guest: miGuestTree}, nil, nil},
-		{"another device", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker + "511 510 0:70 /.scion /tmp/x rw - tmpfs tmpfs rw\n", guest: miGuestTree}, nil, nil},
-		// The guest mounts a host directory deeper than the share's root.
-		{"share root below the device root", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /Users/me/tree/.scion /workspace rw - virtiofs mac rw\n" + "511 500 0:60 /Users/me/.scion /x rw - virtiofs mac rw\n",
-			guest: "30 1 0:60 /Users/me/tree /lever rw - virtiofs mac rw\n"}, []string{"/workspace"}, nil},
-		{"no tree mount in the guest", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker, guest: "30 1 0:60 / /other rw - virtiofs mac rw\n"}, nil, errLiveMounts},
-		{"unreadable root on the tree's device", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + "510 500 0:60 /a\\9zz /workspace rw - virtiofs mac rw\n", guest: miGuestTree}, nil, errLiveMounts},
-		{"mountinfo empty", liveRunner{pids: []string{"4242"}, mountinfo: "", guest: miGuestTree}, nil, errLiveMounts},
-		{"guest mountinfo too long", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker, guest: strings.Repeat(miGuestTree, liveMountsMaxOutput/len(miGuestTree)+1)}, nil, errLiveMounts},
-		{"not running", liveRunner{pids: []string{"0"}, mountinfo: miRoot, guest: miGuestTree}, nil, ErrContainerNotRunning},
-		{"pid changed", liveRunner{pids: []string{"4242", "4343"}, mountinfo: miRoot + miWorker, guest: miGuestTree}, nil, errLiveMounts},
-		{"nested namespace", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker, guest: miGuestTree, ns: []string{nsNested}}, nil, ErrForeignNamespace},
-		{"moved during the reads", liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker, guest: miGuestTree, ns: []string{nsHeld, nsNested}}, nil, ErrForeignNamespace},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r := tc.r
-			got, err := ContainerMountsInside(context.Background(), &r, "lever--w1", "/lever", ".scion")
-			switch {
-			case tc.err == nil && err != nil:
-				t.Fatalf("unexpected error %v", err)
-			case tc.err != nil && !errors.Is(err, tc.err):
-				t.Fatalf("error = %v, want %v", err, tc.err)
-			case !reflect.DeepEqual(got, tc.want):
-				t.Fatalf("hits = %q, want %q", got, tc.want)
-			}
-			if r.unbounded {
-				t.Fatal("every guest read must run under the guest's timeout")
-			}
-			for _, c := range r.calls {
-				if strings.Contains(c, "exec") {
-					t.Fatal("nothing may run inside the container")
-				}
-			}
-		})
-	}
-	r := &liveRunner{pids: []string{"4242"}, mountinfo: miRoot + miWorker, guest: miGuestTree}
-	for _, bad := range [][3]string{{"--all", "/lever", ".scion"}, {"lever--w1", "lever", ".scion"}, {"lever--w1", "/lever/", ".scion"}, {"lever--w1", "/lever", "../x"}, {"lever--w1", "/lever", ""}} {
-		if _, err := ContainerMountsInside(context.Background(), r, bad[0], bad[1], bad[2]); err == nil {
-			t.Fatalf("%q must be refused", bad)
-		}
-	}
-}

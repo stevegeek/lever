@@ -12,18 +12,18 @@ import (
 	"github.com/stevegeek/lever/internal/wait"
 )
 
-// ContainerLive reports whether a scion containerStatus value describes a live
-// container. For a running container scion passes through the podman status
-// text ("Up 6 seconds"), not a canonical token; non-live values include
-// "stopped" and "Exited (1) 4 minutes ago".
+// ContainerLive reports whether a containerStatus value describes a live
+// container. For a running container it is podman's status text ("Up 6
+// seconds"), not a canonical token; non-live values include "stopped" and
+// "Exited (1) 4 minutes ago".
 func ContainerLive(status string) bool {
 	return status == "running" || strings.HasPrefix(status, "Up")
 }
 
-// RunningContainerDown reports a record the hub still calls running while
-// its container is not live: until the hub's own sweep marks it error, a
-// message to it reaches nothing. A blank status ("cannot tell") and
-// "created", which scion reports briefly for a running record, are not down.
+// RunningContainerDown reports a record still in phase running while its
+// container is not live: a message to it reaches nothing. A blank status
+// ("cannot tell") and "created", which a container shows briefly as it
+// starts, are not down.
 func RunningContainerDown(phase, containerStatus string) bool {
 	return phase == PhaseRunning && containerStatus != "" && !ContainerLive(containerStatus) &&
 		!strings.EqualFold(containerStatus, "created")
@@ -37,7 +37,8 @@ type LiveBudget struct {
 	Interval time.Duration
 	Settle   time.Duration
 	// Runtime names what started the agent, for the error's wording:
-	// RuntimePodman for lever's own podman runtime, "" for scion.
+	// RuntimePodman for lever's own podman runtime, "" for a caller that
+	// does not say.
 	Runtime string
 }
 
@@ -48,9 +49,9 @@ const RuntimePodman = "podman"
 // WaitAgentLive polls list until the agent named slug shows both
 // Phase=="running" and a live container, or attempts run out; then, when the
 // budget has a Settle window, requires that pair to hold for the whole
-// window. It backstops scion's false successes (a 409 "already exists", a
-// "resumed" whose harness dies moments later): only the observed record is
-// trusted, never CLI exit codes or wording.
+// window. It backstops a start that reports success but whose harness dies
+// moments later: only the observed record is trusted, never exit codes or
+// wording.
 //
 // The settle window exists because both signals appear before the harness has
 // run a line, so a harness that dies seconds in would pass a first-observation
@@ -59,8 +60,7 @@ const RuntimePodman = "podman"
 // A mid-poll list error is consumed within the same budget and polling
 // continues; it is surfaced only if the budget exhausts. In the settle window
 // errors are skipped too, but a window with no successful observation is
-// reported (ErrAgentUnverified), not passed. ErrAgentListTooLarge, which a
-// retry reads again, is returned at once from either.
+// reported (ErrAgentUnverified), not passed.
 //
 // On exhaustion it returns an ErrAgentNotLive error with no subject prefix
 // (the caller adds one). A record that stops being live during the window
@@ -109,9 +109,6 @@ func waitLiveOnce(ctx context.Context, list func(context.Context) ([]Agent, erro
 	}
 	err := wait.For(ctx, wait.Attempts(wait.ManagerRunning.Name, attempts, interval), func(ctx context.Context) wait.Result {
 		agents, err := list(ctx)
-		if errors.Is(err, ErrAgentListTooLarge) {
-			return wait.Fatal(err)
-		}
 		if err != nil {
 			lastErr = err
 			return wait.NotYetErr(err)
@@ -143,13 +140,13 @@ func waitLiveOnce(ctx context.Context, list func(context.Context) ([]Agent, erro
 // holdLive observes every interval until settle has elapsed since the record
 // was first seen live.
 //
-// Two strikes, not one: the hub's container column is refreshed by the
-// runtime broker's heartbeat, so a single reading can be stale. A non-live
+// Two strikes, not one: a single reading of the container can be caught
+// mid-transition. A non-live
 // observation counts only when the next successful one agrees; a real death
 // is stable across it. A pending strike keeps the window open for a bounded
 // few polls past its deadline; if no observation succeeds (a dying VM), the
 // window ends as unverified. A list error between two non-live readings does
-// not break the chain; ErrAgentListTooLarge ends the hold.
+// not break the chain.
 func holdLive(ctx context.Context, list func(context.Context) ([]Agent, error), slug string, interval, settle time.Duration, clk settleClock, runtime string) error {
 	if interval <= 0 {
 		// Never spin on a zero interval.
@@ -170,9 +167,6 @@ func holdLive(ctx context.Context, list func(context.Context) ([]Agent, error), 
 		case <-clk.after(interval):
 		}
 		agents, err := list(ctx)
-		if errors.Is(err, ErrAgentListTooLarge) {
-			return err
-		}
 		if err != nil {
 			lastErr = err
 		} else {
@@ -216,7 +210,7 @@ func diedHow(runtime string) string {
 		return "lever started its container and it was live, then lever-agent init exited (Claude ended, or a step of init failed); " +
 			"init's last output is in the container's log in the guest (podman logs, or journalctl --user CONTAINER_NAME=<container> once lever has removed it)"
 	}
-	return "scion reported success and the record was live, then the harness died; its container log in the guest holds the last output"
+	return "the record was live, then the harness died; its container log in the guest holds the last output"
 }
 
 func describeReading(phase, container string) string {
@@ -250,8 +244,8 @@ type NotLiveError struct {
 
 func (e *NotLiveError) Error() string {
 	// Labels, not the raw strings: this error reaches the manager, and both
-	// fields are text an agent can set for itself on the hub.
-	how := "scion reported success but the harness is not live"
+	// fields are text an agent can report about itself.
+	how := "the start reported success but the harness is not live"
 	if e.Runtime == RuntimePodman {
 		how = "lever started its container but it is not live; init's last output is in the container's log in the guest (podman logs, or journalctl --user CONTAINER_NAME=<container> once lever has removed it)"
 	}
@@ -264,9 +258,8 @@ func notLiveErr(lastPhase, lastContainer, runtime string) error {
 	return &NotLiveError{Phase: lastPhase, Container: lastContainer, Runtime: runtime}
 }
 
-// ObserveAgent returns the record for slug as scion lists it now, retrying a
-// failed list up to attempts times (never ErrAgentListTooLarge). Absent is
-// (nil, nil). It judges nothing.
+// ObserveAgent returns the record for slug as the runtime lists it now,
+// retrying a failed list up to attempts times. Absent is (nil, nil). It judges nothing.
 // Exhaustion reports the last list error unwrapped (see waitLiveOnce); ctx
 // errors pass through.
 func ObserveAgent(ctx context.Context, list func(context.Context) ([]Agent, error), slug string, attempts int, interval time.Duration) (*Agent, error) {
@@ -277,9 +270,6 @@ func ObserveAgent(ctx context.Context, list func(context.Context) ([]Agent, erro
 	var found *Agent
 	err := wait.For(ctx, wait.Attempts("the agent listing", attempts, interval), func(ctx context.Context) wait.Result {
 		agents, err := list(ctx)
-		if errors.Is(err, ErrAgentListTooLarge) {
-			return wait.Fatal(err)
-		}
 		if err != nil {
 			lastErr = err
 			return wait.NotYetErr(err)
@@ -314,28 +304,26 @@ type Agent struct {
 	Slug     string `json:"slug"`
 	Phase    string `json:"phase"`
 	Activity string `json:"activity"`
-	// ContainerStatus backstops liveness checks: scion's "resumed" or exit 0
-	// can lie, so Phase alone is not trusted.
+	// ContainerStatus backstops liveness checks: a record's phase can say
+	// running before the container is, so Phase alone is not trusted.
 	ContainerStatus string `json:"containerStatus"`
 	// Image is the container image the record was created with; a resume
 	// redispatches it unchanged, so it can drift from the config.
 	Image string `json:"image"`
 	// ContainerID is "" when no container is running.
 	ContainerID string `json:"containerId"`
-	// LastActivityEvent is when Activity last changed (zero when the hub has
-	// not reported one).
+	// LastActivityEvent is when Activity last changed (zero when none was
+	// reported).
 	LastActivityEvent time.Time `json:"lastActivityEvent,omitempty"`
 	// StartedAt is when Lever's runtime last started the agent's container
 	// (zero when it is not started): a new value is a new run.
 	StartedAt time.Time `json:"startedAt,omitzero"`
 }
 
-// Activity values for Agent.Activity, the harness-level state scion's Claude
-// Code hooks report to the hub (pkg/agent/state/state.go). The hub's sweeper
-// sets stalled when no activity event arrives within its stalled_threshold.
-// It leaves completed, blocked, waiting_for_input, idle, harness_error,
-// quota_exhausted and degenerate_output alone, so stalled is a harness that cannot reach the model or a prompt
-// that reported none of those; stalled alone does not tell the two apart.
+// Activity values for Agent.Activity, the harness-level state an agent
+// reports (lever's report_status and Claude Code's hooks). stalled is a
+// harness that cannot reach the model or a prompt that reported none of the
+// others; stalled alone does not tell the two apart.
 const (
 	ActivityInitializing    = "initializing"
 	ActivityWorking         = "working"
@@ -344,19 +332,19 @@ const (
 	ActivityStalled         = "stalled"
 	ActivityOffline         = "offline"
 	ActivityCrashed         = "crashed"
-	// ActivityIdle (scion d34ffbc1 on) is agent-reported: nothing to do
+	// ActivityIdle is agent-reported: nothing to do
 	// until new work arrives. A claude started or resumed with no task
 	// reports it once ready.
 	ActivityIdle = "idle"
-	// ActivityHarnessError (scion d34ffbc1 on): the harness is alive at its
+	// ActivityHarnessError: the harness is alive at its
 	// prompt, but a model, API or auth error ended its turn. It stays until
 	// the next turn; a new message makes the harness try again.
 	ActivityHarnessError = "harness_error"
-	// ActivityQuotaExhausted (scion 493f962f on) is harness_error for an HTTP
+	// ActivityQuotaExhausted is harness_error for an HTTP
 	// 429 or quota error, which lever's LLM proxy passes back from the
 	// upstream: alive at its prompt, the next message retries.
 	ActivityQuotaExhausted = "quota_exhausted"
-	// ActivityDegenerateOutput (scion 493f962f on): the harness is alive but
+	// ActivityDegenerateOutput: the harness is alive but
 	// its model emitted a repeated-token loop. Sticky until the next turn.
 	ActivityDegenerateOutput = "degenerate_output"
 	// ActivityBlocked is a podman agent's reported "waiting on a specific
@@ -374,8 +362,7 @@ func ActivityTurnFailed(activity string) bool {
 	return false
 }
 
-// ActivityDead reports an activity the hub uses for a harness that has
-// stopped turning: stalled, crashed or offline.
+// ActivityDead reports an activity for a harness that has stopped turning: stalled, crashed or offline.
 func ActivityDead(activity string) bool {
 	switch activity {
 	case ActivityStalled, ActivityCrashed, ActivityOffline:
@@ -387,7 +374,7 @@ func ActivityDead(activity string) bool {
 // LabelUnrecognised stands in for a phase or an activity lever does not know.
 const LabelUnrecognised = "unrecognised"
 
-// PhaseLabel is phase when it is one of scion's phases (or the CLI's interim
+// PhaseLabel is phase when it is one of the known phases (and the interim
 // "resumed"), "" when empty, else LabelUnrecognised. An agent can post any
 // text as its own phase, so everything that prints a phase to another agent
 // or acts on it by name must go through here; what no label matches is never
@@ -402,7 +389,7 @@ func PhaseLabel(phase string) string {
 }
 
 // containerAge and containerStatusRE match only the container status texts
-// podman and scion produce. The age is a number and a unit, never free words:
+// podman produces. The age is a number and a unit, never free words:
 // an agent can post this field about itself, so no slot may hold a sentence.
 const containerAge = `(\d{1,4} (second|minute|hour|day|week|month|year)s?|About an? (minute|hour)|Less than a second)`
 
@@ -423,7 +410,7 @@ func ContainerLabel(status string) string {
 	return LabelUnrecognised
 }
 
-// BoundedQuote renders a hub-reported string for the OPERATOR: quoted, and cut
+// BoundedQuote renders an agent-reported string for the OPERATOR: quoted, and cut
 // at 48 bytes. The operator may see an odd value (it helps a diagnosis), but
 // never a wall of agent-chosen text inside a lever message.
 func BoundedQuote(s string) string {
@@ -445,8 +432,7 @@ func ActivityLabel(activity string) string {
 	return LabelUnrecognised
 }
 
-// Phase values for Agent.Phase, mirroring scion's agent-state vocabulary
-// (pkg/agent/state/state.go). Only the phases lever compares against are
+// Phase values for Agent.Phase. Only the phases lever compares against are
 // listed.
 const (
 	PhaseRunning   = "running"
@@ -455,9 +441,8 @@ const (
 	PhaseError     = "error"
 )
 
-// MessageModeOwner is scion's message mode with no agent-to-agent edge: only
-// the agent's creator (lever's own hub identity) and project owners may
-// deliver to it, and it may deliver to no agent (scion's EvaluateSameProjectModes).
+// MessageModeOwner is the message mode with no agent-to-agent edge: no agent
+// may deliver to it, and it may deliver to no agent.
 const MessageModeOwner = "owner"
 
 type StartOpts struct {
@@ -466,86 +451,67 @@ type StartOpts struct {
 	Harness string // default "claude"
 	Project string
 	Image   string // optional
-	// Model is the LLM the agent runs on (scion start --model): a scion alias
-	// or an explicit model ID. Empty emits no flag, so scion resolves it.
+	// Model is the LLM the agent runs on (claude --model): an alias or an
+	// explicit model ID. Empty passes none, so Claude Code chooses.
 	//
-	// Create-time only: scion resume has no --model, so a changed model
-	// reaches an agent only on a fresh create.
+	// Create-time only: a resume keeps the record's model, so a changed
+	// model reaches an agent only on a fresh create.
 	Model string
-	// Instructions is the agent's standing instructions text, sent as scion
-	// inline config agent_instructions on stdin, never on argv, and bound by
-	// MaxInstructionsBytes. The harness projects it into the agent's
-	// user-level ~/.claude/CLAUDE.md on every container start. Empty sends no
-	// config at all.
+	// Instructions is the agent's standing instructions text, staged in the
+	// agent's start file, never on argv, and bound by MaxInstructionsBytes.
+	// lever-agent init projects it into the agent's user-level
+	// ~/.claude/CLAUDE.md on every container start. Empty stages none.
 	//
-	// Create-time only: scion does not re-stage on resume, but it does
-	// re-project the staged copy, so an agent that rewrites its own managed
-	// block gets the staged text back at its next start.
+	// Create-time only: a resume re-projects the staged copy, so an agent
+	// that rewrites its own managed block gets the staged text back at its
+	// next start.
 	Instructions string
-	// Volumes are extra bind mounts for the agent container, sent as inline
-	// config. The broker mounts the worker's enrolment-ticket directory
+	// Volumes are extra bind mounts for the agent container. The broker mounts the worker's enrolment-ticket directory
 	// read-only at /run/lever, so the ticket is visible to that container
 	// alone, never to the manager's whole-tree mount. Create-time only.
 	Volumes []VolumeMount
-	// Env is extra container environment, sent as inline config.
-	// Create-time only.
+	// Env is extra container environment. Create-time only.
 	Env map[string]string
-	// Resources caps the agent container's memory and CPU, sent as inline
-	// config resources.limits. The zero value sends nothing. Create-time
-	// only.
+	// Resources caps the agent container's memory and CPU. The zero value
+	// sets none. Create-time only.
 	Resources Resources
-	// Workspace is the path mounted as /workspace (--workspace). For a
-	// directory project it must be set to the in-jail project tree to get a
-	// live bind mount; scion's default mounts a managed copy instead. Empty
-	// leaves scion to resolve it.
+	// Workspace is the in-jail path mounted as /workspace: the project tree
+	// for the manager. Empty leaves the runtime to choose.
 	Workspace string
-	// WorkspaceSubdir, when set, is a path relative to the project's
-	// workspace_path, passed as a relative --workspace. scion resolves it
-	// against the project root with a containment guard against .. and
-	// symlink escape, confining a worker to its own subdir. Mutually exclusive
-	// with Workspace. Requires scion >= b4c9911d.
+	// WorkspaceSubdir, when set, is a path relative to the project tree,
+	// mounted as /workspace: the runtime resolves it with a containment
+	// guard against .. and symlink escape, confining a worker to its own
+	// subdir. Mutually exclusive with Workspace.
 	WorkspaceSubdir string
-	// APIKey selects --harness-auth api-key, satisfied by a placeholder
-	// ANTHROPIC_API_KEY Hub secret. The placeholder is not a credential: it
-	// exists only because scion's start-time auth gate requires one. The real
-	// credential is the broker /llm capability token, which the broker
-	// verifies before overwriting x-api-key with the real key host-side.
+	// APIKey selects api-key auth: the agent's credential is the broker /llm
+	// capability token, which the broker verifies before overwriting
+	// x-api-key with the real key host-side.
 	APIKey bool
-	// MessageMode is scion's per-agent message mode (start --message-mode);
-	// empty emits no flag, so the hub's default applies. Create-time only:
-	// scion stores it in the agent record and a resume keeps it. A scion
-	// without the flag refuses the start rather than leave the agent open.
+	// MessageMode is the agent's message mode (MessageModeOwner, or empty for
+	// the default). Create-time only: the record stores it and a resume
+	// keeps it.
 	MessageMode string
 }
 
-// ErrAgentListTooLarge is wrapped by scion's Client.List when scion's agent list passed
-// lever's output cap. Every agent can write its own record's status and
-// activity, so a hostile one can grow the list past the cap; a retry reads the
-// same list, so the error is final. scion delete and suspend name one agent and
-// never list, which is what both recoveries rely on.
-var ErrAgentListTooLarge = errors.New("the hub's agent list is too large for lever to read: an agent's record most likely carries an oversized status or activity. " +
-	"Run lever up --fresh --keep-conversation for the manager's record, or lever worker purge NAME --force for a worker's; " +
-	"see the troubleshooting quick table in the operations guide")
-
-// ErrMigrationPending is wrapped by every worker and spawned agent
-// lifecycle verb while the one-time move of their homes off scion has not
-// finished: a start then would make an empty home beside the one still to
-// be moved. `lever up` finishes it.
-var ErrMigrationPending = errors.New("the agents' move off scion has not finished; run `lever up` to finish the upgrade")
+// ErrMigrationPending is wrapped by every agent lifecycle verb while the
+// upgrade from Lever 1.x (lever-upgrade-1x import) has not finished moving
+// the agents: a start then would make an empty home beside the one still to
+// be moved. Running the import again finishes it.
+var ErrMigrationPending = errors.New("the upgrade from Lever 1.x has not finished moving the agents; run `lever-upgrade-1x import` again to finish it")
 
 // ErrAgentBusy is wrapped by a lifecycle verb that found another host
 // process holding the agent's lifecycle lock. Nothing was changed.
 var ErrAgentBusy = errors.New("another lifecycle operation holds the agent")
 
-// ErrDeleteUnconfirmed is wrapped by Delete when scion exits 0 for a delete the
-// hub accepted (202) but whose completion scion's own wait (about three
-// minutes) never saw: the record may still be there, or still be deleting.
-var ErrDeleteUnconfirmed = errors.New("the hub accepted the delete but scion could not confirm the record is gone")
+// ErrDeleteUnconfirmed is wrapped by Delete when the delete ran but lever
+// could not confirm that the agent's container and record are gone: they
+// may still be there, or still be deleting.
+var ErrDeleteUnconfirmed = errors.New("the delete ran but lever could not confirm the agent is gone")
 
-// Resources is an agent's container limits in scion's own notation: Memory a
-// Kubernetes quantity ("1536Mi", "2Gi"), CPU in cores ("1.5") or millicores
-// ("500m"). Config validation bounds them. CPU "0" is no limit: scion keeps
-// it instead of its default and podman reads --cpus 0 as unlimited.
+// Resources is an agent's container limits: Memory a Kubernetes-style
+// quantity ("1536Mi", "2Gi"), CPU in cores ("1.5") or millicores ("500m").
+// Config validation bounds them. CPU "0" is no limit: podman reads --cpus 0
+// as unlimited.
 type Resources struct {
 	Memory string
 	CPU    string
@@ -553,14 +519,12 @@ type Resources struct {
 
 // SkipPermissionsEnv is Claude Code's switch that drops the confirmation it
 // still asks under --dangerously-skip-permissions before rm or rmdir of a
-// critical path (~, /workspace, a mount). scion's Claude harness sets it to 1
-// unless the container env already has it, and Claude Code reads it only from
-// the process env, never settings.json.
+// critical path (~, /workspace, a mount). Claude Code reads it only from the
+// process env, never settings.json.
 const SkipPermissionsEnv = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"
 
-// SkipPermissions is the inline env that sets SkipPermissionsEnv either way.
-// "0", not empty: scion reads an empty value as a host-env passthrough and
-// leaves its default of 1 in place.
+// SkipPermissions is the env that sets SkipPermissionsEnv either way: "0",
+// not empty, so the off state is explicit.
 func SkipPermissions(on bool) map[string]string {
 	v := "0"
 	if on {
@@ -569,12 +533,12 @@ func SkipPermissions(on bool) map[string]string {
 	return map[string]string{SkipPermissionsEnv: v}
 }
 
-// ContainerWorkspace is where scion mounts an agent's workspace (the
-// --workspace path) inside its container, and the container's CWD.
+// ContainerWorkspace is where an agent's workspace is mounted inside its
+// container, and the container's CWD.
 const ContainerWorkspace = "/workspace"
 
-// VolumeMount is one container bind mount in scion's inline-config shape:
-// source is a guest path, target the path inside the container.
+// VolumeMount is one container bind mount: source is a guest path, target
+// the path inside the container.
 type VolumeMount struct {
 	Source   string `json:"source"`
 	Target   string `json:"target"`
@@ -582,6 +546,5 @@ type VolumeMount struct {
 }
 
 // ErrTaskNotApplied is a resume with a task that found the record already
-// running: the hub answers success and drops the task (scion a13b247a and
-// later).
-var ErrTaskNotApplied = errors.New("the agent was already running, so the hub did not apply the task")
+// running: the task is not applied.
+var ErrTaskNotApplied = errors.New("the agent was already running, so the task was not applied")

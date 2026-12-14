@@ -20,13 +20,10 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/daemon"
 	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
-	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -60,41 +57,6 @@ func machineName(app *config.App) string { return "lever-" + app.Name }
 
 // workerLiveSettle is DispatchConfig.LiveSettle in production.
 const workerLiveSettle = 10 * time.Second
-
-// HostScionClient builds the host-side scion client every operator-side verb
-// uses. DefaultHubEndpoint is load-bearing: an empty HubEndpoint would defer
-// to the scion binary's default. The controller PAT is read at call time, so
-// a PAT minted mid-apply is picked up. An empty agentRole omits --role.
-func HostScionClient(jr proc.Runner, st state.State, agentRole string) *scion.Client {
-	return scion.New(jr, scion.Options{
-		HubEndpoint:     scion.DefaultHubEndpoint,
-		HubTokenSource:  controllerPAT(st),
-		AgentRole:       agentRole,
-		SettingsWarnLog: StateLogAppender(st),
-	})
-}
-
-// StateLogAppender returns a sink that appends one line per call to the
-// state directory's broker.log (O_APPEND keeps a record whole beside the
-// broker's own writes). It keeps scion lines lever hides from the console in
-// the log. A failure to open the file drops the line: it is only a record.
-func StateLogAppender(st state.State) func(line string) {
-	return func(line string) {
-		f, err := os.OpenFile(st.Log(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		logging.New(f, "lever").Info("scion output hidden from the console",
-			"reason", "known-benign settings warning (lever#169)", "line", line)
-	}
-}
-
-// controllerPAT reads the PAT at call time, so a PAT minted mid-apply is
-// picked up; a read failure reads as "no token".
-func controllerPAT(st state.State) func() string {
-	return func() string { t, _ := st.LoadControllerPAT(); return t }
-}
 
 // Serve runs the host-side broker for app until ctx is cancelled. version is
 // reported by /epoch alongside ConfigHash(app) so apply can detect a stale
@@ -336,8 +298,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// protected directory; shared_folders count too, or a worker workspace
 		// over one would write it whatever its writers list says.
 		ReadOnlyDirs: app.ProtectedDirs(),
-		// scion reports the record running before the harness runs a line, and
-		// every observed harness death landed within three seconds of that.
+		// podman reports the container running before the harness runs a
+		// line, and every observed harness death landed within three seconds
+		// of that.
 		// Same value as apply's manager gate.
 		LiveSettle:        workerLiveSettle,
 		MaxRunningWorkers: app.Broker.MaxRunningWorkers,
@@ -364,11 +327,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	if err != nil {
 		return broker.DispatchConfig{}, err
 	}
-	// The migration's scion client: it reads the hub's records and takes
-	// each agent off it. Nothing else in the broker talks to the hub.
-	// Authenticates against the dev-auth-off hub with the controller PAT
-	// apply mints.
-	sc := HostScionClient(patRetryRunner{r: jr, load: controllerPAT(st)}, st, app.Scion.AgentRole)
 	instanceID, err := st.EnsureInstanceID()
 	if err != nil {
 		return broker.DispatchConfig{}, err
@@ -399,9 +357,8 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		slog.Warn("leftover agent env files not swept", "err", err)
 	}
 	cancel()
-	// The migration gate, per agent: no verb on an agent until its home has
-	// moved off scion (d.Migration records who waits).
-	d.MigrationPending = pr.MigrationPending
+	// The records file's gate, per agent: no verb on an agent the upgrade
+	// from 1.x (lever-upgrade-1x import) has still to move.
 	d.AgentMigrated = pr.AgentMigrated
 	// A destroy backs up the agent's conversation first.
 	d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
@@ -418,12 +375,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	// manager's included.
 	d.Activity = podmanActivity{rt: pr}
 	d.EventDir = st.RuntimeDir()
-	// apply's migrate-agents step moves every worker and spawned agent off
-	// scion, once, and then opens the gate.
-	// The hub's records are listed by the recorded project id, never through
-	// the tree (scion list -g), which the manager writes.
-	hubAgents := RecordedHubAgents(st, &hubapi.Client{T: HubJailTransport(jr, st)})
-	d.Migration = migrationConfig(app, st, jr, sc, hubAgents, pr, jailMount, version)
 	// The remote proxy's pane capture, for the manager as for any agent: a
 	// container by the id its labels resolve, never by name.
 	d.CapturePane = func(ctx context.Context, agent string, rows int) (string, error) {
@@ -448,23 +399,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
-	}
-	d.ScionConfigMounts = func(ctx context.Context, worker string) ([]string, error) {
-		hits, err := jail.ContainerMountsInside(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker), jailMount, layout.ProjectMarker)
-		if errors.Is(err, jail.ErrContainerNotRunning) || errors.Is(err, jail.ErrNoContainer) {
-			return nil, fmt.Errorf("%w: %w", broker.ErrContainerDown, err)
-		}
-		return hits, err
-	}
-	d.ScionConfigCheck = func(ctx context.Context) error {
-		if err := ScionConfigLatched(st); err != nil {
-			return err
-		}
-		return ScionConfigSound(ctx, app, st, jr, sc.ConfigGetProject, jailMount)
-	}
-	d.LatchScionConfig = latchScionConfig(st, StateInsideTree(app, st))
-	d.LiveContainers = func(ctx context.Context) (map[string]string, error) {
-		return liveAgentContainers(ctx, jr, filepath.Base(jailMount))
 	}
 	// With shared folders or templates configured, no worker or spawned
 	// agent starts or resumes while the running manager lacks the mounts

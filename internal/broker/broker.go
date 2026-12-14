@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker/registry"
@@ -118,8 +117,8 @@ type IdentityConfig struct {
 	// ManagerIdentity is the cert CN permitted to call the worker/msg
 	// routes.
 	ManagerIdentity string
-	// ManagerSlug is the manager's scion agent slug (the app name), distinct
-	// from the cert CN: scion knows the manager only by its slug. Empty
+	// ManagerSlug is the manager's agent name (the app name), distinct from
+	// the cert CN: its record and container go by the name. Empty
 	// defaults to ManagerIdentity.
 	ManagerSlug string
 	// ManagerClaude is carried in every envelope the broker stages for the
@@ -210,8 +209,8 @@ type DispatchConfig struct {
 	Workers     []WorkerSpec
 	BrokerCAPEM string
 	BrokerURL   string
-	// InstanceProject is the single scion project (-g) of the manager and
-	// all workers.
+	// InstanceProject is the instance's project (the tree's jail mount),
+	// shared by the manager and all workers.
 	InstanceProject string
 	// Rooms is the host config the rooms table is built from
 	// (brokerctl.RoomsConfig). Two agents may message each other only if
@@ -220,7 +219,7 @@ type DispatchConfig struct {
 	Rooms rooms.Config
 	// BeginSession is called just before a worker is created fresh or
 	// resumed in a new session (`lever worker new-session`); its commit
-	// records that start once scion took it. A plain resume records
+	// records that start once the runtime took it. A plain resume records
 	// nothing: the remote proxy lets a contact post to an agent only while
 	// its last fresh start saw the skill on disk. nil ⇒ nothing is recorded.
 	BeginSession func(agent string) (commit func() error)
@@ -277,7 +276,7 @@ type DispatchConfig struct {
 	// the same way, in the manager's own start directory. nil ⇒ every
 	// dispatch and every heal fails closed.
 	Tickets TicketStager
-	// Purge deletes a worker's scion record and staged ticket (recycle
+	// Purge deletes a worker's record and staged ticket (recycle
 	// only). nil ⇒ every recycle fails closed.
 	Purge WorkerPurger
 	// ContainerRunning reads podman's own state for the worker's container,
@@ -285,41 +284,10 @@ type DispatchConfig struct {
 	// text). A recycle refuses a running one. nil ⇒ only the hub record is
 	// read.
 	ContainerRunning func(ctx context.Context, worker string) (bool, error)
-	// ScionConfigMounts names the mount points in the worker's running
-	// container that show the tree's .scion or anything in it, read from the
-	// guest's kernel (jail.ContainerMountsInside). Every start, resume and
-	// re-enrol bounce checks it once the worker runs, and stops a worker it
-	// names or cannot be read for. An error wrapping ErrContainerDown says
-	// the container has no process. nil ⇒ not checked (tests).
-	ScionConfigMounts func(ctx context.Context, worker string) ([]string, error)
-	// ScionConfigCheck runs before every worker start, resume and re-enrol
-	// bounce. It errs wrapping ErrScionConfigLatched while a worker that
-	// mounted the tree's .scion is on record (LatchScionConfig), wrapping
-	// ErrScionConfigUnsafe when the tree's scion project tier holds anything
-	// or its project-id does not name the project lever recorded, and with
-	// anything else when it could not tell; every error refuses. nil ⇒ not
-	// checked (tests).
-	ScionConfigCheck func(ctx context.Context) error
-	// LiveContainers maps the agent name of every live container in the
-	// jail to its identity (jail.LiveContainerStarts: podman's ID, start
-	// time and pid, which no agent can set). The queue loop checks the
-	// mounts of each worker container it has not seen, however it came up
-	// (a start lever made in another process, or one it did not make).
-	// nil ⇒ no such check.
-	LiveContainers func(ctx context.Context) (map[string]string, error)
-	// LatchScionConfig records a worker stopped for mounting the tree's
-	// .scion, outside the tree, so ScionConfigCheck refuses every worker
-	// start until the operator's next apply clears it. A record that cannot
-	// be written latches this broker in memory instead. nil ⇒ in memory only.
-	LatchScionConfig func(worker string, mounts []string) error
-	// MigrationPending reports whether the one-time move of the workers and
-	// spawned agents off scion is still to finish (podmanrt's records file
-	// gate). PathOperatorMigrateAgents runs only while it is.
-	MigrationPending func() (bool, error)
 	// AgentMigrated reports whether an agent's lifecycle verbs may run: the
-	// migration is not still to move it. agent "" is a new agent. An agent
-	// that may not, or a gate that cannot be read, answers 503
-	// (migrationReady). nil ⇒ no gate (tests).
+	// upgrade from 1.x (lever-upgrade-1x import) is not still moving it.
+	// agent "" is a new agent. An agent that may not, or a gate that cannot
+	// be read, answers 503 (migrationReady). nil ⇒ no gate (tests).
 	AgentMigrated func(agent string) (bool, error)
 	// CapturePane prints the last rows of agent's tmux pane, in its
 	// container (jail.AgentProbe.CapturePane): the live stream
@@ -328,10 +296,6 @@ type DispatchConfig struct {
 	// Terminal runs the web terminal's execs (terminal.go). nil: no
 	// terminal on this backend; PathOperatorAgentsTerminal answers 501.
 	Terminal *TerminalExec
-	// Migration moves the workers and spawned agents off scion at apply
-	// (migrate.go, PathOperatorMigrateAgents). nil, or a field unset: the
-	// route answers 502 and changes nothing.
-	Migration *MigrationConfig
 	// Templates are the shapes of spawned agents (config templates:).
 	Templates []TemplateSpec
 	// ArchiveDir is the host directory (0700, outside the tree) where
@@ -357,8 +321,7 @@ type DispatchConfig struct {
 	// the backups of agents destroyed before that. Empty: none are read.
 	ConversationDir string
 	// Activity stores the activity podman agents report on /agent/status
-	// (status.go). nil: the route answers 204 and stores nothing, and every
-	// agent's events are scion's.
+	// (status.go). nil: the route answers 204 and stores nothing.
 	Activity ActivitySink
 	// EventDir is the directory of the broker event log (eventlog.go),
 	// <state>/runtime. Empty: no log.
@@ -446,7 +409,7 @@ type Broker struct {
 	liveSettle   time.Duration
 
 	instanceProject string
-	managerSlug     string // the manager's scion agent slug (app name), ≠ the cert CN
+	managerSlug     string // the manager's agent name (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
 	managerModel    string // manager.model, for the page's info ("" when none is set)
 	// rooms decides who may message whom (roomsreg.go); nil refuses every
@@ -478,31 +441,16 @@ type Broker struct {
 	directives *DirectiveStore
 
 	// reenrolNow is a test seam. reenrolMu guards the reenrol maps only.
-	autoReenrol       string
-	ticketStager      TicketStager
-	purger            WorkerPurger
-	containerRunning  func(ctx context.Context, worker string) (bool, error)
-	scionConfigMounts func(ctx context.Context, worker string) ([]string, error)
-	scionConfigCheck  func(ctx context.Context) error
-	liveContainers    func(ctx context.Context) (map[string]string, error)
-	// mountsSeen maps a worker to the live container whose mounts the queue
-	// loop last found clean (watchWorkerMounts); only that loop uses it.
-	mountsSeen map[string]string
-	// mountWatchFailing: the last listing failed, and was audited.
-	mountWatchFailing bool
-	latchScionConfig  func(worker string, mounts []string) error
-	// scionConfigLatched is the latch when LatchScionConfig could not
-	// record it: it holds until this broker exits.
-	scionConfigLatched atomic.Bool
-	migrationPending   func() (bool, error)
-	agentMigrated      func(agent string) (bool, error)
-	capturePane        func(ctx context.Context, agent string, rows int) (string, error)
-	panes              paneWatch // the live output stream (panewatch.go)
-	migration          *MigrationConfig
-	migrateMu          sync.Mutex  // one migration at a time
-	recycleRate        *rateWindow // recycles per worker
-	reenrolEvents      chan string
-	reenrolNow         func() time.Time
+	autoReenrol      string
+	ticketStager     TicketStager
+	purger           WorkerPurger
+	containerRunning func(ctx context.Context, worker string) (bool, error)
+	agentMigrated    func(agent string) (bool, error)
+	capturePane      func(ctx context.Context, agent string, rows int) (string, error)
+	panes            paneWatch   // the live output stream (panewatch.go)
+	recycleRate      *rateWindow // recycles per worker
+	reenrolEvents    chan string
+	reenrolNow       func() time.Time
 	// reenrolLockWait bounds how long a heal waits for the worker lock
 	// before it skips (reenrolLockWaitDefault when zero).
 	reenrolLockWait time.Duration
@@ -745,15 +693,8 @@ func New(c Config) *Broker {
 		ticketStager:      d.Tickets,
 		purger:            d.Purge,
 		containerRunning:  d.ContainerRunning,
-		scionConfigMounts: d.ScionConfigMounts,
-		scionConfigCheck:  d.ScionConfigCheck,
-		liveContainers:    d.LiveContainers,
-		mountsSeen:        map[string]string{},
-		latchScionConfig:  d.LatchScionConfig,
-		migrationPending:  d.MigrationPending,
 		agentMigrated:     d.AgentMigrated,
 		capturePane:       d.CapturePane,
-		migration:         d.Migration,
 		recycleRate:       newRateWindow(recycleRateLimit),
 		reenrolEvents:     make(chan string, reenrolQueueDepth),
 		reenrolNow:        time.Now,
@@ -882,7 +823,7 @@ func (b *Broker) isRevoked(agent string) bool {
 func (b *Broker) audit(op, caller, decision, detail string, kvs ...any) {
 	// The audit log outlives the incident and a runtime error's detail can
 	// echo a container env: redact here as the backstop for any detail that
-	// did not pass through the masking scion client.
+	// did not pass through the runtime's own masking.
 	detail = logging.Redact(detail)
 	args := append([]any{"op", op, "caller", caller, "decision", decision, "detail", detail}, kvs...)
 	b.log.Info("broker.decision", args...)

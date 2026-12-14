@@ -101,8 +101,8 @@ func newHexID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// checkGate refuses agent's lifecycle verbs while the scion migration has
-// still to move it, so no start makes an empty home beside one still to be
+// checkGate refuses agent's lifecycle verbs while lever-upgrade-1x import
+// has still to move it, so no start makes an empty home beside one still to be
 // moved.
 func (r *Runtime) checkGate(agent string) error {
 	f, err := r.c.Store.Load()
@@ -112,8 +112,8 @@ func (r *Runtime) checkGate(agent string) error {
 	return f.gate(agent)
 }
 
-// memoryRE is the memory notation the broker passes (config's, in scion's
-// spelling or config's own): mebibytes or gibibytes.
+// memoryRE is the memory notation the broker passes (config.Resources.Limits,
+// or config's own spelling): mebibytes or gibibytes.
 var memoryRE = regexp.MustCompile(`^([0-9]{1,9})(Mi|Gi|MiB|GiB)$`)
 
 func memoryBytes(s string) (int64, error) {
@@ -146,8 +146,7 @@ func fixedEnv(llmAuth, skip string) map[string]string {
 }
 
 // newRecord maps a start's options to a new record. Harness, MessageMode
-// and Project are not the podman runtime's (one harness, no hub, one
-// project); Workspace is the manager's alone and refused. Every value is
+// and Project are not the podman runtime's (one harness, one project); Workspace is the manager's alone and refused. Every value is
 // checked as runArgv checks it, so a record that is saved can start.
 func (r *Runtime) newRecord(o agentrt.StartOpts, kind string) (Record, error) {
 	fail := func(format string, a ...any) (Record, error) {
@@ -486,7 +485,7 @@ var ErrTreeMountMoved = errors.New("podmanrt: a tree mount of the manager resolv
 
 // checkManagerPaths is the guest-side half of the manager's mount checks,
 // before podman binds anything: its workspace must resolve to the tree's
-// mount point itself, each tree mount (with the read-only .scion) to exactly
+// mount point itself, each tree mount to exactly
 // <tree>/<rel>, so each is a real directory reached through no link, and under
 // nested virtualization /dev/kvm must be a character device reached
 // through no link. A worker's record has none of these (Record.check).
@@ -500,9 +499,6 @@ func (r *Runtime) checkManagerPaths(ctx context.Context, rec Record, ws string) 
 	for _, t := range managerTreeMounts(rec) {
 		got, err := jail.ResolveInTree(ctx, r.c.Runner, r.c.Tree, t.Rel)
 		if err != nil {
-			if t.Rel == scionProjectDir {
-				return fmt.Errorf("podmanrt: the tree's %s, which the manager mounts read-only, must be a real directory (lever apply makes it): %w", scionProjectDir, err)
-			}
 			return fmt.Errorf("podmanrt: tree mount %q of %q: %w", t.Rel, rec.Name, err)
 		}
 		if got != path.Join(r.c.Tree, t.Rel) {
@@ -648,13 +644,13 @@ func (r *Runtime) Record(agent string) (Record, bool, error) {
 	return r.c.Store.Get(agent)
 }
 
-// Adopt writes a record the scion migration built, with its instructions.
+// Adopt writes a record lever-upgrade-1x import built, with its instructions.
 // It refuses an existing record and a record that would start running: an
 // adopted agent is suspended or stopped until someone resumes it. It is not
-// held by the migration gate; it is the migration's own write. The agent
-// stays on the gate's unmoved list: only ReleaseMigrated, after its hub
-// record's delete is confirmed, takes it off, so an agent whose hub record
-// (and with it its hub credentials) is still there never starts.
+// held by the gate; it is the import's own write. The agent stays on the
+// gate's unmoved list: only ReleaseMigrated, once the 1.x install's record
+// of it is gone, takes it off, so an agent whose 1.x record (and with it its
+// credentials) is still there never starts.
 func (r *Runtime) Adopt(rec Record, instructions string) error {
 	if rec.Kind == KindManager {
 		return fmt.Errorf("podmanrt: adopt %q: the manager is adopted with AdoptManager", rec.Name)
@@ -724,7 +720,7 @@ func (r *Runtime) prepareAdopt(rec Record) (Record, error) {
 	return rec, nil
 }
 
-// AdoptRecord is the record the scion migration adopts an agent with: the
+// AdoptRecord is the record lever-upgrade-1x import adopts an agent with: the
 // one a create from o would make (kind KindWorker or KindSpawned, every
 // value checked as a start checks it), but desired (DesiredSuspended or
 // DesiredStopped) with next (NextContinue or NextFresh) and no start. It

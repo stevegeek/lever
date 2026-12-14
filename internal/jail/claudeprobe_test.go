@@ -19,7 +19,7 @@ func managedFile(window, note string) string {
 	if window != "" {
 		s += `,"` + wire.AutoCompactWindowEnv + `":"` + window + `"`
 	}
-	s += `},"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"sciontool hook"}]}`
+	s += `},"hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"other-hook"}]}`
 	if note != "" {
 		s += `,{"matcher":"compact","hooks":[{"type":"command","command":"` + wire.AfterCompactHookPrefix + base64.StdEncoding.EncodeToString([]byte(note)) + `"}]}`
 	}
@@ -40,7 +40,7 @@ func TestAgentProbeClaudeSettings(t *testing.T) {
 	if got.Matches(&wire.Claude{AutoCompactWindow: 400000, AfterCompactNote: "other"}) || got.Matches(nil) {
 		t.Fatal("a different note or no config must not match")
 	}
-	if !strings.Contains(calls[0], "podman exec --user scion lever--assistant sh -c") || !strings.HasSuffix(calls[0], "sh "+wire.ManagedSettingsPath) {
+	if !strings.Contains(calls[0], "podman exec --user lever lever--assistant sh -c") || !strings.HasSuffix(calls[0], "sh "+wire.ManagedSettingsPath) {
 		t.Fatalf("argv %q", calls[0])
 	}
 }

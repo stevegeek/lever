@@ -158,7 +158,7 @@ func (b *Broker) switchSession(w http.ResponseWriter, ctx context.Context, spec 
 	}
 	if phase == "" {
 		b.audit("worker", actor, "deny", verb+": no record")
-		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"`", http.StatusNotFound)
+		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"`", http.StatusNotFound)
 		return
 	}
 	store := b.sessions.Store

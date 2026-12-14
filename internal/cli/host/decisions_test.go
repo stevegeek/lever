@@ -9,7 +9,7 @@ import (
 )
 
 // convEntry is how conversation new and restore begin over an observation:
-// the scion calls they made (all of them, to the end) or the refusal.
+// the runtime calls they made (all of them, to the end) or the refusal.
 type convEntry struct {
 	calls   string
 	refusal string

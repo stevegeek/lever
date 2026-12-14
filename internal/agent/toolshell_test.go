@@ -74,7 +74,7 @@ func TestWriteManagedSettingsShellPrefix(t *testing.T) {
 	}
 }
 
-// The wrapper itself (cmd/lever-agent/scionhook/toolshell): it runs $1 with
+// The wrapper itself (cmd/lever-agent/toolshell/toolshell): it runs $1 with
 // a hard process limit of pids.max minus 256 and oom_score_adj 500, and
 // leaves the limit alone when pids.max is "max", unreadable or too small.
 // Only a few processes run here: the limit is read back, never reached.
@@ -86,7 +86,7 @@ func TestToolShellSetsLimitsAndRunsTheCommand(t *testing.T) {
 	if err != nil || bash == "" {
 		t.Skip("needs bash")
 	}
-	script, err := filepath.Abs("../../cmd/lever-agent/scionhook/toolshell")
+	script, err := filepath.Abs("../../cmd/lever-agent/toolshell/toolshell")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestToolShellRunsClaudesShell(t *testing.T) {
 	if err != nil {
 		t.Skip("needs bash")
 	}
-	script, err := filepath.Abs("../../cmd/lever-agent/scionhook/toolshell")
+	script, err := filepath.Abs("../../cmd/lever-agent/toolshell/toolshell")
 	if err != nil {
 		t.Fatal(err)
 	}

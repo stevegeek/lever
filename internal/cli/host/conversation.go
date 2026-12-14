@@ -61,7 +61,7 @@ func newConvOps(w *applyWiring, app *config.App, st state.State) convOps {
 // managerGuest is the manager's home in the guest, as podmanrt computes it
 // from the name.
 func managerGuest(b backend.Backend, pr *podmanrt.Runtime, app *config.App) convbackup.Guest {
-	return convbackup.Guest{R: b.JailRunner(), Workspace: b.MountDest(), Agent: app.Name, Home: pr.HomeDir(app.Name)}
+	return convbackup.Guest{R: b.JailRunner(), Agent: app.Name, Home: pr.HomeDir(app.Name)}
 }
 
 // ensure runs the manager's lifecycle for a conversation command.

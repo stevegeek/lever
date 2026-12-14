@@ -15,14 +15,13 @@ import (
 )
 
 // TestDeliverScriptRealTmux runs deliverScript against a real tmux server,
-// like scion's real-tmux test: 200 messages with an interrupt every tenth,
+// with 200 messages with an interrupt every tenth,
 // then one 100 KiB message, into a pane whose program records every byte
 // it receives. It checks the bytes exactly and that no buffer is left.
 //
 // The server is private: TMUX_TMPDIR is a fresh directory and TMUX is not
-// in the environment, so no command reaches another tmux server (inside a
-// Scion container the session "scion", window "agent" is the parent
-// agent's own). Gated behind the integration tag and LEVER_DELIVER_REAL_TMUX=1;
+// in the environment, so no command reaches another tmux server (inside an
+// agent container the session "lever", window "agent" is the agent's own). Gated behind the integration tag and LEVER_DELIVER_REAL_TMUX=1;
 // never run it inside an agent container:
 //
 //	LEVER_DELIVER_REAL_TMUX=1 go test -tags integration ./internal/jail/ -run TestDeliverScriptRealTmux -v
@@ -30,7 +29,7 @@ func TestDeliverScriptRealTmux(t *testing.T) {
 	if os.Getenv("LEVER_DELIVER_REAL_TMUX") != "1" {
 		t.Skip("set LEVER_DELIVER_REAL_TMUX=1 to run against a private real tmux server")
 	}
-	if os.Getenv("SCION_AGENT_NAME") != "" || os.Getenv("TMUX") != "" {
+	if os.Getenv("LEVER_START") != "" || os.Getenv("TMUX") != "" {
 		t.Skip("inside an agent container or a tmux session: refused")
 	}
 	tmuxBin, err := exec.LookPath("tmux")
@@ -57,7 +56,7 @@ func TestDeliverScriptRealTmux(t *testing.T) {
 	// The pane writes ready once raw mode is set; the test polls for it.
 	ready := filepath.Join(sock, "ready")
 	pane := fmt.Sprintf(`stty raw -echo; printf '\033[?2004h'; : > %s; exec cat > %s`, ready, out)
-	if b, err := tmux("new-session", "-d", "-s", "scion", "-n", "agent", "-x", "200", "-y", "50", pane); err != nil {
+	if b, err := tmux("new-session", "-d", "-s", "lever", "-n", "agent", "-x", "200", "-y", "50", pane); err != nil {
 		t.Fatalf("new-session: %v: %s", err, b)
 	}
 	t.Cleanup(func() { tmux("kill-server") })

@@ -132,21 +132,21 @@ func TestPlainLinesHeartbeatAndSummary(t *testing.T) {
 func TestFailureShowsTheSanitizedTail(t *testing.T) {
 	rep, out, c, _ := newRep(t, ModePlain, "")
 	rep.Group("apply", 1)
-	s := rep.Start("scion-server")
+	s := rep.Start("start-manager")
 	var lines []string
 	for i := 0; i < 20; i++ {
 		lines = append(lines, "line "+string(rune('a'+i)))
 	}
 	lines = append(lines, "evil \x1b]0;title\x07 end", "")
-	s.TailFrom(func() (string, []string) { return "/home/u/.scion/server.log", lines })
+	s.TailFrom(func() (string, []string) { return "/home/u/.lever/broker.log", lines })
 	c.add(41 * time.Second)
 	s.Done(errors.New("hub did not answer"))
 	sum := rep.Finish(errors.New("hub did not answer"))
 	got := out.String()
-	if !strings.Contains(got, "[1/1] scion-server FAILED (41.0s)") {
+	if !strings.Contains(got, "[1/1] start-manager FAILED (41.0s)") {
 		t.Fatalf("no FAIL line:\n%s", got)
 	}
-	if !strings.Contains(got, "last lines of /home/u/.scion/server.log:") || strings.Contains(got, "line e\n") {
+	if !strings.Contains(got, "last lines of /home/u/.lever/broker.log:") || strings.Contains(got, "line e\n") {
 		t.Fatalf("tail not bounded to 15:\n%s", got)
 	}
 	if strings.Contains(got, "\x1b") {
@@ -342,7 +342,7 @@ func TestTailIsRedactedAndSkippedOnCancel(t *testing.T) {
 	})
 	s.Done(errors.New("Authorization: Bearer abcdefghijklmnopqrstuv"))
 	called := false
-	c := rep.Start("scion-server")
+	c := rep.Start("start-manager")
 	c.TailFrom(func() (string, []string) { called = true; return "x", []string{"y"} })
 	c.Done(context.Canceled)
 	rep.Finish(context.Canceled)
@@ -403,7 +403,7 @@ func TestBackgroundStepRunsBesideTheForeground(t *testing.T) {
 	}
 	c.add(time.Second)
 	fg.Done(nil)
-	next := rep.Start("scion-server")
+	next := rep.Start("start-manager")
 	c.add(15 * time.Second)
 	m.tick()
 	bg.Done(nil)
@@ -414,9 +414,9 @@ func TestBackgroundStepRunsBesideTheForeground(t *testing.T) {
 		"[1/3] load-image img ... (alongside the next steps)",
 		"[2/3] init-machine ok (1.0s)\n",
 		"[1/3] load-image img still running (16s): loading the image into the jail",
-		"[3/3] scion-server still running (15s)\n",
+		"[3/3] start-manager still running (15s)\n",
 		"[1/3] load-image img ok (16.0s): loaded",
-		"[3/3] scion-server ok (15.0s)",
+		"[3/3] start-manager ok (15.0s)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in:\n%s", want, got)
@@ -440,7 +440,7 @@ func TestBackgroundFailureAndFinish(t *testing.T) {
 	rep, out, _, _ := newRep(t, ModePlain, "")
 	bg := rep.Background("broker-up")
 	bg.TailFrom(func() (string, []string) { return "broker.out.log", []string{"bind: address in use"} })
-	fg := rep.Start("scion-server")
+	fg := rep.Start("start-manager")
 	bg.Done(errors.New("broker did not answer"))
 	sub := rep.For(bg).Start("tools")
 	if rep.Current() != fg {
@@ -452,7 +452,7 @@ func TestBackgroundFailureAndFinish(t *testing.T) {
 	if !strings.Contains(got, "broker-up FAILED") || !strings.Contains(got, "| bind: address in use") {
 		t.Fatalf("no background failure:\n%s", got)
 	}
-	if !strings.Contains(got, "scion-server ok") {
+	if !strings.Contains(got, "start-manager ok") {
 		t.Fatalf("foreground not ended on its own:\n%s", got)
 	}
 	if !strings.Contains(got, "tools FAILED") || sub.state != "fail" {
@@ -466,11 +466,11 @@ func TestBackgroundFailureAndFinish(t *testing.T) {
 func TestTTYLiveLineNamesTheOtherRunningSteps(t *testing.T) {
 	rep, out, c, m := newRep(t, ModeTTY, "")
 	bg := rep.Background("load-image img")
-	fg := rep.Start("scion-server")
-	fg.Detail("hub not answering yet")
+	fg := rep.Start("start-manager")
+	fg.Detail("broker not answering yet")
 	c.add(2 * time.Second)
 	m.tick()
-	if got := out.String(); !strings.Contains(got, "  ..    scion-server (+ load-image img): hub not answering yet  2.0s") {
+	if got := out.String(); !strings.Contains(got, "  ..    start-manager (+ load-image img): broker not answering yet  2.0s") {
 		t.Fatalf("live line: %q", got)
 	}
 	fg.Done(nil)

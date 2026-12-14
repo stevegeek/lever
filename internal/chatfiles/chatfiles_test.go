@@ -17,7 +17,7 @@ import (
 
 var t0 = time.Date(2026, 10, 7, 10, 15, 0, 0, time.UTC)
 
-func TestContainerWorkspaceIsScions(t *testing.T) {
+func TestContainerWorkspaceIsTheRuntimes(t *testing.T) {
 	if ContainerWorkspace != agentrt.ContainerWorkspace {
 		t.Fatalf("%q != %q", ContainerWorkspace, agentrt.ContainerWorkspace)
 	}

@@ -43,7 +43,7 @@ func TestCountsAsRunning(t *testing.T) {
 		{"suspended", "", false},
 		{"stopped", "Exited (0) 1 minute ago", false},
 		{"error", "Exited (1) 1 minute ago", false},
-		{"halted", "", true}, // scion's; podman never reports it: counts (fail closed)
+		{"halted", "", true}, // podman never reports it: counts (fail closed)
 		{"", "", false},
 		{"suspended", "Up 3 hours", true}, // a live container holds a slot whatever the phase says
 	} {

@@ -2,11 +2,11 @@
 // sends to an agent: a worker's relay, a manager message, an operator note
 // (`lever msg send`), a directive notice and a web chat post.
 //
-// All of them reach the agent with the same envelope sender (lever sends
-// with the controller PAT), and anyone whose words reach an agent can type
-// what lever types, so neither envelope nor text says who wrote it. This
+// All of them reach the agent the same way (lever pastes them into its pane),
+// and anyone whose words reach an agent can type what lever types, so the
+// text does not say who wrote it. This
 // record can. The broker is the only writer: a "send" line before it hands
-// the body to scion, a "done" line after. An agent asks the broker about a
+// the body to the runtime, a "done" line after. An agent asks the broker about a
 // message it received (`message_verify`); the broker answers from this
 // record only, bound to the caller's own identity, and the agent acts only on
 // the text the broker returns.
@@ -146,14 +146,14 @@ type Sent struct {
 	Slug      string
 	// Kind is who sent it (the Kind* constants).
 	Kind string
-	// Body is the exact text lever passed to scion.
+	// Body is the exact text lever passed to the runtime.
 	Body string
-	// Before is the host clock just before the scion call; After just after
+	// Before is the host clock just before the delivery; After just after
 	// it (zero while the send is in flight, or when the broker stopped
 	// before it could record the end).
 	Before, After time.Time
-	// OK is whether scion reported success. A failed send may still have
-	// been delivered (a hub dispatch retry that timed out), so it stays
+	// OK is whether the runtime reported success. A failed send may still
+	// have been delivered (a paste whose result was lost), so it stays
 	// verifiable; OK is information only.
 	OK bool
 	// Post is the room post this send delivers; nil for a send that is no
@@ -197,7 +197,7 @@ func shortText(s string) bool {
 
 func (s Sent) Done() bool { return !s.After.IsZero() }
 
-// line is one JSON line in a record file: "send" before the scion call,
+// line is one JSON line in a record file: "send" before the delivery,
 // "done" after it, both under the send's id.
 type line struct {
 	V         int        `json:"v"`

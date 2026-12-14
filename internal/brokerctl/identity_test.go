@@ -70,8 +70,8 @@ func TestConfigHash(t *testing.T) {
 // A config that sets none of the claude keys keeps a golden hash, so
 // upgrading lever does not restart the broker for them. The rooms release
 // changed it on purpose: the rooms table's config is always hashed, and
-// broker.messaging lost its removed key. Stage 3 changed it again: scion
-// lost its removed telemetry key.
+// broker.messaging lost its removed key. Stage 3 and 2.0 changed it again
+// (a removed key, then the engine block).
 func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 	app := &config.App{
 		Name: "hello", Backend: "orbstack", Tree: "/tmp/tree",
@@ -82,9 +82,9 @@ func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 		},
 		Workers: []config.Worker{{Name: "scratch", Dir: "workers/scratch", Model: "m", InstructionsFile: "w.md"}},
 	}
-	const golden = "5986db46bb5b605cabab8320ec12dc802b60fd0d1ffe33730c576437682d1565"
+	const golden = "6e9a73a83303294dfeb387f380cb17723fbd59849a2879315313838b955c1988"
 	if got := ConfigHash(app); got != golden {
-		t.Fatalf("ConfigHash = %s, want the stage 3 hash %s (an unset new field must not change it)", got, golden)
+		t.Fatalf("ConfigHash = %s, want the 2.0 hash %s (an unset new field must not change it)", got, golden)
 	}
 }
 
@@ -146,10 +146,9 @@ func TestConfigHashUnchangedWhileAgentMessagesOff(t *testing.T) {
 	old := state.HashJSON(struct {
 		Broker       config.Broker
 		Workers      []config.Worker
-		Scion        config.ScionConfig
 		VerifiedChat bool
 		Rooms        rooms.Config
-	}{app.Broker, app.Workers, app.Scion, ChatConfigured(app), RoomsConfig(app)})
+	}{app.Broker, app.Workers, ChatConfigured(app), RoomsConfig(app)})
 	if ConfigHash(app) != old {
 		t.Fatal("off must keep the pre-change hash")
 	}
@@ -242,7 +241,6 @@ func TestFilesSwitchesInTheStamps(t *testing.T) {
 	oldBroker := state.HashJSON(struct {
 		Broker        config.Broker
 		Workers       []config.Worker
-		Scion         config.ScionConfig
 		VerifiedChat  bool
 		Rooms         rooms.Config
 		AgentMessages *agentMessagesStamp `json:",omitempty"`
@@ -252,7 +250,7 @@ func TestFilesSwitchesInTheStamps(t *testing.T) {
 			Contacts   []string
 			Operators  []string
 		} `json:",omitempty"`
-	}{app.Broker, app.Workers, app.Scion, ChatConfigured(app), RoomsConfig(app), nil, &struct {
+	}{app.Broker, app.Workers, ChatConfigured(app), RoomsConfig(app), nil, &struct {
 		MaxBytes   int64
 		Extensions []string
 		Contacts   []string
@@ -384,10 +382,9 @@ func TestConfigHashCoversSharedFoldersAndReadOnly(t *testing.T) {
 	old := state.HashJSON(struct {
 		Broker       config.Broker
 		Workers      []config.Worker
-		Scion        config.ScionConfig
 		VerifiedChat bool
 		Rooms        rooms.Config
-	}{plain.Broker, plain.Workers, plain.Scion, ChatConfigured(plain), RoomsConfig(plain)})
+	}{plain.Broker, plain.Workers, ChatConfigured(plain), RoomsConfig(plain)})
 	if ConfigHash(plain) != old {
 		t.Fatal("an instance without shared_folders or read_only must keep its hash")
 	}
@@ -404,10 +401,9 @@ func TestConfigHashMessageQueueOnlyWhileSet(t *testing.T) {
 	old := state.HashJSON(struct {
 		Broker       config.Broker
 		Workers      []config.Worker
-		Scion        config.ScionConfig
 		VerifiedChat bool
 		Rooms        rooms.Config
-	}{mk().Broker, nil, config.ScionConfig{}, false, RoomsConfig(mk())})
+	}{mk().Broker, nil, false, RoomsConfig(mk())})
 	if base != old {
 		t.Fatal("an unset queue must keep the hash")
 	}

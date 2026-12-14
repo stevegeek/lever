@@ -11,7 +11,7 @@ import (
 // `lever apply` started from: one digest per login of its tier and per-login
 // settings. A running proxy admits a login only while the digest it started
 // with is still here, so removing or narrowing a login takes effect as soon
-// as apply writes this file, before any hub call and before the proxy
+// as apply writes this file, before any other step and before the proxy
 // restarts.
 type RemoteGrants struct {
 	Version int  `json:"version"`

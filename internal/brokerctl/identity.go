@@ -13,10 +13,7 @@ import (
 // ConfigHash digests the broker-relevant configuration. apply restarts a
 // running broker whose reported hash differs, so it must cover exactly the
 // config a broker bakes in at start and nothing else (a manager-image change
-// must not bounce the broker). `scion.source` and `scion.binary` are paths:
-// replacing the artifact behind one leaves the hash unchanged, which is why
-// scion.Client.roleFlagSupported does not memoise its probe (a stale "no
-// --role" would hand every agent scion's full default role).
+// must not bounce the broker).
 func ConfigHash(app *config.App) string {
 	// A marshal failure yields "", a guaranteed mismatch (restart).
 	//
@@ -40,7 +37,6 @@ func ConfigHash(app *config.App) string {
 		Broker          config.Broker
 		Workers         []config.Worker
 		Templates       []config.Template `json:",omitempty"`
-		Scion           config.ScionConfig
 		VerifiedChat    bool
 		Rooms           rooms.Config
 		AgentMessages   *agentMessagesStamp   `json:",omitempty"`
@@ -52,7 +48,7 @@ func ConfigHash(app *config.App) string {
 		// MemoryBudget derives from memory and the manager's limit, which
 		// are not hashed otherwise: a change must reach the broker.
 		MemoryBudget int64 `json:",omitempty"`
-	}{app.Broker, app.Workers, app.Templates, app.Scion, ChatConfigured(app), RoomsConfig(app), agentMessagesStampOf(app), filesStampOf(app), app.ManagerClaude(),
+	}{app.Broker, app.Workers, app.Templates, ChatConfigured(app), RoomsConfig(app), agentMessagesStampOf(app), filesStampOf(app), app.ManagerClaude(),
 		app.SharedFolders, app.Manager.ReadOnly, app.Manager.DailyReset, memoryBudget(app)})
 }
 
@@ -110,19 +106,18 @@ func filesStampOf(app *config.App) *filesStamp {
 }
 
 // RemoteConfigHash digests the config a `lever remote serve` process captures
-// at startup (see state.RemoteConfigHash): the config and the hub-identity
-// record it signs in with. It is the only mapping of config.App onto
-// state.RemoteIdentity, so state stays free of config types.
-func RemoteConfigHash(app *config.App, st state.State) string {
-	hub, _, _ := st.LoadHubIdentity()
-	return state.RemoteConfigHash(remoteIdentity(app, hub))
+// at startup (see state.RemoteConfigHash). It is the only mapping of
+// config.App onto state.RemoteIdentity, so state stays free of config types.
+// st is unused.
+func RemoteConfigHash(app *config.App, _ state.State) string {
+	return state.RemoteConfigHash(remoteIdentity(app))
 }
 
 // RemoteGlobalHash digests what RemoteConfigHash covers apart from the logins
-// themselves (the allowed users, their hub users and the per-login file and
-// voice exclusions): the settings every login shares.
+// themselves (the allowed users and the per-login file and voice
+// exclusions): the settings every login shares.
 func RemoteGlobalHash(app *config.App) string {
-	id := remoteIdentity(app, state.HubIdentity{})
+	id := remoteIdentity(app)
 	id.AllowedUsers = nil
 	if id.Files != nil {
 		id.Files.Excluded = nil
@@ -133,14 +128,12 @@ func RemoteGlobalHash(app *config.App) string {
 	return state.RemoteConfigHash(id)
 }
 
-func remoteIdentity(app *config.App, hub state.HubIdentity) state.RemoteIdentity {
+func remoteIdentity(app *config.App) state.RemoteIdentity {
 	id := state.RemoteIdentity{
 		Enabled:      app.Remote.Enabled,
 		Port:         app.Remote.Port,
 		BaseURL:      app.Remote.BaseURL,
 		AllowedUsers: remoteUserKeys(app.Remote.AllowedUsers),
-		HubUsers:     hub.Users,
-		HubKey:       hub.KeyFingerprint,
 		// Effective values, so spelling out the default (or changing the
 		// header's case) does not bounce the proxy.
 		IdentityHeader:     app.EffectiveRemoteIdentityHeader(),

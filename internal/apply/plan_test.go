@@ -41,8 +41,7 @@ func TestPlanBrokerOnlyKeepsOnlyBrokerSteps(t *testing.T) {
 			t.Fatalf("broker-only plan = %v, want exactly %v", got, want)
 		}
 	}
-	// The fresh machine has no scion binary, so init-machine would fail.
-	for _, banned := range []string{"init-machine", "scion-server", "load-image", "register-project", "write-manifest", "start-manager", "config-registry", "credential", "bootstrap-token", "hub-identity", "remote-proxy"} {
+	for _, banned := range []string{"load-image", "write-manifest", "start-manager", "credential", "bootstrap-token", "remote-proxy"} {
 		if contains(got, banned) {
 			t.Fatalf("broker-only plan must omit %q: %v", banned, got)
 		}
@@ -71,7 +70,7 @@ func TestPlanOrder(t *testing.T) {
 	for _, s := range steps {
 		kinds = append(kinds, string(s.Kind))
 	}
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "hub-chat-import", "migrate-agents", "mint-manager-bootstrap", "start-manager"}
+	want := []string{"broker-up", "load-image", "mint-manager-bootstrap", "start-manager"}
 	if len(kinds) != len(want) {
 		t.Fatalf("kinds=%v want=%v", kinds, want)
 	}
@@ -80,15 +79,9 @@ func TestPlanOrder(t *testing.T) {
 			t.Fatalf("step %d = %q want %q (all=%v)", i, kinds[i], want[i], kinds)
 		}
 	}
-	// One registration of the instance tree, whatever the worker count.
-	if steps[6].Target != "/t" {
-		t.Fatalf("register-project target=%q", steps[6].Target)
-	}
 }
 
-// hub-identity needs the live hub and mints the PAT every later hub call
-// uses; remote-proxy signs in only logins hub-identity already invited and
-// bound, so it runs last.
+// remote-proxy runs after the manager is up.
 func TestPlanOrderWithRemote(t *testing.T) {
 	app := &config.App{
 		Name: "demo", Backend: "orbstack", Tree: "/t",
@@ -97,12 +90,12 @@ func TestPlanOrderWithRemote(t *testing.T) {
 	}
 	steps := Plan(app, PlanOpts{})
 	got := planStepNames(steps)
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "hub-chat-import", "migrate-agents", "mint-manager-bootstrap", "start-manager", "remote-proxy"}
+	want := []string{"broker-up", "load-image", "mint-manager-bootstrap", "start-manager", "remote-proxy"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan = %v\nwant   %v", got, want)
 	}
-	if steps[5].Target != "/t" {
-		t.Fatalf("hub-identity target = %q, want the tree", steps[5].Target)
+	if steps[2].Target != "/t" {
+		t.Fatalf("mint-manager-bootstrap target = %q, want the tree", steps[2].Target)
 	}
 }
 
@@ -116,15 +109,6 @@ func TestPlanRemoteOffHasNoProxyAndNoBootstrapToken(t *testing.T) {
 		if contains(kinds, banned) {
 			t.Fatalf("plan must omit %s with remote off: %v", banned, kinds)
 		}
-	}
-	n := 0
-	for _, k := range kinds {
-		if k == "hub-identity" {
-			n++
-		}
-	}
-	if n != 1 {
-		t.Fatalf("hub-identity appears %d times, want 1: %v", n, kinds)
 	}
 }
 
@@ -141,8 +125,8 @@ func TestPlanBrokerOnlyOmitsRemoteProxyEvenWhenEnabled(t *testing.T) {
 }
 
 // The credential and agent-template steps are gone: the token goes to the
-// manager's env file at each podman start, and no agent starts through
-// scion's templates.
+// manager's env file at each podman start, and no agent starts from an
+// engine's templates.
 func TestPlanHasNoCredentialOrTemplateStep(t *testing.T) {
 	app := &config.App{
 		Name: "demo", Backend: "orbstack", Tree: "/t",

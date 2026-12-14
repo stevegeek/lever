@@ -22,12 +22,12 @@ func TestPlanAutostartSteps(t *testing.T) {
 	}
 	steps := Plan(app, PlanOpts{})
 	got := planStepNames(steps)
-	want := []string{"broker-up", "load-image", "init-machine", "config-registry", "scion-server", "hub-identity", "register-project", "hub-chat-import", "migrate-agents", "mint-manager-bootstrap", "start-manager", "remote-proxy", "worker-autostart", "worker-autostart"}
+	want := []string{"broker-up", "load-image", "mint-manager-bootstrap", "start-manager", "remote-proxy", "worker-autostart", "worker-autostart"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan = %v\nwant   %v", got, want)
 	}
-	if steps[12].Target != "a" || steps[13].Target != "c" || stepLabel(steps[12]) != "worker-autostart a" {
-		t.Fatalf("targets %q %q label %q", steps[12].Target, steps[13].Target, stepLabel(steps[12]))
+	if steps[5].Target != "a" || steps[6].Target != "c" || stepLabel(steps[5]) != "worker-autostart a" {
+		t.Fatalf("targets %q %q label %q", steps[5].Target, steps[6].Target, stepLabel(steps[5]))
 	}
 	if contains(planStepNames(Plan(app, PlanOpts{BrokerOnly: true})), "worker-autostart") {
 		t.Fatal("a broker-only plan starts no worker")
@@ -37,13 +37,11 @@ func TestPlanAutostartSteps(t *testing.T) {
 // The step asks for each autostart worker once the manager is up; a failure
 // warns, names the worker and the retry, and the run still succeeds.
 func TestRunAutostartWarnsAndContinues(t *testing.T) {
-	f := scionOKRunner()
 	app := helloApp(t.TempDir())
 	app.Workers = []config.Worker{{Name: "fw1", Dir: "w/fw1", Autostart: true}, {Name: "fw2", Dir: "w/fw2", Autostart: true}, {Name: "idle", Dir: "w/idle"}}
 	var asked []string
 	var logs []string
 	deps := Deps{
-		Scion: hubScion(f, app),
 		AutostartWorker: func(_ context.Context, w string) error {
 			asked = append(asked, w)
 			if w == "fw1" {
@@ -70,11 +68,10 @@ func TestRunAutostartWarnsAndContinues(t *testing.T) {
 
 // Without a way to reach the broker the step warns and the run succeeds.
 func TestRunAutostartUnwired(t *testing.T) {
-	f := scionOKRunner()
 	app := helloApp(t.TempDir())
 	app.Workers = []config.Worker{{Name: "fw1", Dir: "w/fw1", Autostart: true}}
 	var logs []string
-	deps := Deps{Scion: hubScion(f, app), Log: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }}
+	deps := Deps{Log: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }}
 	if err := runApply(app, deps); err != nil {
 		t.Fatalf("Run: %v", err)
 	}

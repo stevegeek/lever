@@ -3,7 +3,6 @@ package apply
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -277,36 +276,10 @@ func (f *fakeManager) LastExit(context.Context, string) (int, bool, error) {
 
 var _ ManagerRuntime = (*fakeManager)(nil)
 
-// noLegacyHub is a hub that lists no agent.
-type noLegacyHub struct{}
-
-func (noLegacyHub) List(context.Context, string) ([]agentrt.Agent, error) { return nil, nil }
-func (noLegacyHub) Suspend(context.Context, string, string) error         { return errors.New("no hub record") }
-func (noLegacyHub) Delete(context.Context, string, string) error          { return errors.New("no hub record") }
-
-// noMigration is a manager move with nothing to move: the hub holds no
-// record of the manager.
-func noMigration() *ManagerMigration {
-	return &ManagerMigration{
-		Legacy:      noLegacyHub{},
-		HubAgents:   func(context.Context) ([]agentrt.Agent, error) { return nil, nil },
-		Backup:      func(context.Context) (string, error) { return "", nil },
-		MoveHome:    func(context.Context) (bool, error) { return false, errors.New("nothing to move") },
-		Adopt:       func(ManagerSpec, string, string) error { return errors.New("nothing to adopt") },
-		Release:     func() error { return nil },
-		Adopted:     func() (bool, error) { return false, nil },
-		Down:        func(context.Context) (bool, error) { return true, nil },
-		ClearTicket: func() error { return nil },
-	}
-}
-
 // managerDeps wires fm, an inert ticket stager and a held lock into d.
 func managerDeps(d Deps, fm *fakeManager) Deps {
 	d.ManagerVerbs = fm
 	d.ManagerRecord = fm.record
-	if d.ManagerMigration == nil {
-		d.ManagerMigration = noMigration()
-	}
 	if d.StageManagerTicket == nil {
 		d.StageManagerTicket = func(context.Context, BootstrapMaterial) error { return nil }
 	}

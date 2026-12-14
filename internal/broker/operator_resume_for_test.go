@@ -108,7 +108,7 @@ func TestOperatorWakeRefuses(t *testing.T) {
 			t.Errorf("%s: %d (want %d) resumed=%d staged=%d", name, rec.Code, tc.code, len(rt.resumed), len(rt.staged))
 		}
 	}
-	// The manager's scion slug is refused as well: only a declared worker wakes.
+	// The manager's agent name is refused as well: only a declared worker wakes.
 	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "appname", Phase: "suspended"}}}}
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, wakeSpec), func(c *Config) {
 		c.Dispatch.Rooms.Operators = []string{"op@x"}

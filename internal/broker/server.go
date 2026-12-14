@@ -159,7 +159,6 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionList, b.handleOperatorWorkerSessionList)
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionExport, b.handleOperatorWorkerSessionExport)
 	mux.HandleFunc("POST "+PathOperatorWorkerPurge, b.handleOperatorWorkerPurge)
-	mux.HandleFunc("POST "+PathOperatorMigrateAgents, b.handleOperatorMigrateAgents)
 	mux.HandleFunc("POST "+PathOperatorAgentSpawn, b.handleOperatorAgentSpawn)
 	mux.HandleFunc("POST "+PathOperatorAgentDestroy, b.handleOperatorAgentDestroy)
 	mux.HandleFunc("GET "+PathOperatorAgentList, b.handleOperatorAgentList)
@@ -185,8 +184,6 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
 	// The web terminal (terminal.go): the ticket step, and the session upgraded.
 	mux.HandleFunc("POST "+PathOperatorAgentsTerminal, b.handleOperatorAgentsTerminal)
-	// apply's hub-chat-import step (chatimport.go).
-	mux.HandleFunc("POST "+PathOperatorChatImport, b.handleOperatorChatImport)
 	// The page's restart and info modal (operator_lifecycle.go,
 	// operator_info.go); the page's other lifecycle verbs come on the worker
 	// routes above, with the login (pageOr).
@@ -247,7 +244,7 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	b.bgMu.Lock()
 	b.bgCtx = ctx
 	b.bgMu.Unlock()
-	if b.queueLoopEnabled() || b.mountWatchEnabled() {
+	if b.queueLoopEnabled() {
 		go b.runQueueLoop(ctx)
 	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)

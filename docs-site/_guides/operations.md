@@ -35,9 +35,7 @@ running manager: run `lever stop && lever up`. The conversation is kept, and no 
 reload validates the edited config *before* it stops the broker, so a config typo fails with the
 old broker still serving. If a later step fails (backend, image load), the broker can be briefly
 down until you re-run `lever up` — the same recoverable window as a `stop`+`up` that fails midway.
-The instance's single scion project registration (`register-project`) is idempotent, so reload's
-re-run of apply is a no-op there — it's the broker restart, not a re-registration, that picks up the
-edited worker list.
+It is the broker restart that picks up the edited worker list.
 
 > **reload adds and changes; it does not remove.** reload re-reads the config so the fresh broker
 > knows the current worker list, but it does not tear down a worker you *deleted* from the config.
@@ -65,11 +63,9 @@ edited worker list.
    (`lever-manager agent start newworker --task "…"`) or message it from the host
    (`lever msg send "…" --to newworker`).
 
-Every agent, the manager included, runs on Lever's own podman runtime, so the hub's cap on running
-agents (`max_agents_per_broker`) counts none of them. Loading the config still refuses more than
-**100** agents running at once: the manager, the workers and every template's `max_running`
-(or `broker.max_running_workers` when it is lower). In practice the memory budget limits you
-first. Stop idle workers (`lever-manager agent stop <name>`) rather than keeping many running.
+How many agents run at once is bounded by `broker.max_running_workers`, each template's
+`max_running` and, in practice first, the memory budget. Stop idle workers
+(`lever-manager agent stop <name>`) rather than keeping many running.
 
 ## Worker slots the manager recycles
 
@@ -231,8 +227,7 @@ and tokens can never name another agent.
   operator's and the manager's agents of one template can talk. Workers that should talk need a
   `rooms` entry: nothing is shared by default. A template with `messaging: none` seals its agents:
   they are in no room and message no one, not even the manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
-  read their inbox. A spawned agent holds no hub token, so it cannot reach other agents through
-  the hub either, and the web page cannot chat with a sealed one. Use it for agents that report
+  read their inbox, and the web page cannot chat with a sealed one. Use it for agents that report
   through a tool or a file.
 - **A time limit.** `max_runtime: 30m` gives each agent a deadline 30 minutes after its spawn,
   kept in its record. Past it, the broker refuses to start, resume or wake it (`past-deadline`),
@@ -576,16 +571,8 @@ refused: start it first.
   `queue-notice` message saying which and why when it is running; the operator's notes, and notices
   to a sender that is not running, are in the broker's audit log only. A destroy drops the agent's
   queue; it is not kept in the agent's archive.
-- **Held by the hub (the manager only).** Workers and spawned agents are not on the hub, so this
-  never happens to them: a send to one that went down in the meantime fails and nothing is pasted.
-  If the manager is suspended after the broker reads it running and before
-  the send (or the broker cannot read its phase), the hub holds the message itself and delivers it
-  when the recipient next runs. The answer then says `Held for NAME, not delivered`. Such a message
-  is outside the queue above: `lever msg list` does not show it, its expiry is the hub's (a day by
-  default) and the hub drops it without telling you, the sender's later revocation does not
-  drop it, and it may arrive before or after messages the broker queued. A queued message the hub
-  held this way leaves the queue and is not sent again. Messages the hub holds for a recipient
-  that is then stopped are dropped.
+- **An agent that stops as the message goes out.** If the recipient stops after the broker reads
+  it running and before the paste, the send fails and nothing is pasted.
 - **Seeing it.** `lever msg list [--to NAME]` shows what is queued (an agent whose queue directory
   cannot be read, for example one no longer private, is named and left out, and the audit log says
   why); `lever worker list`, `lever agent
@@ -607,15 +594,6 @@ All host-side state lives in `.lever-state/` at the instance root:
 | `broker.pid` | the daemonized broker's pid | `lever doctor` reads it for the alive check |
 | `logs/bringup-<command>-<time>.jsonl` | one record per `lever apply`, `lever up` and `lever acceptance`: each step with its time and outcome, and for a failed step the log lines shown with it; the last 10 runs are kept | a bring-up was slow or failed and the terminal output is gone; `lever doctor`'s *last bring-up* row summarises the newest |
 
-scion prints `WARN settings file contains unrecognized keys (these will be ignored)
-keys=[hub.project_id runtimes[*].type ...]` on every CLI call in the guest. It is harmless: scion's
-legacy-format probe reads the v1 settings file before the v1 loader, which does read those keys
-(scion writes `hub.project_id` itself). lever hides this one line from what it prints and from
-the scion errors it shows, and records each distinct copy once per lever process (the broker: once per run) in `broker.log` (a
-`msg="scion output hidden from the console"` line). Any other scion warning is still shown. You
-still see the line when you run `scion` by hand in the guest, and `lever attach` may show it
-briefly before the agent's terminal takes over the screen.
-
 ### The shape of a log line
 
 Every lever process that runs unattended writes one line shape: slog's text form, with the time
@@ -636,7 +614,6 @@ error, a proxy error) are `INFO` whatever they say.
 | Component | Where its lines go |
 |---|---|
 | `broker` | `broker.log` (its decisions), `broker.out.log` (start-up, warnings, Go's own lines such as an HTTP server's TLS handshake error), and `tool-logs/<tool>.log` for a line about one tool (held back, failed to start), with `tool=<name>` |
-| `lever` | the few lines `lever` adds to `broker.log` (a scion line hidden from your terminal) |
 | `lever-tool-<name>` (the tool's program, e.g. `lever-tool-db`) | `tool-logs/<tool>.log`, named after the tool in `lever.yaml`: the broker writes each supervised tool's output there |
 | `remote-proxy` | `remote.log` |
 | `lever-agent` | in the agent's container, with `cmd=<verb>`. In every agent, the manager included, `init` (PID 1), boot and the `gateway` and `renew` sidecars all write to the container's log (`podman logs`; see [an agent that did not start](#an-agent-that-did-not-start)). `serve-capability` writes to Claude Code's MCP server log |
@@ -645,7 +622,7 @@ A daemon that fails to start ends its file with the plain `Error: …` line `lev
 written before 0.36.0 keep their old lines; `lever doctor` reads both.
 
 Every line passes one redaction rule before it is written, in its message and in each field: an
-env value in a `podman run` argv, Anthropic, GitHub and scion hub tokens, a JWT, an
+env value in a `podman run` argv, Anthropic and GitHub tokens, a JWT, an
 Authorization or `*-Token` header, a bearer token and a `--…secret`/`--…token`/`--…password`
 flag value are masked (`***`). That is a backstop; lever does not log a credential on purpose. A
 tool written with the captool SDK gets the same shape and masking from `captool.NewLogger`, and
@@ -667,23 +644,21 @@ their result and, on a failure, `lever-agent: <text>`.
 ### Watching a bring-up
 
 `lever apply`, `lever up` and `lever acceptance` list their steps as they run: the jail's
-(start VM, guest hardening, guest state, packages and runtimes, scion, egress firewall, nested
+(start VM, guest hardening, guest state, packages and runtimes, egress firewall, nested
 virt), then apply's numbered steps, then the manager's. *Guest state* reads, in two guest calls,
 what the jail steps after it check; on a jail that is already provisioned those steps then say
 *already provisioned*, *verified, unchanged* or *unchanged* instead of running (the firewall is
 always compared rule for rule, never assumed). The first bring-up after a VM restart provisions in
 full once. On a terminal one live line shows the running step, what it waits for
-(Lima's boot stage, "hub not answering yet", the manager start's stage) and its time; finished
+(Lima's boot stage, the manager start's stage) and its time; finished
 steps scroll above it with their time and a note (*reused*, *already loaded*, *already loaded and warmed*, *already running*).
 The run ends with its total and its slowest steps.
 
-Some steps run alongside others. The host's scion build (*build scion on the host*) starts before
-the VM and runs while it boots; for the scion pin of a release it downloads that release's prebuilt
-scion instead. `broker-up` and every `load-image` (the load and the keep-id
-warm-up, one image at a time) start with apply and run while `init-machine`, `scion-server` and the
-registration steps run; `mint-manager-bootstrap` and the remote proxy wait for the broker, and
-`start-manager` waits for the broker and every image. The live line shows the step in front and
-names the others in brackets (`[6/11] scion-server (+ load-image …): hub not answering yet`);
+Some steps run alongside others. `broker-up` and every `load-image` (the load and the keep-id
+warm-up, one image at a time) start with apply and run alongside each other;
+`mint-manager-bootstrap` and the remote proxy wait for the broker, and `start-manager` waits for
+the broker and every image. The live line shows the step in front and names the others in
+brackets (`[1/5] broker-up (+ load-image …)`);
 `plain` marks such a step's start with *alongside the next steps*. When a step running alongside
 fails, its FAIL line and log tail print at once and the run stops after the step in front ends;
 when the step in front fails, the steps alongside are stopped and listed as *skipped (stopped: an
@@ -693,13 +668,11 @@ line per step, and a *still running* line every 15 s for a long one), `json` (on
 event), `quiet` (the header, warnings and failures only).
 
 When a step fails, the list shows the step, its time, and the last lines of the log that explains
-it: `broker.out.log` for broker-up, `remote.log` for the remote proxy, the hub's log in the jail
-(`~/.scion/server.log`) for the steps that talk to the hub, Lima's `ha.stderr.log` for the VM start; credentials in those
+it: `broker.out.log` for broker-up, `remote.log` for the remote proxy, Lima's `ha.stderr.log` for the VM start; credentials in those
 lines are masked. An interrupted run (Ctrl-C) shows no tail.
 The manager container's own log is never shown: it is the agent's word.
 
-`LEVER_TRACE=1` adds a line for every external command lever runs (`limactl`, `scion`, `podman`,
-`go`) with its time and exit code. Only the command's leading words are shown, up to the first flag,
+`LEVER_TRACE=1` adds a line for every external command lever runs (`limactl`, `podman`) with its time and exit code. Only the command's leading words are shown, up to the first flag,
 assignment or anything that is not a plain word, so a flag value, an env value or a script never
 appears.
 
@@ -759,7 +732,7 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `rooms/book.json` | the room book: the rooms operators made on the chat page, and when each agent and contact joined each room | lever — at most 64 rooms of 64 members |
 | `files-ledger/` | every chat upload and share with its sha256, one file per agent (only with `remote.files`) | lever — each file past 8 MiB moves to `<file>.1`; a file shared in a dropped generation can no longer be downloaded |
 | `sessions.jsonl` | each agent's last fresh session start | lever — past 1 MiB it moves to `.1` |
-| `runtime/agents.json` (lock `runtime/agents.lock`) | the record of every worker and spawned agent: image, workspace, mounts, limits, model, auth mode, desired state, next start mode, last reported activity, and the migration gate. No secret. Phases are not stored: lever computes them from the record and `podman ps` | lever — one entry per agent; a file that does not parse stops the agent runtime and is never replaced |
+| `runtime/agents.json` (lock `runtime/agents.lock`) | the record of every worker and spawned agent: image, workspace, mounts, limits, model, auth mode, desired state, next start mode, and last reported activity. No secret. Phases are not stored: lever computes them from the record and `podman ps` | lever — one entry per agent; a file that does not parse stops the agent runtime and is never replaced |
 | `runtime/instructions/<name>.md` | each worker's and spawned agent's standing instructions, written when its record is created | lever — removed with the record |
 | `runtime/events.jsonl` (cursors `runtime/events.read.json`) | the event log of the workers and spawned agents: their `report_status` changes (`COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`) and lever's own (`ERROR`, `DELETED`, `DELIVERY_FAILED`); `msg list` and `lever worker watch` read it | lever — past 4 MiB it moves to `.1` |
 | `runtime/locks/<name>.lock` | each agent's lifecycle lock | lever |
@@ -788,8 +761,7 @@ writes it; the broker is its only client. With a central chat server the store i
 instead.
 
 - **Back it up** with the state directory, `identity/` included: every message is signed with the
-  instance's key, and a message whose key is gone is hidden. Chats from the hub are imported once,
-  during the upgrade ([history from the hub](/remote-access/#history-from-the-hub)).
+  instance's key, and a message whose key is gone is hidden.
 - **Retention.** Each room keeps its newest 4 to 8 MiB. Older messages are dropped at rotation.
 - **`lever doctor`** has a `message store` row: it fails when the directory is not yours, is
   writable by group or others, or is not a directory. The broker checks every directory and file
@@ -839,37 +811,11 @@ every 1 to 30 s and never falls back to a local server. `lever doctor`'s `chat` 
 server last answered. To keep working without it, set `chat.server: local` and `lever apply`: the
 rooms then start empty on the local server, and the history stays on the central one.
 
-### The hub's log, inside the jail
-
-The scion hub runs in the guest as a daemon and writes `~/.scion/server.log` in the run user's home
-(the guest's default user). scion opens it in append mode and never rotates it; it is chatty at the
-default level. Lever does not install a rotation for it, and the guest is not provisioned with one,
-so add a drop-in in the guest. Get a root shell there with `orb -u root -m lever-<name>` (OrbStack)
-or `limactl shell lever-<name>` then `sudo -i` (Lima), install `logrotate` if the guest lacks it
-(`apt-get install -y logrotate`), and write `/etc/logrotate.d/scion-hub`:
-
-```
-/home/<run-user>/.scion/server.log {
-    su <run-user> <run-user>
-    weekly
-    rotate 4
-    copytruncate
-    compress
-    missingok
-    notifempty
-}
-```
-
-Use the path `echo ~/.scion/server.log` prints for the run user (a Lima guest's home is not always
-`/home/<user>`). `copytruncate` matters here too: lever starts the hub and expects to stop it, so
-the rotation must not restart it. `su` is needed because the file is in a user-owned directory. The drop-in lives on
-the guest's disk: it survives `lever stop`/`up`, and `lever destroy` removes it with the machine.
-
 ### Running under systemd or launchd
 
 Lever ships **no unit file**, and it is not a service in the supervisor's sense.
 `lever up --no-attach` (or `lever apply`) is a one-shot bring-up: it powers the jail on, starts the
-hub, starts the broker (and the remote proxy) as **detached** host processes with their own pid
+broker (and the remote proxy) as **detached** host processes with their own pid
 files, and returns. `lever stop` stops those host processes by pid, suspends the manager and the
 running workers, and powers the jail off. Nothing restarts a broker that dies; the next `lever up`,
 `apply` or `reload` starts one.
@@ -901,17 +847,14 @@ WantedBy=default.target
 
 Run it as the user that owns the instance (a user unit, with `loginctl enable-linger <user>` so it
 starts without a login), with the same `PATH` your shell gives `lever` — the backend CLI
-(`limactl`), and the Go toolchain the bring-up resolves, must be on it. On macOS the same two
+(`limactl`) must be on it. On macOS the same two
 commands go in a LaunchAgent (`RunAtLoad`), in the user's session; OrbStack itself must be running
 first.
 
 ## Agent session heals
 
-There are none left to run. The two faults lever used to heal on the manager's record, an
-expired hub token and a stopped phase reported over a running claude, came from scion: its
-hub token and the phase sciontool reported on any `SessionEnd`. Every agent, the manager
-included, now runs on Lever's own runtime. No agent holds a hub token, and an agent's phase comes
-from its record and podman, not from the agent. Doctor has no *agent hub tokens* row.
+There are none to run. No agent holds a token that can expire under it, and an agent's phase
+comes from its record and podman, not from the agent.
 
 > **Never run `claude` in an agent container.** Use `lever attach` to see the session and
 > `lever doctor` to check it. The operator skill gives the manager the same rule for its own
@@ -924,8 +867,7 @@ broker do (`lever worker purge` runs in the broker).
 
 ## Worker and spawned agent containers
 
-Every agent, the manager included, is a plain podman container that Lever starts itself, with no
-hub record and no hub token. Its first process is `lever-agent init`, which starts Claude in tmux.
+Every agent, the manager included, is a plain podman container that Lever starts itself. Its first process is `lever-agent init`, which starts Claude in tmux.
 
 - **The container** is named `<project>--<name>` and carries the labels `lever.instance`,
   `lever.agent`, `lever.record` and `lever.start`. Lever removes only containers with its
@@ -933,7 +875,7 @@ hub record and no hub token. Its first process is `lever-agent init`, which star
   a suspended agent continues its conversation at the next start (`claude --continue`), a stopped
   one starts a new one.
 - **The home** is `~/.lever/agents/<project>/<name>/home` in the VM (the jail run user's home),
-  mounted at `/home/scion`. It holds the conversation. A recycle, purge or destroy deletes a
+  mounted at `/home/lever`. It holds the conversation. A recycle, purge or destroy deletes a
   worker's; `lever up --fresh` deletes the manager's, after a conversation backup.
 - **The records** are on the host, in `.lever-state/runtime/` (see
   [what lever writes](#what-lever-writes-and-what-to-retain)). A worker's image, workspace,
@@ -964,8 +906,8 @@ hub record and no hub token. Its first process is `lever-agent init`, which star
   Code's hooks and the agent's `report_status` calls) and `stalled` (working, and nothing heard for
   15 minutes), for the manager as for every other agent. `harness_error`, `quota_exhausted` and
   `degenerate_output` are not reported on Lever's runtime. Agent telemetry is off.
-- **Attach** with `lever attach NAME`: it runs `podman exec -it --user scion <project>--<name> tmux
-  attach -t scion` in the jail, for the manager too. No token is staged for it. The agent's tmux
+- **Attach** with `lever attach NAME`: it runs `podman exec -it --user lever <project>--<name> tmux
+  attach -t lever` in the jail, for the manager too. No token is staged for it. The agent's tmux
   has no client of its own, so `--detach-others` detaches every other terminal, the chat page's
   [web terminals](/remote-access/#the-terminal) too (on Lima; OrbStack has none).
 
@@ -1055,7 +997,7 @@ heal of the manager resumes the record as it is.
   side (the kernel's mount table and the directory behind each mount), without running anything
   inside it. Details and limits: [`read_only`](/reference/config/#manager).
 - **`nested_virt`** (Lima on an x86_64 Linux host) — gives the **manager** container `/dev/kvm`;
-  workers and the hub do not get it. `lever apply` checks the host's KVM `nested` module and
+  workers do not get it. `lever apply` checks the host's KVM `nested` module and
   installs the guest udev rule (`/dev/kvm` mode 0666); a jail VM created without `/dev/kvm` needs a
   recreate (`lever conversation backup`, `lever destroy`, `lever up`, `lever conversation restore`). Doctor's `nested virt` row
   checks the guest device, the manager's device, and that the old podman drop-in that gave every
@@ -1330,12 +1272,11 @@ manager:
   the manager when apply mints its ticket, for a worker before every dispatch and resume. At every
   container start, `lever-agent boot` (run by `lever-agent init`, in every agent) writes them into
   Claude Code's managed-settings file, `/etc/claude-code/managed-settings.json` (lever's image
-  creates that directory for the `scion` user, because under rootless podman boot runs as that user):
+  creates that directory for the `lever` user, because under rootless podman boot runs as that user):
   `auto_compact_window` as `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`, the note as a `SessionStart` hook
   with matcher `compact` (the session start that follows a compaction), which runs
   `lever-agent after-compact` and gives the agent the note, marked
-  `[after compaction: note from this instance's lever.yaml]`. No agent has scion hooks: init
-  removes any `sciontool` hook from its `~/.claude/settings.json` at every start. Boot adds
+  `[after compaction: note from this instance's lever.yaml]`. Boot adds
   Lever's status hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `Notification`,
   `PostToolUse`, each running `lever-agent hook`) to the managed-settings file of every agent;
   the broker records every agent's reports, the manager's included. With nothing configured, boot writes only the switch that turns
@@ -1347,7 +1288,7 @@ manager:
   what lever wrote until its next start. `lever apply` warns while the running manager differs,
   and doctor's `claude settings` row compares each running agent with the config.
 - **What the agent can change.** The settings are a configuration aid, not a boundary. The
-  managed-settings file is in the agent's own container and belongs to the `scion` user that runs
+  managed-settings file is in the agent's own container and belongs to the `lever` user that runs
   Claude Code, so the agent can change it during a session; boot writes it again from your
   lever.yaml at the next start, unless it cannot (the agent can also make the file or its
   directory unwritable; boot then logs `claude settings not delivered`, or, with no claude config,
@@ -1496,7 +1437,7 @@ not been reproduced.
   running", and exits, which ends the container. `lever apply` or `lever up` then reports the
   manager `came up, then died`, with the container's exit code. Lever no longer names this cause
   in that error (it reads no container log); doctor's row and the recovery below cover it.
-- **Recovery.** In the agent home (`/home/scion` in the agent's container), move aside the
+- **Recovery.** In the agent home (`/home/lever` in the agent's container), move aside the
   `~/.claude/sessions/*.json` records that hold `"kind":"bg"` or a `"parkedJobId"`, and
   `~/.claude/jobs/` and `~/.claude/daemon*`. The conversation transcript is not touched and
   stays. Then `lever stop && lever up` for the manager, or `lever worker resume NAME` for a worker
@@ -1516,9 +1457,9 @@ not been reproduced.
 
 `lever stop --keep-vm` is `lever stop` without the power-off. It stops the broker and the remote
 proxy, suspends the manager and every running worker (the conversation is kept, as with a plain
-stop), stops the jail's hub, and leaves the VM running. The next `lever up` finds the VM already
-up (the *start VM* step reads *already running*), so it skips the VM boot, then starts the hub
-and the broker and resumes the manager. Use it for a short break, or overnight when a fast
+stop), and leaves the VM running. The next `lever up` finds the VM already
+up (the *start VM* step reads *already running*), so it skips the VM boot, then starts the broker
+and resumes the manager. Use it for a short break, or overnight when a fast
 morning `lever up` matters more than the memory.
 
 The trade-off is memory. A running VM keeps its memory on the host while nothing runs in it:
@@ -1535,7 +1476,7 @@ meanwhile is recovered by the next `lever up` like any other
 
 `--keep-vm` fails (non-zero exit) when it cannot vouch that the agents are suspended: when the
 jail does not answer (nothing was suspended; if the VM is up after all, `lever stop` powers it
-off), or when a suspend did not take (the hub is still stopped and the VM left up, but that
+off), or when a suspend did not take (the VM is left up, but that
 agent's container goes on running in it until `lever stop`). Only the manager and the workers in
 `lever.yaml` are suspended, as with a plain stop; any other agent container keeps running in the
 VM. A plain `lever stop` after a `--keep-vm` finds the agents already suspended, and the VM
@@ -1557,7 +1498,7 @@ and records what it could not capture instead of failing.
 |---|---|---|
 | `lever stop`, after the VM is off | `stop` | `vm-off` |
 | `lever destroy`, after the machine is deleted | `destroy` | `vm-off` |
-| `lever stop --keep-vm`, after the agents are suspended, the hub stopped and the guest synced | `keep-vm` | `suspended` when every suspend took and the sync worked, else `none` |
+| `lever stop --keep-vm`, after the agents are suspended and the guest synced | `keep-vm` | `suspended` when every suspend took and the sync worked, else `none` |
 | `lever tree snapshot` | `manual` | `vm-off` when the machine is stopped before and after the walk, else `none` |
 
 lever asks the backend again after the walk: a `lever up` that started meanwhile turns `vm-off`
@@ -1588,11 +1529,7 @@ and birth times. Hard links are recorded through each name's device, inode and l
 content is read and stored once. One file is hashed but never stored: `<tree>/.lever/bootstrap.json`,
 the manager's broker ticket where an older release (or the broker-only acceptance plan) staged it,
 so a change to it shows as `M secret` without its content in the store. That is by name only: a copy or a hard link of the ticket elsewhere in the tree is
-stored like any other file. The tree root's `.scion` (scion's project configuration: the project
-id, and the templates and settings scion's broker would read ahead of lever's own) is always
-excluded, whatever its case or type. A restore never writes it, even from an older snapshot that
-holds it, reports it under *not restored*, and refuses a `--path` inside it, so a copy-back cannot
-bring back a stale project id or a template.
+stored like any other file.
 
 Everything else in the tree is stored, **secrets included**: a leaked secret lives on in every
 snapshot that holds it, and in every off-host copy. Rotating the secret is the fix.
@@ -1805,179 +1742,21 @@ lever tree snapshot -q; lever tree lock -- sh -c 'restic backup "$LEVER_TREE_BAC
 - The stat cache trusts the change time the host kernel sets when the share applies a write. If an
   agent could forge it, a changed file would be missed until it is re-verified, within `reverify`.
 
-## Hub identities
-
-The jail's scion hub runs in scion's proxy auth mode. It trusts one thing: a short-lived assertion
-(an ES256 JWT, 30 s) that lever signs on the host for each request, with a key the jail never
-holds. Nothing in the jail can mint a hub session, so lever governs the hub while agents run, and
-there is no dev-auth window and no "stop every container first". See
-[security model §4.2](/security-model/worker-isolation/) for the reasoning.
-
-What lever holds:
-
-| File | What it is |
-|---|---|
-| `.lever-state/hub-auth.key` | the assertion signing key (P-256), `0600` in a `0700` directory. Its public half is `/etc/lever/hub-auth.pub` in the jail, root-owned, `0644` |
-| `.lever-state/hub-identity.json` | no secret: whether the hub was set up fresh or migrated, the admin's and the controller's hub user IDs, the project ID, the key fingerprint, the **hub marker** (the ID of lever's `lever-controller` role), the hub user ID recorded for each remote login, and any repairs lever made |
-| `.lever-state/controller.pat` (+ `.json`) | the controller PAT the broker and lever's own scion calls use, as before |
-| `.lever-state/remote.pat` (+ `.json`) | with remote access on: a read-only hub PAT lever still mints while the hub runs; nothing reads it, and it never enters the jail |
-| `.lever-state/remote-grants.json` | no secret: what each remote login may do under the config the last apply started from. Written before every other apply step; the running proxy refuses a login whose entry is gone or changed |
-
-The hub users:
-
-- **`lever-admin@lever.local`** is the hub's only admin, through scion's `admin_emails`. It holds
-  no credential at rest; `lever apply`, `lever reload` and `lever doctor` assert it for roles,
-  invites and checks.
-- **`lever-controller@lever.local`** is an ordinary member. It owns the project, holds the
-  `lever-controller` role, mints the PATs, and every message lever sends carries its sender label,
-  `user:lever-controller@lever.local`.
-- **Remote logins** (operators and contacts) are members, each bound to its tier's role and capped,
-  see [remote access](/remote-access/).
-
-lever pins the hub's auth settings in the environment it starts the hub with, and writes the same
-keys to the jail's `~/.scion/settings.yaml` for readers. A change to that file cannot change the
-hub's auth, and does not restart it.
-
-### Adding and removing logins while agents run
-
-Edit `remote.allowed_users`, then `lever reload` (or `lever apply`). The `hub-identity` step
-invites each new login's hub user, writes its ceiling, then binds its tier's role, all before the
-login first signs in; the first sign-in activates that same user with its role already in force.
-Only then is the proxy restarted with the new list. No agent is stopped.
-
-Removing a login suspends its hub user and drops its bindings. A suspended user is refused at once
-on the web and within 60 s on the API (the hub caches users by email for that long). A login that
-was invited and never signed in keeps its pending invite, unbound, since the hub refuses to suspend
-an invited user. Adding the login back reactivates the same user and binds it again.
-
-### Token rotation
-
-`lever apply` re-mints the controller PAT (and the remote PAT, with remote access on) when it is
-missing, has no record, carries other scopes than this lever mints, or has fewer than 30 days
-left. The controller mints the new token while agents run; lever saves it, then its record, then
-revokes the old one. The broker reads the PAT file on every use, and when the hub answers 401 to a
-call whose token the file no longer holds, it retries that call once with the new token.
-`lever attach` uses no hub token.
-
-### Rotating the assertion key
-
-Delete `.lever-state/hub-auth.key` and run `lever apply`. lever makes a new key, installs the new
-public half in the jail and restarts the hub once (the hub reads the key only at startup). Agents
-keep running; the hub users are found again by address, so nothing else changes. `lever destroy`
-keeps the key: it is not tied to one hub database. It removes the PATs, their records,
-`remote-role.json` and `hub-identity.json`, which describe the hub that dies with the VM.
-
-### `--reset-hub-identity`
-
-If the hub database is replaced (the jail's `~/.scion` restored from elsewhere, the database moved
-aside), lever's role, users and tokens are gone from it. lever starts over on its own only on
-positive evidence: the hub's role list answers without the recorded `lever-controller` role **and**
-the `lever-admin` user was created by this run. It then forgets the old hub's records with a loud
-warning and sets the hub up as new. Anything less (a role missing while the admin user is old, an
-unexpected error) fails the apply and names the flag.
-
-When the reset was deliberate, run `lever up --reset-hub-identity` (or `lever apply
---reset-hub-identity`). It revokes the recorded PATs on the hub, best effort (they would stay valid
-and unrecorded on a hub whose database was in fact kept), forgets `hub-identity.json`, both PATs
-and their records and `remote-role.json`, then sets the hub up as new. The tree's project marker
-(`.scion/project-id`) must still name the project lever registered before; a marker that names
-another is refused, since the tree is the manager's workspace.
-
-### The first apply after upgrading
-
-On an instance an older lever brought up, the first `lever apply` (or `reload`, or `up`) migrates
-the hub. Agents keep running; the hub restarts once.
-
-1. lever makes the key, installs the public half and the settings, removes the old login
-   forwarder from the jail (`/usr/local/bin/lever-login-forward`), and restarts the hub.
-2. `lever-admin` becomes the only admin. Every other admin is demoted to member, by role and by
-   super-admin binding.
-3. Scion's dev user (on lever instances usually `scion@localhost`), which an older lever minted its
-   tokens as, is renamed `lever-controller@lever.local` and is now a member. It keeps the project
-   and the PATs; nothing moves.
-4. lever then checks, without changing anything, that the controller PAT still has every authority
-   lever uses: the hub's own per-agent capability answer for each agent, the project reads, and
-   `scion list`. If any is missing, lever fails the apply with the evidence and checks again on the
-   next apply. The controller stays a member: lever never gives it the admin role back, since an
-   admin role granted through the hub's API outlives scion's own reconcile. Report the evidence;
-   the fix is a permission on lever's `lever-controller` role.
-5. Remote logins are invited and bound by their existing user IDs.
-
-If an agent had renamed scion's dev user to `lever-admin@lever.local` (scion lets any loopback
-caller rename that user), lever restores the address with the controller PAT and waits out the
-hub's 60 s user cache before it goes on. Every later apply re-pins the dev user's address the same
-way.
-
-The same apply loads the agent image again and tags it `lever.local/<name>`, the name lever now
-starts agents on, which the hub's image registry setting cannot redirect (see [worker
-isolation](/security-model/worker-isolation/)). A `manager.image` or `workers[].image` of
-`scionlocal/<name>` must become `lever.local/<name>` first: loading the config refuses it. On
-Lever's own runtime the manager starts on the configured name at every start, and every agent
-runs its record's image with `--pull=never`, so no registry setting can redirect it.
-
-Lever finds the controller by its user ID, through the controller PAT, so an agent renaming the dev
-user does not stop an apply. Only minting or revoking a controller token needs the address: lever
-re-pins it and asserts the controller together, up to five times. If an agent keeps renaming the
-dev user faster than that and the token is only in its last 30 days, lever warns and renews it on a
-later apply. If the token is missing or has other scopes, the apply fails with `lever-controller's
-address does not stay on the controller`, and says that remote login removals already took effect:
-they come before any of this. Stop the agents (`lever stop`), then run `lever apply`.
-
-Two effects to know:
-
-- The controller's sender label changes from `user:<the dev user's address>` to
-  `user:lever-controller@lever.local`. A message delivered before the migration but checked with
-  `message_verify` after it answers `unknown_sender`. Agents verify on receipt, so this touches
-  only messages in flight across the upgrade.
-- `remote.login_port` is ignored; remove it.
-
-### Downgrading
-
-Not supported; do not downgrade after this migration. An older lever starts the hub without
-lever's environment, but the jail's `~/.scion/settings.yaml` still carries the proxy auth block and
-`admin_emails` this lever wrote, so the hub stays in proxy mode. The older lever keeps using the
-existing controller PAT until it needs a re-mint, but its remote login and its dev-auth window do
-not work as before. Removing `server.auth.mode`, `server.auth.user_access_mode`,
-`server.auth.proxy` and `server.hub.admin_emails` from that file after a `lever stop` would put
-the hub back in its old mode on the older lever's `lever up`, but that lever's dev-auth window
-would act as scion's dev user, now a member named `lever-controller@lever.local`: scion re-adds
-that user's super-admin binding on a dev-auth start, yet admin-only writes check the role, which
-stays member. This revert is untested. The safe path is `lever conversation backup`, `lever destroy`, then the older lever's
-`lever up` and `lever conversation restore`.
-
-### Break-glass
-
-If lever's admin is lost (its role changed by hand, an access constraint locking everyone out),
-inside the jail:
-
-```sh
-scion server stop
-scion admin promote --email lever-admin@lever.local       # direct database write; the user must exist
-scion server recover-authz --disable-constraint <id>      # offline; deactivates one broken constraint
-```
-
-Both open the hub database directly; `recover-authz` refuses while a hub runs. Then run
-`lever apply`: it starts the hub with lever's settings and demotes every admin other than
-`lever-admin`, so promoting anyone else is temporary.
-
 ## Troubleshooting quick table
 
 | Symptom | Likely cause | Do |
 |---|---|---|
+| `lever up` or `apply` fails: "this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade guide)" | the VM or the state directory still holds a 1.x install | follow [upgrading from 1.x](/upgrade-from-1x/) |
 | Tool call denied `missing capability` | agent didn't mint/attach | the agent should follow its skill (`lever-operator` for the manager, `lever-agent` for a worker): mint via `lever-capability`, pass `_capability`; if the skill is missing, run `lever init` |
 | Denied *with* a token attached | not granted, expired, or revoked | `tail .lever-state/broker.log` — the deny line names the reason; fix grants in `lever.yaml`, then `lever reload` |
 | "unknown recipient" / new worker invisible | broker still running on the old config | `lever reload` |
 | `msg send` refused "chat is unavailable"; web chat 503 | chat is off: the state directory is inside the tree, moved or copied, or the chat server is down or unreachable | `lever doctor` (`chat`, `chat server` rows) and the `no chat:` line in `broker.log`; after a move `lever identity keep`, for a copy `lever identity new`; for a central server see [a central chat server that is down](#a-central-chat-server-that-is-down) |
 | The page shows "Older messages are hidden" | the key was rotated, the room was joined later, or the messages rotated out | nothing to fix: see [rotation](/chat-server/#rotation) |
-| A worker verb answers `busy`: "agent NAME has not been moved off scion yet" | the one-time move of the agents off scion has not moved this agent | `lever up`; if `migrate-agents` warns about that agent, fix what it names and run it again (`lever up --move-without-backup NAME` when its backup keeps failing), or remove the agent from the config ([upgrading onto Lever's own agent runtime](#upgrading-onto-levers-own-agent-runtime)) |
-| `lever up` or `apply` fails: "stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever up`" | the first bring-up after upgrading to 2.0 writes a pasta drop-in without the loopback mapping, and a running container keeps the mapping it started with | `lever stop` (it powers the jail off, which ends every container), then `lever up`: it writes the new drop-in and moves the agents off scion, each on its conversation |
+| `lever up` or `apply` fails: "stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever up`" | the first bring-up after upgrading to 2.0 writes a pasta drop-in without the loopback mapping, and a running container keeps the mapping it started with | `lever stop` (it powers the jail off, which ends every container), then `lever up`: it writes the new drop-in and resumes the agents, each on its conversation |
 | A worker reads phase `error` | its container exited, died or is gone (Claude exited, init failed, the guest restarted) | `podman logs <project>--<name>` in the jail and the exit code ([an agent that did not start](#an-agent-that-did-not-start)); `lever worker resume NAME` continues its conversation |
 | `lever up` or `apply` fails: "the state directory is inside the tree, where the manager could rewrite the agent records"; every agent verb of the broker answers 502 | `.lever-state` (beside `lever.yaml`) lies inside `tree`, where the manager could rewrite the agent records, so no agent runs | keep `lever.yaml` outside the tree (move the instance, or point `tree` elsewhere), then `lever up` |
 | 503 `tool <name>: backend unavailable` on a tool call | the tool's server isn't listening | `grep backend_unavailable .lever-state/broker.log` names the backend and the error; `lever doctor` (`tool backends` row); start your server |
 | `lever apply` fails: "the broker on 127.0.0.1:8444 belongs to another lever instance" | another instance on this host uses the same broker ports | give this instance its own `broker.jail_port` and `broker.admin_port`; see [two instances on one host](#two-instances-on-one-host) |
-| `lever up` fails: "resolve go toolchain … exit status 126" | version-manager shim, no real Go on PATH | `export PATH="$HOME/.asdf/installs/golang/<ver>/go/bin:$PATH"` (doctor prints the exact line) |
-| `lever apply`/`up` fails at `scion-server`: "hub not ready after …" | a hub start spends about 15 s before it serves (most of it a GCP metadata lookup that times out off GCP), and a cold start after a reboot or a scion pin change takes longer. lever waits up to 2 minutes and prints a line after 15 s; before 0.30.0 it gave up after 30 probes (about 30 s), and a retry seconds later found the hub up | run the command again; if it fails again, read `~/.scion/server.log` in the guest (`orb -m lever-<name>` or `limactl shell lever-<name>`). "no scion server is running in the jail any more" means the server exited during start-up: its log says why |
-| `lever apply`/`up` fails at `scion-server`: "the hub failed to start twice" | the hub exited during start-up, or scion refused to start it as already running while no scion server ran (a stale `server.pid`). lever starts it once more after 3 s before it fails; the error quotes what each attempt added to `~/.scion/server.log`, says it added nothing, or says lever could not read the log (a symlink there is never followed) | read the quoted lines, and the whole `~/.scion/server.log` in the guest; "added nothing" with "already running" means a pid file lever could not clear: remove `~/.scion/server.pid` in the guest when `pgrep -f 'scion server'` finds no server, then run the command again |
 | `lever up` fails naming a `manager.read_only` entry or a pinned directory ("config: manager.read_only entry …" or "config: <dir> (pinned while …)") | before every start of the manager, lever checks that each read_only entry and each pinned directory is a real directory reached through no symbolic link. One is missing, or it (or a parent) was replaced by a link, perhaps by an agent | restore the directory as a real directory, or remove the entry from `lever.yaml`; then `lever up`. A removed entry is dropped from the manager at that start |
 | `lever up` exits **3**: "start-manager: resume of the manager failed. lever did NOT delete the manager …" | podman could not start the manager's container (a missing image, a podman fault in the guest). lever keeps the record and the conversation; it never starts a fresh manager on its own after a failed resume | run `lever up` again — a transient failure clears; `lever doctor` (manager row) for the cause. To give the session up, run `lever up --fresh` (it backs the conversation up first; `--keep-conversation` resumes the new manager on it). In a script, test the exit code (3), not the text: the message ends with the runtime's own words after "Cause:" |
 | `lever up --fresh` fails: "start-manager: --fresh: deleting manager … failed, so nothing was created and no enrolment ticket was staged" | podman could not confirm that the old manager's container is gone. That container mounts the tree and could redeem the new manager's enrolment ticket, so lever keeps the record, stages no ticket and creates nothing. The conversation was backed up before the delete | in the guest, as the jail user: `podman ps -a --filter name='^<project>--<manager>$'`; if it is still listed, `podman rm -f <project>--<manager>`; then `lever up --fresh` again |
@@ -1987,7 +1766,7 @@ Both open the hub database directly; `recover-authz` refuses while a hub runs. T
 | Doctor's `manager agent` row says the manager is `stalled` over an `Up` container | the manager reported `working` and nothing was heard from it for 15 minutes: it cannot reach the model API (guest DNS, an outage), its credential expired, or a turn is stuck. An idle manager at its prompt is not failed | `lever attach` shows the harness (a stuck call ends in `Request timed out`); check the `guest DNS` and credential rows; `lever stop` then `lever up` restarts the harness |
 | Doctor's `manager agent` row: the manager is stopped, or `lever up` logs that a stopped manager starts in a new claude session | the record was stopped (`lever conversation new` stops it to end a session, and leaves it stopped when a later step fails); a stopped record's next start is a new session | `lever up`, then `lever attach` and `/resume` to pick the old conversation (it stays in the agent home) |
 | `lever-manager agent resume <w>` returns 502 after `lever stop && lever up`; the audit detail ends in `statfs …/lever/tickets/<w>: no such file or directory` | the worker's ticket directory is a tmpfs under the run user's `XDG_RUNTIME_DIR` and the jail restart emptied it; before 0.22.4 the resume verb never re-staged a ticket (lever#36) | upgrade lever; on an older version, stage one through the admin route (`curl -X POST 127.0.0.1:8444/worker-ticket -d '{"worker":"<w>"}'`) and resume again |
-| `lever apply`/`up` fails at `load-image`: "payload does not match any of the supported image formats … trying to reuse blob … readlink …/overlay/l/: no such file or directory", maybe after podman's "storage corruption might have occurred" | the jail's podman store holds a damaged layer left by an earlier failed or interrupted load, and podman picked it to reuse; the image archive is fine. Doctor's *podman storage* row counts the layers no image uses | back up the guest's `~/.lever/agents` and `~/.scion`, then as the jail user `podman system reset --force`, then `lever up` without `--fresh`: see [recovering the jail's podman store](#recovering-the-jails-podman-store) |
+| `lever apply`/`up` fails at `load-image`: "payload does not match any of the supported image formats … trying to reuse blob … readlink …/overlay/l/: no such file or directory", maybe after podman's "storage corruption might have occurred" | the jail's podman store holds a damaged layer left by an earlier failed or interrupted load, and podman picked it to reuse; the image archive is fine. Doctor's *podman storage* row counts the layers no image uses | back up the guest's `~/.lever/agents`, then as the jail user `podman system reset --force`, then `lever up` without `--fresh`: see [recovering the jail's podman store](#recovering-the-jails-podman-store) |
 | `lever up` prints that the manager reads `error` and its container exited with code 70 | the tmux server in the manager's container ended under claude: a crash, or a kill, usually the guest's OOM killer | nothing more: `lever up` resumes it on its conversation. `sudo dmesg` in the guest names an OOM victim; in a Lima jail the guest keeps a crash core in `/var/lib/lever/cores` (see [tmux server crashes](#tmux-server-crashes) and [a manager that died](#a-manager-that-died)) |
 | The attach view is frozen (or keeps an old terminal's size) while the agent works | a stale tmux client: an earlier attach whose terminal went away is still attached | `Ctrl-L`; else `Ctrl-b d` and `lever attach --detach-others`, which detaches the stale client (a plain `lever attach` leaves it attached; see [a frozen attach view](#a-frozen-attach-view)); `Esc` leaves Claude Code's background-agent view if a stray key opened it |
 | Manager boots into a stale/odd state | suspect the tree, not the thread | see [security-model §5.1](/security-model/config-trust/) — `--fresh` resets the conversation, not the tree |
@@ -1997,22 +1776,6 @@ Both open the hub database directly; `recover-authz` refuses while a hub runs. T
 | `lever up` (or `apply`) prints `start-manager: manager "<name>" still starting — …; 45s elapsed` | a manager start takes a while: the container start, init's boot and claude's start up to its session start can run over a minute | nothing: it prints a line about every 15 s with what it waits for, the record's phase and container, and the time since the start. A line that repeats the same stage for minutes names where it is stuck |
 | The manager start fails (`claude exited before it came up`, or `came up, then died`) and doctor's `claude background sessions` row warns | the conversation was moved into a Claude Code background session (`/background`, `/bg`, the left-arrow key) before the last restart; its session records name the old container, and `claude --continue` refuses | move the stale records aside in the agent home, then `lever stop && lever up`; see [background sessions and /login](#background-sessions-and-login) |
 | Doctor fails "modified since adoption" | something changed a scaffold after you adopted it — possibly an agent (the tree is agent-writable) | review the diff first; if the change is yours, re-run `lever init --adopt`; if not, `lever init --force` restores framework content |
-| `lever apply`/`up` fails at `hub-identity`: "lever-admin resolves to scion's dev user on a hub lever brought up without dev auth" | something started this instance's hub with dev auth (scion's workstation default), which seeds scion's dev user | stop that hub; if the hub database is disposable, `lever up --reset-hub-identity`. See [hub identities](#hub-identities) |
-| `lever apply`/`up` fails at `hub-identity`: "the hub does not list lever's lever-controller role …, but lever-admin's row predates this run" | the hub database is not the one lever recorded, and lever cannot tell a deliberate reset from damage | if you reset the hub database on purpose, `lever up --reset-hub-identity`; otherwise find out what changed the hub before re-running |
-| `lever apply` fails at `hub-identity`: "the controller (scion's dev user) lacks an authority lever needs after its demotion … It stays a member" | the first apply after an upgrade demoted the controller, and the probe of the controller PAT then failed | lever's agent operations that need the missing authority fail until it is fixed; lever does not make the controller an admin again. Report the error text; the fix is a permission on lever's `lever-controller` role |
-| `lever apply` fails at `hub-identity`: "lever-controller's address does not stay on the controller … long enough to mint or revoke its token" | a token was due (missing, near expiry, or with other scopes), and something, most likely an agent, kept renaming scion's dev user through the hub's identity route | removals of remote logins already took effect and the old token keeps working. `lever stop`, then `lever apply`; find which agent made the calls |
-| `lever apply` warns "the controller's address is … right after lever re-pinned it" | something keeps renaming scion's dev user, most likely an agent; the apply does not need the address unless a token is due | find the agent; until it stops, lever's messages carry the agent-chosen sender label (see [credentials](/security-model/credentials/)) |
-| `lever apply`/`up --reset-hub-identity` fails: "the tree's project marker … names project …, but lever last registered …" | the tree's project marker `.scion/project-id`, in the manager's workspace, names another project than the one lever registered | if the marker is lever's own (a project you re-created on purpose), remove `<tree>/.scion/project-id` on the host and run again; otherwise an agent wrote it. A marker the register-project step re-created (a new local ID) is accepted when the jail's scion config pins the tree to the registered project (`hub.projectId`), so this needs no action after a re-init |
-| `lever apply`/`up` fails at `register-project`: "the jail holds N scion registrations of the tree …" | the jail's `~/.scion/project-configs` holds more than one registration of the tree, and re-registering would delete them all, the manager's home among them | the error names the one named for lever's project, which holds the manager's home: in the jail move the others out of `~/.scion/project-configs`, make `<tree>/.scion/project-id` hold that project's ID, and run again; or start the tree as a new project as in the row below |
-| `lever apply`/`up` fails at `register-project`: "the tree's project marker … but the jail's one scion registration of the tree is …" | `<tree>/.scion/project-id` is gone, unreadable or names another project than the tree's registration (an agent may have rewritten it), and re-registering would delete the manager's home, its conversation and every suspended agent record | restore `.scion/project-id` with the ID the error names and run again; to start the tree as a new project instead, `lever conversation backup`, remove `.lever-state/hub-identity.json` and run `lever apply --reset-hub-identity` |
-| A worker start or resume is refused: "lever stopped a worker whose container mounted scion's project configuration …"; doctor's `scion project config` row names the worker | a worker's running container mounted the tree's `.scion` (most likely its directory was swapped for a link to it after lever checked it), so it could write it from its start until the broker stopped it. The broker recorded it in `scion-config-breach.json` in the state directory and starts no worker until it is cleared | check `<tree>/.scion` on the host for `templates/` or `harness-configs/` entries, a `settings.yaml` (`.yml`, `.json`) or anything else lever did not write, check that `project-id` holds the ID lever registered (`project_id` in `.lever-state/hub-identity.json`; after a re-init, a new local ID the jail's scion config pins to it), and check the worker's directory; stop any worker still running (`lever worker stop <name>`), then run `lever apply` (or `lever up`): it clears the record once no worker container runs, the tier is empty and the `project-id` names lever's project, and fails naming what is wrong otherwise. If the broker could not write the record, `lever reload` clears it |
-| A worker start or resume is refused: "the tree's .scion holds scion project configuration lever did not put there, or its project-id no longer names lever's project" | the broker checks the tree's `.scion` before every worker start, resume and re-enrol: a tier entry is there, or `project-id` is gone, unreadable or names another project | `.lever-state/broker.log` names what it found: move tier entries out of the tree, restore `project-id`, and start the worker again |
-| `lever apply`/`up` fails at `project-marker`: "… lever does that only while no container runs in the jail" | the tree still has the one-file `.scion` marker, and the manager or a worker is running | `lever stop`, then `lever up` |
-| `lever apply`/`up` fails at `project-marker`: "lever converted the tree's project marker … but cannot confirm no container started in the jail while it did" | a container started while lever converted the one-file marker, or podman could not be asked afterwards; the new `.scion` may have been written | `lever stop`; on the host check that `<tree>/.scion` holds only `project-id` with the ID the error names (move anything else out of the tree); then `lever up` |
-| `lever apply`/`up` fails at `project-marker`: "… holds something other than …" | something wrote into the directory lever was making to replace the one-file marker, or into `.scion` right after the rename | inspect the tree; make `.scion` a directory holding only `project-id` with the ID the error names, remove any `.scion.lever-new.*`, and run again |
-| `lever apply`/`up` fails at `project-marker`: "the tree's one-file project marker … records project slug …" or "… cannot be converted" | the tree still has the one-file `.scion` marker an older scion wrote, and lever cannot convert it without moving the project's registration (see [upgrading onto scion's directory marker](#upgrading-onto-scions-directory-marker)) | for another slug: to keep the agent homes, in the jail rename `~/.scion/project-configs/<old slug>__<id>` to `lever__<id>`, set `project-slug: lever` in the file, and run again. Otherwise register the tree as a new project as the error says |
-| Doctor's `hub authentication` row fails | the hub runs without lever's auth settings (started by hand, or before a key change), the hub admits an address nobody invited (not `invite_only`), the jail's public key differs from the host key or its directory or file is not root's or is writable by others, a login provider is configured, or scion's dev token exists | `lever apply` (it reinstalls the key, pins the settings, removes the dev token and restarts the hub when they differ) |
-| Doctor's `hub identities` row fails | another hub admin exists, the controller holds a token lever did not record, or scion's dev user was renamed since the last apply | `lever apply` (it demotes extra admins, restores the controller's address and revokes the controller's tokens lever did not record; a token the hub lists without a prefix is reported, not revoked) |
 
 ## Two instances on one host
 
@@ -2133,7 +1896,7 @@ the store by hand corrupts it further.
   container, the manager's and the workers', with anything written inside a container outside
   its mounts (packages an agent installed at run time, for example); podman volumes and networks
   in the jail.
-- **Kept:** the hub database (`~/.scion` in the guest), the agent homes, where each conversation
+- **Kept:** the agent homes, where each conversation
   lives (bind mounts under `~/.lever/agents/`, outside the podman store), the tree, and lever's
   state on the host, the agent records in `.lever-state/runtime/` included. `lever up`
   re-applies lever's guest configuration either way. An agent that was running reads `error`
@@ -2143,18 +1906,17 @@ the store by hand corrupts it further.
 
 1. **Back up first.** Open a shell in the guest as the jail user (`orb -m lever-<name>` or
    `limactl shell lever-<name>`). Do not use `lever stop` here: it powers the guest off, and the
-   steps below need it running. Stop the hub so its database is not written during the copy
-   (`scion server stop`), then the agent containers so no agent writes its home during the copy
-   or is killed mid-write by the reset (`podman stop --all`; on a damaged store it may fail for
-   some containers, which the reset then removes). Then copy the scion directory, which holds the
-   hub database (`hub.db`), to a place outside the podman store:
+   steps below need it running. Stop the agent containers so no agent writes its home during the
+   copy or is killed mid-write by the reset (`podman stop --all`; on a damaged store it may fail
+   for some containers, which the reset then removes). Then copy the agent homes to a place
+   outside the podman store:
 
    ```sh
-   (umask 077; tar -C "$HOME" -czf "$HOME/scion-backup-$(date +%Y%m%d-%H%M%S).tar.gz" .scion)
+   (umask 077; tar -C "$HOME" -czf "$HOME/agents-backup-$(date +%Y%m%d-%H%M%S).tar.gz" .lever/agents)
    ```
 
-   Make sure the agent homes are in a backup too. If a container still exists, this lists its
-   bind mounts (and nothing else, so no environment value is printed):
+   If a container still exists, this lists its bind mounts (and nothing else, so no environment
+   value is printed):
 
    {% raw %}
    ```sh
@@ -2162,9 +1924,8 @@ the store by hand corrupts it further.
    ```
    {% endraw %}
 
-   Copy any home directory outside `~/.scion` the same way, `~/.lever/agents` (every agent's home,
-   the manager's included) among them. Copy the archives off the guest if
-   the guest itself is in doubt.
+   Copy any home directory outside `~/.lever/agents` the same way. Copy the archives off the guest
+   if the guest itself is in doubt.
 2. **Reset the store, as the jail user** (the same shell; not as root, whose store is a different
    one): `podman system reset --force`. If podman complains about `XDG_RUNTIME_DIR`, run
    `export XDG_RUNTIME_DIR=/run/user/$(id -u)` first.
@@ -2174,8 +1935,8 @@ the store by hand corrupts it further.
 4. `lever doctor`: the *podman storage* row should read `no orphan layers`.
 
 If `lever up` then exits 3 (the resume failed), see the troubleshooting table; the record and the
-conversation are still kept. To restore the backup, stop the hub, move the damaged `~/.scion`
-aside and unpack the archive in `$HOME`.
+conversation are still kept. To restore the backup, stop the agents (`lever stop --keep-vm`),
+move the damaged `~/.lever/agents` aside and unpack the archive in `$HOME`.
 
 ## Nested virtualization
 
@@ -2361,7 +2122,7 @@ never uses `--fresh` for this.
 ### If a nested VM wedges the guest
 
 1. With the crash recovery in place the guest should panic and reboot by itself within seconds of
-   the oops or soft lockup. The hub and the manager do not come back by themselves: run
+   the oops or soft lockup. The manager does not come back by itself: run
    `lever up`, which resumes the manager (above).
 2. If the guest stays wedged (no answer from `limactl shell <vm> true`, QEMU at full CPU), stop
    it on the host: `limactl stop --force <vm>`, or kill its QEMU process. Then `lever up`.
@@ -2501,198 +2262,12 @@ driver).
    differs). When the new release changed no in-jail code, the row passes and names both
    releases: no image rebuild and no manager restart is needed.
 
-### Upgrading to 2.0: the manager moves off scion
+### Upgrading from 1.x
 
-In 2.0 every agent runs on Lever's own podman runtime, the manager included. Rebuild the agent
-image first (the jail ABI changed). If the instance is up, run `lever stop` first, or the upgrade's
-first `lever up` refuses: the new pasta drop-in has no loopback mapping, and lever changes it only
-while no container runs ("containers in the jail still run with the old network setup, so lever
-changed nothing: run `lever stop`, then `lever up`"). Then one `lever up` (or `lever apply`) moves
-the workers and spawned agents (below), then the manager, in the `migrate-agents` step, before
-the manager starts. For the manager it:
-
-1. suspends it through scion if podman shows its container running, and waits up to 60 s for the
-   container to go;
-2. backs up its conversation from scion's home (reason `scion-migration`), into the manager's
-   backups (`lever conversation list` shows it). A failed backup stops the move with nothing
-   changed, and names `lever up --move-without-backup NAME` (NAME the manager's), which moves it
-   without that backup; whatever conversation scion's home still holds is then lost. A lookup
-   that finds no scion registration of the tree is a failed backup too: lever cannot tell whether
-   scion keeps the home elsewhere, so it neither moves the home nor deletes the hub record;
-3. moves its home to `~/.lever/agents/<project>/<name>/home` in the VM, and removes the moved
-   home's `.scion` (its hub token);
-4. writes its record in `.lever-state/runtime/agents.json`, shaped from the config and held so
-   nothing starts it (`lever up`, a restore, a new conversation, the broker's certificate heal):
-   suspended, with a continued next start (also when the hub reads it stopped, which is what
-   scion records when the jail powers off under it); or stopped, with a fresh one, when its home
-   was created empty;
-5. deletes its hub record (after a backup of whatever conversation scion's home still holds,
-   unless `--move-without-backup` names the manager), confirms with a fresh list that the hub
-   holds none, and only then releases the hold. An unconfirmed delete fails the step, and the
-   next `lever up` retries it;
-6. removes the enrolment ticket scion's start left in the tree (`<tree>/.lever/bootstrap.json`).
-
-Every list of the hub's agents in the move is by the hub project id Lever recorded, never through
-the tree's `.scion/project-id`; with no recorded id the step fails. After the workers and the
-manager are moved, the step lists the hub once more and fails, naming each record left, while the
-hub holds any agent record, before the manager starts.
-
-It prints one line once its record is written, so a run stopped before the hub delete is
-confirmed still names the backup:
-
-```text
-lever: moved manager "<name>" off scion (conversation backed up as <id>); its next start is continue
-```
-
-Then `start-manager` resumes the manager on its conversation. At that first start init removes
-scion's hooks from its `~/.claude/settings.json`, scion's block from its `~/.claude/CLAUDE.md` and
-scion's skills from its home. Any failure fails the step, and the next `lever up` continues where
-this one stopped. `lever up --fresh` on the upgrade still runs the move first; the backup stays.
-
-**There is no way back.** An older Lever does not know the new home or record; the backup holds
-the conversation.
-
-What else changes for the manager in 2.0:
-
-- On Lima the chat page has a [web terminal](/remote-access/#the-terminal) for every agent, the
-  manager included; `lever attach` needs no token.
-- `sciontool status` no longer works in it; it reports with `report_status`, like every agent.
-- `lever ssh` is gone.
-- Web chat history from before 2.0 is copied onto the chat server once, in the `hub-chat-import`
-  step, before `migrate-agents` deletes the hub's agent records it reads. Each step line names
-  each chat's count, or why it was skipped. A failure stops the run before any agent is moved:
-  fix what it names and run `lever up` again, or `lever up --skip-chat-import` to go on without
-  the history ([history from the hub](/remote-access/#history-from-the-hub)). Chat history from a
-  pre-release build (`.lever-state/msgstore/`) is not shown; `lever up` names its directory.
-
-### Upgrading onto Lever's own agent runtime
-
-From 2.0 every worker and spawned agent runs on Lever's own podman runtime, as the manager does
-([above](#upgrading-to-20-the-manager-moves-off-scion)). Rebuild the agent image first (the jail
-ABI changed). Then one `lever up` (or `lever apply`) moves the agents an older Lever left on scion,
-in the `migrate-agents` step after `register-project` and before the manager's own move. For each
-agent, under its lifecycle lock, it:
-
-1. suspends it if it runs, and waits up to 60 s for its container to go;
-2. backs up its conversation from scion's home (reason `scion-migration`), into
-   `.lever-state/agent-conversations/<name>/<id>/projects.tar.gz`. A failed backup stops this
-   agent before its home moves: it stays suspended on scion and waits. `lever up
-   --move-without-backup NAME` skips this backup for NAME, to finish an agent whose backup keeps
-   failing; its conversation then moves with its home, unsaved;
-3. moves its home to `~/.lever/agents/<project>/<name>/home` in the VM, and removes the moved
-   home's `.scion` (its hub token and scion's staged secrets). With no home to move it makes an
-   empty one, and the agent's next start is a new conversation;
-4. writes its runtime record: suspended, or stopped when it was stopped on the hub or its template
-   is gone. An agent whose template is gone gets the configured default image (the one a worker
-   with no image of its own runs), never the image its hub record names;
-5. deletes its hub record, and confirms the delete with a fresh list. The hub's delete revokes
-   every credential the hub issued the agent and keeps the record when it cannot, so a confirmed
-   delete is a confirmed revocation;
-6. only then takes it off the gate's list: until its hub record is confirmed gone, an adopted
-   agent still waits.
-
-The step prints one line per agent:
-
-```text
-lever: moved worker off scion (conversation backed up as <id>); it is not running, and its next start is continue
-```
-
-Every moved agent stays down, as after `lever stop`. Resume the ones you need (`lever worker
-resume NAME`, or let the manager do it). A suspended agent continues its conversation; a stopped
-one starts a new one. At its first start, init removes scion's hooks from its
-`~/.claude/settings.json` and scion's block from its `~/.claude/CLAUDE.md`. Keep the backup
-elsewhere if you want it beyond the agent's newest 10 backups in that directory.
-
-**The gate is per agent.** The records file `.lever-state/runtime/agents.json` holds the gate in
-`migration`:
-
-- `pending`: no migration has read the hub yet. Every worker and spawned agent waits, and so does a
-  spawn.
-- `partial`: a migration read the hub. Only the agents in `unmoved` (still on the hub, adopted or
-  not) wait. Every other agent works.
-- `done`: nothing waits. The step is then a no-op that costs one file read.
-
-A lifecycle verb (start, resume, stop, suspend, recycle, purge, destroy, new session, session
-switch, wake) on an agent that waits answers 503 with reason `busy` (exit `75` from `lever
-worker`):
-
-```text
-busy: agent NAME has not been moved off scion yet; run `lever up` to finish its move, or remove NAME from the config
-```
-
-A spawn while the gate is `pending` answers:
-
-```text
-busy: the agents' move off scion has not run yet; run `lever up` to finish the upgrade, then try again
-```
-
-One agent that keeps failing holds up no other, and neither does it hold up the bring-up. An agent
-the step cannot move is a warning, named with the step it stopped at (`read`, `suspend`, `backup`,
-`move-home`, `adopt`, `delete-hub-record`, `release`), the reason and the fix; it keeps waiting,
-and the step goes on to start the manager:
-
-```text
-lever: warning: worker was not moved off scion (at backup: …); it stays refused until it is, and every other agent works. To finish it, fix what it names, then run `lever up` again (it continues where this stopped); to move it without a backup of its conversation, run `lever up --move-without-backup worker`
-```
-
-Fix the cause and run `lever up` again: every step checks its own result first, so the next run
-continues where this one stopped. Only a gate the broker could not write fails the step. A hub
-record that is neither the manager, a configured worker nor a registered spawned agent is named
-and left alone; it does not hold the gate, and `lever worker purge NAME --orphan --force` deletes it
-from the hub.
-
-Doctor's *the hub holds no agent* row fails naming each agent still to move, with the fixes above;
-it also fails while the hub holds any agent record, the manager's included, or while the move is
-pending. There is no *agent hub tokens* row.
-
-**There is no way back.** An older Lever does not know the new homes or records. If a
-conversation does not continue after the move, its backup holds it.
-
-### Upgrading onto lever-signed hub identities
-
-The first apply after upgrading from a lever that used dev-auth windows migrates the hub's
-identities while agents run, with one hub restart. Read [the first apply after
-upgrading](#the-first-apply-after-upgrading) before you upgrade, and do not downgrade afterwards.
-
-### Upgrading onto scion's directory marker
-
-scion now keeps a project's marker in the tree as a directory, `<tree>/.scion/`, holding a file
-`project-id`, and refuses the one-file `<tree>/.scion` marker older scions wrote: with it in place
-no agent starts, resumes or lists. The first `lever apply` (or `up`, or `reload`) on this release
-converts it before any other step, through the jail's own view of the tree. It converts only
-while no container runs in the jail: the manager can write the tree root, and one running across
-the conversion could reach into the new directory before the read-only bind of `.scion` that
-every manager start makes covers it. With the manager or any worker running, lever stops and says so; run
-`lever stop`, then `lever up`, and the conversion runs before anything starts. lever asks podman
-again once the conversion is done: if a container started meanwhile, or podman cannot say, the
-apply fails, since the converted `.scion` may have been written; check that it holds only
-`project-id` with the ID the error names, then `lever stop` and `lever up`.
-
-1. lever reads the project ID and slug from the file. The slug must be the one scion now derives
-   from the tree's mount point (`lever`); otherwise lever stops and says why, since converting
-   would leave the agents' homes behind.
-2. It builds the new directory beside the file (`.scion.lever-new.*`, on the tree's own filesystem
-   so the rename is atomic), checks it holds only the `project-id` it wrote, removes the file and
-   renames the directory into place, then checks the result the same way. Anything else in it
-   stops lever, which leaves both for you to inspect. The new `project-id` holds the same ID, so the jail's
-   `~/.scion/project-configs/lever__<first 8 of the id>` stays the project's registration: the
-   manager's home, its conversation and every suspended agent record are kept.
-3. It reads the marker back and checks it names the same ID. `scion init` then adds empty
-   `agents/` and `templates/` directories to it.
-
-A tree that already has the directory is left alone. lever logs one line when it converts.
-
-To go back to an older lever afterwards, reverse the step first: the older scion refuses the
-directory. With the instance stopped (`lever stop`), on the host:
-
-```sh
-cd <tree>
-id=$(cat .scion/project-id)
-mv .scion .scion.dir-backup
-printf 'project-id: %s\nproject-name: lever\nproject-slug: lever\n' "$id" > .scion
-```
-
-Then run the older lever's `lever up`. Remove `.scion.dir-backup` once it is up.
+A 1.x install is not upgraded in place. `lever up` and `lever apply` on one stop with "this is a
+Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade guide)" and change nothing.
+The separate `lever-upgrade-1x` tool carries the install over: export with 1.x running, install
+2.0, import, then `lever up`. See [upgrading from 1.x](/upgrade-from-1x/).
 
 ### Moving a Lima VM to Ubuntu 26.04
 
@@ -2706,7 +2281,7 @@ kernel* row names the guest's release and says when it is not the one new VMs ge
 To move a VM to 26.04, recreate it:
 
 1. `lever conversation backup` (the jail must be up).
-2. `lever destroy`. It deletes the VM and everything in it: the hub's database, the agent homes,
+2. `lever destroy`. It deletes the VM and everything in it: the agent homes,
    the podman store, and anything an agent left in the guest outside the tree. The tree and the
    instance's `.lever-state` are on the host and are not touched.
 3. `lever up`. This is a first boot: it downloads the 26.04 image (about 0.9 GB, once per host),

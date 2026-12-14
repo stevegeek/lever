@@ -188,7 +188,7 @@ func TestManagerStartIgnoresTaskFile(t *testing.T) {
 }
 
 // An existing record is resumed; a running one is left alone; a task given
-// for an existing record is refused, since scion fixes it at creation.
+// for an existing record is refused, since the record fixes it at creation.
 func TestOperatorWorkerStartExisting(t *testing.T) {
 	b, rt, _ := operatorStartBroker(t, "suspended", false, "from the file")
 	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerStart, `{"worker":"worker"}`)

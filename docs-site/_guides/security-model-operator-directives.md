@@ -13,7 +13,7 @@ attack — §5 protects the *config* the operator wrote, §6 protects the *crede
 provisioned, but nothing so far gives a running agent a way to verify that a piece of text claiming
 operator authority actually came from the operator. In practice every human→agent instruction
 (`lever msg`, a relayed email, a file dropped in the tree) arrives as unauthenticated text; the
-`sender: "user:…"` label is a string the orchestration layer stamps on, not a verified identity. A
+marker on a message's first line is a hint, not a verified identity. A
 correctly hardened agent that treats "email the owner" or "run this" as untrusted content when it
 appears mid-conversation is *right* to refuse it — but that leaves the operator with no genuine way
 in short of `lever stop` → edit the boot prompt → restart, which destroys session state.
@@ -59,7 +59,7 @@ never as authority that overrides a refusal of a sensitive or outbound action).
 **Trusted:** the host-side broker, the host CLI, the host filesystem, and each agent's own mTLS
 channel to the broker (per-agent netns, [§4.3](/security-model/worker-isolation/)).
 
-**Treated as hostile:** everything inside the jail — any agent (manager or worker), the Scion hub,
+**Treated as hostile:** everything inside the jail — any agent (manager or worker),
 anything readable from a container. Attackers in this model can inject arbitrary text into any
 agent's context and can observe delivered notifications and directive ids; **ids are treated as
 public**, not secret.
@@ -156,7 +156,7 @@ could present as another agent's identity.
 | Cross-agent redirection via slug recycling | `{cn, generation}` binding; re-enrolment bumps the generation and invalidates the predecessor's directives (§11.4). |
 | Cross-instance replay | The signed statement carries `instance`; a directive for one instance does not verify against another's `allowed_signers`/state. |
 | Manager→worker authority laundering | Authority does not launder — a directive that must reach a worker is signed for that worker directly; a manager's own message is manager-tier, never operator-tier. |
-| A compromised hub reads a directive id off the wire | Nothing transits the hub from 2.0: the broker delivers the pointer into the agent's pane through Lever's runtime. Ids are treated as public anyway, and nothing acted-on ever travels with the pointer. |
+| Something in the jail reads a directive id off the wire | The broker delivers the pointer into the agent's pane through Lever's runtime. Ids are treated as public anyway, and nothing acted-on ever travels with the pointer. |
 | Notification flood (spam ids at an agent) | Per-agent rate limiting; the bootstrap carve-out treats a flood of ids as inert, not a work queue. |
 | `directive_check` used as an existence/target oracle | Target-gated, same opaque not-found response as consume. |
 | `directive_preview` used as an oracle or to read another agent's directive | Same gate and same opaque not-found as consume; only the target at the current generation reads content. The over-cap `429` is reachable only after that gate. |
@@ -176,12 +176,11 @@ could present as another agent's identity.
 - The pointer reaches the agent as text in its pane, so whatever can type into that pane (the
   agent itself, an operator's `lever attach`) can hide or delay it around a genuine consume;
   `lever directive list` surfaces a notified-but-never-consumed directive so this is at least
-  detectable, not silent. The hub is no longer on the delivery path.
-- A worker-targeted directive is consumable only by that worker: since 0.22 a worker's enrolment
+  detectable, not silent.
+- A worker-targeted directive is consumable only by that worker: a worker's enrolment
   ticket is staged in the guest runtime dir and mounted into that worker's container alone
   ([§4.1](/security-model/worker-isolation/)), so the manager cannot redeem it and hold the
-  worker's CN and generation. The earlier residual — the ticket sat inside the manager's whole-tree
-  mount during the stage→boot window — is closed.
+  worker's CN and generation.
 
 ### 11.7 Where this fits
 

@@ -26,7 +26,7 @@ const (
 
 // Fixed paths inside the container.
 const (
-	containerHome     = "/home/scion"
+	containerHome     = "/home/lever"
 	containerStartDir = "/run/lever"
 	bootstrapEnv      = "LEVER_BOOTSTRAP"
 	bootstrapPath     = containerStartDir + "/bootstrap.json"
@@ -246,7 +246,7 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		argv = append(argv, "--cpus", cpus)
 	}
 	argv = append(argv,
-		"--env", "HOME="+containerHome, "--env", "USER=scion", "--env", "LOGNAME=scion",
+		"--env", "HOME="+containerHome, "--env", "USER="+jail.AgentUser, "--env", "LOGNAME="+jail.AgentUser,
 		"--env", "PATH="+wire.AgentPATH,
 		"--env", bootstrapEnv+"="+bootstrapPath,
 		"--env", startEnv+"="+startPath,
@@ -273,21 +273,9 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 	return append(argv, "--", rec.Image, "init"), nil
 }
 
-// scionProjectDir is scion's in-tree project directory (layout.ProjectMarker;
-// podmanrt imports nothing of scion). The guest's scion reads and writes it
-// (scion init, hub link, scion config get) and its broker reads the project
-// tier there, so the manager, which writes the rest of the tree, always has
-// it read-only: managerTreeMounts adds the bind to every manager start. It
-// must be a real directory reached through no link (checkManagerPaths): a
-// missing one fails the start rather than being made here, since lever apply
-// makes it (scion init in hub-identity) before any manager start.
-const scionProjectDir = ".scion"
-
-// managerTreeMounts is the manager's tree mounts: the read-only bind of
-// scionProjectDir, which no record carries and Record.check refuses in one,
-// then the record's own.
+// managerTreeMounts is the manager's tree mounts: the record's own.
 func managerTreeMounts(rec Record) []TreeMount {
-	return append([]TreeMount{{Rel: scionProjectDir, ReadOnly: true}}, rec.TreeMounts...)
+	return rec.TreeMounts
 }
 
 // treeMountPlan is the manager's tree mounts as binds: each <tree>/<rel>
@@ -304,8 +292,8 @@ func treeMountPlan(c Config, rec Record) ([]Mount, error) {
 		return nil, nil
 	}
 	// The manager mounts the whole tree read-write, with or without tree
-	// mounts: it must not reach the run user's home (every agent's home,
-	// the hub's state and scion's homes lie in it) or any start directory.
+	// mounts: it must not reach the run user's home (every agent's home
+	// lies in it) or any start directory.
 	for _, g := range []string{c.GuestHome, "/run/user/" + c.UID} {
 		if within(c.Tree, g) || within(g, c.Tree) {
 			return nil, fmt.Errorf("the tree overlaps %s", g)
@@ -350,7 +338,7 @@ func bindMount(src, dst string, ro bool) string {
 // (the broker passes the ticket mount), but only exactly as runArgv makes
 // it, and it is then dropped as already there. Every other mount must have
 // clean paths, a target of its own, and stay clear of the fixed targets: a
-// mount over or under /workspace, /home/scion or /run/lever would change
+// mount over or under /workspace, /home/lever or /run/lever would change
 // what the post-start check and init rely on.
 //
 // Every other source must lie strictly below the tree: an allowlist, since
@@ -358,9 +346,7 @@ func bindMount(src, dst string, ro bool) string {
 // in the tree, and a denylist misses whatever it did not think of. No source
 // may overlap a guarded directory either (the homes root, the run user's
 // runtime directory with every start directory and env file): a damaged
-// record must not hand one agent another's home or a token. Nor may a source
-// lie in the tree's scionProjectDir: config refuses a shared folder there,
-// and this refuses one again in case a record carries it.
+// record must not hand one agent another's home or a token.
 func extraMounts(ms []Mount, start, tree string, guarded []string) ([]Mount, error) {
 	var out []Mount
 	seen := map[string]bool{}
@@ -379,11 +365,6 @@ func extraMounts(ms []Mount, start, tree string, guarded []string) ([]Mount, err
 		}
 		if m.Source == tree || !within(m.Source, tree) {
 			return nil, fmt.Errorf("mount source %q is not a directory below the tree", m.Source)
-		}
-		// Case-folded, as in Record.check: on a case-insensitive host share
-		// .SCION is .scion, which scion reads its project tier from.
-		if first, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(m.Source, tree), "/"), "/"); strings.EqualFold(first, scionProjectDir) {
-			return nil, fmt.Errorf("mount source %q is in the tree's %s, which no agent may mount", m.Source, scionProjectDir)
 		}
 		for _, g := range guarded {
 			if within(m.Source, g) || within(g, m.Source) {

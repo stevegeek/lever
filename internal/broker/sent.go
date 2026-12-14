@@ -39,14 +39,6 @@ func (s *sentRecord) get(now time.Time) (*sentledger.Ledger, error) {
 
 const sendTimeout = time.Minute
 
-// heldNote is the answer's note for a send the hub held (agentrt.ErrMessageHeld):
-// the recipient stopped running between the broker's phase read and the
-// send. The hub's hold has its own rules, not the broker queue's: it expires
-// after a day by default and tells a user sender nothing when it does, and
-// the message may arrive before or after messages the broker queued.
-const heldNote = "The recipient stopped running as the message went out, so the hub holds it and delivers it when the recipient next runs. " +
-	"It is not in lever's queue (`msg list` does not show it); if the recipient does not run within about a day, the hub drops it without telling you."
-
 // errNotRecorded: a send that cannot be recorded is not made, since it could
 // never verify.
 var errNotRecorded = errors.New("cannot record the message")
@@ -61,8 +53,8 @@ func refLine(marker, ref string) string {
 }
 
 // sendRecorded records a send, then makes it; a send whose record cannot be
-// written is not made. A scion error still leaves a verifiable record: the
-// hub may have delivered the bytes. With the ledger off the send goes out
+// written is not made. A runtime error still leaves a verifiable record:
+// the paste may have delivered the bytes. With the ledger off the send goes out
 // unrecorded and every verify answers unavailable.
 func (b *Broker) sendRecorded(ctx context.Context, recipientCN, slug, kind string, compose func(ref string) string, o agentrt.MsgOpts) (string, error) {
 	return b.sendRecordedPost(ctx, recipientCN, slug, kind, nil, compose, nil, 0, o)
@@ -184,7 +176,7 @@ func (b *Broker) finishSendLocked(ctx context.Context, e sentledger.Sent, o agen
 	}
 	led, err := b.sent.get(time.Now())
 	if err == nil {
-		err = led.Done(e, time.Now(), merr == nil || errors.Is(merr, agentrt.ErrMessageHeld))
+		err = led.Done(e, time.Now(), merr == nil)
 	}
 	if err != nil {
 		b.audit("msg", e.Recipient, "error", "send "+e.Kind+" "+e.ID+": recording the end: "+err.Error())
@@ -208,10 +200,10 @@ func (b *Broker) deliver(ctx context.Context, slug string, o agentrt.MsgOpts) er
 // paste is one delivery through the runtime; the caller holds the pane
 // lock. A failed delivery to an agent on the event log is logged as
 // DELIVERY_FAILED, with fixed text: the runtime's error is never an agent's
-// to read. A message the hub holds is not a failure.
+// to read.
 func (b *Broker) paste(ctx context.Context, slug string, o agentrt.MsgOpts) error {
 	err := b.runtime.Message(ctx, o)
-	if err == nil || errors.Is(err, agentrt.ErrMessageHeld) || !b.eventLogWired() {
+	if err == nil || !b.eventLogWired() {
 		return err
 	}
 	if id, _, ok := b.activity.Record(slug); ok && id != "" {

@@ -391,7 +391,7 @@ func TestStartAPIKey(t *testing.T) {
 	}
 	wantMounts := []jail.LiveMount{
 		{Target: "/workspace", Source: testTree + "/workers/worker"},
-		{Target: "/home/scion", Source: "/home/lever/.lever/agents/proj/worker/home"},
+		{Target: "/home/lever", Source: "/home/lever/.lever/agents/proj/worker/home"},
 		{Target: "/run/lever", Source: "/run/user/501/lever/tickets/worker", ReadOnly: true},
 		{Target: "/shared/docs", Source: testTree + "/shared/docs", ReadOnly: true},
 	}
@@ -533,7 +533,7 @@ func TestStartRefusals(t *testing.T) {
 		"bad memory":        func(o *agentrt.StartOpts) { o.Resources.Memory = "2G" },
 		"bad cpu":           func(o *agentrt.StartOpts) { o.Resources.CPU = "-1" },
 		"mount over home": func(o *agentrt.StartOpts) {
-			o.Volumes = []agentrt.VolumeMount{{Source: "/x", Target: "/home/scion/.ssh"}}
+			o.Volumes = []agentrt.VolumeMount{{Source: "/x", Target: "/home/lever/.ssh"}}
 		},
 		"comma mount":       func(o *agentrt.StartOpts) { o.Volumes = []agentrt.VolumeMount{{Source: "/x,ro", Target: "/y"}} },
 		"newline model":     func(o *agentrt.StartOpts) { o.Model = "a\nb" },
@@ -745,7 +745,7 @@ func TestResumeModes(t *testing.T) {
 }
 
 // A resume after a stop with no task starts a fresh session with no task:
-// the start's task is not kept and replayed (scion replayed its prompt.md),
+// the start's task is not kept and replayed,
 // so such a session takes no first turn until a task or a message comes.
 // A new worker session needs its task passed to ResumeTask.
 func TestFreshResumeCarriesNoEarlierTask(t *testing.T) {
@@ -1236,7 +1236,7 @@ func TestResumeMountFailureRestoresRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := mustRecord(t, r, "worker")
-	m.problems = []jail.LiveMountProblem{{Target: "/home/scion", Reason: jail.LiveMountMissing}}
+	m.problems = []jail.LiveMountProblem{{Target: "/home/lever", Reason: jail.LiveMountMissing}}
 	if err := r.Resume(ctx, "worker", ""); !errors.Is(err, ErrMountMismatch) {
 		t.Fatalf("Resume = %v", err)
 	}
@@ -1279,7 +1279,7 @@ func TestRunAndEnvRemovalFailureReportsBoth(t *testing.T) {
 func TestTreePlan(t *testing.T) {
 	got := treePlan("/t", []jail.LiveMount{
 		{Target: "/workspace", Source: "/t/w/a"},
-		{Target: "/home/scion", Source: "/home/x"},
+		{Target: "/home/lever", Source: "/home/x"},
 		{Target: "/s", Source: "/t"},
 		{Target: "/u", Source: "/tt/x"},
 	})

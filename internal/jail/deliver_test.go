@@ -62,7 +62,7 @@ func TestDeliverPaneArgvAndStdin(t *testing.T) {
 		if c.Name != "timeout" || len(c.Args) < 2 || c.Args[0] != "--kill-after=1s" {
 			t.Fatalf("not under the guest's timeout: %v", c.Argv())
 		}
-		wantArgs := []string{"podman", "exec", "--interactive", "--user", "scion", testCID, "sh", "-c", deliverScript, "lever-deliver", testBuffer, want}
+		wantArgs := []string{"podman", "exec", "--interactive", "--user", AgentUser, testCID, "sh", "-c", deliverScript, "lever-deliver", testBuffer, want}
 		if !slices.Equal(c.Args[2:], wantArgs) {
 			t.Fatalf("argv:\n got %q\nwant %q", c.Args[2:], wantArgs)
 		}
@@ -142,7 +142,7 @@ func TestDeliverPaneRefusesBadArgsBeforeExec(t *testing.T) {
 		{testCID, "-t"},
 		{testCID, "lever-msg-00112233aabbccdd-7;x"},
 		{testCID, "lever-msg-00112233aabbccd-7"},
-		{testCID, "scion-msg-00112233aabbccdd-7"},
+		{testCID, "other-msg-00112233aabbccdd-7"},
 		{testCID, "lever-msg-00112233aabbccdd-"},
 	} {
 		r := &deliverRunner{}
@@ -209,13 +209,13 @@ func TestDeliverScriptSequence(t *testing.T) {
 	body := strings.Repeat("x", 100<<10) + "\n$(id) END"
 	code, log, got := runDeliverScript(t, body, "1", "")
 	want := []string{
-		"send-keys -t scion:agent Escape",
-		"send-keys -t scion:agent C-c",
+		"send-keys -t lever:agent Escape",
+		"send-keys -t lever:agent C-c",
 		"load-buffer -b " + testBuffer + " -",
-		"paste-buffer -t scion:agent -p -d -b " + testBuffer,
-		"send-keys -t scion:agent Enter",
-		"send-keys -t scion:agent Enter",
-		"send-keys -t scion:agent Enter",
+		"paste-buffer -t lever:agent -p -d -b " + testBuffer,
+		"send-keys -t lever:agent Enter",
+		"send-keys -t lever:agent Enter",
+		"send-keys -t lever:agent Enter",
 	}
 	if code != 0 || !slices.Equal(log, want) || got != body {
 		t.Fatalf("code %d\nlog %q\nbody intact %v", code, log, got == body)
@@ -233,17 +233,17 @@ func TestDeliverScriptExitStatuses(t *testing.T) {
 		code int
 		last string
 	}{
-		{"send-keys:Escape", "1", 13, "send-keys -t scion:agent Escape"},
-		{"send-keys:C-c", "1", 13, "send-keys -t scion:agent C-c"},
+		{"send-keys:Escape", "1", 13, "send-keys -t lever:agent Escape"},
+		{"send-keys:C-c", "1", 13, "send-keys -t lever:agent C-c"},
 		{"load-buffer:", "0", 10, "load-buffer -b " + testBuffer + " -"},
 		{"paste-buffer:", "0", 11, "delete-buffer -b " + testBuffer},
-		{"send-keys:Enter", "0", 12, "send-keys -t scion:agent Enter"},
+		{"send-keys:Enter", "0", 12, "send-keys -t lever:agent Enter"},
 	} {
 		code, log, _ := runDeliverScript(t, "hi", c.intr, c.fail)
 		if code != c.code || log[len(log)-1] != c.last {
 			t.Fatalf("%s: code %d, log %q", c.fail, code, log)
 		}
-		if c.code != 12 && slices.Contains(log, "paste-buffer -t scion:agent -p -d -b "+testBuffer) && c.fail != "paste-buffer:" {
+		if c.code != 12 && slices.Contains(log, "paste-buffer -t lever:agent -p -d -b "+testBuffer) && c.fail != "paste-buffer:" {
 			t.Fatalf("%s: pasted before a not-delivered exit", c.fail)
 		}
 	}

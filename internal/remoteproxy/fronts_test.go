@@ -174,11 +174,10 @@ func TestBindHostAdmittedOnlyOnItsPort(t *testing.T) {
 	}
 }
 
-// A header a browser, a hub-facing caller or display settings could choose
+// A header a browser, any hop or display settings could choose
 // must be refused by config as the identity header.
 func TestConfigRefusesStrippedIdentityHeaders(t *testing.T) {
-	for _, h := range []string{"Authorization", "Cookie", "X-Scion-Agent-Token", "X-Scion-Broker-Signature",
-		"X-Forwarded-User-Email", "X-Goog-Iap-Jwt-Assertion", "X-Api-Key",
+	for _, h := range []string{"Authorization", "Cookie", "X-Forwarded-User-Email", "X-Goog-Iap-Jwt-Assertion", "X-Api-Key",
 		"Tailscale-User-Name", "Tailscale-User-Profile-Pic"} {
 		dir := t.TempDir()
 		p := writeLeverYAML(t, dir, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n"+

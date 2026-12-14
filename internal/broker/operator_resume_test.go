@@ -100,7 +100,7 @@ func TestOperatorResumeRefusalReasons(t *testing.T) {
 			b.agentMigrated = func(string) (bool, error) { return false, errors.New("SECRET damaged file") }
 		}, http.StatusServiceUnavailable, ReasonBusy},
 		"task not applied": {asleep, `{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
-			rt.resumeErr = fmt.Errorf("scion resume worker: %w", agentrt.ErrTaskNotApplied)
+			rt.resumeErr = fmt.Errorf("podman start worker: %w", agentrt.ErrTaskNotApplied)
 		}, http.StatusConflict, ReasonHubRefused},
 	} {
 		rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: tc.agents}}
@@ -191,7 +191,7 @@ func TestOperatorNoteRefusalReason(t *testing.T) {
 	}
 }
 
-// errHubRefusedForTest reads as a hub refusal to scion.IsRefusedByHub.
+// errHubRefusedForTest is a runtime refusal of the resume.
 var errHubRefusedForTest = errors.New("resume: missing required scope agent:lifecycle")
 
 // A revoke that lands while the resume waits for the worker's lock is seen

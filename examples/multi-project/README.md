@@ -33,7 +33,7 @@ lever apply --dry-run   # preview the bring-up plan only
 ```
 
 This `lever.yaml` uses `broker.llm_auth: subscription` but sets no
-`manager.credential_file`. Add `credential_file: ~/.scion/oauth-token` (0600, mint
+`manager.credential_file`. Add `credential_file: ~/.config/lever/oauth-token` (0600, mint
 with `claude setup-token`) as in `hello-worker`, or see
 [getting-started-first-run.md](../../docs-site/_guides/getting-started-first-run.md).
 

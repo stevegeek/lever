@@ -70,8 +70,8 @@ const maxTranscriptFiles = 8
 // session that claude --continue can load: a regular file in
 // transcriptDirRel named as claude names a session's transcript (its
 // session id, a UUID, then ".jsonl"; transcriptName) with a conversation
-// line in it (conversationLine). Any other non-empty file (a home moved
-// from scion or restored from a backup can hold one) would make claude
+// line in it (conversationLine). Any other non-empty file (a home carried
+// over from Lever 1.x or restored from a backup can hold one) would make claude
 // --continue exit 1 with "No conversation found to continue", and the
 // agent's container with it, at every start. The home is the agent's: the
 // directories walked must not be links, a transcript must be a regular file

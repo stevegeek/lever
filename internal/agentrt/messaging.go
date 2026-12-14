@@ -21,21 +21,19 @@ type Event map[string]any
 
 func (e Event) ID() string { id, _ := e["id"].(string); return id }
 
-// WorkerReportedPrefix starts every event message lever relays. The hub builds
+// WorkerReportedPrefix starts every event message lever relays. The broker builds
 // a notification's message from fields the watched agent sets, so the text is
-// the worker's, never lever's or the hub's statement.
+// the worker's, never lever's statement.
 const WorkerReportedPrefix = "worker-reported: "
 
 const maxEventMessage = 1024
 
 // ExcerptPrefix starts a notification's "excerpt": text another principal
-// wrote (scion e8160a10 on; an artifact review's summary note), data like a
-// worker's message.
+// wrote (an artifact review's summary note), data like a worker's message.
 const ExcerptPrefix = "excerpt-reported: "
 
-// maxEventField bounds the other string fields of a notification. scion
-// e8160a10 adds kind, resourceType and resourceId, and an agent can shape
-// what they hold.
+// maxEventField bounds the other string fields of a notification (kind,
+// resourceType, resourceId and the like): an agent can shape what they hold.
 const maxEventField = 128
 
 // WorkerReported returns a copy of e that is safe to show the manager as data:
@@ -53,7 +51,7 @@ func WorkerReported(e Event) Event {
 		case bool, float64, int, int64, nil:
 		default:
 			// A nested object or array could carry text past the
-			// sanitizing; scion's notifications hold none, so drop it.
+			// sanitizing; lever's notifications hold none, so drop it.
 			v = nil
 		}
 		clean := boundedText(termsafe.Sanitize(k), maxEventField)
@@ -92,8 +90,8 @@ func boundedText(s string, limit int) string {
 	return s
 }
 
-// StatusLabel is a notification status when it is one the hub produces, ""
-// when empty, else UNRECOGNISED. The hub derives it from fields the watched
+// StatusLabel is a notification status when it is one the broker produces, ""
+// when empty, else UNRECOGNISED. The broker derives it from fields the watched
 // agent can post as any text.
 func StatusLabel(status string) string {
 	lower := strings.ToLower(status)
@@ -101,7 +99,7 @@ func StatusLabel(status string) string {
 	case status == "":
 		return ""
 	case status != strings.ToUpper(lower):
-		// The hub upper-cases what it stores; any other casing is not its.
+		// Statuses are upper-case; any other casing is not one.
 	case status == "DELETED", status == "DELIVERY_FAILED":
 		return status
 	case ActivityLabel(lower) == lower, PhaseLabel(lower) == lower:
@@ -109,11 +107,6 @@ func StatusLabel(status string) string {
 	}
 	return strings.ToUpper(LabelUnrecognised)
 }
-
-// ErrMessageHeld is a send the hub accepted but holds until the recipient is
-// ready (a suspended agent, from scion 6854056456 on), exiting 0. It is not
-// delivered: the hub sends it at resume, or drops it when its hold expires.
-var ErrMessageHeld = errors.New("the hub holds the message until the agent is ready; it is not delivered yet")
 
 // Delivery errors of a runtime that pastes messages into an agent's pane
 // itself (the podman runtime). Only ErrNotRunning, ErrNotReady and

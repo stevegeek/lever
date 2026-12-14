@@ -79,8 +79,8 @@ func TestRealRunnerHonorsDir(t *testing.T) {
 
 func TestFakeRunnerRecordsDir(t *testing.T) {
 	f := NewFakeRunner()
-	f.Script("scion init", Result{})
-	_, _ = f.RunIn(context.Background(), "/work/a", nil, "scion", "init")
+	f.Script("git init", Result{})
+	_, _ = f.RunIn(context.Background(), "/work/a", nil, "git", "init")
 	if f.Calls[0].Dir != "/work/a" {
 		t.Fatalf("dir=%q", f.Calls[0].Dir)
 	}

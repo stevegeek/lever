@@ -30,7 +30,8 @@ import (
 var ErrUnsafe = errors.New("host record is writable by another user")
 
 // MaxLine bounds one record line: a message is at most 16000 characters
-// (scion's messages.MaxMessageLength), so this leaves room for JSON escaping.
+// (voice.MaxText, the chat page's MAX_MESSAGE), so this leaves room for JSON
+// escaping.
 // A longer line is skipped on read.
 const MaxLine = 1 << 20
 

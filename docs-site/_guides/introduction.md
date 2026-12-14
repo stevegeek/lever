@@ -5,12 +5,9 @@ nav_order: 1
 
 # What Lever is
 
-Lever began as a security boundary around
-[Scion](https://github.com/GoogleCloudPlatform/scion), Google's experimental
-container-based orchestrator for LLM coding agents. Lever now starts every
-agent itself, as a rootless podman container, and relays every message through
-its own broker; Scion's hub stays only for web identity, until a later release
-removes it. Lever is what it takes to run agents safely on your own machine:
+Lever runs LLM coding agents on your own machine, each in a rootless podman
+container inside a jail, and relays every message through its own broker. It
+is what it takes to run agents safely:
 
 - a **jail** that contains the whole stack,
 - a **capability broker** that keeps real credentials out of every container,
@@ -23,15 +20,13 @@ issue text, tool output) can be steered into running arbitrary code. The
 moment that agent also holds your model API key and has open internet access,
 a single prompt injection can exfiltrate the key and impersonate you.
 
-Scion contains agents in containers, but it does not contain *itself*: it runs
-on your host, and its general secret model injects credentials into the
+A plain container orchestrator contains agents in containers, but not
+*itself*: it runs on your host, and it usually injects credentials into the
 container in cleartext. Lever closes that gap.
 
-## What Lever adds over Scion
+## What Lever adds over a plain container orchestrator
 
-Lever draws a boundary *around* Scion:
-
-| | Scion alone | With Lever |
+| | A plain orchestrator | With Lever |
 |---|---|---|
 | **Containment** | runs on your host | the whole stack runs in an isolated VM (OrbStack isolated machine, or a Lima VM on Linux/non-OrbStack macOS); agents run in rootless podman |
 | **Network egress** | open by default | LAN and non-allowlisted host ports dropped; public internet open by default, or `egress: closed` to seal the jail to the broker alone |

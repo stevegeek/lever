@@ -204,7 +204,7 @@ func TestJailToolRouteSlowBackendCompletes(t *testing.T) {
 	}
 }
 
-// slowStartRuntime is a fakeRuntime whose Start takes delay: a scion start
+// slowStartRuntime is a fakeRuntime whose Start takes delay: a runtime start
 // that legitimately outlives the control bound.
 type slowStartRuntime struct {
 	*fakeRuntime
@@ -217,8 +217,8 @@ func (s *slowStartRuntime) Start(ctx context.Context, o agentrt.StartOpts) error
 }
 
 // A worker dispatch that outlives the control bound still completes with
-// 200: the /worker/* verbs are not handler-bounded (a start waits for scion
-// and the liveness settle window).
+// 200: the /worker/* verbs are not handler-bounded (a start waits for the
+// runtime and the liveness settle window).
 func TestJailWorkerRouteSlowStartCompletes(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker",
 		HostWorkspace: filepath.Join(t.TempDir(), "workers", "worker"),

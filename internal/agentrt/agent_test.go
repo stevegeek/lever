@@ -152,8 +152,7 @@ func TestWaitAgentLiveSettleFailsWhenTheRecordFlips(t *testing.T) {
 	}
 }
 
-// On lever's podman runtime nothing of scion started the agent: neither
-// error may say scion reported success, and both name init's log.
+// On lever's podman runtime both errors name init's log.
 func TestWaitAgentLivePodmanWording(t *testing.T) {
 	list, _ := scriptedList(liveMgr, liveMgr, deadMgr)
 	clk, _ := stepClock()
@@ -164,15 +163,15 @@ func TestWaitAgentLivePodmanWording(t *testing.T) {
 		t.Fatalf("got %v and %v", died, never)
 	}
 	for _, err := range []error{died, never} {
-		if strings.Contains(err.Error(), "scion") || !strings.Contains(err.Error(), "init's last output") {
+		if !strings.Contains(err.Error(), "init's last output") {
 			t.Fatalf("podman wording: %v", err)
 		}
 	}
-	// The scion wording stays for the manager.
+	// A caller that names no runtime gets the plain wording.
 	list, _ = scriptedList(liveMgr, liveMgr, deadMgr)
 	clk, _ = stepClock()
-	if err := waitAgentLive(context.Background(), list, "mgr", LiveBudget{Attempts: 3, Interval: time.Millisecond, Settle: 200 * time.Millisecond}, clk); !strings.Contains(err.Error(), "scion reported success") {
-		t.Fatalf("scion wording: %v", err)
+	if err := waitAgentLive(context.Background(), list, "mgr", LiveBudget{Attempts: 3, Interval: time.Millisecond, Settle: 200 * time.Millisecond}, clk); !strings.Contains(err.Error(), "the record was live, then the harness died") {
+		t.Fatalf("plain wording: %v", err)
 	}
 }
 
@@ -428,7 +427,7 @@ func TestStatusLabel(t *testing.T) {
 	}
 }
 
-// scion e8160a10's new notification fields reach the manager as data: the
+// The newer notification fields reach the manager as data: the
 // excerpt marked and bounded like the message, the others sanitized and
 // bounded, and all of it idempotent.
 func TestWorkerReportedNewFields(t *testing.T) {

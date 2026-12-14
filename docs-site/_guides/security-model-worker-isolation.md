@@ -8,18 +8,16 @@ Part of the [security model](/security-model/). Sections keep their original § 
 
 ## 4. Within the jail: cross-worker isolation (defence in depth)
 
-The jail ([§2](/security-model/jail/)-[§3](/security-model/)) protects host secrets and the LAN. *Within* the jail, the manager
-is an agent in a **Scion project** — Lever registers exactly one project per instance
-([architecture.md §2](/architecture/)). Workers and spawned agents are not hub agents: they are
-podman containers Lever's own runtime starts in the same jail, with their records on the host.
+The jail ([§2](/security-model/jail/)-[§3](/security-model/)) protects host secrets and the LAN. *Within* the jail, every
+agent of the instance ([architecture.md §2](/architecture/)), the manager included, is a podman
+container Lever's own runtime starts in the same jail, with its record on the host.
 Two structural properties bound what one agent can reach.
 
 ### 4.1 Defense by absence: a worker only ever mounts its own subdirectory
 
 Each agent's container bind-mounts **only its own configured workspace path**. The manager's
 container mounts the whole tree root; each worker's container mounts exactly the one subdirectory
-declared for it in config, in place. Neither Scion (for the manager) nor Lever's runtime (for
-workers) enumerates sibling agents to build deny/shadow mounts, so a sibling worker's subdirectory is simply **not a mount source** for a given worker's
+declared for it in config, in place. Lever's runtime does not enumerate sibling agents to build deny/shadow mounts, so a sibling worker's subdirectory is simply **not a mount source** for a given worker's
 container: it is unreadable at the kernel/VM boundary, not merely hidden by convention or file
 permission (container UIDs are synced to the host UID, so file permissions alone give no
 inter-agent isolation here).
@@ -41,7 +39,7 @@ the tree), and never from the homes root or the run user's runtime directory. Th
 `podman create`, then `podman init`, which makes the container's namespaces and mounts and leaves
 its first process waiting before it runs anything of the image, then the mount check, then
 `podman start`. The check reads the container's mounts from the guest kernel's mount table, never
-from inside the container: `/workspace`, `/home/scion`, `/run/lever` (read-only) and each shared
+from inside the container: `/workspace`, `/home/lever`, `/run/lever` (read-only) and each shared
 folder must be mount points from the planned source, and for a source in the tree, from exactly
 that path on the tree's own mount, compared exactly (no case folding). Any difference, or a check
 that cannot run, removes the container with `--force` before it starts, and fails the start; a
@@ -58,9 +56,9 @@ program the agent left in its home never stands in for one Lever starts. The ima
 and not writable by the agent. The agent's own shells may still add its directories to their
 `PATH`: that is its own code in its own container.
 
-This guarantee also holds only on a **non-git tree root**: a git repository at the tree root can
-pull Scion's mount builder into a worktree branch that also bind-mounts the whole `.git` object
-store, through which a worker could read *committed* sibling content. Config validation refuses a git
+This guarantee also holds only on a **non-git tree root**: a git repository at the tree root keeps
+every worker's *committed* content in one `.git` object store, and a mount of that store, or of a
+worktree that points into it, would let a worker read its siblings' history. Config validation refuses a git
 tree root at load time (`checkNonGitTree`, `internal/config/host.go`); it checks only the tree
 itself, not ancestor directories. The guest-side resolution likewise stays within the tree
 regardless of a stray ancestor `.git`. A worker's *own* subdirectory may still contain
@@ -70,152 +68,36 @@ The one opt-in exception is a **shared folder** (`shared_folders`, [§4.5](#45-o
 a tree directory the config names, mounted into the agents it lists and no others.
 
 **The manager still sees everything, by design.** Because the manager's mount is the whole tree,
-and Scion does not shadow child workspace dirs inside a broader mount, the manager's live view
+and Lever's runtime does not shadow child workspace dirs inside a broader mount, the manager's live view
 legitimately includes every worker's in-place edits — the same "mount only your own workspace"
 mechanism, viewed at the manager's wider scope. A compromised *manager* therefore still has
 whole-tree reach ([§7](/security-model/compromise/)); this isolation guarantee is about one *worker* reaching another worker's
 subdirectory, not about bounding the manager.
 
-**scion's project configuration in the tree is fenced.** In a non-git tree,
-`<tree>/.scion` is a directory: scion keeps the project id there, and its broker reads the
-project's configuration tier from it, ahead of the global one in the jail user's `~/.scion`, at
-every agent start: `templates/`, `harness-configs/` and a `settings.yaml` (or `.yml`, `.json`)
-whose allowed roots include `runtimes`, `profiles`, `image_registry`, `default_template` and
-`shared_dirs`. Whoever writes it chose the template, image, volumes and environment of every
-agent scion started. From 2.0 scion starts no agent, the manager included, so nothing an agent
-plants there shapes an agent start. lever writes nothing in `<tree>/.scion` beyond what scion's
-project registration needs. The fence that remains:
-
-- The manager mounts the whole tree read-write, except `.scion`: every manager start binds
-  `<tree>/.scion` read-only over `/workspace/.scion`, whatever the config says, so the manager
-  can neither write it (a planted tier, a rewritten `project-id` that would make every `lever up`
-  refuse, or a race with the scion commands `lever apply` runs on the tree) nor rename or remove
-  it (a mount point). Like a `manager.read_only` entry, it must be a real directory reached
-  through no symbolic link, checked in the guest before the start, and the mount table is checked
-  after the container is created and before anything runs in it. A tree without `.scion` refuses
-  the manager's start rather than lever making one: `lever apply` makes it (scion init in the
-  hub-identity step) before any manager start, so a missing one means something removed it, and
-  `lever up` says how to restore it. As for any read-only entry, the bind covers the directory
-  that existed at the manager's start.
-- No other mount reaches it. A worker `dir`, a template `dir_root` and a shared folder can never be
-  the tree root, and config validation refuses `.scion` (case-folded) as any component of a worker
-  `dir`, a template `dir_root`, a `manager.read_only` entry or a shared folder path. The manager's
-  pins are those paths and their ancestors, so no lever mount covers `.scion` read-write either.
-  A worker dir the manager swaps for a link to `.scion` (or into it) is refused at every worker
-  start, resume and re-enrol bounce: the broker resolves the workspace's real path and refuses one
-  with a `.scion` component, whatever `manager.read_only` says. Without `manager.read_only`, shared
-  folders or templates, worker dirs are not pinned in the manager, so a swap made between that check
-  and the guest's mount gets past it; with any of them set, the pins and the broker's no-link rule
-  close it. So once the worker runs, after every start, resume and re-enrol bounce, the broker also
-  reads the worker container's mounts from the guest's kernel (its mount table, where a bind's
-  source shows with every link resolved, from outside the container) and stops at once a worker
-  that mounts `.scion` or anything in it, case-folded, or whose mounts it cannot read; the record is
-  kept and the refusal names the tree's `.scion` for the operator to check. A worker that did not
-  come live has no container to read, so its record is stopped as well, keeping it from coming up
-  later unchecked. **Limit:** in the
-  seconds between the container's start and that check, such a worker can write `.scion`. So a worker caught mounting it latches the
-  broker: the broker records it in the state directory, outside the tree, and refuses every worker
-  start, resume and re-enrol bounce until the operator's `lever apply`, with no worker container
-  running (a worker whose stop failed could write it again), finds the tier empty and
-  `project-id` naming the project lever recorded, which clears it (a record it cannot write, or a
-  state directory inside the tree, holds the refusal in memory until the broker restarts). Planted
-  templates, harness-configs or settings are also refused at the next manager create or resume
-  (below), and a rewritten `project-id` makes `lever apply` refuse rather than re-register (§4.3.1).
-- Nothing but Lever starts a worker or spawned agent. They are not hub agents, so a direct
-  message sent with `--wake`, the web UI's lifecycle buttons and a scheduled wake cannot start
-  one; every start passes the checks above. As a second layer the broker's queue loop, every
-  30 seconds, reads podman's list of live containers in the jail (podman's container ID, start
-  time and pid, which no agent can set) and, once per container start, the mounts of each worker
-  container it has not checked, and applies the same rule: a worker that mounts `.scion` is
-  stopped and latches the broker, one whose mounts cannot be read is stopped, and one that comes
-  up while the broker refuses worker starts is stopped.
-- Before every worker start, resume and re-enrol bounce the broker checks the tree's `.scion` the
-  way every manager create and resume does (below), and also that its `project-id`, read in the
-  guest without following a link, names the hub project lever recorded, or a local ID the jail's
-  scion config pins to it; anything else refuses the start with nothing changed. The manager
-  cannot change the directory: Lever binds it read-only over the manager's `/workspace` at every
-  manager start. This check catches content the host or a worker put there earlier, at the next
-  worker start.
-- The host can still write the tree. Every manager create and resume, every step of
-  `lever apply` that runs scion, and every scion suspend or delete of the broker's move off scion
-  and of `lever worker purge NAME --orphan --force` (each before scion reads the directory),
-  refuses a tree whose `.scion`
-  holds `templates/` entries, `harness-configs/` entries or a settings file, and names them. lever
-  refuses rather than deletes: it cannot tell an operator's file from a planted one, and a delete
-  could not be undone. Nothing there is followed: a symbolic link at `.scion` or at a tier entry is
-  refused.
-- [Tree backups](/operations/#tree-backups) never store `.scion` and a restore never writes it,
-  even from an older snapshot that holds it, so a copy-back cannot bring back a stale project id
-  or a template.
-- `lever doctor`'s *scion project config* row checks that the tier is empty, and fails while the
-  broker holds every worker start after a worker mounted the directory.
-
-**A worker's enrolment ticket never enters the tree.** Until 0.22 a worker's single-use ticket
-was staged at `<tree>/<dir>/.lever/bootstrap.json` — inside the manager's whole-tree mount — and
-the jail listener's `/provision` route minted a fresh one for any declared worker to the manager.
-Between staging and the worker's boot the ticket was unspent, and `/enrol` signs any CSR whose CN
-matches the ticket, so a manager that redeemed it first enrolled *as* that worker and gained its
-`obtain:` grants, its inbox and any operator directive targeted at it. The broker now stages a
-worker's ticket in the **guest**, under the run user's `XDG_RUNTIME_DIR`
+**A worker's enrolment ticket never enters the tree.** A single-use ticket is unspent between
+staging and the worker's boot, and `/enrol` signs any CSR whose CN matches the ticket, so a
+manager that could read it would enrol *as* that worker and gain its `obtain:` grants, its inbox
+and any operator directive targeted at it. The broker therefore stages a worker's ticket in the **guest**, under the run user's `XDG_RUNTIME_DIR`
 (`/run/user/<uid>/lever/tickets/<worker>/bootstrap.json`, 0700 directories, 0600 file, a tmpfs no
 container mounts by default), and starts the worker's container with exactly that directory as a
 read-only volume at `/run/lever`. The same directory holds the start file (`start.json`: whether
 to continue the conversation, the task, the model and the instructions), which only the host
 writes, before every start; `lever-agent init` refuses to start without it. The ticket is therefore visible to one container, the worker's
 own; the manager's mount does not contain it and no route an agent can reach mints one
-(`/provision` is gone; the host-side `/worker-ticket` on the loopback admin listener replaces it
-for the acceptance harness). Every start and resume re-stages a fresh ticket, so the tmpfs being
-emptied on a VM reboot costs nothing. A worker created before 0.22 has no `/run/lever` mount and
-cannot re-enrol; `lever doctor` names it and the fix is `lever worker purge NAME --force` followed
-by a re-dispatch.
+(only the host-side `/worker-ticket` on the loopback admin listener does, for the acceptance
+harness). Every start and resume re-stages a fresh ticket, so the tmpfs being
+emptied on a VM reboot costs nothing.
 
-**Scion's default shared directory is removed, because it would defeat this.** The hub stamps a
-`scratchpad` shared directory on every new project and mounts it **read-write into every agent of that project**,
-at `/scion-volumes/scratchpad`. That is a writable channel between the manager and every worker, and
-between any two workers — exactly the reach §4.1 denies. Workers and spawned agents run on Lever's
-own runtime, which mounts no hub shared directory, so today it would reach the manager alone; the
-removal stays as a guard. So `lever apply` removes the directory from
-the hub's project record after registration, on both the fresh and the already-registered path,
-then **re-reads the record to confirm it is gone**
-— the hub answers `404` for "no such shared dir", "no such project" and "no such route" alike, so
-the delete status on its own cannot prove the removal happened. A failure at either step **fails
-the bring-up** rather than starting a fleet that silently shares a directory. The request runs
-inside the jail, like every other Scion interaction: the hub binds the jail's loopback, and the
-Lima template suppresses guest→host forwarding on purpose, so a host-side call could not reach it
-there at all.
+### 4.2 No agent drives the runtime
 
-**A hub-wide opt-out exists, and it does not replace the removal.** Scion's `settings.yaml` accepts:
-
-```yaml
-project_defaults:
-  default_scratchpad: false
-```
-
-It acts **at project creation time**: it stops the hub stamping the directory on a *new* project,
-and it does not remove one from a project the hub already records. lever does not set this key;
-it performs and verifies the removal either way.
-
-`lever doctor` reports any shared directory the hub still records for the project. That check reads
-the hub record, so it describes newly started agents: an agent that started before the removal
-keeps its bind mount until it restarts.
-
-### 4.2 No agent holds hub authority: proxy auth with a host-held key, host-only controller PAT
-
-Cross-worker mount isolation would still be moot if a compromised agent could simply ask Scion's
-hub to attach an arbitrary mount, or start a new agent, itself. Scion's **development auth** mode
-(a built-in convenience that issues a shared, admin-equivalent bearer token to any caller) would let
-it do exactly that. Lever never runs it: the Scion hub inside the jail starts with
-**`--dev-auth=false`**, always. No agent, the manager included, holds a hub credential.
-
-**No agent holds a hub token.** Lever's runtime starts every agent, the manager included, with no hub token,
-no scion CLI configuration and no `SCION_*` variable, and nothing in their containers talks to the
-hub. When an upgrade moves an agent's home off scion, the move removes the home's `.scion`
-directory, which held the agent's hub token and scion's staged secret files, before the agent's
-next start; the manager's move also deletes its hub record, which voids the token it held. So no
-agent can message another agent or a person through the hub around the broker: every message it
-sends goes through the broker's policy. The broker runs no hub-token watch, and drives every agent
-through Lever's own runtime. An agent reports its state to the broker, not the hub (*status from
-agents*, below).
+Cross-worker mount isolation would still be moot if a compromised agent could ask the container
+runtime for an arbitrary mount, or start a new agent, itself. No agent can. Only `lever` and the
+broker, both on the host, run `podman` in the jail. No agent holds the podman socket, a token for
+any orchestration service, or a route that names a mount or a path: every start goes through the
+broker's checked routes ([§5.4](/security-model/config-trust/)), and the runtime builds every mount
+from the host record. Only the broker can put text into an agent's pane (one `podman exec` in the
+jail), so every message an agent sends goes through the broker's policy. An agent reports its
+state to the broker (*status from agents*, below).
 
 **Status from agents.** Claude Code hooks in each worker (`lever-agent hook`, on session start,
 prompt submit, stop, notification and after each tool call) and the agent's `report_status` tool
@@ -245,238 +127,13 @@ suspends only the agent that reported; no authorization reads it, and `max_runti
 not depend on it. An agent that reports `working` forever is never idle-suspended. Phase cannot be
 reported at all: Lever computes it from the host record and `podman ps`.
 
-**How lever itself is a hub user.** The hub runs in scion's **proxy auth mode** with its JWT
-provider: it trusts a short-lived assertion that lever signs on the host, and nothing else, as an
-interactive sign-in.
-
-- **The key stays on the host.** Lever holds an ES256 (P-256) private key in
-  `.lever-state/hub-auth.key` (`0600`, directory `0700`). The hub reads only the public half, from
-  `/etc/lever/hub-auth.pub` in the jail: root-owned, `0644`, in a root-owned `0755` directory outside
-  every home, written by an atomic rename. No process in the jail can sign an assertion, and an
-  agent cannot replace the key the hub reads.
-- **One assertion per request, never stored.** Each carries `iss` = `lever:<instance-id>`,
-  `aud` = `scion-hub:<instance-id>` (scion checks either only when it is configured, so lever always
-  sets both), a lifetime of 30 seconds and an `iat` 5 seconds in the past, signed against the
-  guest's clock. Scion does not remember a used assertion (it ignores `jti`) and adds 30 seconds of
-  skew, so the short lifetime is what bounds a replay. It travels in the `X-Lever-Hub-Assertion`
-  header over lever's existing jail transports, on the child's stdin, never in host or guest argv
-  and never in an environment: the jail-side shell reads it into an unexported variable and hands
-  it to `curl` on a pipe. `curl` sends it only for the exact method and path of each call lever
-  makes (no other route, no other method, no agent port-proxy path), and never with an
-  `Authorization` header (scion tries the assertion only on a request with no bearer token).
-- **Pinned through the environment.** Lever starts the hub with the auth settings as `SCION_SERVER_*`
-  variables (`AUTH_MODE=proxy`, `AUTH_USERACCESSMODE=invite_only`, `AUTH_PROXY_PROVIDER=jwt`, the
-  JWT algorithm, header, issuer, audience and `AUTH_PROXY_JWT_PUBLICKEYFILE`, and
-  `HUB_ADMINEMAILS=lever-admin@lever.local`), which override the settings file. It also writes the
-  same keys to the jail's `~/.scion/settings.yaml` for readers, and removes any `oidc_login` block
-  (scion builds its OAuth login whenever that block is present, whatever the auth mode). An agent
-  that rewrites `settings.yaml` through scion's workstation routes therefore changes nothing the hub
-  enforces, and causes no restart: the scion-server step restarts the hub only when the running
-  hub's env, its `--dev-auth=false` or its web-assets argv differ from what lever starts it with, or
-  when the public key file changed or an `oidc_login` block was removed.
-- **`invite_only`.** The hub admits only `lever-admin@lever.local` and users that exist (invited or
-  active). An assertion for any other address is refused; `lever doctor` proves it by signing one
-  for a random address.
-
-**The identities.**
-
-| Identity | Scion role | Holds | Used for |
-|---|---|---|---|
-| `lever-admin@lever.local` | admin, through `admin_emails` | no credential at rest | governance as the host CLI: roles, bindings, ceilings, invites, suspensions |
-| `lever-controller@lever.local` | member; project owner and `lever-controller` on the project | the controller PAT | minting and revoking its own PATs; owns the project and every agent |
-| each remote login's hub user | member; `lever-remote` or `lever-remote-contact`, plus a ceiling | nothing | nothing on the web path: the remote proxy forwards nothing to the hub and holds no hub session. Lever still invites, binds and caps these users while the hub runs, and the upgrade's chat import signs in as each login once |
-
-The `hub-identity` apply step converges these on the live hub on every `lever apply`, `lever up` and
-`lever reload`. It never lists or stops containers and runs while agents run. It demotes every admin
-other than `lever-admin`, by role and by super-admin binding. On an instance an older lever brought
-up, the controller is scion's dev user (the row an older lever minted its tokens as), renamed to
-`lever-controller@lever.local` and demoted to member; it keeps the project, the PAT and every agent.
-
-**Workstation routes.** Lever runs the hub non-hosted, so scion's `/api/v1/system/*` routes accept
-any authenticated loopback caller, an agent token included. No agent holds an agent token from
-2.0, and no agent can reach the hub (§4.3); what follows guards the hub against a token from an
-older instance and against a future regression. Before scion `e8160a10`, one of them
-renamed scion's dev user; from `e8160a10` on that route (and `workstation-settings`, which can turn
-on gcloud credential injection) needs `hub.config.update`, which an agent token does not hold, and
-the stack e2e proves an agent's writes to both refused. The registry and runtime routes still take
-an agent token; lever sets both back as `lever-admin` at every apply. On a fresh instance there is
-no dev user, so the rename is a no-op. On a migrated one, with an older scion, an agent can rename
-the controller, between applies or in a loop. Lever therefore identifies the controller by user ID,
-through its PAT, and needs its address only to mint or revoke a controller token; then it re-pins
-the address and asserts the controller together, a bounded number of times, and fails naming the
-cause if a loop keeps winning. The next apply re-pins the address, and if the agent had taken
-`lever-admin@lever.local` for it, lever restores the controller's address with the controller PAT
-and waits out the hub's 60-second email cache before it asserts the admin again. None of this can
-hold up a revocation: a removed remote login is refused at the proxy before any apply step, and
-suspended at the hub right after lever-admin is asserted. The upgrade's chat import uses a login's
-hub session only when the session belongs to the hub user lever recorded, so a rename costs at most
-that login's import. See
-[credentials](/security-model/credentials/) for the controller's sender label.
-
-**Why the controller stays scion's dev user.** On a migrated instance that row owns the project,
-created every agent and is the root of every agent's attested ancestry, and scion grants an agent's
-owner and ancestry by user ID. Scion can transfer a project's ownership but not an agent's, so
-moving the controller to a fresh, unrenamable user would cut every existing agent off from it. The
-rename route is contained instead, as above.
-
-Every Scion call Lever makes (the hub steps of `lever apply`, and the upgrade's one-time reads,
-suspends and deletes of hub records for the manager and the workers) is authenticated with a **controller PAT**: a Scion hub token scoped to exactly
-`agent:manage,agent:attach,agent:message,project:read,project:update`, the read-only
-`skill:read,skill:list,template:read,template:list,harness_config:read,harness_config:list`,
-plus `agent:lifecycle` and `inbox:read` when the jail's scion knows each scope (scion `f7155ecb`
-and later gate start, stop, suspend and resume of an existing agent on `agent:lifecycle`; newer
-scions gate listing notifications on `inbox:read`; an older hub rejects an unknown scope). A
-newer hub gives an agent a token creates or resumes only a role the token's scopes cover, and the
-baseline role's `project:read` covers the skill, template and harness-config reads, so without
-them the PAT could not start or resume a baseline agent (`agent:attach` is
-load-bearing — the `agent:manage` alias alone 403s on `start`, since scion gates the lifecycle
-actions on `agent:attach`; `agent:message` is what newer scions gate a token's message sends on,
-and the alias did not expand to it when older tokens were minted; `project:update` is required
-because the shared-dirs endpoint used for the scratchpad removal in §4.1 and the project-settings
-route used for the role ceiling in §4.4 both gate on project update, and `agent:manage` does not
-expand to it). A PAT acts as its scopes on top of its issuer's live bindings, so the controller's
-member role plus project ownership and `lever-controller` is all it can ever do. It is:
-
-- **Minted by the controller, while agents run.** `lever apply` asserts
-  `lever-controller@lever.local` and asks the hub for the token (`POST /api/v1/auth/tokens`). A PAT
-  can neither mint another token nor invite a user.
-- **Persisted host-side only**, `0600`, under `.lever-state/` — never written into the mounted
-  tree, never set as a container environment variable or Scion hub secret, so there is no path by
-  which an agent inside the jail can read it.
-- **Recorded, and re-minted only for a reason.** Beside each token lever keeps a record
-  (`controller.pat.json`) of the scopes it asked for, the scopes the hub granted, and the expiry.
-  Tokens are minted for 360 days (scion's maximum is a year), and `lever apply` re-mints only when
-  the record says it must: no token on disk, no record (a token minted by a lever older than
-  records, whose scopes and expiry nobody can vouch for), a scope set that differs from the one this
-  lever mints, or fewer than 30 days of life left. A re-mint saves the new token and record first,
-  then revokes the superseded token by the id the record kept (best effort, reported if it fails).
-  The broker reads the PAT file on every use, and a hub `401` on a call made with a token the file
-  no longer holds is retried once with the new one, so a rotation needs no broker restart. `lever doctor`'s
-  `hub tokens` row applies the same test and names the reason, and its `hub identities` row fails
-  if the controller holds a token lever did not record. Every apply then revokes, as the
-  controller, each of the controller's tokens that lever neither recorded nor holds (PATs an older
-  lever minted before it kept records), and prints their ids. It tells its own tokens by the
-  records and by the prefix the hub lists of each token against the secrets it holds, never revokes
-  one it holds, and revokes nothing when it cannot read its
-  own records, when the controller assertion does not resolve to the recorded controller, or when
-  the hub's list does not show the controller token lever holds. Nothing else touches the token: it
-  persists across `stop`→`up`, and only `lever destroy` clears it.
-- **Tied to one hub database.** A hub whose database is new (the VM recreated out of band, the
-  database moved aside) no longer lists the `lever-controller` role whose ID lever recorded. Lever
-  re-bootstraps on its own only on positive evidence: that role is absent from a role list the hub
-  answered, **and** `lever-admin`'s row was created by this run. Anything less fails closed and names
-  the repair, `lever up --reset-hub-identity`.
-- **Injected only into lever's own host-side Scion client calls**, as the `SCION_HUB_TOKEN`
-  environment variable. It is handed to the guest on the child's stdin, never on the host command
-  line, so `ps` on the host does not show it. `lever attach` uses no hub token: it is a
-  `podman exec` into the agent's container.
-- **Not the only host-side PAT.** A second, read-only host-side PAT
-  (`agent:read,agent:list,project:read`) is minted by the controller in the same way when
-  `remote.enabled: true`, and revoked when it is turned off; it is also stored under `.lever-state/`
-  and never enters the jail. Nothing reads it: the remote proxy forwards nothing to the hub, and
-  reads agent states from the broker's host-only operator socket. It goes with the hub.
-
-Two things need more than the controller's authority, and `lever-admin` does them:
-
-- **The runtime broker link.** scion links a runtime broker to a project only for a caller allowed
-  to update that broker (its owner or a super-admin), which no hub token can be, so the controller
-  PAT's hub link links none and no agent could start. scion links its co-located broker itself
-  when hub-identity registers the project; before every hub link and on every apply, `lever apply`
-  checks with the controller PAT that the project lists a broker, and when it lists none it links
-  the jail's own broker as `lever-admin` (`POST /api/v1/projects/<id>/providers`, with the tree's
-  jail path), refusing when the hub lists any number of brokers but one.
-- **Four scion experiments kept off.** On a scion with hub-wide experiments, every apply's
-  hub-identity step writes explicit `false` overrides for `hub.conduit` (an inbound shell, sftp and
-  port path into every agent, reaching the jail loopback and any Unix socket), `hub.artifacts`
-  (hub-held publishing with unauthenticated share links), `hub.chat_thread_groups` (project-wide
-  chat groups that agents can create and rename, and that project members with read access see) and
-  `federation.project_visitors` (users of external issuers acting in projects, and credentials for
-  peer hubs), as `lever-admin` through scion's admin experiments route. It never writes `true`
-  for any of them, and leaves every other override as it is. `lever ssh` is gone in 2.0, and the
-  hub holds no agent record, so conduit reaches no agent either way. All four are off by scion's default; the explicit override
-  keeps them off if a later scion changes the default. lever records what it wrote, and which
-  experiments it looked for, in `.lever-state/hub-experiments.json`; on a hub without the route (an
-  older scion) it records "not applicable". Before and after the write lever asks the hub whether
-  one is on: `GET /api/v1/conduit/grant-keys`, `GET /api/v1/artifacts?mine=1` and
-  `GET /api/v1/thread-groups` answer 404 exactly while their experiment is off. The federation
-  experiment has no such route (its one route is `POST /api/v1/auth/federation-token`, which also
-  needs the hub's OIDC provider, which lever does not configure), so the admin route's answer after the write
-  is the proof. One found on is pinned off and the hub restarted, because conduit's relay starts
-  only with the hub; one still on after that fails the apply. scion has no API to write the
-  artifacts section's own `enabled` switch, so the experiment is the one lever pins. `lever
-  doctor`'s `scion conduit and artifacts` row fails while one with a probe route is on, and warns
-  while they are off only by scion's default or when an older lever wrote the record and never
-  looked for one lever pins now. No web request reaches the thread-group or federation token
-  routes: the remote proxy forwards nothing to the hub.
-- **Scion `d34ffbc1`'s new experiments are kept off the same way.** `hub.triggers` (webhook
-  endpoints and triggers agents can author, an unauthenticated signed ingress at
-  `/api/v1/hooks/<id>` that messages agents, and actions that start new agents outside the broker;
-  `GET /api/v1/hooks/<zero id>` answers 404 exactly while it is off), `hub.github_triggers`,
-  `hub.exec_schedules` (commands run in an agent's container from a schedule or trigger, with no
-  LLM turn, once conduit is on), `hub.exec_containers` (user-started shell containers in the
-  jail), `hub.system_one` (model-provider calls from the hub process), `hub.code_span_mentions` (an
-  inline code span such as `` `@name` `` becomes a mention, which would route a contact's message to
-  another agent), `hub.agent_secrets` (secrets an agent writes for itself, delivered above every
-  secret lever sets, and forms that ask a user to type a secret in), `lifecycle.idle_suspend` (the
-  hub suspends idle agents on its own schedule and wakes a hub-suspended one for any sender, past
-  the broker's wake checks) and `hub.suspend_screen` (the agent's last terminal screen stored in the
-  hub database at every hub-run suspend; this one is on by scion's default, so lever's pin turns it
-  off). It also pins off `hub.message_policies`, `web.decisions`, `hub.runtime_orphan_reconcile`
-  (the hub removing containers it takes for orphans), `hub.reincarnate_harness_switch` and
-  `hub.custom_default_user_role`. No web request reaches the trigger, secret-request or other new
-  routes behind these experiments: the remote proxy forwards nothing to the hub.
-- **Scion `d6d6abc7`'s new experiments are kept off too.** `hub.command_requests` (an agent asks a
-  user to approve a shell command, which the hub then runs in a container over conduit),
-  `hub.template_drift_warning` (outbound GitHub calls from the hub at agent creation),
-  `hub.agent_move_bundle` (an agent's workspace and home carried through hub storage to another
-  broker), `tokenomics.usage_ledger` (usage events from agents to the hub), `tokenomics.token_budgets`
-  and `tokenomics.trajectory_capture` (not built in this scion yet, pinned so a later default cannot
-  turn them on), `lifecycle.never_suspend` (an agent record that refuses lever's suspend) and
-  `hub.artifacts_transfer` and `hub.decision_retention`.
-- **So are scion `ddb48b02`'s.** `hub.mcp_server` (an MCP endpoint for messages and events on a
-  listener of its own, which lever never configures), `hub.large_uploads` (resumable uploads of up
-  to 1 GiB into a project's workspace and shared directories), `agent_policy.telemetry_enforcement`
-  (an admin forcing every agent's telemetry export on), `agent_policy.limit_ceilings` and
-  `agent_policy.duration_backstop` (run limits and deadlines that stop agents),
-  `hub.artifacts_review_requests` and `hub.flat_runtime_brokers` (single-target brokers, older but
-  now on by scion's default). `ddb48b02` also turns
-  `hub.conduit`, `hub.artifacts` and `hub.agent_plugins` on by default, which lever's pins hold off.
-  Lever gives the hub no GCP credential (`web.gcs_links` graduated).
-- **So are scion `493f962f`'s.** `hub.scim_provisioning` (users created over SCIM with a bearer
-  token of its own, outside lever's invites and caps), `hub.jira_integration` and
-  `hub.jira_triggers` (Jira credentials and an MCP server put into agents, and Jira webhooks),
-  `project.template_bundles` (project import, from a URL the hub fetches), `project.applications`
-  (app snapshots mounted into agents), `git.project_ssh_key`, `scm.multi_provider` and
-  `hub.github_extra_repos` (hub-held git credentials and outbound git), `web.chat_reactions` (a
-  signal between agents and users outside lever's message ledger), `hub.conversation_lifecycle`,
-  `hub.workspace_migration`, `hub.message_delivery_status`, `hub.public_ingress`,
-  `tokenomics.analytics_export` and `tokenomics.cloud_logging_usage_forwarder` (hub data sent out),
-  and, so the reviewed set stays the set that can run, `hub.rule_proposals`, `hub.chat_triggers`,
-  `hub.trigger_fire_reclaim`, `hub.system_one_evaluate`, `hub.system_one_batching`,
-  `hub.native_suspend` and `tokenomics.pricing`. `broker.layout_repair` (on by default) stays on:
-  it only repairs the broker's own directories, and off it would refuse launches instead. No web
-  request reaches any of these routes: the remote proxy forwards nothing to the hub. Two
-  experiments are pinned **on**. `hub.access_constraints` serves the access-constraint admin API that
-  lever caps every remote user with. Stored constraints are enforced whether or not it is on, so
-  on widens nothing; off, `lever apply` would stop at the cap. On an older scion that does not
-  register it, the routes are served ungated and lever writes nothing for it.
-  `web.terminal_key_bar` is presentation only for the hub's own web terminal, which no web request
-  reaches.
-
-`lever doctor`'s `hub authentication` row tests the effective configuration by behaviour, since
-file contents cannot prove it: an assertion signed by another key and one for another instance get
-`401`, `lever-admin` is an admin, the hub offers no OAuth or OIDC login, the running hub carries
-lever's auth env and no dev auth, no scion dev token exists in the jail, and the jail's public key
-is the host key's.
-
-The result: a fully compromised worker holds no hub credential, and a compromised manager none
-beyond scion's own per-agent token, which grants none of the following. It cannot register a project,
-request an arbitrary mount, or list/attach to another agent. All of that is host-side-only, gated by the controller PAT, and, for
-dispatch specifically, further gated by the config-declared subdirectory per [§5.4](/security-model/config-trust/).
+The result: a fully compromised worker, or a compromised manager, cannot request an arbitrary
+mount, list or attach to another agent, or start an agent outside the broker. Dispatch is further
+gated by the config-declared subdirectory per [§5.4](/security-model/config-trust/).
 
 ### 4.3 Per-agent network namespace: a private loopback per agent
 
-Mount and hub-authority isolation would still leave a network gap if all agents shared one network
+Mount and runtime isolation would still leave a network gap if all agents shared one network
 namespace. Each agent runs an in-container **gateway proxy** on `127.0.0.1:8462`
 ([agent identity](/agent-identity/)) that holds that agent's mTLS client leaf and is itself
 unauthenticated — it trusts whoever connects on its loopback. If agents shared the jail's network
@@ -493,75 +150,27 @@ otherwise uses slirp4netns), so each container's `127.0.0.1` is private to that 
 
 Two properties a shared namespace would give for free are preserved without it:
 
-- **No hub reachability.** From 2.0 no agent talks to the jail-local hub, and none can reach
-  it. lever's guest `containers.conf.d` drop-in selects pasta and maps nothing to the jail's
+- **No jail-loopback reachability.** No agent can reach a service bound to the jail's loopback.
+  lever's guest `containers.conf.d` drop-in selects pasta and maps nothing to the jail's
   loopback: podman passes `--no-map-gw` (the same as `--map-host-loopback none`), and for an older
   pasta (Ubuntu 24.04's passt, which has no `--map-host-loopback`) lever writes `--no-map-gw` as
   well. podman 5.3 and later also pass `--map-guest-addr 169.254.1.2`, which pasta translates to
-  the jail's own non-loopback address; the hub binds `127.0.0.1` only, and `LEVER_EGRESS` drops
+  the jail's own non-loopback address, and `LEVER_EGRESS` drops
   that address in both postures (the closed posture's loopback ACCEPT admits only `127.0.0.0/8`
   and `::1`). `lever apply` refuses a guest whose pasta it does not know, and refuses to change the
   drop-in while containers run, since a running container keeps the pasta it started with: power
   the jail off with `lever stop`, then `lever up`. The stack e2e checks from inside a worker that
-  the netns gateway, `169.254.1.2` and `host.containers.internal` answer on none of 8080, 9800 and
-  22, in both postures.
+  the netns gateway, `169.254.1.2` and `host.containers.internal` answer on none of the ports it
+  probes, in both postures.
 - **Egress containment.** The allowlist is enforced on the jail's `OUTPUT` chain. pasta's userspace
   egress re-emerges as `OUTPUT` traffic in the jail netns, so it still traverses `LEVER_EGRESS`
   unchanged — a per-agent bridge/`FORWARD` topology would bypass it, but pasta does not
   (private-range probes from inside an agent netns hit the chain's DROP rules).
 
-### 4.3.1 The hub's workstation routes
+### 4.4 Residual: the manager's whole-tree reach
 
-From 2.0 no agent reaches the jail-loopback hub (§4.3) and none holds a hub token (§4.2), so no
-agent reaches its **workstation** routes either. They still matter for anything that does reach
-the hub's loopback inside the jail. scion runs the hub non-hosted, so `/api/v1/system/*` is
-enabled, and that route group is gated only by workstation mode plus a loopback-origin check: it
-runs **no permission check**. §4.2 covers the one that touches lever's
-identities, `PUT /api/v1/system/identity`, which renames scion's dev user: absent on a fresh
-instance, the member controller on a migrated one. Remote logins cannot land on it: each login's
-hub user is invited and recorded before its first sign-in, so the dev user cannot take that
-address, and the upgrade's chat import uses a session only when it belongs to exactly the recorded
-hub user, never to scion's dev user. The remote proxy holds no hub session at all. `lever apply` never records, binds, caps or suspends lever's own hub
-users for a login.
-
-What still holds: an egress rule cannot single out one HTTP path, so the fence is that no agent
-reaches the hub at all. The route group has other writers that run no permission check
-either (the workstation settings, image registry, runtime, init, image pull and build, and
-`fs/mkdir` routes). The durable fix is upstream: a permission check on scion's `/api/v1/system/*`
-mutating routes, or running the hub in hosted mode (which removes `system/*` entirely).
-
-The image registry route cannot touch any agent: Lever's runtime runs the image named in the
-agent's host record with `--pull=never`, the image `lever apply` loaded, and no hub setting is
-read. That holds for the manager too from 2.0: no agent is started by scion, so neither the hub's
-image registry, its container runtime, its profiles nor its workstation settings shape an agent.
-As defence in depth every `lever apply` still sets the registry back to `lever.local` and the
-runtime back to podman as lever-admin, and removes `auto_inject_gcloud_adc`; doctor's `hub
-container runtime` row fails while the runtime is something else.
-
-The project marker `<tree>/.scion/project-id` is in the agents' reach too. lever reads it only
-from a real directory and a regular file, refuses a link at either name and content that is not
-one project ID, and removes a link before `scion init`. It finds the project's registration in the
-jail by the registration's name and settings, never by following the marker. That name follows
-the marker's ID, so a marker that no longer names the tree's one registration is refused rather
-than repaired: once lever has recorded a hub project, `lever apply` will not re-register the tree,
-which would delete the registration, and names the ID to restore instead. It refuses the same way when the jail holds
-several registrations of the tree, since the re-registration would delete them all: only a fresh
-bootstrap, with no hub project recorded, takes that path.
-
-### 4.4 The hub enforces the role ceiling too
-
-From 2.0 lever creates no agent on the hub: no agent is a hub agent or holds a hub token (§4.2),
-so the ceiling below bounds no agent Lever runs. It stays as defence in depth while the hub runs: a
-create issued by anything other than lever (a stolen controller PAT, a scion path lever does not
-drive) could otherwise ask for `full`. So `register-project` writes the project's
-**maximum and default agent role** to the configured role (`baseline` unless
-[`scion.agent_role`](/reference/config/) says otherwise), through scion's project-settings route (gated
-on `project:update`), and verifies the hub kept it. The hub then refuses any create above the
-ceiling regardless of who asks. `lever doctor`'s `agent role ceiling` row reads it back; an unset
-ceiling is a finding, because scion reads unset as `full`.
-
-**Residual.** This closes the isolation gap between workers, and between an agent and the hub
-itself. It does not change the manager's own trust position: the manager legitimately mounts the
+The controls above close the isolation gap between workers, and between an agent and the
+runtime. They do not change the manager's own trust position: the manager legitimately mounts the
 whole tree (§4.1), so a compromised manager can still read and write everything the instance keeps
 there, including the knowledge base and every worker's subdirectory, that is an inherent cost of
 giving the manager whole-tree oversight ([§7](/security-model/compromise/)), not a gap in the
@@ -714,7 +323,7 @@ broker checks. What spawning adds, and how it is held:
   notes, the manager's messages and the other agents', half of the agents' pool the most one agent
   may hold. An agent refused for a full pool learns no counts, and an agent's answer counts only its
   own queued messages. Notices to senders about their queued messages go out from one background
-  sender with a bounded queue, never while a queue or worker lock is held, so a slow hub cannot hold
+  sender with a bounded queue, never while a queue or worker lock is held, so a slow recipient cannot hold
   up a send or a destroy. The send is authorized as a live send is, and again at
   delivery: a sender that was revoked, purged or recycled since, or that the policy no longer lets
   reach the recipient, or a recipient that is a new life of its name (destroyed, purged or recycled
@@ -733,14 +342,14 @@ broker checks. What spawning adds, and how it is held:
   operator's or an ssh key's agents. A room a template names holds **every** agent of that
   template, whoever spawned it: name a room in a template only when the operator's and the
   manager's agents of it may talk to each other. Rooms bind what the broker carries, and no agent
-  has another channel: none holds a hub token (§4.2).
+  has another channel (§4.2).
   A restore puts the old agent's transcripts in the new workspace, inside the tree, where the
   manager reads them through its read-only view of `dir_root`: restoring an ssh key's or the
   operator's agent shows the manager that agent's earlier conversation, tool output included.
 - **A sealed template is enforced by the broker.** `messaging: none` puts its agents in no room, so
   the broker refuses every message from and to them, web chat included (only the operator's host
-  note goes through), and the manager may not read a sealed agent's inbox either. A spawned agent
-  holds no hub token, so nothing carries a message around the broker. The seal is kept in the
+  note goes through), and the manager may not read a sealed agent's inbox either. Only the broker
+  can put text into a spawned agent's pane, so nothing carries a message around the broker. The seal is kept in the
   broker's record, so a config change never opens a running agent. The seal covers
   messages only: the agent's workspace is in the tree, which the manager reads through its view of
   `dir_root`, so files remain a channel. A restore is a new spawn into the template's current
@@ -856,19 +465,16 @@ key and stores it on the [chat server](/chat-server/) first, then records each d
 ledger and pastes it. Messages between agents are therefore readable by the room's other members:
 `lever-manager msg send` picks a room both agents share, prefers one with no person, and never one
 that holds a contact. A person's post goes from the remote proxy to the broker over the operator
-socket; no web request reaches the hub. See [remote access](/remote-access/#rooms-and-mentions) and
+socket. See [remote access](/remote-access/#rooms-and-mentions) and
 [§12](/security-model/chat-and-web/).
 
-**No message goes around the broker (T2010 closed).** From 2.0:
+**No message goes around the broker.**
 
-- no agent, the manager included, holds a hub token (§4.2);
-- the hub holds no agent record, so it has no pane to deliver into and no agent identity to accept
-  a message from. The upgrade deletes the hub records of the agents it moves; `lever apply` warns
-  about any record it does not know and leaves it, and `lever doctor`'s *the hub holds no agent*
-  row fails while the hub holds any;
-- no agent can open a connection to the hub (§4.3);
-- the remote proxy forwards nothing to the hub, so no web request can make the hub create or start
-  an agent, or reach an agent's terminal, exec, workspace or ports route.
+- no agent, the manager included, can drive the container runtime or paste into another agent's
+  pane (§4.2);
+- no agent can open a connection to a service on the jail's loopback (§4.3);
+- the remote proxy forwards nothing: it answers every request itself and reaches agents only
+  through the broker's operator socket.
 
 So the broker is the only route between agents, and between an agent and a person. Rooms are the
 whole boundary for messages. Text typed with `lever attach` has no ref, so `message_verify`

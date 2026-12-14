@@ -204,8 +204,7 @@ func TestSessionSwitchRoundTrip(t *testing.T) {
 }
 
 // A new session's first turn comes only from a task: a podman fresh start
-// carries no earlier task (scion replayed its last prompt.md, podman does
-// not). With neither --task-file nor a task_file the record is resumed with
+// carries no earlier task. With neither --task-file nor a task_file the record is resumed with
 // no task, so Claude waits at its prompt and writes no transcript; the
 // request's task is the session's first turn.
 func TestSessionSwitchNewSessionTask(t *testing.T) {

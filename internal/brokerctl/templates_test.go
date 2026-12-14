@@ -29,7 +29,7 @@ func TestTemplateSpecs(t *testing.T) {
 		!strings.HasSuffix(w.TicketDir, "/s-abc234") || !strings.Contains(w.Image, "s:1") || w.Resources.Memory == "" || w.Shared != nil || w.Recyclable {
 		t.Fatalf("%+v", w)
 	}
-	if w.MemoryBytes != 2<<30 || len(ts.Sizes) != 1 || ts.DefaultMemory.Name != "2GiB" || ts.DefaultMemory.Scion != "2Gi" {
+	if w.MemoryBytes != 2<<30 || len(ts.Sizes) != 1 || ts.DefaultMemory.Name != "2GiB" || ts.DefaultMemory.Limit != "2Gi" {
 		t.Fatalf("memory: spec %d sizes %+v default %+v", w.MemoryBytes, ts.Sizes, ts.DefaultMemory)
 	}
 	app.Templates[0].MemorySizes = []string{"8GiB", "2GiB", "4GiB"}

@@ -167,7 +167,7 @@ func withTools(t *testing.T, tools ...registry.Tool) configOpt {
 	}
 }
 
-// withManager sets the manager cert CN and its scion slug.
+// withManager sets the manager cert CN and its agent name.
 func withManager(cn, slug string) configOpt {
 	return func(c *Config) { c.Identity.ManagerIdentity, c.Identity.ManagerSlug = cn, slug }
 }
@@ -355,9 +355,9 @@ func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
 }
 
 // msgBroker deliberately makes the manager cert CN ("manager") and the
-// manager's scion slug ("assistant", the app name) differ: with CN == slug,
-// routing to agent:<CN> passes by coincidence where scion would answer `Agent
-// "manager" not found in project`. No runtime is wired: it serves the pure
+// manager's agent name ("assistant", the app name) differ: with CN == slug,
+// routing to agent:<CN> passes by coincidence where the runtime would find
+// no agent "manager". No runtime is wired: it serves the pure
 // target-resolution tests. paired puts the two workers in one room.
 func msgBroker(t *testing.T, paired bool) *Broker {
 	t.Helper()

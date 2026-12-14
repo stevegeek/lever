@@ -34,15 +34,8 @@ func TestCheckInstructions(t *testing.T) {
 	if err := CheckInstructions(strings.Repeat("m", MaxInstructionsBytes+1)); err == nil || !strings.Contains(err.Error(), strconv.Itoa(MaxInstructionsBytes)) {
 		t.Fatalf("one byte over the cap must fail naming the cap, got %v", err)
 	}
-	// scion resolves a leading file:// as a file reference, so refuse rather
-	// than stage some other file as the instructions.
-	for _, bad := range []string{"file:///etc/passwd", "file://relative.md"} {
-		if err := CheckInstructions(bad); err == nil || !strings.Contains(err.Error(), "file://") {
-			t.Fatalf("%q must be refused by name, got %v", bad, err)
-		}
-	}
-	if err := CheckInstructions("# Manual\nsee file://x later\n"); err != nil {
-		t.Fatalf("file:// anywhere but the start is plain text: %v", err)
+	if err := CheckInstructions("file:///etc/passwd"); err != nil {
+		t.Fatalf("instructions are plain text, whatever they start with: %v", err)
 	}
 }
 

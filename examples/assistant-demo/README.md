@@ -48,7 +48,7 @@ built — `make lever-image`; see the [getting-started guide](../../docs-site/_g
    go build -o ~/.local/bin/weather-stub       ./tools/weather-stub
    ```
 
-2. **Provide a Claude OAuth token** at `~/.scion/oauth-token` (0600), as in the
+2. **Provide a Claude OAuth token** at `~/.config/lever/oauth-token` (0600), as in the
    getting-started guide (this demo uses `subscription` mode).
 
 3. **Scaffold the operator skills** so the agents know the capability flow:

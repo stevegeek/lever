@@ -14,7 +14,7 @@ import (
 )
 
 // SharedMount is one shared_folders entry as a worker mounts it: Rel is
-// tree-relative for host-side checks, Volume the scion volume.
+// tree-relative for host-side checks, Volume the container mount.
 type SharedMount struct {
 	Rel    string
 	Volume agentrt.VolumeMount
@@ -28,8 +28,8 @@ const sharedMountRoot = "/shared"
 var ErrSharedFolder = errors.New("shared folder is missing or reached through a symbolic link")
 
 // ErrStaleSharedMount refuses to resume a worker whose record holds a shared
-// mount the config no longer grants: scion recreates the container from the
-// record's volumes, so a resume would hand the old access back.
+// mount the config no longer grants: podmanrt recreates the container from
+// the record's volumes, so a resume would hand the old access back.
 var ErrStaleSharedMount = errors.New("worker record holds a shared folder mount the config no longer grants")
 
 // verifySharedSources requires each shared folder to be a real directory

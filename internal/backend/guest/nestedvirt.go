@@ -8,7 +8,7 @@ import (
 // KVMUdevRulePath makes /dev/kvm usable by the rootless run user in the
 // guest. Only the manager container holds the device (apply bind-mounts it
 // at create); a worker has no /dev/kvm node and cannot make one in its user
-// namespace. A kvm group would need --group-add plumbing in scion.
+// namespace. A kvm group would need --group-add plumbing in the runtime.
 const KVMUdevRulePath = "/etc/udev/rules.d/65-lever-kvm.rules"
 
 // legacyKVMDropInPath is a podman drop-in that passes /dev/kvm into EVERY

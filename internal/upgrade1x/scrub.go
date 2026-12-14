@@ -127,19 +127,32 @@ s=$(stat -c %s -- "$f") || exit 1
 base64 < "$f" | tr -d '\n'
 `
 
-// writeHomeFileScript replaces $2 with stdin, by rename.
-var writeHomeFileScript = enterHomeFileShell + `[ ! -L "$f" ] || exit 33
+// writeHomeFileScript replaces $2 with stdin, by rename. $2 must be a
+// regular file, not a link. The temp file is made by mktemp, exclusively
+// and under an unpredictable name, in $2's directory (entered with no link
+// on the way), so no name the agent planted there is opened or followed.
+var writeHomeFileScript = enterHomeFileShell + `[ -e "$f" ] || [ -L "$f" ] || exit 10
+[ -f "$f" ] && [ ! -L "$f" ] || exit 33
 umask 077
-cat > "$f.lever-1x" && mv -f -- "$f.lever-1x" "$f"
+t=$(mktemp -- "./.lever-1x.XXXXXXXX") || exit 1
+[ -f "$t" ] && [ ! -L "$t" ] || exit 1
+if cat > "$t" && [ -f "$f" ] && [ ! -L "$f" ] && mv -f -- "$t" "$f"; then exit 0; fi
+rm -f -- "$t"
+exit 1
 `
 
 // listSessionsScript prints the names of the regular *.json files in
-// .claude/sessions, one per line.
+// .claude/sessions, one per line, at most maxSessionFiles+1 of them (one
+// past the bound tells the scrub there were more).
 var listSessionsScript = enterHomeFileShell + `[ -e "$f" ] || [ -L "$f" ] || exit 10
 [ -d "$f" ] && [ ! -L "$f" ] || exit 33
 cd -- "$f" || exit 1
+n=0
 for s in *.json; do
-  [ -f "$s" ] && [ ! -L "$s" ] && printf '%s\n' "$s"
+  if [ -f "$s" ] && [ ! -L "$s" ]; then
+    printf '%s\n' "$s"
+    n=$((n+1)); [ "$n" -le ` + fmt.Sprint(maxSessionFiles) + ` ] || break
+  fi
 done
 exit 0
 `
@@ -169,8 +182,10 @@ for n in "$@"; do
 done
 `
 
+// unshare runs script under podman unshare. Its output is bounded: by the
+// limit ctx carries, else by guestOutputLimit.
 func unshare(ctx context.Context, r proc.Runner, script, op string, args ...string) (proc.Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, guestTimeout)
+	ctx, cancel := context.WithTimeout(boundOutput(ctx), guestTimeout)
 	defer cancel()
 	return r.Run(ctx, nil, "podman", append([]string{"unshare", "sh", "-c", script, op}, args...)...)
 }
@@ -284,7 +299,7 @@ func (e *Env) scrubHomeFile(ctx context.Context, home, rel string, scrub func([]
 	if err := homeRel(rel); err != nil {
 		return false, err
 	}
-	res, err := unshare(ctx, e.Jail, readHomeFileScript, opReadHomeFile, home, rel)
+	res, err := unshare(proc.WithOutputLimit(ctx, maxHomeFile/3*4+16), e.Jail, readHomeFileScript, opReadHomeFile, home, rel)
 	switch {
 	case res.Code == exitAbsent:
 		return false, nil
@@ -302,7 +317,7 @@ func (e *Env) scrubHomeFile(ctx context.Context, home, rel string, scrub func([]
 	if !changed {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, guestTimeout)
+	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, guestOutputLimit), guestTimeout)
 	defer cancel()
 	res, err = e.Jail.RunStdin(ctx, bytes.NewReader(out), nil, "podman", "unshare", "sh", "-c", writeHomeFileScript, opWriteHomeFile, home, rel)
 	if err != nil {

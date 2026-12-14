@@ -57,6 +57,11 @@ func Import(ctx context.Context, e *Env, opts ImportOpts) error {
 		return err
 	}
 	st := e.State
+	// Before any step: the state directory inside the tree would put the
+	// records, the chat and the bundle where agents can write.
+	if inside, err := brokerctl.StateInsideTreeErr(e.App, st); err != nil || inside {
+		return errors.New("the state directory is inside the tree, where agents could change it; keep lever.yaml outside the tree. Nothing was changed")
+	}
 	dir := BundleDir(st)
 	instanceID, err := st.ReadInstanceID()
 	if err != nil {

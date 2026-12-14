@@ -54,7 +54,18 @@ func (s *stubBackend) JailRunner() proc.Runner {
 	if s.runner != nil {
 		return s.runner
 	}
-	return proc.RealRunner{}
+	return stubJailRunner{}
+}
+
+// stubJailRunner is proc.RealRunner but for the 1.x VM check, which finds
+// nothing: the host is not the VM, and the check must not look at it.
+type stubJailRunner struct{ proc.RealRunner }
+
+func (r stubJailRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
+	if name == "sh" && len(args) > 1 && args[1] == config.Lever1xGuestScript {
+		return proc.Result{}, nil
+	}
+	return r.RealRunner.Run(ctx, env, name, args...)
 }
 func (s *stubBackend) AttachArgv(inner []string) []string {
 	return append([]string{"stub-attach"}, inner...)

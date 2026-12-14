@@ -105,7 +105,7 @@ func TestMigrationGateIsPerAgent(t *testing.T) {
 	}
 	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerResume, `{"worker":"worker"}`)
 	assertMigrationRefusal(t, "resume worker", rec)
-	for _, want := range []string{"agent worker ", "remove worker from the config"} {
+	for _, want := range []string{"agent worker ", "lever-upgrade-1x import"} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("refusal %q does not say %q", rec.Body, want)
 		}

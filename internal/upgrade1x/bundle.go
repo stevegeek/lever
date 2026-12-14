@@ -41,15 +41,18 @@ const (
 
 // Marks, in the bundle directory.
 const (
-	markStopped  = "stopped"       // export: the 1.x instance was stopped (in the partial bundle)
-	markAgents   = "agents.done"   // import: every agent is moved
-	markChat     = "chat.done"     // import: the chat history is written
-	markVM       = "vm.done"       // import: scion is gone from the VM
-	markImported = "imported"      // import: finished
-	markHolds    = "released.done" // import: the holds are released
+	markStopped = "stopped"     // export: the 1.x instance was stopped (in the partial bundle)
+	markAgents  = "agents.done" // import: every agent is moved
+	markChat    = "chat.done"   // import: the chat history is written
+	markVM      = "vm.done"     // import: scion is gone from the VM
+	// markVMRemoving: import has checked the hub database copy and started
+	// removing scion from the VM.
+	markVMRemoving = "vm.removing"
+	markImported   = "imported"      // import: finished
+	markHolds      = "released.done" // import: the holds are released
 )
 
-var marks = []string{markStopped, markAgents, markChat, markVM, markHolds, markImported}
+var marks = []string{markStopped, markAgents, markChat, markVMRemoving, markVM, markHolds, markImported}
 
 // Manifest is manifest.json.
 type Manifest struct {
@@ -105,7 +108,10 @@ func partialDir(st state.State) string { return BundleDir(st) + ".partial" }
 func convFile(agent string) string { return convPrefix + agent + convSuffix }
 
 // bundleNameRE is every data file name a bundle may hold.
-var bundleNameRE = regexp.MustCompile(`^(manifest\.json|hub\.json|chat\.json|hub\.db(-wal|-shm)?|conv-[a-z0-9][a-z0-9-]{0,62}\.tgz)$`)
+var bundleNameRE = regexp.MustCompile(`^(manifest\.json|hub\.json|chat\.json|hub\.db(-wal|-shm)?|conv-[a-z0-9][a-z0-9-]{0,62}\.tgz|state\.[a-z.-]{1,40})$`)
+
+// stateCopy is the bundle's copy of a 1.x state file, for a rollback.
+func stateCopy(name string) string { return "state." + name }
 
 // maxBundleJSON bounds a JSON file of the bundle.
 const maxBundleJSON = 256 << 20
@@ -229,7 +235,7 @@ func writeManifest(dir, instanceID string, now time.Time) error {
 	m := Manifest{Format: BundleFormat, InstanceID: instanceID, Created: now.UTC(), Files: map[string]string{}}
 	for _, e := range ents {
 		name := e.Name()
-		if name == manifestFile || slices.Contains(marks, name) {
+		if name == manifestFile || slices.Contains(marks, name) || strings.HasPrefix(name, ".tmp-") {
 			continue
 		}
 		if !bundleNameRE.MatchString(name) {

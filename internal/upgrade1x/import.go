@@ -41,7 +41,9 @@ const backupReason = "upgrade-1x"
 //     moved from scion's path, and its record written as its create would
 //     build it, suspended (stopped, with a fresh next start, when the hub
 //     read it stopped or no home was found). No agent's verbs work until
-//     step 4. A hub record 2.0 does not know is left alone.
+//     step 4 (the records file's gate holds them). A hub record 2.0 does
+//     not know is not moved: its home goes with ~/.scion, and its
+//     conversation is in the bundle.
 //  2. chat: each DM is written into the local chat store as imported rows,
 //     each signed with the instance's identity in the import form.
 //  3. vm: once the hub database copy on the host is checked against the
@@ -161,7 +163,7 @@ func (e *Env) importAgents(ctx context.Context, dir string, hub HubData, pr *pod
 	}
 	names, left := e.moved(hub, ad)
 	for _, n := range left {
-		e.logf("warning: the hub held a record lever does not know (%s); it was left alone and goes with the hub", n)
+		e.logf("warning: the hub held a record lever does not know (%s); it is not moved, and its home goes with ~/.scion (its conversation, if any, is in the bundle as %s)", n, convFile(n))
 	}
 	// The gate holds every agent to move until the holds are released.
 	if err := pr.BeginMigration(names); err != nil {
@@ -376,26 +378,18 @@ func (e *Env) cleanVM(ctx context.Context, dir string, m Manifest, instanceID st
 	if res, err := runScript(ctx, e.Jail, guestTimeout, stopHubScript, opStopHub); err != nil {
 		return fmt.Errorf("stopping scion's server: %w", exitError(res, err))
 	}
-	sums, err := hubDBHashes(ctx, e.Jail)
+	// Once the removal has started, the VM's files may be partly gone: the
+	// copy on the host is then the one to keep, and is only checked.
+	removing, err := marked(dir, markVMRemoving)
 	if err != nil {
 		return err
 	}
-	if len(sums) > 0 && !sameHubDB(sums, m) {
-		// The hub wrote to its database after export: the copy on the host
-		// must be the last state, so it is taken again (the hub is stopped
-		// now).
-		e.logf("the hub database changed since export; copying it again")
-		if err := e.copyHubDB(ctx, dir); err != nil {
+	if !removing {
+		if m, err = e.syncHubDB(ctx, dir, m, instanceID); err != nil {
 			return err
 		}
-		if err := writeManifest(dir, instanceID, e.now()); err != nil {
+		if err := mark(dir, markVMRemoving); err != nil {
 			return err
-		}
-		if m, err = verifyBundle(dir, instanceID); err != nil {
-			return err
-		}
-		if !sameHubDB(sums, m) {
-			return errors.New("the copy of the hub database does not match the VM's")
 		}
 	}
 	// The copy on the host is checked once more, just before the original
@@ -423,6 +417,38 @@ func (e *Env) cleanVM(ctx context.Context, dir string, m Manifest, instanceID st
 	return nil
 }
 
+// syncHubDB checks the bundle's copy of the hub database against the VM's
+// files, with the hub stopped. When the hub wrote to them after export, the
+// copy is taken again: the copy on the host must be the last state.
+func (e *Env) syncHubDB(ctx context.Context, dir string, m Manifest, instanceID string) (Manifest, error) {
+	sums, err := hubDBHashes(ctx, e.Jail)
+	if err != nil {
+		return m, err
+	}
+	if _, ok := sums["hub.db"]; !ok {
+		return m, errors.New("there is no hub database in the VM (~/.scion/hub.db), though nothing of scion was removed yet; nothing was removed")
+	}
+	if !sameHubDB(sums, m) {
+		// The hub wrote to its database after export: the copy on the host
+		// must be the last state, so it is taken again (the hub is stopped
+		// now).
+		e.logf("the hub database changed since export; copying it again")
+		if err := e.copyHubDB(ctx, dir); err != nil {
+			return m, err
+		}
+		if err := writeManifest(dir, instanceID, e.now()); err != nil {
+			return m, err
+		}
+		if m, err = verifyBundle(dir, instanceID); err != nil {
+			return m, err
+		}
+		if !sameHubDB(sums, m) {
+			return m, errors.New("the copy of the hub database does not match the VM's")
+		}
+	}
+	return m, nil
+}
+
 // sameHubDB reports whether the VM's hub database files are the ones the
 // manifest lists.
 func sameHubDB(vm map[string]string, m Manifest) bool {
@@ -436,17 +462,18 @@ func sameHubDB(vm map[string]string, m Manifest) bool {
 
 // releaseHolds is step 4.
 func (e *Env) releaseHolds(hub HubData, pr *podmanrt.Runtime) error {
-	if err := pr.ReleaseManagerHold(hub.Manager); err != nil {
-		return err
-	}
-	if err := pr.SetMigrationDone(); err != nil {
-		return err
-	}
+	// The 1.x hub files go first: the gate done is what lets lever up run.
 	var errs []error
 	for _, f := range hubStateFiles {
 		if err := removeIfPresent(filepath.Join(e.State.Dir, f)); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if err := pr.ReleaseManagerHold(hub.Manager); err != nil {
+		return err
+	}
+	return pr.SetMigrationDone()
 }

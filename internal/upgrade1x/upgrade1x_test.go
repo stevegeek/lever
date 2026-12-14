@@ -273,7 +273,7 @@ func TestExport(t *testing.T) {
 	if m.Format != BundleFormat || m.InstanceID != f.instance {
 		t.Fatalf("manifest %+v", m)
 	}
-	for _, name := range []string{hubFile, chatFile, "hub.db", "conv-demo.tgz", "conv-w1.tgz"} {
+	for _, name := range []string{hubFile, chatFile, "hub.db", "conv-demo.tgz", "conv-w1.tgz", "state.controller.pat", "state.hub-identity.json", "state.hub-auth.key", "state.remote.pat"} {
 		if _, ok := m.Files[name]; !ok {
 			t.Errorf("the manifest does not list %s", name)
 		}
@@ -341,20 +341,41 @@ func TestExportHubDown(t *testing.T) {
 // upgraded.
 func TestExportRefusals(t *testing.T) {
 	f := newFixture(t)
-	if err := os.Remove(filepath.Join(f.env.State.Dir, hubIdentityFile)); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{hubIdentityFile, controllerPAT} {
+		if err := os.Remove(filepath.Join(f.env.State.Dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := Export(context.Background(), f.env); err == nil || !strings.Contains(err.Error(), "not a Lever 1.x install") {
 		t.Fatalf("no hub identity: %v", err)
 	}
 
 	f = newFixture(t)
-	write(t, f.env.State.RuntimeAgents(), "{}")
-	if err := Export(context.Background(), f.env); err == nil || !strings.Contains(err.Error(), "2.x agent records") {
-		t.Fatalf("2.x records: %v", err)
+	if err := os.Remove(filepath.Join(f.env.State.Dir, hubIdentityFile)); err != nil {
+		t.Fatal(err)
 	}
-	if f.stops.Load() != 0 {
-		t.Fatal("a refused export stopped 1.x")
+	if err := Export(context.Background(), f.env); err == nil || !strings.Contains(err.Error(), "latest Lever 1.x") {
+		t.Fatalf("no hub identity, a controller token: %v", err)
+	}
+
+	for gate, want := range map[string]string{podmanrt.MigrationDone: "2.x agent records", podmanrt.MigrationPartial: "import has started"} {
+		f = newFixture(t)
+		store, err := podmanrt.OpenStore(f.env.State.RuntimeAgents(), f.env.State.RuntimeLock())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Update(func(file *podmanrt.File) error {
+			file.Migration = gate
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := Export(context.Background(), f.env); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("gate %s: %v", gate, err)
+		}
+		if f.stops.Load() != 0 {
+			t.Fatal("a refused export stopped 1.x")
+		}
 	}
 }
 
@@ -665,5 +686,48 @@ func TestMoveHomeRefusals(t *testing.T) {
 		if _, err := moveHome(ctx, f.env.Jail, jailMount, c.agent, c.dest); err == nil {
 			t.Errorf("%+v accepted", c)
 		}
+	}
+}
+
+// failOp fails one operation of the guest and runs every other.
+type failOp struct {
+	guestRunner
+	op string
+}
+
+func (f failOp) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
+	if name == "sh" && len(args) > 2 && args[2] == f.op {
+		return proc.Result{Code: 1}, errors.New("exit status 1")
+	}
+	return f.guestRunner.Run(ctx, env, name, args...)
+}
+
+// A removal of ~/.scion that stopped half way: the run again neither
+// copies the half-removed database over the bundle's copy nor refuses for
+// the files gone; it finishes the removal.
+func TestImportFinishesAHalfRemovedScionDir(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.home, ".scion", "hub.db-wal"), "the wal")
+	f.export()
+	g := f.env.Jail.(guestRunner)
+	f.env.Jail = failOp{g, opRemoveScion}
+	if err := Import(context.Background(), f.env, ImportOpts{}); err == nil {
+		t.Fatal("a failed removal did not fail the import")
+	}
+	if err := os.Remove(filepath.Join(f.home, ".scion", "hub.db-wal")); err != nil {
+		t.Fatal(err)
+	}
+	f.env.Jail = g
+	if err := Import(context.Background(), f.env, ImportOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.bundle(), "hub.db-wal")); err != nil || string(b) != "the wal" {
+		t.Fatalf("the bundle's wal copy: %q %v", b, err)
+	}
+	if _, err := verifyBundle(f.bundle(), f.instance); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := exists(filepath.Join(f.home, ".scion")); ok {
+		t.Fatal("~/.scion is still there")
 	}
 }

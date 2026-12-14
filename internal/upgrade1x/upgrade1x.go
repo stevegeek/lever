@@ -141,16 +141,41 @@ func readControllerPAT(st state.State) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-// isLever1x reports whether the state directory holds a 1.x install's hub
-// files.
-func isLever1x(st state.State) (bool, error) {
-	for _, f := range []string{hubIdentityFile, controllerPAT} {
-		ok, err := exists(filepath.Join(st.Dir, f))
-		if err != nil || !ok {
-			return false, err
-		}
+// checkLever1x refuses a state directory that does not hold a 1.x
+// install's hub files.
+func checkLever1x(st state.State) error {
+	id, err := exists(filepath.Join(st.Dir, hubIdentityFile))
+	if err != nil {
+		return err
 	}
-	return true, nil
+	tok, err := exists(filepath.Join(st.Dir, controllerPAT))
+	if err != nil {
+		return err
+	}
+	switch {
+	case id && tok:
+		return nil
+	case tok:
+		return fmt.Errorf("this 1.x install predates the hub identity record (%s): upgrade it to the latest Lever 1.x and run `lever up` once, then export", hubIdentityFile)
+	}
+	return fmt.Errorf("this is not a Lever 1.x install: %s holds no %s and %s; there is nothing to export", st.Dir, hubIdentityFile, controllerPAT)
+}
+
+// recordsGate is the gate of 2.x's agent records file; "" when there is
+// no such file.
+func recordsGate(st state.State) (string, error) {
+	if ok, err := exists(st.RuntimeAgents()); err != nil || !ok {
+		return "", err
+	}
+	store, err := podmanrt.OpenStore(st.RuntimeAgents(), st.RuntimeLock())
+	if err != nil {
+		return "", err
+	}
+	f, err := store.Load()
+	if err != nil {
+		return "", err
+	}
+	return f.Migration, nil
 }
 
 func safe(s string) string { return termsafe.Sanitize(s) }

@@ -886,6 +886,11 @@ type applyOpts struct {
 // first so the run user and uid are known before the jail runner and scion
 // client are built; that is why the plan has no jail-up step.
 func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf BackendFactory, opts applyOpts) (*applyWiring, error) {
+	// Every command that converges (up, apply, reload, the conversation and
+	// manager verbs) refuses a 1.x install before the jail is touched.
+	if err := refuseLever1x(stateFor(configPath), true); err != nil {
+		return nil, err
+	}
 	// The manager's record would be manager-writable inside the tree: refuse
 	// before the jail is touched.
 	if !opts.BrokerOnly {

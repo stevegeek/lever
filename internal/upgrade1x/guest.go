@@ -241,11 +241,12 @@ exit 0
 `
 
 // removeScionScript removes scion's state directory from the run user's
-// home through podman unshare (an agent's files there may belong to a
+// home (refusing one that is a symbolic link) through podman unshare (an agent's files there may belong to a
 // sub-uid), and confirms it is gone.
 var removeScionScript = `set -u
 d="$HOME/` + scionDir + `"
-if [ -e "$d" ] || [ -L "$d" ]; then podman unshare rm -rf -- "$d" || exit 1; fi
+[ ! -L "$d" ] || exit ` + fmt.Sprint(exitMoved) + `
+if [ -e "$d" ]; then podman unshare rm -rf -- "$d" || exit 1; fi
 [ ! -e "$d" ] && [ ! -L "$d" ] || exit ` + fmt.Sprint(exitLeft) + `
 `
 

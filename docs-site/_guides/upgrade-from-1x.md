@@ -19,6 +19,8 @@ directory of `lever.yaml`.
 
 ## Before you start
 
+- Run the latest 1.x release first. An install from before the hub identity
+  record (`hub-identity.json`) is refused by export.
 - `lever.yaml` must load under 2.0. Remove any key 2.0 no longer reads; 1.x
   ignores what it does not need.
 - If `lever.yaml` sets `chat.server` (a central chat server), remove it for
@@ -39,7 +41,8 @@ directory of `lever.yaml`.
    the 1.x instance with `lever stop --keep-vm` (pass `--lever PATH` if the
    1.x `lever` is not first on `PATH`). The agents are suspended, the hub and
    the host daemons stop, and the VM keeps running. Last, it saves each
-   agent's conversation and a copy of the hub database. All of it goes into
+   agent's conversation, a copy of the hub database and a copy of the 1.x
+   hub files of the state directory. All of it goes into
    `.lever-state/upgrade/1x-bundle/` (mode 0700, files 0600). Its
    `manifest.json` records the format, the instance id, the time and the
    sha256 of every file.
@@ -61,7 +64,8 @@ directory of `lever.yaml`.
      agent gets the record its create would build. An agent the hub had
      stopped, or one with no home, starts fresh; every other continues its
      conversation. Every record is held, so no agent can start, until the
-     last step. A hub record 2.0 does not know is named and left alone.
+     last step. A hub record 2.0 does not know is named and not moved: its
+     home goes with `~/.scion`, and its conversation is in the bundle.
    - **The chat history** is written into the local chat store, each row
      signed by the instance's identity and marked imported. An imported row
      shows on the chat page, never reaches an agent and never counts as
@@ -92,20 +96,27 @@ only in the bundle's `chat.json` and in the hub database copy.
 ## Rolling back
 
 Before import, nothing in the VM has changed: reinstall 1.x and run `lever
-up`. Once import has started, the agents' homes have moved, and there is no
-rollback in place. The bundle keeps what a rollback needs:
+up`. Once import has started, the agents' homes have moved and there is no
+rollback in place.
+
+The bundle keeps what a manual recovery of the 1.x hub needs: the hub
+database (`hub.db`, and `hub.db-wal` and `hub.db-shm` when they existed) and
+the 1.x hub files of the state directory (`state.NAME`: the controller token,
+the hub identity record, the assertion key and their companions), which
+import removes from `.lever-state/`.
 
 1. Reinstall Lever 1.x, then run `lever destroy` and `lever up` to get a new
    1.x VM.
-2. Stop the hub (`lever stop --keep-vm`). Copy `hub.db` (and `hub.db-wal` and
-   `hub.db-shm`, if the bundle has them) from the bundle to `~/.scion/` in the
-   VM, replacing the new files there.
+2. Run `lever stop --keep-vm`. Copy the `hub.db` files from the bundle to
+   `~/.scion/` in the VM, replacing the files there. Copy each `state.NAME`
+   from the bundle to `.lever-state/NAME`, mode 0600.
 3. Run `lever up`.
 
-The agents' conversations are in the bundle (`conv-NAME.tgz`) and in 2.0's
-backups. Their homes are 2.0's now, so they do not go back by themselves.
-Keep the bundle until you no longer need a rollback. It holds the chat history
-and the hub's records, so delete it as you would delete any backup of them.
+This brings back the hub's records and the chat history in it. The agents'
+homes do not come back: their conversations are in the bundle
+(`conv-NAME.tgz`) and in 2.0's backups. Keep the bundle until you no longer
+need it. It holds the chat history, the hub's records and the 1.x tokens, so
+delete it as you would delete any backup of them.
 
 ## What is not carried over
 
@@ -113,7 +124,8 @@ and the hub's records, so delete it as you would delete any backup of them.
   roles. Lever 2.0 serves its own web pages.
 - Chat history of a contact while `remote.agent_messages` is on, and of any
   agent other than the manager and the config workers.
-- Hub agent records of agents 2.0 does not know (named by import).
+- Agents 2.0 does not know (named by import): only their conversations are
+  kept, in the bundle.
 - Hub tokens and hub sessions: 2.0 has no hub.
 - Logs and state that only the hub kept, apart from what is in the hub
   database copy.

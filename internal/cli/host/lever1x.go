@@ -22,26 +22,29 @@ var errLever1x = errors.New("this is a Lever 1.x install: upgrade it with lever-
 var lever1xFiles = []string{"controller.pat", "hub-identity.json"}
 
 // refuseLever1x refuses a 1.x install, the only 1.x knowledge left in
-// lever. An install is 2.x once its agent records file exists with its gate
-// done; an install with neither that file nor any 1.x file is new, and
-// mark writes its records file with the gate done. An
-// upgrade that has not finished (the gate held by lever-upgrade-1x import)
-// is refused too. The mark makes a later run that fails before any agent
-// record is written still read as 2.x (dry runs pass false).
+// lever:
+//   - no agent records file: a 1.x install when any 1.x file is there,
+//     else a new install;
+//   - a records file whose gate is done: a 2.x install;
+//   - a gate held (partial): an upgrade lever-upgrade-1x import has not
+//     finished;
+//   - a gate pending: a 1.x install when any 1.x file is there (an upgrade
+//     that has not started), else a 2.x install the gate was never opened
+//     on.
+//
+// mark writes the gate done for a 2.x install that lacks it (a new one
+// above all), so a later run that fails before any agent record is written
+// still reads as 2.x (dry runs pass false).
 func refuseLever1x(st state.State, mark bool) error {
-	_, err := os.Lstat(st.RuntimeAgents())
-	switch {
-	case err == nil:
-		done, err := recordsGateDone(st)
-		if err != nil {
-			return err
-		}
-		if !done {
-			return errLever1x
-		}
+	gate, err := recordsGate(st)
+	if err != nil {
+		return err
+	}
+	switch gate {
+	case podmanrt.MigrationDone:
 		return nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("reading the agent records file: %w", err)
+	case podmanrt.MigrationPartial:
+		return errLever1x
 	}
 	for _, name := range lever1xFiles {
 		if _, err := os.Lstat(filepath.Join(st.Dir, name)); err == nil {
@@ -58,22 +61,29 @@ func refuseLever1x(st state.State, mark bool) error {
 		return err
 	}
 	return store.Update(func(f *podmanrt.File) error {
-		f.Migration = podmanrt.MigrationDone
+		if f.Migration == podmanrt.MigrationPending {
+			f.Migration = podmanrt.MigrationDone
+		}
 		return nil
 	})
 }
 
-// recordsGateDone reports whether the records file's gate is done.
-func recordsGateDone(st state.State) (bool, error) {
+// recordsGate is the records file's gate; "" when there is no records file.
+func recordsGate(st state.State) (string, error) {
+	if _, err := os.Lstat(st.RuntimeAgents()); errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("reading the agent records file: %w", err)
+	}
 	store, err := podmanrt.OpenStore(st.RuntimeAgents(), st.RuntimeLock())
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	f, err := store.Load()
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return f.Migration == podmanrt.MigrationDone, nil
+	return f.Migration, nil
 }
 
 // stage1StoreNotice is the one line `lever up` and `lever apply` print

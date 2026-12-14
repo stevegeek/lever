@@ -14,7 +14,10 @@ import (
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
+	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/remoteproxy"
+	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/upgrade1x/hubauth"
 	"github.com/stevegeek/lever/internal/upgrade1x/hubread"
 )
@@ -30,8 +33,9 @@ import (
 //     suspended and the hub and the host daemons stopped, and the VM stays
 //     up for what follows;
 //  3. save each agent's conversation from its home at scion's path
-//     (conv-NAME.tgz) and copy the hub database, checked against its
-//     sha256 in the VM (hub.db, and its -wal and -shm when present);
+//     (conv-NAME.tgz), copy the hub database, checked against its sha256
+//     in the VM (hub.db, and its -wal and -shm when present), and copy the
+//     1.x hub files of the state directory (state.NAME), for a rollback;
 //  4. write the manifest and rename the bundle into place.
 func Export(ctx context.Context, e *Env) error {
 	if err := e.check(true); err != nil {
@@ -48,15 +52,15 @@ func Export(ctx context.Context, e *Env) error {
 		e.logf("the export is done already (%s); install Lever 2.0, then run `lever-upgrade-1x import`", dir)
 		return nil
 	}
-	if ok, err := exists(st.RuntimeAgents()); err != nil {
+	if gate, err := recordsGate(st); err != nil {
 		return err
-	} else if ok {
-		return fmt.Errorf("this state directory holds Lever 2.x agent records (%s): it is not a 1.x install, or its upgrade has started; run `lever-upgrade-1x import`", st.RuntimeAgents())
+	} else if gate == podmanrt.MigrationDone {
+		return fmt.Errorf("this state directory holds Lever 2.x agent records (%s): it is not a 1.x install; there is nothing to export", st.RuntimeAgents())
+	} else if gate == podmanrt.MigrationPartial {
+		return errors.New("the upgrade's import has started here; run `lever-upgrade-1x import`")
 	}
-	if ok, err := isLever1x(st); err != nil {
+	if err := checkLever1x(st); err != nil {
 		return err
-	} else if !ok {
-		return fmt.Errorf("this is not a Lever 1.x install: %s holds no %s and %s; there is nothing to export", st.Dir, hubIdentityFile, controllerPAT)
 	}
 	if inside, err := brokerctl.StateInsideTreeErr(e.App, st); err != nil || inside {
 		return errors.New("the state directory is inside the tree, where agents could read the bundle; keep lever.yaml outside the tree")
@@ -93,13 +97,16 @@ func Export(ctx context.Context, e *Env) error {
 			return err
 		}
 	}
-	for _, a := range hub.Agents {
-		if err := e.saveConversation(ctx, part, a.Name); err != nil {
-			return fmt.Errorf("saving the conversation of %s: %w. Run export again", a.Name, err)
+	for _, name := range savedAgents(e.App, hub) {
+		if err := e.saveConversation(ctx, part, name); err != nil {
+			return fmt.Errorf("saving the conversation of %s: %w. Run export again", name, err)
 		}
 	}
 	if err := e.copyHubDB(ctx, part); err != nil {
 		return fmt.Errorf("%w. Run export again", err)
+	}
+	if err := copyStateFiles(st, part); err != nil {
+		return err
 	}
 	if err := writeManifest(part, instanceID, e.now()); err != nil {
 		return err
@@ -163,6 +170,40 @@ func (e *Env) readHub(ctx context.Context, part, instanceID string) (HubData, er
 		e.logf("chat: %s", n)
 	}
 	return hub, nil
+}
+
+// savedAgents are the agents whose conversations export saves: every hub
+// record, and the manager and the config workers even without one, since
+// ~/.scion goes with every home in it.
+func savedAgents(app *config.App, hub HubData) []string {
+	out := []string{app.Name}
+	for _, w := range app.Workers {
+		out = append(out, w.Name)
+	}
+	for _, a := range hub.Agents {
+		out = append(out, a.Name)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// copyStateFiles copies the 1.x hub files of the state directory into the
+// bundle (state.NAME): import removes them, and a rollback needs them with
+// the hub database.
+func copyStateFiles(st state.State, part string) error {
+	for _, name := range hubStateFiles {
+		b, err := fsutil.ReadRegularFile(filepath.Join(st.Dir, name), 1<<20)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("copying %s into the bundle: %w", name, err)
+		}
+		if err := writeFile(part, stateCopy(name), b); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // chatLogins are the logins whose DMs are read: operators, and contacts

@@ -41,14 +41,42 @@ func TestRefuseLever1x(t *testing.T) {
 	if err := refuseLever1x(st, true); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := recordsGateDone(st); err != nil || !done {
-		t.Fatalf("new install not marked: %v %v", done, err)
+	if gate, err := recordsGate(st); err != nil || gate != podmanrt.MigrationDone {
+		t.Fatalf("new install not marked: %q %v", gate, err)
 	}
 	if err := os.WriteFile(filepath.Join(st.Dir, "controller.pat"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := refuseLever1x(st, true); err != nil {
 		t.Fatalf("a marked install refused: %v", err)
+	}
+}
+
+// A records file with its gate pending: refused while a 1.x file is there
+// (an upgrade not started), else opened.
+func TestRefuseLever1xPendingGate(t *testing.T) {
+	st := state.State{Dir: t.TempDir()}
+	store, err := podmanrt.OpenStore(st.RuntimeAgents(), st.RuntimeLock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(func(*podmanrt.File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.Dir, "controller.pat"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseLever1x(st, true); !errors.Is(err, errLever1x) {
+		t.Fatalf("pending gate with a 1.x file: %v", err)
+	}
+	if err := os.Remove(filepath.Join(st.Dir, "controller.pat")); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseLever1x(st, true); err != nil {
+		t.Fatalf("pending gate, no 1.x file: %v", err)
+	}
+	if gate, _ := recordsGate(st); gate != podmanrt.MigrationDone {
+		t.Fatalf("gate %q, want done", gate)
 	}
 }
 

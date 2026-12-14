@@ -26,8 +26,8 @@ func TestPlanAutostartSteps(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan = %v\nwant   %v", got, want)
 	}
-	if steps[12].Target != "a" || steps[13].Target != "c" || stepLabel(steps[12]) != "worker-autostart a" {
-		t.Fatalf("targets %q %q label %q", steps[12].Target, steps[13].Target, stepLabel(steps[12]))
+	if steps[10].Target != "a" || steps[11].Target != "c" || stepLabel(steps[10]) != "worker-autostart a" {
+		t.Fatalf("targets %q %q label %q", steps[10].Target, steps[11].Target, stepLabel(steps[10]))
 	}
 	if contains(planStepNames(Plan(app, PlanOpts{BrokerOnly: true})), "worker-autostart") {
 		t.Fatal("a broker-only plan starts no worker")

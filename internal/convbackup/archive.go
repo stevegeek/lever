@@ -1,5 +1,5 @@
 // Package convbackup keeps the manager's Claude conversation across a fresh
-// create (`lever up --fresh`), which deletes the manager's scion record and
+// create (`lever up --fresh`), which deletes the manager's record and
 // with it the guest home where Claude Code keeps its transcripts
 // (~/.claude/projects). A backup is a host copy of that directory (Store); a
 // restore puts it back into a suspended manager's home, so the next resume

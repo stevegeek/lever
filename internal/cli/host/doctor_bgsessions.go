@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 )
 
 type bgSessionsReader func(ctx context.Context, ref string) (jail.BackgroundRecords, error)
@@ -30,11 +30,11 @@ func checkBackgroundSessions(ctx context.Context, project string, agents []strin
 	var stale, unread, notes []string
 	checked := 0
 	for _, name := range agents {
-		rec := scionpkg.FindAgent(recs, name)
-		if rec == nil || !scionpkg.ContainerLive(rec.ContainerStatus) {
+		rec := agentrt.FindAgent(recs, name)
+		if rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
 			continue
 		}
-		got, err := read(ctx, jail.ContainerName(hubProjectKey(project), name))
+		got, err := read(ctx, jail.ContainerName(projectKey(project), name))
 		if err != nil {
 			unread = append(unread, name+" ("+jail.ProbeErrorClass(err)+")")
 			continue
@@ -73,6 +73,6 @@ func checkBackgroundSessions(ctx context.Context, project string, agents []strin
 	return checkResult{check, true, strings.Join(parts, "; "), ""}
 }
 
-const bgSessionsFix = "in the agent's container (its home is /home/scion), move aside the ~/.claude/sessions/*.json records that hold " +
+const bgSessionsFix = "in the agent's container (its home is /home/lever), move aside the ~/.claude/sessions/*.json records that hold " +
 	"\"kind\":\"bg\" or a \"parkedJobId\", and ~/.claude/jobs/ and ~/.claude/daemon*; the conversation transcript stays. " +
 	"Do not use /background, /bg or the left-arrow key in an agent tmux. See the operations guide, \"Background sessions and /login\""

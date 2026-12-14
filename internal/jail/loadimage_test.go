@@ -165,9 +165,9 @@ func TestPruneImagesArgs(t *testing.T) {
 	}
 }
 
-// TestWarmImageArgs pins the warm-up argv: scion's exact keep-id
+// TestWarmImageArgs pins the warm-up argv: the agents' exact keep-id
 // flag (a different mapping builds a different layer copy), `true` as the
-// entrypoint so neither sciontool's hook nor claude runs, and no pull or
+// entrypoint so neither lever-agent init nor claude runs, and no pull or
 // network.
 func TestWarmImageArgs(t *testing.T) {
 	got := warmImageArgs(orbPrefix("lever-demo", "leveruser"), "501", "myorg/lever-claude:arm64")
@@ -281,8 +281,7 @@ func TestLoadImageLoadFailureBeforeDrainKeepsLoadStderr(t *testing.T) {
 
 // TestAliasArgs pins the post-load re-tag. A docker archive's unqualified
 // RepoTag lands in podman as docker.io/<ref>. Agents run it as
-// lever.local/<ref>, a qualified name scion never rewrites to the hub's image
-// registry, and an agent record created on the unqualified <ref> resolves it
+// lever.local/<ref>, a qualified name, and an agent record created on the unqualified <ref> resolves it
 // to localhost/<ref>, which after a rebuild would still point at the old
 // image; every name is tagged onto the fresh image.
 func TestAliasArgs(t *testing.T) {

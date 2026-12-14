@@ -262,7 +262,7 @@ func TestServiceRunsAVerifiedModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var l logs
-	s := &Service{Model: m, ModelDir: dir, Server: bin, Port: freePort(t), GPU: true, Prompt: "Scion", Log: l.f,
+	s := &Service{Model: m, ModelDir: dir, Server: bin, Port: freePort(t), GPU: true, Prompt: "Podman", Log: l.f,
 		Supervisor: &Supervisor{ProbeEvery: 10 * time.Millisecond}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -276,7 +276,7 @@ func TestServiceRunsAVerifiedModel(t *testing.T) {
 		t.Fatalf("no pid file in the models directory: %v", err)
 	}
 	text, err := s.Transcribe(ctx, []byte("RIFFxxxx"))
-	if err != nil || !strings.Contains(text, "language auto; prompt Scion; format json; gpu true") {
+	if err != nil || !strings.Contains(text, "language auto; prompt Podman; format json; gpu true") {
 		t.Fatalf("%q %v", text, err)
 	}
 	cancel()

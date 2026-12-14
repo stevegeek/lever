@@ -549,7 +549,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	}
 	if busy, err := b.templateAtMaxRunning(ctx, t); err != nil {
 		b.audit("agent", actor, "error", verb+": "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was changed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was changed", http.StatusBadGateway)
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
@@ -558,7 +558,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	}
 	if busy, err := b.memoryBusyFor(ctx, "from template "+t.Name, size.Bytes); err != nil {
 		b.audit("agent", actor, "error", verb+": "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was changed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was changed", http.StatusBadGateway)
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
@@ -586,7 +586,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 	// agent configuration the old agent wrote is skipped too: its hooks
 	// and MCP servers would run with the new template's grants.
 	own := path.Join(RestoredConversationDir, rec.Name)
-	reserved := []string{own, BriefRel}
+	reserved := []string{own}
 	if t.SkillRel != "" {
 		reserved = append(reserved, t.SkillRel)
 	}
@@ -738,4 +738,8 @@ type spawnExtras struct {
 	// obtain, when not nil, is the restored agent's chosen grants: the old
 	// agent's subset, so a restore never widens what its spawner narrowed.
 	obtain []GrantRef
+	// as, when set, is the actor and the record's creator in the place of
+	// the caller's (the page's spawn: remote:<login>); the spawner's kind,
+	// templates and limits stay the caller's.
+	as string
 }

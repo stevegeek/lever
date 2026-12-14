@@ -10,29 +10,28 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
+	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/hubapi"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
 	"github.com/stevegeek/lever/internal/treebackup"
 )
 
-// errNoHub labels a keep-vm snapshot whose guest could not be synced.
-var errNoHub = errors.New("the jail did not answer")
+// errNoAnswer labels a keep-vm snapshot whose guest could not be synced.
+var errNoAnswer = errors.New("the jail did not answer")
 
 // newStopCmd powers the jail machine off but keeps its disk, so `lever up`
 // can resume without a re-apply. Unlike `destroy`, it keeps the machine and
 // staged runtime state.
 //
-// With --keep-vm the agents are suspended and the hub and host daemons stopped,
-// but the VM stays running (and keeps its memory): the next `lever up` starts
-// only the hub and the manager.
+// With --keep-vm the agents are suspended and the host daemons stopped, but
+// the VM stays running (and keeps its memory): the next `lever up` starts
+// only the broker and the manager.
 func newStopCmd(factory BackendFactory) *cobra.Command {
 	var machine, backendFlag *string
 	var keepVM, noTreeBackup bool
@@ -62,7 +61,7 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 					if *machine == "" && brokerHoldsLock(st) {
 						// The broker heals the manager under the lock: the power-off must
 						// not wait on it. Stopping the broker ends its hold.
-						cmd.PrintErrln("lever: the broker is changing the manager (a certificate heal or a token reset); stopping the broker first.")
+						cmd.PrintErrln("lever: the broker is changing the manager (a certificate heal); stopping the broker first.")
 						stopHostDaemons(cmd, st)
 					}
 					unlock, err = lockLifecycle(cmd.Context(), ia.app, st, "lever stop", lockWait, lockNotice(cmd))
@@ -84,15 +83,14 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 				return err
 			}
 
-			// Best-effort: suspend the manager before power-off. Resume relaunches
-			// `claude --continue` from the persistent agent home, so suspend keeps the
-			// record resumable; `scion stop` would remove the container. Gated on
-			// ResolveRunUser so a halted machine is still stoppable. A suspend error only
-			// warns (the VM powers off regardless). The timeout keeps a hung scion from
-			// blocking power-off.
+			// Best-effort: suspend the manager and the workers before power-off. A
+			// suspended record resumes on its conversation (`claude --continue` from
+			// the persistent agent home). Gated on ResolveRunUser so a halted machine
+			// is still stoppable. A suspend error only warns (the VM powers off
+			// regardless).
 			//
-			// hub is set once the jail answers: --keep-vm then has a hub to stop.
-			var hub hubStopper
+			// answered is set once the jail answers.
+			answered := false
 			// suspended stays true only while every suspend took: --keep-vm must not claim
 			// otherwise, since those containers go on running in the VM.
 			suspended := true
@@ -101,22 +99,8 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 			// (as destroy, which locks only its own machine).
 			if appName != "" && (*machine == "" || *machine == machineName(appName)) {
 				if err := b.ResolveRunUser(cmd.Context()); err == nil {
-					// HubTokenSource authenticates with the controller PAT. Empty agent
-					// role: only start emits --role.
-					sc := brokerctl.HostScionClient(b.JailRunner(), st, "")
-					hub = sc
-					if serr := parkManager(cmd.Context(), cmd, ia.app, sc, stopSessionProbe(b.JailRunner()), stopRoleVerifier(b.JailRunner(), st, sc), agentRevoked(ia.app, st), b.MountDest()); serr != nil {
-						if !reportManagerSuspendError(cmd, sc, appName, b.MountDest(), serr) {
-							suspended = false
-						}
-					}
-					// After the manager, under its own budget, so a slow worker pass cannot cost
-					// the manager its suspend.
-					reg, rerr := brokerctl.LoadAgents(st)
-					if rerr != nil {
-						cmd.PrintErrf("lever: warning: the spawned-agent registry cannot be read (%s); no spawned agent was suspended\n", termsafe.Sanitize(rerr.Error()))
-					}
-					if !suspendRunningWorkers(cmd, sc, ia.app, b.MountDest(), liveSpawned(reg)) {
+					answered = true
+					if !suspendAgents(cmd, b, ia.app, st) {
 						suspended = false
 					}
 				}
@@ -125,10 +109,10 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 			// A tree snapshot only for this instance, never for a --machine target.
 			snapshotTree := ia.app != nil && *machine == "" && !noTreeBackup
 			if keepVM {
-				err := stopKeepVM(cmd, hub, m, suspended)
+				err := stopKeepVM(cmd, answered, m, suspended)
 				if snapshotTree {
-					var syncErr error = errNoHub
-					if hub != nil {
+					var syncErr error = errNoAnswer
+					if answered {
 						syncErr = guestSync(cmd.Context(), b)
 					}
 					treeSnapshotAt(cmd, ia.app, st, treebackup.TriggerKeepVM, quiescentKeepVM(suspended, syncErr))
@@ -148,98 +132,103 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 	machine, backendFlag = addJailTargetFlags(cmd)
 	cmd.Flags().BoolVar(&noTreeBackup, "no-tree-backup", false, "do not take the tree snapshot this stop would take (tree_backup.at_stop)")
 	addLockWaitFlag(cmd, &lockWait, 0)
-	cmd.Flags().BoolVar(&keepVM, "keep-vm", false, "suspend the agents and stop the hub and the broker, but leave the VM running (it keeps its memory on the host); the next `lever up` skips the VM boot")
+	cmd.Flags().BoolVar(&keepVM, "keep-vm", false, "suspend the agents and stop the broker, but leave the VM running (it keeps its memory on the host); the next `lever up` skips the VM boot")
 	return cmd
 }
 
-// hubStopTimeout bounds --keep-vm's hub stop and the wait for the daemon to
-// exit. A var so a test can shrink it.
-var hubStopTimeout = 30 * time.Second
-
-type hubStopper interface {
-	ServerStop(ctx context.Context) error
-}
-
-// stopKeepVM stops the jail's hub and leaves the VM running. hub is nil when
-// the jail did not answer: nothing was suspended, and a VM that is up after
-// all still runs its agents, so that is an error naming plain `lever stop`. A
-// failed hub stop only warns (the next `lever up` starts or reuses it). A
-// suspend that did not take is an error: that container keeps running.
-func stopKeepVM(cmd *cobra.Command, hub hubStopper, machine string, suspended bool) error {
-	if hub == nil {
+// stopKeepVM leaves the VM running. answered is false when the jail did not
+// answer: nothing was suspended, and a VM that is up after all still runs
+// its agents, so that is an error naming plain `lever stop`. A suspend that
+// did not take is an error: that container keeps running.
+func stopKeepVM(cmd *cobra.Command, answered bool, machine string, suspended bool) error {
+	if !answered {
 		return fmt.Errorf("stop --keep-vm: machine %q did not answer, so no agent was suspended; if it is running, `lever stop` powers it off (and `lever up` starts it again)", machine)
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), hubStopTimeout)
-	err := hub.ServerStop(ctx)
-	cancel()
-	if err != nil {
-		cmd.PrintErrf("lever: warning: stopping the jail's hub failed (the next `lever up` reuses it): %s\n", termsafe.Sanitize(scion.ErrSummary(err)))
-	}
 	if !suspended {
-		return fmt.Errorf("stop --keep-vm: machine %q left running with the hub and broker stopped, but not every agent was suspended (warnings above); its container goes on running in the VM. `lever stop` powers the VM off", machine)
+		return fmt.Errorf("stop --keep-vm: machine %q left running with the broker stopped, but not every agent was suspended (warnings above); its container goes on running in the VM. `lever stop` powers the VM off", machine)
 	}
-	cmd.Printf("machine %q left running — agents suspended, hub and broker stopped; the VM keeps its memory on the host. Run `lever up` to resume, or `lever stop` to power it off.\n", machine)
+	cmd.Printf("machine %q left running — agents suspended, broker stopped; the VM keeps its memory on the host. Run `lever up` to resume, or `lever stop` to power it off.\n", machine)
 	return nil
 }
 
+// suspendAgents suspends the manager, then every running worker and
+// spawned agent, on the one podman runtime. It reports whether every
+// needed suspend took.
+func suspendAgents(cmd *cobra.Command, b backend.Backend, app *config.App, st state.State) bool {
+	rt, verbs, err := stopRuntime(b, app, st)
+	if errors.Is(err, brokerctl.ErrStateInTree) {
+		// No agent runs with the state directory inside the tree: lever up
+		// refuses to start one there.
+		return true
+	}
+	if err != nil {
+		cmd.PrintErrf("lever: warning: the agent runtime cannot be reached (%s); no agent was suspended\n", termsafe.Sanitize(err.Error()))
+		return false
+	}
+	if verbs == nil {
+		// Before the first `lever up`: no agent has run.
+		return true
+	}
+	ok := true
+	if serr := parkManager(cmd.Context(), cmd, app, verbs, b.MountDest()); serr != nil {
+		ok = reportManagerSuspendError(cmd, rt, app.Name, b.MountDest(), serr)
+	}
+	// After the manager, under its own budget, so a slow worker pass cannot
+	// cost the manager its suspend.
+	reg, rerr := brokerctl.LoadAgents(st)
+	if rerr != nil {
+		cmd.PrintErrf("lever: warning: the spawned-agent registry cannot be read (%s); no spawned agent was suspended\n", termsafe.Sanitize(rerr.Error()))
+	}
+	if !suspendRunningWorkers(cmd, rt, app, b.MountDest(), liveSpawned(reg)) {
+		ok = false
+	}
+	return ok
+}
+
+// stopRuntime is the runtime lever stop suspends the agents on: the worker
+// pass's and the manager's verbs, nil before the first `lever up`. A test
+// seam.
+var stopRuntime = func(b backend.Backend, app *config.App, st state.State) (workerSuspender, apply.ManagerRuntime, error) {
+	rt, pr, err := hostRuntime(b, app, st)
+	if err != nil || pr == nil {
+		return rt, nil, err
+	}
+	return rt, pr, nil
+}
+
 // reportManagerSuspendError reports a failed manager suspend, unless the
-// record already reads suspended: scion refuses to suspend it again, which
-// changes nothing for the next resume. It reports whether the manager is
-// suspended after all.
-func reportManagerSuspendError(cmd *cobra.Command, sc workerSuspender, name, project string, serr error) bool {
+// record already reads suspended, which changes nothing for the next
+// resume. It reports whether the manager is suspended after all.
+func reportManagerSuspendError(cmd *cobra.Command, rt workerSuspender, name, project string, serr error) bool {
 	lctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
-	agents, err := sc.List(lctx, project)
+	agents, err := rt.List(lctx, project)
 	cancel()
 	if err == nil {
-		if a := scion.FindAgent(agents, name); a != nil && a.Phase == scion.PhaseSuspended {
+		if a := agentrt.FindAgent(agents, name); a != nil && a.Phase == agentrt.PhaseSuspended {
 			cmd.Printf("manager %q is already suspended.\n", name)
 			return true
 		}
 	}
-	if hubNotRunning(serr) {
-		// Still a warning (the match is on wording), but naming the common case:
-		// after `lever stop --keep-vm` the hub is down and the agents already
-		// suspended.
-		cmd.PrintErrf("lever: warning: scion suspend failed: the jail's hub did not answer (after `lever stop --keep-vm` the agents are already suspended): %s\n", termsafe.Sanitize(scion.ErrSummary(serr)))
-	} else {
-		cmd.PrintErrf("lever: warning: scion suspend failed (conversation may not resume cleanly on next up): %s\n", termsafe.Sanitize(scion.ErrSummary(serr)))
-	}
+	cmd.PrintErrf("lever: warning: suspending manager %q failed (its conversation may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(firstLine(serr.Error())))
 	return false
 }
 
-// parkManager suspends the manager before the power-off, through its
-// lifecycle (apply.ManagerPark), under the lifecycle lock stop holds. A
-// manager whose hub phase reads stopped while claude still runs (another
-// claude fired the shared SessionEnd hook) cannot be suspended, and scion
-// resumes a stopped record with a fresh session, losing the conversation:
-// it is reported running first (apply.HealAgentSession), within
-// stopHealBudget. The report travels on the agent's hub token, often expired
-// by then, so an expired token is reset first (scion reset-auth, behind
-// verifyRole, the pre-role record guard); verifyRole nil means no reset. It
-// returns the suspend's error.
-func parkManager(ctx context.Context, cmd *cobra.Command, app *config.App, sc *scion.Client, probe apply.AgentSessionProbe, verifyRole func(ctx context.Context, project, agent string) error, revoked func(agent string) bool, project string) error {
+// parkManager halts the manager before the power-off, through its
+// lifecycle (apply.ManagerPark: one suspend, or a stop when its next start
+// is fresh, so it stays fresh), under the lifecycle lock stop holds. On the
+// podman runtime the record says whether the next start is fresh. It
+// returns the verb's error.
+func parkManager(ctx context.Context, cmd *cobra.Command, app *config.App, verbs apply.ManagerRuntime, project string) error {
 	d := apply.Deps{
-		Scion: sc, AgentSession: probe, VerifyAgentRole: verifyRole, AgentRevoked: revoked,
-		JailMount: project, ManagerLock: apply.HeldManagerLock,
+		ManagerVerbs: verbs, JailMount: project, ManagerLock: apply.HeldManagerLock,
 		Log: func(format string, args ...any) { logLine(cmd.ErrOrStderr(), "lever stop: "+format, args...) },
 	}
-	_, err := apply.EnsureManager(ctx, app, d, apply.ManagerRequest{Intent: apply.ManagerPark, Subject: "lever stop", HealBudget: stopHealBudget})
+	if pr, ok := verbs.(*podmanrt.Runtime); ok {
+		d.ManagerRecord = brokerctl.ManagerRecord(pr, app.Name)
+	}
+	_, err := apply.EnsureManager(ctx, app, d, apply.ManagerRequest{Intent: apply.ManagerPark, Subject: "lever stop"})
 	return err
 }
-
-// stopRoleVerifier is apply's pre-role record guard (hubapi.VerifyAgentRole),
-// run through the jail with the controller PAT.
-func stopRoleVerifier(jr proc.Runner, st state.State, sc *scion.Client) func(ctx context.Context, project, agent string) error {
-	hc := &hubapi.Client{T: hubJailTransport(jr, st)}
-	return func(ctx context.Context, project, agent string) error {
-		return hubapi.VerifyAgentRole(ctx, sc.RolesSupported, hc, project, agent)
-	}
-}
-
-// stopHealBudget bounds parkManager's heal. A var so a test can shrink it.
-var stopHealBudget = 20 * time.Second
-
-var stopSessionProbe = func(r proc.Runner) apply.AgentSessionProbe { return jail.AgentProbe{R: r} }
 
 // The worker pass: one list, then up to workerSuspendParallel suspends at a
 // time, each under its own timeout, so one hung worker cannot cost the others
@@ -251,12 +240,12 @@ const (
 )
 
 type workerSuspender interface {
-	List(ctx context.Context, project string) ([]scion.Agent, error)
+	List(ctx context.Context, project string) ([]agentrt.Agent, error)
 	Suspend(ctx context.Context, worker, project string) error
 }
 
-// suspendRunningWorkers suspends every configured worker and spawned agent the hub shows running
-// or coming up. A worker left running across the power-off comes back in phase
+// suspendRunningWorkers suspends every configured worker and spawned agent
+// the runtime shows running or coming up. A worker left running across the power-off comes back in phase
 // error with a never-started container, whose resume answers 409. Best-effort:
 // failures warn and the caller powers off regardless. It reports whether every
 // needed suspend took (false on a failed list).
@@ -268,19 +257,19 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	agents, err := sc.List(lctx, project)
 	cancel()
 	if err != nil {
-		cmd.PrintErrf("lever: warning: listing agents failed, no worker was suspended (a running worker may not resume cleanly on next up): %s\n", termsafe.Sanitize(scion.ErrSummary(err)))
+		cmd.PrintErrf("lever: warning: listing agents failed, no worker was suspended (a running worker may not resume cleanly on next up): %s\n", termsafe.Sanitize(firstLine(err.Error())))
 		return false
 	}
 	var names []string
 	for _, wk := range app.Workers {
-		if a := scion.FindAgent(agents, wk.Name); a != nil && suspendBeforeStop(a.Phase) {
+		if a := agentrt.FindAgent(agents, wk.Name); a != nil && suspendBeforeStop(a.Phase) {
 			names = append(names, wk.Name)
 		}
 	}
 	// Spawned agents too, by the registry (an agent whose template was
 	// removed included).
 	for _, n := range spawned {
-		if a := scion.FindAgent(agents, n); a != nil && suspendBeforeStop(a.Phase) {
+		if a := agentrt.FindAgent(agents, n); a != nil && suspendBeforeStop(a.Phase) {
 			names = append(names, n)
 		}
 	}
@@ -290,7 +279,7 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 	for i, name := range names {
 		if errs[i] != nil {
 			ok = false
-			cmd.PrintErrf("lever: warning: scion suspend of worker %q failed (it may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(scion.ErrSummary(errs[i])))
+			cmd.PrintErrf("lever: warning: suspend of worker %q failed (it may not resume cleanly on next up): %s\n", name, termsafe.Sanitize(firstLine(errs[i].Error())))
 			continue
 		}
 		if slices.Contains(spawned, name) {
@@ -322,10 +311,10 @@ func suspendWorkers(ctx context.Context, sc workerSuspender, names []string, pro
 }
 
 // suspendBeforeStop reports a phase whose container is up or coming up
-// ("resumed" is scion's own, outside the hub enum).
+// (podmanrt's "starting": a start still within its window).
 func suspendBeforeStop(phase string) bool {
 	switch phase {
-	case scion.PhaseRunning, "resumed", "starting":
+	case agentrt.PhaseRunning, "starting":
 		return true
 	}
 	return false

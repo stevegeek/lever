@@ -7,10 +7,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -19,19 +19,9 @@ import (
 // the tree, which agents write, so a symbolic link there is refused: it
 // could point the read at any file the operator can read, and the task is
 // handed to a worker. It must be a regular file (a FIFO would hang the
-// read), non-empty, and a task scion can start.
+// read), non-empty, and a task a worker may start with
+// (agentrt.CheckTask).
 func readTaskFile(app *config.App, path string) (string, error) {
-	return readTaskFileFor(app, path, false)
-}
-
-// readSpawnTaskFile is readTaskFile for a spawn or restore: a brief past
-// scion's command-line budget is allowed, since the broker then writes it
-// into the new workspace (broker.BriefRel); MaxTaskFileBytes still bounds it.
-func readSpawnTaskFile(app *config.App, path string) (string, error) {
-	return readTaskFileFor(app, path, true)
-}
-
-func readTaskFileFor(app *config.App, path string, long bool) (string, error) {
 	raw, err := fsutil.ReadFileNoTreeLinks(path, app.Tree, broker.MaxTaskFileBytes)
 	if err != nil {
 		return "", &reasonError{reasonTaskFile, fmt.Errorf("--task-file %s: %w", path, err)}
@@ -40,18 +30,20 @@ func readTaskFileFor(app *config.App, path string, long bool) (string, error) {
 	if task == "" {
 		return "", &reasonError{reasonTaskFile, fmt.Errorf("--task-file %s is empty; omit the flag to use the worker's task_file", path)}
 	}
-	if err := scion.CheckTask(task); err != nil {
+	if err := agentrt.CheckTask(task); err != nil {
 		reason := broker.ReasonBadTask
-		var tooLong *scion.TaskTooLongError
+		var tooLong *agentrt.TaskTooLongError
 		if errors.As(err, &tooLong) {
-			if long {
-				return task, nil
-			}
 			reason = broker.ReasonTaskTooLong
 		}
 		return "", &reasonError{reason, fmt.Errorf("--task-file %s: %w", path, err)}
 	}
 	return task, nil
+}
+
+// readSpawnTaskFile is readTaskFile for a spawn or restore.
+func readSpawnTaskFile(app *config.App, path string) (string, error) {
+	return readTaskFile(app, path)
 }
 
 // taskBody is the body of start and recycle: the --task-file's task, or none,
@@ -127,7 +119,7 @@ func newWorkerNewSessionCmd() *cobra.Command {
 		Short: "Start a worker on a new conversation, keeping its record and workspace",
 		Long: "Stop a declared worker, which ends its session, and resume its stopped record in a new session through the broker,\n" +
 			"with the per-worker lock and the checks of `lever worker resume`, and wait until it is live. The old conversation\n" +
-			"is not backed up. The task is --task-file's, else the worker's task_file, else the one the hub stored on the record.\n" +
+			"is not backed up. The task is --task-file's, else the worker's task_file, else the one stored on the record.\n" +
 			"Every check runs before the stop, so a refusal leaves the worker's session as it was. Exit codes and --json\n" +
 			"reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {

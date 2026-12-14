@@ -1,12 +1,12 @@
 // Package sentledger is the host-side record of every message lever itself
 // sends to an agent: a worker's relay, a manager message, an operator note
-// (`lever msg send`) and a directive notice.
+// (`lever msg send`), a directive notice and a web chat post.
 //
-// All of them reach the agent with the same envelope sender (lever sends
-// with the controller PAT), and anyone whose words reach an agent can type
-// what lever types, so neither envelope nor text says who wrote it. This
+// All of them reach the agent the same way (lever pastes them into its pane),
+// and anyone whose words reach an agent can type what lever types, so the
+// text does not say who wrote it. This
 // record can. The broker is the only writer: a "send" line before it hands
-// the body to scion, a "done" line after. An agent asks the broker about a
+// the body to the runtime, a "done" line after. An agent asks the broker about a
 // message it received (`message_verify`); the broker answers from this
 // record only, bound to the caller's own identity, and the agent acts only on
 // the text the broker returns.
@@ -35,8 +35,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/ids"
 )
 
 // The kinds of message lever sends. They are the only values a record
@@ -58,7 +61,22 @@ const (
 	// KindWorkerPrefix + slug: that worker sent it. The slug is the sender's
 	// identity from its certificate, never a value from the request.
 	KindWorkerPrefix = "worker:"
+	// KindWebPrefix + tier + ":" + login: a person posted it in the web
+	// chat (WebKind). The broker writes the tier it derived itself at post
+	// time; verify reads the tier from the kind, never from the body.
+	KindWebPrefix = "web:"
 )
+
+// The web tiers, as config.TierOperator and config.TierContact (this package
+// does not import config).
+const (
+	webTierOperator = "operator"
+	webTierContact  = "contact"
+)
+
+// maxWebLogin bounds a login in a web kind, as a remote login is bounded
+// elsewhere (an email address).
+const maxWebLogin = 320
 
 // workerSlug is a config worker name (config's nameRE), with room for dots
 // and underscores.
@@ -66,9 +84,37 @@ var workerSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 
 func WorkerKind(slug string) string { return KindWorkerPrefix + slug }
 
+// WebKind is the kind of a web chat post from login at tier. The tier is in
+// the kind because a line has no other field for it, and so FileFor gives
+// each login its own file: one login's flood cannot rotate out another's
+// posts. It does not check its inputs; Begin refuses a kind ParseWebKind
+// does not accept.
+func WebKind(tier, login string) string { return KindWebPrefix + tier + ":" + login }
+
+// ParseWebKind splits a web kind into its tier and login. The tier is the
+// text up to the first colon after the prefix, so a login may hold colons.
+// It accepts only tier operator or contact and a login of 1 to 320 bytes of
+// valid UTF-8 with no control characters; anything else is not a web kind.
+func ParseWebKind(kind string) (tier, login string, ok bool) {
+	rest, ok := strings.CutPrefix(kind, KindWebPrefix)
+	if !ok {
+		return "", "", false
+	}
+	tier, login, ok = strings.Cut(rest, ":")
+	if !ok || (tier != webTierOperator && tier != webTierContact) ||
+		login == "" || len(login) > maxWebLogin || !utf8.ValidString(login) ||
+		strings.IndexFunc(login, unicode.IsControl) >= 0 {
+		return "", "", false
+	}
+	return tier, login, true
+}
+
 func ValidKind(k string) bool {
 	switch k {
 	case KindManager, KindOperatorNote, KindDirectiveNotice, KindServiceHostNotice, KindQueueNotice:
+		return true
+	}
+	if _, _, ok := ParseWebKind(k); ok {
 		return true
 	}
 	slug, ok := strings.CutPrefix(k, KindWorkerPrefix)
@@ -100,21 +146,58 @@ type Sent struct {
 	Slug      string
 	// Kind is who sent it (the Kind* constants).
 	Kind string
-	// Body is the exact text lever passed to scion.
+	// Body is the exact text lever passed to the runtime.
 	Body string
-	// Before is the host clock just before the scion call; After just after
+	// Before is the host clock just before the delivery; After just after
 	// it (zero while the send is in flight, or when the broker stopped
 	// before it could record the end).
 	Before, After time.Time
-	// OK is whether scion reported success. A failed send may still have
-	// been delivered (a hub dispatch retry that timed out), so it stays
+	// OK is whether the runtime reported success. A failed send may still
+	// have been delivered (a paste whose result was lost), so it stays
 	// verifiable; OK is information only.
 	OK bool
+	// Post is the room post this send delivers; nil for a send that is no
+	// room post (an operator note, a notice).
+	Post *Post
+}
+
+// Post is what message_verify says of a room post beyond its sender: the
+// message id, the room's name as the envelope shows it, the handles it was
+// addressed to (none: the whole room), whether the room held a contact
+// at the time of the post, and the room's id.
+type Post struct {
+	MsgID    string   `json:"msg_id"`
+	Room     string   `json:"room"`
+	RoomID   string   `json:"room_id,omitempty"`
+	To       []string `json:"to,omitempty"`
+	Contacts bool     `json:"contacts,omitempty"`
+}
+
+// validPost bounds what a post line carries: a message id of package ids,
+// a room id of package ids when set, a room name and handles of at most 254 bytes of text with no control
+// character, and at most 64 handles.
+func validPost(p *Post) bool {
+	if p == nil {
+		return true
+	}
+	if !ids.ValidMessage(p.MsgID) || !shortText(p.Room) || len(p.To) > 64 || p.RoomID != "" && !ids.ValidRoom(p.RoomID) {
+		return false
+	}
+	for _, h := range p.To {
+		if !shortText(h) {
+			return false
+		}
+	}
+	return true
+}
+
+func shortText(s string) bool {
+	return s != "" && len(s) <= 254 && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 func (s Sent) Done() bool { return !s.After.IsZero() }
 
-// line is one JSON line in a record file: "send" before the scion call,
+// line is one JSON line in a record file: "send" before the delivery,
 // "done" after it, both under the send's id.
 type line struct {
 	V         int        `json:"v"`
@@ -127,6 +210,7 @@ type line struct {
 	Before    *time.Time `json:"before,omitempty"`
 	After     *time.Time `json:"after,omitempty"`
 	OK        bool       `json:"ok,omitempty"`
+	Post      *Post      `json:"post,omitempty"`
 }
 
 const (
@@ -269,13 +353,15 @@ func (l *Ledger) Begin(e Sent) error {
 		return fmt.Errorf("%s: bad kind %q", label, e.Kind)
 	case e.Recipient == "" || e.Before.IsZero():
 		return fmt.Errorf("%s: a send needs a recipient and a start time", label)
+	case !validPost(e.Post):
+		return fmt.Errorf("%s: a bad room post on a send", label)
 	}
 	if err := hostledger.CheckDir(l.dir, label); err != nil {
 		return err
 	}
 	before := e.Before.UTC()
 	name := FileFor(e.Recipient, e.Kind)
-	ln := line{V: 1, Op: opSend, ID: e.ID, Recipient: e.Recipient, Slug: e.Slug, Kind: e.Kind, Body: e.Body, Before: &before}
+	ln := line{V: 1, Op: opSend, ID: e.ID, Recipient: e.Recipient, Slug: e.Slug, Kind: e.Kind, Body: e.Body, Before: &before, Post: e.Post}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.file(name).Append(ln); err != nil {
@@ -363,14 +449,14 @@ func (l *Ledger) reloadLocked(name string) error {
 			}
 			switch ln.Op {
 			case opSend:
-				if !ValidKind(ln.Kind) || ln.Recipient == "" || ln.Before == nil || FileFor(ln.Recipient, ln.Kind) != name {
+				if !ValidKind(ln.Kind) || ln.Recipient == "" || ln.Before == nil || FileFor(ln.Recipient, ln.Kind) != name || !validPost(ln.Post) {
 					return
 				}
 				if byID[ln.ID] != nil {
 					return // the first send line for an id wins
 				}
 				byID[ln.ID] = &Sent{ID: ln.ID, Recipient: ln.Recipient, Slug: ln.Slug, Kind: ln.Kind,
-					Body: ln.Body, Before: ln.Before.UTC()}
+					Body: ln.Body, Before: ln.Before.UTC(), Post: ln.Post}
 				order = append(order, ln.ID)
 			case opDone:
 				if s := byID[ln.ID]; s != nil && ln.After != nil && s.After.IsZero() {

@@ -34,7 +34,7 @@ const (
 	// MaxNameLen bounds a file name, in bytes (names are ASCII).
 	MaxNameLen = 120
 	// ContainerWorkspace is where an agent's workspace is mounted in its
-	// container (scion.ContainerWorkspace; a test pins the two together).
+	// container (agentrt.ContainerWorkspace; a test pins the two together).
 	ContainerWorkspace = "/workspace"
 	maxTries           = 10
 )
@@ -57,8 +57,8 @@ var (
 )
 
 // Key names one login in paths as a hash, so no login text (an email)
-// appears in the agent's tree. It is case-folded because the hub lowercases
-// emails.
+// appears in the agent's tree. It is case-folded, as a person id lowercases
+// the login.
 func Key(login string) string {
 	h := sha256.Sum256([]byte("lever-files\x00" + strings.ToLower(login)))
 	return "k" + hex.EncodeToString(h[:12])

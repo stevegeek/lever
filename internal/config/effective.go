@@ -85,20 +85,8 @@ func (a *App) EffectiveAdminPort() int {
 	return cmp.Or(a.Broker.AdminPort, DefaultBrokerAdminPort)
 }
 
-// SSHEnabled reports whether the operator opted into `lever ssh`.
-func (a *App) SSHEnabled() bool { return a.SSH.Enabled }
-
 // RemoteEnabled reports whether the remote-access proxy is configured on.
 func (a *App) RemoteEnabled() bool { return a.Remote.Enabled }
-
-// ScionWebAssets reports whether lever builds scion's SPA and stages it into
-// the guest, and so whether it passes `--web-assets-dir` to the hub and
-// whether doctor needs node. These must not disagree: with the flag but no
-// staged assets, scion serves an empty directory instead of its embedded
-// UI. Must agree with guest.ScionSpec.BuildsWebAssets.
-func (a *App) ScionWebAssets() bool {
-	return a.RemoteEnabled() && a.Scion.Binary == "" && (a.Scion.Source != "" || a.Scion.Version != "")
-}
 
 // EffectiveRemotePort is the proxy's host loopback port.
 func (a *App) EffectiveRemotePort() int {
@@ -138,22 +126,6 @@ func (a *App) EffectiveRemoteBind() string {
 	return cmp.Or(strings.TrimSpace(a.Remote.Bind), DefaultRemoteBind)
 }
 
-// Values of remote.landing.
-const (
-	RemoteLandingConsole = "console"
-	RemoteLandingChat    = "chat"
-)
-
-// EffectiveRemoteLanding is remote.landing with unset read as the console.
-func (a *App) EffectiveRemoteLanding() string {
-	return cmp.Or(a.Remote.Landing, RemoteLandingConsole)
-}
-
-// RemoteLandingChat reports whether the proxy serves lever's chat page.
-func (a *App) RemoteLandingChat() bool {
-	return a.RemoteEnabled() && a.Remote.Landing == RemoteLandingChat
-}
-
 // AgentMessagesOn reports whether agents may start messages to contacts.
 func (a *App) AgentMessagesOn() bool { return a.RemoteEnabled() && a.Remote.AgentMessages.Enabled }
 
@@ -187,7 +159,7 @@ func (a *App) EffectiveAgentMaxChars() int {
 }
 
 // FilesOn reports whether the chat page's file exchange is on.
-func (a *App) FilesOn() bool { return a.RemoteLandingChat() && a.Remote.Files.Enabled }
+func (a *App) FilesOn() bool { return a.RemoteEnabled() && a.Remote.Files.Enabled }
 
 // EffectiveFilesMaxBytes is max_bytes with its default.
 func (a *App) EffectiveFilesMaxBytes() int64 {
@@ -279,17 +251,12 @@ func (a *App) RemoteWarnings() []string {
 	var out []string
 	if !a.RemoteBindLoopback() {
 		out = append(out, fmt.Sprintf("remote.bind is %s, not loopback: anything that can reach %s can set %s to any login "+
-			"and ride the operator's hub session, so the host firewall must admit only the authenticating front to that port",
+			"and ride the operator's session, so the host firewall must admit only the authenticating front to that port",
 			a.EffectiveRemoteBind(), a.RemoteListenAddr(), a.EffectiveRemoteIdentityHeader()))
 	}
 	if a.Remote.TrustForwardedHost {
 		out = append(out, "remote.trust_forwarded_host is on: on a request whose Host is an IP address, the proxy's Host "+
 			"check reads X-Forwarded-Host instead, which any client that reaches the listener directly can set")
-	}
-	if len(a.Remote.AllowedUsers) == 0 && a.EffectiveRemoteIdentityHeader() != DefaultRemoteIdentityHeader {
-		out = append(out, fmt.Sprintf("remote.identity_header is %s but allowed_users is empty: the header is never checked, "+
-			"so everyone the front lets through (every user it grants access to, not only you) rides the placeholder "+
-			"operator's hub session — list your login in allowed_users", a.EffectiveRemoteIdentityHeader()))
 	}
 	return out
 }
@@ -298,11 +265,6 @@ func (a *App) RemoteWarnings() []string {
 // three constants exhaustively.
 func (a *App) EffectiveAutoReenrol() AutoReenrolMode {
 	return cmp.Or(a.Broker.AutoReenrol, AutoReenrolAll)
-}
-
-// EffectiveScionTelemetry is the agents' sciontool telemetry posture.
-func (a *App) EffectiveScionTelemetry() ScionTelemetryMode {
-	return cmp.Or(a.Scion.Telemetry, ScionTelemetryOff)
 }
 
 func (a *App) brokerLLMAuthDefault() LLMAuthMode {
@@ -377,14 +339,6 @@ func (a *App) OperatorAllowedSignersPath() string {
 	return filepath.Join(a.dir, a.Operator.AllowedSigners)
 }
 
-// WorkerToWorkerMessaging reports whether workers may message each other.
-func (a *App) WorkerToWorkerMessaging() bool {
-	if v := a.Broker.Messaging.WorkerToWorker; v != nil {
-		return *v
-	}
-	return true
-}
-
 // DirectivesEnabled reports whether the operator-directive channel is
 // active: without allowed_signers there is no key to verify a directive
 // against, so the channel stays off.
@@ -410,7 +364,7 @@ func (a *App) OperatorPrincipal() string {
 }
 
 // VoiceOn reports whether the chat page offers dictation.
-func (a *App) VoiceOn() bool { return a.RemoteLandingChat() && a.Remote.Voice.Enabled }
+func (a *App) VoiceOn() bool { return a.RemoteEnabled() && a.Remote.Voice.Enabled }
 
 // EffectiveVoiceMaxSeconds is remote.voice.max_seconds with its default.
 func (a *App) EffectiveVoiceMaxSeconds() int {

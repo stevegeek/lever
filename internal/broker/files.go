@@ -5,6 +5,8 @@ package broker
 // can write. The workspace comes from config, never the request. A share is
 // accepted only from the caller's own out/<key-of-to>/, with no link on the
 // path, and only to a login that may message the caller (or an operator).
+// An agent names the person by handle or by its direct room's id, and every
+// answer names people by handle: an agent never sees a login.
 // File content is never logged.
 
 import (
@@ -17,9 +19,10 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
-	"github.com/stevegeek/lever/internal/chatledger"
 	"github.com/stevegeek/lever/internal/fileledger"
 	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -88,18 +91,23 @@ func (f *fileRecord) get() (*fileledger.Ledger, error) {
 }
 
 // fileTarget returns the configured spelling and tier of login as a file
-// target of slug. Logins compare lowercased, never Unicode case-folded (that
-// would match U+017F to "s"), the same fold as config, the hub and
-// chatfiles.Key.
+// target of slug. The tier is the rooms table's, and the files config must
+// agree: an operator, or a contact that lists slug. Logins compare
+// lowercased, never Unicode case-folded (that would match U+017F to "s"),
+// the same fold as config, the hub and chatfiles.Key.
 func (b *Broker) fileTarget(login, slug string) (canon, tier string, ok bool) {
-	for _, op := range b.files.Operators {
-		if sameLogin(op, login) {
-			return op, chatledger.TierOperator, true
+	switch tier = b.rooms.Tier(login); tier {
+	case rooms.TierOperator:
+		for _, op := range b.files.Operators {
+			if sameLogin(op, login) {
+				return op, tier, true
+			}
 		}
-	}
-	for _, c := range b.files.Contacts {
-		if sameLogin(c.Login, login) && slices.Contains(c.Agents, slug) {
-			return c.Login, chatledger.TierContact, true
+	case rooms.TierContact:
+		for _, c := range b.files.Contacts {
+			if sameLogin(c.Login, login) && slices.Contains(c.Agents, slug) {
+				return c.Login, tier, true
+			}
 		}
 	}
 	return "", "", false
@@ -107,12 +115,43 @@ func (b *Broker) fileTarget(login, slug string) (canon, tier string, ok bool) {
 
 func sameLogin(a, b string) bool { return strings.ToLower(a) == strings.ToLower(b) }
 
+// filePerson resolves what an agent names a person by, a handle or the id
+// of its direct room with the person, to the person's login, among the
+// people slug shares a room with. Agents never see a login (plan 3.7), so
+// none is accepted.
+func (b *Broker) filePerson(slug, name string) (string, bool) {
+	if name == "" || b.rooms == nil {
+		return "", false
+	}
+	for _, p := range b.rooms.Peers(rooms.Agent(slug)) {
+		if p.Kind != rooms.KindUser {
+			continue
+		}
+		if h := b.rooms.Handle(p); h != "" && h == name {
+			return p.Name, true
+		}
+		if b.chatID != nil && ids.ValidRoom(name) && b.roomID(rooms.DM(slug, p.Name)) == name {
+			return p.Name, true
+		}
+	}
+	return "", false
+}
+
+// directRoom is the id of slug's direct room with login, "" when chat has no
+// identity.
+func (b *Broker) directRoom(slug, login string) string {
+	if b.chatID == nil {
+		return ""
+	}
+	return b.roomID(rooms.DM(slug, login))
+}
+
 func (b *Broker) fileTargets(slug, ws, login string) []wire.FileContact {
 	_, tier, ok := b.fileTarget(login, slug)
 	if !ok {
 		return []wire.FileContact{}
 	}
-	return []wire.FileContact{{Login: login, Tier: tier,
+	return []wire.FileContact{{Handle: b.rooms.Handle(rooms.User(login)), Room: b.directRoom(slug, login), Tier: tier,
 		InDir:  chatfiles.ContainerPath(ws, chatfiles.InDir(ws, login)) + "/",
 		OutDir: chatfiles.ContainerPath(ws, chatfiles.OutDir(ws, login)) + "/"}}
 }
@@ -143,8 +182,9 @@ func (b *Broker) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, empty)
 		return
 	}
-	contact, _, isTarget := b.fileTarget(req.Contact, slug)
-	if !isTarget {
+	login, named := b.filePerson(slug, req.Contact)
+	contact, _, isTarget := b.fileTarget(login, slug)
+	if !named || !isTarget {
 		empty.Enabled, empty.Note = true, refuseNotContact
 		b.audit("files", caller, "deny", "list contact="+boundedLogin(req.Contact), "reason", refuseNotContact)
 		writeJSON(w, empty)
@@ -175,7 +215,7 @@ func (b *Broker) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		if !sameLogin(rec.Login, contact) {
 			continue
 		}
-		info := wire.FileInfo{ID: rec.ID, Login: rec.Login, Name: rec.Name, Size: rec.Size, SHA256: rec.SHA256,
+		info := wire.FileInfo{ID: rec.ID, Handle: b.rooms.Handle(rooms.User(rec.Login)), Name: rec.Name, Size: rec.Size, SHA256: rec.SHA256,
 			Path: chatfiles.ContainerPath(ws, rec.Rel), At: rfc(rec.At)}
 		if rec.Op == fileledger.OpUpload {
 			out.Uploads = append(out.Uploads, info)
@@ -245,9 +285,10 @@ func (b *Broker) handleFilesShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, slug, _, _ := b.identity(caller)
-	to, _, ok := b.fileTarget(req.To, slug)
-	if !ok {
-		refuse(refuseNotContact, "to must be a login from contact_files", "not a target of "+slug)
+	login, named := b.filePerson(slug, req.To)
+	to, _, ok := b.fileTarget(login, slug)
+	if !named || !ok {
+		refuse(refuseNotContact, "to must be a handle or a room from contact_files", "not a target of "+slug)
 		return
 	}
 	ws, wsOK := b.files.Workspaces[slug]

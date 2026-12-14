@@ -26,6 +26,11 @@ const (
 const (
 	ReasonHeader = "X-Lever-Reason"
 	PhaseHeader  = "X-Lever-Phase"
+	// ChangedHeader is "true" on an answer to a call that changed the agent
+	// before it was refused: a suspend was issued, or its home was replaced.
+	// A caller that counts calls against a limit gives a slot back only for
+	// a refusal without it (markChanged).
+	ChangedHeader = "X-Lever-Changed"
 )
 
 // Reasons. They are a documented interface (docs-site CLI reference): add new
@@ -34,10 +39,9 @@ const (
 	ReasonBadRequest         = "bad-request"         // 400: the body did not decode
 	ReasonNotAWorker         = "not-a-worker"        // 403: not a declared worker (the manager included)
 	ReasonRevoked            = "revoked"             // 403: the worker's identity is revoked
-	ReasonRuntimeUnavailable = "runtime-unavailable" // 502: the broker has no scion runtime
+	ReasonRuntimeUnavailable = "runtime-unavailable" // 502: the broker has no agent runtime
 	ReasonBusy               = "busy"                // 503: another start, resume, stop, remote wake or heal of the worker is under way
 	ReasonWorkerCap          = "worker-cap"          // 409: too many workers are running
-	ReasonRoleMismatch       = "role-mismatch"       // 409: the record's stored role is not the configured one
 	ReasonNoRecord           = "no-record"           // 404 (resume) or 409 (note, a resume for a chat login): the hub has no record of the worker
 	ReasonNotRunning         = "not-running"         // 409 (note): the worker is not running; PhaseHeader names its phase
 	ReasonNotAsleep          = "not-asleep"          // 409 (a resume for a chat login): the worker is neither suspended nor stopped
@@ -49,7 +53,7 @@ const (
 	ReasonNotLive            = "not-live"            // 502: resumed, but the worker did not come live
 	ReasonRuntimeError       = "runtime-error"       // 502 or 500: a runtime or staging error; the record is kept
 	ReasonBadTask            = "bad-task"            // 400: the task is flag-shaped
-	ReasonTaskTooLong        = "task-too-long"       // 413: the task is over scion's command-line budget
+	ReasonTaskTooLong        = "task-too-long"       // 413: the task is over the start's command-line budget
 	ReasonTaskFixed          = "task-fixed"          // 409 (start): a task was given, but the record exists and its task is fixed
 	ReasonConfigFile         = "config-file"         // 500: the worker's instructions_file or task_file cannot be read or is invalid
 	ReasonNotRecyclable      = "not-recyclable"      // 403 (the manager's /worker/recycle): the worker does not set recyclable
@@ -74,7 +78,17 @@ const (
 	ReasonBadObtain          = "bad-obtain"          // 400 (spawn): an --obtain entry is not one of the template's grants
 	ReasonNoResults          = "no-results"          // 404 (fetch): the agent's workspace or archive holds no results/ directory
 	ReasonResultsTooLarge    = "results-too-large"   // 413 (fetch): results/ is past the fetch limits
+	ReasonPhaseChanged       = "phase-changed"       // 409 (the page's start): the agent's phase changed between the page's read and the verb; nothing was changed
+	ReasonAlreadyRunning     = "already-running"     // 409 (the page's start): the agent is already running; nothing was changed
+	ReasonAlreadyHalted      = "already-halted"      // 409 (the page's suspend and stop): the agent already is what the verb would make it; nothing was changed
 )
+
+// markChanged marks w's answer as one that comes after a change to the
+// agent (ChangedHeader). Called before the change is issued, so a refusal
+// written after it carries the mark; a 200 carries it harmlessly.
+func markChanged(w http.ResponseWriter) {
+	w.Header().Set(ChangedHeader, "true")
+}
 
 // refuse writes an error answer with its machine-readable reason. The text is
 // for people; the reason is for programs.

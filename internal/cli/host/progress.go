@@ -17,8 +17,6 @@ import (
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/progress"
-	"github.com/stevegeek/lever/internal/scion"
-	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/state"
 	"golang.org/x/sys/unix"
 )
@@ -131,9 +129,8 @@ const tailLines = 15
 const tailTimeout = 10 * time.Second
 
 // stepTail names, per apply step, the log that explains its failure: the host
-// broker and proxy logs, and the guest hub log for hub steps. The manager
-// container's log is the agent's word (jail.AgentProbe.LogTail): matched for
-// fixed phrases, never printed.
+// broker and proxy logs. The manager container's log is the agent's word and
+// is never printed.
 func (w *applyWiring) stepTail(kind apply.StepKind) func() (string, []string) {
 	switch kind {
 	case apply.KindBrokerUp:
@@ -142,29 +139,8 @@ func (w *applyWiring) stepTail(kind apply.StepKind) func() (string, []string) {
 	case apply.KindRemoteProxy:
 		p := w.state.RemoteLog()
 		return func() (string, []string) { return p, fileTail(p, tailLines) }
-	case apply.KindScionServer, apply.KindRegisterProject, apply.KindAgentTemplate,
-		apply.KindCredential, apply.KindStartManager:
-		return func() (string, []string) {
-			return "the hub's log in the jail (~/" + layout.ServerLogRel + ")", w.guestTail(layout.ServerLogRel)
-		}
 	}
 	return nil
-}
-
-// guestTail reads the last lines of a file under the jail user's home,
-// bounded in time and size. rel is a fixed lever path, never input.
-func (w *applyWiring) guestTail(rel string) []string {
-	if w.jr == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), tailTimeout)
-	defer cancel()
-	ctx = proc.WithOutputLimit(ctx, 64<<10)
-	res, err := w.jr.Run(ctx, nil, "sh", "-c", fmt.Sprintf(`tail -n %d "$HOME/%s" 2>/dev/null`, tailLines, rel))
-	if err != nil && res.Stdout == "" {
-		return nil
-	}
-	return redactLines(strings.Split(res.Stdout, "\n"))
 }
 
 // fileTail returns up to n last lines of a host file (nil when unreadable),
@@ -194,7 +170,7 @@ func fileTail(path string, n int) []string {
 func redactLines(lines []string) []string {
 	out := make([]string, 0, len(lines))
 	for _, l := range lines {
-		out = append(out, scion.RedactSecrets(l))
+		out = append(out, logging.Redact(l))
 	}
 	return out
 }

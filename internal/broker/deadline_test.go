@@ -9,15 +9,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
-// A sealed template's agent is spawned in scion message mode owner, carries
+// A sealed template's agent is spawned in message mode owner, carries
 // the seal in its record, may message no one, and no one may message it:
-// not the manager that spawned it, not a peer with worker_to_worker on.
+// not the manager that spawned it, not a peer in a room its template names
+// (config refuses that; the broker holds anyway). The refusal to it is the
+// unknown-recipient one: a sealed agent is in no room.
 func TestSealedAgentMessagesNoOne(t *testing.T) {
-	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.Sealed = true; t.ManagerMay = true; t.MaxRunning = 3 })
-	e.b.workerToWorker = true
+	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) {
+		t.Sealed = true
+		t.ManagerMay = true
+		t.MaxRunning = 3
+		t.Rooms = []string{"pool"}
+	})
+	setRooms(t, e.b, rooms.Named{Name: "pool", Members: []string{"worker"}})
 	rec := callWorker(t, e.b, "/agent/spawn", `{"template":"session"}`, "test-manager")
 	var sealed SpawnResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &sealed) != nil {
@@ -28,7 +36,7 @@ func TestSealedAgentMessagesNoOne(t *testing.T) {
 	if peer.Code != http.StatusOK || json.Unmarshal(peer.Body.Bytes(), &other) != nil {
 		t.Fatalf("%d %s", peer.Code, peer.Body)
 	}
-	if got := e.rt.started[0]; got.Worker != sealed.Name || got.MessageMode != scion.MessageModeOwner {
+	if got := e.rt.started[0]; got.Worker != sealed.Name || got.MessageMode != agentrt.MessageModeOwner {
 		t.Fatalf("started %+v", got)
 	}
 	if r, _ := e.b.workers.record(sealed.Name); !r.Sealed {
@@ -39,8 +47,10 @@ func TestSealedAgentMessagesNoOne(t *testing.T) {
 			t.Fatalf("sealed -> %s: %v", to, err)
 		}
 	}
-	if _, err := e.b.resolveMsgTarget("test-manager", "agent:"+sealed.Name); err == nil || !strings.Contains(err.Error(), "messaging off") {
-		t.Fatalf("manager -> sealed: %v", err)
+	for _, from := range []string{"test-manager", "worker"} {
+		if _, err := e.b.resolveMsgTarget(from, "agent:"+sealed.Name); !errors.Is(err, errUnknownRecipient) {
+			t.Fatalf("%s -> sealed: %v", from, err)
+		}
 	}
 	if _, err := e.b.resolveMsgTarget(other.Name, "agent:"+sealed.Name); err == nil {
 		t.Fatal("a peer reached a sealed agent")
@@ -48,7 +58,7 @@ func TestSealedAgentMessagesNoOne(t *testing.T) {
 	if got := e.b.msgRecipients(sealed.Name); len(got) != 0 {
 		t.Fatalf("a sealed agent lists recipients %v", got)
 	}
-	for _, who := range []string{"test-manager", other.Name} {
+	for _, who := range []string{"test-manager", "worker", other.Name} {
 		for _, r := range e.b.msgRecipients(who) {
 			if r == "agent:"+sealed.Name {
 				t.Fatalf("%s lists the sealed agent", who)
@@ -80,7 +90,7 @@ func newDeadlineEnv(t *testing.T, onDeadline string) *loopEnv {
 	e.rt.mu.Lock()
 	e.rt.staticPhases = true
 	e.rt.mu.Unlock()
-	e.records(scion.ActivityWorking, time.Time{})
+	e.records(agentrt.ActivityWorking, time.Time{})
 	return e
 }
 
@@ -116,7 +126,7 @@ func TestDeadlineStopsAndRefusesResume(t *testing.T) {
 	}
 	// Stopped now: the pass leaves it alone.
 	e.rt.mu.Lock()
-	e.rt.agents[e.b0().instanceProject] = []scion.Agent{{Slug: e.a, Phase: "stopped"}, {Slug: e.b, Phase: "stopped"}}
+	e.rt.agents[e.b0().instanceProject] = []agentrt.Agent{{Slug: e.a, Phase: "stopped"}, {Slug: e.b, Phase: "stopped"}}
 	e.rt.mu.Unlock()
 	e.b0().agentsPass(context.Background())
 	if len(e.rt.stopped) != 2 {
@@ -127,7 +137,7 @@ func TestDeadlineStopsAndRefusesResume(t *testing.T) {
 		t.Fatalf("resume past the deadline: %d %q %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
 	}
 	// Woken some other way: stopped again on the next pass.
-	e.records(scion.ActivityWorking, time.Time{})
+	e.records(agentrt.ActivityWorking, time.Time{})
 	e.b0().agentsPass(context.Background())
 	if len(e.rt.stopped) != 4 {
 		t.Fatalf("a woken agent past its deadline was not stopped again: %v", e.rt.stopped)
@@ -210,7 +220,7 @@ func TestDeadlineDestroyBacksOff(t *testing.T) {
 }
 
 // The manager may not read a sealed agent's inbox: what it sends a hub user
-// lands there.
+// lands there. Nor may the sealed agent itself: it is in no room.
 func TestSealedInboxIsNotTheManagers(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.Sealed = true; t.ManagerMay = true })
 	rec := callWorker(t, e.b, "/agent/spawn", `{"template":"session"}`, "test-manager")
@@ -218,10 +228,10 @@ func TestSealedInboxIsNotTheManagers(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &s) != nil {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if _, err := e.b.resolveListSubject("test-manager", s.Name); err == nil || !strings.Contains(err.Error(), "messaging off") {
+	if _, err := e.b.resolveListSubject("test-manager", s.Name); err == nil || !strings.Contains(err.Error(), "unknown worker") {
 		t.Fatalf("manager reads the sealed inbox: %v", err)
 	}
-	if got, err := e.b.resolveListSubject(s.Name, ""); err != nil || got != s.Name {
+	if got, err := e.b.resolveListSubject(s.Name, ""); !errors.Is(err, errSealedCaller) {
 		t.Fatalf("its own inbox: %q %v", got, err)
 	}
 }
@@ -236,7 +246,7 @@ func TestSealAndDeadlineSurviveARestart(t *testing.T) {
 	if !ok || !r.Sealed || r.Deadline.IsZero() || r.OnDeadline != OnDeadlineStop {
 		t.Fatalf("%+v", r)
 	}
-	if spec, _ := again.b.workers.get(name); spec.MessageMode != scion.MessageModeOwner {
+	if spec, _ := again.b.workers.get(name); spec.MessageMode != agentrt.MessageModeOwner {
 		t.Fatalf("the reloaded spec has message mode %q (the template no longer seals; the record does)", spec.MessageMode)
 	}
 }

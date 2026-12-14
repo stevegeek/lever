@@ -3,8 +3,6 @@ package config
 import (
 	"strings"
 	"testing"
-
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 )
 
 const templateBase = "name: app\nbackend: orbstack\ntree: ./tree\nmanager:\n  obtain: [{tool: db, op: read}]\n" +
@@ -83,8 +81,6 @@ func TestTemplateRefusals(t *testing.T) {
 		"named like a worker":        {strings.Replace(sessionTmpl, "name: session", "name: scratch", 1), "already the name"},
 		"prefix twice": {sessionTmpl + "  - name: other\n    prefix: s\n    dir_root: others\n    resources: {memory: 1GiB}\n    max_instances: 1\n    max_running: 1\n",
 			"both use the prefix"},
-		"past scion's cap": {strings.Replace(strings.Replace(sessionTmpl, "max_running: 2", "max_running: 99", 1), "max_instances: 4", "max_instances: 99", 1),
-			"scion's cap"},
 		"bad messaging":         {sessionTmpl + "    messaging: manager\n", "messaging"},
 		"max_runtime too short": {sessionTmpl + "    max_runtime: 1m\n", "max_runtime"},
 		"max_runtime too long":  {sessionTmpl + "    max_runtime: 1000h\n", "max_runtime"},
@@ -117,17 +113,9 @@ func TestTemplateMessagingAndDeadline(t *testing.T) {
 	}
 }
 
-// Ten more agents than scion's old cap of 12 fit now.
-func TestTemplateFitAllowsPastTheOldCap(t *testing.T) {
+// A template may run many instances at once.
+func TestTemplateFitAllowsManyRunning(t *testing.T) {
 	loadTemplates(t, templateBase+strings.Replace(strings.Replace(sessionTmpl, "max_running: 2", "max_running: 20", 1), "max_instances: 4", "max_instances: 20", 1))
-}
-
-// scionRunningCap is the hub's seeded max_agents_per_broker at one pin: a pin
-// bump must re-read pkg/hub/seed.go and move ScionRunningCapPin with it.
-func TestScionRunningCapFollowsThePin(t *testing.T) {
-	if scionbin.ReleasePin != ScionRunningCapPin {
-		t.Fatalf("the scion pin is %s but scionRunningCap was read at %s: re-read max_agents_per_broker's default in scion's pkg/hub/seed.go, then update both", scionbin.ReleasePin, ScionRunningCapPin)
-	}
 }
 
 func TestTemplateRefusesAWorkerShapedLikeAnInstance(t *testing.T) {

@@ -633,8 +633,8 @@ func TestSkillTargetsFollowAgentMessages(t *testing.T) {
 		t.Fatalf("targets %d %d", len(off), len(on))
 	}
 	for i := range on {
-		if bytes.Equal(on[i].content, off[i].content) || !bytes.Contains(on[i].content, []byte("contact_message")) ||
-			bytes.Contains(off[i].content, []byte("contact_message")) {
+		if bytes.Equal(on[i].content, off[i].content) || !bytes.Contains(on[i].content, []byte("the instance's limit")) ||
+			bytes.Contains(off[i].content, []byte("the instance's limit")) {
 			t.Fatalf("%s: the variant does not follow the config", on[i].relPath)
 		}
 	}
@@ -644,7 +644,7 @@ func TestSkillTargetsFollowAgentMessages(t *testing.T) {
 // while that direction is off.
 func TestSkillTargetsFollowFileDirections(t *testing.T) {
 	app := &config.App{Name: "boss", Tree: t.TempDir(), Workers: []config.Worker{{Name: "w1"}},
-		Remote: config.Remote{Enabled: true, Landing: config.RemoteLandingChat, Files: config.Files{Enabled: true},
+		Remote: config.Remote{Enabled: true, Files: config.Files{Enabled: true},
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
 	no := false
 	has := func(word string) bool {

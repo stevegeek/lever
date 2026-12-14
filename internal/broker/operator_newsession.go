@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
 // stopWaitAttempts bounds the wait for a stopped record, at b.liveInterval
-// apart: a container's graceful stop can take scion's whole stop timeout.
+// apart: a container's graceful stop can take podman's whole stop timeout.
 const stopWaitAttempts = 120
 
 // newSessionBudget bounds a new session from its stop to the live worker.
@@ -69,10 +69,10 @@ func (b *Broker) handleOperatorWorkerNewSession(w http.ResponseWriter, r *http.R
 		return
 	}
 	if phase == "" {
-		// scion's resume of a missing record would create the agent from the
-		// project template, not the worker's config.
+		// A missing record has nothing to resume; a start makes one from
+		// the worker's config.
 		b.audit("worker", operatorActor, "deny", verb+": no record")
-		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"` (a spawned agent: destroy it and spawn a new one)", http.StatusNotFound)
+		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"` (a spawned agent: destroy it and spawn a new one)", http.StatusNotFound)
 		return
 	}
 	task := req.Task
@@ -82,11 +82,6 @@ func (b *Broker) handleOperatorWorkerNewSession(w http.ResponseWriter, r *http.R
 			refuse(w, ReasonConfigFile, "task_file error: "+err.Error()+"; nothing was changed", http.StatusInternalServerError)
 			return
 		}
-	}
-	if err := b.checkAgentRole(ctx, spec.Name); err != nil {
-		b.audit("worker", operatorActor, "deny", verb+": "+err.Error())
-		refuse(w, ReasonRoleMismatch, err.Error(), http.StatusConflict)
-		return
 	}
 	// Before the stop: the resume after it would refuse the record.
 	if !b.recordImageOK(ctx, w, spec, operatorActor, "new-session") {
@@ -124,7 +119,7 @@ func (b *Broker) handleOperatorWorkerNewSession(w http.ResponseWriter, r *http.R
 		return
 	}
 	b.audit("worker", operatorActor, "allow", verb+": stopped (was "+phase+"); "+taskAudit(task))
-	b.resumeRecordAs(ctx, w, spec, scion.PhaseStopped, operatorActor, &newSession{task: task})
+	b.resumeRecordAs(ctx, w, spec, agentrt.PhaseStopped, operatorActor, &newSession{task: task})
 }
 
 // waitWorkerStopped waits until the record reads stopped and its container
@@ -137,7 +132,7 @@ func (b *Broker) waitWorkerStopped(ctx context.Context, spec WorkerSpec) error {
 		switch {
 		case err != nil:
 			last = "unreadable"
-		case phase == scion.PhaseStopped && !scion.ContainerLive(cs):
+		case phase == agentrt.PhaseStopped && !agentrt.ContainerLive(cs):
 			if b.containerRunning == nil {
 				return nil
 			}

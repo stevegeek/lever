@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
@@ -17,23 +16,11 @@ import (
 
 type stubBackend struct {
 	up, down, stopped bool
-	scionState        types.ScionProjectState
-	scionErr          error
-	resolveRunUserErr error       // when set, ResolveRunUser returns it instead of nil
-	resolvedRunUser   bool        // ResolveRunUser was called
-	runnerBeforeUser  bool        // JailRunner was called before ResolveRunUser
-	runner            proc.Runner // JailRunner override; nil ⇒ proc.RealRunner{}
-	removeScionCalls  []string    // workspace paths passed to RemoveScionProjectConfigs
-	removeScionErr    error
-	registeredResult  bool // ScionProjectRegistered return value
-	registeredErr     error
-	registeredCalls   []string // workspace paths passed to ScionProjectRegistered
-	hubAuthChanged    string   // EnsureHubAuth's restart answer
-	hubAuthErr        error
-	hubAuthCalls      []types.HubAuth
-	telemetryCalls    []bool         // EnsureScionTelemetry "off" arguments, in call order
-	telemetryChanged  bool           // EnsureScionTelemetry's "the file changed" answer
-	leverTemplates    int            // EnsureLeverTemplate call count
+	teardownErr       error          // when set, Teardown fails with it
+	resolveRunUserErr error          // when set, ResolveRunUser returns it instead of nil
+	resolvedRunUser   bool           // ResolveRunUser was called
+	runnerBeforeUser  bool           // JailRunner was called before ResolveRunUser
+	runner            proc.Runner    // JailRunner override; nil ⇒ proc.RealRunner{}
 	upCfg             backend.Config // the Config the last EnsureUp received
 }
 
@@ -44,12 +31,18 @@ func (s *stubBackend) EnsureUp(_ context.Context, cfg backend.Config) error {
 func (s *stubBackend) HostToolAlias() string                          { return "host.orb.internal" }
 func (s *stubBackend) MountDest() string                              { return "/lever" }
 func (s *stubBackend) ApplyEgress(context.Context, []int, bool) error { return nil }
-func (s *stubBackend) Teardown(context.Context) error                 { s.down = true; return nil }
-func (s *stubBackend) Stop(context.Context) error                     { s.stopped = true; return nil }
-func (s *stubBackend) Profile() backend.Profile                       { return backend.Profile{Name: "stub"} }
-func (s *stubBackend) HostAliasV4() string                            { return "" }
-func (s *stubBackend) RunUser() string                                { return "stub" }
-func (s *stubBackend) RunUID() string                                 { return "501" }
+func (s *stubBackend) Teardown(context.Context) error {
+	if s.teardownErr != nil {
+		return s.teardownErr
+	}
+	s.down = true
+	return nil
+}
+func (s *stubBackend) Stop(context.Context) error { s.stopped = true; return nil }
+func (s *stubBackend) Profile() backend.Profile   { return backend.Profile{Name: "stub"} }
+func (s *stubBackend) HostAliasV4() string        { return "" }
+func (s *stubBackend) RunUser() string            { return "stub" }
+func (s *stubBackend) RunUID() string             { return "501" }
 func (s *stubBackend) ResolveRunUser(context.Context) error {
 	s.resolvedRunUser = true
 	return s.resolveRunUserErr
@@ -61,7 +54,18 @@ func (s *stubBackend) JailRunner() proc.Runner {
 	if s.runner != nil {
 		return s.runner
 	}
-	return proc.RealRunner{}
+	return stubJailRunner{}
+}
+
+// stubJailRunner is proc.RealRunner but for the 1.x VM check, which finds
+// nothing: the host is not the VM, and the check must not look at it.
+type stubJailRunner struct{ proc.RealRunner }
+
+func (r stubJailRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
+	if name == "sh" && len(args) > 1 && args[1] == config.Lever1xGuestScript {
+		return proc.Result{}, nil
+	}
+	return r.RealRunner.Run(ctx, env, name, args...)
 }
 func (s *stubBackend) AttachArgv(inner []string) []string {
 	return append([]string{"stub-attach"}, inner...)
@@ -75,34 +79,6 @@ func (s *stubBackend) ImageLoadedTar(context.Context, string, string) bool      
 func (s *stubBackend) PruneJailImages(context.Context) error                    { return nil }
 func (s *stubBackend) WarmJailImage(context.Context, string) error              { return nil }
 func (s *stubBackend) InstallGuestBinary(context.Context, string, string) error { return nil }
-func (s *stubBackend) EnsureHubAuth(_ context.Context, spec types.HubAuth) (string, error) {
-	s.hubAuthCalls = append(s.hubAuthCalls, spec)
-	return s.hubAuthChanged, s.hubAuthErr
-}
-func (s *stubBackend) EnsureScionTelemetry(_ context.Context, off bool) (bool, error) {
-	s.telemetryCalls = append(s.telemetryCalls, off)
-	return s.telemetryChanged, nil
-}
-func (s *stubBackend) EnsureLeverTemplate(context.Context) (bool, error) {
-	s.leverTemplates++
-	return true, nil
-}
-func (s *stubBackend) ReadScionProjectState(context.Context) (types.ScionProjectState, error) {
-	return s.scionState, s.scionErr
-}
-func (s *stubBackend) RemoveScionProjectConfigs(_ context.Context, workspacePath string) error {
-	s.removeScionCalls = append(s.removeScionCalls, workspacePath)
-	return s.removeScionErr
-}
-func (s *stubBackend) RepairScionHubEndpoint(_ context.Context, _, _ string) error {
-	return nil
-}
-
-func (s *stubBackend) ScionProjectRegistered(_ context.Context, workspacePath string) (bool, error) {
-	s.registeredCalls = append(s.registeredCalls, workspacePath)
-	return s.registeredResult, s.registeredErr
-}
-
 func TestUpCommandCallsEnsureUp(t *testing.T) {
 	sb := &stubBackend{}
 	root := stubRoot(sb)

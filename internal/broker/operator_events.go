@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // PathOperatorWorkerEvents is `lever worker watch`: a long poll for one
@@ -19,8 +18,7 @@ const PathOperatorWorkerEvents = "/operator/worker/events"
 
 const (
 	MaxEventsWait = 30 * time.Second
-	// eventsPollDefault spaces the hub reads of one long poll: each is a
-	// scion process in the jail.
+	// eventsPollDefault spaces the event log reads of one long poll.
 	eventsPollDefault = 3 * time.Second
 	// maxEventsAnswer bounds the events of one answer; the cursor resumes
 	// after the last one sent.
@@ -49,7 +47,7 @@ type WorkerEventsRequest struct {
 
 // WorkerEvent is one hub event of the worker. Status is a status the hub
 // produces or UNRECOGNISED; Message is the worker's own text, one line,
-// bounded and marked with scion.WorkerReportedPrefix.
+// bounded and marked with agentrt.WorkerReportedPrefix.
 type WorkerEvent struct {
 	ID      string    `json:"id"`
 	Worker  string    `json:"worker"`
@@ -112,10 +110,10 @@ func (c *eventsCursor) advance(t time.Time, id string) {
 	}
 }
 
-// handleOperatorWorkerEvents reads the notification feed without
-// acknowledging anything, so the manager's inbox is as it was. The feed is
-// fleet-wide (the controller's), so only events the hub attributes to this
-// worker's record id leave the broker, as for /msg/list.
+// handleOperatorWorkerEvents reads the worker's events in the broker's
+// event log without moving any reader's cursor, so the manager's inbox is as
+// it was. Only the events of this worker's record id leave the broker, as
+// for /msg/list.
 func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Request) {
 	var req WorkerEventsRequest
 	spec, ok := b.operatorWorker(w, r, "events", &req, func() string { return req.Worker })
@@ -133,8 +131,8 @@ func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Reque
 	if !b.runtimeReady(w) {
 		return
 	}
-	if b.resolveAgentID == nil {
-		b.audit("worker", operatorActor, "error", "events: agent id resolver not wired")
+	if !b.eventLogWired() {
+		b.audit("worker", operatorActor, "error", "events: the event log is not wired")
 		refuse(w, ReasonRuntimeUnavailable, "worker events unavailable", http.StatusBadGateway)
 		return
 	}
@@ -149,7 +147,7 @@ func (b *Broker) handleOperatorWorkerEvents(w http.ResponseWriter, r *http.Reque
 		resp, err := b.workerEventsOnce(ctx, spec, req.Cursor == "", &cur)
 		if err != nil {
 			b.audit("worker", operatorActor, "error", "events "+spec.Name+": "+err.Error())
-			refuse(w, ReasonRuntimeError, "runtime error: the hub's events of worker "+spec.Name+" could not be read", http.StatusBadGateway)
+			refuse(w, ReasonRuntimeError, "runtime error: the events of worker "+spec.Name+" could not be read", http.StatusBadGateway)
 			return
 		}
 		if resp.Gone || len(resp.Events) > 0 || req.Cursor == "" || !time.Now().Add(poll).Before(deadline) {
@@ -173,26 +171,58 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 		return resp, err
 	}
 	if phase == "" {
-		resp.Gone, resp.Cursor = true, cur.encode()
-		return resp, nil
+		return b.lastEventsOrGone(spec, start, cur, resp)
 	}
-	id, err := b.resolveAgentID(ctx, spec.Name)
-	if err != nil || id == "" {
-		return resp, fmt.Errorf("resolving the agent id: %s", errText(err))
+	// An agent's events are in the broker's event log, under its record id.
+	id, events, err := b.loggedEvents(spec.Name, "", false)
+	if err != nil {
+		return resp, err
+	}
+	if id == "" {
+		return b.lastEventsOrGone(spec, start, cur, resp)
 	}
 	if start {
 		*cur = eventsCursor{Agent: id}
 	} else if cur.Agent != id {
-		resp.Gone, resp.Cursor = true, cur.encode()
-		return resp, nil
+		return b.lastEventsOrGone(spec, start, cur, resp)
 	}
-	events, err := b.runtime.Inbox(ctx, false, b.instanceProject)
-	if err != nil {
-		return resp, err
+	collectEvents(spec.Name, events, id, start, cur, &resp)
+	resp.Cursor = cur.encode()
+	return resp, nil
+}
+
+// lastEventsOrGone answers a watch whose record is gone or replaced. The
+// record the cursor follows was this agent's last deleted one: its events
+// after the cursor (its DELETED among them) are answered first, and Gone
+// comes once none is left. Any other cursor is Gone at once.
+func (b *Broker) lastEventsOrGone(spec WorkerSpec, start bool, cur *eventsCursor, resp WorkerEventsResponse) (WorkerEventsResponse, error) {
+	if !start && cur.Agent != "" {
+		old, err := b.events.LastDeleted(spec.Name)
+		if err != nil {
+			return resp, err
+		}
+		if old == cur.Agent {
+			events, err := b.events.For(old, "", false)
+			if err != nil {
+				return resp, err
+			}
+			if collectEvents(spec.Name, events, old, false, cur, &resp); len(resp.Events) > 0 {
+				resp.Cursor = cur.encode()
+				return resp, nil
+			}
+		}
 	}
+	resp.Gone, resp.Cursor = true, cur.encode()
+	return resp, nil
+}
+
+// collectEvents adds id's events after the cursor to resp, oldest first and
+// at most maxEventsAnswer, and moves the cursor past them; with start it
+// only moves the cursor past them all.
+func collectEvents(name string, events []agentrt.Event, id string, start bool, cur *eventsCursor, resp *WorkerEventsResponse) {
 	type dated struct {
 		at time.Time
-		e  scion.Event
+		e  agentrt.Event
 	}
 	var fresh []dated
 	for _, e := range eventsForAgent(events, id) {
@@ -209,16 +239,14 @@ func (b *Broker) workerEventsOnce(ctx context.Context, spec WorkerSpec, start bo
 		}
 		cur.advance(d.at, d.e.ID())
 		if !start {
-			resp.Events = append(resp.Events, workerEventOf(spec.Name, d.at, d.e))
+			resp.Events = append(resp.Events, workerEventOf(name, d.at, d.e))
 		}
 	}
-	resp.Cursor = cur.encode()
-	return resp, nil
 }
 
 // eventTime is the hub's own creation time of the event, which the worker
 // does not choose.
-func eventTime(e scion.Event) (time.Time, bool) {
+func eventTime(e agentrt.Event) (time.Time, bool) {
 	s, _ := e["createdAt"].(string)
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
@@ -227,18 +255,18 @@ func eventTime(e scion.Event) (time.Time, bool) {
 	return t.UTC(), true
 }
 
-func workerEventOf(worker string, at time.Time, e scion.Event) WorkerEvent {
-	marked := scion.WorkerReported(e)
+func workerEventOf(worker string, at time.Time, e agentrt.Event) WorkerEvent {
+	marked := agentrt.WorkerReported(e)
 	msg, _ := marked["message"].(string)
 	if msg == "" {
-		msg = scion.WorkerReportedPrefix
+		msg = agentrt.WorkerReportedPrefix
 	}
 	status, _ := marked["status"].(string)
 	if status == "" {
-		status = strings.ToUpper(scion.LabelUnrecognised)
+		status = strings.ToUpper(agentrt.LabelUnrecognised)
 	}
 	kind := EventKindState
-	if status == strings.ToUpper(scion.ActivityCompleted) {
+	if status == strings.ToUpper(agentrt.ActivityCompleted) {
 		kind = EventKindCompletion
 	}
 	return WorkerEvent{ID: boundedLogin(e.ID()), Worker: worker, Kind: kind, Status: status,

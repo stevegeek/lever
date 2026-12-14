@@ -72,8 +72,9 @@ closes that for the directories it names:
   that overlaps an entry is rejected at config load.
 - Every entry must be a real directory reached through no symlink, and no symlink inside an entry
   may point outside it (code loaded through such a link would read agent-writable content). apply
-  checks this before it acts on the manager record and again right before the create, after a
-  `--fresh` delete has removed the old manager.
+  checks this before every create and resume of the manager, and again right before the create,
+  after a `--fresh` delete has removed the old manager. A path that fails makes `lever up` fail,
+  naming it.
 - Comparisons fold case: on a case-insensitive host (APFS by default) `Assistant/tools` and
   `assistant/tools` are one directory. Inside the container, a case alias of a protected path
   (`TOOLS`, `kb/TOOLS`) reaches the same mounted directory: writes are refused and a rename answers
@@ -85,10 +86,10 @@ closes that for the directories it names:
   re-checks a worker's path on every resume and healer bounce too, because the runtime resolves the
   bind source again on each container start.
 - **Edit protected directories in place; never replace the directory.** The read-only mount is
-  bound to the directory that existed at the manager's create. If the host replaces it (`rm -rf` and
+  bound to the directory that existed at the manager's last start. If the host replaces it (`rm -rf` and
   recreate, a rename-based deploy, a `git checkout` that removes and re-adds it), podman still lists
   the read-only mount but it covers the old directory, and a write from the manager lands in the new
-  one (verified on OrbStack). The protection is gone until the next fresh create. Lima on a Linux
+  one (verified on OrbStack). The protection is gone until the manager's next start. Lima on a Linux
   host (QEMU, 9p) behaved differently in `make test-lima-e2e`: its 9p tree mount reaches a
   directory by its path, so after a rename-based replace of an entry, and after an entry's parent
   was removed and recreated with the entry, a container with the manager's mounts read the new
@@ -99,20 +100,19 @@ closes that for the directories it names:
   and fail or warn when a mount covers another directory than the host has there now; a check that
   cannot run is reported as unconfirmed, never as protected. The same holds for a worker dir (or an
   entry's parent) recreated on the host: the manager's pin stays on the old directory. It is
-  reported, but only a fresh create fixes it. Never recreate those on the host.
-- **A resume mounts what the path names at that moment.** The runtime resolves each mount source
-  again, following symbolic links, when a resume recreates the manager's container. `lever apply`
-  checks the host tree before the resume and refuses a path that is gone or goes through a link,
-  but an agent that can write a mounted directory's parent could swap it for a link in between.
-  So right after the resume `lever apply` reads back from the guest where every tree mount comes
-  from (the kernel's mount table: the parent mount's file system, at the same path) and suspends
-  the manager, failing the bring-up, when one comes from elsewhere, is missing at its place (the
-  runtime resolves the destination in the same tree, so a link moves the mount point too) or is
-  read-write where it should be read-only. That check comes after the
-  container start: until it runs, the manager may hold the wrong mount. Every resume of the
-  manager runs both checks: `lever apply`'s, `lever up`'s own (also after a VM restart),
-  `lever conversation restore`'s (and the resume after a failed restore or backup), and the
-  broker's re-enrol bounce, which refuses to resume the manager when it cannot run them.
+  reported, and the manager's next start (`lever stop`, then `lever up`) fixes it. Never recreate
+  those on the host.
+- **Each start mounts what the path names at that moment.** Podman resolves each mount source
+  again, following symbolic links, at every start of the manager's container. Three checks guard
+  it. On the host, `lever apply` refuses a path that is gone or goes through a link before every
+  create and resume. In the guest, Lever's runtime resolves each read_only entry and pin in the
+  tree and refuses the start unless it is exactly the planned path. After `podman create` and
+  before the container runs anything, the runtime reads where every mount comes from (the guest
+  kernel's mount table: the tree's own mount, at the same path) and removes the container, failing
+  the start, when one comes from elsewhere, is missing at its place or is read-write where it
+  should be read-only; a check that cannot run fails the start the same way. Every start of the
+  manager runs all three: `lever up`, `lever apply`, `lever conversation restore` and `new`, and
+  the broker's re-enrol bounce.
 - The hard-link refusal also catches a pnpm `node_modules` (hard-linked from its store) and the
   objects of a `git clone --local`; keep such things out of protected directories.
 
@@ -121,13 +121,13 @@ closes that for the directories it names:
 that reaches out of the entry, a `Gemfile`, `.bundle/config`, `package.json` or lockfile kept beside
 (not inside) it, the tree's `.git` (hooks, `core.fsmonitor` and other config run code when **you** run
 `git` there), `mise`/`asdf`/`direnv` files a shell picks up on `cd`. Move such files inside an entry,
-or do not trust them. **Create-time only:** scion keeps a record's mounts for life, so the mounts reach
-a manager created after the setting; `lever up --fresh` recreates an existing one (it backs the
-manager's conversation up and starts a new one; `--keep-conversation` carries it over). `lever apply` warns, and `lever doctor`'s *manager
-read-only paths* row fails, when the running manager lacks a mount. The same holds the other way:
-removing an entry leaves it mounted read-only until a fresh create, and its directory must stay until
-then (a resume of a record whose mounted directory is gone fails; apply refuses it up front and names
-the directory).
+or do not trust them. **Applied at the next start:** `lever up` and `lever apply` write the config
+into the manager's record before each create or resume, so a change reaches the manager at its next
+start (`lever stop`, then `lever up`), on the same conversation; no `--fresh` is needed. A running
+manager is never changed: `lever apply` warns, and `lever doctor`'s *manager read-only paths* row
+fails, while the running manager lacks a mount. Removing an entry likewise takes effect at the next
+start. The broker resumes the record as stored and never writes its shape, since its copy of the
+config may be older than the file.
 
 ### 5.2 No walk-up discovery (no planted-parent config)
 
@@ -144,19 +144,17 @@ trusted. Run `lever` from the instance root, or pass an explicit (trusted) path.
 | `name`, worker `name` | `^[a-z0-9][a-z0-9-]{0,62}$` (it becomes the jail machine name and a shell token). |
 | `tree` | confined relative subdir (not `.`/absolute/`..`); also rejected if it is itself a git repository (an ancestor `.git` is allowed), see [§4.1](/security-model/worker-isolation/). |
 | `manager.prompt_file` | confined relative path under the root (no `..`, not absolute), and rejected if it resolves inside the mounted `tree`. |
-| `manager.instructions_file`, `workers[].instructions_file` | confined relative path under the root, like `prompt_file`, and — like it — rejected if it resolves inside the mounted `tree`. The contents become the agent's standing user-level `~/.claude/CLAUDE.md`; scion re-projects its staged copy on every container start, so an agent that rewrites the managed block gets the host's text back. |
+| `manager.instructions_file`, `workers[].instructions_file` | confined relative path under the root, like `prompt_file`, and — like it — rejected if it resolves inside the mounted `tree`. The contents become the agent's standing user-level `~/.claude/CLAUDE.md`: they travel in the start file at every container start, and `lever-agent init` writes them into Lever's managed block, so an agent that rewrites the managed block gets the host's text back. |
 | `manager.image_tar`, `workers[].image_tar` | confined relative path under the root, like `prompt_file`, and — like it — rejected if it resolves inside the mounted `tree`: the archive is the code the agent runs, so an agent must not be able to author the next bring-up's image. Needs a tag-bearing `image` (a digest pin cannot be matched against a tar's tags), the archive must carry that tag (a mismatch is a named error before a byte is streamed), and one image ref may come from only one archive. |
-| `manager.read_only` | each entry a clean ASCII relative path inside `tree` (no `..`, `./`, trailing slash, `.`, `$`, `~`, `:`, `,`); no duplicates or nested entries (case-folded); no worker `dir` equal to, containing or inside an entry; no component `.scion` (case-folded); at bring-up, every entry a real directory reached through no symlink, with no symlink inside it pointing out or failing to resolve and no hard-linked file, and every worker dir reached through no symlink (§5.1.1 above). While `read_only` is set, every worker `dir` is held to the same character and ASCII rules, because it becomes a pin. |
-| `shared_folders` | each `path` held to the `manager.read_only` path rules; folders disjoint from each other, from every `manager.read_only` entry and from every worker `dir`, and no component `.lever`, `.lever-state`, `.lever-files` or `.scion` (case-folded); unique mount names (`^[a-z0-9][a-z0-9._-]{0,62}$`); every writer and reader a declared agent, `"*"` only alone in `readers`, nobody in both lists; `remote.labels_file` not in a folder a worker writes; when the manager is started or resumed, each folder a real directory reached through no symlink, and right before it is created, no file in a folder with a hard link outside it; before every worker start or resume, the folder reached through no symlink and the manager holding its pins ([§4.5](/security-model/worker-isolation/#45-opt-in-shared-folders)). |
+| `manager.read_only` | each entry a clean ASCII relative path inside `tree` (no `..`, `./`, trailing slash, `.`, `$`, `~`, `:`, `,`); no duplicates or nested entries (case-folded); no worker `dir` equal to, containing or inside an entry; at bring-up, every entry a real directory reached through no symlink, with no symlink inside it pointing out or failing to resolve and no hard-linked file, and every worker dir reached through no symlink (§5.1.1 above). While `read_only` is set, every worker `dir` is held to the same character and ASCII rules, because it becomes a pin. |
+| `shared_folders` | each `path` held to the `manager.read_only` path rules; folders disjoint from each other, from every `manager.read_only` entry and from every worker `dir`, and no component `.lever`, `.lever-state` or `.lever-files` (case-folded); unique mount names (`^[a-z0-9][a-z0-9._-]{0,62}$`); every writer and reader a declared agent, `"*"` only alone in `readers`, nobody in both lists; `remote.labels_file` not in a folder a worker writes; when the manager is started or resumed, each folder a real directory reached through no symlink, and right before it is created, no file in a folder with a hard link outside it; before every worker start or resume, the folder reached through no symlink and the manager holding its pins ([§4.5](/security-model/worker-isolation/#45-opt-in-shared-folders)). |
 | `manager.image`, worker `image` | safe OCI-ref charset; plus **opt-in** `security.allowed_image_registries` (run only images from trusted registries/namespaces) and `security.require_image_digest` (require `@sha256:`-pinned images, no mutable tags). |
 | host-run programs and host secrets | rejected at config load if they resolve inside `tree` (§5.5 below): `manager.credential_file`, `broker.api_key_file`, `operator.signing_key`, `operator.allowed_signers`, each supervised `broker.tools` `command`, and the path arguments in it. |
 | `credential_file` | read with a **permission check** (rejected when any group or world bit is set) and a **size cap** (64 KiB), defence in depth for the secret it becomes ([§6](/security-model/credentials/)). |
 | `broker.api_key_file` | must exist at mode exactly 0600, checked at config load for an instance with any api-key agent. |
-| worker `dir`, template `dir_root` | rejected if absolute or containing `..`; two workers' dirs must not overlap, and the name `manager` is rejected; no component `.scion` (case-folded), scion's project configuration directory ([§4.1](/security-model/worker-isolation/)). |
-| `scion.binary`, `scion.source` | must not resolve inside `tree` (an agent could otherwise supply the engine on the next bring-up); `binary`, `source`, `version` are mutually exclusive (checked in `config.Load`). |
-| `scion.binary` | regular file, Linux ELF, architecture matches the guest's; checked host-side at bring-up (`scionbin.VerifyELFArch`) before the file is copied into the jail. |
+| worker `dir`, template `dir_root` | rejected if absolute or containing `..`; two workers' dirs must not overlap, and the name `manager` is rejected ([§4.1](/security-model/worker-isolation/)). |
 
-**Inside the tree, by identity.** The boot files, `scion.binary` and `scion.source` above, and the
+**Inside the tree, by identity.** The boot files above and the
 state directory (`.lever-state`, beside `lever.yaml`) count as inside the tree when their real path
 lies in it, or when the walk up from them reaches the tree's own directory, compared by device and
 inode. A path that does not exist yet is walked from its deepest existing directory. The walk sees
@@ -169,7 +167,10 @@ can make such a mount. When the walk
 fails, the path counts as inside: config load refuses it and names the error, and a state
 directory that counts as inside turns off everything lever would keep there for agents not to
 reach (the ledgers, conversation backups, workers' named sessions, push and voice models), with
-doctor naming the error.
+doctor naming the error. Such a state directory also runs no agent at all: the agent records would be
+manager-writable there, so `lever up`, `lever apply` and the broker refuse to start the manager, and
+the broker answers every agent verb with an error saying so. Keep `lever.yaml` (and so its
+`.lever-state` directory) outside the tree.
 
 **A worker's named sessions are kept where it cannot reach them.** `lever worker session switch`
 leaves only the active session's transcripts in the worker's home and keeps every other session in
@@ -180,51 +181,26 @@ continue. What a switch installs is lever's own saved copy, unpacked as plain fi
 prompt history included), so a session's stored record can only have changed while that session
 was the active one. This separates the conversations' records, not the worker: what the worker
 keeps across sessions (its workspace, its `~/.claude` settings, hooks, `CLAUDE.md`, commands and
-skills, `~/.claude.json`, the hub's history of messages sent to it, which its own hub token can
-list, and lever's message queue for it) is shared by all of them, so a hook or instruction one
+skills, `~/.claude.json`, and lever's message queue for it) is shared by all of them, so a hook or instruction one
 conversation leads it to plant runs in the others, and one session can read what readers of
 another sent it. A switch that cannot save the session it leaves fails closed: the worker stays
 suspended, never put back on it. Give a worker that serves untrusted readers nothing worth taking, as for any worker.
 
-**`scion.binary` is a trust decision, not only a convenience.** The bytes at that path are installed
-as root at `/usr/local/bin/scion` and become the engine every agent runs under. That sits inside the
-operator boundary this section describes — the config already names container images and mount
-paths, and `scion.source` already builds arbitrary host code — so it grants nothing new in kind.
-It does drop one property, and the drop is worth stating plainly: `scion.version` is fetched through
-the Go module proxy and is **checksum-verified** against `sum.golang.org`, whereas a `binary:`
-artifact carries no integrity guarantee lever can check. The architecture check catches an honest
-mistake, not a substituted file. Choosing `binary:` makes its provenance yours to guarantee.
-
-**The prebuilt scion of a release.** For the scion pin of its release, a release build of lever
-downloads that release's prebuilt scion instead of building it
-([prebuilt scion](/reference/config/#prebuilt-scion)). The release build compiles it from the
-module-proxy source of the pin and embeds the sha256 and size of each asset in the `lever` binary.
-lever installs a download only when it matches those embedded digests. It never reads a digest
-from the server, so a substituted asset, a compromised CDN or a hostile redirect cannot change
-what runs in the jail. They can still deny the download: a download that cannot happen falls back
-to the source build (checksum-verified as above), and one with other bytes stops the apply. The
-trust root is the `lever` release binary itself and the release build that produced it, the same
-as for every other part of lever.
-
 **Execution plumbing:** argv-clean, no shell injection in the hot paths; the `bash -c` scripts in
-internal/backend/guest (scion install, scion settings write, web-assets staging) single-quote every
-dynamic value via `shellSingleQuote`; the others interpolate only compile-time constants, plus
-the run user name the guest itself reports (`whoami`) in the subuid/linger step; `jailPath` never fabricates an in-jail path for an
-out-of-tree target; the credential value is scrubbed from error output at its one call site (by
-literal match, so a value that parses as a flag is masked too). The value travels as plaintext argv;
-the scion CLI stores it verbatim (`encoding=raw`). A `scion.version` pin that does not support this
-fails at apply with an explanatory error.
+internal/backend/guest single-quote every dynamic value via `shellSingleQuote`; the others interpolate only compile-time constants, plus
+the run user name the guest itself reports (`whoami`) in the subuid/linger step; `JailPath` never fabricates an in-jail path for an
+out-of-tree target; the credential value is never a command-line word: it reaches the guest on
+stdin, and the errors on that path name the agent and the step, never the token.
 
 ### 5.4 The manager holds no worker-dispatch authority
 
 Worker lifecycle is owned by the host-side capability broker, not the in-jail manager, and the
-broker itself is the only holder of the controller PAT ([§4.2](/security-model/worker-isolation/)) — the manager has no Scion hub
-credential of its own, in-jail or otherwise. The manager's `agent start/stop/suspend/resume`
+manager cannot drive the container runtime, in-jail or otherwise ([§4.2](/security-model/worker-isolation/)). The manager's `agent start/stop/suspend/resume`
 commands (and `agent recycle`) are thin mTLS clients of the broker's `/worker/*` endpoints. Each request is authenticated
 by the manager's certificate CN and authorized against the config: only a worker **declared in the
 config** can be dispatched, and the manager passes a worker **name**, never a filesystem path — the
 broker resolves the subdirectory, image, and LLM-auth mode from the config host-side, within the
-one instance project (there is no separate per-worker project to mount instead). A compromised
+one instance tree (there is no separate per-worker tree to mount instead). A compromised
 manager therefore cannot start an agent against an arbitrary path, widen a worker's mount beyond
 its declared subdirectory, or inject a host path; the worst it can do is (re)dispatch a worker it
 was already permitted to dispatch, and, for a worker the operator marked `recyclable: true`,
@@ -245,7 +221,7 @@ covers the key (for example `agent messages`).
 An agent can read and write anything inside the mounted tree. A program the host runs from there
 runs agent code outside the jail, and a secret the host reads from there is readable (and
 replaceable) by the agent. Config load therefore refuses these paths when they resolve inside
-`tree`, in addition to `scion.binary`, `scion.source` and the boot files (§5.3):
+`tree`, in addition to the boot files (§5.3):
 
 | Kind | Paths | Inside `tree` |
 |---|---|---|
@@ -332,7 +308,7 @@ PID namespace, which a process can never leave; a short program run by the guest
 every Debian and Ubuntu system) reads the owners of that one process's namespaces with the
 `NS_GET_USERNS` ioctl, and anything it cannot read fails the check. (`lsns` cannot be used: as the
 run user on a Linux 7.0 guest it fails on every call, because it walks every process.) In Lima's
-guest, under rootless podman with scion's keep-id mapping, the container's PID and mount namespaces
+guest, under rootless podman with the keep-id mapping, the container's PID and mount namespaces
 are owned by its user namespace, as the check requires; OrbStack's guest has not been checked.
 `make test-lima-e2e` runs the whole check against real keep-id containers in a Lima guest on every run:
 the ownership the check reads matches `lsns` run as root, the tree mounts and their pins pass with
@@ -357,7 +333,7 @@ before you trust it again. `lever-tool-github` refuses its `-app-key` and `-stat
 
 Image **registry allowlist** and **digest pinning** are opt-in `security:` policy
 (§5.3), enable them to bound *which* registry an image comes from and to require vetted, immutable
-images. `redactArgs` (internal/scion/client.go) masks by argv position, not by secret key name. The
+images. The
 dominant in-jail risks are [§6](/security-model/credentials/) (the projected credential) and [§8](/security-model/compromise/) (open-egress exfiltration): **closed
 in api-key mode** (the default) by the capability broker ([§6.1](/security-model/credentials/)) plus `egress: closed`, and
 still present under the subscription opt-in.

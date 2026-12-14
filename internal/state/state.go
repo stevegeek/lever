@@ -27,17 +27,9 @@ func (s State) DirectiveSock() string { return filepath.Join(s.Dir, "directive.s
 func (s State) PID() string           { return filepath.Join(s.Dir, "broker.pid") }
 func (s State) Log() string           { return filepath.Join(s.Dir, "broker.log") }
 func (s State) OutLog() string        { return filepath.Join(s.Dir, "broker.out.log") }
-func (s State) ControllerPAT() string { return filepath.Join(s.Dir, "controller.pat") }
-func (s State) SessionSecret() string { return filepath.Join(s.Dir, "session-secret") }
-func (s State) RemotePAT() string     { return filepath.Join(s.Dir, "remote.pat") }
 func (s State) RemotePID() string     { return filepath.Join(s.Dir, "remote.pid") }
 func (s State) RemoteLog() string     { return filepath.Join(s.Dir, "remote.log") }
 func (s State) RemoteAudit() string   { return filepath.Join(s.Dir, "remote-audit.jsonl") }
-
-// ChatLedger is the remote proxy's record of verified web chat posts
-// (chatledger), one file per login: written by the proxy only, read by the
-// broker only.
-func (s State) ChatLedger() string { return filepath.Join(s.Dir, "chat-ledger") }
 
 // ChatVerified is the broker's record of chat messages already verified (one
 // use each), kept across broker restarts.
@@ -47,9 +39,9 @@ func (s State) ChatVerified() string { return filepath.Join(s.Dir, "chat-verifie
 // (sentledger): written and read by the broker only.
 func (s State) SentLedger() string { return filepath.Join(s.Dir, "sent-ledger") }
 
-// AgentLedger is the broker's record of messages agents were authorized to
-// send to contacts (agentledger): written and read by the broker only.
-func (s State) AgentLedger() string { return filepath.Join(s.Dir, "agent-ledger") }
+// MsgStore is the broker's message store (msgstore), one log per room:
+// written and read by the broker only.
+func (s State) MsgStore() string { return filepath.Join(s.Dir, "msgstore") }
 
 // UsageLedger is the broker's record of the tokens each agent's Claude API
 // calls used (package usageledger): one JSON-lines file per UTC day.
@@ -67,6 +59,33 @@ func (s State) VoiceModels() string { return filepath.Join(s.Dir, "voice-models"
 // Agents is the broker's registry of spawned agents, destroyed ones
 // included, so no name is ever drawn twice.
 func (s State) Agents() string { return filepath.Join(s.Dir, "agents.json") }
+
+// RuntimeDir holds the podman agent runtime's host-side state (0700): the
+// agent records, their lock, the per-agent lifecycle locks, the instructions
+// files and the broker's event log.
+func (s State) RuntimeDir() string { return filepath.Join(s.Dir, "runtime") }
+
+// RuntimeAgents is the podman runtime's agent records (podmanrt.File, 0600).
+// It is not Agents: that one records who spawned what, this one only what a
+// start needs.
+func (s State) RuntimeAgents() string { return filepath.Join(s.RuntimeDir(), "agents.json") }
+
+// RuntimeLock is the flock every change to RuntimeAgents takes; the broker,
+// lever stop, lever doctor and apply all write the file.
+func (s State) RuntimeLock() string { return filepath.Join(s.RuntimeDir(), "agents.lock") }
+
+// RuntimeLocks holds one flock per agent, taken by each lifecycle verb.
+func (s State) RuntimeLocks() string { return filepath.Join(s.RuntimeDir(), "locks") }
+
+// RuntimeEvents is the broker's event log for podman agents (append-only
+// JSON lines, 0600).
+func (s State) RuntimeEvents() string { return filepath.Join(s.RuntimeDir(), "events.jsonl") }
+
+// RuntimeInstructions is the standing instructions of agent name (0600),
+// written at create. name must already be a checked agent name.
+func (s State) RuntimeInstructions(name string) string {
+	return filepath.Join(s.RuntimeDir(), "instructions", name+".md")
+}
 
 // AgentArchives holds the workspaces destroy archived (0700).
 func (s State) AgentArchives() string { return filepath.Join(s.Dir, "agent-archives") }
@@ -98,6 +117,18 @@ func (s State) ConversationLock() string { return filepath.Join(s.Dir, "conversa
 func (s State) DailyReset() string     { return filepath.Join(s.Dir, "daily-reset.json") }
 func (s State) DailyResetLock() string { return filepath.Join(s.Dir, "daily-reset.lock") }
 
+// ChatSock is the local chat server's UNIX socket (0600), beside the
+// operator socket; ChatDir is its state directory (its lock and store).
+func (s State) ChatSock() string { return filepath.Join(s.Dir, "chat.sock") }
+func (s State) ChatDir() string  { return filepath.Join(s.Dir, "chat") }
+
+// RoomBook is the room book's directory: the rooms made on the page and the
+// join times (broker/roombook.go), written only by the broker.
+func (s State) RoomBook() string { return filepath.Join(s.Dir, "rooms") }
+
+// ChatStore is the local chat server's message store (package msgstore).
+func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }
+
 // OperatorSock is the broker's UNIX socket for `lever msg send` (0600,
 // bound only when the state directory is outside the tree).
 func (s State) OperatorSock() string { return filepath.Join(s.Dir, "operator.sock") }
@@ -113,7 +144,7 @@ func (s State) SkillsAdopted() string { return filepath.Join(s.Dir, "skills-adop
 // RemoteStamp records the version and remote config a running proxy was
 // started with, so apply can tell "already serving" from "serving something
 // else". The proxy must not grow an HTTP endpoint for this (unlike the
-// broker's /epoch): it fronts the hub, so any listener of its own would be
+// broker's /epoch): it fronts the chat page, so any listener of its own would be
 // reachable by whatever reaches the proxy. A host-side file only lever
 // writes keeps the answer private.
 func (s State) RemoteStamp() string { return filepath.Join(s.Dir, "remote.stamp") }

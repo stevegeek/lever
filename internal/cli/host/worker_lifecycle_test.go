@@ -112,9 +112,6 @@ func TestWorkerStartTaskFileRefusals(t *testing.T) {
 		"huge": {func(t *testing.T, dir string) string {
 			return writeFile(t, filepath.Join(dir, "huge.md"), strings.Repeat("x", broker.MaxTaskFileBytes+1))
 		}, reasonTaskFile},
-		"over the budget": {func(t *testing.T, dir string) string {
-			return writeFile(t, filepath.Join(dir, "long.md"), strings.Repeat("x", 16<<10))
-		}, broker.ReasonTaskTooLong},
 		"flag": {func(t *testing.T, dir string) string {
 			return writeFile(t, filepath.Join(dir, "flag.md"), "--config=/etc/passwd")
 		}, broker.ReasonBadTask},
@@ -162,7 +159,6 @@ func TestWorkerVerbExitCodes(t *testing.T) {
 		{"suspend", broker.PathOperatorWorkerSuspend, http.StatusBadGateway, broker.ReasonRuntimeError, 3},
 		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusNotFound, broker.ReasonNoRecord, 8},
 		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusBadGateway, broker.ReasonRuntimeError, 3},
-		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusConflict, broker.ReasonRoleMismatch, 10},
 		{"resume", broker.PathOperatorWorkerResume, http.StatusConflict, broker.ReasonImageUnqualified, 10},
 		{"start", broker.PathOperatorWorkerStart, http.StatusConflict, broker.ReasonImageUnqualified, 10},
 		{"new-session", broker.PathOperatorWorkerNewSession, http.StatusConflict, broker.ReasonImageUnqualified, 10},

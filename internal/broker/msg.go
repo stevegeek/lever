@@ -7,31 +7,39 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
+// errUnknownRecipient is the one refusal for a recipient that does not
+// exist and for one the caller shares no room with, so a caller cannot
+// probe for names.
 var errUnknownRecipient = errors.New("unknown recipient")
 
 // msgTarget is a resolved, policy-approved message destination. Every target
-// is an agent: scion has no broker-routable user inbox.
+// is an agent: there is no broker-routable user inbox.
 type msgTarget struct {
-	scionTo string
+	to      string
 	project string
 	// recipientCN is whom the sent ledger records the message for, and who
 	// alone can verify it.
 	recipientCN string
 	// relayFrom is the sending worker's slug, "" for the manager.
 	relayFrom string
+	// room is the room that permits the message (rooms.Table.Between),
+	// "" for a note to oneself. The message is a post in it.
+	room string
 }
 
-// Lever's message markers. Every message goes through the host scion CLI
-// with the controller PAT, so the envelope sender is the controller's hub
-// user whoever wrote the text.
+// Lever's message markers. Every message reaches the recipient's pane
+// through the broker, whoever wrote the text.
 //
 // The markers are readable hints, never evidence: anyone whose text reaches
 // an agent can type one. The sent ledger decides who wrote a message (the
@@ -41,20 +49,40 @@ const (
 	directiveNoticeMarker = "[lever: operator directive notice]"
 	managerMarker         = "[lever: from the manager]"
 	operatorNoteMarker    = "[lever: operator note]"
+	// webChatMarkerFormat names the login and the tier the broker derived
+	// for a web chat post. message_verify answers both from the ledger
+	// kind, never from this line.
+	webChatMarkerFormat = "[lever: web chat from %s (%s)]"
 )
 
-// markerLike matches what a reader could take for a lever marker or a scion
-// envelope delimiter, across case, spacing and look-alike brackets. It keeps a
-// session readable; it is not a boundary.
-var markerLike = regexp.MustCompile(`(?i)[\[［⟦〚][\s\p{Cf}]*lever[\s\p{Cf}]*[:：]|-{3}[\s\p{Cf}]*(begin|end)[\s\p{Cf}]+scion[\s\p{Cf}]+message[\s\p{Cf}]*-{3}`)
+// markerLike matches what a reader could take for a lever marker, across case, spacing, look-alike brackets and format
+// characters (the joiners U+200C and U+200D included) anywhere in a word,
+// so "le<ZWJ>ver" matches as "lever" does. It keeps a session readable; it
+// is not a boundary: the ref check is.
+var markerLike = regexp.MustCompile(`(?i)[\[［⟦〚][\s` + invisible + `]*` + spread("lever") + `[\s` + invisible + `]*[:：]`)
+
+// invisible is the inside of a character class of what draws as nothing
+// between letters: every format character (the joiners included), the
+// combining grapheme joiner, the variation selectors, the Hangul fillers
+// and the blank braille pattern. Agent relays do not pass msgstore's text
+// check, so the neutraliser cannot assume they are gone.
+const invisible = `\p{Cf}\x{034F}\x{FE00}-\x{FE0F}\x{115F}\x{1160}\x{3164}\x{FFA0}\x{2800}`
+
+// spread is a pattern for word with any invisible characters between its
+// letters.
+func spread(word string) string {
+	var b strings.Builder
+	for i, r := range word {
+		if i > 0 {
+			b.WriteString(`[` + invisible + `]*`)
+		}
+		b.WriteString(regexp.QuoteMeta(string(r)))
+	}
+	return b.String()
+}
 
 func neutraliseMarkers(body string) string {
-	return markerLike.ReplaceAllStringFunc(body, func(m string) string {
-		if strings.HasPrefix(m, "-") {
-			return "(quoted scion delimiter)"
-		}
-		return "(quoted lever marker:"
-	})
+	return markerLike.ReplaceAllString(body, "(quoted lever marker:")
 }
 
 func markedBody(marker, ref, text string) string {
@@ -66,96 +94,111 @@ func relayedWorkerBody(slug, ref, body string) string {
 	return markedBody(fmt.Sprintf(relayMarkerFormat, slug), ref, body)
 }
 
-// resolveMsgTarget applies the messaging policy: identity-derived,
-// config-authoritative, default-deny. The error text is the deny reason.
+// resolveMsgTarget applies the messaging policy: the caller is its
+// certificate CN, the recipient one of the address forms, and the rooms
+// table decides (roomBetween). The error text is the deny reason.
 func (b *Broker) resolveMsgTarget(caller, to string) (msgTarget, error) {
 	// The caller is a cert CN: a slug alias is not an identity.
 	callerCN, callerSlug, isManager, ok := b.identity(caller)
 	if !ok || callerCN != caller {
 		return msgTarget{}, fmt.Errorf("caller %q is not the manager or a declared worker", caller)
 	}
+	// A sealed agent learns only about itself: it is in no room.
 	if b.sealedAgent(callerCN) {
 		return msgTarget{}, errSealedCaller
 	}
-	// scion knows the manager by its slug, not its cert CN.
 	relayFrom := ""
 	if !isManager {
 		relayFrom = callerSlug
 	}
-	managerTarget := msgTarget{scionTo: "agent:" + b.managerSlug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: b.manager}
-	// scion refuses user-addressed sends from outside an agent container, so
-	// user:* is honoured only when it plainly means the manager; anything
-	// else is denied by name. A bare "user:" falls through to the
-	// unknown-recipient deny.
-	if who, ok := strings.CutPrefix(to, "user:"); ok && who != "" {
-		if _, _, toManager, known := b.identity(who); who == "manager" || (known && toManager) {
-			return managerTarget, nil
-		}
-		return msgTarget{}, fmt.Errorf("user-addressed recipient %q is not broker-routable (scion supports user messaging only inside agent containers); message the manager agent instead", to)
-	}
 	name := to
-	if rest, ok := strings.CutPrefix(to, "agent:"); ok && rest != "" {
+	// No runtime delivers to a person, so user:* is honoured only when it
+	// plainly means the manager; anything else is denied by name. A bare
+	// "user:" falls through to the unknown-recipient deny.
+	if who, ok := strings.CutPrefix(to, "user:"); ok && who != "" {
+		if _, _, toManager, known := b.identity(who); who != "manager" && (!known || !toManager) {
+			return msgTarget{}, fmt.Errorf("user-addressed recipient %q is not broker-routable (lever delivers only to agents); message the manager agent instead", to)
+		}
+		name = b.managerSlug
+	} else if rest, ok := strings.CutPrefix(to, "agent:"); ok && rest != "" {
 		name = rest
 	}
-	cn, slug, toManager, known := b.identity(name)
-	switch {
-	case toManager:
-		return managerTarget, nil
-	case !isManager && caller != name && !b.workerToWorker:
-		// Before the unknown check, with one text for both, so a worker cannot
-		// probe for the names of peers it may not message.
-		return msgTarget{}, fmt.Errorf("recipient %q is not the manager or this worker (worker→worker messaging is disabled)", to)
-	case !known, isManager && !b.managerMayReach(cn), !isManager && caller != name && !b.peerMayReach(caller, cn):
-		return msgTarget{}, fmt.Errorf("%w %q", errUnknownRecipient, to)
-	case b.sealedAgent(cn):
-		// After every other deny, so only a caller that could otherwise
-		// reach it learns that it is sealed.
-		return msgTarget{}, fmt.Errorf("recipient %q has messaging off (its template sets messaging: none)", to)
+	// One text for an unknown name and for one the caller shares no room
+	// with, a sealed agent included: it is in no room.
+	cn, slug, _, known := b.identity(name)
+	if !known {
+		return msgTarget{}, unknownRecipient(to)
 	}
-	return msgTarget{scionTo: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn}, nil
+	room, err := b.roomBetween(callerSlug, slug)
+	if errors.Is(err, rooms.ErrContactOnly) {
+		// The caller shares rooms with the recipient, so naming the reason
+		// tells it nothing new (plan 3.7).
+		return msgTarget{}, fmt.Errorf("recipient %q: %w", to, errContactOnlyRoom)
+	}
+	if err != nil {
+		return msgTarget{}, unknownRecipient(to)
+	}
+	// The runtime knows the manager by its slug, not its cert CN.
+	return msgTarget{to: "agent:" + slug, project: b.instanceProject, relayFrom: relayFrom, recipientCN: cn, room: room}, nil
+}
+
+// errContactOnlyRoom refuses a msg send to an agent the caller shares only
+// rooms that hold a contact: msg send never picks such a room.
+var errContactOnlyRoom = errors.New("the only rooms you share with this agent hold a contact; use chat_send in such a room on purpose")
+
+func unknownRecipient(to string) error {
+	return fmt.Errorf("%w %q: no such agent, or none you share a room with", errUnknownRecipient, to)
 }
 
 // errSealedCaller refuses every message from an agent whose template sets
 // messaging: none.
-var errSealedCaller = errors.New("messaging is off for this agent (its template sets messaging: none): it may message no one")
-
-// sealedAgent reports whether name is a spawned agent spawned sealed.
-func (b *Broker) sealedAgent(name string) bool {
-	rec, ok := b.workers.record(name)
-	return ok && rec.Sealed
-}
+var errSealedCaller = errors.New("messaging is off for this agent (its template sets messaging: none): it is in no room and may message no one")
 
 // managerAlias is taught to workers instead of the manager's slug or cert CN.
 const managerAlias = "user:manager"
 
 const msgRecipientCap = 16
 
-// msgRecipients is resolveMsgTarget's policy read the other way: it lists
-// only names the caller can already reach, all from config (never request
-// text). nil for a caller that is not an identity.
+// msgRecipients is resolveMsgTarget's policy read the other way: the
+// caller itself when it may write a note to itself, and the agents it
+// shares a room with (rooms.Table.Peers) that the broker can route to. It
+// lists only names the caller can already reach, never request text. nil
+// for a caller that is not an identity.
 func (b *Broker) msgRecipients(caller string) []string {
-	callerCN, _, isManager, ok := b.identity(caller)
-	if !ok || callerCN != caller || b.sealedAgent(callerCN) {
+	self, ok := b.party(caller)
+	if !ok || b.sealedAgent(caller) {
 		return nil
 	}
-	var workers []string
-	switch {
-	case isManager || b.workerToWorker:
-		for _, name := range b.workers.names() {
-			// Only agents that may be driven, and for the manager only the
-			// spawned agents it spawned.
-			if _, ok := b.workerSpec(name); !ok || (isManager && !b.managerMayReach(name)) || (!isManager && !b.peerMayReach(caller, name)) || b.sealedAgent(name) {
-				continue
+	toManager := false
+	var agents []string
+	if _, err := b.roomBetween(self.Name, self.Name); err == nil && self.Name != b.managerSlug {
+		agents = append(agents, self.Name)
+	}
+	for _, p := range b.rooms.Peers(self) {
+		switch {
+		case p.Kind != rooms.KindAgent:
+		case p.Name == b.managerSlug:
+			toManager = true
+		default:
+			// A spawned agent whose template is gone is in a room with the
+			// operator but cannot be sent to (identity).
+			if _, _, _, ok := b.identity(p.Name); ok {
+				agents = append(agents, p.Name)
 			}
-			workers = append(workers, "agent:"+name)
 		}
-	default:
-		workers = []string{"agent:" + caller}
 	}
-	if isManager {
-		return append([]string{"agent:" + b.managerSlug}, workers...)
+	slices.Sort(agents)
+	out := []string{}
+	switch {
+	case self.Name == b.managerSlug:
+		out = append(out, "agent:"+b.managerSlug)
+	case toManager:
+		out = append(out, managerAlias)
 	}
-	return append([]string{managerAlias}, workers...)
+	for _, a := range agents {
+		out = append(out, "agent:"+a)
+	}
+	return out
 }
 
 func recipientsHint(addrs []string) string {
@@ -171,45 +214,46 @@ func recipientsHint(addrs []string) string {
 }
 
 // resolveListSubject resolves whose inbox caller may read, as an agent slug:
-// the manager its own or any worker's, a worker its own only. A project would
-// not scope anything: the hub scopes `scion notifications` to the controller
-// PAT's user, so the feed is fleet-wide whatever -g says.
+// the manager its own or that of an agent it shares a room with, a worker
+// its own only, and either only while the rooms table lets it write there
+// (roomBetween). The broker's event log holds every agent's events, so the
+// subject is what scopes the feed.
 func (b *Broker) resolveListSubject(caller, worker string) (string, error) {
-	if caller == b.manager {
-		if worker == "" {
-			return b.managerSlug, nil
-		}
-		if _, ok := b.workerSpec(worker); !ok || !b.managerMayReach(worker) {
-			return "", fmt.Errorf("unknown worker %q", worker)
-		}
-		if b.sealedAgent(worker) {
-			// What a sealed agent sends a hub user lands in that inbox:
-			// handing it to the manager would be a message.
-			return "", fmt.Errorf("worker %q has messaging off (its template sets messaging: none)", worker)
-		}
-		return worker, nil
-	}
-	if _, ok := b.workerSpec(caller); !ok {
+	self, ok := b.party(caller)
+	if !ok {
 		return "", fmt.Errorf("caller %q is not the manager or a declared worker", caller)
 	}
-	if worker != "" {
+	isManager := self.Name == b.managerSlug
+	if worker != "" && !isManager {
 		return "", fmt.Errorf("a worker may only read its own inbox")
 	}
-	return caller, nil
-}
-
-func errText(err error) string {
-	if err == nil {
-		return "hub returned no id for it"
+	if b.sealedAgent(caller) {
+		return "", errSealedCaller
 	}
-	return err.Error()
+	if worker == "" {
+		if _, err := b.roomBetween(self.Name, self.Name); err != nil {
+			return "", fmt.Errorf("this agent shares no room with anyone, so it has no inbox to read")
+		}
+		return self.Name, nil
+	}
+	// What a sealed agent sends a hub user lands in its inbox: handing it to
+	// the manager would be a message, so a sealed agent (in no room) gets the
+	// unknown text too.
+	_, slug, _, known := b.identity(worker)
+	if !known {
+		return "", fmt.Errorf("unknown worker %q", worker)
+	}
+	if _, err := b.roomBetween(self.Name, slug); err != nil {
+		return "", fmt.Errorf("unknown worker %q", worker)
+	}
+	return slug, nil
 }
 
 // eventsForAgent keeps only the events the hub attributes to agentID. An
 // event with no agentId is dropped: what cannot be attributed is shown to no
 // one.
-func eventsForAgent(events []scion.Event, agentID string) []scion.Event {
-	kept := make([]scion.Event, 0, len(events))
+func eventsForAgent(events []agentrt.Event, agentID string) []agentrt.Event {
+	kept := make([]agentrt.Event, 0, len(events))
 	for _, e := range events {
 		if id, _ := e["agentId"].(string); id != "" && id == agentID {
 			kept = append(kept, e)
@@ -238,17 +282,24 @@ func (b *Broker) notRunningCheck(ctx context.Context, actor, slug string, toMana
 		b.audit("msg", actor, "error", "send->agent:"+slug+": phase: "+err.Error()+" (sending without the check)")
 		return "", "", ""
 	}
-	switch {
-	case phase == scion.PhaseRunning:
+	if phase == agentrt.PhaseRunning {
 		return "", "", phase
+	}
+	return notRunningText(actor, slug, toManager, phase)
+}
+
+// notRunningText is the refusal of a send to slug in phase, which is not
+// running, with its reason and the phase.
+func notRunningText(actor, slug string, toManager bool, phase string) (refusal, reason, label string) {
+	switch {
 	case toManager && phase == "":
-		return "the manager has no record on the hub; the operator starts it with `lever up`", ReasonNoRecord, phase
+		return "the manager has no record; the operator starts it with `lever up`", ReasonNoRecord, phase
 	case toManager:
 		return "the manager is not running (phase " + phase + "); the operator resumes it with `lever up`", ReasonNotRunning, phase
 	case phase == "" && actor == operatorActor:
-		return "worker " + slug + " has no record on the hub (never started, or purged); start it with `lever worker start " + slug + "`", ReasonNoRecord, phase
+		return "worker " + slug + " has no record (never started, or purged); start it with `lever worker start " + slug + "`", ReasonNoRecord, phase
 	case phase == "":
-		return "worker " + slug + " has no record on the hub (never started, or purged); start it first: `lever-manager agent start " + slug + " --task \"…\"`", ReasonNoRecord, phase
+		return "worker " + slug + " has no record (never started, or purged); start it first: `lever-manager agent start " + slug + " --task \"…\"`", ReasonNoRecord, phase
 	case actor == operatorActor:
 		return "worker " + slug + " is not running (phase " + phase + "); resume it with `lever worker resume " + slug + "`", ReasonNotRunning, phase
 	}
@@ -292,54 +343,87 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 	if !b.runtimeReady(w) {
 		return
 	}
-	// The kind comes from the caller's identity, never from the request.
+	slug := strings.TrimPrefix(tgt.to, "agent:")
+	if tgt.room != "" {
+		b.msgSendRoom(w, r, caller, tgt, slug, req)
+		return
+	}
+	// A note to oneself is in no room: it goes straight to the caller's own
+	// pane, which runs.
 	kind, compose := sentledger.KindManager, func(ref string) string { return markedBody(managerMarker, ref, req.Body) }
 	if tgt.relayFrom != "" {
 		kind = sentledger.WorkerKind(tgt.relayFrom)
 		compose = func(ref string) string { return relayedWorkerBody(tgt.relayFrom, ref, req.Body) }
 	}
-	// Before sendRecorded: a refused send is not made, so it leaves no record.
-	slug := strings.TrimPrefix(tgt.scionTo, "agent:")
-	if refusal, reason, phase := b.notRunningCheck(r.Context(), caller, slug, tgt.recipientCN == b.manager); refusal != "" {
-		status, audited := http.StatusConflict, refusal
-		if reason == ReasonNotRunning && b.queue != nil {
-			ans, err := b.enqueue(r.Context(), queuedSend{caller: caller, to: req.To, recipientCN: tgt.recipientCN, slug: slug,
-				kind: kind, phase: phase, body: req.Body, interrupt: req.Interrupt, wake: req.Wake})
-			if err == nil {
-				writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Waiting: ans.waiting, Phase: phaseToken(phase), Waking: ans.waking, Note: ans.note})
-				return
-			}
-			refusal, audited = b.queueRefusal(caller, refusal, err)
-			reason = ReasonQueueFull
-			if !errors.As(err, new(*queueFullError)) {
-				reason, status = ReasonRuntimeError, http.StatusInternalServerError
-			}
-		}
-		b.audit("msg", caller, "deny", "send->"+tgt.scionTo+": "+audited)
-		refusePhase(w, reason, phase, refusal, status)
-		return
-	}
-	ref, err := b.sendRecorded(r.Context(), tgt.recipientCN, slug, kind, compose, scion.MsgOpts{
-		To: tgt.scionTo, Interrupt: req.Interrupt, Project: tgt.project,
+	ref, err := b.sendRecorded(r.Context(), tgt.recipientCN, slug, kind, compose, agentrt.MsgOpts{
+		To: tgt.to, Interrupt: req.Interrupt, Project: tgt.project,
 	})
 	if errors.Is(err, errNotRecorded) {
 		http.Error(w, "message not sent: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	if errors.Is(err, scion.ErrMessageHeld) {
-		b.audit("msg", caller, "allow", "send->"+tgt.scionTo+": held by the hub (the recipient stopped running)", "kind", kind, "ref", ref)
-		writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Held: true, Note: heldNote})
-		return
-	}
 	if err != nil {
 		b.audit("msg", caller, "error", "send->"+req.To+" "+ref+": "+err.Error())
-		// Generic wire body: the scion error text can echo argv. The detail
+		// Generic wire body: the runtime's error text can echo argv. The detail
 		// stays in the audit log.
 		http.Error(w, "runtime error", http.StatusBadGateway)
 		return
 	}
-	b.audit("msg", caller, "allow", "send->"+tgt.scionTo, "kind", kind, "ref", ref)
+	b.audit("msg", caller, "allow", "send->"+tgt.to+" (a note to itself)", "kind", kind, "ref", ref)
 	writeJSON(w, wire.MsgSendResponse{OK: true})
+}
+
+// msgSendRoom is msg send between two agents: a post in the room Between
+// gave, addressed to the target by the broker (never parsed from the text),
+// on the one post path. Others in that room can read it. The answer comes
+// once the post is stored and the target's queue chosen: the in-memory
+// queue for a target that runs (the paste follows; a failure is the queue
+// notice), the disk queue for one that does not.
+func (b *Broker) msgSendRoom(w http.ResponseWriter, r *http.Request, caller string, tgt msgTarget, slug string, req wire.MsgSendRequest) {
+	self, ok := b.party(caller)
+	if !ok {
+		refuse(w, ReasonChatNotAllowed, "not a party", http.StatusForbidden)
+		return
+	}
+	to := rooms.Agent(slug)
+	res, rf := b.postRoom(r.Context(), self, tgt.room, req.Body, "", postOpts{to: &to, wake: req.Wake, interrupt: req.Interrupt})
+	if rf == refusedOff {
+		// Every message between agents is a post on the chat server: with
+		// chat off, nothing is sent (plan 1.6, chat fails closed).
+		rf = refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+			"chat is unavailable, and messages between agents travel through chat: nothing was sent; try again later, or tell the operator (`lever doctor` names why)")
+	}
+	if rf != nil {
+		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+rf.word)
+		refuse(w, rf.word, rf.note, rf.status)
+		return
+	}
+	q := res.queued
+	switch st := res.States[slug]; {
+	case st == msgstore.StatePending:
+		writeJSON(w, wire.MsgSendResponse{OK: true})
+	case st == msgstore.StateQueued:
+		writeJSON(w, wire.MsgSendResponse{OK: true, Queued: true, Waiting: q.waiting, Phase: phaseToken(q.phase), Waking: q.waking, Note: q.note})
+	case errors.Is(q.err, errNotRecorded):
+		http.Error(w, "message not sent: "+errNotRecorded.Error(), http.StatusBadGateway)
+	case q.err != nil:
+		// The target is not running and its queue could not take the
+		// message: the answer it always had. The message stays in the room,
+		// marked failed for the target.
+		refusal, reason, phase := notRunningText(caller, slug, slug == b.managerSlug, q.phase)
+		status, audited := http.StatusConflict, refusal
+		if !errors.Is(q.err, errQueueOff) {
+			refusal, audited = b.queueRefusal(caller, refusal, q.err)
+			reason = ReasonQueueFull
+			if !errors.As(q.err, new(*queueFullError)) {
+				reason, status = ReasonRuntimeError, http.StatusInternalServerError
+			}
+		}
+		b.audit("msg", caller, "deny", "send->"+tgt.to+": "+audited)
+		refusePhase(w, reason, phase, refusal, status)
+	default:
+		refuse(w, ReasonRuntimeError, "message stored as "+res.Msg.ID+" but not delivered to "+slug+" ("+st+")", http.StatusConflict)
+	}
 }
 
 // handleMsgRecipients is uncapped: the config bounds it.
@@ -388,47 +472,77 @@ func (b *Broker) handleMsgList(w http.ResponseWriter, r *http.Request) {
 	if !b.runtimeReady(w) {
 		return
 	}
-	// Without an id to attribute events there is no safe answer: the raw feed
-	// would leak (DispatchConfig.ResolveAgentID).
-	if b.resolveAgentID == nil {
-		b.audit("msg", caller, "error", "list: agent id resolver not wired")
+	// Every agent's events, the manager's included, are in the broker's
+	// event log, attributed to its record id; an unread read moves the
+	// caller's cursor. A deleted agent's last record is still read (see
+	// listedEvents). Without the log there is no answer.
+	if !b.eventLogWired() {
+		b.audit("msg", caller, "error", "list: the event log is not wired")
 		http.Error(w, "inbox unavailable", http.StatusBadGateway)
 		return
 	}
-	subjectID, err := b.resolveAgentID(r.Context(), subject)
-	if err != nil || subjectID == "" {
-		b.audit("msg", caller, "error", "list: resolving agent id for "+subject+": "+errText(err))
-		http.Error(w, "inbox unavailable", http.StatusBadGateway)
-		return
-	}
-	events, err := b.runtime.Inbox(r.Context(), !req.All, b.instanceProject)
+	events, err := b.listedEvents(subject, caller, !req.All)
 	if err != nil {
-		b.audit("msg", caller, "error", "list: "+err.Error())
-		http.Error(w, "runtime error", http.StatusBadGateway)
+		b.audit("msg", caller, "error", "list "+subject+": "+err.Error())
+		http.Error(w, "inbox unavailable", http.StatusBadGateway)
 		return
 	}
 	b.audit("msg", caller, "allow", "list "+subject)
-	// Each event embeds the worker's own text: mark, bound and sanitize it so
-	// no reader takes it for lever's statement.
-	kept := eventsForAgent(events, subjectID)
-	for i, e := range kept {
-		kept[i] = scion.WorkerReported(e)
+	for i, e := range events {
+		events[i] = workerReportedEvent(e)
 	}
-	writeJSON(w, wire.MsgListResponse[scion.Event]{Events: kept})
+	writeJSON(w, wire.MsgListResponse[agentrt.Event]{Events: events})
 }
 
-// peerMayReach reports whether worker caller may message worker target
-// with worker_to_worker on: two configured workers may, as before; a
-// spawned agent only reaches, and is reached by, the agents of its own
-// spawner, so worker_to_worker never joins the agents of the operator, the
-// manager and an ssh key.
-func (b *Broker) peerMayReach(caller, target string) bool {
-	from, fromSpawned := b.workers.record(caller)
-	to, toSpawned := b.workers.record(target)
-	if !fromSpawned && !toSpawned {
-		return true
+// maxLoggedEventsAnswer bounds the event log events of one /msg/list
+// answer: an unread read answers the oldest unread ones (the rest stay
+// unread), any other read the newest.
+const maxLoggedEventsAnswer = 200
+
+// listedEvents are subject's logged events for reader. The record subject
+// last had before this one (the one its newest DELETED names) is read too,
+// so a deleted or recycled agent's last events, its DELETED among them,
+// still reach a reader: an unread read answers that record's unread events
+// before the current record's; any other read answers the current record's,
+// or the old record's when there is no current one.
+func (b *Broker) listedEvents(subject, reader string, unread bool) ([]agentrt.Event, error) {
+	id, _, _ := b.activity.Record(subject)
+	old, err := b.events.LastDeleted(subject)
+	if err != nil {
+		return nil, err
 	}
-	return fromSpawned && toSpawned && from.CreatedBy == to.CreatedBy
+	if old == id {
+		old = ""
+	}
+	if !unread {
+		if id == "" {
+			id = old
+		}
+		return b.events.ForLimit(id, reader, false, maxLoggedEventsAnswer)
+	}
+	events, err := b.events.ForLimit(old, reader, true, maxLoggedEventsAnswer)
+	if err != nil {
+		return nil, err
+	}
+	if left := maxLoggedEventsAnswer - len(events); left > 0 && id != "" {
+		more, err := b.events.ForLimit(id, reader, true, left)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, more...)
+	}
+	return events, nil
+}
+
+// workerReportedEvent marks an event the agent reported as its own text
+// (agentrt.WorkerReported). Lever's own events (DELETED, ERROR,
+// DELIVERY_FAILED and the like, source lever) are Lever's statements and
+// are left unmarked.
+func workerReportedEvent(e agentrt.Event) agentrt.Event {
+	if src, _ := e["source"].(string); src == EventSourceLever {
+		return e
+	}
+	return agentrt.WorkerReported(e)
 }
 
 // managerMayReach reports whether the manager may message, drive or read

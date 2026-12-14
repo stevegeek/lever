@@ -66,7 +66,7 @@ type BootConfig struct {
 	// (WriteManagedSettings). Empty skips the write.
 	ManagedSettingsPath string
 	// Log reports a boot decision the operator should see in the agent's
-	// pre-start output. nil discards it.
+	// container log. nil discards it.
 	Log func(format string, args ...any)
 	// LLMAuth selects the LLM-auth mode ("api-key" | "subscription" | "").
 	// Only "api-key" writes ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL into
@@ -116,7 +116,7 @@ func Boot(ctx context.Context, c BootConfig) error {
 	}
 
 	// Boot-time broker calls use the direct mTLS client: the gateway sidecar is
-	// not up yet during pre-start.
+	// not up yet during boot.
 	client, err := id.Client()
 	if err != nil {
 		return fmt.Errorf("agent: boot: build mTLS client: %w", err)

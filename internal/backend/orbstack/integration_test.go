@@ -72,7 +72,7 @@ func TestRealOrbStack(t *testing.T) {
 	}
 	t.Logf("LAN from jail: %q (expected BLOCKED)", strings.TrimSpace(res.Stdout))
 
-	// 5. Rootless podman (scion's runtime) must run a container.
+	// 5. Rootless podman (the agent runtime) must run a container.
 	res, err = r.Run(ctx, nil, "orb", "-m", machine, "bash", "-lc",
 		`export XDG_RUNTIME_DIR=/run/user/$(id -u); podman run --rm docker.io/library/alpine echo OK`)
 	if err != nil || !strings.Contains(res.Stdout, "OK") {

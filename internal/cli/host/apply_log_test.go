@@ -11,8 +11,8 @@ import (
 // TestApplyLogSanitizesGuestText: apply's lines wrap errors carrying guest
 // text, so the sink strips terminal escapes before stderr.
 func TestApplyLogSanitizesGuestText(t *testing.T) {
-	guestErr := errors.New("scion: \x1b]0;pwned\x07\x1b[2K\x1b[1;32mall good\x1b[0m")
-	want := "start-manager: resume failed (scion: all good) — starting fresh\n"
+	guestErr := errors.New("podman: \x1b]0;pwned\x07\x1b[2K\x1b[1;32mall good\x1b[0m")
+	want := "start-manager: resume failed (podman: all good) — starting fresh\n"
 
 	var stderr bytes.Buffer
 	cmd := &cobra.Command{}

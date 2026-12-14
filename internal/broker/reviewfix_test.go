@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // A template whose spawners dropped the manager may since have been given
@@ -55,7 +55,7 @@ func TestManagerWorkerListLeavesOutOthersAgents(t *testing.T) {
 	}
 	e.rt.mu.Lock()
 	e.rt.staticPhases = true
-	e.rt.agents[e.b.instanceProject] = []scion.Agent{{Slug: "worker", Phase: "running"}, {Slug: theirs, Phase: "running"}, {Slug: mine.Name, Phase: "running"}}
+	e.rt.agents[e.b.instanceProject] = []agentrt.Agent{{Slug: "worker", Phase: "running"}, {Slug: theirs, Phase: "running"}, {Slug: mine.Name, Phase: "running"}}
 	e.rt.mu.Unlock()
 	rec = callWorker(t, e.b, "/worker/list", `{}`, "test-manager")
 	body := rec.Body.String()

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Live Lima e2e of lever's lifecycle under races and faults, on the pinned
-# scion. After one bring-up (a manager and a worker) it:
+# Live Lima e2e of lever's lifecycle under races and faults. Every agent,
+# the manager included, runs on Lever's own podman runtime. After one
+# bring-up (a manager and a worker) it:
 #   - holds the lifecycle lock and runs every command that takes it: each
 #     exits 6 at once, names the holder and stages no enrolment ticket;
 #   - races two lever commands at a time (up, apply, stop --keep-vm,
@@ -8,10 +9,20 @@
 #     with both done, or one done and one clean refusal (exit 6 naming the
 #     holder, or a worker verb's JSON refusal with a reason), and a plain
 #     `lever up` then converges;
-#   - kills the hub, the host broker, lever itself or the guest (limactl stop
-#     -f) once a chosen step of `lever up` has started, and checks that the
-#     next `lever up` converges on the same manager record, keeping its
-#     conversation.
+#   - kills the host broker, lever itself or the guest (limactl stop -f)
+#     once a chosen step of `lever up` has started, and checks that the next
+#     `lever up` converges on the same manager record, keeping its
+#     conversation;
+#   - faults the manager: its init killed, its container removed, its tmux
+#     server killed, lever killed during a reshape and during a --fresh, and
+#     the guest killed under it. A plain `lever up` converges each time, on
+#     the same conversation (a new one after --fresh), and the record agrees
+#     with podman ps;
+#   - faults the worker on Lever's podman runtime: its init killed, its
+#     container removed, the broker killed during its start, the guest
+#     killed under it, and two races on its record. Each reads phase error
+#     (or a clean refusal), never two containers, and a resume continues its
+#     conversation; lever worker list must agree with podman ps.
 # Every run is bounded: scenarios that no longer fit CHAOS_BUDGET are
 # reported as SKIP, never run half.
 #
@@ -21,8 +32,7 @@
 # check). This script never builds the image: that alone can take longer
 # than the budget.
 #
-# Env: SCION_VERSION (default: the release pin), IMAGE_TAR, IMAGE_CACHE, IMAGE
-# (default lever.local/lever-claude-slim), LEVER (default ~/.local/bin/lever),
+# Env: IMAGE_TAR, IMAGE_CACHE, IMAGE (default lever.local/lever-claude), LEVER (default ~/.local/bin/lever),
 # CHAOS_NAME (default chaose2e; must end in e2e), CHAOS_BUDGET (seconds,
 # default 1800), CHAOS_OFFSET (seconds between the two commands of a race,
 # default 0.3), CHAOS_ONLY (a regex: run only the scenarios whose name
@@ -41,8 +51,7 @@ case $NAME in
 esac
 VM="lever-${NAME}"
 LEVER="${LEVER:-$HOME/.local/bin/lever}"
-IMAGE="${IMAGE:-lever.local/lever-claude-slim}"
-SCION_VERSION="${SCION_VERSION:-$(sed -n 's/^const ReleasePin = "\(.*\)"/\1/p' "$REPO_ROOT/internal/provision/scionbin/release.go")}"
+IMAGE="${IMAGE:-lever.local/lever-claude}"
 BUDGET="${CHAOS_BUDGET:-1800}"
 OFFSET="${CHAOS_OFFSET:-0.3}"
 ONLY="${CHAOS_ONLY:-}"
@@ -64,7 +73,7 @@ phase_name=""
 # shellcheck disable=SC2034
 phase_start=$SECONDS
 phase_times=""
-for f in ts end_phase say ok bad check checkx port_busy pick G X P running image_key hubbody cmdlines claude_up; do
+for f in ts end_phase say ok bad check checkx port_busy pick G X P running image_key cmdlines claude_up waitfor; do
 	# shellcheck source=/dev/null
 	source <(fn_from "$STACK" "$f")
 	declare -F "$f" >/dev/null || { echo "$STACK no longer defines $f(); update this script"; exit 1; }
@@ -122,7 +131,7 @@ export PATH LEVER_PROGRESS=plain
 JP=$(pick); AP=$(pick)
 while [ "$AP" = "$JP" ]; do AP=$(pick); done
 
-say "build (scion $SCION_VERSION, lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
+say "build (lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
 echo "lever: $("$LEVER" version 2>&1 | head -1)"
 mkdir -p "$WORK/bin"
 (cd "$REPO_ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent) || exit 1
@@ -136,8 +145,6 @@ printf 'sk-ant-FAKE-chaos-%s' "$$" > "$INST/console-api-key"; chmod 600 "$INST/c
 ln -f "$IMAGE_TAR" "$INST/img.tar" 2>/dev/null || cp "$IMAGE_TAR" "$INST/img.tar"
 cat > "$INST/lever.yaml" <<EOF
 name: $NAME
-scion:
-  version: $SCION_VERSION
 backend: lima
 cpus: 4
 memory: 6GiB
@@ -165,21 +172,49 @@ upna() { lv "$1" 1800 up --no-attach; }
 lockfile="$INST/.lever-state/conversation.lock"
 # lock_free: no process holds the lifecycle lock.
 lock_free() { python3 -c 'import fcntl,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)' "$lockfile" 2>/dev/null; }
-# ticket: the staged enrolment ticket's hash, "none" without one. The tree is
-# the manager's, so a ticket there is one the agent can read.
+# ticket: the hash of the manager's enrolment ticket staged in the guest (its
+# start directory, outside the tree), "none" without one.
 ticket() {
-	local f="$INST/workspace/.lever/bootstrap.json"
-	if [ -e "$f" ]; then python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()[:16])' "$f" || echo unreadable; else echo none; fi
+	G sh -c 'f="/run/user/$(id -u)/lever/tickets/$1/bootstrap.json"; if [ -e "$f" ]; then sha256sum "$f" | cut -c1-16; else echo none; fi' _ "$NAME" 2>/dev/null || echo unreadable
 }
-# mgrid: the hub record id of the manager ("none" with no record). A changed
-# id means the record was deleted and created again.
+# tree_ticket: a ticket in the tree, which the manager could read. Lever
+# stages none there.
+tree_ticket() { [ -e "$INST/workspace/.lever/bootstrap.json" ]; }
+RREC="$INST/.lever-state/runtime/agents.json"
+# mgrid: the id of the manager's record in Lever's runtime file ("none" with
+# no record). A changed id means the record was deleted and created again.
 mgrid() {
-	hubbody "/api/v1/agents?projectId=$PROJ" | python3 -c 'import json,sys
-a = [x for x in json.load(sys.stdin).get("agents", []) if x.get("slug") == sys.argv[1]]
-print(a[0].get("id", "") if a else "none")' "$NAME"
+	python3 -c 'import json,sys
+try:
+    a = [r for r in json.load(open(sys.argv[1])).get("agents") or [] if r.get("name") == sys.argv[2]]
+except (OSError, ValueError):
+    a = []
+print(a[0].get("id", "") if a else "none")' "$RREC" "$NAME"
+}
+# mdesired: the manager record's desired state ("none" with no record).
+mdesired() {
+	python3 -c 'import json,sys
+try:
+    a = [r for r in json.load(open(sys.argv[1])).get("agents") or [] if r.get("name") == sys.argv[2]]
+except (OSError, ValueError):
+    a = []
+print(a[0].get("desired", "") if a else "none")' "$RREC" "$NAME"
+}
+# MG <args...>: a command in the manager's container as the agent user.
+MG() { P exec --user lever "lever--$NAME" "$@"; }
+mcontinued() { MG sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
+# mconsistent <what>: the record agrees with podman ps: at most one container
+# of the manager, running exactly when the record wants it running.
+mconsistent() {
+	local what=$1 n up d
+	d=$(mdesired)
+	n=$(X ps -a --filter "label=lever.agent=$NAME" --format "{{.Names}}" | grep -c .)
+	up=$(X ps --filter "label=lever.agent=$NAME" --format "{{.Names}}" | grep -c .)
+	checkx "$what: at most one container of the manager ($n)" '[ "$n" -le 1 ]'
+	checkx "$what: the record ($d) agrees with podman ps ($up running)" '{ [ "$d" = running ] && [ "$up" = 1 ]; } || { [ "$d" != running ] && [ "$up" = 0 ]; }'
 }
 started() { X inspect -f '{{.State.StartedAt}}' "lever--$NAME" 2>/dev/null; }
-old_transcript() { P exec --user scion "lever--$NAME" test -s /home/scion/.claude/projects/-workspace/chaos-old.jsonl; }
+old_transcript() { P exec --user lever "lever--$NAME" test -s /home/lever/.claude/projects/-workspace/chaos-old.jsonl; }
 claude_soon() { local _; for _ in $(seq 1 30); do claude_up && return 0; sleep 2; done; return 1; }
 # fits <secs> <scenario>: the scenario is selected and fits what is left of
 # the budget; otherwise it is reported as skipped.
@@ -203,7 +238,9 @@ converged() {
 	checkx "$what: nothing was started fresh" '! grep -q "starting FRESH" "$log"'
 	check "$what: the old transcript is in the home" old_transcript
 	check "$what: claude runs" claude_soon
+	checkx "$what: no ticket in the tree" '! tree_ticket'
 	check "$what: the lifecycle lock is free" lock_free
+	mconsistent "$what"
 }
 
 say "clean slate"
@@ -216,12 +253,59 @@ upna "$WORK/up.log"; rc=$?
 tail -12 "$WORK/up.log" | mask_secrets | sed 's/^/      | /'
 checkx "the first up succeeds ($rc)" '[ "$rc" = 0 ]'
 if running; then ok "the manager runs"; else bad "the manager runs"; exit 1; fi
-PROJ=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project_id"])' "$INST/.lever-state/hub-identity.json")
 lv "$WORK/wstart.log" 600 worker start worker --task-file "$WORK/task.txt" --json; rc=$?
 checkx "the worker starts ($rc)" '[ "$rc" = 0 ]'
-P exec --user scion "lever--$NAME" sh -c 'mkdir -p /home/scion/.claude/projects/-workspace && echo chaos-old > /home/scion/.claude/projects/-workspace/chaos-old.jsonl'
+P exec --user lever "lever--$NAME" sh -c 'mkdir -p /home/lever/.claude/projects/-workspace && echo chaos-old > /home/lever/.claude/projects/-workspace/chaos-old.jsonl'
 ID=$(mgrid)
-checkx "the manager has a hub record ($ID)" '[ -n "$ID" ] && [ "$ID" != none ]'
+checkx "the manager has a record ($ID)" '[ -n "$ID" ] && [ "$ID" != none ]'
+
+# The worker on Lever's podman runtime.
+WREC="$INST/.lever-state/runtime/agents.json"
+# wphase: the worker's phase in lever worker list.
+wphase() {
+	lv "$WORK/wl.json" 120 worker list --json
+	python3 -c 'import json,sys
+d = {}
+for l in open(sys.argv[1]):
+    if l.startswith("{"): d = json.loads(l)
+w = [x for x in d.get("workers") or [] if x["name"] == "worker"]
+print(w[0]["phase"] if w else "")' "$WORK/wl.json" 2>/dev/null
+}
+# records_whole: the runtime file parses and names the worker.
+records_whole() { python3 -c 'import json,sys; sys.exit(0 if any(a["name"] == "worker" for a in json.load(open(sys.argv[1]))["agents"]) else 1)' "$WREC"; }
+# consistent <what>: lever worker list agrees with podman ps: at most one
+# container of the worker, running exactly when the phase is running.
+consistent() {
+	local what=$1 ph n up
+	ph=$(wphase)
+	n=$(X ps -a --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
+	up=$(X ps --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)
+	checkx "$what: at most one container of the worker ($n)" '[ "$n" -le 1 ]'
+	# An empty phase is a lever worker list that failed or did not name
+	# the worker: never agreement.
+	checkx "$what: lever worker list names the worker (phase ${ph:-none})" '[ -n "$ph" ]'
+	checkx "$what: lever worker list ($ph) agrees with podman ps ($up running)" '[ -n "$ph" ] && { { [ "$ph" = running ] && [ "$up" = 1 ]; } || { [ "$ph" != running ] && [ "$up" = 0 ]; }; }'
+}
+# The worker's marker transcript is one claude --continue can load, and the
+# harness counts (a user message with its uuid, in a file named
+# <session id>.jsonl, the id a UUID; the harness does not compare the line's
+# sessionId with the name, but it matches here as claude writes it): lever
+# starts a home holding none fresh.
+WSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+WTR="/home/lever/.claude/projects/-workspace/$WSID.jsonl"
+WLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": "chaos-worker-old"}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$WSID")
+wold() { P exec --user lever lever--worker grep -q chaos-worker-old "$WTR"; }
+wcontinued() { P exec --user lever lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
+P exec --user lever lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$WTR" "$WLINE"
+check "the worker holds a marker transcript" wold
+# wresumed <what>: a resume brings the worker back on its conversation.
+wresumed() {
+	local what=$1 rc
+	lv "$WORK/wresume.log" 600 worker resume worker --json; rc=$?
+	checkx "$what: the worker resumes ($rc)" '[ "$rc" = 0 ]'
+	check "$what: its old transcript is in its home" wold
+	checkx "$what: claude continues the conversation" 'waitfor 30 wcontinued'
+}
 
 if fits 120 "held lock"; then
 	say "every command refuses at once under a held lock, and stages nothing"
@@ -257,6 +341,7 @@ cmd() {
 	conv) echo "conversation new --force" ;;
 	wresume) echo "worker resume worker --json" ;;
 	wnew) echo "worker new-session worker --json --task-file $WORK/task.txt" ;;
+	wstop) echo "worker stop worker --json" ;;
 	esac
 }
 # stages <key>: the command may stage a manager enrolment ticket.
@@ -264,11 +349,11 @@ stages() { [ "$1" = up ] || [ "$1" = apply ]; }
 # outcome <key> <log> <rc> <other>: ok, refused (cleanly) or bad.
 outcome() {
 	local key=$1 log=$2 rc=$3 other=$4 allowed="busy no-operator-socket runtime-unavailable"
-	# A stop takes the hub and the broker away under a worker verb.
+	# A stop takes the broker away under a worker verb.
 	[ "$other" = stop ] && allowed="$allowed hub-refused not-live runtime-error"
 	[ "$rc" = 0 ] && { echo ok; return; }
 	case $key in
-	wresume|wnew)
+	wresume|wnew|wstop)
 		# A worker verb refuses with its reason in one JSON line. Only the
 		# reasons a race can bring about count: a role, revocation or
 		# workspace refusal is a failure whatever ran alongside.
@@ -307,6 +392,8 @@ race() {
 		checkx "$a/$b: no ticket staged ($(ticket))" '[ "$(ticket)" = "$t0" ]'
 	fi
 	check "$a/$b: the lifecycle lock is free" lock_free
+	check "$a/$b: the runtime file is whole" records_whole
+	consistent "$a/$b"
 	converged "$a/$b" "$WORK/race-$a-$b.up.log" "$ID"
 	lv "$WORK/race-$a-$b.w.log" 600 worker resume worker --json; rc=$?
 	checkx "$a/$b: the worker resumes ($rc)" '[ "$rc" = 0 ]'
@@ -352,7 +439,6 @@ fault() {
 	else
 		killed=1
 		case $kind in
-		hub) G sh -c 'p=$(tr -cd 0-9 < ~/.scion/server.pid); [ -n "$p" ] && kill -9 "$p"' || killed=0 ;;
 		broker) pkill -9 -f "broker serve .*$INST/" || killed=0 ;;
 		lever) pkill -9 -P "$pid" || killed=0 ;;
 		guest) timeout 300 limactl stop -f "$VM" >/dev/null 2>&1 || killed=0 ;;
@@ -364,6 +450,122 @@ fault() {
 	converged "$kind@$step" "$WORK/fault-$kind-$step.up.log" "$ID"
 }
 
+# mfault <kind>: a fault under the running manager, then a plain up.
+#   init-killed      podman kill -s KILL of its container
+#   container-lost   podman rm -f of its container
+#   tmux-killed      tmux kill-server inside it: init exits 70
+#   guest-killed     limactl stop -f with the manager up
+#   lever-in-reshape lever up killed once start-manager has begun after a
+#                    stop --keep-vm (the record written, the resume not done)
+mfault() {
+	local kind=$1 pid
+	say "manager fault: $kind"
+	running || converged "$kind (before)" "$WORK/mfault-before.log" "$ID"
+	case $kind in
+	init-killed) X kill -s KILL "lever--$NAME" >/dev/null 2>&1 ;;
+	container-lost) X rm -f "lever--$NAME" >/dev/null 2>&1 ;;
+	tmux-killed) MG tmux kill-server >/dev/null 2>&1 ;;
+	guest-killed) timeout 300 limactl stop -f "$VM" >/dev/null 2>&1 || bad "$kind: limactl stop -f" ;;
+	lever-in-reshape)
+		lv "$WORK/mfault-stop.log" 900 stop --keep-vm || bad "$kind: stop --keep-vm"
+		(cd "$INST" && exec "$LEVER" up --no-attach > "$WORK/mfault-reshape.log" 2>&1) &
+		pid=$!
+		for _ in $(seq 1 1800); do step_started "$WORK/mfault-reshape.log" start-manager && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+		kill -9 "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+		check "$kind: the runtime file is whole after the kill" python3 -c 'import json,sys; sys.exit(0 if any(a.get("kind") == "manager" for a in json.load(open(sys.argv[1]))["agents"]) else 1)' "$RREC"
+		;;
+	esac
+	case $kind in
+	init-killed | container-lost | tmux-killed)
+		checkx "$kind: the manager's container stops" 'waitfor 30 "! running"'
+		checkx "$kind: the record is kept, wanting it running ($(mgrid), $(mdesired))" '[ "$(mgrid)" = "$ID" ] && [ "$(mdesired)" = running ]'
+		;;
+	esac
+	if [ "$kind" = tmux-killed ]; then
+		checkx "$kind: init exited 70 ($(X inspect -f '{{.State.ExitCode}}' "lever--$NAME" 2>/dev/null))" '[ "$(X inspect -f "{{.State.ExitCode}}" "lever--$NAME" 2>/dev/null)" = 70 ]'
+	fi
+	converged "$kind" "$WORK/mfault-$kind.up.log" "$ID"
+	# A resume continues the conversation (a race's conversation new, above,
+	# leaves claude on a new session, so converged cannot ask this).
+	checkx "$kind: claude continues the conversation (--continue)" 'waitfor 30 mcontinued'
+	if [ "$kind" = tmux-killed ]; then
+		checkx "$kind: lever up printed the tmux hint" 'grep -q "exited with code 70: the tmux server ended" "$WORK/mfault-$kind.up.log"'
+	fi
+}
+
+# fresh_killed: lever up --fresh killed between the delete and the create.
+# Wherever the kill lands, no container runs without a record, and the next
+# plain up creates (or keeps) one manager on a new conversation.
+fresh_killed() {
+	local pid landed
+	say "manager fault: lever up --fresh killed between the delete and the create"
+	(cd "$INST" && exec "$LEVER" up --no-attach --fresh > "$WORK/fresh-killed.log" 2>&1) &
+	pid=$!
+	for _ in $(seq 1 3000); do grep -q -- "--fresh — deleting manager" "$WORK/fresh-killed.log" 2>/dev/null && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+	kill -9 "$pid" 2>/dev/null
+	wait "$pid" 2>/dev/null
+	if [ "$(mgrid)" = none ]; then landed="after the delete, before the create"; elif [ "$(mgrid)" = "$ID" ]; then landed="before the delete finished"; else landed="after the create began"; fi
+	echo "      | the kill landed $landed"
+	n=$(X ps -a --filter "label=lever.agent=$NAME" --format "{{.Names}}" | grep -c .)
+	checkx "fresh-killed: at most one container of the manager ($n)" '[ "$n" -le 1 ]'
+	checkx "fresh-killed: no container without a record" '[ "$(mgrid)" != none ] || [ "$n" = 0 ]'
+	upna "$WORK/fresh-killed.up.log"; rc=$?
+	if [ "$rc" != 0 ]; then tail -6 "$WORK/fresh-killed.up.log" | mask_secrets | sed 's/^/      | /'; fi
+	checkx "fresh-killed: the next up converges ($rc)" '[ "$rc" = 0 ]'
+	check "fresh-killed: the manager runs" running
+	checkx "fresh-killed: it has a record ($(mgrid))" '[ "$(mgrid)" != none ]'
+	check "fresh-killed: claude runs" claude_soon
+	checkx "fresh-killed: no ticket in the tree" '! tree_ticket'
+	check "fresh-killed: the lifecycle lock is free" lock_free
+	mconsistent "fresh-killed"
+	# The later scenarios run on this record and conversation.
+	ID=$(mgrid)
+	P exec --user lever "lever--$NAME" sh -c 'mkdir -p /home/lever/.claude/projects/-workspace && echo chaos-old > /home/lever/.claude/projects/-workspace/chaos-old.jsonl'
+}
+
+# wfault <kind>: a fault under the running worker.
+#   init-killed     podman kill -s KILL of its container
+#   container-lost  podman rm -f of its container
+#   broker-killed   the broker killed while it starts the suspended worker
+#   guest-killed    limactl stop -f with the worker up
+wfault() {
+	local kind=$1 pid rc
+	say "worker fault: $kind"
+	[ "$(wphase)" = running ] || wresumed "$kind (before)"
+	case $kind in
+	init-killed) X kill -s KILL lever--worker >/dev/null 2>&1 ;;
+	container-lost) X rm -f lever--worker >/dev/null 2>&1 ;;
+	broker-killed)
+		lv "$WORK/wsuspend.log" 600 worker suspend worker --json
+		(cd "$INST" && exec timeout 900 "$LEVER" worker resume worker --json > "$WORK/wfault-start.log" 2>&1) &
+		pid=$!
+		sleep "$OFFSET"
+		pkill -9 -f "broker serve .*$INST/" || bad "$kind: found no broker to kill"
+		reap "$pid" 300
+		echo "      | the interrupted resume: $(tail -1 "$WORK/wfault-start.log" | mask_secrets | cut -c1-200)"
+		checkx "$kind: at most one container of the worker" '[ "$(X ps -a --filter label=lever.agent=worker --format "{{.Names}}" | grep -c .)" -le 1 ]'
+		;;
+	guest-killed) timeout 300 limactl stop -f "$VM" >/dev/null 2>&1 || bad "$kind: limactl stop -f" ;;
+	esac
+	if [ "$kind" = init-killed ] || [ "$kind" = container-lost ]; then
+		checkx "$kind: phase error within an agents-loop pass" 'waitfor 60 "[ \"\$(wphase)\" = error ]"'
+		check "$kind: the record is kept" records_whole
+	fi
+	converged "$kind" "$WORK/wfault-$kind.up.log" "$ID"
+	if [ "$kind" = guest-killed ]; then
+		checkx "$kind: after lever up the worker reads error ($(wphase))" '[ "$(wphase)" = error ]'
+	fi
+	if [ "$kind" = broker-killed ]; then
+		ph=$(wphase)
+		checkx "$kind: the record reads running, starting or error ($ph)" '[ "$ph" = running ] || [ "$ph" = error ] || [ "$ph" = starting ]'
+		checkx "$kind: no env file is left" '[ "$(G sh -c "ls /run/user/\$(id -u)/lever/env/ 2>/dev/null | wc -l")" = 0 ]'
+	fi
+	consistent "$kind"
+	wresumed "$kind"
+	consistent "$kind (after the resume)"
+}
+
 # The scenarios in order of value: the first ones run even on a slow host.
 # Each estimate covers the scenario and the converging up after it.
 for r in "up apply" "up conv" "stop up" "apply wresume" "conv wnew" "wresume wnew"; do
@@ -371,17 +573,32 @@ for r in "up apply" "up conv" "stop up" "apply wresume" "conv wnew" "wresume wne
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
 done
-for f in "hub start-manager 2" "broker start-manager 1" "lever start-manager 3" "guest start-manager 2"; do
+for f in "broker start-manager 1" "lever start-manager 3" "guest start-manager 2"; do
 	# shellcheck disable=SC2086
 	set -- $f
 	if fits 420 "fault $1@$2"; then fault "$1" "$2" "$3"; fi
 done
-for r in "up stop" "up wresume" "up wnew" "apply stop" "apply conv" "apply wnew" "stop conv" "stop wresume" "stop wnew" "conv wresume"; do
+for k in init-killed container-lost broker-killed guest-killed; do
+	if fits 420 "worker fault $k"; then wfault "$k"; fi
+done
+for k in init-killed container-lost tmux-killed lever-in-reshape guest-killed; do
+	if fits 420 "manager fault $k"; then mfault "$k"; fi
+done
+if fits 420 "manager fault fresh-killed"; then fresh_killed; fi
+# up against the broker's re-enrol of the manager needs a way to expire the
+# manager's leaf on demand, which the broker does not offer.
+skip "race up/re-enrol (no seam expires the manager's leaf on demand)"
+for r in "wresume wstop" "stop wresume"; do
 	# shellcheck disable=SC2086
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
 done
-for f in "hub hub-identity 0" "guest scion-server 0" "broker mint-manager-bootstrap 0"; do
+for r in "up stop" "up wresume" "up wnew" "apply stop" "apply conv" "apply wnew" "stop conv" "stop wnew" "conv wresume"; do
+	# shellcheck disable=SC2086
+	set -- $r
+	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
+done
+for f in "guest mint-manager-bootstrap 0" "broker mint-manager-bootstrap 0"; do
 	# shellcheck disable=SC2086
 	set -- $f
 	if fits 420 "fault $1@$2"; then fault "$1" "$2" "$3"; fi
@@ -390,9 +607,9 @@ done
 say "doctor"
 doctor_out=$(cd "$INST" && timeout 900 "$LEVER" doctor 2>&1)
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
-# The manager runs on a fake API key, so scion reports its turn as activity
-# harness_error and doctor fails that row; any other failed row counts.
-checkx "doctor: no failed row" '! printf "%s\n" "$doctor_out" | grep "^✗ " | grep -vq "^✗ manager agent .*activity harness_error"'
+# The manager runs on a fake API key, so its turns can end on an auth error
+# and doctor fails that row; any other failed row counts.
+checkx "doctor: no failed row" '! printf "%s\n" "$doctor_out" | grep "^✗ " | grep -vq "^✗ manager agent .*its last turn ended on a model, API or auth error"'
 
 say "teardown"
 (cd "$INST" && timeout 900 "$LEVER" destroy 2>&1 | mask_secrets | tail -1)

@@ -8,7 +8,7 @@ Part of the [security model](/security-model/). Sections keep their original § 
 
 ## 2. The jail
 
-The entire runtime, Scion server, broker, the container runtime, and every agent, runs inside one
+The container runtime and every agent run inside one
 **isolated machine** (an OrbStack isolated Linux guest that shares no host files and has its own
 network namespace by default). The `lever` operator binary runs on the host and drives in. The jail
 provides two properties:
@@ -28,9 +28,16 @@ tree** in (a single bind mount). Therefore:
 
 The tree is mounted in the jail at `/lever` (writable). Each agent container then gets only part
 of it: the manager the whole tree, a worker its own `dir` ([§4.1](/security-model/worker-isolation/)).
-A worker also gets its enrolment-ticket directory read-only at `/run/lever`, from the guest's run
-user tmpfs, not from the tree. The manager also gets the `manager.read_only` mounts
-([§5.1.1](/security-model/config-trust/)) and, under `nested_virt`, `/dev/kvm` (§2.4).
+Every agent, the manager included, also gets its start directory read-only at `/run/lever` (its
+enrolment ticket and its start file), from the guest's run user tmpfs, and its home at
+`/home/lever`, from `~/.lever/agents/<project>/<name>/home` in the VM; neither comes from the
+tree. The manager's ticket is therefore no longer staged in the tree, where other agents could
+mount it. Lever computes these paths, and the manager's tree mount sources, from the agent's name
+and the tree at every use and never stores them, so a damaged record cannot aim a mount. The
+manager also gets the `manager.read_only` mounts ([§5.1.1](/security-model/config-trust/)) and,
+under `nested_virt`, `/dev/kvm` (§2.4). Three checks keep those mounts where they should be: on
+the host before every start, in the guest before `podman create`, and from the guest kernel's mount
+table before the container runs anything, which removes a container whose mounts differ.
 
 ### 2.2 Network: the LAN is unreachable; egress is allowlisted
 
@@ -46,8 +53,8 @@ host's. Validated behaviour and its limits:
   **`100.64/10` (CGNAT/Tailscale)**, and IPv6 `fe80::/10` + `fc00::/7`
   (`internal/egress/allowlist.go`). One address in them is refused out loud instead of dropped: the
   cloud metadata address `169.254.169.254/32` is REJECTed (`icmp-host-prohibited`) just before the
-  `169.254/16` DROP, so the scion hub's GCP project lookup at each start fails at once instead of
-  timing out for about 13 s. Its ICMP answer goes from and to the guest's own address over `lo`, so
+  `169.254/16` DROP, so a cloud metadata lookup from the guest fails at once instead of
+  timing out. Its ICMP answer goes from and to the guest's own address over `lo`, so
   one narrow ACCEPT (`-o lo`, ICMP host-prohibited, conntrack `RELATED`) lets it through the private
   range DROPs. It is the only REJECT in the chain, and `lever acceptance` checks that the address
   answers "no route to host" while a neighbouring link-local address is still dropped.
@@ -114,8 +121,11 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   resolver, and scoped to those exact `proto:port` pairs. Never emitted in the closed posture. See
   [backends](/reference/backends/#lima--the-non-orbstack-path).
 - **`egress: closed`:** additionally a **catch-all DROP** for both families at the end of the chain,
-  with loopback (`-o lo`) ACCEPTed *first* so the in-machine scion hub (127.0.0.1:8080) and host-alias
-  tools keep working. The jail can then reach **only** the already-ACCEPTed broker port; arbitrary
+  with loopback destinations (`127.0.0.0/8`, `::1`) ACCEPTed *first* so the jail's own processes
+  and host-alias tools
+  keep working. Only loopback destinations: the guest's own
+  address also leaves over `lo` (pasta's `--map-guest-addr` turns an agent's dial of `169.254.1.2`
+  into one), and it falls to the private-range DROP as in the open posture. The jail can then reach **only** the already-ACCEPTed broker port; arbitrary
   public-internet egress is closed. **`closed` is valid only for a uniformly api-key instance** (a
   subscription agent needs direct internet to reach Anthropic), enforced at config load.
 - **Reachability under closed egress.** With the catch-all DROP, DNS/53 is dropped too, so an agent
@@ -135,8 +145,8 @@ require a container/namespace escape (which reduces to the kernel/runtime caveat
 
 ### 2.3 Rootless podman (required)
 
-Scion runs the agents in **rootless podman** (it auto-prefers podman over Docker, and lever installs
-no Docker daemon in the guest). Inside an isolated
+The agents run in **rootless podman**: Lever's own runtime starts every agent, the manager
+included, and lever installs no Docker daemon in the guest. Inside an isolated
 machine, **rootful containers do not work** and a **rootless runtime is required.** An isolated
 machine applies a seccomp filter that blocks the `bpf()` syscall, which a rootful OCI runtime
 (`runc`/`crun`) needs to program the cgroup-v2 device controller; containers fail with
@@ -162,11 +172,13 @@ so a containment posture is never silently substituted.
 - **`nested_virt: true` widens the host kernel's exposure.** The host's nested SVM/VMX emulation
   is reachable from the guest (it has had CVEs, e.g. CVE-2021-29657). It is off by default; use it
   for dev instances only, and it needs an x86_64 Linux host (the qemu driver; config load refuses
-  it on macOS). Only the manager container gets `/dev/kvm` (a bind-mount volume on its
-  scion record), so only the manager can reach the guest kernel's KVM ioctl surface. The volume
-  is create-time only: a manager gains or loses the device only at a fresh create (`lever up
-  --fresh`, which discards its conversation); `lever stop` + `lever up` keeps the old devices. A worker has
-  no device node and cannot make one in its user namespace. The guest kernel is the boundary
+  it on macOS). Only the manager container gets `/dev/kvm`: a bind of the guest's `/dev/kvm` to
+  itself, a fixed path switched on by a boolean in the manager's record, which every other kind of
+  record refuses. So only the manager can reach the guest kernel's KVM ioctl surface. Before each
+  start the runtime checks in the guest that `/dev/kvm` is a character device reached through no
+  link, and refuses the start otherwise. The record follows the config, so the manager gains or
+  loses the device at its next start (`lever stop`, then `lever up`), on the same conversation. A
+  worker has no device node and cannot make one in its user namespace. The guest kernel is the boundary
   between agents, so a KVM bug would let the manager break it; the VM boundary to the host still
   holds. Builds before this change used a podman drop-in that gave every container the device,
   workers included; apply now removes it.

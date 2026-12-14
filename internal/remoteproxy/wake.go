@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/chatledger"
+	"github.com/stevegeek/lever/internal/config"
 )
 
 // The wake route: POST /lever/api/agents/<name>/wake asks the broker (over its
@@ -35,7 +35,10 @@ type WakeError struct {
 	Status int
 	// Reason is the broker's X-Lever-Reason on a refusal (broker.Reason*).
 	Reason string
-	Err    error
+	// Changed is the broker's X-Lever-Changed: the refusal came after the
+	// call changed the agent, so its rate-limit slots are spent.
+	Changed bool
+	Err     error
 }
 
 func (e *WakeError) Error() string {
@@ -140,16 +143,13 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 	}
 	recs, err := g.records(r.Context())
 	rec, found := recs[name]
-	if found && !validHubID(rec.ID) {
-		rec, found, err = AgentRecord{}, false, errBadUserID
-	}
 	state, _ := agentState(rec, found, err != nil)
-	if v.tier == chatledger.TierContact && !contactFresh(state, name, g.cfg.ContactSession) {
+	if v.tier != config.TierOperator && !contactFresh(state, name, g.cfg.ContactSession) {
 		state = "not-fresh"
 	}
 	// A contact wakes only a suspended worker: stopped is the operator's
 	// own decision. The operator may wake either.
-	asleep := state == "suspended" || state == "stopped" && v.tier == chatledger.TierOperator
+	asleep := state == "suspended" || state == "stopped" && v.tier == config.TierOperator
 	if !asleep {
 		refuse(http.StatusConflict, "not-asleep", map[string]string{"state": state})
 		return
@@ -169,7 +169,7 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), wakeBudget)
 		defer cancel()
-		done <- g.cfg.Wake(ctx, v.login, v.tier, name)
+		done <- g.cfg.Wake(ctx, v.login, name)
 	}()
 	timer := time.NewTimer(g.wakeWait())
 	defer timer.Stop()
@@ -179,9 +179,9 @@ func (g *gate) serveWake(w http.ResponseWriter, r *http.Request, line *AuditLine
 			status, word := wakeFailure(err)
 			// A broker 4xx refused before any resume started (not a worker,
 			// revoked, role mismatch, not asleep, the worker cap): it gives
-			// the slot back, like a refusal here. The hub refusing a resume
+			// the slot back, like a refusal here. A runtime refusing a resume
 			// the broker did start keeps it spent: that refusal came after
-			// a ticket was staged and scion ran, and can persist, so it must
+			// a ticket was staged and the runtime ran, and can persist, so it must
 			// not be retried faster than once a minute. So do busy (another
 			// resume under way), a runtime error or an unreachable broker.
 			if status == http.StatusConflict && wakeReason(err) != ReasonHubRefused {

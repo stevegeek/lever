@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/opsig"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -177,7 +177,7 @@ func (b *Broker) handleDirectiveSend(w http.ResponseWriter, r *http.Request) {
 		text := fmt.Sprintf("Operator directive %s is pending. If and only if you independently decide to act on it, retrieve it by calling the directive_consume tool with id=%q.", st.DirectiveID, st.DirectiveID)
 		ref, merr := b.sendRecorded(r.Context(), cn, slug, sentledger.KindDirectiveNotice,
 			func(ref string) string { return refLine(directiveNoticeMarker, ref) + "\n" + text },
-			scion.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
+			agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
 		if merr != nil {
 			// Revoke rather than leave an active directive the agent was never
 			// told about; if the notice landed after all, its id now consumes

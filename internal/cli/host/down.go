@@ -29,9 +29,13 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 		Short:   "Destroy the jail (delete the machine — full teardown)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// When tearing down the current instance, also stop the host broker and clear
-			// staged state: a surviving broker's spent bootstrap latch would be reused by
-			// the next apply, leaving the new manager unable to enrol.
+			// the state that describes the machine: a surviving broker's spent bootstrap
+			// latch would be reused by the next apply, leaving the new manager unable to
+			// enrol.
 			ia := loadInstanceApp()
+			// ownMachine: the machine going is this instance's, so the agent
+			// records describing its containers and homes go with it.
+			ownMachine := ia.app != nil && (*machine == "" || *machine == machineName(ia.app.Name))
 			if *machine != "" && ia.app != nil && *machine == machineName(ia.app.Name) {
 				// This instance's own machine: nothing may act on it while it goes.
 				// Another instance's state directory is not known here, so its machine
@@ -56,13 +60,6 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 					if serr := removeIfPresent(st.RemoteStamp()); serr != nil {
 						cmd.PrintErrf("lever: warning: removing the remote proxy stamp: %v\n", serr)
 					}
-					clearStagedRuntimeState(ia.app)
-					// The PATs were minted against the hub database inside the jail, which dies
-					// with the machine; the next `up` must mint fresh ones, or the new hub rejects
-					// them at readiness.
-					if rerr := removePATs(st); rerr != nil {
-						cmd.PrintErrf("lever: warning: removing stale PATs: %v\n", rerr)
-					}
 					// It describes the machine being deleted: its guest boot and what was
 					// converged in it.
 					if rerr := removeIfPresent(st.LifecycleFile()); rerr != nil {
@@ -78,9 +75,21 @@ func newDestroyCmd(factory BackendFactory) *cobra.Command {
 				return err
 			}
 			if err := b.Teardown(cmd.Context()); err != nil {
+				// The machine may still hold every home: its records stay, so
+				// the next up resumes them rather than making new agents over
+				// them.
 				return err
 			}
 			cmd.Printf("jail %q destroyed\n", m)
+			if ownMachine {
+				// The VM and every agent's home went with the machine, so the
+				// agent records, the migration gate and the instructions go
+				// too, only now that the teardown succeeded. The event log
+				// stays: it is the history.
+				if rerr := removeRuntimeRecords(stateFor(ia.path)); rerr != nil {
+					cmd.PrintErrf("lever: warning: removing the agent records: %v\n", rerr)
+				}
+			}
 			if *machine == "" && ia.app != nil && !noTreeBackup {
 				treeSnapshotAt(cmd, ia.app, stateFor(ia.path), treebackup.TriggerDestroy, quiescentAfterStop(b))
 			}
@@ -121,25 +130,13 @@ func lockForDestroy(ctx context.Context, app *config.App, st state.State, force 
 	return func() {}, nil
 }
 
-// clearStagedRuntimeState removes the bootstrap ticket staged in the mount,
-// so it does not point at a torn-down broker.
-func clearStagedRuntimeState(app *config.App) {
-	_ = os.Remove(filepath.Join(app.Tree, ".lever", "bootstrap.json"))
-	_ = os.Remove(filepath.Join(app.Tree, ".lever")) // removed only if now empty
-}
-
-// removePATs clears both hub tokens, their records, the remote web role
-// record, the hub identity record and the experiments pin record: all
-// describe the hub database that dies with the machine, and a leftover token
-// would be reused and rejected by the fresh hub. The assertion key stays: it
-// is not tied to one hub database. Every path is attempted and each failure
-// reported.
-func removePATs(st state.State) error {
-	var errs []error
-	for _, p := range []string{st.ControllerPAT(), st.ControllerPATRecord(), st.RemotePAT(), st.RemotePATRecord(), st.RemoteRole(), st.HubIdentityFile(), st.HubExperiments()} {
-		if err := removeIfPresent(p); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", filepath.Base(p), err))
-		}
+// removeRuntimeRecords removes the agent records (runtime/agents.json) and
+// their instructions (runtime/instructions/): they describe containers and
+// homes that die with the machine.
+func removeRuntimeRecords(st state.State) error {
+	errs := []error{removeIfPresent(st.RuntimeAgents())}
+	if err := os.RemoveAll(filepath.Dir(st.RuntimeInstructions("x"))); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

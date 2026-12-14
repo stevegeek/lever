@@ -1,5 +1,4 @@
-// Package retry holds the bounded poll loop shared by the backends and the
-// scion client.
+// Package retry holds the bounded poll loop the backends share.
 package retry
 
 import (

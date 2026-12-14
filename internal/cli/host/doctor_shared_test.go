@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 func TestCheckSharedFolders(t *testing.T) {
@@ -16,10 +16,10 @@ func TestCheckSharedFolders(t *testing.T) {
 		SharedFolders: []config.SharedFolder{{Path: "tools/releases", Writers: []string{"w"}, Readers: []string{"r"}}}}
 	const project = "/lever"
 	running := func(names ...string) agentLister {
-		return func(context.Context, string) ([]scion.Agent, error) {
-			var out []scion.Agent
+		return func(context.Context, string) ([]agentrt.Agent, error) {
+			var out []agentrt.Agent
 			for _, n := range names {
-				out = append(out, scion.Agent{Slug: n, ContainerID: "c-" + n, ContainerStatus: "Up 3 minutes"})
+				out = append(out, agentrt.Agent{Slug: n, ContainerID: "c-" + n, ContainerStatus: "Up 3 minutes"})
 			}
 			return out, nil
 		}

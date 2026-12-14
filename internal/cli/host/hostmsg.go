@@ -53,7 +53,7 @@ func hostMsgSend() *cobra.Command {
 				return err
 			}
 			// A friendly local error for a name the broker would refuse.
-			if _, _, err := attachTarget(app, "", to); err != nil {
+			if _, err := attachTarget(app, to); err != nil {
 				return fmt.Errorf("msg: %w", err)
 			}
 			if brokerctl.StateInsideTree(app, st) {
@@ -82,13 +82,6 @@ func hostMsgSend() *cobra.Command {
 			}
 			if !resp.Queued {
 				cmd.Printf("Sent to %s (ref %s).\n", to, resp.ID)
-				return nil
-			}
-			if resp.Held {
-				cmd.Printf("Held for %s, not delivered (ref %s).\n", to, safeToken(resp.ID))
-				if resp.Note != "" {
-					cmd.Println(termsafe.Sanitize(resp.Note))
-				}
 				return nil
 			}
 			cmd.Printf("Queued for %s, not delivered: it is not running (phase %s). %d message(s) wait for it; they go out when it next runs (`lever msg list --to %s`).\n",

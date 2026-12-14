@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/dailyreset"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -23,7 +23,7 @@ func TestNewConversationRunningOnly(t *testing.T) {
 	if !req.RunningOnly || req.Force {
 		t.Fatalf("daily request = %+v", req)
 	}
-	for _, phase := range []string{scion.PhaseSuspended, scion.PhaseStopped, scion.PhaseError, "starting"} {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped, agentrt.PhaseError, "starting"} {
 		f, _ := newConvFixtureWith(t)
 		f.sc.phase = phase
 		_, _, err := f.ops.newConversation(context.Background(), req)

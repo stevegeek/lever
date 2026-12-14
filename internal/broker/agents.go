@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // agentRegistry holds the workers the broker may drive, each with the spec
@@ -30,6 +30,8 @@ type agentRegistry struct {
 	templates map[string]TemplateSpec
 	// retired are the names gc dropped the records of (AgentsState.Retired).
 	retired map[string]bool
+	// declared are the config workers' names, sorted (AgentsState.Declared).
+	declared []string
 	// persist saves the records, under mu; nil: not saved (tests).
 	persist func(AgentsState) error
 }
@@ -70,7 +72,7 @@ type AgentRecord struct {
 	// RestoredFrom names the destroyed agent whose archive seeded it.
 	RestoredFrom string `json:"restored_from,omitempty"`
 	// Sealed: its template set messaging: none when it was spawned. Fixed
-	// at spawn, like scion's message mode, so a later config change never
+	// at spawn, like its record's message mode, so a later config change never
 	// opens a running agent.
 	Sealed bool `json:"sealed,omitempty"`
 	// Deadline is its spawn time plus its template's max_runtime (zero: no
@@ -119,6 +121,9 @@ type AgentsState struct {
 	// Retired are the names of destroyed agents whose records `lever agent
 	// gc` dropped: a name only, kept for good, so it is never drawn again.
 	Retired []string `json:"retired,omitempty"`
+	// Declared are the config workers' names when a broker last started, so
+	// that the next one knows which left the config (leftConfig).
+	Declared []string `json:"declared,omitempty"`
 }
 
 // TemplateSpec is one template, from config only.
@@ -145,6 +150,10 @@ type TemplateSpec struct {
 	IdleSuspend time.Duration
 	// Sealed is messaging: none (AgentRecord.Sealed).
 	Sealed bool
+	// Rooms are the configured rooms every agent of the template is in
+	// (config Template.Rooms). Read at every check, so it follows the
+	// config the broker runs on.
+	Rooms []string
 	// MaxRuntime bounds an agent's life from its spawn (0: no bound), and
 	// OnDeadline is "stop" or "destroy" (AgentRecord.Deadline).
 	MaxRuntime time.Duration
@@ -157,10 +166,10 @@ type TemplateSpec struct {
 
 // MemorySize is one memory limit an agent may be spawned with.
 type MemorySize struct {
-	// Name is the config's spelling ("8GiB"), Scion scion's ("8Gi").
+	// Name is the config's spelling ("8GiB"), Limit an agent start's ("8Gi").
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
-	Scion string `json:"-"`
+	Limit string `json:"-"`
 }
 
 // size finds the template's size of n bytes.
@@ -207,8 +216,36 @@ func newAgentRegistry(specs []WorkerSpec) *agentRegistry {
 	r := &agentRegistry{specs: make(map[string]WorkerSpec, len(specs)), records: map[string]*AgentRecord{}, templates: map[string]TemplateSpec{}}
 	for _, s := range specs {
 		r.specs[s.Name] = s
+		r.declared = append(r.declared, s.Name)
 	}
+	slices.Sort(r.declared)
 	return r
+}
+
+// leftConfig is the names of prev (an earlier start's Declared) that are no
+// config worker now and no spawned agent's record.
+func (r *agentRegistry) leftConfig(prev []string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []string
+	for _, n := range prev {
+		if _, ok := r.records[n]; ok || slices.Contains(r.declared, n) || n == "" {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// saveDeclared saves the registry when prev (the saved Declared) is not
+// the config workers' names now.
+func (r *agentRegistry) saveDeclared(prev []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slices.Equal(prev, r.declared) {
+		return nil
+	}
+	return r.saveLocked()
 }
 
 // load adds the templates and the saved records. An agent that is not
@@ -271,18 +308,18 @@ func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
 	if rec.Sealed {
-		s.MessageMode = scion.MessageModeOwner
+		s.MessageMode = agentrt.MessageModeOwner
 	}
 	if rec.MemoryBytes > 0 {
 		s.MemoryBytes = rec.MemoryBytes
-		s.Resources.Memory = scionMemory(rec.Memory)
+		s.Resources.Memory = limitMemory(rec.Memory)
 	}
 	return s
 }
 
-// scionMemory is a config size in scion's spelling: scion reads "Gi", not
-// "GiB".
-func scionMemory(m string) string {
+// limitMemory is a config size as an agent start takes it (agentrt):
+// "Gi", not "GiB".
+func limitMemory(m string) string {
 	if strings.HasSuffix(m, "iB") {
 		return strings.TrimSuffix(m, "B")
 	}
@@ -455,7 +492,7 @@ func (r *agentRegistry) saveLocked() error {
 	if r.persist == nil {
 		return nil
 	}
-	return r.persist(AgentsState{Agents: r.recordListLocked(), Retired: r.retiredListLocked()})
+	return r.persist(AgentsState{Agents: r.recordListLocked(), Retired: r.retiredListLocked(), Declared: slices.Clone(r.declared)})
 }
 
 func (r *agentRegistry) retiredListLocked() []string {

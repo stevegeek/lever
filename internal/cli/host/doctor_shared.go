@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 )
 
 type liveMountChecker func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error)
@@ -53,13 +53,13 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 		for _, m := range app.SharedMountsFor(name) {
 			plan.want[m.Target] = m
 		}
-		a := scionpkg.FindAgent(recs, name)
+		a := agentrt.FindAgent(recs, name)
 		if a == nil {
 			continue
 		}
 		ref := a.ContainerID
 		if ref == "" {
-			ref = jail.ContainerName(hubProjectKey(project), name)
+			ref = jail.ContainerName(projectKey(project), name)
 		}
 		mounts, err := inspect(ctx, ref)
 		fromRecord := false
@@ -70,7 +70,7 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 				}
 				continue
 			}
-			vols, rerr := record(ctx, hubProjectKey(project), name)
+			vols, rerr := record(ctx, projectKey(project), name)
 			if rerr != nil {
 				if len(plan.want) > 0 {
 					warns = append(warns, fmt.Sprintf("%s: not checked (no container, and the record could not be read)", name))
@@ -85,7 +85,7 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 		if len(f) > 0 || len(plan.want) == 0 {
 			continue
 		}
-		if fromRecord || !scionpkg.ContainerLive(a.ContainerStatus) || live == nil {
+		if fromRecord || !agentrt.ContainerLive(a.ContainerStatus) || live == nil {
 			if len(w) == 0 {
 				warns = append(warns, fmt.Sprintf("%s: mounts listed, live check not run (container not running)", name))
 			}
@@ -122,10 +122,10 @@ func checkSharedFolders(ctx context.Context, project string, app *config.App, li
 	switch {
 	case len(fails) > 0:
 		return checkResult{check, false, strings.Join(append(fails, warns...), "; "),
-			"discard and recreate each agent named (a worker: `lever worker purge <worker>`, or the manager's `agent recycle` for a recyclable one; the manager: `lever up --fresh --keep-conversation`); a folder replaced on the host needs the same, and from then on change its contents in place"}
+			"discard and recreate each worker named (`lever worker purge <worker>`, or the manager's `agent recycle` for a recyclable one); the manager takes the config's folders at its next start (`lever stop && lever up`); a folder replaced on the host needs the same, and from then on change its contents in place"}
 	case len(warns) > 0:
 		return warnResult(check, strings.Join(warns, "; "),
-			"an agent created before a folder was added gets it only when created again (a worker: purge or recycle; the manager: `lever up --fresh --keep-conversation`); bring stopped agents up and re-run doctor for the live check")
+			"a worker created before a folder was added gets it only when created again (purge or recycle); the manager gets it at its next start (`lever stop && lever up`); bring stopped agents up and re-run doctor for the live check")
 	case len(app.SharedFolders) == 0:
 		return checkResult{check, true, "none configured", ""}
 	case len(oks) == 0:

@@ -1,18 +1,49 @@
-// lever's chat page: the login's agents, and a chat with each one it may
-// message. The page holds no credential: the proxy attaches the login's hub
-// session to every request.
+// lever's chat page: the rooms the login may read, and each room's messages.
+// Everyone in a room sees every message; a message with no @name goes to
+// every agent in the room, @name only to that agent (the broker decides).
+// The page holds no credential: the proxy knows the login, and the broker
+// keeps the rooms (/lever/api/rooms).
 //
-// SECURITY: everything read from the network is agent- or hub-chosen text on
-// the login's origin. It is only ever written as text (textContent): no
-// markup sink, no code evaluation, no URL built from message text. A test in
-// the proxy package enforces this.
+// SECURITY: everything read from the network is agent- or person-chosen
+// text on the login's origin. It is only ever written as text (textContent
+// and text nodes): no markup sink, no code evaluation, no URL built from
+// message text. A test in the proxy package enforces this.
+//
+// HOOKS for the page's other scripts (agentpanel.js: the live panel, the
+// info modal and the buttons; roomadmin.js: the room and agent dialogs).
+// This block is the one list of them.
+//
+//   Slots: #roomslot (in the room header) and #listslot (under the room
+//   list) are theirs to fill; chat.js never touches their children.
+//
+//   data-agent="<name>": every element naming an agent carries it, so an
+//   agent's info can open from any agent name: each agent chip in the
+//   room list and in the member list (#members), the sender of each
+//   agent message (the .who span of its .meta line), and the room title
+//   (#room) of a room of two with an agent. The value is a config name.
+//
+//   Events chat.js sends, on document:
+//     lever:room     detail: the open room ({id, name, kind, source,
+//                    canPost, canChange, contacts, members, agent}, plus
+//                    the viewer's login and tier) or null. Sent when a room
+//                    opens or closes, AGAIN ON EVERY LIST READ (so its
+//                    members and states stay current), and on
+//                    lever:room-request.
+//     lever:agents   detail: {login, tier, newConversation, agents: [{name,
+//                    role, access, state, activity}]}, the agent list. Sent
+//                    after every list read and on lever:room-request.
+//
+//   Events chat.js listens for, on document:
+//     lever:open-room     detail: {room: <room id>} or {agent: <name>} (the
+//                         login's room of two with that agent). Opens that
+//                         room; one not in the list yet (just made, or an
+//                         agent just started) opens once a list read holds
+//                         it, unless the person opens another room first.
+//     lever:reload        no detail. Reads the room and agent lists now.
+//     lever:room-request  no detail. Sends lever:room and lever:agents
+//                         again (a script that loaded late asks).
 
 import {
-  CONTACTS_MS,
-  activityErrorText,
-  activityOffered,
-  activityPath,
-  activityText,
   UPLOAD_MS,
   VOICE_MIN_SAMPLES,
   VOICE_RATE,
@@ -35,82 +66,111 @@ import {
   sizeText,
   uploadErrorText,
   uploadNote,
-  viewFilesPath,
   LIST_MS,
   THINKING_MS,
   thinkingShown,
   MAX_MESSAGE,
-  NEW_CONVERSATION_PATH,
-  NEW_CONVERSATION_POLLS,
-  NEW_CONVERSATION_STATUS_PATH,
-  NOT_SHOWN,
-  NOT_YET,
+  IMPORTED,
+  RULE,
+  agentsOf,
+  classify,
+  completeAt,
+  completions,
+  contactMark,
+  deliveryMarks,
+  fromName,
+  AGENT_NAME,
+  ROOM_ID,
+  api,
+  postJSON,
+  shown,
+  hashRoom,
+  hiddenNote,
+  memberName,
+  messageItem,
+  pageMore,
+  pickCompletion,
+  placeholder,
+  preview,
+  roomHandles,
+  roomList,
+  roomPath,
+  roomTitle,
+  segments,
+  toMark,
+  toMe,
+  twoAgent,
+  unresolvedNote,
+  wholeRoomAsk,
+  sendErrorText,
   WAKE_POLLS,
   WAKE_POLL_MS,
   agentList,
   askDraft,
   badgeText,
   chipText,
-  classify,
-  contactList,
   errorText,
   hashAgent,
   historyItems,
+  historyPath as roomHistoryPath,
   inputView,
-  isChatSubject,
   makeCoalescer,
   mergeMessages,
-  mergeRows,
   messageLength,
   messageText,
-  newConversationAsk,
-  newConversationForceAsk,
-  newConversationLostText,
-  newConversationOffered,
-  newConversationOutcome,
-  newConversationText,
-  nextCursor,
   oneLine,
   pushKeyBytes,
   pushView,
-  rowTitle,
   sortedMessages,
-  transcriptItems,
-  transcriptPath,
-  transcriptWho,
-  viewErrorText,
+  pageRestarts,
   wakeText,
 } from './chatcore.js';
 
 const PAGE = 50; // messages per history request
 const REFRESH_GAP_MS = 1500; // at most one read per gap on a burst
-const RETRY_MS = 5000; // between attempts to start while the hub is away
-// No request may wait for ever: a network change can leave one unsettled.
-// Longer than the proxy's 45 s wait for the hub, so its answer comes first.
-const REQUEST_MS = 60000;
-const HOLD_MS = 2000; // Send stays off this long after the replay note
-const SYSTEM_MAX = 500; // characters of a hub line, on one line
-const OPEN_KEY = 'lever-chat-open'; // the name of the open chat
-// The bare keys are a single-agent layout's; start adopts them once.
-const OLD_DRAFT_KEY = 'lever-chat-draft';
-const OLD_UNSENT_KEY = 'lever-chat-unsent';
-const draftKey = (name) => `${OLD_DRAFT_KEY}:${name}`;
-const unsentKey = (name) => `${OLD_UNSENT_KEY}:${name}`;
+const RETRY_MS = 5000; // between attempts to start while the broker is away
+// Per-tab storage (sessionStorage), every key "lever-chat-…". Drafts and
+// unsent records are kept by login and room, and all of them are cleared
+// when the tab's stored login is another (claimStorage): what one login
+// typed never shows to the next.
+const OPEN_KEY = 'lever-chat-open'; // the id of the open room
+const LOGIN_KEY = 'lever-chat-login'; // the login the keys belong to
+const who = () => encodeURIComponent(roster ? roster.login : '');
+const draftKey = (id) => `lever-chat-draft:${who()}:${id}`;
+const unsentKey = (id) => `lever-chat-unsent:${who()}:${id}`;
+// An unsent record lasts UNSENT_MS at most: a later message with the same
+// text gets a key of its own.
+const UNSENT_MS = 10 * 60000;
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  agents: $('agents'),
+  rooms: $('rooms'),
+  others: $('others'),
+  othersTitle: $('others-title'),
+  members: $('members'),
+  membersTitle: $('members-title'),
+  whoami: $('whoami'),
+  chathost: $('chathost'),
+  contactnote: $('contactnote'),
+  contactroom: $('contactroom'),
   listnote: $('listnote'),
-  console: $('console'),
   back: $('back'),
-  agent: $('agent'),
+  room: $('room'),
   label: $('label'),
   state: $('state'),
-  terminal: $('terminal'),
+  memberline: $('memberline'),
+  roombar: $('roombar'),
+  rule: $('rule'),
+  filter: $('filter'),
+  showall: $('showall'),
+  showme: $('showme'),
+  contactmark: $('contactmark'),
+  composemark: $('composemark'),
   scroll: $('scroll'),
   older: $('older'),
+  hiddennote: $('hiddennote'),
   notice: $('notice'),
-  viewonly: $('viewonly'),
+  readonly: $('readonly'),
   list: $('list'),
   form: $('composer'),
   error: $('error'),
@@ -118,10 +178,7 @@ const el = {
   ask: $('ask'),
   text: $('text'),
   send: $('send'),
-  contacts: $('contacts'),
-  contactsTitle: $('contacts-title'),
-  refresh: $('refresh'),
-  readonly: $('readonly'),
+  complete: $('complete'),
   push: $('push'),
   pushnote: $('pushnote'),
   attach: $('attach'),
@@ -144,123 +201,73 @@ const el = {
   autoread: $('autoread'),
   autoreadrow: $('autoreadrow'),
   readhint: $('readhint'),
-  newconv: $('newconv'),
-  activity: $('activity'),
-  activitypanel: $('activitypanel'),
-  activitywhen: $('activitywhen'),
-  activityreload: $('activityreload'),
-  activitynote: $('activitynote'),
-  activitytext: $('activitytext'),
 };
 
-let roster = null; // the list as last applied (agentList shape)
+let roster = null; // the agent list as last applied (agentList shape)
+let rooms = []; // the room list as last applied (roomList shape)
 let listSeq = 0; // counts list requests
 let appliedSeq = 0; // the request whose answer the page shows
 let listing = false; // a list read is under way
 let listAgain = false; // something asked for one while it was
-let current = ''; // the name of the open chat ('' = none)
+// openWant: what lever:open-room named that the list did not hold yet,
+// {room} or {agent}, with when it was asked (at) and the list reads since
+// (reads). It lapses after OPEN_WANT_MS or OPEN_WANT_READS reads, and on a
+// close or a send: a room that turns up much later never takes the page
+// from what the person is doing.
+let openWant = null;
+const OPEN_WANT_MS = 60000;
+const OPEN_WANT_READS = 3;
+let current = ''; // the id of the open room ('' = none)
 let menuOpen = false; // the More menu of the chat's actions (a phone's top bar)
-// The open chat: {name, id, conversation, userId, unsent, view}; null for none
-// and for a see-only agent. A request answers only the chat it was made for.
+// The open room: {id, room, agent, unsent, view, sent}; null for
+// none. room is the list's row, renewed by every list read; agent is the
+// agent of a room of two the login is in ('' otherwise: files, voice, wake
+// and the thinking dots are for those only). A request answers only the
+// room it was made for.
 let chat = null;
-const lastMarked = new Map(); // conversation → message id marked read
+const lastMarked = new Map(); // room id → message id marked read
 
 const messages = new Map();
-const fromHistory = new Set(); // ids a history read returned (not a send answer)
-let generation = 0; // counts restarts of the list
-// chat.unsent: {text, key, conversation, tries} for a send under way or
-// without a clear "stored", written before the post and kept per agent in
-// sessionStorage. The same text to the same conversation reuses key, so the
-// hub stores it once while it remembers the key (a few minutes, per user,
-// hence conversation). The page never infers from history that a send
-// arrived: only the hub's answer to the same key clears the draft.
+let generation = 0; // counts restarts of the message list
+// chat.unsent: {text, key, at} for a send under way or without an answer
+// that it was stored, written before the post and kept per login and room
+// in sessionStorage. The same text reuses the key, so the broker stores it
+// once however late the retry. Only the answer to the same key clears the
+// draft. The record (not the draft) ends when the room shows the login's
+// own message with that text, newer than the record, or after UNSENT_MS:
+// a later message with the same words is never taken for a retry.
 let loaded = false; // a history read has succeeded
 let reading = false; // a history read is under way
 let readAgain = false; // something changed while it was
-let olderCursor = '';
+let olderMore = false; // the broker holds messages older than the oldest shown
+let emptyMore = false; // the newest page came back empty, yet said there was more
+let lateShown = 0; // the messages shown with "delivery not confirmed"
+let toMeOnly = false; // the To me filter
 let sending = false;
 let uploading = false; // a file upload is under way
 let filesOpen = false; // the Files panel is open
 let filesSeq = 0; // counts Files panel reads and closes
-let activityOpen = false; // the Recent activity panel is open
-let activitySeq = 0; // counts its reads and closes
 let waking = ''; // the agent a send is waking ('' = none)
-let renewing = ''; // the agent a new conversation is starting ('' = none)
-let renewed = null; // {name, text, error}: how the last one ended, until a send
-let held = false; // Send rests after a note (see hold)
-// thinking: {name, conversation, seq, saw} from a stored send until
-// THINKING_MS pass, or until the agent, having reported working (saw),
-// reports anything else. See thinkingShown.
+// thinking: {room, seq, saw} from a stored send until THINKING_MS pass, or
+// until the agent, having reported working (saw), reports anything else.
+// See thinkingShown.
 let thinking = null;
 let thinkingSeq = 0;
 let dotsShown = false; // the list ends in the thinking dots
 let dotsNode = null; // their row, while shown
 let stream = null;
 let streamFailed = false;
-
-// contacts: the operator's read-only view of contact conversations (null for
-// a contact login). view is the open transcript ({login, name}); it never
-// touches chat, the composer or the read marker.
-let contacts = null;
-const openContacts = new Set(); // contact logins whose agents show
-let view = null;
-let viewSeq = 0; // counts transcript opens and closes
-let viewReading = false;
-let viewAgain = null; // the cursor of a read asked for while one was under way
-let viewOlder = '';
-const transcript = new Map();
-
-// api never throws: a network fault is status 0. A redirect is never
-// followed: the hub answers an unknown session with a redirect to its login
-// page, which followed would read as a 200.
-async function api(path, init, ms = REQUEST_MS) {
-  const limit = new AbortController();
-  const timer = setTimeout(() => limit.abort(), ms);
-  try {
-    const res = await fetch(path, { credentials: 'same-origin', redirect: 'manual', signal: limit.signal, headers: { Accept: 'application/json' }, ...init });
-    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
-      // The proxy signs in to the hub again by itself on a read, so a
-      // redirect that reaches the page is the front's own sign-in.
-      return { ok: false, status: 0, redirect: true, body: 'sign-in is needed again: reload the page' };
-    }
-    const raw = await res.text();
-    let body = raw;
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      // not JSON: keep the text
-    }
-    return { ok: res.ok, status: res.status, body };
-  } catch {
-    return { ok: false, status: 0, body: limit.signal.aborted ? 'no answer in time' : 'cannot reach the server' };
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// completing: the handle completer while it shows: {at, items, index}.
+let completing = null;
 
 function setText(node, text) {
   node.textContent = text;
 }
 
-function showError(text) {
-  setText(el.error, text);
-  el.error.hidden = !text;
-}
-
-function showNotice(text) {
-  setText(el.notice, text);
-  el.notice.hidden = !text;
-}
-
-function showNote(text) {
-  setText(el.note, text);
-  el.note.hidden = !text;
-}
-
-function showListNote(text) {
-  setText(el.listnote, text);
-  el.listnote.hidden = !text;
-}
+const showError = (text) => shown(el.error, text);
+const showNotice = (text) => shown(el.notice, text);
+const showNote = (text) => shown(el.note, text);
+const showListNote = (text) => shown(el.listnote, text);
 
 function showState(text, ok) {
   setText(el.state, text);
@@ -298,15 +305,8 @@ function localLink(p) {
   }
 }
 
-// A contact's list carries no links, and the page builds none for a contact.
-function setLink(a, path) {
-  const href = localLink(path);
-  a.hidden = !href;
-  if (href) a.setAttribute('href', href);
-}
-
 function when(m) {
-  const t = Date.parse(typeof m.createdAt === 'string' ? m.createdAt : '');
+  const t = Date.parse(typeof m.time === 'string' ? m.time : '');
   if (Number.isNaN(t)) return '';
   const d = new Date(t);
   const sameDay = d.toDateString() === new Date().toDateString();
@@ -333,15 +333,49 @@ function stickToEnd() {
   if (pinned) toEnd();
 }
 
-function openAgent() {
-  return chat && roster ? roster.agents.find((x) => x.name === chat.name) : null;
+const agentRow = (name) => (roster && name ? roster.agents.find((x) => x.name === name) : null);
+const roomById = (id) => rooms.find((r) => r.id === id) || null;
+
+// twoView is the agent of the open room of two as inputView reads it: the
+// agent list's row, or the room's member while the list does not hold it.
+function twoView(c) {
+  if (!c || !c.agent) return null;
+  const a = agentRow(c.agent);
+  if (a) return a;
+  const m = c.room.members.find((x) => x.kind === 'agent' && x.name === c.agent);
+  return m ? { name: m.name, role: 'worker', access: 'message', state: m.state, label: '', activity: '', unlisted: true } : null;
 }
 
+// managerRoom is the login's room of two with the manager, if it has one.
+function managerRoom() {
+  const mgr = roster && roster.agents.find((a) => a.role === 'manager');
+  return mgr ? rooms.find((r) => twoAgent(r, roster) === mgr.name) || null : null;
+}
+
+// emitRoom tells the page's other scripts what is open. The detail is a copy
+// of the list's own words; nothing in it is markup.
+function emitRoom() {
+  if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+  const r = chat ? chat.room : null;
+  const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
+    members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
+  document.dispatchEvent(new CustomEvent('lever:room', { detail }));
+}
+
+// emitAgents tells the page's other scripts the agent list: its own words,
+// already checked (agentList).
+function emitAgents() {
+  if (!roster || typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+  const agents = roster.agents.map((a) => ({ name: a.name, role: a.role, access: a.access, state: a.state, activity: a.activity || '' }));
+  document.dispatchEvent(new CustomEvent('lever:agents', { detail: { login: roster.login, tier: roster.tier, newConversation: roster.newConversation === true, agents } }));
+}
+
+
 function dotsWanted() {
-  if (!chat || !loaded) return false;
-  const a = openAgent();
-  const pending = !!thinking && thinking.name === chat.name && thinking.conversation === chat.conversation;
-  return thinkingShown(sortedMessages(messages), chat.userId, chat.id, a ? a.activity : '', pending);
+  if (!chat || !chat.agent || !loaded || toMeOnly) return false;
+  const a = twoView(chat);
+  const pending = !!thinking && thinking.room === chat.id;
+  return thinkingShown(sortedMessages(messages), a ? a.activity : '', pending);
 }
 
 // The dots carry no network text: the agent's name only, in its meta line.
@@ -350,7 +384,7 @@ function dotsRow() {
   row.className = 'msg agent thinking';
   const meta = document.createElement('div');
   meta.className = 'meta';
-  setText(meta, chat.name);
+  setText(meta, chat.agent);
   const body = document.createElement('div');
   body.className = 'body';
   const say = document.createElement('span');
@@ -382,8 +416,9 @@ function syncDots() {
 }
 
 function startThinking(c) {
+  if (!c.agent) return;
   const seq = ++thinkingSeq;
-  thinking = { name: c.name, conversation: c.conversation, seq, saw: false };
+  thinking = { room: c.id, agent: c.agent, seq, saw: false };
   setTimeout(() => {
     if (!thinking || thinking.seq !== seq) return;
     thinking = null;
@@ -392,41 +427,81 @@ function startThinking(c) {
 }
 
 function noteActivity(a) {
-  if (!thinking || thinking.name !== a.name || a.state === 'unknown') return;
+  if (!thinking || thinking.agent !== a.name || a.state === 'unknown') return;
   if (a.activity === 'working') thinking.saw = true;
   else if (thinking.saw) thinking = null;
+}
+
+// messageBody draws a message's text: mention chips for the names its to
+// holds, code spans and fenced blocks as code, the rest as text nodes; and
+// a "to:" mark when an agent the server addressed got no chip (toMark).
+function messageBody(m) {
+  const body = document.createElement('div');
+  body.className = 'body';
+  const parts = segments(messageText(m), new Set(m.to.map((t) => t.toLowerCase())));
+  const drawn = new Set(parts.filter((p) => p.kind === 'mention').map((p) => p.text.slice(1).toLowerCase()));
+  const mark = toMark(m, chat ? chat.room : null, drawn);
+  if (parts.length === 1 && parts[0].kind === 'text' && !mark) {
+    setText(body, parts[0].text);
+    return body;
+  }
+  for (const p of parts) {
+    if (p.kind === 'text') {
+      body.append(document.createTextNode(p.text));
+      continue;
+    }
+    const n = document.createElement(p.kind === 'block' ? 'pre' : p.kind === 'code' ? 'code' : 'span');
+    n.className = p.kind;
+    setText(n, p.text);
+    body.append(n);
+  }
+  if (mark) body.append(span('tomark', mark));
+  return body;
+}
+
+// shownHere: the To me filter shows only what names the reader.
+function shownHere(m) {
+  return !toMeOnly || (classify(m) !== 'system' && toMe(m, roster ? roster.handle : ''));
 }
 
 function render(toBottom) {
   if (toBottom) pinned = true;
   const frag = document.createDocumentFragment();
   speakButtons.clear();
-  let shown = 0;
+  let count = 0;
+  const now = Date.now();
+  lateShown = 0;
+  const single = !!chat.agent;
   for (const m of sortedMessages(messages)) {
-    const kind = classify(m, chat.userId, chat.id);
-    if (kind === 'hidden') continue;
-    shown++;
+    const kind = classify(m);
+    if (kind === 'hidden' || !shownHere(m)) continue;
+    count++;
+    const imported = m.imported === true;
     const row = document.createElement('div');
-    row.className = `msg ${kind}`;
-    if (kind !== 'system') {
-      const meta = document.createElement('div');
-      meta.className = 'meta';
-      setText(meta, `${kind === 'mine' ? 'You' : chat.name} ${when(m)}`.trim());
-      row.append(meta);
+    row.className = `msg ${kind}${imported ? ' imported' : ''}${toMe(m, roster ? roster.handle : '') ? ' tome' : ''}`;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    // The sender, then the time: "Lever 08:52" for a system line too.
+    const name = span('who', fromName(m, roster));
+    if (kind === 'agent' && m.from) agentHook(name, m.from);
+    meta.append(name);
+    const at = when(m);
+    if (at) meta.append(document.createTextNode(` ${at}`));
+    row.append(meta, messageBody(m));
+    // An imported row is not read aloud: it is history, not a reply.
+    if (kind === 'agent' && !imported && readAloudOn()) row.append(speakButton(m));
+    if (imported) {
+      const mark = document.createElement('div');
+      mark.className = 'mark imported';
+      setText(mark, IMPORTED);
+      row.append(mark);
     }
-    const body = document.createElement('div');
-    body.className = 'body';
-    // A system line is the hub's (classify gives the agent's side none),
-    // on one line: no text can lay out a notice of its own.
-    setText(body, kind === 'system' ? `hub: ${oneLine(messageText(m), SYSTEM_MAX)}` : messageText(m));
-    row.append(body);
-    if (kind === 'agent' && readAloudOn()) row.append(speakButton(m));
-    if (kind === 'mine' && m.dispatchState === 'failed') {
-      const fail = document.createElement('div');
-      fail.className = 'fail';
-      const why = oneLine(m.dispatchFailureReason, 200);
-      setText(fail, why ? `Not delivered: ${why}` : 'Not delivered');
-      row.append(fail);
+    for (const d of imported ? [] : deliveryMarks(m, now, single)) {
+      if (d.late) lateShown++;
+      const mark = document.createElement('div');
+      mark.className = d.bad ? 'fail' : 'fail late';
+      setText(mark, d.text);
+      row.append(mark);
     }
     frag.append(row);
   }
@@ -434,8 +509,17 @@ function render(toBottom) {
   dotsNode = dotsShown ? dotsRow() : null;
   if (dotsNode) frag.append(dotsNode);
   el.list.replaceChildren(frag);
-  showNotice(shown ? '' : 'No messages yet.');
+  syncHidden();
+  showNotice(count ? '' : toMeOnly ? 'No message here names you.' : el.hiddennote.hidden ? 'No messages yet.' : '');
   stickToEnd();
+}
+
+// syncHidden shows the hidden-history line once the page holds everything
+// it will be given, and the server's first message is not among it.
+function syncHidden() {
+  const first = sortedMessages(messages)[0];
+  const gap = loaded && !olderMore && (first ? first.seq > 1 : emptyMore);
+  shown(el.hiddennote, gap ? hiddenNote(roster ? roster.tier : '') : '');
 }
 
 function span(className, text) {
@@ -445,213 +529,216 @@ function span(className, text) {
   return s;
 }
 
-function renderRows() {
-  const frag = document.createDocumentFragment();
-  for (const a of roster.agents) {
+// agentHook marks node as naming agent (data-agent, a hook). An operator's
+// opens the agent's info (agentpanel.js), so it is a control a keyboard
+// reaches too: Enter or Space opens it (agentpanel.js listens).
+function agentHook(node, agent) {
+  node.setAttribute('data-agent', agent);
+  if (roster && roster.tier === 'operator') {
+    node.setAttribute('role', 'button');
+    node.setAttribute('tabindex', '0');
+  }
+}
+
+// memberChip is one member in a list: an agent with its state's dot (a
+// fixed word, prefixed, as its class: .error is the page's own), a person
+// by name.
+function memberChip(m, control) {
+  const s = span(`mchip ${m.kind}`, '');
+  if (m.kind === 'agent') {
+    const dot = span(`mdot st-${m.state}`, '');
+    dot.setAttribute('aria-hidden', 'true');
+    s.append(dot);
+    // A room row's chips sit in its button: not a control of their own.
+    if (control) agentHook(s, m.name);
+    else s.setAttribute('data-agent', m.name);
+  }
+  s.append(document.createTextNode(memberName(m, roster)));
+  // The dot's state, for a screen reader.
+  if (m.kind === 'agent') s.append(span('sr', ` (${chipText(m)})`));
+  return s;
+}
+
+function roomRow(r) {
+  const li = document.createElement('li');
+  li.className = r.id === current ? 'current' : '';
+  const b = document.createElement('button');
+  b.type = 'button';
+  if (r.id === current) b.setAttribute('aria-current', 'true');
+  const head = span('rhead', '');
+  const badge = span('badge', badgeText(r.unread));
+  if (r.unread) badge.append(span('sr', ' unread'));
+  head.append(span('title', roomTitle(r, roster)), badge);
+  const chips = span('chips', '');
+  for (const m of r.members) chips.append(memberChip(m));
+  b.append(head, span('preview', preview(r, roster)), chips);
+  b.addEventListener('click', () => {
+    openWant = null; // the person's choice wins over a room still to be listed
+    openRoom(r.id);
+  });
+  li.append(b);
+  return li;
+}
+
+// renderRooms: the rooms the login is in, then (an operator's) the rooms it
+// reads but is not in.
+function renderRooms() {
+  const mine = rooms.filter((r) => r.canPost);
+  const others = rooms.filter((r) => !r.canPost);
+  el.rooms.replaceChildren(...mine.map(roomRow));
+  el.others.replaceChildren(...others.map(roomRow));
+  el.others.hidden = !others.length;
+  el.othersTitle.hidden = !others.length;
+  if (!mine.length && !others.length) showListNote('You are in no room yet.');
+  renderMembers();
+}
+
+// renderMembers lists the open room's members under the room list: the
+// agents (data-agent, for the page's other scripts) and the people.
+function renderMembers() {
+  const r = chat ? chat.room : null;
+  el.members.hidden = !r;
+  el.membersTitle.hidden = !r;
+  setText(el.membersTitle, r ? `In ${roomTitle(r, roster)}` : '');
+  el.members.replaceChildren(...(r ? r.members : []).map((m) => {
     const li = document.createElement('li');
-    li.className = `${a.access === 'see' ? 'view' : ''} ${a.name === current ? 'current' : ''}`.trim();
-    const b = document.createElement('button');
-    // a.state is one of agentList's fixed words.
-    b.append(span('title', rowTitle(a)), span(`chip ${a.state}`, chipText(a)), span('badge', badgeText(a.unread)));
-    if (a.access === 'see') b.append(span('viewtag', 'view only'));
-    b.addEventListener('click', () => openChat(a.name));
-    li.append(b);
-    frag.append(li);
-  }
-  el.agents.replaceChildren(frag);
+    li.append(memberChip(m, true));
+    return li;
+  }));
 }
 
-function renderContacts() {
-  const has = !!contacts && contacts.length > 0;
-  el.contactsTitle.hidden = !has;
-  el.contacts.hidden = !has;
-  const frag = document.createDocumentFragment();
-  for (const c of has ? contacts : []) {
-    const li = document.createElement('li');
-    const b = document.createElement('button');
-    b.append(span('title', c.login), span('note', c.signedIn ? '' : 'not signed in yet'));
-    b.addEventListener('click', () => toggleContact(c.login));
-    li.append(b);
-    if (openContacts.has(c.login)) {
-      const ul = document.createElement('ul');
-      ul.className = 'agents nested';
-      for (const a of c.agents) {
-        const ali = document.createElement('li');
-        ali.className = view && view.login === c.login && view.name === a.name ? 'current' : '';
-        const ab = document.createElement('button');
-        // a.state is one of contactList's fixed words.
-        ab.append(span('title', rowTitle(a)), span(`chip ${a.state}`, chipText(a)));
-        ab.addEventListener('click', () => openTranscript(c.login, a.name));
-        ali.append(ab);
-        ul.append(ali);
-      }
-      li.append(ul);
+function syncWho() {
+  if (!roster) return;
+  const me = roster.handle || roster.login;
+  setText(el.whoami, `${me} · ${roster.tier}`);
+  // A central server reads every room: the page says where chat is kept.
+  shown(el.chathost, roster.chatServer ? `Chat is kept on ${roster.chatServer}` : '');
+  const note = roster.tier === 'contact'
+    ? `You are ${roster.handle || 'a contact'} (contact). You see the rooms you are in, and only their agents can hear you.` : '';
+  shown(el.contactnote, note);
+  // The same in the room view, which a phone shows without the list.
+  shown(el.contactroom, note);
+}
+
+// claimStorage clears every lever-chat-* key of this tab when they belong
+// to another login, and records this one.
+function claimStorage() {
+  if (!roster) return;
+  const prev = stored(LOGIN_KEY);
+  if (prev !== null && prev !== roster.login) {
+    try {
+      const keys = [];
+      for (let i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
+      for (const k of keys) if (typeof k === 'string' && k.startsWith('lever-chat-')) sessionStorage.removeItem(k);
+    } catch {
+      // storage is off: nothing is kept to clear
     }
-    frag.append(li);
   }
-  el.contacts.replaceChildren(frag);
+  if (prev !== roster.login) store(LOGIN_KEY, roster.login);
 }
 
-function toggleContact(login) {
-  if (openContacts.has(login)) openContacts.delete(login);
-  else openContacts.add(login);
-  renderContacts();
+let acted = false;
+
+// Until the user acts the page marks nothing read: a link from another site
+// can open it (even in a window it closes) and pick the room with #room=.
+// A tap on a lever notification, relayed by the worker, counts.
+function hasActed() {
+  return acted || Boolean(navigator.userActivation && navigator.userActivation.hasBeenActive);
 }
 
-async function reloadContacts() {
-  const res = await api('/lever/api/contacts');
-  const l = res.ok ? contactList(res.body) : null;
-  if (l) contacts = l; // a failed read keeps the last list
-  renderContacts();
+function onAct() {
+  if (acted) return;
+  acted = true;
+  if (chat) void markRead(chat);
 }
+for (const type of ['pointerdown', 'keydown', 'touchstart']) document.addEventListener(type, onAct, { capture: true, passive: true });
 
-function renderTranscript(toBottom) {
-  if (toBottom) pinned = true;
-  const frag = document.createDocumentFragment();
-  for (const m of sortedMessages(transcript)) {
-    const row = document.createElement('div');
-    // m.from is one of transcriptItems' fixed words.
-    row.className = `msg ${m.from}${m.shownToContact ? '' : m.pending ? ' pending' : ' unshown'}`;
-    const meta = document.createElement('div');
-    meta.className = 'meta';
-    setText(meta, `${transcriptWho(m, view.login, view.name)} ${when(m)}`.trim());
-    const body = document.createElement('div');
-    body.className = 'body';
-    setText(body, m.text || '(no text)');
-    row.append(meta, body);
-    if (!m.shownToContact) {
-      const mark = document.createElement('div');
-      mark.className = 'mark';
-      setText(mark, m.pending ? NOT_YET : NOT_SHOWN);
-      row.append(mark);
-    }
-    frag.append(row);
-  }
-  el.list.replaceChildren(frag);
-  stickToEnd();
-}
-
-// One read at a time; an answer for a transcript no longer open is dropped.
-// A read asked for meanwhile (another transcript opened, Refresh, Load
-// earlier) runs when the current one ends; Load earlier's cursor wins.
-async function readTranscript(cursor) {
-  const v = view;
-  if (!v) return;
-  if (viewReading) {
-    if (viewAgain === null || cursor) viewAgain = cursor || '';
+// Only a member has a read mark: an operator reading a room it is not in
+// moves nobody's.
+async function markRead(c) {
+  if (document.visibilityState !== 'visible' || !hasActed() || !c.room.canPost) return;
+  const newest = sortedMessages(messages).pop();
+  if (!newest || lastMarked.get(c.id) === newest.id) return;
+  lastMarked.set(c.id, newest.id);
+  const res = await postJSON(`${roomPath(c.id)}/read`, { id: newest.id });
+  if (res.ok) {
+    listSoon();
     return;
   }
-  viewReading = true;
-  const seq = viewSeq;
+  // A fault may pass: a later read tries again. A refusal will not.
+  if (unclear(res) && lastMarked.get(c.id) === newest.id) lastMarked.delete(c.id);
+}
+
+function setUnsent(c, v) {
+  c.unsent = v;
+  store(unsentKey(c.id), v ? JSON.stringify(v) : null);
+}
+
+// dropUnsent ends c's record, and the open room's too when the room was
+// opened again (a new chat object) while c's send ran.
+function dropUnsent(c) {
+  setUnsent(c, null);
+  if (chat && chat !== c && chat.id === c.id) chat.unsent = null;
+}
+
+// The broker finds a repeat by key and stores it once; the record keeps
+// its key for UNSENT_MS.
+function loadUnsent(c) {
   try {
-    const res = await api(transcriptPath(v.login, v.name, cursor));
-    if (seq !== viewSeq) return;
-    if (!res.ok) {
-      showNotice(`Cannot read the conversation: ${viewErrorText(res.status, res.body)}`);
+    const v = JSON.parse(stored(unsentKey(c.id)) || 'null');
+    if (!v || typeof v.text !== 'string' || typeof v.key !== 'string' || !v.key || !Number.isFinite(v.at)) {
+      store(unsentKey(c.id), null);
       return;
     }
-    const first = transcript.size === 0;
-    if (cursor || first) viewOlder = nextCursor(res.body);
-    el.older.hidden = !viewOlder;
-    const changed = mergeRows(transcript, transcriptItems(res.body));
-    if (res.body && res.body.matched === false) showNotice('The broker did not answer: which agent messages the contact sees is not known.');
-    else showNotice(transcript.size ? '' : 'No messages yet.');
-    if (changed || first) renderTranscript(first);
-  } finally {
-    viewReading = false;
-    if (viewAgain !== null) {
-      const next = viewAgain;
-      viewAgain = null;
-      void readTranscript(next);
-    }
+    c.unsent = { text: v.text, key: v.key, at: v.at };
+    liveUnsent(c);
+  } catch {
+    store(unsentKey(c.id), null); // not a record
   }
 }
 
-function leaveTranscript() {
-  view = null;
-  viewSeq++;
-  viewAgain = null; // a cursor belongs to the transcript it was read from
-  transcript.clear();
-  viewOlder = '';
-  el.readonly.hidden = true;
-  el.refresh.hidden = true;
-  syncMore();
+// liveUnsent is c's unsent record, ended first when it is past UNSENT_MS
+// (or dated ahead of the clock).
+function liveUnsent(c) {
+  const u = c.unsent;
+  if (u && (Date.now() - u.at > UNSENT_MS || u.at - Date.now() > UNSENT_MS)) dropUnsent(c);
+  return c.unsent;
 }
 
-function openTranscript(login, name) {
-  const c = contacts && contacts.find((x) => x.login === login);
-  const a = c && c.agents.find((x) => x.name === name);
-  if (!a) return;
-  closeChat();
-  pinned = true;
-  view = { login, name, signedIn: !!c.signedIn, noFiles: !!c.noFiles };
-  document.body.classList.add('chatting');
-  document.title = name;
-  setText(el.agent, `${login} · ${name}`);
-  setText(el.label, a.label);
-  el.label.hidden = !a.label;
-  showState('read only', true);
-  el.form.hidden = true;
-  el.readonly.hidden = false;
-  el.refresh.hidden = false;
-  syncMore();
-  showNotice(c.signedIn ? '' : `${login} has not signed in yet.`);
-  renderContacts();
-  if (c.signedIn) void readTranscript('');
-  void loadViewFiles();
+// seenUnsent ends c's record when items hold the login's own message with
+// its text, stored after the record was written.
+function seenUnsent(c, items) {
+  const u = c.unsent;
+  if (!u) return;
+  const seen = items.some((m) => classify(m) === 'mine' && m.text === u.text && Date.parse(m.time) > u.at);
+  if (seen) dropUnsent(c);
 }
 
-function pollView() {
-  if (document.visibilityState !== 'visible') return;
-  void reloadContacts();
-  // A contact that has not signed in has no conversation to read (the read
-  // answers not-signed-in): the poll leaves its view and note as they are.
-  if (view && view.signedIn) {
-    void readTranscript('');
-    void loadViewFiles();
-  }
-}
-
-async function loadViewFiles() {
-  const v = view;
-  if (!v || v.noFiles || !roster || !roster.files) return;
-  const seq = ++filesSeq;
-  el.filespanel.hidden = false;
-  const res = await api(viewFilesPath(v.login, v.name));
-  if (seq !== filesSeq || view !== v) return;
-  const list = res.ok ? fileList(res.body) : null;
-  if (!list) {
-    showFilesNote(`The files cannot be read: ${viewErrorText(res.status, res.body)}`);
-    return;
-  }
-  showFilesNote(list.length ? '' : 'No files yet.');
-  el.filelist.replaceChildren(...list.map((f) => fileRow(v.name, f, v.login)));
-}
-
-function historyPath(c, cursor) {
-  const q = new URLSearchParams({ limit: String(PAGE) });
-  if (cursor) q.set('cursor', cursor);
-  return `/api/v1/chat/conversations/${encodeURIComponent(c.conversation)}/messages?${q}`;
-}
+const refreshSoon = makeCoalescer(() => void refresh(), REFRESH_GAP_MS);
+const listSoon = makeCoalescer(() => void reloadList(), REFRESH_GAP_MS);
 
 // Every live signal ends in refresh: the page never trusts an event's
-// payload, only the hub's history. One read at a time, a signal during a read
-// asking for one more, so answers apply in order.
+// payload, only the room's history. One read at a time, a signal during a
+// read asking for one more, so answers apply in order. There is no
+// after=: each read is the newest page.
 async function refresh() {
   const c = chat;
-  if (!c || !c.conversation) return;
+  if (!c) return;
   if (reading) {
     readAgain = true;
     return;
   }
   reading = true;
   try {
-    const res = await api(historyPath(c, ''));
+    const res = await api(roomHistoryPath(c.id, 0, PAGE));
     if (chat === c) {
       applyHistory(res);
-      if (res.ok) void markRead(c);
+      if (res.ok) {
+        seenUnsent(c, historyItems(res.body));
+        void markRead(c);
+      }
     } else {
-      readAgain = true; // the open chat still needs its read
+      readAgain = true; // the open room still needs its read
     }
   } finally {
     reading = false;
@@ -664,192 +751,145 @@ async function refresh() {
 
 function applyHistory(res) {
   if (!res.ok) {
-    if (!loaded) showNotice(`Cannot read the conversation: ${errorText(res.status, res.body)}`);
+    if (!loaded) showNotice(`Cannot read the room: ${errorText(res.status, res.body)}`);
     return;
   }
   const items = historyItems(res.body);
-  // A full page with nothing already held means more than a page arrived
-  // unseen: restart from it rather than show a hole. Only ids from history
-  // reads count: a just-sent message is in every newest page.
-  const restart = !loaded || (items.length >= PAGE && !items.some((m) => fromHistory.has(m.id)));
+  const more = pageMore(res.body);
+  // A newest page that starts after everything held, with more before it,
+  // may leave a hole: restart from it.
+  const restart = !loaded || pageRestarts(items, messages, more);
   if (restart) {
     messages.clear();
-    fromHistory.clear();
     generation++;
-    olderCursor = nextCursor(res.body);
-    el.older.hidden = !olderCursor;
+    olderMore = more && items.length > 0;
+    emptyMore = more && !items.length;
+    el.older.hidden = !olderMore;
   }
   const first = !loaded;
-  // New agent replies, for auto read-aloud: never the first page, and never
-  // a restart, which may be a page of history the chat had not shown.
-  const fresh = restart ? [] : sortedMessages(new Map(items.filter((m) => typeof m.id === 'string' && !messages.has(m.id) &&
-    classify(m, chat.userId, chat.id) === 'agent').map((m) => [m.id, m])));
+  // New agent replies, for auto read-aloud: never the first page, never a
+  // restart, which may be a page of history the room had not shown, and
+  // never an imported row.
+  const fresh = restart ? [] : sortedMessages(new Map(items.filter((m) => !messages.has(m.id) &&
+    classify(m) === 'agent' && m.imported !== true).map((m) => [m.id, m])));
   loaded = true;
-  for (const m of items) fromHistory.add(m.id);
-  if (mergeMessages(messages, items) || restart) render(first);
+  // A pending message that has grown late needs its note though nothing
+  // in the answer changed.
+  if (mergeMessages(messages, items) || restart || lateCount() !== lateShown) render(first);
   queueReplies(chat, fresh);
 }
 
-let acted = false;
-
-// Until the user acts the page marks nothing read: a link from another site
-// can open it (even in a window it closes) and pick the chat with #agent=.
-// A tap on a lever notification, relayed by the worker, counts.
-function hasActed() {
-  return acted || Boolean(navigator.userActivation && navigator.userActivation.hasBeenActive);
+// lateCount: the marks that would read "delivery not confirmed" now.
+function lateCount() {
+  const now = Date.now();
+  let n = 0;
+  for (const m of messages.values()) if (!m.imported) n += deliveryMarks(m, now, true).filter((d) => d.late).length;
+  return n;
 }
 
-function onAct() {
-  if (acted) return;
-  acted = true;
-  if (chat && chat.conversation) void markRead(chat);
+// The oldest message held, by the same order the room shows.
+function oldestSeq() {
+  const first = sortedMessages(messages)[0];
+  return first ? first.seq : 0;
 }
-for (const type of ['pointerdown', 'keydown', 'touchstart']) document.addEventListener(type, onAct, { capture: true, passive: true });
-
-async function markRead(c) {
-  if (document.visibilityState !== 'visible' || !hasActed()) return;
-  const newest = sortedMessages(messages).filter((m) => fromHistory.has(m.id)).pop();
-  if (!newest || typeof newest.id !== 'string' || lastMarked.get(c.conversation) === newest.id) return;
-  lastMarked.set(c.conversation, newest.id);
-  const res = await api(`/api/v1/chat/conversations/${encodeURIComponent(c.conversation)}/read`, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messageId: newest.id }),
-  });
-  if (res.ok) {
-    listSoon();
-    return;
-  }
-  // A fault may pass: a later read tries again. A refusal will not.
-  if (unclear(res) && lastMarked.get(c.conversation) === newest.id) lastMarked.delete(c.conversation);
-}
-
-// NOTE_REPLAY keeps the draft: a retry and the same words meant twice look
-// alike. The first answer may have been lost before the proxy recorded it,
-// so the agent may be unable to verify the message.
-const NOTE_STORED_AGAIN = 'Stored now. An earlier attempt had no clear answer: if the message shows twice above, both arrived.';
-const NOTE_TWICE = 'If it shows twice above, two attempts arrived.';
-const NOTE_REPLAY = 'The earlier attempt did arrive: the message is in the conversation, and nothing new was stored. ' +
-  'Press Send again only to post the same words a second time. ' +
-  'If the agent treats the message as unverified, send it in other words.';
-
-function setUnsent(c, v) {
-  c.unsent = v;
-  store(unsentKey(c.name), v ? JSON.stringify(v) : null);
-}
-
-// A record for another conversation is dropped: its key would get the hub's
-// answer for the old one.
-function loadUnsent(c) {
-  try {
-    const v = JSON.parse(stored(unsentKey(c.name)) || 'null');
-    if (!v || typeof v.text !== 'string' || typeof v.key !== 'string' || v.conversation !== c.conversation) {
-      store(unsentKey(c.name), null);
-      return;
-    }
-    // A record without a count is from a post: one try.
-    c.unsent = { text: v.text, key: v.key, conversation: v.conversation, tries: Number.isInteger(v.tries) && v.tries >= 0 ? v.tries : 1 };
-  } catch {
-    store(unsentKey(c.name), null); // not a record
-  }
-}
-
-// Moved to the per-agent keys once, so an unclear send keeps its key.
-function adoptOldRecords(l) {
-  const oldUnsent = stored(OLD_UNSENT_KEY);
-  const oldDraft = stored(OLD_DRAFT_KEY);
-  if (oldUnsent === null && oldDraft === null) return;
-  let owner = l.agents.find((a) => a.role === 'manager' && a.access === 'message');
-  try {
-    const v = JSON.parse(oldUnsent || 'null');
-    const match = v && typeof v.conversation === 'string' && l.agents.find((a) => a.conversation && a.conversation === v.conversation);
-    if (match) owner = match;
-    if (match && stored(unsentKey(match.name)) === null) store(unsentKey(match.name), oldUnsent);
-  } catch {
-    // not a record: dropped below
-  }
-  if (owner && oldDraft && !stored(draftKey(owner.name))) store(draftKey(owner.name), oldDraft);
-  store(OLD_UNSENT_KEY, null);
-  store(OLD_DRAFT_KEY, null);
-}
-
-const refreshSoon = makeCoalescer(() => void refresh(), REFRESH_GAP_MS);
-const listSoon = makeCoalescer(() => void reloadList(), REFRESH_GAP_MS);
 
 async function loadOlder() {
   const c = chat;
-  if (!c || !olderCursor) return;
+  const before = oldestSeq();
+  if (!c || !olderMore || !before) return;
   el.older.disabled = true;
   const asked = generation;
-  const res = await api(historyPath(c, olderCursor));
+  const res = await api(roomHistoryPath(c.id, before, PAGE));
   el.older.disabled = false;
-  // The list restarted meanwhile, or another chat opened: this page
+  // The list restarted meanwhile, or another room opened: this page
   // belongs to the old one.
   if (asked !== generation || chat !== c) return;
   if (!res.ok) {
     showError(`Cannot load earlier messages: ${errorText(res.status, res.body)}`);
     return;
   }
-  olderCursor = nextCursor(res.body);
-  el.older.hidden = !olderCursor;
-  const before = el.scroll.scrollHeight;
   const items = historyItems(res.body);
-  for (const m of items) fromHistory.add(m.id);
-  if (mergeMessages(messages, items)) {
-    // Earlier messages go on top, under the reader's eye: the view stays.
-    // A log that fitted was at its end and stays there; a scroll fires no
-    // event when scrollTop does not change, so pinned is measured here.
-    pinned = false;
-    render(false);
-    el.scroll.scrollTop += el.scroll.scrollHeight - before;
-    pinned = nearBottom();
-  }
+  // An empty page has nothing to page on from: what is older is hidden.
+  olderMore = pageMore(res.body) && items.length > 0;
+  el.older.hidden = !olderMore;
+  const height = el.scroll.scrollHeight;
+  // Earlier messages go on top, under the reader's eye: the view stays. A
+  // log that fitted was at its end and stays there; a scroll fires no event
+  // when scrollTop does not change, so pinned is measured here.
+  pinned = false;
+  mergeMessages(messages, items);
+  render(false);
+  el.scroll.scrollTop += el.scroll.scrollHeight - height;
+  pinned = nearBottom();
 }
 
+// readList reads the agent list and the room list together: {roster, rooms,
+// seq}, or {error, status, seq} when either cannot be read.
 async function readList() {
   const seq = ++listSeq;
-  const res = await api('/lever/api/agents');
-  const l = res.ok ? agentList(res.body) : null;
-  if (!l) return { error: errorText(res.status, res.body), status: res.status, seq };
-  l.seq = seq;
-  return l;
+  const [a, r] = await Promise.all([api('/lever/api/agents'), api('/lever/api/rooms')]);
+  const l = a.ok ? agentList(a.body) : null;
+  if (!l) return { error: errorText(a.status, a.body), status: a.status, seq };
+  const rs = r.ok ? roomList(r.body) : null;
+  if (!rs) return { error: errorText(r.status, r.body), status: r.status, seq };
+  return { roster: l, rooms: rs, seq };
 }
 
-const managerRow = () => roster && roster.agents.find((a) => a.role === 'manager' && a.access === 'message');
-
-// An answer older than the one shown is dropped. An agent with a new hub
-// record moves its chat to the new conversation: a message to the old one
-// would reach nobody.
-function applyRoster(l) {
+// An answer older than the one shown is dropped.
+function applyLists(l) {
   if (l.seq < appliedSeq) return;
   appliedSeq = l.seq;
-  roster = l;
-  // Every list read counts, the open chat's or not.
-  const busy = thinking && l.agents.find((x) => x.name === thinking.name);
+  if (!l.degraded) showListNote('');
+  roster = l.roster;
+  rooms = l.rooms;
+  claimStorage();
+  // Every list read counts, the open room's or not.
+  const busy = thinking && agentRow(thinking.agent);
   if (busy) noteActivity(busy);
-  renderRows();
+  syncWho();
+  // The agent list first: the other scripts read the room against it.
+  emitAgents();
+  if (openWant && (++openWant.reads > OPEN_WANT_READS || Date.now() - openWant.at > OPEN_WANT_MS)) openWant = null;
+  if (current) {
+    const r = roomById(current);
+    if (!r) {
+      closeChat();
+      return;
+    }
+    if (chat) {
+      const was = chat.room;
+      chat.room = r;
+      // A room that lets the login post now, or no longer, is opened again.
+      if (was.canPost !== r.canPost || twoAgent(r, roster) !== chat.agent) {
+        openRoom(r.id);
+        return;
+      }
+    }
+  }
+  renderRooms();
   syncAttach();
-  setLink(el.console, l.tier === 'operator' ? l.console : '');
-  syncActivity();
-  if (!current) return;
-  const a = l.agents.find((x) => x.name === current);
-  if (!a) {
-    closeChat();
-    return;
+  if (chat) applyView();
+  emitRoom();
+  // A room a lever:open-room named before the list held it.
+  const id = wantedRoom(openWant);
+  if (id) {
+    openWant = null;
+    openRoom(id);
   }
-  // An unknown state says nothing about the record: the chat stays.
-  if (a.access !== 'message' || !chat || (a.state !== 'unknown' && a.conversation !== chat.conversation)) {
-    openChat(current);
-    return;
-  }
-  applyView(a);
 }
 
-// Every state goes unknown, so inputs stay off until a read succeeds.
+// Every state goes unknown, so the composer of a room of two stays off until
+// a read succeeds.
 function degrade(failed) {
   if (!roster) return;
-  showListNote(`The agent list cannot be read: ${failed.error}. Trying again.`);
-  applyRoster({ ...roster, seq: failed.seq, agents: roster.agents.map((a) => ({ ...a, state: 'unknown', ...(a.access === 'message' ? { activity: '' } : {}) })) });
+  showListNote(`The room list cannot be read: ${failed.error}. Trying again.`);
+  const unknown = (m) => (m.kind === 'agent' ? { ...m, state: 'unknown' } : m);
+  applyLists({
+    degraded: true,
+    seq: failed.seq,
+    roster: { ...roster, agents: roster.agents.map((a) => ({ ...a, state: 'unknown', ...(a.access === 'message' ? { activity: '' } : {}) })) },
+    rooms: rooms.map((r) => ({ ...r, members: r.members.map(unknown) })),
+  });
 }
 
 // One read at a time, like refresh.
@@ -865,7 +905,7 @@ async function reloadList() {
       degrade(l);
     } else {
       showListNote('');
-      applyRoster(l);
+      applyLists(l);
     }
   } finally {
     listing = false;
@@ -876,43 +916,159 @@ async function reloadList() {
   }
 }
 
-function applyView(a) {
-  if (!chat || a.name !== chat.name) return;
+// applyView: what the open room's header and composer offer now.
+function applyView() {
+  const c = chat;
+  if (!c) return;
+  const r = c.room;
   syncDots();
-  const v = inputView(a, !!managerRow(), roster && roster.tier);
-  chat.view = v;
-  showState(chipText(a), v.input);
+  const a = twoView(c);
+  let v = { input: r.canPost, note: '', ask: false, wake: false };
+  if (c.agent) {
+    v = inputView(a, !!managerRoom(), roster && roster.tier);
+    showState(chipText(a), v.input);
+  } else if (r.kind === 'dm' || r.kind === 'agent') {
+    // A room of two the login reads but is not in: its agents' states.
+    const ag = agentsOf(r);
+    showState(ag.map((m) => `${m.name} ${chipText(m)}`).join(' · '), ag.every((m) => m.state === 'running'));
+  } else {
+    showState('', true);
+  }
+  c.view = v;
+  const many = r.kind === 'room' || r.kind === 'page';
+  shown(el.memberline, many ? r.members.map((m) => memberName(m, roster)).join(', ') : '');
+  el.roombar.hidden = !many;
+  setText(el.rule, many ? RULE : '');
+  el.filter.hidden = !many || !(roster && roster.handle);
+  if (el.filter.hidden && toMeOnly) setFilter(false);
+  // An operator is told when a contact reads what it types here.
+  const mark = roster && roster.tier === 'operator' ? contactMark(r) : '';
+  shown(el.contactmark, mark);
+  shown(el.composemark, r.canPost ? mark : '');
+  el.text.placeholder = placeholder(r, roster);
   el.text.disabled = !v.input;
   syncSend();
-  const after = renewed && renewed.name === a.name ? renewed.text : '';
-  showNote(waking === a.name ? `waking ${a.name}…` : renewing === a.name ? `starting ${a.name} on a new conversation…` : v.note || after);
-  syncNewConversation(a);
+  showNote(waking && waking === c.agent ? `waking ${c.agent}…` : v.note || c.sent || '');
   el.ask.hidden = !v.ask;
-  setText(el.ask, v.ask ? `Ask the manager to start ${a.name}` : '');
+  setText(el.ask, v.ask ? `Ask the manager to start ${c.agent}` : '');
+  if (!v.input) closeComplete();
 }
 
 function syncSend() {
-  el.send.disabled = sending || uploading || held || !chat || !chat.view || !chat.view.input;
+  el.send.disabled = sending || uploading || !chat || !chat.view || !chat.view.input;
   syncAttach();
 }
 
 function showUpload(text) {
-  setText(el.upload, text);
-  el.upload.hidden = !text;
+  shown(el.upload, text);
 }
 
 function showFilesNote(text) {
-  setText(el.filesnote, text);
-  el.filesnote.hidden = !text;
+  shown(el.filesnote, text);
 }
 
+// Files and voice are for rooms of two only.
 function syncAttach() {
-  const on = !!(roster && roster.files && chat && !chat.noFiles);
+  const a = chat ? agentRow(chat.agent) : null;
+  const on = !!(roster && roster.files && chat && chat.agent && !(a && a.noFiles));
   el.attach.hidden = !on || !roster.files.uploads;
   el.files.hidden = !on;
   el.attach.disabled = uploading || sending || !chat || !chat.view || !chat.view.input;
+  if (!on && filesOpen) closeFiles();
   syncMic();
   syncReadVoice();
+}
+
+// The To me filter: messages whose to names the reader.
+function setFilter(on) {
+  toMeOnly = on;
+  el.showall.setAttribute('aria-pressed', on ? 'false' : 'true');
+  el.showme.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (chat && loaded) render(!on);
+}
+
+// The handle completer: the room's handles that start with what follows an
+// "@" before the cursor, as a list under the message box.
+function syncComplete() {
+  const c = chat;
+  const at = c && c.room.canPost && !el.text.disabled ? completeAt(el.text.value, el.text.selectionEnd) : null;
+  const items = at ? completions(roomHandles(c.room, roster), at.prefix) : [];
+  if (!items.length) {
+    closeComplete();
+    return;
+  }
+  const keep = completing ? items.indexOf(completing.items[completing.index]) : -1;
+  completing = { at, items, index: Math.max(0, keep) };
+  renderComplete();
+}
+
+// The message box is the completer's combobox (chat.html: role, aria-
+// controls); the list's options are picked by a press on the option.
+function renderComplete() {
+  el.complete.hidden = false;
+  el.complete.replaceChildren(...completing.items.map((h, i) => {
+    const li = document.createElement('li');
+    li.id = `complete-${i}`;
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-selected', i === completing.index ? 'true' : 'false');
+    li.className = i === completing.index ? 'current' : '';
+    setText(li, `@${h}`);
+    // A press, not a click: the message box keeps its focus and cursor.
+    li.addEventListener('pointerdown', (ev) => ev.preventDefault());
+    li.addEventListener('click', () => pickComplete(i));
+    return li;
+  }));
+  el.text.setAttribute('aria-expanded', 'true');
+  el.text.setAttribute('aria-activedescendant', `complete-${completing.index}`);
+}
+
+function closeComplete() {
+  completing = null;
+  el.complete.hidden = true;
+  el.complete.replaceChildren();
+  el.text.setAttribute('aria-expanded', 'false');
+  el.text.removeAttribute('aria-activedescendant');
+}
+
+function pickComplete(i) {
+  if (!completing) return;
+  // The cursor may have moved since (a click, an arrow): pick only where
+  // the name being typed still is.
+  const at = completeAt(el.text.value, el.text.selectionEnd);
+  if (!at || at.start !== completing.at.start) {
+    syncComplete();
+    return;
+  }
+  const { value, cursor } = pickCompletion(el.text.value, el.text.selectionEnd, completing.at, completing.items[i]);
+  el.text.value = value;
+  try {
+    el.text.setSelectionRange(cursor, cursor);
+  } catch {
+    // no selection to set: the text is in all the same
+  }
+  closeComplete();
+  saveDraft();
+  grow();
+  el.text.focus();
+}
+
+// completeKey handles a key in the message box while the completer shows;
+// true when it was the completer's.
+function completeKey(ev) {
+  if (!completing || ev.isComposing || ev.keyCode === 229) return false;
+  const n = completing.items.length;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    completing.index = (completing.index + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n;
+    renderComplete();
+  } else if ((ev.key === 'Enter' && !ev.shiftKey) || ev.key === 'Tab') {
+    pickComplete(completing.index);
+  } else if (ev.key === 'Escape') {
+    closeComplete();
+  } else {
+    return false;
+  }
+  ev.preventDefault();
+  return true;
 }
 
 // Dictation (remote.voice): the clip is resampled to 16 kHz mono WAV and
@@ -984,7 +1140,7 @@ async function toggleMic() {
     showError('This browser cannot record here.');
     return;
   }
-  const r = { recorder, stream, chunks: [], started: Date.now(), max: cfg.maxSeconds, agent: c.name, chat: c, autoSend: autoSendOn(), timer: 0, discard: false, done: false };
+  const r = { recorder, stream, chunks: [], started: Date.now(), max: cfg.maxSeconds, room: c.id, chat: c, autoSend: autoSendOn(), timer: 0, discard: false, done: false };
   recorder.addEventListener('dataavailable', (ev) => {
     if (ev.data && ev.data.size) r.chunks.push(ev.data);
   });
@@ -1075,7 +1231,7 @@ async function finishDictation(r) {
       sendTranscript(text);
       return;
     }
-    placeTranscript(r.agent, text);
+    placeTranscript(r.room, text);
   } catch {
     showError('The recording could not be read in this browser.');
   } finally {
@@ -1103,21 +1259,21 @@ async function toWAV(buf, max) {
 // Auto-send: the transcript goes after what is in the box, and the whole box
 // is sent through send(), as a tap on Send would. finishDictation calls it
 // only while the chat the recording started in is the one shown, as the same
-// chat object: a chat left and opened again, or moved to a new hub record,
-// is a new one. A transcript never goes to another chat.
+// chat object: a chat left and opened again is a new one. A transcript never
+// goes to another room.
 function sendTranscript(text) {
   const v = el.text.value.trimEnd();
   el.text.value = insertText(v, v.length, v.length, text).value;
   saveDraft();
   grow();
-  if (sending || held) {
+  if (sending) {
     showError('The dictation is in the message box: press Send when the message before it has gone.');
     return;
   }
-  // An earlier attempt without a clear answer keeps its key only for the
-  // same text: sent with the dictation added, it could arrive twice.
-  if (chat.unsent) {
-    showError('The dictation is in the message box, after a message that may not have arrived: look at the conversation, then press Send.');
+  // An earlier attempt that was not stored keeps its key only for the same
+  // text: sent with the dictation added, it would be a second message.
+  if (liveUnsent(chat)) {
+    showError('The dictation is in the message box, after a message that was not stored: look at the conversation, then press Send.');
     return;
   }
   if (!chat.view || !chat.view.input) {
@@ -1127,8 +1283,8 @@ function sendTranscript(text) {
   void send();
 }
 
-function placeTranscript(agent, text) {
-  if (chat && chat.name === agent) {
+function placeTranscript(room, text) {
+  if (chat && chat.id === room) {
     const { value, cursor } = insertText(el.text.value, el.text.selectionStart, el.text.selectionEnd, text);
     el.text.value = value;
     try {
@@ -1141,8 +1297,8 @@ function placeTranscript(agent, text) {
     el.text.focus();
     return;
   }
-  const draft = stored(draftKey(agent)) || '';
-  store(draftKey(agent), insertText(draft, draft.length, draft.length, text).value);
+  const draft = stored(draftKey(room)) || '';
+  store(draftKey(room), insertText(draft, draft.length, draft.length, text).value);
 }
 
 // Read-aloud: server voices (lever-tool-tts on the operator's host) or, as
@@ -1164,6 +1320,9 @@ let hintShown = false; // the tap-to-enable hint has been shown once
 const speechOn = () => !!(window.speechSynthesis && typeof window.SpeechSynthesisUtterance === 'function');
 const serverSpeech = () => (roster && roster.readAloud && roster.speech) || null;
 const readAloudOn = () => !!(roster && roster.readAloud) && (speechOn() || !!serverSpeech());
+// Voice is for rooms of two: the open room is one the login is in with an
+// agent.
+const twoOpen = () => !!(chat && chat.agent);
 
 // A voice choice lasts on the device (localStorage), unlike per-tab drafts.
 function kept(key) {
@@ -1231,7 +1390,7 @@ function finished(s) {
 // shared device one login's choice never sends or speaks for another.
 const autoSendKey = () => `lever-auto-send:${roster ? roster.login : ''}`;
 const autoReadKey = () => `lever-auto-read:${roster ? roster.login : ''}`;
-const micOffered = () => !!(roster && roster.voice && chat && micSupported());
+const micOffered = () => !!(roster && roster.voice && twoOpen() && micSupported());
 // Storage off: the choice lasts for this page load.
 const optionMemo = new Map();
 function option(key) {
@@ -1243,7 +1402,7 @@ function setOption(key, on) {
   keep(key, on ? '1' : '0');
 }
 const autoSendOn = () => micOffered() && option(autoSendKey());
-const autoReadOn = () => !!chat && readAloudOn() && option(autoReadKey());
+const autoReadOn = () => twoOpen() && readAloudOn() && option(autoReadKey());
 
 // Only replies the open chat's history read brought after the first one
 // (refresh, never loadOlder or a restart) reach here.
@@ -1308,7 +1467,7 @@ function speak(m, button) {
   if (!text) return;
   const sv = serverSpeech();
   if (sv && chat && audioContext()) {
-    speakServer(m, button, text, sv, chat.name);
+    speakServer(m, button, text, sv, m.from);
     return;
   }
   speakDevice(m, button, text);
@@ -1470,7 +1629,7 @@ function syncReadVoice() {
     const v = pickVoice(voices, savedReadVoice(), speechLang());
     chosen = v ? v.voiceURI : '';
   }
-  el.readvoicerow.hidden = !chat || options.length < 2;
+  el.readvoicerow.hidden = !twoOpen() || options.length < 2;
   syncSettings();
   const key = `${sv ? 'server' : 'device'}\n${options.map((o) => o.value).join('\n')}`;
   if (el.readvoicerow.hidden || key === readVoices) return;
@@ -1500,7 +1659,7 @@ function filesShown(open) {
 // The settings button shows while any of its options applies to this chat.
 function syncSettings() {
   el.autosendrow.hidden = !micOffered();
-  el.autoreadrow.hidden = !(chat && readAloudOn());
+  el.autoreadrow.hidden = !(twoOpen() && readAloudOn());
   el.autosend.checked = option(autoSendKey());
   el.autoread.checked = option(autoReadKey());
   el.settings.hidden = el.readvoicerow.hidden && el.autosendrow.hidden && el.autoreadrow.hidden;
@@ -1529,7 +1688,7 @@ function closeSettings(refocus) {
 // The More menu: on a phone (chat.css) the chat's actions are not in the top
 // bar but in a menu that More opens. The same buttons serve both layouts;
 // only chat.css moves them. More shows while any action does.
-const actions = () => [el.refresh, el.newconv, el.activity, el.files, el.settings, el.terminal];
+const actions = () => [el.files, el.settings];
 
 function syncMore() {
   el.more.hidden = actions().every((b) => b.hidden);
@@ -1562,55 +1721,6 @@ function closeMenu(refocus) {
 // which shows it, takes it instead.
 function inView(button) {
   return !menuOpen && !el.more.hidden && button.offsetParent === null ? el.more : button;
-}
-
-// Recent activity: the open agent's terminal, read on demand. The text is
-// the agent's own and goes into a <pre> as text.
-function showActivityNote(text) {
-  setText(el.activitynote, text);
-  el.activitynote.hidden = !text;
-}
-
-function syncActivity() {
-  const a = current && roster ? roster.agents.find((x) => x.name === current) : null;
-  const on = !view && activityOffered(roster, a);
-  el.activity.hidden = !on;
-  syncMore();
-  if (!on) closeActivity();
-}
-
-function closeActivity() {
-  activityOpen = false;
-  activitySeq++;
-  el.activitypanel.hidden = true;
-  expanded(el.activity, false);
-  setText(el.activitytext, '');
-  el.activitytext.hidden = true;
-  setText(el.activitywhen, '');
-  el.activityreload.disabled = false;
-  showActivityNote('');
-}
-
-async function loadActivity() {
-  const name = current;
-  if (!activityOpen || !name) return;
-  const seq = ++activitySeq;
-  el.activityreload.disabled = true;
-  if (el.activitytext.hidden) showActivityNote('Reading the terminal…');
-  const res = await api(activityPath(name), { method: 'POST' });
-  if (seq !== activitySeq || current !== name || !activityOpen) return;
-  el.activityreload.disabled = false;
-  const got = res.ok ? activityText(res.body) : null;
-  if (!got) {
-    showActivityNote(`The terminal cannot be read: ${activityErrorText(res.status, res.body, name)}.`);
-    return;
-  }
-  setText(el.activitytext, got.text);
-  el.activitytext.hidden = !got.text;
-  setText(el.activitywhen, new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-  showActivityNote(!got.text ? 'The terminal is empty.' : got.truncated ? 'Only the last part is shown.' : '');
-  // The newest lines are at the end.
-  el.activitytext.scrollTop = el.activitytext.scrollHeight;
 }
 
 function closeFiles() {
@@ -1658,7 +1768,7 @@ function sendFile(name, file, progress) {
 async function upload(file) {
   const c = chat;
   const cfg = roster && roster.files;
-  if (!file || !c || c.noFiles || !cfg || uploading || sending) return;
+  if (!file || !c || !c.agent || el.attach.hidden || !cfg || uploading || sending) return;
   const why = fileCheck(file, cfg);
   if (why) {
     showError(why);
@@ -1669,11 +1779,11 @@ async function upload(file) {
   syncSend();
   showError('');
   showUpload(`Uploading ${shown}… 0%`);
-  const res = await sendFile(c.name, file, (pct) => showUpload(`Uploading ${shown}… ${pct}%`));
+  const res = await sendFile(c.agent, file, (pct) => showUpload(`Uploading ${shown}… ${pct}%`));
   uploading = false;
   showUpload('');
   syncSend();
-  const here = () => !!chat && chat.name === c.name;
+  const here = () => !!chat && chat.id === c.id;
   if (res.status !== 201 || !res.body || typeof res.body !== 'object' || typeof res.body.name !== 'string') {
     if (here()) showError(`Not uploaded: ${uploadErrorText(res.status, res.body)}`);
     return;
@@ -1681,10 +1791,10 @@ async function upload(file) {
   const name = oneLine(res.body.name, 120);
   if (filesOpen && here()) void loadFiles();
   if (c.unsent) {
-    // A message with no clear answer holds the unsent record and its key:
-    // the note would replace it, and a press of Send would then post that
+    // A message not yet stored holds the unsent record and its key: the
+    // note would replace it, and a press of Send would then post that
     // message under a new key, perhaps a second time.
-    if (here()) showError(`Uploaded ${name}. No chat message was sent about it while your last message has no clear answer: tell ${c.name} yourself.`);
+    if (here()) showError(`Uploaded ${name}. No chat message was sent about it while your last message is not stored: tell ${c.agent} yourself.`);
     return;
   }
   sending = true;
@@ -1694,20 +1804,24 @@ async function upload(file) {
   sending = false;
   syncSend();
   syncAttach();
-  if (!out.blocked && out.res && out.res.status === 201) {
-    setUnsent(c, null);
-    if (chat === c && out.res.body && typeof out.res.body === 'object' && mergeMessages(messages, [out.res.body])) render(true);
+  if (!out.blocked && storedNow(out.res)) {
+    dropUnsent(c);
+    const m = sentMessage(out.res);
+    if (chat === c && m && mergeMessages(messages, [m])) render(true);
     refreshSoon();
-  } else if (here()) {
-    showError(`Uploaded ${name}, but the chat message was not sent: ${out.blocked || reason(out.res)}. Tell ${c.name} yourself.`);
+  } else {
+    // The note is not tried again: the person tells the agent instead. The
+    // unsent record was the note's (upload starts only without one).
+    dropUnsent(c);
+    if (here()) showError(`Uploaded ${name}, but the chat message was not sent: ${out.blocked || reason(out.res)}. Tell ${c.agent} yourself.`);
   }
 }
 
 async function loadFiles() {
   const c = chat;
-  if (!c || !filesOpen) return;
+  if (!c || !c.agent || !filesOpen) return;
   const seq = ++filesSeq;
-  const res = await api(`/lever/api/files/${encodeURIComponent(c.name)}`);
+  const res = await api(`/lever/api/files/${encodeURIComponent(c.agent)}`);
   if (seq !== filesSeq || chat !== c) return;
   const list = res.ok ? fileList(res.body) : null;
   if (!list) {
@@ -1715,12 +1829,12 @@ async function loadFiles() {
     return;
   }
   showFilesNote(list.length ? '' : 'No files yet.');
-  el.filelist.replaceChildren(...list.map((f) => fileRow(c.name, f)));
+  el.filelist.replaceChildren(...list.map((f) => fileRow(c.agent, f)));
 }
 
 // The download link is built here, to lever's own route, never taken from
-// the answer. sender '' is this login.
-function fileRow(agent, f, sender = '') {
+// the answer.
+function fileRow(agent, f) {
   const li = document.createElement('li');
   li.className = `file ${f.direction}`;
   const a = document.createElement('a');
@@ -1733,123 +1847,134 @@ function fileRow(agent, f, sender = '') {
     a.setAttribute('download', '');
   }
   setText(a, f.name);
-  const meta = `${sizeText(f.size)} · ${when({ createdAt: f.at })}${off ? ' · downloads of shared files are off' : ''}`;
-  li.append(span('who', f.direction === 'received' ? `From ${agent}` : sender ? `From ${sender}` : 'You sent'), a, span('meta', meta));
+  const meta = `${sizeText(f.size)} · ${when({ time: f.at })}${off ? ' · downloads of shared files are off' : ''}`;
+  li.append(span('who', f.direction === 'received' ? `From ${agent}` : 'You sent'), a, span('meta', meta));
   return li;
 }
+
 
 function resetHistory() {
   stopReading();
   speakButtons.clear();
   el.readhint.hidden = true;
   messages.clear();
-  fromHistory.clear();
   generation++;
-  olderCursor = '';
+  olderMore = false;
+  emptyMore = false;
+  lateShown = 0;
   loaded = false;
   pinned = true;
   el.older.hidden = true;
+  el.hiddennote.hidden = true;
   dotsShown = false;
   dotsNode = null;
   el.list.replaceChildren();
 }
 
-function openChat(name) {
-  leaveTranscript();
+function openRoom(id) {
   cancelDictation();
-  const a = roster && roster.agents.find((x) => x.name === name);
-  if (!a) {
+  const r = roomById(id);
+  if (!r) {
     closeChat();
     return;
   }
   closeMenu(false);
-  current = a.name;
-  store(OPEN_KEY, a.name);
+  closeComplete();
+  current = r.id;
+  store(OPEN_KEY, r.id);
   document.body.classList.add('chatting');
-  document.title = a.name;
-  setText(el.agent, a.name);
-  setText(el.label, a.label);
-  el.label.hidden = !a.label;
-  setLink(el.terminal, roster.tier === 'operator' ? a.terminal : '');
-  syncNewConversation(a);
+  const title = roomTitle(r, roster);
+  document.title = title;
+  setText(el.room, title);
+  // A room of two's title names its agent (a hook: data-agent).
+  const dmAgent = r.kind === 'dm' ? (agentsOf(r)[0] || {}).name : '';
+  if (dmAgent) el.room.setAttribute('data-agent', dmAgent);
+  else el.room.removeAttribute('data-agent');
+  const agent = twoAgent(r, roster);
+  const a = agentRow(agent || (r.kind === 'dm' ? (agentsOf(r)[0] || {}).name : ''));
+  const label = a ? a.label : '';
+  setText(el.label, label);
+  el.label.hidden = !label;
   resetHistory();
   closeFiles();
-  closeActivity();
-  syncActivity();
+  setFilter(false);
   showError('');
-  // A failure that ended while another chat was open is shown once here.
-  if (renewed && renewed.name === a.name && renewed.error) {
-    showError(renewed.error);
-    renewed = null;
-  }
-  renderRows();
-  if (a.access !== 'message') {
-    chat = null;
-    syncAttach();
-    showState(chipText(a), false);
-    showNote('');
-    showNotice('');
-    el.viewonly.hidden = false;
-    el.form.hidden = true;
-    return;
-  }
-  el.viewonly.hidden = true;
-  el.form.hidden = false;
-  chat = { name: a.name, id: a.id, conversation: a.conversation, userId: roster.userId, unsent: null, view: null, noFiles: !!a.noFiles };
-  if (chat.conversation) loadUnsent(chat);
+  chat = { id: r.id, room: r, agent, unsent: null, view: null, sent: '' };
+  renderRooms();
+  el.form.hidden = !r.canPost;
+  el.readonly.hidden = r.canPost;
+  loadUnsent(chat);
   loadDraft();
-  applyView(a);
+  applyView();
+  syncAttach();
   grow();
-  if (!chat.conversation) {
-    showNotice(a.state === 'unknown' ? 'The conversation cannot be read while the state is unknown.' : `${a.name} has no record on the hub yet.`);
-    return;
-  }
   showNotice('');
+  emitRoom();
   void refresh();
 }
 
+// openAgentRoom opens the login's room of two with agent name (a
+// notification, a /lever/go link).
+function openAgentRoom(name) {
+  const r = rooms.find((x) => twoAgent(x, roster) === name);
+  if (r) openRoom(r.id);
+  return !!r;
+}
+
+
 function closeChat() {
-  leaveTranscript();
+  openWant = null;
   cancelDictation();
   closeMenu(false);
+  closeComplete();
   current = '';
   chat = null;
   store(OPEN_KEY, null);
   document.body.classList.remove('chatting');
   document.title = 'Chat';
-  setText(el.agent, 'Chat');
+  setText(el.room, 'Chat');
+  el.room.removeAttribute('data-agent');
   setText(el.label, '');
   el.label.hidden = true;
-  setLink(el.terminal, '');
-  syncNewConversation(null);
   showState('', true);
+  shown(el.memberline, '');
+  el.roombar.hidden = true;
+  shown(el.contactmark, '');
+  shown(el.composemark, '');
+  setFilter(false);
   resetHistory();
   closeFiles();
-  syncActivity();
   showUpload('');
   showError('');
   showNote('');
-  el.viewonly.hidden = true;
+  el.readonly.hidden = true;
   el.form.hidden = true;
   syncAttach();
-  showNotice('Choose an agent from the list.');
-  if (roster) renderRows();
-  if (contacts) renderContacts();
+  showNotice('Choose a room from the list.');
+  if (roster) renderRooms();
+  emitRoom();
 }
 
-// An event is only a hint to read again. A stream the browser gave up on is
-// replaced by the poll, which also reopens it.
+// An event is only a hint to read again: the proxy sends only this login's.
+// update names the room that changed; reload says events may have been
+// missed. A stream the browser gave up on is replaced by the poll, which
+// also reopens it.
 function openStream() {
-  if (!roster || !roster.userId) return;
-  const uid = roster.userId;
+  if (!roster) return;
   if (stream) stream.close();
-  stream = new EventSource(`/events?sub=${encodeURIComponent(`user.${uid}.chat.>`)}`);
+  stream = new EventSource('/lever/api/events');
   stream.addEventListener('update', (ev) => {
+    let room = '';
     try {
-      if (!isChatSubject(JSON.parse(ev.data).subject, uid)) return;
+      const d = JSON.parse(ev.data);
+      room = d && typeof d.room === 'string' ? d.room : '';
     } catch {
-      return; // not ours to read
+      // not ours to read: the list is read all the same
     }
+    listSoon();
+    if (room && chat && room === chat.id) refreshSoon();
+  });
+  stream.addEventListener('reload', () => {
     listSoon();
     refreshSoon();
   });
@@ -1879,189 +2004,176 @@ function newKey() {
   return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-function post(c, text, key) {
-  return api(`/api/v1/chat/conversations/${encodeURIComponent(c.conversation)}/messages`, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content: text, idempotency_key: key }),
-  });
+// whole: the person confirmed "send to the whole room" after the server
+// refused a first name that is no member.
+function post(c, text, key, whole) {
+  return postJSON(`${roomPath(c.id)}/messages`, whole ? { text, key, wholeRoom: true } : { text, key });
 }
 
-// unclear: the hub may have stored the message (no answer, or a fault in
-// between). A 4xx refusal is not unclear.
+// unclear: no answer, or a fault in between. The broker may have stored the
+// message; a press of Send with the same text and key stores it at most once.
+// A 4xx refusal is not unclear.
 function unclear(res) {
   return !res.status || res.status >= 500;
 }
 
-// A success that is not the stored message came from something in the hub's
-// place (a front, a cache), so whether it was stored is open.
-function okButNoMessage(res) {
-  return res.status >= 200 && res.status < 300 && res.status !== 201;
+// sentMessage is the stored message a post's answer carries, the login's
+// own, or null.
+function sentMessage(res) {
+  const b = res && res.body;
+  const m = b && typeof b === 'object' ? messageItem(b.message) : null;
+  return m && m.mine && m.fromKind === 'user' ? m : null;
+}
+
+// 201: stored now. 200: stored before under this key (a repeat). Both carry
+// the stored message; a success without one came from something in the
+// proxy's place (a front, a cache), so the page cannot count it as stored.
+function storedNow(res) {
+  return (res.status === 201 || res.status === 200) && !!sentMessage(res);
+}
+
+// A success without the message is no refusal: the key stays, as for a fault.
+function notRefused(res) {
+  return unclear(res) || (res.status >= 200 && res.status < 300);
 }
 
 // The body of a success that is not a message is not shown: it is another
 // party's page.
 function reason(res) {
-  return okButNoMessage(res) ? `unexpected answer (HTTP ${res.status})` : errorText(res.status, res.body);
+  return res.status >= 200 && res.status < 300 ? `unexpected answer (HTTP ${res.status})` : sendErrorText(res.status, res.body);
 }
 
-// The hub answers a key whose earlier send is still running (a wake can take
-// minutes) with 409 send_in_progress. That attempt may yet be stored; this
-// one stored nothing.
-function inProgress(res) {
-  const err = res.body && typeof res.body === 'object' ? res.body.error : null;
-  return res.status === 409 && !!err && typeof err === 'object' && err.code === 'send_in_progress';
+function errorWord(res) {
+  return res && res.body && typeof res.body === 'object' && typeof res.body.error === 'string' ? res.body.error : '';
 }
 
-// The hub answers a key it has seen with 200 and the message stored then.
-function replayed(res) {
-  return res.status === 200 && !!res.body && typeof res.body === 'object' && typeof res.body.id === 'string';
-}
-
-// send keeps chat c to the end: what it shows, it shows only while c's agent
-// is still open.
+// send keeps room c to the end: what it shows, it shows only while c is
+// still open. A person sees one of two outcomes: stored (the draft clears
+// and the message shows) or not stored (the draft stays).
 async function send() {
   const c = chat;
   const text = el.text.value.trim();
   // Not during an upload: its chat note goes through deliver too, and two
   // sends at once would share the one unsent record.
-  if (sending || uploading || held || !text || !c || !c.conversation) return;
+  if (sending || uploading || !text || !c) return;
   const length = messageLength(text);
   if (length > MAX_MESSAGE) {
     showError(`The message is ${length} characters; the limit is ${MAX_MESSAGE}.`);
     return;
   }
   sending = true;
+  openWant = null;
+  closeComplete();
   syncSend();
   showError('');
-  renewed = null;
+  c.sent = '';
   const out = await deliver(c, text);
   sending = false;
   syncSend();
-  // The same agent's chat may have moved to a new record meanwhile; its
-  // composer still holds this agent's draft. Its messages are another
-  // conversation's, so only c's own view gets the stored message.
-  const here = !!chat && chat.name === c.name;
+  const here = !!chat && chat.id === c.id;
   const say = (t) => {
     if (here) showError(t);
   };
-  const { res, again, earlier } = out;
+  const { res, reused } = out;
   if (out.blocked) {
     say(`Not sent: ${out.blocked}`);
-  } else if (res.status === 201) {
-    // Stored now. This is the only answer that clears the draft, and only
-    // the text that was sent: text typed while the send was under way stays.
-    setUnsent(c, null);
+  } else if (out.declined) {
+    // The whole room was not wanted: nothing was stored, and the key is
+    // done with unless an earlier attempt may be stored under it.
+    if (!reused) dropUnsent(c);
+    say('Not sent. Your message is kept: name a member, or send it to the whole room.');
+  } else if (storedNow(res)) {
+    // Stored. Only this answer clears the draft, and only the text that was
+    // sent: text typed while the send was under way stays.
+    dropUnsent(c);
     if (here && el.text.value.trim() === text) {
       el.text.value = '';
       saveDraft();
       grow();
-    } else if (!here && (stored(draftKey(c.name)) || '').trim() === text) {
-      store(draftKey(c.name), '');
+    } else if (!here && (stored(draftKey(c.id)) || '').trim() === text) {
+      store(draftKey(c.id), '');
     }
+    c.sent = unresolvedNote(res.body);
+    if (chat === c) applyView();
     startThinking(c);
-    // A sent message shows at once, wherever the chat was scrolled to.
+    // A sent message shows at once, wherever the room was scrolled to.
     if (chat === c) pinned = true;
-    if (chat === c && res.body && typeof res.body === 'object' && mergeMessages(messages, [res.body])) render(true);
+    if (chat === c && mergeMessages(messages, [sentMessage(res)])) render(true);
     else if (chat === c) {
       syncDots();
       toEnd();
     }
-    // The hub keeps a key for a few minutes, in memory. A 201 for a key
-    // sent before means it did not know the key: the earlier attempt never
-    // arrived, or it did and the hub has forgotten. The page cannot tell.
-    if (again) say(NOTE_STORED_AGAIN);
     refreshSoon();
-  } else if (again && replayed(res)) {
-    // The hub had this key already. The record goes, so another press is a new
-    // message; Send rests first so a double tap is not that press. After two or
-    // more unclear attempts the hub may have stored each.
-    setUnsent(c, null);
-    startThinking(c);
-    if (chat === c) {
-      pinned = true;
-      syncDots();
-      toEnd();
-    }
-    say(earlier > 1 ? `${NOTE_REPLAY} ${NOTE_TWICE}` : NOTE_REPLAY);
-    hold();
+  } else if (notRefused(res)) {
+    // Not stored as far as the page knows. The draft and its key stay, so
+    // a later press with the same text is stored at most once.
+    say(`Not stored (${reason(res)}). Your message is kept: press Send to try again.`);
     refreshSoon();
-  } else if (unclear(res) || okButNoMessage(res) || inProgress(res)) {
-    // The running attempt is the one already counted, not this one.
-    if (inProgress(res)) setUnsent(c, { ...c.unsent, tries: Math.max(earlier, 1) });
-    say(`No clear answer (${reason(res)}). The message may have arrived: look at the conversation first. A repeat within a few minutes is stored only once.`);
-    refreshSoon();
-    listSoon();
-  } else if (again) {
-    // The hub refused this attempt, which says nothing about the earlier
-    // one. The key stays, so a later press still finds it; the refused
-    // attempt did not arrive, so it is not counted.
-    setUnsent(c, { ...c.unsent, tries: earlier });
-    say(`This attempt was refused (${reason(res)}). An earlier attempt had no clear answer and may have arrived: look at the conversation.`);
     listSoon();
   } else {
-    // A first attempt the hub refused: nothing arrived, and the key is
-    // done with.
-    setUnsent(c, null);
+    // Refused: this attempt stored nothing. A key no earlier attempt used is
+    // done with; one an earlier unanswered attempt used stays, as that
+    // attempt may be stored (a later press under it is stored at most once),
+    // unless the broker says the key is taken. The draft stays in the box.
+    if (!reused || errorWord(res) === 'key-reused') dropUnsent(c);
     say(`Not sent: ${reason(res)}`);
     listSoon();
   }
   if (here) el.text.focus();
 }
 
-function hold() {
-  held = true;
-  syncSend();
-  setTimeout(() => {
-    held = false;
-    syncSend();
-  }, HOLD_MS);
-}
-
-// deliver returns {res, again, earlier}, or {blocked} when nothing was posted.
+// deliver returns {res, reused}, {declined, reused} when the person said no
+// to the whole room, or {blocked} when nothing was posted. reused: the key
+// was the unsent record's, from an earlier attempt.
 async function deliver(c, text) {
-  // Ask lever first: a fresh start gives the agent a new hub record, and a
-  // message to the old one would reach nobody.
   const l = await readList();
   if (l.error) return { blocked: l.error };
-  applyRoster(l);
-  const a = l.agents.find((x) => x.name === c.name);
-  if (!a || a.access !== 'message') return { blocked: `${c.name} is no longer in your list.` };
-  if (a.conversation !== c.conversation) {
-    return { blocked: `${c.name} has a new hub record, and the chat now shows it. Press Send again to send there.` };
+  applyLists(l);
+  const r = l.rooms.find((x) => x.id === c.id);
+  if (!r || !r.canPost) return { blocked: 'you can no longer post in this room.' };
+  // The room is no longer the one the page opened (its agent changed):
+  // nothing is posted or woken for the old one.
+  if (twoAgent(r) !== c.agent) return { blocked: 'the room changed; open it again.' };
+  // reused is decided before the wake: the wake records a fresh key for
+  // new text first, and a key no earlier attempt posted is not reused.
+  const old = liveUnsent(c);
+  const reuse = !!old && old.text === text;
+  if (c.agent) {
+    const a = twoView(c);
+    const view = inputView(a, !!managerRoom(), roster && roster.tier);
+    if (!view.input) return { blocked: view.note || `${c.agent} cannot take messages now (${chipText(a)}).` };
+    // Only an agent the list holds is woken: the room alone does not say
+    // whether it is the manager, which the page never wakes.
+    if (view.wake && agentRow(c.agent)) {
+      const woken = await wake(c, text);
+      if (woken) return woken;
+    }
   }
-  const view = inputView(a, !!managerRow(), roster && roster.tier);
-  if (!view.input) return { blocked: view.note || `${c.name} cannot take messages now (${chipText(a)}).` };
-  if (view.wake) {
-    const woken = await wake(c, text);
-    if (woken) return woken;
-  }
-  const reuse = !!c.unsent && c.unsent.text === text && c.unsent.conversation === c.conversation;
-  const key = reuse ? c.unsent.key : newKey();
-  const earlier = reuse ? c.unsent.tries : 0;
-  const again = earlier > 0;
+  // The wake's record, when it wrote one, holds this text's key.
+  const same = c.unsent && c.unsent.text === text ? c.unsent : null;
+  const key = same ? same.key : newKey();
   // The record is written BEFORE the post: a reload while the post is under
-  // way restores the draft, and must restore its key with it.
-  setUnsent(c, { text, key, conversation: c.conversation, tries: earlier + 1 });
-  let res = await post(c, text, key);
-  if (res.status === 401 || res.redirect) {
-    // The hub forgot the session. A read makes the proxy sign in again;
-    // then the message goes once more under the same key.
-    await api(historyPath(c, ''));
-    res = await post(c, text, key);
+  // way restores the draft, and must restore its key with it. A retry keeps
+  // the record's age.
+  setUnsent(c, { text, key, at: same ? same.at : Date.now() });
+  let res = await post(c, text, key, false);
+  // The text starts with a name that is no member here: the server stored
+  // nothing. On yes it goes to every agent of the room, under the same key.
+  // The question quotes the server's refusal, never the page's reading.
+  if (res.status === 400 && errorWord(res) === 'unknown_mention') {
+    if (!window.confirm(wholeRoomAsk(res.body))) return { declined: true, reused: reuse };
+    res = await post(c, text, key, true);
   }
-  return { res, again, earlier };
+  return { res, reused: reuse };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// wake returns null once the agent runs, or {blocked}. The unsent record is
-// written first with no post counted, so a reload keeps the text's key.
+// wake returns null once the agent of room c runs, or {blocked}. The unsent
+// record is written first, so a reload keeps the text's key.
 async function wake(c, text) {
-  const name = c.name;
-  if (!(c.unsent && c.unsent.text === text && c.unsent.conversation === c.conversation)) {
-    setUnsent(c, { text, key: newKey(), conversation: c.conversation, tries: 0 });
-  }
+  const name = c.agent;
+  if (!(c.unsent && c.unsent.text === text)) setUnsent(c, { text, key: newKey(), at: Date.now() });
   waking = name;
   showWakeView();
   try {
@@ -2075,15 +2187,13 @@ async function wake(c, text) {
       await sleep(WAKE_POLL_MS);
       const l = await readList();
       if (l.error) continue;
-      applyRoster(l);
-      const a = l.agents.find((x) => x.name === name);
-      if (!a || a.access !== 'message') return { blocked: `${name} is no longer in your list.` };
-      if (a.state === 'unknown') continue;
-      if (a.conversation !== c.conversation) {
-        return { blocked: `${name} has a new hub record, and the chat now shows it. Press Send again to send there.` };
-      }
-      if (a.state === 'running') return null;
-      if (!['suspended', 'stopped', 'starting'].includes(a.state)) return { blocked: `${name} did not wake (${chipText(a)}).` };
+      applyLists(l);
+      if (!l.rooms.some((x) => x.id === c.id && x.canPost)) return { blocked: 'you can no longer post in this room.' };
+      const a = l.roster.agents.find((x) => x.name === name);
+      const state = a ? a.state : 'unknown';
+      if (state === 'unknown') continue;
+      if (state === 'running') return null;
+      if (!['suspended', 'stopped', 'starting'].includes(state)) return { blocked: `${name} did not wake (${chipText(a)}).` };
     }
     return { blocked: `${name} did not wake in time. Your message is kept; send it again later.` };
   } finally {
@@ -2092,58 +2202,8 @@ async function wake(c, text) {
   }
 }
 
-function syncNewConversation(a) {
-  el.newconv.hidden = !newConversationOffered(roster, a);
-  el.newconv.disabled = !!renewing;
-  syncMore();
-}
-
-// The manager's new conversation: asked twice when it is mid-turn, then
-// followed by its own status until lever says how it ended. The draft stays
-// in the box throughout.
-async function newConversation() {
-  const c = chat;
-  if (!c || renewing) return;
-  const name = c.name;
-  if (!window.confirm(newConversationAsk(name))) return;
-  showError('');
-  renewed = null;
-  renewing = name;
-  showWakeView();
-  try {
-    let res = await api(NEW_CONVERSATION_PATH, { method: 'POST' });
-    const word = (r) => (r.body && typeof r.body === 'object' ? r.body.error : '');
-    if (res.status === 409 && word(res) === 'busy') {
-      if (!window.confirm(newConversationForceAsk(name))) return;
-      res = await api(NEW_CONVERSATION_PATH, { method: 'POST', body: JSON.stringify({ force: true }) });
-    }
-    if (res.status !== 202) {
-      showError(newConversationText(res.status, res.body, name));
-      return;
-    }
-    const id = res.body && typeof res.body === 'object' && typeof res.body.id === 'string' ? res.body.id : '';
-    let out = null;
-    for (let i = 0; i < NEW_CONVERSATION_POLLS && !out; i++) {
-      await sleep(WAKE_POLL_MS);
-      const s = await api(NEW_CONVERSATION_STATUS_PATH, { method: 'POST', body: JSON.stringify({ id }) });
-      out = newConversationOutcome(s.status, s.body, name);
-    }
-    if (!out) out = { note: newConversationLostText(name) };
-    if (out.error && chat && chat.name === name) {
-      showError(out.error);
-    } else {
-      renewed = { name, text: out.note || '', error: out.error || '' };
-    }
-  } finally {
-    renewing = '';
-    showWakeView();
-    listSoon();
-  }
-}
-
 function showWakeView() {
-  const a = chat && roster && roster.agents.find((x) => x.name === chat.name);
-  if (a) applyView(a);
+  if (chat) applyView();
 }
 
 function grow() {
@@ -2152,19 +2212,19 @@ function grow() {
 }
 
 function saveDraft() {
-  if (chat) store(draftKey(chat.name), el.text.value);
+  if (chat) store(draftKey(chat.id), el.text.value);
 }
 
 function loadDraft() {
-  el.text.value = stored(draftKey(chat.name)) || '';
+  el.text.value = stored(draftKey(chat.id)) || '';
 }
 
 // Nothing is sent: the draft is the person's to edit.
 function askManager() {
-  const mgr = managerRow();
-  if (!chat || !mgr) return;
-  const draft = askDraft(chat.name);
-  openChat(mgr.name);
+  const mgr = managerRoom();
+  if (!chat || !chat.agent || !mgr) return;
+  const draft = askDraft(chat.agent);
+  openRoom(mgr.id);
   if (!chat) return;
   const now = el.text.value.trimEnd();
   if (!now.includes(draft)) el.text.value = now ? `${now}\n${draft}` : draft;
@@ -2240,8 +2300,10 @@ function setOptIn(on) {
 // A notification tap relayed by lever's own worker counts as acting (hasActed).
 function onWorkerMessage(ev) {
   const d = ev && ev.data;
-  const name = d && typeof d.agent === 'string' ? hashAgent(`#agent=${d.agent}`) : '';
-  if (name && roster && roster.agents.some((a) => a.name === name)) openChat(name);
+  const room = d && typeof d.room === 'string' ? hashRoom(`#room=${d.room}`) : '';
+  const name = !room && d && typeof d.agent === 'string' ? hashAgent(`#agent=${d.agent}`) : '';
+  if (room && roomById(room)) openRoom(room);
+  else if (name && roster) openAgentRoom(name);
   onAct();
 }
 
@@ -2319,38 +2381,72 @@ async function togglePush() {
   }
 }
 
+
 async function start() {
   const l = await readList();
   if (l.error) {
-    // A refusal stays one: no retry loop against the fence.
+    // A refusal stays one: no retry loop against the gate.
     if (l.status === 403) {
       showListNote(`This login may not use the chat page: ${l.error}.`);
       return;
     }
-    // The hub may be starting: keep trying rather than leave a dead page.
-    showListNote(`The agent list cannot be read yet: ${l.error}. Trying again.`);
+    // The broker may be starting: keep trying rather than leave a dead page.
+    showListNote(`The room list cannot be read yet: ${l.error}. Trying again.`);
     setTimeout(() => void start(), RETRY_MS);
     return;
   }
   showListNote('');
-  adoptOldRecords(l);
-  applyRoster(l);
-  if (roster.tier === 'operator') {
-    void reloadContacts();
-    setInterval(pollView, CONTACTS_MS);
-  }
+  applyLists(l);
   setInterval(poll, LIST_MS);
   document.addEventListener('visibilitychange', poll);
   // The stream first, so a message stored while a history is read still
   // raises an event.
   openStream();
-  const fromHash = hashAgent(location.hash);
-  if (fromHash) history.replaceState(null, '', '/lever/chat');
-  const want = fromHash || stored(OPEN_KEY);
-  if (want && roster.agents.some((a) => a.name === want)) openChat(want);
-  else closeChat();
+  const hashedRoom = hashRoom(location.hash);
+  const hashedAgent = hashAgent(location.hash);
+  if (hashedRoom || hashedAgent) history.replaceState(null, '', '/lever/chat');
+  const want = hashedRoom || stored(OPEN_KEY);
+  if (hashedAgent && openAgentRoom(hashedAgent)) {
+    // opened
+  } else if (want && roomById(want)) {
+    openRoom(want);
+  } else {
+    closeChat();
+  }
   void setupPush();
 }
+
+// The other scripts' events (see HOOKS at the top).
+// wantedRoom is the listed room a lever:open-room detail names, else ''.
+function wantedRoom(w) {
+  if (!w) return '';
+  if (w.room) return roomById(w.room) ? w.room : '';
+  const r = rooms.find((x) => twoAgent(x, roster) === w.agent);
+  return r ? r.id : '';
+}
+
+document.addEventListener('lever:open-room', (ev) => {
+  const d = ev && ev.detail;
+  const room = d && typeof d.room === 'string' ? d.room : '';
+  const agent = d && typeof d.agent === 'string' ? d.agent : '';
+  const w = ROOM_ID.test(room) ? { room } : AGENT_NAME.test(agent) ? { agent } : null;
+  if (!w || !roster) return;
+  const id = wantedRoom(w);
+  if (id) {
+    openWant = null;
+    if (id !== current) openRoom(id);
+    return;
+  }
+  openWant = { ...w, at: Date.now(), reads: 0 };
+  void reloadList();
+});
+document.addEventListener('lever:reload', () => {
+  if (roster) void reloadList();
+});
+document.addEventListener('lever:room-request', () => {
+  emitAgents();
+  emitRoom();
+});
 
 el.form.addEventListener('submit', (ev) => {
   ev.preventDefault();
@@ -2359,8 +2455,16 @@ el.form.addEventListener('submit', (ev) => {
 el.text.addEventListener('input', () => {
   grow();
   saveDraft();
+  syncComplete();
+});
+el.text.addEventListener('blur', () => closeComplete());
+// A cursor moved by a click or a key follows the completer.
+el.text.addEventListener('click', () => syncComplete());
+el.text.addEventListener('keyup', (ev) => {
+  if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(ev.key)) syncComplete();
 });
 el.text.addEventListener('keydown', (ev) => {
+  if (completeKey(ev)) return;
   // Enter sends where there is a keyboard and a mouse; on a touch screen it
   // is a new line, and the button sends. An Enter that confirms an input
   // method's composition is neither (keyCode 229 is how Safari reports it).
@@ -2370,13 +2474,10 @@ el.text.addEventListener('keydown', (ev) => {
   // A held key repeats: one press, one send (and no new lines from it).
   if (!ev.repeat) void send();
 });
-el.older.addEventListener('click', () => void (view ? readTranscript(viewOlder) : loadOlder()));
-el.refresh.addEventListener('click', () => {
-  void readTranscript('');
-  void loadViewFiles();
-});
+el.older.addEventListener('click', () => void loadOlder());
+el.showall.addEventListener('click', () => setFilter(false));
+el.showme.addEventListener('click', () => setFilter(true));
 el.back.addEventListener('click', closeChat);
-el.newconv.addEventListener('click', () => void newConversation());
 el.ask.addEventListener('click', askManager);
 el.push.addEventListener('click', () => void togglePush());
 el.attach.addEventListener('click', () => {
@@ -2391,7 +2492,8 @@ el.settings.addEventListener('click', () => {
   else closeSettings(true);
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key !== 'Escape') return;
+  // An Escape the completer took is its own.
+  if (ev.key !== 'Escape' || ev.defaultPrevented) return;
   // The settings panel first: it may have been opened from the menu.
   if (!el.settingspanel.hidden) {
     ev.preventDefault();
@@ -2451,17 +2553,6 @@ if (speechOn() && typeof window.speechSynthesis.addEventListener === 'function')
   // Voices load late in some browsers.
   window.speechSynthesis.addEventListener('voiceschanged', syncReadVoice);
 }
-el.activity.addEventListener('click', () => {
-  if (activityOpen) {
-    closeActivity();
-    return;
-  }
-  activityOpen = true;
-  el.activitypanel.hidden = false;
-  expanded(el.activity, true);
-  void loadActivity();
-});
-el.activityreload.addEventListener('click', () => void loadActivity());
 el.files.addEventListener('click', () => {
   if (filesOpen) {
     closeFiles();
@@ -2481,7 +2572,7 @@ el.scroll.addEventListener('scroll', () => {
 // message box, a note or panel.
 if (typeof ResizeObserver === 'function') {
   const ro = new ResizeObserver(stickToEnd);
-  for (const n of [el.scroll, el.older, el.notice, el.viewonly, el.readonly, el.filespanel, el.list]) ro.observe(n);
+  for (const n of [el.scroll, el.older, el.hiddennote, el.notice, el.readonly, el.filespanel, el.list]) ro.observe(n);
 }
 // The page fills the visible part of the screen. iOS Safari keeps the page
 // its full height under an open keyboard and slides it up, header and all,

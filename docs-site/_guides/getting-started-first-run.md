@@ -25,8 +25,6 @@ hello-worker/             # instance root, run `lever` here; NOT mounted
 name: hello-worker
 backend: orbstack
 tree: workspace          # a confined SUBDIR; the root itself is never mounted
-scion:
-  version: 493f962f      # pin a scion commit; a lever release ships this one prebuilt
 # api-key is the secure default (the real key never enters the container) but
 # needs a Console API key. This demo opts into subscription (your Claude OAuth
 # token), so egress stays open and the token is projected to the agents.
@@ -35,7 +33,7 @@ broker:
 manager:
   image: lever.local/lever-claude
   prompt_file: manager.md   # resolved at the root (host-only), not inside the mount
-  credential_file: ~/.scion/oauth-token  # YOU supply this: your Claude OAuth token (0600)
+  credential_file: ~/.config/lever/oauth-token  # YOU supply this: your Claude OAuth token (0600)
   allow_ports: []
 workers:
   - name: worker
@@ -68,13 +66,6 @@ You'll see a `backend: <profile summary>` line, then the ordered plan:
 ```
   broker-up
   load-image              lever.local/lever-claude:arm64
-  init-machine
-  config-registry
-  scion-server
-  hub-identity            /…/hello-worker/workspace
-  credential              ~/.scion/oauth-token
-  register-project        /…/hello-worker/workspace
-  agent-template          /…/hello-worker/workspace
   mint-manager-bootstrap  /…/hello-worker/workspace
   start-manager           hello-worker
 ```
@@ -82,15 +73,13 @@ You'll see a `backend: <profile summary>` line, then the ordered plan:
 (With `manager.image_tar` set, the `load-image` line also names the archive it streams in:
 `load-image  lever.local/lever-claude:arm64 (from /…/hello-worker/images/lever-claude.tar)`.)
 
-`scion-server` starts the jail's hub with `--dev-auth=false`, in scion's proxy auth mode: it trusts
-only assertions lever signs with a key held on the host. `hub-identity` then signs in as lever's
-hub admin and controller, registers the instance's project, and has the controller mint the
-controller PAT that drives every later scion verb (see
-[security model §4.2](/security-model/worker-isolation/)). `credential`
-(present because this example sets `credential_file`) stages the manager's Claude OAuth token.
-`register-project` is the one `scion init`/`hub link` for the whole instance; the manager and every
-worker are agents inside it, and the step also strips scion's default shared scratchpad and writes
-the project's agent-role ceiling (see [security model §4.4](/security-model/worker-isolation/)). Workers are not started here; the manager dispatches them on demand
+`broker-up` starts the capability broker on the host, `load-image` copies the agent image into
+the jail's podman store, and `mint-manager-bootstrap` stages the
+manager's one-time enrolment ticket in its start directory in the guest, outside the tree.
+`start-manager` creates the manager as a podman container Lever starts itself, with
+`lever-agent init` as its first process. Because this example sets `credential_file`, the
+manager's Claude OAuth token is read from it at each start and passed in through an env file
+that is removed right after. Workers are not started here; the manager dispatches them on demand
 (step 6).
 
 ## 4. Scaffold the operator skills (`lever init`)
@@ -145,11 +134,11 @@ lever-manager agent start worker --task "Write a haiku to haiku.md"
 ```
 
 Notes:
-- **`worker` is the worker's configured name**, not a path or a bare scion slug. The command is a
+- **`worker` is the worker's configured name**, not a path. The command is a
   thin client of the capability broker: the broker authenticates the manager, validates the name
-  against the config, and starts the worker host-side (with operator identity) — as an agent in the
-  same single instance project as the manager, mounted at its own `workers/worker/` subdir rather
-  than the manager's whole tree.
+  against the config, and starts the worker host-side (with operator identity) — as a podman
+  container Lever starts itself, like the manager, mounted at its own
+  `workers/worker/` subdir rather than the manager's whole tree.
 - There is no `--image` flag: the broker resolves the worker's image from the config
   (`workers[].image`, else the manager image).
 
@@ -161,20 +150,27 @@ a new task.
 Watch progress and relay events:
 
 ```sh
-lever-manager watch --events-file events.jsonl &   # appends scion events to a file you can tail
-lever-manager agent list        # phases of running agents
-lever-manager msg list          # typed inbox (input-needed, completion, …)
+lever-manager watch --events-file events.jsonl &   # appends the manager's inbox events to a file you can tail
+lever-manager agent list        # phases of the workers: running, starting, error, suspended, stopped
+lever-manager msg list --worker worker   # the worker's events (COMPLETED, WAITING_FOR_INPUT, BLOCKED, IDLE, ERROR, …)
 lever-manager msg send "answer" --to worker
 ```
 
-`msg` and `watch` are mTLS clients of the broker (`/msg/send`, `/msg/list`), not of scion
-directly; no agent holds a hub credential ([architecture §4](/architecture/)). `--to` takes
+`msg` and `watch` are mTLS clients of the broker (`/msg/send`, `/msg/list`), never of podman
+directly ([architecture §4](/architecture/)). The worker
+reports its own status (done, blocked, waiting for you) with the `report_status` tool. `--to` takes
 `agent:<name>`, a bare `<name>`, or `user:manager` for the manager. Routing is identity-derived and
 default-deny; the policy is under `broker.messaging` in the [config reference](/reference/config/).
 
 To see a worker's session directly, run `lever attach worker` from your host (another terminal,
 instance root). To message an agent from the host without attaching, use `lever msg send "…" --to
 worker` (or `--to hello-worker` for the manager); the note lands as the agent's next user turn.
+
+Messages between agents (`lever-manager msg send`) are posts in a **room** the two share, kept by
+the [chat server](/chat-server/) (local to the host; nothing to set up). A host note from
+`lever msg send` is not a room post. This example does not turn on the web page. With `remote.enabled` you can read and post in the rooms from a browser, mention
+agents with `@name`, watch their live output, open a terminal, start and stop them, make rooms and
+start agents: see [remote access](/remote-access/#the-chat-page).
 
 When `worker` finishes, the file it wrote (`workers/worker/haiku.md`) is there on your host; it was
 mounted in place.
@@ -198,6 +194,6 @@ next `lever up` resumes the same manager conversation. `destroy` removes the jai
 See the [CLI reference](/reference/cli/#everyday-lifecycle).
 
 `lever stop --keep-vm` does everything `stop` does except power the VM off: the agents are
-suspended and the hub and the broker stopped, so the next `lever up` skips the VM boot. The VM
+suspended and the broker stopped, so the next `lever up` skips the VM boot. The VM
 keeps its memory on the host until you power it off; see
 [stopping without powering off](/operations/#stopping-without-powering-off).

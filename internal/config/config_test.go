@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/hubauth"
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
@@ -58,39 +57,6 @@ workers:
 	}
 }
 
-func TestScionSourceResolved(t *testing.T) {
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  source: relative/scion\n")
-	app, err := LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	want := filepath.Join(filepath.Dir(p), "relative", "scion")
-	if app.Scion.Source != want {
-		t.Fatalf("relative scion source: want %q got %q", want, app.Scion.Source)
-	}
-	if !filepath.IsAbs(app.Scion.Source) {
-		t.Fatalf("scion source not absolute: %q", app.Scion.Source)
-	}
-
-	p = writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  source: /abs/scion-src\n")
-	app, err = LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if app.Scion.Source != "/abs/scion-src" {
-		t.Fatalf("absolute scion source: want /abs/scion-src got %q", app.Scion.Source)
-	}
-
-	p = writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n")
-	app, err = LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if app.Scion.Source != "" {
-		t.Fatalf("empty scion source: want \"\" got %q", app.Scion.Source)
-	}
-}
-
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -112,12 +78,12 @@ func TestCredentialFileResolved(t *testing.T) {
 
 	home, _ := os.UserHomeDir()
 	cfg2 := filepath.Join(dir, "l2.yaml")
-	mustWriteFile(t, cfg2, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager:\n  credential_file: ~/.scion/oauth-token\n")
+	mustWriteFile(t, cfg2, "name: a\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager:\n  credential_file: ~/.lever/oauth-token\n")
 	app2, err := Load(cfg2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if app2.Manager.CredentialFile != filepath.Join(home, ".scion/oauth-token") {
+	if app2.Manager.CredentialFile != filepath.Join(home, ".lever/oauth-token") {
 		t.Fatalf("CredentialFile ~ expand = %q", app2.Manager.CredentialFile)
 	}
 
@@ -201,6 +167,24 @@ func TestValidateRejectsWorkerDirDot(t *testing.T) {
 	}
 }
 
+// A worker dir that is the manager's skill directory, inside it, or one of
+// its parents would let the worker write the manager's skill.
+func TestValidateRejectsWorkerDirOverManagerSkill(t *testing.T) {
+	for _, dir := range []string{".claude", ".claude/", "./.claude/skills", ".claude/skills/lever-operator", ".claude/skills/lever-operator/x", ".Claude/Skills"} {
+		t.Run(dir, func(t *testing.T) {
+			rejectNoHost(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: bad\n    dir: \""+dir+"\"\n",
+				"overlaps the manager's skill")
+		})
+	}
+	// Siblings of the skill pass.
+	for _, dir := range []string{".claude/skills/other", ".claudex", "workers/.claude"} {
+		ok := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: good\n    dir: \""+dir+"\"\n")
+		if _, err := LoadNoHostChecks(ok); err != nil {
+			t.Fatalf("worker dir %q must pass, got %v", dir, err)
+		}
+	}
+}
+
 func TestValidateRejectsGitTree(t *testing.T) {
 	tree := t.TempDir()
 	if err := os.Mkdir(filepath.Join(tree, ".git"), 0o755); err != nil {
@@ -210,41 +194,6 @@ func TestValidateRejectsGitTree(t *testing.T) {
 	a.Broker.LLMAuth = "subscription"
 	if err := a.checkNonGitTree(); err == nil {
 		t.Fatalf("expected rejection: tree is itself a git repo")
-	}
-}
-
-func TestValidateRejectsScionSourceAndVersionTogether(t *testing.T) {
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  source: ./scion-src\n  version: abc123\n")
-	if _, err := LoadNoHostChecks(p); err == nil {
-		t.Fatal("expected error: scion.source and scion.version are mutually exclusive")
-	}
-}
-
-func TestScionAgentRoleValidation(t *testing.T) {
-	// A typo must fail at load, not as an opaque `scion start` error at
-	// bring-up, where an unknown --role value surfaces from deep in the hub.
-	bad := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  version: abc123\n  agent_role: baselien\n")
-	if _, err := LoadNoHostChecks(bad); err == nil {
-		t.Fatal("expected error: unknown scion.agent_role")
-	}
-	for _, role := range []string{"baseline", "none", "readonly", "full"} {
-		p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  version: abc123\n  agent_role: "+role+"\n")
-		if _, err := LoadNoHostChecks(p); err != nil {
-			t.Errorf("agent_role %q must load: %v", role, err)
-		}
-	}
-}
-
-func TestScionAgentRoleDefaultsToUnset(t *testing.T) {
-	// Unset is the default on purpose: lever picks the role only when the
-	// installed scion has --role.
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  version: abc123\n")
-	a, err := LoadNoHostChecks(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.Scion.AgentRole != "" {
-		t.Errorf("scion.agent_role = %q, want empty (flag omitted)", a.Scion.AgentRole)
 	}
 }
 
@@ -382,7 +331,7 @@ func TestWorkerModelFallsBackToManagerModel(t *testing.T) {
 func TestModelUnsetResolvesEmpty(t *testing.T) {
 	app := &App{Workers: []Worker{{Name: "plain", Dir: "workers/plain"}}}
 	if got := app.ManagerModel(); got != "" {
-		t.Fatalf("ManagerModel with no model: = %q, want \"\" (no --model, scion decides)", got)
+		t.Fatalf("ManagerModel with no model: = %q, want \"\" (no --model, Claude Code decides)", got)
 	}
 	plain, _ := app.WorkerByName("plain")
 	if got := app.WorkerModel(plain); got != "" {
@@ -551,7 +500,7 @@ func TestValidateRejectsWorkerNameCollidingWithManagerIdentity(t *testing.T) {
 	}
 }
 
-// A worker named like the app would share the manager's scion agent slug, so
+// A worker named like the app would share the manager's agent name, so
 // messages to it would route to the manager.
 func TestValidateRejectsWorkerNameCollidingWithAppName(t *testing.T) {
 	rejectNoHost(t, "name: demo\nbackend: orbstack\ntree: ws\nbroker:\n  llm_auth: subscription\nmanager: {}\nworkers:\n  - name: demo\n    dir: workers/demo\n", "collides with the manager agent")
@@ -1082,29 +1031,6 @@ func TestLoadValidatesCaveatParam(t *testing.T) {
 	}
 }
 
-func TestWorkerToWorkerMessagingDefaultsTrue(t *testing.T) {
-	tr := true
-	fa := false
-	cases := []struct {
-		name string
-		val  *bool
-		want bool
-	}{
-		{"unset defaults true", nil, true},
-		{"explicit true", &tr, true},
-		{"explicit false", &fa, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			a := &App{}
-			a.Broker.Messaging.WorkerToWorker = c.val
-			if got := a.WorkerToWorkerMessaging(); got != c.want {
-				t.Fatalf("WorkerToWorkerMessaging() = %v, want %v", got, c.want)
-			}
-		})
-	}
-}
-
 // An unset operator block disables the directive channel.
 func TestOperatorUnsetDisablesDirectives(t *testing.T) {
 	a := &App{Name: "demo"}
@@ -1323,96 +1249,6 @@ func TestAutoReenrolKnob(t *testing.T) {
 	}
 }
 
-func TestScionTelemetryKnob(t *testing.T) {
-	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"
-	// Default (absent) = off: scion's own default makes every hook wait out
-	// an OTLP export timeout against a receiver that never started.
-	app, err := LoadNoHostChecks(writeConfig(t, base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := app.EffectiveScionTelemetry(); got != ScionTelemetryOff {
-		t.Fatalf("default scion.telemetry = %q, want %q", got, ScionTelemetryOff)
-	}
-	for _, v := range []ScionTelemetryMode{ScionTelemetryOff, ScionTelemetryScionDefault} {
-		app, err := LoadNoHostChecks(writeConfig(t, base+"scion:\n  version: abc123\n  telemetry: "+string(v)+"\n"))
-		if err != nil {
-			t.Fatalf("%s: %v", v, err)
-		}
-		if got := app.EffectiveScionTelemetry(); got != v {
-			t.Fatalf("scion.telemetry = %q, want %q", got, v)
-		}
-	}
-	// "local" is deliberately not a mode (see ScionTelemetryMode).
-	for _, bad := range []string{"local", "on", "true"} {
-		if _, err := LoadNoHostChecks(writeConfig(t, base+"scion:\n  version: abc123\n  telemetry: "+bad+"\n")); err == nil {
-			t.Fatalf("expected load error for scion.telemetry %q", bad)
-		}
-	}
-}
-
-func TestScionBinaryIsMutuallyExclusive(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"binary+source", "scion:\n  binary: ./dist/scion\n  source: ./scion-src\n"},
-		{"binary+version", "scion:\n  binary: ./dist/scion\n  version: abc123\n"},
-		{"source+version", "scion:\n  source: ./scion-src\n  version: abc123\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"+tc.body)
-			if _, err := Load(p); err == nil {
-				t.Fatal("expected a mutual-exclusion error")
-			}
-		})
-	}
-}
-
-func TestScionBinaryResolvesRelativeToInstanceDir(t *testing.T) {
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  binary: dist/scion-linux-amd64\n")
-	a, err := Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filepath.IsAbs(a.Scion.Binary) {
-		t.Fatalf("scion.binary must resolve against the instance dir, got %q", a.Scion.Binary)
-	}
-	if !strings.HasSuffix(a.Scion.Binary, filepath.Join("dist", "scion-linux-amd64")) {
-		t.Fatalf("resolved path lost the configured suffix: %q", a.Scion.Binary)
-	}
-}
-
-func TestConfigWithoutScionBlockStillLoads(t *testing.T) {
-	// Commands that bring nothing up load configs with no scion block; the
-	// missing mode is reported at bring-up.
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n")
-	if _, err := LoadNoHostChecks(p); err != nil {
-		t.Fatalf("a config with no scion block must still load: %v", err)
-	}
-}
-
-func TestScionBinaryAndSourceRejectedInsideTree(t *testing.T) {
-	// A binary or checkout in the tree would let a compromised agent choose
-	// its own engine.
-	for _, tc := range []struct{ name, body string }{
-		{"binary in tree", "scion:\n  binary: tree/dist/scion\n"},
-		{"source in tree", "scion:\n  source: tree/scion-src\n"},
-		{"binary deeper in tree", "scion:\n  binary: tree/workers/appa/scion\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"+tc.body)
-			_, err := Load(p)
-			testutil.WantErrContaining(t, err, "inside the mounted tree")
-		})
-	}
-}
-
-func TestScionBinaryOutsideTreeIsAccepted(t *testing.T) {
-	// The normal shape: built elsewhere, kept beside the config, outside the mount.
-	p := writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nscion:\n  binary: dist/scion-linux-amd64\n")
-	if _, err := Load(p); err != nil {
-		t.Fatalf("a binary outside the tree must load: %v", err)
-	}
-}
-
 func TestRemoteDefaults(t *testing.T) {
 	app, err := LoadNoHostChecks(writeConfig(t, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\n"))
 	if err != nil {
@@ -1428,7 +1264,7 @@ func TestRemoteDefaults(t *testing.T) {
 
 // remote.port 8446 is not reserved.
 func TestRemotePort8446IsFree(t *testing.T) {
-	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 	if _, err := LoadNoHostChecks(writeConfig(t, base+"  port: 8446\n")); err != nil {
 		t.Fatalf("remote.port 8446 must load: %v", err)
 	}
@@ -1446,7 +1282,7 @@ func TestRemotePortCollisionWithAdminPortRejected(t *testing.T) {
 // proxy's port would let an agent forge the identity header and ride the
 // operator's hub session.
 func TestRemoteProxyPortInManagerAllowPortsRejected(t *testing.T) {
-	base := "name: x\nbackend: orbstack\ntree: ./tree\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	base := "name: x\nbackend: orbstack\ntree: ./tree\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 
 	// The check must follow EffectiveRemotePort, not the literal 8445.
 	for name, body := range map[string]string{
@@ -1482,7 +1318,7 @@ func TestRemoteBaseURLValidated(t *testing.T) {
 }
 
 func TestRemoteBaseURLAcceptsHTTPS(t *testing.T) {
-	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 	app, err := LoadNoHostChecks(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("a well-formed https base_url should be accepted: %v", err)
@@ -1513,7 +1349,7 @@ func TestRemoteDisabledSkipsValidation(t *testing.T) {
 }
 
 func TestRemoteExplicitPortHonoured(t *testing.T) {
-	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  port: 9445\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+	body := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  port: 9445\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 	app, err := LoadNoHostChecks(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -1528,47 +1364,13 @@ func TestRemoteExplicitPortHonoured(t *testing.T) {
 func TestRemoteAcceptedOnBothBackends(t *testing.T) {
 	for _, backend := range KnownBackends {
 		t.Run(backend, func(t *testing.T) {
-			body := "name: x\nbackend: " + backend + "\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"
+			body := "name: x\nbackend: " + backend + "\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"
 			app, err := LoadNoHostChecks(writeConfig(t, body))
 			if err != nil {
 				t.Fatalf("%s + remote.enabled should load cleanly: %v", backend, err)
 			}
 			if got, want := app.EffectiveAllowedPorts(), []int{app.EffectiveJailPort()}; !slices.Equal(got, want) {
 				t.Fatalf("%s: EffectiveAllowedPorts() = %v, want %v", backend, got, want)
-			}
-		})
-	}
-}
-
-// ScionWebAssets decides three things that must not disagree: build the SPA,
-// stage it, and pass --web-assets-dir.
-func TestScionWebAssets(t *testing.T) {
-	cases := []struct {
-		name string
-		app  App
-		want bool
-	}{
-		{"remote + version", App{
-			Scion:  ScionConfig{Version: "e82a2a08"},
-			Remote: Remote{Enabled: true},
-		}, true},
-		{"remote + source", App{
-			Scion:  ScionConfig{Source: "/home/devuser/scion"},
-			Remote: Remote{Enabled: true},
-		}, true},
-		{"remote off", App{Scion: ScionConfig{Version: "e82a2a08"}}, false},
-		// A prebuilt binary carries no source to build the SPA from, and may
-		// already embed one — claiming staged assets would replace it with 404s.
-		{"remote + binary", App{
-			Scion:  ScionConfig{Binary: "/host/scion-linux-arm64"},
-			Remote: Remote{Enabled: true},
-		}, false},
-		{"remote + no scion", App{Remote: Remote{Enabled: true}}, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := c.app.ScionWebAssets(); got != c.want {
-				t.Fatalf("ScionWebAssets()=%v want %v", got, c.want)
 			}
 		})
 	}
@@ -1585,7 +1387,7 @@ func TestEffectiveAllowedPortsIgnoresRemote(t *testing.T) {
 		t.Fatalf("remote off: EffectiveAllowedPorts() = %v, want %v", got, want)
 	}
 
-	on, err := LoadNoHostChecks(writeConfig(t, base+"remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n"))
+	on, err := LoadNoHostChecks(writeConfig(t, base+"remote:\n  enabled: true\n  base_url: \"https://demo.tailnet.ts.net\"\n  allowed_users: [op@example.com]\n"))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -1595,7 +1397,12 @@ func TestEffectiveAllowedPortsIgnoresRemote(t *testing.T) {
 	}
 }
 
-const remoteOn = "name: x\nbackend: lima\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://vm.exe.xyz:8445\"\n"
+// remoteOnBare is a remote block with no allowed_users; remoteOnBare adds the
+// operator login every enabled remote block needs.
+const (
+	remoteOnBare = "name: x\nbackend: lima\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://vm.exe.xyz:8445\"\n"
+	remoteOn     = remoteOnBare + "  allowed_users: [op@example.com]\n"
+)
 
 // identity_header defaults to Tailscale's, and any other front's header is
 // accepted in canonical form.
@@ -1622,13 +1429,13 @@ func TestRemoteIdentityHeader(t *testing.T) {
 	}
 }
 
-// A header the browser or any hop sets, or that scion reads as an identity,
+// A header the browser or any hop sets
 // must never become the login source; neither may something that is not a
 // header name at all.
 func TestRemoteIdentityHeaderRefusals(t *testing.T) {
 	for _, h := range []string{
 		"Authorization", "cookie", "Host", "Origin", "X-Forwarded-For", "X-Forwarded-Host",
-		"Forwarded", "X-Real-IP", "Sec-Fetch-Site", "X-Scion-Agent-Token", "X-Forwarded-User-Email",
+		"Forwarded", "X-Real-IP", "Sec-Fetch-Site", "X-Forwarded-User-Email",
 		"X-API-Key", "X-Goog-IAP-JWT-Assertion", "Proxy-Authorization", "Transfer-Encoding",
 		"\"X Email\"", "\"X-Email:\"", "\"X-Émail\"",
 	} {
@@ -1725,13 +1532,11 @@ func TestRemoteTrustForwardedHostWarns(t *testing.T) {
 	}
 }
 
-// allowed_users entries are compared exactly with the header and become hub
-// emails, so each must be one login: no comma, whitespace or control
-// character; a user id (no "@") must make a plain local part; and lever's
-// own synthesized addresses are not listable.
+// allowed_users entries are compared exactly with the header, so each must
+// be one login: no comma, whitespace, slash, colon or control character.
 func TestRemoteAllowedUsersShape(t *testing.T) {
 	ok := []string{"you@github", "me@example.com", "usr_01HZX.a-b+c", "12345"}
-	app, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n"))
+	app, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n"))
 	if err != nil {
 		t.Fatalf("well-formed logins must load: %v", err)
 	}
@@ -1740,64 +1545,10 @@ func TestRemoteAllowedUsersShape(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"a@x.com, b@x.com", "a@x.com,b@x.com", "me @example.com", "tab\there", "usr/1", "usr:1",
-		"alice@id.lever.local", "lever-operator@lever.local",
 	} {
 		t.Run(bad, func(t *testing.T) {
-			rejectNoHost(t, remoteOn+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users")
+			rejectNoHost(t, remoteOnBare+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users")
 		})
-	}
-}
-
-// Lever's own hub identities and scion's dev user (<os-user>@localhost) are
-// never a remote login, in any case and in either allowed_users form.
-func TestRemoteAllowedUsersRefusesReservedAddresses(t *testing.T) {
-	for _, bad := range []string{
-		"lever-admin@lever.local", "LEVER-ADMIN@lever.local", "Lever-Controller@Lever.Local",
-		"lever-controller@lever.local", "dev@localhost", "Dev@LocalHost", "scion@localhost", "X@LOCALHOST",
-	} {
-		t.Run(bad, func(t *testing.T) {
-			if !hubauth.IsReserved(HubEmailFor(bad)) {
-				t.Fatalf("hubauth.IsReserved(%q) = false", bad)
-			}
-			rejectNoHost(t, remoteOn+fmt.Sprintf("  allowed_users: [%q]\n", bad), "allowed_users", "reserved")
-			rejectNoHost(t, remoteOn+fmt.Sprintf("  allowed_users:\n    - login: %q\n      tier: contact\n      agents: [manager]\n", bad), "reserved")
-		})
-	}
-	// Logins with no "@" become @id.lever.local addresses, never reserved.
-	ok := []string{"lever-admin", "localhost", "scion", "me@localhost.example.com"}
-	if _, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  allowed_users: [\""+strings.Join(ok, "\", \"")+"\"]\n")); err != nil {
-		t.Fatalf("%v must load: %v", ok, err)
-	}
-}
-
-// TestRemoteWebSenders: each sign-in's envelope sender, lowercased the way
-// the hub stores emails; the unnamed operator when allowed_users is empty.
-func TestRemoteWebSenders(t *testing.T) {
-	r := Remote{AllowedUsers: []RemoteUser{{Login: "Me@Example.com"}, {Login: "usr_1"}, {Login: "c@x.org", Tier: TierContact}}}
-	if got := r.WebSenders(); !slices.Equal(got, []string{"user:c@x.org", "user:me@example.com", "user:usr_1@id.lever.local"}) {
-		t.Fatalf("WebSenders = %v", got)
-	}
-	if got := (Remote{}).WebSenders(); !slices.Equal(got, []string{"user:lever-operator@lever.local"}) {
-		t.Fatalf("empty WebSenders = %v", got)
-	}
-}
-
-// Another front with no allowed_users admits everyone that front admits, so
-// it warns; the Tailscale default does not.
-func TestRemoteIdentityHeaderWithoutAllowedUsersWarns(t *testing.T) {
-	app, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  identity_header: X-ExeDev-Email\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w := app.RemoteWarnings(); len(w) != 1 || !strings.Contains(w[0], "allowed_users") {
-		t.Fatalf("RemoteWarnings() = %v", w)
-	}
-	app, err = LoadNoHostChecks(writeConfig(t, remoteOn+"  identity_header: X-ExeDev-Email\n  allowed_users: [\"me@example.com\"]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w := app.RemoteWarnings(); len(w) != 0 {
-		t.Fatalf("pinned: RemoteWarnings() = %v", w)
 	}
 }
 
@@ -1809,7 +1560,7 @@ func TestRemoteBindTailnetAddress(t *testing.T) {
 		t.Run(bind, func(t *testing.T) {
 			rejectNoHost(t, remoteOn+"  bind: "+bind+"\n", "tailnet", "tailscale serve")
 			rejectNoHost(t, remoteOn+"  bind: "+bind+"\n  identity_header: tailscale-user-login\n", "tailnet")
-			if _, err := LoadNoHostChecks(writeConfig(t, remoteOn+"  bind: "+bind+"\n  identity_header: X-ExeDev-Email\n  allowed_users: [\"me@example.com\"]\n")); err != nil {
+			if _, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  bind: "+bind+"\n  identity_header: X-ExeDev-Email\n  allowed_users: [\"me@example.com\"]\n")); err != nil {
 				t.Fatalf("with another front's header, %s is an ordinary private bind: %v", bind, err)
 			}
 		})
@@ -1820,12 +1571,12 @@ func TestRemoteBindTailnetAddress(t *testing.T) {
 	}
 }
 
-// scion lowercases emails, so entries equal under case folding are one hub
-// user; refuse them rather than let the proxy treat them as two logins.
+// A person id lowercases the login, so entries equal under case folding are
+// one person; refuse them rather than let the proxy treat them as two logins.
 func TestRemoteAllowedUsersCaseFoldDuplicates(t *testing.T) {
-	rejectNoHost(t, remoteOn+"  allowed_users: [\"Me@Example.com\", \"me@example.com\"]\n", "allowed_users", "same user")
-	rejectNoHost(t, remoteOn+"  allowed_users: [\"a@x.com\", \"a@x.com\"]\n", "allowed_users", "same user")
-	rejectNoHost(t, remoteOn+"  allowed_users: [\"USR_1\", \"usr_1\"]\n", "allowed_users", "same user")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"Me@Example.com\", \"me@example.com\"]\n", "allowed_users", "same login")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"a@x.com\", \"a@x.com\"]\n", "allowed_users", "same login")
+	rejectNoHost(t, remoteOnBare+"  allowed_users: [\"USR_1\", \"usr_1\"]\n", "allowed_users", "same login")
 }
 
 // Tailscale's display-name and avatar headers are user-chosen and not
@@ -1876,44 +1627,26 @@ func TestValidateReservesTheOperatorName(t *testing.T) {
 	}
 }
 
-// landing picks what the remote origin opens on: the hub's console (default)
-// or lever's chat page with the manager.
-func TestRemoteLanding(t *testing.T) {
-	const op = "  allowed_users: [op@example.com]\n"
-	for _, body := range []string{remoteOn, remoteOn + "  landing: console\n", remoteOn + op + "  landing: console\n"} {
-		app, err := LoadNoHostChecks(writeConfig(t, body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if app.RemoteLandingChat() || app.EffectiveRemoteLanding() != RemoteLandingConsole {
-			t.Fatalf("landing = %q, chat = %v; want the console", app.EffectiveRemoteLanding(), app.RemoteLandingChat())
-		}
-	}
-	app, err := LoadNoHostChecks(writeConfig(t, remoteOn+op+"  landing: chat\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !app.RemoteLandingChat() {
-		t.Fatal("landing: chat with an operator login must turn the chat page on")
-	}
-	// A disabled remote block is not validated, and serves no page.
-	off, err := LoadNoHostChecks(writeConfig(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1)+"  landing: nonsense\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if off.RemoteLandingChat() {
-		t.Fatal("a disabled remote block must not turn the chat page on")
-	}
+// remote.landing was removed: the key fails the load, enabled or not.
+func TestRemoteLandingRemoved(t *testing.T) {
+	rejectNoHost(t, remoteOn+"  landing: chat\n", "remote.landing was removed")
+	rejectNoHost(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1)+"  landing: console\n", "remote.landing was removed")
+	rejectNoHost(t, remoteOn+"  landign: chat\n", `unknown key "landign"`)
 }
 
-func TestRemoteLandingRefusals(t *testing.T) {
-	// An unknown value fails closed instead of reading as the console.
-	rejectNoHost(t, remoteOn+"  landing: Chat\n", "landing")
-	rejectNoHost(t, remoteOn+"  landing: spa\n", "landing")
-	// Without an operator login no message from the page would verify.
-	rejectNoHost(t, remoteOn+"  landing: chat\n", "operator")
-	rejectNoHost(t, strings.Replace(remoteOn, "manager: {}", "manager: {}\nworkers: [{name: w, dir: w}]", 1)+
-		"  allowed_users: [{login: c@example.com, tier: contact, agents: [w]}]\n  landing: chat\n", "operator")
+// Remote access needs an operator login: the chat page is always on, and
+// every chat in it belongs to a verified login.
+func TestRemoteNeedsAnOperator(t *testing.T) {
+	rejectNoHost(t, remoteOnBare, "operator")
+	rejectNoHost(t, strings.Replace(remoteOnBare, "manager: {}", "manager: {}\nworkers: [{name: w, dir: w}]", 1)+
+		"  allowed_users: [{login: c@example.com, tier: contact, agents: [w]}]\n", "operator")
+	if _, err := LoadNoHostChecks(writeConfig(t, remoteOnBare+"  allowed_users: [op@example.com]\n")); err != nil {
+		t.Fatal(err)
+	}
+	// A disabled remote block is not validated.
+	if _, err := LoadNoHostChecks(writeConfig(t, strings.Replace(remoteOn, "enabled: true", "enabled: false", 1))); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExampleLeverDevLoads(t *testing.T) {

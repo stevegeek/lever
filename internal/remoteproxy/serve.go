@@ -78,6 +78,9 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 
 	select {
 	case <-ctx.Done():
+		// Shutdown leaves hijacked connections open: the terminal's
+		// sockets are closed here (spike S5).
+		defer closeHijacked(cfg.Handler)
 		graceCtx, cancelGrace := context.WithTimeout(context.Background(), shutdownGrace)
 		err := srv.Shutdown(graceCtx)
 		cancelGrace()
@@ -156,13 +159,16 @@ const (
 
 // newServer sets only ReadHeaderTimeout (the header phase alone; the read
 // deadline is then reset to ReadTimeout's zero) and IdleTimeout. Never add
-// WriteTimeout, which would kill the hub's streamed transcripts, or
+// WriteTimeout, which would kill the event and push streams, or
 // ReadTimeout, which would turn the header deadline into a whole-request one.
+// DisableGeneralOptionsHandler: "OPTIONS *" goes to the gate like every
+// other request, which refuses it, instead of net/http's 200.
 func newServer(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           h,
-		ReadHeaderTimeout: serverReadHeaderTimeout,
-		IdleTimeout:       serverIdleTimeout,
+		Handler:                      h,
+		ReadHeaderTimeout:            serverReadHeaderTimeout,
+		IdleTimeout:                  serverIdleTimeout,
+		DisableGeneralOptionsHandler: true,
 	}
 }
 
@@ -193,4 +199,11 @@ func OpenAudit(path string) (func(AuditLine), io.Closer, error) {
 		}
 	}
 	return write, f, nil
+}
+
+// closeHijacked ends the terminal sockets of a gate.
+func closeHijacked(h http.Handler) {
+	if g, ok := h.(*gate); ok {
+		g.closeHijacked()
+	}
 }

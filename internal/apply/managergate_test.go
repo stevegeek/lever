@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // gateProbe: each call takes the next scripted answer; the last repeats.
@@ -34,12 +34,6 @@ type runningAnswer struct {
 	err error
 }
 
-func (p *gateProbe) HubToken(context.Context, string) (jail.HubTokenTimes, error) {
-	return validToken(), nil
-}
-
-func (p *gateProbe) ReportSessionRunning(context.Context, string) error { return nil }
-
 func (p *gateProbe) HarnessAlive(_ context.Context, ref string) (bool, error) {
 	p.refs = append(p.refs, ref)
 	p.aliveN++
@@ -60,12 +54,13 @@ func (p *gateProbe) ContainerRunning(_ context.Context, ref string) (bool, error
 	return a.up, a.err
 }
 
-// gateDeps' hub record goes running/Up at the start and stays so: the
-// heartbeat-refreshed column can read "Up" over a container that has exited.
-func gateDeps(p *gateProbe) (Deps, *agentLifecycleRunner) {
-	r := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", liveWhenContainer: "Up 2 seconds"}
+// gateDeps' record goes running/Up at the start and stays so unless a test
+// moves it: the gate must not trust the record alone.
+func gateDeps(p *gateProbe) (Deps, *fakeManager) {
+	r := &fakeManager{name: "hello", liveContainer: "Up 2 seconds"}
 	return Deps{
-		Scion:            scion.New(r, scion.Options{}),
+		ManagerVerbs:     r,
+		ManagerRecord:    r.record,
 		AgentSession:     p,
 		ContainerRunning: p.ContainerRunning,
 		HarnessWait:      30 * time.Millisecond,
@@ -73,24 +68,22 @@ func gateDeps(p *gateProbe) (Deps, *agentLifecycleRunner) {
 	}, r
 }
 
-// The container exits while the pre-start hook runs, before claude's pane
-// exists, while the hub record reads running/Up throughout. The gate must
-// name it a death.
+// The container exits while init's boot runs, before claude's pane exists,
+// while the record reads running/Up throughout. The gate must name it a
+// death.
 func TestStartManagerContainerUpBrieflyThenExitedIsNotUp(t *testing.T) {
-	app, f := newObserveFirstApp(t)
+	app, _ := newObserveFirstApp(t)
 	p := &gateProbe{
 		alive:   []harnessAnswer{{alive: false}}, // tmux: can't find session
 		running: []runningAnswer{{up: true}, {up: true}, {up: false}},
 	}
 	deps, _ := gateDeps(p)
 	deps.JailMount = "/lever"
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", liveWhenContainer: "Up 2 seconds"}
-	deps.Scion = scion.New(r, scion.Options{})
 	err := runApply(app, deps)
-	if !errors.Is(err, scion.ErrAgentDied) {
+	if !errors.Is(err, agentrt.ErrAgentDied) {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
-	for _, want := range []string{"start-manager", "container stopped", "pre-start hook"} {
+	for _, want := range []string{"start-manager", "container stopped", "failed boot"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error %q lacks %q", err, want)
 		}
@@ -110,12 +103,12 @@ func TestManagerGateContainerGoneIsADeath(t *testing.T) {
 	deps, r := gateDeps(p)
 	r.initPhase, r.initContainerStatus = "running", "Up 1 second"
 	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "up: manager") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "up: manager") {
 		t.Fatalf("want an up-prefixed ErrAgentDied, got %v", err)
 	}
 }
 
-// claude's pane is dead with tmux answering over a live container: scion's
+// claude's pane is dead with tmux answering over a live container: the
 // shell window keeps tmux up, so only the pane shows claude exited. It is a
 // death within notAliveDeath probes, not a timeout after the whole wait.
 func TestManagerGateClaudeDeadFromTheFirstProbeIsADeath(t *testing.T) {
@@ -124,7 +117,7 @@ func TestManagerGateClaudeDeadFromTheFirstProbeIsADeath(t *testing.T) {
 	deps.HarnessWait = time.Hour
 	r.initPhase, r.initContainerStatus = "running", "Up 1 second"
 	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || errors.Is(err, scion.ErrAgentNotLive) {
+	if !errors.Is(err, agentrt.ErrAgentDied) || errors.Is(err, agentrt.ErrAgentNotLive) {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "claude exited before it came up") {
@@ -149,7 +142,7 @@ func TestManagerGateNotAliveRunMustBeConsecutive(t *testing.T) {
 	}
 }
 
-// The hub record leaving running while the gate waits for the pane is a
+// The record leaving running while the gate waits for the pane is a
 // death at once, not a wait to the end of the budget.
 func TestManagerGateRecordLeavesRunningDuringHarnessWaitIsADeath(t *testing.T) {
 	p := &gateProbe{alive: []harnessAnswer{{err: jail.ErrNoTmuxServer}}, running: []runningAnswer{{up: true}}}
@@ -162,7 +155,7 @@ func TestManagerGateRecordLeavesRunningDuringHarnessWaitIsADeath(t *testing.T) {
 		}
 	}
 	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "left running") || !strings.Contains(err.Error(), `phase "error"`) {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "left running") || !strings.Contains(err.Error(), `phase "error"`) {
 		t.Fatalf("want ErrAgentDied naming the record leaving running, got %v", err)
 	}
 	if p.aliveN != 2 {
@@ -170,7 +163,7 @@ func TestManagerGateRecordLeavesRunningDuringHarnessWaitIsADeath(t *testing.T) {
 	}
 }
 
-// While the gate waits for the pane it re-reads the hub record, so a
+// While the gate waits for the pane it re-reads the record, so a
 // progress line shows the current reading, not the one from before the wait.
 func TestHarnessWaitProgressShowsFreshHubReadings(t *testing.T) {
 	ft := newFakeTicks()
@@ -197,7 +190,7 @@ func TestHarnessWaitProgressShowsFreshHubReadings(t *testing.T) {
 		t.Fatalf("want up, got %v", err)
 	}
 	if !strings.Contains(line, `container "Up 42 seconds"`) {
-		t.Fatalf("progress line %q does not show the fresh hub reading", line)
+		t.Fatalf("progress line %q does not show the fresh record reading", line)
 	}
 }
 
@@ -208,7 +201,7 @@ func TestManagerGatePaneDiesDuringSettleIsADeath(t *testing.T) {
 	deps, r := gateDeps(p)
 	r.initPhase, r.initContainerStatus = "running", "Up 1 second"
 	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "settle window") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "settle window") {
 		t.Fatalf("want ErrAgentDied during the settle window, got %v", err)
 	}
 }
@@ -245,12 +238,12 @@ func TestManagerGateUnprobeablePaneFallsBackToTheContainer(t *testing.T) {
 	p = &gateProbe{alive: []harnessAnswer{{err: probeErr}}, running: []runningAnswer{{err: errors.New("podman hung")}}}
 	deps, r = gateDeps(p)
 	r.initPhase, r.initContainerStatus = "running", "Up 1 second"
-	if err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil); !errors.Is(err, scion.ErrAgentUnverified) {
+	if err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil); !errors.Is(err, agentrt.ErrAgentUnverified) {
 		t.Fatalf("nothing readable: want ErrAgentUnverified, got %v", err)
 	}
 }
 
-// A path that acted on nothing (settle 0) keeps its single hub look: the
+// A path that acted on nothing (settle 0) keeps its single record look: the
 // in-container check belongs to the full gate.
 func TestManagerGateZeroSettleDoesNotProbeTheHarness(t *testing.T) {
 	p := &gateProbe{alive: []harnessAnswer{{alive: false}}, running: []runningAnswer{{up: false}}}
@@ -313,27 +306,27 @@ func TestProgressPrintsAtTheIntervalWithStageAndElapsed(t *testing.T) {
 	ft := newFakeTicks()
 	sink := newLineSink()
 	d := Deps{Log: sink.logf, clock: ft.now, progressTicker: ft.ticker}
-	p := StartProgress(context.Background(), d, "up", "hello", "asking scion to resume the container")
+	p := StartProgress(context.Background(), d, "up", "hello", "asking podman to resume the container")
 	if got := time.Duration(ft.interval.Load()); got != 15*time.Second {
 		t.Fatalf("ticker interval = %s, want 15s", got)
 	}
 	ft.tick()
-	if l := <-sink.ch; !strings.Contains(l, `up: manager "hello" still starting — asking scion to resume the container`) ||
-		!strings.Contains(l, "no hub reading") || !strings.HasSuffix(l, "15s elapsed") {
+	if l := <-sink.ch; !strings.Contains(l, `up: manager "hello" still starting — asking podman to resume the container`) ||
+		!strings.Contains(l, "no reading") || !strings.HasSuffix(l, "15s elapsed") {
 		t.Fatalf("first line = %q", l)
 	}
 	p.Stage("waiting for claude's tmux pane")
 	p.observe("running", "Up 20 seconds")
 	ft.tick()
 	if l := <-sink.ch; !strings.Contains(l, "waiting for claude's tmux pane") ||
-		!strings.Contains(l, `hub phase "running", container "Up 20 seconds"`) || !strings.HasSuffix(l, "30s elapsed") {
+		!strings.Contains(l, `phase "running", container "Up 20 seconds"`) || !strings.HasSuffix(l, "30s elapsed") {
 		t.Fatalf("second line = %q", l)
 	}
-	// Agent-set hub text is never echoed raw.
+	// Agent-set record text is never echoed raw.
 	p.observe("running; rm -rf", "Up and away")
 	ft.tick()
 	if l := <-sink.ch; strings.Contains(l, "rm -rf") || strings.Contains(l, "away") {
-		t.Fatalf("hub text echoed raw: %q", l)
+		t.Fatalf("record text echoed raw: %q", l)
 	}
 	p.Stop()
 	select {
@@ -348,7 +341,7 @@ func TestProgressPrintsAtTheIntervalWithStageAndElapsed(t *testing.T) {
 }
 
 // The progress line runs through the real start-manager gate: while the gate
-// waits for claude's pane, a tick prints that stage with the hub's reading.
+// waits for claude's pane, a tick prints that stage with the record's reading.
 func TestStartManagerPrintsProgressWhileWaitingForTheHarness(t *testing.T) {
 	app, f := newObserveFirstApp(t)
 	ft := newFakeTicks()
@@ -362,9 +355,11 @@ func TestStartManagerPrintsProgressWhileWaitingForTheHarness(t *testing.T) {
 			}
 		}
 	}
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", liveWhenContainer: "Up 3 seconds"}
+	_ = f
+	r := &fakeManager{name: "hello", liveContainer: "Up 3 seconds"}
 	deps := Deps{
-		Scion:            scion.New(r, scion.Options{}),
+		ManagerVerbs:     r,
+		ManagerRecord:    r.record,
 		AgentSession:     p,
 		ContainerRunning: p.ContainerRunning,
 		HarnessWait:      time.Second,
@@ -376,7 +371,7 @@ func TestStartManagerPrintsProgressWhileWaitingForTheHarness(t *testing.T) {
 	if err := runApply(app, deps); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	for _, want := range []string{`start-manager: manager "hello" still starting`, "waiting for claude's tmux pane", `hub phase "running", container "Up 3 seconds"`, "15s elapsed"} {
+	for _, want := range []string{`start-manager: manager "hello" still starting`, "waiting for claude's tmux pane", `phase "running", container "Up 3 seconds"`, "15s elapsed"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("progress line %q lacks %q", line, want)
 		}
@@ -407,7 +402,7 @@ func TestManagerGateHungHookIsNotUp(t *testing.T) {
 	deps, r := gateDeps(p)
 	r.initPhase, r.initContainerStatus = "running", "Up 1 second"
 	err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentNotLive) || !strings.Contains(err.Error(), "no tmux server") {
+	if !errors.Is(err, agentrt.ErrAgentNotLive) || !strings.Contains(err.Error(), "no tmux server") {
 		t.Fatalf("want ErrAgentNotLive naming the tmux server, got %v", err)
 	}
 }
@@ -432,7 +427,7 @@ func TestManagerGateTmuxServerGoneDuringSettleIsADeath(t *testing.T) {
 	p := &gateProbe{alive: []harnessAnswer{{alive: true}, {err: jail.ErrNoTmuxServer}}, running: []runningAnswer{{up: true}}}
 	deps, r := gateDeps(p)
 	r.initPhase, r.initContainerStatus = "running", "Up 1 second"
-	if err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil); !errors.Is(err, scion.ErrAgentDied) {
+	if err := WaitManagerLive(context.Background(), deps, "hello", "/lever", nil); !errors.Is(err, agentrt.ErrAgentDied) {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }

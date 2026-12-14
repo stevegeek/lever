@@ -14,12 +14,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/chatfiles"
 	"github.com/stevegeek/lever/internal/dailyreset"
 	"github.com/stevegeek/lever/internal/egress"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/hubauth"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/state"
@@ -164,8 +165,8 @@ func validateBackend(name string) error {
 	return nil
 }
 
-// nameRE: an instance or worker name becomes a jail machine name and a shell
-// token in the scion-install path.
+// nameRE: an instance or worker name becomes a jail machine name, a
+// container name and a shell token in guest commands.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 var diskRE = regexp.MustCompile(`^[0-9]+(MiB|GiB|MB|GB)$`)
@@ -301,16 +302,6 @@ func (s Security) validateImage(field, ref string) error {
 	if !imageRE.MatchString(ref) {
 		return fmt.Errorf("config: %s %q has invalid characters", field, ref)
 	}
-	// A host's docker can still hold a stale lever image under scionlocal/,
-	// which a config naming it would load and run; docker and podman also
-	// spell that name with docker.io/, index.docker.io/ or localhost/.
-	bare := ref
-	for _, p := range []string{"docker.io/", "index.docker.io/", "localhost/"} {
-		bare = strings.TrimPrefix(bare, p)
-	}
-	if name, ok := strings.CutPrefix(bare, "scionlocal/"); ok {
-		return fmt.Errorf("config: %s %q: lever's images are named %s/<name>; use %s/%s (make lever-image builds it)", field, ref, imageref.Registry, imageref.Registry, name)
-	}
 	if len(s.AllowedImageRegistries) > 0 && !registryAllowed(ref, s.AllowedImageRegistries) {
 		return fmt.Errorf("config: %s %q is not from an allowed registry (allowed: %s)", field, ref, strings.Join(s.AllowedImageRegistries, ", "))
 	}
@@ -320,8 +311,8 @@ func (s Security) validateImage(field, ref string) error {
 	return nil
 }
 
-// registryAllowed matches whole path components, so "scionlocal" does not
-// allow "scionlocalevil/x".
+// registryAllowed matches whole path components, so "lever.local" does not
+// allow "lever.localevil/x".
 func registryAllowed(ref string, prefixes []string) bool {
 	for _, p := range prefixes {
 		if ref == p || strings.HasPrefix(ref, p+"/") {
@@ -343,6 +334,9 @@ func (a *App) Validate() error {
 	if err := validateBackend(a.Backend); err != nil {
 		return err
 	}
+	if err := a.validateIdentity(); err != nil {
+		return err
+	}
 	if a.ManagerCN() == operatorName || a.ManagerCN() == brokerName {
 		return fmt.Errorf("config: broker.manager_identity %q is reserved — it is a name the broker's audit log gives the host operator or the broker itself", a.ManagerCN())
 	}
@@ -351,9 +345,6 @@ func (a *App) Validate() error {
 	}
 	if err := a.validateBrokerLimits(); err != nil {
 		return err
-	}
-	if !a.Scion.Telemetry.valid() {
-		return fmt.Errorf("config: scion.telemetry %q must be one of off|scion-default (or unset = off)", a.Scion.Telemetry)
 	}
 	if err := validateDisk(a.Disk); err != nil {
 		return err
@@ -435,9 +426,6 @@ func (a *App) Validate() error {
 	if err := a.validateWorkerDirsDisjoint(); err != nil {
 		return err
 	}
-	if err := a.validateScionConfigFence(); err != nil {
-		return err
-	}
 	if err := a.validateManagerReadOnly(); err != nil {
 		return err
 	}
@@ -457,6 +445,12 @@ func (a *App) Validate() error {
 	if err := a.validateTemplates(); err != nil {
 		return err
 	}
+	if err := a.validateRooms(); err != nil {
+		return err
+	}
+	if err := a.validateHandles(); err != nil {
+		return err
+	}
 	if err := a.validateMemoryFit(); err != nil {
 		return err
 	}
@@ -474,15 +468,6 @@ func (a *App) Validate() error {
 	}
 	if err := a.validateRemote(); err != nil {
 		return err
-	}
-	return a.validateSSH()
-}
-
-func (a *App) validateSSH() error {
-	for _, p := range a.SSH.DenyPorts {
-		if p < 1 || p > 65535 {
-			return fmt.Errorf("config: ssh.deny_ports: port %d is outside 1-65535", p)
-		}
 	}
 	return nil
 }
@@ -571,9 +556,8 @@ func (a *App) validateWorker(g Worker) error {
 		return fmt.Errorf("config: worker name %q is reserved — it is a name the broker's audit log gives the host operator or the broker itself", g.Name)
 	}
 	if g.Name == a.Name {
-		// The manager's scion agent slug is the app name and the broker
-		// routes by slug, so messages to such a worker would reach the
-		// manager.
+		// The manager's agent name is the app name and the broker routes
+		// by name, so messages to such a worker would reach the manager.
 		return fmt.Errorf("config: worker name %q collides with the manager agent (the app name) — rename the worker or the app", g.Name)
 	}
 	if filepath.IsAbs(g.Dir) || strings.HasPrefix(filepath.Clean(g.Dir), "..") {
@@ -583,6 +567,11 @@ func (a *App) validateWorker(g Worker) error {
 		// A "." dir would mount the whole tree into the worker, defeating
 		// sibling isolation.
 		return fmt.Errorf("config: worker %q dir must be a subdir of the tree, not %q (which collides with the manager's mount root)", g.Name, g.Dir)
+	}
+	if overlapsManagerSkill(g.Dir) {
+		// The worker could write the manager's skill, which the manager
+		// reads at every start and contacts' posts are gated on.
+		return fmt.Errorf("config: worker %q dir %q overlaps the manager's skill (%s); choose a dir outside it", g.Name, g.Dir, ManagerSkillDir)
 	}
 	if g.Image != "" {
 		if err := a.Security.validateImage(fmt.Sprintf("worker %q image", g.Name), g.Image); err != nil {
@@ -679,10 +668,10 @@ func (a *App) validateRemote() error {
 		// identity header only because just the authenticating front reaches
 		// it. A port in manager.allow_ports gets an egress ACCEPT from the
 		// jail, so any agent could set the header itself and ride the
-		// operator's hub session (agent.attach on every agent).
+		// operator's session (every agent's chat and terminal).
 		return fmt.Errorf("config: remote: manager.allow_ports lists %d, which is the remote proxy's own port — "+
 			"that grant lets any jailed agent reach the proxy directly and forge the %s header "+
-			"it trusts, riding the operator's hub session (agent.attach on every agent in the project); remove %d from "+
+			"it trusts, riding the operator's session (every agent's chat and terminal); remove %d from "+
 			"manager.allow_ports, or move the proxy with remote.port", rp, a.EffectiveRemoteIdentityHeader(), rp)
 	}
 	if a.Remote.BaseURL == "" {
@@ -707,22 +696,17 @@ func (a *App) validateRemote() error {
 		if err := a.validRemoteUserTier(u); err != nil {
 			return err
 		}
-		// scion lowercases emails, so two entries that differ only in case
-		// would be one hub user while the proxy treats them as two logins.
+		// A person id lowercases the login (ids.Person), so two entries
+		// that differ only in case would be one person while the proxy
+		// treats them as two logins.
 		key := strings.ToLower(au)
 		if prev, dup := seen[key]; dup {
-			return fmt.Errorf("config: remote: allowed_users lists %q and %q, which the hub treats as the same user (it lowercases emails); keep one", prev, au)
+			return fmt.Errorf("config: remote: allowed_users lists %q and %q, which lever treats as the same login (it lowercases logins); keep one", prev, au)
 		}
 		seen[key] = au
 	}
-	switch a.Remote.Landing {
-	case "", RemoteLandingConsole:
-	case RemoteLandingChat:
-		if len(a.Remote.LoginsWithTier(TierOperator)) == 0 {
-			return fmt.Errorf("config: remote: landing: chat needs an operator login in allowed_users (without one no message from the page is verified)")
-		}
-	default:
-		return fmt.Errorf("config: remote: landing %q; use %s or %s", a.Remote.Landing, RemoteLandingConsole, RemoteLandingChat)
+	if len(a.Remote.LoginsWithTier(TierOperator)) == 0 {
+		return fmt.Errorf("config: remote: allowed_users needs an operator login (an entry without tier, or tier: operator): the chat page and every chat in it belong to a verified login")
 	}
 	am := a.Remote.AgentMessages
 	if am.FollowUpAfter != 0 && (am.FollowUpAfter < time.Hour || am.FollowUpAfter > 720*time.Hour) {
@@ -737,9 +721,6 @@ func (a *App) validateRemote() error {
 	if am.Enabled && len(a.Remote.LoginsWithTier(TierContact)) == 0 {
 		return fmt.Errorf("config: remote: agent_messages is enabled but allowed_users has no tier: contact entry; agents message only contacts")
 	}
-	if am.Enabled && a.ScionVersionPredatesAgentMessages() {
-		return fmt.Errorf("config: remote: agent_messages needs scion %s (2026-08-28) or later, where the hub sets a message's sender itself; scion.version %s is older, so an agent could post as its contact", AgentMessagesScionFloor[:8], a.Scion.Version)
-	}
 	if lf := a.Remote.LabelsFile; lf != "" {
 		if strings.Contains(lf, `\`) || path.Clean(lf) != lf || lf == "." || !filepath.IsLocal(filepath.FromSlash(lf)) {
 			return fmt.Errorf("config: remote: labels_file %q must be a clean path relative to tree (no leading /, no ..)", lf)
@@ -749,9 +730,6 @@ func (a *App) validateRemote() error {
 		}
 	}
 	if a.Remote.Push.Enabled {
-		if a.Remote.Landing != RemoteLandingChat {
-			return fmt.Errorf("config: remote: push needs landing: chat (a notification opens the chat page)")
-		}
 		if err := validPushSubject(a.Remote.Push.Subject); err != nil {
 			return err
 		}
@@ -782,9 +760,6 @@ func (a *App) validateRemote() error {
 		seenExt[e] = true
 	}
 	if fl.Enabled {
-		if a.Remote.Landing != RemoteLandingChat {
-			return fmt.Errorf("config: remote: files needs landing: chat (the upload and download routes are the chat page's)")
-		}
 		// A worker mounted inside the manager's exchange would read and write
 		// the manager's files. Case-folded: the tree may be on a
 		// case-insensitive filesystem.
@@ -817,9 +792,6 @@ func (a *App) validateVoice() error {
 	}
 	if err := a.validateSpeech(); err != nil {
 		return err
-	}
-	if a.Remote.Landing != RemoteLandingChat {
-		return fmt.Errorf("config: remote: voice needs landing: chat (the mic is on the chat page)")
 	}
 	if v.Socket == "" {
 		return fmt.Errorf("config: remote: voice.socket is required when voice is on: the -dictate-socket of the lever-tool-whisper entry in broker.tools")
@@ -1068,8 +1040,8 @@ func inTailnetRange(ip net.IP) bool {
 
 // refusedIdentityHeaders are headers the proxy must never take a login from:
 // each is set by the browser or by any hop rather than overwritten by the
-// front alone, or is one scion's own auth reads, so trusting it would let a
-// browser or an appending hop choose the identity.
+// front alone, so trusting it would let a browser or an appending hop choose
+// the identity.
 var refusedIdentityHeaders = []string{
 	// Tailscale's display name and avatar: set by `tailscale serve`, but
 	// chosen by the user and not unique, so never an identity.
@@ -1082,9 +1054,10 @@ var refusedIdentityHeaders = []string{
 	"X-Api-Key", "X-Goog-Iap-Jwt-Assertion",
 }
 
-// refusedIdentityHeaderPrefixes: Sec-* is browser fetch metadata; X-Scion-*
-// and X-Forwarded-User-* are scion's identity headers.
-var refusedIdentityHeaderPrefixes = []string{"Sec-", "X-Scion-", "X-Forwarded-User-", "Access-Control-"}
+// refusedIdentityHeaderPrefixes: Sec-* is browser fetch metadata,
+// Access-Control-* is CORS, and X-Forwarded-User-* is a hop's header any
+// earlier hop can append to.
+var refusedIdentityHeaderPrefixes = []string{"Sec-", "X-Forwarded-User-", "Access-Control-"}
 
 // validRemoteIdentityHeader takes h in canonical form.
 func validRemoteIdentityHeader(h string) error {
@@ -1110,8 +1083,8 @@ func validRemoteIdentityHeader(h string) error {
 	}
 	for _, p := range refusedIdentityHeaderPrefixes {
 		if len(h) >= len(p) && strings.EqualFold(h[:len(p)], p) {
-			return fmt.Errorf("config: remote: identity_header %q is refused: %s* headers are set by the browser or read by "+
-				"scion as an identity, never a login only the front sets", h, p)
+			return fmt.Errorf("config: remote: identity_header %q is refused: %s* headers are set by the browser or by "+
+				"any hop, never a login only the front sets", h, p)
 		}
 	}
 	return nil
@@ -1126,20 +1099,8 @@ func isHeaderTokenChar(c byte) bool {
 	return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
-// remoteIDEmailDomain is the domain remoteproxy.identityFor gives a login
-// with no "@" so that it becomes a hub email; remoteproxy_test pins that the
-// constants agree.
-const (
-	remoteIDEmailDomain      = "id.lever.local"
-	remoteUnnamedOperatorKey = "lever-operator@lever.local"
-)
-
-// userIDChars are what a login without "@" may carry: it becomes the local
-// part of a synthesized hub email, and must stay one without quoting.
-var userIDChars = regexp.MustCompile(`^[A-Za-z0-9._+-]+$`)
-
 // validRemoteLogin: an entry is compared exactly with the front's header
-// value and becomes a hub user's email, so it must be one login. The proxy
+// value, so it must be one login. The proxy
 // refuses a comma-joined header value outright, so such an entry could never
 // match.
 func validRemoteLogin(l string) error {
@@ -1147,25 +1108,19 @@ func validRemoteLogin(l string) error {
 		return fmt.Errorf("config: remote: allowed_users contains an empty entry")
 	}
 	for _, r := range l {
-		if r == ',' || r <= ' ' || r == 0x7f {
-			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: no commas, whitespace or control characters", l)
+		// A login is part of a person's id ("<instance>/<login>", split at
+		// the first "/") and of a room key ("dm:<agent>:<login>"). ASCII
+		// only: a lookalike letter or a hidden format character (Cf, all
+		// non-ASCII) must not make two logins that read the same.
+		if r == ',' || r == '/' || r == ':' || r <= ' ' || r >= 0x7f {
+			return fmt.Errorf("config: remote: allowed_users entry %q must be a single login: printable ASCII only, no commas, slashes, colons or whitespace", l)
 		}
 	}
-	local, domain, hasAt := strings.Cut(l, "@")
-	switch {
-	case !hasAt && !userIDChars.MatchString(local):
-		return fmt.Errorf("config: remote: allowed_users entry %q has no \"@\", so it becomes the hub email %q; "+
-			"use only letters, digits and . _ + - in it", l, l+"@"+remoteIDEmailDomain)
-	case hasAt && (strings.EqualFold(domain, remoteIDEmailDomain) || strings.EqualFold(l, remoteUnnamedOperatorKey)):
-		// Listing one of lever's synthesized addresses would make two
-		// different logins the same hub user.
-		return fmt.Errorf("config: remote: allowed_users entry %q is an address lever synthesizes for other logins; list the login itself", l)
-	case hubauth.IsReserved(HubEmailFor(l)):
-		// A login that became one of these hub users would act as lever
-		// itself (admin, or the controller every message is sent as) or as
-		// scion's dev user.
-		return fmt.Errorf("config: remote: allowed_users entry %q is reserved for lever's own hub identities "+
-			"(%s, %s) or scion's dev user (any @localhost address); list another login", l, hubauth.AdminEmail, hubauth.ControllerEmail)
+	// The login becomes part of a person id (ids.Person lower-cases it), so
+	// it must pass the one login rule of package ids.
+	if !utf8.ValidString(l) || !ids.ValidLogin(strings.ToLower(l)) {
+		return fmt.Errorf("config: remote: allowed_users entry %q is not a login a person id can carry "+
+			"(no \"/\", \":\", hidden characters or invalid UTF-8, at most %d bytes)", l, ids.MaxLogin)
 	}
 	return nil
 }
@@ -1185,7 +1140,7 @@ func (a *App) validateBroker() error {
 		}
 	}
 	// Mixed instances are unsupported: the OAuth credential is one jail-wide
-	// hub secret and egress is jail-wide, so a subscription agent would put
+	// secret and egress is jail-wide, so a subscription agent would put
 	// the real token and open egress into the api-key agents' containers.
 	// Resolved modes are compared, so a default that disagrees with a worker
 	// override is caught too.
@@ -1372,4 +1327,18 @@ func (a *App) validateImageTarsDistinct() error {
 		}
 	}
 	return nil
+}
+
+// ManagerSkillDir is the manager's lever skill directory, relative to the
+// tree.
+const ManagerSkillDir = ".claude/skills/lever-operator"
+
+// overlapsManagerSkill reports whether the tree-relative dir is the
+// manager's skill directory, a directory inside it, or one of its parents
+// (.claude, .claude/skills). It compares without case: the tree can sit
+// on a case-insensitive filesystem, where .Claude is .claude.
+func overlapsManagerSkill(dir string) bool {
+	d := strings.ToLower(filepath.ToSlash(filepath.Clean(dir)))
+	skill := strings.ToLower(ManagerSkillDir)
+	return d == skill || strings.HasPrefix(d, skill+"/") || strings.HasPrefix(skill, d+"/")
 }

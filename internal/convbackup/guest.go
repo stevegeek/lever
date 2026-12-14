@@ -5,33 +5,31 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion/layout"
-	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-// Guest reaches the manager's home in the jail. The home is scion's:
-// <run user's home>/.scion/project-configs/<entry>/.scion/agents/<agent>/home
-// (scion GetAgentHomePath), where <entry> is the one registration of
-// Workspace: named <slug>__<short id> for the workspace's slug, or, made by
-// an older scion, recording workspace_path Workspace. The container sees it
-// as /home/scion, so the agent can write anything inside it but nothing
-// above it.
+// Guest reaches an agent's home in the jail. The home's path is Lever's
+// own (podmanrt.Runtime.HomeDir); the container sees it as the agent user's
+// home, so the agent can write anything inside it but nothing above it.
 type Guest struct {
-	R         proc.Runner // the jail transport, as the run user
-	Workspace string      // the tree's mount point in the jail (Backend.MountDest)
-	Agent     string      // the manager's scion slug (the app name)
+	R     proc.Runner // the jail transport, as the run user
+	Agent string      // the agent's name
+	// Home is the agent's home in the guest (podmanrt.Runtime.HomeDir),
+	// computed by Lever from the name, never read from an agent. The scripts
+	// enter it directly; a Home that is a link or not a directory is
+	// ErrNoHome.
+	Home string
 }
 
 const (
-	exitNoHome      = 10 // no registration for the workspace, or no agent home
+	exitNoHome      = 10 // no agent home
 	exitNoProjects  = 11 // the home has no .claude/projects
-	exitAmbiguous   = 12 // more than one registration claims the workspace
 	exitNotPlainDir = 13 // .claude or .claude/projects is a link or not a directory
 	exitTooLarge    = 14 // a file or the whole is past the limits
 	exitNotSwapped  = 15 // a restore failed before the swap: projects is as it was
@@ -46,36 +44,25 @@ var (
 	installTimeout = 10 * time.Minute
 )
 
-// homeScript resolves the agent home into $h and enters it, or exits with
-// exitNoHome / exitAmbiguous. $1 (workspace) and $2 (agent) are lever
-// constants passed as arguments, never spliced into the script. The entry is
-// chosen by its name and settings, never by the tree's project-id, which the
-// agent can rewrite; and the agent cannot reach anything above its home, so
-// the path to it is not its to change.
-var homeScript = `set -u
-` + projectmarker.ProjectShell + `ws=$1; agent=$2
-home=${HOME:-}
-[ -n "$home" ] || { echo "HOME is not set in the jail" >&2; exit 2; }
-slug=$(lever_project_slug "$ws") || slug=
-entry=; n=0
-for s in "$home"/` + layout.ProjectConfigsRel + `/*/` + layout.SettingsRel + `; do
-  [ -f "$s" ] || continue
-  d=${s%/` + layout.SettingsRel + `}; d=${d##*/}
-  mine=0
-  if [ -n "$slug" ]; then case $d in "$slug"__*) mine=1 ;; esac; fi
-  if [ "$mine" = 0 ]; then
-    wp=$(grep -E '^` + layout.WorkspacePathKey + `:' "$s" 2>/dev/null | head -1 | sed 's/^` + layout.WorkspacePathKey + `:[[:space:]]*//')
-    [ "$wp" = "$ws" ] && mine=1
-  fi
-  if [ "$mine" = 1 ]; then entry=${s%/settings.yaml}; n=$((n+1)); fi
-done
-[ "$n" -le 1 ] || { echo "$n scion registrations claim $ws" >&2; exit 12; }
-[ "$n" -eq 1 ] || exit 10
-h=$entry/agents/$agent/home
+// directHomeScript enters the home named by $1 into $h, or exits with
+// exitNoHome when it is missing, not a directory or a link. $2 (the agent)
+// is unused, kept so the later arguments keep their places.
+const directHomeScript = `set -u
+h=$1
 [ -d "$h" ] && [ ! -L "$h" ] || exit 10
 cd -P -- "$h" || exit 2
 real=$(pwd -P)
 `
+
+// script returns the script for body with the home lookup Guest needs, and
+// the first two arguments that lookup reads.
+func (g Guest) script(body string) (script, first, second string, err error) {
+	if !path.IsAbs(g.Home) || path.Clean(g.Home) != g.Home || g.Home == "/" ||
+		strings.ContainsFunc(g.Home, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
+		return "", "", "", fmt.Errorf("conversation: unusable agent home %q", g.Home)
+	}
+	return directHomeScript + body, g.Home, g.Agent, nil
+}
 
 // enterClaude enters the home's .claude and refuses (exitNotPlainDir) when it
 // is not a plain directory: cd -P resolves a link, and pwd -P names the
@@ -89,7 +76,7 @@ const enterClaude = `cd -P -- .claude 2>/dev/null && [ "$(pwd -P)" = "$real/.cla
 // spends minutes on it. tar's status 1 (a file changed while read, the
 // manager still running) still yields a whole archive, so it is success,
 // reported on stderr.
-var captureScript = homeScript + `[ -e .claude ] || [ -L .claude ] || exit 11
+var captureBody = `[ -e .claude ] || [ -L .claude ] || exit 11
 ` + enterClaude + `[ -e projects ] || [ -L projects ] || exit 11
 [ -d projects ] && [ ! -L projects ] || { echo ".claude/projects in the manager's home is not a plain directory" >&2; exit 13; }
 big=$(find projects -type f -size +` + fmt.Sprint(DefaultLimits.MaxFile/1024) + `k -print -quit 2>/dev/null)
@@ -108,7 +95,7 @@ exit "$rc"
 // rename moves a link, not its target) and the new one into place. A failed
 // unpack leaves the current projects as they were. $3 is the stamp naming
 // the directory moved aside.
-var installScript = homeScript + `stamp=$3
+const installBody = `stamp=$3
 if [ ! -e .claude ] && [ ! -L .claude ]; then mkdir -m 700 .claude || exit 15; fi
 ` + enterClaude + `new=projects.lever-restoring-$stamp
 old=projects.lever-replaced-$stamp
@@ -140,7 +127,7 @@ fi
 // only while the agent's claude is not running (suspended or stopped). A
 // failure before the swap leaves projects as it was (exitNotSwapped); a
 // leftover it could not delete is reported as LEVER-LEFTOVER.
-var replaceScript = homeScript + `stamp=$3; mode=$4
+const replaceBody = `stamp=$3; mode=$4
 if [ ! -e .claude ] && [ ! -L .claude ]; then mkdir -m 700 .claude || exit 15; fi
 ` + enterClaude + `new=projects.lever-switching-$stamp
 old=projects.lever-switched-$stamp
@@ -176,7 +163,7 @@ exit 0
 // content; LEVER-OTHER for a link, a special file, or another "projects*"
 // entry in .claude. It reads names and sizes only, follows no link, and
 // fails on any find error (an unreadable directory may hide a transcript).
-var transcriptsScript = homeScript + `[ -e .claude ] || [ -L .claude ] || { echo LEVER-NONE; exit 0; }
+const transcriptsBody = `[ -e .claude ] || [ -L .claude ] || { echo LEVER-NONE; exit 0; }
 ` + enterClaude + `for e in projects?*; do
   [ -e "$e" ] || [ -L "$e" ] || continue
   echo LEVER-OTHER; exit 0
@@ -213,7 +200,11 @@ func (g Guest) Transcripts(ctx context.Context) (Transcripts, error) {
 	ctx, cancel := context.WithTimeout(ctx, transcriptsTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, 4<<10)
-	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", transcriptsScript, "lever-conversation", g.Workspace, g.Agent)
+	script, a1, a2, err := g.script(transcriptsBody)
+	if err != nil {
+		return 0, err
+	}
+	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-conversation", a1, a2)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}
@@ -237,8 +228,8 @@ func (g Guest) Transcripts(ctx context.Context) (Transcripts, error) {
 	return 0, errors.New("reading the manager's transcripts in the jail: unexpected output")
 }
 
-// ErrNoHome means lever found no home for the manager in the jail: no
-// registration claims the workspace, or the record has no home directory.
+// ErrNoHome means lever found no home for the agent in the jail: the record
+// has no home directory.
 var ErrNoHome = errors.New("lever found no home for the manager in the jail")
 
 // ErrNotSwapped wraps an Install error known to have left .claude/projects
@@ -269,7 +260,11 @@ func (g Guest) CaptureMax(ctx context.Context, max int64) (archive string, found
 	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, int(max))
-	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", captureScript, "lever-conversation", g.Workspace, g.Agent)
+	script, a1, a2, err := g.script(captureBody)
+	if err != nil {
+		return "", false, false, err
+	}
+	res, err := g.R.Run(ctx, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-conversation", a1, a2)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}
@@ -312,7 +307,11 @@ func (g Guest) Install(ctx context.Context, archive io.Reader, stamp string) (pa
 	ctx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, 64<<10)
-	res, err := g.R.RunStdin(ctx, archive, nil, "bash", "--noprofile", "--norc", "-c", installScript, "lever-conversation", g.Workspace, g.Agent, stamp)
+	script, a1, a2, err := g.script(installBody)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrNotSwapped, err)
+	}
+	res, err := g.R.RunStdin(ctx, archive, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-conversation", a1, a2, stamp)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}
@@ -361,7 +360,11 @@ func (g Guest) Replace(ctx context.Context, archive io.Reader, stamp string) err
 	ctx, cancel := context.WithTimeout(ctx, installTimeout)
 	defer cancel()
 	ctx = proc.WithOutputLimit(ctx, 64<<10)
-	res, err := g.R.RunStdin(ctx, in, nil, "bash", "--noprofile", "--norc", "-c", replaceScript, "lever-session", g.Workspace, g.Agent, stamp, mode)
+	script, a1, a2, err := g.script(replaceBody)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSwapped, err)
+	}
+	res, err := g.R.RunStdin(ctx, in, nil, "bash", "--noprofile", "--norc", "-c", script, "lever-session", a1, a2, stamp, mode)
 	if err == nil && res.Code != 0 {
 		err = fmt.Errorf("exit status %d", res.Code)
 	}

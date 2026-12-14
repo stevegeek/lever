@@ -6,7 +6,7 @@ import (
 	"github.com/stevegeek/lever/internal/wire"
 )
 
-// TestFirstLine: scion's error carries its usage dump after the first line,
+// TestFirstLine: a CLI error can carry its usage dump after the first line,
 // which must never reach the terminal.
 func TestFirstLine(t *testing.T) {
 	cases := []struct {
@@ -16,13 +16,13 @@ func TestFirstLine(t *testing.T) {
 	}{
 		{
 			"multi-line input keeps only the first line",
-			"Error: Hub at http://127.0.0.1:8080 is not responding: dial tcp: connect: connection refused\n\nUsage:\n  scion list [flags]\n\nFlags:\n  -h, --help   help for list\n",
+			"Error: Hub at http://127.0.0.1:8080 is not responding: dial tcp: connect: connection refused\n\nUsage:\n  tool list [flags]\n\nFlags:\n  -h, --help   help for list\n",
 			"Error: Hub at http://127.0.0.1:8080 is not responding: dial tcp: connect: connection refused",
 		},
 		{"single line input is unchanged", "no git origin remote found for this project.", "no git origin remote found for this project."},
 		{"empty input stays empty", "", ""},
-		{"leading/trailing whitespace on the first line is trimmed", "  Error: project not found (status: 404)  \nUsage:\n  scion list\n", "Error: project not found (status: 404)"},
-		// scion colours its errors; a compromised jail can emit anything.
+		{"leading/trailing whitespace on the first line is trimmed", "  Error: project not found (status: 404)  \nUsage:\n  tool list\n", "Error: project not found (status: 404)"},
+		// a jail error can be coloured; a compromised jail can emit anything.
 		{"ANSI colour on the first line is stripped", "\x1b[1;31mError:\x1b[0m hub down\nUsage:\n", "Error: hub down"},
 		{"OSC title and CR on the first line are neutralised", "ok\x1b]0;pwned\x07\rrow\nrest", "ok\ufffdrow"},
 	}

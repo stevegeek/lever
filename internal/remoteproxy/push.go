@@ -17,10 +17,11 @@ import (
 	"github.com/stevegeek/lever/internal/webpush"
 )
 
-// Web Push for the chat page (remote.push). Each login with a subscription
-// has one hub events stream under its own session (push_watch.go); a new
-// message from one of its agents becomes a push of {"v":1,"agent":"<name>"}
-// (push_trigger.go). No message text, label or id is ever in a push.
+// Web Push for the chat page (remote.push). The proxy's one stream of the
+// broker's chat events (chatevents.go) wakes a check per login with a
+// subscription (push_watch.go); a new message from one of its agents becomes
+// a push of {"v":1,"agent":"<name>"} (push_trigger.go). No message text,
+// label or id is ever in a push.
 
 const (
 	pushKeyPath  = "/lever/api/push/key"
@@ -80,7 +81,7 @@ type Push struct {
 	stopping chan struct{}
 	stopOnce sync.Once
 
-	backoffMin, backoffMax, idle, healthy, debounce, shutdownGrace time.Duration
+	backoffMin, backoffMax, debounce, shutdownGrace time.Duration
 }
 
 // NewPush opens the push directory, key and store, creating the key on first use.
@@ -103,7 +104,7 @@ func NewPush(o PushOptions) (*Push, error) {
 	}
 	p := &Push{store: store, send: send, pub: pub, dir: o.Dir, test: o.TestHosts, audit: o.Audit, now: time.Now,
 		kicks: make(chan struct{}, 1), last: map[string]time.Time{}, stopping: make(chan struct{}), writes: newLoginRate(pushWritesPerMinute, time.Minute),
-		backoffMin: time.Second, backoffMax: 5 * time.Minute, idle: 90 * time.Second, healthy: 2 * time.Minute, debounce: 2 * time.Second,
+		backoffMin: time.Second, backoffMax: 5 * time.Minute, debounce: 2 * time.Second,
 		shutdownGrace: 5 * time.Second}
 	_ = WritePushStatus(o.Dir, PushStatus{At: p.now().UTC(), Result: "started", TestHosts: len(o.TestHosts) > 0})
 	return p, nil

@@ -30,7 +30,6 @@ func TestRemoteConfigHashTracksRemoteOnly(t *testing.T) {
 		"bind":                 func(a *config.App) { a.Remote.Bind = "10.0.0.5" },
 		"allow_wildcard_bind":  func(a *config.App) { a.Remote.AllowWildcardBind = true },
 		"trust_forwarded_host": func(a *config.App) { a.Remote.TrustForwardedHost = true },
-		"landing":              func(a *config.App) { a.Remote.Landing = config.RemoteLandingChat },
 	} {
 		changed := &config.App{Remote: base.Remote}
 		mutate(changed)
@@ -43,13 +42,12 @@ func TestRemoteConfigHashTracksRemoteOnly(t *testing.T) {
 	spelled := &config.App{Remote: base.Remote}
 	spelled.Remote.IdentityHeader = "tailscale-user-login"
 	spelled.Remote.Bind = "127.0.0.1"
-	spelled.Remote.Landing = config.RemoteLandingConsole
 	if RemoteConfigHash(spelled, state.State{}) != h {
 		t.Error("spelling out the default identity header or bind must not bounce the proxy")
 	}
 
 	// Broker/worker config is not the proxy's to care about.
-	unrelated := &config.App{Remote: base.Remote, Workers: []config.Worker{{Name: "w", Dir: "d"}}}
+	unrelated := &config.App{Remote: base.Remote, Rooms: []config.Room{{Name: "r", Members: []string{"a", "b"}}}}
 	if RemoteConfigHash(unrelated, state.State{}) != h {
 		t.Error("an unrelated config change must NOT bounce the proxy")
 	}
@@ -81,8 +79,18 @@ func TestRemoteConfigHashCoversWhatTheProxyCaptures(t *testing.T) {
 func TestRemoteIdentityMirrorsConfigRemote(t *testing.T) {
 	remote := reflect.TypeFor[config.Remote]()
 	identity := reflect.TypeFor[state.RemoteIdentity]()
+	// room_contacts is the broker's (RoomsConfig, in the broker's config
+	// hash); the proxy reads none of it, so it has no counterpart until a
+	// proxy reader exists.
+	notProxy := map[string]bool{"RoomContacts": true}
 	for i := range remote.NumField() {
 		f := remote.Field(i)
+		if notProxy[f.Name] {
+			if _, ok := identity.FieldByName(f.Name); ok {
+				t.Errorf("state.RemoteIdentity.%s exists, but the proxy has no reader for it", f.Name)
+			}
+			continue
+		}
 		g, ok := identity.FieldByName(f.Name)
 		if !ok {
 			t.Errorf("config.Remote.%s has no state.RemoteIdentity counterpart — add it to RemoteConfigHash", f.Name)
@@ -117,11 +125,10 @@ func TestRemoteIdentityMirrorsConfigRemote(t *testing.T) {
 			t.Errorf("state.RemoteIdentity.%s is %s, config.Remote.%s is %s", f.Name, g.Type, f.Name, f.Type)
 		}
 	}
-	// Name, Backend, Workers, Tree, Spawned (templates configured), and the
-	// hub identity (HubUsers, HubKey).
-	const appExtras = 5 + 2
-	if got, want := identity.NumField(), remote.NumField()+appExtras; got != want {
-		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote + Name + Backend + Workers + Tree + Spawned + HubUsers + HubKey)", got, want)
+	// Name, Backend, Workers, Tree and Spawned (templates configured).
+	const appExtras = 5
+	if got, want := identity.NumField(), remote.NumField()-len(notProxy)+appExtras; got != want {
+		t.Errorf("state.RemoteIdentity has %d fields, want %d (config.Remote but the broker's fields + Name + Backend + Workers + Tree + Spawned)", got, want)
 	}
 }
 
@@ -141,7 +148,7 @@ func TestRemoteConfigHashCoversTiers(t *testing.T) {
 func remoteTestApp(t *testing.T) *config.App {
 	t.Helper()
 	return &config.App{Name: "boss", Tree: "/t", Workers: []config.Worker{{Name: "w1", Dir: "workers/w1"}, {Name: "w2", Dir: "workers/w2"}},
-		Remote: config.Remote{Enabled: true, Port: 8445, BaseURL: "https://h.ts.net", Landing: config.RemoteLandingChat,
+		Remote: config.Remote{Enabled: true, Port: 8445, BaseURL: "https://h.ts.net",
 			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
 }
 
@@ -165,17 +172,6 @@ func TestRemoteHashCoversChatListInputs(t *testing.T) {
 	}
 }
 
-func TestRemoteHashOfAConsoleInstanceIgnoresWorkers(t *testing.T) {
-	app := remoteTestApp(t)
-	app.Remote.Landing = ""
-	h0 := RemoteConfigHash(app, state.State{})
-	app.Workers = append(app.Workers, config.Worker{Name: "w9", Dir: "workers/w9"})
-	app.Tree = "/other"
-	if RemoteConfigHash(app, state.State{}) != h0 {
-		t.Fatal("a worker change bounced a console-landing proxy")
-	}
-}
-
 func TestRemoteConfigHashCoversAgentMessages(t *testing.T) {
 	app := &config.App{Name: "hello", Backend: "orbstack", Remote: config.Remote{Enabled: true, BaseURL: "https://x.ts.net",
 		AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"w1"}}}}}
@@ -192,7 +188,7 @@ func TestRemoteConfigHashCoversAgentMessages(t *testing.T) {
 }
 func TestRemoteConfigHashPush(t *testing.T) {
 	app := &config.App{Name: "hello", Backend: "orbstack", Tree: "/tmp/tree", Remote: config.Remote{Enabled: true,
-		BaseURL: "https://mac.ts.net", Landing: config.RemoteLandingChat, AllowedUsers: []config.RemoteUser{{Login: "op@x"}}}}
+		BaseURL: "https://mac.ts.net", AllowedUsers: []config.RemoteUser{{Login: "op@x"}}}}
 	off := RemoteConfigHash(app, state.State{})
 	app.Remote.Push.Subject = "mailto:a@b" // set but off
 	if RemoteConfigHash(app, state.State{}) != off {
@@ -211,35 +207,5 @@ func TestRemoteConfigHashPush(t *testing.T) {
 	app.Remote.Push.TestHosts = []string{"127.0.0.1:9447"}
 	if RemoteConfigHash(app, state.State{}) == subj {
 		t.Fatal("the test hosts are captured at start: a change must restart the proxy")
-	}
-}
-
-// TestRemoteConfigHashTracksTheHubIdentity: the proxy signs in with the key
-// and checks each login's recorded hub user id, both read once at startup, so
-// a change to either must restart it.
-func TestRemoteConfigHashTracksTheHubIdentity(t *testing.T) {
-	app := &config.App{Name: "x", Backend: "lima"}
-	app.Remote.Enabled = true
-	st := state.State{Dir: t.TempDir()}
-	h0 := RemoteConfigHash(app, st)
-	rec := state.HubIdentity{Version: state.HubIdentityVersion, Mode: state.HubModeFresh,
-		KeyFingerprint: "sha256:aa", Users: map[string]string{"a@example.com": "u1"}}
-	if err := st.SaveHubIdentity(rec); err != nil {
-		t.Fatal(err)
-	}
-	h1 := RemoteConfigHash(app, st)
-	if h1 == h0 {
-		t.Fatal("a new hub identity record did not change the proxy hash")
-	}
-	rec.Users["a@example.com"] = "u2"
-	_ = st.SaveHubIdentity(rec)
-	if RemoteConfigHash(app, st) == h1 {
-		t.Fatal("a login's new hub user id did not change the proxy hash")
-	}
-	h2 := RemoteConfigHash(app, st)
-	rec.KeyFingerprint = "sha256:bb"
-	_ = st.SaveHubIdentity(rec)
-	if RemoteConfigHash(app, st) == h2 {
-		t.Fatal("a new key did not change the proxy hash")
 	}
 }

@@ -16,7 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -37,21 +38,20 @@ type queueFixture struct {
 }
 
 // queueBroker is the messaging fixture with the sent ledger and the queue
-// wired, scratch in phase, worker_to_worker on.
+// wired, scratch in phase, and scratch and worker in one room.
 func queueBroker(t *testing.T, phase string, opts ...configOpt) queueFixture {
 	t.Helper()
 	f := queueFixture{sentDir: filepath.Join(t.TempDir(), "sent-ledger"), queueDir: filepath.Join(t.TempDir(), "state", "message-queue"), audit: &bytes.Buffer{}}
 	f.fleet = fleetWith("scratch", phase)
 	f.rt = &fakeMsgRuntime{WorkerRuntime: f.fleet}
-	opts = append([]configOpt{withAudit(f.audit), withManager("manager", "assistant"), withRuntime(f.rt, queueWorkers...), withSentLedger(&f.sentDir),
+	opts = append([]configOpt{withAudit(f.audit), withManager("manager", "assistant"), withRuntime(f.rt, queueWorkers...), withSentLedger(&f.sentDir), withPair(true),
 		func(c *Config) {
-			c.Dispatch.WorkerToWorker = true
 			c.Dispatch.Tickets = f.fleet
 			c.MessageQueue = MessageQueueConfig{Dir: f.queueDir}
 		}}, opts...)
 	f.b = New(testConfig(t, opts...))
 	// Before the temp directories go: notices are sent in the background.
-	t.Cleanup(f.b.queueJobs.Wait)
+	t.Cleanup(func() { settle(f.b); f.b.queueJobs.Wait() })
 	return f
 }
 
@@ -106,7 +106,7 @@ func mustOK(t *testing.T, resp *http.Response, what string) {
 }
 
 // A message to a suspended agent is queued host-side, 0600 in a 0700
-// directory: nothing reaches scion and the sent ledger holds nothing yet.
+// directory: nothing reaches the runtime and the sent ledger holds nothing yet.
 func TestQueueOnSuspended(t *testing.T) {
 	f := queueBroker(t, "suspended")
 	resp, res := f.send(t, "manager", `{"to":"scratch","body":"hello"}`)
@@ -166,8 +166,8 @@ func TestQueueDeliversInOrderOnResume(t *testing.T) {
 		t.Fatalf("delivered %d, want 3: %+v", len(f.rt.sent), f.rt.sent)
 	}
 	want := []struct{ kind, marker, text string }{
-		{sentledger.KindManager, managerMarker, "one"},
-		{sentledger.WorkerKind("worker"), "[lever: relayed from worker worker]", "two (quoted lever marker: sent at"},
+		{sentledger.KindManager, "[lever: manager room from assistant (agent)]", "one"},
+		{sentledger.WorkerKind("worker"), "[lever: room pair from worker (agent)]", "two (quoted lever marker: sent at"},
 		{sentledger.KindOperatorNote, operatorNoteMarker, "three"},
 	}
 	for i, w := range want {
@@ -287,24 +287,24 @@ func TestQueueExpiry(t *testing.T) {
 // new life of its name, is dropped at delivery.
 func TestQueuePolicyNotWidened(t *testing.T) {
 	t.Run("refused at send", func(t *testing.T) {
-		f := queueBroker(t, "suspended", func(c *Config) { c.Dispatch.WorkerToWorker = false })
+		f := queueBroker(t, "suspended", func(c *Config) { c.Dispatch.Rooms.Named = nil })
 		rec := callWorker(t, f.b, wire.PathMsgSend, `{"to":"scratch","body":"x"}`, "worker")
 		if rec.Code != http.StatusForbidden || f.b.queue.count("scratch") != 0 {
 			t.Fatalf("%d %s, %d queued", rec.Code, rec.Body, f.b.queue.count("scratch"))
 		}
 	})
-	t.Run("rights removed", func(t *testing.T) {
+	t.Run("room removed", func(t *testing.T) {
 		f := queueBroker(t, "suspended")
 		resp, _ := f.send(t, "worker", `{"to":"scratch","body":"x"}`)
 		mustOK(t, resp, "send")
-		f.b.workerToWorker = false // as a broker restarted on the new config
+		setRooms(t, f.b) // as a broker restarted on a config without the room
 		f.setPhase("scratch", "running")
 		f.b.deliverQueued(context.Background(), "scratch")
 		f.b.queueJobs.Wait()
 		if f.b.queue.count("scratch") != 0 {
 			t.Fatal("still queued")
 		}
-		if len(f.rt.sent) != 1 || f.rt.sent[0].To != "agent:worker" || !strings.Contains(f.rt.sent[0].Body, "policy no longer lets its sender reach") {
+		if len(f.rt.sent) != 1 || f.rt.sent[0].To != "agent:worker" || !strings.Contains(f.rt.sent[0].Body, "no longer a member of the room") {
 			t.Fatalf("sent %+v, want only the notice", f.rt.sent)
 		}
 	})
@@ -480,7 +480,7 @@ type failingMsgRuntime struct {
 	after  func()
 }
 
-func (f *failingMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (f *failingMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	if o.To == f.failTo {
 		f.fakeMsgRuntime.mu.Lock()
 		f.fakeMsgRuntime.sent = append(f.fakeMsgRuntime.sent, o)
@@ -488,7 +488,7 @@ func (f *failingMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error 
 		if f.after != nil {
 			f.after()
 		}
-		return errors.New("scion: message failed")
+		return errors.New("podman: message failed")
 	}
 	return f.fakeMsgRuntime.Message(ctx, o)
 }
@@ -694,7 +694,7 @@ type blockingMsgRuntime struct {
 	once    sync.Once
 }
 
-func (r *blockingMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (r *blockingMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	if o.To == r.blockTo {
 		r.once.Do(func() { close(r.entered) })
 		<-r.release
@@ -792,7 +792,7 @@ type cancellingMsgRuntime struct {
 	cancel   func()
 }
 
-func (r *cancellingMsgRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (r *cancellingMsgRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	err := r.fakeMsgRuntime.Message(ctx, o)
 	if o.To == r.cancelOn {
 		r.cancel()
@@ -1080,13 +1080,13 @@ func TestQueueResumeOfARunningAgentDelivers(t *testing.T) {
 	}
 }
 
-// queueSpawnEnv is a spawn environment with the queue wired and
-// worker_to_worker on.
+// queueSpawnEnv is a spawn environment with the queue wired and the
+// template's agents in one room.
 func queueSpawnEnv(t *testing.T) *spawnEnv {
 	t.Helper()
-	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.ManagerMay = true; t.MaxRunning = 3 })
+	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.ManagerMay = true; t.MaxRunning = 3; t.Rooms = []string{"pool"} })
 	e.b.queue = newMsgQueue(MessageQueueConfig{Dir: filepath.Join(t.TempDir(), "message-queue")})
-	e.b.workerToWorker = true
+	setRooms(t, e.b, rooms.Named{Name: "pool"})
 	t.Cleanup(e.b.queueJobs.Wait)
 	return e
 }
@@ -1102,14 +1102,14 @@ func (e *spawnEnv) setAgentPhase(slug, phase string) {
 			return
 		}
 	}
-	e.rt.agents[e.b.instanceProject] = append(e.rt.agents[e.b.instanceProject], scion.Agent{Slug: slug, Phase: phase})
+	e.rt.agents[e.b.instanceProject] = append(e.rt.agents[e.b.instanceProject], agentrt.Agent{Slug: slug, Phase: phase})
 }
 
 // The policy is applied again at delivery to spawned agents too: a peer
-// that is no longer of its recipient's spawner, and the manager once the
-// template's spawners dropped it, get nothing delivered.
+// whose template left the room, and the manager once the template's
+// spawners dropped it, get nothing delivered.
 func TestQueueSpawnedPolicyAtDelivery(t *testing.T) {
-	t.Run("a peer of another spawner", func(t *testing.T) {
+	t.Run("a template that left the room", func(t *testing.T) {
 		e := queueSpawnEnv(t)
 		rt := &fakeMsgRuntime{WorkerRuntime: e.rt}
 		e.b.runtime = rt
@@ -1120,19 +1120,21 @@ func TestQueueSpawnedPolicyAtDelivery(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"queued":true`) {
 			t.Fatalf("peer send: %d %s", rec.Code, rec.Body)
 		}
-		// As a registry the operator restored with c from another spawner.
-		if _, err := e.b.workers.update(c, func(r *AgentRecord) { r.CreatedBy = "ssh:SHA256:other" }); err != nil {
-			t.Fatal(err)
-		}
+		// As a broker restarted on a config whose template names no room.
+		e.b.workers.mu.Lock()
+		tm := e.b.workers.templates["session"]
+		tm.Rooms = nil
+		e.b.workers.templates["session"] = tm
+		e.b.workers.mu.Unlock()
 		e.setAgentPhase(c, "running")
 		e.b.deliverQueued(context.Background(), c)
 		e.b.queueJobs.Wait()
 		for _, m := range rt.sent {
 			if m.To == "agent:"+c {
-				t.Fatalf("delivered across spawners: %q", m.Body)
+				t.Fatalf("delivered with no room: %q", m.Body)
 			}
 		}
-		if e.b.queue.count(c) != 0 || !strings.Contains(fmt.Sprint(rt.sent), "policy no longer lets its sender reach") {
+		if e.b.queue.count(c) != 0 || !strings.Contains(fmt.Sprint(rt.sent), "no longer a member of the room") {
 			t.Fatalf("queued %d, sent %+v", e.b.queue.count(c), rt.sent)
 		}
 	})
@@ -1348,7 +1350,7 @@ type listHookRuntime struct {
 	onList func()
 }
 
-func (r *listHookRuntime) List(ctx context.Context, project string) ([]scion.Agent, error) {
+func (r *listHookRuntime) List(ctx context.Context, project string) ([]agentrt.Agent, error) {
 	r.once.Do(r.onList)
 	return r.fakeMsgRuntime.List(ctx, project)
 }

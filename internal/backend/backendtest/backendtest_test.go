@@ -3,14 +3,11 @@ package backendtest
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 )
 
 var orb = Guest{Machine: "m", User: "orb -m m", Root: "orb -u root -m m", Alias: "host.orb.internal"}
@@ -64,7 +61,6 @@ func TestGuestScriptProvisionCoversEveryProbe(t *testing.T) {
 		{"orb", "-m", "m", "id", "-u"},
 		{"orb", "-m", "m", "bash", "-c", "x"},
 		{"orb", "-u", "root", "-m", "m", "bash", "-c", "x"},
-		{"orb", "-m", "m", "uname", "-m"},
 		{"orb", "-m", "m", "getent", "ahosts", "host.orb.internal"},
 		{"orb", "-u", "root", "-m", "m", "iptables", "-S", "LEVER_EGRESS"},
 		{"orb", "-u", "root", "-m", "m", "ip6tables", "-F", "LEVER_EGRESS"},
@@ -103,16 +99,6 @@ func TestWriteELF64IsParseableHeader(t *testing.T) {
 	}
 }
 
-func TestAssertScionBuild(t *testing.T) {
-	f := proc.NewFakeRunner()
-	f.Script("go build", proc.Result{})
-	_, _ = f.RunIn(context.Background(), "/src", map[string]string{"GOOS": "linux", "GOARCH": "arm64"},
-		"go", "build", "-o", "/tmp/lever-scion-m", "./cmd/scion")
-	if !AssertScionBuild(t, f, "/src", "m") {
-		t.Fatal("AssertScionBuild should find the build")
-	}
-}
-
 func TestAssertHelpers(t *testing.T) {
 	f := proc.NewFakeRunner()
 	f.Script("orb", proc.Result{})
@@ -124,7 +110,6 @@ func TestAssertHelpers(t *testing.T) {
 	AssertNoSubcommand(t, f, "orb", "create", "start")
 	AssertEgressRules(t, f, "8443")
 	AssertAtomicCommit(t, f, "host.orb.internal")
-	AssertNoNodeTooling(t, f)
 }
 
 func TestAssertLastSubcommandAndClosedChainKept(t *testing.T) {
@@ -150,39 +135,5 @@ func TestRunVersionCases(t *testing.T) {
 	})
 	if len(seen) != 2 {
 		t.Fatalf("check ran %d times, want 2", len(seen))
-	}
-}
-
-// TestStageFakeBuildOutputIsolatesTheUserCache: the staged file lands under
-// a per-test HOME, never under the operator's real cache dir — two packages
-// staging the same machine name in parallel test processes must not race
-// on one real path or leave directories behind.
-func TestStageFakeBuildOutputIsolatesTheUserCache(t *testing.T) {
-	realCache, err := os.UserCacheDir()
-	if err != nil {
-		t.Skip("no user cache dir:", err)
-	}
-	realHome := os.Getenv("HOME")
-	const machine = "lever-backendtest-isolation"
-
-	StageFakeBuildOutput(t, machine)
-
-	home := os.Getenv("HOME")
-	if home == realHome {
-		t.Fatal("HOME must point at a per-test directory after staging")
-	}
-	p, err := scionbin.OutputPath(machine)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(p, home+string(filepath.Separator)) {
-		t.Fatalf("staged path %q is not under the isolated HOME %q", p, home)
-	}
-	if _, err := os.Stat(p); err != nil {
-		t.Fatalf("staged file missing: %v", err)
-	}
-	realPath := filepath.Join(realCache, "lever", "scion-bin", "lever-scion-"+machine)
-	if _, err := os.Lstat(realPath); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("real cache path %q must stay untouched (err=%v)", realPath, err)
 	}
 }

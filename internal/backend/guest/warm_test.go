@@ -2,8 +2,6 @@ package guest
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"os/exec"
 	"os/user"
@@ -122,16 +120,12 @@ func TestProbeScriptsRunForReal(t *testing.T) {
 	t.Setenv("LEVER_TEST_R6", egress.RestoreInput(rules, egress.IPv6))
 	setup := `printf '%s' "$LEVER_TEST_R4" | iptables-restore --noflush && printf '%s' "$LEVER_TEST_R6" | ip6tables-restore --noflush &&
 iptables -A OUTPUT -j LEVER_EGRESS && ip6tables -A OUTPUT -j LEVER_EGRESS && exec "$@"`
-	hashed := filepath.Join(t.TempDir(), "scion")
-	if err := os.WriteFile(hashed, []byte("scion"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	g := Guest{
 		Host:       proc.RealRunner{},
 		UserPrefix: []string{"env"},
 		RootPrefix: []string{"unshare", "-rn", "/bin/sh", "-c", setup, "setup"},
 	}
-	snap, err := g.Probe(context.Background(), ProbeSpec{HostAlias: "localhost", HashPaths: []string{hashed}})
+	snap, err := g.Probe(context.Background(), ProbeSpec{HostAlias: "localhost"})
 	if err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
@@ -141,13 +135,6 @@ iptables -A OUTPUT -j LEVER_EGRESS && ip6tables -A OUTPUT -j LEVER_EGRESS && exe
 	}
 	if u, uid, ok := snap.RunUser(); !ok || u != me.Username || uid != me.Uid {
 		t.Errorf("RunUser = %q %q %v, want %q %q", u, uid, ok, me.Username, me.Uid)
-	}
-	if _, ok := snap.GOARCH(); !ok {
-		t.Error("no arch")
-	}
-	sum := sha256.Sum256([]byte("scion"))
-	if d, ok := snap.Digest(hashed); !ok || d != hex.EncodeToString(sum[:]) {
-		t.Errorf("digest = %q %v", d, ok)
 	}
 	if _, ok := snap.bootKey(); !ok {
 		t.Error("no boot key")
@@ -173,12 +160,6 @@ iptables -A OUTPUT -j LEVER_EGRESS && ip6tables -A OUTPUT -j LEVER_EGRESS && exe
 	}
 	if _, ok := snap.VerifyEgress(ports, false, false, nil); ok {
 		t.Fatalf("VerifyEgress accepted an OUTPUT whose first rule is an ACCEPT:\n%s", snap.items["out4"].out)
-	}
-	// And RefreshEgress reads the listings again, through the same prefix.
-	g.RootPrefix[4] = setup
-	g.RefreshEgress(context.Background(), snap)
-	if _, ok := snap.VerifyEgress(ports, false, false, nil); !ok {
-		t.Fatalf("VerifyEgress refused the re-read converged state:\n%s", snap.items["out4"].out)
 	}
 }
 
@@ -222,7 +203,7 @@ func TestProvisionedRequiresThePastaDropIn(t *testing.T) {
 // iptables pair through $IPT/$IP6T, which hold one), or is a bash builtin or
 // the script's own function: no PATH entry chooses what root runs.
 func TestRootProbeNamesCommandsByAbsolutePath(t *testing.T) {
-	script := rootProbeScript(ProbeSpec{DNSChain: "LIMADNS", ResolvConf: "/etc/resolv.conf", HashPaths: []string{ScionProbePath}}) +
+	script := rootProbeScript(ProbeSpec{DNSChain: "LIMADNS", ResolvConf: "/etc/resolv.conf"}) +
 		probeIptables + egressProbeScript
 	for _, line := range strings.Split(script, "\n") {
 		f := strings.Fields(line)

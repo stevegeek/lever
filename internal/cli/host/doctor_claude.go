@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
 type claudeSettingsReader func(ctx context.Context, ref string) (jail.ClaudeDelivered, error)
 
-// claudeAgent is an agent's scion slug and its configured Claude config (nil =
+// claudeAgent is an agent's name and its configured Claude config (nil =
 // none).
 type claudeAgent struct {
 	name string
@@ -50,14 +50,14 @@ func checkClaudeSettings(ctx context.Context, project string, agents []claudeAge
 	var good, differ, unread, idle, viewUnset []string
 	viewRead := 0
 	for _, a := range agents {
-		rec := scionpkg.FindAgent(recs, a.name)
-		if rec == nil || !scionpkg.ContainerLive(rec.ContainerStatus) {
+		rec := agentrt.FindAgent(recs, a.name)
+		if rec == nil || !agentrt.ContainerLive(rec.ContainerStatus) {
 			if !a.want.IsZero() {
 				idle = append(idle, a.name)
 			}
 			continue
 		}
-		got, err := read(ctx, jail.ContainerName(hubProjectKey(project), a.name))
+		got, err := read(ctx, jail.ContainerName(projectKey(project), a.name))
 		if err == nil {
 			viewRead++
 			if !got.AgentViewOff {

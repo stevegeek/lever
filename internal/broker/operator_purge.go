@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"regexp"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // PathOperatorWorkerPurge is `lever worker purge`'s route on the 0600
@@ -16,7 +16,7 @@ const PathOperatorWorkerPurge = "/operator/worker/purge"
 const ReasonNotOrphan = "not-orphan"
 
 // WorkerPurgeRequest is the body of PathOperatorWorkerPurge. Orphan names a
-// hub record of the instance's project that is neither the manager nor a
+// record of the instance's project that is neither the manager nor a
 // declared worker.
 type WorkerPurgeRequest struct {
 	Worker string `json:"worker"`
@@ -25,24 +25,22 @@ type WorkerPurgeRequest struct {
 
 // WorkerPurgeResponse answers a purge that deleted the record, or found none
 // for a declared worker. Was is the record's phase label before ("none": no
-// record). TicketLeft: the staged ticket directory could not be removed (the
-// next start stages over it). CutoffUnsaved: the certificate cutoff holds
-// until the broker restarts but was not saved.
+// record). CutoffUnsaved: the certificate cutoff holds until the broker
+// restarts but was not saved.
 type WorkerPurgeResponse struct {
 	Worker        string `json:"worker"`
 	Was           string `json:"was"`
-	TicketLeft    bool   `json:"ticket_left,omitempty"`
 	CutoffUnsaved bool   `json:"cutoff_unsaved,omitempty"`
 }
 
-// purgeNameRE mirrors config.nameRE. An orphan's name is hub text, so it is
-// checked before it reaches the audit log or the scion argv.
+// purgeNameRE mirrors config.nameRE. An orphan's name is record text, so it
+// is checked before it reaches the audit log or a runtime argv.
 var purgeNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // IsAgentName reports whether s has the shape of an agent name.
 func IsAgentName(s string) bool { return purgeNameRE.MatchString(s) }
 
-// handleOperatorWorkerPurge deletes a worker's scion record and staged ticket
+// handleOperatorWorkerPurge deletes a worker's record and staged ticket
 // (never its workspace), under the worker's lock, then supersedes the
 // certificates issued to it. Like the purge it replaces, it does not wait for
 // the worker to stop: the operator's --force is the confirmation. A declared
@@ -70,7 +68,7 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// A spawned agent is destroyed, which also revokes its name for good.
-	// A destroyed one whose hub record is somehow back is an orphan.
+	// A destroyed one whose record is somehow back is an orphan.
 	if rec, spawned := b.workers.record(name); spawned && (rec.State != AgentDestroyed || !req.Orphan) {
 		b.audit("worker", operatorActor, "deny", verb+": a spawned agent")
 		refuse(w, ReasonSpawned, name+" was spawned from a template: destroy it with `lever agent destroy "+name+"`", http.StatusForbidden)
@@ -84,7 +82,7 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		return
 	case !req.Orphan && !declared:
 		b.audit("worker", operatorActor, "deny", verb+": not a declared worker")
-		refuse(w, ReasonNotAWorker, "not a worker of the running broker (a hub record that is neither the manager nor a declared worker is purged with --orphan; a worker added to lever.yaml needs `lever reload` first)", http.StatusForbidden)
+		refuse(w, ReasonNotAWorker, "not a worker of the running broker (a record that is neither the manager nor a declared worker is purged with --orphan; a worker added to lever.yaml needs `lever reload` first)", http.StatusForbidden)
 		return
 	}
 	if !b.runtimeReady(w) {
@@ -93,6 +91,9 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 	if b.purger == nil {
 		b.audit("worker", operatorActor, "error", verb+": no purge channel is wired (DispatchConfig.Purge)")
 		refuse(w, ReasonRuntimeUnavailable, "worker purge unavailable", http.StatusBadGateway)
+		return
+	}
+	if !b.migrationReady(w, operatorActor, verb, name) {
 		return
 	}
 	// Never queued: a purge that waited would delete a record the start it
@@ -112,9 +113,9 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	resp := WorkerPurgeResponse{Worker: name, Was: PhaseNone}
-	if rec := scion.FindAgent(agents, name); rec != nil {
-		resp.Was = scion.PhaseLabel(rec.Phase)
-		ticketErr, err := b.purger.PurgeWorker(ctx, name)
+	if rec := agentrt.FindAgent(agents, name); rec != nil {
+		resp.Was = agentrt.PhaseLabel(rec.Phase)
+		err := b.purgeRecord(ctx, name, "purged by the operator")
 		if err == nil {
 			b.sessionsHomeReset(name)
 		}
@@ -124,13 +125,9 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 				"Check `lever worker list`, then purge again.", http.StatusBadGateway)
 			return
 		}
-		if ticketErr != nil {
-			resp.TicketLeft = true
-			b.audit("worker", operatorActor, "error", verb+": removing the staged ticket: "+ticketErr.Error())
-		}
 	} else if req.Orphan {
 		b.audit("worker", operatorActor, "deny", verb+": no record")
-		refuse(w, ReasonNoRecord, "the hub has no record named "+name+"; there is nothing to purge", http.StatusNotFound)
+		refuse(w, ReasonNoRecord, "there is no record named "+name+"; there is nothing to purge", http.StatusNotFound)
 		return
 	}
 	if err := b.Supersede(name); err != nil {

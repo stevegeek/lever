@@ -12,13 +12,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // sharedTree is strictTree with one shared folder, tools/releases, that
 // the worker mounts read-only (or read-write when writer), and a record
 // reader answering vols (or err).
-func sharedTree(t *testing.T, rt *fakeRuntime, buf *bytes.Buffer, writer bool, vols []scion.VolumeMount, readErr error) (string, *Broker) {
+func sharedTree(t *testing.T, rt *fakeRuntime, buf *bytes.Buffer, writer bool, vols []agentrt.VolumeMount, readErr error) (string, *Broker) {
 	t.Helper()
 	tree := t.TempDir()
 	for _, d := range []string{"tools/releases", "workers/worker", "other"} {
@@ -29,39 +29,39 @@ func sharedTree(t *testing.T, rt *fakeRuntime, buf *bytes.Buffer, writer bool, v
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker",
 		HostWorkspace: filepath.Join(tree, "workers", "worker"),
 		TicketDir:     "/run/user/501/lever/tickets/worker", Image: "img:1",
-		Shared: []SharedMount{{Rel: "tools/releases", Volume: scion.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: !writer}}}}
+		Shared: []SharedMount{{Rel: "tools/releases", Volume: agentrt.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: !writer}}}}
 	b := New(testConfig(t, withAudit(buf), withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) {
 		c.Dispatch.Tree = tree
 		c.Dispatch.ReadOnlyDirs = []string{"tools/releases"}
-		c.Dispatch.RecordVolumes = func(context.Context, string) ([]scion.VolumeMount, error) { return vols, readErr }
+		c.Dispatch.RecordVolumes = func(context.Context, string) ([]agentrt.VolumeMount, error) { return vols, readErr }
 	}))
 	return tree, b
 }
 
 func TestStaleShares(t *testing.T) {
-	ro := scion.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}
+	ro := agentrt.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}
 	rw := ro
 	rw.ReadOnly = false
-	ticket := scion.VolumeMount{Source: "/run/user/501/lever/tickets/worker", Target: "/run/lever", ReadOnly: true}
+	ticket := agentrt.VolumeMount{Source: "/run/user/501/lever/tickets/worker", Target: "/run/lever", ReadOnly: true}
 	reader := WorkerSpec{Name: "worker", Shared: []SharedMount{{Rel: "tools/releases", Volume: ro}}}
 	writer := WorkerSpec{Name: "worker", Shared: []SharedMount{{Rel: "tools/releases", Volume: rw}}}
 	none := WorkerSpec{Name: "worker"}
 	for _, tc := range []struct {
 		name  string
 		spec  WorkerSpec
-		vols  []scion.VolumeMount
+		vols  []agentrt.VolumeMount
 		stale bool
 	}{
-		{"matches, reader", reader, []scion.VolumeMount{ticket, ro}, false},
-		{"matches, writer", writer, []scion.VolumeMount{ticket, rw}, false},
-		{"record lacks it (less access)", reader, []scion.VolumeMount{ticket}, false},
-		{"writer demoted to reader", reader, []scion.VolumeMount{ticket, rw}, true},
-		{"reader promoted to writer: read-only record is less access", writer, []scion.VolumeMount{ticket, ro}, false},
-		{"access withdrawn", none, []scion.VolumeMount{ticket, ro}, true},
-		{"other source", reader, []scion.VolumeMount{{Source: "/lever/other", Target: "/shared/releases", ReadOnly: true}}, true},
-		{"unclean target", none, []scion.VolumeMount{{Source: "/lever/x", Target: "/shared/./x/", ReadOnly: true}}, true},
-		{"the root itself", none, []scion.VolumeMount{{Source: "/lever", Target: "/shared", ReadOnly: true}}, true},
-		{"unrelated mount", none, []scion.VolumeMount{ticket, {Source: "/x", Target: "/sharedx"}}, false},
+		{"matches, reader", reader, []agentrt.VolumeMount{ticket, ro}, false},
+		{"matches, writer", writer, []agentrt.VolumeMount{ticket, rw}, false},
+		{"record lacks it (less access)", reader, []agentrt.VolumeMount{ticket}, false},
+		{"writer demoted to reader", reader, []agentrt.VolumeMount{ticket, rw}, true},
+		{"reader promoted to writer: read-only record is less access", writer, []agentrt.VolumeMount{ticket, ro}, false},
+		{"access withdrawn", none, []agentrt.VolumeMount{ticket, ro}, true},
+		{"other source", reader, []agentrt.VolumeMount{{Source: "/lever/other", Target: "/shared/releases", ReadOnly: true}}, true},
+		{"unclean target", none, []agentrt.VolumeMount{{Source: "/lever/x", Target: "/shared/./x/", ReadOnly: true}}, true},
+		{"the root itself", none, []agentrt.VolumeMount{{Source: "/lever", Target: "/shared", ReadOnly: true}}, true},
+		{"unrelated mount", none, []agentrt.VolumeMount{ticket, {Source: "/x", Target: "/sharedx"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := staleShares(tc.spec, tc.vols)
@@ -74,14 +74,14 @@ func TestStaleShares(t *testing.T) {
 
 // A fresh start mounts the plan beside the ticket.
 func TestWorkerStart_mountsSharedFolders(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
 	var buf bytes.Buffer
 	_, b := sharedTree(t, rt, &buf, false, nil, nil)
 	rec := callWorker(t, b, "/worker/start", `{"worker":"worker","task":"t"}`, "test-manager")
 	if rec.Code != http.StatusOK || len(rt.started) != 1 {
 		t.Fatalf("status=%d started=%d (%s)", rec.Code, len(rt.started), rec.Body.String())
 	}
-	want := scion.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}
+	want := agentrt.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}
 	if !slices.Contains(rt.started[0].Volumes, want) {
 		t.Fatalf("volumes = %+v, want %+v among them", rt.started[0].Volumes, want)
 	}
@@ -108,9 +108,9 @@ func TestWorkerStart_sharedFolderSourceChecked(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			agents := map[string][]scion.Agent{}
+			agents := map[string][]agentrt.Agent{}
 			if tc.phase != "" {
-				agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: tc.phase}}
+				agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: tc.phase}}
 			}
 			rt := &fakeRuntime{agents: agents}
 			var buf bytes.Buffer
@@ -124,7 +124,7 @@ func TestWorkerStart_sharedFolderSourceChecked(t *testing.T) {
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403 (%s)", rec.Code, rec.Body.String())
 			}
-			if len(rt.started)+len(rt.resumed)+len(rt.resumeForced)+len(rt.staged) != 0 {
+			if len(rt.started)+len(rt.resumed)+len(rt.staged) != 0 {
 				t.Fatalf("nothing may be staged, started or resumed; started=%d resumed=%d staged=%d", len(rt.started), len(rt.resumed), len(rt.staged))
 			}
 			if !strings.Contains(buf.String(), "shared folder") {
@@ -137,15 +137,15 @@ func TestWorkerStart_sharedFolderSourceChecked(t *testing.T) {
 // A resume of a worker whose record holds access the config withdrew is
 // refused, and the record kept; a matching record resumes.
 func TestWorkerResume_refusesStaleSharedMount(t *testing.T) {
-	rw := []scion.VolumeMount{{Source: "/lever/tools/releases", Target: "/shared/releases"}}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
+	rw := []agentrt.VolumeMount{{Source: "/lever/tools/releases", Target: "/shared/releases"}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
 	var buf bytes.Buffer
 	_, b := sharedTree(t, rt, &buf, false, rw, nil)
 	rec := callWorker(t, b, "/worker/start", `{"worker":"worker"}`, "test-manager")
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "lever worker purge worker") {
 		t.Fatalf("status = %d, want 403 naming the purge (%s)", rec.Code, rec.Body.String())
 	}
-	if len(rt.resumed)+len(rt.resumeForced)+len(rt.staged)+len(rt.purged) != 0 {
+	if len(rt.resumed)+len(rt.staged)+len(rt.purged) != 0 {
 		t.Fatalf("no ticket, resume or purge for a stale record")
 	}
 	// The healer's bounce refuses it too.
@@ -153,8 +153,8 @@ func TestWorkerResume_refusesStaleSharedMount(t *testing.T) {
 		t.Fatal("the healer must not bounce a worker with a stale shared mount")
 	}
 
-	ro := []scion.VolumeMount{{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}}
-	rt = &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
+	ro := []agentrt.VolumeMount{{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}}
+	rt = &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
 	_, b = sharedTree(t, rt, &buf, false, ro, nil)
 	if rec := callWorker(t, b, "/worker/start", `{"worker":"worker"}`, "test-manager"); rec.Code != http.StatusOK || len(rt.resumed) != 1 {
 		t.Fatalf("a matching record must resume; status=%d resumed=%d (%s)", rec.Code, len(rt.resumed), rec.Body.String())
@@ -164,7 +164,7 @@ func TestWorkerResume_refusesStaleSharedMount(t *testing.T) {
 // A record that cannot be read refuses the resume (fail closed): a record
 // outlives the config that made it.
 func TestWorkerResume_unreadableRecordRefusedWithShares(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "suspended"}}}}
 	var buf bytes.Buffer
 	_, b := sharedTree(t, rt, &buf, false, nil, errors.New("hub down"))
 	rec := callWorker(t, b, "/worker/start", `{"worker":"worker"}`, "test-manager")
@@ -197,10 +197,10 @@ func TestWorkerStart_sharedGuard(t *testing.T) {
 		{"unreadable mounts", "", true, fmt.Errorf("cannot read: %w", ErrSharedCheckUnavailable), http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			agents := map[string][]scion.Agent{}
+			agents := map[string][]agentrt.Agent{}
 			body := `{"worker":"worker","task":"t"}`
 			if tc.phase != "" {
-				agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: tc.phase}}
+				agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: tc.phase}}
 				body = `{"worker":"worker"}`
 			}
 			rt := &fakeRuntime{agents: agents}
@@ -215,12 +215,12 @@ func TestWorkerStart_sharedGuard(t *testing.T) {
 				HostWorkspace: filepath.Join(tree, "workers", "worker"),
 				TicketDir:     "/run/user/501/lever/tickets/worker", Image: "img:1"}
 			if tc.shared {
-				spec.Shared = []SharedMount{{Rel: "tools/releases", Volume: scion.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}}}
+				spec.Shared = []SharedMount{{Rel: "tools/releases", Volume: agentrt.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}}}
 			}
 			b := New(testConfig(t, withAudit(&buf), withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) {
 				c.Dispatch.Tree = tree
 				c.Dispatch.SharedGuard = func(context.Context) error { return tc.guard }
-				c.Dispatch.RecordVolumes = func(context.Context, string) ([]scion.VolumeMount, error) { return nil, nil }
+				c.Dispatch.RecordVolumes = func(context.Context, string) ([]agentrt.VolumeMount, error) { return nil, nil }
 			}))
 			rec := callWorker(t, b, "/worker/start", body, "test-manager")
 			if rec.Code != tc.code {
@@ -244,7 +244,7 @@ func TestWorkerStart_sharedGuard(t *testing.T) {
 
 // A recycle refused by the shared guard deletes nothing.
 func TestWorkerRecycle_sharedGuardRefusesBeforePurge(t *testing.T) {
-	b, rt, _, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, rt, _, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	b.sharedGuard = func(context.Context) error { return errors.New("manager lacks pins") }
 	rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager")
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Nothing was deleted") {
@@ -259,11 +259,11 @@ func TestWorkerRecycle_sharedGuardRefusesBeforePurge(t *testing.T) {
 // that holds a /shared mount (folders removed, old record kept), but a
 // failed read lets the resume and the healer's bounce go on.
 func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
-	leftover := []scion.VolumeMount{{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}}
-	ticket := []scion.VolumeMount{{Source: "/run/user/501/lever/tickets/worker", Target: "/run/lever", ReadOnly: true}}
+	leftover := []agentrt.VolumeMount{{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}}
+	ticket := []agentrt.VolumeMount{{Source: "/run/user/501/lever/tickets/worker", Target: "/run/lever", ReadOnly: true}}
 	for _, tc := range []struct {
 		name    string
-		vols    []scion.VolumeMount
+		vols    []agentrt.VolumeMount
 		readErr error
 		ok      bool
 	}{
@@ -272,7 +272,7 @@ func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 		{"read failure ignored", nil, errors.New("hub down"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
+			rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
 			var buf bytes.Buffer
 			tree := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(tree, "workers", "worker"), 0o755); err != nil {
@@ -283,7 +283,7 @@ func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 				TicketDir:     "/run/user/501/lever/tickets/worker", Image: "img:1"}
 			b := New(testConfig(t, withAudit(&buf), withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) {
 				c.Dispatch.Tree = tree
-				c.Dispatch.LeftoverShareVolumes = func(context.Context, string) ([]scion.VolumeMount, error) { return tc.vols, tc.readErr }
+				c.Dispatch.LeftoverShareVolumes = func(context.Context, string) ([]agentrt.VolumeMount, error) { return tc.vols, tc.readErr }
 			}))
 			rec := callWorker(t, b, "/worker/start", `{"worker":"worker"}`, "test-manager")
 			if tc.ok {
@@ -305,13 +305,13 @@ func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 // The best-effort reader's failed read does not stop the healer's bounce
 // either.
 func TestRefuseStaleShares_bestEffortIgnoresReadErrors(t *testing.T) {
-	b := &Broker{leftoverShareVolumes: func(context.Context, string) ([]scion.VolumeMount, error) {
+	b := &Broker{leftoverShareVolumes: func(context.Context, string) ([]agentrt.VolumeMount, error) {
 		return nil, errors.New("hub down")
 	}}
 	if err := b.refuseStaleShares(context.Background(), WorkerSpec{Name: "w"}); err != nil {
 		t.Fatalf("best-effort read failure = %v, want nil", err)
 	}
-	b = &Broker{recordVolumes: func(context.Context, string) ([]scion.VolumeMount, error) {
+	b = &Broker{recordVolumes: func(context.Context, string) ([]agentrt.VolumeMount, error) {
 		return nil, errors.New("hub down")
 	}}
 	if err := b.refuseStaleShares(context.Background(), WorkerSpec{Name: "w"}); !errors.Is(err, ErrSharedCheckUnavailable) {

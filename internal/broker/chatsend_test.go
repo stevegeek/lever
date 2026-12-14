@@ -1,0 +1,333 @@
+package broker
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/wire"
+)
+
+// The chat fixture (chatroutes_test.go): the manager (CN "manager", slug
+// "assistant"), the workers "scratch" and "worker", the operator opLogin,
+// the contact contactLogin listing scratch, and otherContact listing worker.
+
+func agentMessagesOn(c *Config) {
+	c.AgentMessages = AgentMessagesConfig{Enabled: true, FollowUpAfter: time.Hour, MaxChars: 50}
+}
+
+// chatSendAs posts text as cn into room: a room id or a room name.
+func chatSendAs(t *testing.T, b *Broker, cn, room, text string) wire.ChatSendResponse {
+	t.Helper()
+	raw, _ := json.Marshal(wire.ChatSendRequest{Room: room, Text: text})
+	rec := callWorker(t, b, wire.PathChatSend, string(raw), cn)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("chat_send %s->%s = %d %s", cn, room, rec.Code, rec.Body)
+	}
+	var out wire.ChatSendResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	return out
+}
+
+// chatSend posts text as cn into its direct room with the person login.
+func (f *chatFixture) chatSend(t *testing.T, cn, login, text string) wire.ChatSendResponse {
+	t.Helper()
+	_, slug, _, _ := f.b.identity(cn)
+	return chatSendAs(t, f.b, cn, f.id(rooms.DM(slug, login)), text)
+}
+
+// An operator login is in a room with every agent: the manager and a worker
+// may both write to it, and the message is stored from the agent, with one
+// event.
+func TestChatSendToAnOperator(t *testing.T) {
+	f := chatBroker(t)
+	events, cancel := f.b.chatEvents.subscribe()
+	defer cancel()
+	for _, cn := range []string{"manager", "scratch"} {
+		slug := map[string]string{"manager": "assistant", "scratch": "scratch"}[cn]
+		out := f.chatSend(t, cn, opLogin, "the build is green")
+		if !out.OK || !ids.ValidMessage(out.ID) || out.Reason != "" {
+			t.Fatalf("%s: %+v", cn, out)
+		}
+		msgs := f.all(t, rooms.DM(slug, opLogin))
+		if len(msgs) != 1 || msgs[0].ID != out.ID || msgs[0].From != f.b.fullParty(rooms.Agent(slug)) ||
+			msgs[0].Text != "the build is green" || len(msgs[0].States) != 0 {
+			t.Fatalf("%s: history %+v", cn, msgs)
+		}
+		select {
+		case e := <-events:
+			if e.Kind != "message" || e.ID != out.ID || e.FromKind != "agent" || e.Room != f.id(rooms.DM(slug, opLogin)) {
+				t.Fatalf("%s: event %+v", cn, e)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s: no event", cn)
+		}
+		select {
+		case e := <-events:
+			t.Fatalf("%s: a second event %+v", cn, e)
+		default:
+		}
+	}
+}
+
+// Every room refusal reads the same and stores nothing: a direct room of
+// another agent, a room with a person who does not list the caller, an id
+// that is no room, a login where a room belongs, and no room at all.
+func TestChatSendNotAllowed(t *testing.T) {
+	audit := &bytes.Buffer{}
+	f := chatBroker(t, withAudit(audit))
+	for _, room := range []string{
+		f.id(rooms.DM("worker", opLogin)),
+		f.id(rooms.DM("scratch", otherContact)),
+		f.id(rooms.DM("assistant", contactLogin)),
+		f.id(rooms.DM("scratch", "nobody@example.org")),
+		opLogin, contactLogin, "", " " + f.id(rooms.DM("scratch", opLogin)), "direct", "manager room",
+	} {
+		out := chatSendAs(t, f.b, "scratch", room, "hello")
+		if out.OK || out.Reason != refuseNotAllowed || out.Note != roomNotYoursNote || out.ID != "" {
+			t.Errorf("scratch->%q: %+v", room, out)
+		}
+	}
+	for _, room := range []string{rooms.DM("worker", opLogin), rooms.DM("scratch", otherContact), rooms.DM("assistant", contactLogin), rooms.DM("scratch", "nobody@example.org")} {
+		if n := f.roomLen(t, room); n != 0 {
+			t.Errorf("%s holds %d", room, n)
+		}
+	}
+	if strings.Contains(audit.String(), "hello") {
+		t.Fatal("the audit log holds the text")
+	}
+}
+
+// A sealed agent is in no room: chat_send answers not-allowed with the same
+// note, where an unsealed agent of the same template may write.
+func TestChatSendSealedCaller(t *testing.T) {
+	e := roomsFixture(t)
+	c := rooms.Config{Manager: e.b.managerSlug, Operators: []string{opLogin}, Named: []rooms.Named{{Name: "pool"}}}
+	for _, n := range e.b.workers.names() {
+		if !e.b.workers.spawned(n) {
+			c.Workers = append(c.Workers, n)
+		}
+	}
+	tbl, err := rooms.New(c, spawnedRegistry{e.b}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The start's sweep reads these fields: let it end before the swap.
+	e.b.sweepJob.Wait()
+	e.b.rooms = tbl
+	if out := chatSendAs(t, e.b, "s-mine", e.b.roomID(rooms.DM("s-mine", opLogin)), "hi"); !out.OK {
+		t.Fatalf("unsealed: %+v", out)
+	}
+	if out := chatSendAs(t, e.b, "s-sealed", e.b.roomID(rooms.DM("s-sealed", opLogin)), "hi"); out.OK || out.Reason != refuseNotAllowed || out.Note != roomNotYoursNote {
+		t.Fatalf("sealed: %+v", out)
+	}
+	if msgs := chatOf(t, e.b).all(t, e.b.roomID(rooms.DM("s-sealed", opLogin))); len(msgs) != 0 {
+		t.Fatalf("sealed stored %d", len(msgs))
+	}
+}
+
+// A contact that wrote an hour ago gets three answers, then limit until it
+// writes again; its new post opens three more.
+func TestChatSendRepliesToAContact(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		var opts []configOpt
+		if on {
+			opts = append(opts, agentMessagesOn)
+		}
+		f := chatBroker(t, opts...)
+		room := rooms.DM("scratch", contactLogin)
+		f.seed(t, room, rooms.User(contactLogin), time.Now().Add(-time.Hour), nil)
+		for i := range 3 {
+			if out := f.chatSend(t, "scratch", contactLogin, "answer"); !out.OK {
+				t.Fatalf("on=%v answer %d: %+v", on, i, out)
+			}
+		}
+		if out := f.chatSend(t, "scratch", contactLogin, "a fourth"); out.OK || out.Reason != refuseLimit || out.NextAllowedAt != "" {
+			t.Fatalf("on=%v fourth: %+v", on, out)
+		}
+		f.seed(t, room, rooms.User(contactLogin), time.Now(), nil)
+		if out := f.chatSend(t, "scratch", contactLogin, "after their post"); !out.OK {
+			t.Fatalf("on=%v after a new post: %+v", on, out)
+		}
+		if n := f.roomLen(t, room); n != 6 {
+			t.Fatalf("on=%v room holds %d", on, n)
+		}
+	}
+}
+
+// A contact that wrote 25 hours ago, or never, falls to the start rule:
+// refused with agent messages off; with them on, max_open and
+// follow_up_after decide.
+func TestChatSendStartRule(t *testing.T) {
+	for _, wrote := range []bool{false, true} {
+		off := chatBroker(t)
+		room := rooms.DM("scratch", contactLogin)
+		if wrote {
+			off.seed(t, room, rooms.User(contactLogin), time.Now().Add(-25*time.Hour), nil)
+		}
+		if out := off.chatSend(t, "scratch", contactLogin, "news"); out.OK || out.Reason != refuseLimit || !strings.Contains(out.Note, "24 hours") {
+			t.Fatalf("wrote=%v off: %+v", wrote, out)
+		}
+		on := chatBroker(t, agentMessagesOn)
+		if wrote {
+			on.seed(t, room, rooms.User(contactLogin), time.Now().Add(-25*time.Hour), nil)
+		}
+		if out := on.chatSend(t, "scratch", contactLogin, "news"); !out.OK {
+			t.Fatalf("wrote=%v on, first: %+v", wrote, out)
+		}
+		out := on.chatSend(t, "scratch", contactLogin, "more news")
+		if out.OK || out.Reason != refuseLimit || out.NextAllowedAt == "" {
+			t.Fatalf("wrote=%v on, second: %+v, want limit with next_allowed_at", wrote, out)
+		}
+	}
+	// Spacing and max_open, from the room's verified messages.
+	f := chatBroker(t, agentMessagesOn)
+	now := time.Now()
+	last := now.Add(-30 * time.Hour)
+	for name, tc := range map[string]struct {
+		th     contactThread
+		reason string
+		next   bool
+	}{
+		"never wrote, none":          {contactThread{}, "", false},
+		"never wrote, one fresh":     {contactThread{since: []time.Time{now.Add(-time.Minute)}}, refuseLimit, true},
+		"never wrote, one spaced":    {contactThread{since: []time.Time{now.Add(-2 * time.Hour)}}, "", false},
+		"never wrote, max_open":      {contactThread{since: []time.Time{now.Add(-3 * time.Hour), now.Add(-2 * time.Hour)}}, refuseLimit, false},
+		"replies do not count":       {contactThread{lastOwn: &last, since: []time.Time{now.Add(-29 * time.Hour), now.Add(-28 * time.Hour), now.Add(-27 * time.Hour)}}, "", false},
+		"started after the window":   {contactThread{lastOwn: &last, since: []time.Time{now.Add(-29 * time.Hour), now.Add(-5 * time.Hour), now.Add(-2 * time.Hour)}}, refuseLimit, false},
+		"one started after a window": {contactThread{lastOwn: &last, since: []time.Time{now.Add(-5 * time.Hour)}}, "", false},
+	} {
+		reason, next := f.b.contactAllowed("scratch", tc.th, now)
+		if reason != tc.reason || next.IsZero() == tc.next {
+			t.Errorf("%s: %q next=%v, want %q next=%v", name, reason, next, tc.reason, tc.next)
+		}
+	}
+}
+
+// The hourly limits answer rate: 120 addressed posts, 30 in rooms that hold
+// a contact.
+func TestChatSendHourlyRate(t *testing.T) {
+	f := chatBroker(t)
+	now := time.Now()
+	for range agentAddressedPerHour {
+		f.b.sendHour.take("addressed\x00scratch", now, 0, 0, 0)
+	}
+	if out := f.chatSend(t, "scratch", opLogin, "one more"); out.OK || out.Reason != refuseRate {
+		t.Fatalf("operator: %+v", out)
+	}
+	if out := f.chatSend(t, "worker", opLogin, "another agent"); !out.OK {
+		t.Fatalf("the limit is per agent: %+v", out)
+	}
+	f.seed(t, rooms.DM("scratch", contactLogin), rooms.User(contactLogin), now.Add(-time.Minute), nil)
+	for range agentContactRoomPerHour {
+		f.b.sendHour.take("contact-rooms\x00worker", now, 0, 0, 0)
+	}
+	f.seed(t, rooms.DM("worker", otherContact), rooms.User(otherContact), now.Add(-time.Minute), nil)
+	if out := f.chatSend(t, "worker", otherContact, "one more"); out.OK || out.Reason != refuseRate {
+		t.Fatalf("contact: %+v", out)
+	}
+	var h hourBudget
+	h.take("k", now.Add(-61*time.Minute), 0, 0, 0)
+	h.take("k", now.Add(-59*time.Minute), 0, 0, 0)
+	if !h.fits("k", now, 0, 2, 0) || h.fits("k", now, 0, 1, 0) {
+		t.Fatal("the hour does not hold exactly one")
+	}
+}
+
+// Text over the limit (max_chars for a contact, the store's for an
+// operator), empty text and control or hidden characters are refused, and
+// nothing is stored.
+func TestChatSendRefusesText(t *testing.T) {
+	f := chatBroker(t, agentMessagesOn)
+	contactRoom := rooms.DM("scratch", contactLogin)
+	f.seed(t, contactRoom, rooms.User(contactLogin), time.Now().Add(-time.Minute), nil)
+	for _, tc := range []struct{ to, text, reason string }{
+		{contactLogin, strings.Repeat("x", 51), refuseTooLong},
+		{opLogin, strings.Repeat("x", msgstore.MaxText+1), refuseTooLong},
+		{opLogin, " \n\t", refuseEmpty},
+		{opLogin, "bell\x07", refuseBadText},
+		{opLogin, "esc\x1b[2J", refuseBadText},
+		{opLogin, "flip‮here", refuseBadText},
+	} {
+		if out := f.chatSend(t, "scratch", tc.to, tc.text); out.OK || out.Reason != tc.reason {
+			t.Errorf("%.12q to %s: %+v, want %s", tc.text, tc.to, out, tc.reason)
+		}
+	}
+	if n := f.roomLen(t, contactRoom); n != 1 {
+		t.Fatalf("contact room holds %d", n)
+	}
+	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 {
+		t.Fatalf("operator room holds %d", n)
+	}
+	if out := f.chatSend(t, "scratch", contactLogin, strings.Repeat("x", 50)); !out.OK {
+		t.Fatalf("at max_chars: %+v", out)
+	}
+	if out := f.chatSend(t, "scratch", opLogin, "tabs\tand\nlines"); !out.OK {
+		t.Fatalf("tab and newline: %+v", out)
+	}
+}
+
+// A chat server that fails, or none at all, answers unavailable and stores
+// nothing.
+func TestChatSendUnavailable(t *testing.T) {
+	f := chatBroker(t)
+	f.chat.setFail(errors.New("the server is down"))
+	if out := f.chatSend(t, "scratch", opLogin, "hi"); out.OK || out.Reason != refuseUnavailable {
+		t.Fatalf("failing server: %+v", out)
+	}
+	f.chat.setFail(nil)
+	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != 0 {
+		t.Fatalf("stored %d", n)
+	}
+	none := chatBroker(t, withoutChat())
+	if out := chatSendAs(t, none.b, "scratch", "anything", "hi"); out.OK || out.Reason != refuseUnavailable {
+		t.Fatalf("no chat: %+v", out)
+	}
+}
+
+// The audit line of an allowed send names the id and the length, never the
+// text.
+func TestChatSendAuditHoldsNoText(t *testing.T) {
+	audit := &bytes.Buffer{}
+	f := chatBroker(t, withAudit(audit))
+	out := f.chatSend(t, "scratch", opLogin, "the secret plan")
+	if !out.OK {
+		t.Fatalf("%+v", out)
+	}
+	log := audit.String()
+	if strings.Contains(log, "secret plan") || !strings.Contains(log, out.ID) || !strings.Contains(log, "chars=15") {
+		t.Fatalf("audit: %s", log)
+	}
+}
+
+// Security check 3: an agent's text to one room is bounded per hour, so it
+// cannot rotate the room's history out of the store; the budget is per
+// agent and room.
+func TestChatSendRoomByteBudget(t *testing.T) {
+	f := chatBroker(t)
+	long := strings.Repeat("<", msgstore.MaxText) // 6 bytes each as JSON
+	want := agentRoomBytesPerHour / jsonSize(long)
+	for i := range want {
+		if out := f.chatSend(t, "scratch", opLogin, long); !out.OK {
+			t.Fatalf("send %d: %+v", i, out)
+		}
+	}
+	if out := f.chatSend(t, "scratch", opLogin, long); out.OK || out.Reason != refuseRate {
+		t.Fatalf("past the budget: %+v", out)
+	}
+	if n := f.roomLen(t, rooms.DM("scratch", opLogin)); n != want {
+		t.Fatalf("room holds %d, want %d", n, want)
+	}
+	if out := f.chatSend(t, "worker", opLogin, long); !out.OK {
+		t.Fatalf("another agent's room: %+v", out)
+	}
+}

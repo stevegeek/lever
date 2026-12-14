@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "kind": "instance",
+  "id": "8c1f0a52-3b7e-4c19-9a55-0d2f6b7e41aa",
+  "name": "home-lab",
+  "description": "Build and review agents for the example project",
+  "alg": "ed25519",
+  "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+  "sig": "jCa5HRFuIOOYvRpkHqojdB0TICTlrZO9afwOpvNML33HcTx71dCa57aGenpqI7XckZgdxPm6s9AfQyOjVw0IAg=="
+}

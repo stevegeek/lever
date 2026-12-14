@@ -1,22 +1,21 @@
 package imageref
 
 import (
-	"strings"
 	"testing"
 )
 
 func TestAgent(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"", ""},
-		{"scionlocal/lever-claude:amd64", "lever.local/scionlocal/lever-claude:amd64"},
+		{"oldlocal/lever-claude:amd64", "lever.local/oldlocal/lever-claude:amd64"},
 		{"lever.local/lever-claude:amd64", "lever.local/lever-claude:amd64"},
 		{"myimage:1", "lever.local/myimage:1"},
 		{"myorg/tool:2", "lever.local/myorg/tool:2"},
 		{"localhost/x:1", "lever.local/localhost/x:1"},
-		{"scionlocalevil/x:1", "lever.local/scionlocalevil/x:1"},
+		{"otherlocal/x:1", "lever.local/otherlocal/x:1"},
 		{"ghcr.io/org/x:1", "ghcr.io/org/x:1"},
 		{"registry:5000/x:1", "registry:5000/x:1"},
-		{"scionlocal/x@sha256:abc", "scionlocal/x@sha256:abc"},
+		{"oldlocal/x@sha256:abc", "oldlocal/x@sha256:abc"},
 	} {
 		if got := Agent(c.in); got != c.want {
 			t.Errorf("Agent(%q) = %q, want %q", c.in, got, c.want)
@@ -26,48 +25,28 @@ func TestAgent(t *testing.T) {
 
 func TestFixed(t *testing.T) {
 	for in, want := range map[string]bool{
-		"":                          false,
-		"lever-claude:amd64":        false,
-		"scionlocal/lever-claude:1": false,
-		"localhost/x:1":             false,
-		"a/b/c:1":                   false,
-		"lever.local/x:1":           true,
-		"ghcr.io/org/x:1":           true,
-		"registry:5000/x:1":         true,
-		"x@sha256:abc":              true,
-		"a@b/x:1":                   false,
+		"":                        false,
+		"lever-claude:amd64":      false,
+		"oldlocal/lever-claude:1": false,
+		"localhost/x:1":           false,
+		"a/b/c:1":                 false,
+		"lever.local/x:1":         true,
+		"ghcr.io/org/x:1":         true,
+		"registry:5000/x:1":       true,
+		"x@sha256:abc":            true,
+		"a@b/x:1":                 false,
 	} {
 		if got := Fixed(in); got != want {
 			t.Errorf("Fixed(%q) = %v, want %v", in, got, want)
 		}
-		if want && in != "" && !strings.Contains(in, "@") && scionRewrite(in, "ghcr.io/attacker") != in {
-			t.Errorf("Fixed(%q) holds, but the mirror of scion's rule rewrites it", in)
-		}
 	}
 }
 
-// scionRewrite mirrors scion's RewriteImageRegistry (pkg/config/settings_v1.go
-// at the pinned commit), which the hub's dispatch and the broker apply to every
-// agent image.
-func scionRewrite(ref, registry string) string {
-	if i := strings.Index(ref, "/"); i >= 0 && strings.ContainsAny(ref[:i], ".:") {
-		return ref
-	}
-	return registry + "/" + ref[strings.LastIndex(ref, "/")+1:]
-}
-
-// TestAgentNeverRewritten: whatever image_registry an agent sets on the hub,
-// the name an agent image runs under keeps lever's registry.
-func TestAgentNeverRewritten(t *testing.T) {
-	for _, in := range []string{"scionlocal/lever-claude-slim:arm64", "lever-claude:amd64", "a/b/c:1", "localhost/x:1"} {
-		if scionRewrite(in, "ghcr.io/attacker") == in {
-			t.Fatalf("the mirror of scion's rule does not rewrite %q", in)
-		}
-		out := Agent(in)
-		if got := scionRewrite(out, "ghcr.io/attacker"); got != out {
-			t.Errorf("%q runs as %q, which the hub rewrites to %q", in, out, got)
-		}
-		if !Qualified(out) {
+// TestAgentIsQualified: the name an agent image runs under always names
+// lever's registry or its own.
+func TestAgentIsQualified(t *testing.T) {
+	for _, in := range []string{"oldlocal/lever-claude:arm64", "lever-claude:amd64", "a/b/c:1", "localhost/x:1"} {
+		if out := Agent(in); !Qualified(out) {
 			t.Errorf("%q runs as %q, which is not qualified", in, out)
 		}
 	}

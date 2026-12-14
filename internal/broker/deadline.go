@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // A template's max_runtime: each agent spawned from it gets a deadline, its
@@ -79,8 +79,8 @@ func (b *Broker) deadlineStop(ctx context.Context, name string) {
 	err := b.stopAndConfirm(sctx, name)
 	cancel()
 	if err != nil {
-		// scion's text can echo the container env: it stays in the audit
-		// log, which is the operator's.
+		// The runtime's text can echo the container env: it stays in the
+		// audit log, which is the operator's.
 		b.audit("agent", brokerActor, "error", "deadline stop "+name+": "+err.Error())
 		return
 	}
@@ -142,6 +142,6 @@ func (b *Broker) deadlineDestroy(ctx context.Context, name string) bool {
 }
 
 // liveForDeadline is whether phase counts as running for on_deadline: stop.
-func liveForDeadline(phase string, a scion.Agent) bool {
-	return phase == scion.PhaseRunning || comingUp(phase) || scion.ContainerLive(a.ContainerStatus)
+func liveForDeadline(phase string, a agentrt.Agent) bool {
+	return phase == agentrt.PhaseRunning || comingUp(phase) || agentrt.ContainerLive(a.ContainerStatus)
 }

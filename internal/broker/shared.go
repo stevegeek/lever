@@ -10,14 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // SharedMount is one shared_folders entry as a worker mounts it: Rel is
-// tree-relative for host-side checks, Volume the scion volume.
+// tree-relative for host-side checks, Volume the container mount.
 type SharedMount struct {
 	Rel    string
-	Volume scion.VolumeMount
+	Volume agentrt.VolumeMount
 }
 
 // sharedMountRoot mirrors config.SharedMountRoot (no config import).
@@ -28,8 +28,8 @@ const sharedMountRoot = "/shared"
 var ErrSharedFolder = errors.New("shared folder is missing or reached through a symbolic link")
 
 // ErrStaleSharedMount refuses to resume a worker whose record holds a shared
-// mount the config no longer grants: scion recreates the container from the
-// record's volumes, so a resume would hand the old access back.
+// mount the config no longer grants: podmanrt recreates the container from
+// the record's volumes, so a resume would hand the old access back.
 var ErrStaleSharedMount = errors.New("worker record holds a shared folder mount the config no longer grants")
 
 // verifySharedSources requires each shared folder to be a real directory
@@ -58,7 +58,7 @@ func (b *Broker) verifySharedSources(spec WorkerSpec) error {
 }
 
 // RecordVolumesFunc reads an agent's volumes from its hub record.
-type RecordVolumesFunc func(ctx context.Context, agent string) ([]scion.VolumeMount, error)
+type RecordVolumesFunc func(ctx context.Context, agent string) ([]agentrt.VolumeMount, error)
 
 // ErrManagerUnpinned refuses a worker start or resume while the running
 // manager does not hold its tree pins: without them the manager could swap a
@@ -121,7 +121,7 @@ func (b *Broker) refuseStaleShares(ctx context.Context, spec WorkerSpec) error {
 	return nil
 }
 
-func staleShares(spec WorkerSpec, vols []scion.VolumeMount) error {
+func staleShares(spec WorkerSpec, vols []agentrt.VolumeMount) error {
 	var stale []string
 	for _, v := range vols {
 		t := path.Clean(v.Target)

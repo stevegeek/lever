@@ -18,15 +18,17 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/registry"
 	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/ca"
 	"github.com/stevegeek/lever/internal/cap/token"
 	"github.com/stevegeek/lever/internal/opsig"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // makeCSRForCN builds a PEM CSR for cn and discards the private key: the broker
@@ -104,8 +106,25 @@ func testConfig(t *testing.T, opts ...configOpt) Config {
 		Dispatch: DispatchConfig{Workers: []WorkerSpec{{Name: "worker"}}},
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	testIdentity(t)
+	withChat(newFakeChat(t))(&cfg)
 	for _, o := range opts {
 		o(&cfg)
+	}
+	// brokerctl always sets the rooms config; a fixture that does not gets
+	// the manager and its declared workers, and no configured room.
+	if cfg.Dispatch.Rooms.Manager == "" {
+		cfg.Dispatch.Rooms.Manager = cmp.Or(cfg.Identity.ManagerSlug, cfg.Identity.ManagerIdentity)
+		for _, w := range cfg.Dispatch.Workers {
+			cfg.Dispatch.Rooms.Workers = append(cfg.Dispatch.Rooms.Workers, w.Name)
+		}
+		// The remote logins the wake tests use: op@x an operator, c@x a
+		// contact that may reach every declared worker. The broker reads a
+		// login's tier from here, never from a request.
+		if cfg.Dispatch.Rooms.Operators == nil && cfg.Dispatch.Rooms.Contacts == nil {
+			cfg.Dispatch.Rooms.Operators = []string{"op@x"}
+			cfg.Dispatch.Rooms.Contacts = map[string][]string{"c@x": slices.Clone(cfg.Dispatch.Rooms.Workers)}
+		}
 	}
 	return cfg
 }
@@ -148,7 +167,7 @@ func withTools(t *testing.T, tools ...registry.Tool) configOpt {
 	}
 }
 
-// withManager sets the manager cert CN and its scion slug.
+// withManager sets the manager cert CN and its agent name.
 func withManager(cn, slug string) configOpt {
 	return func(c *Config) { c.Identity.ManagerIdentity, c.Identity.ManagerSlug = cn, slug }
 }
@@ -263,22 +282,22 @@ func newTestBroker(t *testing.T, rt WorkerRuntime, spec WorkerSpec) *Broker {
 	return New(testConfig(t, withManager("test-manager", ""), withRuntime(rt, spec)))
 }
 
-// reenrolBroker is newTestBroker plus the auto-re-enrol healer wiring: mode,
-// manager slug "appname" and a temp manager bootstrap dir (returned).
-func reenrolBroker(t *testing.T, rt WorkerRuntime, mode string) (*Broker, WorkerSpec, string) {
+// reenrolBroker is newTestBroker plus the auto-re-enrol healer wiring: mode
+// and manager slug "appname". The fake runtime is the guest ticket channel
+// for the manager as for a worker.
+func reenrolBroker(t *testing.T, rt WorkerRuntime, mode string) (*Broker, WorkerSpec) {
 	t.Helper()
 	spec := WorkerSpec{Name: "scratch", WorkspaceSubdir: "workers/scratch",
 		HostWorkspace: filepath.Join(t.TempDir(), "ws"),
 		TicketDir:     "/run/user/501/lever/tickets/scratch"}
-	managerDir := filepath.Join(t.TempDir(), ".lever")
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, spec),
 		func(c *Config) {
-			c.Dispatch.AutoReenrol, c.Dispatch.ManagerBootstrapDir = mode, managerDir
+			c.Dispatch.AutoReenrol = mode
 			// The manager's lifecycle passes its checks
 			// (TestHealManagerLifecycleOutcomes covers the rest).
 			c.Dispatch.EnsureManager = (&fakeLifecycle{rt: rt}).ensure
 		}))
-	return b, spec, managerDir
+	return b, spec
 }
 
 // msgWorkers are the declared workers of the messaging fixtures.
@@ -291,33 +310,85 @@ var msgWorkers = []WorkerSpec{
 // (slug "assistant") and every msgWorkers worker in phase running, the only
 // phase in which the broker sends to an agent (notRunningRefusal).
 func runningFleet() *fakeRuntime {
-	agents := []scion.Agent{{Slug: "assistant", Phase: scion.PhaseRunning}}
+	agents := []agentrt.Agent{{Slug: "assistant", Phase: agentrt.PhaseRunning}}
 	for _, w := range msgWorkers {
-		agents = append(agents, scion.Agent{Slug: w.Name, Phase: scion.PhaseRunning})
+		agents = append(agents, agentrt.Agent{Slug: w.Name, Phase: agentrt.PhaseRunning})
 	}
-	return &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: agents}}
+	return &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: agents}}
+}
+
+// withPair puts the msgWorkers workers, scratch and worker, in one
+// configured room, "pair", when paired; otherwise each is only in its room
+// with the manager.
+func withPair(paired bool) configOpt {
+	if !paired {
+		return func(*Config) {}
+	}
+	return withRooms(rooms.Named{Name: "pair", Members: []string{"scratch", "worker"}})
+}
+
+// withRooms sets the configured rooms; testConfig adds the manager and the
+// declared workers.
+func withRooms(named ...rooms.Named) configOpt {
+	return func(c *Config) { c.Dispatch.Rooms.Named = named }
+}
+
+// setRooms rebuilds b's rooms table with named as the configured rooms, as
+// a broker restarted on a changed config would have it.
+func setRooms(t *testing.T, b *Broker, named ...rooms.Named) {
+	t.Helper()
+	c := rooms.Config{Manager: b.managerSlug, Named: named}
+	for _, n := range b.workers.names() {
+		if !b.workers.spawned(n) {
+			c.Workers = append(c.Workers, n)
+		}
+	}
+	tbl, err := rooms.New(c, spawnedRegistry{b}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The table is fixed while a broker runs: let the start's sweep finish
+	// before the test swaps it.
+	b.sweepJob.Wait()
+	settle(b)
+	b.rooms = tbl
 }
 
 // msgBroker deliberately makes the manager cert CN ("manager") and the
-// manager's scion slug ("assistant", the app name) differ: with CN == slug,
-// routing to agent:<CN> passes by coincidence where scion would answer `Agent
-// "manager" not found in project`. No runtime is wired: it serves the pure
-// target-resolution tests.
-func msgBroker(t *testing.T, g2g bool) *Broker {
+// manager's agent name ("assistant", the app name) differ: with CN == slug,
+// routing to agent:<CN> passes by coincidence where the runtime would find
+// no agent "manager". No runtime is wired: it serves the pure
+// target-resolution tests. paired puts the two workers in one room.
+func msgBroker(t *testing.T, paired bool) *Broker {
 	t.Helper()
-	return New(testConfig(t, withManager("manager", "assistant"), withRuntime(nil, msgWorkers...),
-		func(c *Config) { c.Dispatch.WorkerToWorker = g2g }))
+	return New(testConfig(t, withManager("manager", "assistant"), withRuntime(nil, msgWorkers...), withPair(paired)))
 }
 
 // newMsgTestBroker is msgBroker with a fakeMsgRuntime wired and the audit
 // output captured in the returned buffer.
-func newMsgTestBroker(t *testing.T, g2g bool) (*Broker, *fakeMsgRuntime, *bytes.Buffer) {
+func newMsgTestBroker(t *testing.T, paired bool) (*Broker, *fakeMsgRuntime, *bytes.Buffer) {
 	t.Helper()
 	var buf bytes.Buffer
 	rt := &fakeMsgRuntime{WorkerRuntime: runningFleet()}
-	b := New(testConfig(t, withAudit(&buf), withManager("manager", "assistant"), withRuntime(rt, msgWorkers...),
-		func(c *Config) { c.Dispatch.WorkerToWorker = g2g }))
+	// A room post is never sent unrecorded (msg send is one), so the
+	// fixture has a ledger.
+	b := New(testConfig(t, withAudit(&buf), withManager("manager", "assistant"), withRuntime(rt, msgWorkers...), withPair(paired), func(c *Config) {
+		c.Chat.SentLedgerDir = filepath.Join(t.TempDir(), "sent-ledger")
+	}))
 	return b, rt, &buf
+}
+
+// dropRef is body without the ref on its first line: what a test compares
+// when the ref is fresh each time.
+func dropRef(body string) string {
+	first, rest, ok := strings.Cut(body, "\n")
+	if i := strings.Index(first, " ref="); i >= 0 {
+		first = first[:i]
+	}
+	if !ok {
+		return first
+	}
+	return first + "\n" + rest
 }
 
 // directiveTestBroker builds a Broker wired for the directive admin channel:
@@ -329,8 +400,8 @@ func directiveTestBroker(t *testing.T) (b *Broker, priv string, allowedSigners s
 	priv, as := genOperatorKey(t)
 	// The manager and the worker are running: a directive for an agent that is
 	// not is refused before it is stored.
-	rt = &fakeDirectiveRuntime{fakeRuntime: fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {
-		{Slug: "manager", Phase: scion.PhaseRunning}, {Slug: "worker", Phase: scion.PhaseRunning},
+	rt = &fakeDirectiveRuntime{fakeRuntime: fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {
+		{Slug: "manager", Phase: agentrt.PhaseRunning}, {Slug: "worker", Phase: agentrt.PhaseRunning},
 	}}}}
 	cfg := testConfig(t, withRuntime(rt, WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker"}),
 		func(c *Config) {
@@ -393,14 +464,11 @@ func mintWorkerTicket(t *testing.T, b *Broker, worker string) string {
 // free) it runs UnderLock, refuses with refuse (before the stage), stages,
 // and bounces the manager ("appname") on the runtime by its phase.
 type fakeLifecycle struct {
-	rt         WorkerRuntime
-	lock       func(what string) (func(), error)
-	refuse     error
-	fail       error
-	unverified bool
-	// reset is ManagerTokenReset's reset-auth, its guard included.
-	reset func(ctx context.Context) error
-	calls []ManagerChange
+	rt     WorkerRuntime
+	lock   func(what string) (func(), error)
+	refuse error
+	fail   error
+	calls  []ManagerChange
 }
 
 func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOutcome, error) {
@@ -420,15 +488,6 @@ func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOut
 	if f.refuse != nil {
 		return ManagerOutcome{}, fmt.Errorf("%w: %v", ErrManagerRefused, f.refuse)
 	}
-	if c.Kind == ManagerTokenReset {
-		if f.reset == nil {
-			return ManagerOutcome{}, errors.New("fake: no reset wired")
-		}
-		if err := f.reset(ctx); err != nil {
-			return ManagerOutcome{}, err
-		}
-		return ManagerOutcome{Verb: "reset-auth"}, nil
-	}
 	if c.Kind != ManagerReenrol {
 		return ManagerOutcome{}, f.fail
 	}
@@ -440,17 +499,14 @@ func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOut
 		return ManagerOutcome{}, err
 	}
 	var verb string
-	switch a := scion.FindAgent(agents, "appname"); {
+	switch a := agentrt.FindAgent(agents, "appname"); {
 	case a == nil:
 		return ManagerOutcome{}, errors.New("no manager record")
-	case a.Phase == scion.PhaseRunning:
+	case a.Phase == agentrt.PhaseRunning:
 		verb = "suspend+resume"
 		if err = f.rt.Suspend(ctx, "appname", testInstanceProject); err == nil {
 			err = f.rt.Resume(ctx, "appname", testInstanceProject)
 		}
-	case a.Phase == scion.PhaseError:
-		verb = "resume --force"
-		err = f.rt.ResumeForce(ctx, "appname", testInstanceProject)
 	default:
 		verb = "resume"
 		err = f.rt.Resume(ctx, "appname", testInstanceProject)
@@ -458,5 +514,5 @@ func (f *fakeLifecycle) ensure(ctx context.Context, c ManagerChange) (ManagerOut
 	if err == nil {
 		err = f.fail
 	}
-	return ManagerOutcome{Verb: verb, MountsUnverified: f.unverified}, err
+	return ManagerOutcome{Verb: verb}, err
 }

@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,13 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/sessionrec"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -52,9 +54,9 @@ func (f *convFixture) calls() string { return strings.Join(f.sc.calls, ",") }
 
 // TestNewConversation is the whole path: the running manager is suspended,
 // its transcripts backed up, stopped (its old session ends) and started in a
-// fresh session with the boot prompt, through the resume checks, the gate,
-// and a session record committed after the start; the guest boot is recorded
-// once the manager is live. The old transcript stays in its home.
+// fresh session with the boot prompt, through the host check and the gate,
+// and a session record committed after the start. The old transcript stays
+// in its home.
 func TestNewConversation(t *testing.T) {
 	f, sess := newConvFixtureWith(t)
 	writeConvFile(t, f.transcript("old.jsonl"), "{\"old\":1}\n")
@@ -71,11 +73,8 @@ func TestNewConversation(t *testing.T) {
 	if got := f.calls(); got != "suspend,stop,resume-fresh" {
 		t.Fatalf("calls = %q", got)
 	}
-	if f.sc.phase != scion.PhaseRunning {
+	if f.sc.phase != agentrt.PhaseRunning {
 		t.Fatalf("phase %q", f.sc.phase)
-	}
-	if f.mounts.checks != 1 || len(f.boots.records) != 1 {
-		t.Fatalf("mount checks %d boots %v: want the mounts read back after the start, then the guest boot recorded", f.mounts.checks, f.boots.records)
 	}
 	if sess.asked != 1 || sess.began != 1 || sess.committed != 1 {
 		t.Fatalf("session = %+v", sess)
@@ -92,7 +91,7 @@ func TestNewConversation(t *testing.T) {
 // TestNewConversationBusy: a manager mid-turn is left alone unless forced;
 // the refusal has its own exit code.
 func TestNewConversationBusy(t *testing.T) {
-	for _, act := range []string{"working", "thinking", "executing"} {
+	for _, act := range []string{"working"} {
 		f, _ := newConvFixtureWith(t)
 		f.sc.activity = act
 		_, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"})
@@ -140,7 +139,7 @@ func TestNewConversationBackupFailsClosed(t *testing.T) {
 
 	// No home at all: the same refusal.
 	f, _ = newConvFixtureWith(t)
-	f.ops.guest.Agent = "elsewhere"
+	f.ops.guest.Home = filepath.Join(f.home, "elsewhere")
 	if _, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"}); !errors.Is(err, convbackup.ErrNoHome) || f.calls() != "suspend,resume" {
 		t.Fatalf("no home: err %v calls %q", err, f.calls())
 	}
@@ -186,9 +185,10 @@ func TestNewConversationFailureAfterStop(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "suspend,stop"},
-		{"role guard refuses", func(f *convFixture, _ *newConvSession) { f.roleErr = errors.New("pre-role record") }, "suspend,stop"},
 		{"gate fails", func(f *convFixture, _ *newConvSession) { f.sc.deadAfterResume = true }, "suspend,stop,resume-fresh"},
-		{"mount check refuses", func(f *convFixture, _ *newConvSession) { f.mounts.answers = []string{"elsewhere"} }, "suspend,stop,resume-fresh,suspend"},
+		{"the start's mount check refuses", func(f *convFixture, _ *newConvSession) {
+			f.sc.resumeErr = fmt.Errorf("%w: /workspace/kb", podmanrt.ErrMountMismatch)
+		}, "suspend,stop,resume-fresh"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, sess := newConvFixtureWith(t)
@@ -214,17 +214,17 @@ func TestNewConversationFailureAfterStop(t *testing.T) {
 // nothing.
 func TestNewConversationPhases(t *testing.T) {
 	f, _ := newConvFixtureWith(t)
-	f.sc.phase = scion.PhaseSuspended
+	f.sc.phase = agentrt.PhaseSuspended
 	if _, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"}); err != nil || f.calls() != "stop,resume-fresh" {
 		t.Fatalf("suspended: err %v calls %q", err, f.calls())
 	}
 	f, _ = newConvFixtureWith(t)
-	f.sc.phase = scion.PhaseSuspended
-	f.ops.guest.Agent = "elsewhere"
+	f.sc.phase = agentrt.PhaseSuspended
+	f.ops.guest.Home = filepath.Join(f.home, "elsewhere")
 	if _, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"}); err == nil || len(f.sc.calls) != 0 {
 		t.Fatalf("suspended, no backup: err %v calls %q, want it left suspended", err, f.calls())
 	}
-	for _, phase := range []string{scion.PhaseStopped, scion.PhaseError, "starting", ""} {
+	for _, phase := range []string{agentrt.PhaseStopped, agentrt.PhaseError, "starting", ""} {
 		f, _ := newConvFixtureWith(t)
 		f.sc.phase = phase
 		if _, _, err := f.ops.newConversation(context.Background(), newConvRequest{Reason: "x"}); err == nil || len(f.sc.calls) != 0 {

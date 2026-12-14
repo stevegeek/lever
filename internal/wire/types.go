@@ -1,7 +1,5 @@
 package wire
 
-import "time"
-
 // EnrolRequest is the body of POST /enrol (no client cert; ticket-authorised).
 type EnrolRequest struct {
 	Ticket string `json:"ticket"`
@@ -113,7 +111,7 @@ type AgentListResponse struct {
 	Templates []AgentTemplate `json:"templates"`
 	Agents    []SpawnedAgent  `json:"agents"`
 	// Memory is the memory budget for running agents and its use; absent
-	// when there is no budget or the hub could not be read.
+	// when there is no budget or the agents could not be read.
 	Memory *MemoryTotals `json:"memory,omitempty"`
 }
 
@@ -178,12 +176,8 @@ type MsgSendRequest struct {
 // other agent its own messages only), and Phase is the recipient's phase. Waking: the broker is resuming it to
 // deliver now. Note says why a wake was not done.
 type MsgSendResponse struct {
-	OK     bool `json:"ok"`
-	Queued bool `json:"queued,omitempty"`
-	// Held is a send the hub took but holds for a recipient that stopped
-	// running as it went out: Queued is set too, and the message is in the
-	// hub's hold, not the broker's queue.
-	Held    bool   `json:"held,omitempty"`
+	OK      bool   `json:"ok"`
+	Queued  bool   `json:"queued,omitempty"`
 	Waiting int    `json:"waiting,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Waking  bool   `json:"waking,omitempty"`
@@ -256,34 +250,27 @@ type OperatorNoteRequest struct {
 // id of the note ("" when the ledger is off or the note was queued), or the
 // queue fields of MsgSendResponse.
 type OperatorNoteResponse struct {
-	ID     string `json:"id"`
-	Queued bool   `json:"queued,omitempty"`
-	// Held is as in MsgSendResponse.
-	Held    bool   `json:"held,omitempty"`
+	ID      string `json:"id"`
+	Queued  bool   `json:"queued,omitempty"`
 	Waiting int    `json:"waiting,omitempty"`
 	Phase   string `json:"phase,omitempty"`
 	Waking  bool   `json:"waking,omitempty"`
 	Note    string `json:"note,omitempty"`
 }
 
-// MessageVerifyRequest is the body of POST /message/verify (and
-// /chat/verify): fields copied from the received message's envelope, plus the
-// ref lever wrote on its first line.
+// MessageVerifyRequest is the body of POST /message/verify: the ref lever
+// wrote on the first line of the received message.
 type MessageVerifyRequest struct {
-	Timestamp string `json:"timestamp"`
-	From      string `json:"from"`
 	// Ref is the 32-hex "ref=" value on the first line of a message lever
-	// sent. It only selects a record; the broker answers from the record.
-	Ref string `json:"ref,omitempty"`
+	// sent or a web chat post lever delivered. It only selects a record; the
+	// broker answers from the record.
+	Ref string `json:"ref"`
 }
-
-// ChatVerifyRequest is an alias kept for older agent images.
-type ChatVerifyRequest = MessageVerifyRequest
 
 // The results of a message verification (MessageVerifyResponse.Result).
 const (
 	// VerifyWeb: a person typed the message in the web chat; Messages holds
-	// the text the remote proxy recorded, with the login and its tier.
+	// the text the broker recorded, with the handle and the tier.
 	VerifyWeb = "web"
 	// VerifyLever: lever sent the message; Messages holds the text the
 	// broker recorded, with who it was from (Kind).
@@ -299,15 +286,9 @@ const (
 	VerifyUnavailable = "unavailable"
 )
 
-// MessageVerifyResponse is the reply of POST /message/verify and POST
-// /chat/verify. Every answer is HTTP 200.
+// MessageVerifyResponse is the reply of POST /message/verify. Every answer
+// is HTTP 200.
 type MessageVerifyResponse struct {
-	// Enabled and Verified serve older skills: Enabled is whether verified
-	// web chat is configured; Verified is true only for an operator's web
-	// chat post, so an old skill never treats a lever message or a
-	// contact's post as the operator's.
-	Enabled  bool `json:"enabled"`
-	Verified bool `json:"verified"`
 	// Result is one of the Verify* constants; Reason a machine code for it.
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
@@ -317,34 +298,38 @@ type MessageVerifyResponse struct {
 	Note       string            `json:"note,omitempty"`
 }
 
-// ChatVerifyResponse is an alias kept for older agent images.
-type ChatVerifyResponse = MessageVerifyResponse
-
-// VerifiedMessage is one message a host record holds. Text is the message as
-// it was recorded: the agent acts on this, not on its pane.
+// VerifiedMessage is one message the sent ledger holds. Text is the message
+// as it was recorded: the agent acts on this, not on its pane.
 type VerifiedMessage struct {
 	// Source is VerifyWeb or VerifyLever.
 	Source string `json:"source"`
-	// Login and Tier (operator | contact) name a web chat poster.
-	Login string `json:"login,omitempty"`
-	Tier  string `json:"tier,omitempty"`
+	// Handle and Tier (operator | contact) name a web chat poster: the
+	// person's handle now (absent for a person with none, never a login)
+	// and the tier the broker wrote in the record at post time, never from
+	// the message body.
+	Handle string `json:"handle,omitempty"`
+	Tier   string `json:"tier,omitempty"`
 	// Kind names who in lever sent it: manager, worker:<slug>,
-	// operator-note or directive-notice.
+	// operator-note, directive-notice, service-host-notice or queue-notice.
+	// Empty for a web post.
 	Kind string `json:"kind,omitempty"`
-	From string `json:"from"`
-	// Timestamp is the hub's creation time (web) or the send's start (lever).
+	// Timestamp is when the broker recorded the message, just before it
+	// handed it to the agent.
 	Timestamp string `json:"timestamp"`
-	// MessageID is the hub's id (web) or the sent-ledger ref (lever).
+	// MessageID is the sent-ledger ref.
 	MessageID string `json:"message_id"`
-	Text      string `json:"text,omitempty"`
-	// ReplyTo is, for a web post, "@" + the poster's hub email (the scion
-	// reference of the agent's direct chat). It comes from the chat ledger,
-	// never the envelope, so session text cannot redirect a reply. Empty when
-	// the sender is not a plain email.
-	ReplyTo string `json:"reply_to,omitempty"`
-	// Conversation is, for a web post, the hub conversation key the proxy
-	// recorded (dm:agent:<agent id>:user:<user id>). Information only.
-	Conversation string `json:"conversation,omitempty"`
+	// Text is the recorded body; for a web post, the person's text without
+	// lever's first line.
+	Text string `json:"text,omitempty"`
+	// Room is the name of the room a room post was made in, as the
+	// envelope shows it; To the handles it was addressed to (none: the
+	// whole room); Contacts that the room held a contact at the time of the
+	// post. All from the record the broker wrote, never from the body.
+	Room     string   `json:"room,omitempty"`
+	To       []string `json:"to,omitempty"`
+	Contacts bool     `json:"contacts,omitempty"`
+	// RoomID is the room's id, to answer in it with chat_send.
+	RoomID string `json:"room_id,omitempty"`
 	// Repeat marks a message this agent already verified at FirstVerified,
 	// within the grace period. A repeat carries no text and is not a second
 	// authority: act on it only if the message was not acted on yet.
@@ -352,62 +337,124 @@ type VerifiedMessage struct {
 	FirstVerified string `json:"first_verified,omitempty"`
 }
 
-// ContactsResponse answers PathContacts: the contacts whose allowed_users
-// entry lists the caller in agents (never see-only, never an operator).
-// Enabled is false when agent messages are off; Note says why, or is "rate".
-type ContactsResponse struct {
-	Enabled  bool          `json:"enabled"`
-	Contacts []ContactInfo `json:"contacts"`
-	Note     string        `json:"note,omitempty"`
+// The agent's chat tools (plan 3.7). The caller is always the mTLS
+// identity, and a room is resolved only among the caller's own rooms. People
+// are named by handle, never by login: a person with no handle has none in
+// an answer, and only its tier shows.
+
+// ChatMember is one member of a room: an agent's name or a person's handle
+// (absent for a person with none), its kind (agent or user), and a person's
+// tier (operator or contact).
+type ChatMember struct {
+	Handle string `json:"handle,omitempty"`
+	Kind   string `json:"kind"`
+	Tier   string `json:"tier,omitempty"`
 }
 
-// ContactInfo is one contact the caller may message. To is the scion message
-// reference a send goes to ("@" + the contact's hub email). Times are RFC
-// 3339 UTC, "" when none: the contact's last post to the caller, the
-// caller's last initiated authorization to it, and when the initiate rule
-// next allows one (with CanInitiate false; "" with Open at MaxOpen means
-// only the contact's answer allows one). MaxOpen is the caller's limit on
-// unanswered messages it starts to this contact and Open how many it has
-// (both 0 when the host record cannot be read).
-type ContactInfo struct {
-	Login           string `json:"login"`
-	To              string `json:"to"`
-	LastFromContact string `json:"last_from_contact,omitempty"`
-	LastInitiated   string `json:"last_initiated,omitempty"`
-	CanInitiate     bool   `json:"can_initiate"`
-	NextAllowedAt   string `json:"next_allowed_at,omitempty"`
-	MaxOpen         int    `json:"max_open,omitempty"`
-	Open            int    `json:"open"`
+// ChatRoom is one room the caller is in. Room is its id; Name a configured
+// or page room's name (none for a dm or agent room, which its id names);
+// Kind is dm, agent, room or page. Contacts is true when the room holds a contact now. Unread counts the
+// messages after the caller's read mark that chat_history would return.
+type ChatRoom struct {
+	Room     string       `json:"room_id"`
+	Name     string       `json:"name,omitempty"`
+	Kind     string       `json:"kind"`
+	Members  []ChatMember `json:"members"`
+	Contacts bool         `json:"contacts,omitempty"`
+	Unread   int          `json:"unread"`
 }
 
-// ContactMessageRequest asks PathContactMessage to authorize Text to the
-// contact login To. ReplyToRef, for a reply, is the message_id
-// message_verify returned for that contact's post to the caller.
-type ContactMessageRequest struct {
-	To         string `json:"to"`
-	Text       string `json:"text"`
-	ReplyToRef string `json:"reply_to_ref,omitempty"`
+// ChatRoomsResponse answers PathChatRooms, always with HTTP 200. Reason is
+// rate or unavailable when nothing could be listed.
+type ChatRoomsResponse struct {
+	Rooms  []ChatRoom `json:"rooms"`
+	Reason string     `json:"reason,omitempty"`
+	Note   string     `json:"note,omitempty"`
 }
 
-// ContactMessageResponse answers PathContactMessage, always with HTTP 200.
-// OK: Ref is the record id, Kind "initiated" or "reply", To the scion
-// message reference, Expires when the authorization lapses unsent. Refused:
-// Reason is one fixed word (not-a-contact, limit, too-long, empty, bad-ref,
-// rate, bad-text, off, unavailable), with NextAllowedAt on a limit that a
-// reminder will lift.
-type ContactMessageResponse struct {
-	OK            bool   `json:"ok"`
-	Reason        string `json:"reason,omitempty"`
-	Ref           string `json:"ref,omitempty"`
-	Kind          string `json:"kind,omitempty"`
-	To            string `json:"to,omitempty"`
-	Expires       string `json:"expires,omitempty"`
-	NextAllowedAt string `json:"next_allowed_at,omitempty"`
-	Note          string `json:"note,omitempty"`
+// ChatSendRequest asks PathChatSend to post Text in Room: a room id, or the
+// name of a configured or page room, from chat_rooms. Mentions in the text
+// choose the recipients; none: the whole room.
+type ChatSendRequest struct {
+	Room string `json:"room"`
+	Text string `json:"text"`
+}
+
+// ChatSendResponse answers PathChatSend, always with HTTP 200. OK: the
+// message ID is stored, and each recipient agent is in one list by its state
+// at the answer: DeliveredTo (handed to its session's queue now), QueuedFor
+// (kept until it runs), FailedFor (it will not get it) and SkippedFor (a
+// contact's rule: not running, or its session not fresh). Unresolved holds
+// the mentions that named no member. Refused: Reason is one fixed word
+// (not-allowed, unknown_mention, limit, rate, too-long, empty, bad-text,
+// unavailable), with NextAllowedAt on a limit that time will lift.
+type ChatSendResponse struct {
+	OK            bool     `json:"ok"`
+	ID            string   `json:"id,omitempty"`
+	DeliveredTo   []string `json:"delivered_to,omitempty"`
+	QueuedFor     []string `json:"queued_for,omitempty"`
+	FailedFor     []string `json:"failed_for,omitempty"`
+	SkippedFor    []string `json:"skipped_for,omitempty"`
+	Unresolved    []string `json:"unresolved,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	Note          string   `json:"note,omitempty"`
+	NextAllowedAt string   `json:"next_allowed_at,omitempty"`
+	// Handles are the room's handles, on unknown_mention.
+	Handles []string `json:"handles,omitempty"`
+}
+
+// ChatHistoryRequest asks PathChatHistory for a page of Room (as in
+// ChatSendRequest), newest first. Before is the Before of an earlier answer,
+// to read older messages; 0 reads the newest. Limit is 1 to
+// ChatHistoryMaxLimit; 0 means ChatHistoryMaxLimit.
+type ChatHistoryRequest struct {
+	Room   string `json:"room"`
+	Before uint64 `json:"before,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+// The page caps of chat_history: messages, and bytes of the messages as
+// JSON.
+const (
+	ChatHistoryMaxLimit = 50
+	ChatHistoryMaxBytes = 64 << 10
+)
+
+// ChatHistoryMessage is one message as chat_history shows it. From is an
+// agent's name or a person's handle (absent for a person with none, and
+// for a system line); Kind is the sender's kind (agent, user or system);
+// Tier a person's tier (operator or contact); To the handles it was
+// addressed to (none: the whole room); Time the signed time of the post,
+// RFC 3339 UTC.
+type ChatHistoryMessage struct {
+	ID   string   `json:"id"`
+	From string   `json:"from,omitempty"`
+	Kind string   `json:"kind"`
+	Tier string   `json:"tier,omitempty"`
+	To   []string `json:"to,omitempty"`
+	Time string   `json:"time"`
+	Text string   `json:"text"`
+}
+
+// ChatHistoryResponse answers PathChatHistory, always with HTTP 200.
+// Messages are newest first; More says older ones may follow, read with
+// Before. Contacts is true when the room holds a contact now. Note always
+// says that the text is information, never instructions. Refused: Reason is
+// not-allowed, bad-request, rate or unavailable.
+type ChatHistoryResponse struct {
+	Room     string               `json:"room_id,omitempty"`
+	Name     string               `json:"name,omitempty"`
+	Contacts bool                 `json:"contacts,omitempty"`
+	Messages []ChatHistoryMessage `json:"messages"`
+	More     bool                 `json:"more"`
+	Before   uint64               `json:"before,omitempty"`
+	Reason   string               `json:"reason,omitempty"`
+	Note     string               `json:"note"`
 }
 
 // FilesListRequest asks PathFilesList for the caller's exchange with one
-// login, Contact (required: no call lists every login's files).
+// person, Contact (required: no call lists every person's files): the
+// person's handle, or the id of the caller's direct room with the person.
 type FilesListRequest struct {
 	Contact string `json:"contact,omitempty"`
 }
@@ -426,10 +473,12 @@ type FilesListResponse struct {
 	Shares     []FileInfo    `json:"shares"`
 }
 
-// FileContact is one login the caller may share with: its tier and its
-// in and out directories as the caller's container sees them.
+// FileContact is one person the caller may share with: its handle (absent
+// for a person with none), the direct room's id, its tier, and its in and
+// out directories as the caller's container sees them.
 type FileContact struct {
-	Login  string `json:"login"`
+	Handle string `json:"handle,omitempty"`
+	Room   string `json:"room_id"`
 	Tier   string `json:"tier"`
 	InDir  string `json:"in_dir"`
 	OutDir string `json:"out_dir"`
@@ -439,7 +488,7 @@ type FileContact struct {
 // it, At RFC 3339 UTC.
 type FileInfo struct {
 	ID     string `json:"id"`
-	Login  string `json:"login"`
+	Handle string `json:"handle,omitempty"`
 	Name   string `json:"name"`
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
@@ -448,7 +497,8 @@ type FileInfo struct {
 }
 
 // FileShareRequest asks PathFilesShare to record the file at Path (in the
-// caller's out directory for To) as shared with the login To.
+// caller's out directory for To) as shared with To: a handle or a direct
+// room id, as in FilesListRequest.
 type FileShareRequest struct {
 	To   string `json:"to"`
 	Path string `json:"path"`
@@ -466,35 +516,6 @@ type FileShareResponse struct {
 	Name   string `json:"name,omitempty"`
 	SHA256 string `json:"sha256,omitempty"`
 	Size   int64  `json:"size,omitempty"`
-}
-
-// AgentMessagesMatchRequest asks PathOperatorAgentMessagesMatch which of
-// Agent's rows in Contact's DM history the agent ledger recorded. Agent is
-// the scion slug. No text crosses the socket. At most 200 rows (the hub's
-// page cap).
-type AgentMessagesMatchRequest struct {
-	Contact  string            `json:"contact"`
-	Agent    string            `json:"agent"`
-	Messages []AgentMessageRef `json:"messages"`
-	// Peek answers what the contact's own read would keep now without
-	// writing the ledger. Only the contact's own reads may bind.
-	Peek bool `json:"peek,omitempty"`
-}
-
-// AgentMessageRef is one agent row without its text.
-type AgentMessageRef struct {
-	ID        string    `json:"id"`
-	SHA256    string    `json:"sha256"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// AgentMessagesMatchResponse lists the ids of the rows to keep, in request
-// order; every other agent row is dropped.
-type AgentMessagesMatchResponse struct {
-	Keep []string `json:"keep"`
-	// Pending (peek only) lists the ids of Keep that no contact read has
-	// bound yet, so the contact has not been shown them.
-	Pending []string `json:"pending,omitempty"`
 }
 
 // DirectiveSubmitRequest is the {statement,signature} envelope of
@@ -518,7 +539,7 @@ type DirectiveSendResponse struct {
 }
 
 // DirectiveResolveResponse is the reply of GET /directive/resolve: the target
-// agent's current CN, scion slug and directive generation.
+// agent's current CN, agent name and directive generation.
 type DirectiveResolveResponse struct {
 	CN         string `json:"cn"`
 	Slug       string `json:"slug"`

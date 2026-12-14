@@ -34,7 +34,7 @@ func TestScriptsParse(t *testing.T) {
 	if _, err := exec.LookPath("dash"); err == nil {
 		posix = "dash"
 	}
-	for _, c := range []struct{ shell, file string }{{posix, "in-image.sh"}, {"bash", "check-image.sh"}, {"bash", "../../cmd/lever-agent/scionhook/toolshell"}} {
+	for _, c := range []struct{ shell, file string }{{posix, "in-image.sh"}, {"bash", "check-image.sh"}, {"bash", "../../cmd/lever-agent/toolshell/toolshell"}} {
 		if _, err := exec.LookPath(c.shell); err != nil {
 			t.Skipf("%s not found", c.shell)
 		}
@@ -54,11 +54,17 @@ func TestInImageCoversLever(t *testing.T) {
 		"ts=" + wire.ToolShellPath + "\n",
 		"'" + wire.ReadyHookCommand + ";",
 		`[ "$(id -un)" = ` + jail.AgentUser + " ]",
-		"[ -d " + path.Dir(jail.AgentTokenPath) + " ]",
 		`[ "$pw_home" = ` + path.Dir(path.Dir(jail.AgentSessionsDir)) + " ]",
-		"list-panes -t scion:agent",
-		"sciontool version",
+		"list-panes -t lever:agent",
 		"tmux -V",
+		`lever-agent "$v" --contract-probe`,
+		"for v in init harness; do",
+		"start-server \\; new-session -d -s lever -n agent",
+		"claude --version",
+		"agent_path=" + wire.AgentPATH + "\n",
+		"claude_abs=" + wire.AgentClaudePath + "\n",
+		"tmux_abs=" + wire.AgentTmuxPath + "\n",
+		"need_elf \"/usr/local/bin/$b\"",
 	}
 	for _, w := range want {
 		if !strings.Contains(script, w) {
@@ -67,7 +73,7 @@ func TestInImageCoversLever(t *testing.T) {
 	}
 }
 
-// What the lever layer bakes in (its binaries, the hook, its ENV lines) is
+// What the lever layer bakes in (its binaries, the tool shell, its ENV lines) is
 // what in-image.sh checks for, so a change to the Dockerfile that the
 // contract does not follow fails here rather than in a built image.
 func TestInImageCoversLeverLayer(t *testing.T) {
@@ -103,18 +109,30 @@ func TestInImageCoversLeverLayer(t *testing.T) {
 	}
 }
 
-// The slim base adds no Claude Code of its own (the lever layer pins it
-// once), and keeps scion's entrypoint.
-func TestSlimBaseShape(t *testing.T) {
-	df := read(t, filepath.Join("..", "scion-slim", "Dockerfile"))
-	if strings.Contains(df, "@anthropic-ai/claude-code") {
-		t.Error("the slim base installs Claude Code; the lever layer installs it once at its pin")
+// lever-agent init boots every agent, the manager included: the lever
+// layer installs no pre-start hook.
+func TestNoPreStartHook(t *testing.T) {
+	df := read(t, filepath.Join("..", "lever-claude", "Dockerfile"))
+	if strings.Contains(df, "/hooks/") || strings.Contains(df, "pre-start") {
+		t.Error("the lever layer installs a pre-start hook")
 	}
-	if !strings.Contains(df, `ENTRYPOINT ["sciontool", "init", "--"]`) {
-		t.Error("the slim base does not keep scion's entrypoint")
+	script := read(t, "in-image.sh")
+	if !strings.Contains(script, "for v in init harness; do") {
+		t.Error("in-image.sh does not check the lever-agent init verb")
 	}
-	if !strings.Contains(read(t, filepath.Join("..", "lever-claude", "Dockerfile")), "FROM ${SCION_BASE}") {
-		t.Error("the lever layer no longer builds FROM ${SCION_BASE}; the slim flavor depends on it")
+}
+
+// The base adds no Claude Code of its own (the lever layer pins it once)
+// and no entrypoint, and the lever layer builds FROM it.
+func TestBaseShape(t *testing.T) {
+	df := read(t, filepath.Join("..", "lever-agent", "Dockerfile"))
+	for _, bad := range []string{"@anthropic-ai/claude-code", "ENTRYPOINT"} {
+		if strings.Contains(df, bad) {
+			t.Errorf("the base holds %q", bad)
+		}
+	}
+	if !strings.Contains(read(t, filepath.Join("..", "lever-claude", "Dockerfile")), "FROM ${LEVER_BASE}") {
+		t.Error("the lever layer no longer builds FROM ${LEVER_BASE}")
 	}
 }
 
@@ -155,12 +173,12 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 	if err := os.WriteFile(cli, []byte(fakeCLI), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	const img = "lever.local/lever-claude-slim:arm64"
+	const img = "lever.local/lever-claude:arm64"
 	good := map[string]string{
 		"FAKE_IMAGE":      img,
 		"FAKE_ARCH":       "arm64",
-		"FAKE_ENTRYPOINT": `["sciontool","init","--"]`,
-		"FAKE_USER":       "scion",
+		"FAKE_ENTRYPOINT": `["bash"]`,
+		"FAKE_USER":       "lever",
 		"FAKE_SIZE":       "900000000",
 		"FAKE_CLAUDE":     "2.1.296",
 		"FAKE_ABI":        "3",
@@ -190,6 +208,10 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "contract: "+img+" passes") {
 		t.Fatalf("a good image: exit %d\n%s", code, out)
 	}
+	// lever never runs the image's entrypoint, so any one passes.
+	if out, code := run(t, img, map[string]string{"FAKE_ENTRYPOINT": `["/usr/local/bin/lever-agent","init"]`}); code != 0 || strings.Contains(out, "FAIL") {
+		t.Fatalf("another entrypoint: exit %d\n%s", code, out)
+	}
 	args := read(t, filepath.Join(dir, "run-args"))
 	for _, w := range []string{"--rm\n", "--network\nnone\n", "--entrypoint\n/bin/sh\n", img + "\n-s\n--\narm64\n2.1.296\n3.6b-1~bpo13+1\n2.47.0\n"} {
 		if !strings.Contains(args, w) {
@@ -206,7 +228,6 @@ func TestCheckImageWithFakeCLI(t *testing.T) {
 		img  string
 		want string
 	}{
-		{"entrypoint", map[string]string{"FAKE_ENTRYPOINT": `["bash"]`}, img, "FAIL  entrypoint"},
 		{"user", map[string]string{"FAKE_USER": "root"}, img, "FAIL  image user"},
 		{"arch", map[string]string{"FAKE_ARCH": "amd64"}, img, "FAIL  architecture"},
 		{"no claude label", map[string]string{"FAKE_CLAUDE": ""}, img, "FAIL  no claude_code_version"},
@@ -253,7 +274,7 @@ build)
 esac
 `
 
-func TestBuildScriptFlavors(t *testing.T) {
+func TestBuildScript(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not found")
 	}
@@ -262,13 +283,15 @@ func TestBuildScriptFlavors(t *testing.T) {
 		code   int
 		builds []string
 	}
-	run := func(t *testing.T, flavor string, existing string, stageSlim bool, slimMachine byte) result {
+	// machine is the ELF machine byte the staged binaries carry (183
+	// aarch64, 62 x86-64); 0 stages no bin/ at all.
+	run := func(t *testing.T, existing string, machine byte) result {
 		t.Helper()
 		dir := t.TempDir()
 		tree := filepath.Join(dir, "image")
 		ctx := filepath.Join(tree, "lever-claude")
-		slim := filepath.Join(tree, "scion-slim")
-		for _, d := range []string{filepath.Join(ctx, "bin"), filepath.Join(ctx, "scionhook"), slim, filepath.Join(dir, "path")} {
+		base := filepath.Join(tree, "lever-agent")
+		for _, d := range []string{filepath.Join(ctx, "toolshell"), base, filepath.Join(dir, "path")} {
 			if err := os.MkdirAll(d, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -277,16 +300,16 @@ func TestBuildScriptFlavors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(ctx, "build-lever-image.sh"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if stageSlim {
-			if err := os.MkdirAll(filepath.Join(slim, "bin"), 0o755); err != nil {
+		if machine != 0 {
+			if err := os.MkdirAll(filepath.Join(ctx, "bin"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			// An ELF header far enough to name its machine (byte 18).
 			hdr := make([]byte, 20)
 			copy(hdr, "\x7fELF")
-			hdr[18] = slimMachine
-			for _, b := range []string{"sciontool", "scion"} {
-				if err := os.WriteFile(filepath.Join(slim, "bin", b), hdr, 0o755); err != nil {
+			hdr[18] = machine
+			for _, b := range []string{"lever-agent", "lever-tool-db", "lever-manager"} {
+				if err := os.WriteFile(filepath.Join(ctx, "bin", b), hdr, 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -298,8 +321,8 @@ func TestBuildScriptFlavors(t *testing.T) {
 		cmd.Env = append(os.Environ(),
 			"PATH="+filepath.Join(dir, "path")+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"FAKE_DIR="+dir, "FAKE_ARCH=arm64", "FAKE_EXISTING="+existing,
-			"LEVER_IMAGE_ARCH=arm64", "LEVER_IMAGE_FLAVOR="+flavor, "LEVER_IMAGE_FORCE=",
-			"LEVER_IMAGE_REGISTRY=", "SCION_VERSION=493f962f", "LEVER_JAIL_ABI=3", "LEVER_IMAGE_VERSION=0.37.0")
+			"LEVER_IMAGE_ARCH=arm64", "LEVER_IMAGE_FORCE=",
+			"LEVER_IMAGE_REGISTRY=", "LEVER_JAIL_ABI=3", "LEVER_IMAGE_VERSION=0.37.0")
 		out, err := cmd.CombinedOutput()
 		r := result{out: string(out)}
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -313,61 +336,48 @@ func TestBuildScriptFlavors(t *testing.T) {
 		return r
 	}
 
-	t.Run("slim builds its base, then the lever layer from it", func(t *testing.T) {
-		r := run(t, "slim", "", true, 183)
+	t.Run("builds the base, then the lever layer from it", func(t *testing.T) {
+		r := run(t, "", 183)
 		if r.code != 0 || len(r.builds) != 2 {
 			t.Fatalf("exit %d, %d builds:\n%s\n%s", r.code, len(r.builds), r.out, strings.Join(r.builds, "\n"))
 		}
 		base, layer := r.builds[0], r.builds[1]
-		for _, w := range []string{"--platform linux/arm64", "SCION_VERSION=493f962f", "-t lever-scion-slim:arm64", "scion-slim/Dockerfile"} {
+		for _, w := range []string{"--platform linux/arm64", "-t lever-agent-base:arm64", "lever-agent/Dockerfile"} {
 			if !strings.Contains(base, w) {
 				t.Errorf("base build lacks %q: %s", w, base)
 			}
 		}
-		for _, w := range []string{"--platform linux/arm64", "SCION_BASE=lever-scion-slim:arm64", "LEVER_JAIL_ABI=3", "-t lever-claude-slim:arm64", "-t lever.local/lever-claude-slim:arm64", "lever-claude/Dockerfile"} {
+		for _, w := range []string{"--platform linux/arm64", "LEVER_BASE=lever-agent-base:arm64", "LEVER_JAIL_ABI=3", "LEVER_VERSION=0.37.0", "-t lever-claude:arm64", "-t lever.local/lever-claude:arm64", "lever-claude/Dockerfile"} {
 			if !strings.Contains(layer, w) {
 				t.Errorf("lever layer build lacks %q: %s", w, layer)
 			}
 		}
 	})
-	t.Run("full is unchanged", func(t *testing.T) {
-		r := run(t, "", "scion-claude:arm64", false, 0)
-		if r.code != 0 || len(r.builds) != 1 {
-			t.Fatalf("exit %d, %d builds:\n%s", r.code, len(r.builds), r.out)
-		}
-		for _, w := range []string{"SCION_BASE=scion-claude:arm64", "-t lever-claude:arm64", "-t lever.local/lever-claude:arm64"} {
-			if !strings.Contains(r.builds[0], w) {
-				t.Errorf("build lacks %q: %s", w, r.builds[0])
-			}
-		}
-		if strings.Contains(r.builds[0], "--platform") {
-			t.Errorf("the full flavor's build gained --platform: %s", r.builds[0])
-		}
-	})
-	t.Run("slim without staged scion binaries", func(t *testing.T) {
-		r := run(t, "slim", "", false, 0)
-		if r.code == 0 || len(r.builds) != 0 || !strings.Contains(r.out, "make lever-image-slim") {
+	t.Run("without staged binaries", func(t *testing.T) {
+		r := run(t, "", 0)
+		if r.code == 0 || len(r.builds) != 0 || !strings.Contains(r.out, "make lever-image") {
 			t.Fatalf("exit %d, %d builds:\n%s", r.code, len(r.builds), r.out)
 		}
 	})
-	t.Run("slim refuses to overwrite before building anything", func(t *testing.T) {
-		for _, existing := range []string{"lever.local/lever-claude-slim:arm64"} {
-			r := run(t, "slim", existing, true, 183)
-			if r.code == 0 || len(r.builds) != 0 || !strings.Contains(r.out, existing+" already exists") {
-				t.Fatalf("%s: exit %d, %d builds:\n%s", existing, r.code, len(r.builds), r.out)
-			}
+	t.Run("refuses to overwrite before building anything", func(t *testing.T) {
+		existing := "lever.local/lever-claude:arm64"
+		r := run(t, existing, 183)
+		if r.code == 0 || len(r.builds) != 0 || !strings.Contains(r.out, existing+" already exists") {
+			t.Fatalf("exit %d, %d builds:\n%s", r.code, len(r.builds), r.out)
 		}
 	})
-	t.Run("slim with binaries staged for the other arch", func(t *testing.T) {
-		r := run(t, "slim", "", true, 62)
+	t.Run("binaries staged for the other arch", func(t *testing.T) {
+		r := run(t, "", 62)
 		if r.code == 0 || len(r.builds) != 0 || !strings.Contains(r.out, "is amd64, not arm64") {
 			t.Fatalf("exit %d, %d builds:\n%s", r.code, len(r.builds), r.out)
 		}
 	})
-	t.Run("unknown flavor", func(t *testing.T) {
-		r := run(t, "tiny", "", true, 183)
-		if r.code == 0 || len(r.builds) != 0 {
-			t.Fatalf("exit %d, %d builds:\n%s", r.code, len(r.builds), r.out)
-		}
-	})
+}
+
+// The podman runtime's entrypoint is one of the lever binaries in-image.sh
+// checks with need_elf in /usr/local/bin.
+func TestInitPathIsCheckedBinary(t *testing.T) {
+	if path.Dir(wire.AgentInitPath) != "/usr/local/bin" || !strings.Contains(read(t, "in-image.sh"), "for b in lever-agent ") {
+		t.Fatalf("in-image.sh does not check the entrypoint %s", wire.AgentInitPath)
+	}
 }

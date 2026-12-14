@@ -16,8 +16,8 @@ import (
 // 0700 tmpfs), which only the worker's own container mounts, read-only (see
 // broker.WorkerSpec.TicketDir).
 //
-// As with StageHubToken, the payload rides the child's stdin behind a fixed
-// script, so it never appears on a host argv. The worker name is the one
+// The payload rides the child's stdin
+// behind a fixed script, so it never appears on a host argv. The worker name is the one
 // positional, config-validated and re-checked here, never a request value.
 // Both scripts refuse to run without XDG_RUNTIME_DIR rather than fall back
 // to a shared path.
@@ -70,19 +70,6 @@ func StageWorkerTicket(ctx context.Context, r proc.Runner, worker string, payloa
 	res, err := r.RunStdin(ctx, strings.NewReader(string(payload)), nil, "sh", "-c", stageWorkerTicketScript, "_", worker)
 	if err != nil {
 		return fmt.Errorf("staging worker ticket for %q in the jail: %w: %s", worker, err, strings.TrimSpace(res.Stderr))
-	}
-	return nil
-}
-
-// RemoveWorkerTicket deletes worker's staged ticket directory in the jail.
-// An absent directory is not an error.
-func RemoveWorkerTicket(ctx context.Context, r proc.Runner, worker string) error {
-	if err := checkWorkerName(worker); err != nil {
-		return fmt.Errorf("removing worker ticket: %w", err)
-	}
-	res, err := r.Run(ctx, nil, "sh", "-c", removeWorkerTicketScript, "_", worker)
-	if err != nil {
-		return fmt.Errorf("removing worker ticket for %q in the jail: %w: %s", worker, err, strings.TrimSpace(res.Stderr))
 	}
 	return nil
 }

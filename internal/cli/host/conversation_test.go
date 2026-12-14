@@ -13,19 +13,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/jail"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/sessionrec"
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// fakeConvScion is a manager record a restore or a new conversation drives:
+// fakeConvRuntime is a manager record a restore or a new conversation drives:
 // Suspend, Stop and Resume move its phase, and every call is recorded.
-type fakeConvScion struct {
+type fakeConvRuntime struct {
 	mu         sync.Mutex
 	phase      string
 	activity   string
@@ -45,47 +46,49 @@ type fakeConvScion struct {
 }
 
 // The verbs no conversation command makes.
-func (f *fakeConvScion) Start(context.Context, scion.StartOpts) error {
+func (f *fakeConvRuntime) StartManager(context.Context, apply.ManagerSpec, string) error {
 	return errors.New("fake: no create here")
 }
-func (f *fakeConvScion) ResumeForce(context.Context, string, string) error {
-	return errors.New("fake: no forced resume here")
+func (f *fakeConvRuntime) Reshape(context.Context, apply.ManagerSpec) error {
+	return errors.New("fake: no reshape here")
 }
-func (f *fakeConvScion) Delete(context.Context, string, string) error {
+func (f *fakeConvRuntime) Delete(context.Context, string, string) error {
 	return errors.New("fake: no delete here")
 }
-func (f *fakeConvScion) ResetAuth(context.Context, string, string) error {
-	return errors.New("fake: no token reset here")
+
+// LastExit reports a container that has not exited.
+func (f *fakeConvRuntime) LastExit(context.Context, string) (int, bool, error) {
+	return 0, false, nil
 }
 
-func (f *fakeConvScion) List(context.Context, string) ([]scion.Agent, error) {
+func (f *fakeConvRuntime) List(context.Context, string) ([]agentrt.Agent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.phase == "" {
 		return nil, nil
 	}
 	cs := "stopped"
-	if f.phase == scion.PhaseRunning {
+	if f.phase == agentrt.PhaseRunning {
 		cs = "Up 1 minute"
 	}
 	if f.container != "" {
 		cs = f.container
 	}
-	return []scion.Agent{{Slug: "mgr", Phase: f.phase, Activity: f.activity, ContainerStatus: cs, Image: "lever.local/lever-claude:1"}}, nil
+	return []agentrt.Agent{{Slug: "mgr", Phase: f.phase, Activity: f.activity, ContainerStatus: cs, Image: "lever.local/lever-claude:1"}}, nil
 }
 
-func (f *fakeConvScion) Stop(context.Context, string, string) error {
+func (f *fakeConvRuntime) Stop(context.Context, string, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "stop")
 	f.container = ""
 	if f.stopErr == nil || f.stopLands {
-		f.phase = scion.PhaseStopped
+		f.phase = agentrt.PhaseStopped
 	}
 	return f.stopErr
 }
 
-func (f *fakeConvScion) Suspend(context.Context, string, string) error {
+func (f *fakeConvRuntime) Suspend(context.Context, string, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "suspend")
@@ -93,17 +96,17 @@ func (f *fakeConvScion) Suspend(context.Context, string, string) error {
 	if f.suspendErr != nil {
 		return f.suspendErr
 	}
-	f.phase = scion.PhaseSuspended
+	f.phase = agentrt.PhaseSuspended
 	return nil
 }
 
 // Resume continues a suspended record's session ("resume") and starts a
 // stopped one in a new session ("resume-fresh"), as the hub does.
-func (f *fakeConvScion) Resume(context.Context, string, string) error {
+func (f *fakeConvRuntime) Resume(context.Context, string, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.container = ""
-	if f.phase == scion.PhaseStopped {
+	if f.phase == agentrt.PhaseStopped {
 		f.calls = append(f.calls, "resume-fresh")
 	} else {
 		f.calls = append(f.calls, "resume")
@@ -111,7 +114,7 @@ func (f *fakeConvScion) Resume(context.Context, string, string) error {
 	if f.resumeErr != nil {
 		return f.resumeErr
 	}
-	f.phase = scion.PhaseRunning
+	f.phase = agentrt.PhaseRunning
 	if f.deadAfterResume {
 		f.container = "Exited (1) 1 second ago"
 	}
@@ -120,10 +123,10 @@ func (f *fakeConvScion) Resume(context.Context, string, string) error {
 
 // ResumeTask is Resume with a task; on a suspended record the hub would add
 // it to the continued session ("resume-task"), which no caller may do.
-func (f *fakeConvScion) ResumeTask(ctx context.Context, w, p, task string) error {
+func (f *fakeConvRuntime) ResumeTask(ctx context.Context, w, p, task string) error {
 	f.mu.Lock()
 	f.task = task
-	if f.phase != scion.PhaseStopped {
+	if f.phase != agentrt.PhaseStopped {
 		f.calls = append(f.calls, "resume-task")
 		f.mu.Unlock()
 		return errors.New("fake: a task on a record that is not stopped")
@@ -132,19 +135,18 @@ func (f *fakeConvScion) ResumeTask(ctx context.Context, w, p, task string) error
 	return f.Resume(ctx, w, p)
 }
 
-// convFixture is an instance and a fake jail HOME laid out as scion lays out
-// the run user's, with the manager "mgr"'s home. The guest scripts run with
+// convFixture is an instance and a fake jail HOME with the manager "mgr"'s
+// podman home (podmanrt's <homes root>/<agent>/home), which convOps.guest
+// enters directly. The guest scripts run with
 // the real bash and GNU tar. The manager holds one tree mount, kb, read-only.
 type convFixture struct {
 	ops       convOps
-	sc        *fakeConvScion
+	sc        *fakeConvRuntime
 	agentHome string
 	home      string
 	tree      string
 	logs      []string
 	mounts    *fakeMountChecks
-	boots     *fakeConvBoot
-	roleErr   error
 }
 
 // fakeMountChecks is the guest's read-back of the manager's tree mounts: one
@@ -177,18 +179,6 @@ func (m *fakeMountChecks) check(context.Context, string, []jail.LiveMount) ([]ja
 	return nil, nil
 }
 
-// fakeConvBoot records the guest boots the manager was seen live in.
-type fakeConvBoot struct{ records []string }
-
-func (b *fakeConvBoot) Current(context.Context) (string, error) { return "boot-1", nil }
-func (b *fakeConvBoot) Recorded() (string, error) {
-	if len(b.records) == 0 {
-		return "", nil
-	}
-	return b.records[len(b.records)-1], nil
-}
-func (b *fakeConvBoot) Record(id string) error { b.records = append(b.records, id); return nil }
-
 func newConvFixture(t *testing.T) *convFixture {
 	t.Helper()
 	if out, err := exec.Command("tar", "--version").Output(); err != nil || !strings.Contains(string(out), "GNU tar") {
@@ -207,33 +197,27 @@ func newConvFixture(t *testing.T) *convFixture {
 		}
 	}
 	t.Setenv("HOME", home)
-	entry := filepath.Join(home, ".scion", "project-configs", "lever__abc", ".scion")
-	ah := filepath.Join(entry, "agents", "mgr", "home")
-	writeConvFile(t, filepath.Join(entry, "settings.yaml"), "workspace_path: /lever\n")
+	ah := filepath.Join(home, ".lever", "agents", "lever", "mgr", "home")
 	if err := os.MkdirAll(ah, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(tree, "kb"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f := &convFixture{sc: &fakeConvScion{phase: scion.PhaseRunning}, agentHome: ah, home: home, tree: tree,
-		mounts: &fakeMountChecks{}, boots: &fakeConvBoot{}}
+	f := &convFixture{sc: &fakeConvRuntime{phase: agentrt.PhaseRunning}, agentHome: ah, home: home, tree: tree,
+		mounts: &fakeMountChecks{}}
 	app := &config.App{Name: "mgr", Tree: tree}
 	app.Manager.ReadOnly = []string{"kb"}
 	log := func(format string, a ...any) { f.logs = append(f.logs, fmt.Sprintf(format, a...)) }
 	f.ops = convOps{
 		app:   app,
 		st:    state.State{Dir: stDir},
-		guest: convbackup.Guest{R: proc.RealRunner{}, Workspace: "/lever", Agent: "mgr"},
+		guest: convbackup.Guest{R: proc.RealRunner{}, Agent: "mgr", Home: ah},
 		log:   log,
 		deps: apply.Deps{
 			ManagerVerbs: f.sc, JailMount: "/lever", ManagerLock: apply.HeldManagerLock, Log: log,
-			VerifyAgentRole:        func(context.Context, string, string) error { return f.roleErr },
 			InspectContainerMounts: f.mounts.inspect, CheckLiveMounts: f.mounts.check,
-			GuestBoot:        f.boots,
 			ManagerLiveRetry: apply.RetryBudget{Attempts: 3, Interval: time.Millisecond},
-			ManagerPhaseWait: apply.RetryBudget{Attempts: 3, Interval: time.Millisecond},
-			BrokerStartRetry: apply.RetryBudget{Attempts: 1, Interval: time.Millisecond},
 		},
 	}
 	return f
@@ -266,8 +250,7 @@ func (f *convFixture) latestSkill(t *testing.T) string {
 // home: the backup before the delete stores the transcripts with the
 // session's skill (the lifecycle suspended the manager before it); the fresh
 // record's session is moved aside, the old one restored, the restored
-// session recorded with the old skill, and the manager resumed through its
-// mount read-back, gated, and its guest boot recorded.
+// session recorded with the old skill, and the manager resumed and gated.
 func TestFreshBackupThenRestore(t *testing.T) {
 	f := newConvFixture(t)
 	writeConvFile(t, f.transcript("old.jsonl"), "{\"old\":1}\n")
@@ -277,7 +260,7 @@ func TestFreshBackupThenRestore(t *testing.T) {
 	}
 
 	var saved *convbackup.Meta
-	if err := f.ops.backupBeforeDelete(&saved)(context.Background(), &scion.Agent{Slug: "mgr", Phase: scion.PhaseRunning}); err != nil {
+	if err := f.ops.backupBeforeDelete(&saved)(context.Background(), &agentrt.Agent{Slug: "mgr", Phase: agentrt.PhaseRunning}); err != nil {
 		t.Fatal(err)
 	}
 	if saved == nil || saved.Files != 1 || saved.SkillHash != "skill-v1" || saved.Reason != "up --fresh" {
@@ -300,16 +283,13 @@ func TestFreshBackupThenRestore(t *testing.T) {
 	if err := sessionrec.Append(f.ops.st.Sessions(), sessionrec.Record{Agent: "mgr", SkillHash: "skill-v2", Started: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
-	f.sc.phase, f.sc.calls = scion.PhaseRunning, nil
+	f.sc.phase, f.sc.calls = agentrt.PhaseRunning, nil
 
 	if err := f.ops.restore(context.Background(), saved.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(f.sc.calls, ",") != "suspend,resume" {
 		t.Fatalf("calls = %v", f.sc.calls)
-	}
-	if f.mounts.checks != 1 || len(f.boots.records) != 1 {
-		t.Fatalf("mount checks %d, boots %v: want the mounts read back after the resume, then the guest boot recorded", f.mounts.checks, f.boots.records)
 	}
 	if b, err := os.ReadFile(f.transcript("old.jsonl")); err != nil || string(b) != "{\"old\":1}\n" {
 		t.Fatalf("restored: %q %v", b, err)
@@ -352,9 +332,6 @@ func TestRestoreFailureResumesAndKeepsRecord(t *testing.T) {
 	if strings.Join(f.sc.calls, ",") != "suspend,resume" {
 		t.Fatalf("calls = %v, want the manager resumed after the failure", f.sc.calls)
 	}
-	if f.mounts.checks != 1 || len(f.boots.records) != 0 {
-		t.Fatalf("mount checks %d boots %v: want the mounts read back, and no gate (no boot recorded) after that resume", f.mounts.checks, f.boots.records)
-	}
 	if got := f.latestSkill(t); got != "current" {
 		t.Fatalf("session record = %q, want it put back to current", got)
 	}
@@ -372,7 +349,7 @@ func TestRestoreUnknownSkillRefusesContacts(t *testing.T) {
 	if err != nil || m.SkillHash != "" {
 		t.Fatalf("backup: %+v %v", m, err)
 	}
-	f.sc.phase = scion.PhaseSuspended
+	f.sc.phase = agentrt.PhaseSuspended
 	if err := f.ops.restore(context.Background(), "", true); err != nil {
 		t.Fatal(err)
 	}
@@ -391,8 +368,8 @@ func TestRestoreUnknownSkillRefusesContacts(t *testing.T) {
 }
 
 // TestRestoreRefusals: a manager in a phase a restore cannot use, no
-// record, a role guard refusal (never resumed), and a state directory inside
-// the tree.
+// record, a suspend that fails (nothing changed), and a state directory
+// inside the tree.
 func TestRestoreRefusals(t *testing.T) {
 	f := newConvFixture(t)
 	writeConvFile(t, f.transcript("old.jsonl"), "old\n")
@@ -401,7 +378,7 @@ func TestRestoreRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.sc.phase = scion.PhaseStopped
+	f.sc.phase = agentrt.PhaseStopped
 	if err := f.ops.restore(context.Background(), m.ID, false); err == nil || !strings.Contains(err.Error(), "running or suspended") {
 		t.Fatalf("stopped: %v", err)
 	}
@@ -413,21 +390,34 @@ func TestRestoreRefusals(t *testing.T) {
 		t.Fatalf("calls = %v, want none", f.sc.calls)
 	}
 
-	guard := errors.New("pre-role record")
-	f.sc.phase = scion.PhaseRunning
-	f.roleErr = guard
-	if err := f.ops.restore(context.Background(), m.ID, false); !errors.Is(err, guard) {
-		t.Fatalf("guard: %v", err)
+	f.sc.phase = agentrt.PhaseRunning
+	f.sc.suspendErr = errors.New("podman: busy")
+	if err := f.ops.restore(context.Background(), m.ID, false); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("suspend failure: %v", err)
 	}
 	if strings.Join(f.sc.calls, ",") != "suspend" {
-		t.Fatalf("calls = %v: a record the role guard refused must not be resumed", f.sc.calls)
+		t.Fatalf("calls = %v: a manager whose suspend failed must not be resumed", f.sc.calls)
 	}
+	f.sc.suspendErr = nil
 
 	in := *f.ops.app
 	in.Tree = filepath.Dir(f.ops.st.Dir)
 	f.ops.app = &in
 	if _, _, err := f.ops.backup(context.Background(), "manual"); !errors.Is(err, errConvStateInTree) {
 		t.Fatalf("state in tree: %v", err)
+	}
+}
+
+// up hands start-manager a backup only for --fresh without --no-backup.
+func TestUpBackup(t *testing.T) {
+	var saved *convbackup.Meta
+	conv := convOps{}
+	for _, c := range []struct {
+		fresh, noBackup, want bool
+	}{{false, false, false}, {true, true, false}, {true, false, true}} {
+		if got := upBackup(conv, c.fresh, c.noBackup, &saved) != nil; got != c.want {
+			t.Errorf("fresh=%v noBackup=%v: backup wired %v, want %v", c.fresh, c.noBackup, got, c.want)
+		}
 	}
 }
 
@@ -487,29 +477,28 @@ func TestRestoreUnsureInstallRefusesContacts(t *testing.T) {
 // stops the fresh start; the hook changes nothing itself.
 func TestFreshBackupNoHomeFailsClosed(t *testing.T) {
 	f := newConvFixture(t)
-	f.ops.guest.Agent = "elsewhere"
+	f.ops.guest.Home = filepath.Join(f.home, "elsewhere")
 	var saved *convbackup.Meta
-	err := f.ops.backupBeforeDelete(&saved)(context.Background(), &scion.Agent{Slug: "mgr", Phase: scion.PhaseRunning})
+	err := f.ops.backupBeforeDelete(&saved)(context.Background(), &agentrt.Agent{Slug: "mgr", Phase: agentrt.PhaseRunning})
 	if !errors.Is(err, convbackup.ErrNoHome) || saved != nil || len(f.sc.calls) != 0 {
 		t.Fatalf("err = %v saved %v calls %v", err, saved, f.sc.calls)
 	}
 }
 
-// TestRestoreResumeChecks: every resume a restore makes passes the tree-mount
-// checks. A refused pre-check leaves the manager suspended, and a failed check
-// after the resume, right after it or once live, suspends it and fails the
-// restore before the gate reports it up.
+// TestRestoreResumeChecks: a refused host check before the resume leaves
+// the manager suspended with the conversation restored; a start whose
+// mounts podman's check refused (the container is removed) fails the
+// restore as a refusal, before the gate.
 func TestRestoreResumeChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		noDir     bool
-		answers   []string
+		resumeErr error
 		wantErr   string
 		wantCalls string
 	}{
 		{name: "before the resume", noDir: true, wantErr: "the manager stays suspended", wantCalls: "suspend"},
-		{name: "after the resume", answers: []string{"elsewhere"}, wantErr: "mounted from another place", wantCalls: "suspend,resume,suspend"},
-		{name: "once live", answers: []string{"notrunning", "elsewhere"}, wantErr: "mounted from another place", wantCalls: "suspend,resume,suspend"},
+		{name: "the start's mount check", resumeErr: fmt.Errorf("%w: /workspace/kb", podmanrt.ErrMountMismatch), wantErr: "kb", wantCalls: "suspend,resume"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newConvFixture(t)
@@ -523,183 +512,14 @@ func TestRestoreResumeChecks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			f.mounts.answers = tc.answers
+			f.sc.resumeErr = tc.resumeErr
 			err = f.ops.restore(context.Background(), m.ID, false)
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !errors.Is(err, apply.ErrManagerRefused) {
+				t.Fatalf("err = %v, want a refusal naming %q", err, tc.wantErr)
 			}
 			if got := strings.Join(f.sc.calls, ","); got != tc.wantCalls {
 				t.Fatalf("calls = %q, want %q", got, tc.wantCalls)
 			}
-			if len(f.boots.records) != 0 {
-				t.Fatalf("boot recorded for a manager that failed its checks: %v", f.boots.records)
-			}
 		})
 	}
-	// A failed resume is checked too: the container may run all the same.
-	f := newConvFixture(t)
-	writeConvFile(t, f.transcript("old.jsonl"), "old\n")
-	m, _, err := f.ops.backup(context.Background(), "manual")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.sc.resumeErr = errors.New("hook failed")
-	f.mounts.answers = []string{"elsewhere"}
-	if err := f.ops.restore(context.Background(), m.ID, false); err == nil || !strings.Contains(err.Error(), "mounted from another place") || f.mounts.checks != 1 {
-		t.Fatalf("err = %v checks %d, want the failed resume's container checked", err, f.mounts.checks)
-	}
-}
-
-// TestConversationEmpty: `lever up` starts a manager fresh on its own only
-// when the guest shows its home holds no transcript; anything else is a
-// reason, never a pass.
-func TestConversationEmpty(t *testing.T) {
-	f := newConvFixture(t)
-	if err := f.ops.conversationEmpty(context.Background()); err != nil {
-		t.Fatalf("no .claude: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(f.agentHome, ".claude", "projects", "-workspace"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.ops.conversationEmpty(context.Background()); err != nil {
-		t.Fatalf("empty projects: %v", err)
-	}
-	writeConvFile(t, f.transcript("s.jsonl"), "{}\n")
-	if err := f.ops.conversationEmpty(context.Background()); err == nil || !strings.Contains(err.Error(), "holds transcripts") {
-		t.Fatalf("a transcript: %v", err)
-	}
-	if err := os.Remove(f.transcript("s.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(f.home, f.transcript("l.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.ops.conversationEmpty(context.Background()); err == nil || !strings.Contains(err.Error(), "links") {
-		t.Fatalf("a link: %v", err)
-	}
-	f.ops.guest.Agent = "other"
-	if err := f.ops.conversationEmpty(context.Background()); !errors.Is(err, convbackup.ErrNoHome) {
-		t.Fatalf("no home: %v", err)
-	}
-}
-
-// TestNoConversationBackupSkipsEmpty: with no transcript content nothing is
-// saved or pruned, so an agent cannot rotate the real backups out of the
-// store; content is saved under its own reason.
-func TestNoConversationBackupSkipsEmpty(t *testing.T) {
-	f := newConvFixture(t)
-	store, err := f.ops.store()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeConvFile(t, f.transcript("empty.jsonl"), "")
-	var saved *convbackup.Meta
-	if err := f.ops.backupBeforeNoConversationFresh(&saved)(context.Background(), &scion.Agent{Phase: scion.PhaseError}); err != nil {
-		t.Fatal(err)
-	}
-	if all, _ := store.List(); saved != nil || len(all) != 0 {
-		t.Fatalf("an empty conversation was saved: %v %v", saved, all)
-	}
-	writeConvFile(t, f.transcript("s.jsonl"), "{}\n")
-	if err := f.ops.backupBeforeNoConversationFresh(&saved)(context.Background(), &scion.Agent{Phase: scion.PhaseError}); err != nil {
-		t.Fatal(err)
-	}
-	if saved == nil || saved.Reason != "up (no conversation)" {
-		t.Fatalf("saved = %+v", saved)
-	}
-}
-
-// TestHaltedBackupThenRestore: before the resume of a halted manager the
-// conversation is backed up from the home the dead container left; the hub
-// resumes it in a new session, and once it is up the backup is restored: the
-// new session moved aside, the manager suspended and resumed with --continue
-// on the old conversation, and the session record keeps the old skill.
-func TestHaltedBackupThenRestore(t *testing.T) {
-	f := newConvFixture(t)
-	writeConvFile(t, f.transcript("old.jsonl"), "{\"old\":1}\n")
-	if err := sessionrec.Append(f.ops.st.Sessions(), sessionrec.Record{Agent: "mgr", SkillHash: "skill-v1", Started: time.Now().UTC()}); err != nil {
-		t.Fatal(err)
-	}
-	var deps apply.Deps
-	after := f.ops.haltedRestore(&deps, nil)
-	f.sc.phase = scion.PhaseHalted
-	saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Slug: "mgr", Phase: scion.PhaseHalted})
-	if err != nil || !saved {
-		t.Fatalf("backup: saved %v err %v", saved, err)
-	}
-	if len(f.sc.calls) != 0 {
-		t.Fatalf("calls = %v, want none: the backup only copies", f.sc.calls)
-	}
-	// The hub's resume: a new session beside the old one, the manager running.
-	writeConvFile(t, f.transcript("fresh.jsonl"), "{\"fresh\":1}\n")
-	f.sc.phase = scion.PhaseRunning
-
-	if err := after(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(f.sc.calls, ",") != "suspend,resume" {
-		t.Fatalf("calls = %v, want suspend then a resume that continues", f.sc.calls)
-	}
-	if b, err := os.ReadFile(f.transcript("old.jsonl")); err != nil || string(b) != "{\"old\":1}\n" {
-		t.Fatalf("restored: %q %v", b, err)
-	}
-	if _, err := os.Stat(f.transcript("fresh.jsonl")); !os.IsNotExist(err) {
-		t.Fatalf("the new session is still where --continue looks: %v", err)
-	}
-	if got := f.latestSkill(t); got != "skill-v1" {
-		t.Fatalf("session record skill = %q, want skill-v1", got)
-	}
-	store, _ := f.ops.store()
-	if m, err := store.Get(""); err != nil || m.Reason != "up (halted)" {
-		t.Fatalf("backup %+v %v", m, err)
-	}
-}
-
-// TestHaltedRestoreSkips: no restore when the halted home held no
-// conversation, and none after a failed run, which names the backup instead.
-func TestHaltedRestoreSkips(t *testing.T) {
-	t.Run("empty", func(t *testing.T) {
-		f := newConvFixture(t)
-		writeConvFile(t, f.transcript("empty.jsonl"), "")
-		var deps apply.Deps
-		after := f.ops.haltedRestore(&deps, nil)
-		saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Phase: scion.PhaseHalted})
-		if err != nil || saved {
-			t.Fatalf("saved %v err %v, want nothing saved", saved, err)
-		}
-		if err := after(context.Background(), nil); err != nil || len(f.sc.calls) != 0 {
-			t.Fatalf("err %v calls %v, want no restore", err, f.sc.calls)
-		}
-	})
-	t.Run("run failed", func(t *testing.T) {
-		f := newConvFixture(t)
-		writeConvFile(t, f.transcript("old.jsonl"), "{}\n")
-		var deps apply.Deps
-		after := f.ops.haltedRestore(&deps, nil)
-		if saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Phase: scion.PhaseHalted}); err != nil || !saved {
-			t.Fatalf("saved %v err %v", saved, err)
-		}
-		runErr := errors.New("gate failed")
-		err := after(context.Background(), runErr)
-		if !errors.Is(err, runErr) || len(f.sc.calls) != 0 {
-			t.Fatalf("err %v calls %v, want the run's error and no restore", err, f.sc.calls)
-		}
-		if !strings.Contains(err.Error(), "lever conversation restore") {
-			t.Fatalf("error %q does not name the backup", err)
-		}
-	})
-	t.Run("restore failed", func(t *testing.T) {
-		f := newConvFixture(t)
-		writeConvFile(t, f.transcript("old.jsonl"), "{}\n")
-		var deps apply.Deps
-		after := f.ops.haltedRestore(&deps, nil)
-		if saved, err := deps.BackupHaltedConversation(context.Background(), &scion.Agent{Phase: scion.PhaseHalted}); err != nil || !saved {
-			t.Fatalf("saved %v err %v", saved, err)
-		}
-		f.sc.phase, f.sc.suspendErr = scion.PhaseRunning, errors.New("hub down")
-		err := after(context.Background(), nil)
-		if err == nil || !strings.Contains(err.Error(), "tries again") {
-			t.Fatalf("err %v, want the restore's failure naming the backup", err)
-		}
-	})
 }

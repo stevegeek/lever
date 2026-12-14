@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,13 +10,14 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
 func newUpCmd(bf BackendFactory) *cobra.Command {
-	var fresh, noAttach, detachOthers, noBackup, keepConv, resetHubIdentity bool
+	var fresh, noAttach, detachOthers, noBackup, keepConv bool
 	var progressMode string
 	var lockWait time.Duration
 	c := &cobra.Command{
@@ -28,6 +30,9 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			}
 			path, app, err := loadAppPath(args)
 			if err != nil {
+				return err
+			}
+			if err := refuseLever1x(stateFor(path), true); err != nil {
 				return err
 			}
 			unlock, err := lockLifecycle(cmd.Context(), app, stateFor(path), "lever up", lockWait, lockNotice(cmd))
@@ -50,48 +55,39 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 			if msg := convergeNotice(app, stateFor(path)); msg != "" {
 				rep.Log(msg)
 			}
+			if msg := stage1StoreNotice(stateFor(path)); msg != "" {
+				rep.Log(msg)
+			}
+			if msg := hiddenPageRoomsNotice(app, stateFor(path)); msg != "" {
+				rep.Log(msg)
+			}
 			// The bring-up runs under a signal-aware context; the attach does not, so the
 			// operator's keys go to the manager.
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
 			rep.Group("jail", 0)
-			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, ResetHubIdentity: resetHubIdentity, Locked: true})
+			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true})
 			if err != nil {
 				return err
 			}
-			deps, b, sc := w.deps, w.b, w.sc
+			deps, b := w.deps, w.b
 			project := b.MountDest() // in-jail project path == mount root
 
 			// On a terminal the operator attaches to a manager the run created as soon
 			// as claude runs, and the manager is checked after the detach. A resume
-			// waits for claude's session start first, so a --continue with no
-			// conversation is caught before the attach. --no-attach and a
+			// waits for claude's session start first. --no-attach and a
 			// non-terminal stdin wait on every path.
 			attachTTY := !noAttach && isTerminal(os.Stdin)
-			// --fresh: start-manager deletes any record once the hub is up and creates
-			// anew; a failed delete is fatal, so the old session is never resumed
-			// silently. Unless --no-backup the conversation is backed up first, and a
-			// failed backup keeps the record.
-			//
-			// Without --fresh, a resume whose claude finds no conversation is started
-			// fresh once the guest shows the home holds no transcript; the backup guards
-			// that start too.
+			// --fresh: start-manager deletes the record, its container and its home,
+			// and creates anew; a failed delete is fatal, so the old session is never
+			// resumed silently. Unless --no-backup the conversation is backed up
+			// first, and a failed backup keeps the record.
 			var saved *convbackup.Meta
 			conv := newConvOps(w, app, stateFor(path))
-			switch {
-			case fresh && !noBackup:
-				deps.BackupManagerConversation = conv.backupBeforeDelete(&saved)
-			case !fresh:
-				deps.BackupManagerConversation = conv.backupBeforeNoConversationFresh(&saved)
-			}
-			deps.ManagerConversationEmpty = conv.conversationEmpty
-			// A halted manager (the platform ended its run) is resumed by the hub in
-			// a new claude session: its conversation is backed up before the resume
-			// and restored once it is up.
-			afterRun := conv.haltedRestore(&deps, rep)
+			deps.BackupManagerConversation = upBackup(conv, fresh, noBackup, &saved)
 			// The whole plan, as apply runs it: each step converges on the config as
 			// it is now, and skips only what its own check finds done.
-			if err := afterRun(ctx, apply.Run(ctx, app, deps, apply.PlanOpts{Fresh: fresh, Attach: attachTTY, FreshWithoutConversation: !fresh})); err != nil {
+			if err := apply.Run(ctx, app, deps, apply.PlanOpts{Fresh: fresh, Attach: attachTTY}); err != nil {
 				if saved != nil {
 					rep.Log(fmt.Sprintf("lever: the previous conversation is backed up as %s; once the manager is up, `lever conversation restore %s` brings it back", saved.ID, saved.ID))
 				}
@@ -111,11 +107,11 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 					}
 				}
 			}
-			// The attach's token is staged while the lock is held, so the attach
-			// itself needs nothing of it.
+			// Other terminals are detached while the lock is held; the attach
+			// itself holds nothing.
 			var attachArgs []string
 			if !noAttach {
-				if attachArgs, err = prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, app.Name, project, detachOthers); err != nil {
+				if attachArgs, err = prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, app.Name, detachOthers, w.pr.LiveContainer); err != nil {
 					return err
 				}
 			}
@@ -144,7 +140,6 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&fresh, "fresh", false, "start a fresh manager thread (the old conversation is backed up first)")
-	c.Flags().BoolVar(&resetHubIdentity, "reset-hub-identity", false, resetHubIdentityUsage)
 	c.Flags().BoolVar(&noBackup, "no-backup", false, "with --fresh: discard the old conversation without backing it up")
 	c.Flags().BoolVar(&keepConv, "keep-conversation", false, "with --fresh: recreate the manager and resume it on the old conversation")
 	c.Flags().BoolVar(&noAttach, "no-attach", false, "bring up but do not attach")
@@ -152,6 +147,16 @@ func newUpCmd(bf BackendFactory) *cobra.Command {
 	c.Flags().StringVar(&progressMode, "progress", "", progressFlagUsage)
 	addLockWaitFlag(c, &lockWait, 0)
 	return c
+}
+
+// upBackup is the conversation backup `lever up` hands start-manager before
+// a delete: only --fresh deletes, and --no-backup skips it. A plain up takes
+// none: a resume continues the conversation, and never discards it.
+func upBackup(conv convOps, fresh, noBackup bool, saved **convbackup.Meta) func(ctx context.Context, rec *agentrt.Agent) error {
+	if !fresh || noBackup {
+		return nil
+	}
+	return conv.backupBeforeDelete(saved)
 }
 
 // checkFreshFlags: --no-backup and --keep-conversation act on the record
@@ -166,13 +171,7 @@ func checkFreshFlags(fresh, noBackup, keepConv bool) error {
 	return nil
 }
 
-// hubNotRunning reports scion's answer when the jail's hub does not serve.
-func hubNotRunning(err error) bool {
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "connection refused") || strings.Contains(msg, "is not responding")
-}
-
-// firstLine returns s's first line, trimmed and sanitized: scion's errors can
+// firstLine returns s's first line, trimmed and sanitized: a jail error can
 // carry a usage dump and jail-controlled escape sequences.
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {

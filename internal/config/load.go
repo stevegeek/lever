@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -106,10 +105,21 @@ func Load(path string) (*App, error) {
 	return app, nil
 }
 
-// LoadNoHostChecks is Load without CheckHost.
+// LoadNoHostChecks is Load without CheckHost. It still refuses host paths in
+// the tree and still reads and verifies a central chat.server card: a
+// missing, unreadable or mismatched card file fails the load.
 func LoadNoHostChecks(path string) (*App, error) {
+	return loadNoHostChecks(path, false)
+}
+
+// loadNoHostChecks is LoadNoHostChecks; lever1x lets a Lever 1.x block
+// through (LoadLever1x).
+func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRemovedKeys(b, lever1x); err != nil {
 		return nil, err
 	}
 	var app App
@@ -133,41 +143,6 @@ func LoadNoHostChecks(path string) (*App, error) {
 	realTree, err := resolveExisting(app.Tree)
 	if err != nil {
 		return nil, fmt.Errorf("config: tree %s: %w", app.Tree, err)
-	}
-	app.Scion.Source = resolvePath(app.Scion.Source, app.dir)
-	app.Scion.Binary = resolvePath(app.Scion.Binary, app.dir)
-	// At most one scion mode, not exactly one: commands that bring nothing
-	// up load configs too, and scionbin.Resolve reports a missing mode.
-	scionModes := 0
-	for _, v := range []string{app.Scion.Binary, app.Scion.Source, app.Scion.Version} {
-		if v != "" {
-			scionModes++
-		}
-	}
-	if scionModes > 1 {
-		return nil, fmt.Errorf("config: scion.binary, scion.source and scion.version are mutually exclusive")
-	}
-	// The scion binary or source becomes the engine every agent runs under,
-	// so an in-tree path would let a compromised agent choose its own engine.
-	for _, m := range []struct{ key, path string }{
-		{"scion.binary", app.Scion.Binary},
-		{"scion.source", app.Scion.Source},
-	} {
-		if m.path == "" {
-			continue
-		}
-		p, err := resolveExisting(m.path)
-		if err != nil {
-			return nil, fmt.Errorf("config: %s (%s): %w", m.key, m.path, err)
-		}
-		inside, err := insideTreeByIdentity(realTree, p)
-		if err != nil {
-			return nil, errCannotPlace(m.key, m.path, err)
-		}
-		if inside {
-			return nil, fmt.Errorf("config: %s (%s) is inside the mounted tree (%s); agents can write there, and it would be installed as the engine they run under",
-				m.key, m.path, app.Tree)
-		}
 	}
 	// Boot material the host must own. Confinement to the root is not enough,
 	// because the tree is inside the root: `prompt_file: workspace/boot.md`
@@ -216,16 +191,13 @@ func LoadNoHostChecks(path string) (*App, error) {
 			return nil, fmt.Errorf("config: %s (%s) is not a regular file", m.key, m.path)
 		}
 	}
-	if r := app.Scion.AgentRole; r != "" && !slices.Contains(scionAgentRoles, r) {
-		return nil, fmt.Errorf("config: unknown scion.agent_role %q (valid: %s; omit it entirely to let scion choose)",
-			r, strings.Join(scionAgentRoles, ", "))
-	}
 	app.Manager.CredentialFile = resolvePath(app.Manager.CredentialFile, app.dir)
 	// Host secrets are not confined to the root: they should live outside
 	// it, and checkHostPathsOutsideTree refuses them in the tree.
 	app.Broker.APIKeyFile = resolvePath(app.Broker.APIKeyFile, app.dir)
 	app.Broker.OAuthTokenFile = resolvePath(app.Broker.OAuthTokenFile, app.dir)
 	app.Operator.SigningKey = resolvePath(app.Operator.SigningKey, app.dir)
+	app.Chat.Server.Card = resolvePath(app.Chat.Server.Card, app.dir)
 	app.injectLLMGrants()
 	app.markServiceHostTools()
 	if err := app.Validate(); err != nil {
@@ -234,6 +206,9 @@ func LoadNoHostChecks(path string) (*App, error) {
 	// After Validate, so manager.read_only and the worker dirs it consults
 	// are well formed.
 	if err := app.checkHostPathsOutsideTree(); err != nil {
+		return nil, err
+	}
+	if err := app.loadChatServerCard(); err != nil {
 		return nil, err
 	}
 	return &app, nil

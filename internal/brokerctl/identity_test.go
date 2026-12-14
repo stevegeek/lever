@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -67,7 +68,10 @@ func TestConfigHash(t *testing.T) {
 }
 
 // A config that sets none of the claude keys keeps a golden hash, so
-// upgrading lever does not restart the broker for them.
+// upgrading lever does not restart the broker for them. The rooms release
+// changed it on purpose: the rooms table's config is always hashed, and
+// broker.messaging lost its removed key. Stage 3 and 2.0 changed it again
+// (a removed key, then the engine block).
 func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 	app := &config.App{
 		Name: "hello", Backend: "orbstack", Tree: "/tmp/tree",
@@ -78,9 +82,9 @@ func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 		},
 		Workers: []config.Worker{{Name: "scratch", Dir: "workers/scratch", Model: "m", InstructionsFile: "w.md"}},
 	}
-	const golden = "52dcb0680131c2514bd5fb09896b8ca1241469397b55f1af30011323c17112ce"
+	const golden = "6e9a73a83303294dfeb387f380cb17723fbd59849a2879315313838b955c1988"
 	if got := ConfigHash(app); got != golden {
-		t.Fatalf("ConfigHash = %s, want the v0.33.1 hash %s (an unset new field must not change it)", got, golden)
+		t.Fatalf("ConfigHash = %s, want the 2.0 hash %s (an unset new field must not change it)", got, golden)
 	}
 }
 
@@ -101,16 +105,36 @@ func TestConfigHashFollowsTheRemoteLogins(t *testing.T) {
 	if ConfigHash(mk("a@example.com")) != ConfigHash(mk("a@example.com")) {
 		t.Fatal("hash not deterministic")
 	}
-	if got := WebSenders(mk("B@Example.com", "usr_1")); len(got) != 2 || got[0] != "user:b@example.com" || got[1] != "user:usr_1@id.lever.local" {
-		t.Fatalf("WebSenders = %v", got)
+	// A contact's agents are part of its rooms.
+	contact := func(agents ...string) *config.App {
+		app := mk("a@example.com")
+		app.Workers = []config.Worker{{Name: "w1"}, {Name: "w2"}}
+		app.Remote.AllowedUsers = append(app.Remote.AllowedUsers, config.RemoteUser{Login: "c@x", Tier: config.TierContact, Agents: agents})
+		return app
 	}
-	if got := WebSenders(mk()); len(got) != 1 || got[0] != "user:lever-operator@lever.local" {
-		t.Fatalf("WebSenders with no allowed_users = %v, want the unnamed operator", got)
+	if ConfigHash(contact("w1")) == ConfigHash(contact("w2")) {
+		t.Fatal("changing a contact's agents must change the hash")
 	}
-	off := mk("a@example.com")
-	off.Remote.Enabled = false
-	if got := WebSenders(off); got != nil {
-		t.Fatalf("WebSenders with remote off = %v", got)
+}
+
+// Every input of the rooms table is in the hash, so a broker never decides
+// a message on rooms the config no longer has.
+func TestConfigHashFollowsRooms(t *testing.T) {
+	mk := func(rs ...config.Room) *config.App {
+		return &config.App{Name: "hello", Backend: "orbstack", Tree: "/tmp/tree",
+			Workers: []config.Worker{{Name: "a"}, {Name: "b"}, {Name: "c"}}, Rooms: rs}
+	}
+	base := ConfigHash(mk())
+	if ConfigHash(mk(config.Room{Name: "pair", Members: []string{"a", "b"}})) == base {
+		t.Fatal("adding a room must change the hash")
+	}
+	if ConfigHash(mk(config.Room{Name: "pair", Members: []string{"a", "b"}})) == ConfigHash(mk(config.Room{Name: "pair", Members: []string{"a", "c"}})) {
+		t.Fatal("changing a room's members must change the hash")
+	}
+	tmpl := mk()
+	tmpl.Templates = []config.Template{{Name: "s", Rooms: []string{"pair"}}}
+	if ConfigHash(tmpl) == base {
+		t.Fatal("a template's rooms must change the hash")
 	}
 }
 
@@ -122,10 +146,9 @@ func TestConfigHashUnchangedWhileAgentMessagesOff(t *testing.T) {
 	old := state.HashJSON(struct {
 		Broker       config.Broker
 		Workers      []config.Worker
-		Scion        config.ScionConfig
 		VerifiedChat bool
-		WebSenders   []string `json:",omitempty"`
-	}{app.Broker, app.Workers, app.Scion, ChatConfigured(app), WebSenders(app)})
+		Rooms        rooms.Config
+	}{app.Broker, app.Workers, ChatConfigured(app), RoomsConfig(app)})
 	if ConfigHash(app) != old {
 		t.Fatal("off must keep the pre-change hash")
 	}
@@ -203,7 +226,7 @@ func TestRemoteConfigHashFilesOnlyWhileOn(t *testing.T) {
 func TestRemoteConfigHashUnchangedWhileFilesOff(t *testing.T) {
 	app := remoteTestApp(t)
 	id := state.RemoteIdentity{Enabled: true, Port: 8445, BaseURL: "https://h.ts.net", AllowedUsers: remoteUserKeys(app.Remote.AllowedUsers),
-		IdentityHeader: app.EffectiveRemoteIdentityHeader(), Bind: app.EffectiveRemoteBind(), Landing: app.EffectiveRemoteLanding(),
+		IdentityHeader: app.EffectiveRemoteIdentityHeader(), Bind: app.EffectiveRemoteBind(),
 		Name: "boss", Workers: []string{"w1", "w2"}, Tree: "/t"}
 	if RemoteConfigHash(app, state.State{}) != state.RemoteConfigHash(id) {
 		t.Fatal("off must keep the pre-change proxy hash")
@@ -218,9 +241,8 @@ func TestFilesSwitchesInTheStamps(t *testing.T) {
 	oldBroker := state.HashJSON(struct {
 		Broker        config.Broker
 		Workers       []config.Worker
-		Scion         config.ScionConfig
 		VerifiedChat  bool
-		WebSenders    []string            `json:",omitempty"`
+		Rooms         rooms.Config
 		AgentMessages *agentMessagesStamp `json:",omitempty"`
 		Files         *struct {
 			MaxBytes   int64
@@ -228,7 +250,7 @@ func TestFilesSwitchesInTheStamps(t *testing.T) {
 			Contacts   []string
 			Operators  []string
 		} `json:",omitempty"`
-	}{app.Broker, app.Workers, app.Scion, ChatConfigured(app), WebSenders(app), nil, &struct {
+	}{app.Broker, app.Workers, ChatConfigured(app), RoomsConfig(app), nil, &struct {
 		MaxBytes   int64
 		Extensions []string
 		Contacts   []string
@@ -360,9 +382,9 @@ func TestConfigHashCoversSharedFoldersAndReadOnly(t *testing.T) {
 	old := state.HashJSON(struct {
 		Broker       config.Broker
 		Workers      []config.Worker
-		Scion        config.ScionConfig
 		VerifiedChat bool
-	}{plain.Broker, plain.Workers, plain.Scion, ChatConfigured(plain)})
+		Rooms        rooms.Config
+	}{plain.Broker, plain.Workers, ChatConfigured(plain), RoomsConfig(plain)})
 	if ConfigHash(plain) != old {
 		t.Fatal("an instance without shared_folders or read_only must keep its hash")
 	}
@@ -379,9 +401,9 @@ func TestConfigHashMessageQueueOnlyWhileSet(t *testing.T) {
 	old := state.HashJSON(struct {
 		Broker       config.Broker
 		Workers      []config.Worker
-		Scion        config.ScionConfig
 		VerifiedChat bool
-	}{mk().Broker, nil, config.ScionConfig{}, false})
+		Rooms        rooms.Config
+	}{mk().Broker, nil, false, RoomsConfig(mk())})
 	if base != old {
 		t.Fatal("an unset queue must keep the hash")
 	}

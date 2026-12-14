@@ -14,11 +14,10 @@ import (
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/jailabi"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/servicehost"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -29,7 +28,7 @@ func newDoctorCmd(factory BackendFactory) *cobra.Command {
 	var machine, backendFlag *string
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Diagnose the instance: backend profile, broker, tool backends, agent image version, credential, scion state",
+		Short: "Diagnose the instance: backend profile, broker, tool backends, agent image version, credential, agent records",
 		// A failed check is a diagnosis: exit non-zero without the usage text.
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -67,7 +66,7 @@ func newDoctorCmd(factory BackendFactory) *cobra.Command {
 
 // printDoctorReport prints one row per check and returns how many failed. It
 // is the single point where check text reaches the terminal, so guest-supplied
-// content (phase, container status, slug, scion's stderr) is sanitized here.
+// content (phase, container status, name, podman's stderr) is sanitized here.
 func printDoctorReport(cmd *cobra.Command, checks []checkResult) int {
 	failed := 0
 	for _, c := range checks {
@@ -100,51 +99,25 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	// default and the checks that need it report it.
 	_ = b.ResolveRunUser(ctx)
 	jr := b.JailRunner()
-	project := hubProjectKey(b.MountDest())
-
-	// The hub is read through the jail: a host-side call cannot reach it on Lima.
-	// A down jail or hub is "not checked", not a finding.
-	hc := &hubapi.Client{T: hubJailTransport(jr, state)}
-	listSharedDirs := func(ctx context.Context, project string) ([]hubapi.SharedDir, error) {
-		id, err := hc.ProjectID(ctx, project, scionpkg.DefaultHubEndpoint)
-		if err != nil {
-			return nil, err
+	// The one runtime's listing: every agent's record, the manager's
+	// included, with podman's phase and container status.
+	var listAgents agentLister
+	var lastExit exitReader
+	var recordVolumes recordVolumeReader
+	if rt, pr, err := hostRuntime(b, app, state); err != nil {
+		listAgents = failingLister(err)
+	} else {
+		listAgents = rt.List
+		if pr != nil {
+			lastExit = pr.LastExit
+			recordVolumes = recordVolumesOf(pr)
 		}
-		return hc.SharedDirs(ctx, id)
-	}
-	listAgentRoles := func(ctx context.Context, project string) ([]hubapi.Agent, error) {
-		return hc.Agents(ctx, project, scionpkg.DefaultHubEndpoint)
-	}
-	measureAgentList := func(ctx context.Context, project string) (int, error) {
-		// %v, not %w: a project list over its cap must not read as an agent
-		// list over its own.
-		if _, err := hc.ProjectID(ctx, project, scionpkg.DefaultHubEndpoint); err != nil {
-			return 0, fmt.Errorf("looking up project %s: %v", project, err)
-		}
-		_, largest, err := hc.AgentsLargestPage(ctx, project, scionpkg.DefaultHubEndpoint)
-		return largest, err
-	}
-	readCeiling := func(ctx context.Context, project string) (hubapi.RoleCeiling, error) {
-		return hc.AgentRoleCeiling(ctx, project, scionpkg.DefaultHubEndpoint)
-	}
-	// The role check needs the jail's scion: the binary that resolves the stored
-	// role.
-	jailScion := brokerctl.HostScionClient(jr, state, app.Scion.AgentRole)
-	rolesSupported := jailScion.RolesSupported
-	hubAuth := newDoctorHubAuth(ctx, jr, state)
-	// scion's own listing, not the hub's: it carries phase and container status
-	// and names the project by its in-jail path.
-	listAgents := func(ctx context.Context, project string) ([]scionpkg.Agent, error) {
-		return jailScion.List(ctx, project)
 	}
 	inspectMounts := func(ctx context.Context, containerID string) ([]string, error) {
 		return jail.ContainerMountTargets(ctx, jr, containerID)
 	}
 	inspectMountsRW := func(ctx context.Context, ref string) ([]jail.Mount, error) {
 		return jail.ContainerMounts(ctx, jr, ref)
-	}
-	recordVolumes := func(ctx context.Context, project, agent string) ([]jail.Mount, error) {
-		return hubRecordVolumes(ctx, hc, project, agent)
 	}
 	// The live half reads from the guest side, never a program in the container.
 	liveMounts := func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error) {
@@ -155,11 +128,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	}
 	inspectNetMode := func(ctx context.Context, ref string) (string, error) {
 		return jail.ContainerNetworkMode(ctx, jr, ref)
-	}
-	// One variable of a container's env, filtered in the guest (see
-	// jail.ContainerEnvValue).
-	readContainerEnv := func(ctx context.Context, ref, key string) (string, bool, error) {
-		return jail.ContainerEnvValue(ctx, jr, ref, key)
 	}
 	// Only a time and a boolean come back from the agent's container.
 	agentSession := jail.AgentProbe{R: jr}
@@ -181,10 +149,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkInstancePorts(app, state, instancePortsProbesFor(ctx, state, probes))
 		},
 		func() checkResult {
-			return checkManagerLive(ctx, b.MountDest(), app.Name, listAgents, agentSession, agentSession.LogTail, time.Now())
-		},
-		func() checkResult {
-			return checkAgentHubTokens(ctx, b.MountDest(), app.Name, networkCheckedAgents(app.Name, workerNames), listAgents, agentSession)
+			return checkManagerLive(ctx, b.MountDest(), app.Name, listAgents, lastExit, time.Now())
 		},
 		func() checkResult {
 			return checkClaudeSettings(ctx, b.MountDest(), claudeAgents(app.Name, app.ManagerClaude(), workerNames, workerClaude), listAgents, agentSession.ClaudeSettings)
@@ -197,7 +162,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			return checkPodmanStorage(ctx, func(ctx context.Context) (jail.StoreHealth, error) { return jail.ReadStoreHealth(ctx, jr) })
 		},
 		func() checkResult {
-			return checkNestedVirt(ctx, app.NestedVirt, app.Backend == config.BackendLima, jr, jail.ContainerName(hubProjectKey(b.MountDest()), app.Name), probeDevice)
+			return checkNestedVirt(ctx, app.NestedVirt, app.Backend == config.BackendLima, jr, jail.ContainerName(projectKey(b.MountDest()), app.Name), probeDevice)
 		},
 		func() checkResult {
 			p, err := guestKernel()
@@ -235,9 +200,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			}
 			return checkGuestAsyncPF(app.Backend, p, err)
 		},
-		func() checkResult {
-			return checkScionTelemetry(ctx, app.EffectiveScionTelemetry(), readJailScionSettings(jr), b.MountDest(), app.Name, listAgents, readContainerEnv)
-		},
 		func() checkResult { return checkAgentCert(state, time.Now()) },
 		func() checkResult { return checkLastBringup(state, time.Now()) },
 		func() checkResult { return checkToolBackends(app.Broker.Tools, app.InstanceDir(), probes) },
@@ -252,17 +214,18 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkMcpJsonInTree(app.Tree) },
 		func() checkResult { return checkTreeBackup(app, state, time.Now()) },
 		func() checkResult { return checkDailyReset(app, state, time.Now()) },
-		func() checkResult { return checkGoToolchain(app.Scion, scionPrebuilt(app), probes) },
-		func() checkResult { return checkNodeToolchain(app, webUIPrebuilt(app), probes) },
 		func() checkResult { return checkOperatorSkills(app, state) },
 		func() checkResult { return checkDirectives(app, state) },
 		func() checkResult { return checkRemote(ctx, app, state, probes, jr) },
 		func() checkResult { return checkRemoteExposure(app) },
-		func() checkResult { return checkVerifiedChat(app, state) },
+		func() checkResult { return checkChatServer(app, state) },
+		func() checkResult { return checkMessageStore(app, state) },
+		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
 		func() checkResult { return checkChatLabels(app) },
 		func() checkResult { return checkMemoryBudget(app) },
 		func() checkResult { return checkPush(app, state) },
 		func() checkResult { return checkFiles(app, state) },
+		func() checkResult { return checkRoomBook(app, state) },
 		func() checkResult { return checkVoice(app) },
 		func() checkResult { return checkVoiceTool(ctx, app) },
 		func() checkResult { return checkVoiceModel(app) },
@@ -272,35 +235,12 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkSentLedger(app, state) },
 		func() checkResult { return checkUsageLedger(app, state, time.Now()) },
 		func() checkResult { return checkWorkerSessions(app, state) },
-		func() checkResult { return checkGuestClock(ctx, jr, time.Now, app.AgentMessagesOn()) },
-		func() checkResult {
-			return checkPATTokens(ctx, state, app.RemoteEnabled(), jailScion.KnowsUATScope, time.Now())
-		},
-		func() checkResult { return checkHubAuthentication(ctx, hubAuth, jailScion.RunningHub) },
-		func() checkResult { return checkHubIdentities(ctx, hubAuth) },
-		func() checkResult { return checkRemoteWebRole(ctx, app, hubAuth) },
-		func() checkResult {
-			return checkHubExperiments(ctx, state, app.SSHEnabled(), jailScion.KnowsUATScope, hc)
-		},
-		func() checkResult {
-			return checkSSH(ctx, app, state, sshDoctor{sc: jailConduit{jr}, hc: hc, list: listAgents, env: readContainerEnv,
-				project: b.MountDest(), agents: append([]string{app.Name}, workerNames...)})
-		},
-		func() checkResult { return checkHubRuntime(ctx, hc) },
-		func() checkResult { return checkProjectSharedDirs(ctx, project, listSharedDirs) },
-		func() checkResult { return checkAgentRoles(ctx, project, rolesSupported, listAgentRoles) },
-		func() checkResult { return checkAgentListSize(ctx, project, measureAgentList) },
-		func() checkResult {
-			return checkAgentRoleCeiling(ctx, project, scionpkg.EffectiveAgentRole(app.Scion.AgentRole), rolesSupported, readCeiling)
-		},
+		func() checkResult { return checkGuestClock(ctx, jr, time.Now) },
 		func() checkResult {
 			return checkWorkerTicketMounts(ctx, b.MountDest(), workerNames, listAgents, inspectMounts)
 		},
 		func() checkResult {
-			return checkManagerReadOnly(ctx, b.MountDest(), app.Tree, app.Name, app.ManagerTreeMounts(), listAgents, inspectMountsRW, recordVolumes, liveMounts)
-		},
-		func() checkResult {
-			return checkScionConfig(ctx, b.MountDest(), app.Name, func() error { return brokerctl.ScionConfigLatched(state) }, app.CheckScionProjectTier, listAgents, inspectMountsRW, liveMounts)
+			return checkManagerReadOnly(ctx, b.MountDest(), app.Name, app.ManagerTreeMounts(), listAgents, inspectMountsRW, liveMounts)
 		},
 		func() checkResult {
 			return checkSharedFolders(ctx, b.MountDest(), app, listAgents, inspectMountsRW, recordVolumes, liveMounts)
@@ -312,9 +252,8 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		},
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {
-			return checkAgentNetwork(ctx, b.MountDest(), networkCheckedAgents(app.Name, workerNames), jail.ForceHostNetworkFromEnv(), listAgents, inspectNetMode)
+			return checkAgentNetwork(ctx, b.MountDest(), networkCheckedAgents(app.Name, workerNames), listAgents, inspectNetMode)
 		},
-		func() checkResult { return checkScionProjectInJail(ctx, b) },
 	}
 	out := make([]checkResult, 0, len(checks))
 	for _, run := range checks {
@@ -326,17 +265,16 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	return append(out, checkServiceHosts(ctx, app, state, servicehost.Probe)...)
 }
 
-// checkScionProjectInJail reports a read error as the jail not being up
-// rather than a marker verdict doctor cannot make.
-func checkScionProjectInJail(ctx context.Context, b backend.Backend) checkResult {
-	st, err := b.ReadScionProjectState(ctx)
-	if err != nil {
-		return checkResult{
-			name:   "scion project registration",
-			ok:     false,
-			detail: "could not read scion state from the jail (is the machine up?): " + err.Error(),
-			fix:    "bring the jail up with `lever apply`, then re-run doctor",
+func recordVolumesOf(pr *podmanrt.Runtime) recordVolumeReader {
+	return func(ctx context.Context, _, agent string) ([]jail.Mount, error) {
+		vols, err := pr.Volumes(ctx, agent)
+		if err != nil {
+			return nil, err
 		}
+		out := make([]jail.Mount, 0, len(vols))
+		for _, v := range vols {
+			out = append(out, jail.Mount{Source: v.Source, Destination: v.Target, RW: !v.ReadOnly})
+		}
+		return out, nil
 	}
-	return checkScionProject(st, b.MountDest())
 }

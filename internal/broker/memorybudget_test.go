@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 const gib = int64(1) << 30
 
 // memBroker declares workers a, b and c of 6GiB, 6GiB and 2GiB under a
 // memory budget of budget bytes, with the hub showing agents.
-func memBroker(t *testing.T, budget int64, agents ...scion.Agent) (*Broker, *fakeRuntime, *bytes.Buffer) {
+func memBroker(t *testing.T, budget int64, agents ...agentrt.Agent) (*Broker, *fakeRuntime, *bytes.Buffer) {
 	t.Helper()
 	var specs []WorkerSpec
 	for _, w := range []struct {
@@ -24,9 +24,9 @@ func memBroker(t *testing.T, budget int64, agents ...scion.Agent) (*Broker, *fak
 	}{{"a", 6 * gib}, {"b", 6 * gib}, {"c", 2 * gib}} {
 		specs = append(specs, WorkerSpec{Name: w.n, WorkspaceSubdir: "workers/" + w.n,
 			HostWorkspace: t.TempDir() + "/workers/" + w.n, TicketDir: "/run/user/501/lever/tickets/" + w.n,
-			MemoryBytes: w.mem, Resources: scion.Resources{Memory: scionMemory(fmtMemory(w.mem))}})
+			MemoryBytes: w.mem, Resources: agentrt.Resources{Memory: limitMemory(fmtMemory(w.mem))}})
 	}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: agents}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: agents}}
 	var buf bytes.Buffer
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, specs...), withAudit(&buf),
 		func(c *Config) { c.Dispatch.MemoryBudget = budget }))
@@ -37,7 +37,7 @@ func memBroker(t *testing.T, budget int64, agents ...scion.Agent) (*Broker, *fak
 // the sizes and the agents holding the memory; once the other agent is
 // suspended it is admitted.
 func TestMemoryBudgetRefusesResumeUntilSuspendFreesIt(t *testing.T) {
-	running := []scion.Agent{
+	running := []agentrt.Agent{
 		{Slug: "appname", Phase: "running", ContainerStatus: "Up 1 hour"}, // the manager never counts
 		{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
 		{Slug: "b", Phase: "suspended"},
@@ -62,9 +62,9 @@ func TestMemoryBudgetRefusesResumeUntilSuspendFreesIt(t *testing.T) {
 
 	// Suspended agents count nothing.
 	b, rt, _ = memBroker(t, 10*gib,
-		scion.Agent{Slug: "a", Phase: "suspended"},
-		scion.Agent{Slug: "b", Phase: "suspended"},
-		scion.Agent{Slug: "c", Phase: "running", ContainerStatus: "Up 1 minute"})
+		agentrt.Agent{Slug: "a", Phase: "suspended"},
+		agentrt.Agent{Slug: "b", Phase: "suspended"},
+		agentrt.Agent{Slug: "c", Phase: "running", ContainerStatus: "Up 1 minute"})
 	rec = callWorker(t, b, "/worker/resume", `{"worker":"b"}`, "test-manager")
 	if rec.Code != http.StatusOK || len(rt.resumed) != 1 {
 		t.Fatalf("after the suspend: status = %d resumed=%v (%s)", rec.Code, rt.resumed, rec.Body.String())
@@ -74,7 +74,7 @@ func TestMemoryBudgetRefusesResumeUntilSuspendFreesIt(t *testing.T) {
 // A fresh start is admitted exactly up to the budget; the agent being
 // admitted is not counted twice.
 func TestMemoryBudgetAdmitsUpToTheBudget(t *testing.T) {
-	b, rt, _ := memBroker(t, 8*gib, scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"})
+	b, rt, _ := memBroker(t, 8*gib, agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"})
 	rec := callWorker(t, b, "/worker/start", `{"worker":"c","task":"go"}`, "test-manager")
 	if rec.Code != http.StatusOK || len(rt.started) != 1 {
 		t.Fatalf("status = %d started=%d (%s)", rec.Code, len(rt.started), rec.Body.String())
@@ -109,9 +109,9 @@ func TestMemoryBudgetCountsAdmittedStarts(t *testing.T) {
 // A chat login's wake is told the numbers, never the other agents' names.
 func TestMemoryBudgetWakeRefusalIsShort(t *testing.T) {
 	b, rt, _ := memBroker(t, 10*gib,
-		scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
-		scion.Agent{Slug: "b", Phase: "suspended"})
-	rec := postWake(t, b, `{"worker":"b","login":"c@x","tier":"operator"}`)
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
+		agentrt.Agent{Slug: "b", Phase: "suspended"})
+	rec := postWake(t, b, `{"worker":"b","login":"op@x"}`)
 	if rec.Code != http.StatusConflict || len(rt.resumed) != 0 {
 		t.Fatalf("status = %d resumed=%v (%s)", rec.Code, rt.resumed, rec.Body.String())
 	}
@@ -124,8 +124,8 @@ func TestMemoryBudgetWakeRefusalIsShort(t *testing.T) {
 // No budget: nothing is admitted by memory.
 func TestMemoryBudgetOff(t *testing.T) {
 	b, _, _ := memBroker(t, 0,
-		scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
-		scion.Agent{Slug: "b", Phase: "running", ContainerStatus: "Up 1 minute"})
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
+		agentrt.Agent{Slug: "b", Phase: "running", ContainerStatus: "Up 1 minute"})
 	release, err := b.admitWorker(t.Context(), "c")
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestMemoryBudgetOff(t *testing.T) {
 }
 
 func withSizes(t *TemplateSpec) {
-	t.Sizes = []MemorySize{{Name: "2GiB", Bytes: 2 * gib, Scion: "2Gi"}, {Name: "4GiB", Bytes: 4 * gib, Scion: "4Gi"}}
+	t.Sizes = []MemorySize{{Name: "2GiB", Bytes: 2 * gib, Limit: "2Gi"}, {Name: "4GiB", Bytes: 4 * gib, Limit: "4Gi"}}
 	t.DefaultMemory = t.Sizes[0]
 	w := t.Worker
 	t.Worker = func(name string) WorkerSpec {
@@ -145,7 +145,7 @@ func withSizes(t *TemplateSpec) {
 }
 
 // A spawn picks one of the template's sizes, matched by value; the size is
-// sent to scion at create and kept in the record.
+// sent to the runtime at create and kept in the record.
 func TestSpawnWithMemorySize(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, withSizes)
 	got := e.spawn(t, `{"template":"session","task":"go","memory":"4096MiB"}`)
@@ -190,7 +190,7 @@ func TestSpawnRefusedByMemoryBudget(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, withSizes)
 	e.b.memoryBudget = 5 * gib
 	got := e.spawn(t, `{"template":"session","task":"go","memory":"4GiB"}`)
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: got.Name, Phase: "running", ContainerStatus: "Up 1 minute"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: got.Name, Phase: "running", ContainerStatus: "Up 1 minute"}}
 	body, _ := json.Marshal(SpawnRequest{Template: "session", Task: "go", Memory: "2GiB"})
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, string(body))
 	if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonMemoryBusy ||
@@ -259,8 +259,8 @@ func TestParseMemorySize(t *testing.T) {
 // resume is then admitted.
 func TestMemoryBudgetSuspendThenResume(t *testing.T) {
 	b, rt, _ := memBroker(t, 10*gib,
-		scion.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
-		scion.Agent{Slug: "b", Phase: "suspended"})
+		agentrt.Agent{Slug: "a", Phase: "running", ContainerStatus: "Up 1 minute"},
+		agentrt.Agent{Slug: "b", Phase: "suspended"})
 	if rec := callWorker(t, b, "/worker/resume", `{"worker":"b"}`, "test-manager"); rec.Code != http.StatusConflict {
 		t.Fatalf("full: %d %s", rec.Code, rec.Body)
 	}
@@ -269,7 +269,7 @@ func TestMemoryBudgetSuspendThenResume(t *testing.T) {
 	}
 	// The hub now reads a suspended (the fake does not move phases itself).
 	rt.mu.Lock()
-	rt.agents[testInstanceProject] = []scion.Agent{{Slug: "a", Phase: "suspended"}, {Slug: "b", Phase: "suspended"}}
+	rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "a", Phase: "suspended"}, {Slug: "b", Phase: "suspended"}}
 	rt.mu.Unlock()
 	if rec := callWorker(t, b, "/worker/resume", `{"worker":"b"}`, "test-manager"); rec.Code != http.StatusOK || len(rt.resumed) != 1 {
 		t.Fatalf("after the suspend: %d %s", rec.Code, rec.Body)
@@ -279,7 +279,7 @@ func TestMemoryBudgetSuspendThenResume(t *testing.T) {
 // An agent with no memory limit counts as nothing, even over a full budget;
 // one larger than the whole budget is told it can never start.
 func TestMemoryBudgetEdgeRefusals(t *testing.T) {
-	b, _, _ := memBroker(t, 4*gib, scion.Agent{Slug: "c", Phase: "running", ContainerStatus: "Up 1 minute"})
+	b, _, _ := memBroker(t, 4*gib, agentrt.Agent{Slug: "c", Phase: "running", ContainerStatus: "Up 1 minute"})
 	if err := b.memoryFits("x", 0, map[string]bool{"c": true}); err != nil {
 		t.Fatalf("an agent with no limit: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestMemoryBudgetCountsOrphanedAgents(t *testing.T) {
 	}}
 	e := newSpawnEnv(t, saved, withSizes)
 	e.b.memoryBudget = 5 * gib
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: "s-cccccc", Phase: "running", ContainerStatus: "Up 1 minute"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "s-cccccc", Phase: "running", ContainerStatus: "Up 1 minute"}}
 	body, _ := json.Marshal(SpawnRequest{Template: "session", Task: "go", Memory: "2GiB"})
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, string(body))
 	if rec.Code != http.StatusConflict || rec.Header().Get(ReasonHeader) != ReasonMemoryBusy {

@@ -1,11 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ACTIVITY_MAX,
-  activityErrorText,
-  activityOffered,
-  activityPath,
-  activityText,
   MAX_MESSAGE,
   SPEECH_FIRST,
   pickServerVoice,
@@ -22,36 +17,53 @@ import {
   classify,
   errorText,
   historyItems,
-  isChatSubject,
+  historyPath,
+  roomPath,
+  roomList,
+  messageItem,
+  deliveryMarks,
+  fromName,
+  toMe,
+  roomTitle,
+  twoAgent,
+  memberName,
+  isMe,
+  contactMark,
+  roomHandles,
+  placeholder,
+  preview,
+  segments,
+  toMark,
+  completeAt,
+  completions,
+  pickCompletion,
+  wholeRoomAsk,
+  unresolvedNote,
+  hiddenNote,
+  hashRoom,
+  ROOM_ID,
+  IMPORTED,
+  NOT_CONFIRMED,
+  NOT_DELIVERED,
+  PENDING_MS,
+  pageMore,
+  pageRestarts,
+  sendErrorText,
   makeCoalescer,
-  nextCursor,
   mergeMessages,
   messageLength,
   oneLine,
   messageText,
   sortedMessages,
   agentList,
-  rowTitle,
   chipText,
   badgeText,
   inputView,
   askDraft,
   wakeText,
-  newConversationOffered,
-  newConversationOutcome,
-  newConversationText,
   WAKE_POLL_MS,
   WAKE_POLLS,
   LIST_MS,
-  CONTACTS_MS,
-  NOT_SHOWN,
-  NOT_YET,
-  contactList,
-  transcriptItems,
-  transcriptPath,
-  transcriptWho,
-  mergeRows,
-  viewErrorText,
   hashAgent,
   pushKeyBytes,
   pushView,
@@ -71,94 +83,322 @@ import {
   thinkingShown,
 } from './chatcore.js';
 
-test('historyItems reads either key and drops junk', () => {
-  assert.deepEqual(historyItems({ messages: [{ id: 'a' }, null, 'x', 7] }), [{ id: 'a' }]);
-  assert.deepEqual(historyItems({ items: [{ id: 'b' }] }), [{ id: 'b' }]);
-  for (const junk of [null, undefined, 'text', 4, [], {}, { messages: 'no' }]) {
-    assert.deepEqual(historyItems(junk), []);
-  }
+const UUID = '11111111-2222-4333-8444-555555555555';
+const rid = (n) => `${UUID}.r${n.toString(16).padStart(32, '0')}`;
+const ME = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
+const roster = { login: 'op@x', handle: 'op', tier: 'operator' };
+const room = (over = {}) => roomList({ rooms: [{ id: rid(1), name: 'core', kind: 'room', canPost: true, members: [{ kind: 'agent', name: 'boss', state: 'running' }, ME], ...over }] })[0];
+const m = (over = {}) => messageItem({ id: 'm1', seq: 1, kind: 'msg', fromKind: 'agent', from: 'boss', text: 'hi', time: '2026-12-12T10:00:00Z', ...over });
+
+test('roomList keeps well-formed rooms only, and reads every field as data of unknown shape', () => {
+  for (const junk of [null, 'x', 7, {}, { rooms: 'x' }]) assert.equal(roomList(junk), null);
+  const l = roomList({ rooms: [
+    { id: rid(1), name: 'core\n‮x', kind: 'room', source: 'config', canPost: true, canChange: 'yes', contacts: true, unread: 250,
+      members: [{ kind: 'agent', name: 'boss', state: 'running' }, { kind: 'agent', name: 'Bad Name', state: 'running' }, { kind: 'agent', name: 'w1', state: '<b>' },
+        { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' }, { kind: 'user', handle: 'Not A Handle', tier: 'root', login: 7 }, { kind: 'robot' }, null],
+      last: { id: 'l', seq: 3, fromKind: 'agent', from: 'boss', text: 'last' } },
+    { id: rid(1), name: 'again', kind: 'room', members: [] },
+    { id: '../x', name: 'bad id', kind: 'room', members: [] },
+    { id: rid(2), kind: 'weird', canPost: 1, unread: -3, members: 'x' },
+    null, 7,
+  ] });
+  assert.equal(l.length, 2, 'a repeated or malformed id goes');
+  assert.deepEqual(l[0].members, [
+    { kind: 'agent', name: 'boss', state: 'running' },
+    { kind: 'agent', name: 'w1', state: 'unknown' },
+    { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' },
+    { kind: 'user', handle: '', tier: '', login: '' },
+  ]);
+  assert.deepEqual([l[0].name, l[0].kind, l[0].source, l[0].canPost, l[0].canChange, l[0].contacts, l[0].unread], ['core x', 'room', 'config', true, false, true, 100]);
+  assert.equal(l[0].last.text, 'last');
+  assert.deepEqual([l[1].kind, l[1].source, l[1].canPost, l[1].unread, l[1].members, l[1].last], ['room', '', false, 0, [], null]);
+  assert.equal(ROOM_ID.test(rid(9)), true);
+  for (const bad of [`${rid(9)}x`, rid(9).toUpperCase(), 'room:core', `${UUID}.r${'0'.repeat(31)}`]) assert.equal(ROOM_ID.test(bad), false, bad);
 });
 
-test('nextCursor reads only a string from an object', () => {
-  assert.equal(nextCursor({ nextCursor: 'c1' }), 'c1');
-  for (const junk of [null, undefined, 'x', 3, {}, { nextCursor: 7 }, { nextCursor: null }]) assert.equal(nextCursor(junk), '');
+test('roomPath and historyPath: a room id, and paging back by sequence number', () => {
+  assert.equal(roomPath(rid(1)), `/lever/api/rooms/${rid(1)}`);
+  assert.equal(historyPath(rid(1), 0, 50), `/lever/api/rooms/${rid(1)}/messages?limit=50`);
+  assert.equal(historyPath(rid(1), 251, 50), `/lever/api/rooms/${rid(1)}/messages?limit=50&before=251`);
+  for (const junk of [-1, 1.5, '3', null]) assert.equal(historyPath(rid(1), junk, 50), `/lever/api/rooms/${rid(1)}/messages?limit=50`, String(junk));
+  assert.equal(roomPath('a/../b'), '/lever/api/rooms/a%2F..%2Fb');
 });
 
-test('messageText reads msg or content, and only strings', () => {
-  assert.equal(messageText({ msg: 'hi' }), 'hi');
-  assert.equal(messageText({ content: 'sent' }), 'sent');
-  assert.equal(messageText({ msg: { html: '<b>' } }), '');
+test('messageItem reads a message as data of unknown shape', () => {
+  assert.equal(messageItem(null), null);
+  assert.equal(messageItem({ text: 'no id' }), null);
+  assert.equal(messageItem({ id: 7 }), null);
+  const x = messageItem({ id: 'a', seq: 4, kind: 'system', fromKind: 'agent', from: 'boss', tier: 'contact', mine: 'true', to: ['w1', 'Bad', 'w1', 7, 'op'],
+    text: 'hi', time: 't', states: { w1: 'queued', w2: 'odd', 'Bad Name': 'failed', w3: 'skipped' }, imported: 1 });
+  assert.deepEqual(x, { id: 'a', seq: 4, kind: 'system', fromKind: 'agent', from: 'boss', tier: 'contact', mine: false, to: ['w1', 'op'], text: 'hi', time: 't',
+    states: { w1: 'queued', w3: 'skipped' }, imported: false });
+  const y = messageItem({ id: 'b', seq: -1, fromKind: 'root', from: '<b>', tier: 'admin', to: 'w1', states: ['failed'], text: 7 });
+  assert.deepEqual([y.seq, y.kind, y.fromKind, y.from, y.tier, y.to, y.states, y.text], [0, '', '', '', '', [], {}, '']);
+  assert.deepEqual(historyItems({ messages: [{ id: 'a' }, null, 'x', 7, { text: 'no id' }], more: true }).map((i) => i.id), ['a']);
+  for (const junk of [null, undefined, 'x', 3, {}, { messages: 'x' }]) assert.deepEqual(historyItems(junk), []);
+});
+
+test('pageMore is true only for exactly true', () => {
+  assert.equal(pageMore({ messages: [], more: true }), true);
+  for (const junk of [null, undefined, 'x', 3, {}, { more: 'true' }, { more: 1 }, { more: false }]) assert.equal(pageMore(junk), false);
+});
+
+test('messageText reads text, and only a string', () => {
+  assert.equal(messageText({ text: 'hi' }), 'hi');
+  assert.equal(messageText({ msg: 'other field' }), '');
+  assert.equal(messageText({ text: { html: '<b>' } }), '');
   assert.equal(messageText(null), '');
 });
 
-test('mergeMessages dedupes by id and reports change', () => {
+test('mergeMessages dedupes by id and reports a change of text, number, states or mark', () => {
   const map = new Map();
-  assert.equal(mergeMessages(map, [{ id: '1', msg: 'a' }, { id: '1', msg: 'a' }, { msg: 'no id' }, null]), true);
+  assert.equal(mergeMessages(map, [m(), m(), null, { text: 'no id' }]), true);
   assert.equal(map.size, 1);
-  assert.equal(mergeMessages(map, [{ id: '1', msg: 'a' }]), false);
-  assert.equal(mergeMessages(map, [{ id: '1', msg: 'edited' }]), true);
-  assert.equal(messageText(map.get('1')), 'edited');
-  assert.equal(mergeMessages(map, [{ id: 7, msg: 'numeric id' }]), false);
+  assert.equal(mergeMessages(map, [m()]), false);
+  assert.equal(mergeMessages(map, [m({ text: 'edited' })]), true);
+  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'queued' } })]), true);
+  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'queued' } })]), false);
+  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'delivered' } })]), true);
+  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'delivered' }, imported: true })]), true);
+  assert.equal(mergeMessages(map, [m({ text: 'edited', states: { w1: 'delivered' }, imported: true, seq: 2 })]), true);
 });
 
-test('mergeMessages takes a changed delivery state', () => {
-  const map = new Map();
-  mergeMessages(map, [{ id: 'm', msg: 'x', dispatchState: 'pending' }]);
-  assert.equal(mergeMessages(map, [{ id: 'm', msg: 'x', dispatchState: 'failed' }]), true);
-  assert.equal(map.get('m').dispatchState, 'failed');
-});
-
-test('messageLength counts characters like the hub, not UTF-16 units', () => {
+test('messageLength counts characters, not UTF-16 units', () => {
   assert.equal(messageLength('abc'), 3);
   assert.equal(messageLength('a😀b'), 3);
   assert.equal('a😀b'.length, 4);
   assert.equal(messageLength(''), 0);
 });
 
-test('a send answer and its history row are the same message', () => {
-  const map = new Map();
-  mergeMessages(map, [{ id: 'm', content: 'hello' }]);
-  assert.equal(mergeMessages(map, [{ id: 'm', msg: 'hello' }]), false);
-});
-
-test('sortedMessages orders by time, then id, whatever the arrival order', () => {
+test('sortedMessages orders by sequence number, whatever the time or the arrival order', () => {
   const map = new Map();
   mergeMessages(map, [
-    { id: 'c', msg: '3', createdAt: '2026-10-02T10:00:02Z' },
-    { id: 'b', msg: '2', createdAt: '2026-10-02T10:00:01Z' },
-    { id: 'a', msg: '1', createdAt: '2026-10-02T10:00:01Z' },
-    { id: 'z', msg: '0', createdAt: 'not a date' },
+    m({ id: 'c', seq: 3, time: '2026-10-02T10:00:00Z' }),
+    m({ id: 'b', seq: 2, time: '2026-10-02T10:00:09Z' }),
+    m({ id: 'a', seq: 1, time: '2026-10-02T10:00:05Z' }),
+    m({ id: 'z', seq: 0, time: '2026-10-01T10:00:00Z' }),
   ]);
-  assert.deepEqual(sortedMessages(map).map((m) => m.id), ['z', 'a', 'b', 'c']);
+  assert.deepEqual(sortedMessages(map).map((x) => x.id), ['z', 'a', 'b', 'c'], 'a row without a number is older than any with one');
 });
 
-test('classify', () => {
-  const uid = 'u1';
-  assert.equal(classify({ id: '1', msg: 'x', senderId: 'u1', type: 'instruction' }, uid), 'mine');
-  assert.equal(classify({ id: '2', msg: 'x', senderId: 'agent-id', type: 'assistant-reply' }, uid), 'agent');
-  assert.equal(classify({ id: '3', msg: 'x', senderId: 'agent-id', type: 'something-new' }, uid), 'agent');
-  assert.equal(classify({ id: '4', msg: 'working', type: 'state-change' }, uid), 'system');
-  // A system or state type from the agent's side never makes a hub line:
-  // by the DM agent's id or by an agent sender.
-  assert.equal(classify({ id: '4a', msg: 'note', type: 'system', senderId: 'agent-id' }, uid, 'agent-id'), 'agent');
-  assert.equal(classify({ id: '4b', msg: 'note', type: 'state-change', senderId: 'agent-id' }, uid, 'agent-id'), 'agent');
-  assert.equal(classify({ id: '4c', msg: 'note', type: 'system', sender: 'agent:w2', senderId: 'other' }, uid, 'agent-id'), 'agent');
-  assert.equal(classify({ id: '4d', msg: 'note', type: 'system', sender: 'system', senderId: 'hub' }, uid, 'agent-id'), 'system');
-  assert.equal(classify({ id: '5', msg: 'x', type: 'mention', senderId: 'u1' }, uid), 'hidden');
-  // The agent picks its own type: it cannot hide a message with one.
-  assert.equal(classify({ id: '5a', msg: 'x', type: 'mention', senderId: 'agent-id' }, uid), 'agent');
-  assert.equal(classify({ id: '5b', msg: 'x', type: 'state-change', senderId: 'u1' }, uid), 'mine');
-  assert.equal(classify({ id: '6', msg: '' }, uid), 'hidden');
-  assert.equal(classify({ id: '7', msg: 'x', senderId: '' }, ''), 'agent');
+test('pageRestarts: a newest page past everything held, with more before it, restarts', () => {
+  const held = new Map([['a', m({ id: 'a', seq: 100 })]]);
+  const page = (from, n) => Array.from({ length: n }, (_, i) => m({ id: `m${from + i}`, seq: from + i }));
+  assert.equal(pageRestarts(page(150, 50), held, true), true);
+  assert.equal(pageRestarts(page(101, 50), held, true), false, 'it follows on');
+  assert.equal(pageRestarts(page(150, 50), held, false), false, 'nothing before it: no hole');
+  assert.equal(pageRestarts([], held, true), false);
+  // The login's own message, merged from its post's answer, does not cover
+  // the hole below it.
+  held.set('sent', m({ id: 'sent', seq: 160 }));
+  assert.equal(pageRestarts(page(130, 31), held, true), true);
+  assert.equal(pageRestarts(page(101, 60), held, true), false);
 });
 
-test('isChatSubject admits only this user', () => {
-  assert.equal(isChatSubject('user.u1.chat.dm', 'u1'), true);
-  assert.equal(isChatSubject('user.u1.chat.message.edited', 'u1'), true);
-  assert.equal(isChatSubject('user.u10.chat.dm', 'u1'), false);
-  assert.equal(isChatSubject('user.u1.notification', 'u1'), false);
-  assert.equal(isChatSubject('user..chat.dm', ''), false);
-  assert.equal(isChatSubject(undefined, 'u1'), false);
+test('classify by who wrote it', () => {
+  assert.equal(classify(m()), 'agent');
+  assert.equal(classify(m({ fromKind: 'user', mine: true })), 'mine');
+  assert.equal(classify(m({ fromKind: 'user' })), 'user');
+  assert.equal(classify(m({ fromKind: 'system' })), 'system');
+  assert.equal(classify(m({ kind: 'system', fromKind: 'agent' })), 'system');
+  assert.equal(classify(m({ fromKind: 'robot' })), 'hidden');
+  assert.equal(classify(m({ text: '' })), 'hidden');
+  assert.equal(classify(null), 'hidden');
+});
+
+test('fromName and toMe', () => {
+  assert.equal(fromName(m(), roster), 'boss');
+  assert.equal(fromName(m({ from: '' }), roster), 'agent');
+  assert.equal(fromName(m({ fromKind: 'user', mine: true }), roster), 'You');
+  // R4: a contact reads its own messages under its handle.
+  assert.equal(fromName(m({ fromKind: 'user', mine: true }), { ...roster, tier: 'contact', handle: 'alice' }), 'alice (you)');
+  assert.equal(fromName(m({ fromKind: 'user', mine: true }), { ...roster, tier: 'contact', handle: '' }), 'You');
+  assert.equal(fromName(m({ fromKind: 'system' }), roster), 'Lever');
+  assert.equal(fromName(m({ fromKind: 'user', from: 'alice', tier: 'contact' }), roster), 'alice (contact)');
+  assert.equal(fromName(m({ fromKind: 'user', from: 'alice', tier: 'contact' }), { ...roster, tier: 'contact' }), 'alice', 'the mark is an operator\'s');
+  assert.equal(fromName(m({ fromKind: 'user', from: '', tier: 'contact' }), roster), 'contact (contact)');
+  assert.equal(fromName(m({ fromKind: 'user', from: '', tier: 'operator' }), roster), 'operator');
+  assert.equal(toMe(m({ to: ['w1', 'op'] }), 'op'), true);
+  assert.equal(toMe(m({ to: ['w1'] }), 'op'), false);
+  assert.equal(toMe(m({ to: ['op'] }), ''), false, 'no handle, nothing names it');
+});
+
+test('deliveryMarks: the person\'s own message, each recipient not reached now', () => {
+  const t0 = Date.parse('2026-12-12T10:00:00Z');
+  const own = (states) => m({ fromKind: 'user', mine: true, states });
+  assert.equal(PENDING_MS, 120000);
+  assert.deepEqual(deliveryMarks(own({ w1: 'failed' }), t0, true), [{ text: NOT_DELIVERED, bad: true, late: false }]);
+  assert.equal(NOT_DELIVERED, 'not delivered');
+  assert.deepEqual(deliveryMarks(own({ w1: 'pending' }), t0 + PENDING_MS, true), [], 'not yet late');
+  assert.deepEqual(deliveryMarks(own({ w1: 'pending' }), t0 + PENDING_MS + 1, true), [{ text: NOT_CONFIRMED, bad: false, late: true }]);
+  assert.equal(NOT_CONFIRMED, 'delivery not confirmed');
+  assert.deepEqual(deliveryMarks(own({ w1: 'delivered' }), t0 + 1e9, true), []);
+  assert.deepEqual(deliveryMarks(own({ w2: 'queued', w1: 'skipped' }), t0, false).map((d) => d.text),
+    ['w1: not delivered: not running with a fresh session', 'w2: waits until it runs'], 'named, in name order, in a room of more');
+  assert.deepEqual(deliveryMarks(own({ w1: 'expired' }), t0, true).map((d) => d.text), ['not delivered: it did not run in time']);
+  assert.deepEqual(deliveryMarks(m({ states: { w1: 'failed' } }), t0, true), [], 'an agent\'s message carries none');
+  assert.deepEqual(deliveryMarks(m({ fromKind: 'user', mine: true, time: 'nope', states: { w1: 'pending' } }), t0 + 1e9, true), [], 'no time, no age');
+  assert.ok(IMPORTED);
+});
+
+test('room names: a room of more by name, a room of two by its agent, another\'s by agent and person', () => {
+  assert.equal(roomTitle(room(), roster), '# core');
+  assert.equal(roomTitle(room({ kind: 'page', name: 'plans' }), roster), '# plans');
+  const dm = room({ kind: 'dm', name: 'direct', members: [{ kind: 'agent', name: 'w1', state: 'running' }, ME] });
+  assert.equal(roomTitle(dm, roster), 'w1');
+  assert.equal(twoAgent(dm), 'w1');
+  const theirs = room({ kind: 'dm', name: 'direct', canPost: false, members: [{ kind: 'agent', name: 'w1', state: 'running' }, { kind: 'user', handle: 'alice', tier: 'contact', login: 'a@x' }] });
+  assert.equal(roomTitle(theirs, roster), 'w1 · alice (contact)');
+  assert.equal(twoAgent(theirs), '', 'files, voice and wake are for the login\'s own rooms of two');
+  assert.equal(twoAgent(room()), '');
+  const mgr = room({ kind: 'agent', name: 'manager room', canPost: false, members: [{ kind: 'agent', name: 'boss', state: 'running' }, { kind: 'agent', name: 'w1', state: 'running' }] });
+  assert.equal(roomTitle(mgr, roster), 'boss · w1');
+  assert.equal(placeholder(room(), roster), 'Message # core · no @ = every agent, @name = only that agent');
+  assert.equal(placeholder(dm, roster), 'Message');
+});
+
+test('members: "you", agents by name, people by handle or tier, contacts marked', () => {
+  assert.equal(isMe(ME, roster), true);
+  assert.equal(isMe({ ...ME, login: 'OP@X' }, roster), true, 'a login compares in any case');
+  assert.equal(isMe({ ...ME, login: 'other@x' }, roster), false, 'a login decides before a handle');
+  assert.equal(isMe({ kind: 'user', handle: 'op', tier: 'operator', login: '' }, roster), true);
+  assert.equal(isMe({ kind: 'user', handle: '', tier: 'contact', login: '' }, { login: 'c@x', handle: '', tier: 'contact' }), false);
+  assert.equal(memberName(ME, roster), 'you');
+  assert.equal(memberName({ kind: 'agent', name: 'w1' }, roster), 'w1');
+  assert.equal(memberName({ kind: 'user', handle: 'alice', tier: 'contact' }, roster), 'alice (contact)');
+  assert.equal(memberName({ kind: 'user', handle: '', tier: 'contact' }, roster), 'contact (contact)');
+  assert.equal(memberName({ kind: 'user', handle: '', tier: 'operator' }, roster), 'operator');
+  const r = room({ contacts: true, members: [{ kind: 'agent', name: 'boss', state: 'running' }, ME, { kind: 'user', handle: 'alice', tier: 'contact' }, { kind: 'user', handle: 'bob', tier: 'contact' }, { kind: 'user', handle: '', tier: 'operator' }] });
+  assert.equal(contactMark(r), 'alice, bob (contact) read this room.');
+  assert.equal(contactMark(room({ contacts: true, members: [ME, { kind: 'user', handle: 'alice', tier: 'contact' }] })), 'alice (contact) reads this room.');
+  assert.equal(contactMark(room({ contacts: true, members: [ME] })), 'A contact reads this room.', 'the flag is enough');
+  assert.equal(contactMark(room({ contacts: false, members: [ME, { kind: 'user', handle: 'alice', tier: 'contact' }] })), '');
+  assert.deepEqual(roomHandles(r, roster), ['boss', 'alice', 'bob'], 'not the reader, not a person without a handle');
+});
+
+test('preview: who and the last line, one line', () => {
+  assert.equal(preview(room({ last: { id: 'l', fromKind: 'agent', from: 'boss', text: 'a\nb‮c' } }), roster), 'boss: a b c');
+  assert.equal(preview(room({ last: { id: 'l', fromKind: 'user', mine: true, text: 'x'.repeat(200) } }), roster).length, 80);
+  assert.equal(preview(room(), roster), '');
+});
+
+test('segments: chips only for names in to, code as the server skips it, and escapes', () => {
+  const seg = (text, to = []) => segments(text, new Set(to)).map((s) => `${s.kind}:${s.text}`);
+  assert.deepEqual(seg('hi @bob and @carl', ['bob']), ['text:hi ', 'mention:@bob', 'text: and @carl']);
+  assert.deepEqual(seg('@Bob', ['bob']), ['mention:@Bob'], 'to is compared in lower case, the text kept as written');
+  assert.deepEqual(seg('a `@bob` b', ['bob']), ['text:a ', 'code:@bob', 'text: b']);
+  assert.deepEqual(seg('a ``x`y`` b'), ['text:a ', 'code:x`y', 'text: b']);
+  assert.deepEqual(seg('`unpaired @bob', ['bob']), ['text:`unpaired ', 'mention:@bob']);
+  assert.deepEqual(seg('x\n```js\n@bob\n```\n@bob', ['bob']), ['text:x', 'block:@bob', 'mention:@bob']);
+  assert.deepEqual(seg('```\nnever closed\n@bob', ['bob']), ['block:never closed\n@bob']);
+  assert.deepEqual(seg('```\n```'), ['block:']);
+  assert.deepEqual(seg('\\@bob is not one', ['bob']), ['text:@bob is not one'], 'the backslash is not shown');
+  assert.deepEqual(seg('`\\@bob`'), ['code:\\@bob'], 'code is shown as written');
+  assert.deepEqual(seg('mail a@bob.com', ['bob']), ['text:mail a@bob.com']);
+  assert.deepEqual(seg('@ci-fixer-, go', ['ci-fixer']), ['mention:@ci-fixer', 'text:-, go']);
+  assert.deepEqual(seg(''), []);
+});
+
+test('the completer: where a name may start, which names, and the pick', () => {
+  assert.deepEqual(completeAt('ask @', 5), { start: 4, prefix: '' });
+  assert.deepEqual(completeAt('ask @bo', 7), { start: 4, prefix: 'bo' });
+  assert.deepEqual(completeAt('@bo', 3), { start: 0, prefix: 'bo' });
+  assert.deepEqual(completeAt('ask @bo later', 7), { start: 4, prefix: 'bo' });
+  for (const [v, c] of [['a@bo', 4], ['x_@b', 4], ['\\@b', 3], ['ask @bo ', 8], ['ask', 3], ['é@b', 3]]) assert.equal(completeAt(v, c), null, v);
+  assert.deepEqual(completions(['boss', 'w1', 'Bob', 'bobby'], 'bo'), ['boss', 'Bob', 'bobby']);
+  // R1: a name typed in full stays, first, so Enter keeps it.
+  assert.deepEqual(completions(['boss', 'w1'], 'boss'), ['boss']);
+  assert.deepEqual(completions(['bench-12', 'bench-1', 'bench-10'], 'bench-1'), ['bench-1', 'bench-12', 'bench-10']);
+  assert.deepEqual(completions(['Bench-1', 'bench-12'], 'bench-1'), ['Bench-1', 'bench-12'], 'compared in lower case');
+  // No names inside code: a code span or fenced block, closed or still open.
+  for (const [v, c] of [['`@bo', 4], ['see `x @bo', 10], ['```\n@bo', 7], ['~~~\nx\n@bo', 9], ['```@bo', 6]]) assert.equal(completeAt(v, c), null, v);
+  for (const [v, c, start] of [['`x` @bo', 7, 4], ['```\ncode\n```\n@bo', 16, 13], ['``a`b`` @b', 10, 8]]) assert.deepEqual(completeAt(v, c), { start, prefix: v.slice(start + 1, c) }, v);
+  assert.equal(completions(Array.from({ length: 20 }, (_, i) => `a${i}`), '').length, 8);
+  assert.deepEqual(pickCompletion('ask @bo', 7, { start: 4, prefix: 'bo' }, 'boss'), { value: 'ask @boss ', cursor: 10 });
+  assert.deepEqual(pickCompletion('ask @bo now', 7, { start: 4, prefix: 'bo' }, 'boss'), { value: 'ask @boss now', cursor: 9 });
+});
+
+test('the words around a post: the whole-room question, unresolved names, the hidden line', () => {
+  // S1/R6: from the server's refusal, never from the page's reading of the text.
+  assert.equal(wholeRoomAsk({ error: 'unknown_mention', first: 'ci-fixr', handles: ['boss', 'ci-fixer'] }),
+    'No member is called ci-fixr. Members here: boss, ci-fixer. Send to the whole room?');
+  assert.equal(wholeRoomAsk({ first: 'ci-fixr\u202e\u202d x', handles: [] }), 'No member is called ci-fixr x. Send to the whole room?', 'the name is one line of text');
+  assert.equal(wholeRoomAsk({ first: 'x'.repeat(100) }), `No member is called ${'x'.repeat(64)}. Send to the whole room?`);
+  assert.equal(wholeRoomAsk({ handles: ['<b>', 7, 'w1'] }), 'The message starts with a name that is no member here. Members here: w1. Send to the whole room?');
+  for (const junk of [null, 'text', {}, { first: 7, handles: 'x' }]) assert.equal(wholeRoomAsk(junk), 'The message starts with a name that is no member here. Send to the whole room?');
+  assert.equal(unresolvedNote({ unresolved: ['property'] }), 'No member is called property: it was sent as plain text.');
+  assert.equal(unresolvedNote({ unresolved: ['a', 'b'] }), 'No member is called a, b: they were sent as plain text.');
+  for (const junk of [null, {}, { unresolved: 'x' }, { unresolved: [7, ''] }]) assert.equal(unresolvedNote(junk), '');
+  assert.match(hiddenNote('operator'), /^Older messages are hidden: they were signed with a key this instance no longer uses/);
+  assert.match(hiddenNote('contact'), /before you joined/);
+});
+
+test('hashRoom takes only a room id', () => {
+  assert.equal(hashRoom(`#room=${rid(3)}`), rid(3));
+  for (const bad of ['', '#room=', '#room=../x', `#room=${rid(3)}&x`, `#agent=${rid(3)}`, null, 7]) assert.equal(hashRoom(bad), '', String(bad));
+});
+
+test("thinkingShown: only after the user's own delivered message, while working or pending", () => {
+  const mine = m({ id: '1', fromKind: 'user', mine: true, text: 'hi' });
+  const reply = m({ id: '2', text: 'yo' });
+  const odd = m({ id: '3', fromKind: 'system', text: 'boss is working' });
+  assert.equal(thinkingShown([mine], 'working', false), true);
+  assert.equal(thinkingShown([mine], 'idle', true), true, 'pending');
+  assert.equal(thinkingShown([mine], 'idle', false), false);
+  assert.equal(thinkingShown([mine, reply], 'working', true), false, 'answered');
+  assert.equal(thinkingShown([mine, odd], 'working', false), true, 'a system line is not an answer');
+  for (const st of ['failed', 'expired', 'skipped']) assert.equal(thinkingShown([{ ...mine, states: { boss: st } }], 'working', true), false, st);
+  assert.equal(thinkingShown([{ ...mine, states: { boss: 'pending' } }], 'working', false), true);
+  assert.equal(thinkingShown([], 'working', true), false);
+});
+
+test('agentList keeps only what the page may show', () => {
+  const l = agentList({ login: 'c', handle: 'cee', tier: 'contact', userId: 'u', console: '/agents', agents: [
+    { name: 'w1', role: 'worker', access: 'message', canMessage: true, state: 'running', activity: 'working', id: 'a1', unread: 3, label: 'x‮y', terminal: '/t' },
+    { name: 'w2', role: 'worker', access: 'see', state: 'weird', id: 'leak', activity: 'working' },
+    { name: 7, access: 'message', state: 'running' },
+    { name: '', access: 'message', state: 'running' },
+    { name: 'w4', access: 'admin', state: 'running' },
+    null,
+    'w5',
+    { name: 'w1', access: 'message', state: 'error' },
+  ] });
+  assert.equal(l.agents.length, 2, 'junk rows and a repeated name go');
+  assert.deepEqual(l.agents[0], { name: 'w1', role: 'worker', access: 'message', state: 'running', label: 'x y', activity: 'working' });
+  assert.deepEqual(l.agents[1], { name: 'w2', role: 'worker', access: 'see', state: 'unknown', label: '' });
+  assert.deepEqual([l.login, l.handle, l.tier], ['c', 'cee', 'contact']);
+  assert.equal('userId' in l || 'console' in l, false);
+  assert.equal(agentList({ handle: 'Not A Handle', agents: [] }).handle, '');
+  for (const junk of ['nope', null, 7, {}, { agents: 'x' }]) assert.equal(agentList(junk), null);
+});
+
+test('agentList reads every field as data of unknown shape', () => {
+  const row = (over) => agentList({ tier: 'operator', agents: [{ name: 'w', access: 'message', state: 'running', ...over }] }).agents[0];
+  assert.equal(row({ role: 'manager' }).role, 'manager');
+  assert.equal(row({ role: 'admin' }).role, 'worker');
+  assert.equal(row({ activity: 'thinking' }).activity, '', 'only the page\'s three activity words');
+  assert.equal(row({ state: 'stopped', activity: 'working' }).activity, '', 'activity belongs to a running agent');
+  assert.equal(row({ noFiles: true }).noFiles, true);
+  assert.equal(row({ noFiles: 'yes' }).noFiles, undefined);
+  assert.equal(row({ label: 'a'.repeat(80) }).label.length, 60);
+  assert.equal(row({ label: { x: 1 } }).label, '');
+  assert.equal(agentList({ tier: 'root', agents: [] }).tier, 'contact', 'only "operator" earns the operator view');
+  for (const s of ['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']) assert.equal(row({ state: s }).state, s);
+});
+
+test('sendErrorText: fixed words, else the answer as text', () => {
+  assert.match(sendErrorText(409, { error: 'key-reused' }), /Send again/);
+  assert.match(sendErrorText(409, { error: 'conflict' }), /room changed/);
+  assert.match(sendErrorText(403, { error: 'not-allowed' }), /may not post in this room/);
+  assert.match(sendErrorText(429, { error: 'rate' }), /too many messages this hour/);
+  assert.equal(sendErrorText(409, { error: 'not-fresh' }), 'not-fresh (HTTP 409)', 'a word the proxy never sends now');
+  assert.equal(sendErrorText(400, { error: 'bad-text' }), 'the message holds an invisible or control character');
+  assert.equal(sendErrorText(400, { error: 'empty' }), 'the message is empty');
+  assert.match(sendErrorText(400, { error: 'bad-key' }), /message key/);
+  assert.equal(sendErrorText(403, { error: 'forbidden' }), 'forbidden (HTTP 403)', 'no word the broker never sends');
+  assert.equal(sendErrorText(400, { error: 'weird' }), 'weird (HTTP 400)');
+  assert.equal(sendErrorText(500, { error: 'constructor' }), 'constructor (HTTP 500)', 'no word from the prototype');
+  assert.equal(sendErrorText(0, 'no answer in time'), 'no answer in time');
 });
 
 test('errorText prefers the hub message and bounds it', () => {
@@ -222,89 +462,53 @@ test('makeCoalescer runs a burst once now and once at the end of the gap', () =>
   assert.equal(runs, 4);
 });
 
-test('MAX_MESSAGE is the hub cap', () => {
+test('MAX_MESSAGE is the cap', () => {
   assert.equal(MAX_MESSAGE, 16000);
 });
 
 test('a contact cannot wake a stopped worker: the operator stopped it on purpose', () => {
   const w = (state) => ({ name: 'deal-3', role: 'worker', access: 'message', state });
-  assert.deepEqual(inputView(w('stopped'), true, 'contact'), { input: false, note: '', ask: true, wake: false, viewOnly: false });
+  assert.deepEqual(inputView(w('stopped'), true, 'contact'), { input: false, note: '', ask: true, wake: false });
   assert.equal(inputView(w('stopped'), false, 'contact').ask, false);
-  assert.deepEqual(inputView(w('suspended'), true, 'contact'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true, viewOnly: false });
-  assert.deepEqual(inputView(w('stopped'), true, 'operator'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true, viewOnly: false });
+  assert.deepEqual(inputView(w('suspended'), true, 'contact'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true });
+  assert.deepEqual(inputView(w('stopped'), true, 'operator'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true });
+  // An agent the list does not hold is never woken from the page: no promise of it.
+  assert.deepEqual(inputView({ ...w('suspended'), unlisted: true }, true, 'operator'), { input: true, note: 'asleep – your message waits until it runs', ask: false, wake: false });
   // No tier given reads as a contact: the narrower view.
   assert.equal(inputView(w('stopped'), true).wake, false);
 });
 
 test('inputView follows the spec table', () => {
   const w = (state, extra = {}) => ({ name: 'deal-3', role: 'worker', access: 'message', state, ...extra });
-  assert.deepEqual(inputView(w('running'), true), { input: true, note: '', ask: false, wake: false, viewOnly: false });
-  assert.deepEqual(inputView(w('starting'), true), { input: true, note: 'starting – your message waits until it runs', ask: false, wake: false, viewOnly: false });
+  assert.deepEqual(inputView(w('running'), true), { input: true, note: '', ask: false, wake: false });
+  assert.deepEqual(inputView(w('starting'), true), { input: true, note: 'starting – your message waits until it runs', ask: false, wake: false });
   for (const s of ['suspended', 'stopped']) {
-    assert.deepEqual(inputView(w(s), true, 'operator'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true, viewOnly: false });
+    assert.deepEqual(inputView(w(s), true, 'operator'), { input: true, note: 'asleep – your message wakes it', ask: false, wake: true });
   }
   for (const s of ['error', 'no-record', 'not-fresh']) {
-    assert.deepEqual(inputView(w(s), true), { input: false, note: '', ask: true, wake: false, viewOnly: false });
+    assert.deepEqual(inputView(w(s), true), { input: false, note: '', ask: true, wake: false });
     // A contact who may not message the manager gets no button.
     assert.equal(inputView(w(s), false).ask, false);
   }
   for (const s of ['suspended', 'stopped', 'error', 'no-record', 'not-fresh']) {
     assert.deepEqual(inputView({ name: 'boss', role: 'manager', access: 'message', state: s }, true),
-      { input: false, note: 'the assistant is offline', ask: false, wake: false, viewOnly: false });
+      { input: false, note: 'the assistant is offline', ask: false, wake: false });
   }
   assert.deepEqual(inputView({ name: 'boss', role: 'manager', access: 'message', state: 'running' }, true).input, true);
   for (const s of ['unknown', 'weird', undefined]) {
-    assert.deepEqual(inputView(w(s), true), { input: false, note: 'state unknown – retrying', ask: false, wake: false, viewOnly: false });
+    assert.deepEqual(inputView(w(s), true), { input: false, note: 'state unknown – retrying', ask: false, wake: false });
   }
-  assert.deepEqual(inputView({ ...w('running'), access: 'see' }, true), { input: false, note: '', ask: false, wake: false, viewOnly: true });
-  assert.equal(inputView(null, true).viewOnly, true);
-});
-
-test('agentList keeps only what the page may show', () => {
-  const l = agentList({ login: 'c', tier: 'contact', userId: 'u', agents: [
-    { name: 'w1', role: 'worker', access: 'message', state: 'running', activity: 'working', id: 'a1', conversation: 'dm:agent:a1:user:u', unread: 3, label: 'x‮y' },
-    { name: 'w2', role: 'worker', access: 'see', state: 'weird', id: 'leak', conversation: 'leak', unread: 4, activity: 'working', terminal: '/agents/leak/terminal' },
-    { name: 7, access: 'message', state: 'running' },
-    { name: '', access: 'message', state: 'running' },
-    { name: 'w4', access: 'admin', state: 'running' },
-    null,
-    'w5',
-    { name: 'w1', access: 'message', state: 'error' },
-  ] });
-  assert.equal(l.agents.length, 2, 'junk rows and a repeated name go');
-  assert.equal(l.agents[0].label, 'x y');
-  assert.equal(l.agents[0].activity, 'working');
-  assert.equal(l.agents[0].unread, 3);
-  assert.deepEqual(l.agents[1], { name: 'w2', role: 'worker', access: 'see', state: 'unknown', label: '' });
-  assert.deepEqual([l.login, l.tier, l.userId, l.console], ['c', 'contact', 'u', '']);
-  for (const junk of ['nope', null, 7, {}, { agents: 'x' }]) assert.equal(agentList(junk), null);
-});
-
-test('agentList reads every field as data of unknown shape', () => {
-  const row = (over) => agentList({ tier: 'operator', agents: [{ name: 'w', access: 'message', state: 'running', ...over }] }).agents[0];
-  assert.equal(row({ role: 'manager' }).role, 'manager');
-  assert.equal(row({ role: 'admin' }).role, 'worker');
-  assert.equal(row({ activity: 'thinking' }).activity, '', 'only the page\'s three activity words');
-  assert.equal(row({ state: 'stopped', activity: 'working' }).activity, '', 'activity belongs to a running agent');
-  for (const u of [-1, 100, 2.5, '3', null]) assert.equal(row({ unread: u }).unread, undefined, String(u));
-  assert.equal(row({ unread: 99 }).unread, 99);
-  assert.equal(row({ unread: 0 }).unread, 0);
-  assert.deepEqual([row({ id: 7 }).id, row({ conversation: {} }).conversation, row({ terminal: 1 }).terminal], ['', '', '']);
-  assert.equal(row({ label: 'a'.repeat(80) }).label.length, 60);
-  assert.equal(row({ label: { x: 1 } }).label, '');
-  assert.equal(agentList({ tier: 'root', agents: [] }).tier, 'contact', 'only "operator" earns the operator view');
-  for (const s of ['running', 'starting', 'suspended', 'stopped', 'error', 'no-record', 'not-fresh', 'unknown']) assert.equal(row({ state: s }).state, s);
+  assert.deepEqual(inputView(null, true), { input: false, note: 'state unknown – retrying', ask: false, wake: false });
 });
 
 test('badges, titles, chips, drafts', () => {
   assert.equal(badgeText(0), '');
   assert.equal(badgeText(1), '1');
   assert.equal(badgeText(98), '98');
-  assert.equal(badgeText(99), '99+');
+  assert.equal(badgeText(99), '99');
+  assert.equal(badgeText(100), '99+');
   assert.equal(badgeText(undefined), '');
   assert.equal(badgeText('5'), '');
-  assert.equal(rowTitle({ name: 'deal-2', label: 'Via Roma 12' }), 'deal-2 · Via Roma 12');
-  assert.equal(rowTitle({ name: 'deal-2', label: '' }), 'deal-2');
   assert.equal(chipText({ state: 'running', activity: 'waiting' }), 'waiting');
   assert.equal(chipText({ state: 'running' }), 'running');
   assert.equal(chipText({ state: 'running', activity: '<b>' }), 'running');
@@ -331,73 +535,6 @@ test('the page timings', () => {
   assert.equal(WAKE_POLL_MS, 3000);
   assert.equal(WAKE_POLLS * WAKE_POLL_MS, 90000);
   assert.equal(LIST_MS, 15000);
-});
-
-test('contactList keeps well-formed contacts and agents only', () => {
-  assert.equal(contactList(null), null);
-  assert.equal(contactList({ contacts: 'x' }), null);
-  assert.deepEqual(contactList({ contacts: [
-    { login: 'c@x', signedIn: true, agents: [{ name: 'w1', label: 'Via\nRoma', state: 'running', id: 'leak' }, { name: 'w1' }, { label: 'no name' }, { name: 'w2', state: 'bogus' }] },
-    { login: 'c@x' }, { login: '' }, null, 7,
-    { login: 'd@x', signedIn: 'yes', agents: 'none' },
-  ] }), [
-    { login: 'c@x', signedIn: true, agents: [{ name: 'w1', label: 'Via Roma', state: 'running', access: 'see' }, { name: 'w2', label: '', state: 'unknown', access: 'see' }] },
-    { login: 'd@x', signedIn: false, agents: [] },
-  ]);
-});
-
-test('transcriptItems: only rows with an id; shownToContact only when exactly true', () => {
-  assert.deepEqual(transcriptItems({ messages: [
-    { id: 'a', from: 'agent', text: 't', createdAt: 'c', shownToContact: true },
-    { id: 'b', from: 'contact', text: 7, shownToContact: 'true', pending: 'true' },
-    { id: 'p', from: 'agent', text: 'p', shownToContact: false, pending: true },
-    { id: 'q', from: 'agent', text: 'q', shownToContact: true, pending: true },
-    { id: 'c', from: '<b>', text: 'x' },
-    { from: 'agent', text: 'no id' }, null,
-  ] }), [
-    { id: 'a', from: 'agent', text: 't', createdAt: 'c', shownToContact: true, pending: false },
-    { id: 'b', from: 'contact', text: '', createdAt: '', shownToContact: false, pending: false },
-    { id: 'p', from: 'agent', text: 'p', createdAt: '', shownToContact: false, pending: true },
-    { id: 'q', from: 'agent', text: 'q', createdAt: '', shownToContact: true, pending: false },
-    { id: 'c', from: 'agent', text: 'x', createdAt: '', shownToContact: false, pending: false },
-  ]);
-  assert.deepEqual(transcriptItems('nope'), []);
-});
-
-test('transcriptPath encodes the login and the agent', () => {
-  assert.equal(transcriptPath('a/b+c@x', 'w1', ''), '/lever/api/contacts/a%2Fb%2Bc%40x/agents/w1/messages?limit=50');
-  assert.equal(transcriptPath('c@x', 'w1', 'C 1'), '/lever/api/contacts/c%40x/agents/w1/messages?limit=50&cursor=C+1');
-});
-
-test('transcriptWho names the writer', () => {
-  assert.equal(transcriptWho({ from: 'contact' }, 'c@x', 'w1'), 'c@x');
-  assert.equal(transcriptWho({ from: 'agent' }, 'c@x', 'w1'), 'w1');
-  assert.equal(transcriptWho({ from: 'system' }, 'c@x', 'w1'), 'hub');
-});
-
-test('mergeRows reports a new row, new text and a new mark', () => {
-  const m = new Map();
-  assert.equal(mergeRows(m, [{ id: 'a', text: 't', shownToContact: false }]), true);
-  assert.equal(mergeRows(m, [{ id: 'a', text: 't', shownToContact: false }]), false);
-  assert.equal(mergeRows(m, [{ id: 'a', text: 't', shownToContact: true }]), true);
-  assert.equal(mergeRows(m, [{ id: 'a', text: 'u', shownToContact: true }]), true);
-  assert.equal(mergeRows(m, [{ id: 'b', text: 't', shownToContact: false, pending: false }]), true);
-  assert.equal(mergeRows(m, [{ id: 'b', text: 't', shownToContact: false, pending: true }]), true);
-  assert.equal(mergeRows(m, [{ id: 'b', text: 't', shownToContact: false, pending: true }]), false);
-});
-
-test('viewErrorText reads the fixed words', () => {
-  assert.equal(viewErrorText(409, { error: 'not-signed-in' }), 'has not signed in yet');
-  assert.equal(viewErrorText(409, { error: 'not-signed-in', hint: 'rebind' }), 'the contact has a new hub user: run lever stop, then lever up');
-  assert.equal(viewErrorText(409, { error: 'not-signed-in', hint: '<b>other</b>' }), 'has not signed in yet');
-  assert.equal(viewErrorText(409, { error: 'no-record' }), 'the agent has no record on the hub yet');
-  assert.equal(viewErrorText(502, 'bad gateway\n'), errorText(502, 'bad gateway\n'));
-});
-
-test('the operator view constants', () => {
-  assert.equal(CONTACTS_MS, 30000);
-  assert.equal(NOT_SHOWN, 'not shown to the contact');
-  assert.equal(NOT_YET, 'not yet read by the contact');
 });
 
 test('hashAgent takes only a config name', () => {
@@ -480,7 +617,6 @@ test('uploadErrorText maps the fixed words', () => {
 test('filesConfig: uploads and shares are on unless the answer says false', () => {
   assert.deepEqual(filesConfig({ files: { maxBytes: 9, extensions: ['pdf'] } }), { maxBytes: 9, extensions: ['pdf'], uploads: true, shares: true });
   assert.deepEqual(filesConfig({ files: { maxBytes: 9, extensions: [], uploads: false, shares: false } }), { maxBytes: 9, extensions: [], uploads: false, shares: false });
-  assert.equal(contactList({ contacts: [{ login: 'c@x', agents: [], noFiles: true }, { login: 'd@x', agents: [] }] }).map((c) => !!c.noFiles).join(), 'true,false');
 });
 
 test('voiceConfig: only a well-formed object turns the mic on', () => {
@@ -643,83 +779,22 @@ test('speakErrorText: the proxy words in the page words', () => {
   assert.equal(speakErrorText(500, { error: 'weird' }), 'weird (HTTP 500)');
 });
 
-test('new conversation: the operator\'s manager only, and fixed text', () => {
+test('the agent list keeps the new conversation flag for the operator only', () => {
   const l = (over) => agentList({ tier: 'operator', newConversation: true, agents: [], ...over });
   assert.equal(l({}).newConversation, true);
   assert.equal(l({ tier: 'contact' }).newConversation, false, 'only the operator');
   assert.equal(l({ newConversation: 'yes' }).newConversation, false, 'only true');
-  const mgr = { role: 'manager', access: 'message' };
-  assert.equal(newConversationOffered(l({}), mgr), true);
-  assert.equal(newConversationOffered(l({}), { ...mgr, role: 'worker' }), false);
-  assert.equal(newConversationOffered(l({}), { ...mgr, access: 'see' }), false);
-  assert.equal(newConversationOffered(l({ tier: 'contact' }), mgr), false);
-  assert.equal(newConversationOffered(null, mgr), false);
-  assert.equal(newConversationOffered(l({}), null), false);
-  for (const w of ['busy', 'in-progress', 'not-running', 'rate-limited', 'not-allowed', 'unavailable', 'failed', 'origin']) {
-    assert.ok(!newConversationText(409, { error: w }, 'boss').includes('HTTP'), w);
-  }
-  assert.equal(newConversationText(500, { error: '<b>own</b>' }, 'boss'), "boss's new conversation could not be started (HTTP 500).");
-  assert.equal(newConversationText(500, { error: 'constructor' }, 'boss'), "boss's new conversation could not be started (HTTP 500).");
-  assert.match(newConversationText(0, null, 'boss'), /may have started/);
-  assert.ok(!newConversationText(200, { error: 'timeout' }, 'boss').includes('HTTP'));
 });
 
-test('newConversationOutcome: the change\'s own result, the backup only when it is one', () => {
-  assert.equal(newConversationOutcome(200, { state: 'running' }, 'boss'), null);
-  assert.equal(newConversationOutcome(0, 'cannot reach the server', 'boss'), null);
-  assert.equal(newConversationOutcome(502, 'bad gateway', 'boss'), null);
-  assert.equal(newConversationOutcome(200, null, 'boss'), null);
-  assert.deepEqual(newConversationOutcome(200, { state: 'ok', backup: '20261019T054104Z-2' }, 'boss'),
-    { note: 'boss is on a new conversation. The old one is backup 20261019T054104Z-2: `lever conversation restore 20261019T054104Z-2` on the host puts it back.' });
-  for (const backup of [undefined, '', 7, '../x', '20261019T054104Z; rm', '<b>x</b>']) {
-    assert.deepEqual(newConversationOutcome(200, { state: 'ok', backup }, 'boss'), { note: 'boss is on a new conversation.' }, String(backup));
-  }
-  assert.deepEqual(newConversationOutcome(200, { state: 'failed', error: 'failed' }, 'boss'), { error: newConversationText(200, { error: 'failed' }, 'boss') });
-  assert.deepEqual(newConversationOutcome(200, { state: 'failed', error: 'in-progress' }, 'boss'), { error: newConversationText(409, { error: 'in-progress' }, 'boss') });
-  assert.match(newConversationOutcome(404, { error: 'unknown' }, 'boss').note, /lost track/);
-});
 
-test('activityText: text only, controls and bidi gone, the tail kept', () => {
-  assert.equal(activityText(null), null);
-  assert.equal(activityText({ text: 7 }), null);
-  assert.equal(activityText('text'), null);
-  assert.deepEqual(activityText({ text: 'a\r\n\tb\u0000c\u001b[0m\u009b\u202ed\u2066e\u200ff' }), { text: 'a\n\tbc[0mdef', truncated: false });
-  assert.deepEqual(activityText({ text: 'x', truncated: true }), { text: 'x', truncated: true });
-  assert.equal(activityText({ text: 'a\u00adb\u200dc\u{e0041}d' }).text, 'abcd');
-  const long = activityText({ text: 'a'.repeat(ACTIVITY_MAX) + 'end' });
-  assert.equal(long.text.length, ACTIVITY_MAX);
-  assert.ok(long.text.endsWith('end') && long.truncated);
-  // A cut never leaves half a surrogate pair at the start.
-  const emoji = activityText({ text: '😀'.repeat(ACTIVITY_MAX) });
-  assert.ok(!/^[\udc00-\udfff]/.test(emoji.text));
-});
-
-test('activityPath and activityOffered', () => {
-  assert.equal(activityPath('w-1'), '/lever/api/agents/w-1/activity');
-  assert.equal(activityPath('a/../b?c'), '/lever/api/agents/a%2F..%2Fb%3Fc/activity');
-  const a = { access: 'message', id: 'x' };
-  assert.equal(activityOffered({ tier: 'operator' }, a), true);
-  assert.equal(activityOffered({ tier: 'contact' }, a), false);
-  assert.equal(activityOffered({ tier: 'operator' }, { ...a, access: 'see' }), false);
-  assert.equal(activityOffered({ tier: 'operator' }, { ...a, id: '' }), false);
-  assert.equal(activityOffered(null, a), false);
-});
-
-test('activityErrorText: fixed words', () => {
-  assert.equal(activityErrorText(409, { error: 'not-running', state: 'stopped' }, 'w1'), 'w1 is not running (stopped)');
-  assert.equal(activityErrorText(403, { error: 'not-allowed' }, 'w1'), 'this login may not read the terminal');
-  assert.equal(activityErrorText(500, 'boom', 'w1'), 'boom (HTTP 500)');
-});
-
-test("thinkingShown: only after the user's own delivered message, while working or pending", () => {
-  const mine = { id: '1', msg: 'hi', senderId: 'u1' };
-  const reply = { id: '2', msg: 'yo', senderId: 'a1' };
-  const state = { id: '3', msg: 'boss is working', type: 'state-change', senderId: 'hub' };
-  assert.equal(thinkingShown([mine], 'u1', 'a1', 'working', false), true);
-  assert.equal(thinkingShown([mine], 'u1', 'a1', 'idle', true), true, 'pending');
-  assert.equal(thinkingShown([mine], 'u1', 'a1', 'idle', false), false);
-  assert.equal(thinkingShown([mine, reply], 'u1', 'a1', 'working', true), false, 'answered');
-  assert.equal(thinkingShown([mine, state], 'u1', 'a1', 'working', false), true, 'a state line is not an answer');
-  assert.equal(thinkingShown([{ ...mine, dispatchState: 'failed' }], 'u1', 'a1', 'working', true), false);
-  assert.equal(thinkingShown([], 'u1', 'a1', 'working', true), false);
+test('toMark: the server\'s recipients when the page drew no chip for one (S1)', () => {
+  const core = { members: [{ kind: 'agent', name: 'boss' }, { kind: 'agent', name: 'w1' }, { kind: 'agent', name: 'ci-fixer' }, { kind: 'user', handle: 'op' }] };
+  const m = (to) => ({ to });
+  assert.equal(toMark(m(['w1']), core, new Set()), 'to: w1', 'addressed, no chip: named');
+  assert.equal(toMark(m(['w1']), core, new Set(['w1'])), '', 'the chip says it');
+  assert.equal(toMark(m(['w1', 'ci-fixer']), core, new Set(['w1'])), 'to: w1, ci-fixer');
+  assert.equal(toMark(m(['boss', 'w1', 'ci-fixer']), core, new Set()), '', 'every agent: the whole room needs no mark');
+  assert.equal(toMark(m([]), core, new Set()), '');
+  assert.equal(toMark(m(['op']), core, new Set()), '', 'a person addressed is not an agent left without a chip');
+  assert.equal(toMark(m(['w1']), null, new Set()), '');
 });

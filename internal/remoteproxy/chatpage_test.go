@@ -3,7 +3,6 @@ package remoteproxy
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image/png"
 	"io"
@@ -16,8 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/stevegeek/lever/internal/chatledger"
 )
 
 const (
@@ -70,20 +67,19 @@ func (h *pageHub) reached() []string {
 	return append([]string(nil), h.seen...)
 }
 
+// chatConfig is the chat page's config for an operator (chatOp) and a
+// contact (c@x). hub is unused: nothing is forwarded.
 func chatConfig(t *testing.T, hub *pageHub) Config {
 	t.Helper()
-	return Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: testServeHost,
+	return Config{ServeHost: testServeHost,
 		AllowedUsers: []string{chatOp, "c@x"}, Contacts: map[string][]string{"c@x": {"w1"}},
-		ResolveAgents: func(context.Context) (map[string]string, error) {
-			return map[string]string{"w1": agentW1, "boss": chatMgrID}, nil
-		},
 		ContactSession: func(string) error { return nil },
 		ChatAgent:      "boss",
 		Workers:        []string{"w1", "w2", "w3"},
 		ContactSee:     map[string][]string{"c@x": {"w2"}},
 		AgentRecords: func(context.Context) (map[string]AgentRecord, error) {
-			return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "running"}, "w1": {ID: agentW1, Phase: "running"},
-				"w2": {ID: "id-w2", Phase: "running"}, "w3": {ID: "id-w3", Phase: "suspended"}}, nil
+			return map[string]AgentRecord{"boss": {Phase: "running"}, "w1": {Phase: "running"},
+				"w2": {Phase: "running"}, "w3": {Phase: "suspended"}}, nil
 		}}
 }
 
@@ -102,12 +98,14 @@ func chatDo(h http.Handler, login, method, target string, hdr ...string) *httpte
 
 func TestChatPageServesItsFiles(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for path, ctype := range map[string]string{
 		"/lever/chat":                  "text/html; charset=utf-8",
 		"/lever/chat.css":              "text/css; charset=utf-8",
 		"/lever/chat.js":               "text/javascript; charset=utf-8",
 		"/lever/chatcore.js":           "text/javascript; charset=utf-8",
+		"/lever/agentpanel.js":         "text/javascript; charset=utf-8",
+		"/lever/roomadmin.js":          "text/javascript; charset=utf-8",
 		chatManifestPath:               "application/manifest+json",
 		"/lever/icon-192.png":          "image/png",
 		"/lever/icon-512.png":          "image/png",
@@ -165,7 +163,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 		}
 	}
 	for _, need := range []string{"default-src 'none'", "script-src mac.ts.net/lever/;", "style-src mac.ts.net/lever/;",
-		"img-src mac.ts.net/favicon.svg mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+		"img-src mac.ts.net/lever/;", "manifest-src mac.ts.net/lever/;", "connect-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 		"require-trusted-types-for 'script'", "trusted-types 'none'"} {
 		if !strings.Contains(csp, need) {
 			t.Errorf("chat CSP lacks %q: %s", need, csp)
@@ -175,7 +173,7 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 		t.Errorf("push off: the CSP names a worker source: %s", csp)
 	}
 	if want := "default-src 'none'; script-src mac.ts.net/lever/; style-src mac.ts.net/lever/; connect-src 'self'; " +
-		"img-src mac.ts.net/favicon.svg mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
+		"img-src mac.ts.net/lever/; manifest-src mac.ts.net/lever/; base-uri 'none'; form-action 'none'; " +
 		"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'"; csp != want {
 		t.Errorf("chat CSP\n got %s\nwant %s", csp, want)
 	}
@@ -194,9 +192,9 @@ func TestChatPageCSPAllowsNoInlineCode(t *testing.T) {
 	}
 }
 
-func TestChatPageLanding(t *testing.T) {
+func TestChatPageRootRedirect(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, target := range []string{"/", "/?returnTo=//evil.test", "/?x=https://evil.test/lever/chat"} {
 		for _, method := range []string{"GET", "HEAD"} {
 			rw := chatDo(h, chatOp, method, target)
@@ -209,25 +207,24 @@ func TestChatPageLanding(t *testing.T) {
 		}
 	}
 	if got := hub.reached(); len(got) != 0 {
-		t.Fatalf("a landing redirect reached the hub: %v", got)
+		t.Fatalf("the root redirect reached the hub: %v", got)
 	}
-	for _, c := range [][2]string{{"POST", "/"}, {"GET", "/agents"}, {"GET", "/chat"}, {"GET", "/leverage"}, {"GET", "/api/v1/agents"}} {
-		rw := chatDo(h, chatOp, c[0], c[1])
-		if rw.Code != http.StatusOK || rw.Header().Get("Location") != "" {
-			t.Errorf("%s %s: %d, want it forwarded", c[0], c[1], rw.Code)
+	if rw := chatDo(h, chatOp, "POST", "/", "Origin", "https://"+testServeHost); rw.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /: %d, want 405", rw.Code)
+	}
+	for _, p := range []string{"/agents", "/chat", "/leverage", "/api/v1/agents"} {
+		if rw := chatDo(h, chatOp, "GET", p); rw.Code != http.StatusNotFound || rw.Header().Get("Location") != "" {
+			t.Errorf("GET %s: %d, want 404", p, rw.Code)
 		}
-	}
-	if got := strings.Join(hub.reached(), ","); got != "POST /,GET /agents,GET /chat,GET /leverage,GET /api/v1/agents" {
-		t.Fatalf("forwarded %q", got)
 	}
 }
 
 func TestChatPageOwnsItsPrefix(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, p := range []string{"/lever", "/lever/", "/lever/nope", "/lever/chat/", "/lever/chat.html", "/lever/chatui/chat.js",
 		"/lever/api/", "/lever/api/chat", "/lever/api/chat/x", "/lever/api/agents/", "/lever/api/agents/w1", "/lever/api/agentsx", "/lever/chatcore.test.mjs", "/lever/chat.test.mjs", "/lever/chatcss.test.mjs",
-		"/lever/fakebrowser.mjs", "/lever/package.json"} {
+		"/lever/fakebrowser.mjs", "/lever/chatfixture.mjs", "/lever/package.json"} {
 		rw := chatDo(h, chatOp, "GET", p)
 		if rw.Code != http.StatusNotFound || rw.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("GET %s: %d (Cache-Control %q), want an uncached 404", p, rw.Code, rw.Header().Get("Cache-Control"))
@@ -243,7 +240,7 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 		t.Errorf("GET /lever/../api/v1/agents: %d, want 400", rw.Code)
 	}
 	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH", "OPTIONS"} {
-		for _, p := range []string{chatPagePath, chatAgentsPath, "/lever/chat.js", chatManifestPath, "/lever/icon-192.png"} {
+		for _, p := range []string{chatPagePath, "/lever/chat.js", chatManifestPath, "/lever/icon-192.png"} {
 			if rw := chatDo(h, chatOp, m, p); rw.Code != http.StatusMethodNotAllowed || rw.Header().Get("Allow") != "GET, HEAD" {
 				t.Errorf("%s %s: %d Allow %q, want 405 and the allowed methods", m, p, rw.Code, rw.Header().Get("Allow"))
 			}
@@ -254,37 +251,9 @@ func TestChatPageOwnsItsPrefix(t *testing.T) {
 	}
 }
 
-func TestChatPageOffLeavesEveryPathToTheHub(t *testing.T) {
-	hub := newPageHub(t)
-	cfg := chatConfig(t, hub)
-	cfg.ChatAgent = ""
-	h := NewHandler(cfg)
-	paths := []string{"/", chatPagePath, "/lever/chat.js", chatAgentsPath, "/lever/nope"}
-	for _, p := range paths {
-		if rw := chatDo(h, chatOp, "GET", p); rw.Code != http.StatusOK || rw.Body.String() != "{}" {
-			t.Errorf("GET %s: %d %q, want the hub's answer", p, rw.Code, rw.Body)
-		}
-	}
-	if got := hub.reached(); len(got) != len(paths) {
-		t.Fatalf("the hub saw %v, want all of %v", got, paths)
-	}
-}
-
-func TestChatPageNeedsAVerifiedLogin(t *testing.T) {
-	hub := newPageHub(t)
-	cfg := chatConfig(t, hub)
-	cfg.AllowedUsers, cfg.Contacts = nil, nil
-	h := NewHandler(cfg)
-	for _, p := range []string{"/", chatPagePath, chatAgentsPath} {
-		if rw := chatDo(h, chatOp, "GET", p); rw.Code != http.StatusOK || rw.Body.String() != "{}" {
-			t.Errorf("GET %s: %d %q, want it forwarded", p, rw.Code, rw.Body)
-		}
-	}
-}
-
 func TestChatPageStaysBehindTheGate(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for name, hdr := range map[string][]string{
 		"unknown login":      {"Tailscale-User-Login", "stranger@x"},
 		"cross origin":       {"Origin", "https://evil.test"},
@@ -313,24 +282,6 @@ func TestChatPageStaysBehindTheGate(t *testing.T) {
 	if rw.Code != http.StatusForbidden {
 		t.Errorf("foreign Host: %d, want 403", rw.Code)
 	}
-	cfg := chatConfig(t, hub)
-	cfg.Session = &stubSession{err: errors.New("login failed")}
-	if rw := chatDo(NewHandler(cfg), chatOp, "GET", chatPagePath); rw.Code != http.StatusBadGateway {
-		t.Errorf("no hub session: %d, want 502", rw.Code)
-	}
-}
-
-func TestValidHubID(t *testing.T) {
-	for _, good := range []string{"a", "id-mgr", "0191f2c4-7b1e-7c3a-9d2e-3f4a5b6c7d8e", "A_b-9", strings.Repeat("a", 128)} {
-		if !validHubID(good) {
-			t.Errorf("validHubID(%q) = false", good)
-		}
-	}
-	for _, bad := range []string{"", " ", "a b", "a/b", "a:b", "a.b", "..", "a%2f", "a\n", "a\x00", "é", "a\"", "a'", "<a>", strings.Repeat("a", 129)} {
-		if validHubID(bad) {
-			t.Errorf("validHubID(%q) = true", bad)
-		}
-	}
 }
 
 func TestChatPageAuditsEveryAnswer(t *testing.T) {
@@ -339,7 +290,7 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 	var mu sync.Mutex
 	var lines []AuditLine
 	cfg.Audit = func(l AuditLine) { mu.Lock(); lines = append(lines, l); mu.Unlock() }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	for _, c := range []struct {
 		method, path string
 		status       int
@@ -348,8 +299,6 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 		{"GET", chatPagePath, http.StatusOK},
 		{"GET", "/lever/chat.js", http.StatusOK},
 		{"GET", chatAgentsPath, http.StatusOK},
-		{"GET", "/lever/nope", http.StatusNotFound},
-		{"POST", chatPagePath, http.StatusMethodNotAllowed},
 	} {
 		lines = nil
 		chatDo(h, chatOp, c.method, c.path)
@@ -357,49 +306,20 @@ func TestChatPageAuditsEveryAnswer(t *testing.T) {
 			t.Errorf("%s %s: audit %+v, want one allow line with status %d", c.method, c.path, lines, c.status)
 		}
 	}
-}
-
-func TestChatPagePostIsStillRecorded(t *testing.T) {
-	const key = "dm:agent:id-mgr:user:u-op"
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{"id":"m1","content":"hello","sender":"user:op","createdAt":"2026-10-02T10:00:00Z"}`)
-			return
+	for _, c := range []struct {
+		method, path string
+		status       int
+		decision     Decision
+	}{
+		{"GET", "/lever/nope", http.StatusNotFound, DecisionNotFound},
+		{"GET", "/agents", http.StatusNotFound, DecisionNotFound},
+		{"POST", chatPagePath, http.StatusMethodNotAllowed, DecisionDenyWrite},
+	} {
+		lines = nil
+		chatDo(h, chatOp, c.method, c.path)
+		if len(lines) != 1 || lines[0].Decision != c.decision || lines[0].Status != c.status {
+			t.Errorf("%s %s: audit %+v, want one %s line with status %d", c.method, c.path, lines, c.decision, c.status)
 		}
-		_, _ = io.WriteString(w, `{"id":"`+chatUID+`"}`)
-	}))
-	t.Cleanup(hub.Close)
-	var got []chatledger.Entry
-	cfg := Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: testServeHost,
-		AllowedUsers:  []string{chatOp},
-		ResolveAgents: func(context.Context) (map[string]string, error) { return map[string]string{"boss": chatMgrID}, nil },
-		AgentRecords: func(context.Context) (map[string]AgentRecord, error) {
-			return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "running"}}, nil
-		},
-		ChatAgent:  "boss",
-		ChatLedger: func(e chatledger.Entry) error { got = append(got, e); return nil }}
-	h := NewHandler(cfg)
-
-	var list agentsAnswer
-	if err := json.Unmarshal(chatDo(h, chatOp, "GET", chatAgentsPath).Body.Bytes(), &list); err != nil || len(list.Agents) == 0 || list.Agents[0].Conversation != key {
-		t.Fatalf("agent list %+v (%v), want the manager's conversation %s first", list, err, key)
-	}
-	if _, agent, ok := chatDMAgent("POST", chatConversationsPrefix+key+"/messages"); !ok || agent != chatMgrID {
-		t.Fatal("the list's conversation key is not a recorded DM route")
-	}
-	req := proxyRequest("POST", chatConversationsPrefix+list.Agents[0].Conversation+"/messages", strings.NewReader(`{"content":"hello"}`))
-	req.Header.Set("Tailscale-User-Login", chatOp)
-	req.Header.Set("Origin", "https://"+testServeHost)
-	req.Header.Set("Content-Type", "application/json")
-	rw := httptest.NewRecorder()
-	h.ServeHTTP(rw, req)
-	if rw.Code != http.StatusCreated {
-		t.Fatalf("post: %d %s", rw.Code, rw.Body)
-	}
-	if len(got) != 1 || got[0].Login != chatOp || got[0].Tier != chatledger.TierOperator || got[0].AgentID != chatMgrID ||
-		got[0].Conversation != key || got[0].MessageID != "m1" || got[0].Text != "hello" {
-		t.Fatalf("ledger %+v, want one operator entry for the manager DM", got)
 	}
 }
 
@@ -424,7 +344,7 @@ func TestMarkupSinkRuleOpen(t *testing.T) {
 // The page shows agent text on the operator's origin, so its script may only
 // ever write text.
 func TestChatPageHasNoMarkupSink(t *testing.T) {
-	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chat.js", "chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/sw.js"} {
 		b, err := chatUI.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -441,37 +361,58 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Error("sw.js must call openWindow( exactly once")
 	}
 	// The one method named open is chat.js's upload XMLHttpRequest.
-	for _, name := range []string{"chatui/chatcore.js", "chatui/sw.js"} {
+	for _, name := range []string{"chatui/chatcore.js", "chatui/agentpanel.js", "chatui/roomadmin.js", "chatui/sw.js"} {
 		b, _ := chatUI.ReadFile(name)
 		if m := regexp.MustCompile(`\.\s*open\s*\(`).Find(b); m != nil {
 			t.Errorf("%s contains %q: no script but chat.js calls a method named open", name, m)
 		}
 	}
-	// What the script may build and reach, counted: elements div, li, ul,
-	// button, span, a (file download) and option (voice name, set as text);
-	// href only on the two fixed links and lever's own download route; fetches
-	// only via the api helper and read-aloud's to lever's speak route; one
-	// XMLHttpRequest for upload. A new element, attribute or request shows up
-	// here to be reviewed.
+	// What the script may build and reach, counted: elements div, li,
+	// button, span, code and pre (message text, set as text), a (file
+	// download) and option (voice name, set as text); text nodes; href only
+	// on lever's own download route; fetches only via the api helper and
+	// read-aloud's to lever's speak route; one XMLHttpRequest for upload; one
+	// event for the page's other scripts. A new element, attribute or request
+	// shows up here to be reviewed.
 	js, err := chatUI.ReadFile("chatui/chat.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:            25,
-		`createElement\('div'\)`:     11, // the thinking dots' row, meta and body
-		`createElement\('li'\)`:      4,
-		`createElement\('a'\)`:       1,
-		`createElement\('button'\)`:  4,
-		`createElement\('option'\)`:  1,
-		`createElement\('ul'\)`:      1,
-		`createElement\('span'\)`:    3, // the dots and their fixed spoken words
-		`setAttribute\(`:             6, // the mic's name says when dictation is sent at once; a dot is aria-hidden
-		`setAttribute\('href', `:     2,
-		`setAttribute\('download', `: 1,
-		`new XMLHttpRequest\(`:       1,
-		`\.\s*open\s*\(`:             1,
-		`\bfetch\(`:                  2,
+		`createElement\(`:        20,
+		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
+		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
+		`createElement\('a'\)`:   1,
+		// A room row's button, a speaker.
+		`createElement\('button'\)`: 2,
+		`createElement\('option'\)`: 1,
+		`createElement\('ul'\)`:     0,
+		`createElement\('span'\)`:   3, // the dots and their fixed spoken words; span() for list text
+		// A message's code, block or mention chip, each set with setText.
+		`createElement\(p\.kind === 'block' \? 'pre' : p\.kind === 'code' \? 'code' : 'span'\)`: 1,
+		`createTextNode\(`: 3,
+		// The mic's name; aria-hidden on dots; data-agent on a member, an
+		// agent message's sender and a room of two's title (each a checked
+		// name); aria-current on the open room; aria-pressed on All and To
+		// me; a completion's role and aria-selected; the message box's
+		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
+		// on a panel's button; role button and tabindex 0 on an operator's
+		// member chip and sender (agentHook, the keyboard's way to the info).
+		`setAttribute\(`:                          19,
+		`setAttribute\('data-agent', m\.name\)`:   1,
+		`setAttribute\('data-agent', agent\)`:     1,
+		`setAttribute\('role', 'button'\)`:        1,
+		`setAttribute\('tabindex', '0'\)`:         1,
+		`setAttribute\('data-agent', dmAgent\)`:   1,
+		`setAttribute\('aria-activedescendant', `: 1,
+		`setAttribute\('href', `:                  1,
+		`setAttribute\('download', `:              1,
+		`dispatchEvent\(`:                         2,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`:                                                                                                              1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:agents', \{ detail: \{ login: roster\.login, tier: roster\.tier, newConversation: roster\.newConversation === true, agents \} \}\)\)`: 1,
+		`new XMLHttpRequest\(`: 1,
+		`\.\s*open\s*\(`:       1,
+		`\bfetch\(`:            1, // read-aloud's; the rest go through chatcore.js's api
 		`serviceWorker\.register\(swScriptURL\(\), \{ scope: '/lever/' \}\)`: 1,
 		// The one Trusted Types policy, whose only output is the worker URL.
 		`createPolicy\(`: 1,
@@ -496,6 +437,99 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {
 			t.Errorf("chat.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
+		}
+	}
+	// agentpanel.js, the operator's agent tools, counted the same way:
+	// list text in span, button, option, dt and dd, set as text; one text
+	// node (a header button's name); href only on lever's terminal route,
+	// from terminalPath (a checked, encoded agent name); fetches only via
+	// its api helper and its live stream reader; one event, asking chat.js
+	// for the lists again and one for them to be read again; no other
+	// origin.
+	panel, err := chatUI.ReadFile("chatui/agentpanel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for re, want := range map[string]int{
+		`createElement\(`:           6,
+		`createElement\('span'\)`:   2,
+		`createElement\('button'\)`: 1,
+		`createElement\('option'\)`: 1,
+		`createElement\('dt'\)`:     1,
+		`createElement\('dd'\)`:     1,
+		`createTextNode\(`:          1,
+		// href from terminalPath; aria-expanded, aria-hidden, aria-label.
+		`setAttribute\(`:                 4,
+		`setAttribute\('href', p\)`:      1,
+		`const p = terminalPath\(name\)`: 1,
+		"return NAME\\.test\\(str\\(name\\)\\) \\? `/lever/terminal/\\$\\{encodeURIComponent\\(name\\)\\}` : '';": 1,
+		`dispatchEvent\(`: 2,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room-request'\)\)`: 1,
+		`document\.dispatchEvent\(new CustomEvent\('lever:reload'\)\)`:       1,
+		`\bfetch\(`: 1,
+		`fetch\(agentPath\(me\.name, 'live'\), \{ credentials: 'same-origin', redirect: 'manual'`: 1,
+		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                   0,
+		`https?:|//[a-z]`:           0,
+		`createPolicy|trustedTypes`: 0,
+		`\.style\b`:                 0,
+	} {
+		if got := len(regexp.MustCompile(re).FindAll(panel, -1)); got != want {
+			t.Errorf("agentpanel.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
+		}
+	}
+	// roomadmin.js, the room and agent dialogs: plain elements with text
+	// only, fixed lever routes only, two attributes that carry no network
+	// text but the broker's checked names (aria-label on a member's button),
+	// one event back to chat.js (lever:open-room, or lever:reload).
+	adm, err := chatUI.ReadFile("chatui/roomadmin.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for re, want := range map[string]int{
+		`createElement\(`:                              1, // make()
+		`createElement\(tag\)`:                         1,
+		`createTextNode\(`:                             1,
+		`\bfetch\(`:                                    0, // chatcore.js's api helper
+		`setAttribute\(`:                               6,
+		`setAttribute\('aria-labelledby', id\)`:        1,
+		`setAttribute\('role', 'alert'\)`:              2,
+		`setAttribute\('aria-label', 'Members'\)`:      1,
+		`setAttribute\('aria-describedby', hint\.id\)`: 1,
+		`setAttribute\('aria-label', isMe\(m\)`:        1,
+		`dispatchEvent\(`:                              1,
+		`document\.dispatchEvent\(new CustomEvent\(name, \{ detail \}\)\)`:      1,
+		`detail\.room \|\| detail\.agent \? 'lever:open-room' : 'lever:reload'`: 1,
+		`innerText|outerText|\.html\b`:                                          0,
+		`'/lever/api/[^']*'`:                                                    5, // each named below
+		`'/lever/api/rooms'`:                                                    1,
+		`'/lever/api/rooms/candidates'`:                                         2,
+		`'/lever/api/templates'`:                                                1,
+		`'/lever/api/agents'`:                                                   1,
+		"`\\$\\{roomPath\\(":                                                    3, // members, members/remove, and the members add after a start
+		`roomPath\(r\.id\), \{ method: 'DELETE' \}`:                             1,
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`:     0,
+		`localStorage|sessionStorage|document\.cookie`:                          0,
+	} {
+		if got := len(regexp.MustCompile(re).FindAll(adm, -1)); got != want {
+			t.Errorf("roomadmin.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
+		}
+	}
+	// chatcore.js: the one api helper the three scripts share, to a path its
+	// caller gives (each a fixed lever route or one built from a checked
+	// name or id), credentials same-origin, never following a redirect.
+	core, err := chatUI.ReadFile("chatui/chatcore.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for re, want := range map[string]int{
+		`\bfetch\(`: 1,
+		`fetch\(path, \{ credentials: 'same-origin', redirect: 'manual'`:    1,
+		`createElement\(|createTextNode\(|setAttribute\(|dispatchEvent\(`:   0,
+		`new EventSource|XMLHttpRequest|WebSocket|serviceWorker|sendBeacon`: 0,
+		`https?:|//[a-z]`: 0,
+	} {
+		if got := len(regexp.MustCompile(re).FindAll(core, -1)); got != want {
+			t.Errorf("chatcore.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)
 		}
 	}
 	page, err := chatUI.ReadFile("chatui/chat.html")
@@ -534,7 +568,8 @@ func TestServiceWorkerIsPushOnly(t *testing.T) {
 		`importScripts`:                         0,
 		`skipWaiting|clients\.claim`:            0,
 		`\bfetch\(`:                             1,
-		`fetch\('/lever/api/agents'`:            1,
+		`getList\('/lever/api/agents'\)`:        1,
+		`getList\('/lever/api/rooms'\)`:         1,
 		`openWindow\(`:                          1,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(js, -1)); got != want {
@@ -566,15 +601,27 @@ func TestChatPageEmbedsOnlyThePage(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := "apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,sw.js"
+	want := "agentpanel.js,apple-touch-icon.png,chat.css,chat.html,chat.js,chatcore.js,icon-192.png,icon-512.png,icon-maskable-512.png,roomadmin.js,sw.js," +
+		"terminal.css,terminal.html,terminal.js,vendor"
 	if got := strings.Join(names, ","); got != want {
 		t.Fatalf("embedded %s, want only the page's files: %s", got, want)
+	}
+	vendor, err := chatUI.ReadDir("chatui/vendor/xterm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names = nil
+	for _, e := range vendor {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, ","); got != "LICENSE,xterm.css,xterm.js" {
+		t.Fatalf("embedded vendor/xterm: %s", got)
 	}
 }
 
 func TestChatManifest(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	rw := chatDo(h, chatOp, "GET", chatManifestPath)
 	if rw.Code != http.StatusOK || rw.Header().Get("Content-Type") != "application/manifest+json" {
 		t.Fatalf("%d %q, want 200 application/manifest+json", rw.Code, rw.Header().Get("Content-Type"))
@@ -640,22 +687,23 @@ func TestChatManifestShortName(t *testing.T) {
 	}
 }
 
-// A contact lands on the page and never gets the hub's shell or console.
+// A contact lands on the page; nothing else is there for it.
 func TestChatPageForContacts(t *testing.T) {
-	hub := newPageHub(t)
 	var lines []AuditLine
-	cfg := chatConfig(t, hub)
+	cfg := chatConfig(t, nil)
 	cfg.Audit = func(l AuditLine) { lines = append(lines, l) }
-	h := NewHandler(cfg)
-	for _, p := range []string{"/", "/agents", "/chat/dm/" + url.PathEscape("dm:agent:"+agentW1+":user:u-c"), "/settings", "/agents/" + chatMgrID + "/terminal"} {
-		for _, m := range []string{"GET", "HEAD"} {
-			rw := chatDo(h, "c@x", m, p)
-			if rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath || rw.Header().Get("Cache-Control") != "no-store" {
-				t.Errorf("%s %s as a contact: %d %q, want 302 %s", m, p, rw.Code, rw.Header().Get("Location"), chatPagePath)
+	h := newTestHandler(cfg)
+	for _, m := range []string{"GET", "HEAD"} {
+		if rw := chatDo(h, "c@x", m, "/"); rw.Code != http.StatusFound || rw.Header().Get("Location") != chatPagePath {
+			t.Errorf("%s / as a contact: %d %q, want 302 %s", m, rw.Code, rw.Header().Get("Location"), chatPagePath)
+		}
+		for _, p := range []string{"/agents", "/chat/dm/" + url.PathEscape("dm:agent:id-w1:user:u-c"), "/settings", "/agents/" + chatMgrID + "/terminal"} {
+			if rw := chatDo(h, "c@x", m, p); rw.Code != http.StatusNotFound {
+				t.Errorf("%s %s as a contact: %d, want 404", m, p, rw.Code)
 			}
 		}
 	}
-	for _, p := range []string{chatPagePath, "/lever/chat.js", "/lever/chatcore.js", "/lever/chat.css", "/lever/icon-192.png", chatManifestPath, chatAgentsPath} {
+	for _, p := range []string{chatPagePath, "/lever/chat.js", "/lever/chatcore.js", "/lever/roomadmin.js", "/lever/chat.css", "/lever/icon-192.png", chatManifestPath, chatAgentsPath} {
 		if rw := chatDo(h, "c@x", "GET", p); rw.Code != http.StatusOK {
 			t.Errorf("GET %s as a contact: %d", p, rw.Code)
 		}
@@ -665,19 +713,15 @@ func TestChatPageForContacts(t *testing.T) {
 			t.Errorf("GET %s: %d, want %d", p, rw.Code, code)
 		}
 	}
-	for _, p := range []string{chatPagePath, chatAgentsPath} {
-		if rw := chatDo(h, "c@x", "POST", p, "Origin", "https://"+testServeHost); rw.Code != http.StatusMethodNotAllowed {
-			t.Errorf("POST %s: %d, want 405", p, rw.Code)
-		}
+	if rw := chatDo(h, "c@x", "POST", chatPagePath, "Origin", "https://"+testServeHost); rw.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST %s: %d, want 405", chatPagePath, rw.Code)
 	}
-	// Only the list reaches the hub, with the contact's own session.
-	for _, r := range hub.reached() {
-		if r != "GET /api/v1/chat/dms" {
-			t.Errorf("the hub saw a page request: %s", r)
-		}
+	// POST /lever/api/agents starts an agent: an operator's action.
+	if rw := chatDo(h, "c@x", "POST", chatAgentsPath, "Origin", "https://"+testServeHost); rw.Code != http.StatusForbidden {
+		t.Errorf("POST %s as a contact: %d, want 403", chatAgentsPath, rw.Code)
 	}
 	for _, l := range lines {
-		if l.TSLogin != "c@x" || (l.Decision != DecisionAllow) {
+		if l.TSLogin != "c@x" || (l.Decision != DecisionAllow && l.Decision != DecisionNotFound && l.Decision != DecisionDenyAction && l.Decision != DecisionDenyWrite) {
 			t.Errorf("audit %+v", l)
 		}
 	}
@@ -685,7 +729,7 @@ func TestChatPageForContacts(t *testing.T) {
 
 func TestContactManifestIsGeneric(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	c := chatDo(h, "c@x", "GET", chatManifestPath)
 	o := chatDo(h, chatOp, "GET", chatManifestPath)
 	if strings.Contains(c.Body.String(), "boss") || !strings.Contains(o.Body.String(), "boss") {
@@ -697,40 +741,5 @@ func TestContactManifestIsGeneric(t *testing.T) {
 	}
 	if c.Header().Get("ETag") == o.Header().Get("ETag") {
 		t.Fatal("two manifests share an ETag")
-	}
-}
-
-// The fence's hub rules are unchanged under landing chat.
-func TestContactFenceUnchangedUnderChat(t *testing.T) {
-	hub := newPageHub(t)
-	hub.me = func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"id":"u-c"}`) }
-	h := NewHandler(chatConfig(t, hub))
-	for _, p := range []string{"/api/v1/agents/" + chatMgrID, "/api/v1/chat/conversations/" + url.PathEscape("dm:agent:id-w2:user:u-c") + "/messages",
-		"/api/v1/chat/conversations/" + url.PathEscape("dm:agent:"+chatMgrID+":user:u-c") + "/messages", "/api/v1/projects/x"} {
-		if rw := chatDo(h, "c@x", "GET", p); rw.Code != http.StatusForbidden {
-			t.Errorf("GET %s: %d, want 403", p, rw.Code)
-		}
-	}
-	own := "/api/v1/chat/conversations/" + url.PathEscape("dm:agent:"+agentW1+":user:u-c") + "/messages"
-	if rw := chatDo(h, "c@x", "GET", own); rw.Code != http.StatusOK {
-		t.Errorf("GET %s: %d, want 200", own, rw.Code)
-	}
-	if rw := chatDo(h, "c@x", "GET", "/assets/app.js"); rw.Code != http.StatusOK {
-		t.Errorf("a static asset: %d", rw.Code)
-	}
-}
-
-func TestContactLandingWithoutChat(t *testing.T) {
-	hub := newPageHub(t)
-	cfg := chatConfig(t, hub)
-	cfg.ChatAgent = ""
-	h := NewHandler(cfg)
-	for _, p := range []string{"/", chatPagePath, "/agents"} {
-		if rw := chatDo(h, "c@x", "GET", p); rw.Code != 200 || !strings.Contains(rw.Body.String(), "<h1>Chat</h1>") {
-			t.Fatalf("%s: %d %s", p, rw.Code, rw.Body.String())
-		}
-	}
-	if rw := chatDo(h, "c@x", "GET", chatAgentsPath); rw.Code == http.StatusOK && strings.Contains(rw.Body.String(), "agents") {
-		t.Fatalf("the agent list answered with the page off: %s", rw.Body)
 	}
 }

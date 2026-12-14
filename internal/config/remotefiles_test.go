@@ -11,7 +11,7 @@ import (
 
 func filesApp() *App {
 	return &App{Name: "boss", Tree: "/t", Workers: []Worker{{Name: "w1", Dir: "workers/w1"}},
-		Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net", Landing: RemoteLandingChat,
+		Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net",
 			AllowedUsers: []RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: TierContact, Agents: []string{"w1"}}}}}
 }
 
@@ -22,7 +22,6 @@ func TestRemoteFilesValidation(t *testing.T) {
 	}{
 		"off":              {func(a *App) {}, ""},
 		"on":               {func(a *App) { a.Remote.Files.Enabled = true }, ""},
-		"on console":       {func(a *App) { a.Remote.Files.Enabled = true; a.Remote.Landing = "" }, "landing: chat"},
 		"max 100 MiB":      {func(a *App) { a.Remote.Files.MaxBytes = 100 << 20 }, ""},
 		"max over":         {func(a *App) { a.Remote.Files.MaxBytes = 100<<20 + 1 }, "max_bytes"},
 		"max negative":     {func(a *App) { a.Remote.Files.MaxBytes = -1 }, "max_bytes"},
@@ -66,10 +65,11 @@ func TestFilesGetters(t *testing.T) {
 	if a.Remote.Files.Extensions[0] != "pdf" {
 		t.Fatal("the getter must return a copy")
 	}
-	a.Remote.Landing = ""
+	a.Remote.Enabled = false
 	if a.FilesOn() {
-		t.Fatal("files need landing chat")
+		t.Fatal("files need remote access")
 	}
+	a.Remote.Enabled = true
 	ws := a.AgentWorkspaces()
 	if ws["boss"] != "." || ws["w1"] != "workers/w1" || len(ws) != 2 {
 		t.Fatalf("%v", ws)

@@ -5,6 +5,8 @@ package config
 import (
 	"cmp"
 	"time"
+
+	"github.com/stevegeek/lever/internal/identity"
 )
 
 // Grant is a self-obtain capability grant on an agent (mint a token for itself).
@@ -129,11 +131,10 @@ func (m EgressMode) valid() bool {
 	return m == "" || m == EgressOpen || m == EgressClosed
 }
 
-// Messaging is the broker's message-routing policy, not capability grants:
-// identities come from mTLS, recipients from config.
+// Messaging is the broker's message-routing settings, not capability
+// grants: identities come from mTLS, and who may message whom from rooms
+// (App.Rooms, Template.Rooms). It refuses unknown keys (UnmarshalYAML).
 type Messaging struct {
-	// WorkerToWorker permits worker-to-worker sends; unset means allowed.
-	WorkerToWorker *bool `yaml:"worker_to_worker"`
 	// Queue bounds the broker's queue of messages to agents that are not
 	// running. The json tag keeps it out of brokerctl.ConfigHash while
 	// unset.
@@ -210,15 +211,14 @@ type Manager struct {
 	// root-confined like PromptFile: the tar decides what code runs as the
 	// agent, so an agent in the mounted tree must not be able to author it.
 	ImageTar string `yaml:"image_tar"`
-	// Model is passed verbatim as `scion start --model`. Empty leaves the
-	// choice to scion, whose default can move with the pin.
+	// Model is passed verbatim as claude's --model. Empty leaves the choice
+	// to Claude Code, whose default can move with its version.
 	Model      string `yaml:"model"`
 	PromptFile string `yaml:"prompt_file"`
-	// InstructionsFile is the agent's standing instructions, delivered through
-	// scion's `agent_instructions` channel into the agent's user-level
-	// ~/.claude/CLAUDE.md, never through argv: PromptFile, the boot task,
-	// rides scion's argv into a single tmux word capped at 16 KiB. Host-only
-	// and root-confined like PromptFile. Create-time only.
+	// InstructionsFile is the agent's standing instructions, delivered as a
+	// file lever-agent init writes into the agent's user-level
+	// ~/.claude/CLAUDE.md, never through argv. Host-only and root-confined
+	// like PromptFile. Create-time only.
 	InstructionsFile string `yaml:"instructions_file"`
 	// ReadOnly lists tree directories (tree-relative, forward slashes) the
 	// manager container sees read-only: a tree can hold code the host also
@@ -229,7 +229,7 @@ type Manager struct {
 	// the parent away and creates a writable directory at the protected path.
 	// Workers never see these mounts, so no worker dir may overlap an entry.
 	// Every entry must be a real directory reached through no symlink.
-	// Create-time only: scion stores a record's volumes for life.
+	// Create-time only: the agent record stores its mounts for life.
 	ReadOnly []string `yaml:"read_only"`
 	// ClaudeSettings and AfterCompactNote are applied at every start, a
 	// resume included.
@@ -241,7 +241,7 @@ type Manager struct {
 	// Resources is create-time only.
 	Resources Resources `yaml:"resources"`
 	// SkipRmConfirm lets Claude Code delete critical paths with no
-	// confirmation (scion.SkipPermissionsEnv). Off unless set. Create-time
+	// confirmation (agentrt.SkipPermissionsEnv). Off unless set. Create-time
 	// only, like Resources.
 	SkipRmConfirm  bool            `yaml:"even_more_dangerously_skip_permissions"`
 	AllowPorts     []int           `yaml:"allow_ports"`
@@ -310,59 +310,6 @@ type WorkerSessions struct {
 	Expiry time.Duration `yaml:"expiry" json:",omitempty"`
 }
 
-type ScionConfig struct {
-	// Binary is a host path to an already-built linux scion binary, installed
-	// as-is, so the jail host needs no Go toolchain or egress. Mutually
-	// exclusive with Source and Version.
-	Binary string `yaml:"binary"`
-	// Source is a host path to a scion source checkout to cross-compile.
-	// Mutually exclusive with Version.
-	Source string `yaml:"source"`
-	// Version pins a scion module version or commit that lever fetches and
-	// cross-compiles.
-	Version string `yaml:"version"`
-	// AgentRole overrides the role lever passes to `scion start`. Empty means
-	// `baseline` whenever the installed scion has a --role flag. lever probes
-	// the binary for the flag rather than guessing from the pin, because
-	// scion's default for an unspecified role is full, which would give an
-	// agent hub authority (agent create, lifecycle, project-secret-read).
-	//
-	// `baseline` is heartbeat and self-token-refresh only. `readonly` cannot
-	// heartbeat, so a live agent cannot run on it. `full` grants exactly the
-	// authority the jail model exists to withhold. Naming any role on a scion
-	// with no --role flag is a hard error, never a silent downgrade.
-	AgentRole string `yaml:"agent_role"`
-	// Telemetry selects the jail's ~/.scion/settings.yaml `telemetry:` block,
-	// which scion turns into every agent's SCION_TELEMETRY_* env.
-	Telemetry ScionTelemetryMode `yaml:"telemetry"`
-}
-
-// ScionTelemetryMode selects the agents' sciontool telemetry posture.
-//
-//   - off (the default): lever writes `telemetry.enabled: false`. sciontool
-//     telemetry defaults on, but with no cloud destination the in-container
-//     OTLP receiver does not start, so every Claude hook (every tool call
-//     included) dials 127.0.0.1:4317, is refused, and waits out a ~10 s export
-//     and a 5 s shutdown timeout. Without a cloud exporter nothing is kept
-//     anyway.
-//   - scion-default: lever leaves the key to scion and the operator, removing
-//     only the exact block `off` wrote. A cloud destination is new egress and
-//     a credential in the jail, so lever does not manage it.
-type ScionTelemetryMode string
-
-const (
-	ScionTelemetryOff          ScionTelemetryMode = "off"
-	ScionTelemetryScionDefault ScionTelemetryMode = "scion-default"
-)
-
-func (m ScionTelemetryMode) valid() bool {
-	return m == "" || m == ScionTelemetryOff || m == ScionTelemetryScionDefault
-}
-
-// scionAgentRoles are scion's roles, checked so a typo fails at config load
-// rather than as an opaque scion start error.
-var scionAgentRoles = []string{"none", "readonly", "baseline", "full"}
-
 // Security holds opt-in image policy, applied to the manager's and every
 // worker's image.
 type Security struct {
@@ -387,39 +334,30 @@ type Operator struct {
 	DirectiveExpiryMax time.Duration `yaml:"directive_expiry_max"`
 }
 
-// SSH is the opt-in `lever ssh`: an SSH session into an agent over scion's
-// hub relay (conduit), for the host operator only. Off, lever keeps the
-// relay pinned off. On, it needs a scion with the hub's conduit controls,
-// and lever keeps the relay off until it can prove they are in force.
-type SSH struct {
-	Enabled bool `yaml:"enabled"`
-	// DenyPorts are agent-local ports no tunnel or SSH forward may reach,
-	// added to the ones lever always denies (its own listeners in the agent).
-	DenyPorts []int `yaml:"deny_ports"`
-}
-
-// Remote configures the opt-in remote-access proxy: a host-side reverse
-// proxy that injects the operator's hub session behind an authenticating
-// front that sets a verified identity header. The hub web UI is enabled only
-// when this is on.
+// Remote configures the opt-in remote-access proxy: the host-side chat page
+// and terminal, behind an authenticating front that sets a verified
+// identity header.
 type Remote struct {
 	Enabled bool `yaml:"enabled"`
 	// Port is the host loopback port the proxy binds.
 	Port int `yaml:"port"`
 	// BaseURL is the public origin the operator reaches this instance on. Its
 	// host becomes the proxy's ServeHost, which every Origin-bearing request
-	// must match. It is not passed to the hub as --base-url, which would also
-	// become the agents' SCION_HUB_ENDPOINT, unreachable from the jail.
+	// must match.
 	BaseURL string `yaml:"base_url"`
 	// AllowedUsers, when non-empty, pins requests to these logins, matched
-	// exactly against the IdentityHeader value. The same list names the hub
-	// users the login path creates. See RemoteUser.
+	// exactly against the IdentityHeader value. See RemoteUser.
 	AllowedUsers []RemoteUser `yaml:"allowed_users"`
+	// RoomContacts is the contacts this instance lets into rooms: each a
+	// tier: contact login of AllowedUsers. It places nobody in a room; a
+	// contact is in a configured room only where its people: lists it, or
+	// in a page room an operator added it to. Empty by default: then a
+	// contact is in no room but its rooms of two.
+	RoomContacts []string `yaml:"room_contacts"`
 	// IdentityHeader is the header the authenticating front puts the
 	// verified login in. The proxy trusts it only because only the front can
-	// reach the listener, and strips it before forwarding to the hub. It may
-	// not name a header that carries a browser credential, routing, or an
-	// identity scion reads.
+	// reach the listener. It may not name a header that carries a browser
+	// credential or routing, or one any hop can set.
 	IdentityHeader string `yaml:"identity_header"`
 	// Bind is the address the proxy listens on. Whatever can reach it can
 	// assert any identity header, so a non-loopback address must be one the
@@ -436,23 +374,16 @@ type Remote struct {
 	// refused. Off by default: anything that reaches the listener directly
 	// can set that header.
 	TrustForwardedHost bool `yaml:"trust_forwarded_host"`
-	// Landing is what the remote origin opens on: the hub's web UI
-	// (RemoteLandingConsole, the default) or lever's chat page
-	// (RemoteLandingChat). Chat needs an operator-tier allowed_users entry:
-	// with no verified login, nothing the page sends would verify.
-	Landing string `yaml:"landing"`
 	// LabelsFile is a tree-relative JSON file the manager writes, mapping
 	// agent names to labels for the chat page. It is jail-written data: read
 	// with no symlink on the path, bounded, and only ever shown as text.
 	LabelsFile string `yaml:"labels_file"`
-	// AgentMessages lets an agent start a message to a contact that lists it,
-	// and makes the proxy show a contact only the agent messages lever
-	// recorded.
+	// AgentMessages lets an agent start a message to a contact that lists it
+	// (chat_send), within its limits.
 	AgentMessages AgentMessages `yaml:"agent_messages"`
-	// Push, Files and Voice need landing: chat.
-	Push  Push  `yaml:"push"`
-	Files Files `yaml:"files"`
-	Voice Voice `yaml:"voice"`
+	Push          Push          `yaml:"push"`
+	Files         Files         `yaml:"files"`
+	Voice         Voice         `yaml:"voice"`
 }
 
 // Voice is remote.voice: dictation on the chat page, transcribed by the
@@ -519,8 +450,7 @@ const (
 	// a short run of messages; spacing is at least 1h each.
 	MaxAgentMaxOpen      = 10
 	DefaultAgentMaxChars = 4000
-	// MaxAgentMaxChars is scion's own cap on one message
-	// (messages.MaxMessageLength): a longer text could never be sent.
+	// MaxAgentMaxChars is the cap on one message an agent sends a contact.
 	MaxAgentMaxChars = 16000
 )
 
@@ -544,19 +474,25 @@ const (
 )
 
 type App struct {
-	Name    string      `yaml:"name"`
-	Backend string      `yaml:"backend"`
-	Egress  EgressMode  `yaml:"egress"`
-	Tree    string      `yaml:"tree"`
-	Manager Manager     `yaml:"manager"`
-	Scion   ScionConfig `yaml:"scion"`
-	Workers []Worker    `yaml:"workers"`
+	Name string `yaml:"name"`
+	// Description goes into the instance's identity card (config/identity.go).
+	Description string `yaml:"description"`
+	// Chat is where the instance's chat is kept: local, or a central server.
+	Chat    Chat       `yaml:"chat"`
+	Backend string     `yaml:"backend"`
+	Egress  EgressMode `yaml:"egress"`
+	Tree    string     `yaml:"tree"`
+	Manager Manager    `yaml:"manager"`
+	Workers []Worker   `yaml:"workers"`
 	// Templates are the shapes of agents spawned at runtime.
 	Templates []Template `yaml:"templates"`
-	Security  Security   `yaml:"security"`
-	Broker    Broker     `yaml:"broker"`
-	Operator  Operator   `yaml:"operator"`
-	Remote    Remote     `yaml:"remote"`
+	// Rooms are the configured rooms: agents in one room may message each
+	// other (see package rooms).
+	Rooms    []Room   `yaml:"rooms" json:",omitempty"`
+	Security Security `yaml:"security"`
+	Broker   Broker   `yaml:"broker"`
+	Operator Operator `yaml:"operator"`
+	Remote   Remote   `yaml:"remote"`
 	// SharedFolders are tree directories some agents mount at /shared/<name>.
 	SharedFolders []SharedFolder `yaml:"shared_folders"`
 	Disk          string         `yaml:"disk"`        // Lima guest disk size (e.g. "24GiB"); empty = backend default. Lima-only.
@@ -574,8 +510,9 @@ type App struct {
 	GuestProfile string `yaml:"guest_profile"`
 	// TreeBackup snapshots the tree on the host (off by default).
 	TreeBackup TreeBackup `yaml:"tree_backup"`
-	// SSH opts the operator into `lever ssh` (off by default).
-	SSH SSH `yaml:"ssh"`
 
 	dir string // instance root (the config file's directory)
+	// chatServerCard is the verified card of a central chat.server, set by
+	// loadChatServerCard.
+	chatServerCard *identity.Card
 }

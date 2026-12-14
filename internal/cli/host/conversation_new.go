@@ -133,12 +133,6 @@ func (o convOps) newConversation(ctx context.Context, req newConvRequest) (m con
 		return m, false, cli.WithExitCode(errConvBusy, exitConversationBusy)
 	case errors.Is(err, apply.ErrManagerNotRunning):
 		return m, false, cli.WithExitCode(errConvNotRunning, exitConversationNotRunning)
-	case errors.Is(err, apply.ErrStopUnconfirmed):
-		where := "its home held no conversation to back up"
-		if saved {
-			where = "the conversation is in backup " + m.ID
-		}
-		return m, saved, fmt.Errorf("%w; %s. `lever doctor` shows the manager, `lever up` brings it up", err, where)
 	case errors.Is(err, apply.ErrSessionEnded):
 		return m, saved, o.afterStop(m, saved, err)
 	}
@@ -261,7 +255,7 @@ func takeManagerLock(ctx context.Context, st state.State, verb, from string, max
 }
 
 // conversationNewDeadline bounds a whole new conversation: it holds the lock
-// that lever stop also takes, so a stalled hub must not keep the operator from
+// that lever stop also takes, so a stalled runtime must not keep the operator from
 // powering off. Recovery steps run on their own budget past it.
 const conversationNewDeadline = 20 * time.Minute
 
@@ -321,6 +315,10 @@ func newConversationNewCmd(bf BackendFactory) *cobra.Command {
 				if err := b.ResolveRunUser(cmd.Context()); err != nil {
 					return cli.WithExitCode(fmt.Errorf("the jail is not up (%v): nothing was started or changed", err), exitConversationNotRunning)
 				}
+			}
+			if by == "chat" && !configApplied(app, st) {
+				// A page button must not apply half of an edited lever.yaml.
+				return cli.WithExitCode(errConfigChanged, exitConfigChanged)
 			}
 			// The daily reset keeps no bring-up record: a manager that reports
 			// busy at every retry would otherwise rotate the operator's own

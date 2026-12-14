@@ -65,8 +65,9 @@ func (b *Broker) JailHandler() http.Handler {
 	mux.Handle("POST "+wire.PathDirectiveCheck, control(b.handleDirectiveCheck))
 	mux.Handle("POST "+wire.PathDirectivePreview, control(b.handleDirectivePreview))
 	mux.Handle("POST "+wire.PathMessageVerify, control(b.handleMessageVerify))
-	mux.Handle("POST "+wire.PathContacts, control(b.handleContacts))
-	mux.Handle("POST "+wire.PathContactMessage, control(b.handleContactMessage))
+	mux.Handle("POST "+wire.PathChatRooms, control(b.handleChatRooms))
+	mux.Handle("POST "+wire.PathChatSend, control(b.handleChatSend))
+	mux.Handle("POST "+wire.PathChatHistory, control(b.handleChatHistory))
 	mux.Handle("POST "+wire.PathFilesList, control(b.handleFilesList))
 	mux.Handle("POST "+wire.PathFilesShare, control(b.handleFilesShare))
 	mux.Handle("POST "+wire.PathEnrol, control(b.handleEnrol))
@@ -74,6 +75,7 @@ func (b *Broker) JailHandler() http.Handler {
 	mux.Handle("POST "+wire.PathRequest, control(b.handleRequest))
 	mux.Handle("GET "+wire.PathTools, control(b.handleTools))
 	mux.Handle("GET "+wire.PathVersion, control(b.handleVersion))
+	mux.Handle("POST "+wire.PathAgentStatus, control(b.handleAgentStatus))
 
 	for _, name := range b.reg.Names() {
 		if name == ReservedLLMTool {
@@ -147,12 +149,12 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("GET "+PathOperatorMsgQueue, b.handleOperatorMsgQueue)
 	mux.HandleFunc("POST "+PathOperatorWorkerResume, b.handleOperatorWorkerResume)
 	mux.HandleFunc("GET "+PathOperatorWorkerList, b.handleOperatorWorkerList)
-	mux.HandleFunc("POST "+PathOperatorWorkerStart, b.handleOperatorWorkerStart)
+	mux.HandleFunc("POST "+PathOperatorWorkerStart, b.pageOr(PageStart, b.handleOperatorWorkerStart))
 	mux.HandleFunc("POST "+PathOperatorWorkerRecycle, b.handleOperatorWorkerRecycle)
-	mux.HandleFunc("POST "+PathOperatorWorkerSuspend, b.handleOperatorWorkerSuspend)
-	mux.HandleFunc("POST "+PathOperatorWorkerStop, b.handleOperatorWorkerStop)
+	mux.HandleFunc("POST "+PathOperatorWorkerSuspend, b.pageOr(PageSuspend, b.handleOperatorWorkerSuspend))
+	mux.HandleFunc("POST "+PathOperatorWorkerStop, b.pageOr(PageStop, b.handleOperatorWorkerStop))
 	mux.HandleFunc("POST "+PathOperatorWorkerNewSession, b.handleOperatorWorkerNewSession)
-	mux.HandleFunc("POST "+PathOperatorWorkerSessionSwitch, b.handleOperatorWorkerSessionSwitch)
+	mux.HandleFunc("POST "+PathOperatorWorkerSessionSwitch, b.pageOr(PageNewConversation, b.handleOperatorWorkerSessionSwitch))
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionDelete, b.handleOperatorWorkerSessionDelete)
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionList, b.handleOperatorWorkerSessionList)
 	mux.HandleFunc("POST "+PathOperatorWorkerSessionExport, b.handleOperatorWorkerSessionExport)
@@ -168,7 +170,32 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorAgentSuspend, b.handleOperatorAgentSuspend)
 	mux.HandleFunc("POST "+PathOperatorAgentResume, b.handleOperatorAgentResume)
 	mux.HandleFunc("POST "+PathOperatorWorkerEvents, b.handleOperatorWorkerEvents)
-	mux.HandleFunc("POST "+wire.PathOperatorAgentMessagesMatch, b.handleAgentMessagesMatch)
+	// The remote proxy's agent states (operator_agents.go) and live output
+	// (panewatch.go).
+	mux.HandleFunc("GET "+PathOperatorAgentsState, b.handleOperatorAgentsState)
+	mux.HandleFunc("GET "+PathOperatorAgentsLive, b.handleOperatorLive)
+	// Web chat (chatroutes.go): the proxy passes the login it verified, and
+	// the broker's rooms table decides each request.
+	mux.HandleFunc("GET "+PathOperatorChatRooms, b.handleOperatorChatRooms)
+	mux.HandleFunc("POST "+PathOperatorChatSend, b.handleOperatorChatSend)
+	mux.HandleFunc("GET "+PathOperatorChatHistory, b.handleOperatorChatHistory)
+	mux.HandleFunc("POST "+PathOperatorChatRead, b.handleOperatorChatRead)
+	mux.HandleFunc("GET "+PathOperatorChatEvents, b.handleOperatorChatEvents)
+	mux.HandleFunc("GET "+PathOperatorChatDropped, b.handleOperatorChatDropped)
+	// The web terminal (terminal.go): the ticket step, and the session upgraded.
+	mux.HandleFunc("POST "+PathOperatorAgentsTerminal, b.handleOperatorAgentsTerminal)
+	// The page's restart and info modal (operator_lifecycle.go,
+	// operator_info.go); the page's other lifecycle verbs come on the worker
+	// routes above, with the login (pageOr).
+	mux.HandleFunc("POST "+PathOperatorWorkerRestart, b.pageOr(PageRestart, b.handleOperatorWorkerRestart))
+	mux.HandleFunc("GET "+PathOperatorAgentsInfo, b.handleOperatorAgentsInfo)
+	mux.HandleFunc("POST "+PathOperatorManagerLine, b.handleOperatorManagerLine)
+	// Page rooms (operator_rooms.go): operators only, checked here again.
+	mux.HandleFunc("POST "+PathOperatorRoomsCreate, b.handleOperatorRoomsCreate)
+	mux.HandleFunc("POST "+PathOperatorRoomsAdd, b.handleOperatorRoomsAdd)
+	mux.HandleFunc("POST "+PathOperatorRoomsRemove, b.handleOperatorRoomsRemove)
+	mux.HandleFunc("POST "+PathOperatorRoomsDelete, b.handleOperatorRoomsDelete)
+	mux.HandleFunc("GET "+PathOperatorRoomsCands, b.handleOperatorRoomsCandidates)
 	return mux
 }
 
@@ -217,13 +244,8 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	b.bgMu.Lock()
 	b.bgCtx = ctx
 	b.bgMu.Unlock()
-	if b.queueLoopEnabled() || b.mountWatchEnabled() {
+	if b.queueLoopEnabled() {
 		go b.runQueueLoop(ctx)
-	}
-	if b.tokenWatchEnabled() {
-		// scion's hub token refresh timer stalls while the host sleeps, and
-		// nothing else notices.
-		go b.runTokenWatch(ctx)
 	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)
 	adminSrv := &http.Server{
@@ -251,7 +273,9 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 		numServers++
 		go func() { errc <- operatorSrv.Serve(operatorLn) }()
 	}
+	shutDone := make(chan struct{})
 	go func() {
+		defer close(shutDone)
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -263,6 +287,9 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 		if operatorSrv != nil {
 			_ = operatorSrv.Shutdown(shutCtx)
 		}
+		// Shutdown leaves hijacked connections open: the terminal's
+		// sessions are ended here.
+		b.closeTerminals(5 * time.Second)
 	}()
 	// Wait for every server: returning while one still serves would let the
 	// caller remove the pid file under a live listener.
@@ -273,5 +300,9 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 			cancel()
 		}
 	}
+	// The terminal's sessions are ended before the broker returns: its
+	// caller exits next, which would leave their clients in the guest.
+	cancel()
+	<-shutDone
 	return first
 }

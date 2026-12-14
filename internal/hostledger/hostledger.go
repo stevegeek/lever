@@ -1,6 +1,7 @@
 // Package hostledger is the safe JSON-lines file handling shared by lever's
-// host-side records (package chatledger: the web chat posts the remote proxy
-// forwarded; package sentledger: the messages lever itself sent to agents).
+// host-side records (package sentledger: the messages lever itself sent to
+// agents; package msgstore: the web chats; package fileledger: the files
+// exchanged).
 //
 // A host record is evidence only while no one but the host user can write
 // it. So a record directory must be a real directory, not writable by group
@@ -29,7 +30,8 @@ import (
 var ErrUnsafe = errors.New("host record is writable by another user")
 
 // MaxLine bounds one record line: a message is at most 16000 characters
-// (scion's messages.MaxMessageLength), so this leaves room for JSON escaping.
+// (voice.MaxText, the chat page's MAX_MESSAGE), so this leaves room for JSON
+// escaping.
 // A longer line is skipped on read.
 const MaxLine = 1 << 20
 
@@ -37,7 +39,7 @@ const MaxLine = 1 << 20
 // process.
 type File struct {
 	Path string
-	// Label prefixes every error ("chat ledger").
+	// Label prefixes every error ("sent ledger").
 	Label string
 	// Cap is the size past which the file is rotated to Path+".1" before the
 	// next append.
@@ -138,6 +140,20 @@ func CheckDir(dir, label string) error {
 // owned by another user, or one swapped while it was opened is ErrUnsafe. A
 // line longer than MaxLine is skipped; each decides what a torn line means.
 func ReadFile(p, label string, each func(line []byte)) error {
+	return readFile(p, label, each, false)
+}
+
+// ErrLineTooLong is ReadFileStrict's refusal of a line over MaxLine.
+var ErrLineTooLong = errors.New("a line is longer than the most allowed")
+
+// ReadFileStrict is ReadFile, but a line longer than MaxLine is an error
+// (ErrLineTooLong), not skipped: for a file only this program writes, where
+// such a line means the file is not what it wrote.
+func ReadFileStrict(p, label string, each func(line []byte)) error {
+	return readFile(p, label, each, true)
+}
+
+func readFile(p, label string, each func(line []byte), strict bool) error {
 	// Lstat first: a symlink could point at a file some other process can
 	// write, whatever its own mode says.
 	li, err := os.Lstat(p)
@@ -170,7 +186,10 @@ func ReadFile(p, label string, each func(line []byte)) error {
 	}
 	rd := bufio.NewReaderSize(f, 64<<10)
 	for {
-		line, err := readLine(rd)
+		line, tooLong, err := readLine(rd)
+		if tooLong && strict {
+			return fmt.Errorf("%s: %w", label, ErrLineTooLong)
+		}
 		if len(line) > 0 {
 			each(line)
 		}
@@ -184,10 +203,10 @@ func ReadFile(p, label string, each func(line []byte)) error {
 }
 
 // readLine returns the next line without its newline, or nil when the line
-// is longer than MaxLine (the rest of it is consumed and dropped).
-func readLine(rd *bufio.Reader) ([]byte, error) {
+// is longer than MaxLine (the rest of it is consumed and dropped), with
+// tooLong set.
+func readLine(rd *bufio.Reader) (_ []byte, tooLong bool, _ error) {
 	var buf []byte
-	tooLong := false
 	for {
 		chunk, err := rd.ReadSlice('\n')
 		if !tooLong {
@@ -201,8 +220,8 @@ func readLine(rd *bufio.Reader) ([]byte, error) {
 			continue
 		}
 		if tooLong {
-			return nil, err
+			return nil, true, err
 		}
-		return bytes.TrimSpace(buf), err
+		return bytes.TrimSpace(buf), false, err
 	}
 }

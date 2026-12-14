@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // readyGateProbe: each AwaitClaudeReady call takes the next scripted answer,
@@ -130,7 +130,7 @@ func TestReadyMarkerNeverWrittenThenPaneDiesIsADeath(t *testing.T) {
 	d := readyDeps(p, sink)
 	d.ReadyWait = 20 * time.Millisecond
 	err := WaitManagerLive(context.Background(), d, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "died during the") || !strings.Contains(err.Error(), "had not reported its session start") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "died during the") || !strings.Contains(err.Error(), "had not reported its session start") {
 		t.Fatalf("want ErrAgentDied during the settle window, got %v", err)
 	}
 	if strings.Contains(strings.Join(sink.lines, "\n"), "never reported its session start") {
@@ -148,7 +148,7 @@ func TestReadyMarkerNeverWrittenThenContainerStopsIsADeath(t *testing.T) {
 	d := readyDeps(p, nil)
 	d.ReadyWait = 20 * time.Millisecond
 	err := WaitManagerLive(context.Background(), d, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped during the") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped during the") {
 		t.Fatalf("want ErrAgentDied during the settle window, got %v", err)
 	}
 }
@@ -254,7 +254,7 @@ func TestReadyMarkerPaneDiesIsADeath(t *testing.T) {
 		ready:     []readyAnswer{pending, paneGone},
 	}
 	err := WaitManagerLive(context.Background(), readyDeps(p, nil), "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "died before claude reported its session started") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "died before claude reported its session started") {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }
@@ -265,7 +265,7 @@ func TestReadyMarkerContainerStopsIsADeath(t *testing.T) {
 		ready:     []readyAnswer{{err: jail.ErrNoContainer}},
 	}
 	err := WaitManagerLive(context.Background(), readyDeps(p, nil), "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "container stopped") {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }
@@ -275,10 +275,10 @@ func TestReadyMarkerRecordLeavesRunningIsADeath(t *testing.T) {
 	p := &readyGateProbe{gateProbe: &gateProbe{alive: []harnessAnswer{{alive: true}}}, ready: []readyAnswer{pending}}
 	d := readyDeps(p, nil)
 	d.ReadyWait = 10 * time.Second // a backstop: the death comes first
-	r := &agentLifecycleRunner{FakeRunner: scionOKRunner(), slug: "hello", initPhase: "running", initContainerStatus: "Up 2 seconds", dieAfterLiveLists: 2}
-	d.Scion = scion.New(r, scion.Options{})
+	r := &fakeManager{name: "hello", initPhase: "running", initContainerStatus: "Up 2 seconds", dieAfterLiveLists: 2}
+	d.ManagerVerbs, d.ManagerRecord = r, r.record
 	err := WaitManagerLive(context.Background(), d, "hello", "/lever", nil)
-	if !errors.Is(err, scion.ErrAgentDied) || !strings.Contains(err.Error(), "left running") {
+	if !errors.Is(err, agentrt.ErrAgentDied) || !strings.Contains(err.Error(), "left running") {
 		t.Fatalf("want ErrAgentDied, got %v", err)
 	}
 }
@@ -292,39 +292,6 @@ func TestAttachGateDoesNotWaitForTheMarker(t *testing.T) {
 	}
 	if p.readyN != 0 {
 		t.Fatalf("ready waits = %d, want 0", p.readyN)
-	}
-}
-
-// start-manager's post-live probes run while the gate waits for the report.
-func TestPostLiveProbesRunDuringTheReadyWait(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	read := make(chan struct{})
-	var readBeforeReady bool
-	p := &readyGateProbe{gateProbe: &gateProbe{alive: []harnessAnswer{{alive: true}}}, ready: []readyAnswer{ready}}
-	p.onReady = func(int) {
-		select {
-		case <-read:
-			readBeforeReady = true
-		case <-time.After(time.Second):
-		}
-	}
-	sink := &logSink{}
-	deps, _ := gateDeps(p.gateProbe)
-	deps.AgentSession = p
-	deps.Scion = scion.New(&agentLifecycleRunner{FakeRunner: f, slug: "hello", liveWhenContainer: "Up 2 seconds"}, scion.Options{})
-	deps.Log = sink.logf
-	deps.ReadClaudeSettings = func(context.Context, string) (jail.ClaudeDelivered, error) {
-		close(read)
-		return jail.ClaudeDelivered{AutoCompactWindow: 200000}, nil
-	}
-	if err := runApply(app, deps); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if !readBeforeReady {
-		t.Fatal("the claude-settings probe did not run during the ready wait")
-	}
-	if !strings.Contains(strings.Join(sink.lines, "\n"), "runs with claude settings window 200000") {
-		t.Fatalf("the probe's warning was not logged: %q", sink.lines)
 	}
 }
 

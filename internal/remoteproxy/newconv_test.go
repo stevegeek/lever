@@ -17,14 +17,16 @@ import (
 type newConvRec struct {
 	mu     sync.Mutex
 	calls  []bool // force, per call
+	logins []string
 	err    error
 	backup string
 	block  chan struct{}
 }
 
-func (n *newConvRec) fn(_ context.Context, force bool) (string, error) {
+func (n *newConvRec) fn(_ context.Context, login string, force bool) (string, error) {
 	n.mu.Lock()
 	n.calls = append(n.calls, force)
+	n.logins = append(n.logins, login)
 	n.mu.Unlock()
 	if n.block != nil {
 		<-n.block
@@ -41,11 +43,18 @@ func (n *newConvRec) got() []bool {
 func newConvConfig(t *testing.T, hub *pageHub, n *newConvRec, activity string) Config {
 	cfg := chatConfig(t, hub) // boss manager (running); contact c@x
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {
-		return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "running", Activity: activity}}, nil
+		return map[string]AgentRecord{"boss": {Phase: "running", Activity: activity}}, nil
 	}
 	cfg.NewConversation = n.fn
 	return cfg
 }
+
+// The manager's (boss's) new conversation and its status, as the page calls
+// them.
+const (
+	newConvPath       = "/lever/api/agents/boss/new-conversation"
+	newConvStatusPath = "/lever/api/agents/boss/status"
+)
 
 func newConvPost(h http.Handler, login, body string, hdr ...string) *httptest.ResponseRecorder {
 	return newConvPostTo(h, newConvPath, login, body, hdr...)
@@ -56,6 +65,9 @@ func newConvPostTo(h http.Handler, path, login, body string, hdr ...string) *htt
 	req.Header.Set("Tailscale-User-Login", login)
 	req.Header.Set("Origin", "https://"+testServeHost)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	for i := 0; i+1 < len(hdr); i += 2 {
 		if hdr[i+1] == "" {
 			req.Header.Del(hdr[i])
@@ -76,7 +88,7 @@ func TestNewConversationOperatorOnly(t *testing.T) {
 	var lines lockedLines
 	cfg := newConvConfig(t, hub, n, "completed")
 	cfg.Audit = lines.add
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := newConvPost(h, "c@x", ""); rw.Code != http.StatusForbidden || strings.TrimSpace(rw.Body.String()) != `{"error":"not-allowed"}` {
 		t.Fatalf("contact: %d %s", rw.Code, rw.Body)
 	}
@@ -99,12 +111,17 @@ func TestNewConversationOperatorOnly(t *testing.T) {
 	}
 	// None of that spent the minute's change.
 	rw := newConvPost(h, chatOp, "")
-	if rw.Code != http.StatusAccepted || newConvID(t, rw) == "" {
+	if rw.Code != http.StatusOK || strings.TrimSpace(rw.Body.String()) != `{"state":"ok"}` {
 		t.Fatalf("operator: %d %s", rw.Code, rw.Body)
 	}
 	if !slices.Equal(n.got(), []bool{false}) {
 		t.Fatalf("calls %v", n.got())
 	}
+	n.mu.Lock()
+	if !slices.Equal(n.logins, []string{chatOp}) {
+		t.Errorf("lever was not told the login: %v", n.logins)
+	}
+	n.mu.Unlock()
 	all := lines.all()
 	if l := all[len(all)-1]; l.Decision != DecisionNewConversation || l.TSLogin != chatOp || l.Path != newConvPath {
 		t.Fatalf("audit %+v", l)
@@ -117,6 +134,18 @@ func TestNewConversationOperatorOnly(t *testing.T) {
 	// One a minute.
 	if rw := newConvPost(h, chatOp, ""); rw.Code != http.StatusTooManyRequests || rw.Header().Get("Retry-After") == "" {
 		t.Fatalf("second: %d", rw.Code)
+	}
+}
+
+// TestNewConversationRefusedByLever: lever's own refusal of the login (its
+// tier from lever.yaml) answers 403 not-allowed and spends no minute.
+func TestNewConversationRefusedByLever(t *testing.T) {
+	n := &newConvRec{err: ErrConversationNotAllowed}
+	h := newTestHandler(newConvConfig(t, newPageHub(t), n, "completed"))
+	for range 2 {
+		if rw := newConvPost(h, chatOp, ""); rw.Code != http.StatusForbidden || strings.TrimSpace(rw.Body.String()) != `{"error":"not-allowed"}` {
+			t.Fatalf("refused: %d %s", rw.Code, rw.Body)
+		}
 	}
 }
 
@@ -160,13 +189,13 @@ func TestNewConversationStatus(t *testing.T) {
 	var lines lockedLines
 	cfg := newConvConfig(t, hub, n, "")
 	cfg.Audit = lines.add
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	g.newConvWaitFor = 10 * time.Millisecond
 	id := newConvID(t, newConvPost(g, chatOp, ""))
 	if rw := newConvStatus(g, chatOp, id); rw.Code != http.StatusOK || strings.TrimSpace(rw.Body.String()) != `{"state":"running"}` {
 		t.Fatalf("running: %d %s", rw.Code, rw.Body)
 	}
-	if all := lines.all(); all[len(all)-1].Decision != DecisionNewConversationStatus || all[len(all)-1].Reason != "running" {
+	if all := lines.all(); all[len(all)-1].Decision != DecisionLifecycleStatus || all[len(all)-1].Reason != "running" {
 		t.Fatalf("status audit %+v", all[len(all)-1])
 	}
 	// A second change while one runs is refused without spending the minute.
@@ -218,7 +247,7 @@ func TestNewConversationStatus(t *testing.T) {
 		{"", ErrConversationLocked, `200 {"error":"in-progress","state":"failed"}`},
 	} {
 		n := &newConvRec{block: make(chan struct{}), backup: tc.backup, err: tc.err}
-		g := NewHandler(newConvConfig(t, hub, n, "")).(*gate)
+		g := newTestHandler(newConvConfig(t, hub, n, "")).(*gate)
 		g.newConvWaitFor = 10 * time.Millisecond
 		id := newConvID(t, newConvPost(g, chatOp, ""))
 		close(n.block)
@@ -230,7 +259,7 @@ func TestNewConversationStatus(t *testing.T) {
 	// A refusal within the answer's wait is the POST's answer, and the
 	// status says the same.
 	n = &newConvRec{err: ErrConversationBusy}
-	g = NewHandler(newConvConfig(t, hub, n, "")).(*gate)
+	g = newTestHandler(newConvConfig(t, hub, n, "")).(*gate)
 	if rw := newConvPost(g, chatOp, ""); rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "id") {
 		t.Fatalf("busy: %d %s", rw.Code, rw.Body)
 	}
@@ -241,14 +270,14 @@ func TestNewConversationStatus(t *testing.T) {
 func TestNewConversationOfferedToTheOperatorOnly(t *testing.T) {
 	hub := newPageHub(t)
 	cfg := newConvConfig(t, hub, &newConvRec{}, "")
-	if _, ans := agentsAs(t, NewHandler(cfg), chatOp); !ans.NewConversation {
+	if _, ans := agentsAs(t, newTestHandler(cfg), chatOp); !ans.NewConversation {
 		t.Fatal("operator: not offered")
 	}
-	if _, ans := agentsAs(t, NewHandler(cfg), "c@x"); ans.NewConversation {
+	if _, ans := agentsAs(t, newTestHandler(cfg), "c@x"); ans.NewConversation {
 		t.Fatal("contact: offered")
 	}
 	cfg.NewConversation = nil
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if _, ans := agentsAs(t, h, chatOp); ans.NewConversation {
 		t.Fatal("offered while not wired")
 	}
@@ -263,43 +292,43 @@ func TestNewConversationOfferedToTheOperatorOnly(t *testing.T) {
 func TestNewConversationBusyAndState(t *testing.T) {
 	hub := newPageHub(t)
 	n := &newConvRec{}
-	h := NewHandler(newConvConfig(t, hub, n, "working"))
+	h := newTestHandler(newConvConfig(t, hub, n, "working"))
 	if rw := newConvPost(h, chatOp, ""); rw.Code != http.StatusConflict || strings.TrimSpace(rw.Body.String()) != `{"error":"busy"}` {
 		t.Fatalf("busy: %d %s", rw.Code, rw.Body)
 	}
-	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusAccepted {
+	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusOK {
 		t.Fatalf("forced: %d %s", rw.Code, rw.Body)
 	}
 	if !slices.Equal(n.got(), []bool{true}) {
 		t.Fatalf("calls %v", n.got())
 	}
 	for _, body := range []string{"{", `{"force":"yes"}`, strings.Repeat(" ", newConvBodyMax+1)} {
-		if rw := newConvPost(NewHandler(newConvConfig(t, hub, n, "")), chatOp, body); rw.Code != http.StatusBadRequest {
+		if rw := newConvPost(newTestHandler(newConvConfig(t, hub, n, "")), chatOp, body); rw.Code != http.StatusBadRequest {
 			t.Errorf("body %.10q: %d", body, rw.Code)
 		}
 	}
 
 	cfg := newConvConfig(t, hub, n, "")
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) {
-		return map[string]AgentRecord{"boss": {ID: chatMgrID, Phase: "stopped"}}, nil
+		return map[string]AgentRecord{"boss": {Phase: "stopped"}}, nil
 	}
-	if rw := newConvPost(NewHandler(cfg), chatOp, ""); rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), `"not-running"`) {
+	if rw := newConvPost(newTestHandler(cfg), chatOp, ""); rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), `"not-running"`) {
 		t.Fatalf("stopped: %d %s", rw.Code, rw.Body)
 	}
 	cfg.AgentRecords = func(context.Context) (map[string]AgentRecord, error) { return nil, errors.New("hub down") }
-	if rw := newConvPost(NewHandler(cfg), chatOp, ""); rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), `"unknown"`) {
+	if rw := newConvPost(newTestHandler(cfg), chatOp, ""); rw.Code != http.StatusConflict || !strings.Contains(rw.Body.String(), `"unknown"`) {
 		t.Fatalf("hub down: %d %s", rw.Code, rw.Body)
 	}
 
 	// lever's own busy changed nothing, so it does not spend the minute: the
 	// forced retry the page then makes goes through.
 	n = &newConvRec{err: ErrConversationBusy}
-	h = NewHandler(newConvConfig(t, hub, n, ""))
+	h = newTestHandler(newConvConfig(t, hub, n, ""))
 	if rw := newConvPost(h, chatOp, ""); rw.Code != http.StatusConflict {
 		t.Fatalf("lever busy: %d", rw.Code)
 	}
 	n.err = nil
-	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusAccepted {
+	if rw := newConvPost(h, chatOp, `{"force":true}`); rw.Code != http.StatusOK {
 		t.Fatalf("forced after lever's busy: %d", rw.Code)
 	}
 
@@ -310,8 +339,8 @@ func TestNewConversationBusyAndState(t *testing.T) {
 		fmt.Errorf("wait: %w", context.DeadlineExceeded): "timeout",
 	} {
 		n := &newConvRec{err: err}
-		rw := newConvPost(NewHandler(newConvConfig(t, hub, n, "")), chatOp, "")
-		if rw.Code == http.StatusAccepted || !strings.Contains(rw.Body.String(), `"`+want+`"`) || strings.Contains(rw.Body.String(), "secret") {
+		rw := newConvPost(newTestHandler(newConvConfig(t, hub, n, "")), chatOp, "")
+		if rw.Code == http.StatusOK || !strings.Contains(rw.Body.String(), `"`+want+`"`) || strings.Contains(rw.Body.String(), "secret") {
 			t.Errorf("%v: %d %s", err, rw.Code, rw.Body)
 		}
 	}
@@ -325,7 +354,7 @@ func TestNewConversationAnswersBeforeItEnds(t *testing.T) {
 	var lines lockedLines
 	cfg := newConvConfig(t, hub, n, "")
 	cfg.Audit = lines.add
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	g.newConvWaitFor = 10 * time.Millisecond
 	if rw := newConvPost(g, chatOp, ""); rw.Code != http.StatusAccepted {
 		t.Fatalf("%d %s", rw.Code, rw.Body)

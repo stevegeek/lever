@@ -24,13 +24,12 @@ const (
 	PathDirectiveCheck   = "/directive/check"
 	PathDirectivePreview = "/directive/preview"
 	PathMessageVerify    = "/message/verify"
-	// PathChatVerify is an alias of PathMessageVerify kept for older agent
-	// images.
-	PathChatVerify = "/chat/verify"
-	// PathContacts lists the contacts an agent may message (remote.agent_messages).
-	PathContacts = "/contacts"
-	// PathContactMessage authorizes one message to a contact and records it.
-	PathContactMessage = "/contact/message"
+	// PathChatRooms lists the rooms an agent is in (chat_rooms).
+	PathChatRooms = "/chat/rooms"
+	// PathChatSend posts an agent's message in one of its rooms (chat_send).
+	PathChatSend = "/chat/send"
+	// PathChatHistory reads a page of one of an agent's rooms (chat_history).
+	PathChatHistory = "/chat/history"
 	// PathFilesList lists an agent's file exchange (remote.files).
 	PathFilesList = "/files/list"
 	// PathFilesShare records one file an agent shares with a login.
@@ -54,11 +53,6 @@ const (
 
 // Operator note (UDS) channel route: `lever msg send`.
 const PathOperatorNote = "/operator/note"
-
-// PathOperatorAgentMessagesMatch asks which agent rows of a contact's history
-// the agent ledger recorded. It is served only on the 0600 operator socket,
-// never the jail or admin listener, because it binds ledger records.
-const PathOperatorAgentMessagesMatch = "/operator/agent-messages/match"
 
 // Operator-directive (UDS) admin channel routes.
 const (

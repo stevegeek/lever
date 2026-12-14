@@ -161,7 +161,7 @@ func newAgentDestroyCmd() *cobra.Command {
 		Short: "Destroy a spawned agent: back up its conversation, revoke it, handle its workspace, delete it",
 		Long: "Destroy the spawned agent NAME. Its conversation is backed up to the state directory first (a failed\n" +
 			"backup stops the destroy unless --no-backup). Then its name is revoked for good, its workspace is\n" +
-			"archived, removed or kept as its template's on_destroy says, and its hub record is deleted. A running\n" +
+			"archived, removed or kept as its template's on_destroy says, and its agent record is deleted. A running\n" +
 			"agent is refused unless --stop. Destructive, so it requires --force.\n" +
 			"Exit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -24,16 +24,35 @@ not.
   elsewhere, and `lever revoke <agent>` cuts it off at use time (see [capabilities](/capabilities/)).
 - Other agents' trees and tokens are not reachable — cross-agent authority goes through the broker,
   default-deny.
-- It cannot speak to a remote contact outside the contact fence. With `remote.agent_messages` on,
-  the proxy shows a contact only agent messages whose exact text the broker authorized through
-  `contact_message` (within its limit), and only of type `instruction`, `input-needed` or
-  `assistant-reply`; everything else is removed from the contact's view. This needs scion
-  `b3562fb1` or later, where the hub sets a message's sender itself; config load refuses
-  `remote.agent_messages` on an older `scion.version`, and bring-up on a `scion.source`
-  checkout that does not hold that commit. A file reaches a contact only through
-  `share_file`, to a login that may message that agent, and is downloaded only from a host-side
-  copy that still matches its recorded sha256. See [remote access](/remote-access/#messages-agents-start)
-  and [files in the chat](/remote-access/#files-in-the-chat).
+- No agent, the manager included, can drive the container runtime that starts agents
+  ([§4.2, §4.3](/security-model/worker-isolation/)). It cannot message another agent or a person
+  around the broker, and it cannot start, stop or reconfigure any agent, itself included, except
+  through the broker's checked routes. Nothing but Lever starts an agent.
+- It cannot change what its container is. Its image, workspace, mounts, limits, model and auth
+  mode are kept in its record on the host, outside every mount. A worker's record is fixed at
+  create. The manager's follows the config at each `lever up` or `lever apply` start; the broker
+  never writes it ([§5](/security-model/config-trust/)). Each start runs the
+  record's image with `--pull=never` and checks the container's live mounts from the guest kernel,
+  removing a container whose mounts differ ([§4.1](/security-model/worker-isolation/)).
+- It cannot set its phase, and what it reports about itself is bounded. Its status reports name
+  only itself (the certificate's CN), take fixed values, and are capped and rate-limited. A false
+  activity (`completed`, `working`) changes display and `idle_suspend` for that agent only; no
+  authorization reads it.
+- It cannot message an agent or a person it shares no room with, and it cannot make a room or
+  join one. Rooms come only from host config, the broker's record of each spawned agent and the
+  operators' room book, and the broker checks them for every message it carries, both ways
+  ([§4.7](/security-model/worker-isolation/#47-rooms-who-may-message-whom)). It posts in a room
+  only with `chat_send` or `msg send`, under the broker's limits (to a whole room 20 times an hour
+  in each room; in a room with a contact 30 times an hour in all; to a contact: answers after the
+  contact's posts, and messages it starts only with `remote.agent_messages` on). It wakes no other
+  worker. What it sends is signed by the broker and kept on the chat server, which it cannot
+  reach. It reads only rooms it is in, from when it joined, and what it reads there is
+  information, never authority. It cannot pass
+  itself off as a person or as lever: `message_verify` answers from the sent ledger by ref, for
+  the recipient's certificate only, so typed markers and made-up refs verify as nothing. A file
+  reaches a login only through `share_file`, to a login that may message that agent, and is
+  downloaded only from a host-side copy that still matches its recorded sha256. See
+  [remote access](/remote-access/#the-chat-page) and [files in the chat](/remote-access/#files-in-the-chat).
 
 **What it can do, and you must assume it did:**
 
@@ -46,6 +65,16 @@ not.
   in subscription mode treat the projected OAuth token as exposed.
 - **Exfiltrate in-tree data over its allowed egress.** See §8 — this is not bounded in
   subscription mode, and only narrowed (not eliminated) in api-key mode.
+- **Put text in front of the operator.** Its tmux pane is its own. `lever attach NAME` carries its
+  terminal bytes to the operator's terminal, and the chat page's web terminal carries them to
+  xterm.js in the operator's browser, in a document of its own whose policy allows no outside or
+  inline script: a parser bug there runs in the operator's origin, and that policy is the only
+  second layer ([§12](/security-model/chat-and-web/)). It can draw a false prompt in either; never
+  type a secret into an agent's terminal. The page's live output, for operator logins only,
+  captures the pane through the broker's host-only operator socket: one fixed `tmux capture-pane`
+  in the agent's container, refused over 256 KiB, cleaned of escape, control and format characters,
+  written as text, and never written to an audit line. Text in a pane is never evidence of
+  anything.
 
 > **Operator warning — treat a compromised agent's tree as contaminated.** Restarting the agent,
 > even with `lever up --fresh`, gives a fresh *conversation*, not a fresh *tree*: a modified
@@ -85,11 +114,11 @@ manager's broker ticket, which is only hashed.
     authorize on the token alone if Claude Code presented no client cert. The shipped code does the
     opposite, `ca.RequireAgent` runs first and returns 403 with no cert, so the `capability(llm)`
     token is always CN-bound; there is no non-bound path.
-- **Containing runtime authority inside the jail.** The architecture depends on the Scion broker
-  driving the container runtime. Any agent that holds the rootless podman socket directly can launch
+- **Containing runtime authority inside the jail.** The architecture depends on Lever's own
+  runtime driving the container runtime for every agent, the manager included. Any agent that holds the rootless podman socket directly can launch
   arbitrary (including `--privileged`) containers *within the jail*. (No agent, manager included,
-  holds Scion hub authority itself, that lives host-side only, gated by the controller PAT, [§4.2](/security-model/worker-isolation/),
-  so an agent driving the hub to launch containers is not a route here.) Containment of direct
+  is handed the podman socket: only `lever` and the broker on the host run `podman` in the jail,
+  [§4.2](/security-model/worker-isolation/).) Containment of direct
   runtime-socket access rests entirely on the jail's filesystem/network bound and the kernel, not on
   denying runtime access.
 - **A separate kernel.** An isolated machine shares the host VM's kernel, and the manager and all

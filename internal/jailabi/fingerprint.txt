@@ -1,9 +1,9 @@
 # The in-jail sources' fingerprint (internal/jailabi). Do not edit by hand.
 # After changing in-jail code: bump JailABI in jailabi.go, then run
 #   go test ./internal/jailabi -run TestJailFingerprint -update
-jail_abi 24
-sha256 bf4844d4568f24ed95510830240bffe660f4e1b4d6a59b25da0b782a5bd4b3a4
-# hashed: go.mod's go 1.26.9, the files cmd/lever-agent/scionhook/pre-start, cmd/lever-agent/scionhook/toolshell, image/lever-claude/Dockerfile,
+jail_abi 30
+sha256 e2406050dfc475e8926cf0b9d86653797d550388e04a44edcfe101226649c183
+# hashed: go.mod's go 1.26.9, the files cmd/lever-agent/toolshell/toolshell, image/lever-claude/Dockerfile,
 # the external modules
 #   github.com/dustin/go-humanize@v1.0.1
 #   github.com/google/uuid@v1.6.0
@@ -11,7 +11,6 @@ sha256 bf4844d4568f24ed95510830240bffe660f4e1b4d6a59b25da0b782a5bd4b3a4
 #   github.com/spf13/cobra@v1.10.2
 #   github.com/spf13/pflag@v1.0.9
 #   golang.org/x/sys@v0.48.0
-#   gopkg.in/yaml.v3@v3.0.1
 #   modernc.org/libc@v1.77.1
 #   modernc.org/mathutil@v1.7.1
 #   modernc.org/memory@v1.12.1
@@ -22,19 +21,17 @@ sha256 bf4844d4568f24ed95510830240bffe660f4e1b4d6a59b25da0b782a5bd4b3a4
 #   github.com/stevegeek/lever/cmd/lever-manager
 #   github.com/stevegeek/lever/cmd/lever-tool-db
 #   github.com/stevegeek/lever/internal/agent
+#   github.com/stevegeek/lever/internal/agentrt
 #   github.com/stevegeek/lever/internal/bridge
 #   github.com/stevegeek/lever/internal/buildstamp
 #   github.com/stevegeek/lever/internal/cap/token
 #   github.com/stevegeek/lever/internal/cli
 #   github.com/stevegeek/lever/internal/cli/manager
+#   github.com/stevegeek/lever/internal/edkey
 #   github.com/stevegeek/lever/internal/httpjson
 #   github.com/stevegeek/lever/internal/jailabi
 #   github.com/stevegeek/lever/internal/logging
 #   github.com/stevegeek/lever/internal/mcp
-#   github.com/stevegeek/lever/internal/proc
-#   github.com/stevegeek/lever/internal/progress
-#   github.com/stevegeek/lever/internal/scion
-#   github.com/stevegeek/lever/internal/scion/layout
 #   github.com/stevegeek/lever/internal/termsafe
 #   github.com/stevegeek/lever/internal/wait
 #   github.com/stevegeek/lever/internal/wire

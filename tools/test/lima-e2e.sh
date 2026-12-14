@@ -18,8 +18,10 @@
 # starts.
 #
 # Env overrides: LIMA_E2E_NAME (default limae2e; must end in e2e), JAIL_PORT,
-# ADMIN_PORT, TOOL_PORT, SUPPRESS_PORT, SCION_VERSION, KEEP=1 (skip teardown
-# for inspection). On failure the end of the broker and tool logs is printed
+# ADMIN_PORT, TOOL_PORT, SUPPRESS_PORT, KEEP=1 (skip teardown
+# for inspection), IMAGE_TAR (a docker archive of the agent image, IMAGE
+# default lever.local/lever-claude: runs the podman runtime's live
+# test in the guest; unset, that check is one SKIP line). On failure the end of the broker and tool logs is printed
 # (masked), with or without KEEP=1.
 set -uo pipefail
 
@@ -130,7 +132,6 @@ mask_secrets() {
   perl -pe '
     s/(^|\s)(-e|--env)([ =])([A-Za-z_][A-Za-z0-9_]*=)\S*/$1$2$3$4***/g;
     s/sk-ant-[A-Za-z0-9_-]+/sk-ant-***/g;
-    s/\bscion_pat_[A-Za-z0-9_-]+/scion_pat_***/g;
     s/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/$1***/g;
     s/(authorization["\x27]?\s*[:=]\s*).*/$1***/gi;
     s/(bearer\s+)[A-Za-z0-9._~+\/=-]+/$1***/gi;
@@ -188,6 +189,7 @@ LEVER_VERSION="$(sed -n 's/^const Version = "\(.*\)"/\1/p' "$REPO_ROOT/internal/
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 go build -ldflags "-X main.Version=$LEVER_VERSION" -o "$BIN/lever-tool-db" ./cmd/lever-tool-db ) || { echo "build lever-tool-db failed"; exit 1; }
 ( cd "$REPO_ROOT" && GOOS=linux GOARCH="$GUESTARCH" CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$BIN/lever-agent" ./cmd/lever-agent ) || { echo "build lever-agent failed"; exit 1; }
 export LEVER_AGENT_BIN="$BIN/lever-agent"
+( cd "$REPO_ROOT" && GOOS=linux GOARCH="$GUESTARCH" CGO_ENABLED=0 go build -o "$BIN/loopprobe" ./tools/test/loopprobe ) || { echo "build loopprobe failed"; exit 1; }
 
 # The acceptance fixture (manager, executor worker `worker`, `db` tool) on
 # backend: lima, with an absolute tool path and a dummy 0600 api-key file for
@@ -215,10 +217,6 @@ write_config() {
   fi
   cat > "$INST/lever.yaml" <<EOF
 name: $NAME
-scion:
-  # Must stay >= ce96122c: a pre-enforcement pin cannot catch the as_needed
-  # injection or plaintext-encoding regressions this suite exists for.
-  version: ${SCION_VERSION:-493f962f}
 backend: lima
 $egressline
 tree: workspace
@@ -292,14 +290,97 @@ run_acceptance() {
   return 1
 }
 
-# 1. Open posture: full VM bring-up (slow: apt, podman, scion), then the
+# loopback_unreachable <posture>: a keep-id container started by the run
+# user with Lever's pasta drop-in cannot connect to the guest's loopback, on a
+# port a listener holds there: neither through pasta's
+# guest address 169.254.1.2 nor host.containers.internal, and its own
+# 127.0.0.1 is its own. The probe is a static binary imported as a one-file
+# image; the listener is a python one on the guest's 127.0.0.1.
+loopback_unreachable() {
+  local posture=$1 out
+  limactl copy "$BIN/loopprobe" "$MACHINE:/tmp/lever-loopprobe" >/dev/null || { bad "copying the loopback probe into the guest ($posture)"; return; }
+  out=$(limactl shell "$MACHINE" -- sh -s <<'SH' 2>&1
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+port=18631
+while ss -ltnH | awk '{print $4}' | grep -q ":$port\$"; do port=$((port + 1)); done
+setsid nohup python3 -m http.server --bind 127.0.0.1 "$port" >/dev/null 2>&1 < /dev/null &
+lpid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do ss -ltnH | awk '{print $4}' | grep -qx "127.0.0.1:$port" && break; sleep 0.5; done
+ss -ltnH | awk '{print $4}' | grep -qx "127.0.0.1:$port" && echo "listening=127.0.0.1:$port"
+python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 3).close(); print("guest-self=ok")' "$port" 2>/dev/null
+if ! podman image exists localhost/lever-loopprobe-e2e:1; then
+  d=$(mktemp -d); mkdir -p "$d/etc"; cp /tmp/lever-loopprobe "$d/probe"; chmod 755 "$d/probe"
+  tar -C "$d" -c . | podman import -q - localhost/lever-loopprobe-e2e:1 >/dev/null
+  rm -rf "$d"
+fi
+podman run --rm --userns=keep-id localhost/lever-loopprobe-e2e:1 /probe "169.254.1.2:$port" "host.containers.internal:$port" "127.0.0.1:$port" 2>&1
+kill "$lpid" 2>/dev/null
+podman rmi -f localhost/lever-loopprobe-e2e:1 >/dev/null 2>&1
+rm -f /tmp/lever-loopprobe
+SH
+)
+  printf '%s\n' "$out" | sed 's/^/      | /'
+  if ! printf '%s\n' "$out" | grep -q '^listening=' || ! printf '%s\n' "$out" | grep -qx 'guest-self=ok'; then
+    bad "loopback probe ($posture): no listener on the guest's loopback, so the check would test nothing"
+  elif [ "$(printf '%s\n' "$out" | grep -c '^refused ')" != 3 ]; then
+    bad "a keep-id container reaches the guest's loopback, or the probe did not run ($posture egress)"
+  else
+    ok "a keep-id container cannot connect to the guest's loopback (169.254.1.2, host.containers.internal, its own 127.0.0.1) ($posture egress)"
+  fi
+}
+
+# 1. Open posture: full VM bring-up (slow: apt, podman), then the
 #    acceptance checks.
 say "OPEN posture: lever acceptance (first bring-up — several minutes)"
 write_config open
 if run_acceptance; then ok "acceptance PASSED (open egress)"; else bad "acceptance FAILED (open egress)"; fi
 if egress_one_reject_in_guest; then ok "LEVER_EGRESS rejects only the metadata /32 (open egress)"; else bad "LEVER_EGRESS REJECT rules are not exactly the metadata /32 (open egress)"; fi
-# Provisioning installs and starts no dockerd (scion runs podman).
+# Provisioning installs and starts no dockerd (agents run on podman).
 if limactl shell "$MACHINE" pgrep -x dockerd >/dev/null 2>&1; then bad "a dockerd runs in the guest"; else ok "no dockerd in the guest"; fi
+say "no route from a container to the guest's loopback (open egress)"
+loopback_unreachable open
+
+# Rooms, on the broker the acceptance run left up: the acceptance identities
+# call the jail port over mTLS from the guest. This bring-up has no
+# running agent and no remote proxy, so a send the rooms allow cannot be
+# delivered here, and there is no web post or chat_send to make (the stack e2e
+# covers those). What this proves is the rooms decision on a real jail.
+say "rooms: the worker may reach the manager and no name outside its rooms"
+# jail_call <role> <path> <json>: "<status> <body>" for one jail call made
+# with the acceptance identity of <role> (manager or worker).
+jail_call() {
+  limactl shell "$MACHINE" -- sudo python3 - "$1" "$2" "$3" "$JAIL_PORT" <<'PY'
+import json, os, ssl, sys, urllib.error, urllib.request
+role, path, body, port = sys.argv[1:5]
+d = "/tmp/lever-acceptance/%s/.lever-id" % role
+try:
+    url = json.load(open("/lever/.lever/bootstrap.json")).get("broker_url", "")
+except (OSError, ValueError):
+    url = ""
+url = url or "https://host.lima.internal:%s" % port
+try:
+    ctx = ssl.create_default_context(cafile=os.path.join(d, "ca.crt"))
+    ctx.load_cert_chain(os.path.join(d, "agent.crt"), os.path.join(d, "agent.key"))
+    req = urllib.request.Request(url.rstrip("/") + path, data=body.encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    r = urllib.request.urlopen(req, timeout=20, context=ctx)
+    print(r.status, r.read().decode()[:400].replace("\n", " "))
+except urllib.error.HTTPError as e:
+    print(e.code, e.read().decode()[:400].replace("\n", " "))
+except Exception as e:
+    print("000", type(e).__name__)
+PY
+}
+out=$(jail_call worker /msg/recipients '{}' 2>&1)
+echo "      | worker's recipients: $out" | cut -c1-300
+if [[ "$out" == "200 "* && "$out" == *'"user:manager"'* ]]; then ok "the worker's recipients name the manager (their room)"; else bad "the worker's recipients do not name the manager"; fi
+out=$(jail_call worker /msg/send '{"to":"user:manager","body":"lima-e2e room probe"}' 2>&1)
+echo "      | worker to the manager: $out" | cut -c1-300
+# Not delivered (no agent runs here): any answer but the rooms refusal passes.
+if [[ "$out" != "000 "* && "$out" != "403 "* && "$out" != *"share a room"* ]]; then ok "the worker's message to the manager passes the rooms check"; else bad "the worker's message to the manager was refused"; fi
+out=$(jail_call worker /msg/send '{"to":"nosuchagent","body":"lima-e2e room probe"}' 2>&1)
+echo "      | worker to a name outside its rooms: $out" | cut -c1-300
+if [[ "$out" == "403 "* && "$out" == *"none you share a room with"* ]]; then ok "the worker's message to a name outside its rooms is refused"; else bad "the worker's message to a name outside its rooms was not refused as unknown"; fi
 # The guest keeps the core of a crashed process named "tmux: server" (and
 # drops other dumps), root only, even with the process's core size limit at
 # 0. Two python processes stand in: one renames itself and segfaults, a decoy
@@ -367,6 +448,46 @@ else
   bad "read-only guard live check (output above)"
 fi
 
+# What it proves: internal/podmanrt/live_vm_test.go
+# (TestPodmanRuntimeLiveInRealGuest): keep-id ownership of the home and the
+# workspace, a start's argv and staging, tmux session and window names,
+# deliveries with none lost, suspend, resume, stop, a kill that reads error,
+# delete, and the env file gone after a start; then the manager's record over
+# the whole tree: its read-only entry and pins held, an entry swapped for a
+# link refused, a reshape taking effect at the next start, and the KVM device
+# when the guest has one. It needs an image with sh and tmux: the agent image,
+# from IMAGE_TAR.
+say "podman runtime live check (Lever's own agent runtime)"
+if [ -z "${IMAGE_TAR:-}" ]; then
+  echo "$(date -u +%H:%M:%SZ)   SKIP: podman runtime live check (set IMAGE_TAR to the agent image archive)"
+else
+  case "$(uname -m)" in arm64|aarch64) rt_arch=arm64 ;; *) rt_arch=amd64 ;; esac
+  rt_image="${IMAGE:-lever.local/lever-claude}:$rt_arch"
+  rtout="$WORK/podmanrt.out"
+  if limactl copy "$IMAGE_TAR" "$MACHINE:/tmp/podmanrt-e2e.tar" >/dev/null &&
+    limactl shell "$MACHINE" -- sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) podman load -q -i /tmp/podmanrt-e2e.tar >/dev/null; rm -f /tmp/podmanrt-e2e.tar'; then
+    ( cd "$REPO_ROOT" && LEVER_PODMANRT_VM_PREFIX="limactl,shell,$MACHINE" LEVER_PODMANRT_IMAGE="$rt_image" \
+        LEVER_PODMANRT_TREE_HOST="$INST/workspace" LEVER_PODMANRT_TREE_GUEST=/lever \
+        go test -tags integration -count=1 -timeout 15m -v \
+          -run '^TestPodmanRuntimeLiveInRealGuest$' ./internal/podmanrt/ ) > "$rtout" 2>&1
+    mask_secrets < "$rtout" | tail -40 | sed 's/^/      | /'
+  else
+    echo "loading $IMAGE_TAR into the guest failed" > "$rtout"
+  fi
+  # A test killed before its own cleanup leaves these behind.
+  rm -rf "$INST"/workspace/podmanrt-e2e-*
+  limactl shell "$MACHINE" -- sh -s <<'SH' 2>&1 | sed 's/^/      | leftover removed: /'
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+podman ps -a --format '{{.Names}}' | grep '^pmrte2e[0-9a-f]*--' | xargs -r podman rm -f -t 0
+podman images --format '{{.Repository}}' | grep '^localhost/lever-podmanrt-e2e-' | xargs -r podman rmi -f
+SH
+  if grep -q '^--- PASS: TestPodmanRuntimeLiveInRealGuest' "$rtout"; then
+    ok "podman runtime: keep-id ownership, start, delivery, suspend, resume, stop, a kill that reads error, delete; the manager's tree mounts held, a swapped entry refused, a reshape taking effect, the KVM device when present"
+  else
+    bad "podman runtime live check (output above)"
+  fi
+fi
+
 # 2. Guest port-forward suppression: a guest 0.0.0.0 listener must not be
 #    reachable on the host loopback (stock lima would forward it; the
 #    template's ignore rules suppress that).
@@ -421,6 +542,8 @@ write_config closed
 if run_acceptance; then ok "acceptance PASSED (closed egress)"; else bad "acceptance FAILED (closed egress)"; fi
 if egress_closed_in_guest; then ok "LEVER_EGRESS chain is closed (catch-all DROP present)"; else bad "closed posture did not install the catch-all DROP"; fi
 if egress_one_reject_in_guest; then ok "LEVER_EGRESS rejects only the metadata /32 (closed egress)"; else bad "LEVER_EGRESS REJECT rules are not exactly the metadata /32 (closed egress)"; fi
+say "no route from a container to the guest's loopback (closed egress)"
+loopback_unreachable closed
 
 # 4. Idempotent closed re-apply: re-run the gate without tearing down,
 #    against the running broker and the live closed chain. ApplyEgress must

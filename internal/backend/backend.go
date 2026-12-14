@@ -12,9 +12,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/stevegeek/lever/internal/backend/types"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 )
 
 // Profile declares what a backend actually guarantees, so the security posture
@@ -37,26 +35,6 @@ type Config struct {
 	MachineName  string // jail identifier
 	ProjectTree  string // host path bind-mounted as the ONLY visible tree
 	AllowedPorts []int  // host-loopback tool ports to allow via the host alias
-	// ScionSource is the host path to a scion source checkout to cross-compile
-	// and install into the jail. Empty disables scion provisioning.
-	ScionSource string
-	// ScionVersion pins a scion module version/commit that the backend fetches
-	// via the Go module system and cross-compiles into the jail. Mutually
-	// exclusive with ScionSource. Empty = none.
-	ScionVersion string
-	// ScionBinary is a host path to an already-built linux scion binary,
-	// installed as-is; it needs no Go toolchain, module cache or egress on the
-	// host. Mutually exclusive with both. Empty = none.
-	ScionBinary string
-	// ScionWebUI also builds scion's SPA on the host and stages it into the
-	// guest. Set from config.App.ScionWebAssets: the backend obeys it rather
-	// than re-deriving it, so the flag passed to the hub and the staged assets
-	// cannot disagree.
-	ScionWebUI bool
-	// ScionPrebuild, when set, is a host build of the configured scion started
-	// before EnsureUp so it runs while the VM boots. It is used when the
-	// guest's architecture matches; nil means the scion step builds.
-	ScionPrebuild *scionbin.Prebuild
 	// ClosedInternet appends a catch-all OUTPUT DROP after the per-port
 	// ACCEPTs, so the jail can reach ONLY the allowed ports on the host alias.
 	// Required for api-key mode: LLM traffic must flow broker→Anthropic, never
@@ -100,13 +78,6 @@ type Config struct {
 	Warn func(format string, args ...any)
 }
 
-// HasScion reports whether any scion mode is configured. Call sites must use
-// this rather than testing the fields themselves, so a new mode cannot be
-// silently skipped by a stale guard.
-func (c Config) HasScion() bool {
-	return c.ScionBinary != "" || c.ScionSource != "" || c.ScionVersion != ""
-}
-
 // Backend is the contract the rest of Lever drives. Implementations must make
 // EnsureUp idempotent. RunUser/RunUID/HostAliasV4 are valid after EnsureUp.
 //
@@ -141,51 +112,16 @@ type Backend interface {
 	// disk. Never touches a tagged or container-referenced image.
 	PruneJailImages(ctx context.Context) error
 	// WarmJailImage starts imageRef once, with `true` as its entrypoint, under
-	// the user-namespace mapping scion starts agents with, so the first agent
-	// start does not spend scion's start timeout on podman's id-mapped layer
-	// copy. Fast when the copy already exists.
+	// the user-namespace mapping agents start with, so the first agent start
+	// does not spend its start timeout on podman's id-mapped layer copy. Fast
+	// when the copy already exists.
 	WarmJailImage(ctx context.Context, imageRef string) error
 	// InstallGuestBinary streams a host-local executable into the guest at
 	// destPath as root, through the backend's root prefix.
 	InstallGuestBinary(ctx context.Context, localPath, destPath string) error
-	// EnsureHubAuth installs the hub's assertion public key root-owned in the
-	// guest and converges the hub's auth block in ~/.scion/settings.yaml (the
-	// running hub takes its auth settings from env; the file is for readers),
-	// dropping any oidc_login block. It names what the hub reads only at
-	// startup that changed (the key file, a removed oidc_login or conduit
-	// block), "" when nothing did; a running hub must restart to read it. See
-	// guest.EnsureHubAuth.
-	EnsureHubAuth(ctx context.Context, spec types.HubAuth) (string, error)
-	// EnsureLeverTemplate creates lever's overlay agent template in the guest,
-	// reporting whether it wrote anything. See guest.EnsureLeverTemplate.
-	EnsureLeverTemplate(ctx context.Context) (bool, error)
-	// EnsureScionTelemetry converges the top-level `telemetry:` block of the
-	// guest's ~/.scion/settings.yaml: off=true writes `enabled: false`;
-	// off=false removes only the exact block lever wrote. It reports whether
-	// the file changed. See guest.EnsureScionTelemetry.
-	EnsureScionTelemetry(ctx context.Context, off bool) (bool, error)
 	Teardown(ctx context.Context) error
 	// Stop powers the machine off but keeps its disk, unlike Teardown.
 	// Idempotent; a stopped machine is resumed by a subsequent EnsureUp.
 	Stop(ctx context.Context) error
 	Profile() Profile
-	// ReadScionProjectState reads scion's project-registration state from the
-	// jail. Read-only; uses the machine-only guest transport, so it works
-	// without EnsureUp as long as the machine is up.
-	ReadScionProjectState(ctx context.Context) (types.ScionProjectState, error)
-	// RemoveScionProjectConfigs removes every ~/.scion/project-configs
-	// registration of workspacePath (one named for its slug, or one recording
-	// workspace_path == workspacePath), through the machine-only guest
-	// transport. A no-op when none match.
-	RemoveScionProjectConfigs(ctx context.Context, workspacePath string) error
-	// ScionProjectRegistered reports whether workspacePath has EXACTLY ONE
-	// valid scion registration: one project-configs entry for it, named by the
-	// in-tree marker workspacePath/.scion/project-id. Read-only, machine-only
-	// transport.
-	ScionProjectRegistered(ctx context.Context, workspacePath string) (bool, error)
-	// RepairScionHubEndpoint rewrites the hub endpoint recorded in the
-	// registration(s) for workspacePath when it differs from endpoint. A
-	// registration linked against a hub on another port keeps that endpoint,
-	// since the register step skips re-init when the registration is sound.
-	RepairScionHubEndpoint(ctx context.Context, workspacePath, endpoint string) error
 }

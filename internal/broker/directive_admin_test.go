@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/opsig"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 // genOperatorKey returns (privPath, allowedSignersPath) for a fresh ed25519
@@ -46,14 +46,14 @@ func genOperatorKey(t *testing.T) (string, string) {
 // fakeDirectiveRuntime records every Message call on top of fakeRuntime.
 type fakeDirectiveRuntime struct {
 	fakeRuntime
-	messages []scion.MsgOpts
+	messages []agentrt.MsgOpts
 	msgErr   error // every Message fails with it, and nothing is captured
-	// beforeMsgErr runs before msgErr is returned: what happened on the hub
-	// side of a send that scion then reported as failed.
+	// beforeMsgErr runs before msgErr is returned: what happened in the
+	// jail during a send the runtime then reported as failed.
 	beforeMsgErr func()
 }
 
-func (f *fakeDirectiveRuntime) Message(ctx context.Context, o scion.MsgOpts) error {
+func (f *fakeDirectiveRuntime) Message(ctx context.Context, o agentrt.MsgOpts) error {
 	if f.msgErr != nil {
 		if f.beforeMsgErr != nil {
 			f.beforeMsgErr()
@@ -356,7 +356,7 @@ func TestDirectiveSendRejectsExpiryBeyondInstanceCap(t *testing.T) {
 		InstanceID: "testinst",
 		ExpiryMax:  time.Hour, // tighter than opsig's 24h MaxExpiry
 	}
-	rt := &fakeDirectiveRuntime{fakeRuntime: fakeRuntime{agents: map[string][]scion.Agent{}}}
+	rt := &fakeDirectiveRuntime{fakeRuntime: fakeRuntime{agents: map[string][]agentrt.Agent{}}}
 	cfg.Dispatch.Runtime = rt
 	cfg.Dispatch.InstanceProject = testInstanceProject
 	b := New(cfg)

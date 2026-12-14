@@ -27,8 +27,8 @@ import (
 // docs-site/_reference/cli.md.
 const (
 	exitWorkerResumeFailed    = cli.ExitManagerResumeFailed // 3: did not start, resume or come live; the record is kept
-	exitWorkerHubRefused      = cli.ExitHubRefusedResume    // 4: the hub refused the resume; the record is kept
-	exitWorkerNoRecord        = 8                           // the hub has no record
+	exitWorkerHubRefused      = cli.ExitHubRefusedResume    // 4: the runtime refused the resume; the record is kept
+	exitWorkerNoRecord        = 8                           // there is no record
 	exitWorkerNotRunning      = 9                           // msg send: the worker is not running; nothing was sent
 	exitWorkerRefused         = 10                          // refused for good: config, identity, task or workspace; fix the cause
 	exitOperatorSocketMissing = 11                          // no broker answers on the operator socket
@@ -57,7 +57,7 @@ func workerVerbExit(reason string) int {
 		return exitOperatorSocketMissing
 	case broker.ReasonNotStopped:
 		return exitWorkerNotStopped
-	case broker.ReasonNotAWorker, broker.ReasonNotOrphan, reasonNoForce, broker.ReasonRevoked, broker.ReasonRoleMismatch, broker.ReasonPastDeadline,
+	case broker.ReasonNotAWorker, broker.ReasonNotOrphan, reasonNoForce, broker.ReasonRevoked, broker.ReasonPastDeadline,
 		broker.ReasonWorkspaceUnsafe, broker.ReasonWorkspaceMissing, broker.ReasonSharedAccess,
 		broker.ReasonBadTask, broker.ReasonTaskTooLong, broker.ReasonTaskFixed,
 		broker.ReasonConfigFile, broker.ReasonImageUnqualified, reasonTaskFile,

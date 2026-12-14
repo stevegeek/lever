@@ -21,7 +21,6 @@ import (
 //
 //   - the runtimes, by a root-owned provisioning stamp that names the exact
 //     scripts EnsureRuntimes runs and the boot they ran in;
-//   - the scion binary, by the digest of the installed file itself;
 //   - the egress chains, by VERIFYING them against the exact ruleset
 //     ApplyEgress would commit. The stamp never stands in for the firewall:
 //     a chain that is missing, tampered with, half-applied or stale is
@@ -45,8 +44,6 @@ type ProbeSpec struct {
 	DNSChain string
 	// ResolvConf is a resolver file to read; empty skips.
 	ResolvConf string
-	// HashPaths are files whose sha256 the root probe reports.
-	HashPaths []string
 }
 
 type probeItem struct {
@@ -81,33 +78,6 @@ func (s *Snapshot) RunUser() (user, uid string, ok bool) {
 		return "", "", false
 	}
 	return u, id, true
-}
-
-// GOARCH returns the guest arch.
-func (s *Snapshot) GOARCH() (string, bool) {
-	u, ok := s.item("arch")
-	if !ok {
-		return "", false
-	}
-	a, err := goarchOf(u)
-	return a, err == nil
-}
-
-// Digest returns the sha256 the root probe computed for path (one of
-// ProbeSpec.HashPaths).
-func (s *Snapshot) Digest(path string) (string, bool) {
-	if s == nil {
-		return "", false
-	}
-	for i, p := range s.spec.HashPaths {
-		if p == path {
-			out, ok := s.item("hash" + strconv.Itoa(i))
-			if f := strings.Fields(out); ok && len(f) > 0 && len(f[0]) == 64 {
-				return f[0], true
-			}
-		}
-	}
-	return "", false
 }
 
 // bootKey includes pid 1's start time, so a machine restarted on a kernel
@@ -311,25 +281,6 @@ func (g Guest) probeCall(ctx context.Context, prefix []string, script string, ke
 	return items, nil
 }
 
-// RefreshEgress re-reads both families' OUTPUT and lever chain listings into
-// s, so VerifyEgress judges the chains as they are now: a bring-up may spend
-// minutes after Probe. A failed read drops the listings, so the full path
-// runs. The alias and resolver state are deliberately not re-read: they only
-// shape the comparison, and a changed chain is caught by the listings.
-func (g Guest) RefreshEgress(ctx context.Context, s *Snapshot) {
-	if s == nil {
-		return
-	}
-	items, err := g.probeCall(ctx, g.RootPrefix, probeHead+probeIptables+egressProbeScript, egressProbeKeys)
-	for _, k := range egressProbeKeys {
-		if err != nil {
-			delete(s.items, k)
-		} else {
-			s.items[k] = items[k]
-		}
-	}
-}
-
 func probeNonce() (string, error) {
 	b := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, b); err != nil {
@@ -352,7 +303,7 @@ func userProbeScript(spec ProbeSpec) string {
 	b.WriteString(probeHead)
 	// pasta --help may exit non-zero; its text is what decides the drop-in.
 	b.WriteString("pastahelp() { pasta --help 2>&1; true; }\n")
-	b.WriteString("emit user /usr/bin/id -un\nemit uid /usr/bin/id -u\nemit arch /usr/bin/uname -m\n")
+	b.WriteString("emit user /usr/bin/id -un\nemit uid /usr/bin/id -u\n")
 	b.WriteString(`emit kvmlegacy test -e "` + legacyKVMDropInPath + `"` + "\n")
 	b.WriteString(`emit pasta /usr/bin/cat "` + pastaDropInPath + `"` + "\n")
 	b.WriteString("emit pastahelp pastahelp\n")
@@ -363,7 +314,7 @@ func userProbeScript(spec ProbeSpec) string {
 }
 
 func userProbeKeys(spec ProbeSpec) []string {
-	keys := []string{"user", "uid", "arch", "kvmlegacy", "pasta", "pastahelp"}
+	keys := []string{"user", "uid", "kvmlegacy", "pasta", "pastahelp"}
 	if spec.HostAlias != "" {
 		keys = append(keys, "ahosts")
 	}
@@ -407,9 +358,6 @@ func rootProbeScript(spec ProbeSpec) string {
 	}
 	b.WriteString("emit kvmchar test -c /dev/kvm\nemit kvmmode /usr/bin/stat -c %a /dev/kvm\n")
 	b.WriteString("emit udev /usr/bin/cat " + KVMUdevRulePath + "\nemit udevexists test -e " + KVMUdevRulePath + "\n")
-	for i, p := range spec.HashPaths {
-		b.WriteString("emit hash" + strconv.Itoa(i) + " /usr/bin/sha256sum " + shellSingleQuote(p) + "\n")
-	}
 	return b.String()
 }
 
@@ -420,9 +368,6 @@ func rootProbeKeys(spec ProbeSpec) []string {
 	}
 	if spec.ResolvConf != "" {
 		keys = append(keys, "resolv")
-	}
-	for i := range spec.HashPaths {
-		keys = append(keys, "hash"+strconv.Itoa(i))
 	}
 	return keys
 }

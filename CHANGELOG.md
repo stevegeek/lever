@@ -7,6 +7,463 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.1] - 2026-12-14
+
+### Upgrade
+
+- **Stage 5: scion is gone.** Lever 2.0 holds no scion code. What breaks:
+  - **A 1.x install is refused.** `lever up` and `lever apply` on an install that still has scion
+    state stop with "this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the
+    upgrade guide)". The upgrade is a separate tool, `lever-upgrade-1x` (built with `make
+    lever-upgrade-1x`, not installed by `make install`; shipped in the release archives, not in the
+    Homebrew cask): `lever-upgrade-1x export` with 1.x still running, install 2.0,
+    `lever-upgrade-1x import`, then `lever up`. See the upgrade guide (`docs-site/_guides/upgrade-from-1x.md`).
+  - **The in-lever migration is removed:** the `hub-chat-import` and `migrate-agents` steps,
+    `--skip-chat-import` and `--move-without-backup`. `lever-upgrade-1x import` does that work.
+  - **The hub is removed:** the `scion-server`, `hub-identity`, `register-project`,
+    `init-machine` and `config-registry` steps, the hub tokens and `remote.pat`,
+    `controller.pat`, `hub-identity.json` and `hub-auth.key`, `--reset-hub-identity`, the hub's
+    web UI build (no node or npm needed), the scion compile (no Go toolchain needed at run time),
+    and `lever doctor`'s hub and scion rows. The plan is now jail, `broker-up`, `load-image`,
+    `mint-manager-bootstrap`, `start-manager`, `remote-proxy` and `worker-autostart`.
+  - **A `scion:` block in `lever.yaml` fails config load.** Delete it.
+  - **The tree's `.scion` directory is no longer made or fenced.**
+  - **The agent's tmux session is `lever`** (it was `scion`); the window is still `agent`. A
+    script that attaches with `tmux attach -t scion` must change.
+  - **The agent image builds on Lever's own base, `image/lever-agent`** (it was
+    `image/scion-slim`, or scion's `scion-claude`), with no scion CLI and no sciontool in it.
+    The jail ABI changes: rebuild the image (`make lever-image`), `lever apply`, then `lever stop
+    && lever up`. The agent user is `lever`, home `/home/lever` (it was `scion` and
+    `/home/scion`; same uid and gid).
+
+- **Stage 4: a chat server, rooms for everyone, instance identity, the web terminal, the hub out
+  of the web path.** What breaks:
+  - **`chat_send` takes a room**: `chat_send {room, text}`, where `room` is a room id or a named
+    room's name from the new `chat_rooms` tool. Mentions (`@handle`) choose the agents a post
+    reaches; with none it goes to every agent in the room. Its `to` is gone.
+  - **The `contacts` tool is gone.** `chat_rooms` lists the agent's rooms and members (people by
+    handle, never by login); `chat_history {room}` reads a room. `contact_files` and `share_file`
+    name a person by handle or by the id of the agent's room of two with them.
+  - **Messages between agents are stored and readable in their room.** `lever-manager msg send` is
+    a post in a room both agents share, addressed to the target; every member of that room can
+    read it with `chat_history`, and operators can read it on the page. It never uses a room that
+    holds a contact.
+  - **The chat page's API is rooms.** `/lever/api/conversations/…`, `/lever/api/contacts/…`
+    (the operator's view of contact chats: an operator now reads every room),
+    `/lever/api/new-conversation` and `POST /lever/api/agents/<name>/activity` are gone. The page
+    uses `/lever/api/rooms`, `/lever/api/rooms/<room>/messages` and `/read`, the live output
+    stream and the per-agent button routes. The page's JSON is camelCase.
+  - **The hub console is no longer reachable through the proxy.** The proxy forwards nothing: a
+    path outside `/lever/` is a 404 and `/` goes to the chat page. The front's verified header is
+    the identity, `lever.yaml` decides the rest, and an empty `allowed_users` refuses every
+    request. The proxy holds no hub session; `lever remote status` and `lever doctor` no longer
+    report the remote PAT.
+  - **Chat history from a pre-release build is not shown** (`.lever-state/msgstore/`; `lever up`
+    names it). The hub's history is imported once (below).
+  - **Every agent needs a fresh start** on the new skill (it names `chat_rooms`, `chat_send {room}`
+    and `chat_history`): `make lever-image`, `lever init`, `lever apply`, then `lever up --fresh`
+    for the manager and a new conversation for each worker. Until then a contact's post to it is
+    skipped as not fresh.
+- **The chat server.** Every room is kept by `lever chat serve`: by default a child of the broker
+  on the host (`.lever-state/chat.sock`, store `.lever-state/chat/store/`), or a central server
+  named in the new `chat:` block of `lever.yaml`, pinned by its card's fingerprint, over TLS 1.3
+  with pinned keys on both sides. A central server's operator can read every room and stop all
+  chat; it cannot forge a message or cause a delivery. See the new chat server guide (`docs-site/_guides/chat-server.md`).
+- **Instance identity.** Each instance has a UUID and an Ed25519 key in
+  `.lever-state/identity/`, made at the broker's first start. Every message is signed, and the
+  broker checks every message it reads. New commands: `lever identity show|card|check|rotate|new|keep`
+  and, for a central server, `lever chat serve --config` and `lever chat card`. A new top-level
+  `description:` goes on the card. A moved or copied state directory turns chat off until
+  `lever identity keep` (a move) or `lever identity new` (a copy). A rotation hides every message
+  signed by the old key.
+- **Rooms hold people.** `rooms[].people` lists logins; `allowed_users[].handle` sets how a person
+  is mentioned (else the part of the login before `@`; `you`, `operator`, `contact` and `lever`
+  are reserved). A login may no longer hold whitespace, `,`, `/` or `:`. The name `candidates` is
+  reserved for rooms. A post that starts with an unknown `@name` is refused; a person may confirm
+  it to the whole room. A whole-room post to an agent that is not running is queued, never wakes
+  it; only a mention by an operator (or the manager, for a worker it may reach) wakes.
+- **Contacts in rooms.** `remote.room_contacts` lists the contacts an instance lets into rooms of
+  several parties; a contact there reaches every agent of the rooms it is put in. Empty by default.
+  A template may not name a room with a contact. See the new contacts in rooms guide
+  (`docs-site/_guides/contacts-in-rooms.md`).
+- **The chat page.** Rooms with mention chips and per-recipient delivery states; a live output
+  panel for operators; a web terminal (xterm.js 6.0.0, vendored; Lima only, off on OrbStack) that
+  opens in Watch with one typist at a time, a key bar on a phone and an audit of counts only;
+  Start, Suspend, Restart, Stop and New conversation for every agent (no Stop for the manager);
+  agent info; **+ New room** and **Add to room** for rooms kept in the broker's room book
+  (`.lever-state/rooms/book.json`); **+ Start an agent** from a template. All of them operators
+  only, checked in the proxy and in the broker.
+- **`lever doctor`:** new `chat server`, `chat` and `room book` rows.
+- **New dependencies:** xterm.js (MIT) and `github.com/coder/websocket` (ISC); see `NOTICE`.
+- **Not tested:** OrbStack, a real phone, and a WebSocket through Tailscale serve.
+
+- **The hub's chat history is imported once, during the upgrade.** A new `hub-chat-import` step
+  of `lever up` and `lever apply`, before `migrate-agents`, copies each login's direct chats with
+  the manager and the workers onto the chat server, signed as imports, and prints a line for each
+  chat. A failure stops the run before any agent is moved; `--skip-chat-import` goes on without
+  it. A message sent during the upgrade can appear above the imported history. Chat history from a pre-release build (`.lever-state/msgstore/`) is not shown, and `lever
+  up` names its directory.
+
+- **Messages between agents travel through the chat server.** `lever-manager msg send` from one
+  agent to another is a post in a room they share, stored before it is delivered; while chat is
+  off it is refused ("chat is unavailable") and nothing is sent. `lever doctor` shows it in a new
+  `chat` row, with any message read from the chat server that failed its checks.
+
+- **Jail ABI 25.** The in-jail code moved to Lever's own agent runtime package (no change in
+  behaviour; the first step of removing scion). Rebuild the agent image (`lever apply` says so).
+- **Stage 1 of removing scion: rooms, and web chat on Lever's message store.** What to change:
+  - **`broker.messaging.worker_to_worker` becomes a `rooms:` entry.** A config that still sets
+    it, `true` or `false`, fails to load and names `rooms:`; so does any other unknown key under
+    `broker.messaging`. Workers that messaged each other need a room:
+
+    ```yaml
+    # before
+    broker:
+      messaging: {worker_to_worker: true}
+    # after
+    rooms:
+      - {name: team, members: [api, web, docs]}
+    ```
+
+    Spawned agents that should reach each other need a template that names a room
+    (`templates[].rooms: [team]`).
+  - **`remote.landing` is removed.** The key fails the load, as does any other unknown key under
+    `remote`. Delete the line: the chat page is always on while remote access is.
+  - **An operator login in `remote.allowed_users` is required** whenever `remote.enabled` is true.
+    An instance with an empty list, or only contacts, does not load until it names one.
+  - **`message_verify` takes `ref` only.** A call with `timestamp` and `from` but no `ref` is refused as invalid
+    parameters. The skills already say so after `lever init`.
+  - **Every agent needs a fresh start after the upgrade**, so it runs on the new skill and tools:
+    `make lever-image` (or your instance's image build), `lever init`, `lever apply`, then
+    `lever up --fresh` for the manager and a fresh start for each worker (purge and start). An
+    agent on the old skill replies with `scion message`, which now reaches no one, and a contact's
+    post to it is refused until it starts fresh.
+
+- **Lever 2.0 removes scion from every agent: stages 2 and 3 below ship together.** Upgrade from
+  1.0 in one step: `lever stop` with the agents running, then `lever up` with the new lever (see
+  *Upgrading with agents running* below). That one `lever up` moves every worker, spawned agent
+  and the manager off scion, each after a conversation backup, and there is no way back. Then
+  `make lever-image` (or your image build) and `lever init` as for any release. What breaks:
+  - **The manager's home moves** from scion's project configuration to
+    `~/.lever/agents/<project>/<name>/home` in the VM at the first `lever up`. The manager's
+    conversation is backed up first (reason `scion-migration`), and the step logs the backup's
+    id. The home loses its `.scion` directory,
+    which held the manager's hub token, and the hub record is deleted. No rollback.
+  - **`lever ssh` and `lever ssh-config` are removed**, with the SSH and VS Code guide. They
+    tunnelled through an agent's hub record, and no agent has one. A config with an `ssh:` block
+    fails to load: delete the block.
+  - **`scion.telemetry` is removed.** A config that sets it fails to load: delete the key. Scion
+    starts no agent, and every agent, the manager included, runs Claude Code with telemetry off.
+  - **A state directory inside the tree is refused**: `lever up` and `lever apply` refuse to start
+    the manager, and the broker runs no agent (see below).
+  - **Hub chat history from before 2.0 is imported once, during the upgrade** (see above).
+  - **No web terminal for the manager yet.** Use `lever attach` on the host.
+  - **`sciontool status` no longer works in the manager**, as in workers since stage 2: the
+    manager reports with `report_status`. Run `lever init` so its skill says so.
+  - **`LEVER_FORCE_HOST_NETWORK` is removed.** It only set `--network=host` for the manager when
+    scion started it. Every agent now gets its own pasta network namespace.
+
+- **Workers and spawned agents run on Lever's own podman runtime (stage 2).** The
+  broker, `lever stop`, `lever doctor` and `lever attach` route every worker and spawned agent to
+  podman, with its record in `.lever-state/runtime/agents.json` and its home in
+  `~/.lever/agents/<project>/<name>/home` in the VM. An agent the one-time move off scion (below)
+  has not moved yet waits: its lifecycle verbs (start, resume, stop, suspend, recycle, purge,
+  destroy, new session, session switch, wake) answer 503 with reason `busy` and "agent NAME has not
+  been moved off scion yet; run `lever up` to finish its move, or remove NAME from the config".
+  Until a move has read the hub, every agent waits and so does a spawn. Agents already moved work
+  normally. The doctor row *the hub holds no agent* fails until the move is done. There is no
+  way back: no rollback to scion for any agent.
+- **The first `lever apply` (or `lever up`) moves every worker and spawned agent off scion**, in
+  a new `migrate-agents` step before the manager starts. For each agent it suspends it if it runs,
+  **backs up its conversation first** (reason `scion-migration`, in
+  `.lever-state/agent-conversations/<name>/<id>/`; the step prints the id), moves its home to `~/.lever/agents/<project>/<name>/home`
+  (removing the hub token and scion's secrets from it), writes its podman record and deletes its
+  hub record. Each agent is left suspended (stopped if it was stopped, or if its template is gone)
+  and continues its conversation at its next start: resume it yourself, or let the manager do it.
+  A continued start passes `claude --continue` only when the home holds a conversation Claude can
+  load (a `<session id>.jsonl` transcript with a line of a user or assistant message, not a
+  subagent's); a home with other `.jsonl` files only starts fresh, where `--continue` would exit
+  at once and take the container with it.
+  An agent stays waiting until its hub record's delete is confirmed (the hub's delete revokes its
+  hub credentials). An agent whose template is gone gets the configured default image, never the
+  image its hub record names. An agent that cannot be moved is a warning, named with the step, the
+  reason and the fix, and the bring-up goes on to start the manager. Only that agent keeps
+  waiting; the others are moved and work, and doctor's *the hub holds no agent* row names it. Fix
+  it (or remove it from the config) and run `lever up` again, which continues where it stopped;
+  for an agent whose conversation backup keeps failing, `lever up --move-without-backup NAME`
+  moves it without that backup (NAME may be the manager's, as the failure says). Every list of
+  the hub's agents in the move, and the check that the hub holds none, is by the hub project id
+  Lever recorded, never through the tree's `.scion/project-id`; with no recorded id it fails. A hub record Lever does not know is named and left alone, and
+  `lever worker purge NAME --orphan --force` deletes it from the hub. Once done, the step is a
+  no-op. From stage 3 the same step then moves the manager (see the stage 3 entry below).
+- **Stage 3 of removing scion: the broker drives every agent, the manager included, through
+  Lever's own podman runtime.** There is no split between scion and podman any more. What changes
+  for the operator:
+  - **The broker's hub-token watch is gone**, with its `op=hub-token` heals: no agent the broker
+    drives holds a hub token, and the broker builds no hub client for agents. It keeps a scion
+    client only for the move off scion, and for `lever worker purge NAME --orphan --force`, which
+    still deletes a hub record the move left alone (apply warns and doctor fails while the hub holds
+    one).
+  - **The manager's status reports are kept.** Its `report_status` calls and Claude's hooks update
+    its record, and its events (`COMPLETED`, `WAITING_FOR_INPUT`, `BLOCKED`, `IDLE`, `ERROR`) go to
+    the broker's event log like any agent's. `lever-manager msg list` (and `watch`) read the
+    manager's own inbox from that log; nothing is read from the hub's notifications. A crashed
+    manager logs one `ERROR`.
+  - **The manager's certificate heal stages its ticket in the guest**, in the manager's own start
+    directory, after the manager is suspended; it no longer writes `<tree>/.lever/bootstrap.json`.
+    The heal resumes the manager's record as stored; only `lever up` and `lever apply` change its
+    shape.
+  - **No web terminal for any agent, the manager included**, until Lever serves its own. The chat
+    page shows no terminal link, and `/lever/go/NAME/terminal` answers a page that says to run
+    `lever attach NAME` on the host.
+  - **No worker verb reaches the manager's name**: start, resume, stop and the other worker verbs
+    refuse it as not a worker.
+  - **A worker's resume no longer checks a hub role**, and the `role-mismatch` refusal is gone: a
+    podman record has no hub role.
+- **A state directory inside the tree runs no agent at all**: the records file would be
+  manager-writable. The broker builds no agent runtime and does not wire the manager's lifecycle;
+  every agent verb answers 502, and `broker.log` says why. `lever up` and
+  `lever apply` refuse to start the manager with the same message. Move the state directory
+  (`.lever-state`, beside `lever.yaml`) outside the tree. Web chat already had no operator socket
+  in that layout.
+- **`sciontool status` no longer works in any agent, the manager included.** They report with the
+  `report_status` tool on the `lever-capability` MCP server (`task_completed`, `ask_user`,
+  `blocked`, `idle`). A worker's events in `msg list --worker` and `lever worker watch` come from
+  the broker's event log, `.lever-state/runtime/events.jsonl`: `COMPLETED`, `WAITING_FOR_INPUT`,
+  `BLOCKED`, `IDLE` (the agent's word), and `ERROR`, `DELETED`, `DELIVERY_FAILED` (Lever's). Rebuild
+  the agent image: a worker's PID 1 is now the image's `lever-agent init`.
+- **A worker's `model` is passed to `claude --model` as written.** Scion's aliases (`small`,
+  `medium`, `large`, `extra-large`) and its default of `opus` are gone for workers and spawned
+  agents: with no `model`, no flag is passed and Claude Code picks its own default. Set the model
+  you want by its Claude Code name.
+- **A worker with no `resources.cpu` still gets 2 CPUs**, now set by Lever; `resources.cpu: none`
+  removes the limit.
+- **Agent telemetry is off** for every agent; `scion.telemetry` is removed (see above).
+- **`harness_error`, `quota_exhausted` and `degenerate_output` are not reported for workers.** Scion
+  derived them inside the container; a worker's activity is now only `idle`, `working`,
+  `waiting_for_input`, `blocked`, `completed` or `stalled`.
+
+- **Stage 3 of removing scion: the manager runs on Lever's podman runtime.** `lever up` and
+  `lever apply` create, resume and recreate the manager as a podman container with its record in
+  `.lever-state/runtime/agents.json`, like a worker. What an operator sees change:
+  - **The manager follows the config at every start.** Before each resume of a manager that is not
+    running, `lever up` and `lever apply` write the config into its record: `manager.image`,
+    `read_only`, `shared_folders`, `resources`, `model`, `instructions_file`, `llm_auth`,
+    `even_more_dangerously_skip_permissions` and `nested_virt`. A change takes effect at the next
+    start (`lever stop && lever up`), with the same conversation; `--fresh --keep-conversation` is
+    no longer needed for it. A running manager is never changed: apply warns that the change waits
+    for its next start.
+  - **`lever up --fresh` deletes the manager's record and its home** (after the conversation
+    backup, unless `--no-backup`), then creates it. A delete podman cannot confirm creates nothing.
+  - **A killed or crashed manager reads `error`**, and `lever up` resumes it on the same
+    conversation. There is no halted restore, no stop-claim or start-claim recovery, no guest-restart
+    recovery and no fresh start of a manager with no conversation: none of those states exist on
+    podman. Before `lever up` resumes a manager that reads `error`, it prints its container's exit
+    code and a fixed hint, then resumes it on its conversation; doctor's *manager agent* row shows
+    the same, and a start that fails because the container exits names them too. The hints:
+    64 (the start file: run `lever doctor`), 65 (enrolment: `lever up` stages a new ticket), 66 (the
+    home is not writable), 67 (tmux did not start), 70 (the tmux server ended: usually the guest's
+    OOM killer), 137 (SIGKILL).
+  - **The enrolment ticket is no longer staged in the tree.** It goes to the manager's start
+    directory in the guest, mounted read-only into the manager's container only, and under
+    `--fresh` only once the old container is gone.
+  - **`manager.prompt_file` may be up to 96 KiB** (it was capped at 15 KiB).
+  - **The `credential` and `agent-template` apply steps are gone**: the subscription token reaches
+    the manager through its env file at each start.
+  - **`lever conversation new` refuses only while the manager reports `working`**; the old
+    `thinking` and `executing` activities no longer hold it off.
+  - **`lever up` no longer exits 4** (the hub refused the resume): the hub takes no part in the
+    manager's start.
+  - **`lever attach` to the manager is `podman exec … tmux attach`**, as for a worker, with no hub
+    token staged.
+  - **The hub holds no model credential.** Apply deletes the old `CLAUDE_CODE_OAUTH_TOKEN` and
+    `ANTHROPIC_API_KEY` hub secrets once (best effort; a failure warns and the next apply tries
+    again). Api-key mode needs no placeholder key.
+  - **`lever destroy` also removes the agent records** (`.lever-state/runtime/agents.json`) and their
+    stored instructions: the homes and containers they describe die with the VM.
+  - **Doctor:** the *agents moved off scion* row is now *the hub holds no agent*, and fails on any
+    hub agent record, the manager's included. The *agent hub tokens* and *scion telemetry* rows are
+    gone. *manager agent* and *manager image* read the manager's record and podman.
+  - **Upgrading with agents running: `lever stop`, then `lever up`.** Agents no longer reach the
+    guest's loopback: the pasta drop-in loses its loopback mapping. A running container keeps the
+    mapping it started with, so the first `lever up` or `lever apply` after the upgrade changes
+    nothing and fails, naming `lever stop`, then `lever up`, while any container in the jail runs
+    (as the manager does on a 1.0 instance that is up). `lever stop` powers the jail off, which
+    ends them; the next `lever up` writes the new drop-in and moves the agents off scion, each on
+    its conversation. Stopping the instance with the old lever before upgrading avoids the
+    refusal. `lever doctor`'s *agent network* row now fails for any agent container not on bare
+    `pasta` (a `pasta:` mode with its own options, or slirp4netns): it can reach the guest's
+    loopback.
+  - **The bring-up stops while the hub holds any agent record.** After the workers and the
+    manager are moved off scion, `lever up` lists the hub again and fails the migrate-agents step,
+    naming each record left, before the manager starts. An agent that could not be moved still
+    gets its warning and the command that finishes it; a record lever does not know goes with
+    `lever worker purge NAME --orphan --force`. `lever doctor`'s *the hub holds no agent* row now
+    fails when the hub's agents cannot be listed.
+  - **The moved manager does not start until the hub has accepted the delete of its record**,
+    whoever asks (`lever up`, a restore, a new conversation, the broker's certificate heal). The
+    move also stops, rather than deleting the hub record, when scion's registration of the tree
+    cannot be found, since the delete would remove a home lever could not back up.
+  - **The broker's certificate heal never starts a manager that is suspended or stopped**, and
+    the broker's worker verbs and purge refuse the manager's record.
+  - **A new session lever starts on its own** (a stopped manager's resume, the certificate heal)
+    keeps contacts refused when the manager's skill on disk is not the one its last recorded
+    session started with.
+  - **`lever-agent` and `lever-manager` read the enrolment ticket from `$LEVER_BOOTSTRAP`, else
+    `/run/lever/bootstrap.json`**, never from the tree (`/workspace/.lever/bootstrap.json`).
+  - **`lever destroy` removes the agent records only once the machine is gone**, also with
+    `--machine` naming the instance's own machine; a teardown that fails keeps them.
+
+### Changed
+
+- **The tree's `.scion` is read-only to the manager on every start.** Every manager start binds
+  `<tree>/.scion` read-only over `/workspace/.scion`, with no config, as scion did before stage 3:
+  the manager can no longer plant a project tier, rewrite `project-id` (which made every
+  `lever up` refuse), or race the scion commands `lever apply` runs on the tree. Like a
+  `manager.read_only` entry it must be a real directory reached through no symbolic link, checked
+  before the start and in the container's mount table before anything runs in it. A tree without
+  `.scion` refuses the manager's start: `lever apply` makes it before any manager start.
+- **`lever apply` checks scion's project tier before every step that runs scion**, the move off
+  scion included, not only before the manager's start, so scion never reads planted templates or
+  settings. The broker's move off scion and `lever worker purge NAME --orphan --force` check it
+  before each scion suspend or delete too.
+- **An agent's skill reached through a symbolic link, or with a second hard link, cannot be read**
+  for its session record or for the contact gate, so its session is not vouched for and contacts'
+  posts are refused: a running worker could otherwise change the skill under the other name
+  around the read.
+- **`lever worker purge NAME --orphan --force` and the broker's move off scion list the hub's
+  agents by the hub project id Lever recorded**, never with `scion list` through the tree's
+  `.scion`; with no recorded id they fail and change nothing.
+- **A worker's `dir` may not overlap the manager's skill.** A config whose worker `dir` is
+  `.claude`, `.claude/skills`, `.claude/skills/lever-operator` or a directory inside it fails to
+  load: the worker could write the skill the manager reads at every start.
+- **A worker's or spawned agent's container runs nothing before its mounts are checked.** A start
+  is `podman create`, `podman init`, the mount check against the guest kernel's mount table, then
+  `podman start`; a container whose mounts are not the planned ones is removed before anything in
+  it runs. Its entrypoint is `/usr/local/bin/lever-agent` by absolute path, and `lever-agent init`
+  runs tmux and Claude Code by absolute path under a fixed `PATH` of root's directories
+  (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin`), so nothing left in the agent's
+  home stands in for them. The image contract checks those paths. A tool the agent installs with
+  `npm install -g` (or in its home) is no longer on Claude's `PATH`; the agent's own shell config
+  can add it. Rebuild the agent image.
+- **A worker's extra mounts come only from below the tree** (an allowlist; Lever's only extra
+  mounts are shared folders), and the tree mount check compares paths exactly.
+- **A broker removes leftover subscription env files when it starts**, so a broker that stopped
+  between a start's staging and its `podman create` leaves no token file behind.
+- **Each agent may add at most 4 events a minute, and 16 KiB of messages an hour, to the event
+  log**, so one agent cannot flush another's `COMPLETED` or `ERROR` events; a change over a cap is
+  still stored as its activity. A `msg list` reads only the lines of the record it reads.
+- **A deleted or recycled agent's last events are still read.** `msg list` answers its last
+  record's unread events (its `DELETED` among them) before the current record's, and with `--all`
+  for an agent with no record answers that last record's; `lever worker watch` prints them before
+  it ends with `no-record`. An unread `msg list` answers at most 200 events, the oldest first, and
+  keeps the rest unread. Lever's own events in `msg list` are no longer marked `worker-reported:`.
+- **A crash while the broker was down is logged** as `ERROR` at the broker's next start, and the
+  `ERROR` text says whether Claude exited 0 or with an error status. A resume clears the last
+  run's reported activity.
+- **`lever attach NAME`, the live output and the web terminal address a worker's container by
+  the id Lever's labels resolve**, never by its name.
+- **`lever worker purge NAME --orphan` deletes a hub-only record** (one the move off scion left
+  alone) with `scion delete`, and confirms it. Doctor's orphan row now says *agent record(s)*.
+- **The host checks a worker's model and task with init's own rules** (a model of at most 128
+  characters with no space, a task of at most 96 KiB that is not flag-shaped), so no saved record
+  or staged start is refused at every start.
+- **`lever worker purge --json` no longer reports `ticket_left`**: the staged ticket goes with the
+  record.
+
+- **A worker's task may be 96 KiB.** It travels in the agent's start file, not on scion's command
+  line, so the 15 KiB budget now holds only for the manager's `prompt_file`. `task_file`,
+  `--task-file` and a spawn's brief are capped at 96 KiB; a long brief is the agent's task as
+  typed and is no longer written to `.lever/brief.md`.
+- **A fresh start with no task has no task.** A resume after a stop, `lever worker new-session` and
+  a `session switch` to a new session with no `--task-file` and no `task_file` start Claude with no
+  first turn: it waits at its prompt, writing no transcript, until a message comes. Scion replayed
+  the worker's last task there; podman keeps no task between starts. Give `--task-file` for a
+  session that should start working.
+- **`lever attach NAME` to a worker or spawned agent is `podman exec … tmux attach`** in the jail,
+  with no hub token staged.
+- **Workers hold no hub token.** The heals for a worker's stranded created
+  container and the hub's start and stop claims are gone, as is the refusal of a worker record on
+  an unqualified image name (podman runs the record's image with `--pull=never`). A worker in
+  phase `error` resumes on a plain resume.
+- **Recycle, purge and destroy delete the worker's container, home, ticket and record** through
+  the podman runtime; the workspace is kept as before.
+- **`lever worker list` phases for a worker or spawned agent** are `starting`, `running`,
+  `suspended`, `stopped` and `error`. `halted`, `resumed` and scion's transitional phases never
+  appear for one; a container that died reads `error` at once.
+- **A worker's activity comes from Claude's hooks and `report_status`**, posted to the broker's
+  `/agent/status`. Claude's `SessionStart`, `UserPromptSubmit`, `Stop`, `Notification` and
+  `PostToolUse` hooks run `lever-agent hook`; there is no `SessionEnd` hook. `stalled` means
+  `working` with nothing heard for 15 minutes.
+- **Web chat reads agent states from the broker's operator socket** (`GET /operator/agents/state`),
+  no longer from the hub's agent list. An operator follows an agent's screen on the live output
+  stream (`GET /lever/api/agents/{agent}/live`, server-sent events): the broker runs one fixed
+  `tmux capture-pane` in the agent's container, one capture at a time for every watched agent,
+  every 2 s while the text changes and every 5 s after 10 s without a change. A capture over
+  256 KiB is refused, not cut, and every capture is cleaned before display. A login watches at
+  most 4 agents, the instance 8. The old pane route and the page's activity panel are gone.
+- **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
+  only if one room holds both. A worker always shares a room with the manager, and so does an
+  agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs
+  a top-level `rooms:` entry (`name`, `members`: declared workers or the manager), or a template
+  that names the room in its new `rooms:` key, which puts every agent of the template in it,
+  whoever spawned it. Rooms come only from `lever.yaml` and the broker's spawn records, and a
+  change to a room, a template's rooms or `remote.allowed_users` restarts the broker. Spawned
+  agents no longer reach "the agents of the same spawner" without a room.
+- **An agent the operator or an ssh key spawned can no longer message the manager** (it shares no
+  room with it), as the manager already could not message it.
+- **One refusal for an unknown recipient and one you share no room with**, a sealed agent
+  included: `unknown recipient "<to>": no such agent, or none you share a room with`, so the
+  answer reveals no names. `msg recipients` lists the agents you share a room with.
+- **A sealed agent cannot read its own inbox** (`msg list`), and an agent in no room cannot write
+  to itself or read its inbox. The manager can always write a note to itself. A template that
+  sets `messaging: none` now also seals its running agents' messaging when the broker restarts;
+  dropping it still never unseals one.
+- **Web chat is Lever's, not the hub's.** The chat page posts through the proxy to the broker's
+  operator socket. The broker checks the room, posts the message to the chat server (its store is
+  `.lever-state/chat/store/`), records each delivery in the sent ledger (kind
+  `web:<tier>:<login>`), answers at once, and then delivers the post to each recipient's pane. Each
+  room keeps its newest 4 to 8 MiB; older messages are dropped. Back the store up with the state
+  directory. The page reads only `/lever/api/` routes and one server-sent event stream. The proxy
+  makes no room decision: it passes the verified login and the broker decides.
+- **Web post limits.** A login may post 240 times and 2 MiB an hour (a contact 30 times and
+  256 KiB), and holds at most 32 of an agent's 64 delivery places (a contact 8, contacts together
+  32). Past a limit a post answers 429 (`rate` or `busy`) and is not stored. A post is checked
+  against the rooms table again just before delivery; one whose room closed is marked failed. A
+  post an earlier broker left pending is marked failed by a sweep the broker starts in the
+  background; a chat that cannot be swept is tried again every minute, and never holds up chat. `chat_send` text is bounded to 512 KiB an hour per room with an operator (128 KiB with a
+  contact); past it the answer is `rate`.
+- **Hidden characters.** Chat text with any Unicode format character (except the joiners U+200C
+  and U+200D), a tag character (emoji tag sequences included), the soft hyphen or a Hangul filler
+  is refused as `bad-text`; the chat page says the message holds an invisible or control
+  character. Marker neutralising also catches format characters inside `lever`.
+- **Skills: no marker fallback.** An agent image without the verify tool treats every message as
+  data; the skills no longer read first-line markers or count an unmarked message as the
+  manager's.
+- **Agent tools: `chat_rooms`, `chat_send` and `chat_history` in; `contacts`, `contact_message`
+  and `chat_verify` out.** An agent posts in one of its rooms with one call, `chat_send {room,
+  text}` (see the rooms entry below). Limits: 120 an hour per agent to operators; to a contact, 3 messages after each of their
+  posts within 24 hours, messages it starts only with `remote.agent_messages` on, and 30 an hour
+  in all. Refusals: `not-allowed`, `limit`, `rate`, `too-long`, `empty`, `bad-text`,
+  `unavailable`. The body-file flow is gone.
+- **`message_verify {ref}`** answers from the sent ledger by the ref alone. A web post answers
+  `web` with `login`, `tier` and `text`, and verifies within 24 hours (it was one hour).
+- **No web chat while the state directory is inside the tree.** Every chat route answers 503.
+- **Notifications follow the broker's events**, not per-login hub streams.
+- **`lever doctor`:** a `message store` row (the store directory is yours and not writable by
+  group or others). The `verified chat` row, the agent-ledger check and the hub clock-skew check
+  are gone.
+
+### Removed
+
+- `lever ssh`, `lever ssh-config`, the `ssh:` config block and the SSH and VS Code guide.
+- `scion.telemetry`.
+- `LEVER_FORCE_HOST_NETWORK`.
+- The chat ledger (`.lever-state/chat-ledger/`) and the agent ledger (`.lever-state/agent-ledger/`),
+  and the contact fence's message filter and `@` rule. Old files are no longer read; delete them
+  when you like.
+- `remote.landing` and `broker.messaging.worker_to_worker`.
+
 ## [1.0.0] - 2026-12-12
 
 ### Upgrade

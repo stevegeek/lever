@@ -39,8 +39,8 @@ another.
 
 ### `orbstack` — reference
 
-macOS on Apple Silicon with [OrbStack](https://orbstack.dev). The runtime, the Scion server/broker,
-rootless podman, and every agent run inside one OrbStack **isolated machine** that shares no host
+macOS on Apple Silicon with [OrbStack](https://orbstack.dev). Rootless podman and every agent
+run inside one OrbStack **isolated machine** that shares no host
 files and has its own network namespace. lever creates it as `ubuntu:resolute` (Ubuntu 26.04 LTS,
 the release of the Lima guest); OrbStack reads that only when it creates the machine, so an
 existing machine keeps its release. This is the reference substrate the other backends are
@@ -99,13 +99,14 @@ is not in the dropped set.
 
 **Nested virtualization (`nested_virt`).** On an x86_64 Linux host, `nested_virt: true` gives the manager
 container `/dev/kvm`, so the manager can run KVM guests (for example Lima, to test lever itself).
-Workers and the hub do not get the device. Apply refuses on a host that is not x86_64, and when the
+Workers do not get the device. Apply refuses on a host that is not x86_64, and when the
 host's `kvm_amd`/`kvm_intel` `nested` parameter is off. The template renders `vmOpts.qemu.cpuType: host`, which Lima reads at
 create time only: an existing VM needs a recreate. Inside the guest, lever writes a udev rule
-(`/etc/udev/rules.d/65-lever-kvm.rules`, mode 0666). The manager gets the device as a bind-mount
-volume on its scion record (scion has no per-agent device field; rootless podman passes a
-`--device` as the same bind mount). The volume is create-time only: to give an existing manager
-the device, or to take it away, run `lever up --fresh --keep-conversation`. When the
+(`/etc/udev/rules.d/65-lever-kvm.rules`, mode 0666). lever passes the device to the manager's
+`podman run` as a bind of the guest's `/dev/kvm` to itself (rootless podman turns a `--device`
+into the same bind mount), after checking that it is a character device reached through no
+symbolic link. It is applied at the manager's next start: `lever stop && lever up` gives an
+existing manager the device or takes it away, on the same conversation. When the
 key is off, apply removes the rule and sets the device back to mode 0660. Each apply also removes
 the podman drop-in (`20-lever-kvm.conf`) that earlier builds wrote, which gave every container the
 device. `lever doctor` has a *nested virt* row. The key is rejected on OrbStack and on darwin.

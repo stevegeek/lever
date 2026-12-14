@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 func TestCheckBackgroundSessions(t *testing.T) {
-	fleet := func(context.Context, string) ([]scion.Agent, error) {
-		return []scion.Agent{
+	fleet := func(context.Context, string) ([]agentrt.Agent, error) {
+		return []agentrt.Agent{
 			{Slug: "assistant", Phase: "running", ContainerStatus: "Up 4 days"},
 			{Slug: "scratch", Phase: "running", ContainerStatus: "Up 1 hour"},
 			{Slug: "idle", Phase: "suspended", ContainerStatus: "stopped"},
@@ -49,7 +49,7 @@ func TestCheckBackgroundSessions(t *testing.T) {
 		t.Fatalf("stale: %+v", r)
 	}
 
-	r = checkBackgroundSessions(context.Background(), "/lever", agents, func(context.Context, string) ([]scion.Agent, error) {
+	r = checkBackgroundSessions(context.Background(), "/lever", agents, func(context.Context, string) ([]agentrt.Agent, error) {
 		return nil, errors.New("hub down")
 	}, reader(nil))
 	if !r.ok || !strings.HasPrefix(r.detail, "not checked (could not list agents)") {
@@ -58,7 +58,7 @@ func TestCheckBackgroundSessions(t *testing.T) {
 	if r := checkBackgroundSessions(context.Background(), "/lever", agents, fleet, nil); r.detail != "not checked" {
 		t.Fatalf("nil reader: %+v", r)
 	}
-	none := func(context.Context, string) ([]scion.Agent, error) { return nil, nil }
+	none := func(context.Context, string) ([]agentrt.Agent, error) { return nil, nil }
 	if r := checkBackgroundSessions(context.Background(), "/lever", agents, none, reader(nil)); r.detail != "no running agent" {
 		t.Fatalf("no agents: %+v", r)
 	}

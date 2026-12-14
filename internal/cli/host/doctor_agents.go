@@ -10,7 +10,7 @@ import (
 )
 
 // liveSpawned is the spawned agents the registry holds that are not
-// destroyed: lever drives them, so their hub records are no orphans.
+// destroyed: lever drives them, so their records are no orphans.
 func liveSpawned(st broker.AgentsState) []string {
 	var out []string
 	for _, r := range st.Agents {

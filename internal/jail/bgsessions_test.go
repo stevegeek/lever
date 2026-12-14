@@ -48,7 +48,7 @@ func TestAgentProbeBackgroundSessions(t *testing.T) {
 	if err != nil || got.Stale != 1 {
 		t.Fatalf("got %+v %v, want one stale record", got, err)
 	}
-	if !strings.Contains(calls[0], "podman exec --user scion lever--assistant sh -c") || !strings.HasSuffix(calls[0], "sh "+AgentSessionsDir) {
+	if !strings.Contains(calls[0], "podman exec --user lever lever--assistant sh -c") || !strings.HasSuffix(calls[0], "sh "+AgentSessionsDir) {
 		t.Fatalf("argv %q", calls[0])
 	}
 	_, err = AgentProbe{R: codeRunner{res: proc.Result{Code: 1, Stderr: "SECRET"}, calls: &calls}}.BackgroundSessions(context.Background(), "x")

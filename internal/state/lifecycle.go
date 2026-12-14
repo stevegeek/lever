@@ -21,8 +21,7 @@ import (
 // still checks its own postcondition; a lost or corrupt record only costs
 // work done again.
 type Lifecycle struct {
-	Version   int              `json:"version"`
-	GuestBoot *GuestBootRecord `json:"guest_boot,omitempty"`
+	Version int `json:"version"`
 	// Steps maps a step key to the fingerprint of the inputs it last
 	// converged on.
 	Steps map[string]Fingerprint `json:"steps,omitempty"`
@@ -37,13 +36,6 @@ type ConvergeRecord struct {
 	Config  string    `json:"config"`
 	Version string    `json:"version"`
 	At      time.Time `json:"at"`
-}
-
-// GuestBootRecord is the jail guest boot id in which lever last saw the
-// manager's container run.
-type GuestBootRecord struct {
-	BootID     string    `json:"boot_id"`
-	RecordedAt time.Time `json:"recorded_at"`
 }
 
 // Fingerprint is a digest of a step's inputs (HashJSON) and when the step

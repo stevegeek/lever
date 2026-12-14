@@ -290,8 +290,7 @@ func TestMCPRemoveArgsUserScope(t *testing.T) {
 }
 
 // TestClaudeMCPAddIsIdempotent: Add removes before adding and ignores a
-// failing remove, so a scion resume cannot fail the pre-start hook on
-// "already exists".
+// failing remove, so a restart cannot fail init on "already exists".
 func TestClaudeMCPAddIsIdempotent(t *testing.T) {
 	var calls [][]string
 	c := claudeMCP{run: func(name string, args ...string) ([]byte, error) {
@@ -391,8 +390,8 @@ func TestCommonFlagsDefinesTrio(t *testing.T) {
 
 // TestResolveBrokerURLFallbackChain: an explicit --broker-url wins without
 // touching any file; otherwise the URL is read from the bootstrap file found
-// by --bootstrap, then $LEVER_BOOTSTRAP, then the manager's absolute path
-// (managerBootstrapPath), whatever the current directory.
+// by --bootstrap, then $LEVER_BOOTSTRAP, then the ticket mount
+// (workerBootstrapPath), whatever the current directory, and never the tree.
 func TestResolveBrokerURLFallbackChain(t *testing.T) {
 	writeBootstrap := func(t *testing.T, dir, url string) string {
 		t.Helper()
@@ -443,59 +442,53 @@ func TestResolveBrokerURLFallbackChain(t *testing.T) {
 		}
 	})
 
-	t.Run("defaults to the manager path from any directory", func(t *testing.T) {
+	t.Run("defaults to the ticket mount from any directory, never the tree", func(t *testing.T) {
 		t.Setenv("LEVER_BOOTSTRAP", "")
 		root := t.TempDir()
+		// A ticket at the tree's old path, and one under the current
+		// directory: agents write the tree, so neither is ever read.
 		leverDir := filepath.Join(root, "workspace", ".lever")
 		if err := os.MkdirAll(leverDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		p := writeBootstrap(t, leverDir, "https://from-default.example")
-		oldM, oldW := managerBootstrapPath, workerBootstrapPath
-		managerBootstrapPath, workerBootstrapPath = p, filepath.Join(root, "run", "lever", "bootstrap.json")
-		t.Cleanup(func() { managerBootstrapPath, workerBootstrapPath = oldM, oldW })
-		// A subdirectory with its own ./.lever/bootstrap.json: the default
-		// must not depend on the current directory.
+		writeBootstrap(t, leverDir, "https://from-tree.example")
 		sub := filepath.Join(root, "workspace", "repo")
 		if err := os.MkdirAll(filepath.Join(sub, ".lever"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		writeBootstrap(t, filepath.Join(sub, ".lever"), "https://from-cwd.example")
 		t.Chdir(sub)
-		got, err := resolveBrokerURL("", "")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		oldW := workerBootstrapPath
+		workerBootstrapPath = filepath.Join(root, "run", "lever", "bootstrap.json")
+		t.Cleanup(func() { workerBootstrapPath = oldW })
+		if got, err := resolveBrokerURL("", ""); err == nil {
+			t.Fatalf("with no ticket mount the tree's copy was read: %q", got)
 		}
-		if got != "https://from-default.example" {
-			t.Errorf("got %q, want the URL from the manager path", got)
-		}
-		// A worker's mount, when present, wins over the manager's path.
 		wdir := filepath.Dir(workerBootstrapPath)
 		if err := os.MkdirAll(wdir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeBootstrap(t, wdir, "https://from-worker-mount.example")
-		got, err = resolveBrokerURL("", "")
+		writeBootstrap(t, wdir, "https://from-ticket-mount.example")
+		got, err := resolveBrokerURL("", "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != "https://from-worker-mount.example" {
-			t.Errorf("got %q, want the URL from the worker mount", got)
+		if got != "https://from-ticket-mount.example" {
+			t.Errorf("got %q, want the URL from the ticket mount", got)
 		}
 	})
 
 	t.Run("a missing default names the path and the overrides", func(t *testing.T) {
 		t.Setenv("LEVER_BOOTSTRAP", "")
-		oldM, oldW := managerBootstrapPath, workerBootstrapPath
+		oldW := workerBootstrapPath
 		tmp := t.TempDir()
-		managerBootstrapPath = filepath.Join(tmp, "workspace", ".lever", "bootstrap.json")
 		workerBootstrapPath = filepath.Join(tmp, "run", "lever", "bootstrap.json")
-		t.Cleanup(func() { managerBootstrapPath, workerBootstrapPath = oldM, oldW })
+		t.Cleanup(func() { workerBootstrapPath = oldW })
 		_, err := resolveBrokerURL("", "")
 		if err == nil {
 			t.Fatal("want an error for a missing bootstrap")
 		}
-		for _, want := range []string{managerBootstrapPath, workerBootstrapPath, "--bootstrap", "$LEVER_BOOTSTRAP", "--broker-url"} {
+		for _, want := range []string{workerBootstrapPath, "--bootstrap", "$LEVER_BOOTSTRAP", "--broker-url"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not name %q", err, want)
 			}
@@ -586,5 +579,46 @@ func TestVersionVerbs(t *testing.T) {
 	}
 	if !strings.HasPrefix(out, local+"\nhost lever 0.0.1, jail ABI -1\nmismatch: ") {
 		t.Fatalf("version printed %q", out)
+	}
+}
+
+// The image contract (image/contract/in-image.sh) calls both verbs with an
+// argument to learn they exist without starting anything.
+func TestInitAndHarnessTakeNoArguments(t *testing.T) {
+	for _, verb := range []string{"init", "harness"} {
+		var buf bytes.Buffer
+		if code := realMain([]string{"lever-agent", verb, "--contract-probe"}, &buf); code != 2 {
+			t.Errorf("%s: exit %d, want 2", verb, code)
+		}
+		if !strings.Contains(buf.String(), verb+": takes no arguments") {
+			t.Errorf("%s: output %q", verb, buf.String())
+		}
+	}
+}
+
+// The status hook verb exits 0 and prints nothing, whatever its arguments.
+func TestHookVerbIsSilent(t *testing.T) {
+	t.Setenv("TMUX_PANE", "")
+	for _, argv := range [][]string{{"lever-agent", "hook"}, {"lever-agent", "hook", "stop"}, {"lever-agent", "hook", "nope", "x"}} {
+		var stderr bytes.Buffer
+		if code := realMain(argv, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("%v: code %d, stderr %q", argv, code, stderr.String())
+		}
+	}
+}
+
+// Init's claudeMCP runs Claude Code by its absolute path, never by PATH.
+func TestClaudeMCPAtRunsTheGivenBinary(t *testing.T) {
+	var names []string
+	c := newClaudeMCPAt("/usr/local/share/npm-global/bin/claude")
+	c.run = func(name string, args ...string) ([]byte, error) {
+		names = append(names, name)
+		return nil, nil
+	}
+	if err := c.Add("db", "u"); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 2 || names[0] != "/usr/local/share/npm-global/bin/claude" || names[1] != names[0] {
+		t.Fatalf("ran %q", names)
 	}
 }

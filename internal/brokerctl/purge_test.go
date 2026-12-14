@@ -5,8 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/stevegeek/lever/internal/proc"
 )
 
 type fakeDeleter struct {
@@ -19,41 +17,22 @@ func (d *fakeDeleter) Delete(_ context.Context, worker, project string) error {
 	return d.err
 }
 
-// PurgeWorker deletes the record, then the guest ticket directory, and runs
-// nothing else: no command names the workspace.
-func TestPurgeWorkerDeletesRecordThenTicket(t *testing.T) {
-	sc := &fakeDeleter{}
-	jr := proc.NewFakeRunner()
-	jr.Script("sh -c", proc.Result{})
-	ticketErr, err := PurgeWorker(context.Background(), sc, jr, "deal-1", "/lever")
-	if err != nil || ticketErr != nil {
-		t.Fatalf("PurgeWorker = %v, %v", ticketErr, err)
+// PurgeWorker is one runtime delete, which takes the ticket directory with
+// the record.
+func TestPurgeWorkerDeletesTheRecord(t *testing.T) {
+	rt := &fakeDeleter{}
+	if err := (jailWorkerPurger{rt: rt, project: "/lever"}).PurgeWorker(context.Background(), "deal-1"); err != nil {
+		t.Fatalf("PurgeWorker = %v", err)
 	}
-	if len(sc.calls) != 1 || sc.calls[0] != "deal-1@/lever" {
-		t.Fatalf("deletes = %v", sc.calls)
-	}
-	if len(jr.Calls) != 1 || !strings.HasSuffix(jr.Calls[0].Argv(), " _ deal-1") {
-		t.Fatalf("guest calls = %+v, want the one ticket removal", jr.Calls)
+	if len(rt.calls) != 1 || rt.calls[0] != "deal-1@/lever" {
+		t.Fatalf("deletes = %v", rt.calls)
 	}
 }
 
-func TestPurgeWorkerStopsWhenTheDeleteFails(t *testing.T) {
-	sc := &fakeDeleter{err: errors.New("hub down")}
-	jr := proc.NewFakeRunner()
-	_, err := PurgeWorker(context.Background(), sc, jr, "deal-1", "/lever")
-	if err == nil || !strings.Contains(err.Error(), "deleting worker \"deal-1\" scion record") {
+func TestPurgeWorkerReportsTheDeleteFailure(t *testing.T) {
+	rt := &fakeDeleter{err: errors.New("podman down")}
+	err := PurgeWorker(context.Background(), rt, "deal-1", "/lever")
+	if err == nil || !strings.Contains(err.Error(), `deleting worker "deal-1"`) {
 		t.Fatalf("err = %v", err)
-	}
-	if len(jr.Calls) != 0 {
-		t.Fatal("the ticket must stay when the record delete failed")
-	}
-}
-
-func TestPurgeWorkerReportsATicketFailureSeparately(t *testing.T) {
-	sc := &fakeDeleter{}
-	jr := proc.NewFakeRunner() // unscripted: the removal fails
-	ticketErr, err := PurgeWorker(context.Background(), sc, jr, "deal-1", "/lever")
-	if err != nil || ticketErr == nil {
-		t.Fatalf("PurgeWorker = %v, %v: want only a ticket error", ticketErr, err)
 	}
 }

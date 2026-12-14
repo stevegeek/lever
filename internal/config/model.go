@@ -1,9 +1,9 @@
 package config
 
 // ManagerModel returns the manager's model, passed through verbatim: the
-// value is scion's own vocabulary, and a lever mapping would go stale
-// against the pinned scion. Empty makes the caller omit `--model` and leave
-// the choice to scion; lever has no default model of its own.
+// value is Claude Code's own vocabulary (an alias or a model ID), and a lever
+// mapping would go stale. Empty makes the caller omit `--model` and leave
+// the choice to Claude Code; lever has no default model of its own.
 func (a *App) ManagerModel() string {
 	return a.Manager.Model
 }

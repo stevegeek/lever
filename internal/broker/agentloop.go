@@ -2,10 +2,11 @@ package broker
 
 import (
 	"context"
+	"regexp"
 	"sync"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // The agents loop. Once a minute it reads the hub's records of the spawned
@@ -50,6 +51,15 @@ type agentWatch struct {
 	// retryAt: when a deadline destroy that did not finish may run again.
 	destroying map[string]bool
 	retryAt    map[string]time.Time
+	// phases is the phase and start time of each agent at the last pass,
+	// for the event log's ERROR (logCrashes); nil before the first pass.
+	phases map[string]agentPass
+}
+
+// agentPass is what logCrashes remembers of an agent from one pass.
+type agentPass struct {
+	phase   string
+	started time.Time
 }
 
 func (w *agentWatch) waiting(name string) *time.Time {
@@ -67,6 +77,9 @@ func (w *agentWatch) waiting(name string) *time.Time {
 func (b *Broker) agentLoopEnabled() bool {
 	if b.runtime == nil {
 		return false
+	}
+	if b.activity != nil && b.events != nil {
+		return true // the event log's ERROR (logCrashes)
 	}
 	if len(b.workers.templateList()) > 0 {
 		return true
@@ -100,7 +113,8 @@ func (b *Broker) agentsPass(ctx context.Context) {
 	if err != nil {
 		return // the next pass reads again; nothing acts on a failed read
 	}
-	bySlug := make(map[string]scion.Agent, len(agents))
+	b.logCrashes(agents)
+	bySlug := make(map[string]agentrt.Agent, len(agents))
 	for _, a := range agents {
 		bySlug[a.Slug] = a
 	}
@@ -118,7 +132,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 		}
 		active[rec.Name] = true
 		a, found := bySlug[rec.Name]
-		phase := scion.PhaseLabel(a.Phase)
+		phase := agentrt.PhaseLabel(a.Phase)
 		switch deadlineAction(rec, now, found && liveForDeadline(phase, a)) {
 		case OnDeadlineDestroy:
 			destroy = append(destroy, rec.Name)
@@ -129,15 +143,15 @@ func (b *Broker) agentsPass(ctx context.Context) {
 			delete(w.waitingSince, rec.Name)
 			continue
 		}
-		if !found || scion.RunningContainerDown(phase, a.ContainerStatus) {
+		if !found || agentrt.RunningContainerDown(phase, a.ContainerStatus) {
 			delete(w.waitingSince, rec.Name)
 			continue
 		}
-		if phase == scion.PhaseRunning {
+		if phase == agentrt.PhaseRunning {
 			w.ran[rec.Name] = true
 		}
-		idle := idleAtPrompt(phase, scion.ActivityLabel(a.Activity))
-		if phase != scion.PhaseRunning || idle == nil || !*idle {
+		idle := idleAtPrompt(phase, agentrt.ActivityLabel(a.Activity))
+		if phase != agentrt.PhaseRunning || idle == nil || !*idle {
 			delete(w.waitingSince, rec.Name)
 			continue
 		}
@@ -187,6 +201,80 @@ func (b *Broker) agentsPass(ctx context.Context) {
 	}
 }
 
+// logCrashes logs an ERROR event for each podman agent whose phase became
+// error since the last pass, or that reads error over a newer start than at
+// the last pass: an agent resumed and dead again between two passes is a
+// second crash. The first pass after a broker start logs one
+// for an agent already in error unless its record's newest event is an
+// ERROR logged since the agent's last start: that crash is logged already.
+// A crash after a resume that the broker missed while it restarted (a
+// lever up restarts it) is still logged. The phase and the container
+// status come from the record and podman, which no agent sets.
+func (b *Broker) logCrashes(agents []agentrt.Agent) {
+	if b.activity == nil || b.events == nil {
+		return
+	}
+	w := &b.agentWatch
+	w.mu.Lock()
+	first, prev := w.phases == nil, w.phases
+	w.phases = make(map[string]agentPass, len(agents))
+	type crash struct {
+		name, status string
+		started      time.Time
+	}
+	var crashed []crash
+	for _, a := range agents {
+		if !b.eventLogWired() {
+			continue
+		}
+		phase := agentrt.PhaseLabel(a.Phase)
+		w.phases[a.Slug] = agentPass{phase, a.StartedAt}
+		was := prev[a.Slug]
+		if phase == agentrt.PhaseError && (first || was.phase != agentrt.PhaseError || !was.started.Equal(a.StartedAt)) {
+			crashed = append(crashed, crash{a.Slug, a.ContainerStatus, a.StartedAt})
+		}
+	}
+	w.mu.Unlock()
+	for _, c := range crashed {
+		id, _, ok := b.activity.Record(c.name)
+		if !ok || id == "" {
+			continue
+		}
+		if first {
+			last, err := b.events.ForLimit(id, "", false, 1)
+			if err != nil {
+				continue
+			}
+			if len(last) == 1 && last[0]["status"] == EventError {
+				if at, ok := eventTime(last[0]); !ok || !at.Before(c.started) {
+					continue
+				}
+			}
+		}
+		b.logAgentEvent(AgentEvent{AgentID: id, Agent: c.name, Status: EventError,
+			Message: crashMessage(c.status), Source: EventSourceLever})
+	}
+}
+
+// exitedRE reads the exit status from podman's container status text
+// ("Exited (0) 5 seconds ago").
+var exitedRE = regexp.MustCompile(`^Exited \(([0-9]{1,3})\)`)
+
+// crashMessage is the ERROR event's text for an agent that stopped while it
+// should run: Claude's exit status when podman's status names one. A
+// Claude that exited 0 ended its session, which is not an error of its own,
+// but the agent is still down when it should run.
+func crashMessage(containerStatus string) string {
+	m := exitedRE.FindStringSubmatch(containerStatus)
+	switch {
+	case m == nil:
+		return "the agent's container stopped while it should be running"
+	case m[1] == "0":
+		return "the agent's container stopped while it should be running: Claude exited (status 0)"
+	}
+	return "the agent's container stopped with an error (exit status " + m[1] + ")"
+}
+
 // idleSuspend suspends name if, under its lock and on a fresh read, it is
 // still an active spawned agent running and waiting at its prompt. A busy
 // lock (a verb under way) skips it until the next pass.
@@ -209,17 +297,17 @@ func (b *Broker) idleSuspend(ctx context.Context, name string) {
 		if a.Slug != name {
 			continue
 		}
-		phase := scion.PhaseLabel(a.Phase)
-		idle := idleAtPrompt(phase, scion.ActivityLabel(a.Activity))
-		if phase != scion.PhaseRunning || scion.RunningContainerDown(phase, a.ContainerStatus) || idle == nil || !*idle {
+		phase := agentrt.PhaseLabel(a.Phase)
+		idle := idleAtPrompt(phase, agentrt.ActivityLabel(a.Activity))
+		if phase != agentrt.PhaseRunning || agentrt.RunningContainerDown(phase, a.ContainerStatus) || idle == nil || !*idle {
 			return
 		}
 		sctx, cancel := context.WithTimeout(ctx, agentLoopListTimeout)
 		err := b.runtime.Suspend(sctx, name, b.instanceProject)
 		cancel()
 		if err != nil {
-			// scion's text can echo the container env: it stays in the
-			// audit log, which is the operator's.
+			// The runtime's text can echo the container env: it stays in
+			// the audit log, which is the operator's.
 			b.audit("agent", "broker", "error", "idle suspend "+name+": "+err.Error())
 			return
 		}

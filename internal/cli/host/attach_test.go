@@ -8,11 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/cli/clitest"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
@@ -28,12 +29,12 @@ func attachApp() *config.App {
 
 func wantAttachTarget(t *testing.T, to, wantSlug string) {
 	t.Helper()
-	slug, project, err := attachTarget(attachApp(), "/lever", to)
+	slug, err := attachTarget(attachApp(), to)
 	if err != nil {
 		t.Fatalf("attachTarget: %v", err)
 	}
-	if slug != wantSlug || project != "/lever" {
-		t.Fatalf("got (%q, %q), want (%s, /lever)", slug, project, wantSlug)
+	if slug != wantSlug {
+		t.Fatalf("got %q, want %s", slug, wantSlug)
 	}
 }
 
@@ -41,12 +42,10 @@ func TestAttachTargetDefaultsToManager(t *testing.T) { wantAttachTarget(t, "", "
 
 func TestAttachTargetManagerByName(t *testing.T) { wantAttachTarget(t, "assistant", "assistant") }
 
-// The worker's record lives in the instance project, not
-// /lever/workers/<name>.
 func TestAttachTargetWorker(t *testing.T) { wantAttachTarget(t, "scratch", "scratch") }
 
 func TestAttachTargetUnknownListsValidNames(t *testing.T) {
-	_, _, err := attachTarget(attachApp(), "/lever", "nope")
+	_, err := attachTarget(attachApp(), "nope")
 	if err == nil {
 		t.Fatal("want error for unknown name")
 	}
@@ -81,53 +80,41 @@ func TestAttachIsPassiveWhenJailNotUp(t *testing.T) {
 	}
 }
 
-// TestAttachArgvKeepsHubTokenOffHostArgv: the attach's host argv is readable
-// by every local user via `ps`, so the PAT is staged in the guest on stdin and
-// appears in no host argv.
-func TestAttachArgvKeepsHubTokenOffHostArgv(t *testing.T) {
-	host := proc.NewFakeRunner()
-	host.Script("orb", proc.Result{})
-	jr := jail.New(jail.Config{Host: host, Prefix: []string{"orb", "-m", "lever-demo", "-u", "leveruser"}, UID: "501"})
-	sb := &stubBackend{runner: jr}
-	sc := scion.New(jr, scion.Options{HubEndpoint: scion.DefaultHubEndpoint, HubTokenSource: func() string { return "pat-attach-secret" }})
-
-	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "/lever")
-	if err != nil {
-		t.Fatalf("attachArgv: %v", err)
-	}
-	if joined := strings.Join(argv, " "); strings.Contains(joined, "pat-attach-secret") {
-		t.Fatalf("token in the exec argv: %q", joined)
-	} else if !strings.Contains(joined, "SCION_HUB_ENDPOINT="+scion.DefaultHubEndpoint) || !strings.HasSuffix(joined, "scion attach assistant -g /lever") {
-		t.Fatalf("exec argv must still pin the endpoint and end with the attach command: %q", joined)
-	}
-	if len(host.Calls) != 1 {
-		t.Fatalf("want one staging call through the jail, got %d", len(host.Calls))
-	}
-	stage := host.Calls[0]
-	if joined := strings.Join(append([]string{stage.Name}, stage.Args...), " "); strings.Contains(joined, "pat-attach-secret") {
-		t.Fatalf("token in the staging host argv: %q", joined)
-	}
-	if stage.Stdin != "pat-attach-secret" {
-		t.Fatalf("staging stdin = %q, want the token", stage.Stdin)
-	}
-}
-
-// Without a token (subscription mode) nothing is staged and the argv is the
-// plain backend-wrapped attach.
-func TestAttachArgvWithoutTokenStagesNothing(t *testing.T) {
+// One argv shape for the manager and a worker: podman exec into the
+// container id Lever's labels resolve (never a name), as the agent's user.
+// Nothing is staged, and no token is anywhere in the argv.
+func TestAttachOnePathForEveryAgent(t *testing.T) {
 	host := proc.NewFakeRunner()
 	sb := &stubBackend{runner: host}
-	sc := scion.New(host, scion.Options{HubEndpoint: scion.DefaultHubEndpoint})
-	argv, err := attachArgv(context.Background(), sb, sc, "assistant", "/lever")
-	if err != nil {
-		t.Fatalf("attachArgv: %v", err)
-	}
-	want := []string{"stub-attach", "env", "SCION_HUB_ENDPOINT=" + scion.DefaultHubEndpoint, "scion", "attach", "assistant", "-g", "/lever"}
-	if strings.Join(argv, " ") != strings.Join(want, " ") {
-		t.Fatalf("argv = %q, want %q", argv, want)
+	for _, agent := range []string{"assistant", "deal-1"} {
+		id := strings.Repeat(agent[:1], 64)
+		var out bytes.Buffer
+		argv, err := prepareAttach(context.Background(), &out, sb, agent, false,
+			func(_ context.Context, got string) (string, error) {
+				if got != agent {
+					t.Fatalf("resolved %q, want %q", got, agent)
+				}
+				return id, nil
+			})
+		if err != nil {
+			t.Fatalf("prepareAttach %s: %v", agent, err)
+		}
+		want := []string{"stub-attach", "podman", "exec", "-it", "--user", jail.AgentUser, id, "tmux", "attach", "-t", "lever"}
+		if strings.Join(argv, " ") != strings.Join(want, " ") {
+			t.Fatalf("%s: argv = %q, want %q", agent, argv, want)
+		}
 	}
 	if len(host.Calls) != 0 {
-		t.Fatalf("nothing may run without a token; got %d call(s)", len(host.Calls))
+		t.Fatalf("an attach stages nothing; got %d call(s)", len(host.Calls))
+	}
+	var out bytes.Buffer
+	// No running container of its own, or no runtime: no attach at all.
+	if _, err := prepareAttach(context.Background(), &out, sb, "assistant", false,
+		func(context.Context, string) (string, error) { return "", errors.New("not running") }); err == nil {
+		t.Fatal("attached with no container")
+	}
+	if _, err := prepareAttach(context.Background(), &out, sb, "assistant", false, nil); err == nil {
+		t.Fatal("attached with no resolver")
 	}
 }
 
@@ -173,7 +160,7 @@ func TestDetachBeforeAttach(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			refs := stubDetachOthers(t, tc.n, tc.err)
 			var out bytes.Buffer
-			detachBeforeAttach(context.Background(), &out, proc.NewFakeRunner(), "assistant", "/lever", tc.detachOthers)
+			detachBeforeAttach(context.Background(), &out, proc.NewFakeRunner(), "assistant", "lever--assistant", tc.detachOthers)
 			if tc.asked != (len(*refs) == 1) || (tc.asked && (*refs)[0] != "lever--assistant") {
 				t.Fatalf("refs = %q, want asked %t", *refs, tc.asked)
 			}
@@ -193,9 +180,9 @@ func TestAttachDetachesOnlyWhenAsked(t *testing.T) {
 			noAttachBinary(t)
 			refs := stubDetachOthers(t, 1, nil)
 			sb := &stubBackend{runner: proc.NewFakeRunner()}
-			sc := scion.New(proc.NewFakeRunner(), scion.Options{HubEndpoint: scion.DefaultHubEndpoint})
 			var out bytes.Buffer
-			argv, err := prepareAttach(context.Background(), &out, sb, sc, "assistant", "/lever", detachOthers)
+			argv, err := prepareAttach(context.Background(), &out, sb, "assistant", detachOthers,
+				func(context.Context, string) (string, error) { return "lever--assistant", nil })
 			if err == nil {
 				err = attachChild(argv, nil, nil, nil)
 			}
@@ -226,6 +213,11 @@ func TestAttachCommandDetachOthersFlag(t *testing.T) {
 			t.Chdir(dir)
 			noAttachBinary(t)
 			refs := stubDetachOthers(t, 0, nil)
+			oldResolver := attachResolver
+			attachResolver = func(backend.Backend, *config.App, state.State) containerResolver {
+				return func(_ context.Context, agent string) (string, error) { return "lever--" + agent + "-id", nil }
+			}
+			t.Cleanup(func() { attachResolver = oldResolver })
 			sb := &stubBackend{runner: proc.NewFakeRunner()}
 			_, err := clitest.Exec(t, stubRoot(sb), tc.args...)
 			// The attach reached its binary lookup, so the detach decision was made.

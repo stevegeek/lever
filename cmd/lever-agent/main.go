@@ -22,17 +22,29 @@ import (
 
 	"github.com/stevegeek/lever/internal/agent"
 	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 func main() { os.Exit(realMain(os.Args, os.Stderr)) }
 
-// logVerbs run unattended (boot in scion's pre-start hook, the others as
-// sidecars or as Claude Code's MCP server), so only the container log reads
+// logVerbs run unattended (boot under init or the acceptance gate, the others
+// as sidecars or as Claude Code's MCP server), so only the container log reads
 // their stderr and it takes lever's log line shape. The other verbs answer
 // in prose.
 var logVerbs = map[string]bool{"boot": true, "serve-capability": true, "renew": true, "gateway": true}
 
 func realMain(argv []string, stderr io.Writer) int {
+	if len(argv) > 1 && argv[1] == "hook" {
+		return cmdHook(argv[2:], os.Stdin, os.Getenv("TMUX_PANE"))
+	}
+	if len(argv) > 1 && (argv[1] == "init" || argv[1] == "harness") {
+		l := logging.Install(stderr, "lever-agent").With("cmd", argv[1])
+		slog.SetDefault(l)
+		if argv[1] == "init" {
+			return cmdInit(argv[2:], l)
+		}
+		return cmdHarness(argv[2:], l)
+	}
 	if len(argv) > 1 && logVerbs[argv[1]] {
 		l := logging.Install(stderr, "lever-agent").With("cmd", argv[1])
 		slog.SetDefault(l)
@@ -57,7 +69,7 @@ var errNoIdentity = errors.New("no identity")
 
 func run(argv []string) error {
 	if len(argv) < 2 {
-		return errors.New("usage: lever-agent <boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|version>")
+		return errors.New("usage: lever-agent <init|harness|boot|serve-capability|renew|gateway|request|delegate|call|after-compact|claude-ready|hook|version>")
 	}
 	if argv[1] == "--version" || argv[1] == "-version" {
 		fmt.Println(agent.BuildLine("lever-agent", agent.Version))
@@ -88,6 +100,68 @@ func run(argv []string) error {
 	default:
 		return fmt.Errorf("unknown subcommand %q", argv[1])
 	}
+}
+
+// cmdInit is `lever-agent init`, a podman agent's PID 1 (agent.Init). It
+// takes no arguments: everything comes from the container's env, which the
+// host sets, and from fixed paths. SIGHUP is ignored; SIGTERM and SIGINT
+// start a stop.
+func cmdInit(args []string, l *slog.Logger) int {
+	if len(args) != 0 {
+		l.Error("init: takes no arguments")
+		return 2
+	}
+	// init's own lookups use the fixed PATH too (agent.InitConfig.Env).
+	if err := os.Setenv("PATH", wire.AgentPATH); err != nil {
+		l.Error("init: cannot set PATH")
+		return 2
+	}
+	signal.Ignore(syscall.SIGHUP)
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	home := os.Getenv("HOME")
+	if !filepath.IsAbs(home) {
+		home = "/home/lever"
+	}
+	self, err := os.Executable()
+	if err != nil {
+		self = "lever-agent"
+	}
+	return agent.Init(context.Background(), agent.InitConfig{
+		StartPath:           envOr("LEVER_START", agent.DefaultStartPath),
+		BootstrapPath:       envOr("LEVER_BOOTSTRAP", workerBootstrapPath),
+		IDDir:               filepath.Join(home, ".lever-id"),
+		Home:                home,
+		SettingsPath:        filepath.Join(home, ".claude", "settings.json"),
+		ManagedSettingsPath: agent.ManagedSettingsPath,
+		LLMAuth:             envOr("LEVER_LLM_AUTH", agent.LLMAuthSubscription),
+		Log:                 func(format string, args ...any) { l.Info(fmt.Sprintf(format, args...)) },
+		MCPAdd:              newClaudeMCPAt(wire.AgentClaudePath).Add,
+		Self:                self,
+		Signals:             sigs,
+	})
+}
+
+// cmdHarness is `lever-agent harness`, the process in init's tmux pane
+// (agent.Harness). It takes no arguments.
+func cmdHarness(args []string, l *slog.Logger) int {
+	if len(args) != 0 {
+		l.Error("harness: takes no arguments")
+		return 2
+	}
+	home := os.Getenv("HOME")
+	if !filepath.IsAbs(home) {
+		home = "/home/lever"
+	}
+	return agent.Harness(context.Background(), envOr("LEVER_START", agent.DefaultStartPath), home, agent.HarnessExitPath)
+}
+
+// envOr is the env var name's value, or def when it is unset or empty.
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
 }
 
 // cmdVersion prints this binary's build, then the host lever's (GET /version)
@@ -125,29 +199,21 @@ func cmdVersion(ctx context.Context, args []string, stdout io.Writer) error {
 	return nil
 }
 
-// managerBootstrapPath is where the manager's bootstrap.json sits inside its
-// container: `lever apply` stages it at <tree>/.lever and scion mounts the tree
-// at /workspace. workerBootstrapPath is a worker's read-only ticket mount. Both
-// are absolute, so a command run from a subdirectory of the workspace finds
-// its file. Vars for tests.
-var (
-	managerBootstrapPath = "/workspace/.lever/bootstrap.json"
-	workerBootstrapPath  = "/run/lever/bootstrap.json"
-)
+// workerBootstrapPath is the enrolment ticket's read-only mount, the
+// agent's start directory: every agent's, the manager's included. It is
+// absolute, so a command run from a subdirectory of the workspace finds its
+// file. A var for tests.
+var workerBootstrapPath = "/run/lever/bootstrap.json"
 
-// defaultBootstrapPath picks the file as the pre-start hook does:
-// $LEVER_BOOTSTRAP (the broker sets it for a worker), else the worker mount
-// when present, else the manager's path. A worker never falls back to the
-// manager's path, which sits in a tree agents can write. It never depends on
-// the current directory.
+// defaultBootstrapPath picks the file: $LEVER_BOOTSTRAP (lever sets it for
+// every agent), else the ticket mount. It never falls back to a path in the
+// tree, which agents can write, and never depends on the current
+// directory. Anything else (the VM acceptance gate) passes --bootstrap.
 func defaultBootstrapPath() string {
 	if p := os.Getenv("LEVER_BOOTSTRAP"); p != "" {
 		return p
 	}
-	if _, err := os.Stat(workerBootstrapPath); err == nil {
-		return workerBootstrapPath
-	}
-	return managerBootstrapPath
+	return workerBootstrapPath
 }
 
 func defaultIDDir() string {
@@ -175,8 +241,9 @@ func (f *toolsFlag) Set(v string) error {
 	return nil
 }
 
-// cmdBoot wires the real `claude mcp add` exec into agent.Boot and then
-// emits the sidecar specs.
+// cmdBoot wires the real `claude mcp add` exec into agent.Boot. init runs
+// boot itself and starts the sidecars; the VM acceptance gate runs this verb
+// with --enrol-only.
 func cmdBoot(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("boot", flag.ContinueOnError)
 	bootstrapPath := fs.String("bootstrap", defaultBootstrapPath(), "path to bootstrap.json")
@@ -213,25 +280,7 @@ func cmdBoot(ctx context.Context, args []string) error {
 		cfg.LLMAuth = ""
 		cfg.MCPAdd = nil
 	}
-	if err := agent.Boot(ctx, cfg); err != nil {
-		return err
-	}
-	// The renew sidecar refreshes the cert and, in api-key mode, the LLM token.
-	// Enrol-only mode has no long-running container to run sidecars in.
-	if *enrolOnly {
-		return nil
-	}
-	err := agent.WriteSidecarSpecs(agent.SidecarConfig{
-		HomeDir:       os.Getenv("HOME"),
-		IDDir:         *idDir,
-		BootstrapPath: *bootstrapPath,
-		SettingsPath:  *settingsPath,
-		LLMAuth:       *llmAuth,
-	})
-	if err != nil {
-		return fmt.Errorf("emit renew sidecar: %w", err)
-	}
-	return nil
+	return agent.Boot(ctx, cfg)
 }
 
 // cmdAfterCompact is lever's after-compaction hook (written by
@@ -256,7 +305,7 @@ func cmdAfterCompact(args []string, out io.Writer) error {
 // cmdClaudeReady is lever's claude-ready hook (written by
 // agent.WriteManagedSettings): Claude Code runs it at every session start,
 // and it writes the marker the manager gate waits for
-// (agent.WriteReadyMarker). A session outside a tmux pane is not scion's
+// (agent.WriteReadyMarker). A session outside a tmux pane is not lever's
 // harness and writes nothing. It prints nothing on stdout (Claude Code would
 // add it to the session's context) and takes no flags: the command line is
 // in a file the agent can rewrite, so nothing it passes may change what the
@@ -272,8 +321,20 @@ func cmdClaudeReady(args []string, pane string) error {
 	return err
 }
 
-// mcpAddArgs forces --scope user: the pre-start hook runs boot from the agent
-// HOME but the session runs in /workspace, and the default local scope is
+// cmdHook is lever's status hook (written by agent.WriteManagedSettings):
+// `lever-agent hook <event>` posts the event to the broker through the
+// gateway (agent.Hook). It always exits 0 and prints nothing, whatever
+// happens: Claude Code adds a SessionStart or UserPromptSubmit hook's output
+// to the conversation, and a failing hook must never block a turn.
+func cmdHook(args []string, stdin io.Reader, pane string) int {
+	if len(args) != 1 {
+		return 0
+	}
+	_ = agent.Hook(context.Background(), args[0], stdin, pane, agent.LocalGatewayURL)
+	return 0
+}
+
+// mcpAddArgs forces --scope user: boot runs from the agent HOME but the session runs in /workspace, and the default local scope is
 // keyed by the working directory, so a local registration would be invisible
 // to the session. --scope precedes the server name.
 func mcpAddArgs(name string, argv []string) []string {
@@ -286,24 +347,36 @@ func mcpRemoveArgs(name string) []string {
 }
 
 // claudeMCP registers MCP servers through the `claude` CLI. run returns one
-// command's combined output; tests substitute a recorder.
+// command's combined output; tests substitute a recorder. bin is the claude
+// it runs: "claude" by PATH for `lever-agent boot`, wire.AgentClaudePath in
+// init.
 type claudeMCP struct {
+	bin string
 	run func(name string, args ...string) ([]byte, error)
 }
 
-func newClaudeMCP() claudeMCP {
-	return claudeMCP{run: func(name string, args ...string) ([]byte, error) {
+func newClaudeMCP() claudeMCP { return newClaudeMCPAt("claude") }
+
+func newClaudeMCPAt(bin string) claudeMCP {
+	return claudeMCP{bin: bin, run: func(name string, args ...string) ([]byte, error) {
 		return exec.Command(name, args...).CombinedOutput()
 	}}
 }
 
+func (c claudeMCP) claude() string {
+	if c.bin == "" {
+		return "claude"
+	}
+	return c.bin
+}
+
 // Add registers an MCP server idempotently. `claude mcp add` exits non-zero
-// if the server exists, and the pre-start hook runs boot under `set -eu` on
-// every start, so a resume would fail the hook. Removing first (ignoring the
+// if the server exists, and boot runs on every start, so a resume would fail
+// it. Removing first (ignoring the
 // non-zero "no such server") makes it an upsert.
 func (c claudeMCP) Add(name string, argv ...string) error {
-	_, _ = c.run("claude", mcpRemoveArgs(name)...) // ignore: absent is fine
-	out, err := c.run("claude", mcpAddArgs(name, argv)...)
+	_, _ = c.run(c.claude(), mcpRemoveArgs(name)...) // ignore: absent is fine
+	out, err := c.run(c.claude(), mcpAddArgs(name, argv)...)
 	if err != nil {
 		return fmt.Errorf("claude mcp add %s: %w: %s", name, err, out)
 	}
@@ -624,7 +697,7 @@ func resolveBrokerURL(brokerURL, bootstrapPath string) (string, error) {
 	bs, err := agent.LoadBootstrap(bootstrapPathOrDefault(bootstrapPath))
 	if err != nil {
 		if bootstrapPath == "" && os.Getenv("LEVER_BOOTSTRAP") == "" {
-			return "", fmt.Errorf("resolve broker URL: %w (the default is %s, else %s; name another file with --bootstrap or $LEVER_BOOTSTRAP, or the broker with --broker-url)", err, workerBootstrapPath, managerBootstrapPath)
+			return "", fmt.Errorf("resolve broker URL: %w (the default is %s; name another file with --bootstrap or $LEVER_BOOTSTRAP, or the broker with --broker-url)", err, workerBootstrapPath)
 		}
 		return "", fmt.Errorf("resolve broker URL: %w", err)
 	}

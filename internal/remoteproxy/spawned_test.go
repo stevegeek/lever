@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-const spawnedID = "id-s-abc234"
-
 // spawnedConfig is chatConfig with a registry: s-abc234 live (and suspended
 // in the hub), s-new222 still spawning, s-old777 destroyed, s-orph55 with
 // its template gone, and a registry entry named like the worker w1.
@@ -22,7 +20,7 @@ func spawnedConfig(t *testing.T, hub *pageHub, calls *atomic.Int32) Config {
 	recs := cfg.AgentRecords
 	cfg.AgentRecords = func(ctx context.Context) (map[string]AgentRecord, error) {
 		m, err := recs(ctx)
-		m["s-abc234"] = AgentRecord{ID: spawnedID, Phase: "suspended"}
+		m["s-abc234"] = AgentRecord{Phase: "suspended"}
 		return m, err
 	}
 	cfg.Spawned = func(context.Context) ([]SpawnedAgent, error) {
@@ -61,7 +59,7 @@ func names(ans agentsAnswer) []string {
 
 func TestSpawnedAgentsListedForTheOperatorOnly(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(spawnedConfig(t, hub, nil))
+	h := newTestHandler(spawnedConfig(t, hub, nil))
 	rw, ans := agentsAs(t, h, chatOp)
 	if rw.Code != http.StatusOK {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
@@ -70,8 +68,7 @@ func TestSpawnedAgentsListedForTheOperatorOnly(t *testing.T) {
 		t.Fatalf("operator roster %v", got)
 	}
 	s := ans.Agents[4]
-	if s.Template != "session" || s.Label != "Fix the build" || s.Role != "worker" || s.State != "suspended" ||
-		s.Terminal != "/agents/"+spawnedID+"/terminal" {
+	if s.Template != "session" || s.Label != "Fix the build" || s.Role != "worker" || s.State != "suspended" {
 		t.Fatalf("spawned row %+v", s)
 	}
 	if ans.Agents[1].Template != "" {
@@ -95,7 +92,7 @@ func TestSpawnedListIsCachedAndFailsToNone(t *testing.T) {
 	hub := newPageHub(t)
 	var calls atomic.Int32
 	cfg := spawnedConfig(t, hub, &calls)
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	for range 3 {
 		g.viewerFor(context.Background(), chatOp)
 	}
@@ -112,7 +109,7 @@ func TestSpawnedListIsCachedAndFailsToNone(t *testing.T) {
 		}
 		return good(ctx)
 	}
-	g = NewHandler(cfg).(*gate)
+	g = newTestHandler(cfg).(*gate)
 	g.viewerFor(context.Background(), chatOp)
 	fail.Store(true)
 	g.spawnedList.at = g.spawnedList.at.Add(-spawnedTTL)
@@ -147,7 +144,7 @@ func TestFilesNotOfferedForSpawnedAgents(t *testing.T) {
 	cfg := spawnedConfig(t, hub, nil)
 	cfg.Files = &FilesConfig{Tree: t.TempDir(), MaxBytes: 1 << 20, Extensions: []string{".txt"}, LedgerDir: t.TempDir(),
 		Workspaces: map[string]string{"boss": ".", "w1": "workers/w1", "w2": "workers/w2", "w3": "workers/w3"}}
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	_, ans := agentsAs(t, h, chatOp)
 	for _, a := range ans.Agents {
 		if a.NoFiles != (a.Name == "s-abc234") {
@@ -161,36 +158,12 @@ func TestFilesNotOfferedForSpawnedAgents(t *testing.T) {
 	}
 }
 
-// Push targets and the activity route take a live spawned agent like a
-// worker.
-func TestPushTargetsIncludeSpawnedAgents(t *testing.T) {
-	hub := newPageHub(t)
-	g := NewHandler(spawnedConfig(t, hub, nil)).(*gate)
-	targets, err := g.pushTargets(context.Background(), chatOp, "u-op")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, tg := range targets {
-		got = append(got, tg.name)
-	}
-	if !slices.Contains(got, "s-abc234") || slices.Contains(got, "s-new222") {
-		t.Fatalf("%v", got)
-	}
-	ct, _ := g.pushTargets(context.Background(), "c@x", "u-c")
-	for _, tg := range ct {
-		if strings.HasPrefix(tg.name, "s-") {
-			t.Fatalf("a contact's push target %v", tg)
-		}
-	}
-}
-
 func TestWakeASpawnedAgent(t *testing.T) {
 	hub := newPageHub(t)
 	wr := &wakeRec{}
 	cfg := spawnedConfig(t, hub, nil)
 	cfg.Wake = wr.fn
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := wakePost(h, chatOp, "s-abc234"); rw.Code != http.StatusAccepted {
 		t.Fatalf("operator wake: %d %s", rw.Code, rw.Body)
 	}
@@ -233,7 +206,7 @@ func goGet(h http.Handler, login, p string) *httptest.ResponseRecorder {
 
 func TestGoLinks(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(spawnedConfig(t, hub, nil))
+	h := newTestHandler(spawnedConfig(t, hub, nil))
 
 	rw := goGet(h, chatOp, "/lever/go/s-abc234/chat")
 	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "/lever/chat#agent=s-abc234" {
@@ -243,28 +216,24 @@ func TestGoLinks(t *testing.T) {
 		t.Fatalf("a config worker's chat link: %d", rw.Code)
 	}
 
-	// From the operator's own page, straight to the terminal.
-	rw = goGet(h, chatOp, "/lever/go/s-abc234/terminal")
-	if rw.Code != http.StatusSeeOther || rw.Header().Get("Location") != "/agents/"+spawnedID+"/terminal" {
-		t.Fatalf("terminal link: %d %q", rw.Code, rw.Header().Get("Location"))
-	}
-	// With no Fetch Metadata (or a cross-site arrival): a page with a link
-	// the operator follows, never an automatic hop.
-	rw = chatDo(h, chatOp, "GET", "/lever/go/s-abc234/terminal")
-	body := rw.Body.String()
-	if rw.Code != http.StatusOK || !strings.Contains(body, `href="/agents/`+spawnedID+`/terminal"`) ||
-		strings.Contains(body, "refresh") || strings.Contains(body, "<script") || strings.Contains(body, "style=") {
-		t.Fatalf("terminal page: %d %s", rw.Code, body)
-	}
-	for k, v := range map[string]string{"X-Frame-Options": "DENY", "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"} {
-		if got := rw.Header().Get(k); got != v {
-			t.Errorf("%s = %q, want %q", k, got, v)
+	// No agent has a web terminal: the link answers a page that names
+	// lever attach, from any origin, and never hops anywhere.
+	for _, site := range []string{"same-origin", "none", ""} {
+		var hdr []string
+		if site != "" {
+			hdr = []string{"Sec-Fetch-Site", site}
 		}
-	}
-	// Sec-Fetch-Site "none" is a link from a mail or chat app, a bookmark or
-	// a typed address: the Open it page too.
-	if rw := chatDo(h, chatOp, "GET", "/lever/go/s-abc234/terminal", "Sec-Fetch-Site", "none"); rw.Code != http.StatusOK || rw.Header().Get("Location") != "" {
-		t.Fatalf("an arrival from outside the browser hops to the terminal: %d %q", rw.Code, rw.Header().Get("Location"))
+		rw = chatDo(h, chatOp, "GET", "/lever/go/s-abc234/terminal", hdr...)
+		body := rw.Body.String()
+		if rw.Code != http.StatusConflict || rw.Header().Get("Location") != "" || !strings.Contains(body, "lever attach s-abc234") ||
+			strings.Contains(body, "/agents/") || strings.Contains(body, "refresh") || strings.Contains(body, "<script") || strings.Contains(body, "style=") {
+			t.Fatalf("terminal page (%q): %d %s", site, rw.Code, body)
+		}
+		for k, v := range map[string]string{"X-Frame-Options": "DENY", "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"} {
+			if got := rw.Header().Get(k); got != v {
+				t.Errorf("%s = %q, want %q", k, got, v)
+			}
+		}
 	}
 	if rw := chatDo(h, chatOp, "HEAD", "/lever/go/s-abc234/chat", "Sec-Fetch-Site", "same-origin"); rw.Code != http.StatusSeeOther || rw.Body.Len() != 0 {
 		t.Errorf("HEAD: %d %q", rw.Code, rw.Body)
@@ -315,7 +284,7 @@ func TestGoTerminalWithNoRecord(t *testing.T) {
 		delete(m, "s-abc234")
 		return m, err
 	}
-	if rw := goGet(NewHandler(cfg), chatOp, "/lever/go/s-abc234/terminal"); rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "/agents/") {
+	if rw := goGet(newTestHandler(cfg), chatOp, "/lever/go/s-abc234/terminal"); rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "/agents/") {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
 }
@@ -324,15 +293,15 @@ func TestGoTerminalWithNoRecord(t *testing.T) {
 // shape under /lever/go/ stays refused cross-site.
 func TestGoLinksAreEntryPages(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(spawnedConfig(t, hub, nil))
+	h := newTestHandler(spawnedConfig(t, hub, nil))
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, navRequest("GET", "/lever/go/s-abc234/terminal", chatOp))
-	if rw.Code != http.StatusOK || strings.Contains(rw.Body.String(), "refresh") || rw.Header().Get("Location") != "" {
+	if rw.Code != http.StatusConflict || strings.Contains(rw.Body.String(), "refresh") || rw.Header().Get("Location") != "" {
 		t.Fatalf("a link from another site hops to the terminal: %d %s", rw.Code, rw.Body)
 	}
 	for p, want := range map[string]int{
 		"/lever/go/s-abc234/chat":     http.StatusSeeOther,
-		"/lever/go/s-abc234/terminal": http.StatusOK,
+		"/lever/go/s-abc234/terminal": http.StatusConflict,
 		"/lever/go/s-abc234":          http.StatusForbidden,
 		"/lever/go/s-abc234/x":        http.StatusForbidden,
 		"/lever/go":                   http.StatusForbidden,
@@ -363,7 +332,7 @@ func TestSpawnedReadIsSharedAndAlwaysEnds(t *testing.T) {
 		<-release
 		return good(ctx)
 	}
-	g := NewHandler(cfg).(*gate)
+	g := newTestHandler(cfg).(*gate)
 	done := make(chan []SpawnedAgent, 8)
 	for range 8 {
 		go func() { done <- g.spawned(context.Background()) }()
@@ -388,7 +357,7 @@ func TestSpawnedReadIsSharedAndAlwaysEnds(t *testing.T) {
 	}
 
 	cfg.Spawned = func(context.Context) ([]SpawnedAgent, error) { panic("boom") }
-	g = NewHandler(cfg).(*gate)
+	g = newTestHandler(cfg).(*gate)
 	if got := g.spawned(context.Background()); got != nil {
 		t.Fatalf("%v", got)
 	}
@@ -397,5 +366,26 @@ func TestSpawnedReadIsSharedAndAlwaysEnds(t *testing.T) {
 	g.spawnedList.mu.Unlock()
 	if inflight != nil {
 		t.Fatal("a panicking read left the read under way")
+	}
+}
+
+// No agent, the manager included, has a web terminal: the terminal link of
+// a running agent is a page that names lever attach, never a hub path.
+func TestGoTerminalOfAPodmanAgent(t *testing.T) {
+	hub := newPageHub(t)
+	cfg := spawnedConfig(t, hub, nil)
+	recs := cfg.AgentRecords
+	cfg.AgentRecords = func(ctx context.Context) (map[string]AgentRecord, error) {
+		m, err := recs(ctx)
+		m["s-abc234"] = AgentRecord{Phase: "running"}
+		return m, err
+	}
+	for _, name := range []string{"s-abc234", "boss"} {
+		rw := goGet(newTestHandler(cfg), chatOp, "/lever/go/"+name+"/terminal")
+		body := rw.Body.String()
+		if rw.Code != http.StatusConflict || rw.Header().Get("Location") != "" || !strings.Contains(body, "No web terminal") ||
+			!strings.Contains(body, "lever attach "+name) || strings.Contains(body, "/agents/") {
+			t.Fatalf("%s: %d %q %s", name, rw.Code, rw.Header().Get("Location"), body)
+		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // loopEnv is a spawn env with two agents, a and b, whose hub records the
@@ -41,9 +41,9 @@ func (e *loopEnv) b0() *Broker { return e.spawnEnv.b }
 func (e *loopEnv) records(aActivity string, lae time.Time) {
 	e.rt.mu.Lock()
 	defer e.rt.mu.Unlock()
-	e.rt.agents[e.b0().instanceProject] = []scion.Agent{
+	e.rt.agents[e.b0().instanceProject] = []agentrt.Agent{
 		{Slug: e.a, Phase: "running", Activity: aActivity, ContainerStatus: "Up 5 minutes", LastActivityEvent: lae},
-		{Slug: e.b, Phase: "running", Activity: scion.ActivityWorking, ContainerStatus: "Up 5 minutes"},
+		{Slug: e.b, Phase: "running", Activity: agentrt.ActivityWorking, ContainerStatus: "Up 5 minutes"},
 	}
 }
 
@@ -64,7 +64,7 @@ func (e *loopEnv) waiting(t *testing.T, name string) *time.Time {
 func TestAgentsLoopWaitingAndIdleSuspend(t *testing.T) {
 	e := newLoopEnv(t, 10*time.Minute)
 	lae := e.now.Add(-3 * time.Minute)
-	e.records(scion.ActivityWaitingForInput, lae)
+	e.records(agentrt.ActivityWaitingForInput, lae)
 	e.b0().agentsPass(context.Background())
 	if w := e.waiting(t, e.a); w == nil || !w.Equal(lae) {
 		t.Fatalf("a waiting since %v", w)
@@ -88,19 +88,19 @@ func TestAgentsLoopWaitingAndIdleSuspend(t *testing.T) {
 // Working again clears the wait, so the next wait counts from its own start.
 func TestAgentsLoopWaitEndsWhenWorking(t *testing.T) {
 	e := newLoopEnv(t, 10*time.Minute)
-	e.records(scion.ActivityWaitingForInput, time.Time{})
+	e.records(agentrt.ActivityWaitingForInput, time.Time{})
 	e.b0().agentsPass(context.Background())
 	if w := e.waiting(t, e.a); w == nil || !w.Equal(e.now) {
 		t.Fatalf("with no hub time, waiting since %v (want this pass)", w)
 	}
 	e.now = e.now.Add(9 * time.Minute)
-	e.records(scion.ActivityWorking, time.Time{})
+	e.records(agentrt.ActivityWorking, time.Time{})
 	e.b0().agentsPass(context.Background())
 	if w := e.waiting(t, e.a); w != nil {
 		t.Fatalf("working, still waiting since %v", w)
 	}
 	e.now = e.now.Add(2 * time.Minute)
-	e.records(scion.ActivityWaitingForInput, time.Time{})
+	e.records(agentrt.ActivityWaitingForInput, time.Time{})
 	e.b0().agentsPass(context.Background())
 	if len(e.rt.suspend) != 0 {
 		t.Fatalf("suspended on a wait of 0 minutes: %v", e.rt.suspend)
@@ -112,7 +112,7 @@ func TestAgentsLoopWaitEndsWhenWorking(t *testing.T) {
 // believed.
 func TestAgentsLoopOffAndUnknown(t *testing.T) {
 	e := newLoopEnv(t, 0)
-	e.records(scion.ActivityWaitingForInput, e.now.Add(-30*24*time.Hour))
+	e.records(agentrt.ActivityWaitingForInput, e.now.Add(-30*24*time.Hour))
 	e.b0().agentsPass(context.Background())
 	if w := e.waiting(t, e.a); w == nil || !w.Equal(e.now) {
 		t.Fatalf("a month-old hub time believed: %v", w)
@@ -127,7 +127,7 @@ func TestAgentsLoopOffAndUnknown(t *testing.T) {
 	if w := e.waiting(t, e.a); w != nil {
 		t.Fatalf("stalled read as waiting: %v", w)
 	}
-	e.records(scion.ActivityWaitingForInput, e.now.Add(time.Hour))
+	e.records(agentrt.ActivityWaitingForInput, e.now.Add(time.Hour))
 	e.b0().agentsPass(context.Background())
 	if w := e.waiting(t, e.a); w == nil || !w.Equal(e.now) {
 		t.Fatalf("a future hub time believed: %v", w)
@@ -138,7 +138,7 @@ func TestAgentsLoopOffAndUnknown(t *testing.T) {
 // longer shows the wait cancels it.
 func TestIdleSuspendRechecksUnderTheLock(t *testing.T) {
 	e := newLoopEnv(t, 10*time.Minute)
-	e.records(scion.ActivityWaitingForInput, e.now.Add(-time.Hour))
+	e.records(agentrt.ActivityWaitingForInput, e.now.Add(-time.Hour))
 	unlock, ok := e.b0().tryLockWorker(e.a)
 	if !ok {
 		t.Fatal("lock")
@@ -150,7 +150,7 @@ func TestIdleSuspendRechecksUnderTheLock(t *testing.T) {
 	}
 	// The pass saw it waiting; by the time the lock is taken it works.
 	e.rt.mu.Lock()
-	e.rt.listFirst = [][]scion.Agent{{{Slug: e.a, Phase: "running", Activity: scion.ActivityWorking, ContainerStatus: "Up"}}}
+	e.rt.listFirst = [][]agentrt.Agent{{{Slug: e.a, Phase: "running", Activity: agentrt.ActivityWorking, ContainerStatus: "Up"}}}
 	e.rt.mu.Unlock()
 	e.b0().idleSuspend(context.Background(), e.a)
 	if len(e.rt.suspend) != 0 {
@@ -169,7 +169,7 @@ func TestAgentsLoopForgetsDestroyedAgents(t *testing.T) {
 		backed = append(backed, agent)
 		return "20261124T120000Z", nil
 	}
-	e.records(scion.ActivityWaitingForInput, e.now.Add(-time.Minute))
+	e.records(agentrt.ActivityWaitingForInput, e.now.Add(-time.Minute))
 	e.b0().agentsPass(context.Background())
 	mu.Lock()
 	backed = nil // the first pass backs both up
@@ -212,7 +212,7 @@ func TestAgentsLoopDailyBackup(t *testing.T) {
 		}
 		return "", nil
 	}
-	e.records(scion.ActivityWorking, time.Time{})
+	e.records(agentrt.ActivityWorking, time.Time{})
 	e.b0().agentsPass(context.Background())
 	if len(calls) != 2 {
 		t.Fatalf("first pass: %v", calls)
@@ -230,7 +230,7 @@ func TestAgentsLoopDailyBackup(t *testing.T) {
 	e.now = e.now.Add(time.Hour)
 	e.b0().agentsPass(context.Background())
 	e.rt.mu.Lock()
-	e.rt.agents[e.b0().instanceProject] = []scion.Agent{
+	e.rt.agents[e.b0().instanceProject] = []agentrt.Agent{
 		{Slug: e.a, Phase: "suspended"}, {Slug: e.b, Phase: "suspended"},
 	}
 	e.rt.mu.Unlock()

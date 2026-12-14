@@ -15,7 +15,6 @@ import (
 	"github.com/stevegeek/lever/internal/backend/common"
 	"github.com/stevegeek/lever/internal/backend/guest"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/webassets"
 )
 
 // TestProfileIsSingleSourced guards against re-hardcoding the profile: Lima's
@@ -336,7 +335,7 @@ func TestJailTransportMethods(t *testing.T) {
 	if l.JailRunner() == nil {
 		t.Fatal("JailRunner() = nil")
 	}
-	attach := l.AttachArgv([]string{"scion", "attach"})
+	attach := l.AttachArgv([]string{"tmux", "attach"})
 	if attach[0] != "limactl" || attach[len(attach)-1] != "attach" {
 		t.Fatalf("AttachArgv = %v", attach)
 	}
@@ -395,11 +394,11 @@ func TestJailRunnerArgv(t *testing.T) {
 
 func TestAttachArgvFullPrefix(t *testing.T) {
 	l := resolvedLima(t, proc.NewFakeRunner())
-	attach := l.AttachArgv([]string{"scion", "attach"})
+	attach := l.AttachArgv([]string{"tmux", "attach"})
 	if wantPrefix := []string{"limactl", "shell", "lever-x", "env"}; !reflect.DeepEqual(attach[:4], wantPrefix) {
 		t.Fatalf("attach prefix mis-wired: %v", attach[:4])
 	}
-	if last2 := attach[len(attach)-2:]; !reflect.DeepEqual(last2, []string{"scion", "attach"}) {
+	if last2 := attach[len(attach)-2:]; !reflect.DeepEqual(last2, []string{"tmux", "attach"}) {
 		t.Fatalf("inner command not trailing: %v", last2)
 	}
 }
@@ -470,48 +469,6 @@ func TestApplyEgressSkipsRebuildWhenAlreadyClosed(t *testing.T) {
 	// I2: an already-closed chain must NOT be flushed or re-resolved — that
 	// would briefly open egress for a running agent.
 	backendtest.AssertClosedChainKept(t, r, l.HostAliasV4())
-}
-
-// EnsureUp must thread Config.ScionWebUI into the guest's ScionSpec; pinned
-// per backend so one that stops calling Provision correctly is caught.
-func TestEnsureUpBuildsWebAssetsWhenAsked(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-
-	f := proc.NewFakeRunner()
-	scriptedVM(f)
-	limaGuest.ScriptScionInstall(t, f)
-	l := New(f, vm, common.Options{})
-
-	err := l.EnsureUp(context.Background(), backend.Config{
-		MachineName: vm, ProjectTree: tree,
-		ScionSource: backendtest.FakeScionCheckout(t), ScionWebUI: true,
-	})
-	// node is deliberately not scripted: the web build stops at its toolchain
-	// probe, which is only reachable if ScionWebUI was threaded through.
-	if !errors.Is(err, webassets.ErrNodeToolchain) {
-		t.Fatalf("want the web-asset build attempted; got %v", err)
-	}
-}
-
-func TestEnsureUpSkipsWebAssetsByDefault(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-
-	f := proc.NewFakeRunner()
-	scriptedVM(f)
-	limaGuest.ScriptScionInstall(t, f)
-	l := New(f, vm, common.Options{})
-
-	if err := l.EnsureUp(context.Background(), backend.Config{
-		MachineName: vm, ProjectTree: tree,
-		ScionSource: backendtest.FakeScionCheckout(t),
-	}); err != nil {
-		t.Fatalf("EnsureUp: %v", err)
-	}
-	backendtest.AssertNoNodeTooling(t, f)
 }
 
 // Lima's LIMADNS DNAT targets are ACCEPTed in the open posture.

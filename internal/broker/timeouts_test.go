@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // The jail listener sets only ReadHeaderTimeout/IdleTimeout at the server
@@ -204,26 +204,26 @@ func TestJailToolRouteSlowBackendCompletes(t *testing.T) {
 	}
 }
 
-// slowStartRuntime is a fakeRuntime whose Start takes delay: a scion start
+// slowStartRuntime is a fakeRuntime whose Start takes delay: a runtime start
 // that legitimately outlives the control bound.
 type slowStartRuntime struct {
 	*fakeRuntime
 	delay time.Duration
 }
 
-func (s *slowStartRuntime) Start(ctx context.Context, o scion.StartOpts) error {
+func (s *slowStartRuntime) Start(ctx context.Context, o agentrt.StartOpts) error {
 	time.Sleep(s.delay)
 	return s.fakeRuntime.Start(ctx, o)
 }
 
 // A worker dispatch that outlives the control bound still completes with
-// 200: the /worker/* verbs are not handler-bounded (a start waits for scion
-// and the liveness settle window).
+// 200: the /worker/* verbs are not handler-bounded (a start waits for the
+// runtime and the liveness settle window).
 func TestJailWorkerRouteSlowStartCompletes(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker",
 		HostWorkspace: filepath.Join(t.TempDir(), "workers", "worker"),
 		TicketDir:     "/run/user/501/lever/tickets/worker"}
-	rt := &slowStartRuntime{fakeRuntime: &fakeRuntime{agents: map[string][]scion.Agent{}}, delay: 400 * time.Millisecond}
+	rt := &slowStartRuntime{fakeRuntime: &fakeRuntime{agents: map[string][]agentrt.Agent{}}, delay: 400 * time.Millisecond}
 	b := New(testConfig(t, withManager("test-manager", ""), withRuntime(rt, spec),
 		withTimeouts(TimeoutConfig{Control: 100 * time.Millisecond})))
 

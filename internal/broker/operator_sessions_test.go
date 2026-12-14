@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/workersession"
 )
 
@@ -25,26 +26,26 @@ type phaseRuntime struct{ *fakeRuntime }
 func (p phaseRuntime) set(phase, status string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: phase, ContainerStatus: status}}
+	p.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: phase, ContainerStatus: status}}
 }
 func (p phaseRuntime) Suspend(ctx context.Context, w, proj string) error {
 	p.fakeRuntime.Suspend(ctx, w, proj)
-	p.set(scion.PhaseSuspended, stoppedDown)
+	p.set(agentrt.PhaseSuspended, stoppedDown)
 	return nil
 }
 func (p phaseRuntime) Stop(ctx context.Context, w, proj string) error {
 	p.fakeRuntime.Stop(ctx, w, proj)
-	p.set(scion.PhaseStopped, stoppedDown)
+	p.set(agentrt.PhaseStopped, stoppedDown)
 	return nil
 }
 func (p phaseRuntime) Resume(ctx context.Context, w, proj string) error {
 	p.fakeRuntime.Resume(ctx, w, proj)
-	p.set(scion.PhaseRunning, "Up 1 second")
+	p.set(agentrt.PhaseRunning, "Up 1 second")
 	return nil
 }
 func (p phaseRuntime) ResumeTask(ctx context.Context, w, proj, task string) error {
 	p.fakeRuntime.ResumeTask(ctx, w, proj, task)
-	p.set(scion.PhaseRunning, "Up 1 second")
+	p.set(agentrt.PhaseRunning, "Up 1 second")
 	return nil
 }
 
@@ -127,7 +128,7 @@ func sessionsBroker(t *testing.T, phase string, limits func() (int, int64, time.
 	b.liveInterval = time.Millisecond
 	rt.staticPhases = true
 	pr := phaseRuntime{rt}
-	pr.set(phase, map[bool]string{true: "Up 1 minute", false: stoppedDown}[phase == scion.PhaseRunning])
+	pr.set(phase, map[bool]string{true: "Up 1 minute", false: stoppedDown}[phase == agentrt.PhaseRunning])
 	b.runtime = pr
 	tarGzT = func(f map[string]string) []byte { return tarGz(t, "projects", f) }
 	home := &fakeHome{}
@@ -156,7 +157,7 @@ type httpRecorder struct {
 // forth again: each switch saves the session left on the host and the home
 // holds only the one it goes to, whole.
 func TestSessionSwitchRoundTrip(t *testing.T) {
-	b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	home.transcript = "{\"conv\":\"first\"}\n"
 
 	if r := switchTo(t, b, "search-1"); r.code != 200 {
@@ -202,22 +203,68 @@ func TestSessionSwitchRoundTrip(t *testing.T) {
 	}
 }
 
+// A new session's first turn comes only from a task: a podman fresh start
+// carries no earlier task. With neither --task-file nor a task_file the record is resumed with
+// no task, so Claude waits at its prompt and writes no transcript; the
+// request's task is the session's first turn.
+func TestSessionSwitchNewSessionTask(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, taskFile, want string
+	}{
+		{"request task", `"task":"look into the regression"`, "", "look into the regression"},
+		{"request task over task_file", `"task":"look into the regression"`, "start task", "look into the regression"},
+		{"task_file", "", "start task", "start task"},
+		{"none", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, rt, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
+			spec, _ := b.workers.get("worker")
+			spec.TaskPath = ""
+			if tc.taskFile != "" {
+				spec.TaskPath = filepath.Join(t.TempDir(), "task.md")
+				if err := os.WriteFile(spec.TaskPath, []byte(tc.taskFile+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b.workers.put(spec)
+			home.transcript = "{\"conv\":\"first\"}\n"
+			body := `{"worker":"worker","session":"s2"`
+			if tc.body != "" {
+				body += "," + tc.body
+			}
+			rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerSessionSwitch, body+"}")
+			if rec.Code != 200 {
+				t.Fatalf("switch: %d %s", rec.Code, rec.Body)
+			}
+			if tc.want == "" {
+				if len(rt.resumeTasks) != 0 || len(rt.resumed) != 1 {
+					t.Fatalf("no task: resumed %v tasks %q; want one resume with no task", rt.resumed, rt.resumeTasks)
+				}
+				return
+			}
+			if len(rt.resumeTasks) != 1 || rt.resumeTasks[0] != tc.want {
+				t.Fatalf("tasks %q, want %q", rt.resumeTasks, tc.want)
+			}
+		})
+	}
+}
+
 func TestSessionSwitchRefusals(t *testing.T) {
 	t.Run("bad name", func(t *testing.T) {
-		b, _, home, _, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+		b, _, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 		if r := switchTo(t, b, "../x"); r.code != 400 || r.reason != ReasonBadSession || home.captures != 0 {
 			t.Fatalf("%+v", r)
 		}
 	})
 	t.Run("sessions off", func(t *testing.T) {
-		b, _, _, _, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+		b, _, _, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 		b.sessions = nil
 		if r := switchTo(t, b, "a"); r.code != 409 || r.reason != ReasonSessionsOff {
 			t.Fatalf("%+v", r)
 		}
 	})
 	t.Run("max sessions", func(t *testing.T) {
-		b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, func() (int, int64, time.Duration) { return 2, 256 << 20, 30 * 24 * time.Hour })
+		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() (int, int64, time.Duration) { return 2, 256 << 20, 30 * 24 * time.Hour })
 		home.transcript = "x\n"
 		if r := switchTo(t, b, "a"); r.code != 200 {
 			t.Fatalf("first: %+v", r)
@@ -234,7 +281,7 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		}
 	})
 	t.Run("too large", func(t *testing.T) {
-		b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, func() (int, int64, time.Duration) { return 10, 10, time.Hour })
+		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, func() (int, int64, time.Duration) { return 10, 10, time.Hour })
 		home.transcript = strings.Repeat("big transcript ", 100)
 		r := switchTo(t, b, "a")
 		if r.code != 409 || r.reason != ReasonSessionTooLarge || !strings.Contains(r.body, "left suspended on session default") {
@@ -249,7 +296,7 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		}
 	})
 	t.Run("replace fails before the swap", func(t *testing.T) {
-		b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 		home.transcript = "x\n"
 		home.replaceErr = convbackup.ErrNotSwapped
 		if r := switchTo(t, b, "a"); r.code != 502 || len(rt.resumed) != 0 || home.transcript != "x\n" {
@@ -260,7 +307,7 @@ func TestSessionSwitchRefusals(t *testing.T) {
 		}
 	})
 	t.Run("stopped worker to a stored session", func(t *testing.T) {
-		b, rt, home, store, _ := sessionsBroker(t, scion.PhaseStopped, nil)
+		b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseStopped, nil)
 		if _, err := store.Save("worker", "old", bytes.NewReader(tarGz(t, "projects", map[string]string{"-workspace/o.jsonl": "o\n"})), convbackup.Meta{}); err != nil {
 			t.Fatal(err)
 		}
@@ -275,7 +322,7 @@ func TestSessionSwitchRefusals(t *testing.T) {
 }
 
 func TestSessionDelete(t *testing.T) {
-	b, _, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	b, _, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	home.transcript = "x\n"
 	if r := switchTo(t, b, "a"); r.code != 200 {
 		t.Fatalf("%+v", r)
@@ -304,8 +351,8 @@ func TestSessionDelete(t *testing.T) {
 // only once the container is down, so a worker claiming suspended while it
 // runs is refused with its home untouched.
 func TestSessionSwitchWaitsForTheContainerDown(t *testing.T) {
-	b, rt, home, _, _ := sessionsBroker(t, scion.PhaseRunning, nil)
-	rt.set(scion.PhaseSuspended, "Up 3 minutes")
+	b, rt, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
+	rt.set(agentrt.PhaseSuspended, "Up 3 minutes")
 	home.transcript = "x\n"
 	if r := switchTo(t, b, "a"); r.code != 502 || home.captures != 0 || home.replaces != 0 || len(rt.suspend) != 0 {
 		t.Fatalf("%+v captures %d replaces %d", r, home.captures, home.replaces)
@@ -316,7 +363,7 @@ func TestSessionSwitchWaitsForTheContainerDown(t *testing.T) {
 // saying so; the next switch saves the home under a name of its own, never
 // over the session it was leaving.
 func TestSessionSwitchRecoversAfterAPartialInstall(t *testing.T) {
-	b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	home.transcript = "{\"conv\":\"default\"}\n"
 	home.replaceErr = context.DeadlineExceeded
 	if r := switchTo(t, b, "a"); r.code != 502 || !strings.Contains(r.body, "part way") || len(rt.resumed) != 0 {
@@ -353,7 +400,7 @@ func TestSessionSwitchRecoversAfterAPartialInstall(t *testing.T) {
 
 // Files of the session left that could not be deleted keep the worker down.
 func TestSessionSwitchLeftoverKeepsTheWorkerDown(t *testing.T) {
-	b, rt, home, store, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	b, rt, home, store, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	home.transcript = "x\n"
 	home.replaceErr = convbackup.ErrLeftover
 	if r := switchTo(t, b, "a"); r.code != 502 || len(rt.resumed) != 0 || len(rt.resumeTasks) != 0 {
@@ -367,7 +414,7 @@ func TestSessionSwitchLeftoverKeepsTheWorkerDown(t *testing.T) {
 // Switching to the session it is on continues a suspended worker and
 // leaves a running one alone; a session name is lower case.
 func TestSessionSwitchSameSessionAndNames(t *testing.T) {
-	b, rt, home, _, _ := sessionsBroker(t, scion.PhaseSuspended, nil)
+	b, rt, home, _, _ := sessionsBroker(t, agentrt.PhaseSuspended, nil)
 	if r := switchTo(t, b, "default"); r.code != 200 || len(rt.resumed) != 1 || home.captures != 0 {
 		t.Fatalf("suspended: %+v resumed %v", r, rt.resumed)
 	}
@@ -381,7 +428,7 @@ func TestSessionSwitchSameSessionAndNames(t *testing.T) {
 
 // The socket's list and export, for a host program that talks only to it.
 func TestSessionListAndExportOnTheSocket(t *testing.T) {
-	b, _, home, _, _ := sessionsBroker(t, scion.PhaseRunning, nil)
+	b, _, home, _, _ := sessionsBroker(t, agentrt.PhaseRunning, nil)
 	home.transcript = "{\"conv\":\"default\"}\n"
 	if r := switchTo(t, b, "search-1"); r.code != 200 {
 		t.Fatalf("%+v", r)

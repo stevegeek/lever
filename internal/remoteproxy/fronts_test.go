@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -15,14 +14,19 @@ import (
 
 const exeHeader = "X-ExeDev-Email"
 
-func frontProbe(t *testing.T, cfg Config, host string, hdr http.Header) (int, *recordingHub) {
+// frontProbe GETs the chat page. With no AllowedUsers, chatOp is allowed
+// and sent in the default header.
+func frontProbe(t *testing.T, cfg Config, host string, hdr http.Header) int {
 	t.Helper()
-	hub := newRecordingHub(t)
-	cfg.Target, cfg.Session = mustURL(t, hub.URL), testSession()
 	if cfg.ServeHost == "" {
 		cfg.ServeHost = testServeHost
 	}
-	req := proxyRequest("GET", "/api/v1/agents", nil)
+	cfg.ChatAgent = "boss"
+	req := proxyRequest("GET", chatPagePath, nil)
+	if cfg.AllowedUsers == nil {
+		cfg.AllowedUsers = []string{chatOp}
+		req.Header.Set("Tailscale-User-Login", chatOp)
+	}
 	if host != "" {
 		req.Host = host
 	}
@@ -32,8 +36,8 @@ func frontProbe(t *testing.T, cfg Config, host string, hdr http.Header) (int, *r
 		}
 	}
 	rw := httptest.NewRecorder()
-	NewHandler(cfg).ServeHTTP(rw, req)
-	return rw.Code, hub
+	newTestHandler(cfg).ServeHTTP(rw, req)
+	return rw.Code
 }
 
 // The configured header decides allowed_users; a client-added
@@ -56,12 +60,8 @@ func TestIdentityHeaderDecidesAllowedUsers(t *testing.T) {
 		{"a comma-joined value, no space", http.Header{exeHeader: {"z@example.com,me@example.com"}}, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, hub := frontProbe(t, cfg, "", tc.hdr)
-			if status != tc.want {
+			if status := frontProbe(t, cfg, "", tc.hdr); status != tc.want {
 				t.Fatalf("status = %d, want %d", status, tc.want)
-			}
-			if tc.want != 200 && hub.hits() != 0 {
-				t.Fatal("a refused request reached the hub")
 			}
 		})
 	}
@@ -72,15 +72,14 @@ func TestIdentityHeaderDecidesAllowedUsers(t *testing.T) {
 func TestDefaultHeaderRefusesCommaJoinedLogin(t *testing.T) {
 	for _, v := range []string{"a@github,b@github", "b@github, a@github"} {
 		var lines []AuditLine
-		hub := newRecordingHub(t)
-		h := NewHandler(Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: testServeHost,
+		h := newTestHandler(Config{ServeHost: testServeHost, ChatAgent: "boss",
 			AllowedUsers: []string{"a@github", "a@github,b@github", "b@github, a@github"}, Audit: func(l AuditLine) { lines = append(lines, l) }})
-		req := proxyRequest("GET", "/api/v1/agents", nil)
+		req := proxyRequest("GET", chatPagePath, nil)
 		req.Header.Set("Tailscale-User-Login", v)
 		rw := httptest.NewRecorder()
 		h.ServeHTTP(rw, req)
-		if rw.Code != http.StatusForbidden || hub.hits() != 0 {
-			t.Fatalf("%q: status = %d, hits = %d; want 403 before the hub", v, rw.Code, hub.hits())
+		if rw.Code != http.StatusForbidden {
+			t.Fatalf("%q: status = %d; want 403", v, rw.Code)
 		}
 		if !strings.Contains(rw.Body.String(), "comma-joined") || len(lines) != 1 || lines[0].Decision != DecisionDenyUser {
 			t.Fatalf("%q: want the comma-joined denial, got %q / %+v", v, rw.Body.String(), lines)
@@ -88,40 +87,19 @@ func TestDefaultHeaderRefusesCommaJoinedLogin(t *testing.T) {
 	}
 }
 
-func TestIdentityHeaderIsTheAssertedOperator(t *testing.T) {
-	hub := newRecordingHub(t)
-	sess := testSession()
-	h := NewHandler(Config{Target: mustURL(t, hub.URL), Session: sess, ServeHost: testServeHost,
-		IdentityHeader: exeHeader, AllowedUsers: []string{"me@example.com"}})
-	req := proxyRequest("GET", "/api/v1/agents", nil)
+// TestIdentityHeaderIsTheLogin: the configured header names the login the
+// page is built for; a client's Tailscale-User-Login beside it counts for
+// nothing.
+func TestIdentityHeaderIsTheLogin(t *testing.T) {
+	h := newTestHandler(Config{ServeHost: testServeHost, ChatAgent: "boss",
+		IdentityHeader: exeHeader, AllowedUsers: []string{"me@example.com", "someone-else@github"}})
+	req := proxyRequest("GET", chatAgentsPath, nil)
 	req.Header.Set(exeHeader, "me@example.com")
 	req.Header.Set("Tailscale-User-Login", "someone-else@github")
 	rw := httptest.NewRecorder()
 	h.ServeHTTP(rw, req)
-	if rw.Code != 200 {
-		t.Fatalf("status = %d", rw.Code)
-	}
-	sess.mu.Lock()
-	got := append([]string(nil), sess.logins...)
-	sess.mu.Unlock()
-	if len(got) != 1 || got[0] != "me@example.com" {
-		t.Fatalf("session asked for %v, want [me@example.com]", got)
-	}
-}
-
-func TestIdentityHeaderStrippedFromForward(t *testing.T) {
-	status, hub := frontProbe(t, Config{IdentityHeader: exeHeader, AllowedUsers: []string{"me@example.com"}}, "",
-		http.Header{exeHeader: {"me@example.com"}, "Tailscale-User-Login": {"x@github"}, "X-Scion-Agent-Token": {"t"}})
-	if status != 200 {
-		t.Fatalf("status = %d", status)
-	}
-	for _, k := range []string{exeHeader, "Tailscale-User-Login", "X-Scion-Agent-Token"} {
-		if v := hub.lastHeader().Values(k); len(v) != 0 {
-			t.Fatalf("%s reached the hub: %q", k, v)
-		}
-	}
-	if c := hub.lastHeader().Get("Cookie"); c != sessionCookieName+"="+testCookie {
-		t.Fatalf("Cookie = %q, want only the operator's session", c)
+	if rw.Code != 200 || !strings.Contains(rw.Body.String(), `"login":"me@example.com"`) {
+		t.Fatalf("status = %d, body %s; want the list of me@example.com", rw.Code, rw.Body)
 	}
 }
 
@@ -130,14 +108,14 @@ func TestIdentityHeaderStrippedFromForward(t *testing.T) {
 func TestForwardedHostIgnoredByDefault(t *testing.T) {
 	for _, host := range []string{"internal-name:8445", "10.1.2.3:9000", "127.0.0.1"} {
 		// An IP-literal Host is the case the opt-in would admit.
-		status, hub := frontProbe(t, Config{ListenPort: 8445}, host,
+		status := frontProbe(t, Config{ListenPort: 8445}, host,
 			http.Header{"X-Forwarded-Host": {testServeHost}})
-		if status != http.StatusForbidden || hub.hits() != 0 {
-			t.Fatalf("Host %s: status = %d, hits = %d; X-Forwarded-Host must not replace Host by default", host, status, hub.hits())
+		if status != http.StatusForbidden {
+			t.Fatalf("Host %s: status = %d; X-Forwarded-Host must not replace Host by default", host, status)
 		}
 	}
 	for _, xfh := range [][]string{{"a.example", "b.example"}, {"a.example, b.example"}} {
-		if status, _ := frontProbe(t, Config{ListenPort: 8445}, "", http.Header{"X-Forwarded-Host": xfh}); status != 200 {
+		if status := frontProbe(t, Config{ListenPort: 8445}, "", http.Header{"X-Forwarded-Host": xfh}); status != 200 {
 			t.Fatalf("X-Forwarded-Host %q with the flag off: status %d, want 200", xfh, status)
 		}
 	}
@@ -165,12 +143,8 @@ func TestForwardedHostOptIn(t *testing.T) {
 		{"no header, rebound name", "evil.example", nil, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			status, hub := frontProbe(t, cfg, tc.host, tc.hdr)
-			if status != tc.want {
+			if status := frontProbe(t, cfg, tc.host, tc.hdr); status != tc.want {
 				t.Fatalf("status = %d, want %d", status, tc.want)
-			}
-			if tc.want != 200 && hub.hits() != 0 {
-				t.Fatal("a refused request reached the hub")
 			}
 		})
 	}
@@ -187,57 +161,24 @@ func TestBindHostAdmittedOnlyOnItsPort(t *testing.T) {
 		"evil.example":   403,
 	} {
 		t.Run(host, func(t *testing.T) {
-			if status, _ := frontProbe(t, cfg, host, nil); status != want {
+			if status := frontProbe(t, cfg, host, nil); status != want {
 				t.Fatalf("Host %q → %d, want %d", host, status, want)
 			}
 		})
 	}
-	if status, _ := frontProbe(t, Config{ListenPort: 8445}, "10.0.0.5:8445", nil); status != http.StatusForbidden {
+	if status := frontProbe(t, Config{ListenPort: 8445}, "10.0.0.5:8445", nil); status != http.StatusForbidden {
 		t.Fatalf("a bind address must not be admitted when the proxy is not bound to it, got %d", status)
 	}
-	if status, _ := frontProbe(t, Config{ListenPort: 8445, BindHost: "0.0.0.0"}, "0.0.0.0:8445", nil); status != http.StatusForbidden {
+	if status := frontProbe(t, Config{ListenPort: 8445, BindHost: "0.0.0.0"}, "0.0.0.0:8445", nil); status != http.StatusForbidden {
 		t.Fatalf("0.0.0.0 must never be an admitted Host, got %d", status)
 	}
 }
 
-// HubUserEmails must agree with identityFor, so the remote role binds the
-// users the proxy signs in.
-func TestIdentityForUserIDs(t *testing.T) {
-	if got := identityFor("usr_01HZX"); got.Email != "usr_01HZX@"+IDEmailDomain || got.Name != "usr_01HZX" || got.Subject != "lever-remote:usr_01HZX" {
-		t.Fatalf("identityFor(user id) = %+v", got)
-	}
-	if got := identityFor("me@example.com"); got.Email != "me@example.com" {
-		t.Fatalf("identityFor(email) = %+v", got)
-	}
-	got := HubUserEmails([]string{"me@example.com", "usr_01HZX"})
-	if len(got) != 2 || got[0] != "me@example.com" || got[1] != "usr_01HZX@"+IDEmailDomain {
-		t.Fatalf("HubUserEmails = %v", got)
-	}
-}
-
-// config refuses allowed_users that alias the synthesized addresses, which
-// works only while both packages name the same domain and placeholder.
-func TestIDEmailDomainAgreesWithConfig(t *testing.T) {
-	base := "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n  base_url: \"https://h.ts.net\"\n  allowed_users: [%q]\n"
-	for _, addr := range []string{"alice@" + IDEmailDomain, unnamedOperatorEmail} {
-		dir := t.TempDir()
-		p := writeLeverYAML(t, dir, strings.Replace(base, "%q", strconv.Quote(addr), 1))
-		if _, err := config.LoadNoHostChecks(p); err == nil || !strings.Contains(err.Error(), "allowed_users") {
-			t.Fatalf("config accepted %q (err=%v); its synthesized-address guard has drifted from remoteproxy", addr, err)
-		}
-	}
-}
-
-// Every stripped client-identity header other than Tailscale-User-Login
-// must be refused by config as the identity header: a browser, a
-// scion-facing caller or display settings could choose it.
+// A header a browser, any hop or display settings could choose
+// must be refused by config as the identity header.
 func TestConfigRefusesStrippedIdentityHeaders(t *testing.T) {
-	for _, h := range []string{"Authorization", "Cookie", "X-Scion-Agent-Token", "X-Scion-Broker-Signature",
-		"X-Forwarded-User-Email", "X-Goog-Iap-Jwt-Assertion", "X-Api-Key",
+	for _, h := range []string{"Authorization", "Cookie", "X-Forwarded-User-Email", "X-Goog-Iap-Jwt-Assertion", "X-Api-Key",
 		"Tailscale-User-Name", "Tailscale-User-Profile-Pic"} {
-		if h != "Authorization" && h != "Cookie" && !clientIdentityHeader(h) {
-			t.Fatalf("test premise: %s is not a stripped header", h)
-		}
 		dir := t.TempDir()
 		p := writeLeverYAML(t, dir, "name: x\nbackend: orbstack\ntree: ./tree\nmanager: {}\nremote:\n  enabled: true\n"+
 			"  base_url: \"https://h.ts.net\"\n  identity_header: "+h+"\n")

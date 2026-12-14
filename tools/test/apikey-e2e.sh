@@ -62,10 +62,6 @@ word PONG and nothing else. Do not use any tools.
 EOF
 cat > "$INST/lever.yaml" <<EOF
 name: $NAME
-scion:
-  # Must stay >= ce96122c: a pre-enforcement pin (68507153) cannot catch the
-  # as_needed injection or plaintext-encoding regressions this suite exists for.
-  version: ${SCION_VERSION:-e82a2a08}
 backend: orbstack
 egress: closed
 tree: workspace
@@ -110,12 +106,13 @@ echo "  upstream: $line"
 echo "$line" | grep -q 'authorization=""' && ok "capability biscuit stripped (authorization empty)" || bad "biscuit not stripped"
 
 say "assert: container has the biscuit + IP base url, NOT the real key"
-env_tok="$(inctr 'cat /home/scion/.claude/settings.json' | tr ',{}' '\n' | grep -c ANTHROPIC_AUTH_TOKEN)"
+env_tok="$(inctr 'cat /home/lever/.claude/settings.json' | tr ',{}' '\n' | grep -c ANTHROPIC_AUTH_TOKEN)"
 [ "${env_tok:-0}" -ge 1 ] && ok "settings.json has ANTHROPIC_AUTH_TOKEN" || bad "settings.json missing ANTHROPIC_AUTH_TOKEN"
-inctr 'cat /home/scion/.claude/settings.json' | grep -q 'ANTHROPIC_BASE_URL.*:'"$JAIL_PORT"'/llm' && ok "ANTHROPIC_BASE_URL points at the broker /llm" || bad "ANTHROPIC_BASE_URL wrong"
-realct="$(inctr "grep -rl '$FAKEKEY' /home/scion 2>/dev/null | wc -l")"
-[ "${realct:-1}" = "0" ] && ok "real key in NO container byte under /home/scion" || bad "real key LEAKED into the container ($realct files)"
-inctr 'printenv ANTHROPIC_API_KEY' | grep -q 'placeholder' && ok "container ANTHROPIC_API_KEY is the placeholder sentinel" || bad "container ANTHROPIC_API_KEY is not the placeholder"
+inctr 'cat /home/lever/.claude/settings.json' | grep -q 'ANTHROPIC_BASE_URL.*:'"$JAIL_PORT"'/llm' && ok "ANTHROPIC_BASE_URL points at the broker /llm" || bad "ANTHROPIC_BASE_URL wrong"
+realct="$(inctr "grep -rl '$FAKEKEY' /home/lever 2>/dev/null | wc -l")"
+[ "${realct:-1}" = "0" ] && ok "real key in NO container byte under /home/lever" || bad "real key LEAKED into the container ($realct files)"
+# From 2.0 api-key mode sets no placeholder key: the container holds none.
+[ -z "$(inctr 'printenv ANTHROPIC_API_KEY')" ] && ok "container has no ANTHROPIC_API_KEY (no placeholder)" || bad "container has an ANTHROPIC_API_KEY"
 
 say "assert: G2 renew sidecar running"
 inctr 'ps aux | grep -q "[l]ever-agent renew --loop" && echo yes' | grep -q yes && ok "lever-renew sidecar is running" || bad "renew sidecar not running"
@@ -125,7 +122,7 @@ inctr 'ps aux | grep -q "[l]ever-agent renew --loop" && echo yes' | grep -q yes 
 # admin_port is dropped (curl times out, exit 28). This proves port-level
 # filtering, not just "the host has no route".
 say "assert: closed-egress allowlist (jail_port reachable, admin_port + public internet DROPped)"
-aliasip="$(inctr 'cat /home/scion/.claude/settings.json' | grep -oE 'https://[0-9.]+:' | head -1 | sed -E 's#https://([0-9.]+):#\1#')"
+aliasip="$(inctr 'cat /home/lever/.claude/settings.json' | grep -oE 'https://[0-9.]+:' | head -1 | sed -E 's#https://([0-9.]+):#\1#')"
 if [ -z "$aliasip" ]; then
   bad "could not resolve broker alias IP from settings.json"
 else

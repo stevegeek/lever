@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -51,7 +52,7 @@ func TestAllowedUsersTierValidation(t *testing.T) {
 func TestRemoteSeeAndLabelsValidation(t *testing.T) {
 	base := func() *App {
 		return &App{Name: "boss", Tree: "/t", Workers: []Worker{{Name: "w1", Dir: "workers/w1"}, {Name: "w2", Dir: "workers/w2"}},
-			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net", Landing: RemoteLandingChat,
+			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net",
 				AllowedUsers: []RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: TierContact, Agents: []string{"w1"}}}}}
 	}
 	for name, tc := range map[string]struct {
@@ -124,19 +125,6 @@ func TestRemoteAgentMessagesValidation(t *testing.T) {
 		"max open 10":        {func(a *App) { a.Remote.AgentMessages.MaxOpen = 10 }, ""},
 		"max open 11":        {func(a *App) { a.Remote.AgentMessages.MaxOpen = 11 }, "agent_messages.max_open 11"},
 		"max open negative":  {func(a *App) { a.Remote.AgentMessages.MaxOpen = -1 }, "agent_messages.max_open -1"},
-		"on, scion before the sender fix": {func(a *App) {
-			a.Remote.AgentMessages.Enabled = true
-			a.Scion.Version = "v0.0.0-20260827090000-0123456789ab"
-		}, "b3562fb1"},
-		"off, scion before the sender fix": {func(a *App) { a.Scion.Version = "v0.0.0-20260827090000-0123456789ab" }, ""},
-		"on, scion at the sender fix": {func(a *App) {
-			a.Remote.AgentMessages.Enabled = true
-			a.Scion.Version = "v0.0.0-20260828114021-b3562fb19a97"
-		}, ""},
-		"on, scion bare hash": {func(a *App) {
-			a.Remote.AgentMessages.Enabled = true
-			a.Scion.Version = "63d5d65d"
-		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := base()
@@ -146,20 +134,6 @@ func TestRemoteAgentMessagesValidation(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
-	}
-}
-
-func TestScionVersionTime(t *testing.T) {
-	for v, want := range map[string]string{
-		"v0.0.0-20260828114021-b3562fb19a97":        "2026-08-28T11:40:21Z",
-		"v1.2.4-0.20260901000000-0123456789ab":      "2026-09-01T00:00:00Z",
-		"v1.3.0-rc.1.0.20260715120000-0123456789ab": "2026-07-15T12:00:00Z",
-		"63d5d65d": "", "v1.2.3": "", "": "",
-	} {
-		got, ok := ScionVersionTime(v)
-		if (want == "") == ok || ok && got.Format(time.RFC3339) != want {
-			t.Errorf("%q: %v %v, want %q", v, got, ok, want)
-		}
 	}
 }
 
@@ -180,7 +154,7 @@ func TestRemoteAgentMessagesYAMLAndDefaults(t *testing.T) {
 func TestRemotePushValidation(t *testing.T) {
 	base := func() *App {
 		return &App{Name: "boss", Tree: "/t", Workers: []Worker{{Name: "w1", Dir: "workers/w1"}},
-			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net", Landing: RemoteLandingChat,
+			Remote: Remote{Enabled: true, BaseURL: "https://mac.ts.net",
 				AllowedUsers: []RemoteUser{{Login: "op@x"}}}}
 	}
 	for name, tc := range map[string]struct {
@@ -206,10 +180,6 @@ func TestRemotePushValidation(t *testing.T) {
 		"test host by name": {func(a *App) {
 			a.Remote.Push = Push{Enabled: true, Subject: "mailto:op@example.com", TestHosts: []string{"localhost:9447"}}
 		}, "push.test_hosts"},
-		"console landing": {func(a *App) {
-			a.Remote.Landing = ""
-			a.Remote.Push = Push{Enabled: true, Subject: "mailto:op@example.com"}
-		}, "landing: chat"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := base()
@@ -223,7 +193,7 @@ func TestRemotePushValidation(t *testing.T) {
 }
 
 func TestRemotePushYAML(t *testing.T) {
-	a, err := LoadNoHostChecks(writeConfig(t, remoteWithWorkers+"  landing: chat\n  allowed_users:\n    - op@example.com\n"+
+	a, err := LoadNoHostChecks(writeConfig(t, remoteWithWorkers+"  allowed_users:\n    - op@example.com\n"+
 		"  push:\n    enabled: true\n    subject: mailto:op@example.com\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -300,5 +270,109 @@ func TestAgentMaxOpenPerAgentYAML(t *testing.T) {
 	if _, err := LoadNoHostChecks(writeConfig(t, strings.Replace(cfg, "max_open: 1}", "max_open: 20}", 1)+"  allowed_users:\n    - op@example.com\n")); err == nil ||
 		!strings.Contains(err.Error(), "workers[w1].agent_messages.max_open 20") {
 		t.Fatalf("max_open 20: %v", err)
+	}
+}
+
+func TestHandles(t *testing.T) {
+	app := func(users ...RemoteUser) *App {
+		return &App{Name: "boss", Workers: []Worker{{Name: "w1"}, {Name: "ci-fixer"}}, Remote: Remote{Enabled: true, AllowedUsers: users}}
+	}
+	contact := func(login, handle string) RemoteUser {
+		return RemoteUser{Login: login, Tier: TierContact, Agents: []string{"w1"}, Handle: handle}
+	}
+	// Explicit handles that fail the load.
+	for name, tc := range map[string]struct {
+		a    *App
+		want string
+	}{
+		"malformed":          {app(RemoteUser{Login: "op@x", Handle: "Op"}), "must match"},
+		"too long":           {app(RemoteUser{Login: "op@x", Handle: strings.Repeat("a", 64)}), "must match"},
+		"an agent's name":    {app(RemoteUser{Login: "op@x", Handle: "ci-fixer"}), "agent's name"},
+		"the manager's name": {app(RemoteUser{Login: "op@x", Handle: "boss"}), "agent's name"},
+		"two people":         {app(RemoteUser{Login: "op@x", Handle: "al"}, contact("a@x", "al")), `both have handle "al"`},
+		// S4: an explicit handle another login derives fails the load,
+		// whichever comes first in allowed_users.
+		"another's derived, after": {app(contact("carol@x", "boss2"), contact("boss2@y", "")),
+			`"carol@x" has handle "boss2", which is the handle derived from "boss2@y"`},
+		"another's derived, before": {app(RemoteUser{Login: "evie@z"}, contact("eve@x", "evie")),
+			`"eve@x" has handle "evie", which is the handle derived from "evie@z"`},
+		"derived without @": {app(RemoteUser{Login: "op@x", Handle: "dave"}, contact("Dave", "")), "derived from"},
+		// The page's own words for others are reserved.
+		"reserved you":      {app(RemoteUser{Login: "op@x", Handle: "you"}), `handle "you", which is reserved`},
+		"reserved operator": {app(contact("c@x", "operator")), `handle "operator", which is reserved`},
+		"reserved contact":  {app(contact("c@x", "contact")), `handle "contact", which is reserved`},
+		"reserved lever":    {app(RemoteUser{Login: "op@x", Handle: "lever"}), `handle "lever", which is reserved`},
+	} {
+		if err := tc.a.validateHandles(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+	// An explicit handle equal to its own login's derived handle is fine,
+	// and so is one equal to a derived handle that is not a name.
+	if err := app(RemoteUser{Login: "op@x", Handle: "op"}, contact("first.last@x", ""), contact("c@x", "firstlast")).validateHandles(); err != nil {
+		t.Errorf("own derived handle: %v", err)
+	}
+	// Derived handles: a collision only warns and drops the handle.
+	a := app(
+		RemoteUser{Login: "Op@x"},                // op
+		RemoteUser{Login: "w1@x"},                // an agent's name: none
+		contact("alice@a.example", ""),           // alice twice: none for either
+		contact("alice@b.example", ""),           //
+		contact("carol@x", "boss2"),              // explicit
+		contact("first.last@x", ""),              // not a name: none, no warning
+		contact("dave", ""),                      // no "@": the whole login
+		contact("eve@x", "evie"),                 // explicit
+		RemoteUser{Login: "BOSS@x"},              // the manager's name: none
+		contact("x"+strings.Repeat("y", 63), ""), // too long: none, no warning
+		contact("lever@x", ""),                   // reserved: none
+		RemoteUser{Login: "You@x"},               // reserved: none
+	)
+	if err := a.validateHandles(); err != nil {
+		t.Fatalf("a derived collision fails the load: %v", err)
+	}
+	h, warn := a.Handles()
+	want := map[string]string{"Op@x": "op", "carol@x": "boss2", "dave": "dave", "eve@x": "evie"}
+	if !reflect.DeepEqual(h, want) {
+		t.Errorf("handles = %v, want %v", h, want)
+	}
+	for _, l := range []string{"w1@x", "alice@a.example", "alice@b.example", "BOSS@x", "lever@x", "You@x"} {
+		if !slices.ContainsFunc(warn, func(w string) bool { return strings.Contains(w, `"`+l+`" gets no handle`) }) {
+			t.Errorf("no warning for %s: %q", l, warn)
+		}
+	}
+	if !slices.ContainsFunc(warn, func(w string) bool { return strings.Contains(w, `"lever@x" gets no handle: "lever" is reserved`) }) {
+		t.Errorf("reserved warning: %q", warn)
+	}
+	if len(warn) != 6 {
+		t.Errorf("warnings %q", warn)
+	}
+	// HandleWarnings carries them while remote is on, and they stay out of
+	// RemoteWarnings, which is about exposure.
+	if hw := a.HandleWarnings(); !slices.Equal(hw, warn) {
+		t.Errorf("HandleWarnings %q", hw)
+	}
+	if rw := a.RemoteWarnings(); slices.Contains(rw, warn[0]) {
+		t.Errorf("RemoteWarnings %q", rw)
+	}
+	a.Remote.Enabled = false
+	if hw := a.HandleWarnings(); hw != nil {
+		t.Errorf("HandleWarnings with remote off %q", hw)
+	}
+}
+
+// A login holds no slash, colon or line separator: it is part of a person's
+// id and of a room key.
+func TestRemoteLoginTighterRule(t *testing.T) {
+	rejectNoHost(t, remoteWithWorkers+"  allowed_users:\n    - jos\u00e9@example.com\n", "printable ASCII only")
+	for _, l := range []string{"a\u2028b@x", "a\u2029b@x", "a\u200bb@x",
+		// S5: ASCII only, so no lookalike letter or format character.
+		"jos\u00e9@x", "a\u0430@x", "a\u200db@x", "a\u200cb@x", "a\ufeffb@x", "a\u00adb@x", "a@ex\u0430mple.com", "a\u00a0b@x",
+		"a/b@x", "a:b@x", "a b@x", "a\tb@x", "a\u0085b@x", "a\u200b\tb"} {
+		if err := validRemoteLogin(l); err == nil {
+			t.Errorf("validRemoteLogin(%q) accepted", l)
+		}
+	}
+	if err := validRemoteLogin("alice@example.com"); err != nil {
+		t.Error(err)
 	}
 }

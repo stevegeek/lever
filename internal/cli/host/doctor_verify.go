@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentledger"
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/sentledger"
@@ -60,25 +60,35 @@ func checkSentLedger(app *config.App, st state.State) checkResult {
 	return checkResult{name, true, fmt.Sprintf("%s/ (%d files, 0700)%s", stateRel(st, p), n, sock), ""}
 }
 
+// chatLiveGetter reads the running broker's chat answer for checkChatLive,
+// or is nil when no broker runs.
+func chatLiveGetter(ctx context.Context, st state.State) func(*broker.ChatDroppedResponse) error {
+	if !brokerRunning(st) {
+		return nil
+	}
+	return func(out *broker.ChatDroppedResponse) error {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return operatorGet(ctx, st.OperatorSock(), broker.PathOperatorChatDropped, out)
+	}
+}
+
 func brokerRunning(st state.State) bool {
 	_, found, alive := state.PIDStatus(st.PID())
 	return found && alive
 }
 
+// smallGuestOutputLimit caps a jail command whose real output is a line or
+// a small file (a clock read, a marker file, a probe's exit status).
+const smallGuestOutputLimit = 64 << 10
+
 // guestClockWarn is the guest/host clock difference doctor starts to report.
 const guestClockWarn = 2 * time.Second
 
-// agentMessagesClockWarn is how far behind the host the guest may be, with
-// agent messages on, before the row fails: half of agentledger.SkewBefore.
-const agentMessagesClockWarn = 5 * time.Second
-
 // checkGuestClock compares the guest's clock with the host's. A message is
 // verified by its ref whatever the clocks say, so a drifted guest (Lima after
-// the host slept) is only reported, except with agent messages on: the agent
-// ledger binds a contact message only when its guest timestamp is at most
-// agentledger.SkewBefore before its host-time authorization, so beyond that
-// every authorized message is hidden from contacts.
-func checkGuestClock(ctx context.Context, jr proc.Runner, now func() time.Time, agentMessages bool) checkResult {
+// the host slept) is only reported.
+func checkGuestClock(ctx context.Context, jr proc.Runner, now func() time.Time) checkResult {
 	const name = "guest clock"
 	before := now()
 	res, err := jr.Run(proc.WithOutputLimit(ctx, smallGuestOutputLimit), nil, "date", "-u", "+%s")
@@ -96,10 +106,6 @@ func checkGuestClock(ctx context.Context, jr proc.Runner, now func() time.Time, 
 	// The guest reads whole seconds, so up to a second is resolution.
 	detail := fmt.Sprintf("guest clock within %s of the host", skew.Round(time.Second))
 	fix := "resync the guest clock (on Lima: `limactl shell <vm> sudo hwclock -s`, or restart the VM)"
-	if agentMessages && diff < -agentMessagesClockWarn {
-		return checkResult{name, false, fmt.Sprintf("guest clock is %s behind the host: with agent messages on, the hub stamps an agent's message before its authorization, and contacts are not shown it once that is more than %s",
-			skew.Round(time.Second), agentledger.SkewBefore), fix}
-	}
 	if skew > guestClockWarn+time.Second {
 		return warnResult(name, fmt.Sprintf("guest clock is %s off the host", skew.Round(time.Second)), fix)
 	}

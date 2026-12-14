@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,11 +39,11 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 	}
 	spec := broker.WorkerSpec{
 		Name:            g.Name,
-		WorkspaceSubdir: g.Dir,                          // relative to the project root (/lever); scion mounts this subtree at /workspace
-		HostWorkspace:   filepath.Join(app.Tree, g.Dir), // <tree>/<dir>, made before start (scion's guard requires it to exist)
+		WorkspaceSubdir: g.Dir,                          // relative to the project root (/lever); mounted at /workspace
+		HostWorkspace:   filepath.Join(app.Tree, g.Dir), // <tree>/<dir>, made before start
 		TicketDir:       ticketDir,
 		Image:           app.WorkerAgentImage(g),
-		Model:           app.WorkerModel(g), // own model:, else the manager's; empty ⇒ scion decides
+		Model:           app.WorkerModel(g), // own model:, else the manager's; empty ⇒ Claude Code's default
 		// Own instructions_file only, never the manager's. Read at dispatch.
 		InstructionsPath: app.WorkerInstructionsPath(g),
 		TaskPath:         app.WorkerTaskPath(g),
@@ -50,7 +51,7 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		Recyclable:       g.Recyclable,
 		Claude:           g.Claude(),
 		// Own resources only — never the manager's.
-		Resources:     apply.ScionResources(g.Resources),
+		Resources:     apply.AgentResources(g.Resources),
 		MemoryBytes:   config.AgentMemoryBytes(g.Resources),
 		SkipRmConfirm: g.SkipRmConfirm,
 	}
@@ -81,6 +82,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			Skill:       skill,
 			IdleSuspend: t.IdleSuspend,
 			Sealed:      t.Messaging == config.MessagingNone,
+			Rooms:       slices.Clone(t.Rooms),
 			MaxRuntime:  t.MaxRuntime,
 			OnDeadline:  t.EffectiveOnDeadline(),
 		}
@@ -89,7 +91,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 		}
 		def := config.AgentMemoryBytes(t.Resources)
 		for _, sz := range t.Sizes() {
-			ms := broker.MemorySize{Name: sz.Name, Bytes: sz.Bytes, Scion: sz.Scion}
+			ms := broker.MemorySize{Name: sz.Name, Bytes: sz.Bytes, Limit: sz.Limit}
 			ts.Sizes = append(ts.Sizes, ms)
 			if sz.Bytes == def {
 				ts.DefaultMemory = ms
@@ -112,9 +114,9 @@ var errBackupInTree = errors.New("the state directory is inside the tree the age
 // agentConversationBackup saves agent's conversation from its home in the
 // jail to <state>/agent-conversations/<agent>/. An agent with no home or no
 // transcripts has nothing to save ("", nil).
-func agentConversationBackup(app *config.App, st state.State, jr proc.Runner, jailMount, version string) func(ctx context.Context, agent string) (string, error) {
+func agentConversationBackup(app *config.App, st state.State, jr proc.Runner, homeOf func(agent string) string, version string) func(ctx context.Context, agent string) (string, error) {
 	return func(ctx context.Context, agent string) (string, error) {
-		return saveAgentConversation(ctx, app, st, jr, jailMount, version, agent, "destroy")
+		return saveAgentConversation(ctx, app, st, podmanGuest(jr, homeOf, agent), version, agent, "destroy")
 	}
 }
 
@@ -129,7 +131,7 @@ const dailyBackupDue = 23 * time.Hour
 // agentDailyBackup is the broker's DailyBackup: it saves agent's
 // conversation when its newest backup is dailyBackupDue old or more, then
 // keeps the newest convbackup.Keep.
-func agentDailyBackup(app *config.App, st state.State, jr proc.Runner, jailMount, version string) func(ctx context.Context, agent string) (string, error) {
+func agentDailyBackup(app *config.App, st state.State, jr proc.Runner, homeOf func(agent string) string, version string) func(ctx context.Context, agent string) (string, error) {
 	return func(ctx context.Context, agent string) (string, error) {
 		store := convbackup.Store{Dir: filepath.Join(st.AgentConversations(), agent)}
 		list, err := store.List()
@@ -141,7 +143,7 @@ func agentDailyBackup(app *config.App, st state.State, jr proc.Runner, jailMount
 				return "", nil
 			}
 		}
-		id, err := saveAgentConversation(ctx, app, st, jr, jailMount, version, agent, "daily")
+		id, err := saveAgentConversation(ctx, app, st, podmanGuest(jr, homeOf, agent), version, agent, "daily")
 		if err != nil || id == "" {
 			return id, err
 		}
@@ -199,14 +201,20 @@ func removeAgentConversations(app *config.App, st state.State) func(agent string
 	}
 }
 
+// podmanGuest reaches a podman agent's home, whose path Lever computes from
+// the name (podmanrt.Runtime.HomeDir).
+func podmanGuest(jr proc.Runner, homeOf func(agent string) string, agent string) convbackup.Guest {
+	return convbackup.Guest{R: jr, Agent: agent, Home: homeOf(agent)}
+}
+
 // saveAgentConversation captures agent's conversation from its home in the
-// guest and saves it under the state directory with reason. "" with no
-// error: there was nothing to save.
-func saveAgentConversation(ctx context.Context, app *config.App, st state.State, jr proc.Runner, jailMount, version, agent, reason string) (string, error) {
+// guest, through g, and saves it under the state directory with reason. ""
+// with no error: there was nothing to save.
+func saveAgentConversation(ctx context.Context, app *config.App, st state.State, g convbackup.Guest, version, agent, reason string) (string, error) {
 	if StateInsideTree(app, st) {
 		return "", errBackupInTree
 	}
-	raw, found, _, err := convbackup.Guest{R: jr, Workspace: jailMount, Agent: agent}.Capture(ctx)
+	raw, found, _, err := g.Capture(ctx)
 	if errors.Is(err, convbackup.ErrNoHome) || (err == nil && !found) {
 		return "", nil
 	}

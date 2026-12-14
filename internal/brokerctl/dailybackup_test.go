@@ -31,7 +31,7 @@ func TestDailyBackupSkipsARecentBackup(t *testing.T) {
 		func(w io.Writer) (convbackup.Stats, error) { return convbackup.Stats{}, nil }); err != nil {
 		t.Fatal(err)
 	}
-	id, err := agentDailyBackup(app, st, nil, "/workspace", "test")(context.Background(), "s-abc234")
+	id, err := agentDailyBackup(app, st, nil, func(a string) string { return "/home/u/.lever/agents/lever/" + a + "/home" }, "test")(context.Background(), "s-abc234")
 	if err != nil || id != "" {
 		t.Fatalf("id %q, %v", id, err)
 	}

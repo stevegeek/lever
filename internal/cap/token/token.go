@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/stevegeek/lever/internal/edkey"
 )
 
 // Capability is the single (tool, operation) a token authorizes.
@@ -145,7 +147,10 @@ func Verify(pub ed25519.PublicKey, tok []byte, r Request) error {
 	if r.Capability.Tool == "" || r.Capability.Operation == "" {
 		return fmt.Errorf("token: request has empty capability")
 	}
-	if len(pub) != ed25519.PublicKeySize {
+	// A low-order key verifies a forged signature over any payload. The
+	// broker's own key never is one, but captool takes the key from the
+	// broker's register answer, over the network.
+	if len(pub) != ed25519.PublicKeySize || edkey.LowOrder(pub) {
 		return fmt.Errorf("token: bad public key")
 	}
 	env, pl, err := parse(tok)

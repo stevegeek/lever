@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 func TestWorkerSpecs(t *testing.T) {
@@ -33,7 +33,7 @@ func TestWorkerSpecs(t *testing.T) {
 	if w.Name != "worker" || w.WorkspaceSubdir != "workers/worker" ||
 		w.HostWorkspace != filepath.Join("/host/tree", "workers/worker") ||
 		w.TicketDir != "/run/user/501/lever/tickets/worker" ||
-		w.Image != "lever.local/mgr:img" /* inherits manager, under the name scion never rewrites */ || w.Model != "mgr-model" /* ditto */ || !w.APIKey {
+		w.Image != "lever.local/mgr:img" /* inherits manager */ || w.Model != "mgr-model" /* ditto */ || !w.APIKey {
 		t.Fatalf("bad worker spec: %+v", w)
 	}
 	if w.SkipRmConfirm || !specs[1].SkipRmConfirm {
@@ -60,11 +60,11 @@ func TestWorkerSpecs(t *testing.T) {
 	if w.InstructionsPath != "" {
 		t.Fatalf("worker without instructions_file must get none, got %q", w.InstructionsPath)
 	}
-	// resources: the worker's own, in scion's notation; never the manager's.
-	if want := (scion.Resources{Memory: "1536Mi", CPU: "500m"}); specs[1].Resources != want {
+	// resources: the worker's own, in the runtime's notation; never the manager's.
+	if want := (agentrt.Resources{Memory: "1536Mi", CPU: "500m"}); specs[1].Resources != want {
 		t.Fatalf("helper Resources = %+v, want %+v", specs[1].Resources, want)
 	}
-	if w.Resources != (scion.Resources{}) {
+	if w.Resources != (agentrt.Resources{}) {
 		t.Fatalf("worker Resources = %+v, want none (the manager's are not inherited)", w.Resources)
 	}
 }
@@ -102,7 +102,7 @@ func TestWorkerSpecsSharedFolders(t *testing.T) {
 	for _, s := range specs {
 		got[s.Name] = s.Shared
 	}
-	vol := scion.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases"}
+	vol := agentrt.VolumeMount{Source: "/lever/tools/releases", Target: "/shared/releases"}
 	if want := []broker.SharedMount{{Rel: "tools/releases", Volume: vol}}; !reflect.DeepEqual(got["w"], want) {
 		t.Fatalf("writer: %+v, want %+v", got["w"], want)
 	}

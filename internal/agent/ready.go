@@ -18,7 +18,7 @@ const (
 )
 
 // ErrNotHarness is WriteReadyMarker's answer for a session outside a tmux
-// pane, i.e. a claude that is not scion's harness. It writes nothing.
+// pane, i.e. a claude that is not lever's harness. It writes nothing.
 var ErrNotHarness = errors.New("not in a tmux pane")
 
 // WriteReadyMarker is the claude-ready hook: it writes wire.ReadyMarker for

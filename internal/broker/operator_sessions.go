@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/convbackup"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 	"github.com/stevegeek/lever/internal/workersession"
 )
@@ -113,77 +113,87 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
+	b.switchSession(w, r.Context(), spec, req, operatorActor, nil)
+}
+
+// switchSession is the switch once the worker is known: actor is the
+// operator, or a page login the operator socket speaks for. onlyIf, when
+// set, is the page's guard (pageStart): a phase read under the worker's lock
+// that it refuses answers 409 phase-changed with nothing changed.
+func (b *Broker) switchSession(w http.ResponseWriter, ctx context.Context, spec WorkerSpec, req WorkerSessionRequest, actor string, onlyIf func(string) bool) {
 	verb := "session switch " + spec.Name
-	if !b.sessionsReady(w, verb, req.Session) {
+	if !b.sessionsReady(w, actor, verb, req.Session) {
 		return
 	}
 	verb += " " + req.Session
 	if b.isRevoked(spec.Name) {
-		b.audit("worker", operatorActor, "deny", verb+": revoked")
+		b.audit("worker", actor, "deny", verb+": revoked")
 		refuse(w, ReasonRevoked, "worker "+spec.Name+" is revoked", http.StatusForbidden)
 		return
 	}
 	if !b.runtimeReady(w) {
 		return
 	}
-	if !b.taskOK(w, operatorActor, verb, req.Task, "") {
+	if !b.taskOK(w, actor, verb, req.Task, "") {
 		return
 	}
-	ctx := r.Context()
-	unlock, ok := b.lockWorkerOrRefuse(w, ctx, operatorActor, "session switch", spec.Name)
+	unlock, ok := b.lockWorkerOrRefuse(w, ctx, actor, "session switch", spec.Name)
 	if !ok {
 		return
 	}
 	defer unlock()
 	if b.isRevoked(spec.Name) {
-		b.audit("worker", operatorActor, "deny", verb+": revoked")
+		b.audit("worker", actor, "deny", verb+": revoked")
 		refuse(w, ReasonRevoked, "worker "+spec.Name+" is revoked", http.StatusForbidden)
 		return
 	}
 	phase, err := b.phaseOf(ctx, spec)
 	if err != nil {
-		b.audit("worker", operatorActor, "error", verb+": phase: "+err.Error())
+		b.audit("worker", actor, "error", verb+": phase: "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
+	if !b.phaseStill(w, actor, verb, phase, onlyIf) {
+		return
+	}
 	if phase == "" {
-		b.audit("worker", operatorActor, "deny", verb+": no record")
-		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"`", http.StatusNotFound)
+		b.audit("worker", actor, "deny", verb+": no record")
+		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); start it instead: `lever worker start "+spec.Name+"`", http.StatusNotFound)
 		return
 	}
 	store := b.sessions.Store
 	maxSessions, maxSize, expiry := b.sessions.Limits(spec.Name)
 	cur, switching, err := store.State(spec.Name)
 	if err != nil {
-		b.sessionStoreError(w, verb, err)
+		b.sessionStoreError(w, actor, verb, err)
 		return
 	}
-	stopped := phase == scion.PhaseStopped
+	stopped := phase == agentrt.PhaseStopped
 	if req.Session == cur && switching == "" {
 		// Already on it: running stays as it is; suspended is continued,
 		// which is what a switch to it would do.
 		switch {
-		case phase == scion.PhaseSuspended:
-			b.audit("worker", operatorActor, "allow", verb+": already on it; resuming it")
-			b.resumeRecordAs(ctx, w, spec, phase, operatorActor, nil)
+		case phase == agentrt.PhaseSuspended:
+			b.audit("worker", actor, "allow", verb+": already on it; resuming it")
+			b.resumeRecordAs(ctx, w, spec, phase, actor, nil)
 		case stopped:
-			b.audit("worker", operatorActor, "deny", verb+": already on it, stopped")
+			b.audit("worker", actor, "deny", verb+": already on it, stopped")
 			refusePhase(w, ReasonStopped, phase, "worker "+spec.Name+" is on session "+cur+" but stopped, and a stopped worker resumes in a new session; `lever worker resume "+spec.Name+"` starts one", http.StatusConflict)
 		default:
-			b.audit("worker", operatorActor, "allow", verb+": already on it (phase "+phase+")")
+			b.audit("worker", actor, "allow", verb+": already on it (phase "+phase+")")
 			writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: phase})
 		}
 		return
 	}
 	stored, err := store.Has(spec.Name, req.Session)
 	if err != nil {
-		b.sessionStoreError(w, verb, err)
+		b.sessionStoreError(w, actor, verb, err)
 		return
 	}
 	if !stored {
 		list, err := store.List(spec.Name)
 		if err != nil {
-			b.sessionStoreError(w, verb, err)
+			b.sessionStoreError(w, actor, verb, err)
 			return
 		}
 		live := 0
@@ -194,7 +204,7 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 			}
 		}
 		if live+1 > maxSessions {
-			b.audit("worker", operatorActor, "deny", fmt.Sprintf("%s: %d sessions stored, max_sessions %d", verb, live, maxSessions))
+			b.audit("worker", actor, "deny", fmt.Sprintf("%s: %d sessions stored, max_sessions %d", verb, live, maxSessions))
 			refuse(w, ReasonSessionLimit, fmt.Sprintf("worker %s has %d sessions, its max_sessions; delete one (`lever worker session delete %s SESSION`) or raise workers[].sessions.max_sessions. Nothing was changed", spec.Name, live, spec.Name), http.StatusConflict)
 			return
 		}
@@ -202,7 +212,7 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	if stored && stopped {
 		// A stopped record resumes in a new session, never the one lever
 		// installs.
-		b.audit("worker", operatorActor, "deny", verb+": the worker is stopped")
+		b.audit("worker", actor, "deny", verb+": the worker is stopped")
 		refusePhase(w, ReasonStopped, phase, "worker "+spec.Name+" is stopped, and a stopped worker resumes in a new session, not a stored one; resume it first (`lever worker resume "+spec.Name+"`), then switch. Nothing was changed", http.StatusConflict)
 		return
 	}
@@ -210,26 +220,21 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	if !stored {
 		if task = req.Task; strings.TrimSpace(task) == "" {
 			if task, err = readWorkerTask(spec); err != nil {
-				b.audit("worker", operatorActor, "error", verb+": "+err.Error())
+				b.audit("worker", actor, "error", verb+": "+err.Error())
 				refuse(w, ReasonConfigFile, "task_file error: "+err.Error()+"; nothing was changed", http.StatusInternalServerError)
 				return
 			}
 		}
 	}
-	if err := b.checkAgentRole(ctx, spec.Name); err != nil {
-		b.audit("worker", operatorActor, "deny", verb+": "+err.Error())
-		refuse(w, ReasonRoleMismatch, err.Error(), http.StatusConflict)
+	if !b.recordImageOK(ctx, w, spec, actor, "session switch") {
 		return
 	}
-	if !b.recordImageOK(ctx, w, spec, operatorActor, "session switch") {
-		return
-	}
-	release, ok := b.admitOrRefuse(ctx, w, operatorActor, "session switch", spec.Name)
+	release, ok := b.admitOrRefuse(ctx, w, actor, "session switch", spec.Name)
 	if !ok {
 		return
 	}
 	defer release()
-	if !b.resumeChecks(ctx, w, spec, operatorActor) {
+	if !b.resumeChecks(ctx, w, spec, actor) {
 		return
 	}
 
@@ -239,24 +244,25 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	defer cancel()
 	now := time.Now()
 	if gone, err := store.Expire(spec.Name, now, expiry, cur, req.Session); err != nil {
-		b.audit("worker", operatorActor, "error", verb+": expire: "+err.Error())
+		b.audit("worker", actor, "error", verb+": expire: "+err.Error())
 	} else if len(gone) > 0 {
-		b.audit("worker", operatorActor, "allow", fmt.Sprintf("%s: expired %d sessions not saved for %v: %s", verb, len(gone), expiry, strings.Join(gone, ", ")))
+		b.audit("worker", actor, "allow", fmt.Sprintf("%s: expired %d sessions not saved for %v: %s", verb, len(gone), expiry, strings.Join(gone, ", ")))
 	}
 	suspended := false
 	switch {
 	case stopped:
 		err = b.waitWorkerStopped(ctx, spec)
-	case phase == scion.PhaseSuspended:
-		err = b.waitWorkerPhase(ctx, spec, scion.PhaseSuspended)
+	case phase == agentrt.PhaseSuspended:
+		err = b.waitWorkerPhase(ctx, spec, agentrt.PhaseSuspended)
 	default:
+		markChanged(w)
 		if err = b.runtime.Suspend(ctx, spec.Name, b.instanceProject); err == nil {
 			suspended = true
-			err = b.waitWorkerPhase(ctx, spec, scion.PhaseSuspended)
+			err = b.waitWorkerPhase(ctx, spec, agentrt.PhaseSuspended)
 		}
 	}
 	if err != nil {
-		b.audit("worker", operatorActor, "error", verb+": down (phase "+phase+"): "+err.Error())
+		b.audit("worker", actor, "error", verb+": down (phase "+phase+"): "+err.Error())
 		refusePhase(w, ReasonRuntimeError, phase, "runtime error: worker "+spec.Name+" did not read "+map[bool]string{true: "stopped", false: "suspended"}[stopped]+" with its container down in time, so it was not switched and its home not touched; it may be suspended: `lever worker resume "+spec.Name+"` continues the session it was on", http.StatusBadGateway)
 		return
 	}
@@ -275,21 +281,21 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	raw, found, changed, err := home.CaptureMax(ctx, maxSize)
 	switch {
 	case errors.Is(err, convbackup.ErrTooLarge):
-		b.audit("worker", operatorActor, "deny", verb+": capture "+cur+": "+err.Error())
+		b.audit("worker", actor, "deny", verb+": capture "+cur+": "+err.Error())
 		refuse(w, ReasonSessionTooLarge, back(fmt.Sprintf("session %s is past its max_size of %d MiB compressed (or lever's limits), so it was not saved and the worker not switched; start a new session with `lever worker new-session %s` (the old one is then lost), or raise workers[].sessions.max_size", cur, maxSize>>20, spec.Name)), http.StatusConflict)
 		return
 	case errors.Is(err, convbackup.ErrNotPlainDir):
-		b.audit("worker", operatorActor, "deny", verb+": capture "+cur+": "+err.Error())
+		b.audit("worker", actor, "deny", verb+": capture "+cur+": "+err.Error())
 		refuse(w, ReasonSessionUnsaveable, back("session "+cur+" cannot be saved: "+err.Error()), http.StatusConflict)
 		return
 	case err != nil && !errors.Is(err, convbackup.ErrNoHome):
-		b.audit("worker", operatorActor, "error", verb+": capture "+cur+": "+err.Error())
+		b.audit("worker", actor, "error", verb+": capture "+cur+": "+err.Error())
 		refuse(w, ReasonRuntimeError, back("saving session "+cur+" failed: "+err.Error()), http.StatusBadGateway)
 		return
 	}
 	if found {
 		if int64(len(raw)) > maxSize {
-			b.audit("worker", operatorActor, "deny", fmt.Sprintf("%s: session %s is %d bytes compressed, max_size %d", verb, cur, len(raw), maxSize))
+			b.audit("worker", actor, "deny", fmt.Sprintf("%s: session %s is %d bytes compressed, max_size %d", verb, cur, len(raw), maxSize))
 			refuse(w, ReasonSessionTooLarge, back(fmt.Sprintf("session %s is %d MiB compressed, past its max_size of %d MiB, so it was not saved and the worker not switched (start a new session with `lever worker new-session %s`, or raise workers[].sessions.max_size)", cur, len(raw)>>20, maxSize>>20, spec.Name)), http.StatusConflict)
 			return
 		}
@@ -302,7 +308,7 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 		}
 		m, err := store.Save(spec.Name, saveAs, strings.NewReader(raw), convbackup.Meta{Created: now.UTC(), Reason: "switch to " + req.Session, Version: b.sessions.Version})
 		if err != nil {
-			b.audit("worker", operatorActor, "error", verb+": save "+saveAs+": "+err.Error())
+			b.audit("worker", actor, "error", verb+": save "+saveAs+": "+err.Error())
 			refuse(w, ReasonSessionStore, back("saving session "+saveAs+" to the host failed: "+err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -313,13 +319,13 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 		if switching != "" {
 			note += "; an earlier switch from " + cur + " to " + switching + " did not finish, so the home was saved as " + saveAs
 		}
-		b.audit("worker", operatorActor, "allow", fmt.Sprintf("%s: saved %s (%d files, %d bytes)%s", verb, saveAs, m.Files, m.Bytes, note))
+		b.audit("worker", actor, "allow", fmt.Sprintf("%s: saved %s (%d files, %d bytes)%s", verb, saveAs, m.Files, m.Bytes, note))
 	}
 	var archive io.Reader
 	if stored {
 		rc, _, err := store.Open(spec.Name, req.Session)
 		if err != nil {
-			b.audit("worker", operatorActor, "error", verb+": open: "+err.Error())
+			b.audit("worker", actor, "error", verb+": open: "+err.Error())
 			refuse(w, ReasonSessionStore, back("reading session "+req.Session+" from the host failed: "+err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -328,69 +334,70 @@ func (b *Broker) handleOperatorWorkerSessionSwitch(w http.ResponseWriter, r *htt
 	}
 	// Recorded before the home changes: should the rest fail, the next
 	// switch knows the home may not hold cur.
+	markChanged(w)
 	if err := store.BeginSwitch(spec.Name, cur, req.Session, now); err != nil {
-		b.audit("worker", operatorActor, "error", verb+": begin: "+err.Error())
+		b.audit("worker", actor, "error", verb+": begin: "+err.Error())
 		refuse(w, ReasonSessionStore, back("recording the switch failed: "+err.Error()), http.StatusInternalServerError)
 		return
 	}
 	left := phase
 	if suspended {
-		left = scion.PhaseSuspended
+		left = agentrt.PhaseSuspended
 	}
 	switch err := home.Replace(ctx, archive, workersession.Stamp(now)); {
 	case errors.Is(err, convbackup.ErrNotSwapped):
-		b.audit("worker", operatorActor, "error", verb+": replace: "+err.Error())
+		b.audit("worker", actor, "error", verb+": replace: "+err.Error())
 		if serr := store.SetActive(spec.Name, cur, now); serr != nil {
-			b.audit("worker", operatorActor, "error", verb+": restoring the record: "+serr.Error())
+			b.audit("worker", actor, "error", verb+": restoring the record: "+serr.Error())
 		}
 		refuse(w, ReasonRuntimeError, back("installing session "+req.Session+" failed, nothing in the home was changed: "+err.Error()), http.StatusBadGateway)
 		return
 	case errors.Is(err, convbackup.ErrLeftover):
 		// The transcripts are swapped, but files of the session left are
 		// still there: the worker stays down rather than run beside them.
-		b.audit("worker", operatorActor, "error", verb+": "+err.Error())
+		b.audit("worker", actor, "error", verb+": "+err.Error())
 		if serr := store.SetActive(spec.Name, req.Session, now); serr != nil {
-			b.audit("worker", operatorActor, "error", verb+": set active: "+serr.Error())
+			b.audit("worker", actor, "error", verb+": set active: "+serr.Error())
 		}
 		refuse(w, ReasonRuntimeError, "runtime error: session "+req.Session+" is installed, but the worker's home still holds files of session "+cur+" that lever could not delete; the worker is left "+left+". `lever worker resume "+spec.Name+"` runs it as it is", http.StatusBadGateway)
 		return
 	case err != nil:
 		// The swap may or may not have happened: the worker stays where it
 		// is, and the next switch saves its home under a name of its own.
-		b.audit("worker", operatorActor, "error", verb+": replace: "+err.Error())
+		b.audit("worker", actor, "error", verb+": replace: "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error: installing session "+req.Session+" may have changed the worker's home part way; session "+cur+" is saved on the host and the worker is left "+left+". Run the switch again", http.StatusBadGateway)
 		return
 	}
 	if err := store.SetActive(spec.Name, req.Session, now); err != nil {
-		b.audit("worker", operatorActor, "error", verb+": set active: "+err.Error())
+		b.audit("worker", actor, "error", verb+": set active: "+err.Error())
 		refuse(w, ReasonSessionStore, "recording that the worker is on "+req.Session+" failed: "+err.Error()+"; its home holds "+req.Session+" and the worker is left "+left+". Run the switch again", http.StatusInternalServerError)
 		return
 	}
 	if b.isRevoked(spec.Name) {
-		b.audit("worker", operatorActor, "deny", verb+": revoked during the switch; the worker is left "+left)
+		b.audit("worker", actor, "deny", verb+": revoked during the switch; the worker is left "+left)
 		refuse(w, ReasonRevoked, "worker "+spec.Name+" was revoked during the switch; it is left "+left+" on "+req.Session, http.StatusForbidden)
 		return
 	}
 	if stored {
-		b.audit("worker", operatorActor, "allow", verb+": installed (was "+cur+"); continuing it")
-		b.resumeRecordAs(ctx, w, spec, scion.PhaseSuspended, operatorActor, nil)
+		b.audit("worker", actor, "allow", verb+": installed (was "+cur+"); continuing it")
+		b.resumeRecordAs(ctx, w, spec, agentrt.PhaseSuspended, actor, nil)
 		return
 	}
 	// A new session: the record must read stopped for the hub to start one.
 	if !stopped {
 		if err := b.runtime.Stop(ctx, spec.Name, b.instanceProject); err != nil {
-			b.audit("worker", operatorActor, "error", verb+": stop: "+err.Error())
+			b.audit("worker", actor, "error", verb+": stop: "+err.Error())
 			refuse(w, ReasonRuntimeError, "runtime error: worker "+spec.Name+" did not stop for its new session "+req.Session+"; its home is empty and session "+cur+" is saved. `lever worker new-session "+spec.Name+"` starts the new session", http.StatusBadGateway)
 			return
 		}
 		if err := b.waitWorkerStopped(ctx, spec); err != nil {
-			b.audit("worker", operatorActor, "error", verb+": "+err.Error())
+			b.audit("worker", actor, "error", verb+": "+err.Error())
 			refuse(w, ReasonRuntimeError, "runtime error: worker "+spec.Name+" did not read stopped in time; its home is empty and session "+cur+" is saved. `lever worker new-session "+spec.Name+"` starts the new session", http.StatusBadGateway)
 			return
 		}
 	}
-	b.audit("worker", operatorActor, "allow", verb+": new session (was "+cur+"); "+taskAudit(task))
-	b.resumeRecordAs(ctx, w, spec, scion.PhaseStopped, operatorActor, &newSession{task: task})
+	b.audit("worker", actor, "allow", verb+": new session (was "+cur+"); "+taskAudit(task))
+	b.resumeRecordAs(ctx, w, spec, agentrt.PhaseStopped, actor, &newSession{task: task})
 }
 
 // sessionsHomeReset records that a purge or recycle replaced the worker's
@@ -414,7 +421,7 @@ func (b *Broker) handleOperatorWorkerSessionDelete(w http.ResponseWriter, r *htt
 		return
 	}
 	verb := "session delete " + spec.Name
-	if !b.sessionsReady(w, verb, req.Session) {
+	if !b.sessionsReady(w, operatorActor, verb, req.Session) {
 		return
 	}
 	verb += " " + req.Session
@@ -426,7 +433,7 @@ func (b *Broker) handleOperatorWorkerSessionDelete(w http.ResponseWriter, r *htt
 	store := b.sessions.Store
 	cur, err := store.Active(spec.Name)
 	if err != nil {
-		b.sessionStoreError(w, verb, err)
+		b.sessionStoreError(w, operatorActor, verb, err)
 		return
 	}
 	if cur == req.Session {
@@ -439,7 +446,7 @@ func (b *Broker) handleOperatorWorkerSessionDelete(w http.ResponseWriter, r *htt
 		refuse(w, ReasonNoSession, "worker "+spec.Name+" has no stored session "+req.Session, http.StatusNotFound)
 		return
 	case err != nil:
-		b.sessionStoreError(w, verb, err)
+		b.sessionStoreError(w, operatorActor, verb, err)
 		return
 	}
 	b.audit("worker", operatorActor, "allow", verb)
@@ -454,12 +461,12 @@ func (b *Broker) handleOperatorWorkerSessionList(w http.ResponseWriter, r *http.
 		return
 	}
 	verb := "session list " + spec.Name
-	if !b.sessionsReady(w, verb, workersession.DefaultSession) {
+	if !b.sessionsReady(w, operatorActor, verb, workersession.DefaultSession) {
 		return
 	}
 	list, err := b.sessions.Store.List(spec.Name)
 	if err != nil {
-		b.sessionStoreError(w, verb, err)
+		b.sessionStoreError(w, operatorActor, verb, err)
 		return
 	}
 	writeJSON(w, WorkerSessionList{Worker: spec.Name, Sessions: list})
@@ -477,7 +484,7 @@ func (b *Broker) handleOperatorWorkerSessionExport(w http.ResponseWriter, r *htt
 		return
 	}
 	verb := "session export " + spec.Name
-	if !b.sessionsReady(w, verb, req.Session) {
+	if !b.sessionsReady(w, operatorActor, verb, req.Session) {
 		return
 	}
 	verb += " " + req.Session
@@ -487,13 +494,13 @@ func (b *Broker) handleOperatorWorkerSessionExport(w http.ResponseWriter, r *htt
 		return
 	}
 	if err != nil {
-		b.sessionStoreError(w, verb, err)
+		b.sessionStoreError(w, operatorActor, verb, err)
 		return
 	}
 	// Check the save opens before the 200 goes out.
 	rc, err := open()
 	if err != nil {
-		b.sessionStoreError(w, verb, err)
+		b.sessionStoreError(w, operatorActor, verb, err)
 		return
 	}
 	b.audit("worker", operatorActor, "allow", verb)
@@ -516,22 +523,22 @@ func (b *Broker) handleOperatorWorkerSessionExport(w http.ResponseWriter, r *htt
 
 // sessionsReady refuses when lever keeps no sessions or name is no session
 // name.
-func (b *Broker) sessionsReady(w http.ResponseWriter, verb, name string) bool {
+func (b *Broker) sessionsReady(w http.ResponseWriter, actor, verb, name string) bool {
 	if b.sessions == nil || b.sessions.Home == nil {
-		b.audit("worker", operatorActor, "deny", verb+": sessions off")
+		b.audit("worker", actor, "deny", verb+": sessions off")
 		refuse(w, ReasonSessionsOff, "lever keeps no worker sessions while the state directory is inside the tree the agents mount", http.StatusConflict)
 		return false
 	}
 	if !workersession.ValidName(name) {
-		b.audit("worker", operatorActor, "deny", verb+": bad session name")
+		b.audit("worker", actor, "deny", verb+": bad session name")
 		refuse(w, ReasonBadSession, "a session name is 1 to 64 lower-case letters, digits, '.', '_' or '-', starting with a letter or digit", http.StatusBadRequest)
 		return false
 	}
 	return true
 }
 
-func (b *Broker) sessionStoreError(w http.ResponseWriter, verb string, err error) {
-	b.audit("worker", operatorActor, "error", verb+": store: "+err.Error())
+func (b *Broker) sessionStoreError(w http.ResponseWriter, actor, verb string, err error) {
+	b.audit("worker", actor, "error", verb+": store: "+err.Error())
 	refuse(w, ReasonSessionStore, "the host's session store: "+err.Error()+"; nothing was changed", http.StatusInternalServerError)
 }
 
@@ -544,7 +551,7 @@ func (b *Broker) waitWorkerPhase(ctx context.Context, spec WorkerSpec, want stri
 		switch {
 		case err != nil:
 			last = "unreadable"
-		case phase == want && !scion.ContainerLive(cs):
+		case phase == want && !agentrt.ContainerLive(cs):
 			if b.containerRunning == nil {
 				return nil
 			}
@@ -563,4 +570,36 @@ func (b *Broker) waitWorkerPhase(ctx context.Context, spec WorkerSpec, want stri
 		}
 	}
 	return fmt.Errorf("the %s was not confirmed (last seen: %s)", want, last)
+}
+
+// webSessionName is the name of a session the page's New conversation
+// starts: web-<UTC date and time>, with a suffix when a stored session
+// already has the name (a switch to a stored name would install it instead
+// of starting a new one). With sessions off it is only the name: the switch
+// refuses before it is used.
+func (b *Broker) webSessionName(worker string) (string, error) {
+	base := "web-" + b.now().UTC().Format("20060102-150405")
+	if b.sessions == nil || b.sessions.Home == nil {
+		return base, nil
+	}
+	// The session the worker is on is not stored until it is left: a name
+	// equal to it would answer "already on it" and start nothing.
+	cur, err := b.sessions.Store.Active(worker)
+	if err != nil {
+		return "", err
+	}
+	name := base
+	for i := 2; ; i++ {
+		has, err := b.sessions.Store.Has(worker, name)
+		if err != nil {
+			return "", err
+		}
+		if !has && name != cur {
+			return name, nil
+		}
+		if i > 99 {
+			return "", fmt.Errorf("every session name %s-N is taken", base)
+		}
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
 }

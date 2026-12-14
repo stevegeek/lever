@@ -1,11 +1,13 @@
 package brokerctl
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,14 +100,11 @@ func TestDecorateConfigWiresConfigDerivedFields(t *testing.T) {
 	if cfg.ConfigHash != ConfigHash(app) {
 		t.Errorf("ConfigHash = %q, want ConfigHash(app) %q", cfg.ConfigHash, ConfigHash(app))
 	}
-	if !cfg.Dispatch.WorkerToWorker {
-		t.Error("WorkerToWorker = false, want true (default)")
+	if !reflect.DeepEqual(cfg.Dispatch.Rooms, RoomsConfig(app)) || cfg.Dispatch.Rooms.Manager != app.Name {
+		t.Errorf("Rooms = %+v, want RoomsConfig(app)", cfg.Dispatch.Rooms)
 	}
 	if cfg.Dispatch.AutoReenrol != "all" {
 		t.Errorf("AutoReenrol = %q, want %q (default)", cfg.Dispatch.AutoReenrol, "all")
-	}
-	if want := filepath.Join(tree, ".lever"); cfg.Dispatch.ManagerBootstrapDir != want {
-		t.Errorf("ManagerBootstrapDir = %q, want %q", cfg.Dispatch.ManagerBootstrapDir, want)
 	}
 	if cfg.Persistence.PersistRevocation == nil {
 		t.Error("PersistRevocation is nil, want state.SaveRevocation")
@@ -319,25 +318,22 @@ func TestBindSocketRefusesAnOverlongPath(t *testing.T) {
 }
 
 // TestDecorateConfigWiresVerification: outside the tree the broker keeps the
-// sent ledger and the record of uses in the state dir; with remote access on
-// the web senders are the sign-ins' labels; verified chat needs allowed_users.
+// sent ledger and the record of uses in the state dir, with remote access on
+// or off. The chat server is Serve's (startChat), not decorateConfig's.
 func TestDecorateConfigWiresVerification(t *testing.T) {
 	app := wiringApp(t.TempDir(), "")
 	app.Remote = config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{{Login: "Me@Example.com"}}}
 	cfg, st := decorateForTest(t, app, "v1")
 	c := cfg.Chat
-	if !c.Configured || c.LedgerPath != st.ChatLedger() || c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() {
+	if c.SentLedgerDir != st.SentLedger() || c.UsedPath != st.ChatVerified() || c.Server != nil {
 		t.Fatalf("chat config = %+v", c)
-	}
-	if len(c.WebSenders) != 1 || c.WebSenders[0] != "user:me@example.com" {
-		t.Fatalf("web senders = %v", c.WebSenders)
 	}
 	if q := cfg.MessageQueue; q.Dir != st.MessageQueue() || q.MaxMessages != config.DefaultQueueMaxMessages || q.MaxBytes != config.DefaultQueueMaxBytes || q.Expiry != config.DefaultQueueExpiry {
 		t.Fatalf("message queue = %+v", q)
 	}
 	app.Remote = config.Remote{}
 	cfg, st = decorateForTest(t, app, "v1")
-	if c := cfg.Chat; c.Configured || c.LedgerPath != "" || len(c.WebSenders) != 0 || c.SentLedgerDir != st.SentLedger() {
+	if c := cfg.Chat; c.SentLedgerDir != st.SentLedger() {
 		t.Fatalf("remote off: chat config = %+v", c)
 	}
 }
@@ -346,6 +342,7 @@ func TestDecorateConfigWiresVerification(t *testing.T) {
 // configured; without one it is wired as the best-effort reader, so a hub
 // read failure never refuses a resume or a heal there (broker.refuseStaleShares).
 func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
+	stubGuestHome(t)
 	be, err := registry.Select("orbstack", proc.RealRunner{}, "lever-demo")
 	if err != nil {
 		t.Fatalf("registry.Select: %v", err)
@@ -366,22 +363,6 @@ func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
 			d.RecordVolumes != nil, d.LeftoverShareVolumes != nil)
 	}
 
-	// With the state directory inside the tree the broker writes no boot record there.
-	inTree := wiringApp(st.Dir, "")
-	inTreeState := state.ForConfig(inTree.Tree)
-	if _, ok := GuestBootFor(inTree, inTreeState, proc.RealRunner{}).(unrecordedGuestBoot); !ok {
-		t.Fatal("inside the tree the boot is read but never recorded")
-	}
-	if _, ok := GuestBootFor(app, st, proc.RealRunner{}).(JailGuestBoot); !ok {
-		t.Fatal("outside the tree the boot record is wired")
-	}
-	if err := GuestBootFor(inTree, inTreeState, proc.RealRunner{}).Record("0f4c3a9e-7b1d-4c2e-9a8f-5d6e7f8a9b0c"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(inTreeState.LifecycleFile()); !os.IsNotExist(err) {
-		t.Fatalf("a boot record was written inside the tree: %v", err)
-	}
-
 	app.SharedFolders = []config.SharedFolder{{Path: "shared/x", Readers: []string{"a"}}}
 	d, err = dispatchConfig(app, st, be, env, "test")
 	if err != nil {
@@ -391,4 +372,12 @@ func TestDispatchConfigWiresTheRecordReaderByFolders(t *testing.T) {
 		t.Fatalf("with folders: RecordVolumes wired=%v LeftoverShareVolumes wired=%v, want only the fail-closed reader",
 			d.RecordVolumes != nil, d.LeftoverShareVolumes != nil)
 	}
+}
+
+// stubGuestHome answers the run user's guest home without a guest.
+func stubGuestHome(t *testing.T) {
+	t.Helper()
+	old := resolveGuestHome
+	resolveGuestHome = func(context.Context, proc.Runner) (string, error) { return "/home/jail.linux", nil }
+	t.Cleanup(func() { resolveGuestHome = old })
 }

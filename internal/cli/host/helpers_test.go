@@ -9,7 +9,6 @@ import (
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/cli/clitest"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/testutil"
 )
 
@@ -61,15 +60,6 @@ func loadInstance(t *testing.T, extra string) *config.App {
 // `go test` os.Args[0] is the test binary, and a Setsid spawn outlives the run
 // unreaped. `true` exits 0, so cmd.Start() still succeeds.
 var inertApplyOpts = applyOpts{SelfExe: "/usr/bin/true"}
-
-// argvScionList is the hub-readiness poll's argv prefix.
-const argvScionList = "scion list"
-
-func scionOKRunner() *proc.FakeRunner {
-	f := proc.NewFakeRunner()
-	f.Script("scion", proc.Result{Stdout: "ok"})
-	return f
-}
 
 func stubRoot(sb *stubBackend) *cobra.Command {
 	return newRootWith(func(string, string) (backend.Backend, error) { return sb, nil })

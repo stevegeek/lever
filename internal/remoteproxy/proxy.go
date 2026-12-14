@@ -1,22 +1,23 @@
-// Package remoteproxy is the host-side seam between the operator's front
-// (the tailnet by default) and the jail hub's web UI. Every forwarded request
-// carries the verified login's own hub web session, obtained host-side
-// (login.go), and nothing the client sent in Authorization or Cookie, so the
-// browser never holds a hub credential. The hub narrows that user (the
-// lever-remote role); the proxy refuses the routes the hub does not narrow
-// (mintsCredential, refusedRoute).
+// Package remoteproxy is lever's web front: the chat page and its API,
+// behind the operator's authenticating front (the tailnet by default). It
+// answers every request itself and forwards nothing: a path outside /lever/
+// is a 404, and "/" redirects to the chat page.
 //
-// Because the credential is injected, network provenance must never
+// Identity is the front's verified header and nothing else. lever.yaml
+// decides the rest: a login not in remote.allowed_users is refused, and an
+// empty list refuses every request. One function, authorize (routes.go),
+// decides each request from the login's tier and the route's action, and
+// denies by default. The broker decides again on its own routes.
+//
+// Because identity is a header the front adds, network provenance must never
 // authenticate a browser-borne cross-site request: the origin rules are
 // security, not CORS hygiene. The only cross-site request admitted is a
 // top-level load of an entry page (entryNavigation). An unconfigured
-// ServeHost fails closed, and the hub's session cookie is stripped from every
-// response.
+// ServeHost fails closed.
 //
 // Precondition: the listener must be reachable only by the authenticating
 // front, which sets the identity header (Config.IdentityHeader) and
-// OVERWRITES any client value. The header is stripped before forwarding, but
-// the AllowedUsers check trusts it; a directly reachable listener (LAN,
+// OVERWRITES any client value. A directly reachable listener (LAN,
 // port-forward, DNS rebind) lets any caller forge it. A non-loopback bind
 // must be on an address the jail cannot reach, behind the operator's firewall
 // (config.validateRemoteBind).
@@ -27,28 +28,16 @@ import (
 	"context"
 	"html"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/stevegeek/lever/internal/chatledger"
-	"github.com/stevegeek/lever/internal/hubauth"
 )
 
 // Config wires a Handler. All fields required unless noted.
 type Config struct {
-	// Target is the hub base URL as seen from the jail. With DialContext set,
-	// only the Host header and path come from here.
-	Target *url.URL
-	// DialContext, when non-nil, reaches Target (JailDial in `lever remote
-	// serve`). Nil uses the default dialer.
-	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	// ServeHost is the public origin's host. An Origin other than
 	// https://<ServeHost> is rejected. Empty fails closed (every request
 	// refused), since an Origin like "null" parses to an empty host.
@@ -56,19 +45,19 @@ type Config struct {
 	// ListenPort is the loopback port bound, so hostAllowed admits a host-side
 	// probe on that port only. Zero admits the tailnet name only.
 	ListenPort int
-	// AllowedUsers, when non-empty, pins IdentityHeader values.
+	// AllowedUsers are the logins of remote.allowed_users, operators and
+	// contacts. A request whose identity header is not one of them is
+	// refused; an empty list refuses every request.
 	AllowedUsers []string
 	// LoginCurrent reports why a login this proxy was started with is no
-	// longer admitted by the access `lever apply` last wrote, or nil; the
-	// login is "" when AllowedUsers is empty. It is asked on every request
-	// and before every push, so a removal or narrowing takes effect without
-	// the hub and before the proxy restarts: the proxy answers the chat page,
-	// files, wake and voice from its cached session without asking the hub.
-	// Nil admits every login AllowedUsers admits.
+	// longer admitted by the access `lever apply` last wrote, or nil. It is
+	// asked on every request, by every open stream each second (gate.track),
+	// and before every push, so a removal or narrowing takes effect before
+	// the proxy restarts. Nil admits every login AllowedUsers admits.
 	LoginCurrent func(login string) error
 	// IdentityHeader carries the front's verified login ("" =
-	// DefaultIdentityHeader). It is stripped from every forwarded request. The
-	// front must OVERWRITE it; a repeated or comma-joined value is refused.
+	// DefaultIdentityHeader). The front must OVERWRITE it; a repeated or
+	// comma-joined value is refused.
 	IdentityHeader string
 	// TrustForwardedHost makes the Host check read X-Forwarded-Host, for a
 	// front that rewrites Host. Off by default: any client reaching the
@@ -77,33 +66,34 @@ type Config struct {
 	// BindHost is the bound address ("" for a wildcard bind); hostAllowed also
 	// admits "<BindHost>:<ListenPort>".
 	BindHost string
-	// Session supplies the verified login's hub web session, the only
-	// credential sent. Nil refuses every request (503).
-	//
-	// scion turns the cookie into a bearer only when the request carries no
-	// Authorization header, so Rewrite strips Authorization to keep the shell
-	// and the API the same hub user.
-	Session SessionSource
 	// Audit receives one line per decision; nil disables (tests).
 	Audit func(line AuditLine)
-	// ChatLedger, when non-nil, receives one entry per web chat post the hub
-	// accepted from a verified login. Never called when AllowedUsers is empty.
-	ChatLedger func(chatledger.Entry) error
-	// Contacts maps each contact-tier login to the agents it may chat with
-	// (contact.go). A login not in the map is an operator.
+	// Chat is the broker's rooms, which it keeps on the chat server and
+	// decides (chatapi.go). Nil answers every room route 503: an instance
+	// whose state directory is inside the tree has no web chat.
+	Chat ChatBackend
+	// Operators are the operator-tier logins of AllowedUsers.
+	Operators []string
+	// Contacts maps each contact-tier login to the agents it may chat with.
+	// A login in neither Operators nor Contacts is refused before any route:
+	// no login is an operator by default.
 	Contacts map[string][]string
-	// ResolveAgents maps agent names to hub agent ids for the contact fence.
-	// Without it every contact request is refused.
-	ResolveAgents func(ctx context.Context) (map[string]string, error)
-	// ContactSession reports why a contact may not post to the agent now, or
-	// nil: the session must have started fresh with the current lever skill,
-	// since an older skill may trust a marker a contact can type. Nil refuses
-	// every contact post.
+	// Handles is each person's handle in rooms, by login (absent: none).
+	Handles map[string]string
+	// ContactSession reports why a contact's words may not reach the agent
+	// now, or nil: the session must have started fresh with the current
+	// lever skill, since an older skill may trust a marker a contact can
+	// type. The agent list shows "not-fresh" by it, and a contact's file and
+	// wake follow it; the broker checks a contact's post itself. Nil counts
+	// every session as not fresh.
 	ContactSession func(agent string) error
-	// ChatAgent, when set, is the manager's name and turns on lever's chat
-	// page (chatpage.go) for every verified login. Needs AgentRecords and
-	// AllowedUsers.
+	// ChatAgent is the manager's name. Empty refuses every /lever/ route but
+	// "/" with 503: there is no page without a manager.
 	ChatAgent string
+	// ChatCentral is the central chat server's host when chat is kept on
+	// one ("" for local chat). The page shows it to operators: that server
+	// reads every room (plan 7.1).
+	ChatCentral string
 	// Workers is every configured worker name in config order.
 	Workers []string
 	// Spawned lists the broker's registry of agents spawned from templates
@@ -116,34 +106,50 @@ type Config struct {
 	SpawnedRecord func(ctx context.Context, name string) (SpawnedAgent, bool, error)
 	// ContactSee maps a contact login to the agents it may see but not message.
 	ContactSee map[string][]string
-	// AgentRecords lists the hub agent records by name; nil answers every
-	// state "unknown".
+	// AgentRecords lists the agents' states by name, from the broker's
+	// operator socket; nil answers every state "unknown".
 	AgentRecords func(ctx context.Context) (map[string]AgentRecord, error)
 	// Labels returns the labels by agent name. Optional.
 	Labels func() map[string]string
-	// Wake asks the broker to resume a worker for a login that may message it.
-	// A refusal is a *WakeError. Nil answers every wake 503.
-	Wake func(ctx context.Context, login, tier, worker string) error
+	// Wake asks the broker to resume a worker for a login that may message
+	// it. The broker derives the login's tier itself from lever.yaml. A
+	// refusal is a *WakeError. Nil answers every wake 503.
+	Wake func(ctx context.Context, login, worker string) error
 	// NewConversation backs the manager's conversation up and starts it again
 	// in a fresh session, for an operator login (newconv.go); force interrupts
-	// a turn. It returns the backup's id, "" when the home held no
-	// conversation. A refusal that changed nothing is ErrConversationBusy or
-	// ErrConversationLocked. Nil answers 503 and the page offers no action.
-	NewConversation func(ctx context.Context, force bool) (backup string, err error)
-	// MatchAgentMessages reports which agent rows of a contact's DM the
-	// broker's agent ledger recorded. A contact sees only those agent rows;
-	// any error hides every agent row. Nil: no contact answer is rewritten.
-	MatchAgentMessages func(ctx context.Context, contact, agent string, msgs []AgentMessage) (map[string]bool, error)
-	// ContactUser reports the hub user id `lever apply` bound a contact login
-	// to, or false. The operator view reads only a bound contact's
-	// conversations, and never logs in an unbound one, since that would create
-	// the contact's hub user.
-	ContactUser func(login string) (string, bool)
-	// PeekAgentMessages is MatchAgentMessages without binding, so an
-	// operator's read never decides which message a record shows. pending is
-	// the kept ids no contact read has bound yet. Nil while MatchAgentMessages
-	// is set: every answer is unmatched.
-	PeekAgentMessages func(ctx context.Context, contact, agent string, msgs []AgentMessage) (keep, pending map[string]bool, err error)
+	// a turn. It decides the login's tier again from lever.yaml and refuses
+	// any but an operator with ErrConversationNotAllowed. It returns the
+	// backup's id, "" when the home held no conversation. A refusal that
+	// changed nothing is ErrConversationBusy, ErrConversationLocked or
+	// ErrConversationNotAllowed. Nil answers 503 and the page offers no action.
+	NewConversation func(ctx context.Context, login string, force bool) (backup string, err error)
+	// Live streams an agent's pane captures for a login (live.go) until ctx
+	// ends; the channel closes when the stream does. The broker decides the
+	// tier and the agent again; a refusal is a *LiveError. Nil answers 503.
+	Live func(ctx context.Context, login, agent string) (<-chan LiveFrame, error)
+	// ManagerVerb runs the manager's start, suspend or restart for an
+	// operator login (lifecycle.go): a detached host run through
+	// apply.EnsureManager under the lifecycle lock, as NewConversation is.
+	// force interrupts a turn. It decides the login's tier again from
+	// lever.yaml. A refusal that changed nothing is ErrConversationBusy,
+	// ErrConversationLocked, ErrConversationNotAllowed, ErrConfigChanged or
+	// ErrManagerNoRecord. Nil answers 503.
+	ManagerVerb func(ctx context.Context, login, verb string, force bool) error
+	// AgentVerb runs a worker's or spawned agent's start, suspend, restart,
+	// stop or new-conversation for a login over the broker's operator
+	// socket; the broker decides the login's tier itself. newConv, for
+	// start, is the path the proxy chose from the state it read (stopped:
+	// a new conversation); the broker refuses phase-changed when its own
+	// read disagrees. A refusal is a *WakeError. Nil answers 503.
+	AgentVerb func(ctx context.Context, login, agent, verb string, newConv bool) error
+	// ManagerLine asks the broker to write the system line of a manager
+	// verb (start, suspend, restart, new-conversation) that a detached run
+	// finished for an operator login; the broker decides the tier again.
+	// Nil: no line for the manager's buttons.
+	ManagerLine func(ctx context.Context, login, verb string) error
+	// AgentInfo reads one agent's info for a login (the broker decides its
+	// tier itself). A refusal is a *WakeError. Nil answers 503.
+	AgentInfo func(ctx context.Context, login, agent string) (AgentInfo, error)
 	// Files turns on the chat page's file exchange (files.go). Nil: every
 	// /lever/api/files/ path is a 404.
 	Files *FilesConfig
@@ -153,9 +159,14 @@ type Config struct {
 	// Push is the Web Push service (push.go); the caller runs Push.Run. Needs
 	// ChatAgent.
 	Push *Push
-	// LogPath is the proxy log named in the hub-login-failed denial ("" =
-	// DefaultLogPath).
-	LogPath string
+	// RoomAdmin is the broker's page room routes, and Spawner its template
+	// list and spawn (plan 4.8); nil: those routes answer 503.
+	RoomAdmin RoomAdmin
+	Spawner   Spawner
+	// Terminal reaches the broker's web terminal (terminal.go). Nil: no
+	// terminal here (OrbStack, or no broker); the ticket route answers 501
+	// and the stable terminal link names lever attach.
+	Terminal TerminalBackend
 }
 
 // DefaultIdentityHeader is Config.IdentityHeader when unset: the header
@@ -164,292 +175,6 @@ const DefaultIdentityHeader = "Tailscale-User-Login"
 
 func (c Config) identityHeader() string {
 	return http.CanonicalHeaderKey(cmp.Or(c.IdentityHeader, DefaultIdentityHeader))
-}
-
-// DefaultLogPath is the proxy log, relative to the instance root.
-const DefaultLogPath = ".lever-state/remote.log"
-
-// SessionSource hands out hub web sessions per verified login.
-type SessionSource interface {
-	// Cookie returns the scion_sess value for a login, logging in on first
-	// use. Concurrent callers must share one attempt.
-	Cookie(ctx context.Context, login string) (string, error)
-	// Invalidate drops a session the hub rejected. The cookie names which
-	// one, so a late request cannot discard a session a renewal just installed.
-	Invalidate(login, cookie string)
-}
-
-const authAPIPrefix = "/api/v1/auth/"
-
-// mintsCredential reports whether a request under /api/v1/auth/ is anything
-// but the few web-UI calls that hand out nothing. It is an allowlist because
-// that surface is where scion mints credentials (tokens, CLI device flow,
-// Google exchange, invite redeem...): a new minting route must fail closed,
-// and a token in a response body leaves the host as surely as a cookie.
-//
-// p is the decoded path, which is what scion's ServeMux matches; paths that
-// cleaning would change get a redirect, not a dispatch.
-func mintsCredential(method, p string) bool {
-	p = strings.ToLower(p)
-	if p == strings.TrimSuffix(authAPIPrefix, "/") {
-		return true
-	}
-	if !strings.HasPrefix(p, authAPIPrefix) {
-		return false
-	}
-	rest := strings.TrimPrefix(p, authAPIPrefix)
-	switch rest {
-	case "me", "admin-status", "scopes", "providers":
-		return method != http.MethodGet && method != http.MethodHead
-	case "logout":
-		return method != http.MethodPost
-	case "tokens":
-		return method != http.MethodGet && method != http.MethodHead
-	}
-	if id, ok := strings.CutPrefix(rest, "tokens/"); ok && id != "" {
-		if tok, sub, found := strings.Cut(id, "/"); found {
-			return !(tok != "" && sub == "revoke" && method == http.MethodPost)
-		}
-		return method != http.MethodGet && method != http.MethodHead && method != http.MethodDelete
-	}
-	return true
-}
-
-// refusedRoute reports whether a request names a hub route the hub's own
-// authorization does not narrow for the injected session:
-//
-//   - /api/v1/system/*: no RBAC, and assertLoopback passes because the proxy
-//     reaches the hub from loopback in the jail. Only GET status is
-//     forwarded; unknown routes fail closed.
-//   - Project creation (and register, clone, the /groves aliases): each makes
-//     the caller the new project's owner, and a first-time user holds
-//     project.create until the next `lever apply`, so these are refused
-//     whatever the hub's state.
-//   - /auth/callback/*: no lever login uses it, and through the proxy it could
-//     only churn logins.
-//   - Conduit (the hub's shell, sftp and port relay into agents), artifacts
-//     (hub-held files with unauthenticated share and view links) and chat
-//     thread groups (project-wide groups agents can create and rename): lever
-//     has not reviewed them, and each reaches past the agent's own surface.
-//   - Experiment writes, which switch those features on, and maintenance
-//     writes: from scion e8160a10 on, a hub admin can start update-binary
-//     there, which replaces lever's pinned scion with an upstream release.
-//     Reading either changes nothing and stays admin-only at the hub.
-//   - An agent's port tunnel and delegations: the tunnel is the agent side's
-//     own socket, and a delegation hands the signed-in user's authority to
-//     the agent, which lever assumes hostile.
-//   - Test identities: each mints a credential or a session.
-//   - Broker writes. A remote web user keeps hub-member's broker.create, so
-//     it could register a broker and receive its join token and secret; and
-//     lever-admin links a project's broker only while the hub lists exactly
-//     one, so a stray broker record blocks that link.
-//   - Routes new in scion e8160a10 that reach past the agent's own surface:
-//     port view (/portview: an agent's exposed port, WebSockets included, for
-//     anyone holding the page link), pending secrets (approving one makes a
-//     value an agent chose a secret of the user's, which the user's other
-//     agents then receive; reveal shows it), project visitors and visitor
-//     grants and DMs (federation, pinned off), attachment deliveries (token
-//     links to attachments, pinned off with hub.attachment_artifacts), and
-//     the runtime broker's own /api/v1/broker/ routes, which no browser calls
-//     (they take the broker's HMAC; refused as defense in depth).
-//   - Routes new in scion d34ffbc1 behind experiments lever pins off:
-//     triggers (a project's triggers, trigger events, trigger sources and
-//     webhook endpoints, the GitHub trigger presets, and the unauthenticated
-//     /api/v1/hooks/{id} ingress, which messages agents and can dispatch
-//     new ones), and secret requests (a card an agent posts that asks the
-//     user to type a secret in).
-//   - Routes new in scion d6d6abc7 behind experiments lever pins off: command
-//     requests (a card an agent posts that asks a user to approve a shell
-//     command the hub then runs in a container, and the agent's own list of
-//     them), an agent's usage events and reads (tokenomics.usage_ledger), and
-//     a project's System One instances (hub-run model calls; the admin System
-//     One routes, older, are refused with them).
-//   - Routes new in scion ddb48b02 behind experiments lever pins off: token
-//     usage reads (the caller's, a user's, a group's budgets, a project's and
-//     the hub's), an agent's trajectory segments (transcripts, readable by any
-//     member of the agent's project, with an HMAC-only content link), chunked
-//     uploads into a project's workspace or a shared directory
-//     (hub.large_uploads), the inbox lists of secret and command requests, the
-//     decision suggestions (the older roll-up is refused with them), and a chat attachment downloaded
-//     as an artifact. And the GCS object link (web.gcs_links, graduated in
-//     ddb48b02, so always routed): lever gives the hub no GCP credential, so it
-//     answers 404, and it is refused should one ever be found.
-//   - Routes new in scion 493f962f behind experiments lever pins off: project
-//     import (it creates a project, from a URL the hub fetches), SCIM user
-//     provisioning (a second way to create users, with its own bearer token),
-//     the Jira integration and its webhook (with every other webhook
-//     ingress), app snapshots, a project's rule proposals, workspace
-//     migration, Jira and git (SSH key) settings, its app, and its export and
-//     import checklist; and an agent's Jira token.
-//   - Routes in scion 493f962f no remote user of lever needs, refused as
-//     defence in depth: an agent's acknowledge-mounts (a hub admin lifting
-//     the hold on an agent whose bind source is missing, so it starts with
-//     its host mounts), the role-binding replace (open to project managers,
-//     the same reach as a member update), federated workloads (they create
-//     users; held off otherwise only by lever's federation pin), the chat
-//     bridges' link verification (it binds a chat identity to the caller,
-//     and lever configures no bridge) and the GitHub App setup callback
-//     (public, and it writes an installation row).
-//
-// p is the decoded path. It is compared in lower case, and the feature
-// prefixes without a segment boundary, so no spelling the hub might route
-// slips past ("/api/v1/Conduit", "/api/v1/conduit.", "/api/v1/conduit/").
-func refusedRoute(method, p string) bool {
-	p = strings.ToLower(p)
-	for _, prefix := range refusedPrefixes {
-		if strings.HasPrefix(p, prefix) {
-			return true
-		}
-	}
-	if strings.HasPrefix(p, "/api/v1/admin/experiments") || strings.HasPrefix(p, "/api/v1/admin/maintenance") {
-		return method != http.MethodGet && method != http.MethodHead
-	}
-	for _, prefix := range brokerWritePrefixes {
-		if strings.HasPrefix(p, prefix) && method != http.MethodGet && method != http.MethodHead {
-			return true
-		}
-	}
-	if rest, ok := strings.CutPrefix(p, "/api/v1/agents/"); ok {
-		if _, sub, ok := strings.Cut(rest, "/"); ok &&
-			(strings.HasPrefix(sub, "ports/tunnel") || strings.HasPrefix(sub, "delegations") || strings.HasPrefix(sub, "usage") ||
-				strings.HasPrefix(sub, "trajectory") || strings.HasPrefix(sub, "jira") || strings.HasPrefix(sub, "acknowledge-mount")) {
-			return true
-		}
-	}
-	if p == "/api/v1/usage" {
-		// The hub-wide usage read; /api/v1/usage/me, older, is the quota.
-		return true
-	}
-	for _, base := range []string{"/api/v1/users/", "/api/v1/groups/"} {
-		if rest, ok := strings.CutPrefix(p, base); ok {
-			if _, sub, ok := strings.Cut(rest, "/"); ok && strings.HasPrefix(sub, "usage") {
-				return true
-			}
-		}
-	}
-	if rest, ok := strings.CutPrefix(p, "/api/v1/conversations/"); ok {
-		// .../messages/{mid}/attachments/{aid}, artifact-backed.
-		if _, sub, ok := strings.Cut(rest, "/"); ok && strings.HasPrefix(sub, "messages/") {
-			if _, tail, ok := strings.Cut(strings.TrimPrefix(sub, "messages/"), "/"); ok && strings.HasPrefix(tail, "attachment") {
-				return true
-			}
-		}
-	}
-	if p == "/api/v1/system" || strings.HasPrefix(p, "/api/v1/system/") {
-		return !(p == "/api/v1/system/status" && (method == http.MethodGet || method == http.MethodHead))
-	}
-	if p == callbackPath || strings.HasPrefix(p, callbackPath+"/") {
-		return true
-	}
-	if p == "/api/v1/broker" {
-		// The runtime broker's own group; /api/v1/brokers is not it.
-		return true
-	}
-	for _, base := range []string{"/api/v1/projects", "/api/v1/groves"} {
-		if p == base {
-			return method != http.MethodGet && method != http.MethodHead
-		}
-		rest, ok := strings.CutPrefix(p, base+"/")
-		if !ok {
-			continue
-		}
-		id, sub, _ := strings.Cut(rest, "/")
-		if id == "register" || id == "import" {
-			return true
-		}
-		if sub == "clone" || strings.HasPrefix(sub, "clone/") {
-			return true
-		}
-		if strings.HasPrefix(sub, "visitor") || strings.HasPrefix(sub, "trigger") || strings.HasPrefix(sub, "webhook-endpoint") ||
-			strings.HasPrefix(sub, "message-polic") || strings.HasPrefix(sub, "decision") || strings.HasPrefix(sub, "system-one") ||
-			strings.HasPrefix(sub, "usage") || strings.HasPrefix(sub, "workspace/upload") ||
-			strings.HasPrefix(sub, "rule-proposal") || strings.HasPrefix(sub, "workspace-migration") || strings.HasPrefix(sub, "jira") ||
-			strings.HasPrefix(sub, "export") || strings.HasPrefix(sub, "import-checklist") {
-			return true
-		}
-		// Not a bare "git" or "app" prefix: github* and git-identity, and
-		// any later app* name, stay readable.
-		if sub == "git" || strings.HasPrefix(sub, "git/") || sub == "app" || strings.HasPrefix(sub, "app/") {
-			return true
-		}
-		if dir, ok := strings.CutPrefix(sub, "shared-dirs/"); ok {
-			if _, tail, ok := strings.Cut(dir, "/"); ok && strings.HasPrefix(tail, "upload") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-const callbackPath = "/auth/callback"
-
-// refusedPrefixes are lower case, with no trailing slash on purpose, except
-// /api/v1/broker/, which must not take /api/v1/brokers with it (refusedRoute
-// refuses the bare /api/v1/broker on its own).
-var refusedPrefixes = []string{
-	"/api/v1/conduit",
-	"/api/v1/admin/conduit",
-	"/api/v1/artifacts",
-	"/api/v1/thread-groups",
-	"/api/v1/test-identit", // test-identities and test-identity-delegations
-	"/auth/test-identity",
-	"/api/v1/portview",
-	"/api/v1/pending-secret",
-	"/api/v1/users/me/visitor",
-	"/api/v1/attachment-deliver",
-	"/api/v1/broker/",
-	"/api/v1/hooks",
-	"/api/v1/trigger-preset",
-	"/api/v1/secret-request",
-	"/api/v1/users/me/exec-container",
-	"/api/v1/github-app/repo-routing",
-	"/api/v1/webhooks",
-	"/api/v1/decision-prompt",
-	"/api/v1/command-request",
-	"/api/v1/agent/command-request",
-	"/api/v1/admin/system-one",
-	"/api/v1/me/usage",
-	"/api/v1/users/me/secret-request",
-	"/api/v1/users/me/command-request",
-	"/api/v1/users/me/decision",
-	"/api/v1/gcs",
-	"/scim",
-	"/api/v1/admin/scim",
-	"/api/v1/jira",
-	"/api/v1/apps",
-	"/api/v1/admin/role-bindings/replace",
-	"/api/v1/admin/federated-workload",
-	"/api/v1/slack/link/verify",
-	"/api/v1/telegram/link/verify",
-	"/api/v1/discord/link/verify",
-	"/api/v1/teams/link/verify",
-	"/github-app/setup",
-}
-
-// brokerWritePrefixes are lower case, with no trailing slash on purpose: the
-// /api/v1/brokers group (create, join, by-id) and the runtime-brokers group.
-var brokerWritePrefixes = []string{"/api/v1/brokers", "/api/v1/runtime-brokers"}
-
-// loginPathPrefix is the hub's login route, bare or /auth/login/<provider>.
-const loginPathPrefix = "/auth/login"
-
-// isLoginPath excludes the callback route, which refusedRoute refuses.
-func isLoginPath(p string) bool {
-	return p == loginPathPrefix || strings.HasPrefix(p, loginPathPrefix+"/")
-}
-
-// loginReturnTarget picks the redirect after an intercepted sign-in. The
-// value is caller-chosen: only an in-app absolute path passes, else "/"
-// ("//evil.test" and "/\evil.test" would make an open redirect).
-func loginReturnTarget(v string) string {
-	if !strings.HasPrefix(v, "/") ||
-		strings.HasPrefix(v, "//") || strings.HasPrefix(v, "/\\") {
-		return "/"
-	}
-	if u, err := url.Parse(v); err != nil || u.Scheme != "" || u.Host != "" {
-		return "/"
-	}
-	return v
 }
 
 // Decision is an AuditLine outcome.
@@ -462,19 +187,22 @@ const (
 	DecisionDenyUser   Decision = "deny-user"
 	// DecisionDenyRevoked: the login's access changed since the proxy started
 	// (Config.LoginCurrent).
-	DecisionDenyRevoked      Decision = "deny-revoked"
-	DecisionDenyMint         Decision = "deny-credential-mint"
-	DecisionDenyRoute        Decision = "deny-route"
-	DecisionDenyNoSession    Decision = "deny-no-session"
-	DecisionLoginRedirect    Decision = "login-redirect"
-	DecisionHubSession       Decision = "hub-session"
-	DecisionHubSessionFailed Decision = "hub-session-failed"
-	// DecisionHubSessionRefused: the login has no recorded hub user, or the
-	// hub's session belongs to another one.
-	DecisionHubSessionRefused Decision = "hub-session-refused"
+	DecisionDenyRevoked Decision = "deny-revoked"
+	// DecisionDenyAction: the login's tier may not take the route's action
+	// (authorize).
+	DecisionDenyAction Decision = "deny-action"
+	// DecisionDenyWrite: a route that changes something without the write
+	// rule's method, origin or body (checkWrite).
+	DecisionDenyWrite Decision = "deny-write"
+	// DecisionNotFound: no route; nothing outside /lever/ is served.
+	DecisionNotFound Decision = "not-found"
+	// DecisionChatUnavailable audits a chat page request the proxy could not
+	// answer.
+	DecisionChatUnavailable Decision = "chat-unavailable"
 )
 
-// AuditLine is emitted once per request. It never carries the session value.
+// AuditLine is emitted once per request. It never carries message text,
+// audio or a credential.
 type AuditLine struct {
 	Time time.Time `json:"time"`
 	// TSLogin is the identity header's value. The name and JSON key are kept
@@ -487,11 +215,9 @@ type AuditLine struct {
 	// Reason is a fixed word (a wake outcome, or an admitted navigation);
 	// never caller or broker text.
 	Reason string `json:"reason,omitempty"`
-	// Contact, Agent and Count describe an operator-view read. Never message
-	// text.
-	Contact string `json:"contact,omitempty"`
-	Agent   string `json:"agent,omitempty"`
-	Count   *int   `json:"count,omitempty"`
+	// Agent and Count describe a chat read. Never message text.
+	Agent string `json:"agent,omitempty"`
+	Count *int   `json:"count,omitempty"`
 	// AudioSeconds and LatencyMS describe a dictation clip. Never the audio
 	// or text.
 	AudioSeconds float64 `json:"audio_seconds,omitempty"`
@@ -499,8 +225,8 @@ type AuditLine struct {
 	// MessageID and Chars describe a read-aloud request. Never the text.
 	MessageID string `json:"message_id,omitempty"`
 	Chars     int    `json:"chars,omitempty"`
-	// Error is why an allowed request got no hub answer (502); the
-	// transport's diagnosis goes here, not to the client.
+	// Error is the diagnosis of a failed answer for the operator's log;
+	// never sent to the client.
 	Error string `json:"error,omitempty"`
 }
 
@@ -518,10 +244,6 @@ func truncateAudit(v string) string {
 	return v[:maxAuditFieldLen] + "…"
 }
 
-// responseHeaderTimeout is a last-resort guard against a wedged jail, not a
-// latency budget.
-const responseHeaderTimeout = 45 * time.Second
-
 // secFetchSiteAllowed is an allowlist: unknown values fail closed.
 // "same-site" is refused because a sibling ts.net name is same-site.
 func secFetchSiteAllowed(v string) bool {
@@ -535,9 +257,12 @@ func secFetchSiteAllowed(v string) bool {
 // entryNavigation admits the one cross-site exception: a top-level GET/HEAD
 // page load of an entry page (a link from elsewhere, or a front's login
 // redirect), with no Origin header and Sec-Fetch-Mode navigate /
-// Sec-Fetch-Dest document. Entry pages change nothing on GET and forbid
-// framing, and the page's later requests meet the strict rule.
-func entryNavigation(r *http.Request, site string, chatPage bool) bool {
+// Sec-Fetch-Dest document. Entry pages forbid framing, and the page's later
+// requests meet the strict rule. Their GET changes nothing, except that the
+// terminal document, once visible, opens an audited Watch session (the
+// ticket POST, a same-origin request); it never takes the keyboard by
+// itself.
+func entryNavigation(r *http.Request, site string) bool {
 	switch strings.ToLower(site) {
 	case "cross-site", "same-site":
 	default:
@@ -545,7 +270,7 @@ func entryNavigation(r *http.Request, site string, chatPage bool) bool {
 	}
 	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 		len(r.Header.Values("Origin")) == 0 &&
-		topLevelNavigation(r) && entryPage(r.URL.Path, chatPage)
+		topLevelNavigation(r) && entryPage(r.URL.Path)
 }
 
 func topLevelNavigation(r *http.Request) bool {
@@ -554,17 +279,14 @@ func topLevelNavigation(r *http.Request) bool {
 		len(dest) == 1 && strings.EqualFold(dest[0], "document")
 }
 
-// entryPage: "/" and, when on, the chat page and its stable agent links
-// (/lever/go/). p is the decoded path.
-func entryPage(p string, chatPage bool) bool {
-	if p == "/" {
+// entryPage: "/", the chat page, its stable agent links (/lever/go/) and
+// the terminal document (/lever/terminal/{agent}). p is the decoded path.
+func entryPage(p string) bool {
+	if p == "/" || p == chatPagePath {
 		return true
 	}
-	if !chatPage {
-		return false
-	}
-	if p == chatPagePath {
-		return true
+	if name, ok := strings.CutPrefix(p, terminalPrefix); ok {
+		return agentNameRE.MatchString(name)
 	}
 	name, _, under := goTarget(p)
 	return under && name != ""
@@ -585,56 +307,19 @@ func navigationReason(r *http.Request) string {
 	return ""
 }
 
-// denyFraming forbids framing an entry page without relying on the hub's
-// X-Frame-Options. A second CSP header only narrows the hub's. (The /lever/
-// entry pages, /lever/go/ included, are answered by the proxy itself and
-// never reach the hub; answerChat sets their framing headers.)
-func denyFraming(resp *http.Response) {
-	if resp.Request == nil || !entryPage(resp.Request.URL.Path, true) {
-		return
-	}
-	resp.Header.Add("Content-Security-Policy", "frame-ancestors 'none'")
-	resp.Header.Set("X-Frame-Options", "DENY")
-}
-
-// ctxState carries the session and audit line from the gate to the
-// ReverseProxy hooks.
-type ctxState struct {
-	line   *AuditLine
-	cookie string
-	// retry: the hub rejected the session. ModifyResponse runs before
-	// ReverseProxy writes anything, so one flag serves the gate and
-	// sessionRetryWriter.
-	retry bool
-	// retryable: first attempt of a bodiless request; a POST is never replayed.
-	retryable bool
-	// stale: rejected on a non-repeatable attempt; the gate drops the session.
-	stale bool
-	// retried: a just-minted session is not stale.
-	retried bool
-	// login is "" when AllowedUsers is empty and nothing verified it.
-	login string
-	// keepDM filters /api/v1/chat/dms for the contact fence.
-	keepDM func(key string) bool
-	// rewrite rewrites a contact's answer, after keepDM, on every attempt.
-	rewrite func(*http.Response)
-}
-
-type ctxStateKey struct{}
-
-func stateFrom(r *http.Request) *ctxState {
-	s, _ := r.Context().Value(ctxStateKey{}).(*ctxState)
-	return s
-}
-
-// NewHandler returns the gate in front of the reverse proxy.
+// NewHandler returns the gate: every request is answered here.
 func NewHandler(cfg Config) http.Handler {
-	g := &gate{cfg: cfg, rp: newReverseProxy(cfg)}
-	if len(cfg.Contacts) > 0 && cfg.ResolveAgents != nil {
-		g.contacts = &contactFence{resolve: cfg.ResolveAgents, whoAmI: hubWhoAmI(cfg), session: cfg.ContactSession}
-	}
+	g := &gate{cfg: cfg}
+	g.routes = newRouteTable()
+	g.lifeAgent.n, g.lifeAgent.per = 1, lifeEvery
+	g.lifeLogin.n, g.lifeLogin.per = lifeLoginHour, time.Hour
+	g.newConvs.n, g.newConvs.per = newConvHour, time.Hour
 	if cfg.ChatAgent != "" {
 		g.chat = newChatPage(cfg)
+		if cfg.Chat != nil {
+			g.events = newChatEvents()
+			g.events.listRooms = g.roomIDs
+		}
 		if cfg.Files != nil {
 			g.files = newFilesState(*cfg.Files)
 		}
@@ -652,159 +337,11 @@ func NewHandler(cfg Config) http.Handler {
 	return g
 }
 
-func newReverseProxy(cfg Config) *httputil.ReverseProxy {
-	rp := &httputil.ReverseProxy{
-		Rewrite:        rewriteUpstream(cfg.Target, cfg.identityHeader()),
-		ModifyResponse: completeAudit(cfg.Audit, cfg.ChatLedger, cfg.Contacts),
-		ErrorHandler:   upstreamFailed(cfg.Audit),
-	}
-	if cfg.DialContext != nil {
-		rp.Transport = jailTransport(cfg.DialContext)
-	}
-	return rp
-}
-
-func rewriteUpstream(target *url.URL, identityHeader string) func(*httputil.ProxyRequest) {
-	return func(pr *httputil.ProxyRequest) {
-		pr.SetURL(target)
-		// The injected session is the only identity the hub sees. scion trusts
-		// any Authorization header, and would honor a client scion_sess. The
-		// identity header and Tailscale-* are for the gate, never the hub.
-		pr.Out.Header.Del("Authorization")
-		pr.Out.Header.Del("Cookie")
-		pr.Out.Header.Del(identityHeader)
-		for k := range pr.Out.Header {
-			if clientIdentityHeader(k) {
-				// Del would canonicalize k and miss a non-canonical key, which
-				// the hub canonicalizes on receipt.
-				delete(pr.Out.Header, k)
-			}
-		}
-		if s := stateFrom(pr.In); s != nil && s.cookie != "" {
-			pr.Out.Header.Set("Cookie", sessionCookieName+"="+s.cookie)
-		}
-		pr.SetXForwarded()
-	}
-}
-
-// clientIdentityHeader reports headers scion's auth middleware reads as
-// identity or credentials (besides Authorization and Cookie): never the
-// client's to send. The hub trusts hubauth.Header as an admin-grade
-// assertion on any route, so a client copy must never reach it.
-func clientIdentityHeader(k string) bool {
-	k = strings.ToLower(k)
-	switch {
-	case strings.HasPrefix(k, "tailscale-"),
-		strings.HasPrefix(k, "x-scion-"),
-		strings.HasPrefix(k, "x-forwarded-user-"):
-		return true
-	}
-	switch k {
-	case "x-goog-iap-jwt-assertion", "x-api-key", strings.ToLower(hubauth.Header):
-		return true
-	}
-	return false
-}
-
-func completeAudit(audit func(AuditLine), ledger func(chatledger.Entry) error, contacts map[string][]string) func(*http.Response) error {
-	return func(resp *http.Response) error {
-		// The client must never hold a hub credential, including the fresh
-		// cookie the hub mints on every cookie-less request.
-		resp.Header.Del("Set-Cookie")
-		sandboxAPIDocument(resp)
-		denyFraming(resp)
-		if s := stateFrom(resp.Request); s != nil && (s.keepDM != nil || s.rewrite != nil) {
-			failOtherSuccess(resp)
-		}
-		if s := stateFrom(resp.Request); s != nil && s.keepDM != nil {
-			filterDMList(resp, s.keepDM)
-		}
-		if s := stateFrom(resp.Request); s != nil && s.rewrite != nil && !(s.retryable && sessionRejected(resp)) {
-			s.rewrite(resp)
-		}
-		if s := stateFrom(resp.Request); s != nil {
-			if s.retryable && sessionRejected(resp) {
-				// The gate retries with a new session; that attempt is audited.
-				s.retry = true
-				return nil
-			}
-			if !s.retried && sessionRejected(resp) {
-				s.stale = true
-			}
-			recordChat(resp, s.login, tierOf(contacts, s.login), ledger, func(err error) { slog.Warn("chat post not recorded", "err", err) })
-			if s.line != nil && audit != nil {
-				s.line.Status = resp.StatusCode
-				audit(*s.line)
-			}
-		}
-		return nil
-	}
-}
-
-// failOtherSuccess makes a non-200 2xx a bodiless 502: the contact filters
-// read only a 200, so another success must not pass the hub's body unread.
-func failOtherSuccess(resp *http.Response) {
-	if resp.StatusCode == http.StatusOK || resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return
-	}
-	_ = resp.Body.Close()
-	resp.StatusCode, resp.Status = http.StatusBadGateway, "502 Bad Gateway"
-	resp.Header.Del("Content-Type")
-	setBody(resp, nil)
-}
-
-// sandboxAPIDocument puts every /api/ response in a CSP sandbox. The hub
-// serves agent-written files inline with script allowed; opened as a page
-// here they would run on the SPA's origin with the injected session. A
-// sandboxed document has an opaque origin ("Origin: null", refused) and runs
-// no script. fetch ignores a response CSP. nosniff stops JSON being read as
-// HTML.
-func sandboxAPIDocument(resp *http.Response) {
-	if resp.Request == nil || !strings.HasPrefix(resp.Request.URL.Path, "/api/") {
-		return
-	}
-	resp.Header.Add("Content-Security-Policy", "sandbox")
-	resp.Header.Set("X-Content-Type-Options", "nosniff")
-}
-
-// upstreamFailed completes the audit line when the round trip failed and
-// ModifyResponse never ran.
-func upstreamFailed(audit func(AuditLine)) func(http.ResponseWriter, *http.Request, error) {
-	return func(w http.ResponseWriter, r *http.Request, err error) {
-		if s := stateFrom(r); s != nil && s.line != nil {
-			s.line.Status = http.StatusBadGateway
-			if err != nil {
-				s.line.Error = err.Error()
-			}
-			switch {
-			case audit != nil:
-				audit(*s.line)
-			case err != nil:
-				slog.Warn("upstream request failed", "err", err)
-			}
-		}
-		http.Error(w, "bad gateway", http.StatusBadGateway)
-	}
-}
-
-// jailTransport is http.Transport with the dial replaced, not a custom
-// RoundTripper: ReverseProxy needs its upgrade handling for WebSockets.
-func jailTransport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = dial
-	// An HTTP_PROXY must never send hub traffic, with the session, off the host.
-	t.Proxy = nil
-	// The jail dial returns once the child starts, so a wedged machine would
-	// otherwise hold the request forever. Bodies and upgrades run on.
-	t.ResponseHeaderTimeout = responseHeaderTimeout
-	return t
-}
-
 // checkOrigin applies the browser-provenance rules: at most one Origin,
 // equal to https://<serveHost>; at most one Sec-Fetch-Site, same-origin or
 // none unless entryNavigation admits it. A request with neither header
 // passes; hostAllowed covers that case.
-func checkOrigin(r *http.Request, serveHost string, chatPage bool) (Decision, string) {
+func checkOrigin(r *http.Request, serveHost string) (Decision, string) {
 	if origins := r.Header.Values("Origin"); len(origins) > 0 {
 		if len(origins) > 1 {
 			return DecisionDenyOrigin, "multiple Origin headers refused"
@@ -817,7 +354,7 @@ func checkOrigin(r *http.Request, serveHost string, chatPage bool) (Decision, st
 		if len(sfs) > 1 {
 			return DecisionDenyOrigin, "multiple Sec-Fetch-Site headers refused"
 		}
-		if !secFetchSiteAllowed(sfs[0]) && !entryNavigation(r, sfs[0], chatPage) {
+		if !secFetchSiteAllowed(sfs[0]) && !entryNavigation(r, sfs[0]) {
 			return DecisionDenyOrigin, "cross-site request refused"
 		}
 	}
@@ -825,26 +362,32 @@ func checkOrigin(r *http.Request, serveHost string, chatPage bool) (Decision, st
 }
 
 type gate struct {
-	cfg      Config
-	rp       *httputil.ReverseProxy
-	contacts *contactFence // nil unless Config.Contacts and ResolveAgents are set
-	chat     *chatPage     // nil unless Config.ChatAgent is set
-	push     *Push         // nil unless Config.Push and ChatAgent are set
-	files    *filesState   // nil unless Config.Files and ChatAgent are set
-	voice    *voiceState   // nil unless Config.Voice and ChatAgent are set
-	speak    *speakState   // nil unless Config.Voice.Speech is set too
-	wakes    wakeLimiter   // the chat page's wake route, one per agent a minute
-	activity activityLimiter
+	cfg    Config
+	routes *routeTable
+	chat   *chatPage   // nil unless Config.ChatAgent is set
+	events *chatEvents // nil unless Config.Chat and ChatAgent are set
+	push   *Push       // nil unless Config.Push and ChatAgent are set
+	files  *filesState // nil unless Config.Files and ChatAgent are set
+	voice  *voiceState // nil unless Config.Voice and ChatAgent are set
+	speak  *speakState // nil unless Config.Voice.Speech is set too
+	wakes  wakeLimiter // the chat page's wake route, one per agent a minute
 	// wakeWaitFor overrides wakeAnswerWait (tests).
 	wakeWaitFor time.Duration
 	live        liveRequests
 	// revokeEvery overrides revokePoll (tests).
 	revokeEvery time.Duration
-	newConvs    wakeLimiter
-	newConv     newConvOp
+	// The lifecycle limits and runs (lifecycle.go).
+	lifeAgent, lifeLogin, newConvs slidingLimiter
+	ops                            opTable
+	// infos caches each agent's info answer (infoCache).
+	infos infoCache
 	// newConvWaitFor overrides newConvAnswerWait (tests).
 	newConvWaitFor time.Duration
 	spawnedList    spawnedCache
+	// eventsEvery overrides chatEventsKeepAlive (tests).
+	eventsEvery time.Duration
+	// term is the web terminal's tickets and open sockets (terminal.go).
+	term termState
 }
 
 func (g *gate) audit(line AuditLine) {
@@ -883,75 +426,23 @@ func refusalPage(msg string) string {
 		`<body><p>` + html.EscapeString(msg) + `</p><p><a href="/">Open the chat</a></p></body></html>` + "\n"
 }
 
-func (g *gate) denyNoSession(w http.ResponseWriter, line *AuditLine) {
-	g.deny(w, line, http.StatusBadGateway, DecisionDenyNoSession,
-		"hub login failed — see "+cmp.Or(g.cfg.LogPath, DefaultLogPath))
-}
-
 func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	cfg := g.cfg
 	// Decide on the whole login; audit only bounded copies of caller text.
-	login := r.Header.Get(cfg.identityHeader())
+	login := r.Header.Get(g.cfg.identityHeader())
 	line := AuditLine{Time: time.Now().UTC(), TSLogin: truncateAudit(login), Method: truncateAudit(r.Method), Path: truncateAudit(r.URL.Path)}
 	if msg := unsafePath(r); msg != "" {
 		g.deny(w, &line, http.StatusBadRequest, DecisionDenyPath, msg)
 		return
 	}
-
-	if !g.authorize(w, r, &line, login) {
+	if !g.admit(w, r, &line, login) {
 		return
 	}
-	// operatorFor: the header is verified only when AllowedUsers pins it.
-	operator := g.operatorFor(login)
+	// A login removed while the request is open loses it (gate.track).
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	defer g.track(operator, cancel)()
+	defer g.track(login, cancel)()
 	r = r.WithContext(ctx)
-	line.Decision = DecisionAllow
-	// ModifyResponse/ErrorHandler set Status and audit.
-	state := &ctxState{line: &line, login: operator}
-
-	// A sign-in navigation is answered here, never forwarded: the session
-	// comes from the login driver, not the hub's login page. The driver dials
-	// the hub directly, so it cannot recurse here.
-	if isLoginPath(r.URL.Path) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		g.serveLogin(w, r, &line, operator)
-		return
-	}
-
-	cookie, err := cfg.Session.Cookie(r.Context(), operator)
-	if err != nil {
-		g.denyNoSession(w, &line)
-		return
-	}
-	state.cookie = cookie
-	// The chat page claims only GET/HEAD "/" and /lever; a contact's other
-	// requests go to the fence.
-	if g.serveChatPage(w, r, &line, operator, cookie) {
-		return
-	}
-	if names, isContact := cfg.Contacts[operator]; isContact && operator != "" {
-		if r = g.fenceContact(w, r, &line, operator, names, &cookie); r == nil {
-			return
-		}
-		state.cookie = cookie
-		state.keepDM = contactKeepDM(r)
-		state.rewrite = contactRewrite(r)
-	}
-	// The body is consumed by the time forward retries.
-	state.retryable = r.Method == http.MethodGet || r.Method == http.MethodHead
-	g.forward(w, r, state, operator)
-}
-
-// operatorFor is the identity asserted to the hub (session cache key, hub
-// login). The header counts only when AllowedUsers pins it: unverified, it
-// must not become a hub user row, so the hub gets the unnamed operator.
-// Called after authorize.
-func (g *gate) operatorFor(login string) string {
-	if len(g.cfg.AllowedUsers) == 0 {
-		return ""
-	}
-	return login
+	g.dispatch(w, r, &line, login)
 }
 
 // loginCurrent fails closed on any error from Config.LoginCurrent.
@@ -959,9 +450,12 @@ func (g *gate) loginCurrent(login string) bool {
 	return g.cfg.LoginCurrent == nil || g.cfg.LoginCurrent(login) == nil
 }
 
-// authorize runs every check that decides whether a request may reach the
-// hub, denying and auditing on the first failure.
-func (g *gate) authorize(w http.ResponseWriter, r *http.Request, line *AuditLine, login string) bool {
+// admit runs the checks every request must pass before any route is
+// looked at: the host, the browser's provenance, and the identity header,
+// which must name exactly one login of AllowedUsers that apply still admits.
+// It denies and audits on the first failure. There is no unnamed operator:
+// an empty AllowedUsers refuses every request.
+func (g *gate) admit(w http.ResponseWriter, r *http.Request, line *AuditLine, login string) bool {
 	cfg := g.cfg
 	// An empty-string comparison must never decide.
 	if cfg.ServeHost == "" {
@@ -980,7 +474,7 @@ func (g *gate) authorize(w http.ResponseWriter, r *http.Request, line *AuditLine
 		return false
 	}
 
-	if decision, msg := checkOrigin(r, cfg.ServeHost, g.chat != nil); decision != "" {
+	if decision, msg := checkOrigin(r, cfg.ServeHost); decision != "" {
 		if topLevelNavigation(r) {
 			g.denyNavigation(w, r, line, http.StatusForbidden, decision, msg)
 		} else {
@@ -988,38 +482,12 @@ func (g *gate) authorize(w http.ResponseWriter, r *http.Request, line *AuditLine
 		}
 		return false
 	}
-	if len(cfg.AllowedUsers) > 0 {
-		hdr := cfg.identityHeader()
-		// A second value is one the gate ignores and something downstream
-		// might not; a comma-joined value is what an APPENDING front produces.
-		// config.validRemoteLogin keeps commas out of allowed_users.
-		if logins := r.Header.Values(hdr); len(logins) > 1 {
-			g.deny(w, line, http.StatusForbidden, DecisionDenyUser, "multiple "+hdr+" headers refused")
-			return false
-		}
-		if strings.Contains(login, ",") {
-			g.deny(w, line, http.StatusForbidden, DecisionDenyUser, "a comma-joined "+hdr+" value refused")
-			return false
-		}
-		if !slices.Contains(cfg.AllowedUsers, login) {
-			g.deny(w, line, http.StatusForbidden, DecisionDenyUser, "identity not allowed")
-			return false
-		}
+	if msg := g.checkIdentity(r, login); msg != "" {
+		g.deny(w, line, http.StatusForbidden, DecisionDenyUser, msg)
+		return false
 	}
-	if !g.loginCurrent(g.operatorFor(login)) {
+	if !g.loginCurrent(login) {
 		g.deny(w, line, http.StatusForbidden, DecisionDenyRevoked, "this login's access changed; it is refused until `lever apply` completes")
-		return false
-	}
-	if cfg.Session == nil {
-		g.deny(w, line, http.StatusServiceUnavailable, DecisionDenyNoSession, "remote login not configured")
-		return false
-	}
-	if mintsCredential(r.Method, r.URL.Path) {
-		g.deny(w, line, http.StatusForbidden, DecisionDenyMint, "the remote proxy does not hand out hub credentials")
-		return false
-	}
-	if refusedRoute(r.Method, r.URL.Path) {
-		g.deny(w, line, http.StatusForbidden, DecisionDenyRoute, "the remote proxy does not forward this route")
 		return false
 	}
 	// Set last, so a denied line carries no reason.
@@ -1027,104 +495,24 @@ func (g *gate) authorize(w http.ResponseWriter, r *http.Request, line *AuditLine
 	return true
 }
 
-func (g *gate) serveLogin(w http.ResponseWriter, r *http.Request, line *AuditLine, operator string) {
-	if _, err := g.cfg.Session.Cookie(r.Context(), operator); err != nil {
-		g.denyNoSession(w, line)
-		return
+// checkIdentity is why the identity header names no admitted login, or "".
+// A second value is one the gate ignores and something downstream might
+// not; a comma-joined value is what an APPENDING front produces
+// (config.validRemoteLogin keeps commas out of allowed_users).
+func (g *gate) checkIdentity(r *http.Request, login string) string {
+	hdr := g.cfg.identityHeader()
+	switch logins := r.Header.Values(hdr); {
+	case len(logins) > 1:
+		return "multiple " + hdr + " headers refused"
+	case strings.Contains(login, ","):
+		return "a comma-joined " + hdr + " value refused"
+	case login == "" || !slices.Contains(g.cfg.AllowedUsers, login) || g.tierFor(login) == "":
+		// An empty list holds no login, so it refuses everyone; a login of
+		// neither tier is refused too.
+		return "identity not allowed"
 	}
-	line.Decision, line.Status = DecisionLoginRedirect, http.StatusFound
-	g.audit(*line)
-	http.Redirect(w, r, loginReturnTarget(r.URL.Query().Get("returnTo")), http.StatusFound)
+	return ""
 }
-
-// forward retries a bodiless request once with a new session when the hub
-// rejects the first.
-func (g *gate) forward(w http.ResponseWriter, r *http.Request, state *ctxState, operator string) {
-	if !state.retryable {
-		r = r.WithContext(context.WithValue(r.Context(), ctxStateKey{}, state))
-		g.rp.ServeHTTP(w, r)
-		if state.stale {
-			g.cfg.Session.Invalidate(operator, state.cookie)
-		}
-		return
-	}
-
-	first := r.WithContext(context.WithValue(r.Context(), ctxStateKey{}, state))
-	g.rp.ServeHTTP(&sessionRetryWriter{ResponseWriter: w, state: state}, first)
-	if !state.retry {
-		return
-	}
-	// Replace the session rather than land the browser on a login page it
-	// cannot complete.
-	g.cfg.Session.Invalidate(operator, state.cookie)
-	cookie, err := g.cfg.Session.Cookie(r.Context(), operator)
-	if err != nil {
-		g.denyNoSession(w, state.line)
-		return
-	}
-	// retryable stays false: one retry, then the hub's answer stands.
-	again := &ctxState{line: state.line, cookie: cookie, retried: true, login: state.login, keepDM: state.keepDM, rewrite: state.rewrite}
-	g.rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxStateKey{}, again)))
-}
-
-// sessionRejected reports whether the hub means "unknown session": 401, or
-// a 302 to its login page. A 403 refuses an action, which a new session
-// would not change. A login redirect with ?error= comes only from scion's
-// OAuth callback; counting it would let any client force a login per
-// request.
-func sessionRejected(resp *http.Response) bool {
-	if resp.StatusCode == http.StatusUnauthorized {
-		return true
-	}
-	if resp.StatusCode != http.StatusFound {
-		return false
-	}
-	u, err := url.Parse(resp.Header.Get("Location"))
-	if err != nil || u.Scheme != "" || u.Host != "" {
-		return false
-	}
-	if u.Path != "/login" && !isLoginPath(u.Path) {
-		return false
-	}
-	return !u.Query().Has("error")
-}
-
-// sessionRetryWriter withholds a response the gate is about to replace.
-// ModifyResponse has decided the retry before WriteHeader lands here.
-type sessionRetryWriter struct {
-	http.ResponseWriter
-	state   *ctxState
-	swallow bool
-}
-
-func (w *sessionRetryWriter) WriteHeader(status int) {
-	if w.state.retry {
-		clear(w.ResponseWriter.Header())
-		w.swallow = true
-		return
-	}
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *sessionRetryWriter) Write(p []byte) (int, error) {
-	if w.swallow {
-		return len(p), nil
-	}
-	return w.ResponseWriter.Write(p)
-}
-
-func (w *sessionRetryWriter) Flush() {
-	if w.swallow {
-		return
-	}
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-// Unwrap lets ResponseController reach Hijack for the hub's WebSocket
-// upgrades (a 101 is never a session rejection).
-func (w *sessionRetryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // hostAllowed is the DNS-rebinding defence, the one check that does not
 // depend on the client: a rebound page is same-origin with the proxy and
@@ -1194,11 +582,4 @@ func isIPHost(host string) bool {
 		return false // a zoned address is no Host a front sends
 	}
 	return net.ParseIP(h) != nil
-}
-
-func tierOf(contacts map[string][]string, login string) string {
-	if _, ok := contacts[login]; ok {
-		return chatledger.TierContact
-	}
-	return chatledger.TierOperator
 }

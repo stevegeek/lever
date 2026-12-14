@@ -1,19 +1,14 @@
 package brokerctl
 
 import (
-	"slices"
-	"strings"
-
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/state"
 )
 
-// AgentMessages is remote.agent_messages as the broker enforces it. The
-// ledger directory is "" when the state directory is inside the tree (an
-// agent could write a record there). Only a contact's agents list counts:
-// a see-only agent and an operator login never appear.
-func AgentMessages(app *config.App, st state.State) broker.AgentMessagesConfig {
+// AgentMessages is remote.agent_messages as the broker enforces it on
+// chat_send. Who an agent may write to is the rooms table's; this is only
+// whether it may start a message to a contact, and the limits.
+func AgentMessages(app *config.App) broker.AgentMessagesConfig {
 	if !app.AgentMessagesOn() {
 		return broker.AgentMessagesConfig{}
 	}
@@ -27,15 +22,6 @@ func AgentMessages(app *config.App, st state.State) broker.AgentMessagesConfig {
 				c.MaxOpenFor = map[string]int{}
 			}
 			c.MaxOpenFor[name] = n
-		}
-	}
-	if !StateInsideTree(app, st) {
-		c.LedgerDir = st.AgentLedger()
-	}
-	for _, u := range app.Remote.AllowedUsers {
-		if u.EffectiveTier() == config.TierContact {
-			c.Contacts = append(c.Contacts, broker.ContactEntry{Login: u.Login,
-				Email: strings.ToLower(config.HubEmailFor(u.Login)), Agents: slices.Clone(u.Agents)})
 		}
 	}
 	return c

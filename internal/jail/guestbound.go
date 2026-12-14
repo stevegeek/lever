@@ -61,6 +61,13 @@ func runGuestBounded(ctx context.Context, r proc.Runner, name string, args ...st
 	return res, guestTimeoutErr(res, err)
 }
 
+// RunGuestBounded is runGuestBounded for callers outside this package (the
+// podman runtime): name runs under the guest's timeout(1), set from what is
+// left of ctx's deadline, and a guest timeout wraps ErrProbeTimedOut.
+func RunGuestBounded(ctx context.Context, r proc.Runner, name string, args ...string) (proc.Result, error) {
+	return runGuestBounded(ctx, r, name, args...)
+}
+
 func runGuestBoundedStdin(ctx context.Context, r proc.Runner, stdin io.Reader, name string, args ...string) (proc.Result, error) {
 	n, a := guestBounded(ctx, name, args...)
 	res, err := r.RunStdin(ctx, stdin, nil, n, a...)

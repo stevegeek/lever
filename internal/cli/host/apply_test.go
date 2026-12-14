@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,12 +18,8 @@ import (
 
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/hubapi"
-	"github.com/stevegeek/lever/internal/hubauth"
-	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
@@ -80,231 +75,6 @@ func TestApplyDryRun(t *testing.T) {
 	}
 	if !strings.Contains(got, "start-manager") {
 		t.Errorf("dry-run output should contain 'start-manager'; got:\n%s", got)
-	}
-}
-
-// TestBuildApplyDepsMarkerStepsRunThroughJailRunner pins the argv of both
-// marker hooks: `sh -c '<script>' _ <tree>` through the jail runner, the tree
-// a positional argument, never spliced into the script.
-func TestBuildApplyDepsMarkerStepsRunThroughJailRunner(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := proc.NewFakeRunner()
-	f.Script("sh", proc.Result{})
-	sb := &stubBackend{runner: f}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if deps.RemoveProjectMarker == nil || deps.MigrateProjectMarker == nil {
-		t.Fatal("buildApplyDeps did not wire the project marker hooks")
-	}
-	for _, tc := range []struct {
-		name   string
-		call   func(context.Context, string) error
-		script string
-	}{
-		{"remove", deps.RemoveProjectMarker, removeProjectMarkerScript},
-		{"migrate", deps.MigrateProjectMarker, legacyMarkerScript},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before := len(f.Calls)
-			if err := tc.call(context.Background(), "/lever"); err != nil {
-				t.Fatalf("hook: %v", err)
-			}
-			calls := f.Calls[before:]
-			if len(calls) != 1 {
-				t.Fatalf("expected exactly one jail-runner call, got %+v", calls)
-			}
-			c := calls[0]
-			if c.Name != "sh" || len(c.Args) != 4 || c.Args[0] != "-c" || c.Args[1] != tc.script || c.Args[2] != "_" || c.Args[3] != "/lever" {
-				t.Fatalf("call = %s %q, want sh -c <script> _ /lever", c.Name, c.Args)
-			}
-		})
-	}
-}
-
-// TestBuildApplyDepsEnsuresSessionSecret: buildApplyDeps ensures the session
-// secret (0600, 64 hex) and threads it into Deps.HubSessionSecret; a second
-// build adopts the same value (rotation is deleting the file). Failure
-// messages show length and equality only, never the secret.
-func TestBuildApplyDepsEnsuresSessionSecret(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sb := &stubBackend{}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if len(deps.HubSessionSecret) != 64 {
-		t.Fatalf("Deps.HubSessionSecret length = %d, want 64 (32 bytes hex)", len(deps.HubSessionSecret))
-	}
-	st := stateFor(p)
-	fi, err := os.Stat(st.SessionSecret())
-	if err != nil {
-		t.Fatalf("session-secret not persisted: %v", err)
-	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("session-secret perms = %#o, want 0600", perm)
-	}
-	onDisk, err := st.EnsureSessionSecret()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if onDisk != deps.HubSessionSecret {
-		t.Fatal("Deps.HubSessionSecret differs from the persisted file")
-	}
-
-	w2, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("second buildApplyDeps: %v", err)
-	}
-	deps2 := w2.deps
-	if deps2.HubSessionSecret != deps.HubSessionSecret {
-		t.Fatal("re-apply changed the session secret — must adopt, not rotate")
-	}
-}
-
-func TestBuildApplyDepsWiresRemoveScionProjectConfigs(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sb := &stubBackend{}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if deps.RemoveScionProjectConfigs == nil {
-		t.Fatal("buildApplyDeps did not wire Deps.RemoveScionProjectConfigs")
-	}
-	if err := deps.RemoveScionProjectConfigs(context.Background(), "/lever/workers/worker"); err != nil {
-		t.Fatalf("RemoveScionProjectConfigs: %v", err)
-	}
-	if len(sb.removeScionCalls) != 1 || sb.removeScionCalls[0] != "/lever/workers/worker" {
-		t.Fatalf("backend.RemoveScionProjectConfigs calls = %+v, want exactly one call with \"/lever/workers/worker\"", sb.removeScionCalls)
-	}
-}
-
-func TestBuildApplyDepsWiresScionProjectRegistered(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sb := &stubBackend{registeredResult: true}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	deps := w.deps
-	if deps.ScionProjectRegistered == nil {
-		t.Fatal("buildApplyDeps did not wire Deps.ScionProjectRegistered")
-	}
-	ok, err := deps.ScionProjectRegistered(context.Background(), "/lever/workers/worker")
-	if err != nil {
-		t.Fatalf("ScionProjectRegistered: %v", err)
-	}
-	if !ok {
-		t.Fatal("expected the stubbed true result to pass through")
-	}
-	if len(sb.registeredCalls) != 1 || sb.registeredCalls[0] != "/lever/workers/worker" {
-		t.Fatalf("backend.ScionProjectRegistered calls = %+v, want exactly one call with \"/lever/workers/worker\"", sb.registeredCalls)
-	}
-}
-
-// buildApplyDeps creates the hub assertion key under the instance's state
-// dir, reads the guest clock through the jail runner, and wires the
-// hub-identity deps; EnsureHubAuth hands the backend this instance's key,
-// issuer and audience.
-func TestBuildApplyDepsWiresHubAuth(t *testing.T) {
-	p := writeTmpConfig(t)
-	app, err := config.Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := proc.NewFakeRunner()
-	f.Script("date +%s", proc.Result{Stdout: "1700000000\n"})
-	sb := &stubBackend{runner: f}
-	bf := func(string, string) (backend.Backend, error) { return sb, nil }
-
-	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatalf("buildApplyDeps: %v", err)
-	}
-	st := state.ForConfig(filepath.Dir(p))
-	fi, err := os.Stat(st.HubAuthKey())
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("hub auth key: %v, %v; want a 0600 file under the state dir", fi, err)
-	}
-	if countCalls(f.Calls, func(c proc.Call) bool { return callHasPrefix(c, "date +%s") }) != 1 {
-		t.Fatalf("the guest clock was not read once through the jail runner: %+v", f.Calls)
-	}
-	if off := w.clock.Offset; off > -time.Hour*24*365 && off < time.Hour*24*365 {
-		// 1700000000 is late 2023: a clock read from it is far behind today.
-		t.Fatalf("clock offset %v does not come from the guest reading", off)
-	}
-	d := w.deps
-	if d.EnsureHubIdentity == nil || d.EnsureHubAuth == nil || d.ProjectLinked == nil {
-		t.Fatal("buildApplyDeps did not wire the hub-identity deps")
-	}
-	id, err := st.EnsureInstanceID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(d.HubAuthEnv, apply.HubAuthEnv(id, w.hubKey.Fingerprint())) {
-		t.Fatalf("HubAuthEnv = %v", d.HubAuthEnv)
-	}
-	if _, err := d.EnsureHubAuth(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(sb.hubAuthCalls) != 1 {
-		t.Fatalf("EnsureHubAuth calls = %d, want 1", len(sb.hubAuthCalls))
-	}
-	got := sb.hubAuthCalls[0]
-	if !bytes.Equal(got.PublicKeyPEM, w.hubKey.PublicPEM()) || got.Issuer != hubauth.Issuer(id) ||
-		got.Audience != hubauth.Audience(id) || got.AdminEmail != hubauth.AdminEmail || got.Header != hubauth.Header ||
-		got.RemoteOn != app.RemoteEnabled() {
-		t.Fatalf("EnsureHubAuth spec = %+v", got)
-	}
-
-	// A second build keeps the key.
-	fp := w.hubKey.Fingerprint()
-	w2, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w2.hubKey.Fingerprint() != fp {
-		t.Fatal("a re-apply rotated the hub assertion key")
-	}
-}
-
-// An unreadable guest clock signs on the host clock, with a warning.
-func TestReadGuestClockFallsBackToTheHostClock(t *testing.T) {
-	f := proc.NewFakeRunner()
-	f.Script("date +%s", proc.Result{Stdout: "not a number\n"})
-	var logged []string
-	c := readGuestClock(context.Background(), f, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
-	if c.Offset != 0 || len(logged) != 1 || !strings.Contains(logged[0], "host clock") {
-		t.Fatalf("clock %+v, log %q", c, logged)
 	}
 }
 
@@ -587,21 +357,6 @@ func TestRemoteControllerStartSpawnsWhenNeverStarted(t *testing.T) {
 	if _, serr := os.Stat(st.RemoteLog()); serr != nil {
 		t.Fatalf("remote.log not created by the spawn: %v", serr)
 	}
-}
-
-func callHasPrefix(c proc.Call, prefix string) bool {
-	full := strings.TrimSpace(c.Name + " " + strings.Join(c.Args, " "))
-	return strings.HasPrefix(full, prefix)
-}
-
-func countCalls(calls []proc.Call, pred func(proc.Call) bool) int {
-	n := 0
-	for _, c := range calls {
-		if pred(c) {
-			n++
-		}
-	}
-	return n
 }
 
 // TestRemoteProxyStartFailsLoudlyWhenItNeverBinds: a proxy that died on a bind
@@ -890,57 +645,6 @@ func TestAwaitListeningHonoursContext(t *testing.T) {
 	}
 }
 
-// recordMounts fails for an absent record, so the check says nothing rather
-// than "no mounts".
-func TestRecordMounts(t *testing.T) {
-	agents := []hubapi.Agent{
-		{Slug: "scratch", Volumes: []hubapi.Volume{{Source: "/x", Target: "/y"}}},
-		{Slug: "hello", Volumes: []hubapi.Volume{
-			{Source: "/lever/kb", Target: "/workspace/kb", ReadOnly: true},
-			{Source: "/lever/a", Target: "/workspace/a"},
-		}},
-	}
-	got, err := recordMounts(agents, "hello")
-	want := []jail.Mount{{Source: "/lever/kb", Destination: "/workspace/kb"}, {Source: "/lever/a", Destination: "/workspace/a", RW: true}}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v, %v", got, err)
-	}
-	if _, err := recordMounts(agents, "nobody"); err == nil {
-		t.Fatal("an absent record must be an error")
-	}
-}
-
-// TestAgentRevoked: the apply heal's revocation check reads the broker's
-// persisted list by cert CN (the manager's slug maps to its CN) and answers
-// revoked when the list cannot be read.
-func TestAgentRevoked(t *testing.T) {
-	dir := writeInstance(t, managerYAML)
-	app, err := config.Load(filepath.Join(dir, config.CanonicalName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := state.ForConfig(dir)
-	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	revoked := agentRevoked(app, st)
-	if revoked(app.Name) || revoked("scratch") {
-		t.Fatal("no list, no revocation")
-	}
-	if err := brokerctl.SaveRevocation(st, broker.RevocationState{Revoked: []string{app.ManagerCN(), "scratch"}}); err != nil {
-		t.Fatal(err)
-	}
-	if !revoked(app.Name) || !revoked("scratch") || revoked("other") {
-		t.Fatal("revoked CNs must read as revoked, by the manager's slug too")
-	}
-	if err := os.WriteFile(st.Revocation(), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !revoked("other") {
-		t.Fatal("an unreadable list must fail closed")
-	}
-}
-
 func outsideTree() bool { return false }
 
 // TestRemoteControllerStartReplacesAProxyInsideTheTree: with the state
@@ -1059,5 +763,82 @@ func TestAwaitListeningNoticesAChildThatExitedAtOnce(t *testing.T) {
 	testutil.WantErrIs(t, err, errRemoteProxyNotListening)
 	if el := time.Since(start); el > 3*time.Second {
 		t.Fatalf("an exited child took %s to notice, against a 30s budget", el)
+	}
+}
+
+// scriptGuestHome answers the podman runtime's one read of the run user's
+// home in the guest.
+func scriptGuestHome(f *proc.FakeRunner) {
+	f.Script("timeout --kill-after=1s 13s sh -c printf", proc.Result{Stdout: "/home/lever.linux"})
+}
+
+// With the state directory inside the tree, where the manager could rewrite
+// its own record, up and apply refuse before the jail is touched; the
+// broker-only plan (the VM acceptance gate) starts no manager and goes on.
+func TestBuildApplyDepsRefusesStateInTree(t *testing.T) {
+	p := writeTmpConfig(t)
+	app, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Tree = filepath.Dir(p) // the state directory is now inside it
+	f := proc.NewFakeRunner()
+	sb := &stubBackend{runner: f}
+	bf := func(string, string) (backend.Backend, error) { return sb, nil }
+	if _, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts); !errors.Is(err, brokerctl.ErrStateInTree) {
+		t.Fatalf("err = %v, want ErrStateInTree", err)
+	}
+	if sb.up || len(f.Calls) != 0 {
+		t.Fatalf("the jail was touched: up=%v calls=%+v", sb.up, f.Calls)
+	}
+	opts := inertApplyOpts
+	opts.BrokerOnly = true
+	w, err := buildApplyDeps(context.Background(), app, p, bf, opts)
+	if err != nil {
+		t.Fatalf("broker-only: %v", err)
+	}
+	if w.deps.ManagerVerbs != nil || w.pr != nil {
+		t.Fatal("a broker-only plan built the manager's runtime")
+	}
+}
+
+// up and apply wire the manager's lifecycle on the one podman runtime: its
+// verbs, its record and its ticket outside the tree.
+func TestBuildApplyDepsWiresTheManager(t *testing.T) {
+	p := writeTmpConfig(t)
+	app, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := proc.NewFakeRunner()
+	f.Script("sh", proc.Result{})
+	scriptGuestHome(f)
+	sb := &stubBackend{runner: f}
+	bf := func(string, string) (backend.Backend, error) { return sb, nil }
+	w, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := w.deps
+	if d.ManagerVerbs == nil || d.ManagerRecord == nil || d.StageManagerTicket == nil || w.pr == nil {
+		t.Fatalf("not wired: verbs=%v record=%v ticket=%v", d.ManagerVerbs != nil, d.ManagerRecord != nil, d.StageManagerTicket != nil)
+	}
+	if exists, _, err := d.ManagerRecord(); err != nil || exists {
+		t.Fatalf("a new instance has a manager record: %v %v", exists, err)
+	}
+	// The ticket goes to the manager's start directory in the guest, on
+	// stdin, never into the tree.
+	f.Calls = nil
+	if err := d.StageManagerTicket(context.Background(), apply.BootstrapMaterial{Ticket: "tkt-secret", AgentCN: app.ManagerCN()}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Calls) != 1 || !strings.Contains(f.Calls[0].Stdin, "tkt-secret") || strings.Contains(f.Calls[0].Argv(), "tkt-secret") {
+		t.Fatalf("staging calls %+v", f.Calls)
+	}
+	if !strings.Contains(f.Calls[0].Argv(), app.Name) {
+		t.Fatalf("not staged for the manager: %q", f.Calls[0].Argv())
+	}
+	if _, err := os.Stat(filepath.Join(app.Tree, ".lever", "bootstrap.json")); !os.IsNotExist(err) {
+		t.Fatalf("a ticket was written into the tree: %v", err)
 	}
 }

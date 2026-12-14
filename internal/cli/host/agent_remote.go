@@ -48,7 +48,7 @@ const maxRemoteCommand = 1024
 // that never closes it is refused, not waited on.
 var remoteBriefTimeout = 60 * time.Second
 
-// remoteDeadline bounds one run: a stalled broker or hub never holds a
+// remoteDeadline bounds one run: a stalled broker never holds a
 // caller's process for good (sshd keeps no time limit, and with restrict a
 // caller that hangs up does not stop it).
 var remoteDeadline = 10 * time.Minute
@@ -99,7 +99,7 @@ func remoteRefusal(reason string) string {
 	case broker.ReasonRunning:
 		return "the agent is running: destroy it with --stop"
 	case broker.ReasonTaskTooLong:
-		return "the brief is past 64 KiB: put standing instructions in the template's instructions_file"
+		return "the brief is past 96 KiB: put standing instructions in the template's instructions_file"
 	case broker.ReasonBadTask:
 		return "the brief starts like a command-line flag: start it with a word"
 	case broker.ReasonNoResults:
@@ -446,10 +446,11 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 		}
 		return nil
 	}
-	// registry is the broker's list; with hub, phases are read from the hub.
-	registry := func(hub bool) (broker.AgentListResponse, error) {
+	// registry is the broker's list; with live, phases are read from the
+	// agent records.
+	registry := func(live bool) (broker.AgentListResponse, error) {
 		path := broker.PathOperatorAgentList
-		if !hub {
+		if !live {
 			path += "?registry=1"
 		}
 		var resp broker.AgentListResponse

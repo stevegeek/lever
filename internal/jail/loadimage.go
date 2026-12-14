@@ -40,20 +40,19 @@ func pruneImagesArgs(prefix []string, uid string) []string {
 	})
 }
 
-// ScionKeepIDUserns is the user-namespace flag scion's rootless podman runtime
-// starts every agent container with (pkg/runtime/podman.go at the pinned
-// scion). A warm-up run must use exactly this flag, because podman keeps one
-// id-mapped layer copy per mapping.
-const ScionKeepIDUserns = "--userns=keep-id:uid=1000,gid=1000"
+// KeepIDUserns is the user-namespace flag every agent container starts
+// with (podmanrt's run argv). A warm-up run must use exactly this flag,
+// because podman keeps one id-mapped layer copy per mapping.
+const KeepIDUserns = "--userns=keep-id:uid=1000,gid=1000"
 
-// warmImageArgs: the entrypoint is `true` so neither sciontool's hook nor
+// warmImageArgs: the entrypoint is `true` so neither lever-agent init nor
 // claude runs.
 func warmImageArgs(prefix []string, uid, imageRef string) []string {
 	return slices.Concat(prefix, []string{
 		"env",
 		"XDG_RUNTIME_DIR=/run/user/" + uid,
 		"podman", "run", "--rm", "--pull=never", "--network=none",
-		ScionKeepIDUserns, "--entrypoint", "true", imageRef,
+		KeepIDUserns, "--entrypoint", "true", imageRef,
 	})
 }
 
@@ -109,12 +108,11 @@ func PruneImages(ctx context.Context, r proc.Runner, prefix []string, uid string
 }
 
 // WarmImage makes rootless podman build the id-mapped layer copy of the
-// configured imageRef, under the name agents run it as, for scion's keep-id
-// mapping. The first container under a mapping copies
-// every layer, which takes most of a minute for a multi-GB image, while
-// scion's agent start is cancelled after about 30 s and the partial work is
-// deleted. A run on an already warm image is fast, so nothing is detected
-// first.
+// configured imageRef, under the name agents run it as, for the agents'
+// keep-id mapping (KeepIDUserns). The first container under a mapping copies
+// every layer, which takes most of a minute for a multi-GB image, and the
+// first agent start would spend its start budget on it. A run on an already
+// warm image is fast, so nothing is detected first.
 func WarmImage(ctx context.Context, r proc.Runner, prefix []string, uid, imageRef string) error {
 	imageRef = imageref.Agent(imageRef)
 	args := warmImageArgs(prefix, uid, imageRef)
@@ -180,8 +178,8 @@ func aliasArgs(prefix []string, uid, ref string) []string {
 }
 
 // aliasLoaded: `podman load` of a docker archive names the image
-// docker.io/<RepoTag>. The name agents run is imageref.Agent(<ref>), which
-// scion never rewrites to the hub's image registry. An agent record created
+// docker.io/<RepoTag>. The name agents run is imageref.Agent(<ref>). An
+// agent record created
 // on the unqualified <ref> resolves it through podman's short-name path to
 // localhost/<ref>, a name an earlier load left behind, so after a rebuild it
 // would run the old image; tagging the fresh image as localhost/ too makes

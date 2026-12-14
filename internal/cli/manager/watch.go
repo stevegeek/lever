@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/bridge"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -22,7 +22,7 @@ type brokerInboxer struct{ c brokerCaller }
 
 func newBrokerInboxer(c brokerCaller) brokerInboxer { return brokerInboxer{c: c} }
 
-func (b brokerInboxer) Inbox(ctx context.Context, unread bool, project string) ([]scion.Event, error) {
+func (b brokerInboxer) Inbox(ctx context.Context, unread bool, project string) ([]agentrt.Event, error) {
 	raw, err := msgCall(ctx, b.c, wire.PathMsgList, wire.MsgListRequest{All: !unread, Worker: project})
 	if err != nil {
 		return nil, err
@@ -35,8 +35,8 @@ var _ bridge.Inboxer = brokerInboxer{}
 func newWatchCmd(c brokerCaller) *cobra.Command {
 	var file string
 	var interval int
-	cmd := &cobra.Command{Use: "watch", Short: "Bridge Scion agent events to a file the manager Monitors",
-		Long: "Bridge Scion agent events to a file the manager Monitors.\n\n" +
+	cmd := &cobra.Command{Use: "watch", Short: "Bridge agent events to a file the manager Monitors",
+		Long: "Bridge agent events (the broker's event log) to a file the manager Monitors.\n\n" +
 			"A poll the broker does not answer, or answers with 5xx, 408 or 429, is logged to stderr\n" +
 			"and retried, waiting up to a minute between tries. Any other error ends the command.",
 		RunE: func(cmd *cobra.Command, _ []string) error {

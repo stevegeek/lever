@@ -9,13 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/rules"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/rooms"
 )
 
 // spawnEnv is a broker with one template, "session" (prefix s, dir_root
@@ -59,7 +61,7 @@ func sessionTemplate(tree string, opts ...func(*TemplateSpec)) TemplateSpec {
 func newSpawnEnv(t *testing.T, saved AgentsState, opts ...func(*TemplateSpec)) *spawnEnv {
 	t.Helper()
 	tree := t.TempDir()
-	e := &spawnEnv{rt: &fakeRuntime{agents: map[string][]scion.Agent{}}, tree: tree, archives: filepath.Join(t.TempDir(), "archives"), saved: saved}
+	e := &spawnEnv{rt: &fakeRuntime{agents: map[string][]agentrt.Agent{}}, tree: tree, archives: filepath.Join(t.TempDir(), "archives"), saved: saved}
 	cfg := testConfig(t, withManager("test-manager", "appname"), withRuntime(e.rt, WorkerSpec{Name: "worker"}))
 	cfg.Dispatch.Tree = tree
 	cfg.Dispatch.Templates = []TemplateSpec{sessionTemplate(tree, opts...)}
@@ -111,7 +113,7 @@ func (e *spawnEnv) spawn(t *testing.T, body string) SpawnResponse {
 func TestSpawnStartsAnAgentFromItsTemplate(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	got := e.spawn(t, `{"template":"session","task":"review the PR","label":"PR 42"}`)
-	if !spawnedNameRE.MatchString(got.Name) || got.Template != "session" || got.Label != "PR 42" || got.Phase != scion.PhaseRunning {
+	if !spawnedNameRE.MatchString(got.Name) || got.Template != "session" || got.Label != "PR 42" || got.Phase != agentrt.PhaseRunning {
 		t.Fatalf("%+v", got)
 	}
 	if len(e.rt.started) != 1 || e.rt.started[0].Worker != got.Name || e.rt.started[0].WorkspaceSubdir != "sessions/"+got.Name || e.rt.started[0].Task != "review the PR" {
@@ -171,7 +173,7 @@ func TestSpawnTemplateCaps(t *testing.T) {
 	e.spawn(t, `{"template":"session"}`)
 	e.rt.staticPhases = true // both records stay running
 	first := e.state().Agents[0].Name
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: first, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: first, Phase: "suspended"}}
 	e.rt.staticPhases = false
 	e.spawn(t, `{"template":"session"}`)
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session"}`)
@@ -279,7 +281,7 @@ func TestDestroyBackupFailure(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	name := e.spawn(t, `{"template":"session"}`).Name
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: name, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "suspended"}}
 	e.backErr = errors.New("no space")
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`"}`)
 	if rec.Code != http.StatusBadGateway || rec.Header().Get(ReasonHeader) != ReasonBackupFailed {
@@ -300,8 +302,8 @@ func TestDestroyResumesAfterAFailedPurge(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	name := e.spawn(t, `{"template":"session"}`).Name
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: name, Phase: "suspended"}}
-	e.rt.purgeErr = scion.ErrDeleteUnconfirmed
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "suspended"}}
+	e.rt.purgeErr = agentrt.ErrDeleteUnconfirmed
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`"}`)
 	if rec.Code != http.StatusBadGateway || e.state().Agents[0].State != AgentDestroying || !e.b.isRevoked(name) {
 		t.Fatalf("%d %+v", rec.Code, e.state())
@@ -407,11 +409,13 @@ func TestTemplateDelegateFollowsTheRegistry(t *testing.T) {
 	}
 }
 
-// worker_to_worker joins configured workers, and a spawned agent only with
-// its own spawner's agents.
-func TestWorkerToWorkerKeepsSpawnersApart(t *testing.T) {
-	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 3 })
-	e.b.workerToWorker = true
+// A template's room holds every agent of the template, whoever spawned it
+// (known and intended: wider than the old same-spawner rule), and no one
+// else unless config lists them. Without a room, spawned agents do not
+// reach each other.
+func TestTemplateRoomJoinsEveryInstance(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{}, func(t *TemplateSpec) { t.MaxRunning = 3; t.Rooms = []string{"pool"} })
+	setRooms(t, e.b, rooms.Named{Name: "pool"})
 	a := e.spawn(t, `{"template":"session"}`).Name
 	b := e.spawn(t, `{"template":"session"}`).Name
 	c := e.spawn(t, `{"template":"session","by":"ssh:other"}`).Name
@@ -419,22 +423,28 @@ func TestWorkerToWorkerKeepsSpawnersApart(t *testing.T) {
 		from, to string
 		want     bool
 	}{
-		{a, b, true}, {a, c, false}, {c, a, false}, {a, "worker", false}, {"worker", a, false},
+		{a, b, true}, {a, c, true}, {c, a, true}, {a, "worker", false}, {"worker", a, false},
 	} {
-		if got := e.b.peerMayReach(tc.from, tc.to); got != tc.want {
-			t.Fatalf("%s -> %s: %v", tc.from, tc.to, got)
+		if _, err := e.b.resolveMsgTarget(tc.from, "agent:"+tc.to); (err == nil) != tc.want {
+			t.Fatalf("%s -> %s: %v", tc.from, tc.to, err)
 		}
 	}
-	if _, err := e.b.resolveMsgTarget(a, "agent:"+c); err == nil {
-		t.Fatal("a message across spawners was routed")
+	want := []string{"agent:" + a, "agent:" + b, "agent:" + c}
+	slices.Sort(want)
+	if got := e.b.msgRecipients(a); !slices.Equal(got, want) {
+		t.Fatalf("recipients of %s = %v, want %v", a, got, want)
 	}
-	if _, err := e.b.resolveMsgTarget(a, "agent:"+b); err != nil {
-		t.Fatalf("same spawner: %v", err)
+	// The template drops the room: its agents no longer reach each other,
+	// nor themselves (an operator-spawned agent has no manager room).
+	setRooms(t, e.b)
+	tmpl, _ := e.b.workers.template("session")
+	tmpl.Rooms = nil
+	e.b.workers.load([]TemplateSpec{tmpl}, AgentsState{}, e.tree)
+	if _, err := e.b.resolveMsgTarget(a, "agent:"+b); !errors.Is(err, errUnknownRecipient) {
+		t.Fatalf("no room: %v", err)
 	}
-	for _, r := range e.b.msgRecipients(a) {
-		if r == "agent:"+c || r == "agent:worker" {
-			t.Fatalf("recipients of %s list %s", a, r)
-		}
+	if _, err := e.b.resolveMsgTarget(c, "agent:"+c); !errors.Is(err, errUnknownRecipient) {
+		t.Fatalf("an agent in no room wrote to itself: %v", err)
 	}
 }
 
@@ -467,7 +477,7 @@ func TestRegistryAcrossARestart(t *testing.T) {
 		}
 	}
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: "s-dddddd", Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "s-dddddd", Phase: "suspended"}}
 	e.b.ReconcileAgents(context.Background())
 	states := map[string]string{}
 	for _, r := range e.state().Agents {
@@ -740,7 +750,7 @@ func TestRecordStateOnlyMovesForward(t *testing.T) {
 func TestReconcileKeepsASpawnWithARecord(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{Agents: []AgentRecord{{Name: "s-aaaaaa", Template: "session", State: AgentSpawning, Dir: "sessions/s-aaaaaa"}}})
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: "s-aaaaaa", Phase: "running", ContainerStatus: "Up 1 minute"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "s-aaaaaa", Phase: "running", ContainerStatus: "Up 1 minute"}}
 	if !e.b.ReconcileAgents(context.Background()) {
 		t.Fatal("not settled")
 	}
@@ -764,7 +774,7 @@ func TestReconcileKeepsASpawnWithARecord(t *testing.T) {
 func TestDestroyWithoutTemplateOrRecord(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{Agents: []AgentRecord{{Name: "x-aaaaaa", Template: "gone", State: AgentActive, Dir: "old/x-aaaaaa"}}})
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: "x-aaaaaa", Phase: "stopped"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "x-aaaaaa", Phase: "stopped"}}
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"x-aaaaaa"}`)
 	var got DestroyResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !strings.HasPrefix(got.Workspace, "kept") || len(e.rt.purged) != 1 {
@@ -786,7 +796,7 @@ func TestResumeRefusesASwappedSpawnedWorkspace(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{})
 	name := e.spawn(t, `{"template":"session"}`).Name
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: name, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "suspended"}}
 	ws := filepath.Join(e.tree, "sessions", name)
 	other := filepath.Join(e.tree, "workers", "scratch")
 	if err := os.MkdirAll(other, 0o755); err != nil {
@@ -891,7 +901,7 @@ func TestRegistryListAndContactWakeOfASpawnedAgent(t *testing.T) {
 	}
 
 	e.rt.staticPhases = true
-	e.rt.agents[testInstanceProject] = []scion.Agent{{Slug: got.Name, Phase: "suspended"}}
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: got.Name, Phase: "suspended"}}
 	body := `{"for":{"worker":"` + got.Name + `","login":"c@x","tier":"contact"}}`
 	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorWorkerResume, body); rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonNotAWorker {
 		t.Fatalf("contact wake: %d %q", rec.Code, rec.Header().Get(ReasonHeader))

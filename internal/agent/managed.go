@@ -57,7 +57,8 @@ const AfterCompactMarker = "[after compaction: note from this instance's lever.y
 // WriteManagedSettings merges c into the managed-settings file at path. It
 // always disables agent view, sets the shell prefix when the image has
 // lever-toolshell, and adds the claude-ready hook, so the file is
-// written for every agent, nil c included. Keys and hooks lever does not own
+// written for every agent, nil c included. It adds lever's status hooks
+// (statusHookGroups) too. Keys and hooks lever does not own
 // are kept; lever's are replaced, or removed when c no longer sets them. An
 // empty path is a no-op.
 //
@@ -146,10 +147,23 @@ func mergeManagedSettings(settings map[string]any, c *wire.Claude) {
 	if hooks == nil {
 		hooks = map[string]any{}
 	}
+	status := statusHookGroups()
+	// The status hooks of the other events: lever's old groups go, an
+	// agent's own stay.
+	for _, ev := range []string{"UserPromptSubmit", "Stop", "Notification", "PostToolUse"} {
+		groups, _ := hooks[ev].([]any)
+		kept := make([]any, 0, len(groups)+1)
+		for _, g := range groups {
+			if !isLeverStatusGroup(g) {
+				kept = append(kept, g)
+			}
+		}
+		hooks[ev] = append(kept, status[ev])
+	}
 	groups, _ := hooks["SessionStart"].([]any)
-	kept := make([]any, 0, len(groups)+1)
+	kept := make([]any, 0, len(groups)+3)
 	for _, g := range groups {
-		if !isLeverAfterCompactGroup(g) && !isLeverReadyGroup(g) {
+		if !isLeverAfterCompactGroup(g) && !isLeverReadyGroup(g) && !isLeverStatusGroup(g) {
 			kept = append(kept, g)
 		}
 	}
@@ -160,7 +174,7 @@ func mergeManagedSettings(settings map[string]any, c *wire.Claude) {
 			"type":    "command",
 			"command": ReadyHookCommand,
 		}},
-	})
+	}, status["SessionStart"])
 	if note != "" {
 		kept = append(kept, map[string]any{
 			"matcher": "compact",
@@ -188,6 +202,47 @@ func isLeverAfterCompactGroup(g any) bool {
 	for _, h := range hs {
 		hm, _ := h.(map[string]any)
 		if cmd, _ := hm["command"].(string); strings.HasPrefix(cmd, afterCompactCommand) {
+			return true
+		}
+	}
+	return false
+}
+
+// statusHookEvents maps each Claude Code hook event lever reports on to its
+// status event (wire.StatusEvents).
+var statusHookEvents = map[string]string{
+	"SessionStart":     wire.StatusEventSessionStart,
+	"UserPromptSubmit": wire.StatusEventPrompt,
+	"Stop":             wire.StatusEventStop,
+	"Notification":     wire.StatusEventNotification,
+	"PostToolUse":      wire.StatusEventTool,
+}
+
+// statusHookGroups is lever's status hook group for each Claude Code event,
+// by event name. No matcher: every session start (the hook itself skips a
+// compaction), every notification and every tool. The timeout, in seconds,
+// is Claude Code's bound on a hook that hangs; the hook bounds itself to 2 s.
+func statusHookGroups() map[string]any {
+	out := make(map[string]any, len(statusHookEvents))
+	for ev, status := range statusHookEvents {
+		out[ev] = map[string]any{
+			"hooks": []any{map[string]any{
+				"type":    "command",
+				"command": wire.StatusHookPrefix + status,
+				"timeout": 5,
+			}},
+		}
+	}
+	return out
+}
+
+// isLeverStatusGroup reports whether g holds one of lever's status hooks.
+func isLeverStatusGroup(g any) bool {
+	gm, _ := g.(map[string]any)
+	hs, _ := gm["hooks"].([]any)
+	for _, h := range hs {
+		hm, _ := h.(map[string]any)
+		if cmd, _ := hm["command"].(string); strings.HasPrefix(cmd, wire.StatusHookPrefix) {
 			return true
 		}
 	}

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -19,8 +19,7 @@ import (
 // are the same for both callers.
 
 // WorkerActivitySource marks WorkerListEntry.Activity as the worker's own
-// word: scion's harness hooks inside the worker's container report it. Phase
-// and Container are hub text the worker can set too.
+// word: the worker reports it from inside its container (/agent/status).
 const WorkerActivitySource = "worker-reported"
 
 // PhaseNone is WorkerListEntry.Phase for a declared worker the hub has no
@@ -28,7 +27,7 @@ const WorkerActivitySource = "worker-reported"
 const PhaseNone = "none"
 
 // WorkerListEntry is one declared worker in `lever worker list`. Every string
-// is a known label (scion.PhaseLabel and friends), never hub text: phase,
+// is a known label (agentrt.PhaseLabel and friends), never hub text: phase,
 // activity and container status are agent-settable.
 type WorkerListEntry struct {
 	Name           string     `json:"name"`
@@ -66,7 +65,7 @@ type OrphanEntry struct {
 // orphansOf splits agents' records that are neither the manager nor a
 // registered worker into named orphans (sorted) and a count of the rest.
 // A record's slug is hub text, so only an agent-shaped name leaves here.
-func (b *Broker) orphansOf(agents []scion.Agent) (named []OrphanEntry, unnamed int) {
+func (b *Broker) orphansOf(agents []agentrt.Agent) (named []OrphanEntry, unnamed int) {
 	for _, a := range agents {
 		if a.Slug == b.managerSlug || a.Slug == b.manager || b.workers.has(a.Slug) {
 			continue
@@ -75,7 +74,7 @@ func (b *Broker) orphansOf(agents []scion.Agent) (named []OrphanEntry, unnamed i
 			unnamed++
 			continue
 		}
-		named = append(named, OrphanEntry{Name: a.Slug, Phase: scion.PhaseLabel(a.Phase)})
+		named = append(named, OrphanEntry{Name: a.Slug, Phase: agentrt.PhaseLabel(a.Phase)})
 	}
 	slices.SortFunc(named, func(x, y OrphanEntry) int { return strings.Compare(x.Name, y.Name) })
 	return named, unnamed
@@ -91,15 +90,14 @@ func (b *Broker) handleOperatorWorkerList(w http.ResponseWriter, r *http.Request
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
-	bySlug := make(map[string]scion.Agent, len(agents))
+	bySlug := make(map[string]agentrt.Agent, len(agents))
 	for _, a := range agents {
 		bySlug[a.Slug] = a
 	}
 	names := b.workers.names()
 	out := WorkerListResponse{Workers: make([]WorkerListEntry, 0, len(names))}
 	for _, name := range names {
-		stranded := func() bool { return b.strandedCreated(r.Context(), name) }
-		e := workerListEntry(name, bySlug[name], bySlug[name].Slug == name, stranded)
+		e := workerListEntry(name, bySlug[name], bySlug[name].Slug == name)
 		e.QueuedMessages = b.queue.count(name)
 		out.Workers = append(out.Workers, e)
 	}
@@ -107,23 +105,19 @@ func (b *Broker) handleOperatorWorkerList(w http.ResponseWriter, r *http.Request
 	writeJSON(w, out)
 }
 
-// workerListEntry reads a running record over a created container as down
-// when stranded (nil = not asked) says podman created it in an earlier guest
-// boot (T0314, T0320): a guest kill between create and start leaves one, and only a
-// resume recovers it. stranded runs only for that shape of record.
-func workerListEntry(name string, a scion.Agent, found bool, stranded func() bool) WorkerListEntry {
+// workerListEntry is one worker's row of the operator's list.
+func workerListEntry(name string, a agentrt.Agent, found bool) WorkerListEntry {
 	e := WorkerListEntry{Name: name, Phase: PhaseNone, ActivitySource: WorkerActivitySource}
 	if !found {
 		e.IdleAtPrompt = new(bool)
 		return e
 	}
-	e.Phase = scion.PhaseLabel(a.Phase)
-	if scion.RunningContainerDown(e.Phase, a.ContainerStatus) ||
-		(e.Phase == scion.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") && stranded != nil && stranded()) {
+	e.Phase = agentrt.PhaseLabel(a.Phase)
+	if agentrt.RunningContainerDown(e.Phase, a.ContainerStatus) {
 		e.Phase = PhaseRunningContainerDownToken
 	}
-	e.Activity = scion.ActivityLabel(a.Activity)
-	e.Container = scion.ContainerLabel(a.ContainerStatus)
+	e.Activity = agentrt.ActivityLabel(a.Activity)
+	e.Container = agentrt.ContainerLabel(a.ContainerStatus)
 	if !a.LastActivityEvent.IsZero() {
 		t := a.LastActivityEvent.UTC()
 		e.LastActivity = &t
@@ -140,16 +134,16 @@ func workerListEntry(name string, a scion.Agent, found bool, stranded func() boo
 // prompt for the next message, which retries the turn.
 func idleAtPrompt(phase, activity string) *bool {
 	v := func(b bool) *bool { return &b }
-	if phase != scion.PhaseRunning {
+	if phase != agentrt.PhaseRunning {
 		return v(false)
 	}
 	switch activity {
-	case scion.ActivityWaitingForInput, scion.ActivityCompleted, scion.ActivityIdle:
+	case agentrt.ActivityWaitingForInput, agentrt.ActivityCompleted, agentrt.ActivityIdle:
 		return v(true)
-	case scion.ActivityWorking, "thinking", "executing":
+	case agentrt.ActivityWorking, "thinking", "executing":
 		return v(false)
 	}
-	if scion.ActivityTurnFailed(activity) {
+	if agentrt.ActivityTurnFailed(activity) {
 		return v(true)
 	}
 	return nil
@@ -158,7 +152,7 @@ func idleAtPrompt(phase, activity string) *bool {
 // operatorWorker decodes an operator worker request into req and resolves
 // its worker. The manager is not a worker here: `lever up` owns it.
 func (b *Broker) operatorWorker(w http.ResponseWriter, r *http.Request, verb string, req any, name func() string) (WorkerSpec, bool) {
-	if err := decodeBody(w, r, jailBodyLimit, req); err != nil {
+	if err := decodeBody(w, r, workerBodyLimit, req); err != nil {
 		b.audit("worker", operatorActor, "deny", verb+": bad body")
 		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
 		return WorkerSpec{}, false
@@ -189,7 +183,7 @@ func (b *Broker) handleOperatorWorkerStart(w http.ResponseWriter, r *http.Reques
 	if !b.runtimeReady(w) {
 		return
 	}
-	b.startWorker(r.Context(), w, spec, req.Task, true, operatorActor)
+	b.startWorker(r.Context(), w, spec, req.Task, true, operatorActor, nil)
 }
 
 // handleOperatorWorkerRecycle is `lever worker recycle NAME`: the manager's
@@ -225,10 +219,9 @@ func (b *Broker) handleOperatorWorkerStop(w http.ResponseWriter, r *http.Request
 }
 
 // operatorWorkerHalt is the manager's stop or suspend verb (workerVerb) for
-// the operator, under the worker's lock: scion is always asked, since the
-// phase is hub text a worker can set and a worker that claims to be stopped
-// must not escape a stop. A worker with no record is refused, since scion
-// has nothing to act on. Neither verb checks revocation: both take authority
+// the operator, under the worker's lock: the runtime is always asked, so a
+// worker that looks stopped cannot escape a stop. A worker with no record
+// is refused, since the runtime has nothing to act on. Neither verb checks revocation: both take authority
 // away.
 func (b *Broker) operatorWorkerHalt(w http.ResponseWriter, r *http.Request, verb string, do func(context.Context, string) error) {
 	var req wire.WorkerRequest
@@ -239,12 +232,15 @@ func (b *Broker) operatorWorkerHalt(w http.ResponseWriter, r *http.Request, verb
 	if !b.runtimeReady(w) {
 		return
 	}
-	b.haltWorker(w, r.Context(), spec, verb, operatorActor, do)
+	b.haltWorker(w, r.Context(), spec, verb, operatorActor, nil, do)
 }
 
 // haltWorker is operatorWorkerHalt once the worker is known: actor is the
-// operator, or a remote caller the operator socket speaks for.
-func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec WorkerSpec, verb, actor string, do func(context.Context, string) error) {
+// operator, or a remote caller the operator socket speaks for. halted, when
+// set (the page's verbs), names the phases that already are what the verb
+// would make: those answer 409 already-halted with nothing done, so the
+// page writes no system line for a change that did not happen.
+func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec WorkerSpec, verb, actor string, halted func(phase string) bool, do func(context.Context, string) error) {
 	unlock, ok := b.lockWorkerOrRefuse(w, ctx, actor, verb, spec.Name)
 	if !ok {
 		return
@@ -256,14 +252,20 @@ func (b *Broker) haltWorker(w http.ResponseWriter, ctx context.Context, spec Wor
 		refuse(w, ReasonRuntimeError, "runtime error", http.StatusBadGateway)
 		return
 	}
-	if !slices.ContainsFunc(agents, func(a scion.Agent) bool { return a.Slug == spec.Name }) {
+	i := slices.IndexFunc(agents, func(a agentrt.Agent) bool { return a.Slug == spec.Name })
+	if i < 0 {
 		b.audit("worker", actor, "deny", verb+" "+spec.Name+": no record")
-		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record on the hub (never started, purged, or a new jail); there is nothing to "+verb, http.StatusNotFound)
+		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); there is nothing to "+verb, http.StatusNotFound)
+		return
+	}
+	if phase := agentrt.PhaseLabel(agents[i].Phase); halted != nil && halted(phase) {
+		b.audit("worker", actor, "deny", verb+" "+spec.Name+": already "+phase)
+		refusePhase(w, ReasonAlreadyHalted, phase, "worker "+spec.Name+" is already "+phase+"; nothing was changed", http.StatusConflict)
 		return
 	}
 	if err := do(ctx, spec.Name); err != nil {
-		// The detail stays in the audit log: scion's text can echo the
-		// container env.
+		// The detail stays in the audit log: the runtime's text can echo
+		// the container env.
 		b.audit("worker", actor, "error", verb+" "+spec.Name+": "+err.Error())
 		refuse(w, ReasonRuntimeError, "runtime error: worker "+spec.Name+" did not "+verb+"; see the broker log", http.StatusBadGateway)
 		return

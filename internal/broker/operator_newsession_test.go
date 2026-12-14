@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 const stoppedDown = "Exited (0) 1 second ago"
@@ -24,12 +24,12 @@ func newSessionBroker(t *testing.T, phase, taskFile string) (*Broker, *fakeRunti
 	b.liveInterval = time.Millisecond
 	// The phase read, the image check before the stop, the stop wait, the
 	// resume's image check, and the read just before the resume.
-	rt.listFirst = [][]scion.Agent{
+	rt.listFirst = [][]agentrt.Agent{
 		{{Slug: "worker", Phase: phase, ContainerStatus: "Up 1 minute"}},
 		{{Slug: "worker", Phase: phase, ContainerStatus: "Up 1 minute"}},
-		{{Slug: "worker", Phase: scion.PhaseStopped, ContainerStatus: stoppedDown}},
-		{{Slug: "worker", Phase: scion.PhaseStopped, ContainerStatus: stoppedDown}},
-		{{Slug: "worker", Phase: scion.PhaseStopped, ContainerStatus: stoppedDown}},
+		{{Slug: "worker", Phase: agentrt.PhaseStopped, ContainerStatus: stoppedDown}},
+		{{Slug: "worker", Phase: agentrt.PhaseStopped, ContainerStatus: stoppedDown}},
+		{{Slug: "worker", Phase: agentrt.PhaseStopped, ContainerStatus: stoppedDown}},
 	}
 	var sessions [2]int
 	b.beginSession = func(agent string) func() error {
@@ -50,7 +50,7 @@ func TestOperatorWorkerNewSession(t *testing.T) {
 		{`{"worker":"worker"}`, "from the file", "from the file"},
 		{`{"worker":"worker"}`, "", ""},
 	} {
-		b, rt, _, sessions := newSessionBroker(t, scion.PhaseRunning, tc.file)
+		b, rt, _, sessions := newSessionBroker(t, agentrt.PhaseRunning, tc.file)
 		rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerNewSession, tc.body)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %q %s", tc.body, rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
@@ -73,7 +73,7 @@ func TestOperatorWorkerNewSession(t *testing.T) {
 // A suspended record would take the task into the session it continues, so
 // it is stopped first like any other.
 func TestOperatorWorkerNewSessionStopsASuspendedWorker(t *testing.T) {
-	b, rt, _, _ := newSessionBroker(t, scion.PhaseSuspended, "next job")
+	b, rt, _, _ := newSessionBroker(t, agentrt.PhaseSuspended, "next job")
 	rt.listFirst[0][0].ContainerStatus = stoppedDown
 	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerNewSession, `{"worker":"worker"}`); rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -96,11 +96,8 @@ func TestOperatorWorkerNewSessionRefusesBeforeTheStop(t *testing.T) {
 		"manager":   {`{"worker":"test-manager"}`, nil, http.StatusForbidden, ReasonNotAWorker},
 		"revoked":   {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) { b.Revoke("worker") }, http.StatusForbidden, ReasonRevoked},
 		"flag task": {`{"worker":"worker","task":"-x"}`, nil, http.StatusBadRequest, ReasonBadTask},
-		"no record": {`{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.listFirst = [][]scion.Agent{{}} }, http.StatusNotFound, ReasonNoRecord},
+		"no record": {`{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.listFirst = [][]agentrt.Agent{{}} }, http.StatusNotFound, ReasonNoRecord},
 		"task_file": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) { setTaskPath(b, "/nonexistent/task.md") }, http.StatusInternalServerError, ReasonConfigFile},
-		"role": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
-			b.verifyRole = func(context.Context, string) error { return errors.New("stored role is not baseline") }
-		}, http.StatusConflict, ReasonRoleMismatch},
 		"workspace gone": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
 			b.readOnlyDirs, b.tree = []string{"protected"}, workerSpecOf(b, "worker").HostWorkspace+"/../.."
 			if err := os.RemoveAll(workerSpecOf(b, "worker").HostWorkspace); err != nil {
@@ -110,18 +107,17 @@ func TestOperatorWorkerNewSessionRefusesBeforeTheStop(t *testing.T) {
 		"worker cap": {`{"worker":"worker"}`, func(b *Broker, rt *fakeRuntime) {
 			b.maxRunningWorkers = 1
 			b.workers.put(WorkerSpec{Name: "other"})
-			rt.listFirst = [][]scion.Agent{
+			rt.listFirst = [][]agentrt.Agent{
 				{{Slug: "worker", Phase: "running", ContainerStatus: "Up 1 minute"}},
 				{{Slug: "worker", Phase: "running", ContainerStatus: "Up 1 minute"}},
 				{{Slug: "other", Phase: "running", ContainerStatus: "Up 1 minute"}},
 			}
 		}, http.StatusConflict, ReasonWorkerCap},
-		"unqualified image": {`{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) {
-			rt.listFirst[1][0].Image = "scionlocal/lever-claude:1"
-		}, http.StatusConflict, ReasonImageUnqualified},
-		"no image": {`{"worker":"worker"}`, func(_ *Broker, rt *fakeRuntime) { rt.keepEmptyImage = true }, http.StatusConflict, ReasonImageUnqualified},
+		"migration pending": {`{"worker":"worker"}`, func(b *Broker, _ *fakeRuntime) {
+			b.agentMigrated = func(string) (bool, error) { return false, nil }
+		}, http.StatusServiceUnavailable, ReasonBusy},
 	} {
-		b, rt, _, sessions := newSessionBroker(t, scion.PhaseRunning, "from the file")
+		b, rt, _, sessions := newSessionBroker(t, agentrt.PhaseRunning, "from the file")
 		if tc.setup != nil {
 			tc.setup(b, rt)
 		}
@@ -139,17 +135,17 @@ func TestOperatorWorkerNewSessionRefusesBeforeTheStop(t *testing.T) {
 // new session.
 func TestOperatorWorkerNewSessionNeedsAConfirmedStop(t *testing.T) {
 	for name, setup := range map[string]func(*Broker, *fakeRuntime){
-		"stop fails": func(_ *Broker, rt *fakeRuntime) { rt.stopErr = errors.New("scion: SECRET=1") },
+		"stop fails": func(_ *Broker, rt *fakeRuntime) { rt.stopErr = errors.New("podman: SECRET=1") },
 		"container still running": func(b *Broker, _ *fakeRuntime) {
 			b.containerRunning = func(context.Context, string) (bool, error) { return true, nil }
 		},
 		"hub still reads running": func(_ *Broker, rt *fakeRuntime) {
-			rt.listFirst = [][]scion.Agent{{{Slug: "worker", Phase: "running", ContainerStatus: "Up 1 minute"}}}
+			rt.listFirst = [][]agentrt.Agent{{{Slug: "worker", Phase: "running", ContainerStatus: "Up 1 minute"}}}
 			rt.staticPhases = true
-			rt.agents[testInstanceProject] = []scion.Agent{{Slug: "worker", Phase: "stopped", ContainerStatus: "Up 1 minute"}}
+			rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: "worker", Phase: "stopped", ContainerStatus: "Up 1 minute"}}
 		},
 	} {
-		b, rt, _, sessions := newSessionBroker(t, scion.PhaseRunning, "")
+		b, rt, _, sessions := newSessionBroker(t, agentrt.PhaseRunning, "")
 		setup(b, rt)
 		rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerNewSession, `{"worker":"worker"}`)
 		if rec.Code != http.StatusBadGateway || rec.Header().Get(ReasonHeader) != ReasonRuntimeError || strings.Contains(rec.Body.String(), "SECRET") {
@@ -164,7 +160,7 @@ func TestOperatorWorkerNewSessionNeedsAConfirmedStop(t *testing.T) {
 // new-session takes the worker's lock and waits for another lifecycle verb
 // to finish, so it never stops a worker another verb is bringing up.
 func TestOperatorWorkerNewSessionWaitsForTheLock(t *testing.T) {
-	b, rt, _, _ := newSessionBroker(t, scion.PhaseRunning, "")
+	b, rt, _, _ := newSessionBroker(t, agentrt.PhaseRunning, "")
 	unlock, ok := b.tryLockWorker("worker")
 	if !ok {
 		t.Fatal("lock")
@@ -188,7 +184,7 @@ func TestOperatorWorkerNewSessionWaitsForTheLock(t *testing.T) {
 // A revoke that lands while the worker stops leaves it stopped: no ticket,
 // no resume.
 func TestOperatorWorkerNewSessionRevokedDuringTheStop(t *testing.T) {
-	b, rt, _, sessions := newSessionBroker(t, scion.PhaseRunning, "")
+	b, rt, _, sessions := newSessionBroker(t, agentrt.PhaseRunning, "")
 	b.containerRunning = func(context.Context, string) (bool, error) {
 		b.Revoke("worker")
 		return false, nil
@@ -205,8 +201,8 @@ func TestOperatorWorkerNewSessionRevokedDuringTheStop(t *testing.T) {
 // A record that turns suspended (a worker can post its own phase) between
 // the stop wait and the resume is not resumed with the task.
 func TestOperatorWorkerNewSessionRereadsThePhase(t *testing.T) {
-	b, rt, _, sessions := newSessionBroker(t, scion.PhaseRunning, "next job")
-	rt.listFirst[2] = []scion.Agent{{Slug: "worker", Phase: scion.PhaseSuspended, ContainerStatus: stoppedDown}}
+	b, rt, _, sessions := newSessionBroker(t, agentrt.PhaseRunning, "next job")
+	rt.listFirst[2] = []agentrt.Agent{{Slug: "worker", Phase: agentrt.PhaseSuspended, ContainerStatus: stoppedDown}}
 	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerNewSession, `{"worker":"worker"}`)
 	if rec.Code != http.StatusBadGateway || rec.Header().Get(ReasonHeader) != ReasonRuntimeError {
 		t.Fatalf("%d %q %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
@@ -219,10 +215,10 @@ func TestOperatorWorkerNewSessionRereadsThePhase(t *testing.T) {
 // Every resume checks revocation once more before it stages a ticket:
 // revoke takes no worker lock.
 func TestResumeRecordRefusesARevokedWorker(t *testing.T) {
-	b, rt, _, spec := recycleBroker(t, scion.PhaseSuspended, false)
+	b, rt, _, spec := recycleBroker(t, agentrt.PhaseSuspended, false)
 	b.Revoke("worker")
 	rec := httptest.NewRecorder()
-	b.resumeRecordAs(context.Background(), rec, spec, scion.PhaseSuspended, operatorActor, nil)
+	b.resumeRecordAs(context.Background(), rec, spec, agentrt.PhaseSuspended, operatorActor, nil)
 	if rec.Code != http.StatusForbidden || len(rt.staged["worker"]) != 0 || len(rt.resumed) != 0 {
 		t.Fatalf("%d staged=%d resumed=%v", rec.Code, len(rt.staged["worker"]), rt.resumed)
 	}

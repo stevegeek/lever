@@ -20,13 +20,10 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/daemon"
 	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
-	"github.com/stevegeek/lever/internal/scion/layout"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -42,6 +39,10 @@ type ServeEnv struct {
 	// cert as an IP SAN and used as the broker URL host under closed-internet
 	// egress.
 	HostAliasIP string
+	// ContactSession reports why a contact's post may not reach an agent
+	// now (broker.ChatConfig.ContactSession). Set by the caller, not the
+	// environment; nil: a contact's post reaches no agent.
+	ContactSession func(agent string) error
 }
 
 func ServeEnvFromOS() ServeEnv {
@@ -56,41 +57,6 @@ func machineName(app *config.App) string { return "lever-" + app.Name }
 
 // workerLiveSettle is DispatchConfig.LiveSettle in production.
 const workerLiveSettle = 10 * time.Second
-
-// HostScionClient builds the host-side scion client every operator-side verb
-// uses. DefaultHubEndpoint is load-bearing: an empty HubEndpoint would defer
-// to the scion binary's default. The controller PAT is read at call time, so
-// a PAT minted mid-apply is picked up. An empty agentRole omits --role.
-func HostScionClient(jr proc.Runner, st state.State, agentRole string) *scion.Client {
-	return scion.New(jr, scion.Options{
-		HubEndpoint:     scion.DefaultHubEndpoint,
-		HubTokenSource:  controllerPAT(st),
-		AgentRole:       agentRole,
-		SettingsWarnLog: StateLogAppender(st),
-	})
-}
-
-// StateLogAppender returns a sink that appends one line per call to the
-// state directory's broker.log (O_APPEND keeps a record whole beside the
-// broker's own writes). It keeps scion lines lever hides from the console in
-// the log. A failure to open the file drops the line: it is only a record.
-func StateLogAppender(st state.State) func(line string) {
-	return func(line string) {
-		f, err := os.OpenFile(st.Log(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		logging.New(f, "lever").Info("scion output hidden from the console",
-			"reason", "known-benign settings warning (lever#169)", "line", line)
-	}
-}
-
-// controllerPAT reads the PAT at call time, so a PAT minted mid-apply is
-// picked up; a read failure reads as "no token".
-func controllerPAT(st state.State) func() string {
-	return func() string { t, _ := st.LoadControllerPAT(); return t }
-}
 
 // Serve runs the host-side broker for app until ctx is cancelled. version is
 // reported by /epoch alongside ConfigHash(app) so apply can detect a stale
@@ -134,6 +100,17 @@ func Serve(ctx context.Context, app *config.App, st state.State, version string,
 		return err
 	}
 	cfg.ToolSecret = toolSecret
+
+	// The chat server starts before any listener is bound, and the
+	// identity lock is held until the broker stops.
+	chat := startChat(ctx, app, st, env)
+	defer chat.stop()
+	chat.cfg.UsedPath, chat.cfg.SentLedgerDir = cfg.Chat.UsedPath, cfg.Chat.SentLedgerDir
+	// The room book, like the store, lies outside the tree, or there is none.
+	if !StateInsideTree(app, st) {
+		chat.cfg.RoomBookDir = st.RoomBook()
+	}
+	cfg.Chat = chat.cfg
 
 	b := broker.New(cfg)
 
@@ -236,10 +213,10 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 			ExpiryMax:  app.EffectiveDirectiveExpiryMax(),
 		}
 	}
-	// The records agents verify messages against (chat ledger, sent ledger,
+	// The records agents verify messages against (sent ledger and
 	// verified record) are never kept inside the tree, where an agent could
 	// write them.
-	cfg.Chat = broker.ChatConfig{Configured: ChatConfigured(app), LedgerPath: ChatLedgerPath(app, st), WebSenders: WebSenders(app)}
+	cfg.Chat = broker.ChatConfig{}
 	if !StateInsideTree(app, st) {
 		cfg.Chat.UsedPath = st.ChatVerified()
 		cfg.Chat.SentLedgerDir = st.SentLedger()
@@ -251,7 +228,7 @@ func decorateConfig(cfg *broker.Config, app *config.App, st state.State, be back
 		q := app.EffectiveMessageQueue()
 		cfg.MessageQueue = broker.MessageQueueConfig{Dir: st.MessageQueue(), MaxMessages: q.MaxMessages, MaxBytes: q.MaxBytes, Expiry: q.Expiry}
 	}
-	cfg.AgentMessages = AgentMessages(app, st)
+	cfg.AgentMessages = AgentMessages(app)
 	cfg.Files = Files(app, st)
 	cfg.Dispatch.BeginSession = func(agent string) func() error { return BeginSession(app, st, version, agent) }
 	// With the state directory inside the tree an agent could rewrite the
@@ -310,11 +287,10 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d := broker.DispatchConfig{
 		Workers:         WorkerSpecs(app, jailMount, env.JailUID),
 		InstanceProject: jailMount,
-		WorkerToWorker:  app.WorkerToWorkerMessaging(),
-		// The manager's bootstrap.json lives at <tree>/.lever; a worker's goes
-		// to the guest through Tickets.
-		AutoReenrol:         string(app.EffectiveAutoReenrol()),
-		ManagerBootstrapDir: filepath.Join(app.Tree, ".lever"),
+		Rooms:           RoomsConfig(app),
+		// Every agent's bootstrap.json, the manager's included, goes to the
+		// guest through Tickets.
+		AutoReenrol: string(app.EffectiveAutoReenrol()),
 		// Confinement anchor for every staged bootstrap.json: the mount point,
 		// which no agent can replace.
 		Tree: app.Tree,
@@ -322,8 +298,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// protected directory; shared_folders count too, or a worker workspace
 		// over one would write it whatever its writers list says.
 		ReadOnlyDirs: app.ProtectedDirs(),
-		// scion reports the record running before the harness runs a line, and
-		// every observed harness death landed within three seconds of that.
+		// podman reports the container running before the harness runs a
+		// line, and every observed harness death landed within three seconds
+		// of that.
 		// Same value as apply's manager gate.
 		LiveSettle:        workerLiveSettle,
 		MaxRunningWorkers: app.Broker.MaxRunningWorkers,
@@ -331,6 +308,9 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// Closed-internet agents dial the host-alias IP; otherwise the alias
 		// hostname (the cert's DNS SAN).
 		BrokerURL: workerBrokerURL(cmp.Or(env.HostAliasIP, be.HostToolAlias()), app.EffectiveJailPort()),
+	}
+	if err := checkRooms(d.Rooms); err != nil {
+		return broker.DispatchConfig{}, err
 	}
 	if caPEM, err := os.ReadFile(st.CACert()); err == nil {
 		d.BrokerCAPEM = string(caPEM)
@@ -347,156 +327,112 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	if err != nil {
 		return broker.DispatchConfig{}, err
 	}
-	// Authenticates against the dev-auth-off hub with the controller PAT
-	// apply mints.
-	sc := HostScionClient(patRetryRunner{r: jr, load: controllerPAT(st)}, st, app.Scion.AgentRole)
-	d.Runtime = sc
-	// Worker tickets go to the guest runtime dir over the jail runner, never
-	// into the tree the manager mounts.
+	instanceID, err := st.EnsureInstanceID()
+	if err != nil {
+		return broker.DispatchConfig{}, err
+	}
+	// One runtime for every agent, the manager included.
+	pr, err := HostRuntime(app, st, jr, env.JailUID, instanceID)
+	if errors.Is(err, ErrStateInTree) {
+		// The records file would be manager-writable: no agent verb runs,
+		// every worker handler answers 502 (runtimeReady), and the
+		// manager's lifecycle is not wired (fail closed).
+		slog.Warn("no agent runtime, and the manager's lifecycle is not wired", "why", err.Error())
+		return d, nil
+	}
+	if err != nil {
+		return broker.DispatchConfig{}, err
+	}
+	d.Runtime = BrokerRuntime(pr)
+	// Every ticket, the manager's included, goes to the agent's own start
+	// directory in the guest over the jail runner, never into the tree.
 	d.Tickets = jailTicketStager{jr}
-	// A destroy backs up the agent's conversation first.
-	d.BackupConversation = agentConversationBackup(app, st, jr, jailMount, version)
-	// The agents loop backs up each spawned agent's conversation daily.
-	d.DailyBackup = agentDailyBackup(app, st, jr, jailMount, version)
 	// lever agent gc deletes a destroyed agent's backups.
 	d.RemoveConversations = removeAgentConversations(app, st)
-	// Workers' named sessions live on the host, never in the tree.
-	if !StateInsideTree(app, st) {
-		d.Sessions = WorkerSessions(app, st, jr, jailMount, version)
+	// No broker serves a start yet, so any env file in the guest was left
+	// by one that stopped between a start's staging and its removal: it
+	// holds the subscription token, so it goes now.
+	sweepCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if err := pr.SweepEnvFiles(sweepCtx); err != nil {
+		slog.Warn("leftover agent env files not swept", "err", err)
 	}
-	// A recycle deletes the record and ticket like `lever worker purge`.
-	d.Purge = jailWorkerPurger{sc: sc, r: jr, project: jailMount}
+	cancel()
+	// The records file's gate, per agent: no verb on an agent the upgrade
+	// from 1.x (lever-upgrade-1x import) has still to move.
+	d.AgentMigrated = pr.AgentMigrated
+	// A destroy backs up the agent's conversation first.
+	d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
+	// The agents loop backs up each spawned agent's conversation daily.
+	d.DailyBackup = agentDailyBackup(app, st, jr, pr.HomeDir, version)
+	// Workers' named sessions live on the host, never in the tree.
+	d.Sessions = WorkerSessions(app, st, jr, pr.HomeDir, version)
+	// A recycle, purge or destroy deletes the record, container, home and
+	// ticket.
+	// Through the broker's wrapping: a purge never deletes the manager.
+	d.Purge = jailWorkerPurger{rt: brokerRuntime{pr}, project: jailMount}
+	// Every agent's reported status reaches its record, and the broker's
+	// event log (beside the records) holds every agent's events, the
+	// manager's included.
+	d.Activity = podmanActivity{rt: pr}
+	d.EventDir = st.RuntimeDir()
+	// The remote proxy's pane capture, for the manager as for any agent: a
+	// container by the id its labels resolve, never by name.
+	d.CapturePane = func(ctx context.Context, agent string, rows int) (string, error) {
+		id, err := pr.LiveContainer(ctx, agent)
+		if err != nil {
+			return "", err
+		}
+		return jail.AgentProbe{R: jr}.CapturePane(ctx, id, rows)
+	}
+	// The web terminal, on Lima only: spike S2 passed there. OrbStack has no
+	// terminal until it is run there (plan 4.4, Backends).
+	if app.Backend == config.BackendLima {
+		if runner, ok := jr.(*jail.Runner); ok {
+			probe := jail.AgentProbe{R: jr}
+			d.Terminal = &broker.TerminalExec{
+				Container: pr.LiveContainer,
+				Size:      probe.TermSize,
+				Attach:    runner.Attach,
+				Hangup:    probe.HangupClient,
+			}
+		}
+	}
 	d.ContainerRunning = func(ctx context.Context, worker string) (bool, error) {
 		return jail.ContainerRunning(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
 	}
-	d.ScionConfigMounts = func(ctx context.Context, worker string) ([]string, error) {
-		hits, err := jail.ContainerMountsInside(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker), jailMount, layout.ProjectMarker)
-		if errors.Is(err, jail.ErrContainerNotRunning) || errors.Is(err, jail.ErrNoContainer) {
-			return nil, fmt.Errorf("%w: %w", broker.ErrContainerDown, err)
-		}
-		return hits, err
-	}
-	d.ScionConfigCheck = func(ctx context.Context) error {
-		if err := ScionConfigLatched(st); err != nil {
-			return err
-		}
-		return ScionConfigSound(ctx, app, st, jr, sc.ConfigGetProject, jailMount)
-	}
-	d.LatchScionConfig = latchScionConfig(st, StateInsideTree(app, st))
-	d.LiveContainers = func(ctx context.Context) (map[string]string, error) {
-		return liveAgentContainers(ctx, jr, filepath.Base(jailMount))
-	}
-	d.ContainerStranded = func(ctx context.Context, worker string) (bool, error) {
-		return jail.ContainerStrandedCreated(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
-	}
-	d.RemoveStranded = func(ctx context.Context, worker string) (bool, error) {
-		return jail.RemoveStrandedCreated(ctx, jr, jail.ContainerName(filepath.Base(jailMount), worker))
-	}
-	// Expired agent hub tokens are read in each agent's container and reset
-	// with `scion reset-auth` under the controller PAT.
-	d.HubTokens = hubTokenHealer{probe: jail.AgentProbe{R: jr}, sc: sc, project: jailMount}
-	// Worker resume meets the same pre-role record hazard as the manager's
-	// (broker.DispatchConfig.VerifyAgentRole).
-	hc := &hubapi.Client{T: newPATRetryJailCurl(jr, scion.DefaultHubEndpoint, controllerPAT(st))}
-	projectKey := filepath.Base(jailMount)
-	d.VerifyAgentRole = func(ctx context.Context, agent string) error {
-		return hubapi.VerifyAgentRole(ctx, sc.RolesSupported, hc, projectKey, agent)
-	}
-	// /msg/list cuts the controller's fleet-wide feed to one agent and needs
-	// the hub's agent id to attribute events.
-	d.ResolveAgentID = func(ctx context.Context, agentSlug string) (string, error) {
-		return hc.AgentID(ctx, projectKey, scion.DefaultHubEndpoint, agentSlug)
-	}
-	// Every message lever sends wears the controller PAT's hub user as
-	// sender; /message/verify learns that label from the hub, the way the hub
-	// stamps it, rather than assuming the dev user's address.
-	d.ResolveControllerSender = controllerSenderFrom(hc)
 	// With shared folders or templates configured, no worker or spawned
 	// agent starts or resumes while the running manager lacks the mounts
 	// that keep it from swapping a folder or a workspace for a link.
 	d.SharedGuard = sharedGuard(app, jr, jailMount)
+	// The broker's changes to the manager go through the manager's one
+	// lifecycle, on the same runtime: the tree mount checks before the
+	// resume and the liveness gate after it. The broker resumes the
+	// manager's record as stored; only lever up and apply write its shape.
+	managerDeps := apply.Deps{
+		ManagerVerbs:  pr,
+		ManagerRecord: ManagerRecord(pr, app.Name),
+		Log:           daemon.Warnf,
+		JailMount:     jailMount,
+		ManagerLock:   managerLock(app, st),
+		AgentSession:  jail.AgentProbe{R: jr},
+		FenceUnattendedSession: func(agent string) error {
+			return FenceUnattendedSession(app, st, version, agent)
+		},
+		ContainerRunning: func(ctx context.Context, ref string) (bool, error) {
+			return jail.ContainerRunning(ctx, jr, ref)
+		},
+	}
+	d.EnsureManager = managerLifecycle(app, managerDeps)
 	// A resume is refused when the worker's record holds a shared mount the
 	// config does not grant (broker.refuseStaleShares). With a folder
 	// configured a failed read refuses the resume; with none, only a record
 	// holding a /shared mount is refused and a failed read is ignored.
-	readVolumes := func(ctx context.Context, agent string) ([]scion.VolumeMount, error) {
-		agents, err := hc.Agents(ctx, projectKey, scion.DefaultHubEndpoint)
-		if err != nil {
-			return nil, err
-		}
-		for _, a := range agents {
-			if a.Slug != agent {
-				continue
-			}
-			out := make([]scion.VolumeMount, 0, len(a.Volumes))
-			for _, v := range a.Volumes {
-				out = append(out, scion.VolumeMount{Source: v.Source, Target: v.Target, ReadOnly: v.ReadOnly})
-			}
-			return out, nil
-		}
-		return nil, fmt.Errorf("no hub record for worker %q", agent)
-	}
-	// The broker's changes to the manager go through the manager's one
-	// lifecycle, with the same client and runner: the role guard, the tree
-	// mount checks around the resume, the stop-claim recovery on the
-	// manager's own container, the liveness gate and the guest boot record.
-	managerDeps := apply.Deps{
-		Scion:       sc,
-		Log:         daemon.Warnf,
-		JailMount:   jailMount,
-		ManagerLock: managerLock(app, st),
-		VerifyAgentRole: func(ctx context.Context, project, agent string) error {
-			return hubapi.VerifyAgentRole(ctx, sc.RolesSupported, hc, project, agent)
-		},
-		AgentSession: jail.AgentProbe{R: jr},
-		ContainerRunning: func(ctx context.Context, ref string) (bool, error) {
-			return jail.ContainerRunning(ctx, jr, ref)
-		},
-		StaleContainer: jail.ContainerJanitor{R: jr},
-		InspectContainerMounts: func(ctx context.Context, ref string) ([]jail.Mount, error) {
-			return jail.ContainerMounts(ctx, jr, ref)
-		},
-		CheckLiveMounts: func(ctx context.Context, ref string, want []jail.LiveMount) ([]jail.LiveMountProblem, error) {
-			return jail.ContainerLiveMounts(ctx, jr, ref, want)
-		},
-		// The record's mounts when the manager has no container, for the
-		// gone-directory check.
-		RecordVolumes: func(ctx context.Context, _, agent string) ([]jail.Mount, error) {
-			vols, err := readVolumes(ctx, agent)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]jail.Mount, 0, len(vols))
-			for _, v := range vols {
-				out = append(out, jail.Mount{Source: v.Source, Destination: v.Target, RW: !v.ReadOnly})
-			}
-			return out, nil
-		},
-	}
-	managerDeps.GuestBoot = GuestBootFor(app, st, jr)
-	d.EnsureManager = managerLifecycle(app, managerDeps)
 	if len(app.SharedFolders) > 0 {
-		d.RecordVolumes = readVolumes
+		d.RecordVolumes = pr.Volumes
 	} else {
-		d.LeftoverShareVolumes = readVolumes
+		d.LeftoverShareVolumes = pr.Volumes
 	}
 	return d, nil
-}
-
-// controllerSenderFrom resolves the controller PAT's hub user from auth/me as
-// scion stamps a user's sends: "user:" + the email, else "user:" + the user
-// id.
-func controllerSenderFrom(hc *hubapi.Client) func(ctx context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
-		u, err := hc.Me(ctx)
-		if err != nil {
-			return "", err
-		}
-		if u.Email != "" {
-			return "user:" + u.Email, nil
-		}
-		return "user:" + u.ID, nil
-	}
 }
 
 // bindListeners pre-binds the broker's loopback listeners so Serve learns the
@@ -568,44 +504,6 @@ func (s jailTicketStager) StageWorkerTicket(ctx context.Context, worker string, 
 	return jail.StageWorkerTicket(ctx, s.r, worker, payload)
 }
 
-// hubTokenHealer reads the expiry in the agent's container and resets with
-// the host scion client's `reset-auth`, which mints a token of the agent's
-// own stored role.
-type hubTokenHealer struct {
-	probe   jail.AgentProbe
-	sc      *scion.Client
-	project string
-}
-
-func (h hubTokenHealer) TokenExpired(ctx context.Context, agent string) (bool, error) {
-	t, err := h.probe.HubToken(ctx, jail.ContainerName(filepath.Base(h.project), agent))
-	if err != nil {
-		return false, err
-	}
-	return t.Expired(), nil
-}
-
-func (h hubTokenHealer) ResetAuth(ctx context.Context, agent string) error {
-	return h.sc.ResetAuth(ctx, agent, h.project)
-}
-
-// GuestBootFor is the manager's guest boot record for apply and the broker.
-// Inside the tree the state directory is the agents' to replace, so lever
-// neither trusts nor writes a record there: it reads the current boot only,
-// and the guest-restart check falls back to podman's container start time.
-func GuestBootFor(app *config.App, st state.State, jr proc.Runner) apply.GuestBoot {
-	if StateInsideTree(app, st) {
-		return unrecordedGuestBoot{JailGuestBoot{R: jr}}
-	}
-	return JailGuestBoot{R: jr, State: st}
-}
-
-// unrecordedGuestBoot is a JailGuestBoot that keeps no record.
-type unrecordedGuestBoot struct{ JailGuestBoot }
-
-func (unrecordedGuestBoot) Recorded() (string, error) { return "", nil }
-func (unrecordedGuestBoot) Record(string) error       { return nil }
-
 // managerLifecycle makes the broker's changes to the manager through
 // apply.EnsureManager.
 func managerLifecycle(app *config.App, d apply.Deps) func(context.Context, broker.ManagerChange) (broker.ManagerOutcome, error) {
@@ -614,8 +512,6 @@ func managerLifecycle(app *config.App, d apply.Deps) func(context.Context, broke
 		switch c.Kind {
 		case broker.ManagerReenrol:
 			q.Intent = apply.ManagerReenrol
-		case broker.ManagerTokenReset:
-			q.Intent = apply.ManagerTokenReset
 		default:
 			return broker.ManagerOutcome{}, fmt.Errorf("internal error: unknown change %d to the manager", c.Kind)
 		}
@@ -623,7 +519,7 @@ func managerLifecycle(app *config.App, d apply.Deps) func(context.Context, broke
 		if errors.Is(err, apply.ErrManagerRefused) {
 			err = refusedChange{err}
 		}
-		return broker.ManagerOutcome{Verb: res.Verb, MountsUnverified: res.MountsUnverified}, err
+		return broker.ManagerOutcome{Verb: res.Verb}, err
 	}
 }
 

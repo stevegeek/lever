@@ -69,10 +69,8 @@ var (
 	// masks the value.
 	envValueRE = regexp.MustCompile(`(^|\s)(-e|--env)([ =])([A-Za-z_][A-Za-z0-9_]*=)\S*`)
 	// anthropicRE: Claude Code OAuth tokens and API keys.
-	anthropicRE = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{8,}`)
-	githubRE    = regexp.MustCompile(`\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}`)
-	// scionPATRE: the scion hub's personal access tokens.
-	scionPATRE   = regexp.MustCompile(`\b(scion_pat_)[A-Za-z0-9_-]{8,}`)
+	anthropicRE  = regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{8,}`)
+	githubRE     = regexp.MustCompile(`\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}`)
 	jwtRE        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.?[A-Za-z0-9_-]*`)
 	authHeaderRE = regexp.MustCompile(`(?i)\b(authorization|proxy-authorization|x-[a-z0-9-]*token)(\s*[:=]\s*)(bearer\s+|basic\s+)?\S+`)
 	bearerRE     = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}`)
@@ -85,7 +83,6 @@ func Redact(s string) string {
 	s = envValueRE.ReplaceAllString(s, "${1}${2}${3}${4}***")
 	s = anthropicRE.ReplaceAllString(s, "sk-ant-***")
 	s = githubRE.ReplaceAllString(s, "${1}***")
-	s = scionPATRE.ReplaceAllString(s, "${1}***")
 	s = jwtRE.ReplaceAllString(s, "eyJ***")
 	s = authHeaderRE.ReplaceAllString(s, "${1}${2}${3}***")
 	s = bearerRE.ReplaceAllString(s, "${1} ***")

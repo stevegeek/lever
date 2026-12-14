@@ -3,20 +3,19 @@ package host
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 	"github.com/stevegeek/lever/internal/state"
 )
 
-func verifiedChatFixture(t *testing.T, users ...string) (*config.App, state.State) {
+func messageStoreFixture(t *testing.T, users ...string) (*config.App, state.State) {
 	t.Helper()
 	root := t.TempDir()
 	tree := filepath.Join(root, "workspace")
@@ -29,51 +28,57 @@ func verifiedChatFixture(t *testing.T, users ...string) (*config.App, state.Stat
 	return &config.App{Tree: tree, Remote: config.Remote{Enabled: true, AllowedUsers: remoteUsers(users...)}}, st
 }
 
-func TestCheckVerifiedChat(t *testing.T) {
-	t.Run("remote off", func(t *testing.T) {
-		app, st := verifiedChatFixture(t, "op@example.com")
+func TestCheckMessageStore(t *testing.T) {
+	t.Run("remote off still checks the store: msg send uses it", func(t *testing.T) {
+		app, st := messageStoreFixture(t, "op@example.com")
 		app.Remote.Enabled = false
-		if r := checkVerifiedChat(app, st); !r.ok || r.fix != "" {
+		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
 			t.Fatalf("row = %+v, want a plain pass", r)
 		}
 	})
-	t.Run("no allowed_users warns", func(t *testing.T) {
-		app, st := verifiedChatFixture(t)
-		if r := checkVerifiedChat(app, st); !r.ok || r.fix == "" || !strings.Contains(r.detail, "allowed_users") {
-			t.Fatalf("row = %+v, want a warning naming allowed_users", r)
-		}
-	})
 	t.Run("state inside the tree fails", func(t *testing.T) {
-		app, st := verifiedChatFixture(t, "op@example.com")
+		app, st := messageStoreFixture(t, "op@example.com")
 		app.Tree = filepath.Dir(st.Dir)
-		if r := checkVerifiedChat(app, st); r.ok {
+		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.detail, "no web chat") || !strings.Contains(r.detail, "msg send") {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
-	t.Run("on, nothing recorded yet", func(t *testing.T) {
-		app, st := verifiedChatFixture(t, "op@example.com")
-		if r := checkVerifiedChat(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no chat post") {
+	t.Run("no message yet", func(t *testing.T) {
+		app, st := messageStoreFixture(t, "op@example.com")
+		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "no message yet") {
 			t.Fatalf("row = %+v", r)
 		}
 	})
-	t.Run("on, ledger 0700", func(t *testing.T) {
-		app, st := verifiedChatFixture(t, "op@example.com")
-		if err := os.Mkdir(st.ChatLedger(), 0o700); err != nil {
+	t.Run("a safe directory passes", func(t *testing.T) {
+		app, st := messageStoreFixture(t, "op@example.com")
+		if err := os.MkdirAll(filepath.Join(st.ChatStore(), "0123"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkVerifiedChat(app, st); !r.ok || r.fix != "" {
+		if r := checkMessageStore(app, st); !r.ok || r.fix != "" || !strings.Contains(r.detail, "1 rooms") {
 			t.Fatalf("row = %+v, want a pass", r)
 		}
 	})
-	t.Run("writable ledger fails", func(t *testing.T) {
-		app, st := verifiedChatFixture(t, "op@example.com")
-		if err := os.Mkdir(st.ChatLedger(), 0o700); err != nil {
+	t.Run("a group-writable directory fails", func(t *testing.T) {
+		app, st := messageStoreFixture(t, "op@example.com")
+		if err := os.MkdirAll(st.ChatStore(), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(st.ChatLedger(), 0o777); err != nil {
+		if err := os.Chmod(st.ChatStore(), 0o770); err != nil {
 			t.Fatal(err)
 		}
-		if r := checkVerifiedChat(app, st); r.ok {
+		if r := checkMessageStore(app, st); r.ok || !strings.Contains(r.fix, "chmod 700") {
+			t.Fatalf("row = %+v, want a failure", r)
+		}
+	})
+	t.Run("a symlink fails", func(t *testing.T) {
+		app, st := messageStoreFixture(t, "op@example.com")
+		if err := os.MkdirAll(st.ChatDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), st.ChatStore()); err != nil {
+			t.Fatal(err)
+		}
+		if r := checkMessageStore(app, st); r.ok {
 			t.Fatalf("row = %+v, want a failure", r)
 		}
 	})
@@ -127,19 +132,6 @@ func TestCheckChatLabels(t *testing.T) {
 	}
 }
 
-// The row names each contact's reach: the agents it messages and those it
-// may only see.
-func TestCheckVerifiedChatNamesSeeLists(t *testing.T) {
-	app, st := verifiedChatFixture(t, "op@example.com")
-	app.Remote.AllowedUsers = append(app.Remote.AllowedUsers,
-		config.RemoteUser{Login: "c@x", Tier: config.TierContact, Agents: []string{"w1", "w3"}, See: []string{"w2"}},
-		config.RemoteUser{Login: "d@x", Tier: config.TierContact, Agents: []string{"w4"}})
-	r := checkVerifiedChat(app, st)
-	if !strings.Contains(r.detail, "c@x contact (w1, w3; see: w2)") || !strings.Contains(r.detail, "d@x contact (w4)") {
-		t.Fatalf("row = %+v", r)
-	}
-}
-
 func TestCheckAgentMessages(t *testing.T) {
 	tree := t.TempDir()
 	st := state.State{Dir: t.TempDir()}
@@ -160,18 +152,6 @@ func TestCheckAgentMessages(t *testing.T) {
 	app.Remote.AgentMessages.FollowUpAfter = 90 * time.Minute
 	if r := checkAgentMessages(app, st, agentMsgsLive{}); !strings.Contains(r.detail, "follow_up_after 1h30m0s") {
 		t.Fatalf("a duration that is not whole hours: %+v", r)
-	}
-	if err := os.MkdirAll(st.AgentLedger(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if r := checkAgentMessages(app, st, agentMsgsLive{}); !r.ok || !strings.Contains(r.detail, "0700") {
-		t.Fatalf("a private ledger: %+v", r)
-	}
-	if err := os.Chmod(st.AgentLedger(), 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if r := checkAgentMessages(app, st, agentMsgsLive{}); r.ok {
-		t.Fatalf("a group-writable ledger must fail: %+v", r)
 	}
 	inside := state.State{Dir: filepath.Join(tree, ".lever-state")}
 	if r := checkAgentMessages(app, inside, agentMsgsLive{}); r.ok {
@@ -202,14 +182,14 @@ func TestCheckAgentMessagesNamesAStaleProcess(t *testing.T) {
 		live  agentMsgsLive
 		stale string
 	}{
-		"on, current":            {&on, agentMsgsLive{broker(&on), proxy(&on), nil}, ""},
-		"on, nothing runs":       {&on, agentMsgsLive{none, noProxy, nil}, ""},
-		"on, both started off":   {&on, agentMsgsLive{broker(off), proxy(off), nil}, "broker and remote proxy"},
-		"on, proxy started off":  {&on, agentMsgsLive{broker(&on), proxy(off), nil}, "running remote proxy started"},
-		"off, current":           {off, agentMsgsLive{broker(off), proxy(off), nil}, ""},
-		"off, both started on":   {off, agentMsgsLive{broker(&on), proxy(&on), nil}, "broker and remote proxy"},
-		"off, other config":      {off, agentMsgsLive{broker(&other), proxy(&other), nil}, ""},
-		"off, broker started on": {off, agentMsgsLive{broker(&on), proxy(off), nil}, "running broker started"},
+		"on, current":            {&on, agentMsgsLive{broker(&on), proxy(&on)}, ""},
+		"on, nothing runs":       {&on, agentMsgsLive{none, noProxy}, ""},
+		"on, both started off":   {&on, agentMsgsLive{broker(off), proxy(off)}, "broker and remote proxy"},
+		"on, proxy started off":  {&on, agentMsgsLive{broker(&on), proxy(off)}, "running remote proxy started"},
+		"off, current":           {off, agentMsgsLive{broker(off), proxy(off)}, ""},
+		"off, both started on":   {off, agentMsgsLive{broker(&on), proxy(&on)}, "broker and remote proxy"},
+		"off, other config":      {off, agentMsgsLive{broker(&other), proxy(&other)}, ""},
+		"off, broker started on": {off, agentMsgsLive{broker(&on), proxy(off)}, "running broker started"},
 	} {
 		r := checkAgentMessages(tc.cfg, st, tc.live)
 		if !r.ok || (tc.stale == "") != (r.fix == "") || !strings.Contains(r.detail, tc.stale) {
@@ -218,95 +198,6 @@ func TestCheckAgentMessagesNamesAStaleProcess(t *testing.T) {
 		if tc.stale != "" && !strings.Contains(r.detail, "`lever init` + `lever apply`") {
 			t.Errorf("%s: %+v", name, r)
 		}
-	}
-}
-
-// One contact file another user could write refuses every authorization;
-// the row says so.
-func TestCheckAgentMessagesUnsafeContactFile(t *testing.T) {
-	st := state.State{Dir: t.TempDir()}
-	app := &config.App{Name: "x", Tree: t.TempDir(), Remote: config.Remote{Enabled: true, AgentMessages: config.AgentMessages{Enabled: true},
-		AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"x"}}}}}
-	if err := os.MkdirAll(st.AgentLedger(), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f := filepath.Join(st.AgentLedger(), "c-000000000000000000000000.jsonl")
-	if err := os.WriteFile(f, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if r := checkAgentMessages(app, st, agentMsgsLive{}); !r.ok {
-		t.Fatalf("a private file: %+v", r)
-	}
-	if err := os.Chmod(f, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	if r := checkAgentMessages(app, st, agentMsgsLive{}); r.ok || !strings.Contains(r.detail, "every agent's contact_message is refused") {
-		t.Fatalf("an unsafe file: %+v", r)
-	}
-	// A rotated .1 counts too; a file the ledger does not read does not.
-	if err := os.Chmod(f, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stray := filepath.Join(st.AgentLedger(), "c-notes.txt")
-	if err := os.WriteFile(stray, nil, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Chmod(stray, 0o666)
-	if r := checkAgentMessages(app, st, agentMsgsLive{}); !r.ok {
-		t.Fatalf("a stray file: %+v", r)
-	}
-	if err := os.WriteFile(f+".1", nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Chmod(f+".1", 0o666)
-	if r := checkAgentMessages(app, st, agentMsgsLive{}); r.ok {
-		t.Fatalf("an unsafe .1: %+v", r)
-	}
-}
-
-// The filter trusts the hub's sender, which only newer scions set themselves:
-// the row fails on a scion known to be older and notes one it cannot check.
-func TestCheckAgentMessagesScionFloor(t *testing.T) {
-	st := state.State{Dir: t.TempDir()}
-	base := func() *config.App {
-		return &config.App{Name: "x", Tree: t.TempDir(), Remote: config.Remote{Enabled: true, AgentMessages: config.AgentMessages{Enabled: true},
-			AllowedUsers: []config.RemoteUser{{Login: "op@x"}, {Login: "c@x", Tier: config.TierContact, Agents: []string{"x"}}}}}
-	}
-	has := func(ok bool, err error) func(string, string) (bool, error) {
-		return func(_, commit string) (bool, error) {
-			if commit != config.AgentMessagesScionFloor {
-				t.Fatalf("commit = %s", commit)
-			}
-			return ok, err
-		}
-	}
-	for name, tc := range map[string]struct {
-		scion    config.ScionConfig
-		has      func(string, string) (bool, error)
-		ok, note bool
-		want     string
-	}{
-		"version at the fix":     {config.ScionConfig{Version: "v0.0.0-20260828114021-b3562fb19a97"}, nil, true, false, ""},
-		"version before the fix": {config.ScionConfig{Version: "v0.0.0-20260801000000-0123456789ab"}, nil, false, false, "predates b3562fb1"},
-		"version bare hash":      {config.ScionConfig{Version: "63d5d65d"}, nil, true, true, "cannot tell"},
-		"source with the fix":    {config.ScionConfig{Source: "/s"}, has(true, nil), true, false, ""},
-		"source before the fix":  {config.ScionConfig{Source: "/s"}, has(false, nil), false, false, "checkout does not hold b3562fb1"},
-		"source shallow":         {config.ScionConfig{Source: "/s"}, has(false, fmt.Errorf("/s: %w", scionbin.ErrShallowSource)), false, false, "shallow clone"},
-		"source git cannot tell": {config.ScionConfig{Source: "/s"}, has(false, errors.New("not a git repository")), true, true, "not a git repository"},
-		"binary":                 {config.ScionConfig{Binary: "/b"}, nil, true, true, "scion.binary"},
-	} {
-		app := base()
-		app.Scion = tc.scion
-		r := checkAgentMessages(app, st, agentMsgsLive{scionHasCommit: tc.has})
-		if r.ok != tc.ok || tc.note != (r.fix != "" && r.ok) || !strings.Contains(r.detail, tc.want) {
-			t.Errorf("%s: %+v", name, r)
-		}
-	}
-	app := base()
-	app.Remote.AgentMessages.Enabled = false
-	app.Scion.Version = "v0.0.0-20260801000000-0123456789ab"
-	if r := checkAgentMessages(app, st, agentMsgsLive{}); !r.ok || r.fix != "" {
-		t.Fatalf("off: %+v", r)
 	}
 }
 
@@ -322,5 +213,76 @@ func TestCheckAgentMessagesSkipsTheBrokerProbeWhenItCannotBeOn(t *testing.T) {
 	app.Remote = config.Remote{Enabled: true, AllowedUsers: []config.RemoteUser{{Login: "op@x"}}}
 	if checkAgentMessages(app, st, live); !probed {
 		t.Fatal("remote on, setting off: a broker started with it on must still be found")
+	}
+}
+
+// The chat row: the broker's live answer, chat off naming msg send, and
+// the drops of acceptMessage by room.
+func TestCheckChatLive(t *testing.T) {
+	answer := func(resp broker.ChatDroppedResponse, err error) func(*broker.ChatDroppedResponse) error {
+		return func(out *broker.ChatDroppedResponse) error { *out = resp; return err }
+	}
+	if r := checkChatLive(nil); !r.ok || !strings.Contains(r.detail, "not running") {
+		t.Fatalf("no broker: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{}, errors.New("refused"))); !r.ok || r.fix == "" {
+		t.Fatalf("no answer warns: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: false}, nil)); r.ok || !strings.Contains(r.detail, "msg send") {
+		t.Fatalf("chat off: %+v", r)
+	}
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true}, nil)); !r.ok || r.fix != "" {
+		t.Fatalf("on, no drops: %+v", r)
+	}
+	at := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Breaches: 2, LastContact: &at}, nil)); !r.ok ||
+		!strings.Contains(r.detail, "last answered") || !strings.Contains(r.detail, "2 answers broke") {
+		t.Fatalf("client stats: %+v", r)
+	}
+	r := checkChatLive(answer(broker.ChatDroppedResponse{On: true, Rooms: map[string]uint64{"room:core": 2, "dm:a:b": 1}}, nil))
+	if !r.ok || r.fix == "" || !strings.Contains(r.detail, "3 messages") || !strings.Contains(r.detail, "room:core: 2") {
+		t.Fatalf("drops: %+v", r)
+	}
+}
+
+// The chat server row: local, central with what its operator can do, a
+// pinned card that is the instance's own, and a server that changed.
+func TestCheckChatServer(t *testing.T) {
+	st := state.State{Dir: t.TempDir()}
+	local := &config.App{}
+	if r := checkChatServer(local, st); !r.ok || !strings.Contains(r.detail, "local") || r.fix != "" {
+		t.Fatalf("local: %+v", r)
+	}
+	central := &config.App{Chat: config.Chat{Server: config.ChatServer{URL: "https://relay.example.com:7443", Card: "c",
+		Fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9"}}}
+	if r := checkChatServer(central, st); r.ok {
+		t.Fatalf("central with no card loaded: %+v", r)
+	}
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte("local\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); !r.ok || r.fix != "" {
+		t.Fatalf("local, unchanged: %+v", r)
+	}
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte("https://old.example.com:7443 0000 0000 0000 0000 0000 0000 0000 0000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); !r.ok || r.fix == "" || !strings.Contains(r.detail, "old.example.com") {
+		t.Fatalf("changed: %+v", r)
+	}
+	// Once the broker has used the new server, the change shows for 7 days.
+	recent := "local\nhttps://old.example.com:7443 0000\n" + time.Now().Add(-time.Hour).UTC().Format(time.RFC3339) + "\n"
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte(recent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); r.fix == "" || !strings.Contains(r.detail, "changed on") || !strings.Contains(r.detail, "old.example.com") {
+		t.Fatalf("recently changed: %+v", r)
+	}
+	old := "local\nhttps://old.example.com:7443 0000\n" + time.Now().Add(-8*24*time.Hour).UTC().Format(time.RFC3339) + "\n"
+	if err := os.WriteFile(brokerctl.ChatServerUsedPath(st), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkChatServer(local, st); !r.ok || r.fix != "" {
+		t.Fatalf("changed long ago: %+v", r)
 	}
 }

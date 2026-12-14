@@ -1,0 +1,111 @@
+package broker
+
+import (
+	"slices"
+
+	"github.com/stevegeek/lever/internal/rooms"
+)
+
+// spawnedRegistry is the rooms table's view of spawned agents, read from
+// the broker's own registry at every check: the record the broker wrote at
+// spawn (template, creator, seal) and the templates as configured now.
+// Nothing an agent says reaches it.
+type spawnedRegistry struct{ b *Broker }
+
+// Spawned reports an active spawned agent. A config worker has no record
+// and is never reported, so the registry cannot change what config says
+// about it.
+//
+// Sealed is the record's seal or its template's now: a config change can
+// seal a running agent but never unseal one. Rooms are its template's
+// rooms as configured now, and nil when the template is gone or the agent
+// is not where its template puts it (driven no more, as in usable).
+func (r spawnedRegistry) Spawned(name string) (rooms.Spawned, bool) {
+	rec, ok := r.b.workers.record(name)
+	if !ok || rec.State != AgentActive {
+		return rooms.Spawned{}, false
+	}
+	sp := rooms.Spawned{Sealed: r.b.sealedAgent(name), ManagerMay: r.b.managerMayReach(name)}
+	if t, ok := r.b.workers.template(rec.Template); ok && inPlace(rec, t) {
+		sp.Rooms = slices.Clone(t.Rooms)
+	}
+	return sp, true
+}
+
+// Names lists the active spawned agents.
+func (r spawnedRegistry) Names() []string {
+	var out []string
+	for _, rec := range r.b.workers.recordList() {
+		if rec.State == AgentActive {
+			out = append(out, rec.Name)
+		}
+	}
+	return out
+}
+
+// newRooms builds the rooms table over the broker's registry. A config
+// the table refuses, or one built for another manager, leaves the broker
+// with no table, which refuses every message between agents: brokerctl
+// checks the same config at start (checkRooms), so this is a last guard.
+func (b *Broker) newRooms(c rooms.Config) *rooms.Table {
+	if c.Manager != b.managerSlug {
+		b.log.Error("rooms: the table's manager is not this broker's; every message between agents is refused", "rooms_manager", c.Manager, "manager", b.managerSlug)
+		return nil
+	}
+	// A nil *roomBook must be a nil Book, not a Book holding nil.
+	var book rooms.Book
+	if b.book != nil {
+		book = b.book
+	}
+	t, err := rooms.New(c, spawnedRegistry{b}, book)
+	if err != nil {
+		b.log.Error("rooms: every message between agents is refused", "err", err)
+		return nil
+	}
+	return t
+}
+
+// party is the rooms party of a certificate CN: the manager's CN maps to
+// its slug, and a worker's CN is its slug. A slug alias of the manager is
+// not a CN, so it is no party.
+func (b *Broker) party(cn string) (rooms.Party, bool) {
+	got, slug, _, ok := b.identity(cn)
+	if !ok || got != cn {
+		return rooms.Party{}, false
+	}
+	return rooms.Agent(slug), true
+}
+
+// sealedAgent reports whether name is a spawned agent whose record was
+// sealed at spawn or whose template sets messaging: none now.
+func (b *Broker) sealedAgent(name string) bool {
+	rec, ok := b.workers.record(name)
+	if !ok {
+		return false
+	}
+	if rec.Sealed {
+		return true
+	}
+	t, ok := b.workers.template(rec.Template)
+	return ok && t.Sealed
+}
+
+// roomBetween is the room that permits a message from agent from to agent
+// to, both slugs, by the rooms table alone.
+//
+// A send to oneself is a note, between no two parties, and is recorded in
+// no room (room ""). The manager may always write one, as it always could.
+// Any other agent may while it is a member of any room (plan 1.7): so a
+// sealed agent cannot, and neither can an agent whose every room is gone.
+//
+// The error is rooms.Table.Between's: rooms.ErrNoRoom, or
+// rooms.ErrContactOnly when the only rooms two agents share hold a contact.
+func (b *Broker) roomBetween(from, to string) (room string, err error) {
+	if from == to {
+		if from == b.managerSlug || len(b.rooms.Rooms(rooms.Agent(from))) > 0 {
+			return "", nil
+		}
+		return "", rooms.ErrNoRoom
+	}
+	return b.rooms.Between(rooms.Agent(from), rooms.Agent(to))
+}

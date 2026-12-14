@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -25,26 +25,12 @@ import (
 // grants it the template's capabilities, creates its workspace with its
 // lever skill and starts it fresh. Destroy cuts its authority (the policy
 // entry, a permanent revoke of the name), backs up its conversation,
-// archives, removes or keeps its workspace and deletes its hub record. A
+// archives, removes or keeps its workspace and deletes its record. A
 // name is never drawn twice, so no credential of a destroyed agent ever
 // names a live one.
 
-// BriefRel is where a spawn puts a brief too long for scion's command line
-// (scion.TaskArgvBudget), workspace-relative; the agent's task is then
-// BriefTask. Written with the skill, before the start, never through a link.
-const BriefRel = ".lever/brief.md"
-
-// BriefTask is the task of an agent whose brief is in BriefRel.
-const BriefTask = "Your brief is in .lever/brief.md in your workspace: read all of it first, then do what it says."
-
-// spawnTaskOK is taskOK for a spawn or restore: a task past scion's command
-// line is allowed up to MaxTaskFileBytes, since it then goes into BriefRel.
+// spawnTaskOK is taskOK for a spawn or restore.
 func (b *Broker) spawnTaskOK(w http.ResponseWriter, actor, verb, task string) bool {
-	err := scion.CheckTask(task)
-	var tooLong *scion.TaskTooLongError
-	if err == nil || errors.As(err, &tooLong) && len(task) <= MaxTaskFileBytes {
-		return true
-	}
 	return b.taskOK(w, actor, verb, task, "")
 }
 
@@ -52,7 +38,7 @@ func (b *Broker) spawnTaskOK(w http.ResponseWriter, actor, verb, task string) bo
 const MaxAgentLabel = 60
 
 // spawnBodyLimit bounds a spawn body: the task is checked by
-// scion.CheckTask, and a task file by MaxTaskFileBytes.
+// agentrt.CheckTask (MaxTaskFileBytes).
 // JSON may spend 6 bytes on one byte of the task (\u003c).
 const spawnBodyLimit = 6*MaxTaskFileBytes + 4<<10
 
@@ -72,6 +58,12 @@ type SpawnRequest struct {
 	// ValidRemoteCaller): it is recorded as the agent's creator and is the
 	// key of its rate limits. Operator socket only.
 	By string `json:"by,omitempty"`
+	// Login is the operator the remote proxy verified, for a start from the
+	// page (plan 4.8): its tier is checked here, Obtain and By are refused,
+	// the task must pass msgstore's text check, and the login has its own
+	// hourly limit. The creator is the operator, as for a spawn from the
+	// host. Operator socket only.
+	Login string `json:"login,omitempty"`
 }
 
 // SpawnResponse answers a spawn.
@@ -228,6 +220,10 @@ func (b *Broker) handleOperatorAgentSpawn(w http.ResponseWriter, r *http.Request
 		refuse(w, ReasonBadRequest, "bad request: "+firstLineOf(err.Error()), http.StatusBadRequest)
 		return
 	}
+	if req.Login != "" {
+		b.pageSpawn(w, r, req)
+		return
+	}
 	if !b.checkBy(w, "spawn", req.By) {
 		return
 	}
@@ -249,6 +245,12 @@ func (b *Broker) handleOperatorAgentDestroy(w http.ResponseWriter, r *http.Reque
 
 func (b *Broker) handleOperatorAgentList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	// The page's template list names its login: an operator only.
+	if q.Has("login") && b.roomOperator(q.Get("login")) != nil {
+		b.audit("agent", chatActor(q.Get("login")), "deny", "list: not an operator")
+		refuse(w, ReasonRoomNotAllowed, "only an operator starts agents", http.StatusForbidden)
+		return
+	}
 	all := q.Get("all") == "1"
 	// The registry alone, with no hub read: the remote proxy asks every few
 	// seconds and reads the hub's phases itself.
@@ -282,13 +284,13 @@ func firstLineOf(s string) string {
 func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub bool) AgentListResponse {
 	phases := map[string]string{}
 	listed := false
-	var hubAgents []scion.Agent
+	var hubAgents []agentrt.Agent
 	if b.runtime != nil && hub {
 		if agents, err := b.runtime.List(ctx, b.instanceProject); err == nil {
 			listed, hubAgents = true, agents
 			for _, a := range agents {
-				p := scion.PhaseLabel(a.Phase)
-				if scion.RunningContainerDown(p, a.ContainerStatus) {
+				p := agentrt.PhaseLabel(a.Phase)
+				if agentrt.RunningContainerDown(p, a.ContainerStatus) {
 					p = phaseRunningContainerDown
 				}
 				phases[a.Slug] = p
@@ -334,7 +336,7 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 			e.Orphaned = t == nil || !configured || !inPlace(rec, ts)
 			if t != nil {
 				t.Instances++
-				if e.Phase == scion.PhaseRunning || comingUp(e.Phase) {
+				if e.Phase == agentrt.PhaseRunning || comingUp(e.Phase) {
 					t.Running++
 				}
 			}
@@ -394,6 +396,13 @@ func (b *Broker) spawnAgent(ctx context.Context, w http.ResponseWriter, req Spaw
 // spawnAgentWith is spawnAgent with a restore's extras: a seed step after
 // the workspace is created and before the start.
 func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req SpawnRequest, actor string, x spawnExtras) {
+	// Only pageSpawn takes a login, and clears it once checked: one here is
+	// a caller that skipped those checks.
+	if req.Login != "" {
+		b.audit("agent", actor, "deny", "spawn: a login on a route that takes none")
+		refuse(w, ReasonBadRequest, "bad request", http.StatusBadRequest)
+		return
+	}
 	spawner := "operator"
 	if actor != operatorActor {
 		spawner = "manager"
@@ -407,6 +416,9 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 			return
 		}
 		actor, limited = req.By, true
+	}
+	if x.as != "" {
+		actor = x.as
 	}
 	t, ok := b.workers.template(req.Template)
 	if !ok || (spawner == "manager" && !t.ManagerMay) {
@@ -433,16 +445,9 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 	if x.obtain != nil {
 		obtain = x.obtain
 	}
-	task, brief := req.Task, []byte(nil)
-	if err := scion.CheckTask(req.Task); err != nil {
-		var tooLong *scion.TaskTooLongError
-		if errors.As(err, &tooLong) && len(req.Task) <= MaxTaskFileBytes {
-			// Past scion's command line: the brief goes into the
-			// workspace, and the task points at it.
-			task, brief = BriefTask, []byte(req.Task)
-		} else if !b.taskOK(w, actor, verb, req.Task, "") {
-			return
-		}
+	task := req.Task
+	if !b.taskOK(w, actor, verb, task, "") {
+		return
 	}
 	if limited {
 		if ok, wait := b.spawnRate.take(actor, time.Now()); !ok {
@@ -451,7 +456,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 			return
 		}
 	}
-	if !b.runtimeReady(w) {
+	if !b.runtimeReady(w) || !b.migrationReady(w, actor, verb, "") {
 		return
 	}
 	if b.purger == nil || b.tree == "" {
@@ -463,7 +468,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 	// a busy template burns nothing. Admission checks again at the start.
 	if busy, err := b.templateAtMaxRunning(ctx, t); err != nil {
 		b.audit("agent", actor, "error", verb+": "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was changed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was changed", http.StatusBadGateway)
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
@@ -473,7 +478,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 	// So is one whose size the budget has no room for.
 	if busy, err := b.memoryBusyFor(ctx, "from template "+t.Name, size.Bytes); err != nil {
 		b.audit("agent", actor, "error", verb+": "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was changed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was changed", http.StatusBadGateway)
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
@@ -487,13 +492,18 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		refuse(w, ReasonRateLimited, fmt.Sprintf("rate limited: %s may spawn at most %d agents a day; ask the operator", spawnerName(spawner, req.By), managerSpawnDailyLimit), http.StatusTooManyRequests)
 		return
 	}
+	draw := b.drawID
+	if draw == nil {
+		draw = newInstanceID
+	}
 	// taken runs under the registry's lock: it must not read the registry.
+	// A person's handle is never an agent's name (plan 3.2).
 	rec, err := b.workers.reserve(t, size, actor, req.Label, b.now(), func(name string) bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		_, sup := b.superseded[name]
-		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug
-	}, newInstanceID, reserveOpt{obtain: obtain})
+		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug || b.personHandle(name)
+	}, draw, reserveOpt{obtain: obtain})
 	if errors.Is(err, errTemplateFull) {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonTemplateFull, "template "+t.Name+" is at max_instances ("+fmt.Sprint(t.MaxInstances)+"); destroy one of its agents first. Nothing was changed.", http.StatusConflict)
@@ -537,23 +547,20 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 			return
 		}
 	}
-	// A hub record under the fresh name would be started in its place.
+	// A record under the fresh name would be started in its place.
 	if phase, _, err := b.recordOf(ctx, spec); err != nil || phase != "" {
-		detail := "the hub already has a record of that name"
+		detail := "a record of that name already exists"
 		if err != nil {
 			detail = "phase: " + err.Error()
 		}
 		b.audit("agent", actor, "error", verb+": "+name+": "+detail)
 		b.rollbackSpawn(ctx, rec, actor)
-		refuse(w, ReasonRuntimeError, "runtime error: the hub could not be read, or already holds a record of the drawn name; the spawn was undone. Try again", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: the agent records could not be read, or already hold a record of the drawn name; the spawn was undone. Try again", http.StatusBadGateway)
 		return
 	}
 	files := map[string][]byte{}
 	if t.SkillRel != "" {
 		files[t.SkillRel] = t.Skill
-	}
-	if brief != nil {
-		files[BriefRel] = brief
 	}
 	id, err := b.createAgentDir(rec.Dir, files)
 	if err != nil {
@@ -611,16 +618,16 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 			return
 		}
 		// Running, but the registry still says spawning: a restart's
-		// reconcile marks it active once it sees the hub record.
+		// reconcile marks it active once it sees the record.
 		b.audit("agent", actor, "error", verb+": "+name+": recording it active: "+err.Error())
 	}
 	b.audit("agent", actor, "allow", verb+": "+name+" running")
-	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: scion.PhaseRunning, Memory: size.Name, Restored: restored})
+	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Restored: restored})
 }
 
 // rollbackSpawn undoes a spawn that did not come up, its caller holding
 // the worker lock: the record becomes destroyed and the name revoked, and
-// any hub record is deleted. The workspace is removed when no record exists
+// any record is deleted. The workspace is removed when no record exists
 // (it holds only what spawn wrote), and otherwise handled as the template
 // says.
 func (b *Broker) rollbackSpawn(ctx context.Context, rec AgentRecord, actor string) {
@@ -679,6 +686,9 @@ func (b *Broker) destroyAgent(ctx context.Context, w http.ResponseWriter, req De
 		refuse(w, ReasonRuntimeUnavailable, "destroy unavailable", http.StatusBadGateway)
 		return
 	}
+	if !b.migrationReady(w, actor, verb, rec.Name) {
+		return
+	}
 	unlock, ok := b.tryLockWorker(rec.Name)
 	if !ok {
 		b.audit("agent", actor, "deny", verb+": busy")
@@ -701,11 +711,11 @@ func (b *Broker) destroyAgent(ctx context.Context, w http.ResponseWriter, req De
 	phase, cs, err := b.recordOf(ctx, spec)
 	if err != nil {
 		b.audit("agent", actor, "error", verb+": phase: "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was destroyed", http.StatusBadGateway)
+		refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was destroyed", http.StatusBadGateway)
 		return
 	}
 	if rec.State != AgentDestroying {
-		live := phase != "" && !recyclablePhase(phase) || scion.ContainerLive(cs)
+		live := phase != "" && !recyclablePhase(phase) || agentrt.ContainerLive(cs)
 		if !live && phase != "" && b.containerRunning != nil {
 			if live, err = b.containerRunning(ctx, rec.Name); err != nil {
 				b.audit("agent", actor, "error", verb+": container state: "+err.Error())
@@ -725,7 +735,7 @@ func (b *Broker) destroyAgent(ctx context.Context, w http.ResponseWriter, req De
 				return
 			}
 			if phase, _, err = b.recordOf(ctx, spec); err != nil {
-				refuse(w, ReasonRuntimeError, "runtime error: could not read the hub; nothing was destroyed", http.StatusBadGateway)
+				refuse(w, ReasonRuntimeError, "runtime error: could not read the agent records; nothing was destroyed", http.StatusBadGateway)
 				return
 			}
 		}
@@ -794,7 +804,7 @@ func (b *Broker) stopAndConfirm(ctx context.Context, name string) error {
 
 type teardownOpts struct {
 	noBackup bool
-	// rollback: undoing a spawn. With no hub record the agent never ran, so
+	// rollback: undoing a spawn. With no record the agent never ran, so
 	// its workspace holds only what spawn wrote and is removed whatever the
 	// template says.
 	rollback bool
@@ -818,7 +828,7 @@ type teardownResult struct {
 //     staged tickets; a revoke that is not saved stops here;
 //  4. the workspace, as on_destroy says, and the conversation backup moved
 //     into the same archive;
-//  5. the hub record and staged ticket are deleted; a failure stops here
+//  5. the record and staged ticket are deleted; a failure stops here
 //     and a later destroy picks up from step 3;
 //  6. the record becomes destroyed.
 //
@@ -837,7 +847,7 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 	if !o.havePhase {
 		p, _, err := b.recordOf(ctx, WorkerSpec{Name: rec.Name})
 		if err != nil {
-			res.Warnings = append(res.Warnings, "could not read the hub: "+err.Error())
+			res.Warnings = append(res.Warnings, "could not read the agent records: "+err.Error())
 			p = "unknown"
 		}
 		phase = p
@@ -902,15 +912,12 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 	}
 	// 5.
 	if phase != "" {
-		ticketErr, err := b.purger.PurgeWorker(ctx, rec.Name)
+		err := b.purgeRecord(ctx, rec.Name, "destroyed")
 		if err == nil {
 			b.sessionsHomeReset(rec.Name)
 		}
 		if err != nil {
-			return stop(http.StatusBadGateway, ReasonRuntimeError, fmt.Errorf("the hub record of %s was not deleted, or its delete was not confirmed (%v); its authority is cut and it is kept as being destroyed: run destroy again", rec.Name, err))
-		}
-		if ticketErr != nil {
-			res.Warnings = append(res.Warnings, "removing the staged ticket: "+ticketErr.Error())
+			return stop(http.StatusBadGateway, ReasonRuntimeError, fmt.Errorf("the record of %s was not deleted, or its delete was not confirmed (%v); its authority is cut and it is kept as being destroyed: run destroy again", rec.Name, err))
 		}
 	}
 	// 6.
@@ -979,15 +986,20 @@ func (b *Broker) pruneAgentState(name string) {
 	b.reenrolMu.Lock()
 	delete(b.reenrolLast, name)
 	delete(b.reenrolTries, name)
-	delete(b.tokenHealLast, name)
 	b.reenrolMu.Unlock()
 	// Its queue goes with it, not into its archive: its senders are told,
 	// in the background, so this holds the worker lock for file changes only.
 	b.dropQueue(name, "the recipient was destroyed")
+	// And its page rooms: the table already refuses a destroyed record.
+	if b.book != nil {
+		if err := b.book.dropAgent(name); err != nil {
+			b.log.Error("room book: a destroyed agent was not removed; the table refuses it anyway", "agent", name, "err", err)
+		}
+	}
 }
 
 // ReconcileAgents settles what a broker that stopped mid-spawn or
-// mid-destroy left: spawning agents with a hub record become active, those
+// mid-destroy left: spawning agents with a record become active, those
 // without are rolled back; destroying agents are destroyed again. Until it
 // has run they are no workers to any route and hold no grants (New), so it
 // may run after the broker starts serving.
@@ -1232,8 +1244,8 @@ func (b *Broker) memoryBusyFor(ctx context.Context, agent string, asked int64) (
 	return nil, err
 }
 
-// memoryTotals is the budget and its use, from the hub's records.
-func (b *Broker) memoryTotals(agents []scion.Agent) *MemoryTotals {
+// memoryTotals is the budget and its use, from the agent records.
+func (b *Broker) memoryTotals(agents []agentrt.Agent) *MemoryTotals {
 	if b.memoryBudget <= 0 {
 		return nil
 	}
@@ -1347,7 +1359,7 @@ func (b *Broker) handleOperatorAgentSuspend(w http.ResponseWriter, r *http.Reque
 	if !ok || !b.runtimeReady(w) {
 		return
 	}
-	b.haltWorker(w, r.Context(), spec, "suspend", by, func(ctx context.Context, name string) error {
+	b.haltWorker(w, r.Context(), spec, "suspend", by, nil, func(ctx context.Context, name string) error {
 		return b.runtime.Suspend(ctx, name, b.instanceProject)
 	})
 }

@@ -1,46 +1,39 @@
 package host
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"go/version"
 	"io/fs"
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/stevegeek/lever/internal/agentledger"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
-	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/backend/types"
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/hubapi"
+	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/jailabi"
 	"github.com/stevegeek/lever/internal/logging"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
-	"github.com/stevegeek/lever/internal/provision/webassets"
 	"github.com/stevegeek/lever/internal/remoteproxy"
-	scionpkg "github.com/stevegeek/lever/internal/scion"
-	"github.com/stevegeek/lever/internal/scion/layout"
-	"github.com/stevegeek/lever/internal/scion/projectmarker"
 	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/internal/termsafe"
 	"github.com/stevegeek/lever/internal/webpush"
 )
 
@@ -68,12 +61,7 @@ func tcpDial(addr string) error {
 // outside the process. Checks take it as a value so tests never race on a
 // package variable.
 type doctorProbes struct {
-	dial      dialFunc
-	goVersion func() (string, error)
-	// goToolchain is `go env GOTOOLCHAIN`.
-	goToolchain func() (string, error)
-	// nodeToolchain validates node and npm for the scion web-asset build.
-	nodeToolchain func() (string, error)
+	dial dialFunc
 	// claudeVersion reads an image's baked Claude Code version label from the host
 	// docker store; claudeVersionTar reads it from the image_tar archive, for a
 	// host with no docker.
@@ -93,9 +81,6 @@ type doctorProbes struct {
 func productionProbes(r proc.Runner) doctorProbes {
 	return doctorProbes{
 		dial:          tcpDial,
-		goVersion:     func() (string, error) { return goVersionProbe(r) },
-		goToolchain:   func() (string, error) { return goEnvProbe(r, "GOTOOLCHAIN") },
-		nodeToolchain: func() (string, error) { return nodeToolchainProbe(r) },
 		claudeVersion: func(imageRef string) (string, error) { return imageLabelProbe(r, imageRef, claudeVersionLabel) },
 		claudeVersionTar: func(tarPath, imageRef string) (string, error) {
 			return jail.ImageTarLabel(tarPath, imageRef, claudeVersionLabel)
@@ -118,6 +103,9 @@ var doctorHTTPClient = &http.Client{Timeout: 3 * time.Second}
 // stateRel renders a state-dir file relative to the instance root, as fix
 // text names it.
 func stateRel(st state.State, path string) string {
+	if rel, err := filepath.Rel(st.Dir, path); err == nil && filepath.IsLocal(rel) {
+		return filepath.Join(filepath.Base(st.Dir), rel)
+	}
 	return filepath.Join(filepath.Base(st.Dir), filepath.Base(path))
 }
 
@@ -159,6 +147,10 @@ func checkBrokerAlive(st state.State, jailPort int, p doctorProbes) checkResult 
 		"run `lever apply` or `lever up`", func() (int, bool, bool) { return state.PIDStatus(st.PID()) }, fmt.Sprintf("127.0.0.1:%d", jailPort), p.dial)
 }
 
+// remoteProbePath is the page doctor asks the proxy for; the proxy answers it
+// itself.
+const remoteProbePath = "/lever/chat"
+
 type healthzProbe struct {
 	// Addr is config.App.RemoteProbeAddr.
 	Addr string
@@ -170,12 +162,12 @@ type healthzProbe struct {
 	Header, Login string
 }
 
-// remoteHealthzProbe issues GET /healthz against the local proxy. Doctor runs
-// host-side, as trusted as the remote.pat it reads, so it sends the first
-// allowed user in the identity header rather than let a pinned instance 403
-// its own probe; an unpinned instance sends no header.
+// remoteHealthzProbe GETs the chat page from the local proxy. Doctor runs
+// host-side, as trusted as the state it reads, so it sends the first allowed
+// user in the identity header: the proxy refuses a request that names no
+// allowed login.
 func remoteHealthzProbe(p healthzProbe) (int, error) {
-	req, err := http.NewRequest(http.MethodGet, "http://"+p.Addr+"/healthz", nil)
+	req, err := http.NewRequest(http.MethodGet, "http://"+p.Addr+remoteProbePath, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -192,15 +184,10 @@ func remoteHealthzProbe(p healthzProbe) (int, error) {
 }
 
 // checkRemote verifies the remote-access proxy when configured: the process is
-// alive and listening on EffectiveRemotePort, the remote PAT apply mints is not
-// group/other-accessible (a world-readable token is a leak even unsent), and
-// GET /healthz through the proxy returns 200. The proxy opens a hub web
-// session with a lever assertion before forwarding, so a 200 proves the
-// sign-in; it signs in an invited login (allowed_users[0], or the unnamed
-// operator), never creates one.
+// alive and listening on EffectiveRemotePort, and it serves its chat page to
+// allowed_users[0]. The proxy answers it itself.
 //
-// Disabled is a pass: remote access is opt-in. PAT expiry is not checked:
-// lever has no cheap read for it.
+// Disabled is a pass: remote access is opt-in.
 func checkRemote(ctx context.Context, app *config.App, st state.State, p doctorProbes, jr proc.Runner) checkResult {
 	const name = "remote access"
 	if !app.RemoteEnabled() {
@@ -215,22 +202,15 @@ func checkRemote(ctx context.Context, app *config.App, st state.State, p doctorP
 	if !alive.ok {
 		return alive
 	}
-	fi, err := os.Stat(st.RemotePAT())
-	switch {
-	case err != nil:
-		return checkResult{name, false, "remote.pat is missing", applyFix}
-	case fi.Mode().Perm()&0o077 != 0:
-		return checkResult{name, false, fmt.Sprintf("remote.pat has mode %04o (group/other-accessible, want 0600)", fi.Mode().Perm()), "chmod 600 " + st.RemotePAT()}
-	}
 	status, err := p.remoteHealthz(healthzProbe{Addr: addr, Port: port,
 		Header: app.EffectiveRemoteIdentityHeader(), Login: firstOrEmpty(app.Remote.Logins())})
 	if err != nil {
-		return checkResult{name, false, fmt.Sprintf("GET /healthz through the proxy failed: %v", err), "inspect " + remoteLog + " — the hub may be down, or the proxy misconfigured"}
+		return checkResult{name, false, fmt.Sprintf("GET %s from the proxy failed: %v", remoteProbePath, err), "inspect " + remoteLog + " — the proxy may be misconfigured"}
 	}
 	if status != http.StatusOK {
-		return checkResult{name, false, fmt.Sprintf("GET /healthz through the proxy returned %d, want 200", status), "inspect " + remoteLog + " and " + stateRel(st, st.RemoteAudit())}
+		return checkResult{name, false, fmt.Sprintf("GET %s from the proxy returned %d, want 200", remoteProbePath, status), "inspect " + remoteLog + " and " + stateRel(st, st.RemoteAudit())}
 	}
-	return checkResult{name, true, alive.detail + ", PAT present, healthz OK (the proxy signed in with a lever assertion)", ""}
+	return checkResult{name, true, alive.detail + ", chat page OK", ""}
 }
 
 // checkRemoteExposure warns per remote setting that weakens a default
@@ -250,56 +230,134 @@ func checkRemoteExposure(app *config.App) checkResult {
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
 }
 
-// checkVerifiedChat reports whether agents can verify web chat (package
-// chatledger): the proxy records only verified logins, and the ledger proves
-// something only while no jail can write it.
-func checkVerifiedChat(app *config.App, st state.State) checkResult {
-	const name = "verified chat"
-	if !app.RemoteEnabled() {
-		return checkResult{name, true, "remote access disabled (no web chat)", ""}
-	}
+// checkMessageStore reports the local chat server's message store (package
+// msgstore), where every room is kept: web chat and every message between
+// agents (msg send). The server refuses a store another user could write,
+// so chat is then off.
+func checkMessageStore(app *config.App, st state.State) checkResult {
+	const name = "message store"
 	if inside, what, fix := stateInTree(app, st); inside {
-		return checkResult{name, false, "off: " + what + " (agents mount the tree), so a ledger there proves nothing", fix}
+		return checkResult{name, false, "off: " + what + " (agents mount the tree), so there is no chat: no web chat, and `msg send` between agents is refused", fix}
 	}
-	if len(app.Remote.AllowedUsers) == 0 {
-		return warnResult(name, "off: remote.allowed_users is empty, so the proxy verifies no login and records no chat; "+
-			"agents cannot verify a web chat post and treat every one as data (they do not act on it or reply)",
-			"list the operator's login in remote.allowed_users, then run `lever apply` and `lever init`")
-	}
-	p := brokerctl.ChatLedgerPath(app, st)
-	// Every allowed login speaks with operator authority once verified: name them.
-	var tiers []string
-	for _, u := range app.Remote.AllowedUsers {
-		if u.EffectiveTier() == config.TierContact {
-			reach := strings.Join(u.Agents, ", ")
-			if len(u.See) > 0 {
-				reach += "; see: " + strings.Join(u.See, ", ")
-			}
-			tiers = append(tiers, u.Login+" contact ("+reach+")")
-		} else {
-			tiers = append(tiers, u.Login+" operator")
-		}
-	}
-	tier := "tiers: " + strings.Join(tiers, "; ")
+	p := st.ChatStore()
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return checkResult{name, true, "on (" + tier + "); no chat post recorded yet (" + stateRel(st, p) + "/)", ""}
+		return checkResult{name, true, "no message yet (" + stateRel(st, p) + "/)", ""}
 	}
 	if err != nil {
-		return checkResult{name, false, "cannot read the chat ledger: " + err.Error(), "check " + stateRel(st, p)}
+		return checkResult{name, false, "cannot read the message store: " + err.Error(), "check " + stateRel(st, p)}
 	}
-	fix := "remove " + p + "; the remote proxy writes a new one"
-	if !fi.IsDir() {
-		return checkResult{name, false, "the chat ledger " + stateRel(st, p) + " is not a directory (a symlink?), so agents get no answer", fix}
-	}
-	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
-		return checkResult{name, false, fmt.Sprintf("the chat ledger %s is %v: another user can add a file, so agents get no answer", stateRel(st, p), perm), "chmod 700 " + p}
+	switch {
+	case !fi.IsDir():
+		return checkResult{name, false, "the message store " + stateRel(st, p) + " is not a directory (a symlink?), so chat is unavailable (web chat and `msg send`)",
+			"move " + p + " aside; the broker makes a new one (the chats in it are then not shown)"}
+	case fi.Mode().Perm()&0o022 != 0:
+		return checkResult{name, false, fmt.Sprintf("the message store %s is %v: another user can add a file, so chat is unavailable (web chat and `msg send`)", stateRel(st, p), fi.Mode().Perm()), "chmod 700 " + p}
 	}
 	if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
-		return checkResult{name, false, fmt.Sprintf("the chat ledger %s belongs to uid %d, not to you (uid %d)", stateRel(st, p), owner, os.Getuid()), fix}
+		return checkResult{name, false, fmt.Sprintf("the message store %s belongs to uid %d, not to you (uid %d)", stateRel(st, p), owner, os.Getuid()), "check " + p}
 	}
-	files, _ := os.ReadDir(p)
-	return checkResult{name, true, fmt.Sprintf("on (%s); ledger %s/ (%d files, 0700)", tier, stateRel(st, p), len(files)), ""}
+	entries, _ := os.ReadDir(p)
+	rooms := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			rooms++
+		}
+	}
+	return checkResult{name, true, fmt.Sprintf("%s/ (%d rooms, 0700)", stateRel(st, p), rooms), ""}
+}
+
+// checkChatServer reports where the instance's chat is kept (plan 1.6,
+// 5.3): the local server, or the central one pinned in lever.yaml, with what
+// that server's operator can see and do; a pinned card that carries this
+// instance's own UUID or key (the broker then refuses chat); and a server
+// that is not the one last used.
+func checkChatServer(app *config.App, st state.State) checkResult {
+	const name = "chat server"
+	change := brokerctl.ChatServerChange(app, st)
+	if change == "" {
+		change = brokerctl.ChatServerRecentChange(app, st, time.Now())
+	}
+	if !app.Chat.Central() {
+		if change != "" {
+			return warnResult(name, "local; "+change, "nothing to do if you meant to change it; the old history is not moved")
+		}
+		return checkResult{name, true, "local: kept on this host, in " + stateRel(st, st.ChatDir()) + "/", ""}
+	}
+	card, ok := app.ChatServerCard()
+	if !ok {
+		return checkResult{name, false, "central, but the pinned server card is not loaded", "check chat.server.card and chat.server.fingerprint in lever.yaml"}
+	}
+	if iid, err := st.ReadInstanceID(); err == nil {
+		if id, err := identity.Load(identity.Dir(st.Dir), iid); err == nil {
+			if err := id.CheckNotSelf(card.Pin()); err != nil {
+				return checkResult{name, false, "the pinned chat server card carries this instance's own id or key, so the broker refuses chat",
+					"pin the card of the central server itself (`lever chat card` on the server's host), not this instance's"}
+			}
+		}
+	}
+	host := app.Chat.Server.URL
+	if u, err := url.Parse(host); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	detail := fmt.Sprintf("central: chat is kept on %s (fingerprint %s). Its operator can read every room and the logins of the people who post, read or are addressed, "+
+		"can drop, delay or hide messages, and can stop all chat, agent messages included; it cannot forge a message or cause a delivery",
+		termsafe.Sanitize(boundedField(host)), card.Fingerprint())
+	if change != "" {
+		return warnResult(name, detail+"; "+change, "nothing to do if you meant to change it; the old history is not moved")
+	}
+	return warnResult(name, detail, "")
+}
+
+// checkChatLive asks the running broker whether chat is on, and how many
+// messages read from the chat server failed acceptMessage, for each room
+// (plan 1.6). get reads broker.PathOperatorChatDropped; nil when no broker
+// runs.
+func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult {
+	const name = "chat"
+	if get == nil {
+		return checkResult{name, true, "the broker is not running", ""}
+	}
+	var resp broker.ChatDroppedResponse
+	if err := get(&resp); err != nil {
+		return warnResult(name, "the broker did not answer: "+termsafe.Sanitize(err.Error()), "restart the broker (`lever apply`)")
+	}
+	if !resp.On {
+		return checkResult{name, false, "off: there is no web chat, and `msg send` between agents is refused (agent messages travel through chat)",
+			"see the broker log for why (`no chat:` or the chat server restarting)"}
+	}
+	contact := ""
+	if resp.LastContact != nil {
+		contact = "; last answered " + resp.LastContact.Local().Format(time.RFC3339)
+	}
+	if resp.Breaches > 0 {
+		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
+	}
+	if len(resp.Rooms) == 0 {
+		return checkResult{name, true, "on; no message read from the chat server failed its checks" + contact, ""}
+	}
+	var parts []string
+	var total uint64
+	for _, room := range slices.Sorted(maps.Keys(resp.Rooms)) {
+		n := resp.Rooms[room]
+		total += n
+		if len(parts) < 10 {
+			parts = append(parts, fmt.Sprintf("%s: %d", termsafe.Sanitize(boundedField(room)), n))
+		}
+	}
+	if len(resp.Rooms) > len(parts) {
+		parts = append(parts, fmt.Sprintf("and %d more rooms", len(resp.Rooms)-len(parts)))
+	}
+	return warnResult(name, fmt.Sprintf("on, but %d messages read from the chat server failed their checks and were dropped (%s)%s", total, strings.Join(parts, ", "), contact),
+		"the chat server returned messages that do not verify: its store was changed by something other than lever; see the audit log")
+}
+
+// boundedField cuts a broker-supplied name to 80 bytes for a doctor line.
+func boundedField(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "..."
+	}
+	return s
 }
 
 // agentMsgsLive is what the running broker and remote proxy were started with.
@@ -307,8 +365,6 @@ func checkVerifiedChat(app *config.App, st state.State) checkResult {
 type agentMsgsLive struct {
 	brokerHash   func() (string, bool)
 	proxyMatches func(hash string) (running, matches bool)
-	// scionHasCommit reports whether the scion.source checkout holds commit.
-	scionHasCommit func(source, commit string) (bool, error)
 }
 
 func liveAgentMessages(ctx context.Context, app *config.App, st state.State) agentMsgsLive {
@@ -336,11 +392,6 @@ func liveAgentMessages(ctx context.Context, app *config.App, st state.State) age
 			}
 			return true, st.RemoteStampMatches(cli.VersionString(), hash)
 		},
-		scionHasCommit: func(source, commit string) (bool, error) {
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			return scionbin.SourceHasCommit(ctx, proc.RealRunner{}, source, commit)
-		},
 	}
 }
 
@@ -354,17 +405,6 @@ func checkAgentMessages(app *config.App, st state.State, live agentMsgsLive) che
 		return r
 	}
 	on := app.AgentMessagesOn()
-	var scionNote string
-	if on {
-		bad, note := agentMessagesScion(app, live.scionHasCommit)
-		if bad {
-			return checkResult{r.name, false, "on, but " + note,
-				"point scion.source/version at " + config.AgentMessagesScionFloor[:8] + " or later, or turn remote.agent_messages off"}
-		}
-		if note != "" {
-			scionNote = "; " + note
-		}
-	}
 	onApp := *app
 	onApp.Remote.AgentMessages.Enabled = true
 	var stale []string
@@ -387,58 +427,19 @@ func checkAgentMessages(app *config.App, st state.State, live agentMsgsLive) che
 	}
 	if len(stale) > 0 {
 		return warnResult(r.name, r.detail+"; the running "+strings.Join(stale, " and ")+
-			" started with another config; agent message settings take effect after `lever init` + `lever apply`"+scionNote,
+			" started with another config; agent message settings take effect after `lever init` + `lever apply`",
 			"run `lever init`, then `lever apply`")
 	}
-	if scionNote != "" {
-		return warnResult(r.name, r.detail+scionNote,
-			"use a scion at "+config.AgentMessagesScionFloor[:8]+" or later (a scion.source checkout or a pseudo-version lever can check)")
-	}
 	return r
-}
-
-// agentMessagesScion checks the configured scion against
-// config.AgentMessagesScionFloor, the first hub that sets a message's sender
-// itself (the filter trusts it). bad: known older, or a checkout or shallow
-// clone without the floor commit. note is set when lever cannot tell.
-func agentMessagesScion(app *config.App, hasCommit func(source, commit string) (bool, error)) (bad bool, note string) {
-	floor := config.AgentMessagesScionFloor[:8]
-	sc := app.Scion
-	switch {
-	case sc.Version != "":
-		if app.ScionVersionPredatesAgentMessages() {
-			return true, "scion.version " + sc.Version + " predates " + floor + ": its hub takes a message's sender from the caller, so an agent can post as its contact"
-		}
-		if _, ok := config.ScionVersionTime(sc.Version); !ok {
-			return false, "cannot tell whether scion.version " + sc.Version + " holds " + floor + " (the hub sets a message's sender from " + floor + " on)"
-		}
-	case sc.Source != "":
-		if hasCommit == nil {
-			return false, ""
-		}
-		has, err := hasCommit(sc.Source, config.AgentMessagesScionFloor)
-		if errors.Is(err, scionbin.ErrShallowSource) {
-			return true, "the scion.source checkout is a shallow clone that does not show " + floor + ", so it cannot be shown to set a message's sender itself (run git fetch --unshallow)"
-		}
-		if err != nil {
-			return false, "cannot tell whether the scion.source checkout holds " + floor + ": " + err.Error()
-		}
-		if !has {
-			return true, "the scion.source checkout does not hold " + floor + " (it predates it, or is a fork without it): its hub takes a message's sender from the caller, so an agent can post as its contact"
-		}
-	case sc.Binary != "":
-		return false, "cannot tell whether the scion.binary holds " + floor + " (the hub sets a message's sender from " + floor + " on)"
-	}
-	return false, ""
 }
 
 func agentMessagesRow(app *config.App, st state.State) checkResult {
 	const name = "agent messages"
 	if !app.AgentMessagesOn() {
-		return checkResult{name, true, "off (agents answer contacts as before; nothing is filtered)", ""}
+		return checkResult{name, true, "off (an agent writes to a contact only after the contact posts)", ""}
 	}
 	if inside, what, fix := stateInTree(app, st); inside {
-		return checkResult{name, false, "on, but " + what + ": no record can be kept, so contacts see no agent message", fix}
+		return checkResult{name, false, "on, but " + what + ": there is no web chat", fix}
 	}
 	var who []string
 	for _, u := range app.Remote.AllowedUsers {
@@ -446,57 +447,8 @@ func agentMessagesRow(app *config.App, st state.State) checkResult {
 			who = append(who, u.Login+" ("+strings.Join(u.Agents, ", ")+")")
 		}
 	}
-	detail := fmt.Sprintf("on: follow_up_after %s, max_open %d, max_chars %d; contacts: %s; agents need an image with this release's lever-agent (contacts, contact_message)",
-		shortDuration(app.EffectiveAgentFollowUpAfter()), app.EffectiveAgentMaxOpen(""), app.EffectiveAgentMaxChars(), strings.Join(who, "; "))
-	p := st.AgentLedger()
-	fi, err := os.Lstat(p)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return checkResult{name, true, detail + "; no message authorized yet", ""}
-	case err != nil:
-		return checkResult{name, false, "cannot read the agent ledger: " + err.Error(), "check " + stateRel(st, p)}
-	case !fi.IsDir():
-		return checkResult{name, false, "the agent ledger " + stateRel(st, p) + " is not a directory (a symlink?), so contacts see no agent message", "remove " + p}
-	case fi.Mode().Perm()&0o022 != 0:
-		return checkResult{name, false, fmt.Sprintf("the agent ledger %s is %v: another user can add a file, so contacts see no agent message", stateRel(st, p), fi.Mode().Perm()), "chmod 700 " + p}
-	}
-	if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
-		return checkResult{name, false, fmt.Sprintf("the agent ledger %s belongs to uid %d, not to you (uid %d)", stateRel(st, p), owner, os.Getuid()), "remove " + p}
-	}
-	// The hourly rate counts over all contact files, so one unsafe file refuses
-	// every authorization (fail closed).
-	if bad := unsafeLedgerFile(p); bad != "" {
-		return checkResult{name, false, "the agent ledger file " + stateRel(st, bad) + " is not a private regular file of yours: " +
-			"every agent's contact_message is refused (unavailable) and contacts are shown no agent message until it is fixed",
-			"chmod 600 " + bad + " (or remove it, which forgets that contact's records)"}
-	}
-	return checkResult{name, true, detail + "; ledger " + stateRel(st, p) + "/ (0700)", ""}
-}
-
-// unsafeLedgerFile is the first contact file in dir (or its .1) that is not a
-// regular file, is writable by others, or belongs to another user; "" if none.
-func unsafeLedgerFile(dir string) string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
-	}
-	for _, e := range entries {
-		if !agentledger.IsContactFile(e.Name()) {
-			continue
-		}
-		p := filepath.Join(dir, e.Name())
-		fi, err := os.Lstat(p)
-		if err != nil {
-			continue
-		}
-		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 {
-			return p
-		}
-		if owner, ok := fileOwner(fi); ok && owner != os.Getuid() {
-			return p
-		}
-	}
-	return ""
+	return checkResult{name, true, fmt.Sprintf("on: follow_up_after %s, max_open %d, max_chars %d; contacts: %s; agents need an image with this release's lever-agent (chat_rooms, chat_send, chat_history)",
+		shortDuration(app.EffectiveAgentFollowUpAfter()), app.EffectiveAgentMaxOpen(""), app.EffectiveAgentMaxChars(), strings.Join(who, "; ")), ""}
 }
 
 func shortDuration(d time.Duration) string {
@@ -553,7 +505,7 @@ func labelFault(err error) string {
 func checkPush(app *config.App, st state.State) checkResult {
 	const name = "push"
 	if !app.PushOn() {
-		return checkResult{name, true, "off (no service worker, no push routes, no hub streams)", ""}
+		return checkResult{name, true, "off (no service worker, no push routes)", ""}
 	}
 	if inside, what, fix := stateInTree(app, st); inside {
 		return checkResult{name, false, "on, but " + what + ": push stays off (agents could read its key)", fix}
@@ -658,234 +610,26 @@ func checkToolBackends(tools []config.Tool, dir string, p doctorProbes) checkRes
 	}
 }
 
-// checkScionProject flags bad-teardown corruption: scion has registered the
-// tree but the in-tree marker is gone, the tree is registered twice, or the
-// marker names a project whose registration is missing. Each makes apply
-// re-register the tree, which orphans a suspended manager.
-func checkScionProject(st types.ScionProjectState, mountDest string) checkResult {
-	const name = "scion project registration"
-	var reg []string
-	for _, e := range guest.ScionRegistrations(st, mountDest) {
-		reg = append(reg, e.Name)
-	}
-	want, _ := projectmarker.ProjectConfigsEntry(mountDest, st.ProjectID)
-	switch {
-	case len(reg) == 0:
-		return checkResult{name, true, "no stale registration for " + mountDest, ""}
-	case !st.MarkerPresent:
-		return checkResult{name, false,
-			fmt.Sprintf("scion is registered for %s (%s) but the in-tree %s/%s marker is gone or unreadable — the signature of a bad teardown (a bare container kill instead of scion suspend/down)", mountDest, strings.Join(reg, ", "), mountDest, layout.ProjectMarker+"/"+projectmarker.ProjectIDFile),
-			fmt.Sprintf("in the jail, remove the stale registration(s) ~/.scion/project-configs/%s then run `lever apply`", braceList(reg))}
-	case len(reg) > 1:
-		return checkResult{name, false,
-			fmt.Sprintf("scion has %d duplicate registrations for %s (%s)", len(reg), mountDest, strings.Join(reg, ", ")),
-			fmt.Sprintf("in the jail, keep %s and remove the rest under ~/.scion/project-configs/%s then run `lever apply`", cmp.Or(want, "one"), braceList(reg))}
-	case reg[0] != want:
-		return checkResult{name, false,
-			fmt.Sprintf("the in-tree %s/%s names project %s, whose registration %s is missing; scion has %s", mountDest, layout.ProjectMarker+"/"+projectmarker.ProjectIDFile, st.ProjectID, cmp.Or(want, "?"), reg[0]),
-			"run `lever apply`, which registers the tree again (a suspended manager is then started fresh)"}
-	default:
-		return checkResult{name, true, "consistent (" + reg[0] + ")", ""}
-	}
-}
+// agentLister reads the agent records: phase and container status.
+type agentLister func(ctx context.Context, project string) ([]agentrt.Agent, error)
 
-type sharedDirLister func(ctx context.Context, project string) ([]hubapi.SharedDir, error)
-
-// hubAnswered reports whether the hub replied with something lever could not
-// use, as opposed to never being reached.
-func hubAnswered(err error) bool {
-	var apiErr *hubapi.APIError
-	return errors.As(err, &apiErr)
-}
-
-// checkProjectSharedDirs reports any directory the hub mounts into every agent
-// of the project. scion stamps a writable `scratchpad` on new projects, a
-// read/write channel between the manager and every worker that defeats subtree
-// isolation, so apply strips it; an entry here means the strip did not run or
-// something re-added one.
-//
-// An unreachable hub is not a finding (the broker check covers a stopped
-// instance), but anything the hub answered unusably (401, 403, an unlisted
-// project) fails; the detail says which. An agent started before the removal
-// keeps its bind mount until it restarts, so a pass speaks for new agents.
-func checkProjectSharedDirs(ctx context.Context, project string, list sharedDirLister) checkResult {
-	const name = "project shared directories"
-	if list == nil {
-		return checkResult{name, true, "not checked", ""}
-	}
-	dirs, err := list(ctx, project)
-	if err != nil {
-		if answered := hubAnswered(err); answered {
-			return checkResult{name, false,
-				"could not read the project's shared directories: " + err.Error(),
-				"the hub answered, so this is not a down instance — check the controller PAT " +
-					"(`" + stateDirName() + "/`) and that the hub knows a project named " + project}
-		}
-		return checkResult{name, true, "not checked (hub not reachable): " + err.Error(), ""}
-	}
-	if len(dirs) == 0 {
-		return checkResult{name, true,
-			"none in the hub record — no directory is shared into newly started agents", ""}
-	}
-	var names []string
-	for _, d := range dirs {
-		if d.ReadOnly {
-			names = append(names, d.Name+" (read-only)")
-			continue
-		}
-		names = append(names, d.Name)
-	}
-	return checkResult{name, false,
-		fmt.Sprintf("the hub mounts %d shared director(y/ies) into EVERY agent of %s: %s",
-			len(dirs), project, strings.Join(names, ", ")),
-		"run `lever apply` to strip scion's default scratchpad; remove any other entry with " +
-			"`DELETE /api/v1/projects/<project-uuid>/shared-dirs/<name>` against the hub"}
-}
-
-// agentListSizer returns the size in bytes of the largest page of the
-// project's agent list.
-type agentListSizer func(ctx context.Context, project string) (int, error)
-
-// checkAgentListSize warns while the hub's agent list still fits the reply
-// cap lever reads it under: past the cap, resume and the stored-role check
-// refuse to run. Each record carries its full task text and the agent's own
-// last status message, which scion does not limit, so one agent can fill a page.
-func checkAgentListSize(ctx context.Context, project string, measure agentListSizer) checkResult {
-	const name = "hub agent list"
-	capMiB := hubapi.AgentListReplyCap >> 20
-	if measure == nil {
-		return checkResult{name, true, "not checked", ""}
-	}
-	largest, err := measure(ctx, project)
-	if err != nil {
-		var apiErr *hubapi.APIError
-		if errors.As(err, &apiErr) && apiErr.TooLarge {
-			return checkResult{name, false, err.Error(),
-				"a page of agent records passed what lever reads, so `lever up` cannot check or resume its agents; " +
-					"find the agent with an outsized task or status message (`scion list` in the jail) and delete it, or any agent you no longer need"}
-		}
-		// The roles row reports a hub that answered unusably.
-		return checkResult{name, true, "not checked: " + err.Error(), ""}
-	}
-	detail := fmt.Sprintf("largest page %d KiB of the %d MiB lever reads", largest>>10, capMiB)
-	if largest > hubapi.AgentListReplyCap/2 {
-		return checkResult{name, true, detail,
-			"agent records carry their full task text and last status message; delete agents you no longer need before a page reaches the cap, " +
-				"when `lever up` can no longer check or resume them"}
-	}
-	return checkResult{name, true, detail, ""}
-}
-
-type agentRoleLister func(ctx context.Context, project string) ([]hubapi.Agent, error)
-
-// checkAgentRoles reports agent records that store no authorization role.
-//
-// The role is written at create and immutable after, and scion resolves an
-// unset stored role to full at dispatch and on every token refresh. `scion
-// resume` takes no --role, so the only repair is deleting the agent.
-//
-// On a roles-aware scion an unrolled record is a live promotion and fails. On
-// an older one it is harmless, but the row warns, since it is where an
-// operator learns before a pin bump that the bump will promote them. An
-// unreachable hub is not a finding; one that answered unusably is.
-func checkAgentRoles(ctx context.Context, project string, rolesSupported func(context.Context) (bool, error), list agentRoleLister) checkResult {
-	const name = "agent authorization roles"
-	if list == nil || rolesSupported == nil {
-		return checkResult{name, true, "not checked", ""}
-	}
-	agents, err := list(ctx, project)
-	if err != nil {
-		if hubAnswered(err) {
-			return checkResult{name, false,
-				"could not read the hub's agent records: " + err.Error(),
-				"the hub answered, so this is not a down instance — check the controller PAT " +
-					"(`" + stateDirName() + "/`) and that the hub knows a project named " + project}
-		}
-		return checkResult{name, true, "not checked (hub not reachable): " + err.Error(), ""}
-	}
-	if len(agents) == 0 {
-		return checkResult{name, true, "no agent records yet", ""}
-	}
-
-	// A grandfathered role is scion's migration writing `full` where nothing was
-	// stored: the same hazard as an unrolled record.
-	var unrolled, held []string
-	for _, a := range agents {
-		switch {
-		case a.RoleGrandfathered:
-			unrolled = append(unrolled, a.Slug+" (grandfathered to "+a.Role+")")
-		case a.Role == "":
-			unrolled = append(unrolled, a.Slug)
-		default:
-			held = append(held, a.Slug+"="+a.Role)
-		}
-	}
-	if len(unrolled) == 0 {
-		return checkResult{name, true,
-			fmt.Sprintf("%d record(s), all carry a stored role: %s", len(agents), strings.Join(held, ", ")), ""}
-	}
-
-	// The scion is probed only now, so one that cannot answer does not turn a
-	// clean instance into a finding.
-	roles, perr := rolesSupported(ctx)
-	if perr != nil {
-		return checkResult{name, true,
-			fmt.Sprintf("not checked (cannot tell whether this scion understands roles: %v); %d record(s) store none: %s",
-				perr, len(unrolled), strings.Join(unrolled, ", ")), ""}
-	}
-	if !roles {
-		return checkResult{name, true,
-			fmt.Sprintf("%d record(s) store no role: %s — harmless on this scion, which predates roles (scion#1089), "+
-				"but a pin at or after scion#1102 resolves an unset role to FULL, and `lever up` will then refuse to resume them",
-				len(unrolled), strings.Join(unrolled, ", ")), ""}
-	}
-	return checkResult{name, false,
-		fmt.Sprintf("%d record(s) store no role while this scion resolves that to FULL hub authority: %s",
-			len(unrolled), strings.Join(unrolled, ", ")),
-		"a stored role is immutable and `scion resume` cannot set one — delete each agent so lever recreates it with " +
-			"--role baseline (its conversation is LOST), or pin a scion older than scion#1089"}
-}
-
-// agentSessionReader reads an agent's hub token expiry and whether its harness
-// runs, from inside its container. Both are the agent's own word: doctor turns
-// them into a verdict and a time and never prints what the container said.
-type agentSessionReader interface {
-	HubToken(ctx context.Context, ref string) (jail.HubTokenTimes, error)
-	HarnessAlive(ctx context.Context, ref string) (bool, error)
-}
-
-// strandedReader is the optional part of an agentSessionReader that asks
-// podman whether a created container was made in an earlier guest boot
-// (jail.ContainerStrandedCreated).
-type strandedReader interface {
-	StrandedCreated(ctx context.Context, ref string) (bool, error)
-}
-
-// agentLister reads scion's agent records: phase and container status, which
-// the hub's record (hubapi.Agent) lacks.
-type agentLister func(ctx context.Context, project string) ([]scionpkg.Agent, error)
+// exitReader reports the exit code of an agent's container when podman
+// lists it exited (podmanrt.Runtime.LastExit).
+type exitReader func(ctx context.Context, agent string) (code int, exited bool, err error)
 
 // checkManagerLive reports whether the manager is actually up: a record, a
-// running phase, a live container, and a harness still turning. It is the one
-// row that says the agent works, not just the plumbing.
+// running phase (the record and podman agree), and a harness still turning.
+// It is the one row that says the agent works, not just the plumbing.
 //
-// Activity is what scion's Claude Code hooks report (scion.Activity*), with
-// its age. Crashed and offline fail. Stalled passes: the hub's stall sweeper
-// marks an idle manager the same way as a stuck one, so the row names both
-// readings (the guest DNS row fails on the common cause). A list error is "not
-// checked", never a pass.
+// Activity is the agent's own report (its hooks and report_status), with
+// its age. Crashed and offline fail. Stalled passes: an idle manager reads
+// the same way as a stuck one, so the row names both readings. A list error
+// is "not checked", never a pass.
 //
-// The session reader (nil = not probed) exposes two faults behind a live
-// container. An expired hub token fails the row whatever the activity:
-// sciontool's refresh timer stands still while the host sleeps and an expired
-// token cannot refresh itself. A stopped phase over a running container is
-// told apart by whether claude still runs (another claude firing the shared
-// SessionEnd hook leaves it running).
-//
-// A forced resume that died because claude --continue found no conversation
-// is named as such: logTail (nil = not read) is matched for a fixed phrase only
-// (apply.NoConversationInLog) and never printed.
-func checkManagerLive(ctx context.Context, project, name string, list agentLister, session agentSessionReader, logTail containerLogReader, now time.Time) checkResult {
+// A container that exited is named with its exit code and the fixed hint
+// for it (apply.ExitHint); lastExit nil reads none. The code is the
+// agent's to forge, so it only picks one of the fixed hints.
+func checkManagerLive(ctx context.Context, project, name string, list agentLister, lastExit exitReader, now time.Time) checkResult {
 	const check = "manager agent"
 	if list == nil {
 		return checkResult{check, true, "not checked", ""}
@@ -894,208 +638,68 @@ func checkManagerLive(ctx context.Context, project, name string, list agentListe
 	if err != nil {
 		return checkResult{check, true, "not checked (could not list agents): " + firstLine(err.Error()), ""}
 	}
-	a := scionpkg.FindAgent(agents, name)
+	a := agentrt.FindAgent(agents, name)
 	if a == nil {
 		return checkResult{check, false, fmt.Sprintf("no record for manager %q — nothing is running this instance", name),
 			"run `lever up`"}
 	}
-	ref := jail.ContainerName(hubProjectKey(project), name)
-	if a.Phase == "running" && scionpkg.ContainerLive(a.ContainerStatus) {
-		if session != nil {
-			if tok, err := session.HubToken(ctx, ref); err == nil && tok.Expired() {
-				return checkResult{check, false,
-					fmt.Sprintf("%q is running (container %s; %s), but its hub token expired at %s (%s ago by the guest clock): every reply, status update and heartbeat it sends fails with 401 — the agent's token refresh timer stands still while the host sleeps, and an expired token cannot refresh itself",
-						name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now), tok.Expiry.Format(time.RFC3339), tok.Now.Sub(tok.Expiry).Truncate(time.Second)),
-					hubTokenFix(name, project)}
-			}
-		}
-		if a.Activity == scionpkg.ActivityStalled {
-			// The stall sweeper also marks a manager idle at its prompt as stalled, the
-			// normal state of an instance nobody talked to, so it cannot fail the row. The
+	if a.Phase == agentrt.PhaseRunning {
+		if a.Activity == agentrt.ActivityStalled {
+			// An idle manager at its prompt reads stalled too, the normal state
+			// of an instance nobody talked to, so it cannot fail the row. The
 			// detail says how to tell a stuck turn apart.
 			return checkResult{check, true,
 				fmt.Sprintf("%q is running (container %s; %s) — idle at its prompt, or a turn that never finished: `lever attach` shows which (a stuck LLM call ends in `Request timed out`; then check the `guest DNS` and credential rows)",
-					name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
+					name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 		}
-		if a.Activity == scionpkg.ActivityQuotaExhausted {
+		if a.Activity == agentrt.ActivityQuotaExhausted {
 			return checkResult{check, false,
-				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a rate-limit or quota error from the model provider", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
+				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a rate-limit or quota error from the model provider", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
 				"wait for the provider's limit to reset (`lever attach` shows the error and any retry time), then message the manager to retry; `lever usage` shows recent use"}
 		}
-		if scionpkg.ActivityTurnFailed(a.Activity) {
+		if agentrt.ActivityTurnFailed(a.Activity) {
 			// The harness is alive at its prompt, but its last turn ended on a
 			// model, API or auth error, and every turn fails the same way until
-			// the cause is fixed. The stall sweeper leaves it alone, so this row
-			// is where it shows.
+			// the cause is fixed.
 			return checkResult{check, false,
-				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a model, API or auth error — it answers nothing until that is fixed", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
+				fmt.Sprintf("manager %q is running (container %s; %s), but its last turn ended on a model, API or auth error — it answers nothing until that is fixed", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)),
 				"`lever attach` shows the error; check the credential row, and on lima the `guest DNS` row; the next message to the manager retries the turn"}
 		}
-		if scionpkg.ActivityDead(a.Activity) {
+		if agentrt.ActivityDead(a.Activity) {
 			return checkResult{check, false,
 				fmt.Sprintf("manager %q has a live container but its harness is %s — it is not completing turns", name, activityAge(a, now)),
 				"`lever attach` shows the harness (a stuck LLM call ends in `Request timed out`); on lima check the `guest DNS` row (lever#34), then the credential row; `lever stop` and `lever up` restart the harness"}
 		}
-		return checkResult{check, true, fmt.Sprintf("%q is running (container %s; %s)", name, scionpkg.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
+		return checkResult{check, true, fmt.Sprintf("%q is running (container %s; %s)", name, agentrt.ContainerLabel(a.ContainerStatus), activityAge(a, now)), ""}
 	}
-	if a.Phase == "running" && a.ContainerStatus == "" {
-		// The container column comes from the runtime broker's heartbeat; a blank is
-		// "cannot tell", never a death or a pass.
-		return checkResult{check, true, fmt.Sprintf("%q is running; not checked further (no container status reported yet)", name), ""}
+	detail := fmt.Sprintf("manager %q is not live: phase %s", name, agentrt.BoundedQuote(a.Phase))
+	if a.ContainerStatus != "" {
+		detail += ", container " + agentrt.BoundedQuote(a.ContainerStatus)
 	}
-	if a.Phase == scionpkg.PhaseStopped && scionpkg.ContainerLive(a.ContainerStatus) && session != nil {
-		alive, err := session.HarnessAlive(ctx, ref)
-		switch {
-		case err == nil && alive:
-			return checkResult{check, false,
-				fmt.Sprintf("manager %q's session ended in the hub (phase stopped), but claude still runs in its container (%s) — another claude process in the container (such as `claude mcp list` through podman exec) fired the shared SessionEnd hook; the hub refuses `lever attach`, and a resume would start a new session (no --continue)",
-					name, scionpkg.ContainerLabel(a.ContainerStatus)),
-				"run `lever apply`: it has the agent report its session running again, and the conversation continues (`lever stop` does the same before it suspends)"}
-		case err == nil:
-			return checkResult{check, false,
-				fmt.Sprintf("manager %q's claude has exited (phase stopped; container %s)", name, scionpkg.ContainerLabel(a.ContainerStatus)),
-				stoppedResumeFix}
-		}
-	}
-	if strings.EqualFold(a.ContainerStatus, "created") &&
-		(a.Phase == scionpkg.PhaseStopped || a.Phase == scionpkg.PhaseSuspended || a.Phase == scionpkg.PhaseError || a.Phase == scionpkg.PhaseHalted) {
-		return checkResult{check, false,
-			fmt.Sprintf("manager %q is not live: phase %s over a container podman lists as created (a start the VM's power-off interrupted leaves one) — the hub counts a created container as running, so a stop claim it holds on the manager is released only once that container is removed, and every resume is refused with `start_in_progress: A stop is in progress`",
-				name, scionpkg.BoundedQuote(a.Phase)),
-			"run `lever up`: when the hub refuses the resume that way, lever removes the stopped container (its writable layer, files outside the agent home and the tree, is lost as on any scion resume), waits for the hub to release the claim and resumes (the conversation is in the agent home and is kept). " + apply.StopClaimManualFix(ref)}
-	}
-	if a.Phase == scionpkg.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
-		if sr, ok := session.(strandedReader); ok {
-			if stranded, err := sr.StrandedCreated(ctx, ref); err == nil && stranded {
-				return checkResult{check, false,
-					fmt.Sprintf("manager %q is not live: the hub says running, but podman created its container in an earlier guest boot and never started it (the guest stopped between podman's create and its start), and nothing will start it now", name),
-					"run `lever up`: it removes that container (its writable layer, files outside the agent home and the tree, is lost as on any scion resume) and resumes the manager. When the hub still holds the start the guest interrupted, lever stops the record first to cancel it, and the manager comes back in a new claude session: the old conversation stays in the agent home (`lever attach`, then /resume)"}
+	var fix string
+	switch a.Phase {
+	case agentrt.PhaseSuspended:
+		fix = "run `lever up` to resume it on its conversation"
+	case agentrt.PhaseStopped:
+		fix = stoppedResumeFix
+	case agentrt.PhaseError:
+		fix = "run `lever up`: it resumes the manager on its conversation (`lever up --fresh` discards it, after a backup)"
+		if lastExit != nil {
+			if code, exited, err := lastExit(ctx, name); err == nil && exited {
+				detail += fmt.Sprintf(" — its container exited with code %d", code)
+				if hint := apply.ExitHint(code); hint != "" {
+					detail += ": " + hint
+				}
 			}
 		}
-	}
-	fix := "run `lever up` to resume it"
-	if a.Phase == scionpkg.PhaseStopped {
-		fix = stoppedResumeFix
-	}
-	if a.Phase == scionpkg.PhaseHalted {
-		fix = haltedResumeFix
-	}
-	if a.Phase == "error" {
-		fix = "run `lever up` (an error-phase record is resumed with --force; if that fails the record and its conversation are kept, and `lever up --fresh` is the way to discard them) — its container log in the guest holds the harness's last output"
-	}
-	detail := fmt.Sprintf("manager %q is not live: phase %s, container %s", name, scionpkg.BoundedQuote(a.Phase), scionpkg.BoundedQuote(a.ContainerStatus))
-	// Only an error-phase record: `lever up` resumes it with --force and
-	// --continue. A stopped record resumes in a new session anyway.
-	if a.Phase == scionpkg.PhaseError && logTail != nil {
-		if tail, err := logTail(ctx, ref); (err == nil || tail != "") && apply.NoConversationInLog(tail) {
-			return checkResult{check, false, detail + " — its claude found no conversation to continue, so the manager was most likely never used", noConversationFix}
-		}
+	default:
+		fix = "run `lever doctor` again in a minute; if it stays so, `lever up`"
 	}
 	return checkResult{check, false, detail, fix}
 }
 
-// containerLogReader reads the tail of an agent container's log: the agent's
-// word, matched for fixed phrases and never printed.
-type containerLogReader func(ctx context.Context, ref string) (string, error)
-
-// noConversationFix is the fix for a manager whose claude found no
-// conversation to continue.
-const noConversationFix = "run `lever up`: it starts the manager fresh on its own once it has checked from the guest that the agent home holds no transcript. " +
-	"`lever up --fresh` starts it fresh in any case, and loses nothing: it backs up any transcript first"
-
-// stoppedResumeFix: scion's hub resumes a stopped record with a fresh harness
-// session (only a suspended one gets --continue).
-// haltedResumeFix is the fix for a halted record: the platform ended the run
-// (an OOM kill, a VM reboot, a container that went missing), and scion
-// resumes it like a stopped one; lever up backs the conversation up first and
-// restores it once the manager is up.
-const haltedResumeFix = "run `lever up` — the platform ended the manager's run (an OOM kill, a VM reboot or a container that went missing; scion's phase halted). scion resumes it in a new claude session (no --continue), so lever up backs its conversation up first and restores it once the manager is up"
-
-const stoppedResumeFix = "run `lever up` — scion resumes a stopped record in a new claude session (no --continue); the old conversation stays in the agent home: `lever attach`, then `/resume`"
-
-func hubTokenFix(name, project string) string {
-	return "run `lever apply` — it runs `scion reset-auth` for each running agent whose hub token expired (no restart; the conversation is kept). By hand, in the guest: `scion reset-auth " + name + " -g " + project + "` with the controller PAT"
-}
-
-// checkAgentHubTokens fails on an expired hub token of the manager or any live
-// configured worker: everything that agent sends fails with 401 while its other
-// rows stay green. A token past its refresh point (2 h before expiry) warns:
-// sciontool's refresh timer counts the guest's monotonic clock, which stands
-// still while the host sleeps. An unreadable token is "not checked".
-//
-// Only a running or stopped agent fails, the phases `lever apply` heals; under
-// other phases the needed resume issues a new token. A running manager's
-// expired token is already the manager row's failure, so here it only warns.
-func checkAgentHubTokens(ctx context.Context, project, manager string, agents []string, list agentLister, session agentSessionReader) checkResult {
-	const check = "agent hub tokens"
-	if list == nil || session == nil {
-		return checkResult{check, true, "not checked", ""}
-	}
-	recs, err := list(ctx, project)
-	if err != nil {
-		return checkResult{check, true, "not checked (could not list agents): " + firstLine(err.Error()), ""}
-	}
-	var good, overdue, expired, otherPhase, unread []string
-	managerExpired := false
-	var fixFor string
-	for _, name := range agents {
-		a := scionpkg.FindAgent(recs, name)
-		if a == nil || !scionpkg.ContainerLive(a.ContainerStatus) {
-			continue
-		}
-		tok, err := session.HubToken(ctx, jail.ContainerName(hubProjectKey(project), name))
-		switch {
-		case err != nil:
-			unread = append(unread, name+" ("+jail.ProbeErrorClass(err)+")")
-		case tok.Expired() && name == manager && a.Phase == scionpkg.PhaseRunning:
-			managerExpired = true
-		case tok.Expired() && (a.Phase == scionpkg.PhaseRunning || a.Phase == scionpkg.PhaseStopped):
-			expired = append(expired, fmt.Sprintf("%s (expired %s ago)", name, tok.Now.Sub(tok.Expiry).Truncate(time.Second)))
-			if fixFor == "" {
-				fixFor = name
-			}
-		case tok.Expired():
-			otherPhase = append(otherPhase, fmt.Sprintf("%s (expired, phase %s)", name, scionpkg.BoundedQuote(scionpkg.PhaseLabel(a.Phase))))
-		case tok.RefreshOverdue():
-			overdue = append(overdue, fmt.Sprintf("%s (refresh due %s ago, expires in %s)", name,
-				tok.Now.Sub(tok.Expiry.Add(-jail.AgentTokenRefreshMargin)).Truncate(time.Second), tok.Expiry.Sub(tok.Now).Truncate(time.Second)))
-		default:
-			good = append(good, fmt.Sprintf("%s (valid %s)", name, tok.Expiry.Sub(tok.Now).Truncate(time.Minute)))
-		}
-	}
-	notChecked := ""
-	if len(unread) > 0 {
-		notChecked = "; not checked (token unreadable): " + strings.Join(unread, ", ")
-	}
-	var warns, fixes []string
-	if managerExpired {
-		warns = append(warns, manager+"'s token expired (the manager agent row reports it)")
-		fixes = append(fixes, hubTokenFix(manager, project))
-	}
-	if len(otherPhase) > 0 {
-		warns = append(warns, "expired under a phase `lever apply` does not heal: "+strings.Join(otherPhase, ", "))
-		fixes = append(fixes, "bring the agent back to running (`lever up` for the manager, a resume for a worker): the resume issues it a new token")
-	}
-	if len(overdue) > 0 {
-		warns = append(warns, "refresh overdue: "+strings.Join(overdue, ", ")+" — sciontool's refresh timer stands still while the host sleeps; it may still fire in time")
-		fixes = append(fixes, "if the token expires first, `lever apply` resets it (`scion reset-auth`, no restart)")
-	}
-	switch {
-	case len(expired) > 0:
-		detail := "expired: " + strings.Join(expired, ", ") + " — every reply, status update and heartbeat from these agents fails with 401, and an expired token cannot refresh itself"
-		if len(warns) > 0 {
-			detail += "; also " + strings.Join(warns, "; ")
-		}
-		return checkResult{check, false, detail + notChecked, hubTokenFix(fixFor, project)}
-	case len(warns) > 0:
-		return warnResult(check, strings.Join(warns, "; ")+notChecked, strings.Join(fixes, "; "))
-	case len(good) == 0 && len(unread) == 0:
-		return checkResult{check, true, "no running agent", ""}
-	case len(good) == 0:
-		return checkResult{check, true, strings.TrimPrefix(notChecked, "; "), ""}
-	}
-	return checkResult{check, true, strings.Join(good, ", ") + notChecked, ""}
-}
+// stoppedResumeFix: a stopped record's next start is a new claude session.
+const stoppedResumeFix = "run `lever up` — a stopped manager starts in a new claude session; the old conversation stays in the agent home: `lever attach`, then `/resume`"
 
 // guestDNSProbeName is the name every subscription-mode agent must resolve on
 // its first turn.
@@ -1162,7 +766,7 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 		}
 		return checkResult{check, true, "guest ready; manager container not checked", ""}
 	}
-	has, err := probe(ctx, managerRef, apply.KVMDevice)
+	has, err := probe(ctx, managerRef, podmanrt.KVMDevice)
 	if err != nil {
 		if !on {
 			return checkResult{check, true, "nested_virt off; manager container not checked: " + firstLine(err.Error()), ""}
@@ -1180,34 +784,34 @@ func checkNestedVirt(ctx context.Context, on, lima bool, jr proc.Runner, manager
 	return checkResult{check, true, "guest /dev/kvm 0666, manager has /dev/kvm, no legacy drop-in", ""}
 }
 
-func activityAge(a *scionpkg.Agent, now time.Time) string {
+func activityAge(a *agentrt.Agent, now time.Time) string {
 	if a.Activity == "" {
 		return "no activity reported"
 	}
 	// The activity is the agent's own report: only a known label is shown.
-	activity := scionpkg.ActivityLabel(a.Activity)
+	activity := agentrt.ActivityLabel(a.Activity)
 	if a.LastActivityEvent.IsZero() {
 		return "activity " + activity
 	}
 	return fmt.Sprintf("activity %s, %s ago", activity, now.Sub(a.LastActivityEvent).Truncate(time.Second))
 }
 
-// checkManagerImage compares the image the manager record was created with
-// against manager.image, under the name agents run it as (imageref.Agent). A
-// record keeps its image for life, so after an edit the version row (which
-// inspects the configured image) reads green while the manager runs something
-// else. Podman may qualify the ref (docker.io/, localhost/), so refs are
-// compared normalised.
+// checkManagerImage compares the image in the manager's record against
+// manager.image, under the name agents run it as (imageref.Agent). lever up
+// and apply write the config into the record only at the next start, so
+// after an edit the version row (which inspects the configured image) reads
+// green while a running manager still runs the old one. Podman may qualify
+// the ref (docker.io/, localhost/), so refs are compared normalised.
 //
 // A record on an unqualified name, or with no image, fails, for the manager
-// and for a worker, which lever and the broker refuse to keep or resume:
-// scion rewrites that name, or the default a record with none runs, to the
-// hub's image registry at every start, and any agent can set the registry
-// between applies.
+// and for a worker: Lever writes every record on the qualified name the
+// image is loaded under (imageref.Agent), so such a record is not one Lever
+// wrote, and podman could resolve its name against a registry instead of the
+// loaded image.
 func checkManagerImage(ctx context.Context, project, name, configured string, list agentLister) checkResult {
 	const check = "manager image"
 	if configured == "" {
-		return checkResult{check, false, "manager.image is not set, so a new agent record would run a default image name the hub rewrites to its image registry; lever refuses to start the manager or a fresh worker", "set manager.image in " + config.CanonicalName + " (e.g. " + imageref.Registry + "/lever-claude)"}
+		return checkResult{check, false, "manager.image is not set, so lever has no image to start an agent on; it refuses to start the manager or a fresh worker", "set manager.image in " + config.CanonicalName + " (e.g. " + imageref.Registry + "/lever-claude)"}
 	}
 	if list == nil {
 		return checkResult{check, true, "not checked", ""}
@@ -1228,18 +832,18 @@ func checkManagerImage(ctx context.Context, project, name, configured string, li
 	}
 	bareDetail := ""
 	if len(bare) > 0 {
-		bareDetail = fmt.Sprintf("%s created on an unqualified image name or none, which scion rewrites to the hub's image registry at every start; an agent can point that registry at its own between applies, so lever refuses to start these records", strings.Join(bare, ", "))
+		bareDetail = fmt.Sprintf("%s recorded on an unqualified image name or none, which lever never writes: podman could resolve such a name against a registry instead of the image lever loaded", strings.Join(bare, ", "))
 	}
-	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager with `lever up --fresh --keep-conversation`, a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
-	a := scionpkg.FindAgent(agents, name)
+	const bareFix = "recreate them on " + imageref.Registry + "/ names: the manager takes manager.image at its next start (`lever stop && lever up`), a worker with `lever worker recycle NAME` (or `lever worker purge NAME --force`, then `lever worker start NAME`)"
+	a := agentrt.FindAgent(agents, name)
 	switch {
 	case a != nil && a.Image != "" && !jail.SameImageRef(a.Image, want) && !jail.SameImageRef(a.Image, configured):
-		detail := fmt.Sprintf("manager %q was created on %s but manager.image is now %s — a resume keeps the record's image", name, a.Image, want)
+		detail := fmt.Sprintf("manager %q's record runs %s but manager.image is now %s", name, a.Image, want)
 		if bareDetail != "" {
 			detail += "; " + bareDetail
 		}
 		return checkResult{check, false, detail,
-			"run `lever up --fresh --keep-conversation` to recreate the manager on the configured image and keep its conversation (plain `--fresh` starts a new one; both back the old one up first)"}
+			"run `lever stop && lever up`: the manager takes the configured image at its next start, on its conversation"}
 	case bareDetail != "":
 		return checkResult{check, false, bareDetail, bareFix}
 	case a == nil:
@@ -1248,7 +852,7 @@ func checkManagerImage(ctx context.Context, project, name, configured string, li
 	return checkResult{check, true, fmt.Sprintf("%q runs %s, as configured", name, a.Image), ""}
 }
 
-// networkCheckedAgents is the manager (whose scion slug is the instance name)
+// networkCheckedAgents is the manager (named after the instance)
 // and each declared worker.
 func networkCheckedAgents(manager string, workers []string) []string {
 	return append([]string{manager}, workers...)
@@ -1256,22 +860,15 @@ func networkCheckedAgents(manager string, workers []string) []string {
 
 type netModeLister func(ctx context.Context, ref string) (string, error)
 
-// checkAgentNetwork finds agent containers not in their own pasta netns. On
-// podman 4.9 a container created without lever's drop-in runs slirp4netns,
-// where host.containers.internal resolves to the guest's own address, which
-// LEVER_EGRESS drops, so the agent cannot reach the hub. scion itself puts an
-// agent on slirp4netns:allow_host_loopback=true on podman before 5 when
-// slirp4netns is installed, which reaches the hub but exposes the guest's
-// loopback outside lever's pasta setup; that is a finding too. scion passes
-// its own pasta options (pasta:--map-host-loopback,...), so a pasta: mode is
-// pasta. The mode is fixed at create; a stop and an up recreate the container
-// and keep the conversation.
-func checkAgentNetwork(ctx context.Context, project string, agents []string, forceHost bool, list agentLister, modes netModeLister) checkResult {
+// checkAgentNetwork finds agent containers not in their own pasta netns
+// with lever's drop-in. Only a bare "pasta" mode passes: the drop-in carries
+// no loopback mapping, so a container whose mode carries its own options
+// ("pasta:--map-host-loopback,..." from a Lever 1.x agent) or that runs
+// slirp4netns (podman 4.9's default) can reach the guest's loopback. The mode
+// is fixed at create; a stop and an up recreate every container and keep
+// the conversations.
+func checkAgentNetwork(ctx context.Context, project string, agents []string, list agentLister, modes netModeLister) checkResult {
 	const check = "agent network"
-	if forceHost {
-		// The escape hatch runs every agent on host networking on purpose.
-		return checkResult{check, true, "not checked (" + jail.ForceHostNetworkEnv + " is set: agents share the guest's network)", ""}
-	}
 	if list == nil || modes == nil {
 		return checkResult{check, true, "not checked", ""}
 	}
@@ -1279,16 +876,16 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 	if err != nil {
 		return checkResult{check, true, "not checked (could not list agents): " + firstLine(err.Error()), ""}
 	}
-	var wrong, unchecked []string
-	checked, slirp := 0, false
+	var loopback, wrong, unchecked []string
+	checked := 0
 	for _, name := range agents {
-		a := scionpkg.FindAgent(records, name)
+		a := agentrt.FindAgent(records, name)
 		if a == nil {
 			continue
 		}
 		ref := a.ContainerID
 		if ref == "" {
-			ref = jail.ContainerName(hubProjectKey(project), name)
+			ref = jail.ContainerName(projectKey(project), name)
 		}
 		mode, err := modes(ctx, ref)
 		if errors.Is(err, jail.ErrNoContainer) {
@@ -1299,35 +896,27 @@ func checkAgentNetwork(ctx context.Context, project string, agents []string, for
 			continue
 		}
 		checked++
-		if !isPastaNetworkMode(mode) {
+		switch {
+		case mode == "pasta":
+		case strings.HasPrefix(mode, "pasta:") || strings.HasPrefix(mode, "slirp4netns"):
+			loopback = append(loopback, name+" ("+mode+")")
+		default:
 			wrong = append(wrong, name+" ("+mode+")")
-			if strings.HasPrefix(mode, "slirp4netns") {
-				slirp = true
-			}
 		}
 	}
-	if len(wrong) > 0 {
-		detail := fmt.Sprintf("agent %s not in its own pasta netns: it cannot reach the hub at host.containers.internal", braceList(wrong))
-		fix := "run `lever apply` (writes the pasta drop-in), then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"
-		if slirp {
-			detail = fmt.Sprintf("agent %s not in its own pasta netns: on slirp4netns it cannot reach the hub, or, with allow_host_loopback, reaches the guest's whole loopback outside lever's pasta setup", braceList(wrong))
-			fix = "remove the slirp4netns package in the guest (scion prefers it over pasta on podman before 5), run `lever apply`, then `lever stop` and `lever up`: scion recreates each stopped container, and the manager conversation is kept"
-		}
-		return checkResult{check, false, detail, fix}
-	}
-	if len(unchecked) > 0 {
+	const fix = "run `lever stop`, then `lever up`: every container is recreated with lever's pasta drop-in, and the conversations are kept"
+	switch {
+	case len(loopback) > 0:
+		return checkResult{check, false,
+			fmt.Sprintf("agent %s not on lever's pasta setup: it can reach the guest's loopback", braceList(append(loopback, wrong...))), fix}
+	case len(wrong) > 0:
+		return checkResult{check, false, fmt.Sprintf("agent %s not in its own pasta netns", braceList(wrong)), fix}
+	case len(unchecked) > 0:
 		return checkResult{check, true, fmt.Sprintf("could not inspect %s", braceList(unchecked)), ""}
-	}
-	if checked == 0 {
+	case checked == 0:
 		return checkResult{check, true, "no agent containers to check", ""}
 	}
 	return checkResult{check, true, fmt.Sprintf("%d agent container(s) run pasta", checked), ""}
-}
-
-// isPastaNetworkMode reports whether a container's HostConfig.NetworkMode is
-// pasta, bare or with the options scion adds for host loopback.
-func isPastaNetworkMode(mode string) bool {
-	return mode == "pasta" || strings.HasPrefix(mode, "pasta:")
 }
 
 type mountLister func(ctx context.Context, ref string) ([]string, error)
@@ -1336,11 +925,12 @@ type mountLister func(ctx context.Context, ref string) ([]string, error)
 // broker.WorkerSpec.TicketDir).
 const workerTicketMount = "/run/lever"
 
-// checkWorkerTicketMounts finds worker records without the /run/lever mount:
-// scion keeps a record's volumes for life, so such a worker's next re-enrolment
-// cannot find a ticket (the broker stages none in the tree). The fix is a
-// purge and a re-dispatch. The container is found by the id scion reports or
-// else by scion's container name. A listing or inspect failure is "not
+// checkWorkerTicketMounts finds worker containers without the /run/lever
+// mount: Lever's runtime binds each worker's start directory there at every
+// start, and the broker stages a worker's ticket nowhere else (never in the
+// tree), so such a container's next enrolment cannot find one. The fix is a
+// purge and a re-dispatch. The container is found by the id the runtime
+// reports or else by its name. A listing or inspect failure is "not
 // checked", never a pass.
 func checkWorkerTicketMounts(ctx context.Context, project string, workers []string, list agentLister, mounts mountLister) checkResult {
 	const check = "worker ticket mounts"
@@ -1357,13 +947,13 @@ func checkWorkerTicketMounts(ctx context.Context, project string, workers []stri
 	var stale, unchecked []string
 	checked := 0
 	for _, name := range workers {
-		a := scionpkg.FindAgent(agents, name)
+		a := agentrt.FindAgent(agents, name)
 		if a == nil {
 			continue
 		}
 		ref := a.ContainerID
 		if ref == "" {
-			ref = jail.ContainerName(hubProjectKey(project), name)
+			ref = jail.ContainerName(projectKey(project), name)
 		}
 		targets, err := mounts(ctx, ref)
 		if errors.Is(err, jail.ErrNoContainer) {
@@ -1380,7 +970,7 @@ func checkWorkerTicketMounts(ctx context.Context, project string, workers []stri
 	}
 	if len(stale) > 0 {
 		return checkResult{check, false,
-			fmt.Sprintf("worker %s was created before the guest ticket channel (no %s mount): its next enrolment cannot find a ticket",
+			fmt.Sprintf("worker %s runs in a container without the %s mount, which lever's runtime gives every worker it starts: its next enrolment cannot find a ticket",
 				braceList(stale), workerTicketMount),
 			fmt.Sprintf("run `lever worker purge %s --force`, then dispatch it again from the manager (its work product in the tree is kept)", braceList(stale))}
 	}
@@ -1401,8 +991,8 @@ type mountInspector func(ctx context.Context, ref string) ([]jail.Mount, error)
 // of its manager.read_only plan (apply.ManagerTreeMountGaps): each entry
 // read-only in place; each pin (an entry's ancestors, every worker dir and its
 // ancestors) a mount point, which cannot be renamed away; each from the same
-// directory of the in-jail tree. scion keeps a record's volumes for life, so
-// only a fresh create adds a new entry's mount.
+// directory of the in-jail tree. The record takes the plan at each start, so
+// a new entry is mounted from the manager's next start.
 //
 // The inspect is not enough: when the host replaces a protected directory
 // after the create, podman still lists the read-only mount while container
@@ -1412,13 +1002,7 @@ type mountInspector func(ctx context.Context, ref string) ([]jail.Mount, error)
 // container, which the agent controls). A check that cannot run, or a stopped
 // container, warns, never passes. A first process in a namespace made inside
 // the container fails the row.
-//
-// The row also reports stale mounts (apply.ManagerStaleTreeMounts): one the
-// config dropped, or whose host directory is gone, which fails because the
-// next resume cannot recreate the container. That half runs even with
-// read_only unset, and with no container it reads the hub record's volumes
-// (record; nil skips it).
-func checkManagerReadOnly(ctx context.Context, project, tree, name string, want []config.TreeMount, list agentLister, inspect mountInspector, record recordVolumeReader, live liveMountChecker) checkResult {
+func checkManagerReadOnly(ctx context.Context, project, name string, want []config.TreeMount, list agentLister, inspect mountInspector, live liveMountChecker) checkResult {
 	const check = "manager read-only paths"
 	notChecked := func(detail string) checkResult {
 		if len(want) == 0 {
@@ -1433,54 +1017,32 @@ func checkManagerReadOnly(ctx context.Context, project, tree, name string, want 
 	if err != nil {
 		return notChecked("not checked (could not list agents): " + firstLine(err.Error()))
 	}
-	a := scionpkg.FindAgent(agents, name)
+	a := agentrt.FindAgent(agents, name)
 	if a == nil {
 		return notChecked("not checked (no manager record)")
 	}
 	ref := a.ContainerID
 	if ref == "" {
-		ref = jail.ContainerName(hubProjectKey(project), name)
+		ref = jail.ContainerName(projectKey(project), name)
+	}
+	if len(want) == 0 {
+		return checkResult{check, true, "none configured", ""}
 	}
 	mounts, err := inspect(ctx, ref)
 	if err != nil {
-		if record != nil {
-			if vols, rerr := record(ctx, hubProjectKey(project), name); rerr == nil {
-				if stale := apply.ManagerStaleTreeMounts(project, tree, want, vols); !stale.Empty() {
-					r := staleTreeMountsResult(check, name, stale)
-					r.detail += " (read from the hub record: no manager container to inspect)"
-					return r
-				}
-			}
-		}
 		if errors.Is(err, jail.ErrNoContainer) {
 			return notChecked("not checked (no manager container)")
 		}
 		return notChecked("not checked (could not inspect the manager container): " + firstLine(err.Error()))
 	}
-	stale := apply.ManagerStaleTreeMounts(project, tree, want, mounts)
-	if len(want) == 0 {
-		if !stale.Empty() {
-			return staleTreeMountsResult(check, name, stale)
-		}
-		return checkResult{check, true, "none configured", ""}
-	}
-	r := managerReadOnlyGaps(ctx, check, project, name, ref, a.ContainerStatus, want, mounts, live)
-	if stale.Empty() {
-		return r
-	}
-	sr := staleTreeMountsResult(check, name, stale)
-	if r.fix == "" {
-		return sr
-	}
-	// Both: the row fails if either does, and names both, with both fixes.
-	return checkResult{check, r.ok && sr.ok, r.detail + "; also " + stale.String(), r.fix + "; and " + sr.fix}
+	return managerReadOnlyGaps(ctx, check, project, name, ref, a.ContainerStatus, want, mounts, live)
 }
 
 // managerReadOnlyGaps is checkManagerReadOnly's half for the current plan.
 func managerReadOnlyGaps(ctx context.Context, check, project, name, ref, containerStatus string, want []config.TreeMount, mounts []jail.Mount, live liveMountChecker) checkResult {
 	gaps := apply.ManagerTreeMountGaps(project, want, mounts)
 	if gaps.Empty() {
-		if !scionpkg.ContainerLive(containerStatus) {
+		if !agentrt.ContainerLive(containerStatus) {
 			return warnResult(check, "the mounts are listed, but the live check did not run (the manager container is not running), so a protected directory replaced on the host would go unnoticed",
 				"bring the manager up (`lever up`) and re-run doctor")
 		}
@@ -1512,16 +1074,6 @@ func managerReadOnlyGaps(ctx context.Context, check, project, name, ref, contain
 		}
 	}
 	return checkResult{check, true, fmt.Sprintf("%d path(s) read-only in %q, %d pin(s) mounted (checked live from the guest: each a mount point over the host's directory)", entries, name, pins), ""}
-}
-
-// staleTreeMountsResult: a gone directory fails (the next resume fails), a
-// dropped mount warns.
-func staleTreeMountsResult(check, name string, stale apply.StaleTreeMounts) checkResult {
-	detail := fmt.Sprintf("manager %q: %s", name, stale)
-	if len(stale.Gone) > 0 {
-		return checkResult{check, false, detail, stale.Fix()}
-	}
-	return warnResult(check, detail, stale.Fix())
 }
 
 // checkWorkerTreeBootstraps finds a bootstrap.json under a worker's own tree.
@@ -1679,175 +1231,6 @@ func checkMcpJsonInTree(tree string) checkResult {
 			"remove it — brokered MCP tools are registered at user scope by lever-agent; a .mcp.json in the tree re-adds ambient project-scope endpoints and conflicts"}
 	}
 	return checkResult{name, true, "none in tree", ""}
-}
-
-// goVersionProbe tells "not on PATH" from "on PATH but broken" (a dead
-// asdf/mise shim, typically exit status 126).
-func goVersionProbe(r proc.Runner) (string, error) {
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		return "", err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	res, err := r.Run(ctx, nil, goBin, "version")
-	if err != nil {
-		return "", fmt.Errorf("%s version: %w", goBin, err)
-	}
-	return res.Stdout, nil
-}
-
-// checkGoToolchain verifies a working Go toolchain when scion must be built
-// from source or a module version. A broken shim otherwise fails with an
-// opaque "exit status 126" deep inside apply. With prebuilt, a missing Go
-// passes: only a failed download falls back to the build.
-func checkGoToolchain(scion config.ScionConfig, prebuilt bool, p doctorProbes) checkResult {
-	const name = "go toolchain"
-	if scion.Source == "" && scion.Version == "" {
-		return checkResult{name, true, "scion build not required", ""}
-	}
-	out, err := p.goVersion()
-	if err != nil && prebuilt {
-		return checkResult{name, true, "not required: lever downloads this release's prebuilt scion " + scion.Version +
-			" (only a failed download builds it, which needs Go)", ""}
-	}
-	if err != nil {
-		return checkResult{name, false, "go toolchain not usable: " + err.Error(),
-			`put a REAL Go toolchain on PATH (not just an asdf/mise shim), e.g. export PATH="$HOME/.asdf/installs/golang/<ver>/go/bin:$PATH"; ` + "`go version` should print"}
-	}
-	have := strings.TrimSpace(out)
-	need, what := scionGoRequirement(scion)
-	local := goVersionOf(have)
-	if need == "" || local == "" || version.Compare(local, "go"+need) >= 0 {
-		return checkResult{name, true, have, ""}
-	}
-	if prebuilt {
-		return checkResult{name, true, have + "; not required: lever downloads this release's prebuilt scion " + scion.Version +
-			" (a failed download builds it, which needs Go " + need + " or a toolchain download)", ""}
-	}
-	tc := ""
-	if p.goToolchain != nil {
-		if v, err := p.goToolchain(); err == nil {
-			tc = strings.TrimSpace(v)
-		}
-	}
-	if goToolchainLocal(tc) {
-		return checkResult{name, false, fmt.Sprintf("%s, but %s needs Go %s and GOTOOLCHAIN=%s forbids a toolchain download: the scion build fails", have, what, need, tc),
-			"install Go " + need + " or later, or set GOTOOLCHAIN=auto (the first build then downloads go" + need + " from the Go module proxy)"}
-	}
-	return checkResult{name, true, fmt.Sprintf("%s; %s needs Go %s, so the first scion build downloads go%s from the Go module proxy (about 70 MB, the same egress as the module download; it fails with GOPROXY=off). Install Go %s or later to skip it",
-		have, what, need, need, need), ""}
-}
-
-// scionGoRequirement is the Go version the configured scion's go.mod asks
-// for and what to call that scion: read from a source tree's go.mod, or
-// known for ReleasePin. "" when lever cannot tell.
-func scionGoRequirement(sc config.ScionConfig) (need, what string) {
-	if sc.Source != "" {
-		b, err := os.ReadFile(filepath.Join(sc.Source, "go.mod"))
-		if err != nil {
-			return "", ""
-		}
-		for line := range strings.Lines(string(b)) {
-			if f := strings.Fields(line); len(f) == 2 && f[0] == "go" && goVersionRE.MatchString(f[1]) {
-				return f[1], "the scion source at " + sc.Source
-			}
-		}
-		return "", ""
-	}
-	if scionbin.IsReleasePin(sc.Version) {
-		return scionbin.ReleasePinGo, "scion " + sc.Version
-	}
-	return "", ""
-}
-
-var goVersionRE = regexp.MustCompile(`^1\.[0-9]+(\.[0-9]+)?$`)
-
-// goVersionOf is the "go1.N.M" word of `go version` output, "" when it has
-// none (a development build reads "devel").
-func goVersionOf(out string) string {
-	for _, f := range strings.Fields(out) {
-		if version.IsValid(f) && strings.HasPrefix(f, "go1.") {
-			return f
-		}
-	}
-	return ""
-}
-
-// goToolchainLocal reports a GOTOOLCHAIN that never downloads a newer
-// toolchain: local, or a minimum with +path.
-func goToolchainLocal(tc string) bool {
-	return tc == "local" || tc == "path" || strings.HasSuffix(tc, "+path")
-}
-
-// goEnvProbe is `go env key`.
-func goEnvProbe(r proc.Runner, key string) (string, error) {
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		return "", err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	res, err := r.Run(ctx, nil, goBin, "env", key)
-	if err != nil {
-		return "", fmt.Errorf("%s env %s: %w", goBin, key, err)
-	}
-	return res.Stdout, nil
-}
-
-// scionPrebuilt reports whether apply downloads the release's prebuilt scion
-// instead of building it, and its web UI too when the instance serves one (a
-// web UI build needs the module source, which is fetched with Go). The guest
-// is assumed to run the host's architecture.
-func scionPrebuilt(app *config.App) bool {
-	return app.Scion.Version != "" && scionbin.DownloadsRelease(app.Scion.Version, runtime.GOARCH) &&
-		(!app.ScionWebAssets() || scionbin.DownloadsWebUI(app.Scion.Version))
-}
-
-// webUIPrebuilt reports whether apply downloads the release's prebuilt scion
-// web UI instead of building it with node.
-func webUIPrebuilt(app *config.App) bool {
-	return app.ScionWebAssets() && app.Scion.Version != "" && scionbin.DownloadsWebUI(app.Scion.Version)
-}
-
-// nodeToolchainProbe validates node and npm for the scion web-asset build. It
-// probes inside the build's cache directory (creating it): a version manager
-// that walks up for a project file (asdf, mise) answers differently elsewhere.
-func nodeToolchainProbe(r proc.Runner) (string, error) {
-	root, err := webassets.CacheRoot()
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return "", fmt.Errorf("create web build cache %s: %w", root, err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return webassets.CheckNodeToolchain(ctx, r, root)
-}
-
-// checkNodeToolchain verifies node and npm can build scion's web UI when the
-// instance serves it; otherwise a broken toolchain shows up deep in a failed
-// apply. No UI to build passes, and so does a missing node when prebuilt
-// (only a failed download builds it).
-func checkNodeToolchain(app *config.App, prebuilt bool, p doctorProbes) checkResult {
-	const name = "node toolchain"
-	if !app.ScionWebAssets() {
-		return checkResult{name, true, "scion web UI build not required", ""}
-	}
-	version, err := p.nodeToolchain()
-	if err != nil && prebuilt {
-		return checkResult{name, true, "not required: lever downloads this release's prebuilt scion web UI for " + app.Scion.Version +
-			" (only a failed download builds it, which needs node and Go)", ""}
-	}
-	if err != nil {
-		fix := ""
-		if errors.Is(err, webassets.ErrNodeToolchain) {
-			fix = webassets.NodeToolchainFix
-		}
-		return checkResult{name, false, err.Error(), fix}
-	}
-	return checkResult{name, true, "node " + strings.TrimSpace(version), ""}
 }
 
 // checkOperatorSkills verifies the framework skills from `lever init` are
@@ -2119,7 +1502,7 @@ func checkClaudeVersion(imageRef, tarPath string, p doctorProbes) checkResult {
 	if v == "" {
 		return checkResult{name, true, "no claude_code_version label on " + source + " (pre-label image; rebuild to record it)", ""}
 	}
-	return checkResult{name, true, "baked " + v + " in " + source + " (a manager keeps the image it was created on until recreated: `lever up --fresh`; the manager image row compares the two)", ""}
+	return checkResult{name, true, "baked " + v + " in " + source + " (a running manager keeps its image until its next start: `lever stop && lever up`; the manager image row compares the two)", ""}
 }
 
 // checkLeverVersion compares the in-jail code baked into the manager image with
@@ -2135,7 +1518,7 @@ func checkClaudeVersion(imageRef, tarPath string, p doctorProbes) checkResult {
 func checkLeverVersion(imageRef, tarPath, host, hostFull string, hostABI int, p doctorProbes) checkResult {
 	const name = "agent lever version"
 	const rebuildFix = "rebuild the agent image from this lever's source (`make lever-image LEVER_IMAGE_FORCE=1`, then any instance image built FROM it), " +
-		"then `lever apply`; a running manager keeps its image until `lever up --fresh --keep-conversation`"
+		"then `lever apply`; a running manager keeps its image until its next start (`lever stop && lever up`)"
 	source := imageRef
 	var v, abi string
 	var err error
@@ -2189,293 +1572,6 @@ func checkLeverVersion(imageRef, tarPath, host, hostFull string, hostABI int, p 
 	}
 	return checkResult{name, true,
 		fmt.Sprintf("%s carries lever %s, host lever is %s — same release %s (the release is compared, not the commit)", source, v, hostFull, host), ""}
-}
-
-// checkPATTokens judges the hub tokens on disk by their mint records
-// (state.PATRecord): the scope set this lever mints, an expiry outside the
-// renew window. A UAT cannot list tokens, so a token without a record is a
-// finding (scion's 90-day default, no agent:message). The fix is a re-apply.
-func checkPATTokens(ctx context.Context, st state.State, remoteEnabled bool, known scopeKnownFunc, now time.Time) checkResult {
-	const name = "hub tokens"
-	const fix = "run `lever apply` (it re-mints the token as the controller and revokes the old one, while agents run)"
-	type tokenCheck struct {
-		label string
-		load  func() (string, error)
-		rec   func() (state.PATRecord, bool, error)
-		want  []string
-	}
-	crec, _, _ := st.LoadControllerPATRecord()
-	checks := []tokenCheck{{"controller", st.LoadControllerPAT, st.LoadControllerPATRecord,
-		controllerPATScopes(controllerLifecycle(ctx, known, crec), controllerInbox(ctx, known, crec), controllerProjectList(ctx, known, crec))}}
-	if remoteEnabled {
-		rrec, _, _ := st.LoadRemotePATRecord()
-		checks = append(checks, tokenCheck{"remote", st.LoadRemotePAT, st.LoadRemotePATRecord, remotePATScopes(controllerProjectList(ctx, known, rrec))})
-	}
-	var details []string
-	for _, c := range checks {
-		tok, err := c.load()
-		if err != nil {
-			return checkResult{name, false, c.label + " token: " + err.Error(), fix}
-		}
-		rec, found, err := c.rec()
-		if err != nil {
-			return checkResult{name, false, c.label + " token record: " + err.Error(), fix}
-		}
-		if reason := patMintReason(tok, rec, found, c.want, now); reason != "" {
-			return checkResult{name, false, c.label + " token: " + reason, fix}
-		}
-		if rec.ExpiresAt.IsZero() {
-			details = append(details, c.label+" expiry unknown (scion printed none at mint)")
-			continue
-		}
-		details = append(details, fmt.Sprintf("%s expires in %d days (%s)",
-			c.label, int(rec.ExpiresAt.Sub(now).Hours()/24), rec.ExpiresAt.Format("2006-01-02")))
-	}
-	return checkResult{name, true, strings.Join(details, "; "), ""}
-}
-
-type roleCeilingReader func(ctx context.Context, project string) (hubapi.RoleCeiling, error)
-
-// checkAgentRoleCeiling reports whether the hub caps agent creates in the
-// project at the role lever stamps. An unset ceiling reads as `full`, leaving
-// lever's --role stamp the only bound. The setting exists only on a scion with
-// roles, so the binary is probed first; an older scion is not a finding. An
-// unreachable hub is not a finding; one that answered unusably is.
-func checkAgentRoleCeiling(ctx context.Context, project, want string, rolesSupported func(context.Context) (bool, error), read roleCeilingReader) checkResult {
-	const name = "agent role ceiling"
-	if read == nil || rolesSupported == nil {
-		return checkResult{name, true, "not checked", ""}
-	}
-	roles, perr := rolesSupported(ctx)
-	if perr != nil {
-		return checkResult{name, true, fmt.Sprintf("not checked (cannot tell whether this scion understands roles: %v)", perr), ""}
-	}
-	if !roles {
-		return checkResult{name, true, "not applicable: this scion predates agent roles (scion#1089), so it has no ceiling setting", ""}
-	}
-	c, err := read(ctx, project)
-	if err != nil {
-		if hubAnswered(err) {
-			return checkResult{name, false,
-				"could not read the project's settings: " + err.Error(),
-				"the hub answered, so this is not a down instance — check the controller PAT " +
-					"(`" + stateDirName() + "/`) and that the hub knows a project named " + project}
-		}
-		return checkResult{name, true, "not checked (hub not reachable): " + err.Error(), ""}
-	}
-	if c.Max == want && c.Default == want {
-		return checkResult{name, true,
-			fmt.Sprintf("the hub caps every agent create in %s at %s (max and default)", project, want), ""}
-	}
-	show := func(v string) string {
-		if v == "" {
-			return "unset (the hub reads that as full)"
-		}
-		return v
-	}
-	return checkResult{name, false,
-		fmt.Sprintf("project %s: max agent role %s, default %s; want both %s", project, show(c.Max), show(c.Default), want),
-		"run `lever apply` (register-project writes the ceiling through the project settings route)"}
-}
-
-// scionTelemetryEnv is what scion turns settings telemetry.enabled into for
-// every agent it starts.
-const scionTelemetryEnv = "SCION_TELEMETRY_ENABLED"
-
-// settingsReader returns the jail's ~/.scion/settings.yaml ("" when absent).
-type settingsReader func(ctx context.Context) ([]byte, error)
-
-type envReader func(ctx context.Context, ref, key string) (value string, set bool, err error)
-
-// readJailScionSettings reads as the run user: the file the hub and runtime
-// broker read.
-func readJailScionSettings(jr proc.Runner) settingsReader {
-	return func(ctx context.Context) ([]byte, error) {
-		res, err := jr.Run(ctx, nil, "sh", "-c", `f="$HOME/`+layout.SettingsRel+`"; if [ -f "$f" ]; then cat "$f"; fi`)
-		if err != nil {
-			return nil, err
-		}
-		return []byte(res.Stdout), nil
-	}
-}
-
-// checkScionTelemetry reports the agents' sciontool telemetry posture: the
-// jail settings (config scion.telemetry) and the running manager's env. scion
-// enables telemetry by default, and with no destination every Claude hook waits
-// out OTLP timeouts, so a trivial turn takes minutes. Settings reach an agent
-// only at start, so a manager created before them is what this row names.
-func checkScionTelemetry(ctx context.Context, mode config.ScionTelemetryMode, read settingsReader, project, name string, list agentLister, env envReader) checkResult {
-	const check = "scion telemetry"
-	if read == nil {
-		return checkResult{check, true, "not checked", ""}
-	}
-	raw, err := read(ctx)
-	if err != nil {
-		return checkResult{check, true, "not checked (could not read the jail's scion settings): " + firstLine(err.Error()), ""}
-	}
-	setting, err := guest.ScionTelemetryEnabled(raw)
-	if err != nil {
-		return checkResult{check, false, "the jail's " + layout.SettingsRel + " cannot be read as settings: " + firstLine(err.Error()),
-			"fix the file in the jail, then run `lever apply`"}
-	}
-	settingOff := setting == "false"
-	describe := "telemetry.enabled: false"
-	if !settingOff {
-		describe = "telemetry ON (scion's default)"
-		if setting == "true" {
-			describe = "telemetry.enabled: true"
-		}
-	}
-	if mode == config.ScionTelemetryOff && !settingOff {
-		return checkResult{check, false,
-			fmt.Sprintf("scion.telemetry is off but the jail's settings say %s — every agent hook waits out OTLP export timeouts", describe),
-			"run `lever apply`, then `lever stop && lever up` so the manager starts with it"}
-	}
-	detail := fmt.Sprintf("scion.telemetry %s; jail settings: %s", mode, describe)
-	if !settingOff || list == nil || env == nil {
-		// scion-default: the operator's choice, nothing to compare the manager against.
-		return checkResult{check, true, detail, ""}
-	}
-	agents, err := list(ctx, project)
-	if err != nil {
-		return checkResult{check, true, detail + "; manager not checked (could not list agents)", ""}
-	}
-	a := scionpkg.FindAgent(agents, name)
-	if a == nil {
-		return checkResult{check, true, detail + "; no manager record to compare", ""}
-	}
-	ref := a.ContainerID
-	if ref == "" {
-		ref = jail.ContainerName(hubProjectKey(project), name)
-	}
-	v, set, err := env(ctx, ref, scionTelemetryEnv)
-	if errors.Is(err, jail.ErrNoContainer) {
-		return checkResult{check, true, detail + "; no manager container to compare", ""}
-	}
-	if err != nil {
-		return checkResult{check, true, detail + "; manager not checked (could not inspect its container)", ""}
-	}
-	if set && v == "false" {
-		return checkResult{check, true, detail + fmt.Sprintf("; manager %q runs with %s=false", name, scionTelemetryEnv), ""}
-	}
-	got := "unset (scion's default: on)"
-	if set {
-		got = v
-	}
-	return checkResult{check, false,
-		fmt.Sprintf("the jail's settings turn telemetry off but manager %q was started with %s=%s — its every hook still waits out OTLP export timeouts", name, scionTelemetryEnv, got),
-		"run `lever stop && lever up` (the conversation is kept) so the manager starts with the current settings"}
-}
-
-// checkHubRuntime reads the container runtime the hub starts agents with. Any
-// loopback caller, an agent included, can change it through the system
-// runtime route, and every later agent start then fails; each apply sets it
-// back.
-func checkHubRuntime(ctx context.Context, hc *hubapi.Client) checkResult {
-	const name = "hub container runtime"
-	rt, err := hc.Runtime(ctx)
-	if err != nil {
-		if hubAnswered(err) {
-			return checkResult{name, false, "could not read it: " + err.Error(),
-				"the hub answered, so this is not a down instance — check the controller PAT (`" + stateDirName() + "/`)"}
-		}
-		return checkResult{name, true, "not checked (hub not reachable): " + err.Error(), ""}
-	}
-	if rt != apply.AgentRuntime {
-		return checkResult{name, false,
-			fmt.Sprintf("the hub starts agents with %q, not %s: an agent may have changed it, and agent starts fail until it is set back", rt, apply.AgentRuntime),
-			"run `lever apply`: it sets it back as lever-admin"}
-	}
-	return checkResult{name, true, apply.AgentRuntime, ""}
-}
-
-// unaskedExperiments returns the experiments lever pins that rec lists
-// neither as off nor as looked for.
-func unaskedExperiments(rec state.HubExperimentsRecord) []string {
-	var out []string
-	for _, n := range pinnedOffNames() {
-		if !slices.Contains(rec.Off, n) && !slices.Contains(rec.Asked, n) {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-// checkHubExperiments fails when the hub serves a pinned-off scion experiment
-// (pinnedOffExperiments), probed with the controller PAT, and warns when it is
-// off only by scion's default because lever never pinned it on this hub. The
-// pin is read from hub-experiments.json, so doctor needs no admin call. An
-// unreachable hub is not a finding; one that answered unusably is.
-//
-// With ssh on, conduit served is the ssh row's (checkSSH) when lever turned it
-// on.
-func checkHubExperiments(ctx context.Context, st state.State, sshOn bool, known scopeKnownFunc, hc *hubapi.Client) checkResult {
-	const name = "scion conduit and artifacts"
-	rec, found, err := st.LoadHubExperimentsRecord()
-	if err != nil {
-		return checkResult{name, false, err.Error(), "remove " + stateDirName() + "/hub-experiments.json, then run `lever apply`"}
-	}
-	served, err := liveExperiments(ctx, hc)
-	conduitOn := sshOn && slices.Contains(rec.On, conduitExperiment)
-	on := strayExperiments(served, conduitOn)
-	if err != nil {
-		if hubAnswered(err) {
-			return checkResult{name, false, "could not probe the hub: " + err.Error(),
-				"the hub answered, so this is not a down instance — check the controller PAT (`" + stateDirName() + "/`)"}
-		}
-		return checkResult{name, true, "not checked (hub not reachable): " + err.Error(), ""}
-	}
-	if len(on) > 0 {
-		return checkResult{name, false,
-			strings.Join(on, ", ") + " on at the hub: scion experiments not reviewed for the jail (conduit: an inbound shell and port path into agents; " +
-				"artifacts: hub-held publishing with unauthenticated share links; port view: an agent's ports for anyone with the URL; the rest widen what agents or hub users can reach)",
-			"run `lever apply`: it pins it off as lever-admin and restarts the hub"}
-	}
-	if !hubHasExperiments(ctx, known, rec, found) {
-		return checkResult{name, true, "off: the jail's scion has no hub experiments, so none of these features exists", ""}
-	}
-	if !found || rec.NotApplicable {
-		return warnResult(name,
-			"off by scion's default only: lever has not pinned them off on this hub, so a changed default or an admin's override would turn them on",
-			"run `lever apply`: it pins them off as lever-admin")
-	}
-	if missing := unaskedExperiments(rec); len(missing) > 0 {
-		return warnResult(name,
-			"an older lever pinned the experiments on this hub and never looked for "+strings.Join(missing, ", ")+
-				", so scion's default (on for hub.suspend_screen), a changed default or an admin's override decides it",
-			"run `lever apply`: it pins them off as lever-admin")
-	}
-	if len(rec.Off) == 0 {
-		return checkResult{name, true, "off: this hub registers none of the experiments lever pins", ""}
-	}
-	var probed, unprobed []string
-	for _, e := range pinnedOffExperiments {
-		if !slices.Contains(rec.Off, e.name) {
-			continue
-		}
-		if e.probe == "" {
-			unprobed = append(unprobed, e.name)
-		} else {
-			probed = append(probed, e.name)
-		}
-	}
-	detail := fmt.Sprintf("off at the hub; pinned off by lever on %s (%s)", rec.PinnedAt.Format(time.RFC3339), strings.Join(probed, ", "))
-	if len(unprobed) > 0 {
-		detail += fmt.Sprintf("; %s pinned off on the same apply, which no route can show, so doctor reads only lever's record", strings.Join(unprobed, ", "))
-	}
-	if conduitOn {
-		detail += "; " + conduitExperiment + " on for `lever ssh` (its own row)"
-	}
-	if slices.Contains(rec.On, accessConstraintsExperiment) {
-		detail += "; " + accessConstraintsExperiment + " pinned on, for the caps lever sets on remote users"
-	}
-	if slices.Contains(rec.On, terminalKeyBarExperiment) {
-		detail += "; " + terminalKeyBarExperiment + " pinned on, for the touch key bar under the web terminal"
-	}
-	if slices.Contains(rec.Asked, threadGroupsExperiment) && !slices.Contains(rec.Off, threadGroupsExperiment) {
-		detail += "; chat thread groups are always on in this scion (graduated), and the remote proxy refuses their routes"
-	}
-	return checkResult{name, true, detail, ""}
 }
 
 // checkMemoryBudget reports the memory budget the broker admits running

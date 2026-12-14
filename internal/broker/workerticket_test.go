@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -23,7 +23,7 @@ func postWorkerTicket(t *testing.T, b *Broker, body string) *httptest.ResponseRe
 // dispatch does, and answers with the guest PATH — never the ticket value.
 func TestWorkerTicketAdminMintsAndStages(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", TicketDir: "/run/user/501/lever/tickets/worker"}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
 	b := newTestBroker(t, rt, spec)
 
 	w := postWorkerTicket(t, b, `{"worker":"worker"}`)
@@ -52,7 +52,7 @@ func TestWorkerTicketAdminMintsAndStages(t *testing.T) {
 
 func TestWorkerTicketAdminRefusesUnknownWorkerAndBadBody(t *testing.T) {
 	spec := WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", TicketDir: "/run/user/501/lever/tickets/worker"}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{}}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{}}
 	b := newTestBroker(t, rt, spec)
 	if w := postWorkerTicket(t, b, `{"worker":"ghost"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown worker: status = %d, want 404", w.Code)

@@ -5,15 +5,37 @@ nav_order: 1
 
 # What Lever is
 
-Lever wraps [Scion](https://github.com/GoogleCloudPlatform/scion), Google's
-experimental container-based orchestrator for LLM coding agents, in a security
-boundary. Scion is the engine: it creates per-agent containers, manages their
-lifecycle, and relays typed messages. Lever is everything you wrap around that
-engine to run it safely on your own machine:
+Lever runs LLM coding agents on your own machine, each in a rootless podman
+container inside a jail, and relays every message through its own broker. It
+is what it takes to run agents safely:
 
 - a **jail** that contains the whole stack,
 - a **capability broker** that keeps real credentials out of every container,
+- a **chat server** that keeps every message as a post in a room: local to
+  the host by default, or one central server you run and pin by its identity
+  card ([the chat server](/chat-server/)),
+- a **web page**, opt-in with `remote.enabled`, that serves the rooms to you
+  behind Tailscale or another authenticating front
+  ([remote access](/remote-access/)),
 - and a small **operator surface** (`lever.yaml`, `lever apply`, `lever up`).
+
+## What you can do from the web page
+
+- Talk in [rooms](/remote-access/#rooms-and-mentions) with people and agents;
+  `@mentions` choose which agents get a message.
+- Watch an agent's [live output](/remote-access/#the-live-output), or open a
+  [terminal](/remote-access/#the-terminal) into it (on Lima).
+- [Start, suspend, restart or stop](/remote-access/#the-buttons) an agent, or
+  start it on a new conversation.
+- [Make rooms](/remote-access/#rooms-made-on-the-page) and choose their
+  members, contacts included when `remote.room_contacts` lets them in
+  ([contacts in rooms](/contacts-in-rooms/)).
+- [Start an agent](/remote-access/#starting-an-agent) from a template.
+
+Agents use the same rooms with the `chat_rooms`, `chat_send` and
+`chat_history` [tools](/tools/#levers-own-agent-tools). What this side does
+and does not protect is in
+[the chat server, rooms, and the web side](/security-model/chat-and-web/).
 
 ## The problem it solves
 
@@ -22,15 +44,13 @@ issue text, tool output) can be steered into running arbitrary code. The
 moment that agent also holds your model API key and has open internet access,
 a single prompt injection can exfiltrate the key and impersonate you.
 
-Scion contains agents in containers, but it does not contain *itself*: it runs
-on your host, and its general secret model injects credentials into the
+A plain container orchestrator contains agents in containers, but not
+*itself*: it runs on your host, and it usually injects credentials into the
 container in cleartext. Lever closes that gap.
 
-## What Lever adds over Scion
+## What Lever adds over a plain container orchestrator
 
-Lever draws a boundary *around* Scion:
-
-| | Scion alone | With Lever |
+| | A plain orchestrator | With Lever |
 |---|---|---|
 | **Containment** | runs on your host | the whole stack runs in an isolated VM (OrbStack isolated machine, or a Lima VM on Linux/non-OrbStack macOS); agents run in rootless podman |
 | **Network egress** | open by default | LAN and non-allowlisted host ports dropped; public internet open by default, or `egress: closed` to seal the jail to the broker alone |
@@ -39,7 +59,8 @@ Lever draws a boundary *around* Scion:
 | **Operator→agent instructions** | unauthenticated — any text claiming to be "the operator" | SSH-signed, host-verified [operator directives](/operator-directives/), delivered to agents as pointers, never raw content |
 
 Orchestration itself (starting and attaching agents, the directory-project
-model, messaging) is **Scion**, driven through a thin `lever` wrapper.
+model, messaging) is Lever's own: one agent runtime on rootless podman, and the
+capability broker for every message.
 
 ## Where to go next
 
@@ -48,3 +69,4 @@ model, messaging) is **Scion**, driven through a thin `lever` wrapper.
 - **[Security model](/security-model/)**, the threat model and exactly what the
   jail and broker do (and don't) guarantee.
 - **[Configuration reference](/reference/config/)**, every `lever.yaml` field.
+- **[Upgrading from 1.x](/upgrade-from-1x/)**, moving a 1.x install to 2.0.

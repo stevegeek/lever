@@ -53,7 +53,7 @@ var ErrUnsafe = hostledger.ErrUnsafe
 // a spawned agent's.
 func SkillRel(app *config.App, agent string) (string, bool) {
 	if agent == app.Name {
-		return ".claude/skills/lever-operator/SKILL.md", true
+		return config.ManagerSkillDir + "/SKILL.md", true
 	}
 	for _, g := range app.Workers {
 		if g.Name == agent {
@@ -69,14 +69,16 @@ func SkillRel(app *config.App, agent string) (string, bool) {
 
 // SkillHash is skills.ContentHash of agent's lever skill as it is on disk
 // now, without the release stamp, so a release that renders the same skill
-// text keeps a session fresh. A skill path the agent replaced with a symlink
-// out of the tree is refused.
+// text keeps a session fresh. A symbolic link on any component of the
+// skill's path, and a skill file with a second name (a hard link), are
+// refused: either would let content another agent writes stand in for the
+// skill, and change between this read and the session's own.
 func SkillHash(app *config.App, agent string) (string, error) {
 	rel, ok := SkillRel(app, agent)
 	if !ok {
 		return "", fmt.Errorf("%s: %q is not the manager or a declared worker", label, agent)
 	}
-	b, err := fsutil.ReadInTree(app.Tree, rel)
+	b, err := fsutil.ReadInTreeOneName(app.Tree, rel, fsutil.MaxTreeFileSize)
 	if err != nil {
 		return "", fmt.Errorf("%s: reading %s: %w", label, rel, err)
 	}

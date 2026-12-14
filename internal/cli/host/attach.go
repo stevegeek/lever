@@ -7,55 +7,76 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/backend"
-	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/state"
 )
 
-// attachTarget resolves NAME ("" = manager) to a scion slug. The manager and
-// every worker are agents in the one instance project (mountDest), so only the
-// slug differs. An unknown name errors with the valid targets.
-func attachTarget(app *config.App, mountDest, name string) (slug, project string, err error) {
+// attachTarget resolves NAME ("" = manager) to an agent name: the manager,
+// a worker, or a spawned agent (whether it exists is the runtime's to say).
+// An unknown name errors with the valid targets.
+func attachTarget(app *config.App, name string) (string, error) {
 	if name == "" || name == app.Name {
-		return app.Name, mountDest, nil
+		return app.Name, nil
 	}
 	names := []string{app.Name}
 	for _, g := range app.Workers {
 		if g.Name == name {
-			return g.Name, mountDest, nil
+			return g.Name, nil
 		}
 		names = append(names, g.Name)
 	}
-	// A spawned agent: whether it exists is the hub's and the broker's to say.
 	if _, ok := app.TemplateOf(name); ok {
-		return name, mountDest, nil
+		return name, nil
 	}
-	return "", "", fmt.Errorf("attach: unknown agent %q (valid: %s)", name, strings.Join(names, ", "))
+	return "", fmt.Errorf("attach: unknown agent %q (valid: %s)", name, strings.Join(names, ", "))
 }
 
-// attachArgv builds the host argv that attaches to slug. A controller PAT is
-// staged in the guest first (0600 in the run user's runtime dir) and read
-// there, so it never enters the host command line, which `ps` shows to every
-// local user for the whole session.
-func attachArgv(ctx context.Context, b backend.Backend, sc *scion.Client, slug, project string) ([]string, error) {
-	inner := sc.AttachArgv(slug, project)
-	if tok := sc.HubToken(); tok != "" {
-		if err := jail.StageHubToken(ctx, b.JailRunner(), tok); err != nil {
-			return nil, fmt.Errorf("attach: %w", err)
+// attachArgv builds the host argv that attaches to an agent: one path for
+// every agent, the manager included. podman exec runs tmux attach in its
+// container id (containerRef) as the agent's user; no token is staged.
+func attachArgv(b backend.Backend, id string) []string {
+	return b.AttachArgv([]string{"podman", "exec", "-it", "--user", jail.AgentUser, id, "tmux", "attach", "-t", jail.AttachSession})
+}
+
+// containerResolver is an agent's running container id, found by this
+// instance's label and its record's id label (podmanrt.LiveContainer),
+// never by name: a container that only carries the name is not the agent's.
+type containerResolver func(ctx context.Context, agent string) (string, error)
+
+// attachResolver is the attach command's containerResolver, through the
+// host's podman runtime; a test seam.
+var attachResolver = func(b backend.Backend, app *config.App, st state.State) containerResolver {
+	return func(ctx context.Context, agent string) (string, error) {
+		_, pr, err := hostRuntime(b, app, st)
+		if err != nil {
+			return "", err
 		}
-		inner = jail.WithHubTokenFromFile(inner)
+		if pr == nil {
+			return "", errNotUp
+		}
+		return pr.LiveContainer(ctx, agent)
 	}
-	return b.AttachArgv(inner), nil
+}
+
+// containerRef is the running container an attach addresses.
+func containerRef(ctx context.Context, resolve containerResolver, slug string) (string, error) {
+	if resolve == nil {
+		return "", fmt.Errorf("attach: %q runs on Lever's own runtime, which this command cannot reach", slug)
+	}
+	id, err := resolve(ctx, slug)
+	if err != nil {
+		return "", fmt.Errorf("attach: %q has no running container of its own (start or resume it first): %w", slug, err)
+	}
+	return id, nil
 }
 
 var detachOtherClients = func(ctx context.Context, r proc.Runner, ref string) (int, error) {
@@ -68,15 +89,15 @@ const detachOthersFlagUsage = "first detach the other terminals attached to the 
 // detachBeforeAttach detaches the tmux clients earlier attaches left on slug's
 // session, when detachOthers is set: a stale client from a vanished terminal
 // can freeze the view or keep the old size. By default nothing is detached, so
-// a second terminal can attach alongside. Like `tmux attach -d` (scion's
-// attach has no such flag) but sparing the container's own client.
+// a second terminal can attach alongside. Like `tmux attach -d`, but sparing
+// the container's own client.
 // Best-effort: a failure is not reported (the attach that follows reports a
 // missing container).
-func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, project string, detachOthers bool) {
+func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, ref string, detachOthers bool) {
 	if !detachOthers {
 		return
 	}
-	n, err := detachOtherClients(ctx, r, jail.ContainerName(path.Base(project), slug))
+	n, err := detachOtherClients(ctx, r, ref)
 	if err != nil || n == 0 {
 		return
 	}
@@ -88,11 +109,15 @@ func detachBeforeAttach(ctx context.Context, w io.Writer, r proc.Runner, slug, p
 }
 
 // prepareAttach is the part of an attach that changes the jail: it detaches
-// the other terminals (detachOthers) and stages the token, and returns the
-// argv that attaches.
-func prepareAttach(ctx context.Context, w io.Writer, b backend.Backend, sc *scion.Client, slug, project string, detachOthers bool) ([]string, error) {
-	detachBeforeAttach(ctx, w, b.JailRunner(), slug, project, detachOthers)
-	return attachArgv(ctx, b, sc, slug, project)
+// the other terminals (detachOthers), and returns the argv that attaches.
+// resolve finds the agent's container.
+func prepareAttach(ctx context.Context, w io.Writer, b backend.Backend, slug string, detachOthers bool, resolve containerResolver) ([]string, error) {
+	ref, err := containerRef(ctx, resolve, slug)
+	if err != nil {
+		return nil, err
+	}
+	detachBeforeAttach(ctx, w, b.JailRunner(), slug, ref, detachOthers)
+	return attachArgv(b, ref), nil
 }
 
 // attachChild runs argv on the operator's terminal. The child stays in lever's
@@ -165,7 +190,7 @@ const attachLockWait = 2 * time.Minute
 
 // newAttachCmd attaches to a running agent and does no lifecycle work. It is
 // passive: a jail that is not up fails ResolveRunUser rather than being
-// provisioned; an agent that is not running surfaces scion's own error.
+// provisioned; an agent with no running container is named as such.
 func newAttachCmd(bf BackendFactory) *cobra.Command {
 	var detachOthers bool
 	var lockWait time.Duration
@@ -186,21 +211,18 @@ func newAttachCmd(bf BackendFactory) *cobra.Command {
 			if err := b.ResolveRunUser(cmd.Context()); err != nil {
 				return fmt.Errorf("attach: %w (%v) — run `lever up` first", errJailNotUp, err)
 			}
-			// HubTokenSource gives the client the controller PAT.
-			// attachArgv stages it in the guest, since the attach's argv is public.
-			sc := brokerctl.HostScionClient(b.JailRunner(), state, app.Scion.AgentRole)
-			slug, project, err := attachTarget(app, b.MountDest(), argOrEmpty(args))
+			slug, err := attachTarget(app, argOrEmpty(args))
 			if err != nil {
 				return err
 			}
-			// Staging the token and detaching terminals change the jail, so they
-			// wait out a bring-up or a heal; the attach itself, which can last all
-			// day, holds nothing.
+			// Detaching terminals changes the jail, so it waits out a bring-up
+			// or a heal; the attach itself, which can last all day, holds
+			// nothing.
 			unlock, err := lockLifecycle(cmd.Context(), app, state, "lever attach", lockWait, lockNotice(cmd))
 			if err != nil {
 				return err
 			}
-			argv, err := prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, sc, slug, project, detachOthers)
+			argv, err := prepareAttach(cmd.Context(), cmd.ErrOrStderr(), b, slug, detachOthers, attachResolver(b, app, state))
 			unlock()
 			if err != nil {
 				return err

@@ -11,32 +11,22 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/backend/common"
-	"github.com/stevegeek/lever/internal/backend/registry"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
-	"github.com/stevegeek/lever/internal/chatledger"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/httpjson"
-	"github.com/stevegeek/lever/internal/hubapi"
-	"github.com/stevegeek/lever/internal/hubauth"
-	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/remoteproxy"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/voice"
 	"github.com/stevegeek/lever/internal/webpush"
-	"github.com/stevegeek/lever/internal/wire"
 )
 
 func newRemoteCmd(bf BackendFactory) *cobra.Command {
@@ -68,31 +58,25 @@ func newRemoteServeCmd(bf BackendFactory) *cobra.Command {
 			}
 			defer auditCloser.Close()
 
-			// One jail route for proxied traffic, the login and the clock read: the login is
-			// hub traffic and must reach this instance's jail.
-			prefix := jailPrefixFn(bf, app.Backend, machineName(app.Name), cmd.ErrOrStderr())
-			dial := remoteproxy.JailDial(prefix)
-			hubLogin, err := loadRemoteHubLogin(app, st, func() (hubauth.Clock, error) {
-				return guestClock(cmd.Context(), prefix, proc.RealRunner{}, time.Now)
-			})
-			if err != nil {
-				return err
-			}
-			handler, push, err := buildRemoteHandler(app, st, path, dial, hubLogin, auditFn, cmd.ErrOrStderr())
+			handler, push, err := buildRemoteHandler(app, st, path, auditFn, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
-			// The push watchers share the proxy's context, and the serve waits for every
-			// hub stream to close.
-			pushDone := make(chan struct{})
+			// The push and the chat event stream share the proxy's context, and the
+			// serve waits for both to end.
+			pushDone, eventsDone := make(chan struct{}), make(chan struct{})
 			go func() {
 				defer close(pushDone)
 				if push != nil {
 					push.Run(ctx)
 				}
+			}()
+			go func() {
+				defer close(eventsDone)
+				remoteproxy.RunChatEvents(ctx, handler)
 			}()
 			printRemoteWarnings(cmd, app)
 			cmd.Printf("remote proxy %q serving on %s, identity header %s\n",
@@ -106,6 +90,7 @@ func newRemoteServeCmd(bf BackendFactory) *cobra.Command {
 			err = serveRemote(ctx, app, st, handler)
 			stop()
 			<-pushDone
+			<-eventsDone
 			return err
 		},
 	}
@@ -128,116 +113,17 @@ func loadRemoteApp(args []string) (string, *config.App, error) {
 	return path, app, nil
 }
 
-// remoteHubLogin is what the login driver needs to turn a verified login into
-// a hub session. A zero value refuses every login.
-type remoteHubLogin struct {
-	sign      func(email string) (string, error)
-	hubUserID func(email string) (string, bool)
-}
-
-// loadRemoteHubLogin reads the assertion key, the instance id and the
-// recorded hub users once: apply restarts the proxy after changing any of
-// them. clock is read for every sign-in, after the login passed the signer's
-// allowlist: the proxy lives across VM suspends and clock steps, and one
-// reading at start would leave every later sign-in failing until a restart.
-// A failed read refuses the sign-in.
-func loadRemoteHubLogin(app *config.App, st state.State, clock func() (hubauth.Clock, error)) (remoteHubLogin, error) {
-	key, err := hubauth.LoadKey(st.HubAuthKey())
-	if err != nil {
-		return remoteHubLogin{}, fmt.Errorf("remote proxy: no usable hub assertion key (%v); run `lever apply`", err)
-	}
-	id, err := st.ReadInstanceID()
-	if err != nil {
-		return remoteHubLogin{}, fmt.Errorf("remote proxy: no instance id (%v); run `lever apply`", err)
-	}
-	rec, found, err := st.LoadHubIdentity()
-	if err != nil {
-		return remoteHubLogin{}, fmt.Errorf("remote proxy: %v; run `lever apply`", err)
-	}
-	if !found {
-		return remoteHubLogin{}, fmt.Errorf("remote proxy: no hub identity record (%s); run `lever apply`", st.HubIdentityFile())
-	}
-	emails := remoteproxy.HubUserEmails(app.Remote.Logins())
-	for i, e := range emails {
-		emails[i] = strings.ToLower(e)
-	}
-	signer := hubauth.NewRemoteSigner(hubauth.NewSigner(key, id, hubauth.Clock{}), emails)
-	users := make(map[string]string, len(rec.Users))
-	for email, uid := range rec.Users {
-		users[strings.ToLower(email)] = uid
-	}
-	return remoteHubLogin{
-		sign: func(email string) (string, error) {
-			if err := signer.Allowed(email); err != nil {
-				return "", err
-			}
-			c, err := clock()
-			if err != nil {
-				return "", fmt.Errorf("remote proxy: %w; refusing the sign-in rather than sign on the host clock", err)
-			}
-			return signer.WithClock(c).Sign(email)
-		},
-		hubUserID: func(email string) (string, bool) {
-			uid, ok := users[strings.ToLower(email)]
-			return uid, ok && uid != ""
-		},
-	}, nil
-}
-
-// guestClockTimeout bounds one clock read, so a wedged jail delays a sign-in
-// by at most this.
-const guestClockTimeout = 15 * time.Second
-
-// guestClock reads the guest's clock: the hub checks an assertion's iat and
-// exp against its own clock, and the assertion lifetime is too short to
-// absorb an unknown skew.
-func guestClock(ctx context.Context, prefixFn func() []string, run proc.Runner, now func() time.Time) (hubauth.Clock, error) {
-	prefix := prefixFn()
-	if len(prefix) == 0 {
-		return hubauth.Clock{}, errors.New("could not read the guest clock: the jail is not reachable")
-	}
-	ctx, cancel := context.WithTimeout(ctx, guestClockTimeout)
-	defer cancel()
-	ctx = proc.WithOutputLimit(ctx, 64)
-	before := now()
-	res, err := run.Run(ctx, nil, prefix[0], append(slices.Clone(prefix[1:]), "date", "-u", "+%s")...)
-	after := now()
-	if err != nil {
-		return hubauth.Clock{}, fmt.Errorf("could not read the guest clock: %s", firstLine(err.Error()))
-	}
-	epoch, err := strconv.ParseInt(strings.TrimSpace(res.Stdout), 10, 64)
-	if err != nil {
-		return hubauth.Clock{}, errors.New("could not read the guest clock: unexpected `date` output")
-	}
-	return hubauth.ClockFromGuestEpoch(epoch, before.Add(after.Sub(before)/2)), nil
-}
-
-func buildRemoteHandler(app *config.App, st state.State, configPath string, dial func(ctx context.Context, network, addr string) (net.Conn, error), hubLogin remoteHubLogin, auditFn func(remoteproxy.AuditLine), warn io.Writer) (http.Handler, *remoteproxy.Push, error) {
-	// The hub's address inside the guest, where the dialer lands, so also the
-	// right Host header. It is deliberately not host-reachable (see
-	// scion.DefaultHubEndpoint).
-	target, err := url.Parse(scion.DefaultHubEndpoint)
+// buildRemoteHandler builds the proxy from lever.yaml and the broker's
+// operator socket.
+func buildRemoteHandler(app *config.App, st state.State, configPath string, auditFn func(remoteproxy.AuditLine), warn io.Writer) (handler http.Handler, push *remoteproxy.Push, err error) {
+	push, err = remotePush(app, st, auditFn, warn)
 	if err != nil {
 		return nil, nil, err
 	}
-	push, err := remotePush(app, st, auditFn, warn)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	login := remoteproxy.NewLoginDriver(remoteproxy.LoginConfig{
-		Hub:         target,
-		DialContext: dial,
-		Sign:        hubLogin.sign,
-		HubUserID:   hubLogin.hubUserID,
-		Audit:       auditFn,
-	})
-
-	records, resolve := remoteHubAgents(st, target, dial)
-	handler := remoteproxy.NewHandler(remoteproxy.Config{
-		Target:      target,
-		DialContext: dial,
-		ServeHost:   remoteServeHost(app.Remote.BaseURL),
+	records := remoteAgentStates(app, st)
+	chat := remoteChat(app, st)
+	cfg := remoteproxy.Config{
+		ServeHost: remoteServeHost(app.Remote.BaseURL),
 		// Lets the Host gate admit `lever doctor`'s loopback /healthz probe on this
 		// one port.
 		ListenPort:         app.EffectiveRemotePort(),
@@ -246,38 +132,44 @@ func buildRemoteHandler(app *config.App, st state.State, configPath string, dial
 		IdentityHeader:     app.EffectiveRemoteIdentityHeader(),
 		TrustForwardedHost: app.Remote.TrustForwardedHost,
 		BindHost:           remoteBindHost(app),
-		Session:            login,
 		Audit:              auditFn,
-		// Verified web chat needs allowed_users: without it no login is verified.
-		ChatLedger: remoteChatLedger(app, st),
-		// Contacts chat only with their agents (remoteproxy/contact.go). Agent names
-		// resolve to hub ids with the remote PAT, for GET agent lists only.
-		Contacts:      remoteContacts(app),
-		ResolveAgents: resolve,
-		// A contact's post reaches an agent only while its session started fresh with
-		// the current skill on disk (contactSession).
-		ContactSession:     func(agent string) error { return contactSession(app, st, agent) },
-		ChatAgent:          remoteChatAgent(app),
-		Workers:            remoteWorkers(app),
-		Spawned:            remoteSpawned(app, st),
-		SpawnedRecord:      remoteSpawnedRecord(app, st),
-		ContactSee:         remoteContactSee(app),
-		AgentRecords:       records,
-		Labels:             remoteLabels(app),
-		Wake:               remoteWake(app, st),
-		NewConversation:    remoteNewConversation(app, st, configPath),
-		MatchAgentMessages: remoteAgentMessages(app, st),
-		// The operator view of contact conversations reads only for a contact apply
-		// bound to a hub user (opview.go).
-		ContactUser:       remoteContactUser(st),
-		PeekAgentMessages: remoteAgentMessagesPeek(app, st),
-		// Named as doctor names it, so the denial text stays byte-identical.
-		LogPath: stateRel(st, st.RemoteLog()),
-		Push:    push,
-		Files:   remoteFiles(app, st),
-		Voice:   remoteVoiceConfig(app),
-	})
-	return handler, push, nil
+		// The broker keeps and decides every room (remote_chat.go).
+		Chat: remoteChatBackend(chat),
+		// The tier of every login (remoteproxy.authorize): a login in neither
+		// list is refused.
+		Operators: app.Remote.LoginsWithTier(config.TierOperator),
+		Contacts:  remoteContacts(app),
+		// The handles the rooms name people by: the page's "To me" and the push.
+		Handles: remoteHandles(app),
+		// A contact's file and wake reach an agent only while its session started
+		// fresh with the current skill on disk (contactSession); the broker checks
+		// a contact's post itself.
+		ContactSession:  func(agent string) error { return contactSession(app, st, agent) },
+		ChatAgent:       remoteChatAgent(app),
+		ChatCentral:     remoteChatCentral(app),
+		Workers:         remoteWorkers(app),
+		Spawned:         remoteSpawned(app, st),
+		SpawnedRecord:   remoteSpawnedRecord(app, st),
+		ContactSee:      remoteContactSee(app),
+		AgentRecords:    records,
+		Labels:          remoteLabels(app),
+		Wake:            remoteWake(app, st),
+		NewConversation: remoteNewConversation(app, st, configPath),
+		Live:            remoteLive(app, st),
+		ManagerVerb:     remoteManagerVerb(app, st, configPath),
+		AgentVerb:       remoteAgentVerb(app, st),
+		ManagerLine:     remoteManagerLine(app, st),
+		AgentInfo:       remoteAgentInfo(app, st),
+		Push:            push,
+		Files:           remoteFiles(app, st),
+		Voice:           remoteVoiceConfig(app),
+		// Page rooms and starting an agent (remote_roomadmin.go).
+		RoomAdmin: remoteRoomAdmin(remoteAdmin(app, st)),
+		Spawner:   remoteSpawner(app, remoteAdmin(app, st)),
+		// The web terminal, through the broker (remote_terminal.go).
+		Terminal: remoteTerminal(app, st),
+	}
+	return remoteproxy.NewHandler(cfg), push, nil
 }
 
 // remoteVoiceConfig sends each checked clip to lever-tool-whisper's socket and,
@@ -355,12 +247,19 @@ func remotePush(app *config.App, st state.State, auditFn func(remoteproxy.AuditL
 }
 
 // remoteChatAgent is the manager, whose agent name is the instance name; empty
-// when the chat page is off.
+// when remote access is off.
 func remoteChatAgent(app *config.App) string {
-	if !app.RemoteLandingChat() {
+	if !app.RemoteEnabled() {
 		return ""
 	}
 	return app.Name
+}
+
+// remoteHandles is each person's handle by login, as the broker's rooms
+// have them (brokerctl.RoomsConfig).
+func remoteHandles(app *config.App) map[string]string {
+	h, _ := app.Handles()
+	return h
 }
 
 func remoteContacts(app *config.App) map[string][]string {
@@ -392,7 +291,7 @@ func remoteWorkers(app *config.App) []string {
 }
 
 // remoteSpawned reads the broker's registry of spawned agents over the 0600
-// operator socket, with no hub read (the proxy reads the hub itself). Nil
+// operator socket. Nil
 // when no template is configured, or when the state directory is inside the
 // tree: the broker then binds no operator socket and keeps no registry.
 func remoteSpawned(app *config.App, st state.State) func(ctx context.Context) ([]remoteproxy.SpawnedAgent, error) {
@@ -469,20 +368,19 @@ func remoteLabels(app *config.App) func() map[string]string {
 	return (&remoteproxy.LabelSource{Tree: app.Tree, Rel: app.Remote.LabelsFile}).Labels
 }
 
-// remoteHubAgents lists the project's agent records with the remote PAT (GET
-// only, through HubDoer). The chat page and the contact fence read the same
-// cached list.
-func remoteHubAgents(st state.State, target *url.URL, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (
-	func(context.Context) (map[string]remoteproxy.AgentRecord, error), func(context.Context) (map[string]string, error)) {
-	hc := &hubapi.Client{T: &remoteproxy.HubDoer{Target: target, DialContext: dial, Token: func() (string, error) {
-		tok, err := st.LoadRemotePAT()
-		if err == nil && tok == "" {
-			err = errors.New("no remote PAT on disk; run `lever apply`")
-		}
-		return tok, err
-	}}}
-	return cachedAgentRecords(func(ctx context.Context) ([]hubapi.Agent, error) {
-		return hc.Agents(ctx, filepath.Base(common.MountDest), scion.DefaultHubEndpoint)
+// remoteAgentStates reads the agents' states from the broker's 0600
+// operator socket, through a short shared cache. Nil when the state
+// directory is inside the tree: the broker then binds no operator socket,
+// and every state reads unknown.
+func remoteAgentStates(app *config.App, st state.State) func(context.Context) (map[string]remoteproxy.AgentRecord, error) {
+	if brokerctl.StateInsideTree(app, st) {
+		return nil
+	}
+	client := udsClient(st.OperatorSock())
+	return cachedAgentRecords(func(ctx context.Context) ([]broker.AgentState, error) {
+		var out []broker.AgentState
+		err := httpjson.Get(ctx, client, udsURL+broker.PathOperatorAgentsState, &out)
+		return out, err
 	}, time.Now)
 }
 
@@ -494,8 +392,8 @@ const agentRecordsTTL = 3 * time.Second
 // over a container podman lists as created before it shows the agent down. A
 // start leaves created within seconds (the image is pulled before the
 // create); one a guest kill interrupted between create and start stays
-// there (T0314). The chat page reads the hub only, so it goes by time; the
-// broker's resume checks podman before it recovers one.
+// there (T0314). The chat page sees no history of the record, so it goes by
+// time; the broker's resume checks podman before it recovers one.
 const strandedCreatedAfter = 2 * time.Minute
 
 // createdGap is the longest gap between two refreshes over which the chat
@@ -508,11 +406,11 @@ const createdGap = 30 * time.Second
 // created container, with no gap longer than createdGap between them.
 type createdSpan struct{ first, last time.Time }
 
-// agentRecordsRefresh bounds one hub list, which runs on its own context.
+// agentRecordsRefresh bounds one state list, which runs on its own context.
 const agentRecordsRefresh = 10 * time.Second
 
 // errAgentListPanicked is not cached, so the next caller refreshes again.
-var errAgentListPanicked = errors.New("the hub agent list failed unexpectedly")
+var errAgentListPanicked = errors.New("the agent state list failed unexpectedly")
 
 type agentFlight struct {
 	done chan struct{}
@@ -520,18 +418,17 @@ type agentFlight struct {
 	err  error
 }
 
-// cachedAgentRecords wraps the hub agent list in a short cache keyed by slug
-// and derives the name-to-id resolver from it. Every login and the contact
-// fence share it, so no caller may spoil it for the others:
+// cachedAgentRecords wraps the broker's agent states in a short cache keyed
+// by name. Every login and the contact fence share it, so no caller may
+// spoil it for the others:
 //
 //   - one refresh at a time, on its own context, so a caller that gives up
 //     does not cancel the list others wait on;
 //   - a caller waits only as long as its own context allows, and no lock is
-//     held across the hub call;
-//   - a hub error is cached for the TTL, but never a context-class error,
-//     which says nothing about the hub.
-func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now func() time.Time) (
-	func(context.Context) (map[string]remoteproxy.AgentRecord, error), func(context.Context) (map[string]string, error)) {
+//     held across the broker call;
+//   - a broker error is cached for the TTL, but never a context-class
+//     error, which says nothing about the broker.
+func cachedAgentRecords(list func(context.Context) ([]broker.AgentState, error), now func() time.Time) func(context.Context) (map[string]remoteproxy.AgentRecord, error) {
 	var (
 		mu     sync.Mutex
 		at     time.Time
@@ -539,14 +436,14 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 		lerr   error
 		flight *agentFlight
 		// createdSince: when a refresh first saw each running record over a
-		// created container, and last saw it so (by record id). Only refresh
+		// created container, and last saw it so (by name). Only refresh
 		// touches it, one at a time.
 		createdSince = map[string]createdSpan{}
 	)
 	refresh := func(f *agentFlight, ctx context.Context) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentRecordsRefresh)
 		defer cancel()
-		agents, err := func() (agents []hubapi.Agent, err error) {
+		agents, err := func() (agents []broker.AgentState, err error) {
 			// A panic here would end the proxy and leave the flight open for good.
 			defer func() {
 				if recover() != nil {
@@ -559,13 +456,13 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 			f.recs = map[string]remoteproxy.AgentRecord{}
 			seen := map[string]createdSpan{}
 			for _, a := range agents {
-				if a.Slug == "" || a.ID == "" {
+				if !broker.IsAgentName(a.Name) {
 					continue
 				}
 				rec := agentRecordOf(a)
-				if rec.Phase == scion.PhaseRunning && strings.EqualFold(a.ContainerStatus, "created") {
+				if rec.Phase == agentrt.PhaseRunning && a.ContainerCreated {
 					t := now()
-					span, ok := createdSince[a.ID]
+					span, ok := createdSince[a.Name]
 					// Refreshes run only while someone polls: after a gap the record may
 					// have started and come back over created since, so the count starts
 					// again.
@@ -573,10 +470,10 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 						span.first = t
 					}
 					span.last = t
-					seen[a.ID] = span
+					seen[a.Name] = span
 					rec.ContainerDown = t.Sub(span.first) >= strandedCreatedAfter
 				}
-				f.recs[a.Slug] = rec
+				f.recs[a.Name] = rec
 			}
 			createdSince = seen
 		}
@@ -616,46 +513,34 @@ func cachedAgentRecords(list func(context.Context) ([]hubapi.Agent, error), now 
 			return nil, ctx.Err()
 		}
 	}
-	resolve := func(ctx context.Context) (map[string]string, error) {
-		recs, err := records(ctx)
-		if err != nil {
-			return nil, err
-		}
-		out := make(map[string]string, len(recs))
-		for name, r := range recs {
-			out[name] = r.ID
-		}
-		return out, nil
-	}
-	return records, resolve
+	return records
 }
 
-// agentRecordOf reduces a hub record to what the chat page may show. Phase,
-// activity and container status are agent-controlled text, so only scion's
-// known words pass (scion.PhaseLabel, ActivityLabel).
-func agentRecordOf(a hubapi.Agent) remoteproxy.AgentRecord {
-	phase := scion.PhaseLabel(a.Phase)
-	return remoteproxy.AgentRecord{ID: a.ID, Phase: phase, Activity: scion.ActivityLabel(a.Activity),
-		ContainerDown: scion.RunningContainerDown(phase, a.ContainerStatus)}
+// agentRecordOf reduces the broker's state of an agent to what the chat page
+// may show. The broker already reduced phase and activity to known words;
+// they pass the same check again here.
+func agentRecordOf(a broker.AgentState) remoteproxy.AgentRecord {
+	return remoteproxy.AgentRecord{Phase: agentrt.PhaseLabel(a.Phase),
+		Activity: agentrt.ActivityLabel(a.Activity), ContainerDown: a.ContainerDown}
 }
 
 // remoteWake asks the broker's 0600 operator socket, the host user's own
 // channel, to resume a worker for the chat login (its narrower rules: For).
-// Nil when the state directory is inside the tree: the broker then binds no
-// operator socket.
-func remoteWake(app *config.App, st state.State) func(ctx context.Context, login, tier, worker string) error {
+// The broker derives the login's tier itself. Nil when the state directory
+// is inside the tree: the broker then binds no operator socket.
+func remoteWake(app *config.App, st state.State) func(ctx context.Context, login, worker string) error {
 	if brokerctl.StateInsideTree(app, st) {
 		return nil
 	}
 	client := udsClient(st.OperatorSock())
-	return func(ctx context.Context, login, tier, worker string) error {
+	return func(ctx context.Context, login, worker string) error {
 		// The broker's refusal reason rides in a header that httpjson does
 		// not keep; a recording transport per call reads it.
 		rec := &reasonRecorder{base: client.Transport}
 		c := *client
 		c.Transport = rec
 		err := httpjson.Post(ctx, &c, udsURL+broker.PathOperatorWorkerResume,
-			broker.WorkerResumeRequest{For: &broker.ResumeFor{Worker: worker, Login: login, Tier: tier}}, nil)
+			broker.WorkerResumeRequest{For: &broker.ResumeFor{Worker: worker, Login: login}}, nil)
 		if err != nil {
 			return &remoteproxy.WakeError{Status: httpjson.Status(err), Reason: rec.reason, Err: err}
 		}
@@ -666,8 +551,9 @@ func remoteWake(app *config.App, st state.State) func(ctx context.Context, login
 // reasonRecorder keeps the broker's refusal reason header of the answer it
 // carries.
 type reasonRecorder struct {
-	base   http.RoundTripper
-	reason string
+	base    http.RoundTripper
+	reason  string
+	changed bool // the broker's X-Lever-Changed
 }
 
 func (r *reasonRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -678,85 +564,9 @@ func (r *reasonRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := base.RoundTrip(req)
 	if resp != nil {
 		r.reason = resp.Header.Get(broker.ReasonHeader)
+		r.changed = resp.Header.Get(broker.ChangedHeader) == "true"
 	}
 	return resp, err
-}
-
-// agentMessagesTimeout bounds one match question; the proxy holds the
-// contact's history answer meanwhile.
-const agentMessagesTimeout = 10 * time.Second
-
-// remoteAgentMessages asks the broker which agent rows of a contact's DM its
-// agent ledger recorded. Nil when off. With the state directory inside the
-// tree there is no operator socket, so every call fails and the proxy hides
-// every agent row. Any answer but 200 is an error.
-func remoteAgentMessages(app *config.App, st state.State) func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (map[string]bool, error) {
-	ask := remoteAgentMatcher(app, st, false)
-	if ask == nil {
-		return nil
-	}
-	return func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (map[string]bool, error) {
-		keep, _, err := ask(ctx, contact, agent, msgs)
-		return keep, err
-	}
-}
-
-// remoteAgentMessagesPeek is the operator view's question, which binds and
-// writes nothing. It also answers which kept rows are pending.
-func remoteAgentMessagesPeek(app *config.App, st state.State) func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (keep, pending map[string]bool, err error) {
-	return remoteAgentMatcher(app, st, true)
-}
-
-func remoteAgentMatcher(app *config.App, st state.State, peek bool) func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (keep, pending map[string]bool, err error) {
-	if !app.AgentMessagesOn() {
-		return nil
-	}
-	if brokerctl.StateInsideTree(app, st) {
-		return func(context.Context, string, string, []remoteproxy.AgentMessage) (map[string]bool, map[string]bool, error) {
-			return nil, nil, errors.New("no operator socket: the state directory is inside the tree")
-		}
-	}
-	client := udsClient(st.OperatorSock())
-	return func(ctx context.Context, contact, agent string, msgs []remoteproxy.AgentMessage) (map[string]bool, map[string]bool, error) {
-		ctx, cancel := context.WithTimeout(ctx, agentMessagesTimeout)
-		defer cancel()
-		req := wire.AgentMessagesMatchRequest{Contact: contact, Agent: agent, Peek: peek, Messages: make([]wire.AgentMessageRef, len(msgs))}
-		for i, m := range msgs {
-			req.Messages[i] = wire.AgentMessageRef{ID: m.ID, SHA256: m.SHA256, CreatedAt: m.CreatedAt}
-		}
-		var out wire.AgentMessagesMatchResponse
-		if err := httpjson.Post(ctx, client, udsURL+wire.PathOperatorAgentMessagesMatch, req, &out); err != nil {
-			return nil, nil, err
-		}
-		// Only ids this question named: an id the broker adds is ignored.
-		asked := make(map[string]bool, len(msgs))
-		for _, m := range msgs {
-			asked[m.ID] = true
-		}
-		keep := make(map[string]bool, len(out.Keep))
-		for _, id := range out.Keep {
-			if asked[id] {
-				keep[id] = true
-			}
-		}
-		pending := map[string]bool{}
-		for _, id := range out.Pending {
-			if peek && keep[id] {
-				pending[id] = true
-			}
-		}
-		return keep, pending, nil
-	}
-}
-
-// remoteChatLedger is nil when verified chat is off; brokerctl.ChatLedgerPath
-// makes the same decision for the broker.
-func remoteChatLedger(app *config.App, st state.State) func(chatledger.Entry) error {
-	p := brokerctl.ChatLedgerPath(app, st)
-	if p == "" {
-		return nil
-	}
-	return chatledger.NewWriter(p).Append
 }
 
 // serveRemote stamps the config this process actually loaded. apply reuses a
@@ -778,85 +588,6 @@ func serveRemote(ctx context.Context, app *config.App, st state.State, handler h
 	})
 }
 
-// jailResolveTimeout bounds one read of the jail's run user: a wedged machine
-// must fail the dial rather than hold a request open.
-const jailResolveTimeout = 15 * time.Second
-
-// jailPrefixFn resolves the argv prefix into this instance's jail for
-// remoteproxy.JailDial; on OrbStack it embeds the machine's run user.
-//
-// Resolution happens on the first dial, not at startup, so a stopped jail does
-// not make a dead proxy. A failed resolve returns nil (JailDial renders an
-// actionable error) and the next request retries.
-//
-// Success is cached: resolving costs three commands into the machine, and the
-// run user cannot change under a running machine. A rebuilt jail with another
-// run user needs `lever stop` + `lever up`: apply's reuse stamp
-// (brokerctl.RemoteConfigHash) does not change on a jail rebuild.
-//
-// Concurrent dials share one attempt, so a wedged machine does not hold the
-// Nth caller for N timeouts. warn gets resolve failures deduplicated: the
-// proxy's stderr is remote.log.
-func jailPrefixFn(bf BackendFactory, backendName, machine string, warn io.Writer) func() []string {
-	var (
-		mu       sync.Mutex
-		cached   []string
-		inflight chan struct{} // non-nil while one attempt is running
-		lastWarn string
-	)
-	report := func(err error) { // call with mu held
-		if warn == nil || err.Error() == lastWarn {
-			return
-		}
-		lastWarn = err.Error()
-		fmt.Fprintf(warn, "lever: remote proxy cannot reach jail %s: %v\n", machine, err)
-	}
-	resolve := func() ([]string, error) {
-		b, err := bf(backendName, machine)
-		if err != nil {
-			return nil, err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), jailResolveTimeout)
-		defer cancel()
-		if err := b.ResolveRunUser(ctx); err != nil {
-			return nil, err
-		}
-		return registry.JailArgv(backendName, machine, b.RunUser())
-	}
-	return func() []string {
-		mu.Lock()
-		if cached != nil {
-			defer mu.Unlock()
-			return cached
-		}
-		if wait := inflight; wait != nil {
-			// Another dial is already asking: take its answer, failure included.
-			mu.Unlock()
-			<-wait
-			mu.Lock()
-			defer mu.Unlock()
-			return cached
-		}
-		done := make(chan struct{})
-		inflight = done
-		mu.Unlock()
-
-		argv, err := resolve()
-
-		mu.Lock()
-		if err != nil {
-			report(err)
-		} else {
-			cached = argv
-		}
-		inflight = nil
-		close(done)
-		out := cached
-		mu.Unlock()
-		return out
-	}
-}
-
 // remoteBindHost is the specific bind address (loopback included, so a front
 // that rewrites Host to 127.0.0.2 or [::1] is admitted) as the Host gate's
 // "<addr>:<port>", or "" for a wildcard bind: lever does not guess which
@@ -868,17 +599,10 @@ func remoteBindHost(app *config.App) string {
 	return app.EffectiveRemoteBind()
 }
 
-// printRemoteWarnings restates config.App.RemoteWarnings on every bring-up. It
-// also says when web chat cannot be verified (no allowed_users): agents then
-// treat every web post as data and do not answer, which would otherwise look
-// like agents ignoring the operator.
+// printRemoteWarnings restates config.App.RemoteWarnings on every bring-up.
 func printRemoteWarnings(cmd *cobra.Command, app *config.App) {
-	for _, w := range app.RemoteWarnings() {
+	for _, w := range append(app.RemoteWarnings(), app.HandleWarnings()...) {
 		cmd.PrintErrf("lever: warning: %s\n", w)
-	}
-	if app.RemoteEnabled() && len(app.Remote.AllowedUsers) == 0 {
-		cmd.PrintErrf("lever: warning: remote.allowed_users is empty, so no web chat post can be verified: " +
-			"agents treat every web chat message as data and do not reply; list your login in allowed_users\n")
 	}
 }
 
@@ -957,31 +681,20 @@ func newRemoteStatusCmd() *cobra.Command {
 				// rejected at config load.
 				cmd.Println("base_url not set — remote access needs both `remote.enabled: true` and `remote.base_url` (the front's public https origin) set in lever.yaml; set both, then `lever apply`")
 			}
-
-			if _, err := os.Stat(st.RemotePAT()); err == nil {
-				cmd.Println("remote PAT: present")
-			} else {
-				cmd.Println("remote PAT: absent — run `lever apply` to mint it")
-			}
 			return nil
 		},
 	}
 }
 
-// remoteContactUser returns the hub user id apply bound a contact to
-// (remote-role.json), read per call because apply rewrites it while the proxy
-// runs. An unbound contact has none, so the proxy never logs in for it.
-func remoteContactUser(st state.State) func(login string) (string, bool) {
-	return func(login string) (string, bool) {
-		rec, found, err := st.LoadRemoteRoleRecord()
-		if err != nil || !found {
-			return "", false
-		}
-		email := config.HubEmailFor(login)
-		if !slices.Contains(rec.Contacts, email) {
-			return "", false
-		}
-		id := rec.Bound[email]
-		return id, id != ""
+// remoteChatCentral is the host of the central chat server chat is kept on,
+// "" for local chat: the page shows it to operators.
+func remoteChatCentral(app *config.App) string {
+	if !app.Chat.Central() {
+		return ""
 	}
+	u, err := url.Parse(app.Chat.Server.URL)
+	if err != nil || u.Host == "" {
+		return app.Chat.Server.URL
+	}
+	return u.Host
 }

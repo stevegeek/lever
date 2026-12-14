@@ -109,17 +109,21 @@ func newAcceptanceCmd(bf BackendFactory) *cobra.Command {
 // operation through the in-jail `lever-agent`; a check that cannot be driven
 // records a failure, never a vacuous pass.
 func runAcceptance(ctx context.Context, cmd *cobra.Command, app *config.App, configPath string, bf BackendFactory) error {
-	// Bring the jail up broker-only: the gate drives lever-agent directly and never
-	// invokes scion, so the scion, container and registration steps are omitted
-	// (init-machine would need a scion binary the fresh machine lacks). The
-	// bootstrap step still deposits <mount>/.lever/bootstrap.json.
+	// Bring the jail up broker-only: the gate drives lever-agent directly, so
+	// the image and manager steps are omitted. The bootstrap step still
+	// deposits <mount>/.lever/bootstrap.json.
 	rep := progress.From(ctx)
 	rep.Group("jail", 0)
-	w, err := buildApplyDeps(ctx, app, configPath, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true})
+	w, err := buildApplyDeps(ctx, app, configPath, bf, applyOpts{Cmd: cmd, Rep: rep, Locked: true, BrokerOnly: true})
 	if err != nil {
 		return fmt.Errorf("acceptance: bring-up deps: %w", err)
 	}
 	b := w.b
+	// lever-agent runs in the jail itself here, not in a container, and reads
+	// the ticket from the tree.
+	w.deps.StageManagerTicket = func(_ context.Context, m apply.BootstrapMaterial) error {
+		return apply.StageBootstrapMaterial(app.Tree, m)
+	}
 	if err := apply.Run(ctx, app, w.deps, apply.PlanOpts{BrokerOnly: true}); err != nil {
 		return fmt.Errorf("acceptance: apply: %w", err)
 	}

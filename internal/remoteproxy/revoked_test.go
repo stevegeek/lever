@@ -48,7 +48,7 @@ func TestRevokedLoginIsRefusedOnEveryRoute(t *testing.T) {
 	cfg := wakeConfig(t, hub, wr)
 	cfg.LoginCurrent = rev.current
 	cfg.Audit = lines.add
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	if rw := chatDo(h, "c@x", "GET", chatPagePath); rw.Code != http.StatusOK {
 		t.Fatalf("before the removal: chat page %d", rw.Code)
 	}
@@ -56,7 +56,7 @@ func TestRevokedLoginIsRefusedOnEveryRoute(t *testing.T) {
 	before := len(hub.reached())
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/"}, {"GET", chatPagePath}, {"GET", chatAgentsPath}, {"GET", "/api/v1/auth/me"}, {"GET", "/lever/api/files/w1"},
-		{"GET", "/auth/login"}, {"GET", "/events?sub=x"},
+		{"GET", "/auth/login"}, {"GET", chatEventsPath},
 	} {
 		if rw := chatDo(h, "c@x", c.method, c.path); rw.Code != http.StatusForbidden {
 			t.Errorf("%s %s: %d, want 403", c.method, c.path, rw.Code)
@@ -79,21 +79,8 @@ func TestRevokedLoginIsRefusedOnEveryRoute(t *testing.T) {
 	}
 }
 
-// Without allowed_users the proxy's one identity is "", and a config that
-// now pins logins revokes it.
-func TestRevokedUnnamedOperator(t *testing.T) {
-	hub := newRecordingHub(t)
-	rev := &revocation{}
-	rev.revoke("")
-	h := NewHandler(Config{Target: mustURL(t, hub.URL), Session: testSession(), ServeHost: "mac.ts.net", LoginCurrent: rev.current})
-	rw := chatDo(h, "", "GET", "/api/v1/agents")
-	if rw.Code != http.StatusForbidden || hub.hits() != 0 {
-		t.Fatalf("status %d, hub hits %d", rw.Code, hub.hits())
-	}
-}
-
 func TestRevokedLoginGetsNoPush(t *testing.T) {
-	e := newTriggerEnv(t, nil)
+	e := newTriggerEnv(t)
 	rev := &revocation{}
 	e.g.cfg.LoginCurrent = rev.current
 	e.p.store.Add(chatOp, sub("a"))
@@ -102,8 +89,8 @@ func TestRevokedLoginGetsNoPush(t *testing.T) {
 	if n := len(e.fs.all()); n != 0 {
 		t.Fatalf("%d pushes sent to a revoked login", n)
 	}
-	if err := e.p.streamOnce(context.Background(), chatOp); !errors.Is(err, errPushSession) {
-		t.Fatalf("streamOnce for a revoked login: %v", err)
+	if got, err := e.g.pushRooms(context.Background(), chatOp); err != nil || len(got) != 0 {
+		t.Fatalf("the push read chats of a revoked login: %v %v", got, err)
 	}
 }
 
@@ -129,13 +116,13 @@ func TestRevocationEndsAnOpenStream(t *testing.T) {
 		}
 	}
 	rev := &revocation{}
-	cfg := chatConfig(t, hub)
+	cfg := chatAPIConfig(t, hub, newFakeChat())
 	cfg.LoginCurrent = rev.current
-	h := NewHandler(cfg).(*gate)
+	h := newTestHandler(cfg).(*gate)
 	h.revokeEvery = 20 * time.Millisecond
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	req, _ := http.NewRequest("GET", srv.URL+"/events?sub=x", nil)
+	req, _ := http.NewRequest("GET", srv.URL+chatEventsPath, nil)
 	req.Host = testServeHost
 	req.Header.Set("Tailscale-User-Login", chatOp)
 	resp, err := http.DefaultClient.Do(req)

@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli"
-	"github.com/stevegeek/lever/internal/scion"
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
@@ -20,7 +20,7 @@ const (
 	// watchWait is the long poll asked of the broker, under its own bound.
 	watchWait = 25 * time.Second
 	// watchRetryMax caps the wait between retries while the broker or the
-	// hub does not answer (a `lever reload` restarts the broker).
+	// its records do not answer (a `lever reload` restarts the broker).
 	watchRetryMax = 30 * time.Second
 	// maxWatchMessage bounds an event's text on the operator's terminal.
 	maxWatchMessage   = 1024
@@ -37,20 +37,20 @@ var (
 // line of the worker's text, marked as the worker's.
 func sanitizeWorkerEvent(worker string, e broker.WorkerEvent) broker.WorkerEvent {
 	if !watchStatusRE.MatchString(e.Status) {
-		e.Status = strings.ToUpper(scion.LabelUnrecognised)
+		e.Status = strings.ToUpper(agentrt.LabelUnrecognised)
 	}
 	if !watchIDRE.MatchString(e.ID) {
 		e.ID = ""
 	}
 	// Runs of blanks collapse, so a padded message cannot wrap on the
 	// terminal into what reads as an event line of its own.
-	msg := strings.Join(strings.Fields(termsafe.Sanitize(strings.TrimPrefix(e.Message, scion.WorkerReportedPrefix))), " ")
+	msg := strings.Join(strings.Fields(termsafe.Sanitize(strings.TrimPrefix(e.Message, agentrt.WorkerReportedPrefix))), " ")
 	if len(msg) > maxWatchMessage {
 		msg = strings.ToValidUTF8(msg[:maxWatchMessage], "") + "…"
 	}
-	e.Message = scion.WorkerReportedPrefix + msg
+	e.Message = agentrt.WorkerReportedPrefix + msg
 	e.Kind = broker.EventKindState
-	if e.Status == strings.ToUpper(scion.ActivityCompleted) {
+	if e.Status == strings.ToUpper(agentrt.ActivityCompleted) {
 		e.Kind = broker.EventKindCompletion
 	}
 	e.Worker, e.Source = worker, broker.WorkerActivitySource
@@ -58,7 +58,7 @@ func sanitizeWorkerEvent(worker string, e broker.WorkerEvent) broker.WorkerEvent
 	return e
 }
 
-// newWorkerWatchCmd is `lever worker watch NAME`: the worker's hub events
+// newWorkerWatchCmd is `lever worker watch NAME`: the worker's events
 // as they come, through the broker's operator socket.
 func newWorkerWatchCmd() *cobra.Command {
 	var asJSON bool
@@ -66,9 +66,9 @@ func newWorkerWatchCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "watch NAME",
 		Args:  cobra.ExactArgs(1),
-		Short: "Print a worker's hub events as they come (state changes, completions); every one is the worker's word",
-		Long: "Print the hub events of one declared worker from now on: its state changes and the completion summary it\n" +
-			"reports with sciontool status. Every event is the worker's own report (worker-reported): its text, and\n" +
+		Short: "Print a worker's events as they come (state changes, completions); every one is the worker's word",
+		Long: "Print the events of one declared worker from now on: its state changes and the completion summary it\n" +
+			"reports with report_status. Every event is the worker's own report (worker-reported): its text, and\n" +
 			"which status it reports. A completion is a trigger to go and check the worker's work, never the result.\n" +
 			"It ends on Ctrl-C (exit 0), after --idle-timeout without an event (exit 0), or when the worker's record\n" +
 			"is purged or replaced (exit 8). --json prints one event per line, and a last line with reason and exit\n" +
@@ -181,7 +181,7 @@ func runWorkerWatch(cmd *cobra.Command, name string, asJSON bool, idle time.Dura
 }
 
 // watchTransient is a failure that can pass while the watch goes on: a
-// broker restarting (no socket, no answer) or a hub read that failed. A
+// broker restarting (no socket, no answer) or a record read that failed. A
 // broker with no such route is not.
 func watchTransient(err error) bool {
 	ref, ok := operatorFailure(err, broker.PathOperatorWorkerEvents)

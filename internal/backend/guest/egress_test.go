@@ -458,7 +458,7 @@ func TestApplyEgressRebuildsAClosedChainThatDiffers(t *testing.T) {
 		v4    string
 		ports []int
 	}{
-		"accept added":   {strings.Replace(backendtest.ClosedChain, "-A LEVER_EGRESS -o lo -j ACCEPT\n", "-A LEVER_EGRESS -o lo -j ACCEPT\n-A LEVER_EGRESS -d 1.2.3.4/32 -j ACCEPT\n", 1), []int{8443}},
+		"accept added":   {strings.Replace(backendtest.ClosedChain, "-A LEVER_EGRESS -d 127.0.0.0/8 -o lo -j ACCEPT\n", "-A LEVER_EGRESS -d 127.0.0.0/8 -o lo -j ACCEPT\n-A LEVER_EGRESS -d 1.2.3.4/32 -j ACCEPT\n", 1), []int{8443}},
 		"drop removed":   {strings.Replace(backendtest.ClosedChain, "-A LEVER_EGRESS -d 10.0.0.0/8 -j DROP\n", "", 1), []int{8443}},
 		"port added":     {backendtest.ClosedChain, []int{8443, 9000}},
 		"port withdrawn": {backendtest.ClosedChain, nil},

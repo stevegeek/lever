@@ -17,18 +17,25 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// conversationNewLog collects the output of the runs lever starts itself.
+// conversationNewLog collects the output of the runs lever starts itself:
+// the chat page's new conversation and manager buttons, and the daily
+// reset. The name is the first of them; the errors that point at it say it
+// holds them all.
 const conversationNewLog = "conversation-new.log"
 
 // remoteNewConversation backs the chat page's new conversation: `lever
 // conversation new --by chat` as the host user, the proxy's own authority.
-// Nil when the state directory is inside the tree: lever keeps no backup
-// there, and makes no reset without one.
-func remoteNewConversation(app *config.App, st state.State, configPath string) func(ctx context.Context, force bool) (string, error) {
+// It runs only for a login lever.yaml makes an operator, whatever the proxy
+// decided. Nil when the state directory is inside the tree: lever keeps no
+// backup there, and makes no reset without one.
+func remoteNewConversation(app *config.App, st state.State, configPath string) func(ctx context.Context, login string, force bool) (string, error) {
 	if brokerctl.StateInsideTree(app, st) {
 		return nil
 	}
-	return func(ctx context.Context, force bool) (string, error) {
+	return func(ctx context.Context, login string, force bool) (string, error) {
+		if remoteLoginTier(app, login) != config.TierOperator {
+			return "", remoteproxy.ErrConversationNotAllowed
+		}
 		start := time.Now()
 		code, err := startConversationNew(ctx, st, configPath, "chat", force)
 		switch {
@@ -38,6 +45,8 @@ func remoteNewConversation(app *config.App, st state.State, configPath string) f
 			return "", remoteproxy.ErrConversationBusy
 		case code == exitConversationLocked:
 			return "", remoteproxy.ErrConversationLocked
+		case code == exitConfigChanged:
+			return "", remoteproxy.ErrConfigChanged
 		case code != 0:
 			return "", fmt.Errorf("lever conversation new exited %d (see %s)", code, filepath.Join(st.BringupLogDir(), conversationNewLog))
 		}
@@ -82,6 +91,17 @@ var startConversationNew = runConversationNew
 // proxy or broker restart mid-way does not kill it with the manager stopped.
 // It returns the exit code, or ctx's error while the run goes on.
 func runConversationNew(ctx context.Context, st state.State, configPath, by string, force bool) (int, error) {
+	args := []string{"conversation", "new", "--by", by, "--progress", "plain", "--wait", unattendedLockWait[by].String()}
+	if force {
+		args = append(args, "--force")
+	}
+	return runDetached(ctx, st, configPath, args)
+}
+
+// runDetached runs `lever ARGS -- CONFIG` in its own session, its output in
+// conversationNewLog. It returns the exit code, or ctx's error while the
+// run goes on.
+func runDetached(ctx context.Context, st state.State, configPath string, args []string) (int, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return 0, err
@@ -99,10 +119,6 @@ func runConversationNew(ctx context.Context, st state.State, configPath, by stri
 		return 0, err
 	}
 	defer logf.Close()
-	args := []string{"conversation", "new", "--by", by, "--progress", "plain", "--wait", unattendedLockWait[by].String()}
-	if force {
-		args = append(args, "--force")
-	}
 	c := exec.Command(self, append(args, "--", configPath)...)
 	c.Dir = filepath.Dir(configPath)
 	c.Stdin = nil
@@ -123,4 +139,18 @@ func runConversationNew(ctx context.Context, st state.State, configPath, by stri
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
+}
+
+// remoteLoginTier is login's tier from lever.yaml's remote.allowed_users, or
+// "" for a login it does not list.
+func remoteLoginTier(app *config.App, login string) string {
+	if login == "" {
+		return ""
+	}
+	for _, u := range app.Remote.AllowedUsers {
+		if u.Login == login {
+			return u.EffectiveTier()
+		}
+	}
+	return ""
 }

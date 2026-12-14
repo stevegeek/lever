@@ -1,11 +1,9 @@
 // Package guest provisions an Ubuntu jail guest (rootless container runtimes,
-// the scion binary and its web assets, the remote-access login forwarder and
-// scion's on-disk state) through host-side argv prefixes, for every backend
-// that reaches its guest via a "run this as user X" prefix.
+// the egress firewall and the guest kernel) through host-side argv prefixes,
+// for every backend that reaches its guest via a "run this as user X" prefix.
 //
 // It owns the transport and the in-guest scripts only. Every artefact it
-// installs is built elsewhere on the host and arrives as a local path. Scion's
-// file layout and settings keys come from internal/scion/layout.
+// installs is built elsewhere on the host and arrives as a local path.
 package guest
 
 import (
@@ -22,7 +20,6 @@ import (
 
 	"github.com/stevegeek/lever/internal/imageref"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 )
 
 // Guest provisions an Ubuntu jail guest through host-side argv prefixes.
@@ -104,7 +101,7 @@ func (g Guest) pipeInto(ctx context.Context, prefix []string, stdin io.Reader, s
 	return err
 }
 
-// EnsureRuntimes installs the prereqs and rootless Podman, which scion runs
+// EnsureRuntimes installs the prereqs and rootless Podman, which lever runs
 // the agents in. Idempotent. Podman is daemonless, so nothing is started.
 func (g Guest) EnsureRuntimes(ctx context.Context, runUser string) error {
 	root := func(script string) error {
@@ -150,10 +147,13 @@ func (g Guest) EnsureRuntimes(ctx context.Context, runUser string) error {
 	if err := user(dockerOffScript); err != nil {
 		return fmt.Errorf("disable the unused rootless dockerd: %w", err)
 	}
-	// Agents run in their own pasta netns and reach the VM-loopback hub at
-	// PastaHostAddr.
-	if err := user(pastaDropInScript()); err != nil {
-		return fmt.Errorf("stage pasta hub mapping: %w", err)
+	// Agents run in their own pasta netns, with no route to the guest's
+	// loopback (the hub). The script's refusals name their fix on stderr.
+	if res, err := g.UserRun(ctx, "bash", "-lc", pastaDropInScript()); err != nil {
+		if res.Code == pastaExitLive || strings.Contains(res.Stderr, pastaLiveFix) {
+			return fmt.Errorf("stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever up`")
+		}
+		return fmt.Errorf("stage the pasta drop-in: %w: %s", err, quoteStderr(res))
 	}
 	if err := user(agentRegistryBlockScript); err != nil {
 		return fmt.Errorf("block pulls from %s: %w", imageref.Registry, err)
@@ -188,72 +188,6 @@ case "$pid" in ''|*[!0-9]*) ;; *)
   [ "$(cat /proc/$pid/comm 2>/dev/null)" = dockerd ] && kill "$pid" 2>/dev/null ;;
 esac
 true`
-
-// GOARCH returns the guest's Go cross-compile arch.
-func (g Guest) GOARCH(ctx context.Context) (string, error) {
-	res, err := g.UserRun(ctx, "uname", "-m")
-	if err != nil {
-		return "", fmt.Errorf("uname -m: %w", err)
-	}
-	return goarchOf(res.Stdout)
-}
-
-func goarchOf(uname string) (string, error) {
-	switch u := strings.TrimSpace(uname); u {
-	case "aarch64", "arm64":
-		return "arm64", nil
-	case "x86_64", "amd64":
-		return "amd64", nil
-	default:
-		return "", fmt.Errorf("unrecognized guest architecture %q", SafeLine(u, 64))
-	}
-}
-
-const scionDestPath = "/usr/local/bin/scion"
-
-// ScionSpec names the one place lever should get scion from.
-type ScionSpec = scionbin.Spec
-
-// EnsureScion puts the configured scion into the guest at scionDestPath, plus
-// its web assets when the spec asks for them.
-func (g Guest) EnsureScion(ctx context.Context, spec ScionSpec) error {
-	return g.EnsureScionFrom(ctx, spec, nil)
-}
-
-// EnsureScionFrom is EnsureScion with the guest's arch and the installed
-// binary's digest taken from a warm-path probe when snap has them.
-func (g Guest) EnsureScionFrom(ctx context.Context, spec ScionSpec, snap *Snapshot) error {
-	// Validate before touching the guest, so a wrong config fails without
-	// depending on the guest being up.
-	if err := spec.Validate(); err != nil {
-		return err
-	}
-	arch, ok := snap.GOARCH()
-	if !ok {
-		var err error
-		if arch, err = g.GOARCH(ctx); err != nil {
-			return fmt.Errorf("detect guest architecture: %w", err)
-		}
-	}
-	bin, err, ok := spec.Prebuilt.Result(ctx, spec, arch, g.Machine)
-	if !ok {
-		bin, err = scionbin.Resolve(ctx, g.Host, spec, arch, g.Machine)
-	}
-	if err != nil {
-		return err
-	}
-	guestDigest := func() string { return g.guestFileDigest(ctx, scionDestPath) }
-	if d, ok := snap.Digest(scionDestPath); ok {
-		guestDigest = func() string { return d }
-	}
-	if _, err := g.installRootBinaryIfChanged(ctx, bin, scionDestPath, guestDigest); err != nil {
-		return err
-	}
-	return g.EnsureScionWebAssets(ctx, spec)
-}
-
-// ScionProbePath is the installed scion binary, for ProbeSpec.HashPaths.
-const ScionProbePath = scionDestPath
 
 // InstallRootBinary streams a host-local executable into the guest at destPath
 // (mode +x), owned by root, via the RootPrefix transport.
@@ -320,54 +254,6 @@ func (g Guest) installFromHandle(ctx context.Context, h hashedHandle, destPath s
 func installRootBinaryScript(destPath string, size int64) string {
 	tmp := shellSingleQuote(destPath + ".tmp")
 	return fmt.Sprintf("cat > %s && [ \"$(wc -c < %s)\" -eq %d ] && chmod +x %s && mv %s %s", tmp, tmp, size, tmp, tmp, shellSingleQuote(destPath))
-}
-
-// guestFileDigest returns "" when the digest cannot be read.
-//
-// sha256sum is called by absolute path: a bare name resolves on the guest
-// user's PATH, which has run-user-writable directories ahead of /usr/bin, and
-// a shim there could report the expected digest for a replaced binary.
-func (g Guest) guestFileDigest(ctx context.Context, path string) string {
-	res, err := g.UserRun(ctx, "/usr/bin/sha256sum", path)
-	if err != nil {
-		return ""
-	}
-	if f := strings.Fields(res.Stdout); len(f) > 0 {
-		return f[0]
-	}
-	return ""
-}
-
-// InstallRootBinaryIfChanged installs localPath at destPath unless the guest
-// already holds exactly those bytes, and reports whether it installed.
-//
-// It hashes the GUEST BINARY ITSELF, not a marker of a past install, so
-// deletion, truncation and out-of-band replacement are all caught. Fails
-// open: an unreadable guest digest means install. The host file is opened
-// once, so the bytes streamed are the bytes whose digest decided the install.
-func (g Guest) InstallRootBinaryIfChanged(ctx context.Context, localPath, destPath string) (bool, error) {
-	return g.installRootBinaryIfChanged(ctx, localPath, destPath, func() string { return g.guestFileDigest(ctx, destPath) })
-}
-
-// installRootBinaryIfChanged takes the guest digest from the caller: read in
-// place, or by the warm-path probe moments earlier.
-func (g Guest) installRootBinaryIfChanged(ctx context.Context, localPath, destPath string, guestDigest func() string) (bool, error) {
-	f, err := os.Open(localPath)
-	if err != nil {
-		return false, fmt.Errorf("hashing %s: %w", localPath, err)
-	}
-	defer func() { _ = f.Close() }()
-	h, err := hashHandle(f)
-	if err != nil {
-		return false, fmt.Errorf("hashing %s: %w", localPath, err)
-	}
-	if guestDigest() == h.digest {
-		return false, nil
-	}
-	if err := g.installFromHandle(ctx, h, destPath); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // shellSingleQuote wraps s in single quotes safe for POSIX shells.

@@ -11,15 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/fsutil"
-	"github.com/stevegeek/lever/internal/scion"
 )
 
 var t0 = time.Date(2026, 10, 7, 10, 15, 0, 0, time.UTC)
 
-func TestContainerWorkspaceIsScions(t *testing.T) {
-	if ContainerWorkspace != scion.ContainerWorkspace {
-		t.Fatalf("%q != %q", ContainerWorkspace, scion.ContainerWorkspace)
+func TestContainerWorkspaceIsTheRuntimes(t *testing.T) {
+	if ContainerWorkspace != agentrt.ContainerWorkspace {
+		t.Fatalf("%q != %q", ContainerWorkspace, agentrt.ContainerWorkspace)
 	}
 }
 

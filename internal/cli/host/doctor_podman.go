@@ -13,9 +13,9 @@ const podmanStorageCheck = "podman storage"
 // podmanResetFix is the recovery for a damaged store: back up, reset it as the
 // jail user, and bring the instance up on the same records (see the operations
 // guide).
-const podmanResetFix = "if `lever up` fails at load-image: back up first (the guest's ~/.scion with the hub database, and the agent homes), " +
+const podmanResetFix = "if `lever up` fails at load-image: back up first (the agent homes), " +
 	"then in the guest as the jail user run `podman system reset --force` (it removes every image, container and " +
-	"podman volume in the jail; the hub records, agent homes and the tree stay), then `lever up` without --fresh; " +
+	"podman volume in the jail; the agent records, agent homes and the tree stay), then `lever up` without --fresh; " +
 	"see \"Recovering the jail's podman store\" in the operations guide"
 
 // checkPodmanStorage reports the jail's rootless podman store: podman's

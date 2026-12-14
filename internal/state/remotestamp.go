@@ -18,42 +18,34 @@ type RemoteIdentity struct {
 	Port         int
 	BaseURL      string
 	AllowedUsers []string
-	// HubUsers and HubKey are the hub-identity record the proxy signs in
-	// with: each login's recorded hub user ID and the assertion key.
-	HubUsers map[string]string `json:",omitempty"`
-	HubKey   string            `json:",omitempty"`
 	// The front's contract: which header carries the login, where the proxy
 	// listens, and whether the Host check reads X-Forwarded-Host.
 	IdentityHeader     string
 	Bind               string
 	AllowWildcardBind  bool
 	TrustForwardedHost bool
-	// Landing decides whether the proxy serves lever's chat page and where
-	// "/" goes.
-	Landing string
 	// Name selects the jail the proxy dials and Backend its transport: a
-	// rename must not leave a running proxy fronting the old machine's hub.
+	// rename must not leave a running proxy fronting the old machine.
 	Name    string
 	Backend string
-	// The chat page's agent list (landing chat only, so a worker change does
-	// not bounce a console-landing proxy).
+	// The chat page's agent list.
 	Workers    []string `json:",omitempty"`
 	Tree       string   `json:",omitempty"`
 	LabelsFile string   `json:",omitempty"`
-	// Spawned (landing chat only): a template is configured, so the proxy
+	// Spawned: a template is configured, so the proxy
 	// lists the broker's spawned agents. Omitted when off, so the stamp is
 	// unchanged.
 	Spawned bool `json:",omitempty"`
-	// AgentMessages: the proxy filters a contact's history, events and
-	// previews. Omitted when off, so the stamp is unchanged.
+	// AgentMessages: contacts may be messaged by agents.
+	// Omitted when off, so the stamp is unchanged.
 	AgentMessages bool `json:",omitempty"`
 	// Push is the VAPID subject while remote.push is on; omitted when off so
 	// the stamp is unchanged.
 	Push string `json:",omitempty"`
-	// Files (landing chat only): the limits and every agent's workspace the
+	// Files: the limits and every agent's workspace the
 	// proxy writes uploads into. Omitted when off.
 	Files *FilesIdentity `json:",omitempty"`
-	// Voice (landing chat only): the tool's socket the proxy posts clips to
+	// Voice: the tool's socket the proxy posts clips to
 	// and the route's limits. Omitted when off.
 	Voice *VoiceIdentity `json:",omitempty"`
 }

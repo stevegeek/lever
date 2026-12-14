@@ -20,8 +20,8 @@ func pushApp(t *testing.T) (*config.App, state.State) {
 	st := state.ForConfig(root)
 	os.MkdirAll(st.Dir, 0o700)
 	return &config.App{Name: "boss", Tree: tree, Remote: config.Remote{Enabled: true, BaseURL: "https://mac.ts.net",
-		Landing: config.RemoteLandingChat, AllowedUsers: []config.RemoteUser{{Login: "op@x"}},
-		Push: config.Push{Enabled: true, Subject: "mailto:op@x.example"}}}, st
+		AllowedUsers: []config.RemoteUser{{Login: "op@x"}},
+		Push:         config.Push{Enabled: true, Subject: "mailto:op@x.example"}}}, st
 }
 
 func TestRemotePushOffBuildsNothing(t *testing.T) {

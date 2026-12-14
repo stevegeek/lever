@@ -106,7 +106,7 @@ func TestValidateResources(t *testing.T) {
 	}
 }
 
-func TestScionLimits(t *testing.T) {
+func TestLimits(t *testing.T) {
 	cases := []struct {
 		in        Resources
 		mem, cpus string
@@ -119,7 +119,7 @@ func TestScionLimits(t *testing.T) {
 		{Resources{CPU: "none"}, "", "0"},
 	}
 	for _, c := range cases {
-		mem, cpu := c.in.ScionLimits()
+		mem, cpu := c.in.Limits()
 		if mem != c.mem || cpu != c.cpus {
 			t.Errorf("%+v: got (%q, %q), want (%q, %q)", c.in, mem, cpu, c.mem, c.cpus)
 		}
@@ -177,14 +177,14 @@ broker:
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if _, cpu := app.Manager.Resources.ScionLimits(); cpu != "0" {
+	if _, cpu := app.Manager.Resources.Limits(); cpu != "0" {
 		t.Errorf("manager cpu = %q, want \"0\"", cpu)
 	}
-	if _, cpu := app.Workers[0].Resources.ScionLimits(); cpu != "0" {
+	if _, cpu := app.Workers[0].Resources.Limits(); cpu != "0" {
 		t.Errorf("worker appa cpu = %q, want \"0\"", cpu)
 	}
-	// Unset keeps scion's default: nothing is sent.
-	if _, cpu := app.Workers[1].Resources.ScionLimits(); cpu != "" {
+	// Unset keeps the default: nothing is sent.
+	if _, cpu := app.Workers[1].Resources.Limits(); cpu != "" {
 		t.Errorf("worker appb cpu = %q, want unset", cpu)
 	}
 }
@@ -259,7 +259,7 @@ func TestTemplateMemorySizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	sz := tm.Sizes()
-	if len(sz) != 3 || sz[0].Name != "4GiB" || sz[2].Name != "14GiB" || sz[1].Scion != "8Gi" || sz[1].Bytes != 8<<30 {
+	if len(sz) != 3 || sz[0].Name != "4GiB" || sz[2].Name != "14GiB" || sz[1].Limit != "8Gi" || sz[1].Bytes != 8<<30 {
 		t.Fatalf("Sizes = %+v", sz)
 	}
 	// Every spelling the config takes comes out in one, which spawn and the
@@ -268,7 +268,7 @@ func TestTemplateMemorySizes(t *testing.T) {
 	if err := a.validateMemorySizes("t", gi); err != nil {
 		t.Fatal(err)
 	}
-	if sz := gi.Sizes(); len(sz) != 3 || sz[0].Name != "1536MiB" || sz[1].Name != "4GiB" || sz[1].Scion != "4Gi" || sz[2].Name != "8GiB" || sz[2].Scion != "8192Mi" {
+	if sz := gi.Sizes(); len(sz) != 3 || sz[0].Name != "1536MiB" || sz[1].Name != "4GiB" || sz[1].Limit != "4Gi" || sz[2].Name != "8GiB" || sz[2].Limit != "8192Mi" {
 		t.Fatalf("Gi sizes = %+v", sz)
 	}
 	if sz := (Template{Resources: Resources{Memory: "2GiB"}}).Sizes(); len(sz) != 1 || sz[0].Name != "2GiB" {

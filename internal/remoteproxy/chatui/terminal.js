@@ -1,0 +1,652 @@
+// The terminal document's script (stage 4, 4.4): one agent's tmux pane,
+// drawn by the vendored xterm.js (window.Terminal, loaded before this module).
+//
+// The page opens in Watch. A session is two steps: POST
+// /lever/api/agents/{agent}/terminal answers {ticket, cols, rows}; then a
+// WebSocket to .../terminal/ws offers the protocols "lever-term.v1" and the
+// ticket, which never goes into a URL. On the socket:
+//
+//   - a binary message is terminal bytes: the pane's output from the server,
+//     keys from the page (at most inputChunk bytes each);
+//   - a text message is one JSON control object. Its key is "type"; an
+//     unknown type, an unknown field or a message that is not JSON is
+//     ignored.
+//       page -> server:
+//         {"type":"take"}     asks for the keyboard;
+//         {"type":"release"}  gives it back;
+//         {"type":"active"}   the person typed: sent from real key presses,
+//                             pastes and key-bar taps while typing, at most
+//                             once per 10 s, never for xterm.js's own
+//                             answers. The server's idle timer counts only
+//                             these, not bytes;
+//         {"type":"tmux-keys","on":bool}
+//                             passes tmux's prefix (Ctrl-B) for this
+//                             session only. The server ignores it from a
+//                             session that does not hold the keyboard.
+//       server -> page:
+//         {"type":"state","cols":n,"rows":n,"you":bool,"typist":"handle",
+//          "watchers":["handle",...],"tmuxKeys":bool}
+//                             "typist" is "" when nobody types; "watchers"
+//                             leaves out the receiving session and the
+//                             typist. A take
+//                             is answered by a state with "you" true or by
+//                             a refused, before any other state: the next
+//                             state without "you" ends the page's wait;
+//         {"type":"refused","holder":"handle"}
+//         {"type":"released","reason":"idle"|"limit"|...}
+//   - a close names its reason (the code is not read). "resized" opens a new
+//     session at once, at most once a minute; after that, and for any other
+//     reason, unknown ones included, the page reconnects after a growing
+//     pause. "too fast" stops: the person reconnects by hand. Every new
+//     session is in Watch: the page never takes the keyboard by itself, and
+//     answers a "you" it did not ask for with a release.
+//
+// For the server (package 9): xterm.js's own answers to the screen's queries
+// (DA, DSR, OSC 10/11) arrive in the same binary messages as keys; the page
+// cannot tell them apart. A long paste goes out in back-to-back frames with
+// no pacing: above 64 KiB/s of input the server applies backpressure (stops
+// reading the socket); it never drops input or closes for its rate.
+//
+// A hidden tab gives the keyboard back and closes its session after
+// hiddenGrace, and reconnects in Watch when it is shown again; the page
+// never connects by itself while hidden. A 401 stops: the person signs in
+// again.
+//
+// The server decides who types (it drops input from a session without the
+// keyboard); the page's Watch only mirrors it. Everything the server sends is
+// written as text or into xterm.js; no markup is built from it.
+
+export const PROTOCOL = 'lever-term.v1';
+// An input frame is at most 4 KiB (4.4's limits); a WebSocket message from
+// the browser at most 8 KiB.
+export const inputChunk = 4096;
+const retryDelays = [1000, 2000, 4000, 8000, 16000, 30000];
+// A session that lived this long, and did not end resized or too fast,
+// resets the pause before the next one.
+const stableSession = 10000;
+// A "resized" close opens a new session at once only this often, so a
+// server that closes every session cannot drive a loop.
+const nowEvery = 60000;
+// The ticket route's answer, and the socket's handshake, are waited for
+// this long.
+const ticketWait = 15000;
+const handshakeWait = 15000;
+// A take with no answer is forgotten after this long.
+const takeWait = 5000;
+// {"type":"active"} goes at most this often.
+const activeEvery = 10000;
+// A hidden tab keeps its session this long.
+const hiddenGrace = 30000;
+// Start typing ignores clicks this long after the page gains the focus or
+// the button is enabled, so a click meant for something else, or a page
+// that moves the button under the pointer, does not take the keyboard.
+const clickGuard = 700;
+const agentRE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const ticketRE = /^[A-Za-z0-9_-]{16,128}$/;
+const maxHandle = 64;
+const maxWatchers = 16;
+
+// agentFromPath reads the agent from /lever/terminal/{agent}, or '' when
+// the path holds none.
+export function agentFromPath(path) {
+  const m = /^\/lever\/terminal\/([^/]+)$/.exec(String(path));
+  return m && agentRE.test(m[1]) ? m[1] : '';
+}
+
+// size checks one of the server's two integers: 1 to 500.
+export function size(v) {
+  return Number.isInteger(v) && v >= 1 && v <= 500 ? v : 0;
+}
+
+// handle bounds a login the server named, for display as text.
+export function handle(v) {
+  return typeof v === 'string' ? v.slice(0, maxHandle) : '';
+}
+
+// ctrlByte maps one character to its control byte, as a held Ctrl would
+// ('c' -> ^C), or '' when Ctrl does nothing to it.
+export function ctrlByte(ch) {
+  if (typeof ch !== 'string' || ch.length !== 1) return '';
+  const c = ch.charCodeAt(0);
+  if (c >= 97 && c <= 122) return String.fromCharCode(c - 96);
+  if (c >= 64 && c <= 95) return String.fromCharCode(c - 64);
+  if (c === 32) return '\x00';
+  if (c === 63) return '\x7f';
+  return '';
+}
+
+// The key bar's sequences; an arrow has two, for the pane's normal and
+// application cursor-key modes, as xterm.js's own keys do.
+const keySeqs = {
+  up: ['\x1b[A', '\x1bOA'],
+  down: ['\x1b[B', '\x1bOB'],
+  right: ['\x1b[C', '\x1bOC'],
+  left: ['\x1b[D', '\x1bOD'],
+  esc: '\x1b',
+  tab: '\t',
+  stab: '\x1b[Z',
+  cc: '\x03',
+  enter: '\r',
+};
+
+// keySequence is what a key of the bar sends, or '' for no such key.
+export function keySequence(key, appCursor) {
+  if (typeof key !== 'string' || !Object.hasOwn(keySeqs, key)) return '';
+  const seq = keySeqs[key];
+  return Array.isArray(seq) ? seq[appCursor ? 1 : 0] : seq;
+}
+
+// cleanPaste keeps tab, CR and LF and drops every other control character
+// (C0, DEL and C1), so a paste cannot carry ESC: it cannot end bracketed
+// paste early and run what follows as typed keys.
+export function cleanPaste(text) {
+  return String(text).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
+}
+
+// chunks splits bytes into input frames of at most inputChunk.
+export function chunks(bytes) {
+  const out = [];
+  for (let i = 0; i < bytes.length; i += inputChunk) out.push(bytes.subarray(i, i + inputChunk));
+  return out;
+}
+
+// fitFontSize scales a font so a screen of w x h pixels drawn at size fs
+// fits availW x availH, within 5 to 18 px. A phone shows the whole pane,
+// small.
+export function fitFontSize(fs, w, h, availW, availH) {
+  if (!(fs > 0 && w > 0 && h > 0 && availW > 0 && availH > 0)) return fs;
+  const next = Math.floor(fs * Math.min(availW / w, availH / h) * 4) / 4;
+  return Math.min(18, Math.max(5, next));
+}
+
+// closeAction says what follows a close at time now: 'stop' waits for the
+// person, 'now' opens a new session at once, 'later' after the pause.
+// lastNow is when a close last opened one at once.
+export function closeAction(reason, now, lastNow) {
+  if (reason === 'too fast') return 'stop';
+  return reason === 'resized' && now - lastNow >= nowEvery ? 'now' : 'later';
+}
+
+const releaseNote = 'Anything left in the prompt is sent with the next message.';
+const releasedWords = {
+  idle: 'The keyboard was released after 10 minutes with no key.',
+  limit: 'The keyboard was released after 60 minutes.',
+};
+const watchBanner = 'Watch only: your keys go nowhere. Start typing to take the keyboard; one person types at a time, and the audit log records it.';
+const typingBanner = 'You hold the keyboard. What you type goes to the agent\'s tmux pane. Watch or Detach gives it back.';
+
+function start() {
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    title: $('title'), back: $('back'), status: $('status'), type: $('type'), detach: $('detach'), banner: $('banner'),
+    note: $('note'), term: $('term'), keys: $('keys'), agent: $('s-agent'), typing: $('s-typing'), watching: $('s-watching'),
+    size: $('s-size'), since: $('s-since'), tmux: $('tmuxkeys'), attach: $('attach'),
+  };
+  const agent = agentFromPath(location.pathname);
+  const note = (text) => {
+    el.note.textContent = text;
+    el.note.hidden = !text;
+  };
+  if (!agent || typeof Terminal !== 'function') {
+    el.status.textContent = 'Closed';
+    el.type.disabled = true;
+    el.detach.hidden = true;
+    el.banner.hidden = true;
+    note(agent ? 'The terminal could not load.' : 'There is no agent here you can open.');
+    return;
+  }
+  document.title = agent + ' · terminal';
+  el.title.textContent = 'Terminal · ' + agent;
+  el.agent.textContent = agent;
+  el.attach.textContent = 'lever attach ' + agent;
+  el.back.setAttribute('href', '/lever/chat#agent=' + agent);
+
+  // 4.4's settings: links do nothing, no window reports (the default), no
+  // proposed API, 1,000 lines, the system's monospace, no addon. Title
+  // changes and the bell are not listened to.
+  const term = new Terminal({
+    cols: 80,
+    rows: 24,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    fontSize: 14,
+    scrollback: 1000,
+    allowProposedApi: false,
+    disableStdin: true,
+    cursorBlink: false,
+    linkHandler: { activate() {}, allowNonHttpProtocols: false },
+  });
+  term.open(el.term);
+
+  // mode: 'connecting', 'watch', 'typing', 'paused' (closed while the tab
+  // is hidden; it reconnects when shown) or 'stopped' (waits for the
+  // person).
+  let mode = 'connecting';
+  let ws = null;
+  let openedAt = 0;
+  let retries = 0;
+  // timer is the next connect, or the handshake's limit.
+  let timer = null;
+  let hideTimer = null;
+  let ctrl = false;
+  let cols = 0;
+  let rows = 0;
+  // gen counts connect()s: an older one that wakes finds itself stale.
+  let gen = 0;
+  // takePending: the page asked for the keyboard and has had no answer.
+  let takePending = false;
+  let takeTimer = null;
+  // lastNow: when a close last opened a session at once.
+  let lastNow = -Infinity;
+  let lastActive = -Infinity;
+  // Start typing ignores clicks until then.
+  let guardUntil = 0;
+  const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+  const encoder = new TextEncoder();
+
+  // press shows a toggle of the key bar as on or off.
+  const press = (key, on) => {
+    const b = el.keys.querySelector('[data-key="' + key + '"]');
+    if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  };
+  const setCtrl = (on) => {
+    ctrl = on;
+    press('ctrl', on);
+  };
+  const setTmux = (on) => {
+    el.tmux.checked = on;
+    press('tmux', on);
+  };
+  const render = () => {
+    const typing = mode === 'typing';
+    const closed = mode === 'stopped' || mode === 'paused';
+    term.options.disableStdin = !typing;
+    el.keys.hidden = !(typing && coarse);
+    el.banner.hidden = closed;
+    el.banner.textContent = typing ? typingBanner : watchBanner;
+    el.status.className = 'status ' + (mode === 'watch' || typing ? 'live' : closed ? 'off' : '');
+    el.status.textContent = { connecting: 'Connecting', watch: 'Watching, live', typing: 'Typing', paused: 'Paused', stopped: 'Closed' }[mode];
+    el.type.textContent = typing ? 'Watch' : closed ? 'Reconnect' : mode === 'watch' && takePending ? 'Asking…' : 'Start typing';
+    const disabled = mode === 'connecting' || (mode === 'watch' && takePending);
+    if (el.type.disabled && !disabled) guardUntil = Date.now() + clickGuard;
+    el.type.disabled = disabled;
+    el.detach.hidden = mode === 'stopped';
+    // tmux keys are per session and only for the one who types.
+    el.tmux.disabled = !typing;
+    if (!typing) setCtrl(false);
+  };
+  const setMode = (m) => {
+    // The button flips from Watch to Start typing in place: a click aimed
+    // at Watch must not take the keyboard back.
+    if (mode === 'typing' && m !== 'typing') guardUntil = Date.now() + clickGuard;
+    mode = m;
+    render();
+    if (m === 'typing') term.focus();
+  };
+  const setPending = (on) => {
+    takePending = on;
+    clearTimeout(takeTimer);
+    takeTimer = null;
+    if (on) {
+      takeTimer = setTimeout(() => {
+        if (!takePending) return;
+        setPending(false);
+        note('No answer to Start typing. Try again.');
+      }, takeWait);
+    }
+    render();
+  };
+
+  const fit = (tries = 3) => {
+    const screen = el.term.querySelector('.xterm-screen');
+    if (!screen) return;
+    const fs = term.options.fontSize;
+    // clientWidth and clientHeight hold the box's padding; the screen gets
+    // what is inside it.
+    const cs = getComputedStyle(el.term);
+    const padW = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+    const padH = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    const next = fitFontSize(fs, screen.offsetWidth, screen.offsetHeight, el.term.clientWidth - padW, el.term.clientHeight - padH);
+    if (Math.abs(next - fs) >= 0.25) {
+      term.options.fontSize = next;
+      if (tries > 1) requestAnimationFrame(() => fit(tries - 1));
+    }
+  };
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => fit()).observe(el.term);
+  window.addEventListener('resize', () => fit());
+
+  const setSize = (c, r) => {
+    if (!c || !r) return;
+    if (c !== cols || r !== rows) {
+      cols = c;
+      rows = r;
+      term.resize(c, r);
+      requestAnimationFrame(() => fit());
+    }
+    el.size.textContent = c + ' × ' + r;
+  };
+
+  const control = (obj) => {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+  };
+  const sendBytes = (bytes) => {
+    if (mode !== 'typing' || !ws || ws.readyState !== 1) return;
+    for (const c of chunks(bytes)) ws.send(c);
+  };
+  const sendText = (s) => sendBytes(encoder.encode(s));
+  // active tells the server the person typed, at most once per activeEvery.
+  // Only the person's own actions call it, never onData, which also carries
+  // xterm.js's answers to the screen.
+  const active = () => {
+    if (mode !== 'typing') return;
+    const now = Date.now();
+    if (now - lastActive < activeEvery) return;
+    lastActive = now;
+    control({ type: 'active' });
+  };
+
+  // Keys and xterm.js's own answers reach the socket only while typing.
+  term.onData((d) => {
+    if (mode !== 'typing') return;
+    if (ctrl) {
+      // Ctrl holds for the next input only, whatever it is: an answer of
+      // xterm.js's to the screen (a DSR, say) that comes first lets it go.
+      const b = d.length === 1 ? ctrlByte(d) : '';
+      setCtrl(false);
+      if (b) d = b;
+    }
+    sendText(d);
+  });
+  term.onBinary((d) => {
+    if (mode !== 'typing') return;
+    const b = new Uint8Array(d.length);
+    for (let i = 0; i < d.length; i++) b[i] = d.charCodeAt(i) & 0xff;
+    sendBytes(b);
+  });
+  el.term.addEventListener('keydown', () => active(), true);
+  // A paste is taken before xterm.js sees it: its control characters go,
+  // then xterm.js pastes the rest (bracketed when the pane asks).
+  el.term.addEventListener('paste', (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (mode !== 'typing') return;
+    const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    active();
+    if (text) term.paste(cleanPaste(text));
+  }, true);
+
+  // The bar keeps the focus in xterm.js, so the phone's keyboard stays up.
+  el.keys.addEventListener('pointerdown', (e) => e.preventDefault());
+  el.keys.addEventListener('mousedown', (e) => e.preventDefault());
+  el.keys.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('button') : null;
+    const key = b && b.getAttribute('data-key');
+    if (!key || mode !== 'typing') return;
+    active();
+    if (key === 'ctrl') {
+      setCtrl(!ctrl);
+    } else if (key === 'tmux') {
+      const on = !el.tmux.checked;
+      setTmux(on);
+      control({ type: 'tmux-keys', on });
+    } else {
+      setCtrl(false);
+      const seq = keySequence(key, !!(term.modes && term.modes.applicationCursorKeysMode));
+      if (seq) term.input(seq, true);
+    }
+    term.focus();
+  });
+
+  const showSession = (s) => {
+    el.typing.textContent = s.you ? 'you' : handle(s.typist) || 'nobody';
+    const w = Array.isArray(s.watchers) ? s.watchers.map(handle).filter(Boolean) : [];
+    // watchers leaves out this session and the typist.
+    el.watching.textContent = 'you' + (w.length ? ', ' + w.slice(0, maxWatchers).join(', ') + (w.length > maxWatchers ? ' and ' + (w.length - maxWatchers) + ' more' : '') : '');
+  };
+
+  const onControl = (text) => {
+    let m;
+    try {
+      m = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'state') {
+      setSize(size(m.cols), size(m.rows));
+      showSession(m);
+      if (typeof m.tmuxKeys === 'boolean') setTmux(m.tmuxKeys);
+      if (m.you === true && mode === 'watch') {
+        if (!takePending) {
+          // The page never takes the keyboard by itself.
+          control({ type: 'release' });
+          return;
+        }
+        setPending(false);
+        note('');
+        setMode('typing');
+      } else if (m.you !== true && mode === 'typing') {
+        note(releaseNote);
+        setMode('watch');
+      } else if (m.you !== true && takePending) {
+        setPending(false);
+      }
+    } else if (m.type === 'refused') {
+      setPending(false);
+      const who = handle(m.holder);
+      note((who || 'Someone else') + ' is typing. One person types at a time.');
+    } else if (m.type === 'released') {
+      if (mode === 'typing') setMode('watch');
+      note(((typeof m.reason === 'string' && Object.hasOwn(releasedWords, m.reason) ? releasedWords[m.reason] : 'The keyboard was released.')) + ' ' + releaseNote);
+    }
+  };
+
+  // autoConnect is every connect the person did not ask for: none while the
+  // tab is hidden.
+  const autoConnect = () => {
+    if (document.visibilityState === 'visible') connect();
+    else pause();
+  };
+  const schedule = (delay) => {
+    clearTimeout(timer);
+    timer = setTimeout(autoConnect, delay);
+  };
+  const retry = (text) => {
+    const delay = retryDelays[Math.min(retries, retryDelays.length - 1)];
+    retries++;
+    note(text + ' Trying again in ' + Math.round(delay / 1000) + ' s.');
+    setMode('connecting');
+    schedule(delay);
+  };
+  // drop closes the current socket, if any, and forgets it.
+  const drop = (reason) => {
+    const sock = ws;
+    ws = null;
+    if (sock) sock.close(1000, reason);
+  };
+  // halt ends the session the page has, or the one it is opening, in mode
+  // m ('stopped' or 'paused'), giving the keyboard back first.
+  const halt = (m, reason, text) => {
+    const was = mode;
+    clearTimeout(timer);
+    clearTimeout(hideTimer);
+    hideTimer = null;
+    gen++;
+    if (was === 'typing') control({ type: 'release' });
+    drop(reason);
+    takePending = false;
+    clearTimeout(takeTimer);
+    setMode(m);
+    note(text + (was === 'typing' ? ' ' + releaseNote : ''));
+  };
+  const stop = (text, reason = 'stop') => halt('stopped', reason, text);
+  const pause = () => halt('paused', 'hidden', 'The tab was hidden, so the session closed. It opens again in Watch when you come back.');
+
+  async function connect() {
+    clearTimeout(timer);
+    drop('replaced');
+    // A socket that never opens must not count as a long session.
+    openedAt = 0;
+    const my = ++gen;
+    takePending = false;
+    clearTimeout(takeTimer);
+    lastActive = -Infinity;
+    setMode('connecting');
+    setTmux(false);
+    let r;
+    let body = null;
+    const limit = new AbortController();
+    const wait = setTimeout(() => limit.abort(), ticketWait);
+    try {
+      r = await fetch('/lever/api/agents/' + agent + '/terminal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: limit.signal,
+      });
+      body = await r.json().catch(() => null);
+    } catch {
+      if (my === gen && mode === 'connecting') retry('The terminal is not reachable.');
+      return;
+    } finally {
+      clearTimeout(wait);
+    }
+    if (my !== gen || mode !== 'connecting') return;
+    switch (r.status) {
+      case 200:
+        break;
+      case 401:
+        stop('Sign in again, then Reconnect.');
+        return;
+      case 404:
+        stop('There is no agent here you can open.');
+        return;
+      case 403:
+        stop('You may not open this terminal.');
+        return;
+      case 409:
+        stop('The agent is not running. Start it from the chat, then Reconnect.');
+        return;
+      case 501:
+        stop('This agent has no web terminal here. On the host, run: lever attach ' + agent);
+        return;
+      default:
+        retry('The terminal did not open.');
+        return;
+    }
+    const ticket = body && typeof body.ticket === 'string' && ticketRE.test(body.ticket) ? body.ticket : '';
+    if (!ticket) {
+      retry('The terminal did not open.');
+      return;
+    }
+    setSize(size(body.cols), size(body.rows));
+    let sock;
+    try {
+      sock = new WebSocket('wss://' + location.host + '/lever/api/agents/' + agent + '/terminal/ws', [PROTOCOL, ticket]);
+    } catch {
+      retry('The terminal did not open.');
+      return;
+    }
+    sock.binaryType = 'arraybuffer';
+    ws = sock;
+    timer = setTimeout(() => {
+      if (ws !== sock) return;
+      drop('timeout');
+      retry('The terminal did not answer.');
+    }, handshakeWait);
+    // A socket that is no longer the page's is closed, never used.
+    sock.onopen = () => {
+      if (ws !== sock) {
+        sock.close(1000, 'replaced');
+        return;
+      }
+      clearTimeout(timer);
+      if (sock.protocol !== PROTOCOL) {
+        drop('protocol');
+        retry('The terminal did not open.');
+        return;
+      }
+      openedAt = Date.now();
+      el.since.textContent = new Date(openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      showSession({ you: false });
+      setMode('watch');
+    };
+    sock.onmessage = (e) => {
+      if (ws !== sock) return;
+      if (typeof e.data === 'string') onControl(e.data);
+      else term.write(new Uint8Array(e.data));
+    };
+    sock.onclose = (e) => {
+      if (ws !== sock) return;
+      clearTimeout(timer);
+      ws = null;
+      const was = mode;
+      const now = Date.now();
+      const lived = openedAt ? now - openedAt : 0;
+      openedAt = 0;
+      takePending = false;
+      clearTimeout(takeTimer);
+      const reason = e && typeof e.reason === 'string' ? e.reason : '';
+      const left = was === 'typing' ? ' ' + releaseNote : '';
+      const action = closeAction(reason, now, lastNow);
+      if (action === 'stop') {
+        stop('The screen sent output too fast, so the session closed. Reconnect opens a new one.');
+        return;
+      }
+      if (reason !== 'resized' && lived >= stableSession) retries = 0;
+      if (action === 'now') {
+        lastNow = now;
+        note('The pane changed size: a new session opens in Watch.' + left);
+        setMode('connecting');
+        schedule(0);
+        return;
+      }
+      retry((reason === 'resized' ? 'The pane changed size again.' : 'The session ended.') + left);
+    };
+  }
+
+  el.type.addEventListener('click', () => {
+    if (mode === 'watch') {
+      if (takePending || Date.now() < guardUntil) return;
+      note('');
+      setPending(true);
+      control({ type: 'take' });
+    } else if (mode === 'typing') {
+      control({ type: 'release' });
+      setMode('watch');
+      note(releaseNote);
+    } else if (mode === 'stopped' || mode === 'paused') {
+      retries = 0;
+      note('');
+      connect();
+    }
+  });
+  el.detach.addEventListener('click', () => stop('Detached.', 'detach'));
+  el.tmux.addEventListener('change', () => {
+    const on = !!el.tmux.checked;
+    setTmux(on);
+    control({ type: 'tmux-keys', on });
+  });
+  window.addEventListener('focus', () => {
+    guardUntil = Date.now() + clickGuard;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+      guardUntil = Date.now() + clickGuard;
+      if (mode === 'paused') connect();
+    } else if (mode !== 'stopped' && mode !== 'paused' && !hideTimer) {
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        if (document.visibilityState !== 'visible' && mode !== 'stopped' && mode !== 'paused') pause();
+      }, hiddenGrace);
+    }
+  });
+
+  render();
+  autoConnect();
+}
+
+if (typeof document !== 'undefined' && document.getElementById) start();

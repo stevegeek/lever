@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/stevegeek/lever/internal/backend/guest"
-	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -20,24 +19,6 @@ func newTestBase(opts Options) Base {
 		},
 		Options: opts,
 	})
-}
-
-// TestForceHostNetworkComesFromOptionsNotEnv pins that Base takes the
-// host-network escape hatch from Options only: the environment is read once,
-// by the registry, at construction.
-func TestForceHostNetworkComesFromOptionsNotEnv(t *testing.T) {
-	const marker = "SCION_FORCE_HOST_NETWORK=1"
-	t.Setenv(jail.ForceHostNetworkEnv, "1")
-	b := newTestBase(Options{})
-	if slices.Contains(b.AttachArgv([]string{"true"}), marker) {
-		t.Fatalf("Base read %s from the environment; argv = %v", jail.ForceHostNetworkEnv, b.AttachArgv([]string{"true"}))
-	}
-
-	t.Setenv(jail.ForceHostNetworkEnv, "0")
-	b = newTestBase(Options{ForceHostNetwork: true})
-	if !slices.Contains(b.AttachArgv([]string{"true"}), marker) {
-		t.Fatalf("Options.ForceHostNetwork not applied; argv = %v", b.AttachArgv([]string{"true"}))
-	}
 }
 
 // The run user goes into root scripts, file names and transport argv, so a
@@ -110,7 +91,7 @@ func TestJailImageCommandsRunUnderTheGuestOutputLimit(t *testing.T) {
 	}
 }
 
-// A jail command with no cap of its own (the scion CLI, the probes) runs
+// A jail command with no cap of its own (podman, the probes) runs
 // under the guest output cap; one that set its own keeps it.
 func TestJailRunnerRunsUnderTheGuestOutputLimit(t *testing.T) {
 	r := &limitRecorder{FakeRunner: proc.NewFakeRunner()}
@@ -119,7 +100,7 @@ func TestJailRunnerRunsUnderTheGuestOutputLimit(t *testing.T) {
 		JailPrefix: func(machine, _ string) []string { return []string{"enter", machine} },
 	}})
 	ctx := context.Background()
-	_, _ = b.JailRunner().Run(ctx, nil, "scion", "list", "--format", "json")
+	_, _ = b.JailRunner().Run(ctx, nil, "podman", "ps", "--format", "json")
 	_, _ = b.JailRunner().Run(proc.WithOutputLimit(ctx, 512<<20), nil, "capture")
 	if !slices.Equal(r.limits, []int{guest.OutputLimit, 512 << 20}) {
 		t.Fatalf("caps = %v", r.limits)

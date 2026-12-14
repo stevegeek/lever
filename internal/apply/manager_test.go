@@ -8,693 +8,871 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/jail"
-	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/scion"
-	"github.com/stevegeek/lever/internal/testutil"
+	"github.com/stevegeek/lever/internal/podmanrt"
 )
 
 func describePlan(p managerPlan, err error) string {
-	switch {
-	case err != nil:
-		return "refuse"
-	case p.recover:
-		return "recover"
-	case p.verb == verbNone:
-		return "keep"
-	case p.mustCreate:
-		return p.verb.String() + "!"
+	if err != nil {
+		return "error"
 	}
-	return p.verb.String()
+	var parts []string
+	if p.waitStarting {
+		parts = append(parts, "wait")
+	}
+	if p.suspend {
+		parts = append(parts, "suspend")
+	}
+	if p.stop {
+		parts = append(parts, "stop")
+	}
+	if p.reshape {
+		parts = append(parts, "reshape")
+	}
+	if v := p.verb.String(); v != "" {
+		parts = append(parts, v)
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, "+")
 }
 
-// TestPlanManagerKeepAndFresh is planManager over the shared observation set:
-// the same decisions TestStartManagerDecisions pins through the whole step,
-// as a pure table. The hub's container column decides nothing.
-func TestPlanManagerKeepAndFresh(t *testing.T) {
-	want := map[string][2]string{
-		"absent":            {"create", "create!"},
-		"running":           {"keep", "delete+create"},
-		"running-exited":    {"keep", "delete+create"},
-		"running-created":   {"keep", "delete+create"},
-		"running-no-status": {"keep", "delete+create"},
-		"suspended":         {"resume", "delete+create"},
-		"stopped":           {"resume", "delete+create"},
-		"error":             {"resume --force", "delete+create"},
-		"halted":            {"resume", "delete+create"},
-		"created":           {"refuse", "delete+create"},
-		"provisioning":      {"refuse", "delete+create"},
-		"cloning":           {"refuse", "delete+create"},
-		"starting":          {"refuse", "delete+create"},
-		"stopping":          {"refuse", "delete+create"},
-		"resumed":           {"refuse", "delete+create"},
-		"unknown":           {"refuse", "delete+create"},
-	}
-	for _, o := range testutil.ManagerObservations {
-		w, ok := want[o.Name]
-		if !ok {
-			t.Errorf("%s: the observation set grew; pin the plan for it", o.Name)
-			continue
-		}
-		obs := managerObservation{present: o.Phase != "", phase: o.Phase, container: o.Container}
-		for i, intent := range []ManagerIntent{ManagerKeep, ManagerFresh} {
-			p, err := planManager(ManagerRequest{Intent: intent}, "m", obs)
-			if got := describePlan(p, err); got != w[i] {
-				t.Errorf("%s %s: %s, want %s (%v)", o.Name, intent, got, w[i], err)
-			}
-		}
-	}
-	// podman's word on a running record's container: recover once, then keep
-	// whatever the next reading shows, so a suspend that did not take is
-	// refused by the gate rather than tried again.
-	for _, o := range []managerObservation{
-		{present: true, phase: scion.PhaseRunning, restarted: true},
-		{present: true, phase: scion.PhaseRunning, containerDown: true},
-	} {
-		if p, err := planManager(ManagerRequest{Intent: ManagerKeep}, "m", o); describePlan(p, err) != "recover" {
-			t.Errorf("%+v: %s, want recover", o, describePlan(p, err))
-		}
-		o.recovered = true
-		if p, err := planManager(ManagerRequest{Intent: ManagerKeep}, "m", o); describePlan(p, err) != "keep" {
-			t.Errorf("%+v: %s, want keep", o, describePlan(p, err))
-		}
-		if p, err := planManager(ManagerRequest{Intent: ManagerFresh}, "m", o); describePlan(p, err) != "delete+create" {
-			t.Errorf("fresh %+v: %s", o, describePlan(p, err))
-		}
-	}
-}
-
-// TestEnsureManagerTakesTheLock: no lock wired refuses before anything is
-// read; a held lock is the caller's answer, unchanged; the lock is released
-// when EnsureManager returns.
-func TestEnsureManagerTakesTheLock(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 1 minute"}
-	d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {}})
-	d.ManagerLock = nil
-	if _, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep}); err == nil || !strings.Contains(err.Error(), "no lifecycle lock") {
-		t.Fatalf("no lock: %v", err)
-	}
-	busy := errors.New("`lever up` is changing this instance's manager")
-	var asked string
-	d.ManagerLock = func(what string) (func(), error) { asked = what; return nil, busy }
-	if _, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep, What: "the test"}); !errors.Is(err, busy) || asked != "the test" {
-		t.Fatalf("busy: %v (asked %q)", err, asked)
-	}
-	if r.listCalls != 0 {
-		t.Fatalf("%d list(s) without the lock", r.listCalls)
-	}
-	held, released := false, false
-	d.ManagerLock = func(string) (func(), error) {
-		held = true
-		return func() { released = true }, nil
-	}
-	if _, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep}); err != nil {
-		t.Fatal(err)
-	}
-	if !held || !released {
-		t.Fatalf("held %v released %v", held, released)
-	}
-}
-
-// TestKeepRecoversARunningRecordOverAGoneContainer: a record the hub reads
-// running over a container podman shows exited or gone is suspended and
-// resumed on its conversation, and so is one podman shows created in an
-// earlier guest boot (a guest killed between create and start); one podman
-// shows created in this boot (a start under way) or running, or cannot be
-// read, is kept and gated as it is.
-func TestKeepRecoversARunningRecordOverAGoneContainer(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		j       *fakeJanitor
-		before  func(context.Context, string) (bool, error)
-		recover bool
-	}{
-		{"exited", &fakeJanitor{states: []jail.ContainerState{{ID: staleID, Status: "exited"}}}, nil, true},
-		{"gone", &fakeJanitor{stateErr: jail.ErrNoContainer}, nil, true},
-		{"created", &fakeJanitor{states: []jail.ContainerState{created(staleID)}}, nil, false},
-		{"created this boot", &fakeJanitor{states: []jail.ContainerState{created(staleID)}}, createdBefore(false, nil), false},
-		{"created in an ended boot", &fakeJanitor{states: []jail.ContainerState{created(staleID)}}, createdBefore(true, nil), true},
-		{"created, boot unreadable", &fakeJanitor{states: []jail.ContainerState{created(staleID)}}, createdBefore(true, errors.New("no btime")), false},
-		{"running", &fakeJanitor{states: []jail.ContainerState{{ID: staleID, Status: "running", Running: true}}}, createdBefore(true, nil), false},
-		{"unreadable", &fakeJanitor{stateErr: errors.New("podman hung")}, createdBefore(true, nil), false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Exited (1) 2 seconds ago"}
-			d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: c.j, ContainerCreatedBeforeBoot: c.before, Log: func(string, ...any) {}})
-			res, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep})
-			if c.recover {
-				if err != nil || r.suspendCalls != 1 || r.resumeCalls != 1 || r.deleteCalls != 0 || res.Verb != "resume" {
-					t.Fatalf("err %v suspend %d resume %d delete %d verb %q", err, r.suspendCalls, r.resumeCalls, r.deleteCalls, res.Verb)
-				}
-				return
-			}
-			if err == nil || r.suspendCalls != 0 || r.resumeCalls != 0 {
-				t.Fatalf("err %v suspend %d resume %d: want it kept and refused by the gate", err, r.suspendCalls, r.resumeCalls)
-			}
-		})
-	}
-	// A suspend that does not take leaves the record running: it is not
-	// tried again, the gate refuses it.
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Exited (1)", suspendErr: errors.New("hub said no")}
-	j := &fakeJanitor{stateErr: jail.ErrNoContainer}
-	d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: j, Log: func(string, ...any) {}})
-	if _, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep}); err == nil || r.suspendCalls != 1 || r.resumeCalls != 0 {
-		t.Fatalf("err %v suspend %d resume %d", err, r.suspendCalls, r.resumeCalls)
-	}
-}
-
-// TestKeepStagesATicketOnlyToStartOrResume: up's keep path passes whether
-// its broker-up staged a ticket; a resume or create without one re-arms the
-// latch once, a kept running manager needs none.
-func TestKeepStagesATicketOnlyToStartOrResume(t *testing.T) {
-	for _, c := range []struct {
-		phase, container string
-		staged           bool
-		rearms           int
-	}{
-		{"suspended", "stopped", false, 1},
-		{"suspended", "stopped", true, 0},
-		{"", "", false, 1},
-		{"running", "Up 1 minute", false, 0},
-	} {
-		app, f := newObserveFirstApp(t)
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: c.phase, initContainerStatus: c.container}
-		rearms := 0
-		d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {},
-			RearmBootstrap: func(context.Context) error { rearms++; return nil }})
-		if _, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep, Subject: "up", TicketStaged: c.staged}); err != nil {
-			t.Fatalf("%+v: %v", c, err)
-		}
-		if rearms != c.rearms {
-			t.Errorf("%+v: %d re-arm(s), want %d", c, rearms, c.rearms)
-		}
-	}
-}
-
-// TestPlanManagerRestore: a restore reads the phase alone (the shared
-// observation set, as TestConversationDecisions pins it through the command).
-func TestPlanManagerRestore(t *testing.T) {
-	want := map[string]string{"absent": "refuse", "running": "suspend,resume", "running-exited": "suspend,resume",
-		"running-created": "suspend,resume", "running-no-status": "suspend,resume", "suspended": "resume"}
-	for _, o := range testutil.ManagerObservations {
-		w, ok := want[o.Name]
-		if !ok {
-			w = "refuse"
-		}
-		p, err := planManager(ManagerRequest{Intent: ManagerRestore}, "m", managerObservation{present: o.Phase != "", phase: o.Phase, container: o.Container})
-		got := describePlan(p, err)
-		if err == nil && p.suspend {
-			got = "suspend," + got
-		}
-		if got != w {
-			t.Errorf("%s: %s, want %s (%v)", o.Name, got, w, err)
-		}
-	}
-}
-
-// TestFreshBackupSuspendsAndResumesOnFailure: --fresh suspends a running
-// manager before its backup, so the copy is the conversation as it ends; a
-// failed backup resumes it through the role guard and its mount checks and
-// deletes nothing, and a guard refusal leaves it suspended.
-func TestFreshBackupSuspendsAndResumesOnFailure(t *testing.T) {
-	boom := errors.New("no home")
-	for _, c := range []struct {
-		name    string
-		roleErr error
-		image   string
-		resumes int
-		want    string
-	}{
-		{"resumed", nil, "", 1, "the manager was resumed"},
-		{"guard refuses", errors.New("pre-role record"), "", 0, "the manager stays suspended: pre-role record"},
-		// --fresh skips the keep's image check, so the resume must make it.
-		{"unqualified image", nil, "scionlocal/lever-claude:1", 0, "the manager stays suspended: start-manager: manager \"hello\" was created on the unqualified image name"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Up 1 minute", image: c.image}
-			var order []string
-			d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {},
-				InspectContainerMounts: func(context.Context, string) ([]jail.Mount, error) { return nil, nil },
-				CheckLiveMounts:        func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) { return nil, nil },
-				BackupManagerConversation: func(context.Context, *scion.Agent) error {
-					order = append(order, fmt.Sprintf("backup after %d suspend(s)", r.suspendCalls))
-					return boom
-				},
-			})
-			d.VerifyAgentRole = func(context.Context, string, string) error { return c.roleErr }
-			_, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerFresh})
-			if !errors.Is(err, boom) || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err = %v, want %q", err, c.want)
-			}
-			if strings.Join(order, ",") != "backup after 1 suspend(s)" || r.resumeCalls != c.resumes || r.deleteCalls != 0 || r.startCalls != 0 {
-				t.Fatalf("order %v resume %d delete %d start %d", order, r.resumeCalls, r.deleteCalls, r.startCalls)
-			}
-		})
-	}
-}
-
-// TestPlanManagerNewSession: the phase and the agent's activity decide; a
-// busy manager is left alone unless forced, and RunningOnly leaves any
-// manager that is not running alone.
-func TestPlanManagerNewSession(t *testing.T) {
-	plan := func(q ManagerRequest, o managerObservation) string {
-		q.Intent = ManagerNewSession
-		p, err := planManager(q, "m", o)
-		switch {
-		case errors.Is(err, ErrManagerBusy):
-			return "busy"
-		case errors.Is(err, ErrManagerNotRunning):
-			return "not-running"
-		case err != nil:
-			return "refuse"
-		}
-		return fmt.Sprintf("suspend=%v stop=%v %s", p.suspend, p.stop, p.verb)
-	}
-	running := managerObservation{present: true, phase: scion.PhaseRunning, container: "Up 1 minute"}
-	busy := running
-	busy.activity = scion.ActivityWorking
-	suspended := managerObservation{present: true, phase: scion.PhaseSuspended}
-	errored := managerObservation{present: true, phase: scion.PhaseError}
-	for _, c := range []struct {
-		q    ManagerRequest
+// Every intent against every reading of the record. No plan holds a force
+// verb, and only Keep reshapes.
+func TestPlanManagerTable(t *testing.T) {
+	obs := []struct {
+		name string
 		o    managerObservation
-		want string
 	}{
-		{ManagerRequest{}, running, "suspend=true stop=true stop+resume"},
-		{ManagerRequest{}, busy, "busy"},
-		{ManagerRequest{Force: true}, busy, "suspend=true stop=true stop+resume"},
-		{ManagerRequest{RunningOnly: true}, busy, "busy"},
-		{ManagerRequest{}, suspended, "suspend=false stop=true stop+resume"},
-		{ManagerRequest{RunningOnly: true}, suspended, "not-running"},
-		{ManagerRequest{}, errored, "refuse"},
-		{ManagerRequest{RunningOnly: true}, errored, "not-running"},
-		{ManagerRequest{}, managerObservation{}, "refuse"},
-		{ManagerRequest{RunningOnly: true}, managerObservation{}, "refuse"},
-	} {
-		if got := plan(c.q, c.o); got != c.want {
-			t.Errorf("%+v over %+v: %s, want %s", c.q, c.o, got, c.want)
+		{"absent", managerObservation{}},
+		{"starting", managerObservation{present: true, phase: "starting"}},
+		{"running", managerObservation{present: true, phase: agentrt.PhaseRunning}},
+		{"suspended", managerObservation{present: true, phase: agentrt.PhaseSuspended}},
+		{"stopped", managerObservation{present: true, phase: agentrt.PhaseStopped, nextFresh: true}},
+		{"error", managerObservation{present: true, phase: agentrt.PhaseError}},
+		{"unknown", managerObservation{present: true, phase: "halted"}},
+	}
+	want := map[ManagerIntent][]string{
+		//                absent    starting   running                         suspended                     stopped                                    error                      unknown
+		ManagerKeep:       {"create", "wait", "none", "reshape+resume", "reshape+resume (new session)", "reshape+resume", "error"},
+		ManagerFresh:      {"create", "delete+create", "delete+create", "delete+create", "delete+create", "delete+create", "delete+create"},
+		ManagerRestore:    {"error", "error", "suspend+resume", "resume", "error", "error", "error"},
+		ManagerNewSession: {"error", "error", "suspend+stop+resume (new session)", "stop+resume (new session)", "error", "error", "error"},
+		ManagerPark:       {"none", "suspend", "suspend", "suspend", "none", "suspend", "suspend"},
+		ManagerReenrol:    {"error", "error", "suspend+resume", "error", "error", "suspend+resume", "error"},
+	}
+	for intent, row := range want {
+		for i, c := range obs {
+			got := describePlan(planManager(ManagerRequest{Intent: intent}, "hello", c.o))
+			if got != row[i] {
+				t.Errorf("%s over %s: plan %q, want %q", intent, c.name, got, row[i])
+			}
 		}
 	}
 }
 
-// TestPlanManagerPark: the suspend is sent whatever the reading (a power-off
-// follows); only a stopped record is healed first.
-func TestPlanManagerPark(t *testing.T) {
-	for _, o := range testutil.ManagerObservations {
-		p, err := planManager(ManagerRequest{Intent: ManagerPark}, "m", managerObservation{present: o.Phase != "", phase: o.Phase, container: o.Container})
-		if err != nil || p.verb != verbSuspend || p.heal != (o.Phase == scion.PhaseStopped) {
-			t.Errorf("%s: %+v %v", o.Name, p, err)
+func TestPlanManagerNewSessionRefusals(t *testing.T) {
+	busy := managerObservation{present: true, phase: agentrt.PhaseRunning, activity: agentrt.ActivityWorking}
+	if _, err := planManager(ManagerRequest{Intent: ManagerNewSession}, "hello", busy); !errors.Is(err, ErrManagerBusy) {
+		t.Fatalf("busy manager: %v, want ErrManagerBusy", err)
+	}
+	if _, err := planManager(ManagerRequest{Intent: ManagerNewSession, Force: true}, "hello", busy); err != nil {
+		t.Fatalf("--force over a busy manager: %v", err)
+	}
+	susp := managerObservation{present: true, phase: agentrt.PhaseSuspended}
+	if _, err := planManager(ManagerRequest{Intent: ManagerNewSession, RunningOnly: true}, "hello", susp); !errors.Is(err, ErrManagerNotRunning) {
+		t.Fatalf("RunningOnly over a suspended manager: %v", err)
+	}
+}
+
+func TestManagerBusyReadsWorkingOnly(t *testing.T) {
+	for _, a := range []string{"", agentrt.ActivityIdle, "thinking", "executing", "completed"} {
+		if ManagerBusy(a) {
+			t.Errorf("ManagerBusy(%q) = true", a)
 		}
 	}
-}
-
-// reenrolDeps is the broker's wiring of the lifecycle over r: the mount
-// checks pass, the gate takes one look.
-func reenrolDeps(r *agentLifecycleRunner, staged *int) (Deps, ManagerRequest) {
-	d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {},
-		InspectContainerMounts: func(context.Context, string) ([]jail.Mount, error) { return nil, nil },
-		CheckLiveMounts:        func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) { return nil, nil },
-	})
-	d.VerifyAgentRole = func(context.Context, string, string) error { return nil }
-	return d, ManagerRequest{Intent: ManagerReenrol, Subject: "broker",
-		StageTicket: func(context.Context) error { *staged++; return nil }}
-}
-
-// TestReenrolBouncesByPhase: the broker's bounce stages a ticket and
-// suspends and resumes a running manager, resumes a suspended or stopped
-// one, forces an error one; it never creates or deletes, and refuses any
-// other phase before the stage. The guest boot is recorded once the resumed
-// container's mounts were read back.
-func TestReenrolBouncesByPhase(t *testing.T) {
-	for _, c := range []struct {
-		phase, container string
-		verb             string
-		suspends, forces int
-	}{
-		{"running", "Up 5 minutes", "suspend+resume", 1, 0},
-		{"suspended", "stopped", "resume", 0, 0},
-		{"stopped", "stopped", "resume", 0, 0},
-		{"error", "Exited (1)", "resume --force", 0, 1},
-		{"starting", "", "", 0, 0},
-		{"", "", "", 0, 0},
-	} {
-		t.Run(c.phase, func(t *testing.T) {
-			app, f := newObserveFirstApp(t)
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: c.phase, initContainerStatus: c.container}
-			staged := 0
-			d, q := reenrolDeps(r, &staged)
-			gb := &fakeGuestBoot{current: bootB}
-			d.GuestBoot = gb
-			res, err := EnsureManager(context.Background(), app, d, q)
-			if c.verb == "" {
-				if err == nil || staged != 0 || r.resumeCalls+r.suspendCalls != 0 || len(gb.records) != 0 {
-					t.Fatalf("err %v staged %d resume %d suspend %d boots %v: want a refusal before the stage", err, staged, r.resumeCalls, r.suspendCalls, gb.records)
-				}
-				return
-			}
-			if err != nil || res.Verb != c.verb || staged != 1 || r.suspendCalls != c.suspends || r.resumeForceCalls != c.forces || r.resumeCalls != 1 {
-				t.Fatalf("err %v verb %q staged %d suspend %d resume %d force %d", err, res.Verb, staged, r.suspendCalls, r.resumeCalls, r.resumeForceCalls)
-			}
-			if r.startCalls+r.deleteCalls != 0 || len(gb.records) != 1 {
-				t.Fatalf("start %d delete %d boots %v", r.startCalls, r.deleteCalls, gb.records)
-			}
-		})
+	if !ManagerBusy(agentrt.ActivityWorking) {
+		t.Fatal("ManagerBusy(working) = false")
 	}
 }
 
-// TestReenrolHandsANewSessionItsPrompt: the broker's bounce of a stopped or
-// halted manager starts a new session, which gets the current boot prompt
-// (after a completed run the hub replays no stored task); a suspended one
-// continues and gets none.
-func TestReenrolHandsANewSessionItsPrompt(t *testing.T) {
-	for _, c := range []struct {
-		phase    string
-		wantTask bool
-	}{
-		{"stopped", true},
-		{"halted", true},
-		{"suspended", false},
-		{"running", false},
-	} {
-		t.Run(c.phase, func(t *testing.T) {
-			dir := t.TempDir()
-			_ = os.MkdirAll(filepath.Join(dir, "workspace"), 0o755)
-			if err := os.WriteFile(filepath.Join(dir, "manager.md"), []byte("Watch the workers."), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cfg := filepath.Join(dir, config.CanonicalName)
-			if err := os.WriteFile(cfg, []byte("name: hello\nbackend: orbstack\ntree: workspace\nbroker:\n  llm_auth: subscription\nmanager:\n  image: img\n  prompt_file: manager.md\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			app, err := config.Load(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f := scionOKRunner()
-			container := "stopped"
-			if c.phase == "running" {
-				container = "Up 5 minutes"
-			}
-			r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: c.phase, initContainerStatus: container}
-			staged := 0
-			d, q := reenrolDeps(r, &staged)
-			if _, err := EnsureManager(context.Background(), app, d, q); err != nil || r.resumeCalls != 1 {
-				t.Fatalf("err %v resume %d", err, r.resumeCalls)
-			}
-			var resume string
-			for _, call := range f.Calls {
-				if len(call.Args) > 0 && call.Args[0] == "resume" {
-					resume = strings.Join(call.Args, " ")
-				}
-			}
-			if got := strings.HasSuffix(resume, "-- hello Watch the workers."); got != c.wantTask {
-				t.Fatalf("resume argv %q: carries the prompt = %v, want %v", resume, got, c.wantTask)
-			}
-		})
-	}
-}
-
-// TestReenrolRefusals: what the lifecycle refuses for the broker is marked
-// ErrManagerRefused and changes nothing; a revoke caught under the lock
-// reads nothing at all; a resume that dies fails the gate.
-func TestReenrolRefusals(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	staged := 0
-	d, q := reenrolDeps(r, &staged)
-	d.VerifyAgentRole = func(context.Context, string, string) error { return errors.New("stored role reads as full") }
-	if _, err := EnsureManager(context.Background(), app, d, q); !errors.Is(err, ErrManagerRefused) || staged != 0 || r.resumeCalls != 0 {
-		t.Fatalf("role: err %v staged %d resume %d", err, staged, r.resumeCalls)
-	}
-
-	d, q = reenrolDeps(r, &staged)
-	app.Manager.ReadOnly = []string{"kb"} // a read_only entry the tree does not hold
-	if _, err := EnsureManager(context.Background(), app, d, q); !errors.Is(err, ErrManagerRefused) || staged != 0 || r.resumeCalls != 0 {
-		t.Fatalf("tree: err %v staged %d resume %d", err, staged, r.resumeCalls)
-	}
-	app.Manager.ReadOnly = nil
-
-	revoked := errors.New("revoked")
-	q.UnderLock = func() error { return revoked }
-	lists := r.listCalls
-	if _, err := EnsureManager(context.Background(), app, d, q); !errors.Is(err, revoked) || r.listCalls != lists || staged != 0 {
-		t.Fatalf("under lock: err %v lists %d staged %d", err, r.listCalls-lists, staged)
-	}
-
-	app2, f2 := newObserveFirstApp(t)
-	r2 := &agentLifecycleRunner{FakeRunner: f2, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped", liveWhenContainer: "Exited (1)"}
-	d2, q2 := reenrolDeps(r2, &staged)
-	gb := &fakeGuestBoot{current: bootB}
-	d2.GuestBoot = gb
-	if _, err := EnsureManager(context.Background(), app2, d2, q2); err == nil || errors.Is(err, ErrManagerRefused) {
-		t.Fatalf("dead resume: err %v", err)
-	}
-}
-
-// heldSpy notes whether the lifecycle lock was held at the manager's
-// resume and at its last list.
-type heldSpy struct {
-	ManagerScion
-	held                      *bool
-	heldAtResume, heldAtLast  bool
-	resumed, listsAfterResume int
-}
-
-func (s *heldSpy) Resume(ctx context.Context, worker, project string) error {
-	s.resumed++
-	s.heldAtResume = *s.held
-	return s.ManagerScion.Resume(ctx, worker, project)
-}
-
-func (s *heldSpy) List(ctx context.Context, project string) ([]scion.Agent, error) {
-	if s.resumed > 0 {
-		s.listsAfterResume++
-		s.heldAtLast = *s.held
-	}
-	return s.ManagerScion.List(ctx, project)
-}
-
-// TestReenrolReleasesTheLockBeforeTheGate: the broker's bounce holds the
-// lifecycle lock through the resume and its mount read-back, and lets go
-// before the liveness gate, which can wait minutes on claude.
-func TestReenrolReleasesTheLockBeforeTheGate(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-	staged := 0
-	d, q := reenrolDeps(r, &staged)
-	held := false
-	d.ManagerLock = func(string) (func(), error) {
-		held = true
-		return func() { held = false }, nil
-	}
-	spy := &heldSpy{ManagerScion: d.Scion, held: &held}
-	d.ManagerVerbs = spy
-	gb := &fakeGuestBoot{current: bootB}
-	d.GuestBoot = gb
-	d.StaleContainer = &fakeJanitor{states: []jail.ContainerState{runningAs(staleID)}}
-	if _, err := EnsureManager(context.Background(), app, d, q); err != nil {
+// upApp is a manager config with a boot prompt.
+func upApp(t *testing.T) *config.App {
+	t.Helper()
+	tree := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tree, "prompt.md"), []byte("boot prompt\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if spy.resumed != 1 || !spy.heldAtResume || spy.listsAfterResume == 0 || spy.heldAtLast || held || len(gb.records) != 1 {
-		t.Fatalf("resumes %d held at resume %v lists after %d held at the last %v held at the end %v boots %v",
-			spy.resumed, spy.heldAtResume, spy.listsAfterResume, spy.heldAtLast, held, gb.records)
-	}
-
-	// Without podman's id of the resumed container the lock is held through
-	// the gate.
-	for _, j := range []StaleContainerOps{nil, &fakeJanitor{stateErr: errors.New("podman: no answer")}} {
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-		d, q := reenrolDeps(r, &staged)
-		d.ManagerLock = func(string) (func(), error) {
-			held = true
-			return func() { held = false }, nil
-		}
-		spy := &heldSpy{ManagerScion: d.Scion, held: &held}
-		d.ManagerVerbs = spy
-		d.StaleContainer = j
-		if _, err := EnsureManager(context.Background(), app, d, q); err != nil {
-			t.Fatal(err)
-		}
-		if spy.listsAfterResume == 0 || !spy.heldAtLast || held {
-			t.Fatalf("%T: lists after %d held at the last %v held at the end %v, want the lock held through the gate", j, spy.listsAfterResume, spy.heldAtLast, held)
-		}
-	}
+	app := helloApp(tree)
+	app.Manager.Image = "lever.local/img"
+	app.Manager.PromptFile = filepath.Join(tree, "prompt.md")
+	return app
 }
 
-func runningAs(id string) jail.ContainerState {
-	return jail.ContainerState{ID: id, Name: "proj--hello", Status: "running", Running: true}
+type upRun struct {
+	fm     *fakeManager
+	staged []string
+	events []string
+	log    logSink
+	res    ManagerResult
+	err    error
 }
 
-// TestReenrolLeavesAReplacedContainerAlone: once the heal released the lock,
-// a command that took it may have replaced the manager's container. The
-// heal then stops without acting on the new one: here the mount check after
-// the gate, which would suspend it.
-func TestReenrolLeavesAReplacedContainerAlone(t *testing.T) {
-	for _, replaced := range []bool{true, false} {
-		app, f := newObserveFirstApp(t)
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped"}
-		staged := 0
-		d, q := reenrolDeps(r, &staged)
-		held := false
-		d.ManagerLock = func(string) (func(), error) {
-			held = true
-			return func() { held = false }, nil
+// ensure runs EnsureManager with intent over fm, recording ticket stages,
+// re-arms and backups in events beside fm's verbs.
+func ensure(t *testing.T, app *config.App, fm *fakeManager, q ManagerRequest, tweak func(*Deps)) *upRun {
+	t.Helper()
+	u := &upRun{fm: fm}
+	d := Deps{
+		StageManagerTicket: func(_ context.Context, m BootstrapMaterial) error {
+			u.staged = append(u.staged, m.Ticket)
+			fm.mu.Lock()
+			fm.note("stage")
+			fm.mu.Unlock()
+			return nil
+		},
+		RearmBootstrap: func(context.Context) error {
+			fm.mu.Lock()
+			fm.note("rearm")
+			fm.mu.Unlock()
+			return nil
+		},
+		Log: u.log.logf,
+	}
+	if tweak != nil {
+		tweak(&d)
+	}
+	u.res, u.err = EnsureManager(context.Background(), app, managerDeps(d, fm), q)
+	return u
+}
+
+func TestEnsureUpCreatesWithThePromptAfterTheTicket(t *testing.T) {
+	app := upApp(t)
+	fm := newFakeManager("hello", "")
+	var begun, committed bool
+	u := ensure(t, app, fm, ManagerRequest{Intent: ManagerKeep}, func(d *Deps) {
+		d.BeginSession = func(string) func() error {
+			begun = true
+			return func() error { committed = true; return nil }
 		}
-		jp := JailPath(app.Tree, app.Tree, d.JailMount)
-		// Under the lock the mounts cannot be read, so the check runs again
-		// after the gate, where it finds a writable read-only mount.
-		d.InspectContainerMounts = func(context.Context, string) ([]jail.Mount, error) {
-			if held {
-				return nil, errors.New("not yet")
-			}
-			return []jail.Mount{{Source: jp + "/kb", Destination: scion.ContainerWorkspace + "/kb"}}, nil
-		}
-		d.CheckLiveMounts = func(context.Context, string, []jail.LiveMount) ([]jail.LiveMountProblem, error) {
-			return []jail.LiveMountProblem{{Target: scion.ContainerWorkspace + "/kb", Reason: jail.LiveMountWritable}}, nil
-		}
-		after := staleID
-		if replaced {
-			after = otherID
-		}
-		d.StaleContainer = &fakeJanitor{states: []jail.ContainerState{runningAs(staleID), runningAs(after)}}
-		_, err := EnsureManager(context.Background(), app, d, q)
-		if replaced {
-			testutil.WantErrContaining(t, err, "was replaced while lever waited for claude")
-			if r.suspendCalls != 0 {
-				t.Fatalf("suspends %d: the heal acted on the container that replaced the one it resumed", r.suspendCalls)
-			}
-			continue
-		}
-		if err == nil || r.suspendCalls != 1 {
-			t.Fatalf("same container: err %v suspends %d, want the mismatch to suspend it", err, r.suspendCalls)
-		}
+	})
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "rearm start(boot prompt)" {
+		t.Fatalf("verbs %q, want the ticket re-armed, then the create with the prompt", got)
+	}
+	if !u.res.Created || !begun || !committed {
+		t.Fatalf("created %v, session begun %v, committed %v", u.res.Created, begun, committed)
+	}
+	if fm.spec.Name != "hello" || fm.spec.Image != app.ManagerAgentImage() {
+		t.Fatalf("spec %+v", fm.spec)
 	}
 }
 
-// TestReenrolClearsTheManagersStopClaim: the bounce's resume goes through
-// the stop-claim recovery, which removes the manager's own stopped container.
-func TestReenrolClearsTheManagersStopClaim(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "stopped",
-		resumeErr: errors.New(stopClaimMsg), resumeFailsThenSucceed: 1}
-	staged := 0
-	d, q := reenrolDeps(r, &staged)
-	j := &fakeJanitor{states: []jail.ContainerState{{ID: staleID, Name: "proj--m", Status: "exited"}}}
-	d.StaleContainer = j
-	d.StopClaimRetry = RetryBudget{Attempts: 3, Interval: time.Millisecond}
-	if _, err := EnsureManager(context.Background(), app, d, q); err != nil || !j.did("rm ") || r.resumeCalls != 2 {
-		t.Fatalf("err %v janitor %v resumes %d", err, j.calls, r.resumeCalls)
+func TestEnsureUpStagedTicketIsNotRearmed(t *testing.T) {
+	fm := newFakeManager("hello", "")
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep, TicketStaged: true}, nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "start(boot prompt)" {
+		t.Fatalf("verbs %q", got)
 	}
 }
 
-// TestTokenResetUnderTheLock: the broker's reset of the manager's hub token
-// reads the record again under the lock and resets only a running manager,
-// behind the pre-role guard (no guard refuses).
-func TestTokenResetUnderTheLock(t *testing.T) {
+func TestEnsureUpResumesByPhase(t *testing.T) {
 	for _, c := range []struct {
-		phase, container string
-		roleErr          error
-		noGuard          bool
-		want             string // "reset", "none" or "refused"
+		phase, want string
 	}{
-		{"running", "Up 1 hour", nil, false, "reset"},
-		{"suspended", "stopped", nil, false, "none"},
-		{"running", "Exited (1)", nil, false, "none"},
-		{"running", "Up 1 hour", errors.New("stored role reads as full"), false, "refused"},
-		{"running", "Up 1 hour", nil, true, "refused"},
+		{agentrt.PhaseSuspended, "reshape rearm resume"},
+		{agentrt.PhaseStopped, "reshape rearm resume-task(boot prompt)"},
+		{agentrt.PhaseError, "reshape rearm resume"},
+		{agentrt.PhaseRunning, ""},
 	} {
-		app, f := newObserveFirstApp(t)
-		f.Script("scion reset-auth", proc.Result{Stdout: "ok"})
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: c.phase, initContainerStatus: c.container}
-		d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), Log: func(string, ...any) {}})
-		d.VerifyAgentRole = func(context.Context, string, string) error { return c.roleErr }
-		if c.noGuard {
-			d.VerifyAgentRole = nil
+		t.Run(c.phase, func(t *testing.T) {
+			fm := newFakeManager("hello", c.phase)
+			u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
+			if u.err != nil {
+				t.Fatal(u.err)
+			}
+			if got := fm.called(); got != c.want {
+				t.Fatalf("verbs %q, want %q", got, c.want)
+			}
+			if u.res.Created {
+				t.Fatal("a resume reported a create")
+			}
+		})
+	}
+}
+
+// The reshape carries the config: a read_only entry added since the last
+// start is in the record before the resume.
+func TestEnsureUpReshapesFromTheConfig(t *testing.T) {
+	app := upApp(t)
+	if err := os.MkdirAll(filepath.Join(app.Tree, "protected"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app.Manager.ReadOnly = []string{"protected"}
+	app.NestedVirt = true
+	app.Manager.Resources = config.Resources{Memory: "4GiB", CPU: "3"}
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	u := ensure(t, app, fm, ManagerRequest{Intent: ManagerKeep}, nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	got := fm.reshaped
+	if !got.NestedVirt || got.Resources.Memory != "4Gi" || got.Resources.CPU != "3" {
+		t.Fatalf("reshaped spec %+v", got)
+	}
+	found := false
+	for _, m := range got.TreeMounts {
+		if m.Rel == "protected" && m.ReadOnly {
+			found = true
 		}
-		res, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerTokenReset, Subject: "broker"})
-		reset := sawScionCall(f, "reset-auth hello")
-		switch c.want {
-		case "reset":
-			if err != nil || !reset || res.Verb != "reset-auth" {
-				t.Errorf("%+v: err %v reset %v verb %q", c, err, reset, res.Verb)
-			}
-		case "none":
-			if err != nil || reset || res.Verb != "" {
-				t.Errorf("%+v: err %v reset %v verb %q", c, err, reset, res.Verb)
-			}
-		case "refused":
-			if !errors.Is(err, ErrManagerRefused) || reset {
-				t.Errorf("%+v: err %v reset %v", c, err, reset)
-			}
+	}
+	if !found {
+		t.Fatalf("tree mounts %+v lack the read-only entry", got.TreeMounts)
+	}
+}
+
+func TestEnsureUpFailedReshapeResumesNothing(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	fm.reshapeErr = errors.New("record locked")
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
+	if u.err == nil || !strings.Contains(u.err.Error(), "not resumed") {
+		t.Fatalf("err %v", u.err)
+	}
+	if got := fm.called(); got != "reshape" {
+		t.Fatalf("verbs %q, want the reshape alone", got)
+	}
+}
+
+// An error record over a container that did not finish its start: the
+// reshape is refused while podman lists it, so the suspend clears it first.
+func TestEnsureUpErrorOverALeftoverContainerSuspendsFirst(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseError)
+	fm.leftover = true
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep, TicketStaged: true}, nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	// The ticket staged before the clearing suspend is not trusted.
+	if got := fm.called(); got != "reshape suspend reshape rearm resume" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// --fresh never trusts a ticket staged before the delete: it mints after it.
+func TestFreshIgnoresAPreStagedTicket(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerFresh, TicketStaged: true}, nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "delete stage start(boot prompt)" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// A start whose post-start mount check failed is a refusal; the record is
+// as it was, and lever up keeps the conversation.
+func TestEnsureUpMountMismatchIsRefused(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	fm.resumeErr = fmt.Errorf("launch: %w", podmanrt.ErrMountMismatch)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
+	if !errors.Is(u.err, ErrManagerRefused) || !errors.Is(u.err, podmanrt.ErrMountMismatch) {
+		t.Fatalf("err %v, want a refusal wrapping ErrMountMismatch", u.err)
+	}
+}
+
+func TestEnsureUpResumeFailureKeepsTheRecord(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	fm.resumeErr = errors.New("podman run: boom")
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
+	if u.err == nil || !strings.Contains(u.err.Error(), "did NOT delete the manager") {
+		t.Fatalf("err %v", u.err)
+	}
+	if strings.Contains(fm.called(), "delete") {
+		t.Fatal("a failed resume deleted the manager")
+	}
+}
+
+func TestEnsureUpRefusesAnEmptyImage(t *testing.T) {
+	app := upApp(t)
+	app.Manager.Image = ""
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	u := ensure(t, app, fm, ManagerRequest{Intent: ManagerFresh}, nil)
+	if u.err == nil || !strings.Contains(u.err.Error(), "manager.image is not set") {
+		t.Fatalf("err %v", u.err)
+	}
+	if fm.called() != "" {
+		t.Fatalf("verbs %q, want none", fm.called())
+	}
+}
+
+func TestEnsureUpSymlinkedReadOnlyPathRefusesBeforeAnything(t *testing.T) {
+	app := upApp(t)
+	if err := os.Symlink(t.TempDir(), filepath.Join(app.Tree, "protected")); err != nil {
+		t.Fatal(err)
+	}
+	app.Manager.ReadOnly = []string{"protected"}
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, app, fm, ManagerRequest{Intent: ManagerFresh}, nil)
+	if u.err == nil {
+		t.Fatal("a symlinked read_only path passed")
+	}
+	if fm.called() != "" {
+		t.Fatalf("verbs %q, want none", fm.called())
+	}
+}
+
+func TestEnsureUpWaitsOutAStartingRecord(t *testing.T) {
+	fm := newFakeManager("hello", "starting")
+	fm.settleAfterLists, fm.settlePhase = 2, agentrt.PhaseError
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "reshape rearm resume" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func TestEnsureUpStartingThatNeverSettlesChangesNothing(t *testing.T) {
+	fm := newFakeManager("hello", "starting")
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, nil)
+	if u.err == nil || !strings.Contains(u.err.Error(), "stayed in phase starting") {
+		t.Fatalf("err %v", u.err)
+	}
+	if fm.called() != "" {
+		t.Fatalf("verbs %q", fm.called())
+	}
+}
+
+func TestEnsureUpRefusesWithoutTheRuntime(t *testing.T) {
+	app := upApp(t)
+	d := Deps{ManagerLock: HeldManagerLock, Log: func(string, ...any) {}}
+	if _, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep}); err == nil || !strings.Contains(err.Error(), "not wired") {
+		t.Fatalf("err %v", err)
+	}
+	fm := newFakeManager("hello", "")
+	d = managerDeps(Deps{}, fm)
+	d.ManagerRecord = nil
+	if _, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep}); err == nil || !strings.Contains(err.Error(), "not wired") {
+		t.Fatalf("no ManagerRecord: err %v", err)
+	}
+	if fm.called() != "" {
+		t.Fatalf("verbs %q", fm.called())
+	}
+}
+
+func TestEnsureManagerTakesTheLock(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	held := errors.New("lever stop holds the lifecycle lock")
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, func(d *Deps) {
+		d.ManagerLock = func(string) (func(), error) { return nil, held }
+	})
+	if !errors.Is(u.err, held) || fm.lists != 0 {
+		t.Fatalf("err %v, lists %d", u.err, fm.lists)
+	}
+}
+
+func freshBackup(fm *fakeManager, err error) func(*Deps) {
+	return func(d *Deps) {
+		d.BackupManagerConversation = func(context.Context, *agentrt.Agent) error {
+			fm.mu.Lock()
+			fm.note("backup")
+			fm.mu.Unlock()
+			return err
 		}
 	}
 }
 
-func createdBefore(before bool, err error) func(context.Context, string) (bool, error) {
-	return func(context.Context, string) (bool, error) { return before, err }
-}
-
-// TestKeepRecoversAStrandedCreatedContainerThroughAStopClaim (T0313): the
-// realistic sequence after a guest kill between podman's create and start.
-// The suspend leaves the container created, so the hub keeps its stop claim
-// and refuses the first resume; lever removes the created container, and the
-// next resume brings the manager up on its conversation.
-func TestKeepRecoversAStrandedCreatedContainerThroughAStopClaim(t *testing.T) {
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "running", initContainerStatus: "Created",
-		resumeErr: errors.New(stopClaimMsg), resumeFailsThenSucceed: 1}
-	j := &fakeJanitor{states: []jail.ContainerState{created(staleID)}}
-	d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: j, ContainerCreatedBeforeBoot: createdBefore(true, nil),
-		StopClaimRetry: RetryBudget{Attempts: 4, Interval: time.Millisecond}, Log: func(string, ...any) {}})
-	res, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep})
-	if err != nil || r.suspendCalls != 1 || r.resumeCalls != 2 || r.deleteCalls != 0 || res.Verb != "resume" || !j.did("rm ") {
-		t.Fatalf("err %v suspend %d resume %d delete %d verb %q janitor %v", err, r.suspendCalls, r.resumeCalls, r.deleteCalls, res.Verb, j.calls)
+// --fresh: the backup (of a suspended conversation), the delete, the
+// ticket, the create, in that order.
+func TestFreshBacksUpDeletesStagesCreates(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerFresh, TicketDeferred: true}, freshBackup(fm, nil))
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "suspend backup delete stage start(boot prompt)" {
+		t.Fatalf("verbs %q", got)
+	}
+	if !u.res.Created {
+		t.Fatal("not reported created")
 	}
 }
 
-// TestKeepCancelsAStrandedStartClaim (T0313): after a guest kill mid-start
-// the hub still holds the start's claim for its lease, and refuses the
-// resume over it. With podman showing the manager's container created in an
-// earlier boot, lever stops the record (the hub's remedy) and resumes; with
-// a container created in this boot it does neither.
-func TestKeepCancelsAStrandedStartClaim(t *testing.T) {
-	const held = `scion resume m: failed to start agent via Hub: start_in_progress: A start is already in progress for this agent (a user start, since 12:40). It will finish or be released by 12:52; run scion stop to cancel it. (status: 409)`
-	for _, stranded := range []bool{true, false} {
-		app, f := newObserveFirstApp(t)
-		r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "Created",
-			resumeErr: errors.New(held), resumeFailsThenSucceed: 1}
-		j := &fakeJanitor{states: []jail.ContainerState{created(staleID)}}
-		d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: j, ContainerCreatedBeforeBoot: createdBefore(stranded, nil),
-			StopClaimRetry: RetryBudget{Attempts: 4, Interval: time.Millisecond}, Log: func(string, ...any) {}})
-		_, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep})
-		if stranded && (err != nil || r.stopCalls != 1 || r.resumeCalls != 2 || r.deleteCalls != 0) {
-			t.Fatalf("stranded: err %v stop %d resume %d delete %d", err, r.stopCalls, r.resumeCalls, r.deleteCalls)
+func TestFreshFailedBackupDeletesNothing(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerFresh, TicketDeferred: true}, freshBackup(fm, errors.New("disk full")))
+	if u.err == nil || !strings.Contains(u.err.Error(), "NOT deleted") {
+		t.Fatalf("err %v", u.err)
+	}
+	if got := fm.called(); got != "suspend backup resume" {
+		t.Fatalf("verbs %q: the manager it suspended must be resumed, nothing deleted", got)
+	}
+}
+
+func TestFreshUnconfirmedDeleteCreatesNothing(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	fm.deleteErr = fmt.Errorf("%w: the container is still there", agentrt.ErrDeleteUnconfirmed)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerFresh, TicketDeferred: true}, freshBackup(fm, nil))
+	if u.err == nil {
+		t.Fatal("an unconfirmed delete passed")
+	}
+	if got := fm.called(); got != "backup delete" {
+		t.Fatalf("verbs %q: no ticket and no create after an unconfirmed delete", got)
+	}
+}
+
+func TestFreshDeleteThatLeavesTheRecordCreatesNothing(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	fm.deleteLeavesRecord = true
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerFresh, TicketDeferred: true}, nil)
+	if u.err == nil || !strings.Contains(u.err.Error(), "could not confirm") {
+		t.Fatalf("err %v", u.err)
+	}
+	if got := fm.called(); got != "delete" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func TestFreshWithNoBackupSkipsIt(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerFresh, TicketDeferred: true}, nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "delete stage start(boot prompt)" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// A deferred mint on a spent latch re-arms the broker, after the delete.
+func TestFreshSpentLatchRearmsAfterTheDelete(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerFresh, TicketDeferred: true}, func(d *Deps) {
+		d.MintManagerBootstrap = func(context.Context) (BootstrapMaterial, error) { return BootstrapMaterial{}, ErrBootstrapLatched }
+	})
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "delete rearm start(boot prompt)" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func reenrolRequest(fm *fakeManager) ManagerRequest {
+	return ManagerRequest{Intent: ManagerReenrol, Subject: "broker", StageTicket: func(context.Context) error {
+		fm.mu.Lock()
+		fm.note("stage")
+		fm.mu.Unlock()
+		return nil
+	}}
+}
+
+// The ticket is staged only once podman confirmed the old container gone:
+// after the halt of every record (a stop for one whose next start is fresh,
+// so it stays fresh).
+func TestReenrolHaltsBeforeTheTicket(t *testing.T) {
+	for _, c := range []struct{ phase, want string }{
+		{agentrt.PhaseRunning, "suspend stage resume"},
+		{agentrt.PhaseError, "suspend stage resume"},
+	} {
+		t.Run(c.phase, func(t *testing.T) {
+			fm := newFakeManager("hello", c.phase)
+			u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil)
+			if u.err != nil {
+				t.Fatal(u.err)
+			}
+			if got := fm.called(); got != c.want {
+				t.Fatalf("verbs %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A running manager whose next start is fresh (a stop that did not finish)
+// is stopped, not suspended: the new session stays new.
+func TestReenrolKeepsAFreshNextStart(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	fm.initNextFresh = true
+	u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "stop stage resume-task(boot prompt)" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// A ticket that cannot be staged after the suspend of a running manager
+// resumes it on its own conversation.
+func TestReenrolFailedStageResumes(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	q := reenrolRequest(fm)
+	q.StageTicket = func(context.Context) error { return errors.New("tmpfs full") }
+	u := ensure(t, upApp(t), fm, q, nil)
+	if u.err == nil || !strings.Contains(u.err.Error(), "on its own conversation") {
+		t.Fatalf("err %v", u.err)
+	}
+	if got := fm.called(); got != "suspend resume" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// The host check runs again once the old container is gone, before the
+// resume: a path swapped while the manager ran is refused.
+func TestReenrolRechecksTheHostAfterTheHalt(t *testing.T) {
+	app := upApp(t)
+	prot := filepath.Join(app.Tree, "protected")
+	if err := os.MkdirAll(prot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app.Manager.ReadOnly = []string{"protected"}
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	q := reenrolRequest(fm)
+	q.StageTicket = func(context.Context) error {
+		_ = os.Remove(prot)
+		return os.Symlink(t.TempDir(), prot)
+	}
+	u := ensure(t, app, fm, q, nil)
+	if !errors.Is(u.err, ErrManagerRefused) {
+		t.Fatalf("err %v, want a refusal", u.err)
+	}
+	if got := fm.called(); got != "suspend" {
+		t.Fatalf("verbs %q: nothing resumed over a swapped path", got)
+	}
+}
+
+func TestReenrolMountMismatchIsRefused(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	fm.resumeErr = podmanrt.ErrMountMismatch
+	u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil)
+	if !errors.Is(u.err, ErrManagerRefused) {
+		t.Fatalf("err %v, want ErrManagerRefused", u.err)
+	}
+}
+
+func TestReenrolNeverCreatesOrReshapes(t *testing.T) {
+	fm := newFakeManager("hello", "")
+	u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil)
+	if u.err == nil || fm.called() != "" {
+		t.Fatalf("err %v, verbs %q", u.err, fm.called())
+	}
+	fm = newFakeManager("hello", agentrt.PhaseError)
+	if u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil); u.err != nil || strings.Contains(fm.called(), "reshape") || strings.Contains(fm.called(), "start") {
+		t.Fatalf("err %v, verbs %q", u.err, fm.called())
+	}
+}
+
+func TestReenrolReleasesTheLockBeforeTheGate(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	released := false
+	listsAtRelease := -1
+	u := ensure(t, upApp(t), fm, reenrolRequest(fm), func(d *Deps) {
+		d.ManagerLock = func(string) (func(), error) {
+			return func() {
+				if !released {
+					released = true
+					fm.mu.Lock()
+					listsAtRelease = fm.lists
+					fm.mu.Unlock()
+				}
+			}, nil
 		}
-		if !stranded && (err == nil || r.stopCalls != 0 || r.resumeCalls != 1) {
-			t.Fatalf("a start under way must not be stopped: err %v stop %d resume %d", err, r.stopCalls, r.resumeCalls)
+	})
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if !released || listsAtRelease != 1 {
+		t.Fatalf("released %v after %d lists, want the release before the gate's first list", released, listsAtRelease)
+	}
+}
+
+func newSessionRequest(fm *fakeManager, backupErr, beginErr error) ManagerRequest {
+	return ManagerRequest{
+		Intent: ManagerNewSession, Subject: "conversation", Task: "new task",
+		WhileSuspended: func(context.Context) error {
+			fm.mu.Lock()
+			fm.note("backup")
+			fm.mu.Unlock()
+			return backupErr
+		},
+		BeginSession: func() (func() error, error) {
+			fm.mu.Lock()
+			fm.note("begin")
+			fm.mu.Unlock()
+			return func() error { return nil }, beginErr
+		},
+	}
+}
+
+func TestNewSessionOrder(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, newSessionRequest(fm, nil, nil), nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "suspend backup stop begin resume-task(new task)" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func TestNewSessionFailureBeforeTheStopResumes(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, newSessionRequest(fm, errors.New("backup failed"), nil), nil)
+	if u.err == nil || errors.Is(u.err, ErrSessionEnded) || !strings.Contains(u.err.Error(), "on its own conversation") {
+		t.Fatalf("err %v", u.err)
+	}
+	if got := fm.called(); got != "suspend backup resume" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func TestNewSessionFailureAfterTheStopEndsTheSession(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, newSessionRequest(fm, nil, errors.New("record write failed")), nil)
+	if !errors.Is(u.err, ErrSessionEnded) {
+		t.Fatalf("err %v, want ErrSessionEnded", u.err)
+	}
+	if got := fm.called(); got != "suspend backup stop begin" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func TestNewSessionStopThatDidNotLandResumes(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	fm.stopErr = errors.New("record locked")
+	u := ensure(t, upApp(t), fm, newSessionRequest(fm, nil, nil), nil)
+	if u.err == nil || errors.Is(u.err, ErrSessionEnded) {
+		t.Fatalf("err %v", u.err)
+	}
+	if got := fm.called(); got != "suspend backup stop resume" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func TestNewSessionStopThatLandedGoesOn(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseSuspended)
+	fm.stopErr, fm.stopLands = errors.New("answer lost"), true
+	u := ensure(t, upApp(t), fm, newSessionRequest(fm, nil, nil), nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "backup stop begin resume-task(new task)" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func restoreRequest(fm *fakeManager, swapErr error) ManagerRequest {
+	return ManagerRequest{Intent: ManagerRestore, Subject: "conversation", WhileSuspended: func(context.Context) error {
+		fm.mu.Lock()
+		fm.note("swap")
+		fm.mu.Unlock()
+		return swapErr
+	}}
+}
+
+func TestRestoreFailedSwapResumes(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, restoreRequest(fm, errors.New("swap failed")), nil)
+	if u.err == nil {
+		t.Fatal("a failed swap passed")
+	}
+	if got := fm.called(); got != "suspend swap resume" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+func TestRestoreDoneSwapResumesOnce(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, restoreRequest(fm, nil), nil)
+	if u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "suspend swap resume" {
+		t.Fatalf("verbs %q", got)
+	}
+	// A resume that fails after a done swap leaves the manager suspended.
+	fm = newFakeManager("hello", agentrt.PhaseRunning)
+	fm.resumeErr = errors.New("podman run failed")
+	u = ensure(t, upApp(t), fm, restoreRequest(fm, nil), nil)
+	if u.err == nil {
+		t.Fatal("a failed resume passed")
+	}
+	if got := fm.called(); got != "suspend swap resume" {
+		t.Fatalf("verbs %q: one resume, no second after a done swap", got)
+	}
+}
+
+func TestParkIsOneSuspend(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerPark, Subject: "lever stop"}, nil)
+	if u.err != nil || fm.called() != "suspend" {
+		t.Fatalf("err %v, verbs %q", u.err, fm.called())
+	}
+	// A stopped manager keeps its fresh next start.
+	fm = newFakeManager("hello", agentrt.PhaseStopped)
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerPark}, nil); u.err != nil || fm.called() != "" || !fm.nextFresh {
+		t.Fatalf("stopped: err %v, verbs %q, next fresh %v", u.err, fm.called(), fm.nextFresh)
+	}
+	// A reading that fails still halts.
+	fm = newFakeManager("hello", agentrt.PhaseRunning)
+	fm.listErr = errors.New("podman hung")
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerPark}, nil); u.err != nil || fm.called() != "suspend" {
+		t.Fatalf("unreadable: err %v, verbs %q", u.err, fm.called())
+	}
+	// A running manager whose next start is fresh is stopped, so it stays
+	// fresh; one with no record is left alone.
+	fm = newFakeManager("hello", agentrt.PhaseRunning)
+	fm.initNextFresh = true
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerPark}, nil); u.err != nil || fm.called() != "stop" || !fm.nextFresh {
+		t.Fatalf("fresh next start: err %v, verbs %q", u.err, fm.called())
+	}
+	fm = newFakeManager("hello", "")
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerPark}, nil); u.err != nil || fm.called() != "" {
+		t.Fatalf("no record: err %v, verbs %q", u.err, fm.called())
+	}
+	fm = newFakeManager("hello", agentrt.PhaseRunning)
+	fm.suspendErr = errors.New("no such record")
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerPark}, nil); !errors.Is(u.err, fm.suspendErr) {
+		t.Fatalf("err %v, want the suspend's own error", u.err)
+	}
+}
+
+func TestManagerTaskCap(t *testing.T) {
+	app := upApp(t)
+	big := strings.Repeat("x", agentrt.MaxTaskBytes+1)
+	if err := os.WriteFile(filepath.Join(app.Tree, "prompt.md"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ManagerTask(app); err == nil || !strings.Contains(err.Error(), "prompt.md") {
+		t.Fatalf("err %v", err)
+	}
+	ok := strings.Repeat("x", 20<<10) // over the old 15 KiB tmux cap
+	if err := os.WriteFile(filepath.Join(app.Tree, "prompt.md"), []byte(ok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ManagerTask(app); err != nil {
+		t.Fatalf("a 20 KiB prompt: %v", err)
+	}
+}
+
+func TestManagerSpecFromTheConfig(t *testing.T) {
+	app := upApp(t)
+	app.Manager.LLMAuth = config.LLMAuthAPIKey
+	app.Manager.SkipRmConfirm = true
+	app.Manager.Model = "claude-opus-4-1"
+	s := managerSpec(app, "/lever", "be good")
+	if s.Name != "hello" || !s.APIKey || !s.SkipRmConfirm || s.Instructions != "be good" || s.Model != app.ManagerModel() {
+		t.Fatalf("spec %+v", s)
+	}
+	if s.Image != app.ManagerAgentImage() {
+		t.Fatalf("image %q", s.Image)
+	}
+}
+
+// A new session whose start fails its mount check is both ended and
+// refused.
+func TestNewSessionMountMismatchIsEndedAndRefused(t *testing.T) {
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	fm.resumeErr = podmanrt.ErrMountMismatch
+	u := ensure(t, upApp(t), fm, newSessionRequest(fm, nil, nil), nil)
+	if !errors.Is(u.err, ErrSessionEnded) || !errors.Is(u.err, ErrManagerRefused) {
+		t.Fatalf("err %v", u.err)
+	}
+}
+
+// A restore whose host check fails after the swap leaves the manager
+// suspended and says so.
+func TestRestoreHostCheckAfterTheSwapRefuses(t *testing.T) {
+	app := upApp(t)
+	prot := filepath.Join(app.Tree, "protected")
+	if err := os.MkdirAll(prot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app.Manager.ReadOnly = []string{"protected"}
+	fm := newFakeManager("hello", agentrt.PhaseRunning)
+	q := restoreRequest(fm, nil)
+	swap := q.WhileSuspended
+	q.WhileSuspended = func(ctx context.Context) error {
+		_ = os.Remove(prot)
+		_ = os.Symlink(t.TempDir(), prot)
+		return swap(ctx)
+	}
+	u := ensure(t, app, fm, q, nil)
+	if !errors.Is(u.err, ErrManagerRefused) || !strings.Contains(u.err.Error(), "stays suspended") {
+		t.Fatalf("err %v", u.err)
+	}
+	if got := fm.called(); got != "suspend swap" {
+		t.Fatalf("verbs %q", got)
+	}
+}
+
+// The heal bounces only a record meant to run: a manager suspended or
+// stopped on purpose is refused, and nothing is done to it.
+func TestReenrolRefusesAManagerNotMeantToRun(t *testing.T) {
+	for _, phase := range []string{agentrt.PhaseSuspended, agentrt.PhaseStopped} {
+		fm := newFakeManager("hello", phase)
+		u := ensure(t, upApp(t), fm, reenrolRequest(fm), nil)
+		if !errors.Is(u.err, ErrManagerRefused) || fm.called() != "" {
+			t.Fatalf("%s: err %v, verbs %q", phase, u.err, fm.called())
 		}
 	}
 }
 
-// A failed stop in the stranded-start recovery is reported with the hub's
-// refusal and nothing else is tried.
-func TestKeepStrandedStartStopFails(t *testing.T) {
-	const held = `scion resume m: failed to start agent via Hub: start_in_progress: A start is already in progress for this agent (a user start, since 12:40). It will finish or be released by 12:52; run scion stop to cancel it. (status: 409)`
-	app, f := newObserveFirstApp(t)
-	r := &agentLifecycleRunner{FakeRunner: f, slug: "hello", initPhase: "suspended", initContainerStatus: "Created",
-		resumeErr: errors.New(held), stopErr: errors.New("hub down")}
-	j := &fakeJanitor{states: []jail.ContainerState{created(staleID)}}
-	d := fillDeps(Deps{Scion: scion.New(r, scion.Options{}), StaleContainer: j, ContainerCreatedBeforeBoot: createdBefore(true, nil),
-		StopClaimRetry: RetryBudget{Attempts: 4, Interval: time.Millisecond}, Log: func(string, ...any) {}})
-	_, err := EnsureManager(context.Background(), app, d, ManagerRequest{Intent: ManagerKeep})
-	if err == nil || !strings.Contains(err.Error(), "the scion stop that cancels the unfinished start failed") || r.stopCalls != 1 || r.resumeCalls != 1 || r.deleteCalls != 0 {
-		t.Fatalf("err %v stop %d resume %d delete %d", err, r.stopCalls, r.resumeCalls, r.deleteCalls)
+// A new session lever starts on its own is fenced first (the session
+// record's skill check), after the old container is gone and right before
+// the resume; a fence that fails, or none wired, starts nothing. A resume
+// that continues a session is not fenced.
+func TestFreshResumeIsFenced(t *testing.T) {
+	fence := func(fm *fakeManager, err error) func(*Deps) {
+		return func(d *Deps) {
+			d.FenceUnattendedSession = func(agent string) error {
+				fm.mu.Lock()
+				fm.note("fence(%s)", agent)
+				fm.mu.Unlock()
+				return err
+			}
+		}
+	}
+	fm := newFakeManager("hello", agentrt.PhaseStopped)
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, fence(fm, nil)); u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "reshape rearm fence(hello) resume-task(boot prompt)" {
+		t.Fatalf("up over a stopped manager: verbs %q", got)
+	}
+	fm = newFakeManager("hello", agentrt.PhaseRunning)
+	fm.initNextFresh = true
+	if u := ensure(t, upApp(t), fm, reenrolRequest(fm), fence(fm, nil)); u.err != nil {
+		t.Fatal(u.err)
+	}
+	if got := fm.called(); got != "stop stage fence(hello) resume-task(boot prompt)" {
+		t.Fatalf("heal of a manager whose next start is fresh: verbs %q", got)
+	}
+	fm = newFakeManager("hello", agentrt.PhaseStopped)
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, fence(fm, errors.New("disk full"))); u.err == nil || strings.Contains(fm.called(), "resume") {
+		t.Fatalf("a failed fence: err %v, verbs %q", u.err, fm.called())
+	}
+	fm = newFakeManager("hello", agentrt.PhaseStopped)
+	d := managerDeps(Deps{
+		RearmBootstrap: func(context.Context) error { return nil },
+		Log:            func(string, ...any) {},
+	}, fm)
+	d.FenceUnattendedSession = nil
+	if _, err := EnsureManager(context.Background(), upApp(t), d, ManagerRequest{Intent: ManagerKeep}); err == nil || strings.Contains(fm.called(), "resume") {
+		t.Fatalf("no fence wired: err %v, verbs %q", err, fm.called())
+	}
+	fm = newFakeManager("hello", agentrt.PhaseSuspended)
+	if u := ensure(t, upApp(t), fm, ManagerRequest{Intent: ManagerKeep}, fence(fm, nil)); u.err != nil || strings.Contains(fm.called(), "fence") {
+		t.Fatalf("a continued resume was fenced: err %v, verbs %q", u.err, fm.called())
 	}
 }

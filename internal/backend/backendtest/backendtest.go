@@ -14,7 +14,6 @@ import (
 
 	"github.com/stevegeek/lever/internal/egress"
 	"github.com/stevegeek/lever/internal/proc"
-	"github.com/stevegeek/lever/internal/provision/scionbin"
 )
 
 // ClosedChainRunner answers `iptables -S LEVER_EGRESS` through Host (the
@@ -123,55 +122,8 @@ func (r *NATChainRunner) Run(ctx context.Context, env map[string]string, name st
 	return r.RunIn(ctx, "", env, name, args...)
 }
 
-// FakeScionCheckout writes the minimum of a scion checkout that the web-asset
-// path inspects: a web/ holding package.json.
-func FakeScionCheckout(t *testing.T) string {
-	t.Helper()
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "web"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "web", "package.json"), []byte("{}"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return root
-}
-
-// IsolateCache points os.UserCacheDir at a fresh per-test directory — HOME
-// for the darwin resolution, XDG_CACHE_HOME for the Linux one — so no test
-// touches the operator's real cache. It uses t.Setenv, so the calling test
-// must not be parallel. It returns the new HOME.
-func IsolateCache(t *testing.T) string {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
-	return home
-}
-
-// StageFakeBuildOutput creates the file a faked `go build` would have written,
-// at the exact path scionbin.Resolve passes to `-o`. The install path
-// hashes that file for real, so it has to exist even when the build is a stub.
-// The cache is isolated first (IsolateCache): several packages stage the
-// same machine name, and their test processes run in parallel, so the real
-// per-user cache would be one shared, racy path that outlives the tests.
-func StageFakeBuildOutput(t *testing.T, machine string) {
-	t.Helper()
-	IsolateCache(t)
-	p, err := scionbin.OutputPath(machine)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte("fake-scion-"+machine), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Guest names the argv prefixes one backend uses to reach its guest, so the
-// tests of that backend script the shared probes (run user, runtimes, scion
+// tests of that backend script the shared probes (run user, runtimes,
 // install, egress) once instead of restating the argv in every fixture. A
 // command change in the backend is then one edit here.
 type Guest struct {
@@ -201,10 +153,6 @@ func (g Guest) ScriptRunUser(f *proc.FakeRunner, user, uid string) {
 func (g Guest) ScriptRuntimes(f *proc.FakeRunner) {
 	f.Script(g.User+" bash", proc.Result{Stdout: "ok\n"})
 	f.Script(g.Root+" bash", proc.Result{Stdout: "ok\n"})
-}
-
-func (g Guest) ScriptArch(f *proc.FakeRunner, arch string) {
-	f.Script(g.User+" uname -m", proc.Result{Stdout: arch + "\n"})
 }
 
 // ScriptEgress scripts what ApplyEgress needs, answering the alias resolve
@@ -262,18 +210,7 @@ func firstChainCommit(f *proc.FakeRunner) int {
 func (g Guest) ScriptProvision(f *proc.FakeRunner, uid, ahosts string) {
 	g.ScriptRunUser(f, "leveruser", uid)
 	g.ScriptRuntimes(f)
-	g.ScriptArch(f, "arm64")
 	g.ScriptEgress(f, ahosts)
-}
-
-// ScriptScionInstall scripts the host build and guest install of the scion
-// binary.
-func (g Guest) ScriptScionInstall(t *testing.T, f *proc.FakeRunner) {
-	t.Helper()
-	f.Script("go build", proc.Result{})
-	// A digest mismatch, so the install streams rather than skipping.
-	f.Script(g.User+" /usr/bin/sha256sum", proc.Result{Code: 1})
-	StageFakeBuildOutput(t, g.Machine)
 }
 
 // ClosedChain returns a ClosedChainRunner for this guest's host binary with
@@ -353,17 +290,6 @@ func AssertAtomicCommit(t *testing.T, f *proc.FakeRunner, alias string) {
 	}
 }
 
-// AssertNoNodeTooling fails when the host invoked node or npm: an instance
-// that serves no UI must not need them.
-func AssertNoNodeTooling(t *testing.T, f *proc.FakeRunner) {
-	t.Helper()
-	for _, c := range f.Calls {
-		if c.Name == "npm" || c.Name == "node" {
-			t.Fatalf("an instance that serves no UI must not need node: %v %v", c.Name, c.Args)
-		}
-	}
-}
-
 // ELF header constants for WriteELF64 (debug/elf's EM_*/ET_* values).
 const (
 	EMX8664   uint16 = 62  // elf.EM_X86_64
@@ -371,63 +297,6 @@ const (
 	ETExec    uint16 = 2
 	ETDyn     uint16 = 3
 )
-
-// WriteELF64 writes a minimal but structurally valid 64-bit little-endian ELF
-// header for the given machine and object type to dir/scion and returns its
-// path: enough for scionbin.VerifyELFArch without a real binary.
-func WriteELF64(t *testing.T, dir string, machine uint16, etype uint16) string {
-	t.Helper()
-	h := make([]byte, 64)
-	copy(h, []byte{0x7f, 'E', 'L', 'F'})
-	h[4] = 2 // EI_CLASS: 64-bit
-	h[5] = 1 // EI_DATA: little-endian
-	h[6] = 1 // EI_VERSION
-	binary.LittleEndian.PutUint16(h[16:], etype)
-	binary.LittleEndian.PutUint16(h[18:], machine)
-	binary.LittleEndian.PutUint32(h[20:], 1)  // e_version
-	binary.LittleEndian.PutUint16(h[52:], 64) // e_ehsize
-	path := filepath.Join(dir, "scion")
-	if err := os.WriteFile(path, h, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// AssertScionBuild finds the host `go build` of ./cmd/scion and checks it ran
-// in src, cross-compiled for linux/arm64, and wrote the per-machine output
-// path. It returns false (after recording errors) when no build ran.
-func AssertScionBuild(t *testing.T, f *proc.FakeRunner, src, machine string) bool {
-	t.Helper()
-	i := f.CallIndex(proc.Subcommand("go", "build"))
-	if i < 0 {
-		t.Errorf("expected go build for ./cmd/scion in %q; calls=%+v", src, f.Calls)
-		return false
-	}
-	c := f.Calls[i]
-	if c.Dir != src {
-		t.Errorf("build Dir: want %q got %q", src, c.Dir)
-	}
-	if c.Env["GOOS"] != "linux" || c.Env["GOARCH"] != "arm64" {
-		t.Errorf("build env: want linux/arm64 got %+v", c.Env)
-	}
-	var sawCmd bool
-	var binArg string
-	for j, a := range c.Args {
-		if a == "./cmd/scion" {
-			sawCmd = true
-		}
-		if a == "-o" && j+1 < len(c.Args) {
-			binArg = c.Args[j+1]
-		}
-	}
-	if !sawCmd {
-		t.Errorf("build args should contain ./cmd/scion; got %+v", c.Args)
-	}
-	if !strings.Contains(binArg, "lever-scion-"+machine) {
-		t.Errorf("build output path should include per-machine name lever-scion-%s; got %q", machine, binArg)
-	}
-	return true
-}
 
 // AssertLastSubcommand fails unless the last recorded call is `host sub ...`.
 func AssertLastSubcommand(t *testing.T, f *proc.FakeRunner, host, sub string) {
@@ -547,12 +416,9 @@ func (r *ProbeRunner) Run(ctx context.Context, env map[string]string, name strin
 
 // PastaDropIn mirrors guest.pastaDropInModern, which this package cannot
 // import; TestWarmFixturePastaDropIn in guest pins the two together.
-const PastaDropIn = `[containers]
-host_containers_internal_ip = "169.254.1.2"
-
-[network]
+const PastaDropIn = `[network]
 default_rootless_network_cmd = "pasta"
-pasta_options = ["--map-host-loopback", "169.254.1.2"]
+pasta_options = []
 `
 
 // ProbeBoot is the boot key a WarmItems guest reports.
@@ -568,7 +434,6 @@ func WarmItems(stampKey string, allowedPorts []int, forwards []egress.DNSForward
 	items := map[string]ProbeItem{
 		"user":      {Out: "leveruser\n"},
 		"uid":       {Out: "501\n"},
-		"arch":      {Out: "aarch64\n"},
 		"ahosts":    {Out: AhostsDual},
 		"boot":      {Out: ProbeBoot},
 		"pasta":     {Out: PastaDropIn},
@@ -583,4 +448,25 @@ func WarmItems(stampKey string, allowedPorts []int, forwards []egress.DNSForward
 		items["dnschain"] = ProbeItem{Out: nat}
 	}
 	return items
+}
+
+// WriteELF64 writes a minimal but structurally valid 64-bit little-endian ELF
+// header for the given machine and object type to dir/bin and returns its
+// path: enough for an ELF arch check without a real binary.
+func WriteELF64(t *testing.T, dir string, machine uint16, etype uint16) string {
+	t.Helper()
+	h := make([]byte, 64)
+	copy(h, []byte{0x7f, 'E', 'L', 'F'})
+	h[4] = 2 // EI_CLASS: 64-bit
+	h[5] = 1 // EI_DATA: little-endian
+	h[6] = 1 // EI_VERSION
+	binary.LittleEndian.PutUint16(h[16:], etype)
+	binary.LittleEndian.PutUint16(h[18:], machine)
+	binary.LittleEndian.PutUint32(h[20:], 1)  // e_version
+	binary.LittleEndian.PutUint16(h[52:], 64) // e_ehsize
+	path := filepath.Join(dir, "bin")
+	if err := os.WriteFile(path, h, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

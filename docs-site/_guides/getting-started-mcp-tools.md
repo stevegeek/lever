@@ -43,7 +43,9 @@ Register the server as a **broker tool** instead. The capability broker fronts i
 agent's identity. No `allow_ports` hole, no hand-authored `.mcp.json`: `lever-agent boot` (baked
 into the image) discovers registered tools via the broker's `/tools` and runs `claude mcp add` for
 each. You get per-agent scoping and an audit trail. The model (enrolment, tokens, delegation,
-revocation) is in [capabilities](/capabilities/).
+revocation) is in [capabilities](/capabilities/). Boot also registers `lever-capability`, the
+agent's own server for minting tokens, verifying messages and reporting its status with
+`report_status`; its tools take no capability token ([the tools every agent has](/tools/#the-tools-every-agent-has)).
 
 There are **two kinds** of broker tool:
 
@@ -128,6 +130,10 @@ workers:
 Start with **A**; move a server to **B** when you want it scoped per agent, audited, and off the
 ambient allowlist. See the [config reference](/reference/config/) for every key and
 [security model §6.2](/security-model/credentials/) for what the gate does and does not protect.
+
+Every agent also has lever's own MCP server, `lever-capability`, whose tools need no capability token: `request`
+and `delegate` (mint capabilities), the directive tools, `message_verify {ref}`, `chat_rooms`,
+`chat_send {room, text}`, `chat_history`, `contact_files` and `share_file`. See [tools](/tools/#levers-own-agent-tools).
 
 See also [tools](/tools/), the section for the first-party broker tools lever ships:
 [the github tool](/github-tool/), which pushes agent branches without a GitHub credential in the

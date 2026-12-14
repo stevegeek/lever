@@ -52,11 +52,11 @@ func TestTranscribeForm(t *testing.T) {
 	}))
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
-	text, err := Transcribe(context.Background(), srv.Client(), addr, Request{WAV: []byte("RIFFdata"), Prompt: "Lever, Scion", Language: "en"})
+	text, err := Transcribe(context.Background(), srv.Client(), addr, Request{WAV: []byte("RIFFdata"), Prompt: "Lever, Podman", Language: "en"})
 	if err != nil || text != " hello world \n" {
 		t.Fatalf("%q %v", text, err)
 	}
-	if string(file) != "RIFFdata" || form["response_format"] != "json" || form["prompt"] != "Lever, Scion" || form["language"] != "en" {
+	if string(file) != "RIFFdata" || form["response_format"] != "json" || form["prompt"] != "Lever, Podman" || form["language"] != "en" {
 		t.Fatalf("%v %q", form, file)
 	}
 	if _, err := Transcribe(context.Background(), srv.Client(), addr, Request{WAV: []byte("x")}); err != nil {

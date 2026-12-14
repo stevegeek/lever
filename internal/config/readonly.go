@@ -28,9 +28,9 @@ type TreeMount struct {
 	WorkerPin bool
 }
 
-// readOnlyForbiddenChars may not appear in a mounted path: scion expands
-// `$VAR` and `~` in a volume's source and target, and `:` and `,` separate
-// fields in the runtime's mount syntax.
+// readOnlyForbiddenChars may not appear in a mounted path: `:` and `,`
+// separate fields in the runtime's mount syntax, and a shell would expand
+// `$VAR` and `~`.
 const readOnlyForbiddenChars = "$~:,"
 
 // ManagerTreeMounts returns the manager's mount plan (see TreeMount), parents
@@ -147,7 +147,7 @@ func (a *App) validateManagerReadOnly() error {
 			return fmt.Errorf("config: manager.read_only entry %q must be a clean relative path inside the tree (no leading \"/\", \"./\" or trailing slash, no \"..\", not \".\")", e)
 		}
 		if strings.ContainsAny(e, readOnlyForbiddenChars) {
-			return fmt.Errorf("config: manager.read_only entry %q must not contain any of %q (scion expands $VAR and ~ in a mount path, and the runtime splits mount options on : and ,)", e, readOnlyForbiddenChars)
+			return fmt.Errorf("config: manager.read_only entry %q must not contain any of %q (the runtime splits mount options on : and , and a shell would expand $VAR and ~)", e, readOnlyForbiddenChars)
 		}
 		if !isASCII(e) {
 			return fmt.Errorf("config: manager.read_only entry %q must be ASCII — APFS treats the composed and decomposed spellings of an accented name as one directory, so a non-ASCII entry can have a second spelling that every comparison here misses", e)
@@ -169,7 +169,7 @@ func (a *App) validateManagerReadOnly() error {
 	// Every worker dir becomes a pin, so the same character rules apply.
 	for _, d := range a.AgentDirs() {
 		if strings.ContainsAny(d.Dir, readOnlyForbiddenChars) {
-			return fmt.Errorf("config: %s must not contain any of %q while manager.read_only, shared_folders or templates are set (the manager pins each worker dir with a mount, and scion expands $VAR and ~ in a mount path)", d, readOnlyForbiddenChars)
+			return fmt.Errorf("config: %s must not contain any of %q while manager.read_only, shared_folders or templates are set (the manager pins each worker dir with a mount, and the runtime splits mount options on : and ,)", d, readOnlyForbiddenChars)
 		}
 		if !isASCII(d.Dir) {
 			return fmt.Errorf("config: %s must be ASCII while manager.read_only, shared_folders or templates are set — APFS treats the composed and decomposed spellings of an accented name as one directory, so the overlap check with the read_only entries could miss an alias", d)
@@ -191,18 +191,12 @@ func (a *App) validateManagerReadOnly() error {
 //     swapped for a link to an entry would mount the entry read-write in that
 //     worker. A missing one is created through an os.Root, which refuses to
 //     follow a link out, and walked again after the mkdir to catch a swap;
-//   - scion's in-tree project tier must be empty (CheckScionProjectTier).
-//     That check is not about read_only, but this is the gate every manager
-//     create and resume passes, before anything is deleted.
 //
 // Not part of CheckHost: only a manager create needs it, and apply calls it
 // before acting on the manager record and again right before the create.
 // The check and the create are not atomic; only an agent that already holds
 // the paths writable could act in that window.
 func (a *App) PrepareManagerReadOnlyHost() error {
-	if _, err := a.CheckScionProjectTier(); err != nil {
-		return err
-	}
 	if err := a.PrepareSharedFoldersHost(); err != nil {
 		return err
 	}

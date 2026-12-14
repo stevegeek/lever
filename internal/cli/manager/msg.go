@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -19,15 +19,15 @@ func msgCall(ctx context.Context, c brokerCaller, endpoint string, body any) (js
 // decodeMsgEvents fails on a malformed body: swallowing it would make msg list
 // print "Inbox empty." and the watch bridge drop events silently. An absent
 // "events" key is an empty inbox.
-func decodeMsgEvents(raw json.RawMessage) ([]scion.Event, error) {
-	var res wire.MsgListResponse[scion.Event]
+func decodeMsgEvents(raw json.RawMessage) ([]agentrt.Event, error) {
+	var res wire.MsgListResponse[agentrt.Event]
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, fmt.Errorf("decode /msg/list response: %w", err)
 	}
 	// The broker already marks each event; marking again is a no-op and covers an
 	// older broker.
 	for i, e := range res.Events {
-		res.Events[i] = scion.WorkerReported(e)
+		res.Events[i] = agentrt.WorkerReported(e)
 	}
 	return res.Events, nil
 }
@@ -43,9 +43,10 @@ func newMsgCmd(c brokerCaller) *cobra.Command {
 const msgAddressHelp = "Address forms for --to:\n" +
 	"  user:manager          the manager, from any agent (the form a worker uses)\n" +
 	"  agent:<name> | <name> a declared worker, or the manager by its own agent name\n\n" +
-	"The manager may message any declared worker. A worker may message the manager, and\n" +
-	"another worker only when the instance allows worker-to-worker messaging. No other\n" +
-	"user:<name> is routable.\n" +
+	"Two agents may message each other only when they share a room: a worker and the\n" +
+	"manager always do, an agent the manager spawned does while its template lets the\n" +
+	"manager spawn, and others when lever.yaml puts them in one (rooms:, or a template's\n" +
+	"rooms:). No other user:<name> is routable.\n" +
 	"`lever-manager msg recipients` lists the addresses this agent may send to; a refused\n" +
 	"send names them too."
 
@@ -66,13 +67,6 @@ func msgSend(c brokerCaller) *cobra.Command {
 			}
 			if !res.Queued {
 				cmd.Printf("Sent to %s.\n", to)
-				return nil
-			}
-			if res.Held {
-				cmd.Printf("Held for %s, not delivered.\n", to)
-				if res.Note != "" {
-					cmd.Println(res.Note)
-				}
 				return nil
 			}
 			cmd.Printf("Queued for %s, not delivered: it is not running (phase %s). %d message(s) wait for it; they go out when it next runs.\n",

@@ -97,7 +97,7 @@ func errorWord(rw *httptest.ResponseRecorder) string {
 
 func TestVoiceRouteAbsentWhenOff(t *testing.T) {
 	hub := newPageHub(t)
-	h := NewHandler(chatConfig(t, hub))
+	h := newTestHandler(chatConfig(t, hub))
 	for _, m := range []string{"GET", "POST"} {
 		for _, p := range []string{voicePath, "/lever/api/voice", "/lever/api/voice/x"} {
 			if rw := chatDo(h, chatOp, m, p); rw.Code != http.StatusNotFound {
@@ -106,7 +106,7 @@ func TestVoiceRouteAbsentWhenOff(t *testing.T) {
 		}
 	}
 	cfg, _ := voiceCfg(t, hub)
-	if rw := chatDo(NewHandler(cfg), chatOp, "POST", "/lever/api/voice/other"); rw.Code != http.StatusNotFound {
+	if rw := chatDo(newTestHandler(cfg), chatOp, "POST", "/lever/api/voice/other"); rw.Code != http.StatusNotFound {
 		t.Fatalf("another path under the prefix = %d", rw.Code)
 	}
 	if len(hub.reached()) != 0 {
@@ -120,7 +120,7 @@ func TestVoiceTranscribes(t *testing.T) {
 	var lines lockedLines
 	cfg.Audit = lines.add
 	clip := wavClip(24000) // 1.5 s
-	rw := voicePost(NewHandler(cfg), "c@x", clip)
+	rw := voicePost(newTestHandler(cfg), "c@x", clip)
 	if rw.Code != http.StatusOK || strings.TrimSpace(rw.Body.String()) != `{"text":"hello Lever"}` {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -150,7 +150,7 @@ func TestVoiceTranscribes(t *testing.T) {
 func TestVoiceGate(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, rec := voiceCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	clip := wavClip(16000)
 	for name, tc := range map[string]struct {
 		login  string
@@ -211,7 +211,7 @@ func TestVoiceBodyLimitAndDeadline(t *testing.T) {
 		req.Header.Set(k, v)
 	}
 	rw := httptest.NewRecorder()
-	NewHandler(cfg).ServeHTTP(rw, req)
+	newTestHandler(cfg).ServeHTTP(rw, req)
 	if rw.Code != http.StatusRequestEntityTooLarge || len(rec.clips) != 0 {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -290,7 +290,7 @@ func TestVoiceLimits(t *testing.T) {
 func TestVoiceRateOverTheRoute(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _ := voiceCfg(t, hub)
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	// Attempts (refused ones included) are bounded too.
 	for i := range voiceTriesPerHour {
 		if rw := voicePost(h, chatOp, []byte("junk")); rw.Code != http.StatusBadRequest {
@@ -306,7 +306,7 @@ func TestVoiceOneAtATimeOnTheGPU(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, rec := voiceCfg(t, hub)
 	rec.block = make(chan struct{})
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	clip := wavClip(16000)
 	results := make(chan int, 3)
 	var wg sync.WaitGroup
@@ -361,7 +361,7 @@ func TestVoiceTranscriberFailure(t *testing.T) {
 	rec.err = errors.New("whisper-server: HTTP 500")
 	var lines lockedLines
 	cfg.Audit = lines.add
-	rw := voicePost(NewHandler(cfg), chatOp, wavClip(16000))
+	rw := voicePost(newTestHandler(cfg), chatOp, wavClip(16000))
 	if rw.Code != http.StatusServiceUnavailable || errorWord(rw) != "unavailable" || strings.Contains(rw.Body.String(), "500") {
 		t.Fatalf("%d %s", rw.Code, rw.Body)
 	}
@@ -379,7 +379,7 @@ func TestVoiceFailureRefundsOnlyUnsentClips(t *testing.T) {
 	cfg, rec := voiceCfg(t, hub)
 	notSent := errors.New("not sent")
 	cfg.Voice.NotSent = func(err error) bool { return errors.Is(err, notSent) }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	g := h.(*gate)
 	uses := func() int {
 		g.voice.mu.Lock()
@@ -408,16 +408,16 @@ func TestAgentsAnswerCarriesVoice(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, rec := voiceCfg(t, hub)
 	for login, want := range map[string]bool{chatOp: true, "c@x": true, "nov@x": false} {
-		rw := chatDo(NewHandler(cfg), login, "GET", "/lever/api/agents")
+		rw := chatDo(newTestHandler(cfg), login, "GET", "/lever/api/agents")
 		if got := strings.Contains(rw.Body.String(), `"voice":{"maxSeconds":2}`); got != want {
 			t.Fatalf("%s: %v: %s", login, got, rw.Body)
 		}
 	}
 	rec.up.Store(false)
-	if rw := chatDo(NewHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"voice"`) {
+	if rw := chatDo(newTestHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"voice"`) {
 		t.Fatalf("transcriber down: %s", rw.Body)
 	}
-	if rw := chatDo(NewHandler(chatConfig(t, hub)), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"voice"`) {
+	if rw := chatDo(newTestHandler(chatConfig(t, hub)), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `"voice"`) {
 		t.Fatalf("off: %s", rw.Body)
 	}
 }
@@ -430,16 +430,16 @@ func TestAgentsAnswerCarriesReadAloud(t *testing.T) {
 	cfg.Voice.ReadAloud = true
 	rec.up.Store(false)
 	for login, want := range map[string]bool{chatOp: true, "c@x": true, "nov@x": false} {
-		rw := chatDo(NewHandler(cfg), login, "GET", "/lever/api/agents")
+		rw := chatDo(newTestHandler(cfg), login, "GET", "/lever/api/agents")
 		if got := strings.Contains(rw.Body.String(), `"readAloud":true`); got != want {
 			t.Fatalf("%s: %v: %s", login, got, rw.Body)
 		}
 	}
 	cfg.Voice.ReadAloud = false
-	if rw := chatDo(NewHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `readAloud`) {
+	if rw := chatDo(newTestHandler(cfg), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `readAloud`) {
 		t.Fatalf("read_aloud off: %s", rw.Body)
 	}
-	if rw := chatDo(NewHandler(chatConfig(t, hub)), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `readAloud`) {
+	if rw := chatDo(newTestHandler(chatConfig(t, hub)), chatOp, "GET", "/lever/api/agents"); strings.Contains(rw.Body.String(), `readAloud`) {
 		t.Fatalf("voice off: %s", rw.Body)
 	}
 }
@@ -448,7 +448,7 @@ func TestAgentsAnswerCarriesReadAloud(t *testing.T) {
 func TestVoiceAnswersAreNotCached(t *testing.T) {
 	hub := newPageHub(t)
 	cfg, _ := voiceCfg(t, hub)
-	rw := voicePost(NewHandler(cfg), chatOp, wavClip(16000))
+	rw := voicePost(newTestHandler(cfg), chatOp, wavClip(16000))
 	if rw.Code != 200 || rw.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("%d %v", rw.Code, rw.Header())
 	}
@@ -469,7 +469,7 @@ func TestVoiceSlowTranscriptionOutlivesTheBodyDeadline(t *testing.T) {
 		}
 		return slow(ctx, wav)
 	}
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	h.(*gate).voice.deadline = 100 * time.Millisecond
 	srv := httptest.NewServer(h)
 	defer srv.Close()
@@ -545,7 +545,7 @@ func TestVoiceThroughTheDictationSocket(t *testing.T) {
 	client := &voice.DictateClient{Socket: sock, HealthTTL: time.Millisecond}
 	cfg.Voice.Available, cfg.Voice.Transcribe = client.Available, client.Transcribe
 	cfg.Voice.NotSent = func(err error) bool { return errors.Is(err, voice.ErrNotSent) }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	g := h.(*gate)
 	uses := func() int {
 		g.voice.mu.Lock()
@@ -574,7 +574,7 @@ func TestVoiceThroughTheDictationSocket(t *testing.T) {
 		t.Fatal("not available")
 	}
 	cfg.Voice.Available, cfg.Voice.Transcribe = h2.Available, h2.Transcribe
-	h = NewHandler(cfg)
+	h = newTestHandler(cfg)
 	g = h.(*gate)
 	srv.Close()
 	if rw := voicePost(h, chatOp, wavClip(16000)); rw.Code != http.StatusServiceUnavailable || uses() != 0 {
@@ -610,7 +610,19 @@ func TestVoiceCanceledClipsCount(t *testing.T) {
 	}
 	svc := &slowSvc{started: make(chan struct{}, 1)}
 	queue := &voice.Queue{}
-	srv := voice.NewDictateServer(&voice.DictateHandler{Svc: svc, Queue: queue, MaxSeconds: 2})
+	// arrived and served tell the test when a clip reached the tool and when
+	// the tool was done with it, so the steps do not depend on timing.
+	arrived, served := make(chan struct{}, 1), make(chan struct{}, 1)
+	dh := &voice.DictateHandler{Svc: svc, Queue: queue, MaxSeconds: 2}
+	srv := voice.NewDictateServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dictate" {
+			dh.ServeHTTP(w, r)
+			return
+		}
+		arrived <- struct{}{}
+		dh.ServeHTTP(w, r)
+		served <- struct{}{}
+	}))
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
@@ -619,7 +631,7 @@ func TestVoiceCanceledClipsCount(t *testing.T) {
 	client := &voice.DictateClient{Socket: sock}
 	cfg.Voice.Transcribe = client.Transcribe
 	cfg.Voice.NotSent = func(err error) bool { return errors.Is(err, voice.ErrNotSent) }
-	h := NewHandler(cfg)
+	h := newTestHandler(cfg)
 	g := h.(*gate)
 	uses := func() int {
 		g.voice.mu.Lock()
@@ -642,9 +654,18 @@ func TestVoiceCanceledClipsCount(t *testing.T) {
 	if err := queue.Acquire(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-arrived
+		cancel()
+	}()
 	rw := post(ctx)
 	cancel()
+	select { // the tool saw the browser give up while the clip was queued
+	case <-served:
+	case <-time.After(time.Minute):
+		t.Fatalf("the clip never reached the tool: %d %s", rw.Code, rw.Body)
+	}
 	queue.Release()
 	if rw.Code != http.StatusServiceUnavailable || uses() != 1 {
 		t.Fatalf("canceled while queued: %d %s, %d uses", rw.Code, rw.Body, uses())
@@ -658,6 +679,7 @@ func TestVoiceCanceledClipsCount(t *testing.T) {
 	// The transcription starts, then the browser gives up: counted.
 	ctx, cancel = context.WithCancel(context.Background())
 	go func() {
+		<-arrived
 		<-svc.started
 		cancel()
 	}()

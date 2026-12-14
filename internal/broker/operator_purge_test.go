@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stevegeek/lever/internal/scion"
+	"github.com/stevegeek/lever/internal/agentrt"
 )
 
 // purgeBroker declares "worker"; the hub holds records for the manager
@@ -17,11 +17,11 @@ import (
 // "ghost".
 func purgeBroker(t *testing.T, phase string) (*Broker, *fakeRuntime, *bytes.Buffer) {
 	t.Helper()
-	recs := []scion.Agent{{Slug: "appname", Phase: "running"}, {Slug: "ghost", Phase: "running", ContainerStatus: "Up 1 minute"}}
+	recs := []agentrt.Agent{{Slug: "appname", Phase: "running"}, {Slug: "ghost", Phase: "running", ContainerStatus: "Up 1 minute"}}
 	if phase != "" {
-		recs = append(recs, scion.Agent{Slug: "worker", Phase: phase})
+		recs = append(recs, agentrt.Agent{Slug: "worker", Phase: phase})
 	}
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: recs}, staticPhases: true}
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: recs}, staticPhases: true}
 	var buf bytes.Buffer
 	b := New(testConfig(t, withManager("test-manager", "appname"), withRuntime(rt, WorkerSpec{Name: "worker"}), withAudit(&buf)))
 	return b, rt, &buf
@@ -41,10 +41,10 @@ func superseded(b *Broker, name string) bool { return !b.leafFrom(name).IsZero()
 // A declared worker's record is deleted whatever its phase (--force is the
 // operator's confirmation), and its certificates are superseded.
 func TestOperatorPurgeDeclaredWorker(t *testing.T) {
-	for _, phase := range []string{scion.PhaseRunning, scion.PhaseSuspended, scion.PhaseError} {
+	for _, phase := range []string{agentrt.PhaseRunning, agentrt.PhaseSuspended, agentrt.PhaseError} {
 		b, rt, audit := purgeBroker(t, phase)
 		got := purgeAnswer(t, callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"worker"}`))
-		if got.Worker != "worker" || got.Was != phase || got.TicketLeft || got.CutoffUnsaved {
+		if got.Worker != "worker" || got.Was != phase || got.CutoffUnsaved {
 			t.Fatalf("%s: %+v", phase, got)
 		}
 		if len(rt.purged) != 1 || rt.purged[0] != "worker" || !superseded(b, "worker") {
@@ -67,9 +67,9 @@ func TestOperatorPurgeDeclaredWorkerWithoutRecord(t *testing.T) {
 
 // An orphan is purged only with orphan set, and only when the hub has it.
 func TestOperatorPurgeOrphan(t *testing.T) {
-	b, rt, _ := purgeBroker(t, scion.PhaseSuspended)
+	b, rt, _ := purgeBroker(t, agentrt.PhaseSuspended)
 	got := purgeAnswer(t, callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"ghost","orphan":true}`))
-	if got.Was != scion.PhaseRunning || len(rt.purged) != 1 || rt.purged[0] != "ghost" {
+	if got.Was != agentrt.PhaseRunning || len(rt.purged) != 1 || rt.purged[0] != "ghost" {
 		t.Fatalf("%+v purged %v", got, rt.purged)
 	}
 	rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"ghost","orphan":true}`)
@@ -94,7 +94,7 @@ func TestOperatorPurgeRefusals(t *testing.T) {
 		"an orphan without the flag":  {`{"worker":"ghost"}`, http.StatusForbidden, ReasonNotAWorker},
 		"a worker named as an orphan": {`{"worker":"worker","orphan":true}`, http.StatusForbidden, ReasonNotOrphan},
 	} {
-		b, rt, _ := purgeBroker(t, scion.PhaseSuspended)
+		b, rt, _ := purgeBroker(t, agentrt.PhaseSuspended)
 		rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, tc.body)
 		if rec.Code != tc.status || rec.Header().Get(ReasonHeader) != tc.reason {
 			t.Errorf("%s: %d %q, want %d %q", name, rec.Code, rec.Header().Get(ReasonHeader), tc.status, tc.reason)
@@ -107,7 +107,7 @@ func TestOperatorPurgeRefusals(t *testing.T) {
 
 // A purge never waits behind another lifecycle action of the worker.
 func TestOperatorPurgeBusy(t *testing.T) {
-	b, rt, _ := purgeBroker(t, scion.PhaseSuspended)
+	b, rt, _ := purgeBroker(t, agentrt.PhaseSuspended)
 	unlock, ok := b.tryLockWorker("worker")
 	if !ok {
 		t.Fatal("lock")
@@ -122,35 +122,34 @@ func TestOperatorPurgeBusy(t *testing.T) {
 // A delete that fails, or is not confirmed, keeps the certificates: the
 // record may still be there and be resumed.
 func TestOperatorPurgeFailedDeleteKeepsCertificates(t *testing.T) {
-	for _, err := range []error{errors.New("boom"), scion.ErrDeleteUnconfirmed} {
-		b, rt, _ := purgeBroker(t, scion.PhaseSuspended)
+	for _, err := range []error{errors.New("boom"), agentrt.ErrDeleteUnconfirmed} {
+		b, rt, _ := purgeBroker(t, agentrt.PhaseSuspended)
 		rt.purgeErr = err
 		rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"worker"}`)
 		if rec.Code != http.StatusBadGateway || rec.Header().Get(ReasonHeader) != ReasonRuntimeError || superseded(b, "worker") {
 			t.Fatalf("%v: %d %q superseded %v", err, rec.Code, rec.Header().Get(ReasonHeader), superseded(b, "worker"))
 		}
 	}
-	b, rt, _ := purgeBroker(t, scion.PhaseSuspended)
+	b, rt, _ := purgeBroker(t, agentrt.PhaseSuspended)
 	rt.listErr = errors.New("hub down")
 	if rec := callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"worker"}`); rec.Code != http.StatusBadGateway || len(rt.purged) != 0 || superseded(b, "worker") {
 		t.Fatalf("list error: %d purged %v", rec.Code, rt.purged)
 	}
 }
 
-// A ticket left behind, or a cutoff not saved, is reported, not a failure.
+// A cutoff not saved is reported, not a failure.
 func TestOperatorPurgeWarnings(t *testing.T) {
-	b, rt, _ := purgeBroker(t, scion.PhaseSuspended)
-	rt.ticketErr = errors.New("rm failed")
+	b, _, _ := purgeBroker(t, agentrt.PhaseSuspended)
 	b.persist = func(RevocationState) error { return errors.New("disk full") }
 	got := purgeAnswer(t, callOperator(t, b, http.MethodPost, PathOperatorWorkerPurge, `{"worker":"worker"}`))
-	if !got.TicketLeft || !got.CutoffUnsaved || !superseded(b, "worker") {
+	if !got.CutoffUnsaved || !superseded(b, "worker") {
 		t.Fatalf("%+v", got)
 	}
 }
 
 // The purge route is on the operator socket only.
 func TestOperatorPurgeIsNotOnTheTCPListeners(t *testing.T) {
-	b, rt, _ := purgeBroker(t, scion.PhaseSuspended)
+	b, rt, _ := purgeBroker(t, agentrt.PhaseSuspended)
 	for name, h := range map[string]http.Handler{"admin": b.AdminHandler(), "jail": b.JailHandler()} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, PathOperatorWorkerPurge, strings.NewReader(`{"worker":"worker"}`)))
@@ -166,7 +165,7 @@ func TestOperatorPurgeIsNotOnTheTCPListeners(t *testing.T) {
 // A recycle's purge supersedes the old certificates before the fresh start
 // enrols, so the new leaf is accepted and the old one is not.
 func TestRecycleSupersedesTheOldCertificates(t *testing.T) {
-	b, _, _, _ := recycleBroker(t, scion.PhaseSuspended, true)
+	b, _, _, _ := recycleBroker(t, agentrt.PhaseSuspended, true)
 	old := issueLeaf(t, b, "worker")
 	if rec := callWorker(t, b, "/worker/recycle", recycleBody, "test-manager"); rec.Code != http.StatusOK {
 		t.Fatalf("recycle: %d %s", rec.Code, rec.Body)
@@ -179,7 +178,7 @@ func TestRecycleSupersedesTheOldCertificates(t *testing.T) {
 // The worker list names the orphans: neither the manager (by slug or CN)
 // nor a declared worker. A slug that is not an agent name is only counted.
 func TestOperatorWorkerListNamesOrphans(t *testing.T) {
-	rt := &fakeRuntime{agents: map[string][]scion.Agent{testInstanceProject: {
+	rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {
 		{Slug: "appname", Phase: "running"},
 		{Slug: "test-manager", Phase: "running"},
 		{Slug: "worker", Phase: "suspended"},

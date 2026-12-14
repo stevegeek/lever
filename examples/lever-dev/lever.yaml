@@ -9,8 +9,6 @@ memory: 24GiB
 nested_virt: true
 # closed egress needs api-key mode; open still drops the LAN and the tailnet.
 egress: open
-scion:
-  version: 493f962f   # the pin of the installed lever release; never `source:` (it would build agent-written scion on the host)
 broker:
   llm_auth: subscription
   tools:
@@ -39,7 +37,6 @@ manager:
 remote:
   enabled: true
   base_url: https://YOUR-HOST.YOUR-TAILNET.ts.net:8445
-  landing: chat
   allowed_users: [YOU@github]
   push:
     enabled: true

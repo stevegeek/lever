@@ -1,6 +1,7 @@
 package podmanrt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,13 @@ type fakeGuest struct {
 	// resolveFail fails the in-tree resolve of a tree-relative path with
 	// an exit status (22: it cannot be entered, as for a missing one).
 	resolveFail map[string]int
+	// pids are the answers to the reads of a container's pid, the last one
+	// repeated; unset: 4242.
+	pids []string
+	// rules4 and rules6, when set, are the read-back of a container's rules
+	// in place of what was installed.
+	rules4, rules6 string
+	installed      map[string]string
 }
 
 type call struct {
@@ -86,11 +94,41 @@ func (g *fakeGuest) RunStdin(_ context.Context, stdin io.Reader, env map[string]
 	if code, ok := g.fail[step]; ok {
 		return proc.Result{Code: code, Stderr: g.stderr[step]}, fmt.Errorf("exit status %d", code)
 	}
+	if fam, ok := strings.CutPrefix(step, "seal"); ok {
+		if g.installed == nil {
+			g.installed = map[string]string{}
+		}
+		g.installed[fam] = string(in)
+	}
 	return g.answer(step, argv)
+}
+
+// listed is the restore input in as `iptables -S` prints it.
+func listed(in string) string {
+	var out []string
+	for _, l := range strings.Split(in, "\n") {
+		if p, ok := strings.CutPrefix(l, ":"); ok {
+			l = "-P " + strings.TrimSuffix(p, " [0:0]")
+		}
+		if strings.HasPrefix(l, "-") {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n") + "\n"
 }
 
 // stepOf names a call by what it does.
 func stepOf(argv []string) string {
+	if argv[0] == "podman" && argv[1] == "unshare" {
+		fam := "4"
+		if strings.Contains(argv[7], "ip6tables") {
+			fam = "6"
+		}
+		if strings.HasSuffix(argv[7], "-restore") {
+			return "seal" + fam
+		}
+		return "readback" + fam
+	}
 	if argv[0] == "podman" {
 		if argv[1] == "rm" && slices.Contains(argv, "--force") {
 			return "rm-force"
@@ -174,6 +212,21 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 			delete(g.containers, c.name)
 		}
 		return proc.Result{}, nil
+	case "inspect":
+		pid := "4242"
+		if len(g.pids) > 0 {
+			pid = g.pids[0]
+			if len(g.pids) > 1 {
+				g.pids = g.pids[1:]
+			}
+		}
+		return proc.Result{Stdout: pid + "\n"}, nil
+	case "seal4", "seal6":
+		return proc.Result{}, nil
+	case "readback4":
+		return proc.Result{Stdout: cmp.Or(g.rules4, listed(g.installed["4"]))}, nil
+	case "readback6":
+		return proc.Result{Stdout: cmp.Or(g.rules6, listed(g.installed["6"]))}, nil
 	case "resolve":
 		if code, ok := g.resolveFail[argv[5]]; ok {
 			return proc.Result{Code: code}, fmt.Errorf("exit status %d", code)

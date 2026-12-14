@@ -173,6 +173,7 @@ templates:
     max_runtime: 30m          # optional: past 30 minutes from its spawn, act as on_deadline says
     on_deadline: destroy      # optional: stop (the default) or destroy
     messaging: none           # optional: it messages no one, and no agent messages it
+    egress: closed            # optional: it reaches the broker and nothing else
 ```
 
 After `lever reload` (the broker reads templates at start):
@@ -229,6 +230,16 @@ and tokens can never name another agent.
   they are in no room and message no one, not even the manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
   read their inbox, and the web page cannot chat with a sealed one. Use it for agents that report
   through a tool or a file.
+- **A closed template.** `egress: closed` (with `llm_auth: api-key`) gives each agent of the
+  template a container that reaches the broker and nothing else, beside open agents in the same
+  instance: no internet, DNS, LAN or guest service, and no `manager.allow_ports`. A dial
+  elsewhere fails at once. The model and the broker's tools still work, so grant such a template
+  only tools you want it to reach out through. Lever installs the rules and reads them back before
+  anything of the image runs, at every start; when that fails the agent does not start (`not-live`
+  or `runtime-error`, and the cause in the broker's log). An existing agent of a template you
+  changed to `closed` is sealed at its next resume; one spawned closed stays closed when you drop
+  the key, so destroy it and spawn another to open it. `lever agent list` shows each template's and
+  agent's egress, and doctor's *spawned agents* row names the closed templates.
 - **A time limit.** `max_runtime: 30m` gives each agent a deadline 30 minutes after its spawn,
   kept in its record. Past it, the broker refuses to start, resume or wake it (`past-deadline`),
   and within a minute stops it (`on_deadline: stop`, the default; stopped again if anything wakes
@@ -291,7 +302,7 @@ and is the agent's task as typed.
 $ ssh lever-host spawn session --memory 8GiB PR 412: fix the flaky test < brief.md
 {"name":"s-k3f7qa","template":"session","label":"PR 412: fix the flaky test","memory":"8GiB","ok":true,"phase":"running","exit":0}
 $ ssh lever-host list
-{"ok":true,"templates":[{"name":"session","max_instances":8,"max_running":2,"instances":1,"running":1,"memory_sizes":["4GiB","8GiB","14GiB"],"memory_default":"4GiB"}],"agents":[...],"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128}}
+{"ok":true,"templates":[{"name":"session","max_instances":8,"max_running":2,"instances":1,"running":1,"memory_sizes":["4GiB","8GiB","14GiB"],"memory_default":"4GiB","egress":"closed"}],"agents":[...],"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128}}
 $ ssh lever-host suspend s-k3f7qa < /dev/null     # and resume
 $ ssh lever-host destroy s-k3f7qa --stop < /dev/null
 $ ssh lever-host archives < /dev/null
@@ -314,7 +325,8 @@ template, as a number and `MiB` or `GiB` (`8GiB`), and be one of the template's 
 (`bad-memory` otherwise); without it the spawn gets the template's default. A spawn or resume the
 memory budget has no room for is refused with `memory-busy`. `list` gives each agent's `memory`
 and `memory_bytes`, each template's `memory_sizes` and `memory_default`, and the instance's
-`memory` totals (counted over every agent, the key's or not; absent with no budget). It also gives
+`memory` totals (counted over every agent, the key's or not; absent with no budget), and each
+template's and agent's `egress` (`closed` or `open`). It also gives
 each agent's `waiting_since` (while it waits at its prompt, as the broker last saw it; the agent
 reports its own activity, so take it as a hint that it has finished) and, for a template with
 `max_runtime`, its `deadline` and `on_deadline` (the broker's own record). A start or resume past

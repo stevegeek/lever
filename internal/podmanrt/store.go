@@ -106,6 +106,10 @@ type Record struct {
 	CreatedAt   time.Time         `json:"created_at"`
 	TreeMounts  []TreeMount       `json:"tree_mounts,omitempty"` // manager only
 	NestedVirt  bool              `json:"nested_virt,omitempty"` // manager only: /dev/kvm
+	// Egress is "" (as the jail is) or EgressClosed: the container's own
+	// network rules, installed at every start (egress.go). Never the
+	// manager's. Fixed at create but for CloseEgress, which only closes.
+	Egress string `json:"egress,omitempty"`
 	// HubDeletePending (manager only): lever-upgrade-1x import adopted this
 	// record while the 1.x install still holds the manager's, and with it a
 	// credential that works. No start is made until the import confirms
@@ -278,9 +282,18 @@ func (r Record) check() error {
 		{"desired", r.Desired, []string{DesiredRunning, DesiredSuspended, DesiredStopped}},
 		{"next_start", r.NextStart, []string{NextContinue, NextFresh}},
 		{"activity", r.Activity, recordActivities},
+		{"egress", r.Egress, []string{"", EgressClosed}},
 	} {
 		if !slices.Contains(c.ok, c.v) {
 			return fmt.Errorf("agent %q: invalid %s %q", r.Name, c.field, c.v)
+		}
+	}
+	if r.Egress == EgressClosed {
+		if r.Kind == KindManager {
+			return fmt.Errorf("agent %q: the manager has no egress of its own", r.Name)
+		}
+		if r.LLMAuth != LLMAuthAPIKey {
+			return fmt.Errorf("agent %q: closed egress needs llm_auth api-key: a subscription agent must reach Anthropic itself", r.Name)
 		}
 	}
 	return r.checkManagerFields()

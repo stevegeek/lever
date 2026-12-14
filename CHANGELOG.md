@@ -7,6 +7,18 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **`templates[].egress: closed` seals one template's agents.** Their containers reach the broker's
+  jail port and their own loopback, and nothing else, over IPv4 and IPv6, beside open agents in the
+  same instance. Lever installs the rules in the container's network namespace from the guest,
+  reads them back, and only then starts the image; a start whose rules are not in place fails and
+  leaves no container. The template needs `llm_auth: api-key`, and `egress: open` in an instance
+  whose `egress` is closed is refused at load. An agent keeps its own posture: a resume tightens it
+  to its template's and never opens it. Existing templates and agents are unchanged.
+- **`lever agent list` shows egress**, for templates and agents, and so do `--json`, remote-verb
+  `list --json` and doctor's *spawned agents* row.
+
 ## [2.0.0-alpha.2] - 2026-12-14
 
 ### Fixed

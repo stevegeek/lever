@@ -30,7 +30,7 @@ func TestHostRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pr, err := HostRuntime(app, st, jr, "1000", id)
+	pr, err := HostRuntime(app, st, jr, "1000", id, "192.168.5.2")
 	if err != nil || pr == nil {
 		t.Fatalf("outside the tree: pr=%v err=%v", pr, err)
 	}
@@ -41,14 +41,14 @@ func TestHostRuntime(t *testing.T) {
 		t.Fatalf("home %q", got)
 	}
 
-	if pr, err := HostRuntime(app, st, jr, "1000", ""); err != nil || pr != nil {
+	if pr, err := HostRuntime(app, st, jr, "1000", "", ""); err != nil || pr != nil {
 		t.Fatalf("no instance id: pr=%v err=%v", pr, err)
 	}
 
 	inTree := wiringApp(t.TempDir(), "")
 	inTreeState := state.ForConfig(inTree.Tree)
 	for _, id := range []string{id, ""} {
-		if pr, err := HostRuntime(inTree, inTreeState, jr, "1000", id); !errors.Is(err, ErrStateInTree) || pr != nil {
+		if pr, err := HostRuntime(inTree, inTreeState, jr, "1000", id, "192.168.5.2"); !errors.Is(err, ErrStateInTree) || pr != nil {
 			t.Fatalf("inside the tree (id %q): pr=%v err=%v", id, pr, err)
 		}
 	}
@@ -57,11 +57,25 @@ func TestHostRuntime(t *testing.T) {
 	}
 }
 
+func TestBrokerAddr(t *testing.T) {
+	if got := brokerAddr("192.168.5.2", 8443).String(); got != "192.168.5.2:8443" {
+		t.Fatal(got)
+	}
+	for _, a := range []string{"", "host.lima.internal", "fd07::fe", "192.168.5.2/32"} {
+		if got := brokerAddr(a, 8443); got.IsValid() {
+			t.Errorf("%q: %v", a, got)
+		}
+	}
+}
+
 // The broker's runtime tells a spawned agent from a worker, and its
 // interface names no verb beyond the worker verbs: no hub inbox, no forced
 // resume.
 func TestBrokerRuntimeShape(t *testing.T) {
 	rt := BrokerRuntime(testPodmanRuntime(t))
+	if _, ok := rt.(broker.ShapedRuntime); !ok {
+		t.Fatal("the broker's runtime cannot start a closed agent")
+	}
 	if _, ok := rt.(broker.SpawnedStarter); !ok {
 		t.Fatal("the broker's runtime does not tell a spawned agent from a worker")
 	}

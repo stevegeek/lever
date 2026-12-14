@@ -148,6 +148,9 @@ type TemplateSpec struct {
 	// IdleSuspend suspends an agent waiting at its prompt this long (0:
 	// never).
 	IdleSuspend time.Duration
+	// EgressClosed is egress: closed: the template's agents get their own
+	// closed rules.
+	EgressClosed bool
 	// Sealed is messaging: none (AgentRecord.Sealed).
 	Sealed bool
 	// Rooms are the configured rooms every agent of the template is in
@@ -307,6 +310,7 @@ func bareSpec(rec AgentRecord, tree string) WorkerSpec {
 func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
+	s.EgressClosed = t.EgressClosed
 	if rec.Sealed {
 		s.MessageMode = agentrt.MessageModeOwner
 	}

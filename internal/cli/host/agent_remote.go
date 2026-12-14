@@ -304,6 +304,9 @@ type remoteTemplate struct {
 	// MemoryDefault is used without --memory.
 	MemorySizes   []string `json:"memory_sizes,omitempty"`
 	MemoryDefault string   `json:"memory_default,omitempty"`
+	// Egress is "closed" when its agents reach nothing but the broker, else
+	// "open".
+	Egress string `json:"egress,omitempty"`
 }
 
 // remoteUsage is `usage`: the caller's own agents' token use, by agent.
@@ -343,6 +346,9 @@ type remoteAgent struct {
 	// bytes.
 	Memory      string `json:"memory,omitempty"`
 	MemoryBytes int64  `json:"memory_bytes,omitempty"`
+	// Egress is the agent's own posture, "closed" or "open"; absent when its
+	// record was not read.
+	Egress string `json:"egress,omitempty"`
 	// QueuedMessages counts the messages the broker holds for it until it
 	// runs again.
 	QueuedMessages int `json:"queued_messages"`
@@ -681,6 +687,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				if _, ok := broker.ParseMemorySize(t.MemoryDefault); ok {
 					rt.MemoryDefault = t.MemoryDefault
 				}
+				rt.Egress = remoteEgress(t.Egress)
 				out.Templates = append(out.Templates, rt)
 			}
 		}
@@ -691,6 +698,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				if _, ok := broker.ParseMemorySize(a.Memory); ok {
 					ra.Memory, ra.MemoryBytes = a.Memory, a.MemoryBytes
 				}
+				ra.Egress = remoteEgress(a.Egress)
 				ra.WaitingSince, ra.Report = a.WaitingSince, a.Report
 				if a.OnDeadline == broker.OnDeadlineStop || a.OnDeadline == broker.OnDeadlineDestroy {
 					ra.Deadline, ra.OnDeadline = a.Deadline, a.OnDeadline
@@ -703,6 +711,14 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 	}
 	printJSONLine(cmd, res)
 	return nil
+}
+
+// remoteEgress passes on the two known postures only.
+func remoteEgress(s string) string {
+	if s == broker.EgressClosed || s == broker.EgressOpen {
+		return s
+	}
+	return ""
 }
 
 // takeRemoteSlot takes one of the key's remoteSlots, or refuses: a key

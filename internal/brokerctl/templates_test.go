@@ -34,6 +34,13 @@ func TestTemplateSpecs(t *testing.T) {
 	}
 	app.Templates[0].MemorySizes = []string{"8GiB", "2GiB", "4GiB"}
 	ts = TemplateSpecs(app, "/lever", "1000", "v1")[0]
+	if ts.EgressClosed {
+		t.Fatal("a template with no egress is closed")
+	}
+	app.Templates[0].Egress = config.EgressClosed
+	if !TemplateSpecs(app, "/lever", "1000", "v1")[0].EgressClosed {
+		t.Fatal("egress: closed is not in the spec")
+	}
 	if len(ts.Sizes) != 3 || ts.Sizes[0].Name != "2GiB" || ts.Sizes[2].Bytes != 8<<30 || ts.DefaultMemory.Name != "2GiB" {
 		t.Fatalf("sizes %+v default %+v", ts.Sizes, ts.DefaultMemory)
 	}

@@ -33,7 +33,7 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/cli/clitest` | Test-only helpers shared by `cli/host` and `cli/manager` tests. |
 | `internal/daemon` | Pid-file and listener bookkeeping shared by the host-side daemons. |
 | `internal/config` | `lever.yaml` schema, loading and validation. |
-| `internal/egress` | Jail egress allowlist as iptables/ip6tables rules. |
+| `internal/egress` | Jail egress allowlist, and a closed agent's own ruleset, as iptables/ip6tables rules. |
 | `internal/fileledger` | Host record of chat-page uploads and agent-shared files, with sha256 and size. |
 | `internal/fsutil` | File helpers (`WriteFileAtomic`, tree-confined access, `InsideByIdentity`); stdlib only, plus `golang.org/x/sys/unix` for the identity check. |
 | `internal/ghpush` | Host side of `lever-tool-github`: request checks, bundle import into a host mirror, the push, and the opt-in PR and release operations over the GitHub REST API. |

@@ -259,7 +259,7 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 		return
 	}
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "TEMPLATE\tPREFIX\tAGENTS\tRUNNING\tMEMORY\tSPAWNERS")
+	fmt.Fprintln(tw, "TEMPLATE\tPREFIX\tAGENTS\tRUNNING\tMEMORY\tEGRESS\tSPAWNERS")
 	for _, t := range resp.Templates {
 		spawners := "operator"
 		if t.ManagerMay {
@@ -273,8 +273,8 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 			}
 			sizes = append(sizes, n)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%d/%d\t%s\t%s\n", safeToken(t.Name), safeToken(t.Prefix), t.Instances, t.MaxInstances, t.Running, t.MaxRunning,
-			cmp.Or(strings.Join(sizes, " "), "-"), spawners)
+		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%d/%d\t%s\t%s\t%s\n", safeToken(t.Name), safeToken(t.Prefix), t.Instances, t.MaxInstances, t.Running, t.MaxRunning,
+			cmp.Or(strings.Join(sizes, " "), "-"), egressToken(t.Egress), spawners)
 	}
 	tw.Flush()
 	if m := resp.Memory; m != nil {
@@ -286,14 +286,14 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 	}
 	cmd.Println()
 	tw = tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tTEMPLATE\tSTATE\tPHASE\tMEMORY\tBY\tCREATED\tLABEL")
+	fmt.Fprintln(tw, "AGENT\tTEMPLATE\tSTATE\tPHASE\tMEMORY\tEGRESS\tBY\tCREATED\tLABEL")
 	for _, a := range resp.Agents {
 		state := safeToken(a.State)
 		if a.Orphaned {
 			state += " (template gone or moved)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, cmp.Or(safeToken(a.Phase), "-"),
-			cmp.Or(memoryToken(a.Memory), "-"), creatorOf(a.CreatedBy), a.CreatedAt.Format("2006-01-02 15:04"), strings.ReplaceAll(termsafe.Sanitize(a.Label), "\t", " "))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, cmp.Or(safeToken(a.Phase), "-"),
+			cmp.Or(memoryToken(a.Memory), "-"), egressToken(a.Egress), creatorOf(a.CreatedBy), a.CreatedAt.Format("2006-01-02 15:04"), strings.ReplaceAll(termsafe.Sanitize(a.Label), "\t", " "))
 	}
 	tw.Flush()
 	var queued []string
@@ -303,6 +303,14 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 		}
 	}
 	printQueuedLine(cmd.OutOrStdout(), queued)
+}
+
+// egressToken is an egress posture for the terminal, "-" when unknown.
+func egressToken(s string) string {
+	if s == broker.EgressClosed || s == broker.EgressOpen {
+		return s
+	}
+	return "-"
 }
 
 // creatorOf is a record's creator for the terminal: an agent or manager

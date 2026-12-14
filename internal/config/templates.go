@@ -51,6 +51,11 @@ type Template struct {
 	// Spawners are who may spawn from it: "operator" (always allowed, the
 	// default) and "manager".
 	Spawners []string `yaml:"spawners" json:",omitempty"`
+	// Egress is "" or "open" (the instances reach what the jail lets them)
+	// or "closed" (each reaches only the broker's jail port on the host
+	// alias, by rules in its own network namespace). It narrows the jail's
+	// posture and never widens it.
+	Egress EgressMode `yaml:"egress" json:",omitempty"`
 	// IdleSuspend suspends an instance that has waited at its prompt this
 	// long (0, the default, never does). Suspend keeps the conversation.
 	IdleSuspend time.Duration `yaml:"idle_suspend" json:",omitempty"`
@@ -78,6 +83,15 @@ const (
 	OnDeadlineStop    = "stop"
 	OnDeadlineDestroy = "destroy"
 )
+
+// EgressSealed reports whether t's instances get their own closed rules.
+func (t Template) EgressSealed() bool { return t.Egress == EgressClosed }
+
+// TemplateEgressClosed reports whether t's instances have no internet, by
+// their own rules or by the jail's.
+func (a *App) TemplateEgressClosed(t Template) bool {
+	return t.EgressSealed() || a.ClosedInternetEgress()
+}
 
 // MinMaxRuntime is the shortest max_runtime: the broker looks once a minute.
 const MinMaxRuntime = 5 * time.Minute
@@ -318,6 +332,9 @@ func (a *App) validateTemplate(t Template) error {
 	if !t.LLMAuth.valid() {
 		return fmt.Errorf("config: %s llm_auth %q invalid (want subscription|api-key)", who, t.LLMAuth)
 	}
+	if err := a.validateTemplateEgress(who, t); err != nil {
+		return err
+	}
 	if t.Resources.Memory == "" {
 		return fmt.Errorf("config: %s needs resources.memory: lever admits its agents by their memory", who)
 	}
@@ -372,6 +389,23 @@ func (a *App) validateTemplate(t Template) error {
 		if err := a.notWiderThanManager(t); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (a *App) validateTemplateEgress(who string, t Template) error {
+	switch t.Egress {
+	case "":
+	case EgressOpen:
+		if a.ClosedInternetEgress() {
+			return fmt.Errorf("config: %s sets egress: open, but the instance's egress is closed; a template cannot widen the jail (remove the key, or open the instance and close the other templates)", who)
+		}
+	case EgressClosed:
+		if a.EffectiveWorkerLLMAuth(t.prototype()) != LLMAuthAPIKey {
+			return fmt.Errorf("config: %s sets egress: closed, which needs llm_auth: api-key: a subscription agent must reach Anthropic itself, and a closed one reaches only the broker", who)
+		}
+	default:
+		return fmt.Errorf("config: %s egress %q invalid (want closed|open; unset follows the instance's egress)", who, t.Egress)
 	}
 	return nil
 }

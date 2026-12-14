@@ -24,6 +24,16 @@ func TestCheckSpawnedAgents(t *testing.T) {
 	if !r.ok || !strings.Contains(r.detail, "3 spawned agent(s)") || !strings.Contains(r.detail, "s-bbbbbb (destroying)") || !strings.Contains(r.detail, "x-cccccc") || r.fix == "" {
 		t.Fatalf("%+v", r)
 	}
+	if strings.Contains(r.detail, "closed") {
+		t.Fatalf("no template is closed: %q", r.detail)
+	}
+	app.Templates[0].Egress = config.EgressClosed
+	if r := checkSpawnedAgents(app, st, nil); !strings.Contains(r.detail, "closed egress: session") {
+		t.Fatalf("%+v", r)
+	}
+	if r := checkSpawnedAgents(app, broker.AgentsState{}, nil); !strings.Contains(r.detail, "closed egress: session") {
+		t.Fatalf("%+v", r)
+	}
 	if got := liveSpawned(st); len(got) != 3 {
 		t.Fatalf("%v", got)
 	}

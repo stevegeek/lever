@@ -139,7 +139,24 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   `manager.allow_ports`, a rule changed by hand) it rebuilds them atomically, taking the alias from
   the live chains when the closed chain blocks the lookup.
 
-**Enforcement** lives in the jail's network namespace, for both postures. A **non-privileged** agent
+- **`templates[].egress: closed` (one template, in either posture):** each agent of the template
+  gets a second, narrower ruleset in its **own container's** network namespace
+  (`internal/egress/container.go`). All three chains of the filter table default to DROP; out, it
+  ACCEPTs loopback and TCP to the host alias's IPv4 address on the broker's jail port, and REJECTs
+  the rest, over IPv4 and IPv6; in, only loopback and replies on that connection. The REJECT is
+  answered inside the namespace, so nothing leaves it and a client fails at once. The alias address is the one
+  the jail chain was built with, never read from a container. `LEVER_EGRESS` still applies to what
+  leaves the guest, so this only narrows: a template cannot open a closed jail (refused at load).
+  Lever installs it between `podman init`, which makes the namespace, and `podman start`, which
+  runs the image's first process; reads both families back and compares them with what it installed;
+  and checks that the container's first process is the same before and after the start. Any failure
+  removes the container. A start makes a new namespace, so every start and resume does this again.
+  The namespace belongs to the jail user's rootless user namespace, the parent of the container's,
+  so no process in the container can change the rules, root with every capability of its own
+  namespace included. A closed agent still reaches the model and the broker tools it was granted: a tool
+  that fetches from the internet, or a server-side tool of the model API, is a way out for it.
+
+**Enforcement** of the instance's posture lives in the jail's network namespace, for both postures. A **non-privileged** agent
 container is in a separate namespace from the rules and cannot flush them; reaching the rules would
 require a container/namespace escape (which reduces to the kernel/runtime caveats in [§8](/security-model/compromise/)).
 

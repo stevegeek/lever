@@ -165,7 +165,9 @@ Two properties a shared namespace would give for free are preserved without it:
 - **Egress containment.** The allowlist is enforced on the jail's `OUTPUT` chain. pasta's userspace
   egress re-emerges as `OUTPUT` traffic in the jail netns, so it still traverses `LEVER_EGRESS`
   unchanged — a per-agent bridge/`FORWARD` topology would bypass it, but pasta does not
-  (private-range probes from inside an agent netns hit the chain's DROP rules).
+  (private-range probes from inside an agent netns hit the chain's DROP rules). An agent of a
+  template with `egress: closed` also has its own ruleset inside its netns
+  ([§2.2](/security-model/jail/)), so a closed agent and an open one can run side by side.
 
 ### 4.4 Residual: the manager's whole-tree reach
 

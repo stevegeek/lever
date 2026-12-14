@@ -238,6 +238,9 @@ func (r *Runtime) checkStartable(rec Record) error {
 	if rec.Model != "" && !wire.ValidModel(rec.Model) {
 		return fmt.Errorf("podmanrt: start %q: invalid model", rec.Name)
 	}
+	if err := r.checkEgress(rec); err != nil {
+		return err
+	}
 	_, err := runArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace), env)
 	return err
 }
@@ -259,8 +262,26 @@ func (r *Runtime) Start(ctx context.Context, o agentrt.StartOpts) error {
 // failure the started container, if any, is removed and the record and the
 // instructions file are deleted again.
 func (r *Runtime) StartKind(ctx context.Context, o agentrt.StartOpts, kind string) error {
+	return r.StartShaped(ctx, o, kind, Shape{})
+}
+
+// Shape is what a spawned agent's record holds beyond agentrt.StartOpts,
+// which the in-jail binaries share.
+type Shape struct {
+	// EgressClosed: Record.Egress is EgressClosed.
+	EgressClosed bool
+}
+
+// StartShaped is StartKind with sh.
+func (r *Runtime) StartShaped(ctx context.Context, o agentrt.StartOpts, kind string, sh Shape) error {
 	rec, err := r.newRecord(o, kind)
 	if err != nil {
+		return err
+	}
+	if sh.EgressClosed {
+		rec.Egress = EgressClosed
+	}
+	if err := r.checkStartable(rec); err != nil {
 		return err
 	}
 	return r.create(ctx, rec, o.Instructions, o.Task)
@@ -393,13 +414,17 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 
 // launch is one start of rec, whose record already holds this start's id:
 // the leftover rule, the guest-side workspace and home checks, the staging,
-// then podman create, the env file's removal, podman init, the mount check
-// and podman start. The check reads the mounts of the initialized
+// then podman create, the env file's removal, podman init, the mount check,
+// a closed agent's network rules and podman start. Every start of every
+// agent's container goes through here. The check reads the mounts of the initialized
 // container, whose first process exists but has run nothing of the image,
 // so a container whose mounts are not the planned ones is removed before
 // any program of the agent's runs. On failure no container of this start
 // is left.
 func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) error {
+	if err := r.checkEgress(rec); err != nil {
+		return err
+	}
 	if err := r.clearLeftover(ctx, rec); err != nil {
 		return err
 	}
@@ -471,8 +496,19 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err := r.checkLiveMounts(ctx, id, want); err != nil {
 		return removeID(err)
 	}
+	closed, pid := rec.Egress == EgressClosed, 0
+	if closed {
+		if pid, err = r.sealEgress(ctx, rec.Name, id); err != nil {
+			return removeID(err)
+		}
+	}
 	if _, err := r.podman(ctx, runTimeout, rec.Name, "start", id); err != nil {
 		return removeID(err)
+	}
+	if closed {
+		if err := r.checkSealed(ctx, id, pid); err != nil {
+			return removeID(err)
+		}
 	}
 	return nil
 }

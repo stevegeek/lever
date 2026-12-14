@@ -162,8 +162,8 @@ func remoteExec(t *testing.T, command, stdin string, flags ...string) (agentResu
 
 // registryWith is the broker's registry list: one agent of the caller's,
 // one the operator spawned, one of another template and one destroyed.
-var registryWith = canned{body: `{"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},"templates":[{"name":"session","prefix":"s","max_instances":4,"max_running":2,"instances":3,"running":1,"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592},{"name":"x;rm","bytes":1}],"memory_default":"4GiB"},{"name":"secret","prefix":"x","max_instances":1,"max_running":1}],"agents":[` +
-	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592,"waiting_since":"2026-11-22T12:20:00Z","deadline":"2026-11-22T12:30:00Z","on_deadline":"destroy","sealed":true},` +
+var registryWith = canned{body: `{"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},"templates":[{"name":"session","prefix":"s","max_instances":4,"max_running":2,"instances":3,"running":1,"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592},{"name":"x;rm","bytes":1}],"memory_default":"4GiB","egress":"closed"},{"name":"secret","prefix":"x","max_instances":1,"max_running":1}],"agents":[` +
+	`{"name":"s-mine01","template":"session","label":"PR 42","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active","phase":"running","memory":"8GiB","memory_bytes":8589934592,"waiting_since":"2026-11-22T12:20:00Z","egress":"open;rm","deadline":"2026-11-22T12:30:00Z","on_deadline":"destroy","sealed":true},` +
 	`{"name":"s-theirs","template":"session","created_by":"operator","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
 	`{"name":"s-other1","template":"session","created_by":"ssh:other","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
 	`{"name":"x-mine02","template":"secret","created_by":"ssh:scheduler","created_at":"2026-11-22T12:00:00Z","state":"active"},` +
@@ -394,6 +394,9 @@ func TestRemoteVerbList(t *testing.T) {
 	}
 	if a := got.Agents[0]; a.WaitingSince == nil || a.WaitingSince.Minute() != 20 || a.Deadline.Minute() != 30 || a.OnDeadline != "destroy" {
 		t.Fatalf("deadline and wait %+v", a)
+	}
+	if got.Templates[0].Egress != "closed" || got.Agents[0].Egress != "" {
+		t.Fatalf("egress %+v %+v", got.Templates[0], got.Agents[0])
 	}
 	// Sizes not in the fixed format are dropped, never relayed.
 	if tm := got.Templates[0]; strings.Join(tm.MemorySizes, ",") != "4GiB,8GiB" || tm.MemoryDefault != "4GiB" {

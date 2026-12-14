@@ -153,6 +153,22 @@ type TemplateEntry struct {
 	// MemoryDefault the one it gets when it names none.
 	MemorySizes   []MemorySize `json:"memory_sizes,omitempty"`
 	MemoryDefault string       `json:"memory_default,omitempty"`
+	// Egress is "closed" when its agents have no internet, by the
+	// template's own setting or the instance's, else "open".
+	Egress string `json:"egress"`
+}
+
+// Egress values of TemplateEntry and AgentEntry.
+const (
+	EgressOpen   = "open"
+	EgressClosed = "closed"
+)
+
+func egressName(closed bool) string {
+	if closed {
+		return EgressClosed
+	}
+	return EgressOpen
 }
 
 // AgentEntry is one spawned agent. Phase is a known label from the hub, or
@@ -160,6 +176,10 @@ type TemplateEntry struct {
 type AgentEntry struct {
 	AgentRecord
 	Phase string `json:"phase,omitempty"`
+	// Egress is the agent's own posture, from its runtime record and the
+	// instance's: "closed" or "open". Unset when its record was not read.
+	// It can differ from its template's, which applies at the next start.
+	Egress string `json:"egress,omitempty"`
 	// Orphaned: its template is no longer configured, or its dir_root
 	// changed since the spawn; it can only be destroyed.
 	Orphaned bool `json:"orphaned,omitempty"`
@@ -304,7 +324,7 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 	counts := map[string]*TemplateEntry{}
 	for _, t := range b.workers.templateList() {
 		out.Templates = append(out.Templates, TemplateEntry{Name: t.Name, Prefix: t.Prefix, MaxInstances: t.MaxInstances, MaxRunning: t.MaxRunning, ManagerMay: t.ManagerMay,
-			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name})
+			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name, Egress: egressName(t.EgressClosed || b.jailClosed)})
 	}
 	for i := range out.Templates {
 		counts[out.Templates[i].Name] = &out.Templates[i]
@@ -334,6 +354,11 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 			}
 			ts, configured := b.workers.template(rec.Template)
 			e.Orphaned = t == nil || !configured || !inPlace(rec, ts)
+			if sr, ok := b.runtime.(ShapedRuntime); ok && listed && e.Phase != PhaseNone {
+				if closed, err := sr.EgressClosed(rec.Name); err == nil {
+					e.Egress = egressName(closed || b.jailClosed)
+				}
+			}
 			if t != nil {
 				t.Instances++
 				if e.Phase == agentrt.PhaseRunning || comingUp(e.Phase) {

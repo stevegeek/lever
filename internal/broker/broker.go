@@ -209,6 +209,9 @@ type DispatchConfig struct {
 	Workers     []WorkerSpec
 	BrokerCAPEM string
 	BrokerURL   string
+	// JailClosed: the instance's egress is closed (for lists only; the jail's
+	// own chain enforces it).
+	JailClosed bool
 	// InstanceProject is the instance's project (the tree's jail mount),
 	// shared by the manager and all workers.
 	InstanceProject string
@@ -409,6 +412,7 @@ type Broker struct {
 	liveSettle   time.Duration
 
 	instanceProject string
+	jailClosed      bool
 	managerSlug     string // the manager's agent name (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
 	managerModel    string // manager.model, for the page's info ("" when none is set)
@@ -683,7 +687,7 @@ func New(c Config) *Broker {
 		directives: newDirectiveStore(pe.Directives, pe.PersistDirectives, c.Log),
 		apiKey:     llm.APIKey, oauthFile: llm.OAuthTokenFile, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
 		runtime: d.Runtime, workers: workers, brokerCAPEM: d.BrokerCAPEM, brokerURL: d.BrokerURL,
-		instanceProject: d.InstanceProject, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
+		instanceProject: d.InstanceProject, jailClosed: d.JailClosed, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
 		recordVolumes: d.RecordVolumes, leftoverShareVolumes: d.LeftoverShareVolumes, sharedGuard: d.SharedGuard,
 		ensureManager: d.EnsureManager,
 		liveAttempts:  defaultLiveAttempts, liveInterval: defaultLiveInterval, liveSettle: d.LiveSettle,

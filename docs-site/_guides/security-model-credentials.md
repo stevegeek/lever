@@ -48,9 +48,9 @@ a short-lived, CN-bound `capability(llm)` token and routes the model through the
 which strips the token and injects the real Console key host-side. Such an agent **never receives a
 real Anthropic credential**. Adding **`egress: closed`** (valid only for a uniformly api-key instance)
 then seals outbound network to the broker alone ([§2.2](/security-model/jail/)), closing the §6 blast radius entirely for that
-instance.
+instance. `egress: closed` on a template does the same for that template's agents alone.
 
-**Mixed instances are unsupported, rejected at config validation.** `egress` is jail-wide: a
+**Mixed instances are unsupported, rejected at config validation.** The instance's `egress` is jail-wide: a
 subscription agent needs open egress, so in a *mixed* instance `egress: closed` could not seal the
 api-key agents, and any of them could reach `api.anthropic.com` directly.
 

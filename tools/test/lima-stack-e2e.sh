@@ -241,6 +241,13 @@ $session_rooms
     messaging: none
     max_runtime: 5m
     on_deadline: destroy
+  - name: shut
+    prefix: c
+    dir_root: shut
+    resources: {memory: 1GiB}
+    max_instances: 2
+    max_running: 1
+    egress: ${SHUT_EGRESS:-closed}
 broker:
   jail_port: $JP
   admin_port: $AP
@@ -855,6 +862,98 @@ out=$(mgr agent destroy "$S2" --stop)
 echo "      | $out" | head -1 | cut -c1-300
 checkx "the manager destroys its own agent" '[[ "$out" == *"destroyed"* ]]'
 checkx "lever agent list --all keeps both as destroyed" '[ "$(LA list --all | grep -cE "^s-[a-z2-7]{6} .*destroyed")" = 2 ]'
+
+say "a closed template beside an open one (templates[].egress)"
+# The closed agent's rules are in its own network namespace. They refuse
+# (adial 7) where the jail's chain drops (28), so a 7 is the container's own
+# answer, and the open agent beside it shows the jail itself is open.
+NET4=1.1.1.1 NET6=2606:4700:4700::1111
+jname() { python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null; }
+# nsrules <agent> <iptables|ip6tables>: the live rules in its namespace.
+nsrules() { X unshare nsenter -t "$(X inspect -f '{{.State.Pid}}' "lever--$1")" -n -- "/usr/sbin/$2" -S 2>/dev/null; }
+# nfedit <agent> <user>: what the kernel answers a process of the container
+# that asks to change nftables: 1 is EPERM, 0 accepted.
+nfedit() {
+	WP exec --user "$2" "lever--$1" python3 -c 'import socket, struct
+def msg(t, n): return struct.pack("=IHHIIBBH", 20, t, 5, n, 0, 0, 0, socket.htons(10))
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12)
+s.settimeout(5)
+s.send(msg(16, 1) + msg(17, 2))
+r = s.recv(4096)
+print(-struct.unpack_from("=i", r, 16)[0] if struct.unpack_from("=H", r, 4)[0] == 2 else 98)' 2>/dev/null | tail -1
+}
+# llmcall <agent>: the HTTP status of one call to /llm with its own token.
+# The key is fake, so the model API's 401 is a pass.
+llmcall() {
+	WP exec --user lever "lever--$1" python3 -c '
+import json, urllib.error, urllib.request
+env = json.load(open("/home/lever/.claude/settings.json"))["env"]
+req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", method="POST",
+    data=b"{\"model\":\"claude-x\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
+    headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json", "anthropic-version": "2023-06-01"})
+try:
+    print(urllib.request.urlopen(req, timeout=60).status)
+except urllib.error.HTTPError as e:
+    print(e.code)' 2>/dev/null | tail -1
+}
+# closed_checks <agent> <when>
+closed_checks() {
+	local a t rc alias r4 r6
+	r4=$(nsrules "$1" iptables) r6=$(nsrules "$1" ip6tables)
+	printf '%s\n' "$r4" "$r6" | sed 's/^/      | /'
+	checkx "$2: its namespace drops by default, v4 and v6" 'grep -qx -- "-P OUTPUT DROP" <<<"$r4" && grep -qx -- "-P OUTPUT DROP" <<<"$r6"'
+	alias=$(sed -n "s|^-A OUTPUT -d \([0-9.]*\)/32 -p tcp -m tcp --dport $JP -j ACCEPT\$|\1|p" <<<"$r4")
+	checkx "$2: the broker's port on the host alias is its one address ($alias)" '[ -n "$alias" ] && [ "$(grep -c -- "-d " <<<"$r4")" = 1 ]'
+	rc=$(adial "lever--$1" "$alias" "$JP")
+	checkx "$2: it reaches the broker's port ($rc)" '[ "$rc" = 0 ]'
+	for t in "$NET4 443" "$NET4 53" "$NET6 443" "$alias 22" "$alias $AP" "169.254.1.2 22" "169.254.1.1 53" "$(wgw) 22"; do
+		a=${t% *}
+		rc=$(adial "lever--$1" "$a" "${t#* }")
+		checkx "$2: $t is refused at once ($rc)" '[ "$rc" = 7 ]'
+	done
+	rc=$(adial "lever--$1" example.com 443)
+	checkx "$2: no name resolves ($rc)" '[ "$rc" = 6 ]'
+	check "$2: it talks to the broker" await_agent "$1"
+	rc=$(llmcall "$1")
+	checkx "$2: /llm answers it ($rc)" '[ "$rc" = 401 ] || [ "$rc" = 200 ]'
+}
+C1=$(LA spawn shut --task-file "$WORK/brief.md" --json | jname)
+checkx "the operator spawns a closed agent ($C1)" '[[ "$C1" =~ ^c-[a-z2-7]{6}$ ]]'
+check "it enrols" await_agent "$C1"
+closed_checks "$C1" "closed"
+O1=$(LA spawn session --task-file "$WORK/brief.md" --json | jname)
+check "an open agent runs beside it ($O1)" await_agent "$O1"
+rc=$(adial "lever--$O1" "$NET4" 443)
+checkx "the open agent reaches the internet ($rc)" '[ "$rc" = 0 ]'
+checkx "its namespace has no rules" '[ "$(nsrules "$O1" iptables | grep -c -- "-A ")" = 0 ]'
+for a in "$C1" "$O1"; do
+	for u in lever root; do
+		rc=$(nfedit "$a" "$u")
+		checkx "$u in $a may not change the rules ($rc)" '[ "$rc" = 1 ]'
+	done
+done
+checkx "lever agent list --json shows both postures" 'LA list --json | python3 -c "import json,sys; d=json.load(sys.stdin); t={x[\"name\"]: x.get(\"egress\") for x in d[\"templates\"]}; a={x[\"name\"]: x.get(\"egress\") for x in d[\"agents\"]}; sys.exit(0 if t[\"shut\"]==a[sys.argv[1]]==\"closed\" and t[\"session\"]==a[sys.argv[2]]==\"open\" else 1)" "$C1" "$O1"'
+(cd "$INST" && "$LEVER" worker suspend "$C1" 2>&1) | tail -1 | sed 's/^/      | /'
+(cd "$INST" && "$LEVER" worker resume "$C1" 2>&1) | tail -1 | sed 's/^/      | /'
+check "it resumes" await_agent "$C1"
+closed_checks "$C1" "after suspend and resume"
+# A template opened again leaves the agent closed.
+SHUT_EGRESS=open write_config "$IMAGE_LINE"
+(cd "$INST" && "$LEVER" worker suspend "$C1" 2>&1; timeout 900 "$LEVER" reload 2>&1; "$LEVER" worker resume "$C1" 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
+checkx "its template opened, the agent resumes closed" 'await_agent "$C1" && nsrules "$C1" iptables | grep -qx -- "-P OUTPUT DROP"'
+write_config "$IMAGE_LINE"
+(cd "$INST" && timeout 900 "$LEVER" reload 2>&1) | mask_secrets | tail -1 | sed 's/^/      | /'
+LA destroy "$C1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
+# Rules that cannot be installed: no start, no container, no record.
+G sudo mv /usr/sbin/ip6tables-restore /usr/sbin/ip6tables-restore.e2e
+out=$(LA spawn shut --task-file "$WORK/brief.md" --json)
+G sudo mv /usr/sbin/ip6tables-restore.e2e /usr/sbin/ip6tables-restore
+echo "      | $out" | cut -c1-300
+checkx "a closed agent whose rules fail does not start" '[[ "$out" == *"\"ok\":false"* ]]'
+checkx "and leaves no container" '! X ps -a --format "{{.Names}}" | grep -q "^lever--c-"'
+checkx "and no runtime record" '! grep -qE "\"name\": *\"c-" "$INST/.lever-state/runtime/agents.json"'
+checkx "the open agent still runs" 'X ps --format "{{.Names}}" | grep -qx "lever--$O1"'
+LA destroy "$O1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
 
 say "a sealed template with a deadline (messaging: none, max_runtime)"
 # mgr and X flatten their words through sh -c: every value here is one word.

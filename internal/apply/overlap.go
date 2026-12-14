@@ -38,8 +38,7 @@ func lane(k StepKind) string {
 
 // waitsFor names the lanes a foreground step needs finished before it
 // starts. mint-manager-bootstrap asks the broker for the enrol ticket, and
-// the remote proxy, worker autostart, hub-chat-import and migrate-agents
-// reach the broker's operator socket. scion's server probes podman once as
+// the remote proxy and worker autostart reach the broker's operator socket. scion's server probes podman once as
 // it starts, with a short timeout, and a probe that times out (podman load
 // holds the storage lock) leaves it treating rootless podman as rootful for
 // its whole life: agents then start without keep-id and cannot write their
@@ -48,7 +47,7 @@ func waitsFor(k StepKind) []string {
 	switch k {
 	case KindScionServer:
 		return []string{"images"}
-	case KindMintManagerBootstrap, KindRemoteProxy, KindWorkerAutostart, KindHubChatImport, KindMigrateAgents:
+	case KindMintManagerBootstrap, KindRemoteProxy, KindWorkerAutostart:
 		return []string{"broker"}
 	case KindStartManager:
 		return []string{"broker", "images"}

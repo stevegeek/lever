@@ -136,8 +136,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	// The one runtime's listing: every agent's record, the manager's
 	// included, with podman's phase and container status.
 	var listAgents agentLister
-	var migrationPending func() (bool, error)
-	var migrationUnmoved func() ([]string, error)
 	var lastExit exitReader
 	var recordVolumes recordVolumeReader
 	if rt, pr, err := hostRuntime(b, app, state); err != nil {
@@ -145,8 +143,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	} else {
 		listAgents = rt.List
 		if pr != nil {
-			migrationPending = pr.MigrationPending
-			migrationUnmoved = pr.Unmoved
 			lastExit = pr.LastExit
 			recordVolumes = recordVolumesOf(pr)
 		}
@@ -308,9 +304,6 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkRecyclableWorkers(app.Workers) },
 		func() checkResult {
 			return checkOrphanRecords(ctx, b.MountDest(), app.Name, append(slices.Clone(workerNames), liveSpawned(spawnedState)...), listAgents)
-		},
-		func() checkResult {
-			return checkHubAgents(ctx, recordedHubAgents(state, hc), migrationPending, migrationUnmoved)
 		},
 		func() checkResult { return checkSpawnedAgents(app, spawnedState, spawnedErr) },
 		func() checkResult {

@@ -100,9 +100,6 @@ type run struct {
 	managerCreated bool
 	// subject prefixes the manager's messages; empty means "start-manager".
 	subject string
-	// chatImportNoRecords: hub-chat-import found no agent record on the
-	// hub, so its done mark is written once migrate-agents completes.
-	chatImportNoRecords bool
 }
 
 func (r *run) subjectName() string {
@@ -297,14 +294,6 @@ type Deps struct {
 	// that sets autostart, and waits until it is live. nil: autostart steps
 	// warn and do nothing.
 	AutostartWorker func(ctx context.Context, worker string) error
-	// MigrateAgents asks the running broker to move every worker and
-	// spawned agent the hub still holds off scion (the operator socket's
-	// migrate-agents route) and returns its report. Once the move is done it
-	// is a no-op. nil: the step is skipped, and the agents still on scion stay refused.
-	MigrateAgents func(ctx context.Context) (MigrateReport, error)
-	// HubChatImport is the hub-chat-import step's collaborators (plan 5.2).
-	// nil: the step is skipped (tests, a broker-only plan).
-	HubChatImport *HubChatImport
 	// StopRemoteProxy stops the remote proxy by pidfile, tolerating an absent or
 	// stale one. Run calls it whenever remote access is off, so a proxy left by a
 	// prior apply stops serving traffic the config no longer authorizes.
@@ -386,10 +375,6 @@ type Deps struct {
 	// the next start, which picks the resume that hands a new session the
 	// boot prompt.
 	ManagerRecord func() (exists, nextFresh bool, err error)
-	// ManagerMigration is the manager's one-time move off scion, run by the
-	// migrate-agents step after the broker's move of the workers. Required
-	// unless the plan is broker-only.
-	ManagerMigration *ManagerMigration
 }
 
 // check refuses Deps with a required collaborator unset. A broker-only plan
@@ -436,7 +421,6 @@ func (d Deps) check(opts PlanOpts) error {
 			{"ManagerVerbs", d.ManagerVerbs == nil},
 			{"ManagerRecord", d.ManagerRecord == nil},
 			{"StageManagerTicket", d.StageManagerTicket == nil},
-			{"ManagerMigration", d.ManagerMigration == nil},
 		}...)
 	}
 	for _, r := range required {
@@ -518,10 +502,7 @@ func stepLabel(s Step) string {
 }
 
 // scionSteps are the steps that run scion in the jail.
-// migrate-agents runs scion suspend and delete: the manager's move here, the
-// workers' through the broker's migration (whose scion client checks the
-// tier before each call too).
-var scionSteps = []StepKind{KindInitMachine, KindConfigRegistry, KindScionServer, KindHubIdentity, KindRegisterProject, KindMigrateAgents}
+var scionSteps = []StepKind{KindInitMachine, KindConfigRegistry, KindScionServer, KindHubIdentity, KindRegisterProject}
 
 // The default arm is a hard error so a Plan emitting an unknown kind fails
 // loudly.
@@ -552,10 +533,6 @@ func (r *run) step(ctx context.Context, s Step) error {
 		return r.d.EnsureHubIdentity(ctx)
 	case KindRegisterProject:
 		return r.registerProject(ctx, s)
-	case KindHubChatImport:
-		return r.hubChatImport(ctx)
-	case KindMigrateAgents:
-		return r.migrateAgents(ctx)
 	case KindMintManagerBootstrap:
 		return r.mintManagerBootstrap(ctx, s)
 	case KindStartManager:
@@ -569,139 +546,6 @@ func (r *run) step(ctx context.Context, s Step) error {
 	default:
 		return fmt.Errorf("unknown step kind %q", s.Kind)
 	}
-}
-
-// MigrateReport is the broker's answer to the migrate-agents step
-// (broker.MigrateReport).
-type MigrateReport struct {
-	// Migrated are the agents moved off scion by this run.
-	Migrated []MigratedAgent
-	// Left are hub records lever does not know; they are not touched.
-	Left []string
-	// Failed are the agents this run could not move.
-	Failed []MigrateFailure
-	// Done: no agent is left to move, and every agent's verbs are open.
-	Done bool
-}
-
-// MigratedAgent is one agent moved off scion: its conversation backup's id
-// ("" when there was nothing to save) and its next start, "continue" or
-// "fresh".
-type MigratedAgent struct {
-	Name, Backup, NextStart string
-	// BackupSkipped: moved without a backup, as the operator asked
-	// (`lever up --move-without-backup`).
-	BackupSkipped bool
-}
-
-// MigrateFailure is an agent not moved, the step where it stopped, and why.
-type MigrateFailure struct{ Name, Step, Error string }
-
-// migrateAgentsTimeout bounds the migration: each agent's conversation
-// backup may take minutes.
-const migrateAgentsTimeout = 2 * time.Hour
-
-// migrateAgents runs the migrate-agents step: the broker moves the workers,
-// then apply moves the manager. An agent the broker could not move, or a
-// hub record lever does not know, is a warning naming it, the step it
-// stopped at and what to do; the manager is still moved. Then the hub is
-// listed once more, and any agent record left on it fails the step, so the
-// manager does not start while the hub still holds an agent (and the hub
-// credential it was issued). The next apply continues where this one
-// stopped.
-func (r *run) migrateAgents(ctx context.Context) error {
-	if err := r.migrateWorkers(ctx); err != nil {
-		return err
-	}
-	if err := r.moveManager(ctx); err != nil {
-		return err
-	}
-	if err := r.checkHubEmpty(ctx); err != nil {
-		return err
-	}
-	return r.markChatImportNoRecords()
-}
-
-// checkHubEmpty fails while the hub holds any agent record of the recorded
-// hub project (HubAgents, by its id). A list that fails fails the step
-// too: lever cannot show the hub holds none.
-func (r *run) checkHubEmpty(ctx context.Context) error {
-	m := r.d.ManagerMigration
-	if m == nil {
-		return nil
-	}
-	if m.HubAgents == nil {
-		return errors.New("internal error: the hub's agent list is not wired")
-	}
-	agents, err := m.HubAgents(ctx)
-	if err != nil {
-		return fmt.Errorf("listing the hub's agents to confirm it holds none: %s; run `lever up` again", termsafe.Sanitize(err.Error()))
-	}
-	if len(agents) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(agents))
-	for _, a := range agents {
-		names = append(names, agentrt.BoundedQuote(a.Slug))
-	}
-	return fmt.Errorf("the hub still holds %d agent record(s) (%s), so the manager is not started. Fix what the warnings above name for each, then run `lever up` again; a record lever does not know goes with `lever worker purge NAME --orphan --force`",
-		len(names), strings.Join(names, ", "))
-}
-
-// migrateWorkers asks the broker to move the workers and spawned agents.
-func (r *run) migrateWorkers(ctx context.Context) error {
-	if r.d.MigrateAgents == nil {
-		// Not wired (tests, a caller with no operator socket): the gate stays
-		// pending and every worker verb says to run `lever up`.
-		progress.From(ctx).Note("skipped: no operator socket")
-		return nil
-	}
-	mctx, cancel := context.WithTimeout(ctx, migrateAgentsTimeout)
-	defer cancel()
-	rep, err := r.d.MigrateAgents(mctx)
-	if err != nil {
-		return err
-	}
-	for _, m := range rep.Migrated {
-		backup := "nothing to back up"
-		switch {
-		case m.BackupSkipped:
-			backup = "its conversation was not backed up, as asked"
-		case m.Backup != "":
-			backup = "conversation backed up as " + m.Backup
-		}
-		r.d.Log("lever: moved %s off scion (%s); it is not running, and its next start is %s", m.Name, backup, m.NextStart)
-	}
-	for _, name := range rep.Left {
-		if strings.HasPrefix(name, "(") {
-			r.d.Log("lever: warning: the hub holds a record lever does not know %s; it was left alone", name)
-			continue
-		}
-		r.d.Log("lever: warning: the hub holds a record lever does not know (%s); it was left alone. Remove it with `lever worker purge %s --orphan --force` if it is not yours", name, name)
-	}
-	failed := 0
-	for _, f := range rep.Failed {
-		if f.Name == "" {
-			return fmt.Errorf("the move of the agents off scion could not record its end (%s: %s); run `lever up` again", f.Step, f.Error)
-		}
-		failed++
-		hint := "fix what it names, then run `lever up` again (it continues where this stopped)"
-		if f.Step == "backup" {
-			hint += "; to move it without a backup of its conversation, run `lever up --move-without-backup " + f.Name + "`"
-		}
-		r.d.Log("lever: warning: %s was not moved off scion (at %s: %s); it stays refused, and the manager is not started while the hub holds its record. To finish it, %s", f.Name, f.Step, f.Error, hint)
-	}
-	if failed > 0 {
-		progress.From(ctx).Note(fmt.Sprintf("%d moved, %d not moved", len(rep.Migrated), failed))
-		return nil
-	}
-	if !rep.Done {
-		return errors.New("the broker did not finish the move of the agents off scion; run `lever up` again")
-	}
-	if len(rep.Migrated) > 0 {
-		progress.From(ctx).Note(fmt.Sprintf("%d moved", len(rep.Migrated)))
-	}
-	return nil
 }
 
 // autostartWorkerTimeout bounds one autostart: the broker waits for the
@@ -952,8 +796,21 @@ func ManagerTask(app *config.App) (string, error) {
 // managerInstructions is read up front like the prompt and passed as content:
 // the runtime writes it to the host instructions file, and init into the
 // managed block of the manager's CLAUDE.md.
-func (r *run) managerInstructions() (string, error) {
-	p := r.app.ManagerInstructionsPath()
+func (r *run) managerInstructions() (string, error) { return managerInstructionsOf(r.app) }
+
+// ManagerSpecFor is the manager's container shape from the config, with its
+// instructions read as a start reads them. jp is the tree's mount point in
+// the guest.
+func ManagerSpecFor(app *config.App, jp string) (ManagerSpec, error) {
+	instructions, err := managerInstructionsOf(app)
+	if err != nil {
+		return ManagerSpec{}, err
+	}
+	return managerSpec(app, jp, instructions), nil
+}
+
+func managerInstructionsOf(app *config.App) (string, error) {
+	p := app.ManagerInstructionsPath()
 	if p == "" {
 		return "", nil
 	}

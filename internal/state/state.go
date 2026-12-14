@@ -132,10 +132,6 @@ func (s State) RoomBook() string { return filepath.Join(s.Dir, "rooms") }
 // ChatStore is the local chat server's message store (package msgstore).
 func (s State) ChatStore() string { return filepath.Join(s.ChatDir(), "store") }
 
-// HubImportDone is the upgrade's mark that the hub's chat history was
-// imported, or skipped by the operator (apply's hub-chat-import step).
-func (s State) HubImportDone() string { return filepath.Join(s.ChatDir(), "hub-import.done") }
-
 // OperatorSock is the broker's UNIX socket for `lever msg send` (0600,
 // bound only when the state directory is outside the tree).
 func (s State) OperatorSock() string { return filepath.Join(s.Dir, "operator.sock") }

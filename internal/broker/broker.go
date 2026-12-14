@@ -312,14 +312,10 @@ type DispatchConfig struct {
 	// start until the operator's next apply clears it. A record that cannot
 	// be written latches this broker in memory instead. nil ⇒ in memory only.
 	LatchScionConfig func(worker string, mounts []string) error
-	// MigrationPending reports whether the one-time move of the workers and
-	// spawned agents off scion is still to finish (podmanrt's records file
-	// gate). PathOperatorMigrateAgents runs only while it is.
-	MigrationPending func() (bool, error)
 	// AgentMigrated reports whether an agent's lifecycle verbs may run: the
-	// migration is not still to move it. agent "" is a new agent. An agent
-	// that may not, or a gate that cannot be read, answers 503
-	// (migrationReady). nil ⇒ no gate (tests).
+	// upgrade from 1.x (lever-upgrade-1x import) is not still moving it.
+	// agent "" is a new agent. An agent that may not, or a gate that cannot
+	// be read, answers 503 (migrationReady). nil ⇒ no gate (tests).
 	AgentMigrated func(agent string) (bool, error)
 	// CapturePane prints the last rows of agent's tmux pane, in its
 	// container (jail.AgentProbe.CapturePane): the live stream
@@ -328,10 +324,6 @@ type DispatchConfig struct {
 	// Terminal runs the web terminal's execs (terminal.go). nil: no
 	// terminal on this backend; PathOperatorAgentsTerminal answers 501.
 	Terminal *TerminalExec
-	// Migration moves the workers and spawned agents off scion at apply
-	// (migrate.go, PathOperatorMigrateAgents). nil, or a field unset: the
-	// route answers 502 and changes nothing.
-	Migration *MigrationConfig
 	// Templates are the shapes of spawned agents (config templates:).
 	Templates []TemplateSpec
 	// ArchiveDir is the host directory (0700, outside the tree) where
@@ -494,12 +486,9 @@ type Broker struct {
 	// scionConfigLatched is the latch when LatchScionConfig could not
 	// record it: it holds until this broker exits.
 	scionConfigLatched atomic.Bool
-	migrationPending   func() (bool, error)
 	agentMigrated      func(agent string) (bool, error)
 	capturePane        func(ctx context.Context, agent string, rows int) (string, error)
-	panes              paneWatch // the live output stream (panewatch.go)
-	migration          *MigrationConfig
-	migrateMu          sync.Mutex  // one migration at a time
+	panes              paneWatch   // the live output stream (panewatch.go)
 	recycleRate        *rateWindow // recycles per worker
 	reenrolEvents      chan string
 	reenrolNow         func() time.Time
@@ -750,10 +739,8 @@ func New(c Config) *Broker {
 		liveContainers:    d.LiveContainers,
 		mountsSeen:        map[string]string{},
 		latchScionConfig:  d.LatchScionConfig,
-		migrationPending:  d.MigrationPending,
 		agentMigrated:     d.AgentMigrated,
 		capturePane:       d.CapturePane,
-		migration:         d.Migration,
 		recycleRate:       newRateWindow(recycleRateLimit),
 		reenrolEvents:     make(chan string, reenrolQueueDepth),
 		reenrolNow:        time.Now,

@@ -21,6 +21,16 @@ install:
 	go build -ldflags "-X main.Version=$(LEVER_VERSION)" -o $(PREFIX)/lever-tool-tts ./cmd/lever-tool-tts
 	@echo "installed $(PREFIX)/lever-tool-tts"
 
+# The 1.x to 2.0 upgrade tool: its own binary, not installed by `install`
+# (see docs-site/_guides/upgrade-from-1x.md). Built into $(PREFIX) unless
+# LEVER_UPGRADE_1X_OUT names another path.
+LEVER_UPGRADE_1X_OUT ?= $(PREFIX)/lever-upgrade-1x
+.PHONY: lever-upgrade-1x
+lever-upgrade-1x:
+	@mkdir -p $(dir $(LEVER_UPGRADE_1X_OUT))
+	go build $(LEVER_BUILDVCS) -ldflags "-X main.Version=$(LEVER_VERSION) $(LEVER_STAMP_LDFLAGS)" -o $(LEVER_UPGRADE_1X_OUT) ./cmd/lever-upgrade-1x
+	@echo "built $(LEVER_UPGRADE_1X_OUT)"; $(LEVER_UPGRADE_1X_OUT) version
+
 # The release version lives in internal/cli/root.go (CI greps that exact file).
 # lever-agent cannot link internal/cli, so internal/agent.Version is stamped at
 # build time.

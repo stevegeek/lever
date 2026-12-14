@@ -57,9 +57,6 @@ func fillDeps(d Deps) Deps {
 	if d.StageManagerTicket == nil {
 		d.StageManagerTicket = func(context.Context, BootstrapMaterial) error { return nil }
 	}
-	if d.ManagerMigration == nil {
-		d.ManagerMigration = noMigration()
-	}
 	if d.LoadImage == nil {
 		d.LoadImage = func(context.Context, string) error { return nil }
 	}

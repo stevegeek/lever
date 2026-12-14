@@ -466,7 +466,7 @@ func TestNoHubInTheWebPath(t *testing.T) {
 		t.Fatalf("%v %d", err, len(files))
 	}
 	banned := []string{"github.com/stevegeek/lever/internal/hubapi", "github.com/stevegeek/lever/internal/hubauth",
-		"github.com/stevegeek/lever/internal/hubimport", "github.com/stevegeek/lever/internal/scion", "net/http/httputil"}
+		"github.com/stevegeek/lever/internal/upgrade1x", "github.com/stevegeek/lever/internal/scion", "net/http/httputil"}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue

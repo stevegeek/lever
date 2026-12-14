@@ -1,0 +1,119 @@
+---
+title: "Upgrading from 1.x"
+nav_order: 9.5
+permalink: /upgrade-from-1x/
+---
+# Upgrading from 1.x
+
+Lever 2.0 holds no upgrade code. `lever up` and `lever apply` on a 1.x install
+stop with:
+
+```text
+this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade guide)
+```
+
+A separate tool, `lever-upgrade-1x`, carries the install over. It is built
+with `make lever-upgrade-1x` (or downloaded as its own release artifact); `make
+install` does not install it. Run every command from the instance root, the
+directory of `lever.yaml`.
+
+## Before you start
+
+- `lever.yaml` must load under 2.0. Remove any key 2.0 no longer reads; 1.x
+  ignores what it does not need.
+- If `lever.yaml` sets `chat.server` (a central chat server), remove it for
+  the upgrade and set it again afterwards. The chat history is imported into
+  the instance's local store only.
+- The upgrade needs the VM: `lever-upgrade-1x export` leaves it running.
+
+## The flow
+
+1. **Export, with 1.x installed and up.**
+
+   ```sh
+   lever-upgrade-1x export
+   ```
+
+   It reads the hub once: the agent records of the instance's hub project and
+   each login's DMs with the manager and the config workers. Then it stops
+   the 1.x instance with `lever stop --keep-vm` (pass `--lever PATH` if the
+   1.x `lever` is not first on `PATH`). The agents are suspended, the hub and
+   the host daemons stop, and the VM keeps running. Last, it saves each
+   agent's conversation and a copy of the hub database. All of it goes into
+   `.lever-state/upgrade/1x-bundle/` (mode 0700, files 0600). Its
+   `manifest.json` records the format, the instance id, the time and the
+   sha256 of every file.
+
+2. **Install Lever 2.0** (`make install`, or the release binary).
+
+3. **Import.**
+
+   ```sh
+   lever-upgrade-1x import
+   ```
+
+   It checks the bundle against its manifest and this instance. Then:
+
+   - **The agents.** The manager, the config workers and the registered
+     spawned agents move from scion's home paths to 2.0's. Each agent's
+     conversation from the bundle is saved as a backup first (reason
+     `upgrade-1x`, listed by `lever conversation list` for the manager). Each
+     agent gets the record its create would build. An agent the hub had
+     stopped, or one with no home, starts fresh; every other continues its
+     conversation. Every record is held, so no agent can start, until the
+     last step. A hub record 2.0 does not know is named and left alone.
+   - **The chat history** is written into the local chat store, each row
+     signed by the instance's identity and marked imported. An imported row
+     shows on the chat page, never reaches an agent and never counts as
+     unread. Each room keeps its newest 2,000 rows.
+   - **The VM.** The tool checks the hub database copy on the host against the
+     VM's file. If the hub changed the file after export, the tool copies it
+     again. Then it stops scion's server and removes scion's containers,
+     `~/.scion` (with the hub database), `/usr/local/bin/scion` and
+     `/usr/local/share/scion`.
+   - **Last,** the holds are released, the 1.x hub files are removed from the
+     state directory (`controller.pat`, `remote.pat`, `hub-identity.json`,
+     `hub-auth.key` and their records), and the bundle is marked imported.
+
+4. **Run `lever up`.**
+
+Each step is done once. A run that stops anywhere is finished by running the
+same command again. Steps out of order are refused:
+
+- `import` with no bundle tells you to export first.
+- `import` after an export that did not finish tells you to run export again.
+- `import` with a bundle that does not match its manifest, or that came from
+  another instance, changes nothing.
+- `export` after the import has finished is refused.
+
+`import --skip-chat` goes on without the chat history. The history then stays
+only in the bundle's `chat.json` and in the hub database copy.
+
+## Rolling back
+
+Before import, nothing in the VM has changed: reinstall 1.x and run `lever
+up`. Once import has started, the agents' homes have moved, and there is no
+rollback in place. The bundle keeps what a rollback needs:
+
+1. Reinstall Lever 1.x, then run `lever destroy` and `lever up` to get a new
+   1.x VM.
+2. Stop the hub (`lever stop --keep-vm`). Copy `hub.db` (and `hub.db-wal` and
+   `hub.db-shm`, if the bundle has them) from the bundle to `~/.scion/` in the
+   VM, replacing the new files there.
+3. Run `lever up`.
+
+The agents' conversations are in the bundle (`conv-NAME.tgz`) and in 2.0's
+backups. Their homes are 2.0's now, so they do not go back by themselves.
+Keep the bundle until you no longer need a rollback. It holds the chat history
+and the hub's records, so delete it as you would delete any backup of them.
+
+## What is not carried over
+
+- The hub's own pages (projects, the graph, settings) and its users and
+  roles. Lever 2.0 serves its own web pages.
+- Chat history of a contact while `remote.agent_messages` is on, and of any
+  agent other than the manager and the config workers.
+- Hub agent records of agents 2.0 does not know (named by import).
+- Hub tokens and hub sessions: 2.0 has no hub.
+- Logs and state that only the hub kept, apart from what is in the hub
+  database copy.

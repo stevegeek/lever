@@ -30,7 +30,6 @@ import (
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/conduit"
 	"github.com/stevegeek/lever/internal/config"
-	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/httpjson"
 	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/hubauth"
@@ -569,7 +568,7 @@ func preBringupChecks(cmd *cobra.Command, app *config.App, st state.State) error
 }
 
 func newApplyCmd(bf BackendFactory) *cobra.Command {
-	var dryRun, resetHubIdentity, skipChatImport bool
+	var dryRun, resetHubIdentity bool
 	var progressMode string
 	var lockWait time.Duration
 	c := &cobra.Command{
@@ -579,6 +578,9 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			path, app, err := loadAppPath(args)
 			if err != nil {
+				return err
+			}
+			if err := refuseLever1x(stateFor(path), !dryRun); err != nil {
 				return err
 			}
 			if dryRun {
@@ -618,7 +620,7 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 			ctx, stop := applySignalContext(pctx)
 			defer stop()
 			run.rep.Group("jail", 0)
-			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: run.rep, ResetHubIdentity: resetHubIdentity, Locked: true, SkipChatImport: skipChatImport})
+			w, err := buildApplyDeps(ctx, app, path, bf, applyOpts{Cmd: cmd, Rep: run.rep, ResetHubIdentity: resetHubIdentity, Locked: true})
 			if err != nil {
 				return err
 			}
@@ -634,13 +636,9 @@ func newApplyCmd(bf BackendFactory) *cobra.Command {
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the bring-up plan and exit")
 	c.Flags().StringVar(&progressMode, "progress", "", progressFlagUsage)
 	c.Flags().BoolVar(&resetHubIdentity, "reset-hub-identity", false, resetHubIdentityUsage)
-	c.Flags().BoolVar(&skipChatImport, "skip-chat-import", false, skipChatImportUsage)
 	addLockWaitFlag(c, &lockWait, 0)
 	return c
 }
-
-// skipChatImportUsage is --skip-chat-import's help, on up and apply.
-const skipChatImportUsage = "go on without importing the hub's chat history (when the import keeps failing); it is not imported later"
 
 // brokerReusable reports whether a running broker's /epoch identity matches
 // this binary and broker config. A broker that reports empty identity fields
@@ -878,9 +876,6 @@ type applyOpts struct {
 	// BrokerOnly: the VM acceptance gate's plan, which starts no manager, so
 	// no runtime is built and the ticket goes into the tree.
 	BrokerOnly bool
-	// SkipChatImport: the hub-chat-import step writes its done mark and
-	// imports nothing (`--skip-chat-import`).
-	SkipChatImport bool
 	// SelfExe is the executable re-exec'd as `broker serve` / `remote serve`;
 	// empty means os.Args[0]. Tests must set it: under `go test` os.Args[0] is the
 	// test binary, and the Setsid child outlives the run with nothing to reap it.
@@ -965,7 +960,6 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 		}
 		w.wireManager(pr)
 		bc.stage = w.deps.StageManagerTicket
-		w.deps.HubChatImport = w.hubChatImport(opts.SkipChatImport)
 	}
 	return w, nil
 }
@@ -1165,11 +1159,6 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 		AutostartWorker: func(ctx context.Context, worker string) error {
 			return autostartWorker(ctx, w.app, st, worker)
 		},
-		// The one-time move of the workers and spawned agents off scion, by
-		// the broker that owns their locks.
-		MigrateAgents: func(ctx context.Context) (apply.MigrateReport, error) {
-			return migrateAgents(ctx, w.app, st, nil)
-		},
 		StopRemoteProxy: func(context.Context) error { return brokerctl.StopRemoteProxy(st) },
 		FenceRemoteLogins: func(context.Context) error {
 			return fenceRemoteLogins(w.app, st, func() error { return brokerctl.StopRemoteProxy(st) })
@@ -1211,63 +1200,15 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController, sessio
 }
 
 // wireManager wires the manager's lifecycle on the one podman runtime pr:
-// its verbs, its record, the ticket staged in its start directory in the
-// guest, and its one-time move off scion. Only lever up and apply build it,
+// its verbs, its record and the ticket staged in its start directory in the
+// guest. Only lever up and apply build it,
 // with the config in hand, so only they write the record's shape.
 func (w *applyWiring) wireManager(pr *podmanrt.Runtime) {
-	name, jr, project := w.app.Name, w.jr, w.b.MountDest()
+	name, jr := w.app.Name, w.jr
 	w.pr = pr
 	w.deps.ManagerVerbs = pr
 	w.deps.ManagerRecord = brokerctl.ManagerRecord(pr, name)
 	w.deps.StageManagerTicket = managerTicketStager(jr, name)
-	w.deps.ManagerMigration = &apply.ManagerMigration{
-		Legacy:    w.sc,
-		HubAgents: recordedHubAgents(w.state, w.hub()),
-		Backup: func(ctx context.Context) (string, error) {
-			// No Home: the Guest finds scion's home of the manager.
-			o := convOps{app: w.app, st: w.state, log: w.log,
-				guest: convbackup.Guest{R: jr, Workspace: project, Agent: name}}
-			return migrationBackup(o.backup(ctx, migrationBackupReason))
-		},
-		MoveHome: func(ctx context.Context) (bool, error) {
-			res, err := jail.AdoptScionHome(ctx, jr, project, name, pr.HomeDir(name))
-			return res == jail.HomeCreatedEmpty, err
-		},
-		Adopt:   pr.AdoptManager,
-		Release: func() error { return pr.ReleaseManagerHold(name) },
-		Adopted: func() (bool, error) {
-			_, ok, err := pr.Record(name)
-			return ok, err
-		},
-		Down: func(ctx context.Context) (bool, error) {
-			up, err := jail.ContainerRunning(ctx, jr, jail.ContainerName(hubProjectKey(project), name))
-			return !up, err
-		},
-		ClearTicket: func() error { return apply.ClearTreeTicket(w.app.Tree) },
-	}
-}
-
-// migrationBackupReason names the manager's backup taken before its move
-// off scion.
-const migrationBackupReason = "scion-migration"
-
-// migrationBackup reads the manager's backup before its move off scion
-// (and before the hub's delete, which removes scion's home of it): "" for
-// nothing to back up. Only a registration that was found with no home in
-// it (an earlier run moved the home) or no conversation is nothing; a
-// lookup that found no registration of the workspace at all is an error,
-// since lever cannot tell whether scion keeps the home where it did not
-// look, and the delete must not run over it.
-func migrationBackup(m convbackup.Meta, found bool, err error) (string, error) {
-	switch {
-	case errors.Is(err, convbackup.ErrNoRegistration):
-		return "", fmt.Errorf("%w; lever cannot tell whether scion still keeps the manager's home, so it does not move it or delete its hub record. Check the hub's registration of this tree (`lever doctor`)", err)
-	case errors.Is(err, convbackup.ErrNoHome), err == nil && !found:
-		return "", nil
-	case err != nil:
-		return "", err
-	}
-	return m.ID, nil
 }
 
 // managerTicketStager stages the manager's enrolment ticket in its start

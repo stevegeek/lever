@@ -135,7 +135,7 @@ const tailTimeout = 10 * time.Second
 // container's log is the agent's word and is never printed.
 func (w *applyWiring) stepTail(kind apply.StepKind) func() (string, []string) {
 	switch kind {
-	case apply.KindBrokerUp, apply.KindMigrateAgents:
+	case apply.KindBrokerUp:
 		p := w.state.OutLog()
 		return func() (string, []string) { return p, fileTail(p, tailLines) }
 	case apply.KindRemoteProxy:

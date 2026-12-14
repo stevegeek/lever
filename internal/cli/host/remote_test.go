@@ -9,18 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"github.com/stevegeek/lever/internal/httpjson"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
@@ -68,7 +64,7 @@ func serveUntilBind(t *testing.T, dir, p string) error {
 	if err := os.MkdirAll(filepath.Join(dir, state.DirName), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	provisionRemoteHubLogin(t, state.ForConfig(dir), nil)
+	provisionRemoteState(t, state.ForConfig(dir))
 	t.Chdir(dir)
 	_, err := clitest.Exec(t, newRemoteServeCmd(defaultFactory), p)
 	if err == nil {
@@ -133,7 +129,7 @@ func TestRemoteServeStampsTheConfigItLoaded(t *testing.T) {
 	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	provisionRemoteHubLogin(t, st, nil)
+	provisionRemoteState(t, st)
 	// A previous apply's record, for another config. remote.pid names this process,
 	// which runs the command under test: the file a hand-started proxy takes over.
 	if err := os.WriteFile(st.RemotePID(), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
@@ -280,124 +276,6 @@ func TestRemoteStatusReportsLivePidAndListener(t *testing.T) {
 	}
 }
 
-// TestJailPrefixFnResolvesAndCaches: the transport prefix carries the
-// machine's run user, which is what makes two instances on one host reach
-// different hubs. Resolving costs commands into the machine, so success is
-// reused.
-func TestJailPrefixFnResolvesAndCaches(t *testing.T) {
-	sb := &stubBackend{}
-	var calls int
-	bf := func(_, machine string) (backend.Backend, error) {
-		calls++
-		if machine != "lever-x" {
-			t.Errorf("factory got machine %q, want lever-x", machine)
-		}
-		return sb, nil
-	}
-	fn := jailPrefixFn(bf, "orbstack", "lever-x", io.Discard)
-
-	want := []string{"orb", "-m", "lever-x", "-u", "stub"}
-	if got := fn(); !slices.Equal(got, want) {
-		t.Fatalf("prefix = %v, want %v", got, want)
-	}
-	if got := fn(); !slices.Equal(got, want) {
-		t.Fatalf("second prefix = %v, want %v", got, want)
-	}
-	if calls != 1 {
-		t.Fatalf("backend resolved %d times, want 1 (a cached prefix, not a probe per dial)", calls)
-	}
-}
-
-// TestJailPrefixFnRetriesAfterFailure: a jail down at proxy start must not
-// wedge it. The failed resolve returns nil, warns once, and the next dial
-// after the jail comes up succeeds.
-func TestJailPrefixFnRetriesAfterFailure(t *testing.T) {
-	sb := &stubBackend{resolveRunUserErr: errors.New("machine \"lever-x\" is not running")}
-	var warn bytes.Buffer
-	fn := jailPrefixFn(func(string, string) (backend.Backend, error) { return sb, nil }, "orbstack", "lever-x", &warn)
-
-	if got := fn(); got != nil {
-		t.Fatalf("prefix with the jail down = %v, want nil", got)
-	}
-	if got := fn(); got != nil {
-		t.Fatalf("prefix with the jail still down = %v, want nil", got)
-	}
-	if n := strings.Count(warn.String(), "not running"); n != 1 {
-		t.Fatalf("warned %d times about the same failure, want 1 (remote.log must not flood)", n)
-	}
-	if !strings.Contains(warn.String(), "lever-x") {
-		t.Errorf("warning should name the machine, got: %q", warn.String())
-	}
-
-	sb.resolveRunUserErr = nil
-	if got := fn(); !slices.Equal(got, []string{"orb", "-m", "lever-x", "-u", "stub"}) {
-		t.Fatalf("prefix after the jail came up = %v, want a resolved prefix", got)
-	}
-}
-
-// An unresolvable backend must fail the dial, never fall back to a half-built
-// argv that would exec something unintended on the host.
-func TestJailPrefixFnUnknownBackendFails(t *testing.T) {
-	var warn bytes.Buffer
-	fn := jailPrefixFn(func(string, string) (backend.Backend, error) { return &stubBackend{}, nil }, "nope", "lever-x", &warn)
-	if got := fn(); got != nil {
-		t.Fatalf("prefix for an unknown backend = %v, want nil", got)
-	}
-	if !strings.Contains(warn.String(), "unknown backend") {
-		t.Errorf("warning should name the cause, got: %q", warn.String())
-	}
-}
-
-// TestJailPrefixFnConcurrentDialsShareOneAttempt: concurrent dials share one
-// attempt, or a wedged machine holds the Nth caller for N resolve timeouts.
-func TestJailPrefixFnConcurrentDialsShareOneAttempt(t *testing.T) {
-	release := make(chan struct{})
-	var probes atomic.Int32
-	blocking := &blockingBackend{onResolve: func() {
-		probes.Add(1)
-		<-release
-	}}
-	fn := jailPrefixFn(func(string, string) (backend.Backend, error) { return blocking, nil }, "orbstack", "lever-x", io.Discard)
-
-	const dials = 8
-	got := make(chan []string, dials)
-	for range dials {
-		go func() { got <- fn() }()
-	}
-	// Let the first caller reach the blocked probe so the others arrive while it
-	// is in flight.
-	for probes.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(20 * time.Millisecond)
-	close(release)
-
-	want := []string{"orb", "-m", "lever-x", "-u", "stub"}
-	for range dials {
-		select {
-		case prefix := <-got:
-			if !slices.Equal(prefix, want) {
-				t.Fatalf("prefix = %v, want %v", prefix, want)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("a concurrent dial never got an answer")
-		}
-	}
-	if n := probes.Load(); n != 1 {
-		t.Fatalf("probed the machine %d times for %d concurrent dials, want 1", n, dials)
-	}
-}
-
-type blockingBackend struct {
-	stubBackend
-	onResolve func()
-}
-
-func (b *blockingBackend) ResolveRunUser(context.Context) error {
-	b.onResolve()
-	return nil
-}
-
 // The proxy keeps the wake slot spent on the broker's hub-refused reason,
 // which it names without importing the broker: the two must agree.
 func TestWakeHubRefusedReasonMatchesTheBroker(t *testing.T) {
@@ -418,5 +296,17 @@ func TestReasonRecorderKeepsTheBrokersReason(t *testing.T) {
 	err := httpjson.Post(context.Background(), &http.Client{Transport: rec}, srv.URL, map[string]string{}, nil)
 	if httpjson.Status(err) != http.StatusConflict || rec.reason != broker.ReasonHubRefused {
 		t.Fatalf("status %d, reason %q", httpjson.Status(err), rec.reason)
+	}
+}
+
+// provisionRemoteState writes what `lever apply` leaves for the proxy: the
+// state directory and the instance id.
+func provisionRemoteState(t *testing.T, st state.State) {
+	t.Helper()
+	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureInstanceID(); err != nil {
+		t.Fatal(err)
 	}
 }

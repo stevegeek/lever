@@ -1064,8 +1064,8 @@ func TestBuildApplyDepsWiresTheManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := w.deps
-	if d.ManagerVerbs == nil || d.ManagerRecord == nil || d.StageManagerTicket == nil || d.ManagerMigration == nil || w.pr == nil || d.HubChatImport == nil {
-		t.Fatalf("not wired: verbs=%v record=%v ticket=%v migration=%v import=%v", d.ManagerVerbs != nil, d.ManagerRecord != nil, d.StageManagerTicket != nil, d.ManagerMigration != nil, d.HubChatImport != nil)
+	if d.ManagerVerbs == nil || d.ManagerRecord == nil || d.StageManagerTicket == nil || w.pr == nil {
+		t.Fatalf("not wired: verbs=%v record=%v ticket=%v", d.ManagerVerbs != nil, d.ManagerRecord != nil, d.StageManagerTicket != nil)
 	}
 	if exists, _, err := d.ManagerRecord(); err != nil || exists {
 		t.Fatalf("a new instance has a manager record: %v %v", exists, err)

@@ -20,7 +20,6 @@ import (
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/daemon"
 	"github.com/stevegeek/lever/internal/hostledger"
-	"github.com/stevegeek/lever/internal/hubapi"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/logging"
 	"github.com/stevegeek/lever/internal/opsig"
@@ -399,9 +398,8 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		slog.Warn("leftover agent env files not swept", "err", err)
 	}
 	cancel()
-	// The migration gate, per agent: no verb on an agent until its home has
-	// moved off scion (d.Migration records who waits).
-	d.MigrationPending = pr.MigrationPending
+	// The records file's gate, per agent: no verb on an agent the upgrade
+	// from 1.x (lever-upgrade-1x import) has still to move.
 	d.AgentMigrated = pr.AgentMigrated
 	// A destroy backs up the agent's conversation first.
 	d.BackupConversation = agentConversationBackup(app, st, jr, pr.HomeDir, version)
@@ -418,12 +416,6 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	// manager's included.
 	d.Activity = podmanActivity{rt: pr}
 	d.EventDir = st.RuntimeDir()
-	// apply's migrate-agents step moves every worker and spawned agent off
-	// scion, once, and then opens the gate.
-	// The hub's records are listed by the recorded project id, never through
-	// the tree (scion list -g), which the manager writes.
-	hubAgents := RecordedHubAgents(st, &hubapi.Client{T: HubJailTransport(jr, st)})
-	d.Migration = migrationConfig(app, st, jr, sc, hubAgents, pr, jailMount, version)
 	// The remote proxy's pane capture, for the manager as for any agent: a
 	// container by the id its labels resolve, never by name.
 	d.CapturePane = func(ctx context.Context, agent string, rows int) (string, error) {

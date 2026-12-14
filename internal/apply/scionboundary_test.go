@@ -12,11 +12,10 @@ import (
 )
 
 // TestOnlyTheHubStepsCallScion: the manager no longer starts through the
-// hub. Only the hub steps (hubsteps.go) and the manager's one-time move off
-// scion (managermigrate.go) may import or call the scion client or the hub
-// API; every other non-test file of the package must name neither.
+// hub. Only the hub steps (hubsteps.go) may import or call the scion client
+// or the hub API; every other non-test file of the package must name neither.
 func TestOnlyTheHubStepsCallScion(t *testing.T) {
-	allowed := map[string]bool{"hubsteps.go": true, "managermigrate.go": true}
+	allowed := map[string]bool{"hubsteps.go": true}
 	banned := map[string]bool{
 		"github.com/stevegeek/lever/internal/scion":  true,
 		"github.com/stevegeek/lever/internal/hubapi": true,

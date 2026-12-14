@@ -1,8 +1,6 @@
 package broker
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"regexp"
 
@@ -95,9 +93,6 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 		refuse(w, ReasonRuntimeUnavailable, "worker purge unavailable", http.StatusBadGateway)
 		return
 	}
-	if req.Orphan && b.purgeHubOrphan(w, r.Context(), name, verb) {
-		return
-	}
 	if !b.migrationReady(w, operatorActor, verb, name) {
 		return
 	}
@@ -141,67 +136,4 @@ func (b *Broker) handleOperatorWorkerPurge(w http.ResponseWriter, r *http.Reques
 	}
 	b.audit("worker", operatorActor, "allow", verb+": record deleted (was "+resp.Was+"), certificates superseded, workspace kept")
 	writeJSON(w, resp)
-}
-
-// purgeHubOrphan purges an orphan that is a hub record only: no runtime
-// record of that name, but a record on scion's hub, which the runtime never
-// lists. No agent runs on scion any more, so such a record is one the
-// migration left (MigrateReport.Left: a name lever does not know), and
-// apply and doctor fail while the hub holds any. This is the operator's way
-// to clear one, through the migration's own scion client
-// (MigrationConfig.Legacy), and the only scion delete outside the migration
-// route. It deletes the record with `scion delete` and confirms the delete
-// by a fresh list of the recorded hub project (MigrationConfig.HubAgents).
-// It reports whether it answered; false leaves the request to the runtime
-// path (a runtime record, or no record anywhere).
-func (b *Broker) purgeHubOrphan(w http.ResponseWriter, ctx context.Context, name, verb string) bool {
-	if b.migration == nil || b.migration.Legacy == nil || b.migration.HubAgents == nil {
-		return false
-	}
-	unlock, ok := b.tryLockWorker(name)
-	if !ok {
-		b.audit("worker", operatorActor, "deny", verb+": busy (another lifecycle operation holds the worker)")
-		refuse(w, ReasonBusy, "busy: another start, resume, stop or heal of "+name+" is under way; nothing was deleted. Try again shortly.", http.StatusServiceUnavailable)
-		return true
-	}
-	defer unlock()
-	agents, err := b.runtime.List(ctx, b.instanceProject)
-	if err != nil {
-		b.audit("worker", operatorActor, "error", verb+": list: "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error; nothing was deleted", http.StatusBadGateway)
-		return true
-	}
-	if agentrt.FindAgent(agents, name) != nil {
-		return false
-	}
-	hub, err := b.migration.HubAgents(ctx)
-	if err != nil {
-		b.audit("worker", operatorActor, "error", verb+": hub list: "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: the hub's records could not be read; nothing was deleted", http.StatusBadGateway)
-		return true
-	}
-	rec := agentrt.FindAgent(hub, name)
-	if rec == nil {
-		return false
-	}
-	was := agentrt.PhaseLabel(rec.Phase)
-	if err := b.migration.Legacy.Delete(ctx, name, b.instanceProject); err != nil && !errors.Is(err, agentrt.ErrDeleteUnconfirmed) {
-		b.audit("worker", operatorActor, "error", verb+": hub delete (phase "+was+"): "+err.Error())
-		refuse(w, ReasonRuntimeError, "runtime error: the hub record of "+name+" was not deleted; check `lever doctor`, then purge again.", http.StatusBadGateway)
-		return true
-	}
-	after, err := b.migration.HubAgents(ctx)
-	if err != nil || agentrt.FindAgent(after, name) != nil {
-		b.audit("worker", operatorActor, "error", verb+": the hub delete is not confirmed (phase "+was+")")
-		refuse(w, ReasonRuntimeError, "runtime error: the delete of the hub record of "+name+" was not confirmed; check `lever doctor`, then purge again.", http.StatusBadGateway)
-		return true
-	}
-	resp := WorkerPurgeResponse{Worker: name, Was: was}
-	if err := b.Supersede(name); err != nil {
-		resp.CutoffUnsaved = true
-		b.audit("worker", operatorActor, "error", verb+": saving the certificate cutoff: "+err.Error())
-	}
-	b.audit("worker", operatorActor, "allow", verb+": hub record deleted (was "+was+"), certificates superseded")
-	writeJSON(w, resp)
-	return true
 }

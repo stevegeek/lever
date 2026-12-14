@@ -18,9 +18,8 @@ import (
 )
 
 // The hub steps: scion-server, register-project and their helpers. The hub
-// still serves web identity until stage 4; no agent starts through it. With
-// managermigrate.go, these are the only files of the package that call
-// scion (TestOnlyTheHubStepsCallScion).
+// still serves web identity until stage 4; no agent starts through it. These are
+// the only files of the package that call scion (TestOnlyTheHubStepsCallScion).
 
 // HubClient is the scion client the hub steps drive in the jail.
 type HubClient = scion.Client

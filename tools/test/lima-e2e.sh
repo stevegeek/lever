@@ -18,9 +18,9 @@
 # starts.
 #
 # Env overrides: LIMA_E2E_NAME (default limae2e; must end in e2e), JAIL_PORT,
-# ADMIN_PORT, TOOL_PORT, SUPPRESS_PORT, SCION_VERSION, KEEP=1 (skip teardown
+# ADMIN_PORT, TOOL_PORT, SUPPRESS_PORT, KEEP=1 (skip teardown
 # for inspection), IMAGE_TAR (a docker archive of the agent image, IMAGE
-# default lever.local/lever-claude-slim: runs the podman runtime's live
+# default lever.local/lever-claude: runs the podman runtime's live
 # test in the guest; unset, that check is one SKIP line). On failure the end of the broker and tool logs is printed
 # (masked), with or without KEEP=1.
 set -uo pipefail
@@ -132,7 +132,6 @@ mask_secrets() {
   perl -pe '
     s/(^|\s)(-e|--env)([ =])([A-Za-z_][A-Za-z0-9_]*=)\S*/$1$2$3$4***/g;
     s/sk-ant-[A-Za-z0-9_-]+/sk-ant-***/g;
-    s/\bscion_pat_[A-Za-z0-9_-]+/scion_pat_***/g;
     s/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/$1***/g;
     s/(authorization["\x27]?\s*[:=]\s*).*/$1***/gi;
     s/(bearer\s+)[A-Za-z0-9._~+\/=-]+/$1***/gi;
@@ -218,10 +217,6 @@ write_config() {
   fi
   cat > "$INST/lever.yaml" <<EOF
 name: $NAME
-scion:
-  # Must stay >= ce96122c: a pre-enforcement pin cannot catch the as_needed
-  # injection or plaintext-encoding regressions this suite exists for.
-  version: ${SCION_VERSION:-493f962f}
 backend: lima
 $egressline
 tree: workspace
@@ -296,8 +291,8 @@ run_acceptance() {
 }
 
 # loopback_unreachable <posture>: a keep-id container started by the run
-# user with Lever's pasta drop-in cannot connect to the guest's loopback (where
-# the hub listens), on a port a listener holds there: neither through pasta's
+# user with Lever's pasta drop-in cannot connect to the guest's loopback, on a
+# port a listener holds there: neither through pasta's
 # guest address 169.254.1.2 nor host.containers.internal, and its own
 # 127.0.0.1 is its own. The probe is a static binary imported as a one-file
 # image; the listener is a python one on the guest's 127.0.0.1.
@@ -334,19 +329,19 @@ SH
   fi
 }
 
-# 1. Open posture: full VM bring-up (slow: apt, podman, scion), then the
+# 1. Open posture: full VM bring-up (slow: apt, podman), then the
 #    acceptance checks.
 say "OPEN posture: lever acceptance (first bring-up — several minutes)"
 write_config open
 if run_acceptance; then ok "acceptance PASSED (open egress)"; else bad "acceptance FAILED (open egress)"; fi
 if egress_one_reject_in_guest; then ok "LEVER_EGRESS rejects only the metadata /32 (open egress)"; else bad "LEVER_EGRESS REJECT rules are not exactly the metadata /32 (open egress)"; fi
-# Provisioning installs and starts no dockerd (scion runs podman).
+# Provisioning installs and starts no dockerd (agents run on podman).
 if limactl shell "$MACHINE" pgrep -x dockerd >/dev/null 2>&1; then bad "a dockerd runs in the guest"; else ok "no dockerd in the guest"; fi
 say "no route from a container to the guest's loopback (open egress)"
 loopback_unreachable open
 
 # Rooms, on the broker the acceptance run left up: the acceptance identities
-# call the jail port over mTLS from the guest. This bring-up has no scion, no
+# call the jail port over mTLS from the guest. This bring-up has no
 # running agent and no remote proxy, so a send the rooms allow cannot be
 # delivered here, and there is no web post or chat_send to make (the stack e2e
 # covers those). What this proves is the rooms decision on a real jail.
@@ -381,7 +376,7 @@ echo "      | worker's recipients: $out" | cut -c1-300
 if [[ "$out" == "200 "* && "$out" == *'"user:manager"'* ]]; then ok "the worker's recipients name the manager (their room)"; else bad "the worker's recipients do not name the manager"; fi
 out=$(jail_call worker /msg/send '{"to":"user:manager","body":"lima-e2e room probe"}' 2>&1)
 echo "      | worker to the manager: $out" | cut -c1-300
-# Not delivered (no scion here): any answer but the rooms refusal passes.
+# Not delivered (no agent runs here): any answer but the rooms refusal passes.
 if [[ "$out" != "000 "* && "$out" != "403 "* && "$out" != *"share a room"* ]]; then ok "the worker's message to the manager passes the rooms check"; else bad "the worker's message to the manager was refused"; fi
 out=$(jail_call worker /msg/send '{"to":"nosuchagent","body":"lima-e2e room probe"}' 2>&1)
 echo "      | worker to a name outside its rooms: $out" | cut -c1-300
@@ -467,7 +462,7 @@ if [ -z "${IMAGE_TAR:-}" ]; then
   echo "$(date -u +%H:%M:%SZ)   SKIP: podman runtime live check (set IMAGE_TAR to the agent image archive)"
 else
   case "$(uname -m)" in arm64|aarch64) rt_arch=arm64 ;; *) rt_arch=amd64 ;; esac
-  rt_image="${IMAGE:-lever.local/lever-claude-slim}:$rt_arch"
+  rt_image="${IMAGE:-lever.local/lever-claude}:$rt_arch"
   rtout="$WORK/podmanrt.out"
   if limactl copy "$IMAGE_TAR" "$MACHINE:/tmp/podmanrt-e2e.tar" >/dev/null &&
     limactl shell "$MACHINE" -- sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) podman load -q -i /tmp/podmanrt-e2e.tar >/dev/null; rm -f /tmp/podmanrt-e2e.tar'; then

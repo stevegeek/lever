@@ -1,47 +1,42 @@
 #!/usr/bin/env bash
-# Live Lima e2e of the whole stack: a real `lever up` with the agent image
-# (the hub still runs for web identity: lever-admin links the runtime broker
-# and pins the experiments off, and the hub holds no agent), the manager and
-# three workers on Lever's own podman runtime (lever-agent init as PID 1, the
-# manager's mounts, delivery into the pane, the lifecycle, status reports, a
-# crash), messages both ways, rooms (who may message whom), web chat on
-# lever's message store, remote access for an operator and a contact, the
-# experiment and broker fence, the hub refusing to start an agent, no agent
-# reaching the hub (a contact removed while an agent loops the controller
-# rename, an agent's registry, runtime and gcloud settings writes), agents
-# spawned from a template and destroyed (operator and manager), `lever stop`
-# and a resume, `lever up` applying a config change, a warm `lever up`,
-# `lever up --wait` under a held lock, `lever up` over a stale hub pid file (a
-# live decoy and a dead pid), `lever conversation new`, a killed manager
-# coming back on its conversation, `lever up --fresh`, `lever attach`, the
-# subscription token, nested virtualization (when the host has it), the move
-# of a stage 2 instance off scion, and doctor. `make test-lima-e2e` covers
-# the jail and the broker without the hub.
+# Live Lima e2e of the whole stack: a real `lever up` with the agent image,
+# the manager and three workers on Lever's own podman runtime (lever-agent
+# init as PID 1, the manager's mounts, delivery into the pane, the
+# lifecycle, status reports, a crash), messages both ways, rooms (who may
+# message whom), web chat on lever's message store, remote access for an
+# operator and a contact, the broker fence, agents spawned from a template
+# and destroyed (operator and manager), `lever stop` and a resume, `lever
+# up` applying a config change, a warm `lever up`, `lever up --wait` under a
+# held lock, `lever conversation new`, a killed manager coming back on its
+# conversation, `lever up --fresh`, `lever attach`, the subscription token,
+# nested virtualization (when the host has it), the upgrade of a Lever 1.x
+# instance with lever-upgrade-1x, and doctor. `make test-lima-e2e` covers
+# the jail and the broker alone.
 #
 # Needs: Lima >= 2.0, Go, perl, python3. The agent image comes from IMAGE_TAR (a
 # docker archive holding $IMAGE:<arch>) or, without it, is built inside the
-# guest from the scion module at SCION_VERSION (the guest then needs to reach
-# Debian, npm and Docker Hub). `go mod download` of that version must work on
-# the host.
+# guest from image/lever-agent and image/lever-claude (the guest then needs to
+# reach Debian, npm and Docker Hub).
 #
-# Env: SCION_VERSION (default: the release pin), IMAGE_TAR, IMAGE (default
-# lever.local/lever-claude-slim), SAVE_IMAGE_TAR (copy the archive lever loaded
-# there, e.g. for the hub auth e2e), IMAGE_CACHE (an
+# Env: IMAGE_TAR, IMAGE (default lever.local/lever-claude), SAVE_IMAGE_TAR
+# (copy the archive lever loaded there), IMAGE_CACHE (an
 # archive path: reuse the archive an earlier run saved there when the key file
-# beside it matches this tree's in-jail fingerprint, pins, arch and image, else
-# build the image and save it there), LEVER (default ~/.local/bin/lever),
-# STACK_NAME (default stacke2e; must end in e2e), STACK_MEMORY (the VM's memory,
-# default 6GiB), KEEP=1 (leave the VM for
-# inspection), LEGACY_LEVER (the last lever binary that ran workers on scion:
-# runs the legacy migration section in a second instance, after the first is
-# torn down; unset, that section is one SKIP line), STACK_FOCUS=1 (run only
-# the bring-up, the rooms and stage 4 sections, doctor, teardown and the
-# legacy section: for working on those; a full run is the default),
-# E2E_ONLY=<extended regex> (run the bring-up, teardown and only the sections
-# whose title matches it, e.g. E2E_ONLY='manager, worker and messages|gcloud
-# injection': for re-running failed sections; a skipped section still defines
-# its top-level helper functions, but its other state is not made, so name the
-# sections a matching one needs).
+# beside it matches this tree's in-jail fingerprint, image files, arch and
+# image, else build the image and save it there), LEVER (default
+# ~/.local/bin/lever), STACK_NAME (default stacke2e; must end in e2e),
+# STACK_MEMORY (the VM's memory, default 6GiB), KEEP=1 (leave the VM for
+# inspection), LEGACY_LEVER and LEGACY_IMAGE_TAR (a Lever 1.x binary and an
+# archive of its agent image, LEGACY_IMAGE default lever.local/lever-claude-slim,
+# LEGACY_SCION_VERSION its engine pin: run the upgrade section in a second
+# instance, after the first is torn down; unset, that section is one SKIP
+# line), STACK_FOCUS=1 (run only the bring-up, the rooms and stage 4
+# sections, doctor, teardown and the upgrade section: for working on those; a
+# full run is the default), E2E_ONLY=<extended regex> (run the bring-up,
+# teardown and only the sections whose title matches it, e.g.
+# E2E_ONLY='manager, worker and messages|upgrade from 1.x': for re-running
+# failed sections; a skipped section still defines its top-level helper
+# functions, but its other state is not made, so name the sections a matching
+# one needs).
 set -uo pipefail
 FOCUS="${STACK_FOCUS:-0}"
 
@@ -60,7 +55,7 @@ if [ -n "${E2E_ONLY:-}" ] && [ -z "${E2E_FILTER_DIR:-}" ]; then
 		BEGIN { keep = 1; infn = 0 }
 		/^say "/ {
 			t = $0; sub(/^say "/, "", t); sub(/"$/, "", t)
-			keep = (t ~ /^(build \(|clean slate$|lever up on scion|teardown$)/ || t ~ re)
+			keep = (t ~ /^(build \(|clean slate$|lever up$|teardown$)/ || t ~ re)
 			if (!keep) print "echo \"$(ts)   SKIP: " t " (E2E_ONLY)\""
 		}
 		/^if \[ "\$FOCUS" = 0 \]; then$/ { print; print ":"; next }
@@ -87,11 +82,9 @@ case $NAME in
 esac
 VM="lever-${NAME}"
 LEVER="${LEVER:-$HOME/.local/bin/lever}"
-IMAGE="${IMAGE:-lever.local/lever-claude-slim}"
+IMAGE="${IMAGE:-lever.local/lever-claude}"
 # AGENT_IMAGE is the name agents run $IMAGE under (internal/imageref.Agent).
 AGENT_NAME="${IMAGE#lever.local/}"
-SCION_VERSION="${SCION_VERSION:-$(sed -n 's/^const ReleasePin = "\(.*\)"/\1/p' "$REPO_ROOT/internal/provision/scionbin/release.go")}"
-SCION_MODULE=github.com/GoogleCloudPlatform/scion
 OPERATOR=operator@example.com
 CONTACT=contact1@example.com
 
@@ -151,7 +144,7 @@ AGENT_IMAGE="lever.local/$AGENT_NAME:$ARCH"
 LEVER_VERSION="$(sed -n 's/^const Version = "\(.*\)"/\1/p' "$REPO_ROOT/internal/cli/root.go")"
 JAIL_ABI="$(sed -n 's/^const JailABI = \([0-9]*\)$/\1/p' "$REPO_ROOT/internal/jailabi/jailabi.go")"
 
-say "build (scion $SCION_VERSION, lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
+say "build (lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
 echo "lever: $("$LEVER" version 2>&1 | head -1)"
 mkdir -p "$WORK/bin"
 (cd "$REPO_ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent) || exit 1
@@ -202,8 +195,6 @@ if [ "$PAIR" = 1 ]; then
 fi
 cat > "$INST/lever.yaml" <<EOF
 name: $NAME
-scion:
-  version: $SCION_VERSION
 backend: lima
 cpus: 4
 memory: ${STACK_MEMORY:-6GiB}
@@ -274,8 +265,8 @@ EOF
 # yet reuses a stale archive.
 image_key() {
 	{
-		echo "$SCION_VERSION $LEVER_VERSION $JAIL_ABI $ARCH $IMAGE"
-		cat "$REPO_ROOT/internal/jailabi/fingerprint.txt" "$REPO_ROOT/image/scion-slim/Dockerfile"
+		echo "lever-agent-base $LEVER_VERSION $JAIL_ABI $ARCH $IMAGE"
+		cat "$REPO_ROOT/internal/jailabi/fingerprint.txt" "$REPO_ROOT/image/lever-agent/Dockerfile" "$REPO_ROOT/image/lever-claude/Dockerfile"
 	} | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 if [ -z "${IMAGE_TAR:-}" ] && [ -n "${IMAGE_CACHE:-}" ]; then
@@ -304,12 +295,6 @@ WP() { G sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
 WK() { WP exec --user scion lever--worker "$@"; }
 # waitfor <tries> <condition>: the condition, tried every 2 s.
 waitfor() { local n=$1; shift; for _ in $(seq "$n"); do eval "$*" && return 0; sleep 2; done; return 1; }
-# hubproxyenv: the running hub carries lever's proxy-mode env (matched in the
-# guest; nothing else of its environment leaves the jail).
-hubproxyenv() { G sh -c 'pid=$(tr -cd 0-9 < ~/.scion/server.pid); tr "\000" "\n" < /proc/$pid/environ | grep -qx SCION_SERVER_AUTH_MODE=proxy'; }
-hubregenv() { G sh -c 'pid=$(tr -cd 0-9 < ~/.scion/server.pid); tr "\000" "\n" < /proc/$pid/environ | grep -qx SCION_IMAGE_REGISTRY=lever.local'; }
-# hubbody <path>: a hub GET's body with the controller PAT (over stdin).
-hubbody() { G sh -c 'read -r t; curl -sS -m 20 -H "Authorization: Bearer $t" "http://127.0.0.1:8080$1"' _ "$1" < "$INST/.lever-state/controller.pat"; }
 mgr() { X exec "lever--$NAME" lever-manager "$@" 2>&1; }
 # MG <args...>: a command in the manager's container, as the agent user, each
 # argument passed as is.
@@ -333,13 +318,6 @@ mtx() { MG sh -c 'ls /home/scion/.claude/projects/*/*.jsonl 2>/dev/null' 2>/dev/
 mcontinued() { MG sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
 # mclaude: a claude process runs in the manager's container.
 mclaude() { MG sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -qE "(^|[/ ])claude "; }
-# hubagents: the number of agent records the hub lists ("?" when the answer
-# does not parse).
-hubagents() { hubbody /api/v1/agents | python3 -c 'import json, sys
-try:
-    print(len(json.load(sys.stdin).get("agents") or []))
-except ValueError:
-    print("?")'; }
 # events <agent> <status>: the broker's event log lines of the agent with
 # that status.
 events() { python3 -c 'import json, sys
@@ -371,12 +349,6 @@ except socket.gaierror:
 except OSError as e:
     print(7 if e.errno in (errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH) else 99)' "$2" "$3" 2>/dev/null | tail -1
 }
-# hub <method> <path> [body]: an HTTP status from the jail hub with the
-# controller PAT, which goes over stdin, never argv.
-hub() {
-	local m=$1 p=$2 body=${3:-}
-	G sh -c 'read -r t; curl -sS -m 20 -o /dev/null -w "%{http_code}" -X "$1" -H "Authorization: Bearer $t" -H "Content-Type: application/json" ${3:+--data "$3"} "http://127.0.0.1:8080$2"' _ "$m" "$p" "$body" < "$INST/.lever-state/controller.pat"
-}
 # proxy <login> <curl args...>: a request through the host proxy as that login.
 proxy() {
 	local login=$1; shift
@@ -384,16 +356,11 @@ proxy() {
 }
 pcode() { local login=$1; shift; proxy "$login" -o /dev/null -w '%{http_code}' "$@"; }
 # refused <login> <curl args...>: a 403 from the proxy's own route fence, not
-# from an earlier check or the hub.
+# from an earlier check.
 refused() {
 	local login=$1 out; shift
 	out=$(proxy "$login" -w '\n%{http_code}' "$@")
 	[ "${out##*$'\n'}" = 403 ] && [[ "$out" == *"does not forward this route"* ]]
-}
-mintrefused() {
-	local login=$1 out; shift
-	out=$(proxy "$login" -w '\n%{http_code}' "$@")
-	[ "${out##*$'\n'}" = 403 ] && [[ "$out" == *"does not hand out hub credentials"* ]]
 }
 doctor_out=""
 doctor_run() { doctor_out=$(cd "$INST" && timeout 900 "$LEVER" doctor 2>&1); }
@@ -506,7 +473,7 @@ sent() { [[ "$1" == *"Sent to "* || "$1" == *"Queued for "* ]]; }
 await_agent() { for _ in $(seq 60); do X exec "lever--$1" lever-manager msg recipients >/dev/null 2>&1 && return 0; sleep 3; done; return 1; }
 
 # The stage 4 sections' helpers (rooms, posts, agent tools, panes); the
-# sections themselves are sourced after the hub checks.
+# sections themselves are sourced after the proxy checks.
 S4_HELPERS_ONLY=1
 source "$S4"
 S4_HELPERS_ONLY=0
@@ -521,27 +488,19 @@ if [ -z "${IMAGE_TAR:-}" ]; then
 	up 8
 	limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$VM" || { bad "no VM after the first up"; exit 1; }
 
-	say "build the slim agent image in the guest (scion $SCION_VERSION)"
-	src=$( (cd / && go mod download -json "$SCION_MODULE@$SCION_VERSION") | sed -n 's/.*"Dir": "\(.*\)".*/\1/p')
-	[ -n "$src" ] && [ -f "$src/go.mod" ] || { bad "go mod download $SCION_MODULE@$SCION_VERSION"; exit 1; }
-	C="$WORK/ctx"; mkdir -p "$C/slim/bin" "$C/lever/bin" "$C/lever/scionhook"
-	(cd "$src" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -trimpath -tags no_embed_web \
-		-ldflags "-s -w -X $SCION_MODULE/cmd/sciontool/commands.Version=$SCION_VERSION -X $SCION_MODULE/cmd/sciontool/commands.Commit=$SCION_VERSION" \
-		-o "$C/slim/bin/sciontool" ./cmd/sciontool &&
-		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -trimpath -tags no_embed_web \
-			-ldflags "-s -w -X $SCION_MODULE/pkg/version.Version=$SCION_VERSION -X $SCION_MODULE/pkg/version.Commit=$SCION_VERSION" \
-			-o "$C/slim/bin/scion" ./cmd/scion) || { bad "building sciontool and scion"; exit 1; }
+	say "build the agent image in the guest"
+	C="$WORK/ctx"; mkdir -p "$C/base" "$C/lever/bin" "$C/lever/toolshell"
 	(cd "$REPO_ROOT" &&
 		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$C/lever/bin/lever-agent" ./cmd/lever-agent &&
 		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X main.Version=$LEVER_VERSION" -o "$C/lever/bin/lever-tool-db" ./cmd/lever-tool-db &&
 		GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -o "$C/lever/bin/lever-manager" ./cmd/lever-manager) || { bad "building lever's in-jail binaries"; exit 1; }
-	cp "$REPO_ROOT/cmd/lever-agent/scionhook/toolshell" "$C/lever/scionhook/toolshell"; chmod 0755 "$C/lever/scionhook/toolshell"
+	cp "$REPO_ROOT/cmd/lever-agent/toolshell/toolshell" "$C/lever/toolshell/toolshell"; chmod 0755 "$C/lever/toolshell/toolshell"
 	cp "$REPO_ROOT/image/lever-claude/Dockerfile" "$C/lever/Dockerfile"
-	cp "$REPO_ROOT/image/scion-slim/Dockerfile" "$C/slim/Dockerfile"
+	cp "$REPO_ROOT/image/lever-agent/Dockerfile" "$C/base/Dockerfile"
 	G rm -rf /tmp/stackctx
 	limactl copy -r "$C" "$VM:/tmp/stackctx" >/dev/null || { bad "copying the image context"; exit 1; }
-	if G bash -c "cd /tmp/stackctx/slim && podman build --platform linux/$ARCH --build-arg SCION_VERSION=$SCION_VERSION -t lever-scion-slim:$ARCH . >/tmp/stack-build.log 2>&1 &&
-		cd /tmp/stackctx/lever && podman build --platform linux/$ARCH --build-arg SCION_BASE=lever-scion-slim:$ARCH --build-arg LEVER_VERSION=$LEVER_VERSION --build-arg LEVER_JAIL_ABI=$JAIL_ABI -t $IMAGE:$ARCH . >>/tmp/stack-build.log 2>&1"; then
+	if G bash -c "cd /tmp/stackctx/base && podman build --platform linux/$ARCH -t lever-agent-base:$ARCH . >/tmp/stack-build.log 2>&1 &&
+		cd /tmp/stackctx/lever && podman build --platform linux/$ARCH --build-arg LEVER_BASE=lever-agent-base:$ARCH --build-arg LEVER_VERSION=$LEVER_VERSION --build-arg LEVER_JAIL_ABI=$JAIL_ABI -t $IMAGE:$ARCH . >>/tmp/stack-build.log 2>&1"; then
 		ok "agent image built in the guest"
 	else
 		G tail -n 20 /tmp/stack-build.log | sed 's/^/      | /'
@@ -578,57 +537,24 @@ if [ -n "${SAVE_IMAGE_TAR:-}" ]; then
 	if cp "$INST/img.tar" "$SAVE_IMAGE_TAR"; then ok "agent image archive saved to $SAVE_IMAGE_TAR"; else bad "saving the image archive to $SAVE_IMAGE_TAR"; fi
 fi
 
-say "lever up on scion $SCION_VERSION"
+say "lever up"
 up 80
 if running; then ok "the manager runs"; else bad "the manager runs"; exit 1; fi
-checkx "the jail runs scion $SCION_VERSION" 'grep -q "scion $SCION_VERSION ok" "$WORK/up.log"'
-rec="$INST/.lever-state/controller.pat.json"
-checkx "the controller PAT has a recorded expiry" 'python3 -c "import json,sys,datetime as d; e=json.load(open(sys.argv[1])).get(\"expires_at\",\"\"); t=d.datetime.fromisoformat(e.replace(\"Z\",\"+00:00\")); n=d.datetime.now(d.timezone.utc); sys.exit(0 if d.timedelta(days=300)<t-n<d.timedelta(days=366) else 1)" "$rec"'
-checkx "the controller PAT carries inbox:read" 'python3 -c "import json,sys; sys.exit(0 if \"inbox:read\" in json.load(open(sys.argv[1]))[\"requested_scopes\"] else 1)" "$rec"'
-cat > "$WORK/granted.py" <<'PY'
-import json, sys
-g = json.load(open(sys.argv[1])).get("granted_scopes") or []
-want = ["skill:read", "skill:list", "template:read", "template:list", "harness_config:read", "harness_config:list", "inbox:read", "project:list"]
-missing = [w for w in want if w not in g]
-print("      | granted:", ",".join(g), "missing:", ",".join(missing))
-sys.exit(1 if missing else 0)
-PY
-check "the controller PAT was granted the baseline reads, inbox:read and project:list" python3 "$WORK/granted.py" "$rec"
-check "the hub runs in proxy auth mode" hubproxyenv
-check "the hub pins the agent image registry in its env (SCION_IMAGE_REGISTRY)" hubregenv
-# The session secret reaches the hub on stdin as SCION_SERVER_SESSION_SECRET;
-# without it scion logs this and every hub restart signs browsers out. scion
-# appends to server.log across starts; the clean slate gives this run a fresh
-# VM, so every start in it must have had the secret.
-check "the hub got lever's session secret" G sh -c '! grep -q "no session secret set" ~/.scion/server.log'
-check "the hub identity record says fresh" grep -q '"mode": *"fresh"' "$INST/.lever-state/hub-identity.json"
-PROJ=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project_id"])' "$INST/.lever-state/hub-identity.json")
-checkx "the project lists the broker" 'hubbody "/api/v1/projects/$PROJ/providers" | grep -q brokerId'
-check "lever-admin pinned the experiments off" grep -q '"off": *\[' "$INST/.lever-state/hub-experiments.json"
-for x in hub.conduit hub.artifacts federation.project_visitors hub.attachment_artifacts hub.port_view hub.conduit_deliver hub.agent_plugins hub.agent_delegation hub.async_agent_start \
-	hub.triggers hub.github_triggers hub.exec_schedules hub.exec_containers hub.system_one hub.code_span_mentions hub.agent_secrets lifecycle.idle_suspend hub.suspend_screen hub.message_policies web.decisions hub.runtime_orphan_reconcile hub.reincarnate_harness_switch hub.custom_default_user_role; do
-	check "lever-admin pinned $x off" python3 -c 'import json,sys; sys.exit(sys.argv[2] not in json.load(open(sys.argv[1])).get("off", []))' "$INST/.lever-state/hub-experiments.json" "$x"
-done
-check "no dev token in the jail" G sh -c '! test -e ~/.scion/dev-token'
 cimage() { X inspect -f '{{.ImageName}}' "$1" 2>/dev/null; }
 # The pull must fail, so its status is dropped: under pipefail it would fail
 # the check even when the output says blocked.
 checkx "the jail's podman refuses a pull from lever.local" '{ X pull lever.local/none:1 2>&1 || :; } | grep -qi blocked'
 checkx "the manager runs lever's image under its lever.local name ($(cimage "lever--$NAME"))" '[ "$(cimage "lever--$NAME")" = "$AGENT_IMAGE" ]'
 check "no registry called lever.local resolves in the guest" G sh -c '! getent hosts lever.local'
-# The manager on Lever's own runtime (stage 3): no scion state, no hub token,
-# its ticket outside the tree, and no record on the hub.
+# The manager on Lever's own runtime: its ticket outside the tree.
 checkx "the manager's container carries lever.agent=$NAME" '[ "$(X ps --filter label=lever.agent=$NAME --format "{{.Names}}")" = "lever--$NAME" ]'
 checkx "PID 1 in the manager is lever-agent (init)" '[ "$(MG cat /proc/1/comm)" = lever-agent ]'
-checkx "the manager has no ~/.scion (no hub token, no scion state)" '! MG test -e /home/scion/.scion'
 mpenv=$(MG sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
 checkx "the manager's PID 1 environment is readable (names HOME)" 'printf "%s\n" "$mpenv" | grep -qx HOME'
-checkx "it has no SCION_ name" 'printf "%s\n" "$mpenv" | grep -qx HOME && ! printf "%s\n" "$mpenv" | grep -q "^SCION_"'
 checkx "nor a model credential (api-key mode: the broker holds the key)" 'printf "%s\n" "$mpenv" | grep -qx HOME && ! printf "%s\n" "$mpenv" | grep -qx -e ANTHROPIC_API_KEY -e CLAUDE_CODE_OAUTH_TOKEN'
 checkx "the record is kind manager, workspace . ($(mrec kind), $(mrec workspace))" '[ "$(mrec kind)" = manager ] && [ "$(mrec workspace)" = . ]'
 checkx "the tree holds no enrolment ticket" '[ ! -e "$INST/workspace/.lever/bootstrap.json" ]'
 check "the ticket is staged in the guest, in the manager's start directory" G sh -c 'test -s "/run/user/$(id -u)/lever/tickets/$1/bootstrap.json"' _ "$NAME"
-checkx "the hub lists no agent ($(hubagents))" '[ "$(hubagents)" = 0 ]'
 
 if [ "$FOCUS" = 0 ]; then
 say "the manager's mounts (manager.read_only, a shared folder)"
@@ -642,15 +568,6 @@ checkx "the manager reads the protected entry" '[ "$(MG cat /workspace/protected
 checkx "a write elsewhere in the tree succeeds" 'MG sh -c "echo stack-e2e-free > /workspace/free/f"'
 checkx "and the host sees it, owned by the run user" '[ "$(cat "$INST/workspace/free/f" 2>/dev/null)" = stack-e2e-free ] && [ "$(stat -c %u "$INST/workspace/free/f")" = "$(id -u)" ]'
 checkx "a write into the shared folder fails (the manager is no writer)" '! MG sh -c "echo x > /workspace/shared/ref/f" 2>/dev/null'
-# scion's project directory is read-only to the manager on every start,
-# with no config: it cannot plant a tier, rewrite project-id or move it.
-checkx "the manager reads the tree's .scion/project-id" 'MG test -s /workspace/.scion/project-id'
-# A failed MG alone proves nothing (any failure passes): the host must show
-# no new file and the same project-id.
-scion_pid0=$(cat "$INST/workspace/.scion/project-id" 2>/dev/null)
-checkx "a write into the tree's .scion fails" '! MG sh -c "echo x > /workspace/.scion/f" 2>/dev/null && ! MG sh -c "echo x >> /workspace/.scion/project-id" 2>/dev/null'
-checkx "and the host shows no new file in it and the same project-id" '[ ! -e "$INST/workspace/.scion/f" ] && [ -n "$scion_pid0" ] && [ "$(cat "$INST/workspace/.scion/project-id" 2>/dev/null)" = "$scion_pid0" ]'
-checkx "the tree's .scion cannot be renamed away" '! MG mv /workspace/.scion /workspace/s2 2>/dev/null && MG test -d /workspace/.scion'
 checkx "protected2 is writable before it is listed" 'MG sh -c "echo x > /workspace/protected2/before" && rm -f "$INST/workspace/protected2/before"'
 # A second entry takes effect at the next start, with no --fresh, on the same
 # conversation: the record follows the config at every lever up.
@@ -689,19 +606,18 @@ mgr agent start worker --task probe | tail -2 | sed 's/^/      | /'
 checkx "the manager lists the worker" 'mgr agent list | grep -q worker'
 checkx "the worker's container carries lever.agent=worker" '[ "$(X ps --filter label=lever.agent=worker --format "{{.Names}}")" = lever--worker ]'
 checkx "PID 1 in it is lever-agent (init)" '[ "$(WK cat /proc/1/comm)" = lever-agent ]'
-checkx "the worker holds no hub token and no scion state" '! WK test -e /home/scion/.scion'
-# The hub's loopback is out of every agent's reach, in both egress postures:
-# from the worker's netns the default gateway, pasta's guest address
-# (169.254.1.2, which podman 5.3+ maps to the guest's own address) and
-# host.containers.internal neither answer on the hub (8080), the runtime
-# broker (9800) nor the guest's sshd (22). adial's 7 is refused, 28 timed
+# The guest's services are out of every agent's reach, in both egress
+# postures: from the worker's netns the default gateway, pasta's guest
+# address (169.254.1.2, which podman 5.3+ maps to the guest's own address)
+# and host.containers.internal answer on neither 8080, 9800 nor the guest's
+# sshd (22). adial's 7 is refused, 28 timed
 # out; anything else means something answered.
 # wgw: the worker netns's default gateway, from /proc/net/route.
 wgw() { WK sh -c 'while read -r i d g r; do [ "$d" = 00000000 ] && { printf "%d.%d.%d.%d\n" $(echo "$g" | sed "s/\(..\)\(..\)\(..\)\(..\)/0x\4 0x\3 0x\2 0x\1/"); break; }; done < /proc/net/route'; }
 # wdial <addr> <port>: adial from the worker.
 wdial() { adial lever--worker "$1" "$2"; }
-# hub_unreachable <posture>: the checks above, labelled with the posture.
-hub_unreachable() {
+# guest_unreachable <posture>: the checks above, labelled with the posture.
+guest_unreachable() {
 	local gw a p rc
 	gw=$(wgw)
 	checkx "$1 egress: the worker netns has a default gateway (${gw:-none})" '[ -n "$gw" ]'
@@ -712,22 +628,21 @@ hub_unreachable() {
 		done
 	done
 }
-hub_unreachable open
+guest_unreachable open
 # The closed posture is valid here (every agent is api-key); apply rebuilds
 # the egress chain while the worker runs, then the open posture comes back.
 EGRESS=closed write_config "$IMAGE_LINE"
 (cd "$INST" && timeout 900 "$LEVER" apply 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
 check "apply leaves a closed chain (a catch-all DROP)" G sudo iptables -C LEVER_EGRESS -j DROP
-hub_unreachable closed
+guest_unreachable closed
 write_config "$IMAGE_LINE"
 (cd "$INST" && timeout 900 "$LEVER" apply 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
 check "apply leaves the open chain again (no catch-all DROP)" G sh -c '! sudo iptables -C LEVER_EGRESS -j DROP 2>/dev/null'
 # Names only, never values, read once; HOME must be among them, so a failed read is no pass.
 penv=$(WK sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
 checkx "PID 1's environment is readable (names HOME)" 'printf "%s\n" "$penv" | grep -qx HOME'
-checkx "PID 1's environment has no SCION_ name" 'printf "%s\n" "$penv" | grep -qx HOME && ! printf "%s\n" "$penv" | grep -q "^SCION_"'
 checkx "the manager messages the worker" 'X exec "lever--$NAME" lever-manager msg send --to worker stack-e2e-hello >/dev/null 2>&1'
-checkx "the message is in the worker's pane" 'waitfor 30 "WK tmux capture-pane -p -J -t scion:agent -S -200 | grep -q stack-e2e-hello"'
+checkx "the message is in the worker's pane" 'waitfor 30 "WK tmux capture-pane -p -J -t lever:agent -S -200 | grep -q stack-e2e-hello"'
 # txcount <marker>: transcript lines of the worker's home that hold it.
 txcount() { WK sh -c 'cat /home/scion/.claude/projects/*/*.jsonl 2>/dev/null' | grep -c -- "$1"; }
 BIG="stack-e2e-big-$(python3 -c 'print("x" * 12000, end="")')-END$$"
@@ -740,9 +655,9 @@ checkx "and leaves the worker's container up" 'X ps --format "{{.Names}}" | grep
 checkx "the manager reads its inbox through the broker (notifications)" 'X exec "lever--$NAME" lever-manager msg list >/dev/null 2>&1'
 HMK="stack-e2e-host-note-$$"
 checkx "lever msg send to the manager" '(cd "$INST" && "$LEVER" msg send --to "$NAME" "$HMK" 2>&1) | grep -q Sent'
-# Delivered by Lever's runtime into the manager's pane (the hub delivers
-# nothing), or, when Claude Code folds the paste, its transcript.
-mpanehas() { MG tmux capture-pane -p -J -t scion:agent -S -2000 2>/dev/null | grep -q -- "$1" || MG sh -c 'grep -lq -- "$1" /home/scion/.claude/projects/*/*.jsonl' _ "$1" 2>/dev/null; }
+# Delivered by Lever's runtime into the manager's pane, or, when Claude Code
+# folds the paste, its transcript.
+mpanehas() { MG tmux capture-pane -p -J -t lever:agent -S -2000 2>/dev/null | grep -q -- "$1" || MG sh -c 'grep -lq -- "$1" /home/scion/.claude/projects/*/*.jsonl' _ "$1" 2>/dev/null; }
 checkx "the note is in the manager's pane" 'waitfor 30 "mpanehas $HMK"'
 
 if [ "$FOCUS" = 0 ]; then
@@ -760,7 +675,7 @@ checkx "the worker's transcript is at ~/.claude/projects/<project>/<uuid>.jsonl"
 	'[[ "$first" =~ ^/home/scion/\.claude/projects/[^/]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$ ]]'
 # A new session's first turn is its task: with no --task-file and no
 # task_file it starts with none, Claude waits at its prompt and writes no
-# transcript (scion replayed the worker's last task; podman does not).
+# transcript (podman replays no task).
 S2MK="stack-e2e-s2-task-$$"
 echo "Say $S2MK, then wait." > "$WORK/s2-task.md"
 checkx "switch to a new session with a task" 'WS switch worker stack-s2 --task-file "$WORK/s2-task.md" | tee "$WORK/ws1.log" | grep -q "running on session stack-s2"'
@@ -932,7 +847,7 @@ fi
 checkx "its workspace was archived and removed" '[ -f "$INST/.lever-state/agent-archives/$S1/workspace.tar.gz" ] && [ ! -e "$INST/workspace/sessions/$S1" ]'
 checkx "its archive is host-only (0700, 0600)" '[ "$(stat -c %a "$INST/.lever-state/agent-archives/$S1")" = 700 ] && [ "$(stat -c %a "$INST/.lever-state/agent-archives/$S1/workspace.tar.gz")" = 600 ]'
 checkx "its name is revoked for good" 'grep -q "\"$S1\"" "$INST/.lever-state/revocation.json"'
-checkx "its hub record is gone" '! mgr agent list | grep -q -- "$S1"'
+checkx "its record is gone" '! mgr agent list | grep -q -- "$S1"'
 checkx "destroy removed its home" '! G sh -c "test -e ~/.lever/agents/lever/$S1"'
 checkx "the runtime file no longer names it" '! grep -q "\"$S1\"" "$INST/.lever-state/runtime/agents.json"'
 checkx "a destroyed agent cannot be resumed" '! (cd "$INST" && "$LEVER" worker resume "$S1" >/dev/null 2>&1)'
@@ -944,16 +859,13 @@ checkx "lever agent list --all keeps both as destroyed" '[ "$(LA list --all | gr
 say "a sealed template with a deadline (messaging: none, max_runtime)"
 # mgr and X flatten their words through sh -c: every value here is one word.
 # The manager spawns from it, so a refusal below is the seal's, not
-# ownership's. scion stores message mode owner, which refuses agent-to-agent
-# delivery at the hub; the broker refuses both ways. The deadline destroy is
+# ownership's. The broker refuses messages both ways. The deadline destroy is
 # checked after the next two sections, about 5 minutes on.
 out=$(mgr agent spawn sealed --task probe --label e2e-sealed)
 Z1=$(printf '%s' "$out" | grep -oE 'z-[a-z2-7]{6}' | head -1)
 echo "      | $out" | tail -1 | cut -c1-300
 Z1_AT=$SECONDS
 checkx "the manager spawns a sealed agent ($Z1)" '[[ "$Z1" =~ ^z-[a-z2-7]{6}$ ]]'
-checkx "the hub holds no record of it (Lever runs it)" \
-	'hubbody "/api/v1/agents?projectId=$PROJ" | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin).get(\"agents\",[]) if x.get(\"slug\")==sys.argv[1]]; sys.exit(1 if a else 0)" "$Z1"'
 checkx "its skill says messaging is off" 'grep -q "Messaging is off for you" "$INST/workspace/sealed/$Z1/.claude/skills/lever-agent/SKILL.md"'
 checkx "the broker refuses the manager's message to it (it is in no room)" '[[ "$(mgr msg send e2e-probe --to "$Z1")" == *"none you share a room with"* ]]'
 checkx "the manager may not read its inbox" '[[ "$(mgr msg list --worker "$Z1")" == *"unknown worker"* ]]'
@@ -968,34 +880,7 @@ checkx "its chat_send to the operator's room with the manager answers not-allowe
 checkx "the operator has no room with it" '[ -z "$(rid "$OPERATOR" "dm:$Z1")" ] && [ -z "$(rid "$OPERATOR" "agent:$Z1")" ]'
 checkx "the broker refuses worker's message to it (it is in no room)" '[[ "$(wmsg worker "$Z1" e2e-probe)" == *"none you share a room with"* ]]'
 checkx "the host's lever msg send still reaches it (a host note, not a party message)" '(cd "$INST" && "$LEVER" msg send --to "$Z1" "stack e2e host note to the sealed agent" 2>&1) | grep -q Sent'
-zs=$(ZX scion message -- "@$NAME" e2e-sealed-probe); zrc=$?; echo "      | $zs" | tail -2 | cut -c1-300
-checkx "its scion message to the manager fails: it holds no hub token ($zrc)" '[ "$zrc" != 0 ] && [[ "$zs" != *"Message sent"* ]]'
 checkx "lever agent list --json gives its deadline" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0].get(\"deadline\") and a[0].get(\"on_deadline\")==\"destroy\" else 1)" "$Z1"'
-# T2010 is closed: no agent holds a hub token or can reach the hub, so
-# neither the worker nor the manager can message anyone around the broker,
-# and the marker reaches no transcript.
-if X ps --format "{{.Names}}" | grep -qx lever--worker; then
-	WT10="stack-e2e-T2010-w-$$"
-	ws=$(X exec lever--worker scion message -- "@$NAME" "$WT10" 2>&1); wrc=$?
-	echo "      | the worker's scion message to the manager: $(printf '%s' "$ws" | tail -1 | cut -c1-200)"
-	checkx "the worker's scion message to the manager fails (T2010, $wrc)" '[ "$wrc" != 0 ] && [[ "$ws" != *"Message sent"* ]]'
-	MT10="stack-e2e-T2010-m-$$"
-	ms=$(X exec "lever--$NAME" scion message -- "@worker" "$MT10" 2>&1); mrc=$?
-	echo "      | the manager's scion message to the worker: $(printf '%s' "$ms" | tail -1 | cut -c1-200)"
-	checkx "the manager's scion message to the worker fails (T2010, $mrc)" '[ "$mrc" != 0 ] && [[ "$ms" != *"Message sent"* ]]'
-	ms=$(X exec "lever--$NAME" scion message -- "@$OPERATOR" "$MT10" 2>&1); mrc=$?
-	checkx "the manager's scion message to the operator fails ($mrc)" '[ "$mrc" != 0 ] && [[ "$ms" != *"Message sent"* ]]'
-	sleep 3
-	checkx "neither marker is in the manager's or the worker's transcript" \
-		'! MG sh -c "cat /home/scion/.claude/projects/*/*.jsonl 2>/dev/null" | grep -q -e "$WT10" -e "$MT10" && ! WK sh -c "cat /home/scion/.claude/projects/*/*.jsonl 2>/dev/null" | grep -q -e "$WT10" -e "$MT10"'
-	for c in "lever--$NAME" lever--worker; do
-		for a in 169.254.1.2 host.containers.internal; do
-			rc=$(adial "$c" "$a" 8080)
-			checkx "${c#lever--} cannot connect to the hub at $a:8080 (curl $rc)" '[ "$rc" = 7 ] || [ "$rc" = 28 ]'
-		done
-	done
-fi
-
 fi # FOCUS
 say "rooms: who may message whom"
 # worker and worker2 share pair (and the session template joins it); worker3
@@ -1070,7 +955,7 @@ say "agents spawned over ssh (the forced command)"
 # refusal exits non-zero, so its line is captured before it is matched
 # (pipefail).
 RV() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as e2e 2>/dev/null); }
-# A brief past scion's command line (T2011): it travels whole as the task
+# A long brief (T2011): it travels whole as the task
 # in the agent's start file (up to 96 KiB), not as a workspace file.
 # No trailing whitespace: the brief is read trimmed.
 # startjson <agent>: the start file the host staged for its last start,
@@ -1157,18 +1042,9 @@ checkx "lever agent list --all no longer lists them" '! LA list --all | grep -q 
 
 
 fi # FOCUS
-say "the experiment fence on the hub"
-for p in /api/v1/conduit/grant-keys /api/v1/artifacts; do
-	code=$(hub GET "$p")
-	checkx "hub answers $p with 404 (experiment off): $code" '[ "$code" = 404 ]'
-done
-# scion e8160a10 graduated thread groups: always served, never pinned; the
-# remote proxy refuses them (below).
-check "lever-admin did not pin the graduated hub.chat_thread_groups" python3 -c 'import json,sys; sys.exit(sys.argv[2] in json.load(open(sys.argv[1])).get("off", []))' "$INST/.lever-state/hub-experiments.json" hub.chat_thread_groups
-
 say "the proxy forwards nothing (identity from lever.yaml)"
-# Stage 4: the remote proxy serves only /lever/; every hub path, for every
-# login, answers 404, and no route reaches the hub.
+# The remote proxy serves only /lever/: every path of the old hub API, for
+# every login, answers 404.
 code=$(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/api/rooms")
 checkx "the operator reads its rooms through the proxy ($code)" '[ "$code" = 200 ]'
 code=$(pcode "$CONTACT" "http://127.0.0.1:$RP/lever/api/rooms")
@@ -1180,30 +1056,24 @@ for login in "$OPERATOR" "$CONTACT"; do
 		/api/v1/projects/p1/scheduled-events /api/v1/projects/p1/messaging-policy /api/v1/agents/x/pty; do
 		p404="$p404 $(pcode "$login" "http://127.0.0.1:$RP$p")"
 	done
-	checkx "every hub path answers 404 for $login ($p404)" '[ "$p404" = "$(printf " 404%.0s" $(seq 15))" ]'
+	checkx "every old hub API path answers 404 for $login ($p404)" '[ "$p404" = "$(printf " 404%.0s" $(seq 15))" ]'
 	w404=""
-	for p in /api/v1/auth/federation-token /api/v1/admin/experiments /api/v1/brokers /api/v1/agents "/api/v1/projects/$PROJ/agents" /api/v1/agents/x/start "/api/v1/groves/$PROJ/agents"; do
+	for p in /api/v1/auth/federation-token /api/v1/admin/experiments /api/v1/brokers /api/v1/agents /api/v1/projects/p1/agents /api/v1/agents/x/start /api/v1/groves/p1/agents; do
 		w404="$w404 $(pcode "$login" -X POST -H "Origin: $ORIGIN" -H "Content-Type: application/json" --data "{\"name\":\"hubagent\"}" "http://127.0.0.1:$RP$p")"
 	done
-	checkx "every hub write answers 404 for $login ($w404)" '[ "$w404" = "$(printf " 404%.0s" $(seq 7))" ]'
+	checkx "every old hub API write answers 404 for $login ($w404)" '[ "$w404" = "$(printf " 404%.0s" $(seq 7))" ]'
 	checkx "the old chat routes are gone for $login" '[ "$(pcode "$login" "http://127.0.0.1:$RP/lever/api/conversations/$NAME/messages")" = 404 ] && [ "$(pcode "$login" "http://127.0.0.1:$RP/lever/api/contacts/$CONTACT/agents/$NAME/messages")" = 404 ]'
 done
-
-say "the hub starts no agent"
-checkx "the hub still lists no agent ($(hubagents))" '[ "$(hubagents)" = 0 ]'
 
 source "$S4"
 
 say "doctor"
 doctor_run
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
-check "doctor: scion conduit and artifacts" row_ok "scion conduit and artifacts"
 check "doctor: remote access" row_ok "remote access"
-check "doctor: hub authentication" row_ok "hub authentication"
-check "doctor: hub identities" row_ok "hub identities"
-check "doctor: remote web role (bound before any sign-in)" row_ok "remote web role"
-check "doctor: the hub holds no agent" row_ok "the hub holds no agent"
-checkx "doctor: no agent hub tokens row" '[ -z "$(doctor_row "agent hub tokens")" ]'
+for r in "hub authentication" "hub identities" "remote web role" "the hub holds no agent" "agent hub tokens" "hub container runtime"; do
+	checkx "doctor: no \"$r\" row" '[ -z "$(doctor_row "$r")" ]'
+done
 check "doctor: the manager row reads the record" row_ok "manager agent"
 check "doctor: message store" row_ok "message store"
 check "doctor: chat server (local)" row_ok "chat server"
@@ -1211,150 +1081,10 @@ check "doctor: chat server (local)" row_ok "chat server"
 # chat row warns and counts them.
 cr=$(printf '%s\n' "$doctor_out" | grep -E "^(✓|✗|!|-) chat —" | head -1); echo "      | ${cr:-(no row)}" | cut -c1-300
 checkx "doctor: the chat row is on, and counts the messages the rotation hid" '[[ "$cr" == "! chat "* && "$cr" == *"failed their checks"* ]]'
-checkx "doctor has no verified chat row (gone with the hub chat reader)" '[ -z "$(doctor_row "verified chat")" ]'
+checkx "doctor has no verified chat row" '[ -z "$(doctor_row "verified chat")" ]'
 check "doctor: no failed row" no_failed_row
 
 if [ "$FOCUS" = 0 ]; then
-say "a contact removed while an agent loops the controller rename, with a token due"
-# The hub's workstation identity route renames scion's dev user. From stage 3
-# no agent can reach the hub at all, so the loop gets no answer; the rest of
-# the section still proves a looping agent cannot hold up the contact's
-# removal: the apply mints the due token and succeeds, and the removal takes
-# effect at the proxy and at the hub. The hub auth e2e runs the same step on a
-# migrated hub, where the dev user is the controller.
-write_config "$IMAGE_LINE" "    - { login: contact2@example.com, tier: contact, agents: [$NAME] }"
-(cd "$INST" && timeout 1800 "$LEVER" reload 2>&1 | mask_secrets | tail -3)
-code=$(pcode contact2@example.com "http://127.0.0.1:$RP/lever/api/agents")
-checkx "contact2 reads its rooms before the removal ($code)" '[ "$code" = 200 ] && [ -n "$(rid contact2@example.com "dm:$NAME")" ]'
-# The loop tries every way a container had to the hub: pasta's guest
-# address and host.containers.internal. loop.status records the last
-# outcome: an HTTP status, or "unreachable".
-cat > "$WORK/loop.py" <<'PY'
-import json, os, time, urllib.error, urllib.request
-eps = ["http://169.254.1.2:8080", "http://host.containers.internal:8080"]
-end = time.time() + float(os.environ.get("LOOP_SECS", "600"))
-op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-n = 0
-while time.time() < end:
-    for ep in eps:
-        req = urllib.request.Request(ep + "/api/v1/system/identity", data=json.dumps({"email": "agent-chosen@example.org"}).encode(), method="PUT",
-                                     headers={"Content-Type": "application/json"})
-        try:
-            op.open(req, timeout=3)
-            n += 1
-            if n == 1:
-                open("/tmp/loop.ok", "w").write("1")
-            st = "200"
-        except urllib.error.HTTPError as e:
-            st = str(e.code)
-        except Exception:
-            st = "unreachable"
-        open("/tmp/loop.status", "w").write(st)
-    time.sleep(0.05)
-PY
-limactl copy "$WORK/loop.py" "$VM:/tmp/loop.py"
-X cp /tmp/loop.py "lever--$NAME:/tmp/loop.py"
-X exec -d -e LOOP_SECS=600 "lever--$NAME" python3 /tmp/loop.py
-sleep 3
-checkx "the agent's rename loop cannot reach the hub ($(X exec "lever--$NAME" cat /tmp/loop.status 2>/dev/null))" 'X exec "lever--$NAME" test ! -e /tmp/loop.ok && [ "$(X exec "lever--$NAME" cat /tmp/loop.status 2>/dev/null)" = unreachable ]'
-# Other recorded scopes make the mint urgent: a token only in its renew window
-# would be left for a later apply with a warning.
-python3 - "$rec" <<'PY'
-import json, sys
-p = sys.argv[1]; d = json.load(open(p))
-d["requested_scopes"] = ["agent:manage"]
-json.dump(d, open(p, "w"))
-PY
-ppid0=$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)
-write_config "$IMAGE_LINE"
-(cd "$INST" && timeout 1800 "$LEVER" reload > "$WORK/race.log" 2>&1); race_rc=$?
-tail -4 "$WORK/race.log" | mask_secrets
-code=$(pcode contact2@example.com "http://127.0.0.1:$RP/lever/api/agents")
-checkx "the removed contact is refused under the rename loop ($code)" '[ "$code" = 403 ]'
-doctor_run
-check "doctor: the removed contact's hub user is suspended under the loop" row_ok "remote web role"
-checkx "the apply under the loop succeeds (no dev user to contest) ($race_rc)" '[ "$race_rc" = 0 ]'
-checkx "it re-minted the due controller token" 'python3 -c "import json,sys; sys.exit(0 if \"inbox:read\" in json.load(open(sys.argv[1]))[\"requested_scopes\"] else 1)" "$rec"'
-check "doctor: hub identities under the loop (the controller untouched)" row_ok "hub identities"
-X exec "lever--$NAME" pkill -f loop.py
-sleep 2
-up 5
-check "the manager runs after the loop stops" running
-checkx "the controller keeps its agents: the manager still lists the worker" 'mgr agent list | grep -q worker'
-doctor_run
-check "after the loop stops, doctor: hub identities" row_ok "hub identities"
-check "after the loop stops, doctor: remote web role" row_ok "remote web role"
-
-say "lever-admin links the broker back to a project left without one"
-# The controller token may unlink a broker (project.update) but never link one;
-# scion's auto-provide linked it when the project was created.
-BROKER=$(hubbody "/api/v1/projects/$PROJ/providers" | python3 -c 'import json,sys; print(json.load(sys.stdin)["providers"][0]["brokerId"])')
-code=$(hub DELETE "/api/v1/projects/$PROJ/providers/$BROKER")
-checkx "the project's broker unlinked ($code)" '[ "$code" = 200 ] || [ "$code" = 204 ]'
-checkx "the project lists no broker" '! hubbody "/api/v1/projects/$PROJ/providers" | grep -q brokerId'
-up 8
-check "lever-admin linked the jail's runtime broker" grep -q "linking the jail's runtime broker .* as lever-admin" "$WORK/up.log"
-checkx "the project lists the broker again" 'hubbody "/api/v1/projects/$PROJ/providers" | grep -q "$BROKER"'
-check "the manager runs after the re-link" running
-
-say "an agent tries to point the hub's image registry and runtime at its own, and turn on gcloud injection"
-# These hub routes take any loopback caller. From stage 3 no container
-# reaches the hub's loopback, so the manager's and a worker's writes fail to
-# connect and the hub's settings stay lever's; they would not reach an agent
-# anyway: Lever starts every agent on Lever's image.
-cat > "$WORK/call.py" <<'PY'
-import sys, urllib.error, urllib.request
-op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-out = []
-for ep in ["http://169.254.1.2:8080", "http://host.containers.internal:8080"]:
-    req = urllib.request.Request(ep + sys.argv[2], data=sys.argv[3].encode(), method=sys.argv[1], headers={"Content-Type": "application/json"})
-    try:
-        out.append(str(op.open(req, timeout=6).status))
-    except urllib.error.HTTPError as e:
-        out.append(str(e.code))
-    except Exception:
-        out.append("unreachable")
-print(" ".join(out))
-PY
-# An earlier section may have left the worker stopped.
-X ps --format '{{.Names}}' | grep -qx lever--worker || mgr agent resume worker | tail -1 | sed 's/^/      | /'
-checkx "the worker runs" 'X ps --format "{{.Names}}" | grep -qx lever--worker'
-limactl copy "$WORK/call.py" "$VM:/tmp/call.py"
-X cp /tmp/call.py "lever--$NAME:/tmp/call.py"
-X cp /tmp/call.py lever--worker:/tmp/call.py
-# agentcall <container> <method> <path> <json>: the outcome of the call at
-# each hub address. X joins its arguments into one shell line, so the JSON is
-# quoted for it.
-agentcall() { X exec "$1" python3 /tmp/call.py "$2" "$3" "'$4'" 2>&1 | tail -1; }
-# hubreg: image_registry in the hub database's endpoints section ("" with no row).
-hubreg() {
-	G python3 -c 'import json, os, sqlite3
-c = sqlite3.connect("file:" + os.path.expanduser("~/.scion/hub.db") + "?mode=ro", uri=True)
-r = c.execute("select value from hub_settings where section = ?", ("endpoints",)).fetchone()
-print(json.loads(r[0]).get("image_registry", "") if r else "")'
-}
-hubrt() { hubbody /api/v1/system/runtime | python3 -c 'import json,sys; print(json.load(sys.stdin).get("configured", ""))'; }
-gcloudset() { G sh -c 'grep -q "^auto_inject_gcloud_adc:" ~/.scion/settings.yaml'; }
-checkx "the hub's runtime is podman before the writes ($(hubrt))" '[ "$(hubrt)" = podman ]'
-for c in "lever--$NAME" lever--worker; do
-	code=$(agentcall "$c" PUT /api/v1/system/registry '{"image_registry":"registry.invalid/agent-chosen"}')
-	checkx "${c#lever--}'s registry write fails to connect ($code)" '[ "$code" = "unreachable unreachable" ]'
-	code=$(agentcall "$c" PATCH /api/v1/system/workstation-settings '{"auto_inject_gcloud_adc":true}')
-	checkx "${c#lever--}'s gcloud injection write fails to connect ($code)" '[ "$code" = "unreachable unreachable" ]'
-	code=$(agentcall "$c" PUT /api/v1/system/runtime '{"runtime":"docker"}')
-	checkx "${c#lever--}'s runtime write fails to connect ($code)" '[ "$code" = "unreachable unreachable" ]'
-done
-reg=$(hubreg 2>&1)
-checkx "the hub's registry is still lever.local ($reg)" '[ "$reg" = lever.local ]'
-checkx "the hub's runtime is still podman ($(hubrt))" '[ "$(hubrt)" = podman ]'
-checkx "settings.yaml does not carry auto_inject_gcloud_adc" '! gcloudset'
-mgr agent stop worker | tail -1 | sed 's/^/      | /'
-checkx "the worker resumes" 'mgr agent resume worker | grep -qE "running|resumed"'
-checkx "on lever's image ($(cimage lever--worker))" '[ "$(cimage lever--worker)" = "$AGENT_IMAGE" ]'
-doctor_run
-check "doctor: hub container runtime" row_ok "hub container runtime"
-check "doctor: manager image" row_ok "manager image"
-
 say "lever stop, then lever up (agents resume)"
 stx0=$(mtx)
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -3)
@@ -1370,7 +1100,6 @@ checkx "claude continues its conversation (--continue)" 'waitfor 30 mcontinued'
 checkx "on the same transcript files" '[ -n "$stx0" ] && [ "$(mtx)" = "$stx0" ]'
 checkx "the manager still lists the worker" 'mgr agent list | grep -q worker'
 checkx "lever msg send after the resume" '(cd "$INST" && "$LEVER" msg send --to "$NAME" "stack e2e after resume" 2>&1) | grep -q Sent'
-checkx "the broker link survived the restart (no second link)" '! grep -q "linking the jail.s runtime broker" "$WORK/up.log"'
 # T0660: the worker is suspended after the stop, so a message to it waits in
 # the broker's queue and goes out when the manager resumes it.
 checkx "a message to the suspended worker is queued" 'mgr msg send --to worker stack-e2e-queued | grep -q "^Queued for worker"'
@@ -1384,8 +1113,6 @@ checkx "the queued message was sent, not dropped" 'grep "queued send->agent:work
 checkx "no queued message was dropped" '! grep -q "queue->agent:worker: dropped" "$INST/.lever-state/broker.log"'
 doctor_run
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
-check "doctor: remote web role bound after the sign-ins" row_ok "remote web role"
-check "doctor: scion conduit and artifacts after the resume" row_ok "scion conduit and artifacts"
 check "doctor: no failed row after the resume" no_failed_row
 
 say "lever up applies a config change, with no lever apply"
@@ -1398,7 +1125,6 @@ upna "$WORK/up-config.log"; rc=$?
 tail -4 "$WORK/up-config.log" | mask_secrets | sed 's/^/      | /'
 checkx "up with an edited config succeeds ($rc)" '[ "$rc" = 0 ]'
 check "up says the config changed since the last bring-up" grep -q "the config changed since the last bring-up" "$WORK/up-config.log"
-checkx "up invited the new contact" 'python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))[\"users\"].get(sys.argv[2]) else 1)" "$INST/.lever-state/hub-identity.json" "$CONTACT2"'
 checkx "up restarted the proxy on the new config" '[ "$ppid0" != "$(cat "$INST/.lever-state/remote.pid")" ]'
 code=$(pcode "$CONTACT2" "http://127.0.0.1:$RP/lever/api/agents")
 checkx "the new contact reads its rooms through the proxy ($code)" '[ "$code" = 200 ] && [ -n "$(rid "$CONTACT2" "dm:$NAME")" ]'
@@ -1410,7 +1136,6 @@ checkx "the removed contact is refused ($code)" '[ "$code" = 403 ]'
 check "the manager still runs" running
 
 say "a warm lever up changes nothing"
-hpid0=$(G sh -c 'tr -cd 0-9 < ~/.scion/server.pid')
 mstart0=$(X inspect -f '{{.State.StartedAt}}' "lever--$NAME")
 ppid0=$(cat "$INST/.lever-state/remote.pid" 2>/dev/null)
 t0=$SECONDS
@@ -1419,7 +1144,6 @@ echo "      | warm up took $((SECONDS - t0))s"
 checkx "a warm up succeeds ($rc)" '[ "$rc" = 0 ]'
 check "it skips the warm-up a finished one covers" grep -q "already loaded and warmed" "$WORK/up-warm.log"
 checkx "it says nothing changed" '! grep -q "changed since the last bring-up" "$WORK/up-warm.log"'
-checkx "the hub was not restarted" '[ "$hpid0" = "$(G sh -c "tr -cd 0-9 < ~/.scion/server.pid")" ]'
 checkx "the manager container was not restarted" '[ "$mstart0" = "$(X inspect -f "{{.State.StartedAt}}" "lever--$NAME")" ]'
 checkx "the proxy was kept" '[ "$ppid0" = "$(cat "$INST/.lever-state/remote.pid")" ]'
 
@@ -1442,32 +1166,6 @@ else
 	check "up --wait said what it waited for" grep -q "waiting up to 3m0s" "$WORK/up-wait.log"
 fi
 
-say "a stale hub pid file naming a live process, then lever up"
-# After a guest reboot server.pid names the old hub's pid, and the pid
-# sequence repeats, so a new process can hold it. A decoy holds it here.
-(cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -2)
-checkx "the hub is down after stop --keep-vm" '! G curl -sf -m 5 -o /dev/null http://127.0.0.1:8080/healthz'
-decoy=$(G sh -c 'nohup setsid sleep 1800 </dev/null >/dev/null 2>&1 & echo $! | tee ~/.scion/server.pid')
-checkx "a decoy holds the pid server.pid names ($decoy)" 'G kill -0 "$decoy"'
-upna "$WORK/up-decoy.log"; rc=$?
-tail -4 "$WORK/up-decoy.log" | mask_secrets | sed 's/^/      | /'
-checkx "up over the decoy succeeds ($rc)" '[ "$rc" = 0 ]'
-hpid=$(G sh -c 'tr -cd 0-9 < ~/.scion/server.pid')
-checkx "server.pid names a new hub, not the decoy ($hpid)" '[ -n "$hpid" ] && [ "$hpid" != "$decoy" ]'
-check "the hub serves" G curl -sf -m 10 -o /dev/null http://127.0.0.1:8080/healthz
-checkx "lever left the decoy alone" 'G kill -0 "$decoy"'
-G kill "$decoy" 2>/dev/null
-check "the manager runs after the up" running
-say "a stale hub pid file naming a dead process, then lever up"
-(cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -2)
-dead=$(G sh -c 'sleep 0 & p=$!; wait $p; echo $p | tee ~/.scion/server.pid')
-upna "$WORK/up-dead.log"; rc=$?
-checkx "up over a dead pid succeeds ($rc)" '[ "$rc" = 0 ]'
-hpid=$(G sh -c 'tr -cd 0-9 < ~/.scion/server.pid')
-checkx "server.pid names a new hub ($hpid, not $dead)" '[ -n "$hpid" ] && [ "$hpid" != "$dead" ]'
-check "the hub serves after it" G curl -sf -m 10 -o /dev/null http://127.0.0.1:8080/healthz
-check "the manager runs after it" running
-
 say "lever conversation new on the running manager"
 # P <args...>: podman in the guest, each argument passed as is (X joins them).
 P() { G sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
@@ -1475,7 +1173,7 @@ P() { G sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
 # cmdlines: every process's command line in the manager's container, one per line.
 cmdlines() { P exec "lever--$NAME" sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null; }
 # claude_up: a claude process runs in the manager's container. Claude Code runs as
-# claude, as node with claude-code's cli, or behind scion's shell wrapper.
+# claude, as node with claude-code's cli, or behind a shell wrapper.
 # The list is read whole first: under pipefail, grep -q quitting at the first
 # match (claude starts early) leaves limactl writing to a closed pipe, and its
 # SIGPIPE failed the check with claude running.
@@ -1519,8 +1217,7 @@ ctx0=$(mtx | grep -c .)
 	echo "$ph $cl" >> "$WORK/conv-samples"
 done) &
 sampler=$!
-# GOPROXY=off (T0305): `lever up` built scion and its web UI for this pin, so
-# nothing here may ask the Go module proxy; a `go mod download` would fail.
+# GOPROXY=off (T0305): nothing here may ask the Go module proxy.
 (cd "$INST" && GOPROXY=off timeout 900 "$LEVER" conversation new --force > "$WORK/conv-new.log" 2>&1); conv_rc=$?
 touch "$WORK/conv-done"; wait "$sampler"
 tail -3 "$WORK/conv-new.log" | mask_secrets | sed 's/^/      | /'
@@ -1589,7 +1286,7 @@ check "doctor: manager agent after the new conversation" manager_ok
 check "doctor: no failed row after the new conversation" no_failed_row
 
 say "a killed manager comes back on its conversation"
-# No hub phase and no restore step: a dead container reads error at once, the
+# No restore step: a dead container reads error at once, the
 # broker logs one ERROR event, and a plain lever up resumes the same record on
 # the same conversation (claude --continue), saying why it died when podman
 # still lists the container. A transcript only this conversation holds marks
@@ -1683,7 +1380,7 @@ checkx "and takes no backup ($fbk2, $(newestbk))" '[ "$(newestbk)" = "$fbk2" ]'
 checkx "the transcript is gone" '! MG test -e "/home/scion/.claude/projects/-workspace/$KMARK2.jsonl"'
 
 say "lever attach"
-# lever attach needs no hub token: podman exec into the manager's tmux. A
+# lever attach is podman exec into the manager's tmux. A
 # detach from the guest ends it with status 0. Its terminal is script's pty,
 # fed from a fifo this run holds open. podman exec -it can return after the
 # attached process ends only once it reads its terminal again (seen live),
@@ -1693,12 +1390,9 @@ mkfifo "$WORK/attach.in"
 (cd "$INST" && exec script -qec "$LEVER attach" /dev/null < "$WORK/attach.in" > "$WORK/attach.out" 2>&1) &
 apid=$!
 exec 7>"$WORK/attach.in"
-checkx "lever attach puts a client on the manager's session" 'waitfor 30 "MG tmux list-clients -t scion 2>/dev/null | grep -q ."'
-psout=$(ps -eo args 2>/dev/null)
-checkx "no host process carries a hub token" '! grep -q SCION_HUB_TOKEN <<<"$psout"'
-check "no hub token is staged in the guest" G sh -c '! ls /run/user/$(id -u)/lever/hub-token* >/dev/null 2>&1'
-MG tmux detach-client -s scion >/dev/null 2>&1
-checkx "the detach leaves no client on the session" 'waitfor 10 "! MG tmux list-clients -t scion 2>/dev/null | grep -q ."'
+checkx "lever attach puts a client on the manager's session" 'waitfor 30 "MG tmux list-clients -t lever 2>/dev/null | grep -q ."'
+MG tmux detach-client -s lever >/dev/null 2>&1
+checkx "the detach leaves no client on the session" 'waitfor 10 "! MG tmux list-clients -t lever 2>/dev/null | grep -q ."'
 t0=$SECONDS
 sleep 2
 # Only while it still runs: with no reader the write would end this script
@@ -1767,7 +1461,6 @@ checkx "with the OAuth beta, after the agent's own" '[[ "$oline" == *"e2e-agent-
 checkx "and no x-api-key" '[[ "$oline" == *"x-api-key=\"\""* ]]'
 checkx "the token is in no file of the manager's home" '[ "$(P exec --user scion "lever--$NAME" sh -c "grep -rl -- \"$OTOK\" /home/scion 2>/dev/null | wc -l")" = 0 ]'
 checkx "the token is in no environment variable of the manager" '[ "$(P exec "lever--$NAME" sh -c "env | grep -c -- \"$OTOK\"")" = 0 ]'
-checkx "the token is no hub secret" '! hubbody "/api/v1/secrets" | grep -q -- "$OTOK"'
 # The worker on the same instance: it starts with no model credential.
 mgr agent resume worker | tail -1 | sed 's/^/      | /'
 checkx "the worker runs after the switch" 'waitfor 60 "X ps --format {{.Names}} | grep -qx lever--worker"'
@@ -1779,7 +1472,7 @@ checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.le
 kill "$FAKE_UP" 2>/dev/null
 # Subscription mode (llm_auth: subscription, manager.credential_file): the
 # token reaches the manager through an env file Lever stages for its start
-# and removes after it, never through the hub.
+# and removes after it.
 python3 - "$INST/lever.yaml" <<'PY'
 import sys
 p = sys.argv[1]
@@ -1798,8 +1491,6 @@ checkx "no env file is left in the guest after the manager's start" '[ "$(G sh -
 tlen=$(MG sh -c 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | wc -c' 2>/dev/null | tr -d ' ')
 checkx "the token's length in the manager equals the file's (${tlen:-?} bytes)" '[ -n "$tlen" ] && [ "$tlen" = "$(printf %s "$OTOK" | wc -c | tr -d " ")" ]'
 checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-sub.log" "$INST/.lever-state/runtime/agents.json"'
-nsec=$(hubbody /api/v1/secrets | grep -c CLAUDE_CODE_OAUTH_TOKEN)
-checkx "the hub's secret list holds no CLAUDE_CODE_OAUTH_TOKEN ($nsec)" '[ "$nsec" = 0 ]'
 
 fi # FOCUS
 say "teardown"
@@ -1827,8 +1518,6 @@ else
 	while [ "$NAP" = "$NJP" ]; do NAP=$(pick); done
 	cat > "$NV/lever.yaml" <<EOF
 name: $NVNAME
-scion:
-  version: $SCION_VERSION
 backend: lima
 cpus: 2
 memory: 4GiB
@@ -1867,38 +1556,43 @@ EOF
 fi
 
 fi # FOCUS
-say "legacy migration: the first lever up moves the agents off scion"
-# A second instance, brought up by the last lever that ran the manager and
-# workers on scion, with a worker holding a marker transcript and suspended
-# and the manager running with one; then lever up with this lever, refused
-# while the manager runs, lever stop, lever up killed once during
-# migrate-agents, and once more to finish.
-if [ -z "${LEGACY_LEVER:-}" ]; then
-	echo "$(ts)   SKIP: legacy migration (set LEGACY_LEVER to the last lever that ran workers on scion)"
+say "upgrade from 1.x: lever-upgrade-1x export, then import, then lever up"
+# A second instance, brought up by Lever 1.x (LEGACY_LEVER: scion runs the
+# hub, the manager and a suspended worker, each with a marker transcript,
+# and the manager writes a hub DM to the operator). Then the separate
+# upgrade tool: export with 1.x up, this lever's refusal, import, and this
+# lever's up on the imported instance. 1.x runs its own agent image
+# (LEGACY_IMAGE_TAR, an archive of an image with scion's sciontool); after
+# the export lever.yaml names this run's image and has no scion: block.
+if [ -z "${LEGACY_LEVER:-}" ] || [ -z "${LEGACY_IMAGE_TAR:-}" ]; then
+	echo "$(ts)   SKIP: upgrade from 1.x (set LEGACY_LEVER to a Lever 1.x binary and LEGACY_IMAGE_TAR to an archive of its agent image)"
 else
 	LGNAME="${NAME%e2e}lge2e"
 	LG_VM="lever-$LGNAME"
 	LG="$WORK/lg"
+	LEGACY_IMAGE="${LEGACY_IMAGE:-lever.local/lever-claude-slim}"
+	LEGACY_SCION_VERSION="${LEGACY_SCION_VERSION:-493f962f}"
 	limactl delete --force "$LG_VM" >/dev/null 2>&1
 	mkdir -p "$LG/workspace" "$LG/workers/worker"
 	touch "$LG/workspace/.gitkeep" "$LG/workers/worker/.gitkeep"
 	cp "$INST/manager.md" "$INST/console-api-key" "$LG/" && chmod 600 "$LG/console-api-key"
+	ln -f "$LEGACY_IMAGE_TAR" "$LG/legacy-img.tar" 2>/dev/null || cp "$LEGACY_IMAGE_TAR" "$LG/legacy-img.tar" || bad "copying the 1.x image archive"
 	ln -f "$INST/img.tar" "$LG/img.tar" 2>/dev/null || cp "$INST/img.tar" "$LG/img.tar" || bad "copying the image archive"
 	LJP=$(pick); LAP=$(pick); LRP=$(pick)
 	while [ "$LAP" = "$LJP" ]; do LAP=$(pick); done
 	while [ "$LRP" = "$LJP" ] || [ "$LRP" = "$LAP" ]; do LRP=$(pick); done
-	cat > "$LG/lever.yaml" <<EOF
+	# lg_config <scion block> <image> <archive>: the instance's lever.yaml.
+	lg_config() {
+		cat > "$LG/lever.yaml" <<EOF
 name: $LGNAME
-scion:
-  version: $SCION_VERSION
-backend: lima
+$1backend: lima
 cpus: 4
 memory: ${STACK_MEMORY:-6GiB}
 egress: open
 tree: workspace
 manager:
-  image: $IMAGE
-  image_tar: img.tar
+  image: $2
+  image_tar: $3
   prompt_file: manager.md
   allow_ports: []
 workers:
@@ -1917,16 +1611,18 @@ remote:
   allowed_users:
     - $OPERATOR
 EOF
+	}
+	lg_config "scion:
+  version: $LEGACY_SCION_VERSION
+" "$LEGACY_IMAGE" legacy-img.tar
 	LGG() { limactl shell --workdir / "$LG_VM" -- "$@"; }
 	# LP <args...>: podman in the legacy guest, each argument passed as is.
 	LP() { LGG sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
-	lgup() { local log=$1; shift; (cd "$LG" && timeout 3600 "$@" apply > "$log" 2>&1); }
+	LPX() { curl -sS -m 30 -H "Host: 127.0.0.1:$LRP" -H "Tailscale-User-Login: $OPERATOR" "$@"; }
 	LMARK="stack-e2e-legacy-$$"
-	# A transcript claude --continue can load, and the harness counts (a
-	# user message with its uuid, in a file named <session id>.jsonl, the
-	# id a UUID; the harness does not compare the line's sessionId with the
-	# name, but it matches here as claude writes it): a file it cannot
-	# load starts the worker fresh instead.
+	# A transcript claude --continue can load (a user message with its
+	# uuid, in a file named <session id>.jsonl, the id a UUID): a file it
+	# cannot load starts the agent fresh instead.
 	LSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 	LTR="/home/scion/.claude/projects/-workspace/$LSID.jsonl"
 	LLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$LSID" "$LMARK")
@@ -1936,165 +1632,113 @@ EOF
 	MSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 	MTR="/home/scion/.claude/projects/-workspace/$MSID.jsonl"
 	MLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$MSID" "$MMARK")
+
+	# 1. Lever 1.x up, with the markers and the hub DM.
 	(cd "$LG" && "$LEGACY_LEVER" init >/dev/null 2>&1)
-	lgup "$WORK/lg-up0.log" "$LEGACY_LEVER"; rc=$?
+	(cd "$LG" && timeout 3600 "$LEGACY_LEVER" apply > "$WORK/lg-up0.log" 2>&1); rc=$?
 	tail -3 "$WORK/lg-up0.log" | mask_secrets | sed 's/^/      | /'
-	checkx "the legacy lever brings the instance up ($rc)" '[ "$rc" = 0 ]'
+	checkx "Lever 1.x brings the instance up ($rc)" '[ "$rc" = 0 ]'
 	(cd "$LG" && timeout 900 "$LEGACY_LEVER" worker start worker > "$WORK/lg-start.log" 2>&1)
-	checkx "the legacy lever runs the worker on scion" 'LP ps --format "{{.Names}}" | grep -qx lever--worker'
+	checkx "1.x runs the worker on scion" 'LP ps --format "{{.Names}}" | grep -qx lever--worker'
 	LP exec --user scion lever--worker sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$LTR" "$LLINE"
 	(cd "$LG" && timeout 900 "$LEGACY_LEVER" worker suspend worker > "$WORK/lg-suspend.log" 2>&1)
 	OLD=$(LGG sh -c 'ls -d ~/.scion/project-configs/*/.scion/agents/worker/home 2>/dev/null' | head -1)
 	echo "      | scion's home of the worker: ${OLD:-(none)}"
-	checkx "scion's home holds the marker transcript" '[ -n "$OLD" ] && LGG grep -q "$LMARK" "$OLD/.claude/projects/-workspace/$LSID.jsonl"'
-	checkx "and the worker's hub token directory" 'LGG test -d "$OLD/.scion"'
-	# The manager runs on scion, with a marker transcript in its home.
-	checkx "the legacy lever runs the manager on scion" 'LP ps --format "{{.Names}}" | grep -qx "lever--$LGNAME"'
+	checkx "scion's home of the worker holds the marker transcript" '[ -n "$OLD" ] && LGG grep -q "$LMARK" "$OLD/.claude/projects/-workspace/$LSID.jsonl"'
+	checkx "1.x runs the manager on scion" 'LP ps --format "{{.Names}}" | grep -qx "lever--$LGNAME"'
 	LP exec --user scion "lever--$LGNAME" sh -c 'mkdir -p "${1%/*}" && printf "%s\n" "$2" > "$1"' _ "$MTR" "$MLINE"
 	OLDM=$(LGG sh -c "ls -d ~/.scion/project-configs/*/.scion/agents/$LGNAME/home 2>/dev/null" | head -1)
 	echo "      | scion's home of the manager: ${OLDM:-(none)}"
 	checkx "scion's home of the manager holds the marker transcript" '[ -n "$OLDM" ] && LGG grep -q "$MMARK" "$OLDM/.claude/projects/-workspace/$MSID.jsonl"'
-	checkx "and the manager's hub token directory" 'LGG test -d "$OLDM/.scion"'
-	# A hub DM with a marker before the upgrade (plan 5.2): the manager on
-	# scion writes to the operator, whom the 1.0 proxy signed in to the hub.
-	LPX() { curl -sS -m 30 -H "Host: 127.0.0.1:$LRP" -H "Tailscale-User-Login: $OPERATOR" "$@"; }
 	IMARK="stack-e2e-hub-dm-$$"
-	echo "      | the operator through the 1.0 proxy: $(LPX -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LRP/api/v1/auth/me" 2>/dev/null)"
+	echo "      | the operator through the 1.x proxy: $(LPX -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LRP/api/v1/auth/me" 2>/dev/null)"
 	o=$(LP exec "lever--$LGNAME" scion message -- "@$OPERATOR" "$IMARK" 2>&1); rc=$?
 	echo "      | $o" | tail -1 | cut -c1-200
 	checkx "the manager on scion writes a hub DM to the operator with a marker ($rc)" '[ "$rc" = 0 ]'
 
-	# The manager runs in a container with the old pasta drop-in (its
-	# loopback mapping), so this lever's first up refuses to change the
-	# drop-in and names the fix; this lever's stop powers the jail off, which
-	# ends every container. The killed manager's hub phase is not stopped, so
-	# the move below still continues its conversation.
-	(cd "$LG" && timeout 900 "$LEVER" apply > "$WORK/lg-refused.log" 2>&1); rc=$?
-	tail -2 "$WORK/lg-refused.log" | mask_secrets | sed 's/^/      | /'
-	checkx "this lever's first up refuses the drop-in change while the manager runs ($rc)" '[ "$rc" != 0 ] && grep -q "run \`lever stop\`, then \`lever up\`" "$WORK/lg-refused.log"'
-	checkx "and moved nothing" '! grep -q "off scion (" "$WORK/lg-refused.log"'
-	(cd "$LG" && timeout 900 "$LEVER" stop > "$WORK/lg-stop.log" 2>&1); rc=$?
-	tail -2 "$WORK/lg-stop.log" | mask_secrets | sed 's/^/      | /'
-	checkx "this lever's stop powers the legacy jail off ($rc)" '[ "$rc" = 0 ] && [ "$(limactl list --format "{{.Status}}" "$LG_VM" 2>/dev/null)" = Stopped ]'
+	# 8 (run first, while the instance is a never-exported 1.x install):
+	# this lever refuses it, before it touches the jail. With the scion:
+	# block still in lever.yaml the config load refuses it; without it, the
+	# 1.x detection does.
+	o=$(cd "$LG" && timeout 300 "$LEVER" up --no-attach 2>&1); rc=$?
+	echo "      | $o" | tail -1 | cut -c1-250
+	checkx "this lever's up refuses the 1.x lever.yaml's scion: block ($rc)" '[ "$rc" != 0 ] && [[ "$o" == *"scion: block was removed"* ]]'
+	lg_config "" "$IMAGE" img.tar
+	o=$(cd "$LG" && timeout 300 "$LEVER" up --no-attach 2>&1); rc=$?
+	echo "      | $o" | tail -1 | cut -c1-250
+	checkx "this lever's up refuses a never-exported 1.x install ($rc)" '[ "$rc" != 0 ] && [[ "$o" == *"this is a Lever 1.x install"* ]]'
+	checkx "and touched nothing (no agent records file)" '[ ! -e "$LG/.lever-state/runtime/agents.json" ]'
 
-	# The hub stopped before the import: an up that kills the hub the moment
-	# hub-chat-import starts fails before any agent moves, and one with
-	# --skip-chat-import goes on past the import (to migrate-agents, which
-	# then fails on the dead hub, so nothing moves here either). A guest
-	# shell is opened ahead, so the kill costs no ssh setup.
-	# hubkill_at <log> <args...>: lever apply in the background, killing the
-	# hub when hub-chat-import starts; its exit status.
-	hubkill_at() {
-		local log=$1 kp upid rc fifo="$WORK/lgkill"; shift
-		rm -f "$fifo" "$WORK/lgkill.ready"; mkfifo "$fifo"
-		(cd "$LG" && exec "$LEVER" apply "$@" > "$log" 2>&1) &
-		upid=$!
-		for _ in $(seq 1800); do grep -q "register-project \.\.\." "$log" 2>/dev/null && break; kill -0 "$upid" 2>/dev/null || break; sleep 0.2; done
-		exec 7<>"$fifo"
-		limactl shell --workdir / "$LG_VM" -- sh -c 'echo ready; read x; kill $(tr -cd 0-9 < ~/.scion/server.pid); echo killed' <&7 > "$WORK/lgkill.ready" 2>&1 &
-		kp=$!
-		for _ in $(seq 6000); do grep -q "hub-chat-import \.\.\." "$log" 2>/dev/null && break; kill -0 "$upid" 2>/dev/null || break; sleep 0.01; done
-		echo x >&7
-		wait "$upid"; rc=$?
-		wait "$kp" 2>/dev/null
-		exec 7>&-
-		echo "      | ready/killed: $(tr '\n' ' ' < "$WORK/lgkill.ready")"
-		return $rc
-	}
-	hubkill_at "$WORK/lg-imp1.log"; rc=$?
-	grep -E "hub-chat-import|chat import|could not be imported" "$WORK/lg-imp1.log" | tail -3 | mask_secrets | cut -c1-300 | sed 's/^/      | /'
-	checkx "with the hub stopped at the import, lever up fails ($rc)" '[ "$rc" != 0 ] && grep -q "hub-chat-import" "$WORK/lg-imp1.log" && ! grep -q "migrate-agents \.\.\." "$WORK/lg-imp1.log"'
-	checkx "before any agent moves" '! grep -q "off scion (" "$WORK/lg-imp1.log" && LGG test -d "$OLD" && LGG test -d "$OLDM"'
-	checkx "and writes no done mark" '[ ! -e "$LG/.lever-state/chat/hub-import.done" ]'
-	hubkill_at "$WORK/lg-imp2.log" --skip-chat-import; rc=$?
-	grep -E "hub-chat-import|as asked|migrate-agents" "$WORK/lg-imp2.log" | tail -3 | mask_secrets | cut -c1-300 | sed 's/^/      | /'
-	checkx "with --skip-chat-import the up goes on past the import (to migrate-agents)" 'grep -q "not imported, as asked" "$WORK/lg-imp2.log" && grep -q "migrate-agents \.\.\." "$WORK/lg-imp2.log"'
-	checkx "and writes the done mark" '[ -e "$LG/.lever-state/chat/hub-import.done" ]'
-	checkx "the dead hub stopped it there: nothing moved ($rc)" '[ "$rc" != 0 ] && ! grep -q "off scion (" "$WORK/lg-imp2.log" && LGG test -d "$OLD" && LGG test -d "$OLDM"'
-	# For the import below: the mark --skip-chat-import wrote is removed by
-	# hand (a test-only reset).
-	rm -f "$LG/.lever-state/chat/hub-import.done"
+	# 2. The upgrade tool, built from this tree; export with 1.x up.
+	(cd "$REPO_ROOT" && make -s lever-upgrade-1x LEVER_UPGRADE_1X_OUT="$WORK/lu" > "$WORK/lu-build.log" 2>&1); rc=$?
+	checkx "make lever-upgrade-1x builds the tool ($rc)" '[ "$rc" = 0 ] && [ -x "$WORK/lu" ]'
+	(cd "$LG" && timeout 1800 "$WORK/lu" export --lever "$LEGACY_LEVER" > "$WORK/lu-export.log" 2>&1); rc=$?
+	tail -4 "$WORK/lu-export.log" | mask_secrets | cut -c1-300 | sed 's/^/      | /'
+	checkx "lever-upgrade-1x export succeeds ($rc)" '[ "$rc" = 0 ]'
+	# 3. The bundle, the VM left running, no agent container.
+	LB="$LG/.lever-state/upgrade/1x-bundle"
+	checkx "the bundle has its manifest" '[ -s "$LB/manifest.json" ]'
+	checkx "the bundle directory is 0700" '[ "$(stat -c %a "$LB")" = 700 ]'
+	checkx "the manifest names the hub data and the hub database copy" 'python3 -c "import json,sys; f=json.load(open(sys.argv[1]))[\"files\"]; sys.exit(0 if \"hub.json\" in f and any(n.startswith(\"hub.db\") for n in f) else 1)" "$LB/manifest.json"'
+	checkx "the VM still runs" '[ "$(limactl list --format "{{.Status}}" "$LG_VM" 2>/dev/null)" = Running ]'
+	checkx "no lever--* container runs" '! LP ps --format "{{.Names}}" | grep -q "^lever--"'
+	# 4. This lever still refuses until the import.
+	o=$(cd "$LG" && timeout 300 "$LEVER" up --no-attach 2>&1); rc=$?
+	checkx "this lever's up refuses the exported install before the import ($rc)" '[ "$rc" != 0 ] && [[ "$o" == *"this is a Lever 1.x install"* ]]'
 
-	# Killed once during migrate-agents: the next up must finish the move.
-	# lever itself, not a wrapper: with timeout or a subshell between, the
-	# kill ends the wrapper and the next up races the interrupted lever's
-	# cleanup, which still holds the lifecycle lock (exit 6).
-	(cd "$LG" && exec "$LEVER" apply > "$WORK/lg-up1.log" 2>&1) &
-	upid=$!
-	for _ in $(seq 1 1800); do grep -q "migrate-agents" "$WORK/lg-up1.log" 2>/dev/null && break; kill -0 "$upid" 2>/dev/null || break; sleep 1; done
-	sleep 2
-	kill -TERM "$upid" 2>/dev/null
-	# One SIGTERM fails the step in flight and runs its cleanup; wait for
-	# lever to exit, so the next up does not find the lock held.
-	for _ in $(seq 1 300); do kill -0 "$upid" 2>/dev/null || break; sleep 1; done
-	if kill -0 "$upid" 2>/dev/null; then
-		bad "the interrupted up exits within 300s of its SIGTERM"
-		kill -KILL "$upid" 2>/dev/null
-	fi
-	wait "$upid" 2>/dev/null
-	echo "      | the interrupted up: $(grep -c 'moved worker off scion' "$WORK/lg-up1.log") move line(s)"
-	# Where the kill landed, from the state it left: the next up must finish
-	# from any of them, and the log says which one this run tested.
-	if python3 -c 'import json,sys; f=json.load(open(sys.argv[1])); sys.exit(0 if any(a["name"] == "worker" for a in f.get("agents") or []) else 1)' "$LG/.lever-state/runtime/agents.json" 2>/dev/null; then
-		lgcase="after the record was written (the hub delete done or not)"
-	elif LGG sh -c "test -d $NEWH" 2>/dev/null; then
-		lgcase="after the home moved, before the record"
-	else
-		lgcase="before the home moved"
-	fi
-	echo "      | the kill landed $lgcase"
-	if python3 -c 'import json,sys; f=json.load(open(sys.argv[1])); sys.exit(0 if any(a.get("kind") == "manager" for a in f.get("agents") or []) else 1)' "$LG/.lever-state/runtime/agents.json" 2>/dev/null; then
-		echo "      | for the manager: after its record was written"
-	elif LGG sh -c "test -d $NEWMH" 2>/dev/null; then
-		echo "      | for the manager: after its home moved, before the record"
-	else
-		echo "      | for the manager: before its home moved"
-	fi
-	lgup "$WORK/lg-up2.log" "$LEVER"; rc=$?
-	tail -4 "$WORK/lg-up2.log" | mask_secrets | sed 's/^/      | /'
-	checkx "lever up with this lever finishes the move ($rc)" '[ "$rc" = 0 ]'
-	checkx "an up log names the worker as moved, with a backup id" 'cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -q "moved worker off scion (conversation backed up as "'
-	imline=$(cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -m1 "chat import: $OPERATOR with $LGNAME")
-	echo "      | ${imline:-(no import line)}" | cut -c1-250
-	checkx "the up imported the operator's hub DM with the manager" '[[ "$imline" =~ "chat import: $OPERATOR with $LGNAME: "[1-9][0-9]*" messages imported" ]]'
-	checkx "and wrote the done mark" '[ -e "$LG/.lever-state/chat/hub-import.done" ]'
-	LDM=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms" 2>/dev/null | s4 rid "$OPERATOR" "dm:$LGNAME")
-	imp=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms/$LDM/messages?limit=200" 2>/dev/null | s4 field '",".join(str(bool(m.get("imported"))) for m in d.get("messages") or [] if "'"$IMARK"'" in m.get("text", ""))')
-	checkx "the marker is in the operator's room with the manager, as imported ($LDM: $imp)" '[ "$imp" = True ]'
-	checkx "the home is at the new path with the marker" 'LGG sh -c "grep -q $LMARK $NEWH/.claude/projects/-workspace/$LSID.jsonl"'
-	checkx "scion's old path is gone" '! LGG test -e "$OLD"'
-	checkx "the moved home holds no .scion (hub token, scion's secrets)" '! LGG sh -c "test -e $NEWH/.scion"'
-	checkx "no container of the worker is left (it stays suspended)" '! LP ps -a --format "{{.Names}}" | grep -qx lever--worker'
-	checkx "the runtime file reads the gate done, the worker suspended and continue" \
-		'python3 -c "import json,sys; f=json.load(open(sys.argv[1])); a={r[\"name\"]: r for r in f[\"agents\"]}; w=a[\"worker\"]; sys.exit(0 if f[\"migration\"] == \"done\" and w[\"desired\"] == \"suspended\" and w[\"next_start\"] == \"continue\" else 1)" "$LG/.lever-state/runtime/agents.json"'
-	checkx "a conversation backup of the worker is on the host" '[ -n "$(ls -A "$LG/.lever-state/agent-conversations/worker" 2>/dev/null)" ]'
-	lg_doctor=$(cd "$LG" && timeout 900 "$LEVER" doctor 2>&1)
-	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) the hub holds no agent" | head -1)
-	echo "      | ${r:-(no row)}" | cut -c1-300
-	checkx "doctor: the hub holds no agent, the manager's included" '[[ "$r" == ✓* ]]'
-	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) manager agent" | head -1)
-	echo "      | ${r:-(no row)}" | cut -c1-300
-	checkx "doctor: the manager row reads the record (running)" '[[ "$r" == ✓* ]]'
-	checkx "doctor: no agent hub tokens row" '! printf "%s\n" "$lg_doctor" | grep -q "agent hub tokens"'
-	# The manager: moved, recorded, and resumed on its conversation by the
-	# same up's start-manager.
-	checkx "an up log names the manager as moved, with a backup id" 'cat "$WORK/lg-up1.log" "$WORK/lg-up2.log" | grep -q "moved manager \"$LGNAME\" off scion (conversation backed up as "'
+	# 5. Import.
+	(cd "$LG" && timeout 3600 "$WORK/lu" import > "$WORK/lu-import.log" 2>&1); rc=$?
+	grep -E "^(moved|chat|removed|warning|the upgrade)" "$WORK/lu-import.log" | mask_secrets | cut -c1-300 | sed 's/^/      | /'
+	checkx "lever-upgrade-1x import succeeds ($rc)" '[ "$rc" = 0 ]'
+	checkx "the bundle is marked imported" '[ -e "$LB/imported" ]'
+	checkx "it names the worker as moved, with a backup id" 'grep -q "moved worker (conversation backed up as " "$WORK/lu-import.log"'
+	checkx "and the manager" 'grep -q "moved manager $LGNAME (conversation backed up as " "$WORK/lu-import.log"'
+	imline=$(grep -m1 "chat: $OPERATOR with $LGNAME" "$WORK/lu-import.log")
+	echo "      | ${imline:-(no chat line)}" | cut -c1-250
+	checkx "it imported the operator's hub DM with the manager" '[[ "$imline" =~ "chat: $OPERATOR with $LGNAME: "[1-9][0-9]*" messages imported" ]]'
+	checkx "the records file reads the gate done" 'python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))[\"migration\"] == \"done\" else 1)" "$LG/.lever-state/runtime/agents.json"'
+	checkx "the worker's record: suspended, its next start continue" \
+		'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; w=a[\"worker\"]; sys.exit(0 if w[\"desired\"] == \"suspended\" and w[\"next_start\"] == \"continue\" else 1)" "$LG/.lever-state/runtime/agents.json"'
+	checkx "the manager's record: kind manager, workspace ." \
+		'python3 -c "import json,sys; m=[r for r in json.load(open(sys.argv[1]))[\"agents\"] if r[\"name\"] == sys.argv[2]]; sys.exit(0 if len(m) == 1 and m[0][\"kind\"] == \"manager\" and m[0][\"workspace\"] == \".\" else 1)" "$LG/.lever-state/runtime/agents.json" "$LGNAME"'
+	checkx "the worker's home is at the new path with the marker" 'LGG sh -c "grep -q $LMARK $NEWH/.claude/projects/-workspace/$LSID.jsonl"'
+	checkx "and holds no .scion" '! LGG sh -c "test -e $NEWH/.scion"'
 	checkx "the manager's home is at the new path with the marker" 'LGG sh -c "grep -q $MMARK $NEWMH/.claude/projects/-workspace/$MSID.jsonl"'
-	checkx "scion's old path of the manager is gone" '! LGG test -e "$OLDM"'
-	checkx "the manager's moved home holds no .scion (its hub token)" '! LGG sh -c "test -e $NEWMH/.scion"'
-	checkx "the runtime file holds the manager's record: kind manager, workspace ." \
-		'python3 -c "import json,sys; f=json.load(open(sys.argv[1])); m=[r for r in f[\"agents\"] if r[\"name\"] == sys.argv[2]]; sys.exit(0 if len(m) == 1 and m[0][\"kind\"] == \"manager\" and m[0][\"workspace\"] == \".\" else 1)" "$LG/.lever-state/runtime/agents.json" "$LGNAME"'
-	checkx "a conversation backup of the manager is on the host" '[ -n "$(ls -A "$LG/.lever-state/conversations" 2>/dev/null)" ]'
-	checkx "the tree holds no enrolment ticket" '! test -e "$LG/workspace/.lever/bootstrap.json"'
+	checkx "and holds no .scion" '! LGG sh -c "test -e $NEWMH/.scion"'
+	check "~/.scion is gone from the VM" LGG sh -c '! test -e ~/.scion'
+	check "/usr/local/bin/scion is gone" LGG sh -c '! test -e /usr/local/bin/scion'
+	check "/usr/local/share/scion is gone" LGG sh -c '! test -e /usr/local/share/scion'
+	checkx "no container labelled scion.name is left" '[ -z "$(LP ps -a --filter label=scion.name --format "{{.Names}}")" ]'
+	checkx "a conversation backup of the worker is on the host" '[ -n "$(ls -A "$LG/.lever-state/agent-conversations/worker" 2>/dev/null)" ]'
+	checkx "and of the manager" '[ -n "$(ls -A "$LG/.lever-state/conversations" 2>/dev/null)" ]'
+	checkx "the 1.x hub files are gone from the state directory" '[ ! -e "$LG/.lever-state/controller.pat" ] && [ ! -e "$LG/.lever-state/hub-identity.json" ]'
+	# 6. Each step once.
+	o=$(cd "$LG" && timeout 600 "$WORK/lu" import 2>&1); rc=$?
+	checkx "import again says it was imported already ($rc)" '[ "$rc" = 0 ] && [[ "$o" == *"imported already"* ]]'
+	o=$(cd "$LG" && timeout 600 "$WORK/lu" export --lever "$LEGACY_LEVER" 2>&1); rc=$?
+	echo "      | $o" | tail -1 | cut -c1-250
+	checkx "export again is refused ($rc)" '[ "$rc" != 0 ]'
+
+	# 7. This lever's up on the imported instance.
+	(cd "$LG" && timeout 3600 "$LEVER" apply > "$WORK/lg-up1.log" 2>&1); rc=$?
+	tail -3 "$WORK/lg-up1.log" | mask_secrets | sed 's/^/      | /'
+	checkx "lever up on the imported instance succeeds ($rc)" '[ "$rc" = 0 ]'
 	checkx "the manager runs on podman" 'LP ps --format "{{.Names}} {{.Labels}}" | grep "^lever--$LGNAME " | grep -q "lever.agent:$LGNAME"'
 	checkx "PID 1 in the manager is lever-agent" '[ "$(LP exec "lever--$LGNAME" cat /proc/1/comm)" = lever-agent ]'
-	checkx "the manager continues its session (claude --continue)" 'LP exec "lever--$LGNAME" sh -c "cat /proc/[0-9]*/cmdline 2>/dev/null | tr \"\\000\" \" \"" | grep -q -- "--continue"'
+	lgmcont() { LP exec --user scion "lever--$LGNAME" sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
+	checkx "the manager continues its session (claude --continue)" 'waitfor 30 lgmcont'
 	checkx "the manager's marker transcript is still there" 'LP exec --user scion "lever--$LGNAME" grep -q "$MMARK" "$MTR"'
 	checkx "the manager's home has no .scion" '! LP exec --user scion "lever--$LGNAME" test -e /home/scion/.scion'
-	mpenv=$(LP exec "lever--$LGNAME" sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || :)
-	checkx "PID 1's environment in the manager has no SCION_ name (names only)" 'printf "%s\n" "$mpenv" | grep -qx HOME && ! printf "%s\n" "$mpenv" | grep -q "^SCION_"'
-	checkx "the manager's first start removed scion's hooks from settings.json" '! LP exec --user scion "lever--$LGNAME" grep -q sciontool /home/scion/.claude/settings.json'
-	checkx "and scion's skills" '! LP exec --user scion "lever--$LGNAME" test -e /home/scion/.claude/skills/scion-messaging'
+	checkx "its settings.json carries no sciontool hook" '! LP exec --user scion "lever--$LGNAME" grep -q sciontool /home/scion/.claude/settings.json'
+	checkx "and its home no scion skill" '! LP exec --user scion "lever--$LGNAME" test -e /home/scion/.claude/skills/scion-messaging'
+	LDM=""
+	for _ in $(seq 30); do
+		LDM=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms" 2>/dev/null | s4 rid "$OPERATOR" "dm:$LGNAME")
+		[ -n "$LDM" ] && break
+		sleep 2
+	done
+	imp=$(LPX "http://127.0.0.1:$LRP/lever/api/rooms/$LDM/messages?limit=200" 2>/dev/null | s4 field '",".join(str(bool(m.get("imported"))) for m in d.get("messages") or [] if "'"$IMARK"'" in m.get("text", ""))')
+	checkx "the hub DM's marker is in the operator's room with the manager, as imported ($LDM: $imp)" '[ "$imp" = True ]'
 	limactl copy "$WORK/capcall.py" "$LG_VM:/tmp/capcall.py" >/dev/null && LP cp /tmp/capcall.py "lever--$LGNAME:/tmp/capcall.py"
 	lcap() { LP exec --user scion -e HOME=/home/scion "lever--$LGNAME" python3 /tmp/capcall.py "$@" 2>&1 | tail -1; }
 	for _ in $(seq 40); do LP exec "lever--$LGNAME" test -s /home/scion/.lever-id/agent.crt 2>/dev/null && break; sleep 3; done
@@ -2106,27 +1750,23 @@ EOF
 	(cd "$LG" && timeout 900 "$LEVER" worker resume worker > "$WORK/lg-resume.log" 2>&1); rc=$?
 	tail -2 "$WORK/lg-resume.log" | sed 's/^/      | /'
 	if [ "$rc" != 0 ]; then
-		# lever removes a container that died at its start, so its log is
-		# read from the journal (since the resume: scion's container had the
-		# same name) when podman has none.
 		echo "      | the worker's container log:"
 		LGG sh -c 'export XDG_RUNTIME_DIR=/run/user/$(id -u); podman logs --tail 40 lever--worker 2>/dev/null || journalctl --user -q -o cat -n 40 --since "@$1" CONTAINER_NAME=lever--worker 2>&1' _ "$lgsince" |
 			grep -v '^[[:space:]]*$' | mask_secrets | cut -c1-400 | sed 's/^/      |   /'
 	fi
 	checkx "the worker resumes on podman ($rc)" '[ "$rc" = 0 ] && LP ps --format "{{.Names}}" | grep -qx lever--worker'
 	checkx "PID 1 in it is lever-agent" '[ "$(LP exec lever--worker cat /proc/1/comm)" = lever-agent ]'
-	# --continue on claude's own command line, one process a line.
 	lgcontinued() { LP exec --user scion lever--worker sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\000" " " < "$f"; echo; done' 2>/dev/null | grep -E "(^|[/ ])claude " | grep -q -- "--continue"; }
-	checkx "it continues the session (claude --continue)" 'lgcontinued'
-	checkx "the marker transcript is still there" 'LP exec --user scion lever--worker grep -q "$LMARK" "$LTR"'
-	checkx "the worker's settings.json is there" 'LP exec --user scion lever--worker test -s /home/scion/.claude/settings.json'
-	checkx "the first start removed scion's hooks from settings.json" '! LP exec --user scion lever--worker grep -q sciontool /home/scion/.claude/settings.json'
-	checkx "and scion's skills" '! LP exec --user scion lever--worker test -e /home/scion/.claude/skills/scion-messaging'
-	lgup "$WORK/lg-up3.log" "$LEVER"; rc=$?
-	checkx "a second lever up succeeds ($rc)" '[ "$rc" = 0 ]'
-	checkx "and has nothing to move" '! grep -q "off scion (" "$WORK/lg-up3.log"'
+	checkx "it continues the session (claude --continue)" 'waitfor 30 lgcontinued'
+	checkx "the worker's marker transcript is still there" 'LP exec --user scion lever--worker grep -q "$LMARK" "$LTR"'
+	checkx "its settings.json carries no sciontool hook" '! LP exec --user scion lever--worker grep -q sciontool /home/scion/.claude/settings.json'
+	checkx "and its home no scion skill" '! LP exec --user scion lever--worker test -e /home/scion/.claude/skills/scion-messaging'
+	lg_doctor=$(cd "$LG" && timeout 900 "$LEVER" doctor 2>&1)
+	r=$(printf '%s\n' "$lg_doctor" | grep -E "^(✓|✗|!|-) manager agent" | head -1)
+	echo "      | ${r:-(no row)}" | cut -c1-300
+	checkx "doctor: the manager row reads the record" '[[ "$r" == ✓* ]] || fake_key_row "$r"'
 	(cd "$LG" && "$LEVER" destroy 2>&1 | tail -1)
-	if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$LG_VM"; then bad "VM $LG_VM still present after destroy"; else ok "legacy VM torn down"; fi
+	if limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$LG_VM"; then bad "VM $LG_VM still present after destroy"; else ok "upgrade VM torn down"; fi
 fi
 
 end_phase

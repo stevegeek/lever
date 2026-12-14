@@ -21,18 +21,17 @@ func TestE2EMaskCoversLeversRedaction(t *testing.T) {
 	}
 	cases := []struct{ line, secret string }{
 		{"podman run -e CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdefghijklmnop img", "abcdefghijklmnop"},
-		{"podman run --env=SCION_HUB_SECRET_VALUE=opaque-value-1 img", "opaque-value-1"},
+		{"podman run --env=HUB_SECRET_VALUE=opaque-value-1 img", "opaque-value-1"},
 		{"podman run -e HUB_URL=http://hub:9810/opaque-value-2 img", "opaque-value-2"},
 		{"raw sk-ant-api03-abcdefghijklmnop", "abcdefghijklmnop"},
 		{"token ghs_ABCDEFGHIJKLMNOPQRSTUV", "ABCDEFGHIJKLMNOPQRSTUV"},
-		{"pat scion_pat_abcdefghijkl in use", "abcdefghijkl"},
 		{"token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig-part", "eyJzdWIiOiJ4In0"},
 		{"Authorization: Bearer abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz"},
 		{"Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
 		{"X-Lever-Token: 0123456789abcdef", "0123456789abcdef"},
 		{"use bearer abcdefghijklmnopqrstuvwxyz now", "abcdefghijklmnopqrstuvwxyz"},
-		{"scion server start --session-secret=hunter2hunter2", "hunter2hunter2"},
-		{"scion server start --session-secret VALUE123", "VALUE123"},
+		{"lever remote serve --session-secret=hunter2hunter2", "hunter2hunter2"},
+		{"lever remote serve --session-secret VALUE123", "VALUE123"},
 		{"x --api-token=abc123", "abc123"},
 		{"x --api-password opaque-value-3", "opaque-value-3"},
 	}

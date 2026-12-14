@@ -62,10 +62,6 @@ word PONG and nothing else. Do not use any tools.
 EOF
 cat > "$INST/lever.yaml" <<EOF
 name: $NAME
-scion:
-  # Must stay >= ce96122c: a pre-enforcement pin (68507153) cannot catch the
-  # as_needed injection or plaintext-encoding regressions this suite exists for.
-  version: ${SCION_VERSION:-e82a2a08}
 backend: orbstack
 egress: closed
 tree: workspace

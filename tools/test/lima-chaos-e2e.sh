@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live Lima e2e of lever's lifecycle under races and faults. Every agent,
-# the manager included, runs on Lever's own podman runtime; the hub still
-# runs, for web identity only. After one bring-up (a manager and a worker) it:
+# the manager included, runs on Lever's own podman runtime. After one
+# bring-up (a manager and a worker) it:
 #   - holds the lifecycle lock and runs every command that takes it: each
 #     exits 6 at once, names the holder and stages no enrolment ticket;
 #   - races two lever commands at a time (up, apply, stop --keep-vm,
@@ -9,11 +9,10 @@
 #     with both done, or one done and one clean refusal (exit 6 naming the
 #     holder, or a worker verb's JSON refusal with a reason), and a plain
 #     `lever up` then converges;
-#   - kills the hub, the host broker, lever itself or the guest (limactl stop
-#     -f) once a chosen step of `lever up` has started, and checks that the
-#     next `lever up` converges on the same manager record, keeping its
-#     conversation (a hub killed during start-manager leaves the manager's
-#     container untouched: the hub is no part of its start);
+#   - kills the host broker, lever itself or the guest (limactl stop -f)
+#     once a chosen step of `lever up` has started, and checks that the next
+#     `lever up` converges on the same manager record, keeping its
+#     conversation;
 #   - faults the manager: its init killed, its container removed, its tmux
 #     server killed, lever killed during a reshape and during a --fresh, and
 #     the guest killed under it. A plain `lever up` converges each time, on
@@ -33,8 +32,7 @@
 # check). This script never builds the image: that alone can take longer
 # than the budget.
 #
-# Env: SCION_VERSION (default: the release pin), IMAGE_TAR, IMAGE_CACHE, IMAGE
-# (default lever.local/lever-claude-slim), LEVER (default ~/.local/bin/lever),
+# Env: IMAGE_TAR, IMAGE_CACHE, IMAGE (default lever.local/lever-claude), LEVER (default ~/.local/bin/lever),
 # CHAOS_NAME (default chaose2e; must end in e2e), CHAOS_BUDGET (seconds,
 # default 1800), CHAOS_OFFSET (seconds between the two commands of a race,
 # default 0.3), CHAOS_ONLY (a regex: run only the scenarios whose name
@@ -53,8 +51,7 @@ case $NAME in
 esac
 VM="lever-${NAME}"
 LEVER="${LEVER:-$HOME/.local/bin/lever}"
-IMAGE="${IMAGE:-lever.local/lever-claude-slim}"
-SCION_VERSION="${SCION_VERSION:-$(sed -n 's/^const ReleasePin = "\(.*\)"/\1/p' "$REPO_ROOT/internal/provision/scionbin/release.go")}"
+IMAGE="${IMAGE:-lever.local/lever-claude}"
 BUDGET="${CHAOS_BUDGET:-1800}"
 OFFSET="${CHAOS_OFFSET:-0.3}"
 ONLY="${CHAOS_ONLY:-}"
@@ -76,7 +73,7 @@ phase_name=""
 # shellcheck disable=SC2034
 phase_start=$SECONDS
 phase_times=""
-for f in ts end_phase say ok bad check checkx port_busy pick G X P running image_key hubbody cmdlines claude_up waitfor; do
+for f in ts end_phase say ok bad check checkx port_busy pick G X P running image_key cmdlines claude_up waitfor; do
 	# shellcheck source=/dev/null
 	source <(fn_from "$STACK" "$f")
 	declare -F "$f" >/dev/null || { echo "$STACK no longer defines $f(); update this script"; exit 1; }
@@ -134,7 +131,7 @@ export PATH LEVER_PROGRESS=plain
 JP=$(pick); AP=$(pick)
 while [ "$AP" = "$JP" ]; do AP=$(pick); done
 
-say "build (scion $SCION_VERSION, lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
+say "build (lever $LEVER_VERSION, jail ABI $JAIL_ABI, $ARCH)"
 echo "lever: $("$LEVER" version 2>&1 | head -1)"
 mkdir -p "$WORK/bin"
 (cd "$REPO_ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags "-X github.com/stevegeek/lever/internal/agent.Version=$LEVER_VERSION" -o "$WORK/bin/lever-agent" ./cmd/lever-agent) || exit 1
@@ -148,8 +145,6 @@ printf 'sk-ant-FAKE-chaos-%s' "$$" > "$INST/console-api-key"; chmod 600 "$INST/c
 ln -f "$IMAGE_TAR" "$INST/img.tar" 2>/dev/null || cp "$IMAGE_TAR" "$INST/img.tar"
 cat > "$INST/lever.yaml" <<EOF
 name: $NAME
-scion:
-  version: $SCION_VERSION
 backend: lima
 cpus: 4
 memory: 6GiB
@@ -258,13 +253,11 @@ upna "$WORK/up.log"; rc=$?
 tail -12 "$WORK/up.log" | mask_secrets | sed 's/^/      | /'
 checkx "the first up succeeds ($rc)" '[ "$rc" = 0 ]'
 if running; then ok "the manager runs"; else bad "the manager runs"; exit 1; fi
-PROJ=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project_id"])' "$INST/.lever-state/hub-identity.json")
 lv "$WORK/wstart.log" 600 worker start worker --task-file "$WORK/task.txt" --json; rc=$?
 checkx "the worker starts ($rc)" '[ "$rc" = 0 ]'
 P exec --user scion "lever--$NAME" sh -c 'mkdir -p /home/scion/.claude/projects/-workspace && echo chaos-old > /home/scion/.claude/projects/-workspace/chaos-old.jsonl'
 ID=$(mgrid)
 checkx "the manager has a record ($ID)" '[ -n "$ID" ] && [ "$ID" != none ]'
-checkx "the hub lists no agent" '[ "$(hubbody /api/v1/agents | python3 -c "import json,sys; print(len(json.load(sys.stdin).get(\"agents\") or []))")" = 0 ]'
 
 # The worker on Lever's podman runtime.
 WREC="$INST/.lever-state/runtime/agents.json"
@@ -356,7 +349,7 @@ stages() { [ "$1" = up ] || [ "$1" = apply ]; }
 # outcome <key> <log> <rc> <other>: ok, refused (cleanly) or bad.
 outcome() {
 	local key=$1 log=$2 rc=$3 other=$4 allowed="busy no-operator-socket runtime-unavailable"
-	# A stop takes the hub and the broker away under a worker verb.
+	# A stop takes the broker away under a worker verb.
 	[ "$other" = stop ] && allowed="$allowed hub-refused not-live runtime-error"
 	[ "$rc" = 0 ] && { echo ok; return; }
 	case $key in
@@ -446,7 +439,6 @@ fault() {
 	else
 		killed=1
 		case $kind in
-		hub) G sh -c 'p=$(tr -cd 0-9 < ~/.scion/server.pid); [ -n "$p" ] && kill -9 "$p"' || killed=0 ;;
 		broker) pkill -9 -f "broker serve .*$INST/" || killed=0 ;;
 		lever) pkill -9 -P "$pid" || killed=0 ;;
 		guest) timeout 300 limactl stop -f "$VM" >/dev/null 2>&1 || killed=0 ;;
@@ -455,17 +447,7 @@ fault() {
 	fi
 	reap "$pid" 300; rc=$?
 	echo "      | the faulted up ended with $rc: $(tail -1 "$log" | mask_secrets | cut -c1-200)"
-	local cid1=""
-	if [ "$kind" = hub ] && [ "$step" = start-manager ]; then
-		# The hub is no part of the manager's start: the faulted up started
-		# it, and the next up leaves its container alone.
-		cid1=$(X inspect -f '{{.Id}}' "lever--$NAME" 2>/dev/null)
-		checkx "$kind@$step: the manager runs after the faulted up" '[ -n "$cid1" ] && running'
-	fi
 	converged "$kind@$step" "$WORK/fault-$kind-$step.up.log" "$ID"
-	if [ -n "$cid1" ]; then
-		checkx "$kind@$step: the next up left the manager's container as it was" '[ "$(X inspect -f "{{.Id}}" "lever--$NAME" 2>/dev/null)" = "$cid1" ]'
-	fi
 }
 
 # mfault <kind>: a fault under the running manager, then a plain up.
@@ -591,7 +573,7 @@ for r in "up apply" "up conv" "stop up" "apply wresume" "conv wnew" "wresume wne
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
 done
-for f in "hub start-manager 2" "broker start-manager 1" "lever start-manager 3" "guest start-manager 2"; do
+for f in "broker start-manager 1" "lever start-manager 3" "guest start-manager 2"; do
 	# shellcheck disable=SC2086
 	set -- $f
 	if fits 420 "fault $1@$2"; then fault "$1" "$2" "$3"; fi
@@ -611,15 +593,12 @@ for r in "wresume wstop" "stop wresume"; do
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
 done
-# A lever up killed during migrate-agents is the stack e2e's (LEGACY_LEVER):
-# it needs an instance the last stage-1 lever brought up.
-skip "migration-killed (run the stack e2e with LEGACY_LEVER)"
 for r in "up stop" "up wresume" "up wnew" "apply stop" "apply conv" "apply wnew" "stop conv" "stop wnew" "conv wresume"; do
 	# shellcheck disable=SC2086
 	set -- $r
 	if fits 240 "race $1/$2"; then race "$1" "$2"; fi
 done
-for f in "hub hub-identity 0" "guest scion-server 0" "broker mint-manager-bootstrap 0"; do
+for f in "guest mint-manager-bootstrap 0" "broker mint-manager-bootstrap 0"; do
 	# shellcheck disable=SC2086
 	set -- $f
 	if fits 420 "fault $1@$2"; then fault "$1" "$2" "$3"; fi

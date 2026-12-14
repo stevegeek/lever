@@ -53,7 +53,7 @@ aroom() { achatrooms "$1" | s4 agentroom "$2" ${3:+"$3"}; }
 # inpane <agent> <text>: the agent's pane, or its transcripts (Claude Code
 # folds a long paste), hold the text.
 inpane() {
-	PA exec --user scion "lever--$1" sh -c 'tmux capture-pane -p -J -t scion:agent -S -5000 2>/dev/null | grep -qF -- "$1" ||
+	PA exec --user scion "lever--$1" sh -c 'tmux capture-pane -p -J -t lever:agent -S -5000 2>/dev/null | grep -qF -- "$1" ||
 		grep -lqF -- "$1" /home/scion/.claude/projects/*/*.jsonl 2>/dev/null' _ "$2" 2>/dev/null
 }
 # mref <agent> <message id>: the ref of the message's delivery to the agent,
@@ -451,8 +451,8 @@ while True:
     os.write(1, "".join(out).encode("utf-8", "replace"))
 PY
 limactl copy "$WORK/standin.py" "$VM:/tmp/standin.py" >/dev/null && X cp /tmp/standin.py lever--worker3:/tmp/standin.py && X exec lever--worker3 chmod 0755 /tmp/standin.py
-PA exec --user scion lever--worker3 tmux respawn-pane -k -t scion:agent "python3 /tmp/standin.py $LIVEMARK"
-checkx "worker3's pane runs the stand-in" 'waitfor 10 "PA exec --user scion lever--worker3 tmux capture-pane -p -t scion:agent | grep -q $LIVEMARK"'
+PA exec --user scion lever--worker3 tmux respawn-pane -k -t lever:agent "python3 /tmp/standin.py $LIVEMARK"
+checkx "worker3's pane runs the stand-in" 'waitfor 10 "PA exec --user scion lever--worker3 tmux capture-pane -p -t lever:agent | grep -q $LIVEMARK"'
 proxy "$OPERATOR" -N -m 15 "http://127.0.0.1:$RP/lever/api/agents/worker3/live" > "$WORK/live.out" 2>/dev/null
 checkx "an operator's stream carries the marker the agent printed" 'grep -q "^event: pane" "$WORK/live.out" && grep -q "$LIVEMARK" "$WORK/live.out"'
 checkx "with the escape sequence removed" '! grep -qi "\\\\u001b" "$WORK/live.out" && ! grep -q $'"'"'\x1b'"'"' "$WORK/live.out"'
@@ -482,7 +482,7 @@ print(json.dumps({"port": int(a[1]), "chrome": a[2], "agent": "worker3", "mark":
 if [ -z "$CHROME" ] || [ ! -d "$PWNODE/playwright-core" ]; then
 	bad "the terminal checks need Playwright's Chromium and playwright-core ($CHROME, $PWNODE)"
 else
-	SIZE_CMD="limactl shell --workdir / $VM -- sh -c 'XDG_RUNTIME_DIR=/run/user/\$(id -u) podman exec --user scion lever--worker3 tmux display -p -t scion:agent \"#{pane_width}x#{pane_height}\"'" \
+	SIZE_CMD="limactl shell --workdir / $VM -- sh -c 'XDG_RUNTIME_DIR=/run/user/\$(id -u) podman exec --user scion lever--worker3 tmux display -p -t lever:agent \"#{pane_width}x#{pane_height}\"'" \
 		NODE_PATH="$PWNODE" NODE_NO_WARNINGS=1 timeout 600 node "$REPO_ROOT/tools/test/stack-e2e-terminal.mjs" "$WORK/term.json" > "$WORK/term.out" 2>"$WORK/term.err"
 	python3 -c 'import json, sys
 try:
@@ -497,7 +497,7 @@ for k, c in d["checks"].items():
 	done < "$WORK/term.checks"
 	[ -s "$WORK/term.err" ] && tail -5 "$WORK/term.err" | sed 's/^/      | /'
 fi
-checkx "the typed text is in the pane (capture-pane)" 'PA exec --user scion lever--worker3 tmux capture-pane -p -J -t scion:agent -S -2000 | grep -qF "typed$TAG<CR>"'
+checkx "the typed text is in the pane (capture-pane)" 'PA exec --user scion lever--worker3 tmux capture-pane -p -J -t lever:agent -S -2000 | grep -qF "typed$TAG<CR>"'
 code=$(areq "$OPERATOR" POST /lever/api/agents/worker3/terminal '{}'); TK=$(aout 'd.get("ticket", "")')
 checkx "the ticket route answers a ticket and the pane's size ($code)" '[ "$code" = 200 ] && [ -n "$TK" ] && [ -n "$(aout "d.get(\"cols\", \"\")")" ]'
 # wscode <login> <origin or -> <ticket or ->: the status of a WebSocket
@@ -734,26 +734,22 @@ checkx "off room_contacts (and crew's people), the contact's next request for cr
 write_config "$IMAGE_LINE"
 up 2
 
-say "identity from lever.yaml: the hub stopped, paths outside /lever/, a login removed"
-G sh -c 'kill $(tr -cd 0-9 < ~/.scion/server.pid)' 2>/dev/null
-checkx "the hub is stopped" 'waitfor 20 "! G curl -s -m 2 -o /dev/null http://127.0.0.1:8080/healthz"'
+say "identity from lever.yaml: paths outside /lever/, a login removed"
 checkx "the page loads ($(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/chat"))" '[ "$(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/chat")" = 200 ]'
 checkx "the room list answers ($(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/api/rooms"))" '[ "$(pcode "$OPERATOR" "http://127.0.0.1:$RP/lever/api/rooms")" = 200 ]'
 proxy "$OPERATOR" -N -m 12 "http://127.0.0.1:$RP/lever/api/events" > "$WORK/events.out" 2>/dev/null &
 evp=$!
 sleep 3
-r=$(rpost "$OPERATOR" "$OPDM" "stack e2e post with the hub stopped"); MH=${r#* }
+r=$(rpost "$OPERATOR" "$OPDM" "stack e2e post on lever's own identity"); MH=${r#* }
 checkx "a post answers 201 ($r)" '[ "${r%% *}" = 201 ]'
 wait "$evp"
 checkx "and the event stream names its room" 'grep -q "^event: update" "$WORK/events.out" && grep -qF "\"room\":\"$OPDM\"" "$WORK/events.out"'
 checkx "it reaches the manager" 'waitfor 40 "delivered $NAME $MH"'
 p404=""
-for p in /api/v1/auth/me /api/v1/agents /api/v1/chat/dms /scion /auth/login /healthz /static/app.js /leverx/chat; do p404="$p404 $(pcode "$OPERATOR" "http://127.0.0.1:$RP$p")"; done
+for p in /api/v1/auth/me /api/v1/agents /api/v1/chat/dms /hub /auth/login /healthz /static/app.js /leverx/chat; do p404="$p404 $(pcode "$OPERATOR" "http://127.0.0.1:$RP$p")"; done
 checkx "paths outside /lever/ answer 404 ($p404)" '[ "$p404" = "$(printf " 404%.0s" $(seq 8))" ]'
 checkx "/ redirects to the chat page" '[[ "$(proxy "$OPERATOR" -o /dev/null -w "%{http_code} %{redirect_url}" "http://127.0.0.1:$RP/")" == 30[1278]" "*/lever/chat ]]'
-checkx "a contact's hub path answers 404 too" '[ "$(pcode "$CONTACT" "http://127.0.0.1:$RP/api/v1/auth/me")" = 404 ]'
-up 3
-checkx "lever apply starts the hub again" 'waitfor 30 "G curl -s -m 2 -o /dev/null http://127.0.0.1:8080/healthz"'
+checkx "a contact's old hub API path answers 404 too" '[ "$(pcode "$CONTACT" "http://127.0.0.1:$RP/api/v1/auth/me")" = 404 ]'
 write_config "$IMAGE_LINE" "    - { login: contact2@example.com, tier: contact, agents: [$NAME] }"
 up 2
 code=$(pcode contact2@example.com "http://127.0.0.1:$RP/lever/api/rooms")

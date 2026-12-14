@@ -11,18 +11,22 @@ version bump moves the block under the new version heading.
 
 - **`templates[].egress: closed` seals one template's agents.** Their containers reach the broker's
   jail port and their own loopback, and nothing else, over IPv4 and IPv6, beside open agents in the
-  same instance. Lever installs the rules in the container's network namespace from the guest,
-  reads them back, and only then starts the image; a start whose rules are not in place fails and
-  leaves no container. The template needs `llm_auth: api-key`, and `egress: open` in an instance
+  same instance. Lever installs the rules in the container's network namespace from the guest and
+  reads them back before it starts the image, and checks them again after; a start whose rules are
+  not in place fails. Such a container has no Linux capability. The template needs `llm_auth: api-key`, and `egress: open` in an instance
   whose `egress` is closed is refused at load. An agent keeps its own posture: a resume tightens it
-  to its template's and never opens it. Existing templates and agents are unchanged.
+  to its template's and never opens it. Existing templates and agents are unchanged. The runtime
+  records file (`.lever-state/runtime/agents.json`) gets new fields for closed agents and for agents
+  with an input, and an older Lever refuses a file that holds them: destroy those agents before you
+  go back.
 - **A spawn can take an input.** `templates[].input_root` names a host directory, and `--input NAME`
   (`lever agent spawn` and the ssh `spawn`) copies its subdirectory `NAME` into the new agent's
   workspace, read-only to the agent at `/workspace/input` at every start. A missing, unsafe or
-  too large input is refused (`bad-input`) before anything is created. Destroy never touches the
-  original.
+  too large input, or one for a template that takes none, is refused (`bad-input`) before anything
+  is created, and never as busy. Destroy never touches the original.
 - **`lever agent list` shows egress**, for templates and agents, and so do `--json`, remote-verb
-  `list --json` and doctor's *spawned agents* row.
+  `list --json` and doctor's *spawned agents* row. A closed agent whose running container is not
+  proven sealed shows `unproven`. `spawn --json`, remote-verb's too, gives the new agent's `egress`.
 
 ### Changed
 

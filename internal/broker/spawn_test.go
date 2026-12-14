@@ -60,6 +60,13 @@ func sessionTemplate(tree string, opts ...func(*TemplateSpec)) TemplateSpec {
 
 func newSpawnEnv(t *testing.T, saved AgentsState, opts ...func(*TemplateSpec)) *spawnEnv {
 	t.Helper()
+	return newSpawnEnvWith(t, saved, nil, opts...)
+}
+
+// newSpawnEnvWith is newSpawnEnv with the broker's dispatch config changed
+// by dispatch.
+func newSpawnEnvWith(t *testing.T, saved AgentsState, dispatch func(*DispatchConfig), opts ...func(*TemplateSpec)) *spawnEnv {
+	t.Helper()
 	tree := t.TempDir()
 	e := &spawnEnv{rt: &fakeRuntime{agents: map[string][]agentrt.Agent{}}, tree: tree, archives: filepath.Join(t.TempDir(), "archives"), saved: saved}
 	cfg := testConfig(t, withManager("test-manager", "appname"), withRuntime(e.rt, WorkerSpec{Name: "worker"}))
@@ -90,6 +97,9 @@ func newSpawnEnv(t *testing.T, saved AgentsState, opts ...func(*TemplateSpec)) *
 		defer e.mu.Unlock()
 		e.revoked = rs
 		return nil
+	}
+	if dispatch != nil {
+		dispatch(&cfg.Dispatch)
 	}
 	e.b = New(cfg)
 	e.b.liveInterval = 0

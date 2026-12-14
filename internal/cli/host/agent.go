@@ -30,11 +30,13 @@ func newAgentCmd() *cobra.Command {
 
 // agentResult is the --json line of spawn and destroy.
 type agentResult struct {
-	Name       string   `json:"name,omitempty"`
-	Template   string   `json:"template,omitempty"`
-	Label      string   `json:"label,omitempty"`
-	Memory     string   `json:"memory,omitempty"`
-	Input      string   `json:"input,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Template string `json:"template,omitempty"`
+	Label    string `json:"label,omitempty"`
+	Memory   string `json:"memory,omitempty"`
+	Input    string `json:"input,omitempty"`
+	// Egress is the new agent's posture (spawn).
+	Egress     string   `json:"egress,omitempty"`
 	OK         bool     `json:"ok"`
 	Phase      string   `json:"phase,omitempty"`
 	Was        string   `json:"was,omitempty"`
@@ -140,6 +142,7 @@ func newAgentSpawnCmd() *cobra.Command {
 				return err
 			}
 			res.OK, res.Name, res.Phase = true, safeToken(resp.Name), safeToken(resp.Phase)
+			res.Egress = knownEgress(resp.Egress)
 			if resp.Memory != "" {
 				res.Memory = memoryToken(resp.Memory)
 			}
@@ -317,11 +320,15 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 }
 
 // egressToken is an egress posture for the terminal, "-" when unknown.
-func egressToken(s string) string {
-	if s == broker.EgressClosed || s == broker.EgressOpen {
+func egressToken(s string) string { return cmp.Or(knownEgress(s), "-") }
+
+// knownEgress is s when it is one of the broker's postures, else "".
+func knownEgress(s string) string {
+	switch s {
+	case broker.EgressClosed, broker.EgressOpen, broker.EgressUnproven:
 		return s
 	}
-	return "-"
+	return ""
 }
 
 // creatorOf is a record's creator for the terminal: an agent or manager

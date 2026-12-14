@@ -36,7 +36,9 @@ Validated (by hand or by an automated gate):
 Not validated:
 
 - `templates[].egress: closed` and a spawn's `--input` in a VM: the stack e2e (`tools/test/lima-stack-e2e.sh`) checks
-  them, and has not been run with those sections. The ruleset itself is loaded and read back with the real
+  them. Its checks of the seal, of `/llm`, of suspend and resume, of failing rules and of the read-only
+  input have passed in a Lima VM; those of the container's capabilities, raw packets, `AF_VSOCK`, the input's
+  modes and a running agent whose template closes have not been run. The ruleset itself is loaded and read back with the real
   iptables in a throwaway network namespace by the unit tests.
 - The in-container claude driving a first-party tool (`/mcp/db/`) end-to-end.
 - A running session's pickup of a rotated LLM bearer token (`ANTHROPIC_AUTH_TOKEN`, api-key mode):

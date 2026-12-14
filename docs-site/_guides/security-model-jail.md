@@ -150,11 +150,19 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   leaves the guest, so this only narrows: a template cannot open a closed jail (refused at load).
   Lever installs it between `podman init`, which makes the namespace, and `podman start`, which
   runs the image's first process; reads both families back and compares them with what it installed;
-  and checks that the container's first process is the same before and after the start. Any failure
-  removes the container. A start makes a new namespace, so every start and resume does this again.
-  The namespace belongs to the jail user's rootless user namespace, the parent of the container's,
-  so no process in the container can change the rules, root with every capability of its own
-  namespace included. A closed agent still reaches the model and the broker tools it was granted: a tool
+  and checks that the container's first process is the same before and after the start. On a failure
+  it removes the container. A start makes a new namespace, so every start and resume does this again.
+  Two limits of that. If the waiting first process dies between the last check and `podman start`,
+  podman makes the container's namespace again, without rules, and the image runs open until the
+  check after the start, moments later, removes it. And if that removal fails, the container lives
+  on: the start has failed, the agent is listed as `unproven` and not as closed, and the next
+  resume reads the live rules, removes a container without them, and refuses when it cannot.
+  Changing the rules takes `CAP_NET_ADMIN` over the namespace. A closed agent's container is created
+  with `--cap-drop=all` and runs as an ordinary user, so none of its processes has that capability,
+  and no setuid program gives it, whichever user namespace owns the network namespace. The rules
+  are IP rules: raw link-layer packets, which they do not see, need `CAP_NET_RAW`, dropped with the
+  rest, and they say nothing about `AF_VSOCK`, the virtual machine's own socket family, which the
+  stack e2e probes. A closed agent still reaches the model and the broker tools it was granted: a tool
   that fetches from the internet, or a server-side tool of the model API, is a way out for it.
 
 **Enforcement** of the instance's posture lives in the jail's network namespace, for both postures. A **non-privileged** agent

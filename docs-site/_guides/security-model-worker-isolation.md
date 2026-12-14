@@ -420,7 +420,9 @@ never the manager's or the page's. Config load refuses a root that holds or lies
 that holds the config, the operator's home or a secret the config names, compared by identity, and
 each spawn compares it with the tree again. The caller gives one path component; the broker opens
 it as a real directory and walks it by handles, following no link and running nothing, checks it
-whole before it draws a name, and copies it through the new workspace's own handle. A link is
+whole before it draws a name, and copies it through the new workspace's own handle, private to its
+owner (`input/` is `0700`) and with no file open to more than its source. It looks at the host's
+free space before and every 64 MiB during the copy. A link is
 copied only when it is relative and cannot lead out of the input. A hard link is a plain file to
 it: who may write to `input_root` decides what is in it. The runtime record says the
 agent has an input, so every start binds the copy read-only over `/workspace/input`, with the same

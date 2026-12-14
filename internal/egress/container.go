@@ -8,10 +8,9 @@ import (
 )
 
 // A sealed container's own ruleset: the filter table of its network
-// namespace, installed from the guest before anything of its image runs.
-// The namespace belongs to the run user's user namespace, the parent of the
-// container's, so nothing in the container can change it whatever it runs
-// as. The jail's own chain still applies to what leaves the guest.
+// namespace, installed from the guest before its image is started. The
+// container has no capability over the namespace (podmanrt drops them all).
+// The jail's own chain still applies to what leaves the guest.
 //
 // Every policy is DROP and every refusal is a REJECT answered inside the
 // namespace: no packet leaves it, and a client fails at once instead of

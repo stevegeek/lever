@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"regexp"
@@ -34,7 +35,8 @@ import (
 //     stays inside the input; any other link, a device, a FIFO or a socket
 //     refuses the input;
 //   - the whole is held to inputLimits, never cut short;
-//   - modes keep the owner's execute bit only.
+//   - the copy is its owner's only (InputDir is 0700), and no file or
+//     directory in it is open to more than its source, or writable by others.
 
 // InputDir is where a spawned agent finds its input, in its workspace.
 const InputDir = "input"
@@ -50,12 +52,19 @@ type inputLimits struct {
 	maxBytes   int64
 	maxEntries int
 	maxDepth   int
+	// freeEvery is how many bytes are copied between two looks at the free
+	// space.
+	freeEvery int64
 }
 
-var defaultInputLimits = inputLimits{maxBytes: 2 << 30, maxEntries: 100_000, maxDepth: 64}
+var defaultInputLimits = inputLimits{maxBytes: 2 << 30, maxEntries: 100_000, maxDepth: 64, freeEvery: 64 << 20}
 
 // inputTimeout bounds the check and the copy together with the spawn's ctx.
 const inputTimeout = 5 * time.Minute
+
+// beforeInputOpen is a test seam: it runs between the look at an entry of an
+// input and its open.
+var beforeInputOpen = func(name string) {}
 
 // errInputRefused wraps every reason an input is refused.
 var errInputRefused = errors.New("the input was refused")
@@ -67,8 +76,8 @@ func inputRefused(format string, args ...any) error {
 // spawnInput is an input checked whole and held open from the check to the
 // copy, so the copy is of the directory that was checked.
 type spawnInput struct {
-	name string
 	dir  *os.Root
+	room func(need int64) error
 }
 
 func (in *spawnInput) close() {
@@ -77,24 +86,67 @@ func (in *spawnInput) close() {
 	}
 }
 
+// checkInputName refuses what needs no look at the disk to refuse.
+func checkInputName(root, name string) error {
+	if root == "" {
+		return inputRefused("the template takes no input (it sets no input_root)")
+	}
+	if !ValidInputName(name) {
+		return inputRefused("the name is not a plain directory name")
+	}
+	return nil
+}
+
+// refuseInput answers an input error, what it left behind in tail: bad-input
+// for a refused input, which the same spawn would meet again, and
+// runtime-error for the host's own trouble. Only the first one's text is the
+// input's and safe to send.
+func (b *Broker) refuseInput(w http.ResponseWriter, err error, tail string) {
+	switch {
+	case errors.Is(err, errInputRefused):
+		refuse(w, ReasonBadInput, err.Error()+"; "+tail, http.StatusBadRequest)
+	case errors.Is(err, errInputNoRoom):
+		refuse(w, ReasonRuntimeError, "the host has too little free space to copy the input; "+tail, http.StatusInsufficientStorage)
+	default:
+		refuse(w, ReasonRuntimeError, "runtime error: the input could not be copied; "+tail, http.StatusInternalServerError)
+	}
+}
+
+// errInputNoRoom: a copy would leave the tree's disk less than
+// archiveStopFree.
+var errInputNoRoom = errors.New("too little free space for the input")
+
+// inputRoom fails unless the tree's disk has need bytes beside the
+// floor.
+func (b *Broker) inputRoom(need int64) error {
+	free, err := freeBytes(b.tree)
+	if err != nil {
+		return fmt.Errorf("reading the free space: %w", err)
+	}
+	if free < archiveStopFree+uint64(need) {
+		return errInputNoRoom
+	}
+	return nil
+}
+
 // openInput opens and checks the directory name under root. Nothing is
 // written. Errors that wrap errInputRefused hold no path but the input's
 // own.
 func (b *Broker) openInput(ctx context.Context, root, name string) (*spawnInput, error) {
-	if root == "" {
-		return nil, inputRefused("the template takes no input (it sets no input_root)")
-	}
-	if !ValidInputName(name) {
-		return nil, inputRefused("the name is not a plain directory name")
+	if err := checkInputName(root, name); err != nil {
+		return nil, err
 	}
 	// The config load refused a root in the tree or around it; it may have
 	// been replaced since.
 	for _, p := range [][2]string{{root, b.tree}, {b.tree, root}} {
 		if in, err := fsutil.InsideByIdentity(p[0], p[1]); err != nil || in {
-			return nil, fmt.Errorf("input_root %s and the tree overlap, or cannot be told apart (%v)", root, err)
+			return nil, inputRefused("the template's input_root and the tree overlap, or cannot be told apart")
 		}
 	}
 	parent, err := os.OpenRoot(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, inputRefused("the template's input_root is not there")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("opening input_root: %w", err)
 	}
@@ -108,26 +160,21 @@ func (b *Broker) openInput(ctx context.Context, root, name string) (*spawnInput,
 	}
 	ctx, cancel := context.WithTimeout(ctx, inputTimeout)
 	defer cancel()
-	total, err := copyInput(ctx, dir, nil, defaultInputLimits)
+	total, err := copyInput(ctx, dir, nil, defaultInputLimits, nil)
 	if err == nil {
-		free, ferr := freeBytes(b.tree)
-		if ferr != nil {
-			err = fmt.Errorf("reading the free space: %w", ferr)
-		} else if free < uint64(total)+archiveStopFree {
-			err = inputRefused("too little free space to copy it")
-		}
+		err = b.inputRoom(total)
 	}
 	if err != nil {
 		dir.Close()
 		return nil, err
 	}
-	return &spawnInput{name: name, dir: dir}, nil
+	return &spawnInput{dir: dir, room: b.inputRoom}, nil
 }
 
 // copyTo writes the input into the new workspace ws as InputDir, which must
 // not be there yet.
 func (in *spawnInput) copyTo(ctx context.Context, ws *os.Root) error {
-	if err := ws.Mkdir(InputDir, 0o755); err != nil {
+	if err := ws.Mkdir(InputDir, 0o700); err != nil {
 		return err
 	}
 	dst, err := openInputDir(ws, InputDir)
@@ -137,7 +184,7 @@ func (in *spawnInput) copyTo(ctx context.Context, ws *os.Root) error {
 	defer dst.Close()
 	ctx, cancel := context.WithTimeout(ctx, inputTimeout)
 	defer cancel()
-	_, err = copyInput(ctx, in.dir, dst, defaultInputLimits)
+	_, err = copyInput(ctx, in.dir, dst, defaultInputLimits, func() error { return in.room(0) })
 	return err
 }
 
@@ -151,6 +198,7 @@ func openInputDir(parent *os.Root, name string) (*os.Root, error) {
 	if !fi.IsDir() {
 		return nil, inputRefused("%q is not a directory", name)
 	}
+	beforeInputOpen(name)
 	dir, err := parent.OpenRoot(name)
 	if err != nil {
 		return nil, err
@@ -163,10 +211,24 @@ func openInputDir(parent *os.Root, name string) (*os.Root, error) {
 }
 
 // copyInput copies src into dst, or with dst nil only checks it, and
-// returns its files' bytes.
-func copyInput(ctx context.Context, src, dst *os.Root, lim inputLimits) (int64, error) {
-	var total int64
+// returns the bytes it takes: its files' and inputEntryCost for each entry.
+// Other spawns copy at the same time, so roomLeft (nil: never) is asked when
+// the copy starts and again every freeEvery of them.
+func copyInput(ctx context.Context, src, dst *os.Root, lim inputLimits, roomLeft func() error) (int64, error) {
+	var total, files, asked int64
 	entries := 0
+	if roomLeft != nil {
+		if err := roomLeft(); err != nil {
+			return 0, err
+		}
+	}
+	grow := func(n int64) error {
+		if total += n; roomLeft == nil || total-asked < lim.freeEvery {
+			return nil
+		}
+		asked = total
+		return roomLeft()
+	}
 	var walk func(src, dst *os.Root, rel string, depth int) error
 	one := func(src, dst *os.Root, name, rel string, depth int) error {
 		if err := ctx.Err(); err != nil {
@@ -174,6 +236,9 @@ func copyInput(ctx context.Context, src, dst *os.Root, lim inputLimits) (int64, 
 		}
 		if entries++; entries > lim.maxEntries {
 			return inputRefused("it has more than %d entries", lim.maxEntries)
+		}
+		if err := grow(inputEntryCost); err != nil {
+			return err
 		}
 		fi, err := src.Lstat(name)
 		if err != nil {
@@ -191,7 +256,7 @@ func copyInput(ctx context.Context, src, dst *os.Root, lim inputLimits) (int64, 
 			defer sub.Close()
 			var out *os.Root
 			if dst != nil {
-				if err := dst.Mkdir(name, 0o755); err != nil {
+				if err := dst.Mkdir(name, 0o700|fi.Mode()&0o055); err != nil {
 					return err
 				}
 				if out, err = openInputDir(dst, name); err != nil {
@@ -215,12 +280,14 @@ func copyInput(ctx context.Context, src, dst *os.Root, lim inputLimits) (int64, 
 		case !fi.Mode().IsRegular():
 			return inputRefused("%q is not a file, a directory or a link", rel)
 		}
-		if fi.Size() > lim.maxBytes-total {
+		if fi.Size() > lim.maxBytes-files {
 			return inputRefused("it is larger than %d bytes", lim.maxBytes)
 		}
-		n, err := copyInputFile(src, dst, name, rel, fi)
-		total += n
-		return err
+		files += fi.Size()
+		if err := copyInputFile(src, dst, name, rel, fi, grow); err != nil {
+			return err
+		}
+		return nil
 	}
 	walk = func(src, dst *os.Root, rel string, depth int) error {
 		d, err := src.Open(".")
@@ -244,45 +311,62 @@ func copyInput(ctx context.Context, src, dst *os.Root, lim inputLimits) (int64, 
 		}
 	}
 	err := walk(src, dst, "", 0)
+	if dst == nil && errors.Is(err, fs.ErrPermission) {
+		err = inputRefused("part of it cannot be read")
+	}
 	return total, err
 }
 
-// copyInputFile copies one regular file listed as fi, exclusively. With dst
-// nil it only opens it, so a file the broker cannot read is refused by the
-// check.
-func copyInputFile(src, dst *os.Root, name, rel string, fi fs.FileInfo) (int64, error) {
+// inputEntryCost is what one entry is taken to cost on disk beside its
+// bytes, so that many small files count.
+const inputEntryCost = 4 << 10
+
+// copyInputFile copies one regular file listed as fi, exclusively, and tells
+// grow of its bytes. With dst nil it only opens it, so a file the broker
+// cannot read is refused by the check.
+func copyInputFile(src, dst *os.Root, name, rel string, fi fs.FileInfo, grow func(int64) error) error {
+	beforeInputOpen(name)
 	f, err := src.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !st.Mode().IsRegular() || !os.SameFile(st, fi) {
-		return 0, inputRefused("%q changed while it was read", rel)
+		return inputRefused("%q changed while it was read", rel)
 	}
 	if dst == nil {
-		return fi.Size(), nil
+		return grow(fi.Size())
 	}
-	mode := fs.FileMode(0o644)
-	if st.Mode()&0o100 != 0 {
-		mode = 0o755
-	}
-	out, err := dst.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, mode)
+	out, err := dst.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600|st.Mode()&0o155)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	// One byte past its size tells a file that grew.
-	n, err := io.Copy(out, io.LimitReader(f, fi.Size()+1))
+	n, err := io.Copy(growWriter{out, grow}, io.LimitReader(f, fi.Size()+1))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil && n != fi.Size() {
 		err = inputRefused("%q changed while it was read", rel)
 	}
-	return n, err
+	return err
+}
+
+// growWriter writes to w and tells grow of every write first.
+type growWriter struct {
+	w    io.Writer
+	grow func(int64) error
+}
+
+func (g growWriter) Write(p []byte) (int, error) {
+	if err := g.grow(int64(len(p))); err != nil {
+		return 0, err
+	}
+	return g.w.Write(p)
 }
 
 // linkStaysInside reports whether the link at rel (input-relative) with this

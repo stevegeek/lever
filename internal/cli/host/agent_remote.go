@@ -373,7 +373,8 @@ type remoteAgent struct {
 	// bytes.
 	Memory      string `json:"memory,omitempty"`
 	MemoryBytes int64  `json:"memory_bytes,omitempty"`
-	// Egress is the agent's own posture, "closed" or "open"; absent when its
+	// Egress is the agent's own posture, "closed", "open" or "unproven" (to be
+	// closed, but not proven to be in the container it runs in); absent when its
 	// record was not read.
 	Egress string `json:"egress,omitempty"`
 	// Input is the --input it was spawned with.
@@ -558,7 +559,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 		if _, ok := broker.ParseMemorySize(resp.Memory); ok {
 			res.Memory = resp.Memory
 		}
-		res.Input = v.input
+		res.Input, res.Egress = v.input, knownEgress(resp.Egress)
 	case "destroy":
 		if err := own(); err != nil {
 			return err
@@ -717,7 +718,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				if _, ok := broker.ParseMemorySize(t.MemoryDefault); ok {
 					rt.MemoryDefault = t.MemoryDefault
 				}
-				rt.Egress, rt.TakesInput = remoteEgress(t.Egress), t.TakesInput
+				rt.Egress, rt.TakesInput = knownEgress(t.Egress), t.TakesInput
 				out.Templates = append(out.Templates, rt)
 			}
 		}
@@ -728,7 +729,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				if _, ok := broker.ParseMemorySize(a.Memory); ok {
 					ra.Memory, ra.MemoryBytes = a.Memory, a.MemoryBytes
 				}
-				ra.Egress = remoteEgress(a.Egress)
+				ra.Egress = knownEgress(a.Egress)
 				if broker.ValidInputName(a.Input) {
 					ra.Input = a.Input
 				}
@@ -744,14 +745,6 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 	}
 	printJSONLine(cmd, res)
 	return nil
-}
-
-// remoteEgress passes on the two known postures only.
-func remoteEgress(s string) string {
-	if s == broker.EgressClosed || s == broker.EgressOpen {
-		return s
-	}
-	return ""
 }
 
 // takeRemoteSlot takes one of the key's remoteSlots, or refuses: a key

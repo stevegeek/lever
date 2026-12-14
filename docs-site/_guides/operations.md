@@ -235,12 +235,14 @@ and tokens can never name another agent.
   template a container that reaches the broker and nothing else, beside open agents in the same
   instance: no internet, DNS, LAN or guest service, and no `manager.allow_ports`. A dial
   elsewhere fails at once. The model and the broker's tools still work, so grant such a template
-  only tools you want it to reach out through. Lever installs the rules and reads them back before
-  anything of the image runs, at every start; when that fails the agent does not start (`not-live`
-  or `runtime-error`, and the cause in the broker's log). An existing agent of a template you
+  only tools you want it to reach out through. At every start Lever installs the rules and reads them
+  back before it starts the image, and checks once more after; when that fails the agent does not
+  start (`not-live` or `runtime-error`, and the cause in the broker's log). An existing agent of a template you
   changed to `closed` is sealed at its next resume; one spawned closed stays closed when you drop
   the key, so destroy it and spawn another to open it. `lever agent list` shows each template's and
-  agent's egress, and doctor's *spawned agents* row names the closed templates.
+  agent's egress, and doctor's *spawned agents* row names the closed templates. `unproven` is an
+  agent that is to be closed while the container it runs in was not proven to be: resume it, and
+  Lever checks the rules there and then, and starts it again when they are missing.
 - **A time limit.** `max_runtime: 30m` gives each agent a deadline 30 minutes after its spawn,
   kept in its record. Past it, the broker refuses to start, resume or wake it (`past-deadline`),
   and within a minute stops it (`on_deadline: stop`, the default; stopped again if anything wakes
@@ -301,7 +303,13 @@ $ lever agent spawn reviewer --task-file brief.md --input pr-412
   reads all of it before it creates anything, and refuses the spawn (`bad-input`) when it is
   missing, holds more than 2 GiB, 100,000 entries or 64 levels, holds a device, FIFO or socket, or
   holds a symbolic link that is absolute or may lead out of it. Other links are copied as links.
-  The broker follows none, and runs nothing on the files, git included.
+  The broker follows none, and runs nothing on the files, git included. `bad-input` comes before
+  any busy answer, so the same spawn is not worth a retry. A host with less than 1 GiB left beside
+  the input, at the start or while it copies, or an I/O error, is a `runtime-error` instead: the
+  input is not at fault.
+- **Modes.** The copy is its owner's only (`input/` is `0700`), and nothing in it is open to more
+  than its source was: a `0600` file stays `0600`. Only write access for group and others is
+  dropped, and the owner may always read and write.
 - **Yours stays yours.** The broker only reads `input_root`. Destroy archives or removes the copy
   with the workspace; delete your directory when you no longer need it. The copy counts towards the
   workspace archive's size. An agent restored from that archive gets `input/` as ordinary files,
@@ -359,7 +367,7 @@ template, as a number and `MiB` or `GiB` (`8GiB`), and be one of the template's 
 memory budget has no room for is refused with `memory-busy`. `list` gives each agent's `memory`
 and `memory_bytes`, each template's `memory_sizes` and `memory_default`, and the instance's
 `memory` totals (counted over every agent, the key's or not; absent with no budget), and each
-template's and agent's `egress` (`closed` or `open`). It also gives
+template's and agent's `egress` (`closed` or `open`, and for an agent `unproven`). It also gives
 each agent's `waiting_since` (while it waits at its prompt, as the broker last saw it; the agent
 reports its own activity, so take it as a hint that it has finished) and, for a template with
 `max_runtime`, its `deadline` and `on_deadline` (the broker's own record). A start or resume past

@@ -52,7 +52,9 @@ type ShapedRuntime interface {
 	// CloseEgress closes agent's record for its next start on. No verb
 	// opens one.
 	CloseEgress(agent string) error
-	EgressClosed(agent string) (bool, error)
+	// EgressState: whether agent's record is closed, and whether containerID
+	// (its running container, as List gives it) was proven to be.
+	EgressState(agent, containerID string) (closed, sealed bool, err error)
 }
 
 var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input")
@@ -70,6 +72,32 @@ func (b *Broker) startSpawned(ctx context.Context, spec WorkerSpec, o agentrt.St
 		return ss.StartSpawned(ctx, o)
 	}
 	return b.runtime.Start(ctx, o)
+}
+
+// unsealedRunning reports whether spec's agent, which reads running, is to be
+// closed but not known to be: its record or its template is closed, and the
+// container it runs in was never proven sealed. Such an agent is not
+// "already running": a resume has the runtime prove the container or start
+// it again.
+func (b *Broker) unsealedRunning(ctx context.Context, spec WorkerSpec) bool {
+	sr, ok := b.runtime.(ShapedRuntime)
+	if !ok || !spec.spawned {
+		return false
+	}
+	closed, _, err := sr.EgressState(spec.Name, "")
+	if err == nil && !closed && !spec.EgressClosed {
+		return false
+	}
+	agents, lerr := b.runtime.List(ctx, b.instanceProject)
+	if err != nil || lerr != nil {
+		return true
+	}
+	a := agentrt.FindAgent(agents, spec.Name)
+	if a == nil {
+		return true
+	}
+	_, sealed, err := sr.EgressState(spec.Name, a.ContainerID)
+	return err != nil || !sealed
 }
 
 // resumeAgent is the one way the broker resumes an agent's record. A spawned
@@ -656,7 +684,7 @@ func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec Wo
 	case phase == agentrt.PhaseRunning && onlyIf != nil:
 		b.audit("worker", actor, "deny", "start "+spec.Name+": already running")
 		refusePhase(w, ReasonAlreadyRunning, phase, "worker "+spec.Name+" is already running; nothing was changed", http.StatusConflict)
-	case phase == agentrt.PhaseRunning:
+	case phase == agentrt.PhaseRunning && !b.unsealedRunning(ctx, spec):
 		// Already running: a no-op. A new task is ignored; a running worker's
 		// task is fixed too.
 		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
@@ -1167,7 +1195,7 @@ func (b *Broker) resumeWorker(ctx context.Context, w http.ResponseWriter, spec W
 		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); "+hint, http.StatusNotFound)
 		return
 	}
-	if phase == agentrt.PhaseRunning {
+	if phase == agentrt.PhaseRunning && !b.unsealedRunning(ctx, spec) {
 		b.audit("worker", actor, "allow", "resume "+spec.Name+": already running")
 		// What waits for it goes out now, not on the queue loop's next pass.
 		b.afterResume(spec.Name)

@@ -191,6 +191,10 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 		return
 	}
 	if phase == agentrt.PhaseRunning {
+		if b.unsealedRunning(ctx, spec) {
+			b.resumeRecord(ctx, w, spec, phase, actor)
+			return
+		}
 		b.audit("worker", actor, "allow", "wake "+spec.Name+": already running")
 		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 		return

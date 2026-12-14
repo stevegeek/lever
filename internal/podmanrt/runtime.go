@@ -96,6 +96,9 @@ func New(c Config) (*Runtime, error) {
 	return &Runtime{c: c, heard: map[string]time.Time{}}, nil
 }
 
+// BrokerAddr is Config.Broker.
+func (r *Runtime) BrokerAddr() netip.AddrPort { return r.c.Broker }
+
 // guestHomeScript prints the run user's home and nothing else.
 const guestHomeScript = `printf %s "$HOME"`
 

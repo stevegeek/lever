@@ -172,7 +172,7 @@ func TestCloseEgress(t *testing.T) {
 	if err := writeRaw(r.c.Store, `{"version":1,"migration":"done","agents":[{"name":"s-aaaaaa","id":"0123456789abcdef0123456789abcdef","kind":"spawned","image":"i:1","workspace":"s/s-aaaaaa","mounts":[],"env":{},"llm_auth":"api-key","desired":"suspended","next_start":"continue","created_at":"2026-12-12T10:00:00Z"}]}`); err != nil {
 		t.Fatal(err)
 	}
-	if closed, err := r.EgressClosed("s-aaaaaa"); err != nil || closed {
+	if closed, _, err := r.EgressState("s-aaaaaa", ""); err != nil || closed {
 		t.Fatalf("old record closed = %v, %v", closed, err)
 	}
 	if err := r.Resume(ctx, "s-aaaaaa", ""); err != nil {
@@ -184,8 +184,9 @@ func TestCloseEgress(t *testing.T) {
 	if err := r.CloseEgress("s-aaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	if closed, err := r.EgressClosed("s-aaaaaa"); err != nil || !closed {
-		t.Fatalf("closed = %v, %v", closed, err)
+	// The running container is still the open one: never called sealed.
+	if closed, sealed, err := r.EgressState("s-aaaaaa", g.containers["proj--s-aaaaaa"].id); err != nil || !closed || sealed {
+		t.Fatalf("closed = %v, sealed = %v, %v", closed, sealed, err)
 	}
 	if err := r.Suspend(ctx, "s-aaaaaa", ""); err != nil {
 		t.Fatal(err)
@@ -208,5 +209,117 @@ func TestCloseEgress(t *testing.T) {
 	}
 	if err := r.CloseEgress("sub"); err == nil || mustRecord(t, r, "sub").Egress != "" {
 		t.Fatalf("subscription: %v", err)
+	}
+}
+
+// A running container of a closed record is accepted only with its rules
+// read back there and then. One without them is force-removed and started
+// again, sealed.
+func TestResumeProvesARunningClosedContainer(t *testing.T) {
+	ctx := context.Background()
+	proof := []string{"inspect", "readback4", "readback6", "inspect"}
+	t.Run("sealed", func(t *testing.T) {
+		r, g, _ := closedRuntime(t)
+		if err := startClosed(r, "s-aaaaaa"); err != nil {
+			t.Fatal(err)
+		}
+		id := g.containers["proj--s-aaaaaa"].id
+		if _, sealed, err := r.EgressState("s-aaaaaa", id); err != nil || !sealed {
+			t.Fatalf("after its start: sealed = %v, %v", sealed, err)
+		}
+		g.reset()
+		if err := r.Resume(ctx, "s-aaaaaa", ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.steps(); !slices.Equal(got, append([]string{"ps"}, proof...)) {
+			t.Fatalf("steps %q", got)
+		}
+	})
+	t.Run("the rules are gone", func(t *testing.T) {
+		r, g, _ := closedRuntime(t)
+		if err := startClosed(r, "s-aaaaaa"); err != nil {
+			t.Fatal(err)
+		}
+		old := g.containers["proj--s-aaaaaa"].id
+		g.installed = map[string]string{}
+		g.reset()
+		if err := r.Resume(ctx, "s-aaaaaa", ""); err != nil {
+			t.Fatal(err)
+		}
+		if now := g.containers["proj--s-aaaaaa"]; now == nil || now.id == old || len(g.callsOf("rm-force")) != 1 || len(g.callsOf("seal6")) != 1 {
+			t.Fatalf("not started again: %+v, %q", now, g.steps())
+		}
+		if _, sealed, _ := r.EgressState("s-aaaaaa", old); sealed {
+			t.Fatal("the removed container still counts as sealed")
+		}
+	})
+	t.Run("running open when its record was closed", func(t *testing.T) {
+		r, g, _ := closedRuntime(t)
+		if err := r.StartShaped(ctx, startOpts("s-aaaaaa"), KindSpawned, Shape{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.CloseEgress("s-aaaaaa"); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Resume(ctx, "s-aaaaaa", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, sealed, err := r.EgressState("s-aaaaaa", g.containers["proj--s-aaaaaa"].id); err != nil || !sealed {
+			t.Fatalf("sealed = %v, %v: %q", sealed, err, g.steps())
+		}
+	})
+	// The scenario of a start whose last check found a new first process
+	// and whose removal failed: the container lives on, unsealed.
+	for name, stuck := range map[string]func(*fakeGuest){
+		"rm fails":    func(g *fakeGuest) { g.fail["rm-force"] = 1 },
+		"rm did none": func(g *fakeGuest) { g.keepAfterRm = true },
+	} {
+		t.Run("it cannot be removed: "+name, func(t *testing.T) {
+			r, g, _ := closedRuntime(t)
+			g.pids = []string{"4242", "4242", "4243"}
+			stuck(g)
+			if err := startClosed(r, "s-aaaaaa"); !errors.Is(err, ErrEgressNotSealed) {
+				t.Fatalf("start = %v", err)
+			}
+			c := g.containers["proj--s-aaaaaa"]
+			if c == nil {
+				t.Fatal("the scenario needs a container left behind")
+			}
+			g.installed = map[string]string{}
+			if err := r.Resume(ctx, "s-aaaaaa", ""); !errors.Is(err, ErrEgressNotSealed) {
+				t.Fatalf("resume = %v", err)
+			}
+			if closed, sealed, err := r.EgressState("s-aaaaaa", c.id); err != nil || !closed || sealed {
+				t.Fatalf("closed = %v, sealed = %v, %v", closed, sealed, err)
+			}
+		})
+	}
+	// Nothing is removed when there is no broker address to compare with.
+	t.Run("no broker address", func(t *testing.T) {
+		r, g, _ := closedRuntime(t)
+		if err := startClosed(r, "s-aaaaaa"); err != nil {
+			t.Fatal(err)
+		}
+		r.c.Broker = netip.AddrPort{}
+		if err := r.Resume(ctx, "s-aaaaaa", ""); !errors.Is(err, ErrEgressNotSealed) || len(g.containers) != 1 {
+			t.Fatalf("%v, containers %v", err, g.containers)
+		}
+	})
+}
+
+// A closed agent's container has no capability, not even to give a process
+// that becomes root; an open one keeps podman's defaults.
+func TestClosedContainerDropsEveryCapability(t *testing.T) {
+	r, g, _ := closedRuntime(t)
+	if err := startClosed(r, "s-aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StartShaped(context.Background(), startOpts("s-bbbbbb"), KindSpawned, Shape{}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, false} {
+		if argv := g.callsOf("create")[i].argv; slices.Contains(argv, "--cap-drop=all") != want {
+			t.Errorf("create %d: %q", i, argv)
+		}
 	}
 }

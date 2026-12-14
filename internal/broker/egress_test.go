@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -14,8 +15,10 @@ import (
 // the closed ones, in call order.
 type shapedRuntime struct {
 	*fakeRuntime
-	calls    []string
-	closed   map[string]bool
+	calls  []string
+	closed map[string]bool
+	// sealed is the container id proven sealed, by agent.
+	sealed   map[string]string
 	shapes   []SpawnShape
 	closeErr error
 }
@@ -35,7 +38,9 @@ func (s *shapedRuntime) CloseEgress(agent string) error {
 	return s.closeErr
 }
 
-func (s *shapedRuntime) EgressClosed(agent string) (bool, error) { return s.closed[agent], nil }
+func (s *shapedRuntime) EgressState(agent, containerID string) (bool, bool, error) {
+	return s.closed[agent], s.closed[agent] && containerID != "" && s.sealed[agent] == containerID, nil
+}
 
 func (s *shapedRuntime) Resume(ctx context.Context, agent, project string) error {
 	s.calls = append(s.calls, "resume")
@@ -45,7 +50,7 @@ func (s *shapedRuntime) Resume(ctx context.Context, agent, project string) error
 func closedTemplate(t *TemplateSpec) { t.EgressClosed = true }
 
 func shape(e *spawnEnv) *shapedRuntime {
-	sr := &shapedRuntime{fakeRuntime: e.rt, closed: map[string]bool{}}
+	sr := &shapedRuntime{fakeRuntime: e.rt, closed: map[string]bool{}, sealed: map[string]string{}}
 	e.b.runtime = sr
 	return sr
 }
@@ -54,9 +59,11 @@ func TestSpawnFromAClosedTemplate(t *testing.T) {
 	e := newSpawnEnv(t, AgentsState{}, closedTemplate)
 	sr := shape(e)
 	got := e.spawn(t, `{"template":"session"}`)
-	if len(sr.shapes) != 1 || !sr.shapes[0].EgressClosed {
-		t.Fatalf("shapes %+v", sr.shapes)
+	if len(sr.shapes) != 1 || !sr.shapes[0].EgressClosed || got.Egress != EgressClosed {
+		t.Fatalf("shapes %+v, answer %+v", sr.shapes, got)
 	}
+	e.runs(got.Name, "cid")
+	sr.sealed[got.Name] = "cid"
 	list := e.b.agentList(context.Background(), false, "", true)
 	if list.Templates[0].Egress != EgressClosed || len(list.Agents) != 1 || list.Agents[0].Name != got.Name || list.Agents[0].Egress != EgressClosed {
 		t.Fatalf("%+v", list)
@@ -77,10 +84,87 @@ func TestListShowsAnOpenTemplate(t *testing.T) {
 	if list.Templates[0].Egress != EgressOpen || list.Agents[0].Egress != EgressOpen {
 		t.Fatalf("%+v", list)
 	}
-	e.b.jailClosed = true
-	list = e.b.agentList(context.Background(), false, "", true)
-	if list.Templates[0].Egress != EgressClosed || list.Agents[0].Egress != EgressClosed {
-		t.Fatalf("closed jail: %+v", list)
+}
+
+// In a closed jail every posture is closed, the spawn's answer included.
+func TestListInAClosedJail(t *testing.T) {
+	e := newSpawnEnvWith(t, AgentsState{}, func(d *DispatchConfig) { d.JailClosed = true })
+	shape(e)
+	got := e.spawn(t, `{"template":"session"}`)
+	list := e.b.agentList(context.Background(), false, "", true)
+	if got.Egress != EgressClosed || list.Templates[0].Egress != EgressClosed || list.Agents[0].Egress != EgressClosed {
+		t.Fatalf("%+v, %+v", got, list)
+	}
+}
+
+// runs makes the fake list name running in container cid, and nothing else.
+func (e *spawnEnv) runs(name, cid string) {
+	e.rt.mu.Lock()
+	defer e.rt.mu.Unlock()
+	e.rt.staticPhases = true
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "running", ContainerStatus: "Up 1 second", ContainerID: cid}}
+}
+
+// A closed agent whose running container was never proven sealed is listed
+// as unproven, and no verb answers "already running" for it: each goes to
+// the runtime, which proves it or starts it again.
+func TestAnUnprovenContainerIsNotTakenAsClosed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts         []func(*TemplateSpec)
+		closed       bool
+		sealed       string
+		listed, want string
+	}{
+		"open":                      {listed: EgressOpen},
+		"sealed":                    {closed: true, sealed: "cid", listed: EgressClosed},
+		"closed, not proven":        {closed: true, listed: EgressUnproven, want: "resume"},
+		"closed, an older one":      {closed: true, sealed: "old", listed: EgressUnproven, want: "resume"},
+		"open, its template is not": {opts: []func(*TemplateSpec){closedTemplate}, listed: EgressOpen, want: "close resume"},
+	} {
+		for verb, call := range map[string]func(e *spawnEnv, agent string) *httptest.ResponseRecorder{
+			"resume": func(e *spawnEnv, a string) *httptest.ResponseRecorder {
+				return callOperator(t, e.b, http.MethodPost, PathOperatorWorkerResume, `{"worker":"`+a+`"}`)
+			},
+			"start": func(e *spawnEnv, a string) *httptest.ResponseRecorder {
+				return callOperator(t, e.b, http.MethodPost, PathOperatorWorkerStart, `{"worker":"`+a+`"}`)
+			},
+			"wake": func(e *spawnEnv, a string) *httptest.ResponseRecorder {
+				return callOperator(t, e.b, http.MethodPost, PathOperatorWorkerResume, `{"for":{"worker":"`+a+`","login":"op@x"}}`)
+			},
+		} {
+			t.Run(name+"/"+verb, func(t *testing.T) {
+				e := newSpawnEnvWith(t, AgentsState{}, func(d *DispatchConfig) { d.Rooms.Operators = []string{"op@x"} }, tc.opts...)
+				sr := shape(e)
+				got := e.spawn(t, `{"template":"session"}`)
+				e.runs(got.Name, "cid")
+				sr.closed[got.Name], sr.sealed[got.Name], sr.calls = tc.closed, tc.sealed, nil
+				if l := e.b.agentList(context.Background(), false, "", true); l.Agents[0].Egress != tc.listed {
+					t.Errorf("listed %q, want %q", l.Agents[0].Egress, tc.listed)
+				}
+				rec := call(e, got.Name)
+				if calls := strings.Join(sr.calls, " "); rec.Code != http.StatusOK || calls != tc.want {
+					t.Errorf("%d %s, calls %q, want %q", rec.Code, rec.Body, calls, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// The re-enrolment bounce resumes as every other verb does: a template that
+// is closed now closes the record first.
+func TestReenrolBounceTightensEgress(t *testing.T) {
+	for _, phase := range []string{"suspended", "running"} {
+		e := newSpawnEnv(t, AgentsState{}, closedTemplate)
+		sr := shape(e)
+		got := e.spawn(t, `{"template":"session"}`)
+		e.rt.mu.Lock()
+		e.rt.staticPhases = true
+		e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: got.Name, Phase: phase, ContainerStatus: "Up 1 second"}}
+		e.rt.mu.Unlock()
+		sr.calls = nil
+		if _, ok := e.b.bounceForReenrol(context.Background(), got.Name, got.Name); !ok || strings.Join(sr.calls, " ") != "close resume" {
+			t.Errorf("%s: bounced %v, calls %q", phase, ok, sr.calls)
+		}
 	}
 }
 

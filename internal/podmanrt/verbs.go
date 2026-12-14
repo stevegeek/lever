@@ -373,7 +373,13 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 	if err != nil {
 		return err
 	}
-	if r.ours(row) && row.State == "running" && row.Labels[LabelRecord] == old.ID {
+	running := r.ours(row) && row.State == "running" && row.Labels[LabelRecord] == old.ID
+	if running && old.Egress == EgressClosed {
+		if running, err = r.keepSealed(ctx, old, row.ID); err != nil {
+			return err
+		}
+	}
+	if running {
 		// Already running: a resume asks for what is there. A stop that did
 		// not finish is running again by the record's account too.
 		if _, err := r.c.Store.Change(agent, func(rec *Record) error {
@@ -510,6 +516,9 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	}
 	if closed {
 		if err := r.checkSealed(ctx, id, pid); err != nil {
+			return removeID(err)
+		}
+		if err := r.recordSealed(rec.Name, id); err != nil {
 			return removeID(err)
 		}
 	}

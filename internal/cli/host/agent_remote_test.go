@@ -201,9 +201,9 @@ func TestRemoteVerbSpawn(t *testing.T) {
 func TestRemoteVerbSpawnInput(t *testing.T) {
 	dir := msgDir(t)
 	t.Chdir(dir)
-	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentSpawn: {body: `{"name":"s-abc234","template":"session","phase":"running","input":"t-412"}`}})
+	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentSpawn: {body: `{"name":"s-abc234","template":"session","phase":"running","input":"t-412","egress":"closed"}`}})
 	res, out, err := remoteExec(t, "spawn session --input t-412 PR 412", "")
-	if err != nil || !res.OK || res.Input != "t-412" || res.Label != "PR 412" {
+	if err != nil || !res.OK || res.Input != "t-412" || res.Egress != "closed" || res.Label != "PR 412" {
 		t.Fatalf("%v: %s", err, out)
 	}
 	var got broker.SpawnRequest

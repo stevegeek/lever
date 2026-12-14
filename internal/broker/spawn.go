@@ -77,6 +77,8 @@ type SpawnResponse struct {
 	Label    string `json:"label,omitempty"`
 	Phase    string `json:"phase"`
 	Memory   string `json:"memory,omitempty"`
+	// Egress is "closed" or "open", as AgentEntry.Egress.
+	Egress string `json:"egress,omitempty"`
 	// Input is the input copied into its workspace.
 	Input string `json:"input,omitempty"`
 	// Restored is what a restore seeded (archives.go).
@@ -170,7 +172,31 @@ type TemplateEntry struct {
 const (
 	EgressOpen   = "open"
 	EgressClosed = "closed"
+	// EgressUnproven: the agent is to be closed, but the container it runs in
+	// was not proven to be. The next resume proves it or starts it again.
+	EgressUnproven = "unproven"
 )
+
+// egressPosture is AgentEntry.Egress of a, as List gave it. "" when its
+// record cannot be read.
+func (b *Broker) egressPosture(sr ShapedRuntime, a *agentrt.Agent) string {
+	if a == nil {
+		return ""
+	}
+	if b.jailClosed {
+		return EgressClosed
+	}
+	closed, sealed, err := sr.EgressState(a.Slug, a.ContainerID)
+	switch {
+	case err != nil:
+		return ""
+	case !closed:
+		return EgressOpen
+	case !sealed && (a.ContainerID != "" || agentrt.ContainerLive(a.ContainerStatus)):
+		return EgressUnproven
+	}
+	return EgressClosed
+}
 
 func egressName(closed bool) string {
 	if closed {
@@ -185,7 +211,8 @@ type AgentEntry struct {
 	AgentRecord
 	Phase string `json:"phase,omitempty"`
 	// Egress is the agent's own posture, from its runtime record and the
-	// instance's: "closed" or "open". Unset when its record was not read.
+	// instance's: "closed", "open" or "unproven". Unset when its record was
+	// not read.
 	// It can differ from its template's, which applies at the next start.
 	Egress string `json:"egress,omitempty"`
 	// Orphaned: its template is no longer configured, or its dir_root
@@ -363,9 +390,7 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 			ts, configured := b.workers.template(rec.Template)
 			e.Orphaned = t == nil || !configured || !inPlace(rec, ts)
 			if sr, ok := b.runtime.(ShapedRuntime); ok && listed && e.Phase != PhaseNone {
-				if closed, err := sr.EgressClosed(rec.Name); err == nil {
-					e.Egress = egressName(closed || b.jailClosed)
-				}
+				e.Egress = b.egressPosture(sr, agentrt.FindAgent(hubAgents, rec.Name))
 			}
 			if t != nil {
 				t.Instances++
@@ -478,6 +503,15 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 	if x.obtain != nil {
 		obtain = x.obtain
 	}
+	// What no retry can mend is refused before the rate limits and the busy
+	// checks.
+	if req.Input != "" {
+		if err := checkInputName(t.InputRoot, req.Input); err != nil {
+			b.audit("agent", actor, "deny", verb+": input "+boundedLogin(req.Input)+": "+err.Error())
+			b.refuseInput(w, err, "nothing was changed")
+			return
+		}
+	}
 	task := req.Task
 	if !b.taskOK(w, actor, verb, task, "") {
 		return
@@ -496,6 +530,18 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.audit("agent", actor, "error", verb+": no purge channel or no tree is wired")
 		refuse(w, ReasonRuntimeUnavailable, "spawn unavailable", http.StatusBadGateway)
 		return
+	}
+	// Checked whole before anything is made, and held open to be copied.
+	// Before the busy checks: a caller that reads busy as "try again" must
+	// learn of an input that will never do.
+	var input *spawnInput
+	if req.Input != "" {
+		if input, err = b.openInput(ctx, t.InputRoot, req.Input); err != nil {
+			b.audit("agent", actor, "deny", verb+": input "+boundedLogin(req.Input)+": "+err.Error())
+			b.refuseInput(w, err, "nothing was changed")
+			return
+		}
+		defer input.close()
 	}
 	// A template already at max_running refuses before a name is drawn, so
 	// a busy template burns nothing. Admission checks again at the start.
@@ -517,20 +563,6 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
 		refuse(w, ReasonMemoryBusy, b.memoryBusyText(busy, actor), http.StatusConflict)
 		return
-	}
-	// Checked whole before anything is made, and held open to be copied.
-	var input *spawnInput
-	if req.Input != "" {
-		if input, err = b.openInput(ctx, t.InputRoot, req.Input); err != nil {
-			b.audit("agent", actor, "deny", verb+": input "+boundedLogin(req.Input)+": "+err.Error())
-			msg := "the input could not be read"
-			if errors.Is(err, errInputRefused) {
-				msg = err.Error()
-			}
-			refuse(w, ReasonBadInput, msg+"; nothing was changed", http.StatusBadRequest)
-			return
-		}
-		defer input.close()
 	}
 	// Counted last, so only a spawn that passed every other check uses up
 	// the day's quota.
@@ -641,7 +673,9 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		dir.Close()
 		parent.Close()
 		if ierr != nil {
-			fail(http.StatusBadRequest, ReasonBadInput, "the input could not be copied into the new workspace", "input: "+ierr.Error())
+			b.audit("agent", actor, "error", verb+": "+name+": input: "+ierr.Error())
+			b.rollbackSpawn(ctx, rec, actor)
+			b.refuseInput(w, ierr, "the spawn was undone")
 			return
 		}
 		if serr != nil {
@@ -677,7 +711,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.audit("agent", actor, "error", verb+": "+name+": recording it active: "+err.Error())
 	}
 	b.audit("agent", actor, "allow", verb+": "+name+" running")
-	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Input: req.Input, Restored: restored})
+	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Egress: egressName(spec.EgressClosed || b.jailClosed), Input: req.Input, Restored: restored})
 }
 
 // rollbackSpawn undoes a spawn that did not come up, its caller holding

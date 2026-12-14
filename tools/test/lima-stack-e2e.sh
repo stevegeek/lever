@@ -883,6 +883,49 @@ s.send(msg(16, 1) + msg(17, 2))
 r = s.recv(4096)
 print(-struct.unpack_from("=i", r, 16)[0] if struct.unpack_from("=H", r, 4)[0] == 2 else 98)' 2>/dev/null | tail -1
 }
+# capsets <agent> <user>: every capability set of the container's first
+# process and of a process of user, as one word each, sorted and unique.
+capsets() { WP exec --user "$2" "lever--$1" sh -c 'cat /proc/1/status /proc/self/status' 2>/dev/null | sed -n 's/^Cap[A-Za-z]*:[[:space:]]*//p' | sort -u | tr '\n' ' '; }
+# nsowner <agent>: the user namespace that owns the container's network
+# namespace (NS_GET_USERNS): its own, or one above it, which the kernel does
+# not name to the container.
+nsowner() {
+	WP exec --user lever "lever--$1" python3 -c 'import fcntl, os
+try:
+    fd = fcntl.ioctl(os.open("/proc/self/ns/net", os.O_RDONLY), 0xb701)
+    print("own" if os.fstat(fd).st_ino == os.stat("/proc/self/ns/user").st_ino else "other")
+except PermissionError:
+    print("above")' 2>/dev/null | tail -1
+}
+# rawsend <agent> <user>: 1 (EPERM) when no raw link-layer socket is to be
+# had, 0 when a frame was sent.
+rawsend() {
+	WP exec --user "$2" "lever--$1" python3 -c 'import socket
+try:
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
+    s.bind(([n for _, n in socket.if_nameindex() if n != "lo"][0], 0))
+    s.send(b"\xff" * 12 + b"\x08\x00" + b"\x00" * 46)
+    print(0)
+except OSError as e:
+    print(e.errno)' 2>/dev/null | tail -1
+}
+# vsocks <agent>: what a vsock dial of the hypervisor (0), the guest itself
+# (1), the host (2) and the first guest address (3) gives, as cid:port=errno.
+vsocks() {
+	WP exec --user lever "lever--$1" python3 -c 'import socket
+out = []
+for cid in (0, 1, 2, 3):
+    for port in (22, 1024, 2222):
+        try:
+            s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            s.settimeout(3)
+            s.connect((cid, port))
+            r = 0
+        except OSError as e:
+            r = e.errno or "timeout"
+        out.append("%d:%d=%s" % (cid, port, r))
+print(" ".join(out))' 2>/dev/null | tail -1
+}
 # llmcall <agent>: the HTTP status of one call to /llm with its own token.
 # The key is fake, so the model API's 401 is a pass.
 llmcall() {
@@ -933,6 +976,16 @@ for a in "$C1" "$O1"; do
 		checkx "$u in $a may not change the rules ($rc)" '[ "$rc" = 1 ]'
 	done
 done
+echo "      | the network namespace of $C1 belongs to: $(nsowner "$C1") (own: the container's user namespace; above: a parent)"
+for u in lever root; do
+	rc=$(capsets "$C1" "$u")
+	checkx "the closed container has no capability, as $u ($rc)" '[ "$rc" = "0000000000000000 " ]'
+	rc=$(rawsend "$C1" "$u")
+	checkx "$u in it may not send a raw packet ($rc)" '[ "$rc" = 1 ]'
+done
+rc=$(vsocks "$C1")
+echo "      | vsock: $rc"
+checkx "no vsock dial from it connects" '[ -n "$rc" ] && ! grep -q "=0\b" <<<"$rc"'
 checkx "lever agent list --json shows both postures" 'LA list --json | python3 -c "import json,sys; d=json.load(sys.stdin); t={x[\"name\"]: x.get(\"egress\") for x in d[\"templates\"]}; a={x[\"name\"]: x.get(\"egress\") for x in d[\"agents\"]}; sys.exit(0 if t[\"shut\"]==a[sys.argv[1]]==\"closed\" and t[\"session\"]==a[sys.argv[2]]==\"open\" else 1)" "$C1" "$O1"'
 (cd "$INST" && "$LEVER" worker suspend "$C1" 2>&1) | tail -1 | sed 's/^/      | /'
 (cd "$INST" && "$LEVER" worker resume "$C1" 2>&1) | tail -1 | sed 's/^/      | /'
@@ -942,9 +995,16 @@ closed_checks "$C1" "after suspend and resume"
 SHUT_EGRESS=open write_config "$IMAGE_LINE"
 (cd "$INST" && "$LEVER" worker suspend "$C1" 2>&1; timeout 900 "$LEVER" reload 2>&1; "$LEVER" worker resume "$C1" 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
 checkx "its template opened, the agent resumes closed" 'await_agent "$C1" && nsrules "$C1" iptables | grep -qx -- "-P OUTPUT DROP"'
-write_config "$IMAGE_LINE"
-(cd "$INST" && timeout 900 "$LEVER" reload 2>&1) | mask_secrets | tail -1 | sed 's/^/      | /'
 LA destroy "$C1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
+# An agent running open when its template closes: a resume seals it, with no
+# suspend between.
+C2=$(LA spawn shut --task-file "$WORK/brief.md" --json | jname)
+check "an agent spawns while the template is open ($C2)" await_agent "$C2"
+checkx "its namespace has no rules" '[ "$(nsrules "$C2" iptables | grep -c -- "-A ")" = 0 ]'
+write_config "$IMAGE_LINE"
+(cd "$INST" && timeout 900 "$LEVER" reload 2>&1; "$LEVER" worker resume "$C2" 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
+checkx "its template closed, a resume of the running agent seals it" 'await_agent "$C2" && nsrules "$C2" iptables | grep -qx -- "-P OUTPUT DROP"'
+LA destroy "$C2" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
 # Rules that cannot be installed: no start, no container, no record.
 G sudo mv /usr/sbin/ip6tables-restore /usr/sbin/ip6tables-restore.e2e
 out=$(LA spawn shut --task-file "$WORK/brief.md" --json)
@@ -957,7 +1017,7 @@ checkx "the open agent still runs" 'X ps --format "{{.Names}}" | grep -qx "lever
 
 say "a spawn's input (templates[].input_root, --input)"
 mkdir -p "$INST/inputs/t-1/src" "$INST/inputs/bad"
-echo "input $$" > "$INST/inputs/t-1/src/f.txt"; ln -s src/f.txt "$INST/inputs/t-1/l"
+echo "input $$" > "$INST/inputs/t-1/src/f.txt"; chmod 600 "$INST/inputs/t-1/src/f.txt"; ln -s src/f.txt "$INST/inputs/t-1/l"
 ln -s /etc/passwd "$INST/inputs/bad/l"; ln -s t-1 "$INST/inputs/alias"
 for i in missing bad alias ../inputs/t-1; do
 	out=$(LA spawn shut --task-file "$WORK/brief.md" --input "$i" --json)
@@ -970,6 +1030,7 @@ IX() { WP exec --user "$1" "lever--$I1" sh -c "$2" 2>/dev/null; }
 # input_checks <when>
 input_checks() {
 	checkx "$1: it reads its input, through a link too" '[ "$(IX lever "cat /workspace/input/src/f.txt /workspace/input/l | sort -u")" = "input $$" ]'
+	checkx "$1: the copy is its owner's only, as its source was" '[ "$(IX lever "stat -c %a /workspace/input /workspace/input/src/f.txt | xargs")" = "700 600" ]'
 	for u in lever root; do
 		checkx "$1: $u may not write, add, remove or rename in it" '[ "$(IX $u "cd /workspace; for c in \"echo x >> input/src/f.txt\" \"touch input/n\" \"rm -f input/l\" \"mv input i2\" \"mount -o remount,rw /workspace/input\"; do sh -c \"\$c\" && echo wrote; done; echo end")" = end ]'
 	done

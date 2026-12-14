@@ -47,12 +47,16 @@ func TestSpawnCopiesItsInput(t *testing.T) {
 		t.Fatalf("shapes %+v", sr.shapes)
 	}
 	in := filepath.Join(e.tree, "sessions", got.Name, InputDir)
-	for p, mode := range map[string]os.FileMode{"README": 0o644, "src/run.sh": 0o755, "src/deep/a": 0o644} {
+	for p, mode := range map[string]os.FileMode{"README": 0o600, "src/run.sh": 0o755, "src/deep/a": 0o644} {
 		data, err := os.ReadFile(filepath.Join(in, p))
 		fi, serr := os.Stat(filepath.Join(in, p))
 		if err != nil || serr != nil || string(data) != "data of "+p || fi.Mode() != mode {
 			t.Errorf("%s: %q %v %v", p, data, err, fi)
 		}
+	}
+	// No wider than the source, and the whole is its owner's only.
+	if fi, err := os.Stat(in); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the copy's own mode: %v %v", fi.Mode(), err)
 	}
 	for link, to := range map[string]string{"src/link": "../README", "dirlink": "src/deep"} {
 		if tgt, err := os.Readlink(filepath.Join(in, link)); err != nil || tgt != to {
@@ -186,6 +190,145 @@ func TestTheManagerNamesNoInput(t *testing.T) {
 	}
 }
 
+// refusedInput posts a spawn with the input ticket-1 and requires its refusal
+// with reason, nothing started and, when undone, no workspace left.
+func refusedInput(t *testing.T, e *spawnEnv, reason string) {
+	t.Helper()
+	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session","input":"ticket-1"}`)
+	if rec.Code == http.StatusOK || rec.Header().Get(ReasonHeader) != reason || len(e.rt.started) != 0 {
+		t.Fatalf("%d %q %s, started %d", rec.Code, rec.Header().Get(ReasonHeader), rec.Body, len(e.rt.started))
+	}
+	if left, _ := filepath.Glob(filepath.Join(e.tree, "sessions", "*")); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
+// freeSpace answers freeBytes with each value in turn, the last repeated.
+func freeSpace(t *testing.T, vals ...uint64) {
+	t.Helper()
+	old := freeBytes
+	freeBytes = func(string) (uint64, error) {
+		v := vals[0]
+		if len(vals) > 1 {
+			vals = vals[1:]
+		}
+		return v, nil
+	}
+	t.Cleanup(func() { freeBytes = old })
+}
+
+// Too little free space is the host's trouble, not the input's: it is asked
+// before anything is made, when the copy starts and while it runs.
+func TestInputNeedsFreeSpace(t *testing.T) {
+	oldLim := defaultInputLimits
+	t.Cleanup(func() { defaultInputLimits = oldLim })
+	defaultInputLimits.freeEvery = 1
+	const low, high = archiveStopFree - 1, 1 << 50
+	for name, vals := range map[string][]uint64{
+		"before": {low}, "room for the floor only": {archiveStopFree}, "at the copy": {high, low}, "during the copy": {high, high, high, low},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := inputEnv(t)
+			freeSpace(t, vals...)
+			refusedInput(t, e, ReasonRuntimeError)
+			if name == "before" && len(e.state().Agents) != 0 {
+				t.Fatalf("a name was drawn: %+v", e.state())
+			}
+		})
+	}
+}
+
+// What is opened is what was listed: a file or directory swapped in between
+// refuses the input, in the check and in the copy (which undoes the spawn).
+func TestInputSwappedMeanwhile(t *testing.T) {
+	for name, p := range map[string]string{"file": "README", "directory": "src", "deeper file": "src/deep/a", "the input": ""} {
+		for pass, nth := range map[string]int{"check": 1, "copy": 2} {
+			if name == "the input" && pass == "copy" {
+				continue // held open since the check
+			}
+			t.Run(name+"/"+pass, func(t *testing.T) {
+				e, _, root := inputEnv(t)
+				victim := filepath.Join(root, "ticket-1", p)
+				other := filepath.Join(root, "other")
+				if fi, err := os.Stat(victim); err != nil {
+					t.Fatal(err)
+				} else if fi.IsDir() {
+					if err := os.Mkdir(other, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(other, make([]byte, fi.Size()), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				seen := 0
+				beforeInputOpen = func(n string) {
+					if n != filepath.Base(victim) {
+						return
+					}
+					if seen++; seen == nth {
+						if err := os.Rename(victim, victim+".gone"); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Rename(other, victim); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				t.Cleanup(func() { beforeInputOpen = func(string) {} })
+				refusedInput(t, e, ReasonBadInput)
+				if seen < nth {
+					t.Fatalf("the swap never ran (%d)", seen)
+				}
+			})
+		}
+	}
+}
+
+// A template that takes no input says so whatever else would refuse the
+// spawn: a caller reads busy and rate-limited as "try again".
+func TestAnImpossibleInputIsNeverBusy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		root  bool
+		input string
+	}{
+		"no input root": {false, "ticket-1"}, "a bad name": {true, "../x"}, "absent": {true, "nope"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, _ := inputEnv(t)
+			ts := e.b.workers.templates["session"]
+			ts.MaxRunning = 1
+			if !tc.root {
+				ts.InputRoot = ""
+			}
+			e.b.workers.templates["session"] = ts
+			e.spawn(t, `{"template":"session"}`)
+			body, _ := json.Marshal(SpawnRequest{Template: "session", Input: tc.input, By: "ssh:sched"})
+			if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, string(body)); rec.Header().Get(ReasonHeader) != ReasonBadInput {
+				t.Fatalf("busy: %d %q", rec.Code, rec.Header().Get(ReasonHeader))
+			}
+			if tc.input == "nope" {
+				return // needs the disk, so it is asked after the rate limit
+			}
+			for range 2 * managerSpawnRateLimit {
+				if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, string(body)); rec.Header().Get(ReasonHeader) != ReasonBadInput {
+					t.Fatalf("rate: %d %q", rec.Code, rec.Header().Get(ReasonHeader))
+				}
+			}
+		})
+	}
+}
+
+// A file the broker may not read is the input's fault.
+func TestUnreadableInputIsRefused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	e, _, root := inputEnv(t)
+	if err := os.Chmod(filepath.Join(root, "ticket-1", "README"), 0); err != nil {
+		t.Fatal(err)
+	}
+	refusedInput(t, e, ReasonBadInput)
+}
+
 func TestInputLimits(t *testing.T) {
 	_, _, root := inputEnv(t)
 	dir, err := os.OpenRoot(filepath.Join(root, "ticket-1"))
@@ -196,17 +339,17 @@ func TestInputLimits(t *testing.T) {
 	// 3 files (50 bytes), 2 directories and 2 links; the deepest file lies
 	// under 2 directories.
 	ok := inputLimits{maxBytes: 50, maxEntries: 7, maxDepth: 2}
-	if n, err := copyInput(context.Background(), dir, nil, ok); err != nil || n != 50 {
+	if n, err := copyInput(context.Background(), dir, nil, ok, nil); err != nil || n != 50+7*inputEntryCost {
 		t.Fatalf("at the limits: %d %v", n, err)
 	}
-	for _, lim := range []inputLimits{{49, 7, 2}, {50, 6, 2}, {50, 7, 1}} {
-		if _, err := copyInput(context.Background(), dir, nil, lim); err == nil {
+	for _, lim := range []inputLimits{{maxBytes: 49, maxEntries: 7, maxDepth: 2}, {maxBytes: 50, maxEntries: 6, maxDepth: 2}, {maxBytes: 50, maxEntries: 7, maxDepth: 1}} {
+		if _, err := copyInput(context.Background(), dir, nil, lim, nil); err == nil {
 			t.Errorf("%+v passed", lim)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := copyInput(ctx, dir, nil, ok); err == nil {
+	if _, err := copyInput(ctx, dir, nil, ok, nil); err == nil {
 		t.Error("a cancelled copy went on")
 	}
 }

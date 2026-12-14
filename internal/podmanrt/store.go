@@ -110,6 +110,9 @@ type Record struct {
 	// network rules, installed at every start (egress.go). Never the
 	// manager's. Fixed at create but for CloseEgress, which only closes.
 	Egress string `json:"egress,omitempty"`
+	// SealedID is the container whose closed rules were last proven in
+	// place. A running container with another id is not known to be closed.
+	SealedID string `json:"sealed_id,omitempty"`
 	// Input (a spawned agent's only): its workspace's InputDir is the input
 	// its spawner named, bound over itself read-only at every start.
 	Input bool `json:"input,omitempty"`
@@ -293,6 +296,9 @@ func (r Record) check() error {
 	}
 	if r.Input && r.Kind != KindSpawned {
 		return fmt.Errorf("agent %q: only a spawned agent has an input", r.Name)
+	}
+	if r.SealedID != "" && (r.Egress != EgressClosed || !containerIDRE.MatchString(r.SealedID)) {
+		return fmt.Errorf("agent %q: invalid sealed_id", r.Name)
 	}
 	if r.Egress == EgressClosed {
 		if r.Kind == KindManager {

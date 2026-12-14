@@ -243,6 +243,11 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		"--entrypoint", wire.AgentInitPath,
 		"--stop-signal", "SIGTERM", "--stop-timeout", stopTimeout,
 	}
+	if rec.Egress == EgressClosed {
+		// Also from the bounding set: CAP_NET_ADMIN could change the rules
+		// where the container's user namespace owns its network namespace.
+		argv = append(argv, "--cap-drop=all")
+	}
 	if rec.MemoryBytes > 0 {
 		argv = append(argv, "--memory", strconv.FormatInt(rec.MemoryBytes, 10))
 	}

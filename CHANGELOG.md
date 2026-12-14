@@ -7,15 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.1] - 2026-12-14
+
 ### Upgrade
 
 - **Stage 5: scion is gone.** Lever 2.0 holds no scion code. What breaks:
   - **A 1.x install is refused.** `lever up` and `lever apply` on an install that still has scion
     state stop with "this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the
     upgrade guide)". The upgrade is a separate tool, `lever-upgrade-1x` (built with `make
-    lever-upgrade-1x`, not installed by `make install`; shipped as its own release artifact):
-    `lever-upgrade-1x export` with 1.x still running, install 2.0, `lever-upgrade-1x import`, then
-    `lever up`. See the upgrade guide (`docs-site/_guides/upgrade-from-1x.md`).
+    lever-upgrade-1x`, not installed by `make install`; shipped in the release archives, not in the
+    Homebrew cask): `lever-upgrade-1x export` with 1.x still running, install 2.0,
+    `lever-upgrade-1x import`, then `lever up`. See the upgrade guide (`docs-site/_guides/upgrade-from-1x.md`).
   - **The in-lever migration is removed:** the `hub-chat-import` and `migrate-agents` steps,
     `--skip-chat-import` and `--move-without-backup`. `lever-upgrade-1x import` does that work.
   - **The hub is removed:** the `scion-server`, `hub-identity`, `register-project`,
@@ -31,7 +33,8 @@ version bump moves the block under the new version heading.
   - **The agent image builds on Lever's own base, `image/lever-agent`** (it was
     `image/scion-slim`, or scion's `scion-claude`), with no scion CLI and no sciontool in it.
     The jail ABI changes: rebuild the image (`make lever-image`), `lever apply`, then `lever stop
-    && lever up`. The `scion` user and `/home/scion` stay.
+    && lever up`. The agent user is `lever`, home `/home/lever` (it was `scion` and
+    `/home/scion`; same uid and gid).
 
 - **Stage 4: a chat server, rooms for everyone, instance identity, the web terminal, the hub out
   of the web path.** What breaks:

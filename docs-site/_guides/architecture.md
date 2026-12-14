@@ -12,13 +12,10 @@ Lever is an orchestration-and-interface layer. Every agent, the manager included
 **Lever's own runtime**: a plain rootless podman container that Lever starts in the jail, with its
 record on the host and `lever-agent init` as its first process. One runtime serves every agent:
 the broker drives workers and spawned agents, and `lever up` and `lever apply` drive the manager.
-[Scion](https://github.com/GoogleCloudPlatform/scion)'s **hub** still runs in the jail until Lever
-removes Scion, for **web identity only**: the login, the session and the roles behind the remote
-proxy, and its own console pages. It holds no agent record, delivers nothing, and no agent can
-open a connection to it. Lever adds four things Scion does not: an **opinionated project model**
-(a project is a directory), a **security jail** that contains every agent, a **capability broker**
-(Lever's own host-side credential and tool-access broker), and a **single operator surface**
-(`lever`).
+Around that runtime Lever has an **opinionated project model** (a project is a directory), a
+**security jail** that contains every agent, a **capability broker** (Lever's own host-side
+credential and tool-access broker), a **chat server** that stores every message, and a **single
+operator surface** (`lever`).
 
 ## 1. Layers
 
@@ -36,7 +33,6 @@ flowchart TB
 
     subgraph vm["LINUX VM · OrbStack or Lima · the hardware-virtualization boundary"]
         subgraph jail["THE JAIL · an OrbStack isolated machine, or the Lima VM itself"]
-            SS["<b>Scion hub</b><br/>web identity only<br/>no agent record"]
             RD["<b>rootless podman</b><br/>runs every agent"]
             MGR(["Manager"])
             WA(["Worker A"])
@@ -49,7 +45,6 @@ flowchart TB
 
     L ==>|"manager lifecycle, attach<br/>podman create / exec"| RD
     BK ==>|"worker dispatch<br/>podman create / exec"| RD
-    L -. web identity .-> SS
     RD --> MGR & WA & WB
     MGR --> FW
     WA -->|all egress| FW
@@ -63,7 +58,7 @@ flowchart TB
     classDef guard fill:#ef44441f,stroke:#dc2626,stroke-width:2px
     classDef outside fill:none,stroke:#9ca3af,stroke-dasharray:4 3,color:#9ca3af
     class L,BK,MCP hostNode
-    class SS,RD jailNode
+    class RD jailNode
     class MGR,WA,WB agentNode
     class FW guard
     class LAN outside
@@ -90,10 +85,7 @@ flowchart TB
 
 ## 2. The project model: a project is a directory
 
-A Lever **instance is one tree**. The hub still registers it as one Scion project at the tree root
-(a non-git "linked" project): `scion init` makes a `.scion` directory in the tree holding the
-project's `project-id` (plus empty `agents/` and `templates/`), and the project's settings live in
-the jail user's `~/.scion/project-configs/`. No agent is a Scion agent: each, the manager included,
+A Lever **instance is one tree**. Each agent, the manager included,
 is a podman container named `<project>--<name>`, with its home in the jail user's
 `~/.lever/agents/<project>/<name>/home` and its record in the host's
 `.lever-state/runtime/agents.json`. The manager's record is of kind `manager`, and a file holds at
@@ -138,16 +130,14 @@ graph TD
 - The core requires only a tree root plus configured worker subdirectories; the `knowledge base +
   tools` layout and the `workers/` nesting above are instance conventions.
 
-**Git-anchored project mode is never used.** It triggers a clone per agent and its
-shared-worktree path is unreliable; more fundamentally, a git tree root would defeat the
-defense-by-absence guarantee above. Config validation enforces a non-git tree root.
+**The tree root is never a git repository.** A git tree root would defeat the defense-by-absence
+guarantee above. Config validation enforces a non-git tree root.
 
 ## 3. Components
 
 | Component | Role | Core or instance |
 |---|---|---|
 | `lever` (Go binary) | operator CLI + entry point; drives the manager's lifecycle on the agent runtime; provisions the jail | **core** (runs on host) |
-| Scion hub | still started, and read once by the upgrade's chat import. No web request reaches it: the remote proxy forwards nothing. It holds no agent record | core, until Scion is removed (runs inside the jail) |
 | rootless podman | the container runtime of every agent (rootless, see security-model.md) | core (inside the jail) |
 | Agent runtime (`internal/podmanrt`) | one runtime for every agent, used by the capability broker and by `lever up`, `apply`, `stop`, `attach`, doctor and the conversation commands: one `podman create`, `podman init` and `podman start` per start, with the mount check between init and start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored. The manager's record follows the config: `lever up` and `lever apply` write it before every start of a manager that is not running; the broker never writes its shape | **core** (runs on host, drives the jail) |
 | `lever-agent init` | PID 1 of every agent container, the manager's included: enrols with the broker, writes Claude's first-run state, starts the gateway and renewal sidecars, runs Claude in tmux, reaps children. Claude's hooks and the `report_status` tool post the agent's activity to the broker's `/agent/status` | **core** (inside each agent) |
@@ -199,9 +189,9 @@ sequenceDiagram
 {% endraw %}
 
 Messaging follows the same broker-mediated shape as dispatch: `lever-manager msg send`/`msg
-list`/`watch` are thin mTLS clients of the broker's `/msg/send` and `/msg/list`, never of Scion
-or podman directly. No agent holds a hub token, the hub holds no agent record, and no agent can
-open a connection to the hub, so only the broker can address an agent's inbox: it runs the
+list`/`watch` are thin mTLS clients of the broker's `/msg/send` and `/msg/list`, never of
+podman directly. No agent can reach podman or another agent's container, so only the broker can
+address an agent's inbox: it runs the
 `podman exec` that pastes a message into an agent's pane (see
 [security-model.md §4](/security-model/worker-isolation/)). The broker records each send in a host-side sent ledger first, and a
 recipient learns who wrote a message only by asking the broker (`message_verify` with the
@@ -241,7 +231,7 @@ verifies the ref and gets back `web`, the tier and the text.
 
 **An agent to a person.** The agent calls `chat_send` in a room the person is in. The broker's
 event stream tells the proxy, which tells the open pages of that room's readers and, with push on,
-their devices. Nothing goes through the hub.
+their devices.
 
 ```
 agent ──msg send / chat_send──▶ broker ──▶ chat server ──▶ sent ledger ──podman exec (paste)──▶ agent pane
@@ -258,12 +248,12 @@ instance's records remain the authority on what was asked and whether it is done
 
 `lever up` is the everyday command an operator runs on the host. It:
 
-1. Ensures the jail (the OrbStack isolated machine or the Lima VM) is up, with rootless podman,
-   the Scion hub (no web request reaches it), and the egress allowlist applied.
+1. Ensures the jail (the OrbStack isolated machine or the Lima VM) is up, with rootless podman
+   and the egress allowlist applied, and the broker (with its chat server) running on the host.
 2. Ensures the manager agent is up: it writes the config into the manager's record, then resumes
    the prior conversation if the manager was suspended or died, creates it if absent, and keeps it
    if already running.
-3. Hands the terminal to the manager session (`podman exec … tmux attach` in the jail, from the
+3. Hands the terminal to the manager session (`podman exec … tmux attach -t lever` in the jail, from the
    host). On detach, the manager keeps **running**; the next `lever up` or
    `lever attach` re-attaches to the same conversation.
 
@@ -272,8 +262,7 @@ Three lifecycle verbs, at increasing cost:
 - **detach** (`Ctrl-b d`) — leave the TTY. The manager keeps running (lever suspends nothing on
   detach); the jail machine keeps running.
 - **`lever stop`** — suspend the manager and every running worker and spawned agent (through
-  podman; best-effort), stop the hub and the host
-  broker, power the jail machine off. Disk and session are preserved; `lever up` powers back on and resumes the same
+  podman; best-effort), stop the host broker, power the jail machine off. Disk and session are preserved; `lever up` powers back on and resumes the same
   conversation.
 - **`lever destroy`** — delete the jail machine, with every agent home, and remove the agent
   records (`.lever-state/runtime/agents.json`) and the manager's instructions file; `lever up` fully
@@ -296,7 +285,8 @@ both — an arm64 laptop producing an amd64 server image — never clobbers one 
 **tagless** `manager.image` in the config auto-resolves to the jail's arch at apply time (the jail's
 arch equals its host's), so **one config is portable** across an arm64 laptop and an amd64 server; an
 explicitly-tagged or digest-pinned ref is honored verbatim as an escape hatch. `make lever-image
-LEVER_IMAGE_ARCH=<arch>` builds `FROM scion-claude:<arch>` and tags the output to match.
+LEVER_IMAGE_ARCH=<arch>` builds on Lever's base image (`image/lever-agent`) for that arch and tags
+the output to match.
 
 **One image serves every agent.** Every agent, the manager included, starts with
 `--entrypoint /usr/local/bin/lever-agent` and the argument `init`, so it does not depend on the

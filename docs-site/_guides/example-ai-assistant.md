@@ -32,8 +32,6 @@ name: assistant
 backend: orbstack
 tree: workspace
 egress: closed                            # seal the jail: agents reach only the broker
-scion:
-  version: 493f962f                       # pin a scion commit; a lever release ships this one prebuilt
 manager:
   image: lever.local/lever-claude
   prompt_file: manager.md
@@ -145,6 +143,6 @@ what policy allows, never wider.
 
 ## Why this needs Lever
 
-Scion alone would inject the real model key into every container, leave egress open, and gate
-tools with a coarse shared token; see [what Lever adds over Scion](/introduction/) and the
-[security model](/security-model/).
+A plain container orchestrator would inject the real model key into every container, leave
+egress open, and gate tools with a coarse shared token; see [what Lever adds](/introduction/) and
+the [security model](/security-model/).

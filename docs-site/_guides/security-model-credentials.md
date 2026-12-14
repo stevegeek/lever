@@ -11,12 +11,10 @@ Part of the [security model](/security-model/). Sections keep their original § 
 **The exposure (subscription mode).** Every agent receives the credential read from
 `manager.credential_file` as `CLAUDE_CODE_OAUTH_TOKEN` in its container's environment. Lever's own
 runtime reads the file on the host at each start of every agent, the manager included, and passes
-it through an env file (below). It is no hub secret. Every agent therefore holds the real, long-lived OAuth token. Combined with open internet egress for
+it through an env file (below). Every agent therefore holds the real, long-lived OAuth token. Combined with open internet egress for
 the model API ([§8](/security-model/compromise/)), a single prompt-injected worker can read the
 token and exfiltrate it, impersonating the operator's account beyond the jail. The token is ambient,
-shared, and long-lived: the highest-value secret in the system. ([§4](/security-model/worker-isolation/)'s
-proxy-auth/controller-PAT hardening closes the separate risk of a compromised agent driving the
-hub; it does not touch this exposure.) This applies to `llm_auth: subscription` only (§6.1).
+shared, and long-lived: the highest-value secret in the system. This applies to `llm_auth: subscription` only (§6.1).
 
 **How the token travels.** The runtime reads the token from `manager.credential_file` at
 each start and refuses one that is empty or holds a line break or control character. A fixed
@@ -56,16 +54,13 @@ instance.
 subscription agent needs open egress, so in a *mixed* instance `egress: closed` could not seal the
 api-key agents, and any of them could reach `api.anthropic.com` directly.
 
-**No hub secret, no placeholder.** The manager's token travels like a worker's, through its env
-file at each start (§6, above); api-key mode sets no placeholder key. The first `lever up` or `lever apply` of
-2.0 deletes the `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` hub secrets an older lever stored,
-once and best effort: a failure is a warning, and the next apply tries again
-(`internal/cli/host/hubsecrets.go`).
+**No placeholder.** The manager's token travels like a worker's, through its env
+file at each start (§6, above); api-key mode sets no placeholder key.
 
 **A subscription token without the exposure: `broker.oauth_token_file`.** An all-api-key instance
 may give the broker a Claude subscription OAuth token instead of a Console key. Nothing changes in
 the jail: each agent still holds only its `capability(llm)` token, `egress: closed` still seals the
-network to the broker, and the token is neither a hub secret nor in any container. The `/llm` proxy
+network to the broker, and the token is in no container. The `/llm` proxy
 verifies the capability as before, then rebuilds the upstream request from an allowlist of headers
 with `Authorization: Bearer <token>` and the OAuth beta, and passes back only an allowlist of answer
 headers (the rate-limit headers among them, so an agent sees how near the subscription is to its
@@ -171,28 +166,10 @@ root's `.lever-files/whisper/` (which only the manager can write) for any agent 
 capability. See the [whisper tool](/whisper-tool/) guide. `lever-tool-tts` holds no credential
 either; its only operation, `voices`, is read-only. See the [tts tool](/tts-tool/) guide.
 
-**No agent reaches the hub.** The capability broker above is the audited seam for agent
-lifecycle. From 2.0 the in-jail scion hub is no second seam: no agent, the manager included, holds
-a hub token, the hub holds no agent record, and no agent can open a connection to it, under either
-egress posture ([§4.2, §4.3](/security-model/worker-isolation/)). The upgrade removes the
-manager's `~/.scion` (which held its hub token) when it moves the home, and deletes its hub record,
-which voids that token. Nothing mints, refreshes or resets an agent token, and no `sciontool` runs
-in an agent. The controls that bounded the manager's token before 2.0 stay as defence in depth
-while the hub runs:
-
-- **Dev auth is off, hardcoded.** The hub always starts with `--dev-auth=false`
-  (`internal/apply/hubsteps.go`, `HubServerOpts`); no config field turns it on, and the scion-server step
-  restarts a hub that was started without it. The hub authenticates people and lever itself only
-  through assertions signed by a host-held key (§6.4), which no process in the jail can produce.
-- **The project's role ceiling.** The register-project step of `lever apply` writes the project's
-  maximum and default agent role to `baseline` (or `scion.agent_role`), through the hub's
-  project-settings route under the host-side controller PAT, and reads it back
-  (`internal/hubapi/ceiling.go`; [§4.4](/security-model/worker-isolation/)). The hub then refuses a
-  create that asks for a higher role, whoever sends it; a failed write fails the apply, and
-  `lever doctor`'s `agent role ceiling` row fails on an unset or different value. Baseline carries
-  no `agent:create`, `agent:lifecycle` or `project:secret:read`.
-- **Agent delegation is pinned off.** Lever pins `hub.agent_delegation` off, so the hub issues and
-  honours no grant, and the remote proxy refuses `/api/v1/agents/*/delegations`.
+**No second seam.** The capability broker above is the audited seam for agent lifecycle. No
+agent, the manager included, holds a token or socket that starts, stops or reconfigures an agent:
+only `lever` and the broker on the host run `podman` in the jail
+([§4.2, §4.3](/security-model/worker-isolation/)).
 
 ### 6.3 Leaf rotation and the re-read invariant
 
@@ -201,62 +178,3 @@ bounds the exposure window of a leaked agent key to a day, backstopping the per-
 revocation that is the real cut (§6.2). Every long-lived broker client must re-read the rotating
 leaf per TLS handshake. The lifecycle (enrolment, renewal, the two long-lived clients, and the
 failure mode when the invariant is broken) is on [Agent identity & certificates](/agent-identity/).
-
-### 6.4 The hub assertion key
-
-Lever is the hub's authenticating proxy ([§4.2](/security-model/worker-isolation/)). Every hub
-sign-in, whether lever's own governance as `lever-admin@lever.local`, the controller minting its
-PAT, or the upgrade's chat import signing in as each remote login, is an assertion signed with one
-ES256 key, `.lever-state/hub-auth.key` (`0600`, directory `0700`). Only the lever CLI reads it; the
-remote proxy does not, and nothing in the jail does. The hub holds only the public half.
-
-- **What it is worth.** Admin on this instance's hub, and only with a path to that hub: the hub
-  listens on the jail's loopback, so a stolen key also needs a way into the jail. It is strictly
-  weaker than `.lever-state/session-secret`, which lever already held: scion derives its agent and
-  user token signing keys and its secret-encryption key from the session secret. `hub-identity.json`
-  beside it holds no secret.
-- **Rotation.** Delete the file and run `lever apply`. Lever makes a new key, installs its public
-  half, and restarts the hub once; it finds its hub users again by address. `lever destroy` keeps
-  the key, since it is not tied to one hub database.
-- **The chat import signs only configured logins.** It signs only the hub addresses of the
-  configured logins (a positive allowlist) and never a reserved address (`lever-admin@lever.local`,
-  `lever-controller@lever.local`, any `@localhost` address). The remote proxy holds no hub key and
-  no hub session.
-
-**The workstation-route residual.** Lever runs the hub as a workstation hub, where scion's
-`/api/v1/system/*` routes accept any authenticated loopback caller and run no role check. From
-2.0 no agent holds a token or can reach the hub, so what follows describes what an agent could do
-before 2.0, and what the repairs still guard against. Three of them matter here:
-
-- `PUT /api/v1/system/identity` renames scion's dev user. On an instance an older lever brought up,
-  that row is lever's controller (§4.2). A fresh instance has no dev user, and the rename is a
-  no-op. On a migrated one an agent can rename the controller between applies. Lever never records
-  the address it finds there. Two repairs follow:
-  - **R1.** If the agent took `lever-admin@lever.local`, an assertion for the admin resolves to the
-    controller's row. The next apply sees that, restores `lever-controller@lever.local` with the
-    controller PAT (the route accepts it), waits out the hub's 60-second email cache, then asserts
-    the admin again, which creates the real admin row, and demotes every other admin.
-  - **R2.** Every apply re-pins the controller's address to `lever-controller@lever.local`, as the
-    admin, or with the controller PAT if that fails.
-
-  Lever identifies the controller by its user ID, through its PAT, and asserts it only to mint or
-  revoke a controller token, re-pinning the address and asserting together up to five times. An
-  agent that renames the dev user in a loop can make such an apply fail, and the error says so, but
-  it cannot delay a revocation: removed remote logins are refused at the proxy before any apply
-  step and suspended at the hub before any controller work.
-
-  Meanwhile the remote proxy checks every login's hub user against the ID lever recorded, so a
-  rename aimed at a contact's address costs that login (refused, and audited as
-  `hub-session-refused`), not the others. Lever invites every configured login before anything
-  else, so a login's address is taken by the right row before an agent can aim a rename at it.
-- `PATCH /api/v1/system/workstation-settings` and the identity route rewrite the jail's
-  `~/.scion/settings.yaml`. That cannot change the hub's authentication: lever pins it through the
-  environment the hub starts with, and these edits trigger no restart.
-- `POST /api/v1/system/fs/mkdir` creates directories under `$HOME`. The public key lives under
-  `/etc/lever`, root-owned, outside it.
-
-**The sender label.** The hub stamps a message with `user:<the sender's address at send time>`.
-`message_verify` does not read it: it answers by the message's ref alone, from the broker's sent
-ledger, for the calling agent's certificate. So a rename of the controller's hub user changes the
-label agents see on lever's messages and nothing that verification decides. Every apply re-pins
-the address and warns when it changes again right after.

@@ -24,10 +24,10 @@ not.
   elsewhere, and `lever revoke <agent>` cuts it off at use time (see [capabilities](/capabilities/)).
 - Other agents' trees and tokens are not reachable — cross-agent authority goes through the broker,
   default-deny.
-- No agent, the manager included, holds a hub credential or can reach the hub
+- No agent, the manager included, can drive the container runtime that starts agents
   ([§4.2, §4.3](/security-model/worker-isolation/)). It cannot message another agent or a person
-  around the broker, and it cannot start, stop or reconfigure any agent, itself included, through
-  the hub. Nothing but Lever starts an agent.
+  around the broker, and it cannot start, stop or reconfigure any agent, itself included, except
+  through the broker's checked routes. Nothing but Lever starts an agent.
 - It cannot change what its container is. Its image, workspace, mounts, limits, model and auth
   mode are kept in its record on the host, outside every mount. A worker's record is fixed at
   create. The manager's follows the config at each `lever up` or `lever apply` start; the broker
@@ -117,8 +117,8 @@ manager's broker ticket, which is only hashed.
 - **Containing runtime authority inside the jail.** The architecture depends on Lever's own
   runtime driving the container runtime for every agent, the manager included. Any agent that holds the rootless podman socket directly can launch
   arbitrary (including `--privileged`) containers *within the jail*. (No agent, manager included,
-  holds Scion hub authority itself, that lives host-side only, gated by the controller PAT, [§4.2](/security-model/worker-isolation/),
-  so an agent driving the hub to launch containers is not a route here.) Containment of direct
+  is handed the podman socket: only `lever` and the broker on the host run `podman` in the jail,
+  [§4.2](/security-model/worker-isolation/).) Containment of direct
   runtime-socket access rests entirely on the jail's filesystem/network bound and the kernel, not on
   denying runtime access.
 - **A separate kernel.** An isolated machine shares the host VM's kernel, and the manager and all

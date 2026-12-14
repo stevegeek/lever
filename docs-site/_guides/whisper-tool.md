@@ -51,7 +51,7 @@ broker:
                 -server, /usr/local/bin/whisper-server,
                 -model, large-v3-turbo,
                 -language, en,
-                -vocabulary, "Lever, Scion, podman, mTLS",
+                -vocabulary, "Lever, podman, mTLS",
                 -whisper-port, "8448",
                 -dictate-socket, /home/you/my-instance/.lever-state/whisper/dictate.sock]
       backend: 127.0.0.1:3212

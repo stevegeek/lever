@@ -10,8 +10,8 @@ Homepage: **[lever.diaconou.com](https://lever.diaconou.com)**
 *worker* agents, each in its own container, and the whole stack runs inside a **jail** so that a
 compromised or prompt-injected agent cannot read host secrets or reach your local network.
 
-Lever runs every agent itself: one rootless podman container per agent inside the jail, with
-sessions, attach and resume, and its own chat and messaging. You talk to one tool, `lever`.
+Every agent is a rootless podman container that Lever starts itself; a host-side broker holds the
+credentials, relays every message and gates every tool call. You talk to one tool, `lever`.
 
 The threat model assumes the agent is hostile and lets the OS contain it: the bound is a single
 directory subtree and an allowlist of network endpoints, enforced by the operating system, not by
@@ -38,7 +38,7 @@ graph TB
     end
 
     subgraph jail["Jail — OrbStack isolated machine (the containment boundary)"]
-        HUB["Container runtime<br/>(rootless podman)"]
+        RT["rootless podman<br/>(Lever's agent runtime)"]
         FW{{egress allowlist<br/>in the jail's netns}}
         subgraph cons["Agent containers"]
             CO["Manager<br/>whole-tree workspace"]
@@ -48,16 +48,16 @@ graph TB
     end
 
     Hu <-->|converses with| CO
-    CLI -->|brings up / drives| HUB
+    CLI -->|"brings up · manager lifecycle"| RT
     CO -->|"dispatch · capabilities · LLM · tools<br/>(mTLS via host.orb.internal)"| FW
     GA -->|capabilities · LLM · tools| FW
     GB -->|capabilities · LLM · tools| FW
     FW -->|"allowlisted: broker + model API"| BK
     BK --- TOOLS
-    BK -->|"/worker/start (operator)"| HUB
-    HUB --> CO
-    HUB --> GA
-    HUB --> GB
+    BK -->|"/worker/start → podman"| RT
+    RT --> CO
+    RT --> GA
+    RT --> GB
     TREE -.->|"bind-mount: whole tree"| CO
     TREE -.->|"bind-mount: workers/a only"| GA
     TREE -.->|"bind-mount: workers/b only"| GB
@@ -100,7 +100,7 @@ lever apply                               # headless; --dry-run prints the plan 
 Runnable examples: [hello-worker](examples/hello-worker), [assistant-demo](examples/assistant-demo),
 [multi-project](examples/multi-project), [two-agents-comms](examples/two-agents-comms).
 
-Build prerequisites for the agent image (its base, arch tags, extending the image for an
+Build details for the agent image (the base image, arch tags, extending the image for an
 instance) are in [install & build the image](docs-site/_guides/getting-started-install.md).
 Repository layout, binaries, and test targets are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -121,8 +121,6 @@ command and flag is in the [CLI reference](docs-site/_reference/cli.md).
 
 - macOS on Apple Silicon with [OrbStack](https://orbstack.dev), or [Lima](https://lima-vm.io) ≥ 2.0.0
   (macOS or Linux). See [containment backends](docs-site/_reference/backends.md).
-- Upgrading a Lever 1.x install: the separate `lever-upgrade-1x` tool carries it over
-  (see [upgrade from 1.x](docs-site/_guides/upgrade-from-1x.md)).
 - Docker, to build the agent image locally.
 - An LLM coding-agent harness (the agent image bakes Claude Code).
 
@@ -142,6 +140,7 @@ command and flag is in the [CLI reference](docs-site/_reference/cli.md).
 - [Operations](docs-site/_guides/operations.md), recipes for running an instance day to day.
 - [Remote access](docs-site/_guides/remote-access.md), the tailnet proxy to the manager.
 - [Operator directives](docs-site/_guides/operator-directives.md), authenticated directives to running agents.
+- [Upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md), moving a 1.x install to 2.0 with `lever-upgrade-1x`.
 
 ## Licence
 

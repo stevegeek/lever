@@ -15,14 +15,15 @@ this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade g
 A separate tool, `lever-upgrade-1x`, carries the install over. It is built
 with `make lever-upgrade-1x` (or downloaded as its own release artifact); `make
 install` does not install it. Run every command from the instance root, the
-directory of `lever.yaml`.
+directory of `lever.yaml` (or pass `--config PATH`).
 
 ## Before you start
 
 - Run the latest 1.x release first. An install from before the hub identity
   record (`hub-identity.json`) is refused by export.
 - `lever.yaml` must load under 2.0. Remove any key 2.0 no longer reads; 1.x
-  ignores what it does not need.
+  ignores what it does not need. In particular, delete the `scion:` block:
+  2.0 refuses it, and 1.x keeps running on the scion already in the jail.
 - If `lever.yaml` sets `chat.server` (a central chat server), remove it for
   the upgrade and set it again afterwards. The chat history is imported into
   the instance's local store only.

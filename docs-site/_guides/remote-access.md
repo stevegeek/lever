@@ -26,7 +26,7 @@ broker (host, its 0600 operator socket) ──▶ chat server, agents' panes, th
 ```
 
 The proxy answers every request itself and **forwards nothing**. A path outside `/lever/` is a
-404, and `/` redirects to `/lever/chat`. No web request reaches the Scion hub. The proxy reaches
+404, and `/` redirects to `/lever/chat`. The proxy reaches
 rooms, agent states, the live output, the terminal and the buttons only through the broker's
 operator socket on the host, and the broker decides again on every route.
 
@@ -72,10 +72,7 @@ remote:
 ```
 
 Validation at load: `base_url` must be an absolute `https://` URL. `port` may not equal the
-broker's ports (8443 and 8444 by default). `allowed_users` may not name an address reserved for
-lever's own hub users (`lever-admin@lever.local`, `lever-controller@lever.local`) or scion's dev
-user (any `@localhost` address). `port` may not appear in `manager.allow_ports`: that grant
-would let a jailed agent dial the proxy and set the identity header (`Tailscale-User-Login` by
+broker's ports (8443 and 8444 by default). `port` may not appear in `manager.allow_ports`: that grant would let a jailed agent dial the proxy and set the identity header (`Tailscale-User-Login` by
 default) itself.
 
 **`base_url` is required whenever `enabled: true`.** The proxy matches every request's
@@ -84,11 +81,6 @@ default) itself.
 is empty and the proxy's fail-closed default would refuse **every** request. Rather than let that
 config "succeed" into a proxy that 403s all traffic, `lever.yaml` fails to load: `remote.enabled:
 true` with no `base_url` is rejected at config load.
-
-#### The tailnet URL never reaches the hub
-
-`base_url` configures only the proxy. Lever never passes it to the Scion hub as `--base-url`: the
-hub would adopt it as its agent-facing endpoint, an address no jailed agent can reach.
 
 **Both backends.** `remote.enabled: true` loads on `orbstack` and on `lima`. The proxy needs
 nothing in the jail: it talks to the broker on the host. The web terminal runs on Lima only (see
@@ -112,38 +104,7 @@ tailscale serve --bg --https=8443 http://127.0.0.1:8455   # instance B
 Each instance's `base_url` must name the host **and port** its own mapping serves — the proxy
 matches every request's `Origin` against exactly that.
 
-### 2. Make sure the host has node
-
-While the Scion hub still runs, `lever apply` with remote access on still builds and stages the
-hub's web UI, although no web request reaches it. **On a release lever with the scion pin of its
-release** (`b41cd6fe`, the examples' pin) you can skip this step: lever downloads the web UI that
-release ships, checks it against the sha256 built into `lever`, and stages it, so the host needs
-neither node nor Go. Only a failed download builds it, as below. See [prebuilt
-scion](/reference/config/#prebuilt-scion).
-
-For any other pin, a `source:` checkout, or a lever built from a checkout, the web UI's assets are
-built **on your host**, at `apply` time, and staged into the guest. You
-need **node >= 20 and npm** on `PATH` — nothing in the guest, and nothing permanent: the build
-output is cached, so this only costs you the first apply per pin.
-
-```sh
-node --version    # must print v20 or newer
-```
-
-The cache is `~/Library/Caches/lever/scion-web/<digest>/` (macOS) or
-`~/.cache/lever/scion-web/<digest>/` (Linux), about 210 MB per pin, keyed by a digest of scion's
-web sources, and lever never prunes it. Deleting it, or any `<digest>` inside it, is always safe.
-`lever doctor` checks node, and `lever apply` fails by name if node is missing or broken. The most
-common cause is an asdf/mise shim on `PATH` whose version is not installed (exit 126, no text);
-put a real node ahead of the shim:
-
-```sh
-export PATH="$HOME/.asdf/installs/nodejs/<ver>/bin:$PATH"
-```
-
-**`scion.binary:` is exempt.** With a prebuilt binary lever builds nothing.
-
-### 3. Apply
+### 2. Apply
 
 ```sh
 lever apply
@@ -157,10 +118,7 @@ is kept. The proxy itself records what it runs (`.lever-state/remote.stamp`); wi
 directory inside the tree, where an agent could write that record, lever replaces the proxy on
 every bring-up instead of trusting it.
 
-While the hub runs, apply also keeps a hub user for each login ([the hub's users](#the-hubs-users-for-each-login)).
-No web request uses them.
-
-### 4. Front it with Tailscale
+### 3. Front it with Tailscale
 
 ```sh
 tailscale serve --bg --https=443 http://127.0.0.1:8445
@@ -173,7 +131,7 @@ asks you to run — lever does not manage Tailscale itself. It needs **MagicDNS 
 enabled** for your tailnet (Tailscale admin console → DNS), since `tailscale serve --https` is what
 gets you a real cert for the `*.ts.net` hostname `base_url` should name.
 
-### 5. Check it
+### 4. Check it
 
 ```sh
 lever remote status
@@ -315,7 +273,7 @@ because nothing but the front can reach its listener. So:
    `bind` (below), and then the host firewall has to make it true.
 
 lever refuses to take the login from headers a browser or any hop sets (`Authorization`, `Cookie`,
-`Host`, `Origin`, `X-Forwarded-*`, `Sec-*`, `X-Scion-*`, and others — see the [config
+`Host`, `Origin`, `X-Forwarded-*`, `Sec-*`, and others — see the [config
 reference](/reference/config/#remote)), from Tailscale's user-chosen `Tailscale-User-Name` and
 `Tailscale-User-Profile-Pic`, and from any header name with `_` (proxies drop or rewrite those
 inconsistently). `allowed_users` entries that differ only in case are refused.
@@ -458,16 +416,6 @@ An `allow` line for a cross-site or same-site page load of an entry page carries
 in a terminal or what it showed. The terminal's WebSocket is one line, not one per frame. The
 broker writes its own audit lines in `broker.log` (the terminal's `open`, `take`, `release` and
 `close` with counts, each lifecycle call, each room change, each start).
-
-## The hub's users for each login
-
-While the Scion hub runs, `lever apply`, `lever up` and `lever reload` still keep a hub user for
-each login: they invite it, cap it, bind it to the `lever-remote` (or, for a contact,
-`lever-remote-contact`) role on the project, suspend a removed login's user, and mint a read-only
-token, `.lever-state/remote.pat` (0600), while remote access is on. No web request uses any of
-them: the proxy forwards nothing to the hub. The upgrade's [history import](#history-from-the-hub)
-signs in as each login once. `lever doctor`'s `hub authentication`, `hub identities`, `remote web
-role` and `hub tokens` rows still check them. See [hub identities](/operations/#hub-identities).
 
 ## Verified web chat
 
@@ -644,8 +592,7 @@ lines come from a fixed table of sentences, carry no free text, and are delivere
 The [chat server](/chat-server/) keeps every room: by default a child of the broker on the host,
 with its store in `.lever-state/chat/store/`, one directory per room named by a hash of the room's
 id (so no login or agent name is in a path). Directories are 0700 and files 0600. The broker is the
-server's only client; the proxy reads it through the broker's operator socket. The hub keeps no
-copy of web chat.
+server's only client; the proxy reads it through the broker's operator socket.
 
 - **Retention.** Each room keeps its newest 4 to 8 MiB. Older messages are dropped when the log
   rotates.
@@ -673,34 +620,14 @@ When the broker starts it marks failed every delivery an earlier broker left pen
 in-memory queue did not survive it. A network fault or a server error keeps your draft and its
 idempotency key, so sending again cannot store the post twice.
 
-### History from the hub
+### Imported history
 
-The web chat of a 1.x install lives in the hub's database. The upgrade copies it onto the chat
-server once, in the `hub-chat-import` step of `lever up` (and `lever apply`), right before the
-`migrate-agents` step deletes the hub's agent records it reads. For each login and each agent (the
-manager and the configured workers), it reads that login's direct chat with the agent with the
-login's own hub session, and hands the rows to the broker. The broker checks that the login may
-post in its room with the agent, signs each row as an import with the instance's key, and posts it
-to the chat server marked imported.
+An instance upgraded from 1.x holds its old web chat as imported rows, written once by
+`lever-upgrade-1x import` (see [upgrading from 1.x](/upgrade-from-1x/)).
 
-- **Limits.** The newest 2,000 rows or 4 MiB per chat. A row from anyone but the login or the
-  agent, or with text the store refuses, is skipped; one bad row never stops the upgrade.
-- **Contacts with `agent_messages` on get no import.** Their hub history holds agent messages the
-  contact was never shown.
 - **Imported rows are marked** on the page ("imported from the old chat"). They are signed as
   imports, never as messages, so they never verify as a delivery, never reach an agent, are never
   returned by `chat_history`, never count as unread and never count toward an agent's limits.
-- **Order.** Imported rows are numbered after any message the room already holds, so a message
-  sent during the upgrade, before the step (a `lever msg send`, say), shows above the imported
-  history.
-- **Once.** The step writes `.lever-state/chat/hub-import.done` when it is done and does nothing
-  after. A hub with no agent records has nothing to import: the mark is written once
-  `migrate-agents` completes, so a fresh install never imports later. A run that stopped half way is run again without a second copy of any row.
-- **A failure stops the upgrade** before any agent is moved off scion, since the history would be
-  lost with the hub's records. A chat whose rows were all refused, or two hub records with the same
-  name, is a failure too. `lever up` prints why; fix it and run `lever up` again, or run
-  `lever up --skip-chat-import` to go on without the history (it writes the done mark, and the
-  hub's database copy is then the only copy).
 - Chat history from a pre-release build (`.lever-state/msgstore/`) is not read, moved or shown.
   `lever up` names the directory in one line.
 
@@ -845,7 +772,7 @@ How it is built, and its limits:
   could open a terminal.
 - **No terminal on the host.** The terminal's PTY is in the agent's container, made by `podman exec
   -t`; the broker talks to it over plain pipes. The command is fixed: the container found by
-  Lever's labels, `tmux attach-session -f ignore-size -t scion` as the agent's user, the rows and
+  Lever's labels, `tmux attach-session -f ignore-size -t lever` as the agent's user, the rows and
   columns read from tmux, and podman's detach keys off. Nothing from the request reaches it but the
   agent's name. When a session ends the broker detaches the tmux client and kills its processes on
   the host and in the container.
@@ -1183,9 +1110,7 @@ remote:
 ```
 
 Config load refuses `enabled: true` when `allowed_users` has no `tier: contact` entry (agents
-start messages only to contacts), and on a `scion.version` older than `b3562fb1`; `lever apply`,
-`lever up` and `lever remote serve` refuse it on a `scion.source` checkout that does not hold that
-commit, and the `agent messages` row of `lever doctor` fails or warns as it can tell.
+start messages only to contacts).
 
 - **The limit.** Per agent and contact: up to `max_open` messages the agent started that the
   contact has not answered yet, each one at least `follow_up_after` after the one before; a
@@ -1193,7 +1118,6 @@ commit, and the `agent messages` row of `lever doctor` fails or warns as it can 
   `manager.agent_messages.max_open` or `workers[].agent_messages.max_open` sets it for one agent.
   Past it `chat_send` answers `limit`, with `next_allowed_at` when time alone lifts it. The broker
   counts from the chat server's history.
-- **No history import.** A contact with this on gets no [history from the hub](#history-from-the-hub).
 - **Turning it on (or off).** Run `lever init` first, then `lever apply`: `init` rewrites both
   skills, and `apply` refuses contact logins while the skills on disk are not the ones this config
   renders. `apply` then restarts the broker and the proxy; until it runs, they keep the old setting,

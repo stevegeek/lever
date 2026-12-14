@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -27,5 +28,29 @@ func TestRemovedKeysFailTheLoad(t *testing.T) {
 	}
 	if _, err := loadNoHostChecks(writeConfig(t, base+"ssh: {}\n"), true); err == nil {
 		t.Fatal("ssh: let through for the upgrade")
+	}
+}
+
+// 1.x needs `landing: chat` while push is on, so lever-upgrade-1x reads a
+// config that has it; lever itself still refuses it.
+func TestLever1xLandingLoadsForTheUpgrade(t *testing.T) {
+	remote := "  landing: chat # opens on the chat page\n  push: {enabled: true, subject: \"mailto:a@example.com\"}\n"
+	body := remoteOn + remote
+	if !strings.Contains(body, "remote:") {
+		t.Fatal("no remote block in the test config")
+	}
+	app, err := loadNoHostChecks(writeConfig(t, body), true)
+	if err != nil {
+		t.Fatalf("for the upgrade: %v", err)
+	}
+	if !app.Remote.Push.Enabled {
+		t.Fatal("the keys after landing were lost")
+	}
+	rejectNoHost(t, body, "remote.landing was removed")
+	// An unknown key is refused for the upgrade too, by its own line.
+	bad := writeConfig(t, remoteOn+"  landing: chat\n  nonsense: 1\n")
+	want := fmt.Sprintf("line %d", strings.Count(remoteOn, "\n")+2)
+	if _, err := loadNoHostChecks(bad, true); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("an unknown key: %v, want %s", err, want)
 	}
 }

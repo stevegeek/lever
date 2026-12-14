@@ -123,6 +123,11 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 		return nil, err
 	}
 	var app App
+	if lever1x {
+		if b, err = dropLever1xKeys(b); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", path, err)
+		}
+	}
 	if err := yaml.Unmarshal(b, &app); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}

@@ -130,7 +130,7 @@ func Import(ctx context.Context, e *Env, opts ImportOpts) error {
 	if err := mark(dir, markImported); err != nil {
 		return err
 	}
-	e.logf("the upgrade is done. Delete lever.yaml's scion: block if it still has one, then run `lever up`. The bundle stays in %s (it holds the hub database copy, for a rollback)", dir)
+	e.logf("the upgrade is done. Delete lever.yaml's scion: block and remote.landing if it still has them, then run `lever up`. The bundle stays in %s (it holds the hub database copy, for a rollback)", dir)
 	return nil
 }
 

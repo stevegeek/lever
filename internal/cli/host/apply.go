@@ -696,6 +696,9 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 		return nil, err
 	}
 	jr := b.JailRunner()
+	if err := refuseLever1xGuest(ctx, jr); err != nil {
+		return nil, err
+	}
 
 	st := stateFor(configPath)
 	w := &applyWiring{b: b, app: app, jr: jr, state: st, cmd: opts.Cmd, rep: opts.Rep}

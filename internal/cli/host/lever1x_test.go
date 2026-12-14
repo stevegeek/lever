@@ -1,13 +1,17 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/stevegeek/lever/internal/backend"
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/podmanrt"
+	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -113,5 +117,44 @@ func TestStage1StoreNotice(t *testing.T) {
 	msg := stage1StoreNotice(st)
 	if !strings.Contains(msg, st.MsgStore()) || !strings.Contains(msg, "not shown") || strings.Count(msg, "\n") != 0 {
 		t.Fatalf("notice = %q", msg)
+	}
+}
+
+// The VM check refuses only on the script's own answer; a probe that
+// cannot run says nothing.
+func TestRefuseLever1xGuest(t *testing.T) {
+	key := "sh -c " + config.Lever1xGuestScript
+	found := proc.NewFakeRunner()
+	found.Script(key, proc.Result{Code: config.Lever1xGuestFound})
+	if err := refuseLever1xGuest(context.Background(), found); !errors.Is(err, errLever1x) || !strings.Contains(err.Error(), "lever-upgrade-1x") {
+		t.Fatalf("a 1.x VM: %v", err)
+	}
+	clean := proc.NewFakeRunner()
+	clean.Script(key, proc.Result{})
+	if err := refuseLever1xGuest(context.Background(), clean); err != nil {
+		t.Fatalf("a clean VM: %v", err)
+	}
+	if err := refuseLever1xGuest(context.Background(), proc.NewFakeRunner()); err != nil {
+		t.Fatalf("a probe that failed: %v", err)
+	}
+}
+
+// up and apply refuse a 1.x VM once it answers, though the state directory
+// reads as 2.x, before anything else runs in the jail.
+func TestBuildApplyDepsRefusesLever1xGuest(t *testing.T) {
+	p := writeTmpConfig(t)
+	app, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr := proc.NewFakeRunner()
+	fr.Script("sh -c "+config.Lever1xGuestScript, proc.Result{Code: config.Lever1xGuestFound})
+	sb := &stubBackend{runner: fr}
+	bf := func(string, string) (backend.Backend, error) { return sb, nil }
+	if _, err := buildApplyDeps(context.Background(), app, p, bf, inertApplyOpts); !errors.Is(err, errLever1x) {
+		t.Fatalf("buildApplyDeps: %v", err)
+	}
+	if len(fr.Calls) != 1 {
+		t.Fatalf("the jail ran more than the check: %v", fr.Calls)
 	}
 }

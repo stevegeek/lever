@@ -47,3 +47,19 @@ func LoadLever1x(path string) (*App, error) {
 	}
 	return app, nil
 }
+
+// Lever1xGuestScript exits Lever1xGuestFound when the VM still holds a
+// Lever 1.x install: scion's hub database in the run user's home, its
+// binary, or a container it labelled. lever up and lever apply run it once
+// the VM answers and refuse such a VM; lever-upgrade-1x import removes all
+// three.
+const Lever1xGuestScript = `[ -e "$HOME/.scion/hub.db" ] || [ -L "$HOME/.scion/hub.db" ] && exit 3
+[ -e /usr/local/bin/scion ] || [ -L /usr/local/bin/scion ] && exit 3
+if command -v podman >/dev/null 2>&1; then
+  [ -z "$(podman ps --all --quiet --filter label=scion.name 2>/dev/null | head -c 1)" ] || exit 3
+fi
+exit 0
+`
+
+// Lever1xGuestFound is Lever1xGuestScript's exit code for a 1.x VM.
+const Lever1xGuestFound = 3

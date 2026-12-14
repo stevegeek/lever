@@ -3,10 +3,16 @@ package upgrade1x
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/proc"
 )
 
 // scionHooks is what a 1.x home holds: sciontool hooks on every event, and
@@ -182,5 +188,152 @@ func TestImportRewritesTheHomePaths(t *testing.T) {
 	if !strings.Contains(out.String(), "w1: removed scion's state from its home and rewrote its /home/scion paths to /home/lever") ||
 		!strings.Contains(out.String(), "its records were left as they are") {
 		t.Fatalf("the rewrite is not reported:\n%s", out.String())
+	}
+}
+
+// runWriteHomeFile runs writeHomeFileScript on home and rel with body on
+// stdin, bounded in time so a script that blocks fails the test.
+func runWriteHomeFile(t *testing.T, home, rel, body string) proc.Result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := proc.RealRunner{}.RunStdin(ctx, strings.NewReader(body), nil, "sh", "-c", writeHomeFileScript, opWriteHomeFile, home, rel)
+	if ctx.Err() != nil {
+		t.Fatalf("the write did not finish: %v", ctx.Err())
+	}
+	if err != nil && res.Code == 0 {
+		t.Fatalf("running the write: %v", err)
+	}
+	return res
+}
+
+// The write never opens a name the agent could have planted: a link or a
+// FIFO at the old fixed temp name is left as it is, and a directory or a
+// link at the file itself is refused.
+func TestWriteHomeFileRefusesPlantedNames(t *testing.T) {
+	home := realDir(t)
+	dir := filepath.Join(home, ".claude")
+	f := filepath.Join(dir, "settings.json")
+	write(t, f, "old")
+	target := filepath.Join(t.TempDir(), "victim")
+	write(t, target, "untouched")
+	if err := os.Symlink(target, f+".lever-1x"); err != nil {
+		t.Fatal(err)
+	}
+	if res := runWriteHomeFile(t, home, ".claude/settings.json", "new"); res.Code != 0 {
+		t.Fatalf("write with a planted link: %+v", res)
+	}
+	if b, _ := os.ReadFile(f); string(b) != "new" {
+		t.Fatalf("settings.json = %q", b)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "untouched" {
+		t.Fatalf("the link's target was written: %q", b)
+	}
+	if fi, err := os.Lstat(f + ".lever-1x"); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the planted link was touched: %v", err)
+	}
+
+	md := filepath.Join(dir, "CLAUDE.md")
+	write(t, md, "old")
+	if err := syscall.Mkfifo(md+".lever-1x", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := runWriteHomeFile(t, home, ".claude/CLAUDE.md", "new"); res.Code != 0 {
+		t.Fatalf("write with a planted FIFO: %+v", res)
+	}
+	if b, _ := os.ReadFile(md); string(b) != "new" {
+		t.Fatalf("CLAUDE.md = %q", b)
+	}
+
+	sub := filepath.Join(dir, "plugins")
+	write(t, filepath.Join(sub, "keep"), "x")
+	if res := runWriteHomeFile(t, home, ".claude/plugins", "new"); res.Code != exitNotPlainDir {
+		t.Fatalf("write onto a directory: %+v", res)
+	}
+	if b, err := os.ReadFile(filepath.Join(sub, "keep")); err != nil || string(b) != "x" {
+		t.Fatalf("the directory changed: %q %v", b, err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+	if res := runWriteHomeFile(t, home, ".claude/settings.local.json", "new"); res.Code != exitNotPlainDir {
+		t.Fatalf("write onto a link: %+v", res)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "untouched" {
+		t.Fatalf("the link's target was written: %q", b)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, ".lever-1x.*"))
+	if len(left) != 0 {
+		t.Fatalf("temp files left: %v", left)
+	}
+}
+
+// limitRunner fails every guest command run with no output limit.
+type limitRunner struct {
+	proc.Runner
+	t *testing.T
+}
+
+func (l limitRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
+	if _, ok := proc.OutputLimit(ctx); !ok {
+		l.t.Errorf("unbounded guest command: %s %v", name, tail(args))
+	}
+	return l.Runner.Run(ctx, env, name, args...)
+}
+
+func (l limitRunner) RunStdin(ctx context.Context, stdin io.Reader, env map[string]string, name string, args ...string) (proc.Result, error) {
+	if _, ok := proc.OutputLimit(ctx); !ok {
+		l.t.Errorf("unbounded guest command: %s %v", name, tail(args))
+	}
+	return l.Runner.RunStdin(ctx, stdin, env, name, args...)
+}
+
+// Every guest command import runs has its output bounded, and the session
+// listing stops one past the bound in the guest.
+func TestImportBoundsGuestOutput(t *testing.T) {
+	f := newFixture(t)
+	sessions := filepath.Join(f.home, ".scion", "project-configs", "lever__c857bb16", ".scion", "agents", "w1", "home", ".claude", "sessions")
+	for i := range maxSessionFiles + 40 {
+		write(t, filepath.Join(sessions, fmt.Sprintf("%04d.json", i)), `{"cwd": "/workspace"}`)
+	}
+	f.export()
+	f.env.Jail = limitRunner{f.env.Jail, t}
+	var out bytes.Buffer
+	f.env.Out = &out
+	if err := Import(context.Background(), f.env, ImportOpts{}); err != nil {
+		t.Fatalf("import: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), fmt.Sprintf("more than %d records", maxSessionFiles)) {
+		t.Fatalf("the bound is not reported:\n%s", out.String())
+	}
+	res, err := unshare(context.Background(), f.env.Jail, listSessionsScript, opListSessions, f.runtime().HomeDir("w1"), sessionsRel)
+	if err != nil {
+		t.Fatalf("listing: %v", err)
+	}
+	if n := len(strings.Fields(res.Stdout)); n != maxSessionFiles+1 {
+		t.Fatalf("the guest listed %d names, want %d", n, maxSessionFiles+1)
+	}
+}
+
+// Import refuses a state directory inside the tree before any step.
+func TestImportRefusesStateInsideTree(t *testing.T) {
+	f := newFixture(t)
+	f.export()
+	inside := f.env.State
+	inside.Dir = filepath.Join(f.env.App.Tree, ".lever-state")
+	if err := os.Rename(f.env.State.Dir, inside.Dir); err != nil {
+		t.Fatal(err)
+	}
+	f.env.State = inside
+	*f.calls = nil
+	err := Import(context.Background(), f.env, ImportOpts{SkipChat: true})
+	if err == nil || !strings.Contains(err.Error(), "inside the tree") {
+		t.Fatalf("import: %v", err)
+	}
+	if len(*f.calls) != 0 {
+		t.Fatalf("the guest was touched: %v", *f.calls)
+	}
+	if ok, _ := marked(BundleDir(inside), markAgents); ok {
+		t.Fatal("a step ran")
 	}
 }

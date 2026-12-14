@@ -264,8 +264,21 @@ const (
 	maxHubDB = 2 << 30
 )
 
+// guestOutputLimit bounds what a guest command may print, unless its
+// caller set a limit of its own (proc.WithOutputLimit).
+const guestOutputLimit = 64 << 10
+
+// boundOutput is ctx with guestOutputLimit when it carries no limit.
+func boundOutput(ctx context.Context) context.Context {
+	if _, ok := proc.OutputLimit(ctx); ok {
+		return ctx
+	}
+	return proc.WithOutputLimit(ctx, guestOutputLimit)
+}
+
+// runScript runs script in the guest; its output is bounded (boundOutput).
 func runScript(ctx context.Context, r proc.Runner, d time.Duration, script, op string, args ...string) (proc.Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, d)
+	ctx, cancel := context.WithTimeout(boundOutput(ctx), d)
 	defer cancel()
 	res, err := r.Run(ctx, nil, "sh", append([]string{"-c", script, op}, args...)...)
 	if err == nil && res.Code != 0 {

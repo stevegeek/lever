@@ -1,13 +1,17 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/podmanrt"
+	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/state"
 )
 
@@ -66,6 +70,22 @@ func refuseLever1x(st state.State, mark bool) error {
 		}
 		return nil
 	})
+}
+
+// errLever1xGuest is the refusal of a VM that still holds a 1.x install.
+var errLever1xGuest = fmt.Errorf("the VM still holds a Lever 1.x install: %w", errLever1x)
+
+// refuseLever1xGuest refuses a VM that still holds a 1.x install
+// (config.Lever1xGuestScript), whatever the state directory says. Only the
+// script's own exit code refuses: a probe that cannot run says nothing.
+func refuseLever1xGuest(ctx context.Context, jr proc.Runner) error {
+	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, 4<<10), 30*time.Second)
+	defer cancel()
+	res, _ := jr.Run(ctx, nil, "sh", "-c", config.Lever1xGuestScript, "lever-1x-guest-check")
+	if res.Code == config.Lever1xGuestFound {
+		return errLever1xGuest
+	}
+	return nil
 }
 
 // recordsGate is the records file's gate; "" when there is no records file.

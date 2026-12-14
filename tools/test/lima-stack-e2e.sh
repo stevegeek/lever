@@ -912,12 +912,12 @@ checkx "the audit log has a deny for worker to worker3" 'grep "decision=deny" <<
 checkx "the audit log has a deny for worker3 to worker" 'grep "decision=deny" <<<"$alog" | grep -q "send->worker:"'
 checkx "and no allowed send among them" '! grep "decision=allow" <<<"$alog" | grep -q "send->"'
 out=$(mgr agent spawn session --task probe --label e2e-room)
-S4=$(printf '%s' "$out" | grep -oE 's-[a-z2-7]{6}' | head -1)
+SA4=$(printf '%s' "$out" | grep -oE 's-[a-z2-7]{6}' | head -1)
 echo "      | $out" | tail -1 | cut -c1-300
-checkx "the manager spawns a session agent for the room checks ($S4)" '[ -n "$S4" ] && await_agent "$S4"'
-checkx "the session agent messages worker (its template's room)" 'sent "$(wmsg "$S4" worker stack-e2e-tpl)"'
-checkx "the session agent may not message worker3" '[[ "$(wmsg "$S4" worker3 stack-e2e-tpl)" == *"none you share a room with"* ]]'
-checkx "the manager destroys the session agent" '[[ "$(mgr agent destroy "$S4" --stop)" == *"destroyed"* ]]'
+checkx "the manager spawns a session agent for the room checks ($SA4)" '[ -n "$SA4" ] && await_agent "$SA4"'
+checkx "the session agent messages worker (its template's room)" 'sent "$(wmsg "$SA4" worker stack-e2e-tpl)"'
+checkx "the session agent may not message worker3" '[[ "$(wmsg "$SA4" worker3 stack-e2e-tpl)" == *"none you share a room with"* ]]'
+checkx "the manager destroys the session agent" '[[ "$(mgr agent destroy "$SA4" --stop)" == *"destroyed"* ]]'
 # A contact has a room of two with each agent its agents: lists (the
 # manager and worker), and crew, where room_contacts and crew's people put it.
 cl=$(rooms_of "$CONTACT" | s4 field '" ".join(sorted((r["kind"] + ":" + (r.get("name") if r["kind"] != "dm" else [m["name"] for m in r["members"] if m["kind"] == "agent"][0])) for r in d.get("rooms") or []))')
@@ -1070,7 +1070,7 @@ source "$S4"
 say "doctor"
 # The broker counts dropped messages in memory, so a restart since the
 # rotation zeroes it: read the operator's room (old-key messages in it) first.
-rhist "$OPERATOR" "$OPDM" >/dev/null 2>&1 || true
+rhist "$OPERATOR" "${OPDM:-}" >/dev/null 2>&1 || true
 doctor_run
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
 check "doctor: remote access" row_ok "remote access"

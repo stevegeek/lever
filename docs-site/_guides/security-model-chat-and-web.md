@@ -126,8 +126,7 @@ rooms](/contacts-in-rooms/).
   The broker checks the operator tier itself on every operator-only route, so a wrong row in the
   proxy cannot give a contact a keyboard, a button or a room. Every route that changes something
   is a same-origin `POST` or `DELETE` with a bounded JSON body.
-- **The hub.** The proxy has no forwarding code, and a test fails if it imports the hub's client
-  code.
+- **No forwarding.** The proxy answers every request itself and has no forwarding code.
 - **The live output** is for operators only: text from tmux without colour, cleaned of escape,
   control and format characters, capped, and written as text. One capture loop for each agent,
   caps for each login and for the instance.
@@ -166,15 +165,11 @@ rooms](/contacts-in-rooms/).
 - **Starting an agent.** The body is decoded strictly and carries no grants and no creator. The
   template's limits, admission and 10 starts an hour bound it.
 
-### 12.5 The upgrade
+### 12.5 Imported history
 
-- **Pre-release history** (`.lever-state/msgstore/`) is not read at all.
-- **The hub import.** Each login's rows are read with that login's own hub session and kept only
-  when the sender is that login or that agent. A bad row is skipped. Rows are signed as imports:
-  they never verify as a delivery, never reach a pane or a tool. A failure of the step stops the
-  upgrade before the hub's records are deleted.
-- **The hub code that stays** for the import is imported only by the code `lever apply` runs, and a
-  test pins the list.
+- **Rows from a 1.x upgrade** (written by `lever-upgrade-1x`, see the
+  [upgrade guide](/upgrade-from-1x/)) are signed as imports: they never verify as a delivery,
+  never reach a pane or a tool, and never count as unread.
 
 ### 12.6 What is left
 

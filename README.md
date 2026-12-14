@@ -10,9 +10,8 @@ Homepage: **[lever.diaconou.com](https://lever.diaconou.com)**
 *worker* agents, each in its own container, and the whole stack runs inside a **jail** so that a
 compromised or prompt-injected agent cannot read host secrets or reach your local network.
 
-Lever is the orchestration and interface layer; [Scion](https://github.com/GoogleCloudPlatform/scion)
-is the runtime engine underneath (containers, sessions, attach/resume, typed messaging). You talk to
-one tool, `lever`, and it drives Scion.
+Every agent is a rootless podman container that Lever starts itself; a host-side broker holds the
+credentials, relays every message and gates every tool call. You talk to one tool, `lever`.
 
 The threat model assumes the agent is hostile and lets the OS contain it: the bound is a single
 directory subtree and an allowlist of network endpoints, enforced by the operating system, not by
@@ -39,7 +38,7 @@ graph TB
     end
 
     subgraph jail["Jail — OrbStack isolated machine (the containment boundary)"]
-        HUB["Scion server + runtime<br/>(rootless containers)"]
+        RT["rootless podman<br/>(Lever's agent runtime)"]
         FW{{egress allowlist<br/>in the jail's netns}}
         subgraph cons["Agent containers"]
             CO["Manager<br/>whole-tree workspace"]
@@ -49,16 +48,16 @@ graph TB
     end
 
     Hu <-->|converses with| CO
-    CLI -->|brings up / drives| HUB
+    CLI -->|"brings up · manager lifecycle"| RT
     CO -->|"dispatch · capabilities · LLM · tools<br/>(mTLS via host.orb.internal)"| FW
     GA -->|capabilities · LLM · tools| FW
     GB -->|capabilities · LLM · tools| FW
     FW -->|"allowlisted: broker + model API"| BK
     BK --- TOOLS
-    BK -->|"/worker/start → Scion (operator)"| HUB
-    HUB --> CO
-    HUB --> GA
-    HUB --> GB
+    BK -->|"/worker/start → podman"| RT
+    RT --> CO
+    RT --> GA
+    RT --> GB
     TREE -.->|"bind-mount: whole tree"| CO
     TREE -.->|"bind-mount: workers/a only"| GA
     TREE -.->|"bind-mount: workers/b only"| GB
@@ -69,10 +68,9 @@ graph TB
 The runtime and every agent run inside **one jail**: an [OrbStack](https://orbstack.dev) *isolated
 machine* (or a Lima VM) that shares none of the host's files and has its own network namespace. The
 `lever` binary and the **capability broker** (which holds the real credentials) run on the host;
-Scion's server, the container runtime, and all agents run inside the jail as rootless containers.
-The jail mounts only the project tree you choose and cannot route to the LAN; only an explicit
-allowlist of host ports and the model API is reachable. No fork of Scion is required; containment
-is enforced from outside it.
+the container runtime and all agents run inside the jail as rootless containers. The jail mounts
+only the project tree you choose and cannot route to the LAN; only an explicit allowlist of host
+ports and the model API is reachable. Containment is enforced from outside the agents.
 
 The jail is a contract, not one product. OrbStack and `lima` implement it. See [containment backends](docs-site/_reference/backends.md) and the
 [security model](docs-site/_guides/security-model.md).
@@ -94,7 +92,7 @@ go install github.com/stevegeek/lever/cmd/lever@latest   # host `lever` onto you
 make install              # build host `lever` + the host tools lever-tool-github, lever-tool-whisper, lever-tool-tts → ~/.local/bin (must be on PATH)
 make lever-image          # build the agent image lever.local/lever-claude:<arch>
 
-cd path/to/my-instance && lever up        # bring up jail + scion + manager, attach the manager TTY
+cd path/to/my-instance && lever up        # bring up jail + broker + manager, attach the manager TTY
 lever up path/to/my-instance/lever.yaml   # or pass an explicit config path
 lever apply                               # headless; --dry-run prints the plan only
 ```
@@ -102,7 +100,7 @@ lever apply                               # headless; --dry-run prints the plan 
 Runnable examples: [hello-worker](examples/hello-worker), [assistant-demo](examples/assistant-demo),
 [multi-project](examples/multi-project), [two-agents-comms](examples/two-agents-comms).
 
-Build prerequisites for the agent image (scion's base image, arch tags, extending the image for an
+Build details for the agent image (the base image, arch tags, extending the image for an
 instance) are in [install & build the image](docs-site/_guides/getting-started-install.md).
 Repository layout, binaries, and test targets are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -123,10 +121,6 @@ command and flag is in the [CLI reference](docs-site/_reference/cli.md).
 
 - macOS on Apple Silicon with [OrbStack](https://orbstack.dev), or [Lima](https://lima-vm.io) ≥ 2.0.0
   (macOS or Linux). See [containment backends](docs-site/_reference/backends.md).
-- [Scion](https://github.com/GoogleCloudPlatform/scion) as the runtime engine, pinned in `lever.yaml`
-  (the examples pin a supported commit). A Go toolchain on the host with
-  `scion.version:`/`scion.source:`; none with `scion.binary:`, nor for a release's own pin with a
-  release build of lever, which downloads that release's prebuilt scion. See [config reference](docs-site/_reference/config.md#scion).
 - Docker, to build the agent image locally.
 - An LLM coding-agent harness (the agent image bakes Claude Code).
 
@@ -146,6 +140,7 @@ command and flag is in the [CLI reference](docs-site/_reference/cli.md).
 - [Operations](docs-site/_guides/operations.md), recipes for running an instance day to day.
 - [Remote access](docs-site/_guides/remote-access.md), the tailnet proxy to the manager.
 - [Operator directives](docs-site/_guides/operator-directives.md), authenticated directives to running agents.
+- [Upgrading from 1.x](docs-site/_guides/upgrade-from-1x.md), moving a 1.x install to 2.0 with `lever-upgrade-1x`.
 
 ## Licence
 

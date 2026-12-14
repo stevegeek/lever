@@ -8,7 +8,7 @@ Part of the [security model](/security-model/). Sections keep their original § 
 
 ## 2. The jail
 
-The entire runtime, Scion server, broker, the container runtime, and every agent, runs inside one
+The container runtime and every agent run inside one
 **isolated machine** (an OrbStack isolated Linux guest that shares no host files and has its own
 network namespace by default). The `lever` operator binary runs on the host and drives in. The jail
 provides two properties:
@@ -53,8 +53,8 @@ host's. Validated behaviour and its limits:
   **`100.64/10` (CGNAT/Tailscale)**, and IPv6 `fe80::/10` + `fc00::/7`
   (`internal/egress/allowlist.go`). One address in them is refused out loud instead of dropped: the
   cloud metadata address `169.254.169.254/32` is REJECTed (`icmp-host-prohibited`) just before the
-  `169.254/16` DROP, so the scion hub's GCP project lookup at each start fails at once instead of
-  timing out for about 13 s. Its ICMP answer goes from and to the guest's own address over `lo`, so
+  `169.254/16` DROP, so a cloud metadata lookup from the guest fails at once instead of
+  timing out. Its ICMP answer goes from and to the guest's own address over `lo`, so
   one narrow ACCEPT (`-o lo`, ICMP host-prohibited, conntrack `RELATED`) lets it through the private
   range DROPs. It is the only REJECT in the chain, and `lever acceptance` checks that the address
   answers "no route to host" while a neighbouring link-local address is still dropped.
@@ -122,7 +122,7 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   [backends](/reference/backends/#lima--the-non-orbstack-path).
 - **`egress: closed`:** additionally a **catch-all DROP** for both families at the end of the chain,
   with loopback destinations (`127.0.0.0/8`, `::1`) ACCEPTed *first* so the jail's own processes
-  (the in-machine scion hub on 127.0.0.1:8080, which no agent reaches from 2.0) and host-alias tools
+  and host-alias tools
   keep working. Only loopback destinations: the guest's own
   address also leaves over `lo` (pasta's `--map-guest-addr` turns an agent's dial of `169.254.1.2`
   into one), and it falls to the private-range DROP as in the open posture. The jail can then reach **only** the already-ACCEPTed broker port; arbitrary

@@ -165,7 +165,7 @@ on `PATH`, and — if the broker is up — that the directive socket exists.
   refusal of a sensitive or outbound action.
 - It does not authenticate manager→worker messages. A directive for a worker is signed for that
   worker directly; authority does not launder through the manager.
-- It does not hide directive ids from a compromised hub; ids are public. It protects the content
+- It does not hide directive ids; ids are public. It protects the content
   and the single-use, target-bound consumption.
 
 Threat model: [security model §11](/security-model/operator-directives/). Config keys:

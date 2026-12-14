@@ -39,8 +39,8 @@ another.
 
 ### `orbstack` — reference
 
-macOS on Apple Silicon with [OrbStack](https://orbstack.dev). The runtime, the Scion server/broker,
-rootless podman, and every agent run inside one OrbStack **isolated machine** that shares no host
+macOS on Apple Silicon with [OrbStack](https://orbstack.dev). Rootless podman and every agent
+run inside one OrbStack **isolated machine** that shares no host
 files and has its own network namespace. lever creates it as `ubuntu:resolute` (Ubuntu 26.04 LTS,
 the release of the Lima guest); OrbStack reads that only when it creates the machine, so an
 existing machine keeps its release. This is the reference substrate the other backends are
@@ -99,7 +99,7 @@ is not in the dropped set.
 
 **Nested virtualization (`nested_virt`).** On an x86_64 Linux host, `nested_virt: true` gives the manager
 container `/dev/kvm`, so the manager can run KVM guests (for example Lima, to test lever itself).
-Workers and the hub do not get the device. Apply refuses on a host that is not x86_64, and when the
+Workers do not get the device. Apply refuses on a host that is not x86_64, and when the
 host's `kvm_amd`/`kvm_intel` `nested` parameter is off. The template renders `vmOpts.qemu.cpuType: host`, which Lima reads at
 create time only: an existing VM needs a recreate. Inside the guest, lever writes a udev rule
 (`/etc/udev/rules.d/65-lever-kvm.rules`, mode 0666). lever passes the device to the manager's

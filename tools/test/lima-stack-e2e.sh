@@ -1068,6 +1068,9 @@ done
 source "$S4"
 
 say "doctor"
+# The broker counts dropped messages in memory, so a restart since the
+# rotation zeroes it: read the operator's room (old-key messages in it) first.
+rhist "$OPERATOR" "$OPDM" >/dev/null 2>&1 || true
 doctor_run
 printf '%s\n' "$doctor_out" | grep -E '^(✗|!) ' | mask_secrets | sed 's/^/      | /'
 check "doctor: remote access" row_ok "remote access"

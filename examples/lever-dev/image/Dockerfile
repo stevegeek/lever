@@ -22,7 +22,7 @@ RUN test -n "$LIMA_VERSION" && test -n "$LIMA_SHA256" \
  && echo "${LIMA_SHA256}  /tmp/lima.tgz" | sha256sum -c - \
  && tar -xzf /tmp/lima.tgz -C /usr/local && rm /tmp/lima.tgz
 # Playwright's Chromium, for lever's browser tests of the chat page. It lives
-# outside the home: scion mounts the agent's home over /home/scion at runtime,
+# outside the home: lever mounts the agent's home over /home/scion at runtime,
 # which would hide a browser installed under ~/.cache.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN test -n "$PLAYWRIGHT_VERSION" \

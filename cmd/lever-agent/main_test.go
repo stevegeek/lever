@@ -290,8 +290,7 @@ func TestMCPRemoveArgsUserScope(t *testing.T) {
 }
 
 // TestClaudeMCPAddIsIdempotent: Add removes before adding and ignores a
-// failing remove, so a scion resume cannot fail the pre-start hook on
-// "already exists".
+// failing remove, so a restart cannot fail init on "already exists".
 func TestClaudeMCPAddIsIdempotent(t *testing.T) {
 	var calls [][]string
 	c := claudeMCP{run: func(name string, args ...string) ([]byte, error) {

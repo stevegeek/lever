@@ -18,8 +18,6 @@ name: assistant-demo
 backend: orbstack
 tree: workspace              # only workspace/ is mounted; this file + manager.md stay host-side
 
-scion:
-  version: 493f962f          # pin a scion commit; a lever release ships this one prebuilt
 
 broker:
   llm_auth: subscription     # personal setup: your Claude OAuth token (see manager.credential_file)
@@ -43,7 +41,7 @@ broker:
 manager:
   image: lever.local/lever-claude
   prompt_file: manager.md
-  credential_file: ~/.scion/oauth-token   # YOU supply this: your Claude OAuth token (0600)
+  credential_file: ~/.config/lever/oauth-token   # YOU supply this: your Claude OAuth token (0600)
   allow_ports: []
   obtain:
     - { tool: weather, op: "*" }          # the manager may mint a weather capability

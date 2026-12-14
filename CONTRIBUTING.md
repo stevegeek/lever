@@ -9,7 +9,7 @@ Developer notes for working on lever itself. For using lever, start at the
 |---|---|
 | `cmd/lever` | Host control plane: provisioning and lifecycle (`up`, `apply`, `stop`, `doctor`, ...). |
 | `cmd/lever-manager` | In-jail orchestration CLI the manager agent runs (`agent`, `msg`, `watch`). |
-| `cmd/lever-agent` | In-jail capability helper. Baked into the agent image; the container pre-start hook runs it to enrol the agent's mTLS identity and serve the capability MCP tool. `cmd/lever-agent/scionhook/` holds that `pre-start` shell hook (copied into the image by `make lever-image`) and a test that pins its contract. |
+| `cmd/lever-agent` | In-jail capability helper. Baked into the agent image; every agent's PID 1 (`lever-agent init`): it enrols the agent's mTLS identity, serves the capability MCP tool and runs claude in tmux. `cmd/lever-agent/toolshell/` holds the tool shell (copied into the image by `make lever-image`). |
 | `cmd/lever-tool-db` | Reference first-party capability tool (optional). |
 | `cmd/lever-tool-github` | Host-side broker tool: pushes an agent's git bundle to one `agent/*` branch with a short-lived GitHub App token; opt-in PR, merge and release operations (`-ops`). |
 | `cmd/lever-tool-whisper` | Host-side broker tool: runs whisper.cpp's `whisper-server` for the chat page's dictation (over a Unix socket) and an optional agent `transcribe` operation. |
@@ -19,9 +19,9 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/agent` | In-jail lever-agent core: keypair, enrolment, capability MCP server, loopback gateway, token renewal. |
 | `internal/agentledger` | Host record of each contact message the broker authorized an agent to send. |
 | `internal/apply` | `lever apply`/`up` bring-up: the pure `Plan` and the `Run` executor. |
-| `internal/backend` | The containment `Backend` contract. `types` (stdlib-only leaf: the data types the contract carries for its guest-side verbs), `common` (shared machinery for reach-the-guest backends), `guest` (the in-guest half of provisioning: argv-prefix transport, in-guest scripts, installing what `internal/provision` built, scion state and hub-login settings surgery), `lima`, `orbstack`, `registry` (name → constructor, jail argv, and the `Candidates` guarantee matrix), `backendtest` (shared fakes for backend tests). |
+| `internal/backend` | The containment `Backend` contract. `common` (shared machinery for reach-the-guest backends), `guest` (the in-guest half of provisioning: argv-prefix transport, in-guest scripts, installing what `internal/provision` built), `lima`, `orbstack`, `registry` (name → constructor, jail argv, and the `Candidates` guarantee matrix), `backendtest` (shared fakes for backend tests). |
 | `internal/buildstamp` | The build's provenance every lever binary reports: the commit (stamped with `-ldflags -X` by the Makefile and the release build, else Go's VCS stamp), dirty state and binary hash. Stdlib only. |
-| `internal/bridge` | Poll-based scion-event → events-file bridge the manager watches. |
+| `internal/bridge` | Poll-based agent-event → events-file bridge the manager watches. |
 | `internal/broker` | The capability broker: enrol, request/delegate, MCP gateway, llm proxy, directives. `registry` (tool/operation registry and constraint mapping), `rules` (obtain/delegate policy), `brokertest` (test-only: a broker under test with its CA, server and mTLS clients). |
 | `internal/brokerctl` | Host-side controller for the broker daemon: keys, `serve`, tool supervisor, stop. |
 | `internal/chatfiles` | The chat page's file exchange (`remote.files`): where files live, allowed names, store/hash/copy. |
@@ -40,15 +40,12 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/hostledger` | Safe JSON-lines file handling shared by the host-side ledgers. |
 | `internal/proc` | The single seam to external commands (`Runner`, `FakeRunner`). |
 | `internal/httpjson` | JSON-over-HTTP client helper (`Post`, typed decode, the one error shape) used by every broker caller. |
-| `internal/hubapi` | Minimal scion Hub REST client for what the scion CLI does not expose. |
 | `internal/jail` | `JailRunner`: a `proc.Runner` that runs commands inside the jail. |
 | `internal/mcp` | JSON-RPC 2.0 framing and the `tools/call` projection shared by the agent MCP server and `captool`; `MaxBodyBytes`. |
 | `internal/opsig` | Operator-directive signature protocol. |
-| `internal/provision` | Host-side build pipelines that produce a local artefact for the guest: `scionbin` (scion binary: prebuilt/source/pinned module, ELF arch check), `webassets` (scion's SPA via npm, cached per source digest; the node probe `lever doctor` shares), and the shared `GoBinary` resolver. |
+| `internal/provision` | Host-side build helpers that produce a local artefact for the guest (the shared `GoBinary` resolver). |
 | `internal/retry` | `retry.Until`: the one bounded poll loop every wait-for-ready path uses. |
-| `internal/hubauth` | lever's hub assertion key and ES256 signer: the identities lever asserts to the hub (admin, controller, remote sign-ins) and the reserved addresses. |
 | `internal/remoteproxy` | `lever remote serve`: the authenticating reverse proxy, the assertion sign-in, chat page, file exchange and web push. |
-| `internal/scion` | Client for the scion CLI (bring-up, lifecycle, hub tokens) and every predicate over scion's output wording. `layout` (pure: scion's `~/.scion` paths, settings.yaml keys and YAML edit helpers). |
 | `internal/servicehost` | `lever service-host`: the service host's config, its stdio bridge and upstream proxy behind pinned mutual TLS with a per-tool ceiling, and the pairing, transport and probe the broker and `lever doctor` use. |
 | `internal/sentledger` | Host record of every message lever itself sends to an agent. |
 | `internal/sessionrec` | Host record of when each agent's session last started fresh, and with which skill text. |
@@ -59,8 +56,9 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/voice` | Speech on the host. Speech to text: the pinned Whisper models and `lever voice fetch`, the `whisper-server` supervisor and adapter, the dictation socket and the agent operation of `lever-tool-whisper`. Text to speech: the pinned speech model archives (unpacked with a manifest of every file), the sherpa-onnx adapter, the per-text runner and the speech socket of `lever-tool-tts`. |
 | `internal/webpush` | Web Push (RFC 8030/8291/8292) sender for the chat page's notifications, stdlib only. |
 | `internal/wire` | Leaf package: agent⇄broker request/response types, route paths and bootstrap material. Imports no other lever package. |
-| `image/lever-claude` | Build context for the generic agent image (`lever.local/lever-claude:<arch>`), and the lever layer of the slim one. |
-| `image/scion-slim` | The slim image's base (`make lever-image-slim`): what scion needs in an agent container, in place of `scion-claude`. |
+| `image/lever-claude` | Build context of the lever layer of the generic agent image (`lever.local/lever-claude:<arch>`). |
+| `image/lever-agent` | The agent image's base (`lever-agent-base:<arch>`): the agent user and Debian packages. |
+| `cmd/lever-upgrade-1x`, `internal/upgrade1x` | The separate tool that carries a Lever 1.x install over (`make lever-upgrade-1x`); nothing else imports it. |
 | `image/contract` | The agent-image contract check (`make image-contract IMAGE=...`) and its tests. |
 | `examples/` | Runnable instances used by docs and tests. |
 | `docs-site/` | Jekyll site for lever.diaconou.com (`_guides`, `_reference`). |
@@ -69,17 +67,6 @@ Developer notes for working on lever itself. For using lever, start at the
 
 All binaries are built from one Go module (Go 1.26.9+, the `go` line of `go.mod`). The three in-jail binaries are cross-compiled
 for `linux/<arch>` with `CGO_ENABLED=0` and copied to `/usr/local/bin` in the agent image.
-
-scion itself is too large to embed (about 40 MB per arch compressed). The release build runs
-`go run ./internal/provision/scionbin/genrelease -version <v>` first: it builds scion at
-`scionbin.ReleasePin` for linux/amd64 and linux/arm64 with the same flags as the apply-time build
-(plus `CGO_ENABLED=0`), writes the gzip-compressed binaries to `build/scion-release/`, which
-goreleaser uploads as release assets, and writes their sha256 and sizes to
-`internal/provision/scionbin/release/manifest.json`, which `go:embed` carries in `lever`. Such a
-`lever` downloads the asset for a matching `scion.version` from its own release and installs it
-only if it matches the embedded digests. Without that step (`make install`, `go build`) lever
-embeds no manifest and builds scion as before. Do not run `genrelease` in a checkout you build
-`lever` from for use: its manifest would name assets that are not on any release.
 
 After the release assets are uploaded, goreleaser writes the Homebrew cask (`homebrew_casks` in
 `.goreleaser.yaml`) and pushes it to `Casks/lever.rb` in
@@ -94,30 +81,14 @@ the release is published, the job fails but the release stands; do not re-run th
 already exist). Fix the token and update `Casks/lever.rb` in the tap by hand: the new `version`
 and, for each of the four archives, its `sha256` from the release's `checksums.txt`.
 
-### Bumping the scion pin
-
-Change `ReleasePin` in `internal/provision/scionbin/release.go` and the `version:` of every
-`examples/*/lever.yaml` together (`TestExamplesPinTheReleaseScion` fails otherwise), then the pin
-in the docs (`grep -rn <old pin> docs-site`), the Makefile's `SCION_VERSION` default and the
-tests that name it (`grep -rn <old pin> .`). The next release ships the new pin prebuilt.
-
-The agent image carries sciontool (and, in the slim image, scion) built from the pin, so a bump
-needs a new image: bump `JailABI` (see below) so `lever doctor` asks for the rebuild. Run
-`make test-lima-stack-e2e` on the new pin: `make test-lima-e2e` does not start scion. With
-`SAVE_IMAGE_TAR=<file>` it keeps the image archive it built, for `make test-lima-hubauth-e2e
-IMAGE_TAR=<file>`, which migrates an instance the older release brought up on its pin. With
-`IMAGE_CACHE=<file>` it reuses the archive an earlier run saved there when the in-jail
-fingerprint (`internal/jailabi/fingerprint.txt`), the pins, the arch and the image name are
-unchanged, and otherwise builds the image and saves it there, so a rerun skips the in-guest build.
-
 ## Build
 
 ```bash
 make install          # host `lever`, `lever-tool-github`, `lever-tool-whisper`, `lever-tool-tts` → $PREFIX (default ~/.local/bin)
 make lever-image      # cross-compile in-jail binaries + docker build the agent image (LEVER_IMAGE_ARCH, default: host Go arch)
 make lever-image-bins # cross-compile in-jail binaries into an instance's image build context only
-make lever-image-slim # the slim agent image (SCION_VERSION or SCION_SRC: the scion the jail runs)
-make image-contract   # check a built image (IMAGE=..., default the slim one) against what lever and scion need
+make image-contract   # check a built image (IMAGE=..., default lever.local/lever-claude:<arch>) against what lever needs
+make lever-upgrade-1x # the separate 1.x upgrade tool (LEVER_UPGRADE_1X_OUT); not installed by make install
 ```
 
 Never build a binary into the tree: `go build ./cmd/x` writes `./x` into the current directory.
@@ -136,16 +107,15 @@ go test ./...          # unit and acceptance-fixture tests
 make test-integration  # `-tags integration` tests; each skips unless its env/tooling is present
 make test-apikey-e2e   # live api-key /llm path with a fake upstream; needs OrbStack + podman
 make test-lima-e2e     # live lima backend gate; needs Lima >= 2.0
-make test-lima-stack-e2e # live whole stack on the pinned scion (agent image, remote access); needs Lima >= 2.0
-make test-lima-chaos-e2e # live lifecycle races and faults (kill hub, broker, lever, guest mid-up); needs IMAGE_TAR or IMAGE_CACHE
-make test-lima-hubauth-e2e # live hub identities: migration from the older release, contacts while agents run; needs IMAGE_TAR
+make test-lima-stack-e2e # live whole stack (agent image, remote access, the upgrade from 1.x); needs Lima >= 2.0
+make test-lima-chaos-e2e # live lifecycle races and faults (kill broker, lever, guest mid-up); needs IMAGE_TAR or IMAGE_CACHE
 lever acceptance       # six-check live gate against a running instance
 ```
 
-The four `test-lima-*` targets need util-linux `flock` and run one at a time: each holds
+The three `test-lima-*` targets need util-linux `flock` and run one at a time: each holds
 `${XDG_CACHE_HOME:-~/.cache}/lever-e2e.lock` and refuses while another run holds it. Each script
 deletes and recreates its own VM, `lever-<name>`, where the name comes from `LIMA_E2E_NAME`,
-`STACK_NAME`, `CHAOS_NAME` or `HUBAUTH_NAME` (never `NAME`) and must end in `e2e`; `KEEP=1` leaves
+`STACK_NAME` or `CHAOS_NAME` (never `NAME`) and must end in `e2e`; `KEEP=1` leaves
 the VM for inspection.
 
 CI (`.github/workflows/ci.yml`) runs `gofmt -l .` (must be empty), `go vet ./...`, `go build ./...`
@@ -206,7 +176,7 @@ Existing VMs are not affected: Lima reads the image only at create time.
 stamps it on the agent image as the `lever_jail_abi` label, and `lever doctor`'s `agent lever
 version` row compares it with the host `lever`, so a release that changed no in-jail code needs no
 image rebuild. The in-jail code is everything baked into the image: `cmd/lever-agent`,
-`cmd/lever-manager`, `cmd/lever-tool-db`, the scion pre-start hook, `internal/agent`,
+`cmd/lever-manager`, `cmd/lever-tool-db`, the tool shell, `internal/agent`,
 `internal/wire`, every package they import (`go list -deps`; external modules by version), the
 image Dockerfile, and the Go version in `go.mod`. `internal/jailabi/fingerprint.txt` holds a hash
 of those and lists what it covers. Go files are hashed as their token stream, so comments, blank
@@ -243,14 +213,10 @@ Before tagging, besides a green CI:
 
 - `CHANGELOG.md` has the release's section, and `const Version` matches the tag.
 - One live end-to-end run (`make test-lima-e2e`) on the release candidate.
-- **A change to the agent's boot step** (`lever-agent boot`, the scion pre-start hook in
-  `cmd/lever-agent/scionhook`, anything they read or write, or the scion pin) needs a live boot on a
-  throwaway rootless instance, with the uid the hook ran as checked there (the container log's
-  `sciontool init` lines and the owner of the files boot wrote), or the uid confirmed in the pinned
-  scion source (`cmd/sciontool/commands/init.go`: `setupHostUser` runs before the pre-start hooks).
-  Under rootless podman the hook runs as the agent user (uid 1000), not root. Two reviews once
-  accepted "boot runs as root" without either check; a review that relies on the hook's uid must
-  name which check it made.
+- **A change to the agent's boot step** (`lever-agent init` and boot, or anything they read or
+  write) needs a live boot on a throwaway rootless instance, with the uid boot ran as checked there
+  (the owner of the files boot wrote). Under rootless podman boot runs as the agent user (uid
+  1000), not root; a review that relies on boot's uid must name the check it made.
 
 ## Docs
 

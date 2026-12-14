@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Check a built lever agent image against what lever and scion need in it: the
-# image config (user, labels), then in-image.sh in a throwaway
-# container of the image. Runs against either flavor (lever-claude, built on
-# scion-claude, or lever-claude-slim), so it is also the parity check between
-# them. `make image-contract IMAGE=...` runs it.
+# Check a built lever agent image against what lever needs in it: the image
+# config (user, labels), then in-image.sh in a throwaway container of the
+# image. `make image-contract IMAGE=...` runs it.
 #
 # Usage: check-image.sh <image-ref>
 #
@@ -14,8 +12,7 @@
 #   LEVER_JAIL_ABI      when set, the lever_jail_abi label must equal it
 #                       (`make -s lever-image-jail-abi` prints this source's)
 #   LEVER_IMAGE_MAX_MB  when set, fail an image larger than this many MB
-#   GIT_MIN_VERSION     git floor (default 2.47.0, the floor of the scion
-#                       commit the shipped examples pin)
+#   GIT_MIN_VERSION     git floor (default 2.47.0, Debian trixie's)
 #
 # The container gets no network and is removed afterwards. Claude Code is
 # never run: its version comes from its package.json.
@@ -63,7 +60,7 @@ if [ "$image_arch" = "$arch" ]; then ok "architecture ${arch}"; else fail "archi
 # which in-image.sh checks is there, and never runs the image's.
 
 user="$(inspect '{{.Config.User}}')"
-if [ "$user" = scion ]; then ok "user scion"; else fail "image user is '${user}', want scion"; fi
+if [ "$user" = scion ]; then ok "image user is the agent user"; else fail "image user is '${user}', want the agent user (USER scion)"; fi
 
 # An image with no labels at all makes docker's index fail; that reads as a
 # missing label, which the checks below report.
@@ -72,7 +69,6 @@ claude_label="$(label claude_code_version)"
 tmux_label="$(label tmux_version)"
 abi_label="$(label lever_jail_abi)"
 version_label="$(label lever_version)"
-scion_label="$(label scion_version)"
 if [ -n "$claude_label" ]; then ok "claude_code_version ${claude_label}"; else fail "no claude_code_version label (lever doctor reads it)"; fi
 if [ -n "$tmux_label" ]; then ok "tmux_version ${tmux_label}"; else fail "no tmux_version label"; fi
 if [ -z "$abi_label" ]; then
@@ -83,7 +79,6 @@ else
   ok "lever_jail_abi ${abi_label}"
 fi
 printf 'note  lever_version %s\n' "${version_label:-(unset)}"
-[ -z "$scion_label" ] || printf 'note  scion_version %s\n' "$scion_label"
 
 size="$(inspect '{{.Size}}')"
 size_mb=$((size / 1000000))

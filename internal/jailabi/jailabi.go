@@ -3,8 +3,8 @@
 // doctor` compares with the host lever.
 //
 // The release version is the wrong thing to compare: a release that changes
-// no in-jail code (lever-agent, lever-manager, lever-tool-db, the scion
-// pre-start hook, the image Dockerfile, anything they import, or the Go
+// no in-jail code (lever-agent, lever-manager, lever-tool-db, the tool
+// shell, the image Dockerfile, anything they import, or the Go
 // version) still bumps it. JailABI changes only when the code baked into the
 // image changes.
 //
@@ -30,7 +30,7 @@ package jailabi
 
 // JailABI is the in-jail compatibility version. See the package doc for how
 // and when to bump it.
-const JailABI = 28
+const JailABI = 29
 
 // Label is the image label that carries JailABI (image/lever-claude/Dockerfile).
 const Label = "lever_jail_abi"

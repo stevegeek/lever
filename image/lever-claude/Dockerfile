@@ -1,24 +1,23 @@
-# The generic Lever agent image: scion's claude base image + the in-jail
-# lever binaries. This is the minimal, instance-agnostic base every lever
+# The generic Lever agent image: lever's base (image/lever-agent) + the
+# in-jail lever binaries. This is the minimal, instance-agnostic base every lever
 # instance can run as-is. One image serves every agent, the manager included:
 # Lever's own podman runtime starts each with
 # `--entrypoint /usr/local/bin/lever-agent` and the argument `init`, so this
 # image's entrypoint and command never run. lever-agent init is PID 1: it
-# enrols the agent, starts the sidecars and runs claude in tmux. No scion hook
-# (no pre-start hook) is installed. Instances that need extra runtimes or
+# enrols the agent, starts the sidecars and runs claude in tmux. Instances that need extra runtimes or
 # tools (a language toolchain, a KB CLI) extend it with their own Dockerfile
 # `FROM lever.local/lever-claude:<arch>` (images are tagged by arch, not :latest) — see
 # docs-site "Building the agent image".
 #
-# The bin/ and scionhook/ build-context dirs are staged by `make lever-image`
+# The bin/ and toolshell/ build-context dirs are staged by `make lever-image`
 # (which cross-compiles the binaries for the image's arch and copies the tool
-# shell; scionhook/ holds only the tool shell now, despite its name). Do not
-# commit them; they are build output.
+# shell). Do not commit them; they are build output.
 #
-# SCION_BASE selects the arch-tagged base (scion-claude:arm64 / :amd64) so the
-# two arches never clobber a shared :latest; build-lever-image.sh passes it.
-ARG SCION_BASE=scion-claude:arm64
-FROM ${SCION_BASE}
+# LEVER_BASE selects the arch-tagged base (lever-agent-base:arm64 / :amd64)
+# so the two arches never clobber a shared :latest; build-lever-image.sh
+# builds it and passes it.
+ARG LEVER_BASE=lever-agent-base:arm64
+FROM ${LEVER_BASE}
 
 USER root
 
@@ -36,7 +35,7 @@ RUN chmod 0755 /usr/local/bin/lever-agent /usr/local/bin/lever-tool-db /usr/loca
 # the managed settings when this file exists). Every tool command runs under a
 # process limit below the container's pids limit and a raised oom_score_adj,
 # so the agent's own work can't starve claude of processes or memory.
-COPY scionhook/toolshell /usr/local/libexec/lever-toolshell
+COPY toolshell/toolshell /usr/local/libexec/lever-toolshell
 RUN chmod 0755 /usr/local/libexec/lever-toolshell
 
 # Point Claude Code at the agent's enrolled mTLS identity (written by
@@ -52,9 +51,7 @@ ENV CLAUDE_CODE_CLIENT_CERT=/home/scion/.lever-id/agent.crt
 ENV CLAUDE_CODE_CLIENT_KEY=/home/scion/.lever-id/agent.key
 ENV NODE_EXTRA_CA_CERTS=/home/scion/.lever-id/ca.crt
 
-# Claude Code is baked at an EXPLICIT version. The scion-claude base installs
-# it UNPINNED, so its copy is whatever was latest when the base was last
-# rebuilt — silently stale. Bump this ARG deliberately (or pass
+# Claude Code is baked at an EXPLICIT version. Bump this ARG deliberately (or pass
 # --build-arg CLAUDE_CODE_VERSION=...), rebuild, `lever apply`; running
 # containers pick it up when next recreated (manager: `lever stop && lever up`).
 # The in-container auto-updater stays disabled (DISABLE_AUTOUPDATER below):
@@ -65,8 +62,7 @@ RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
   && claude --version
 
 # tmux from trixie-backports (lever#201). lever-agent init runs claude in a
-# tmux session, and the scion-claude base installs Debian trixie's tmux 3.5a
-# (3.5a-3), whose server segfaulted in a manager about 2.5 minutes in and took
+# tmux session, and Debian trixie's own tmux 3.5a (3.5a-3) had a server that segfaulted in a manager about 2.5 minutes in and took
 # the harness with it. The crash was a read past the end of a pane's grid in
 # grid_line_length, the function an upstream 3.5a crash report (tmux issue
 # 4556: copy mode after a size change) names. 3.6 and later carry fixes in
@@ -101,23 +97,21 @@ LABEL tmux_version="${TMUX_VERSION}"
 # without running a container (build-arg → label; no runtime probe needed).
 LABEL claude_code_version="${CLAUDE_CODE_VERSION}"
 
-# Claude is baked in and its global dir is root-owned, so the scion user can't
+# Claude is baked in and its global dir is root-owned, so the agent user can't
 # self-update it; the auto-updater would only fail noisily every session.
 ENV DISABLE_AUTOUPDATER=1
 
-# Own the agent HOME as the runtime user. The jail forces ROOTLESS Docker (the
-# isolated machine's seccomp blocks bpf → rootful runc fails), and the base image
-# leaves /home/scion root-owned; under rootless userns mapping a root-owned home
-# is unwritable by the scion user, which breaks lever-agent init's first-run
-# writes. Owning it
-# as scion (uid 1000) maps writable under rootless.
+# Own the agent HOME as the agent user (uid 1000): the jail runs rootless
+# podman, and under its userns mapping a root-owned home is unwritable by the
+# agent, which breaks lever-agent init's first-run writes. The npm install
+# above runs as root and can leave root-owned files in it.
 RUN chown -R scion:scion /home/scion
 
 # Claude Code's managed-settings directory, where lever-agent boot writes the
 # agent's claude_settings and after_compact_note, and turns off background
 # agents and agent view, at every start. Under
-# rootless podman lever-agent init runs as scion, not root, so the directory
-# must be scion's: the agent can therefore change the file during a session,
+# rootless podman lever-agent init runs as the agent user, not root, so the
+# directory must be the agent's: the agent can therefore change the file during a session,
 # and boot rewrites it from lever.yaml at the next start.
 RUN install -d -o scion -g scion -m 0755 /etc/claude-code
 

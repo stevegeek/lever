@@ -41,13 +41,11 @@ var jailRoots = []string{
 
 // jailExtraFiles are non-Go files that shape the image: the tool shell it
 // copies in, and the Dockerfile (its ENV lines are a host-jail contract).
-// Both image flavors build that Dockerfile. The slim flavor's base,
-// image/scion-slim/Dockerfile, is not here: like scion-claude under the full
-// flavor it carries scion's side of the container (sciontool, the scion user)
-// and nothing lever's host code speaks to, and image/contract checks a built
-// image of either flavor for what lever relies on.
+// The base, image/lever-agent/Dockerfile, is not here: it carries the agent
+// user and Debian packages and nothing lever's host code speaks to, and
+// image/contract checks a built image for what lever relies on.
 var jailExtraFiles = []string{
-	"cmd/lever-agent/scionhook/toolshell",
+	"cmd/lever-agent/toolshell/toolshell",
 	"image/lever-claude/Dockerfile",
 }
 
@@ -372,7 +370,7 @@ func TestJailFingerprint(t *testing.T) {
 		t.Fatalf("read %s: %v (run %s)", path, readErr, updateCmd)
 	}
 	if rec.sum != sum {
-		t.Fatalf("the in-jail code (lever-agent, lever-manager, lever-tool-db, a package or module they import, the pre-start hook, the image Dockerfile or the Go version) "+
+		t.Fatalf("the in-jail code (lever-agent, lever-manager, lever-tool-db, a package or module they import, the tool shell, the image Dockerfile or the Go version) "+
 			"changed since fingerprint.txt was recorded: bump JailABI and update the fingerprint (%s)", updateCmd)
 	}
 	if rec.abi != JailABI {

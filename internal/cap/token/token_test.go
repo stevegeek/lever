@@ -1,6 +1,7 @@
 package token
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"testing"
 	"time"
@@ -169,6 +170,28 @@ func TestVerifyDeniesWrongKey(t *testing.T) {
 	}
 	if err := Verify(other.Public, tok, baseReq()); err == nil {
 		t.Fatal("expected denial: token not signed by this key")
+	}
+}
+
+// A low-order key is refused: under the identity point a signature of
+// R = identity, s = 0 verifies over any payload, so anyone could mint.
+func TestVerifyDeniesLowOrderKey(t *testing.T) {
+	g := sampleGrant()
+	pl, err := json.Marshal(payload{Agent: g.Agent, Tool: g.Capability.Tool, Op: g.Capability.Operation,
+		Constraints: g.Constraints, ExpiryNanos: g.Expiry.UnixNano()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identityPoint := make([]byte, 32)
+	identityPoint[0] = 1
+	sig := make([]byte, 64)
+	copy(sig, identityPoint)
+	tok, _ := json.Marshal(envelope{Payload: pl, Sig: sig})
+	if !ed25519.Verify(identityPoint, pl, sig) {
+		t.Fatal("the forgery should verify under crypto/ed25519 alone")
+	}
+	if err := Verify(identityPoint, tok, baseReq()); err == nil {
+		t.Fatal("a token verified under a low-order key")
 	}
 }
 

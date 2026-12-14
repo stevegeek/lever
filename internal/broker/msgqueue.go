@@ -1011,6 +1011,11 @@ func (b *Broker) afterResume(name string) {
 	}()
 }
 
+// queuePaneWait bounds a queued send's wait for the agent's pane (a typed
+// write, or a keyboard taken after the drain's typing check): given up, the
+// message waits again in the queue (errPaneWait). A var for tests.
+var queuePaneWait = 30 * time.Second
+
 // queuedStillAllowed applies the messaging policy to m again: a reason to
 // drop it, or "" to deliver it.
 func (b *Broker) queuedStillAllowed(m queuedMsg) string {
@@ -1290,8 +1295,20 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 			p := m.Room.Post
 			post = &p
 		}
+		// The policy is checked once more in the pane lock, and the wait
+		// for the lock is short: a message that cannot paste soon goes back
+		// to the queue for a later pass.
 		ref, err := b.sendRecordedPost(ctx, m.Recipient, slug, m.Kind, post, func(ref string) string { return queuedBody(m, ref) },
+			func() string { return b.queuedStillAllowed(m) }, queuePaneWait,
 			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt, Project: b.instanceProject})
+		var refused refusedAtPaste
+		if errors.As(err, &refused) {
+			unlock := b.queue.lock(slug)
+			b.dropQueued(m, refused.why)
+			b.queue.sendDone(m)
+			unlock()
+			continue
+		}
 		if !b.endQueuedSend(m, ref, err) {
 			return sent
 		}

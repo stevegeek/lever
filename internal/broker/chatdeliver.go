@@ -179,7 +179,7 @@ func (q *webQueues) add(d webDelivery) string {
 // room delivery queue on the reviewed list of senders
 // (TestSendersAreOnlyTheListedOnes): every post it sends passed postRoom
 // (the rooms table) when it was stored, and passes stillDeliverable again
-// just before the paste.
+// in the pane lock, just before the paste.
 func (b *Broker) drainWeb(slug string) {
 	q := &b.webQueue
 	defer q.jobs.Done()
@@ -204,15 +204,19 @@ func (b *Broker) drainWeb(slug string) {
 			// The broker is stopping: the post is not sent.
 			return
 		}
-		if why := b.stillDeliverable(d); why != "" {
-			b.endState(d.p, to, msgstore.StateFailed, why)
-			b.noticeDone(d.notice, slug, why)
-			continue
-		}
-		err := b.finishSend(b.background(), d.e, agentrt.MsgOpts{To: "agent:" + slug, Interrupt: d.p.interrupt, Project: b.instanceProject})
+		// stillDeliverable runs again once the pane lock is held: a member
+		// can be removed while the post waits for a typed write.
+		err := b.finishSend(b.background(), d.e, func() string { return b.stillDeliverable(d) },
+			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: d.p.interrupt, Project: b.instanceProject})
 		if errors.Is(err, errPaneWait) {
 			// The broker stopped while the post waited for the pane: not sent.
 			return
+		}
+		var refused refusedAtPaste
+		if errors.As(err, &refused) {
+			b.endState(d.p, to, msgstore.StateFailed, refused.why)
+			b.noticeDone(d.notice, slug, refused.why)
+			continue
 		}
 		if errors.Is(err, agentrt.ErrMessageHeld) && d.p.tier == rooms.TierContact {
 			// The hub would deliver it later, into a session nobody checked

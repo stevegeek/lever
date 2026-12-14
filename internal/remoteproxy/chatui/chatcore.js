@@ -771,6 +771,9 @@ export function agentList(body) {
     tier: body.tier === 'operator' ? 'operator' : 'contact',
     // The server offers it to the operator only, and refuses anyone else.
     newConversation: body.tier === 'operator' && body.newConversation === true,
+    // chatServer: the central chat server's host (operator only), shown as
+    // text; '' for local chat.
+    chatServer: body.tier === 'operator' ? oneLine(str(body.chatServer), 255) : '',
     agents,
     files: filesConfig(body),
     voice: voiceConfig(body),

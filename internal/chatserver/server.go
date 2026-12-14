@@ -94,8 +94,8 @@ type Caller struct {
 
 // transport is how callers reach a server and how it learns who they are.
 // Its listener's Accept answers only connections it has proved, and Caller
-// names the instance of one it answered. Package 13 adds the TLS transport
-// beside the Unix one. Accept runs in http.Server's one accept loop, so a
+// names the instance of one it answered. There are two: Unix (auth_unix.go)
+// and TLS (auth_tls.go). Accept runs in http.Server's one accept loop, so a
 // transport whose proof takes time (a TLS handshake, up to 10 s) must prove
 // connections in parallel and hand the proved ones to Accept from a queue;
 // one slow client must not hold up the rest.

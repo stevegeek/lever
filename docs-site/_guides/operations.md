@@ -753,7 +753,10 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `directives.log` | the operator-directive audit log (issued, delivered, consumed, revoked, and each denial) | lever — past 1 MiB it is renamed to `directives.log.1`, replacing the previous `.1` |
 | `sent-ledger/` | the text of every message lever sent to an agent, one file per recipient and kind; `message_verify` reads it | lever — each file past 1 MiB moves to `<file>.1` |
 | `chat-verified.jsonl` | which messages an agent has already verified (one use each) | lever — past 4 MiB it moves to `.1`, and only once the old `.1` is 48 h stale |
-| `msgstore/` | the web chat: every message between a login and an agent, with delivery and read marks, one directory per chat (only with `remote:`) | lever — each chat keeps its newest 4 to 8 MiB: past 4 MiB `log.jsonl` moves to `log.jsonl.1`, and older messages are dropped |
+| `chat/store/` | the local [chat server](/chat-server/)'s store: every room's messages, with delivery states and read marks, one directory per room | lever — each room keeps its newest 4 to 8 MiB: past 4 MiB `log.jsonl` moves to `log.jsonl.1`, and older messages are dropped |
+| `chat.sock` | the local chat server's socket (0600); the broker is its only client | lever |
+| `identity/` | the instance's identity: `identity.json` (its UUID and private key, 0600) and its `lock` | lever — written once; changed only by `lever identity` |
+| `rooms/book.json` | the room book: the rooms operators made on the chat page, and when each agent and contact joined each room | lever — at most 64 rooms of 64 members |
 | `files-ledger/` | every chat upload and share with its sha256, one file per agent (only with `remote.files`) | lever — each file past 8 MiB moves to `<file>.1`; a file shared in a dropped generation can no longer be downloaded |
 | `sessions.jsonl` | each agent's last fresh session start | lever — past 1 MiB it moves to `.1` |
 | `runtime/agents.json` (lock `runtime/agents.lock`) | the record of every worker and spawned agent: image, workspace, mounts, limits, model, auth mode, desired state, next start mode, last reported activity, and the migration gate. No secret. Phases are not stored: lever computes them from the record and `podman ps` | lever — one entry per agent; a file that does not parse stops the agent runtime and is never replaced |
@@ -763,7 +766,7 @@ Everything is in `.lever-state/`, mode 0600. Two kinds of file differ in who bou
 | `voice-models/` | the Whisper and speech models `lever voice fetch` downloaded when no whisper or tts tool names its own `-models` (point the tool's `-models` here); never audio, a transcript or read-aloud text | **you** — lever never removes a model; delete one you no longer use |
 
 The files lever bounds keep **one** previous generation: the current file plus its `.1`, so at most
-about 2 MiB each (8 MiB for `chat-verified.jsonl` and a chat in `msgstore/`, 16 MiB for a
+about 2 MiB each (8 MiB for `chat-verified.jsonl` and a room in `chat/store/`, 16 MiB for a
 `files-ledger/` file), and older lines are gone. That is enough for
 what lever reads them for (a message verifies for 24 hours), but it is not retention. Leave these
 files to lever: do not point `logrotate` at them, since the broker reads both generations by name.
@@ -777,21 +780,64 @@ kept.
 
 ### The message store
 
-`.lever-state/chat/store/` is where the chat server keeps web chat. Each chat between a login and an agent
-is one directory, named by a hash of the chat's id, holding `room` (the id), `log.jsonl`, its
-rotation `log.jsonl.1` and `.lock`. Directories are 0700 and files 0600. Only the broker reads and writes it.
+`.lever-state/chat/store/` is where the local [chat server](/chat-server/) keeps every room: web
+chat, agents' `chat_send` posts and messages between agents. Each room is one directory, named by
+a hash of the room's id, holding `room` (the id), `log.jsonl`, its rotation `log.jsonl.1` and
+`.lock`. Directories are 0700 and files 0600. Only the chat server, a child of the broker, reads and
+writes it; the broker is its only client. With a central chat server the store is on that host
+instead.
 
-- **Back it up** with the state directory. It is the only copy of web chat since the store began.
-  Chats from the hub are imported once, during the upgrade
-  ([history from the hub](/remote-access/#history-from-the-hub)).
-- **Retention.** Each chat keeps its newest 4 to 8 MiB. Older messages are dropped at rotation.
+- **Back it up** with the state directory, `identity/` included: every message is signed with the
+  instance's key, and a message whose key is gone is hidden. Chats from the hub are imported once,
+  during the upgrade ([history from the hub](/remote-access/#history-from-the-hub)).
+- **Retention.** Each room keeps its newest 4 to 8 MiB. Older messages are dropped at rotation.
 - **`lever doctor`** has a `message store` row: it fails when the directory is not yours, is
   writable by group or others, or is not a directory. The broker checks every directory and file
   it opens the same way; while the store is unsafe, the chat routes answer 503.
-- A chat whose room left the config (a contact removed, an agent dropped from its `agents:`)
-  keeps its directory, unreadable until the room exists again. Delete it by hand if you want it
-  gone: the `room` file names the chat.
+- A room that left the config (a contact removed, an agent dropped from its `agents:`, a renamed
+  or deleted room) keeps its directory, unread until the room exists again; a deleted page room
+  never comes back. Delete it by hand if you want it gone: the `room` file names the room's id.
+  Renaming a room in `lever.yaml` makes a new, empty room.
 - With the state directory inside the tree there is no store and no web chat.
+
+### The room book
+
+`.lever-state/rooms/book.json` (0600, in a 0700 directory) holds the rooms operators made on the
+chat page ([rooms made on the page](/remote-access/#rooms-made-on-the-page)): each room's name, a
+random key, who made it and when, its members, and the time each agent and contact joined each
+room, configured rooms included. Only the broker reads and writes it, a new file and a rename for
+each change. Back it up with the state directory.
+
+- **At every start** the broker checks every member of every page room (a spawned agent still
+  active and the same record, a login still in `allowed_users` with the same tier, a contact still
+  on `remote.room_contacts`) and removes the ones that fail, with an audit line each.
+- **A room in `lever.yaml` with a page room's name** hides the page room; `lever up` and `lever
+  doctor`'s `room book` row name it.
+- **A book that is unsafe or does not parse** leaves the broker with no page rooms, and `lever
+  doctor`'s `room book` row fails with the fix. Moving the file away starts an empty book.
+
+### The instance's identity
+
+`.lever-state/identity/identity.json` (0600, in a 0700 directory) holds the instance's UUID and its
+private key, made by the broker at its first start. The key signs every message on the chat server
+([the chat server](/chat-server/#the-instances-identity)). Back it up with the state directory:
+without it every stored message is hidden. `lever identity show` prints the instance's card and
+fingerprint; `lever identity rotate`, `new` and `keep` run only with the instance stopped.
+
+- **A moved or copied state directory** turns chat off, and with it messages between agents:
+  `lever identity keep` after a move or a restore, `lever identity new` for a copy.
+- **A copy to the same path on another host is not detected.** Never run two copies of one state
+  directory.
+
+### A central chat server that is down
+
+With `chat.server` pointing at a [central server](/chat-server/#central), the instance's chat stops
+while that server cannot be reached: nothing is posted or delivered, web chat answers 503, and
+`lever-manager msg send` between agents (the manager's messages to its workers included) is refused
+with "chat is unavailable". Agents keep running; queued messages wait. The broker tries again
+every 1 to 30 s and never falls back to a local server. `lever doctor`'s `chat` row says when the
+server last answered. To keep working without it, set `chat.server: local` and `lever apply`: the
+rooms then start empty on the local server, and the history stays on the central one.
 
 ### The hub's log, inside the jail
 
@@ -920,8 +966,8 @@ hub record and no hub token. Its first process is `lever-agent init`, which star
   `degenerate_output` are not reported on Lever's runtime. Agent telemetry is off.
 - **Attach** with `lever attach NAME`: it runs `podman exec -it --user scion <project>--<name> tmux
   attach -t scion` in the jail, for the manager too. No token is staged for it. The agent's tmux
-  has no client of its own, so `--detach-others` detaches every other terminal. There is no web
-  terminal for any agent yet, the manager included.
+  has no client of its own, so `--detach-others` detaches every other terminal, the chat page's
+  [web terminals](/remote-access/#the-terminal) too (on Lima; OrbStack has none).
 
 **What to back up.** For every agent, back up `.lever-state/runtime/` on the
 host and `~/.lever/agents/` in the VM. Copy the homes with the agents suspended (`lever stop
@@ -1036,7 +1082,7 @@ takes effect without `lever up --fresh`. lever reads it before it changes anythi
 cannot read, or one over 96 KiB, stops the command with the manager untouched. With no
 `prompt_file`, the new session starts with no task. A later `lever up` that has to start the
 manager in a new session reads `prompt_file` again. It takes about as long as `lever stop` and `lever up` take for the manager alone. From
-the phone, the [chat page](/remote-access/#a-new-conversation-for-the-manager) has the same action.
+the phone, the [chat page](/remote-access/#the-buttons) has the same action.
 
 What happens, in order:
 
@@ -1125,6 +1171,16 @@ backup of its home, for one) holds off or ends that day's reset, and doctor then
 start a reset, move the time, or turn it off: the schedule is in `lever.yaml` and the record in
 the state directory, neither of which the agent can reach. With the state directory inside the
 tree there is no daily reset.
+
+### A manager suspended from the page
+
+The chat page's **Suspend** for the manager stops its container and keeps its conversation; the
+broker, the workers, the chat server and the proxy keep running. **Start** on the page brings it
+back on the same conversation. Messages for it wait in its queue (20 messages, 7 days). The daily
+reset and the broker's re-enrol healer leave it alone. If the proxy is down too, `lever up` on the
+host brings the manager back. The page's manager runs (Start, Suspend, Restart, New conversation)
+take the lifecycle lock like `lever up`, log to `.lever-state/logs/conversation-new.log`, and refuse
+when `lever.yaml` changed since the last apply.
 
 ## The lifecycle lock
 
@@ -1764,7 +1820,7 @@ What lever holds:
 | `.lever-state/hub-auth.key` | the assertion signing key (P-256), `0600` in a `0700` directory. Its public half is `/etc/lever/hub-auth.pub` in the jail, root-owned, `0644` |
 | `.lever-state/hub-identity.json` | no secret: whether the hub was set up fresh or migrated, the admin's and the controller's hub user IDs, the project ID, the key fingerprint, the **hub marker** (the ID of lever's `lever-controller` role), the hub user ID recorded for each remote login, and any repairs lever made |
 | `.lever-state/controller.pat` (+ `.json`) | the controller PAT the broker and lever's own scion calls use, as before |
-| `.lever-state/remote.pat` (+ `.json`) | with remote access on: the PAT the proxy lists agents with (for the chat page and the contact fence); it never enters the jail |
+| `.lever-state/remote.pat` (+ `.json`) | with remote access on: a read-only hub PAT lever still mints while the hub runs; nothing reads it, and it never enters the jail |
 | `.lever-state/remote-grants.json` | no secret: what each remote login may do under the config the last apply started from. Written before every other apply step; the running proxy refuses a login whose entry is gone or changed |
 
 The hub users:
@@ -1911,6 +1967,8 @@ Both open the hub database directly; `recover-authz` refuses while a hub runs. T
 | Tool call denied `missing capability` | agent didn't mint/attach | the agent should follow its skill (`lever-operator` for the manager, `lever-agent` for a worker): mint via `lever-capability`, pass `_capability`; if the skill is missing, run `lever init` |
 | Denied *with* a token attached | not granted, expired, or revoked | `tail .lever-state/broker.log` — the deny line names the reason; fix grants in `lever.yaml`, then `lever reload` |
 | "unknown recipient" / new worker invisible | broker still running on the old config | `lever reload` |
+| `msg send` refused "chat is unavailable"; web chat 503 | chat is off: the state directory is inside the tree, moved or copied, or the chat server is down or unreachable | `lever doctor` (`chat`, `chat server` rows) and the `no chat:` line in `broker.log`; after a move `lever identity keep`, for a copy `lever identity new`; for a central server see [a central chat server that is down](#a-central-chat-server-that-is-down) |
+| The page shows "Older messages are hidden" | the key was rotated, the room was joined later, or the messages rotated out | nothing to fix: see [rotation](/chat-server/#rotation) |
 | A worker verb answers `busy`: "agent NAME has not been moved off scion yet" | the one-time move of the agents off scion has not moved this agent | `lever up`; if `migrate-agents` warns about that agent, fix what it names and run it again (`lever up --move-without-backup NAME` when its backup keeps failing), or remove the agent from the config ([upgrading onto Lever's own agent runtime](#upgrading-onto-levers-own-agent-runtime)) |
 | `lever up` or `apply` fails: "stage the pasta drop-in: containers in the jail still run with the old network setup, so lever changed nothing: run `lever stop`, then `lever up`" | the first bring-up after upgrading to 2.0 writes a pasta drop-in without the loopback mapping, and a running container keeps the mapping it started with | `lever stop` (it powers the jail off, which ends every container), then `lever up`: it writes the new drop-in and moves the agents off scion, each on its conversation |
 | A worker reads phase `error` | its container exited, died or is gone (Claude exited, init failed, the guest restarted) | `podman logs <project>--<name>` in the jail and the exit code ([an agent that did not start](#an-agent-that-did-not-start)); `lever worker resume NAME` continues its conversation |
@@ -2496,7 +2554,8 @@ the conversation.
 
 What else changes for the manager in 2.0:
 
-- No web terminal for the manager yet: use `lever attach`, which needs no token.
+- On Lima the chat page has a [web terminal](/remote-access/#the-terminal) for every agent, the
+  manager included; `lever attach` needs no token.
 - `sciontool status` no longer works in it; it reports with `report_status`, like every agent.
 - `lever ssh` is gone.
 - Web chat history from before 2.0 is copied onto the chat server once, in the `hub-chat-import`
@@ -2670,8 +2729,8 @@ recreate above is the tested path.
 ### Upgrading past 0.30.0: contacts, agent messages, files, push
 
 - **The operator view is on with no new key.** With at least one `tier: contact` login, an
-  operator login's agent list gains a
-  [Contacts section](/remote-access/#the-operators-view-of-contact-conversations).
+  operator login's agent list gains a Contacts section. (2.0 replaces it: an operator reads every
+  room on the page, a contact's too.)
 - **Agent messages and files need the new agent image.** `remote.agent_messages`,
   `remote.files` and `remote.push` are off by default. To turn on agent messages or files:
   `make lever-image` (and rebuild an instance image built from it), `lever init`, `lever apply`,
@@ -2680,7 +2739,8 @@ recreate above is the tested path.
   start for a worker. Push touches no agent: `lever apply` restarts the
   proxy with it.
 - **More tools in every instance.** After an image rebuild, every instance's
-  `lever-capability` server lists `contacts`, `chat_send`, `contact_files` and `share_file`.
+  `lever-capability` server lists `contacts`, `chat_send`, `contact_files` and `share_file`. (In
+  2.0 `chat_rooms` and `chat_history` replace `contacts`, and `chat_send` takes a room.)
   While files are off, `share_file` refuses with `off` and `contact_files` returns an empty
   answer with a note.
 - **Three new doctor rows:** `agent messages`, `files` and `push`. Each says `off` until you turn

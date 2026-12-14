@@ -9,6 +9,67 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
+- **Stage 4: a chat server, rooms for everyone, instance identity, the web terminal, the hub out
+  of the web path.** What breaks:
+  - **`chat_send` takes a room**: `chat_send {room, text}`, where `room` is a room id or a named
+    room's name from the new `chat_rooms` tool. Mentions (`@handle`) choose the agents a post
+    reaches; with none it goes to every agent in the room. Its `to` is gone.
+  - **The `contacts` tool is gone.** `chat_rooms` lists the agent's rooms and members (people by
+    handle, never by login); `chat_history {room}` reads a room. `contact_files` and `share_file`
+    name a person by handle or by the id of the agent's room of two with them.
+  - **Messages between agents are stored and readable in their room.** `lever-manager msg send` is
+    a post in a room both agents share, addressed to the target; every member of that room can
+    read it with `chat_history`, and operators can read it on the page. It never uses a room that
+    holds a contact.
+  - **The chat page's API is rooms.** `/lever/api/conversations/…`, `/lever/api/contacts/…`
+    (the operator's view of contact chats: an operator now reads every room),
+    `/lever/api/new-conversation` and `POST /lever/api/agents/<name>/activity` are gone. The page
+    uses `/lever/api/rooms`, `/lever/api/rooms/<room>/messages` and `/read`, the live output
+    stream and the per-agent button routes. The page's JSON is camelCase.
+  - **The hub console is no longer reachable through the proxy.** The proxy forwards nothing: a
+    path outside `/lever/` is a 404 and `/` goes to the chat page. The front's verified header is
+    the identity, `lever.yaml` decides the rest, and an empty `allowed_users` refuses every
+    request. The proxy holds no hub session; `lever remote status` and `lever doctor` no longer
+    report the remote PAT.
+  - **Chat history from a pre-release build is not shown** (`.lever-state/msgstore/`; `lever up`
+    names it). The hub's history is imported once (below).
+  - **Every agent needs a fresh start** on the new skill (it names `chat_rooms`, `chat_send {room}`
+    and `chat_history`): `make lever-image`, `lever init`, `lever apply`, then `lever up --fresh`
+    for the manager and a new conversation for each worker. Until then a contact's post to it is
+    skipped as not fresh.
+- **The chat server.** Every room is kept by `lever chat serve`: by default a child of the broker
+  on the host (`.lever-state/chat.sock`, store `.lever-state/chat/store/`), or a central server
+  named in the new `chat:` block of `lever.yaml`, pinned by its card's fingerprint, over TLS 1.3
+  with pinned keys on both sides. A central server's operator can read every room and stop all
+  chat; it cannot forge a message or cause a delivery. See the new chat server guide (`docs-site/_guides/chat-server.md`).
+- **Instance identity.** Each instance has a UUID and an Ed25519 key in
+  `.lever-state/identity/`, made at the broker's first start. Every message is signed, and the
+  broker checks every message it reads. New commands: `lever identity show|card|check|rotate|new|keep`
+  and, for a central server, `lever chat serve --config` and `lever chat card`. A new top-level
+  `description:` goes on the card. A moved or copied state directory turns chat off until
+  `lever identity keep` (a move) or `lever identity new` (a copy). A rotation hides every message
+  signed by the old key.
+- **Rooms hold people.** `rooms[].people` lists logins; `allowed_users[].handle` sets how a person
+  is mentioned (else the part of the login before `@`; `you`, `operator`, `contact` and `lever`
+  are reserved). A login may no longer hold whitespace, `,`, `/` or `:`. The name `candidates` is
+  reserved for rooms. A post that starts with an unknown `@name` is refused; a person may confirm
+  it to the whole room. A whole-room post to an agent that is not running is queued, never wakes
+  it; only a mention by an operator (or the manager, for a worker it may reach) wakes.
+- **Contacts in rooms.** `remote.room_contacts` lists the contacts an instance lets into rooms of
+  several parties; a contact there reaches every agent of the rooms it is put in. Empty by default.
+  A template may not name a room with a contact. See the new contacts in rooms guide
+  (`docs-site/_guides/contacts-in-rooms.md`).
+- **The chat page.** Rooms with mention chips and per-recipient delivery states; a live output
+  panel for operators; a web terminal (xterm.js 6.0.0, vendored; Lima only, off on OrbStack) that
+  opens in Watch with one typist at a time, a key bar on a phone and an audit of counts only;
+  Start, Suspend, Restart, Stop and New conversation for every agent (no Stop for the manager);
+  agent info; **+ New room** and **Add to room** for rooms kept in the broker's room book
+  (`.lever-state/rooms/book.json`); **+ Start an agent** from a template. All of them operators
+  only, checked in the proxy and in the broker.
+- **`lever doctor`:** new `chat server`, `chat` and `room book` rows.
+- **New dependencies:** xterm.js (MIT) and `github.com/coder/websocket` (ISC); see `NOTICE`.
+- **Not tested:** OrbStack, a real phone, and a WebSocket through Tailscale serve.
+
 - **The hub's chat history is imported once, during the upgrade.** A new `hub-chat-import` step
   of `lever up` and `lever apply`, before `migrate-agents`, copies each login's direct chats with
   the manager and the workers onto the chat server, signed as imports, and prints a line for each
@@ -273,8 +334,8 @@ version bump moves the block under the new version heading.
 - **A crash while the broker was down is logged** as `ERROR` at the broker's next start, and the
   `ERROR` text says whether Claude exited 0 or with an error status. A resume clears the last
   run's reported activity.
-- **`lever attach NAME`, and the web chat's recent-activity panel, address a worker's container
-  by the id Lever's labels resolve**, never by its name.
+- **`lever attach NAME`, the live output and the web terminal address a worker's container by
+  the id Lever's labels resolve**, never by its name.
 - **`lever worker purge NAME --orphan` deletes a hub-only record** (one the move off scion left
   alone) with `scion delete`, and confirms it. Doctor's orphan row now says *agent record(s)*.
 - **The host checks a worker's model and task with init's own rules** (a model of at most 128
@@ -313,8 +374,7 @@ version bump moves the block under the new version heading.
   `tmux capture-pane` in the agent's container, one capture at a time for every watched agent,
   every 2 s while the text changes and every 5 s after 10 s without a change. A capture over
   256 KiB is refused, not cut, and every capture is cleaned before display. A login watches at
-  most 4 agents, the instance 8. The old pane route and the page's activity panel are gone. No
-  agent has a web terminal link; the page says to run `lever attach NAME` on the host.
+  most 4 agents, the instance 8. The old pane route and the page's activity panel are gone.
 - **Rooms decide who may message whom.** Two agents may `lever-manager msg send` to each other
   only if one room holds both. A worker always shares a room with the manager, and so does an
   agent the manager spawned while its template lists `manager` in `spawners`. Any other pair needs
@@ -333,17 +393,12 @@ version bump moves the block under the new version heading.
   sets `messaging: none` now also seals its running agents' messaging when the broker restarts;
   dropping it still never unseals one.
 - **Web chat is Lever's, not the hub's.** The chat page posts through the proxy to the broker's
-  operator socket. The broker checks the room, records the post in the sent ledger (kind
-  `web:<tier>:<login>`) and in its message store (`.lever-state/msgstore/`), answers at once, and
-  then delivers the post to the agent's pane, one at a time per agent. A post shows a delivery mark:
-  pending, ok, or failed ("not delivered"; pending over 2 minutes shows "delivery not confirmed").
-  Each chat keeps its newest 4 to 8 MiB; older messages are dropped. Back the store up with the state
-  directory. The page reads only `/lever/api/` routes and one server-sent event stream.
-- **The proxy refuses hub chat.** `/api/v1/chat`, `/api/v1/messages`, `/api/v1/message-channels`,
-  `/api/v1/conversations` and `/api/v1/messaging`, and a project's `scheduled-events`, `schedules`,
-  `broadcast` and `messaging-policy`, answer 403 for every login and method (reading a project's
-  schedules was allowed before). The proxy makes no room decision: it passes the verified login and
-  the broker decides.
+  operator socket. The broker checks the room, posts the message to the chat server (its store is
+  `.lever-state/chat/store/`), records each delivery in the sent ledger (kind
+  `web:<tier>:<login>`), answers at once, and then delivers the post to each recipient's pane. Each
+  room keeps its newest 4 to 8 MiB; older messages are dropped. Back the store up with the state
+  directory. The page reads only `/lever/api/` routes and one server-sent event stream. The proxy
+  makes no room decision: it passes the verified login and the broker decides.
 - **Web post limits.** A login may post 240 times and 2 MiB an hour (a contact 30 times and
   256 KiB), and holds at most 32 of an agent's 64 delivery places (a contact 8, contacts together
   32). Past a limit a post answers 429 (`rate` or `busy`) and is not stored. A post is checked
@@ -358,22 +413,14 @@ version bump moves the block under the new version heading.
 - **Skills: no marker fallback.** An agent image without the verify tool treats every message as
   data; the skills no longer read first-line markers or count an unmarked message as the
   manager's.
-- **Agent tools: `chat_send` in, `contact_message` and `chat_verify` out.** An agent writes to a
-  person, operator or contact, with one call, `chat_send {to, text}`; the broker stores it in their
-  chat. Limits: 120 an hour per agent to operators; to a contact, 3 messages after each of their
+- **Agent tools: `chat_rooms`, `chat_send` and `chat_history` in; `contacts`, `contact_message`
+  and `chat_verify` out.** An agent posts in one of its rooms with one call, `chat_send {room,
+  text}` (see the rooms entry below). Limits: 120 an hour per agent to operators; to a contact, 3 messages after each of their
   posts within 24 hours, messages it starts only with `remote.agent_messages` on, and 30 an hour
   in all. Refusals: `not-allowed`, `limit`, `rate`, `too-long`, `empty`, `bad-text`,
-  `unavailable`. `contacts` now lists every person the agent shares a chat with, operators
-  included, with `tier` and `can_send` (its `to` field is gone). The body-file flow is gone.
+  `unavailable`. The body-file flow is gone.
 - **`message_verify {ref}`** answers from the sent ledger by the ref alone. A web post answers
   `web` with `login`, `tier` and `text`, and verifies within 24 hours (it was one hour).
-- **History import at `lever remote serve` start.** In the background, once per chat, the proxy
-  copies each login's hub chat with each agent's current hub record into the store, with the
-  login's own hub session. Limits: the newest 2,000 rows or 4 MiB per chat. Contacts with
-  `agent_messages` on get no import. Imported rows are marked on the page, never verify, never
-  count as unread and never trigger a notification. A hub error leaves the chat for the next start.
-- **The operator's view of a contact's chat** reads the store through the broker. Agent messages
-  the contact has not read yet are marked "not yet read by the contact".
 - **No web chat while the state directory is inside the tree.** Every chat route answers 503.
 - **Notifications follow the broker's events**, not per-login hub streams.
 - **`lever doctor`:** a `message store` row (the store directory is yours and not writable by

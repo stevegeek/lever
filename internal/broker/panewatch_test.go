@@ -544,15 +544,6 @@ func TestOperatorLiveRoute(t *testing.T) {
 	}
 }
 
-// The live route is on the operator socket only, and no longer answers 501.
-func TestOperatorLiveRegistered(t *testing.T) {
-	for _, r := range laterRoutes {
-		if strings.HasSuffix(r, PathOperatorAgentsLive) {
-			t.Fatal("the live route is still a later route")
-		}
-	}
-}
-
 // Opening and closing a stream in a loop gets no faster captures: the
 // spacing of captures outlives the loop.
 func TestPaneWatchReopenKeepsTheRate(t *testing.T) {

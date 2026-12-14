@@ -1,0 +1,226 @@
+---
+title: "The chat server"
+nav_order: 5.81
+permalink: /chat-server/
+---
+# The chat server
+
+Every message between parties of an instance is a post in a room, and every post is kept by the
+chat server: web chat, an agent's `chat_send`, and `lever-manager msg send` from one agent to
+another. The broker is the server's only client. Agents and the chat page never talk to it: they
+go through the broker, which decides who may post and read, signs each message and delivers it.
+The server is a store. It keeps the room logs, the read marks and the delivery states, and decides
+one thing only: which instance may touch which room.
+
+There are two kinds of server:
+
+- **Local** (the default). A child process of the broker on the host. Nothing to set up.
+- **Central**. A server its operator runs on any host, for one or more instances, over TLS with
+  pinned keys. Opt-in. In 2.0 it gives an instance one thing: its chat is kept on another host.
+  Rooms are not shared between instances.
+
+## Local
+
+```yaml
+chat:
+  server: local        # the default; the block can be left out
+```
+
+The broker starts `lever chat serve --local --state .lever-state/chat --socket
+.lever-state/chat.sock --instance <uuid>` before it binds its own listeners, and restarts it with
+a backoff of 1 s doubling to 30 s (back to 1 s once a child has run for 30 s). The child exits
+when the broker does: it watches its stdin. `lever stop` stops both, and `lever apply` needs no
+step of its own for it.
+
+- **The socket** is `.lever-state/chat.sock`, mode 0600, in the 0700 state directory, outside the
+  tree and every agent mount. The server also checks the user of each peer and refuses any user
+  but its own. A socket path over 103 bytes cannot be bound: then there is no chat.
+- **The store** is `.lever-state/chat/store/`: one directory per room, named by a hash of the
+  room's id, with the room's log and one rotation. Each room keeps its newest 4 to 8 MiB.
+  Directories are 0700 and files 0600. Back it up with the state directory.
+- **While the child is down** every chat route answers 503, nothing is posted and nothing is
+  delivered, the manager's messages to its workers included.
+
+There is no chat at all, and `msg send` between agents is refused ("chat is unavailable"), when:
+
+- the state directory is inside the tree;
+- the socket path is too long;
+- the state directory was moved or copied ([below](#a-moved-or-copied-state-directory)).
+
+The broker log says why in a line that starts `no chat:`, and `lever doctor`'s `chat` row fails.
+
+## The instance's identity
+
+Each instance has a UUID and an Ed25519 key, made by the broker at its first start, in
+`.lever-state/identity/identity.json` (0600, in a 0700 directory, outside the tree). The UUID
+starts every message id, room id and agent id on the chat server. The key signs every message the
+broker posts, and makes the TLS certificate for a central server. The private key is never an
+argument, an environment value or a log field.
+
+**The broker checks every message it reads from the server**, in local mode too: the ids, the
+room, the text, the kind, the tier, the recipients, and the signature by this instance's own key.
+A message that fails is dropped and counted; `lever doctor`'s `chat` row shows the count for each
+room. No unsigned message is ever shown or returned to an agent. So a server, or anything that
+changes its files, cannot forge or change a message, add a member to a room, or cause a delivery.
+And the broker never delivers a message because the server showed it one: it delivers only the
+messages it posted itself, in the same call.
+
+### The identity card
+
+```sh
+lever identity show                 # the card and its fingerprint
+lever identity card > home-lab.card.json
+lever identity check other.card.json   # a card's fingerprint, changing nothing
+```
+
+A card is a small signed JSON file: `kind` (`instance`, or `server` for a central server), the
+UUID, `name` (the top-level `name:` of `lever.yaml`), `description` (the top-level
+`description:`), the public key and a signature by that key. It holds no secret and can be sent by
+any channel. The signature proves only that the card is whole and that its maker held the key. Its
+name and description are text the other side wrote. Trust is the **fingerprint**, eight groups of
+four hex digits, which the operators compare by another channel.
+
+### Rotation
+
+`lever identity rotate` makes a new key; the UUID stays. **The old key is not kept.** Every stored
+message signed by it then fails the broker's check: the page shows "Older messages are hidden:
+they were signed with a key this instance no longer uses, or are no longer kept", no tool returns them, and the files are
+not deleted. A reason to rotate is often a suspected leak, and an old key that still verified
+would let its holder write history. A central server must pin the new card by hand; until it does,
+the instance cannot connect.
+
+`rotate`, `new` and `keep` take the identity's lock, which the broker holds for its whole life, so
+they refuse with "a broker is running: run `lever stop` first". Run them with the instance
+stopped, then `lever up`.
+
+### A moved or copied state directory
+
+The identity records the instance id of the state directory it was made in. When the two differ,
+the broker turns chat off: "This state directory was moved or copied. Chat and agent messages are
+off. Run `lever identity keep` if you moved it, or `lever identity new` if it is a copy."
+
+- `lever identity keep` binds the identity to this directory (a move or a restore).
+- `lever identity new` makes a new UUID and key (a copy). History signed by the old key is hidden,
+  as after a rotation.
+
+This catches a copy to another path on the same machine. **It does not catch a copy to the same
+path on another host**: two copies then sign as one instance. A central server lets an instance
+connect from one address at a time.
+
+## Central
+
+A central server keeps the chat of the instances it pins. Its operator starts it, on any host:
+
+```sh
+lever chat serve --config chat-server.yaml
+lever chat card --config chat-server.yaml > relay.card.json   # the server's card; its fingerprint goes to stderr
+```
+
+`lever apply` never manages it. A systemd unit is enough:
+
+```ini
+[Unit]
+Description=lever chat server
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/lever chat serve --config /etc/lever/chat-server.yaml
+User=lever-chat
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`chat-server.yaml`:
+
+```yaml
+listen: 0.0.0.0:7443            # IP:port; a host name is refused
+state: /var/lib/lever-chat      # absolute: the server's identity and each instance's store
+name: relay                     # the text of the server's own card
+description: ""
+instances:
+  - card: home-lab.card.json
+    fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9"
+    quota: {posts: 2000, bytes_mib: 16, rooms: 256, store_mib: 256}   # the defaults
+```
+
+Loading is strict: an unknown key fails, and so does a file another user can write. The server
+pins 1 to 64 instances. Two cards with one UUID, or two with one key, fail the load, and so does a
+card that carries the server's own UUID. A quota value of 0, or one left out, is the default:
+2,000 posts and 16 MiB an hour, 256 rooms and a 256 MiB store for each instance. Past the posts
+or bytes the server answers 429; past the rooms or the store it refuses posts for good (507).
+Every accepted write uses quota, retries included. Each instance has its own store,
+`<state>/store/<uuid>/`, bound to the key it was first pinned with: a later card that claims the
+same UUID with another key cannot read the old history.
+
+The instance pins the server in `lever.yaml`:
+
+```yaml
+chat:
+  server:
+    url: https://relay.example.com:7443      # https://host[:port], no path
+    card: pins/relay.card.json
+    fingerprint: "9b07 1c2e …"               # from the server's operator, by another channel
+```
+
+At load, config reads the card (it may not be in the tree or reached through a symbolic link),
+checks its signature, requires `kind: server`, and requires its fingerprint to equal the one in
+`lever.yaml`. So swapping the card file changes nothing: the fingerprint in the config is the pin.
+The broker refuses chat when the pinned card carries this instance's own UUID or key, and
+`lever doctor`'s `chat server` row names it.
+
+**The transport.** TLS 1.3 only, with a self-signed certificate on both sides made from each
+side's identity key. The server accepts a client only if its key is a pinned instance's; the
+instance accepts the server only if its key is the pinned server card's. There is no certificate
+authority and no trust in host names. The pin is checked on every connection, a resumed one too.
+The handshake must finish in 10 s, and each address (an IPv4 address or an IPv6 /64) may hold at
+most 8 handshakes that have not proved a key yet. An instance holds at most 4 connections, from
+one address at a time. Every route needs a pinned key, the server's hello included.
+
+**The broker never falls back.** While the central server cannot be reached, nothing is posted
+or delivered, and the broker tries again with a backoff of 1 s to 30 s. It never uses a local
+server instead, and a local instance never uses a central one.
+
+### What a central server's operator can see and do
+
+- **Read** every message of every room of the instance, and the logins of the people who post,
+  read or are addressed. There is no end-to-end encryption.
+- **Drop, delay, hide or reorder** messages, and **stop all chat** for the instance. Chat fails
+  closed. This includes the messages between the manager and its workers: while the server is
+  down, no agent can message another.
+- **Lie about delivery states, read marks and unread counts.** They are the server's own records
+  and carry no signature. Nothing in the broker decides anything by them: no delivery, permission
+  or wake reads them from the server.
+- **Learn** when the instance is online.
+
+It cannot forge or change a message, add a member to a room, or cause a delivery.
+
+`lever doctor`'s `chat server` row says this for a central server, with its host and fingerprint.
+Keep the server's address out of every agent's egress: an agent that could reach it could spend
+its handshake slots. Use a central server only to keep an instance's chat on another host.
+
+## Changing the server
+
+`chat.server` can be changed at any time. **Nothing is moved.** History stays on the server that
+held it, and the rooms start empty on the new one. `lever up` and `lever apply` print "the chat
+server changed (was X, now Y): history stays on the old server, and the rooms start empty on this
+one", and `lever doctor`'s `chat server` row shows the change for 7 days. There is no tool to move
+history.
+
+## Doctor
+
+- `chat server`: local, with the store's path; or central, with the host, the fingerprint and what
+  its operator can see and do; a recent change of server; a pinned card with this instance's own
+  UUID or key (a failure).
+- `chat`: whether the running broker has chat on, when the server last answered, answers that
+  broke the protocol, and the messages read from the server that failed their checks, by room.
+- `message store`: the local store directory is yours and not writable by group or others.
+- `room book`: the rooms made on the page ([remote access](/remote-access/#rooms-made-on-the-page)).
+
+## See also
+
+- [Remote access](/remote-access/): rooms, mentions and the chat page.
+- [Contacts in rooms](/contacts-in-rooms/).
+- [Security model: the chat server and the web side](/security-model/chat-and-web/).
+- [CLI reference](/reference/cli/): `lever chat serve`, `lever identity`.

@@ -239,19 +239,6 @@ func TestChatRoutesFollowTheRooms(t *testing.T) {
 	}
 }
 
-// Every operator-socket route of the stage is registered; a later
-// package's answers 501.
-func TestLaterRoutesAnswerNotBuilt(t *testing.T) {
-	f := chatBroker(t)
-	for _, route := range laterRoutes {
-		method, path, _ := strings.Cut(route, " ")
-		rec := callOperator(t, f.b, method, path, `{}`)
-		if rec.Code != http.StatusNotImplemented || rec.Header().Get(ReasonHeader) != ReasonNotBuilt {
-			t.Errorf("%s: %d", route, rec.Code)
-		}
-	}
-}
-
 // History reads only verified messages, oldest first, by sequence; an
 // operator reads every room (rule 6) but has a mark only where it is a
 // member; a read mark moves only for a member.

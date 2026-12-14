@@ -147,13 +147,14 @@ defense-by-absence guarantee above. Config validation enforces a non-git tree ro
 | Component | Role | Core or instance |
 |---|---|---|
 | `lever` (Go binary) | operator CLI + entry point; drives the manager's lifecycle on the agent runtime; provisions the jail | **core** (runs on host) |
-| Scion hub | web identity only: the login, the session and the roles behind the remote proxy, and its console pages. It holds no agent record, and the proxy refuses every request that could make it create or start one | core, until Scion is removed (runs inside the jail) |
+| Scion hub | still started, and read once by the upgrade's chat import. No web request reaches it: the remote proxy forwards nothing. It holds no agent record | core, until Scion is removed (runs inside the jail) |
 | rootless podman | the container runtime of every agent (rootless, see security-model.md) | core (inside the jail) |
 | Agent runtime (`internal/podmanrt`) | one runtime for every agent, used by the capability broker and by `lever up`, `apply`, `stop`, `attach`, doctor and the conversation commands: one `podman create`, `podman init` and `podman start` per start, with the mount check between init and start, `podman stop` and `podman rm` for suspend and stop, a paste into the agent's tmux pane for a message. Each agent's desired state is one record in `.lever-state/runtime/agents.json`; phases are computed from the record and `podman ps`, never stored. The manager's record follows the config: `lever up` and `lever apply` write it before every start of a manager that is not running; the broker never writes its shape | **core** (runs on host, drives the jail) |
 | `lever-agent init` | PID 1 of every agent container, the manager's included: enrols with the broker, writes Claude's first-run state, starts the gateway and renewal sidecars, runs Claude in tmux, reaps children. Claude's hooks and the `report_status` tool post the agent's activity to the broker's `/agent/status` | **core** (inside each agent) |
-| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), keeps web chat in its message store (`.lever-state/msgstore/`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
+| Lever capability broker | host-side: holds the real model key (api-key mode), mints CN-bound capability tokens, proxies `/llm` (api-key mode) and gated MCP tool calls, decides and relays every message by [rooms](#rooms) (`/msg/send`, `/msg/list`, `chat_send`), signs every message with the instance's key and posts it to the chat server before it delivers it, keeps the rooms made on the page in its room book (`.lever-state/rooms/book.json`), starts and stops workers and spawned agents, keeps their event log (`.lever-state/runtime/events.jsonl`), and runs the [operator-directive](/operator-directives/) channel (a 0600 UDS admin socket + agent-facing `directive_consume` over mTLS; see [security-model](/security-model/operator-directives/)) | **core** (runs on host) |
+| Chat server (`lever chat serve`) | the store of every room's messages, read marks and delivery states. Local by default: a child of the broker on the host, on the Unix socket `.lever-state/chat.sock`, with its store in `.lever-state/chat/store/`. The broker is its only client. See [the chat server](/chat-server/) | **core** (runs on host) |
 | First-party broker tools | MCP servers the broker supervises on the host (`command:` in `broker.tools`): `lever-tool-github` ([github](/github-tool/)), `lever-tool-whisper` ([whisper](/whisper-tool/)), `lever-tool-tts` ([tts](/tts-tool/)); the jail holds none of their credentials | **core** (runs on host) |
-| Remote proxy (`lever remote serve`) | optional (`remote:`): the credential-injecting web front for the hub and the chat page, on loopback (default port 8445). It reads and posts chat, agent states and pane captures only through the broker's operator socket | **core** (runs on host) |
+| Remote proxy (`lever remote serve`) | optional (`remote:`): the web front for the chat page, on loopback (default port 8445). It answers every request itself and forwards nothing. The front's verified header is the identity, and `lever.yaml` decides what each login may do. It reaches rooms, agent states, the live output, the terminal and the buttons only through the broker's operator socket | **core** (runs on host) |
 | Manager **runtime/role** | a singleton agent with the whole-tree workspace that dispatches work and watches events | **core role** |
 | Manager **prompt / skills / tool (MCP) config** | what makes it *this* manager | **instance-supplied config** |
 | Worker agents | podman containers on Lever's own runtime, each bound to its own subdirectory workspace; isolated from siblings by defense-by-absence (§2) | core lifecycle; instance defines the workers |
@@ -209,38 +210,43 @@ message's ref); see [verified web chat](/remote-access/#verified-web-chat).
 ### Rooms
 
 Two parties may message each other only if one room holds both. A party is an agent or a login in
-`remote.allowed_users`. Rooms come from `lever.yaml` and the broker's record of each spawned agent:
-a web chat room for each login and agent it may message, a room for the manager and each worker
-(and each agent the manager spawned from a template that still lists it), and the rooms of
-`rooms:`, which templates may name. A sealed agent is in no room. One broker function decides every
-send and every read; nothing an agent or a web request says can make a room or join one. See
+`remote.allowed_users`. Rooms come from three places: `lever.yaml`, the broker's record of each
+spawned agent, and the broker's room book of rooms an operator made on the chat page. There is a
+room of two for each login and agent it may message, a room for the manager and each worker (and
+each agent the manager spawned from a template that still lists it), the rooms of `rooms:` (agents
+and people), which templates may name, and the page rooms. A sealed agent is in no room. One broker
+function decides every send and every read; no agent and no contact can make a room or join one.
+See
 [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
 
 ### The path of a message
 
-**Agent to agent.** The agent runs `lever-manager msg send`, an mTLS call to the broker's
-`/msg/send`. The broker checks that the two share a room, records the message in the sent ledger
-with a fresh ref, and puts it in the recipient's pane with one `podman exec` that pastes it into
-the agent's tmux, for the manager as for every other agent. A recipient that is not running gets it from the
-broker's queue when it next runs, after a second room check. The recipient verifies the ref with
-`message_verify`.
+Every message is a post in a room, and every post is stored on the chat server before anything is
+delivered. The broker takes the same steps for every sender: it checks that the sender may post in
+the room, reads the mentions to choose the recipients (no mention: every agent in the room but the
+sender), checks the limits, signs the message with the instance's key and posts it to the chat
+server. Then, for each recipient agent, it records a delivery in the sent ledger with a fresh ref and
+puts the message in the agent's tmux pane with one `podman exec`, for the manager as for every
+other agent. A recipient that is not running gets it from the broker's disk queue when it next
+runs, after a second room check. The recipient verifies the ref with `message_verify`.
+
+**Agent to agent.** `lever-manager msg send` (the broker's `/msg/send`) is a post addressed to the
+target, in a room both share. `chat_send` posts in a room the agent names, to the members it
+mentions. Either way the text is stored in the room, and the room's other members can read it.
 
 **A person to an agent.** The chat page posts to the remote proxy, which passes the front's
-verified login to the broker over the operator socket. The broker checks the room, records the post
-in the sent ledger (kind `web:<tier>:<login>`) and in the message store, and answers the page. It
-then delivers the post to the agent's pane the same way, one at a time per agent, and records the
-delivery result (`pending`, `ok` or `failed`) for the page. The agent verifies the ref and gets
-back `web`, the login, the tier and the text.
+verified login to the broker over the operator socket. The broker posts it as above (the ledger
+kind is `web:<tier>:<login>`) and answers the page with each recipient's delivery state. The agent
+verifies the ref and gets back `web`, the tier and the text.
 
-**An agent to a person.** The agent calls `chat_send` (`lever-capability` MCP server) with `to` and
-`text`. The broker checks the room and its limits and stores the message in the room. The broker's
-event stream tells the proxy, which tells the login's open page and, with push on, its devices.
-Nothing goes through the hub.
+**An agent to a person.** The agent calls `chat_send` in a room the person is in. The broker's
+event stream tells the proxy, which tells the open pages of that room's readers and, with push on,
+their devices. Nothing goes through the hub.
 
 ```
-agent ──msg send──▶ broker ──podman exec (paste)──▶ agent pane (the manager's too)
-page ──▶ proxy ──operator socket──▶ broker ──▶ store + sent ledger ──▶ agent pane (as above)
-agent ──chat_send──▶ broker ──▶ store ──events──▶ proxy ──▶ page
+agent ──msg send / chat_send──▶ broker ──▶ chat server ──▶ sent ledger ──podman exec (paste)──▶ agent pane
+page ──▶ proxy ──operator socket──▶ broker ──▶ (as above)
+broker ──events──▶ proxy ──▶ page
 ```
 
 **The task ↔ agent contract.** The core knows nothing about an instance's task records and carries
@@ -253,7 +259,7 @@ instance's records remain the authority on what was asked and whether it is done
 `lever up` is the everyday command an operator runs on the host. It:
 
 1. Ensures the jail (the OrbStack isolated machine or the Lima VM) is up, with rootless podman,
-   the Scion hub (web identity only), and the egress allowlist applied.
+   the Scion hub (no web request reaches it), and the egress allowlist applied.
 2. Ensures the manager agent is up: it writes the config into the manager's record, then resumes
    the prior conversation if the manager was suspended or died, creates it if absent, and keeps it
    if already running.

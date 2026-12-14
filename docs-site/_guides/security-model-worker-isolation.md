@@ -284,7 +284,7 @@ interactive sign-in.
 |---|---|---|---|
 | `lever-admin@lever.local` | admin, through `admin_emails` | no credential at rest | governance as the host CLI: roles, bindings, ceilings, invites, suspensions |
 | `lever-controller@lever.local` | member; project owner and `lever-controller` on the project | the controller PAT | minting and revoking its own PATs; owns the project and every agent |
-| each remote login's hub user | member; `lever-remote` or `lever-remote-contact`, plus a ceiling | nothing (the proxy keeps the session host-side) | the remote web UI, see [remote access](/remote-access/) |
+| each remote login's hub user | member; `lever-remote` or `lever-remote-contact`, plus a ceiling | nothing | nothing on the web path: the remote proxy forwards nothing to the hub and holds no hub session. Lever still invites, binds and caps these users while the hub runs, and the upgrade's chat import signs in as each login once |
 
 The `hub-identity` apply step converges these on the live hub on every `lever apply`, `lever up` and
 `lever reload`. It never lists or stops containers and runs while agents run. It demotes every admin
@@ -308,8 +308,9 @@ cause if a loop keeps winning. The next apply re-pins the address, and if the ag
 `lever-admin@lever.local` for it, lever restores the controller's address with the controller PAT
 and waits out the hub's 60-second email cache before it asserts the admin again. None of this can
 hold up a revocation: a removed remote login is refused at the proxy before any apply step, and
-suspended at the hub right after lever-admin is asserted. The proxy also refuses a remote login
-whose hub user is not the one lever recorded, so a rename costs at most the login it aims at. See
+suspended at the hub right after lever-admin is asserted. The upgrade's chat import uses a login's
+hub session only when the session belongs to the hub user lever recorded, so a rename costs at most
+that login's import. See
 [credentials](/security-model/credentials/) for the controller's sender label.
 
 **Why the controller stays scion's dev user.** On a migrated instance that row owns the project,
@@ -372,9 +373,8 @@ member role plus project ownership and `lever-controller` is all it can ever do.
 - **Not the only host-side PAT.** A second, read-only host-side PAT
   (`agent:read,agent:list,project:read`) is minted by the controller in the same way when
   `remote.enabled: true`, and revoked when it is turned off; it is also stored under `.lever-state/`
-  and never enters the jail. The remote proxy no longer sends it: the chat page and the contact
-  fence read agent states from the broker's host-only operator socket. Every remote request a
-  person makes to the hub rides that person's own hub session. See [remote access](/remote-access/#the-remote-pat).
+  and never enters the jail. Nothing reads it: the remote proxy forwards nothing to the hub, and
+  reads agent states from the broker's host-only operator socket. It goes with the hub.
 
 Two things need more than the controller's authority, and `lever-admin` does them:
 
@@ -406,8 +406,8 @@ Two things need more than the controller's authority, and `lever-admin` does the
   artifacts section's own `enabled` switch, so the experiment is the one lever pins. `lever
   doctor`'s `scion conduit and artifacts` row fails while one with a probe route is on, and warns
   while they are off only by scion's default or when an older lever wrote the record and never
-  looked for one lever pins now. The remote proxy refuses the thread-group routes for every login,
-  and the federation token route as a credential mint.
+  looked for one lever pins now. No web request reaches the thread-group or federation token
+  routes: the remote proxy forwards nothing to the hub.
 - **Scion `d34ffbc1`'s new experiments are kept off the same way.** `hub.triggers` (webhook
   endpoints and triggers agents can author, an unauthenticated signed ingress at
   `/api/v1/hooks/<id>` that messages agents, and actions that start new agents outside the broker;
@@ -423,8 +423,8 @@ Two things need more than the controller's authority, and `lever-admin` does the
   hub database at every hub-run suspend; this one is on by scion's default, so lever's pin turns it
   off). It also pins off `hub.message_policies`, `web.decisions`, `hub.runtime_orphan_reconcile`
   (the hub removing containers it takes for orphans), `hub.reincarnate_harness_switch` and
-  `hub.custom_default_user_role`. The remote proxy also refuses the trigger and secret-request routes
-  and the other new routes behind these experiments.
+  `hub.custom_default_user_role`. No web request reaches the trigger, secret-request or other new
+  routes behind these experiments: the remote proxy forwards nothing to the hub.
 - **Scion `d6d6abc7`'s new experiments are kept off too.** `hub.command_requests` (an agent asks a
   user to approve a shell command, which the hub then runs in a container over conduit),
   `hub.template_drift_warning` (outbound GitHub calls from the hub at agent creation),
@@ -432,8 +432,7 @@ Two things need more than the controller's authority, and `lever-admin` does the
   broker), `tokenomics.usage_ledger` (usage events from agents to the hub), `tokenomics.token_budgets`
   and `tokenomics.trajectory_capture` (not built in this scion yet, pinned so a later default cannot
   turn them on), `lifecycle.never_suspend` (an agent record that refuses lever's suspend) and
-  `hub.artifacts_transfer` and `hub.decision_retention`. The remote proxy refuses the
-  command-request, System One and agent usage routes.
+  `hub.artifacts_transfer` and `hub.decision_retention`.
 - **So are scion `ddb48b02`'s.** `hub.mcp_server` (an MCP endpoint for messages and events on a
   listener of its own, which lever never configures), `hub.large_uploads` (resumable uploads of up
   to 1 GiB into a project's workspace and shared directories), `agent_policy.telemetry_enforcement`
@@ -442,10 +441,7 @@ Two things need more than the controller's authority, and `lever-admin` does the
   `hub.artifacts_review_requests` and `hub.flat_runtime_brokers` (single-target brokers, older but
   now on by scion's default). `ddb48b02` also turns
   `hub.conduit`, `hub.artifacts` and `hub.agent_plugins` on by default, which lever's pins hold off.
-  The remote proxy refuses the token usage reads, an agent's trajectory segments, the chunked
-  upload routes, the inbox lists of secret and command requests, the decision suggestions and roll-up,
-  artifact-backed chat attachments and the GCS object link (`web.gcs_links` graduated, and lever
-  gives the hub no GCP credential).
+  Lever gives the hub no GCP credential (`web.gcs_links` graduated).
 - **So are scion `493f962f`'s.** `hub.scim_provisioning` (users created over SCIM with a bearer
   token of its own, outside lever's invites and caps), `hub.jira_integration` and
   `hub.jira_triggers` (Jira credentials and an MCP server put into agents, and Jira webhooks),
@@ -458,21 +454,14 @@ Two things need more than the controller's authority, and `lever-admin` does the
   and, so the reviewed set stays the set that can run, `hub.rule_proposals`, `hub.chat_triggers`,
   `hub.trigger_fire_reclaim`, `hub.system_one_evaluate`, `hub.system_one_batching`,
   `hub.native_suspend` and `tokenomics.pricing`. `broker.layout_repair` (on by default) stays on:
-  it only repairs the broker's own directories, and off it would refuse launches instead. The
-  remote proxy refuses project import whatever the hub's state (it creates a project), and the
-  SCIM, Jira, webhook, app snapshot, rule proposal, workspace migration, project git, app, export
-  and import checklist routes. As defence in depth it also refuses routes of this pin no remote user
-  of lever needs: an agent's acknowledge-mounts (a hub admin lifting the hold on an agent whose bind
-  source is missing), the role-binding replace (open to project managers), federated workloads
-  (they create users), the chat bridges' link verification (lever configures no bridge) and the
-  public GitHub App setup callback. Two
+  it only repairs the broker's own directories, and off it would refuse launches instead. No web
+  request reaches any of these routes: the remote proxy forwards nothing to the hub. Two
   experiments are pinned **on**. `hub.access_constraints` serves the access-constraint admin API that
   lever caps every remote user with. Stored constraints are enforced whether or not it is on, so
   on widens nothing; off, `lever apply` would stop at the cap. On an older scion that does not
   register it, the routes are served ungated and lever writes nothing for it.
-  `web.terminal_key_bar` shows a touch key bar (Esc, Tab, Ctrl, Alt, the arrows) under the web
-  terminal on touch-primary devices. It is presentation only: its keys go down the terminal stream
-  the user already has, and the hub serves no route for it.
+  `web.terminal_key_bar` is presentation only for the hub's own web terminal, which no web request
+  reaches.
 
 `lever doctor`'s `hub authentication` row tests the effective configuration by behaviour, since
 file contents cannot prove it: an assertion signed by another key and one for another instance get
@@ -531,8 +520,8 @@ runs **no permission check**. §4.2 covers the one that touches lever's
 identities, `PUT /api/v1/system/identity`, which renames scion's dev user: absent on a fresh
 instance, the member controller on a migrated one. Remote logins cannot land on it: each login's
 hub user is invited and recorded before its first sign-in, so the dev user cannot take that
-address, and the proxy keeps a session only when it belongs to exactly the recorded hub user,
-never to scion's dev user. `lever apply` never records, binds, caps or suspends lever's own hub
+address, and the upgrade's chat import uses a session only when it belongs to exactly the recorded
+hub user, never to scion's dev user. The remote proxy holds no hub session at all. `lever apply` never records, binds, caps or suspends lever's own hub
 users for a login.
 
 What still holds: an egress rule cannot single out one HTTP path, so the fence is that no agent
@@ -693,10 +682,11 @@ broker checks. What spawning adds, and how it is held:
   of only the agents it spawned, and only while their template still lists `manager` in
   `spawners` (a template that drops the manager may since have been given wider grants). Its
   answers name no host path.
-- **Only the operator's web logins reach them.** The remote proxy lists, wakes and links spawned
-  agents for operator logins only, from the broker's registry over the host-only operator socket;
-  a contact's lists name configured agents only, and the broker itself refuses a contact-tier wake
-  of a spawned agent. A spawned agent never takes the place of a configured agent of the same
+- **Only the operator's web logins reach them, unless an operator adds one to a room.** The remote
+  proxy lists, wakes, links and starts spawned agents for operator logins only, from the broker's
+  registry over the host-only operator socket. A contact sees a spawned agent only as a member of
+  a room it is in, which only an operator's add on the page makes (no template may name a room
+  that holds a contact), and the broker itself refuses a contact-tier wake of a spawned agent. A spawned agent never takes the place of a configured agent of the same
   name in the web page.
 - **An ssh key spawns only within its forced command.** `lever agent remote-verb` is the key's
   `authorized_keys` command, so the caller never picks the program, only the words it parses.
@@ -816,45 +806,58 @@ broker checks. What spawning adds, and how it is held:
 
 One rule decides every message the broker carries, between agents and between an agent and a
 person: two parties may message each other only if one room holds both. A party is an agent of
-this instance or a login in `remote.allowed_users`. A message is addressed to one recipient; the
-room permits it and does not copy it to the room's other members.
+this instance or a login in `remote.allowed_users`. Every message is a post in a room: every member
+can read it, and its mentions choose the agents it is delivered to (no mention: every agent in the
+room but the sender).
 
-Rooms come from two inputs only: `lever.yaml` as the host loaded it, and the broker's own record of
-each spawned agent (template, spawner, sealed). No route takes a room, a member or a tier from an
-agent or a web request. The rooms that exist:
+Rooms come from three inputs only: `lever.yaml` as the host loaded it, the broker's own record of
+each spawned agent (template, spawner, sealed), and the broker's room book, a host file of the
+rooms operators made on the chat page, which only operator-only routes change. No agent tool and no
+contact route takes a room, a member or a tier. The rooms that exist:
 
 | Room | Members | Exists when |
 |---|---|---|
-| Web chat | an agent and a login | the login is an operator and the agent is any agent; or the login is a contact whose `agents:` lists the agent |
+| A person and an agent | an agent and a login | the login is an operator and the agent is any agent; or the login is a contact whose `agents:` lists the agent |
 | The manager's room with an agent | the agent and the manager | the agent is a declared worker; or the manager spawned it from a template that still lists `manager` in `spawners` |
-| A configured room | its `members:`, and every spawned agent whose template names it | the room is in [`rooms:`](/reference/config/#rooms) |
+| A configured room | its `members:` and `people:`, and every spawned agent whose template names it | the room is in [`rooms:`](/reference/config/#rooms) |
+| A page room | the agents and people an operator added | it is in the room book |
 
-- **Default deny.** Without a `rooms:` entry no two workers, and no two spawned agents, reach each
-  other. An agent the operator or an ssh key spawned has no room with the manager.
+- **Default deny.** Without a room no two workers, and no two spawned agents, reach each other. An
+  agent the operator or an ssh key spawned has no room with the manager.
 - **A sealed agent is in no room.** It is sealed when its record says so (fixed at spawn) or when
   its template says `messaging: none` now. The check runs before any room is looked at, so it
   fails as sender and as recipient, for agents and for people.
-- **People are only in web chat rooms.** `rooms:` lists agents only. An operator login may also
-  read every room of its instance (the chat page's view of a contact's chat), but posts only in
-  its own.
-- **One function.** The broker decides every send and every read in one place. The remote proxy
-  decides nothing itself: it passes the verified login, and the broker answers.
+- **People.** A person is in a configured room only if `people:` lists the login. A contact is in
+  a configured or page room only while `remote.room_contacts` lists it, checked on every message,
+  and no template may name a room with a contact in it ([contacts in rooms](/contacts-in-rooms/)).
+  An operator may also read every room of its instance, but posts only where it is a member.
+- **Joining.** An agent or a contact added to a room reads it from the moment it joined, and an
+  agent reads nothing said before its own life began, so a new agent that reuses a name inherits
+  nothing. A page room's member that is a spawned agent is bound to its record.
+- **One function.** The broker decides every send and every read in one place, and chooses
+  recipients only among the room's members. The remote proxy decides nothing itself: it passes the
+  verified login, and the broker answers.
 - **One refusal.** An unknown name and a name outside the caller's rooms get the same answer, so
-  an agent cannot probe for names. `lever-manager msg recipients` and the `contacts` tool list only
-  parties the caller already shares a room with.
+  an agent cannot probe for names. `lever-manager msg recipients` and the `chat_rooms` tool list
+  only parties the caller already shares a room with.
 - **Checked again at delivery.** A message queued for an agent that is not running is checked
-  again when it is delivered; one whose room is gone is dropped. A change to `rooms:`, a template's
-  `rooms` or `allowed_users` restarts the broker at the next `lever apply`.
+  again when it is delivered: the sender and the recipient must still be members of the room, and
+  the recipient the same agent. A change to `rooms:`, a template's `rooms`, `room_contacts` or
+  `allowed_users` restarts the broker at the next `lever apply`; a page room changes at once.
+- **Adding an agent to a room grants nothing else.** The room's other agents may message it; no
+  agent gains the right to wake, start, stop or read the inbox of another.
 
 Not party messages, and so outside rooms: the operator's host note (`lever msg send`), directive
 notices, service-host notices and queue notices. Their authority is the host user's socket or the
 broker itself. A host note still reaches a sealed agent.
 
-**Web chat does not pass through the hub.** A person's post goes from the remote proxy to the
-broker over the operator socket. The broker records it in the sent ledger and in its message store,
-then puts it in the agent's pane. An agent answers with `chat_send`, which the broker stores in the
-same room. The proxy refuses the hub's own chat and message routes for every login. See
-[remote access](/remote-access/#the-chat-page).
+**Messages are stored before they are delivered.** The broker signs every post with the instance's
+key and stores it on the [chat server](/chat-server/) first, then records each delivery in the sent
+ledger and pastes it. Messages between agents are therefore readable by the room's other members:
+`lever-manager msg send` picks a room both agents share, prefers one with no person, and never one
+that holds a contact. A person's post goes from the remote proxy to the broker over the operator
+socket; no web request reaches the hub. See [remote access](/remote-access/#rooms-and-mentions) and
+[§12](/security-model/chat-and-web/).
 
 **No message goes around the broker (T2010 closed).** From 2.0:
 
@@ -864,9 +867,8 @@ same room. The proxy refuses the hub's own chat and message routes for every log
   about any record it does not know and leaves it, and `lever doctor`'s *the hub holds no agent*
   row fails while the hub holds any;
 - no agent can open a connection to the hub (§4.3);
-- the remote proxy refuses every agent write on the hub (any method but GET and HEAD on its agent
-  routes), so no login can make the hub create or start an agent, and every request to an agent's
-  terminal (pty), exec, workspace or ports route.
+- the remote proxy forwards nothing to the hub, so no web request can make the hub create or start
+  an agent, or reach an agent's terminal, exec, workspace or ports route.
 
 So the broker is the only route between agents, and between an agent and a person. Rooms are the
 whole boundary for messages. Text typed with `lever attach` has no ref, so `message_verify`

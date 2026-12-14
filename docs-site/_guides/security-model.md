@@ -24,6 +24,7 @@ Validation coverage is on [validation](/security-model/validation/).
 | §7–§8 What a compromised agent can and cannot do; non-claims | [Compromise scenarios](/security-model/compromise/) |
 | §9 Validation evidence and coverage | [Validation](/security-model/validation/) |
 | §11 Operator directives — an authenticated human channel | [Operator directives](/security-model/operator-directives/) |
+| §12 The chat server, rooms, and the web side (identity, the live output, the terminal, the buttons) | [The chat server and the web side](/security-model/chat-and-web/) |
 
 §5 covers the operator's control over instance *configuration*; §11 covers a verifiable channel for
 the operator's *runtime* instructions to a live agent — the two close different halves of the same
@@ -42,7 +43,7 @@ code that drives it.** Constrain the runtime's filesystem and network view, and 
 anything it likes; it cannot exceed what the environment physically permits. This is why **no
 fork of Scion is needed** for containment. It is enforced by the jail around it. The same jail
 bounds Lever's own runtime, which starts every agent, the manager included, in the jail's
-rootless podman. Scion starts no agent from 2.0; its hub still serves web identity.
+rootless podman. Scion starts no agent from 2.0, and no web request reaches its hub.
 
 > This concerns the **host-containment** boundary (host filesystem, credentials, and LAN). A
 > separate, finer boundary — confining each *worker* to its own subtree so siblings cannot read
@@ -83,17 +84,21 @@ agent's state as unknown.
 - **The broker is the only route.** No agent holds a hub token or can reach the hub, and the hub
   holds no agent record, so nothing carries a message around the broker. Rooms are the whole
   boundary for messages ([§4](/security-model/worker-isolation/)).
-- **Membership comes only from host config.** Two parties (agents, or an agent and a login) may
-  message each other only if one room holds both. Rooms are computed from `lever.yaml` and the
-  broker's own record of each spawned agent; nothing an agent or a web request says can make a room
-  or join one. A sealed agent is in no room. See [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
-- **The message store is a host record.** Web chat is kept by the broker in `<state>/msgstore/`,
-  host-only (directories `0700`, files `0600`, owned by the host user). The broker is its only
-  reader and writer; no agent and no hub can write to it.
-- **The operator socket is the proxy's only way in.** The remote proxy reads and posts chat only
-  through the broker's operator socket, a Unix socket in the state directory (`0600` in a `0700`
-  directory). It passes the login the front verified, never one from a request, and the broker
-  decides. The proxy refuses the hub's own chat and message routes for every login.
+- **Membership comes only from the host.** Two parties (agents, or an agent and a login) may
+  message each other only if one room holds both. Rooms are computed from `lever.yaml`, the
+  broker's own record of each spawned agent, and the broker's room book of rooms operators made on
+  the chat page; no agent and no contact can make a room or join one. A sealed agent is in no room.
+  See [rooms](/security-model/worker-isolation/#47-rooms-who-may-message-whom).
+- **Every message is stored, signed, before it is delivered.** The [chat server](/chat-server/)
+  keeps every room; locally it is a child of the broker with its store in `<state>/chat/store/`
+  (directories `0700`, files `0600`) and a `0600` socket, outside every mount. The broker is its
+  only client, signs every message with the instance's key and checks every message it reads, so a
+  server cannot forge one or cause a delivery. A central server can read and withhold; see
+  [§12](/security-model/chat-and-web/).
+- **The operator socket is the proxy's only way in.** The remote proxy reaches rooms, the live
+  output, the terminal and the buttons only through the broker's operator socket, a Unix socket in
+  the state directory (`0600` in a `0700` directory). It passes the login the front verified, never
+  one from a request, and the broker decides again. The proxy forwards nothing to the hub.
 - **Verification is by ref.** Each message lever carries holds `ref=<32 hex>` on its first line.
   `message_verify` looks the ref up in the sent ledger, a host record, for the calling agent's
   certificate only, once. The record says who sent it (a lever sender, or a web login with its

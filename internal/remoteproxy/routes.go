@@ -13,8 +13,7 @@ import (
 // The route table. Every /lever/ route of the web side is one row here, with
 // its action and its write rule, and nothing else is served: "/" redirects
 // to the chat page, any other path outside /lever/ and any /lever/ path that
-// is not a row is a 404. A row whose handler has not landed answers 501
-// after the same checks as a built one.
+// is not a row is a 404. Every row has a handler (TestRouteTable).
 //
 // One function decides who may take a route, authorize(login, action,
 // agent): it reads lever.yaml (AllowedUsers and Contacts) and denies by
@@ -127,8 +126,7 @@ type route struct {
 	// on, when set, says whether the feature behind the row is on; off, the
 	// row is a 404.
 	on func(g *gate, login string) bool
-	// serve answers the request; nil answers 501 (a row whose package has
-	// not landed).
+	// serve answers the request. Every row has one (TestRouteTable).
 	serve func(g *gate, c *call)
 	// denied, when set, answers authorize's refusal in the handler's own
 	// words, so a refused agent reads as one that does not exist.
@@ -464,10 +462,6 @@ func (g *gate) dispatch(w http.ResponseWriter, r *http.Request, line *AuditLine,
 	if status, word := checkWrite(w, r, row, g.cfg.ServeHost); status != 0 {
 		line.Reason = word
 		g.answerPlain(w, r, line, DecisionDenyWrite, status, word)
-		return
-	}
-	if row.serve == nil {
-		g.answerPlain(w, r, line, DecisionNotBuilt, http.StatusNotImplemented, "not-built")
 		return
 	}
 	row.serve(g, &call{w: w, r: r, line: line, login: login, params: params})

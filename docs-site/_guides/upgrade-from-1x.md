@@ -13,9 +13,10 @@ this is a Lever 1.x install: upgrade it with lever-upgrade-1x (see the upgrade g
 ```
 
 A separate tool, `lever-upgrade-1x`, carries the install over. It is built
-with `make lever-upgrade-1x` (or downloaded as its own release artifact); `make
-install` does not install it. Run every command from the instance root, the
-directory of `lever.yaml` (or pass `--config PATH`).
+with `make lever-upgrade-1x`, or comes in the 2.0 release archive
+(`lever_2.0.0_OS_ARCH.tar.gz`); `make install` and Homebrew do not install it.
+Run every command from the instance root, the directory of `lever.yaml` (or
+pass `--config PATH`).
 
 ## Before you start
 

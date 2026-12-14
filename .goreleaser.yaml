@@ -55,6 +55,19 @@ builds:
     goos: [darwin, linux]
     goarch: [amd64, arm64]
 
+  # The 1.x to 2.0 upgrade tool: in the archives, not in the Homebrew cask.
+  - id: lever-upgrade-1x
+    main: ./cmd/lever-upgrade-1x
+    binary: lever-upgrade-1x
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.Version={{ .Version }}
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+
 archives:
   - id: lever
     formats: [tar.gz]

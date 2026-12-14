@@ -9,8 +9,7 @@ examined this code. It ran; that is all I claim. It was reviewed for quality and
 for security, and tested, all by an AI. I now make changes with an AI. The
 project is still evolving. This assessment is as of 2026-09-06. I make no
 recommendation either way about depending on it. Why: it is incomplete and in
-active development, and it depends on Scion, which is itself under heavy
-development. Statement made by: Stephen Ierodiaconou.**
+active development. Statement made by: Stephen Ierodiaconou.**
 <!-- /rigor:summary -->
 
 ## Notes
@@ -26,9 +25,8 @@ the tests, the quality reviews and the security checks were all led by an AI,
 and each of them also went through many rounds. I have run it, but I have not
 read the code, and no human has reviewed it.
 
-Lever is incomplete and in active development. It depends on Scion, which is
-itself under heavy development. I use it in some of my own projects and
-maintain it with an AI. I make no recommendation either way for now.
+Lever is incomplete and in active development. I use it in some of my own
+projects and maintain it with an AI. I make no recommendation either way for now.
 
 ## Stamp
 
@@ -36,7 +34,7 @@ maintain it with an AI. I make no recommendation either way for now.
 spec: "1.0"
 signed: "Stephen Ierodiaconou"
 rigor: unexamined
-vouch: {claim: neutral, why: "it is incomplete and in active development, and it depends on Scion, which is itself under heavy development"}
+vouch: {claim: neutral, why: "it is incomplete and in active development"}
 checks:
   comprehended: no
   quality_reviewed: ai

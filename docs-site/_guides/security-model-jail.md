@@ -30,7 +30,7 @@ The tree is mounted in the jail at `/lever` (writable). Each agent container the
 of it: the manager the whole tree, a worker its own `dir` ([§4.1](/security-model/worker-isolation/)).
 Every agent, the manager included, also gets its start directory read-only at `/run/lever` (its
 enrolment ticket and its start file), from the guest's run user tmpfs, and its home at
-`/home/scion`, from `~/.lever/agents/<project>/<name>/home` in the VM; neither comes from the
+`/home/lever`, from `~/.lever/agents/<project>/<name>/home` in the VM; neither comes from the
 tree. The manager's ticket is therefore no longer staged in the tree, where other agents could
 mount it. Lever computes these paths, and the manager's tree mount sources, from the agent's name
 and the tree at every use and never stores them, so a damaged record cannot aim a mount. The

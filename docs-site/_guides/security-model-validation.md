@@ -16,11 +16,10 @@ Validated (by hand or by an automated gate):
 - Api-key `/llm` strip-and-inject path end-to-end (`make test-apikey-e2e`, OrbStack): the manager's
   claude turn, under rootless podman, routes through the broker, which verifies the capability
   token, strips it, and injects the real (fake-upstream) Console key host-side. The same script
-  checks that the real key is in no file under the container home, that the container's
-  `ANTHROPIC_API_KEY` is the placeholder, and, under `egress: closed`, that the jail reaches the
-  broker's jail port but not its admin port or the public internet. The script still checks for a
-  placeholder key that Lever's runtime no longer sets, and it has not been run against Lever's
-  runtime (OrbStack).
+  checks that the real key is in no file under the container home, that the container has no
+  `ANTHROPIC_API_KEY`, and, under `egress: closed`, that the jail reaches the
+  broker's jail port but not its admin port or the public internet. The script has not been run
+  against Lever's runtime (OrbStack).
 - Container boot enrols the agent and registers the broker tools over mTLS.
 - Mid-session leaf rotation: the agent's leaf is renewed every 12h and every long-lived broker
   client re-reads it per handshake ([§6.3](/security-model/credentials/), [agent identity](/agent-identity/)).

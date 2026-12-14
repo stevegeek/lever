@@ -30,14 +30,14 @@ questions, and is the single thing a human talks to.
 graph TB
     Hu([Human])
 
-    subgraph host["Host (macOS) — outside the jail"]
+    subgraph host["Host (macOS or Linux) — outside the jail"]
         CLI[lever CLI]
         BK["Capability broker<br/>holds real credentials<br/>capabilities · /llm · /worker/* · brokered tools (/mcp/&lt;name&gt;/)"]
         TOOLS[first-party tools<br/>host subprocesses]
         TREE[("project tree<br/>on host disk")]
     end
 
-    subgraph jail["Jail — OrbStack isolated machine (the containment boundary)"]
+    subgraph jail["Jail — a Lima VM or an OrbStack isolated machine (the containment boundary)"]
         RT["rootless podman<br/>(Lever's agent runtime)"]
         FW{{egress allowlist<br/>in the jail's netns}}
         subgraph cons["Agent containers"]
@@ -49,7 +49,7 @@ graph TB
 
     Hu <-->|converses with| CO
     CLI -->|"brings up · manager lifecycle"| RT
-    CO -->|"dispatch · capabilities · LLM · tools<br/>(mTLS via host.orb.internal)"| FW
+    CO -->|"dispatch · capabilities · LLM · tools<br/>(mTLS via the jail's host alias)"| FW
     GA -->|capabilities · LLM · tools| FW
     GB -->|capabilities · LLM · tools| FW
     FW -->|"allowlisted: broker + model API"| BK
@@ -65,14 +65,15 @@ graph TB
 
 ## How it stays contained
 
-The runtime and every agent run inside **one jail**: an [OrbStack](https://orbstack.dev) *isolated
-machine* (or a Lima VM) that shares none of the host's files and has its own network namespace. The
+The runtime and every agent run inside **one jail**: a [Lima](https://lima-vm.io) VM (macOS or
+Linux) or an [OrbStack](https://orbstack.dev) *isolated machine* (macOS), chosen with `backend:` in
+`lever.yaml`. Either way the jail shares none of the host's files and has its own network namespace. The
 `lever` binary and the **capability broker** (which holds the real credentials) run on the host;
 the container runtime and all agents run inside the jail as rootless containers. The jail mounts
 only the project tree you choose and cannot route to the LAN; only an explicit allowlist of host
 ports and the model API is reachable. Containment is enforced from outside the agents.
 
-The jail is a contract, not one product. OrbStack and `lima` implement it. See [containment backends](docs-site/_reference/backends.md) and the
+The jail is a contract, not one product: Lima and OrbStack both implement it. See [containment backends](docs-site/_reference/backends.md) and the
 [security model](docs-site/_guides/security-model.md).
 
 ## Core + instance
@@ -119,8 +120,9 @@ command and flag is in the [CLI reference](docs-site/_reference/cli.md).
 
 ## Requirements
 
-- macOS on Apple Silicon with [OrbStack](https://orbstack.dev), or [Lima](https://lima-vm.io) ≥ 2.0.0
-  (macOS or Linux). See [containment backends](docs-site/_reference/backends.md).
+- A jail backend: [Lima](https://lima-vm.io) ≥ 2.0.0 (macOS or Linux), or
+  [OrbStack](https://orbstack.dev) (macOS on Apple Silicon). See
+  [containment backends](docs-site/_reference/backends.md).
 - Docker, to build the agent image locally.
 - An LLM coding-agent harness (the agent image bakes Claude Code).
 

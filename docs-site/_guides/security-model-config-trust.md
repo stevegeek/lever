@@ -188,9 +188,9 @@ suspended, never put back on it. Give a worker that serves untrusted readers not
 
 **Execution plumbing:** argv-clean, no shell injection in the hot paths; the `bash -c` scripts in
 internal/backend/guest single-quote every dynamic value via `shellSingleQuote`; the others interpolate only compile-time constants, plus
-the run user name the guest itself reports (`whoami`) in the subuid/linger step; `jailPath` never fabricates an in-jail path for an
-out-of-tree target; the credential value is scrubbed from error output at its one call site (by
-literal match, so a value that parses as a flag is masked too).
+the run user name the guest itself reports (`whoami`) in the subuid/linger step; `JailPath` never fabricates an in-jail path for an
+out-of-tree target; the credential value is never a command-line word: it reaches the guest on
+stdin, and the errors on that path name the agent and the step, never the token.
 
 ### 5.4 The manager holds no worker-dispatch authority
 

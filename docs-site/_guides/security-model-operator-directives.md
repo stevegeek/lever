@@ -13,7 +13,7 @@ attack — §5 protects the *config* the operator wrote, §6 protects the *crede
 provisioned, but nothing so far gives a running agent a way to verify that a piece of text claiming
 operator authority actually came from the operator. In practice every human→agent instruction
 (`lever msg`, a relayed email, a file dropped in the tree) arrives as unauthenticated text; the
-`sender: "user:…"` label is a string the orchestration layer stamps on, not a verified identity. A
+marker on a message's first line is a hint, not a verified identity. A
 correctly hardened agent that treats "email the owner" or "run this" as untrusted content when it
 appears mid-conversation is *right* to refuse it — but that leaves the operator with no genuine way
 in short of `lever stop` → edit the boot prompt → restart, which destroys session state.

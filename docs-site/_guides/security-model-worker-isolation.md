@@ -39,7 +39,7 @@ the tree), and never from the homes root or the run user's runtime directory. Th
 `podman create`, then `podman init`, which makes the container's namespaces and mounts and leaves
 its first process waiting before it runs anything of the image, then the mount check, then
 `podman start`. The check reads the container's mounts from the guest kernel's mount table, never
-from inside the container: `/workspace`, `/home/scion`, `/run/lever` (read-only) and each shared
+from inside the container: `/workspace`, `/home/lever`, `/run/lever` (read-only) and each shared
 folder must be mount points from the planned source, and for a source in the tree, from exactly
 that path on the tree's own mount, compared exactly (no case folding). Any difference, or a check
 that cannot run, removes the container with `--force` before it starts, and fails the start; a

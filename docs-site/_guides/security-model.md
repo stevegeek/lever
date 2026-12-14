@@ -105,5 +105,8 @@ agent's state as unknown.
 
 ## 10. Reporting a vulnerability
 
-Open a minimal-detail issue at https://github.com/stevegeek/lever/issues and request a private
-channel.
+Report it privately, through GitHub's private vulnerability reporting: the repository's
+**Security** tab, then **Report a vulnerability**
+(https://github.com/stevegeek/lever/security/advisories/new). Do not open a public issue, pull
+request or discussion about it. The report and its fix stay private until a fixed release is out.
+See [SECURITY.md](https://github.com/stevegeek/lever/blob/main/SECURITY.md).

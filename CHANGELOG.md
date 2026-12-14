@@ -7,6 +7,24 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.2] - 2026-12-14
+
+### Fixed
+
+- **`lever-upgrade-1x export` carries the whole chat history.** 1.x gave an agent a new hub id at
+  each `lever up --fresh`, and export read only the chat of the current id. It now adds the chats
+  of the earlier ids from its copy of the hub database, without the messages deleted on the hub's
+  page. A database it cannot read is a warning; the copy stays in the bundle. An instance already
+  imported with alpha.1 does not get the earlier chats: they are in its bundle's `hub.db`.
+- **`lever-upgrade-1x` accepts `remote.landing`.** 1.x refuses `remote.push` without `landing:
+  chat`, so with push on no one `lever.yaml` served both 1.x and the export. `lever` itself still
+  refuses the key: delete it before `lever up`.
+- **Chat starts on an instance whose state directory is 0755**, as an early 1.x made it. The broker
+  makes the directory private (0700) at its start; before, the chat server refused it and chat
+  stayed off.
+- **The lever-dev example image keeps `/usr/local` owned by root.** Unpacking Lima gave
+  `/usr/local/bin`, which holds `lever-agent`, the tarball's owner. Rebuild the image.
+
 ## [2.0.0-alpha.1] - 2026-12-14
 
 ### Upgrade

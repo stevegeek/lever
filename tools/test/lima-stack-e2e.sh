@@ -1197,6 +1197,17 @@ checkx "another key may not fetch them" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND=
 checkx "the key tails its agent's screen as plain text" 'o=$(RV "tail $S3 --lines 20" </dev/null); [[ "$o" != *"\"reason\""* && "$o" != *$'"'"'\x1b'"'"'* ]]'
 checkx "another key may not tail it" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="tail $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "tail refuses more than 200 rows" 'o=$(RV "tail $S3 --lines 201" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
+# attach over ssh (T2042): a key without --allow-attach is refused; one with it
+# attaches on a pty, sees the pane, types a line, and when the terminal goes the
+# agent still runs. The pty is made by script(1); its input ends after a few seconds.
+RVA() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" script -qefc "$LEVER agent remote-verb --config $INST/lever.yaml --templates session --as e2e --allow-attach" "$WORK/attach-out.txt" 2>/dev/null); }
+checkx "attach is refused for a key without --allow-attach" 'o=$(RV "attach $S3" </dev/null); [[ "$o" == *"\"reason\":\"attach-not-allowed\""* ]]'
+checkx "attach without a terminal is refused" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="attach $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as e2e --allow-attach </dev/null 2>/dev/null); [[ "$o" == *"needs a terminal"* ]]'
+checkx "attach to another key's agent is refused" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="attach $S3" script -qefc "$LEVER agent remote-verb --config $INST/lever.yaml --templates session --as other --allow-attach" /dev/null </dev/null 2>/dev/null); [[ "$o" == *"not-spawned"* || "$o" == *"no agent of yours"* ]]'
+(sleep 6; printf 'attach-e2e-typed'; sleep 3) | RVA "attach $S3" >/dev/null 2>&1
+checkx "an attached terminal saw the agent's pane and carried a typed line" 'grep -q "attach-e2e-typed" "$WORK/attach-out.txt"'
+checkx "the agent still runs after the terminal went" 'X ps --format "{{.Names}}" | grep -qx "lever--$S3"'
+checkx "the broker audited the open and the close" 'grep "attach $S3" "$INST/.lever-state/broker.log" | grep -q "opened" && grep "attach $S3" "$INST/.lever-state/broker.log" | grep -q "closed"'
 checkx "the key lists it, and no other agent" 'o=$(RV list </dev/null); [[ "$o" == *"\"$S3\""* && "$o" != *"$S1"* && "$o" != *"$S2"* ]]'
 checkx "a shell command is refused" 'o=$(RV "sh -c id" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 out=$(RV "spawn session --input t-1 x" < "$WORK/brief.md")

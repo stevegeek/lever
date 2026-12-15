@@ -246,8 +246,15 @@ func chatAgents(app *config.App, hub HubData) map[string]string {
 func leftOutChatsNote(hub HubData, read map[string]string) string {
 	var names []string
 	for _, a := range hub.Agents {
-		if _, ok := read[a.Name]; !ok {
-			names = append(names, safe(a.Name))
+		if _, ok := read[a.Name]; ok {
+			continue
+		}
+		n := safe(a.Name)
+		if r := []rune(n); len(r) > 64 {
+			n = string(r[:64]) + "..."
+		}
+		if !slices.Contains(names, n) {
+			names = append(names, n)
 		}
 	}
 	if len(names) == 0 {

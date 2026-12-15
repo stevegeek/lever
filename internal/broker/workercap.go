@@ -48,6 +48,20 @@ func (e *workerCapError) Error() string {
 		e.worker, e.max, len(e.active)+e.others, who)
 }
 
+// visibleTo is e with only the workers keep accepts named; the rest are a count.
+func (e *workerCapError) visibleTo(keep func(string) bool) *workerCapError {
+	out := *e
+	out.active = nil
+	for _, n := range e.active {
+		if keep(n) {
+			out.active = append(out.active, n)
+		} else {
+			out.others++
+		}
+	}
+	return &out
+}
+
 func (e *workerCapError) Unwrap() error { return ErrWorkerCap }
 
 func countsAsRunning(phase, containerStatus string) bool {
@@ -367,9 +381,10 @@ func (b *Broker) admissionRefusal(err error, actor string) (reason, msg string, 
 		return ReasonMemoryBusy, b.memoryBusyText(mb, actor), http.StatusConflict
 	}
 	if errors.Is(err, ErrWorkerCap) {
-		msg := err.Error()
-		if actor != b.manager {
-			msg = "busy: too many workers are running"
+		msg := "busy: too many workers are running"
+		if wc := (*workerCapError)(nil); actor == b.manager && errors.As(err, &wc) {
+			// The manager is told the agents it may reach by name, and a count of the rest.
+			msg = wc.visibleTo(b.managerMayReach).Error()
 		}
 		return ReasonWorkerCap, msg, http.StatusConflict
 	}

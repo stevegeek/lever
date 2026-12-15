@@ -39,6 +39,7 @@ const (
 // The CLI's own reasons, for what it refuses before the broker answers.
 const (
 	reasonNoOperatorSocket = "no-operator-socket"
+	reasonAttachNotAllowed = "attach-not-allowed"
 	reasonTaskFile         = "task-file"
 )
 

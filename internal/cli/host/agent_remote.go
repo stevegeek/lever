@@ -77,7 +77,7 @@ var remoteSinceRE = regexp.MustCompile(`^([0-9]{1,4}[dh]|[0-9]{4}-[0-9]{2}-[0-9]
 
 // remoteGrammar is the whole grammar, for refusals.
 const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
-	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | tail NAME [--lines N] (its last screen rows as text) | update NAME (a suspended agent onto its template's current image) | health (the broker's view: is the manager up, how many agents run) | usage [--since WHEN]"
+	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | tail NAME [--lines N] (its last screen rows as text) | update NAME (a suspended agent onto its template's current image) | attach NAME [--detach-others] (a terminal into it: ssh -t; only a key allowed to) | health (the broker's view: is the manager up, how many agents run) | usage [--since WHEN]"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
 // text per reason, since the broker's own text is written for the operator
@@ -151,6 +151,7 @@ type remoteVerb struct {
 	since    string   // usage; "" for the last 7 days
 	lines    int      // tail; 0 for the default
 	budget   int64    // spawn; 0 for the template's maximum
+	detach   bool     // attach: first detach the other terminals
 }
 
 // parseRemoteVerb parses the caller's command line. Words are separated by
@@ -286,6 +287,11 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			v.since = w[2]
 		}
 	case v.verb == "health" && len(w) == 1:
+	case v.verb == "attach" && (len(w) == 2 || len(w) == 3 && w[2] == "--detach-others"):
+		if err := name("agent", w[1]); err != nil {
+			return remoteVerb{}, err
+		}
+		v.name, v.detach = w[1], len(w) == 3
 	case v.verb == "update" && len(w) == 2:
 		if err := name("agent", w[1]); err != nil {
 			return remoteVerb{}, err
@@ -461,9 +467,10 @@ type remoteAgent struct {
 	Run  *cmdrun.Result `json:"run,omitempty"`
 }
 
-func newAgentRemoteVerbCmd() *cobra.Command {
+func newAgentRemoteVerbCmd(bf BackendFactory) *cobra.Command {
 	var templates []string
 	var as, configPath string
+	var allowAttach bool
 	c := &cobra.Command{
 		Use:   "remote-verb",
 		Args:  cobra.NoArgs,
@@ -476,16 +483,17 @@ func newAgentRemoteVerbCmd() *cobra.Command {
 			"restore and delete only the archives those agents left. A restore is a spawn: the same caps and limits.\n" +
 			"A destroy always backs up the conversation. See docs/operations.md, Spawning over ssh.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runRemoteVerb(cmd, templates, as, configPath)
+			return runRemoteVerb(cmd, bf, templates, as, configPath, allowAttach)
 		},
 	}
 	c.Flags().StringSliceVar(&templates, "templates", nil, "the templates the caller may spawn from (required)")
 	c.Flags().StringVar(&as, "as", "", "the caller's name, recorded as ssh:<name> (required)")
 	c.Flags().StringVar(&configPath, "config", "", "the instance's lever.yaml (default: the one in the current directory)")
+	c.Flags().BoolVar(&allowAttach, "allow-attach", false, "let this key attach a terminal to the agents it spawned (the entry also needs the pty option)")
 	return c
 }
 
-func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string) error {
+func runRemoteVerb(cmd *cobra.Command, bf BackendFactory, templates []string, as, configPath string, allowAttach bool) error {
 	res := agentResult{}
 	fail := func(err error, reason string, code int) error {
 		res.OK, res.Reason, res.Error, res.Exit = false, reason, err.Error(), code
@@ -778,6 +786,48 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			fmt.Fprintln(cmd.OutOrStdout(), resp.Text)
 		}
 		return nil
+	case "attach":
+		// A terminal into an agent the key spawned: the tmux `lever attach`
+		// joins, on the ssh terminal. It needs the key's --allow-attach and a
+		// pty, and a running agent: attach never resumes. The broker audits
+		// its opening and its end.
+		if !allowAttach {
+			return fail(errors.New("this key may not attach terminals (its authorized_keys entry has no --allow-attach)"), reasonAttachNotAllowed, exitWorkerRefused)
+		}
+		if !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+			return fail(errors.New("attach needs a terminal: run it as ssh -t HOST attach NAME (and the key's entry needs the pty option)"), broker.ReasonBadRequest, exitWorkerRefused)
+		}
+		if err := own(); err != nil {
+			return err
+		}
+		b, err := bf(app.Backend, machineName(app.Name))
+		if err != nil {
+			return fail(errors.New("lever cannot reach its machine"), "", 1)
+		}
+		if err := b.ResolveRunUser(ctx); err != nil {
+			return fail(errors.New("lever's machine is not up"), broker.ReasonNotRunning, exitWorkerNotStopped)
+		}
+		if err := post(broker.PathOperatorAgentAttach, broker.AttachRequest{Name: v.name, By: by, Event: broker.AttachOpen, DetachOthers: v.detach}, &struct{}{}); err != nil {
+			return err
+		}
+		closeAttach := func() {
+			cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer ccancel()
+			_ = operatorPost(cctx, sock, broker.PathOperatorAgentAttach, broker.AttachRequest{Name: v.name, By: by, Event: broker.AttachClose}, &struct{}{})
+		}
+		defer closeAttach()
+		unlock, err := lockLifecycle(ctx, app, st, "lever attach (ssh)", attachLockWait, lockNotice(cmd))
+		if err != nil {
+			return fail(errors.New("another lever command holds the instance: try again shortly"), broker.ReasonBusy, exitWorkerBusy)
+		}
+		argv, err := prepareAttach(ctx, cmd.ErrOrStderr(), b, v.name, v.detach, attachResolver(b, app, st))
+		unlock()
+		if err != nil {
+			return fail(errors.New("the agent has no running container: resume it first"), broker.ReasonNotRunning, exitWorkerNotStopped)
+		}
+		// The ssh terminal now belongs to the attach, for as long as it lasts.
+		cancel()
+		return withAttachExitCode(attachChild(argv, os.Stdin, os.Stdout, os.Stderr))
 	case "health":
 		// What the broker sees, with no agent named in it. The exit status
 		// says whether the manager runs.

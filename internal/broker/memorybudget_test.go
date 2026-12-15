@@ -361,3 +361,20 @@ func TestTemplateBusyTextPerCaller(t *testing.T) {
 		t.Errorf("admissionRefusal names an agent to a remote caller: %q", msg)
 	}
 }
+
+// The global worker-cap refusal names to the manager only the agents it may
+// reach; an agent the operator spawned is a count (T0659).
+func TestWorkerCapTextForTheManager(t *testing.T) {
+	saved := AgentsState{Agents: []AgentRecord{
+		{Name: "s-aaaaaa", Template: "session", CreatedBy: operatorActor, State: AgentActive, Dir: "sessions/s-aaaaaa"},
+	}}
+	e := newSpawnEnv(t, saved)
+	err := error(&workerCapError{worker: "w", max: 2, active: []string{"s-aaaaaa", "scratch"}})
+	_, msg, _ := e.b.admissionRefusal(err, "test-manager")
+	if strings.Contains(msg, "s-aaaaaa") || !strings.Contains(msg, "scratch") || !strings.Contains(msg, "1 other agent(s)") {
+		t.Errorf("manager: %q", msg)
+	}
+	if _, msg, _ := e.b.admissionRefusal(err, "ssh:other"); strings.Contains(msg, "scratch") || strings.Contains(msg, "s-aaaaaa") {
+		t.Errorf("remote: %q", msg)
+	}
+}

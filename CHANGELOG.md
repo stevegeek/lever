@@ -14,6 +14,11 @@ version bump moves the block under the new version heading.
   restart and a restore), where leaving `--obtain` out grants the template's whole `obtain`. The
   model grant lever adds on an api-key instance is kept either way. `none` cannot be listed beside
   real grants.
+- **`attach NAME [--detach-others]` over ssh.** A key whose `authorized_keys` entry has the
+  `--allow-attach` flag (and the `pty` option) can run `ssh -t host attach NAME` to work in the tmux
+  of an agent it spawned, as `lever attach` does on the host. A running agent only, no command run,
+  a terminal required; the broker audits each attach and its end, and the agent keeps running when
+  the terminal goes.
 - **`lever-upgrade-1x export` says which agents' web chat it leaves out** (T2038). Only the
   manager's and the workers' web chat is exported; a spawned agent's stays in the bundle's `hub.db`.
   Export now prints a `chat:` line naming those agents, and the upgrade guide says what import keeps
@@ -64,6 +69,9 @@ version bump moves the block under the new version heading.
 - **A template-busy refusal no longer names agents its reader may not reach** (T0659). The
   operator sees every running agent of the template; the manager sees the ones it may reach and a
   count of the rest; anyone else (an ssh key, a chat login that wakes an agent) sees a count.
+- **The host-swap warning names its cause.** A Lima VM started by anything but lever runs outside the
+  no-swap scope (T2039); the doctor warning and the upgrade guide now say so and name the fix,
+  `lever stop` and `lever up`.
 - **The docs agree on the web terminal** (T2037): an operator gets one for a spawned agent too, on
   Lima, and OrbStack has none.
 

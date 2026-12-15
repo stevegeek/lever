@@ -23,7 +23,7 @@ import (
 // lever.yaml. Every verb goes through the broker's operator socket.
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentGCCmd(), newAgentRemoteVerbCmd(),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentGCCmd(), newAgentRemoteVerbCmd(),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }
@@ -490,4 +490,40 @@ func (l *lazyFile) Close() error {
 		return nil
 	}
 	return l.f.Close()
+}
+
+func newAgentTailCmd() *cobra.Command {
+	var lines int
+	c := &cobra.Command{
+		Use:   "tail NAME",
+		Args:  cobra.ExactArgs(1),
+		Short: "Print the last rows of an agent's screen",
+		Long: "Print the last rows (default 40, at most 200) of the screen of agent NAME, as plain text: a read-only\n" +
+			"view for a running agent. The text is the agent's own, so it is cleaned (no escape or control\n" +
+			"characters) and bounded (32 KiB) before it is shown.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			app, st, err := loadAppAndState(nil)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("agent tail: %w", err), 1)
+			}
+			sock, err := operatorSocket(app, st)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("agent tail: %w", err), exitOperatorSocketMissing)
+			}
+			var resp broker.TailResponse
+			if err := operatorPost(cmd.Context(), sock, broker.PathOperatorAgentTail, broker.TailRequest{Name: args[0], Lines: lines}, &resp); err != nil {
+				var ref *operatorRefusal
+				if errors.As(err, &ref) {
+					return cli.WithExitCode(fmt.Errorf("agent tail: %w", err), agentExit(ref.Reason))
+				}
+				return cli.WithExitCode(fmt.Errorf("agent tail %s: %w", args[0], err), 1)
+			}
+			if resp.Text != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), resp.Text)
+			}
+			return nil
+		},
+	}
+	c.Flags().IntVar(&lines, "lines", 0, "how many rows (default 40, at most 200)")
+	return c
 }

@@ -46,6 +46,8 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory 8GiB --obtain web.search,github.* PR": {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
 		"spawn session PR --obtain web.search":                        {verb: "spawn", template: "session", label: "PR --obtain web.search"},
 		"fetch s-abc234":                                              {verb: "fetch", name: "s-abc234"},
+		"tail s-abc234":                                               {verb: "tail", name: "s-abc234"},
+		"tail s-abc234 --lines 5":                                     {verb: "tail", name: "s-abc234", lines: 5},
 		"usage":                                                       {verb: "usage"},
 		"usage --since 30d":                                           {verb: "usage", since: "30d"},
 		"usage --since 2026-12-01":                                    {verb: "usage", since: "2026-12-01"},
@@ -57,6 +59,8 @@ func TestParseRemoteVerb(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
+		"tail", "tail s-abc234 --lines", "tail s-abc234 --lines 0", "tail s-abc234 --lines 201", "tail s-abc234 --lines 05",
+		"tail s-abc234 --lines -3", "tail s-abc234 --follow", "tail S-abc234", "tail s-abc234 5",
 		"", "   ",
 		"spawn", "spawn Session", "spawn ../x", "spawn -t", "spawn session\tlabel", "spawn session\nlist",
 		"spawn session a b", "spawn session a​b", "spawn session a‮b", "spawn session \x1b[2J",

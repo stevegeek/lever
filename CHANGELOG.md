@@ -7,6 +7,13 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **`lever agent tail NAME [--lines N]` and the remote-verb `tail`.** A read-only view of a running
+  agent's last screen rows (default 40, at most 200) as plain text. The broker reads the agent's
+  tmux window, removes every escape and control character from each row and cuts the answer to
+  32 KiB. An ssh key tails only the agents it spawned, 30 times a minute.
+
 ## [2.0.0-alpha.2] - 2026-12-14
 
 ### Fixed

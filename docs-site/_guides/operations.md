@@ -329,6 +329,12 @@ a restore of the agent keeps it too (a grant the template has since dropped stay
 template can serve runs that need different tools. It narrows `obtain` only: the template's
 `delegate` grants are unchanged.
 
+`tail NAME [--lines N]` prints the last rows of a running agent's screen as plain text (default 40 rows,
+at most 200), for a page that shows a job's latest output. The text is the agent's own and is never
+interpreted: every escape and control character is removed, and the answer is cut to 32 KiB. A key may
+tail only the agents it spawned, 30 times a minute (`rate-limited`); an agent that is not running is
+`not-running`. A refusal is one JSON line, as for every verb.
+
 `fetch NAME` writes a tar of the agent's `results/` directory to stdout: of a live agent from its
 workspace, of a destroyed one from its workspace archive (with `on_destroy: archive`). It sends
 directories and regular files only, never a link, at most 64 MiB, 10,000 entries and 16 levels

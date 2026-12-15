@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -73,7 +74,7 @@ var remoteSinceRE = regexp.MustCompile(`^([0-9]{1,4}[dh]|[0-9]{4}-[0-9]{2}-[0-9]
 
 // remoteGrammar is the whole grammar, for refusals.
 const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
-	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | usage [--since WHEN]"
+	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | tail NAME [--lines N] (its last screen rows as text) | usage [--since WHEN]"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
 // text per reason, since the broker's own text is written for the operator
@@ -114,6 +115,8 @@ func remoteRefusal(reason string) string {
 		return "that agent left nothing to restore"
 	case broker.ReasonArchiveRefused:
 		return "the archive cannot be restored (unreadable, unsafe, past the limits, or too large for the free space)"
+	case broker.ReasonNotRunning:
+		return "the agent is not running: resume it first"
 	case broker.ReasonBadRequest:
 		return "bad request"
 	case reasonNoOperatorSocket, "":
@@ -132,6 +135,7 @@ type remoteVerb struct {
 	name     string   // destroy, suspend, resume, restore, archive-delete
 	stop     bool     // destroy
 	since    string   // usage; "" for the last 7 days
+	lines    int      // tail; 0 for the default
 }
 
 // parseRemoteVerb parses the caller's command line. Words are separated by
@@ -225,6 +229,18 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 				return remoteVerb{}, fmt.Errorf("--since %q is not a duration (7d, 24h), a date (2026-12-01) or today", w[2])
 			}
 			v.since = w[2]
+		}
+	case v.verb == "tail" && (len(w) == 2 || len(w) == 4 && w[2] == "--lines"):
+		if err := name("agent", w[1]); err != nil {
+			return remoteVerb{}, err
+		}
+		v.name = w[1]
+		if len(w) == 4 {
+			n, err := strconv.Atoi(w[3])
+			if err != nil || n < 1 || n > broker.TailMaxLines || w[3] != strconv.Itoa(n) {
+				return remoteVerb{}, fmt.Errorf("--lines %q is not a number from 1 to %d", w[3], broker.TailMaxLines)
+			}
+			v.lines = n
 		}
 	case v.verb == "fetch" && len(w) == 2:
 		if err := name("agent", w[1]); err != nil {
@@ -659,6 +675,21 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				return brokerFail(err, broker.PathOperatorAgentFetch)
 			}
 			return cli.WithExitCode(fmt.Errorf("agent remote-verb: fetch %s: the stream was cut short", v.name), 1)
+		}
+		return nil
+	case "tail":
+		if err := own(); err != nil {
+			return err
+		}
+		// The broker checks again that the agent is the caller's, and
+		// answers the rows cleaned and bounded: plain text on stdout, a
+		// refusal as one JSON line as for every verb.
+		var resp broker.TailResponse
+		if err := post(broker.PathOperatorAgentTail, broker.TailRequest{Name: v.name, Lines: v.lines, By: by}, &resp); err != nil {
+			return err
+		}
+		if resp.Text != "" {
+			fmt.Fprintln(cmd.OutOrStdout(), resp.Text)
 		}
 		return nil
 	case "list":

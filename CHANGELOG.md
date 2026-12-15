@@ -9,6 +9,11 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **Shared rooms on a central chat server** (T2031, stage 3, server side). The operator makes a room
+  with `lever chat admin room create`, adds served instances and lists which of their agents may take
+  part. Members read and post in one store apart from the instances' own; the server refuses
+  anyone else, any unlisted agent, a tier, a system message or an import in a shared room.
+  `GET /v1/shared` lists a member's rooms with the members' keys. Brokers do not take part yet.
 - **The chat page's live terminal column can be resized.** On a wide screen, drag the strip on its
   left edge (or use the arrow keys, Home, End; Enter resets); the width is kept per device and
   shrinks with the window, so the chat keeps at least 420px.

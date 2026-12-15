@@ -189,6 +189,27 @@ lever chat admin forget ID  --config chat-server.yaml           # a refused or r
 The name and description in a request are the instance's own words, shown as text and not verified:
 decide by the fingerprint. An instance pinned in `chat-server.yaml` cannot be revoked here.
 
+**Shared rooms.** A room on the server that more than one of its instances may read and post in.
+Nothing is shared by default: the operator makes a room, adds served instances to it and lists, for
+each, the agents of that instance that may take part (people of an instance may always). Its id is
+owned by the server, and its messages live in one store, `<state>/shared/` (1 GiB at most), apart from
+the instances' own stores. Each message is signed by the instance that posted it, as ever.
+
+```sh
+lever chat admin room create ops --config chat-server.yaml            # prints the room id
+lever chat admin room add ROOM INSTANCE planner coder --config ...    # which agents may take part
+lever chat admin room remove ROOM INSTANCE --config ...               # closed to it at once
+lever chat admin room delete ROOM --config ...                        # messages stay on disk
+```
+
+The server enforces who may touch the room and who may be named in it: a member reads every
+message, posts only as itself, and names only listed agents (or people) of member instances; a
+shared room takes no tier, no system message and no import, and another instance's agent starts
+`pending` (only its own instance moves it). Up to 64 rooms, 16 members each, 32 agents each.
+`GET /v1/shared` gives a member the rooms it is in, with each member's public key, which is what its
+broker checks a foreign signature against. This stage is the server only: no broker takes part in a
+shared room yet.
+
 The instance pins the server in `lever.yaml`:
 
 ```yaml

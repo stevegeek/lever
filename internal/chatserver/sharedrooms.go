@@ -1,0 +1,314 @@
+package chatserver
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/stevegeek/lever/internal/fsutil"
+	"github.com/stevegeek/lever/internal/ids"
+)
+
+// Shared rooms (T2031, stage 3): a room on a central server that more than
+// one of its instances may read and post in. The server's operator makes the
+// room and lists, for each member instance, the agents of that instance that
+// may be in it; nothing is shared by default. A shared room's id is owned by
+// the server (ids.Room(<server id>, "shared:<random>")), its messages live in
+// one store of the server's own (<state>/shared/), and a message in it is
+// signed by the instance that posted it, as ever.
+//
+// What the server decides is who may touch the room and who may be named in
+// it. What each message means to its reader (information from another
+// instance, never an instruction) is the reader's broker's to enforce.
+
+// Limits of the shared rooms.
+const (
+	MaxSharedRooms   = 64
+	MaxRoomMembers   = 16
+	MaxMemberAgents  = 32
+	MaxSharedNameLen = 64
+)
+
+const sharedFile = "shared-rooms.json"
+
+// Errors of the shared-room admin.
+var (
+	ErrNoRoom      = errors.New("chatserver: no such shared room")
+	ErrNotServed   = errors.New("chatserver: the instance is not one this server serves")
+	ErrRoomLimit   = errors.New("chatserver: the server keeps as many shared rooms as it may")
+	ErrMemberLimit = errors.New("chatserver: the room has as many members as it may")
+	ErrBadRoom     = errors.New("chatserver: not a valid shared room name or agent list")
+)
+
+// SharedMember is an instance in a shared room and the agents of it that may
+// be named in the room (by their local names).
+type SharedMember struct {
+	Instance string   `json:"instance"`
+	Agents   []string `json:"agents"`
+}
+
+// SharedRoom is one shared room.
+type SharedRoom struct {
+	ID      string         `json:"id"`
+	Name    string         `json:"name"`
+	Members []SharedMember `json:"members"`
+	Created time.Time      `json:"created"`
+}
+
+func (r SharedRoom) member(instance string) (SharedMember, bool) {
+	for _, m := range r.Members {
+		if m.Instance == instance {
+			return m, true
+		}
+	}
+	return SharedMember{}, false
+}
+
+// allows reports whether the party (an agent of member instance) may be named
+// in the room. Users of a member instance may always be.
+func (m SharedMember) allows(p ids.Party) bool {
+	if p.Instance != m.Instance {
+		return false
+	}
+	switch p.Kind {
+	case ids.KindUser:
+		return true
+	case ids.KindAgent:
+		return slices.Contains(m.Agents, p.Name)
+	}
+	return false
+}
+
+type sharedFileJSON struct {
+	V     int          `json:"v"`
+	Rooms []SharedRoom `json:"rooms"`
+}
+
+// sharedBook is the server's shared rooms, kept in <state>/shared-rooms.json
+// (0600, atomic). Reads (every request to a shared room) are by snapshot.
+type sharedBook struct {
+	path  string
+	mu    sync.Mutex
+	rooms []SharedRoom
+	// server is the id that owns every shared room's id.
+	server string
+	now    func() time.Time
+}
+
+func openSharedBook(dir, server string, now func() time.Time) (*sharedBook, error) {
+	b := &sharedBook{path: dir + "/" + sharedFile, server: server, now: now}
+	raw, err := fsutil.ReadRegularFile(b.path, 4<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return b, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("chatserver: the shared rooms: %w", err)
+	}
+	var f sharedFileJSON
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil || f.V != 1 || len(f.Rooms) > MaxSharedRooms {
+		return nil, fmt.Errorf("chatserver: the shared rooms file %s is not one this server wrote", b.path)
+	}
+	seen := map[string]bool{}
+	for _, r := range f.Rooms {
+		if owner, ok := ids.RoomOwner(r.ID); !ok || owner != server || seen[r.ID] || !validRoomName(r.Name) || len(r.Members) > MaxRoomMembers {
+			return nil, fmt.Errorf("chatserver: the shared rooms file %s holds a room it cannot read", b.path)
+		}
+		seen[r.ID] = true
+		in := map[string]bool{}
+		for _, m := range r.Members {
+			if !ids.ValidInstance(m.Instance) || in[m.Instance] || !validAgents(m.Agents) {
+				return nil, fmt.Errorf("chatserver: the shared rooms file %s holds a member it cannot read", b.path)
+			}
+			in[m.Instance] = true
+		}
+	}
+	b.rooms = f.Rooms
+	return b, nil
+}
+
+func validRoomName(s string) bool {
+	if s == "" || len(s) > MaxSharedNameLen {
+		return false
+	}
+	for _, r := range s {
+		if r < ' ' || r == 0x7f || r > 0x7e && r < 0xa0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validAgents(a []string) bool {
+	if len(a) > MaxMemberAgents {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, n := range a {
+		if !ids.ValidSlug(n) || seen[n] {
+			return false
+		}
+		seen[n] = true
+	}
+	return true
+}
+
+func (b *sharedBook) saveLocked() error {
+	f := sharedFileJSON{V: 1, Rooms: b.rooms}
+	if f.Rooms == nil {
+		f.Rooms = []SharedRoom{}
+	}
+	raw, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(b.path, append(raw, '\n'), 0o600)
+}
+
+// list is a copy of the rooms.
+func (b *sharedBook) list() []SharedRoom {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]SharedRoom, len(b.rooms))
+	for i, r := range b.rooms {
+		r.Members = slices.Clone(r.Members)
+		out[i] = r
+	}
+	return out
+}
+
+// get is a copy of the room with id.
+func (b *sharedBook) get(id string) (SharedRoom, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, r := range b.rooms {
+		if r.ID == id {
+			r.Members = slices.Clone(r.Members)
+			return r, true
+		}
+	}
+	return SharedRoom{}, false
+}
+
+// create makes a room with no members. Its id is random, so a deleted room's
+// id is never made again and no one can guess a room's id from its name.
+func (b *sharedBook) create(name string) (SharedRoom, error) {
+	if !validRoomName(name) {
+		return SharedRoom{}, ErrBadRoom
+	}
+	var rnd [16]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return SharedRoom{}, err
+	}
+	id := ids.Room(b.server, "shared:"+hex.EncodeToString(rnd[:]))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.rooms) >= MaxSharedRooms {
+		return SharedRoom{}, ErrRoomLimit
+	}
+	r := SharedRoom{ID: id, Name: name, Members: []SharedMember{}, Created: b.now().UTC()}
+	prev := b.rooms
+	b.rooms = append(slices.Clone(b.rooms), r)
+	if err := b.saveLocked(); err != nil {
+		b.rooms = prev
+		return SharedRoom{}, err
+	}
+	return r, nil
+}
+
+// remove deletes a room from the list. Its messages stay in the store, which
+// nothing reaches any more.
+func (b *sharedBook) remove(id string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := slices.IndexFunc(b.rooms, func(r SharedRoom) bool { return r.ID == id })
+	if i < 0 {
+		return ErrNoRoom
+	}
+	prev := b.rooms
+	b.rooms = slices.Delete(slices.Clone(b.rooms), i, i+1)
+	if err := b.saveLocked(); err != nil {
+		b.rooms = prev
+		return err
+	}
+	return nil
+}
+
+// setMember adds the instance to the room or sets its agents.
+func (b *sharedBook) setMember(id, instance string, agents []string) error {
+	if !ids.ValidInstance(instance) || !validAgents(agents) {
+		return ErrBadRoom
+	}
+	if agents == nil {
+		agents = []string{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := slices.IndexFunc(b.rooms, func(r SharedRoom) bool { return r.ID == id })
+	if i < 0 {
+		return ErrNoRoom
+	}
+	prev := b.rooms
+	rooms := slices.Clone(b.rooms)
+	r := rooms[i]
+	r.Members = slices.Clone(r.Members)
+	if j := slices.IndexFunc(r.Members, func(m SharedMember) bool { return m.Instance == instance }); j >= 0 {
+		r.Members[j].Agents = slices.Clone(agents)
+	} else {
+		if len(r.Members) >= MaxRoomMembers {
+			return ErrMemberLimit
+		}
+		r.Members = append(r.Members, SharedMember{Instance: instance, Agents: slices.Clone(agents)})
+	}
+	rooms[i] = r
+	b.rooms = rooms
+	if err := b.saveLocked(); err != nil {
+		b.rooms = prev
+		return err
+	}
+	return nil
+}
+
+// removeMember takes the instance out of the room.
+func (b *sharedBook) removeMember(id, instance string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := slices.IndexFunc(b.rooms, func(r SharedRoom) bool { return r.ID == id })
+	if i < 0 {
+		return ErrNoRoom
+	}
+	j := slices.IndexFunc(b.rooms[i].Members, func(m SharedMember) bool { return m.Instance == instance })
+	if j < 0 {
+		return ErrNoInstance
+	}
+	prev := b.rooms
+	rooms := slices.Clone(b.rooms)
+	r := rooms[i]
+	r.Members = slices.Delete(slices.Clone(r.Members), j, j+1)
+	rooms[i] = r
+	b.rooms = rooms
+	if err := b.saveLocked(); err != nil {
+		b.rooms = prev
+		return err
+	}
+	return nil
+}
+
+// roomsOf is the rooms the instance is a member of.
+func (b *sharedBook) roomsOf(instance string) []SharedRoom {
+	var out []SharedRoom
+	for _, r := range b.list() {
+		if _, ok := r.member(instance); ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}

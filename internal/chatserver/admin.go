@@ -41,12 +41,32 @@ const (
 	AdminPathRefuse  = "/admin/v1/refuse"
 	AdminPathRevoke  = "/admin/v1/revoke"
 	AdminPathForget  = "/admin/v1/forget"
+
+	AdminPathRoomCreate = "/admin/v1/rooms/create"
+	AdminPathRoomDelete = "/admin/v1/rooms/delete"
+	AdminPathRoomMember = "/admin/v1/rooms/member"
+	AdminPathRoomLeave  = "/admin/v1/rooms/leave"
 )
 
 // AdminState is the answer to AdminPathState.
 type AdminState struct {
 	Pending []AdminPending `json:"pending"`
 	Members []AdminMember  `json:"members"`
+	Rooms   []SharedRoom   `json:"rooms"`
+}
+
+// AdminRoomAction is the body of the shared-room routes: Name (create), Room
+// (all others), Instance and Agents (member, leave).
+type AdminRoomAction struct {
+	Name     string   `json:"name,omitempty"`
+	Room     string   `json:"room,omitempty"`
+	Instance string   `json:"instance,omitempty"`
+	Agents   []string `json:"agents,omitempty"`
+}
+
+// AdminRoomCreated is the answer to creating a shared room.
+type AdminRoomCreated struct {
+	Room SharedRoom `json:"room"`
 }
 
 // AdminPending is one request, with the text the instance wrote about itself
@@ -86,7 +106,10 @@ func (s *Server) adminHandler() http.Handler {
 		if !noBody(w, r) {
 			return
 		}
-		out := AdminState{Pending: []AdminPending{}, Members: []AdminMember{}}
+		out := AdminState{Pending: []AdminPending{}, Members: []AdminMember{}, Rooms: s.SharedRooms()}
+		if out.Rooms == nil {
+			out.Rooms = []SharedRoom{}
+		}
 		for _, p := range s.Pending() {
 			out.Pending = append(out.Pending, AdminPending{ID: p.ID, Name: p.Name, Description: p.Description,
 				Fingerprint: p.Fingerprint, First: p.First, Last: p.Last, Addr: p.Addr})
@@ -120,6 +143,48 @@ func (s *Server) adminHandler() http.Handler {
 	act(AdminPathRefuse, func(a AdminAction) error { return s.Refuse(a.ID) })
 	act(AdminPathRevoke, func(a AdminAction) error { return s.Revoke(a.ID) })
 	act(AdminPathForget, func(a AdminAction) error { return s.Forget(a.ID) })
+	room := func(path string, do func(AdminRoomAction) (any, error)) {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			var a AdminRoomAction
+			if !decode(w, r, &a) {
+				return
+			}
+			v, err := do(a)
+			switch {
+			case err == nil:
+				writeJSON(w, v)
+			case errors.Is(err, ErrNoRoom), errors.Is(err, ErrNoInstance):
+				refuse(w, http.StatusNotFound, WordNotFound, err.Error())
+			case errors.Is(err, ErrBadRoom), errors.Is(err, ErrNotServed), errors.Is(err, ErrRoomLimit), errors.Is(err, ErrMemberLimit):
+				refuse(w, http.StatusConflict, WordConflict, err.Error())
+			default:
+				refuse(w, http.StatusInternalServerError, WordStore, "")
+			}
+		})
+	}
+	ok := func() (any, error) { return map[string]bool{"ok": true}, nil }
+	room(AdminPathRoomCreate, func(a AdminRoomAction) (any, error) {
+		r, err := s.CreateSharedRoom(a.Name)
+		return AdminRoomCreated{Room: r}, err
+	})
+	room(AdminPathRoomDelete, func(a AdminRoomAction) (any, error) {
+		if err := s.DeleteSharedRoom(a.Room); err != nil {
+			return nil, err
+		}
+		return ok()
+	})
+	room(AdminPathRoomMember, func(a AdminRoomAction) (any, error) {
+		if err := s.SetRoomMember(a.Room, a.Instance, a.Agents); err != nil {
+			return nil, err
+		}
+		return ok()
+	})
+	room(AdminPathRoomLeave, func(a AdminRoomAction) (any, error) {
+		if err := s.RemoveRoomMember(a.Room, a.Instance); err != nil {
+			return nil, err
+		}
+		return ok()
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, http.StatusNotFound, WordNotFound, "")
 	})
@@ -183,6 +248,13 @@ func (c *AdminClient) State(ctx context.Context) (AdminState, error) {
 	var out AdminState
 	err := c.call(ctx, http.MethodGet, AdminPathState, nil, &out)
 	return out, err
+}
+
+// Room runs one shared-room action (AdminPathRoom...).
+func (c *AdminClient) Room(ctx context.Context, path string, a AdminRoomAction) (SharedRoom, error) {
+	var out AdminRoomCreated
+	err := c.call(ctx, http.MethodPost, path, a, &out)
+	return out.Room, err
 }
 
 // Do runs one action (AdminPathApprove, AdminPathRefuse, AdminPathRevoke or

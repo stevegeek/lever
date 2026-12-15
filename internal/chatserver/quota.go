@@ -30,6 +30,14 @@ type Quota struct {
 // DefaultQuota is an instance's quota when chat-server.yaml sets none.
 var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 256, Store: 256 << 20, Conns: 4}
 
+// sharedQuota bounds the one store of the shared rooms: its rooms and bytes.
+// Each instance's post rate is held in its own quota; this one's rate limits
+// are out of reach.
+var sharedQuota = Quota{Posts: 1 << 30, Bytes: 1 << 50, Rooms: MaxSharedRooms, Store: 1 << 30, Conns: 1}
+
+// sharedStoreDir is the shared rooms' store, in the state directory.
+const sharedStoreDir = "shared"
+
 // Check refuses a quota with a value below one.
 func (q Quota) Check() error {
 	if q.Posts < 1 || q.Bytes < 1 || q.Rooms < 1 || q.Store < 1 || q.Conns < 1 {

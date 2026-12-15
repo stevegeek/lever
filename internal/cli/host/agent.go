@@ -24,7 +24,7 @@ import (
 // lever.yaml. Every verb goes through the broker's operator socket.
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentGCCmd(), newAgentRemoteVerbCmd(),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }

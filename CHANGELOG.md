@@ -7,6 +7,14 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.3] - 2026-12-15
+
+### Upgrade
+
+- **Jail ABI 31.** `lever-agent` changed (below): rebuild the agent images (`make lever-image`, then
+  any image built on it) and restart. `lever doctor` fails the version row until then. An agent
+  already spawned keeps its image, so it gets the fix only once it is destroyed and restored.
+
 ### Added
 
 - **`templates[].egress: closed` seals one template's agents.** Their containers reach the broker's
@@ -68,6 +76,26 @@ version bump moves the block under the new version heading.
   key, an encoded body, over 32 MiB). A closed agent's Claude Code WebSearch, a server-side tool,
   no longer works: grant a broker tool for what such an agent must search. Open agents are
   unchanged.
+
+### Fixed
+
+- **`api-key` agents log in** (T2034). 2.0 set `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for every
+  agent, as scion had, and with it Claude Code ignores the token and base URL lever writes into
+  `settings.json`: every `api-key` agent (so also `oauth_token_file`) was "Not logged in" and made
+  no model call. `lever-agent` now leaves the variable unset for them, even when the image's
+  environment sets it; subscription agents keep it. A wrapper that unsets it in an image is no
+  longer needed.
+- **A spawned agent survives a host reboot on btrfs** (T2033). Its record named its workspace by
+  device and inode, and btrfs draws the device number again at each mount, so after a reboot the
+  agent was refused as "replaced, moved or a link", and its destroy kept the workspace. Spawn now
+  records the filesystem id (`f_fsid`) and inode, which a reboot does not change. An older record
+  that still matches is rewritten in the new form the first time a broker reads it; one whose device
+  number has already changed is refused with a message that names the cause, until the operator
+  checks the directory and runs the new `lever agent rebind NAME --force`.
+- **`spawn --obtain` keeps the model grant** (T2032). On an `api-key` instance, an agent spawned
+  with `--obtain` lost the `llm.generate` grant lever adds to its template, so it could not call
+  its model unless the spawner named it too. It is now always kept; naming it is harmless.
+
 
 ## [2.0.0-alpha.2] - 2026-12-14
 

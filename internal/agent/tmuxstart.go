@@ -24,13 +24,37 @@ var selfRE = regexp.MustCompile(`^[A-Za-z0-9._/+-]{1,256}$`)
 // Code's own default.
 var harnessEnv = []string{
 	"ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-4-5",
-	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1",
+	providerManagedEnv + "=1",
 	"DISABLE_AUTOUPDATER=1",
 	"CLAUDE_CODE_ENABLE_TELEMETRY=0",
 	// No D-Bus session bus: a libsecret lookup by a tool the agent runs
 	// would otherwise start dbus and keyring daemons that are never reaped.
 	"DBUS_SESSION_BUS_ADDRESS=disabled:",
 	"COLORTERM=truecolor",
+}
+
+// providerManagedEnv tells Claude Code that the host manages its provider,
+// which hides its model upgrade and fallback dialogs. With it set Claude Code
+// also ignores ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL from settings.json,
+// so an api-key agent is "Not logged in": only a subscription agent gets it
+// (T2034).
+const providerManagedEnv = "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"
+
+// agentEnv is the environment tmux and Claude start with: base with
+// harnessEnv over it, less providerManagedEnv for an api-key agent, wherever
+// it came from (an image ENV included).
+func agentEnv(base []string, llmAuth string) []string {
+	env := withEnv(base, harnessEnv)
+	if llmAuth != LLMAuthAPIKey {
+		return env
+	}
+	out := env[:0]
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); k != providerManagedEnv {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // withEnv returns base with every name in add set to add's value: an

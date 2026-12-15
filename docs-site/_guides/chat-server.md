@@ -206,6 +206,7 @@ The server enforces who may touch the room and who may be named in it: a member 
 message, posts only as itself, and names only listed agents (or people) of member instances; a
 shared room takes no tier, no system message and no import, and another instance's agent starts
 `pending` (only its own instance moves it). Up to 64 rooms, 16 members each, 32 agents each.
+A member's name in a room is the instance's own words: tell members apart by instance id. One member that posts its whole hourly byte quota for days can fill the shared store for the others; the store's size is in the Activity numbers and `lever chat admin list`'s room list shows who is in.
 `GET /v1/shared` gives a member the rooms it is in, with each member's public key, which is what its
 broker checks a foreign signature against. This stage is the server only: no broker takes part in a
 shared room yet.

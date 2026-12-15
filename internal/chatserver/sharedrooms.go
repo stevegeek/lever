@@ -62,6 +62,13 @@ type SharedRoom struct {
 	Created time.Time      `json:"created"`
 }
 
+// sameMembers reports whether two member lists are the same.
+func sameMembers(a, b []SharedMember) bool {
+	return slices.EqualFunc(a, b, func(x, y SharedMember) bool {
+		return x.Instance == y.Instance && slices.Equal(x.Agents, y.Agents)
+	})
+}
+
 func (r SharedRoom) member(instance string) (SharedMember, bool) {
 	for _, m := range r.Members {
 		if m.Instance == instance {

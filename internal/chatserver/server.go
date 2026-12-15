@@ -212,6 +212,9 @@ func Listen(cfg Config) (*Server, error) {
 	}
 	s.reg = reg
 	reg.canServe = func(p identity.Pin) error {
+		if p.ID == cfg.Server.ID() {
+			return errors.New("an instance cannot have the server's own id")
+		}
 		return storeBoundTo(filepath.Join(cfg.StateDir, storeDir, p.ID), p)
 	}
 	for _, p := range reg.Pins() {
@@ -629,7 +632,7 @@ func (s *Server) SetRoomMember(room, instance string, agents []string) error {
 	if s.book == nil {
 		return ErrNoRoom
 	}
-	if !s.served(instance) {
+	if !s.served(instance) || instance == s.serverID {
 		return ErrNotServed
 	}
 	return s.book.setMember(room, instance, agents)

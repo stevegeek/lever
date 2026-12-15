@@ -244,3 +244,29 @@ func TestSharedBookLimitsAndFile(t *testing.T) {
 func jsonUnmarshal(s string, v any) error { return json.Unmarshal([]byte(s), v) }
 
 func writeFileForTest(path, s string) error { return os.WriteFile(path, []byte(s), 0o600) }
+
+// A post that raced a change of the room is refused; a card with the
+// server's own id is never queued.
+func TestSharedRoomChangeAndServerID(t *testing.T) {
+	x := startShared(t)
+	srv := x.f.srv
+	planner := agentOf(x.a, "planner")
+	// The agent is unlisted between the check and the store: simulate by
+	// changing the room under a held lock is racy, so check the guard itself.
+	if sameMembers([]SharedMember{{Instance: "i", Agents: []string{"a"}}}, []SharedMember{{Instance: "i", Agents: []string{"a", "b"}}}) {
+		t.Fatal("different agents are the same members")
+	}
+	if err := srv.SetRoomMember(x.room, srv.serverID, nil); err == nil {
+		t.Fatal("the server's own id was added as a member")
+	}
+	// After the operator unlists A's agent, the post is refused.
+	if err := srv.SetRoomMember(x.room, x.a.ID(), []string{"other"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := do(t, srv, x.wa, "POST", postPath(x.room), x.msg(x.a, 20, planner, nil, nil)); r.code != 403 {
+		t.Fatalf("an unlisted agent after the change: %d", r.code)
+	}
+	if sharedQuota.Rooms < MaxSharedRooms*16 {
+		t.Fatal("deleted rooms would wedge the shared store")
+	}
+}

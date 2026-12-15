@@ -240,6 +240,12 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		// The poster pays its post rate; the shared store pays its size.
 		acc.st.write.Lock()
 		defer acc.st.write.Unlock()
+		// The room may have changed since the checks above (a member taken
+		// out, an agent unlisted): a post that raced it is refused.
+		if cur, ok := s.book.get(rm); !ok || !sameMembers(cur.Members, acc.shared.Members) {
+			refuse(w, http.StatusConflict, WordConflict, "the room changed: try again")
+			return
+		}
 		has, err := acc.store.HasRoom(rm)
 		if err != nil {
 			storeErr(w, "post", err)

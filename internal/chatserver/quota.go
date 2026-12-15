@@ -31,9 +31,11 @@ type Quota struct {
 var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 256, Store: 256 << 20, Conns: 4}
 
 // sharedQuota bounds the one store of the shared rooms: its rooms and bytes.
+// A deleted room's messages stay on disk and count, so the room bound is far
+// above what MaxSharedRooms lets be live at once.
 // Each instance's post rate is held in its own quota; this one's rate limits
 // are out of reach.
-var sharedQuota = Quota{Posts: 1 << 30, Bytes: 1 << 50, Rooms: MaxSharedRooms, Store: 1 << 30, Conns: 1}
+var sharedQuota = Quota{Posts: 1 << 30, Bytes: 1 << 50, Rooms: MaxSharedRooms * 64, Store: 1 << 30, Conns: 1}
 
 // sharedStoreDir is the shared rooms' store, in the state directory.
 const sharedStoreDir = "shared"

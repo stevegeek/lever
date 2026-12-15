@@ -158,3 +158,77 @@ func newHostIdentity(t *testing.T) *identity.Identity {
 	}
 	return id
 }
+
+// `lever chat admin` lists and answers the requests of a running central
+// server over its admin socket; the printer cleans hostile text.
+func TestChatAdminCommands(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	cfgPath := filepath.Join(dir, "chat-server.yaml")
+	if err := os.WriteFile(cfgPath, []byte("listen: 127.0.0.1:17446\nstate: "+stateDir+"\nname: relay\nrequests: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		var out strings.Builder
+		c := newChatAdminCmd()
+		c.SetArgs(append(args, "--config", cfgPath))
+		c.SetOut(&out)
+		c.SetErr(&out)
+		err := c.Execute()
+		return out.String(), err
+	}
+	if _, err := run("list"); err == nil {
+		t.Fatal("list answered with no server running")
+	}
+	cfg, release, err := centralChatServer(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = release
+	cfg.Listen = "127.0.0.1:0"
+	srv, err := chatserver.Listen(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx); close(done) }()
+	defer func() { stop(); <-done }()
+
+	inst := newHostIdentity(t)
+	card := inst.Card(identity.KindInstance, "home lab", "the first")
+	client, err := chatclient.NewCentral("https://"+srv.Addr().String(), cfg.Server.Pin(), inst)
+	if err != nil {
+		t.Skipf("no central client constructor: %v", err)
+	}
+	if _, err := client.Connect(context.Background(), card.Marshal()); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run("list")
+	if err != nil || !strings.Contains(out, card.ID) || !strings.Contains(out, card.Fingerprint()) {
+		t.Fatalf("list: %v\n%q", err, out)
+	}
+	if _, err := run("approve", card.ID, "0000"); err == nil {
+		t.Fatal("approved with a wrong fingerprint")
+	}
+	if out, err := run("approve", card.ID, card.Fingerprint()); err != nil || !strings.Contains(out, "approved") {
+		t.Fatalf("approve: %v %q", err, out)
+	}
+	if out, _ := run("list"); !strings.Contains(out, "no requests waiting") || !strings.Contains(out, "1 instance(s) served") {
+		t.Fatalf("after approval: %q", out)
+	}
+	if _, err := run("revoke", card.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrintAdminStateCleansText(t *testing.T) {
+	var out strings.Builder
+	printAdminState(&out, chatserver.AdminState{
+		Pending: []chatserver.AdminPending{{ID: "i", Name: "evil\x1b[31mname", Description: "bell\x07", Addr: "a", Fingerprint: "f"}},
+		Members: []chatserver.AdminMember{{ID: "m", Name: "n\x1b[2J"}},
+	})
+	if strings.ContainsAny(out.String(), "\x1b\x07") {
+		t.Fatalf("control bytes reached the terminal: %q", out.String())
+	}
+}

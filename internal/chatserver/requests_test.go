@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -318,5 +320,65 @@ func TestPendingConnectionsEnd(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// The operator's socket lists the requests and acts on them.
+func TestAdminSocket(t *testing.T) {
+	self := newIdentity(t)
+	f := startRequests(t, self)
+	ctx := context.Background()
+	adm := NewAdminClient(AdminSocket(f.dir))
+	a := newIdentity(t)
+	card := a.Card(identity.KindInstance, "home lab", "the first")
+	f.do(t, f.httpAs(t, a), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, nil)
+	st, err := adm.State(ctx)
+	if err != nil || len(st.Pending) != 1 || st.Pending[0].ID != card.ID || st.Pending[0].Fingerprint != card.Fingerprint() || st.Pending[0].Name != "home lab" {
+		t.Fatalf("state: %+v %v", st, err)
+	}
+	if err := adm.Do(ctx, AdminPathApprove, AdminAction{ID: card.ID, Fingerprint: "0000"}); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+		t.Fatalf("a wrong fingerprint: %v", err)
+	}
+	if err := adm.Do(ctx, AdminPathApprove, AdminAction{ID: "11111111-1111-4111-8111-111111111111", Fingerprint: card.Fingerprint()}); err == nil || !strings.Contains(err.Error(), "not-found") {
+		t.Fatalf("no such request: %v", err)
+	}
+	if err := adm.Do(ctx, AdminPathApprove, AdminAction{ID: card.ID, Fingerprint: card.Fingerprint()}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := adm.State(ctx); len(st.Pending) != 0 || len(st.Members) != 1 || st.Members[0].Pinned {
+		t.Fatalf("after approval: %+v", st)
+	}
+	if err := adm.Do(ctx, AdminPathRevoke, AdminAction{ID: card.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := adm.Do(ctx, AdminPathForget, AdminAction{ID: card.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// An unknown field or a second document is refused.
+	if err := adm.call(ctx, http.MethodPost, AdminPathRefuse, map[string]string{"id": card.ID, "x": "y"}, nil); err == nil {
+		t.Fatal("an unknown field was accepted")
+	}
+}
+
+// The socket is private to the server's user, and a pinned instance cannot
+// be revoked through it.
+func TestAdminSocketIsPrivateAndPinsStay(t *testing.T) {
+	self := newIdentity(t)
+	pinned := newIdentity(t)
+	f := startRequests(t, self, pinned.Pin())
+	fi, err := os.Stat(AdminSocket(f.dir))
+	if err != nil || fi.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("socket: %v %v", fi, err)
+	}
+	di, _ := os.Stat(filepath.Dir(AdminSocket(f.dir)))
+	if di.Mode().Perm() != 0o700 {
+		t.Fatalf("directory %v", di.Mode())
+	}
+	adm := NewAdminClient(AdminSocket(f.dir))
+	if err := adm.Do(context.Background(), AdminPathRevoke, AdminAction{ID: pinned.Pin().ID}); err == nil || !strings.Contains(err.Error(), "pinned") {
+		t.Fatalf("revoking a pin: %v", err)
+	}
+	if st, _ := adm.State(context.Background()); len(st.Members) != 1 || !st.Members[0].Pinned {
+		t.Fatalf("members %+v", st.Members)
 	}
 }

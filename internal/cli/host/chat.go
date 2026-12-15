@@ -29,7 +29,7 @@ import (
 
 func newChatCmd() *cobra.Command {
 	c := &cobra.Command{Use: "chat", Short: "The chat server, which keeps the rooms' messages"}
-	c.AddCommand(newChatServeCmd(), newChatCardCmd())
+	c.AddCommand(newChatServeCmd(), newChatCardCmd(), newChatAdminCmd())
 	return c
 }
 

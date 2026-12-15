@@ -15,6 +15,9 @@ version bump moves the block under the new version heading.
   fingerprint they compared; a refused or revoked instance does not queue again until forgotten.
   The instance's broker sends its card by itself and says it is waiting. The server's methods to
   approve, refuse, revoke and forget are in place; the admin command and page come next.
+- **`lever chat admin list|approve|refuse|revoke|forget`** (T2031, stage 2). The operator of a central
+  chat server answers connection requests over an admin socket in the server's state directory
+  (0600, its own user only). The web page for it comes next.
 - **`spawn --obtain none`: an agent with none of its template's grants.** Over ssh and in `lever
   agent spawn`, `--obtain none` asks for an empty choice, kept in the record (and so across a broker
   restart and a restore), where leaving `--obtain` out grants the template's whole `obtain`. The

@@ -174,6 +174,21 @@ keeps at most 64 requests for 7 days, and an unknown key holds at most 2 connect
 server's state directory (0600). The pins in `chat-server.yaml` stay: they are served from the start and
 can only be removed by editing the file.
 
+**Answering requests.** The server serves an admin socket, `<state>/admin/admin.sock` (0600 in a 0700
+directory, only for the server's own user; nothing on the network reaches it). `lever chat admin`
+talks to it on the server's host:
+
+```sh
+lever chat admin list --config chat-server.yaml                 # requests waiting, instances served
+lever chat admin approve ID FINGERPRINT --config chat-server.yaml
+lever chat admin refuse ID  --config chat-server.yaml           # it does not queue again
+lever chat admin revoke ID  --config chat-server.yaml           # cut off now; its store is kept
+lever chat admin forget ID  --config chat-server.yaml           # a refused or revoked one may ask again
+```
+
+The name and description in a request are the instance's own words, shown as text and not verified:
+decide by the fingerprint. An instance pinned in `chat-server.yaml` cannot be revoked here.
+
 The instance pins the server in `lever.yaml`:
 
 ```yaml

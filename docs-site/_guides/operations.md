@@ -364,7 +364,7 @@ $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 
 The whole grammar is `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...]`,
 `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
-`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME` and `fetch NAME`. Each answer but a
+`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME`, `update NAME` and `fetch NAME`. Each answer but a
 fetch's is one JSON line, with `ok`, and on a refusal
 `reason`, `error` and `exit` (the process exits with the same code, as `lever agent` does). A
 refusal's `error` is a fixed sentence per reason: the broker's own text, which can name other
@@ -1034,7 +1034,11 @@ Every agent, the manager included, is a plain podman container that Lever starts
 - **The records** are on the host, in `.lever-state/runtime/` (see
   [what lever writes](#what-lever-writes-and-what-to-retain)). A worker's image, workspace,
   mounts, limits, model and auth mode are fixed when its record is created; only a recycle (or
-  purge, then start) changes them. The manager's record is different: `lever up` and
+  purge, then start) changes them. A spawned agent's **image** has its own verb: after the
+  template's `image` changes (or a Lever release changes the agent image), suspend each
+  long-lived agent, run `lever agent update NAME` and resume it: it keeps its name, home,
+  workspace and conversation and runs on the new image from then on (see
+  [Moving a long-lived agent to a new image](#moving-a-long-lived-agent-to-a-new-image)). The manager's record is different: `lever up` and
   `lever apply` write the config into it before every start of a manager that is not running, so a
   config change reaches the manager at its next start (`lever stop && lever up`). The broker never
   writes the manager's shape: its heal resumes the record as it is. With the state directory
@@ -1068,6 +1072,34 @@ Every agent, the manager included, is a plain podman container that Lever starts
 **What to back up.** For every agent, back up `.lever-state/runtime/` on the
 host and `~/.lever/agents/` in the VM. Copy the homes with the agents suspended (`lever stop
 --keep-vm`), so no agent writes its home during the copy.
+
+### Moving a long-lived agent to a new image
+
+A spawned agent runs on the image its record holds, the one its template named when it was
+spawned. A template's new image (a toolchain update, a Lever release that changes the agent image
+and its Jail ABI) therefore reaches an agent only when you move it. For each long-lived agent:
+
+```sh
+lever worker suspend NAME         # a running agent is refused
+lever up                          # loads the template's image into the VM, if it is not there yet
+lever agent update NAME           # or, over ssh: update NAME
+lever worker resume NAME
+```
+
+`update` changes the record and nothing else: the agent keeps its name, home, workspace and
+conversation, and its next start (`claude --continue`) is on the new image. It reads the image
+from the template, never from the caller, keeps podman's id of the image it verified in the record (the container still starts from the
+image name, so a tag moved after the update is what runs), and refuses a running agent (`not-suspended`), an agent
+whose template is gone, and an image the VM does not hold (`image-not-loaded`). An ssh key may
+update only agents it spawned.
+
+### The agent's PATH
+
+Every agent's `PATH` is fixed by Lever: `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin`.
+An `ENV PATH` in a template's image is ignored, so a tool the image installs elsewhere (a version
+manager's shims, a database's `bin` directory) is not found by name. Put the tool, or a link to
+it, in `/usr/local/bin`, or have the image set `BASH_ENV` to a file that extends `PATH`, which
+the shells an agent runs read.
 
 ### An agent that did not start
 

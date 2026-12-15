@@ -9,6 +9,14 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **A template can build its own image: `image_build`.** A template names a recipe (a directory at
+  the instance root with a Containerfile and the files it copies, plus build arguments) instead of
+  `image` or `image_tar`. `lever up` and `lever apply` build what is missing in the VM, on the
+  manager's image, as the step `build-image`; the image's name is a hash of the recipe, the base,
+  Lever's version and the Jail ABI, so it is built once and again only when one of them changes.
+  Running agents keep their image (`lever agent update` moves one), older built images no record
+  uses are removed, a failed build keeps its log in `.lever-state/image-builds/`, and `lever doctor`
+  shows each template's image.
 - **`lever agent update NAME` and the remote-verb `update`: move a spawned agent to its template's
   current image.** For a suspended or stopped spawned agent, the record is put on the image the
   template names now and keeps podman's id of the image it verified; the agent keeps its name, home, workspace and

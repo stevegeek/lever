@@ -267,6 +267,26 @@ func (b *Base) LoadImageTar(ctx context.Context, imageRef, tarPath string, allow
 	return jail.LoadImageTar(guest.LimitOutput(ctx), b.r, b.jailPrefix(), b.RunUID(), imageRef, tarPath, allowTag)
 }
 
+// BuildImage builds a template's recipe in the jail (jail.BuildImage).
+func (b *Base) BuildImage(ctx context.Context, spec jail.BuildSpec) (string, error) {
+	return jail.BuildImage(guest.LimitOutput(ctx), b.r, b.jailPrefix(), b.RunUID(), spec)
+}
+
+// ImageHeld reports whether the jail holds imageRef.
+func (b *Base) ImageHeld(ctx context.Context, imageRef string) bool {
+	return jail.ImageHeld(guest.LimitOutput(ctx), b.r, b.jailPrefix(), b.RunUID(), imageRef)
+}
+
+// ListBuiltImages lists the images of one built repository.
+func (b *Base) ListBuiltImages(ctx context.Context, repo string) ([]string, error) {
+	return jail.ListBuiltImages(guest.LimitOutput(ctx), b.r, b.jailPrefix(), b.RunUID(), repo)
+}
+
+// RemoveBuiltImage removes one built image.
+func (b *Base) RemoveBuiltImage(ctx context.Context, ref string) error {
+	return jail.RemoveBuiltImage(guest.LimitOutput(ctx), b.r, b.jailPrefix(), b.RunUID(), ref)
+}
+
 // ImageLoadedTar is fail-open like ImageLoaded.
 func (b *Base) ImageLoadedTar(ctx context.Context, imageRef, tarPath string) bool {
 	return jail.ImageLoadedTar(guest.LimitOutput(ctx), b.r, b.jailPrefix(), b.RunUID(), imageRef, tarPath)

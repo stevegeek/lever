@@ -2040,6 +2040,64 @@ To upgrade the image, replace the archive and run `lever apply` (the digest chan
 streams), then `lever up --fresh` to recreate the manager onto it — a plain `up` (or `stop && up`)
 resumes the record on the image it was created with.
 
+## Building a template's image from a recipe
+
+A template can name a recipe instead of a prebuilt image, so no image work is done on a personal
+machine (no Docker, no `docker save`, no archive to copy):
+
+```yaml
+templates:
+  - name: webapp
+    dir_root: webapps
+    image_build:
+      context: images/webapp        # at the instance root, outside the tree
+      args: {MISE_VERSION: 2026.11.7}
+    resources: {memory: 4GiB}
+    max_instances: 4
+    max_running: 2
+```
+
+```dockerfile
+# images/webapp/Containerfile
+ARG BASE
+FROM ${BASE}
+ARG MISE_VERSION
+RUN ...
+```
+
+`lever up` and `lever apply` build what is missing, as the step `build-image` (with progress, like
+`load-image`), inside the VM and on the manager's image, after the images are loaded. Packages
+download, so the instance's egress must be open. The build is not given a credential or the
+broker, and `--pull=never` means the only image it can start from is `${BASE}`. The image's name is
+a hash of everything in it: the recipe's files, the Containerfile's name, the arguments, the base
+image, Lever's version and the Jail ABI. So:
+
+- the same recipe is the same image and is built once;
+- after a Lever upgrade (a new version, often a new Jail ABI) or any change to the recipe, the next
+  `lever up` builds a new image, and agents spawned from then on run it;
+- agents already running keep their image; to move a long-lived one, [update it](#moving-a-long-lived-agent-to-a-new-image);
+- older built images that no agent record uses are removed after a build.
+
+A failed build fails the `lever up` with the template's name; its full output is in
+`.lever-state/image-builds/<template>.log`, and `lever doctor` shows each template's image as built,
+not built yet or failed (and agents still on an older one). A recipe's context holds regular files
+and directories only, so a link refuses it. The base image's identity counts, too: when the
+manager's image comes from an `image_tar`, a new archive is a new base.
+
+Some limits to know. The recipe's directory must sit beside the tree, never above it. The name of an
+image is made when the config loads, from the files as they are then: a file changed before the
+build ends the build (run `lever up` again). A base image loaded from the host's Docker (no
+`image_tar`) that is rebuilt under the same name is not seen as a change; a new Lever version, or
+an `image_tar` archive, is. The build's `RUN` steps use the VM's own network, so they can reach
+what the VM reaches; a recipe is as trusted as the `lever.yaml` that names it. Older built images
+are removed only after a build, and only for templates still in the config.
+
+**Moving an `image_tar` template to a recipe.** Put the project's Containerfile and the files it
+copies in a directory at the instance root, change its first line to `ARG BASE` and `FROM ${BASE}`
+(where it had `FROM lever-claude:<tag>`), and replace the template's `image` and `image_tar` with
+`image_build: {context: <dir>}`. `lever up` builds it. Agents spawned before the change keep the old image until
+you update them.
+
 ## Recovering the jail's podman store
 
 The agent images and containers live in the jail's rootless podman store. That store can be

@@ -19,7 +19,7 @@ import (
 // before doctor warns: past it, the guest stalls on whatever it touches.
 const hostSwapWarnBytes = 1 << 30
 
-const hostSwapRestartFix = "restart the VM: `lever stop`, then `lever up` (keeps the manager conversation). lever up starts it in a no-swap systemd user scope when your user lingers (`loginctl enable-linger`) and the user manager can set memory.swap.max; otherwise it warns why not"
+const hostSwapRestartFix = "a VM that something else started (`limactl start` by hand, a service at boot) runs outside the no-swap scope until lever starts it again: restart it through lever, `lever stop`, then `lever up` (keeps the manager conversation). lever up starts it in a no-swap systemd user scope when your user lingers (`loginctl enable-linger`) and the user manager can set memory.swap.max; otherwise it warns why not"
 
 func gib(n int64) string { return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30)) }
 

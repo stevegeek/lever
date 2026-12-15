@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -732,5 +733,25 @@ func TestImportFinishesAHalfRemovedScionDir(t *testing.T) {
 	}
 	if ok, _ := exists(filepath.Join(f.home, ".scion")); ok {
 		t.Fatal("~/.scion is still there")
+	}
+}
+
+// Export says which agents' web chat it leaves out (T2038).
+func TestLeftOutChatsNote(t *testing.T) {
+	hub := HubData{Agents: []HubAgent{{Name: "assistant", ID: "1"}, {Name: "worker", ID: "2"}, {Name: "s-aaaaaa", ID: "3"}, {Name: "s-bbbbbb", ID: "4"}}}
+	read := map[string]string{"assistant": "1", "worker": "2"}
+	got := leftOutChatsNote(hub, read)
+	if !strings.Contains(got, "2 other agent(s)") || !strings.Contains(got, "s-aaaaaa, s-bbbbbb") || !strings.Contains(got, "hub.db") {
+		t.Fatalf("%q", got)
+	}
+	if got := leftOutChatsNote(hub, map[string]string{"assistant": "1", "worker": "2", "s-aaaaaa": "3", "s-bbbbbb": "4"}); got != "" {
+		t.Fatalf("every agent read: %q", got)
+	}
+	many := HubData{}
+	for i := 0; i < 8; i++ {
+		many.Agents = append(many.Agents, HubAgent{Name: fmt.Sprintf("s-%06d", i), ID: fmt.Sprint(i)})
+	}
+	if got := leftOutChatsNote(many, nil); !strings.Contains(got, "and 3 more") {
+		t.Fatalf("%q", got)
 	}
 }

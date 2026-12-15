@@ -24,7 +24,7 @@ import (
 // lever.yaml. Every verb goes through the broker's operator socket.
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentUpdateCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentUpdateCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }
@@ -64,7 +64,7 @@ func agentExit(reason string) int {
 		return exitWorkerBusy
 	case broker.ReasonRunning, broker.ReasonNotSuspended:
 		return exitWorkerNotStopped
-	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadObtain, broker.ReasonBadInput, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
+	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadBudget, broker.ReasonBadObtain, broker.ReasonBadInput, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
 		broker.ReasonImageNotLoaded, broker.ReasonNoArchive, broker.ReasonArchiveRefused, broker.ReasonNoResults, broker.ReasonResultsTooLarge:
 		return exitWorkerRefused
 	case broker.ReasonBackupFailed:
@@ -105,6 +105,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	var taskFile, label, memory, input string
 	var obtain []string
 	var asJSON bool
+	var budget int64
 	c := &cobra.Command{
 		Use:   "spawn TEMPLATE",
 		Args:  cobra.ExactArgs(1),
@@ -119,7 +120,7 @@ func newAgentSpawnCmd() *cobra.Command {
 			"task and no --obtain; list shows how it ended and fetch returns its output.\nExit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res := agentResult{Template: args[0], Label: label, Memory: memory, Input: input}
-			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Obtain: obtain, Input: input}
+			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Budget: budget, Obtain: obtain, Input: input}
 			if cmd.Flags().Changed("input") && !broker.ValidInputName(input) {
 				err := errors.New("--input is not the plain name of a directory under the template's input_root")
 				if asJSON {
@@ -167,6 +168,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	c.Flags().StringVar(&taskFile, "task-file", "", "a file holding the new agent's task")
 	c.Flags().StringVar(&label, "label", "", fmt.Sprintf("a title shown in lists (at most %d characters)", broker.MaxAgentLabel))
 	c.Flags().StringVar(&memory, "memory", "", "the new agent's memory limit, one of the template's memory_sizes such as 8GiB (default: its resources.memory)")
+	c.Flags().Int64Var(&budget, "budget", 0, "the most tokens the new agent's calls may use, within the template's max_budget (default: that maximum)")
 	c.Flags().StringVar(&input, "input", "", "a directory directly under the template's input_root, copied into the new agent's workspace as input/, read-only to it")
 	c.Flags().StringSliceVar(&obtain, "obtain", nil, "grant only these of the template's obtain, as TOOL.OP (comma-separated; default: all of them)")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, template, memory, ok, phase, reason, error, exit")
@@ -342,6 +344,15 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 		}
 	}
 	printQueuedLine(cmd.OutOrStdout(), queued)
+	var budgets []string
+	for _, a := range resp.Agents {
+		if a.Budget > 0 {
+			budgets = append(budgets, fmt.Sprintf("%s %d/%d", safeToken(a.Name), a.BudgetUsed, a.Budget))
+		}
+	}
+	if len(budgets) > 0 {
+		cmd.Printf("token budgets (used/budget): %s\n", strings.Join(budgets, ", "))
+	}
 }
 
 // egressToken is an egress posture for the terminal, "-" when unknown.
@@ -575,5 +586,41 @@ func newAgentUpdateCmd() *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, ok, reason, error, exit")
+	return c
+}
+
+func newAgentTailCmd() *cobra.Command {
+	var lines int
+	c := &cobra.Command{
+		Use:   "tail NAME",
+		Args:  cobra.ExactArgs(1),
+		Short: "Print the last rows of an agent's screen",
+		Long: "Print the last rows (default 40, at most 200) of the screen of agent NAME, as plain text: a read-only\n" +
+			"view for a running agent. The text is the agent's own, so it is cleaned (no escape or control\n" +
+			"characters) and bounded (32 KiB) before it is shown.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			app, st, err := loadAppAndState(nil)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("agent tail: %w", err), 1)
+			}
+			sock, err := operatorSocket(app, st)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("agent tail: %w", err), exitOperatorSocketMissing)
+			}
+			var resp broker.TailResponse
+			if err := operatorPost(cmd.Context(), sock, broker.PathOperatorAgentTail, broker.TailRequest{Name: args[0], Lines: lines}, &resp); err != nil {
+				var ref *operatorRefusal
+				if errors.As(err, &ref) {
+					return cli.WithExitCode(fmt.Errorf("agent tail: %w", err), agentExit(ref.Reason))
+				}
+				return cli.WithExitCode(fmt.Errorf("agent tail %s: %w", args[0], err), 1)
+			}
+			if resp.Text != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), resp.Text)
+			}
+			return nil
+		},
+	}
+	c.Flags().IntVar(&lines, "lines", 0, "how many rows (default 40, at most 200)")
 	return c
 }

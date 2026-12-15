@@ -82,13 +82,14 @@ func TestTemplateRefusals(t *testing.T) {
 		"named like a worker":        {strings.Replace(sessionTmpl, "name: session", "name: scratch", 1), "already the name"},
 		"prefix twice": {sessionTmpl + "  - name: other\n    prefix: s\n    dir_root: others\n    resources: {memory: 1GiB}\n    max_instances: 1\n    max_running: 1\n",
 			"both use the prefix"},
-		"bad messaging":         {sessionTmpl + "    messaging: manager\n", "messaging"},
-		"max_runtime too short": {sessionTmpl + "    max_runtime: 1m\n", "max_runtime"},
-		"max_runtime too long":  {sessionTmpl + "    max_runtime: 1000h\n", "max_runtime"},
-		"max_runtime negative":  {sessionTmpl + "    max_runtime: -1h\n", "max_runtime"},
-		"bad on_deadline":       {sessionTmpl + "    max_runtime: 1h\n    on_deadline: suspend\n", "on_deadline"},
-		"on_deadline alone":     {sessionTmpl + "    on_deadline: destroy\n", "no max_runtime"},
-		"past the VM's memory":  {"memory: 2560MiB\n" + sessionTmpl, "more than the VM's memory"},
+		"max_budget subscription": {sessionTmpl + "    max_budget: 100000\n", "max_budget"},
+		"bad messaging":           {sessionTmpl + "    messaging: manager\n", "messaging"},
+		"max_runtime too short":   {sessionTmpl + "    max_runtime: 1m\n", "max_runtime"},
+		"max_runtime too long":    {sessionTmpl + "    max_runtime: 1000h\n", "max_runtime"},
+		"max_runtime negative":    {sessionTmpl + "    max_runtime: -1h\n", "max_runtime"},
+		"bad on_deadline":         {sessionTmpl + "    max_runtime: 1h\n    on_deadline: suspend\n", "on_deadline"},
+		"on_deadline alone":       {sessionTmpl + "    on_deadline: destroy\n", "no max_runtime"},
+		"past the VM's memory":    {"memory: 2560MiB\n" + sessionTmpl, "more than the VM's memory"},
 		"default not a size": {strings.Replace(sessionTmpl, "resources: {memory: 2GiB}", "resources: {memory: 2GiB}\n    memory_sizes: [4GiB, 8GiB]", 1),
 			"must be one of memory_sizes"},
 	} {
@@ -143,6 +144,25 @@ func TestTemplateMessagingAndDeadline(t *testing.T) {
 	tm, _ = loadTemplates(t, templateBase+sessionTmpl+"    messaging: none\n    max_runtime: 30m\n    on_deadline: destroy\n").TemplateByName("session")
 	if tm.Messaging != MessagingNone || tm.MaxRuntime.Minutes() != 30 || tm.EffectiveOnDeadline() != OnDeadlineDestroy {
 		t.Fatalf("%+v", tm)
+	}
+}
+
+func TestTemplateMaxBudgetRange(t *testing.T) {
+	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: /nonexistent-key", 1)
+	for _, v := range []string{"10", "-5", "9999999999999"} {
+		rejectNoHost(t, apiKey+sessionTmpl+"    max_budget: "+v+"\n", "max_budget")
+	}
+}
+
+func TestTemplateMaxBudget(t *testing.T) {
+	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: /nonexistent-key", 1)
+	tm, _ := loadTemplates(t, apiKey+sessionTmpl).TemplateByName("session")
+	if tm.MaxBudget != 0 {
+		t.Fatalf("default %d", tm.MaxBudget)
+	}
+	tm, _ = loadTemplates(t, apiKey+sessionTmpl+"    max_budget: 5000000\n").TemplateByName("session")
+	if tm.MaxBudget != 5_000_000 {
+		t.Fatalf("%d", tm.MaxBudget)
 	}
 }
 

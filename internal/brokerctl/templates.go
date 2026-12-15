@@ -88,6 +88,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			MaxRuntime:   t.MaxRuntime,
 			OnDeadline:   t.EffectiveOnDeadline(),
 			Command:      slices.Clone(t.Command),
+			MaxBudget:    t.MaxBudget,
 		}
 		if ts.Sealed {
 			ts.Skill = sealedSkill

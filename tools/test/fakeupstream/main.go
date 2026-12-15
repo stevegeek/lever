@@ -42,16 +42,25 @@ func main() {
 	}
 
 	h := func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+		reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		r.Body.Close()
 		record(fmt.Sprintf("HIT %s %s | authorization=%q | x-api-key=%q | anthropic-version=%q | anthropic-beta=%q",
 			r.Method, r.URL.RequestURI(),
 			r.Header.Get("Authorization"), r.Header.Get("x-api-key"), r.Header.Get("anthropic-version"), r.Header.Get("anthropic-beta")))
+		// A request whose max_tokens is 100 or more is answered with that many
+		// input tokens, so a test can spend a budget in a few calls.
+		input := 1
+		var rq struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		if json.Unmarshal(reqBody, &rq) == nil && rq.MaxTokens >= 100 && rq.MaxTokens <= 1_000_000 {
+			input = rq.MaxTokens
+		}
 		body, _ := json.Marshal(map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": "fake",
 			"content":     []map[string]any{{"type": "text", "text": "ok"}},
 			"stop_reason": "end_turn",
-			"usage":       map[string]int{"input_tokens": 1, "output_tokens": 1},
+			"usage":       map[string]int{"input_tokens": input, "output_tokens": 1},
 		})
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

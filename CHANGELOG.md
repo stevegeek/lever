@@ -9,6 +9,22 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **`templates_dir`: templates from a directory a deploy writes.** The key names a directory at
+  the instance root, outside the tree; each `*.yaml` file in it holds one template. The files are
+  read with the rest of the config, so a bad one fails `lever up` and `lever apply` by name and
+  nothing is changed. Links, unknown keys, a second document and a name that clashes with another
+  template are refused.
+- **A token budget for spawned agents.** A template's `max_budget` bounds the tokens one agent may
+  use, and `lever agent spawn --budget N` (or `spawn TEMPLATE --budget N` over ssh) sets a lower one,
+  fixed in the agent's record. The broker counts the usage the Anthropic API reports for the agent's
+  calls through `/llm`, keeps the count across restarts from its usage ledger, and refuses the next
+  call with `budget-spent` (HTTP 403) once the budget is reached; a call under way finishes.
+  `list --json` shows each agent's `budget` and `budget_used`, and each template's `max_budget`. It
+  needs `llm_auth: api-key` and a state directory outside the tree.
+- **`lever agent tail NAME [--lines N]` and the remote-verb `tail`.** A read-only view of a running
+  agent's last screen rows (default 40, at most 200) as plain text. The broker reads the agent's
+  tmux window, removes every escape and control character from each row and cuts the answer to
+  32 KiB. An ssh key tails only the agents it spawned, 30 times a minute.
 - **`lever health [--json]` and the remote-verb `health`.** The essentials of `lever doctor` for a
   script or a monitor: the broker, the manager, the manager's image, the VM's DNS and the memory
   budget, with a non-zero exit when one fails. Over ssh, `health` gives a key the broker's own view:

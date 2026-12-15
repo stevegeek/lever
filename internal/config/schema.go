@@ -486,6 +486,9 @@ type App struct {
 	Workers []Worker   `yaml:"workers"`
 	// Templates are the shapes of agents spawned at runtime.
 	Templates []Template `yaml:"templates"`
+	// TemplatesDir names a directory at the instance root, outside the tree,
+	// whose *.yaml files each hold one more template (templatesdir.go).
+	TemplatesDir string `yaml:"templates_dir" json:",omitempty"`
 	// Rooms are the configured rooms: agents in one room may message each
 	// other (see package rooms).
 	Rooms    []Room   `yaml:"rooms" json:",omitempty"`

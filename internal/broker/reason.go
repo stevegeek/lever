@@ -68,6 +68,8 @@ const (
 	ReasonNotSuspended       = "not-suspended"       // 409 (update): the agent has a container; suspend it first
 	ReasonImageNotLoaded     = "image-not-loaded"    // 409 (update): the guest does not hold the template's image
 	ReasonBadMemory          = "bad-memory"          // 400 (spawn): a memory size the template does not offer
+	ReasonBadBudget          = "bad-budget"          // 400 (spawn): a token budget the template does not allow, or an instance that records no usage
+	ReasonBudgetSpent        = "budget-spent"        // 403 (/llm): the agent has used its token budget
 	ReasonBadLabel           = "bad-label"           // 400 (spawn): the label is too long or has control or formatting characters
 	ReasonNotSpawned         = "not-spawned"         // 403/404 (destroy): the name is no spawned agent, or one already destroyed
 	ReasonRunning            = "running"             // 409 (destroy): the agent is running and stop was not asked

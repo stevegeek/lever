@@ -362,7 +362,7 @@ $ ssh lever-host restore s-k3f7qa --memory 16GiB < /dev/null
 $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 ```
 
-The whole grammar is `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...]`,
+The whole grammar is `spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...]`,
 `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
 `restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME`, `update NAME` and `fetch NAME`. Each answer but a
 fetch's is one JSON line, with `ok`, and on a refusal
@@ -398,6 +398,12 @@ lever adds for its model calls whatever `--obtain` names (naming it too is harml
 Written anywhere else, or as `--input=NAME`, it refuses the command, so a spawn never silently goes
 without its input. A missing or unsafe one is refused with `bad-input`, and nothing is created.
 `list --json` gives `takes_input: true` for a template with an `input_root`, and each agent's `input`.
+
+`tail NAME [--lines N]` prints the last rows of a running agent's screen as plain text (default 40 rows,
+at most 200), for a page that shows a job's latest output. The text is the agent's own and is never
+interpreted: every escape and control character is removed, and the answer is cut to 32 KiB. A key may
+tail only the agents it spawned, 30 times a minute (`rate-limited`); an agent that is not running is
+`not-running`. A refusal is one JSON line, as for every verb.
 
 `fetch NAME` writes a tar of the agent's `results/` directory to stdout: of a live agent from its
 workspace, of a destroyed one from its workspace archive (with `on_destroy: archive`). It sends

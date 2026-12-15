@@ -569,6 +569,8 @@ type Broker struct {
 	agentWatch    agentWatch
 	fetchRateOnce sync.Once
 	fetchRate     *rateWindow
+	tailRateOnce  sync.Once
+	tailRate      *rateWindow
 	// deadlineJobs counts the deadline destroys under way (deadline.go).
 	deadlineJobs   sync.WaitGroup
 	agentLoopEvery time.Duration

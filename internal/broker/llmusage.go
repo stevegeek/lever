@@ -36,6 +36,9 @@ type usageMeter struct {
 	log       *slog.Logger
 	now       func() time.Time
 
+	// budgets counts the tokens of agents with a budget (llmbudget.go).
+	budgets budgetTracker
+
 	queue   chan usageledger.Record
 	pending sync.WaitGroup // records queued and not yet written (wait)
 
@@ -67,6 +70,7 @@ func newUsageMeter(c UsageConfig, log *slog.Logger) *usageMeter {
 
 // record queues r for the writer; it never blocks.
 func (m *usageMeter) record(r usageledger.Record) {
+	m.budgets.add(r)
 	m.pending.Add(1)
 	select {
 	case m.queue <- r:
@@ -213,6 +217,7 @@ type meterBody struct {
 	dropEv   bool   // SSE: the current event's data passed maxMeteredLine
 	overflow bool   // JSON: the body passed maxMeteredJSON; SSE: dropping a long line
 	sawUsage bool
+	seen     int64 // body bytes passed to the agent
 	stopped  bool
 	errored  bool
 	once     sync.Once
@@ -221,6 +226,7 @@ type meterBody struct {
 func (b *meterBody) Read(p []byte) (int, error) {
 	n, err := b.rc.Read(p)
 	if n > 0 {
+		b.seen += int64(n)
 		b.feed(p[:n])
 	}
 	if errors.Is(err, io.EOF) {
@@ -387,6 +393,13 @@ func (b *meterBody) finish(eof bool) {
 				b.apply(msg.Usage)
 				b.rec.Complete = msg.Usage != nil
 			}
+		}
+		if !b.rec.Complete {
+			// The usage was never final (a stream the agent closed before
+			// its last event, an answer too large to read): charge what the
+			// bytes it received suggest, about four to a token, so closing
+			// early never makes output free.
+			b.rec.Output = max(b.rec.Output, b.seen/4)
 		}
 		b.buf = nil
 		b.done(b.rec)

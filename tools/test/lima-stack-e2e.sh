@@ -231,6 +231,7 @@ templates:
     max_instances: 3
     max_running: 1
     spawners: [operator, manager]
+    max_budget: 1000000
 $session_rooms
   - name: sealed
     prefix: z
@@ -1193,6 +1194,9 @@ RV "fetch $S3" </dev/null > "$WORK/fetch-live.tar"
 checkx "the key fetches its results as a tar" 'tar -xOf "$WORK/fetch-live.tar" results/report.json | grep -q e2e'
 checkx "the fetch holds no link" '! tar -tf "$WORK/fetch-live.tar" | grep -q brief-link'
 checkx "another key may not fetch them" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="fetch $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
+checkx "the key tails its agent's screen as plain text" 'o=$(RV "tail $S3 --lines 20" </dev/null); [[ "$o" != *"\"reason\""* && "$o" != *$'"'"'\x1b'"'"'* ]]'
+checkx "another key may not tail it" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="tail $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
+checkx "tail refuses more than 200 rows" 'o=$(RV "tail $S3 --lines 201" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 checkx "the key lists it, and no other agent" 'o=$(RV list </dev/null); [[ "$o" == *"\"$S3\""* && "$o" != *"$S1"* && "$o" != *"$S2"* ]]'
 checkx "a shell command is refused" 'o=$(RV "sh -c id" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 out=$(RV "spawn session --input t-1 x" < "$WORK/brief.md")
@@ -1806,6 +1810,69 @@ penv=$(WK sh -c 'tr "\000" "\n" < /proc/1/environ | cut -d= -f1' 2>/dev/null || 
 checkx "PID 1's environment names no model credential" 'printf "%s\n" "$penv" | grep -qx HOME && ! printf "%s\n" "$penv" | grep -q -e "^ANTHROPIC_API_KEY$" -e "^CLAUDE_CODE_OAUTH_TOKEN$"'
 checkx "the token is in no file of the worker's home" '[ "$(WK sh -c "grep -rl -- \"$OTOK\" /home/lever 2>/dev/null | wc -l")" = 0 ]'
 checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up.log" "$WORK/up-oauth.log" "$INST/.lever-state/runtime/agents.json"'
+# A token budget (T2027), with the same fake upstream: a session agent spawned
+# with --budget 1000 makes calls that report 900 tokens each. The broker
+# counts what the upstream reports, so the third call is refused before it
+# reaches the upstream. S3 is suspended meanwhile: the template runs one agent.
+say "a token budget on a spawned agent (T2027)"
+RV "suspend $S3" </dev/null >/dev/null
+checkx "spawn --budget above the template's max_budget is refused" 'o=$(RV "spawn session --budget 2000000 x" </dev/null); [[ "$o" == *"\"reason\":\"bad-budget\""* ]]'
+rb=$(RV "spawn session --budget 1000 budget probe" </dev/null)
+echo "      | $rb" | cut -c1-200
+SB=$(printf '%s' "$rb" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
+checkx "the key spawns a budgeted agent ($SB)" '[[ "$SB" =~ ^s-[a-z2-7]{6}$ ]] && await_agent "$SB"'
+bcodes=$(P exec --user lever "lever--$SB" python3 -c '
+import json, urllib.request, urllib.error
+env = json.load(open("/home/lever/.claude/settings.json"))["env"]
+codes = []
+for _ in range(3):
+    req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", method="POST",
+        data=b"{\"model\":\"claude-x\",\"max_tokens\":900,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
+        headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json",
+                 "anthropic-version": "2023-06-01"})
+    try:
+        codes.append(urllib.request.urlopen(req, timeout=60).status)
+    except urllib.error.HTTPError as e:
+        codes.append(e.code)
+print(*codes)
+' 2>&1 | tail -1)
+echo "      | the three calls answered: $bcodes"
+checkx "the calls pass until the budget is reached, then are refused (200 200 403)" '[ "$bcodes" = "200 200 403" ]'
+checkx "list --json shows the budget, the use and the template maximum" 'RV "list --json" </dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); a=[x for x in d[\"agents\"] if x[\"name\"]==sys.argv[1]]; t=[x for x in d[\"templates\"] if x[\"name\"]==\"session\"]; sys.exit(0 if a and a[0].get(\"budget\")==1000 and a[0].get(\"budget_used\",0)>=1000 and t and t[0].get(\"max_budget\")==1000000 else 1)" "$SB"'
+RV "destroy $SB --stop" </dev/null >/dev/null
+RV "resume $S3" </dev/null >/dev/null
+# templates_dir (T2028): a template a deploy wrote is loaded by lever up; a
+# bad file fails the up by name, and what runs keeps running.
+say "templates_dir: a template from a directory (T2028)"
+mkdir -p "$INST/templates.d"
+printf 'name: review\nprefix: r\ndir_root: reviews\nresources: {memory: 1GiB}\nmax_instances: 1\nmax_running: 1\nspawners: [operator]\n' > "$INST/templates.d/review.yaml"
+python3 - "$INST/lever.yaml" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+if "templates_dir:" not in s:
+    s = s.replace("\ntemplates:\n", "\ntemplates_dir: templates.d\ntemplates:\n", 1)
+open(p, "w").write(s)
+PY
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir.log" 2>&1); rc=$?
+tail -2 "$WORK/up-tdir.log" | mask_secrets | sed 's/^/      | /'
+checkx "lever up loads the directory's template ($rc)" '[ "$rc" = 0 ] && LA list | grep -q "^review "'
+# A template's dir_root is mounted into the manager when it starts: the
+# manager picks the new one up at its next start, as for a template in lever.yaml.
+(cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir2.log" 2>&1); rc=$?
+checkx "lever up after a stop restarts the manager with the new mount ($rc)" '[ "$rc" = 0 ] && mup'
+rt=$(LA spawn review --task-file "$WORK/brief.md" --json)
+echo "      | $rt" | cut -c1-300
+SR=$(printf '%s' "$rt" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
+checkx "an agent spawns from it ($SR)" '[[ "$SR" =~ ^r-[a-z2-7]{6}$ ]]'
+LA destroy "$SR" --stop --force >/dev/null
+printf 'name: broken\nprefix: b\ndir_root: broken\nresources: {memory: 1GiB}\nmax_instances: 1\nmax_running: 1\nmax_runing: 2\n' > "$INST/templates.d/bad.yaml"
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir-bad.log" 2>&1); rc=$?
+tail -2 "$WORK/up-tdir-bad.log" | mask_secrets | sed 's/^/      | /'
+checkx "a bad template file fails the up, naming the file ($rc)" '[ "$rc" != 0 ] && grep -q "bad.yaml" "$WORK/up-tdir-bad.log"'
+checkx "the manager keeps running" 'mup'
+rm -f "$INST/templates.d/bad.yaml"
 kill "$FAKE_UP" 2>/dev/null
 # Subscription mode (llm_auth: subscription, manager.credential_file): the
 # token reaches the manager through an env file Lever stages for its start
@@ -1817,7 +1884,7 @@ p = sys.argv[1]
 s = open(p).read()
 s = s.replace("  llm_auth: api-key\n", "  llm_auth: subscription\n", 1)
 s = s.replace("    egress: closed\n    input_root: inputs\n", "    egress: open\n    input_root: inputs\n", 1)
-s = "".join(l for l in s.splitlines(True) if not l.startswith(("  oauth_token_file:", "  llm_upstream:")))
+s = "".join(l for l in s.splitlines(True) if not l.startswith(("  oauth_token_file:", "  llm_upstream:", "    max_budget:")))
 s = s.replace("  prompt_file: manager.md\n", "  prompt_file: manager.md\n  credential_file: oauth-token\n", 1)
 open(p, "w").write(s)
 PY

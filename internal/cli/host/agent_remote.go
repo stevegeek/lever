@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -19,6 +20,7 @@ import (
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/cmdrun"
+	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/usageledger"
@@ -74,8 +76,8 @@ var remoteGrantRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.[A-Za-z0-9_*:
 var remoteSinceRE = regexp.MustCompile(`^([0-9]{1,4}[dh]|[0-9]{4}-[0-9]{2}-[0-9]{2}|today)$`)
 
 // remoteGrammar is the whole grammar, for refusals.
-const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
-	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | update NAME (a suspended agent onto its template's current image) | health (the broker's view: is the manager up, how many agents run) | usage [--since WHEN]"
+const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
+	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | tail NAME [--lines N] (its last screen rows as text) | update NAME (a suspended agent onto its template's current image) | health (the broker's view: is the manager up, how many agents run) | usage [--since WHEN]"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
 // text per reason, since the broker's own text is written for the operator
@@ -90,6 +92,8 @@ func remoteRefusal(reason string) string {
 		return "the template has as many agents as it may: destroy one first"
 	case broker.ReasonMemoryBusy:
 		return "busy: the memory budget has too little free for that size; suspend one of your agents or pick a smaller size"
+	case broker.ReasonBadBudget:
+		return "the template has no such token budget: list --json shows its max_budget"
 	case broker.ReasonNotSuspended:
 		return "the agent is running: suspend it first"
 	case broker.ReasonImageNotLoaded:
@@ -124,6 +128,8 @@ func remoteRefusal(reason string) string {
 		return "that agent left nothing to restore"
 	case broker.ReasonArchiveRefused:
 		return "the archive cannot be restored (unreadable, unsafe, past the limits, or too large for the free space)"
+	case broker.ReasonNotRunning:
+		return "the agent is not running: resume it first"
 	case broker.ReasonBadRequest:
 		return "bad request"
 	case reasonNoOperatorSocket, "":
@@ -143,6 +149,8 @@ type remoteVerb struct {
 	name     string   // destroy, suspend, resume, restore, archive-delete
 	stop     bool     // destroy
 	since    string   // usage; "" for the last 7 days
+	lines    int      // tail; 0 for the default
+	budget   int64    // spawn; 0 for the template's maximum
 }
 
 // parseRemoteVerb parses the caller's command line. Words are separated by
@@ -204,6 +212,20 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 		if len(rest) >= 2 && rest[0] == "--memory" {
 			at = 2
 		}
+		// --budget comes after --memory, before --obtain.
+		if len(rest) > at && rest[at] == "--budget" {
+			if len(rest) < at+2 {
+				return remoteVerb{}, errors.New("--budget needs a number of tokens, such as 2000000")
+			}
+			n, err := strconv.ParseInt(rest[at+1], 10, 64)
+			if err != nil || n < config.MinBudgetTokens || n > config.MaxBudgetTokens || rest[at+1] != strconv.FormatInt(n, 10) {
+				return remoteVerb{}, fmt.Errorf("--budget %q is not a number of tokens from %d to %d", rest[at+1], config.MinBudgetTokens, config.MaxBudgetTokens)
+			}
+			v.budget = n
+			rest = append(append([]string{}, rest[:at]...), rest[at+2:]...)
+		} else if len(rest) > at && strings.HasPrefix(rest[at], "--budget") {
+			return remoteVerb{}, errors.New("write --budget N, with a space, after the template and any --memory SIZE")
+		}
 		if len(rest) > at && rest[at] == "--obtain" {
 			if len(rest) < at+2 {
 				return remoteVerb{}, errors.New("--obtain needs a list, such as github.read,web.search")
@@ -231,12 +253,12 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			}
 			v.input = rest[at+1]
 			rest = append(append([]string{}, rest[:at]...), rest[at+2:]...)
-			flags = append(flags, "--memory", "--obtain")
+			flags = append(flags, "--memory", "--budget", "--obtain")
 		}
 		for _, word := range rest[min(at, len(rest)):] {
 			for _, f := range flags {
 				if strings.HasPrefix(word, f) {
-					return remoteVerb{}, fmt.Errorf("%s is out of place: write spawn TEMPLATE [--memory SIZE] [--obtain LIST] [--input NAME] [LABEL...]", f)
+					return remoteVerb{}, fmt.Errorf("%s is out of place: write spawn TEMPLATE [--memory SIZE] [--budget N] [--obtain LIST] [--input NAME] [LABEL...]", f)
 				}
 			}
 		}
@@ -265,6 +287,18 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			return remoteVerb{}, err
 		}
 		v.name = w[1]
+	case v.verb == "tail" && (len(w) == 2 || len(w) == 4 && w[2] == "--lines"):
+		if err := name("agent", w[1]); err != nil {
+			return remoteVerb{}, err
+		}
+		v.name = w[1]
+		if len(w) == 4 {
+			n, err := strconv.Atoi(w[3])
+			if err != nil || n < 1 || n > broker.TailMaxLines || w[3] != strconv.Itoa(n) {
+				return remoteVerb{}, fmt.Errorf("--lines %q is not a number from 1 to %d", w[3], broker.TailMaxLines)
+			}
+			v.lines = n
+		}
 	case v.verb == "fetch" && len(w) == 2:
 		if err := name("agent", w[1]); err != nil {
 			return remoteVerb{}, err
@@ -345,6 +379,9 @@ type remoteTemplate struct {
 	// MemoryDefault is used without --memory.
 	MemorySizes   []string `json:"memory_sizes,omitempty"`
 	MemoryDefault string   `json:"memory_default,omitempty"`
+	// MaxBudget is the most tokens spawn --budget may name; absent when
+	// the template has no budget.
+	MaxBudget int64 `json:"max_budget,omitempty"`
 	// Egress is "closed" when its agents reach nothing but the broker, else
 	// "open".
 	Egress string `json:"egress,omitempty"`
@@ -389,6 +426,10 @@ type remoteAgent struct {
 	// bytes.
 	Memory      string `json:"memory,omitempty"`
 	MemoryBytes int64  `json:"memory_bytes,omitempty"`
+	// Budget is the tokens its calls may use and BudgetUsed what they have
+	// used, the broker's own count; absent without a budget.
+	Budget     int64 `json:"budget,omitempty"`
+	BudgetUsed int64 `json:"budget_used,omitempty"`
 	// Egress is the agent's own posture, "closed", "open" or "unproven" (to be
 	// closed, but not proven to be in the container it runs in); absent when its
 	// record was not read.
@@ -572,7 +613,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			return fail(err, broker.ReasonBadRequest, exitWorkerRefused)
 		}
 		var resp broker.SpawnResponse
-		if err := post(broker.PathOperatorAgentSpawn, broker.SpawnRequest{Template: v.template, Task: brief, Label: v.label, Memory: v.memory, Obtain: v.obtain, Input: v.input, By: by}, &resp); err != nil {
+		if err := post(broker.PathOperatorAgentSpawn, broker.SpawnRequest{Template: v.template, Task: brief, Label: v.label, Memory: v.memory, Budget: v.budget, Obtain: v.obtain, Input: v.input, By: by}, &resp); err != nil {
 			return err
 		}
 		res.OK, res.Name, res.Phase = true, safeToken(resp.Name), safeToken(resp.Phase)
@@ -718,6 +759,21 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			return cli.WithExitCode(fmt.Errorf("agent remote-verb: fetch %s: the stream was cut short", v.name), 1)
 		}
 		return nil
+	case "tail":
+		if err := own(); err != nil {
+			return err
+		}
+		// The broker checks again that the agent is the caller's, and
+		// answers the rows cleaned and bounded: plain text on stdout, a
+		// refusal as one JSON line as for every verb.
+		var resp broker.TailResponse
+		if err := post(broker.PathOperatorAgentTail, broker.TailRequest{Name: v.name, Lines: v.lines, By: by}, &resp); err != nil {
+			return err
+		}
+		if resp.Text != "" {
+			fmt.Fprintln(cmd.OutOrStdout(), resp.Text)
+		}
+		return nil
 	case "health":
 		// What the broker sees, with no agent named in it. The exit status
 		// says whether the manager runs.
@@ -763,6 +819,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				if _, ok := broker.ParseMemorySize(t.MemoryDefault); ok {
 					rt.MemoryDefault = t.MemoryDefault
 				}
+				rt.MaxBudget = max(t.MaxBudget, 0)
 				rt.Egress, rt.TakesInput = knownEgress(t.Egress), t.TakesInput
 				if t.Kind == broker.KindCommand {
 					rt.Kind = broker.KindCommand
@@ -782,6 +839,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 					ra.Input = a.Input
 				}
 				ra.WaitingSince, ra.Report = a.WaitingSince, a.Report
+				ra.Budget, ra.BudgetUsed = max(a.Budget, 0), max(a.BudgetUsed, 0)
 				if a.OnDeadline == broker.OnDeadlineStop || a.OnDeadline == broker.OnDeadlineDestroy {
 					ra.Deadline, ra.OnDeadline = a.Deadline, a.OnDeadline
 				}

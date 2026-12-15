@@ -70,6 +70,9 @@ type AgentRecord struct {
 	// record from before sizes: its template's resources.memory.
 	Memory      string `json:"memory,omitempty"`
 	MemoryBytes int64  `json:"memory_bytes,omitempty"`
+	// Budget is the tokens its calls through /llm may use (0: no bound),
+	// fixed at spawn (llmbudget.go).
+	Budget int64 `json:"budget,omitempty"`
 	// RestoredFrom names the destroyed agent whose archive seeded it.
 	RestoredFrom string `json:"restored_from,omitempty"`
 	// Sealed: its template set messaging: none when it was spawned. Fixed
@@ -128,6 +131,7 @@ func agentObtain(t TemplateSpec, rec AgentRecord) []rules.Grant {
 // reserveOpt is what a spawn records beyond the template's own fields.
 type reserveOpt struct {
 	obtain []GrantRef
+	budget int64
 	input  string
 }
 
@@ -180,6 +184,9 @@ type TemplateSpec struct {
 	// OnDeadline is "stop" or "destroy" (AgentRecord.Deadline).
 	MaxRuntime time.Duration
 	OnDeadline string
+	// MaxBudget bounds the tokens an agent may use (0: no budget); a spawn
+	// may choose a lower one.
+	MaxBudget int64
 	// Sizes are the memory sizes a spawn may choose, smallest first;
 	// Default is the one used when a spawn names none.
 	Sizes         []MemorySize
@@ -619,6 +626,9 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 	for _, o := range opts {
 		if o.obtain != nil {
 			rec.Obtain = append([]GrantRef{}, o.obtain...)
+		}
+		if o.budget > 0 {
+			rec.Budget = o.budget
 		}
 		rec.Input = o.input
 	}

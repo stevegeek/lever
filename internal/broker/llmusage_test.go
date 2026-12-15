@@ -169,7 +169,8 @@ func TestLLMUsageSkipsUnmeteredAndRecordsErrors(t *testing.T) {
 }
 
 // A stream cut before message_stop is recorded as incomplete, with the
-// counts reported so far.
+// counts reported so far; its output is at least what the bytes the agent
+// received suggest (about four to a token), so a cut is never free.
 func TestLLMUsageIncompleteStream(t *testing.T) {
 	cut := streamBody[:strings.Index(streamBody, "event: message_delta")]
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +181,7 @@ func TestLLMUsageIncompleteStream(t *testing.T) {
 	b, caller, dir := usageBroker(t, up.URL)
 	callLLM(t, b, caller, "/v1/messages", `{}`)
 	rs := usageRecords(t, dir)
-	if len(rs) != 1 || rs[0].Complete || rs[0].Input != 12 || rs[0].Output != 1 {
+	if len(rs) != 1 || rs[0].Complete || rs[0].Input != 12 || rs[0].Output != int64(len(cut))/4 {
 		t.Fatalf("records %+v", rs)
 	}
 }

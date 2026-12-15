@@ -240,11 +240,47 @@ func chatAgents(app *config.App, hub HubData) map[string]string {
 	return out
 }
 
+// leftOutChatsNote says which agents of the hub have web chat that export does
+// not read: only the manager's and the config workers' DMs are exported, so a
+// spawned agent's stays in the hub database the bundle keeps. "" when none.
+func leftOutChatsNote(hub HubData, read map[string]string) string {
+	var names []string
+	for _, a := range hub.Agents {
+		if _, ok := read[a.Name]; ok {
+			continue
+		}
+		n := safe(a.Name)
+		if r := []rune(n); len(r) > 64 {
+			n = string(r[:64]) + "..."
+		}
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	slices.Sort(names)
+	shown := names
+	if len(shown) > 5 {
+		shown = shown[:5]
+	}
+	more := ""
+	if len(names) > len(shown) {
+		more = fmt.Sprintf(" and %d more", len(names)-len(shown))
+	}
+	return fmt.Sprintf("web chat with %d other agent(s) of the hub (%s%s) is not exported: only the manager's and the workers' is, so theirs stays only in the hub database the bundle keeps (hub.db)",
+		len(names), strings.Join(shown, ", "), more)
+}
+
 // readChats reads each login's DM with each chat agent, with the login's
 // own hub session.
 func (e *Env) readChats(ctx context.Context, ident hubIdentity, instanceID string, hub HubData) (ChatData, error) {
 	out := ChatData{Rooms: []ChatRoom{}}
 	logins, agents := chatLogins(e.App), chatAgents(e.App, hub)
+	if n := leftOutChatsNote(hub, agents); n != "" {
+		out.Notes = append(out.Notes, n)
+	}
 	if len(logins) == 0 || len(agents) == 0 {
 		out.Notes = append(out.Notes, "no login or no agent to read the chat history of")
 		return out, nil

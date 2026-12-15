@@ -566,11 +566,13 @@ type Broker struct {
 	// whole compressed conversation in memory (convbackup's cap is 512 MiB).
 	captureSem chan struct{}
 	// agentWatch and agentLoopEvery serve the agents loop (agentloop.go).
-	agentWatch    agentWatch
-	fetchRateOnce sync.Once
-	fetchRate     *rateWindow
-	tailRateOnce  sync.Once
-	tailRate      *rateWindow
+	agentWatch     agentWatch
+	fetchRateOnce  sync.Once
+	fetchRate      *rateWindow
+	tailRateOnce   sync.Once
+	tailRate       *rateWindow
+	attachRateOnce sync.Once
+	attachRate     *rateWindow
 	// deadlineJobs counts the deadline destroys under way (deadline.go).
 	deadlineJobs   sync.WaitGroup
 	agentLoopEvery time.Duration

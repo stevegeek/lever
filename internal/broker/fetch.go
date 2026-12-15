@@ -2,6 +2,7 @@ package broker
 
 import (
 	"archive/tar"
+	"bytes"
 	"cmp"
 	"compress/gzip"
 	"errors"
@@ -87,20 +88,122 @@ func (b *Broker) handleOperatorAgentFetch(w http.ResponseWriter, r *http.Request
 		refuse(w, ReasonNotSpawned, "no spawned agent "+boundedLogin(req.Name)+" of yours", http.StatusNotFound)
 		return
 	}
+	// A command run's output comes first, under RunOutputFile, and is sent
+	// whatever its results/ holds.
+	var run *runOutputPart
+	if rec.IsCommand() {
+		if rec.State == AgentDestroying {
+			// Its output is moving from the guest to its archive.
+			b.audit("agent", actor, "deny", verb+": being destroyed")
+			refuse(w, ReasonBusy, "busy: "+rec.Name+" is being destroyed; fetch it once it is destroyed", http.StatusServiceUnavailable)
+			return
+		}
+		var out []byte
+		var err error
+		if rec.State == AgentDestroyed {
+			out, err = b.archivedRunOutput(rec)
+		} else {
+			// Settled first, so the output of a run that ended reads as
+			// ended; one still unsettled reads as its output so far.
+			_, _ = b.settleRun(r.Context(), rec.Name)
+			out, err = b.runOutput(r.Context(), rec.Name)
+		}
+		if err != nil {
+			b.audit("agent", actor, "error", verb+": output: "+err.Error())
+			refuse(w, ReasonRuntimeError, "the run's output could not be read", http.StatusBadGateway)
+			return
+		}
+		run = &runOutputPart{out: out, at: b.now()}
+	}
 	if rec.State == AgentDestroyed {
-		b.fetchFromArchive(w, actor, verb, rec)
+		b.fetchFromArchive(w, actor, verb, rec, run)
 		return
 	}
-	b.fetchFromWorkspace(w, actor, verb, rec)
+	b.fetchFromWorkspace(w, actor, verb, rec, run)
+}
+
+// runOutputPart is a command run's part of its fetch: its output (nil when
+// none was kept), and why its results/ was not sent, when it was not. It is
+// counted apart from the results' limits.
+type runOutputPart struct {
+	out           []byte
+	resultsUnsent string
+	at            time.Time
+}
+
+// Notes a command run's fetch adds under lever-run/ in place of what it
+// could not send.
+const (
+	RunOutputNotKept     = "lever-run/output-not-kept"
+	RunResultsNotSent    = "lever-run/results-not-sent"
+	runOutputNotKeptText = "lever: no output of this run was found (it had not started yet, never started, or its output was not kept)\n"
+)
+
+// write puts the lever-run/ entries into tw.
+func (p *runOutputPart) write(tw *tar.Writer) error {
+	dir := path.Dir(RunOutputFile)
+	if err := writeFetchEntry(tw, fetchEntry{rel: dir, dir: true, mode: 0o755, mod: p.at}, nil); err != nil {
+		return err
+	}
+	file := func(rel string, b []byte) error {
+		return writeFetchEntry(tw, fetchEntry{rel: rel, size: int64(len(b)), mode: 0o644, mod: p.at},
+			func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil })
+	}
+	if p.out == nil {
+		if err := file(RunOutputNotKept, []byte(runOutputNotKeptText)); err != nil {
+			return err
+		}
+	} else if err := file(RunOutputFile, p.out); err != nil {
+		return err
+	}
+	if p.resultsUnsent != "" {
+		return file(RunResultsNotSent, []byte("lever: "+ResultsDir+"/ was not sent: "+p.resultsUnsent+"\n"))
+	}
+	return nil
+}
+
+// unsent records on a command run's part why its results are not sent, and
+// reports whether it did; an agent's fetch is refused instead.
+func (p *runOutputPart) unsent(err error) bool {
+	if p == nil {
+		return false
+	}
+	p.resultsUnsent = "they could not be read"
+	if errors.Is(err, errFetchLimits) {
+		p.resultsUnsent = "they are past the fetch limits (64 MiB, 10,000 entries, 16 levels)"
+	}
+	return true
+}
+
+// sendRunOnly sends a command run's part and no results.
+func (b *Broker) sendRunOnly(w http.ResponseWriter, actor, verb string, run *runOutputPart) {
+	w.Header().Set("Content-Type", "application/x-tar")
+	tw := tar.NewWriter(w)
+	if err := run.write(tw); err != nil {
+		abortFetch(b, actor, verb, err)
+	}
+	if err := tw.Close(); err != nil {
+		abortFetch(b, actor, verb, err)
+	}
+	line := verb + ": the run's output only"
+	if run.resultsUnsent != "" {
+		line += " (results: " + run.resultsUnsent + ")"
+	}
+	b.audit("agent", actor, "allow", line)
 }
 
 // fetchFromWorkspace sends an active agent's results, walked twice: once to
 // check the limits before a byte is sent, once to send exactly the sizes
 // the first walk saw.
-func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, rec AgentRecord) {
+func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, rec AgentRecord, run *runOutputPart) {
 	parent, dir, err := b.openAgentDir(rec)
 	if err != nil {
 		b.audit("agent", actor, "error", verb+": workspace: "+err.Error())
+		if run != nil {
+			run.resultsUnsent = "the workspace could not be opened safely"
+			b.sendRunOnly(w, actor, verb, run)
+			return
+		}
 		refuse(w, ReasonWorkspaceUnsafe, "the agent's workspace could not be opened safely", http.StatusConflict)
 		return
 	}
@@ -168,16 +271,30 @@ func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, r
 		return nil
 	}
 	if fi, err := dir.Lstat(ResultsDir); err != nil || !fi.IsDir() {
+		if run != nil {
+			b.sendRunOnly(w, actor, verb, run)
+			return
+		}
 		b.audit("agent", actor, "deny", verb+": no results directory")
 		refuse(w, ReasonNoResults, rec.Name+" has no "+ResultsDir+"/ directory", http.StatusNotFound)
 		return
 	}
 	if err := walk(ResultsDir, 0); err != nil {
+		if run.unsent(err) {
+			b.audit("agent", actor, "deny", verb+": results: "+err.Error())
+			b.sendRunOnly(w, actor, verb, run)
+			return
+		}
 		b.fetchRefusal(w, actor, verb, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
+	if run != nil {
+		if err := run.write(tw); err != nil {
+			abortFetch(b, actor, verb, err)
+		}
+	}
 	for _, e := range entries {
 		if time.Now().After(deadline) {
 			abortFetch(b, actor, verb, errors.New("past the fetch time limit"))
@@ -240,29 +357,52 @@ func writeFetchEntry(tw *tar.Writer, e fetchEntry, open func() (io.ReadCloser, e
 // fetchFromArchive sends a destroyed agent's results from its workspace
 // archive: the entries under ResultsDir, directories and regular files
 // only, within the same limits.
-func (b *Broker) fetchFromArchive(w http.ResponseWriter, actor, verb string, rec AgentRecord) {
+func (b *Broker) fetchFromArchive(w http.ResponseWriter, actor, verb string, rec AgentRecord, run *runOutputPart) {
 	parts, err := b.partsOf(rec)
 	if err != nil {
 		b.audit("agent", actor, "error", verb+": archive: "+err.Error())
+		if run != nil {
+			run.resultsUnsent = "the workspace archive could not be read"
+			b.sendRunOnly(w, actor, verb, run)
+			return
+		}
 		refuse(w, ReasonArchiveRefused, "the archive of "+rec.Name+" could not be read", http.StatusConflict)
 		return
 	}
 	if parts.workspace == nil {
+		if run != nil {
+			b.sendRunOnly(w, actor, verb, run)
+			return
+		}
 		refuse(w, ReasonNoArchive, rec.Name+" left no workspace archive", http.StatusNotFound)
 		return
 	}
 	// First pass: the limits, and whether there are any results at all.
 	n, total, err := scanArchiveResults(parts.workspace, nil)
 	if err != nil {
+		if run.unsent(err) {
+			b.audit("agent", actor, "deny", verb+": archived results: "+err.Error())
+			b.sendRunOnly(w, actor, verb, run)
+			return
+		}
 		b.fetchRefusal(w, actor, verb, err)
 		return
 	}
 	if n == 0 {
+		if run != nil {
+			b.sendRunOnly(w, actor, verb, run)
+			return
+		}
 		refuse(w, ReasonNoResults, rec.Name+"'s archive holds no "+ResultsDir+"/ directory", http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
+	if run != nil {
+		if err := run.write(tw); err != nil {
+			abortFetch(b, actor, verb, err)
+		}
+	}
 	if _, _, err := scanArchiveResults(parts.workspace, tw); err != nil {
 		abortFetch(b, actor, verb, err)
 	}

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -54,6 +55,10 @@ type SpawnRequest struct {
 	// Obtain narrows the agent's grants to these of its template's
 	// ("tool.op"); absent: the template's whole obtain.
 	Obtain []string `json:"obtain,omitempty"`
+	// Input names a directory directly under the template's input_root; a
+	// copy of it is read-only at InputDir in the agent's workspace.
+	// Operator socket only.
+	Input string `json:"input,omitempty"`
 	// By names a remote caller the operator socket speaks for (see
 	// ValidRemoteCaller): it is recorded as the agent's creator and is the
 	// key of its rate limits. Operator socket only.
@@ -73,6 +78,10 @@ type SpawnResponse struct {
 	Label    string `json:"label,omitempty"`
 	Phase    string `json:"phase"`
 	Memory   string `json:"memory,omitempty"`
+	// Egress is "closed" or "open", as AgentEntry.Egress.
+	Egress string `json:"egress,omitempty"`
+	// Input is the input copied into its workspace.
+	Input string `json:"input,omitempty"`
 	// Restored is what a restore seeded (archives.go).
 	Restored *RestoreInfo `json:"restored,omitempty"`
 }
@@ -142,7 +151,9 @@ type MemoryTotals struct {
 
 // TemplateEntry is one template with its counts.
 type TemplateEntry struct {
-	Name         string `json:"name"`
+	Name string `json:"name"`
+	// Kind is KindCommand for a template of command runs; "" is agents.
+	Kind         string `json:"kind,omitempty"`
 	Prefix       string `json:"prefix"`
 	MaxInstances int    `json:"max_instances"`
 	MaxRunning   int    `json:"max_running"`
@@ -153,6 +164,48 @@ type TemplateEntry struct {
 	// MemoryDefault the one it gets when it names none.
 	MemorySizes   []MemorySize `json:"memory_sizes,omitempty"`
 	MemoryDefault string       `json:"memory_default,omitempty"`
+	// TakesInput: it sets an input_root, so a spawn may name an input.
+	TakesInput bool `json:"takes_input,omitempty"`
+	// Egress is "closed" when its agents have no internet, by the
+	// template's own setting or the instance's, else "open".
+	Egress string `json:"egress"`
+}
+
+// Egress values of TemplateEntry and AgentEntry.
+const (
+	EgressOpen   = "open"
+	EgressClosed = "closed"
+	// EgressUnproven: the agent is to be closed, but the container it runs in
+	// was not proven to be. The next resume proves it or starts it again.
+	EgressUnproven = "unproven"
+)
+
+// egressPosture is AgentEntry.Egress of a, as List gave it. "" when its
+// record cannot be read.
+func (b *Broker) egressPosture(sr ShapedRuntime, a *agentrt.Agent) string {
+	if a == nil {
+		return ""
+	}
+	if b.jailClosed {
+		return EgressClosed
+	}
+	closed, sealed, err := sr.EgressState(a.Slug, a.ContainerID)
+	switch {
+	case err != nil:
+		return ""
+	case !closed:
+		return EgressOpen
+	case !sealed && (a.ContainerID != "" || agentrt.ContainerLive(a.ContainerStatus)):
+		return EgressUnproven
+	}
+	return EgressClosed
+}
+
+func egressName(closed bool) string {
+	if closed {
+		return EgressClosed
+	}
+	return EgressOpen
 }
 
 // AgentEntry is one spawned agent. Phase is a known label from the hub, or
@@ -160,6 +213,11 @@ type TemplateEntry struct {
 type AgentEntry struct {
 	AgentRecord
 	Phase string `json:"phase,omitempty"`
+	// Egress is the agent's own posture, from its runtime record and the
+	// instance's: "closed", "open" or "unproven". Unset when its record was
+	// not read.
+	// It can differ from its template's, which applies at the next start.
+	Egress string `json:"egress,omitempty"`
 	// Orphaned: its template is no longer configured, or its dir_root
 	// changed since the spawn; it can only be destroyed.
 	Orphaned bool `json:"orphaned,omitempty"`
@@ -288,6 +346,8 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 	if b.runtime != nil && hub {
 		if agents, err := b.runtime.List(ctx, b.instanceProject); err == nil {
 			listed, hubAgents = true, agents
+			// A run that ended since the last pass is listed with its result.
+			b.settleRuns(ctx, agents)
 			for _, a := range agents {
 				p := agentrt.PhaseLabel(a.Phase)
 				if agentrt.RunningContainerDown(p, a.ContainerStatus) {
@@ -303,8 +363,8 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 	}
 	counts := map[string]*TemplateEntry{}
 	for _, t := range b.workers.templateList() {
-		out.Templates = append(out.Templates, TemplateEntry{Name: t.Name, Prefix: t.Prefix, MaxInstances: t.MaxInstances, MaxRunning: t.MaxRunning, ManagerMay: t.ManagerMay,
-			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name})
+		out.Templates = append(out.Templates, TemplateEntry{Name: t.Name, Kind: kindOf(t), Prefix: t.Prefix, MaxInstances: t.MaxInstances, MaxRunning: t.MaxRunning, ManagerMay: t.ManagerMay,
+			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name, Egress: egressName(t.EgressClosed || b.jailClosed), TakesInput: t.InputRoot != ""})
 	}
 	for i := range out.Templates {
 		counts[out.Templates[i].Name] = &out.Templates[i]
@@ -332,8 +392,14 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 			if e.Phase == "" && listed {
 				e.Phase = PhaseNone
 			}
+			if rec.Run != nil {
+				e.Phase = PhaseFinished
+			}
 			ts, configured := b.workers.template(rec.Template)
 			e.Orphaned = t == nil || !configured || !inPlace(rec, ts)
+			if sr, ok := b.runtime.(ShapedRuntime); ok && listed && e.Phase != PhaseNone {
+				e.Egress = b.egressPosture(sr, agentrt.FindAgent(hubAgents, rec.Name))
+			}
 			if t != nil {
 				t.Instances++
 				if e.Phase == agentrt.PhaseRunning || comingUp(e.Phase) {
@@ -427,6 +493,9 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		return
 	}
 	verb := "spawn from " + t.Name
+	if t.IsCommand() && !b.commandSpawnOK(w, actor, verb, spawner, t, req, x) {
+		return
+	}
 	if err := checkLabel(req.Label); err != nil {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonBadLabel, err.Error(), http.StatusBadRequest)
@@ -444,6 +513,15 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 	}
 	if x.obtain != nil {
 		obtain = x.obtain
+	}
+	// What no retry can mend is refused before the rate limits and the busy
+	// checks.
+	if req.Input != "" {
+		if err := checkInputName(t.InputRoot, req.Input); err != nil {
+			b.audit("agent", actor, "deny", verb+": input "+boundedLogin(req.Input)+": "+err.Error())
+			b.refuseInput(w, err, "nothing was changed")
+			return
+		}
 	}
 	task := req.Task
 	if !b.taskOK(w, actor, verb, task, "") {
@@ -463,6 +541,18 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.audit("agent", actor, "error", verb+": no purge channel or no tree is wired")
 		refuse(w, ReasonRuntimeUnavailable, "spawn unavailable", http.StatusBadGateway)
 		return
+	}
+	// Checked whole before anything is made, and held open to be copied.
+	// Before the busy checks: a caller that reads busy as "try again" must
+	// learn of an input that will never do.
+	var input *spawnInput
+	if req.Input != "" {
+		if input, err = b.openInput(ctx, t.InputRoot, req.Input); err != nil {
+			b.audit("agent", actor, "deny", verb+": input "+boundedLogin(req.Input)+": "+err.Error())
+			b.refuseInput(w, err, "nothing was changed")
+			return
+		}
+		defer input.close()
 	}
 	// A template already at max_running refuses before a name is drawn, so
 	// a busy template burns nothing. Admission checks again at the start.
@@ -503,7 +593,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		defer b.mu.Unlock()
 		_, sup := b.superseded[name]
 		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug || b.personHandle(name)
-	}, draw, reserveOpt{obtain: obtain})
+	}, draw, reserveOpt{obtain: obtain, input: req.Input})
 	if errors.Is(err, errTemplateFull) {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonTemplateFull, "template "+t.Name+" is at max_instances ("+fmt.Sprint(t.MaxInstances)+"); destroy one of its agents first. Nothing was changed.", http.StatusConflict)
@@ -559,7 +649,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		return
 	}
 	files := map[string][]byte{}
-	if t.SkillRel != "" {
+	if t.SkillRel != "" && !t.IsCommand() {
 		files[t.SkillRel] = t.Skill
 	}
 	id, err := b.createAgentDir(rec.Dir, files)
@@ -587,8 +677,18 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		if x.seed != nil {
 			restored, serr = x.seed(ctx, dir)
 		}
+		var ierr error
+		if serr == nil && input != nil {
+			ierr = input.copyTo(ctx, dir)
+		}
 		dir.Close()
 		parent.Close()
+		if ierr != nil {
+			b.audit("agent", actor, "error", verb+": "+name+": input: "+ierr.Error())
+			b.rollbackSpawn(ctx, rec, actor)
+			b.refuseInput(w, ierr, "the spawn was undone")
+			return
+		}
 		if serr != nil {
 			fail(http.StatusUnprocessableEntity, ReasonArchiveRefused, "the archive could not be restored into the new workspace ("+firstLineOf(serr.Error())+")", serr.Error())
 			return
@@ -598,9 +698,13 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		fail(http.StatusConflict, ReasonRevoked, "the new agent was revoked before its start", "revoked")
 		return
 	}
-	b.policyAdd(rec, t)
 	cw := newCaptureWriter()
-	b.startFreshWorker(ctx, cw, spec, task, false, actor)
+	if t.IsCommand() {
+		b.spawnCommandRun(ctx, cw, t, rec, spec, actor)
+	} else {
+		b.policyAdd(rec, t)
+		b.startFreshWorker(ctx, cw, spec, task, false, actor)
+	}
 	if cw.code != http.StatusOK {
 		b.audit("agent", actor, "error", verb+": "+name+": the start failed; undoing the spawn")
 		b.rollbackSpawn(ctx, rec, actor)
@@ -622,7 +726,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		b.audit("agent", actor, "error", verb+": "+name+": recording it active: "+err.Error())
 	}
 	b.audit("agent", actor, "allow", verb+": "+name+" running")
-	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Restored: restored})
+	writeJSON(w, SpawnResponse{Name: name, Template: t.Name, Label: req.Label, Phase: agentrt.PhaseRunning, Memory: size.Name, Egress: egressName(spec.EgressClosed || b.jailClosed), Input: req.Input, Restored: restored})
 }
 
 // rollbackSpawn undoes a spawn that did not come up, its caller holding
@@ -779,6 +883,9 @@ func workspaceOutcome(s string) string {
 
 // stopAndConfirm stops name and waits until podman shows its container down.
 func (b *Broker) stopAndConfirm(ctx context.Context, name string) error {
+	if b.commandRun(name) {
+		return b.endRun(ctx, name, cmdrun.EndedStopped)
+	}
 	if err := b.runtime.Stop(ctx, name, b.instanceProject); err != nil {
 		return err
 	}
@@ -856,7 +963,7 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 		res.Was = phase
 	}
 	// 1. Backup. A record already being destroyed was backed up before.
-	if !o.noBackup && rec.State != AgentDestroying && phase != "" && b.backupConversation != nil {
+	if !o.noBackup && rec.State != AgentDestroying && phase != "" && b.backupConversation != nil && !rec.IsCommand() {
 		id, err := b.capture(ctx, func() (string, error) { return b.backupConversation(ctx, rec.Name) })
 		if err != nil {
 			return stop(http.StatusBadGateway, ReasonBackupFailed, fmt.Errorf("the conversation backup of %s failed (%v); nothing was destroyed. Destroy with no_backup (`lever agent destroy --no-backup`) to go on without one", rec.Name, err))
@@ -908,6 +1015,19 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 	if !o.rollback {
 		if warn := b.archiveConversation(rec); warn != "" {
 			res.Warnings = append(res.Warnings, warn)
+		}
+	}
+	// 4c. A command run's result and output, which go with its runtime
+	// record. One still going is ended here, as stopped. The output joins
+	// the archive whatever on_destroy says, so a fetch always finds it.
+	if rec.IsCommand() && !o.rollback {
+		if err := b.endRun(ctx, rec.Name, cmdrun.EndedStopped); err != nil {
+			return stop(http.StatusBadGateway, ReasonRuntimeError, fmt.Errorf("command run %s was not ended, or how it ended could not be read (%v); it is kept as being destroyed: run destroy again", rec.Name, err))
+		}
+		if phase != "" {
+			if warn := b.archiveRunOutput(ctx, rec); warn != "" {
+				res.Warnings = append(res.Warnings, warn)
+			}
 		}
 	}
 	// 5.
@@ -1039,7 +1159,7 @@ func (b *Broker) ReconcileAgents(ctx context.Context) (settled bool) {
 					b.audit("agent", "broker", "error", "reconcile "+rec.Name+": "+err.Error())
 					return
 				}
-				if t, ok := b.workers.template(rec.Template); ok && inPlace(rec, t) {
+				if t, ok := b.workers.template(rec.Template); ok && inPlace(rec, t) && !rec.IsCommand() {
 					b.policyAdd(rec, t)
 				}
 				b.audit("agent", "broker", "allow", "reconcile "+rec.Name+": spawned before the restart; active")
@@ -1346,6 +1466,10 @@ func (b *Broker) remoteCallersAgent(w http.ResponseWriter, r *http.Request, verb
 	}
 	rec, ok := b.workers.record(req.Name)
 	spec, isWorker := b.workerSpec(req.Name)
+	if ok && rec.IsCommand() && rec.State != AgentDestroyed && rec.CreatedBy == req.By {
+		b.refuseCommandRun(w, req.By, verb, req.Name)
+		return WorkerSpec{}, "", false
+	}
 	if !ok || !isWorker || rec.State != AgentActive || rec.CreatedBy != req.By {
 		b.audit("agent", req.By, "deny", verb+" "+boundedLogin(req.Name)+": not an active agent it spawned")
 		refuse(w, ReasonNotSpawned, "no agent "+boundedLogin(req.Name)+" of yours", http.StatusNotFound)

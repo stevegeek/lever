@@ -141,6 +141,10 @@ func recordEnv(rec Record) (skip string, err error) {
 	return skip, nil
 }
 
+// InputDir is the directory of a spawned agent's workspace that holds its
+// input (Record.Input).
+const InputDir = "input"
+
 // fixedTargets are the mounts runArgv makes itself. No other mount may land
 // on, inside or above one of them.
 var fixedTargets = []string{agentrt.ContainerWorkspace, containerHome, containerStartDir}
@@ -239,6 +243,11 @@ func runArgv(c Config, rec Record, workspace, envPath string) ([]string, error) 
 		"--entrypoint", wire.AgentInitPath,
 		"--stop-signal", "SIGTERM", "--stop-timeout", stopTimeout,
 	}
+	if rec.Egress == EgressClosed {
+		// Also from the bounding set: CAP_NET_ADMIN could change the rules
+		// where the container's user namespace owns its network namespace.
+		argv = append(argv, "--cap-drop=all")
+	}
 	if rec.MemoryBytes > 0 {
 		argv = append(argv, "--memory", strconv.FormatInt(rec.MemoryBytes, 10))
 	}
@@ -282,14 +291,21 @@ func managerTreeMounts(rec Record) []TreeMount {
 // over /workspace/<rel>, sorted by path so a parent comes before its child
 // (a string sort puts every path before its extensions). The source is
 // computed from the tree here and never stored. A worker's record has none
-// (Record.check). The tree, and so every source, must stay clear of the
+// (Record.check); a spawned agent's input is bound over itself the same way. The tree, and so every source, must stay clear of the
 // run user's home in the guest and its runtime directory.
 func treeMountPlan(c Config, rec Record) ([]Mount, error) {
 	if rec.Kind != KindManager {
 		if len(rec.TreeMounts) > 0 {
 			return nil, fmt.Errorf("only the manager has tree mounts")
 		}
-		return nil, nil
+		if !rec.Input {
+			return nil, nil
+		}
+		m := Mount{Source: path.Join(c.Tree, rec.Workspace, InputDir), Target: path.Join(agentrt.ContainerWorkspace, InputDir), ReadOnly: true}
+		if err := checkMountPath(m.Source); err != nil {
+			return nil, fmt.Errorf("input: %w", err)
+		}
+		return []Mount{m}, nil
 	}
 	// The manager mounts the whole tree read-write, with or without tree
 	// mounts: it must not reach the run user's home (every agent's home

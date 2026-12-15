@@ -73,7 +73,7 @@ func (b *Broker) paneAgent(name string) bool {
 		return true
 	}
 	if rec, spawned := b.workers.record(name); spawned {
-		return rec.State != AgentDestroyed
+		return rec.State != AgentDestroyed && !rec.IsCommand()
 	}
 	return b.workers.has(name)
 }

@@ -287,6 +287,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 	d := broker.DispatchConfig{
 		Workers:         WorkerSpecs(app, jailMount, env.JailUID),
 		InstanceProject: jailMount,
+		JailClosed:      app.ClosedInternetEgress(),
 		Rooms:           RoomsConfig(app),
 		// Every agent's bootstrap.json, the manager's included, goes to the
 		// guest through Tickets.
@@ -332,7 +333,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		return broker.DispatchConfig{}, err
 	}
 	// One runtime for every agent, the manager included.
-	pr, err := HostRuntime(app, st, jr, env.JailUID, instanceID)
+	pr, err := HostRuntime(app, st, jr, env.JailUID, instanceID, env.HostAliasIP)
 	if errors.Is(err, ErrStateInTree) {
 		// The records file would be manager-writable: no agent verb runs,
 		// every worker handler answers 502 (runtimeReady), and the

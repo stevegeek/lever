@@ -1,6 +1,7 @@
 package podmanrt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,9 @@ type fakeContainer struct {
 	id, name, state string
 	exitCode        int
 	labels          map[string]string
+	// A command run's end, as podman's state shows it.
+	oom, byUser       bool
+	started, finished time.Time
 }
 
 // fakeGuest is a scripted guest: it keeps containers, answers podman and the
@@ -49,6 +53,24 @@ type fakeGuest struct {
 	// resolveFail fails the in-tree resolve of a tree-relative path with
 	// an exit status (22: it cannot be entered, as for a missing one).
 	resolveFail map[string]int
+	// pids are the answers to the reads of a container's pid, the last one
+	// repeated; unset: 4242.
+	pids []string
+	// rules4 and rules6, when set, are the read-back of a container's rules
+	// in place of what was installed.
+	rules4, rules6 string
+	installed      map[string]string
+	// A command run's guest: the boot id and pid 1's start time, its
+	// interfaces as net/dev lists them, the output directories made, their
+	// head and tail, and the status each run's attach recorded at its end
+	// (by run; none until it ends).
+	boot, pid1 string
+	netdev     string
+	outputs    map[string]bool
+	head, tail string
+	attached   map[string]string
+	// slowAttach: a stop leaves no attach status yet.
+	slowAttach bool
 }
 
 type call struct {
@@ -86,11 +108,48 @@ func (g *fakeGuest) RunStdin(_ context.Context, stdin io.Reader, env map[string]
 	if code, ok := g.fail[step]; ok {
 		return proc.Result{Code: code, Stderr: g.stderr[step]}, fmt.Errorf("exit status %d", code)
 	}
+	if fam, ok := strings.CutPrefix(step, "seal"); ok {
+		if g.installed == nil {
+			g.installed = map[string]string{}
+		}
+		g.installed[fam] = string(in)
+	}
 	return g.answer(step, argv)
+}
+
+// listed is the restore input in as `iptables -S` prints it.
+func listed(in string) string {
+	var out []string
+	for _, l := range strings.Split(in, "\n") {
+		if p, ok := strings.CutPrefix(l, ":"); ok {
+			l = "-P " + strings.TrimSuffix(p, " [0:0]")
+		}
+		if strings.HasPrefix(l, "-") {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n") + "\n"
 }
 
 // stepOf names a call by what it does.
 func stepOf(argv []string) string {
+	if argv[0] == "podman" && argv[1] == "unshare" && argv[2] == "cat" {
+		return "netdev"
+	}
+
+	if argv[0] == "podman" && argv[1] == "inspect" && slices.Contains(argv, "{{.State.Status}}") {
+		return "status"
+	}
+	if argv[0] == "podman" && argv[1] == "unshare" {
+		fam := "4"
+		if strings.Contains(argv[7], "ip6tables") {
+			fam = "6"
+		}
+		if strings.HasSuffix(argv[7], "-restore") {
+			return "seal" + fam
+		}
+		return "readback" + fam
+	}
 	if argv[0] == "podman" {
 		if argv[1] == "rm" && slices.Contains(argv, "--force") {
 			return "rm-force"
@@ -100,6 +159,14 @@ func stepOf(argv []string) string {
 	if argv[0] == "sh" && len(argv) > 2 {
 		s := argv[2]
 		switch {
+		case strings.Contains(s, "podman start --attach"):
+			return "start-attached"
+		case strings.Contains(s, "{{json .State}}"):
+			return "observe"
+		case strings.Contains(s, "bootkey"):
+			return "boot"
+		case strings.Contains(s, "wc -c"):
+			return "read-output"
 		case strings.Contains(s, "start.json"):
 			return "stage-start"
 		case strings.Contains(s, "lever/env") && strings.Contains(s, "cat >"):
@@ -159,9 +226,55 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		return proc.Result{}, nil
 	case "stop":
 		if c := g.byID(argv[len(argv)-1]); c != nil {
+			if c.state == "running" {
+				c.exitCode, c.finished = 143, c.started.Add(time.Minute)
+				if !g.slowAttach {
+					g.attach(strings.TrimPrefix(c.name, "proj--"), "143")
+				}
+			}
 			c.state = "exited"
 		}
 		return proc.Result{}, nil
+	case "boot":
+		return proc.Result{Stdout: g.bootLines()}, nil
+	case "netdev":
+		return proc.Result{Stdout: cmp.Or(g.netdev, netDevLo)}, nil
+	case "status":
+		c := g.byID(argv[len(argv)-1])
+		if c == nil {
+			return proc.Result{Code: 125, Stderr: "Error: no such container"}, errors.New("exit status 125")
+		}
+		return proc.Result{Stdout: c.state + "\n"}, nil
+	case "start-attached":
+		if g.outputs == nil {
+			g.outputs = map[string]bool{}
+		}
+		if g.outputs[argv[5]] {
+			return proc.Result{Code: 27}, errors.New("exit status 27")
+		}
+		g.outputs[argv[5]] = true
+		c := g.byID(argv[6])
+		if c == nil {
+			return proc.Result{}, nil // the background start fails; the wait sees it
+		}
+		c.state, c.started = "running", listNow
+		return proc.Result{}, nil
+	case "observe":
+		out := g.bootLines() + "status " + cmp.Or(g.attached[argv[5]], "-") + "\n"
+		c := g.byID(argv[6])
+		if c == nil {
+			return proc.Result{Code: 125, Stdout: out, Stderr: "Error: no such container " + argv[6]}, errors.New("exit status 125")
+		}
+		b, _ := json.Marshal(map[string]any{"Status": c.state, "ExitCode": c.exitCode, "OOMKilled": c.oom, "StartedAt": c.started, "FinishedAt": c.finished, "StoppedByUser": c.byUser})
+		return proc.Result{Stdout: out + string(b) + "\n"}, nil
+	case "read-output":
+		if !g.outputs[argv[5]] {
+			return proc.Result{Code: 28}, errors.New("exit status 28")
+		}
+		if _, whole := g.attached[argv[5]]; !whole {
+			return proc.Result{Stdout: fmt.Sprintf("%d -1\n", len(g.head)) + g.head}, nil
+		}
+		return proc.Result{Stdout: fmt.Sprintf("%d %d\n", len(g.head), len(g.tail)) + g.head + g.tail}, nil
 	case "rm", "rm-force":
 		c := g.byID(argv[len(argv)-1])
 		if c == nil {
@@ -174,6 +287,21 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 			delete(g.containers, c.name)
 		}
 		return proc.Result{}, nil
+	case "inspect":
+		pid := "4242"
+		if len(g.pids) > 0 {
+			pid = g.pids[0]
+			if len(g.pids) > 1 {
+				g.pids = g.pids[1:]
+			}
+		}
+		return proc.Result{Stdout: pid + "\n"}, nil
+	case "seal4", "seal6":
+		return proc.Result{}, nil
+	case "readback4":
+		return proc.Result{Stdout: cmp.Or(g.rules4, listed(g.installed["4"]))}, nil
+	case "readback6":
+		return proc.Result{Stdout: cmp.Or(g.rules6, listed(g.installed["6"]))}, nil
 	case "resolve":
 		if code, ok := g.resolveFail[argv[5]]; ok {
 			return proc.Result{Code: code}, fmt.Errorf("exit status %d", code)
@@ -186,11 +314,33 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		return proc.Result{Stdout: argv[4] + "/" + argv[5] + "/home"}, nil
 	case "stage-env":
 		return proc.Result{Stdout: "/run/user/501/lever/env/" + argv[4] + ".env"}, nil
-	case "stage-start", "remove-env", "remove-home", "remove-ticket", "check-char":
+	case "remove-home":
+		delete(g.outputs, argv[5])
+		return proc.Result{}, nil
+	case "stage-start", "remove-env", "remove-ticket", "check-char":
 		return proc.Result{}, nil
 	}
 	g.t.Errorf("unexpected guest call %q", argv)
 	return proc.Result{Code: 1}, errors.New("unexpected")
+}
+
+// netDevLo is /proc/<pid>/net/dev with the loopback alone.
+const netDevLo = "Inter-|   Receive\n face |bytes\n    lo: 0 0 0 0\n"
+
+func (g *fakeGuest) bootID() string {
+	return cmp.Or(g.boot, "11111111-2222-3333-4444-555555555555") + ":" + cmp.Or(g.pid1, "100")
+}
+
+func (g *fakeGuest) bootLines() string {
+	return cmp.Or(g.boot, "11111111-2222-3333-4444-555555555555") + "\n" + cmp.Or(g.pid1, "100") + "\n"
+}
+
+// attach records run's attach status, as the attach does at its end.
+func (g *fakeGuest) attach(run, status string) {
+	if g.attached == nil {
+		g.attached = map[string]string{}
+	}
+	g.attached[run] = status
 }
 
 func (g *fakeGuest) byID(id string) *fakeContainer {

@@ -165,7 +165,7 @@ func buildEnv(ctx context.Context, cfgPath string, out io.Writer) (cmdEnv, error
 			if err != nil {
 				return nil, err
 			}
-			return brokerctl.HostRuntime(app, st, jr, be.RunUID(), id)
+			return brokerctl.HostRuntime(app, st, jr, be.RunUID(), id, "")
 		},
 	}
 	return cmdEnv{Env: e, ConfigPath: cfgPath}, nil

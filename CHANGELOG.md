@@ -7,6 +7,68 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **`templates[].egress: closed` seals one template's agents.** Their containers reach the broker's
+  jail port and their own loopback, and nothing else, over IPv4 and IPv6, beside open agents in the
+  same instance. Lever installs the rules in the container's network namespace from the guest and
+  reads them back before it starts the image, and checks them again after; a start whose rules are
+  not in place fails. Such a container has no Linux capability. The template needs `llm_auth: api-key`, and `egress: open` in an instance
+  whose `egress` is closed is refused at load. An agent keeps its own posture: a resume tightens it
+  to its template's and never opens it. Existing templates and agents are unchanged. The runtime
+  records file (`.lever-state/runtime/agents.json`) gets new fields for closed agents and for agents
+  with an input, and an older Lever refuses a file that holds them: destroy those agents before you
+  go back.
+- **A spawn can take an input.** `templates[].input_root` names a host directory, and `--input NAME`
+  (`lever agent spawn` and the ssh `spawn`) copies its subdirectory `NAME` into the new agent's
+  workspace, read-only to the agent at `/workspace/input` at every start. A missing, unsafe or
+  too large input, or one for a template that takes none, is refused (`bad-input`) before anything
+  is created, and never as busy. Destroy never touches the original.
+- **`lever agent list` shows egress**, for templates and agents, and so do `--json`, remote-verb
+  `list --json` and doctor's *spawned agents* row. A closed agent whose running container is not
+  proven sealed shows `unproven`. `spawn --json`, remote-verb's too, gives the new agent's `egress`.
+
+- **Command runs: `templates[].kind: command`.** Each instance of such a template runs the
+  template's `command` (an argv only `lever.yaml` sets) once in a container of its image, with no
+  Claude, credential, broker identity or agent environment, under podman's init with every
+  capability dropped. Its egress is closed unless the template sets `egress: open` (unlike an
+  agent template, whose unset egress follows the instance's): no network at all (`--network none`,
+  checked before the start), and no api-key needed. The host reads how it ended from podman, never
+  from the workspace, and counts it `passed` only when podman's exit status and the one its own
+  attach recorded at the end of the stream are both 0: `lever agent list --json` and remote-verb `list --json` give `kind: "command"`, phase
+  `finished` and `run: {result, exit_code, ended_by, finished_at}`, with `ended_by` one of `exit`,
+  `signal`, `oom`, `deadline`, `stopped` (also a `podman stop` from outside Lever) and `lost`. A
+  VM restart mid-run (an OrbStack machine restart too: the boot is told by the boot id and pid 1's
+  start time), or an end the attach did not see, ends as `unknown`, and a run is never started
+  twice. Its stdout and stderr, first and last 1 MiB, are kept outside the container and returned
+  by `fetch` as `lever-run/output.log` whatever `results/` holds (results past the fetch limits are
+  left out, with `lever-run/results-not-sent` saying why), and archived as `output.log` on every
+  destroy. An output whose end was not captured says so in a Lever note, and one read while the
+  run goes on says it is the output so far; a run with none kept fetches as
+  `lever-run/output-not-kept`. A fetch while the run is being destroyed is refused (`busy`). `max_runtime` is required and enforced by podman too. A task, `--obtain`, restore,
+  suspend, resume, start, messages, the web terminal and the other agent verbs are refused with
+  the new reason `command-run`; agent-only keys on such a template, a `manager` spawner and
+  delegation to it are refused at load. `lever stop` stops a running one. A run needs podman's
+  init, `catatonit`, which the guest's podman package recommends and apt installs with it; a VM
+  without it refuses a run at its create, naming it.
+  The runtime records file and the spawned-agent registry get new fields for command runs, and an
+  older Lever cannot drive them: destroy every command run before you go back.
+
+### Changed
+
+- **An unknown key in a `workers[]` or `templates[]` entry is refused at load**, at any depth and
+  with its line. It was ignored, so a misspelt `egress: closed` would have left its agents open.
+  Remove or correct such a key before you upgrade.
+- **Closed egress covers the model API's own reach.** For a closed agent (the instance's
+  `egress: closed`, its template's, or its record's), the broker's `/llm` proxy refuses with a 400,
+  logged and counted in the usage ledger, a request that would have Anthropic's side reach out: a
+  server-side or other typed tool (`web_search_*`, `web_fetch_*`, `code_execution_*`; only client
+  tools pass), `mcp_servers`, `container` or any top-level field outside the documented list, an
+  image or document source by URL, and a body it cannot check (not one JSON object, a duplicate
+  key, an encoded body, over 32 MiB). A closed agent's Claude Code WebSearch, a server-side tool,
+  no longer works: grant a broker tool for what such an agent must search. Open agents are
+  unchanged.
+
 ## [2.0.0-alpha.2] - 2026-12-14
 
 ### Fixed

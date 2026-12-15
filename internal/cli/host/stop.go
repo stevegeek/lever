@@ -13,6 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
@@ -179,7 +180,8 @@ func suspendAgents(cmd *cobra.Command, b backend.Backend, app *config.App, st st
 	if rerr != nil {
 		cmd.PrintErrf("lever: warning: the spawned-agent registry cannot be read (%s); no spawned agent was suspended\n", termsafe.Sanitize(rerr.Error()))
 	}
-	if !suspendRunningWorkers(cmd, rt, app, b.MountDest(), liveSpawned(reg)) {
+	agents, runs := splitRuns(reg)
+	if !suspendRunningWorkers(cmd, rt, app, b.MountDest(), agents, runs) {
 		ok = false
 	}
 	return ok
@@ -242,6 +244,24 @@ const (
 type workerSuspender interface {
 	List(ctx context.Context, project string) ([]agentrt.Agent, error)
 	Suspend(ctx context.Context, worker, project string) error
+	Stop(ctx context.Context, worker, project string) error
+}
+
+// splitRuns is liveSpawned in two: the agents, and the command runs, which
+// are never suspended (they run once).
+func splitRuns(st broker.AgentsState) (agents, runs []string) {
+	live := liveSpawned(st)
+	for _, r := range st.Agents {
+		if slices.Contains(live, r.Name) && r.IsCommand() {
+			runs = append(runs, r.Name)
+		}
+	}
+	for _, n := range live {
+		if !slices.Contains(runs, n) {
+			agents = append(agents, n)
+		}
+	}
+	return agents, runs
 }
 
 // suspendRunningWorkers suspends every configured worker and spawned agent
@@ -249,8 +269,11 @@ type workerSuspender interface {
 // error with a never-started container, whose resume answers 409. Best-effort:
 // failures warn and the caller powers off regardless. It reports whether every
 // needed suspend took (false on a failed list).
-func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.App, project string, spawned []string) bool {
-	if len(app.Workers) == 0 && len(spawned) == 0 {
+//
+// A command run still going is stopped instead: it ends as stopped, and its
+// result and output wait for its fetch and destroy.
+func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.App, project string, spawned, runs []string) bool {
+	if len(app.Workers) == 0 && len(spawned) == 0 && len(runs) == 0 {
 		return true
 	}
 	lctx, cancel := context.WithTimeout(cmd.Context(), workerListTimeout)
@@ -273,9 +296,23 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 			names = append(names, n)
 		}
 	}
+	var stop []string
+	for _, n := range runs {
+		if a := agentrt.FindAgent(agents, n); a != nil && suspendBeforeStop(a.Phase) {
+			stop = append(stop, n)
+		}
+	}
+	ok := true
+	for i, err := range haltWorkers(cmd.Context(), sc.Stop, stop, project, workerSuspendParallel, workerSuspendTimeout) {
+		if err != nil {
+			ok = false
+			cmd.PrintErrf("lever: warning: stop of command run %q failed (with the VM down it ends as unknown): %s\n", stop[i], termsafe.Sanitize(firstLine(err.Error())))
+			continue
+		}
+		cmd.Printf("command run %q stopped — it ended as stopped and is never started again; fetch and destroy it.\n", stop[i])
+	}
 	errs := suspendWorkers(cmd.Context(), sc, names, project, workerSuspendParallel, workerSuspendTimeout)
 	// Reported in config order, whatever order the suspends finished in.
-	ok := true
 	for i, name := range names {
 		if errs[i] != nil {
 			ok = false
@@ -292,6 +329,12 @@ func suspendRunningWorkers(cmd *cobra.Command, sc workerSuspender, app *config.A
 }
 
 func suspendWorkers(ctx context.Context, sc workerSuspender, names []string, project string, parallel int, timeout time.Duration) []error {
+	return haltWorkers(ctx, sc.Suspend, names, project, parallel, timeout)
+}
+
+// haltWorkers runs halt on each of names, at most parallel at once and each
+// within timeout; errs is in names' order.
+func haltWorkers(ctx context.Context, halt func(context.Context, string, string) error, names []string, project string, parallel int, timeout time.Duration) []error {
 	errs := make([]error, len(names))
 	sem := make(chan struct{}, max(1, parallel))
 	var wg sync.WaitGroup
@@ -303,7 +346,7 @@ func suspendWorkers(ctx context.Context, sc workerSuspender, names []string, pro
 			defer func() { <-sem }()
 			sctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			errs[i] = sc.Suspend(sctx, name, project)
+			errs[i] = halt(sctx, name, project)
 		}()
 	}
 	wg.Wait()

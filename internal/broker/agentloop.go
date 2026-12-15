@@ -113,6 +113,7 @@ func (b *Broker) agentsPass(ctx context.Context) {
 	if err != nil {
 		return // the next pass reads again; nothing acts on a failed read
 	}
+	b.settleRuns(ctx, agents)
 	b.logCrashes(agents)
 	bySlug := make(map[string]agentrt.Agent, len(agents))
 	for _, a := range agents {
@@ -141,6 +142,10 @@ func (b *Broker) agentsPass(ctx context.Context) {
 		case OnDeadlineStop:
 			stop = append(stop, rec.Name)
 			delete(w.waitingSince, rec.Name)
+			continue
+		}
+		if rec.IsCommand() {
+			// No prompt to wait at, and no conversation to back up.
 			continue
 		}
 		if !found || agentrt.RunningContainerDown(phase, a.ContainerStatus) {

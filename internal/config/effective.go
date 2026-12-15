@@ -39,7 +39,7 @@ func (a *App) llmAuthModes() (anyAPIKey, anySubscription bool) {
 		}
 	}
 	mark(a.EffectiveManagerLLMAuth())
-	for _, g := range a.workerShapes() {
+	for _, g := range a.claudeShapes() {
 		mark(a.EffectiveWorkerLLMAuth(g))
 	}
 	return

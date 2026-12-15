@@ -44,12 +44,22 @@ func checkSpawnedAgents(app *config.App, st broker.AgentsState, loadErr error) c
 			}
 		}
 	}
+	var closed []string
+	for _, t := range app.Templates {
+		if app.TemplateEgressClosed(t) {
+			closed = append(closed, t.Name)
+		}
+	}
+	posture := ""
+	if len(closed) > 0 {
+		posture = "; templates with closed egress: " + strings.Join(closed, ", ")
+	}
 	if len(live) == 0 {
-		return checkResult{check, true, fmt.Sprintf("none (%d template(s))", len(app.Templates)), ""}
+		return checkResult{check, true, fmt.Sprintf("none (%d template(s))", len(app.Templates)) + posture, ""}
 	}
 	slices.Sort(unsettled)
 	slices.Sort(orphaned)
-	detail := fmt.Sprintf("%d spawned agent(s) not destroyed", len(live))
+	detail := fmt.Sprintf("%d spawned agent(s) not destroyed", len(live)) + posture
 	var fixes []string
 	if len(unsettled) > 0 {
 		detail += "; unfinished after a restart: " + strings.Join(unsettled, ", ")

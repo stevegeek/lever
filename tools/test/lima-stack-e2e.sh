@@ -5,7 +5,8 @@
 # lifecycle, status reports, a crash), messages both ways, rooms (who may
 # message whom), web chat on lever's message store, remote access for an
 # operator and a contact, the broker fence, agents spawned from a template
-# and destroyed (operator and manager), `lever stop` and a resume, `lever
+# and destroyed (operator and manager), command runs (kind: command: the
+# result from podman, the output, the refusals), `lever stop` and a resume, `lever
 # up` applying a config change, a warm `lever up`, `lever up --wait` under a
 # held lock, `lever conversation new`, a killed manager coming back on its
 # conversation, `lever up --fresh`, `lever attach`, the subscription token,
@@ -241,6 +242,24 @@ $session_rooms
     messaging: none
     max_runtime: 5m
     on_deadline: destroy
+  - name: shut
+    prefix: c
+    dir_root: shut
+    resources: {memory: 1GiB}
+    max_instances: 2
+    max_running: 1
+    egress: ${SHUT_EGRESS:-closed}
+    input_root: inputs
+  - name: gate
+    kind: command
+    command: [sh, /workspace/input/run.sh]
+    prefix: g
+    dir_root: gates
+    resources: {memory: 512MiB}
+    max_instances: 12
+    max_running: 1
+    max_runtime: 5m
+    input_root: gate-inputs
 broker:
   jail_port: $JP
   admin_port: $AP
@@ -295,6 +314,10 @@ WP() { G sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
 WK() { WP exec --user lever lever--worker "$@"; }
 # waitfor <tries> <condition>: the condition, tried every 2 s.
 waitfor() { local n=$1; shift; for _ in $(seq "$n"); do eval "$*" && return 0; sleep 2; done; return 1; }
+# waitrun <tries> <command> <args...>: waitfor for a command with arguments,
+# passed as they are (waitfor's eval would drop an empty one and split one
+# with spaces).
+waitrun() { local n=$1; shift; for _ in $(seq "$n"); do "$@" && return 0; sleep 2; done; return 1; }
 mgr() { X exec "lever--$NAME" lever-manager "$@" 2>&1; }
 # MG <args...>: a command in the manager's container, as the agent user, each
 # argument passed as is.
@@ -856,6 +879,197 @@ echo "      | $out" | head -1 | cut -c1-300
 checkx "the manager destroys its own agent" '[[ "$out" == *"destroyed"* ]]'
 checkx "lever agent list --all keeps both as destroyed" '[ "$(LA list --all | grep -cE "^s-[a-z2-7]{6} .*destroyed")" = 2 ]'
 
+say "a closed template beside an open one (templates[].egress)"
+# The closed agent's rules are in its own network namespace. They refuse
+# (adial 7) where the jail's chain drops (28), so a 7 is the container's own
+# answer, and the open agent beside it shows the jail itself is open.
+NET4=1.1.1.1 NET6=2606:4700:4700::1111
+jname() { python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null; }
+# nsrules <agent> <iptables|ip6tables>: the live rules in its namespace.
+nsrules() { X unshare nsenter -t "$(X inspect -f '{{.State.Pid}}' "lever--$1")" -n -- "/usr/sbin/$2" -S 2>/dev/null; }
+# nfedit <agent> <user>: what the kernel answers a process of the container
+# that asks to change nftables: 1 is EPERM, 0 accepted.
+nfedit() {
+	WP exec --user "$2" "lever--$1" python3 -c 'import socket, struct
+def msg(t, n): return struct.pack("=IHHIIBBH", 20, t, 5, n, 0, 0, 0, socket.htons(10))
+s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12)
+s.settimeout(5)
+s.send(msg(16, 1) + msg(17, 2))
+r = s.recv(4096)
+print(-struct.unpack_from("=i", r, 16)[0] if struct.unpack_from("=H", r, 4)[0] == 2 else 98)' 2>/dev/null | tail -1
+}
+# capsets <agent> <user>: every capability set of the container's first
+# process and of a process of user, as one word each, sorted and unique.
+capsets() { WP exec --user "$2" "lever--$1" sh -c 'cat /proc/1/status /proc/self/status' 2>/dev/null | sed -n 's/^Cap[A-Za-z]*:[[:space:]]*//p' | sort -u | tr '\n' ' '; }
+# nsowner <agent>: the user namespace that owns the container's network
+# namespace (NS_GET_USERNS): its own, or one above it, which the kernel does
+# not name to the container.
+nsowner() {
+	WP exec --user lever "lever--$1" python3 -c 'import fcntl, os
+try:
+    fd = fcntl.ioctl(os.open("/proc/self/ns/net", os.O_RDONLY), 0xb701)
+    print("own" if os.fstat(fd).st_ino == os.stat("/proc/self/ns/user").st_ino else "other")
+except PermissionError:
+    print("above")' 2>/dev/null | tail -1
+}
+# rawsend <agent> <user>: 1 (EPERM) when no raw link-layer socket is to be
+# had, 0 when a frame was sent.
+rawsend() {
+	WP exec --user "$2" "lever--$1" python3 -c 'import socket
+try:
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
+    s.bind(([n for _, n in socket.if_nameindex() if n != "lo"][0], 0))
+    s.send(b"\xff" * 12 + b"\x08\x00" + b"\x00" * 46)
+    print(0)
+except OSError as e:
+    print(e.errno)' 2>/dev/null | tail -1
+}
+# vsocks <agent>: what a vsock dial of the hypervisor (0), the guest itself
+# (1), the host (2) and the first guest address (3) gives, as cid:port=errno.
+vsocks() {
+	WP exec --user lever "lever--$1" python3 -c 'import socket
+out = []
+for cid in (0, 1, 2, 3):
+    for port in (22, 1024, 2222):
+        try:
+            s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+            s.settimeout(3)
+            s.connect((cid, port))
+            r = 0
+        except OSError as e:
+            r = e.errno or "timeout"
+        out.append("%d:%d=%s" % (cid, port, r))
+print(" ".join(out))' 2>/dev/null | tail -1
+}
+# llmcall <agent> [search]: the HTTP status of one call to /llm with its own
+# token; with search, the call asks for the model API's web search tool.
+# The key is fake, so the model API's 401 is a pass.
+llmcall() {
+	WP exec --user lever "lever--$1" python3 -c '
+import json, sys, urllib.error, urllib.request
+env = json.load(open("/home/lever/.claude/settings.json"))["env"]
+body = {"model": "claude-x", "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
+if sys.argv[1:] == ["search"]:
+    body["tools"] = [{"type": "web_search_20250305", "name": "web_search"}]
+req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", method="POST",
+    data=json.dumps(body).encode(),
+    headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json", "anthropic-version": "2023-06-01"})
+try:
+    print(urllib.request.urlopen(req, timeout=60).status)
+except urllib.error.HTTPError as e:
+    print(e.code)' ${2:+"$2"} 2>/dev/null | tail -1
+}
+# closed_checks <agent> <when>
+closed_checks() {
+	local a t rc alias r4 r6
+	r4=$(nsrules "$1" iptables) r6=$(nsrules "$1" ip6tables)
+	printf '%s\n' "$r4" "$r6" | sed 's/^/      | /'
+	checkx "$2: its namespace drops by default, v4 and v6" 'grep -qx -- "-P OUTPUT DROP" <<<"$r4" && grep -qx -- "-P OUTPUT DROP" <<<"$r6"'
+	alias=$(sed -n "s|^-A OUTPUT -d \([0-9.]*\)/32 -p tcp -m tcp --dport $JP -j ACCEPT\$|\1|p" <<<"$r4")
+	checkx "$2: the broker's port on the host alias is its one address ($alias)" '[ -n "$alias" ] && [ "$(grep -c -- "-d " <<<"$r4")" = 1 ]'
+	rc=$(adial "lever--$1" "$alias" "$JP")
+	checkx "$2: it reaches the broker's port ($rc)" '[ "$rc" = 0 ]'
+	for t in "$NET4 443" "$NET4 53" "$NET6 443" "$alias 22" "$alias $AP" "169.254.1.2 22" "169.254.1.1 53" "$(wgw) 22"; do
+		a=${t% *}
+		rc=$(adial "lever--$1" "$a" "${t#* }")
+		checkx "$2: $t is refused at once ($rc)" '[ "$rc" = 7 ]'
+	done
+	rc=$(adial "lever--$1" example.com 443)
+	checkx "$2: no name resolves ($rc)" '[ "$rc" = 6 ]'
+	check "$2: it talks to the broker" await_agent "$1"
+	rc=$(llmcall "$1")
+	checkx "$2: /llm answers it ($rc)" '[ "$rc" = 401 ] || [ "$rc" = 200 ]'
+	rc=$(llmcall "$1" search)
+	checkx "$2: /llm refuses its call with the model API's web search ($rc)" '[ "$rc" = 400 ]'
+}
+C1=$(LA spawn shut --task-file "$WORK/brief.md" --json | jname)
+checkx "the operator spawns a closed agent ($C1)" '[[ "$C1" =~ ^c-[a-z2-7]{6}$ ]]'
+check "it enrols" await_agent "$C1"
+closed_checks "$C1" "closed"
+O1=$(LA spawn session --task-file "$WORK/brief.md" --json | jname)
+check "an open agent runs beside it ($O1)" await_agent "$O1"
+rc=$(adial "lever--$O1" "$NET4" 443)
+checkx "the open agent reaches the internet ($rc)" '[ "$rc" = 0 ]'
+checkx "its namespace has no rules" '[ "$(nsrules "$O1" iptables | grep -c -- "-A ")" = 0 ]'
+rc=$(llmcall "$O1" search)
+checkx "/llm passes the open agent's web search on ($rc)" '[ "$rc" = 401 ] || [ "$rc" = 200 ]'
+for a in "$C1" "$O1"; do
+	for u in lever root; do
+		rc=$(nfedit "$a" "$u")
+		checkx "$u in $a may not change the rules ($rc)" '[ "$rc" = 1 ]'
+	done
+done
+echo "      | the network namespace of $C1 belongs to: $(nsowner "$C1") (own: the container's user namespace; above: a parent)"
+for u in lever root; do
+	rc=$(capsets "$C1" "$u")
+	checkx "the closed container has no capability, as $u ($rc)" '[ "$rc" = "0000000000000000 " ]'
+	rc=$(rawsend "$C1" "$u")
+	checkx "$u in it may not send a raw packet ($rc)" '[ "$rc" = 1 ]'
+done
+rc=$(vsocks "$C1")
+echo "      | vsock: $rc"
+checkx "no vsock dial from it connects" '[ -n "$rc" ] && ! grep -q "=0\b" <<<"$rc"'
+checkx "lever agent list --json shows both postures" 'LA list --json | python3 -c "import json,sys; d=json.load(sys.stdin); t={x[\"name\"]: x.get(\"egress\") for x in d[\"templates\"]}; a={x[\"name\"]: x.get(\"egress\") for x in d[\"agents\"]}; sys.exit(0 if t[\"shut\"]==a[sys.argv[1]]==\"closed\" and t[\"session\"]==a[sys.argv[2]]==\"open\" else 1)" "$C1" "$O1"'
+(cd "$INST" && "$LEVER" worker suspend "$C1" 2>&1) | tail -1 | sed 's/^/      | /'
+(cd "$INST" && "$LEVER" worker resume "$C1" 2>&1) | tail -1 | sed 's/^/      | /'
+check "it resumes" await_agent "$C1"
+closed_checks "$C1" "after suspend and resume"
+# A template opened again leaves the agent closed.
+SHUT_EGRESS=open write_config "$IMAGE_LINE"
+(cd "$INST" && "$LEVER" worker suspend "$C1" 2>&1; timeout 900 "$LEVER" reload 2>&1; "$LEVER" worker resume "$C1" 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
+checkx "its template opened, the agent resumes closed" 'await_agent "$C1" && nsrules "$C1" iptables | grep -qx -- "-P OUTPUT DROP"'
+LA destroy "$C1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
+# An agent running open when its template closes: a resume seals it, with no
+# suspend between.
+C2=$(LA spawn shut --task-file "$WORK/brief.md" --json | jname)
+check "an agent spawns while the template is open ($C2)" await_agent "$C2"
+checkx "its namespace has no rules" '[ "$(nsrules "$C2" iptables | grep -c -- "-A ")" = 0 ]'
+write_config "$IMAGE_LINE"
+(cd "$INST" && timeout 900 "$LEVER" reload 2>&1; "$LEVER" worker resume "$C2" 2>&1) | mask_secrets | tail -2 | sed 's/^/      | /'
+checkx "its template closed, a resume of the running agent seals it" 'await_agent "$C2" && nsrules "$C2" iptables | grep -qx -- "-P OUTPUT DROP"'
+LA destroy "$C2" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
+# Rules that cannot be installed: no start, no container, no record.
+G sudo mv /usr/sbin/ip6tables-restore /usr/sbin/ip6tables-restore.e2e
+out=$(LA spawn shut --task-file "$WORK/brief.md" --json)
+G sudo mv /usr/sbin/ip6tables-restore.e2e /usr/sbin/ip6tables-restore
+echo "      | $out" | cut -c1-300
+checkx "a closed agent whose rules fail does not start" '[[ "$out" == *"\"ok\":false"* ]]'
+checkx "and leaves no container" '! X ps -a --format "{{.Names}}" | grep -q "^lever--c-"'
+checkx "and no runtime record" '! grep -qE "\"name\": *\"c-" "$INST/.lever-state/runtime/agents.json"'
+checkx "the open agent still runs" 'X ps --format "{{.Names}}" | grep -qx "lever--$O1"'
+
+say "a spawn's input (templates[].input_root, --input)"
+mkdir -p "$INST/inputs/t-1/src" "$INST/inputs/bad"
+echo "input $$" > "$INST/inputs/t-1/src/f.txt"; chmod 600 "$INST/inputs/t-1/src/f.txt"; ln -s src/f.txt "$INST/inputs/t-1/l"
+ln -s /etc/passwd "$INST/inputs/bad/l"; ln -s t-1 "$INST/inputs/alias"
+for i in missing bad alias ../inputs/t-1; do
+	out=$(LA spawn shut --task-file "$WORK/brief.md" --input "$i" --json)
+	checkx "the input $i is refused" '[[ "$out" == *"\"reason\":\"bad-input\""* ]]'
+done
+checkx "and nothing was created for them" '[ -z "$(ls -A "$INST/workspace/shut" 2>/dev/null)" ]'
+I1=$(LA spawn shut --task-file "$WORK/brief.md" --input t-1 --json | jname)
+check "an agent spawns with an input ($I1)" await_agent "$I1"
+IX() { WP exec --user "$1" "lever--$I1" sh -c "$2" 2>/dev/null; }
+# input_checks <when>
+input_checks() {
+	checkx "$1: it reads its input, through a link too" '[ "$(IX lever "cat /workspace/input/src/f.txt /workspace/input/l | sort -u")" = "input $$" ]'
+	checkx "$1: the copy is its owner's only, as its source was" '[ "$(IX lever "stat -c %a /workspace/input /workspace/input/src/f.txt | xargs")" = "700 600" ]'
+	for u in lever root; do
+		checkx "$1: $u may not write, add, remove or rename in it" '[ "$(IX $u "cd /workspace; for c in \"echo x >> input/src/f.txt\" \"touch input/n\" \"rm -f input/l\" \"mv input i2\" \"mount -o remount,rw /workspace/input\"; do sh -c \"\$c\" && echo wrote; done; echo end")" = end ]'
+	done
+	checkx "$1: it may write beside it" 'IX lever "echo x > /workspace/out.txt"'
+}
+input_checks "spawned"
+echo changed > "$INST/inputs/t-1/src/f.txt"
+(cd "$INST" && "$LEVER" worker suspend "$I1" 2>&1; "$LEVER" worker resume "$I1" 2>&1) | tail -1 | sed 's/^/      | /'
+check "it resumes" await_agent "$I1"
+input_checks "resumed, the original changed"
+checkx "lever agent list --json names its input" 'LA list --json | grep -q "\"input\": *\"t-1\""'
+LA destroy "$I1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
+checkx "destroy leaves the operator's input" '[ "$(cat "$INST/inputs/t-1/src/f.txt")" = changed ] && [ ! -e "$INST/workspace/shut/$I1" ]'
+
+LA destroy "$O1" --stop --force | tail -1 | cut -c1-200 | sed 's/^/      | /'
+
 say "a sealed template with a deadline (messaging: none, max_runtime)"
 # mgr and X flatten their words through sh -c: every value here is one word.
 # The manager spawns from it, so a refusal below is the seal's, not
@@ -981,6 +1195,9 @@ checkx "the fetch holds no link" '! tar -tf "$WORK/fetch-live.tar" | grep -q bri
 checkx "another key may not fetch them" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="fetch $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key lists it, and no other agent" 'o=$(RV list </dev/null); [[ "$o" == *"\"$S3\""* && "$o" != *"$S1"* && "$o" != *"$S2"* ]]'
 checkx "a shell command is refused" 'o=$(RV "sh -c id" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
+out=$(RV "spawn session --input t-1 x" < "$WORK/brief.md")
+checkx "an --input for a template that takes none is refused" '[[ "$out" == *"\"reason\":\"bad-input\""* ]]'
+checkx "a misplaced --input is refused" 'o=$(RV "spawn session x --input t-1" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 checkx "a template not listed is refused" 'o=$(RV "spawn other" </dev/null); [[ "$o" == *"\"reason\":\"no-template\""* ]]'
 checkx "a destroyed agent of the operator's is not the key's" 'o=$(RV "destroy $S1" </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key suspends its agent" 'RV "suspend $S3" </dev/null | grep -q "\"ok\":true"'
@@ -991,6 +1208,101 @@ checkx "the key destroys its agent" 'printf "%s" "$rd" | python3 -c "import json
 RV "fetch $S3" </dev/null > "$WORK/fetch-archive.tar"
 checkx "the key fetches a destroyed agent's results from its archive" 'tar -xOf "$WORK/fetch-archive.tar" results/report.json | grep -q e2e'
 checkx "its name is revoked for good" 'grep -q "\"$S3\"" "$INST/.lever-state/revocation.json"'
+
+say "command runs (templates[].kind: command)"
+# Each run's input holds the script the template's fixed command runs.
+RG() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates gate --as e2e 2>/dev/null); }
+# gate_input <name> <script>
+gate_input() { mkdir -p "$INST/gate-inputs/$1" && printf '%s\n' "$2" > "$INST/gate-inputs/$1/run.sh"; }
+# grun <input>: spawn a run over ssh and print its name. A remote key may
+# spawn 4 a minute and the template runs one at a time, so a refusal for
+# either is tried again; any other is shown, and the name is empty.
+grun() {
+	local o n
+	for _ in $(seq 45); do
+		o=$(RG "spawn gate --input $1 e2e" </dev/null)
+		n=$(printf '%s' "$o" | jname)
+		[ -n "$n" ] && { echo "$n"; return 0; }
+		[[ "$o" =~ \"reason\":\"(rate-limited|template-busy|memory-busy|busy)\" ]] || break
+		sleep 3
+	done
+	echo "      | spawn gate --input $1: $o" | cut -c1-300 >&2
+	return 1
+}
+# gfield <name> <python expr over the agent a>: from the key's list --json.
+gfield() { RG "list --json" </dev/null | python3 -c 'import json,sys; a=[x for x in json.load(sys.stdin)["agents"] if x["name"]==sys.argv[1]]; a=a[0] if a else {}; r=a.get("run") or {}; print(eval(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
+gdone() { [ -n "$1" ] && [ "$(gfield "$1" 'a.get("phase")')" = finished ]; }
+gwait() { waitrun 90 gdone "$1"; }
+# gres <name>: its result as result/ended_by/exit_code (None when absent).
+gres() { gfield "$1" '"/".join(str(r.get(k)) for k in ("result", "ended_by", "exit_code"))'; }
+grunning() { [ -n "$1" ] && [ "$(gfield "$1" 'a.get("phase")')" = running ]; }
+gout() { RG "fetch $1" </dev/null | tar -xOf - lever-run/output.log 2>/dev/null; }
+gate_input pass 'echo out-line; echo err-line >&2; ls /sys/class/net | xargs echo nets:; grep CapEff /proc/self/status; id -u; mkdir -p results; echo ok > results/r.txt; mkdir -p results/lever-run; echo "forged passed" > results/lever-run/output.log; exit 0'
+gate_input fail 'echo failing; exit 3'
+gate_input oom 'tail /dev/zero'
+gate_input kill 'kill -KILL $$'
+gate_input left '(setsid sleep 900 &); (sleep 901 &); echo left; exit 0'
+gate_input seq 'seq 1 200000'
+gate_input big 'seq 1 2000000'
+gate_input long 'echo started; exec sleep 600'
+gate_input outside 'echo started; exec sleep 600'
+checkx "a brief on stdin is refused" 'o=$(echo "do this" | RG "spawn gate --input pass x"); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+checkx "a spawn without --input is refused" 'o=$(RG "spawn gate x" </dev/null); [[ "$o" == *"\"reason\":\"bad-input\""* ]]'
+checkx "--obtain is refused" 'o=$(RG "spawn gate --obtain db.read --input pass x" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+checkx "the manager cannot spawn one" 'o=$(mgr agent spawn gate --task x); [[ "$o" != *g-* ]]'
+GP=$(grun pass)
+checkx "a run spawns over ssh ($GP)" '[[ "$GP" =~ ^g-[a-z2-7]{6}$ ]]'
+check "it finishes" gwait "$GP"
+checkx "it passed, exit 0 ($(gres "$GP"))" '[ "$(gres "$GP")" = passed/exit/0 ]'
+checkx "it has a finished_at" '[ -n "$(gfield "$GP" "r.get(\"finished_at\",\"\")")" ]'
+checkx "its attach recorded podman start's own status, 0" '[ "$(G sh -c "cat ~/.lever/agents/lever/$GP/output/status")" = 0 ]'
+checkx "lever agent list shows it finished" 'LA list | grep -E "^$GP .*finished: passed" >/dev/null'
+GO=$(gout "$GP")
+echo "$GO" | head -6 | sed 's/^/      | /'
+checkx "fetch returns its stdout and stderr" '[[ "$GO" == *out-line* && "$GO" == *err-line* ]]'
+checkx "it had no network but loopback" '[[ "$GO" == *"nets: lo"* ]]'
+checkx "it had no capability" '[[ "$GO" == *"CapEff:	0000000000000000"* ]]'
+checkx "it ran as uid 1000" 'printf "%s\n" "$GO" | grep -qx 1000'
+checkx "what it wrote in results/ is apart from the output" 'RG "fetch $GP" </dev/null | tar -xOf - results/lever-run/output.log | grep -q "forged passed"'
+checkx "its container is gone" '! X ps -a --format "{{.Names}}" | grep -qx "lever--$GP"'
+for c in "suspend $GP" "resume $GP"; do
+	checkx "remote $c is refused" 'o=$(RG "$c" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+done
+# Its exit is not 0, so under pipefail it cannot be piped to the check.
+wr=$(cd "$INST" && "$LEVER" worker resume "$GP" --json 2>/dev/null)
+echo "      | $wr" | cut -c1-300
+checkx "lever worker resume is refused" '[[ "$wr" == *"\"reason\":\"command-run\""* ]]'
+checkx "lever msg send is refused" '! (cd "$INST" && "$LEVER" msg send --to "$GP" hi 2>&1) | grep -q Sent'
+GF=$(grun fail); gwait "$GF"
+checkx "a failing run is failed, exit 3 ($(gres "$GF"))" '[ "$(gres "$GF")" = failed/exit/3 ]'
+GM=$(grun oom); gwait "$GM"
+checkx "a run past its memory ends by oom ($(gres "$GM"))" '[[ "$(gres "$GM")" == failed/oom/* ]]'
+GK=$(grun kill); gwait "$GK"
+checkx "a killed run ends by a signal ($(gres "$GK"))" '[ "$(gres "$GK")" = failed/signal/137 ]'
+GL=$(grun left); t0=$SECONDS; gwait "$GL"
+checkx "a run that leaves processes ends at once ($((SECONDS - t0))s, $(gres "$GL"))" '[ "$(gres "$GL")" = passed/exit/0 ] && [ $((SECONDS - t0)) -lt 60 ]'
+checkx "and none of them is left in the VM" '! G pgrep -f "sleep 90[01]" >/dev/null'
+GS=$(grun seq); gwait "$GS"
+checkx "output under 2 MiB comes back whole" '[ "$(gout "$GS" | md5sum)" = "$(seq 1 200000 | md5sum)" ]'
+GB=$(grun big); gwait "$GB"
+gout "$GB" > "$WORK/big.log"
+checkx "longer output keeps its head and tail, with the cut marked" 'head -c 1048576 "$WORK/big.log" | cmp -s - <(seq 1 2000000 | head -c 1048576) && tail -c 1048576 "$WORK/big.log" | cmp -s - <(seq 1 2000000 | tail -c 1048576) && grep -q "lever cut the output here" "$WORK/big.log"'
+GR=$(grun long)
+check "a run is listed running while it runs" waitrun 30 grunning "$GR"
+checkx "fetch returns its output while it runs" 'waitfor 15 "gout $GR | grep -q started"'
+checkx "and says it is the output so far" 'gout "$GR" | grep -q "had not been seen to end"'
+rd=$(RG "destroy $GR --stop" </dev/null)
+checkx "destroy with --stop ends it as stopped" '[[ "$rd" == *"\"ok\":true"* ]] && LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; r=a[0][\"run\"]; sys.exit(0 if r[\"result\"]==\"failed\" and r[\"ended_by\"]==\"stopped\" and \"exit_code\" not in r else 1)" "$GR"'
+RG "fetch $GR" </dev/null > "$WORK/gate-archive.tar"
+checkx "a destroyed run's output comes from its archive" 'tar -xOf "$WORK/gate-archive.tar" lever-run/output.log | grep -q started && [ "$(stat -c %a "$INST/.lever-state/agent-archives/$GR/output.log")" = 600 ]'
+checkx "a destroyed run is never restored" 'o=$(RG "restore $GR" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+GX=$(grun outside)
+check "a run stopped from outside Lever runs first" waitrun 30 grunning "$GX"
+X stop --time 2 "lever--$GX" >/dev/null 2>&1
+gwait "$GX"
+checkx "a run podman stopped from outside Lever is not passed ($(gres "$GX"))" '[[ "$(gres "$GX")" == failed/* ]]'
+for g in "$GP" "$GF" "$GM" "$GK" "$GL" "$GS" "$GB" "$GX"; do RG "destroy $g" </dev/null >/dev/null; done
+checkx "finished runs are destroyed without --stop" '! RG "list" </dev/null | grep -q "\"g-"'
 
 say "archives and restore (T0658)"
 aj=$(LA archives --json)
@@ -1090,12 +1402,18 @@ check "doctor: no failed row" no_failed_row
 if [ "$FOCUS" = 0 ]; then
 say "lever stop, then lever up (agents resume)"
 stx0=$(mtx)
+# A command run going at the stop ends as stopped and is never run again.
+mkdir -p "$INST/gate-inputs/stop" && printf 'echo run-$$ >> /workspace/count; exec sleep 600\n' > "$INST/gate-inputs/stop/run.sh"
+GT=$(LA spawn gate --input stop --json | jname)
+waitfor 30 '[ -s "$INST/workspace/gates/$GT/count" ]'
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -3)
 checkx "lever stop suspends the worker through podman (no container)" '! X ps -a --format "{{.Names}}" | grep -qx lever--worker'
 checkx "and the manager: no container" '! many'
 checkx "the manager's record reads suspended ($(mrec desired))" '[ "$(mrec desired)" = suspended ]'
 (cd "$INST" && timeout 900 "$LEVER" stop 2>&1 | tail -3)
 up 15
+checkx "lever stop ended the command run as stopped, and up did not run it again" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"phase\"]==\"finished\" and a[0][\"run\"][\"ended_by\"]==\"stopped\" else 1)" "$GT" && [ "$(wc -l < "$INST/workspace/gates/$GT/count")" = 1 ]'
+LA destroy "$GT" >/dev/null
 checkx "the worker's record reads suspended after lever up" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[\"worker\"][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json"'
 check "the manager runs after the resume" running
 checkx "its record reads running ($(mrec desired))" '[ "$(mrec desired)" = running ]'
@@ -1475,12 +1793,14 @@ checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.le
 kill "$FAKE_UP" 2>/dev/null
 # Subscription mode (llm_auth: subscription, manager.credential_file): the
 # token reaches the manager through an env file Lever stages for its start
-# and removes after it.
+# and removes after it. A closed agent template needs api-key, so shut is
+# opened for this run; teardown follows, so nothing restores it.
 python3 - "$INST/lever.yaml" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
 s = s.replace("  llm_auth: api-key\n", "  llm_auth: subscription\n", 1)
+s = s.replace("    egress: closed\n    input_root: inputs\n", "    egress: open\n    input_root: inputs\n", 1)
 s = "".join(l for l in s.splitlines(True) if not l.startswith(("  oauth_token_file:", "  llm_upstream:")))
 s = s.replace("  prompt_file: manager.md\n", "  prompt_file: manager.md\n  credential_file: oauth-token\n", 1)
 open(p, "w").write(s)

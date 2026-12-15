@@ -19,8 +19,8 @@ const pageSpawnsPerHour = 10
 
 // pageSpawn is POST PathOperatorAgentSpawn with a login: the host's `lever
 // agent spawn`, from the page (plan 4.8). The same route and checks, plus:
-// the login is an operator; the page cannot choose grants (Obtain) or a
-// creator (By); the task holds no control or hidden character; and 10
+// the login is an operator; the page cannot choose grants (Obtain), a
+// creator (By) or an input (Input); the task holds no control or hidden character; and 10
 // starts an hour for the login. The spawn runs with the operator's
 // templates and limits, but its audit lines and the record's creator name
 // the login (remote:<login>), so the manager cannot reach the agent by
@@ -34,9 +34,9 @@ func (b *Broker) pageSpawn(w http.ResponseWriter, r *http.Request, req SpawnRequ
 		refuse(w, ReasonRoomNotAllowed, "only an operator starts agents", http.StatusForbidden)
 		return
 	}
-	if len(req.Obtain) > 0 || req.By != "" {
-		b.audit("agent", actor, "deny", "spawn from the page: obtain or by")
-		refuse(w, ReasonBadRequest, "bad request: the page may not choose grants or a creator", http.StatusBadRequest)
+	if len(req.Obtain) > 0 || req.By != "" || req.Input != "" {
+		b.audit("agent", actor, "deny", "spawn from the page: obtain, by or input")
+		refuse(w, ReasonBadRequest, "bad request: the page may not choose grants, a creator or an input", http.StatusBadRequest)
 		return
 	}
 	if req.Task != "" {

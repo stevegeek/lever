@@ -35,7 +35,8 @@ tree. The manager's ticket is therefore no longer staged in the tree, where othe
 mount it. Lever computes these paths, and the manager's tree mount sources, from the agent's name
 and the tree at every use and never stores them, so a damaged record cannot aim a mount. The
 manager also gets the `manager.read_only` mounts ([§5.1.1](/security-model/config-trust/)) and,
-under `nested_virt`, `/dev/kvm` (§2.4). Three checks keep those mounts where they should be: on
+under `nested_virt`, `/dev/kvm` (§2.4); a spawned agent with an input, that directory of its
+workspace over itself, read-only ([§4.6](/security-model/worker-isolation/)). Three checks keep those mounts where they should be: on
 the host before every start, in the guest before `podman create`, and from the guest kernel's mount
 table before the container runs anything, which removes a container whose mounts differ.
 
@@ -139,7 +140,48 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   `manager.allow_ports`, a rule changed by hand) it rebuilds them atomically, taking the alias from
   the live chains when the closed chain blocks the lookup.
 
-**Enforcement** lives in the jail's network namespace, for both postures. A **non-privileged** agent
+- **`templates[].egress: closed` (one template, in either posture):** each agent of the template
+  gets a second, narrower ruleset in its **own container's** network namespace
+  (`internal/egress/container.go`). All three chains of the filter table default to DROP; out, it
+  ACCEPTs loopback and TCP to the host alias's IPv4 address on the broker's jail port, and REJECTs
+  the rest, over IPv4 and IPv6; in, only loopback and replies on that connection. The REJECT is
+  answered inside the namespace, so nothing leaves it and a client fails at once. The alias address is the one
+  the jail chain was built with, never read from a container. `LEVER_EGRESS` still applies to what
+  leaves the guest, so this only narrows: a template cannot open a closed jail (refused at load).
+  Lever installs it between `podman init`, which makes the namespace, and `podman start`, which
+  runs the image's first process; reads both families back and compares them with what it installed;
+  and checks that the container's first process is the same before and after the start. On a failure
+  it removes the container. A start makes a new namespace, so every start and resume does this again.
+  Two limits of that. If the waiting first process dies between the last check and `podman start`,
+  podman makes the container's namespace again, without rules, and the image runs open until the
+  check after the start, moments later, removes it. And if that removal fails, the container lives
+  on: the start has failed, the agent is listed as `unproven` and not as closed, and the next
+  resume reads the live rules, removes a container without them, and refuses when it cannot.
+  Changing the rules takes `CAP_NET_ADMIN` over the namespace. A closed agent's container is created
+  with `--cap-drop=all` and runs as an ordinary user, so none of its processes has that capability,
+  and no setuid program gives it, whichever user namespace owns the network namespace. The rules
+  are IP rules: raw link-layer packets, which they do not see, need `CAP_NET_RAW`, dropped with the
+  rest, and they say nothing about `AF_VSOCK`, the virtual machine's own socket family, which the
+  stack e2e probes. A closed agent still reaches the model and the broker tools it was granted: a
+  broker tool that fetches from the internet is a way out for it.
+- **The model API under closed egress.** The model API itself can reach out on an agent's behalf,
+  so the broker's `/llm` proxy holds a closed agent (the jail's `egress: closed`, its template's, or
+  its runtime record's, and any agent whose record cannot be read) to requests that reach nowhere
+  else (`internal/broker/llmclosed.go`). It reads the body whole (at most 32 MiB; an encoded body is
+  refused) and refuses, with a 400 in the API's error shape, logged and counted in the usage ledger,
+  a body with a `tools[]` entry whose `type` is anything but `custom` (no type is a client tool:
+  every server-side tool, `web_search_*`, `web_fetch_*`, `code_execution_*` and the rest, is
+  refused), a top-level field outside a fixed list (`model`, `messages`, `system`, `max_tokens`,
+  `metadata`, `stop_sequences`, `stream`, `temperature`, `top_k`, `top_p`, `tools`, `tool_choice`,
+  `thinking`, `service_tier`, `context_management`, `output_config`, `output_format`: so
+  `mcp_servers`, which the API dials, and `container` are refused), any content `source` of type
+  `url` (the API would fetch it), and a body it cannot read as the API would: not UTF-8, not one
+  JSON object, a key twice in one object, or nested past 256 levels. `GET /v1/models` must carry no
+  body. The paths the proxy allows are only the Messages API, its token count and the model list,
+  none of which reaches out besides. A field the API adds later is refused until the list names
+  it; an open agent's requests are passed through as before.
+
+**Enforcement** of the instance's posture lives in the jail's network namespace, for both postures. A **non-privileged** agent
 container is in a separate namespace from the rules and cannot flush them; reaching the rules would
 require a container/namespace escape (which reduces to the kernel/runtime caveats in [§8](/security-model/compromise/)).
 

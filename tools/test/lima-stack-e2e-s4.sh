@@ -405,7 +405,7 @@ checkx "worker's first 20 whole-room posts in pair are ok, the 21st is refused (
 
 say "start an agent from the page"
 code=$(areq "$OPERATOR" GET /lever/api/templates); tl=$(aout '",".join(sorted(t["name"] for t in d.get("templates") or []))')
-checkx "the operator lists the templates ($code: $tl)" '[ "$code" = 200 ] && [ "$tl" = "sealed,session" ]'
+checkx "the operator lists the templates ($code: $tl)" '[ "$code" = 200 ] && [ "$tl" = "gate,sealed,session,shut" ]'
 code=$(areq "$OPERATOR" POST /lever/api/agents '{"template":"session","task":"Say hello, then wait.","label":"e2e-page"}')
 S5=$(aout 'd.get("name", "")'); echo "      | $(cat "$WORK/areq.out")" | cut -c1-250
 checkx "an operator starts an agent from session ($code, $S5)" '[ "$code" = 201 ] && [[ "$S5" =~ ^s-[a-z2-7]{6}$ ]]'

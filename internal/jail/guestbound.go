@@ -68,6 +68,11 @@ func RunGuestBounded(ctx context.Context, r proc.Runner, name string, args ...st
 	return runGuestBounded(ctx, r, name, args...)
 }
 
+// RunGuestBoundedStdin is RunGuestBounded with stdin.
+func RunGuestBoundedStdin(ctx context.Context, r proc.Runner, stdin io.Reader, name string, args ...string) (proc.Result, error) {
+	return runGuestBoundedStdin(ctx, r, stdin, name, args...)
+}
+
 func runGuestBoundedStdin(ctx context.Context, r proc.Runner, stdin io.Reader, name string, args ...string) (proc.Result, error) {
 	n, a := guestBounded(ctx, name, args...)
 	res, err := r.RunStdin(ctx, stdin, nil, n, a...)

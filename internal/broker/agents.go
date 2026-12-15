@@ -12,6 +12,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/broker/rules"
+	"github.com/stevegeek/lever/internal/cmdrun"
 )
 
 // agentRegistry holds the workers the broker may drive, each with the spec
@@ -83,6 +84,14 @@ type AgentRecord struct {
 	// Obtain is the subset of its template's obtain its spawner chose
 	// (spawn --obtain), fixed at spawn; nil: the template's whole obtain.
 	Obtain []GrantRef `json:"obtain"`
+	// Input is the directory under its template's input_root its spawner
+	// named (spawn --input), copied into its workspace at InputDir.
+	Input string `json:"input,omitempty"`
+	// Kind is KindCommand for a command run, fixed at spawn; "" is an agent.
+	Kind string `json:"kind,omitempty"`
+	// Run is how a command run ended, as the runtime read it from podman;
+	// unset while it runs.
+	Run *cmdrun.Result `json:"run,omitempty"`
 }
 
 // GrantRef is one (tool, op) capability grant, as a record keeps it.
@@ -113,6 +122,7 @@ func agentObtain(t TemplateSpec, rec AgentRecord) []rules.Grant {
 // reserveOpt is what a spawn records beyond the template's own fields.
 type reserveOpt struct {
 	obtain []GrantRef
+	input  string
 }
 
 // AgentsState is the registry file.
@@ -148,6 +158,12 @@ type TemplateSpec struct {
 	// IdleSuspend suspends an agent waiting at its prompt this long (0:
 	// never).
 	IdleSuspend time.Duration
+	// EgressClosed is egress: closed: the template's agents get their own
+	// closed rules.
+	EgressClosed bool
+	// InputRoot is the host directory a spawn's --input is named under ("":
+	// it takes none).
+	InputRoot string
 	// Sealed is messaging: none (AgentRecord.Sealed).
 	Sealed bool
 	// Rooms are the configured rooms every agent of the template is in
@@ -162,6 +178,9 @@ type TemplateSpec struct {
 	// Default is the one used when a spawn names none.
 	Sizes         []MemorySize
 	DefaultMemory MemorySize
+	// Command makes the template's instances command runs (commandrun.go):
+	// the argv each runs once.
+	Command []string
 }
 
 // MemorySize is one memory limit an agent may be spawned with.
@@ -287,8 +306,11 @@ func (r *agentRegistry) load(templates []TemplateSpec, st AgentsState, tree stri
 // template were gone: its old directory is no longer read-only for the
 // manager nor checked against the other agents' dirs, so only destroy (which
 // acts on the directory spawn made, by its device and inode) may touch it.
+//
+// A record of another kind than its template's now is not in place either:
+// a command run is never driven as an agent, nor an agent as a command run.
 func inPlace(rec AgentRecord, t TemplateSpec) bool {
-	return rec.Dir != "" && rec.Dir == strings.TrimSuffix(t.DirRoot, "/")+"/"+rec.Name
+	return rec.Dir != "" && rec.Dir == strings.TrimSuffix(t.DirRoot, "/")+"/"+rec.Name && rec.Kind == kindOf(t)
 }
 
 // bareSpec is enough of a spec to destroy an agent whose template is gone
@@ -307,6 +329,7 @@ func bareSpec(rec AgentRecord, tree string) WorkerSpec {
 func spawnedSpec(t TemplateSpec, rec AgentRecord) WorkerSpec {
 	s := t.Worker(rec.Name)
 	s.spawned = true
+	s.EgressClosed, s.Input = t.EgressClosed, rec.Input != ""
 	if rec.Sealed {
 		s.MessageMode = agentrt.MessageModeOwner
 	}
@@ -388,7 +411,7 @@ func (r *agentRegistry) usable(name string) bool {
 		return ok
 	}
 	t, tmpl := r.templates[rec.Template]
-	return rec.State == AgentActive && tmpl && inPlace(*rec, t)
+	return rec.State == AgentActive && tmpl && inPlace(*rec, t) && !rec.IsCommand()
 }
 
 // delegateTemplateOf is the policy's template resolver: agent's template
@@ -404,7 +427,7 @@ func (r *agentRegistry) delegateTemplateOf(requester, agent, manager string) (st
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	target, ok := r.records[agent]
-	if !ok || target.State != AgentActive {
+	if !ok || target.State != AgentActive || target.IsCommand() {
 		return "", false
 	}
 	t, ok := r.templates[target.Template]
@@ -426,7 +449,7 @@ func (r *agentRegistry) activeTemplateOf(name string) (string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	rec, ok := r.records[name]
-	if !ok || rec.State != AgentActive {
+	if !ok || rec.State != AgentActive || rec.IsCommand() {
 		return "", false
 	}
 	if t, ok := r.templates[rec.Template]; !ok || !inPlace(*rec, t) {
@@ -583,7 +606,7 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 	}
 	rec := &AgentRecord{Name: name, Template: t.Name, Label: label, CreatedBy: createdBy, CreatedAt: now.UTC(),
 		State: AgentSpawning, Dir: strings.TrimSuffix(t.DirRoot, "/") + "/" + name,
-		Memory: size.Name, MemoryBytes: size.Bytes, Sealed: t.Sealed}
+		Memory: size.Name, MemoryBytes: size.Bytes, Sealed: t.Sealed, Kind: kindOf(t)}
 	if t.MaxRuntime > 0 {
 		rec.Deadline, rec.OnDeadline = rec.CreatedAt.Add(t.MaxRuntime), t.OnDeadline
 	}
@@ -591,6 +614,7 @@ func (r *agentRegistry) reserve(t TemplateSpec, size MemorySize, createdBy, labe
 		if o.obtain != nil {
 			rec.Obtain = append([]GrantRef{}, o.obtain...)
 		}
+		rec.Input = o.input
 	}
 	r.records[name] = rec
 	if err := r.saveLocked(); err != nil {

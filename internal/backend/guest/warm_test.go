@@ -79,7 +79,7 @@ func TestProvisionStampRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boot, err := exec.Command("/bin/bash", "-c", bootKeyScript+"bootkey").Output()
+	boot, err := exec.Command("/bin/bash", "-c", BootKeyScript+"bootkey").Output()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,6 +38,7 @@ func TestPageSpawnRefusals(t *testing.T) {
 		{"an agent's name", `{"login":"worker","template":"session","task":"x"}`, http.StatusForbidden, ReasonRoomNotAllowed},
 		{"grants", `{"login":"op@x","template":"session","task":"x","obtain":["db.read"]}`, http.StatusBadRequest, ReasonBadRequest},
 		{"a creator", `{"login":"op@x","template":"session","task":"x","by":"ssh:sched"}`, http.StatusBadRequest, ReasonBadRequest},
+		{"an input", `{"login":"op@x","template":"session","task":"x","input":"ticket-1"}`, http.StatusBadRequest, ReasonBadRequest},
 		{"an unknown field", `{"login":"op@x","template":"session","task":"x","creator":"me"}`, http.StatusBadRequest, ReasonBadRequest},
 		{"a control character", `{"login":"op@x","template":"session","task":"go\u0007"}`, http.StatusBadRequest, ReasonBadTask},
 		{"a hidden character", `{"login":"op@x","template":"session","task":"go​ on"}`, http.StatusBadRequest, ReasonBadTask},

@@ -26,7 +26,7 @@ func hostRuntime(b backend.Backend, app *config.App, st state.State) (broker.Wor
 	if err != nil {
 		return nil, nil, err
 	}
-	pr, err := brokerctl.HostRuntime(app, st, b.JailRunner(), b.RunUID(), id)
+	pr, err := brokerctl.HostRuntime(app, st, b.JailRunner(), b.RunUID(), id, b.HostAliasV4())
 	if err != nil {
 		return nil, nil, err
 	}

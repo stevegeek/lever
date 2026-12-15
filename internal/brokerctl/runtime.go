@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"path/filepath"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/common"
 	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
@@ -39,7 +41,12 @@ const guestHomeResolveTimeout = 20 * time.Second
 // nil with ErrStateInTree when the state directory is inside the tree (or
 // cannot be placed: fail closed); nil with a nil error before the first
 // lever up (instanceID "": no agent has run yet).
-func HostRuntime(app *config.App, st state.State, jr proc.Runner, uid, instanceID string) (*podmanrt.Runtime, error) {
+//
+// aliasV4 is the host alias's IPv4 address as the guest resolved it at the
+// bring-up, the one the jail's egress chain allows and agents dial
+// (DispatchConfig.BrokerURL); with the broker's jail port it is all a closed
+// agent may reach. "", or no IPv4 address: no closed agent starts.
+func HostRuntime(app *config.App, st state.State, jr proc.Runner, uid, instanceID, aliasV4 string) (*podmanrt.Runtime, error) {
 	if inside, err := StateInsideTreeErr(app, st); err != nil {
 		return nil, fmt.Errorf("%w (%v)", ErrStateInTree, err)
 	} else if inside {
@@ -66,10 +73,21 @@ func HostRuntime(app *config.App, st state.State, jr proc.Runner, uid, instanceI
 		Tree:            common.MountDest,
 		UID:             uid,
 		GuestHome:       home,
+		Broker:          brokerAddr(aliasV4, app.EffectiveJailPort()),
 		LockDir:         st.RuntimeLocks(),
 		InstructionsDir: filepath.Dir(st.RuntimeInstructions("x")),
 		Credential:      credentialReader(app),
 	})
+}
+
+// brokerAddr is the broker's address for podmanrt.Config.Broker; the zero
+// value for anything but an IPv4 address.
+func brokerAddr(aliasV4 string, port int) netip.AddrPort {
+	a, err := netip.ParseAddr(aliasV4)
+	if err != nil || !a.Is4() || port < 1 || port > 65535 {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(a, uint16(port))
 }
 
 // credentialReader reads manager.credential_file at every start of a
@@ -92,6 +110,8 @@ type brokerRuntime struct{ *podmanrt.Runtime }
 var (
 	_ broker.WorkerRuntime  = brokerRuntime{}
 	_ broker.SpawnedStarter = brokerRuntime{}
+	_ broker.ShapedRuntime  = brokerRuntime{}
+	_ broker.CommandRuntime = brokerRuntime{}
 )
 
 // BrokerRuntime wraps pr for the broker's worker and spawned-agent verbs.
@@ -159,6 +179,44 @@ func (r brokerRuntime) Delete(ctx context.Context, agent, project string) error 
 // StartSpawned creates a spawned agent.
 func (r brokerRuntime) StartSpawned(ctx context.Context, o agentrt.StartOpts) error {
 	return r.StartKind(ctx, o, podmanrt.KindSpawned)
+}
+
+// StartSpawnedShaped creates a spawned agent with sh.
+func (r brokerRuntime) StartSpawnedShaped(ctx context.Context, o agentrt.StartOpts, sh broker.SpawnShape) error {
+	return r.StartShaped(ctx, o, podmanrt.KindSpawned, podmanrt.Shape{EgressClosed: sh.EgressClosed, Input: sh.Input})
+}
+
+// StartCommand creates and starts a command run.
+func (r brokerRuntime) StartCommand(ctx context.Context, o broker.CommandStart) error {
+	return r.Runtime.StartCommand(ctx, podmanrt.CommandOpts{Name: o.Name, Image: o.Image, Workspace: o.Workspace, Command: o.Command,
+		Memory: o.Memory, CPU: o.CPU, EgressClosed: o.EgressClosed, Input: o.Input, Timeout: o.Timeout})
+}
+
+// SettleCommand: a run with no record is lost (broker.CommandRuntime).
+func (r brokerRuntime) SettleCommand(ctx context.Context, name string) (cmdrun.Result, bool, error) {
+	res, done, err := r.Runtime.SettleCommand(ctx, name)
+	if errors.Is(err, podmanrt.ErrNoRecord) {
+		return cmdrun.Lost(time.Now()), true, nil
+	}
+	return res, done, err
+}
+
+// StopCommand: a run with no record is lost (broker.CommandRuntime).
+func (r brokerRuntime) StopCommand(ctx context.Context, name, ending string) (cmdrun.Result, error) {
+	res, err := r.Runtime.StopCommand(ctx, name, ending)
+	if errors.Is(err, podmanrt.ErrNoRecord) {
+		return cmdrun.Lost(time.Now()), nil
+	}
+	return res, err
+}
+
+// CommandOutput: a run with no record has none (broker.CommandRuntime).
+func (r brokerRuntime) CommandOutput(ctx context.Context, name string) ([]byte, error) {
+	out, err := r.Runtime.CommandOutput(ctx, name)
+	if errors.Is(err, podmanrt.ErrNoRecord) {
+		return nil, nil
+	}
+	return out, err
 }
 
 // ManagerRecord reports the manager's record for apply.Deps.ManagerRecord:

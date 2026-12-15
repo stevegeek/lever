@@ -402,7 +402,7 @@ func (b *Broker) handleOperatorAgentArchives(w http.ResponseWriter, _ *http.Requ
 		if parts.conversation != nil {
 			e.TranscriptBytes = parts.conversation.bytes
 		}
-		e.Restorable = e.Problem == "" && configured && (parts.workspace != nil || parts.conversation != nil)
+		e.Restorable = e.Problem == "" && configured && !rec.IsCommand() && (parts.workspace != nil || parts.conversation != nil)
 		out.Archives = append(out.Archives, e)
 	}
 	writeJSON(w, out)
@@ -500,7 +500,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 		return
 	}
 	rec, ok := b.destroyedRecord(w, actor, verb, req.Archive, req.By)
-	if !ok {
+	if !ok || b.refuseCommandRun(w, actor, "restore", rec.Name) {
 		return
 	}
 	// Held through the spawn: gc and archive-delete wait for it.

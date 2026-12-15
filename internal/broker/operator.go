@@ -28,6 +28,9 @@ func (b *Broker) handleOperatorNote(w http.ResponseWriter, r *http.Request) {
 		name = b.manager
 	}
 	cn, slug, toManager, ok := b.identity(name)
+	if !ok && b.refuseCommandRun(w, operatorActor, "note", name) {
+		return
+	}
 	if !ok || req.To == "" {
 		b.audit("msg", "operator", "deny", "note->"+req.To+": unknown agent")
 		http.Error(w, "unknown agent", http.StatusBadRequest)
@@ -120,6 +123,9 @@ func (b *Broker) handleOperatorWorkerResume(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	spec, ok := b.workerSpec(req.Worker)
+	if !ok && b.refuseCommandRun(w, operatorActor, "resume", req.Worker) {
+		return
+	}
 	if !ok {
 		b.audit("worker", operatorActor, "deny", "resume: not a declared worker")
 		refuse(w, ReasonNotAWorker, "not a declared worker (the manager is resumed with `lever up`)", http.StatusForbidden)
@@ -191,6 +197,10 @@ func (b *Broker) wakeFor(w http.ResponseWriter, r *http.Request, who ResumeFor) 
 		return
 	}
 	if phase == agentrt.PhaseRunning {
+		if b.unsealedRunning(ctx, spec) {
+			b.resumeRecord(ctx, w, spec, phase, actor)
+			return
+		}
 		b.audit("worker", actor, "allow", "wake "+spec.Name+": already running")
 		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
 		return

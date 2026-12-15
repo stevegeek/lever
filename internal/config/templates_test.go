@@ -1,6 +1,7 @@
 package config
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -98,6 +99,38 @@ func TestTemplateRefusals(t *testing.T) {
 			}
 			rejectNoHost(t, base+tc.body, tc.want)
 		})
+	}
+}
+
+// Template egress: unset follows the jail, closed seals the template's
+// agents, and nothing widens a closed jail.
+func TestTemplateEgress(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	mustWriteFile(t, key, "sk-x\n")
+	apiKey := strings.Replace(templateBase, "llm_auth: subscription", "llm_auth: api-key\n  api_key_file: "+key, 1)
+	closedJail := "egress: closed\n" + apiKey
+	for name, tc := range map[string]struct {
+		body           string
+		sealed, closed bool
+	}{
+		"unset, open jail":    {apiKey + sessionTmpl, false, false},
+		"open, open jail":     {apiKey + sessionTmpl + "    egress: open\n", false, false},
+		"closed, open jail":   {apiKey + sessionTmpl + "    egress: closed\n", true, true},
+		"unset, closed jail":  {closedJail + sessionTmpl, false, true},
+		"closed, closed jail": {closedJail + sessionTmpl + "    egress: closed\n", true, true},
+	} {
+		app := loadTemplates(t, tc.body)
+		tm, _ := app.TemplateByName("session")
+		if tm.EgressSealed() != tc.sealed || app.TemplateEgressClosed(tm) != tc.closed {
+			t.Errorf("%s: sealed %v, closed %v", name, tm.EgressSealed(), app.TemplateEgressClosed(tm))
+		}
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"open in a closed jail": {closedJail + sessionTmpl + "    egress: open\n", "cannot widen the jail"},
+		"unknown value":         {apiKey + sessionTmpl + "    egress: sealed\n", "want closed|open"},
+		"subscription":          {templateBase + sessionTmpl + "    egress: closed\n", "api-key"},
+	} {
+		t.Run(name, func(t *testing.T) { rejectNoHost(t, tc.body, tc.want) })
 	}
 }
 

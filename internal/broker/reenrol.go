@@ -294,11 +294,11 @@ func (b *Broker) bounceForReenrol(ctx context.Context, cn, slug string) (verb st
 	case phase == agentrt.PhaseRunning:
 		verb = "suspend+resume"
 		if err = b.runtime.Suspend(ctx, slug, b.instanceProject); err == nil {
-			err = b.runtime.Resume(ctx, slug, b.instanceProject)
+			err = b.resumeAgent(ctx, slug, "")
 		}
 	case resumes:
 		verb = "resume"
-		err = b.runtime.Resume(ctx, slug, b.instanceProject)
+		err = b.resumeAgent(ctx, slug, "")
 	default:
 		b.audit("reenrol", cn, "error", "natural lapse detected but agent "+slug+" is in phase "+phase+" — not bounceable, run `lever up`")
 		return "", false

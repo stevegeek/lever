@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli/clitest"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -40,6 +42,28 @@ func TestAgentSpawnPostsToTheOperatorSocket(t *testing.T) {
 	}
 }
 
+// --input is sent; an empty or unsafe one is refused before anything is
+// sent, never taken as no input.
+func TestAgentSpawnInput(t *testing.T) {
+	dir := msgDir(t)
+	t.Chdir(dir)
+	rec := startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentSpawn: {body: `{"name":"s-abc234","template":"session","phase":"running","input":"t-412","egress":"closed"}`}})
+	for _, bad := range []string{"", "../x", "a/b"} {
+		out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "spawn", "session", "--json", "--input", bad)
+		if exitCodeOf(err) != exitWorkerRefused || len(rec.all()) != 0 || !strings.Contains(out, broker.ReasonBadInput) {
+			t.Fatalf("%q: %v (%s), %d requests", bad, err, out, len(rec.all()))
+		}
+	}
+	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "spawn", "session", "--json", "--input", "t-412")
+	if err != nil || !strings.Contains(out, `"input":"t-412"`) || !strings.Contains(out, `"egress":"closed"`) {
+		t.Fatalf("%v (%s)", err, out)
+	}
+	var got broker.SpawnRequest
+	if reqs := rec.all(); len(reqs) != 1 || json.Unmarshal([]byte(reqs[0].body), &got) != nil || got.Input != "t-412" {
+		t.Fatalf("%+v", rec.all())
+	}
+}
+
 // A refusal keeps its reason and exit code, in --json too.
 func TestAgentSpawnRefusals(t *testing.T) {
 	for _, tc := range []struct {
@@ -51,6 +75,7 @@ func TestAgentSpawnRefusals(t *testing.T) {
 		{http.StatusConflict, broker.ReasonTemplateBusy, exitWorkerBusy},
 		{http.StatusNotFound, broker.ReasonNoTemplate, exitWorkerRefused},
 		{http.StatusBadRequest, broker.ReasonBadLabel, exitWorkerRefused},
+		{http.StatusBadRequest, broker.ReasonBadInput, exitWorkerRefused},
 		{http.StatusBadGateway, broker.ReasonNotLive, exitWorkerResumeFailed},
 	} {
 		dir := msgDir(t)
@@ -99,14 +124,14 @@ func TestAgentList(t *testing.T) {
 	dir := msgDir(t)
 	t.Chdir(dir)
 	startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentList: {body: `{"templates":[{"name":"session","prefix":"s","max_instances":4,"max_running":2,"instances":1,"running":1,"manager_may":true,` +
-		`"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592}],"memory_default":"4GiB"}],"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},` +
-		`"agents":[{"name":"s-abc234","template":"session","label":"PR \u001b42","created_by":"operator","created_at":"2026-11-22T12:00:00Z","state":"active","dir":"sessions/s-abc234","phase":"running","memory":"8GiB"}]}`}})
+		`"memory_sizes":[{"name":"4GiB","bytes":4294967296},{"name":"8GiB","bytes":8589934592}],"memory_default":"4GiB","egress":"closed"}],"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128},` +
+		`"agents":[{"name":"s-abc234","template":"session","label":"PR \u001b42","created_by":"operator","created_at":"2026-11-22T12:00:00Z","state":"active","dir":"sessions/s-abc234","phase":"running","memory":"8GiB","egress":"unproven"}]}`}})
 	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "list")
 	if err != nil {
 		t.Fatalf("%v (%s)", err, out)
 	}
 	for _, want := range []string{"session", "1/4", "1/2", "operator, manager", "s-abc234", "active", "running", "2026-11-22 12:00",
-		"4GiB* 8GiB", "memory budget: 8GiB used of 30GiB, 22GiB free", "running  8GiB"} {
+		"EGRESS", "4GiB* 8GiB  closed", "running  8GiB    unproven", "memory budget: 8GiB used of 30GiB, 22GiB free", "running  8GiB"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}
@@ -163,5 +188,27 @@ func TestAgentGCCommand(t *testing.T) {
 	var got broker.GCRequest
 	if reqs := rec.all(); len(reqs) != 1 || json.Unmarshal([]byte(reqs[0].body), &got) != nil || got != (broker.GCRequest{OlderThan: 2 * 86400, DryRun: true}) {
 		t.Fatalf("%+v", rec.all())
+	}
+}
+
+// A finished run's phase column names its result and ending; anything
+// else, a forged result included, leaves the phase as the broker gave it.
+func TestRunPhase(t *testing.T) {
+	two, zero := 2, 0
+	at := time.Now()
+	for _, tc := range []struct {
+		rec  broker.AgentRecord
+		want string
+	}{
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Failed, ExitCode: &two, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, "finished: failed, exit 2"},
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Passed, ExitCode: &zero, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, "finished: passed"},
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Unknown, EndedBy: cmdrun.EndedLost, FinishedAt: at}}, "finished: unknown, lost"},
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Passed, ExitCode: &two, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, ""},
+		{broker.AgentRecord{Kind: broker.KindCommand}, ""},
+		{broker.AgentRecord{Run: &cmdrun.Result{Result: cmdrun.Passed, ExitCode: &zero, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, ""},
+	} {
+		if got := runPhase(tc.rec); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc.rec.Run, got, tc.want)
+		}
 	}
 }

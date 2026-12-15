@@ -34,6 +34,92 @@ type SpawnedStarter interface {
 	StartSpawned(ctx context.Context, o agentrt.StartOpts) error
 }
 
+// SpawnShape is what a spawned agent's record holds beyond StartOpts (which
+// the in-jail binaries share). The zero value is a plain StartSpawned.
+type SpawnShape struct {
+	// EgressClosed gives the agent's container its own rules: the broker's
+	// jail port and loopback, nothing else.
+	EgressClosed bool
+	// Input: the workspace's InputDir is mounted read-only.
+	Input bool
+}
+
+// ShapedRuntime is a WorkerRuntime that can start an agent with a SpawnShape
+// and keep one closed. A spawn that needs a shape is refused on a runtime
+// without it.
+type ShapedRuntime interface {
+	StartSpawnedShaped(ctx context.Context, o agentrt.StartOpts, sh SpawnShape) error
+	// CloseEgress closes agent's record for its next start on. No verb
+	// opens one.
+	CloseEgress(agent string) error
+	// EgressState: whether agent's record is closed, and whether containerID
+	// (its running container, as List gives it) was proven to be.
+	EgressState(agent, containerID string) (closed, sealed bool, err error)
+}
+
+var errNoShapedRuntime = errors.New("the agent runtime cannot start a closed agent, or one with an input")
+
+// startSpawned starts a new spawned agent with spec's shape.
+func (b *Broker) startSpawned(ctx context.Context, spec WorkerSpec, o agentrt.StartOpts) error {
+	if sh := (SpawnShape{EgressClosed: spec.EgressClosed, Input: spec.Input}); sh != (SpawnShape{}) {
+		sr, ok := b.runtime.(ShapedRuntime)
+		if !ok {
+			return errNoShapedRuntime
+		}
+		return sr.StartSpawnedShaped(ctx, o, sh)
+	}
+	if ss, ok := b.runtime.(SpawnedStarter); ok {
+		return ss.StartSpawned(ctx, o)
+	}
+	return b.runtime.Start(ctx, o)
+}
+
+// unsealedRunning reports whether spec's agent, which reads running, is to be
+// closed but not known to be: its record or its template is closed, and the
+// container it runs in was never proven sealed. Such an agent is not
+// "already running": a resume has the runtime prove the container or start
+// it again.
+func (b *Broker) unsealedRunning(ctx context.Context, spec WorkerSpec) bool {
+	sr, ok := b.runtime.(ShapedRuntime)
+	if !ok || !spec.spawned {
+		return false
+	}
+	closed, _, err := sr.EgressState(spec.Name, "")
+	if err == nil && !closed && !spec.EgressClosed {
+		return false
+	}
+	agents, lerr := b.runtime.List(ctx, b.instanceProject)
+	if err != nil || lerr != nil {
+		return true
+	}
+	a := agentrt.FindAgent(agents, spec.Name)
+	if a == nil {
+		return true
+	}
+	_, sealed, err := sr.EgressState(spec.Name, a.ContainerID)
+	return err != nil || !sealed
+}
+
+// resumeAgent is the one way the broker resumes an agent's record. A spawned
+// agent whose template is closed now has its record closed first, so it
+// starts closed however it was spawned; one whose template is no longer
+// closed keeps its record, and stays closed.
+func (b *Broker) resumeAgent(ctx context.Context, name, task string) error {
+	if spec, ok := b.workers.get(name); ok && spec.EgressClosed {
+		sr, ok := b.runtime.(ShapedRuntime)
+		if !ok {
+			return errNoShapedRuntime
+		}
+		if err := sr.CloseEgress(name); err != nil {
+			return fmt.Errorf("closing its egress, as its template says now: %w", err)
+		}
+	}
+	if task != "" {
+		return b.runtime.ResumeTask(ctx, name, b.instanceProject, task)
+	}
+	return b.runtime.Resume(ctx, name, b.instanceProject)
+}
+
 // TicketStager delivers a worker's enrolment envelope to the guest location
 // only that worker's container mounts. It is the only way a worker ticket
 // leaves the broker process.
@@ -93,6 +179,10 @@ type WorkerSpec struct {
 	// MessageMode is the record's message mode at create (agentrt.StartOpts);
 	// empty: the default.
 	MessageMode string
+	// EgressClosed is the template's egress: closed as configured now.
+	EgressClosed bool
+	// Input: the agent was spawned with one (AgentRecord.Input).
+	Input bool
 	// spawned is set by the registry for an agent spawned from a template.
 	spawned bool
 }
@@ -594,7 +684,7 @@ func (b *Broker) startWorker(ctx context.Context, w http.ResponseWriter, spec Wo
 	case phase == agentrt.PhaseRunning && onlyIf != nil:
 		b.audit("worker", actor, "deny", "start "+spec.Name+": already running")
 		refusePhase(w, ReasonAlreadyRunning, phase, "worker "+spec.Name+" is already running; nothing was changed", http.StatusConflict)
-	case phase == agentrt.PhaseRunning:
+	case phase == agentrt.PhaseRunning && !b.unsealedRunning(ctx, spec):
 		// Already running: a no-op. A new task is ignored; a running worker's
 		// task is fixed too.
 		writeJSON(w, wire.WorkerResponse{Worker: spec.Name, Phase: agentrt.PhaseRunning})
@@ -719,7 +809,7 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 	}
 	// A podman agent in phase error, or whose container died, starts again
 	// on a plain resume.
-	resume := b.runtime.Resume
+	task := ""
 	var commit func() error
 	if fresh != nil {
 		// The hub continues a record that reads suspended, task and all, and
@@ -730,17 +820,13 @@ func (b *Broker) resumeRecordAs(ctx context.Context, w http.ResponseWriter, spec
 			refuse(w, ReasonRuntimeError, "runtime error: worker "+spec.Name+" no longer reads stopped, so no new session was started; check `lever worker list` and try again", http.StatusBadGateway)
 			return
 		}
-		if fresh.task != "" {
-			resume = func(ctx context.Context, worker, project string) error {
-				return b.runtime.ResumeTask(ctx, worker, project, fresh.task)
-			}
-		}
+		task = fresh.task
 		if b.beginSession != nil {
 			commit = b.beginSession(spec.Name)
 		}
 	}
 	markChanged(w)
-	err := resume(ctx, spec.Name, b.instanceProject)
+	err := b.resumeAgent(ctx, spec.Name, task)
 	if err != nil {
 		b.audit("worker", actor, "error", "resume "+spec.Name+" (phase "+phase+"): "+err.Error())
 		// Generic wire bodies: a runtime error's text stays in the audit
@@ -942,8 +1028,8 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		Resources: spec.Resources, MessageMode: spec.MessageMode,
 	}
 	start := b.runtime.Start
-	if ss, ok := b.runtime.(SpawnedStarter); ok && spec.spawned {
-		start = ss.StartSpawned
+	if spec.spawned {
+		start = func(ctx context.Context, o agentrt.StartOpts) error { return b.startSpawned(ctx, spec, o) }
 	}
 	if err := start(ctx, opts); err != nil {
 		b.audit("worker", actor, "error", "start "+spec.Name+": "+err.Error())
@@ -1109,7 +1195,7 @@ func (b *Broker) resumeWorker(ctx context.Context, w http.ResponseWriter, spec W
 		refuse(w, ReasonNoRecord, "worker "+spec.Name+" has no record (never started, purged, or a new jail); "+hint, http.StatusNotFound)
 		return
 	}
-	if phase == agentrt.PhaseRunning {
+	if phase == agentrt.PhaseRunning && !b.unsealedRunning(ctx, spec) {
 		b.audit("worker", actor, "allow", "resume "+spec.Name+": already running")
 		// What waits for it goes out now, not on the queue loop's next pass.
 		b.afterResume(spec.Name)

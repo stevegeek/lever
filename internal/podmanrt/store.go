@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/hostledger"
 )
@@ -42,6 +43,9 @@ const (
 	KindWorker  = "worker"
 	KindSpawned = "spawned"
 	KindManager = "manager"
+	// KindCommand is a command run (command.go): one fixed command in a
+	// container started once, with no agent, no home and no credential.
+	KindCommand = "command"
 )
 
 // managerWorkspace is the manager's Record.Workspace: the tree itself. No
@@ -88,12 +92,12 @@ type File struct {
 type Record struct {
 	Name        string            `json:"name"`
 	ID          string            `json:"id"`   // 16 random bytes, hex; new at every create
-	Kind        string            `json:"kind"` // KindWorker | KindSpawned | KindManager
+	Kind        string            `json:"kind"` // KindWorker | KindSpawned | KindManager | KindCommand
 	Image       string            `json:"image"`
 	Workspace   string            `json:"workspace"` // tree-relative directory; "." for the manager only
 	Mounts      []Mount           `json:"mounts"`    // extra binds: the start directory and shared folders
 	Env         map[string]string `json:"env"`       // non-secret container env
-	LLMAuth     string            `json:"llm_auth"`  // LLMAuthAPIKey | LLMAuthSubscription
+	LLMAuth     string            `json:"llm_auth"`  // LLMAuthAPIKey | LLMAuthSubscription; "" for a command run
 	Model       string            `json:"model,omitempty"`
 	MemoryBytes int64             `json:"memory_bytes,omitempty"`
 	CPUs        string            `json:"cpus,omitempty"` // "1.5", "500m"; empty: the default; "0": no limit
@@ -106,11 +110,40 @@ type Record struct {
 	CreatedAt   time.Time         `json:"created_at"`
 	TreeMounts  []TreeMount       `json:"tree_mounts,omitempty"` // manager only
 	NestedVirt  bool              `json:"nested_virt,omitempty"` // manager only: /dev/kvm
+	// Egress is "" (as the jail is) or EgressClosed: the container's own
+	// network rules, installed at every start (egress.go). Never the
+	// manager's. Fixed at create but for CloseEgress, which only closes.
+	Egress string `json:"egress,omitempty"`
+	// SealedID is the container whose closed rules were last proven in
+	// place. A running container with another id is not known to be closed.
+	SealedID string `json:"sealed_id,omitempty"`
+	// Input (a spawned agent's only): its workspace's InputDir is the input
+	// its spawner named, bound over itself read-only at every start.
+	Input bool `json:"input,omitempty"`
 	// HubDeletePending (manager only): lever-upgrade-1x import adopted this
 	// record while the 1.x install still holds the manager's, and with it a
 	// credential that works. No start is made until the import confirms
 	// that record gone and clears it (ReleaseManagerHold).
 	HubDeletePending bool `json:"hub_delete_pending,omitempty"`
+	// Command and Run are a command run's (KindCommand) only.
+	Command []string `json:"command,omitempty"`
+	Run     *Run     `json:"run,omitempty"`
+}
+
+// Run is a command run's own state.
+type Run struct {
+	// TimeoutSeconds is podman's --timeout for it.
+	TimeoutSeconds int64 `json:"timeout_seconds"`
+	// ContainerID and BootID are its container and the guest's boot, saved
+	// before the start: a container seen in another boot did not run to its
+	// end under Lever's eyes.
+	ContainerID string `json:"container_id,omitempty"`
+	BootID      string `json:"boot_key,omitempty"`
+	// Ending is cmdrun.EndedDeadline or EndedStopped once Lever began to end
+	// it.
+	Ending string `json:"ending,omitempty"`
+	// Result is set once, when the run has ended; it is never started again.
+	Result *cmdrun.Result `json:"result,omitempty"`
 }
 
 // TreeMount is one directory of the manager.read_only plan, mounted over its
@@ -273,14 +306,37 @@ func (r Record) check() error {
 		field, v string
 		ok       []string
 	}{
-		{"kind", r.Kind, []string{KindWorker, KindSpawned, KindManager}},
-		{"llm_auth", r.LLMAuth, []string{LLMAuthAPIKey, LLMAuthSubscription}},
+		{"kind", r.Kind, []string{KindWorker, KindSpawned, KindManager, KindCommand}},
 		{"desired", r.Desired, []string{DesiredRunning, DesiredSuspended, DesiredStopped}},
 		{"next_start", r.NextStart, []string{NextContinue, NextFresh}},
 		{"activity", r.Activity, recordActivities},
+		{"egress", r.Egress, []string{"", EgressClosed}},
 	} {
 		if !slices.Contains(c.ok, c.v) {
 			return fmt.Errorf("agent %q: invalid %s %q", r.Name, c.field, c.v)
+		}
+	}
+	if r.Kind == KindCommand {
+		if err := r.checkCommand(); err != nil {
+			return fmt.Errorf("agent %q: %w", r.Name, err)
+		}
+	} else if !slices.Contains([]string{LLMAuthAPIKey, LLMAuthSubscription}, r.LLMAuth) {
+		return fmt.Errorf("agent %q: invalid llm_auth %q", r.Name, r.LLMAuth)
+	} else if len(r.Command) > 0 || r.Run != nil {
+		return fmt.Errorf("agent %q: only a command run has a command", r.Name)
+	}
+	if r.Input && r.Kind != KindSpawned && r.Kind != KindCommand {
+		return fmt.Errorf("agent %q: only a spawned agent has an input", r.Name)
+	}
+	if r.SealedID != "" && (r.Egress != EgressClosed || !containerIDRE.MatchString(r.SealedID)) {
+		return fmt.Errorf("agent %q: invalid sealed_id", r.Name)
+	}
+	if r.Egress == EgressClosed && r.Kind != KindCommand {
+		if r.Kind == KindManager {
+			return fmt.Errorf("agent %q: the manager has no egress of its own", r.Name)
+		}
+		if r.LLMAuth != LLMAuthAPIKey {
+			return fmt.Errorf("agent %q: closed egress needs llm_auth api-key: a subscription agent must reach Anthropic itself", r.Name)
 		}
 	}
 	return r.checkManagerFields()

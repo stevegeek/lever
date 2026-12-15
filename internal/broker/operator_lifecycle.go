@@ -117,6 +117,9 @@ func (b *Broker) pageVerb(w http.ResponseWriter, r *http.Request, verb string, r
 		return
 	}
 	spec, ok := b.workerSpec(req.Worker)
+	if !ok && b.refuseCommandRun(w, actor, verb, req.Worker) {
+		return
+	}
 	if !ok {
 		b.audit("worker", actor, "deny", "page "+verb+": not a worker")
 		refuse(w, ReasonNotAWorker, "not a worker", http.StatusForbidden)

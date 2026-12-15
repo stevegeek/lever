@@ -22,7 +22,7 @@ type spawnedRegistry struct{ b *Broker }
 // is not where its template puts it (driven no more, as in usable).
 func (r spawnedRegistry) Spawned(name string) (rooms.Spawned, bool) {
 	rec, ok := r.b.workers.record(name)
-	if !ok || rec.State != AgentActive {
+	if !ok || rec.State != AgentActive || rec.IsCommand() {
 		return rooms.Spawned{}, false
 	}
 	sp := rooms.Spawned{Sealed: r.b.sealedAgent(name), ManagerMay: r.b.managerMayReach(name)}
@@ -32,11 +32,11 @@ func (r spawnedRegistry) Spawned(name string) (rooms.Spawned, bool) {
 	return sp, true
 }
 
-// Names lists the active spawned agents.
+// Names lists the active spawned agents; a command run is none.
 func (r spawnedRegistry) Names() []string {
 	var out []string
 	for _, rec := range r.b.workers.recordList() {
-		if rec.State == AgentActive {
+		if rec.State == AgentActive && !rec.IsCommand() {
 			out = append(out, rec.Name)
 		}
 	}

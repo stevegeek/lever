@@ -78,13 +78,16 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			Worker: func(name string) broker.WorkerSpec {
 				return workerSpecOf(app, jailMount, jailUID, t.Worker(name), false)
 			},
-			SkillRel:    agentSkillRel,
-			Skill:       skill,
-			IdleSuspend: t.IdleSuspend,
-			Sealed:      t.Messaging == config.MessagingNone,
-			Rooms:       slices.Clone(t.Rooms),
-			MaxRuntime:  t.MaxRuntime,
-			OnDeadline:  t.EffectiveOnDeadline(),
+			SkillRel:     agentSkillRel,
+			Skill:        skill,
+			IdleSuspend:  t.IdleSuspend,
+			EgressClosed: t.EgressSealed(),
+			InputRoot:    t.InputRoot,
+			Sealed:       t.Messaging == config.MessagingNone,
+			Rooms:        slices.Clone(t.Rooms),
+			MaxRuntime:   t.MaxRuntime,
+			OnDeadline:   t.EffectiveOnDeadline(),
+			Command:      slices.Clone(t.Command),
 		}
 		if ts.Sealed {
 			ts.Skill = sealedSkill

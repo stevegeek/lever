@@ -162,8 +162,24 @@ explicit, jail-wide **`egress:`** knob, **independent of `llm_auth`**:
   and no setuid program gives it, whichever user namespace owns the network namespace. The rules
   are IP rules: raw link-layer packets, which they do not see, need `CAP_NET_RAW`, dropped with the
   rest, and they say nothing about `AF_VSOCK`, the virtual machine's own socket family, which the
-  stack e2e probes. A closed agent still reaches the model and the broker tools it was granted: a tool
-  that fetches from the internet, or a server-side tool of the model API, is a way out for it.
+  stack e2e probes. A closed agent still reaches the model and the broker tools it was granted: a
+  broker tool that fetches from the internet is a way out for it.
+- **The model API under closed egress.** The model API itself can reach out on an agent's behalf,
+  so the broker's `/llm` proxy holds a closed agent (the jail's `egress: closed`, its template's, or
+  its runtime record's, and any agent whose record cannot be read) to requests that reach nowhere
+  else (`internal/broker/llmclosed.go`). It reads the body whole (at most 32 MiB; an encoded body is
+  refused) and refuses, with a 400 in the API's error shape, logged and counted in the usage ledger,
+  a body with a `tools[]` entry whose `type` is anything but `custom` (no type is a client tool:
+  every server-side tool, `web_search_*`, `web_fetch_*`, `code_execution_*` and the rest, is
+  refused), a top-level field outside a fixed list (`model`, `messages`, `system`, `max_tokens`,
+  `metadata`, `stop_sequences`, `stream`, `temperature`, `top_k`, `top_p`, `tools`, `tool_choice`,
+  `thinking`, `service_tier`, `context_management`, `output_config`, `output_format`: so
+  `mcp_servers`, which the API dials, and `container` are refused), any content `source` of type
+  `url` (the API would fetch it), and a body it cannot read as the API would: not UTF-8, not one
+  JSON object, a key twice in one object, or nested past 256 levels. `GET /v1/models` must carry no
+  body. The paths the proxy allows are only the Messages API, its token count and the model list,
+  none of which reaches out besides. A field the API adds later is refused until the list names
+  it; an open agent's requests are passed through as before.
 
 **Enforcement** of the instance's posture lives in the jail's network namespace, for both postures. A **non-privileged** agent
 container is in a separate namespace from the rules and cannot flush them; reaching the rules would

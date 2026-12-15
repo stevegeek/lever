@@ -59,6 +59,15 @@ version bump moves the block under the new version heading.
 - **An unknown key in a `workers[]` or `templates[]` entry is refused at load**, at any depth and
   with its line. It was ignored, so a misspelt `egress: closed` would have left its agents open.
   Remove or correct such a key before you upgrade.
+- **Closed egress covers the model API's own reach.** For a closed agent (the instance's
+  `egress: closed`, its template's, or its record's), the broker's `/llm` proxy refuses with a 400,
+  logged and counted in the usage ledger, a request that would have Anthropic's side reach out: a
+  server-side or other typed tool (`web_search_*`, `web_fetch_*`, `code_execution_*`; only client
+  tools pass), `mcp_servers`, `container` or any top-level field outside the documented list, an
+  image or document source by URL, and a body it cannot check (not one JSON object, a duplicate
+  key, an encoded body, over 32 MiB). A closed agent's Claude Code WebSearch, a server-side tool,
+  no longer works: grant a broker tool for what such an agent must search. Open agents are
+  unchanged.
 
 ## [2.0.0-alpha.2] - 2026-12-14
 

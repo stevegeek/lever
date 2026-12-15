@@ -937,19 +937,23 @@ for cid in (0, 1, 2, 3):
         out.append("%d:%d=%s" % (cid, port, r))
 print(" ".join(out))' 2>/dev/null | tail -1
 }
-# llmcall <agent>: the HTTP status of one call to /llm with its own token.
+# llmcall <agent> [search]: the HTTP status of one call to /llm with its own
+# token; with search, the call asks for the model API's web search tool.
 # The key is fake, so the model API's 401 is a pass.
 llmcall() {
 	WP exec --user lever "lever--$1" python3 -c '
-import json, urllib.error, urllib.request
+import json, sys, urllib.error, urllib.request
 env = json.load(open("/home/lever/.claude/settings.json"))["env"]
+body = {"model": "claude-x", "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
+if sys.argv[1:] == ["search"]:
+    body["tools"] = [{"type": "web_search_20250305", "name": "web_search"}]
 req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", method="POST",
-    data=b"{\"model\":\"claude-x\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
+    data=json.dumps(body).encode(),
     headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json", "anthropic-version": "2023-06-01"})
 try:
     print(urllib.request.urlopen(req, timeout=60).status)
 except urllib.error.HTTPError as e:
-    print(e.code)' 2>/dev/null | tail -1
+    print(e.code)' ${2:+"$2"} 2>/dev/null | tail -1
 }
 # closed_checks <agent> <when>
 closed_checks() {
@@ -971,6 +975,8 @@ closed_checks() {
 	check "$2: it talks to the broker" await_agent "$1"
 	rc=$(llmcall "$1")
 	checkx "$2: /llm answers it ($rc)" '[ "$rc" = 401 ] || [ "$rc" = 200 ]'
+	rc=$(llmcall "$1" search)
+	checkx "$2: /llm refuses its call with the model API's web search ($rc)" '[ "$rc" = 400 ]'
 }
 C1=$(LA spawn shut --task-file "$WORK/brief.md" --json | jname)
 checkx "the operator spawns a closed agent ($C1)" '[[ "$C1" =~ ^c-[a-z2-7]{6}$ ]]'
@@ -981,6 +987,8 @@ check "an open agent runs beside it ($O1)" await_agent "$O1"
 rc=$(adial "lever--$O1" "$NET4" 443)
 checkx "the open agent reaches the internet ($rc)" '[ "$rc" = 0 ]'
 checkx "its namespace has no rules" '[ "$(nsrules "$O1" iptables | grep -c -- "-A ")" = 0 ]'
+rc=$(llmcall "$O1" search)
+checkx "/llm passes the open agent's web search on ($rc)" '[ "$rc" = 401 ] || [ "$rc" = 200 ]'
 for a in "$C1" "$O1"; do
 	for u in lever root; do
 		rc=$(nfedit "$a" "$u")

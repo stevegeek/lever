@@ -15,6 +15,9 @@ version bump moves the block under the new version heading.
   fingerprint they compared; a refused or revoked instance does not queue again until forgotten.
   The instance's broker sends its card by itself and says it is waiting. The server's methods to
   approve, refuse, revoke and forget are in place; the admin command and page come next.
+- **`lever chat admin list|approve|refuse|revoke|forget`** (T2031, stage 2). The operator of a central
+  chat server answers connection requests over an admin socket in the server's state directory
+  (0600, its own user only). The web page for it comes next.
 - **`templates_dir`: templates from a directory a deploy writes.** The key names a directory at
   the instance root, outside the tree; each `*.yaml` file in it holds one template. The files are
   read with the rest of the config, so a bad one fails `lever up` and `lever apply` by name and

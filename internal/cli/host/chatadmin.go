@@ -1,0 +1,127 @@
+package host
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/chatserver"
+	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/termsafe"
+)
+
+// newChatAdminCmd is `lever chat admin`: the operator's side of a central
+// chat server that takes connection requests. It talks to the running
+// server over its admin socket, in the state directory chat-server.yaml
+// names, so it works only on the server's own host and as its user.
+func newChatAdminCmd() *cobra.Command {
+	var path string
+	c := &cobra.Command{
+		Use:   "admin",
+		Short: "List and answer the connection requests of a central chat server",
+		Long: "The operator's commands for a central chat server (`lever chat serve --config`) that sets\n" +
+			"`requests: true`. They talk to the running server over its admin socket in the state directory,\n" +
+			"so they run on the server's host as its user.\n\n" +
+			"An instance that asks to connect appears as a request with its name, its description (text the\n" +
+			"instance wrote, not verified) and its fingerprint. Compare the fingerprint with the one the\n" +
+			"instance's operator sent you by another channel, and approve only if they match.",
+	}
+	c.PersistentFlags().StringVar(&path, "config", "", "the server's chat-server.yaml (required)")
+	client := func() (*chatserver.AdminClient, error) {
+		if path == "" {
+			return nil, cli.WithExitCode(fmt.Errorf("chat admin: --config chat-server.yaml is required"), 2)
+		}
+		f, err := config.LoadChatServer(path)
+		if err != nil {
+			return nil, cli.WithExitCode(fmt.Errorf("chat admin: %w", err), 1)
+		}
+		return chatserver.NewAdminClient(chatserver.AdminSocket(f.State)), nil
+	}
+	list := &cobra.Command{
+		Use:   "list",
+		Args:  cobra.NoArgs,
+		Short: "Show the requests waiting and the instances served",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ac, err := client()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+			defer cancel()
+			st, err := ac.State(ctx)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("chat admin: %w", err), 1)
+			}
+			printAdminState(cmd.OutOrStdout(), st)
+			return nil
+		},
+	}
+	approve := &cobra.Command{
+		Use:   "approve ID FINGERPRINT",
+		Args:  cobra.MinimumNArgs(2),
+		Short: "Serve the instance of a request, once you typed the fingerprint you compared",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return adminAct(cmd, client, chatserver.AdminPathApprove, chatserver.AdminAction{ID: args[0], Fingerprint: strings.Join(args[1:], " ")}, "approved "+args[0])
+		},
+	}
+	one := func(use, short, apath, done string) *cobra.Command {
+		return &cobra.Command{Use: use + " ID", Args: cobra.ExactArgs(1), Short: short,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return adminAct(cmd, client, apath, chatserver.AdminAction{ID: args[0]}, done+" "+args[0])
+			}}
+	}
+	c.AddCommand(list, approve,
+		one("refuse", "Refuse a request; the instance does not queue again until forgotten", chatserver.AdminPathRefuse, "refused"),
+		one("revoke", "Stop serving an approved instance at once (its store is kept)", chatserver.AdminPathRevoke, "revoked"),
+		one("forget", "Let a refused or revoked instance ask again", chatserver.AdminPathForget, "forgot"))
+	return c
+}
+
+func adminAct(cmd *cobra.Command, client func() (*chatserver.AdminClient, error), apath string, a chatserver.AdminAction, done string) error {
+	ac, err := client()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+	defer cancel()
+	if err := ac.Do(ctx, apath, a); err != nil {
+		return cli.WithExitCode(fmt.Errorf("chat admin: %w", err), 1)
+	}
+	cmd.Println(termsafe.Sanitize(done))
+	return nil
+}
+
+// printAdminState prints the requests and the instances. Names and
+// descriptions are the instances' own text: cleaned before they reach a
+// terminal.
+func printAdminState(w io.Writer, st chatserver.AdminState) {
+	clean := termsafe.Sanitize
+	if len(st.Pending) == 0 {
+		fmt.Fprintln(w, "no requests waiting")
+	} else {
+		fmt.Fprintf(w, "%d request(s) waiting (compare the fingerprint with the one its operator sent you):\n", len(st.Pending))
+		for _, p := range st.Pending {
+			fmt.Fprintf(w, "  %s  %q  from %s, first seen %s\n    fingerprint %s\n", clean(p.ID), clean(p.Name), clean(p.Addr), p.First.Format(time.RFC3339), clean(p.Fingerprint))
+			if p.Description != "" {
+				fmt.Fprintf(w, "    says: %q\n", clean(p.Description))
+			}
+			fmt.Fprintf(w, "    approve:  lever chat admin approve %s %q --config ...\n", clean(p.ID), clean(p.Fingerprint))
+		}
+	}
+	fmt.Fprintf(w, "%d instance(s) served:\n", len(st.Members))
+	for _, m := range st.Members {
+		kind := "approved"
+		if m.Pinned {
+			kind = "pinned in chat-server.yaml"
+		}
+		name := ""
+		if m.Name != "" {
+			name = fmt.Sprintf("  %q", clean(m.Name))
+		}
+		fmt.Fprintf(w, "  %s%s  (%s)\n    fingerprint %s\n", clean(m.ID), name, kind, clean(m.Fingerprint))
+	}
+}

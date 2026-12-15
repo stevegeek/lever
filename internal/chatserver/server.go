@@ -122,7 +122,8 @@ type Server struct {
 	// stays, so approving it again reuses the one store (a second would
 	// keep its own room state over the same directory).
 	stores map[string]*msgstore.Store
-	reg    *Registry // central mode: who is served and who asked
+	reg    *Registry      // central mode: who is served and who asked
+	admin  *unixTransport // central mode: the operator's socket
 	card   json.RawMessage
 	now    func() time.Time
 
@@ -216,7 +217,20 @@ func Listen(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
+	adir := filepath.Dir(AdminSocket(cfg.StateDir))
+	if err = os.MkdirAll(adir, 0o700); err == nil {
+		err = os.Chmod(adir, 0o700)
+	}
+	if err != nil {
+		unlock()
+		return nil, fmt.Errorf("chatserver: %w", err)
+	}
+	if s.admin, err = listenUnix(AdminSocket(cfg.StateDir), adminInstance); err != nil {
+		unlock()
+		return nil, err
+	}
 	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, cfg.Requests, func(inst string) int { return cfg.quotaOf(inst).Conns }); err != nil {
+		_ = s.admin.Close()
 		unlock()
 		return nil, err
 	}
@@ -383,13 +397,26 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(s.t.Listener()) }()
+	var ads *http.Server
+	aerr := make(chan error, 1)
+	if s.admin != nil {
+		ads = &http.Server{Handler: s.adminHandler(), ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout,
+			WriteTimeout: writeTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
+			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn)}
+		go func() { aerr <- ads.Serve(s.admin.Listener()) }()
+	}
 	select {
 	case err := <-errc:
 		return fmt.Errorf("chatserver: %w", err)
+	case err := <-aerr:
+		return fmt.Errorf("chatserver: admin: %w", err)
 	case <-ctx.Done():
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	if ads != nil {
+		_ = ads.Shutdown(sctx)
+	}
 	if err := hs.Shutdown(sctx); err != nil {
 		_ = hs.Close()
 	}
@@ -403,6 +430,9 @@ func (s *Server) Close() error {
 	var err error
 	s.once.Do(func() {
 		err = s.t.Close()
+		if s.admin != nil {
+			_ = s.admin.Close()
+		}
 		s.unlock()
 	})
 	return err

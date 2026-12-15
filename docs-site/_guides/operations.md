@@ -258,6 +258,15 @@ and tokens can never name another agent.
   with a bigger `--memory`. The new agent starts a fresh Claude Code conversation and catches up
   from the transcript; it gets only its template's grants. Note that the transcripts are then in
   the tree, where the manager can read them, like the rest of the workspace.
+- **An agent refused after a reboot ("its device number changed").** A spawned agent's record
+  names the directory spawn created for it, so that a workspace the manager swaps for another is
+  refused. Records from before 2.0.0-alpha.3 name it by device and inode, and on btrfs a reboot
+  changes the device number, so the agent is refused although its directory is the same; its
+  destroy keeps the workspace too. Check the directory is the agent's own (a real directory, whose
+  birth time, `stat -c %w`, matches its creation in `lever agent list`), then run
+  `lever agent rebind NAME --force`. Rebind refuses a link or a directory with another inode. An
+  agent spawned on alpha.3 or later, or whose record a broker read before the reboot, is
+  recorded by filesystem id and inode, which a reboot does not change.
 - **Clearing out destroyed agents.** `lever agent gc --older 30d --force` deletes the archives and
   conversation backups of agents destroyed at least 30 days ago and drops their records, keeping
   only their names so they are never used again (`--dry-run` lists what would go);
@@ -380,7 +389,9 @@ template lists them (`--obtain web.search,github.read`); an entry the template d
 refused with `bad-obtain`. The choice is kept in the agent's record: a broker restart keeps it, and
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
-`delegate` grants are unchanged.
+`delegate` grants are unchanged. On an `api-key` instance the agent keeps the `llm.generate` grant
+lever adds for its model calls whatever `--obtain` names (naming it too is harmless); before
+2.0.0-alpha.3 a narrowed agent lost it and could not call its model.
 
 `--input NAME` gives the new agent a copy of the directory `NAME` under the template's `input_root`
 ([above](#giving-an-agent-an-input)), and comes after `--memory` and `--obtain` and before the label.

@@ -57,7 +57,7 @@ type AgentRecord struct {
 	// Dir is the tree-relative workspace, kept so the agent can be
 	// destroyed after its template is removed from the config.
 	Dir string `json:"dir"`
-	// DirID is the workspace's "dev:ino" when spawn created it: destroy
+	// DirID identifies the workspace spawn created ("fs:<f_fsid>:<ino>"; "dev:ino" in a record from before alpha.3): destroy
 	// acts only on that directory.
 	DirID       string    `json:"dir_id,omitempty"`
 	DestroyedAt time.Time `json:"destroyed_at,omitzero"`
@@ -102,13 +102,19 @@ type GrantRef struct {
 
 // agentObtain is what rec may obtain: its template's obtain, narrowed to
 // rec.Obtain when its spawner chose a subset. A grant the template has since
-// dropped stays dropped.
+// dropped stays dropped. The llm grant config adds to an api-key template is
+// never narrowed away: it is how the agent calls its model, not a tool a
+// spawner chooses (T2032).
 func agentObtain(t TemplateSpec, rec AgentRecord) []rules.Grant {
 	if rec.Obtain == nil {
 		return t.Obtain
 	}
 	var out []rules.Grant
 	for _, g := range t.Obtain {
+		if g.Tool == ReservedLLMTool && g.Op == ReservedLLMOp {
+			out = append(out, g)
+			continue
+		}
 		for _, c := range rec.Obtain {
 			if g.Tool == c.Tool && g.Op == c.Op {
 				out = append(out, g)

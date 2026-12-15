@@ -127,7 +127,7 @@ func centralChatServer(path string) (cfg chatserver.Config, release func(), err 
 	if err != nil {
 		return chatserver.Config{}, nil, err
 	}
-	cfg = chatserver.Config{StateDir: f.State, Listen: f.Listen, Server: id, Name: f.Name, Description: f.Description,
+	cfg = chatserver.Config{StateDir: f.State, Listen: f.Listen, Server: id, Name: f.Name, Description: f.Description, Requests: f.Requests,
 		Quotas: map[string]chatserver.Quota{}}
 	for _, in := range f.Instances {
 		cfg.Pins = append(cfg.Pins, in.Card.Pin())

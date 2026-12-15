@@ -9,6 +9,12 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **A central chat server can take connection requests** (T2031, stage 1). With `requests: true` in
+  `chat-server.yaml`, an instance the server does not know connects and sends its identity card, and
+  waits as a pending request: it can read and post nothing until the operator approves it by the
+  fingerprint they compared; a refused or revoked instance does not queue again until forgotten.
+  The instance's broker sends its card by itself and says it is waiting. The server's methods to
+  approve, refuse, revoke and forget are in place; the admin command and page come next.
 - **`templates_dir`: templates from a directory a deploy writes.** The key names a directory at
   the instance root, outside the tree; each `*.yaml` file in it holds one template. The files are
   read with the rest of the config, so a bad one fails `lever up` and `lever apply` by name and

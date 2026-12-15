@@ -1,0 +1,241 @@
+package chatserver
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/identity"
+)
+
+// startRequests runs a central server that takes connection requests, with
+// no pinned instance.
+func startRequests(t *testing.T, self *identity.Identity, pins ...identity.Pin) *centralFixture {
+	t.Helper()
+	dir := t.TempDir()
+	srv, err := Listen(Config{StateDir: dir, Listen: "127.0.0.1:0", Server: self, Pins: pins, Requests: true, Name: "relay"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	return &centralFixture{srv: srv, addr: srv.Addr().String(), self: self, dir: dir}
+}
+
+// httpAs is a client that connects to f as id, over a fresh connection each
+// time (a pending connection is closed when its request is answered).
+func (f *centralFixture) httpAs(t *testing.T, id *identity.Identity) *http.Client {
+	t.Helper()
+	conf, err := ClientTLSConfig(id, f.self.Pin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &http.Transport{TLSClientConfig: conf, DisableKeepAlives: true, ForceAttemptHTTP2: false}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+}
+
+func (f *centralFixture) do(t *testing.T, c *http.Client, method, path string, body any, out any) (int, string) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rd = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, "https://"+f.addr+path, rd)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if out != nil && resp.StatusCode == http.StatusOK {
+		if err := json.Unmarshal(b, out); err != nil {
+			t.Fatalf("%s: %v", b, err)
+		}
+	}
+	return resp.StatusCode, string(b)
+}
+
+func TestRequestFlow(t *testing.T) {
+	self := newIdentity(t)
+	f := startRequests(t, self)
+	a := newIdentity(t)
+	card := a.Card(identity.KindInstance, "home lab", "the first instance")
+
+	// An unknown instance connects, and may do nothing but ask.
+	var h Hello
+	if code, body := f.do(t, f.httpAs(t, a), "GET", "/v1/hello", nil, &h); code != 200 || h.State != StatePending || h.Caller != "" {
+		t.Fatalf("hello: %d %s", code, body)
+	}
+	for _, path := range []string{"/v1/rooms/" + strings.Repeat("a", 10) + "/messages", "/v1/summary"} {
+		method := "GET"
+		if path == "/v1/summary" {
+			method = "POST"
+		}
+		if code, body := f.do(t, f.httpAs(t, a), method, path, map[string]any{}, nil); code != http.StatusForbidden || !strings.Contains(body, WordPending) {
+			t.Fatalf("%s: %d %s", path, code, body)
+		}
+	}
+	var ans ConnectAnswer
+	if code, body := f.do(t, f.httpAs(t, a), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, &ans); code != 200 || ans.State != StatePending || ans.Fingerprint != card.Fingerprint() {
+		t.Fatalf("connect: %d %s", code, body)
+	}
+	p := f.srv.Pending()
+	if len(p) != 1 || p[0].ID != card.ID || p[0].Name != "home lab" {
+		t.Fatalf("pending: %+v", p)
+	}
+
+	// A card that is not this connection's key is refused and queued nowhere.
+	b := newIdentity(t)
+	if code, _ := f.do(t, f.httpAs(t, b), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, nil); code != http.StatusBadRequest {
+		t.Fatalf("a card of another key: %d", code)
+	}
+	if len(f.srv.Pending()) != 1 {
+		t.Fatal("a refused card was queued")
+	}
+
+	// The operator approves it, by the fingerprint compared.
+	if err := f.srv.Approve(card.ID, "0000"); err != ErrFingerprint {
+		t.Fatalf("a wrong fingerprint: %v", err)
+	}
+	if err := f.srv.Approve(card.ID, card.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if m := f.srv.Members(); len(m) != 1 || m[0].ID != card.ID {
+		t.Fatalf("members: %+v", m)
+	}
+	// It is served now, with its own store.
+	if code, body := f.do(t, f.httpAs(t, a), "GET", "/v1/hello", nil, &h); code != 200 || h.State != StateApproved || h.Caller != card.ID {
+		t.Fatalf("hello after approval: %d %s", code, body)
+	}
+	if code, _ := f.do(t, f.httpAs(t, a), "POST", "/v1/summary", SummaryRequest{Reader: "operator", Rooms: []string{}}, nil); code == http.StatusForbidden || code == http.StatusUnauthorized {
+		t.Fatalf("an approved instance is refused: %d", code)
+	}
+
+	// Revoked: its connections close, and it is pending-class again, told so.
+	if err := f.srv.Revoke(card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := f.do(t, f.httpAs(t, a), "GET", "/v1/hello", nil, &h); code != 200 || h.State != StateRevoked {
+		t.Fatalf("hello after revoke: %d %s", code, body)
+	}
+	if code, _ := f.do(t, f.httpAs(t, a), "POST", "/v1/summary", SummaryRequest{Reader: "operator", Rooms: []string{}}, nil); code != http.StatusForbidden {
+		t.Fatalf("a revoked instance reads: %d", code)
+	}
+	if code, _ := f.do(t, f.httpAs(t, a), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, &ans); code != 200 || ans.State != StateRevoked || len(f.srv.Pending()) != 0 {
+		t.Fatalf("a revoked instance asks: %d %+v", code, ans)
+	}
+	// Forgotten, it may ask again; refused, it is not queued.
+	if err := f.srv.Forget(card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.do(t, f.httpAs(t, a), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, &ans); code != 200 || ans.State != StatePending {
+		t.Fatalf("after forget: %d %+v", code, ans)
+	}
+	if err := f.srv.Refuse(card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.do(t, f.httpAs(t, a), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, &ans); code != 200 || ans.State != StateRefused || len(f.srv.Pending()) != 0 {
+		t.Fatalf("after refusal: %d %+v", code, ans)
+	}
+}
+
+// Without requests: true an unknown key still cannot connect at all, and the
+// request route does not exist for a pinned instance's server.
+func TestRequestsOffRefuseUnknownKeys(t *testing.T) {
+	self := newIdentity(t)
+	pinned := newIdentity(t)
+	f := startCentral(t, self, nil, pinned.Pin())
+	stranger := newIdentity(t)
+	conf, _ := ClientTLSConfig(stranger, self.Pin())
+	if c, err := (&tlsDialer{}).dial(f.addr, conf); err == nil {
+		c.Close()
+		t.Fatal("an unpinned key connected with requests off")
+	}
+	var h Hello
+	if code, _ := f.do(t, f.httpAs(t, pinned), "GET", "/v1/hello", nil, &h); code != 200 || h.State != StateApproved {
+		t.Fatalf("pinned hello %d %+v", code, h)
+	}
+	if code, _ := f.do(t, f.httpAs(t, pinned), "POST", "/v1/connect", ConnectRequest{Card: pinned.Card(identity.KindInstance, "x", "").Marshal()}, nil); code != 200 {
+		t.Fatalf("a pinned instance's request: %d", code)
+	}
+}
+
+// A server that takes requests may start with no pin at all; one that does
+// not may not.
+func TestRequestsMayStartEmpty(t *testing.T) {
+	self := newIdentity(t)
+	if _, err := Listen(Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: self}); err == nil {
+		t.Fatal("a central server with no pin and no requests started")
+	}
+	srv, err := Listen(Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: self, Requests: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = srv.Close()
+}
+
+type tlsDialer struct{}
+
+func (tlsDialer) dial(addr string, conf *tls.Config) (*tls.Conn, error) {
+	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, conf)
+	if err != nil {
+		return nil, err
+	}
+	// TLS 1.3 reports a refused client certificate on the first read.
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = c.Write([]byte("GET /v1/hello HTTP/1.1\r\nHost: x\r\n\r\n"))
+	buf := make([]byte, 1)
+	if _, err := c.Read(buf); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// Unknown keys hold few connections: two from one address, sixteen in all.
+func TestPendingConnectionBounds(t *testing.T) {
+	self := newIdentity(t)
+	f := startRequests(t, self)
+	var held []*tls.Conn
+	t.Cleanup(func() {
+		for _, c := range held {
+			c.Close()
+		}
+	})
+	for i := 0; i < maxPendingPerAddr; i++ {
+		conf, _ := ClientTLSConfig(newIdentity(t), self.Pin())
+		c, err := (&tlsDialer{}).dial(f.addr, conf)
+		if err != nil {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+		held = append(held, c)
+	}
+	conf, _ := ClientTLSConfig(newIdentity(t), self.Pin())
+	if c, err := (&tlsDialer{}).dial(f.addr, conf); err == nil {
+		c.Close()
+		t.Fatal("a third connection from one address was served")
+	}
+	// Closing one makes room again.
+	held[0].Close()
+	waitFor(t, func() bool {
+		c, err := (&tlsDialer{}).dial(f.addr, conf)
+		if err == nil {
+			held = append(held, c)
+		}
+		return err == nil
+	})
+}

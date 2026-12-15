@@ -40,6 +40,8 @@ type ChatServerFile struct {
 	Name, Description string
 	// Instances are the pinned instance cards, verified, with their quotas.
 	Instances []ChatServerInstance
+	// Requests: an unknown instance may connect and ask to be served.
+	Requests bool
 }
 
 // ChatServerInstance is one pinned instance and its quota. A quota field
@@ -65,6 +67,9 @@ type chatServerYAML struct {
 	Name        string               `yaml:"name"`
 	Description string               `yaml:"description"`
 	Instances   []chatServerInstYAML `yaml:"instances"`
+	// Requests lets an instance the server does not know connect and send a
+	// connection request, which waits for the operator to approve it.
+	Requests bool `yaml:"requests"`
 }
 
 type chatServerInstYAML struct {
@@ -101,7 +106,7 @@ func LoadChatServer(path string) (*ChatServerFile, error) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("config: %s: one YAML document only", path)
 	}
-	out := &ChatServerFile{Listen: y.Listen, State: y.State, Name: y.Name, Description: y.Description}
+	out := &ChatServerFile{Listen: y.Listen, State: y.State, Name: y.Name, Description: y.Description, Requests: y.Requests}
 	if host, port, err := net.SplitHostPort(y.Listen); err != nil || port == "" {
 		return nil, fmt.Errorf("config: %s: listen %q must be host:port", path, y.Listen)
 	} else if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
@@ -118,8 +123,8 @@ func LoadChatServer(path string) (*ChatServerFile, error) {
 	if err := identity.CheckText("description", y.Description, identity.MaxDescription); err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
-	if len(y.Instances) == 0 {
-		return nil, fmt.Errorf("config: %s: instances must pin at least one instance card", path)
+	if len(y.Instances) == 0 && !y.Requests {
+		return nil, fmt.Errorf("config: %s: instances must pin at least one instance card, or set requests: true", path)
 	}
 	if len(y.Instances) > maxChatInstances {
 		return nil, fmt.Errorf("config: %s: at most %d instances", path, maxChatInstances)

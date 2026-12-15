@@ -154,6 +154,26 @@ Every accepted write uses quota, retries included. Each instance has its own sto
 `<state>/store/<uuid>/`, bound to the key it was first pinned with: a later card that claims the
 same UUID with another key cannot read the old history.
 
+**Letting instances ask to connect.** Instead of (or besides) pinning every card in the file, the
+operator can let an instance the server does not know connect and ask:
+
+```yaml
+requests: true      # an unknown instance may connect and send its card; instances: may then be empty
+```
+
+An instance whose `lever.yaml` pins this server but is not served yet connects, sends its identity
+card, and waits. Until the operator approves it, it can read and post **nothing**: every route but the
+request answers `403 pending`, and `lever doctor` and the broker's log say "waiting for the chat
+server's operator to approve this instance (fingerprint to compare: ...)". The operator compares that
+fingerprint with the one the instance's operator sent by another channel, and approves by typing it
+(spaces and case do not matter): the request becomes an approved instance with its own store and the
+default quota, and the instance is served from its next request. A refused request, or a revoked
+instance, is remembered by its key and does not queue again until the operator forgets it. The server
+keeps at most 64 requests for 7 days, and an unknown key holds at most 2 connections from one address
+(16 in all). The requests, the approved instances and the refused keys are in `registry.json` in the
+server's state directory (0600). The pins in `chat-server.yaml` stay: they are served from the start and
+can only be removed by editing the file.
+
 The instance pins the server in `lever.yaml`:
 
 ```yaml

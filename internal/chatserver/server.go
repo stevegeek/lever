@@ -65,6 +65,10 @@ type Config struct {
 	Server *identity.Identity
 	// Pins are the instances a central server serves.
 	Pins []identity.Pin
+	// Requests lets an instance the server does not know connect and send a
+	// request, which waits for the operator (Server.Approve). Off: only
+	// pinned and approved instances connect, as before.
+	Requests bool
 	// Quotas is each pinned instance's quota, by its UUID; DefaultQuota
 	// for one not named.
 	Quotas map[string]Quota
@@ -90,6 +94,9 @@ func (cfg Config) quotaOf(instance string) Quota {
 type Caller struct {
 	Instance string
 	Key      ed25519.PublicKey
+	// Pending: the key is not one the server serves; it may send a request
+	// (POST /v1/connect) and nothing else. Instance is "".
+	Pending bool
 }
 
 // transport is how callers reach a server and how it learns who they are.
@@ -107,11 +114,13 @@ type transport interface {
 
 // Server is a bound chat server; Serve runs it.
 type Server struct {
-	cfg     Config
-	t       transport
-	tenants map[string]*tenant // by instance UUID
-	card    json.RawMessage
-	now     func() time.Time
+	cfg       Config
+	t         transport
+	tenantsMu sync.RWMutex
+	tenants   map[string]*tenant // by instance UUID
+	reg       *Registry          // central mode: who is served and who asked
+	card      json.RawMessage
+	now       func() time.Time
 
 	unlock func()
 	once   sync.Once
@@ -188,26 +197,43 @@ func Listen(cfg Config) (*Server, error) {
 	// bound to its pinned key, so one instance's rooms never share a
 	// directory, a cache or a quota with another's, nor pass to a later
 	// card that claims the same UUID.
-	for _, p := range cfg.Pins {
-		dir := filepath.Join(cfg.StateDir, storeDir, p.ID)
-		if err := bindStore(dir, p); err != nil {
-			unlock()
-			return nil, err
-		}
-		st, err := msgstore.Open(dir)
-		if err != nil {
-			unlock()
-			return nil, err
-		}
-		st.SetCacheLimit(max(1, totalCachedRooms/len(cfg.Pins)))
-		q := cfg.quotaOf(p.ID)
-		s.tenants[p.ID] = &tenant{instance: p.ID, store: st, quota: &q}
+	reg, err := openRegistry(cfg.StateDir, cfg.Pins, s.now)
+	if err != nil {
+		unlock()
+		return nil, err
 	}
-	if s.t, err = listenTLS(cfg.Listen, cfg.Server, cfg.Pins, func(inst string) int { return cfg.quotaOf(inst).Conns }); err != nil {
+	s.reg = reg
+	for _, p := range reg.Pins() {
+		if err := s.addTenant(p); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
+	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, cfg.Requests, func(inst string) int { return cfg.quotaOf(inst).Conns }); err != nil {
 		unlock()
 		return nil, err
 	}
 	return s, nil
+}
+
+// addTenant opens the store of a served instance, bound to its key, and
+// serves it. The cache is shared by the most instances one server serves,
+// so approving one later never changes another's.
+func (s *Server) addTenant(p identity.Pin) error {
+	dir := filepath.Join(s.cfg.StateDir, storeDir, p.ID)
+	if err := bindStore(dir, p); err != nil {
+		return err
+	}
+	st, err := msgstore.Open(dir)
+	if err != nil {
+		return err
+	}
+	st.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
+	q := s.cfg.quotaOf(p.ID)
+	s.tenantsMu.Lock()
+	s.tenants[p.ID] = &tenant{instance: p.ID, store: st, quota: &q}
+	s.tenantsMu.Unlock()
+	return nil
 }
 
 // bindStore ties an instance's store to its pinned key: the store's
@@ -271,8 +297,8 @@ func (cfg Config) check(central bool) error {
 		return errors.New("chatserver: a central server takes no socket and no local instance")
 	case cfg.Server == nil:
 		return errors.New("chatserver: a central server needs its own identity")
-	case len(cfg.Pins) == 0:
-		return errors.New("chatserver: a central server needs at least one pinned instance card")
+	case len(cfg.Pins) == 0 && !cfg.Requests:
+		return errors.New("chatserver: a central server needs at least one pinned instance card, or requests: true")
 	}
 	if err := identity.CheckPins(cfg.Pins); err != nil {
 		return fmt.Errorf("chatserver: %w", err)
@@ -357,7 +383,7 @@ type callerKey struct{}
 // callerOf is the request's proved caller.
 func callerOf(r *http.Request) (Caller, bool) {
 	c, ok := r.Context().Value(callerKey{}).(Caller)
-	return c, ok && ids.ValidInstance(c.Instance)
+	return c, ok && (c.Pending || ids.ValidInstance(c.Instance))
 }
 
 // tenantOf is the proved caller and its store, or answers 401. A caller
@@ -365,8 +391,10 @@ func callerOf(r *http.Request) (Caller, bool) {
 // reaching another instance's store.
 func (s *Server) tenantOf(w http.ResponseWriter, r *http.Request) (Caller, *tenant, bool) {
 	who, ok := callerOf(r)
+	s.tenantsMu.RLock()
 	t := s.tenants[who.Instance]
-	if !ok || t == nil {
+	s.tenantsMu.RUnlock()
+	if !ok || who.Pending || t == nil {
 		refuse(w, http.StatusUnauthorized, WordUnauthenticated, "")
 		return Caller{}, nil, false
 	}
@@ -377,6 +405,7 @@ func (s *Server) tenantOf(w http.ResponseWriter, r *http.Request) (Caller, *tena
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/hello", s.hello)
+	mux.HandleFunc("POST /v1/connect", s.connect)
 	mux.HandleFunc("POST /v1/rooms/{room}/messages", s.post)
 	mux.HandleFunc("GET /v1/rooms/{room}/messages", s.history)
 	mux.HandleFunc("POST /v1/rooms/{room}/marks", s.mark)
@@ -402,6 +431,10 @@ func authenticate(next http.Handler) http.Handler {
 			refuse(w, http.StatusUnauthorized, WordUnauthenticated, "")
 			return
 		}
+		if c, _ := callerOf(r); c.Pending && r.URL.Path != "/v1/hello" && r.URL.Path != "/v1/connect" {
+			refuse(w, http.StatusForbidden, WordPending, "this instance asked to connect and the server's operator has not approved it")
+			return
+		}
 		if r.URL.RawQuery != "" && !(r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages")) {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "this route takes no query")
 			return
@@ -415,7 +448,144 @@ func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	writeJSON(w, Hello{Protocol: Protocol, Caller: who.Instance, Card: s.card})
+	h := Hello{Protocol: Protocol, Caller: who.Instance, Card: s.card}
+	if who.Pending {
+		h.State = StatePending
+		if s.reg != nil {
+			// A refused or revoked key is told so; an unknown one is pending.
+			if st := s.reg.State(who.Key); st == StateRefused || st == StateRevoked {
+				h.State = st
+			}
+		}
+	} else if s.reg != nil {
+		h.State = StateApproved
+	}
+	writeJSON(w, h)
+}
+
+// connect takes a connection request: the instance's card, from a key the
+// server does not serve yet (or one it serves, which is told so). Nothing
+// else about the instance is trusted: the card must be its own, and a
+// request that claims another instance's id is refused. The request waits
+// for the operator.
+func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
+	who, _ := callerOf(r)
+	if s.reg == nil {
+		refuse(w, http.StatusNotFound, WordNotFound, "")
+		return
+	}
+	var req ConnectRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	state, card, err := s.reg.Request(req.Card, who.Key, hostOf(remoteAddr(r)))
+	switch {
+	case errors.Is(err, ErrCardClaim):
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the card is not this connection's, or its id or key belongs to another instance")
+		return
+	case errors.Is(err, ErrRegistryFull):
+		refuse(w, http.StatusTooManyRequests, WordQuota, "the server holds as many requests as it keeps")
+		return
+	case err != nil:
+		slog.Error("chat server: registry", "err", err)
+		refuse(w, http.StatusInternalServerError, WordStore, "")
+		return
+	}
+	writeJSON(w, ConnectAnswer{State: state, Fingerprint: card.Fingerprint()})
+}
+
+// remoteAddr is the peer address of a request.
+func remoteAddr(r *http.Request) net.Addr {
+	if a, err := net.ResolveTCPAddr("tcp", r.RemoteAddr); err == nil {
+		return a
+	}
+	return &net.TCPAddr{}
+}
+
+// Pending lists the requests waiting for the operator.
+func (s *Server) Pending() []Pending {
+	if s.reg == nil {
+		return nil
+	}
+	return s.reg.Pending()
+}
+
+// Members lists the instances the server serves.
+func (s *Server) Members() []Member {
+	if s.reg == nil {
+		return nil
+	}
+	return s.reg.Members()
+}
+
+// Approve serves the instance whose request is id, once the operator types
+// the fingerprint of the request they compared. Its store is made and it may
+// read and post from its next request.
+func (s *Server) Approve(id, fingerprint string) error {
+	if s.reg == nil {
+		return ErrNoRequest
+	}
+	pin, err := s.reg.Approve(id, fingerprint)
+	if err != nil {
+		return err
+	}
+	if err := s.addTenant(pin); err != nil {
+		// Not served: put the request back so the operator can try again.
+		_ = s.reg.Revoke(id)
+		_ = s.reg.Forget(id)
+		return err
+	}
+	if tt, ok := s.t.(*tlsTransport); ok {
+		tt.dropPending(pin.Key)
+	}
+	return nil
+}
+
+// Refuse drops a request; its key is remembered as refused.
+func (s *Server) Refuse(id string) error {
+	if s.reg == nil {
+		return ErrNoRequest
+	}
+	var key ed25519.PublicKey
+	for _, p := range s.reg.pendingCards() {
+		if p.ID == id {
+			key = p.PublicKey()
+		}
+	}
+	if err := s.reg.Refuse(id); err != nil {
+		return err
+	}
+	if tt, ok := s.t.(*tlsTransport); ok && key != nil {
+		tt.dropPending(key)
+	}
+	return nil
+}
+
+// Revoke stops serving an approved instance at once: its connections close,
+// and its store stays on disk. A pinned instance is revoked by removing its
+// pin from chat-server.yaml.
+func (s *Server) Revoke(id string) error {
+	if s.reg == nil {
+		return ErrNoInstance
+	}
+	if err := s.reg.Revoke(id); err != nil {
+		return err
+	}
+	s.tenantsMu.Lock()
+	delete(s.tenants, id)
+	s.tenantsMu.Unlock()
+	if tt, ok := s.t.(*tlsTransport); ok {
+		tt.dropInstance(id)
+	}
+	return nil
+}
+
+// Forget lets a refused or revoked instance ask again.
+func (s *Server) Forget(id string) error {
+	if s.reg == nil {
+		return ErrNoInstance
+	}
+	return s.reg.Forget(id)
 }
 
 // noBody refuses a GET that carries a body.

@@ -273,3 +273,52 @@ func TestStartChatCentralRefusesOwnCard(t *testing.T) {
 		t.Fatal("chat with the instance's own card pinned as the server")
 	}
 }
+
+// An instance the server does not serve yet sends its card and waits; once
+// the operator approves it, it is proved and ready, with no restart. A card
+// is never sent to a server that is not the pinned one.
+func TestChatRemoteAsksToBeServed(t *testing.T) {
+	srvID, a := newID(t), newID(t)
+	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Requests: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sctx, stop := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { _ = srv.Serve(sctx); close(served) }()
+	defer func() { stop(); <-served }()
+	url := "https://" + srv.Addr().String()
+	client, pin, err := centralClient(url, srvID.Card(identity.KindServer, "chat server", ""), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := a.Card(identity.KindInstance, "home", "")
+	r := &chatRemote{client: client, instance: a.ID(), server: pin, card: card.Marshal(), first: 20 * time.Millisecond,
+		most: 50 * time.Millisecond, every: 50 * time.Millisecond, done: make(chan struct{})}
+	err = r.prove(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "waiting for the chat server's operator") || !strings.Contains(err.Error(), card.Fingerprint()) {
+		t.Fatalf("prove = %v", err)
+	}
+	if p := srv.Pending(); len(p) != 1 || p[0].ID != a.ID() {
+		t.Fatalf("pending %+v", p)
+	}
+	if err := srv.Approve(a.ID(), card.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.prove(context.Background()); err != nil {
+		t.Fatalf("after approval: %v", err)
+	}
+	// A server whose card is not the pinned one is sent nothing.
+	other := newID(t)
+	wrongPin := &chatRemote{client: client, instance: a.ID(), server: other.Pin(), card: card.Marshal()}
+	if err := srv.Revoke(a.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrongPin.prove(context.Background()); err == nil || !strings.Contains(err.Error(), "pinned card") {
+		t.Fatalf("a wrong server: %v", err)
+	}
+	// A revoked instance is told so, with no card sent.
+	if err := r.prove(context.Background()); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("revoked: %v", err)
+	}
+}

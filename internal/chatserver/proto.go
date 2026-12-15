@@ -34,6 +34,7 @@ const (
 	WordBadRequest      = "bad-request"     // 400: malformed, unknown field, a refused value
 	WordNotFound        = "not-found"       // 404: no such route
 	WordTooLarge        = "too-large"       // 413: a body over MaxBody
+	WordPending         = "pending"         // 403: the instance asked to connect and the operator has not approved it
 	WordConflict        = "conflict"        // 409: the id is held by another message
 	WordKeyReused       = "key-reused"      // 409: the key is held by another message, which the answer carries
 	WordFinal           = "final"           // 409: the delivery state is final
@@ -51,6 +52,22 @@ type Hello struct {
 	// (identity.Card.Marshal); absent when the server has no identity (a
 	// local server).
 	Card json.RawMessage `json:"card,omitempty"`
+	// State is "approved" for an instance the server serves, and "pending"
+	// for a key the server does not know, which may send a request.
+	State string `json:"state,omitempty"`
+}
+
+// ConnectRequest is the body of POST /v1/connect: the instance's own
+// identity card, as it makes it (identity.Card.Marshal).
+type ConnectRequest struct {
+	Card json.RawMessage `json:"card"`
+}
+
+// ConnectAnswer answers a request: the key's state (approved, pending,
+// refused or revoked) and the fingerprint the operator will compare.
+type ConnectAnswer struct {
+	State       string `json:"state"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // PostAnswer is the answer to a post: the message's sequence number in its

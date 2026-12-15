@@ -407,8 +407,12 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	select {
 	case err := <-errc:
+		if ads != nil {
+			_ = ads.Close()
+		}
 		return fmt.Errorf("chatserver: %w", err)
 	case err := <-aerr:
+		_ = hs.Close()
 		return fmt.Errorf("chatserver: admin: %w", err)
 	case <-ctx.Done():
 	}

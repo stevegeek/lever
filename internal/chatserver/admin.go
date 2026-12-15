@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"time"
+
+	"github.com/stevegeek/lever/internal/termsafe"
 )
 
 // The admin interface of a central server: a Unix socket in the server's
@@ -168,7 +170,7 @@ func (c *AdminClient) call(ctx context.Context, method, path string, in, out any
 	if resp.StatusCode != http.StatusOK {
 		var ea ErrorAnswer
 		_ = json.Unmarshal(raw, &ea)
-		return fmt.Errorf("%s: %s", ea.Error, ea.Detail)
+		return fmt.Errorf("%s: %s", termsafe.Sanitize(ea.Error), termsafe.Sanitize(ea.Detail))
 	}
 	if out == nil {
 		return nil

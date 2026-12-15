@@ -280,12 +280,59 @@ var ErrTemplateCap = errors.New("template max_running reached")
 type templateCapError struct {
 	agent, template string
 	max             int
-	active          []string
+	active          []string // the template's agents that count, sorted
+	others          int      // agents that count but are left unnamed for this reader
 }
 
 func (e *templateCapError) Error() string {
+	who := strings.Join(e.active, ", ")
+	if e.others > 0 {
+		if who != "" {
+			who += " and "
+		}
+		who += fmt.Sprintf("%d other agent(s)", e.others)
+	}
 	return fmt.Sprintf("agent %s was not started: template %s allows %d running at once and %d are running or starting (%s). Suspend or destroy one first.",
-		e.agent, e.template, e.max, len(e.active), strings.Join(e.active, ", "))
+		e.agent, e.template, e.max, len(e.active)+e.others, who)
+}
+
+// visibleTo is e with only the agents keep accepts named; the rest are a count.
+func (e *templateCapError) visibleTo(keep func(string) bool) *templateCapError {
+	out := *e
+	out.active = nil
+	for _, n := range e.active {
+		if keep(n) {
+			out.active = append(out.active, n)
+		} else {
+			out.others++
+		}
+	}
+	return &out
+}
+
+// short names no agent: a count and the way out.
+func (e *templateCapError) short() string {
+	return fmt.Sprintf("busy: template %s allows %d running at once and %d are running or starting. Suspend or destroy one first.",
+		e.template, e.max, len(e.active)+e.others)
+}
+
+// templateBusyText is a template-busy refusal as actor may read it, as
+// memoryBusyText is for the memory budget: the operator sees every agent, the
+// manager only those it may reach and a count of the rest, and anyone else
+// (an ssh key, a chat login waking an agent) a count and no name. The agents
+// that run are other callers' to know.
+func (b *Broker) templateBusyText(err error, actor string) string {
+	var tc *templateCapError
+	if !errors.As(err, &tc) {
+		return err.Error()
+	}
+	switch actor {
+	case operatorActor:
+		return tc.Error()
+	case b.manager:
+		return tc.visibleTo(b.managerMayReach).Error()
+	}
+	return tc.short()
 }
 
 func (e *templateCapError) Unwrap() error { return ErrTemplateCap }
@@ -311,7 +358,7 @@ func (b *Broker) admitOrRefuse(ctx context.Context, w http.ResponseWriter, actor
 // text and status.
 func (b *Broker) admissionRefusal(err error, actor string) (reason, msg string, status int) {
 	if errors.Is(err, ErrTemplateCap) {
-		return ReasonTemplateBusy, err.Error(), http.StatusConflict
+		return ReasonTemplateBusy, b.templateBusyText(err, actor), http.StatusConflict
 	}
 	if errors.Is(err, ErrPastDeadline) {
 		return ReasonPastDeadline, err.Error(), http.StatusConflict

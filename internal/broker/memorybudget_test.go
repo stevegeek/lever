@@ -328,3 +328,36 @@ func TestMemoryBusyTextPerCaller(t *testing.T) {
 		t.Errorf("remote: %q", got)
 	}
 }
+
+// A template-busy refusal names the running agents to the operator; the
+// manager sees the ones it may reach and a count of the rest; anyone else
+// sees a count (T0659).
+func TestTemplateBusyTextPerCaller(t *testing.T) {
+	saved := AgentsState{Agents: []AgentRecord{
+		{Name: "s-aaaaaa", Template: "session", CreatedBy: operatorActor, State: AgentActive, Dir: "sessions/s-aaaaaa"},
+		{Name: "s-bbbbbb", Template: "session", CreatedBy: "test-manager", State: AgentActive, Dir: "sessions/s-bbbbbb"},
+		{Name: "s-cccccc", Template: "session", CreatedBy: "ssh:other", State: AgentActive, Dir: "sessions/s-cccccc"},
+	}}
+	e := newSpawnEnv(t, saved, func(t *TemplateSpec) { t.ManagerMay = true })
+	err := error(&templateCapError{agent: "s-new", template: "session", max: 3, active: []string{"s-aaaaaa", "s-bbbbbb", "s-cccccc"}})
+	op := e.b.templateBusyText(err, operatorActor)
+	for _, n := range []string{"s-aaaaaa", "s-bbbbbb", "s-cccccc"} {
+		if !strings.Contains(op, n) {
+			t.Errorf("operator misses %s: %q", n, op)
+		}
+	}
+	mgr := e.b.templateBusyText(err, "test-manager")
+	if !strings.Contains(mgr, "s-bbbbbb") || strings.Contains(mgr, "s-aaaaaa") || strings.Contains(mgr, "s-cccccc") || !strings.Contains(mgr, "2 other agent(s)") {
+		t.Errorf("manager: %q", mgr)
+	}
+	for _, who := range []string{"ssh:scheduler", "ssh:other", "alice@example.com"} {
+		got := e.b.templateBusyText(err, who)
+		if strings.Contains(got, "s-aaaaaa") || strings.Contains(got, "s-bbbbbb") || strings.Contains(got, "s-cccccc") || !strings.Contains(got, "3 are running") {
+			t.Errorf("%s: %q", who, got)
+		}
+	}
+	// admissionRefusal reads the same.
+	if _, msg, _ := e.b.admissionRefusal(err, "ssh:other"); strings.Contains(msg, "s-aaaaaa") {
+		t.Errorf("admissionRefusal names an agent to a remote caller: %q", msg)
+	}
+}

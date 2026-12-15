@@ -792,3 +792,18 @@ func TestVerifyEndToEndOverMTLS(t *testing.T) {
 		t.Fatalf("note: %+v", got)
 	}
 }
+
+// A long message verifies like a short one (T2030): its record is written
+// before it is sent, whatever its length, so there is no delivered text
+// without a record to verify it against.
+func TestVerifyLongMessages(t *testing.T) {
+	for _, n := range []int{900, 8000, 15000} {
+		f := verifyBroker(t)
+		body := strings.Repeat("a long post, ", n/13+1)[:n]
+		o := f.send(t, "scratch", "agent:assistant", body)
+		resp, raw := f.verify(t, "manager", refReq(t, o))
+		if resp.Result != wire.VerifyLever || len(resp.Messages) != 1 || !strings.Contains(resp.Messages[0].Text, body) {
+			t.Fatalf("%d bytes: %s", n, raw)
+		}
+	}
+}

@@ -274,8 +274,9 @@ and tokens can never name another agent.
   `on_destroy: keep` template left in the tree is not touched. Run gc from a timer if you like.
 - **In the web page.** With remote access on, the operator's logins see each active spawned
   agent after the workers, labelled with its spawn label (or its template), and can chat with it
-  and wake it. No agent has a web terminal, the manager included: the terminal link opens a page
-  that says to run `lever attach NAME` on the host. Every agent has a stable link,
+  and wake it. An operator can open a [web terminal](/remote-access/#the-terminal) into it as into
+  the manager or a worker, on Lima; on OrbStack there is no web terminal, and the terminal link opens
+  a page that says to run `lever attach NAME` on the host. Every agent has a stable link,
   `https://<host>/lever/go/<name>/chat` or `.../terminal`; because names are never reused, a link
   always means the same agent, and after its destroy it says when and names its conversation backup
   (see [Remote access](/remote-access/#spawned-agents-and-stable-links)). Contacts never see
@@ -386,7 +387,7 @@ Nothing the caller sends reaches a shell or a flag.
 
 `--obtain` grants the new agent only some of its template's `obtain`, named `tool.op` as the
 template lists them (`--obtain web.search,github.read`); an entry the template does not grant is
-refused with `bad-obtain`. The choice is kept in the agent's record: a broker restart keeps it, and
+refused with `bad-obtain`. `--obtain none` grants none of the template's grants (the model grant on an api-key instance is kept), and leaving `--obtain` out grants all of them; the choice, empty or not, is kept in the record across a broker restart and a restore. The choice is kept in the agent's record: a broker restart keeps it, and
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
 `delegate` grants are unchanged. On an `api-key` instance the agent keeps the `llm.generate` grant

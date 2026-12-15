@@ -70,7 +70,10 @@ pass `--config PATH`).
      stopped, or one with no home, starts fresh; every other continues its
      conversation. Every record is held, so no agent can start, until the
      last step. A hub record 2.0 does not know is named and not moved: its
-     home goes with `~/.scion`, and its conversation is in the bundle.
+     home goes with `~/.scion`, and its conversation is in the bundle. So
+     import **keeps** the manager, the workers in `lever.yaml`, the templates'
+     spawned agents the registry holds and their conversations, and **leaves
+     out** every other hub record's home and its web chat.
    - **The homes' paths.** 1.x's agent user was `scion`, its home
      `/home/scion`; 2.0's is `lever`, home `/home/lever` (the same uid and
      gid, 1000). In each moved home, import removes scion's hooks, managed
@@ -86,6 +89,11 @@ pass `--config PATH`).
      signed by the instance's identity and marked imported. An imported row
      shows on the chat page, never reaches an agent and never counts as
      unread. Each room keeps its newest 2,000 rows.
+     **What it leaves out:** only the web chat with the manager and with the
+     config workers is exported. The web chat with a spawned agent (and with
+     any other hub record) is not: `export` prints a `chat:` line naming those
+     agents, and it stays only in the hub database copy in the bundle
+     (`hub.db`), which `import` does not read.
    - **The VM.** The tool checks the hub database copy on the host against the
      VM's file. If the hub changed the file after export, the tool copies it
      again. Then it stops scion's server and removes scion's containers,

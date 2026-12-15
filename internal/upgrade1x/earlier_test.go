@@ -83,7 +83,8 @@ func TestExportReadsChatsOfEarlierHubIDs(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if len(chat.Notes) != 0 || !strings.Contains(out.String(), "2 more messages") {
+	// Only the note that the hub's other agent ("ghost") has web chat that is not exported.
+	if len(chat.Notes) != 1 || !strings.Contains(chat.Notes[0], "ghost") || !strings.Contains(out.String(), "2 more messages") {
 		t.Fatalf("notes %q, output %s", chat.Notes, out.String())
 	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(f.bundle()), "hub-read-*")); len(left) != 0 {
@@ -112,7 +113,7 @@ func TestExportWarnsWhenTheEarlierChatsCannotBeRead(t *testing.T) {
 	for _, r := range chat.Rooms {
 		rows += len(r.Rows)
 	}
-	if rows != 2 || len(chat.Notes) != 1 || !strings.Contains(out.String(), "warning: the chats from before") {
+	if rows != 2 || len(chat.Notes) != 2 || !strings.Contains(out.String(), "warning: the chats from before") {
 		t.Fatalf("%d rows, notes %q, output %s", rows, chat.Notes, out.String())
 	}
 }

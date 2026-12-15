@@ -228,9 +228,13 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 		}
 		if len(rest) > at && rest[at] == "--obtain" {
 			if len(rest) < at+2 {
-				return remoteVerb{}, errors.New("--obtain needs a list, such as github.read,web.search")
+				return remoteVerb{}, errors.New("--obtain needs a list, such as github.read,web.search, or none for no grant")
 			}
 			for _, g := range strings.Split(rest[at+1], ",") {
+				if g == broker.ObtainNone && rest[at+1] == broker.ObtainNone {
+					v.obtain = append(v.obtain, g)
+					continue
+				}
 				if !remoteGrantRE.MatchString(g) {
 					return remoteVerb{}, fmt.Errorf("--obtain entry %q is not TOOL.OP", g)
 				}

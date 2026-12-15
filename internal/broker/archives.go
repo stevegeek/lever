@@ -553,7 +553,7 @@ func (b *Broker) restoreAgent(ctx context.Context, w http.ResponseWriter, req Re
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
-		refuse(w, ReasonTemplateBusy, busy.Error(), http.StatusConflict)
+		refuse(w, ReasonTemplateBusy, b.templateBusyText(busy, actor), http.StatusConflict)
 		return
 	}
 	if busy, err := b.memoryBusyFor(ctx, "from template "+t.Name, size.Bytes); err != nil {

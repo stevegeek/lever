@@ -9,6 +9,16 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **`spawn --obtain none`: an agent with none of its template's grants.** Over ssh and in `lever
+  agent spawn`, `--obtain none` asks for an empty choice, kept in the record (and so across a broker
+  restart and a restore), where leaving `--obtain` out grants the template's whole `obtain`. The
+  model grant lever adds on an api-key instance is kept either way. `none` cannot be listed beside
+  real grants.
+- **`lever-upgrade-1x export` says which agents' web chat it leaves out** (T2038). Only the
+  manager's and the workers' web chat is exported; a spawned agent's stays in the bundle's `hub.db`.
+  Export now prints a `chat:` line naming those agents, and the upgrade guide says what import keeps
+  and what it leaves out.
+
 - **`templates_dir`: templates from a directory a deploy writes.** The key names a directory at
   the instance root, outside the tree; each `*.yaml` file in it holds one template. The files are
   read with the rest of the config, so a bad one fails `lever up` and `lever apply` by name and
@@ -48,6 +58,14 @@ version bump moves the block under the new version heading.
   conversation and runs there from its next resume. A running agent, an image the VM does not hold
   and a gone template are refused. An ssh key may update only the agents it spawned. The agent's
   fixed `PATH` is now documented.
+
+### Fixed
+
+- **A template-busy refusal no longer names agents its reader may not reach** (T0659). The
+  operator sees every running agent of the template; the manager sees the ones it may reach and a
+  count of the rest; anyone else (an ssh key, a chat login that wakes an agent) sees a count.
+- **The docs agree on the web terminal** (T2037): an operator gets one for a spawned agent too, on
+  Lima, and OrbStack has none.
 
 ## [2.0.0-alpha.3] - 2026-12-15
 

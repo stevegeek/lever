@@ -1967,6 +1967,8 @@ printf 'ARG BASE\nFROM ${BASE}\nRUN false\n' > "$INST/images/rec/Containerfile"
 (cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build4.log" 2>&1); rc=$?
 checkx "a recipe that fails fails the up, naming the template and the kept log ($rc)" '[ "$rc" != 0 ] && grep -q "template built: the image build failed" "$WORK/up-build4.log" && grep -q "build failed" "$INST/.lever-state/image-builds/built.log"'
 checkx "and the image of the running agent is untouched" '[ "$(mark_in "$B2")" = two ]'
+# The recipe works again, so a later lever up (the restore below) can build it.
+write_rec
 LA destroy "$B2" --stop --force >/dev/null
 
 # Backup and restore (T2029): the instance's files copied after a stop, the VM

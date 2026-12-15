@@ -168,6 +168,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorAgentRestore, b.handleOperatorAgentRestore)
 	mux.HandleFunc("POST "+PathOperatorAgentArchiveDelete, b.handleOperatorAgentArchiveDelete)
 	mux.HandleFunc("POST "+PathOperatorAgentFetch, b.handleOperatorAgentFetch)
+	mux.HandleFunc("GET "+PathOperatorHealth, b.handleOperatorHealth)
 	mux.HandleFunc("POST "+PathOperatorAgentUpdate, b.handleOperatorAgentUpdate)
 	mux.HandleFunc("POST "+PathOperatorAgentSuspend, b.handleOperatorAgentSuspend)
 	mux.HandleFunc("POST "+PathOperatorAgentResume, b.handleOperatorAgentResume)

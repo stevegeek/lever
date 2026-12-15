@@ -75,7 +75,7 @@ var remoteSinceRE = regexp.MustCompile(`^([0-9]{1,4}[dh]|[0-9]{4}-[0-9]{2}-[0-9]
 
 // remoteGrammar is the whole grammar, for refusals.
 const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
-	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | update NAME (a suspended agent onto its template's current image) | usage [--since WHEN]"
+	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | update NAME (a suspended agent onto its template's current image) | health (the broker's view: is the manager up, how many agents run) | usage [--since WHEN]"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
 // text per reason, since the broker's own text is written for the operator
@@ -259,6 +259,7 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			}
 			v.since = w[2]
 		}
+	case v.verb == "health" && len(w) == 1:
 	case v.verb == "update" && len(w) == 2:
 		if err := name("agent", w[1]); err != nil {
 			return remoteVerb{}, err
@@ -715,6 +716,19 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				return brokerFail(err, broker.PathOperatorAgentFetch)
 			}
 			return cli.WithExitCode(fmt.Errorf("agent remote-verb: fetch %s: the stream was cut short", v.name), 1)
+		}
+		return nil
+	case "health":
+		// What the broker sees, with no agent named in it. The exit status
+		// says whether the manager runs.
+		var h broker.HealthResponse
+		if err := operatorGet(ctx, sock, broker.PathOperatorHealth, &h); err != nil {
+			return brokerFail(err, broker.PathOperatorHealth)
+		}
+		h.Manager = cmp.Or(safeToken(h.Manager), "unknown")
+		printJSONLine(cmd, h)
+		if !h.OK {
+			return cli.WithExitCode(errors.New("agent remote-verb: health: the manager is not running"), 1)
 		}
 		return nil
 	case "update":

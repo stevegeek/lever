@@ -2010,7 +2010,7 @@ resumes the record on the image it was created with.
 
 ## Health: is the instance up?
 
-`lever health` runs the essentials of [`lever doctor`](#recovering-the-jails-podman-store) and exits non-zero
+`lever health` runs the essentials of `lever doctor` and exits non-zero
 when one fails, for a script or a monitor to read:
 
 ```sh
@@ -2024,7 +2024,8 @@ DNS (open egress only: a public name resolves) and the memory budget. Nothing is
 program on another machine asks the broker's own, narrower view over ssh: the remote-verb
 `health` prints one JSON line (`ok`, the manager's phase, how many other agents run, are suspended
 or are otherwise, and the memory budget) and exits non-zero when the manager is not running. It
-names no agent.
+names no agent. Its counts, and the memory budget it reports, are of the whole instance, not of the
+key: like `list`, it shows an ssh key how loaded the instance is.
 
 ## Backing up and restoring an instance
 
@@ -2032,32 +2033,38 @@ An instance is three things on the host and one in the VM.
 
 | What | Where | Copy it | Needed to restore |
 |---|---|---|---|
-| **Config and boot files** | `lever.yaml` and every file it names at the instance root: prompts, instructions, `image_tar` archives, `templates_dir`, `image_build` contexts, and the secret files (`api_key_file`, `oauth_token_file`, `credential_file`, the operator's signing key, wherever they live) | any time: lever only reads them | **yes** |
-| **State** | `.lever-state/` (below) | after `lever stop`, for a consistent copy; a copy of a running instance catches each file at its own moment (JSON files are replaced by rename and logs are appended, so no file is torn, but two may disagree) | **yes** |
+| **Config and boot files** | `lever.yaml` and every file it names at the instance root: prompts, instructions, `image_tar` archives, `templates_dir`, `image_build` contexts, and the secret files (`api_key_file`, `oauth_token_file`, `credential_file`, the operator's signing key, wherever they live) | any time: lever reads them (`lever init` and `lever apply` write only scaffolds and `.lever-state`) | **yes** |
+| **State** | `.lever-state/` (below) | after `lever stop`, for a consistent copy; a copy of a running instance catches each file at its own moment (JSON files are replaced by rename, but a log being appended can end in a half line, and two files may disagree) | **yes** |
 | **The tree** | the directory `tree:` names: the agents' workspaces | `lever tree snapshot` once [`tree_backup`](#tree-backups) is on, or a copy after `lever stop` | **yes** |
 | **The VM** | the agents' homes (each conversation), the container images, podman's store | not copied: `lever up` makes it again | no; see below |
 
 Inside `.lever-state/`:
 
 - **Identity and trust, restore all of it:** `ca.crt`, `ca.key`, `broker.key`, `broker.pub`,
-  `revocation.json`, `identity/`. Without the CA every agent's certificate stops verifying, and
-  without `identity/` the instance is another one to every room it was in.
+  `revocation.json`, `identity/` and `instance-id.json`. Without the CA every agent's certificate
+  stops verifying, without `identity/` the instance is another one to every room it was in, and
+  without `instance-id.json` (it also names the state directory the instance was made for) lever
+  makes a new id.
 - **Records and data:** `agents.json` (spawned agents' registry), `runtime/agents.json` and
-  `runtime/instructions/`, `chat/store/`, `rooms/book.json`, `sent-ledger/`, `files-ledger/`,
-  `usage-ledger/`, `message-queue/`, `sessions.jsonl`, `worker-sessions/`, `skills*.json`.
+  `runtime/instructions/`, `chat/store/`, `chat-verified.jsonl`, `rooms/book.json`,
+  `sent-ledger/`, `files-ledger/`, `usage-ledger/`, `message-queue/`, `sessions.jsonl`,
+  `worker-sessions/`, `skills*.json`, `directives.json`, `daily-reset.json`, `push/` (the page's
+  notification subscriptions), `remote-audit.jsonl` and `voice-models/`.
 - **Archives and conversation backups:** `agent-archives/` (every destroyed agent's workspace and
-  conversation), `agent-conversations/` (the daily backups of long-lived spawned agents),
+  conversation), `agent-conversations/` (the backups of spawned agents: daily for a long-lived one, and one at each destroy),
   `conversations/` (the manager's last ten; `lever conversation backup` adds one now).
 - **The tree's snapshots:** `tree-backups/` (see [Tree backups](#tree-backups); copy it with
   `lever tree lock -- <copy tool>`, which keeps garbage collection from changing it meanwhile).
-- **Not worth copying:** the `*.log` and `*.pid` files, `*.sock`, `runtime/locks/`, `logs/`,
-  `image-builds/`, `guest-logs/`.
+- **Not worth copying:** the `*.log` and `*.pid` files, `*.sock`, `*.lock`, `runtime/locks/`,
+  `logs/`, `tool-logs/`, `guest-logs/`.
 
 **What a lost VM costs.** The VM holds each agent's home, and so its conversation. `lever destroy`, or a
 VM that is gone, removes every agent's home and, with it, the agents' records
 (`runtime/agents.json`); the backups above stay. So what comes back is: the manager's
-conversation (`lever conversation restore`), every destroyed agent's archive (`lever agent
-restore NAME`), and everything in the state and the tree. A worker's or a live spawned agent's
+conversation (`lever conversation restore`), every destroyed agent's workspace and conversation as
+a new agent (`lever agent restore NAME` spawns it again under a new name, from the archive), and
+everything in the state and the tree. Restoring `runtime/agents.json` from a backup brings back
+agent records whose homes are gone: such an agent starts with an empty home. A worker's or a live spawned agent's
 conversation comes back only from a backup of it: `lever conversation backup` is the manager's, and the
 broker's own backups of spawned agents are described under [Idle agents and backups](#spawned-agents).
 
@@ -2071,7 +2078,8 @@ broker's own backups of spawned agents are described under [Idle agents and back
 3. `lever up` (or `lever apply` from a script). It creates the VM, loads the images, starts the
    broker with the restored CA and key, and starts the manager on a new conversation.
 4. `lever conversation restore` puts the manager's newest backup into it.
-5. `lever agent archives`, then `lever agent restore NAME` for each destroyed agent to bring back.
+5. `lever agent archives`, then `lever agent restore NAME` for each destroyed agent to bring back (each
+   becomes a new agent under a new name).
 
 `lever health` and `lever doctor` then say whether it is whole. The stack e2e does this: it backs up an
 instance, destroys the VM, deletes the instance's files, restores them and checks that the CA, the
@@ -2090,7 +2098,7 @@ base=https://github.com/stevegeek/lever/releases/download/v$VERSION
 curl -fsSLO "$base/lever_${VERSION}_${OS}_${ARCH}.tar.gz"
 curl -fsSLO "$base/checksums.txt"
 grep " lever_${VERSION}_${OS}_${ARCH}.tar.gz\$" checksums.txt | sha256sum -c -     # shasum -a 256 -c on macOS
-tar -xzf "lever_${VERSION}_${OS}_${ARCH}.tar.gz" -C /usr/local/bin lever lever-tool-github lever-tool-whisper lever-tool-tts
+tar -xzf "lever_${VERSION}_${OS}_${ARCH}.tar.gz" -C /usr/local/bin      # as root, or name a directory of yours on PATH lever lever-tool-github lever-tool-whisper lever-tool-tts
 [ "$(lever version | cut -d' ' -f1)" = "$VERSION" ]
 ```
 

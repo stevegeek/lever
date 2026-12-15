@@ -1844,7 +1844,8 @@ checkx "there is something to keep: an identity, a CA, archives, chat rooms ($CH
 mv "$INST/img.tar" "$WORK/img.tar.keep"
 BK="$WORK/instance-backup.tar"
 tar -C "$INST" -cf "$BK" .
-checkx "the backup holds lever.yaml and the state" 'tar -tf "$BK" | grep -q "^./lever.yaml$" && tar -tf "$BK" | grep -q "^./.lever-state/ca.key$"'
+tar -tf "$BK" > "$WORK/backup.list"
+checkx "the backup holds lever.yaml and the state" 'grep -q "^./lever.yaml$" "$WORK/backup.list" && grep -q "^./.lever-state/ca.key$" "$WORK/backup.list" && grep -q "^./.lever-state/instance-id.json$" "$WORK/backup.list"'
 (cd "$INST" && timeout 900 "$LEVER" destroy 2>&1 | tail -1)
 checkx "the VM is gone" '! limactl list --format "{{.Name}}" 2>/dev/null | grep -qx "$VM"'
 find "$INST" -mindepth 1 -delete
@@ -1858,8 +1859,9 @@ checkx "the CA, the identity and the broker's key are those that were backed up"
 checkx "the archives are all there" '[ "$(ls "$INST/.lever-state/agent-archives" | sort | tr "\n" " ")" = "$ARCH0" ]'
 checkx "the chat rooms are all there" '[ "$(find "$INST/.lever-state/chat/store" -name log.jsonl | wc -l | tr -d " ")" -ge "$CHAT0" ]'
 checkx "the manager's conversation backups are listed" '(cd "$INST" && "$LEVER" conversation list 2>&1) | grep -q "[0-9]"'
-(cd "$INST" && "$LEVER" conversation restore 2>&1 | tail -2 | sed 's/^/      | /'); rc=${PIPESTATUS[0]}
-checkx "lever conversation restore puts the newest back into the manager" '(cd "$INST" && "$LEVER" conversation list 2>&1) | grep -q "[0-9]" && mup'
+(cd "$INST" && "$LEVER" conversation restore > "$WORK/conv-restore.log" 2>&1); rc=$?
+tail -2 "$WORK/conv-restore.log" | sed 's/^/      | /'
+checkx "lever conversation restore puts the newest back into the manager ($rc)" '[ "$rc" = 0 ] && grep -q "resumed on the restored conversation" "$WORK/conv-restore.log" && mup'
 A0=$(printf '%s' "$ARCH0" | cut -d' ' -f1)
 checkx "a destroyed agent's archive restores into the new VM ($A0)" '[ -n "$A0" ] && LA restore "$A0" --json | grep -q "\"ok\": *true"'
 hj=$(cd "$INST" && "$LEVER" health --json 2>/dev/null)

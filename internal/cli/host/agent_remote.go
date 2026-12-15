@@ -716,7 +716,7 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 		if err := operatorGet(ctx, sock, broker.PathOperatorHealth, &h); err != nil {
 			return brokerFail(err, broker.PathOperatorHealth)
 		}
-		h.Manager = safeToken(h.Manager)
+		h.Manager = cmp.Or(safeToken(h.Manager), "unknown")
 		printJSONLine(cmd, h)
 		if !h.OK {
 			return cli.WithExitCode(errors.New("agent remote-verb: health: the manager is not running"), 1)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/cli"
 	"github.com/stevegeek/lever/internal/config"
@@ -51,6 +52,9 @@ func newHealthCmd(factory BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if *machine != "" || *backendFlag != "" {
+				return fmt.Errorf("health: it checks the instance in this directory; for another jail run `lever doctor --machine` or `--backend`")
+			}
 			path, err := resolveConfigPath("")
 			if err != nil {
 				return fmt.Errorf("health: run it from an instance root (no lever.yaml here)")
@@ -59,7 +63,9 @@ func newHealthCmd(factory BackendFactory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rep := runHealthChecks(cmd.Context(), app, stateFor(path), b, productionProbes(proc.RealRunner{}))
+			ctx, cancel := context.WithTimeout(cmd.Context(), healthTimeout)
+			defer cancel()
+			rep := runHealthChecks(ctx, app, stateFor(path), b, productionProbes(proc.RealRunner{}))
 			if asJSON {
 				printJSONLine(cmd, rep)
 			} else {
@@ -85,16 +91,27 @@ func newHealthCmd(factory BackendFactory) *cobra.Command {
 	return cmd
 }
 
+// healthTimeout bounds a whole health run: a half-dead VM must not hang the
+// monitor that asks.
+const healthTimeout = 60 * time.Second
+
 // runHealthChecks runs the five checks. A check whose own machinery fails
 // (the VM is down) is a failed row, never a missing one.
 func runHealthChecks(ctx context.Context, app *config.App, st state.State, b backend.Backend, probes doctorProbes) healthReport {
 	_ = b.ResolveRunUser(ctx)
 	var listAgents agentLister
 	var lastExit exitReader
+	var listErr error
 	if rt, pr, err := hostRuntime(b, app, st); err != nil {
-		listAgents = failingLister(err)
+		listAgents, listErr = failingLister(err), err
 	} else {
-		listAgents = rt.List
+		listAgents = func(ctx context.Context, project string) ([]agentrt.Agent, error) {
+			a, err := rt.List(ctx, project)
+			if err != nil && listErr == nil {
+				listErr = err
+			}
+			return a, err
+		}
 		if pr != nil {
 			lastExit = pr.LastExit
 		}
@@ -105,6 +122,17 @@ func runHealthChecks(ctx context.Context, app *config.App, st state.State, b bac
 		checkManagerImage(ctx, b.MountDest(), app.Name, app.ManagerImage(), listAgents),
 		checkGuestDNS(ctx, app.ClosedInternetEgress(), b.JailRunner()),
 		checkMemoryBudget(app),
+	}
+	// The manager and image rows say "not checked" when the agents cannot be
+	// listed (the VM is down): for a health check that is a failure.
+	if listErr != nil || ctx.Err() != nil {
+		why := "the VM's agents could not be read"
+		if ctx.Err() != nil {
+			why = "the check ran out of time"
+		}
+		for _, i := range []int{1, 2} {
+			checks[i] = checkResult{checks[i].name, false, why, "run `lever up`, or `lever doctor` for the detail"}
+		}
 	}
 	rep := healthReport{OK: true}
 	for _, c := range checks {

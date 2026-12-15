@@ -199,6 +199,13 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 			rows = append(rows, string(b))
 		}
 		return proc.Result{Stdout: "[" + strings.Join(rows, ",") + "]"}, nil
+	case "image":
+		// podman image inspect --format {{.Id}} IMAGE: every image is loaded
+		// but one whose name holds "missing".
+		if strings.Contains(argv[len(argv)-1], "missing") {
+			return proc.Result{Code: 125, Stderr: "Error: no such image"}, errors.New("exit status 125")
+		}
+		return proc.Result{Stdout: "sha256:" + strings.Repeat("ab", 32) + "\n"}, nil
 	case "create":
 		c := &fakeContainer{id: strings.Repeat(string(g.next), 64), state: "created", labels: map[string]string{}}
 		g.next++

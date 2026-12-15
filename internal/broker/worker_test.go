@@ -38,6 +38,8 @@ type fakeRuntime struct {
 	stopped     []string
 	stopProj    []string
 	suspend     []string
+	reimaged    []string // "agent image" of every Reimage
+	reimageErr  error
 	suspendProj []string
 	startErr    error
 	listErr     error // every List fails with it
@@ -225,6 +227,16 @@ func (f *fakeRuntime) Suspend(_ context.Context, worker, project string) error {
 	f.suspendProj = append(f.suspendProj, project)
 	return nil
 }
+func (f *fakeRuntime) Reimage(_ context.Context, agent, image string) (agentrt.ReimageResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.reimageErr != nil {
+		return agentrt.ReimageResult{}, f.reimageErr
+	}
+	f.reimaged = append(f.reimaged, agent+" "+image)
+	return agentrt.ReimageResult{Was: "old:1", WasID: "sha256:" + strings.Repeat("a", 64), Now: image, NowID: "sha256:" + strings.Repeat("b", 64)}, nil
+}
+
 func (f *fakeRuntime) Message(_ context.Context, _ agentrt.MsgOpts) error { return nil }
 
 // testInstanceProject is the instance project (-g): every worker is an agent in

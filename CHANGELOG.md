@@ -17,6 +17,12 @@ version bump moves the block under the new version heading.
   Running agents keep their image (`lever agent update` moves one), older built images no record
   uses are removed, a failed build keeps its log in `.lever-state/image-builds/`, and `lever doctor`
   shows each template's image.
+- **`lever agent update NAME` and the remote-verb `update`: move a spawned agent to its template's
+  current image.** For a suspended or stopped spawned agent, the record is put on the image the
+  template names now and keeps podman's id of the image it verified; the agent keeps its name, home, workspace and
+  conversation and runs there from its next resume. A running agent, an image the VM does not hold
+  and a gone template are refused. An ssh key may update only the agents it spawned. The agent's
+  fixed `PATH` is now documented.
 
 ## [2.0.0-alpha.3] - 2026-12-15
 

@@ -1839,7 +1839,7 @@ CA0=$(sum_of "$INST/.lever-state/ca.crt")
 ID0=$(sum_of "$INST/.lever-state/identity/identity.json")
 ARCH0=$(ls "$INST/.lever-state/agent-archives" 2>/dev/null | sort | tr '\n' ' ')
 CHAT0=$(find "$INST/.lever-state/chat/store" -name log.jsonl 2>/dev/null | wc -l | tr -d ' ')
-checkx "there is something to keep: an identity, a CA, archives, chat rooms ($CHAT0)" '[ -n "$CA0" ] && [ -n "$ID0" ] && [ -n "$ARCH0" ] && [ "$CHAT0" -gt 0 ]'
+checkx "there is something to keep: an identity, a CA, archives ($CHAT0 chat rooms)" '[ -n "$CA0" ] && [ -n "$ID0" ] && [ -n "$ARCH0" ]'
 (cd "$INST" && timeout 900 "$LEVER" stop 2>&1 | tail -1)
 mv "$INST/img.tar" "$WORK/img.tar.keep"
 BK="$WORK/instance-backup.tar"

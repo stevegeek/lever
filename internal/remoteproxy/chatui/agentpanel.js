@@ -889,28 +889,40 @@ function start() {
 
   // ---- the panel's width ---------------------------------------------------
 
-  const store = () => (typeof localStorage === 'undefined' ? { getItem: () => null, setItem() {} } : localStorage);
+  const none = { getItem: () => null, setItem() {} };
+  const store = () => {
+    try {
+      return typeof localStorage === 'undefined' ? none : localStorage;
+    } catch {
+      return none; // storage blocked: reading the global throws
+    }
+  };
+  // The width the chat and the column share: the chat pane's, which is the
+  // window less the room list on a wide screen.
+  const availW = () => (el.live.parentElement && el.live.parentElement.clientWidth) || window.innerWidth;
   let liveW = savedLiveWidth(store());
+  let sizing = false; // a drag is on: syncLive keeps the class
   function setLiveWidth(w, keep) {
-    liveW = clampLiveWidth(w, window.innerWidth);
+    liveW = clampLiveWidth(w, availW());
     el.live.style.setProperty('--livew', `${liveW}px`);
     el.grip.ariaValueNow = String(liveW);
     el.grip.ariaValueMin = String(LIVE_W_MIN);
-    el.grip.ariaValueMax = String(clampLiveWidth(1e6, window.innerWidth));
+    el.grip.ariaValueMax = String(clampLiveWidth(1e6, availW()));
     if (keep) saveLiveWidth(store(), liveW);
   }
   // The saved width is clamped to the window each time, not overwritten: a
   // narrow window shrinks the panel and a wide one gets the choice back.
   function fitLiveWidth() {
-    el.live.style.setProperty('--livew', `${clampLiveWidth(liveW || LIVE_W_DEFAULT, window.innerWidth)}px`);
+    el.live.style.setProperty('--livew', `${clampLiveWidth(liveW || LIVE_W_DEFAULT, availW())}px`);
   }
   if (el.grip) {
     setLiveWidth(liveW || LIVE_W_DEFAULT, false);
     let from = null;
     el.grip.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0) return;
-      from = { x: e.clientX, w: clampLiveWidth(liveW || LIVE_W_DEFAULT, window.innerWidth) };
+      from = { x: e.clientX, w: clampLiveWidth(liveW || LIVE_W_DEFAULT, availW()) };
       if (el.grip.setPointerCapture) el.grip.setPointerCapture(e.pointerId);
+      sizing = true;
       el.live.classList.add('sizing');
       e.preventDefault();
     });
@@ -920,15 +932,17 @@ function start() {
     const end = () => {
       if (!from) return;
       from = null;
+      sizing = false;
       el.live.classList.remove('sizing');
       setLiveWidth(liveW, true);
     };
     el.grip.addEventListener('pointerup', end);
     el.grip.addEventListener('pointercancel', end);
+    el.grip.addEventListener('lostpointercapture', end);
     el.grip.addEventListener('keydown', (e) => {
       const d = { ArrowLeft: LIVE_W_STEP, ArrowRight: -LIVE_W_STEP }[e.key];
       if (d) {
-        setLiveWidth(clampLiveWidth(liveW || LIVE_W_DEFAULT, window.innerWidth) + d, true);
+        setLiveWidth(clampLiveWidth(liveW || LIVE_W_DEFAULT, availW()) + d, true);
       } else if (e.key === 'Home') {
         setLiveWidth(LIVE_W_MIN, true);
       } else if (e.key === 'End') {
@@ -941,7 +955,10 @@ function start() {
       e.preventDefault();
     });
     el.grip.addEventListener('dblclick', () => setLiveWidth(LIVE_W_DEFAULT, true));
-    window.addEventListener('resize', fitLiveWidth);
+    window.addEventListener('resize', () => {
+      fitLiveWidth();
+      el.grip.ariaValueMax = String(clampLiveWidth(1e6, availW()));
+    });
   }
 
   function syncLive() {
@@ -965,7 +982,7 @@ function start() {
     const a = agentOf(liveName);
     el.dot.className = `mdot st-${a ? a.state : 'unknown'}`;
     el.toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-    el.live.className = expanded ? 'live open' : 'live';
+    el.live.className = (expanded ? 'live open' : 'live') + (sizing ? ' sizing' : '');
     el.body.hidden = !expanded;
     link(el.term, liveName);
     syncButtons('live', liveName);

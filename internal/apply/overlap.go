@@ -30,7 +30,7 @@ func lane(k StepKind) string {
 	switch k {
 	case KindBrokerUp:
 		return "broker"
-	case KindLoadImage:
+	case KindLoadImage, KindBuildImage:
 		return "images"
 	}
 	return ""

@@ -801,7 +801,7 @@ func backendConfigFor(app *config.App, machine string) backend.Config {
 
 func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController) apply.Deps {
 	b, st := w.b, w.state
-	return apply.Deps{
+	d := apply.Deps{
 		LoadImage: b.LoadImage,
 		// ImageLoaded skips a re-import when the jail holds the same image ID.
 		// Fail-open in the backend, so a check failure just loads.
@@ -866,6 +866,39 @@ func (w *applyWiring) newDeps(bc *brokerController, rc *remoteController) apply.
 
 		Log:      w.log,
 		StepTail: w.stepTail,
+	}
+	wireImageBuilds(&d, b, st)
+	return d
+}
+
+// wireImageBuilds gives the build-image step its collaborators: the jail
+// builds, and the agents' records say which built images are in use.
+func wireImageBuilds(d *apply.Deps, b backend.Backend, st state.State) {
+	ib, ok := b.(backend.ImageBuilder)
+	if !ok {
+		return
+	}
+	d.BuildImage = func(ctx context.Context, r apply.BuildRequest) (string, error) {
+		return ib.BuildImage(ctx, jail.BuildSpec{Ref: r.Ref, Base: r.Base, Dir: r.Dir, Containerfile: r.Containerfile, Args: r.Args, Digest: r.Digest})
+	}
+	d.ImageHeld = ib.ImageHeld
+	d.ListBuiltImages = ib.ListBuiltImages
+	d.RemoveImage = ib.RemoveBuiltImage
+	d.BuildLogDir = st.ImageBuildLogs()
+	d.UsedImages = func() ([]string, error) {
+		store, err := podmanrt.OpenStore(st.RuntimeAgents(), st.RuntimeLock())
+		if err != nil {
+			return nil, err
+		}
+		f, err := store.Load()
+		if err != nil {
+			return nil, err
+		}
+		var out []string
+		for _, r := range f.Agents {
+			out = append(out, r.Image)
+		}
+		return out, nil
 	}
 }
 

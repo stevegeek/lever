@@ -1523,6 +1523,11 @@ PY
 (cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir.log" 2>&1); rc=$?
 tail -2 "$WORK/up-tdir.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up loads the directory's template ($rc)" '[ "$rc" = 0 ] && LA list | grep -q "^review "'
+# A template's dir_root is mounted into the manager when it starts: the
+# manager picks the new one up at its next start, as for a template in lever.yaml.
+(cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir2.log" 2>&1); rc=$?
+checkx "lever up after a stop restarts the manager with the new mount ($rc)" '[ "$rc" = 0 ] && mup'
 rt=$(LA spawn review --task-file "$WORK/brief.md" --json)
 echo "      | $rt" | cut -c1-300
 SR=$(printf '%s' "$rt" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)

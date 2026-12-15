@@ -439,6 +439,10 @@ const (
 	maxPendingPerAddr = 2
 )
 
+// pendingLifetime is how long a connection of an unknown key lives; a
+// variable for tests.
+var pendingLifetime = 30 * time.Second
+
 // handshakePending queues a connection whose key is not pinned, which may
 // send a request and nothing else.
 func (t *tlsTransport) handshakePending(tc *tls.Conn, key ed25519.PublicKey, ip, group string) {
@@ -464,6 +468,9 @@ func (t *tlsTransport) handshakePending(tc *tls.Conn, key ed25519.PublicKey, ip,
 	t.releaseLocked(group)
 	pc := &tlsConn{Conn: tc, pin: identity.Pin{Key: key}, t: t, pending: true, acct: acct}
 	t.open[pc] = struct{}{}
+	// A request is one round trip: an unknown key does not hold a connection
+	// for longer, so it cannot hold the few there are.
+	pc.timer = time.AfterFunc(pendingLifetime, func() { _ = pc.Close() })
 	t.mu.Unlock()
 	select {
 	case t.ready <- pc:
@@ -591,9 +598,13 @@ type tlsConn struct {
 	// the key its connections are counted under.
 	pending bool
 	acct    string
+	timer   *time.Timer // ends a pending connection
 }
 
 func (c *tlsConn) Close() error {
+	if c.timer != nil {
+		c.timer.Stop()
+	}
 	err := c.Conn.Close()
 	c.once.Do(func() { c.t.closed(c) })
 	return err

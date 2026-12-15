@@ -118,9 +118,13 @@ type Server struct {
 	t         transport
 	tenantsMu sync.RWMutex
 	tenants   map[string]*tenant // by instance UUID
-	reg       *Registry          // central mode: who is served and who asked
-	card      json.RawMessage
-	now       func() time.Time
+	// stores are the opened stores by instance UUID. A revoked instance's
+	// stays, so approving it again reuses the one store (a second would
+	// keep its own room state over the same directory).
+	stores map[string]*msgstore.Store
+	reg    *Registry // central mode: who is served and who asked
+	card   json.RawMessage
+	now    func() time.Time
 
 	unlock func()
 	once   sync.Once
@@ -172,7 +176,7 @@ func Listen(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chatserver: lock: %w", err)
 	}
-	s := &Server{cfg: cfg, unlock: unlock, tenants: map[string]*tenant{}, now: time.Now}
+	s := &Server{cfg: cfg, unlock: unlock, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now}
 	if cfg.Server != nil {
 		name := cfg.Name
 		if name == "" {
@@ -203,6 +207,9 @@ func Listen(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.reg = reg
+	reg.canServe = func(p identity.Pin) error {
+		return storeBoundTo(filepath.Join(cfg.StateDir, storeDir, p.ID), p)
+	}
 	for _, p := range reg.Pins() {
 		if err := s.addTenant(p); err != nil {
 			unlock()
@@ -224,15 +231,38 @@ func (s *Server) addTenant(p identity.Pin) error {
 	if err := bindStore(dir, p); err != nil {
 		return err
 	}
-	st, err := msgstore.Open(dir)
+	s.tenantsMu.Lock()
+	st := s.stores[p.ID]
+	s.tenantsMu.Unlock()
+	if st == nil {
+		var err error
+		if st, err = msgstore.Open(dir); err != nil {
+			return err
+		}
+		st.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
+	}
+	q := s.cfg.quotaOf(p.ID)
+	s.tenantsMu.Lock()
+	s.stores[p.ID] = st
+	s.tenants[p.ID] = &tenant{instance: p.ID, store: st, quota: &q}
+	s.tenantsMu.Unlock()
+	return nil
+}
+
+// storeBoundTo is nil when no store of p's id exists, or the one that does is
+// bound to p's key: a card that claims the id of a store another key owns is
+// refused when it asks, not when the operator tries to approve it.
+func storeBoundTo(dir string, p identity.Pin) error {
+	got, err := os.ReadFile(dir + ".key")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	st.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
-	q := s.cfg.quotaOf(p.ID)
-	s.tenantsMu.Lock()
-	s.tenants[p.ID] = &tenant{instance: p.ID, store: st, quota: &q}
-	s.tenantsMu.Unlock()
+	if string(got) != base64.StdEncoding.EncodeToString(p.Key)+"\n" {
+		return errors.New("a store of this id belongs to another key")
+	}
 	return nil
 }
 
@@ -530,9 +560,9 @@ func (s *Server) Approve(id, fingerprint string) error {
 		return err
 	}
 	if err := s.addTenant(pin); err != nil {
-		// Not served: put the request back so the operator can try again.
-		_ = s.reg.Revoke(id)
-		_ = s.reg.Forget(id)
+		// Not served: the request goes back among the requests, for the
+		// operator to look at again.
+		s.reg.unapprove(id)
 		return err
 	}
 	if tt, ok := s.t.(*tlsTransport); ok {

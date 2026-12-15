@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/state"
 )
 
 // startRequests runs a central server that takes connection requests, with
@@ -238,4 +239,84 @@ func TestPendingConnectionBounds(t *testing.T) {
 		}
 		return err == nil
 	})
+}
+
+// A card that claims the id of an instance whose store another key owns (the
+// same instance after `lever identity rotate`) is refused when it asks, not
+// when the operator tries to approve it.
+func TestRequestForAnotherKeysStoreIsRefused(t *testing.T) {
+	self := newIdentity(t)
+	f := startRequests(t, self)
+	dir := t.TempDir()
+	iid, err := state.State{Dir: dir}.EnsureInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := identity.Lock(identity.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := identity.Create(held, iid)
+	held.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := a.Card(identity.KindInstance, "a", "")
+	var ans ConnectAnswer
+	f.do(t, f.httpAs(t, a), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, &ans)
+	if err := f.srv.Approve(card.ID, card.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.Revoke(card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.Forget(card.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The same UUID with a new key.
+	b, err := identity.Rotate(identity.Dir(dir), iid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.ID() != card.ID || b.Pin().Key.Equal(a.Pin().Key) {
+		t.Fatal("the rotation did not keep the id and change the key")
+	}
+	if code, _ := f.do(t, f.httpAs(t, b), "POST", "/v1/connect", ConnectRequest{Card: b.Card(identity.KindInstance, "b", "").Marshal()}, nil); code != http.StatusBadRequest {
+		t.Fatalf("a claim on another key's store: %d", code)
+	}
+	if len(f.srv.Pending()) != 0 {
+		t.Fatal("it was queued")
+	}
+	// A, asking again, is queued, and approving it again reuses its store.
+	if code, _ := f.do(t, f.httpAs(t, a), "POST", "/v1/connect", ConnectRequest{Card: card.Marshal()}, &ans); code != 200 || ans.State != StatePending {
+		t.Fatalf("A again: %d %+v", code, ans)
+	}
+	if err := f.srv.Approve(card.ID, card.Fingerprint()); err != nil {
+		t.Fatalf("approving A again: %v", err)
+	}
+}
+
+// An unknown key's connection does not outlive a request.
+func TestPendingConnectionsEnd(t *testing.T) {
+	old := pendingLifetime
+	pendingLifetime = 150 * time.Millisecond
+	t.Cleanup(func() { pendingLifetime = old })
+	self := newIdentity(t)
+	f := startRequests(t, self)
+	conf, _ := ClientTLSConfig(newIdentity(t), self.Pin())
+	c, err := (&tlsDialer{}).dial(f.addr, conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 4096)
+	for {
+		if _, err := c.Read(buf); err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				t.Fatal("the connection of an unknown key stayed open")
+			}
+			return
+		}
+	}
 }

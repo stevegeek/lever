@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -42,6 +43,13 @@ const (
 	PendingTTL = 7 * 24 * time.Hour
 	// MaxRefused bounds the refused keys kept.
 	MaxRefused = 256
+	// MaxPendingPerAddr bounds the requests one address group may hold: past
+	// it, its oldest request makes room for the new one, so one host cannot
+	// fill the list.
+	MaxPendingPerAddr = 4
+	// refreshEvery is the least time between two writes for the same unchanged
+	// request: a client asking again every few seconds costs no disk.
+	refreshEvery = time.Minute
 	// registryFile is the registry's file name in the state directory.
 	registryFile = "registry.json"
 )
@@ -112,6 +120,13 @@ type Registry struct {
 	approved []entry
 	pending  []entry
 	refused  []record
+
+	// snap is the pins served now, read by every handshake without waiting
+	// for a write to the registry file.
+	snap atomic.Pointer[[]identity.Pin]
+	// canServe, when set, refuses a pin the server could not serve (a store
+	// of that id bound to another key).
+	canServe func(identity.Pin) error
 }
 
 type entry struct {
@@ -125,6 +140,7 @@ func openRegistry(dir string, static []identity.Pin, now func() time.Time) (*Reg
 	b, err := fsutil.ReadRegularFile(r.path, 4<<20)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		r.publishLocked()
 		return r, nil
 	case err != nil:
 		return nil, fmt.Errorf("chatserver: the registry: %w", err)
@@ -153,10 +169,36 @@ func openRegistry(dir string, static []identity.Pin, now func() time.Time) (*Reg
 		return nil, err
 	}
 	r.refused = f.Refused
+	if len(r.approved) > MaxInstances || len(r.pending) > MaxPending || len(r.refused) > MaxRefused {
+		return nil, fmt.Errorf("chatserver: the registry file %s holds more than the server keeps", r.path)
+	}
+	for _, x := range r.refused {
+		if _, err := base64.StdEncoding.DecodeString(x.Key); err != nil || (x.State != StateRefused && x.State != StateRevoked) {
+			return nil, fmt.Errorf("chatserver: the registry file %s holds a refused key it cannot read", r.path)
+		}
+	}
 	if err := identity.CheckPins(r.pinsLocked()); err != nil {
 		return nil, fmt.Errorf("chatserver: the registry and the pins disagree: %w", err)
 	}
+	// A request that is now a pin or an approved instance (a pin added since)
+	// is answered: it is dropped, and so are two that name one id or key.
+	served := r.pinsLocked()
+	seenID, seenKey := map[string]bool{}, map[string]bool{}
+	r.pending = slices.DeleteFunc(r.pending, func(e entry) bool {
+		_, isPin := identity.PinByKey(served, e.card.PublicKey())
+		idTaken := slices.ContainsFunc(served, func(p identity.Pin) bool { return p.ID == e.card.ID })
+		dup := seenID[e.card.ID] || seenKey[string(e.card.PublicKey())]
+		seenID[e.card.ID], seenKey[string(e.card.PublicKey())] = true, true
+		return isPin || idTaken || dup
+	})
+	r.publishLocked()
 	return r, nil
+}
+
+// publishLocked makes the pins served now visible to Pins.
+func (r *Registry) publishLocked() {
+	p := r.pinsLocked()
+	r.snap.Store(&p)
 }
 
 func (r *Registry) pinsLocked() []identity.Pin {
@@ -167,11 +209,13 @@ func (r *Registry) pinsLocked() []identity.Pin {
 	return out
 }
 
-// Pins is every instance the server serves now.
+// Pins is every instance the server serves now. It never waits for a write
+// of the registry file.
 func (r *Registry) Pins() []identity.Pin {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.pinsLocked()
+	if p := r.snap.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // State is what the registry knows of key.
@@ -246,8 +290,17 @@ func (r *Registry) Request(raw []byte, key ed25519.PublicKey, addr string) (stri
 			if e.card.ID != card.ID {
 				return "", card, ErrCardClaim
 			}
+			// The same card again, soon: nothing to write.
+			if bytes.Equal(e.rec.Card, raw) && r.now().Sub(e.rec.Last) < refreshEvery {
+				return StatePending, card, nil
+			}
+			prev := r.pending[i]
 			r.pending[i] = entry{card: card, rec: record{Card: slices.Clone(raw), At: e.rec.At, Last: r.now(), Addr: addr}}
-			return StatePending, card, r.save()
+			if err := r.save(); err != nil {
+				r.pending[i] = prev
+				return "", card, err
+			}
+			return StatePending, card, nil
 		}
 	}
 	// A new key may not take the id or the key of an instance or a request.
@@ -261,15 +314,40 @@ func (r *Registry) Request(raw []byte, key ed25519.PublicKey, addr string) (stri
 			return "", card, ErrCardClaim
 		}
 	}
-	if len(r.pending) >= MaxPending {
-		return "", card, ErrRegistryFull
-	}
 	if identity.LowOrderKey(key) {
 		return "", card, ErrCardClaim
 	}
+	if r.canServe != nil {
+		if err := r.canServe(card.Pin()); err != nil {
+			return "", card, ErrCardClaim
+		}
+	}
+	prev := slices.Clone(r.pending)
+	// One address holds a few requests: past that its oldest makes room.
+	mine := 0
+	oldest := -1
+	for i, e := range r.pending {
+		if e.rec.Addr == addr {
+			mine++
+			if oldest < 0 {
+				oldest = i
+			}
+		}
+	}
+	if mine >= MaxPendingPerAddr && oldest >= 0 {
+		r.pending = slices.Delete(r.pending, oldest, oldest+1)
+	}
+	if len(r.pending) >= MaxPending {
+		r.pending = prev
+		return "", card, ErrRegistryFull
+	}
 	now := r.now()
 	r.pending = append(r.pending, entry{card: card, rec: record{Card: slices.Clone(raw), At: now, Last: now, Addr: addr}})
-	return StatePending, card, r.save()
+	if err := r.save(); err != nil {
+		r.pending = prev
+		return "", card, err
+	}
+	return StatePending, card, nil
 }
 
 // Pending lists the requests, oldest first.
@@ -333,11 +411,34 @@ func (r *Registry) Approve(id, fingerprint string) (identity.Pin, error) {
 	prevP, prevA := r.pending, r.approved
 	e.rec.At = r.now()
 	r.pending, r.approved = next, append(slices.Clone(r.approved), e)
+	// The new set must still be a set of distinct ids and keys (a pin added
+	// since the request was made may have taken either).
+	if err := identity.CheckPins(r.pinsLocked()); err != nil {
+		r.pending, r.approved = prevP, prevA
+		return identity.Pin{}, ErrCardClaim
+	}
 	if err := r.save(); err != nil {
 		r.pending, r.approved = prevP, prevA
 		return identity.Pin{}, err
 	}
+	r.publishLocked()
 	return e.card.Pin(), nil
+}
+
+// unapprove puts an instance Approve served back among the requests, for a
+// caller that could not serve it after all.
+func (r *Registry) unapprove(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := slices.IndexFunc(r.approved, func(e entry) bool { return e.card.ID == id })
+	if i < 0 {
+		return
+	}
+	e := r.approved[i]
+	r.approved = slices.Delete(slices.Clone(r.approved), i, i+1)
+	r.pending = append(slices.Clone(r.pending), e)
+	_ = r.save()
+	r.publishLocked()
 }
 
 // Refuse drops the request of instance id and remembers its key as refused.
@@ -349,9 +450,14 @@ func (r *Registry) Refuse(id string) error {
 		return ErrNoRequest
 	}
 	e := r.pending[i]
+	prevP, prevR := r.pending, r.refused
 	r.pending = slices.Delete(slices.Clone(r.pending), i, i+1)
 	r.rememberLocked(e.card, StateRefused)
-	return r.save()
+	if err := r.save(); err != nil {
+		r.pending, r.refused = prevP, prevR
+		return err
+	}
+	return nil
 }
 
 // Revoke removes an approved instance and remembers its key as revoked. A
@@ -369,9 +475,15 @@ func (r *Registry) Revoke(id string) error {
 		return ErrNoInstance
 	}
 	e := r.approved[i]
+	prevA, prevR := r.approved, r.refused
 	r.approved = slices.Delete(slices.Clone(r.approved), i, i+1)
 	r.rememberLocked(e.card, StateRevoked)
-	return r.save()
+	if err := r.save(); err != nil {
+		r.approved, r.refused = prevA, prevR
+		return err
+	}
+	r.publishLocked()
+	return nil
 }
 
 // Forget removes a refused or revoked key, so the instance may ask again.
@@ -382,16 +494,27 @@ func (r *Registry) Forget(id string) error {
 	if i < 0 {
 		return ErrNoInstance
 	}
+	prev := r.refused
 	r.refused = slices.Delete(slices.Clone(r.refused), i, i+1)
-	return r.save()
+	if err := r.save(); err != nil {
+		r.refused = prev
+		return err
+	}
+	return nil
 }
 
 func (r *Registry) rememberLocked(c identity.Card, state string) {
 	enc := base64.StdEncoding.EncodeToString(c.PublicKey())
 	r.refused = slices.DeleteFunc(r.refused, func(x record) bool { return x.Key == enc })
-	r.refused = append(r.refused, record{ID: c.ID, Key: enc, State: state, At: r.now()})
-	if len(r.refused) > MaxRefused {
-		r.refused = r.refused[len(r.refused)-MaxRefused:]
+	r.refused = append(slices.Clone(r.refused), record{ID: c.ID, Key: enc, State: state, At: r.now()})
+	// Past the bound the oldest refused key goes first, then the oldest
+	// revoked one: a flood of refusals does not make a revoked key forgotten.
+	for len(r.refused) > MaxRefused {
+		i := slices.IndexFunc(r.refused, func(x record) bool { return x.State == StateRefused })
+		if i < 0 {
+			i = 0
+		}
+		r.refused = slices.Delete(r.refused, i, i+1)
 	}
 }
 
@@ -402,7 +525,7 @@ func normalizeFingerprint(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
-		case c == ' ' || c == '\t':
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '-':
 		case c >= 'A' && c <= 'F':
 			out = append(out, c+'a'-'A')
 		default:

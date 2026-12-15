@@ -165,16 +165,16 @@ func TestRegistryBoundsAndExpiry(t *testing.T) {
 		if i == 0 {
 			first, firstKey = raw, id.Pin()
 		}
-		if _, _, err := r.Request(raw, id.Pin().Key, "a"); err != nil {
+		if _, _, err := r.Request(raw, id.Pin().Key, "addr"+string(rune('A'+i%32))+string(rune('a'+i/32))); err != nil {
 			t.Fatalf("request %d: %v", i, err)
 		}
 	}
 	extra, rawX := cardOf(t, "extra")
-	if _, _, err := r.Request(rawX, extra.Pin().Key, "a"); err != ErrRegistryFull {
+	if _, _, err := r.Request(rawX, extra.Pin().Key, "other"); err != ErrRegistryFull {
 		t.Fatalf("over the bound: %v", err)
 	}
 	// An existing request may ask again at the bound.
-	if _, _, err := r.Request(first, firstKey.Key, "a"); err != nil {
+	if _, _, err := r.Request(first, firstKey.Key, "addrAa"); err != nil {
 		t.Fatalf("again: %v", err)
 	}
 	// Past the TTL they go, and there is room.
@@ -182,7 +182,7 @@ func TestRegistryBoundsAndExpiry(t *testing.T) {
 	if n := len(r.Pending()); n != 0 {
 		t.Fatalf("%d requests after the TTL", n)
 	}
-	if _, _, err := r.Request(rawX, extra.Pin().Key, "a"); err != nil {
+	if _, _, err := r.Request(rawX, extra.Pin().Key, "other"); err != nil {
 		t.Fatalf("after expiry: %v", err)
 	}
 }
@@ -198,3 +198,109 @@ func TestRegistryFileMustBeOurs(t *testing.T) {
 }
 
 func writeFile(path, s string) error { return os.WriteFile(path, []byte(s), 0o600) }
+
+// One address holds a few requests: its oldest makes room for a new one, so
+// it cannot fill the list; another address is not affected.
+func TestRegistryPerAddressCap(t *testing.T) {
+	r, tick := testRegistry(t)
+	var firstID string
+	for i := 0; i < MaxPendingPerAddr+3; i++ {
+		id, raw := cardOf(t, "x")
+		tick(time.Second)
+		if _, c, err := r.Request(raw, id.Pin().Key, "10.0.0.9"); err != nil {
+			t.Fatal(err)
+		} else if i == 0 {
+			firstID = c.ID
+		}
+	}
+	if n := len(r.Pending()); n != MaxPendingPerAddr {
+		t.Fatalf("%d requests from one address", n)
+	}
+	for _, p := range r.Pending() {
+		if p.ID == firstID {
+			t.Fatal("the oldest request stayed")
+		}
+	}
+	other, raw := cardOf(t, "other")
+	if _, _, err := r.Request(raw, other.Pin().Key, "10.0.0.10"); err != nil || len(r.Pending()) != MaxPendingPerAddr+1 {
+		t.Fatalf("another address: %v %d", err, len(r.Pending()))
+	}
+}
+
+// The same card again within a minute writes nothing and refreshes nothing.
+func TestRegistryUnchangedAskIsFree(t *testing.T) {
+	r, tick := testRegistry(t)
+	a, raw := cardOf(t, "a")
+	r.Request(raw, a.Pin().Key, "x")
+	fi1, _ := os.Stat(r.path)
+	tick(10 * time.Second)
+	r.Request(raw, a.Pin().Key, "x")
+	fi2, _ := os.Stat(r.path)
+	if !fi2.ModTime().Equal(fi1.ModTime()) || r.Pending()[0].Last.After(r.Pending()[0].First) {
+		t.Fatal("an unchanged ask within a minute wrote or refreshed")
+	}
+	tick(2 * time.Minute)
+	r.Request(raw, a.Pin().Key, "x")
+	if !r.Pending()[0].Last.After(r.Pending()[0].First) {
+		t.Fatal("an ask after a minute did not refresh")
+	}
+}
+
+// A refused or revoked key that is not forgotten stays out of the queue, and
+// a flood of refusals pushes out refused keys before revoked ones.
+func TestRegistryEvictsRefusedBeforeRevoked(t *testing.T) {
+	r, _ := testRegistry(t)
+	a, rawA := cardOf(t, "revoked")
+	_, ca, _ := r.Request(rawA, a.Pin().Key, "1")
+	if _, err := r.Approve(ca.ID, ca.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Revoke(ca.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < MaxRefused+10; i++ {
+		id, raw := cardOf(t, "r")
+		_, c, err := r.Request(raw, id.Pin().Key, "addr"+string(rune('a'+i%20)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Refuse(c.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.State(a.Pin().Key) != StateRevoked {
+		t.Fatalf("the revoked key was forgotten: %s", r.State(a.Pin().Key))
+	}
+}
+
+// A failed write changes nothing: the operator may try again.
+func TestRegistryFailedSaveRollsBack(t *testing.T) {
+	dir := t.TempDir()
+	r, err := openRegistry(dir, nil, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, raw := cardOf(t, "a")
+	_, c, _ := r.Request(raw, a.Pin().Key, "x")
+	if _, err := r.Approve(c.ID, c.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Skip("cannot make the directory read-only")
+	}
+	defer os.Chmod(dir, 0o700)
+	if f, err := os.CreateTemp(dir, "probe"); err == nil {
+		f.Close()
+		t.Skip("the directory is writable anyway (running as root?)")
+	}
+	if err := r.Revoke(c.ID); err == nil {
+		t.Fatal("a revoke whose write failed succeeded")
+	}
+	if r.State(a.Pin().Key) != StateApproved || len(r.Pins()) != 1 {
+		t.Fatal("a failed revoke changed the registry")
+	}
+	os.Chmod(dir, 0o700)
+	if err := r.Revoke(c.ID); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+}

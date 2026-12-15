@@ -1493,9 +1493,9 @@ env = json.load(open("/home/lever/.claude/settings.json"))["env"]
 codes = []
 for _ in range(3):
     req = urllib.request.Request(env["ANTHROPIC_BASE_URL"].rstrip("/") + "/v1/messages", method="POST",
-        data=b"{\"model\":\"claude-x\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
+        data=b"{\"model\":\"claude-x\",\"max_tokens\":900,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}",
         headers={"Authorization": "Bearer " + env["ANTHROPIC_AUTH_TOKEN"], "Content-Type": "application/json",
-                 "anthropic-version": "2023-06-01", "X-Fake-Tokens": "900"})
+                 "anthropic-version": "2023-06-01"})
     try:
         codes.append(urllib.request.urlopen(req, timeout=60).status)
     except urllib.error.HTTPError as e:
@@ -1524,6 +1524,7 @@ PY
 tail -2 "$WORK/up-tdir.log" | mask_secrets | sed 's/^/      | /'
 checkx "lever up loads the directory's template ($rc)" '[ "$rc" = 0 ] && LA list | grep -q "^review "'
 rt=$(LA spawn review --task-file "$WORK/brief.md" --json)
+echo "      | $rt" | cut -c1-300
 SR=$(printf '%s' "$rt" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
 checkx "an agent spawns from it ($SR)" '[[ "$SR" =~ ^r-[a-z2-7]{6}$ ]]'
 LA destroy "$SR" --stop --force >/dev/null

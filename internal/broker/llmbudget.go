@@ -56,38 +56,49 @@ func (t *budgetTracker) add(r usageledger.Record) {
 
 // usedBy is agent's count. The first look seeds it from the ledger (the
 // records since the agent was created), so a broker restart keeps the count.
-func (t *budgetTracker) usedBy(agent string, since time.Time, ledgerDir string) int64 {
+// A ledger that cannot be read is an error and nothing is kept: the caller
+// refuses rather than count from zero.
+func (t *budgetTracker) usedBy(agent string, since time.Time, ledgerDir string) (int64, error) {
 	t.mu.Lock()
 	if n, ok := t.used[agent]; ok {
 		t.mu.Unlock()
-		return n
+		return n, nil
 	}
 	t.mu.Unlock()
 	var seed int64
 	if ledgerDir != "" {
-		_ = usageledger.Read(ledgerDir, since, time.Now().Add(time.Hour), func(r usageledger.Record) {
+		err := usageledger.Read(ledgerDir, since, time.Now().Add(time.Hour), func(r usageledger.Record) {
 			if r.Agent == agent {
 				seed += tokensOf(r)
 			}
 		})
+		if err != nil {
+			return 0, err
+		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if n, ok := t.used[agent]; ok {
-		return n // another call seeded it meanwhile
+		return n, nil // another call seeded it meanwhile
 	}
 	if t.used == nil {
 		t.used = map[string]int64{}
 	}
 	t.used[agent] = seed
-	return seed
+	return seed, nil
 }
 
 // budgetUsed is what list shows: the agent's tokens used, for an agent with
-// a budget on an instance that meters usage; zero otherwise.
+// a budget on an instance that meters usage; zero otherwise or when the
+// ledger cannot be read.
 func (b *Broker) budgetUsed(rec AgentRecord) int64 {
+	n, _ := b.budgetCount(rec)
+	return n
+}
+
+func (b *Broker) budgetCount(rec AgentRecord) (int64, error) {
 	if rec.Budget <= 0 || b.usage == nil || rec.State == AgentDestroyed {
-		return 0
+		return 0, nil
 	}
 	dir := ""
 	if b.usage.ledger != nil {
@@ -96,14 +107,19 @@ func (b *Broker) budgetUsed(rec AgentRecord) int64 {
 	return b.usage.budgets.usedBy(rec.Name, rec.CreatedAt, dir)
 }
 
-// budgetSpent reports whether caller is a spawned agent whose budget is
-// used up.
+// budgetSpent reports whether caller is a spawned agent whose budget is used
+// up. It fails closed: a budgeted agent on an instance that no longer meters
+// usage, or whose count cannot be read, is refused.
 func (b *Broker) budgetSpent(caller string) bool {
 	rec, ok := b.workers.record(caller)
-	if !ok || rec.Budget <= 0 || b.usage == nil {
+	if !ok || rec.Budget <= 0 {
 		return false
 	}
-	return b.budgetUsed(rec) >= rec.Budget
+	if b.usage == nil {
+		return true
+	}
+	n, err := b.budgetCount(rec)
+	return err != nil || n >= rec.Budget
 }
 
 // refuseBudgetSpent answers a /llm call past the budget. 403 and a

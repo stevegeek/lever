@@ -19,7 +19,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strconv"
 	"sync"
 )
 
@@ -43,16 +42,19 @@ func main() {
 	}
 
 	h := func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+		reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		r.Body.Close()
 		record(fmt.Sprintf("HIT %s %s | authorization=%q | x-api-key=%q | anthropic-version=%q | anthropic-beta=%q",
 			r.Method, r.URL.RequestURI(),
 			r.Header.Get("Authorization"), r.Header.Get("x-api-key"), r.Header.Get("anthropic-version"), r.Header.Get("anthropic-beta")))
-		// X-Fake-Tokens sets the answer's input tokens, so a test can
-		// spend a budget in a few calls.
+		// A request whose max_tokens is 100 or more is answered with that many
+		// input tokens, so a test can spend a budget in a few calls.
 		input := 1
-		if n, err := strconv.Atoi(r.Header.Get("X-Fake-Tokens")); err == nil && n > 0 {
-			input = n
+		var rq struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		if json.Unmarshal(reqBody, &rq) == nil && rq.MaxTokens >= 100 && rq.MaxTokens <= 1_000_000 {
+			input = rq.MaxTokens
 		}
 		body, _ := json.Marshal(map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": "fake",

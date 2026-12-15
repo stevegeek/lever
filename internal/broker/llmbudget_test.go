@@ -125,3 +125,36 @@ func TestSpawnBudgetRefusals(t *testing.T) {
 		t.Fatalf("no usage meter: %d %s", rec.Code, fmt.Sprint(e.state().Agents))
 	}
 }
+
+// A stream that ends before its last event has no final usage: the call is
+// charged for the bytes the agent received, so cutting it short is not free.
+func TestLLMBudgetChargesAnIncompleteStream(t *testing.T) {
+	delta := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"" + strings.Repeat("x", 400) + "\"}}\n\n"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"m\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n")
+		io.WriteString(w, delta+delta)
+	}))
+	defer up.Close()
+	b, caller, dir := usageBroker(t, up.URL)
+	callLLM(t, b, caller, "/v1/messages", `{}`)
+	rs := usageRecords(t, dir)
+	if len(rs) != 1 || rs[0].Complete || rs[0].Output < 100 {
+		t.Fatalf("records %+v", rs)
+	}
+}
+
+// A budgeted agent on an instance that no longer meters usage is refused,
+// not let through.
+func TestLLMBudgetFailsClosedWithoutAMeter(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{}`)
+	}))
+	defer up.Close()
+	b, caller, _ := usageBroker(t, up.URL)
+	budgetAgent(b, caller, 1000)
+	b.usage = nil
+	if rec := callLLM(t, b, caller, "/v1/messages", `{}`); rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonBudgetSpent {
+		t.Fatalf("%d %q", rec.Code, rec.Header().Get(ReasonHeader))
+	}
+}

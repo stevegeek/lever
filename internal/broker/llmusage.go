@@ -36,6 +36,9 @@ type usageMeter struct {
 	log       *slog.Logger
 	now       func() time.Time
 
+	// budgets counts the tokens of agents with a budget (llmbudget.go).
+	budgets budgetTracker
+
 	queue   chan usageledger.Record
 	pending sync.WaitGroup // records queued and not yet written (wait)
 
@@ -67,6 +70,7 @@ func newUsageMeter(c UsageConfig, log *slog.Logger) *usageMeter {
 
 // record queues r for the writer; it never blocks.
 func (m *usageMeter) record(r usageledger.Record) {
+	m.budgets.add(r)
 	m.pending.Add(1)
 	select {
 	case m.queue <- r:

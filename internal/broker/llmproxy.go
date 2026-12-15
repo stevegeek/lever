@@ -107,6 +107,11 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			}
 			r = r.WithContext(context.WithValue(r.Context(), oauthTokenKey{}, tok))
 		}
+		if meteredPath(r.Method, r.URL.EscapedPath()) && b.budgetSpent(caller) {
+			b.audit("llm", caller, "deny", "token budget spent", "id", tokID)
+			refuseBudgetSpent(w)
+			return
+		}
 		b.audit("llm", caller, "allow", "", "id", tokID)
 		rp.ServeHTTP(w, b.usage.withCall(r, caller))
 	})

@@ -68,6 +68,10 @@ type Template struct {
 	// OnDeadline is what the broker does past MaxRuntime: "stop" (the
 	// default) or "destroy" (as a destroy with --stop, backup included).
 	OnDeadline string `yaml:"on_deadline" json:",omitempty"`
+	// MaxBudget bounds the tokens one instance's calls may use (0, the
+	// default: no budget); `spawn --budget N` sets a lower one. The broker
+	// counts them at /llm, so it needs llm_auth: api-key.
+	MaxBudget int64 `yaml:"max_budget" json:",omitempty"`
 }
 
 // Template messaging values.
@@ -77,6 +81,12 @@ const MessagingNone = "none"
 const (
 	OnDeadlineStop    = "stop"
 	OnDeadlineDestroy = "destroy"
+)
+
+// Bounds of max_budget, in tokens.
+const (
+	MinBudgetTokens int64 = 1_000
+	MaxBudgetTokens int64 = 1_000_000_000_000
 )
 
 // MinMaxRuntime is the shortest max_runtime: the broker looks once a minute.
@@ -346,6 +356,12 @@ func (a *App) validateTemplate(t Template) error {
 	}
 	if t.MaxRuntime != 0 && (t.MaxRuntime < MinMaxRuntime || t.MaxRuntime > 30*24*time.Hour) {
 		return fmt.Errorf("config: %s max_runtime %s must be 0 (off) or between %s and 30 days", who, t.MaxRuntime, MinMaxRuntime)
+	}
+	if t.MaxBudget != 0 && (t.MaxBudget < MinBudgetTokens || t.MaxBudget > MaxBudgetTokens) {
+		return fmt.Errorf("config: %s max_budget %d must be 0 (no budget) or between %d and %d tokens", who, t.MaxBudget, MinBudgetTokens, MaxBudgetTokens)
+	}
+	if t.MaxBudget != 0 && a.EffectiveWorkerLLMAuth(t.prototype()) != LLMAuthAPIKey {
+		return fmt.Errorf("config: %s sets max_budget, which the broker counts at /llm: set llm_auth: api-key", who)
 	}
 	switch t.OnDeadline {
 	case "", OnDeadlineStop, OnDeadlineDestroy:

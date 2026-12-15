@@ -51,6 +51,9 @@ type SpawnRequest struct {
 	// Memory is the memory limit to create it with, one of the template's
 	// sizes ("8GiB"); empty: the template's default.
 	Memory string `json:"memory,omitempty"`
+	// Budget is the tokens its calls through /llm may use, within the
+	// template's max_budget; 0: the template's maximum.
+	Budget int64 `json:"budget,omitempty"`
 	// Obtain narrows the agent's grants to these of its template's
 	// ("tool.op"); absent: the template's whole obtain.
 	Obtain []string `json:"obtain,omitempty"`
@@ -153,6 +156,9 @@ type TemplateEntry struct {
 	// MemoryDefault the one it gets when it names none.
 	MemorySizes   []MemorySize `json:"memory_sizes,omitempty"`
 	MemoryDefault string       `json:"memory_default,omitempty"`
+	// MaxBudget is the most tokens a spawn may set (0: the template has no
+	// budget).
+	MaxBudget int64 `json:"max_budget,omitempty"`
 }
 
 // AgentEntry is one spawned agent. Phase is a known label from the hub, or
@@ -173,6 +179,8 @@ type AgentEntry struct {
 	// QueuedMessages counts the messages the broker holds for it until it
 	// runs again.
 	QueuedMessages int `json:"queued_messages"`
+	// BudgetUsed is the tokens it has used, with a budget (llmbudget.go).
+	BudgetUsed int64 `json:"budget_used,omitempty"`
 }
 
 // Operator routes.
@@ -304,14 +312,14 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 	counts := map[string]*TemplateEntry{}
 	for _, t := range b.workers.templateList() {
 		out.Templates = append(out.Templates, TemplateEntry{Name: t.Name, Prefix: t.Prefix, MaxInstances: t.MaxInstances, MaxRunning: t.MaxRunning, ManagerMay: t.ManagerMay,
-			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name})
+			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name, MaxBudget: t.MaxBudget})
 	}
 	for i := range out.Templates {
 		counts[out.Templates[i].Name] = &out.Templates[i]
 	}
 	// The counts are of every agent, whoever spawned it: the caps are.
 	for _, rec := range b.workers.recordList() {
-		e := AgentEntry{AgentRecord: rec}
+		e := AgentEntry{AgentRecord: rec, BudgetUsed: b.budgetUsed(rec)}
 		t := counts[rec.Template]
 		if e.Memory == "" && rec.State != AgentDestroyed {
 			// A record from before sizes runs with its spec's limit.
@@ -436,6 +444,10 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 	if !ok {
 		return
 	}
+	budget, ok := b.spawnBudget(w, actor, verb, t, req.Budget)
+	if !ok {
+		return
+	}
 	obtain, err := chooseObtain(t, req.Obtain)
 	if err != nil {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
@@ -503,7 +515,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		defer b.mu.Unlock()
 		_, sup := b.superseded[name]
 		return b.revoked[name] || sup || name == b.manager || name == b.managerSlug || b.personHandle(name)
-	}, draw, reserveOpt{obtain: obtain})
+	}, draw, reserveOpt{obtain: obtain, budget: budget})
 	if errors.Is(err, errTemplateFull) {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonTemplateFull, "template "+t.Name+" is at max_instances ("+fmt.Sprint(t.MaxInstances)+"); destroy one of its agents first. Nothing was changed.", http.StatusConflict)

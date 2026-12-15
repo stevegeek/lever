@@ -85,6 +85,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			Rooms:       slices.Clone(t.Rooms),
 			MaxRuntime:  t.MaxRuntime,
 			OnDeadline:  t.EffectiveOnDeadline(),
+			MaxBudget:   t.MaxBudget,
 		}
 		if ts.Sealed {
 			ts.Skill = sealedSkill

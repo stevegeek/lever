@@ -301,7 +301,7 @@ $ ssh lever-host restore s-k3f7qa --memory 16GiB < /dev/null
 $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 ```
 
-The whole grammar is `spawn TEMPLATE [--memory SIZE] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...]`,
+The whole grammar is `spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...]`,
 `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
 `restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME` and `fetch NAME`. Each answer but a
 fetch's is one JSON line, with `ok`, and on a refusal

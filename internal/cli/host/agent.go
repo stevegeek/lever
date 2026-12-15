@@ -57,7 +57,7 @@ func agentExit(reason string) int {
 		return exitWorkerBusy
 	case broker.ReasonRunning:
 		return exitWorkerNotStopped
-	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadObtain, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
+	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadBudget, broker.ReasonBadObtain, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
 		broker.ReasonNoArchive, broker.ReasonArchiveRefused, broker.ReasonNoResults, broker.ReasonResultsTooLarge:
 		return exitWorkerRefused
 	case broker.ReasonBackupFailed:
@@ -98,6 +98,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	var taskFile, label, memory string
 	var obtain []string
 	var asJSON bool
+	var budget int64
 	c := &cobra.Command{
 		Use:   "spawn TEMPLATE",
 		Args:  cobra.ExactArgs(1),
@@ -109,7 +110,7 @@ func newAgentSpawnCmd() *cobra.Command {
 			"spawn is refused when the memory budget has too little free.\nExit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res := agentResult{Template: args[0], Label: label, Memory: memory}
-			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Obtain: obtain}
+			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Budget: budget, Obtain: obtain}
 			if taskFile != "" {
 				app, _, err := loadAppAndState(nil)
 				if err != nil {
@@ -148,6 +149,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	c.Flags().StringVar(&taskFile, "task-file", "", "a file holding the new agent's task")
 	c.Flags().StringVar(&label, "label", "", fmt.Sprintf("a title shown in lists (at most %d characters)", broker.MaxAgentLabel))
 	c.Flags().StringVar(&memory, "memory", "", "the new agent's memory limit, one of the template's memory_sizes such as 8GiB (default: its resources.memory)")
+	c.Flags().Int64Var(&budget, "budget", 0, "the most tokens the new agent's calls may use, within the template's max_budget (default: that maximum)")
 	c.Flags().StringSliceVar(&obtain, "obtain", nil, "grant only these of the template's obtain, as TOOL.OP (comma-separated; default: all of them)")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, template, memory, ok, phase, reason, error, exit")
 	return c
@@ -303,6 +305,15 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 		}
 	}
 	printQueuedLine(cmd.OutOrStdout(), queued)
+	var budgets []string
+	for _, a := range resp.Agents {
+		if a.Budget > 0 {
+			budgets = append(budgets, fmt.Sprintf("%s %d/%d", safeToken(a.Name), a.BudgetUsed, a.Budget))
+		}
+	}
+	if len(budgets) > 0 {
+		cmd.Printf("token budgets (used/budget): %s\n", strings.Join(budgets, ", "))
+	}
 }
 
 // creatorOf is a record's creator for the terminal: an agent or manager

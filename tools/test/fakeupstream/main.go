@@ -19,6 +19,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"sync"
 )
 
@@ -47,11 +48,17 @@ func main() {
 		record(fmt.Sprintf("HIT %s %s | authorization=%q | x-api-key=%q | anthropic-version=%q | anthropic-beta=%q",
 			r.Method, r.URL.RequestURI(),
 			r.Header.Get("Authorization"), r.Header.Get("x-api-key"), r.Header.Get("anthropic-version"), r.Header.Get("anthropic-beta")))
+		// X-Fake-Tokens sets the answer's input tokens, so a test can
+		// spend a budget in a few calls.
+		input := 1
+		if n, err := strconv.Atoi(r.Header.Get("X-Fake-Tokens")); err == nil && n > 0 {
+			input = n
+		}
 		body, _ := json.Marshal(map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": "fake",
 			"content":     []map[string]any{{"type": "text", "text": "ok"}},
 			"stop_reason": "end_turn",
-			"usage":       map[string]int{"input_tokens": 1, "output_tokens": 1},
+			"usage":       map[string]int{"input_tokens": input, "output_tokens": 1},
 		})
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

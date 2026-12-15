@@ -41,16 +41,19 @@ func TestParseRemoteVerb(t *testing.T) {
 		"spawn session --memory 8GiB":            {verb: "spawn", template: "session", memory: "8GiB"},
 		"spawn session --memory 1536MiB PR 7":    {verb: "spawn", template: "session", memory: "1536MiB", label: "PR 7"},
 		"spawn session PR --memory 8GiB":         {verb: "spawn", template: "session", label: "PR --memory 8GiB"},
-		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel):  {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
-		"spawn session --obtain web.search":                           {verb: "spawn", template: "session", obtain: []string{"web.search"}},
-		"spawn session --memory 8GiB --obtain web.search,github.* PR": {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
-		"spawn session PR --obtain web.search":                        {verb: "spawn", template: "session", label: "PR --obtain web.search"},
-		"fetch s-abc234":                                              {verb: "fetch", name: "s-abc234"},
-		"tail s-abc234":                                               {verb: "tail", name: "s-abc234"},
-		"tail s-abc234 --lines 5":                                     {verb: "tail", name: "s-abc234", lines: 5},
-		"usage":                                                       {verb: "usage"},
-		"usage --since 30d":                                           {verb: "usage", since: "30d"},
-		"usage --since 2026-12-01":                                    {verb: "usage", since: "2026-12-01"},
+		"spawn session " + strings.Repeat("é", broker.MaxAgentLabel):       {verb: "spawn", template: "session", label: strings.Repeat("é", broker.MaxAgentLabel)},
+		"spawn session --obtain web.search":                                {verb: "spawn", template: "session", obtain: []string{"web.search"}},
+		"spawn session --memory 8GiB --obtain web.search,github.* PR":      {verb: "spawn", template: "session", memory: "8GiB", obtain: []string{"web.search", "github.*"}, label: "PR"},
+		"spawn session PR --obtain web.search":                             {verb: "spawn", template: "session", label: "PR --obtain web.search"},
+		"spawn session --budget 2000000":                                   {verb: "spawn", template: "session", budget: 2000000},
+		"spawn session --memory 8GiB --budget 5000 --obtain web.search PR": {verb: "spawn", template: "session", memory: "8GiB", budget: 5000, obtain: []string{"web.search"}, label: "PR"},
+		"spawn session PR --budget 5000":                                   {verb: "spawn", template: "session", label: "PR --budget 5000"},
+		"fetch s-abc234":                                                   {verb: "fetch", name: "s-abc234"},
+		"tail s-abc234":                                                    {verb: "tail", name: "s-abc234"},
+		"tail s-abc234 --lines 5":                                          {verb: "tail", name: "s-abc234", lines: 5},
+		"usage":                                                            {verb: "usage"},
+		"usage --since 30d":                                                {verb: "usage", since: "30d"},
+		"usage --since 2026-12-01":                                         {verb: "usage", since: "2026-12-01"},
 	}
 	for line, want := range ok {
 		got, err := parseRemoteVerb(line)
@@ -59,6 +62,8 @@ func TestParseRemoteVerb(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
+		"spawn session --budget", "spawn session --budget 999", "spawn session --budget 1e6", "spawn session --budget 05000", "spawn session --budget=5000",
+		"spawn session --budget -1", "spawn session --budget 9999999999999",
 		"tail", "tail s-abc234 --lines", "tail s-abc234 --lines 0", "tail s-abc234 --lines 201", "tail s-abc234 --lines 05",
 		"tail s-abc234 --lines -3", "tail s-abc234 --follow", "tail S-abc234", "tail s-abc234 5",
 		"", "   ",

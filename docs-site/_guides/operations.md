@@ -1088,8 +1088,8 @@ lever worker resume NAME
 
 `update` changes the record and nothing else: the agent keeps its name, home, workspace and
 conversation, and its next start (`claude --continue`) is on the new image. It reads the image
-from the template, never from the caller, keeps podman's id of the image in the record (a rebuild
-under the same tag is a change too), and refuses a running agent (`not-suspended`), an agent
+from the template, never from the caller, keeps podman's id of the image it verified in the record (the container still starts from the
+image name, so a tag moved after the update is what runs), and refuses a running agent (`not-suspended`), an agent
 whose template is gone, and an image the VM does not hold (`image-not-loaded`). An ssh key may
 update only agents it spawned.
 

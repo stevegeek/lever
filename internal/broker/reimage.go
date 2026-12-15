@@ -84,6 +84,15 @@ func (b *Broker) handleOperatorAgentUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer unlock()
+	// The checks above were made before the lock: a destroy and a spawn of
+	// the same name may have come between. Made again, under it.
+	rec2, ok := b.workers.record(req.Name)
+	spec2, isWorker2 := b.workerSpec(req.Name)
+	if !ok || !isWorker2 || rec2.State != AgentActive || rec2.IsCommand() || rec2.Template != rec.Template || rec2.CreatedBy != rec.CreatedBy || spec2.Image != spec.Image {
+		b.audit("agent", actor, "deny", verb+": the agent changed while it was being updated")
+		refuse(w, ReasonBusy, "the agent changed while it was being updated; try again", http.StatusConflict)
+		return
+	}
 	res, err := re.Reimage(r.Context(), req.Name, spec.Image)
 	switch {
 	case errors.Is(err, agentrt.ErrAgentRunning):
@@ -113,7 +122,8 @@ func shortImageID(id string) string {
 }
 
 // imageChanged says whether the record moved: to another image, or, when the
-// record holds the id it had before, to another build of the same name.
+// record's earlier id differs; a record with no earlier id (one never
+// updated) cannot tell, and counts as changed.
 func imageChanged(r agentrt.ReimageResult) bool {
-	return r.Was != r.Now || (r.WasID != "" && r.WasID != r.NowID)
+	return r.Was != r.Now || r.WasID == "" || r.WasID != r.NowID
 }

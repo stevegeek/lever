@@ -33,7 +33,7 @@ func TestHostRootHasProvisioningOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verbs := clitest.Names(agent); len(verbs) != 10 || !verbs["rebind"] || !verbs["fetch"] || !verbs["spawn"] || !verbs["destroy"] || !verbs["list"] || !verbs["gc"] || !verbs["remote-verb"] ||
+	if verbs := clitest.Names(agent); len(verbs) != 11 || !verbs["update"] || !verbs["rebind"] || !verbs["fetch"] || !verbs["spawn"] || !verbs["destroy"] || !verbs["list"] || !verbs["gc"] || !verbs["remote-verb"] ||
 		!verbs["archives"] || !verbs["restore"] || !verbs["archive-delete"] {
 		t.Errorf("host agent verbs: %v", verbs)
 	}

@@ -1200,7 +1200,11 @@ checkx "an --input for a template that takes none is refused" '[[ "$out" == *"\"
 checkx "a misplaced --input is refused" 'o=$(RV "spawn session x --input t-1" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 checkx "a template not listed is refused" 'o=$(RV "spawn other" </dev/null); [[ "$o" == *"\"reason\":\"no-template\""* ]]'
 checkx "a destroyed agent of the operator's is not the key's" 'o=$(RV "destroy $S1" </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
+checkx "update refuses a running agent" 'o=$(RV "update $S3" </dev/null); [[ "$o" == *"\"reason\":\"not-suspended\""* ]]'
 checkx "the key suspends its agent" 'RV "suspend $S3" </dev/null | grep -q "\"ok\":true"'
+checkx "the key moves its suspended agent onto its template's image (update)" 'o=$(RV "update $S3" </dev/null); [[ "$o" == *"\"ok\":true"* && "$o" == *"\"image_id\":\""* ]]'
+checkx "the record holds the image's id" 'grep -q "\"image_id\"" "$INST/.lever-state/runtime/agents.json"'
+checkx "another key may not update it" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="update $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key resumes its agent" 'RV "resume $S3" </dev/null | grep -q "\"ok\":true"'
 rd=$(RV "destroy $S3 --stop" </dev/null)
 echo "      | $rd" | cut -c1-300

@@ -22,9 +22,9 @@ import (
 
 // newAgentCmd is `lever agent`: agents spawned from the templates in
 // lever.yaml. Every verb goes through the broker's operator socket.
-func newAgentCmd() *cobra.Command {
+func newAgentCmd(bf BackendFactory) *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentUpdateCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentUpdateCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(bf),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }
@@ -170,7 +170,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	c.Flags().StringVar(&memory, "memory", "", "the new agent's memory limit, one of the template's memory_sizes such as 8GiB (default: its resources.memory)")
 	c.Flags().Int64Var(&budget, "budget", 0, "the most tokens the new agent's calls may use, within the template's max_budget (default: that maximum)")
 	c.Flags().StringVar(&input, "input", "", "a directory directly under the template's input_root, copied into the new agent's workspace as input/, read-only to it")
-	c.Flags().StringSliceVar(&obtain, "obtain", nil, "grant only these of the template's obtain, as TOOL.OP (comma-separated; default: all of them)")
+	c.Flags().StringSliceVar(&obtain, "obtain", nil, "grant only these of the template's obtain, as TOOL.OP (comma-separated), or none for no grant of it (default: all of them)")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, template, memory, ok, phase, reason, error, exit")
 	return c
 }

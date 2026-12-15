@@ -574,7 +574,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		return
 	} else if busy != nil {
 		b.audit("agent", actor, "deny", verb+": "+busy.Error())
-		refuse(w, ReasonTemplateBusy, busy.Error(), http.StatusConflict)
+		refuse(w, ReasonTemplateBusy, b.templateBusyText(busy, actor), http.StatusConflict)
 		return
 	}
 	// So is one whose size the budget has no room for.
@@ -1214,12 +1214,24 @@ func (b *Broker) policyAdd(rec AgentRecord, t TemplateSpec) {
 // maxObtainChoice bounds spawn --obtain.
 const maxObtainChoice = 64
 
+// ObtainNone is the one --obtain entry that asks for no tool at all: the
+// agent gets none of its template's grants (the model grant lever adds on an
+// api-key instance apart). Leaving --obtain out asks for all of them.
+const ObtainNone = "none"
+
 // chooseObtain checks a spawn's --obtain against its template: every entry
-// "tool.op" must be one of the template's own grants. nil asks for none: the
-// template's whole obtain.
+// "tool.op" must be one of the template's own grants. nil asks for none of
+// the choosing: the template's whole obtain. The one entry ObtainNone is an
+// empty, not nil, choice: no grant of the template's.
 func chooseObtain(t TemplateSpec, asked []string) ([]GrantRef, error) {
 	if asked == nil {
 		return nil, nil
+	}
+	if slices.Contains(asked, ObtainNone) {
+		if len(asked) != 1 {
+			return nil, fmt.Errorf("obtain %q asks for no grant and cannot be listed with others", ObtainNone)
+		}
+		return []GrantRef{}, nil
 	}
 	if len(asked) == 0 || len(asked) > maxObtainChoice {
 		return nil, fmt.Errorf("obtain must name between 1 and %d of the template's grants", maxObtainChoice)

@@ -242,6 +242,54 @@ func TestEmptyObtainSurvivesARestart(t *testing.T) {
 	}
 }
 
+// --obtain none asks for no grant of the template's: the record holds an
+// empty choice, a broker restart and a restore keep it, and "none" cannot be
+// listed with real grants. A bare empty list is still refused.
+func TestObtainNoneGrantsNothing(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{}, twoGrants)
+	name := e.spawn(t, `{"template":"session","obtain":["none"]}`).Name
+	for _, g := range []string{"db.read", "web.search"} {
+		tool, op, _ := strings.Cut(g, ".")
+		if _, ok := e.b.rules.MayObtainRule(name, name, tool, op); ok {
+			t.Fatalf("a spawn with none was granted %s", g)
+		}
+	}
+	if r, _ := e.b.workers.record(name); r.Obtain == nil || len(r.Obtain) != 0 {
+		t.Fatalf("record %#v: want an empty, not nil, choice", r.Obtain)
+	}
+	// It survives the registry file and a broker restart.
+	raw, err := json.Marshal(e.state())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved AgentsState
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	again := newSpawnEnv(t, saved, twoGrants)
+	if _, ok := again.b.rules.MayObtainRule(name, name, "db", "read"); ok {
+		t.Fatal("a restart widened an agent spawned with none")
+	}
+	// A restore keeps it.
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+name+`","stop":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("destroy: %d %s", rec.Code, rec.Body)
+	}
+	res := e.restore(t, `{"archive":"`+name+`"}`)
+	if _, ok := e.b.rules.MayObtainRule(res.Name, res.Name, "web", "search"); ok {
+		t.Fatal("a restore widened an agent spawned with none")
+	}
+	if r, _ := e.b.workers.record(res.Name); r.Obtain == nil || len(r.Obtain) != 0 {
+		t.Fatalf("restored record %#v", r.Obtain)
+	}
+	// none with others, and a bare empty list, are refused.
+	for _, body := range []string{`{"template":"session","obtain":["none","web.search"]}`, `{"template":"session","obtain":["web.search","none"]}`, `{"template":"session","obtain":[]}`} {
+		rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentSpawn, body)
+		if rec.Code != http.StatusBadRequest || rec.Header().Get(ReasonHeader) != ReasonBadObtain {
+			t.Fatalf("%s: %d %q", body, rec.Code, rec.Header().Get(ReasonHeader))
+		}
+	}
+}
+
 // Skipped names count against the entry limit, and a FIFO is never opened.
 func TestFetchCountsSkippedNames(t *testing.T) {
 	old := fetchMaxEntries

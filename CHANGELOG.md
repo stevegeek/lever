@@ -18,6 +18,21 @@ version bump moves the block under the new version heading.
 - **`lever chat admin list|approve|refuse|revoke|forget`** (T2031, stage 2). The operator of a central
   chat server answers connection requests over an admin socket in the server's state directory
   (0600, its own user only). The web page for it comes next.
+- **`spawn --obtain none`: an agent with none of its template's grants.** Over ssh and in `lever
+  agent spawn`, `--obtain none` asks for an empty choice, kept in the record (and so across a broker
+  restart and a restore), where leaving `--obtain` out grants the template's whole `obtain`. The
+  model grant lever adds on an api-key instance is kept either way. `none` cannot be listed beside
+  real grants.
+- **`attach NAME [--detach-others]` over ssh.** A key whose `authorized_keys` entry has the
+  `--allow-attach` flag (and the `pty` option) can run `ssh -t host attach NAME` to work in the tmux
+  of an agent it spawned, as `lever attach` does on the host. A running agent only, no command run,
+  a terminal required; the broker audits each attach and its end, and the agent keeps running when
+  the terminal goes.
+- **`lever-upgrade-1x export` says which agents' web chat it leaves out** (T2038). Only the
+  manager's and the workers' web chat is exported; a spawned agent's stays in the bundle's `hub.db`.
+  Export now prints a `chat:` line naming those agents, and the upgrade guide says what import keeps
+  and what it leaves out.
+
 - **`templates_dir`: templates from a directory a deploy writes.** The key names a directory at
   the instance root, outside the tree; each `*.yaml` file in it holds one template. The files are
   read with the rest of the config, so a bad one fails `lever up` and `lever apply` by name and
@@ -57,6 +72,17 @@ version bump moves the block under the new version heading.
   conversation and runs there from its next resume. A running agent, an image the VM does not hold
   and a gone template are refused. An ssh key may update only the agents it spawned. The agent's
   fixed `PATH` is now documented.
+
+### Fixed
+
+- **A template-busy refusal no longer names agents its reader may not reach** (T0659). The
+  operator sees every running agent of the template; the manager sees the ones it may reach and a
+  count of the rest; anyone else (an ssh key, a chat login that wakes an agent) sees a count.
+- **The host-swap warning names its cause.** A Lima VM started by anything but lever runs outside the
+  no-swap scope (T2039); the doctor warning and the upgrade guide now say so and name the fix,
+  `lever stop` and `lever up`.
+- **The docs agree on the web terminal** (T2037): an operator gets one for a spawned agent too, on
+  Lima, and OrbStack has none.
 
 ## [2.0.0-alpha.3] - 2026-12-15
 

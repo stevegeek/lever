@@ -274,8 +274,9 @@ and tokens can never name another agent.
   `on_destroy: keep` template left in the tree is not touched. Run gc from a timer if you like.
 - **In the web page.** With remote access on, the operator's logins see each active spawned
   agent after the workers, labelled with its spawn label (or its template), and can chat with it
-  and wake it. No agent has a web terminal, the manager included: the terminal link opens a page
-  that says to run `lever attach NAME` on the host. Every agent has a stable link,
+  and wake it. An operator can open a [web terminal](/remote-access/#the-terminal) into it as into
+  the manager or a worker, on Lima; on OrbStack there is no web terminal, and the terminal link opens
+  a page that says to run `lever attach NAME` on the host. Every agent has a stable link,
   `https://<host>/lever/go/<name>/chat` or `.../terminal`; because names are never reused, a link
   always means the same agent, and after its destroy it says when and names its conversation backup
   (see [Remote access](/remote-access/#spawned-agents-and-stable-links)). Contacts never see
@@ -344,6 +345,30 @@ restrict,command="/usr/local/bin/lever agent remote-verb --config /srv/lever/lev
 - `--as` names the caller. Its agents are recorded as created by `ssh:scheduler`; give each key its
   own name.
 - `--config` is the instance's `lever.yaml`, because a forced command starts in the home directory.
+- `--allow-attach` (off by default) lets the key attach a terminal to the agents it spawned (below).
+  A key for a program, such as a scheduler, never has it.
+
+**Attaching a terminal.** A person at their own machine can work in an agent's own tmux, with typing
+and scrollback, as `lever attach` does on the host:
+
+```text
+restrict,pty,command="/usr/local/bin/lever agent remote-verb --config /srv/lever/lever.yaml --templates session --as me --allow-attach" ssh-ed25519 AAAA... me
+```
+
+```sh
+ssh -t lever-host attach s-k3f7qa                  # or: attach s-k3f7qa --detach-others
+```
+
+The entry needs the `pty` option next to `restrict` (which turns the terminal off), the flag
+`--allow-attach`, and a client that asks for a terminal (`ssh -t`); without one, `attach` is refused. It
+joins the same tmux session `lever attach` joins, with the terminal's size, and passes resizes
+through. Detach with tmux's detach key or close ssh: the agent keeps running. It works for the agents
+that key spawned, from its `--templates`; a command run is refused (`command-run`). An agent that is
+not running is refused (`not-running`): resume it first, `attach` never resumes. `--detach-others`
+detaches the other terminals first, as on the host. Each attach and its end go to the broker's audit
+log with the key's name. Anyone who attaches has full control of the agent, and the agent controls
+its tmux: it can draw a false prompt, as in the [web terminal](/remote-access/#the-terminal). Never
+type a secret into it.
 
 The caller then sends one of these commands. The brief of a spawn goes on stdin, at most 96 KiB,
 and is the agent's task as typed.
@@ -364,7 +389,7 @@ $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 
 The whole grammar is `spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...]`,
 `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
-`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME`, `update NAME` and `fetch NAME`. Each answer but a
+`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME`, `update NAME`, `attach NAME [--detach-others]` (a key with `--allow-attach` only, on a terminal) and `fetch NAME`. Each answer but a
 fetch's is one JSON line, with `ok`, and on a refusal
 `reason`, `error` and `exit` (the process exits with the same code, as `lever agent` does). A
 refusal's `error` is a fixed sentence per reason: the broker's own text, which can name other
@@ -386,7 +411,7 @@ Nothing the caller sends reaches a shell or a flag.
 
 `--obtain` grants the new agent only some of its template's `obtain`, named `tool.op` as the
 template lists them (`--obtain web.search,github.read`); an entry the template does not grant is
-refused with `bad-obtain`. The choice is kept in the agent's record: a broker restart keeps it, and
+refused with `bad-obtain`. `--obtain none` grants none of the template's grants (the model grant on an api-key instance is kept), and leaving `--obtain` out grants all of them; the choice, empty or not, is kept in the record across a broker restart and a restore. The choice is kept in the agent's record: a broker restart keeps it, and
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
 `delegate` grants are unchanged. On an `api-key` instance the agent keeps the `llm.generate` grant
@@ -2172,6 +2197,9 @@ lever apply && lever health --json
   and a worker through its recycle.
 - **Nothing is lost:** conversations, workspaces, queued messages and archives are all in the state or the VM's
   disk, which a stop keeps.
+- **Start the VM through lever.** A VM that something else started (`limactl start` by hand, after a
+  host reboot or an upgrade of Lima) runs its qemu outside the no-swap scope `lever up` puts it in, and
+  `lever doctor` then warns about host swap. `lever stop` and `lever up` clear it.
 
 The stack e2e covers this with a suspended spawned agent: it stays suspended across the stop and the
 `apply`, keeps its home and resumes on it.

@@ -31,6 +31,7 @@ Developer notes for working on lever itself. For using lever, start at the
 | `internal/cli/host` | Cobra commands for `lever` (host control plane). |
 | `internal/cli/manager` | Cobra commands for `lever-manager` (runs inside the agent container). |
 | `internal/cli/clitest` | Test-only helpers shared by `cli/host` and `cli/manager` tests. |
+| `internal/cmdrun` | A command run's result (how podman says it ended, judged and checked), its output's bound and cut, and the check of a configured command. Shared by `podmanrt` and the broker. |
 | `internal/daemon` | Pid-file and listener bookkeeping shared by the host-side daemons. |
 | `internal/config` | `lever.yaml` schema, loading and validation. |
 | `internal/egress` | Jail egress allowlist, and a closed agent's own ruleset, as iptables/ip6tables rules. |

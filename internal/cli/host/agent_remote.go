@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/usageledger"
@@ -112,6 +113,8 @@ func remoteRefusal(reason string) string {
 		return "the --input is missing, unsafe or too large, or the template takes none; nothing was spawned"
 	case broker.ReasonPastDeadline:
 		return "the agent is past its template's max_runtime: destroy it"
+	case broker.ReasonCommandRun:
+		return "that is a command run: it takes no brief (send nothing on stdin) and no --obtain, and is never suspended, resumed or restored; list, fetch and destroy it"
 	case broker.ReasonNoArchive:
 		return "that agent left nothing to restore"
 	case broker.ReasonArchiveRefused:
@@ -320,7 +323,9 @@ type remoteList struct {
 // remoteTemplate's counts are of every agent of the template, the caller's
 // or not: they are what a spawn is checked against.
 type remoteTemplate struct {
-	Name         string `json:"name"`
+	Name string `json:"name"`
+	// Kind is "command" for a template of command runs, absent for agents.
+	Kind         string `json:"kind,omitempty"`
 	MaxInstances int    `json:"max_instances"`
 	MaxRunning   int    `json:"max_running"`
 	Instances    int    `json:"instances"`
@@ -394,6 +399,10 @@ type remoteAgent struct {
 	// Report: its workspace holds results/report.json (the agent's claim
 	// that it is done; fetch reads it).
 	Report bool `json:"report,omitempty"`
+	// Kind is "command" for a command run, absent for an agent; Run is how
+	// the run ended, once it has (its phase is then "finished").
+	Kind string         `json:"kind,omitempty"`
+	Run  *cmdrun.Result `json:"run,omitempty"`
 }
 
 func newAgentRemoteVerbCmd() *cobra.Command {
@@ -719,6 +728,9 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 					rt.MemoryDefault = t.MemoryDefault
 				}
 				rt.Egress, rt.TakesInput = knownEgress(t.Egress), t.TakesInput
+				if t.Kind == broker.KindCommand {
+					rt.Kind = broker.KindCommand
+				}
 				out.Templates = append(out.Templates, rt)
 			}
 		}
@@ -736,6 +748,12 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 				ra.WaitingSince, ra.Report = a.WaitingSince, a.Report
 				if a.OnDeadline == broker.OnDeadlineStop || a.OnDeadline == broker.OnDeadlineDestroy {
 					ra.Deadline, ra.OnDeadline = a.Deadline, a.OnDeadline
+				}
+				if a.IsCommand() {
+					ra.Kind = broker.KindCommand
+					if a.Run != nil && a.Run.Check() == nil {
+						ra.Run = a.Run
+					}
 				}
 				out.Agents = append(out.Agents, ra)
 			}

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/wire"
 )
 
@@ -150,7 +151,9 @@ type MemoryTotals struct {
 
 // TemplateEntry is one template with its counts.
 type TemplateEntry struct {
-	Name         string `json:"name"`
+	Name string `json:"name"`
+	// Kind is KindCommand for a template of command runs; "" is agents.
+	Kind         string `json:"kind,omitempty"`
 	Prefix       string `json:"prefix"`
 	MaxInstances int    `json:"max_instances"`
 	MaxRunning   int    `json:"max_running"`
@@ -343,6 +346,8 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 	if b.runtime != nil && hub {
 		if agents, err := b.runtime.List(ctx, b.instanceProject); err == nil {
 			listed, hubAgents = true, agents
+			// A run that ended since the last pass is listed with its result.
+			b.settleRuns(ctx, agents)
 			for _, a := range agents {
 				p := agentrt.PhaseLabel(a.Phase)
 				if agentrt.RunningContainerDown(p, a.ContainerStatus) {
@@ -358,7 +363,7 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 	}
 	counts := map[string]*TemplateEntry{}
 	for _, t := range b.workers.templateList() {
-		out.Templates = append(out.Templates, TemplateEntry{Name: t.Name, Prefix: t.Prefix, MaxInstances: t.MaxInstances, MaxRunning: t.MaxRunning, ManagerMay: t.ManagerMay,
+		out.Templates = append(out.Templates, TemplateEntry{Name: t.Name, Kind: kindOf(t), Prefix: t.Prefix, MaxInstances: t.MaxInstances, MaxRunning: t.MaxRunning, ManagerMay: t.ManagerMay,
 			MemorySizes: slices.Clone(t.Sizes), MemoryDefault: t.DefaultMemory.Name, Egress: egressName(t.EgressClosed || b.jailClosed), TakesInput: t.InputRoot != ""})
 	}
 	for i := range out.Templates {
@@ -386,6 +391,9 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 			e.Phase = phases[rec.Name]
 			if e.Phase == "" && listed {
 				e.Phase = PhaseNone
+			}
+			if rec.Run != nil {
+				e.Phase = PhaseFinished
 			}
 			ts, configured := b.workers.template(rec.Template)
 			e.Orphaned = t == nil || !configured || !inPlace(rec, ts)
@@ -485,6 +493,9 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		return
 	}
 	verb := "spawn from " + t.Name
+	if t.IsCommand() && !b.commandSpawnOK(w, actor, verb, spawner, t, req, x) {
+		return
+	}
 	if err := checkLabel(req.Label); err != nil {
 		b.audit("agent", actor, "deny", verb+": "+err.Error())
 		refuse(w, ReasonBadLabel, err.Error(), http.StatusBadRequest)
@@ -638,7 +649,7 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		return
 	}
 	files := map[string][]byte{}
-	if t.SkillRel != "" {
+	if t.SkillRel != "" && !t.IsCommand() {
 		files[t.SkillRel] = t.Skill
 	}
 	id, err := b.createAgentDir(rec.Dir, files)
@@ -687,9 +698,13 @@ func (b *Broker) spawnAgentWith(ctx context.Context, w http.ResponseWriter, req 
 		fail(http.StatusConflict, ReasonRevoked, "the new agent was revoked before its start", "revoked")
 		return
 	}
-	b.policyAdd(rec, t)
 	cw := newCaptureWriter()
-	b.startFreshWorker(ctx, cw, spec, task, false, actor)
+	if t.IsCommand() {
+		b.spawnCommandRun(ctx, cw, t, rec, spec, actor)
+	} else {
+		b.policyAdd(rec, t)
+		b.startFreshWorker(ctx, cw, spec, task, false, actor)
+	}
 	if cw.code != http.StatusOK {
 		b.audit("agent", actor, "error", verb+": "+name+": the start failed; undoing the spawn")
 		b.rollbackSpawn(ctx, rec, actor)
@@ -868,6 +883,9 @@ func workspaceOutcome(s string) string {
 
 // stopAndConfirm stops name and waits until podman shows its container down.
 func (b *Broker) stopAndConfirm(ctx context.Context, name string) error {
+	if b.commandRun(name) {
+		return b.endRun(ctx, name, cmdrun.EndedStopped)
+	}
 	if err := b.runtime.Stop(ctx, name, b.instanceProject); err != nil {
 		return err
 	}
@@ -945,7 +963,7 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 		res.Was = phase
 	}
 	// 1. Backup. A record already being destroyed was backed up before.
-	if !o.noBackup && rec.State != AgentDestroying && phase != "" && b.backupConversation != nil {
+	if !o.noBackup && rec.State != AgentDestroying && phase != "" && b.backupConversation != nil && !rec.IsCommand() {
 		id, err := b.capture(ctx, func() (string, error) { return b.backupConversation(ctx, rec.Name) })
 		if err != nil {
 			return stop(http.StatusBadGateway, ReasonBackupFailed, fmt.Errorf("the conversation backup of %s failed (%v); nothing was destroyed. Destroy with no_backup (`lever agent destroy --no-backup`) to go on without one", rec.Name, err))
@@ -997,6 +1015,18 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 	if !o.rollback {
 		if warn := b.archiveConversation(rec); warn != "" {
 			res.Warnings = append(res.Warnings, warn)
+		}
+	}
+	// 4c. A command run's result and output, which go with its runtime
+	// record. One still going is ended here, as stopped.
+	if rec.IsCommand() && !o.rollback {
+		if err := b.endRun(ctx, rec.Name, cmdrun.EndedStopped); err != nil {
+			return stop(http.StatusBadGateway, ReasonRuntimeError, fmt.Errorf("command run %s was not ended, or how it ended could not be read (%v); it is kept as being destroyed: run destroy again", rec.Name, err))
+		}
+		if phase != "" && WorkspaceActionOf(b.workers, rec) == "archive" {
+			if warn := b.archiveRunOutput(ctx, rec); warn != "" {
+				res.Warnings = append(res.Warnings, warn)
+			}
 		}
 	}
 	// 5.
@@ -1128,7 +1158,7 @@ func (b *Broker) ReconcileAgents(ctx context.Context) (settled bool) {
 					b.audit("agent", "broker", "error", "reconcile "+rec.Name+": "+err.Error())
 					return
 				}
-				if t, ok := b.workers.template(rec.Template); ok && inPlace(rec, t) {
+				if t, ok := b.workers.template(rec.Template); ok && inPlace(rec, t) && !rec.IsCommand() {
 					b.policyAdd(rec, t)
 				}
 				b.audit("agent", "broker", "allow", "reconcile "+rec.Name+": spawned before the restart; active")
@@ -1435,6 +1465,10 @@ func (b *Broker) remoteCallersAgent(w http.ResponseWriter, r *http.Request, verb
 	}
 	rec, ok := b.workers.record(req.Name)
 	spec, isWorker := b.workerSpec(req.Name)
+	if ok && rec.IsCommand() && rec.State != AgentDestroyed && rec.CreatedBy == req.By {
+		b.refuseCommandRun(w, req.By, verb, req.Name)
+		return WorkerSpec{}, "", false
+	}
 	if !ok || !isWorker || rec.State != AgentActive || rec.CreatedBy != req.By {
 		b.audit("agent", req.By, "deny", verb+" "+boundedLogin(req.Name)+": not an active agent it spawned")
 		refuse(w, ReasonNotSpawned, "no agent "+boundedLogin(req.Name)+" of yours", http.StatusNotFound)

@@ -116,6 +116,9 @@ func (r *Runtime) List(ctx context.Context, _ string) ([]agentrt.Agent, error) {
 	for _, rec := range f.Agents {
 		row := ownRow(rec, rowFor(rows, ContainerName(r.c.Project, rec.Name)))
 		phase := derivePhase(rec, row, now)
+		if rec.Kind == KindCommand {
+			phase = commandPhase(rec, row, now)
+		}
 		a := agentrt.Agent{
 			Slug:              rec.Name,
 			Phase:             phase,

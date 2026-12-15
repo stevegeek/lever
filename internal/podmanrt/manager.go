@@ -102,7 +102,7 @@ func (r *Runtime) StartManager(ctx context.Context, o ManagerOpts, task string) 
 	if err != nil {
 		return err
 	}
-	return r.create(ctx, rec, o.Instructions, task)
+	return r.createAgent(ctx, rec, o.Instructions, task)
 }
 
 // Reshape replaces the container-shaping fields and the instructions of the

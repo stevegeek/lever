@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stevegeek/lever/internal/cmdrun"
 )
 
 // Template is one `templates:` entry: the shape of agents the broker spawns
@@ -77,7 +80,23 @@ type Template struct {
 	// OnDeadline is what the broker does past MaxRuntime: "stop" (the
 	// default) or "destroy" (as a destroy with --stop, backup included).
 	OnDeadline string `yaml:"on_deadline" json:",omitempty"`
+	// Kind is "" or "agent" (a Claude agent), or "command": each instance
+	// runs Command once, with no agent, credential or broker identity, and
+	// Lever records how it ended.
+	Kind string `yaml:"kind" json:",omitempty"`
+	// Command is a command run's argv, run in /workspace by the image's
+	// PATH. Only lever.yaml sets it.
+	Command []string `yaml:"command" json:",omitempty"`
 }
+
+// Template kinds.
+const (
+	TemplateKindAgent   = "agent"
+	TemplateKindCommand = "command"
+)
+
+// IsCommand reports whether t's instances are command runs.
+func (t Template) IsCommand() bool { return t.Kind == TemplateKindCommand }
 
 // Template messaging values.
 const MessagingNone = "none"
@@ -262,11 +281,23 @@ func (a *App) AgentDirs() []AgentDir {
 }
 
 // workerShapes is every worker plus a prototype per template, for the checks
-// over every agent's image, tar and LLM mode.
+// over every agent's image and tar.
 func (a *App) workerShapes() []Worker {
 	out := slices.Clone(a.Workers)
 	for _, t := range a.Templates {
 		out = append(out, t.prototype())
+	}
+	return out
+}
+
+// claudeShapes is workerShapes without the command templates, whose
+// instances run no Claude: the checks over every agent's LLM mode.
+func (a *App) claudeShapes() []Worker {
+	out := slices.Clone(a.Workers)
+	for _, t := range a.Templates {
+		if !t.IsCommand() {
+			out = append(out, t.prototype())
+		}
 	}
 	return out
 }
@@ -339,6 +370,9 @@ func (a *App) validateTemplate(t Template) error {
 	if err := a.validateTemplateEgress(who, t); err != nil {
 		return err
 	}
+	if err := validateTemplateKind(who, t); err != nil {
+		return err
+	}
 	if t.Resources.Memory == "" {
 		return fmt.Errorf("config: %s needs resources.memory: lever admits its agents by their memory", who)
 	}
@@ -405,11 +439,61 @@ func (a *App) validateTemplateEgress(who string, t Template) error {
 			return fmt.Errorf("config: %s sets egress: open, but the instance's egress is closed; a template cannot widen the jail (remove the key, or open the instance and close the other templates)", who)
 		}
 	case EgressClosed:
-		if a.EffectiveWorkerLLMAuth(t.prototype()) != LLMAuthAPIKey {
+		// A command run reaches nothing, the broker included.
+		if !t.IsCommand() && a.EffectiveWorkerLLMAuth(t.prototype()) != LLMAuthAPIKey {
 			return fmt.Errorf("config: %s sets egress: closed, which needs llm_auth: api-key: a subscription agent must reach Anthropic itself, and a closed one reaches only the broker", who)
 		}
 	default:
 		return fmt.Errorf("config: %s egress %q invalid (want closed|open; unset follows the instance's egress)", who, t.Egress)
+	}
+	return nil
+}
+
+// validateTemplateKind: a command template sets its command, and nothing
+// that only a Claude agent has; a command run is started once, by the
+// operator or a remote caller, and ended by its deadline at the latest.
+func validateTemplateKind(who string, t Template) error {
+	switch t.Kind {
+	case "", TemplateKindAgent:
+		if len(t.Command) > 0 {
+			return fmt.Errorf("config: %s sets command, which is for kind: command only", who)
+		}
+		return nil
+	case TemplateKindCommand:
+	default:
+		return fmt.Errorf("config: %s kind %q invalid (want agent|command; unset is agent)", who, t.Kind)
+	}
+	if err := cmdrun.CheckCommand(t.Command); err != nil {
+		return fmt.Errorf("config: %s is kind: command and its %v", who, err)
+	}
+	for _, k := range []struct {
+		key string
+		set bool
+	}{
+		{"model", t.Model != ""},
+		{"instructions_file", t.InstructionsFile != ""},
+		{"claude_settings", !reflect.ValueOf(t.ClaudeSettings).IsZero()},
+		{"after_compact_note", t.AfterCompactNote != ""},
+		{"llm_auth", t.LLMAuth != ""},
+		{"obtain", len(t.Obtain) > 0},
+		{"delegate", len(t.Delegate) > 0},
+		{"rooms", len(t.Rooms) > 0},
+		{"messaging", t.Messaging != ""},
+		{"idle_suspend", t.IdleSuspend != 0},
+		{"even_more_dangerously_skip_permissions", t.SkipRmConfirm},
+	} {
+		if k.set {
+			return fmt.Errorf("config: %s is kind: command and sets %s, which only a Claude agent has; remove it", who, k.key)
+		}
+	}
+	if t.MaySpawn(SpawnerManager) {
+		return fmt.Errorf("config: %s is kind: command and lists manager in spawners; only the operator and remote callers start command runs", who)
+	}
+	if t.MaxRuntime == 0 {
+		return fmt.Errorf("config: %s is kind: command and needs max_runtime: it bounds every run, also with the broker down", who)
+	}
+	if t.OnDeadline == OnDeadlineDestroy {
+		return fmt.Errorf("config: %s is kind: command, whose run is ended at its deadline and kept until destroyed: on_deadline must be stop", who)
 	}
 	return nil
 }
@@ -445,7 +529,11 @@ func (a *App) checkDelegationsToManagerTemplates() error {
 				if !ok {
 					continue
 				}
-				if t, ok := a.TemplateByName(name); ok && t.MaySpawn(SpawnerManager) {
+				t, ok := a.TemplateByName(name)
+				if ok && t.IsCommand() {
+					return fmt.Errorf("config: %s delegates %s.%s to %q, a command template; a command run holds no identity and takes no delegation", who, d.Tool, d.Op, to)
+				}
+				if ok && t.MaySpawn(SpawnerManager) {
 					return fmt.Errorf("config: %s delegates %s.%s to %q, a template the manager may spawn from; only the manager may delegate to its agents", who, d.Tool, d.Op, to)
 				}
 			}

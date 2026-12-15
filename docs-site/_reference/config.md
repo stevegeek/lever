@@ -268,6 +268,19 @@ never purged or recycled: `lever agent destroy` ends it. See [spawned agents](/o
 | `egress` | enum | no | unset | `closed` seals every agent of the template to its own loopback and the broker's jail port on the host alias, whatever the instance's `egress` is: the model (`/llm`), its broker tools and its messages work, and everything else is refused at once over IPv4 and IPv6, DNS, the LAN, the guest and `manager.allow_ports` included. Needs `llm_auth: api-key` for the template. Unset or `open`: what the instance's `egress` allows; `open` in an instance whose `egress` is `closed` is refused at load, since a template never widens the jail. Kept in the agent's runtime record: a later `closed` seals an existing agent at its next resume, and dropping `closed` never opens one. See [a closed template](/operations/#spawned-agents) and [security-model §2.2](/security-model/jail/). |
 | `max_runtime` | duration | no | `0` (off) | Bound each agent's life from its spawn (`5m` to `720h`). The deadline, spawn time plus `max_runtime`, is fixed in the agent's record when it is spawned (a restore is a new spawn, with a new deadline). Past it every start, resume and wake through the broker is refused (`past-deadline`), and the broker, which looks once a minute, does what `on_deadline` says. `lever agent list --json` and remote-verb `list --json` give each agent's `deadline` and `on_deadline`. |
 | `on_deadline` | enum | no | `stop` | What the broker does past `max_runtime`: `stop` stops the agent (its record and conversation are kept, and it is stopped again on the next pass if anything wakes it: destroy it when you are done with it), or `destroy` destroys it as `lever agent destroy --stop` does, conversation backup and `on_destroy` included (in the background; one that fails is tried again 10 minutes later). Needs `max_runtime`. |
+| `kind` | enum | no | `agent` | `command` makes each instance a **command run**: `command` runs once in a container of the template's image, with no Claude, no model, no credential, no broker identity and none of an agent's environment, and Lever records how it ended. See [command runs](/operations/#command-runs). |
+| `command` | list | with `kind: command` | - | The argv a command run runs, in `/workspace`, found on the `PATH` agents get: `[make, test]`, or `[sh, -c, "make test"]` for a shell line. Only `lever.yaml` sets it: no spawn, remote caller or page can name or change it. At most 64 elements and 16 KiB; no control characters but newline and tab, and none in the first element. Refused on an agent template. |
+
+A template of `kind: command` needs `command` and `max_runtime` (its run's hard bound, enforced by
+podman even with the broker down), and refuses at load what only a Claude agent has: `model`,
+`instructions_file`, `claude_settings`, `after_compact_note`, `llm_auth`, `obtain`, `delegate`,
+`rooms`, `messaging`, `idle_suspend`, `even_more_dangerously_skip_permissions`, `manager` in
+`spawners` (only the operator and remote callers start a run) and `on_deadline: destroy` (a run is
+ended at its deadline and kept, with its result, until it is destroyed). No delegate may name
+`template:<a command template>`. Its `egress: closed` needs no `llm_auth: api-key`: a closed run
+reaches nothing at all, the broker included. `image`, `image_tar`, `resources`, `memory_sizes`,
+`max_instances`, `max_running`, `on_destroy`, `input_root`, `egress`, `dir_root` and `prefix` mean
+what they mean for agents.
 
 A delegate's `to` may name `template:<name>`: the grant then holds for the **active** agents of
 that template, and for none that is being spawned or destroyed. Which ones depends on who

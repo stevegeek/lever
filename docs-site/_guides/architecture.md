@@ -261,8 +261,8 @@ Three lifecycle verbs, at increasing cost:
 
 - **detach** (`Ctrl-b d`) — leave the TTY. The manager keeps running (lever suspends nothing on
   detach); the jail machine keeps running.
-- **`lever stop`** — suspend the manager and every running worker and spawned agent (through
-  podman; best-effort), stop the host broker, power the jail machine off. Disk and session are preserved; `lever up` powers back on and resumes the same
+- **`lever stop`** — suspend the manager and every running worker and spawned agent, and stop
+  every running command run (through podman; best-effort), stop the host broker, power the jail machine off. Disk and session are preserved; `lever up` powers back on and resumes the same
   conversation.
 - **`lever destroy`** — delete the jail machine, with every agent home, and remove the agent
   records (`.lever-state/runtime/agents.json`) and the manager's instructions file; `lever up` fully
@@ -291,7 +291,9 @@ the output to match.
 **One image serves every agent.** Every agent, the manager included, starts with
 `--entrypoint /usr/local/bin/lever-agent` and the argument `init`, so it does not depend on the
 image's entrypoint or command, and an instance image that extends Lever's needs no change. Lever runs the image the
-apply loaded, with `--pull=never`.
+apply loaded, with `--pull=never`. A [command run](/operations/#command-runs) is the exception: it
+runs its template's `command` under podman's init (`--init`, the guest's catatonit) with the
+entrypoint cleared, and no `lever-agent` at all.
 
 **Filesystem performance note:** compute nesting is near-native, but files served from the host via
 the project-tree mount cross the VM's shared-folder mount (virtiofs on OrbStack and on Lima's

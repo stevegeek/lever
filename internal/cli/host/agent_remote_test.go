@@ -441,6 +441,32 @@ func TestRemoteVerbList(t *testing.T) {
 	}
 }
 
+// A command run is listed with its kind and, once it ended, its result; a
+// result that fails its own check is never relayed.
+func TestRemoteVerbListsACommandRun(t *testing.T) {
+	dir := msgDir(t)
+	t.Chdir(dir)
+	startResumeUDS(t, dir, map[string]canned{broker.PathOperatorAgentList: {body: `{"templates":[{"name":"gate","kind":"command","prefix":"g","max_instances":4,"max_running":2}],"agents":[` +
+		`{"name":"g-aaaaaa","template":"gate","created_by":"ssh:ci","created_at":"2026-12-15T10:00:00Z","state":"active","phase":"finished","kind":"command","run":{"result":"failed","exit_code":2,"ended_by":"exit","finished_at":"2026-12-15T10:05:00Z"}},` +
+		`{"name":"g-bbbbbb","template":"gate","created_by":"ssh:ci","created_at":"2026-12-15T10:00:00Z","state":"active","phase":"finished","kind":"command","run":{"result":"passed","exit_code":2,"ended_by":"exit","finished_at":"2026-12-15T10:05:00Z"}},` +
+		`{"name":"g-cccccc","template":"gate","created_by":"ssh:ci","created_at":"2026-12-15T10:00:00Z","state":"active","phase":"running","kind":"command"}]}`}})
+	t.Setenv(remoteCommandEnv, "list --json")
+	out, err := clitest.Exec(t, stubRoot(&stubBackend{runner: proc.NewFakeRunner()}), "agent", "remote-verb", "--templates", "gate", "--as", "ci")
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if !strings.Contains(out, `"phase":"finished","created_at":"2026-12-15T10:00:00Z","queued_messages":0,"kind":"command","run":{"result":"failed","exit_code":2,"ended_by":"exit","finished_at":"2026-12-15T10:05:00Z"}`) {
+		t.Fatalf("%s", out)
+	}
+	var got remoteList
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &got); err != nil || len(got.Agents) != 3 {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got.Agents[1].Run != nil || got.Agents[2].Run != nil || got.Agents[2].Kind != "command" || len(got.Templates) != 1 || got.Templates[0].Kind != "command" {
+		t.Fatalf("%+v", got.Agents)
+	}
+}
+
 // A caller that never closes stdin is refused, not waited on.
 func TestReadBriefTimesOut(t *testing.T) {
 	old := remoteBriefTimeout

@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -110,7 +111,9 @@ func newAgentSpawnCmd() *cobra.Command {
 			"workspace under the template's dir_root and grants it the template's capabilities. The label is shown\n" +
 			"in lists only. --memory picks one of the template's memory_sizes (default: its resources.memory); the\n" +
 			"spawn is refused when the memory budget has too little free. --input names a directory directly under the\n" +
-			"template's input_root: the agent gets a copy, read-only, at /workspace/input.\nExit codes and --json reasons: see the CLI reference.",
+			"template's input_root: the agent gets a copy, read-only, at /workspace/input.\n" +
+			"A template of kind: command starts a command run instead: its command from lever.yaml, run once, with no\n" +
+			"task and no --obtain; list shows how it ended and fetch returns its output.\nExit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			res := agentResult{Template: args[0], Label: label, Memory: memory, Input: input}
 			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Obtain: obtain, Input: input}
@@ -267,6 +270,25 @@ func newAgentListCmd() *cobra.Command {
 	return c
 }
 
+// runPhase is a finished command run's phase column: "finished", its
+// result and, unless it passed, how it ended ("finished: failed, exit 2");
+// "" for anything else.
+func runPhase(a broker.AgentRecord) string {
+	r := a.Run
+	if !a.IsCommand() || r == nil || r.Check() != nil {
+		return ""
+	}
+	s := broker.PhaseFinished + ": " + r.Result
+	if r.Result == cmdrun.Passed {
+		return s
+	}
+	s += ", " + r.EndedBy
+	if r.ExitCode != nil {
+		s += fmt.Sprintf(" %d", *r.ExitCode)
+	}
+	return s
+}
+
 func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 	if len(resp.Templates) == 0 && len(resp.Agents) == 0 {
 		cmd.Println("no templates and no spawned agents.")
@@ -306,7 +328,7 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 		if a.Orphaned {
 			state += " (template gone or moved)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, cmp.Or(safeToken(a.Phase), "-"),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, cmp.Or(runPhase(a.AgentRecord), safeToken(a.Phase), "-"),
 			cmp.Or(memoryToken(a.Memory), "-"), egressToken(a.Egress), creatorOf(a.CreatedBy), a.CreatedAt.Format("2006-01-02 15:04"), strings.ReplaceAll(termsafe.Sanitize(a.Label), "\t", " "))
 	}
 	tw.Flush()

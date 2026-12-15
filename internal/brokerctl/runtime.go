@@ -12,6 +12,7 @@ import (
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend/common"
 	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/proc"
@@ -110,6 +111,7 @@ var (
 	_ broker.WorkerRuntime  = brokerRuntime{}
 	_ broker.SpawnedStarter = brokerRuntime{}
 	_ broker.ShapedRuntime  = brokerRuntime{}
+	_ broker.CommandRuntime = brokerRuntime{}
 )
 
 // BrokerRuntime wraps pr for the broker's worker and spawned-agent verbs.
@@ -182,6 +184,39 @@ func (r brokerRuntime) StartSpawned(ctx context.Context, o agentrt.StartOpts) er
 // StartSpawnedShaped creates a spawned agent with sh.
 func (r brokerRuntime) StartSpawnedShaped(ctx context.Context, o agentrt.StartOpts, sh broker.SpawnShape) error {
 	return r.StartShaped(ctx, o, podmanrt.KindSpawned, podmanrt.Shape{EgressClosed: sh.EgressClosed, Input: sh.Input})
+}
+
+// StartCommand creates and starts a command run.
+func (r brokerRuntime) StartCommand(ctx context.Context, o broker.CommandStart) error {
+	return r.Runtime.StartCommand(ctx, podmanrt.CommandOpts{Name: o.Name, Image: o.Image, Workspace: o.Workspace, Command: o.Command,
+		Memory: o.Memory, CPU: o.CPU, EgressClosed: o.EgressClosed, Input: o.Input, Timeout: o.Timeout})
+}
+
+// SettleCommand: a run with no record is lost (broker.CommandRuntime).
+func (r brokerRuntime) SettleCommand(ctx context.Context, name string) (cmdrun.Result, bool, error) {
+	res, done, err := r.Runtime.SettleCommand(ctx, name)
+	if errors.Is(err, podmanrt.ErrNoRecord) {
+		return cmdrun.Lost(time.Now()), true, nil
+	}
+	return res, done, err
+}
+
+// StopCommand: a run with no record is lost (broker.CommandRuntime).
+func (r brokerRuntime) StopCommand(ctx context.Context, name, ending string) (cmdrun.Result, error) {
+	res, err := r.Runtime.StopCommand(ctx, name, ending)
+	if errors.Is(err, podmanrt.ErrNoRecord) {
+		return cmdrun.Lost(time.Now()), nil
+	}
+	return res, err
+}
+
+// CommandOutput: a run with no record has none (broker.CommandRuntime).
+func (r brokerRuntime) CommandOutput(ctx context.Context, name string) ([]byte, error) {
+	out, err := r.Runtime.CommandOutput(ctx, name)
+	if errors.Is(err, podmanrt.ErrNoRecord) {
+		return nil, nil
+	}
+	return out, err
 }
 
 // ManagerRecord reports the manager's record for apply.Deps.ManagerRecord:

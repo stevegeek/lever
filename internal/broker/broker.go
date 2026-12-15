@@ -671,7 +671,7 @@ func New(c Config) *Broker {
 			// A moved agent (dir_root changed) is driven no more and holds
 			// no grants: its old directory is no longer read-only for the
 			// manager.
-			if t, ok := workers.template(rec.Template); ok && rec.State == AgentActive && inPlace(rec, t) {
+			if t, ok := workers.template(rec.Template); ok && rec.State == AgentActive && inPlace(rec, t) && !rec.IsCommand() {
 				id.Rules.AddAgent(rec.Name, agentObtain(t, rec), t.Delegate)
 			}
 		}

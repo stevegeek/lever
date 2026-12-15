@@ -47,7 +47,7 @@ const rulesOutputLimit = 64 << 10
 // checkEgress refuses a closed start that could not be sealed, before
 // anything is made for it.
 func (r *Runtime) checkEgress(rec Record) error {
-	if rec.Egress != EgressClosed {
+	if rec.Egress != EgressClosed || rec.Kind == KindCommand {
 		return nil
 	}
 	if _, err := egress.ContainerListing(r.c.Broker, egress.IPv4); err != nil {

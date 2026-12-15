@@ -429,6 +429,37 @@ agent has an input, so every start binds the copy read-only over `/workspace/inp
 kernel-side mount check as the workspace. The manager can read the copy; it cannot change it,
 since it sees every `dir_root` read-only.
 
+**Command runs.** A template of `kind: command` runs untrusted code (a project's tests) and must
+report its result to a gate that does not trust that code. How it is held:
+
+- **The command is the config's.** Only `lever.yaml` sets `command`. The spawn body has no field for
+  it; a task, `--obtain` and a restore are refused (`command-run`); the manager cannot spawn one
+  (refused at load and at the spawn). What a spawner chooses is the input, a label and a size.
+- **No agent, no identity.** The container runs the argv under podman's init (catatonit) with the
+  entrypoint cleared: no `lever-agent`, no ticket, no certificate, no token, no Claude, none of an
+  agent's environment. It is in no room and no registry of agents the broker drives: every worker
+  verb, message, terminal, delegation and file route answers as for a name that is no agent, or
+  refuses with `command-run`. Caps are all dropped, `no-new-privileges` is set, and it mounts only
+  its workspace and its input (read-only), checked kernel-side while the container is created and
+  before it starts, as for agents.
+- **Closed means no network.** `egress: closed` runs it with `--network none`; before the start,
+  the host reads `/proc/<pid>/net/dev` of the container's process and refuses a start that shows any
+  interface but `lo`. It needs no broker port, since it talks to nothing.
+- **The result is podman's.** The host reads `.State` from `podman inspect` (exit code, OOM flag,
+  start and finish times) and judges it; nothing in the workspace is read for it. A run is started
+  exactly once: the runtime record holds its container id and the guest's boot id before the
+  start, and a container gone, a VM that booted again, or a start that never completed reads as
+  `unknown`, never `passed`. A container created but never started is removed, never started late.
+- **Output outside the container.** podman's attach, a guest process outside the container, copies
+  stdout and stderr into the agent's home in the guest, first and last 1 MiB. The command cannot
+  reach that directory. Fetch returns it under `lever-run/`, outside `results/`, so nothing the run
+  writes takes its name.
+- **Residual.** The result says the configured command exited 0. Whatever that command runs (a
+  Makefile, a test script) is the repository's code and decides that status, so a checkout written
+  to pass can pass. The gate must run a command that does not trust the checkout, or a checkout
+  that was reviewed. Status 129-192 is read as a signal, which a command can also exit with on
+  purpose.
+
 ### 4.7 Rooms: who may message whom
 
 One rule decides every message the broker carries, between agents and between an agent and a

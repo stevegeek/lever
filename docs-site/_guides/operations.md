@@ -424,6 +424,80 @@ spawn. A command the wrapper refuses itself (a bad command, a template or agent 
 key's) never reaches the broker. Revoke the key
 by removing its line from `authorized_keys`; the agents it spawned stay until you destroy them.
 
+### Command runs
+
+A template of `kind: command` spawns no agent: each instance runs the template's `command` once,
+with no Claude, and Lever records how it ended. It is meant for a gate, such as a project's tests
+before a merge, that must not take an agent's word for the result:
+
+```yaml
+templates:
+  - name: gate
+    kind: command
+    command: [sh, -c, "make test"]
+    image: registry.example/ci-runner:2026-12   # holds the project's toolchain
+    prefix: g
+    dir_root: gates
+    input_root: ~/gate-inputs   # the caller puts the checkout here first
+    resources: {memory: 4GiB, cpu: "2"}
+    max_instances: 8
+    max_running: 2
+    max_runtime: 30m            # required: the run's hard bound
+    egress: closed              # it reaches nothing, the broker included
+    on_destroy: {workspace: archive}
+```
+
+```console
+$ ssh lever-host spawn gate --input pr-412 PR 412 < /dev/null
+{"name":"g-k3f7qa","template":"gate","label":"PR 412","ok":true,"phase":"running","input":"pr-412","egress":"closed","exit":0}
+$ ssh lever-host list --json < /dev/null
+{"ok":true,...,"agents":[{"name":"g-k3f7qa","template":"gate","state":"active","phase":"finished",...,"kind":"command","run":{"result":"failed","exit_code":2,"ended_by":"exit","finished_at":"2026-12-15T10:05:00Z"}}]}
+$ ssh lever-host fetch g-k3f7qa < /dev/null > run.tar     # lever-run/output.log, and results/ if it wrote one
+$ ssh lever-host destroy g-k3f7qa < /dev/null
+```
+
+- **What runs.** The template's `command` (only `lever.yaml` sets it), in `/workspace`, as uid 1000
+  with `HOME=/home/lever` and the `PATH` agents get, under podman's own init (`--init`: catatonit), with
+  the image's entrypoint cleared, every capability dropped, `no-new-privileges`, and the template's
+  memory and CPU limits. Its workspace is mounted read-write and its input, when it has one,
+  read-only at `/workspace/input`. It gets no credential, no ticket, no broker identity, no skill and
+  none of an agent's environment. A spawn takes no task (remote-verb: send nothing on stdin), no
+  `--obtain`, and needs `--input` when the template has an `input_root`.
+- **Egress.** `closed` runs it with no network at all (`--network none`): before it starts, Lever
+  reads the container's interfaces and refuses to start one that has any but loopback. It needs no
+  broker port, since a run talks to nothing. Unset or `open`: the instance's egress, as for agents.
+- **The result is Lever's.** The host reads the container's state from podman once it has ended:
+  `result` is `passed` (exit 0), `failed` or `unknown`; `ended_by` is `exit` (its own exit status),
+  `signal` (status 129-192: 128 + a signal; a command can also exit with such a status itself),
+  `oom` (the kernel killed it for memory), `deadline` (past `max_runtime`), `stopped` (destroyed or
+  `lever stop` while it ran) or `lost` (`unknown`: the VM restarted, the container vanished, or the
+  start never completed). `exit_code` is given for `exit`, `signal` and a nonzero `oom`. `finished_at`
+  is podman's finish time; for `lost`, when Lever noticed. Nothing the command writes is read for
+  the result. The result proves only that the configured command exited 0: code in the repository
+  that the command runs (a test script, a Makefile) decides that status, so pass a reviewed or
+  trusted checkout, or a command that does not trust it.
+- **Once, never twice.** A run is started exactly once. A broker restart while it runs changes
+  nothing: the next list or the minute pass reads its result. A VM restart, or `lever up` after a
+  crash, ends it as `unknown` (`lost`), never as passed, and never starts it again. `lever stop`
+  stops a running one (`stopped`). Suspend, resume, start, restart, recycle, new-session, messages,
+  the web terminal, rooms, delegation and restore are refused (`command-run`), at load or at the
+  verb; the manager cannot spawn one.
+- **Output.** podman's attach copies the command's stdout and stderr, merged, into the VM outside
+  the container, where the command cannot rewrite it afterwards. Lever keeps the first and the last
+  1 MiB and marks the cut (`[lever cut the output here: ...]`). `fetch` returns it as
+  `lever-run/output.log`, beside `results/` when the run left one (a name nothing in `results/` can
+  take), within the usual fetch limits, after it ended (while it runs, its first 1 MiB so far: the tail is
+  written at the end). Treat it as untrusted
+  text. With `on_destroy: archive`, destroy keeps it as `output.log` in the run's archive directory,
+  and a fetch of the destroyed run returns it from there.
+- **Processes.** The command's processes live in its container: when the command exits, the
+  container ends and takes any process it left behind with it. At the deadline podman kills it; a
+  destroy or `lever stop` sends SIGTERM, then SIGKILL 10 seconds later.
+- **Lifetime.** A finished run frees its `max_running` slot and memory at once, but stays listed,
+  with its result, and fetchable until you destroy it; it counts against `max_instances` until then.
+  Its deadline is enforced by podman (`--timeout`) even with the broker down, and by the broker's
+  minute pass.
+
 ## Driving workers from a host program
 
 A program on the host (a job runner, a cron script) can drive long-lived workers without the

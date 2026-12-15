@@ -253,7 +253,7 @@ func (a *App) injectLLMGrants() {
 		}
 	}
 	for i := range a.Templates {
-		if a.EffectiveWorkerLLMAuth(a.Templates[i].prototype()) == LLMAuthAPIKey {
+		if !a.Templates[i].IsCommand() && a.EffectiveWorkerLLMAuth(a.Templates[i].prototype()) == LLMAuthAPIKey {
 			add(&a.Templates[i].Obtain)
 		}
 	}

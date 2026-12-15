@@ -28,6 +28,25 @@ version bump moves the block under the new version heading.
   `list --json` and doctor's *spawned agents* row. A closed agent whose running container is not
   proven sealed shows `unproven`. `spawn --json`, remote-verb's too, gives the new agent's `egress`.
 
+- **Command runs: `templates[].kind: command`.** Each instance of such a template runs the
+  template's `command` (an argv only `lever.yaml` sets) once in a container of its image, with no
+  Claude, credential, broker identity or agent environment, under podman's init with every
+  capability dropped. `egress: closed` gives it no network at all (`--network none`, checked before
+  the start) and needs no api-key. The host reads how it ended from podman, never from the
+  workspace: `lever agent list --json` and remote-verb `list --json` give `kind: "command"`, phase
+  `finished` and `run: {result, exit_code, ended_by, finished_at}`, with `ended_by` one of `exit`,
+  `signal`, `oom`, `deadline`, `stopped` and `lost`. A VM restart mid-run ends as `unknown`, and a
+  run is never started twice. Its stdout and stderr, first and last 1 MiB, are kept outside the
+  container and returned by `fetch` as `lever-run/output.log` (and archived as `output.log` on
+  destroy). `max_runtime` is required and enforced by podman too. A task, `--obtain`, restore,
+  suspend, resume, start, messages, the web terminal and the other agent verbs are refused with
+  the new reason `command-run`; agent-only keys on such a template, a `manager` spawner and
+  delegation to it are refused at load. `lever stop` stops a running one. A run needs podman's
+  init, `catatonit`, which the guest's podman package recommends and apt installs with it; a VM
+  without it refuses a run at its create, naming it.
+  The runtime records file and the spawned-agent registry get new fields for command runs, and an
+  older Lever cannot drive them: destroy every command run before you go back.
+
 ### Changed
 
 - **An unknown key in a `workers[]` or `templates[]` entry is refused at load**, at any depth and

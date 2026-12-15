@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli/clitest"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -186,5 +188,27 @@ func TestAgentGCCommand(t *testing.T) {
 	var got broker.GCRequest
 	if reqs := rec.all(); len(reqs) != 1 || json.Unmarshal([]byte(reqs[0].body), &got) != nil || got != (broker.GCRequest{OlderThan: 2 * 86400, DryRun: true}) {
 		t.Fatalf("%+v", rec.all())
+	}
+}
+
+// A finished run's phase column names its result and ending; anything
+// else, a forged result included, leaves the phase as the broker gave it.
+func TestRunPhase(t *testing.T) {
+	two, zero := 2, 0
+	at := time.Now()
+	for _, tc := range []struct {
+		rec  broker.AgentRecord
+		want string
+	}{
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Failed, ExitCode: &two, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, "finished: failed, exit 2"},
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Passed, ExitCode: &zero, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, "finished: passed"},
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Unknown, EndedBy: cmdrun.EndedLost, FinishedAt: at}}, "finished: unknown, lost"},
+		{broker.AgentRecord{Kind: broker.KindCommand, Run: &cmdrun.Result{Result: cmdrun.Passed, ExitCode: &two, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, ""},
+		{broker.AgentRecord{Kind: broker.KindCommand}, ""},
+		{broker.AgentRecord{Run: &cmdrun.Result{Result: cmdrun.Passed, ExitCode: &zero, EndedBy: cmdrun.EndedExit, FinishedAt: at}}, ""},
+	} {
+		if got := runPhase(tc.rec); got != tc.want {
+			t.Errorf("%+v: %q, want %q", tc.rec.Run, got, tc.want)
+		}
 	}
 }

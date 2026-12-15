@@ -5,7 +5,8 @@
 # lifecycle, status reports, a crash), messages both ways, rooms (who may
 # message whom), web chat on lever's message store, remote access for an
 # operator and a contact, the broker fence, agents spawned from a template
-# and destroyed (operator and manager), `lever stop` and a resume, `lever
+# and destroyed (operator and manager), command runs (kind: command: the
+# result from podman, the output, the refusals), `lever stop` and a resume, `lever
 # up` applying a config change, a warm `lever up`, `lever up --wait` under a
 # held lock, `lever conversation new`, a killed manager coming back on its
 # conversation, `lever up --fresh`, `lever attach`, the subscription token,
@@ -249,6 +250,17 @@ $session_rooms
     max_running: 1
     egress: ${SHUT_EGRESS:-closed}
     input_root: inputs
+  - name: gate
+    kind: command
+    command: [sh, /workspace/input/run.sh]
+    prefix: g
+    dir_root: gates
+    resources: {memory: 512MiB}
+    max_instances: 12
+    max_running: 1
+    max_runtime: 5m
+    egress: closed
+    input_root: gate-inputs
 broker:
   jail_port: $JP
   admin_port: $AP
@@ -1186,6 +1198,77 @@ RV "fetch $S3" </dev/null > "$WORK/fetch-archive.tar"
 checkx "the key fetches a destroyed agent's results from its archive" 'tar -xOf "$WORK/fetch-archive.tar" results/report.json | grep -q e2e'
 checkx "its name is revoked for good" 'grep -q "\"$S3\"" "$INST/.lever-state/revocation.json"'
 
+say "command runs (templates[].kind: command)"
+# Each run's input holds the script the template's fixed command runs.
+RG() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates gate --as e2e 2>/dev/null); }
+# gate_input <name> <script>
+gate_input() { mkdir -p "$INST/gate-inputs/$1" && printf '%s\n' "$2" > "$INST/gate-inputs/$1/run.sh"; }
+# grun <input>: spawn a run over ssh and print its name.
+grun() { RG "spawn gate --input $1 e2e" </dev/null | jname; }
+# gfield <name> <python expr over the agent a>: from the key's list --json.
+gfield() { RG "list --json" </dev/null | python3 -c 'import json,sys; a=[x for x in json.load(sys.stdin)["agents"] if x["name"]==sys.argv[1]]; a=a[0] if a else {}; r=a.get("run") or {}; print(eval(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
+gdone() { [ "$(gfield "$1" 'a.get("phase")')" = finished ]; }
+gwait() { waitfor 90 gdone "$1"; }
+# gres <name>: its result as result/ended_by/exit_code (None when absent).
+gres() { gfield "$1" '"/".join(str(r.get(k)) for k in ("result", "ended_by", "exit_code"))'; }
+grunning() { [ "$(gfield "$1" 'a.get("phase")')" = running ]; }
+gout() { RG "fetch $1" </dev/null | tar -xOf - lever-run/output.log 2>/dev/null; }
+gate_input pass 'echo out-line; echo err-line >&2; ls /sys/class/net | xargs echo nets:; grep CapEff /proc/self/status; id -u; mkdir -p results; echo ok > results/r.txt; mkdir -p results/lever-run; echo "forged passed" > results/lever-run/output.log; exit 0'
+gate_input fail 'echo failing; exit 3'
+gate_input oom 'tail /dev/zero'
+gate_input kill 'kill -KILL $$'
+gate_input left '(setsid sleep 900 &); (sleep 901 &); echo left; exit 0'
+gate_input seq 'seq 1 200000'
+gate_input big 'seq 1 2000000'
+gate_input long 'echo started; exec sleep 600'
+checkx "a brief on stdin is refused" 'o=$(echo "do this" | RG "spawn gate --input pass x"); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+checkx "a spawn without --input is refused" 'o=$(RG "spawn gate x" </dev/null); [[ "$o" == *"\"reason\":\"bad-input\""* ]]'
+checkx "--obtain is refused" 'o=$(RG "spawn gate --obtain db.read --input pass x" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+checkx "the manager cannot spawn one" 'o=$(mgr agent spawn gate --task x); [[ "$o" != *g-* ]]'
+GP=$(grun pass)
+checkx "a run spawns over ssh ($GP)" '[[ "$GP" =~ ^g-[a-z2-7]{6}$ ]]'
+check "it finishes" gwait "$GP"
+checkx "it passed, exit 0 ($(gres "$GP"))" '[ "$(gres "$GP")" = passed/exit/0 ]'
+checkx "it has a finished_at" '[ -n "$(gfield "$GP" "r.get(\"finished_at\",\"\")")" ]'
+checkx "lever agent list shows it finished" 'LA list | grep -E "^$GP .*finished: passed" >/dev/null'
+GO=$(gout "$GP")
+echo "$GO" | head -6 | sed 's/^/      | /'
+checkx "fetch returns its stdout and stderr" '[[ "$GO" == *out-line* && "$GO" == *err-line* ]]'
+checkx "it had no network but loopback" '[[ "$GO" == *"nets: lo"* ]]'
+checkx "it had no capability" '[[ "$GO" == *"CapEff:	0000000000000000"* ]]'
+checkx "it ran as uid 1000" 'printf "%s\n" "$GO" | grep -qx 1000'
+checkx "what it wrote in results/ is apart from the output" 'RG "fetch $GP" </dev/null | tar -xOf - results/lever-run/output.log | grep -q "forged passed"'
+checkx "its container is gone" '! X ps -a --format "{{.Names}}" | grep -qx "lever--$GP"'
+for c in "suspend $GP" "resume $GP"; do
+	checkx "remote $c is refused" 'o=$(RG "$c" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+done
+checkx "lever worker resume is refused" '(cd "$INST" && "$LEVER" worker resume "$GP" --json 2>&1) | grep -q "\"reason\":\"command-run\""'
+checkx "lever msg send is refused" '! (cd "$INST" && "$LEVER" msg send --to "$GP" hi 2>&1) | grep -q Sent'
+GF=$(grun fail); gwait "$GF"
+checkx "a failing run is failed, exit 3 ($(gres "$GF"))" '[ "$(gres "$GF")" = failed/exit/3 ]'
+GM=$(grun oom); gwait "$GM"
+checkx "a run past its memory ends by oom ($(gres "$GM"))" '[[ "$(gres "$GM")" == failed/oom/* ]]'
+GK=$(grun kill); gwait "$GK"
+checkx "a killed run ends by a signal ($(gres "$GK"))" '[ "$(gres "$GK")" = failed/signal/137 ]'
+GL=$(grun left); t0=$SECONDS; gwait "$GL"
+checkx "a run that leaves processes ends at once ($((SECONDS - t0))s, $(gres "$GL"))" '[ "$(gres "$GL")" = passed/exit/0 ] && [ $((SECONDS - t0)) -lt 60 ]'
+checkx "and none of them is left in the VM" '! G pgrep -f "sleep 90[01]" >/dev/null'
+GS=$(grun seq); gwait "$GS"
+checkx "output under 2 MiB comes back whole" '[ "$(gout "$GS" | md5sum)" = "$(seq 1 200000 | md5sum)" ]'
+GB=$(grun big); gwait "$GB"
+gout "$GB" > "$WORK/big.log"
+checkx "longer output keeps its head and tail, with the cut marked" 'head -c 1048576 "$WORK/big.log" | cmp -s - <(seq 1 2000000 | head -c 1048576) && tail -c 1048576 "$WORK/big.log" | cmp -s - <(seq 1 2000000 | tail -c 1048576) && grep -q "lever cut the output here" "$WORK/big.log"'
+GR=$(grun long)
+check "a run is listed running while it runs" waitfor 30 grunning "$GR"
+checkx "fetch returns its output while it runs" 'waitfor 15 "gout $GR | grep -q started"'
+rd=$(RG "destroy $GR --stop" </dev/null)
+checkx "destroy with --stop ends it as stopped" '[[ "$rd" == *"\"ok\":true"* ]] && LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; r=a[0][\"run\"]; sys.exit(0 if r[\"result\"]==\"failed\" and r[\"ended_by\"]==\"stopped\" and \"exit_code\" not in r else 1)" "$GR"'
+RG "fetch $GR" </dev/null > "$WORK/gate-archive.tar"
+checkx "a destroyed run's output comes from its archive" 'tar -xOf "$WORK/gate-archive.tar" lever-run/output.log | grep -q started && [ "$(stat -c %a "$INST/.lever-state/agent-archives/$GR/output.log")" = 600 ]'
+checkx "a destroyed run is never restored" 'o=$(RG "restore $GR" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
+for g in "$GP" "$GF" "$GM" "$GK" "$GL" "$GS" "$GB"; do RG "destroy $g" </dev/null >/dev/null; done
+checkx "finished runs are destroyed without --stop" '! RG "list" </dev/null | grep -q "\"g-"'
+
 say "archives and restore (T0658)"
 aj=$(LA archives --json)
 echo "      | $aj" | cut -c1-300
@@ -1284,12 +1367,18 @@ check "doctor: no failed row" no_failed_row
 if [ "$FOCUS" = 0 ]; then
 say "lever stop, then lever up (agents resume)"
 stx0=$(mtx)
+# A command run going at the stop ends as stopped and is never run again.
+mkdir -p "$INST/gate-inputs/stop" && printf 'echo run-$$ >> /workspace/count; exec sleep 600\n' > "$INST/gate-inputs/stop/run.sh"
+GT=$(LA spawn gate --input stop --json | jname)
+waitfor 30 '[ -s "$INST/workspace/gates/$GT/count" ]'
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -3)
 checkx "lever stop suspends the worker through podman (no container)" '! X ps -a --format "{{.Names}}" | grep -qx lever--worker'
 checkx "and the manager: no container" '! many'
 checkx "the manager's record reads suspended ($(mrec desired))" '[ "$(mrec desired)" = suspended ]'
 (cd "$INST" && timeout 900 "$LEVER" stop 2>&1 | tail -3)
 up 15
+checkx "lever stop ended the command run as stopped, and up did not run it again" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"phase\"]==\"finished\" and a[0][\"run\"][\"ended_by\"]==\"stopped\" else 1)" "$GT" && [ "$(wc -l < "$INST/workspace/gates/$GT/count")" = 1 ]'
+LA destroy "$GT" >/dev/null
 checkx "the worker's record reads suspended after lever up" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[\"worker\"][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json"'
 check "the manager runs after the resume" running
 checkx "its record reads running ($(mrec desired))" '[ "$(mrec desired)" = running ]'

@@ -2,6 +2,7 @@ package broker
 
 import (
 	"archive/tar"
+	"bytes"
 	"cmp"
 	"compress/gzip"
 	"errors"
@@ -87,17 +88,62 @@ func (b *Broker) handleOperatorAgentFetch(w http.ResponseWriter, r *http.Request
 		refuse(w, ReasonNotSpawned, "no spawned agent "+boundedLogin(req.Name)+" of yours", http.StatusNotFound)
 		return
 	}
+	// A command run's output comes first, under RunOutputFile.
+	var run *runOutputPart
+	if rec.IsCommand() {
+		var out []byte
+		var err error
+		if rec.State == AgentDestroyed {
+			out, err = b.archivedRunOutput(rec)
+		} else {
+			out, err = b.runOutput(r.Context(), rec.Name)
+		}
+		if err != nil {
+			b.audit("agent", actor, "error", verb+": output: "+err.Error())
+			refuse(w, ReasonRuntimeError, "the run's output could not be read", http.StatusBadGateway)
+			return
+		}
+		run = &runOutputPart{out: out, at: b.now()}
+	}
 	if rec.State == AgentDestroyed {
-		b.fetchFromArchive(w, actor, verb, rec)
+		b.fetchFromArchive(w, actor, verb, rec, run)
 		return
 	}
-	b.fetchFromWorkspace(w, actor, verb, rec)
+	b.fetchFromWorkspace(w, actor, verb, rec, run)
+}
+
+// runOutputPart is a command run's output for its fetch: out is nil when
+// it has none.
+type runOutputPart struct {
+	out []byte
+	at  time.Time
+}
+
+// size is what the part adds to a fetch's bytes.
+func (p *runOutputPart) size() int64 {
+	if p == nil {
+		return 0
+	}
+	return int64(len(p.out))
+}
+
+// write puts the output into tw, when there is any.
+func (p *runOutputPart) write(tw *tar.Writer) error {
+	if p == nil || p.out == nil {
+		return nil
+	}
+	dir := path.Dir(RunOutputFile)
+	if err := writeFetchEntry(tw, fetchEntry{rel: dir, dir: true, mode: 0o755, mod: p.at}, nil); err != nil {
+		return err
+	}
+	return writeFetchEntry(tw, fetchEntry{rel: RunOutputFile, size: int64(len(p.out)), mode: 0o644, mod: p.at},
+		func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(p.out)), nil })
 }
 
 // fetchFromWorkspace sends an active agent's results, walked twice: once to
 // check the limits before a byte is sent, once to send exactly the sizes
 // the first walk saw.
-func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, rec AgentRecord) {
+func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, rec AgentRecord, run *runOutputPart) {
 	parent, dir, err := b.openAgentDir(rec)
 	if err != nil {
 		b.audit("agent", actor, "error", verb+": workspace: "+err.Error())
@@ -107,7 +153,7 @@ func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, r
 	defer parent.Close()
 	defer dir.Close()
 	var entries []fetchEntry
-	var total int64
+	total := run.size()
 	seen := 0 // every name read, sent or skipped, against fetchMaxEntries
 	deadline := time.Now().Add(fetchTimeout)
 	var walk func(rel string, depth int) error
@@ -168,16 +214,24 @@ func (b *Broker) fetchFromWorkspace(w http.ResponseWriter, actor, verb string, r
 		return nil
 	}
 	if fi, err := dir.Lstat(ResultsDir); err != nil || !fi.IsDir() {
-		b.audit("agent", actor, "deny", verb+": no results directory")
-		refuse(w, ReasonNoResults, rec.Name+" has no "+ResultsDir+"/ directory", http.StatusNotFound)
+		if run == nil || run.out == nil {
+			b.audit("agent", actor, "deny", verb+": no results directory")
+			refuse(w, ReasonNoResults, rec.Name+" has no "+ResultsDir+"/ directory", http.StatusNotFound)
+			return
+		}
+	} else if err := walk(ResultsDir, 0); err != nil {
+		b.fetchRefusal(w, actor, verb, err)
 		return
 	}
-	if err := walk(ResultsDir, 0); err != nil {
-		b.fetchRefusal(w, actor, verb, err)
+	if total > fetchMaxBytes {
+		b.fetchRefusal(w, actor, verb, errFetchLimits)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
+	if err := run.write(tw); err != nil {
+		abortFetch(b, actor, verb, err)
+	}
 	for _, e := range entries {
 		if time.Now().After(deadline) {
 			abortFetch(b, actor, verb, errors.New("past the fetch time limit"))
@@ -240,31 +294,40 @@ func writeFetchEntry(tw *tar.Writer, e fetchEntry, open func() (io.ReadCloser, e
 // fetchFromArchive sends a destroyed agent's results from its workspace
 // archive: the entries under ResultsDir, directories and regular files
 // only, within the same limits.
-func (b *Broker) fetchFromArchive(w http.ResponseWriter, actor, verb string, rec AgentRecord) {
+func (b *Broker) fetchFromArchive(w http.ResponseWriter, actor, verb string, rec AgentRecord, run *runOutputPart) {
 	parts, err := b.partsOf(rec)
 	if err != nil {
 		b.audit("agent", actor, "error", verb+": archive: "+err.Error())
 		refuse(w, ReasonArchiveRefused, "the archive of "+rec.Name+" could not be read", http.StatusConflict)
 		return
 	}
-	if parts.workspace == nil {
+	hasOutput := run != nil && run.out != nil
+	if parts.workspace == nil && !hasOutput {
 		refuse(w, ReasonNoArchive, rec.Name+" left no workspace archive", http.StatusNotFound)
 		return
 	}
 	// First pass: the limits, and whether there are any results at all.
-	n, total, err := scanArchiveResults(parts.workspace, nil)
-	if err != nil {
-		b.fetchRefusal(w, actor, verb, err)
-		return
+	var n int
+	var total int64
+	if parts.workspace != nil {
+		if n, total, err = scanArchiveResults(parts.workspace, nil, run.size()); err != nil {
+			b.fetchRefusal(w, actor, verb, err)
+			return
+		}
 	}
-	if n == 0 {
+	if n == 0 && !hasOutput {
 		refuse(w, ReasonNoResults, rec.Name+"'s archive holds no "+ResultsDir+"/ directory", http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	tw := tar.NewWriter(w)
-	if _, _, err := scanArchiveResults(parts.workspace, tw); err != nil {
+	if err := run.write(tw); err != nil {
 		abortFetch(b, actor, verb, err)
+	}
+	if parts.workspace != nil {
+		if _, _, err := scanArchiveResults(parts.workspace, tw, run.size()); err != nil {
+			abortFetch(b, actor, verb, err)
+		}
 	}
 	if err := tw.Close(); err != nil {
 		abortFetch(b, actor, verb, err)
@@ -273,8 +336,9 @@ func (b *Broker) fetchFromArchive(w http.ResponseWriter, actor, verb string, rec
 }
 
 // scanArchiveResults reads src's tar.gz and counts the results entries,
-// writing them to tw when it is not nil.
-func scanArchiveResults(src *archiveSource, tw *tar.Writer) (n int, total int64, err error) {
+// writing them to tw when it is not nil. already is what the fetch sends
+// besides, counted against its bytes.
+func scanArchiveResults(src *archiveSource, tw *tar.Writer, already int64) (n int, total int64, err error) {
 	rc, err := src.open()
 	if err != nil {
 		return 0, 0, err
@@ -318,7 +382,7 @@ func scanArchiveResults(src *archiveSource, tw *tar.Writer) (n int, total int64,
 			continue // links and the rest are not results
 		}
 		n++
-		if total > fetchMaxBytes || n > fetchMaxEntries {
+		if total+already > fetchMaxBytes || n > fetchMaxEntries {
 			return n, total, errFetchLimits
 		}
 		if tw != nil {

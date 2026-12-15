@@ -4,6 +4,13 @@ import { load, sseStream, tick } from './fakebrowser.mjs';
 import {
   DASH,
   LIVE_BUFFER_MAX,
+  LIVE_CHAT_MIN,
+  LIVE_W_DEFAULT,
+  LIVE_W_KEY,
+  LIVE_W_MIN,
+  clampLiveWidth,
+  saveLiveWidth,
+  savedLiveWidth,
   LIVE_SHORT_MS,
   POLL_DEADLINE_MS,
   queuedText,
@@ -844,4 +851,64 @@ test('a stream that ends soon after it opened backs off growing, frames or not; 
   } finally {
     Date.now = real;
   }
+});
+
+test('the live panel width keeps the chat its share and never goes narrow', () => {
+  assert.equal(clampLiveWidth(600, 2560), 600);
+  assert.equal(clampLiveWidth(5000, 2560), 2560 - LIVE_CHAT_MIN);
+  assert.equal(clampLiveWidth(100, 2560), LIVE_W_MIN);
+  assert.equal(clampLiveWidth(900, 1200), 1200 - LIVE_CHAT_MIN);
+  // a window too narrow for both: the minimum wins
+  assert.equal(clampLiveWidth(900, 600), LIVE_W_MIN);
+  for (const bad of [NaN, 'x', -5, 0, undefined, null]) assert.equal(clampLiveWidth(bad, 2000), LIVE_W_DEFAULT);
+  assert.equal(clampLiveWidth(500.6, 2000), 501);
+});
+
+test('the live panel width is kept on the device, and a broken store is no error', () => {
+  const m = new Map();
+  const store = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v) };
+  assert.equal(savedLiveWidth(store), 0);
+  saveLiveWidth(store, 612.4);
+  assert.equal(m.get(LIVE_W_KEY), '612');
+  assert.equal(savedLiveWidth(store), 612);
+  m.set(LIVE_W_KEY, 'junk');
+  assert.equal(savedLiveWidth(store), 0);
+  const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('full'); } };
+  assert.equal(savedLiveWidth(broken), 0);
+  assert.doesNotThrow(() => saveLiveWidth(broken, 500));
+});
+
+test('dragging the grip sets the live panel width, keeps it, and a narrower window shrinks it', async () => {
+  const env = await open(hubWith());
+  const grip = env.document.getElementById('livegrip');
+  const live = env.document.getElementById('live');
+  assert.equal(live.style['--livew'], `${LIVE_W_DEFAULT}px`);
+  // drag 200 px to the left from the default: 200 px wider
+  grip.dispatch('pointerdown', { button: 0, clientX: 900, pointerId: 1, preventDefault() {} });
+  grip.dispatch('pointermove', { clientX: 700 });
+  assert.equal(live.style['--livew'], `${LIVE_W_DEFAULT + 200}px`);
+  assert.equal(env.local[LIVE_W_KEY], undefined, 'nothing is stored until the drag ends');
+  grip.dispatch('pointerup', {});
+  assert.equal(env.local[LIVE_W_KEY], String(LIVE_W_DEFAULT + 200));
+  // too far: the chat keeps its share (the window here is 1400 wide)
+  grip.dispatch('pointerdown', { button: 0, clientX: 900, pointerId: 1, preventDefault() {} });
+  grip.dispatch('pointermove', { clientX: -5000 });
+  grip.dispatch('pointerup', {});
+  assert.equal(live.style['--livew'], `${1400 - LIVE_CHAT_MIN}px`);
+  // the keys: the arrow keys move it, Enter resets it
+  const key = (k) => grip.dispatch('keydown', { key: k, preventDefault() {} });
+  key('Home');
+  assert.equal(live.style['--livew'], `${LIVE_W_MIN}px`);
+  key('ArrowLeft');
+  assert.equal(live.style['--livew'], `${LIVE_W_MIN + 24}px`);
+  key('Enter');
+  assert.equal(live.style['--livew'], `${LIVE_W_DEFAULT}px`);
+  assert.equal(env.local[LIVE_W_KEY], String(LIVE_W_DEFAULT));
+});
+
+test('a saved live panel width is used on load, and is clamped to the window', async () => {
+  const env = await open(hubWith(), { local: { [LIVE_W_KEY]: '700' } });
+  assert.equal(env.document.getElementById('live').style['--livew'], '700px');
+  const env2 = await open(hubWith(), { local: { [LIVE_W_KEY]: '5000' } });
+  assert.equal(env2.document.getElementById('live').style['--livew'], `${1400 - LIVE_CHAT_MIN}px`);
 });

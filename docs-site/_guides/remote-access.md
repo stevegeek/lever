@@ -526,6 +526,12 @@ remote:
   labels_file: workers/labels.json   # short labels the manager writes (see below)
 ```
 
+On a wide screen (1100px and up) the live output is a column on the right of the chat. Drag the strip
+on its left edge to make it wider or narrower (or focus it and use the arrow keys; Home and End jump to
+the narrowest and widest, Enter or a double click resets it). The width is kept in the browser, per
+device. The chat always keeps at least 420px, so a narrower window shrinks the column and a wider one
+gives your width back.
+
 ### Rooms and mentions
 
 Everything is a room, and the page shows one list. Two parties may message each other only if one

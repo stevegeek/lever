@@ -454,6 +454,7 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
    phone, the right-hand column of the chat from 1100px. The text is the
    pane as the server last read it; greyed when it is not the pane now. */
 .live { flex: none; background: var(--panel); border-top: 1px solid var(--line); }
+.livegrip { display: none; }
 .livehead { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 4px max(12px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left)); }
 .livetoggle, .livelink {
   display: inline-flex;
@@ -540,7 +541,16 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
   #error { grid-column: 1; grid-row: 5; }
   #composer { grid-column: 1; grid-row: 6; }
   #live { display: flex; flex-direction: column; grid-column: 2; grid-row: 1 / 7; min-height: 0; border-top: 0; border-left: 1px solid var(--line); }
-  #live.open { width: 28rem; }
+  #live { position: relative; }
+  #live.open { width: var(--livew, 28rem); }
+  /* The grip: a strip on the panel's left edge. Dragging it left widens the
+     panel; the choice is kept on the device (agentpanel.js). Only an open
+     panel on a wide screen has one. */
+  #live:not(.open) .livegrip { display: none; }
+  .livegrip { display: block; position: absolute; z-index: 2; top: 0; bottom: 0; left: -4px; width: 9px; cursor: col-resize; touch-action: none; }
+  .livegrip:hover, .livegrip:focus-visible, #live.sizing .livegrip { background: var(--mine); opacity: .35; outline: none; }
+  #live.sizing { user-select: none; }
+  #live.sizing #livetext { pointer-events: none; }
   #livebody { flex: 1; min-height: 0; padding-top: 4px; }
   #livetext { flex: 1; height: auto; min-height: 0; }
 }

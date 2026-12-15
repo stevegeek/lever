@@ -9,6 +9,9 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **The chat page's live terminal column can be resized.** On a wide screen, drag the strip on its
+  left edge (or use the arrow keys, Home, End; Enter resets); the width is kept per device and
+  shrinks with the window, so the chat keeps at least 420px.
 - **A central chat server can take connection requests** (T2031, stage 1). With `requests: true` in
   `chat-server.yaml`, an instance the server does not know connects and sends its identity card, and
   waits as a pending request: it can read and post nothing until the operator approves it by the

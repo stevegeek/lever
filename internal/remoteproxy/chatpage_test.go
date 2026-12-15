@@ -471,7 +471,10 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`new EventSource\(|XMLHttpRequest|sendBeacon|WebSocket`:                                   0,
 		`https?:|//[a-z]`:           0,
 		`createPolicy|trustedTypes`: 0,
-		`\.style\b`:                 0,
+		// The one style it sets is the live panel's width, a clamped number
+		// of pixels, through the CSSOM (which style-src allows), never markup.
+		`\.style\b`: 2,
+		"style\\.setProperty\\('--livew', `\\$\\{": 2,
 	} {
 		if got := len(regexp.MustCompile(re).FindAll(panel, -1)); got != want {
 			t.Errorf("agentpanel.js has %d of %s, want %d: review what the new one writes or requests", got, re, want)

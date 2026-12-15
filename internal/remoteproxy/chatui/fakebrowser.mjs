@@ -13,7 +13,7 @@ const noteHub = (method, path) => {
 
 class FakeNode {
   constructor(tag) {
-    Object.assign(this, { tag, children: [], hidden: false, disabled: false, className: '', style: {}, listeners: {}, text: '', value: '', attrs: {} });
+    Object.assign(this, { tag, children: [], hidden: false, disabled: false, className: '', style: { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } }, listeners: {}, text: '', value: '', attrs: {} });
     Object.assign(this, { scrollHeight: 0, scrollTop: 0, clientHeight: 0 });
     const classes = new Set();
     this.classList = { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) };
@@ -177,6 +177,7 @@ export async function load(hub, opts = {}) {
   env.confirms = [];
   env.confirmAnswers = [];
   globalThis.window = {
+    innerWidth: 1400,
     // opts.narrow: a phone's width (a min-width query does not match).
     matchMedia: (q) => ({ matches: opts.narrow && /min-width/.test(String(q)) ? false : env.pointerFine }),
     addEventListener: (t, f) => (winListeners[t] ||= []).push(f),

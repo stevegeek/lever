@@ -25,6 +25,44 @@ import { NAME, api, chipText, oneLine, postJSON, shown, str } from './chatcore.j
 export const VERBS = ['start', 'suspend', 'restart', 'stop', 'new-conversation'];
 export const VERB_LABEL = { start: 'Start', suspend: 'Suspend', restart: 'Restart', stop: 'Stop', 'new-conversation': 'New conversation' };
 
+// The width of the live panel on a wide screen (the right-hand column) is
+// the reader's to set: a grip on its left edge drags it, the arrow keys move
+// it, and the choice lasts on the device. It keeps at least LIVE_CHAT_MIN px
+// for the chat and never goes under LIVE_W_MIN, so a narrower window shrinks
+// it to fit and a wider one gets the saved width back.
+export const LIVE_W_KEY = 'lever.livewidth';
+export const LIVE_W_MIN = 320;
+export const LIVE_W_DEFAULT = 448; // 28rem, the width before it could be set
+export const LIVE_CHAT_MIN = 420;
+export const LIVE_W_STEP = 24;
+
+// clampLiveWidth is w kept between LIVE_W_MIN and what leaves the chat its
+// share of a viewport vw px wide; a non-number is the default.
+export function clampLiveWidth(w, vw) {
+  const n = Number(w);
+  const max = Math.max(LIVE_W_MIN, Math.floor(Number(vw) || 0) - LIVE_CHAT_MIN);
+  const v = Number.isFinite(n) && n > 0 ? Math.round(n) : LIVE_W_DEFAULT;
+  return Math.min(Math.max(v, LIVE_W_MIN), max);
+}
+
+// savedLiveWidth reads the stored width, 0 when none (or no storage).
+export function savedLiveWidth(storage) {
+  try {
+    const n = Number(storage.getItem(LIVE_W_KEY));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveLiveWidth(storage, w) {
+  try {
+    storage.setItem(LIVE_W_KEY, String(Math.round(w)));
+  } catch {
+    // no storage: the width lasts until the page is closed
+  }
+}
+
 export function agentPath(name, rest) {
   return `/lever/api/agents/${encodeURIComponent(str(name))}/${rest}`;
 }
@@ -504,6 +542,7 @@ function start() {
   const el = {
     live: $('live'),
     toggle: $('livetoggle'),
+    grip: $('livegrip'),
     dot: $('livedot'),
     agent: $('liveagent'),
     when: $('livewhen'),
@@ -846,6 +885,63 @@ function start() {
       }));
     }
     el.agent.value = liveName;
+  }
+
+  // ---- the panel's width ---------------------------------------------------
+
+  const store = () => (typeof localStorage === 'undefined' ? { getItem: () => null, setItem() {} } : localStorage);
+  let liveW = savedLiveWidth(store());
+  function setLiveWidth(w, keep) {
+    liveW = clampLiveWidth(w, window.innerWidth);
+    el.live.style.setProperty('--livew', `${liveW}px`);
+    el.grip.ariaValueNow = String(liveW);
+    el.grip.ariaValueMin = String(LIVE_W_MIN);
+    el.grip.ariaValueMax = String(clampLiveWidth(1e6, window.innerWidth));
+    if (keep) saveLiveWidth(store(), liveW);
+  }
+  // The saved width is clamped to the window each time, not overwritten: a
+  // narrow window shrinks the panel and a wide one gets the choice back.
+  function fitLiveWidth() {
+    el.live.style.setProperty('--livew', `${clampLiveWidth(liveW || LIVE_W_DEFAULT, window.innerWidth)}px`);
+  }
+  if (el.grip) {
+    setLiveWidth(liveW || LIVE_W_DEFAULT, false);
+    let from = null;
+    el.grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      from = { x: e.clientX, w: clampLiveWidth(liveW || LIVE_W_DEFAULT, window.innerWidth) };
+      if (el.grip.setPointerCapture) el.grip.setPointerCapture(e.pointerId);
+      el.live.classList.add('sizing');
+      e.preventDefault();
+    });
+    el.grip.addEventListener('pointermove', (e) => {
+      if (from) setLiveWidth(from.w + (from.x - e.clientX), false);
+    });
+    const end = () => {
+      if (!from) return;
+      from = null;
+      el.live.classList.remove('sizing');
+      setLiveWidth(liveW, true);
+    };
+    el.grip.addEventListener('pointerup', end);
+    el.grip.addEventListener('pointercancel', end);
+    el.grip.addEventListener('keydown', (e) => {
+      const d = { ArrowLeft: LIVE_W_STEP, ArrowRight: -LIVE_W_STEP }[e.key];
+      if (d) {
+        setLiveWidth(clampLiveWidth(liveW || LIVE_W_DEFAULT, window.innerWidth) + d, true);
+      } else if (e.key === 'Home') {
+        setLiveWidth(LIVE_W_MIN, true);
+      } else if (e.key === 'End') {
+        setLiveWidth(1e6, true);
+      } else if (e.key === 'Escape' || e.key === 'Enter') {
+        setLiveWidth(LIVE_W_DEFAULT, true);
+      } else {
+        return;
+      }
+      e.preventDefault();
+    });
+    el.grip.addEventListener('dblclick', () => setLiveWidth(LIVE_W_DEFAULT, true));
+    window.addEventListener('resize', fitLiveWidth);
   }
 
   function syncLive() {

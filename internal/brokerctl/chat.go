@@ -287,6 +287,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 			return off(err.Error())
 		}
 		remote := &chatRemote{client: client, instance: id.ID(), server: pin, logPath: st.Log(),
+			card:  id.Card(identity.KindInstance, app.Name, app.Description).Marshal(),
 			first: chatBackoffFirst, most: chatBackoffMost, every: chatRemoteEvery, done: make(chan struct{}),
 			onUp: func() { recordChatServer(app, st, st.Log()) }}
 		cctx, cancel := context.WithCancel(ctx)

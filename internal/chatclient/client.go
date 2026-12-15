@@ -76,6 +76,11 @@ type Hello struct {
 	// the server sent none. Whether it is the pinned one is the caller's
 	// check.
 	Card *identity.Card
+	// State is what the server says of this client's key: "approved", or
+	// "pending", "refused" or "revoked" (the instance asked to connect and
+	// has not been, or is no longer, served). "" from a server with no such
+	// notion.
+	State string
 }
 
 // Mark is a read mark or a delivery state (chatserver.Mark).
@@ -232,7 +237,7 @@ func (c *Client) Hello(ctx context.Context) (Hello, error) {
 	case ans.Protocol < chatserver.Protocol:
 		return Hello{}, fmt.Errorf("%w: it speaks %d and this Lever %d: upgrade the chat server", ErrVersion, ans.Protocol, chatserver.Protocol)
 	}
-	h := Hello{Protocol: ans.Protocol, Caller: ans.Caller}
+	h := Hello{Protocol: ans.Protocol, Caller: ans.Caller, State: ans.State}
 	if len(ans.Card) != 0 {
 		card, err := identity.ParseCard(ans.Card)
 		if err != nil {
@@ -241,6 +246,15 @@ func (c *Client) Hello(ctx context.Context) (Hello, error) {
 		h.Card = &card
 	}
 	return h, nil
+}
+
+// Connect sends this instance's identity card to a server that does not
+// serve it yet, so its operator can approve it. The answer is the key's state
+// and the fingerprint the operator will compare.
+func (c *Client) Connect(ctx context.Context, card []byte) (chatserver.ConnectAnswer, error) {
+	var ans chatserver.ConnectAnswer
+	err := c.call(ctx, http.MethodPost, "/v1/connect", chatserver.ConnectRequest{Card: card}, &ans, nil)
+	return ans, err
 }
 
 // Post stores one signed message, with its recipients' first delivery

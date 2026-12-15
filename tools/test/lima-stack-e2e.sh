@@ -314,6 +314,10 @@ WP() { G sh -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) exec podman "$@"' _ "$@"; }
 WK() { WP exec --user lever lever--worker "$@"; }
 # waitfor <tries> <condition>: the condition, tried every 2 s.
 waitfor() { local n=$1; shift; for _ in $(seq "$n"); do eval "$*" && return 0; sleep 2; done; return 1; }
+# waitrun <tries> <command> <args...>: waitfor for a command with arguments,
+# passed as they are (waitfor's eval would drop an empty one and split one
+# with spaces).
+waitrun() { local n=$1; shift; for _ in $(seq "$n"); do "$@" && return 0; sleep 2; done; return 1; }
 mgr() { X exec "lever--$NAME" lever-manager "$@" 2>&1; }
 # MG <args...>: a command in the manager's container, as the agent user, each
 # argument passed as is.
@@ -1210,15 +1214,28 @@ say "command runs (templates[].kind: command)"
 RG() { (cd "$HOME" && SSH_ORIGINAL_COMMAND="$1" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates gate --as e2e 2>/dev/null); }
 # gate_input <name> <script>
 gate_input() { mkdir -p "$INST/gate-inputs/$1" && printf '%s\n' "$2" > "$INST/gate-inputs/$1/run.sh"; }
-# grun <input>: spawn a run over ssh and print its name.
-grun() { RG "spawn gate --input $1 e2e" </dev/null | jname; }
+# grun <input>: spawn a run over ssh and print its name. A remote key may
+# spawn 4 a minute and the template runs one at a time, so a refusal for
+# either is tried again; any other is shown, and the name is empty.
+grun() {
+	local o n
+	for _ in $(seq 45); do
+		o=$(RG "spawn gate --input $1 e2e" </dev/null)
+		n=$(printf '%s' "$o" | jname)
+		[ -n "$n" ] && { echo "$n"; return 0; }
+		[[ "$o" =~ \"reason\":\"(rate-limited|template-busy|memory-busy|busy)\" ]] || break
+		sleep 3
+	done
+	echo "      | spawn gate --input $1: $o" | cut -c1-300 >&2
+	return 1
+}
 # gfield <name> <python expr over the agent a>: from the key's list --json.
 gfield() { RG "list --json" </dev/null | python3 -c 'import json,sys; a=[x for x in json.load(sys.stdin)["agents"] if x["name"]==sys.argv[1]]; a=a[0] if a else {}; r=a.get("run") or {}; print(eval(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
-gdone() { [ "$(gfield "$1" 'a.get("phase")')" = finished ]; }
-gwait() { waitfor 90 gdone "$1"; }
+gdone() { [ -n "$1" ] && [ "$(gfield "$1" 'a.get("phase")')" = finished ]; }
+gwait() { waitrun 90 gdone "$1"; }
 # gres <name>: its result as result/ended_by/exit_code (None when absent).
 gres() { gfield "$1" '"/".join(str(r.get(k)) for k in ("result", "ended_by", "exit_code"))'; }
-grunning() { [ "$(gfield "$1" 'a.get("phase")')" = running ]; }
+grunning() { [ -n "$1" ] && [ "$(gfield "$1" 'a.get("phase")')" = running ]; }
 gout() { RG "fetch $1" </dev/null | tar -xOf - lever-run/output.log 2>/dev/null; }
 gate_input pass 'echo out-line; echo err-line >&2; ls /sys/class/net | xargs echo nets:; grep CapEff /proc/self/status; id -u; mkdir -p results; echo ok > results/r.txt; mkdir -p results/lever-run; echo "forged passed" > results/lever-run/output.log; exit 0'
 gate_input fail 'echo failing; exit 3'
@@ -1251,7 +1268,10 @@ checkx "its container is gone" '! X ps -a --format "{{.Names}}" | grep -qx "leve
 for c in "suspend $GP" "resume $GP"; do
 	checkx "remote $c is refused" 'o=$(RG "$c" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
 done
-checkx "lever worker resume is refused" '(cd "$INST" && "$LEVER" worker resume "$GP" --json 2>&1) | grep -q "\"reason\":\"command-run\""'
+# Its exit is not 0, so under pipefail it cannot be piped to the check.
+wr=$(cd "$INST" && "$LEVER" worker resume "$GP" --json 2>/dev/null)
+echo "      | $wr" | cut -c1-300
+checkx "lever worker resume is refused" '[[ "$wr" == *"\"reason\":\"command-run\""* ]]'
 checkx "lever msg send is refused" '! (cd "$INST" && "$LEVER" msg send --to "$GP" hi 2>&1) | grep -q Sent'
 GF=$(grun fail); gwait "$GF"
 checkx "a failing run is failed, exit 3 ($(gres "$GF"))" '[ "$(gres "$GF")" = failed/exit/3 ]'
@@ -1268,7 +1288,7 @@ GB=$(grun big); gwait "$GB"
 gout "$GB" > "$WORK/big.log"
 checkx "longer output keeps its head and tail, with the cut marked" 'head -c 1048576 "$WORK/big.log" | cmp -s - <(seq 1 2000000 | head -c 1048576) && tail -c 1048576 "$WORK/big.log" | cmp -s - <(seq 1 2000000 | tail -c 1048576) && grep -q "lever cut the output here" "$WORK/big.log"'
 GR=$(grun long)
-check "a run is listed running while it runs" waitfor 30 grunning "$GR"
+check "a run is listed running while it runs" waitrun 30 grunning "$GR"
 checkx "fetch returns its output while it runs" 'waitfor 15 "gout $GR | grep -q started"'
 checkx "and says it is the output so far" 'gout "$GR" | grep -q "had not been seen to end"'
 rd=$(RG "destroy $GR --stop" </dev/null)
@@ -1277,7 +1297,7 @@ RG "fetch $GR" </dev/null > "$WORK/gate-archive.tar"
 checkx "a destroyed run's output comes from its archive" 'tar -xOf "$WORK/gate-archive.tar" lever-run/output.log | grep -q started && [ "$(stat -c %a "$INST/.lever-state/agent-archives/$GR/output.log")" = 600 ]'
 checkx "a destroyed run is never restored" 'o=$(RG "restore $GR" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
 GX=$(grun outside)
-check "a run stopped from outside Lever runs first" waitfor 30 grunning "$GX"
+check "a run stopped from outside Lever runs first" waitrun 30 grunning "$GX"
 X stop --time 2 "lever--$GX" >/dev/null 2>&1
 gwait "$GX"
 checkx "a run podman stopped from outside Lever is not passed ($(gres "$GX"))" '[[ "$(gres "$GX")" == failed/* ]]'

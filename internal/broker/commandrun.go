@@ -237,7 +237,7 @@ func (b *Broker) runOutput(ctx context.Context, name string) ([]byte, error) {
 		return nil, errors.New("the agent runtime cannot run a command")
 	}
 	out, err := cr.CommandOutput(ctx, name)
-	if len(out) > 2*cmdrun.OutputKeep+len(cmdrun.OutputCut) {
+	if len(out) > cmdrun.OutputMax {
 		return nil, errors.New("the output read back is past its bound")
 	}
 	return out, err
@@ -297,7 +297,7 @@ func (b *Broker) archivedRunOutput(rec AgentRecord) ([]byte, error) {
 	if err != nil || src == nil {
 		return nil, err
 	}
-	if src.bytes > 2*cmdrun.OutputKeep+int64(len(cmdrun.OutputCut)) {
+	if src.bytes > cmdrun.OutputMax {
 		return nil, errors.New("the archived output is past its bound")
 	}
 	rc, err := src.open()

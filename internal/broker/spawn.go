@@ -1018,12 +1018,13 @@ func (b *Broker) teardown(ctx context.Context, rec AgentRecord, actor string, o 
 		}
 	}
 	// 4c. A command run's result and output, which go with its runtime
-	// record. One still going is ended here, as stopped.
+	// record. One still going is ended here, as stopped. The output joins
+	// the archive whatever on_destroy says, so a fetch always finds it.
 	if rec.IsCommand() && !o.rollback {
 		if err := b.endRun(ctx, rec.Name, cmdrun.EndedStopped); err != nil {
 			return stop(http.StatusBadGateway, ReasonRuntimeError, fmt.Errorf("command run %s was not ended, or how it ended could not be read (%v); it is kept as being destroyed: run destroy again", rec.Name, err))
 		}
-		if phase != "" && WorkspaceActionOf(b.workers, rec) == "archive" {
+		if phase != "" {
 			if warn := b.archiveRunOutput(ctx, rec); warn != "" {
 				res.Warnings = append(res.Warnings, warn)
 			}

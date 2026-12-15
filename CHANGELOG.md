@@ -31,14 +31,21 @@ version bump moves the block under the new version heading.
 - **Command runs: `templates[].kind: command`.** Each instance of such a template runs the
   template's `command` (an argv only `lever.yaml` sets) once in a container of its image, with no
   Claude, credential, broker identity or agent environment, under podman's init with every
-  capability dropped. `egress: closed` gives it no network at all (`--network none`, checked before
-  the start) and needs no api-key. The host reads how it ended from podman, never from the
-  workspace: `lever agent list --json` and remote-verb `list --json` give `kind: "command"`, phase
+  capability dropped. Its egress is closed unless the template sets `egress: open` (unlike an
+  agent template, whose unset egress follows the instance's): no network at all (`--network none`,
+  checked before the start), and no api-key needed. The host reads how it ended from podman, never
+  from the workspace, and counts it `passed` only when podman's exit status and the one its own
+  attach recorded at the end of the stream are both 0: `lever agent list --json` and remote-verb `list --json` give `kind: "command"`, phase
   `finished` and `run: {result, exit_code, ended_by, finished_at}`, with `ended_by` one of `exit`,
-  `signal`, `oom`, `deadline`, `stopped` and `lost`. A VM restart mid-run ends as `unknown`, and a
-  run is never started twice. Its stdout and stderr, first and last 1 MiB, are kept outside the
-  container and returned by `fetch` as `lever-run/output.log` (and archived as `output.log` on
-  destroy). `max_runtime` is required and enforced by podman too. A task, `--obtain`, restore,
+  `signal`, `oom`, `deadline`, `stopped` (also a `podman stop` from outside Lever) and `lost`. A
+  VM restart mid-run (an OrbStack machine restart too: the boot is told by the boot id and pid 1's
+  start time), or an end the attach did not see, ends as `unknown`, and a run is never started
+  twice. Its stdout and stderr, first and last 1 MiB, are kept outside the container and returned
+  by `fetch` as `lever-run/output.log` whatever `results/` holds (results past the fetch limits are
+  left out, with `lever-run/results-not-sent` saying why), and archived as `output.log` on every
+  destroy. An output whose end was not captured says so in a Lever note, and one read while the
+  run goes on says it is the output so far; a run with none kept fetches as
+  `lever-run/output-not-kept`. A fetch while the run is being destroyed is refused (`busy`). `max_runtime` is required and enforced by podman too. A task, `--obtain`, restore,
   suspend, resume, start, messages, the web terminal and the other agent verbs are refused with
   the new reason `command-run`; agent-only keys on such a template, a `manager` spawner and
   delegation to it are refused at load. `lever stop` stops a running one. A run needs podman's

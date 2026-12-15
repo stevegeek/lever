@@ -138,7 +138,7 @@ type Run struct {
 	// before the start: a container seen in another boot did not run to its
 	// end under Lever's eyes.
 	ContainerID string `json:"container_id,omitempty"`
-	BootID      string `json:"boot_id,omitempty"`
+	BootID      string `json:"boot_key,omitempty"`
 	// Ending is cmdrun.EndedDeadline or EndedStopped once Lever began to end
 	// it.
 	Ending string `json:"ending,omitempty"`

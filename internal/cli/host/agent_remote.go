@@ -54,9 +54,10 @@ var remoteBriefTimeout = 60 * time.Second
 // caller that hangs up does not stop it).
 var remoteDeadline = 10 * time.Minute
 
-// remoteFetchMax bounds a fetch's tar: the broker's results limit (64 MiB)
-// plus, for each of up to 10,000 entries, a header, its padding and a PAX
-// record for a long name (about 5.5 KiB at worst).
+// remoteFetchMax bounds a fetch's tar: the broker's results limit (64 MiB),
+// a command run's output (about 2 MiB) and, for each of up to 10,000
+// entries, a header, its padding and a PAX record for a long name (about
+// 5.5 KiB at worst).
 const remoteFetchMax = 128 << 20
 
 // remoteSlots bounds the runs of one key at once: each holds a slot, a

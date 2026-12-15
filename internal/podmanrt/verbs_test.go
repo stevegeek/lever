@@ -29,7 +29,7 @@ type fakeContainer struct {
 	exitCode        int
 	labels          map[string]string
 	// A command run's end, as podman's state shows it.
-	oom               bool
+	oom, byUser       bool
 	started, finished time.Time
 }
 
@@ -60,12 +60,17 @@ type fakeGuest struct {
 	// in place of what was installed.
 	rules4, rules6 string
 	installed      map[string]string
-	// A command run's guest: the boot id, its interfaces as net/dev lists
-	// them, the output directories made, and their head and tail.
-	boot       string
+	// A command run's guest: the boot id and pid 1's start time, its
+	// interfaces as net/dev lists them, the output directories made, their
+	// head and tail, and the status each run's attach recorded at its end
+	// (by run; none until it ends).
+	boot, pid1 string
 	netdev     string
 	outputs    map[string]bool
 	head, tail string
+	attached   map[string]string
+	// slowAttach: a stop leaves no attach status yet.
+	slowAttach bool
 }
 
 type call struct {
@@ -131,9 +136,7 @@ func stepOf(argv []string) string {
 	if argv[0] == "podman" && argv[1] == "unshare" && argv[2] == "cat" {
 		return "netdev"
 	}
-	if argv[0] == "cat" && argv[1] == "/proc/sys/kernel/random/boot_id" {
-		return "boot"
-	}
+
 	if argv[0] == "podman" && argv[1] == "inspect" && slices.Contains(argv, "{{.State.Status}}") {
 		return "status"
 	}
@@ -160,6 +163,8 @@ func stepOf(argv []string) string {
 			return "start-attached"
 		case strings.Contains(s, "{{json .State}}"):
 			return "observe"
+		case strings.Contains(s, "bootkey"):
+			return "boot"
 		case strings.Contains(s, "wc -c"):
 			return "read-output"
 		case strings.Contains(s, "start.json"):
@@ -223,12 +228,15 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		if c := g.byID(argv[len(argv)-1]); c != nil {
 			if c.state == "running" {
 				c.exitCode, c.finished = 143, c.started.Add(time.Minute)
+				if !g.slowAttach {
+					g.attach(strings.TrimPrefix(c.name, "proj--"), "143")
+				}
 			}
 			c.state = "exited"
 		}
 		return proc.Result{}, nil
 	case "boot":
-		return proc.Result{Stdout: g.bootID() + "\n"}, nil
+		return proc.Result{Stdout: g.bootLines()}, nil
 	case "netdev":
 		return proc.Result{Stdout: cmp.Or(g.netdev, netDevLo)}, nil
 	case "status":
@@ -252,16 +260,19 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 		c.state, c.started = "running", listNow
 		return proc.Result{}, nil
 	case "observe":
-		out := g.bootID() + "\n"
-		c := g.byID(argv[4])
+		out := g.bootLines() + "status " + cmp.Or(g.attached[argv[5]], "-") + "\n"
+		c := g.byID(argv[6])
 		if c == nil {
-			return proc.Result{Code: 125, Stdout: out, Stderr: "Error: no such container " + argv[4]}, errors.New("exit status 125")
+			return proc.Result{Code: 125, Stdout: out, Stderr: "Error: no such container " + argv[6]}, errors.New("exit status 125")
 		}
-		b, _ := json.Marshal(map[string]any{"Status": c.state, "ExitCode": c.exitCode, "OOMKilled": c.oom, "StartedAt": c.started, "FinishedAt": c.finished})
+		b, _ := json.Marshal(map[string]any{"Status": c.state, "ExitCode": c.exitCode, "OOMKilled": c.oom, "StartedAt": c.started, "FinishedAt": c.finished, "StoppedByUser": c.byUser})
 		return proc.Result{Stdout: out + string(b) + "\n"}, nil
 	case "read-output":
 		if !g.outputs[argv[5]] {
 			return proc.Result{Code: 28}, errors.New("exit status 28")
+		}
+		if _, whole := g.attached[argv[5]]; !whole {
+			return proc.Result{Stdout: fmt.Sprintf("%d -1\n", len(g.head)) + g.head}, nil
 		}
 		return proc.Result{Stdout: fmt.Sprintf("%d %d\n", len(g.head), len(g.tail)) + g.head + g.tail}, nil
 	case "rm", "rm-force":
@@ -317,7 +328,19 @@ func (g *fakeGuest) answer(step string, argv []string) (proc.Result, error) {
 const netDevLo = "Inter-|   Receive\n face |bytes\n    lo: 0 0 0 0\n"
 
 func (g *fakeGuest) bootID() string {
-	return cmp.Or(g.boot, "11111111-2222-3333-4444-555555555555")
+	return cmp.Or(g.boot, "11111111-2222-3333-4444-555555555555") + ":" + cmp.Or(g.pid1, "100")
+}
+
+func (g *fakeGuest) bootLines() string {
+	return cmp.Or(g.boot, "11111111-2222-3333-4444-555555555555") + "\n" + cmp.Or(g.pid1, "100") + "\n"
+}
+
+// attach records run's attach status, as the attach does at its end.
+func (g *fakeGuest) attach(run, status string) {
+	if g.attached == nil {
+		g.attached = map[string]string{}
+	}
+	g.attached[run] = status
 }
 
 func (g *fakeGuest) byID(id string) *fakeContainer {

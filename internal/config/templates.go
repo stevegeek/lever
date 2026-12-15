@@ -56,8 +56,9 @@ type Template struct {
 	Spawners []string `yaml:"spawners" json:",omitempty"`
 	// Egress is "" or "open" (the instances reach what the jail lets them)
 	// or "closed" (each reaches only the broker's jail port on the host
-	// alias, by rules in its own network namespace). It narrows the jail's
-	// posture and never widens it.
+	// alias, by rules in its own network namespace; a command run reaches
+	// nothing). It narrows the jail's posture and never widens it. A command
+	// template's "" is closed: a run needs no network unless it says so.
 	Egress EgressMode `yaml:"egress" json:",omitempty"`
 	// InputRoot is a host directory outside the tree whose direct
 	// subdirectories a spawn may name (--input): a copy of the one named is
@@ -107,8 +108,11 @@ const (
 	OnDeadlineDestroy = "destroy"
 )
 
-// EgressSealed reports whether t's instances get their own closed rules.
-func (t Template) EgressSealed() bool { return t.Egress == EgressClosed }
+// EgressSealed reports whether t's instances get their own closed rules (a
+// command run's: no network).
+func (t Template) EgressSealed() bool {
+	return t.Egress == EgressClosed || (t.IsCommand() && t.Egress == "")
+}
 
 // TemplateEgressClosed reports whether t's instances have no internet, by
 // their own rules or by the jail's.
@@ -444,7 +448,7 @@ func (a *App) validateTemplateEgress(who string, t Template) error {
 			return fmt.Errorf("config: %s sets egress: closed, which needs llm_auth: api-key: a subscription agent must reach Anthropic itself, and a closed one reaches only the broker", who)
 		}
 	default:
-		return fmt.Errorf("config: %s egress %q invalid (want closed|open; unset follows the instance's egress)", who, t.Egress)
+		return fmt.Errorf("config: %s egress %q invalid (want closed|open; unset follows the instance's egress, or is closed for kind: command)", who, t.Egress)
 	}
 	return nil
 }

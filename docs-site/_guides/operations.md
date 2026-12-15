@@ -443,7 +443,7 @@ templates:
     max_instances: 8
     max_running: 2
     max_runtime: 30m            # required: the run's hard bound
-    egress: closed              # it reaches nothing, the broker included
+    # egress unset: closed, it reaches nothing, the broker included
     on_destroy: {workspace: archive}
 ```
 
@@ -463,15 +463,21 @@ $ ssh lever-host destroy g-k3f7qa < /dev/null
   read-only at `/workspace/input`. It gets no credential, no ticket, no broker identity, no skill and
   none of an agent's environment. A spawn takes no task (remote-verb: send nothing on stdin), no
   `--obtain`, and needs `--input` when the template has an `input_root`.
-- **Egress.** `closed` runs it with no network at all (`--network none`): before it starts, Lever
-  reads the container's interfaces and refuses to start one that has any but loopback. It needs no
-  broker port, since a run talks to nothing. Unset or `open`: the instance's egress, as for agents.
-- **The result is Lever's.** The host reads the container's state from podman once it has ended:
-  `result` is `passed` (exit 0), `failed` or `unknown`; `ended_by` is `exit` (its own exit status),
-  `signal` (status 129-192: 128 + a signal; a command can also exit with such a status itself),
-  `oom` (the kernel killed it for memory), `deadline` (past `max_runtime`), `stopped` (destroyed or
-  `lever stop` while it ran) or `lost` (`unknown`: the VM restarted, the container vanished, or the
-  start never completed). `exit_code` is given for `exit`, `signal` and a nonzero `oom`. `finished_at`
+- **Egress.** Unset or `closed` runs it with no network at all (`--network none`): before it
+  starts, Lever reads the container's interfaces and refuses to start one that has any but
+  loopback. It needs no broker port, since a run talks to nothing. `open` (a run that fetches its
+  dependencies, say): the instance's egress, as for agents. Unlike an agent template's, a command
+  template's unset egress does not follow the instance's.
+- **The result is Lever's.** The host reads the container's state from podman once it has ended,
+  and the exit status of `podman start --attach`, which the attach writes beside the output once the
+  stream has ended: `result` is `passed` only when both say 0, else `failed` or `unknown`;
+  `ended_by` is `exit` (its own exit status), `signal` (status 129-192: 128 + a signal; a command
+  can also exit with such a status itself), `oom` (the kernel killed it for memory), `deadline`
+  (past `max_runtime`), `stopped` (destroyed or `lever stop` while it ran, or a `podman stop` from
+  outside Lever when podman tells so) or `lost` (`unknown`: the VM restarted, the container
+  vanished, the start never completed, the attach recorded no status within 30 seconds of the end,
+  or the two statuses disagree). A VM restart is told by the guest's boot id and pid 1's start
+  time, so the restart of an OrbStack machine, whose kernel keeps running, counts too. `exit_code` is given for `exit`, `signal` and a nonzero `oom`. `finished_at`
   is podman's finish time; for `lost`, when Lever noticed. Nothing the command writes is read for
   the result. The result proves only that the configured command exited 0: code in the repository
   that the command runs (a test script, a Makefile) decides that status, so pass a reviewed or
@@ -485,11 +491,15 @@ $ ssh lever-host destroy g-k3f7qa < /dev/null
 - **Output.** podman's attach copies the command's stdout and stderr, merged, into the VM outside
   the container, where the command cannot rewrite it afterwards. Lever keeps the first and the last
   1 MiB and marks the cut (`[lever cut the output here: ...]`). `fetch` returns it as
-  `lever-run/output.log`, beside `results/` when the run left one (a name nothing in `results/` can
-  take), within the usual fetch limits, after it ended (while it runs, its first 1 MiB so far: the tail is
-  written at the end). Treat it as untrusted
-  text. With `on_destroy: archive`, destroy keeps it as `output.log` in the run's archive directory,
-  and a fetch of the destroyed run returns it from there.
+  `lever-run/output.log` (a name nothing in `results/` can take), beside `results/` when the run
+  left one. The output is always sent: it does not count against the fetch limits, and `results/`
+  past them is left out, with `lever-run/results-not-sent` saying why. The tail is written once the
+  stream ends: read while the run goes on, the output is its first 1 MiB so far, followed by a Lever
+  note saying so; read just after the end, the fetch waits up to 10 seconds for the tail, and
+  without it ends the head with `[lever: the end of the output was not captured]`. A run with no
+  output kept fetches as `lever-run/output-not-kept`. Treat the output as untrusted text. Destroy,
+  whatever `on_destroy` says, keeps it as `output.log` in the run's archive directory, and a fetch
+  of the destroyed run returns it from there; a fetch during the destroy is refused (`busy`).
 - **Processes.** The command's processes live in its container: when the command exits, the
   container ends and takes any process it left behind with it. At the deadline podman kills it; a
   destroy or `lever stop` sends SIGTERM, then SIGKILL 10 seconds later.

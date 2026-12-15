@@ -229,13 +229,16 @@ func TestFetchAndArchiveACommandRunsOutput(t *testing.T) {
 	e, cr := commandEnv(t)
 	name := e.spawn(t, `{"template":"session"}`).Name
 	ws := filepath.Join(e.tree, "sessions", name)
-	if code, reason, _ := fetch(t, e, `{"name":"`+name+`"}`); code != http.StatusNotFound || reason != ReasonNoResults {
-		t.Fatalf("no output, no results: %d %s", code, reason)
+	if code, _, got := fetch(t, e, `{"name":"`+name+`"}`); code != http.StatusOK || got[RunOutputNotKept] != runOutputNotKeptText || len(got) != 2 {
+		t.Fatalf("no output, no results: %d %v", code, got)
 	}
 	cr.ends(name, cmdrun.Result{Result: cmdrun.Passed, ExitCode: intp(0), EndedBy: cmdrun.EndedExit, FinishedAt: time.Now()}, "ok\n")
 	_, _, got := fetch(t, e, `{"name":"`+name+`"}`)
 	if got[RunOutputFile] != "ok\n" || len(got) != 2 {
 		t.Fatalf("%v", got)
+	}
+	if rec, _ := e.b.workers.record(name); rec.Run == nil {
+		t.Fatal("the fetch did not settle the run first")
 	}
 	// What the command leaves in results/ cannot take the output's name.
 	if err := os.MkdirAll(filepath.Join(ws, ResultsDir, "lever-run"), 0o755); err != nil {
@@ -271,6 +274,60 @@ func TestFetchAndArchiveACommandRunsOutput(t *testing.T) {
 	rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentRestore, `{"archive":"`+name+`"}`)
 	if rec.Header().Get(ReasonHeader) != ReasonCommandRun || len(cr.starts) != 1 {
 		t.Fatalf("restore: %d %s %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
+	}
+}
+
+// A run's output is sent whatever its results/ holds: results past the
+// fetch limits are left out with a note saying why, not the output with
+// them. A run being destroyed is not fetched; one destroyed under any
+// on_destroy keeps its output for a fetch.
+func TestACommandRunsOutputIsAlwaysFetched(t *testing.T) {
+	defer func(n int64) { fetchMaxBytes = n }(fetchMaxBytes)
+	fetchMaxBytes = 8
+	e, cr := commandEnv(t, func(ts *TemplateSpec) { ts.OnDestroy = "remove" })
+	name := e.spawn(t, `{"template":"session"}`).Name
+	ws := filepath.Join(e.tree, "sessions", name)
+	if err := os.MkdirAll(filepath.Join(ws, ResultsDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ResultsDir, "big"), []byte("more than eight bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cr.ends(name, cmdrun.Result{Result: cmdrun.Passed, ExitCode: intp(0), EndedBy: cmdrun.EndedExit, FinishedAt: time.Now()}, "a longer output than the limit\n")
+	code, _, got := fetch(t, e, `{"name":"`+name+`"}`)
+	if code != http.StatusOK || got[RunOutputFile] != "a longer output than the limit\n" || !strings.Contains(got[RunResultsNotSent], "past the fetch limits") || got[ResultsDir+"/big"] != "" {
+		t.Fatalf("%d %v", code, got)
+	}
+	// An agent's results past the limits are refused as before.
+	a := newSpawnEnv(t, AgentsState{})
+	agent := a.spawn(t, `{"template":"session"}`).Name
+	if err := os.MkdirAll(filepath.Join(a.tree, "sessions", agent, ResultsDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a.tree, "sessions", agent, ResultsDir, "big"), []byte("more than eight bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, reason, _ := fetch(t, a, `{"name":"`+agent+`"}`); code != http.StatusRequestEntityTooLarge || reason != ReasonResultsTooLarge {
+		t.Fatalf("an agent's: %d %s", code, reason)
+	}
+
+	other := e.spawn(t, `{"template":"session"}`).Name
+	if _, err := e.b.workers.update(other, func(r *AgentRecord) { r.State = AgentDestroying }); err != nil {
+		t.Fatal(err)
+	}
+	if code, reason, _ := fetch(t, e, `{"name":"`+other+`"}`); code != http.StatusServiceUnavailable || reason != ReasonBusy {
+		t.Fatalf("while destroying: %d %s", code, reason)
+	}
+	e.rt.mu.Lock()
+	e.rt.agents[testInstanceProject] = []agentrt.Agent{{Slug: name, Phase: "stopped"}}
+	e.rt.mu.Unlock()
+	e.destroy(t, name)
+	cr.ends(name, cmdrun.Result{}, "")
+	if _, err := os.Stat(ws); !os.IsNotExist(err) {
+		t.Fatalf("on_destroy remove kept the workspace: %v", err)
+	}
+	if code, _, got := fetch(t, e, `{"name":"`+name+`"}`); code != http.StatusOK || got[RunOutputFile] != "a longer output than the limit\n" {
+		t.Fatalf("after a destroy with remove: %d %v", code, got)
 	}
 }
 

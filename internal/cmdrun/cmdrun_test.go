@@ -35,7 +35,7 @@ func TestJudge(t *testing.T) {
 		"zero while at its deadline":     {0, false, time.Minute, EndedDeadline, Failed, EndedDeadline, nil},
 		"finished before it was started": {0, false, -time.Second, "", Unknown, EndedLost, nil},
 	} {
-		got := Judge(Seen{ExitCode: tc.code, OOMKilled: tc.oom, StartedAt: start, FinishedAt: start.Add(tc.ran), Timeout: 10 * time.Minute, Ending: tc.ending}, start)
+		got := Judge(Seen{ExitCode: tc.code, OOMKilled: tc.oom, StartedAt: start, FinishedAt: start.Add(tc.ran), Timeout: 10 * time.Minute, Ending: tc.ending, Attached: code(tc.code)}, start)
 		if got.Result != tc.result || got.EndedBy != tc.by || (got.ExitCode == nil) != (tc.wantCode == nil) || got.ExitCode != nil && *got.ExitCode != *tc.wantCode {
 			t.Errorf("%s: %+v", name, got)
 		}
@@ -51,6 +51,36 @@ func TestJudge(t *testing.T) {
 	} {
 		if got := Judge(s, start); got.Result != Unknown || got.ExitCode != nil || !got.FinishedAt.Equal(start) {
 			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// A pass needs the attach's own record of status 0 beside podman's: with
+// none, or another, the run is unknown; a container stopped from outside
+// Lever is stopped whatever its status.
+func TestJudgeNeedsTheAttachsStatus(t *testing.T) {
+	code := func(n int) *int { return &n }
+	seen := func(exit int, attached *int) Seen {
+		return Seen{ExitCode: exit, StartedAt: start, FinishedAt: start.Add(time.Minute), Timeout: 10 * time.Minute, Attached: attached}
+	}
+	for name, tc := range map[string]struct {
+		s          Seen
+		result, by string
+	}{
+		"both zero":             {seen(0, code(0)), Passed, EndedExit},
+		"no attach status":      {seen(0, nil), Unknown, EndedLost},
+		"no status, a failure":  {seen(2, nil), Unknown, EndedLost},
+		"the attach saw 1":      {seen(0, code(1)), Unknown, EndedLost},
+		"the attach saw 0 of 2": {seen(2, code(0)), Failed, EndedExit},
+		"stopped from outside":  {Seen{ExitCode: 0, StartedAt: start, FinishedAt: start.Add(time.Minute), Attached: code(0), StoppedByUser: true}, Failed, EndedStopped},
+		"Lever's stop, no file": {Seen{ExitCode: 143, StartedAt: start, FinishedAt: start.Add(time.Minute), Ending: EndedStopped}, Failed, EndedStopped},
+	} {
+		got := Judge(tc.s, start)
+		if got.Result != tc.result || got.EndedBy != tc.by {
+			t.Errorf("%s: %+v", name, got)
+		}
+		if err := got.Check(); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

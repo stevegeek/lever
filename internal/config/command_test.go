@@ -33,6 +33,17 @@ func TestCommandTemplateLoads(t *testing.T) {
 		t.Fatal("a template is kind agent by default")
 	}
 	loadTemplates(t, templateBase+sessionTmpl+"    kind: agent\n")
+	// Unset, a command run's egress is closed, on an open instance too; it
+	// opens only when the template says so.
+	if tm, _ := loadTemplates(t, templateBase+"templates:\n"+gateTmpl).TemplateByName("gate"); !tm.EgressSealed() {
+		t.Fatal("a command template's unset egress is not closed")
+	}
+	if tm, _ := loadTemplates(t, templateBase+"templates:\n"+gateTmpl+"    egress: open\n").TemplateByName("gate"); tm.EgressSealed() {
+		t.Fatal("egress: open on a command template is closed")
+	}
+	if tm, _ := loadTemplates(t, templateBase+sessionTmpl).TemplateByName("session"); tm.EgressSealed() {
+		t.Fatal("an agent template's unset egress is closed")
+	}
 }
 
 // What only a Claude agent has is refused on a command template, at load.

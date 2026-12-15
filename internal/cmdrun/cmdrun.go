@@ -25,8 +25,8 @@ const (
 	EndedSignal   = "signal"   // a status over 128, as for a signal
 	EndedOOM      = "oom"      // the memory limit killed one of its processes
 	EndedDeadline = "deadline" // the template's max_runtime
-	EndedStopped  = "stopped"  // lever stop, or a destroy with stop
-	EndedLost     = "lost"     // the VM restarted, or its container is gone
+	EndedStopped  = "stopped"  // lever stop, a destroy with stop, or a stop from outside Lever
+	EndedLost     = "lost"     // its end was not seen whole: the VM restarted, its container is gone, or the attach recorded no status
 )
 
 // Result is how a run ended. ExitCode is set only when it is the command's
@@ -86,6 +86,15 @@ type Seen struct {
 	// Ending is EndedDeadline or EndedStopped when Lever was ending it, else
 	// "": the status is then the kill's and not the command's.
 	Ending string
+	// Attached is the exit status podman start --attach returned, as the
+	// guest process that held the attach recorded it once the stream had
+	// ended; nil when it recorded none (it died with the guest, or the
+	// stream never ended). It is the proof that the run was watched to its
+	// end: no pass without it.
+	Attached *int
+	// StoppedByUser: podman reports a stop from outside Lever (podman stop
+	// or kill); the status is then that stop's.
+	StoppedByUser bool
 }
 
 // lostCode is what podman reports when it has no status to report; conmon's
@@ -100,6 +109,13 @@ func Judge(s Seen, now time.Time) Result {
 	}
 	res := Result{Result: Failed, EndedBy: s.Ending, FinishedAt: s.FinishedAt.UTC()}
 	if s.Ending != "" {
+		return res
+	}
+	if s.Attached == nil {
+		return Result{Result: Unknown, EndedBy: EndedLost, FinishedAt: s.FinishedAt.UTC()}
+	}
+	if s.StoppedByUser {
+		res.EndedBy = EndedStopped
 		return res
 	}
 	// conmon counts from podman init, a little before the start.
@@ -120,6 +136,9 @@ func Judge(s Seen, now time.Time) Result {
 	}
 	res.ExitCode = &s.ExitCode
 	switch {
+	case s.ExitCode == 0 && *s.Attached != 0:
+		// podman's state and the attach disagree: neither is taken.
+		return Result{Result: Unknown, EndedBy: EndedLost, FinishedAt: s.FinishedAt.UTC()}
 	case s.ExitCode == 0:
 		res.Result, res.EndedBy = Passed, EndedExit
 	case s.ExitCode > 128 && s.ExitCode <= 128+64:
@@ -138,6 +157,17 @@ func Lost(now time.Time) Result {
 // OutputKeep is how many bytes of a run's output are kept from its start,
 // and as many from its end.
 const OutputKeep = 1 << 20
+
+// OutputNotEnded follows the head of a run not seen to end yet: what comes
+// before it is only the output so far.
+const OutputNotEnded = "\n[lever: the run had not been seen to end when this was read; this is its output so far]\n"
+
+// OutputNotCaptured follows the head of an ended run whose output was not
+// marked whole: its end is missing.
+const OutputNotCaptured = "\n[lever: the end of the output was not captured]\n"
+
+// OutputMax bounds every output CommandOutput returns.
+const OutputMax = 2*OutputKeep + 128
 
 // OutputCut stands where the middle of a longer output was dropped.
 const OutputCut = "\n[lever cut the output here: only its first and last 1 MiB are kept]\n"

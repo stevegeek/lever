@@ -259,7 +259,6 @@ $session_rooms
     max_instances: 12
     max_running: 1
     max_runtime: 5m
-    egress: closed
     input_root: gate-inputs
 broker:
   jail_port: $JP
@@ -1221,6 +1220,7 @@ gate_input left '(setsid sleep 900 &); (sleep 901 &); echo left; exit 0'
 gate_input seq 'seq 1 200000'
 gate_input big 'seq 1 2000000'
 gate_input long 'echo started; exec sleep 600'
+gate_input outside 'echo started; exec sleep 600'
 checkx "a brief on stdin is refused" 'o=$(echo "do this" | RG "spawn gate --input pass x"); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
 checkx "a spawn without --input is refused" 'o=$(RG "spawn gate x" </dev/null); [[ "$o" == *"\"reason\":\"bad-input\""* ]]'
 checkx "--obtain is refused" 'o=$(RG "spawn gate --obtain db.read --input pass x" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
@@ -1230,6 +1230,7 @@ checkx "a run spawns over ssh ($GP)" '[[ "$GP" =~ ^g-[a-z2-7]{6}$ ]]'
 check "it finishes" gwait "$GP"
 checkx "it passed, exit 0 ($(gres "$GP"))" '[ "$(gres "$GP")" = passed/exit/0 ]'
 checkx "it has a finished_at" '[ -n "$(gfield "$GP" "r.get(\"finished_at\",\"\")")" ]'
+checkx "its attach recorded podman start's own status, 0" '[ "$(G sh -c "cat ~/.lever/agents/lever/$GP/output/status")" = 0 ]'
 checkx "lever agent list shows it finished" 'LA list | grep -E "^$GP .*finished: passed" >/dev/null'
 GO=$(gout "$GP")
 echo "$GO" | head -6 | sed 's/^/      | /'
@@ -1261,12 +1262,18 @@ checkx "longer output keeps its head and tail, with the cut marked" 'head -c 104
 GR=$(grun long)
 check "a run is listed running while it runs" waitfor 30 grunning "$GR"
 checkx "fetch returns its output while it runs" 'waitfor 15 "gout $GR | grep -q started"'
+checkx "and says it is the output so far" 'gout "$GR" | grep -q "had not been seen to end"'
 rd=$(RG "destroy $GR --stop" </dev/null)
 checkx "destroy with --stop ends it as stopped" '[[ "$rd" == *"\"ok\":true"* ]] && LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; r=a[0][\"run\"]; sys.exit(0 if r[\"result\"]==\"failed\" and r[\"ended_by\"]==\"stopped\" and \"exit_code\" not in r else 1)" "$GR"'
 RG "fetch $GR" </dev/null > "$WORK/gate-archive.tar"
 checkx "a destroyed run's output comes from its archive" 'tar -xOf "$WORK/gate-archive.tar" lever-run/output.log | grep -q started && [ "$(stat -c %a "$INST/.lever-state/agent-archives/$GR/output.log")" = 600 ]'
 checkx "a destroyed run is never restored" 'o=$(RG "restore $GR" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
-for g in "$GP" "$GF" "$GM" "$GK" "$GL" "$GS" "$GB"; do RG "destroy $g" </dev/null >/dev/null; done
+GX=$(grun outside)
+check "a run stopped from outside Lever runs first" waitfor 30 grunning "$GX"
+X stop --time 2 "lever--$GX" >/dev/null 2>&1
+gwait "$GX"
+checkx "a run podman stopped from outside Lever is not passed ($(gres "$GX"))" '[[ "$(gres "$GX")" == failed/* ]]'
+for g in "$GP" "$GF" "$GM" "$GK" "$GL" "$GS" "$GB" "$GX"; do RG "destroy $g" </dev/null >/dev/null; done
 checkx "finished runs are destroyed without --stop" '! RG "list" </dev/null | grep -q "\"g-"'
 
 say "archives and restore (T0658)"
@@ -1758,12 +1765,14 @@ checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.le
 kill "$FAKE_UP" 2>/dev/null
 # Subscription mode (llm_auth: subscription, manager.credential_file): the
 # token reaches the manager through an env file Lever stages for its start
-# and removes after it.
+# and removes after it. A closed agent template needs api-key, so shut is
+# opened for this run; teardown follows, so nothing restores it.
 python3 - "$INST/lever.yaml" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
 s = s.replace("  llm_auth: api-key\n", "  llm_auth: subscription\n", 1)
+s = s.replace("    egress: closed\n    input_root: inputs\n", "    egress: open\n    input_root: inputs\n", 1)
 s = "".join(l for l in s.splitlines(True) if not l.startswith(("  oauth_token_file:", "  llm_upstream:")))
 s = s.replace("  prompt_file: manager.md\n", "  prompt_file: manager.md\n  credential_file: oauth-token\n", 1)
 open(p, "w").write(s)

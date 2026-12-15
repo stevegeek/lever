@@ -9,10 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stevegeek/lever/internal/backend/guest"
 	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/jail"
 )
@@ -124,6 +126,7 @@ func TestClosedCommandWithANetworkIsRefused(t *testing.T) {
 func (g *fakeGuest) end(name string, code int, oom bool, ran time.Duration) {
 	c := g.containers["proj--"+name]
 	c.state, c.exitCode, c.oom, c.finished = "exited", code, oom, c.started.Add(ran)
+	g.attach(name, strconv.Itoa(code))
 }
 
 // The result is podman's: settled once, saved before the container is
@@ -182,6 +185,16 @@ func TestALostCommandIsUnknown(t *testing.T) {
 	g.boot = "99999999-2222-3333-4444-555555555555"
 	if res, done, err := r.SettleCommand(ctx, "g-aaaaaa"); err != nil || !done || res.Result != cmdrun.Unknown || res.ExitCode != nil || res.EndedBy != cmdrun.EndedLost {
 		t.Fatalf("after a reboot: %+v %v %v", res, done, err)
+	}
+
+	// An OrbStack machine restarts on a kernel that kept running: the boot
+	// id is the same, pid 1 is not.
+	r, g, _ = verbRuntime(t)
+	startCommand(t, r, commandOpts("g-cccccc"))
+	g.end("g-cccccc", 0, false, time.Minute)
+	g.pid1 = "987654"
+	if res, done, err := r.SettleCommand(ctx, "g-cccccc"); err != nil || !done || res.Result != cmdrun.Unknown || res.EndedBy != cmdrun.EndedLost {
+		t.Fatalf("a machine restart under the same boot id: %+v %v %v", res, done, err)
 	}
 
 	r, g, _ = verbRuntime(t)
@@ -261,18 +274,24 @@ func TestStopCommand(t *testing.T) {
 	}
 }
 
-// The output is the head and the tail, the cut marked; none before a start.
+// The output is the head and the tail, the cut marked, once the attach
+// marked it whole; before that, the head with a note that says what it is.
+// None before a start.
 func TestCommandOutput(t *testing.T) {
 	ctx := context.Background()
 	r, g, _ := verbRuntime(t)
 	startCommand(t, r, commandOpts("g-aaaaaa"))
 	g.head, g.tail = "ok\n", ""
+	if out, err := r.CommandOutput(ctx, "g-aaaaaa"); err != nil || string(out) != "ok\n"+cmdrun.OutputNotEnded {
+		t.Fatalf("running: %q %v", out, err)
+	}
+	g.end("g-aaaaaa", 0, false, time.Minute)
 	if out, err := r.CommandOutput(ctx, "g-aaaaaa"); err != nil || string(out) != "ok\n" {
-		t.Fatalf("%q %v", out, err)
+		t.Fatalf("ended: %q %v", out, err)
 	}
 	g.head, g.tail = strings.Repeat("h", cmdrun.OutputKeep), "X"+strings.Repeat("t", cmdrun.OutputKeep)
 	out, err := r.CommandOutput(ctx, "g-aaaaaa")
-	if err != nil || len(out) != 2*cmdrun.OutputKeep+len(cmdrun.OutputCut) || strings.Contains(string(out), "X") {
+	if err != nil || len(out) != 2*cmdrun.OutputKeep+len(cmdrun.OutputCut) || strings.Contains(string(out), "X") || len(out) > cmdrun.OutputMax {
 		t.Fatalf("%d bytes, %v", len(out), err)
 	}
 	delete(g.outputs, "g-aaaaaa")
@@ -281,6 +300,76 @@ func TestCommandOutput(t *testing.T) {
 	}
 	if _, err := r.CommandOutput(ctx, "nobody"); !errors.Is(err, ErrNoRecord) {
 		t.Fatalf("no record: %v", err)
+	}
+}
+
+// Read right after its end, before the attach marked the output whole, a
+// run's output waits for the mark, and without it says its end is missing;
+// it never passes for whole.
+func TestTheOutputRightAfterTheEnd(t *testing.T) {
+	ctx := context.Background()
+	defer func(w, p time.Duration) { outputWait, outputPoll = w, p }(outputWait, outputPoll)
+	outputWait, outputPoll = 50*time.Millisecond, 5*time.Millisecond
+	r, g, _ := verbRuntime(t)
+	startCommand(t, r, commandOpts("g-aaaaaa"))
+	g.head = "ok\n"
+	g.end("g-aaaaaa", 0, false, time.Minute)
+	delete(g.attached, "g-aaaaaa")
+	r.c.Now = func() time.Time { return listNow.Add(time.Minute + attachGrace) }
+	res, done, err := r.SettleCommand(ctx, "g-aaaaaa")
+	if err != nil || !done || res.Result != cmdrun.Unknown {
+		t.Fatalf("no status past the grace: %+v %v %v", res, done, err)
+	}
+	// A result recent enough to wait for the mark.
+	r.c.Now = func() time.Time { return res.FinishedAt.Add(time.Second) }
+	start := time.Now()
+	out, err := r.CommandOutput(ctx, "g-aaaaaa")
+	if err != nil || string(out) != "ok\n"+cmdrun.OutputNotCaptured || time.Since(start) < outputWait {
+		t.Fatalf("%q %v after %s", out, err, time.Since(start))
+	}
+	if n := len(g.callsOf("read-output")); n < 2 {
+		t.Fatalf("read %d times, never waited", n)
+	}
+}
+
+// A container that ended moments ago with no status yet is not settled:
+// the attach writes it once the stream drains. Past the grace it is
+// unknown, whatever podman says.
+func TestTheAttachsStatusIsWaitedFor(t *testing.T) {
+	ctx := context.Background()
+	r, g, _ := verbRuntime(t)
+	startCommand(t, r, commandOpts("g-aaaaaa"))
+	g.end("g-aaaaaa", 0, false, time.Minute)
+	delete(g.attached, "g-aaaaaa")
+	r.c.Now = func() time.Time { return listNow.Add(time.Minute + time.Second) }
+	if _, done, err := r.SettleCommand(ctx, "g-aaaaaa"); err != nil || done {
+		t.Fatalf("settled with no status within the grace: %v %v", done, err)
+	}
+	g.attach("g-aaaaaa", "0")
+	if res, done, err := r.SettleCommand(ctx, "g-aaaaaa"); err != nil || !done || res.Result != cmdrun.Passed {
+		t.Fatalf("%+v %v %v", res, done, err)
+	}
+	// A status that disagrees with podman's is no pass.
+	startCommand(t, r, commandOpts("g-bbbbbb"))
+	g.end("g-bbbbbb", 0, false, time.Minute)
+	g.attach("g-bbbbbb", "1")
+	if res, _, _ := r.SettleCommand(ctx, "g-bbbbbb"); res.Result != cmdrun.Unknown {
+		t.Fatalf("disagreeing: %+v", res)
+	}
+	// Lever's own stop ends it at once: the attach's status is not waited
+	// for.
+	startCommand(t, r, commandOpts("g-dddddd"))
+	g.slowAttach = true
+	if res, err := r.StopCommand(ctx, "g-dddddd", cmdrun.EndedStopped); err != nil || res.EndedBy != cmdrun.EndedStopped {
+		t.Fatalf("Lever's stop with no attach status yet: %+v %v", res, err)
+	}
+	g.slowAttach = false
+	// Stopped from outside Lever: not a pass.
+	startCommand(t, r, commandOpts("g-cccccc"))
+	g.end("g-cccccc", 0, false, time.Minute)
+	g.containers["proj--g-cccccc"].byUser = true
+	if res, _, _ := r.SettleCommand(ctx, "g-cccccc"); res.Result != cmdrun.Failed || res.EndedBy != cmdrun.EndedStopped {
+		t.Fatalf("stopped from outside: %+v", res)
 	}
 }
 
@@ -325,52 +414,101 @@ func sameResult(a, b cmdrun.Result) bool {
 		(a.ExitCode == nil) == (b.ExitCode == nil) && (a.ExitCode == nil || *a.ExitCode == *b.ExitCode)
 }
 
-// The start script, run by a real sh against a stand-in podman: an output
-// a little past the head is split into the head and the rest with no byte
-// lost between them (head must not read past its count), and a second start of the run is refused before podman is called.
+// The scripts, run by a real sh against a stand-in podman: an output a
+// little past the head is split into the head and the rest with no byte
+// lost between them (head must not read past its count); the attach's own
+// status is written after the tail, and the reads see the output whole
+// only then; the end's read gives the host's boot key and that status;
+// and a second start of the run is refused before podman is called.
 func TestStartAttachedScript(t *testing.T) {
 	root, bin := t.TempDir(), t.TempDir()
 	calls := filepath.Join(bin, "calls")
-	podman := "#!/bin/sh\necho \"$*\" >> " + calls + "\nseq 1 400\n"
+	// The stand-in podman: start prints the output and exits as asked;
+	// inspect prints a state.
+	podman := "#!/bin/sh\necho \"$*\" >> " + calls + "\ncase $1 in start) seq 1 400; sleep 0.2; exit ${PODMAN_EXIT:-0};; inspect) echo '{\"Status\":\"exited\"}';; esac\n"
 	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(podman), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(root, "g-aaaaaa"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	run := func() error {
-		cmd := exec.Command("sh", "-c", startAttachedScript, "_", root, "g-aaaaaa", "cid", "1000", "1001")
-		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
-		return cmd.Run()
-	}
-	if err := run(); err != nil {
-		t.Fatal(err)
+	sh := func(exit string, script string, args ...string) *exec.Cmd {
+		cmd := exec.Command("sh", append([]string{"-c", script, "_"}, args...)...)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "PODMAN_EXIT="+exit)
+		return cmd
 	}
 	var want bytes.Buffer
 	for i := 1; i <= 400; i++ {
 		fmt.Fprintf(&want, "%d\n", i)
 	}
-	out := filepath.Join(root, "g-aaaaaa", commandOutputDir)
-	var head, tail []byte
-	for range 200 {
-		head, _ = os.ReadFile(filepath.Join(out, "head"))
-		tail, _ = os.ReadFile(filepath.Join(out, "tail"))
-		if len(head)+len(tail) == want.Len() {
-			break
+	for _, exit := range []string{"0", "3"} {
+		run := "g-" + strings.Repeat(exit, 6)
+		if err := os.Mkdir(filepath.Join(root, run), 0o700); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		start := func() error { return sh(exit, startAttachedScript, root, run, "cid", "1000", "1001").Run() }
+		if err := start(); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(root, run, commandOutputDir)
+		// Until the attach ends, the output reads as not whole.
+		first, err := sh(exit, readOutputScript, root, run).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sizes, _, _ := strings.Cut(string(first), "\n"); !strings.HasSuffix(sizes, " -1") {
+			t.Fatalf("%s: read whole while the attach runs: %q", exit, sizes)
+		}
+		var status []byte
+		for range 300 {
+			if status, err = os.ReadFile(filepath.Join(out, "status")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if string(status) != exit+"\n" {
+			t.Fatalf("%s: status %q", exit, status)
+		}
+		head, _ := os.ReadFile(filepath.Join(out, "head"))
+		tail, _ := os.ReadFile(filepath.Join(out, "tail"))
+		if !bytes.Equal(head, want.Bytes()[:1000]) || !bytes.Equal(tail, want.Bytes()[1000:]) {
+			t.Fatalf("%s: head %d bytes, tail %d bytes, not the output's", exit, len(head), len(tail))
+		}
+		if _, err := os.Stat(filepath.Join(out, "tail.tmp")); err == nil {
+			t.Fatalf("%s: tail.tmp left", exit)
+		}
+		if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("output dir %v %v", fi, err)
+		}
+		// The reads of the output and of the end see the same.
+		got, err := sh(exit, readOutputScript, root, run).Output()
+		if err != nil || string(got) != fmt.Sprintf("1000 %d\n", want.Len()-1000)+want.String() {
+			t.Fatalf("%s: read %q %v", exit, got[:min(len(got), 40)], err)
+		}
+		obs, err := sh(exit, observeScript, root, run, "cid").Output()
+		boot, attached, state, ok := parseObserved(string(obs))
+		if err != nil || !ok || attached == nil || strconv.Itoa(*attached) != exit || strings.TrimSpace(state) != `{"Status":"exited"}` {
+			t.Fatalf("%s: observed %q %v", exit, obs, err)
+		}
+		host, _ := exec.Command("sh", "-c", guest.BootKeyScript+"bootkey").Output()
+		if hk, _ := guest.ParseBootKey(string(host)); boot != hk {
+			t.Fatalf("boot key %q, the host's %q", boot, hk)
+		}
+		var ee *exec.ExitError
+		if err := start(); !errors.As(err, &ee) || ee.ExitCode() != 27 {
+			t.Fatalf("second start: %v", err)
+		}
 	}
-	if !bytes.Equal(head, want.Bytes()[:1000]) || !bytes.Equal(tail, want.Bytes()[1000:]) {
-		t.Fatalf("head %d bytes, tail %d bytes, not the output's", len(head), len(tail))
-	}
-	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("output dir %v %v", fi, err)
-	}
-	var ee *exec.ExitError
-	if err := run(); !errors.As(err, &ee) || ee.ExitCode() != 27 {
-		t.Fatalf("second start: %v", err)
-	}
-	if got, _ := os.ReadFile(calls); string(got) != "start --attach --sig-proxy=false -- cid\n" {
+	if got, _ := os.ReadFile(calls); strings.Count(string(got), "start --attach --sig-proxy=false -- cid\n") != 2 {
 		t.Fatalf("podman calls %q", got)
+	}
+}
+
+// The run's home holds its output: a guest home that is unusable, or one
+// that and the tree overlap, refuses the start before anything is made.
+func TestACommandRunsHomeIsOutsideTheTree(t *testing.T) {
+	for name, home := range map[string]string{"in the tree": testTree + "/homes", "root": "/", "relative": "home"} {
+		r, g, _ := verbRuntime(t)
+		r.c.GuestHome = home
+		if err := r.StartCommand(context.Background(), commandOpts("g-aaaaaa")); err == nil || len(g.callsOf("create")) != 0 {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

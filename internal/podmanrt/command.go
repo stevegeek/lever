@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/backend/guest"
 	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
@@ -27,18 +28,20 @@ import (
 // --network none: with no broker identity it needs no address at all.
 //
 // It is started once. The record is saved before podman create, the
-// container id and the guest's boot id before podman start, and the output
+// container id and the guest's boot key before podman start, and the output
 // directory is made by the start itself and refused if it exists, so no
 // path starts the command a second time. How it ended is read from podman
-// (exit status, OOM kill, times) and saved in the record before the
-// container is removed; a container that is gone, or seen in another boot of
-// the guest, ended unseen and is unknown, never passed.
+// (exit status, OOM kill, times, a stop from outside) and from the status
+// the attach recorded at the end of the stream, and saved in the record
+// before the container is removed; a container that is gone, seen in
+// another boot of the guest, or ended with no attach status, ended unseen
+// and is unknown, never passed.
 //
 // Its output (stdout and stderr together) goes from podman's attach stream,
 // outside the container, to two files beside its home in the guest: the
-// first cmdrun.OutputKeep bytes and the last OutputKeep+1. The attaching
-// process is detached from the call that starts it, so the output is kept
-// while no broker runs.
+// first cmdrun.OutputKeep bytes and the last OutputKeep+1, the last renamed
+// into place at the end, then the status. The attaching process is detached
+// from the call that starts it, so the output is kept while no broker runs.
 
 // ErrRunsOnce refuses a start, resume or suspend of a command run.
 var ErrRunsOnce = errors.New("podmanrt: a command run is started once and never again; it can only be stopped or deleted")
@@ -64,13 +67,21 @@ const commandStopTimeout = "10"
 // commandOutputDir is where the output files are, beside the home.
 const commandOutputDir = "output"
 
-// Waits of a command run's start.
+// Waits of a command run's start, and of the attach's record of its end.
 var (
 	startedWait = time.Minute
 	startedPoll = 250 * time.Millisecond
+	// attachGrace is how long after the container's end the attach may take
+	// to record its status; a run with none past it ended unseen.
+	attachGrace = 30 * time.Second
+	// outputWait is how long a read of a run that ended within attachGrace
+	// waits for the end of its output; outputPoll how often it looks.
+	outputWait = 10 * time.Second
+	outputPoll = 500 * time.Millisecond
 )
 
-var bootIDRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+// bootKeyRE is guest.ParseBootKey's: the boot id and pid 1's start time.
+var bootKeyRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]{1,20}$`)
 
 func (r Record) checkCommand() error {
 	if err := cmdrun.CheckCommand(r.Command); err != nil {
@@ -86,8 +97,8 @@ func (r Record) checkCommand() error {
 		return errors.New("a command run needs a timeout")
 	case run.ContainerID != "" && !containerIDRE.MatchString(run.ContainerID):
 		return errors.New("invalid container id")
-	case run.BootID != "" && !bootIDRE.MatchString(run.BootID):
-		return errors.New("invalid boot id")
+	case run.BootID != "" && !bootKeyRE.MatchString(run.BootID):
+		return errors.New("invalid boot key")
 	case !slices.Contains([]string{"", cmdrun.EndedDeadline, cmdrun.EndedStopped}, run.Ending):
 		return fmt.Errorf("invalid ending %q", run.Ending)
 	}
@@ -129,6 +140,18 @@ func commandArgv(c Config, rec Record, workspace string) ([]string, error) {
 	}
 	if workspace == c.Tree || !within(workspace, c.Tree) {
 		return fail(fmt.Errorf("workspace %q is not a directory below the tree", workspace))
+	}
+	// The home is not mounted, but its directory holds the output, which
+	// nothing in the tree may reach.
+	if err := checkGuestHome(c.GuestHome); err != nil {
+		return fail(err)
+	}
+	home := homeDir(c, rec.Name)
+	if err := checkMountPath(home); err != nil {
+		return fail(err)
+	}
+	if within(home, c.Tree) || within(c.Tree, home) {
+		return fail(fmt.Errorf("the run's home and the tree overlap"))
 	}
 	trees, err := treeMountPlan(c, rec)
 	if err != nil {
@@ -264,8 +287,8 @@ func (r *Runtime) StartCommand(ctx context.Context, o CommandOpts) error {
 }
 
 // launchCommand is the one start of rec: create, init, the mount check (and
-// for a closed run the check that it has no network), the container and
-// boot ids saved, then the start with its output attached.
+// for a closed run the check that it has no network), the container id and
+// boot key saved, then the start with its output attached.
 func (r *Runtime) launchCommand(ctx context.Context, rec Record) error {
 	if err := r.clearLeftover(ctx, rec); err != nil {
 		return err
@@ -396,26 +419,32 @@ func netDevInterfaces(s string) []string {
 	return out
 }
 
-// bootID is the guest's boot id.
+// bootID is the guest's boot key (guest.BootKeyScript): its boot id alone
+// survives the restart of an OrbStack machine, whose kernel is the VM's.
 func (r *Runtime) bootID(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, 4<<10), psTimeout)
 	defer cancel()
-	res, err := jail.RunGuestBounded(ctx, r.c.Runner, "cat", "/proc/sys/kernel/random/boot_id")
-	if b := strings.TrimSpace(res.Stdout); err == nil && bootIDRE.MatchString(b) {
+	res, err := jail.RunGuestBounded(ctx, r.c.Runner, "sh", "-c", guest.BootKeyScript+"bootkey")
+	if b, ok := guest.ParseBootKey(res.Stdout); err == nil && ok && bootKeyRE.MatchString(b) {
 		return b, nil
 	}
-	return "", errors.New("podmanrt: the guest's boot id could not be read")
+	return "", errors.New("podmanrt: the guest's boot key could not be read")
 }
 
 // startAttachedScript makes the run's output directory, which must not
 // exist (a second start of the run is refused here), and starts container
 // $3 from a process of its own session that outlives this call: podman's
 // attach stream, stdout and stderr together, goes to head (the first $4
-// bytes) and tail (the last $5 of the rest). $1 is the homes root, $2 the
-// run.
+// bytes) and tail (the last $5 of the rest). Once the stream has ended,
+// the tail is renamed into place and then podman start's own exit status is
+// written to status, through a temporary file: status is the mark that the
+// run was watched to its end and that its output is whole. $1 is the homes
+// root, $2 the run. Only the status echo holds fd 3, so the capture ends
+// when the pipeline does.
 const startAttachedScript = `umask 077; d=$1/$2/` + commandOutputDir + `; [ ! -e "$d" ] && [ ! -L "$d" ] || exit 27; ` +
-	`mkdir -- "$d" || exit 1; cd -P -- "$d" || exit 1; [ "$(pwd -P)" = "$d" ] || exit 23; : >head && : >tail || exit 1; ` +
-	`setsid sh -c 'podman start --attach --sig-proxy=false -- "$1" 2>&1 </dev/null | { head -c "$2" >head; tail -c "$3" >tail; }' ` +
+	`mkdir -- "$d" || exit 1; cd -P -- "$d" || exit 1; [ "$(pwd -P)" = "$d" ] || exit 23; : >head || exit 1; ` +
+	`setsid sh -c 's=$( { { podman start --attach --sig-proxy=false -- "$1" 2>&1 </dev/null 3>&-; echo $? >&3; } | ` +
+	`{ head -c "$2" >head; tail -c "$3" >tail.tmp; } 3>&-; } 3>&1 ) && mv -f tail.tmp tail && printf "%s\n" "$s" >status.tmp && mv -f status.tmp status' ` +
 	`_ "$3" "$4" "$5" </dev/null >/dev/null 2>&1 &`
 
 func (r *Runtime) startAttached(ctx context.Context, agent, id string) error {
@@ -460,16 +489,49 @@ func (r *Runtime) waitStarted(ctx context.Context, agent, id string) error {
 }
 
 // containerState is the part of podman's {{json .State}} a settle reads.
+// StoppedByUser is absent from older podmans' output.
 type containerState struct {
-	Status     string    `json:"Status"`
-	ExitCode   int       `json:"ExitCode"`
-	OOMKilled  bool      `json:"OOMKilled"`
-	StartedAt  time.Time `json:"StartedAt"`
-	FinishedAt time.Time `json:"FinishedAt"`
+	Status        string    `json:"Status"`
+	ExitCode      int       `json:"ExitCode"`
+	OOMKilled     bool      `json:"OOMKilled"`
+	StartedAt     time.Time `json:"StartedAt"`
+	FinishedAt    time.Time `json:"FinishedAt"`
+	StoppedByUser bool      `json:"StoppedByUser"`
 }
 
-// observeScript prints the guest's boot id, then container $1's state.
-const observeScript = `cat /proc/sys/kernel/random/boot_id || exit 1; exec podman inspect --type container --format '{{json .State}}' -- "$1"`
+// parseObserved splits observeScript's output.
+func parseObserved(out string) (boot string, attached *int, state string, ok bool) {
+	lines := strings.SplitN(out, "\n", 4)
+	if len(lines) < 3 {
+		return "", nil, "", false
+	}
+	boot, ok = guest.ParseBootKey(lines[0] + " " + lines[1])
+	if !ok || !bootKeyRE.MatchString(boot) {
+		return "", nil, "", false
+	}
+	s, found := strings.CutPrefix(lines[2], "status ")
+	if !found {
+		return "", nil, "", false
+	}
+	if s != "-" {
+		n, err := strconv.Atoi(s)
+		if err != nil || len(s) > 3 {
+			n = -1
+		}
+		attached = &n
+	}
+	if len(lines) == 4 {
+		state = lines[3]
+	}
+	return boot, attached, state, true
+}
+
+// observeScript prints the guest's boot key (two lines), then "status N"
+// with the status the attach of run $2 under homes root $1 recorded, or
+// "status -" for none, then container $3's state.
+const observeScript = guest.BootKeyScript + `bootkey || exit 1; f=$1/$2/` + commandOutputDir + `/status; s=; ` +
+	`if [ -f "$f" ] && [ ! -L "$f" ]; then s=$(head -c 8 -- "$f" | tr -cd 0-9); fi; printf 'status %s\n' "${s:--}"; ` +
+	`exec podman inspect --type container --format '{{json .State}}' -- "$3"`
 
 // observe reads how rec's run stands: ended (with its result) or not. A
 // run whose container is gone or from another boot ended unseen; a
@@ -489,11 +551,10 @@ func (r *Runtime) observe(ctx context.Context, rec Record) (cmdrun.Result, bool,
 	}
 	pctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, podmanOutputLimit), psTimeout)
 	defer cancel()
-	res, err := jail.RunGuestBounded(pctx, r.c.Runner, "sh", "-c", observeScript, "_", run.ContainerID)
-	boot, state, _ := strings.Cut(res.Stdout, "\n")
-	boot = strings.TrimSpace(boot)
-	if !bootIDRE.MatchString(boot) {
-		return cmdrun.Result{}, false, fmt.Errorf("podmanrt: command run %q: the guest's boot id could not be read", rec.Name)
+	res, err := jail.RunGuestBounded(pctx, r.c.Runner, "sh", "-c", observeScript, "_", homesRoot(r.c), rec.Name, run.ContainerID)
+	boot, attached, state, ok := parseObserved(res.Stdout)
+	if !ok {
+		return cmdrun.Result{}, false, fmt.Errorf("podmanrt: command run %q: the guest's boot key could not be read", rec.Name)
 	}
 	if boot != run.BootID {
 		// The guest restarted: podman may show the container exited 0, which
@@ -513,8 +574,12 @@ func (r *Runtime) observe(ctx context.Context, rec Record) (cmdrun.Result, bool,
 	}
 	switch strings.ToLower(st.Status) {
 	case "exited", "stopped":
+		if attached == nil && run.Ending == "" && !st.FinishedAt.IsZero() && now.Sub(st.FinishedAt) < attachGrace {
+			// The attach records its status once the stream has drained.
+			return cmdrun.Result{}, false, nil
+		}
 		return r.judged(rec, cmdrun.Judge(cmdrun.Seen{ExitCode: st.ExitCode, OOMKilled: st.OOMKilled, StartedAt: st.StartedAt, FinishedAt: st.FinishedAt,
-			Timeout: time.Duration(run.TimeoutSeconds) * time.Second, Ending: run.Ending}, now)), true, nil
+			Timeout: time.Duration(run.TimeoutSeconds) * time.Second, Ending: run.Ending, Attached: attached, StoppedByUser: st.StoppedByUser}, now)), true, nil
 	case "created", "initialized", "configured":
 		if recentStart(rec, now) {
 			return cmdrun.Result{}, false, nil
@@ -648,37 +713,72 @@ func (r *Runtime) StopCommand(ctx context.Context, agent, ending string) (cmdrun
 	return r.finish(ctx, agent, res)
 }
 
-// readOutputScript prints the sizes of head and tail in the output
-// directory of run $2 under homes root $1, then both, each read no further
-// than that size: head may still grow while the run goes on.
+// readOutputScript prints the size of head in the output directory of run
+// $2 under homes root $1 and, once the attach has written status (the mark
+// that the output is whole), the size of tail, else -1; then both, each
+// read no further than that size: head may still grow while the run goes
+// on.
 const readOutputScript = `d=$1/$2/` + commandOutputDir + `; [ -e "$d" ] || [ -L "$d" ] || exit 28; cd -P -- "$d" || exit 1; [ "$(pwd -P)" = "$d" ] || exit 23; ` +
-	`[ -f head ] && [ ! -L head ] && [ -f tail ] && [ ! -L tail ] || exit 24; ` +
-	`h=$(wc -c <head) && t=$(wc -c <tail) || exit 1; printf '%d %d\n' "$h" "$t"; head -c "$h" head; head -c "$t" tail`
+	`[ -f head ] && [ ! -L head ] || exit 24; t=-1; if [ -e status ] || [ -L status ]; then ` +
+	`[ -f status ] && [ ! -L status ] && [ -f tail ] && [ ! -L tail ] || exit 24; t=$(wc -c <tail) || exit 1; fi; ` +
+	`h=$(wc -c <head) || exit 1; printf '%d %d\n' "$h" "$t"; head -c "$h" head; [ "$t" -lt 0 ] || head -c "$t" tail`
 
-// CommandOutput is command run agent's output so far: its first
-// cmdrun.OutputKeep bytes and, once it has ended, its last, with
-// cmdrun.OutputCut between them when the middle was dropped. A run with no
-// output directory (it never started) has none.
+// CommandOutput is command run agent's output: its first cmdrun.OutputKeep
+// bytes and its last, with cmdrun.OutputCut between them when the middle
+// was dropped. Until the attach marks the output whole, it is the head with
+// cmdrun.OutputNotEnded after it, or, for a run that has a result, with
+// cmdrun.OutputNotCaptured, after a wait of up to outputWait when the run
+// ended within attachGrace. A run with no output directory (it never
+// started) has none.
 func (r *Runtime) CommandOutput(ctx context.Context, agent string) ([]byte, error) {
-	if _, err := r.commandRecord(agent); err != nil {
+	rec, err := r.commandRecord(agent)
+	if err != nil {
 		return nil, err
 	}
+	ended := rec.Run.Result != nil
+	wait := time.Time{}
+	if ended && r.c.Now().Sub(rec.Run.Result.FinishedAt) < attachGrace {
+		wait = time.Now().Add(outputWait)
+	}
+	for {
+		head, tail, whole, err := r.readOutput(ctx, agent)
+		switch {
+		case err != nil || head == nil:
+			return nil, err
+		case whole:
+			return cmdrun.JoinOutput(head, tail), nil
+		case !ended:
+			return append(head, cmdrun.OutputNotEnded...), nil
+		case !time.Now().Before(wait):
+			return append(head, cmdrun.OutputNotCaptured...), nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(outputPoll):
+		}
+	}
+}
+
+// readOutput reads agent's output files once: head is nil when there is no
+// output directory, and whole is false until the attach marked them so.
+func (r *Runtime) readOutput(ctx context.Context, agent string) (head, tail []byte, whole bool, err error) {
 	limit := 2*cmdrun.OutputKeep + 64
 	ctx, cancel := context.WithTimeout(proc.WithOutputLimit(ctx, limit), runTimeout)
 	defer cancel()
 	res, err := jail.RunGuestBounded(ctx, r.c.Runner, "sh", "-c", readOutputScript, "_", homesRoot(r.c), agent)
 	if err != nil {
 		if res.Code == 28 {
-			return nil, nil
+			return nil, nil, false, nil
 		}
-		return nil, fmt.Errorf("podmanrt: reading the output of %q: %w", agent, err)
+		return nil, nil, false, fmt.Errorf("podmanrt: reading the output of %q: %w", agent, err)
 	}
 	sizes, rest, ok := strings.Cut(res.Stdout, "\n")
 	var h, t int
-	if _, serr := fmt.Sscanf(sizes, "%d %d", &h, &t); !ok || serr != nil || h < 0 || t < 0 || h > cmdrun.OutputKeep || t > cmdrun.OutputKeep+1 || len(rest) != h+t {
-		return nil, fmt.Errorf("podmanrt: the output of %q does not read back whole", agent)
+	if _, serr := fmt.Sscanf(sizes, "%d %d", &h, &t); !ok || serr != nil || h < 0 || t < -1 || h > cmdrun.OutputKeep || t > cmdrun.OutputKeep+1 || len(rest) != h+max(t, 0) {
+		return nil, nil, false, fmt.Errorf("podmanrt: the output of %q does not read back whole", agent)
 	}
-	return cmdrun.JoinOutput([]byte(rest[:h]), []byte(rest[h:])), nil
+	return []byte(rest[:h]), []byte(rest[h:]), t >= 0, nil
 }
 
 // commandPhase is a command run's phase: stopped once it has a result or

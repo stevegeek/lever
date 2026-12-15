@@ -1507,6 +1507,32 @@ checkx "the calls pass until the budget is reached, then are refused (200 200 40
 checkx "list --json shows the budget, the use and the template maximum" 'RV "list --json" </dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); a=[x for x in d[\"agents\"] if x[\"name\"]==sys.argv[1]]; t=[x for x in d[\"templates\"] if x[\"name\"]==\"session\"]; sys.exit(0 if a and a[0].get(\"budget\")==1000 and a[0].get(\"budget_used\",0)>=1000 and t and t[0].get(\"max_budget\")==1000000 else 1)" "$SB"'
 RV "destroy $SB --stop" </dev/null >/dev/null
 RV "resume $S3" </dev/null >/dev/null
+# templates_dir (T2028): a template a deploy wrote is loaded by lever up; a
+# bad file fails the up by name, and what runs keeps running.
+say "templates_dir: a template from a directory (T2028)"
+mkdir -p "$INST/templates.d"
+printf 'name: review\nprefix: r\ndir_root: reviews\nresources: {memory: 1GiB}\nmax_instances: 1\nmax_running: 1\nspawners: [operator]\n' > "$INST/templates.d/review.yaml"
+python3 - "$INST/lever.yaml" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+if "templates_dir:" not in s:
+    s = s.replace("\ntemplates:\n", "\ntemplates_dir: templates.d\ntemplates:\n", 1)
+open(p, "w").write(s)
+PY
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir.log" 2>&1); rc=$?
+tail -2 "$WORK/up-tdir.log" | mask_secrets | sed 's/^/      | /'
+checkx "lever up loads the directory's template ($rc)" '[ "$rc" = 0 ] && LA list | grep -q "^review "'
+rt=$(LA spawn review --task-file "$WORK/brief.md" --json)
+SR=$(printf '%s' "$rt" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
+checkx "an agent spawns from it ($SR)" '[[ "$SR" =~ ^r-[a-z2-7]{6}$ ]]'
+LA destroy "$SR" --stop --force >/dev/null
+printf 'name: broken\nprefix: b\ndir_root: broken\nresources: {memory: 1GiB}\nmax_instances: 1\nmax_running: 1\nmax_runing: 2\n' > "$INST/templates.d/bad.yaml"
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-tdir-bad.log" 2>&1); rc=$?
+tail -2 "$WORK/up-tdir-bad.log" | mask_secrets | sed 's/^/      | /'
+checkx "a bad template file fails the up, naming the file ($rc)" '[ "$rc" != 0 ] && grep -q "bad.yaml" "$WORK/up-tdir-bad.log"'
+checkx "the manager and the worker keep running" 'mup && X ps --format "{{.Names}}" | grep -qx lever--worker'
+rm -f "$INST/templates.d/bad.yaml"
 kill "$FAKE_UP" 2>/dev/null
 # Subscription mode (llm_auth: subscription, manager.credential_file): the
 # token reaches the manager through an env file Lever stages for its start

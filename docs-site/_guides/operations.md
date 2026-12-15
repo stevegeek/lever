@@ -2008,6 +2008,128 @@ To upgrade the image, replace the archive and run `lever apply` (the digest chan
 streams), then `lever up --fresh` to recreate the manager onto it — a plain `up` (or `stop && up`)
 resumes the record on the image it was created with.
 
+## Health: is the instance up?
+
+`lever health` runs the essentials of [`lever doctor`](#recovering-the-jails-podman-store) and exits non-zero
+when one fails, for a script or a monitor to read:
+
+```sh
+lever health            # a row for each check; exit 0 when all pass
+lever health --json     # {"ok": true, "checks": [{"name", "ok", "detail", "fix"}]}
+```
+
+The five rows are the broker (it answers on its port), the manager (its container runs and its last
+turn did not end in an error), the manager's image (its record runs the configured one), the VM's
+DNS (open egress only: a public name resolves) and the memory budget. Nothing is changed. A
+program on another machine asks the broker's own, narrower view over ssh: the remote-verb
+`health` prints one JSON line (`ok`, the manager's phase, how many other agents run, are suspended
+or are otherwise, and the memory budget) and exits non-zero when the manager is not running. It
+names no agent.
+
+## Backing up and restoring an instance
+
+An instance is three things on the host and one in the VM.
+
+| What | Where | Copy it | Needed to restore |
+|---|---|---|---|
+| **Config and boot files** | `lever.yaml` and every file it names at the instance root: prompts, instructions, `image_tar` archives, `templates_dir`, `image_build` contexts, and the secret files (`api_key_file`, `oauth_token_file`, `credential_file`, the operator's signing key, wherever they live) | any time: lever only reads them | **yes** |
+| **State** | `.lever-state/` (below) | after `lever stop`, for a consistent copy; a copy of a running instance catches each file at its own moment (JSON files are replaced by rename and logs are appended, so no file is torn, but two may disagree) | **yes** |
+| **The tree** | the directory `tree:` names: the agents' workspaces | `lever tree snapshot` once [`tree_backup`](#tree-backups) is on, or a copy after `lever stop` | **yes** |
+| **The VM** | the agents' homes (each conversation), the container images, podman's store | not copied: `lever up` makes it again | no; see below |
+
+Inside `.lever-state/`:
+
+- **Identity and trust, restore all of it:** `ca.crt`, `ca.key`, `broker.key`, `broker.pub`,
+  `revocation.json`, `identity/`. Without the CA every agent's certificate stops verifying, and
+  without `identity/` the instance is another one to every room it was in.
+- **Records and data:** `agents.json` (spawned agents' registry), `runtime/agents.json` and
+  `runtime/instructions/`, `chat/store/`, `rooms/book.json`, `sent-ledger/`, `files-ledger/`,
+  `usage-ledger/`, `message-queue/`, `sessions.jsonl`, `worker-sessions/`, `skills*.json`.
+- **Archives and conversation backups:** `agent-archives/` (every destroyed agent's workspace and
+  conversation), `agent-conversations/` (the daily backups of long-lived spawned agents),
+  `conversations/` (the manager's last ten; `lever conversation backup` adds one now).
+- **The tree's snapshots:** `tree-backups/` (see [Tree backups](#tree-backups); copy it with
+  `lever tree lock -- <copy tool>`, which keeps garbage collection from changing it meanwhile).
+- **Not worth copying:** the `*.log` and `*.pid` files, `*.sock`, `runtime/locks/`, `logs/`,
+  `image-builds/`, `guest-logs/`.
+
+**What a lost VM costs.** The VM holds each agent's home, and so its conversation. `lever destroy`, or a
+VM that is gone, removes every agent's home and, with it, the agents' records
+(`runtime/agents.json`); the backups above stay. So what comes back is: the manager's
+conversation (`lever conversation restore`), every destroyed agent's archive (`lever agent
+restore NAME`), and everything in the state and the tree. A worker's or a live spawned agent's
+conversation comes back only from a backup of it: `lever conversation backup` is the manager's, and the
+broker's own backups of spawned agents are described under [Idle agents and backups](#spawned-agents).
+
+**Restore, onto a new or rebuilt VM, at the same path:**
+
+1. Install the same `lever` (or a newer one: see [upgrading](#installing-and-upgrading-without-a-terminal)).
+2. Put the backup back: the instance root's files, `.lever-state/` and the tree, at the path the
+   instance had. (`instance-id.json` names the state directory the instance was made for, so a
+   different path is [another instance](#two-instances-on-one-host), not a restore.) Put the
+   `image_tar` archives back too, or build them again.
+3. `lever up` (or `lever apply` from a script). It creates the VM, loads the images, starts the
+   broker with the restored CA and key, and starts the manager on a new conversation.
+4. `lever conversation restore` puts the manager's newest backup into it.
+5. `lever agent archives`, then `lever agent restore NAME` for each destroyed agent to bring back.
+
+`lever health` and `lever doctor` then say whether it is whole. The stack e2e does this: it backs up an
+instance, destroys the VM, deletes the instance's files, restores them and checks that the CA, the
+instance's identity, the chat history and the archives are the same and the manager's conversation
+is back.
+
+## Installing and upgrading without a terminal
+
+Everything here runs from a script: `lever apply` is `lever up` without the attach, and
+`lever health --json` is its check.
+
+**Install, at a pinned version** (`VERSION` such as `2.0.0`; Linux or macOS, `OS` and `ARCH` as the release names them):
+
+```sh
+base=https://github.com/stevegeek/lever/releases/download/v$VERSION
+curl -fsSLO "$base/lever_${VERSION}_${OS}_${ARCH}.tar.gz"
+curl -fsSLO "$base/checksums.txt"
+grep " lever_${VERSION}_${OS}_${ARCH}.tar.gz\$" checksums.txt | sha256sum -c -     # shasum -a 256 -c on macOS
+tar -xzf "lever_${VERSION}_${OS}_${ARCH}.tar.gz" -C /usr/local/bin lever lever-tool-github lever-tool-whisper lever-tool-tts
+[ "$(lever version | cut -d' ' -f1)" = "$VERSION" ]
+```
+
+Then put the instance in place (its `lever.yaml` and files from your own repository, or `lever init` for a
+new one), the agent image where `lever.yaml` names it (an `image_tar` archive built where Docker is, as in
+[Deploying an image as an archive](#deploying-an-image-as-an-archive); a template can build its own
+on top of it with [`image_build`](#building-a-templates-image-from-a-recipe)), and run:
+
+```sh
+cd /path/to/instance && lever apply && lever health --json
+```
+
+`apply` exits non-zero at the first failed step and names it; another lever command holding the
+[lifecycle lock](#the-lifecycle-lock) makes it exit `6` (`--wait DURATION` waits for it).
+
+**Upgrade.** Read the release's changelog first: an entry under *Upgrade* says when the Jail ABI
+changed, which means the agent images must be rebuilt (`lever doctor` fails its version row until
+they are). Then, from the instance:
+
+```sh
+lever stop                       # suspends the manager and every agent; conversations are kept
+# install the new lever (as above), and the new image archive, or let image_build make the recipes' images
+lever apply && lever health --json
+```
+
+- **The manager** is started again by `apply` on the same conversation, on the image `lever.yaml`
+  names now (a manager keeps what it started with while it runs; `lever stop` and `lever up` is how
+  a change reaches it).
+- **Workers and spawned agents** stay suspended after the stop and the upgrade, until the manager,
+  `lever worker resume`, the ssh `resume` or `autostart` resumes them. A resume runs the image in the
+  agent's record, which is the one it was created on: a new image reaches a
+  spawned agent through [`lever agent update`](#moving-a-long-lived-agent-to-a-new-image) while it is suspended,
+  and a worker through its recycle.
+- **Nothing is lost:** conversations, workspaces, queued messages and archives are all in the state or the VM's
+  disk, which a stop keeps.
+
+The stack e2e covers this with a suspended spawned agent: it stays suspended across the stop and the
+`apply`, keeps its home and resumes on it.
+
 ## Recovering the jail's podman store
 
 The agent images and containers live in the jail's rootless podman store. That store can be

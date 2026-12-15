@@ -7,6 +7,18 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **`lever health [--json]` and the remote-verb `health`.** The essentials of `lever doctor` for a
+  script or a monitor: the broker, the manager, the manager's image, the VM's DNS and the memory
+  budget, with a non-zero exit when one fails. Over ssh, `health` gives a key the broker's own view:
+  whether the manager runs and how many agents run or are suspended, naming none.
+- **Guides for backing up and restoring an instance, and for installing and upgrading from a
+  script.** What to copy, what a lost VM costs, the restore steps, an install at a pinned version
+  and what an upgrade does to running and suspended agents. The stack e2e backs an instance up,
+  destroys the VM, restores the files and checks the identity, the chat, the archives and the
+  manager's conversation, and upgrades with a suspended spawned agent.
+
 ## [2.0.0-alpha.3] - 2026-12-15
 
 ### Upgrade

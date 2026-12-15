@@ -1406,6 +1406,13 @@ stx0=$(mtx)
 mkdir -p "$INST/gate-inputs/stop" && printf 'echo run-$$ >> /workspace/count; exec sleep 600\n' > "$INST/gate-inputs/stop/run.sh"
 GT=$(LA spawn gate --input stop --json | jname)
 waitfor 30 '[ -s "$INST/workspace/gates/$GT/count" ]'
+# An upgrade is a stop, a new binary and an apply: a spawned agent suspended
+# before it stays suspended, keeps its home, and resumes on it (T2029).
+SU=$(LA spawn session --task-file "$WORK/brief.md" --json | jname)
+checkx "a spawned agent runs before the upgrade ($SU)" '[[ "$SU" =~ ^s-[a-z2-7]{6}$ ]] && await_agent "$SU"'
+(cd "$INST" && "$LEVER" worker suspend "$SU" 2>&1 | tail -1)
+suhome() { G sh -c 'stat -c %i "$HOME"/.lever/agents/*/"$1"/home 2>/dev/null' _ "$SU"; }
+SUINO=$(suhome)
 (cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1 | tail -3)
 checkx "lever stop suspends the worker through podman (no container)" '! X ps -a --format "{{.Names}}" | grep -qx lever--worker'
 checkx "and the manager: no container" '! many'
@@ -1415,6 +1422,11 @@ up 15
 checkx "lever stop ended the command run as stopped, and up did not run it again" 'LA list --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"phase\"]==\"finished\" and a[0][\"run\"][\"ended_by\"]==\"stopped\" else 1)" "$GT" && [ "$(wc -l < "$INST/workspace/gates/$GT/count")" = 1 ]'
 LA destroy "$GT" >/dev/null
 checkx "the worker's record reads suspended after lever up" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[\"worker\"][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json"'
+checkx "the suspended spawned agent is still suspended after the upgrade, with no container" 'python3 -c "import json,sys; a={r[\"name\"]: r for r in json.load(open(sys.argv[1]))[\"agents\"]}; sys.exit(0 if a[sys.argv[2]][\"desired\"] == \"suspended\" else 1)" "$INST/.lever-state/runtime/agents.json" "$SU" && ! X ps -a --format "{{.Names}}" | grep -qx "lever--$SU"'
+checkx "its home is the same directory" '[ -n "$SUINO" ] && [ "$(suhome)" = "$SUINO" ]'
+(cd "$INST" && "$LEVER" worker resume "$SU" 2>&1 | tail -1)
+checkx "it resumes on that home" 'await_agent "$SU" && [ "$(suhome)" = "$SUINO" ]'
+LA destroy "$SU" --stop --force >/dev/null
 check "the manager runs after the resume" running
 checkx "its record reads running ($(mrec desired))" '[ "$(mrec desired)" = running ]'
 checkx "claude continues its conversation (--continue)" 'waitfor 30 mcontinued'
@@ -1814,6 +1826,45 @@ checkx "no env file is left in the guest after the manager's start" '[ "$(G sh -
 tlen=$(MG sh -c 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | wc -c' 2>/dev/null | tr -d ' ')
 checkx "the token's length in the manager equals the file's (${tlen:-?} bytes)" '[ -n "$tlen" ] && [ "$tlen" = "$(printf %s "$OTOK" | wc -c | tr -d " ")" ]'
 checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-sub.log" "$INST/.lever-state/runtime/agents.json"'
+
+# Backup and restore (T2029): the instance's files copied after a stop, the VM
+# destroyed, the files put back, and lever up: the identity, the chat and the
+# archives are the ones that were backed up, and the manager's conversation
+# comes back from its backup. Last, since the VM is made again.
+say "backup and restore of an instance (T2029)"
+(cd "$INST" && timeout 900 "$LEVER" up --no-attach >/dev/null 2>&1)
+(cd "$INST" && "$LEVER" conversation backup 2>&1 | tail -1 | sed 's/^/      | /')
+sum_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+CA0=$(sum_of "$INST/.lever-state/ca.crt")
+ID0=$(sum_of "$INST/.lever-state/identity/identity.json")
+ARCH0=$(ls "$INST/.lever-state/agent-archives" 2>/dev/null | sort | tr '\n' ' ')
+CHAT0=$(find "$INST/.lever-state/chat/store" -name log.jsonl 2>/dev/null | wc -l | tr -d ' ')
+checkx "there is something to keep: an identity, a CA, archives, chat rooms ($CHAT0)" '[ -n "$CA0" ] && [ -n "$ID0" ] && [ -n "$ARCH0" ] && [ "$CHAT0" -gt 0 ]'
+(cd "$INST" && timeout 900 "$LEVER" stop 2>&1 | tail -1)
+mv "$INST/img.tar" "$WORK/img.tar.keep"
+BK="$WORK/instance-backup.tar"
+tar -C "$INST" -cf "$BK" .
+checkx "the backup holds lever.yaml and the state" 'tar -tf "$BK" | grep -q "^./lever.yaml$" && tar -tf "$BK" | grep -q "^./.lever-state/ca.key$"'
+(cd "$INST" && timeout 900 "$LEVER" destroy 2>&1 | tail -1)
+checkx "the VM is gone" '! limactl list --format "{{.Name}}" 2>/dev/null | grep -qx "$VM"'
+find "$INST" -mindepth 1 -delete
+tar -C "$INST" -xf "$BK"
+mv "$WORK/img.tar.keep" "$INST/img.tar"
+checkx "the restored state has the same CA and identity" '[ "$(sum_of "$INST/.lever-state/ca.crt")" = "$CA0" ] && [ "$(sum_of "$INST/.lever-state/identity/identity.json")" = "$ID0" ]'
+(cd "$INST" && GOPROXY=off timeout 3000 "$LEVER" up --no-attach > "$WORK/up-restore.log" 2>&1); rc=$?
+tail -2 "$WORK/up-restore.log" | mask_secrets | sed 's/^/      | /'
+checkx "lever up on the restored files makes the VM again and starts the manager ($rc)" '[ "$rc" = 0 ] && mup'
+checkx "the CA, the identity and the broker's key are those that were backed up" '[ "$(sum_of "$INST/.lever-state/ca.crt")" = "$CA0" ] && [ "$(sum_of "$INST/.lever-state/identity/identity.json")" = "$ID0" ]'
+checkx "the archives are all there" '[ "$(ls "$INST/.lever-state/agent-archives" | sort | tr "\n" " ")" = "$ARCH0" ]'
+checkx "the chat rooms are all there" '[ "$(find "$INST/.lever-state/chat/store" -name log.jsonl | wc -l | tr -d " ")" -ge "$CHAT0" ]'
+checkx "the manager's conversation backups are listed" '(cd "$INST" && "$LEVER" conversation list 2>&1) | grep -q "[0-9]"'
+(cd "$INST" && "$LEVER" conversation restore 2>&1 | tail -2 | sed 's/^/      | /'); rc=${PIPESTATUS[0]}
+checkx "lever conversation restore puts the newest back into the manager" '(cd "$INST" && "$LEVER" conversation list 2>&1) | grep -q "[0-9]" && mup'
+A0=$(printf '%s' "$ARCH0" | cut -d' ' -f1)
+checkx "a destroyed agent's archive restores into the new VM ($A0)" '[ -n "$A0" ] && LA restore "$A0" --json | grep -q "\"ok\": *true"'
+hj=$(cd "$INST" && "$LEVER" health --json 2>/dev/null)
+echo "      | $(printf '%s' "$hj" | cut -c1-300)"
+checkx "lever health --json names its five checks, and the broker's is ok" 'printf "%s" "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); c={x[\"name\"]: x for x in d[\"checks\"]}; sys.exit(0 if len(c) == 5 and any(v[\"ok\"] for k, v in c.items() if \"broker\" in k) else 1)"'
 
 fi # FOCUS
 say "teardown"

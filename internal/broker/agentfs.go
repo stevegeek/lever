@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,13 +27,61 @@ import (
 // errDirSwapped: the workspace is not the directory spawn created.
 var errDirSwapped = errors.New("the workspace is not the directory spawn created (replaced, moved or a link)")
 
-// dirIdentity is a directory's "dev:ino".
-func dirIdentity(fi fs.FileInfo) (string, error) {
+// errDirIdentityChanged: the workspace has the inode spawn recorded, but
+// the record's device number no longer matches. A record from before 2.0.0
+// alpha.3 holds st_dev, which btrfs draws again at every mount, so a host
+// reboot changes it (T2033). It is refused like a swap until the operator
+// checks it and runs `lever agent rebind`.
+var errDirIdentityChanged = errors.New("the workspace has the inode spawn recorded but its device number changed, as a host reboot on btrfs does; if it is the agent's own directory, run `lever agent rebind`")
+
+// dirIdentity is the identity spawn records for the directory name in
+// parent, whose Lstat is fi: "fs:<f_fsid>:<ino>", or "dev:<st_dev>:<ino>"
+// on a filesystem with no f_fsid. Unlike st_dev, f_fsid survives a reboot.
+func dirIdentity(parent *os.Root, name string, fi fs.FileInfo) (string, error) {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return "", errors.New("no inode information")
 	}
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
+	f, err := parent.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if fst, err := f.Stat(); err != nil || !os.SameFile(fst, fi) {
+		return "", errDirSwapped
+	}
+	fsid, err := fsutil.FSID(f)
+	if err != nil {
+		return "", err
+	}
+	if fsid == 0 {
+		return fmt.Sprintf("dev:%d:%d", st.Dev, st.Ino), nil
+	}
+	return fmt.Sprintf("fs:%016x:%d", fsid, st.Ino), nil
+}
+
+// legacyDirIdentity is the "dev:ino" records held before alpha.3.
+func legacyDirIdentity(fi fs.FileInfo) string {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+}
+
+// isLegacyDirID: id is a pre-alpha.3 "dev:ino".
+func isLegacyDirID(id string) bool {
+	return !strings.HasPrefix(id, "fs:") && !strings.HasPrefix(id, "dev:")
+}
+
+// dirIDInode is the inode an identity of either form records.
+func dirIDInode(id string) (uint64, bool) {
+	i := strings.LastIndexByte(id, ':')
+	if i < 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(id[i+1:], 10, 64)
+	return n, err == nil
 }
 
 func splitAgentDir(rel string) (root, name string) {
@@ -83,7 +132,7 @@ func (b *Broker) createAgentDir(rel string, files map[string][]byte) (string, er
 			return "", fmt.Errorf("%s/%s: %w", rel, p, err)
 		}
 	}
-	return dirIdentity(fi)
+	return dirIdentity(parent, name, fi)
 }
 
 // writeNewFile creates p (and its parents) inside dir, exclusively and
@@ -124,9 +173,13 @@ func (b *Broker) openAgentDir(rec AgentRecord) (parent, dir *os.Root, err error)
 		parent.Close()
 		return nil, nil, err
 	}
-	if id, ierr := dirIdentity(fi); fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() || ierr != nil || id != rec.DirID {
+	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
 		parent.Close()
 		return nil, nil, fmt.Errorf("%s: %w", rec.Dir, errDirSwapped)
+	}
+	if err := b.checkDirIdentity(rec, parent, name, fi); err != nil {
+		parent.Close()
+		return nil, nil, fmt.Errorf("%s: %w", rec.Dir, err)
 	}
 	dir, err = parent.OpenRoot(name)
 	if err != nil {
@@ -139,6 +192,34 @@ func (b *Broker) openAgentDir(rec AgentRecord) (parent, dir *os.Root, err error)
 		return nil, nil, fmt.Errorf("%s: %w", rec.Dir, errDirSwapped)
 	}
 	return parent, dir, nil
+}
+
+// checkDirIdentity checks that fi, the Lstat of name in parent, is the
+// directory rec's spawn created. A record of the pre-alpha.3 form that still
+// matches is rewritten in the new form, which a reboot does not change.
+func (b *Broker) checkDirIdentity(rec AgentRecord, parent *os.Root, name string, fi fs.FileInfo) error {
+	id, err := dirIdentity(parent, name, fi)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", errDirSwapped, err)
+	case id == rec.DirID:
+		return nil
+	case isLegacyDirID(rec.DirID) && legacyDirIdentity(fi) == rec.DirID:
+		if _, uerr := b.workers.update(rec.Name, func(r *AgentRecord) {
+			if r.DirID == rec.DirID {
+				r.DirID = id
+			}
+		}); uerr != nil {
+			b.audit("agent", "broker", "error", rec.Name+": recording its workspace identity in the new form: "+uerr.Error())
+		}
+		return nil
+	}
+	if want, ok := dirIDInode(rec.DirID); ok {
+		if got, ok := dirIDInode(id); ok && got == want && isLegacyDirID(rec.DirID) {
+			return errDirIdentityChanged
+		}
+	}
+	return errDirSwapped
 }
 
 // Archive limits: past any, the archive is refused and the workspace kept.

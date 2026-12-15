@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/cmdrun"
 )
 
 // A template's max_runtime: each agent spawned from it gets a deadline, its
@@ -45,7 +46,7 @@ func (b *Broker) pastDeadline(name string) error {
 // "" (nothing), OnDeadlineStop or OnDeadlineDestroy. live is whether the hub
 // shows it running or coming up.
 func deadlineAction(rec AgentRecord, now time.Time, live bool) string {
-	if rec.Deadline.IsZero() || now.Before(rec.Deadline) {
+	if rec.Deadline.IsZero() || now.Before(rec.Deadline) || rec.Run != nil {
 		return ""
 	}
 	if rec.OnDeadline == OnDeadlineDestroy {
@@ -76,7 +77,12 @@ func (b *Broker) deadlineStop(ctx context.Context, name string) {
 		return
 	}
 	sctx, cancel := context.WithTimeout(ctx, agentLoopListTimeout)
-	err := b.stopAndConfirm(sctx, name)
+	var err error
+	if rec.IsCommand() {
+		err = b.endRun(sctx, name, cmdrun.EndedDeadline)
+	} else {
+		err = b.stopAndConfirm(sctx, name)
+	}
 	cancel()
 	if err != nil {
 		// The runtime's text can echo the container env: it stays in the

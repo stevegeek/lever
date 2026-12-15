@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/cli"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/termsafe"
@@ -23,17 +24,20 @@ import (
 // lever.yaml. Every verb goes through the broker's operator socket.
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentGCCmd(), newAgentRemoteVerbCmd(),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }
 
 // agentResult is the --json line of spawn and destroy.
 type agentResult struct {
-	Name       string   `json:"name,omitempty"`
-	Template   string   `json:"template,omitempty"`
-	Label      string   `json:"label,omitempty"`
-	Memory     string   `json:"memory,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Template string `json:"template,omitempty"`
+	Label    string `json:"label,omitempty"`
+	Memory   string `json:"memory,omitempty"`
+	Input    string `json:"input,omitempty"`
+	// Egress is the new agent's posture (spawn).
+	Egress     string   `json:"egress,omitempty"`
 	OK         bool     `json:"ok"`
 	Phase      string   `json:"phase,omitempty"`
 	Was        string   `json:"was,omitempty"`
@@ -57,7 +61,7 @@ func agentExit(reason string) int {
 		return exitWorkerBusy
 	case broker.ReasonRunning:
 		return exitWorkerNotStopped
-	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadBudget, broker.ReasonBadObtain, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
+	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadBudget, broker.ReasonBadObtain, broker.ReasonBadInput, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
 		broker.ReasonNoArchive, broker.ReasonArchiveRefused, broker.ReasonNoResults, broker.ReasonResultsTooLarge:
 		return exitWorkerRefused
 	case broker.ReasonBackupFailed:
@@ -95,7 +99,7 @@ func agentRun(cmd *cobra.Command, verb, path string, body, out any, res *agentRe
 }
 
 func newAgentSpawnCmd() *cobra.Command {
-	var taskFile, label, memory string
+	var taskFile, label, memory, input string
 	var obtain []string
 	var asJSON bool
 	var budget int64
@@ -107,10 +111,21 @@ func newAgentSpawnCmd() *cobra.Command {
 			"in --task-file. The broker picks its name (<prefix>-<6 characters>, never used before), creates its\n" +
 			"workspace under the template's dir_root and grants it the template's capabilities. The label is shown\n" +
 			"in lists only. --memory picks one of the template's memory_sizes (default: its resources.memory); the\n" +
-			"spawn is refused when the memory budget has too little free.\nExit codes and --json reasons: see the CLI reference.",
+			"spawn is refused when the memory budget has too little free. --input names a directory directly under the\n" +
+			"template's input_root: the agent gets a copy, read-only, at /workspace/input.\n" +
+			"A template of kind: command starts a command run instead: its command from lever.yaml, run once, with no\n" +
+			"task and no --obtain; list shows how it ended and fetch returns its output.\nExit codes and --json reasons: see the CLI reference.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			res := agentResult{Template: args[0], Label: label, Memory: memory}
-			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Budget: budget, Obtain: obtain}
+			res := agentResult{Template: args[0], Label: label, Memory: memory, Input: input}
+			req := broker.SpawnRequest{Template: args[0], Label: label, Memory: memory, Budget: budget, Obtain: obtain, Input: input}
+			if cmd.Flags().Changed("input") && !broker.ValidInputName(input) {
+				err := errors.New("--input is not the plain name of a directory under the template's input_root")
+				if asJSON {
+					res.Reason, res.Error, res.Exit = broker.ReasonBadInput, err.Error(), exitWorkerRefused
+					printJSONLine(cmd, res)
+				}
+				return cli.WithExitCode(fmt.Errorf("agent spawn: %w", err), exitWorkerRefused)
+			}
 			if taskFile != "" {
 				app, _, err := loadAppAndState(nil)
 				if err != nil {
@@ -131,6 +146,7 @@ func newAgentSpawnCmd() *cobra.Command {
 				return err
 			}
 			res.OK, res.Name, res.Phase = true, safeToken(resp.Name), safeToken(resp.Phase)
+			res.Egress = knownEgress(resp.Egress)
 			if resp.Memory != "" {
 				res.Memory = memoryToken(resp.Memory)
 			}
@@ -150,6 +166,7 @@ func newAgentSpawnCmd() *cobra.Command {
 	c.Flags().StringVar(&label, "label", "", fmt.Sprintf("a title shown in lists (at most %d characters)", broker.MaxAgentLabel))
 	c.Flags().StringVar(&memory, "memory", "", "the new agent's memory limit, one of the template's memory_sizes such as 8GiB (default: its resources.memory)")
 	c.Flags().Int64Var(&budget, "budget", 0, "the most tokens the new agent's calls may use, within the template's max_budget (default: that maximum)")
+	c.Flags().StringVar(&input, "input", "", "a directory directly under the template's input_root, copied into the new agent's workspace as input/, read-only to it")
 	c.Flags().StringSliceVar(&obtain, "obtain", nil, "grant only these of the template's obtain, as TOOL.OP (comma-separated; default: all of them)")
 	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, template, memory, ok, phase, reason, error, exit")
 	return c
@@ -255,13 +272,32 @@ func newAgentListCmd() *cobra.Command {
 	return c
 }
 
+// runPhase is a finished command run's phase column: "finished", its
+// result and, unless it passed, how it ended ("finished: failed, exit 2");
+// "" for anything else.
+func runPhase(a broker.AgentRecord) string {
+	r := a.Run
+	if !a.IsCommand() || r == nil || r.Check() != nil {
+		return ""
+	}
+	s := broker.PhaseFinished + ": " + r.Result
+	if r.Result == cmdrun.Passed {
+		return s
+	}
+	s += ", " + r.EndedBy
+	if r.ExitCode != nil {
+		s += fmt.Sprintf(" %d", *r.ExitCode)
+	}
+	return s
+}
+
 func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 	if len(resp.Templates) == 0 && len(resp.Agents) == 0 {
 		cmd.Println("no templates and no spawned agents.")
 		return
 	}
 	tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "TEMPLATE\tPREFIX\tAGENTS\tRUNNING\tMEMORY\tSPAWNERS")
+	fmt.Fprintln(tw, "TEMPLATE\tPREFIX\tAGENTS\tRUNNING\tMEMORY\tEGRESS\tSPAWNERS")
 	for _, t := range resp.Templates {
 		spawners := "operator"
 		if t.ManagerMay {
@@ -275,8 +311,8 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 			}
 			sizes = append(sizes, n)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%d/%d\t%s\t%s\n", safeToken(t.Name), safeToken(t.Prefix), t.Instances, t.MaxInstances, t.Running, t.MaxRunning,
-			cmp.Or(strings.Join(sizes, " "), "-"), spawners)
+		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%d/%d\t%s\t%s\t%s\n", safeToken(t.Name), safeToken(t.Prefix), t.Instances, t.MaxInstances, t.Running, t.MaxRunning,
+			cmp.Or(strings.Join(sizes, " "), "-"), egressToken(t.Egress), spawners)
 	}
 	tw.Flush()
 	if m := resp.Memory; m != nil {
@@ -288,14 +324,14 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 	}
 	cmd.Println()
 	tw = tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tTEMPLATE\tSTATE\tPHASE\tMEMORY\tBY\tCREATED\tLABEL")
+	fmt.Fprintln(tw, "AGENT\tTEMPLATE\tSTATE\tPHASE\tMEMORY\tEGRESS\tBY\tCREATED\tLABEL")
 	for _, a := range resp.Agents {
 		state := safeToken(a.State)
 		if a.Orphaned {
 			state += " (template gone or moved)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, cmp.Or(safeToken(a.Phase), "-"),
-			cmp.Or(memoryToken(a.Memory), "-"), creatorOf(a.CreatedBy), a.CreatedAt.Format("2006-01-02 15:04"), strings.ReplaceAll(termsafe.Sanitize(a.Label), "\t", " "))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, cmp.Or(runPhase(a.AgentRecord), safeToken(a.Phase), "-"),
+			cmp.Or(memoryToken(a.Memory), "-"), egressToken(a.Egress), creatorOf(a.CreatedBy), a.CreatedAt.Format("2006-01-02 15:04"), strings.ReplaceAll(termsafe.Sanitize(a.Label), "\t", " "))
 	}
 	tw.Flush()
 	var queued []string
@@ -314,6 +350,18 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 	if len(budgets) > 0 {
 		cmd.Printf("token budgets (used/budget): %s\n", strings.Join(budgets, ", "))
 	}
+}
+
+// egressToken is an egress posture for the terminal, "-" when unknown.
+func egressToken(s string) string { return cmp.Or(knownEgress(s), "-") }
+
+// knownEgress is s when it is one of the broker's postures, else "".
+func knownEgress(s string) string {
+	switch s {
+	case broker.EgressClosed, broker.EgressOpen, broker.EgressUnproven:
+		return s
+	}
+	return ""
 }
 
 // creatorOf is a record's creator for the terminal: an agent or manager

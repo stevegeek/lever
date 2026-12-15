@@ -158,6 +158,9 @@ func (b *Broker) operatorWorker(w http.ResponseWriter, r *http.Request, verb str
 		return WorkerSpec{}, false
 	}
 	spec, ok := b.workerSpec(name())
+	if !ok && b.refuseCommandRun(w, operatorActor, verb, name()) {
+		return WorkerSpec{}, false
+	}
 	if !ok {
 		b.audit("worker", operatorActor, "deny", verb+": not a declared worker")
 		refuse(w, ReasonNotAWorker, "not a declared worker (the manager is started with `lever up`)", http.StatusForbidden)

@@ -84,8 +84,17 @@ func (s *Snapshot) RunUser() (user, uid string, ok bool) {
 // that kept running (an OrbStack machine shares the VM's) is a new boot too.
 func (s *Snapshot) bootKey() (string, bool) {
 	out, ok := s.item("boot")
+	if !ok {
+		return "", false
+	}
+	return ParseBootKey(out)
+}
+
+// ParseBootKey is the boot key from BootKeyScript's bootkey output: the
+// boot id and pid 1's start time, as "<boot id>:<start time>".
+func ParseBootKey(out string) (string, bool) {
 	f := strings.Fields(out)
-	if !ok || len(f) != 2 {
+	if len(f) != 2 {
 		return "", false
 	}
 	return f[0] + ":" + f[1], true
@@ -321,9 +330,10 @@ func userProbeKeys(spec ProbeSpec) []string {
 	return keys
 }
 
-// bootKeyScript: field 22 of /proc/1/stat is pid 1's start time (its command
-// name has no space).
-const bootKeyScript = `bootkey() { /usr/bin/cat /proc/sys/kernel/random/boot_id && /usr/bin/cut -d' ' -f22 /proc/1/stat; }
+// BootKeyScript defines bootkey, which prints the boot id and pid 1's start
+// time (field 22 of /proc/1/stat; its command name has no space): a guest
+// boot, also of a machine restarted on a kernel that kept running.
+const BootKeyScript = `bootkey() { /usr/bin/cat /proc/sys/kernel/random/boot_id && /usr/bin/cut -d' ' -f22 /proc/1/stat; }
 `
 
 // probeIptables picks the iptables binaries by absolute path, so no PATH
@@ -345,7 +355,7 @@ var egressProbeKeys = []string{"out4", "chain4", "out6", "chain6"}
 func rootProbeScript(spec ProbeSpec) string {
 	var b strings.Builder
 	b.WriteString(probeHead)
-	b.WriteString(bootKeyScript)
+	b.WriteString(BootKeyScript)
 	b.WriteString(probeIptables)
 	b.WriteString("emit boot bootkey\n")
 	b.WriteString("emit stamp /usr/bin/cat " + ProvisionStampPath + "\n")
@@ -441,7 +451,7 @@ func (r *recordRunner) RunStdin(ctx context.Context, _ io.Reader, env map[string
 
 // writeProvisionStampScript: the stamp is root-owned and world-readable; the
 // key is not a secret, only root may write it.
-const writeProvisionStampScript = bootKeyScript + `set -e
+const writeProvisionStampScript = BootKeyScript + `set -e
 umask 022
 d=$(dirname ` + ProvisionStampPath + `)
 mkdir -p "$d"

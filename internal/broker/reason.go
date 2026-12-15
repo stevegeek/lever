@@ -78,8 +78,10 @@ const (
 	ReasonQueueFull          = "queue-full"          // 409 (note, msg send): the recipient is not running and its message queue has no room; nothing was queued
 	ReasonPastDeadline       = "past-deadline"       // 409 (start, resume, wake): the spawned agent is past its template's max_runtime
 	ReasonBadObtain          = "bad-obtain"          // 400 (spawn): an --obtain entry is not one of the template's grants
+	ReasonBadInput           = "bad-input"           // 400 (spawn): the --input is absent, not a plain directory name, unsafe or past the limits, or the template takes none; nothing was created
 	ReasonNoResults          = "no-results"          // 404 (fetch): the agent's workspace or archive holds no results/ directory
 	ReasonResultsTooLarge    = "results-too-large"   // 413 (fetch): results/ is past the fetch limits
+	ReasonCommandRun         = "command-run"         // 409/400: a command run is no agent: the verb, a task, --obtain or a restore makes no sense for it
 	ReasonPhaseChanged       = "phase-changed"       // 409 (the page's start): the agent's phase changed between the page's read and the verb; nothing was changed
 	ReasonAlreadyRunning     = "already-running"     // 409 (the page's start): the agent is already running; nothing was changed
 	ReasonAlreadyHalted      = "already-halted"      // 409 (the page's suspend and stop): the agent already is what the verb would make it; nothing was changed

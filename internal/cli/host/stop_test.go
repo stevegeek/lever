@@ -17,6 +17,7 @@ import (
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
 	"github.com/stevegeek/lever/internal/backend"
+	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
 	"github.com/stevegeek/lever/internal/hostledger"
@@ -384,6 +385,7 @@ type fakeSuspender struct {
 	mu       sync.Mutex
 	inFlight int
 	peak     int
+	stopped  []string
 }
 
 func (f *fakeSuspender) List(context.Context, string) ([]agentrt.Agent, error) { return f.agents, nil }
@@ -402,6 +404,48 @@ func (f *fakeSuspender) Suspend(ctx context.Context, worker, _ string) error {
 		return do(ctx)
 	}
 	return nil
+}
+
+func (f *fakeSuspender) Stop(_ context.Context, worker, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = append(f.stopped, worker)
+	return nil
+}
+
+// A command run still going is stopped, never suspended; a finished one
+// is left alone.
+func TestStopEndsCommandRuns(t *testing.T) {
+	st := broker.AgentsState{Agents: []broker.AgentRecord{
+		{Name: "s-aaaaaa", State: broker.AgentActive}, {Name: "g-bbbbbb", State: broker.AgentActive, Kind: broker.KindCommand},
+		{Name: "g-cccccc", State: broker.AgentActive, Kind: broker.KindCommand}, {Name: "g-dddddd", State: broker.AgentDestroyed, Kind: broker.KindCommand},
+	}}
+	agents, runs := splitRuns(st)
+	if !slices.Equal(agents, []string{"s-aaaaaa"}) || !slices.Equal(runs, []string{"g-bbbbbb", "g-cccccc"}) {
+		t.Fatalf("agents %v, runs %v", agents, runs)
+	}
+	suspended := map[string]bool{}
+	f := &fakeSuspender{
+		agents: []agentrt.Agent{{Slug: "s-aaaaaa", Phase: "running"}, {Slug: "g-bbbbbb", Phase: "running"}, {Slug: "g-cccccc", Phase: "stopped"}},
+		suspend: map[string]func(context.Context) error{
+			"s-aaaaaa": func(context.Context) error { suspended["s-aaaaaa"] = true; return nil },
+			"g-bbbbbb": func(context.Context) error { suspended["g-bbbbbb"] = true; return nil },
+		},
+	}
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	if !suspendRunningWorkers(cmd, f, &config.App{}, "/lever", agents, runs) {
+		t.Fatalf("%s", out.String())
+	}
+	if !slices.Equal(f.stopped, []string{"g-bbbbbb"}) || !suspended["s-aaaaaa"] || suspended["g-bbbbbb"] {
+		t.Fatalf("stopped %v, suspended %v", f.stopped, suspended)
+	}
+	if !strings.Contains(out.String(), `command run "g-bbbbbb" stopped`) {
+		t.Fatalf("%s", out.String())
+	}
 }
 
 // The worker suspends run side by side, never more than the pool allows,
@@ -462,7 +506,7 @@ func TestSuspendRunningWorkersReportsInConfigOrder(t *testing.T) {
 	cmd.SetContext(context.Background())
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
-	suspendRunningWorkers(cmd, f, app, "/lever", nil)
+	suspendRunningWorkers(cmd, f, app, "/lever", nil, nil)
 	got := out.String()
 	i1, i2, i3 := strings.Index(got, `"first"`), strings.Index(got, `"second"`), strings.Index(got, `"third"`)
 	if i1 < 0 || i2 < 0 || i3 < 0 || i1 > i2 || i2 > i3 {

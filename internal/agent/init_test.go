@@ -546,3 +546,24 @@ func TestInitDefaultsFixedPaths(t *testing.T) {
 		t.Fatalf("env lost a value: %q", c.Env)
 	}
 }
+
+// T2034: with CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST set Claude Code ignores
+// the token and base URL in settings.json, so an api-key agent never gets it,
+// not even from the image's environment; a subscription agent keeps it.
+func TestAgentEnvProviderManagedOnlyForSubscription(t *testing.T) {
+	base := []string{"A=1", providerManagedEnv + "=1"}
+	has := func(env []string) bool {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, providerManagedEnv+"=") {
+				return true
+			}
+		}
+		return false
+	}
+	if env := agentEnv(base, LLMAuthAPIKey); has(env) || !slices.Contains(env, "A=1") || !slices.Contains(env, "DISABLE_AUTOUPDATER=1") {
+		t.Errorf("api-key: %q", env)
+	}
+	if env := agentEnv(nil, LLMAuthSubscription); !has(env) {
+		t.Errorf("subscription: %q", env)
+	}
+}

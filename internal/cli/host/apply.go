@@ -731,7 +731,7 @@ func buildApplyDeps(ctx context.Context, app *config.App, configPath string, bf 
 	}
 	if !opts.BrokerOnly {
 		// The instance id is made above, so the runtime is never nil here.
-		pr, err := brokerctl.HostRuntime(app, st, jr, b.RunUID(), w.instanceID)
+		pr, err := brokerctl.HostRuntime(app, st, jr, b.RunUID(), w.instanceID, aliasV4)
 		if err != nil {
 			return nil, err
 		}

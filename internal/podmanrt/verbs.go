@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/cmdrun"
 	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 	"github.com/stevegeek/lever/internal/wire"
@@ -228,6 +229,10 @@ func (r *Runtime) checkStartable(rec Record) error {
 	if rec.StartID == "" {
 		rec.StartID = strings.Repeat("0", 32)
 	}
+	if rec.Kind == KindCommand {
+		_, err := commandArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace))
+		return err
+	}
 	env := ""
 	if rec.LLMAuth == LLMAuthSubscription {
 		env = envFile(r.c, rec.Name)
@@ -237,6 +242,9 @@ func (r *Runtime) checkStartable(rec Record) error {
 	// start would refuse.
 	if rec.Model != "" && !wire.ValidModel(rec.Model) {
 		return fmt.Errorf("podmanrt: start %q: invalid model", rec.Name)
+	}
+	if err := r.checkEgress(rec); err != nil {
+		return err
 	}
 	_, err := runArgv(r.c, rec, path.Join(r.c.Tree, rec.Workspace), env)
 	return err
@@ -259,18 +267,49 @@ func (r *Runtime) Start(ctx context.Context, o agentrt.StartOpts) error {
 // failure the started container, if any, is removed and the record and the
 // instructions file are deleted again.
 func (r *Runtime) StartKind(ctx context.Context, o agentrt.StartOpts, kind string) error {
+	return r.StartShaped(ctx, o, kind, Shape{})
+}
+
+// Shape is what a spawned agent's record holds beyond agentrt.StartOpts,
+// which the in-jail binaries share.
+type Shape struct {
+	// EgressClosed: Record.Egress is EgressClosed.
+	EgressClosed bool
+	// Input: Record.Input is set. InputDir is already in the workspace.
+	Input bool
+}
+
+// StartShaped is StartKind with sh.
+func (r *Runtime) StartShaped(ctx context.Context, o agentrt.StartOpts, kind string, sh Shape) error {
 	rec, err := r.newRecord(o, kind)
 	if err != nil {
 		return err
 	}
-	return r.create(ctx, rec, o.Instructions, o.Task)
+	if sh.EgressClosed {
+		rec.Egress = EgressClosed
+	}
+	rec.Input = sh.Input
+	if err := r.checkStartable(rec); err != nil {
+		return err
+	}
+	return r.createAgent(ctx, rec, o.Instructions, o.Task)
 }
 
-// create saves the new record rec (refused if one exists), writes its
-// instructions and starts it in a fresh session with task. On any failure
-// the started container, if any, is removed and the record and the
-// instructions file are deleted again.
-func (r *Runtime) create(ctx context.Context, rec Record, instructions, task string) error {
+// createAgent is create for an agent: its instructions, then a fresh
+// session with task.
+func (r *Runtime) createAgent(ctx context.Context, rec Record, instructions, task string) error {
+	return r.create(ctx, rec, func() error {
+		if err := r.writeInstructions(rec.Name, instructions); err != nil {
+			return err
+		}
+		return r.launch(ctx, rec, ModeFresh, task)
+	})
+}
+
+// create saves the new record rec (refused if one exists) and runs start,
+// its first start. On any failure the started container, if any, is
+// removed and the record and the instructions file are deleted again.
+func (r *Runtime) create(ctx context.Context, rec Record, start func() error) error {
 	unlock, err := r.lockAgent(ctx, rec.Name)
 	if err != nil {
 		return err
@@ -303,10 +342,7 @@ func (r *Runtime) create(ctx context.Context, rec Record, instructions, task str
 		}
 		return errors.Join(cause, r.c.Store.Remove(rec.Name), r.removeInstructions(rec.Name))
 	}
-	if err := r.writeInstructions(rec.Name, instructions); err != nil {
-		return undo(err)
-	}
-	if err := r.launch(ctx, rec, ModeFresh, task); err != nil {
+	if err := start(); err != nil {
 		return undo(err)
 	}
 	return nil
@@ -340,6 +376,9 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 	if !ok {
 		return fmt.Errorf("%w for agent %q", ErrNoRecord, agent)
 	}
+	if old.Kind == KindCommand {
+		return fmt.Errorf("%w (agent %q)", ErrRunsOnce, agent)
+	}
 	if old.HubDeletePending {
 		// The hub still holds the manager's record and a credential that
 		// works: nothing starts it until the migration confirms the delete.
@@ -349,7 +388,13 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 	if err != nil {
 		return err
 	}
-	if r.ours(row) && row.State == "running" && row.Labels[LabelRecord] == old.ID {
+	running := r.ours(row) && row.State == "running" && row.Labels[LabelRecord] == old.ID
+	if running && old.Egress == EgressClosed {
+		if running, err = r.keepSealed(ctx, old, row.ID); err != nil {
+			return err
+		}
+	}
+	if running {
 		// Already running: a resume asks for what is there. A stop that did
 		// not finish is running again by the record's account too.
 		if _, err := r.c.Store.Change(agent, func(rec *Record) error {
@@ -393,13 +438,17 @@ func (r *Runtime) resume(ctx context.Context, agent, task string, withTask bool)
 
 // launch is one start of rec, whose record already holds this start's id:
 // the leftover rule, the guest-side workspace and home checks, the staging,
-// then podman create, the env file's removal, podman init, the mount check
-// and podman start. The check reads the mounts of the initialized
+// then podman create, the env file's removal, podman init, the mount check,
+// a closed agent's network rules and podman start. Every start of every
+// agent's container goes through here. The check reads the mounts of the initialized
 // container, whose first process exists but has run nothing of the image,
 // so a container whose mounts are not the planned ones is removed before
 // any program of the agent's runs. On failure no container of this start
 // is left.
 func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) error {
+	if err := r.checkEgress(rec); err != nil {
+		return err
+	}
 	if err := r.clearLeftover(ctx, rec); err != nil {
 		return err
 	}
@@ -471,8 +520,22 @@ func (r *Runtime) launch(ctx context.Context, rec Record, mode, task string) err
 	if err := r.checkLiveMounts(ctx, id, want); err != nil {
 		return removeID(err)
 	}
+	closed, pid := rec.Egress == EgressClosed, 0
+	if closed {
+		if pid, err = r.sealEgress(ctx, rec.Name, id); err != nil {
+			return removeID(err)
+		}
+	}
 	if _, err := r.podman(ctx, runTimeout, rec.Name, "start", id); err != nil {
 		return removeID(err)
+	}
+	if closed {
+		if err := r.checkSealed(ctx, id, pid); err != nil {
+			return removeID(err)
+		}
+		if err := r.recordSealed(rec.Name, id); err != nil {
+			return removeID(err)
+		}
 	}
 	return nil
 }
@@ -560,8 +623,13 @@ func (r *Runtime) Suspend(ctx context.Context, agent, _ string) error {
 	return r.halt(ctx, agent, DesiredSuspended, NextContinue)
 }
 
-// Stop stops agent's container; its next start is a fresh session.
+// Stop stops agent's container; its next start is a fresh session. A
+// command run is ended for good (StopCommand).
 func (r *Runtime) Stop(ctx context.Context, agent, _ string) error {
+	if rec, ok, err := r.Record(agent); err == nil && ok && rec.Kind == KindCommand {
+		_, err := r.StopCommand(ctx, agent, cmdrun.EndedStopped)
+		return err
+	}
 	return r.halt(ctx, agent, DesiredStopped, NextFresh)
 }
 
@@ -577,6 +645,9 @@ func (r *Runtime) halt(ctx context.Context, agent, desired, next string) error {
 		return err
 	}
 	if _, err := r.c.Store.Change(agent, func(rec *Record) error {
+		if rec.Kind == KindCommand {
+			return fmt.Errorf("%w (agent %q)", ErrRunsOnce, agent)
+		}
 		rec.Desired, rec.NextStart = desired, next
 		return nil
 	}); err != nil {
@@ -694,6 +765,9 @@ func (r *Runtime) adopt(rec Record, instructions string) error {
 func (r *Runtime) prepareAdopt(rec Record) (Record, error) {
 	if err := CheckName(rec.Name); err != nil {
 		return Record{}, err
+	}
+	if rec.Kind == KindCommand {
+		return Record{}, fmt.Errorf("podmanrt: adopt %q: a command run is never adopted", rec.Name)
 	}
 	if rec.Desired != DesiredSuspended && rec.Desired != DesiredStopped {
 		return Record{}, fmt.Errorf("podmanrt: adopt %q: desired must be %s or %s", rec.Name, DesiredSuspended, DesiredStopped)

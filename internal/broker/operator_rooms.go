@@ -558,6 +558,9 @@ func (b *Broker) handleOperatorRoomsCandidates(w http.ResponseWriter, r *http.Re
 		out.Agents = append(out.Agents, RoomCandidate{Kind: string(rooms.KindAgent), Name: wk, Role: "worker"})
 	}
 	for _, rec := range b.workers.recordList() {
+		if rec.IsCommand() {
+			continue
+		}
 		if _, word := b.bookMember(rooms.Agent(rec.Name)); word == "" && rec.Name != b.managerSlug && !slices.Contains(b.roomsCfg.Workers, rec.Name) {
 			out.Agents = append(out.Agents, RoomCandidate{Kind: string(rooms.KindAgent), Name: rec.Name, Label: rec.Label, Role: "spawned"})
 		}

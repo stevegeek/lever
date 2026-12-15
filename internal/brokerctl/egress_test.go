@@ -1,0 +1,108 @@
+package brokerctl
+
+import (
+	"context"
+	"errors"
+	"io"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stevegeek/lever/internal/backend/registry"
+	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/proc"
+	"github.com/stevegeek/lever/internal/state"
+)
+
+// createRunner answers a start's guest calls up to podman create, which it
+// records and fails.
+type createRunner struct{ create []string }
+
+func (c *createRunner) Run(ctx context.Context, env map[string]string, name string, args ...string) (proc.Result, error) {
+	return c.RunStdin(ctx, nil, env, name, args...)
+}
+
+func (c *createRunner) RunIn(ctx context.Context, _ string, env map[string]string, name string, args ...string) (proc.Result, error) {
+	return c.RunStdin(ctx, nil, env, name, args...)
+}
+
+func (c *createRunner) RunStdin(_ context.Context, _ io.Reader, _ map[string]string, name string, args ...string) (proc.Result, error) {
+	argv := append([]string{name}, args...)
+	if name == "timeout" {
+		argv = args[2:]
+	}
+	switch {
+	case argv[0] == "podman" && argv[1] == "create":
+		c.create = argv
+		return proc.Result{Code: 125}, errors.New("exit status 125")
+	case argv[0] == "podman":
+		return proc.Result{}, nil
+	case strings.Contains(argv[2], `case "$w"`):
+		return proc.Result{Stdout: path.Join(argv[4], argv[5])}, nil
+	case strings.Contains(argv[2], `/home" || exit 1`):
+		return proc.Result{Stdout: argv[4] + "/" + argv[5] + "/home"}, nil
+	}
+	return proc.Result{}, nil
+}
+
+// What the broker asks for a spawned agent reaches podman: dropping either
+// part of the shape on the way would start an open agent, or one that can
+// write its input.
+func TestSpawnShapeReachesPodman(t *testing.T) {
+	stubGuestHome(t)
+	const capDrop, inputMount = "--cap-drop=all", ",dst=/workspace/input,ro"
+	for _, sh := range []broker.SpawnShape{{}, {EgressClosed: true}, {Input: true}, {EgressClosed: true, Input: true}} {
+		run := &createRunner{}
+		st := state.ForConfig(t.TempDir())
+		id, err := st.EnsureInstanceID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pr, err := HostRuntime(wiringApp(t.TempDir(), ""), st, run, "1000", id, "192.168.5.2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pr.SetMigrationDone(); err != nil {
+			t.Fatal(err)
+		}
+		o := adoptionOpts("s-aaaaaa")
+		o.Volumes[0].Source = pr.StartDir("s-aaaaaa")
+		err = BrokerRuntime(pr).(broker.ShapedRuntime).StartSpawnedShaped(context.Background(), o, sh)
+		if run.create == nil {
+			t.Fatalf("%+v: podman create did not run: %v", sh, err)
+		}
+		if got := slices.Contains(run.create, capDrop); got != sh.EgressClosed {
+			t.Errorf("%+v: closed in podman's argv = %v", sh, got)
+		}
+		if got := strings.Contains(strings.Join(run.create, " "), inputMount); got != sh.Input {
+			t.Errorf("%+v: the input in podman's argv = %v", sh, got)
+		}
+	}
+}
+
+// The runtime the broker serves with knows the broker's address as the guest
+// resolved it, and the broker whether the jail is closed.
+func TestDispatchConfigWiresEgress(t *testing.T) {
+	stubGuestHome(t)
+	be, err := registry.Select("orbstack", proc.RealRunner{}, "lever-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []config.EgressMode{config.EgressOpen, config.EgressClosed} {
+		app := wiringApp(t.TempDir(), "")
+		app.Egress = mode
+		app.Broker.JailPort = 9443
+		d, err := dispatchConfig(app, state.ForConfig(t.TempDir()), be, ServeEnv{JailUser: "jail", JailUID: "501", HostAliasIP: "192.168.5.2"}, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.Runtime.(brokerRuntime).BrokerAddr().String(); got != "192.168.5.2:9443" {
+			t.Errorf("%s: the runtime's broker address is %s", mode, got)
+		}
+		if d.JailClosed != (mode == config.EgressClosed) {
+			t.Errorf("%s: JailClosed = %v", mode, d.JailClosed)
+		}
+	}
+}

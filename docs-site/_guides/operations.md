@@ -173,6 +173,8 @@ templates:
     max_runtime: 30m          # optional: past 30 minutes from its spawn, act as on_deadline says
     on_deadline: destroy      # optional: stop (the default) or destroy
     messaging: none           # optional: it messages no one, and no agent messages it
+    egress: closed            # optional: it reaches the broker and nothing else
+    input_root: ~/inputs      # optional: a spawn may name a directory here as its input
 ```
 
 After `lever reload` (the broker reads templates at start):
@@ -229,6 +231,18 @@ and tokens can never name another agent.
   they are in no room and message no one, not even the manager, nothing but your own host note (`lever msg send`) reaches them, and the manager cannot
   read their inbox, and the web page cannot chat with a sealed one. Use it for agents that report
   through a tool or a file.
+- **A closed template.** `egress: closed` (with `llm_auth: api-key`) gives each agent of the
+  template a container that reaches the broker and nothing else, beside open agents in the same
+  instance: no internet, DNS, LAN or guest service, and no `manager.allow_ports`. A dial
+  elsewhere fails at once. The model and the broker's tools still work, so grant such a template
+  only tools you want it to reach out through. At every start Lever installs the rules and reads them
+  back before it starts the image, and checks once more after; when that fails the agent does not
+  start (`not-live` or `runtime-error`, and the cause in the broker's log). An existing agent of a template you
+  changed to `closed` is sealed at its next resume; one spawned closed stays closed when you drop
+  the key, so destroy it and spawn another to open it. `lever agent list` shows each template's and
+  agent's egress, and doctor's *spawned agents* row names the closed templates. `unproven` is an
+  agent that is to be closed while the container it runs in was not proven to be: resume it, and
+  Lever checks the rules there and then, and starts it again when they are missing.
 - **A time limit.** `max_runtime: 30m` gives each agent a deadline 30 minutes after its spawn,
   kept in its record. Past it, the broker refuses to start, resume or wake it (`past-deadline`),
   and within a minute stops it (`on_deadline: stop`, the default; stopped again if anything wakes
@@ -244,6 +258,15 @@ and tokens can never name another agent.
   with a bigger `--memory`. The new agent starts a fresh Claude Code conversation and catches up
   from the transcript; it gets only its template's grants. Note that the transcripts are then in
   the tree, where the manager can read them, like the rest of the workspace.
+- **An agent refused after a reboot ("its device number changed").** A spawned agent's record
+  names the directory spawn created for it, so that a workspace the manager swaps for another is
+  refused. Records from before 2.0.0-alpha.3 name it by device and inode, and on btrfs a reboot
+  changes the device number, so the agent is refused although its directory is the same; its
+  destroy keeps the workspace too. Check the directory is the agent's own (a real directory, whose
+  birth time, `stat -c %w`, matches its creation in `lever agent list`), then run
+  `lever agent rebind NAME --force`. Rebind refuses a link or a directory with another inode. An
+  agent spawned on alpha.3 or later, or whose record a broker read before the reboot, is
+  recorded by filesystem id and inode, which a reboot does not change.
 - **Clearing out destroyed agents.** `lever agent gc --older 30d --force` deletes the archives and
   conversation backups of agents destroyed at least 30 days ago and drops their records, keeping
   only their names so they are never used again (`--dry-run` lists what would go);
@@ -269,6 +292,44 @@ and tokens can never name another agent.
   [Spawning over ssh](#spawning-over-ssh).
 - **Not yet.** Doctor's per-agent network row skips spawned agents.
 
+### Giving an agent an input
+
+A template with `input_root` takes an input: a directory you (or the program that spawns) put
+directly under it before the spawn, such as a checkout to review.
+
+```console
+$ ls ~/inputs
+pr-412
+$ lever agent spawn reviewer --task-file brief.md --input pr-412
+```
+
+- **What the agent gets.** The broker copies `~/inputs/pr-412` into the new workspace as `input/`,
+  before the start, and the agent sees it at `/workspace/input`, mounted read-only from outside its
+  container. It is a snapshot: a later change to your directory does not reach it, and every
+  resume sees the same copy. Say in the task that it is there.
+- **What is refused.** The name is one plain directory name (letters, digits, `.`, `_` and `-`, at
+  most 128, starting with a letter or digit), and the directory a real one, not a link. The broker
+  reads all of it before it creates anything, and refuses the spawn (`bad-input`) when it is
+  missing, holds more than 2 GiB, 100,000 entries or 64 levels, holds a device, FIFO or socket, or
+  holds a symbolic link that is absolute or may lead out of it. Other links are copied as links.
+  The broker follows none, and runs nothing on the files, git included. `bad-input` comes before
+  any busy answer, so the same spawn is not worth a retry. A host with less than 1 GiB left beside
+  the input, at the start or while it copies, or an I/O error, is a `runtime-error` instead: the
+  input is not at fault.
+- **Modes.** The copy is its owner's only (`input/` is `0700`), and nothing in it is open to more
+  than its source was: a `0600` file stays `0600`. Only write access for group and others is
+  dropped, and the owner may always read and write.
+- **Yours stays yours.** The broker only reads `input_root`. Destroy archives or removes the copy
+  with the workspace; delete your directory when you no longer need it. The copy counts towards the
+  workspace archive's size. An agent restored from that archive gets `input/` as ordinary files,
+  which it can change.
+- **Who can name what.** Anyone who may spawn from the template may name any directory under its
+  `input_root`, so give ssh callers that must not read each other's inputs a template and an
+  `input_root` each. The manager and the chat page cannot name one. The copy lies in the tree, where
+  the manager can read it, but not change it.
+- **The content is not trusted.** An agent that reads a checkout reads what its author wrote,
+  `CLAUDE.md` files included. Pair an input you do not trust with `egress: closed` and few grants.
+
 ### Spawning over ssh
 
 Give the caller its own ssh key, and add it to the host user's `~/.ssh/authorized_keys` with a
@@ -291,7 +352,7 @@ and is the agent's task as typed.
 $ ssh lever-host spawn session --memory 8GiB PR 412: fix the flaky test < brief.md
 {"name":"s-k3f7qa","template":"session","label":"PR 412: fix the flaky test","memory":"8GiB","ok":true,"phase":"running","exit":0}
 $ ssh lever-host list
-{"ok":true,"templates":[{"name":"session","max_instances":8,"max_running":2,"instances":1,"running":1,"memory_sizes":["4GiB","8GiB","14GiB"],"memory_default":"4GiB"}],"agents":[...],"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128}}
+{"ok":true,"templates":[{"name":"session","max_instances":8,"max_running":2,"instances":1,"running":1,"memory_sizes":["4GiB","8GiB","14GiB"],"memory_default":"4GiB","egress":"closed"}],"agents":[...],"memory":{"budget_bytes":32212254720,"used_bytes":8589934592,"free_bytes":23622320128}}
 $ ssh lever-host suspend s-k3f7qa < /dev/null     # and resume
 $ ssh lever-host destroy s-k3f7qa --stop < /dev/null
 $ ssh lever-host archives < /dev/null
@@ -301,7 +362,7 @@ $ ssh lever-host restore s-k3f7qa --memory 16GiB < /dev/null
 $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 ```
 
-The whole grammar is `spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [LABEL...]`,
+The whole grammar is `spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...]`,
 `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
 `restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME` and `fetch NAME`. Each answer but a
 fetch's is one JSON line, with `ok`, and on a refusal
@@ -314,7 +375,8 @@ template, as a number and `MiB` or `GiB` (`8GiB`), and be one of the template's 
 (`bad-memory` otherwise); without it the spawn gets the template's default. A spawn or resume the
 memory budget has no room for is refused with `memory-busy`. `list` gives each agent's `memory`
 and `memory_bytes`, each template's `memory_sizes` and `memory_default`, and the instance's
-`memory` totals (counted over every agent, the key's or not; absent with no budget). It also gives
+`memory` totals (counted over every agent, the key's or not; absent with no budget), and each
+template's and agent's `egress` (`closed` or `open`, and for an agent `unproven`). It also gives
 each agent's `waiting_since` (while it waits at its prompt, as the broker last saw it; the agent
 reports its own activity, so take it as a hint that it has finished) and, for a template with
 `max_runtime`, its `deadline` and `on_deadline` (the broker's own record). A start or resume past
@@ -327,7 +389,15 @@ template lists them (`--obtain web.search,github.read`); an entry the template d
 refused with `bad-obtain`. The choice is kept in the agent's record: a broker restart keeps it, and
 a restore of the agent keeps it too (a grant the template has since dropped stays dropped). So one
 template can serve runs that need different tools. It narrows `obtain` only: the template's
-`delegate` grants are unchanged.
+`delegate` grants are unchanged. On an `api-key` instance the agent keeps the `llm.generate` grant
+lever adds for its model calls whatever `--obtain` names (naming it too is harmless); before
+2.0.0-alpha.3 a narrowed agent lost it and could not call its model.
+
+`--input NAME` gives the new agent a copy of the directory `NAME` under the template's `input_root`
+([above](#giving-an-agent-an-input)), and comes after `--memory` and `--obtain` and before the label.
+Written anywhere else, or as `--input=NAME`, it refuses the command, so a spawn never silently goes
+without its input. A missing or unsafe one is refused with `bad-input`, and nothing is created.
+`list --json` gives `takes_input: true` for a template with an `input_root`, and each agent's `input`.
 
 `tail NAME [--lines N]` prints the last rows of a running agent's screen as plain text (default 40 rows,
 at most 200), for a page that shows a job's latest output. The text is the agent's own and is never
@@ -370,6 +440,90 @@ suspend, resume, destroy, restore or archive delete, and its audit log names the
 spawn. A command the wrapper refuses itself (a bad command, a template or agent that is not the
 key's) never reaches the broker. Revoke the key
 by removing its line from `authorized_keys`; the agents it spawned stay until you destroy them.
+
+### Command runs
+
+A template of `kind: command` spawns no agent: each instance runs the template's `command` once,
+with no Claude, and Lever records how it ended. It is meant for a gate, such as a project's tests
+before a merge, that must not take an agent's word for the result:
+
+```yaml
+templates:
+  - name: gate
+    kind: command
+    command: [sh, -c, "make test"]
+    image: registry.example/ci-runner:2026-12   # holds the project's toolchain
+    prefix: g
+    dir_root: gates
+    input_root: ~/gate-inputs   # the caller puts the checkout here first
+    resources: {memory: 4GiB, cpu: "2"}
+    max_instances: 8
+    max_running: 2
+    max_runtime: 30m            # required: the run's hard bound
+    # egress unset: closed, it reaches nothing, the broker included
+    on_destroy: {workspace: archive}
+```
+
+```console
+$ ssh lever-host spawn gate --input pr-412 PR 412 < /dev/null
+{"name":"g-k3f7qa","template":"gate","label":"PR 412","ok":true,"phase":"running","input":"pr-412","egress":"closed","exit":0}
+$ ssh lever-host list --json < /dev/null
+{"ok":true,...,"agents":[{"name":"g-k3f7qa","template":"gate","state":"active","phase":"finished",...,"kind":"command","run":{"result":"failed","exit_code":2,"ended_by":"exit","finished_at":"2026-12-15T10:05:00Z"}}]}
+$ ssh lever-host fetch g-k3f7qa < /dev/null > run.tar     # lever-run/output.log, and results/ if it wrote one
+$ ssh lever-host destroy g-k3f7qa < /dev/null
+```
+
+- **What runs.** The template's `command` (only `lever.yaml` sets it), in `/workspace`, as uid 1000
+  with `HOME=/home/lever` and the `PATH` agents get, under podman's own init (`--init`: catatonit), with
+  the image's entrypoint cleared, every capability dropped, `no-new-privileges`, and the template's
+  memory and CPU limits. Its workspace is mounted read-write and its input, when it has one,
+  read-only at `/workspace/input`. It gets no credential, no ticket, no broker identity, no skill and
+  none of an agent's environment. A spawn takes no task (remote-verb: send nothing on stdin), no
+  `--obtain`, and needs `--input` when the template has an `input_root`.
+- **Egress.** Unset or `closed` runs it with no network at all (`--network none`): before it
+  starts, Lever reads the container's interfaces and refuses to start one that has any but
+  loopback. It needs no broker port, since a run talks to nothing. `open` (a run that fetches its
+  dependencies, say): the instance's egress, as for agents. Unlike an agent template's, a command
+  template's unset egress does not follow the instance's.
+- **The result is Lever's.** The host reads the container's state from podman once it has ended,
+  and the exit status of `podman start --attach`, which the attach writes beside the output once the
+  stream has ended: `result` is `passed` only when both say 0, else `failed` or `unknown`;
+  `ended_by` is `exit` (its own exit status), `signal` (status 129-192: 128 + a signal; a command
+  can also exit with such a status itself), `oom` (the kernel killed it for memory), `deadline`
+  (past `max_runtime`), `stopped` (destroyed or `lever stop` while it ran, or a `podman stop` from
+  outside Lever when podman tells so) or `lost` (`unknown`: the VM restarted, the container
+  vanished, the start never completed, the attach recorded no status within 30 seconds of the end,
+  or the two statuses disagree). A VM restart is told by the guest's boot id and pid 1's start
+  time, so the restart of an OrbStack machine, whose kernel keeps running, counts too. `exit_code` is given for `exit`, `signal` and a nonzero `oom`. `finished_at`
+  is podman's finish time; for `lost`, when Lever noticed. Nothing the command writes is read for
+  the result. The result proves only that the configured command exited 0: code in the repository
+  that the command runs (a test script, a Makefile) decides that status, so pass a reviewed or
+  trusted checkout, or a command that does not trust it.
+- **Once, never twice.** A run is started exactly once. A broker restart while it runs changes
+  nothing: the next list or the minute pass reads its result. A VM restart, or `lever up` after a
+  crash, ends it as `unknown` (`lost`), never as passed, and never starts it again. `lever stop`
+  stops a running one (`stopped`). Suspend, resume, start, restart, recycle, new-session, messages,
+  the web terminal, rooms, delegation and restore are refused (`command-run`), at load or at the
+  verb; the manager cannot spawn one.
+- **Output.** podman's attach copies the command's stdout and stderr, merged, into the VM outside
+  the container, where the command cannot rewrite it afterwards. Lever keeps the first and the last
+  1 MiB and marks the cut (`[lever cut the output here: ...]`). `fetch` returns it as
+  `lever-run/output.log` (a name nothing in `results/` can take), beside `results/` when the run
+  left one. The output is always sent: it does not count against the fetch limits, and `results/`
+  past them is left out, with `lever-run/results-not-sent` saying why. The tail is written once the
+  stream ends: read while the run goes on, the output is its first 1 MiB so far, followed by a Lever
+  note saying so; read just after the end, the fetch waits up to 10 seconds for the tail, and
+  without it ends the head with `[lever: the end of the output was not captured]`. A run with no
+  output kept fetches as `lever-run/output-not-kept`. Treat the output as untrusted text. Destroy,
+  whatever `on_destroy` says, keeps it as `output.log` in the run's archive directory, and a fetch
+  of the destroyed run returns it from there; a fetch during the destroy is refused (`busy`).
+- **Processes.** The command's processes live in its container: when the command exits, the
+  container ends and takes any process it left behind with it. At the deadline podman kills it; a
+  destroy or `lever stop` sends SIGTERM, then SIGKILL 10 seconds later.
+- **Lifetime.** A finished run frees its `max_running` slot and memory at once, but stays listed,
+  with its result, and fetchable until you destroy it; it counts against `max_instances` until then.
+  Its deadline is enforced by podman (`--timeout`) even with the broker down, and by the broker's
+  minute pass.
 
 ## Driving workers from a host program
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -28,6 +29,10 @@ type Config struct {
 	GuestHome       string // run user home in the guest; ResolveGuestHome
 	LockDir         string // host: per-agent lifecycle locks
 	InstructionsDir string // host: per-agent instructions files
+	// Broker is the broker's jail port on the host alias as the guest
+	// resolves it, the one address a closed agent may reach. Unset: no closed
+	// agent starts.
+	Broker netip.AddrPort
 	// Credential returns the subscription token; nil when no agent uses one.
 	Credential func() (string, error)
 	Now        func() time.Time
@@ -90,6 +95,9 @@ func New(c Config) (*Runtime, error) {
 	}
 	return &Runtime{c: c, heard: map[string]time.Time{}}, nil
 }
+
+// BrokerAddr is Config.Broker.
+func (r *Runtime) BrokerAddr() netip.AddrPort { return r.c.Broker }
 
 // guestHomeScript prints the run user's home and nothing else.
 const guestHomeScript = `printf %s "$HOME"`

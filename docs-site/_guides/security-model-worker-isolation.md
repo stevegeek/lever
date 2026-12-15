@@ -165,7 +165,9 @@ Two properties a shared namespace would give for free are preserved without it:
 - **Egress containment.** The allowlist is enforced on the jail's `OUTPUT` chain. pasta's userspace
   egress re-emerges as `OUTPUT` traffic in the jail netns, so it still traverses `LEVER_EGRESS`
   unchanged — a per-agent bridge/`FORWARD` topology would bypass it, but pasta does not
-  (private-range probes from inside an agent netns hit the chain's DROP rules).
+  (private-range probes from inside an agent netns hit the chain's DROP rules). An agent of a
+  template with `egress: closed` also has its own ruleset inside its netns
+  ([§2.2](/security-model/jail/)), so a closed agent and an open one can run side by side.
 
 ### 4.4 Residual: the manager's whole-tree reach
 
@@ -252,7 +254,8 @@ An agent spawned from a template is a worker in every check above: it mounts onl
 `<dir_root>/<name>`, holds only its template's grants, and is started and resumed through the same
 broker checks. What spawning adds, and how it is held:
 
-- **The spawner chooses only the task, a label and a memory size.** The size must be one of the
+- **The spawner chooses only the task, a label, a memory size and, on the host or over ssh, a subset
+  of the template's grants and an input.** The size must be one of the
   template's `memory_sizes`, matched by value; the broker refuses a spawn body with any other
   field, picks the name itself and builds the spec from the template alone. A template the manager
   may spawn from may obtain and delegate only what the manager obtains (config load enforces it),
@@ -410,6 +413,59 @@ broker checks. What spawning adds, and how it is held:
   some; only the operator can suspend another's agents. Bound each template with `max_running`
   and its `memory_sizes`, so that what the manager's and each key's templates can hold at once
   leaves room for the rest, or set `broker.memory_budget` with that in mind.
+
+**A spawn's input.** A template's `input_root` is the one host directory outside the tree the broker
+takes agent files from (`internal/broker/input.go`), on the word of the operator or an ssh caller,
+never the manager's or the page's. Config load refuses a root that holds or lies in the tree or the state directory, or
+that holds the config, the operator's home or a secret the config names, compared by identity, and
+each spawn compares it with the tree again. The caller gives one path component; the broker opens
+it as a real directory and walks it by handles, following no link and running nothing, checks it
+whole before it draws a name, and copies it through the new workspace's own handle, private to its
+owner (`input/` is `0700`) and with no file open to more than its source. It looks at the host's
+free space before and every 64 MiB during the copy. A link is
+copied only when it is relative and cannot lead out of the input. A hard link is a plain file to
+it: who may write to `input_root` decides what is in it. The runtime record says the
+agent has an input, so every start binds the copy read-only over `/workspace/input`, with the same
+kernel-side mount check as the workspace. The manager can read the copy; it cannot change it,
+since it sees every `dir_root` read-only.
+
+**Command runs.** A template of `kind: command` runs untrusted code (a project's tests) and must
+report its result to a gate that does not trust that code. How it is held:
+
+- **The command is the config's.** Only `lever.yaml` sets `command`. The spawn body has no field for
+  it; a task, `--obtain` and a restore are refused (`command-run`); the manager cannot spawn one
+  (refused at load and at the spawn). What a spawner chooses is the input, a label and a size.
+- **No agent, no identity.** The container runs the argv under podman's init (catatonit) with the
+  entrypoint cleared: no `lever-agent`, no ticket, no certificate, no token, no Claude, none of an
+  agent's environment. It is in no room and no registry of agents the broker drives: every worker
+  verb, message, terminal, delegation and file route answers as for a name that is no agent, or
+  refuses with `command-run`. Caps are all dropped, `no-new-privileges` is set, and it mounts only
+  its workspace and its input (read-only), checked kernel-side while the container is created and
+  before it starts, as for agents.
+- **Closed means no network.** A command template's egress is closed unless it sets `egress: open`.
+  Closed runs it with `--network none`; before the start,
+  the host reads `/proc/<pid>/net/dev` of the container's process and refuses a start that shows any
+  interface but `lo`. It needs no broker port, since it talks to nothing.
+- **The result is podman's.** The host reads `.State` from `podman inspect` (exit code, OOM flag,
+  start and finish times, whether it was stopped from outside) and the exit status of the attach,
+  which a guest process outside the container writes (temp file, then rename) after the stream
+  ended, and judges them; nothing in the workspace is read for it. `passed` needs both statuses to
+  be 0: a podman state that reads exit 0 without the attach having seen the end is not taken. A run
+  is started exactly once: the runtime record holds its container id and the guest's boot key (boot
+  id and pid 1's start time, so an OrbStack machine restart on a kernel that kept running counts)
+  before the start, and a container gone, a VM or machine that booted again, a start that never
+  completed, or an end with no attach status reads as `unknown`, never `passed`. A container created but never started is removed, never started late.
+- **Output outside the container.** podman's attach, a guest process outside the container, copies
+  stdout and stderr into the agent's home in the guest, first and last 1 MiB; the tail and then the
+  status are renamed into place once the stream ends, and an output read without them carries a
+  Lever note saying it is incomplete, never passing for whole. The command cannot reach that
+  directory, which is checked to lie outside the tree. Fetch returns it under `lever-run/`, outside
+  `results/`, so nothing the run writes takes its name.
+- **Residual.** The result says the configured command exited 0. Whatever that command runs (a
+  Makefile, a test script) is the repository's code and decides that status, so a checkout written
+  to pass can pass. The gate must run a command that does not trust the checkout, or a checkout
+  that was reviewed. Status 129-192 is read as a signal, which a command can also exit with on
+  purpose.
 
 ### 4.7 Rooms: who may message whom
 

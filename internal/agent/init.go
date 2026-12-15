@@ -259,7 +259,7 @@ func Init(ctx context.Context, c InitConfig) int {
 		return 0
 	}
 
-	env := withEnv(c.Env, harnessEnv)
+	env := agentEnv(c.Env, c.LLMAuth)
 	guardTestExec(c.Tmux)
 	argv, err := tmuxStartArgv(c.Tmux, c.Self, c.Workspace)
 	if err != nil {

@@ -129,6 +129,10 @@ func (b *Broker) handleOperatorAgentTail(w http.ResponseWriter, r *http.Request)
 		refuse(w, ReasonNotSpawned, "no agent "+boundedLogin(req.Name), http.StatusNotFound)
 		return
 	}
+	// A command run has no agent and no screen to read.
+	if b.refuseCommandRun(w, actor, "tail", req.Name) {
+		return
+	}
 	if b.capturePane == nil {
 		refuse(w, ReasonRuntimeUnavailable, "the broker cannot read an agent's screen", http.StatusBadGateway)
 		return

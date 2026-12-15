@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -97,6 +98,18 @@ func (b *Broker) llmProxyHandler() http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		// A closed agent reaches nothing through the model API either:
+		// no server-side tool, remote MCP server or source by URL.
+		if b.llmEgressClosed(caller) {
+			r2, status, err := closedLLMRequest(r)
+			if err != nil {
+				b.audit("llm", caller, "deny", "closed egress: "+err.Error(), "id", tokID)
+				b.usage.refused(r, caller, status)
+				writeLLMError(w, status, "lever: closed egress: "+err.Error())
+				return
+			}
+			r = r2
+		}
 		if b.oauthFile != "" {
 			tok, err := ReadOAuthToken(b.oauthFile)
 			if err != nil {
@@ -115,6 +128,15 @@ func (b *Broker) llmProxyHandler() http.Handler {
 		b.audit("llm", caller, "allow", "", "id", tokID)
 		rp.ServeHTTP(w, b.usage.withCall(r, caller))
 	})
+}
+
+// writeLLMError answers in the Messages API's error shape, so the agent's
+// client shows the message.
+func writeLLMError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	b, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "invalid_request_error", "message": msg}})
+	w.Write(b)
 }
 
 // llmPathAllowed matches the escaped path exactly against the endpoints

@@ -164,6 +164,15 @@ func (m *usageMeter) failed(r *http.Request, err error) {
 	}
 }
 
+// refused records a metered call the broker refused before the upstream
+// saw it.
+func (m *usageMeter) refused(r *http.Request, agent string, status int) {
+	if m == nil || !meteredPath(r.Method, r.URL.EscapedPath()) {
+		return
+	}
+	m.record(usageledger.Record{At: m.now(), Agent: agent, Status: status})
+}
+
 // meter wraps a metered answer's body so the usage it reports is recorded
 // when the proxy has copied it to the agent. An answer that is not 2xx is
 // recorded at once, with no counts.

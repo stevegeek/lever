@@ -156,6 +156,16 @@ func fromParentTree(opts map[string]mountOpts, target string, o mountOpts) bool 
 	return o.root == path.Join(parent.root, rel)
 }
 
+// ContainerPID is the guest pid of container ref's first process.
+// ErrContainerNotRunning when it has none; an initialized container, whose
+// process waits before the entrypoint, has one.
+func ContainerPID(ctx context.Context, r proc.Runner, ref string) (int, error) {
+	if strings.TrimSpace(ref) == "" || strings.HasPrefix(ref, "-") {
+		return 0, fmt.Errorf("reading a container's pid: invalid container reference %q", ref)
+	}
+	return containerPID(ctx, r, ref)
+}
+
 var pidRE = regexp.MustCompile(`^[0-9]{1,10}$`)
 
 func containerPID(ctx context.Context, r proc.Runner, ref string) (int, error) {

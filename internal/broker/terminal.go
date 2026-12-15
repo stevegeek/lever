@@ -297,6 +297,9 @@ func (b *Broker) handleOperatorAgentsTerminal(w http.ResponseWriter, r *http.Req
 		refuse(w, ReasonTermNotAllowed, "not allowed", http.StatusForbidden)
 		return
 	}
+	if IsAgentName(req.Agent) && b.refuseCommandRun(w, actor, "terminal", req.Agent) {
+		return
+	}
 	if !IsAgentName(req.Agent) || !b.paneAgent(req.Agent) {
 		b.audit("terminal", actor, "deny", "open: not an agent of this instance")
 		refuse(w, ReasonTermNoAgent, "no such agent", http.StatusNotFound)

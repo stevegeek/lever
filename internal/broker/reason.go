@@ -65,6 +65,8 @@ const (
 	ReasonTemplateFull       = "template-full"       // 409 (spawn): the template is at max_instances
 	ReasonTemplateBusy       = "template-busy"       // 409 (spawn, start, resume): the template is at max_running
 	ReasonMemoryBusy         = "memory-busy"         // 409 (spawn, start, resume): the memory budget has too little free
+	ReasonNotSuspended       = "not-suspended"       // 409 (update): the agent has a container; suspend it first
+	ReasonImageNotLoaded     = "image-not-loaded"    // 409 (update): the guest does not hold the template's image
 	ReasonBadMemory          = "bad-memory"          // 400 (spawn): a memory size the template does not offer
 	ReasonBadBudget          = "bad-budget"          // 400 (spawn): a token budget the template does not allow, or an instance that records no usage
 	ReasonBudgetSpent        = "budget-spent"        // 403 (/llm): the agent has used its token budget

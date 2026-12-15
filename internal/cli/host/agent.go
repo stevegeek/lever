@@ -24,18 +24,21 @@ import (
 // lever.yaml. Every verb goes through the broker's operator socket.
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Spawn and destroy agents from templates"}
-	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(),
+	cmd.AddCommand(newAgentSpawnCmd(), newAgentDestroyCmd(), newAgentListCmd(), newAgentFetchCmd(), newAgentTailCmd(), newAgentUpdateCmd(), newAgentGCCmd(), newAgentRebindCmd(), newAgentRemoteVerbCmd(),
 		newAgentArchivesCmd(), newAgentRestoreCmd(), newAgentArchiveDeleteCmd())
 	return cmd
 }
 
 // agentResult is the --json line of spawn and destroy.
 type agentResult struct {
-	Name     string `json:"name,omitempty"`
-	Template string `json:"template,omitempty"`
-	Label    string `json:"label,omitempty"`
-	Memory   string `json:"memory,omitempty"`
-	Input    string `json:"input,omitempty"`
+	Name string `json:"name,omitempty"`
+	// ImageID and ImageChanged are update's: the image the agent is on now.
+	ImageID      string `json:"image_id,omitempty"`
+	ImageChanged bool   `json:"image_changed,omitempty"`
+	Template     string `json:"template,omitempty"`
+	Label        string `json:"label,omitempty"`
+	Memory       string `json:"memory,omitempty"`
+	Input        string `json:"input,omitempty"`
 	// Egress is the new agent's posture (spawn).
 	Egress     string   `json:"egress,omitempty"`
 	OK         bool     `json:"ok"`
@@ -59,10 +62,10 @@ func agentExit(reason string) int {
 	switch reason {
 	case broker.ReasonTemplateFull, broker.ReasonTemplateBusy, broker.ReasonMemoryBusy:
 		return exitWorkerBusy
-	case broker.ReasonRunning:
+	case broker.ReasonRunning, broker.ReasonNotSuspended:
 		return exitWorkerNotStopped
 	case broker.ReasonNoTemplate, broker.ReasonBadLabel, broker.ReasonBadMemory, broker.ReasonBadBudget, broker.ReasonBadObtain, broker.ReasonBadInput, broker.ReasonNotSpawned, broker.ReasonNotYours, broker.ReasonBadRequest,
-		broker.ReasonNoArchive, broker.ReasonArchiveRefused, broker.ReasonNoResults, broker.ReasonResultsTooLarge:
+		broker.ReasonImageNotLoaded, broker.ReasonNoArchive, broker.ReasonArchiveRefused, broker.ReasonNoResults, broker.ReasonResultsTooLarge:
 		return exitWorkerRefused
 	case broker.ReasonBackupFailed:
 		return exitWorkerResumeFailed
@@ -549,6 +552,41 @@ func (l *lazyFile) Close() error {
 		return nil
 	}
 	return l.f.Close()
+}
+
+func newAgentUpdateCmd() *cobra.Command {
+	var asJSON bool
+	c := &cobra.Command{
+		Use:   "update NAME",
+		Args:  cobra.ExactArgs(1),
+		Short: "Put a suspended spawned agent on its template's current image",
+		Long: "Change the image a suspended (or stopped) spawned agent will run to the one its template names now,\n" +
+			"keeping its name, home, workspace and conversation: the agent is moved at its next resume, as the\n" +
+			"manager is moved at its next start. Use it after a template's image changes (a new Lever release, a\n" +
+			"toolchain update) for each long-lived agent: `lever worker suspend NAME`, then this, then\n" +
+			"`lever worker resume NAME`. Refused for a running agent (`not-suspended`) and when\n" +
+			"the image is not loaded in the VM (`image-not-loaded`: run `lever up`).",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			res := agentResult{Name: args[0]}
+			var resp broker.UpdateResponse
+			if _, err := agentRun(cmd, "update", broker.PathOperatorAgentUpdate, broker.UpdateRequest{Name: args[0]}, &resp, &res, asJSON); err != nil {
+				return err
+			}
+			res.OK = true
+			if asJSON {
+				printJSONLine(cmd, res)
+				return nil
+			}
+			if resp.Changed {
+				cmd.Printf("%s is on %s (%s); it runs there from its next resume.\n", safeToken(resp.Name), safeToken(resp.Image), safeToken(resp.ImageID))
+			} else {
+				cmd.Printf("%s was already on %s (%s).\n", safeToken(resp.Name), safeToken(resp.Image), safeToken(resp.ImageID))
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&asJSON, "json", false, "print one JSON object on stdout: name, ok, reason, error, exit")
+	return c
 }
 
 func newAgentTailCmd() *cobra.Command {

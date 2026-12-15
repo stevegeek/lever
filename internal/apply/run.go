@@ -152,6 +152,18 @@ type Deps struct {
 	// PruneImages removes dangling images after a load, so a rebuilt image does
 	// not grow the grow-only jail disk by a full image. Best-effort.
 	PruneImages func(ctx context.Context) error
+	// The build-image step's collaborators (buildimage.go); a plan with no
+	// image_build never calls them, and one that does and finds one nil fails
+	// that step.
+	BuildImage      func(ctx context.Context, req BuildRequest) (output string, err error)
+	ImageHeld       func(ctx context.Context, imageRef string) bool
+	ListBuiltImages func(ctx context.Context, repo string) ([]string, error)
+	RemoveImage     func(ctx context.Context, imageRef string) error
+	// UsedImages are the images the agent records name: a built image one of
+	// them still runs is never removed.
+	UsedImages func() ([]string, error)
+	// BuildLogDir is where a build's output is kept (host, private).
+	BuildLogDir string
 	// WarmImage starts imageRef once under the agents' user-namespace mapping
 	// so the first agent start finds podman's id-mapped layer copy built. It
 	// runs on an image the jail held already only when no finished warm-up of
@@ -370,7 +382,7 @@ func planHas(steps []Step, kind StepKind) bool {
 
 // stepLabel adds an image step's reference, since the plan can load several.
 func stepLabel(s Step) string {
-	if (s.Kind == KindLoadImage || s.Kind == KindWorkerAutostart) && s.Target != "" {
+	if (s.Kind == KindLoadImage || s.Kind == KindBuildImage || s.Kind == KindWorkerAutostart) && s.Target != "" {
 		return string(s.Kind) + " " + s.Target
 	}
 	return string(s.Kind)
@@ -384,6 +396,8 @@ func (r *run) step(ctx context.Context, s Step) error {
 		return runBrokerUp(ctx, r.d)
 	case KindLoadImage:
 		return runLoadImage(ctx, s, r.d, r.app)
+	case KindBuildImage:
+		return runBuildImage(ctx, s, r.d, r.app)
 	case KindMintManagerBootstrap:
 		return r.mintManagerBootstrap(ctx, s)
 	case KindStartManager:

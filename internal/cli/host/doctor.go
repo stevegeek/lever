@@ -262,6 +262,11 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 			out = append(out, r)
 		}
 	}
+	var held func(context.Context, string) bool
+	if ib, ok := b.(backend.ImageBuilder); ok {
+		held = ib.ImageHeld
+	}
+	out = append(out, checkTemplateImages(ctx, app, state, spawnedState, held)...)
 	return append(out, checkServiceHosts(ctx, app, state, servicehost.Probe)...)
 }
 

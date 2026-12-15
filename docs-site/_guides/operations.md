@@ -364,7 +364,7 @@ $ ssh lever-host archive-delete s-k3f7qa < /dev/null
 
 The whole grammar is `spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...]`,
 `destroy NAME [--stop]`, `suspend NAME`, `resume NAME`, `list [--json]`, `archives [--json]`,
-`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME` and `fetch NAME`. Each answer but a
+`restore NAME [--memory SIZE] [LABEL...]`, `archive-delete NAME`, `update NAME` and `fetch NAME`. Each answer but a
 fetch's is one JSON line, with `ok`, and on a refusal
 `reason`, `error` and `exit` (the process exits with the same code, as `lever agent` does). A
 refusal's `error` is a fixed sentence per reason: the broker's own text, which can name other
@@ -1040,7 +1040,11 @@ Every agent, the manager included, is a plain podman container that Lever starts
 - **The records** are on the host, in `.lever-state/runtime/` (see
   [what lever writes](#what-lever-writes-and-what-to-retain)). A worker's image, workspace,
   mounts, limits, model and auth mode are fixed when its record is created; only a recycle (or
-  purge, then start) changes them. The manager's record is different: `lever up` and
+  purge, then start) changes them. A spawned agent's **image** has its own verb: after the
+  template's `image` changes (or a Lever release changes the agent image), suspend each
+  long-lived agent, run `lever agent update NAME` and resume it: it keeps its name, home,
+  workspace and conversation and runs on the new image from then on (see
+  [Moving a long-lived agent to a new image](#moving-a-long-lived-agent-to-a-new-image)). The manager's record is different: `lever up` and
   `lever apply` write the config into it before every start of a manager that is not running, so a
   config change reaches the manager at its next start (`lever stop && lever up`). The broker never
   writes the manager's shape: its heal resumes the record as it is. With the state directory
@@ -1074,6 +1078,34 @@ Every agent, the manager included, is a plain podman container that Lever starts
 **What to back up.** For every agent, back up `.lever-state/runtime/` on the
 host and `~/.lever/agents/` in the VM. Copy the homes with the agents suspended (`lever stop
 --keep-vm`), so no agent writes its home during the copy.
+
+### Moving a long-lived agent to a new image
+
+A spawned agent runs on the image its record holds, the one its template named when it was
+spawned. A template's new image (a toolchain update, a Lever release that changes the agent image
+and its Jail ABI) therefore reaches an agent only when you move it. For each long-lived agent:
+
+```sh
+lever worker suspend NAME         # a running agent is refused
+lever up                          # loads the template's image into the VM, if it is not there yet
+lever agent update NAME           # or, over ssh: update NAME
+lever worker resume NAME
+```
+
+`update` changes the record and nothing else: the agent keeps its name, home, workspace and
+conversation, and its next start (`claude --continue`) is on the new image. It reads the image
+from the template, never from the caller, keeps podman's id of the image it verified in the record (the container still starts from the
+image name, so a tag moved after the update is what runs), and refuses a running agent (`not-suspended`), an agent
+whose template is gone, and an image the VM does not hold (`image-not-loaded`). An ssh key may
+update only agents it spawned.
+
+### The agent's PATH
+
+Every agent's `PATH` is fixed by Lever: `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/go/bin`.
+An `ENV PATH` in a template's image is ignored, so a tool the image installs elsewhere (a version
+manager's shims, a database's `bin` directory) is not found by name. Put the tool, or a link to
+it, in `/usr/local/bin`, or have the image set `BASH_ENV` to a file that extends `PATH`, which
+the shells an agent runs read.
 
 ### An agent that did not start
 
@@ -2013,6 +2045,193 @@ to `.gitignore` when the instance root is a repository. Details:
 To upgrade the image, replace the archive and run `lever apply` (the digest changes, so it
 streams), then `lever up --fresh` to recreate the manager onto it — a plain `up` (or `stop && up`)
 resumes the record on the image it was created with.
+
+## Health: is the instance up?
+
+`lever health` runs the essentials of `lever doctor` and exits non-zero
+when one fails, for a script or a monitor to read:
+
+```sh
+lever health            # a row for each check; exit 0 when all pass
+lever health --json     # {"ok": true, "checks": [{"name", "ok", "detail", "fix"}]}
+```
+
+The five rows are the broker (it answers on its port), the manager (its container runs and its last
+turn did not end in an error), the manager's image (its record runs the configured one), the VM's
+DNS (open egress only: a public name resolves) and the memory budget. Nothing is changed. A
+program on another machine asks the broker's own, narrower view over ssh: the remote-verb
+`health` prints one JSON line (`ok`, the manager's phase, how many other agents run, are suspended
+or are otherwise, and the memory budget) and exits non-zero when the manager is not running. It
+names no agent. Its counts, and the memory budget it reports, are of the whole instance, not of the
+key: like `list`, it shows an ssh key how loaded the instance is.
+
+## Backing up and restoring an instance
+
+An instance is three things on the host and one in the VM.
+
+| What | Where | Copy it | Needed to restore |
+|---|---|---|---|
+| **Config and boot files** | `lever.yaml` and every file it names at the instance root: prompts, instructions, `image_tar` archives, `templates_dir`, `image_build` contexts, and the secret files (`api_key_file`, `oauth_token_file`, `credential_file`, the operator's signing key, wherever they live) | any time: lever reads them (`lever init` and `lever apply` write only scaffolds and `.lever-state`) | **yes** |
+| **State** | `.lever-state/` (below) | after `lever stop`, for a consistent copy; a copy of a running instance catches each file at its own moment (JSON files are replaced by rename, but a log being appended can end in a half line, and two files may disagree) | **yes** |
+| **The tree** | the directory `tree:` names: the agents' workspaces | `lever tree snapshot` once [`tree_backup`](#tree-backups) is on, or a copy after `lever stop` | **yes** |
+| **The VM** | the agents' homes (each conversation), the container images, podman's store | not copied: `lever up` makes it again | no; see below |
+
+Inside `.lever-state/`:
+
+- **Identity and trust, restore all of it:** `ca.crt`, `ca.key`, `broker.key`, `broker.pub`,
+  `revocation.json`, `identity/` and `instance-id.json`. Without the CA every agent's certificate
+  stops verifying, without `identity/` the instance is another one to every room it was in, and
+  without `instance-id.json` (it also names the state directory the instance was made for) lever
+  makes a new id.
+- **Records and data:** `agents.json` (spawned agents' registry), `runtime/agents.json` and
+  `runtime/instructions/`, `chat/store/`, `chat-verified.jsonl`, `rooms/book.json`,
+  `sent-ledger/`, `files-ledger/`, `usage-ledger/`, `message-queue/`, `sessions.jsonl`,
+  `worker-sessions/`, `skills*.json`, `directives.json`, `daily-reset.json`, `push/` (the page's
+  notification subscriptions), `remote-audit.jsonl` and `voice-models/`.
+- **Archives and conversation backups:** `agent-archives/` (every destroyed agent's workspace and
+  conversation), `agent-conversations/` (the backups of spawned agents: daily for a long-lived one, and one at each destroy),
+  `conversations/` (the manager's last ten; `lever conversation backup` adds one now).
+- **The tree's snapshots:** `tree-backups/` (see [Tree backups](#tree-backups); copy it with
+  `lever tree lock -- <copy tool>`, which keeps garbage collection from changing it meanwhile).
+- **Not worth copying:** the `*.log` and `*.pid` files, `*.sock`, `*.lock`, `runtime/locks/`,
+  `logs/`, `tool-logs/`, `guest-logs/`.
+
+**What a lost VM costs.** The VM holds each agent's home, and so its conversation. `lever destroy`, or a
+VM that is gone, removes every agent's home and, with it, the agents' records
+(`runtime/agents.json`); the backups above stay. So what comes back is: the manager's
+conversation (`lever conversation restore`), every destroyed agent's workspace and conversation as
+a new agent (`lever agent restore NAME` spawns it again under a new name, from the archive), and
+everything in the state and the tree. Restoring `runtime/agents.json` from a backup brings back
+agent records whose homes are gone: such an agent starts with an empty home. A worker's or a live spawned agent's
+conversation comes back only from a backup of it: `lever conversation backup` is the manager's, and the
+broker's own backups of spawned agents are described under [Idle agents and backups](#spawned-agents).
+
+**Restore, onto a new or rebuilt VM, at the same path:**
+
+1. Install the same `lever` (or a newer one: see [upgrading](#installing-and-upgrading-without-a-terminal)).
+2. Put the backup back: the instance root's files, `.lever-state/` and the tree, at the path the
+   instance had. (`instance-id.json` names the state directory the instance was made for, so a
+   different path is [another instance](#two-instances-on-one-host), not a restore.) Put the
+   `image_tar` archives back too, or build them again.
+3. `lever up` (or `lever apply` from a script). It creates the VM, loads the images, starts the
+   broker with the restored CA and key, and starts the manager on a new conversation.
+4. `lever conversation restore` puts the manager's newest backup into it.
+5. `lever agent archives`, then `lever agent restore NAME` for each destroyed agent to bring back (each
+   becomes a new agent under a new name).
+
+`lever health` and `lever doctor` then say whether it is whole. The stack e2e does this: it backs up an
+instance, destroys the VM, deletes the instance's files, restores them and checks that the CA, the
+instance's identity, the chat history and the archives are the same and the manager's conversation
+is back.
+
+## Installing and upgrading without a terminal
+
+Everything here runs from a script: `lever apply` is `lever up` without the attach, and
+`lever health --json` is its check.
+
+**Install, at a pinned version** (`VERSION` such as `2.0.0`; Linux or macOS, `OS` and `ARCH` as the release names them):
+
+```sh
+base=https://github.com/stevegeek/lever/releases/download/v$VERSION
+curl -fsSLO "$base/lever_${VERSION}_${OS}_${ARCH}.tar.gz"
+curl -fsSLO "$base/checksums.txt"
+grep " lever_${VERSION}_${OS}_${ARCH}.tar.gz\$" checksums.txt | sha256sum -c -     # shasum -a 256 -c on macOS
+tar -xzf "lever_${VERSION}_${OS}_${ARCH}.tar.gz" -C /usr/local/bin      # as root, or name a directory of yours on PATH lever lever-tool-github lever-tool-whisper lever-tool-tts
+[ "$(lever version | cut -d' ' -f1)" = "$VERSION" ]
+```
+
+Then put the instance in place (its `lever.yaml` and files from your own repository, or `lever init` for a
+new one), the agent image where `lever.yaml` names it (an `image_tar` archive built where Docker is, as in
+[Deploying an image as an archive](#deploying-an-image-as-an-archive); a template can build its own
+on top of it with [`image_build`](#building-a-templates-image-from-a-recipe)), and run:
+
+```sh
+cd /path/to/instance && lever apply && lever health --json
+```
+
+`apply` exits non-zero at the first failed step and names it; another lever command holding the
+[lifecycle lock](#the-lifecycle-lock) makes it exit `6` (`--wait DURATION` waits for it).
+
+**Upgrade.** Read the release's changelog first: an entry under *Upgrade* says when the Jail ABI
+changed, which means the agent images must be rebuilt (`lever doctor` fails its version row until
+they are). Then, from the instance:
+
+```sh
+lever stop                       # suspends the manager and every agent; conversations are kept
+# install the new lever (as above), and the new image archive, or let image_build make the recipes' images
+lever apply && lever health --json
+```
+
+- **The manager** is started again by `apply` on the same conversation, on the image `lever.yaml`
+  names now (a manager keeps what it started with while it runs; `lever stop` and `lever up` is how
+  a change reaches it).
+- **Workers and spawned agents** stay suspended after the stop and the upgrade, until the manager,
+  `lever worker resume`, the ssh `resume` or `autostart` resumes them. A resume runs the image in the
+  agent's record, which is the one it was created on: a new image reaches a
+  spawned agent through [`lever agent update`](#moving-a-long-lived-agent-to-a-new-image) while it is suspended,
+  and a worker through its recycle.
+- **Nothing is lost:** conversations, workspaces, queued messages and archives are all in the state or the VM's
+  disk, which a stop keeps.
+
+The stack e2e covers this with a suspended spawned agent: it stays suspended across the stop and the
+`apply`, keeps its home and resumes on it.
+## Building a template's image from a recipe
+
+A template can name a recipe instead of a prebuilt image, so no image work is done on a personal
+machine (no Docker, no `docker save`, no archive to copy):
+
+```yaml
+templates:
+  - name: webapp
+    dir_root: webapps
+    image_build:
+      context: images/webapp        # at the instance root, outside the tree
+      args: {MISE_VERSION: 2026.11.7}
+    resources: {memory: 4GiB}
+    max_instances: 4
+    max_running: 2
+```
+
+```dockerfile
+# images/webapp/Containerfile
+ARG BASE
+FROM ${BASE}
+ARG MISE_VERSION
+RUN ...
+```
+
+`lever up` and `lever apply` build what is missing, as the step `build-image` (with progress, like
+`load-image`), inside the VM and on the manager's image, after the images are loaded. Packages
+download, so the instance's egress must be open. The build is not given a credential or the
+broker, and `--pull=never` means the only image it can start from is `${BASE}`. The image's name is
+a hash of everything in it: the recipe's files, the Containerfile's name, the arguments, the base
+image, Lever's version and the Jail ABI. So:
+
+- the same recipe is the same image and is built once;
+- after a Lever upgrade (a new version, often a new Jail ABI) or any change to the recipe, the next
+  `lever up` builds a new image, and agents spawned from then on run it;
+- agents already running keep their image; to move a long-lived one, [update it](#moving-a-long-lived-agent-to-a-new-image);
+- older built images that no agent record uses are removed after a build.
+
+A failed build fails the `lever up` with the template's name; its full output is in
+`.lever-state/image-builds/<template>.log`, and `lever doctor` shows each template's image as built,
+not built yet or failed (and agents still on an older one). A recipe's context holds regular files
+and directories only, so a link refuses it. The base image's identity counts, too: when the
+manager's image comes from an `image_tar`, a new archive is a new base.
+
+Some limits to know. The recipe's directory must sit beside the tree, never above it. The name of an
+image is made when the config loads, from the files as they are then: a file changed before the
+build ends the build (run `lever up` again). A base image loaded from the host's Docker (no
+`image_tar`) that is rebuilt under the same name is not seen as a change; a new Lever version, or
+an `image_tar` archive, is. The build's `RUN` steps use the VM's own network, so they can reach
+what the VM reaches; a recipe is as trusted as the `lever.yaml` that names it. Older built images
+are removed only after a build, and only for templates still in the config.
+
+**Moving an `image_tar` template to a recipe.** Put the project's Containerfile and the files it
+copies in a directory at the instance root, change its first line to `ARG BASE` and `FROM ${BASE}`
+(where it had `FROM lever-claude:<tag>`), and replace the template's `image` and `image_tar` with
+`image_build: {context: <dir>}`. `lever up` builds it. Agents spawned before the change keep the old image until
+you update them.
 
 ## Recovering the jail's podman store
 

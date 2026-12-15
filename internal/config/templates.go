@@ -28,9 +28,13 @@ type Template struct {
 	// DirRoot holds the instances' workspaces, tree-relative. It is disjoint
 	// from every worker dir, every other template's root and every
 	// protected directory.
-	DirRoot          string          `yaml:"dir_root"`
-	Image            string          `yaml:"image" json:",omitempty"`
-	ImageTar         string          `yaml:"image_tar" json:",omitempty"`
+	DirRoot  string `yaml:"dir_root"`
+	Image    string `yaml:"image" json:",omitempty"`
+	ImageTar string `yaml:"image_tar" json:",omitempty"`
+	// ImageBuild is a recipe Lever builds the template's image from, in its
+	// own VM, instead of Image or ImageTar (imagebuild.go). At load Image
+	// is set to the built image's name.
+	ImageBuild       *ImageBuild     `yaml:"image_build" json:",omitempty"`
 	Model            string          `yaml:"model" json:",omitempty"`
 	InstructionsFile string          `yaml:"instructions_file" json:",omitempty"`
 	ClaudeSettings   ClaudeSettings  `yaml:"claude_settings" json:",omitzero"`
@@ -363,6 +367,9 @@ func (a *App) validateTemplate(t Template) error {
 	}
 	if t.DirRoot == "" || !confinedRel(t.DirRoot) {
 		return fmt.Errorf("config: %s dir_root %q must be a relative path inside the tree, and not the tree itself", who, t.DirRoot)
+	}
+	if err := a.validateImageBuild(who, t); err != nil {
+		return err
 	}
 	if t.Image != "" {
 		if err := a.Security.validateImage(who+" image", t.Image); err != nil {

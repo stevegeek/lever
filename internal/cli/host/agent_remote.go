@@ -77,7 +77,7 @@ var remoteSinceRE = regexp.MustCompile(`^([0-9]{1,4}[dh]|[0-9]{4}-[0-9]{2}-[0-9]
 
 // remoteGrammar is the whole grammar, for refusals.
 const remoteGrammar = "spawn TEMPLATE [--memory SIZE] [--budget TOKENS] [--obtain TOOL.OP[,TOOL.OP...]] [--input NAME] [LABEL...] (brief on stdin) | destroy NAME [--stop] | suspend NAME | resume NAME | list [--json] | " +
-	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | tail NAME [--lines N] (its last screen rows as text) | usage [--since WHEN]"
+	"archives [--json] | restore NAME [--memory SIZE] [LABEL...] | archive-delete NAME | fetch NAME (a tar of its results/ on stdout) | tail NAME [--lines N] (its last screen rows as text) | update NAME (a suspended agent onto its template's current image) | health (the broker's view: is the manager up, how many agents run) | usage [--since WHEN]"
 
 // remoteRefusal is what the caller is told for a broker refusal: a fixed
 // text per reason, since the broker's own text is written for the operator
@@ -94,6 +94,10 @@ func remoteRefusal(reason string) string {
 		return "busy: the memory budget has too little free for that size; suspend one of your agents or pick a smaller size"
 	case broker.ReasonBadBudget:
 		return "the template has no such token budget: list --json shows its max_budget"
+	case broker.ReasonNotSuspended:
+		return "the agent is running: suspend it first"
+	case broker.ReasonImageNotLoaded:
+		return "the template's image is not loaded yet: the operator must run lever up"
 	case broker.ReasonBadMemory:
 		return "the template has no such memory size: list --json shows its memory_sizes"
 	case broker.ReasonTemplateBusy, broker.ReasonWorkerCap, broker.ReasonBusy:
@@ -277,6 +281,12 @@ func parseRemoteVerb(line string) (remoteVerb, error) {
 			}
 			v.since = w[2]
 		}
+	case v.verb == "health" && len(w) == 1:
+	case v.verb == "update" && len(w) == 2:
+		if err := name("agent", w[1]); err != nil {
+			return remoteVerb{}, err
+		}
+		v.name = w[1]
 	case v.verb == "tail" && (len(w) == 2 || len(w) == 4 && w[2] == "--lines"):
 		if err := name("agent", w[1]); err != nil {
 			return remoteVerb{}, err
@@ -764,6 +774,31 @@ func runRemoteVerb(cmd *cobra.Command, templates []string, as, configPath string
 			fmt.Fprintln(cmd.OutOrStdout(), resp.Text)
 		}
 		return nil
+	case "health":
+		// What the broker sees, with no agent named in it. The exit status
+		// says whether the manager runs.
+		var h broker.HealthResponse
+		if err := operatorGet(ctx, sock, broker.PathOperatorHealth, &h); err != nil {
+			return brokerFail(err, broker.PathOperatorHealth)
+		}
+		h.Manager = cmp.Or(safeToken(h.Manager), "unknown")
+		printJSONLine(cmd, h)
+		if !h.OK {
+			return cli.WithExitCode(errors.New("agent remote-verb: health: the manager is not running"), 1)
+		}
+		return nil
+	case "update":
+		if err := own(); err != nil {
+			return err
+		}
+		// The broker checks again that the agent is the caller's, takes the
+		// image from the template, and refuses a running agent.
+		var resp broker.UpdateResponse
+		if err := post(broker.PathOperatorAgentUpdate, broker.UpdateRequest{Name: v.name, By: by}, &resp); err != nil {
+			return err
+		}
+		res.OK, res.Name = true, v.name
+		res.ImageChanged, res.ImageID = resp.Changed, safeToken(resp.ImageID)
 	case "list":
 		list, err := registry(true)
 		if err != nil {

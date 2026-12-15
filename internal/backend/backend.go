@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/stevegeek/lever/internal/jail"
 	"github.com/stevegeek/lever/internal/proc"
 )
 
@@ -124,4 +125,13 @@ type Backend interface {
 	// Idempotent; a stopped machine is resumed by a subsequent EnsureUp.
 	Stop(ctx context.Context) error
 	Profile() Profile
+}
+
+// ImageBuilder is a backend that can build a template's image in its jail
+// (every backend lever ships embeds common.Base, which does).
+type ImageBuilder interface {
+	BuildImage(ctx context.Context, spec jail.BuildSpec) (string, error)
+	ImageHeld(ctx context.Context, imageRef string) bool
+	ListBuiltImages(ctx context.Context, repo string) ([]string, error)
+	RemoveBuiltImage(ctx context.Context, ref string) error
 }

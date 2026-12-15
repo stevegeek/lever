@@ -222,6 +222,9 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	if err := app.Validate(); err != nil {
 		return nil, err
 	}
+	if err := app.resolveImageBuilds(realTree); err != nil {
+		return nil, err
+	}
 	// After Validate, so manager.read_only and the worker dirs it consults
 	// are well formed.
 	if err := app.checkHostPathsOutsideTree(); err != nil {

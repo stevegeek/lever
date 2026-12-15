@@ -25,6 +25,29 @@ version bump moves the block under the new version heading.
   agent's last screen rows (default 40, at most 200) as plain text. The broker reads the agent's
   tmux window, removes every escape and control character from each row and cuts the answer to
   32 KiB. An ssh key tails only the agents it spawned, 30 times a minute.
+- **`lever health [--json]` and the remote-verb `health`.** The essentials of `lever doctor` for a
+  script or a monitor: the broker, the manager, the manager's image, the VM's DNS and the memory
+  budget, with a non-zero exit when one fails. Over ssh, `health` gives a key the broker's own view:
+  whether the manager runs and how many agents run or are suspended, naming none.
+- **Guides for backing up and restoring an instance, and for installing and upgrading from a
+  script.** What to copy, what a lost VM costs, the restore steps, an install at a pinned version
+  and what an upgrade does to running and suspended agents. The stack e2e backs an instance up,
+  destroys the VM, restores the files and checks the identity, the chat, the archives and the
+  manager's conversation, and upgrades with a suspended spawned agent.
+- **A template can build its own image: `image_build`.** A template names a recipe (a directory at
+  the instance root with a Containerfile and the files it copies, plus build arguments) instead of
+  `image` or `image_tar`. `lever up` and `lever apply` build what is missing in the VM, on the
+  manager's image, as the step `build-image`; the image's name is a hash of the recipe, the base,
+  Lever's version and the Jail ABI, so it is built once and again only when one of them changes.
+  Running agents keep their image (`lever agent update` moves one), older built images no record
+  uses are removed, a failed build keeps its log in `.lever-state/image-builds/`, and `lever doctor`
+  shows each template's image.
+- **`lever agent update NAME` and the remote-verb `update`: move a spawned agent to its template's
+  current image.** For a suspended or stopped spawned agent, the record is put on the image the
+  template names now and keeps podman's id of the image it verified; the agent keeps its name, home, workspace and
+  conversation and runs there from its next resume. A running agent, an image the VM does not hold
+  and a gone template are refused. An ssh key may update only the agents it spawned. The agent's
+  fixed `PATH` is now documented.
 
 ## [2.0.0-alpha.3] - 2026-12-15
 

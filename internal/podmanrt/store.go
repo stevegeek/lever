@@ -94,10 +94,11 @@ type Record struct {
 	ID          string            `json:"id"`   // 16 random bytes, hex; new at every create
 	Kind        string            `json:"kind"` // KindWorker | KindSpawned | KindManager | KindCommand
 	Image       string            `json:"image"`
-	Workspace   string            `json:"workspace"` // tree-relative directory; "." for the manager only
-	Mounts      []Mount           `json:"mounts"`    // extra binds: the start directory and shared folders
-	Env         map[string]string `json:"env"`       // non-secret container env
-	LLMAuth     string            `json:"llm_auth"`  // LLMAuthAPIKey | LLMAuthSubscription; "" for a command run
+	ImageID     string            `json:"image_id,omitempty"` // podman's id of Image when Reimage last set it
+	Workspace   string            `json:"workspace"`          // tree-relative directory; "." for the manager only
+	Mounts      []Mount           `json:"mounts"`             // extra binds: the start directory and shared folders
+	Env         map[string]string `json:"env"`                // non-secret container env
+	LLMAuth     string            `json:"llm_auth"`           // LLMAuthAPIKey | LLMAuthSubscription; "" for a command run
 	Model       string            `json:"model,omitempty"`
 	MemoryBytes int64             `json:"memory_bytes,omitempty"`
 	CPUs        string            `json:"cpus,omitempty"` // "1.5", "500m"; empty: the default; "0": no limit

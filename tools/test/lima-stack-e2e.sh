@@ -1200,7 +1200,11 @@ checkx "an --input for a template that takes none is refused" '[[ "$out" == *"\"
 checkx "a misplaced --input is refused" 'o=$(RV "spawn session x --input t-1" </dev/null); [[ "$o" == *"\"reason\":\"bad-request\""* ]]'
 checkx "a template not listed is refused" 'o=$(RV "spawn other" </dev/null); [[ "$o" == *"\"reason\":\"no-template\""* ]]'
 checkx "a destroyed agent of the operator's is not the key's" 'o=$(RV "destroy $S1" </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
+checkx "update refuses a running agent" 'o=$(RV "update $S3" </dev/null); [[ "$o" == *"\"reason\":\"not-suspended\""* ]]'
 checkx "the key suspends its agent" 'RV "suspend $S3" </dev/null | grep -q "\"ok\":true"'
+checkx "the key moves its suspended agent onto its template's image (update)" 'o=$(RV "update $S3" </dev/null); [[ "$o" == *"\"ok\":true"* && "$o" == *"\"image_id\":\""* ]]'
+checkx "the record holds the image's id" 'grep -q "\"image_id\"" "$INST/.lever-state/runtime/agents.json"'
+checkx "another key may not update it" 'o=$(cd "$HOME" && SSH_ORIGINAL_COMMAND="update $S3" "$LEVER" agent remote-verb --config "$INST/lever.yaml" --templates session --as other 2>/dev/null </dev/null); [[ "$o" == *"\"reason\":\"not-spawned\""* ]]'
 checkx "the key resumes its agent" 'RV "resume $S3" </dev/null | grep -q "\"ok\":true"'
 rd=$(RV "destroy $S3 --stop" </dev/null)
 echo "      | $rd" | cut -c1-300
@@ -1826,6 +1830,77 @@ checkx "no env file is left in the guest after the manager's start" '[ "$(G sh -
 tlen=$(MG sh -c 'printf %s "${CLAUDE_CODE_OAUTH_TOKEN:-}" | wc -c' 2>/dev/null | tr -d ' ')
 checkx "the token's length in the manager equals the file's (${tlen:-?} bytes)" '[ -n "$tlen" ] && [ "$tlen" = "$(printf %s "$OTOK" | wc -c | tr -d " ")" ]'
 checkx "the token is in no host log or record" '! grep -qs -- "$OTOK" "$INST/.lever-state/broker.log" "$WORK/up-sub.log" "$INST/.lever-state/runtime/agents.json"'
+
+# A template that builds its image from a recipe (T2041): the build runs in the
+# VM on the manager's image, the tag follows the recipe, an old agent keeps
+# its image, and an image no record uses is removed after a later build.
+# (Open egress and a state directory outside the tree, as above.)
+say "a template built from a recipe (image_build, T2041)"
+mkdir -p "$INST/images/rec"
+write_rec() {
+	cat > "$INST/images/rec/Containerfile" <<'CF'
+ARG BASE
+FROM ${BASE}
+ARG MARK=none
+RUN echo "$MARK" > /tmp/lever-build-mark
+# The build is no way to the host: its ssh port is refused or times out.
+RUN bash -c '! timeout 3 bash -c "exec 3<>/dev/tcp/192.168.5.2/22" 2>/dev/null'
+CF
+}
+set_mark() {
+	python3 - "$INST/lever.yaml" "$1" <<'PY'
+import re, sys
+p, mark = sys.argv[1], sys.argv[2]
+s = open(p).read()
+if "name: built\n" not in s:
+    s = s.replace("\ntemplates:\n", "\ntemplates:\n  - name: built\n    prefix: b\n    dir_root: builds\n    resources: {memory: 1GiB}\n    max_instances: 2\n    max_running: 1\n    spawners: [operator]\n    image_build:\n      context: images/rec\n      args: {MARK: \"%s\"}\n" % mark, 1)
+else:
+    s = re.sub(r'MARK: "[^"]*"', 'MARK: "%s"' % mark, s)
+open(p, "w").write(s)
+PY
+}
+built_refs() { P images --format '{{.Repository}}:{{.Tag}}' --filter reference=lever.local/build-built 2>/dev/null | sort; }
+mark_in() { P exec "lever--$1" cat /tmp/lever-build-mark 2>/dev/null; }
+write_rec
+set_mark one
+# A new template's directory is mounted into the manager when it starts.
+(cd "$INST" && timeout 900 "$LEVER" stop --keep-vm 2>&1) | tail -1 | sed 's/^/      | /'
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build1.log" 2>&1); rc=$?
+grep -E "build-image" "$WORK/up-build1.log" | tail -3 | sed 's/^/      | /'
+checkx "lever up builds the template's image ($rc)" '[ "$rc" = 0 ] && grep -q "build-image lever.local/build-built:.* ok" "$WORK/up-build1.log"'
+REF1=$(built_refs | head -1)
+checkx "the image is in the VM under a hash tag ($REF1)" '[[ "$REF1" =~ ^lever\.local/build-built:[0-9a-f]{16}$ ]]'
+doctor_run
+checkx "doctor shows the image as built, on the manager's image" '[[ "$(doctor_row "template image built")" == "✓ template image built — built: $REF1, on "* ]]'
+(cd "$INST" && GOPROXY=off timeout 900 "$LEVER" up --no-attach > "$WORK/up-build1b.log" 2>&1)
+checkx "a second lever up does not build it again" 'grep -q "already built" "$WORK/up-build1b.log"'
+rb=$(LA spawn built --task-file "$WORK/brief.md" --json)
+B1=$(printf '%s' "$rb" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
+checkx "an agent spawns from it ($B1)" '[[ "$B1" =~ ^b-[a-z2-7]{6}$ ]]'
+checkx "it runs the built image (the recipe's file is there)" '[ "$(mark_in "$B1")" = one ]'
+checkx "its record names the built image" 'grep -q "$REF1" "$INST/.lever-state/runtime/agents.json"'
+# The recipe changes: a new tag, built; the running agent keeps its image.
+set_mark two
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build2.log" 2>&1); rc=$?
+checkx "a changed recipe is built again ($rc)" '[ "$rc" = 0 ] && grep -q "build-image lever.local/build-built:.* ok" "$WORK/up-build2.log"'
+REF2=$(built_refs | grep -vx "$REF1" | head -1)
+checkx "under a new tag ($REF2); the old one stays while an agent runs it" '[ -n "$REF2" ] && [ "$REF2" != "$REF1" ] && built_refs | grep -qx "$REF1"'
+checkx "the agent started before the change keeps its image" '[ "$(mark_in "$B1")" = one ]'
+LA destroy "$B1" --stop --force >/dev/null
+rb=$(LA spawn built --task-file "$WORK/brief.md" --json)
+B2=$(printf '%s' "$rb" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)
+checkx "a new agent runs the new image ($B2)" '[[ "$B2" =~ ^b-[a-z2-7]{6}$ ]] && [ "$(mark_in "$B2")" = two ]'
+# A third build removes the first image: no record uses it any more.
+set_mark three
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build3.log" 2>&1); rc=$?
+checkx "a third recipe is built ($rc)" '[ "$rc" = 0 ] && grep -q "build-image lever.local/build-built:.* ok" "$WORK/up-build3.log"'
+checkx "the image no record uses is removed, the one a record uses stays" '! built_refs | grep -qx "$REF1" && built_refs | grep -qx "$REF2" && [ "$(built_refs | wc -l | tr -d " ")" = 2 ]'
+# A recipe that does not build fails the up, naming the template and the log.
+printf 'ARG BASE\nFROM ${BASE}\nRUN false\n' > "$INST/images/rec/Containerfile"
+(cd "$INST" && GOPROXY=off timeout 1800 "$LEVER" up --no-attach > "$WORK/up-build4.log" 2>&1); rc=$?
+checkx "a recipe that fails fails the up, naming the template and the kept log ($rc)" '[ "$rc" != 0 ] && grep -q "template built: the image build failed" "$WORK/up-build4.log" && grep -q "build failed" "$INST/.lever-state/image-builds/built.log"'
+checkx "and the image of the running agent is untouched" '[ "$(mark_in "$B2")" = two ]'
+LA destroy "$B2" --stop --force >/dev/null
 
 # Backup and restore (T2029): the instance's files copied after a stop, the VM
 # destroyed, the files put back, and lever up: the identity, the chat and the

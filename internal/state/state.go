@@ -87,6 +87,10 @@ func (s State) RuntimeInstructions(name string) string {
 	return filepath.Join(s.RuntimeDir(), "instructions", name+".md")
 }
 
+// ImageBuildLogs holds the output of each template's last image build
+// (image_build), <template>.log.
+func (s State) ImageBuildLogs() string { return filepath.Join(s.Dir, "image-builds") }
+
 // AgentArchives holds the workspaces destroy archived (0700).
 func (s State) AgentArchives() string { return filepath.Join(s.Dir, "agent-archives") }
 

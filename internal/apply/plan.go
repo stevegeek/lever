@@ -13,6 +13,10 @@ type StepKind string
 const (
 	KindBrokerUp  StepKind = "broker-up"
 	KindLoadImage StepKind = "load-image"
+	// KindBuildImage builds a template's image from its image_build recipe in
+	// the jail, on top of the manager's image (buildimage.go). Plan emits one per
+	// such template, after the load-image steps.
+	KindBuildImage StepKind = "build-image"
 	// KindMintManagerBootstrap mints the manager's enrolment ticket and
 	// stages it in the manager's start directory in the guest (see
 	// Deps.StageManagerTicket).
@@ -36,6 +40,8 @@ type Step struct {
 	Kind    StepKind
 	Target  string
 	TarPath string
+	// Template is the template a build-image step builds for.
+	Template string
 }
 
 type PlanOpts struct {
@@ -88,10 +94,18 @@ func Plan(a *config.App, opts PlanOpts) []Step {
 	for _, g := range a.Workers {
 		addLoad(a.WorkerImage(g), a.WorkerImageTarPath(g))
 	}
+	var builds []Step
 	for _, t := range a.Templates {
+		if t.ImageBuild != nil {
+			// Built in the jail, not loaded: there is no host image or archive.
+			builds = append(builds, Step{Kind: KindBuildImage, Target: t.ImageBuild.Ref, Template: t.Name})
+			continue
+		}
 		g := t.Worker(t.Name)
 		addLoad(a.WorkerImage(g), a.WorkerImageTarPath(g))
 	}
+	// After every load: a build starts from the manager's image.
+	steps = append(steps, builds...)
 	// The enrol ticket is minted just before spawn so its TTL cannot run out.
 	steps = append(steps, Step{Kind: KindMintManagerBootstrap, Target: a.Tree})
 	steps = append(steps, Step{Kind: KindStartManager, Target: a.Name})

@@ -403,6 +403,7 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 			Handler: func(c captool.ValidatedContext, a map[string]string) (any, error) {
 				ctx, err := callCtx(o.tree, c)
 				if err != nil {
+					p.Log.Warn("github.push refused", "caller", c.Caller, "why", err.Error(), "hint", "an older broker sends no X-Lever-Workspace: upgrade it with the tool")
 					return nil, err
 				}
 				return asResult(p.Push(ctx, c.Caller, a["repo"], a["branch"], a["bundle"]))
@@ -422,6 +423,7 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 			Handler: func(c captool.ValidatedContext, a map[string]string) (any, error) {
 				ctx, err := callCtx(o.tree, c)
 				if err != nil {
+					p.Log.Warn("github.fetch refused", "caller", c.Caller, "why", err.Error(), "hint", "an older broker sends no X-Lever-Workspace: upgrade it with the tool")
 					return nil, err
 				}
 				return asResult(p.Fetch(ctx, c.Caller, a["repo"], a["branch"], a["bundle"]))

@@ -758,7 +758,6 @@ func TestValidateFetchBranch(t *testing.T) {
 // root.
 func TestBundlesLiveInTheCallersWorkspace(t *testing.T) {
 	r, work := newTestRemote(t, repo)
-	r.private = true
 	p, tree, _ := newPusher(t, r)
 	p.Scoped = fixedToken("ghs_TESTTOKEN")
 	ws1, ws2 := filepath.Join(tree, "sessions", "s-aaaaaa"), filepath.Join(tree, "sessions", "s-bbbbbb")
@@ -792,5 +791,30 @@ func TestBundlesLiveInTheCallersWorkspace(t *testing.T) {
 	_, err := p.Push(c2, "s-bbbbbb", repo, "agent/x", "y.bundle")
 	if err == nil || strings.Contains(err.Error(), ws2) {
 		t.Fatalf("host path in the error: %v", err)
+	}
+}
+
+// A workspace directory swapped for a link, after the broker named it, is
+// not followed: the walk from the tree covers every component.
+func TestWorkspaceSwappedForALinkIsRefused(t *testing.T) {
+	r, _ := newTestRemote(t, repo)
+	p, tree, _ := newPusher(t, r)
+	p.Scoped = fixedToken("ghs_TESTTOKEN")
+	elsewhere := t.TempDir()
+	ws := filepath.Join(tree, "sessions", "s-aaaaaa")
+	if err := os.MkdirAll(filepath.Dir(ws), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Fetch(WithWorkspace(context.Background(), ws), "s-aaaaaa", repo, "main", "f.bundle"); err == nil {
+		t.Fatal("a linked workspace was written through")
+	}
+	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
+		t.Fatalf("wrote outside the tree: %v", ents)
+	}
+	if _, err := p.Push(WithWorkspace(context.Background(), filepath.Join(tree, "..", "x")), "s", repo, "agent/x", "x.bundle"); err == nil {
+		t.Fatal("a workspace outside the tree was accepted")
 	}
 }

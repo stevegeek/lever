@@ -75,12 +75,20 @@ func workspaceOf(ctx context.Context) string {
 	return ws
 }
 
-// treeFor is the directory the call's bundles live under.
-func (p *Pusher) treeFor(ctx context.Context) string {
-	if ws := workspaceOf(ctx); ws != "" {
-		return ws
+// bundleAt is the root and the tree-relative path of the call's bundle file
+// name: always anchored on the instance tree, so the no-link walk covers every
+// component from the tree down to the file (a workspace directory swapped for a
+// link is refused), with the caller's workspace inside it when the call has one.
+func (p *Pusher) bundleAt(ctx context.Context, name string) (root, rel string, err error) {
+	ws := workspaceOf(ctx)
+	if ws == "" {
+		return p.Tree, path.Join(BundleDir, name), nil
 	}
-	return p.Tree
+	r, err := filepath.Rel(p.Tree, ws)
+	if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return "", "", errors.New("the workspace is outside the instance tree")
+	}
+	return p.Tree, path.Join(filepath.ToSlash(r), BundleDir, name), nil
 }
 
 // Result is what the agent gets back.
@@ -151,7 +159,7 @@ func (p *Pusher) Push(ctx context.Context, caller, repo, branch, bundle string) 
 	defer os.RemoveAll(tmp)
 	copyPath := filepath.Join(tmp, "in.bundle")
 	var size int64
-	if bundleSHA, size, err = p.copyBundle(p.treeFor(ctx), bundle, copyPath); err != nil {
+	if bundleSHA, size, err = p.copyBundle(ctx, bundle, copyPath); err != nil {
 		return Result{}, err
 	}
 	if err := p.charge(caller, size); err != nil {
@@ -246,8 +254,12 @@ func (p *Pusher) Push(ctx context.Context, caller, repo, branch, bundle string) 
 // copyBundle copies the agent's bundle into a private file: no symlink on any
 // component, no hard link, at most MaxBundle bytes. git reads only the copy,
 // so the agent cannot swap the file mid-flow.
-func (p *Pusher) copyBundle(tree, name, dst string) (string, int64, error) {
-	f, _, err := fsutil.OpenInTreeNoLinks(tree, path.Join(BundleDir, name), p.MaxBundle)
+func (p *Pusher) copyBundle(ctx context.Context, name, dst string) (string, int64, error) {
+	root, rel, err := p.bundleAt(ctx, name)
+	if err != nil {
+		return "", 0, err
+	}
+	f, _, err := fsutil.OpenInTreeNoLinks(root, rel, p.MaxBundle)
 	if err != nil {
 		if errors.Is(err, fsutil.ErrSymlink) || errors.Is(err, fsutil.ErrHardLink) {
 			return "", 0, fmt.Errorf("bundle %s: refused (a symbolic or hard link): %w", name, err)

@@ -2,6 +2,7 @@ package chatclient
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"net"
@@ -176,5 +177,69 @@ func TestCentralOversizedAnswer(t *testing.T) {
 	}
 	if c.Stats().Breaches != 1 {
 		t.Fatalf("stats %+v", c.Stats())
+	}
+}
+
+// A member's client reads the shared rooms it is in with each member's key,
+// reads another instance's message in one, and checks its signature against
+// the directory's key; a non-member's directory is empty.
+func TestSharedDirectoryAndForeignRead(t *testing.T) {
+	srvID, a, b, c := newIdentity(t), newIdentity(t), newIdentity(t), newIdentity(t)
+	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID, Pins: []identity.Pin{a.Pin(), b.Pin(), c.Pin()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	url := "https://" + srv.Addr().String()
+	room, err := srv.CreateSharedRoom("ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetRoomMember(room.ID, a.ID(), []string{"alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetRoomMember(room.ID, b.ID(), []string{"beta"}); err != nil {
+		t.Fatal(err)
+	}
+	cl := func(id *identity.Identity) *Client {
+		x, err := NewCentral(url, srvID.Pin(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(x.Close)
+		return x
+	}
+	ca, cb, cc := cl(a), cl(b), cl(c)
+	mid, _ := ids.NewMessage(a.ID())
+	from, to := "agent:"+ids.Agent(a.ID(), "alpha"), "agent:"+ids.Agent(b.ID(), "beta")
+	m := msgstore.Message{ID: mid, Room: room.ID, From: from, To: []string{to}, Kind: msgstore.KindMsg, Text: "hello b", Time: t0,
+		States: map[string]string{to: msgstore.StatePending}}
+	m.Sig = a.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+	if _, err := ca.Post(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := cb.Directory(ctx)
+	if err != nil || len(dir) != 1 || dir[0].ID != room.ID || len(dir[0].Members) != 2 {
+		t.Fatalf("directory %+v %v", dir, err)
+	}
+	var aKey ed25519.PublicKey
+	for _, mem := range dir[0].Members {
+		if mem.Instance == a.ID() {
+			aKey = mem.Key
+		}
+	}
+	msgs, _, err := cb.History(ctx, room.ID, 0, 0, 0)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("B reads: %v %v", msgs, err)
+	}
+	got := msgs[0]
+	if !identity.VerifyMessage(aKey, identity.MessageFields{ID: got.ID, Room: got.Room, From: got.From, To: got.To, Kind: got.Kind, Tier: got.Tier, Time: got.Time, Text: got.Text}, got.Sig) {
+		t.Fatal("A's signature does not verify against the directory's key")
+	}
+	if empty, err := cc.Directory(ctx); err != nil || len(empty) != 0 {
+		t.Fatalf("C's directory %v %v", empty, err)
 	}
 }

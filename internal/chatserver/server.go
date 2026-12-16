@@ -121,11 +121,14 @@ type Server struct {
 	// stores are the opened stores by instance UUID. A revoked instance's
 	// stays, so approving it again reuses the one store (a second would
 	// keep its own room state over the same directory).
-	stores map[string]*msgstore.Store
-	reg    *Registry      // central mode: who is served and who asked
-	admin  *unixTransport // central mode: the operator's socket
-	card   json.RawMessage
-	now    func() time.Time
+	stores   map[string]*msgstore.Store
+	reg      *Registry      // central mode: who is served and who asked
+	book     *sharedBook    // central mode: the shared rooms
+	sharedT  *tenant        // central mode: the store they live in, and its quota
+	serverID string         // central mode: the server's own id, which owns shared rooms
+	admin    *unixTransport // central mode: the operator's socket
+	card     json.RawMessage
+	now      func() time.Time
 
 	unlock func()
 	once   sync.Once
@@ -209,6 +212,9 @@ func Listen(cfg Config) (*Server, error) {
 	}
 	s.reg = reg
 	reg.canServe = func(p identity.Pin) error {
+		if p.ID == cfg.Server.ID() {
+			return errors.New("an instance cannot have the server's own id")
+		}
 		return storeBoundTo(filepath.Join(cfg.StateDir, storeDir, p.ID), p)
 	}
 	for _, p := range reg.Pins() {
@@ -217,6 +223,19 @@ func Listen(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
+	s.serverID = cfg.Server.ID()
+	if s.book, err = openSharedBook(cfg.StateDir, s.serverID, s.now); err != nil {
+		unlock()
+		return nil, err
+	}
+	sst, err := msgstore.Open(filepath.Join(cfg.StateDir, sharedStoreDir))
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	sst.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
+	sq := sharedQuota
+	s.sharedT = &tenant{instance: s.serverID, store: sst, quota: &sq}
 	adir := filepath.Dir(AdminSocket(cfg.StateDir))
 	if err = os.MkdirAll(adir, 0o700); err == nil {
 		err = os.Chmod(adir, 0o700)
@@ -474,6 +493,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/rooms/{room}/messages", s.history)
 	mux.HandleFunc("POST /v1/rooms/{room}/marks", s.mark)
 	mux.HandleFunc("POST /v1/summary", s.summary)
+	mux.HandleFunc("GET /v1/shared", s.directory)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, http.StatusNotFound, WordNotFound, "")
 	})
@@ -580,6 +600,80 @@ func (s *Server) Members() []Member {
 		return nil
 	}
 	return s.reg.Members()
+}
+
+// SharedRooms lists the shared rooms.
+func (s *Server) SharedRooms() []SharedRoom {
+	if s.book == nil {
+		return nil
+	}
+	return s.book.list()
+}
+
+// CreateSharedRoom makes a shared room with no members.
+func (s *Server) CreateSharedRoom(name string) (SharedRoom, error) {
+	if s.book == nil {
+		return SharedRoom{}, ErrNoRoom
+	}
+	return s.book.create(name)
+}
+
+// DeleteSharedRoom stops serving a shared room. Its messages stay on disk.
+func (s *Server) DeleteSharedRoom(id string) error {
+	if s.book == nil {
+		return ErrNoRoom
+	}
+	return s.book.remove(id)
+}
+
+// SetRoomMember adds a served instance to a shared room, or sets which of its
+// agents may be named there.
+func (s *Server) SetRoomMember(room, instance string, agents []string) error {
+	if s.book == nil {
+		return ErrNoRoom
+	}
+	if !s.served(instance) || instance == s.serverID {
+		return ErrNotServed
+	}
+	return s.book.setMember(room, instance, agents)
+}
+
+// RemoveRoomMember takes an instance out of a shared room.
+func (s *Server) RemoveRoomMember(room, instance string) error {
+	if s.book == nil {
+		return ErrNoRoom
+	}
+	return s.book.removeMember(room, instance)
+}
+
+// directory answers the caller's shared rooms with their members' keys.
+// Members the server no longer serves are left out.
+func (s *Server) directory(w http.ResponseWriter, r *http.Request) {
+	who, _, ok := s.tenantOf(w, r)
+	if !ok || !noBody(w, r) {
+		return
+	}
+	out := SharedDirectory{Rooms: []SharedRoomView{}}
+	if s.book != nil {
+		keys := map[string][]byte{}
+		for _, p := range s.reg.Pins() {
+			keys[p.ID] = p.Key
+		}
+		names := map[string]string{}
+		for _, m := range s.reg.Members() {
+			names[m.ID] = m.Name
+		}
+		for _, sr := range s.book.roomsOf(who.Instance) {
+			v := SharedRoomView{ID: sr.ID, Name: sr.Name, Members: []SharedMemberView{}}
+			for _, m := range sr.Members {
+				if k, ok := keys[m.Instance]; ok {
+					v.Members = append(v.Members, SharedMemberView{Instance: m.Instance, Name: names[m.Instance], Key: k, Agents: m.Agents})
+				}
+			}
+			out.Rooms = append(out.Rooms, v)
+		}
+	}
+	writeJSON(w, out)
 }
 
 // Approve serves the instance whose request is id, once the operator types

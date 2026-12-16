@@ -70,6 +70,31 @@ type ConnectAnswer struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
+// SharedDirectory is the answer to GET /v1/shared: the shared rooms the
+// caller is a member of, with each member's key, so the caller's broker can
+// check a message another instance signed. The server vouches for the
+// members here: a broker takes a foreign key from this answer, over the
+// connection it pinned the server on, and from nowhere else.
+type SharedDirectory struct {
+	Rooms []SharedRoomView `json:"rooms"`
+}
+
+// SharedRoomView is one shared room in the directory.
+type SharedRoomView struct {
+	ID      string             `json:"id"`
+	Name    string             `json:"name"`
+	Members []SharedMemberView `json:"members"`
+}
+
+// SharedMemberView is one member of a shared room: the instance, its name as
+// its card says it, its public key and the agents of it that may be named.
+type SharedMemberView struct {
+	Instance string   `json:"instance"`
+	Name     string   `json:"name,omitempty"`
+	Key      []byte   `json:"key"`
+	Agents   []string `json:"agents"`
+}
+
 // PostAnswer is the answer to a post: the message's sequence number in its
 // room. A replay of a stored post answers its first number.
 type PostAnswer struct {

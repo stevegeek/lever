@@ -74,7 +74,63 @@ func newChatAdminCmd() *cobra.Command {
 				return adminAct(cmd, client, apath, chatserver.AdminAction{ID: args[0]}, done+" "+args[0])
 			}}
 	}
-	c.AddCommand(list, approve,
+	roomCmd := &cobra.Command{
+		Use:   "room",
+		Short: "Make shared rooms, and say which instances and agents are in them",
+		Long: "A shared room is a room on the server that more than one of its instances may read and post in.\n" +
+			"Nothing is shared by default: an instance is in a room only once you add it here, with the agents\n" +
+			"of it that may take part (people of an instance may always take part). An instance's own operator\n" +
+			"must also opt in on its side before its agents see the room.",
+	}
+	roomDo := func(cmd *cobra.Command, apath string, a chatserver.AdminRoomAction) (chatserver.SharedRoom, error) {
+		ac, err := client()
+		if err != nil {
+			return chatserver.SharedRoom{}, err
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+		defer cancel()
+		r, err := ac.Room(ctx, apath, a)
+		if err != nil {
+			return r, cli.WithExitCode(fmt.Errorf("chat admin: %w", err), 1)
+		}
+		return r, nil
+	}
+	roomCmd.AddCommand(
+		&cobra.Command{Use: "create NAME", Args: cobra.ExactArgs(1), Short: "Make a shared room with no members",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				r, err := roomDo(cmd, chatserver.AdminPathRoomCreate, chatserver.AdminRoomAction{Name: args[0]})
+				if err == nil {
+					cmd.Println("created room", termsafe.Sanitize(r.ID))
+				}
+				return err
+			}},
+		&cobra.Command{Use: "delete ROOM", Args: cobra.ExactArgs(1), Short: "Stop serving a shared room (its messages stay on disk)",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				_, err := roomDo(cmd, chatserver.AdminPathRoomDelete, chatserver.AdminRoomAction{Room: args[0]})
+				if err == nil {
+					cmd.Println("deleted room", termsafe.Sanitize(args[0]))
+				}
+				return err
+			}},
+		&cobra.Command{Use: "add ROOM INSTANCE [AGENT...]", Args: cobra.MinimumNArgs(2),
+			Short: "Add a served instance to a room, or set which of its agents may take part",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				_, err := roomDo(cmd, chatserver.AdminPathRoomMember, chatserver.AdminRoomAction{Room: args[0], Instance: args[1], Agents: args[2:]})
+				if err == nil {
+					cmd.Println("set", termsafe.Sanitize(args[1]), "in room", termsafe.Sanitize(args[0]))
+				}
+				return err
+			}},
+		&cobra.Command{Use: "remove ROOM INSTANCE", Args: cobra.ExactArgs(2), Short: "Take an instance out of a room at once",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				_, err := roomDo(cmd, chatserver.AdminPathRoomLeave, chatserver.AdminRoomAction{Room: args[0], Instance: args[1]})
+				if err == nil {
+					cmd.Println("removed", termsafe.Sanitize(args[1]), "from room", termsafe.Sanitize(args[0]))
+				}
+				return err
+			}},
+	)
+	c.AddCommand(list, approve, roomCmd,
 		one("refuse", "Refuse a request; the instance does not queue again until forgotten", chatserver.AdminPathRefuse, "refused"),
 		one("revoke", "Stop serving an approved instance at once (its store is kept)", chatserver.AdminPathRevoke, "revoked"),
 		one("forget", "Let a refused or revoked instance ask again", chatserver.AdminPathForget, "forgot"))
@@ -110,6 +166,13 @@ func printAdminState(w io.Writer, st chatserver.AdminState) {
 				fmt.Fprintf(w, "    says: %q\n", clean(p.Description))
 			}
 			fmt.Fprintf(w, "    approve:  lever chat admin approve %s %q --config ...\n", clean(p.ID), clean(p.Fingerprint))
+		}
+	}
+	fmt.Fprintf(w, "%d shared room(s):\n", len(st.Rooms))
+	for _, r := range st.Rooms {
+		fmt.Fprintf(w, "  %s  %q\n", clean(r.ID), clean(r.Name))
+		for _, m := range r.Members {
+			fmt.Fprintf(w, "    %s  agents: %s\n", clean(m.Instance), clean(strings.Join(m.Agents, ", ")))
 		}
 	}
 	fmt.Fprintf(w, "%d instance(s) served:\n", len(st.Members))

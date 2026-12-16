@@ -217,6 +217,23 @@ func TestChatAdminCommands(t *testing.T) {
 	if out, _ := run("list"); !strings.Contains(out, "no requests waiting") || !strings.Contains(out, "1 instance(s) served") {
 		t.Fatalf("after approval: %q", out)
 	}
+	out, err = run("room", "create", "ops")
+	if err != nil || !strings.Contains(out, "created room") {
+		t.Fatalf("room create: %v %q", err, out)
+	}
+	roomID := strings.Fields(out)[2]
+	if out, err := run("room", "add", roomID, card.ID, "planner", "coder"); err != nil || !strings.Contains(out, "set") {
+		t.Fatalf("room add: %v %q", err, out)
+	}
+	if out, _ := run("list"); !strings.Contains(out, "1 shared room(s)") || !strings.Contains(out, "planner, coder") {
+		t.Fatalf("list shows the room: %q", out)
+	}
+	if _, err := run("room", "remove", roomID, card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("room", "delete", roomID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := run("revoke", card.ID); err != nil {
 		t.Fatal(err)
 	}

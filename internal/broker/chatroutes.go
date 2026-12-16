@@ -60,6 +60,9 @@ type ChatSharedStatus struct {
 	LastPoll  *time.Time        `json:"last_poll,omitempty"`
 	Member    bool              `json:"member"` // the server lists this instance as a member
 	DirError  string            `json:"dir_error,omitempty"`
+	// Unlisted is the room's local agents the server does not allow for this
+	// instance there: a post from or to one is refused by the server.
+	Unlisted []string `json:"unlisted,omitempty"`
 }
 
 // The operator-socket routes of the live panel, the terminal, agent info,

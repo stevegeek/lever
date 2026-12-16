@@ -233,3 +233,32 @@ func TestTemplateDirRootIsReadOnlyForTheManager(t *testing.T) {
 		t.Fatalf("a dir_root is no manager.read_only entry for the tool guard: %+v", app.ReadOnlyEntryMounts())
 	}
 }
+
+// obtain values (T2057): one tool, each template held to its own values.
+func TestGrantValues(t *testing.T) {
+	app := loadTemplates(t, templateBase+sessionTmpl+"    obtain: [{tool: db, op: read, values: {repo: [a/x, a/y]}}]\n")
+	tm, _ := app.TemplateByName("session")
+	if got := tm.Obtain[0].Values["repo"]; len(got) != 2 || got[0] != "a/x" {
+		t.Fatalf("values %+v", tm.Obtain)
+	}
+	// A worker and the manager take them too.
+	body := strings.Replace(templateBase, "manager:\n  obtain: [{tool: db, op: read}]\n", "manager:\n  obtain: [{tool: db, op: read, values: {repo: [a/x, a/y]}}]\n", 1)
+	loadTemplates(t, body+sessionTmpl+"    spawners: [manager]\n    obtain: [{tool: db, op: read, values: {repo: [a/x]}}]\n")
+	for name, tc := range map[string]struct{ body, want string }{
+		"empty list":      {sessionTmpl + "    obtain: [{tool: db, op: read, values: {repo: []}}]\n", "lists no value"},
+		"empty key":       {sessionTmpl + "    obtain: [{tool: db, op: read, values: {\"\": [a]}}]\n", "empty key"},
+		"empty value":     {sessionTmpl + "    obtain: [{tool: db, op: read, values: {repo: [\"\"]}}]\n", "empty or over-long"},
+		"twice":           {sessionTmpl + "    obtain: [{tool: db, op: read, values: {repo: [a, a]}}]\n", "twice"},
+		"unknown field":   {sessionTmpl + "    obtain: [{tool: db, op: read, value: {repo: [a]}}]\n", "value"},
+		"wider values":    {sessionTmpl + "    spawners: [manager]\n    obtain: [{tool: db, op: read, values: {repo: [a/x, a/z]}}]\n", "wider than itself"},
+		"drops the limit": {sessionTmpl + "    spawners: [manager]\n    obtain: [{tool: db, op: read}]\n", "without limiting"},
+	} {
+		b := templateBase
+		if name == "wider values" || name == "drops the limit" {
+			b = body
+		}
+		if _, err := LoadNoHostChecks(writeConfig(t, b+tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v (want %q)", name, err, tc.want)
+		}
+	}
+}

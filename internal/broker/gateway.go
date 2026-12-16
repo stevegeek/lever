@@ -186,6 +186,8 @@ func (b *Broker) gatewayHandler(toolName string) (http.Handler, error) {
 		// messages would cross unauthorized, and fails a malformed one with
 		// agent-chosen text before dialing. MCP never upgrades.
 		r.Header.Del("Upgrade")
+		// Who is calling, in the broker's own words (after the scrub above).
+		b.setCallerHeaders(r.Header, caller)
 		ctx := context.WithValue(r.Context(), callerKey{}, caller)
 		if disc != nil {
 			if m := r.Header.Get("X-Lever-Method"); discoveryMethods[m] || m == "notifications/initialized" {

@@ -65,6 +65,29 @@ broker-supervised first-party tool is always fine-gated:
   chooses the required operation **server-side**, so a coarse `"*"` token can never widen a
   fine-gated tool.
 
+### Limiting a grant to values: one tool for several templates
+
+A grant may list the values its holder's tokens are limited to, so a single tool serves several agents
+or templates, each held to its own repositories, projects or tables:
+
+```yaml
+templates:
+  - name: leuropeo
+    obtain:
+      - {tool: github, op: push, values: {repo: [stevegeek/leuropeo-app]}}
+  - name: other
+    obtain:
+      - {tool: github, op: push, values: {repo: [stevegeek/other-app]}}
+```
+
+For each key listed, a token minted with that grant must carry that constraint with one of the values; a
+request that leaves the key out, or names another value, is refused (`the grant of ... does not allow`),
+since a token without the constraint would allow any. A grant with no `values` is limited only by the
+tool's own `allowed_values`, as before. The limit also holds for a token a delegator mints for such an
+agent. A template the manager may spawn must hold no more than the manager does: where the manager's
+grant lists values, the template's must list the same key with some of them. If the operation declares its
+`params`, the keys must be among them.
+
 ## Using a token: calling a brokered tool
 
 Brokered tools are MCP servers the broker fronts over mTLS at `/mcp/<name>/`: your own external
@@ -80,6 +103,15 @@ tool call (the broker advertises this argument in every tool schema). The broker
 3. **strips `_capability`** and proxies the call — external servers never see tokens; first-party
    tools receive the token plus a forge-proof caller header so they can independently re-verify,
 4. writes a `broker.decision` line (allow or deny, with the reason) to `.lever-state/broker.log`.
+
+**The tool is told who is calling.** On every call the broker sets three request headers itself (after
+removing any an agent sent): `X-Lever-Agent` (the calling agent's name), `X-Lever-Template` (its template,
+when it was spawned from one) and `X-Lever-Workspace` (the host path of its workspace; the instance tree
+for the manager). A first-party, an external and a service-host tool all get them, so one tool can act for
+the agent calling it (for example, pick that agent's own folder) instead of needing one instance per
+project. They say who is calling; the token still decides what the call may do. A tool should trust them
+only when the call comes from the broker (first-party tools check the broker's secret header as for
+`X-Lever-Caller`; keep an external tool's port reachable by the broker only).
 
 A denial reads `missing capability` (no token attached — mint one and attach it) or names the
 policy reason (not granted, expired, wrong binding). Agents re-mint on an expiry-shaped denial;

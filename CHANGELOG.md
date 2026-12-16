@@ -9,6 +9,12 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **Tools are told which agent is calling, and a grant can list values** (T2057). Every tool call
+  carries `X-Lever-Agent`, `X-Lever-Template` and `X-Lever-Workspace`, set by the broker (an agent cannot
+  forge them), for first-party, external and service-host tools. An `obtain` grant takes
+  `values: {key: [..]}`, which limits every token it mints: the key must be there, with one of the
+  values. So one `github` or `tickets` tool can serve several templates, each limited to its own repos.
+  A manager-spawnable template may not hold wider values than the manager.
 - **Shared rooms between instances: the instance side** (T2031). A room in `rooms:` with
   `shared: {id: ...}` is also a room on the pinned central chat server that other instances take part
   in. An agent's whole-room post there goes to the other instances' allowed agents; a message from

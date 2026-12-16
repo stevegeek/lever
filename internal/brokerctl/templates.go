@@ -102,7 +102,7 @@ func TemplateSpecs(app *config.App, jailMount, jailUID, version string) []broker
 			}
 		}
 		for _, g := range t.Obtain {
-			ts.Obtain = append(ts.Obtain, rules.Grant{Tool: g.Tool, Op: g.Op})
+			ts.Obtain = append(ts.Obtain, rules.Grant{Tool: g.Tool, Op: g.Op, Values: g.Values})
 		}
 		for _, d := range t.Delegate {
 			ts.Delegate = append(ts.Delegate, rules.Delegation{Tool: d.Tool, Op: d.Op, To: append([]string(nil), d.To...)})

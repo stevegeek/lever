@@ -14,7 +14,7 @@ type capKey struct {
 }
 
 type agentPolicy struct {
-	obtain   map[capKey]struct{}            // (tool,op) the agent may obtain for itself
+	obtain   map[capKey]map[string][]string // (tool,op) the agent may obtain for itself, and the values limiting its tokens (nil: none)
 	delegate map[capKey]map[string]struct{} // (tool,op) -> recipients it may delegate to
 }
 
@@ -40,7 +40,13 @@ func NewPolicy() *Policy {
 }
 
 // Grant is one (tool, op) an agent may obtain.
-type Grant struct{ Tool, Op string }
+type Grant struct {
+	Tool, Op string
+	// Values limits a token the agent mints with this grant: for each key,
+	// the token must carry that constraint with one of the values (T2057).
+	// nil: no limit beyond the tool's own.
+	Values map[string][]string
+}
 
 // Delegation is one (tool, op) an agent may delegate to each of To. A
 // recipient may be TemplateRefPrefix+name.
@@ -63,7 +69,7 @@ func (p *Policy) ensureLocked(agent string) *agentPolicy {
 	ap, ok := p.agents[agent]
 	if !ok {
 		ap = &agentPolicy{
-			obtain:   map[capKey]struct{}{},
+			obtain:   map[capKey]map[string][]string{},
 			delegate: map[capKey]map[string]struct{}{},
 		}
 		p.agents[agent] = ap
@@ -73,9 +79,38 @@ func (p *Policy) ensureLocked(agent string) *agentPolicy {
 
 // AllowObtain permits agent to obtain (tool, op) for itself.
 func (p *Policy) AllowObtain(agent, tool, op string) {
+	p.AllowObtainValues(agent, tool, op, nil)
+}
+
+// AllowObtainValues is AllowObtain with the values the agent's tokens for it
+// are limited to.
+func (p *Policy) AllowObtainValues(agent, tool, op string, values map[string][]string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.ensureLocked(agent).obtain[capKey{tool, op}] = struct{}{}
+	p.ensureLocked(agent).obtain[capKey{tool, op}] = cloneValues(values)
+}
+
+func cloneValues(v map[string][]string) map[string][]string {
+	if len(v) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(v))
+	for k, vs := range v {
+		out[k] = append([]string(nil), vs...)
+	}
+	return out
+}
+
+// ObtainValues is the limit on agent's own grant for (tool, op), nil when it
+// has none or no such grant.
+func (p *Policy) ObtainValues(agent, tool, op string) map[string][]string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	ap, ok := p.agents[agent]
+	if !ok {
+		return nil
+	}
+	return cloneValues(ap.obtain[capKey{tool, op}])
 }
 
 // AllowDelegate permits agent to delegate (tool, op) to each recipient in
@@ -107,7 +142,7 @@ func (p *Policy) AddAgent(agent string, obtain []Grant, delegate []Delegation) {
 	delete(p.agents, agent)
 	ap := p.ensureLocked(agent)
 	for _, g := range obtain {
-		ap.obtain[capKey{g.Tool, g.Op}] = struct{}{}
+		ap.obtain[capKey{g.Tool, g.Op}] = cloneValues(g.Values)
 	}
 	for _, d := range delegate {
 		p.allowDelegateLocked(agent, d.Tool, d.Op, d.To)

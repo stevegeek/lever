@@ -37,7 +37,7 @@ func BuildBroker(app *config.App, keys token.KeyPair, caInst *ca.CA, tickets *ca
 	pol := rules.NewPolicy()
 	addGrants := func(cn string, obtain []config.Grant, delegate []config.DelegateGrant) {
 		for _, g := range obtain {
-			pol.AllowObtain(cn, g.Tool, g.Op)
+			pol.AllowObtainValues(cn, g.Tool, g.Op, g.Values)
 		}
 		for _, d := range delegate {
 			pol.AllowDelegate(cn, d.Tool, d.Op, d.To...)

@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/stevegeek/lever/internal/broker/rules"
@@ -17,7 +18,7 @@ func TestAgentObtainKeepsTheLLMGrant(t *testing.T) {
 		{{Tool: "web", Op: "search"}, {Tool: ReservedLLMTool, Op: ReservedLLMOp}},
 	} {
 		got := agentObtain(tmpl, AgentRecord{Obtain: chosen})
-		if len(got) != 2 || got[0] != (rules.Grant{Tool: "web", Op: "search"}) || got[1] != llm {
+		if len(got) != 2 || !reflect.DeepEqual(got[0], rules.Grant{Tool: "web", Op: "search"}) || !reflect.DeepEqual(got[1], llm) {
 			t.Errorf("obtain %v: got %v", chosen, got)
 		}
 	}

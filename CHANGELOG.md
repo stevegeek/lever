@@ -9,6 +9,11 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **An admin web page for the central chat server** (T2031). Set `admin_listen: 127.0.0.1:7444` in
+  `chat-server.yaml` and `lever chat admin web` prints the sign-in link. Instances (approve a request by
+  the fingerprint you compared, revoke, forget), Rooms (make rooms, add instances and their agents,
+  read the messages) and Activity (posts, bytes and store size for each instance). Loopback only, no
+  TLS: use an SSH tunnel from elsewhere. Token in a header, strict CSP, Host and Origin checked.
 - **Shared rooms between instances: the instance side** (T2031). A room in `rooms:` with
   `shared: {id: ...}` is also a room on the pinned central chat server that other instances take part
   in. An agent's whole-room post there goes to the other instances' allowed agents; a message from

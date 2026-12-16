@@ -130,7 +130,34 @@ func newChatAdminCmd() *cobra.Command {
 				return err
 			}},
 	)
-	c.AddCommand(list, approve, roomCmd,
+	web := &cobra.Command{
+		Use:   "web",
+		Args:  cobra.NoArgs,
+		Short: "Print the address of the admin web page, with its sign-in token",
+		Long: "The admin web page is on a loopback address (admin_listen in chat-server.yaml), plain HTTP: reach it from\n" +
+			"another machine through an SSH tunnel (ssh -L 7444:127.0.0.1:7444 host). The link carries the token in its\n" +
+			"fragment, which the browser does not send anywhere; the page keeps it for that tab only. The token is the\n" +
+			"file admin-token in the server's state directory (0600): treat the link like a password.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if path == "" {
+				return cli.WithExitCode(fmt.Errorf("chat admin: --config chat-server.yaml is required"), 2)
+			}
+			f, err := config.LoadChatServer(path)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("chat admin: %w", err), 1)
+			}
+			if f.AdminListen == "" {
+				return cli.WithExitCode(fmt.Errorf("chat admin: set admin_listen in %s (a loopback address such as 127.0.0.1:7444) and restart the server", path), 1)
+			}
+			tok, err := chatserver.ReadAdminToken(f.State)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("chat admin: %w (the server makes it when it starts with admin_listen set)", err), 1)
+			}
+			cmd.Printf("http://%s/#%s\n", f.AdminListen, tok)
+			return nil
+		},
+	}
+	c.AddCommand(list, approve, roomCmd, web,
 		one("refuse", "Refuse a request; the instance does not queue again until forgotten", chatserver.AdminPathRefuse, "refused"),
 		one("revoke", "Stop serving an approved instance at once (its store is kept)", chatserver.AdminPathRevoke, "revoked"),
 		one("forget", "Let a refused or revoked instance ask again", chatserver.AdminPathForget, "forgot"))

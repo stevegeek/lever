@@ -113,3 +113,19 @@ func TestLoadChatServerFileItself(t *testing.T) {
 		t.Errorf("a symbolic link: %v", err)
 	}
 }
+
+func TestChatServerAdminListen(t *testing.T) {
+	base := "listen: 127.0.0.1:7443\nstate: /var/lib/relay\nrequests: true\n"
+	f, err := LoadChatServer(chatServerFile(t, base+"admin_listen: 127.0.0.1:7444\n", nil))
+	if err != nil || f.AdminListen != "127.0.0.1:7444" {
+		t.Fatalf("a loopback admin_listen: %+v %v", f, err)
+	}
+	if f, err := LoadChatServer(chatServerFile(t, base, nil)); err != nil || f.AdminListen != "" {
+		t.Fatalf("off by default: %+v %v", f, err)
+	}
+	for _, bad := range []string{"0.0.0.0:7444", "192.0.2.1:7444", "localhost:7444", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:7443"} {
+		if _, err := LoadChatServer(chatServerFile(t, base+"admin_listen: "+bad+"\n", nil)); err == nil {
+			t.Errorf("admin_listen %s was accepted", bad)
+		}
+	}
+}

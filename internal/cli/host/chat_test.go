@@ -249,3 +249,50 @@ func TestPrintAdminStateCleansText(t *testing.T) {
 		t.Fatalf("control bytes reached the terminal: %q", out.String())
 	}
 }
+
+func TestChatAdminWebPrintsTheLink(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	cfgPath := filepath.Join(dir, "chat-server.yaml")
+	body := "listen: 127.0.0.1:17449\nstate: " + stateDir + "\nrequests: true\n"
+	run := func() (string, error) {
+		var out strings.Builder
+		c := newChatAdminCmd()
+		c.SetArgs([]string{"web", "--config", cfgPath})
+		c.SetOut(&out)
+		c.SetErr(&out)
+		err := c.Execute()
+		return out.String(), err
+	}
+	if err := os.WriteFile(cfgPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(); err == nil {
+		t.Fatal("web without admin_listen")
+	}
+	if err := os.WriteFile(cfgPath, []byte(body+"admin_listen: 127.0.0.1:17450\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(); err == nil {
+		t.Fatal("web before the server made a token")
+	}
+	cfg, release, err := centralChatServer(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = release
+	cfg.Listen, cfg.AdminListen = "127.0.0.1:0", "127.0.0.1:0"
+	srv, err := chatserver.Listen(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx); close(done) }()
+	defer func() { stop(); <-done }()
+	out, err := run()
+	tok, _ := chatserver.ReadAdminToken(stateDir)
+	if err != nil || strings.TrimSpace(out) != "http://127.0.0.1:17450/#"+tok || len(tok) != 64 {
+		t.Fatalf("web: %v %q", err, out)
+	}
+}

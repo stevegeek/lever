@@ -69,6 +69,9 @@ type Config struct {
 	// request, which waits for the operator (Server.Approve). Off: only
 	// pinned and approved instances connect, as before.
 	Requests bool
+	// AdminListen is the loopback address (ip:port) of the admin web page;
+	// "" leaves it off (admin.go, adminweb.go).
+	AdminListen string
 	// Quotas is each pinned instance's quota, by its UUID; DefaultQuota
 	// for one not named.
 	Quotas map[string]Quota
@@ -127,6 +130,7 @@ type Server struct {
 	sharedT  *tenant        // central mode: the store they live in, and its quota
 	serverID string         // central mode: the server's own id, which owns shared rooms
 	admin    *unixTransport // central mode: the operator's socket
+	web      *adminWeb      // central mode: the admin web page (admin_listen), or nil
 	card     json.RawMessage
 	now      func() time.Time
 
@@ -248,8 +252,18 @@ func Listen(cfg Config) (*Server, error) {
 		unlock()
 		return nil, err
 	}
+	if cfg.AdminListen != "" {
+		if s.web, err = listenAdminWeb(cfg.AdminListen, cfg.StateDir); err != nil {
+			_ = s.admin.Close()
+			unlock()
+			return nil, err
+		}
+	}
 	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, cfg.Requests, func(inst string) int { return cfg.quotaOf(inst).Conns }); err != nil {
 		_ = s.admin.Close()
+		if s.web != nil {
+			_ = s.web.ln.Close()
+		}
 		unlock()
 		return nil, err
 	}
@@ -424,14 +438,27 @@ func (s *Server) Serve(ctx context.Context) error {
 			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn)}
 		go func() { aerr <- ads.Serve(s.admin.Listener()) }()
 	}
+	var web *http.Server
+	if s.web != nil {
+		web = &http.Server{Handler: s.webHandler(), ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout,
+			WriteTimeout: writeTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
+			ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn)}
+		go func() { aerr <- web.Serve(s.web.ln) }()
+	}
 	select {
 	case err := <-errc:
 		if ads != nil {
 			_ = ads.Close()
 		}
+		if web != nil {
+			_ = web.Close()
+		}
 		return fmt.Errorf("chatserver: %w", err)
 	case err := <-aerr:
 		_ = hs.Close()
+		if web != nil {
+			_ = web.Close()
+		}
 		return fmt.Errorf("chatserver: admin: %w", err)
 	case <-ctx.Done():
 	}
@@ -439,6 +466,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	defer cancel()
 	if ads != nil {
 		_ = ads.Shutdown(sctx)
+	}
+	if web != nil {
+		_ = web.Shutdown(sctx)
 	}
 	if err := hs.Shutdown(sctx); err != nil {
 		_ = hs.Close()
@@ -455,6 +485,9 @@ func (s *Server) Close() error {
 		err = s.t.Close()
 		if s.admin != nil {
 			_ = s.admin.Close()
+		}
+		if s.web != nil {
+			_ = s.web.ln.Close()
 		}
 		s.unlock()
 	})
@@ -600,6 +633,17 @@ func (s *Server) Members() []Member {
 		return nil
 	}
 	return s.reg.Members()
+}
+
+func (s *Server) refusedList() []AdminRefused {
+	out := []AdminRefused{}
+	if s.reg == nil {
+		return out
+	}
+	for _, x := range s.reg.Refused() {
+		out = append(out, AdminRefused{ID: x.ID, State: x.State, At: x.At})
+	}
+	return out
 }
 
 // SharedRooms lists the shared rooms.

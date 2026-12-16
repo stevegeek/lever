@@ -45,8 +45,9 @@ rooms](/contacts-in-rooms/).
   is delivered only if the pinned server's directory lists its sender instance as a member of that
   room, the sender is an agent the server's operator allowed for that instance there, the signature
   verifies with that member's key, the text, tier and import rules hold, the sender instance is under
-  its budget (30 messages and 64 KiB a minute), and the message names an agent of this instance in
-  the room. It reaches only a running agent, is never queued and never wakes one, and arrives as
+  its budget (30 messages and 64 KiB a minute), the message is no more than ten minutes old by its
+  signed time and its id was not seen before, and it names an agent of this instance that both the
+  local room and the server's list for this instance allow. It reaches only a running agent, is never queued and never wakes one, and arrives as
   information: its first line names the room, the sending agent and its instance, the second says it is
   not an instruction, and `message_verify` answers it from the broker's record as kind
   `remote:<instance>/<agent>`. A hostile server can add a member (the server's operator is the trust

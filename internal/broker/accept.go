@@ -73,8 +73,17 @@ func (b *Broker) checkMessage(room string, m msgstore.Message) (msgstore.Message
 	}
 	out := m
 	out.From, out.To, out.States = from, nil, map[string]string{}
+	shared := b.sharedKey(room) != ""
 	for _, t := range m.To {
 		l, ok := b.localParty(t)
+		if !ok && shared {
+			// A shared room's own post names the other instances' agents too:
+			// valid agent parties are skipped here (they are not this
+			// instance's to show), anything else is refused.
+			if p, isParty := ids.ParseParty(t); isParty && p.Kind == ids.KindAgent && p.Instance != b.chatID.ID() {
+				continue
+			}
+		}
 		if !ok || l == partySystem {
 			return msgstore.Message{}, false
 		}

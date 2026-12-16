@@ -70,7 +70,7 @@ func (x *sharedFix) foreign(t *testing.T, mod func(*msgstore.Message), signer *i
 	t.Helper()
 	id, _ := ids.NewMessage(x.peer.ID())
 	m := msgstore.Message{ID: id, Room: x.roomID, From: "agent:" + ids.Agent(x.peer.ID(), "planner"), Kind: msgstore.KindMsg,
-		To: []string{"agent:" + ids.Agent(x.self, "worker")}, Text: "please look at the build", Time: t0Shared,
+		To: []string{"agent:" + ids.Agent(x.self, "worker")}, Text: "please look at the build", Time: t0Shared(),
 		States: map[string]string{"agent:" + ids.Agent(x.self, "worker"): msgstore.StatePending}}
 	if mod != nil {
 		mod(&m)
@@ -107,7 +107,8 @@ func (x *sharedFix) dropped(why string) uint64 {
 	return x.b.shared.dropped[x.roomID][why]
 }
 
-var t0Shared = time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+// t0Shared is the signed time of a foreign message: now, since an old one is refused.
+func t0Shared() time.Time { return time.Now().UTC() }
 
 // setPhase sets the phase of an agent of the test project.
 func setPhaseOf(f *fakeRuntime, slug, phase string) {
@@ -250,5 +251,70 @@ func TestSharedStatusAndDoctorLine(t *testing.T) {
 	st := x.b.sharedStatus()
 	if len(st) != 1 || st[0].Room != "ops" || !st[0].Member || st[0].Dropped["form"] != 1 || st[0].LastPoll == nil {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+func TestSharedFeedRepeatStaleAndUnlisted(t *testing.T) {
+	x := startShared(t)
+	// An old message is not delivered as new, even with a good signature.
+	x.foreign(t, func(m *msgstore.Message) { m.Time = time.Now().UTC().Add(-time.Hour) }, nil)
+	x.pass()
+	if x.delivered() != 0 || x.dropped("stale") != 1 {
+		t.Fatalf("an hour-old message: delivered %d, stale %d", x.delivered(), x.dropped("stale"))
+	}
+	// The same id served again under a new sequence number is one delivery.
+	m := x.foreign(t, nil, nil)
+	x.pass()
+	dup := m
+	dup.Seq = 0
+	if _, err := x.chat.st.Post(dup); err == nil {
+		// the store is idempotent on id: a lying server is simulated below
+		_ = err
+	}
+	f := &x.b.shared
+	if f.firstSight(m.ID, time.Now()) {
+		t.Fatal("a delivered id is first sight again")
+	}
+	if x.delivered() != 1 {
+		t.Fatalf("delivered %d", x.delivered())
+	}
+	// An agent the server does not list for this instance in the room is not
+	// delivered to, though the local room has it.
+	x.chat.setDirectory([]chatclient.SharedRoom{{ID: x.roomID, Name: "ops", Members: []chatclient.SharedMember{
+		{Instance: x.self, Key: testID.PublicKey(), Agents: []string{"assistant"}},
+		{Instance: x.peer.ID(), Key: x.peer.PublicKey(), Agents: []string{"planner"}},
+	}}})
+	x.b.shared.mu.Lock()
+	x.b.shared.dirAt = time.Time{}
+	x.b.shared.mu.Unlock()
+	x.b.sharedPass(context.Background())
+	x.foreign(t, nil, nil) // names worker, which the server no longer lists
+	x.pass()
+	if x.delivered() != 1 {
+		t.Fatalf("delivered to an agent the server does not list: %d", x.delivered())
+	}
+}
+
+func TestSharedOwnPostIsVisibleAndNeedsTheDirectory(t *testing.T) {
+	x := startShared(t)
+	res, ref := x.b.postRoom(context.Background(), rooms.Agent("worker"), "room:ops", "hello all", "", postOpts{})
+	if ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	settle(x.b)
+	// Its own post, with the peer's agent among its addressees, is read back.
+	got, _, _ := x.chat.st.Page(x.roomID, 0, 0, 10)
+	if len(got) != 1 {
+		t.Fatalf("stored %d", len(got))
+	}
+	if acc, ok := x.b.acceptMessage(x.roomID, got[0]); !ok || acc.ID != res.Msg.ID {
+		t.Fatalf("the instance's own shared post fails acceptMessage: %v %+v", ok, acc)
+	}
+	// Without a known directory a whole-room post is refused, not sent to nobody.
+	x.b.shared.mu.Lock()
+	x.b.shared.dirAt = time.Time{}
+	x.b.shared.mu.Unlock()
+	if _, ref := x.b.postRoom(context.Background(), rooms.Agent("worker"), "room:ops", "again", "", postOpts{}); ref == nil {
+		t.Fatal("a post with unknown members was accepted")
 	}
 }

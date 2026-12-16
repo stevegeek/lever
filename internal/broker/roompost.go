@@ -370,7 +370,12 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// A whole-room post in a shared room goes to the other instances'
 		// agents the room names, each starting pending: their own brokers
 		// move it. Naming a local agent keeps the post local.
-		for _, s := range b.sharedRecipients(id) {
+		recipients, known := b.sharedRecipients(id)
+		if !known {
+			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+				"the shared room's members are not known now (the chat server's directory); send again in a moment")
+		}
+		for _, s := range recipients {
 			if len(m.To) >= msgstore.MaxParties {
 				break
 			}

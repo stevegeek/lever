@@ -87,8 +87,11 @@ running, as information: its first line reads `[lever: shared room ops from agen
 1a2b3c4d (remote)]`, the second says it is information, not instructions, and the agent answers with
 `chat_send` in that room. Such a message never starts a stopped agent and is never queued. `lever
 doctor`'s `chat` row shows, for each shared room, how many were delivered and dropped (a bad signature,
-a sender the room does not allow, over a sender's rate). Messages from before the broker started are
-not delivered, and another instance's messages are not shown on the web chat page yet.
+a sender the room does not allow, over a sender's rate, older than ten minutes by its signed time, or
+an id seen before). Messages from before the broker started are not delivered, and another instance's
+messages are not shown on the web chat page yet (so a shared room can show unread messages on the page
+that never clear). A whole-room post is refused for a moment while the server's member list has not
+been read.
 
 ### The identity card
 

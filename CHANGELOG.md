@@ -7,6 +7,18 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.4] - 2026-12-16
+
+### Upgrade
+
+- **Jail ABI 33.** The in-jail code changed (the chat client and `captool`): rebuild the agent images
+  (`make lever-image`, then any image built on it) and restart. `lever doctor` fails the version row
+  until then. An agent already spawned keeps its image until it is destroyed and restored.
+- **Upgrade the broker and `lever-tool-github` together.** The tool now takes each call's workspace
+  from the broker (T2057) and refuses a call from a broker that does not send it.
+- **The agents' skills changed** (a person's web chat message now reads `[lever: web chat from ...]`;
+  `remote:` messages are described), so each agent starts a new conversation at its next reset or restart.
+
 ### Added
 
 - **An admin web page for the central chat server** (T2031). Set `admin_listen: 127.0.0.1:7444` in

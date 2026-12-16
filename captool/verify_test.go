@@ -172,3 +172,25 @@ func TestVerifyRenamedConstraintKeyBindsOnlyItsArgument(t *testing.T) {
 		t.Errorf("the renamed argument must pass: body=%s", body)
 	}
 }
+
+// The handler is told the broker's word on the caller's template and
+// workspace (T2057), and only when the request carried the broker's secret.
+func TestHandlerSeesTheTemplateAndWorkspace(t *testing.T) {
+	kp, _ := token.Generate()
+	var got ValidatedContext
+	s := newTestServer(t, nil, func(c ValidatedContext, a map[string]string) (any, error) { got = c; return a, nil })
+	s.pubKey = kp.Public
+	s.epoch, s.epochAt, s.epochTTL = 0, time.Now(), time.Hour
+	tok := mintTok(t, kp, "worker", map[string]string{"table": "A"})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"table":"A","_capability":"` + tok + `"}}}`
+	rpc(t, s, body, map[string]string{"X-Lever-Caller": "worker", "X-Lever-Template": "session", "X-Lever-Workspace": "/srv/tree/sessions/worker"})
+	if got.Caller != "worker" || got.Template != "session" || got.Workspace != "/srv/tree/sessions/worker" {
+		t.Fatalf("context %+v", got)
+	}
+	// Without the secret nothing is believed or run.
+	got = ValidatedContext{}
+	rpcNoSecret(t, s, body, map[string]string{"X-Lever-Caller": "worker", "X-Lever-Workspace": "/etc"})
+	if got.Workspace != "" {
+		t.Fatalf("a request with no secret reached the handler: %+v", got)
+	}
+}

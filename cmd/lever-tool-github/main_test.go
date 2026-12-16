@@ -476,3 +476,22 @@ func TestBranchDeleteBackstop(t *testing.T) {
 		}
 	}
 }
+
+// A call's bundles are in the caller's own workspace, which the broker names;
+// no workspace, a relative one, or one outside the tree is refused.
+func TestCallCtxNeedsAWorkspaceInTheTree(t *testing.T) {
+	tree := "/srv/lever/tree"
+	ok := captool.ValidatedContext{Caller: "s-aaaaaa", Workspace: tree + "/sessions/s-aaaaaa"}
+	if _, err := callCtx(tree, ok); err != nil {
+		t.Fatalf("a workspace in the tree: %v", err)
+	}
+	if _, err := callCtx(tree, captool.ValidatedContext{Caller: "manager", Workspace: tree}); err != nil {
+		t.Fatalf("the manager's workspace is the tree: %v", err)
+	}
+	for name, ws := range map[string]string{"none": "", "relative": "sessions/x", "outside": "/srv/lever/other", "dotdot": tree + "/../other",
+		"parent": "/srv/lever", "unclean": tree + "//sessions"} {
+		if _, err := callCtx(tree, captool.ValidatedContext{Caller: "x", Workspace: ws}); err == nil {
+			t.Errorf("%s: %q was accepted", name, ws)
+		}
+	}
+}

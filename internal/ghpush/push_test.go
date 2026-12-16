@@ -752,3 +752,69 @@ func TestValidateFetchBranch(t *testing.T) {
 		}
 	}
 }
+
+// Two agents under one tree, each fetch into and push from its own workspace
+// (T2043): neither reads the other's bundle, and nothing lands at the tree's
+// root.
+func TestBundlesLiveInTheCallersWorkspace(t *testing.T) {
+	r, work := newTestRemote(t, repo)
+	p, tree, _ := newPusher(t, r)
+	p.Scoped = fixedToken("ghs_TESTTOKEN")
+	ws1, ws2 := filepath.Join(tree, "sessions", "s-aaaaaa"), filepath.Join(tree, "sessions", "s-bbbbbb")
+	for _, ws := range []string{ws1, ws2} {
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c1, c2 := WithWorkspace(context.Background(), ws1), WithWorkspace(context.Background(), ws2)
+	if _, err := p.Fetch(c1, "s-aaaaaa", repo, "main", "f.bundle"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ws1, BundleDir, "f.bundle")); err != nil {
+		t.Fatalf("the bundle is not in the caller's workspace: %v", err)
+	}
+	for _, other := range []string{filepath.Join(ws2, BundleDir, "f.bundle"), filepath.Join(tree, BundleDir, "f.bundle")} {
+		if _, err := os.Stat(other); err == nil {
+			t.Fatalf("a bundle was written at %s", other)
+		}
+	}
+	// The other agent cannot push the first one's bundle.
+	commitOn(t, work, "agent/x", "b.txt")
+	gitT(t, work, "bundle", "create", filepath.Join(ws1, BundleDir, "x.bundle"), "agent/x")
+	if _, err := p.Push(c2, "s-bbbbbb", repo, "agent/x", "x.bundle"); err == nil {
+		t.Fatal("another agent's bundle was pushed")
+	}
+	if _, err := p.Push(c1, "s-aaaaaa", repo, "agent/x", "x.bundle"); err != nil {
+		t.Fatalf("the owner's push: %v", err)
+	}
+	// An error names the workspace by a placeholder, not the host path.
+	_, err := p.Push(c2, "s-bbbbbb", repo, "agent/x", "y.bundle")
+	if err == nil || strings.Contains(err.Error(), ws2) {
+		t.Fatalf("host path in the error: %v", err)
+	}
+}
+
+// A workspace directory swapped for a link, after the broker named it, is
+// not followed: the walk from the tree covers every component.
+func TestWorkspaceSwappedForALinkIsRefused(t *testing.T) {
+	r, _ := newTestRemote(t, repo)
+	p, tree, _ := newPusher(t, r)
+	p.Scoped = fixedToken("ghs_TESTTOKEN")
+	elsewhere := t.TempDir()
+	ws := filepath.Join(tree, "sessions", "s-aaaaaa")
+	if err := os.MkdirAll(filepath.Dir(ws), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, ws); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Fetch(WithWorkspace(context.Background(), ws), "s-aaaaaa", repo, "main", "f.bundle"); err == nil {
+		t.Fatal("a linked workspace was written through")
+	}
+	if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
+		t.Fatalf("wrote outside the tree: %v", ents)
+	}
+	if _, err := p.Push(WithWorkspace(context.Background(), filepath.Join(tree, "..", "x")), "s", repo, "agent/x", "x.bundle"); err == nil {
+		t.Fatal("a workspace outside the tree was accepted")
+	}
+}

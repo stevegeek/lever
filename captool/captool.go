@@ -48,6 +48,13 @@ type ValidatedContext struct {
 	Tool        string
 	Operation   string
 	Constraints map[string]string
+	// Template and Workspace are the broker's word on the caller (T2057):
+	// the template it was spawned from ("" for the manager and a configured
+	// worker) and the host path of its workspace ("" when the broker did not
+	// say). Like Caller, they are trusted because the request carried the
+	// broker's secret.
+	Template  string
+	Workspace string
 }
 
 // Operation is one MCP tool the host-side tool exposes.

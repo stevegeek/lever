@@ -370,6 +370,10 @@ func sharedDetail(rooms []broker.ChatSharedStatus) string {
 				s += " (directory: " + termsafe.Sanitize(boundedField(r.DirError)) + ")"
 			}
 		}
+		if len(r.Unlisted) > 0 {
+			s += ", and the server does not allow " + termsafe.Sanitize(boundedField(strings.Join(r.Unlisted, ", "))) +
+				" there: posts from or to them are refused (ask the server's operator to list them)"
+		}
 		parts = append(parts, s)
 	}
 	if len(parts) == 0 {

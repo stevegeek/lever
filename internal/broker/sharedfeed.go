@@ -209,7 +209,22 @@ func (b *Broker) sharedStatus() []ChatSharedStatus {
 	for _, key := range b.rooms.SharedRooms() {
 		id, _ := b.rooms.SharedID(key)
 		st := ChatSharedStatus{Room: b.roomName(key), Delivered: f.delivered[id], DirError: f.dirErr}
-		_, st.Member = f.dir[id]
+		dr, ok := f.dir[id]
+		st.Member = ok
+		if ok {
+			var listed []string
+			for _, m := range dr.Members {
+				if m.Instance == b.chatID.ID() {
+					listed = m.Agents
+				}
+			}
+			locals, _ := b.rooms.Members(key)
+			for _, l := range locals {
+				if l.Kind == rooms.KindAgent && !slices.Contains(listed, l.Name) {
+					st.Unlisted = append(st.Unlisted, l.Name)
+				}
+			}
+		}
 		if len(f.dropped[id]) > 0 {
 			st.Dropped = map[string]uint64{}
 			for why, n := range f.dropped[id] {

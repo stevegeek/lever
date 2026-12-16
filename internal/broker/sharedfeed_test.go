@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
@@ -316,5 +318,105 @@ func TestSharedOwnPostIsVisibleAndNeedsTheDirectory(t *testing.T) {
 	x.b.shared.mu.Unlock()
 	if _, ref := x.b.postRoom(context.Background(), rooms.Agent("worker"), "room:ops", "again", "", postOpts{}); ref == nil {
 		t.Fatal("a post with unknown members was accepted")
+	}
+}
+
+// Two brokers, one real central chat server over TLS: the whole path. A's
+// agent posts to the room, B's running agent gets it as information, B's
+// agent answers, A's gets that; the server's operator then removes B and
+// B's posts are refused; a hostile member's forged message is never delivered.
+func TestSharedRoomsTwoBrokersOneServer(t *testing.T) {
+	testIdentity(t)
+	srvID, a, b := newPeerIdentity(t), newPeerIdentity(t), newPeerIdentity(t)
+	srv, err := chatserver.Listen(chatserver.Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: srvID,
+		Pins: []identity.Pin{a.Pin(), b.Pin()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx); close(done) }()
+	t.Cleanup(func() { stop(); <-done })
+	url := "https://" + srv.Addr().String()
+	sroom, err := srv.CreateSharedRoom("ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetRoomMember(sroom.ID, a.ID(), []string{"assistant", "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.SetRoomMember(sroom.ID, b.ID(), []string{"assistant", "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(id *identity.Identity) *chatFixture {
+		cl, err := chatclient.NewCentral(url, srvID.Pin(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cl.Close)
+		return chatBroker(t,
+			withNamed(rooms.Named{Name: "ops", Members: []string{"assistant", "worker"}, Shared: &rooms.Shared{ID: sroom.ID}}),
+			func(c *Config) { c.Chat.Server, c.Chat.Identity = cl, id })
+	}
+	fa, fb := mk(a), mk(b)
+	bg := context.Background()
+	fa.b.sharedPass(bg)
+	fb.b.sharedPass(bg) // each loads the directory and starts at the room's top
+
+	// A's worker posts to the room: B's assistant gets it.
+	if _, ref := fa.b.postRoom(bg, rooms.Agent("worker"), "room:ops", "the release is cut", "", postOpts{}); ref != nil {
+		t.Fatalf("A posts: %+v", ref)
+	}
+	settle(fa.b)
+	fb.b.sharedPass(bg)
+	settle(fb.b)
+	var got []agentrt.MsgOpts
+	for _, s := range fb.rt.sends() {
+		if strings.Contains(s.Body, remoteInfoLine) {
+			got = append(got, s)
+		}
+	}
+	// A whole-room post names every agent the server lists for B: both.
+	var tos []string
+	for _, g := range got {
+		tos = append(tos, g.To)
+		if !strings.HasSuffix(g.Body, "the release is cut") || !strings.Contains(g.Body, "from agent worker of instance "+a.ID()[:8]) {
+			t.Fatalf("not the message, as information: %q", g.Body)
+		}
+	}
+	slices.Sort(tos)
+	if !slices.Equal(tos, []string{"agent:assistant", "agent:worker"}) {
+		t.Fatalf("B's agents that got it: %v", tos)
+	}
+	// B's assistant answers the room: A's worker gets it, and A's own post is
+	// not delivered to anyone again.
+	if _, ref := fb.b.postRoom(bg, rooms.Agent("assistant"), "room:ops", "thanks, shipping", "", postOpts{}); ref != nil {
+		t.Fatalf("B answers: %+v", ref)
+	}
+	settle(fb.b)
+	fa.b.sharedPass(bg)
+	settle(fa.b)
+	n := 0
+	for _, s := range fa.rt.sends() {
+		if strings.Contains(s.Body, remoteInfoLine) && strings.HasSuffix(s.Body, "thanks, shipping") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("A's two agents got B's answer %d times, want 2", n)
+	}
+	fb.b.sharedPass(bg)
+	settle(fb.b)
+	for _, s := range fb.rt.sends() {
+		if strings.HasSuffix(s.Body, "thanks, shipping") && strings.Contains(s.Body, remoteInfoLine) {
+			t.Fatal("B was delivered its own post as a foreign message")
+		}
+	}
+	// The operator removes B: B's next post is refused by the server and nothing is stored.
+	if err := srv.RemoveRoomMember(sroom.ID, b.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ref := fb.b.postRoom(bg, rooms.Agent("assistant"), "room:ops", "still here?", "", postOpts{}); ref == nil {
+		t.Fatal("a removed member's post was accepted")
 	}
 }

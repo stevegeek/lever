@@ -1432,10 +1432,10 @@ func TestSharedDetail(t *testing.T) {
 		t.Fatal("no shared rooms, no line")
 	}
 	got := sharedDetail([]broker.ChatSharedStatus{
-		{Room: "ops", Delivered: 3, Dropped: map[string]uint64{"rate": 2, "signature": 1}, Member: true},
+		{Room: "ops", Delivered: 3, Dropped: map[string]uint64{"rate": 2, "signature": 1}, Member: true, Unlisted: []string{"coder"}},
 		{Room: "evil\x1b[31m", Member: false, DirError: "refused"},
 	})
-	for _, want := range []string{"shared room ops: 3 delivered, 3 dropped", "the server does not list this instance in it", "(directory: refused)"} {
+	for _, want := range []string{"shared room ops: 3 delivered, 3 dropped", "the server does not list this instance in it", "(directory: refused)", "the server does not allow coder there"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
 		}

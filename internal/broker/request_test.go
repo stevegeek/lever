@@ -348,6 +348,10 @@ func TestRequestHoldsAGrantToItsValues(t *testing.T) {
 	if got := ask("free", "a", nil); got != 403 {
 		t.Errorf("delegation with no limit to a limited recipient: %d", got)
 	}
+	// A delegator is not told the recipient's values.
+	if w := postRequest(t, b, "free", wire.CapRequest{Tool: "db", Op: "read", BoundTo: "a", Constraints: map[string]string{"table": "B"}}); strings.Contains(w.Body.String(), "allowed:") {
+		t.Errorf("the recipient's values reached the delegator: %s", w.Body.String())
+	}
 	// The refusal says what is allowed (the agent's own grant).
 	w := postRequest(t, b, "a", wire.CapRequest{Tool: "db", Op: "read", BoundTo: "a", Constraints: map[string]string{"table": "B"}})
 	if !strings.Contains(w.Body.String(), "allowed: A") {

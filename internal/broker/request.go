@@ -45,6 +45,10 @@ func (b *Broker) grantValuesRefusal(caller string, req wire.CapRequest) string {
 			allowed := values[k]
 			v, has := req.Constraints[k]
 			switch {
+			case agent != caller && !has:
+				return fmt.Sprintf("the grant of %s limits %q: the token must carry %s", agent, k, k)
+			case agent != caller && !slices.Contains(allowed, v):
+				return fmt.Sprintf("the grant of %s does not allow %s=%q", agent, k, v) // the recipient's own values are not told to the delegator
 			case !has:
 				return fmt.Sprintf("the grant of %s limits %q: the token must carry %s=<%s>", agent, k, k, listValues(allowed))
 			case !slices.Contains(allowed, v):

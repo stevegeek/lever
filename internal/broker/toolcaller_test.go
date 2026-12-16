@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -24,8 +25,10 @@ func callTool(t *testing.T, b *Broker, cn string, forge http.Header) http.Header
 	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"table":"A","_capability":"` + cap + `"}}}`
 	r := httptest.NewRequest("POST", "/mcp/db/", bytes.NewReader([]byte(body)))
 	r.TLS = leafFor(t, b, cn)
-	for k, v := range forge {
-		r.Header[k] = v
+	for k, vs := range forge {
+		for _, v := range vs {
+			r.Header.Add(k, v) // canonical keys, as a server reads them
+		}
 	}
 	w := httptest.NewRecorder()
 	h, err := b.gatewayHandler("db")
@@ -78,5 +81,29 @@ func TestSetIfPlainLeavesOutWhatAHeaderCannotCarry(t *testing.T) {
 	setIfPlain(h, "X-C", "/home/me/ws é")
 	if h.Get("X-A") != "" || h.Get("X-B") != "" || h.Get("X-C") != "/home/me/ws é" {
 		t.Fatalf("%v", h)
+	}
+}
+
+// An agent cannot drop the caller headers with a Connection header, nor
+// forge them under a name a CGI-style backend reads the same.
+func TestToolCallerHeadersSurviveConnectionAndUnderscores(t *testing.T) {
+	tree := t.TempDir()
+	ws := filepath.Join(tree, "workers", "worker")
+	b := New(testConfig(t, withManager("test-manager", "appname"),
+		withRuntime(&fakeRuntime{}, WorkerSpec{Name: "worker", WorkspaceSubdir: "workers/worker", HostWorkspace: ws, TicketDir: "/run/user/1/worker"}),
+		func(c *Config) { c.Dispatch.Tree = tree }))
+	got := callTool(t, b, "worker", http.Header{
+		"Connection":        {"X-Lever-Agent, X-Lever-Template, X-Lever-Workspace"},
+		"X_Lever_Agent":     {"manager"},
+		"X_lever_workspace": {"/etc"},
+		"X-Lever_Template":  {"admin"},
+	})
+	if got.Get(headerAgent) != "worker" || got.Get(headerWorkspace) != ws {
+		t.Fatalf("the headers were dropped: %v", got)
+	}
+	for name := range got {
+		if strings.Contains(name, "_") {
+			t.Errorf("a forged name reached the tool: %s", name)
+		}
 	}
 }

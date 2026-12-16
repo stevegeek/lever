@@ -251,6 +251,7 @@ func TestGrantValues(t *testing.T) {
 		"twice":           {sessionTmpl + "    obtain: [{tool: db, op: read, values: {repo: [a, a]}}]\n", "twice"},
 		"unknown field":   {sessionTmpl + "    obtain: [{tool: db, op: read, value: {repo: [a]}}]\n", "value"},
 		"wider values":    {sessionTmpl + "    spawners: [manager]\n    obtain: [{tool: db, op: read, values: {repo: [a/x, a/z]}}]\n", "wider than itself"},
+		"listed twice":    {sessionTmpl + "    obtain: [{tool: db, op: read, values: {repo: [a]}}, {tool: db, op: read}]\n", "twice"},
 		"drops the limit": {sessionTmpl + "    spawners: [manager]\n    obtain: [{tool: db, op: read}]\n", "without limiting"},
 	} {
 		b := templateBase

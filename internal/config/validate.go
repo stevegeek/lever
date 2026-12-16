@@ -1232,9 +1232,17 @@ func (a *App) validateBrokerGrants() error {
 		return nil
 	}
 	checkAgentGrants := func(who string, obtain []Grant, delegate []DelegateGrant) error {
+		seenGrant := map[[2]string]bool{} // value: the first listing had values
 		for _, g := range obtain {
 			if err := checkCap(who+".obtain", g.Tool, g.Op); err != nil {
 				return err
+			}
+			k := [2]string{g.Tool, g.Op}
+			if had, dup := seenGrant[k]; dup && (had || len(g.Values) > 0) {
+				return fmt.Errorf("config: %s.obtain lists %s.%s twice and one has values; list it once", who, g.Tool, g.Op)
+			}
+			if _, dup := seenGrant[k]; !dup {
+				seenGrant[k] = len(g.Values) > 0
 			}
 			if err := checkGrantValues(who+".obtain "+g.Tool+"."+g.Op, g.Values); err != nil {
 				return err

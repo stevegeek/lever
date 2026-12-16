@@ -86,7 +86,8 @@ since a token without the constraint would allow any. A grant with no `values` i
 tool's own `allowed_values`, as before. The limit also holds for a token a delegator mints for such an
 agent. A template the manager may spawn must hold no more than the manager does: where the manager's
 grant lists values, the template's must list the same key with some of them. If the operation declares its
-`params`, the keys must be among them.
+`params`, the keys must be among them (a coarse tool declares none, so there a key nothing ever
+carries makes the token unusable, which is safe). List a `(tool, op)` once per agent when you use values.
 
 ## Using a token: calling a brokered tool
 
@@ -111,7 +112,8 @@ for the manager). A first-party, an external and a service-host tool all get the
 the agent calling it (for example, pick that agent's own folder) instead of needing one instance per
 project. They say who is calling; the token still decides what the call may do. A tool should trust them
 only when the call comes from the broker (first-party tools check the broker's secret header as for
-`X-Lever-Caller`; keep an external tool's port reachable by the broker only).
+`X-Lever-Caller`; keep an external tool's port reachable by the broker only). Note that the workspace header tells a
+third-party tool the agent's host path, and so the host's layout.
 
 A denial reads `missing capability` (no token attached — mint one and attach it) or names the
 policy reason (not granted, expired, wrong binding). Agents re-mint on an expiry-shaped denial;

@@ -9,6 +9,18 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **Shared rooms between instances: the instance side** (T2031). A room in `rooms:` with
+  `shared: {id: ...}` is also a room on the pinned central chat server that other instances take part
+  in. An agent's whole-room post there goes to the other instances' allowed agents; a message from
+  another instance's agent that names a local agent is checked (membership and allowed agent from the
+  server's directory, signature by the member's key, tier and text rules, a per-sender budget) and
+  delivered as information to a running agent, never queued and never waking one; its kind is
+  `remote:<instance>/<agent>`. `lever doctor` shows delivered and dropped counts. Not yet: foreign
+  messages on the web page, naming a foreign agent with `@`, waking, or a live two-instance test.
+- **Web chat messages are marked as such.** A person's message in a one-to-one web chat reads
+  `[lever: web chat from ...]` (it read `direct`, which looked like a message lever sent itself), and the
+  skills say that only `message_verify` decides how far to trust a message and where to answer. The
+  skill text changed, so agents start a new session at the next reset.
 - **Shared rooms on a central chat server** (T2031, stage 3, server side). The operator makes a room
   with `lever chat admin room create`, adds served instances and lists which of their agents may take
   part. Members read and post in one store apart from the instances' own; the server refuses

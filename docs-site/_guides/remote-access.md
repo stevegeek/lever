@@ -443,7 +443,7 @@ the post in each recipient's pane. The first line reads:
 [lever: room <name> from <sender> (<operator|contact|agent>)] ref=<id>
 ```
 
-In a room of two with a person it reads `[lever: direct from <handle> (<tier>)]`, in the manager's
+In a room of two with a person it reads `[lever: web chat from <handle> (<tier>)]` (an agent's message there says `direct`), in the manager's
 room with an agent `[lever: manager room from …]`, and in a room that holds a contact `[lever: room
 <name> (contacts) from …]`. A person is named by handle, or by tier when it has none. The answer
 does not wait for the agent: a long post to a busy agent cannot time the page out. A post sent

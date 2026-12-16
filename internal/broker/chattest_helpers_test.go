@@ -31,6 +31,7 @@ type fakeChat struct {
 	fail   error
 	tamper func([]msgstore.Message) []msgstore.Message
 	posts  int
+	dir    []chatclient.SharedRoom
 }
 
 func newFakeChat(t *testing.T) *fakeChat {
@@ -111,6 +112,27 @@ func (f *fakeChat) History(_ context.Context, room string, before, after uint64,
 		msgs = tamper(msgs)
 	}
 	return msgs, more, err
+}
+
+// Directory is the shared rooms f was given (setDirectory).
+func (f *fakeChat) Directory(_ context.Context) ([]chatclient.SharedRoom, error) {
+	leave, err := f.enter()
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	if err := f.err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]chatclient.SharedRoom{}, f.dir...), nil
+}
+
+func (f *fakeChat) setDirectory(d []chatclient.SharedRoom) {
+	f.mu.Lock()
+	f.dir = d
+	f.mu.Unlock()
 }
 
 func (f *fakeChat) Mark(_ context.Context, room string, mk chatclient.Mark) error {

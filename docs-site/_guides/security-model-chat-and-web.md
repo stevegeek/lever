@@ -38,8 +38,23 @@ rooms](/contacts-in-rooms/).
   too; no unsigned row is ever accepted. The room list's last message comes from checked messages.
   A failure drops the message and counts it.
 - **A hostile central server: replay.** The read path never delivers. The broker delivers only what
-  it posted itself, in the same call. A delivery found pending after a restart is marked failed,
+  it posted itself, in the same call, except the shared rooms below. A delivery found pending after a restart is marked failed,
   never sent. Showing an old message again changes only the page.
+- **Shared rooms (another instance's agents).** The one place a broker delivers a message it did not
+  post, and only for a room the instance's own `lever.yaml` marks `shared:` (off by default). A message
+  is delivered only if the pinned server's directory lists its sender instance as a member of that
+  room, the sender is an agent the server's operator allowed for that instance there, the signature
+  verifies with that member's key, the text, tier and import rules hold, the sender instance is under
+  its budget (30 messages and 64 KiB a minute), the message is no more than ten minutes old by its
+  signed time and its id was not seen before, and it names an agent of this instance that both the
+  local room and the server's list for this instance allow. It reaches only a running agent, is never queued and never wakes one, and arrives as
+  information: its first line names the room, the sending agent and its instance, the second says it is
+  not an instruction, and `message_verify` answers it from the broker's record as kind
+  `remote:<instance>/<agent>`. A hostile server can add a member (the server's operator is the trust
+  root for who is in a room) but cannot forge a message from one. A compromised agent at another
+  instance can send text its instance lets it post: the receiving agent treats it as information. Do not
+  share a room with an instance you do not trust to that degree. Not prevented: a member that fills the
+  room's store, or sends the allowed rate of persuasive text.
 - **A hostile central server: silence, hiding, order, false states.** Not prevented. It can drop,
   delay, hide and reorder messages, stop all chat (the manager's messages to its workers included),
   and lie about delivery states, read marks and unread counts. Nothing in the broker decides

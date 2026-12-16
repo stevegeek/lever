@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stevegeek/lever/internal/ids"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,10 +20,36 @@ import (
 // Members is a list of strings so a remote member can later be a new
 // spelling in it.
 type Room struct {
-	Name    string   `yaml:"name"`
-	Members []string `yaml:"members"`
-	People  []string `yaml:"people"`
+	Name    string      `yaml:"name"`
+	Members []string    `yaml:"members"`
+	People  []string    `yaml:"people"`
+	Shared  *RoomShared `yaml:"shared"`
 }
+
+// RoomShared makes a room one that other instances of the same central chat
+// server take part in (T2031): ID is the room's id on the server, which the
+// server's operator makes (`lever chat admin room create`) and tells this
+// instance's operator. Members are the agents of this instance that take
+// part; the server's operator must list the same agents for this instance.
+// Only agents take part: a shared room has no people and no tier. Off by
+// default: a room without `shared:` never leaves the instance.
+type RoomShared struct {
+	ID string `yaml:"id"`
+}
+
+var roomSharedKeys = []string{"id"}
+
+// UnmarshalYAML refuses unknown keys: a misspelt key must not pass.
+func (s *RoomShared) UnmarshalYAML(n *yaml.Node) error {
+	if err := strictKeys(n, "rooms[].shared", roomSharedKeys); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	type plain RoomShared
+	return n.Decode((*plain)(s))
+}
+
+// MaxSharedRooms bounds the rooms of this instance that are shared.
+const MaxSharedRooms = 16
 
 // ReservedRoomName is no room's name or id: the page's route
 // /lever/api/rooms/candidates must never read as a room. Page rooms
@@ -65,6 +92,7 @@ func (a *App) validateRooms() error {
 	}
 	holdsContact := map[string]bool{}
 	declared := map[string]bool{}
+	shared, sharedIDs := 0, map[string]bool{}
 	for _, r := range a.Rooms {
 		if !nameRE.MatchString(r.Name) {
 			return fmt.Errorf("config: rooms: name %q must match %s", r.Name, nameRE)
@@ -76,6 +104,22 @@ func (a *App) validateRooms() error {
 			return fmt.Errorf("config: rooms: room %q is declared twice", r.Name)
 		}
 		declared[r.Name] = true
+		if r.Shared != nil {
+			shared++
+			switch {
+			case !a.Chat.Central():
+				return fmt.Errorf("config: rooms: room %q is shared, which needs a central chat.server", r.Name)
+			case !ids.ValidRoom(r.Shared.ID):
+				return fmt.Errorf("config: rooms: room %q: shared.id is not a room id (get it from the chat server's operator)", r.Name)
+			case len(r.People) > 0:
+				return fmt.Errorf("config: rooms: room %q is shared, so it has no people (only agents take part in a shared room)", r.Name)
+			case len(r.Members) == 0:
+				return fmt.Errorf("config: rooms: room %q is shared and lists no member agent", r.Name)
+			case sharedIDs[r.Shared.ID]:
+				return fmt.Errorf("config: rooms: shared.id of room %q is used by another room", r.Name)
+			}
+			sharedIDs[r.Shared.ID] = true
+		}
 		if n := len(r.Members) + len(r.People); n > MaxRoomMembers {
 			return fmt.Errorf("config: rooms: room %q lists %d members and people; at most %d", r.Name, n, MaxRoomMembers)
 		}
@@ -105,6 +149,9 @@ func (a *App) validateRooms() error {
 				holdsContact[r.Name] = true
 			}
 		}
+	}
+	if shared > MaxSharedRooms {
+		return fmt.Errorf("config: rooms: %d rooms are shared; at most %d", shared, MaxSharedRooms)
 	}
 	// parties counts who could be in each room: its listed members, and up
 	// to max_instances agents of each template that names it.
@@ -139,7 +186,8 @@ func (a *App) validateRooms() error {
 		}
 	}
 	for _, r := range a.Rooms {
-		if parties[r.Name] < 2 {
+		// A shared room has the other instances' agents too.
+		if parties[r.Name] < 2 && r.Shared == nil {
 			return fmt.Errorf("config: rooms: room %q has fewer than two parties; list two members, or name it in a template's rooms (with another member, or max_instances of 2 or more)", r.Name)
 		}
 	}

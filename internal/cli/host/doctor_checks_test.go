@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/stevegeek/lever/internal/broker"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -1423,5 +1424,23 @@ func TestCheckMemoryBudget(t *testing.T) {
 		if !r.ok || !strings.Contains(r.detail, c.want) {
 			t.Errorf("%+v: %+v, want %q", c.app.Memory, r, c.want)
 		}
+	}
+}
+
+func TestSharedDetail(t *testing.T) {
+	if sharedDetail(nil) != "" {
+		t.Fatal("no shared rooms, no line")
+	}
+	got := sharedDetail([]broker.ChatSharedStatus{
+		{Room: "ops", Delivered: 3, Dropped: map[string]uint64{"rate": 2, "signature": 1}, Member: true},
+		{Room: "evil\x1b[31m", Member: false, DirError: "refused"},
+	})
+	for _, want := range []string{"shared room ops: 3 delivered, 3 dropped", "the server does not list this instance in it", "(directory: refused)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	if strings.ContainsRune(got, 0x1b) {
+		t.Errorf("a control character reached the line: %q", got)
 	}
 }

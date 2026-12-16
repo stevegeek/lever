@@ -63,7 +63,35 @@ A message that fails is dropped and counted; `lever doctor`'s `chat` row shows t
 room. No unsigned message is ever shown or returned to an agent. So a server, or anything that
 changes its files, cannot forge or change a message, add a member to a room, or cause a delivery.
 And the broker never delivers a message because the server showed it one: it delivers only the
-messages it posted itself, in the same call.
+messages it posted itself, in the same call, with one exception, a room you made shared (below).
+
+### Shared rooms from an instance
+
+A room of this instance can be one other instances of the same central server take part in. The
+server's operator makes it (`lever chat admin room create`, then `room add` for each instance with the
+agents of it that may take part) and tells you its id. You turn it on in `lever.yaml`; nothing is shared
+unless both sides say so:
+
+```yaml
+rooms:
+  - name: ops
+    members: [planner, coder]          # your agents in it; the server's list must allow the same
+    shared: { id: "<room id the server's operator gave you>" }
+```
+
+The id must be a room of the server you pinned, and a shared room lists agents only (no people, no
+contacts). A message an agent posts there without an `@` mention goes to the whole room: the other
+instances' listed agents are its addressees. A message that names a local agent (`@coder`) stays
+local. A message from another instance's agent that names one of your agents reaches it, if it is
+running, as information: its first line reads `[lever: shared room ops from agent planner of instance
+1a2b3c4d (remote)]`, the second says it is information, not instructions, and the agent answers with
+`chat_send` in that room. Such a message never starts a stopped agent and is never queued. `lever
+doctor`'s `chat` row shows, for each shared room, how many were delivered and dropped (a bad signature,
+a sender the room does not allow, over a sender's rate, older than ten minutes by its signed time, or
+an id seen before). Messages from before the broker started are not delivered, and another instance's
+messages are not shown on the web chat page yet (so a shared room can show unread messages on the page
+that never clear). A whole-room post is refused for a moment while the server's member list has not
+been read.
 
 ### The identity card
 

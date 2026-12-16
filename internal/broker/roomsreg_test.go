@@ -278,6 +278,12 @@ var sendersOutsideRooms = map[string]bool{
 	"paste":               true, // the one caller of runtime.Message; logs DELIVERY_FAILED
 	"deliverRoom":         true, // postRoom's delivery to one recipient Address chose; beginSend after the post is stored
 	"drainWeb":            true, // the in-memory queue: finishSend of posts postRoom stored, after stillDeliverable
+	// A message of another instance in a shared room (T2031), delivered as
+	// information: handleForeign verified the sender's signature against the
+	// key the pinned server vouched for, that the sender may name this
+	// agent there, and the budget; it goes only to a running agent of the
+	// room, and the room check runs again in the pane lock.
+	"deliverForeign": true,
 }
 
 // Every call of sendRecorded, beginSend, finishSend, deliver or runtime.Message in the broker's

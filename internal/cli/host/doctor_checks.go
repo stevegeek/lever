@@ -333,6 +333,7 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	if resp.Breaches > 0 {
 		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
 	}
+	contact += sharedDetail(resp.Shared)
 	if len(resp.Rooms) == 0 {
 		return checkResult{name, true, "on; no message read from the chat server failed its checks" + contact, ""}
 	}
@@ -350,6 +351,31 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	}
 	return warnResult(name, fmt.Sprintf("on, but %d messages read from the chat server failed their checks and were dropped (%s)%s", total, strings.Join(parts, ", "), contact),
 		"the chat server returned messages that do not verify: its store was changed by something other than lever; see the audit log")
+}
+
+// sharedDetail says how each shared room is doing: delivered and dropped
+// messages from other instances, and a room the server does not list this
+// instance in (nothing is read from it then).
+func sharedDetail(rooms []broker.ChatSharedStatus) string {
+	var parts []string
+	for _, r := range rooms {
+		var drops uint64
+		for _, n := range r.Dropped {
+			drops += n
+		}
+		s := fmt.Sprintf("shared room %s: %d delivered, %d dropped", termsafe.Sanitize(boundedField(r.Room)), r.Delivered, drops)
+		if !r.Member {
+			s += ", the server does not list this instance in it"
+			if r.DirError != "" {
+				s += " (directory: " + termsafe.Sanitize(boundedField(r.DirError)) + ")"
+			}
+		}
+		parts = append(parts, s)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "; " + strings.Join(parts, "; ")
 }
 
 // boundedField cuts a broker-supplied name to 80 bytes for a doctor line.

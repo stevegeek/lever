@@ -431,7 +431,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	errc := make(chan error, 1)
 	go func() { errc <- hs.Serve(s.t.Listener()) }()
 	var ads *http.Server
-	aerr := make(chan error, 1)
+	aerr := make(chan error, 2)
 	if s.admin != nil {
 		ads = &http.Server{Handler: s.adminHandler(), ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout,
 			WriteTimeout: writeTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
@@ -456,6 +456,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("chatserver: %w", err)
 	case err := <-aerr:
 		_ = hs.Close()
+		if ads != nil {
+			_ = ads.Close()
+		}
 		if web != nil {
 			_ = web.Close()
 		}

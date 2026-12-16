@@ -1,9 +1,11 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -152,6 +154,19 @@ func newChatAdminCmd() *cobra.Command {
 			tok, err := chatserver.ReadAdminToken(f.State)
 			if err != nil {
 				return cli.WithExitCode(fmt.Errorf("chat admin: %w (the server makes it when it starts with admin_listen set)", err), 1)
+			}
+			// Print the link only if the server's page answers there: when it is
+			// down, another local user could have taken the port, and the link
+			// would hand them the token.
+			hc := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			resp, err := hc.Get("http://" + f.AdminListen + "/")
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("chat admin: the admin page does not answer on %s (is the server running with admin_listen set?): %w", f.AdminListen, err), 1)
+			}
+			page, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || !bytes.Contains(page, []byte("<title>Chat server admin</title>")) || resp.Header.Get("Content-Security-Policy") == "" {
+				return cli.WithExitCode(fmt.Errorf("chat admin: what answers on %s is not the chat server's admin page; not printing the link", f.AdminListen), 1)
 			}
 			cmd.Printf("http://%s/#%s\n", f.AdminListen, tok)
 			return nil

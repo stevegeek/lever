@@ -281,7 +281,7 @@ func TestChatAdminWebPrintsTheLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = release
-	cfg.Listen, cfg.AdminListen = "127.0.0.1:0", "127.0.0.1:0"
+	cfg.Listen = "127.0.0.1:0"
 	srv, err := chatserver.Listen(cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -24,9 +24,12 @@
     return n;
   }
   const when = (s) => (s ? new Date(s).toLocaleString() : '');
+  // An instance's name is its own word: shortened, with control characters
+  // removed, and shown with the start of its id so two cannot look alike.
+  const clean = (s) => String(s).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, ' ').slice(0, 40);
   const name = (id) => {
     const m = state && state.members.find((x) => x.id === id);
-    return m && m.name ? m.name : id.slice(0, 8);
+    return (m && m.name ? clean(m.name) + ' ' : '') + '[' + id.slice(0, 8) + ']';
   };
   const size = (n) => (n < 1024 ? n + ' B' : n < 1 << 20 ? (n / 1024).toFixed(1) + ' KiB' : (n / (1 << 20)).toFixed(1) + ' MiB');
 
@@ -76,7 +79,7 @@
       const fp = el('input', { type: 'text', 'aria-label': 'Fingerprint you compared', placeholder: 'type the fingerprint you compared', class: 'mono' });
       reqs.append(el('div', { class: 'row' },
         el('div', { class: 'grow' },
-          el('div', {}, el('strong', { text: p.name || '(no name)' })),
+          el('div', {}, el('strong', { text: clean(p.name || '(no name)') }), ' ', el('span', { class: 'mono muted', text: '[' + p.id.slice(0, 8) + ']' })),
           el('div', { class: 'muted', text: p.description ? 'says: ' + p.description : '' }),
           el('div', { class: 'muted', text: 'from ' + p.addr + ', first seen ' + when(p.first) + ', last ' + when(p.last) }),
           el('div', {}, 'Compare with the one its operator sent you: ', el('span', { class: 'fp mono', text: p.fingerprint }))),
@@ -89,10 +92,10 @@
     for (const m of state.members) {
       mem.append(el('div', { class: 'row' },
         el('div', { class: 'grow' },
-          el('strong', { text: m.name || m.id.slice(0, 8) }), ' ',
+          el('strong', { text: name(m.id) }), ' ',
           el('span', { class: 'muted', text: m.pinned ? 'pinned in chat-server.yaml' : 'approved ' + when(m.since) }),
           el('div', { class: 'mono muted', text: m.id }), el('div', { class: 'mono muted', text: m.fingerprint })),
-        m.pinned ? null : el('button', { class: 'stop', type: 'button', text: 'Revoke', onclick: () => { if (confirm('Cut ' + (m.name || m.id) + ' off now?')) act('/admin/v1/revoke', { id: m.id }); } })));
+        m.pinned ? null : el('button', { class: 'stop', type: 'button', text: 'Revoke', onclick: () => { if (confirm('Cut ' + name(m.id) + ' off now?')) act('/admin/v1/revoke', { id: m.id }); } })));
     }
     out.push(mem);
     const ref = el('div', { class: 'card' }, el('h2', { text: 'Refused and revoked (' + state.refused.length + ')' }),
@@ -123,7 +126,7 @@
             el('button', { type: 'button', text: 'Save agents', onclick: () => act('/admin/v1/rooms/member', { room: r.id, instance: m.instance, agents: split(ag.value) }) }),
             el('button', { type: 'button', class: 'stop', text: 'Remove', onclick: () => act('/admin/v1/rooms/leave', { room: r.id, instance: m.instance }) }))));
       }
-      const pick = el('select', { 'aria-label': 'Instance to add' }, state.members.filter((x) => !r.members.some((m) => m.instance === x.id)).map((x) => el('option', { value: x.id, text: x.name || x.id.slice(0, 8) })));
+      const pick = el('select', { 'aria-label': 'Instance to add' }, state.members.filter((x) => !r.members.some((m) => m.instance === x.id)).map((x) => el('option', { value: x.id, text: name(x.id) })));
       const ag = el('input', { type: 'text', class: 'mono', 'aria-label': 'Agents allowed', placeholder: 'agents, e.g. planner, coder' });
       c.append(el('div', { class: 'row' }, el('span', { class: 'muted', text: 'Add an instance' }),
         el('div', { class: 'actions' }, pick, ag,
@@ -187,7 +190,9 @@
   });
   // A link with the token in its fragment signs in and drops the fragment.
   if (location.hash.length > 1) {
-    sessionStorage.setItem(KEY, decodeURIComponent(location.hash.slice(1)));
+    let frag = '';
+    try { frag = decodeURIComponent(location.hash.slice(1)); } catch (_) { /* a malformed fragment is no token */ }
+    if (/^[0-9a-f]{64}$/.test(frag)) sessionStorage.setItem(KEY, frag);
     history.replaceState(null, '', location.pathname);
   }
   token = sessionStorage.getItem(KEY) || '';

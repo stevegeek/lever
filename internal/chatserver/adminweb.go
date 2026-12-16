@@ -146,12 +146,6 @@ func (w *adminWeb) tokenFailed(now time.Time) (limited bool) {
 	return w.fails > maxTokenFails
 }
 
-func (w *adminWeb) limited(now time.Time) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return now.Unix()/60 == w.failMin && w.fails > maxTokenFails
-}
-
 // handler serves the page and, behind the token, the admin routes.
 func (s *Server) webHandler() http.Handler {
 	w := s.web
@@ -175,18 +169,26 @@ func (s *Server) webHandler() http.Handler {
 					return
 				}
 			}
+			// The right token always passes (a page of another site, or another
+			// local user, cannot lock the operator out by guessing); only a
+			// request that carries a wrong token counts toward the limit, and a
+			// request with none counts for nothing.
+			hdr := r.Header.Get("Authorization")
+			got := strings.TrimPrefix(hdr, "Bearer ")
+			if hdr != "" && got != hdr && subtle.ConstantTimeCompare([]byte(got), []byte(w.token)) == 1 {
+				api.ServeHTTP(rw, r)
+				return
+			}
 			now := s.now()
-			if w.limited(now) {
+			if hdr == "" {
+				refuse(rw, http.StatusUnauthorized, WordUnauthenticated, "the token is missing")
+				return
+			}
+			if w.tokenFailed(now) {
 				refuse(rw, http.StatusTooManyRequests, WordQuota, "too many wrong tokens; wait a minute")
 				return
 			}
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if got == r.Header.Get("Authorization") || subtle.ConstantTimeCompare([]byte(got), []byte(w.token)) != 1 {
-				w.tokenFailed(now)
-				refuse(rw, http.StatusUnauthorized, WordUnauthenticated, "the token is missing or wrong")
-				return
-			}
-			api.ServeHTTP(rw, r)
+			refuse(rw, http.StatusUnauthorized, WordUnauthenticated, "the token is wrong")
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -238,9 +240,13 @@ func (s *Server) activity() []AdminActivity {
 	now := s.now()
 	minute := now.Unix() / 60
 	s.tenantsMu.RLock()
-	defer s.tenantsMu.RUnlock()
-	out := []AdminActivity{}
+	list := make(map[string]*tenant, len(s.tenants))
 	for id, t := range s.tenants {
+		list[id] = t
+	}
+	s.tenantsMu.RUnlock()
+	out := []AdminActivity{}
+	for id, t := range list {
 		a := AdminActivity{Instance: id}
 		t.mu.Lock()
 		for _, b := range t.buckets {

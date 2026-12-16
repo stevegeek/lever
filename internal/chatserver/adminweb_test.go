@@ -152,12 +152,24 @@ func TestAdminWebActsAndRateLimits(t *testing.T) {
 			t.Errorf("%s answered", bad)
 		}
 	}
-	// Wrong tokens are counted: past the limit even the right one waits.
-	for i := 0; i < maxTokenFails+2; i++ {
-		w.req(t, "GET", "/admin/v1/state", nil, func(r *http.Request) { r.Header.Set("Authorization", "Bearer x") })
+	// Requests with no token count for nothing, so another site cannot lock
+	// the operator out; wrong tokens are counted and refused past the limit,
+	// and the right token always passes.
+	for i := 0; i < 3*maxTokenFails; i++ {
+		w.req(t, "GET", "/admin/v1/state", nil, nil)
 	}
-	if code, _, _ := w.req(t, "GET", "/admin/v1/state", nil, w.auth); code != 429 {
-		t.Fatalf("after many wrong tokens: %d", code)
+	if code, _, _ := w.req(t, "GET", "/admin/v1/state", nil, w.auth); code != 200 {
+		t.Fatalf("after requests with no token: %d", code)
+	}
+	var last int
+	for i := 0; i < maxTokenFails+2; i++ {
+		last, _, _ = w.req(t, "GET", "/admin/v1/state", nil, func(r *http.Request) { r.Header.Set("Authorization", "Bearer x") })
+	}
+	if last != 429 {
+		t.Fatalf("wrong tokens past the limit: %d", last)
+	}
+	if code, _, _ := w.req(t, "GET", "/admin/v1/state", nil, w.auth); code != 200 {
+		t.Fatalf("the right token during a lockout: %d", code)
 	}
 }
 
@@ -175,5 +187,45 @@ func TestAdminWebIsLoopbackOnly(t *testing.T) {
 	self := newIdentity(t)
 	if _, err := Listen(Config{StateDir: t.TempDir(), Listen: "127.0.0.1:0", Server: self, Requests: true, AdminListen: "0.0.0.0:0"}); err == nil {
 		t.Fatal("a non-loopback admin listener started")
+	}
+}
+
+func TestAdminWebHostOriginVariantsAndTokenFile(t *testing.T) {
+	w := startWeb(t)
+	for name, mod := range map[string]func(*http.Request){
+		"origin null":  func(r *http.Request) { w.auth(r); r.Header.Set("Origin", "null") },
+		"https origin": func(r *http.Request) { w.auth(r); r.Header.Set("Origin", "https://"+w.host) },
+		"host dot":     func(r *http.Request) { w.auth(r); r.Host = "127.0.0.1.:" + w.host[strings.LastIndex(w.host, ":")+1:] },
+		"host no port": func(r *http.Request) { w.auth(r); r.Host = "127.0.0.1" },
+		"host upper":   func(r *http.Request) { w.auth(r); r.Host = "LOCALHOST:" + w.host[strings.LastIndex(w.host, ":")+1:] },
+	} {
+		if code, _, _ := w.req(t, "GET", "/admin/v1/state", nil, mod); code != 403 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	// The same origin and the name localhost are fine.
+	port := w.host[strings.LastIndex(w.host, ":")+1:]
+	if code, _, _ := w.req(t, "GET", "/admin/v1/state", nil, func(r *http.Request) { w.auth(r); r.Header.Set("Origin", "http://"+w.host) }); code != 200 {
+		t.Errorf("own origin: %d", code)
+	}
+	if code, _, _ := w.req(t, "GET", "/admin/v1/state", nil, func(r *http.Request) { w.auth(r); r.Host = "localhost:" + port }); code != 200 {
+		t.Errorf("localhost: %d", code)
+	}
+	// A token file another user could read is not trusted.
+	dir := t.TempDir()
+	if _, err := ensureAdminToken(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(AdminTokenPath(dir), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureAdminToken(dir); err == nil {
+		t.Fatal("a group-readable token file was used")
+	}
+	if err := os.WriteFile(AdminTokenPath(dir), []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadAdminToken(dir); err == nil {
+		t.Fatal("a short token was accepted")
 	}
 }

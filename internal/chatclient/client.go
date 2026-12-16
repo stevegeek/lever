@@ -88,8 +88,12 @@ type Hello struct {
 // Mark is a read mark or a delivery state (chatserver.Mark).
 type Mark = chatserver.Mark
 
-// SharedRoom is one shared room of the directory (chatserver.SharedRoomView).
-type SharedRoom = chatserver.SharedRoomView
+// SharedRoom is one shared room of the directory (chatserver.SharedRoomView),
+// SharedMember one of its members.
+type (
+	SharedRoom   = chatserver.SharedRoomView
+	SharedMember = chatserver.SharedMemberView
+)
 
 // Summary is one reader's view of one room (chatserver.Summary).
 type Summary = chatserver.Summary

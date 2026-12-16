@@ -83,6 +83,15 @@ type Named struct {
 	Name    string
 	Members []string // agent slugs: the manager or config workers
 	People  []string `json:",omitempty"` // logins; a contact only if Config.RoomContacts lists it
+	// Shared makes the room one that other instances of the central chat
+	// server take part in; nil: it never leaves this instance.
+	Shared *Shared `json:",omitempty"`
+}
+
+// Shared is a room's place on the central chat server. A shared room has
+// agents only.
+type Shared struct {
+	ID string // the server's id of the room
 }
 
 // Config is the part of the host's config rooms are computed from. It is
@@ -152,6 +161,7 @@ type namedRoom struct {
 	members []string // agents, config order
 	people  []string // lowercased logins, config order
 	contact bool     // people holds a contact
+	shared  *Shared  // a shared room's place on the server; nil for a local room
 }
 
 // Table is the rooms of one instance. Build it with New; it does not change
@@ -288,6 +298,16 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 			}
 		}
 		nr := namedRoom{name: n.Name, members: slices.Clone(n.Members)}
+		if n.Shared != nil {
+			if len(n.People) > 0 {
+				return nil, fmt.Errorf("rooms: room %q is shared, so it has no people", n.Name)
+			}
+			if !ids.ValidRoom(n.Shared.ID) {
+				return nil, fmt.Errorf("rooms: room %q: shared id is not a room id", n.Name)
+			}
+			s := *n.Shared
+			nr.shared = &s
+		}
 		for _, login := range n.People {
 			l := strings.ToLower(login)
 			switch {
@@ -305,6 +325,43 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 		t.named = append(t.named, nr)
 	}
 	return t, nil
+}
+
+// SharedID is the central server's id of a shared room; ok is false for any
+// other key.
+func (t *Table) SharedID(key string) (id string, ok bool) {
+	name, named := strings.CutPrefix(key, namedPrefix)
+	if !named {
+		return "", false
+	}
+	i, found := t.namedIdx[name]
+	if !found || t.named[i].shared == nil {
+		return "", false
+	}
+	return t.named[i].shared.ID, true
+}
+
+// SharedKey is the local key of the shared room with the server's id, "" if
+// no room of this instance has it.
+func (t *Table) SharedKey(id string) string {
+	for _, n := range t.named {
+		if n.shared != nil && n.shared.ID == id {
+			return NamedRoom(n.name)
+		}
+	}
+	return ""
+}
+
+// SharedRooms is the keys of the shared rooms, in config order, with the
+// agents of this instance that are members of each.
+func (t *Table) SharedRooms() []string {
+	var out []string
+	for _, n := range t.named {
+		if n.shared != nil {
+			out = append(out, NamedRoom(n.name))
+		}
+	}
+	return out
 }
 
 // DM is the key of the room of an agent and a login: "dm:<agent>:<lowercased

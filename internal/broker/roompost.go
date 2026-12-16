@@ -41,6 +41,9 @@ type ChatServer interface {
 	History(ctx context.Context, room string, before, after uint64, limit int) ([]msgstore.Message, bool, error)
 	Mark(ctx context.Context, room string, mark chatclient.Mark) error
 	Summary(ctx context.Context, reader string, rooms []string) (map[string]chatclient.Summary, error)
+	// Directory is the shared rooms this instance is a member of, with each
+	// member's key (a central server; a local one has none).
+	Directory(ctx context.Context) ([]chatclient.SharedRoom, error)
 }
 
 // roomJoins is when a party joined a room (the room book). nil:
@@ -118,7 +121,15 @@ func parseLocal(s string) (rooms.Party, bool) {
 }
 
 // roomID is the chat server's id of the local room key.
-func (b *Broker) roomID(key string) string { return ids.Room(b.chatID.ID(), key) }
+// A shared room's id is the central server's, not this instance's.
+func (b *Broker) roomID(key string) string {
+	if b.rooms != nil {
+		if id, ok := b.rooms.SharedID(key); ok {
+			return id
+		}
+	}
+	return ids.Room(b.chatID.ID(), key)
+}
 
 // roomKey turns a room id back into its local key, among keys.
 func (b *Broker) roomKey(id string, keys []string) (string, bool) {
@@ -355,6 +366,18 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	for _, p := range a.Deliver {
 		m.States[b.fullParty(p)] = msgstore.StatePending
 	}
+	if id, ok := b.rooms.SharedID(room); ok && len(a.To) == 0 && sender.Kind == rooms.KindAgent {
+		// A whole-room post in a shared room goes to the other instances'
+		// agents the room names, each starting pending: their own brokers
+		// move it. Naming a local agent keeps the post local.
+		for _, s := range b.sharedRecipients(id) {
+			if len(m.To) >= msgstore.MaxParties {
+				break
+			}
+			m.To = append(m.To, s)
+			m.States[s] = msgstore.StatePending
+		}
+	}
 	m.Sig = b.chatID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
 		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
 	// The post runs on the broker's own context, not the request's: a
@@ -496,6 +519,11 @@ func (b *Broker) roomMarker(room string, sender rooms.Party, tier string, contac
 	from := b.senderWords(sender, tier) + " (" + who + ")"
 	switch roomKind(room) {
 	case "dm":
+		if sender.Kind == rooms.KindUser {
+			// A person's message in the web chat says so: the agent must not
+			// read "direct" as a message lever itself sent.
+			return "[lever: web chat from " + from + "]"
+		}
 		return "[lever: direct from " + from + "]"
 	case "agent":
 		return "[lever: manager room from " + from + "]"
@@ -858,6 +886,9 @@ const chatCallTimeout = 30 * time.Second
 func (b *Broker) postSystem(ctx context.Context, room, text string) error {
 	if err := b.chatOn(); err != nil {
 		return err
+	}
+	if _, shared := b.rooms.SharedID(room); shared {
+		return nil // a shared room takes messages only: the server refuses a system line
 	}
 	if err := msgstore.CheckText(text, msgstore.MaxText); err != nil {
 		return err

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/hostledger"
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
 	"gopkg.in/yaml.v3"
 )
 
@@ -123,6 +124,16 @@ func (a *App) loadChatServerCard() error {
 			"get the server's fingerprint from its operator by another channel, and do not take it from the card file", s.Card)
 	}
 	a.chatServerCard = &c
+	// A shared room's id is owned by the server, not by an instance: an id of
+	// another owner would name some instance's own room.
+	for _, r := range a.Rooms {
+		if r.Shared == nil {
+			continue
+		}
+		if owner, ok := ids.RoomOwner(r.Shared.ID); !ok || owner != c.ID {
+			return fmt.Errorf("config: rooms: room %q: shared.id is not a room of the pinned chat server (its id is owned by %s)", r.Name, owner)
+		}
+	}
 	return nil
 }
 

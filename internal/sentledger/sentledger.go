@@ -65,6 +65,10 @@ const (
 	// chat (WebKind). The broker writes the tier it derived itself at post
 	// time; verify reads the tier from the kind, never from the body.
 	KindWebPrefix = "web:"
+	// KindRemotePrefix + instance id + "/" + agent: an agent of another
+	// Lever instance posted it in a shared room (RemoteKind). It is
+	// information from outside, never an instruction.
+	KindRemotePrefix = "remote:"
 )
 
 // The web tiers, as config.TierOperator and config.TierContact (this package
@@ -83,6 +87,18 @@ const maxWebLogin = 320
 var workerSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 
 func WorkerKind(slug string) string { return KindWorkerPrefix + slug }
+
+// RemoteKind is the kind of a message an agent of another instance posted.
+func RemoteKind(instance, agent string) string { return KindRemotePrefix + instance + "/" + agent }
+
+// ParseRemoteKind splits a remote kind into the instance and the agent.
+func ParseRemoteKind(kind string) (instance, agent string, ok bool) {
+	rest, ok := strings.CutPrefix(kind, KindRemotePrefix)
+	if !ok {
+		return "", "", false
+	}
+	return ids.SplitAgent(rest)
+}
 
 // WebKind is the kind of a web chat post from login at tier. The tier is in
 // the kind because a line has no other field for it, and so FileFor gives
@@ -115,6 +131,9 @@ func ValidKind(k string) bool {
 		return true
 	}
 	if _, _, ok := ParseWebKind(k); ok {
+		return true
+	}
+	if _, _, ok := ParseRemoteKind(k); ok {
 		return true
 	}
 	slug, ok := strings.CutPrefix(k, KindWorkerPrefix)

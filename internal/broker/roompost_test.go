@@ -378,7 +378,7 @@ func TestRoomEnvelopeAndVerify(t *testing.T) {
 		{"op@x", "room:club", "@scratch look", "[lever: room club (contacts) from op (operator)]", "operator", "club", "op", true, []string{"scratch"}},
 		{"c@x", "room:club", "@scratch a question", "[lever: room club (contacts) from cee (contact)]", "contact", "club", "cee", true, []string{"scratch"}},
 		{"op@x", "room:core", "@scratch look", "[lever: room core from op (operator)]", "operator", "core", "op", false, []string{"scratch"}},
-		{"op@x", rooms.DM("scratch", "op@x"), "just us", "[lever: direct from op (operator)]", "operator", "direct", "op", false, nil},
+		{"op@x", rooms.DM("scratch", "op@x"), "just us", "[lever: web chat from op (operator)]", "operator", "direct", "op", false, nil},
 	} {
 		before := len(f.sentTo("scratch"))
 		if code, out := f.postAs(t, tc.login, tc.key, tc.text, "k"+strconv.Itoa(before), false); code != http.StatusCreated {

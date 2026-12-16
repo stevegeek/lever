@@ -30,6 +30,11 @@ func (b *Broker) acceptMessage(room string, m msgstore.Message) (msgstore.Messag
 	if b.chatID == nil {
 		return msgstore.Message{}, false
 	}
+	if mi, ok := ids.MessageInstance(m.ID); ok && mi != b.chatID.ID() && b.sharedKey(room) != "" {
+		// Another instance's message in a shared room: it is read by the
+		// shared feed (sharedfeed.go) and never shown or counted here.
+		return msgstore.Message{}, false
+	}
 	out, ok := b.checkMessage(room, m)
 	if !ok {
 		// Counted always, audited at most once a room each dropAuditEvery:
@@ -44,7 +49,8 @@ func (b *Broker) acceptMessage(room string, m msgstore.Message) (msgstore.Messag
 
 func (b *Broker) checkMessage(room string, m msgstore.Message) (msgstore.Message, bool) {
 	inst := b.chatID.ID()
-	if owner, ok := ids.RoomOwner(room); !ok || owner != inst || m.Room != room {
+	owner, ok := ids.RoomOwner(room)
+	if !ok || m.Room != room || owner != inst && b.sharedKey(room) == "" {
 		return msgstore.Message{}, false
 	}
 	if mi, ok := ids.MessageInstance(m.ID); !ok || mi != inst {
@@ -108,6 +114,14 @@ func (b *Broker) checkMessage(room string, m msgstore.Message) (msgstore.Message
 		}
 	}
 	return out, true
+}
+
+// sharedKey is the local key of the shared room with the server's id, or "".
+func (b *Broker) sharedKey(room string) string {
+	if b.rooms == nil {
+		return ""
+	}
+	return b.rooms.SharedKey(room)
 }
 
 // dropCounts counts, for each room id, the messages acceptMessage dropped

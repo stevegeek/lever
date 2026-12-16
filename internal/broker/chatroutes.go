@@ -44,6 +44,22 @@ type ChatDroppedResponse struct {
 	Rooms       map[string]uint64 `json:"rooms"`
 	Breaches    uint64            `json:"breaches,omitempty"`
 	LastContact *time.Time        `json:"last_contact,omitempty"`
+	// Shared is each shared room's feed (sharedfeed.go).
+	Shared []ChatSharedStatus `json:"shared,omitempty"`
+}
+
+// ChatSharedStatus is one shared room's feed: the messages of other
+// instances delivered, those dropped (by reason: a failed signature, a
+// sender the room does not allow, over a sender's rate...), when the room was
+// last read, and why the server's directory could not be read, if it could
+// not.
+type ChatSharedStatus struct {
+	Room      string            `json:"room"`
+	Delivered uint64            `json:"delivered"`
+	Dropped   map[string]uint64 `json:"dropped,omitempty"`
+	LastPoll  *time.Time        `json:"last_poll,omitempty"`
+	Member    bool              `json:"member"` // the server lists this instance as a member
+	DirError  string            `json:"dir_error,omitempty"`
 }
 
 // The operator-socket routes of the live panel, the terminal, agent info,
@@ -570,6 +586,7 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 			out.LastContact = &st.LastContact
 		}
 	}
+	out.Shared = b.sharedStatus()
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
 		keys = b.rooms.AllRooms()

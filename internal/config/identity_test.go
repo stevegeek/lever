@@ -273,3 +273,40 @@ func TestRemoteLoginUsesIDsRule(t *testing.T) {
 		t.Fatalf("an upper-case login: %v", err)
 	}
 }
+
+// A shared room names a room of the pinned server, has agents only, and
+// needs a central chat.server.
+func TestSharedRoomConfig(t *testing.T) {
+	c := serverCard(t, identity.KindServer)
+	room := ids.Room(c.ID, "shared:0123456789abcdef0123456789abcdef")
+	load := func(rooms string) error {
+		p := centralConfig(t, "pins/relay.card.json", c.Marshal(), c.Fingerprint())
+		b, _ := os.ReadFile(p)
+		if err := os.WriteFile(p, append(b, []byte(rooms)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadNoHostChecks(p)
+		return err
+	}
+	ok := "rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + "}\n"
+	if err := load(ok); err != nil {
+		t.Fatalf("a shared room: %v", err)
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"another owner": {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + ids.Room("11111111-1111-4111-8111-111111111111", "x") + "}\n", "not a room of the pinned chat server"},
+		"not an id":     {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: nope}\n", "not a room id"},
+		"no members":    {"rooms:\n  - name: ops\n    shared: {id: " + room + "}\n", "lists no member agent"},
+		"unknown key":   {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", other: 1}\n", "other"},
+		"twice":         {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + "}\n  - name: ops2\n    members: [demo]\n    shared: {id: " + room + "}\n", "used by another room"},
+	} {
+		if err := load(tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v (want %q)", name, err, tc.want)
+		}
+	}
+	// A local chat server cannot share.
+	p := writeConfig(t, identityBase+ok)
+	_ = os.MkdirAll(filepath.Join(filepath.Dir(p), "ws"), 0o755)
+	if _, err := LoadNoHostChecks(p); err == nil || !strings.Contains(err.Error(), "needs a central chat.server") {
+		t.Errorf("a local server: %v", err)
+	}
+}

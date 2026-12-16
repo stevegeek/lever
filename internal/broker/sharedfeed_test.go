@@ -1,0 +1,254 @@
+package broker
+
+import (
+	"context"
+	"crypto/ed25519"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/agentrt"
+	"github.com/stevegeek/lever/internal/chatclient"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/sentledger"
+	"github.com/stevegeek/lever/internal/state"
+)
+
+func newPeerIdentity(t *testing.T) *identity.Identity {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "lever-peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	inst, err := state.State{Dir: dir}.EnsureInstanceID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := identity.Lock(identity.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	id, err := identity.Create(held, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+type sharedFix struct {
+	*chatFixture
+	peer   *identity.Identity
+	roomID string
+	self   string
+}
+
+// startShared is the chat fixture with a shared room "ops" (the manager and
+// worker are in it) and a directory that lists this instance and one peer
+// whose agent "planner" may take part.
+func startShared(t *testing.T) *sharedFix {
+	t.Helper()
+	testIdentity(t)
+	srv := newPeerIdentity(t)
+	roomID := ids.Room(srv.ID(), "shared:00112233445566778899aabbccddeeff")
+	cf := chatBroker(t, withNamed(rooms.Named{Name: "ops", Members: []string{"assistant", "worker"}, Shared: &rooms.Shared{ID: roomID}}))
+	x := &sharedFix{chatFixture: cf, peer: newPeerIdentity(t), roomID: roomID, self: testID.ID()}
+	cf.chat.setDirectory([]chatclient.SharedRoom{{ID: roomID, Name: "ops", Members: []chatclient.SharedMember{
+		{Instance: x.self, Key: testID.PublicKey(), Agents: []string{"assistant", "worker"}},
+		{Instance: x.peer.ID(), Key: x.peer.PublicKey(), Agents: []string{"planner"}},
+	}}})
+	x.b.sharedPass(context.Background()) // loads the directory and starts the feed at the room's top
+	return x
+}
+
+func (x *sharedFix) foreign(t *testing.T, mod func(*msgstore.Message), signer *identity.Identity) msgstore.Message {
+	t.Helper()
+	id, _ := ids.NewMessage(x.peer.ID())
+	m := msgstore.Message{ID: id, Room: x.roomID, From: "agent:" + ids.Agent(x.peer.ID(), "planner"), Kind: msgstore.KindMsg,
+		To: []string{"agent:" + ids.Agent(x.self, "worker")}, Text: "please look at the build", Time: t0Shared,
+		States: map[string]string{"agent:" + ids.Agent(x.self, "worker"): msgstore.StatePending}}
+	if mod != nil {
+		mod(&m)
+	}
+	if signer == nil {
+		signer = x.peer
+	}
+	m.Sig = signer.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+	stored, err := x.chat.st.Post(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func (x *sharedFix) pass() {
+	x.b.sharedPass(context.Background())
+	settle(x.b)
+}
+
+func (x *sharedFix) delivered() int {
+	n := 0
+	for _, s := range x.rt.sends() {
+		if strings.Contains(s.Body, remoteInfoLine) {
+			n++
+		}
+	}
+	return n
+}
+
+func (x *sharedFix) dropped(why string) uint64 {
+	x.b.shared.mu.Lock()
+	defer x.b.shared.mu.Unlock()
+	return x.b.shared.dropped[x.roomID][why]
+}
+
+var t0Shared = time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+
+// setPhase sets the phase of an agent of the test project.
+func setPhaseOf(f *fakeRuntime, slug, phase string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, a := range f.agents[testInstanceProject] {
+		if a.Slug == slug {
+			f.agents[testInstanceProject][i].Phase = phase
+		}
+	}
+}
+
+func TestSharedFeedDeliversAsInformation(t *testing.T) {
+	x := startShared(t)
+	m := x.foreign(t, nil, nil)
+	x.pass()
+	sends := x.rt.sends()
+	if len(sends) != 1 || sends[0].To != "agent:worker" {
+		t.Fatalf("sends %+v", sends)
+	}
+	body := sends[0].Body
+	first, rest, _ := strings.Cut(body, "\n")
+	if !strings.HasPrefix(first, "[lever: shared room ops from agent planner of instance "+x.peer.ID()[:8]+" (remote)] ref=") ||
+		!strings.HasPrefix(rest, remoteInfoLine+"\n") || !strings.HasSuffix(body, "please look at the build") {
+		t.Fatalf("the envelope: %q", body)
+	}
+	// The agent can verify it, and is told where it came from.
+	ref := strings.TrimPrefix(first[strings.Index(first, "ref="):], "ref=")
+	v := x.verifyRef(t, "worker", ref)
+	if v.Result != "lever" || len(v.Messages) != 1 || v.Messages[0].Kind != sentledger.RemoteKind(x.peer.ID(), "planner") {
+		t.Fatalf("verify: %+v", v)
+	}
+	// The state is written back for the local recipient only.
+	st := x.chat.st
+	got, _, err := st.Page(x.roomID, 0, 0, 10)
+	if err != nil || len(got) != 1 || got[0].States["agent:"+ids.Agent(x.self, "worker")] != msgstore.StateDelivered || got[0].ID != m.ID {
+		t.Fatalf("state: %+v %v", got, err)
+	}
+	// Reading it again delivers nothing twice.
+	x.pass()
+	if len(x.rt.sends()) != 1 {
+		t.Fatalf("delivered twice: %d", len(x.rt.sends()))
+	}
+}
+
+func TestSharedFeedRefusals(t *testing.T) {
+	x := startShared(t)
+	stranger := newPeerIdentity(t)
+	// A forged signature: the peer's message signed by another key.
+	x.foreign(t, nil, stranger)
+	// An agent the room does not allow for that member.
+	x.foreign(t, func(m *msgstore.Message) { m.From = "agent:" + ids.Agent(x.peer.ID(), "rogue") }, nil)
+	// A member of no room: another instance's message in this room.
+	other := x.foreign(t, nil, nil)
+	_ = other
+	// A tier, an import, a system message.
+	x.foreign(t, func(m *msgstore.Message) { m.Tier = "operator" }, nil)
+	// No local agent named: read, never delivered.
+	x.foreign(t, func(m *msgstore.Message) { m.To, m.States = nil, nil }, nil)
+	// A local agent that is not in the room here.
+	x.foreign(t, func(m *msgstore.Message) { m.To = []string{"agent:" + ids.Agent(x.self, "scratch")}; m.States = nil }, nil)
+	x.pass()
+	// Only the one good message (other) is delivered.
+	if n := x.delivered(); n != 1 {
+		t.Fatalf("delivered %d, want 1 (the genuine one)", n)
+	}
+	if x.dropped("signature") != 1 || x.dropped("sender is not an agent the room allows") != 1 || x.dropped("form") != 1 {
+		t.Fatalf("drops: %+v", x.b.shared.dropped)
+	}
+}
+
+func TestSharedFeedNeverWakesAndLimitsAPeer(t *testing.T) {
+	x := startShared(t)
+	// A stopped agent is skipped, not woken or queued.
+	setPhaseOf(x.fleet, "worker", agentrt.PhaseStopped)
+	m := x.foreign(t, nil, nil)
+	x.pass()
+	if x.delivered() != 0 {
+		t.Fatal("a stopped agent got a foreign message")
+	}
+	got, _, _ := x.chat.st.Page(x.roomID, 0, 0, 10)
+	if got[0].ID != m.ID || got[0].States["agent:"+ids.Agent(x.self, "worker")] != msgstore.StateSkipped {
+		t.Fatalf("state %+v", got[0].States)
+	}
+	// A flood from one instance is cut at its budget.
+	setPhaseOf(x.fleet, "worker", agentrt.PhaseRunning)
+	for i := 0; i < sharedPeerPerMin+10; i++ {
+		x.foreign(t, nil, nil)
+	}
+	x.pass()
+	if n := x.delivered(); n > sharedPeerPerMin || x.dropped("rate") == 0 {
+		t.Fatalf("delivered %d, rate drops %d", n, x.dropped("rate"))
+	}
+}
+
+func TestSharedOutboundNamesTheOtherInstancesAgents(t *testing.T) {
+	x := startShared(t)
+	res, ref := x.b.postRoom(context.Background(), rooms.Agent("worker"), "room:ops", "build is green", "", postOpts{})
+	if ref != nil {
+		t.Fatalf("post refused: %+v", ref)
+	}
+	settle(x.b)
+	got, _, err := x.chat.st.Page(x.roomID, 0, 0, 10)
+	if err != nil || len(got) != 1 || got[0].ID != res.Msg.ID {
+		t.Fatalf("stored %+v %v", got, err)
+	}
+	planner := "agent:" + ids.Agent(x.peer.ID(), "planner")
+	if !slicesContains(got[0].To, planner) || got[0].States[planner] != msgstore.StatePending {
+		t.Fatalf("the peer's agent is not an addressee: %+v %+v", got[0].To, got[0].States)
+	}
+	// A post that names a local agent stays local.
+	if _, ref := x.b.postRoom(context.Background(), rooms.Agent("worker"), "room:ops", "@assistant ok?", "", postOpts{}); ref != nil {
+		t.Fatalf("local mention refused: %+v", ref)
+	}
+	got, _, _ = x.chat.st.Page(x.roomID, 0, 0, 10)
+	if len(got) != 2 || slicesContains(got[1].To, planner) {
+		t.Fatalf("a local mention went to the peer: %+v", got[1].To)
+	}
+	// This instance's own messages are never read back as foreign ones.
+	x.pass()
+	if x.delivered() != 0 {
+		t.Fatal("an own message was delivered as foreign")
+	}
+	_ = ed25519.PublicKeySize
+}
+
+func slicesContains(a []string, s string) bool {
+	for _, x := range a {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSharedStatusAndDoctorLine(t *testing.T) {
+	x := startShared(t)
+	x.foreign(t, func(m *msgstore.Message) { m.Tier = "operator" }, nil)
+	x.pass()
+	st := x.b.sharedStatus()
+	if len(st) != 1 || st[0].Room != "ops" || !st[0].Member || st[0].Dropped["form"] != 1 || st[0].LastPoll == nil {
+		t.Fatalf("status %+v", st)
+	}
+}

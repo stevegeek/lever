@@ -217,6 +217,24 @@ lever chat admin forget ID  --config chat-server.yaml           # a refused or r
 The name and description in a request are the instance's own words, shown as text and not verified:
 decide by the fingerprint. An instance pinned in `chat-server.yaml` cannot be revoked here.
 
+**The admin web page.** The same operations as a page, with the instances' messages in shared rooms
+readable. It is off until you set a loopback address in `chat-server.yaml`:
+
+```yaml
+admin_listen: 127.0.0.1:7444   # a loopback ip and port; no TLS
+```
+
+On the server's host, `lever chat admin web --config chat-server.yaml` prints
+`http://127.0.0.1:7444/#<token>`; open it, and the page keeps the token for that tab only (the
+fragment is not sent anywhere). The token is the file `admin-token` in the state directory, made at
+the first start with `admin_listen` set (0600): treat the link like a password. From another machine,
+tunnel: `ssh -L 7444:127.0.0.1:7444 server`. The page has Instances (requests, approve by the fingerprint
+you compared, revoke, forget), Rooms (make a room, add instances and their agents, read its messages)
+and Activity (each instance's posts and bytes in the last hour and the size of its store). It sends the
+token as a header, never a cookie, answers only to the loopback names, refuses another origin, and
+shows everything an instance wrote as text. Ten wrong tokens in a minute lock it for the rest of that
+minute. The operator can read every message in a shared room here, as on disk.
+
 **Shared rooms.** A room on the server that more than one of its instances may read and post in.
 Nothing is shared by default: the operator makes a room, adds served instances to it and lists, for
 each, the agents of that instance that may take part (people of an instance may always). Its id is

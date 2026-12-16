@@ -42,6 +42,8 @@ type ChatServerFile struct {
 	Instances []ChatServerInstance
 	// Requests: an unknown instance may connect and ask to be served.
 	Requests bool
+	// AdminListen is the loopback ip:port of the admin web page; "" is off.
+	AdminListen string
 }
 
 // ChatServerInstance is one pinned instance and its quota. A quota field
@@ -70,6 +72,8 @@ type chatServerYAML struct {
 	// Requests lets an instance the server does not know connect and send a
 	// connection request, which waits for the operator to approve it.
 	Requests bool `yaml:"requests"`
+	// AdminListen is a loopback ip:port for the admin web page; off when empty.
+	AdminListen string `yaml:"admin_listen"`
 }
 
 type chatServerInstYAML struct {
@@ -106,13 +110,23 @@ func LoadChatServer(path string) (*ChatServerFile, error) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("config: %s: one YAML document only", path)
 	}
-	out := &ChatServerFile{Listen: y.Listen, State: y.State, Name: y.Name, Description: y.Description, Requests: y.Requests}
+	out := &ChatServerFile{Listen: y.Listen, State: y.State, Name: y.Name, Description: y.Description, Requests: y.Requests, AdminListen: y.AdminListen}
 	if host, port, err := net.SplitHostPort(y.Listen); err != nil || port == "" {
 		return nil, fmt.Errorf("config: %s: listen %q must be host:port", path, y.Listen)
 	} else if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 		return nil, fmt.Errorf("config: %s: listen %q has no valid port", path, y.Listen)
 	} else if host != "" && net.ParseIP(host) == nil {
 		return nil, fmt.Errorf("config: %s: listen %q must name an IP address, not a host name", path, y.Listen)
+	}
+	if y.AdminListen != "" {
+		host, port, err := net.SplitHostPort(y.AdminListen)
+		ip := net.ParseIP(host)
+		if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 || ip == nil || !ip.IsLoopback() {
+			return nil, fmt.Errorf("config: %s: admin_listen %q must be a loopback ip and port (127.0.0.1:7444 or [::1]:7444): the page has no TLS; reach it through an SSH tunnel", path, y.AdminListen)
+		}
+		if y.AdminListen == y.Listen {
+			return nil, fmt.Errorf("config: %s: admin_listen must differ from listen", path)
+		}
 	}
 	if y.State == "" || !filepath.IsAbs(y.State) || filepath.Clean(y.State) != y.State {
 		return nil, fmt.Errorf("config: %s: state must be a clean absolute path", path)

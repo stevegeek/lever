@@ -374,6 +374,13 @@ func (r *Registry) pendingCards() []identity.Card {
 	return out
 }
 
+// Refused is the keys refused or revoked, newest last.
+func (r *Registry) Refused() []record {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.refused)
+}
+
 // Members lists the instances served: the pinned ones, then the approved.
 func (r *Registry) Members() []Member {
 	r.mu.RLock()

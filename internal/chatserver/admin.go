@@ -53,6 +53,27 @@ type AdminState struct {
 	Pending []AdminPending `json:"pending"`
 	Members []AdminMember  `json:"members"`
 	Rooms   []SharedRoom   `json:"rooms"`
+	// Refused is the keys refused or revoked, which do not queue again
+	// until forgotten.
+	Refused  []AdminRefused  `json:"refused"`
+	Activity []AdminActivity `json:"activity"`
+}
+
+// AdminRefused is one refused or revoked instance.
+type AdminRefused struct {
+	ID    string    `json:"id"`
+	State string    `json:"state"`
+	At    time.Time `json:"at"`
+}
+
+// AdminActivity is what one served instance used in the last hour (posts and
+// bytes written) and the size of its store (rooms and bytes on disk).
+type AdminActivity struct {
+	Instance string `json:"instance"`
+	Posts    int    `json:"posts"`
+	Bytes    int64  `json:"bytes"`
+	Rooms    int    `json:"rooms"`
+	Store    int64  `json:"store"`
 }
 
 // AdminRoomAction is the body of the shared-room routes: Name (create), Room
@@ -110,6 +131,7 @@ func (s *Server) adminHandler() http.Handler {
 		if out.Rooms == nil {
 			out.Rooms = []SharedRoom{}
 		}
+		out.Refused, out.Activity = s.refusedList(), s.activity()
 		for _, p := range s.Pending() {
 			out.Pending = append(out.Pending, AdminPending{ID: p.ID, Name: p.Name, Description: p.Description,
 				Fingerprint: p.Fingerprint, First: p.First, Last: p.Last, Addr: p.Addr})
@@ -185,6 +207,7 @@ func (s *Server) adminHandler() http.Handler {
 		}
 		return ok()
 	})
+	mux.HandleFunc("GET /admin/v1/rooms/messages", s.adminMessages)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, http.StatusNotFound, WordNotFound, "")
 	})

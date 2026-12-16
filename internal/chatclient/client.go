@@ -19,6 +19,7 @@ package chatclient
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/chatserver"
 	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
@@ -85,6 +87,9 @@ type Hello struct {
 
 // Mark is a read mark or a delivery state (chatserver.Mark).
 type Mark = chatserver.Mark
+
+// SharedRoom is one shared room of the directory (chatserver.SharedRoomView).
+type SharedRoom = chatserver.SharedRoomView
 
 // Summary is one reader's view of one room (chatserver.Summary).
 type Summary = chatserver.Summary
@@ -366,6 +371,44 @@ func (c *Client) Summary(ctx context.Context, reader string, rooms []string) (ma
 		return nil
 	}
 	if err := c.call(ctx, http.MethodPost, "/v1/summary", chatserver.SummaryRequest{Reader: reader, Rooms: rooms}, &ans, check); err != nil {
+		return nil, err
+	}
+	return ans.Rooms, nil
+}
+
+// Directory is the shared rooms this instance is a member of on a central
+// server, with each member's public key: what a foreign message's signature
+// is checked against. The answer is the pinned server's word and nothing
+// else: a shape the server could not have meant is a breach.
+func (c *Client) Directory(ctx context.Context) ([]SharedRoom, error) {
+	var ans chatserver.SharedDirectory
+	check := func() error {
+		if ans.Rooms == nil || len(ans.Rooms) > chatserver.MaxSharedRooms {
+			return fmt.Errorf("%w: a directory out of bounds", ErrBreach)
+		}
+		seen := map[string]bool{}
+		for _, r := range ans.Rooms {
+			if !ids.ValidRoom(r.ID) || seen[r.ID] || len(r.Members) > chatserver.MaxRoomMembers || r.Members == nil {
+				return fmt.Errorf("%w: a shared room that is not one", ErrBreach)
+			}
+			seen[r.ID] = true
+			in := map[string]bool{}
+			for _, m := range r.Members {
+				if !ids.ValidInstance(m.Instance) || in[m.Instance] || len(m.Key) != ed25519.PublicKeySize ||
+					len(m.Agents) > chatserver.MaxMemberAgents {
+					return fmt.Errorf("%w: a shared room member that is not one", ErrBreach)
+				}
+				in[m.Instance] = true
+				for _, a := range m.Agents {
+					if !ids.ValidSlug(a) {
+						return fmt.Errorf("%w: an agent name that is not one", ErrBreach)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := c.call(ctx, http.MethodGet, "/v1/shared", nil, &ans, check); err != nil {
 		return nil, err
 	}
 	return ans.Rooms, nil

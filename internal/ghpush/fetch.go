@@ -42,7 +42,7 @@ func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle string)
 		p.Log.Info("github.fetch", "caller", caller, "repo", repo, "branch", branch, "bundle", bundle,
 			"sha", res.SHA, "bytes", res.Bytes, "decision", decision, "detail", detail)
 		if err != nil {
-			err = p.hidePaths(err)
+			err = p.hidePaths(err, workspaceOf(ctx))
 		}
 	}()
 	if p.Scoped == nil {
@@ -137,7 +137,7 @@ func (p *Pusher) Fetch(ctx context.Context, caller, repo, branch, bundle string)
 	}
 	// Renamed over whatever the agent left at that name, never opened: a
 	// planted link or FIFO cannot redirect the write.
-	if err := fsutil.ReplaceInTreeNoLinks(p.Tree, path.Join(BundleDir, bundle), data, 0o755, 0o644); err != nil {
+	if err := fsutil.ReplaceInTreeNoLinks(p.treeFor(ctx), path.Join(BundleDir, bundle), data, 0o755, 0o644); err != nil {
 		return FetchResult{}, fmt.Errorf("write bundle %s: %w", bundle, err)
 	}
 	dst := "/workspace/" + BundleDir + "/" + bundle

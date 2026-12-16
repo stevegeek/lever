@@ -28,7 +28,10 @@ var (
 )
 
 type Pusher struct {
-	Tree      string // instance tree (absolute)
+	// Tree is the instance tree (absolute). A call that carries a workspace
+	// (WithWorkspace) reads and writes its bundles there instead: the caller's
+	// own workspace, which is what the agent sees at /workspace.
+	Tree      string
 	State     string // private state dir (absolute, 0700)
 	Prefix    string // required branch prefix, e.g. "agent/"
 	BaseURL   string // https://github.com
@@ -55,6 +58,29 @@ type Pusher struct {
 	spentMu sync.Mutex
 	spent   map[string][]spend
 	now     func() time.Time // tests only
+}
+
+type workspaceKey struct{}
+
+// WithWorkspace makes a call read and write bundles under ws, the calling
+// agent's workspace (absolute, host path), instead of the tree. The caller
+// has checked ws is inside the tree.
+func WithWorkspace(ctx context.Context, ws string) context.Context {
+	return context.WithValue(ctx, workspaceKey{}, ws)
+}
+
+// workspaceOf is the workspace of the call, or "".
+func workspaceOf(ctx context.Context) string {
+	ws, _ := ctx.Value(workspaceKey{}).(string)
+	return ws
+}
+
+// treeFor is the directory the call's bundles live under.
+func (p *Pusher) treeFor(ctx context.Context) string {
+	if ws := workspaceOf(ctx); ws != "" {
+		return ws
+	}
+	return p.Tree
 }
 
 // Result is what the agent gets back.
@@ -93,7 +119,7 @@ func (p *Pusher) Push(ctx context.Context, caller, repo, branch, bundle string) 
 			"old", res.OldSHA, "new", res.NewSHA, "bundle_sha256", bundleSHA, "decision", decision, "detail", detail)
 		// The host log keeps the paths; the agent gets placeholders.
 		if err != nil {
-			err = p.hidePaths(err)
+			err = p.hidePaths(err, workspaceOf(ctx))
 		}
 	}()
 	if err := ValidateRepo(repo, p.Repos); err != nil {
@@ -125,7 +151,7 @@ func (p *Pusher) Push(ctx context.Context, caller, repo, branch, bundle string) 
 	defer os.RemoveAll(tmp)
 	copyPath := filepath.Join(tmp, "in.bundle")
 	var size int64
-	if bundleSHA, size, err = p.copyBundle(bundle, copyPath); err != nil {
+	if bundleSHA, size, err = p.copyBundle(p.treeFor(ctx), bundle, copyPath); err != nil {
 		return Result{}, err
 	}
 	if err := p.charge(caller, size); err != nil {
@@ -220,8 +246,8 @@ func (p *Pusher) Push(ctx context.Context, caller, repo, branch, bundle string) 
 // copyBundle copies the agent's bundle into a private file: no symlink on any
 // component, no hard link, at most MaxBundle bytes. git reads only the copy,
 // so the agent cannot swap the file mid-flow.
-func (p *Pusher) copyBundle(name, dst string) (string, int64, error) {
-	f, _, err := fsutil.OpenInTreeNoLinks(p.Tree, path.Join(BundleDir, name), p.MaxBundle)
+func (p *Pusher) copyBundle(tree, name, dst string) (string, int64, error) {
+	f, _, err := fsutil.OpenInTreeNoLinks(tree, path.Join(BundleDir, name), p.MaxBundle)
 	if err != nil {
 		if errors.Is(err, fsutil.ErrSymlink) || errors.Is(err, fsutil.ErrHardLink) {
 			return "", 0, fmt.Errorf("bundle %s: refused (a symbolic or hard link): %w", name, err)
@@ -353,10 +379,14 @@ var tmpPathRE = regexp.MustCompile(`<state>/tmp/(push|fetch)-[0-9]+`)
 
 // hidePaths replaces host paths in err's text with placeholders; errors.Is
 // still sees the cause.
-func (p *Pusher) hidePaths(err error) error {
+func (p *Pusher) hidePaths(err error, workspace ...string) error {
 	msg := err.Error()
 	var pairs [][2]string
-	for _, d := range []struct{ path, name string }{{p.Git.Home, "<git-home>"}, {p.State, "<state>"}, {p.Tree, "<tree>"}} {
+	dirs := []struct{ path, name string }{{p.Git.Home, "<git-home>"}, {p.State, "<state>"}, {p.Tree, "<tree>"}}
+	for _, w := range workspace {
+		dirs = append(dirs, struct{ path, name string }{w, "<workspace>"})
+	}
+	for _, d := range dirs {
 		if d.path == "" {
 			continue
 		}

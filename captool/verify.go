@@ -12,7 +12,7 @@ import (
 
 // handleToolsCall verifies the token independently of the broker, then runs
 // the backstop.
-func (s *Server) handleToolsCall(ctx context.Context, id any, msg map[string]any, caller string) []byte {
+func (s *Server) handleToolsCall(ctx context.Context, id any, msg map[string]any, caller string, who callerInfo) []byte {
 	if caller == "" {
 		s.audit("", "", "deny", "missing X-Lever-Caller")
 		return mcp.Error(id, mcp.CodeServerError, "forbidden")
@@ -56,7 +56,7 @@ func (s *Server) handleToolsCall(ctx context.Context, id any, msg map[string]any
 		s.audit(op, caller, "deny", "verify: "+err.Error())
 		return mcp.Error(id, mcp.CodeServerError, "forbidden")
 	}
-	vc := ValidatedContext{Caller: caller, Tool: s.name, Operation: op, Constraints: params}
+	vc := ValidatedContext{Caller: caller, Tool: s.name, Operation: op, Constraints: params, Template: who.template, Workspace: who.workspace}
 	if o.Backstop != nil {
 		// The backstop guards the args the Handler executes, not the
 		// constraint-mapped params.

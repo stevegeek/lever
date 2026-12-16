@@ -105,6 +105,23 @@ func newPusher(o opts, minter *ghpush.Minter, g ghpush.Git, logger *slog.Logger)
 	}
 }
 
+// callCtx is the context of a call that reads or writes a bundle: the bundles
+// are the calling agent's own, in its own workspace, which the broker names in
+// the request (T2057; the request carried its secret, so the name is its
+// word). A call with no workspace, or one outside the instance tree, is
+// refused: it would otherwise reach a bundle folder no agent sees, or another
+// agent's.
+func callCtx(tree string, c captool.ValidatedContext) (context.Context, error) {
+	ws := c.Workspace
+	if ws == "" || !filepath.IsAbs(ws) || filepath.Clean(ws) != ws {
+		return nil, errors.New("the broker did not name your workspace, so there is no folder for bundles; refused")
+	}
+	if rel, err := filepath.Rel(tree, ws); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, errors.New("your workspace is outside the instance tree; refused")
+	}
+	return ghpush.WithWorkspace(context.Background(), ws), nil
+}
+
 // maxTextMax is GitHub's limit on a PR body.
 const maxTextMax = 65536
 
@@ -384,7 +401,11 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 			CaveatParam: map[string]string{"repo": "repo"},
 			Backstop:    pushBackstop(o.repos, o.prefix),
 			Handler: func(c captool.ValidatedContext, a map[string]string) (any, error) {
-				return asResult(p.Push(context.Background(), c.Caller, a["repo"], a["branch"], a["bundle"]))
+				ctx, err := callCtx(o.tree, c)
+				if err != nil {
+					return nil, err
+				}
+				return asResult(p.Push(ctx, c.Caller, a["repo"], a["branch"], a["bundle"]))
 			},
 		},
 		ghpush.OpFetch: {
@@ -399,7 +420,11 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 			CaveatParam: caveat,
 			Backstop:    fetchBackstop(o),
 			Handler: func(c captool.ValidatedContext, a map[string]string) (any, error) {
-				return asResult(p.Fetch(context.Background(), c.Caller, a["repo"], a["branch"], a["bundle"]))
+				ctx, err := callCtx(o.tree, c)
+				if err != nil {
+					return nil, err
+				}
+				return asResult(p.Fetch(ctx, c.Caller, a["repo"], a["branch"], a["bundle"]))
 			},
 		},
 		ghpush.OpPROpen: {

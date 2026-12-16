@@ -181,7 +181,7 @@ The broker adds `-backend` and `-admin` itself. Every other setting is a flag in
 
 | Flag | Required | Meaning |
 |---|---|---|
-| `-tree` | yes | Absolute path of the instance tree. |
+| `-tree` | yes | Absolute path of the instance tree. A call reads and writes its bundles in the **calling agent's own workspace**, which the broker names on every call (`X-Lever-Workspace`), so one tool serves every agent and template; the workspace must be inside `-tree`, and a call whose caller has no workspace is refused. `-state` and `-app-key` must be outside it. |
 | `-state` | yes | Absolute path of the state directory, outside `-tree`. It holds the per-repo mirrors and temporary files. |
 | `-app-id`, `-installation-id` | yes | The GitHub App. |
 | `-app-key` | yes | Absolute path of the app private key, outside `-tree`. |

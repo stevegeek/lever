@@ -101,6 +101,12 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **`lever-tool-github` writes and reads bundles in the calling agent's own workspace** (T2043). It used
+  the tool's `-tree` for every caller, so a spawned agent's `fetch` bundle landed at the tree's root where
+  no agent sees it. The broker now names the caller's workspace on each call (T2057) and the tool uses it
+  (inside `-tree`, no links, refused without one), so one tool serves any number of agents and templates,
+  and one agent cannot read or push another's bundle.
+
 - **A template-busy refusal no longer names agents its reader may not reach** (T0659). The
   operator sees every running agent of the template; the manager sees the ones it may reach and a
   count of the rest; anyone else (an ssh key, a chat login that wakes an agent) sees a count.

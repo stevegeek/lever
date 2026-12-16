@@ -54,6 +54,20 @@ func (b *Broker) gatewayHandler(toolName string) (http.Handler, error) {
 		return nil, fmt.Errorf("broker: tool %q bad backend %q: %w", toolName, t.Backend, err)
 	}
 	rp := newToolProxy(target)
+	// The caller headers are set on the outbound request, after the proxy has
+	// removed what an agent's Connection header names, so they cannot be
+	// dropped that way; and an inbound name that a CGI-style backend would read
+	// as one of ours (X_Lever_Agent) goes.
+	baseRewrite := rp.Rewrite
+	rp.Rewrite = func(pr *httputil.ProxyRequest) {
+		baseRewrite(pr)
+		for name := range pr.Out.Header {
+			if strings.Contains(name, "_") && leverPrefixed(name) {
+				pr.Out.Header.Del(name)
+			}
+		}
+		b.setCallerHeaders(pr.Out.Header, callerFrom(pr.In.Context()))
+	}
 	sh, onServiceHost := b.serviceHosts[toolName]
 	var disc *hostDiscovery
 	if onServiceHost {
@@ -142,7 +156,7 @@ func (b *Broker) gatewayHandler(toolName string) (http.Handler, error) {
 		// Scrub inbound X-Lever-* so an agent cannot forge broker-internal
 		// context such as X-Lever-Caller.
 		for name := range r.Header {
-			if strings.HasPrefix(http.CanonicalHeaderKey(name), "X-Lever-") {
+			if leverPrefixed(name) {
 				r.Header.Del(name)
 			}
 		}
@@ -194,6 +208,12 @@ func (b *Broker) gatewayHandler(toolName string) (http.Handler, error) {
 		}
 		rp.ServeHTTP(w, r.WithContext(ctx))
 	}), nil
+}
+
+// leverPrefixed reports whether a header name is X-Lever-* once underscores
+// are read as dashes, as a CGI-style backend reads it.
+func leverPrefixed(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.ReplaceAll(name, "_", "-")), "x-lever-")
 }
 
 type callerKey struct{}

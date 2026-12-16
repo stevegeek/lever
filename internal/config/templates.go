@@ -532,13 +532,27 @@ func validateTemplateKind(who string, t Template) error {
 // itself. Every capability a manager-spawnable template obtains or
 // delegates, the manager must obtain itself.
 func (a *App) notWiderThanManager(t Template) error {
-	mgr := map[Grant]bool{}
+	mgr := map[[2]string]Grant{}
 	for _, g := range a.Manager.Obtain {
-		mgr[g] = true
+		mgr[[2]string{g.Tool, g.Op}] = g
 	}
 	for _, g := range t.Obtain {
-		if !mgr[g] {
+		m, ok := mgr[[2]string{g.Tool, g.Op}]
+		if !ok {
 			return fmt.Errorf("config: template %q lists manager in spawners but obtains %s.%s, which the manager does not obtain; a manager may not spawn an agent wider than itself", t.Name, g.Tool, g.Op)
+		}
+		// Where the manager's grant is limited, the template's must be too, to
+		// no more than the manager's values.
+		for k, allowed := range m.Values {
+			have, limited := g.Values[k]
+			if !limited {
+				return fmt.Errorf("config: template %q lists manager in spawners and obtains %s.%s without limiting %q, which the manager's grant limits; a manager may not spawn an agent wider than itself", t.Name, g.Tool, g.Op, k)
+			}
+			for _, v := range have {
+				if !slices.Contains(allowed, v) {
+					return fmt.Errorf("config: template %q lists manager in spawners and obtains %s.%s with %s %q, which the manager's grant does not allow; a manager may not spawn an agent wider than itself", t.Name, g.Tool, g.Op, k, v)
+				}
+			}
 		}
 	}
 	// The manager controls what it spawns, so a delegation by one of its

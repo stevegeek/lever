@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker/registry"
+	"github.com/stevegeek/lever/internal/broker/rules"
 	"github.com/stevegeek/lever/internal/cap/token"
 	"github.com/stevegeek/lever/internal/wire"
 )
@@ -297,5 +298,63 @@ func TestRequestDelegationAuditNamesDelegateRule(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "rule=delegate:manager->analyst:db.read") {
 		t.Fatalf("delegation allow audit must name the delegate rule, got: %s", buf.String())
+	}
+}
+
+// A grant that lists values (T2057) limits every token its holder mints: the
+// token must carry the key, with one of the values. One tool then serves
+// several agents, each held to its own repos.
+func TestRequestHoldsAGrantToItsValues(t *testing.T) {
+	cfg := testConfig(t,
+		withPolicy(func(p *rules.Policy) {
+			p.AllowObtainValues("a", "db", "read", map[string][]string{"table": {"A"}})
+			p.AllowObtainValues("b", "db", "read", map[string][]string{"table": {"B", "C"}})
+			p.AllowObtain("free", "db", "read")
+			p.AllowDelegate("free", "db", "read", "a")
+		}),
+		withTools(t, registry.Tool{Name: "db", Backend: "http://127.0.0.1:3201",
+			Operations: map[string]registry.Operation{"read": {Name: "read"}}}))
+	b := New(cfg)
+	ask := func(who, bound string, cons map[string]string) int {
+		return postRequest(t, b, who, wire.CapRequest{Tool: "db", Op: "read", BoundTo: bound, Constraints: cons}).Code
+	}
+	for _, c := range []struct {
+		who    string
+		cons   map[string]string
+		status int
+	}{
+		{"a", map[string]string{"table": "A"}, 200},
+		{"a", map[string]string{"table": "B"}, 403}, // b's value, not a's
+		{"a", nil, 403}, // a token with no limit would allow any
+		{"a", map[string]string{"other": "x"}, 403}, // the limited key is missing
+		{"a", map[string]string{"table": "A", "other": "x"}, 200},
+		{"b", map[string]string{"table": "C"}, 200},
+		{"b", map[string]string{"table": "A"}, 403},
+		{"free", nil, 200}, // a grant with no values is as free as before
+		{"free", map[string]string{"table": "Z"}, 200},
+	} {
+		if got := ask(c.who, c.who, c.cons); got != c.status {
+			t.Errorf("%s %v: %d, want %d", c.who, c.cons, got, c.status)
+		}
+	}
+	// A delegation is limited by the recipient's own grant too: free may
+	// delegate to a, but not past a's values.
+	if got := ask("free", "a", map[string]string{"table": "A"}); got != 200 {
+		t.Errorf("delegation within the recipient's values: %d", got)
+	}
+	if got := ask("free", "a", map[string]string{"table": "B"}); got != 403 {
+		t.Errorf("delegation outside the recipient's values: %d", got)
+	}
+	if got := ask("free", "a", nil); got != 403 {
+		t.Errorf("delegation with no limit to a limited recipient: %d", got)
+	}
+	// A delegator is not told the recipient's values.
+	if w := postRequest(t, b, "free", wire.CapRequest{Tool: "db", Op: "read", BoundTo: "a", Constraints: map[string]string{"table": "B"}}); strings.Contains(w.Body.String(), "allowed:") {
+		t.Errorf("the recipient's values reached the delegator: %s", w.Body.String())
+	}
+	// The refusal says what is allowed (the agent's own grant).
+	w := postRequest(t, b, "a", wire.CapRequest{Tool: "db", Op: "read", BoundTo: "a", Constraints: map[string]string{"table": "B"}})
+	if !strings.Contains(w.Body.String(), "allowed: A") {
+		t.Errorf("refusal text: %s", w.Body.String())
 	}
 }

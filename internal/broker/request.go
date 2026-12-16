@@ -4,7 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/stevegeek/lever/internal/broker/registry"
@@ -23,6 +26,45 @@ func denyDetail(prefix string, req wire.CapRequest, requestedOp, caller string) 
 		detail += fmt.Sprintf(" bound_to=%s", req.BoundTo)
 	}
 	return detail + ")"
+}
+
+// grantValuesRefusal is "" when the token asked for keeps to the values of
+// the grants that limit it (T2057), else why not. A grant that lists values
+// for a key requires the token to carry that key, with one of them: a token
+// that left it out would allow any. The grants are the minting agent's own
+// and, for a token bound to another agent, that agent's own, so a delegation
+// can never widen what its recipient may hold.
+func (b *Broker) grantValuesRefusal(caller string, req wire.CapRequest) string {
+	who := []string{caller}
+	if req.BoundTo != caller {
+		who = append(who, req.BoundTo)
+	}
+	for _, agent := range who {
+		values := b.rules.ObtainValues(agent, req.Tool, req.Op)
+		for _, k := range slices.Sorted(maps.Keys(values)) {
+			allowed := values[k]
+			v, has := req.Constraints[k]
+			switch {
+			case agent != caller && !has:
+				return fmt.Sprintf("the grant of %s limits %q: the token must carry %s", agent, k, k)
+			case agent != caller && !slices.Contains(allowed, v):
+				return fmt.Sprintf("the grant of %s does not allow %s=%q", agent, k, v) // the recipient's own values are not told to the delegator
+			case !has:
+				return fmt.Sprintf("the grant of %s limits %q: the token must carry %s=<%s>", agent, k, k, listValues(allowed))
+			case !slices.Contains(allowed, v):
+				return fmt.Sprintf("the grant of %s does not allow %s=%q (allowed: %s)", agent, k, v, listValues(allowed))
+			}
+		}
+	}
+	return ""
+}
+
+// listValues is up to eight values, for a refusal.
+func listValues(vs []string) string {
+	if len(vs) > 8 {
+		return strings.Join(vs[:8], "|") + "|..."
+	}
+	return strings.Join(vs, "|")
 }
 
 // handleRequest mints a capability token bound to BoundTo. The caller must
@@ -68,6 +110,12 @@ func (b *Broker) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := b.reg.ValidateConstraints(req.Tool, req.Op, req.Constraints); err != nil {
 		detail := denyDetail(err.Error(), req, requestedOp, caller)
+		b.audit("request", caller, "deny", detail)
+		http.Error(w, detail, http.StatusForbidden)
+		return
+	}
+	if why := b.grantValuesRefusal(caller, req); why != "" {
+		detail := denyDetail(why, req, requestedOp, caller)
 		b.audit("request", caller, "deny", detail)
 		http.Error(w, detail, http.StatusForbidden)
 		return

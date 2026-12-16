@@ -13,7 +13,20 @@ import (
 type Grant struct {
 	Tool string `yaml:"tool"`
 	Op   string `yaml:"op"`
+	// Values limits what the agent may put in a token it mints with this
+	// grant: for each key listed, the token must carry that constraint with
+	// one of these values (T2057). So one tool serves several templates, each
+	// held to its own repos or projects. A key not listed is as free as the
+	// tool's own allowed_values leave it.
+	Values map[string][]string `yaml:"values" json:",omitempty"`
 }
+
+// Limits for a grant's values.
+const (
+	maxGrantValueKeys = 8
+	maxGrantValues    = 64
+	maxGrantValueLen  = 256
+)
 
 // DelegateGrant lets an agent mint a (tool, op) token bound to each recipient in To.
 type DelegateGrant struct {

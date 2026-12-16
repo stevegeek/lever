@@ -135,14 +135,14 @@ func TestMayObtainRuleFailsClosed(t *testing.T) {
 // AddAgent replaces an agent's grants whole; RemoveAgent drops them.
 func TestAddAndRemoveAgent(t *testing.T) {
 	p := NewPolicy()
-	p.AddAgent("s-aaaaaa", []Grant{{"db", "read"}}, []Delegation{{Tool: "db", Op: "read", To: []string{"worker"}}})
+	p.AddAgent("s-aaaaaa", []Grant{{Tool: "db", Op: "read"}}, []Delegation{{Tool: "db", Op: "read", To: []string{"worker"}}})
 	if _, ok := p.MayObtainRule("s-aaaaaa", "s-aaaaaa", "db", "read"); !ok {
 		t.Fatal("obtain")
 	}
 	if _, ok := p.MayObtainRule("s-aaaaaa", "worker", "db", "read"); !ok {
 		t.Fatal("delegate")
 	}
-	p.AddAgent("s-aaaaaa", []Grant{{"db", "write"}}, nil)
+	p.AddAgent("s-aaaaaa", []Grant{{Tool: "db", Op: "write"}}, nil)
 	if _, ok := p.MayObtainRule("s-aaaaaa", "s-aaaaaa", "db", "read"); ok {
 		t.Fatal("AddAgent kept an old grant")
 	}
@@ -187,7 +187,7 @@ func TestPolicyConcurrent(t *testing.T) {
 	go func() {
 		defer close(done)
 		for range 1000 {
-			p.AddAgent("x", []Grant{{"db", "read"}}, nil)
+			p.AddAgent("x", []Grant{{Tool: "db", Op: "read"}}, nil)
 			p.RemoveAgent("x")
 		}
 	}()

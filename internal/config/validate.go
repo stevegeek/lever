@@ -1173,6 +1173,10 @@ func (a *App) validateBroker() error {
 
 func (a *App) validateBrokerGrants() error {
 	toolOps := map[string]map[string]bool{}
+	// opKeys is, for an operation that declares its params, the constraint
+	// keys a token for it may carry (the mint-time rule): a grant's values
+	// may name only those.
+	opKeys := map[[2]string]map[string]bool{}
 	// llm is a reserved pseudo-tool: the broker's /llm proxy.
 	toolOps[wire.ReservedLLMTool] = map[string]bool{wire.ReservedLLMOp: true}
 	for _, t := range a.Broker.Tools {
@@ -1194,6 +1198,16 @@ func (a *App) validateBrokerGrants() error {
 		}
 		for _, o := range t.Operations {
 			ops[o.Name] = true
+			if len(o.Params) > 0 {
+				keys := map[string]bool{}
+				for _, k := range o.Params {
+					keys[k] = true
+				}
+				for k := range o.CaveatParam {
+					keys[k] = true
+				}
+				opKeys[[2]string{t.Name, o.Name}] = keys
+			}
 		}
 		toolOps[t.Name] = ops
 	}
@@ -1218,9 +1232,30 @@ func (a *App) validateBrokerGrants() error {
 		return nil
 	}
 	checkAgentGrants := func(who string, obtain []Grant, delegate []DelegateGrant) error {
+		seenGrant := map[[2]string]bool{} // value: the first listing had values
 		for _, g := range obtain {
 			if err := checkCap(who+".obtain", g.Tool, g.Op); err != nil {
 				return err
+			}
+			k := [2]string{g.Tool, g.Op}
+			if had, dup := seenGrant[k]; dup && (had || len(g.Values) > 0) {
+				return fmt.Errorf("config: %s.obtain lists %s.%s twice and one has values; list it once", who, g.Tool, g.Op)
+			}
+			if _, dup := seenGrant[k]; !dup {
+				seenGrant[k] = len(g.Values) > 0
+			}
+			if err := checkGrantValues(who+".obtain "+g.Tool+"."+g.Op, g.Values); err != nil {
+				return err
+			}
+			if keys := opKeys[[2]string{g.Tool, g.Op}]; keys != nil {
+				for k := range g.Values {
+					if !keys[k] {
+						return fmt.Errorf("config: %s.obtain %s.%s: values.%s is not a parameter of that operation, so no token could carry it", who, g.Tool, g.Op, k)
+					}
+				}
+			}
+			if g.Tool == wire.ReservedLLMTool && len(g.Values) > 0 {
+				return fmt.Errorf("config: %s.obtain: the llm grant takes no values", who)
 			}
 		}
 		for _, d := range delegate {
@@ -1249,6 +1284,35 @@ func (a *App) validateBrokerGrants() error {
 	for _, t := range a.Templates {
 		if err := checkAgentGrants("template "+t.Name, t.Obtain, t.Delegate); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkGrantValues validates the values: of one obtain grant: a few keys,
+// each with a few non-empty values, no key empty, no value twice.
+func checkGrantValues(who string, values map[string][]string) error {
+	if len(values) > maxGrantValueKeys {
+		return fmt.Errorf("config: %s: values lists %d keys; at most %d", who, len(values), maxGrantValueKeys)
+	}
+	for k, vs := range values {
+		switch {
+		case k == "":
+			return fmt.Errorf("config: %s: values has an empty key", who)
+		case len(vs) == 0:
+			return fmt.Errorf("config: %s: values.%s lists no value (a key with no value would allow nothing); remove it or list the values", who, k)
+		case len(vs) > maxGrantValues:
+			return fmt.Errorf("config: %s: values.%s lists %d values; at most %d", who, k, len(vs), maxGrantValues)
+		}
+		seen := map[string]bool{}
+		for _, v := range vs {
+			switch {
+			case v == "" || len(v) > maxGrantValueLen:
+				return fmt.Errorf("config: %s: values.%s has an empty or over-long value (at most %d bytes)", who, k, maxGrantValueLen)
+			case seen[v]:
+				return fmt.Errorf("config: %s: values.%s lists %q twice", who, k, v)
+			}
+			seen[v] = true
 		}
 	}
 	return nil

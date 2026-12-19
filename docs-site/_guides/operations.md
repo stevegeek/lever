@@ -123,7 +123,10 @@ Every agent's Claude API calls go through the broker, which swaps the agent's ca
 real key. The broker reads the usage each answer reports and records one line per Messages API
 call in `.lever-state/usage-ledger/YYYY-MM-DD.jsonl` (UTC days, `0600` files in a directory no
 other user can write, kept 400 days). The counts are the API's own, not the agent's, so an agent cannot hide
-or inflate them.
+or inflate them. A call the API did not answer 2xx carries no counts and costs the agent nothing,
+so the ledger writes at most 10 of an agent's in a minute; the rest of that minute's are counted in
+one more line (`suppressed`), and `lever usage` still counts every call, so a flood of malformed
+requests cannot fill the file or crowd out other agents' records.
 
 ```console
 $ lever usage --since 7d --by agent,model
@@ -267,8 +270,8 @@ and tokens can never name another agent.
   `lever agent rebind NAME --force`. Rebind refuses a link or a directory with another inode. An
   agent spawned on alpha.3 or later, or whose record a broker read before the reboot, is
   recorded by filesystem id and inode, which a reboot does not change.
-- **Clearing out destroyed agents.** `lever agent gc --older 30d --force` deletes the archives and
-  conversation backups of agents destroyed at least 30 days ago and drops their records, keeping
+- **Clearing out destroyed agents.** `lever agent gc --older 30d --force` deletes the archives,
+  conversation backups and stored worker sessions of agents destroyed at least 30 days ago and drops their records, keeping
   only their names so they are never used again (`--dry-run` lists what would go);
   `lever agent archive-delete NAME --force` deletes one now. A workspace an
   `on_destroy: keep` template left in the tree is not touched. Run gc from a timer if you like.

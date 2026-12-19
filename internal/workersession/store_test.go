@@ -173,3 +173,51 @@ func TestHomeResetAndBeginSwitch(t *testing.T) {
 		t.Fatalf("after reset %q %q", cur, sw)
 	}
 }
+
+func TestRemoveAndWorkers(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "worker-sessions")}
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	for _, w := range []string{"alpha", "beta"} {
+		if _, err := s.Save(w, DefaultSession, bytes.NewReader(capture(t, map[string]string{"-workspace/a.jsonl": "{\"a\":1}\n"}, now)), convbackup.Meta{Created: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.Workers(); err != nil || len(got) != 2 || got[0] != "alpha" || got[1] != "beta" {
+		t.Fatalf("workers %v %v", got, err)
+	}
+	// A dry run counts and deletes nothing.
+	n, err := s.Remove("alpha", true)
+	if err != nil || n == 0 {
+		t.Fatalf("dry run: %d %v", n, err)
+	}
+	if ok, _ := s.Has("alpha", DefaultSession); !ok {
+		t.Fatal("a dry run deleted the store")
+	}
+	if m, err := s.Remove("alpha", false); err != nil || m != n {
+		t.Fatalf("remove: %d %v (dry run said %d)", m, err, n)
+	}
+	if got, _ := s.Workers(); len(got) != 1 || got[0] != "beta" {
+		t.Fatalf("workers after %v", got)
+	}
+	// Removing what is not there is not an error; a bad name is refused.
+	if n, err := s.Remove("alpha", false); err != nil || n != 0 {
+		t.Fatalf("again: %d %v", n, err)
+	}
+	for _, bad := range []string{"", "..", "a/b", "Alpha", "../beta"} {
+		if _, err := s.Remove(bad, false); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	// A link in the store is never followed or deleted through.
+	elsewhere := t.TempDir()
+	os.WriteFile(filepath.Join(elsewhere, "keep"), []byte("x"), 0o600)
+	if err := os.Symlink(elsewhere, filepath.Join(s.Dir, "gamma")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Remove("gamma", false); err == nil {
+		t.Fatal("a linked worker directory was removed")
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "keep")); err != nil {
+		t.Fatal("a file behind a link was deleted")
+	}
+}

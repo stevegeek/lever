@@ -63,6 +63,7 @@ type chatRemote struct {
 	onUp        func()        // run once, at the first proof (nil: none)
 
 	up   atomic.Bool
+	why  atomic.Pointer[string] // why the server is not up: the last failure
 	done chan struct{}
 }
 
@@ -70,6 +71,17 @@ const chatRemoteEvery = 30 * time.Second
 
 // Ready reports the server up and proved.
 func (c *chatRemote) Ready() bool { return c.up.Load() }
+
+// Why is the last reason the server was not proved, "" while it is up.
+func (c *chatRemote) Why() string {
+	if c.up.Load() {
+		return ""
+	}
+	if w := c.why.Load(); w != nil {
+		return *w
+	}
+	return ""
+}
 
 // run proves the server, again every c.every while it answers and with
 // backoff while it does not, until ctx ends.
@@ -86,6 +98,7 @@ func (c *chatRemote) run(ctx context.Context) {
 		next := c.every
 		if err == nil {
 			c.up.Store(true)
+			c.why.Store(nil)
 			if c.onUp != nil {
 				c.onUp()
 				c.onUp = nil
@@ -97,6 +110,7 @@ func (c *chatRemote) run(ctx context.Context) {
 		} else {
 			c.up.Store(false)
 			why := boundedReason(err)
+			c.why.Store(&why)
 			if was != why {
 				c.log("the central chat server is down; chat and agent messages are off until it answers: " + why)
 			}

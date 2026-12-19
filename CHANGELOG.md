@@ -9,6 +9,17 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **A shared-room message now reaches a running agent** (T2067). The feed gave each delivery 8 seconds, and the
+  podman runtime keeps 15 of a delivery's seconds for the paste, so every delivery to a running agent failed as
+  "not ready for input" before it asked. The wait is now 30 seconds (`podmanrt.MinDeliverWait` is the least a caller
+  may give). The in-process tests used a fake runtime and could not see it; the new live run
+  (`tools/test/lima-shared-e2e.sh`) does.
+- **One agent that never reports ready cannot hold the shared-room feed.** A delivery that fails as not ready is
+  not waited for again for 30 seconds: the feed delivers one message at a time, so a peer's burst to one stuck
+  agent would otherwise have held every other room for minutes.
+- **`lever doctor`'s `chat` row says why chat is off.** For a central server it now says it is waiting for the
+  server's operator to approve this instance (with the fingerprint to compare), or why the server cannot be
+  reached; the guide already said so, and the row said only "off".
 - **An agent's failing `/llm` calls can no longer flood the usage ledger** (T2061). A call the API
   answers with an error costs the agent nothing, so an agent could fill the write queue and drop other
   agents' records, or the day file. The ledger now writes 10 of an agent's failed calls a minute and

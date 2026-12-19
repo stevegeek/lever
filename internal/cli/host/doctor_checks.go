@@ -323,8 +323,11 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 		return warnResult(name, "the broker did not answer: "+termsafe.Sanitize(err.Error()), "restart the broker (`lever apply`)")
 	}
 	if !resp.On {
-		return checkResult{name, false, "off: there is no web chat, and `msg send` between agents is refused (agent messages travel through chat)",
-			"see the broker log for why (`no chat:` or the chat server restarting)"}
+		detail := "off: there is no web chat, and `msg send` between agents is refused (agent messages travel through chat)"
+		if resp.Why != "" {
+			detail += "; " + termsafe.Sanitize(resp.Why)
+		}
+		return checkResult{name, false, detail, "see the broker log for why (`no chat:` or the chat server restarting)"}
 	}
 	contact := ""
 	if resp.LastContact != nil {

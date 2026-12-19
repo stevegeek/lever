@@ -302,6 +302,23 @@ func TestChatRemoteAsksToBeServed(t *testing.T) {
 	if p := srv.Pending(); len(p) != 1 || p[0].ID != a.ID() {
 		t.Fatalf("pending %+v", p)
 	}
+	// run keeps the reason, for doctor, until the server proves.
+	client2, _, err := centralClient(url, srvID.Card(identity.KindServer, "chat server", ""), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2 := &chatRemote{client: client2, instance: a.ID(), server: pin, card: card.Marshal(), first: 20 * time.Millisecond,
+		most: 50 * time.Millisecond, every: 50 * time.Millisecond, done: make(chan struct{})}
+	rctx, rcancel := context.WithCancel(context.Background())
+	go r2.run(rctx)
+	for i := 0; i < 100 && r2.Why() == ""; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if w := r2.Why(); !strings.Contains(w, "waiting for the chat server's operator") {
+		t.Fatalf("why = %q", w)
+	}
+	rcancel()
+	<-r2.done
 	if err := srv.Approve(a.ID(), card.Fingerprint()); err != nil {
 		t.Fatal(err)
 	}

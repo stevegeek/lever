@@ -231,6 +231,10 @@ func TestCheckChatLive(t *testing.T) {
 	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: false}, nil)); r.ok || !strings.Contains(r.detail, "msg send") {
 		t.Fatalf("chat off: %+v", r)
 	}
+	why := "waiting for the chat server's operator to approve this instance (fingerprint to compare: 1111)"
+	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: false, Why: why}, nil)); r.ok || !strings.Contains(r.detail, "waiting for the chat server's operator") {
+		t.Fatalf("chat off with a reason: %+v", r)
+	}
 	if r := checkChatLive(answer(broker.ChatDroppedResponse{On: true}, nil)); !r.ok || r.fix != "" {
 		t.Fatalf("on, no drops: %+v", r)
 	}

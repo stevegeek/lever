@@ -487,6 +487,7 @@ type Broker struct {
 	shared         sharedFeed // the shared rooms' feed (sharedfeed.go)
 	chatID         *identity.Identity
 	chatReady      func() bool
+	chatWhy        func() string
 	contactSession func(agent string) error
 	// joins is the room book's join times (bookJoins), always set by New;
 	// nil only in a broker built without it.
@@ -716,7 +717,7 @@ func New(c Config) *Broker {
 		verifyRate: newRateWindow(verifyRateLimit), verifyMissRate: newRateWindow(verifyMissLimit),
 		chatUses: newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:     &sentRecord{dir: c.Chat.SentLedgerDir},
-		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, contactSession: c.Chat.ContactSession,
+		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, chatWhy: c.Chat.Why, contactSession: c.Chat.ContactSession,
 		sweepStop:   make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),

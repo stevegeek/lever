@@ -384,3 +384,12 @@ func TestLiveContainer(t *testing.T) {
 		t.Fatalf("no record: %v", err)
 	}
 }
+
+// MinDeliverWait is enough for the readiness wait: a caller that
+// gives a delivery that long gets at least one window to ask in, after the
+// reserve for the paste. (Callers' own tests check they give no less.)
+func TestMinDeliverWaitCoversTheReadinessWait(t *testing.T) {
+	if MinDeliverWait < readyReserve+readyWindowMax {
+		t.Fatalf("MinDeliverWait %v < reserve %v + window %v: a delivery on that deadline never asks", MinDeliverWait, readyReserve, readyWindowMax)
+	}
+}

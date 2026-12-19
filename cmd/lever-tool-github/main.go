@@ -84,7 +84,7 @@ func pushPermissions(o opts) ghpush.Permissions {
 // pushPermissions(o), the other operations' with their own sets.
 func newMinter(o opts, key *rsa.PrivateKey) *ghpush.Minter {
 	return &ghpush.Minter{AppID: o.appID, InstallationID: o.instID, Key: key,
-		APIBase: "https://api.github.com", HTTP: &http.Client{Timeout: 30 * time.Second}, Now: time.Now,
+		APIBase: apiBase, HTTP: &http.Client{Timeout: 30 * time.Second}, Now: time.Now,
 		PushPerms: pushPermissions(o)}
 }
 
@@ -92,7 +92,7 @@ func newMinter(o opts, key *rsa.PrivateKey) *ghpush.Minter {
 // fetch's read-only token from minter.TokenFor.
 func newPusher(o opts, minter *ghpush.Minter, g ghpush.Git, logger *slog.Logger) *ghpush.Pusher {
 	return &ghpush.Pusher{
-		Tree: o.tree, State: o.state, Prefix: o.prefix, BaseURL: "https://github.com",
+		Tree: o.tree, State: o.state, Prefix: o.prefix, BaseURL: webBase,
 		Repos: o.repos, MaxBundle: o.maxBundle, ImportBudget: o.importBudget, LockWait: 30 * time.Second,
 		Deadline: 10 * time.Minute,
 		Tokens:   minter,
@@ -151,6 +151,9 @@ func parseFlags(args []string) (opts, error) {
 	fs.IntVar(&o.textMax, "text-max", 8000, "bytes of a PR body")
 	fs.BoolVar(&o.pushWorkflows, "push-workflows", false, "push tokens also request workflows: write, so a push may add or change .github/workflows/. "+
 		"A pushed workflow runs before any review, with the repository's Actions secrets: the agent can run code on GitHub's runners. Off by default")
+	if extraFlags != nil {
+		extraFlags(fs)
+	}
 	err := fs.Parse(args)
 	if err != nil {
 		return o, err
@@ -636,7 +639,7 @@ func main() {
 	for _, w := range startupWarnings(o) {
 		logger.Warn("lever-tool-github: " + w)
 	}
-	g := ghpush.Git{Bin: gitBin, Ceiling: o.state, Home: filepath.Join(o.state, "home"), Timeout: 5 * time.Minute}
+	g := ghpush.Git{Bin: gitBin, Ceiling: o.state, Home: filepath.Join(o.state, "home"), Timeout: 5 * time.Minute, AllowHTTP: allowHTTPGit}
 	if err := g.CheckVersion(context.Background(), o.state); err != nil {
 		log.Fatal(err)
 	}
@@ -644,10 +647,10 @@ func main() {
 	p := newPusher(o, minter, g, logger)
 	gh := &ghpush.Ops{
 		Repos: o.repos, Prefix: o.prefix,
-		API:    &ghpush.API{Base: "https://api.github.com", HTTP: ghpush.NewAPIClient(&http.Client{Timeout: 30 * time.Second})},
+		API:    &ghpush.API{Base: apiBase, HTTP: ghpush.NewAPIClient(&http.Client{Timeout: 30 * time.Second})},
 		Tokens: minter, Log: logger,
 		TextMax: o.textMax, MergeMethods: o.mergeMethods, MergeChecks: o.mergeChecks, ReleaseTag: o.releaseTag,
-		AllowUnreviewed: !o.mergeRequireReview, AppSlug: o.appSlug, WebBase: "https://github.com",
+		AllowUnreviewed: !o.mergeRequireReview, AppSlug: o.appSlug, WebBase: webBase,
 		Deadline: 2 * time.Minute,
 		Refs:     p,
 	}

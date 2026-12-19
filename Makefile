@@ -178,7 +178,7 @@ E2E_LOCKED = command -v flock >/dev/null 2>&1 || { echo "flock not found: the li
 	mkdir -p "$$(dirname "$(E2E_LOCK)")" && flock -n -o -E 75 "$(E2E_LOCK)"
 E2E_HELD = { rc=$$?; [ "$$rc" != 75 ] || echo "another live e2e holds $(E2E_LOCK); wait for it to finish"; exit "$$rc"; }
 
-.NOTPARALLEL: test-lima-e2e test-lima-stack-e2e test-lima-shared-e2e test-lima-chaos-e2e
+.NOTPARALLEL: test-lima-e2e test-lima-stack-e2e test-lima-shared-e2e test-lima-github-e2e test-lima-chaos-e2e
 
 .PHONY: e2e-lock-free
 e2e-lock-free:
@@ -203,6 +203,12 @@ test-lima-stack-e2e: e2e-lock-free install
 .PHONY: test-lima-shared-e2e
 test-lima-shared-e2e: e2e-lock-free install
 	@$(E2E_LOCKED) bash tools/test/e2e-watchdog.sh 5400 bash tools/test/lima-shared-e2e.sh || $(E2E_HELD)
+
+# The github tool across agents (T2068): one instance, a stub GitHub on the host
+# and a tool built with the e2estub tag. Needs IMAGE_CACHE or IMAGE_TAR.
+.PHONY: test-lima-github-e2e
+test-lima-github-e2e: e2e-lock-free install
+	@$(E2E_LOCKED) bash tools/test/e2e-watchdog.sh 5400 bash tools/test/lima-github-e2e.sh || $(E2E_HELD)
 
 # Live e2e of the lifecycle under races and faults on a real Lima VM: pairs of
 # lever commands at once, and the broker, lever or the guest killed

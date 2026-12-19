@@ -430,3 +430,35 @@ func TestSharedDeliverWaitCoversTheRuntime(t *testing.T) {
 		t.Fatalf("sharedDeliverWait %v < podmanrt.MinDeliverWait %v", sharedDeliverWait, podmanrt.MinDeliverWait)
 	}
 }
+
+// An agent that fails a delivery as not ready is not waited for again at
+// once: the serial feed would otherwise spend the runtime's whole readiness
+// wait on each of a peer's messages to it (and starve every other room).
+func TestSharedFeedDoesNotWaitAgainForANotReadyAgent(t *testing.T) {
+	x := startShared(t)
+	x.rt.hook = func(context.Context, agentrt.MsgOpts) error { return agentrt.ErrNotReady }
+	x.foreign(t, nil, nil)
+	x.foreign(t, nil, nil)
+	x.foreign(t, nil, nil)
+	x.pass()
+	if n := len(x.rt.sends()); n != 1 {
+		t.Fatalf("%d attempts at a not-ready agent, want 1", n)
+	}
+	got, _, _ := x.chat.st.Page(x.roomID, 0, 0, 10)
+	if len(got) != 3 {
+		t.Fatalf("%d messages", len(got))
+	}
+	for _, m := range got {
+		if m.States["agent:"+ids.Agent(x.self, "worker")] != msgstore.StateFailed {
+			t.Fatalf("state %+v", m.States)
+		}
+	}
+	// After the quiet period it is tried again, and a ready agent gets it.
+	x.rt.hook = nil
+	x.b.clock = func() time.Time { return time.Now().Add(sharedNotReadyFor + time.Second) }
+	x.foreign(t, func(m *msgstore.Message) { m.Time = time.Now().Add(sharedNotReadyFor + time.Second) }, nil)
+	x.pass()
+	if n := len(x.rt.sends()); n != 2 {
+		t.Fatalf("%d sends after the quiet period, want 2", n)
+	}
+}

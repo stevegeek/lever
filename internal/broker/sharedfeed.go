@@ -3,6 +3,7 @@ package broker
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -51,6 +52,9 @@ const (
 	// rest, so a shorter one fails every delivery as "not ready" before it
 	// asks.
 	sharedDeliverWait = 30 * time.Second
+	// sharedNotReadyFor is how long a delivery that failed as not ready
+	// makes later ones to that agent fail without waiting.
+	sharedNotReadyFor = 30 * time.Second
 	// A message older (or newer) than this by its signed time is not
 	// delivered: a server that serves an old message again, or a catch-up after
 	// an outage, delivers nothing as if it were new.
@@ -77,6 +81,11 @@ type sharedFeed struct {
 	peers    map[string]*peerWindow // by sender instance id
 	seen     map[string]time.Time   // ids delivered or refused, against a repeat
 	lastPoll map[string]time.Time
+	// notReady is when an agent last failed a delivery as not ready; for
+	// sharedNotReadyFor after, a message to it fails at once, so one agent
+	// that never reports ready cannot hold the serial feed (30 messages a
+	// minute from a peer, each waiting out the runtime's readiness wait).
+	notReady map[string]time.Time
 	// delivered and dropped are by server room id; drops says why, by reason.
 	delivered map[string]uint64
 	dropped   map[string]map[string]uint64
@@ -445,6 +454,14 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst, agent string
 		end(msgstore.StateFailed, "the delivery cannot be recorded")
 		return
 	}
+	f.mu.Lock()
+	recent := b.now().Sub(f.notReady[to.Name]) < sharedNotReadyFor
+	f.mu.Unlock()
+	if recent {
+		b.audit("chat", "lever", "deny", "shared room "+b.roomName(key)+": deliver "+m.ID+" to "+to.Name+": the agent was not ready a moment ago; not waiting again", "delivery", msgstore.StateFailed)
+		b.setState(id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
+		return
+	}
 	wctx, cancel := context.WithTimeout(ctx, sharedDeliverWait)
 	defer cancel()
 	err = b.finishSend(wctx, e, func() string {
@@ -457,6 +474,14 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst, agent string
 		return ""
 	}, agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
 	if err != nil {
+		if errors.Is(err, agentrt.ErrNotReady) {
+			f.mu.Lock()
+			if f.notReady == nil {
+				f.notReady = map[string]time.Time{}
+			}
+			f.notReady[to.Name] = b.now()
+			f.mu.Unlock()
+		}
 		b.audit("chat", "lever", "error", "shared room "+b.roomName(key)+": deliver "+m.ID+": "+err.Error(), "delivery", msgstore.StateFailed)
 		b.setState(id, m.ID, rooms.Party{}, to, msgstore.StateFailed)
 		return

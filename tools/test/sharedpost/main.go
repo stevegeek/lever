@@ -31,6 +31,10 @@ func main() {
 	signer := flag.String("signer", "own", "own: the instance's key; stranger: a key that is not its")
 	text := flag.String("text", "", "the text")
 	flag.Parse()
+	if *stateDir == "" {
+		fmt.Fprintln(os.Stderr, "sharedpost: -state is required")
+		os.Exit(2)
+	}
 	if err := run(*stateDir, *url, *cardPath, *room, *from, *toInst, *toAgent, *signer, *text); err != nil {
 		fmt.Fprintln(os.Stderr, "sharedpost:", err)
 		os.Exit(1)

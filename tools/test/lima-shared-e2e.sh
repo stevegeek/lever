@@ -421,7 +421,7 @@ doctor_rows > "$WORK/doctor-b.txt"
 cr=$(grep -E "^(✓|✗|!|-) chat —" "$WORK/doctor-b.txt" | head -1)
 echo "      | ${cr:-(no row)}" | cut -c1-500
 checkx "B's chat row names the shared room, nothing dropped (the server refused them)" '[[ "$cr" == *"shared room ops: "* && "$cr" == *", 0 dropped"* ]]'
-checkx "and its delivered count (the two genuine posts)" '[[ "$cr" == *"2 delivered"* ]]'
+checkx "and its delivered count (ann's whole-room post, the named one and the control)" '[[ "$cr" == *"3 delivered"* ]]'
 checkx "no check of the run's doctor fails but the manager's fake-key turn" '! grep -E "^✗ " "$WORK/doctor-b.txt" | grep -v "manager agent" | grep -q .'
 
 say "a removed member's posts are refused, and nothing more reaches it"

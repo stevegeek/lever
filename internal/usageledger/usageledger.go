@@ -63,6 +63,13 @@ type Record struct {
 	WebSearches int64 `json:"web_searches,omitempty"`
 
 	RequestID string `json:"request_id,omitempty"`
+
+	// Suppressed is how many more calls like this one (the same agent, not
+	// answered 2xx, in the same minute) this record stands for, besides itself: the
+	// broker writes only a few failed calls an agent makes in a minute, so an
+	// agent that sends free malformed requests cannot flood the record. A
+	// summary counts each as a call.
+	Suppressed int64 `json:"suppressed,omitempty"`
 }
 
 // Ledger appends records. Safe for concurrent use.

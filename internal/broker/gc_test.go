@@ -1,12 +1,16 @@
 package broker
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stevegeek/lever/internal/convbackup"
+	"github.com/stevegeek/lever/internal/workersession"
 )
 
 // gc collects only agents destroyed long enough ago: their archive and
@@ -89,5 +93,46 @@ func TestAgentGC(t *testing.T) {
 		if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentGC, body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d", body, rec.Code)
 		}
+	}
+}
+
+// gc also removes a destroyed agent's stored worker sessions (a dry run
+// counts them), and a live agent's stay.
+func TestAgentGCRemovesStoredSessions(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{})
+	store := workersession.Store{Dir: filepath.Join(t.TempDir(), "worker-sessions")}
+	e.b.sessions = &WorkerSessionsConfig{Store: store, Home: func(string) SessionHome { return nil },
+		Limits: func(string) (int, int64, time.Duration) { return 500, 256 << 20, time.Hour }, Version: "test"}
+	old := e.spawn(t, `{"template":"session"}`).Name
+	live := e.spawn(t, `{"template":"session"}`).Name
+	now := time.Now()
+	for _, n := range []string{old, live} {
+		if _, err := store.Save(n, workersession.DefaultSession, bytes.NewReader(tarGz(t, "projects", map[string]string{"-workspace/a.jsonl": "{\"a\":1}\n"})), convbackup.Meta{Created: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentDestroy, `{"name":"`+old+`","stop":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("destroy: %d %s", rec.Code, rec.Body)
+	}
+	e.b.clock = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	gc := func(body string) GCResponse {
+		t.Helper()
+		rec := callOperator(t, e.b, http.MethodPost, PathOperatorAgentGC, body)
+		var out GCResponse
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("gc %s: %d %s", body, rec.Code, rec.Body)
+		}
+		return out
+	}
+	dry := gc(`{"older_than_seconds":3600,"dry_run":true}`)
+	if ok, _ := store.Has(old, workersession.DefaultSession); !ok || dry.Freed == 0 {
+		t.Fatalf("dry run: freed %d, store kept %v", dry.Freed, ok)
+	}
+	gc(`{"older_than_seconds":3600}`)
+	if ok, _ := store.Has(old, workersession.DefaultSession); ok {
+		t.Fatal("the destroyed agent's sessions were kept")
+	}
+	if ok, _ := store.Has(live, workersession.DefaultSession); !ok {
+		t.Fatal("gc removed a live agent's sessions")
 	}
 }

@@ -331,6 +331,71 @@ func (s Store) Delete(worker, name string) error {
 	return removeSession(s.sessionStore(worker, name).Dir)
 }
 
+// Remove deletes everything stored for the worker (every session, and which
+// is active) and answers the bytes it held; dryRun only counts. A worker with
+// no store is not an error. The store must be private to the host user
+// (private), and the worker's directory a real directory, not a link.
+func (s Store) Remove(worker string, dryRun bool) (int64, error) {
+	if !ValidName(worker) {
+		return 0, fmt.Errorf("worker sessions: bad worker name %q", worker)
+	}
+	dir := s.workerDir(worker)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err := private(s.Dir, false); err != nil {
+		return 0, err
+	}
+	if err := private(dir, false); err != nil {
+		return 0, err
+	}
+	var size int64
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s is a link", ErrUnsafe, p)
+		}
+		if !d.IsDir() {
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			size += fi.Size()
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if dryRun {
+		return size, nil
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return 0, fmt.Errorf("worker sessions: %w", err)
+	}
+	return size, nil
+}
+
+// Workers lists the workers that have a store directory, sorted.
+func (s Store) Workers() ([]string, error) {
+	ents, err := os.ReadDir(s.Dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("worker sessions: %w", err)
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && ValidName(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
+}
+
 // Expire removes the worker's sessions last saved before now-expiry, never
 // the active one or one named in protect, and returns their names.
 func (s Store) Expire(worker string, now time.Time, expiry time.Duration, protect ...string) ([]string, error) {

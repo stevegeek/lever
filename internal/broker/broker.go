@@ -662,7 +662,8 @@ func New(c Config) *Broker {
 	// identity, which reads no history and gets no queued delivery of the
 	// old one (readBound, queueGeneration), and the old leaves are refused.
 	cutoff := time.Now().Truncate(time.Second).Add(time.Second)
-	for _, name := range workers.leftConfig(pe.Agents.Declared) {
+	left := workers.leftConfig(pe.Agents.Declared)
+	for _, name := range left {
 		if superseded[name].Before(cutoff) {
 			superseded[name] = cutoff
 			addRevoked = true
@@ -747,6 +748,14 @@ func New(c Config) *Broker {
 	if d.Sessions.Home != nil && d.Sessions.Limits != nil {
 		sc := d.Sessions
 		b.sessions = &sc
+		// A worker that left the config is a new identity if it is declared
+		// again (above), so its stored sessions go with it: they would
+		// otherwise stay on the host, shown by nothing.
+		for _, name := range left {
+			if _, err := b.sessions.Store.Remove(name, false); err != nil {
+				b.log.Warn("worker sessions: could not remove the store of a worker that left the config", "worker", name, "err", err)
+			}
+		}
 	}
 	saved := true
 	if addRevoked {

@@ -117,6 +117,13 @@ func (b *Broker) collect(name string, dryRun bool) (int64, error) {
 		}
 		freed += n
 	}
+	if b.sessions != nil && b.sessions.Home != nil {
+		n, err := b.sessions.Store.Remove(name, dryRun)
+		if err != nil {
+			return freed, fmt.Errorf("its stored sessions: %w", err)
+		}
+		freed += n
+	}
 	if dryRun {
 		return freed, nil
 	}

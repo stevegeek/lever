@@ -20,6 +20,14 @@ version bump moves the block under the new version heading.
 - **`lever doctor`'s `chat` row says why chat is off.** For a central server it now says it is waiting for the
   server's operator to approve this instance (with the fingerprint to compare), or why the server cannot be
   reached; the guide already said so, and the row said only "off".
+- **An agent's failing `/llm` calls can no longer flood the usage ledger** (T2061). A call the API
+  answers with an error costs the agent nothing, so an agent could fill the write queue and drop other
+  agents' records, or the day file. The ledger now writes 10 of an agent's failed calls a minute and
+  counts the rest in one `suppressed` line; `lever usage` still counts them all.
+- **Stored worker sessions no longer outlive their worker** (T2062). `lever agent gc` removes a destroyed
+  agent's sessions with its archive and backups, a worker removed from the config loses its sessions at the
+  next broker start (a name declared again is a new identity anyway), and `lever doctor` lists any
+  session directory that no worker or agent record owns.
 
 ## [2.0.0-alpha.4] - 2026-12-16
 

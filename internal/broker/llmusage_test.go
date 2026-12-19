@@ -270,3 +270,88 @@ func TestLLMUsageQueueFullDrops(t *testing.T) {
 }
 
 func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+// One agent's free failing calls neither flood the queue (and so drop another
+// agent's records) nor fill the day file: failedPerMinute of them are
+// written, the rest counted in one record, and a summary still counts them all.
+func TestLLMUsageFailedCallsAreBounded(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "usage")
+	m := newUsageMeter(UsageConfig{Dir: dir}, slogDiscard())
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return t0 }
+	const flood = 5000
+	for i := 0; i < flood; i++ {
+		m.record(usageledger.Record{At: t0.Add(time.Duration(i) * time.Millisecond), Agent: "noisy", Status: 400})
+	}
+	// Another agent's real call goes through while the flood is on.
+	m.record(usageledger.Record{At: t0, Agent: "quiet", Status: 200, Complete: true, Input: 7, Output: 3})
+	m.wait()
+	rs := usageRecords(t, dir)
+	var noisy, quiet int
+	for _, r := range rs {
+		switch r.Agent {
+		case "noisy":
+			noisy++
+		case "quiet":
+			quiet++
+		}
+	}
+	if noisy != failedPerMinute || quiet != 1 {
+		t.Fatalf("written: noisy %d (want %d), quiet %d (want 1)", noisy, failedPerMinute, quiet)
+	}
+	// The minute ends: the rest is written as one record, and nothing is lost
+	// from the totals.
+	m.flushFailures(t0.Add(2 * time.Minute))
+	m.wait()
+	rs = usageRecords(t, dir)
+	var agg *usageledger.Record
+	for i := range rs {
+		if rs[i].Suppressed > 0 {
+			agg = &rs[i]
+		}
+	}
+	if agg == nil || agg.Suppressed != flood-failedPerMinute-1 || agg.Agent != "noisy" || agg.Status != 400 {
+		t.Fatalf("aggregate %+v", agg)
+	}
+	sum, err := usageledger.Summarize(dir, t0.Add(-time.Hour), t0.Add(time.Hour), []string{usageledger.ByAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range sum.Rows {
+		if row.Agent == "noisy" && (row.Calls != flood || row.ErrorCalls != flood) {
+			t.Fatalf("noisy totals %+v", row)
+		}
+	}
+	// A flush with nothing ended writes nothing more, and the table is empty.
+	m.flushFailures(t0.Add(3 * time.Minute))
+	m.wait()
+	if got := usageRecords(t, dir); len(got) != len(rs) {
+		t.Fatalf("a second flush wrote %d more", len(got)-len(rs))
+	}
+	if len(m.fails) != 0 {
+		t.Fatalf("windows kept: %d", len(m.fails))
+	}
+}
+
+// A failing agent's next minute starts fresh, and the aggregate of the
+// minute before is written when its first failed call of the new minute comes.
+func TestLLMUsageFailedWindowRollsOver(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "usage")
+	m := newUsageMeter(UsageConfig{Dir: dir}, slogDiscard())
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < failedPerMinute+4; i++ {
+		m.record(usageledger.Record{At: t0, Agent: "a", Status: 502})
+	}
+	for i := 0; i < failedPerMinute; i++ {
+		m.record(usageledger.Record{At: t0.Add(61 * time.Second), Agent: "a", Status: 502})
+	}
+	m.wait()
+	rs := usageRecords(t, dir)
+	var sup int64
+	for _, r := range rs {
+		sup += r.Suppressed
+	}
+	if len(rs) != 2*failedPerMinute+1 || sup != 3 {
+		t.Fatalf("%d records, %d suppressed", len(rs), sup)
+	}
+}

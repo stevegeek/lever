@@ -22,6 +22,13 @@ import (
 // cut.
 const maxMessageBody = 1 << 20
 
+// MinDeliverWait is the least deadline a caller must give a delivery to a
+// running agent: the runtime reserves part of it for the paste and waits for
+// claude's readiness in the rest. A shorter one fails the delivery as
+// agentrt.ErrNotReady before the runtime asks (T2067: the shared-room feed
+// gave 8 s).
+const MinDeliverWait = 20 * time.Second
+
 // Timings of the wait for claude's readiness before a paste. Variables so
 // tests can shorten them.
 var (

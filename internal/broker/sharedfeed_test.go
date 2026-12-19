@@ -15,6 +15,7 @@ import (
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
+	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/state"
@@ -418,5 +419,14 @@ func TestSharedRoomsTwoBrokersOneServer(t *testing.T) {
 	}
 	if _, ref := fb.b.postRoom(bg, rooms.Agent("assistant"), "room:ops", "still here?", "", postOpts{}); ref == nil {
 		t.Fatal("a removed member's post was accepted")
+	}
+}
+
+// A shared-room delivery's deadline must leave the podman runtime time to
+// wait for claude's readiness (T2067: at 8 s every delivery to a running
+// agent failed as "not ready" before the runtime asked).
+func TestSharedDeliverWaitCoversTheRuntime(t *testing.T) {
+	if sharedDeliverWait < podmanrt.MinDeliverWait {
+		t.Fatalf("sharedDeliverWait %v < podmanrt.MinDeliverWait %v", sharedDeliverWait, podmanrt.MinDeliverWait)
 	}
 }

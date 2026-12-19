@@ -293,7 +293,7 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		cctx, cancel := context.WithCancel(ctx)
 		go remote.run(cctx)
 		return chatSetup{
-			cfg: broker.ChatConfig{Server: client, Identity: id, Ready: remote.Ready, ContactSession: env.ContactSession},
+			cfg: broker.ChatConfig{Server: client, Identity: id, Ready: remote.Ready, Why: remote.Why, ContactSession: env.ContactSession},
 			stop: func() {
 				cancel()
 				<-remote.done

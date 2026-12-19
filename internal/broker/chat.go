@@ -36,6 +36,9 @@ type ChatConfig struct {
 	// Ready reports the chat server up (nil: always). While it is down chat
 	// answers 503 and nothing is delivered.
 	Ready func() bool
+	// Why says why the chat server is not up, in a line (nil or "": no
+	// reason known); `lever doctor` shows it.
+	Why func() string
 	// ContactSession reports why a contact's post may not reach the agent
 	// now (its session is not fresh), or nil. nil: a contact's post reaches
 	// no agent.

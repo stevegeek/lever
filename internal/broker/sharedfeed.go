@@ -45,8 +45,12 @@ const (
 	// here in a minute; past it they are dropped and counted.
 	sharedPeerPerMin      = 30
 	sharedPeerBytesPerMin = 64 << 10
-	// sharedDeliverWait bounds one delivery's wait at the agent's pane.
-	sharedDeliverWait = 8 * time.Second
+	// sharedDeliverWait bounds one delivery's wait at the agent's pane. It
+	// must exceed podmanrt.MinDeliverWait: the podman runtime reserves part
+	// of the deadline for the paste and waits for claude's readiness in the
+	// rest, so a shorter one fails every delivery as "not ready" before it
+	// asks.
+	sharedDeliverWait = 30 * time.Second
 	// A message older (or newer) than this by its signed time is not
 	// delivered: a server that serves an old message again, or a catch-up after
 	// an outage, delivers nothing as if it were new.

@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A shared-room message now reaches a running agent** (T2067). The feed gave each delivery 8 seconds, and the
+  podman runtime keeps 15 of a delivery's seconds for the paste, so every delivery to a running agent failed as
+  "not ready for input" before it asked. The wait is now 30 seconds (`podmanrt.MinDeliverWait` is the least a caller
+  may give). The in-process tests used a fake runtime and could not see it; the new live run
+  (`tools/test/lima-shared-e2e.sh`) does.
+- **`lever doctor`'s `chat` row says why chat is off.** For a central server it now says it is waiting for the
+  server's operator to approve this instance (with the fingerprint to compare), or why the server cannot be
+  reached; the guide already said so, and the row said only "off".
+
 ## [2.0.0-alpha.4] - 2026-12-16
 
 ### Upgrade

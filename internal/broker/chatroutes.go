@@ -40,7 +40,10 @@ const (
 // protocol, and the end of the last call the server answered well (doctor
 // shows them for a central server, plan row 9).
 type ChatDroppedResponse struct {
-	On          bool              `json:"on"`
+	On bool `json:"on"`
+	// Why is the reason chat is off, when the broker knows it (a central
+	// server that is down, or has not approved this instance yet).
+	Why         string            `json:"why,omitempty"`
 	Rooms       map[string]uint64 `json:"rooms"`
 	Breaches    uint64            `json:"breaches,omitempty"`
 	LastContact *time.Time        `json:"last_contact,omitempty"`
@@ -582,6 +585,9 @@ func cmpDuration(d, def time.Duration) time.Duration {
 // operator's own CLI on the operator socket.
 func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Request) {
 	out := ChatDroppedResponse{On: b.chatOn() == nil, Rooms: map[string]uint64{}}
+	if !out.On && b.chatWhy != nil {
+		out.Why = b.chatWhy()
+	}
 	if sc, ok := b.chat.(interface{ Stats() chatclient.Stats }); ok {
 		st := sc.Stats()
 		out.Breaches = st.Breaches

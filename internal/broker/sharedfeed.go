@@ -35,8 +35,8 @@ import (
 //
 // It is delivered as the information it is: its envelope names the room,
 // the sending agent and its instance, and says it is not an instruction. Its
-// sent-ledger kind is remote:<instance>/<agent>, so message_verify tells the
-// agent where it came from, from the broker's own record.
+// sent-ledger kind is remote:<instance>/<agent>, so message_verify answers it as
+// result remote, naming the instance and agent from the broker's own record.
 
 const (
 	sharedPollEvery = 5 * time.Second

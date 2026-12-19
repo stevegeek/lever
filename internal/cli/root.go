@@ -17,7 +17,7 @@ import (
 	"github.com/stevegeek/lever/internal/termsafe"
 )
 
-const Version = "2.0.0-alpha.4"
+const Version = "2.0.0-alpha.5"
 
 // VersionCmd returns the host `version` command.
 func VersionCmd() *cobra.Command {

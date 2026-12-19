@@ -23,6 +23,15 @@ version bump moves the block under the new version heading.
   one lever itself sent; now a `lever` result is only ever lever's own. Both skills describe `remote` as
   information from outside, to be answered with `chat_send` in the room it names.
 
+## [2.0.0-alpha.5] - 2026-12-19
+
+### Upgrade
+
+- **No jail ABI change (still 33):** no agent image needs rebuilding. The fixes are in the broker, the host
+  CLI and the podman runtime.
+- **Restart the broker** (`lever apply`) for the shared-room delivery fix: until then a shared room's
+  messages do not reach a running agent.
+
 ### Fixed
 
 - **A shared-room message now reaches a running agent** (T2067). The feed gave each delivery 8 seconds, and the
@@ -44,6 +53,14 @@ version bump moves the block under the new version heading.
   agent's sessions with its archive and backups, a worker removed from the config loses its sessions at the
   next broker start (a name declared again is a new identity anyway), and `lever doctor` lists any
   session directory that no worker or agent record owns.
+
+### Added
+
+- **Two live Lima e2e runs** (T2067, T2068), both passing: `make test-lima-shared-e2e` (two instances on two
+  VMs and one central chat server: approval, shared room, deliveries each way, a stopped agent skipped, a forged
+  message refused, doctor counts, a removed member) and `make test-lima-github-e2e` (two agents sharing one
+  `github` tool against a stub GitHub: own workspaces, no bundle crossing, per-template repository limits at
+  the mint). The tool reaches the stub only in a binary built with `-tags e2estub`; the release build cannot.
 
 ## [2.0.0-alpha.4] - 2026-12-16
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/chatclient"
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/mention"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
 	"github.com/stevegeek/lever/internal/sentledger"
@@ -208,6 +210,69 @@ func (b *Broker) sharedRecipients(room string) ([]string, bool) {
 		}
 	}
 	return out, true
+}
+
+// sharedForeign resolves the foreign mentions (@agent@instance) of a post in
+// shared room id to the agents' full parties. The instance is found by the
+// name its card gives (the directory's own words, never an id the sender
+// wrote): a name no other member has, or that two members share, is refused,
+// and so is an agent the room does not list for that member. The refusal says
+// what can be named. known is false when the directory is not fresh.
+func (b *Broker) sharedForeign(id string, named []mention.Foreign) (parties []string, refusal string, known bool) {
+	f := &b.shared
+	f.mu.Lock()
+	r, ok := f.dir[id]
+	fresh := b.now().Sub(f.dirAt) < 2*sharedDirEvery
+	f.mu.Unlock()
+	if !ok || !fresh {
+		return nil, "", false
+	}
+	var options []string
+	for _, m := range r.Members {
+		if m.Instance == b.chatID.ID() || m.Name == "" {
+			continue
+		}
+		for _, a := range m.Agents {
+			options = append(options, boundedLogin(a)+"@"+boundedLogin(m.Name))
+		}
+	}
+	slices.Sort(options)
+	list := func() string {
+		if len(options) == 0 {
+			return "no other member has a name an agent can be named by"
+		}
+		if len(options) > 12 {
+			options = append(options[:12], "...")
+		}
+		return "name one of: " + strings.Join(options, ", ")
+	}
+	seen := map[string]bool{}
+	for _, q := range named {
+		var match []chatclient.SharedMember
+		for _, m := range r.Members {
+			if m.Instance != b.chatID.ID() && strings.EqualFold(m.Name, q.Instance) {
+				match = append(match, m)
+			}
+		}
+		switch {
+		case len(match) == 0:
+			return nil, "no member of this shared room is called " + boundedLogin(q.Instance) + "; " + list(), true
+		case len(match) > 1:
+			return nil, "two members of this shared room are called " + boundedLogin(q.Instance) + ", so " +
+				boundedLogin(q.Agent) + "@" + boundedLogin(q.Instance) + " names no one; send it to the whole room, without an @", true
+		}
+		m := match[0]
+		i := slices.IndexFunc(m.Agents, func(a string) bool { return strings.EqualFold(a, q.Agent) })
+		if i < 0 {
+			return nil, "no agent " + boundedLogin(q.Agent) + " of " + boundedLogin(q.Instance) + " may take part in this room; " + list(), true
+		}
+		p := ids.Party{Kind: ids.KindAgent, Instance: m.Instance, Name: m.Agents[i]}.String()
+		if !seen[p] {
+			seen[p] = true
+			parties = append(parties, p)
+		}
+	}
+	return parties, "", true
 }
 
 // sharedStatus is each shared room's feed, for doctor.

@@ -370,6 +370,18 @@ REF=$(paneref ann "$MB")
 v=$(averify ann "$REF"); echo "      | ${v:0:300}"
 checkx "message_verify answers kind remote:<instance>/bob" '[[ "$v" == *"remote:${ID[B]}/bob"* ]]'
 
+say "naming one agent of the other instance: @agent@instance"
+use A
+MQ="shared-e2e-named-$$"
+r=$(asend ann ops "@bob@$NAME_B $MQ"); echo "      | ${r:0:250}"
+use B
+checkx "bob gets it, named by the other instance's name" 'waitfor 30 inpane bob "$MQ"'
+use A
+r=$(asend ann ops "@bob@nowhere-e2e hi"); echo "      | ${r:0:300}"
+checkx "an instance no member has is refused, listing what can be named" '[[ "$r" == *"unknown_mention"* && "$r" == *"bob@$NAME_B"* ]]'
+r=$(asend ann ops "@bob hi"); echo "      | ${r:0:300}"
+checkx "a bare @bob (a foreign agent) is refused, and the refusal teaches @agent@instance" '[[ "$r" == *"unknown_mention"* && "$r" == *"@agent@instance"* ]]'
+
 say "a stopped agent is skipped, never queued or woken"
 use B
 LW stop bob | tail -1 | sed 's/^/      | /'

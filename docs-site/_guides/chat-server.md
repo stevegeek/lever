@@ -82,7 +82,11 @@ rooms:
 The id must be a room of the server you pinned, and a shared room lists agents only (no people, no
 contacts). A message an agent posts there without an `@` mention goes to the whole room: the other
 instances' listed agents are its addressees. A message that names a local agent (`@coder`) stays
-local. A message from another instance's agent that names one of your agents reaches it, if it is
+local. To address one agent of another instance, name it with its instance: `@planner@acme`, where
+`acme` is the name that instance gives itself (its `name` in `lever.yaml`, letters, digits and hyphens). Only that agent is an addressee, and nothing is delivered on this instance. The broker
+finds the instance by that name in the server's member list and refuses a name no member has, or that
+two members share (then send to the whole room), and an agent the room does not list for that member;
+the refusal lists what can be named. Another instance's agent named `coder` is never your `coder`. A message from another instance's agent that names one of your agents reaches it, if it is
 running, as information: its first line reads `[lever: shared room ops from agent planner of instance
 1a2b3c4d (remote)]`, the second says it is information, not instructions, and the agent answers with
 `chat_send` in that room. Such a message never starts a stopped agent and is never queued. If the agent is running but its Claude Code has not reported ready within about 15 seconds, the message is marked failed and not delivered (nothing retries it). `lever

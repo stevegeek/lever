@@ -13,12 +13,15 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stevegeek/lever/internal/cap/ca"
+	"github.com/stevegeek/lever/internal/convbackup"
 	"github.com/stevegeek/lever/internal/wire"
+	"github.com/stevegeek/lever/internal/workersession"
 )
 
 // issueLeaf signs a fresh client leaf for cn as enrol does.
@@ -307,5 +310,30 @@ func TestConfigWorkerLeavingIsSuperseded(t *testing.T) {
 	})
 	if b2 := New(cfg2); !b2.leafFrom("worker").IsZero() || len(saved) != 0 {
 		t.Fatalf("an unchanged config: cutoff %v, saved %+v", b2.leafFrom("worker"), saved)
+	}
+}
+
+// The stored sessions of a config worker that left the config go with it at
+// the next start; a worker still declared keeps its.
+func TestConfigWorkerLeavingTakesItsSessions(t *testing.T) {
+	store := workersession.Store{Dir: filepath.Join(t.TempDir(), "worker-sessions")}
+	now := time.Now()
+	for _, w := range []string{"gone", "worker"} {
+		if _, err := store.Save(w, workersession.DefaultSession, bytes.NewReader(tarGz(t, "projects", map[string]string{"-workspace/a.jsonl": "{\"a\":1}\n"})), convbackup.Meta{Created: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := testConfig(t, func(c *Config) {
+		c.Persistence.Agents.Declared = []string{"gone", "worker"}
+		c.Persistence.PersistAgents = func(AgentsState) error { return nil }
+		c.Dispatch.Sessions = WorkerSessionsConfig{Store: store, Home: func(string) SessionHome { return nil },
+			Limits: func(string) (int, int64, time.Duration) { return 500, 256 << 20, time.Hour }}
+	})
+	New(cfg)
+	if ok, _ := store.Has("gone", workersession.DefaultSession); ok {
+		t.Fatal("the sessions of a worker that left the config were kept")
+	}
+	if ok, _ := store.Has("worker", workersession.DefaultSession); !ok {
+		t.Fatal("a declared worker's sessions were removed")
 	}
 }

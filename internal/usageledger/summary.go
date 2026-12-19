@@ -52,9 +52,9 @@ type Totals struct {
 
 // Add counts r.
 func (t *Totals) Add(r Record) {
-	t.Calls++
+	t.Calls += 1 + r.Suppressed
 	if r.Status < 200 || r.Status > 299 {
-		t.ErrorCalls++
+		t.ErrorCalls += 1 + r.Suppressed
 	} else if !r.Complete {
 		t.Incomplete++
 	}

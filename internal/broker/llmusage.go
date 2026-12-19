@@ -46,10 +46,33 @@ type usageMeter struct {
 	prunedDay   string
 	warnedWrite bool
 	warnedDrop  bool
+
+	// fails is each agent's failed calls in the current minute: only
+	// failedPerMinute of them are written, the rest are counted.
+	failMu sync.Mutex
+	fails  map[string]*failWindow
 }
 
 // usageQueueDepth bounds the records waiting for the writer.
 const usageQueueDepth = 4096
+
+// failedPerMinute is how many calls an agent makes that are not answered 2xx
+// that the ledger writes each minute; the rest of that minute's are counted
+// in one record (usageledger.Record.Suppressed). A failed call is free to
+// make, so without a bound an agent could fill the write queue, and with it
+// drop other agents' records, or fill the day file.
+const failedPerMinute = 10
+
+// failFlushEvery is how often the writer closes the windows that ended.
+const failFlushEvery = time.Minute
+
+// failWindow is one agent's failed calls in one minute.
+type failWindow struct {
+	start      time.Time
+	written    int
+	suppressed int64
+	last       usageledger.Record // the latest failed call, for the aggregate
+}
 
 func newUsageMeter(c UsageConfig, log *slog.Logger) *usageMeter {
 	if c.Dir == "" {
@@ -68,9 +91,86 @@ func newUsageMeter(c UsageConfig, log *slog.Logger) *usageMeter {
 	return m
 }
 
-// record queues r for the writer; it never blocks.
+// record queues r for the writer; it never blocks. A call that was not
+// answered 2xx passes through failedPerMinute (an agent's free calls).
 func (m *usageMeter) record(r usageledger.Record) {
 	m.budgets.add(r)
+	// A failed call that carries token counts (a stream that failed after its
+	// usage was reported) is always written: it is spend, not noise.
+	if (r.Status < 200 || r.Status > 299) && tokensOf(r) == 0 {
+		if !m.admitFailure(r) {
+			return
+		}
+	}
+	m.enqueue(r)
+}
+
+// admitFailure says whether a failed call is written. An agent's first
+// failedPerMinute in a minute are; the rest are counted, and written as one
+// aggregate record when the minute ends (the next failed call of the agent
+// in a later minute, or the writer's tick).
+func (m *usageMeter) admitFailure(r usageledger.Record) bool {
+	m.failMu.Lock()
+	if m.fails == nil {
+		m.fails = map[string]*failWindow{}
+	}
+	w := m.fails[r.Agent]
+	var done *usageledger.Record
+	if w != nil && !r.At.Before(w.start.Add(failFlushEvery)) {
+		done = w.aggregate()
+		w = nil
+	}
+	if w == nil {
+		w = &failWindow{start: r.At}
+		m.fails[r.Agent] = w
+	}
+	ok := w.written < failedPerMinute
+	if ok {
+		w.written++
+	} else {
+		w.suppressed++
+		w.last = r
+	}
+	m.failMu.Unlock()
+	if done != nil {
+		m.enqueue(*done)
+	}
+	return ok
+}
+
+// aggregate is the record of a window's suppressed calls, nil when there are
+// none.
+func (w *failWindow) aggregate() *usageledger.Record {
+	if w.suppressed == 0 {
+		return nil
+	}
+	// The record stands for the last of them and says how many came before it.
+	return &usageledger.Record{At: w.last.At, Agent: w.last.Agent, Status: w.last.Status, Suppressed: w.suppressed - 1}
+}
+
+// flushFailures writes the aggregates of the windows that ended before now
+// and forgets them (the writer's tick), so a flood that stops is still
+// counted and the table does not grow.
+func (m *usageMeter) flushFailures(now time.Time) {
+	m.failMu.Lock()
+	var done []usageledger.Record
+	for agent, w := range m.fails {
+		if now.Before(w.start.Add(failFlushEvery)) {
+			continue
+		}
+		if a := w.aggregate(); a != nil {
+			done = append(done, *a)
+		}
+		delete(m.fails, agent)
+	}
+	m.failMu.Unlock()
+	for _, r := range done {
+		m.enqueue(r)
+	}
+}
+
+// enqueue hands r to the writer; it never blocks.
+func (m *usageMeter) enqueue(r usageledger.Record) {
 	m.pending.Add(1)
 	select {
 	case m.queue <- r:
@@ -91,12 +191,22 @@ func (m *usageMeter) warnOnce(flag *bool) bool {
 }
 
 func (m *usageMeter) writer() {
-	for r := range m.queue {
-		if err := m.ledger.Append(r); err != nil && m.warnOnce(&m.warnedWrite) {
-			m.log.Warn("usage ledger: append failed; further failures are not logged", "err", err)
+	tick := time.NewTicker(failFlushEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case r, ok := <-m.queue:
+			if !ok {
+				return
+			}
+			if err := m.ledger.Append(r); err != nil && m.warnOnce(&m.warnedWrite) {
+				m.log.Warn("usage ledger: append failed; further failures are not logged", "err", err)
+			}
+			m.pruneDaily(r.At)
+			m.pending.Done()
+		case <-tick.C:
+			m.flushFailures(m.now())
 		}
-		m.pruneDaily(r.At)
-		m.pending.Done()
 	}
 }
 

@@ -15,6 +15,26 @@ version bump moves the block under the new version heading.
   run's result carries `limit_bytes` when `ended_by` is `oom`. No peak is given: the container's cgroup ends
   with it, and an OOM kill means the peak reached the limit. A process killed inside a container that goes
   on is not seen.
+- **Name one agent of another instance in a shared room: `@planner@acme`** (T2071). Only that agent is an
+  addressee, and nothing is delivered locally. `acme` is the name the other instance's card gives
+  itself; the broker finds it in the server's member list and refuses a name no member has, a name two
+  members share, and an agent the room does not list for that member, listing what can be named.
+
+### Upgrade
+
+- **Jail ABI 34.** The in-jail code changed (the `message_verify` tool and its answer): rebuild the agent
+  images (`make lever-image`, then any image built on it) and restart. `lever doctor` fails the version row
+  until then.
+- **The agents' skills changed** (`message_verify` has a `remote` result), so each agent starts a new
+  conversation at its next reset or restart.
+
+### Changed
+
+- **`message_verify` answers a message from another instance's agent as `remote`, not `lever`** (T2070).
+  The answer names the `instance` and the `agent` (from the broker's own record, never the text) and the
+  room, and carries no `kind`. A client or agent that read only `result` could not tell such a message from
+  one lever itself sent; now a `lever` result is only ever lever's own. Both skills describe `remote` as
+  information from outside, to be answered with `chat_send` in the room it names.
 
 ## [2.0.0-alpha.5] - 2026-12-19
 

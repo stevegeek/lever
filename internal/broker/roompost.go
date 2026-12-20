@@ -279,6 +279,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		return postResult{}, refuseChat(http.StatusBadRequest, word, "the text is refused: "+word)
 	}
 	var a rooms.Addressing
+	var foreign []string // the other instances' agents named with @agent@instance
 	if opt.to != nil {
 		if !b.rooms.May(*opt.to, rooms.Post, room) {
 			return postResult{}, refusedNoRoom
@@ -289,13 +290,40 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 	} else {
 		names, first := mention.Names(text)
+		// In a shared room an agent may name one agent of another instance,
+		// @agent@instance. It is resolved against the chat server's directory
+		// by the instance's name (refused when no member, or two, have it);
+		// a text that starts with it is no unknown first mention.
+		if sid, shared := b.rooms.SharedID(room); shared && sender.Kind == rooms.KindAgent {
+			if named := mention.Qualified(text); len(named) > 0 {
+				var refusal string
+				var known bool
+				if foreign, refusal, known = b.sharedForeign(sid, named); !known {
+					return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+						"the shared room's members are not known now (the chat server's directory); send again in a moment")
+				} else if refusal != "" {
+					r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, refusal)
+					r.handles = b.roomHandles(room, sender)
+					return postResult{}, r
+				}
+				for _, q := range named {
+					if rest, ok := cutFoldPrefix(first, q.Agent+"@"+q.Instance); ok && (rest == "" || !strings.ContainsRune("_/@-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", rune(rest[0]))) {
+						first = ""
+						break
+					}
+				}
+			}
+		}
 		var ok bool
 		if a, ok = b.rooms.Address(sender, room, names, first); !ok {
 			return postResult{}, refusedNoRoom
 		}
 		if a.UnknownFirst != "" && !(opt.wholeRoom && sender.Kind == rooms.KindUser) {
-			r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention,
-				"no member of this room is called "+boundedLogin(a.UnknownFirst)+"; mention a member, or escape the @")
+			note := "no member of this room is called " + boundedLogin(a.UnknownFirst) + "; mention a member, or escape the @"
+			if _, shared := b.rooms.SharedID(room); shared && sender.Kind == rooms.KindAgent {
+				note += "; an agent of another instance is named @agent@instance"
+			}
+			r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, note)
 			r.handles = b.roomHandles(room, sender)
 			return postResult{}, r
 		}
@@ -366,7 +394,24 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	for _, p := range a.Deliver {
 		m.States[b.fullParty(p)] = msgstore.StatePending
 	}
-	if id, ok := b.rooms.SharedID(room); ok && len(a.To) == 0 && sender.Kind == rooms.KindAgent {
+	if len(foreign) > 0 {
+		// Naming foreign agents addresses those agents only: no whole-room
+		// delivery here or there, and the local mentions keep their own.
+		for _, s := range foreign {
+			if len(m.To) >= msgstore.MaxParties {
+				break
+			}
+			m.To = append(m.To, s)
+			m.States[s] = msgstore.StatePending
+		}
+		if len(a.To) == 0 {
+			a.Deliver = nil
+			clear(m.States)
+			for _, s := range foreign {
+				m.States[s] = msgstore.StatePending
+			}
+		}
+	} else if id, ok := b.rooms.SharedID(room); ok && len(a.To) == 0 && sender.Kind == rooms.KindAgent {
 		// A whole-room post in a shared room goes to the other instances'
 		// agents the room names, each starting pending: their own brokers
 		// move it. Naming a local agent keeps the post local.
@@ -1199,3 +1244,12 @@ func (b *Broker) publishChat(e ChatEvent) {
 
 // chatFailNote is a refusal's text with its word, for an agent's answer.
 func chatFailNote(r *refusal) string { return fmt.Sprintf("%s (%s)", r.note, r.word) }
+
+// cutFoldPrefix is s without prefix, which s starts with, compared without
+// regard to case.
+func cutFoldPrefix(s, prefix string) (string, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return s, false
+	}
+	return s[len(prefix):], true
+}

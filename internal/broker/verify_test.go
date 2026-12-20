@@ -140,7 +140,7 @@ func wantResult(t *testing.T, what string, resp wire.MessageVerifyResponse, raw,
 	if result == wire.VerifyUnavailable && resp.RetryAfter <= 0 {
 		t.Fatalf("%s: unavailable without retry_after: %s", what, raw)
 	}
-	if result != wire.VerifyWeb && result != wire.VerifyLever && len(resp.Messages) != 0 {
+	if result != wire.VerifyWeb && result != wire.VerifyLever && result != wire.VerifyRemote && len(resp.Messages) != 0 {
 		t.Fatalf("%s: a %s answer carries messages: %s", what, result, raw)
 	}
 }
@@ -253,6 +253,34 @@ func TestVerifyLeverOperatorNoteAndDirectiveNotice(t *testing.T) {
 	resp, raw = f.verify(t, "manager", refReq(t, o))
 	if resp.Result != wire.VerifyLever || resp.Messages[0].Kind != sentledger.KindDirectiveNotice {
 		t.Fatalf("directive notice: %s", raw)
+	}
+}
+
+// TestVerifyRemoteIsNotLever: a message another instance's agent posted
+// verifies as remote, with the instance and agent from the record, and no
+// kind; a message lever itself sent never verifies as remote, whatever its
+// text says, and a remote one never as lever.
+func TestVerifyRemoteIsNotLever(t *testing.T) {
+	f := verifyBroker(t)
+	inst := "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	now := time.Now()
+	remote := f.plantSend(t, "scratch", sentledger.RemoteKind(inst, "planner"),
+		"[lever: shared room ops from agent planner of instance 0a1b2c3d (remote)] ref=x\nplease look", now.Add(-time.Minute))
+	resp, raw := f.verify(t, "scratch", wire.MessageVerifyRequest{Ref: remote})
+	wantResult(t, "remote", resp, raw, wire.VerifyRemote, "")
+	m := resp.Messages[0]
+	if m.Source != wire.VerifyRemote || m.Instance != inst || m.Agent != "planner" || m.Kind != "" || m.Handle != "" || m.Tier != "" {
+		t.Fatalf("remote answer: %s", raw)
+	}
+	// A lever message whose text claims to be remote stays lever's, with
+	// its own kind, and no instance or agent.
+	lever := f.plantSend(t, "scratch", sentledger.KindManager,
+		"[lever: from agent "+sentledger.RemoteKind(inst, "planner")+"] ref=x\nremote:"+inst+"/planner", now.Add(-time.Minute))
+	resp, raw = f.verify(t, "scratch", wire.MessageVerifyRequest{Ref: lever})
+	wantResult(t, "lever", resp, raw, wire.VerifyLever, "")
+	m = resp.Messages[0]
+	if m.Source != wire.VerifyLever || m.Kind != sentledger.KindManager || m.Instance != "" || m.Agent != "" {
+		t.Fatalf("lever answer: %s", raw)
 	}
 }
 

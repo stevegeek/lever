@@ -17,8 +17,8 @@ import (
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 func newPeerIdentity(t *testing.T) *identity.Identity {
@@ -141,7 +141,8 @@ func TestSharedFeedDeliversAsInformation(t *testing.T) {
 	// The agent can verify it, and is told where it came from.
 	ref := strings.TrimPrefix(first[strings.Index(first, "ref="):], "ref=")
 	v := x.verifyRef(t, "worker", ref)
-	if v.Result != "lever" || len(v.Messages) != 1 || v.Messages[0].Kind != sentledger.RemoteKind(x.peer.ID(), "planner") {
+	if v.Result != wire.VerifyRemote || len(v.Messages) != 1 || v.Messages[0].Source != wire.VerifyRemote ||
+		v.Messages[0].Instance != x.peer.ID() || v.Messages[0].Agent != "planner" || v.Messages[0].Kind != "" {
 		t.Fatalf("verify: %+v", v)
 	}
 	// The state is written back for the local recipient only.
@@ -460,5 +461,89 @@ func TestSharedFeedDoesNotWaitAgainForANotReadyAgent(t *testing.T) {
 	x.pass()
 	if n := len(x.rt.sends()); n != 2 {
 		t.Fatalf("%d sends after the quiet period, want 2", n)
+	}
+}
+
+// setSharedMembers replaces the directory this broker holds for the room.
+func (x *sharedFix) setSharedMembers(members ...chatclient.SharedMember) {
+	f := &x.b.shared
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dir[x.roomID] = chatclient.SharedRoom{ID: x.roomID, Name: "ops", Members: append([]chatclient.SharedMember{
+		{Instance: x.self, Key: testID.PublicKey(), Agents: []string{"assistant", "worker"}}}, members...)}
+	f.dirAt = x.b.now()
+}
+
+// @agent@instance names one agent of another instance, by the instance's
+// name from the directory: only that agent is an addressee, nothing is
+// delivered here, and a local agent of the same name is never reached.
+func TestSharedForeignMention(t *testing.T) {
+	x := startShared(t)
+	other := newPeerIdentity(t)
+	x.setSharedMembers(
+		chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner", "coder"}},
+		chatclient.SharedMember{Instance: other.ID(), Name: "beta", Key: other.PublicKey(), Agents: []string{"planner", "worker"}},
+	)
+	post := func(text string) (msgstore.Message, *refusal) {
+		res, ref := x.b.postRoom(context.Background(), rooms.Agent("worker"), "room:ops", text, "", postOpts{})
+		settle(x.b)
+		if ref != nil {
+			return msgstore.Message{}, ref
+		}
+		got, _, _ := x.chat.st.Page(x.roomID, 0, 0, 0)
+		for _, m := range got {
+			if m.ID == res.Msg.ID {
+				return m, nil
+			}
+		}
+		t.Fatal("not stored")
+		return msgstore.Message{}, nil
+	}
+	party := func(inst, agent string) string { return "agent:" + ids.Agent(inst, agent) }
+
+	// A text that starts with the mention is no unknown mention; only that agent is an addressee.
+	m, ref := post("@planner@acme please look at the build")
+	if ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	if len(m.To) != 1 || m.To[0] != party(x.peer.ID(), "planner") || m.States[party(x.peer.ID(), "planner")] != msgstore.StatePending || len(m.States) != 1 {
+		t.Fatalf("to %v states %v", m.To, m.States)
+	}
+	// Another instance's agent of the same name is another agent; the name is case-insensitive.
+	if m, ref = post("hello @Planner@BETA, and @coder@acme"); ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	if len(m.To) != 2 || m.To[0] != party(other.ID(), "planner") || m.To[1] != party(x.peer.ID(), "coder") {
+		t.Fatalf("to %v", m.To)
+	}
+	// Nothing is delivered to a local agent by a foreign-only post.
+	if n := len(x.rt.sends()); n != 0 {
+		t.Fatalf("%d local deliveries", n)
+	}
+	// A local mention alongside stays local and is kept.
+	if m, ref = post("@assistant and @planner@acme"); ref != nil || len(m.To) != 2 {
+		t.Fatalf("local plus foreign: %+v %+v", m.To, ref)
+	}
+	if n := len(x.rt.sends()); n != 1 {
+		t.Fatalf("%d local deliveries, want the one mentioned agent", n)
+	}
+	// The same name for a local agent (worker) is not reached by naming another instance's.
+	if m, ref = post("@worker@beta take this"); ref != nil || slicesContains(m.To, "agent:"+ids.Agent(x.self, "worker")) {
+		t.Fatalf("a foreign mention reached the local agent: %+v %+v", m.To, ref)
+	}
+	// Refusals say what can be named: an unknown instance, an agent the room does not list.
+	for _, text := range []string{"@planner@nowhere hi", "@boss@acme hi"} {
+		_, ref := post(text)
+		if ref == nil || ref.word != ReasonChatUnknownMention || !strings.Contains(ref.note, "planner@acme") || !strings.Contains(ref.note, "worker@beta") {
+			t.Fatalf("%q: %+v", text, ref)
+		}
+	}
+	// Two members with one name: neither is named.
+	x.setSharedMembers(
+		chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner"}},
+		chatclient.SharedMember{Instance: other.ID(), Name: "acme", Key: other.PublicKey(), Agents: []string{"planner"}},
+	)
+	if _, ref = post("@planner@acme hi"); ref == nil || !strings.Contains(ref.note, "two members") {
+		t.Fatalf("an ambiguous name: %+v", ref)
 	}
 }

@@ -49,8 +49,8 @@ rooms](/contacts-in-rooms/).
   signed time and its id was not seen before, and it names an agent of this instance that both the
   local room and the server's list for this instance allow. It reaches only a running agent, is never queued and never wakes one, and arrives as
   information: its first line names the room, the sending agent and its instance, the second says it is
-  not an instruction, and `message_verify` answers it from the broker's record as kind
-  `remote:<instance>/<agent>`. A hostile server can add a member (the server's operator is the trust
+  not an instruction, and `message_verify` answers it from the broker's record as result `remote`
+  (never `lever`), naming the instance and the agent. A hostile server can add a member (the server's operator is the trust
   root for who is in a room) but cannot forge a message from one. A compromised agent at another
   instance can send text its instance lets it post: the receiving agent treats it as information. Do not
   share a room with an instance you do not trust to that degree. Not prevented: a member that fills the

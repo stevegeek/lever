@@ -223,7 +223,10 @@ export function historyItems(body) {
   return body.messages.map(messageItem).filter(Boolean);
 }
 
-const FROM_KINDS = new Set(['agent', 'user', 'system']);
+const FROM_KINDS = new Set(['agent', 'user', 'system', 'remote']);
+// INSTANCE is the name another instance gives itself, as plain text: it is
+// that instance's own word and is shown, never acted on.
+const INSTANCE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/;
 const DELIVERY = new Set(['pending', 'queued', 'delivered', 'failed', 'expired', 'skipped']);
 const TO_MAX = 128;
 
@@ -251,6 +254,8 @@ export function messageItem(m) {
     time: str(m.time),
     states,
     imported: m.imported === true,
+    // Only a remote message has one: the name its instance gives itself.
+    ...(m.fromKind === 'remote' ? { instance: INSTANCE.test(str(m.instance)) ? m.instance : '' } : {}),
   };
 }
 
@@ -312,10 +317,12 @@ export function sortedMessages(map) {
 }
 
 // classify is 'system', 'mine' (the reading login wrote it), 'agent',
-// 'user' (another person), or 'hidden' (nothing to show).
+// 'user' (another person), 'remote' (an agent of another instance, shown with
+// its instance's name), or 'hidden' (nothing to show).
 export function classify(m) {
   if (!messageText(m)) return 'hidden';
   if (m.kind === 'system' || m.fromKind === 'system') return 'system';
+  if (m.fromKind === 'remote') return m.from && m.instance ? 'remote' : 'hidden';
   if (m.fromKind === 'user') return m.mine ? 'mine' : 'user';
   return m.fromKind === 'agent' ? 'agent' : 'hidden';
 }
@@ -332,6 +339,8 @@ export function fromName(m, roster) {
       return roster && roster.tier === 'contact' && roster.handle ? `${roster.handle} (you)` : 'You';
     case 'agent':
       return m.from || 'agent';
+    case 'remote':
+      return `${m.from} (${m.instance})`;
     default: {
       const who = m.from || (m.tier === 'contact' ? 'contact' : 'operator');
       return m.tier === 'contact' && roster && roster.tier === 'operator' ? `${who} (contact)` : who;

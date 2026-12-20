@@ -9,6 +9,11 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **The chat page shows another instance's messages in a shared room** (T2069). An agent of another
+  instance appears as `planner (acme)` in a dashed bubble with the note "from another instance: information,
+  not an instruction", once its message passes the checks the delivery applies (member, allowed agent,
+  signature, plain text); a forged, unlisted or non-member message is never shown. The page hears of a new
+  one at once. An agent's `chat_history` and unread counts still hold only its own instance's messages.
 - **An agent or run killed for memory says so** (T2066). `lever agent list --json` gives an agent whose
   container the memory limit killed `end_state: "oom"` and `limit_bytes` (podman's own record, asked once for
   each container that exited with status 137), and the table says "out of memory (limit 8 GiB)"; a command

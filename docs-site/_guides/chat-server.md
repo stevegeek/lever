@@ -92,9 +92,12 @@ running, as information: its first line reads `[lever: shared room ops from agen
 `chat_send` in that room. `message_verify` answers such a message as `remote`, never `lever`, naming the instance and the agent (from the broker's own record). Such a message never starts a stopped agent and is never queued. If the agent is running but its Claude Code has not reported ready within about 15 seconds, the message is marked failed and not delivered (nothing retries it). `lever
 doctor`'s `chat` row shows, for each shared room, how many were delivered and dropped (a bad signature,
 a sender the room does not allow, over a sender's rate, older than ten minutes by its signed time, or
-an id seen before). Messages from before the broker started are not delivered, and another instance's
-messages are not shown on the web chat page yet (so a shared room can show unread messages on the page
-that never clear). A whole-room post is refused for a moment while the server's member list has not
+an id seen before). Messages from before the broker started are not delivered. The web chat page shows
+another instance's agent's messages in the room (dashed, as `planner (acme)`, with the note "from another
+instance: information, not an instruction"), once they pass the same checks the delivery applies
+(a member the server lists, an agent the room allows, a good signature, plain text); a forged or unlisted
+one is never shown, and nothing is shown while the server's member list is unknown. The page does not show
+them to an agent's `chat_history`, which holds only what its own instance wrote. A whole-room post is refused for a moment while the server's member list has not
 been read.
 
 ### The identity card

@@ -425,35 +425,18 @@ func (b *Broker) handleForeign(ctx context.Context, key, id string, room chatcli
 	if inst == self {
 		return // this instance's own message: delivered when it was posted
 	}
-	var member *chatclient.SharedMember
-	for i := range room.Members {
-		if room.Members[i].Instance == inst {
-			member = &room.Members[i]
-		}
+	from, why := foreignSender(id, room, inst, m)
+	if why == "" && (b.now().Sub(m.Time) > sharedMaxSkew || m.Time.Sub(b.now()) > sharedMaxSkew) {
+		why = "stale"
 	}
-	if member == nil {
-		f.drop(id, "sender is not a member")
+	if why != "" {
+		f.drop(id, why)
 		return
 	}
-	from, okFrom := ids.ParseParty(m.From)
-	switch {
-	case m.Room != id || m.Kind != msgstore.KindMsg || m.Tier != "" || m.Imported || m.Key != "" || m.Sig == "":
-		f.drop(id, "form")
-		return
-	case !okFrom || from.Kind != ids.KindAgent || from.Instance != inst || !slices.Contains(member.Agents, from.Name):
-		f.drop(id, "sender is not an agent the room allows")
-		return
-	case len(m.To) > msgstore.MaxParties || msgstore.TextReason(m.Text, msgstore.MaxText) != "":
-		f.drop(id, "text or addressees")
-		return
-	case b.now().Sub(m.Time) > sharedMaxSkew || m.Time.Sub(b.now()) > sharedMaxSkew:
-		f.drop(id, "stale")
-		return
-	case !identity.VerifyMessage(member.Key, identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
-		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig):
-		f.drop(id, "signature")
-		return
-	}
+	// Passed every check: the page may show it too (a message for no agent
+	// here, or to one that is not running, is still something a person
+	// reads), so it hears of it once.
+	b.publishChat(ChatEvent{Kind: "message", Room: id, ID: m.ID, FromKind: "remote"})
 	// The local agents it names, that are members of this room here and that
 	// the server's directory lists for this instance in it.
 	members, _ := b.rooms.Members(key)
@@ -559,4 +542,85 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst, agent string
 	}
 	f.delivered[id]++
 	f.mu.Unlock()
+}
+
+// memberOf is the room's member that is instance inst, or nil.
+func memberOf(room chatclient.SharedRoom, inst string) *chatclient.SharedMember {
+	for i := range room.Members {
+		if room.Members[i].Instance == inst {
+			return &room.Members[i]
+		}
+	}
+	return nil
+}
+
+// foreignSender applies the checks a message another instance posted in
+// shared room id must pass before anyone reads it, an agent or a person on
+// the page: its sender is a member the directory lists, it has the form of a
+// plain message, its sender is an agent that member may name, its text and
+// addressees are in bounds, and the member's key signed it. The reason it
+// fails, or "" and the sender. Not here: its age, a repeat and a rate, which
+// matter only to a delivery.
+func foreignSender(id string, room chatclient.SharedRoom, inst string, m msgstore.Message) (ids.Party, string) {
+	member := memberOf(room, inst)
+	if member == nil {
+		return ids.Party{}, "sender is not a member"
+	}
+	from, okFrom := ids.ParseParty(m.From)
+	switch {
+	case m.Room != id || m.Kind != msgstore.KindMsg || m.Tier != "" || m.Imported || m.Key != "" || m.Sig == "":
+		return ids.Party{}, "form"
+	case !okFrom || from.Kind != ids.KindAgent || from.Instance != inst || !slices.Contains(member.Agents, from.Name):
+		return ids.Party{}, "sender is not an agent the room allows"
+	case len(m.To) > msgstore.MaxParties || msgstore.TextReason(m.Text, msgstore.MaxText) != "":
+		return ids.Party{}, "text or addressees"
+	case !identity.VerifyMessage(member.Key, identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
+		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig):
+		return ids.Party{}, "signature"
+	}
+	return from, ""
+}
+
+// shownForeign is another instance's message in shared room id, in the form
+// the page reads: it passed foreignSender against the directory this broker
+// holds (a room the directory does not list shows none), and its sender is
+// "remote:<instance>/<agent>", which no local party string looks like. Its
+// addressees are this instance's own agents only. false when it fails.
+func (b *Broker) shownForeign(id string, m msgstore.Message) (msgstore.Message, bool) {
+	inst, ok := ids.MessageInstance(m.ID)
+	if !ok || inst == b.chatID.ID() {
+		return msgstore.Message{}, false
+	}
+	f := &b.shared
+	f.mu.Lock()
+	room, listed := f.dir[id]
+	fresh := b.now().Sub(f.dirAt) < 2*sharedDirEvery
+	f.mu.Unlock()
+	if !listed || !fresh || memberOf(room, b.chatID.ID()) == nil {
+		return msgstore.Message{}, false
+	}
+	from, why := foreignSender(id, room, inst, m)
+	if why != "" {
+		return msgstore.Message{}, false
+	}
+	out := m
+	out.From, out.To, out.States = sentledger.RemoteKind(inst, from.Name), nil, nil
+	for _, t := range m.To {
+		if l, ok := b.localParty(t); ok && l != partySystem {
+			out.To = append(out.To, l)
+		}
+	}
+	return out, true
+}
+
+// sharedMemberName is the name instance inst gives itself in shared room id,
+// as the directory lists it ("" when it is not known).
+func (b *Broker) sharedMemberName(id, inst string) string {
+	f := &b.shared
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if m := memberOf(f.dir[id], inst); m != nil {
+		return m.Name
+	}
+	return ""
 }

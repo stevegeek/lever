@@ -547,3 +547,92 @@ func TestSharedForeignMention(t *testing.T) {
 		t.Fatalf("an ambiguous name: %+v", ref)
 	}
 }
+
+// The chat page shows another instance's messages of a shared room once they
+// pass the feed's checks: its sender is "remote:<instance>/<agent>", the name
+// is the instance's own word from the directory, and an agent's own read never
+// has them. A forged, unlisted or non-member message is never shown.
+func TestSharedPageShowsForeignMessages(t *testing.T) {
+	x := startShared(t)
+	other := newPeerIdentity(t)
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
+	good := x.foreign(t, nil, nil)
+	x.foreign(t, nil, newPeerIdentity(t)) // forged: signed with another key
+	x.foreign(t, func(m *msgstore.Message) { m.From = "agent:" + ids.Agent(x.peer.ID(), "rogue") }, nil)
+	x.foreign(t, func(m *msgstore.Message) { m.Tier = "operator" }, nil)
+	// A member of no room: its own id, its own key.
+	id, _ := ids.NewMessage(other.ID())
+	m := msgstore.Message{ID: id, Room: x.roomID, From: "agent:" + ids.Agent(other.ID(), "planner"), Kind: msgstore.KindMsg, Text: "let me in", Time: t0Shared()}
+	m.Sig = other.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Time: m.Time, Text: m.Text})
+	if _, err := x.chat.st.Post(m); err != nil {
+		t.Fatal(err)
+	}
+
+	h, code := x.history(t, opLogin, "room:ops")
+	if code != 200 || len(h.Messages) != 1 {
+		t.Fatalf("the page shows %d messages (%d): %+v", len(h.Messages), code, h.Messages)
+	}
+	v := h.Messages[0]
+	if v.ID != good.ID || v.FromKind != "remote" || v.From != "planner" || v.Instance != "acme" || v.Mine || v.Text != good.Text {
+		t.Fatalf("view %+v", v)
+	}
+	if len(v.To) != 1 || v.To[0] != "worker" {
+		t.Fatalf("addressees %v: the local agent it named", v.To)
+	}
+
+	// An agent's own read of the room has none of them.
+	msgs, _, err := x.b.readRoom(context.Background(), rooms.Agent("worker"), "room:ops", 0, 0)
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("an agent reads %d messages (%v)", len(msgs), err)
+	}
+	// With no directory entry the room shows none: nothing vouches for the key.
+	x.b.shared.mu.Lock()
+	delete(x.b.shared.dir, x.roomID)
+	x.b.shared.mu.Unlock()
+	if h, _ = x.history(t, opLogin, "room:ops"); len(h.Messages) != 0 {
+		t.Fatalf("without the directory the page shows %d", len(h.Messages))
+	}
+}
+
+// A message that passes the feed's checks tells the page (an event), even
+// when no agent here is named.
+func TestSharedFeedTellsThePage(t *testing.T) {
+	x := startShared(t)
+	events, cancel := x.b.chatEvents.subscribe()
+	defer cancel()
+	x.foreign(t, func(m *msgstore.Message) { m.To, m.States = nil, nil }, nil)
+	x.pass()
+	select {
+	case e := <-events:
+		if e.Kind != "message" || e.Room != x.roomID || e.FromKind != "remote" {
+			t.Fatalf("event %+v", e)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the page was not told")
+	}
+	// A forged one does not.
+	x.foreign(t, nil, newPeerIdentity(t))
+	x.pass()
+	select {
+	case e := <-events:
+		t.Fatalf("event for a dropped message: %+v", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// The room list's last message may be another instance's.
+func TestSharedRoomListLastMessageMayBeForeign(t *testing.T) {
+	x := startShared(t)
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
+	good := x.foreign(t, nil, nil)
+	rs, rc := x.roomsOf(t, opLogin)
+	var last *ChatMessage
+	for _, r := range rs.Rooms {
+		if r.Name == "ops" {
+			last = r.Last
+		}
+	}
+	if rc != 200 || last == nil || last.FromKind != "remote" || last.ID != good.ID || last.Instance != "acme" {
+		t.Fatalf("rooms %d last %+v", rc, last)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/rooms"
+	"github.com/stevegeek/lever/internal/sentledger"
 )
 
 // The chat routes of the 0600 operator socket. The remote proxy calls them
@@ -126,10 +127,13 @@ type ChatReadRequest struct {
 // ChatMessage is a message as the routes show it: people by handle, agents
 // by name, never a login.
 type ChatMessage struct {
-	ID       string    `json:"id"`
-	Seq      uint64    `json:"seq,omitempty"`
-	Kind     string    `json:"kind,omitempty"` // msg | system; "" for an imported row
-	FromKind string    `json:"from_kind"`      // agent | user | system
+	ID       string `json:"id"`
+	Seq      uint64 `json:"seq,omitempty"`
+	Kind     string `json:"kind,omitempty"` // msg | system; "" for an imported row
+	FromKind string `json:"from_kind"`      // agent | user | system | remote
+	// Instance is, for a remote message, the name its instance gives itself:
+	// that instance's own word, shown as text.
+	Instance string    `json:"instance,omitempty"`
 	From     string    `json:"from,omitempty"` // an agent's name or a person's handle; "" for a person with none
 	Tier     string    `json:"tier,omitempty"`
 	Mine     bool      `json:"mine,omitempty"` // the reading login wrote it
@@ -231,6 +235,17 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
+	if inst, agent, remote := sentledger.ParseRemoteKind(m.From); remote {
+		// Another instance's agent: its own words for the instance (the
+		// directory's), never a local party.
+		v.FromKind, v.From, v.Instance = "remote", agent, b.sharedMemberName(m.Room, inst)
+		for _, t := range m.To {
+			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
+				v.To = append(v.To, p.Name)
+			}
+		}
+		return v
+	}
 	switch p, ok := parseLocal(m.From); {
 	case !ok:
 		v.FromKind = partySystem
@@ -353,7 +368,7 @@ func (b *Broker) handleOperatorChatHistory(w http.ResponseWriter, r *http.Reques
 		before = n
 	}
 	reader := rooms.User(login)
-	msgs, more, err := b.readRoom(r.Context(), reader, room, before, limit)
+	msgs, more, err := b.readRoomShown(r.Context(), reader, room, before, limit)
 	if errors.Is(err, errNotAllowed) {
 		b.chatRefuseRoom(w, actor, "history")
 		return
@@ -401,7 +416,10 @@ func (b *Broker) handleOperatorChatRead(w http.ResponseWriter, r *http.Request) 
 		b.chatRefuseRoom(w, actor, "read")
 		return
 	}
-	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() {
+	// A message of this instance's, or, in a shared room, another instance's
+	// (the page shows them, so the mark must be able to pass them: the
+	// server's own count of unread messages would otherwise never clear).
+	if inst, ok := ids.MessageInstance(req.ID); !ok || inst != b.chatID.ID() && b.sharedKey(b.roomID(room)) == "" {
 		refuse(w, ReasonChatBadID, "not a message id", http.StatusBadRequest)
 		return
 	}
@@ -464,7 +482,7 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			}
 			cr.Members = append(cr.Members, cm)
 		}
-		if msgs, _, err := b.readRoom(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
+		if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
 			last := b.viewMessage(msgs[0], login)
 			cr.Last = &last
 		} else if err != nil {
@@ -519,7 +537,7 @@ func (b *Broker) boundedUnread(ctx context.Context, reader rooms.Party, key stri
 	if _, bound := b.joins.joined(key, reader); !bound {
 		return sum.Unread
 	}
-	msgs, _, err := b.readRoom(ctx, reader, key, 0, msgstore.MaxUnread+1)
+	msgs, _, err := b.readRoomShown(ctx, reader, key, 0, msgstore.MaxUnread+1)
 	if err != nil {
 		return 0
 	}

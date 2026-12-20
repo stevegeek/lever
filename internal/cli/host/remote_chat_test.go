@@ -383,3 +383,25 @@ func TestRemoteChatRoomsBounds(t *testing.T) {
 		t.Fatalf("the preview: %+v", got[1])
 	}
 }
+
+// A remote message (another instance's agent) reaches the page only with
+// its agent's name and a name for its instance that is plain text.
+func TestPageMessageRemote(t *testing.T) {
+	id := "11111111-2222-4333-8444-555555555555.0123456789abcdef0123456789abcdef"
+	m := broker.ChatMessage{ID: id, FromKind: "remote", From: "planner", Instance: "acme", Text: "hello", Time: time.Now()}
+	got, ok := pageMessage(m)
+	if !ok || got.FromKind != "remote" || got.From != "planner" || got.Instance != "acme" || got.Mine {
+		t.Fatalf("%+v %v", got, ok)
+	}
+	for _, name := range []string{"", "ac‮me", "acme\nroom", "<b>x</b>", strings.Repeat("a", 64)} {
+		m.Instance = name
+		if _, ok := pageMessage(m); ok {
+			t.Errorf("an instance name %q was accepted", name)
+		}
+	}
+	// The instance name is carried for a remote message only.
+	local := broker.ChatMessage{ID: id, FromKind: "agent", From: "worker", Instance: "acme", Text: "x", Time: time.Now()}
+	if got, ok := pageMessage(local); !ok || got.Instance != "" {
+		t.Fatalf("a local message carries an instance: %+v", got)
+	}
+}

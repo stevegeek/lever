@@ -133,6 +133,10 @@ func (c *chatClient) do(ctx context.Context, method, path string, in any, max in
 // shown it.
 var pageName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// pageInstance is the name another instance gives itself, as the page may
+// show it: letters, digits, and a few marks, no control or hidden character.
+var pageInstance = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$`)
+
 // unresolvedName is a mention that resolved to no member, as the text
 // wrote it.
 var unresolvedName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`)
@@ -145,6 +149,12 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 	}
 	switch m.FromKind {
 	case "agent", "user", "system":
+	case "remote":
+		// Another instance's agent: shown only with a name for its instance
+		// the page can show as text.
+		if !pageInstance.MatchString(m.Instance) {
+			return remoteproxy.ChatMessage{}, false
+		}
 	default:
 		return remoteproxy.ChatMessage{}, false
 	}
@@ -157,6 +167,9 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 		Text: m.Text, Time: m.Time, Imported: m.Imported}
 	if pageName.MatchString(m.From) {
 		out.From = m.From
+	}
+	if m.FromKind == "remote" {
+		out.Instance = m.Instance
 	}
 	switch m.Tier {
 	case config.TierOperator, config.TierContact:
@@ -365,7 +378,7 @@ func (c *chatClient) Events(ctx context.Context, each func(remoteproxy.ChatEvent
 			continue
 		}
 		switch ev.FromKind {
-		case "agent", "user", "system":
+		case "agent", "user", "system", "remote":
 		default:
 			ev.FromKind = ""
 		}

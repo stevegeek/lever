@@ -970,6 +970,15 @@ func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, 
 	return pg.msgs, pg.more, err
 }
 
+// readRoomShown is readRoom for the chat page: in a shared room it also
+// returns the other instances' messages that pass the feed's checks
+// (shownForeign), whose sender is "remote:<instance>/<agent>". An agent's
+// read never takes this: what it is told is what the feed delivered.
+func (b *Broker) readRoomShown(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) ([]msgstore.Message, bool, error) {
+	pg, err := b.readRoomPageWith(ctx, reader, room, before, limit, true)
+	return pg.msgs, pg.more, err
+}
+
 // roomPage is one page of readRoomPage: the messages that passed, whether
 // the server has older ones, the lowest sequence number of the server's
 // page, passed or not (0 for an empty page: where the next older page
@@ -984,6 +993,12 @@ type roomPage struct {
 
 // readRoomPage is readRoom with the facts of roomPage.
 func (b *Broker) readRoomPage(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) (roomPage, error) {
+	return b.readRoomPageWith(ctx, reader, room, before, limit, false)
+}
+
+// readRoomPageWith is readRoomPage that, with foreign, also returns the other
+// instances' checked messages of a shared room.
+func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room string, before uint64, limit int, foreign bool) (roomPage, error) {
 	if err := b.chatOn(); err != nil {
 		return roomPage{}, err
 	}
@@ -1015,6 +1030,9 @@ func (b *Broker) readRoomPage(ctx context.Context, reader rooms.Party, room stri
 			continue
 		}
 		am, ok := b.acceptMessage(id, m)
+		if !ok && foreign {
+			am, ok = b.shownForeign(id, m)
+		}
 		if !ok {
 			continue
 		}

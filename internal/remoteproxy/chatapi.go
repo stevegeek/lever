@@ -91,11 +91,14 @@ type ChatMember struct {
 // ChatMessage is one message as the page shows it: people by handle,
 // agents by name.
 type ChatMessage struct {
-	ID       string    `json:"id"`
-	Seq      uint64    `json:"seq,omitempty"`
-	Kind     string    `json:"kind,omitempty"` // msg | system; "" for an imported row
-	FromKind string    `json:"fromKind"`       // agent | user | system
-	From     string    `json:"from,omitempty"` // an agent's name or a person's handle
+	ID       string `json:"id"`
+	Seq      uint64 `json:"seq,omitempty"`
+	Kind     string `json:"kind,omitempty"` // msg | system; "" for an imported row
+	FromKind string `json:"fromKind"`       // agent | user | system | remote
+	From     string `json:"from,omitempty"` // an agent's name or a person's handle
+	// Instance names, for a remote message, the instance its agent is of, as
+	// that instance names itself.
+	Instance string    `json:"instance,omitempty"`
 	Tier     string    `json:"tier,omitempty"`
 	Mine     bool      `json:"mine,omitempty"` // the reading login wrote it
 	To       []string  `json:"to,omitempty"`   // empty: the whole room

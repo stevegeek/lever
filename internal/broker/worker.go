@@ -44,6 +44,12 @@ type SpawnShape struct {
 	Input bool
 }
 
+// OOMRuntime is a runtime that knows which agents' containers the memory
+// limit killed, from its last List: each one's name with its limit in bytes.
+type OOMRuntime interface {
+	OOMEnded() map[string]int64
+}
+
 // ShapedRuntime is a WorkerRuntime that can start an agent with a SpawnShape
 // and keep one closed. A spawn that needs a shape is refused on a runtime
 // without it.

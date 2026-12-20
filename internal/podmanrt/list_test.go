@@ -215,3 +215,82 @@ func (c *ctxRunner) Run(ctx context.Context, env map[string]string, name string,
 	c.ctx = ctx
 	return c.FakeRunner.Run(ctx, env, name, args...)
 }
+
+// An exited container that podman says the memory limit killed is listed as
+// OOM-killed with the record's limit; it is asked once, a kill by anything else
+// is not one, and an exit that is no SIGKILL is not asked about.
+func TestListOOMKilled(t *testing.T) {
+	fr := proc.NewFakeRunner()
+	r := testRuntime(t, fr)
+	a, b, c := testRecord("alpha"), testRecord("beta"), testRecord("gamma")
+	b.ID = "11111111111111111111111111111111"
+	c.ID = "22222222222222222222222222222222"
+	a.MemoryBytes = 8 << 30
+	for _, rec := range []Record{a, b, c} {
+		if err := r.c.Store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exited := func(id, name string, code int, rec Record) string {
+		return strings.Replace(psElem(id, name, "exited", "Exited ("+fmt.Sprint(code)+") 1 minute ago", lbl(rec)), `"ExitCode":0`, fmt.Sprintf(`"ExitCode":%d`, code), 1)
+	}
+	ps := proc.Result{Stdout: psJSON(exited(cid('a'), "proj--alpha", 137, a), exited(cid('b'), "proj--beta", 137, b), exited(cid('c'), "proj--gamma", 1, c))}
+	fr.Script("timeout", ps)
+	inspect := func(id string) string {
+		return "timeout --kill-after=1s 13s podman inspect --type container --format {{.State.OOMKilled}} " + id
+	}
+	fr.Script(inspect(cid('a')), proc.Result{Stdout: "true\n"})  // alpha: the memory limit killed it
+	fr.Script(inspect(cid('b')), proc.Result{Stdout: "false\n"}) // beta: something else sent the SIGKILL
+	got, err := r.List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended := r.OOMEnded(); len(ended) != 1 || ended["alpha"] != 8<<30 {
+		t.Fatalf("ended by OOM: %+v (list %+v)", ended, got)
+	}
+	if len(fr.Calls) != 3 {
+		t.Fatalf("calls = %d, want ps and two inspects (none for exit 1)", len(fr.Calls))
+	}
+	// A second list does not ask podman again about the same containers.
+	got, err = r.List(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended := r.OOMEnded(); len(ended) != 1 || ended["alpha"] != 8<<30 {
+		t.Fatalf("the cached answer was lost: %+v (list %+v)", ended, got)
+	}
+	if len(fr.Calls) != 4 {
+		t.Fatalf("calls = %d, want only the second ps", len(fr.Calls))
+	}
+}
+
+// When podman cannot answer for a container, it is not an OOM kill and is not
+// asked again on every list.
+func TestListOOMInspectFailureIsNotRepeated(t *testing.T) {
+	fr := proc.NewFakeRunner()
+	r := testRuntime(t, fr)
+	a := testRecord("alpha")
+	if err := r.c.Store.Put(a); err != nil {
+		t.Fatal(err)
+	}
+	row := strings.Replace(psElem(cid('a'), "proj--alpha", "exited", "Exited (137) 1 minute ago", lbl(a)), `"ExitCode":0`, `"ExitCode":137`, 1)
+	fr.Script("timeout --kill-after=1s 13s podman ps", proc.Result{Stdout: psJSON(row)})
+	// The inspect is unscripted: the fake fails it.
+	for range 3 {
+		if _, err := r.List(context.Background(), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ended := r.OOMEnded(); len(ended) != 0 {
+		t.Fatalf("an unanswered inspect reported an OOM kill: %v", ended)
+	}
+	inspects := 0
+	for _, c := range fr.Calls {
+		if slices.Contains(c.Args, "inspect") {
+			inspects++
+		}
+	}
+	if inspects != 1 {
+		t.Fatalf("%d inspects over three lists, want one", inspects)
+	}
+}

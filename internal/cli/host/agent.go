@@ -291,6 +291,9 @@ func runPhase(a broker.AgentRecord) string {
 	if r.ExitCode != nil {
 		s += fmt.Sprintf(" %d", *r.ExitCode)
 	}
+	if r.EndedBy == cmdrun.EndedOOM && r.LimitBytes > 0 {
+		s += " (limit " + fmtBytes(r.LimitBytes) + ")"
+	}
 	return s
 }
 
@@ -333,7 +336,14 @@ func printAgentList(cmd *cobra.Command, resp broker.AgentListResponse) {
 		if a.Orphaned {
 			state += " (template gone or moved)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, cmp.Or(runPhase(a.AgentRecord), safeToken(a.Phase), "-"),
+		phase := cmp.Or(runPhase(a.AgentRecord), safeToken(a.Phase), "-")
+		if a.EndState == "oom" {
+			phase += ", out of memory"
+			if a.LimitBytes > 0 {
+				phase += " (limit " + fmtBytes(a.LimitBytes) + ")"
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", safeToken(a.Name), safeToken(a.Template), state, phase,
 			cmp.Or(memoryToken(a.Memory), "-"), egressToken(a.Egress), creatorOf(a.CreatedBy), a.CreatedAt.Format("2006-01-02 15:04"), strings.ReplaceAll(termsafe.Sanitize(a.Label), "\t", " "))
 	}
 	tw.Flush()

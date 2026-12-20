@@ -7,6 +7,15 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **An agent or run killed for memory says so** (T2066). `lever agent list --json` gives an agent whose
+  container the memory limit killed `end_state: "oom"` and `limit_bytes` (podman's own record, asked once for
+  each container that exited with status 137), and the table says "out of memory (limit 8 GiB)"; a command
+  run's result carries `limit_bytes` when `ended_by` is `oom`. No peak is given: the container's cgroup ends
+  with it, and an OOM kill means the peak reached the limit. A process killed inside a container that goes
+  on is not seen.
+
 ## [2.0.0-alpha.5] - 2026-12-19
 
 ### Upgrade

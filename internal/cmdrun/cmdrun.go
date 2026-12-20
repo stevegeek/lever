@@ -36,6 +36,10 @@ type Result struct {
 	ExitCode   *int      `json:"exit_code,omitempty"`
 	EndedBy    string    `json:"ended_by"`
 	FinishedAt time.Time `json:"finished_at"`
+	// LimitBytes is the container's memory limit when EndedBy is EndedOOM:
+	// the memory limit killed it. Its peak is not given: the cgroup ends with
+	// the container, and an OOM kill means the peak reached the limit.
+	LimitBytes int64 `json:"limit_bytes,omitempty"`
 }
 
 // Check refuses a result that Judge and Lost could not have made, so a
@@ -71,6 +75,9 @@ func (r Result) Check() error {
 	}
 	if r.FinishedAt.IsZero() {
 		return errors.New("no finish time")
+	}
+	if r.LimitBytes < 0 || r.LimitBytes > 0 && r.EndedBy != EndedOOM {
+		return fmt.Errorf("invalid memory limit for a run ended by %s", r.EndedBy)
 	}
 	return nil
 }

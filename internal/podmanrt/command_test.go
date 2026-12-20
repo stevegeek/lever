@@ -161,6 +161,9 @@ func TestSettleCommand(t *testing.T) {
 			t.Errorf("%s: the ended container was kept", name)
 		}
 		rec := mustRecord(t, r, "g-aaaaaa")
+		if (res.EndedBy == cmdrun.EndedOOM) != (res.LimitBytes > 0) || res.LimitBytes != 0 && res.LimitBytes != rec.MemoryBytes {
+			t.Errorf("%s: limit %d, record %d", name, res.LimitBytes, rec.MemoryBytes)
+		}
 		if rec.Run.Result == nil || !sameResult(*rec.Run.Result, res) || rec.Desired != DesiredStopped {
 			t.Errorf("%s: record %+v", name, rec.Run)
 		}

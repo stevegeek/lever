@@ -378,3 +378,44 @@ func TestWorkerCapTextForTheManager(t *testing.T) {
 		t.Errorf("remote: %q", msg)
 	}
 }
+
+// oomFleet is the fake runtime that also says which containers the memory
+// limit killed.
+type oomFleet struct {
+	*fakeRuntime
+	ended map[string]int64
+}
+
+func (o oomFleet) OOMEnded() map[string]int64 { return o.ended }
+
+// The list names an agent whose container the memory limit killed: end_state
+// oom with the limit, and no other agent.
+func TestAgentListReportsAnOOMEnd(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{})
+	hit := e.spawn(t, `{"template":"session"}`).Name
+	fine := e.spawn(t, `{"template":"session"}`).Name
+	e.b.runtime = oomFleet{fakeRuntime: e.rt, ended: map[string]int64{hit: 8 << 30}}
+	rec := callOperator(t, e.b, http.MethodGet, PathOperatorAgentList, "")
+	var list AgentListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]AgentEntry{}
+	for _, a := range list.Agents {
+		got[a.Name] = a
+	}
+	if got[hit].EndState != "oom" || got[hit].LimitBytes != 8<<30 || got[fine].EndState != "" || got[fine].LimitBytes != 0 {
+		t.Fatalf("hit %+v fine %+v", got[hit], got[fine])
+	}
+	var raw struct {
+		Agents []map[string]any `json:"agents"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &raw)
+	for _, a := range raw.Agents {
+		if a["name"] == fine {
+			if _, has := a["end_state"]; has {
+				t.Fatalf("an agent that was not killed carries end_state: %v", a)
+			}
+		}
+	}
+}

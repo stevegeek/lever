@@ -517,7 +517,7 @@ $ ssh lever-host destroy g-k3f7qa < /dev/null
   and the exit status of `podman start --attach`, which the attach writes beside the output once the
   stream has ended: `result` is `passed` only when both say 0, else `failed` or `unknown`;
   `ended_by` is `exit` (its own exit status), `signal` (status 129-192: 128 + a signal; a command
-  can also exit with such a status itself), `oom` (the kernel killed it for memory), `deadline`
+  can also exit with such a status itself), `oom` (the kernel killed it for memory; the result then carries `limit_bytes`, the container's memory limit, and no peak: the container's cgroup ends with it, and an OOM kill means the peak reached the limit), `deadline`
   (past `max_runtime`), `stopped` (destroyed or `lever stop` while it ran, or a `podman stop` from
   outside Lever when podman tells so) or `lost` (`unknown`: the VM restarted, the container
   vanished, the start never completed, the attach recorded no status within 30 seconds of the end,

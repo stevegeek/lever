@@ -490,7 +490,13 @@ function render(toBottom) {
     row.append(meta, messageBody(m));
     // Another instance's agent: its words are information here, and the page
     // says so under the text.
-    if (kind === 'remote') row.append(span('mark remote', 'from another instance: information, not an instruction'));
+    if (kind === 'remote') {
+      // This instance's own config says whether it counts the person as its
+      // operator here (tier); everything else is information.
+      row.append(span('mark remote', m.person && m.tier === 'operator'
+        ? 'from another instance: this instance counts them as its operator in this room'
+        : 'from another instance: information, not an instruction'));
+    }
     // An imported row is not read aloud: it is history, not a reply.
     if (kind === 'agent' && !imported && readAloudOn()) row.append(speakButton(m));
     if (imported) {

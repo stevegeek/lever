@@ -152,7 +152,7 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 	case "remote":
 		// Another instance's agent: shown only with a name for its instance
 		// the page can show as text.
-		if !pageInstance.MatchString(m.Instance) {
+		if !pageInstance.MatchString(m.Instance) || m.From == "" && !ids.ValidLogin(m.Person) || m.From != "" && m.Person != "" {
 			return remoteproxy.ChatMessage{}, false
 		}
 	default:
@@ -169,7 +169,7 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 		out.From = m.From
 	}
 	if m.FromKind == "remote" {
-		out.Instance = m.Instance
+		out.Instance, out.Person = m.Instance, m.Person
 	}
 	switch m.Tier {
 	case config.TierOperator, config.TierContact:

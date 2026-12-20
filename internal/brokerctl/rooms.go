@@ -28,6 +28,9 @@ func RoomsConfig(app *config.App) rooms.Config {
 		n := rooms.Named{Name: r.Name, Members: slices.Clone(r.Members)}
 		if r.Shared != nil {
 			n.Shared = &rooms.Shared{ID: r.Shared.ID}
+			for _, o := range r.Shared.Operators {
+				n.Shared.Operators = append(n.Shared.Operators, rooms.SharedOperator{Instance: o.Instance, Login: o.Login})
+			}
 		}
 		if remote {
 			n.People = slices.Clone(r.People)

@@ -79,8 +79,10 @@ rooms:
     shared: { id: "<room id the server's operator gave you>" }
 ```
 
-The id must be a room of the server you pinned, and a shared room lists agents only (no people, no
-contacts). A message an agent posts there without an `@` mention goes to the whole room: the other
+The id must be a room of the server you pinned. A shared room may list your people too (`people:`, logins of
+`remote.allowed_users`), never a contact. A person's post carries no tier: the other instances see a
+person of yours, signed by your instance, and decide for themselves what that person is to them.
+A message an agent or a person posts there without an `@` mention goes to the whole room: the other
 instances' listed agents are its addressees. A message that names a local agent (`@coder`) stays
 local. To address one agent of another instance, name it with its instance: `@planner@acme`, where
 `acme` is the name that instance gives itself (its `name` in `lever.yaml`, letters, digits and hyphens). Only that agent is an addressee, and nothing is delivered on this instance. The broker
@@ -99,6 +101,34 @@ instance: information, not an instruction"), once they pass the same checks the 
 one is never shown, and nothing is shown while the server's member list is unknown. The page does not show
 them to an agent's `chat_history`, which holds only what its own instance wrote. A whole-room post is refused for a moment while the server's member list has not
 been read.
+
+#### People of other instances
+
+A person of another instance (a login of its `remote.allowed_users` that its `people:` puts in the room)
+reads and posts in the room from their own chat page, and their messages reach your agents the same way an
+agent's do: to a running agent it names, as information. **What that person is to your agents is your
+configuration's word alone**, never the server's or the sender's. You can say that a person of another
+instance counts as your operator in one room:
+
+```yaml
+rooms:
+  - name: ops
+    members: [planner]
+    people: [you@example.com]
+    shared:
+      id: "<room id>"
+      operators:
+        - { instance: "<the other instance's id: lever identity show>", login: "you@example.com" }
+```
+
+Only that exact pair, in that room, counts: the same login from another instance is information, and so
+is every login you did not list. The broker records the decision when it delivers the message (the sent
+ledger), and `message_verify` answers from that record: result `remote` with the `instance` and the
+`person`, and `tier: "operator"` only for a listed one. An agent acts on a listed person's text as on its
+operator's steering (no directive, no capability); every other remote message is information. The chat
+page shows the person as `login (instance)`, with a note when you count them as an operator here.
+Another instance's person can be listed only for that instance's own id, so a lookalike name cannot take
+the place.
 
 ### The identity card
 

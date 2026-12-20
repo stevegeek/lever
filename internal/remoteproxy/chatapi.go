@@ -98,12 +98,15 @@ type ChatMessage struct {
 	From     string `json:"from,omitempty"` // an agent's name or a person's handle
 	// Instance names, for a remote message, the instance its agent is of, as
 	// that instance names itself.
-	Instance string    `json:"instance,omitempty"`
-	Tier     string    `json:"tier,omitempty"`
-	Mine     bool      `json:"mine,omitempty"` // the reading login wrote it
-	To       []string  `json:"to,omitempty"`   // empty: the whole room
-	Text     string    `json:"text"`
-	Time     time.Time `json:"time"`
+	Instance string `json:"instance,omitempty"`
+	// Person is the login of a person of that instance, for a remote message
+	// a person wrote (From is then empty).
+	Person string    `json:"person,omitempty"`
+	Tier   string    `json:"tier,omitempty"`
+	Mine   bool      `json:"mine,omitempty"` // the reading login wrote it
+	To     []string  `json:"to,omitempty"`   // empty: the whole room
+	Text   string    `json:"text"`
+	Time   time.Time `json:"time"`
 	// States is each recipient agent's delivery state, by name.
 	States   map[string]string `json:"states,omitempty"`
 	Imported bool              `json:"imported,omitempty"`

@@ -227,6 +227,9 @@ const FROM_KINDS = new Set(['agent', 'user', 'system', 'remote']);
 // INSTANCE is the name another instance gives itself, as plain text: it is
 // that instance's own word and is shown, never acted on.
 const INSTANCE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/;
+// PERSON is a login at another instance (an email address in practice), as
+// plain text: no white space, control or format character.
+const PERSON = /^[^\s\p{Cc}\p{Cf}]{1,320}$/u;
 const DELIVERY = new Set(['pending', 'queued', 'delivered', 'failed', 'expired', 'skipped']);
 const TO_MAX = 128;
 
@@ -255,7 +258,7 @@ export function messageItem(m) {
     states,
     imported: m.imported === true,
     // Only a remote message has one: the name its instance gives itself.
-    ...(m.fromKind === 'remote' ? { instance: INSTANCE.test(str(m.instance)) ? m.instance : '' } : {}),
+    ...(m.fromKind === 'remote' ? { instance: INSTANCE.test(str(m.instance)) ? m.instance : '', person: PERSON.test(str(m.person)) ? m.person : '' } : {}),
   };
 }
 
@@ -322,7 +325,8 @@ export function sortedMessages(map) {
 export function classify(m) {
   if (!messageText(m)) return 'hidden';
   if (m.kind === 'system' || m.fromKind === 'system') return 'system';
-  if (m.fromKind === 'remote') return m.from && m.instance ? 'remote' : 'hidden';
+  // Written by exactly one of an agent and a person of another instance.
+  if (m.fromKind === 'remote') return m.instance && !!m.from !== !!m.person ? 'remote' : 'hidden';
   if (m.fromKind === 'user') return m.mine ? 'mine' : 'user';
   return m.fromKind === 'agent' ? 'agent' : 'hidden';
 }
@@ -340,7 +344,7 @@ export function fromName(m, roster) {
     case 'agent':
       return m.from || 'agent';
     case 'remote':
-      return `${m.from} (${m.instance})`;
+      return `${m.from || m.person} (${m.instance})`;
     default: {
       const who = m.from || (m.tier === 'contact' ? 'contact' : 'operator');
       return m.tier === 'contact' && roster && roster.tier === 'operator' ? `${who} (contact)` : who;

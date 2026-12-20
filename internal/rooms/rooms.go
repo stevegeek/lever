@@ -92,6 +92,16 @@ type Named struct {
 // agents only.
 type Shared struct {
 	ID string // the server's id of the room
+	// Operators are people of other instances that this instance counts as
+	// its operator in this room (config's rooms[].shared.operators). Only
+	// config sets them.
+	Operators []SharedOperator `json:",omitempty"`
+}
+
+// SharedOperator is one such person: the other instance's id and the
+// person's login there.
+type SharedOperator struct {
+	Instance, Login string
 }
 
 // Config is the part of the host's config rooms are computed from. It is
@@ -299,9 +309,6 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 		}
 		nr := namedRoom{name: n.Name, members: slices.Clone(n.Members)}
 		if n.Shared != nil {
-			if len(n.People) > 0 {
-				return nil, fmt.Errorf("rooms: room %q is shared, so it has no people", n.Name)
-			}
 			if !ids.ValidRoom(n.Shared.ID) {
 				return nil, fmt.Errorf("rooms: room %q: shared id is not a room id", n.Name)
 			}
@@ -315,6 +322,8 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 				return nil, fmt.Errorf("rooms: room %q lists person %q, which is not a login of this instance", n.Name, login)
 			case slices.Contains(nr.people, l):
 				return nil, fmt.Errorf("rooms: room %q lists person %q twice", n.Name, login)
+			case n.Shared != nil && t.contacts[l] != nil:
+				return nil, fmt.Errorf("rooms: room %q is shared, so it holds no contact (%q)", n.Name, login)
 			case t.contacts[l] != nil && !t.roomContacts[l]:
 				return nil, fmt.Errorf("rooms: room %q lists contact %q, which room contacts does not list", n.Name, login)
 			}
@@ -339,6 +348,18 @@ func (t *Table) SharedID(key string) (id string, ok bool) {
 		return "", false
 	}
 	return t.named[i].shared.ID, true
+}
+
+// SharedOperator reports whether this instance counts the person login of
+// instance, in the shared room with the server's id, as its operator: the
+// config lists exactly that pair, in that room. Nothing else does.
+func (t *Table) SharedOperator(id, instance, login string) bool {
+	for _, n := range t.named {
+		if n.shared != nil && n.shared.ID == id {
+			return slices.Contains(n.shared.Operators, SharedOperator{Instance: instance, Login: login})
+		}
+	}
+	return false
 }
 
 // SharedKey is the local key of the shared room with the server's id, "" if

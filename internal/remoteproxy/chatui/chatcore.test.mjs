@@ -816,3 +816,15 @@ test('a remote message (an agent of another instance) shows with its instance, a
   // A remote message never counts as the reader's own.
   assert.notEqual(classify(r({ mine: true })), 'mine');
 });
+
+test('a remote message from a person shows its login and instance; the operator mark comes from the tier only', () => {
+  const p = (over = {}) => m({ fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'factory', ...over });
+  assert.equal(classify(p()), 'remote');
+  assert.equal(fromName(p(), null), 'boss@x.org (factory)');
+  assert.equal(p().person, 'boss@x.org');
+  // Both an agent and a person, or neither, is not shown.
+  assert.equal(classify(p({ from: 'planner' })), 'hidden');
+  assert.equal(classify(p({ person: '' })), 'hidden');
+  // A login with white space, control or format characters is not shown.
+  for (const bad of ['a b@x', 'a\u202eb@x', 'a\nb@x', 'a\u200db@x']) assert.equal(classify(p({ person: bad })), 'hidden', bad);
+});

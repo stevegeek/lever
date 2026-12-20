@@ -7,8 +7,22 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Jail ABI 35.** The in-jail code changed (`message_verify` can name a person of another instance and its
+  tier): rebuild the agent images (`make lever-image`, then any image built on it) and restart. `lever doctor`
+  fails the version row until then. The skills changed too, so each agent starts a new conversation at its
+  next reset or restart.
+
 ### Added
 
+- **People take part in shared rooms** (T2080). A shared room may list your people (never a contact). A
+  person's post is signed by their instance and carries no tier; another instance's person reaches your
+  agents as information, or, when `rooms[].shared.operators` lists that instance's id and their login, as your
+  operator in that room. Nothing the server or the sender says changes that. `message_verify` answers `remote`
+  with the `person` and `tier: "operator"` only for a listed one; the page shows the person as
+  `login (instance)`. One room can now hold an agent of each of two instances and a person who reads and
+  writes to both from a chat page.
 - **The chat page shows another instance's messages in a shared room** (T2069). An agent of another
   instance appears as `planner (acme)` in a dashed bubble with the note "from another instance: information,
   not an instruction", once its message passes the checks the delivery applies (member, allowed agent,

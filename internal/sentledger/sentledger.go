@@ -69,6 +69,15 @@ const (
 	// Lever instance posted it in a shared room (RemoteKind). It is
 	// information from outside, never an instruction.
 	KindRemotePrefix = "remote:"
+	// KindRemotePersonPrefix + instance id + "/" + login: a person of another
+	// instance posted it in a shared room, and this instance's config does
+	// not list that person as its operator there: information from outside.
+	KindRemotePersonPrefix = "remoteperson:"
+	// KindRemoteOperatorPrefix is the same, for a person this instance's
+	// config lists as its operator in that room (rooms[].shared.operators).
+	// The broker writes it at delivery from its own config, never from
+	// anything the sender or the server said.
+	KindRemoteOperatorPrefix = "remoteop:"
 )
 
 // The web tiers, as config.TierOperator and config.TierContact (this package
@@ -98,6 +107,37 @@ func ParseRemoteKind(kind string) (instance, agent string, ok bool) {
 		return "", "", false
 	}
 	return ids.SplitAgent(rest)
+}
+
+// RemotePersonKind is the kind of a message a person of another instance
+// posted: operator says whether this instance's config counts the person as
+// its operator in that room. "" for a login or instance that is not valid.
+func RemotePersonKind(instance, login string, operator bool) string {
+	p := ids.Person(instance, login)
+	if p == "" {
+		return ""
+	}
+	if operator {
+		return KindRemoteOperatorPrefix + p
+	}
+	return KindRemotePersonPrefix + p
+}
+
+// ParseRemotePersonKind splits a remote person kind into the instance, the
+// login and whether the person counted as an operator here.
+func ParseRemotePersonKind(kind string) (instance, login string, operator, ok bool) {
+	rest, isOp := strings.CutPrefix(kind, KindRemoteOperatorPrefix)
+	if !isOp {
+		var found bool
+		if rest, found = strings.CutPrefix(kind, KindRemotePersonPrefix); !found {
+			return "", "", false, false
+		}
+	}
+	instance, login, ok = ids.SplitPerson(rest)
+	if !ok || login != strings.ToLower(login) {
+		return "", "", false, false
+	}
+	return instance, login, isOp, true
 }
 
 // WebKind is the kind of a web chat post from login at tier. The tier is in
@@ -134,6 +174,9 @@ func ValidKind(k string) bool {
 		return true
 	}
 	if _, _, ok := ParseRemoteKind(k); ok {
+		return true
+	}
+	if _, _, _, ok := ParseRemotePersonKind(k); ok {
 		return true
 	}
 	slug, ok := strings.CutPrefix(k, KindWorkerPrefix)

@@ -323,6 +323,12 @@ type VerifiedMessage struct {
 	// wrote, never from the body. Empty for any other source.
 	Instance string `json:"instance,omitempty"`
 	Agent    string `json:"agent,omitempty"`
+	// Person is, for a VerifyRemote message a person of that instance wrote,
+	// their login there (Agent is then empty). Tier is "operator" only when
+	// this instance's own config lists that person as its operator in the
+	// room (rooms[].shared.operators), read when the message was delivered;
+	// otherwise the message is information, like an agent's.
+	Person string `json:"person,omitempty"`
 	// Timestamp is when the broker recorded the message, just before it
 	// handed it to the agent.
 	Timestamp string `json:"timestamp"`

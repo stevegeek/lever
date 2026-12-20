@@ -292,12 +292,20 @@ func TestSharedRoomConfig(t *testing.T) {
 	if err := load(ok); err != nil {
 		t.Fatalf("a shared room: %v", err)
 	}
+	withOps := "rooms:\n  - name: ops\n    members: [demo]\n    shared:\n      id: " + room + "\n      operators:\n        - {instance: 11111111-1111-4111-8111-111111111111, login: boss@x}\n"
+	if err := load(withOps); err != nil {
+		t.Fatalf("a shared room with an operator of another instance: %v", err)
+	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"another owner": {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + ids.Room("11111111-1111-4111-8111-111111111111", "x") + "}\n", "not a room of the pinned chat server"},
-		"not an id":     {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: nope}\n", "not a room id"},
-		"no members":    {"rooms:\n  - name: ops\n    shared: {id: " + room + "}\n", "lists no member agent"},
-		"unknown key":   {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", other: 1}\n", "other"},
-		"twice":         {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + "}\n  - name: ops2\n    members: [demo]\n    shared: {id: " + room + "}\n", "used by another room"},
+		"another owner":          {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + ids.Room("11111111-1111-4111-8111-111111111111", "x") + "}\n", "not a room of the pinned chat server"},
+		"not an id":              {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: nope}\n", "not a room id"},
+		"no members":             {"rooms:\n  - name: ops\n    shared: {id: " + room + "}\n", "lists no member agent"},
+		"unknown key":            {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", other: 1}\n", "other"},
+		"operator, bad instance": {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: nope, login: boss@x}]}\n", "not an instance id"},
+		"operator, bad login":    {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: Boss X}]}\n", "not a login"},
+		"operator, twice":        {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: boss@x}, {instance: 11111111-1111-4111-8111-111111111111, login: boss@x}]}\n", "twice"},
+		"operator, unknown key":  {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + ", operators: [{instance: 11111111-1111-4111-8111-111111111111, login: boss@x, tier: operator}]}\n", "tier"},
+		"twice":                  {"rooms:\n  - name: ops\n    members: [demo]\n    shared: {id: " + room + "}\n  - name: ops2\n    members: [demo]\n    shared: {id: " + room + "}\n", "used by another room"},
 	} {
 		if err := load(tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v (want %q)", name, err, tc.want)

@@ -31,13 +31,41 @@ type Room struct {
 // server's operator makes (`lever chat admin room create`) and tells this
 // instance's operator. Members are the agents of this instance that take
 // part; the server's operator must list the same agents for this instance.
-// Only agents take part: a shared room has no people and no tier. Off by
-// default: a room without `shared:` never leaves the instance.
+// Agents take part, and the people the room's people lists (never a
+// contact). What another instance's person is to this instance's agents is
+// this instance's word only: a person arrives as information, unless
+// Operators lists the person (the instance's id and the login there): then
+// the person counts as this instance's operator in this room. Nothing the
+// server or the sender says changes that. Off by default: a room without
+// `shared:` never leaves the instance.
 type RoomShared struct {
-	ID string `yaml:"id"`
+	ID        string           `yaml:"id"`
+	Operators []SharedOperator `yaml:"operators"`
 }
 
-var roomSharedKeys = []string{"id"}
+// SharedOperator is a person of another instance that this instance counts
+// as its operator in a shared room: the other instance's id (lever identity
+// show) and the person's login there, as that instance writes it.
+type SharedOperator struct {
+	Instance string `yaml:"instance"`
+	Login    string `yaml:"login"`
+}
+
+var roomSharedKeys = []string{"id", "operators"}
+
+var sharedOperatorKeys = []string{"instance", "login"}
+
+// UnmarshalYAML refuses unknown keys, as the room's does.
+func (o *SharedOperator) UnmarshalYAML(n *yaml.Node) error {
+	if err := strictKeys(n, "rooms[].shared.operators[]", sharedOperatorKeys); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	type plain SharedOperator
+	return n.Decode((*plain)(o))
+}
+
+// MaxSharedOperators bounds one shared room's operators.
+const MaxSharedOperators = 32
 
 // UnmarshalYAML refuses unknown keys: a misspelt key must not pass.
 func (s *RoomShared) UnmarshalYAML(n *yaml.Node) error {
@@ -111,14 +139,26 @@ func (a *App) validateRooms() error {
 				return fmt.Errorf("config: rooms: room %q is shared, which needs a central chat.server", r.Name)
 			case !ids.ValidRoom(r.Shared.ID):
 				return fmt.Errorf("config: rooms: room %q: shared.id is not a room id (get it from the chat server's operator)", r.Name)
-			case len(r.People) > 0:
-				return fmt.Errorf("config: rooms: room %q is shared, so it has no people (only agents take part in a shared room)", r.Name)
 			case len(r.Members) == 0:
 				return fmt.Errorf("config: rooms: room %q is shared and lists no member agent", r.Name)
+			case len(r.Shared.Operators) > MaxSharedOperators:
+				return fmt.Errorf("config: rooms: room %q lists %d shared operators; at most %d", r.Name, len(r.Shared.Operators), MaxSharedOperators)
 			case sharedIDs[r.Shared.ID]:
 				return fmt.Errorf("config: rooms: shared.id of room %q is used by another room", r.Name)
 			}
 			sharedIDs[r.Shared.ID] = true
+			seenOp := map[SharedOperator]bool{}
+			for _, o := range r.Shared.Operators {
+				switch {
+				case !ids.ValidInstance(o.Instance):
+					return fmt.Errorf("config: rooms: room %q: shared operator instance %q is not an instance id (lever identity show prints it)", r.Name, o.Instance)
+				case !ids.ValidLogin(o.Login):
+					return fmt.Errorf("config: rooms: room %q: shared operator login %q is not a login (lower case, no spaces or '/' ':' ',')", r.Name, o.Login)
+				case seenOp[o]:
+					return fmt.Errorf("config: rooms: room %q lists shared operator %s of %s twice", r.Name, o.Login, o.Instance)
+				}
+				seenOp[o] = true
+			}
 		}
 		if n := len(r.Members) + len(r.People); n > MaxRoomMembers {
 			return fmt.Errorf("config: rooms: room %q lists %d members and people; at most %d", r.Name, n, MaxRoomMembers)

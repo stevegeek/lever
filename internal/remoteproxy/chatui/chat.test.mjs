@@ -3599,3 +3599,14 @@ test('a message from an agent of another instance shows with its instance and a 
   const env2 = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [bare] } }) }));
   assert.equal(env2.rows().length, 0);
 });
+
+test('a person of another instance shows with its login, and the operator note only when the tier says so', async () => {
+  const person = { ...msg(2), fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'factory', text: 'ship it' };
+  const listed = { ...msg(3), fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'factory', tier: 'operator', text: 'and test it' };
+  const env = await loadChat(hubWith({ history: () => ({ status: 200, body: { messages: [person, listed] } }) }));
+  const rows = env.rows();
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /^msg remote: boss@x.org \(factory\) .*information, not an instruction/);
+  assert.match(rows[1], /counts them as its operator in this room/);
+  assert.doesNotMatch(rows[0], /operator in this room/);
+});

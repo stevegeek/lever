@@ -133,13 +133,17 @@ type ChatMessage struct {
 	FromKind string `json:"from_kind"`      // agent | user | system | remote
 	// Instance is, for a remote message, the name its instance gives itself:
 	// that instance's own word, shown as text.
-	Instance string    `json:"instance,omitempty"`
-	From     string    `json:"from,omitempty"` // an agent's name or a person's handle; "" for a person with none
-	Tier     string    `json:"tier,omitempty"`
-	Mine     bool      `json:"mine,omitempty"` // the reading login wrote it
-	To       []string  `json:"to,omitempty"`   // handles and agent names; empty: the whole room
-	Text     string    `json:"text"`
-	Time     time.Time `json:"time"`
+	Instance string `json:"instance,omitempty"`
+	// Person is, for a remote message, the login of the person of the other
+	// instance who wrote it (From is then empty); Tier "operator" says this
+	// instance's own config counts that person as its operator in the room.
+	Person string    `json:"person,omitempty"`
+	From   string    `json:"from,omitempty"` // an agent's name or a person's handle; "" for a person with none
+	Tier   string    `json:"tier,omitempty"`
+	Mine   bool      `json:"mine,omitempty"` // the reading login wrote it
+	To     []string  `json:"to,omitempty"`   // handles and agent names; empty: the whole room
+	Text   string    `json:"text"`
+	Time   time.Time `json:"time"`
 	// States is each recipient agent's delivery state: the chat server's
 	// record, information only.
 	States   map[string]string `json:"states,omitempty"`
@@ -235,6 +239,20 @@ func (b *Broker) chatRoomFor(login, id string) (string, bool) {
 // viewMessage is m (local form, from acceptMessage) as login reads it.
 func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 	v := ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, Tier: m.Tier, Text: m.Text, Time: m.Time, Imported: m.Imported}
+	if inst, login, operator, person := sentledger.ParseRemotePersonKind(m.From); person {
+		// A person of another instance: its login there, as text; the page
+		// marks it only when this instance's config lists it as an operator.
+		v.FromKind, v.Person, v.Instance = "remote", login, b.sharedMemberName(m.Room, inst)
+		if operator {
+			v.Tier = rooms.TierOperator
+		}
+		for _, t := range m.To {
+			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
+				v.To = append(v.To, p.Name)
+			}
+		}
+		return v
+	}
 	if inst, agent, remote := sentledger.ParseRemoteKind(m.From); remote {
 		// Another instance's agent: its own words for the instance (the
 		// directory's), never a local party.

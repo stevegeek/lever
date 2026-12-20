@@ -306,3 +306,29 @@ func TestEnsureUpWarnsOnSizingDrift(t *testing.T) {
 		t.Fatalf("a fresh create must not warn, got %q", warns)
 	}
 }
+
+// VMSize runs limactl list for the VM and reads the size it holds: a VM that
+// is not listed, a failing limactl and an unreadable answer are errors, never
+// a size.
+func TestLimaVMSize(t *testing.T) {
+	ctx := context.Background()
+	f := proc.NewFakeRunner()
+	scriptRealizedConfig(f, "lever-x", `{"name":"lever-x","status":"Running","config":{"cpus":4,"memory":"12GiB"}}`)
+	v, err := New(f, "lever-x", common.Options{}).VMSize(ctx)
+	if err != nil || v.CPUs != 4 || v.MemoryBytes != 12<<30 {
+		t.Fatalf("VMSize = %+v, %v", v, err)
+	}
+	f = proc.NewFakeRunner()
+	f.Script("limactl list --json lever-x", proc.Result{Stdout: "\n"})
+	if _, err := New(f, "lever-x", common.Options{}).VMSize(ctx); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("a VM that is not listed: %v", err)
+	}
+	f = proc.NewFakeRunner()
+	f.Script("limactl list --json lever-x", proc.Result{Stdout: "not json\n"})
+	if _, err := New(f, "lever-x", common.Options{}).VMSize(ctx); err == nil {
+		t.Fatal("an unreadable answer was taken for a size")
+	}
+	if _, err := New(proc.NewFakeRunner(), "lever-x", common.Options{}).VMSize(ctx); err == nil {
+		t.Fatal("a limactl that fails was taken for a size")
+	}
+}

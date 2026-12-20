@@ -31,8 +31,8 @@ type healthReport struct {
 
 // newHealthCmd is `lever health`: the essentials of `lever doctor`, for a
 // program that asks whether the instance is up. It runs six of doctor's
-// checks (the broker, the manager, the manager's image, the VM's DNS and the
-// memory budget) and exits non-zero when one fails, with --json for a
+// checks (the broker, the manager, the manager's image, the VM's DNS, the VM's
+// size and the memory budget) and exits non-zero when one fails, with --json for a
 // parser. Nothing is changed.
 func newHealthCmd(factory BackendFactory) *cobra.Command {
 	var machine, backendFlag *string

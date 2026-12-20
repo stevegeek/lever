@@ -11,7 +11,7 @@ import (
 	"github.com/stevegeek/lever/internal/state"
 )
 
-// An instance that was never brought up reports the five rows, each failed
+// An instance that was never brought up reports the six rows, each failed
 // or informational, never a missing one; the report is not healthy, and it
 // reads the run user first.
 func TestHealthReportsEveryCheck(t *testing.T) {

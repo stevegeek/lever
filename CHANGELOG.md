@@ -43,7 +43,8 @@ version bump moves the block under the new version heading.
   size while the memory budget row was worked out from the new one. A new *VM size* row reads the VM's size
   from `limactl list` and shows it beside the config's; when they differ it fails and gives the fix
   (`lever conversation backup`, `lever destroy`, `lever up`, `lever conversation restore`). The memory budget
-  now uses the VM's real memory. A VM that cannot be read is reported, not failed; on OrbStack the row is
+  now uses the VM's real memory, in doctor, in health and in the broker itself (read when it starts), so a
+  raised `memory:` no longer lets it admit agents the VM cannot hold. A VM that cannot be read is reported, not failed; on OrbStack the row is
   not applicable. `lever health` now has six rows.
 
 ## [2.0.0-alpha.5] - 2026-12-19

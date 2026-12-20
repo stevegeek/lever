@@ -305,7 +305,7 @@ func dispatchConfig(app *config.App, st state.State, be backend.Backend, env Ser
 		// Same value as apply's manager gate.
 		LiveSettle:        workerLiveSettle,
 		MaxRunningWorkers: app.Broker.MaxRunningWorkers,
-		MemoryBudget:      memoryBudget(app),
+		MemoryBudget:      serveMemoryBudget(app, vmSizerOf(be)),
 		// Closed-internet agents dial the host-alias IP; otherwise the alias
 		// hostname (the cert's DNS SAN).
 		BrokerURL: workerBrokerURL(cmp.Or(env.HostAliasIP, be.HostToolAlias()), app.EffectiveJailPort()),
@@ -555,4 +555,32 @@ func memoryBudget(app *config.App) int64 {
 		return 0
 	}
 	return n
+}
+
+// serveMemoryBudget is the broker's memory budget at start: memoryBudget, from
+// the size the backend's machine really holds when it can say (Lima fixes it
+// at creation, so a raised memory: in lever.yaml changes nothing until the VM
+// is made again), else from the config. A budget set in the config stays. It
+// is read once: the broker is restarted whenever the VM is made again, and the
+// config hash does not need the VM's size.
+func serveMemoryBudget(app *config.App, sz backend.VMSizer) int64 {
+	if sz != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if v, err := sz.VMSize(ctx); err == nil && v.MemoryBytes > 0 {
+			if n, ok := app.MemoryBudgetBytesFor(v.MemoryBytes); ok {
+				return n
+			}
+			// The machine cannot hold the manager and the guest: no agent fits
+			// (0 would mean no budget at all).
+			return 1
+		}
+	}
+	return memoryBudget(app)
+}
+
+// vmSizerOf is the backend's VMSizer, nil when it has none.
+func vmSizerOf(be backend.Backend) backend.VMSizer {
+	sz, _ := be.(backend.VMSizer)
+	return sz
 }

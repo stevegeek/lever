@@ -24,6 +24,10 @@ func TestAgentPanelInChromium(t *testing.T) { runPageInChromium(t, "agentpanel.b
 // agent dialogs, the same way.
 func TestRoomAdminInChromium(t *testing.T) { runPageInChromium(t, "roomadmin.browser.mjs") }
 
+// TestChatLinksInChromium runs chatui/links.browser.mjs: an address in a
+// message opens only through the "leaves Lever" dialog.
+func TestChatLinksInChromium(t *testing.T) { runPageInChromium(t, "links.browser.mjs") }
+
 func runPageInChromium(t *testing.T, script string) {
 	nodePath := os.Getenv("LEVER_PLAYWRIGHT_NODE_PATH")
 	if nodePath == "" {

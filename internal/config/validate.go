@@ -1406,3 +1406,6 @@ func overlapsManagerSkill(dir string) bool {
 	skill := strings.ToLower(ManagerSkillDir)
 	return d == skill || strings.HasPrefix(d, skill+"/") || strings.HasPrefix(skill, d+"/")
 }
+
+// SizeBytes is a memory or disk size as Lima reads it, in bytes.
+func SizeBytes(s string) (int64, bool) { return sizeBytes(s) }

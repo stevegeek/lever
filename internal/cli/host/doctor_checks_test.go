@@ -1420,7 +1420,7 @@ func TestCheckMemoryBudget(t *testing.T) {
 			"would need 24GiB"},
 	}
 	for _, c := range cases {
-		r := checkMemoryBudget(&c.app)
+		r := checkMemoryBudget(&c.app, nil)
 		if !r.ok || !strings.Contains(r.detail, c.want) {
 			t.Errorf("%+v: %+v, want %q", c.app.Memory, r, c.want)
 		}

@@ -21,7 +21,7 @@ func TestHealthReportsEveryCheck(t *testing.T) {
 	if !sb.resolvedRunUser {
 		t.Fatal("the run user was not read")
 	}
-	if len(rep.Checks) != 5 {
+	if len(rep.Checks) != 6 {
 		t.Fatalf("%d rows: %+v", len(rep.Checks), rep.Checks)
 	}
 	if rep.OK {

@@ -216,6 +216,23 @@ func TestEnsureUpIsIdempotentWhenRunningAndMatching(t *testing.T) {
 	backendtest.AssertNoSubcommand(t, f, "limactl", "create", "start")
 }
 
+func TestRealizedSize(t *testing.T) {
+	var inst realizedInstance
+	if _, err := inst.size(); err == nil {
+		t.Fatal("no cpus or memory must be an error")
+	}
+	four, mem := 4, "12GiB"
+	inst.Config.CPUs, inst.Config.Memory = &four, &mem
+	if v, err := inst.size(); err != nil || v.CPUs != 4 || v.MemoryBytes != 12<<30 {
+		t.Fatalf("size = %+v, %v", v, err)
+	}
+	odd := "lots"
+	inst.Config.Memory = &odd
+	if _, err := inst.size(); err == nil {
+		t.Fatal("an unreadable memory must be an error")
+	}
+}
+
 func TestSizingDrift(t *testing.T) {
 	four, mem := 4, "4GiB"
 	var inst realizedInstance

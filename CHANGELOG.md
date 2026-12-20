@@ -36,6 +36,16 @@ version bump moves the block under the new version heading.
   one lever itself sent; now a `lever` result is only ever lever's own. Both skills describe `remote` as
   information from outside, to be answered with `chat_send` in the room it names.
 
+### Fixed
+
+- **`lever doctor` and `lever health` show the Lima VM's real memory and CPUs** (T2085). Lima applies `cpus`
+  and `memory` only when it creates the VM, so after raising `memory` in `lever.yaml` the VM kept its old
+  size while the memory budget row was worked out from the new one. A new *VM size* row reads the VM's size
+  from `limactl list` and shows it beside the config's; when they differ it fails and gives the fix
+  (`lever conversation backup`, `lever destroy`, `lever up`, `lever conversation restore`). The memory budget
+  now uses the VM's real memory. A VM that cannot be read is reported, not failed; on OrbStack the row is
+  not applicable. `lever health` now has six rows.
+
 ## [2.0.0-alpha.5] - 2026-12-19
 
 ### Upgrade

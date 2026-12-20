@@ -350,6 +350,37 @@ func (l *Lima) verifyRealizedConfig(ctx context.Context, projectTree string) (re
 	return inst, nil
 }
 
+// VMSize is the cpus and memory the existing VM was created with, as
+// `limactl list --json` reports them: the values `lever up` compares with
+// the config.
+func (l *Lima) VMSize(ctx context.Context) (backend.VMSize, error) {
+	var inst realizedInstance
+	res, err := l.Runner().Run(ctx, nil, "limactl", "list", "--json", l.Machine())
+	if err != nil {
+		return backend.VMSize{}, fmt.Errorf("limactl list: %w", err)
+	}
+	out := strings.TrimSpace(res.Stdout)
+	if out == "" {
+		return backend.VMSize{}, fmt.Errorf("the VM %q does not exist", l.Machine())
+	}
+	if err := json.Unmarshal([]byte(out), &inst); err != nil {
+		return backend.VMSize{}, fmt.Errorf("parse limactl list: %w", err)
+	}
+	return inst.size()
+}
+
+func (inst realizedInstance) size() (backend.VMSize, error) {
+	var v backend.VMSize
+	if inst.Config.CPUs == nil || inst.Config.Memory == nil {
+		return v, fmt.Errorf("limactl list gives no cpus or memory")
+	}
+	mem, ok := memBytes(*inst.Config.Memory)
+	if !ok {
+		return v, fmt.Errorf("limactl list gives an unreadable memory %q", *inst.Config.Memory)
+	}
+	return backend.VMSize{CPUs: *inst.Config.CPUs, MemoryBytes: mem}, nil
+}
+
 // vmStatus returns "" if the VM is not listed at all.
 func (l *Lima) vmStatus(ctx context.Context) (string, error) {
 	res, err := l.Runner().Run(ctx, nil, "limactl", "list", "--format", "{{.Name}} {{.Status}}")

@@ -17,8 +17,8 @@ import (
 	"github.com/stevegeek/lever/internal/msgstore"
 	"github.com/stevegeek/lever/internal/podmanrt"
 	"github.com/stevegeek/lever/internal/rooms"
-	"github.com/stevegeek/lever/internal/sentledger"
 	"github.com/stevegeek/lever/internal/state"
+	"github.com/stevegeek/lever/internal/wire"
 )
 
 func newPeerIdentity(t *testing.T) *identity.Identity {
@@ -141,7 +141,8 @@ func TestSharedFeedDeliversAsInformation(t *testing.T) {
 	// The agent can verify it, and is told where it came from.
 	ref := strings.TrimPrefix(first[strings.Index(first, "ref="):], "ref=")
 	v := x.verifyRef(t, "worker", ref)
-	if v.Result != "lever" || len(v.Messages) != 1 || v.Messages[0].Kind != sentledger.RemoteKind(x.peer.ID(), "planner") {
+	if v.Result != wire.VerifyRemote || len(v.Messages) != 1 || v.Messages[0].Source != wire.VerifyRemote ||
+		v.Messages[0].Instance != x.peer.ID() || v.Messages[0].Agent != "planner" || v.Messages[0].Kind != "" {
 		t.Fatalf("verify: %+v", v)
 	}
 	// The state is written back for the local recipient only.

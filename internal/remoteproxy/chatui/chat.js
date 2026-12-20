@@ -2631,6 +2631,7 @@ const ext = { d: $('extlink'), addr: $('extaddr'), note: $('extnote'), open: $('
 function askExternal(href) {
   const l = externalLink(href);
   if (!l || typeof ext.d.showModal !== 'function') return;
+  ext.open.removeAttribute('href');
   setText(ext.addr, l.href);
   // The dialog's Open is a plain link: the browser follows it on the click,
   // in a new tab with no opener, to the address the dialog names.
@@ -2643,12 +2644,16 @@ function askExternal(href) {
   if (!ext.d.open) ext.d.showModal();
   ext.cancel.focus();
 }
-el.list.addEventListener('click', (e) => {
-  const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
-  if (!a) return;
-  e.preventDefault();
-  askExternal(a.getAttribute('data-ext') || '');
-});
+// A click, Enter on the focused link, Ctrl+click and a middle click (auxclick)
+// all reach the dialog; the link has no address of its own to open.
+for (const type of ['click', 'auxclick']) {
+  el.list.addEventListener(type, (e) => {
+    const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
+    if (!a) return;
+    e.preventDefault();
+    askExternal(a.getAttribute('data-ext') || '');
+  });
+}
 ext.cancel.addEventListener('click', () => ext.d.close());
 ext.open.addEventListener('click', () => ext.d.close());
 ext.d.addEventListener('close', () => ext.open.removeAttribute('href'));

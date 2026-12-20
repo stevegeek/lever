@@ -73,11 +73,23 @@ const got = await until(async () => ((await links()).length >= 4 ? await links()
 check('the addresses are links', got && got.length === 4, got);
 check('only http(s) addresses: javascript:, mailto: and ftp: stay text',
   got && !got.some((l) => /^(javascript|mailto|ftp):/i.test(l.text)) && (await page.textContent('#list')).includes('javascript:alert(1)'));
-check('a link\'s own href is not the address (no bypass by middle click)', got && got.every((l) => l.href === '#'), got);
+check('a link\'s own href is not the address', got && got.every((l) => l.href === '#'), got);
 check('the text is never markup', (await page.$$eval('#list .body b', (b) => b.length)) === 0 && (await page.textContent('#list')).includes('<b>not markup</b>'));
 check('another instance\'s message gets links too', got && got.some((l) => l.text === 'https://example.org/z'));
 
 // Cancel opens nothing.
+await page.click('#list a.extlink >> nth=0', { button: 'middle' });
+check('a middle click opens the dialog, not a tab', (await until(() => page.evaluate(() => document.getElementById('extlink').open))) && ctx.pages().length === 1);
+await page.keyboard.press('Escape');
+check('Escape clears the dialog\'s link', await until(async () => (await page.getAttribute('#extopen', 'href')) === null));
+await page.focus('#list a.extlink >> nth=0');
+await page.keyboard.press('Enter');
+check('Enter on a focused link opens it', await until(() => page.evaluate(() => document.getElementById('extlink').open)));
+await page.click('#extcancel');
+await page.click('#list a.extlink >> nth=0', { modifiers: ['Control'] });
+check('Ctrl+click opens the dialog, not a tab', (await until(() => page.evaluate(() => document.getElementById('extlink').open))) && ctx.pages().length === 1);
+await page.click('#extcancel');
+
 await page.click('#list a.extlink >> nth=0');
 check('a click opens the dialog', await until(() => page.evaluate(() => document.getElementById('extlink').open)));
 check('it names the exact address', (await page.textContent('#extaddr')) === 'https://example.com/a?b=1', await page.textContent('#extaddr'));

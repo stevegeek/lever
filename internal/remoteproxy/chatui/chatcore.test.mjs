@@ -841,6 +841,11 @@ test('externalLink: only http(s) with a host; an international host in its ASCII
   assert.equal(idn.idn, true);
   assert.equal(idn.host, 'xn--pple-43d.com');
   assert.equal(idn.href, 'https://xn--pple-43d.com/x');
+  // Backslashes and a lookalike after an at sign: the address shown is the one the browser opens.
+  assert.equal(externalLink('https:\\\\evil.example/x'), null);
+  assert.equal(externalLink('https://b\u00fccher.de\\@evil.example/').idn, true);
+  assert.equal(externalLink('https://xn--pple-43d.com/').idn, true);
+  assert.equal(externalLink('https://example.com/').idn, false);
   const creds = externalLink('https://user:pw@evil.test/x');
   assert.equal(creds.creds, true);
   assert.equal(creds.host, 'evil.test');

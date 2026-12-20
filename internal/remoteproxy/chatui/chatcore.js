@@ -587,8 +587,9 @@ export function externalLink(raw) {
     return null;
   }
   if (!/^https?:$/.test(u.protocol) || !u.hostname) return null;
-  const written = s.replace(/^https?:[/][/]/i, '').split(/[/?#]/, 1)[0].split('@').pop();
-  return { href: u.href, host: u.host, creds: !!(u.username || u.password), idn: /[^\x00-\x7f]/.test(written) };
+  // A host in punycode (a label starting xn--) was written with letters a to z
+  // cannot spell, however the address was written.
+  return { href: u.href, host: u.host, creds: !!(u.username || u.password), idn: /(^|[.])xn--/i.test(u.hostname) };
 }
 
 // A link in text is the longest run after the web scheme and two slashes with

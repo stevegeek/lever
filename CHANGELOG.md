@@ -19,7 +19,7 @@ version bump moves the block under the new version heading.
 - **People take part in shared rooms** (T2080). A shared room may list your people (never a contact). A
   person's post is signed by their instance and carries no tier; another instance's person reaches your
   agents as information, or, when `rooms[].shared.operators` lists that instance's id and their login, as your
-  operator in that room. Nothing the server or the sender says changes that. `message_verify` answers `remote`
+  operator in that room, with the key fingerprint of that instance pinned in the entry (`lever identity show`): nothing the server or the sender says changes that, even a server that lists a member with the same id and another key. `message_verify` answers `remote`
   with the `person` and `tier: "operator"` only for a listed one; the page shows the person as
   `login (instance)`. One room can now hold an agent of each of two instances and a person who reads and
   writes to both from a chat page.

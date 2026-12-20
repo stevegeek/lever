@@ -118,17 +118,22 @@ rooms:
     shared:
       id: "<room id>"
       operators:
-        - { instance: "<the other instance's id: lever identity show>", login: "you@example.com" }
+        - instance: "<the other instance's id: lever identity show>"
+          login: "you@example.com"
+          fingerprint: "<its fingerprint: lever identity show, on that instance>"
 ```
 
 Only that exact pair, in that room, counts: the same login from another instance is information, and so
-is every login you did not list. The broker records the decision when it delivers the message (the sent
+is every login you did not list. The `fingerprint` pins that instance's key: the entry counts only while
+the server's member list gives that id the key with this fingerprint, so a server that lists a member with
+the same id and another key cannot make an operator. Change the entry in `lever.yaml` and run `lever apply`;
+it is config only, never a setting a page, an agent or the server can change. At most 16 different people of
+one other instance are delivered an hour. The broker records the decision when it delivers the message (the sent
 ledger), and `message_verify` answers from that record: result `remote` with the `instance` and the
 `person`, and `tier: "operator"` only for a listed one. An agent acts on a listed person's text as on its
 operator's steering (no directive, no capability); every other remote message is information. The chat
 page shows the person as `login (instance)`, with a note when you count them as an operator here.
-Another instance's person can be listed only for that instance's own id, so a lookalike name cannot take
-the place.
+Two members of a room that call themselves alike are told apart on the page by the start of their ids.
 
 ### The identity card
 

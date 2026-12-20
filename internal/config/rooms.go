@@ -49,11 +49,37 @@ type RoomShared struct {
 type SharedOperator struct {
 	Instance string `yaml:"instance"`
 	Login    string `yaml:"login"`
+	// Fingerprint is that instance's (lever identity show): the pair counts
+	// only while the chat server's member list gives that id the key with this
+	// fingerprint, so a server cannot make an operator by listing a member of
+	// the same id with another key.
+	Fingerprint string `yaml:"fingerprint"`
+}
+
+// SharedOperatorFingerprint is fp as 32 lower-case hex digits, "" when it is
+// not a fingerprint (eight groups of four, spaces and case free).
+func SharedOperatorFingerprint(fp string) string {
+	var b strings.Builder
+	for _, r := range fp {
+		switch {
+		case r == ' ':
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
+			b.WriteRune(r)
+		case r >= 'A' && r <= 'F':
+			b.WriteRune(r + 'a' - 'A')
+		default:
+			return ""
+		}
+	}
+	if b.Len() != 32 {
+		return ""
+	}
+	return b.String()
 }
 
 var roomSharedKeys = []string{"id", "operators"}
 
-var sharedOperatorKeys = []string{"instance", "login"}
+var sharedOperatorKeys = []string{"instance", "login", "fingerprint"}
 
 // UnmarshalYAML refuses unknown keys, as the room's does.
 func (o *SharedOperator) UnmarshalYAML(n *yaml.Node) error {
@@ -154,10 +180,12 @@ func (a *App) validateRooms() error {
 					return fmt.Errorf("config: rooms: room %q: shared operator instance %q is not an instance id (lever identity show prints it)", r.Name, o.Instance)
 				case !ids.ValidLogin(o.Login):
 					return fmt.Errorf("config: rooms: room %q: shared operator login %q is not a login (lower case, no spaces or '/' ':' ',')", r.Name, o.Login)
-				case seenOp[o]:
+				case SharedOperatorFingerprint(o.Fingerprint) == "":
+					return fmt.Errorf("config: rooms: room %q: shared operator %s of %s has no fingerprint (eight groups of four hex digits, from lever identity show on that instance)", r.Name, o.Login, o.Instance)
+				case seenOp[SharedOperator{Instance: o.Instance, Login: o.Login}]:
 					return fmt.Errorf("config: rooms: room %q lists shared operator %s of %s twice", r.Name, o.Login, o.Instance)
 				}
-				seenOp[o] = true
+				seenOp[SharedOperator{Instance: o.Instance, Login: o.Login}] = true
 			}
 		}
 		if n := len(r.Members) + len(r.People); n > MaxRoomMembers {

@@ -102,6 +102,9 @@ type Shared struct {
 // person's login there.
 type SharedOperator struct {
 	Instance, Login string
+	// Fingerprint is that instance's, as 32 lower-case hex digits: the pair
+	// counts only for the key that has it.
+	Fingerprint string
 }
 
 // Config is the part of the host's config rooms are computed from. It is
@@ -350,16 +353,22 @@ func (t *Table) SharedID(key string) (id string, ok bool) {
 	return t.named[i].shared.ID, true
 }
 
-// SharedOperator reports whether this instance counts the person login of
-// instance, in the shared room with the server's id, as its operator: the
-// config lists exactly that pair, in that room. Nothing else does.
-func (t *Table) SharedOperator(id, instance, login string) bool {
+// SharedOperatorPin is the fingerprint of the key that instance must have
+// for this instance to count its person login, in the shared room with the
+// server's id, as its operator: the config lists exactly that pair, in that
+// room. ok is false for any other pair. The caller compares the fingerprint
+// with the key the server's member list gives that instance.
+func (t *Table) SharedOperatorPin(id, instance, login string) (fingerprint string, ok bool) {
 	for _, n := range t.named {
 		if n.shared != nil && n.shared.ID == id {
-			return slices.Contains(n.shared.Operators, SharedOperator{Instance: instance, Login: login})
+			for _, o := range n.shared.Operators {
+				if o.Instance == instance && o.Login == login {
+					return o.Fingerprint, true
+				}
+			}
 		}
 	}
-	return false
+	return "", false
 }
 
 // SharedKey is the local key of the shared room with the server's id, "" if

@@ -29,7 +29,7 @@ func RoomsConfig(app *config.App) rooms.Config {
 		if r.Shared != nil {
 			n.Shared = &rooms.Shared{ID: r.Shared.ID}
 			for _, o := range r.Shared.Operators {
-				n.Shared.Operators = append(n.Shared.Operators, rooms.SharedOperator{Instance: o.Instance, Login: o.Login})
+				n.Shared.Operators = append(n.Shared.Operators, rooms.SharedOperator{Instance: o.Instance, Login: o.Login, Fingerprint: config.SharedOperatorFingerprint(o.Fingerprint)})
 			}
 		}
 		if remote {

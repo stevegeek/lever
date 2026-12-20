@@ -988,7 +988,7 @@ func TestSharedRoomPeopleAndOperators(t *testing.T) {
 	const other = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	base := Config{Manager: "lead", Workers: []string{"w"}, Operators: []string{"op@x"}, Contacts: map[string][]string{"c@x": {"w"}}, RoomContacts: []string{"c@x"},
 		Named: []Named{{Name: "dev", Members: []string{"w"}, People: []string{"op@x"},
-			Shared: &Shared{ID: sid, Operators: []SharedOperator{{Instance: other, Login: "boss@x"}}}}}}
+			Shared: &Shared{ID: sid, Operators: []SharedOperator{{Instance: other, Login: "boss@x", Fingerprint: "0123456789abcdef0123456789abcdef"}}}}}}
 	tb, err := New(base, fixtureRegistry(), fixtureBook())
 	if err != nil {
 		t.Fatal(err)
@@ -1004,11 +1004,12 @@ func TestSharedRoomPeopleAndOperators(t *testing.T) {
 		{other, "someone@x", false},
 		{"11111111-2222-4333-8444-555555555555", "boss@x", false},
 	} {
-		if got := tb.SharedOperator(sid, tc.inst, tc.login); got != tc.want {
-			t.Errorf("SharedOperator(%s, %s) = %v", tc.inst, tc.login, got)
+		fp, got := tb.SharedOperatorPin(sid, tc.inst, tc.login)
+		if got != tc.want || got && fp != "0123456789abcdef0123456789abcdef" {
+			t.Errorf("SharedOperatorPin(%s, %s) = %q %v", tc.inst, tc.login, fp, got)
 		}
 	}
-	if tb.SharedOperator("22222222-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", other, "boss@x") {
+	if _, ok := tb.SharedOperatorPin("22222222-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", other, "boss@x"); ok {
 		t.Error("another room's id counted")
 	}
 	// A contact is refused in a shared room.

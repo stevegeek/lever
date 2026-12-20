@@ -202,7 +202,7 @@ conf() {
 	local jp ap rp person operators="" IMG_LINE="" ROOMS_BLOCK="" REMOTE_BLOCK=""
 	if [ "$1" = A ]; then person=alice@a.test; rp=$RPA; else person=bob@b.test; rp=$RPB; fi
 	[ "$1" = A ] && [ "${2:-}" = shared ] && operators="
-      operators: [{ instance: \"${ID[B]}\", login: bob@b.test }]"
+      operators: [{ instance: \"${ID[B]}\", login: bob@b.test, fingerprint: \"${FP[B]}\" }]"
 	# Each instance has a person in the room. A counts B's person as its
 	# operator there; B lists nobody, so A's person is information to B.
 	REMOTE_BLOCK="remote:

@@ -679,7 +679,7 @@ func (x *sharedFix) lastSend() agentrt.MsgOpts {
 // broker wrote at delivery, and the page shows the same.
 func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	x := startSharedWith(t, func(n *rooms.Named, peer *identity.Identity) {
-		n.Shared.Operators = []rooms.SharedOperator{{Instance: peer.ID(), Login: "boss@x.org"}}
+		n.Shared.Operators = []rooms.SharedOperator{{Instance: peer.ID(), Login: "boss@x.org", Fingerprint: strings.ReplaceAll(identity.Fingerprint(peer.ID(), peer.PublicKey()), " ", "")}}
 	})
 	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
 	verify := func(send agentrt.MsgOpts) wire.VerifiedMessage {
@@ -717,6 +717,17 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	if got.Person != "boss@x.org" || got.Tier != "operator" || got.Instance != x.peer.ID() {
 		t.Fatalf("verify the listed person: %+v", got)
 	}
+
+	// A server that lists that instance's id with another key cannot make
+	// an operator of it: the pinned fingerprint is the other key's.
+	impostor := newPeerIdentity(t)
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: impostor.PublicKey(), Agents: []string{"planner"}})
+	x.foreignPerson(t, "boss@x.org", nil, impostor)
+	x.pass()
+	if got = verify(x.lastSend()); got.Person != "boss@x.org" || got.Tier != "" {
+		t.Fatalf("a listed login under another key counted as an operator: %+v", got)
+	}
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
 
 	// The same login from another instance is not that person: the pair counts.
 	other := newPeerIdentity(t)
@@ -856,5 +867,43 @@ func TestSharedUnreadClearsOnForeignMessages(t *testing.T) {
 	if c := mark("11111111-2222-4333-8444-555555555555.0123456789abcdef0123456789abcdef"); c == http.StatusNoContent {
 		// The id is in no room here: the server refuses it (or the broker does).
 		t.Log("a made-up id of another instance was accepted by the server in a shared room")
+	}
+}
+
+// One sending instance may have only so many different people delivered in
+// an hour (each is a ledger file), a page event is sent once for a message,
+// and two members that call themselves alike are told apart on the page.
+func TestSharedPeopleBoundsAndNames(t *testing.T) {
+	x := startShared(t)
+	f := &x.b.shared
+	now := x.b.now()
+	for i := range sharedPeerLogins {
+		if !f.loginOK(x.peer.ID(), fmt.Sprintf("p%d@x", i), now) {
+			t.Fatalf("login %d refused under the cap", i)
+		}
+	}
+	if f.loginOK(x.peer.ID(), "one-too-many@x", now) {
+		t.Fatal("a login over the cap was accepted")
+	}
+	if !f.loginOK(x.peer.ID(), "p0@x", now) {
+		t.Fatal("a login already delivered was refused")
+	}
+	if !f.loginOK(x.peer.ID(), "one-too-many@x", now.Add(2*time.Hour)) {
+		t.Fatal("the cap did not reset after an hour")
+	}
+	if !f.loginOK("other-instance", "p0@x", now) {
+		t.Fatal("one instance's cap held another's")
+	}
+	if !f.firstAnnounce("m1", now) || f.firstAnnounce("m1", now) {
+		t.Fatal("a message was announced twice")
+	}
+
+	other := newPeerIdentity(t)
+	x.setSharedMembers(
+		chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner"}},
+		chatclient.SharedMember{Instance: other.ID(), Name: "ACME", Key: other.PublicKey(), Agents: []string{"planner"}})
+	a, b := x.b.sharedMemberName(x.roomID, x.peer.ID()), x.b.sharedMemberName(x.roomID, other.ID())
+	if a == b || !strings.HasSuffix(a, " "+x.peer.ID()[:8]) || !strings.HasSuffix(b, " "+other.ID()[:8]) {
+		t.Fatalf("two alike names not told apart: %q %q", a, b)
 	}
 }

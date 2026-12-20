@@ -5,7 +5,7 @@
 # that asks to connect and is approved by its fingerprint (a wrong one is
 # refused); a shared room with an agent of each instance; a post each way,
 # delivered to a running agent as information, and read back with
-# message_verify (kind remote:<instance>/<agent>); a stopped agent skipped;
+# message_verify (result remote, with the instance and agent); a stopped agent skipped;
 # a forged message (a key that is not the sender's) and an agent the room
 # does not list dropped; a removed member's post refused; and `lever doctor`
 # counting what was delivered and dropped.
@@ -360,7 +360,7 @@ checkx "with the shared-room marker naming ann and the instance" 'inpane bob "sh
 checkx "and the line that says it is information" 'inpane bob "information"'
 REF=$(paneref bob "$MA"); echo "      | ref=$REF"
 v=$(averify bob "$REF"); echo "      | ${v:0:300}"
-checkx "message_verify answers a message of kind remote:<instance>/ann" '[[ "$v" == *"remote:${ID[A]}/ann"* ]]'
+checkx "message_verify answers result remote, with the instance and agent (and not lever)" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"instance\":\"${ID[A]}\""* && "$v" == *"\"agent\":\"ann\""* && "$v" != *"\"result\":\"lever\""* ]]'
 use B
 MB="shared-e2e-from-bob-$$"
 r=$(asend bob ops "$MB"); echo "      | ${r:0:250}"
@@ -368,7 +368,7 @@ use A
 checkx "ann's pane holds bob's post" 'waitfor 30 inpane ann "$MB"'
 REF=$(paneref ann "$MB")
 v=$(averify ann "$REF"); echo "      | ${v:0:300}"
-checkx "message_verify answers kind remote:<instance>/bob" '[[ "$v" == *"remote:${ID[B]}/bob"* ]]'
+checkx "and for bob's post the instance and agent are B's and bob" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"instance\":\"${ID[B]}\""* && "$v" == *"\"agent\":\"bob\""* ]]'
 
 say "naming one agent of the other instance: @agent@instance"
 use A

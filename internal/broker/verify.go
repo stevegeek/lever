@@ -93,7 +93,7 @@ func (b *Broker) handleMessageVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	decision := "allow"
-	if a.resp.Result != wire.VerifyWeb && a.resp.Result != wire.VerifyLever {
+	if a.resp.Result != wire.VerifyWeb && a.resp.Result != wire.VerifyLever && a.resp.Result != wire.VerifyRemote {
 		decision = "deny"
 	}
 	b.audit("verify", caller, decision, strings.TrimSpace(a.branch+" "+a.audit), "result", a.resp.Result, "reason", a.resp.Reason)
@@ -110,7 +110,8 @@ func retrySeconds(d time.Duration) int {
 
 // verify answers from the sent ledger only: the record with this ref sent to
 // the caller's CN. A record whose kind is a web kind answers as a web post,
-// with the person's handle and the tier the kind holds; any other answers as lever's.
+// with the person's handle and the tier the kind holds; a remote kind answers as a
+// remote message, with its instance and agent; any other answers as lever's.
 func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, now time.Time) verifyAnswer {
 	var req wire.MessageVerifyRequest
 	if err := decodeBody(w, r, smallBodyLimit, &req); err != nil {
@@ -154,6 +155,13 @@ func (b *Broker) verify(w http.ResponseWriter, r *http.Request, caller string, n
 		branch = "web"
 		found.msg = wire.VerifiedMessage{Source: wire.VerifyWeb, Handle: b.rooms.Handle(rooms.User(login)), Tier: tier,
 			Timestamp: stamp, MessageID: s.ID, Text: webText(s.Body)}
+	} else if inst, agent, rem := sentledger.ParseRemoteKind(s.Kind); rem {
+		// Another instance's agent wrote it: a separate result, with the
+		// instance and agent from the kind the broker wrote at delivery,
+		// so it is never read as a message lever itself sent.
+		branch = "remote"
+		found.msg = wire.VerifiedMessage{Source: wire.VerifyRemote, Instance: inst, Agent: agent,
+			Timestamp: stamp, MessageID: s.ID, Text: s.Body}
 	} else {
 		found.msg = wire.VerifiedMessage{Source: wire.VerifyLever, Kind: s.Kind,
 			Timestamp: stamp, MessageID: s.ID, Text: s.Body}
@@ -190,7 +198,7 @@ type verifiedEntry struct {
 // to the record f: it verifies once with its text, within chatRepeatGrace
 // again as a repeat without text, and then not at all.
 func (b *Broker) answerFound(caller, branch, what string, f verifiedEntry, now time.Time) verifyAnswer {
-	resultFor := map[string]string{"web": wire.VerifyWeb, "lever": wire.VerifyLever}[branch]
+	resultFor := map[string]string{"web": wire.VerifyWeb, "lever": wire.VerifyLever, "remote": wire.VerifyRemote}[branch]
 	if f.expired {
 		return b.verifyNone(branch, reasonExpired, "the message is older than "+sentledger.Window.String()+" and can no longer be verified",
 			what+": older than "+sentledger.Window.String()+": "+f.msg.MessageID)

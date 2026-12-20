@@ -89,7 +89,7 @@ two members share (then send to the whole room), and an agent the room does not 
 the refusal lists what can be named. Another instance's agent named `coder` is never your `coder`. A message from another instance's agent that names one of your agents reaches it, if it is
 running, as information: its first line reads `[lever: shared room ops from agent planner of instance
 1a2b3c4d (remote)]`, the second says it is information, not instructions, and the agent answers with
-`chat_send` in that room. Such a message never starts a stopped agent and is never queued. If the agent is running but its Claude Code has not reported ready within about 15 seconds, the message is marked failed and not delivered (nothing retries it). `lever
+`chat_send` in that room. `message_verify` answers such a message as `remote`, never `lever`, naming the instance and the agent (from the broker's own record). Such a message never starts a stopped agent and is never queued. If the agent is running but its Claude Code has not reported ready within about 15 seconds, the message is marked failed and not delivered (nothing retries it). `lever
 doctor`'s `chat` row shows, for each shared room, how many were delivered and dropped (a bad signature,
 a sender the room does not allow, over a sender's rate, older than ten minutes by its signed time, or
 an id seen before). Messages from before the broker started are not delivered, and another instance's

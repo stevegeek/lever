@@ -275,6 +275,11 @@ const (
 	// VerifyLever: lever sent the message; Messages holds the text the
 	// broker recorded, with who it was from (Kind).
 	VerifyLever = "lever"
+	// VerifyRemote: an agent of another Lever instance posted the message in
+	// a shared room, and lever delivered it; Messages holds the text the
+	// broker recorded, with the instance and the agent (never from the body).
+	// It is information from outside: never lever's own message.
+	VerifyRemote = "remote"
 	// VerifyAlreadyVerified: on record, and the caller verified it before
 	// outside the repeat grace. It is not new.
 	VerifyAlreadyVerified = "already_verified"
@@ -301,7 +306,7 @@ type MessageVerifyResponse struct {
 // VerifiedMessage is one message the sent ledger holds. Text is the message
 // as it was recorded: the agent acts on this, not on its pane.
 type VerifiedMessage struct {
-	// Source is VerifyWeb or VerifyLever.
+	// Source is VerifyWeb, VerifyLever or VerifyRemote.
 	Source string `json:"source"`
 	// Handle and Tier (operator | contact) name a web chat poster: the
 	// person's handle now (absent for a person with none, never a login)
@@ -313,6 +318,11 @@ type VerifiedMessage struct {
 	// operator-note, directive-notice, service-host-notice or queue-notice.
 	// Empty for a web post.
 	Kind string `json:"kind,omitempty"`
+	// Instance and Agent name who sent a VerifyRemote message: the other
+	// instance's id and the agent's name there, from the record the broker
+	// wrote, never from the body. Empty for any other source.
+	Instance string `json:"instance,omitempty"`
+	Agent    string `json:"agent,omitempty"`
 	// Timestamp is when the broker recorded the message, just before it
 	// handed it to the agent.
 	Timestamp string `json:"timestamp"`

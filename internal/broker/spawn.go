@@ -239,6 +239,13 @@ type AgentEntry struct {
 	QueuedMessages int `json:"queued_messages"`
 	// BudgetUsed is the tokens it has used, with a budget (llmbudget.go).
 	BudgetUsed int64 `json:"budget_used,omitempty"`
+	// EndState is "oom" when its container ended because the memory limit
+	// killed it (podman's own record), and LimitBytes is that limit. A
+	// process killed inside a container that goes on is not seen. The peak is
+	// not given: the container's cgroup ends with it, and an OOM kill means
+	// it reached the limit.
+	EndState   string `json:"end_state,omitempty"`
+	LimitBytes int64  `json:"limit_bytes,omitempty"`
 }
 
 // Operator routes.
@@ -405,6 +412,11 @@ func (b *Broker) agentList(ctx context.Context, all bool, createdBy string, hub 
 			}
 			ts, configured := b.workers.template(rec.Template)
 			e.Orphaned = t == nil || !configured || !inPlace(rec, ts)
+			if or, ok := b.runtime.(OOMRuntime); ok {
+				if limit, killed := or.OOMEnded()[rec.Name]; killed && listed {
+					e.EndState, e.LimitBytes = "oom", limit
+				}
+			}
 			if sr, ok := b.runtime.(ShapedRuntime); ok && listed && e.Phase != PhaseNone {
 				e.Egress = b.egressPosture(sr, agentrt.FindAgent(hubAgents, rec.Name))
 			}

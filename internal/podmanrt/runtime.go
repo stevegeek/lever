@@ -52,6 +52,14 @@ type Runtime struct {
 	// write the records file.
 	mu    sync.Mutex
 	heard map[string]time.Time
+	// oom is podman's OOMKilled for an exited container, by container id: an
+	// ended container's state never changes, so it is asked once.
+	oom map[string]bool
+	// oomFailed is when podman last failed to answer for a container id.
+	oomFailed map[string]time.Time
+	// oomEnded is, by agent name, the memory limit of each agent whose
+	// container the last List saw ended by the memory limit's OOM kill.
+	oomEnded map[string]int64
 }
 
 var _ agentrt.Runtime = (*Runtime)(nil)

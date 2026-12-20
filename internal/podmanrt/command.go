@@ -598,6 +598,9 @@ func (r *Runtime) judged(rec Record, res cmdrun.Result) cmdrun.Result {
 	if res.EndedBy == cmdrun.EndedLost && rec.Run.Ending != "" {
 		return cmdrun.Result{Result: cmdrun.Failed, EndedBy: rec.Run.Ending, FinishedAt: res.FinishedAt}
 	}
+	if res.EndedBy == cmdrun.EndedOOM {
+		res.LimitBytes = rec.MemoryBytes
+	}
 	return res
 }
 

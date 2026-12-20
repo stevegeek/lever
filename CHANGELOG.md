@@ -9,6 +9,12 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **An agent or run killed for memory says so** (T2066). `lever agent list --json` gives an agent whose
+  container the memory limit killed `end_state: "oom"` and `limit_bytes` (podman's own record, asked once for
+  each container that exited with status 137), and the table says "out of memory (limit 8 GiB)"; a command
+  run's result carries `limit_bytes` when `ended_by` is `oom`. No peak is given: the container's cgroup ends
+  with it, and an OOM kill means the peak reached the limit. A process killed inside a container that goes
+  on is not seen.
 - **Name one agent of another instance in a shared room: `@planner@acme`** (T2071). Only that agent is an
   addressee, and nothing is delivered locally. `acme` is the name the other instance's card gives
   itself; the broker finds it in the server's member list and refuses a name no member has, a name two

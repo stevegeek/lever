@@ -85,6 +85,22 @@ func TestJudgeNeedsTheAttachsStatus(t *testing.T) {
 	}
 }
 
+// A memory limit is only for a run the memory limit killed.
+func TestCheckLimitBytes(t *testing.T) {
+	r := Result{Result: Failed, EndedBy: EndedOOM, ExitCode: func() *int { c := 137; return &c }(), FinishedAt: start, LimitBytes: 8 << 30}
+	if err := r.Check(); err != nil {
+		t.Fatalf("oom with its limit: %v", err)
+	}
+	r.EndedBy = EndedExit
+	if r.Check() == nil {
+		t.Fatal("a limit on a run that exited was accepted")
+	}
+	r.EndedBy, r.LimitBytes = EndedOOM, -1
+	if r.Check() == nil {
+		t.Fatal("a negative limit was accepted")
+	}
+}
+
 func TestCheckRefusesAForgedPass(t *testing.T) {
 	zero, one := 0, 1
 	for name, r := range map[string]Result{

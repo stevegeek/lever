@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,6 +114,23 @@ func (r *Runtime) List(ctx context.Context, _ string) ([]agentrt.Agent, error) {
 	}
 	now := r.c.Now()
 	out := make([]agentrt.Agent, 0, len(f.Agents))
+	killed := map[string]int64{}
+	defer func() {
+		r.mu.Lock()
+		r.oomEnded = killed
+		// Containers gone from podman are forgotten.
+		for id := range r.oom {
+			if !slices.ContainsFunc(rows, func(row psRow) bool { return row.ID == id }) {
+				delete(r.oom, id)
+			}
+		}
+		for id := range r.oomFailed {
+			if !slices.ContainsFunc(rows, func(row psRow) bool { return row.ID == id }) {
+				delete(r.oomFailed, id)
+			}
+		}
+		r.mu.Unlock()
+	}()
 	for _, rec := range f.Agents {
 		row := ownRow(rec, rowFor(rows, ContainerName(r.c.Project, rec.Name)))
 		phase := derivePhase(rec, row, now)
@@ -131,9 +149,62 @@ func (r *Runtime) List(ctx context.Context, _ string) ([]agentrt.Agent, error) {
 			a.ContainerStatus = row.Status
 			if row.State == "running" {
 				a.ContainerID = row.ID
+			} else if row.State == "exited" && row.ExitCode == oomExitCode && r.oomKilled(ctx, rec.Name, row.ID) {
+				// Killed for memory, as podman records it: only a SIGKILL exit
+				// is asked about, and each container once.
+				killed[rec.Name] = rec.MemoryBytes
 			}
 		}
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+// oomRetryAfter is how long a container whose inspect failed is left alone.
+const oomRetryAfter = time.Minute
+
+// oomExitCode is what an exited container shows when a signal 9 killed its
+// first process, as the memory limit's OOM kill does (128 + 9).
+const oomExitCode = 137
+
+// oomKilled is podman's State.OOMKilled for the exited container id: false
+// when podman cannot say now (the next list asks again) or says no (kept).
+func (r *Runtime) oomKilled(ctx context.Context, agent, id string) bool {
+	r.mu.Lock()
+	known, ok := r.oom[id]
+	r.mu.Unlock()
+	if ok {
+		return known
+	}
+	r.mu.Lock()
+	wait := r.c.Now().Sub(r.oomFailed[id]) < oomRetryAfter
+	r.mu.Unlock()
+	if wait {
+		return false // podman failed to answer a moment ago: not asked on every list
+	}
+	res, err := r.podman(ctx, psTimeout, agent, "inspect", "--type", "container", "--format", "{{.State.OOMKilled}}", id)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err != nil {
+		if r.oomFailed == nil {
+			r.oomFailed = map[string]time.Time{}
+		}
+		r.oomFailed[id] = r.c.Now()
+		return false
+	}
+	v := strings.TrimSpace(res.Stdout) == "true"
+	if r.oom == nil {
+		r.oom = map[string]bool{}
+	}
+	r.oom[id] = v
+	return v
+}
+
+// OOMEnded is the agents whose container the last List saw end because the
+// memory limit killed it, with each one's limit in bytes (0: no limit
+// recorded). The caller must not change it.
+func (r *Runtime) OOMEnded() map[string]int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.oomEnded
 }

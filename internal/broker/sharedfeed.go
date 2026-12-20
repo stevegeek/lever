@@ -590,7 +590,12 @@ func foreignSender(id string, room chatclient.SharedRoom, inst string, m msgstor
 	}
 	from, okFrom := ids.ParseParty(m.From)
 	switch {
-	case m.Room != id || m.Kind != msgstore.KindMsg || m.Tier != "" || m.Imported || m.Key != "" || m.Sig == "":
+	case m.Room != id || m.Kind != msgstore.KindMsg || m.Tier != "" || m.Imported || m.Sig == "":
+		return ids.Party{}, "form"
+	case m.Key != "" && !(okFrom && from.Kind == ids.KindUser):
+		// An idempotency key is a person's (the page sends one with each
+		// post); an agent's post has none. It is no part of what is signed
+		// and decides nothing here.
 		return ids.Party{}, "form"
 	case !okFrom || from.Instance != inst || from.Kind != ids.KindAgent && from.Kind != ids.KindUser:
 		return ids.Party{}, "sender is not an agent the room allows"

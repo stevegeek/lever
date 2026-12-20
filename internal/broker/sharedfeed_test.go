@@ -660,6 +660,7 @@ func (x *sharedFix) foreignPerson(t *testing.T, login string, mod func(*msgstore
 	return x.foreign(t, func(m *msgstore.Message) {
 		m.From = ids.Party{Kind: ids.KindUser, Instance: x.peer.ID(), Name: login}.String()
 		m.Text = "please look at the build, from " + login
+		m.Key = "page-" + m.ID[len(m.ID)-20:] // the page sends an idempotency key with each post
 		if mod != nil {
 			mod(m)
 		}
@@ -735,9 +736,17 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 		t.Fatalf("the listed login from another instance: %+v", got)
 	}
 
+	// An agent's message with a key is not an agent's; a person's carries one.
+	before := len(x.rt.sends())
+	x.foreign(t, func(m *msgstore.Message) { m.Key = "agent-key-1" }, nil)
+	x.pass()
+	if len(x.rt.sends()) != before {
+		t.Fatal("an agent's message with an idempotency key was delivered")
+	}
+
 	// Forged, another instance's person claimed by this sender, or one that
 	// names a tier: dropped, never delivered.
-	before := len(x.rt.sends())
+	before = len(x.rt.sends())
 	x.foreignPerson(t, "boss@x.org", nil, newPeerIdentity(t)) // signed with another key
 	x.foreignPerson(t, "boss@x.org", func(m *msgstore.Message) {
 		m.From = ids.Party{Kind: ids.KindUser, Instance: other.ID(), Name: "boss@x.org"}.String() // a person of an instance that did not sign

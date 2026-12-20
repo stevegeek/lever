@@ -7,6 +7,13 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **Name one agent of another instance in a shared room: `@planner@acme`** (T2071). Only that agent is an
+  addressee, and nothing is delivered locally. `acme` is the name the other instance's card gives
+  itself; the broker finds it in the server's member list and refuses a name no member has, a name two
+  members share, and an agent the room does not list for that member, listing what can be named.
+
 ### Upgrade
 
 - **Jail ABI 34.** The in-jail code changed (the `message_verify` tool and its answer): rebuild the agent

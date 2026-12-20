@@ -370,6 +370,18 @@ REF=$(paneref ann "$MB")
 v=$(averify ann "$REF"); echo "      | ${v:0:300}"
 checkx "and for bob's post the instance and agent are B's and bob" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"instance\":\"${ID[B]}\""* && "$v" == *"\"agent\":\"bob\""* ]]'
 
+say "naming one agent of the other instance: @agent@instance"
+use A
+MQ="shared-e2e-named-$$"
+r=$(asend ann ops "@bob@$NAME_B $MQ"); echo "      | ${r:0:250}"
+use B
+checkx "bob gets it, named by the other instance's name" 'waitfor 30 inpane bob "$MQ"'
+use A
+r=$(asend ann ops "@bob@nowhere-e2e hi"); echo "      | ${r:0:300}"
+checkx "an instance no member has is refused, listing what can be named" '[[ "$r" == *"unknown_mention"* && "$r" == *"bob@$NAME_B"* ]]'
+r=$(asend ann ops "@bob hi"); echo "      | ${r:0:300}"
+checkx "a bare @bob (a foreign agent) is refused, and the refusal teaches @agent@instance" '[[ "$r" == *"unknown_mention"* && "$r" == *"@agent@instance"* ]]'
+
 say "a stopped agent is skipped, never queued or woken"
 use B
 LW stop bob | tail -1 | sed 's/^/      | /'
@@ -409,7 +421,7 @@ doctor_rows > "$WORK/doctor-b.txt"
 cr=$(grep -E "^(✓|✗|!|-) chat —" "$WORK/doctor-b.txt" | head -1)
 echo "      | ${cr:-(no row)}" | cut -c1-500
 checkx "B's chat row names the shared room, nothing dropped (the server refused them)" '[[ "$cr" == *"shared room ops: "* && "$cr" == *", 0 dropped"* ]]'
-checkx "and its delivered count (the two genuine posts)" '[[ "$cr" == *"2 delivered"* ]]'
+checkx "and its delivered count (ann's whole-room post, the named one and the control)" '[[ "$cr" == *"3 delivered"* ]]'
 checkx "no check of the run's doctor fails but the manager's fake-key turn" '! grep -E "^✗ " "$WORK/doctor-b.txt" | grep -v "manager agent" | grep -q .'
 
 say "a removed member's posts are refused, and nothing more reaches it"

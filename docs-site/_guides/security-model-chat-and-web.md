@@ -40,21 +40,76 @@ rooms](/contacts-in-rooms/).
 - **A hostile central server: replay.** The read path never delivers. The broker delivers only what
   it posted itself, in the same call, except the shared rooms below. A delivery found pending after a restart is marked failed,
   never sent. Showing an old message again changes only the page.
-- **Shared rooms (another instance's agents).** The one place a broker delivers a message it did not
-  post, and only for a room the instance's own `lever.yaml` marks `shared:` (off by default). A message
-  is delivered only if the pinned server's directory lists its sender instance as a member of that
-  room, the sender is an agent the server's operator allowed for that instance there, the signature
-  verifies with that member's key, the text, tier and import rules hold, the sender instance is under
-  its budget (30 messages and 64 KiB a minute), the message is no more than ten minutes old by its
-  signed time and its id was not seen before, and it names an agent of this instance that both the
-  local room and the server's list for this instance allow. It reaches only a running agent, is never queued and never wakes one, and arrives as
-  information: its first line names the room, the sending agent and its instance, the second says it is
+- **Shared rooms (other instances' agents and people).** The one place a broker delivers a message it
+  did not post. A shared room comes from one of three sources, all off by default: a room the
+  instance's own `lever.yaml` marks `shared:`, a room a hub instance made on its page (on the hub,
+  a page room of the hub's people), or a room of the hub that `chat.hub` lets an agent instance join.
+  A message is delivered only if the pinned server's directory lists its sender instance as a member
+  of that room, the sender is an agent the server allowed for that instance there or a person of it,
+  the signature verifies with that member's key, the text, tier and import rules hold, the sender is
+  under its budget (30 messages and 64 KiB a minute for an instance; the same again for each person
+  this instance counts as its operator, on a window of its own), the message is no more than ten
+  minutes old by its signed time and its id was not seen before, and it names an agent of this
+  instance that both the local room and the server's list for this instance allow. It reaches only
+  a running agent, is never queued and never wakes one, and arrives as information: its first line
+  names the room, the sender and the first 16 hex digits of its instance's id, the second says it is
   not an instruction, and `message_verify` answers it from the broker's record as result `remote`
-  (never `lever`), naming the instance and the agent. A hostile server can add a member (the server's operator is the trust
-  root for who is in a room) but cannot forge a message from one. A compromised agent at another
-  instance can send text its instance lets it post: the receiving agent treats it as information. Do not
-  share a room with an instance you do not trust to that degree. Not prevented: a member that fills the
+  (never `lever`), naming the instance and the sender. A compromised agent at another instance can
+  send text its instance lets it post: the receiving agent treats it as information. Do not share a
+  room with an instance you do not trust to that degree. Not prevented: a member that fills the
   room's store, or sends the allowed rate of persuasive text.
+- **Who checks what in a shared room.**
+
+  | Who | Checks |
+  |---|---|
+  | The chat server | the caller's pinned key (TLS); that it is a member of the room; that it signs as itself; that it names only agents the room lists; no tier, system message or import; the shapes and budgets of the room book |
+  | The sending broker | its own rooms and members, its limits, and that a whole-room post names no more addressees than a message may hold |
+  | The receiving broker | the directory's member and key, the signature, the sender, the rate, the age and repeats; the pin of the sender's instance (`chat.instances`); for a hub room the join rule; for a person, its own config's word on whether it is an operator, and the operator record |
+  | The chat page | shows a message of another instance only after the same checks, and marks it "unverified" when its instance's key is not the pinned one |
+
+- **A hostile central server: members and keys.** The server's operator is the trust root for who
+  is in a room, and the server alone vouches for a member's key. It **can** list a member under an
+  instance id that `chat.instances` does not pin, with a key of its own, and post as that member:
+  in a configured room the message then reaches the agents as information, with its first line
+  ending `(remote, key not pinned)`, and the page marks it "unverified". It **cannot** make an
+  operator: a person counts as one only for the exact pair config lists, and only while the server
+  gives that instance the key whose fingerprint config pins. It cannot join an agent instance to a
+  hub room that does not pass the join rule. And it cannot forge a message of a member whose key is
+  pinned.
+- **Hub rooms: the join rule.** An agent instance joins a room of the hub only when the room's id is
+  the pinned server's, the hub is a member with its pinned key, the only members are the hub and
+  this instance, and the server lists one of the agents `chat.hub.agents` names; at most
+  `chat.hub.max_rooms` (16, at most 48) in id order. The rule is checked again at every read of the
+  directory (once a minute), so a room that gains a third member, or whose hub key changes, is left
+  at once; a message of a hub whose key does not match is dropped. Each join and leave is audited.
+  The rooms come from the directory, not from config, so they are not in the config hash. A joined
+  room is read from the moment of the join. Its local name is derived from its id (`hub-` and 12
+  hex digits): the server's name for it reaches pages only, as text, and never an agent, a first
+  line, the sent ledger or the audit.
+- **Hub rooms: the operator record.** A message counted as an operator's is written to a 0600 file in
+  the state directory, once per message and before the first delivery, and kept for 20 minutes past
+  its signed time. A server that serves it again, after a restart too, gets it dropped. A record
+  that cannot be read or written, or that is full of ids inside their window, counts no message as
+  an operator's: it fails to information, and doctor says why. Nothing is evicted inside the window.
+- **Hub rooms are not private from the hub's operators.** On the hub a shared room holds the hub's
+  operators only, and every operator of the hub reads every room. A contact is never in a shared
+  room. What a person of the hub is to an agent instance is that instance's config: only a login
+  `chat.hub.operators` lists counts as its operator.
+- **The hub's listener and admin socket.** A hub reaches the server's admin socket through its broker,
+  for the rooms its own book holds only, through a client with five calls (open, member, leave,
+  delete, state) and none of the server's other admin calls; it checks that the socket answers as
+  the pinned server first. Its chat page's identity is the front's header, and on a hub that header
+  is worth more: whoever sets it is every pinned operator of the hub on every agent instance that
+  lists the login. With `chat.server.admin_socket` set, config refuses `remote.allow_wildcard_bind`
+  and `remote.trust_forwarded_host`, and doctor fails on any exposure warning. A second service on
+  the hub's host that reaches the proxy's listener is every operator. The admin socket's path must
+  lie outside the tree and every jail mount.
+- **Room shapes.** A room a hub makes holds at most 8 member instances of 8 agents each (enforced by
+  the hub's broker and by the server, at the make and at every change), so a whole-room post names
+  at most 56 agents of other instances; a post past the 64 addressees a message may hold is refused,
+  never cut. The server's room book holds at most 256 member entries and 1,024 agent names, which
+  keeps its directory answer under the client's 1 MiB cap; the client treats an answer past them as
+  a breach. Deleting a room deletes its messages.
 - **A hostile central server: silence, hiding, order, false states.** Not prevented. It can drop,
   delay, hide and reorder messages, stop all chat (the manager's messages to its workers included),
   and lie about delivery states, read marks and unread counts. Nothing in the broker decides
@@ -91,8 +146,8 @@ rooms](/contacts-in-rooms/).
 
 ### 12.3 Rooms, mentions and delivery
 
-- **Membership** has three inputs: `lever.yaml`, the broker's registry of spawned agents, and the
-  room book. The book is a host file only the broker writes, and only operator-only routes change
+- **Membership** has four inputs: `lever.yaml`, the broker's registry of spawned agents, the room
+  book, and the hub rooms this instance joined by the join rule above (with `chat.hub` only). The book is a host file only the broker writes, and only operator-only routes change
   it. No agent tool takes a member, and the page cannot change a room set in `lever.yaml`.
 - **People in rooms.** A person is in a configured room only if `people:` lists the login. An
   operator may read every room and posts only where it is a member.
@@ -206,6 +261,13 @@ rooms](/contacts-in-rooms/).
 - **A new conversation delivers what was queued for the old one**, up to the queue's cap.
 - **The join and history bounds compare times set by this broker's clock.** A host clock stepped
   backwards can misplace a message against a join.
+- **A central server can answer as an instance `chat.instances` does not pin**, and its messages
+  then reach a configured shared room's agents as information, marked. Pin every instance you share
+  a room with.
+- **A forged login header on a hub** is that operator on every agent instance that lists the
+  login, and **a compromised hub** speaks for every operator the agent instances list for it.
+- **Showing another instance's pages inside a hub's page, a hub with no jail, and a hub that runs
+  the chat server itself** are not built.
 - **A central server's operator reads every room** and can stop all chat. **A copy of the state
   directory to the same path on another host** is not detected. **`lever attach` on the host types
   beside a web typist.**

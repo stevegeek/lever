@@ -98,6 +98,22 @@ the tree, creates only links that cannot leave it, and renames git configuration
 restored tree runs nothing an agent planted. The store holds the tree's secrets, apart from the
 manager's broker ticket, which is only hashed.
 
+**If the chat server, a hub or another instance is compromised** (shared rooms; see [the chat
+server](/chat-server/#shared-rooms-from-an-instance) and [§12](/security-model/chat-and-web/)):
+
+| What is compromised | What it can do | What it cannot do |
+|---|---|---|
+| The central chat server (its host or its key) | read every room of every instance it serves; drop, delay or hide messages; list a member under an instance id that `chat.instances` does not pin, with a key of its own, and post as it (the agents get it as information, marked "key not pinned"; the page marks it "unverified") | forge a message of a pinned instance; make anyone an operator of an instance; make an agent instance join a hub room that fails the join rule; cause a delivery to a stopped agent |
+| A hub's key (its identity in the state directory) | post as the hub in its rooms; a post as a login that an agent instance's `chat.hub.operators` lists is that instance's operator's word to the agents its `chat.hub.agents` lists, in those rooms only | reach an agent `chat.hub.agents` does not list, or any agent of an instance that does not name the hub in `chat.hub`; grant a capability or a directive |
+| The hub's host | as the hub's key, and also the server's admin socket on that host: make, change and delete any shared room of the server | change an agent instance's config, pins or join rule |
+| A hub's web front, or a forged login header on the hub | act as that login on the hub's page: make and delete the hub's rooms, read them, and post as the person, an operator's word on every instance that lists the login | anything the hub's own key could not do |
+| Another instance (an agent or a person of it) | post the text its instance lets it post, at the allowed rate; to your agents it is information | count as your operator, unless your config lists that exact login and pins its instance's key |
+
+The hub key is a trust root for every agent instance that names it in `chat.hub`: on a suspected
+leak, rotate it on the hub (`lever identity rotate`), have the server pin the new card, and change
+the fingerprint in each agent instance's `chat.instances`. Until then the agent instances refuse the
+hub's rooms, since its key no longer matches the pin.
+
 ## 8. What this model does *not* claim
 
 - **Data-exfiltration protection.** The bound is on host-secret and LAN reach, **not** on

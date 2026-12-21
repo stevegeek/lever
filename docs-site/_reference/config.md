@@ -352,6 +352,15 @@ chat:
   #   url: https://relay.example.com:7443
   #   card: pins/relay.card.json
   #   fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9"
+  #   admin_socket: /var/lib/lever-chat/admin/admin.sock   # a hub only
+  # instances:                                 # pins of other instances' keys
+  #   - instance: "<id: lever identity show on that instance>"
+  #     fingerprint: "<its fingerprint>"
+  # hub:                                       # join the rooms a hub makes
+  #   instance: "<the hub's id, pinned in instances>"
+  #   operators: [you@example.com]
+  #   agents: [planner]
+  #   max_rooms: 16
 ```
 
 | Key | Type | Required | Default | Meaning |
@@ -360,6 +369,13 @@ chat:
 | `server.url` | string | yes, central | - | `https://<host>[:<port>]`, no path. |
 | `server.card` | path | yes, central | - | The server's card (`lever chat card` on its host). Read at load; it may not be in the tree or reached through a symbolic link, and it must be a server's card with a valid signature. |
 | `server.fingerprint` | string | yes, central | - | The card's fingerprint, eight groups of four hex digits, got from the server's operator by another channel. A card whose fingerprint differs fails the load: this is the pin. |
+| `server.admin_socket` | path | no | - | Makes this instance a [hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances): the absolute, clean path of the central server's admin socket (`<state>/admin/admin.sock`) on this host, through which operators make shared rooms on the chat page. Any process that reaches the socket is the server's full admin: it must lie outside the tree and every jail mount. With it set, `remote.allow_wildcard_bind` and `remote.trust_forwarded_host` are refused, and `lever doctor` fails on any warning about the proxy's exposure. |
+| `instances` | list | no | `[]` | Pins of other instances of the central server: `{instance, fingerprint}`, the id and fingerprint `lever identity show` prints on that instance, got from its operator by another channel. A message of another instance counts as that instance's only while the server gives the id the key with this fingerprint; otherwise it is marked "unverified" ([pinning](/chat-server/#pinning-other-instances-chatinstances)). At most 64, each id once; an id that a room's `shared.operators` also pins must have the same fingerprint. Needs a central `server`. |
+| `hub` | object | no | - | Join the rooms a hub makes, with no `rooms[]` entry for each ([a hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances)). Needs a central `server`. |
+| `hub.instance` | string | yes, with `hub` | - | The hub's instance id. It must be pinned in `instances`, and may not be the chat server's own id. |
+| `hub.operators` | list | no | `[]` | Logins of the hub whose posts in its rooms count as this instance's operator's, while the hub's key matches its pin. At most 32. Every other person of the hub is information. |
+| `hub.agents` | list | **yes**, with `hub` | - | This instance's agents (declared workers, or the manager by the app name) that may join the hub's rooms. Only the ones the server lists for this instance in a room join it. |
+| `hub.max_rooms` | int | no | `16` | The most hub rooms joined, in the order of their ids; 1 to 48. |
 
 ### `shared_folders[]`
 

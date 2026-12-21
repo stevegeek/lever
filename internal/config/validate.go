@@ -326,6 +326,9 @@ func registryAllowed(ref string, prefixes []string) bool {
 // Validate checks the config's shape without touching the host; CheckHost
 // does the host probes.
 func (a *App) Validate() error {
+	if a.IsHub() {
+		return a.validateHub()
+	}
 	if a.Name == "" {
 		return fmt.Errorf("config: name is required")
 	}

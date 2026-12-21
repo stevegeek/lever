@@ -1,0 +1,263 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stevegeek/lever/internal/identity"
+	"gopkg.in/yaml.v3"
+)
+
+const hubRemote = "remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@example.com, {login: other@example.com, handle: other}]\n"
+
+// writeHub writes a hub config whose chat.server pins a fresh server card,
+// with top added after the hub line and remote as the remote block.
+func writeHub(t *testing.T, hub, top, remote string) string {
+	t.Helper()
+	c := serverCard(t, identity.KindServer)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "relay.card.json"), c.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "name: hub\ndescription: the rooms\n" + hub + top +
+		"chat:\n  server:\n    url: https://relay.example.com:7443\n    card: relay.card.json\n    fingerprint: \"" + c.Fingerprint() + "\"\n" + remote
+	p := filepath.Join(root, "lever.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestHubLoads(t *testing.T) {
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	app, err := LoadHubAware(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.IsHub() || app.Name != "hub" || app.Tree != "" {
+		t.Fatalf("app = %+v", app)
+	}
+	if _, ok := app.ChatServerCard(); !ok {
+		t.Fatal("no server card")
+	}
+	if !filepath.IsAbs(app.Chat.Server.Card) {
+		t.Fatalf("card %q not resolved", app.Chat.Server.Card)
+	}
+}
+
+// Every loader that is not hub-aware refuses a hub before reading it further.
+func TestLoadRefusesHub(t *testing.T) {
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	for name, load := range map[string]func(string) (*App, error){
+		"Load": Load, "LoadNoHostChecks": LoadNoHostChecks, "LoadLever1x": LoadLever1x,
+	} {
+		if _, err := load(p); !errors.Is(err, ErrHubConfig) {
+			t.Errorf("%s: %v, want ErrHubConfig", name, err)
+		}
+	}
+	// So does one with a manager in it: refused as a hub, not loaded as an instance.
+	p = writeHub(t, "hub: {}\n", "backend: orbstack\ntree: ws\nmanager:\n  image: x\n", hubRemote)
+	if _, err := Load(p); !errors.Is(err, ErrHubConfig) {
+		t.Errorf("Load of a hub with a manager: %v", err)
+	}
+	// A hub brought in through a merge key is a hub too.
+	merged := writeHub(t, "base: &b {hub: {}}\n<<: *b\n", "", hubRemote)
+	if _, err := Load(merged); !errors.Is(err, ErrHubConfig) {
+		t.Errorf("merged hub: %v", err)
+	}
+	if _, err := LoadHubAware(merged); err == nil || !strings.Contains(err.Error(), "not allowed on a hub") {
+		t.Errorf("merged hub through LoadHubAware: %v", err)
+	}
+}
+
+func TestHubDetectionForms(t *testing.T) {
+	for name, tc := range map[string]struct{ hub, want string }{
+		"no value":   {"hub:\n", `write "hub: {}"`},
+		"null":       {"hub: ~\n", `write "hub: {}"`},
+		"scalar":     {"hub: true\n", `write "hub: {}"`},
+		"list":       {"hub: []\n", `write "hub: {}"`},
+		"with a key": {"hub: {x: 1}\n", `write "hub: {}"`},
+	} {
+		p := writeHub(t, tc.hub, "", hubRemote)
+		for lname, load := range map[string]func(string) (*App, error){"Load": Load, "LoadHubAware": LoadHubAware} {
+			if _, err := load(p); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s %s: %v (want %q)", name, lname, err, tc.want)
+			}
+		}
+	}
+	// No hub key: an ordinary config, not a hub.
+	if hub, err := detectHub([]byte("name: x\n")); hub || err != nil {
+		t.Fatalf("detectHub = %v, %v", hub, err)
+	}
+	// The Hub type refuses the same forms when decoded directly.
+	for _, doc := range []string{"true", "[]", "{x: 1}"} {
+		var n struct {
+			Hub *Hub `yaml:"hub"`
+		}
+		if err := yaml.Unmarshal([]byte("hub: "+doc), &n); err == nil {
+			t.Errorf("hub: %s decoded", doc)
+		}
+	}
+}
+
+// Structural: any top-level key but name, description, hub, chat and remote
+// is refused, a key no version of lever has among them.
+func TestHubRefusesTopLevelKeys(t *testing.T) {
+	for _, k := range []string{
+		"backend: orbstack", "egress: closed", "tree: ws", "manager: {image: x}", "workers: []",
+		"templates: []", "templates_dir: t", "rooms: []", "security: {require_image_digest: true}",
+		"broker: {llm_auth: subscription}", "operator: {allowed_signers: s}", "shared_folders: []",
+		"disk: 10GiB", "nested_virt: true", "cpus: 2", "memory: 4GiB", "host_swap: true",
+		"guest_kernel: hwe", "guest_profile: small", "tree_backup: {enabled: true}",
+		"ssh: {}", "a_future_key: 1",
+	} {
+		p := writeHub(t, "hub: {}\n", k+"\n", hubRemote)
+		_, err := LoadHubAware(p)
+		key, _, _ := strings.Cut(k, ":")
+		if err == nil || !strings.Contains(err.Error(), "not allowed on a hub") && !strings.Contains(err.Error(), "removed") {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+}
+
+// For an App built in code, validateHub refuses every field but the allowed
+// ones, by reflection.
+func TestValidateHubStructural(t *testing.T) {
+	base := func() App {
+		return App{Name: "hub", Hub: &Hub{},
+			Chat:   Chat{Server: ChatServer{URL: "https://relay.example.com", Card: "/c", Fingerprint: hubFP}},
+			Remote: Remote{Enabled: true, BaseURL: "https://hub.example.com", AllowedUsers: []RemoteUser{{Login: "boss@example.com"}}}}
+	}
+	a := base()
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		set  func(*App)
+		want string
+	}{
+		"backend":        {func(a *App) { a.Backend = "lima" }, "backend is not allowed on a hub"},
+		"tree":           {func(a *App) { a.Tree = "ws" }, "tree is not allowed"},
+		"manager":        {func(a *App) { a.Manager.Image = "x" }, "manager is not allowed"},
+		"workers":        {func(a *App) { a.Workers = []Worker{{Name: "w"}} }, "workers is not allowed"},
+		"templates_dir":  {func(a *App) { a.TemplatesDir = "t" }, "templates_dir is not allowed"},
+		"broker":         {func(a *App) { a.Broker.LLMAuth = LLMAuthAPIKey }, "broker is not allowed"},
+		"operator":       {func(a *App) { a.Operator.SigningKey = "k" }, "operator is not allowed"},
+		"tree_backup":    {func(a *App) { a.TreeBackup.Enabled = true }, "tree_backup is not allowed"},
+		"cpus":           {func(a *App) { a.CPUs = 2 }, "cpus is not allowed"},
+		"chat.hub":       {func(a *App) { a.Chat.Hub = &ChatHub{} }, "chat.hub is for an agent instance"},
+		"local chat":     {func(a *App) { a.Chat.Server = ChatServer{} }, "needs a central chat.server"},
+		"remote off":     {func(a *App) { a.Remote.Enabled = false }, "needs remote.enabled: true"},
+		"room_contacts":  {func(a *App) { a.Remote.RoomContacts = []string{"x"} }, "remote.room_contacts is not available"},
+		"labels_file":    {func(a *App) { a.Remote.LabelsFile = "l" }, "remote.labels_file is not available"},
+		"agent_messages": {func(a *App) { a.Remote.AgentMessages.Enabled = true }, "remote.agent_messages is not available"},
+		"push":           {func(a *App) { a.Remote.Push.Enabled = true }, "remote.push is not available"},
+		"files":          {func(a *App) { a.Remote.Files.Enabled = true }, "remote.files is not available"},
+		"voice":          {func(a *App) { a.Remote.Voice.Enabled = true }, "remote.voice is not available"},
+		"wildcard":       {func(a *App) { a.Remote.AllowWildcardBind = true }, "remote.allow_wildcard_bind is not available"},
+		"forwarded host": {func(a *App) { a.Remote.TrustForwardedHost = true }, "remote.trust_forwarded_host is not available"},
+		"bind":           {func(a *App) { a.Remote.Bind = "10.0.0.1" }, "must be a loopback address"},
+		"bind wildcard":  {func(a *App) { a.Remote.Bind = "0.0.0.0" }, "must be a loopback address"},
+		"contact": {func(a *App) {
+			a.Remote.AllowedUsers = append(a.Remote.AllowedUsers, RemoteUser{Login: "c@x", Tier: TierContact, Agents: []string{"hub"}})
+		}, "is a contact"},
+		"user files": {func(a *App) {
+			f := false
+			a.Remote.AllowedUsers[0].Files = &f
+		}, "is a contact or names agents, files or voice"},
+		"no name":  {func(a *App) { a.Name = "" }, "name is required"},
+		"bad name": {func(a *App) { a.Name = "Hub" }, "must match"},
+	} {
+		a := base()
+		tc.set(&a)
+		if err := a.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v (want %q)", name, err, tc.want)
+		}
+	}
+	// A loopback bind other than the default is fine.
+	a = base()
+	a.Remote.Bind = "::1"
+	if err := a.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHubRemoteRules(t *testing.T) {
+	for name, tc := range map[string]struct{ remote, want string }{
+		"remote off":  {"remote:\n  enabled: false\n", "needs remote.enabled: true"},
+		"no remote":   {"", "needs remote.enabled: true"},
+		"push":        {hubRemote + "  push: {enabled: true}\n", "remote.push is not available"},
+		"files":       {hubRemote + "  files: {enabled: true}\n", "remote.files is not available"},
+		"wildcard":    {hubRemote + "  bind: 0.0.0.0\n  allow_wildcard_bind: true\n", "remote.allow_wildcard_bind is not available"},
+		"private ip":  {hubRemote + "  bind: 10.1.2.3\n", "must be a loopback address"},
+		"contact":     {"remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@x, {login: c@x, tier: contact, agents: [hub]}]\n", "is a contact"},
+		"no operator": {"remote:\n  enabled: true\n  base_url: https://hub.example.com\n", "needs an operator login"},
+	} {
+		if _, err := LoadHubAware(writeHub(t, "hub: {}\n", "", tc.remote)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v (want %q)", name, err, tc.want)
+		}
+	}
+	// chat.hub is refused, a pin of a member instance is kept.
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	b, _ := os.ReadFile(p)
+	withPin := strings.Replace(string(b), "remote:", "  instances: [{instance: "+hubID+", fingerprint: \""+hubFP+"\"}]\nremote:", 1)
+	if err := os.WriteFile(p, []byte(withPin), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if app, err := LoadHubAware(p); err != nil || len(app.Chat.Instances) != 1 {
+		t.Fatalf("pin: %v", err)
+	}
+	withHub := strings.Replace(withPin, "remote:", "  hub: {instance: "+hubID+", agents: [hub]}\nremote:", 1)
+	if err := os.WriteFile(p, []byte(withHub), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "chat.hub is for an agent instance") {
+		t.Fatalf("chat.hub: %v", err)
+	}
+}
+
+func TestHubHostPaths(t *testing.T) {
+	p := writeHub(t, "hub: {}\n", "", hubRemote)
+	if err := os.Chmod(p, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Fatalf("group-writable: %v", err)
+	}
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	root := filepath.Dir(p)
+	write := func(s string) {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A card behind a "..".
+	if err := os.MkdirAll(filepath.Join(root, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(strings.Replace(string(b), "card: relay.card.json", "card: d/../relay.card.json", 1))
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), `no ".."`) {
+		t.Fatalf("dotdot card: %v", err)
+	}
+	// An admin socket that is a symbolic link.
+	link := filepath.Join(root, "admin.sock")
+	if err := os.Symlink(filepath.Join(root, "elsewhere"), link); err != nil {
+		t.Fatal(err)
+	}
+	write(strings.Replace(string(b), "    fingerprint:", "    admin_socket: "+link+"\n    fingerprint:", 1))
+	if _, err := LoadHubAware(p); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("linked admin socket: %v", err)
+	}
+	// An ordinary config still loads through LoadHubAware, with its host checks.
+	c := serverCard(t, identity.KindServer)
+	inst := centralConfig(t, "pins/relay.card.json", c.Marshal(), c.Fingerprint())
+	if app, err := LoadHubAware(inst); err != nil || app.IsHub() {
+		t.Fatalf("ordinary config: %v", err)
+	}
+}

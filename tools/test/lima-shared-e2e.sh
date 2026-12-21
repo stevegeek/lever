@@ -59,7 +59,7 @@ export PATH="$(cd "$REPO_ROOT" && go env GOROOT)/bin:$PATH" LEVER_PROGRESS=plain
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 USED=" "
 pick() { local p; while :; do p=$((21000 + RANDOM % 8000)); port_busy $p || [[ "$USED" == *" $p "* ]] || break; done; USED="$USED$p "; echo $p; }
-JPA=$(pick); APA=$(pick); JPB=$(pick); APB=$(pick); CP=$(pick); WP_=$(pick)
+JPA=$(pick); APA=$(pick); JPB=$(pick); APB=$(pick); CP=$(pick); WP_=$(pick); RPA=$(pick); RPB=$(pick)
 
 case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac
 AGENT_IMAGE="lever.local/$AGENT_NAME:$ARCH"
@@ -199,11 +199,24 @@ checkx "the server's card and fingerprint are printed" '[ -s "$WORK/pins/relay.c
 # conf <A|B> [rooms block]: lever.yaml of an instance.
 conf() {
 	use "$1"
-	local jp ap IMG_LINE="" ROOMS_BLOCK=""
+	local jp ap rp person operators="" IMG_LINE="" ROOMS_BLOCK="" REMOTE_BLOCK=""
+	if [ "$1" = A ]; then person=alice@a.test; rp=$RPA; else person=bob@b.test; rp=$RPB; fi
+	[ "$1" = A ] && [ "${2:-}" = shared ] && operators="
+      operators: [{ instance: \"${ID[B]}\", login: bob@b.test, fingerprint: \"${FP[B]}\" }]"
+	# Each instance has a person in the room. A counts B's person as its
+	# operator there; B lists nobody, so A's person is information to B.
+	REMOTE_BLOCK="remote:
+  enabled: true
+  base_url: \"https://shared-$1.example.invalid\"
+  port: $rp
+  allowed_users:
+    - $person"
 	[ "${2:-}" = shared ] && ROOMS_BLOCK="rooms:
   - name: ops
     members: [$AG]
-    shared: { id: \"$RID\" }"
+    people: [$person]
+    shared:
+      id: \"$RID\"$operators"
 	[ -f "$INST/img.tar" ] && IMG_LINE="  image_tar: img.tar"
 	if [ "$1" = A ]; then jp=$JPA; ap=$APA; else jp=$JPB; ap=$APB; fi
 	cat > "$INST/lever.yaml" <<EOF
@@ -225,6 +238,7 @@ workers:
     obtain: []
     resources: {memory: 768MiB}
 $ROOMS_BLOCK
+$REMOTE_BLOCK
 chat:
   server:
     url: https://127.0.0.1:$CP
@@ -382,6 +396,61 @@ checkx "an instance no member has is refused, listing what can be named" '[[ "$r
 r=$(asend ann ops "@bob hi"); echo "      | ${r:0:300}"
 checkx "a bare @bob (a foreign agent) is refused, and the refusal teaches @agent@instance" '[[ "$r" == *"unknown_mention"* && "$r" == *"@agent@instance"* ]]'
 
+say "people of both instances take part in the room"
+# A person's post goes through the broker's operator socket, as the remote
+# proxy would send it: psend <A|B> <text> <key>.
+psend() {
+	local who=alice@a.test st="$WORK/a/.lever-state"
+	[ "$1" = B ] && who=bob@b.test && st="$WORK/b/.lever-state"
+	curl -sS --unix-socket "$st/operator.sock" -X POST http://lever/operator/chat/send \
+		-d "$(python3 -c 'import json, sys; print(json.dumps({"login": sys.argv[1], "room": sys.argv[2], "text": sys.argv[3], "key": sys.argv[4]}))' "$who" "$RID" "$2" "$3")"
+}
+phist() {
+	local who=alice@a.test st="$WORK/a/.lever-state"
+	[ "$1" = B ] && who=bob@b.test && st="$WORK/b/.lever-state"
+	curl -sS --unix-socket "$st/operator.sock" -G http://lever/operator/chat/history --data-urlencode "login=$who" --data-urlencode "room=$RID"
+}
+PA_="person-a-$$"; PB_="person-b-$$"
+r=$(psend A "$PA_ ship the page first" kpa1); echo "      | ${r:0:200}"
+use B
+checkx "alice (instance A) posts once and bob (an agent of B) gets it" 'waitfor 30 inpane bob "$PA_"'
+REF=$(paneref bob "$PA_")
+v=$(averify bob "$REF"); echo "      | ${v:0:300}"
+checkx "as a person of A, information only (B lists nobody as its operator)" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"person\":\"alice@a.test\""* && "$v" == *"\"instance\":\"${ID[A]}\""* && "$v" != *"\"tier\""* ]]'
+checkx "the pane's first line says so" 'inpane bob "from person alice@a.test of instance ${ID[A]:0:8} (remote)"'
+r=$(psend B "$PB_ ship the page first" kpb1); echo "      | ${r:0:200}"
+use A
+checkx "bob (instance B) posts once and ann (an agent of A) gets it" 'waitfor 30 inpane ann "$PB_"'
+REF=$(paneref ann "$PB_")
+v=$(averify ann "$REF"); echo "      | ${v:0:300}"
+checkx "as A's operator: A's own config lists that instance and login" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"person\":\"bob@b.test\""* && "$v" == *"\"tier\":\"operator\""* ]]'
+use B
+AB_="answer-from-bob-$$"
+r=$(asend bob ops "$AB_"); echo "      | ${r:0:200}"
+use A
+AA_="answer-from-ann-$$"
+r=$(asend ann ops "$AA_"); echo "      | ${r:0:200}"
+# hasmsg <A|B> <python expression over m>: the person's page history of that
+# instance has a message m for which the expression is true.
+hasmsg() {
+	phist "$1" | python3 -c 'import json, sys
+try:
+    ms = json.load(sys.stdin)["messages"]
+except (ValueError, KeyError):
+    sys.exit(2)
+sys.exit(0 if any(eval(sys.argv[1], {}, {"m": m}) for m in ms) else 1)' "$2"
+}
+chk_a_sees_bob() { hasmsg A "m.get('from_kind') == 'remote' and m.get('from') == 'bob' and m.get('instance') == '$NAME_B' and '$AB_' in m.get('text', '')"; }
+chk_b_sees_alice() { hasmsg B "m.get('person') == 'alice@a.test' and '$PA_' in m.get('text', '')"; }
+chk_b_sees_ann() { hasmsg B "m.get('from_kind') == 'remote' and m.get('from') == 'ann' and '$AA_' in m.get('text', '')"; }
+chk_a_marks_bob() { hasmsg A "m.get('person') == 'bob@b.test' and m.get('tier') == 'operator'"; }
+chk_b_marks_alice() { hasmsg B "m.get('person') == 'alice@a.test' and m.get('tier') == 'operator'"; }
+checkx "alice's page (A) shows bob's answer, as an agent of B" 'waitfor 30 chk_a_sees_bob'
+checkx "bob's page (B) shows alice's post as her" 'waitfor 30 chk_b_sees_alice'
+checkx "and ann's answer, as an agent of A" 'waitfor 30 chk_b_sees_ann'
+checkx "A's page marks bob's post as from an operator here" 'chk_a_marks_bob'
+checkx "B's page does not mark alice's post (B lists nobody)" '! chk_b_marks_alice'
+
 say "a stopped agent is skipped, never queued or woken"
 use B
 LW stop bob | tail -1 | sed 's/^/      | /'
@@ -421,7 +490,7 @@ doctor_rows > "$WORK/doctor-b.txt"
 cr=$(grep -E "^(✓|✗|!|-) chat —" "$WORK/doctor-b.txt" | head -1)
 echo "      | ${cr:-(no row)}" | cut -c1-500
 checkx "B's chat row names the shared room, nothing dropped (the server refused them)" '[[ "$cr" == *"shared room ops: "* && "$cr" == *", 0 dropped"* ]]'
-checkx "and its delivered count (ann's whole-room post, the named one and the control)" '[[ "$cr" == *"3 delivered"* ]]'
+checkx "and its delivered count (ann's whole-room post, the named one, alice's and the control)" '[[ "$cr" == *"4 delivered"* ]]'
 checkx "no check of the run's doctor fails but the manager's fake-key turn" '! grep -E "^✗ " "$WORK/doctor-b.txt" | grep -v "manager agent" | grep -q .'
 
 say "a removed member's posts are refused, and nothing more reaches it"

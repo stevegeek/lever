@@ -460,3 +460,36 @@ func TestPostRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestRemotePersonKinds(t *testing.T) {
+	const inst = "11111111-2222-4333-8444-555555555555"
+	for _, op := range []bool{false, true} {
+		k := RemotePersonKind(inst, "Boss@x.org", op)
+		if k == "" || !ValidKind(k) {
+			t.Fatalf("kind %q", k)
+		}
+		i, l, gotOp, ok := ParseRemotePersonKind(k)
+		if !ok || i != inst || l != "boss@x.org" || gotOp != op {
+			t.Fatalf("parse %q: %q %q %v %v", k, i, l, gotOp, ok)
+		}
+		// Neither is an agent's kind, a web kind or a worker's.
+		if _, _, ok := ParseRemoteKind(k); ok {
+			t.Errorf("%q parses as an agent's remote kind", k)
+		}
+		if _, _, ok := ParseWebKind(k); ok {
+			t.Errorf("%q parses as a web kind", k)
+		}
+	}
+	if RemotePersonKind(inst, "has space", false) != "" || RemotePersonKind("nope", "a@x", false) != "" {
+		t.Error("a bad login or instance made a kind")
+	}
+	for _, bad := range []string{"remoteperson:", "remoteop:" + inst, "remoteop:" + inst + "/", "remoteperson:" + inst + "/A@X", "remoteop:x/a@x"} {
+		if ValidKind(bad) {
+			t.Errorf("%q is a valid kind", bad)
+		}
+	}
+	// An agent's kind is never read as a person's.
+	if _, _, _, ok := ParseRemotePersonKind(RemoteKind(inst, "planner")); ok {
+		t.Error("an agent's kind parsed as a person's")
+	}
+}

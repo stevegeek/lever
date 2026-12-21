@@ -979,3 +979,43 @@ func TestBetweenFallsBackToARoomWithPeople(t *testing.T) {
 		t.Fatalf("Between(s2, c) = %q %v, want %s", r, ok, pk1)
 	}
 }
+
+// A shared room may hold this instance's people (never a contact), and
+// counts another instance's person as its operator only when its config lists
+// that instance and login for that room.
+func TestSharedRoomPeopleAndOperators(t *testing.T) {
+	const sid = "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef"
+	const other = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	base := Config{Manager: "lead", Workers: []string{"w"}, Operators: []string{"op@x"}, Contacts: map[string][]string{"c@x": {"w"}}, RoomContacts: []string{"c@x"},
+		Named: []Named{{Name: "dev", Members: []string{"w"}, People: []string{"op@x"},
+			Shared: &Shared{ID: sid, Operators: []SharedOperator{{Instance: other, Login: "boss@x", Fingerprint: "0123456789abcdef0123456789abcdef"}}}}}}
+	tb, err := New(base, fixtureRegistry(), fixtureBook())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tb.May(User("op@x"), Post, NamedRoom("dev")) {
+		t.Fatal("this instance's person is not in its shared room")
+	}
+	for _, tc := range []struct {
+		inst, login string
+		want        bool
+	}{
+		{other, "boss@x", true},
+		{other, "someone@x", false},
+		{"11111111-2222-4333-8444-555555555555", "boss@x", false},
+	} {
+		fp, got := tb.SharedOperatorPin(sid, tc.inst, tc.login)
+		if got != tc.want || got && fp != "0123456789abcdef0123456789abcdef" {
+			t.Errorf("SharedOperatorPin(%s, %s) = %q %v", tc.inst, tc.login, fp, got)
+		}
+	}
+	if _, ok := tb.SharedOperatorPin("22222222-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", other, "boss@x"); ok {
+		t.Error("another room's id counted")
+	}
+	// A contact is refused in a shared room.
+	bad := base
+	bad.Named = []Named{{Name: "dev", Members: []string{"w"}, People: []string{"c@x"}, Shared: &Shared{ID: sid}}}
+	if _, err := New(bad, fixtureRegistry(), fixtureBook()); err == nil || !strings.Contains(err.Error(), "holds no contact") {
+		t.Fatalf("a contact in a shared room: %v", err)
+	}
+}

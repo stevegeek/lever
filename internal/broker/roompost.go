@@ -294,7 +294,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// @agent@instance. It is resolved against the chat server's directory
 		// by the instance's name (refused when no member, or two, have it);
 		// a text that starts with it is no unknown first mention.
-		if sid, shared := b.rooms.SharedID(room); shared && sender.Kind == rooms.KindAgent {
+		if sid, shared := b.rooms.SharedID(room); shared {
 			if named := mention.Qualified(text); len(named) > 0 {
 				var refusal string
 				var known bool
@@ -320,7 +320,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		}
 		if a.UnknownFirst != "" && !(opt.wholeRoom && sender.Kind == rooms.KindUser) {
 			note := "no member of this room is called " + boundedLogin(a.UnknownFirst) + "; mention a member, or escape the @"
-			if _, shared := b.rooms.SharedID(room); shared && sender.Kind == rooms.KindAgent {
+			if _, shared := b.rooms.SharedID(room); shared {
 				note += "; an agent of another instance is named @agent@instance"
 			}
 			r := refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, note)
@@ -388,6 +388,12 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	m := msgstore.Message{ID: id, Room: b.roomID(room), From: b.fullParty(sender), Kind: msgstore.KindMsg,
 		Text: text, Time: now.UTC(), Tier: tier, Key: key, States: map[string]string{}}
+	if _, shared := b.rooms.SharedID(room); shared {
+		// A shared room takes no tier: the server refuses one, and what a
+		// person is to another instance is that instance's word, never this
+		// one's (T2080).
+		m.Tier = ""
+	}
 	for _, p := range a.To {
 		m.To = append(m.To, b.fullParty(p))
 	}
@@ -411,7 +417,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 				m.States[s] = msgstore.StatePending
 			}
 		}
-	} else if id, ok := b.rooms.SharedID(room); ok && len(a.To) == 0 && sender.Kind == rooms.KindAgent {
+	} else if id, ok := b.rooms.SharedID(room); ok && len(a.To) == 0 {
 		// A whole-room post in a shared room goes to the other instances'
 		// agents the room names, each starting pending: their own brokers
 		// move it. Naming a local agent keeps the post local.
@@ -970,6 +976,15 @@ func (b *Broker) readRoom(ctx context.Context, reader rooms.Party, room string, 
 	return pg.msgs, pg.more, err
 }
 
+// readRoomShown is readRoom for the chat page: in a shared room it also
+// returns the other instances' messages that pass the feed's checks
+// (shownForeign), whose sender is "remote:<instance>/<agent>". An agent's
+// read never takes this: what it is told is what the feed delivered.
+func (b *Broker) readRoomShown(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) ([]msgstore.Message, bool, error) {
+	pg, err := b.readRoomPageWith(ctx, reader, room, before, limit, true)
+	return pg.msgs, pg.more, err
+}
+
 // roomPage is one page of readRoomPage: the messages that passed, whether
 // the server has older ones, the lowest sequence number of the server's
 // page, passed or not (0 for an empty page: where the next older page
@@ -984,6 +999,12 @@ type roomPage struct {
 
 // readRoomPage is readRoom with the facts of roomPage.
 func (b *Broker) readRoomPage(ctx context.Context, reader rooms.Party, room string, before uint64, limit int) (roomPage, error) {
+	return b.readRoomPageWith(ctx, reader, room, before, limit, false)
+}
+
+// readRoomPageWith is readRoomPage that, with foreign, also returns the other
+// instances' checked messages of a shared room.
+func (b *Broker) readRoomPageWith(ctx context.Context, reader rooms.Party, room string, before uint64, limit int, foreign bool) (roomPage, error) {
 	if err := b.chatOn(); err != nil {
 		return roomPage{}, err
 	}
@@ -1015,6 +1036,9 @@ func (b *Broker) readRoomPage(ctx context.Context, reader rooms.Party, room stri
 			continue
 		}
 		am, ok := b.acceptMessage(id, m)
+		if !ok && foreign {
+			am, ok = b.shownForeign(id, m)
+		}
 		if !ok {
 			continue
 		}

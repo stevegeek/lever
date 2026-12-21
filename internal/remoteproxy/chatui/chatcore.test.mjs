@@ -798,3 +798,33 @@ test('toMark: the server\'s recipients when the page drew no chip for one (S1)',
   assert.equal(toMark(m(['op']), core, new Set()), '', 'a person addressed is not an agent left without a chip');
   assert.equal(toMark(m(['w1']), null, new Set()), '');
 });
+
+test('a remote message (an agent of another instance) shows with its instance, as plain text', () => {
+  const r = (over = {}) => m({ fromKind: 'remote', from: 'planner', instance: 'acme', ...over });
+  assert.equal(classify(r()), 'remote');
+  assert.equal(fromName(r(), null), 'planner (acme)');
+  assert.equal(r().instance, 'acme');
+  // Without an agent name or an instance name it is not shown.
+  assert.equal(classify(r({ instance: '' })), 'hidden');
+  assert.equal(classify(r({ instance: 'ac‮me' })), 'hidden');
+  assert.equal(classify(r({ instance: '<b>x</b>' })), 'hidden');
+  assert.equal(classify(r({ from: 'Not A Name' })), 'hidden');
+  // The instance is read for a remote message only: another kind of
+  // message carries none, so a local agent cannot pass as one.
+  assert.equal(m({ fromKind: 'agent', from: 'planner', instance: 'acme' }).instance, undefined);
+  assert.equal(classify(m({ fromKind: 'agent', from: 'planner', instance: 'acme' })), 'agent');
+  // A remote message never counts as the reader's own.
+  assert.notEqual(classify(r({ mine: true })), 'mine');
+});
+
+test('a remote message from a person shows its login and instance; the operator mark comes from the tier only', () => {
+  const p = (over = {}) => m({ fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'factory', ...over });
+  assert.equal(classify(p()), 'remote');
+  assert.equal(fromName(p(), null), 'boss@x.org (factory)');
+  assert.equal(p().person, 'boss@x.org');
+  // Both an agent and a person, or neither, is not shown.
+  assert.equal(classify(p({ from: 'planner' })), 'hidden');
+  assert.equal(classify(p({ person: '' })), 'hidden');
+  // A login with white space, control or format characters is not shown.
+  for (const bad of ['a b@x', 'a\u202eb@x', 'a\nb@x', 'a\u200db@x']) assert.equal(classify(p({ person: bad })), 'hidden', bad);
+});

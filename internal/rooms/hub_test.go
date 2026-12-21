@@ -1,6 +1,7 @@
 package rooms
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -63,7 +64,7 @@ func hubBook() fakeBook {
 		// The configured room's id: not a room.
 		{Key: ps5, Name: "copy", Members: []Party{User("op@x")}, Shared: &Shared{ID: rid(srv, "0")}},
 		// A local page room whose name is a hub room's derived name.
-		{Key: ps6, Name: "hub-999999999999", Members: []Party{Agent("w"), Agent("lead")}},
+		{Key: ps6, Name: "hub-" + strings.Repeat("9", 32), Members: []Party{Agent("w"), Agent("lead")}},
 	}
 }
 
@@ -145,7 +146,7 @@ func TestSharedPageRoom(t *testing.T) {
 func TestHubRoomsInTable(t *testing.T) {
 	tb := hubTable(t)
 	k5, k8 := HubKey(rid(srv, "5")), HubKey(rid(srv, "8"))
-	if k5 != "hub:"+strings.Repeat("5", 32) || HubName(k5) != "hub-555555555555" {
+	if k5 != "hub:"+strings.Repeat("5", 32) || HubName(k5) != "hub-"+strings.Repeat("5", 32) {
 		t.Fatalf("key %q name %q", k5, HubName(k5))
 	}
 	if HubKey("nope") != "" || HubName("hub:short") != "" || HubName(ps1) != "" {
@@ -178,10 +179,12 @@ func TestHubRoomsInTable(t *testing.T) {
 	if !slices.Equal(all[len(all)-2:], []string{k5, k8}) {
 		t.Fatalf("AllRooms ends %v", all[len(all)-2:])
 	}
-	if r, err := tb.Between(Agent("w"), Agent("v")); err != nil || r != k8 {
-		t.Fatalf("Between(w, v) = %q %v", r, err)
+	// A hub room is never the room between two agents: w and v share only
+	// k8, so they are no peers and msg send has no room.
+	if r, err := tb.Between(Agent("w"), Agent("v")); !errors.Is(err, ErrNoRoom) {
+		t.Fatalf("Between(w, v) = %q %v, want ErrNoRoom", r, err)
 	}
-	if !slices.Contains(tb.Peers(Agent("v")), Agent("w")) {
+	if slices.Contains(tb.Peers(Agent("v")), Agent("w")) {
 		t.Fatalf("Peers(v) = %v", tb.Peers(Agent("v")))
 	}
 	a, ok := tb.Address(Agent("w"), k8, nil, "")

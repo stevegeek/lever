@@ -300,14 +300,15 @@ func HubKey(id string) string {
 	return HubPrefix + tail
 }
 
-// HubName is how agents and the envelope name a hub room: "hub-" and the
-// first 12 hex digits of its key; "" for a key that is not a hub key.
+// HubName is how agents and the envelope name a hub room: "hub-" and all
+// 32 hex digits of its key, so the server, which chooses room ids, cannot
+// give two rooms one name; "" for a key that is not a hub key.
 func HubName(key string) string {
 	tail, ok := strings.CutPrefix(key, HubPrefix)
 	if !ok || !hex32RE.MatchString(tail) {
 		return ""
 	}
-	return "hub-" + tail[:12]
+	return "hub-" + tail
 }
 
 // namedRoom is a configured room as the table holds it.
@@ -961,9 +962,12 @@ func (v view) hubRooms() []hubRoom {
 		return nil
 	}
 	all := t.hub.HubRooms()
-	seen := map[string]int{}
+	seen, names := map[string]int{}, map[string]int{}
 	for _, h := range all {
 		seen[h.ID]++
+		if t.serverOwns(h.ID) {
+			names[HubName(HubKey(h.ID))]++
+		}
 	}
 	taken := func(id, name string) bool {
 		if _, ok := t.namedIdx[name]; ok || t.configuredID(id) {
@@ -977,7 +981,9 @@ func (v view) hubRooms() []hubRoom {
 	for _, h := range all {
 		key := HubKey(h.ID)
 		name := HubName(key)
-		if !t.serverOwns(h.ID) || seen[h.ID] > 1 || taken(h.ID, name) {
+		// Two rooms of one derived name are neither: an agent could not
+		// tell them apart.
+		if !t.serverOwns(h.ID) || seen[h.ID] > 1 || names[name] > 1 || taken(h.ID, name) {
 			continue
 		}
 		var agents []string
@@ -1193,9 +1199,9 @@ func (v view) candidates(a, b Party) []string {
 	for _, pr := range v.pages {
 		out = append(out, pr.Key)
 	}
-	for _, h := range v.hubs {
-		out = append(out, h.key)
-	}
+	// Never a hub room: its members are the server's word alone, so it must
+	// not make two agents peers (Between, Peers), nor carry msg send off
+	// this instance. chat_send in the room is the one way to write there.
 	return out
 }
 

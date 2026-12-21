@@ -120,8 +120,8 @@ func memberNames(cr ChatRoom) []string {
 }
 
 func TestReservedRoomNameIsConfigs(t *testing.T) {
-	if reservedRoomName != config.ReservedRoomName {
-		t.Fatalf("%q != %q", reservedRoomName, config.ReservedRoomName)
+	if !slices.Equal(reservedRoomNames, config.ReservedRoomNames) {
+		t.Fatalf("%q != %q", reservedRoomNames, config.ReservedRoomNames)
 	}
 }
 
@@ -144,6 +144,7 @@ func TestRoomCreateRefusals(t *testing.T) {
 		{"a contact with a bad name", req(contactLogin, "Bad Name", nil, nil), http.StatusForbidden, ReasonRoomNotAllowed},
 		{"a bad name", req(opLogin, "Bad Name", nil, nil), http.StatusBadRequest, ReasonRoomBadName},
 		{"the reserved name", req(opLogin, "candidates", nil, nil), http.StatusBadRequest, ReasonRoomBadName},
+		{"the other reserved name", req(opLogin, "instances", nil, nil), http.StatusBadRequest, ReasonRoomBadName},
 		{"a bad name and a bad member", req(opLogin, "-x", []string{"nobody"}, nil), http.StatusBadRequest, ReasonRoomBadName},
 		{"a configured room's name", req(opLogin, "core", []string{"nobody"}, nil), http.StatusConflict, ReasonRoomNameTaken},
 		{"an unknown agent", req(opLogin, "plans", []string{"nobody"}, nil), http.StatusBadRequest, ReasonRoomBadMember},

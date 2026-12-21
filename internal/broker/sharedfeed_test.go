@@ -700,7 +700,8 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	x.pass()
 	s := x.lastSend()
 	if !strings.Contains(s.Body, remotePersonInfoLine) || strings.Contains(s.Body, remoteOperatorLine) ||
-		!strings.Contains(s.Body, "from person someone@x.org of instance "+x.peer.ID()[:8]) {
+		!strings.Contains(s.Body, "from person someone@x.org of instance "+x.peer.ID()[:8]) ||
+		!strings.Contains(s.Body, "(remote, key not pinned)] ref=") {
 		t.Fatalf("envelope: %q", s.Body)
 	}
 	got := verify(s)
@@ -714,6 +715,11 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	s = x.lastSend()
 	if !strings.Contains(s.Body, remoteOperatorLine) || strings.Contains(s.Body, remotePersonInfoLine) {
 		t.Fatalf("envelope: %q", s.Body)
+	}
+	// Pinned by the room's operators only (no chat.instances): the first
+	// line does not contradict the operator line.
+	if first, _, _ := strings.Cut(s.Body, "\n"); !strings.Contains(first, " (remote)] ref=") || strings.Contains(first, "key not pinned") {
+		t.Fatalf("operator envelope: %q", first)
 	}
 	got = verify(s)
 	if got.Person != "boss@x.org" || got.Tier != "operator" || got.Instance != x.peer.ID() {

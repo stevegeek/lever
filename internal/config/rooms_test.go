@@ -78,6 +78,7 @@ func TestRoomsRefusals(t *testing.T) {
 		"bad name":         {"rooms:\n  - {name: Builders, members: [scratch, api]}\n", `rooms: name "Builders"`},
 		"name with colon":  {"rooms:\n  - {name: \"a:b\", members: [scratch, api]}\n", "rooms: name"},
 		"reserved name":    {"rooms:\n  - {name: candidates, members: [scratch, api]}\n", `rooms: name "candidates" is reserved`},
+		"reserved name 2":  {"rooms:\n  - {name: instances, members: [scratch, api]}\n", `rooms: name "instances" is reserved`},
 		"declared twice":   {"rooms:\n  - {name: b, members: [scratch, api]}\n  - {name: b, members: [scratch, api]}\n", `rooms: room "b" is declared twice`},
 		"too many rooms":   {manyRooms(MaxRooms+1, 2), "at most 64"},
 		"too many members": {manyRooms(1, MaxRoomMembers+1), "members and people; at most 64"},

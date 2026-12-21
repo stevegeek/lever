@@ -161,7 +161,7 @@ func TestHubRoomJoinedFromDirectory(t *testing.T) {
 	key := rooms.HubKey(id)
 	name := rooms.HubName(key)
 	h.look(h.dirRoom(id, "0123456789abcdef Planning"))
-	if got := h.hubKeys(); len(got) != 1 || got[0] != key || !strings.HasPrefix(name, "hub-") || len(name) != 16 {
+	if got := h.hubKeys(); len(got) != 1 || got[0] != key || !strings.HasPrefix(name, "hub-") || len(name) != 36 {
 		t.Fatalf("hub rooms %v (%s)", got, name)
 	}
 	if st := h.b.hubStatus(); st.Joined != 1 || st.HubKey != HubKeyMatch || len(st.Ignored) != 0 {
@@ -298,6 +298,44 @@ func TestHubRoomThirdMember(t *testing.T) {
 	h.pass()
 	if len(h.bodies("back again")) != 1 {
 		t.Fatal("not delivered after joining again")
+	}
+}
+
+// A hub room that is left leaves no per-room entry behind in the feed:
+// the server chooses hub room ids, so it cannot grow them by listing new
+// rooms at each read.
+func TestHubRoomLeftDropsItsEntries(t *testing.T) {
+	h := startHubAgent(t)
+	id := h.roomN(1)
+	h.look(h.dirRoom(id, "r"))
+	h.say(t, id, hubBoss, "hello", nil)
+	h.pass()
+	h.b.shared.drop(id, "rate")
+	f := &h.b.shared
+	held := func() []string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var out []string
+		if _, ok := f.cursor[id]; ok {
+			out = append(out, "cursor")
+		}
+		if _, ok := f.lastPoll[id]; ok {
+			out = append(out, "lastPoll")
+		}
+		if _, ok := f.dropped[id]; ok {
+			out = append(out, "dropped")
+		}
+		if _, ok := f.delivered[id]; ok {
+			out = append(out, "delivered")
+		}
+		return out
+	}
+	if got := held(); len(got) != 4 {
+		t.Fatalf("while joined the feed holds %v", got)
+	}
+	h.look()
+	if got := held(); len(h.hubKeys()) != 0 || len(got) != 0 {
+		t.Fatalf("after the leave the feed holds %v", got)
 	}
 }
 

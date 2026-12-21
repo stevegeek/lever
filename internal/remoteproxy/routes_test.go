@@ -382,8 +382,9 @@ func TestRouteMatch(t *testing.T) {
 		{"DELETE", "/lever/api/rooms/candidates", "", []string{"GET", "HEAD"}},
 		{"POST", "/lever/api/rooms/candidates/read", "", nil},
 		{"GET", "/lever/api/rooms/instances", "GET /lever/api/rooms/instances", nil},
-		// No route of a room has GET, so the literal shadows no room's route.
-		{"POST", "/lever/api/rooms/instances", "", []string{"DELETE", "GET", "HEAD"}},
+		// Reserved as candidates is: never a room, so no room's route.
+		{"POST", "/lever/api/rooms/instances", "", []string{"GET", "HEAD"}},
+		{"DELETE", "/lever/api/rooms/instances", "", []string{"GET", "HEAD"}},
 		{"HEAD", chatPagePath, "GET " + chatPagePath, nil},
 		{"POST", "/lever/api/agents", "POST /lever/api/agents", nil},
 		{"POST", "/lever/api/agents/w1/stop", "POST /lever/api/agents/{agent}/stop", nil},

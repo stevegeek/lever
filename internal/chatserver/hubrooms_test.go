@@ -442,6 +442,29 @@ func TestSharedStorePrunedAtOpen(t *testing.T) {
 	}
 }
 
+// A state directory restored without the shared rooms file keeps the
+// shared store's messages: no book, no prune.
+func TestSharedStoreNotPrunedWithoutBook(t *testing.T) {
+	x := listenShared(t, 0)
+	srv := x.f.srv
+	if c := x.post(t, 1); c != http.StatusOK {
+		t.Fatalf("post: %d", c)
+	}
+	path := srv.book.path
+	_ = srv.Close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	srv2, err := Listen(x.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.Close()
+	if has, _ := srv2.sharedT.store.HasRoom(x.room); !has {
+		t.Fatal("a missing book removed the shared store's messages")
+	}
+}
+
 func TestSharedStoreSizeFromConfig(t *testing.T) {
 	x := listenShared(t, 5<<20)
 	if q := x.f.srv.sharedT.quota; q.Store != 5<<20 || q.Rooms != 2*MaxSharedRooms {

@@ -274,6 +274,21 @@ func TestStartChatCentralRefusesOwnCard(t *testing.T) {
 	}
 }
 
+// chat.hub.instance that is this instance's own id: no chat, refused at
+// start (config cannot know the id).
+func TestStartChatRefusesSelfAsHub(t *testing.T) {
+	srvID := newID(t)
+	app, st, self := centralState(t, "https://127.0.0.1:1", func(*identity.Identity) identity.Card {
+		return srvID.Card(identity.KindServer, "relay", "")
+	})
+	app.Chat.Hub = &config.ChatHub{Instance: self.ID()}
+	s := startChat(context.Background(), app, st, ServeEnv{})
+	defer s.stop()
+	if s.cfg.Server != nil || s.cfg.Identity != nil {
+		t.Fatal("chat with chat.hub.instance naming this instance")
+	}
+}
+
 // An instance the server does not serve yet sends its card and waits; once
 // the operator approves it, it is proved and ready, with no restart. A card
 // is never sent to a server that is not the pinned one.

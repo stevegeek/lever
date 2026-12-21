@@ -235,8 +235,8 @@ so they are not part of the broker's config hash and a join needs no restart. A 
 agents read it from the moment this instance joined it, never its earlier messages, and an agent
 is told nothing when a room is joined.
 
-**The name agents see.** A hub room's name here is `hub-` and the first 12 hex digits of its id
-(for example `hub-4af6c0b8f7d7`), and `chat_rooms` lists it with kind `room`. The name the hub gave
+**The name agents see.** A hub room's name here is `hub-` and the 32 hex digits of its id
+(for example `hub-4af6c0b8f7d74e2a9c51b0d3e8f61a27`), and `chat_rooms` lists it with kind `room`. The name the hub gave
 it is shown on chat pages only, as a label; it never reaches an agent, a first line, the sent ledger
 or the audit.
 
@@ -275,7 +275,11 @@ hub's proxy believes the login header the front sends. So:
 **`lever chat admin room` on a hub's room.** The server's operator can do everything to a room a
 hub made: add a member, remove one, delete it. The room keeps the hub's shape (8 member instances
 of 8 agents each). A third member makes every agent instance leave the room at its next read of the
-room list; removing it lets them join again.
+room list; removing it lets them join again. The hub addresses its people's posts only to the
+instances and agents its own operators put in the room, and only while the server still lists
+them: a member or an agent added on the server alone is never an addressee of the hub's post. When
+the server refuses a post because a member it addressed was taken out, the hub reads the room list
+again and posts once more.
 
 **Limits.** A room a hub makes holds at most 8 member instances, the hub included, with at most 8
 agents each, so a post to the whole room names at most 56 agents, under the 64 addressees a message

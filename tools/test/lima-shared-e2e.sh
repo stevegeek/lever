@@ -10,6 +10,17 @@
 # does not list dropped; a removed member's post refused; and `lever doctor`
 # counting what was delivered and dropped.
 #
+# The hub (T2083): A becomes a hub (chat.server.admin_socket, B pinned in
+# chat.instances) and makes a room with B's agent through its operator
+# route; B joins it with only chat.instances and chat.hub, under a name
+# derived from the room's id. A pinned operator's post arrives as the
+# operator's (message_verify says so) and is written to the operator record
+# (0600); another login of A arrives as information; a wrong pin of A's key,
+# and a third member the server adds, make B leave the room; a stopped agent
+# is not woken; deleting the room deletes its messages on the server. The
+# third member is a card made for the test and pinned in chat-server.yaml
+# before the server starts (it never connects).
+#
 # Needs: Lima >= 2.0, Go, python3, curl, and IMAGE_TAR (a docker archive
 # holding the agent image) or IMAGE_CACHE (the archive a stack e2e saved).
 # Two VMs run at once: SHARED_MEMORY (default 3GiB) each.
@@ -176,6 +187,34 @@ if [ -z "${IMAGE_TAR:-}" ] && [ -n "${IMAGE_CACHE:-}" ]; then
 	fi
 fi
 
+# hex16 <instance id>: the instance as a delivery's first line names it,
+# the first 16 hex digits of its id.
+hex16() { local d=${1//-/}; printf '%s' "${d:0:16}"; }
+
+say "a third identity, served but never connected (the hub room's third member)"
+# Only its card is needed: the server serves the instances chat-server.yaml
+# pins from its start, so the card is pinned there before the server runs.
+CDIR="$WORK/c"
+mkdir -p "$CDIR/workspace" "$SRV"
+chmod 700 "$SRV"
+cat > "$CDIR/lever.yaml" <<EOF
+name: sharedce2e
+backend: lima
+tree: workspace
+manager:
+  image: $IMAGE
+broker:
+  llm_auth: api-key
+  api_key_file: console-api-key
+EOF
+printf 'sk-ant-FAKE-shared-c-%s' "$$" > "$CDIR/console-api-key"; chmod 600 "$CDIR/console-api-key"
+(cd "$CDIR" && "$LEVER" identity new >/dev/null 2>&1 && "$LEVER" identity card > "$SRV/c.card.json" 2>/dev/null)
+cshow=$(cd "$CDIR" && "$LEVER" identity show 2>&1)
+ID_C=$(printf '%s\n' "$cshow" | sed '/^fingerprint: /,$d' | jf 'd.get("id", "")')
+FP_C=$(printf '%s\n' "$cshow" | sed -n 's/^fingerprint: //p')
+echo "      | instance C $ID_C, fingerprint $FP_C"
+checkx "the third identity has a card, an id and a fingerprint" '[ -s "$SRV/c.card.json" ] && [ -n "$ID_C" ] && [ -n "$FP_C" ]'
+
 say "the central chat server (requests: true, admin page on)"
 mkdir -p "$SRV/state" "$WORK/pins"
 chmod 700 "$SRV" "$SRV/state"
@@ -185,6 +224,9 @@ state: $SRV/state
 name: relay
 requests: true
 admin_listen: 127.0.0.1:$WP_
+instances:
+  - card: c.card.json
+    fingerprint: "$FP_C"
 EOF
 chmod 600 "$CFG"
 "$LEVER" chat serve --config "$CFG" > "$SRV/serve.log" 2>&1 &
@@ -196,21 +238,44 @@ FPR_S=$(sed -n 's/^fingerprint: *//p' "$SRV/card.err" | head -1)
 echo "      | server fingerprint: $FPR_S"
 checkx "the server's card and fingerprint are printed" '[ -s "$WORK/pins/relay.card.json" ] && [ -n "$FPR_S" ]'
 
-# conf <A|B> [rooms block]: lever.yaml of an instance.
+# conf <A|B> [shared] [hub|badhub]: lever.yaml of an instance. With hub, A
+# is a hub (the server's admin socket, B pinned) and B joins A's rooms (A
+# pinned, chat.hub); badhub pins A on B with a fingerprint that is not A's.
 conf() {
 	use "$1"
-	local jp ap rp person operators="" IMG_LINE="" ROOMS_BLOCK="" REMOTE_BLOCK=""
+	local jp ap rp person users operators="" IMG_LINE="" ROOMS_BLOCK="" REMOTE_BLOCK="" SERVER_EXTRA="" CHAT_EXTRA="" afp
 	if [ "$1" = A ]; then person=alice@a.test; rp=$RPA; else person=bob@b.test; rp=$RPB; fi
 	[ "$1" = A ] && [ "${2:-}" = shared ] && operators="
       operators: [{ instance: \"${ID[B]}\", login: bob@b.test, fingerprint: \"${FP[B]}\" }]"
 	# Each instance has a person in the room. A counts B's person as its
 	# operator there; B lists nobody, so A's person is information to B.
+	# carol is a second operator of A, whom B's chat.hub does not list.
+	users="    - $person"
+	[ "$1" = A ] && users="$users
+    - carol@a.test"
 	REMOTE_BLOCK="remote:
   enabled: true
   base_url: \"https://shared-$1.example.invalid\"
   port: $rp
   allowed_users:
-    - $person"
+$users"
+	case "$1:${3:-}" in
+	A:hub)
+		SERVER_EXTRA="    admin_socket: $SRV/state/admin/admin.sock"
+		CHAT_EXTRA="  instances:
+    - { instance: \"${ID[B]}\", fingerprint: \"${FP[B]}\" }"
+		;;
+	B:hub | B:badhub)
+		afp=${FP[A]}
+		[ "$3" = badhub ] && afp="0000 0000 0000 0000 0000 0000 0000 0000"
+		CHAT_EXTRA="  instances:
+    - { instance: \"${ID[A]}\", fingerprint: \"$afp\" }
+  hub:
+    instance: \"${ID[A]}\"
+    operators: [alice@a.test]
+    agents: [bob]"
+		;;
+	esac
 	[ "${2:-}" = shared ] && ROOMS_BLOCK="rooms:
   - name: ops
     members: [$AG]
@@ -244,6 +309,8 @@ chat:
     url: https://127.0.0.1:$CP
     card: pins/relay.card.json
     fingerprint: "$FPR_S"
+$SERVER_EXTRA
+$CHAT_EXTRA
 broker:
   jail_port: $jp
   admin_port: $ap
@@ -370,7 +437,8 @@ MA="shared-e2e-from-ann-$$"
 r=$(asend ann ops "$MA"); echo "      | ${r:0:250}"
 use B
 checkx "bob's pane holds ann's post" 'waitfor 30 inpane bob "$MA"'
-checkx "with the shared-room marker naming ann and the instance" 'inpane bob "shared room ops from agent ann of instance ${ID[A]:0:8} (remote)"'
+# B pins no key of A yet (chat.instances), so the line says so.
+checkx "with the shared-room marker naming ann and the instance (16 hex digits, key not pinned)" 'inpane bob "shared room ops from agent ann of instance $(hex16 "${ID[A]}") (remote, key not pinned)"'
 checkx "and the line that says it is information" 'inpane bob "information"'
 REF=$(paneref bob "$MA"); echo "      | ref=$REF"
 v=$(averify bob "$REF"); echo "      | ${v:0:300}"
@@ -405,10 +473,12 @@ psend() {
 	curl -sS --unix-socket "$st/operator.sock" -X POST http://lever/operator/chat/send \
 		-d "$(python3 -c 'import json, sys; print(json.dumps({"login": sys.argv[1], "room": sys.argv[2], "text": sys.argv[3], "key": sys.argv[4]}))' "$who" "$RID" "$2" "$3")"
 }
+# phist <A|B> [room]: the person's page history of a room (default the
+# configured room).
 phist() {
-	local who=alice@a.test st="$WORK/a/.lever-state"
+	local who=alice@a.test st="$WORK/a/.lever-state" room=${2:-$RID}
 	[ "$1" = B ] && who=bob@b.test && st="$WORK/b/.lever-state"
-	curl -sS --unix-socket "$st/operator.sock" -G http://lever/operator/chat/history --data-urlencode "login=$who" --data-urlencode "room=$RID"
+	curl -sS --unix-socket "$st/operator.sock" -G http://lever/operator/chat/history --data-urlencode "login=$who" --data-urlencode "room=$room"
 }
 PA_="person-a-$$"; PB_="person-b-$$"
 r=$(psend A "$PA_ ship the page first" kpa1); echo "      | ${r:0:200}"
@@ -417,7 +487,7 @@ checkx "alice (instance A) posts once and bob (an agent of B) gets it" 'waitfor 
 REF=$(paneref bob "$PA_")
 v=$(averify bob "$REF"); echo "      | ${v:0:300}"
 checkx "as a person of A, information only (B lists nobody as its operator)" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"person\":\"alice@a.test\""* && "$v" == *"\"instance\":\"${ID[A]}\""* && "$v" != *"\"tier\""* ]]'
-checkx "the pane's first line says so" 'inpane bob "from person alice@a.test of instance ${ID[A]:0:8} (remote)"'
+checkx "the pane's first line says so" 'inpane bob "from person alice@a.test of instance $(hex16 "${ID[A]}") (remote, key not pinned)"'
 r=$(psend B "$PB_ ship the page first" kpb1); echo "      | ${r:0:200}"
 use A
 checkx "bob (instance B) posts once and ann (an agent of A) gets it" 'waitfor 30 inpane ann "$PB_"'
@@ -430,10 +500,10 @@ r=$(asend bob ops "$AB_"); echo "      | ${r:0:200}"
 use A
 AA_="answer-from-ann-$$"
 r=$(asend ann ops "$AA_"); echo "      | ${r:0:200}"
-# hasmsg <A|B> <python expression over m>: the person's page history of that
-# instance has a message m for which the expression is true.
+# hasmsg <A|B> <python expression over m> [room]: the person's page history
+# of that instance has a message m for which the expression is true.
 hasmsg() {
-	phist "$1" | python3 -c 'import json, sys
+	phist "$1" "${3:-}" | python3 -c 'import json, sys
 try:
     ms = json.load(sys.stdin)["messages"]
 except (ValueError, KeyError):
@@ -450,6 +520,8 @@ checkx "bob's page (B) shows alice's post as her" 'waitfor 30 chk_b_sees_alice'
 checkx "and ann's answer, as an agent of A" 'waitfor 30 chk_b_sees_ann'
 checkx "A's page marks bob's post as from an operator here" 'chk_a_marks_bob'
 checkx "B's page does not mark alice's post (B lists nobody)" '! chk_b_marks_alice'
+chk_b_unverified_ann() { hasmsg B "m.get('from_kind') == 'remote' and m.get('from') == 'ann' and m.get('unverified') is True"; }
+checkx "B's page marks ann's answer unverified (B pins no key of A yet)" 'chk_b_unverified_ann'
 
 say "a stopped agent is skipped, never queued or woken"
 use B
@@ -492,6 +564,210 @@ echo "      | ${cr:-(no row)}" | cut -c1-500
 checkx "B's chat row names the shared room, nothing dropped (the server refused them)" '[[ "$cr" == *"shared room ops: "* && "$cr" == *", 0 dropped"* ]]'
 checkx "and its delivered count (ann's whole-room post, the named one, alice's and the control)" '[[ "$cr" == *"4 delivered"* ]]'
 checkx "no check of the run's doctor fails but the manager's fake-key turn" '! grep -E "^✗ " "$WORK/doctor-b.txt" | grep -v "manager agent" | grep -q .'
+
+# The hub (T2083). A becomes a hub: it reaches the server's admin socket on
+# this host and pins B's key; B pins A's key and names A in chat.hub. The
+# room is made through A's operator route, as the chat page's form sends it.
+# opsock <A|B> <curl args...>: a call on the instance's operator socket, as
+# the remote proxy makes it.
+opsock() {
+	local st="$WORK/a/.lever-state"
+	[ "$1" = B ] && st="$WORK/b/.lever-state"
+	shift
+	curl -sS --unix-socket "$st/operator.sock" "$@"
+}
+# hsend <login> <text> <key>: a person of A posts in the hub's room.
+hsend() {
+	opsock A -X POST http://lever/operator/chat/send \
+		-d "$(python3 -c 'import json, sys; print(json.dumps({"login": sys.argv[1], "room": sys.argv[2], "text": sys.argv[3], "key": sys.argv[4]}))' "$1" "$HRID" "$2" "$3")"
+}
+# hubst <python expression over h>: B's broker status (what doctor's chat
+# row reads) has hub_rooms h for which the expression is true.
+hubst() {
+	opsock B http://lever/operator/chat/dropped | python3 -c 'import json, sys
+try:
+    h = json.load(sys.stdin).get("hub_rooms") or {}
+except (ValueError, AttributeError):
+    sys.exit(2)
+sys.exit(0 if eval(sys.argv[1], {}, {"h": h}) else 1)' "$1"
+}
+# srvroom <python expression over r>: the hub's room in the server's state
+# (r is None when the server does not hold it).
+srvroom() {
+	curl -s -H "Authorization: Bearer $TOKEN" "$API" | python3 -c 'import json, sys
+try:
+    rs = json.load(sys.stdin).get("rooms") or []
+except (ValueError, AttributeError):
+    sys.exit(2)
+r = next((x for x in rs if x.get("id") == sys.argv[2]), None)
+sys.exit(0 if eval(sys.argv[1], {}, {"r": r}) else 1)' "$1" "$HRID"
+}
+# The status checks waitfor runs (it evaluates its arguments again, so
+# each is a function with none).
+hub_in() { hubst "h.get('joined') == 1 and h.get('hub_key') == 'match'"; }
+hub_badkey() { hubst "h.get('joined') == 0 and h.get('hub_key') == 'mismatch'"; }
+hub_third() { hubst "h.get('joined') == 0 and (h.get('ignored') or {}).get('third-member') == 1"; }
+hub_out() { hubst "h.get('joined') == 0"; }
+# chatrow <A|B>: the instance's doctor chat row.
+chatrow() { use "$1"; doctor_rows | grep -E "^(✓|✗|!|-) chat —" | head -1; }
+
+say "a hub: A makes rooms on the chat server, B joins them with chat.hub"
+conf A shared hub
+conf B shared hub
+for L in A B; do use $L; up 6; done
+for L in A B; do use $L; ensure_running "$AG"; checkx "instance $L: its agent $AG runs" 'up_now "$AG"'; done
+use A
+doctor_rows > "$WORK/doctor-hub-a.txt"
+ra=$(grep -E "^(✓|✗|!|-) room admin —" "$WORK/doctor-hub-a.txt" | head -1)
+echo "      | ${ra:-(no row)}" | cut -c1-400
+checkx "A's doctor: the room admin row passes, the socket answers as the pinned server" '[[ "$ra" == "✓ room admin —"* && "$ra" == *"answers as the pinned server"* ]]'
+ins=$(opsock A -G http://lever/operator/rooms/instances --data-urlencode "login=alice@a.test")
+echo "      | ${ins:0:300}"
+chk_ins() {
+	printf '%s' "$ins" | python3 -c 'import json, sys
+try:
+    xs = {x["id"]: x for x in json.load(sys.stdin)["instances"]}
+except (ValueError, KeyError, TypeError):
+    sys.exit(2)
+b, c = xs.get(sys.argv[1]), xs.get(sys.argv[2])
+sys.exit(0 if b and b.get("pinned") is True and c and c.get("pinned") is False else 1)' "${ID[B]}" "$ID_C"
+}
+checkx "A's instance list (the form's picker) shows B pinned and C not pinned" 'chk_ins'
+
+say "a hub operator makes a room with B's agent through A's operator route"
+body=$(python3 -c 'import json, sys; print(json.dumps({"login": "alice@a.test", "name": "hubroom", "people": ["carol@a.test"], "shared": [{"instance": sys.argv[1], "agents": ["bob"]}]}))' "${ID[B]}")
+out=$(opsock A -w '\n%{http_code}' -X POST http://lever/operator/rooms/create -d "$body")
+code=${out##*$'\n'}
+out=${out%$'\n'*}
+echo "      | $code ${out:0:300}"
+HRID=$(printf '%s' "$out" | jf 'd.get("id", "")')
+HSHARED=$(printf '%s' "$out" | jf 'd.get("shared", False)')
+HUB_NAME="hub-${HRID##*.r}"
+HUB_NAME=${HUB_NAME:0:16}
+echo "      | room $HRID, B names it $HUB_NAME"
+HRID_RE='^[0-9a-f-]{36}\.r[0-9a-f]{32}$'
+checkx "201, a shared room with a server room id" '[ "$code" = 201 ] && [ "$HSHARED" = True ] && [[ "$HRID" =~ $HRID_RE ]]'
+chk_srv_made() { srvroom "r is not None and r.get('hub') == '${ID[A]}' and sorted((m['instance'], tuple(m.get('agents') or ())) for m in r['members']) == sorted([('${ID[A]}', ()), ('${ID[B]}', ('bob',))])"; }
+checkx "the server holds it, made by A, with A (no agent) and B (bob) as its only members" 'chk_srv_made'
+checkx "A's room book holds the server's id" 'grep -rqF "$HRID" "$WORK/a/.lever-state/rooms"'
+
+say "B joins the hub's room with no rooms[] entry"
+checkx "within a directory read B's broker has joined one hub room, the hub's key matching its pin" 'waitfor 60 hub_in'
+cr=$(chatrow B)
+echo "      | ${cr:-(no row)}" | cut -c1-500
+checkx "B's doctor chat row says so" '[[ "$cr" == *"hub rooms: 1 joined"* && "$cr" == *"key matches its pin"* ]]'
+use B
+rooms=$(capcall bob chat_rooms '{}'); echo "      | ${rooms:0:300}"
+chk_hubname() {
+	printf '%s' "$rooms" | python3 -c 'import json, sys
+try:
+    rs = json.load(sys.stdin)["rooms"]
+except (ValueError, KeyError, TypeError):
+    sys.exit(2)
+sys.exit(0 if any(r.get("room_id") == sys.argv[1] and r.get("name") == sys.argv[2] and r.get("kind") == "room" for r in rs) else 1)' "$HRID" "$HUB_NAME"
+}
+checkx "bob's chat_rooms lists it as $HUB_NAME, kind room" 'chk_hubname'
+checkx "and never by the name typed on A" '[[ "$rooms" != *hubroom* ]]'
+
+say "a pinned operator of the hub posts: B's agent gets it as its operator's"
+H1="hub-operator-$$"
+r=$(hsend alice@a.test "$H1 the first hub note" kh1); echo "      | ${r:0:200}"
+use B
+checkx "bob gets alice's post in the hub room" 'waitfor 30 inpane bob "$H1"'
+checkx "its first line names the derived room and A by 16 hex digits, key pinned" 'inpane bob "shared room $HUB_NAME from person alice@a.test of instance $(hex16 "${ID[A]}") (remote)"'
+checkx "and its second line says B's config lists her as its operator here" 'inpane bob "lists as its operator in this room"'
+REF=$(paneref bob "$H1")
+v=$(averify bob "$REF"); echo "      | ${v:0:300}"
+checkx "message_verify: remote, alice of A, tier operator" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"person\":\"alice@a.test\""* && "$v" == *"\"instance\":\"${ID[A]}\""* && "$v" == *"\"tier\":\"operator\""* ]]'
+SEEN="$WORK/b/.lever-state/chat-operator-seen.json"
+echo "      | operator record: mode $(stat -c %a "$SEEN" 2>/dev/null), $(stat -c %s "$SEEN" 2>/dev/null) bytes"
+checkx "B's operator record holds it, 0600" '[ -s "$SEEN" ] && [ "$(stat -c %a "$SEEN")" = 600 ]'
+use B
+doctor_rows > "$WORK/doctor-hub-b.txt"
+orow=$(grep -E "^(✓|✗|!|-) operator record —" "$WORK/doctor-hub-b.txt" | head -1)
+echo "      | ${orow:-(no row)}" | cut -c1-300
+checkx "and B's doctor operator record row passes" '[[ "$orow" == "✓ operator record —"* ]]'
+
+say "another login of the hub, not in chat.hub.operators, is information"
+H2="hub-carol-$$"
+r=$(hsend carol@a.test "$H2 a note from carol" kh2); echo "      | ${r:0:200}"
+use B
+checkx "bob gets carol's post" 'waitfor 30 inpane bob "$H2"'
+REF=$(paneref bob "$H2")
+v=$(averify bob "$REF"); echo "      | ${v:0:300}"
+checkx "message_verify: remote, carol of A, no tier" '[[ "$v" == *"\"result\":\"remote\""* && "$v" == *"\"person\":\"carol@a.test\""* && "$v" != *"\"tier\""* ]]'
+
+say "B's agent answers in the hub room; the hub's page shows it, verified"
+H3="hub-answer-$$"
+use B
+r=$(asend bob "$HUB_NAME" "$H3"); echo "      | ${r:0:250}"
+checkx "bob posts in the hub room by its derived name" '[[ "$r" == *"\"ok\":true"* ]]'
+chk_a_sees_hub_answer() { hasmsg A "m.get('from_kind') == 'remote' and m.get('from') == 'bob' and '$H3' in m.get('text', '') and not m.get('unverified')" "$HRID"; }
+checkx "alice's page (A) shows it from B's agent, not unverified (A pins B)" 'waitfor 30 chk_a_sees_hub_answer'
+
+say "a wrong pin of the hub's key: B joins nothing and gets nothing"
+conf B shared badhub
+use B
+up 6
+ensure_running bob
+checkx "B's broker leaves the room: the hub's key does not match its pin" 'waitfor 60 hub_badkey'
+cr=$(chatrow B)
+echo "      | ${cr:-(no row)}" | cut -c1-500
+checkx "B's doctor fails the chat row and says why" '[[ "$cr" == "✗ chat —"* && "$cr" == *"not the one chat.instances pins"* ]]'
+H4="hub-wrong-key-$$"
+r=$(hsend alice@a.test "$H4 said while the pin is wrong" kh4); echo "      | ${r:0:200}"
+sleep 25
+use B
+checkx "alice's post is not delivered to bob" '! inpane bob "$H4"'
+conf B shared hub
+use B
+up 6
+ensure_running bob
+checkx "with the right pin again B joins the room again" 'waitfor 60 hub_in'
+
+say "a third member the server adds makes B leave the room"
+out=$(adm room add "$HRID" "$ID_C" cat); echo "      | ${out:0:200}"
+checkx "the server's operator adds C (served, never connected) to the hub's room" '[[ "$out" != *rror* ]]'
+checkx "B leaves it, counted as third-member" 'waitfor 60 hub_third'
+H5="hub-third-member-$$"
+r=$(hsend alice@a.test "$H5 said while C is in the room" kh5); echo "      | ${r:0:200}"
+sleep 25
+use B
+checkx "alice's post is not delivered to bob" '! inpane bob "$H5"'
+out=$(adm room remove "$HRID" "$ID_C"); echo "      | ${out:0:200}"
+checkx "with C removed B joins again" 'waitfor 60 hub_in'
+H6="hub-rejoined-$$"
+r=$(hsend alice@a.test "$H6 said after B joined again" kh6); echo "      | ${r:0:200}"
+use B
+checkx "a new post of alice reaches bob" 'waitfor 30 inpane bob "$H6"'
+checkx "but nothing said while B was out of the room" '! inpane bob "$H4" && ! inpane bob "$H5"'
+
+say "a stopped agent of B is not woken by the hub room"
+use B
+LW stop bob | tail -1 | sed 's/^/      | /'
+checkx "bob is stopped" '! up_now bob'
+H7="hub-while-stopped-$$"
+r=$(hsend alice@a.test "$H7 said while bob is stopped" kh7); echo "      | ${r:0:200}"
+sleep 25
+use B
+checkx "the post did not start bob" '! up_now bob'
+ensure_running bob
+sleep 25
+checkx "bob started later has never been given it" '! inpane bob "$H7"'
+
+say "deleting the hub's room deletes it on the server, with its messages"
+SDIR="$SRV/state/shared/$(printf '%s' "$HRID" | sha256sum | cut -c1-32)"
+checkx "the shared store holds the room's messages" '[ -d "$SDIR" ]'
+dbody=$(python3 -c 'import json, sys; print(json.dumps({"login": "alice@a.test", "room": sys.argv[1]}))' "$HRID")
+code=$(opsock A -o /dev/null -w '%{http_code}' -X POST http://lever/operator/rooms/delete -d "$dbody")
+echo "      | $code"
+checkx "A's operator deletes it on A's route (204)" '[ "$code" = 204 ]'
+checkx "the server no longer holds it" 'srvroom "r is None"'
+checkx "and its messages are gone from the shared store" '[ ! -e "$SDIR" ]'
+checkx "B leaves it" 'waitfor 60 hub_out'
+use B
+rooms=$(capcall bob chat_rooms '{}')
+checkx "and bob's chat_rooms no longer lists it" '[[ -n "$rooms" && "$rooms" != *"$HUB_NAME"* ]]'
 
 say "a removed member's posts are refused, and nothing more reaches it"
 out=$(adm room remove "$RID" "${ID[B]}"); echo "      | ${out:0:200}"

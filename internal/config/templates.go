@@ -68,6 +68,9 @@ type Template struct {
 	// subdirectories a spawn may name (--input): a copy of the one named is
 	// read-only in the new agent. "": its spawns take no input.
 	InputRoot string `yaml:"input_root" json:",omitempty"`
+	// Cache are tree directories every instance mounts read-only under
+	// /cache (cache.go). Only trusted host code fills them.
+	Cache []TemplateCache `yaml:"cache" json:",omitempty"`
 	// IdleSuspend suspends an instance that has waited at its prompt this
 	// long (0, the default, never does). Suspend keeps the conversation.
 	IdleSuspend time.Duration `yaml:"idle_suspend" json:",omitempty"`

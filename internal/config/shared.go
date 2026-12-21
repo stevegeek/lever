@@ -105,13 +105,14 @@ func (a *App) managerWrittenShared() []string {
 }
 
 // ProtectedDirs is every tree directory a worker's workspace must stay clear
-// of, or it would write it through its own read-write mount.
+// of, or it would write it through its own read-write mount: the
+// manager.read_only entries, the shared folders and the template caches.
 func (a *App) ProtectedDirs() []string {
 	out := slices.Clone(a.Manager.ReadOnly)
 	for _, s := range a.SharedFolders {
 		out = append(out, cleanRel(s.Path))
 	}
-	return out
+	return append(out, a.templateCacheDirs()...)
 }
 
 // SharedFolderPaths is every shared folder's tree-relative path.

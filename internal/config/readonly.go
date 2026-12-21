@@ -47,8 +47,11 @@ const readOnlyForbiddenChars = "$~:,"
 // pin can hold each one. Read-only, the manager can neither swap a workspace
 // for a link between the broker's check and the agent's mount, nor write a
 // spawned agent's files.
+//
+// So is every template's cache dir: only trusted host code writes it.
 func (a *App) ManagerTreeMounts() []TreeMount {
-	return a.treeMountPlan(append(a.managerReadOnlyDirs(), a.templateDirRoots()...), a.managerWrittenShared())
+	dirs := append(a.managerReadOnlyDirs(), a.templateDirRoots()...)
+	return a.treeMountPlan(append(dirs, a.templateCacheDirs()...), a.managerWrittenShared())
 }
 
 // templateDirRoots is every template's dir_root, cleaned.
@@ -198,6 +201,9 @@ func (a *App) validateManagerReadOnly() error {
 // the paths writable could act in that window.
 func (a *App) PrepareManagerReadOnlyHost() error {
 	if err := a.PrepareSharedFoldersHost(); err != nil {
+		return err
+	}
+	if err := a.PrepareTemplateCachesHost(); err != nil {
 		return err
 	}
 	if len(a.ManagerTreeMounts()) == 0 {

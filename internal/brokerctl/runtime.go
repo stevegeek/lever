@@ -112,6 +112,7 @@ var (
 	_ broker.SpawnedStarter = brokerRuntime{}
 	_ broker.ShapedRuntime  = brokerRuntime{}
 	_ broker.CommandRuntime = brokerRuntime{}
+	_ broker.ModelRuntime   = brokerRuntime{}
 )
 
 // BrokerRuntime wraps pr for the broker's worker and spawned-agent verbs.
@@ -188,8 +189,12 @@ func (r brokerRuntime) StartSpawnedShaped(ctx context.Context, o agentrt.StartOp
 
 // StartCommand creates and starts a command run.
 func (r brokerRuntime) StartCommand(ctx context.Context, o broker.CommandStart) error {
+	mounts := make([]podmanrt.Mount, 0, len(o.Mounts))
+	for _, v := range o.Mounts {
+		mounts = append(mounts, podmanrt.Mount{Source: v.Source, Target: v.Target, ReadOnly: v.ReadOnly})
+	}
 	return r.Runtime.StartCommand(ctx, podmanrt.CommandOpts{Name: o.Name, Image: o.Image, Workspace: o.Workspace, Command: o.Command,
-		Memory: o.Memory, CPU: o.CPU, EgressClosed: o.EgressClosed, Input: o.Input, Timeout: o.Timeout})
+		Memory: o.Memory, CPU: o.CPU, EgressClosed: o.EgressClosed, Input: o.Input, Timeout: o.Timeout, Mounts: mounts})
 }
 
 // SettleCommand: a run with no record is lost (broker.CommandRuntime).

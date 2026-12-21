@@ -518,6 +518,12 @@ func TestStartAPIKey(t *testing.T) {
 		!rec.StartedAt.Equal(listNow) || rec.Env[agentrt.SkipPermissionsEnv] != "1" {
 		t.Fatalf("record = %+v", rec)
 	}
+	if m, err := r.RecordModel("worker"); m != "claude-x" || err != nil {
+		t.Fatalf("RecordModel = %q, %v", m, err)
+	}
+	if m, err := r.RecordModel("nobody"); m != "" || err != nil {
+		t.Fatalf("RecordModel with no record = %q, %v", m, err)
+	}
 	sf := lastStart(t, g)
 	if sf != (StartFile{V: 1, Mode: ModeFresh, Task: "do the thing", Model: "claude-x", Instructions: "be good"}) {
 		t.Fatalf("start file = %+v", sf)

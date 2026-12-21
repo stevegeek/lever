@@ -17,6 +17,26 @@ version bump moves the block under the new version heading.
   or spawned agent keeps the model fixed in its record when it was created (none, for one created before this
   release, so Claude Code's own default) until it starts fresh (`lever worker purge`, or a recycle). Set
   `manager.model` or `workers[].model` to keep another model.
+- **An account or plan without access to Claude Opus 5.6 fails on the first request after the container
+  starts,** because Lever now passes `--model claude-opus-5-6` by default. Set `manager.model` in `lever.yaml`
+  to a model the account can use (for example `model: claude-opus-5-5` under `manager:`; workers with no
+  `model:` of their own follow it), then restart (`lever stop && lever up`).
+
+### Added
+
+- **A template's `cache`** (T2015): `cache: [{host: caches/go-mod, path: /cache/go-mod}]` mounts a tree
+  directory read-only in every agent and command run of the template, such as a module cache that jobs share.
+  Only trusted code on the host fills it: once the manager holds it read-only, no agent, run, worker or the
+  manager can write it, and no agent dir may overlap it. Add one in this order: the entry and an empty
+  directory, `lever apply` (it restarts the broker), a manager restart (`lever stop && lever up`), a green
+  `lever doctor`, and only then empty and fill the directory; what it held before is not trusted. It lives
+  in the tree, so the VM needs no new mount. Refused at load outside the tree, through a symbolic link,
+  over a workspace, a shared folder, `manager.read_only`, lever's own directories or another template's
+  cache, or at a `path` other than `/cache/<name>`; checked again on the host before every start and
+  resume, with the cause in the refusal. A command run holds no mount but its caches, each read-only at
+  `/cache/<name>`. Copy files into a cache, never hard-link them: hard links that leave it are refused only
+  when lever creates the manager. A dropped cache stays mounted in running agents until they stop. See
+  [sharing a cache between jobs](/operations/#sharing-a-cache-between-jobs).
 
 ### Added
 
@@ -31,19 +51,26 @@ version bump moves the block under the new version heading.
 
 ### Changed
 
-- **Lever passes a model to every agent: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml` names none.**
+- **Lever passes a model to every agent it creates: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml`
+  names none.**
   `manager.model` unset used to pass no `--model`, so the model moved with each Claude Code release. A worker
-  with no `model:` still inherits the manager's. A configured value still wins. The agent page shows a
-  1M-token context window for `claude-opus-5-6` and `claude-opus-5-5`.
-- **The agent image bakes Claude Code 2.1.354 (was 2.1.322),** the first release that knows Claude Opus 5.6.
-  This build ships its JavaScript as bytecode, so its code cannot be read; its string table still holds what
-  lever relies on: the `--version` output (`2.1.354 (Claude Code)`), the flags lever passes (`--no-chrome`,
+  with no `model:` still inherits the manager's. A configured value still wins. The agent page shows the
+  model in a worker's or spawned agent's record (none, and so no context share, for a record from before),
+  and the standard 200k window for `claude-opus-5-6`: a 1M window without a `[1m]` suffix is not verified.
+- **The agent image bakes Claude Code 2.1.354 (was 2.1.322),** the first release whose build names
+  `claude-opus-5-6` (2.1.352 does not). This build ships its JavaScript as bytecode, so its source is not
+  readable as text; its string table still holds what lever relies on (not yet tested in a running
+  container): the `--version` output (`2.1.354 (Claude Code)`), the flags lever passes (`--no-chrome`,
   `--dangerously-skip-permissions`, `--model`, `--continue`, `mcp add --transport --scope`), the managed
   settings keys (`skipDangerousModePermissionPrompt`, `disableAgentView`, `CLAUDE_CODE_DISABLE_AGENT_VIEW`,
   `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), the `~/.claude.json` keys lever writes, the
   session record fields (`kind`, `parkedJobId`, `pidDomain`, from `/etc/machine-id` and the pid namespace)
   and the stale background session message. The Claude Code binary shrinks from 342 MB to 326 MB
   (linux-x64).
+
+- **The record check before a resume fails closed** (T2015): a resume is refused when lever cannot read
+  the agent's record to check its shared folder and cache mounts, with or without a shared folder or
+  cache configured, since a record may keep a mount the config has since dropped.
 
 ## [2.0.0-alpha.6] - 2026-12-21
 

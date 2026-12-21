@@ -95,6 +95,20 @@ func (g TreeMountGaps) String() string {
 // text adds that rule.
 func (g TreeMountGaps) Stale() bool { return len(g.Replaced)+len(g.Elsewhere) > 0 }
 
+// gapCaches is the cache dirs among g's read-only gaps: each one the manager
+// can write until it restarts.
+func gapCaches(g TreeMountGaps, caches []string) []string {
+	var out []string
+	for _, l := range [][]string{g.Missing, g.Writable, g.WrongSource, g.Replaced, g.Elsewhere} {
+		for _, rel := range l {
+			if slices.Contains(caches, rel) && !slices.Contains(out, rel) {
+				out = append(out, rel)
+			}
+		}
+	}
+	return out
+}
+
 // ManagerTreeMountGaps compares a manager container's mounts with the read_only
 // plan: every planned directory must be mounted at its place in the workspace
 // from the same place in the in-jail tree jp, and an entry must be read-only. A
@@ -230,7 +244,10 @@ func (r *run) warnManagerTreeMounts(ctx context.Context, jp string) {
 		gaps = live
 	}
 	if !gaps.Empty() {
-		r.d.Log("start-manager: warning: manager %q does not hold its manager.read_only, shared_folders or template dir_root protection: %s. To protect them, %s", r.app.Name, gaps, ManagerTreeMountsFix(gaps))
+		r.d.Log("start-manager: warning: manager %q does not hold its manager.read_only, shared_folders, template dir_root or template cache protection: %s. To protect them, %s", r.app.Name, gaps, ManagerTreeMountsFix(gaps))
+		if caches := gapCaches(gaps, r.app.TemplateCacheDirs()); len(caches) > 0 {
+			r.d.Log("start-manager: until then manager %q can write template cache(s) %s, so what they hold is not trusted: once `lever doctor` shows the manager read-only paths green, empty each and fill it again from the host", r.app.Name, strings.Join(caches, ", "))
+		}
 		if tools := r.toolsOnReadOnly(); len(tools) > 0 {
 			r.d.Log("start-manager: the broker does not start tool(s) %s until then: each runs a program from a protected directory, which this manager could have rewritten", strings.Join(tools, ", "))
 		}

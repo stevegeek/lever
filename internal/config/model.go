@@ -2,8 +2,9 @@ package config
 
 // DefaultModel is the model an agent runs on when lever.yaml names none:
 // the manager's when manager.model is unset, and so a worker's that sets no
-// model of its own. Lever always passes a model, so an agent's model does not
-// move when the baked Claude Code changes its own default.
+// model of its own. Lever passes a model to every agent it creates, so that
+// agent's model does not move when the baked Claude Code changes its own
+// default.
 const DefaultModel = "claude-opus-5-6"
 
 // ManagerModel returns the manager's model, passed through verbatim: the

@@ -50,7 +50,7 @@ func TestDirectoryTotalsBreach(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(t)
-			f.answer(`{"protocol":1,"caller":"` + inst + `"}`)
+			f.answer(`{"protocol":2,"caller":"` + inst + `"}`)
 			c := NewLocal(f.sock)
 			t.Cleanup(c.Close)
 			if _, err := c.Hello(context.Background()); err != nil {

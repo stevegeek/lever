@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"time"
 
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/ids"
@@ -133,6 +136,10 @@ func messageID(w http.ResponseWriter, who Caller, id, what string) bool {
 // key known, the signature must verify. The store numbers it and is
 // idempotent on its id.
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.RecordsRequired {
+		s.postRecords(w, r)
+		return
+	}
 	who, ten, ok := s.tenantOf(w, r)
 	if !ok {
 		return
@@ -327,6 +334,10 @@ func (s *Server) postImported(w http.ResponseWriter, who Caller, ten *tenant, m 
 // limit, each at most once, nothing else. The page is trimmed to fit the
 // response cap, and More is then set.
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.RecordsRequired {
+		s.historyRecords(w, r)
+		return
+	}
 	who, ten, ok := s.tenantOf(w, r)
 	if !ok {
 		return
@@ -425,6 +436,10 @@ func trimPage(msgs []msgstore.Message, forward bool) ([]msgstore.Message, bool) 
 // mark moves a read mark of one of the caller's parties, or the delivery
 // state of one of the caller's agents on one of its messages.
 func (s *Server) mark(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.RecordsRequired {
+		s.markRecords(w, r)
+		return
+	}
 	who, ten, ok := s.tenantOf(w, r)
 	if !ok {
 		return
@@ -495,6 +510,10 @@ func (s *Server) mark(w http.ResponseWriter, r *http.Request) {
 // MaxSummaryRooms of the caller's rooms, each room's unread count and its
 // last messages' ids. No text.
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.RecordsRequired {
+		s.summaryRecords(w, r)
+		return
+	}
 	who, ten, ok := s.tenantOf(w, r)
 	if !ok {
 		return
@@ -531,6 +550,481 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 			since = since[len(since)-MaxSinceOwn:]
 		}
 		out.Rooms[rm] = Summary{Unread: sum.Unread, Read: sum.Read, LastOwn: sum.LastOwn, LastOther: sum.LastOther,
+			OtherSinceOwn: since}
+	}
+	writeJSON(w, out)
+}
+
+// The routes of messages and marks with records required (design 3.1).
+// Every room is reached through its record, in its owner's store; a room
+// with no record is not found. The owner's write lock is held from the
+// record check to the store's write, so a record change cannot race a
+// post or a mark.
+
+// roomView is the caller's stand in a room: the record it is served, the
+// owner's store, and the rows it may read.
+type roomView struct {
+	id    string
+	owner *tenant
+	v     view
+	rec   *identity.Record
+}
+
+// resolve is the request's room for who, or answers the refusal: 400 for an
+// id that is not a room id, 404 for a room with no record or one where the
+// caller has no entry, 403 for a past member when open is set (a write).
+func (s *Server) resolve(w http.ResponseWriter, id string, who Caller, write bool) (roomView, bool) {
+	t, ok := s.ownerOf(w, id)
+	if !ok {
+		return roomView{}, false
+	}
+	v, rec, _, err := t.recs.served(id, who.Instance, s.now())
+	switch {
+	case err != nil:
+		slog.Error("chat server: read a record", "err", err)
+		refuse(w, http.StatusInternalServerError, WordStore, "")
+		return roomView{}, false
+	case v == viewNone:
+		refuse(w, http.StatusNotFound, WordNotFound, "")
+		return roomView{}, false
+	case write && v == viewPast:
+		refuse(w, http.StatusForbidden, WordForbidden, "this instance's span in the room is closed")
+		return roomView{}, false
+	case write && rec.Deleted:
+		refuse(w, http.StatusGone, WordDeleted, "the room is deleted")
+		return roomView{}, false
+	}
+	return roomView{id: id, owner: t, v: v, rec: rec}, true
+}
+
+// openParty parses a party string that a message names and requires an
+// open span of it in rec: an agent or a user of any member instance.
+func openParty(w http.ResponseWriter, rec *identity.Record, s, what string, kinds ...string) (ids.Party, bool) {
+	p, ok := ids.ParseParty(s)
+	if !ok || !slices.Contains(kinds, p.Kind) {
+		refuse(w, http.StatusBadRequest, WordBadRequest, what+" is not a party of the right kind")
+		return ids.Party{}, false
+	}
+	if !rec.PartyOpen(p) {
+		refuse(w, http.StatusForbidden, WordForbidden, what+" has no open span in the room's record")
+		return ids.Party{}, false
+	}
+	return p, true
+}
+
+// guestCharge checks, for a write of who in the owner's store, the owner's
+// store bound, a guest's share and the poster's hourly rate, in that order,
+// so a refused write counts nothing. Caller holds the owner's write lock.
+func (s *Server) guestCharge(w http.ResponseWriter, rv roomView, who Caller, ten *tenant, post bool, n int64) bool {
+	now := s.now()
+	if !rv.owner.fits(w, now) {
+		return false
+	}
+	if who.Instance != rv.owner.instance && rv.owner.guests != nil && !rv.owner.guests.allow(w, who.Instance, n, now) {
+		return false
+	}
+	return ten.rate(w, now, post, n)
+}
+
+// guestCount adds an accepted write of n bytes to the owner's store size
+// and, for a guest, to its share.
+func (s *Server) guestCount(rv roomView, who Caller, n int64) {
+	if rv.owner.quota != nil {
+		rv.owner.grow(n)
+	}
+	if who.Instance != rv.owner.instance && rv.owner.guests != nil {
+		rv.owner.guests.add(rv.id, who.Instance, n)
+	}
+}
+
+// postRecords stores one signed message (3.1): the owner and open members
+// post; a past member is refused, anyone else does not find the room. The
+// sender is an open party of the caller (or the owner's system party in a
+// room with no other open instance, 2.4), every addressee and recipient an
+// open party, the time inside the clock's skew and not before cut, the
+// signature the caller's pinned key's.
+func (s *Server) postRecords(w http.ResponseWriter, r *http.Request) {
+	who, ten, ok := s.tenantOf(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("room")
+	owner, ok := s.ownerOf(w, id)
+	if !ok {
+		return
+	}
+	var m msgstore.Message
+	size, ok := decodeN(w, r, &m)
+	if !ok {
+		return
+	}
+	owner.write.Lock()
+	defer owner.write.Unlock()
+	rv, ok := s.resolve(w, id, who, true)
+	if !ok {
+		return
+	}
+	rec := rv.rec
+	if m.Room != id {
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the message names another room")
+		return
+	}
+	if !messageID(w, who, m.ID, "the id") {
+		return
+	}
+	key := s.pinKey(who.Instance)
+	if key == nil {
+		refuse(w, http.StatusForbidden, WordForbidden, "the server pins no key of this instance")
+		return
+	}
+	if m.Time.Before(rec.Cut) {
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the message is older than the room's cut")
+		return
+	}
+	if m.Imported {
+		// 2.4: imported rows only in a room the caller owns, from one of
+		// its parties with a span that holds the row's time.
+		if rv.v != viewOwner {
+			refuse(w, http.StatusForbidden, WordForbidden, "only the room's owner imports")
+			return
+		}
+		if !party(w, who, m.From, "the sender", ids.KindAgent, ids.KindUser) {
+			return
+		}
+		if p, _ := ids.ParseParty(m.From); !rec.PartyAt(p, m.Time) {
+			refuse(w, http.StatusForbidden, WordForbidden, "the sender has no span that holds the row's time")
+			return
+		}
+		if m.Kind != "" || m.Tier != "" || m.Key != "" || len(m.To) != 0 || len(m.States) != 0 {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "an imported row has no kind, tier, key, addressees or states")
+			return
+		}
+		if !identity.VerifyImport(key, identity.ImportFields{ID: m.ID, Room: m.Room, From: m.From, Time: m.Time, Text: m.Text}, m.Sig) {
+			refuse(w, http.StatusForbidden, WordForbidden, "the signature does not verify")
+			return
+		}
+		s.storePost(w, rv, who, ten, m, size)
+		return
+	}
+	if d := s.now().Sub(m.Time); d > identity.RecordSkew || d < -identity.RecordSkew {
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the message's time is outside the server's clock skew")
+		return
+	}
+	switch m.Kind {
+	case msgstore.KindMsg:
+		if !party(w, who, m.From, "the sender", ids.KindAgent, ids.KindUser) {
+			return
+		}
+		if p, _ := ids.ParseParty(m.From); !rec.PartyOpen(p) {
+			refuse(w, http.StatusForbidden, WordForbidden, "the sender has no open span in the room's record")
+			return
+		}
+	case msgstore.KindSystem:
+		if m.From != (ids.Party{Kind: ids.KindSystem, Instance: who.Instance}).String() {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "a system message is from the instance's system party")
+			return
+		}
+		if !rec.SystemRowAllowed(who.Instance, m.Time) {
+			refuse(w, http.StatusForbidden, WordForbidden, "a system row is the owner's, in a room with no other open instance")
+			return
+		}
+	default:
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the kind must be msg or system")
+		return
+	}
+	if m.Key != "" {
+		if p, _ := ids.ParseParty(m.From); m.Kind != msgstore.KindMsg || p.Kind != ids.KindUser {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "only a user's message carries a key")
+			return
+		}
+	}
+	// The tier is signed and carries no meaning here (1.4).
+	switch m.Tier {
+	case "", "operator", "contact":
+	default:
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the tier must be operator, contact or none")
+		return
+	}
+	if len(m.To) > msgstore.MaxParties || len(m.States) > msgstore.MaxParties {
+		refuse(w, http.StatusBadRequest, WordBadRequest, fmt.Sprintf("a message names at most %d parties", msgstore.MaxParties))
+		return
+	}
+	for _, p := range m.To {
+		if _, ok := openParty(w, rec, p, "an addressed party", ids.KindAgent, ids.KindUser); !ok {
+			return
+		}
+	}
+	for p, st := range m.States {
+		pp, ok := openParty(w, rec, p, "a recipient", ids.KindAgent)
+		if !ok {
+			return
+		}
+		// Another instance's agent starts pending: its own broker moves it.
+		if pp.Instance != who.Instance && st != msgstore.StatePending {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "a recipient of another instance starts pending")
+			return
+		}
+	}
+	if !identity.VerifyMessage(key, identity.MessageFields{
+		ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text,
+	}, m.Sig) {
+		refuse(w, http.StatusForbidden, WordForbidden, "the signature does not verify")
+		return
+	}
+	s.storePost(w, rv, who, ten, m, size)
+}
+
+// storePost charges and stores a checked post. Caller holds the owner's
+// write lock.
+func (s *Server) storePost(w http.ResponseWriter, rv roomView, who Caller, ten *tenant, m msgstore.Message, size int) {
+	if !s.guestCharge(w, rv, who, ten, true, int64(size)) {
+		return
+	}
+	stored, err := rv.owner.store.Post(m)
+	if errors.Is(err, msgstore.ErrKeyReused) {
+		writeStatus(w, http.StatusConflict, ErrorAnswer{Error: WordKeyReused, Message: &stored})
+		return
+	}
+	if err != nil {
+		storeErr(w, "post", err)
+		return
+	}
+	s.guestCount(rv, who, int64(size))
+	writeJSON(w, PostAnswer{Seq: stored.Seq})
+}
+
+// readable is the rows a caller may read in a room (3.1): the owner from
+// cut, a member from the since of its entry, a past member inside the span
+// of its entry in the record it is served. Nil for none.
+func readable(rv roomView, who string) func(msgstore.Message) bool {
+	cut := rv.rec.Cut
+	switch rv.v {
+	case viewOwner:
+		return func(m msgstore.Message) bool { return !m.Time.Before(cut) }
+	case viewMember, viewPast:
+		e, ok := rv.rec.Entry(who)
+		if !ok {
+			return nil // a member removed by a deletion: the rows are gone
+		}
+		return func(m msgstore.Message) bool { return !m.Time.Before(cut) && e.Holds(m.Time) }
+	}
+	return nil
+}
+
+// historyRecords answers a page of a room, the rows the caller may read.
+func (s *Server) historyRecords(w http.ResponseWriter, r *http.Request) {
+	who, _, ok := s.tenantOf(w, r)
+	if !ok || !noBody(w, r) {
+		return
+	}
+	before, after, limit, ok := pageQuery(r.URL)
+	if !ok {
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the query takes before, after and limit (1 to 200), each once")
+		return
+	}
+	rv, ok := s.resolve(w, r.PathValue("room"), who, false)
+	if !ok {
+		return
+	}
+	keep := readable(rv, who.Instance)
+	msgs := []msgstore.Message{}
+	more := false
+	if keep != nil {
+		var err error
+		if msgs, more, err = pageWhere(rv.owner.store, rv.id, before, after, limit, keep); err != nil {
+			storeErr(w, "history", err)
+			return
+		}
+	}
+	forward := after != 0 && before == 0
+	msgs, trimmed := trimPage(msgs, forward)
+	if msgs == nil {
+		msgs = []msgstore.Message{}
+	}
+	writeJSON(w, Page{Messages: msgs, More: more || trimmed})
+}
+
+// pageWhere is store.Page with only the rows keep takes. A page whose rows
+// keep all refuses moves on in the direction it reads, so a page that says
+// more lie beyond it is never empty.
+func pageWhere(st *msgstore.Store, room string, before, after uint64, limit int, keep func(msgstore.Message) bool) ([]msgstore.Message, bool, error) {
+	forward := after != 0 && before == 0
+	for {
+		msgs, more, err := st.Page(room, before, after, limit)
+		if err != nil {
+			return nil, false, err
+		}
+		kept := make([]msgstore.Message, 0, len(msgs))
+		for _, m := range msgs {
+			if keep(m) {
+				kept = append(kept, m)
+			}
+		}
+		if len(kept) > 0 || !more || len(msgs) == 0 {
+			return kept, more && len(kept) > 0, nil
+		}
+		if forward {
+			after = msgs[len(msgs)-1].Seq
+		} else {
+			before = msgs[0].Seq
+		}
+	}
+}
+
+// markRecords moves a read mark of an open party of the caller, or the
+// delivery state of an open agent of the caller on a row that addresses it
+// (the store holds a state only for a recipient the row was posted with).
+// A past member is refused; anyone else does not find the room.
+func (s *Server) markRecords(w http.ResponseWriter, r *http.Request) {
+	who, ten, ok := s.tenantOf(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("room")
+	owner, ok := s.ownerOf(w, id)
+	if !ok {
+		return
+	}
+	var mk Mark
+	size, ok := decodeN(w, r, &mk)
+	if !ok {
+		return
+	}
+	owner.write.Lock()
+	defer owner.write.Unlock()
+	rv, ok := s.resolve(w, id, who, true)
+	if !ok {
+		return
+	}
+	msgOK := func(mid, what string) bool {
+		if !ids.ValidMessage(mid) {
+			refuse(w, http.StatusBadRequest, WordBadRequest, what+" is not a message id")
+			return false
+		}
+		return true
+	}
+	switch mk.Kind {
+	case MarkRead:
+		if mk.ID != "" || mk.Party != "" || mk.State != "" {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "a read mark takes reader and upto only")
+			return
+		}
+		if !party(w, who, mk.Reader, "the reader", ids.KindAgent, ids.KindUser) || !msgOK(mk.Upto, "upto") {
+			return
+		}
+		if _, ok := openParty(w, rv.rec, mk.Reader, "the reader", ids.KindAgent, ids.KindUser); !ok {
+			return
+		}
+	case MarkDelivery:
+		if mk.Reader != "" || mk.Upto != "" {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "a delivery state takes id, party and state only")
+			return
+		}
+		if !msgOK(mk.ID, "the id") || !party(w, who, mk.Party, "the recipient", ids.KindAgent) {
+			return
+		}
+		if _, ok := openParty(w, rv.rec, mk.Party, "the recipient", ids.KindAgent); !ok {
+			return
+		}
+		if !msgstore.ValidState(mk.State) {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "not a delivery state")
+			return
+		}
+	default:
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the kind must be read or delivery")
+		return
+	}
+	if !s.guestCharge(w, rv, who, ten, false, int64(size)) {
+		return
+	}
+	var err error
+	if mk.Kind == MarkRead {
+		err = rv.owner.store.MarkRead(id, mk.Reader, mk.Upto)
+	} else {
+		err = rv.owner.store.SetState(id, mk.ID, mk.Party, mk.State)
+	}
+	if err != nil {
+		storeErr(w, "mark", err)
+		return
+	}
+	s.guestCount(rv, who, int64(size))
+	writeJSON(w, struct{}{})
+}
+
+// summaryRecords answers the summary of rooms of any owner for one of the
+// caller's parties. A room where the caller has no open span (no record, a
+// tombstone, a past member, no entry) is left out, not refused. A member
+// sees no time before the since of its entry.
+func (s *Server) summaryRecords(w http.ResponseWriter, r *http.Request) {
+	who, _, ok := s.tenantOf(w, r)
+	if !ok {
+		return
+	}
+	var req SummaryRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if !party(w, who, req.Reader, "the reader", ids.KindAgent, ids.KindUser) {
+		return
+	}
+	if len(req.Rooms) > MaxSummaryRooms {
+		refuse(w, http.StatusBadRequest, WordBadRequest, fmt.Sprintf("at most %d rooms", MaxSummaryRooms))
+		return
+	}
+	seen := make(map[string]bool, len(req.Rooms))
+	for _, rm := range req.Rooms {
+		if !ids.ValidRoom(rm) {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "not a room id")
+			return
+		}
+		if seen[rm] {
+			refuse(w, http.StatusBadRequest, WordBadRequest, "a room named twice")
+			return
+		}
+		seen[rm] = true
+	}
+	out := SummaryAnswer{Rooms: make(map[string]Summary, len(req.Rooms))}
+	now := s.now()
+	for _, rm := range req.Rooms {
+		owner, _ := ids.RoomOwner(rm)
+		t := s.tenant(owner)
+		if t == nil || t.recs == nil {
+			continue
+		}
+		v, rec, _, err := t.recs.served(rm, who.Instance, now)
+		if err != nil {
+			slog.Error("chat server: read a record", "err", err)
+			refuse(w, http.StatusInternalServerError, WordStore, "")
+			return
+		}
+		if (v != viewOwner && v != viewMember) || rec.Deleted {
+			continue
+		}
+		from := rec.Cut
+		if e, ok := rec.Entry(who.Instance); ok && v == viewMember && e.Since.After(from) {
+			from = e.Since
+		}
+		sum, err := t.store.Summary(rm, req.Reader)
+		if err != nil {
+			storeErr(w, "summary", err)
+			return
+		}
+		stamp := func(st *msgstore.Stamp) *msgstore.Stamp {
+			if st == nil || st.Time.Before(from) {
+				return nil
+			}
+			return st
+		}
+		var since []time.Time
+		for _, at := range sum.OtherSinceOwn {
+			if !at.Before(from) {
+				since = append(since, at)
+			}
+		}
+		if len(since) > MaxSinceOwn {
+			since = since[len(since)-MaxSinceOwn:]
+		}
+		out.Rooms[rm] = Summary{Unread: sum.Unread, Read: sum.Read, LastOwn: stamp(sum.LastOwn), LastOther: stamp(sum.LastOther),
 			OtherSinceOwn: since}
 	}
 	writeJSON(w, out)

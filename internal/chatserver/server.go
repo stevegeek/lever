@@ -26,7 +26,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,8 +39,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stevegeek/lever/internal/fsutil"
@@ -80,6 +84,15 @@ type Config struct {
 	// SharedStore bounds the bytes of the shared rooms' store (central
 	// mode); 0 is DefaultSharedStore.
 	SharedStore int64
+	// RecordsRequired: no route reads, posts or marks a room that has no
+	// record, every access follows the matrix of design 3.1, and the
+	// routes of the shared book (POST /v1/connect, GET /v1/shared) answer
+	// 404. Off, the routes of messages and marks work as before; the record
+	// routes work either way.
+	RecordsRequired bool
+	// SupervisorKey is the public key of the local instance (local mode
+	// only): the pin the server verifies its records and posts with.
+	SupervisorKey ed25519.PublicKey
 }
 
 // quotaOf is instance's quota in cfg.
@@ -103,6 +116,8 @@ type Caller struct {
 	// Pending: the key is not one the server serves; it may send a request
 	// (POST /v1/connect) and nothing else. Instance is "".
 	Pending bool
+	// Unix: the connection came over the Unix listener.
+	Unix bool
 }
 
 // transport is how callers reach a server and how it learns who they are.
@@ -136,6 +151,10 @@ type Server struct {
 	web      *adminWeb      // central mode: the admin web page (admin_listen), or nil
 	card     json.RawMessage
 	now      func() time.Time
+	// refused is the keys TLS handshakes refused; equalRev the records
+	// refused for an equal rev with other content (GET /v1/status).
+	refused  *refusedKeys
+	equalRev atomic.Uint64
 
 	unlock func()
 	once   sync.Once
@@ -187,7 +206,8 @@ func Listen(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chatserver: lock: %w", err)
 	}
-	s := &Server{cfg: cfg, unlock: unlock, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now}
+	s := &Server{cfg: cfg, unlock: unlock, tenants: map[string]*tenant{}, stores: map[string]*msgstore.Store{}, now: time.Now,
+		refused: &refusedKeys{}}
 	if cfg.Server != nil {
 		name := cfg.Name
 		if name == "" {
@@ -196,12 +216,18 @@ func Listen(cfg Config) (*Server, error) {
 		s.card = json.RawMessage(cfg.Server.Card(identity.KindServer, name, cfg.Description).Marshal())
 	}
 	if !central {
-		st, err := msgstore.Open(filepath.Join(cfg.StateDir, storeDir))
+		dir := filepath.Join(cfg.StateDir, storeDir)
+		st, err := msgstore.Open(dir)
 		if err != nil {
 			unlock()
 			return nil, err
 		}
-		s.tenants[cfg.Local] = &tenant{instance: cfg.Local, store: st}
+		t := &tenant{instance: cfg.Local, store: st}
+		if err := s.openRecords(t, dir); err != nil {
+			unlock()
+			return nil, err
+		}
+		s.tenants[cfg.Local] = t
 		if s.t, err = listenUnix(cfg.Socket, cfg.Local); err != nil {
 			unlock()
 			return nil, err
@@ -266,7 +292,7 @@ func Listen(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, cfg.Requests, func(inst string) int { return cfg.quotaOf(inst).Conns }); err != nil {
+	if s.t, err = listenTLS(cfg.Listen, cfg.Server, reg, cfg.Requests, func(inst string) int { return cfg.quotaOf(inst).Conns }, s.refused.add); err != nil {
 		_ = s.admin.Close()
 		if s.web != nil {
 			_ = s.web.ln.Close()
@@ -296,10 +322,38 @@ func (s *Server) addTenant(p identity.Pin) error {
 		st.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
 	}
 	q := s.cfg.quotaOf(p.ID)
+	t := &tenant{instance: p.ID, store: st, quota: &q}
+	if err := s.openRecords(t, dir); err != nil {
+		return err
+	}
 	s.tenantsMu.Lock()
 	s.stores[p.ID] = st
-	s.tenants[p.ID] = &tenant{instance: p.ID, store: st, quota: &q}
+	s.tenants[p.ID] = t
 	s.tenantsMu.Unlock()
+	return nil
+}
+
+// openRecords reads the records and guest bytes of t's store in dir,
+// removes the tombstones past their keep time, and drops the rows of every
+// tombstone (a write that stopped between the record and the rows).
+func (s *Server) openRecords(t *tenant, dir string) error {
+	recs, err := openRecords(dir, t.instance)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	recs.prune(now)
+	for id, e := range recs.rooms {
+		if e.deleted {
+			if err := t.store.DeleteRoom(id); err != nil {
+				return err
+			}
+		}
+	}
+	if t.guests, err = openGuests(dir, t.instance, t.store, recs, now); err != nil {
+		return err
+	}
+	t.recs = recs
 	return nil
 }
 
@@ -373,6 +427,10 @@ func (cfg Config) check(central bool) error {
 			return fmt.Errorf("chatserver: %q is not an instance id", cfg.Local)
 		case len(cfg.Pins) != 0 || len(cfg.Quotas) != 0:
 			return errors.New("chatserver: a local server takes no pins and no quotas")
+		case len(cfg.SupervisorKey) != 0 && (len(cfg.SupervisorKey) != ed25519.PublicKeySize || identity.LowOrderKey(cfg.SupervisorKey)):
+			return errors.New("chatserver: the supervising key is not an Ed25519 public key")
+		case cfg.RecordsRequired && len(cfg.SupervisorKey) == 0:
+			return errors.New("chatserver: records required needs the supervising instance's key")
 		}
 		return nil
 	}
@@ -385,6 +443,8 @@ func (cfg Config) check(central bool) error {
 		return errors.New("chatserver: a central server needs at least one pinned instance card, or requests: true")
 	case cfg.SharedStore < 0:
 		return errors.New("chatserver: the shared store's size must be positive")
+	case len(cfg.SupervisorKey) != 0:
+		return errors.New("chatserver: a central server takes no supervising key")
 	}
 	if err := identity.CheckPins(cfg.Pins); err != nil {
 		return fmt.Errorf("chatserver: %w", err)
@@ -532,17 +592,111 @@ func (s *Server) tenantOf(w http.ResponseWriter, r *http.Request) (Caller, *tena
 // Handler is the server's routes behind the authentication check.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	notFound := func(w http.ResponseWriter, _ *http.Request) {
+		refuse(w, http.StatusNotFound, WordNotFound, "")
+	}
 	mux.HandleFunc("GET /v1/hello", s.hello)
-	mux.HandleFunc("POST /v1/connect", s.connect)
 	mux.HandleFunc("POST /v1/rooms/{room}/messages", s.post)
 	mux.HandleFunc("GET /v1/rooms/{room}/messages", s.history)
 	mux.HandleFunc("POST /v1/rooms/{room}/marks", s.mark)
 	mux.HandleFunc("POST /v1/summary", s.summary)
-	mux.HandleFunc("GET /v1/shared", s.directory)
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		refuse(w, http.StatusNotFound, WordNotFound, "")
+	mux.HandleFunc("GET /v1/rooms", s.listRooms)
+	mux.HandleFunc("GET /v1/rooms/{room}", s.getRecord)
+	mux.HandleFunc("PUT /v1/rooms/{room}", s.putRecord)
+	mux.HandleFunc("GET /v1/status", s.status)
+	if s.cfg.RecordsRequired {
+		mux.HandleFunc("POST /v1/connect", notFound)
+		mux.HandleFunc("GET /v1/shared", notFound)
+	} else {
+		mux.HandleFunc("POST /v1/connect", s.connect)
+		mux.HandleFunc("GET /v1/shared", s.directory)
+	}
+	mux.HandleFunc("/", notFound)
+	return protocol(authenticate(mux))
+}
+
+// protocol refuses, with 426, a call that does not carry this protocol's
+// version in ProtocolHeader: a caller of another version, or of protocol
+// 1, which sent none. It runs before everything, hello included, and says
+// the same words on both sides.
+func protocol(next http.Handler) http.Handler {
+	want := strconv.Itoa(Protocol)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		vs := r.Header.Values(ProtocolHeader)
+		if len(vs) == 1 && vs[0] == want {
+			next.ServeHTTP(w, r)
+			return
+		}
+		caller := 1
+		if len(vs) == 1 {
+			n, err := strconv.Atoi(vs[0])
+			if err != nil || n < 0 {
+				n = 0
+			}
+			caller = n
+		} else if len(vs) > 1 {
+			caller = 0
+		}
+		w.Header().Set("Connection", "close")
+		refuse(w, http.StatusUpgradeRequired, WordProtocol, VersionText(Protocol, caller))
 	})
-	return authenticate(mux)
+}
+
+// status answers GET /v1/status: the refused keys and the equal-rev count,
+// for the supervising instance on the Unix listener only. Any other caller
+// is answered as if the route did not exist.
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	who, _, ok := s.tenantOf(w, r)
+	if !ok || !noBody(w, r) {
+		return
+	}
+	if !who.Unix || s.cfg.Local == "" || who.Instance != s.cfg.Local {
+		refuse(w, http.StatusNotFound, WordNotFound, "")
+		return
+	}
+	writeJSON(w, Status{Refused: s.refused.list(), EqualRev: s.equalRev.Load()})
+}
+
+// refusedKeys is the last MaxRefusedKeys keys no pin lists, with counts.
+type refusedKeys struct {
+	mu   sync.Mutex
+	keys []RefusedKey // newest first
+	now  func() time.Time
+}
+
+// add counts one refused handshake of key.
+func (k *refusedKeys) add(key ed25519.PublicKey) {
+	if k == nil || len(key) == 0 {
+		return
+	}
+	sum := sha256.Sum256(key)
+	fp := hex.EncodeToString(sum[:])
+	now := time.Now()
+	if k.now != nil {
+		now = k.now()
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	rk := RefusedKey{Key: fp}
+	for i, x := range k.keys {
+		if x.Key == fp {
+			rk = x
+			k.keys = append(k.keys[:i], k.keys[i+1:]...)
+			break
+		}
+	}
+	rk.Count++
+	rk.Last = now.UTC()
+	k.keys = append([]RefusedKey{rk}, k.keys...)
+	if len(k.keys) > MaxRefusedKeys {
+		k.keys = k.keys[:MaxRefusedKeys]
+	}
+}
+
+func (k *refusedKeys) list() []RefusedKey {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]RefusedKey{}, k.keys...)
 }
 
 // authenticate answers 401, and closes the connection, for a request whose
@@ -551,8 +705,8 @@ func (s *Server) Handler() http.Handler {
 // malformed requests without a handler; neither carries any data. On the
 // Unix transport an unproved connection is closed at Accept anyway.)
 //
-// It also refuses a query on every route but history, which parses its
-// own.
+// It also refuses a query on every route but history and the room list,
+// which parse their own.
 func authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := callerOf(r); !ok {
@@ -564,7 +718,7 @@ func authenticate(next http.Handler) http.Handler {
 			refuse(w, http.StatusForbidden, WordPending, "this instance asked to connect and the server's operator has not approved it")
 			return
 		}
-		if r.URL.RawQuery != "" && !(r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages")) {
+		if r.URL.RawQuery != "" && !(r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/messages") || r.URL.Path == "/v1/rooms")) {
 			refuse(w, http.StatusBadRequest, WordBadRequest, "this route takes no query")
 			return
 		}

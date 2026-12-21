@@ -90,7 +90,7 @@ type tlsTransport struct {
 // VerifyConnection, tickets off, HTTP/1.1. pins must have passed
 // identity.CheckPins.
 func ServerTLSConfig(self *identity.Identity, pins []identity.Pin) (*tls.Config, error) {
-	return serverTLSConfig(self, staticPins(append([]identity.Pin(nil), pins...)), false)
+	return serverTLSConfig(self, staticPins(append([]identity.Pin(nil), pins...)), false, nil)
 }
 
 // pinSource is the pins a server serves now: fixed for a static list, and
@@ -116,7 +116,9 @@ func clientKey(cs tls.ConnectionState) ed25519.PublicKey {
 // serverTLSConfig is ServerTLSConfig over a pin source. With requests, a
 // client whose key is not pinned still completes the handshake: the server
 // then serves it the one route that takes a connection request, and no other.
-func serverTLSConfig(self *identity.Identity, src pinSource, requests bool) (*tls.Config, error) {
+// refused, when set, counts the key of each handshake refused for a key no
+// pin lists (GET /v1/status).
+func serverTLSConfig(self *identity.Identity, src pinSource, requests bool, refused func(ed25519.PublicKey)) (*tls.Config, error) {
 	cert, err := self.TLSCertificate()
 	if err != nil {
 		return nil, err
@@ -134,6 +136,9 @@ func serverTLSConfig(self *identity.Identity, src pinSource, requests bool) (*tl
 			}
 			if requests && clientKey(cs) != nil {
 				return nil
+			}
+			if key := clientKey(cs); key != nil && refused != nil {
+				refused(key)
 			}
 			return errors.New("chatserver: the client's key is not pinned")
 		},
@@ -188,8 +193,8 @@ func pinOfCert(c *x509.Certificate, pins []identity.Pin) (identity.Pin, bool) {
 
 // listenTLS binds addr for the pinned instances. conns is each instance's
 // connection quota.
-func listenTLS(addr string, self *identity.Identity, src pinSource, requests bool, conns func(string) int) (*tlsTransport, error) {
-	conf, err := serverTLSConfig(self, src, requests)
+func listenTLS(addr string, self *identity.Identity, src pinSource, requests bool, conns func(string) int, refused func(ed25519.PublicKey)) (*tlsTransport, error) {
+	conf, err := serverTLSConfig(self, src, requests, refused)
 	if err != nil {
 		return nil, err
 	}

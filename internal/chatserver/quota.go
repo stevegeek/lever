@@ -61,21 +61,27 @@ func (q Quota) Check() error {
 const usageEvery = 30 * time.Second
 
 // tenant is one instance's store on a server, and its quota (nil in local
-// mode: one instance, no quota).
+// mode: one instance, no quota). A room is stored in its owner's store,
+// with its record (recs) and the bytes other instances hold in it (guests).
 type tenant struct {
 	instance string
 	store    *msgstore.Store
 	quota    *Quota
+	recs     *recordSet // nil for a store that holds no records
+	guests   *guestBook
 
 	// write serialises a post's room check, charge and store, so racing
-	// first posts cannot pass the rooms quota together.
+	// first posts cannot pass the rooms quota together. With records it is
+	// the lock of every room of the owner: a record write and a post, a
+	// mark or a guest count run under it, so none races another.
 	write sync.Mutex
 
-	mu      sync.Mutex
-	buckets [60]bucket // one a minute, the last hour
-	rooms   int        // the store's rooms, as last read plus those made since
-	bytes   int64      // the store's bytes, as last read plus those charged since
-	read    time.Time  // when rooms and bytes were last read from disk
+	mu        sync.Mutex
+	buckets   hour      // posts and bytes, one bucket a minute, the last hour
+	recWrites hour      // record writes (in posts), the last hour
+	rooms     int       // the store's rooms, as last read plus those made since
+	bytes     int64     // the store's bytes, as last read plus those charged since
+	read      time.Time // when rooms and bytes were last read from disk
 }
 
 type bucket struct {
@@ -92,9 +98,50 @@ func (t *tenant) charge(w http.ResponseWriter, now time.Time, post bool, n int64
 	if t.quota == nil {
 		return true
 	}
-	q := *t.quota
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if !t.fitsLocked(w, now, newRoom) || !t.rateLocked(w, now, post, n) {
+		return false
+	}
+	t.bytes += n
+	if newRoom {
+		t.rooms++
+	}
+	return true
+}
+
+// fits reports whether the store has room for a write (with records: the
+// owner's store, whoever posts), or answers the refusal. It counts nothing:
+// a write that passes the poster's rate then calls grow.
+func (t *tenant) fits(w http.ResponseWriter, now time.Time) bool {
+	if t.quota == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.fitsLocked(w, now, false)
+}
+
+// grow adds n bytes to the store's size, as last read.
+func (t *tenant) grow(n int64) {
+	t.mu.Lock()
+	t.bytes += n
+	t.mu.Unlock()
+}
+
+// rate counts one write of n bytes against the hourly posts and bytes of
+// the instance that makes it, or answers the refusal and reports false.
+func (t *tenant) rate(w http.ResponseWriter, now time.Time, post bool, n int64) bool {
+	if t.quota == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.rateLocked(w, now, post, n)
+}
+
+func (t *tenant) fitsLocked(w http.ResponseWriter, now time.Time, newRoom bool) bool {
+	q := *t.quota
 	if t.read.IsZero() || now.Sub(t.read) >= usageEvery || now.Before(t.read) {
 		rooms, bytes, err := t.store.Usage()
 		if err != nil {
@@ -112,14 +159,13 @@ func (t *tenant) charge(w http.ResponseWriter, now time.Time, post bool, n int64
 		refuse(w, http.StatusInsufficientStorage, WordFull, "the instance's store is full")
 		return false
 	}
+	return true
+}
+
+func (t *tenant) rateLocked(w http.ResponseWriter, now time.Time, post bool, n int64) bool {
+	q := *t.quota
 	minute := now.Unix() / 60
-	posts, bytes := 0, int64(0)
-	for _, b := range t.buckets {
-		if b.minute > minute-60 && b.minute <= minute {
-			posts += b.posts
-			bytes += b.bytes
-		}
-	}
+	posts, bytes := t.buckets.sum(minute)
 	if post && posts >= q.Posts {
 		refuse(w, http.StatusTooManyRequests, WordQuota, fmt.Sprintf("the instance's %d posts this hour are used", q.Posts))
 		return false
@@ -128,17 +174,72 @@ func (t *tenant) charge(w http.ResponseWriter, now time.Time, post bool, n int64
 		refuse(w, http.StatusTooManyRequests, WordQuota, "the instance's bytes this hour are used")
 		return false
 	}
-	b := &t.buckets[minute%60]
-	if b.minute != minute {
-		*b = bucket{minute: minute}
-	}
+	b := t.buckets.at(minute)
 	if post {
 		b.posts++
 	}
 	b.bytes += n
-	t.bytes += n
-	if newRoom {
-		t.rooms++
+	return true
+}
+
+// hour is one bucket a minute for the last hour.
+type hour [60]bucket
+
+// sum is the posts and bytes of the hour that ends at minute.
+func (h *hour) sum(minute int64) (posts int, bytes int64) {
+	for _, b := range h {
+		if b.minute > minute-60 && b.minute <= minute {
+			posts += b.posts
+			bytes += b.bytes
+		}
 	}
+	return posts, bytes
+}
+
+// at is minute's bucket, emptied if it held another minute.
+func (h *hour) at(minute int64) *bucket {
+	b := &h[minute%60]
+	if b.minute != minute {
+		*b = bucket{minute: minute}
+	}
+	return b
+}
+
+// Bounds of the records of one owner (design 3.2). They hold in local and
+// central mode alike.
+const (
+	// MaxLiveRecords bounds an owner's records that are not tombstones:
+	// 256 live and 256 retired rooms. The server cannot tell the two
+	// apart, so it bounds their sum.
+	MaxLiveRecords = 512
+	// MaxTombstones bounds an owner's tombstones, counted on their own.
+	MaxTombstones = 1024
+	// TombstoneKeep is how long after its time a tombstone is kept.
+	TombstoneKeep = 30 * 24 * time.Hour
+	// MaxRecordWrites bounds an owner's record writes an hour.
+	MaxRecordWrites = 600
+)
+
+// The guest bounds of one owner's store (design 3.2, B4): the bytes posts
+// and marks of other instances hold there. Variables for tests.
+var (
+	// guestPosterMax is one poster instance's share.
+	guestPosterMax int64 = 32 << 20
+	// guestAllMax is the share of all posters together, so the owner
+	// always keeps half of its store for its own posts.
+	guestAllMax int64 = 128 << 20
+)
+
+// chargeRecord counts one record write of the owner, or answers the
+// refusal and reports false.
+func (t *tenant) chargeRecord(w http.ResponseWriter, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	minute := now.Unix() / 60
+	if n, _ := t.recWrites.sum(minute); n >= MaxRecordWrites {
+		refuse(w, http.StatusTooManyRequests, WordQuota, fmt.Sprintf("the instance's %d record writes this hour are used", MaxRecordWrites))
+		return false
+	}
+	t.recWrites.at(minute).posts++
 	return true
 }

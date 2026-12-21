@@ -55,6 +55,7 @@ func (f *centralFixture) do(t *testing.T, c *http.Client, method, path string, b
 		rd = bytes.NewReader(b)
 	}
 	req, _ := http.NewRequest(method, "https://"+f.addr+path, rd)
+	req.Header.Set(ProtocolHeader, "2")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -200,7 +201,7 @@ func (tlsDialer) dial(addr string, conf *tls.Config) (*tls.Conn, error) {
 	}
 	// TLS 1.3 reports a refused client certificate on the first read.
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-	_, _ = c.Write([]byte("GET /v1/hello HTTP/1.1\r\nHost: x\r\n\r\n"))
+	_, _ = c.Write([]byte("GET /v1/hello HTTP/1.1\r\nHost: x\r\nX-Lever-Protocol: 2\r\n\r\n"))
 	buf := make([]byte, 1)
 	if _, err := c.Read(buf); err != nil {
 		c.Close()

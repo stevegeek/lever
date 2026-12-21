@@ -2,14 +2,26 @@ package chatserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/stevegeek/lever/internal/msgstore"
 )
 
-// Protocol is the version hello carries. A broker refuses a server with
-// another number.
-const Protocol = 1
+// Protocol is the version of the protocol. The client sends it on every
+// call in ProtocolHeader, and the server refuses a call with another value
+// or none (HTTP 426, WordProtocol); hello carries it back.
+const Protocol = 2
+
+// ProtocolHeader carries the caller's protocol version on every call.
+const ProtocolHeader = "X-Lever-Protocol"
+
+// VersionText is the refusal of a caller of another protocol version, the
+// same words on both sides.
+func VersionText(server, caller int) string {
+	return fmt.Sprintf("chat: this server speaks protocol %d and the caller %d: "+
+		"run the chat server on a hub of this version, and upgrade every instance of that hub together", server, caller)
+}
 
 // Limits of the protocol, on both sides.
 const (
@@ -25,6 +37,10 @@ const (
 	// MaxSinceOwn is how many of the others' newest times a summary keeps
 	// after the reader's own last message.
 	MaxSinceOwn = 32
+	// MaxRoomList is the most triples one page of GET /v1/rooms holds.
+	MaxRoomList = 256
+	// MaxRefusedKeys is how many refused keys GET /v1/status keeps.
+	MaxRefusedKeys = 16
 )
 
 // Error words, the "error" of an answer that is not 200.
@@ -41,6 +57,8 @@ const (
 	WordStore           = "store"           // 500: the store failed
 	WordQuota           = "quota"           // 429: the instance used its posts or bytes this hour
 	WordFull            = "full"            // 507: the instance's store holds its rooms or its bytes
+	WordProtocol        = "protocol"        // 426: the call carries another protocol version, or none
+	WordDeleted         = "deleted"         // 410: the room's record is a tombstone
 )
 
 // Hello is the answer to GET /v1/hello.
@@ -157,4 +175,46 @@ type ErrorAnswer struct {
 	Detail string `json:"detail,omitempty"`
 	// Message is the message that holds the key, on WordKeyReused.
 	Message *msgstore.Message `json:"message,omitempty"`
+}
+
+// RoomTriple is one room of GET /v1/rooms: its id, and the rev and digest
+// (identity.Record.DigestHex) of the record the server would serve the
+// caller. Never the record itself.
+type RoomTriple struct {
+	ID   string `json:"id"`
+	Rev  uint64 `json:"rev"`
+	Hash string `json:"hash"`
+}
+
+// RoomList is the answer to GET /v1/rooms?owner=<id>&after=<id>: the
+// caller's view of the owner's rooms with ids above after, in id order, at
+// most MaxRoomList. More says rooms lie beyond the page; the next page
+// starts after the last id.
+type RoomList struct {
+	Rooms []RoomTriple `json:"rooms"`
+	More  bool         `json:"more"`
+}
+
+// PutAnswer is the answer to PUT /v1/rooms/{id}: the rev the server holds
+// now.
+type PutAnswer struct {
+	Rev uint64 `json:"rev"`
+}
+
+// Status is the answer to GET /v1/status, for the supervising instance on
+// the Unix listener only.
+type Status struct {
+	// Refused is the last MaxRefusedKeys keys a TLS handshake refused, newest
+	// first.
+	Refused []RefusedKey `json:"refused"`
+	// EqualRev counts records refused for an equal rev with other content.
+	EqualRev uint64 `json:"equal_rev"`
+}
+
+// RefusedKey is one key no pin lists: the hex SHA-256 of the key, how often
+// it was refused and when last.
+type RefusedKey struct {
+	Key   string    `json:"key"`
+	Count uint64    `json:"count"`
+	Last  time.Time `json:"last"`
 }

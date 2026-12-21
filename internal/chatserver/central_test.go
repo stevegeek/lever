@@ -87,7 +87,7 @@ func (f *centralFixture) dial(t *testing.T, id *identity.Identity, conf *tls.Con
 // connection the server refused or closed.
 func hello(c net.Conn) (Hello, int, error) {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(c, "GET /v1/hello HTTP/1.1\r\nHost: chat\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "GET /v1/hello HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 2\r\n\r\n"); err != nil {
 		return Hello{}, 0, err
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
@@ -223,7 +223,7 @@ func TestCentralTenants(t *testing.T) {
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(c, "GET "+postPath(ids.Room(a.ID(), "room:plans"))+" HTTP/1.1\r\nHost: chat\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "GET "+postPath(ids.Room(a.ID(), "room:plans"))+" HTTP/1.1\r\nHost: chat\r\nX-Lever-Protocol: 2\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)

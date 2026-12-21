@@ -81,6 +81,7 @@ func do(t *testing.T, s *Server, who *Caller, method, path string, body any) ans
 		rd = bytes.NewReader(b)
 	}
 	req := httptest.NewRequest(method, path, rd)
+	req.Header.Set(ProtocolHeader, "2")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -130,7 +131,7 @@ func TestHello(t *testing.T) {
 	s := handlerServer(t)
 	a := do(t, s, local, "GET", "/v1/hello", nil)
 	var h Hello
-	if a.code != 200 || json.Unmarshal(a.body, &h) != nil || h.Protocol != 1 || h.Caller != inst || h.Card != nil {
+	if a.code != 200 || json.Unmarshal(a.body, &h) != nil || h.Protocol != Protocol || h.Caller != inst || h.Card != nil {
 		t.Fatalf("hello = %d %s", a.code, a.body)
 	}
 	if a := do(t, s, local, "GET", "/v1/hello", []byte("{}")); a.code != 400 {
@@ -258,6 +259,7 @@ func TestStrictBodies(t *testing.T) {
 		}
 	}
 	req := httptest.NewRequest("POST", postPath(rm), bytes.NewReader(good))
+	req.Header.Set(ProtocolHeader, "2")
 	req.Header.Set("Content-Type", "text/plain")
 	req = req.WithContext(context.WithValue(req.Context(), callerKey{}, *local))
 	rec := httptest.NewRecorder()
@@ -574,11 +576,20 @@ func startLocal(t *testing.T) (Config, func()) {
 }
 
 func socketClient(sock string) *http.Client {
-	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+	return &http.Client{Timeout: 5 * time.Second, Transport: protoTransport{&http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		},
-	}}
+	}}}
+}
+
+// protoTransport sends this protocol's header on every request.
+type protoTransport struct{ http.RoundTripper }
+
+func (p protoTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(ProtocolHeader, "2")
+	return p.RoundTripper.RoundTrip(r)
 }
 
 // TestLocalSocket: the socket is 0600, hello answers over it as the one

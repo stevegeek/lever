@@ -141,7 +141,7 @@ func (t *unixTransport) Caller(c net.Conn) (Caller, bool) {
 	if _, ok := c.(*provedConn); !ok {
 		return Caller{}, false
 	}
-	return Caller{Instance: t.instance}, true
+	return Caller{Instance: t.instance, Unix: true}, true
 }
 
 // Close stops the listener, unlinks the socket while still holding its

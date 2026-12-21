@@ -334,6 +334,49 @@ $ lever agent spawn reviewer --task-file brief.md --input pr-412
 - **The content is not trusted.** An agent that reads a checkout reads what its author wrote,
   `CLAUDE.md` files included. Pair an input you do not trust with `egress: closed` and few grants.
 
+### Sharing a cache between jobs
+
+A template's `cache` gives each of its agents and runs a directory of the tree read-only, such as a
+module cache that every job of a template `ci` reads instead of downloading again:
+
+```yaml
+templates:
+  - name: ci
+    kind: command
+    command: [go, test, ./...]
+    max_runtime: 1h
+    dir_root: runs
+    resources: {memory: 4GiB}
+    max_instances: 4
+    max_running: 2
+    cache:
+      - {host: caches/go-mod, path: /cache/go-mod}
+```
+
+- **The trust rule.** Only trusted code on the host writes a cache: a job of your own that fills
+  `caches/go-mod` in the tree, on a timer or before you spawn. No agent, run, worker or manager
+  can write it, so every run reads what that job wrote and nothing a run left behind. Do not make
+  it the output of a run, and do not fill it from a workspace an agent writes.
+- **What a run gets.** The directory at `/cache/go-mod`, mounted read-only from outside the
+  container: a write fails (`Read-only file system`). Point the tool at it from the image or the
+  command (an environment variable or a flag of the tool), and check the tool can read a cache it
+  cannot write; one that cannot needs a copy in the workspace.
+- **Adding one.** Create the directory in the tree as a real directory, outside every worker `dir`
+  and `dir_root`, fill it from the host, add the entry and run `lever apply` (it restarts the
+  broker). The manager mounts every cache read-only, so restart it too (`lever stop && lever up`):
+  until it has the mount, the broker refuses to start a run or agent of a template with a cache.
+  An agent's mounts are fixed when it is spawned, so a changed cache reaches new agents only; the
+  broker refuses to resume one whose record holds a cache mount the config no longer has.
+- **Updating it.** Change the contents in place (write each file under a temporary name and rename
+  it in), never the directory itself: a mount stays on the directory that existed at the start, so
+  a replaced one leaves the manager on the old one, and doctor's *manager read-only paths* row
+  fails until it restarts.
+- **What is refused.** A cache outside the tree, reached through a symbolic link, or overlapping a
+  workspace, a shared folder, `manager.read_only`, lever's own directories or another template's
+  cache (the same directory may serve several templates); a missing one, at the manager's start and
+  at each spawn or resume; and, at the manager's start, a file in it with a hard link outside it,
+  through which an agent could change it. See the [reference](/reference/config/#templates).
+
 ### Spawning over ssh
 
 Give the caller its own ssh key, and add it to the host user's `~/.ssh/authorized_keys` with a

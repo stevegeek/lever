@@ -7,6 +7,17 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Added
+
+- **A template's `cache`** (T2015): `cache: [{host: caches/go-mod, path: /cache/go-mod}]` mounts a tree
+  directory read-only in every agent and command run of the template, such as a module cache that jobs share.
+  Only trusted code on the host fills it: no agent, run, worker or the manager can write it (the manager sees
+  it read-only, and no agent dir may overlap it). It lives in the tree, so the VM needs no new mount. Refused
+  at load outside the tree, through a symbolic link, over a workspace, a shared folder, `manager.read_only`,
+  lever's own directories or another template's cache, or at a `path` other than `/cache/<name>`; checked
+  again on the host before every start and resume. Adding one restarts the broker; restart the manager too
+  (`lever stop && lever up`). See [sharing a cache between jobs](/operations/#sharing-a-cache-between-jobs).
+
 ## [2.0.0-alpha.6] - 2026-12-21
 
 ### Upgrade

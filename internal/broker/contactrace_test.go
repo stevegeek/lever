@@ -107,7 +107,7 @@ func TestRoomPostContactAddedDuringPost(t *testing.T) {
 	book.rooms.Store(&plain)
 	c := rooms.Config{Manager: f.b.managerSlug, Workers: []string{"scratch", "worker"}, Operators: []string{"op@x"}, Contacts: map[string][]string{"c@x": {"worker"}},
 		RoomContacts: []string{"c@x"}, Handles: map[string]string{"op@x": "op", "c@x": "cee"}}
-	tbl, err := rooms.New(c, spawnedRegistry{f.b}, book)
+	tbl, err := rooms.New(c, spawnedRegistry{f.b}, book, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

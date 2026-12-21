@@ -62,6 +62,6 @@ func RoomsConfig(app *config.App) rooms.Config {
 // the table refuses stops the broker at start instead of leaving it with
 // no table, which would refuse every message.
 func checkRooms(c rooms.Config) error {
-	_, err := rooms.New(c, nil, nil)
+	_, err := rooms.New(c, nil, nil, nil)
 	return err
 }

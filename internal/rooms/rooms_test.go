@@ -94,7 +94,7 @@ func fixtureBook() fakeBook {
 
 func fixture(t *testing.T) *Table {
 	t.Helper()
-	tb, err := New(fixtureConfig(), fixtureRegistry(), fixtureBook())
+	tb, err := New(fixtureConfig(), fixtureRegistry(), fixtureBook(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestOnlyConfigAndRegistry(t *testing.T) {
 	}
 	c := fixtureConfig()
 	c.Named = c.Named[1:]
-	tb, err := New(c, fixtureRegistry(), fixtureBook())
+	tb, err := New(c, fixtureRegistry(), fixtureBook(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestOnlyConfigAndRegistry(t *testing.T) {
 	}
 	c = fixtureConfig()
 	c.Contacts["con@x"] = nil
-	tb, err = New(c, fixtureRegistry(), fixtureBook())
+	tb, err = New(c, fixtureRegistry(), fixtureBook(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestOnlyConfigAndRegistry(t *testing.T) {
 	// The registry is read at every check: a destroyed agent leaves its
 	// rooms at once.
 	reg := fixtureRegistry()
-	tb, err = New(fixtureConfig(), reg, fixtureBook())
+	tb, err = New(fixtureConfig(), reg, fixtureBook(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestClosedOnBadInput(t *testing.T) {
 	reg := fixtureRegistry()
 	reg["Bad"] = Spawned{ManagerMay: true}
 	reg["mgr"] = Spawned{Sealed: true} // config names are never looked up
-	tb, err := New(fixtureConfig(), reg, fixtureBook())
+	tb, err := New(fixtureConfig(), reg, fixtureBook(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,14 +575,14 @@ func TestNewRefuses(t *testing.T) {
 	} {
 		c := fixtureConfig()
 		tc.edit(&c)
-		if _, err := New(c, nil, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := New(c, nil, nil, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 		}
 	}
 	// New copies its input: a later change to the caller's slices does not
 	// change the table.
 	c := fixtureConfig()
-	tb, err := New(c, nil, nil)
+	tb, err := New(c, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -678,7 +678,7 @@ func TestMembersRoomsHoldsContact(t *testing.T) {
 // is never a member whatever the book says.
 func TestBookReadAtEveryCheck(t *testing.T) {
 	book := &mutableBook{}
-	tb, err := New(fixtureConfig(), fixtureRegistry(), book)
+	tb, err := New(fixtureConfig(), fixtureRegistry(), book, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +754,7 @@ func TestBookReadOncePerCall(t *testing.T) {
 		},
 	} {
 		book := &countingBook{rooms: fixtureBook()}
-		tb, err := New(fixtureConfig(), fixtureRegistry(), book)
+		tb, err := New(fixtureConfig(), fixtureRegistry(), book, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -896,7 +896,7 @@ func TestAddressAmbiguousHandle(t *testing.T) {
 	reg["carol"] = Spawned{}
 	book := fixtureBook()
 	book[2].Members = append(book[2].Members, Agent("carol"))
-	tb, err := New(fixtureConfig(), reg, book)
+	tb, err := New(fixtureConfig(), reg, book, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -968,7 +968,7 @@ func TestAddressWithMentions(t *testing.T) {
 // agents share no room without a person.
 func TestBetweenFallsBackToARoomWithPeople(t *testing.T) {
 	book := fixtureBook()[:3] // p1 and p3, no p4
-	tb, err := New(fixtureConfig(), fixtureRegistry(), book)
+	tb, err := New(fixtureConfig(), fixtureRegistry(), book, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -989,7 +989,7 @@ func TestSharedRoomPeopleAndOperators(t *testing.T) {
 	base := Config{Manager: "lead", Workers: []string{"w"}, Operators: []string{"op@x"}, Contacts: map[string][]string{"c@x": {"w"}}, RoomContacts: []string{"c@x"},
 		Named: []Named{{Name: "dev", Members: []string{"w"}, People: []string{"op@x"},
 			Shared: &Shared{ID: sid, Operators: []SharedOperator{{Instance: other, Login: "boss@x", Fingerprint: "0123456789abcdef0123456789abcdef"}}}}}}
-	tb, err := New(base, fixtureRegistry(), fixtureBook())
+	tb, err := New(base, fixtureRegistry(), fixtureBook(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1015,7 +1015,7 @@ func TestSharedRoomPeopleAndOperators(t *testing.T) {
 	// A contact is refused in a shared room.
 	bad := base
 	bad.Named = []Named{{Name: "dev", Members: []string{"w"}, People: []string{"c@x"}, Shared: &Shared{ID: sid}}}
-	if _, err := New(bad, fixtureRegistry(), fixtureBook()); err == nil || !strings.Contains(err.Error(), "holds no contact") {
+	if _, err := New(bad, fixtureRegistry(), fixtureBook(), nil); err == nil || !strings.Contains(err.Error(), "holds no contact") {
 		t.Fatalf("a contact in a shared room: %v", err)
 	}
 }

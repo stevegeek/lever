@@ -482,7 +482,7 @@ func withoutScratchInDocs(t *testing.T, f *chatFixture) *rooms.Table {
 	t.Helper()
 	c := chatRooms("assistant", []string{"scratch", "worker"}, rooms.Named{Name: "docs", Members: []string{"assistant", "worker"}})
 	c.RoomContacts, c.Handles = []string{contactLogin, otherContact}, map[string]string{opLogin: "op", contactLogin: "client"}
-	tbl, err := rooms.New(c, spawnedRegistry{f.b}, nil)
+	tbl, err := rooms.New(c, spawnedRegistry{f.b}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

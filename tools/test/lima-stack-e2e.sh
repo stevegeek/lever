@@ -1367,7 +1367,7 @@ say "the sealed agent's deadline"
 until LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"state\"]==\"destroyed\" else 1)" "$Z1" 2>/dev/null || [ $((SECONDS - Z1_AT)) -gt 540 ]; do sleep 15; done
 checkx "the broker destroyed it past its deadline ($((SECONDS - Z1_AT))s after spawn)" \
 	'LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"state\"]==\"destroyed\" else 1)" "$Z1"'
-checkx "it was not destroyed before its deadline" '[ $((SECONDS - Z1_AT)) -ge 300 ]'
+checkx "it was not destroyed before its deadline (the clock starts after the spawn returns: allow a few seconds)" '[ $((SECONDS - Z1_AT)) -ge 290 ]'
 checkx "the broker's audit log names the deadline destroy" 'grep -q "deadline destroy $Z1" "$INST/.lever-state/broker.log"'
 checkx "its name is revoked for good" 'grep -q "\"$Z1\"" "$INST/.lever-state/revocation.json"'
 checkx "its container is gone" '! X ps -a --format "{{.Names}}" | grep -q -- "$Z1"'
@@ -2033,7 +2033,7 @@ A0=$(printf '%s' "$ARCH0" | cut -d' ' -f1)
 checkx "a destroyed agent's archive restores into the new VM ($A0)" '[ -n "$A0" ] && LA restore "$A0" --json | grep -q "\"ok\": *true"'
 hj=$(cd "$INST" && "$LEVER" health --json 2>/dev/null)
 echo "      | $(printf '%s' "$hj" | cut -c1-300)"
-checkx "lever health --json names its five checks, and the broker's is ok" 'printf "%s" "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); c={x[\"name\"]: x for x in d[\"checks\"]}; sys.exit(0 if len(c) == 5 and any(v[\"ok\"] for k, v in c.items() if \"broker\" in k) else 1)"'
+checkx "lever health --json names its six checks, and the broker's is ok" 'printf "%s" "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); c={x[\"name\"]: x for x in d[\"checks\"]}; sys.exit(0 if len(c) == 6 and any(v[\"ok\"] for k, v in c.items() if \"broker\" in k) else 1)"'
 
 fi # FOCUS
 say "teardown"

@@ -320,9 +320,11 @@ lists your rooms and their members.
 
 Everything said in lever is said in a room: your room with each person
 (kind `dm`), your room with the manager (`agent`), and the named rooms the
-operator put you in (`room`, `page`). Three direct tools of the
-lever-capability MCP server work on them, called by name with no `request`
-mint:
+operator put you in (`room`, `page`). A `room` named `hub-` and 12 hex
+digits is one another Lever instance made, which this instance's config lets
+you join; what that instance's people and agents say there reaches you as a
+`remote` message. Three direct tools of the lever-capability MCP server work
+on them, called by name with no `request` mint:
 
 - `chat_rooms`: your rooms, each with its id (`room_id`), a named room's `name`, `kind`,
   `members` (people by handle, never by login; a person's `tier` is

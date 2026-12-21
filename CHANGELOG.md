@@ -16,16 +16,23 @@ version bump moves the block under the new version heading.
   or spawned agent keeps the model fixed in its record when it was created (none, for one created before this
   release, so Claude Code's own default) until it starts fresh (`lever worker purge`, or a recycle). Set
   `manager.model` or `workers[].model` to keep another model.
+- **An account or plan without access to Claude Opus 5.6 fails on the first request after the container
+  starts,** because Lever now passes `--model claude-opus-5-6` by default. Set `manager.model` in `lever.yaml`
+  to a model the account can use (for example `model: claude-opus-5-5` under `manager:`; workers with no
+  `model:` of their own follow it), then restart (`lever stop && lever up`).
 
 ### Changed
 
-- **Lever passes a model to every agent: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml` names none.**
+- **Lever passes a model to every agent it creates: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml`
+  names none.**
   `manager.model` unset used to pass no `--model`, so the model moved with each Claude Code release. A worker
-  with no `model:` still inherits the manager's. A configured value still wins. The agent page shows a
-  1M-token context window for `claude-opus-5-6` and `claude-opus-5-5`.
-- **The agent image bakes Claude Code 2.1.354 (was 2.1.322),** the first release that knows Claude Opus 5.6.
-  This build ships its JavaScript as bytecode, so its code cannot be read; its string table still holds what
-  lever relies on: the `--version` output (`2.1.354 (Claude Code)`), the flags lever passes (`--no-chrome`,
+  with no `model:` still inherits the manager's. A configured value still wins. The agent page shows the
+  model in a worker's or spawned agent's record (none, and so no context share, for a record from before),
+  and the standard 200k window for `claude-opus-5-6`: a 1M window without a `[1m]` suffix is not verified.
+- **The agent image bakes Claude Code 2.1.354 (was 2.1.322),** the first release whose build names
+  `claude-opus-5-6` (2.1.352 does not). This build ships its JavaScript as bytecode, so its source is not
+  readable as text; its string table still holds what lever relies on (not yet tested in a running
+  container): the `--version` output (`2.1.354 (Claude Code)`), the flags lever passes (`--no-chrome`,
   `--dangerously-skip-permissions`, `--model`, `--continue`, `mcp add --transport --scope`), the managed
   settings keys (`skipDangerousModePermissionPrompt`, `disableAgentView`, `CLAUDE_CODE_DISABLE_AGENT_VIEW`,
   `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), the `~/.claude.json` keys lever writes, the

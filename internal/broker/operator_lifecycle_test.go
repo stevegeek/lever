@@ -732,7 +732,7 @@ func TestOperatorAgentsInfoWindowRestartsManager(t *testing.T) {
 	if info, body := get("worker"); info.Restarts == nil || *info.Restarts != 2 {
 		t.Fatalf("restarts: %s", body)
 	}
-	for model, want := range map[string]int64{"opus": 200_000, "claude-sonnet-4-5": 200_000, "haiku": 200_000, "sonnet[1m]": 1_000_000, "claude-opus-5-6": 1_000_000, "claude-opus-5-5": 1_000_000, "claude-opus-5": 200_000, "": 0, "gpt-9": 0, "claude-unknown-1": 0} {
+	for model, want := range map[string]int64{"opus": 200_000, "claude-sonnet-4-5": 200_000, "haiku": 200_000, "sonnet[1m]": 1_000_000, "claude-opus-5-6": 200_000, "claude-opus-5-5": 200_000, "claude-opus-5-6[1m]": 1_000_000, "claude-opus-5": 200_000, "": 0, "gpt-9": 0, "claude-unknown-1": 0} {
 		got := contextWindow(model)
 		if want == 0 && got != nil || want != 0 && (got == nil || *got != want) {
 			t.Errorf("%q: %v", model, got)

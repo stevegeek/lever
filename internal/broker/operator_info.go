@@ -216,22 +216,23 @@ var contextWindows = map[string]int64{
 	"haiku":  200_000,
 }
 
-// longContextModels are the model ids whose window is the long one with no
-// "[1m]" suffix; config.DefaultModel is one.
-var longContextModels = map[string]bool{
-	"claude-opus-5-5": true,
-	"claude-opus-5-6": true,
-}
-
 // longContextWindow is the window of a model id that ends "[1m]".
 const longContextWindow = 1_000_000
 
 // contextWindow is model's window from contextWindows, or nil for a model
 // lever does not know (or none configured): the page shows no share then.
+//
+// claude-opus-5-5 and claude-opus-5-6 get the family's 200k, not 1M. A 1M
+// window for them with no "[1m]" suffix rests only on Claude Code's
+// changelog and is unverified against the API, and the build lever bakes
+// (2.1.354) cannot settle it: its string table spells a "[1m]" form for
+// claude-opus-4-6, claude-opus-4-8, claude-sonnet-4-6 and claude-sonnet-5
+// but none for either, and its code is bytecode. If Claude Code compacts
+// them at 200k, a 1M window would understate the share; 200k can only
+// overstate it.
 func contextWindow(model string) *int64 {
 	m := strings.ToLower(strings.TrimSpace(model))
 	m, long := strings.CutSuffix(m, "[1m]")
-	long = long || longContextModels[m]
 	m = strings.TrimPrefix(m, "claude-")
 	family, _, _ := strings.Cut(m, "-")
 	w, ok := contextWindows[family]

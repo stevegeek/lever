@@ -391,11 +391,20 @@ func (c *Client) Directory(ctx context.Context) ([]SharedRoom, error) {
 			return fmt.Errorf("%w: a directory out of bounds", ErrBreach)
 		}
 		seen := map[string]bool{}
+		members, agents := 0, 0
 		for _, r := range ans.Rooms {
 			if !ids.ValidRoom(r.ID) || seen[r.ID] || len(r.Members) > chatserver.MaxRoomMembers || r.Members == nil {
 				return fmt.Errorf("%w: a shared room that is not one", ErrBreach)
 			}
 			seen[r.ID] = true
+			// The server's book holds no more than this in all rooms.
+			members += len(r.Members)
+			for _, m := range r.Members {
+				agents += len(m.Agents)
+			}
+			if members > chatserver.MaxBookMembers || agents > chatserver.MaxBookAgents {
+				return fmt.Errorf("%w: a directory with more members or agents than a server keeps", ErrBreach)
+			}
 			in := map[string]bool{}
 			for _, m := range r.Members {
 				if !ids.ValidInstance(m.Instance) || in[m.Instance] || len(m.Key) != ed25519.PublicKeySize ||

@@ -9,7 +9,7 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
-- **Jail ABI 36.** The agent image changed (Claude Code 2.1.354, and `lever-agent` gained the status line):
+- **Jail ABI 37.** The agent image changed (Claude Code 2.1.354, and `lever-agent` gained the status line):
   rebuild the agent images once (`make lever-image`, then any image built on it) and restart (`lever stop &&
   lever up`). `lever doctor` fails the version row until then. The skills did not change, so each agent keeps
   its conversation.

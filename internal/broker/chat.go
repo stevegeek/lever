@@ -46,6 +46,16 @@ type ChatConfig struct {
 	// RoomBookDir is the room book's directory (roombook.go). "": no book,
 	// as with the state directory inside the tree.
 	RoomBookDir string
+	// Central says chat is kept on a central server: the shared rooms' feed
+	// then runs even with no configured shared room, for the rooms of the
+	// book and the hub.
+	Central bool
+	// RoomsAdmin makes rooms on the central server (chat.server.admin_socket,
+	// the hub); nil: this instance makes none.
+	RoomsAdmin RoomsAdmin
+	// OperatorSeenPath persists the ids of messages counted as an operator's
+	// across restarts, against a replay. "": memory only.
+	OperatorSeenPath string
 }
 
 // chatRepeatGrace is how long a verified message still verifies for the same

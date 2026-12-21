@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/stevegeek/lever/internal/hostledger"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/rooms"
 )
 
@@ -62,6 +63,9 @@ type bookRoom struct {
 	MadeBy  string       `json:"made_by"`
 	MadeAt  time.Time    `json:"made_at"`
 	Members []bookMember `json:"members"`
+	// SharedID is the central server's id of a shared page room; "" for a
+	// room that never leaves this instance.
+	SharedID string `json:"shared_id,omitempty"`
 }
 
 // bookMember is one member of a page room. RecordCreated is a spawned
@@ -248,6 +252,8 @@ func readBook(p string) ([]bookRoom, []bookJoin, time.Time, error) {
 				fail(errors.New("room book: a room is there twice"))
 			case len(r.Members) > maxPageMembers:
 				fail(errors.New("room book: a room has too many members"))
+			case r.SharedID != "" && !ids.ValidRoom(r.SharedID):
+				fail(errors.New("room book: a shared id is not a room id"))
 			}
 			keys[r.Key], names[r.Name] = true, true
 			seen := map[rooms.Party]bool{}
@@ -637,6 +643,9 @@ func (k *roomBook) PageRooms() []rooms.PageRoom {
 	checks := memberChecks{}
 	for _, r := range rs {
 		pr := rooms.PageRoom{Key: r.Key, Name: r.Name}
+		if r.SharedID != "" {
+			pr.Shared = &rooms.Shared{ID: r.SharedID}
+		}
 		for _, m := range r.Members {
 			if k.stillMember(m, checks) {
 				pr.Members = append(pr.Members, m.Party)

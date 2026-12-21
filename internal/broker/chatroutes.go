@@ -50,6 +50,35 @@ type ChatDroppedResponse struct {
 	LastContact *time.Time        `json:"last_contact,omitempty"`
 	// Shared is each shared room's feed (sharedfeed.go).
 	Shared []ChatSharedStatus `json:"shared,omitempty"`
+	// HubRooms is the hub rooms joined and ignored; nil with no chat.hub.
+	HubRooms *ChatHubStatus `json:"hub_rooms,omitempty"`
+	// RoomsAdmin is the hub's room-making through the server's admin
+	// socket; nil when this instance makes no rooms.
+	RoomsAdmin *ChatRoomsAdminStatus `json:"rooms_admin,omitempty"`
+}
+
+// ChatHubStatus is chat.hub on this instance: how many of the hub's rooms it
+// joined, the rooms of the directory it did not join by why (rooms.HubJoin's
+// words, and "cap" for one over max_rooms), and whether the directory gives
+// the hub its pinned key (match, mismatch, or absent: in no room).
+type ChatHubStatus struct {
+	Joined  int            `json:"joined"`
+	Ignored map[string]int `json:"ignored,omitempty"`
+	HubKey  string         `json:"hub_key"`
+}
+
+// The words of ChatHubStatus.HubKey.
+const (
+	HubKeyMatch    = "match"
+	HubKeyMismatch = "mismatch"
+	HubKeyAbsent   = "absent"
+)
+
+// ChatRoomsAdminStatus is the hub's room-making: on when the admin socket
+// answered as the pinned server, else the error.
+type ChatRoomsAdminStatus struct {
+	On    bool   `json:"on"`
+	Error string `json:"error,omitempty"`
 }
 
 // ChatSharedStatus is one shared room's feed: the messages of other
@@ -64,6 +93,8 @@ type ChatSharedStatus struct {
 	LastPoll  *time.Time        `json:"last_poll,omitempty"`
 	Member    bool              `json:"member"` // the server lists this instance as a member
 	DirError  string            `json:"dir_error,omitempty"`
+	// Source is where the room comes from: config, page or hub.
+	Source string `json:"source,omitempty"`
 	// Unlisted is the room's local agents the server does not allow for this
 	// instance there: a post from or to one is refused by the server.
 	Unlisted []string `json:"unlisted,omitempty"`
@@ -82,6 +113,7 @@ const (
 	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // operator_rooms.go
 	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // operator_rooms.go
 	PathOperatorRoomsCands     = "/operator/rooms/candidates" // operator_rooms.go
+	PathOperatorRoomsInstances = "/operator/rooms/instances"  // operator_rooms.go: the server's instances, on a hub
 )
 
 // ReasonNotBuilt answers the terminal route on a backend with no web
@@ -148,6 +180,9 @@ type ChatMessage struct {
 	// record, information only.
 	States   map[string]string `json:"states,omitempty"`
 	Imported bool              `json:"imported,omitempty"`
+	// Unverified marks a remote message whose instance chat.instances pins,
+	// when the key the server gives that instance is not the pinned one.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // ChatSendResponse answers a post: the message, the names that resolved to
@@ -186,14 +221,22 @@ type ChatMember struct {
 	Handle string `json:"handle,omitempty"`
 	Tier   string `json:"tier,omitempty"`
 	Login  string `json:"login,omitempty"`
+	// Instance and InstanceName are set for an agent of another instance in
+	// a shared room: its id, and the name its card gives (its own word).
+	Instance     string `json:"instance,omitempty"`
+	InstanceName string `json:"instance_name,omitempty"`
 }
 
 // ChatRoom is one room a login may read.
 type ChatRoom struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	Kind      string       `json:"kind"`             // dm | agent | room | page
-	Source    string       `json:"source,omitempty"` // config | page; "" for a room of two
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`             // dm | agent | room | page
+	Source string `json:"source,omitempty"` // config | page | hub; "" for a room of two
+	// Shared says the room is on the central server; Label is the name the
+	// server or the hub gives it, shown on pages only (its own word).
+	Shared    bool         `json:"shared,omitempty"`
+	Label     string       `json:"label,omitempty"`
 	CanPost   bool         `json:"can_post"`
 	CanChange bool         `json:"can_change,omitempty"`
 	Contacts  bool         `json:"contacts,omitempty"`

@@ -489,6 +489,10 @@ type Broker struct {
 	chatReady      func() bool
 	chatWhy        func() string
 	contactSession func(agent string) error
+	// central, roomsAdmin and operatorSeenPath are ChatConfig's.
+	central          bool
+	roomsAdmin       RoomsAdmin
+	operatorSeenPath string
 	// joins is the room book's join times (bookJoins), always set by New;
 	// nil only in a broker built without it.
 	joins roomJoins
@@ -718,6 +722,7 @@ func New(c Config) *Broker {
 		chatUses: newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:     &sentRecord{dir: c.Chat.SentLedgerDir},
 		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, chatWhy: c.Chat.Why, contactSession: c.Chat.ContactSession,
+		central: c.Chat.Central, roomsAdmin: c.Chat.RoomsAdmin, operatorSeenPath: c.Chat.OperatorSeenPath,
 		sweepStop:   make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),

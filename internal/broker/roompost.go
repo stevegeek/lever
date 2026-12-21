@@ -145,7 +145,8 @@ func (b *Broker) roomKey(id string, keys []string) (string, bool) {
 }
 
 // roomName is how the envelope, message_verify and the room list name a
-// room: a page room by its name in the book.
+// room: a page room by its name in the book, a hub room by the name derived
+// from its id (never the server's).
 func (b *Broker) roomName(key string) string {
 	switch {
 	case strings.HasPrefix(key, "room:"):
@@ -159,6 +160,8 @@ func (b *Broker) roomName(key string) string {
 		return "page room " + strings.TrimPrefix(key, "page:")[:8]
 	case strings.HasPrefix(key, "agent:"):
 		return "manager room"
+	case strings.HasPrefix(key, rooms.HubPrefix):
+		return rooms.HubName(key)
 	}
 	return "direct"
 }

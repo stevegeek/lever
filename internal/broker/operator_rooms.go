@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -57,6 +58,41 @@ type RoomMemberRequest struct {
 	Person string `json:"person,omitempty"`
 	Token  string `json:"token,omitempty"`
 }
+
+// RoomsAdmin makes and changes rooms on the central chat server, through its
+// admin socket on this host (chat.server.admin_socket). The broker holds
+// one only on a hub. An implementation calls the server whose id is the
+// pinned chat.server's, and refuses before any call when the socket's
+// server is another.
+type RoomsAdmin interface {
+	// Open makes a room with all its members in one step and answers its id.
+	Open(ctx context.Context, name string, members []RoomsAdminMember) (id string, err error)
+	// Member sets one member instance of room and the agents it may name.
+	Member(ctx context.Context, room string, m RoomsAdminMember) error
+	// Leave takes an instance out of room.
+	Leave(ctx context.Context, room, instance string) error
+	// Delete deletes room and its messages; a room the server does not hold
+	// answers ErrRoomsAdminNotFound.
+	Delete(ctx context.Context, room string) error
+	// Instances is the server's approved instances.
+	Instances(ctx context.Context) ([]RoomsAdminInstance, error)
+}
+
+// RoomsAdminMember is one member instance of a room on the server.
+type RoomsAdminMember struct {
+	Instance string
+	Agents   []string
+}
+
+// RoomsAdminInstance is one instance the server serves: its id, the name
+// its card gives (its own word) and its fingerprint.
+type RoomsAdminInstance struct {
+	ID, Name, Fingerprint string
+}
+
+// ErrRoomsAdminNotFound is a RoomsAdmin's answer for a room the server
+// does not hold.
+var ErrRoomsAdminNotFound = errors.New("rooms admin: no such room")
 
 // RoomDeleteRequest is the body of POST PathOperatorRoomsDelete.
 type RoomDeleteRequest struct {

@@ -52,10 +52,12 @@ const (
 	// maxPending bounds the shared page rooms being made at one time; a
 	// make past it is refused until the reconcile clears the marks.
 	maxPending = 16
-	// reservedRoomName is config.ReservedRoomName: the page's route
-	// /lever/api/rooms/candidates must never read as a room.
-	reservedRoomName = "candidates"
 )
+
+// reservedRoomNames is config.ReservedRoomNames: the page's routes
+// /lever/api/rooms/candidates and /lever/api/rooms/instances must never
+// read as a room.
+var reservedRoomNames = []string{"candidates", "instances"}
 
 // pageNameRE is config's room name rule (nameRE).
 var pageNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -308,7 +310,7 @@ func readBookAll(p string) ([]bookRoom, []bookJoin, []bookPending, time.Time, er
 			switch {
 			case !pageKeyRE.MatchString(r.Key):
 				fail(errors.New("room book: a room key is not a page key"))
-			case !pageNameRE.MatchString(r.Name) || r.Name == reservedRoomName:
+			case !pageNameRE.MatchString(r.Name) || slices.Contains(reservedRoomNames, r.Name):
 				fail(errors.New("room book: a room name breaks the rule"))
 			case keys[r.Key] || names[r.Name]:
 				fail(errors.New("room book: a room is there twice"))
@@ -585,7 +587,7 @@ func memberRefusal(p rooms.Party, word string) *refusal {
 // nameFreeLocked refuses a name that breaks the rule or that a configured
 // or page room (hidden ones too) has. k.mu is held.
 func (k *roomBook) nameFreeLocked(name string) *refusal {
-	if !pageNameRE.MatchString(name) || name == reservedRoomName {
+	if !pageNameRE.MatchString(name) || slices.Contains(reservedRoomNames, name) {
 		return roomRefusal(http.StatusBadRequest, ReasonRoomBadName, "a room name is 1 to 63 of a-z, 0-9 and -, starting with a letter or digit")
 	}
 	if (k.configured != nil && k.configured(name)) || slices.ContainsFunc(k.rooms, func(r bookRoom) bool { return r.Name == name }) {

@@ -106,10 +106,13 @@ func (s *RoomShared) UnmarshalYAML(n *yaml.Node) error {
 // MaxSharedRooms bounds the rooms of this instance that are shared.
 const MaxSharedRooms = 16
 
-// ReservedRoomName is no room's name or id: the page's route
-// /lever/api/rooms/candidates must never read as a room. Page rooms
-// (stage 4 package 14) refuse it too.
-const ReservedRoomName = "candidates"
+// ReservedRoomNames are no room's name or id: the page's routes
+// /lever/api/rooms/candidates and /lever/api/rooms/instances must never
+// read as a room. Page rooms (stage 4 package 14) refuse them too.
+var ReservedRoomNames = []string{"candidates", "instances"}
+
+// IsReservedRoomName reports whether name is one of ReservedRoomNames.
+func IsReservedRoomName(name string) bool { return slices.Contains(ReservedRoomNames, name) }
 
 // MaxRooms bounds rooms:, and MaxRoomMembers one room's members and people
 // together: every message check may walk them.
@@ -152,8 +155,8 @@ func (a *App) validateRooms() error {
 		if !nameRE.MatchString(r.Name) {
 			return fmt.Errorf("config: rooms: name %q must match %s", r.Name, nameRE)
 		}
-		if r.Name == ReservedRoomName {
-			return fmt.Errorf("config: rooms: name %q is reserved (the page's room candidates route); choose another", r.Name)
+		if IsReservedRoomName(r.Name) {
+			return fmt.Errorf("config: rooms: name %q is reserved (a route of the page's rooms); choose another", r.Name)
 		}
 		if declared[r.Name] {
 			return fmt.Errorf("config: rooms: room %q is declared twice", r.Name)

@@ -333,7 +333,7 @@ templates:
 | `people` | list | no | `[]` | Logins of `remote.allowed_users`, compared without case, none twice. A person is in a configured room only if this lists its login: being an operator puts nobody in one. A contact here must also be on `remote.room_contacts`, and then no template may name the room ([contacts in rooms](/contacts-in-rooms/)). People count as parties only while remote access is on. `members` and `people` together hold at most 64. |
 
 A room needs two parties: two members, one member and a template that names it, or a template that
-names it with `max_instances` of 2 or more. The name `candidates` is reserved. An agent may also
+names it with `max_instances` of 2 or more. The names `candidates` and `instances` are reserved. An agent may also
 write to itself while it is in any room (the manager always may). The broker reads `rooms` at
 start; `lever apply` restarts it when a room or `remote.room_contacts` changes, and a queued
 message whose sender or recipient left the room is dropped at delivery and its sender told. An

@@ -34,7 +34,8 @@ var ErrStaleSharedMount = errors.New("worker record holds a shared folder mount 
 
 // verifySharedSources requires each shared folder to be a real directory
 // under the tree, reached through no symlink: the tree is agent-writable and
-// the guest resolves a bind source through links.
+// the guest resolves a bind source through links. The cache dirs are
+// verifyCacheSources'.
 func (b *Broker) verifySharedSources(spec WorkerSpec) error {
 	if b.tree == "" {
 		return nil
@@ -54,7 +55,7 @@ func (b *Broker) verifySharedSources(spec WorkerSpec) error {
 			return fmt.Errorf("shared folder %q is not a directory: %w", m.Rel, ErrSharedFolder)
 		}
 	}
-	return nil
+	return b.verifyCacheSources(spec)
 }
 
 // RecordVolumesFunc reads an agent's volumes from its hub record.
@@ -90,46 +91,44 @@ func (b *Broker) checkSharedAccess(ctx context.Context, spec WorkerSpec, resume 
 func sharedAccessHint(worker string, err error) string {
 	switch {
 	case errors.Is(err, ErrSharedCheckUnavailable):
-		return "lever could not read what it needs to check worker " + worker + "'s shared folder access (the hub record or the manager's mounts); retry, and if it persists ask the operator to run lever doctor"
+		return "lever could not read what it needs to check worker " + worker + "'s shared folder and cache access (its record or the manager's mounts); retry, and if it persists ask the operator to run lever doctor"
 	case errors.Is(err, ErrManagerUnpinned):
 		return "the running manager does not hold the mounts that protect the shared folders, the worker dirs and the spawned agents' workspaces (it was created before the current plan, or a protected directory was replaced on the host); the operator should run lever doctor, then run lever up --fresh --keep-conversation"
 	}
 	return sharedFolderHint(worker)
 }
 
-// refuseStaleShares requires every /shared mount in the record to be one the
-// plan holds, with the same source and no more access. A mount the record
-// lacks is less access and is not refused.
-//
-// While folders are configured a failed read refuses (fail closed); with
-// none, a failed read is ignored so a hub hiccup cannot block every resume.
+// refuseStaleShares requires every /shared and /cache mount in the record
+// to be one the plan holds, with the same source and no more access. A
+// mount the record lacks is less access and is not refused. A failed read
+// refuses (fail closed), whatever the config holds: a record may keep a
+// mount the config has since dropped.
 func (b *Broker) refuseStaleShares(ctx context.Context, spec WorkerSpec) error {
-	switch {
-	case b.recordVolumes != nil:
-		vols, err := b.recordVolumes(ctx, spec.Name)
-		if err != nil {
-			return fmt.Errorf("reading worker %q's record to check its shared folder mounts: %v: %w", spec.Name, err, ErrSharedCheckUnavailable)
-		}
-		return staleShares(spec, vols)
-	case b.leftoverShareVolumes != nil:
-		vols, err := b.leftoverShareVolumes(ctx, spec.Name)
-		if err != nil {
-			return nil
-		}
-		return staleShares(spec, vols)
+	if b.recordVolumes == nil {
+		return nil
 	}
-	return nil
+	vols, err := b.recordVolumes(ctx, spec.Name)
+	if err != nil {
+		return fmt.Errorf("reading worker %q's record to check its shared folder and cache mounts: %v: %w", spec.Name, err, ErrSharedCheckUnavailable)
+	}
+	return staleShares(spec, vols)
 }
 
+// A /cache mount is held to spec.Cache the same way.
 func staleShares(spec WorkerSpec, vols []agentrt.VolumeMount) error {
 	var stale []string
 	for _, v := range vols {
 		t := path.Clean(v.Target)
-		if t != sharedMountRoot && !strings.HasPrefix(t, sharedMountRoot+"/") {
+		plan := spec.Shared
+		switch {
+		case t == sharedMountRoot || strings.HasPrefix(t, sharedMountRoot+"/"):
+		case t == cacheMountRoot || strings.HasPrefix(t, cacheMountRoot+"/"):
+			plan = spec.Cache
+		default:
 			continue
 		}
 		ok := false
-		for _, m := range spec.Shared {
+		for _, m := range plan {
 			if path.Clean(m.Volume.Target) == t && path.Clean(m.Volume.Source) == path.Clean(v.Source) && (v.ReadOnly || !m.Volume.ReadOnly) {
 				ok = true
 				break
@@ -150,5 +149,5 @@ func staleShares(spec WorkerSpec, vols []agentrt.VolumeMount) error {
 }
 
 func sharedFolderHint(worker string) string {
-	return "the worker was created under an older shared_folders plan; the operator must discard its record (lever worker purge " + worker + ", or the manager's agent recycle for a recyclable worker) so it is created again with the current mounts"
+	return "the worker was created under an older shared_folders or template cache plan; the operator must discard its record (lever worker purge " + worker + ", or the manager's agent recycle for a recyclable worker) so it is created again with the current mounts"
 }

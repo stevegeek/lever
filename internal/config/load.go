@@ -157,6 +157,9 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 	if err := app.loadTemplatesDir(realTree); err != nil {
 		return nil, err
 	}
+	if err := app.relCacheHosts(realTree); err != nil {
+		return nil, err
+	}
 	// Boot material the host must own. Confinement to the root is not enough,
 	// because the tree is inside the root: `prompt_file: workspace/boot.md`
 	// with `tree: workspace` would let the manager author its own next boot
@@ -231,6 +234,9 @@ func loadNoHostChecks(path string, lever1x bool) (*App, error) {
 		return nil, err
 	}
 	if err := app.checkInputRoots(inputRoots); err != nil {
+		return nil, err
+	}
+	if err := app.checkTemplateCacheHosts(); err != nil {
 		return nil, err
 	}
 	if err := app.loadChatServerCard(); err != nil {

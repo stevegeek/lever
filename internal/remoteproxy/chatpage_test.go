@@ -504,9 +504,10 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		`document\.dispatchEvent\(new CustomEvent\(name, \{ detail \}\)\)`:      1,
 		`detail\.room \|\| detail\.agent \? 'lever:open-room' : 'lever:reload'`: 1,
 		`innerText|outerText|\.html\b`:                                          0,
-		`'/lever/api/[^']*'`:                                                    5, // each named below
+		`'/lever/api/[^']*'`:                                                    6, // each named below
 		`'/lever/api/rooms'`:                                                    1,
 		`'/lever/api/rooms/candidates'`:                                         2,
+		`'/lever/api/rooms/instances'`:                                          1, // the new-room form's other instances, on a hub
 		`'/lever/api/templates'`:                                                1,
 		`'/lever/api/agents'`:                                                   1,
 		"`\\$\\{roomPath\\(":                                                    3, // members, members/remove, and the members add after a start

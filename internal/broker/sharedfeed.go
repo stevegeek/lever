@@ -104,10 +104,12 @@ type sharedFeed struct {
 	peers    map[string]*peerWindow // by sender instance id
 	seen     map[string]time.Time   // ids delivered or refused, against a repeat
 	lastPoll map[string]time.Time
-	// notReady is when an agent last failed a delivery as not ready; for
+	// notReady is when an agent last failed a delivery as not ready, or
+	// waited out the deadline while a web terminal held its keyboard; for
 	// sharedNotReadyFor after, a message to it fails at once, so one agent
-	// that never reports ready cannot hold the serial feed (30 messages a
-	// minute from a peer, each waiting out the runtime's readiness wait).
+	// that never reports ready, or whose keyboard is held, cannot hold the
+	// serial feed (30 messages a minute from a peer, each waiting out the
+	// whole deadline).
 	notReady map[string]time.Time
 	// announced is the ids the page was told of, once each (bounded).
 	announced map[string]time.Time
@@ -748,7 +750,7 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 		return ""
 	}, agentrt.MsgOpts{To: "agent:" + slug, Project: b.instanceProject})
 	if err != nil {
-		if errors.Is(err, agentrt.ErrNotReady) {
+		if errors.Is(err, agentrt.ErrNotReady) || errors.Is(err, errPaneWait) {
 			f.mu.Lock()
 			if f.notReady == nil {
 				f.notReady = map[string]time.Time{}

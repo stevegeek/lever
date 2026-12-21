@@ -481,6 +481,20 @@ func TestSharedFeedDoesNotWaitAgainForANotReadyAgent(t *testing.T) {
 	}
 }
 
+// A delivery that waited out its deadline behind a held web keyboard
+// (errPaneWait) is remembered as not ready too: a peer's messages to that
+// agent do not each hold the serial feed for the whole wait.
+func TestSharedFeedDoesNotWaitAgainBehindAHeldKeyboard(t *testing.T) {
+	x := startShared(t)
+	x.rt.hook = func(context.Context, agentrt.MsgOpts) error { return errPaneWait }
+	x.foreign(t, nil, nil)
+	x.foreign(t, nil, nil)
+	x.pass()
+	if n := len(x.rt.sends()); n != 1 {
+		t.Fatalf("%d attempts behind a held keyboard, want 1", n)
+	}
+}
+
 // setSharedMembers replaces the directory this broker holds for the room.
 func (x *sharedFix) setSharedMembers(members ...chatclient.SharedMember) {
 	f := &x.b.shared

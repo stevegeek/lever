@@ -124,6 +124,10 @@ version bump moves the block under the new version heading.
 
 ### Fixed
 
+- **A held web keyboard no longer stalls the shared-room feed.** A delivery from another instance that
+  waited out its deadline while a web terminal held the agent's keyboard is now remembered like one to an
+  agent that is not ready: for 30 seconds later messages to that agent fail at once instead of each holding
+  the feed, which serves every shared room, for 30 seconds.
 - **`lever doctor` and `lever health` show the Lima VM's real memory and CPUs** (T2085). Lima applies `cpus`
   and `memory` only when it creates the VM, so after raising `memory` in `lever.yaml` the VM kept its old
   size while the memory budget row was worked out from the new one. A new *VM size* row reads the VM's size

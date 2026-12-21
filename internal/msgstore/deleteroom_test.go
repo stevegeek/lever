@@ -64,9 +64,9 @@ func TestPrune(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, "note"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.Prune(func(r string) bool { return r == roomB })
-	if err != nil || n != 2 {
-		t.Fatalf("pruned %d %v", n, err)
+	n, unread, err := s.Prune(func(r string) bool { return r == roomB })
+	if err != nil || n != 2 || unread != 0 {
+		t.Fatalf("pruned %d, unread %d, %v", n, unread, err)
 	}
 	if has, _ := s.HasRoom(roomA); has {
 		t.Fatal("a room keep refused stays")
@@ -79,5 +79,47 @@ func TestPrune(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.dir, "note")); err != nil {
 		t.Fatal("a file beside the rooms was removed")
+	}
+}
+
+// Prune never removes a room on a doubt: a room file the checks refuse (a
+// mode others may write, a link) or one that names another directory's
+// room keeps its directory, counted as unread.
+func TestPruneKeepsUnreadRooms(t *testing.T) {
+	s := open(t)
+	for _, r := range []string{roomA, roomB} {
+		if _, err := addMsg(s, Message{Room: r, From: op, Text: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// roomA's room file is writable by others: unreadable.
+	if err := os.Chmod(filepath.Join(s.roomDir(roomA), roomFile), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// roomB's room file is a link.
+	rb := filepath.Join(s.roomDir(roomB), roomFile)
+	target := filepath.Join(t.TempDir(), "room")
+	if err := os.Rename(rb, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, rb); err != nil {
+		t.Fatal(err)
+	}
+	// A directory whose room file names another room.
+	odd := filepath.Join(s.dir, "0123456789abcdef0123456789abcdef")
+	if err := os.Mkdir(odd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(odd, roomFile), []byte(roomA+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, unread, err := s.Prune(func(string) bool { return false })
+	if err != nil || n != 0 || unread != 3 {
+		t.Fatalf("pruned %d, unread %d, %v", n, unread, err)
+	}
+	for _, d := range []string{s.roomDir(roomA), s.roomDir(roomB), odd} {
+		if _, err := os.Stat(d); err != nil {
+			t.Fatalf("%s was removed", d)
+		}
 	}
 }

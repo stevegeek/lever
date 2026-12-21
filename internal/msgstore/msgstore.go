@@ -643,41 +643,52 @@ func (s *Store) DeleteRoom(room string) error {
 	return nil
 }
 
-// Prune removes every room directory whose room file names no room keep
-// accepts, and every directory that holds no readable room file. It is for
-// a store whose rooms another list decides (a chat server's shared rooms),
-// run when the store is opened, before any write. It answers how many
-// directories it removed.
-func (s *Store) Prune(keep func(room string) bool) (int, error) {
+// Prune removes every room directory whose room file was read cleanly and
+// names a room keep refuses, and every directory that holds no room file
+// at all. A directory whose room file cannot be read (a mode, an owner or
+// a link the checks refuse, an I/O error) or does not name the room of
+// that directory is kept and counted in unread: messages are never removed
+// on a doubt. It is for a store whose rooms another list decides (a chat
+// server's shared rooms), run when the store is opened, before any write.
+func (s *Store) Prune(keep func(room string) bool) (removed, unread int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := hostledger.CheckDir(s.dir, label); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", label, err)
+		return 0, 0, fmt.Errorf("%s: %w", label, err)
 	}
-	n := 0
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
 		d := filepath.Join(s.dir, e.Name())
-		var lines []string
-		rerr := hostledger.ReadFile(filepath.Join(d, roomFile), label, func(raw []byte) {
-			lines = append(lines, string(raw))
-		})
-		if rerr == nil && len(lines) == 1 && d == s.roomDir(lines[0]) && keep(lines[0]) {
+		rf := filepath.Join(d, roomFile)
+		if _, lerr := os.Lstat(rf); lerr != nil && !errors.Is(lerr, fs.ErrNotExist) {
+			unread++
 			continue
+		} else if lerr == nil {
+			var lines []string
+			rerr := hostledger.ReadFile(rf, label, func(raw []byte) {
+				lines = append(lines, string(raw))
+			})
+			if rerr != nil || len(lines) != 1 || d != s.roomDir(lines[0]) {
+				unread++
+				continue
+			}
+			if keep(lines[0]) {
+				continue
+			}
 		}
 		if err := os.RemoveAll(d); err != nil {
-			return n, fmt.Errorf("%s: %w", label, err)
+			return removed, unread, fmt.Errorf("%s: %w", label, err)
 		}
-		n++
+		removed++
 	}
 	clear(s.rooms)
-	return n, nil
+	return removed, unread, nil
 }
 
 // roomDir is the room's directory: a hash of its id, so any id is one safe

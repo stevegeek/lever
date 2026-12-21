@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/fsutil"
 	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/msgstore"
 )
 
 // Shared rooms (T2031, stage 3; T2083): a room on a central server that more
@@ -154,12 +156,44 @@ type sharedBook struct {
 	// server is the id that owns every shared room's id.
 	server string
 	now    func() time.Time
+	// missing: there was no file at open (a new server, or a state
+	// directory restored without it).
+	missing bool
+}
+
+// pruneShared removes, at open, the messages of the shared rooms the book
+// no longer holds (deleted by a server that stopped before its messages
+// were). With no book file it removes nothing and says so when the store
+// holds rooms: a state directory restored without the file must not lose
+// every shared room's messages. A room directory it cannot read is kept.
+func pruneShared(st *msgstore.Store, book *sharedBook) error {
+	if book.missing {
+		if n, _, err := st.Usage(); err != nil {
+			return err
+		} else if n > 0 {
+			slog.Warn("chat server: the shared rooms file is missing but the shared store holds rooms; their messages are kept, not pruned",
+				"file", book.path, "rooms", n)
+		}
+		return nil
+	}
+	removed, unread, err := st.Prune(func(room string) bool { _, ok := book.get(room); return ok })
+	if err != nil {
+		return err
+	}
+	if removed > 0 {
+		slog.Info("chat server: removed the messages of deleted shared rooms", "rooms", removed)
+	}
+	if unread > 0 {
+		slog.Warn("chat server: some shared room directories could not be read; they are kept, not pruned", "rooms", unread)
+	}
+	return nil
 }
 
 func openSharedBook(dir, server string, now func() time.Time) (*sharedBook, error) {
 	b := &sharedBook{path: dir + "/" + sharedFile, server: server, now: now}
 	raw, err := fsutil.ReadRegularFile(b.path, 4<<20)
 	if errors.Is(err, os.ErrNotExist) {
+		b.missing = true
 		return b, nil
 	}
 	if err != nil {

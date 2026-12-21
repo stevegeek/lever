@@ -240,14 +240,9 @@ func Listen(cfg Config) (*Server, error) {
 		unlock()
 		return nil, err
 	}
-	// A room the book no longer holds (deleted by a server that stopped
-	// before its messages were, or by an older server that kept them) is
-	// unreachable: its messages go.
-	if n, err := sst.Prune(func(room string) bool { _, ok := s.book.get(room); return ok }); err != nil {
+	if err := pruneShared(sst, s.book); err != nil {
 		unlock()
 		return nil, err
-	} else if n > 0 {
-		slog.Info("chat server: removed the messages of deleted shared rooms", "rooms", n)
 	}
 	sst.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
 	sq := sharedQuotaFor(cfg.SharedStore)

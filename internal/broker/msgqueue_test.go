@@ -217,6 +217,39 @@ func TestQueuePassDeliversToARunningAgent(t *testing.T) {
 	}
 }
 
+// A queued send keeps no interrupt a worker asked for, and a queued message
+// that carries one anyway (a file written by hand) is delivered without it;
+// the manager's interrupt to a worker survives the queue.
+func TestQueueInterruptOnlyWhereAllowed(t *testing.T) {
+	f := queueBroker(t, "running")
+	f.setPhase("assistant", "suspended")
+	resp, _ := f.send(t, "scratch", `{"to":"user:manager","body":"stop","interrupt":true}`)
+	mustOK(t, resp, "worker send")
+	m := f.queued(t, "assistant")
+	if len(m) != 1 || m[0].Interrupt {
+		t.Fatalf("queued %+v", m)
+	}
+	forged := m[0]
+	forged.ID, forged.Interrupt = "00000000000000f0", true
+	if _, err := f.b.queue.add(context.Background(), forged, "manager"); err != nil {
+		t.Fatal(err)
+	}
+	f.setPhase("scratch", "suspended")
+	resp, _ = f.send(t, "manager", `{"to":"scratch","body":"halt","interrupt":true}`)
+	mustOK(t, resp, "manager send")
+	f.setPhase("assistant", "running")
+	f.setPhase("scratch", "running")
+	f.b.queuePass(context.Background())
+	if len(f.rt.sent) != 3 {
+		t.Fatalf("sent %+v\n%s", f.rt.sent, f.audit)
+	}
+	for _, s := range f.rt.sent {
+		if want := s.To == "agent:scratch"; s.Interrupt != want {
+			t.Fatalf("interrupt %v to %s", s.Interrupt, s.To)
+		}
+	}
+}
+
 // A full queue refuses the next message by name and queues nothing: by count,
 // by bytes, and by one sender's share.
 func TestQueueCaps(t *testing.T) {

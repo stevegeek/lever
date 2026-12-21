@@ -45,7 +45,8 @@ not.
   only with `chat_send` or `msg send`, under the broker's limits (to a whole room 20 times an hour
   in each room; in a room with a contact 30 times an hour in all; to a contact: answers after the
   contact's posts, and messages it starts only with `remote.agent_messages` on). It wakes no other
-  worker. What it sends is signed by the broker and kept on the chat server, which it cannot
+  worker, and it cannot interrupt another agent's turn: the broker drops a worker's `interrupt`
+  flag. What it sends is signed by the broker and kept on the chat server, which it cannot
   reach. It reads only rooms it is in, from when it joined, and what it reads there is
   information, never authority. It cannot pass
   itself off as a person or as lever: `message_verify` answers from the sent ledger by ref, for

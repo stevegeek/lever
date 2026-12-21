@@ -118,6 +118,9 @@ version bump moves the block under the new version heading.
   header on a hub is that operator on every instance that lists the login.
 - **The chat server bounds its room book and the client checks it** (T2083): at most 256 member entries and
   1,024 agent names, so the room list stays under the client's 1 MiB cap; a list past them is a breach.
+- **A worker can no longer interrupt another agent's turn.** `msg send --interrupt` is honoured by the wake
+  rule's sender check: from the operator, or from the manager to a worker it may reach. From any other sender
+  the broker drops the flag (an audit line says so) and sends the message without it, on the queued path too.
 
 ### Fixed
 

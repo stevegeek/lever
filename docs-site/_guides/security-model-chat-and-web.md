@@ -161,6 +161,10 @@ rooms](/contacts-in-rooms/).
   a budget of deliveries it causes and a small budget of whole-room posts, which also stops two
   agents answering each other for ever. The queue shares keep 32 of 80 places for operators and 16
   for the manager.
+- **Interrupt.** `msg send --interrupt` cuts the recipient's running turn short. The broker
+  honours it by the wake rule's sender check: from the operator, or from the manager to a worker
+  it may reach. From a worker the flag is dropped and the message is sent without it; the queue
+  checks the same rule again when it delivers.
 - **The queues** check again just before the paste: the sender and the recipient are still members
   of the room, and the recipient is the same agent (its record and its certificate cutoff), so a
   message never reaches a new agent that reuses a name, or a member removed meanwhile.

@@ -344,6 +344,12 @@ func (b *Broker) handleMsgSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slug := strings.TrimPrefix(tgt.to, "agent:")
+	if req.Interrupt && !b.mayInterrupt(caller, slug) {
+		// An agent-chosen flag: honoured only where the wake rule lets the
+		// caller act on the recipient's turn, dropped otherwise.
+		b.audit("msg", caller, "deny", "interrupt agent:"+slug+": only the manager may interrupt, and only a worker it reaches (sent without it)")
+		req.Interrupt = false
+	}
 	if tgt.room != "" {
 		b.msgSendRoom(w, r, caller, tgt, slug, req)
 		return

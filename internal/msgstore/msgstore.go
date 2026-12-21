@@ -608,6 +608,78 @@ func Open(dir string) (*Store, error) {
 	return &Store{dir: dir, now: time.Now, rooms: map[string]*roomState{}}, nil
 }
 
+// DeleteRoom removes room and every message, mark and state in it. A room
+// with no directory is already gone and is not an error. It holds the
+// store's lock and the room's, so no write of this store runs across it;
+// a caller that checks a room's existence before a write (a chat server's
+// shared rooms) holds its own lock across that check and this call.
+func (s *Store) DeleteRoom(room string) error {
+	if !ValidRoom(room) {
+		return fmt.Errorf("%w: room", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.rooms, room)
+	if err := hostledger.CheckDir(s.dir, label); err != nil {
+		return err
+	}
+	d := s.roomDir(room)
+	if _, err := os.Lstat(d); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	if err := hostledger.CheckDir(d, label); err != nil {
+		return err
+	}
+	unlock, err := lockRoom(d)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.RemoveAll(d); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	return nil
+}
+
+// Prune removes every room directory whose room file names no room keep
+// accepts, and every directory that holds no readable room file. It is for
+// a store whose rooms another list decides (a chat server's shared rooms),
+// run when the store is opened, before any write. It answers how many
+// directories it removed.
+func (s *Store) Prune(keep func(room string) bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := hostledger.CheckDir(s.dir, label); err != nil {
+		return 0, err
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", label, err)
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		d := filepath.Join(s.dir, e.Name())
+		var lines []string
+		rerr := hostledger.ReadFile(filepath.Join(d, roomFile), label, func(raw []byte) {
+			lines = append(lines, string(raw))
+		})
+		if rerr == nil && len(lines) == 1 && d == s.roomDir(lines[0]) && keep(lines[0]) {
+			continue
+		}
+		if err := os.RemoveAll(d); err != nil {
+			return n, fmt.Errorf("%s: %w", label, err)
+		}
+		n++
+	}
+	clear(s.rooms)
+	return n, nil
+}
+
 // roomDir is the room's directory: a hash of its id, so any id is one safe
 // path word that holds no login or name.
 func (s *Store) roomDir(room string) string {

@@ -275,6 +275,12 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		held.Unlock()
 		return off(err.Error())
 	}
+	if h := app.Chat.Hub; h != nil && h.Instance == id.ID() {
+		// Config cannot check it (the id is this state directory's): an
+		// instance is never its own hub.
+		held.Unlock()
+		return off("chat.hub.instance is this instance's own id; name the instance that makes the rooms, or remove chat.hub")
+	}
 	if app.Chat.Central() {
 		card, ok := app.ChatServerCard()
 		if !ok {

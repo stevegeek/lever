@@ -222,6 +222,8 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkChatServer(app, state) },
 		func() checkResult { return checkMessageStore(app, state) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
+		func() checkResult { return checkOperatorSeen(app, state) },
+		func() checkResult { return checkRoomsAdmin(app, state, roomsAdminState(app.Chat.Server.AdminSocket)) },
 		func() checkResult { return checkChatLabels(app) },
 		func() checkResult { return checkVMSize(app, vm, vmErr) },
 		func() checkResult { return checkMemoryBudget(app, vm) },

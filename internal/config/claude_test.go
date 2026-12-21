@@ -20,13 +20,49 @@ func TestClaudeSettingsLoadAndNotInherited(t *testing.T) {
 	if got, want := app.ManagerClaude(), (&wire.Claude{AutoCompactWindow: 400000, AfterCompactNote: "Re-read NOTES.md before you go on."}); *got != *want {
 		t.Fatalf("ManagerClaude = %+v, want %+v", got, want)
 	}
-	if got := app.Workers[0].Claude(); got == nil || *got != (wire.Claude{AutoCompactWindow: 200000}) {
+	if got := app.WorkerClaude(app.Workers[0]); got == nil || *got != (wire.Claude{AutoCompactWindow: 200000}) {
 		t.Fatalf("worker w Claude = %+v, want window 200000 and no note", got)
 	}
 	// Not inherited: a worker without its own config gets none.
-	if got := app.Workers[1].Claude(); got != nil {
+	if got := app.WorkerClaude(app.Workers[1]); got != nil {
 		t.Fatalf("worker bare Claude = %+v, want nil", got)
 	}
+}
+
+func TestStatusLineSwitch(t *testing.T) {
+	workers := "workers:\n  - name: w\n    dir: workers/w\n    claude_settings: {auto_compact_window: 200000}\n  - name: bare\n    dir: workers/bare\n"
+	for _, c := range []struct {
+		label, key string
+		off        bool
+	}{
+		{"unset", "", false},
+		{"true", "status_line: true\n", false},
+		{"false", "status_line: false\n", true},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			app, err := LoadNoHostChecks(writeConfig(t, claudeBase+c.key+"manager: {}\n"+workers+sessionTmpl))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if app.StatusLineOn() == c.off {
+				t.Fatalf("StatusLineOn = %v, want %v", app.StatusLineOn(), !c.off)
+			}
+			off := func(w *wire.Claude) bool { return w != nil && w.StatusLineOff }
+			if got := app.ManagerClaude(); off(got) != c.off {
+				t.Fatalf("ManagerClaude = %+v, want StatusLineOff %v", got, c.off)
+			}
+			if got := app.WorkerClaude(app.Workers[0]); off(got) != c.off || got.AutoCompactWindow != 200000 {
+				t.Fatalf("worker w = %+v, want window 200000 and StatusLineOff %v", got, c.off)
+			}
+			if got := app.WorkerClaude(app.Workers[1]); off(got) != c.off || (!c.off && got != nil) {
+				t.Fatalf("worker bare = %+v, want StatusLineOff %v (nil when on)", got, c.off)
+			}
+			if got := app.WorkerClaude(app.Templates[0].Worker("s-1")); off(got) != c.off {
+				t.Fatalf("template instance = %+v, want StatusLineOff %v", got, c.off)
+			}
+		})
+	}
+	rejectNoHost(t, claudeBase+"status_line: sometimes\nmanager: {}\n", "sometimes", "bool")
 }
 
 func TestClaudeSettingsUnsetIsNil(t *testing.T) {

@@ -527,6 +527,9 @@ type App struct {
 	GuestProfile string `yaml:"guest_profile"`
 	// TreeBackup snapshots the tree on the host (off by default).
 	TreeBackup TreeBackup `yaml:"tree_backup"`
+	// StatusLine false turns lever's Claude Code status line off for the
+	// manager, every worker and every template. Unset means on.
+	StatusLine *bool `yaml:"status_line" json:",omitempty"`
 
 	dir string // instance root (the config file's directory)
 	// chatServerCard is the verified card of a central chat.server, set by

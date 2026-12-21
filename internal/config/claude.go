@@ -37,28 +37,35 @@ func (c *ClaudeSettings) UnmarshalYAML(n *yaml.Node) error {
 	return n.Decode((*plain)(c))
 }
 
-func claudeFor(s ClaudeSettings, note string) *wire.Claude {
-	c := &wire.Claude{AutoCompactWindow: s.AutoCompactWindow, AfterCompactNote: note}
+func claudeFor(s ClaudeSettings, note string, statusLineOff bool) *wire.Claude {
+	c := &wire.Claude{AutoCompactWindow: s.AutoCompactWindow, AfterCompactNote: note, StatusLineOff: statusLineOff}
 	if c.IsZero() {
 		return nil
 	}
 	return c
 }
 
+// StatusLineOn reports whether agents show lever's Claude Code status line:
+// true unless status_line is false.
+func (a *App) StatusLineOn() bool {
+	return a.StatusLine == nil || *a.StatusLine
+}
+
 // ManagerClaude is the manager's Claude Code config for its bootstrap
 // envelope; nil when none is set.
 func (a *App) ManagerClaude() *wire.Claude {
-	return claudeFor(a.Manager.ClaudeSettings, a.Manager.AfterCompactNote)
+	return claudeFor(a.Manager.ClaudeSettings, a.Manager.AfterCompactNote, !a.StatusLineOn())
 }
 
-// Claude is worker g's own Claude Code config, not inherited from the
-// manager: the window and the note describe one agent's work.
-func (g Worker) Claude() *wire.Claude {
-	return claudeFor(g.ClaudeSettings, g.AfterCompactNote)
+// WorkerClaude is worker g's Claude Code config. The window and the note are
+// g's own, not inherited from the manager: they describe one agent's work.
+// The status line is the instance's.
+func (a *App) WorkerClaude(g Worker) *wire.Claude {
+	return claudeFor(g.ClaudeSettings, g.AfterCompactNote, !a.StatusLineOn())
 }
 
 func validateClaude(who string, s ClaudeSettings, note string) error {
-	if err := claudeFor(s, note).Validate(); err != nil {
+	if err := claudeFor(s, note, false).Validate(); err != nil {
 		return fmt.Errorf("config: %s: %w", who, err)
 	}
 	return nil

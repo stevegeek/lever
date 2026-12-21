@@ -65,6 +65,17 @@ func TestConfigHash(t *testing.T) {
 	if ConfigHash(workerNote) == ConfigHash(base) {
 		t.Fatal("changing a worker's after_compact_note must change the hash")
 	}
+	// status_line reaches every envelope the broker stages: turning it off
+	// must restart the broker. Setting it to its default must not.
+	off, on := mk(), mk()
+	no, yes := false, true
+	off.StatusLine, on.StatusLine = &no, &yes
+	if ConfigHash(off) == ConfigHash(base) {
+		t.Fatal("status_line: false must change the hash")
+	}
+	if ConfigHash(on) != ConfigHash(base) {
+		t.Fatal("status_line: true is the default and must not change the hash")
+	}
 }
 
 // A config that sets none of the claude keys keeps a golden hash, so

@@ -66,7 +66,8 @@ func StatusLine(stdin []byte, env StatusLineEnv) string {
 		segs = append(segs, "ctx "+percent(p))
 	}
 	five, seven := stdinRateLimits(top, env.Now)
-	if _, present := top["rate_limits"]; !present && env.RateLimitsPath != "" {
+	// The file only when Claude Code sends no rate_limits (absent or null).
+	if raw := bytes.TrimSpace(top["rate_limits"]); (raw == nil || string(raw) == "null") && env.RateLimitsPath != "" {
 		five, seven = fileRateLimits(env.RateLimitsPath, env.Now)
 	}
 	if five != "" {

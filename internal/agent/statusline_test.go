@@ -115,6 +115,7 @@ func TestStatusLineGolden(t *testing.T) {
 		{"file without resets, 6h old", statusJSON(repo, ""), fileNoReset, 0, "opus-5.5 · agent/chat-hub · 7d 50%"},
 		{"file values clamped, RFC 3339 reset", statusJSON(repo, ""), fileOver, 0, "opus-5.5 · agent/chat-hub · 5h 100% · 7d 0%"},
 		{"stdin window past its reset", statusJSON(repo, `"rate_limits":{"five_hour":{"used_percentage":18,"resets_at":1700000000},"seven_day":{"used_percentage":63}}`), "", 0, "opus-5.5 · agent/chat-hub · 7d 63%"},
+		{"null rate_limits, file", statusJSON(repo, `"rate_limits":null`), fileOK, 0, "opus-5.5 · agent/chat-hub · 5h 18% · 7d 63%"},
 		{"empty rate_limits skips the file", statusJSON(repo, `"rate_limits":{}`), fileOK, 0, "opus-5.5 · agent/chat-hub"},
 		{"stdin percentage clamped", statusJSON(repo, `"rate_limits":{"five_hour":{"used_percentage":250}}`), "", 0, "opus-5.5 · agent/chat-hub · 5h 100%"},
 		{"subdirectory", statusJSON(sub, ""), "", 0, "opus-5.5 · agent/chat-hub"},

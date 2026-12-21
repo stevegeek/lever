@@ -128,6 +128,10 @@ version bump moves the block under the new version heading.
   the page's public parts (status, title, a CSP header), which a program another local user put on the port
   while the server was down could copy. It now asks the running server over its admin socket, which names the
   address its page is bound to, and prints the link only when that is `admin_listen`.
+- **`lever apply` restarts the broker when `chat.server` changes.** Its URL, pinned fingerprint and
+  `admin_socket` were not in the broker's config hash, so after removing `admin_socket` to take hub power
+  away, or changing the URL or the pin, the running broker kept the old admin client, address and key until
+  another restart. Upgrading restarts the broker once on an instance with a central chat server.
 
 ### Fixed
 

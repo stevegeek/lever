@@ -365,7 +365,7 @@ chat:
 
 | Key | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `server` | `local` or object | no | `local` | `local`: a child of the broker on the host, with its store in `.lever-state/chat/store/`. An object names a central server, and all three of its keys are required. The broker never falls back from one to the other. Changing it moves no history: the rooms start empty on the new server. |
+| `server` | `local` or object | no | `local` | `local`: a child of the broker on the host, with its store in `.lever-state/chat/store/`. An object names a central server, and all three of its keys are required. The broker never falls back from one to the other. Changing it moves no history: the rooms start empty on the new server. A change to any of its keys takes effect at the next `lever apply`, which restarts the broker. |
 | `server.url` | string | yes, central | - | `https://<host>[:<port>]`, no path. |
 | `server.card` | path | yes, central | - | The server's card (`lever chat card` on its host). Read at load; it may not be in the tree or reached through a symbolic link, and it must be a server's card with a valid signature. |
 | `server.fingerprint` | string | yes, central | - | The card's fingerprint, eight groups of four hex digits, got from the server's operator by another channel. A card whose fingerprint differs fails the load: this is the pin. |

@@ -1221,18 +1221,18 @@ type ChatEvent struct {
 	Login string `json:"login,omitempty"`
 }
 
-// chatHub fans the broker's own chat events out to the events streams. A
-// subscriber that falls chatHubBuffer events behind is dropped; its reader
+// chatFanout fans the broker's own chat events out to the events streams. A
+// subscriber that falls chatFanoutBuffer events behind is dropped; its reader
 // reconnects and reads again.
-type chatHub struct {
+type chatFanout struct {
 	mu   sync.Mutex
 	subs map[chan ChatEvent]struct{}
 }
 
-const chatHubBuffer = 64
+const chatFanoutBuffer = 64
 
-func (h *chatHub) subscribe() (<-chan ChatEvent, func()) {
-	ch := make(chan ChatEvent, chatHubBuffer)
+func (h *chatFanout) subscribe() (<-chan ChatEvent, func()) {
+	ch := make(chan ChatEvent, chatFanoutBuffer)
 	h.mu.Lock()
 	if h.subs == nil {
 		h.subs = map[chan ChatEvent]struct{}{}

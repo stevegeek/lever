@@ -510,7 +510,7 @@ type Broker struct {
 	// dropped counts the messages acceptMessage refused, by room.
 	dropped dropCounts
 	// chatEvents fans the broker's own chat events out to the streams.
-	chatEvents chatHub
+	chatEvents chatFanout
 	// lostPosts holds the ids of posts whose store failed as far as this
 	// broker knows (replay answers them failed).
 	lostPosts lostSet

@@ -124,6 +124,10 @@ version bump moves the block under the new version heading.
 - **`lever chat admin list` no longer prints a ready approve command.** Its approve line carried the
   request's own fingerprint, so pasting it approved whatever key had asked. The line now ends in a
   placeholder for the fingerprint the instance's operator sent by another channel.
+- **`lever chat admin web` proves the page is the server's before it prints the token link.** It checked only
+  the page's public parts (status, title, a CSP header), which a program another local user put on the port
+  while the server was down could copy. It now asks the running server over its admin socket, which names the
+  address its page is bound to, and prints the link only when that is `admin_listen`.
 
 ### Fixed
 

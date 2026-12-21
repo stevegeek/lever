@@ -60,6 +60,10 @@ type AdminState struct {
 	// until forgotten.
 	Refused  []AdminRefused  `json:"refused"`
 	Activity []AdminActivity `json:"activity"`
+	// AdminWeb is the address the admin web page is bound to, "" when it is
+	// off. Read over the socket, it proves the page on that address is this
+	// server's before a link with the token is printed.
+	AdminWeb string `json:"admin_web,omitempty"`
 }
 
 // AdminRefused is one refused or revoked instance.
@@ -143,6 +147,9 @@ func (s *Server) adminHandler() http.Handler {
 			out.Rooms = []SharedRoom{}
 		}
 		out.Refused, out.Activity = s.refusedList(), s.activity()
+		if a := s.AdminWebAddr(); a != nil {
+			out.AdminWeb = a.String()
+		}
 		for _, p := range s.Pending() {
 			out.Pending = append(out.Pending, AdminPending{ID: p.ID, Name: p.Name, Description: p.Description,
 				Fingerprint: p.Fingerprint, First: p.First, Last: p.Last, Addr: p.Addr})

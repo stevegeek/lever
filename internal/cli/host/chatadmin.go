@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -155,9 +156,20 @@ func newChatAdminCmd() *cobra.Command {
 			if err != nil {
 				return cli.WithExitCode(fmt.Errorf("chat admin: %w (the server makes it when it starts with admin_listen set)", err), 1)
 			}
-			// Print the link only if the server's page answers there: when it is
+			// Print the link only if this server holds the address: when it is
 			// down, another local user could have taken the port, and the link
-			// would hand them the token.
+			// would hand them the token. The admin socket (0700 directory, peer
+			// user checked) is the server's own; it names the address its page
+			// is bound to, which no one else can hold while it runs.
+			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+			defer cancel()
+			st, err := chatserver.NewAdminClient(chatserver.AdminSocket(f.State)).State(ctx)
+			if err != nil {
+				return cli.WithExitCode(fmt.Errorf("chat admin: the server does not answer on its admin socket (is it running?): %w", err), 1)
+			}
+			if !sameTCPAddr(st.AdminWeb, f.AdminListen) {
+				return cli.WithExitCode(fmt.Errorf("chat admin: the running server's admin page is not on %s (it says %q; restart it after changing admin_listen); not printing the link", f.AdminListen, termsafe.Sanitize(st.AdminWeb)), 1)
+			}
 			hc := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			resp, err := hc.Get("http://" + f.AdminListen + "/")
 			if err != nil {
@@ -177,6 +189,21 @@ func newChatAdminCmd() *cobra.Command {
 		one("revoke", "Stop serving an approved instance at once (its store is kept)", chatserver.AdminPathRevoke, "revoked"),
 		one("forget", "Let a refused or revoked instance ask again", chatserver.AdminPathForget, "forgot"))
 	return c
+}
+
+// sameTCPAddr says whether a and b are the same ip and port, written either
+// way (127.0.0.1:7444, [::1]:7444).
+func sameTCPAddr(a, b string) bool {
+	ha, pa, err := net.SplitHostPort(a)
+	if err != nil {
+		return false
+	}
+	hb, pb, err := net.SplitHostPort(b)
+	if err != nil || pa != pb || pa == "0" {
+		return false
+	}
+	ia, ib := net.ParseIP(ha), net.ParseIP(hb)
+	return ia != nil && ia.Equal(ib)
 }
 
 func adminAct(cmd *cobra.Command, client func() (*chatserver.AdminClient, error), apath string, a chatserver.AdminAction, done string) error {

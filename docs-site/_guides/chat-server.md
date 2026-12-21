@@ -427,7 +427,9 @@ admin_listen: 127.0.0.1:7444   # a loopback ip and port; no TLS
 ```
 
 On the server's host, `lever chat admin web --config chat-server.yaml` prints
-`http://127.0.0.1:7444/#<token>`; open it, and the page keeps the token for that tab only (the
+`http://127.0.0.1:7444/#<token>`, but only once the running server, asked over its admin socket, says
+its page is bound to that address: with the server down, or on another address, it prints no link,
+so a program another local user put on the port never receives the token. Open it, and the page keeps the token for that tab only (the
 fragment is not sent anywhere). The token is the file `admin-token` in the state directory, made at
 the first start with `admin_listen` set (0600): treat the link like a password. From another machine,
 tunnel: `ssh -L 7444:127.0.0.1:7444 server`. The page has Instances (requests, approve by the fingerprint

@@ -101,7 +101,7 @@ func TestAdminWebPageAndToken(t *testing.T) {
 	}
 	var st AdminState
 	code, _, b := w.req(t, "GET", "/admin/v1/state", nil, w.auth)
-	if code != 200 || json.Unmarshal(b, &st) != nil || len(st.Members) != 2 || len(st.Activity) != 2 {
+	if code != 200 || json.Unmarshal(b, &st) != nil || len(st.Members) != 2 || len(st.Activity) != 2 || st.AdminWeb != w.host {
 		t.Fatalf("state: %d %s", code, b)
 	}
 	// A page of another site, or another name for this host, is refused.

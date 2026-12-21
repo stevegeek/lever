@@ -27,9 +27,9 @@ type Room struct {
 }
 
 // RoomShared makes a room one that other instances of the same central chat
-// server take part in (T2031): ID is the room's id on the server, which the
-// server's operator makes (`lever chat admin room create`) and tells this
-// instance's operator. Members are the agents of this instance that take
+// server take part in (T2031): ID is the room's id on the server, made by
+// the server's operator (`lever chat admin room create`) or by a hub
+// instance, and told to this instance's operator. Members are the agents of this instance that take
 // part; the server's operator must list the same agents for this instance.
 // Agents take part, and the people the room's people lists (never a
 // contact). What another instance's person is to this instance's agents is

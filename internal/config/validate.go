@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -983,6 +984,13 @@ func (a *App) knownAgent(name string) bool {
 // The wildcard is refused unless allow_wildcard_bind acknowledges it. A
 // hostname is refused: the address it names can change after the check.
 func (a *App) validateRemoteBind() error {
+	// The hub's proxy reaches the chat server's admin socket through its
+	// broker: a header anyone on the network can forge would make them the
+	// server's admin.
+	if a.Chat.Server.AdminSocket != "" && (a.Remote.AllowWildcardBind || a.Remote.TrustForwardedHost) {
+		return errors.New("config: remote: chat.server.admin_socket is set, so this instance makes rooms on the chat server; " +
+			"it refuses allow_wildcard_bind and trust_forwarded_host: keep the proxy on loopback behind `tailscale serve`")
+	}
 	if a.Remote.AllowWildcardBind && !a.RemoteBindWildcard() {
 		return fmt.Errorf("config: remote: allow_wildcard_bind is set, but bind is %q, not 0.0.0.0 or \"::\" — drop it", a.EffectiveRemoteBind())
 	}

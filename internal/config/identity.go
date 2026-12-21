@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 
 	"github.com/stevegeek/lever/internal/hostledger"
@@ -15,28 +17,82 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Chat is the `chat:` block: where the instance's chat is kept.
+// Chat is the `chat:` block: where the instance's chat is kept, the keys of
+// other instances this instance pins, and the hub whose rooms it joins.
 type Chat struct {
 	Server ChatServer `yaml:"server"`
+	// Instances pins other instances of the central server by id and
+	// fingerprint. A message of another instance counts as that instance's
+	// only while the server gives the id the key with the pinned fingerprint.
+	Instances []ChatInstancePin `yaml:"instances"`
+	// Hub lets this instance's agents join rooms that the named instance
+	// makes on the central server, with no rooms[] entry per room.
+	Hub *ChatHub `yaml:"hub"`
+}
+
+// ChatInstancePin is one `chat.instances` entry: an instance id (lever
+// identity show) and its fingerprint, got from its operator by another
+// channel.
+type ChatInstancePin struct {
+	Instance    string `yaml:"instance"`
+	Fingerprint string `yaml:"fingerprint"`
+}
+
+// ChatHub is `chat.hub`: the instance (an id chat.instances pins) whose
+// rooms of two members, that instance and this one, this instance joins.
+// Agents are the agents of this instance that may take part, Operators the
+// logins of the hub that count as this instance's operator there, and
+// MaxRooms bounds the rooms joined (default DefaultHubRooms).
+type ChatHub struct {
+	Instance  string   `yaml:"instance"`
+	Operators []string `yaml:"operators"`
+	Agents    []string `yaml:"agents"`
+	MaxRooms  int      `yaml:"max_rooms"`
+}
+
+// Bounds of chat.instances and chat.hub. MaxHubRooms and the 16 configured
+// shared rooms (MaxSharedRooms) together are the 64 rooms the chat client
+// accepts in one directory answer.
+const (
+	MaxChatInstances = 64
+	MaxHubOperators  = 32
+	DefaultHubRooms  = 16
+	MaxHubRooms      = 48
+)
+
+// EffectiveMaxRooms is max_rooms, or DefaultHubRooms when unset.
+func (h ChatHub) EffectiveMaxRooms() int {
+	if h.MaxRooms == 0 {
+		return DefaultHubRooms
+	}
+	return h.MaxRooms
 }
 
 // ChatServer is `chat.server`: `local` (the default, also when unset), or a
 // central server named by its URL, its card file and the fingerprint the
 // operator got from the server's operator by another channel. The
 // fingerprint is the pin: the card file is read at load and must match it.
+//
+// AdminSocket, on the instance that runs the server on the same host, is the
+// server's admin socket: with it this instance makes shared rooms (it is a
+// hub). Any process that reaches the socket is the server's full admin, so
+// the path must lie outside the tree and every jail mount.
 type ChatServer struct {
 	URL         string `yaml:"url"`
 	Card        string `yaml:"card"`
 	Fingerprint string `yaml:"fingerprint"`
+	AdminSocket string `yaml:"admin_socket"`
 }
 
 // ChatServerLocal is the scalar form of the default.
 const ChatServerLocal = "local"
 
 var (
-	chatKeys       = []string{"server"}
-	chatServerKeys = []string{"url", "card", "fingerprint"}
-	fingerprintRE  = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
+	chatKeys         = []string{"server", "instances", "hub"}
+	chatServerKeys   = []string{"url", "card", "fingerprint", "admin_socket"}
+	chatInstanceKeys = []string{"instance", "fingerprint"}
+	chatHubKeys      = []string{"instance", "operators", "agents", "max_rooms"}
+	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
 
 // UnmarshalYAML refuses unknown keys.
@@ -46,6 +102,24 @@ func (c *Chat) UnmarshalYAML(n *yaml.Node) error {
 	}
 	type plain Chat
 	return n.Decode((*plain)(c))
+}
+
+// UnmarshalYAML refuses unknown keys.
+func (p *ChatInstancePin) UnmarshalYAML(n *yaml.Node) error {
+	if err := strictKeys(n, "chat.instances[]", chatInstanceKeys); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	type plain ChatInstancePin
+	return n.Decode((*plain)(p))
+}
+
+// UnmarshalYAML refuses unknown keys.
+func (h *ChatHub) UnmarshalYAML(n *yaml.Node) error {
+	if err := strictKeys(n, "chat.hub", chatHubKeys); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	type plain ChatHub
+	return n.Decode((*plain)(h))
 }
 
 // UnmarshalYAML takes `local` or a map of url, card and fingerprint, and
@@ -81,6 +155,9 @@ func (a *App) validateIdentity() error {
 		return fmt.Errorf("config: %w", err)
 	}
 	if !a.Chat.Central() {
+		if len(a.Chat.Instances) > 0 || a.Chat.Hub != nil {
+			return errors.New("config: chat.instances and chat.hub need a central chat.server")
+		}
 		return nil
 	}
 	s := a.Chat.Server
@@ -91,6 +168,85 @@ func (a *App) validateIdentity() error {
 	}
 	if !fingerprintRE.MatchString(s.Fingerprint) {
 		return fmt.Errorf("config: chat.server.fingerprint must be eight groups of four lower-case hex digits separated by single spaces, as `lever identity check` prints it")
+	}
+	if p := s.AdminSocket; p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+		return fmt.Errorf("config: chat.server.admin_socket %q must be an absolute, clean path (the chat server's admin socket on this host)", p)
+	}
+	pins, err := a.validateChatInstances()
+	if err != nil {
+		return err
+	}
+	return a.validateChatHub(pins)
+}
+
+// validateChatInstances checks chat.instances and returns the pins, id ->
+// 32 hex digits. An id a shared room's operators also pin must have the
+// same fingerprint there: one id, one key.
+func (a *App) validateChatInstances() (map[string]string, error) {
+	if len(a.Chat.Instances) > MaxChatInstances {
+		return nil, fmt.Errorf("config: chat.instances lists %d instances; at most %d", len(a.Chat.Instances), MaxChatInstances)
+	}
+	pins := map[string]string{}
+	for _, p := range a.Chat.Instances {
+		fp := SharedOperatorFingerprint(p.Fingerprint)
+		switch {
+		case !ids.ValidInstance(p.Instance):
+			return nil, fmt.Errorf("config: chat.instances: %q is not an instance id (lever identity show prints it)", p.Instance)
+		case fp == "":
+			return nil, fmt.Errorf("config: chat.instances: instance %s has no fingerprint (eight groups of four hex digits, from lever identity show on that instance)", p.Instance)
+		case pins[p.Instance] != "":
+			return nil, fmt.Errorf("config: chat.instances lists instance %s twice", p.Instance)
+		}
+		pins[p.Instance] = fp
+	}
+	for _, r := range a.Rooms {
+		if r.Shared == nil {
+			continue
+		}
+		for _, o := range r.Shared.Operators {
+			if fp, ok := pins[o.Instance]; ok && fp != SharedOperatorFingerprint(o.Fingerprint) {
+				return nil, fmt.Errorf("config: rooms: room %q: shared operator %s of %s has another fingerprint than chat.instances pins for that instance; one instance has one key", r.Name, o.Login, o.Instance)
+			}
+		}
+	}
+	return pins, nil
+}
+
+// validateChatHub checks chat.hub against the pins. Whether the hub is the
+// chat server itself or this instance is checked where those ids are known
+// (loadChatServerCard, and the broker at start).
+func (a *App) validateChatHub(pins map[string]string) error {
+	h := a.Chat.Hub
+	if h == nil {
+		return nil
+	}
+	switch {
+	case !ids.ValidInstance(h.Instance):
+		return fmt.Errorf("config: chat.hub.instance %q is not an instance id (lever identity show prints it)", h.Instance)
+	case pins[h.Instance] == "":
+		return fmt.Errorf("config: chat.hub.instance %s is not in chat.instances; pin its fingerprint there", h.Instance)
+	case h.MaxRooms < 0 || h.MaxRooms > MaxHubRooms:
+		return fmt.Errorf("config: chat.hub.max_rooms is %d; it must be 1 to %d (unset: %d)", h.MaxRooms, MaxHubRooms, DefaultHubRooms)
+	case len(h.Agents) == 0:
+		return errors.New("config: chat.hub lists no agents; list the agents of this instance that may join the hub's rooms")
+	case len(h.Operators) > MaxHubOperators:
+		return fmt.Errorf("config: chat.hub lists %d operators; at most %d", len(h.Operators), MaxHubOperators)
+	}
+	for i, ag := range h.Agents {
+		switch {
+		case !a.knownAgent(ag):
+			return fmt.Errorf("config: chat.hub.agents lists %q, which is not a declared worker or the manager (%s)", ag, a.Name)
+		case slices.Contains(h.Agents[:i], ag):
+			return fmt.Errorf("config: chat.hub.agents lists %q twice", ag)
+		}
+	}
+	for i, l := range h.Operators {
+		switch {
+		case !ids.ValidLogin(l):
+			return fmt.Errorf("config: chat.hub.operators lists %q, which is not a login (lower case, no spaces or '/' ':' ',')", l)
+		case slices.Contains(h.Operators[:i], l):
+			return fmt.Errorf("config: chat.hub.operators lists %q twice", l)
+		}
 	}
 	return nil
 }
@@ -124,6 +280,9 @@ func (a *App) loadChatServerCard() error {
 			"get the server's fingerprint from its operator by another channel, and do not take it from the card file", s.Card)
 	}
 	a.chatServerCard = &c
+	if h := a.Chat.Hub; h != nil && h.Instance == c.ID {
+		return fmt.Errorf("config: chat.hub.instance is the chat server's own id; name the instance that makes the rooms")
+	}
 	// A shared room's id is owned by the server, not by an instance: an id of
 	// another owner would name some instance's own room.
 	for _, r := range a.Rooms {

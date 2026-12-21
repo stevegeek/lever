@@ -12,6 +12,7 @@ import (
 	"github.com/stevegeek/lever/internal/identity"
 	"github.com/stevegeek/lever/internal/state"
 	"github.com/stevegeek/lever/internal/testutil"
+	"gopkg.in/yaml.v3"
 )
 
 func runIdentity(t *testing.T, args ...string) (string, error) {
@@ -63,6 +64,48 @@ func splitShow(t *testing.T, out string) (identity.Card, string) {
 		t.Fatalf("show printed a card ParseCard refuses: %v\n%s", err, out)
 	}
 	return c, strings.TrimSpace(strings.SplitN(out[i+len("fingerprint: "):], "\n", 2)[0])
+}
+
+// show --hub prints a block another instance pastes into its lever.yaml:
+// it reads as chat.instances and chat.hub with this instance's id and
+// fingerprint, and has no column-0 fingerprint line (the e2e scripts cut
+// show's card at one). show without the flag is unchanged.
+func TestIdentityShowPrintsHubBlock(t *testing.T) {
+	cfg, _, id := identityInstance(t, true)
+	out, err := runIdentity(t, "show", "--hub", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Chat struct {
+			Instances []config.ChatInstancePin `yaml:"instances"`
+			Hub       config.ChatHub           `yaml:"hub"`
+		} `yaml:"chat"`
+	}
+	dec := yaml.NewDecoder(strings.NewReader(out))
+	dec.KnownFields(true)
+	if err := dec.Decode(&got); err != nil {
+		t.Fatalf("the block is not YAML: %v\n%s", err, out)
+	}
+	fp := id.Card(identity.KindInstance, "demo", "").Fingerprint()
+	if len(got.Chat.Instances) != 1 || got.Chat.Instances[0] != (config.ChatInstancePin{Instance: id.ID(), Fingerprint: fp}) ||
+		got.Chat.Hub.Instance != id.ID() || len(got.Chat.Hub.Operators) != 0 || len(got.Chat.Hub.Agents) != 0 {
+		t.Fatalf("block %+v\n%s", got, out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "fingerprint:") || strings.HasPrefix(l, "{") {
+			t.Fatalf("a line a card reader would take: %q", l)
+		}
+	}
+	plain, err := runIdentity(t, "show", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want bytes.Buffer
+	printCard(&want, id.Card(identity.KindInstance, "demo", "Build agents"), true)
+	if plain != want.String() {
+		t.Fatalf("show changed:\n%s\nwant\n%s", plain, want.String())
+	}
 }
 
 func TestIdentitySubcommands(t *testing.T) {

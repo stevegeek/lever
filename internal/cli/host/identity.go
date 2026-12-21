@@ -128,11 +128,34 @@ func instanceCard(id *identity.Identity, app *config.App) identity.Card {
 	return id.Card(identity.KindInstance, app.Name, app.Description)
 }
 
+// printHubBlock writes the chat.instances entry and the chat.hub block that
+// another instance pastes into its lever.yaml to join the rooms this one
+// makes: this instance's id and fingerprint, with operators and agents for
+// that instance's operator to fill in. Every line but the comments is
+// indented, so no column-0 "fingerprint:" line is printed.
+func printHubBlock(w io.Writer, c identity.Card) {
+	fmt.Fprintf(w, "# For the lever.yaml of an instance of the same chat server whose agents\n"+
+		"# join the rooms this instance makes; merge it into that file's chat: block.\n"+
+		"chat:\n"+
+		"  instances:\n"+
+		"    - instance: %s\n"+
+		"      fingerprint: \"%s\"\n"+
+		"  hub:\n"+
+		"    instance: %s\n"+
+		"    operators: []  # logins of this instance whose word counts there as an operator's\n"+
+		"    agents: []     # that instance's agents that may join these rooms\n",
+		c.ID, c.Fingerprint(), c.ID)
+}
+
 func newIdentityShowCmd() *cobra.Command {
-	return &cobra.Command{
+	var hub bool
+	c := &cobra.Command{
 		Use:   "show [config]",
 		Args:  cobra.MaximumNArgs(1),
 		Short: "Print the instance's identity card and its fingerprint",
+		Long: "Print the instance's identity card and its fingerprint.\n\n" +
+			"With --hub, print instead the chat.instances entry and the chat.hub block that another\n" +
+			"instance of the same chat server pastes into its lever.yaml to join the rooms this one makes.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app, st, dir, err := identityEnv("show", args)
 			if err != nil {
@@ -142,10 +165,16 @@ func newIdentityShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if hub {
+				printHubBlock(cmd.OutOrStdout(), instanceCard(id, app))
+				return nil
+			}
 			printCard(cmd.OutOrStdout(), instanceCard(id, app), true)
 			return nil
 		},
 	}
+	c.Flags().BoolVar(&hub, "hub", false, "print the chat.instances and chat.hub block for another instance's lever.yaml")
+	return c
 }
 
 func newIdentityCardCmd() *cobra.Command {

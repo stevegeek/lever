@@ -84,10 +84,13 @@ type peerWindow struct {
 
 // sharedFeed is the state of the shared rooms' feed.
 type sharedFeed struct {
-	mu       sync.Mutex
-	dir      map[string]chatclient.SharedRoom // by server room id
-	dirAt    time.Time
-	dirErr   string
+	mu     sync.Mutex
+	dir    map[string]chatclient.SharedRoom // by server room id
+	dirAt  time.Time
+	dirErr string
+	// again makes the next read of the directory ask the server, whatever
+	// dirAt says (refresh); the last answer stays fresh until then.
+	again    bool
 	cursor   map[string]uint64
 	peers    map[string]*peerWindow // by sender instance id
 	seen     map[string]time.Time   // ids delivered or refused, against a repeat
@@ -229,16 +232,19 @@ func (f *sharedFeed) loginOK(instance, login string, now time.Time) bool {
 func (b *Broker) sharedDirectory(ctx context.Context) (map[string]chatclient.SharedRoom, error) {
 	f := &b.shared
 	f.mu.Lock()
-	if f.dir != nil && b.now().Sub(f.dirAt) < sharedDirEvery {
+	if f.dir != nil && !f.again && b.now().Sub(f.dirAt) < sharedDirEvery {
 		d := f.dir
 		f.mu.Unlock()
 		return d, nil
 	}
+	again := f.again
+	f.again = false
 	f.mu.Unlock()
 	list, err := b.chat.Directory(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err != nil {
+		f.again = f.again || again // a refresh that failed is asked again next pass
 		f.dirErr = err.Error()
 		if f.dir != nil && b.now().Sub(f.dirAt) < 2*sharedDirEvery {
 			return f.dir, nil
@@ -251,6 +257,14 @@ func (b *Broker) sharedDirectory(ctx context.Context) (map[string]chatclient.Sha
 	}
 	f.dirAt, f.dirErr = b.now(), ""
 	return f.dir, nil
+}
+
+// refresh makes the next pass read the directory from the server, after
+// this instance changed a room there.
+func (f *sharedFeed) refresh() {
+	f.mu.Lock()
+	f.again = true
+	f.mu.Unlock()
 }
 
 // sharedRecipients is the agents of the other member instances that a
@@ -352,7 +366,7 @@ func (b *Broker) sharedStatus() []ChatSharedStatus {
 	var out []ChatSharedStatus
 	for _, key := range b.rooms.SharedRooms() {
 		id, _ := b.rooms.SharedID(key)
-		st := ChatSharedStatus{Room: b.roomName(key), Delivered: f.delivered[id], DirError: f.dirErr}
+		st := ChatSharedStatus{Room: b.roomName(key), Source: b.rooms.SharedSource(key), Delivered: f.delivered[id], DirError: f.dirErr}
 		dr, ok := f.dir[id]
 		st.Member = ok
 		if ok {
@@ -398,8 +412,11 @@ func (b *Broker) runSharedFeed(ctx context.Context) {
 	}
 }
 
-func (b *Broker) sharedEnabled() bool {
-	return b.chat != nil && b.chatID != nil && b.rooms != nil && len(b.rooms.SharedRooms()) > 0
+// runsSharedFeed reports whether the broker starts the shared rooms' feed:
+// chat is on and kept on a central server, where shared page rooms and hub
+// rooms come and go while the broker runs, or a configured room is shared.
+func (b *Broker) runsSharedFeed() bool {
+	return b.chat != nil && b.chatID != nil && b.rooms != nil && (b.central || len(b.rooms.SharedRooms()) > 0)
 }
 
 // sharedPass reads each shared room's new messages once.

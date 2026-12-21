@@ -604,13 +604,18 @@ func (k *roomBook) delete(key string, ch bookChange) *refusal {
 }
 
 // keyOfID is the key of the page room whose chat id is id (roomID), hidden
-// rooms included, or "".
+// rooms included, or "". roomID is called without k.mu: it may read the
+// rooms table, which reads the book.
 func (k *roomBook) keyOfID(id string, roomID func(key string) string) string {
 	k.mu.Lock()
-	defer k.mu.Unlock()
-	for _, r := range k.rooms {
-		if roomID(r.Key) == id {
-			return r.Key
+	keys := make([]string, len(k.rooms))
+	for i, r := range k.rooms {
+		keys[i] = r.Key
+	}
+	k.mu.Unlock()
+	for _, key := range keys {
+		if roomID(key) == id {
+			return key
 		}
 	}
 	return ""

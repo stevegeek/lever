@@ -91,7 +91,7 @@ var (
 	chatKeys         = []string{"server", "instances", "hub"}
 	chatServerKeys   = []string{"url", "card", "fingerprint", "admin_socket"}
 	chatInstanceKeys = []string{"instance", "fingerprint"}
-	chatHubKeys      = []string{"instance", "operators", "agents", "max_rooms"}
+	hubBlockKeys     = []string{"instance", "operators", "agents", "max_rooms"}
 	fingerprintRE    = regexp.MustCompile(`^[0-9a-f]{4}( [0-9a-f]{4}){7}$`)
 )
 
@@ -115,7 +115,7 @@ func (p *ChatInstancePin) UnmarshalYAML(n *yaml.Node) error {
 
 // UnmarshalYAML refuses unknown keys.
 func (h *ChatHub) UnmarshalYAML(n *yaml.Node) error {
-	if err := strictKeys(n, "chat.hub", chatHubKeys); err != nil {
+	if err := strictKeys(n, "chat.hub", hubBlockKeys); err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	type plain ChatHub

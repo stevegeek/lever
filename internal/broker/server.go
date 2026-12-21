@@ -252,7 +252,7 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	if b.queueLoopEnabled() {
 		go b.runQueueLoop(ctx)
 	}
-	if b.sharedEnabled() {
+	if b.runsSharedFeed() {
 		go b.runSharedFeed(ctx)
 	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)

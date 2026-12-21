@@ -493,6 +493,9 @@ type Broker struct {
 	central          bool
 	roomsAdmin       RoomsAdmin
 	operatorSeenPath string
+	// hubRooms is the hub rooms joined, as the shared feed last decided
+	// (hubrooms.go); the rooms table reads it through hubSource.
+	hubRooms hubSnapshot
 	// joins is the room book's join times (bookJoins), always set by New;
 	// nil only in a broker built without it.
 	joins roomJoins

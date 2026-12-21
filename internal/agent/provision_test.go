@@ -19,7 +19,7 @@ func decode(t *testing.T, b []byte) map[string]any {
 }
 
 func TestMergeClaudeJSONBaseline(t *testing.T) {
-	b, err := mergeClaudeJSON(nil, "/workspace", "2.1.322")
+	b, err := mergeClaudeJSON(nil, "/workspace", "2.1.354")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestMergeClaudeJSONBaseline(t *testing.T) {
 	if m["numStartups"] != 2.0 {
 		t.Errorf("numStartups = %v", m["numStartups"])
 	}
-	if m["lastOnboardingVersion"] != "2.1.322" || m["lastReleaseNotesSeen"] != "2.1.322" {
+	if m["lastOnboardingVersion"] != "2.1.354" || m["lastReleaseNotesSeen"] != "2.1.354" {
 		t.Errorf("version keys = %v, %v", m["lastOnboardingVersion"], m["lastReleaseNotesSeen"])
 	}
 	projects := m["projects"].(map[string]any)
@@ -171,7 +171,7 @@ func provisionHome(t *testing.T) string {
 
 func TestProvisionClaudeFreshHome(t *testing.T) {
 	home := provisionHome(t)
-	err := ProvisionClaude(ProvisionConfig{Home: home, Workspace: "/workspace", Instructions: "hello", ClaudeVersion: "2.1.322"})
+	err := ProvisionClaude(ProvisionConfig{Home: home, Workspace: "/workspace", Instructions: "hello", ClaudeVersion: "2.1.354"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestProvisionClaudeFreshHome(t *testing.T) {
 		t.Errorf("CLAUDE.md left with no instructions: %v", err)
 	}
 	m := decode(t, mustRead(t, filepath.Join(home, claudeJSONRel)))
-	if m["lastOnboardingVersion"] != "2.1.322" {
+	if m["lastOnboardingVersion"] != "2.1.354" {
 		t.Error("version from the first run lost")
 	}
 }
@@ -273,11 +273,14 @@ func TestProvisionClaudeRefusesLinks(t *testing.T) {
 
 func TestParseClaudeVersion(t *testing.T) {
 	for in, want := range map[string]string{
-		"2.1.322 (Claude Code)\n": "2.1.322",
-		"2.1.322":                 "2.1.322",
-		"":                        "",
-		"error: x":                "",
-		"1.2":                     "",
+		"2.1.354 (Claude Code)\n": "2.1.354",
+		"2.1.354":                 "2.1.354",
+		// A later line, such as a build commit (a made-up one here), is not read.
+		"2.1.354 (Claude Code)\nCommit: 0123abcd\n": "2.1.354",
+		"(Claude Code) 2.1.354\n":                   "",
+		"":                                          "",
+		"error: x":                                  "",
+		"1.2":                                       "",
 	} {
 		if got := ParseClaudeVersion(in); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)

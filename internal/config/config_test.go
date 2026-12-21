@@ -305,8 +305,7 @@ func TestWorkerImageFallsBackToManagerImage(t *testing.T) {
 	}
 }
 
-// The model is passed through verbatim. Unset must stay "" all the way down,
-// because "" is what makes Start omit --model.
+// A configured model is passed through verbatim.
 func TestWorkerModelFallsBackToManagerModel(t *testing.T) {
 	app := &App{
 		Manager: Manager{Model: "claude-opus-5"},
@@ -328,14 +327,23 @@ func TestWorkerModelFallsBackToManagerModel(t *testing.T) {
 	}
 }
 
-func TestModelUnsetResolvesEmpty(t *testing.T) {
-	app := &App{Workers: []Worker{{Name: "plain", Dir: "workers/plain"}}}
-	if got := app.ManagerModel(); got != "" {
-		t.Fatalf("ManagerModel with no model: = %q, want \"\" (no --model, Claude Code decides)", got)
+// Unset resolves to DefaultModel, for the manager and for a worker that
+// names no model, so every agent's argv carries --model.
+func TestModelUnsetResolvesDefault(t *testing.T) {
+	if DefaultModel != "claude-opus-5-6" {
+		t.Fatalf("DefaultModel = %q", DefaultModel)
+	}
+	app := &App{Workers: []Worker{{Name: "plain", Dir: "workers/plain"}, {Name: "own", Dir: "workers/own", Model: "sonnet"}}}
+	if got := app.ManagerModel(); got != DefaultModel {
+		t.Fatalf("ManagerModel with no model: = %q, want %q", got, DefaultModel)
 	}
 	plain, _ := app.WorkerByName("plain")
-	if got := app.WorkerModel(plain); got != "" {
-		t.Fatalf("WorkerModel with no model: anywhere = %q, want \"\"", got)
+	if got := app.WorkerModel(plain); got != DefaultModel {
+		t.Fatalf("WorkerModel with no model: anywhere = %q, want %q", got, DefaultModel)
+	}
+	own, _ := app.WorkerByName("own")
+	if got := app.WorkerModel(own); got != "sonnet" {
+		t.Fatalf("WorkerModel with its own model = %q, want sonnet", got)
 	}
 }
 

@@ -124,8 +124,8 @@ type IdentityConfig struct {
 	// ManagerClaude is carried in every envelope the broker stages for the
 	// manager. nil when none is configured.
 	ManagerClaude *wire.Claude
-	// ManagerModel is manager.model, shown on the page's info modal. Empty
-	// when the config names none.
+	// ManagerModel is the manager's resolved model (config ManagerModel),
+	// shown on the page's info modal.
 	ManagerModel string
 	GrantTTL     time.Duration
 	TicketTTL    time.Duration
@@ -409,7 +409,7 @@ type Broker struct {
 	jailClosed      bool
 	managerSlug     string // the manager's agent name (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
-	managerModel    string // manager.model, for the page's info ("" when none is set)
+	managerModel    string // the manager's resolved model, for the page's info
 	// rooms decides who may message whom (roomsreg.go); nil refuses every
 	// message between agents.
 	rooms *rooms.Table

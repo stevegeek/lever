@@ -1698,9 +1698,10 @@ not been reproduced.
   (background sessions are then possible, for example on an image without a writable
   `/etc/claude-code`: check that directory's permissions or rebuild the image). Claude Code documents
   them as equivalent: they turn off background agents and agent view (`claude agents`, `--bg`,
-  `/background`, and the on-demand supervisor). In the Claude Code build lever bakes (2.1.322) the
-  left-arrow shortcut that backgrounds the session and opens agent view is gated on the same
-  switch. This is read from that build, **not yet tested in a running container**; doctor's
+  `/background`, and the on-demand supervisor). In Claude Code 2.1.322 the left-arrow shortcut that
+  backgrounds the session and opens agent view is gated on the same switch. This is read from
+  2.1.322; the build lever bakes now (2.1.354) ships bytecode, whose string table still holds
+  the switch's keys. It is **not yet tested in a running container**; doctor's
   `claude background sessions` row is the check that matters.
 - **Why.** A session moved into the background (`/background`, `/bg`, or the left-arrow key)
   leaves session records in the agent home (`~/.claude/sessions/<pid>.json` with `"kind":"bg"`,

@@ -79,6 +79,15 @@ func TestWorkerSpecsWithoutJailUIDHaveNoTicketDir(t *testing.T) {
 	}
 }
 
+// With no model on the worker or the manager, the worker gets
+// config.DefaultModel: the host names a model for every agent it creates.
+func TestWorkerSpecsDefaultModel(t *testing.T) {
+	app := &config.App{Tree: "/host/tree", Workers: []config.Worker{{Name: "worker", Dir: "workers/worker"}}}
+	if specs := WorkerSpecs(app, "/lever", "501"); specs[0].Model != config.DefaultModel {
+		t.Fatalf("Model = %q, want %q", specs[0].Model, config.DefaultModel)
+	}
+}
+
 func TestWorkerBrokerURL(t *testing.T) {
 	if got := workerBrokerURL("10.0.0.2", 8080); got != "https://10.0.0.2:8080" {
 		t.Fatalf("url = %q", got)

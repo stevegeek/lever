@@ -112,6 +112,7 @@ var (
 	_ broker.SpawnedStarter = brokerRuntime{}
 	_ broker.ShapedRuntime  = brokerRuntime{}
 	_ broker.CommandRuntime = brokerRuntime{}
+	_ broker.ModelRuntime   = brokerRuntime{}
 )
 
 // BrokerRuntime wraps pr for the broker's worker and spawned-agent verbs.

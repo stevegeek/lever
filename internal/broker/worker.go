@@ -153,7 +153,7 @@ type WorkerSpec struct {
 	// Empty ⇒ the worker cannot be dispatched.
 	TicketDir string
 	Image     string
-	Model     string // empty ⇒ Claude Code's default
+	Model     string // resolved by config (WorkerModel); never empty from config
 	// InstructionsPath is the host path of the standing instructions ("" =
 	// none). The manager cannot choose it; its content is read at each fresh
 	// start so an edit needs no broker restart.

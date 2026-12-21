@@ -189,6 +189,14 @@ func (r *Runtime) CloseEgress(agent string) error {
 	return err
 }
 
+// RecordModel is the model agent's record was created with: "" when the
+// record names none (one from before the host named a default, or a command
+// run) or there is none.
+func (r *Runtime) RecordModel(agent string) (string, error) {
+	rec, _, err := r.Record(agent)
+	return rec.Model, err
+}
+
 // EgressState reports whether agent's record is closed, and whether
 // containerID, its running container as List gives it, was proven to hold
 // the closed rules.

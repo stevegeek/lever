@@ -11,7 +11,8 @@ package broker
 // login; then a contact's new reach is confirmed; (6) the book is written.
 // Only then does the change count and its system line go into the room.
 // Steps 3 to 6 run under the book's lock, so parallel changes cannot pass
-// the rate or a confirm together.
+// the rate or a confirm together. A shared page room, on a hub, is changed
+// on the central server too (sharedpage.go).
 
 import (
 	"context"
@@ -39,24 +40,39 @@ const roomChangesPerHour = 60
 // RoomCreateRequest is the body of POST PathOperatorRoomsCreate. Agents
 // are agent names, People logins; the caller is the first member. Token
 // is the one a ReasonRoomConfirm refusal gave (ChatRefusal.Token): it
-// confirms that change and no other.
+// confirms that change and no other. Shared, on a hub, makes the room on
+// the central server with these other instances and their agents
+// (sharedpage.go): such a room holds People only, no local agent.
 type RoomCreateRequest struct {
-	Login  string   `json:"login"`
-	Name   string   `json:"name"`
-	Agents []string `json:"agents,omitempty"`
-	People []string `json:"people,omitempty"`
-	Token  string   `json:"token,omitempty"`
+	Login  string         `json:"login"`
+	Name   string         `json:"name"`
+	Agents []string       `json:"agents,omitempty"`
+	People []string       `json:"people,omitempty"`
+	Shared []RoomInstance `json:"shared,omitempty"`
+	Token  string         `json:"token,omitempty"`
+}
+
+// RoomInstance is another instance of the central server in a shared page
+// room, and the agents of it the room may name (their own names there).
+type RoomInstance struct {
+	Instance string   `json:"instance"`
+	Agents   []string `json:"agents,omitempty"`
 }
 
 // RoomMemberRequest is the body of POST PathOperatorRoomsAdd and
-// PathOperatorRoomsRemove: exactly one of Agent and Person. Room is the
-// room's id. Token as for RoomCreateRequest (an add only).
+// PathOperatorRoomsRemove: exactly one of Agent, Person and Instance.
+// Room is the room's id. Instance is another instance in a shared page
+// room: an add sets the agents of it the room names (Agents), a remove
+// takes it out. Token as for RoomCreateRequest (an add of an agent or a
+// person only).
 type RoomMemberRequest struct {
-	Login  string `json:"login"`
-	Room   string `json:"room"`
-	Agent  string `json:"agent,omitempty"`
-	Person string `json:"person,omitempty"`
-	Token  string `json:"token,omitempty"`
+	Login    string   `json:"login"`
+	Room     string   `json:"room"`
+	Agent    string   `json:"agent,omitempty"`
+	Person   string   `json:"person,omitempty"`
+	Instance string   `json:"instance,omitempty"`
+	Agents   []string `json:"agents,omitempty"`
+	Token    string   `json:"token,omitempty"`
 }
 
 // RoomsAdmin makes and changes rooms on the central chat server, through its
@@ -441,10 +457,14 @@ func (b *Broker) bookOn(w http.ResponseWriter, login, what string) bool {
 	return true
 }
 
-// pageRoomView is a page room as its maker's answer shows it.
+// pageRoomView is a page room as its maker's answer shows it. A shared
+// page room also lists the other instances' agents, read-only, as the
+// server's directory last said.
 func (b *Broker) pageRoomView(key string) ChatRoom {
 	cr := ChatRoom{ID: b.roomID(key), Name: b.roomName(key), Kind: "page", Source: "page", CanPost: true, CanChange: true,
 		Contacts: b.rooms.HoldsContact(key), Members: []ChatMember{}}
+	id, shared := b.rooms.SharedID(key)
+	cr.Shared = shared
 	members, _ := b.rooms.Members(key)
 	for _, m := range members {
 		cm := ChatMember{Kind: string(m.Kind)}
@@ -454,6 +474,9 @@ func (b *Broker) pageRoomView(key string) ChatRoom {
 			cm.Handle, cm.Tier, cm.Login = b.rooms.Handle(m), b.rooms.Tier(m.Name), m.Name
 		}
 		cr.Members = append(cr.Members, cm)
+	}
+	if shared {
+		cr.Members = append(cr.Members, b.foreignMembers(id)...)
 	}
 	return cr
 }
@@ -478,6 +501,10 @@ func (b *Broker) handleOperatorRoomsCreate(w http.ResponseWriter, r *http.Reques
 	for _, l := range req.People {
 		members = append(members, rooms.User(l))
 	}
+	if len(req.Shared) > 0 {
+		b.createSharedPageRoom(w, r, req, members)
+		return
+	}
 	room, rf := b.book.create(req.Login, req.Name, members, b.roomChange(req.Login, func(nr bookRoom) *refusal {
 		return b.needConfirm(req.Login, "new:"+req.Name, nr, members, req.Token)
 	}))
@@ -485,7 +512,7 @@ func (b *Broker) handleOperatorRoomsCreate(w http.ResponseWriter, r *http.Reques
 		b.writeRoomRefusal(w, req.Login, "create", rf)
 		return
 	}
-	b.audit("rooms", chatActor(req.Login), "allow", "made page room "+room.Name, "members", len(room.Members))
+	b.audit("rooms", chatActor(req.Login), "allow", "made page room "+room.Name, "room", b.roomID(room.Key), "members", len(room.Members))
 	b.roomSystem(r.Context(), room.Key, b.partyWords(rooms.User(req.Login), false)+" made this room")
 	writeJSONStatus(w, http.StatusCreated, b.pageRoomView(room.Key))
 }
@@ -513,8 +540,12 @@ func (b *Broker) roomMember(w http.ResponseWriter, r *http.Request, add bool) {
 	what := map[bool]string{true: "add", false: "remove"}[add]
 	var req RoomMemberRequest
 	err := decodeStrict(w, r, smallBodyLimit, &req)
+	if err == nil && req.Instance != "" {
+		b.sharedPageMember(w, r, req, add)
+		return
+	}
 	p, one := memberParty(req)
-	if err != nil || !one || !add && req.Token != "" {
+	if err != nil || !one || !add && req.Token != "" || len(req.Agents) > 0 {
 		b.writeRoomRefusal(w, req.Login, what, roomRefusal(http.StatusBadRequest, ReasonBadRequest, "bad request: name one agent or one person"))
 		return
 	}
@@ -541,7 +572,7 @@ func (b *Broker) roomMember(w http.ResponseWriter, r *http.Request, add bool) {
 		b.writeRoomRefusal(w, req.Login, what, rf)
 		return
 	}
-	b.audit("rooms", chatActor(req.Login), "allow", what+" "+boundedLogin(p.String())+" in page room "+b.roomName(key))
+	b.audit("rooms", chatActor(req.Login), "allow", what+" "+boundedLogin(p.String())+" in page room "+b.roomName(key), "room", b.roomID(key))
 	by := b.partyWords(rooms.User(req.Login), false)
 	if add {
 		b.markJoined(r.Context(), key, p)
@@ -572,6 +603,15 @@ func (b *Broker) handleOperatorRoomsDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	name := b.roomName(key)
+	if room, ok := b.book.room(key); ok && room.SharedID != "" {
+		if rf := b.deleteSharedPageRoom(r.Context(), req.Login, key, room.SharedID); rf != nil {
+			b.writeRoomRefusal(w, req.Login, "delete", rf)
+			return
+		}
+		b.audit("rooms", chatActor(req.Login), "allow", "deleted shared page room "+name, "room", room.SharedID)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if rf := b.book.delete(key, b.roomChange(req.Login, nil)); rf != nil {
 		b.writeRoomRefusal(w, req.Login, "delete", rf)
 		return

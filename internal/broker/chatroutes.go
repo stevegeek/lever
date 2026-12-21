@@ -543,6 +543,10 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			}
 			cr.Members = append(cr.Members, cm)
 		}
+		if id, shared := b.rooms.SharedID(key); shared {
+			cr.Shared = true
+			cr.Members = append(cr.Members, b.foreignMembers(id)...)
+		}
 		if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
 			last := b.viewMessage(msgs[0], login)
 			cr.Last = &last

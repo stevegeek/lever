@@ -194,6 +194,18 @@ func refuseChat(status int, word, note string) *refusal {
 	return &refusal{status: status, word: word, note: note}
 }
 
+// tooManyAddressees refuses a post that adding n addressees would take
+// past msgstore.MaxParties: it is refused whole, never cut, so nobody is
+// left out unseen. Naming the agents with @ addresses fewer.
+func tooManyAddressees(m msgstore.Message, n int) *refusal {
+	if len(m.To)+n <= msgstore.MaxParties && len(m.States)+n <= msgstore.MaxParties {
+		return nil
+	}
+	return refuseChat(http.StatusConflict, refuseLimit, fmt.Sprintf(
+		"this post would have %d addressees, more than the %d one message may have; name the agents it is for with @",
+		max(len(m.To), len(m.States))+n, msgstore.MaxParties))
+}
+
 var (
 	refusedOff     = refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable, "chat is unavailable")
 	refusedNoRoom  = refuseChat(http.StatusForbidden, ReasonChatNotAllowed, "no such room, or not allowed in it")
@@ -406,10 +418,10 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	if len(foreign) > 0 {
 		// Naming foreign agents addresses those agents only: no whole-room
 		// delivery here or there, and the local mentions keep their own.
+		if r := tooManyAddressees(m, len(foreign)); r != nil {
+			return postResult{}, r
+		}
 		for _, s := range foreign {
-			if len(m.To) >= msgstore.MaxParties {
-				break
-			}
 			m.To = append(m.To, s)
 			m.States[s] = msgstore.StatePending
 		}
@@ -429,10 +441,10 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
 				"the shared room's members are not known now (the chat server's directory); send again in a moment")
 		}
+		if r := tooManyAddressees(m, len(recipients)); r != nil {
+			return postResult{}, r
+		}
 		for _, s := range recipients {
-			if len(m.To) >= msgstore.MaxParties {
-				break
-			}
 			m.To = append(m.To, s)
 			m.States[s] = msgstore.StatePending
 		}

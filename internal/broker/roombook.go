@@ -9,7 +9,9 @@ package broker
 // agent tool, contact route or host command writes it.
 //
 // The file is JSON lines: one line for each page room, one for each join
-// time. lever.yaml's rooms and the book's are never merged: a page room
+// time, one for each shared page room being made (bookPending). A shared
+// page room (SharedID set) holds this instance's operators only: its other
+// members are instances, which the central server keeps. lever.yaml's rooms and the book's are never merged: a page room
 // whose name a configured room has is hidden by the rooms table, not
 // changed here.
 
@@ -45,6 +47,9 @@ const (
 	// the 64 configured ones, 64 members a room.
 	maxPageRooms   = 64
 	maxPageMembers = 64
+	// maxPending bounds the shared page rooms being made at one time; a
+	// make past it is refused until the reconcile clears the marks.
+	maxPending = 16
 	// reservedRoomName is config.ReservedRoomName: the page's route
 	// /lever/api/rooms/candidates must never read as a room.
 	reservedRoomName = "candidates"
@@ -55,6 +60,9 @@ var pageNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // pageKeyRE is a page room's key, as newPageKey draws it.
 var pageKeyRE = regexp.MustCompile(`^page:[0-9a-f]{32}$`)
+
+// pendingTagRE is a pending shared room's tag, as newPendingTag draws it.
+var pendingTagRE = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // bookRoom is one page room.
 type bookRoom struct {
@@ -89,12 +97,25 @@ type bookJoin struct {
 	RecordCreated time.Time   `json:"record_created,omitzero"`
 }
 
-// bookLine is one line of the file: one room, one join, or the start
-// whose join sync the book holds (at most one line).
+// bookPending marks a shared page room being made: written before the
+// central server is asked to make it, and gone once the room is in the
+// book or the server's room is deleted. A server room whose name starts
+// with Tag and a space, and whose id the book does not hold, is this hub's
+// own leak (a crash or a failure between the two steps): the reconcile
+// deletes it (sharedrooms.go).
+type bookPending struct {
+	Tag string    `json:"tag"` // 16 hex, random
+	At  time.Time `json:"at"`
+}
+
+// bookLine is one line of the file: one room, one join, one pending
+// shared room, or the start whose join sync the book holds (at most one
+// line).
 type bookLine struct {
-	Room   *bookRoom  `json:"room,omitempty"`
-	Join   *bookJoin  `json:"join,omitempty"`
-	Synced *time.Time `json:"synced,omitempty"`
+	Room    *bookRoom    `json:"room,omitempty"`
+	Join    *bookJoin    `json:"join,omitempty"`
+	Pending *bookPending `json:"pending,omitempty"`
+	Synced  *time.Time   `json:"synced,omitempty"`
 }
 
 // memberCheck says whether p may be a member of a page room now, by 3.9's
@@ -121,9 +142,17 @@ type roomBook struct {
 	// writeFile replaces the file (writeBookFile); a test seam.
 	writeFile func(dir, path string, data []byte) error
 
-	mu    sync.Mutex
-	rooms []bookRoom
-	joins []bookJoin
+	// adminMu orders this hub's changes of shared page rooms on the central
+	// server (sharedrooms.go): a make, a member change, a delete and the
+	// reconcile run one at a time, from the server's answer to the book's
+	// write. Taken before mu, never while mu is held, and never held while
+	// waiting on anything but the server.
+	adminMu sync.Mutex
+
+	mu      sync.Mutex
+	rooms   []bookRoom
+	joins   []bookJoin
+	pending []bookPending
 	// synced is the start whose join sync the file holds; clean is whether
 	// that was the start before this one (the stamp it left), so every
 	// join the book keeps was checked against the rooms of the last run.
@@ -155,11 +184,11 @@ func openBook(dir string) (*roomBook, error) {
 			return nil, err
 		}
 	}
-	rs, js, synced, err := readBook(k.path)
+	rs, js, ps, synced, err := readBookAll(k.path)
 	if err != nil {
 		return nil, err
 	}
-	k.rooms, k.joins, k.synced = rs, js, synced
+	k.rooms, k.joins, k.pending, k.synced = rs, js, ps, synced
 	k.clean = stampErr == nil && prev.Equal(synced)
 	return k, nil
 }
@@ -220,18 +249,27 @@ func checkPrivate(p string, dir bool) error {
 	return nil
 }
 
-// readBook reads the file through hostledger.ReadFile's checks. A missing
-// file is an empty book. Every line must parse and hold one thing; a line
-// too long to read, a key not of newPageKey's shape, a name that breaks the
-// room name rule, and a room, a member, a join or a sync stamp twice are
-// refused, so a book that was not written by this broker is not used.
+// readBook is readBookAll without the pending shared rooms.
 func readBook(p string) ([]bookRoom, []bookJoin, time.Time, error) {
+	rs, js, _, synced, err := readBookAll(p)
+	return rs, js, synced, err
+}
+
+// readBookAll reads the file through hostledger.ReadFile's checks. A
+// missing file is an empty book. Every line must parse and hold one thing;
+// a line too long to read, a key not of newPageKey's shape, a name that
+// breaks the room name rule, a pending tag not of newPendingTag's shape,
+// more than maxPending of them, and a room, a member, a join, a tag, a
+// shared id or a sync stamp twice are refused, so a book that was not
+// written by this broker is not used.
+func readBookAll(p string) ([]bookRoom, []bookJoin, []bookPending, time.Time, error) {
 	var rs []bookRoom
 	var js []bookJoin
+	var ps []bookPending
 	var synced time.Time
 	var bad error
 	fail := func(err error) { bad = cmpErr(bad, err) }
-	keys, names, joins := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	keys, names, joins, tags, sharedIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	err := hostledger.ReadFileStrict(p, "room book", func(line []byte) {
 		var l bookLine
 		dec := json.NewDecoder(bytes.NewReader(line))
@@ -240,8 +278,18 @@ func readBook(p string) ([]bookRoom, []bookJoin, time.Time, error) {
 			fail(fmt.Errorf("room book: a line does not parse: %w", err))
 			return
 		}
+		n := 0
+		for _, set := range []bool{l.Room != nil, l.Join != nil, l.Pending != nil, l.Synced != nil} {
+			if set {
+				n++
+			}
+		}
+		if n != 1 {
+			fail(errors.New("room book: a line holds not exactly one room, join, pending room or stamp"))
+			return
+		}
 		switch {
-		case l.Room != nil && l.Join == nil && l.Synced == nil:
+		case l.Room != nil:
 			r := *l.Room
 			switch {
 			case !pageKeyRE.MatchString(r.Key):
@@ -254,8 +302,13 @@ func readBook(p string) ([]bookRoom, []bookJoin, time.Time, error) {
 				fail(errors.New("room book: a room has too many members"))
 			case r.SharedID != "" && !ids.ValidRoom(r.SharedID):
 				fail(errors.New("room book: a shared id is not a room id"))
+			case r.SharedID != "" && sharedIDs[r.SharedID]:
+				fail(errors.New("room book: a shared id is there twice"))
 			}
 			keys[r.Key], names[r.Name] = true, true
+			if r.SharedID != "" {
+				sharedIDs[r.SharedID] = true
+			}
 			seen := map[rooms.Party]bool{}
 			for _, m := range r.Members {
 				if seen[m.Party] {
@@ -264,7 +317,7 @@ func readBook(p string) ([]bookRoom, []bookJoin, time.Time, error) {
 				seen[m.Party] = true
 			}
 			rs = append(rs, r)
-		case l.Join != nil && l.Room == nil && l.Synced == nil:
+		case l.Join != nil:
 			j := *l.Join
 			id := j.Room + "\n" + j.Party.String()
 			if !strings.HasPrefix(j.Room, "room:") || joins[id] {
@@ -272,25 +325,33 @@ func readBook(p string) ([]bookRoom, []bookJoin, time.Time, error) {
 			}
 			joins[id] = true
 			js = append(js, j)
-		case l.Synced != nil && l.Room == nil && l.Join == nil:
+		case l.Pending != nil:
+			pd := *l.Pending
+			if !pendingTagRE.MatchString(pd.Tag) || tags[pd.Tag] {
+				fail(errors.New("room book: a pending shared room's tag is malformed, or there twice"))
+			}
+			tags[pd.Tag] = true
+			ps = append(ps, pd)
+		default:
 			if !synced.IsZero() {
 				fail(errors.New("room book: two sync stamps"))
 			}
 			synced = *l.Synced
-		default:
-			fail(errors.New("room book: a line holds not exactly one room, join or stamp"))
 		}
 	})
 	if err != nil {
-		return nil, nil, time.Time{}, err
+		return nil, nil, nil, time.Time{}, err
 	}
 	if bad != nil {
-		return nil, nil, time.Time{}, bad
+		return nil, nil, nil, time.Time{}, bad
 	}
 	if len(rs) > maxPageRooms {
-		return nil, nil, time.Time{}, errors.New("room book: too many rooms")
+		return nil, nil, nil, time.Time{}, errors.New("room book: too many rooms")
 	}
-	return rs, js, synced, nil
+	if len(ps) > maxPending {
+		return nil, nil, nil, time.Time{}, errors.New("room book: too many pending shared rooms")
+	}
+	return rs, js, ps, synced, nil
 }
 
 func cmpErr(a, b error) error {
@@ -343,6 +404,12 @@ func writeBookFile(dir, path string, data []byte) error {
 // saveLocked writes rs and js, and only then makes them the memory copy.
 // k.mu is held.
 func (k *roomBook) saveLocked(rs []bookRoom, js []bookJoin) error {
+	return k.saveAllLocked(rs, js, slices.Clone(k.pending))
+}
+
+// saveAllLocked is saveLocked that also replaces the pending shared rooms.
+// k.mu is held.
+func (k *roomBook) saveAllLocked(rs []bookRoom, js []bookJoin, ps []bookPending) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	for i := range rs {
@@ -352,6 +419,11 @@ func (k *roomBook) saveLocked(rs []bookRoom, js []bookJoin) error {
 	}
 	for i := range js {
 		if err := enc.Encode(bookLine{Join: &js[i]}); err != nil {
+			return err
+		}
+	}
+	for i := range ps {
+		if err := enc.Encode(bookLine{Pending: &ps[i]}); err != nil {
 			return err
 		}
 	}
@@ -373,7 +445,7 @@ func (k *roomBook) saveLocked(rs []bookRoom, js []bookJoin) error {
 	if err := k.writeFile(k.dir, k.path, buf.Bytes()); err != nil {
 		return fmt.Errorf("room book: %w", err)
 	}
-	k.rooms, k.joins = rs, js
+	k.rooms, k.joins, k.pending = rs, js, ps
 	return nil
 }
 
@@ -484,8 +556,53 @@ func (k *roomBook) nameFreeLocked(name string) *refusal {
 
 // create makes a page room of members, the caller first.
 func (k *roomBook) create(login, name string, members []rooms.Party, ch bookChange) (bookRoom, *refusal) {
+	return k.createRoom(login, name, members, "", "", ch)
+}
+
+// createShared makes a shared page room whose central server id is id, and
+// drops the pending mark tag in the same write. Its members are this
+// instance's operators only (sharedMemberWord).
+func (k *roomBook) createShared(login, name string, members []rooms.Party, id, tag string, ch bookChange) (bookRoom, *refusal) {
+	return k.createRoom(login, name, members, id, tag, ch)
+}
+
+// precheck runs every check of a create but the write, the key and
+// ch.done: a shared room is asked of the server only after it passes, and
+// is made in the book after that, with the same checks again.
+func (k *roomBook) precheck(login, name string, members []rooms.Party, shared bool, ch bookChange) *refusal {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	_, rf := k.newRoomLocked(login, name, members, shared, ch)
+	return rf
+}
+
+func (k *roomBook) createRoom(login, name string, members []rooms.Party, id, tag string, ch bookChange) (bookRoom, *refusal) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	r, rf := k.newRoomLocked(login, name, members, id != "", ch)
+	if rf != nil {
+		return bookRoom{}, rf
+	}
+	if id != "" && slices.ContainsFunc(k.rooms, func(o bookRoom) bool { return o.SharedID == id }) {
+		return bookRoom{}, refusedBookWrite
+	}
+	key, err := newPageKey()
+	if err != nil {
+		return bookRoom{}, refusedBookWrite
+	}
+	r.Key, r.SharedID = key, id
+	next := append(cloneRooms(k.rooms), r)
+	ps := slices.DeleteFunc(slices.Clone(k.pending), func(p bookPending) bool { return tag != "" && p.Tag == tag })
+	if err := k.saveAllLocked(next, slices.Clone(k.joins), ps); err != nil {
+		return bookRoom{}, refusedBookWrite
+	}
+	ch.done()
+	return r, nil
+}
+
+// newRoomLocked is a new room as create would write it, with no key, or
+// the refusal; ch.check has run on it. k.mu is held.
+func (k *roomBook) newRoomLocked(login, name string, members []rooms.Party, shared bool, ch bookChange) (bookRoom, *refusal) {
 	if rf := k.nameFreeLocked(name); rf != nil {
 		return bookRoom{}, rf
 	}
@@ -494,6 +611,11 @@ func (k *roomBook) create(login, name string, members []rooms.Party, ch bookChan
 	for _, p := range append([]rooms.Party{rooms.User(login)}, members...) {
 		if slices.ContainsFunc(r.Members, func(m bookMember) bool { return m.Party == p }) {
 			continue
+		}
+		if shared {
+			if word := k.sharedMemberWord(p); word != "" {
+				return bookRoom{}, sharedMemberRefusal(p, word)
+			}
 		}
 		created, word := k.checkMember(p)
 		if word != "" {
@@ -510,17 +632,86 @@ func (k *roomBook) create(login, name string, members []rooms.Party, ch bookChan
 	if rf := ch.check(r); rf != nil {
 		return bookRoom{}, rf
 	}
-	key, err := newPageKey()
-	if err != nil {
-		return bookRoom{}, refusedBookWrite
-	}
-	r.Key = key
-	next := append(cloneRooms(k.rooms), r)
-	if err := k.saveLocked(next, slices.Clone(k.joins)); err != nil {
-		return bookRoom{}, refusedBookWrite
-	}
-	ch.done()
 	return r, nil
+}
+
+// sharedMemberWord is the refusal word for p as a member of a shared page
+// room, or "": such a room holds this instance's operators only, never an
+// agent of it and never a contact.
+func (k *roomBook) sharedMemberWord(p rooms.Party) string {
+	switch {
+	case p.Kind != rooms.KindUser:
+		return ReasonRoomBadMember
+	case k.tierOf(p) == rooms.TierContact:
+		return ReasonRoomContactBarred
+	case k.tierOf(p) != rooms.TierOperator:
+		return ReasonRoomBadMember
+	}
+	return ""
+}
+
+func sharedMemberRefusal(p rooms.Party, word string) *refusal {
+	if word == ReasonRoomContactBarred {
+		return roomRefusal(http.StatusForbidden, word, "a room shared with other instances holds this instance's operators only, never a contact")
+	}
+	return roomRefusal(http.StatusBadRequest, ReasonRoomBadMember, "a room shared with other instances holds this instance's operators only, never its agents: "+boundedLogin(p.String()))
+}
+
+// addPending writes a new pending shared room mark and answers its tag.
+func (k *roomBook) addPending() (string, *refusal) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.pending) >= maxPending {
+		return "", roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "too many shared rooms are being made or cleaned up; try again in a few minutes")
+	}
+	tag, err := newPendingTag()
+	if err != nil {
+		return "", refusedBookWrite
+	}
+	ps := append(slices.Clone(k.pending), bookPending{Tag: tag, At: k.now().UTC()})
+	if err := k.saveAllLocked(cloneRooms(k.rooms), slices.Clone(k.joins), ps); err != nil {
+		return "", refusedBookWrite
+	}
+	return tag, nil
+}
+
+// dropPending removes the pending mark tag.
+func (k *roomBook) dropPending(tag string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	ps := slices.DeleteFunc(slices.Clone(k.pending), func(p bookPending) bool { return p.Tag == tag })
+	if len(ps) == len(k.pending) {
+		return nil
+	}
+	return k.saveAllLocked(cloneRooms(k.rooms), slices.Clone(k.joins), ps)
+}
+
+// pendingTags is the tags of the pending shared rooms.
+func (k *roomBook) pendingTags() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make([]string, 0, len(k.pending))
+	for _, p := range k.pending {
+		out = append(out, p.Tag)
+	}
+	return out
+}
+
+// holdsSharedID reports whether a page room of the book has the central
+// server's id id.
+func (k *roomBook) holdsSharedID(id string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.ContainsFunc(k.rooms, func(r bookRoom) bool { return r.SharedID == id })
+}
+
+// newPendingTag draws a pending shared room's tag: 64 random bits.
+func newPendingTag() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // roomIndexLocked is the index of the page room key, or -1.
@@ -538,6 +729,11 @@ func (k *roomBook) add(login, key string, p rooms.Party, ch bookChange) *refusal
 	}
 	if slices.ContainsFunc(k.rooms[i].Members, func(m bookMember) bool { return m.Party == p }) {
 		return roomRefusal(http.StatusConflict, ReasonRoomAlreadyMember, "already a member of this room")
+	}
+	if k.rooms[i].SharedID != "" {
+		if word := k.sharedMemberWord(p); word != "" {
+			return sharedMemberRefusal(p, word)
+		}
 	}
 	created, word := k.checkMember(p)
 	if word != "" {
@@ -652,7 +848,7 @@ func (k *roomBook) PageRooms() []rooms.PageRoom {
 			pr.Shared = &rooms.Shared{ID: r.SharedID}
 		}
 		for _, m := range r.Members {
-			if k.stillMember(m, checks) {
+			if k.stillMember(m, r.SharedID != "", checks) {
 				pr.Members = append(pr.Members, m.Party)
 			}
 		}
@@ -671,8 +867,12 @@ type memberAnswer struct {
 }
 
 // stillMember checks m by 3.9's table again: the party may be a member,
-// and a spawned agent is the record that was added. checks may be nil.
-func (k *roomBook) stillMember(m bookMember, checks memberChecks) bool {
+// and a spawned agent is the record that was added; in a shared room, it
+// is an operator (sharedMemberWord). checks may be nil.
+func (k *roomBook) stillMember(m bookMember, shared bool, checks memberChecks) bool {
+	if shared && k.sharedMemberWord(m.Party) != "" {
+		return false
+	}
 	a, ok := checks[m.Party]
 	if !ok {
 		a.created, a.word = k.checkMember(m.Party)
@@ -696,7 +896,7 @@ func (k *roomBook) joined(room string, p rooms.Party) (time.Time, bool) {
 		defer k.mu.Unlock()
 		if i := k.roomIndexLocked(room); i >= 0 {
 			for _, m := range k.rooms[i].Members {
-				if m.Party == p && k.stillMember(m, nil) {
+				if m.Party == p && k.stillMember(m, k.rooms[i].SharedID != "", nil) {
 					return m.AddedAt, true
 				}
 			}
@@ -803,7 +1003,7 @@ func (k *roomBook) prune() (lines []string, rejoined map[string][]rooms.Party, e
 	next := cloneRooms(k.rooms)
 	for i := range next {
 		next[i].Members = slices.DeleteFunc(next[i].Members, func(m bookMember) bool {
-			if k.stillMember(m, checks) {
+			if k.stillMember(m, next[i].SharedID != "", checks) {
 				return false
 			}
 			lines = append(lines, "pruned "+boundedLogin(m.Party.String())+" from page room "+next[i].Name)

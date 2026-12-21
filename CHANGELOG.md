@@ -11,12 +11,22 @@ version bump moves the block under the new version heading.
 
 - **A template's `cache`** (T2015): `cache: [{host: caches/go-mod, path: /cache/go-mod}]` mounts a tree
   directory read-only in every agent and command run of the template, such as a module cache that jobs share.
-  Only trusted code on the host fills it: no agent, run, worker or the manager can write it (the manager sees
-  it read-only, and no agent dir may overlap it). It lives in the tree, so the VM needs no new mount. Refused
-  at load outside the tree, through a symbolic link, over a workspace, a shared folder, `manager.read_only`,
-  lever's own directories or another template's cache, or at a `path` other than `/cache/<name>`; checked
-  again on the host before every start and resume. Adding one restarts the broker; restart the manager too
-  (`lever stop && lever up`). See [sharing a cache between jobs](/operations/#sharing-a-cache-between-jobs).
+  Only trusted code on the host fills it: once the manager holds it read-only, no agent, run, worker or the
+  manager can write it, and no agent dir may overlap it. Add one in this order: the entry and an empty
+  directory, `lever apply` (it restarts the broker), a manager restart (`lever stop && lever up`), a green
+  `lever doctor`, and only then empty and fill the directory; what it held before is not trusted. It lives
+  in the tree, so the VM needs no new mount. Refused at load outside the tree, through a symbolic link,
+  over a workspace, a shared folder, `manager.read_only`, lever's own directories or another template's
+  cache, or at a `path` other than `/cache/<name>`; checked again on the host before every start and
+  resume, with the cause in the refusal. A command run holds no mount but its caches, each read-only at
+  `/cache/<name>`. Copy files into a cache, never hard-link them: hard links that leave it are refused only
+  when lever creates the manager. A dropped cache stays mounted in running agents until they stop. See
+  [sharing a cache between jobs](/operations/#sharing-a-cache-between-jobs).
+### Changed
+
+- **The record check before a resume fails closed** (T2015): a resume is refused when lever cannot read
+  the agent's record to check its shared folder and cache mounts, with or without a shared folder or
+  cache configured, since a record may keep a mount the config has since dropped.
 
 ## [2.0.0-alpha.6] - 2026-12-21
 

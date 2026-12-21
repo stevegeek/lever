@@ -547,6 +547,13 @@ func (s *Server) putRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if pr, err := identity.ParseRecord(b); err != nil {
+		s.recordRefused(w, err)
+		return
+	} else if pr.ID != id {
+		refuse(w, http.StatusBadRequest, WordBadRequest, "the record names another room")
+		return
+	}
 	t.write.Lock()
 	defer t.write.Unlock()
 	now := s.now()
@@ -564,10 +571,6 @@ func (s *Server) putRecord(w http.ResponseWriter, r *http.Request) {
 	rec, err := identity.VerifyRoom(b, s.trust(), identity.VerifyCheck{Now: now, Floor: old})
 	if err != nil {
 		s.recordRefused(w, err)
-		return
-	}
-	if rec.ID != id {
-		refuse(w, http.StatusBadRequest, WordBadRequest, "the record names another room")
 		return
 	}
 	if old != nil && rec.Rev == old.Rev {

@@ -1193,9 +1193,9 @@ func (v view) candidates(a, b Party) []string {
 	for _, pr := range v.pages {
 		out = append(out, pr.Key)
 	}
-	for _, h := range v.hubs {
-		out = append(out, h.key)
-	}
+	// Never a hub room: its members are the server's word alone, so it must
+	// not make two agents peers (Between, Peers), nor carry msg send off
+	// this instance. chat_send in the room is the one way to write there.
 	return out
 }
 

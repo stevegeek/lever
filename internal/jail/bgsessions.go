@@ -11,8 +11,10 @@ import (
 	"github.com/stevegeek/lever/internal/proc"
 )
 
-// AgentSessionsDir is where Claude Code (2.1.354) keeps one <pid>.json per
-// running claude, interactive or in the background.
+// AgentSessionsDir is where Claude Code keeps one <pid>.json per running
+// claude, interactive or in the background: read from 2.1.322; 2.1.354's
+// string table still holds the record's keys, not yet tested in a running
+// container.
 const AgentSessionsDir = "/home/lever/.claude/sessions"
 
 // A record is a few hundred bytes; the total stays under the exec cap.

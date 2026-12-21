@@ -275,8 +275,8 @@ func TestParseClaudeVersion(t *testing.T) {
 	for in, want := range map[string]string{
 		"2.1.354 (Claude Code)\n": "2.1.354",
 		"2.1.354":                 "2.1.354",
-		// A later line, such as a build commit, is not read.
-		"2.1.354 (Claude Code)\nCommit: 953b9dcc\n": "2.1.354",
+		// A later line, such as a build commit (a made-up one here), is not read.
+		"2.1.354 (Claude Code)\nCommit: 0123abcd\n": "2.1.354",
 		"(Claude Code) 2.1.354\n":                   "",
 		"":                                          "",
 		"error: x":                                  "",

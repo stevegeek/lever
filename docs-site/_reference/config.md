@@ -106,7 +106,7 @@ egress: closed                       # seal the jail to the broker only (api-key
 manager:
   image: lever.local/lever-claude
   # image_tar: images/lever-claude.tar   # optional; ship the image as a docker archive, no host docker needed
-  model: claude-opus-5-6             # optional; model ID passed to `claude --model` (default claude-opus-5-6)
+  model: claude-opus-5-5             # optional; model ID passed to `claude --model` (unset: claude-opus-5-6)
   prompt_file: prompt.md             # boot TASK (first user turn, keep it short); resolved at the ROOT (host-only, outside the mount)
   instructions_file: manual.md       # standing instructions -> the agent's CLAUDE.md, via a file, never argv; same resolution
   read_only: [tools]                 # tree dirs the MANAGER sees read-only (e.g. code the host also runs); applied at its next start

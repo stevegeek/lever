@@ -68,6 +68,10 @@ func startupWarnings(o opts) []string {
 			"CI runs the agent's own code, so an agent that can open and merge PRs can make CI pass (for example by deleting tests) and merge. "+
 			"Require approvals in the default branch's ruleset, or turn the review gate back on")
 	}
+	if slices.Contains(o.ops, ghpush.OpPREdit) && o.appSlug == "" {
+		w = append(w, "pr_edit without -app-slug: a PR is edited when it is from a branch with the prefix, so a person's PR on such a branch can be edited too. "+
+			"Set -app-slug to the GitHub App's slug and only PRs the App wrote can be edited")
+	}
 	return w
 }
 
@@ -287,6 +291,28 @@ func prOpenBackstop(o opts) func(captool.ValidatedContext, map[string]string) er
 	})
 }
 
+func prEditBackstop(o opts) func(captool.ValidatedContext, map[string]string) error {
+	return opBackstop(ghpush.OpPREdit, o.repos, func(a map[string]string) error {
+		if err := ghpush.ValidateNumber(a["number"]); err != nil {
+			return err
+		}
+		if a["title"] == "" && a["body"] == "" {
+			return errors.New("give a title, a body or both: there is nothing to change")
+		}
+		if a["title"] != "" {
+			if err := ghpush.ValidateTitle(a["title"]); err != nil {
+				return err
+			}
+		}
+		if a["body"] != "" {
+			if err := ghpush.ValidateText("body", a["body"], o.textMax); err != nil {
+				return err
+			}
+		}
+		return ghpush.ValidatePRText(a["title"], a["body"])
+	})
+}
+
 func prStatusBackstop(o opts) func(captool.ValidatedContext, map[string]string) error {
 	return opBackstop(ghpush.OpPRStatus, o.repos, func(a map[string]string) error {
 		return ghpush.ValidateNumber(a["number"])
@@ -447,6 +473,22 @@ func operations(o opts, p *ghpush.Pusher, g *ghpush.Ops) []captool.Operation {
 			Backstop:    prOpenBackstop(o),
 			Handler: func(c captool.ValidatedContext, a map[string]string) (any, error) {
 				return asResult(g.PROpen(context.Background(), c.Caller, a["repo"], a["branch"], a["title"], a["body"]))
+			},
+		},
+		ghpush.OpPREdit: {
+			Name: ghpush.OpPREdit,
+			Description: "change the title and/or the body of a PR from a " + o.prefix + "* branch of this repository (open or merged); " +
+				"an empty title or body is left as it is, and nothing else of the PR changes. The text is published under the GitHub App's name and checked as pr_open checks it",
+			Params: []captool.ParamSpec{
+				repoParam,
+				{Name: "number", Type: "string", Description: "PR number, e.g. 12"},
+				{Name: "title", Type: "string", Description: fmt.Sprintf("the new title, 1-%d characters, one line; empty keeps the title", ghpush.TitleMax)},
+				{Name: "body", Type: "string", Description: fmt.Sprintf("the new description, at most %d bytes; empty keeps the description", o.textMax)},
+			},
+			CaveatParam: caveat,
+			Backstop:    prEditBackstop(o),
+			Handler: func(c captool.ValidatedContext, a map[string]string) (any, error) {
+				return asResult(g.PREdit(context.Background(), c.Caller, a["repo"], a["number"], a["title"], a["body"]))
 			},
 		},
 		ghpush.OpPRStatus: {

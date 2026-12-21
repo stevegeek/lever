@@ -16,6 +16,11 @@ version bump moves the block under the new version heading.
 
 ### Added
 
+- **`github` tool: `pr_edit` changes a PR's title and body** (T2087). Opt-in (`-ops pr_edit`, and a grant of
+  `{tool: github, op: pr_edit}`). It takes the PR number and a new title and/or body, checked as `pr_open`
+  checks them, and sends nothing else. It edits only an open or merged PR from a branch of the repository itself
+  that starts with the tool's prefix and, when `-app-slug` is set, one the App wrote. A PR's description could
+  not be corrected after it was opened.
 - **Web addresses in chat messages are links, through a warning** (T2082). An `http://` or `https://` address in
   a message's text is drawn as a link; a click opens a dialog that names the exact address (a name with
   non-ASCII letters in its plain, punycode form, a user name or password in it noted), says it leaves Lever,

@@ -1,6 +1,7 @@
 package ghpush
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,12 +23,13 @@ import (
 const (
 	OpPush     = "push"
 	OpPROpen   = "pr_open"
+	OpPREdit   = "pr_edit"
 	OpPRStatus = "pr_status"
 	OpPRMerge  = "pr_merge"
 	OpRelease  = "release"
 )
 
-var AllOps = []string{OpPush, OpFetch, OpPROpen, OpPRStatus, OpPRMerge, OpRelease, OpCIRuns, OpCILog,
+var AllOps = []string{OpPush, OpFetch, OpPROpen, OpPREdit, OpPRStatus, OpPRMerge, OpRelease, OpCIRuns, OpCILog,
 	OpIssueList, OpIssueRead, OpIssueComment, OpIssueClose, OpBranchDelete}
 
 // OpPermissions is the App permission set each operation's token is
@@ -38,6 +40,7 @@ var OpPermissions = map[string]Permissions{
 	OpPush:     PushPermissions,
 	OpFetch:    {"contents": "read"},
 	OpPROpen:   {"contents": "read", "pull_requests": "write"},
+	OpPREdit:   {"pull_requests": "write"},
 	OpPRStatus: {"pull_requests": "read", "checks": "read", "statuses": "read"},
 	OpPRMerge:  {"contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read"},
 	OpRelease:  {"contents": "write"},
@@ -226,6 +229,9 @@ type ghPull struct {
 	HTMLURL        string     `json:"html_url"`
 	Head           ghPullSide `json:"head"`
 	Base           ghPullSide `json:"base"`
+	User           *ghUser    `json:"user"`
+	Title          string     `json:"title"`
+	Body           string     `json:"body"`
 }
 
 type ghUser struct {
@@ -399,6 +405,101 @@ func (o *Ops) PROpen(ctx context.Context, caller, repo, branch, title, body stri
 		return PRResult{}, fmt.Errorf("open PR: unexpected answer")
 	}
 	return PRResult{OK: true, Repo: repo, Number: created.Number, URL: created.HTMLURL, Head: branch, Base: info.DefaultBranch}, nil
+}
+
+// PREditResult is what pr_edit answers: which of the title and body it changed.
+type PREditResult struct {
+	OK      bool     `json:"ok"`
+	Repo    string   `json:"repo"`
+	Number  int      `json:"number"`
+	URL     string   `json:"url"`
+	Changed []string `json:"changed"`
+}
+
+// PREdit changes the title and/or the body of a PR this tool may have opened:
+// open or merged, from a branch of the repository itself that starts with the
+// tool's prefix, into the same repository; when the App's slug is known, one
+// the App wrote. An empty title or body is left alone. Nothing else of the PR
+// is sent: not the base, the state, labels, reviewers or the head. The text is
+// checked as pr_open checks it.
+func (o *Ops) PREdit(ctx context.Context, caller, repo, number, title, body string) (res PREditResult, err error) {
+	tl, th := textDigest(title)
+	bl, bh := textDigest(body)
+	defer func() {
+		o.audit(OpPREdit, err, "caller", caller, "repo", repo, "number", number, "changed", strings.Join(res.Changed, ","),
+			"title_len", tl, "title_sha256", th, "body_len", bl, "body_sha256", bh)
+	}()
+	if err := ValidateRepo(repo, o.Repos); err != nil {
+		return res, err
+	}
+	if err := ValidateNumber(number); err != nil {
+		return res, err
+	}
+	if title == "" && body == "" {
+		return res, errors.New("give a title, a body or both: there is nothing to change")
+	}
+	if title != "" {
+		if err := ValidateTitle(title); err != nil {
+			return res, err
+		}
+	}
+	if body != "" {
+		if err := ValidateText("body", body, o.TextMax); err != nil {
+			return res, err
+		}
+	}
+	if err := ValidatePRText(title, body); err != nil {
+		return res, err
+	}
+	ctx, cancel, tok, err := o.begin(ctx, OpPREdit, repo)
+	defer cancel()
+	if err != nil {
+		return res, err
+	}
+	p, err := o.pull(ctx, tok, repo, number)
+	if err != nil {
+		return res, err
+	}
+	switch {
+	case p.State != "open" && !p.Merged:
+		return res, fmt.Errorf("PR #%s is closed without being merged", number)
+	case p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, repo):
+		return res, fmt.Errorf("PR #%s comes from another repository (a fork); refused", number)
+	case p.Base.Repo == nil || !strings.EqualFold(p.Base.Repo.FullName, repo):
+		return res, fmt.Errorf("PR #%s targets another repository; refused", number)
+	}
+	if err := ValidateBranch(p.Head.Ref, o.Prefix); err != nil {
+		return res, fmt.Errorf("PR #%s head: %w", number, err)
+	}
+	if o.AppSlug != "" && (p.User == nil || !strings.EqualFold(p.User.Login, o.AppSlug+"[bot]")) {
+		return res, fmt.Errorf("PR #%s was not opened by this GitHub App; refused", number)
+	}
+	// The mention limit counts the whole PR as it will read, not only what
+	// is written now (the other field stays as it is).
+	effTitle, effBody := cmp.Or(title, p.Title), cmp.Or(body, p.Body)
+	if err := ValidatePRText(effTitle, effBody); errors.Is(err, ErrTooManyMentions) {
+		return res, err
+	}
+	in := map[string]any{}
+	if title != "" {
+		in["title"] = title
+		res.Changed = append(res.Changed, "title")
+	}
+	if body != "" {
+		in["body"] = body
+		res.Changed = append(res.Changed, "body")
+	}
+	var out ghPull
+	if err := o.API.do(ctx, tok, http.MethodPatch, "/repos/"+repo+"/pulls/"+number, in, &out); err != nil {
+		res.Changed = nil
+		return res, fmt.Errorf("edit PR #%s: %w", number, err)
+	}
+	if strconv.Itoa(out.Number) != number {
+		res.Changed = nil
+		return res, fmt.Errorf("edit PR #%s: unexpected answer", number)
+	}
+	res.OK, res.Repo, res.Number, res.URL = true, repo, out.Number, out.HTMLURL
+	return res, nil
 }
 
 // openPRFor returns the open PR whose head is branch of repo itself. Its

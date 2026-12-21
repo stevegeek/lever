@@ -21,7 +21,7 @@ open the PR yourself: the `push` result includes a compare URL for this.
 
 You can also offer more operations with the `-ops` flag: `fetch`, which hands the agent a branch
 from GitHub as a bundle (see [4a. Reading a branch](#4a-reading-a-branch-fetch-opt-in)),
-`pr_open`, `pr_status`, `pr_merge`
+`pr_open`, `pr_edit`, `pr_status`, `pr_merge`
 and `release` (see [6. PRs, merges and releases](#6-prs-merges-and-releases-opt-in)), the
 read-only `ci_runs` and `ci_log`, which let an agent see why CI failed (see
 [7. CI runs and logs](#7-ci-runs-and-logs-opt-in)), and `issue_list`, `issue_read`,
@@ -190,7 +190,7 @@ The broker adds `-backend` and `-admin` itself. Every other setting is a flag in
 | `-max-bundle` | no | Bundle size cap. Default 256 MiB. |
 | `-import-budget` | no | Bundle bytes that one caller can import (`push`) or receive (`fetch`) in one hour. Refused pushes and fetches count. The count is in memory and starts again when the tool restarts. Default 1 GiB. `0` turns the cap off. |
 | `-name` | no | Tool name. Default `github`. It must equal the `name` in the config. |
-| `-ops` | no | Comma list of the operations to offer: `push`, `fetch`, `pr_open`, `pr_status`, `pr_merge`, `release`, `ci_runs`, `ci_log`, `issue_list`, `issue_read`, `issue_comment`, `issue_close`, `branch_delete`. Default `push`. An operation not listed does not exist. |
+| `-ops` | no | Comma list of the operations to offer: `push`, `fetch`, `pr_open`, `pr_edit`, `pr_status`, `pr_merge`, `release`, `ci_runs`, `ci_log`, `issue_list`, `issue_read`, `issue_comment`, `issue_close`, `branch_delete`. Default `push`. An operation not listed does not exist. |
 | `-merge-methods` | no | Comma list of the merge methods `pr_merge` may use: `squash`, `merge`, `rebase`. The first is the default. Default `squash`. |
 | `-merge-checks` | with `pr_merge` | What `pr_merge` requires of the checks on the PR head. A comma list of check names: these checks must be present and successful, and all others green. `any`: at least one successful check, and all green. `none`: no check is needed, but any that exist must be green. No default: when `-ops` offers `pr_merge`, the tool refuses to start without it. |
 | `-merge-require-review` | no | `pr_merge` requires an approving review by a person on the PR's head SHA, and no outstanding request for changes. Default `true`. Turn it off only with `-merge-require-review=false`; the tool then logs a warning when it starts. |
@@ -285,6 +285,7 @@ SHA-256 hash, never the text. The tool does not retry a call to GitHub.
 | Operation | Arguments | App permissions it needs | GitHub settings it needs |
 |---|---|---|---|
 | `pr_open` | `repo`, `branch`, `title`, `body` | Contents: read, Pull requests: read and write | None. |
+| `pr_edit` | `repo`, `number`, `title` and `body` (each optional, one required) | Pull requests: read and write | None. |
 | `pr_status` | `repo`, `number` | Pull requests: read, Checks: read, Commit statuses: read | None. |
 | `pr_merge` | `repo`, `number`, `method` (optional) | Contents: read and write, Pull requests: read and write, Checks: read, Commit statuses: read | The merge method allowed in the repository settings. Required approvals and status checks in the `main` ruleset (section 2). No bypass for the App. |
 | `release` | `repo`, `tag` | Contents: read and write | The App in the bypass list of the release tag creation ruleset. |
@@ -320,6 +321,25 @@ PR with `existing: true`.
 
 **Risk:** the title and body appear on GitHub under the App's name. On a public repository anyone
 can read them. Grant `pr_open` only to agents whose text you accept in public.
+
+### `pr_edit`
+
+Changes the title and/or the body of a PR, because a wrong or badly worded description would
+otherwise stay until a person edits it on GitHub. An empty `title` or `body` is left as it is, and one
+of them is required. The new text follows every `pr_open` rule (length, characters, team mentions,
+closing keywords, mentions). The tool changes only the PR it is given and sends nothing but the
+title and body: never the base, the state, labels, reviewers or the head.
+
+It edits only a PR that is open or merged, whose head is a branch of the repository itself that starts
+with the prefix (a fork's PR, a PR on any other branch and a closed, unmerged PR are refused), and that
+targets the same repository. With `-app-slug` set it also requires that the GitHub App wrote the PR, so
+a person's PR on an `agent/` branch is not touched; **without it, ownership is judged by the branch
+alone**, so a person's PR on such a branch can be edited too (the tool warns at start). The mention limit
+counts the PR as it will read, title and body together. Any agent granted `pr_edit` on the repository can
+edit any such PR, not only its own.
+
+**Risk:** as for `pr_open`, the text is published under the App's name, and a merged PR's description
+is changed after the fact. Grant `pr_edit` only to agents whose text you accept in public.
 
 ### `pr_status`
 

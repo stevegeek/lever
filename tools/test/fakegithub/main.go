@@ -20,10 +20,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 )
+
+var repoSeg = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 type server struct {
 	root string
@@ -31,6 +34,10 @@ type server struct {
 	logf *os.File
 	mu   sync.Mutex
 	tok  map[string]string // token -> repository name (without owner)
+	// prs are the pull requests the API made, by repository name and number,
+	// guarded by pmu.
+	pmu sync.Mutex
+	prs map[string]map[int]map[string]any
 }
 
 func (s *server) record(kind, repo, detail string) {
@@ -61,6 +68,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(map[string]string{"token": tok, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/repos/") {
+		s.api(w, r)
 		return
 	}
 	// git: /owner/name.git/...
@@ -95,6 +106,115 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.record("fetch", name, "")
 	}
 	s.h.ServeHTTP(w, r)
+}
+
+// api is the little of GitHub's REST API that pr_open and pr_edit use: the
+// repository, a branch, and pull requests kept in memory. A token must have
+// been minted for the repository.
+func (s *server) api(w http.ResponseWriter, r *http.Request) {
+	p := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/repos/"), "/"), "/")
+	if len(p) < 2 {
+		http.NotFound(w, r)
+		return
+	}
+	// The owner and the name are plain names: the repository path below is
+	// built from them.
+	for _, seg := range p[:2] {
+		if seg == "." || seg == ".." || !repoSeg.MatchString(seg) {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	full, name := p[0]+"/"+p[1], p[1]
+	tok := strings.TrimPrefix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "token ")
+	s.mu.Lock()
+	repo, ok := s.tok[tok]
+	s.mu.Unlock()
+	if !ok || repo != name {
+		s.record("refused", name, "api: token is not for this repository")
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
+	out := func(code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(v)
+	}
+	rest := p[2:]
+	// The pull requests have their own lock: record takes s.mu.
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	if s.prs == nil {
+		s.prs = map[string]map[int]map[string]any{}
+	}
+	if s.prs[name] == nil {
+		s.prs[name] = map[int]map[string]any{}
+	}
+	repoJSON := map[string]any{"full_name": full}
+	switch {
+	case len(rest) == 0 && r.Method == http.MethodGet:
+		out(200, map[string]any{"full_name": full, "default_branch": "main"})
+	case len(rest) >= 4 && rest[0] == "git" && rest[1] == "ref" && rest[2] == "heads" && r.Method == http.MethodGet:
+		branch := strings.Join(rest[3:], "/")
+		b, err := exec.Command("git", "--git-dir", filepath.Join(s.root, full+".git"), "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output()
+		if err != nil {
+			out(404, map[string]string{"message": "Not Found"})
+			return
+		}
+		out(200, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"type": "commit", "sha": strings.TrimSpace(string(b))}})
+	case len(rest) == 1 && rest[0] == "pulls" && r.Method == http.MethodGet:
+		list := []map[string]any{}
+		for _, pr := range s.prs[name] {
+			head := pr["head"].(map[string]any)
+			if pr["state"] == r.URL.Query().Get("state") && (r.URL.Query().Get("head") == "" || r.URL.Query().Get("head") == p[0]+":"+head["ref"].(string)) {
+				list = append(list, pr)
+			}
+		}
+		out(200, list)
+	case len(rest) == 1 && rest[0] == "pulls" && r.Method == http.MethodPost:
+		var in struct{ Title, Body, Head, Base string }
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			out(422, map[string]string{"message": "bad body"})
+			return
+		}
+		n := len(s.prs[name]) + 1
+		s.prs[name][n] = map[string]any{"number": n, "state": "open", "merged": false, "draft": false, "title": in.Title, "body": in.Body,
+			"html_url": fmt.Sprintf("http://%s/%s/pull/%d", r.Host, full, n),
+			"user":     map[string]any{"login": "e2e-app[bot]", "id": 1, "type": "Bot"},
+			"head":     map[string]any{"ref": in.Head, "sha": strings.Repeat("1", 40), "repo": repoJSON},
+			"base":     map[string]any{"ref": in.Base, "sha": strings.Repeat("2", 40), "repo": repoJSON}}
+		s.record("pr_open", name, fmt.Sprintf("#%d %s", n, in.Head))
+		out(201, s.prs[name][n])
+	case len(rest) == 2 && rest[0] == "pulls" && (r.Method == http.MethodGet || r.Method == http.MethodPatch):
+		var n int
+		fmt.Sscanf(rest[1], "%d", &n)
+		pr, found := s.prs[name][n]
+		if !found {
+			out(404, map[string]string{"message": "Not Found"})
+			return
+		}
+		if r.Method == http.MethodPatch {
+			var in map[string]any
+			if json.NewDecoder(r.Body).Decode(&in) != nil {
+				out(422, map[string]string{"message": "bad body"})
+				return
+			}
+			keys := []string{}
+			for k, v := range in {
+				if k != "title" && k != "body" {
+					s.record("refused", name, "pr patch with "+k)
+					out(422, map[string]string{"message": "only title and body are changed here"})
+					return
+				}
+				pr[k] = v
+				keys = append(keys, k)
+			}
+			s.record("pr_edit", name, fmt.Sprintf("#%d %s", n, strings.Join(keys, ",")))
+		}
+		out(200, pr)
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 func git(dir string, args ...string) error {

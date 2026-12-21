@@ -23,7 +23,10 @@ rooms](/contacts-in-rooms/).
 - **The central listener.** TLS 1.3 only, with a certificate on both sides. The pin is checked on
   every connection, resumed ones too, and session tickets are off. There is a handshake timeout
   and a cap on unproved handshakes for each address, because the listener is reachable before any
-  authentication. There is no anonymous route.
+  authentication. Without `requests: true` there is no anonymous route. With it, any key that
+  completes the handshake reaches the request routes (`/v1/hello` and `/v1/connect`), which write
+  its card to the registry as a request; every other route answers `403 pending` until the
+  operator approves it.
 - **The server's identity.** The instance checks the server's key against the card pinned by
   fingerprint in `lever.yaml`. Host names and certificate authorities play no part.
 - **Central mode by accident.** `chat.server` defaults to `local`. Central needs a URL, a card and
@@ -98,7 +101,9 @@ rooms](/contacts-in-rooms/).
 - **The hub's listener and admin socket.** A hub reaches the server's admin socket through its broker,
   for the rooms its own book holds only, through a client with five calls (open, member, leave,
   delete, state) and none of the server's other admin calls; it checks that the socket answers as
-  the pinned server first. Its chat page's identity is the front's header, and on a hub that header
+  the pinned server first. That limit is in the broker's code only: the socket itself serves every
+  admin route (approve, refuse, revoke, forget, any shared room, and reading every shared message)
+  to any process of the hub's user that reaches it. Its chat page's identity is the front's header, and on a hub that header
   is worth more: whoever sets it is every pinned operator of the hub on every agent instance that
   lists the login. With `chat.server.admin_socket` set, config refuses `remote.allow_wildcard_bind`
   and `remote.trust_forwarded_host`, and doctor fails on any exposure warning. A second service on

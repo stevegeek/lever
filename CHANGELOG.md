@@ -139,6 +139,12 @@ version bump moves the block under the new version heading.
   waited out its deadline while a web terminal held the agent's keyboard is now remembered like one to an
   agent that is not ready: for 30 seconds later messages to that agent fail at once instead of each holding
   the feed, which serves every shared room, for 30 seconds.
+- **The chat server and security guides state what a server and a hub can do.** In a shared room a hostile
+  server can add a member and post as any member `chat.instances` does not pin, which causes a delivery (as
+  information); the guides said it could not. They now also say that with `requests: true` an unknown key
+  reaches the request routes, that the hub's admin socket serves every admin route whatever the broker's
+  client uses, and that one member can push a shared room's other messages out of its history in under a
+  minute, where they said a member could fill the store over days.
 - **`lever doctor` and `lever health` show the Lima VM's real memory and CPUs** (T2085). Lima applies `cpus`
   and `memory` only when it creates the VM, so after raising `memory` in `lever.yaml` the VM kept its old
   size while the memory budget row was worked out from the new one. A new *VM size* row reads the VM's size

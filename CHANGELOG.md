@@ -103,8 +103,6 @@ version bump moves the block under the new version heading.
   one lever itself sent; now a `lever` result is only ever lever's own. Both skills describe `remote` as
   information from outside, to be answered with `chat_send` in the room it names.
 - **A whole-room post in a shared room with more than 64 addressees is refused**, not cut (T2083).
-- **The chat page names a stopped agent of another instance "not delivered: the agent is not running"**
-  (T2083).
 
 ### Security
 

@@ -275,7 +275,11 @@ hub's proxy believes the login header the front sends. So:
 **`lever chat admin room` on a hub's room.** The server's operator can do everything to a room a
 hub made: add a member, remove one, delete it. The room keeps the hub's shape (8 member instances
 of 8 agents each). A third member makes every agent instance leave the room at its next read of the
-room list; removing it lets them join again.
+room list; removing it lets them join again. The hub addresses its people's posts only to the
+instances and agents its own operators put in the room, and only while the server still lists
+them: a member or an agent added on the server alone is never an addressee of the hub's post. When
+the server refuses a post because a member it addressed was taken out, the hub reads the room list
+again and posts once more.
 
 **Limits.** A room a hub makes holds at most 8 member instances, the hub included, with at most 8
 agents each, so a post to the whole room names at most 56 agents, under the 64 addressees a message

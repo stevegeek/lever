@@ -818,9 +818,9 @@ test('a remote message (an agent of another instance) shows with its instance, a
 });
 
 test('a remote message from a person shows its login and instance; the operator mark comes from the tier only', () => {
-  const p = (over = {}) => m({ fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'factory', ...over });
+  const p = (over = {}) => m({ fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'acme', ...over });
   assert.equal(classify(p()), 'remote');
-  assert.equal(fromName(p(), null), 'boss@x.org (factory)');
+  assert.equal(fromName(p(), null), 'boss@x.org (acme)');
   assert.equal(p().person, 'boss@x.org');
   // Both an agent and a person, or neither, is not shown.
   assert.equal(classify(p({ from: 'planner' })), 'hidden');

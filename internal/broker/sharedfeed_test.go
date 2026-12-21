@@ -681,7 +681,7 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	x := startSharedWith(t, func(n *rooms.Named, peer *identity.Identity) {
 		n.Shared.Operators = []rooms.SharedOperator{{Instance: peer.ID(), Login: "boss@x.org", Fingerprint: strings.ReplaceAll(identity.Fingerprint(peer.ID(), peer.PublicKey()), " ", "")}}
 	})
-	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
 	verify := func(send agentrt.MsgOpts) wire.VerifiedMessage {
 		t.Helper()
 		first, _, _ := strings.Cut(send.Body, "\n")
@@ -721,18 +721,18 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	// A server that lists that instance's id with another key cannot make
 	// an operator of it: the pinned fingerprint is the other key's.
 	impostor := newPeerIdentity(t)
-	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: impostor.PublicKey(), Agents: []string{"planner"}})
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: impostor.PublicKey(), Agents: []string{"planner"}})
 	x.foreignPerson(t, "boss@x.org", nil, impostor)
 	x.pass()
 	if got = verify(x.lastSend()); got.Person != "boss@x.org" || got.Tier != "" {
 		t.Fatalf("a listed login under another key counted as an operator: %+v", got)
 	}
-	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner"}})
 
 	// The same login from another instance is not that person: the pair counts.
 	other := newPeerIdentity(t)
 	x.setSharedMembers(
-		chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: x.peer.PublicKey(), Agents: []string{"planner"}},
+		chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner"}},
 		chatclient.SharedMember{Instance: other.ID(), Name: "elsewhere", Key: other.PublicKey(), Agents: nil})
 	id, _ := ids.NewMessage(other.ID())
 	m := msgstore.Message{ID: id, Room: x.roomID, From: ids.Party{Kind: ids.KindUser, Instance: other.ID(), Name: "boss@x.org"}.String(),
@@ -780,9 +780,9 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 			continue
 		}
 		switch {
-		case v.Person == "boss@x.org" && v.Instance == "factory" && v.Tier == "operator":
+		case v.Person == "boss@x.org" && v.Instance == "acme" && v.Tier == "operator":
 			listed++
-		case v.Person == "someone@x.org" && v.Instance == "factory" && v.Tier == "":
+		case v.Person == "someone@x.org" && v.Instance == "acme" && v.Tier == "":
 			plain++
 		}
 		if v.From != "" {
@@ -799,7 +799,7 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 // other members' listed agents, or only the one named with @agent@instance.
 func TestSharedPersonPosts(t *testing.T) {
 	x := startSharedWith(t, func(n *rooms.Named, _ *identity.Identity) { n.People = []string{opLogin} })
-	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "factory", Key: x.peer.PublicKey(), Agents: []string{"planner", "coder"}})
+	x.setSharedMembers(chatclient.SharedMember{Instance: x.peer.ID(), Name: "acme", Key: x.peer.PublicKey(), Agents: []string{"planner", "coder"}})
 	person := rooms.User(opLogin)
 	n := 0
 	post := func(text string, whole bool) msgstore.Message {
@@ -830,7 +830,7 @@ func TestSharedPersonPosts(t *testing.T) {
 	if !identity.VerifyMessage(testID.PublicKey(), identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig) {
 		t.Fatal("this instance did not sign it")
 	}
-	m = post("@coder@factory only you", false)
+	m = post("@coder@acme only you", false)
 	if len(m.To) != 1 || m.To[0] != co {
 		t.Fatalf("named one agent: %v", m.To)
 	}

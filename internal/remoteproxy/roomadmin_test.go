@@ -31,7 +31,11 @@ func (f *fakeAdmin) Candidates(_ context.Context, login string) (RoomCandidates,
 }
 
 func (f *fakeAdmin) Create(_ context.Context, login string, req RoomCreate) (AdminRoom, error) {
-	return AdminRoom{ID: "r1", Name: req.Name}, f.note("create " + login + " " + req.Name + " " + strings.Join(req.Agents, ",") + " " + req.Token)
+	call := "create " + login + " " + req.Name + " " + strings.Join(req.Agents, ",") + " " + req.Token
+	for _, s := range req.Shared {
+		call += " shared " + s.Instance + ":" + strings.Join(s.Agents, ",")
+	}
+	return AdminRoom{ID: "r1", Name: req.Name}, f.note(call)
 }
 
 func (f *fakeAdmin) Member(_ context.Context, login, room string, add bool, req RoomMember) (AdminRoom, error) {
@@ -39,7 +43,15 @@ func (f *fakeAdmin) Member(_ context.Context, login, room string, add bool, req 
 	if add {
 		verb = "add"
 	}
-	return AdminRoom{ID: room}, f.note(verb + " " + login + " " + room + " " + req.Agent + req.Person)
+	call := verb + " " + login + " " + room + " " + req.Agent + req.Person
+	if req.Instance != "" {
+		call += "instance " + req.Instance + ":" + strings.Join(req.Agents, ",")
+	}
+	return AdminRoom{ID: room}, f.note(call)
+}
+
+func (f *fakeAdmin) Instances(_ context.Context, login string) (RoomInstances, error) {
+	return RoomInstances{Instances: []RoomInstanceInfo{{ID: "i1", Name: "other", Fingerprint: "ab", Agents: []string{"w9"}}}}, f.note("instances " + login)
 }
 
 func (f *fakeAdmin) Delete(_ context.Context, login, room string) error {
@@ -110,8 +122,12 @@ func TestRoomAdminRoutes(t *testing.T) {
 		call               string
 	}{
 		{"GET", "/lever/api/rooms/candidates", "", http.StatusOK, "candidates " + chatOp},
+		{"GET", "/lever/api/rooms/instances", "", http.StatusOK, "instances " + chatOp},
 		{"POST", "/lever/api/rooms", `{"name":"plans","agents":["w1"],"people":["c@x"],"token":"t1"}`, http.StatusCreated, "create " + chatOp + " plans w1 t1"},
+		{"POST", "/lever/api/rooms", `{"name":"hub","people":["c@x"],"shared":[{"instance":"i1","agents":["w9","w8"]}]}`, http.StatusCreated, "create " + chatOp + " hub   shared i1:w9,w8"},
 		{"POST", "/lever/api/rooms/r1/members", `{"agent":"w2"}`, http.StatusOK, "add " + chatOp + " r1 w2"},
+		{"POST", "/lever/api/rooms/r1/members", `{"instance":"i1","agents":["w9"]}`, http.StatusOK, "add " + chatOp + " r1 instance i1:w9"},
+		{"POST", "/lever/api/rooms/r1/members/remove", `{"instance":"i1"}`, http.StatusOK, "remove " + chatOp + " r1 instance i1:"},
 		{"POST", "/lever/api/rooms/r1/members/remove", `{"person":"op@x"}`, http.StatusOK, "remove " + chatOp + " r1 op@x"},
 		{"DELETE", "/lever/api/rooms/r1", "", http.StatusOK, "delete " + chatOp + " r1"},
 		{"GET", "/lever/api/templates", "", http.StatusOK, "templates " + chatOp},
@@ -141,6 +157,14 @@ func TestRoomAdminRefusals(t *testing.T) {
 	}{
 		{"a contact makes a room", "POST", "/lever/api/rooms", "c@x", `{"name":"x"}`, http.StatusForbidden, "not-allowed"},
 		{"a contact lists candidates", "GET", "/lever/api/rooms/candidates", "c@x", "", http.StatusForbidden, "not-allowed"},
+		{"a contact lists instances", "GET", "/lever/api/rooms/instances", "c@x", "", http.StatusForbidden, "not-allowed"},
+		{"a contact makes a shared room", "POST", "/lever/api/rooms", "c@x", `{"name":"x","shared":[{"instance":"i1"}]}`, http.StatusForbidden, "not-allowed"},
+		{"an unknown key of a shared instance", "POST", "/lever/api/rooms", chatOp, `{"name":"x","shared":[{"instance":"i1","hub":"i2"}]}`, http.StatusBadRequest, "bad-request"},
+		{"a shared instance as a string", "POST", "/lever/api/rooms", chatOp, `{"name":"x","shared":["i1"]}`, http.StatusBadRequest, "bad-request"},
+		{"an instance and an agent", "POST", "/lever/api/rooms/r1/members", chatOp, `{"instance":"i1","agent":"w1"}`, http.StatusBadRequest, "bad-request"},
+		{"agents with no instance", "POST", "/lever/api/rooms/r1/members", chatOp, `{"person":"op@x","agents":["w1"]}`, http.StatusBadRequest, "bad-request"},
+		{"agents on an instance remove", "POST", "/lever/api/rooms/r1/members/remove", chatOp, `{"instance":"i1","agents":["w1"]}`, http.StatusBadRequest, "bad-request"},
+		{"a token on an instance add", "POST", "/lever/api/rooms/r1/members", chatOp, `{"instance":"i1","token":"t1"}`, http.StatusBadRequest, "bad-request"},
 		{"a contact starts an agent", "POST", "/lever/api/agents", "c@x", `{"template":"bench"}`, http.StatusForbidden, "not-allowed"},
 		{"a contact lists templates", "GET", "/lever/api/templates", "c@x", "", http.StatusForbidden, "not-allowed"},
 		{"an unknown field", "POST", "/lever/api/rooms", chatOp, `{"name":"x","made_by":"y"}`, http.StatusBadRequest, "bad-request"},
@@ -201,6 +225,7 @@ func TestRoomAdminRefusalWords(t *testing.T) {
 		{&AdminError{Status: 409, Word: "config-room"}, "/lever/api/rooms", 409, "config-room", ""},
 		{&AdminError{Status: 403, Word: "contact-not-allowed", Confirm: "x"}, "/lever/api/rooms", 403, "contact-not-allowed", ""},
 		{&AdminError{Status: 429, Word: "rate"}, "/lever/api/rooms", 429, "rate", ""},
+		{&AdminError{Status: 409, Word: "no-rooms-admin"}, "/lever/api/rooms", 409, "no-rooms-admin", ""},
 		{&AdminError{Status: 403, Word: "the broker's own words"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/rooms", 503, "unavailable", ""},
 		{&AdminError{Status: 409, Word: "template-full"}, "/lever/api/agents", 409, "template-full", ""},

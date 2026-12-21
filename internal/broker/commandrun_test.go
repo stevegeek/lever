@@ -92,9 +92,20 @@ func (c *cmdRuntime) ends(name string, res cmdrun.Result, out string) {
 func intp(n int) *int { return &n }
 
 // A command template's spawn starts its command, from the template only,
-// with the deadline as podman's timeout; no agent, no grant, no skill.
+// with the deadline as podman's timeout; no agent, no grant, no skill. Its
+// spec names a model, as every config spec does, and the run gets none: a
+// command start has no model to carry, and podmanrt refuses a command
+// record that names one.
 func TestSpawnStartsACommandRun(t *testing.T) {
-	e, cr := commandEnv(t, func(ts *TemplateSpec) { ts.EgressClosed = true })
+	e, cr := commandEnv(t, func(ts *TemplateSpec) {
+		ts.EgressClosed = true
+		worker := ts.Worker
+		ts.Worker = func(name string) WorkerSpec {
+			s := worker(name)
+			s.Model = "claude-opus-5-6"
+			return s
+		}
+	})
 	got := e.spawn(t, `{"template":"session","label":"PR 7"}`)
 	if len(cr.starts) != 1 || len(e.rt.started) != 0 {
 		t.Fatalf("command starts %+v, agent starts %+v", cr.starts, e.rt.started)

@@ -381,6 +381,9 @@ func TestTheAttachsStatusIsWaitedFor(t *testing.T) {
 func TestCommandRecordCheck(t *testing.T) {
 	r, _, _ := verbRuntime(t)
 	rec := startCommand(t, r, commandOpts("g-aaaaaa"))
+	if m, err := r.RecordModel(rec.Name); rec.Model != "" || m != "" || err != nil {
+		t.Fatalf("a command run's record names model %q (%q, %v)", rec.Model, m, err)
+	}
 	zero := 0
 	for name, change := range map[string]func(*Record){
 		"a pass at its deadline": func(r *Record) {
@@ -390,6 +393,7 @@ func TestCommandRecordCheck(t *testing.T) {
 			r.Run.Result = &cmdrun.Result{Result: cmdrun.Passed, EndedBy: cmdrun.EndedExit, FinishedAt: listNow}
 		},
 		"an auth mode":     func(r *Record) { r.LLMAuth = LLMAuthAPIKey },
+		"a model":          func(r *Record) { r.Model = "claude-opus-5-6" },
 		"an env":           func(r *Record) { r.Env = map[string]string{"LEVER_START": startPath} },
 		"a mount":          func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/x"}} },
 		"no command":       func(r *Record) { r.Command = nil },

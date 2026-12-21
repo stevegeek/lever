@@ -31,7 +31,10 @@ type AgentInfo struct {
 	ActivitySince time.Time `json:"activity_since,omitzero"`
 	// Doing is the agent's last report_status text: the agent wrote it.
 	Doing string `json:"doing,omitempty"`
-	// Model is the configured model ("" when the config names none).
+	// Model is the model the agent runs on: the manager's from the config,
+	// a worker's or spawned agent's from its runtime record ("" when the
+	// record names none: Claude Code's own default, whose window lever does
+	// not know).
 	Model string `json:"model,omitempty"`
 	// ContextTokens is the input of the agent's last complete request today
 	// (input, cache reads and cache writes), from the usage ledger.
@@ -93,7 +96,8 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 		info.Folder, info.FolderWritable = ".", true
 	case isWorker:
 		info.Role = "worker"
-		info.Model = spec.Model
+		// The model is the record's, below: the spec's is only what a
+		// fresh create would use.
 		info.Folder, info.FolderWritable = spec.WorkspaceSubdir, true
 		if rec, ok := b.workers.record(name); ok {
 			info.Role = "spawned"
@@ -122,6 +126,9 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
+	if !isManager {
+		info.Model = b.recordModel(actor, name)
+	}
 	info.Doing = b.lastDoing(name)
 	info.Restarts = b.crashCount(name)
 	info.ContextTokens, info.TodayTokens = b.usageToday(usageAgent)
@@ -134,6 +141,29 @@ func (b *Broker) handleOperatorAgentsInfo(w http.ResponseWriter, r *http.Request
 		info.Rooms = append(info.Rooms, b.roomName(room))
 	}
 	writeJSON(w, info)
+}
+
+// ModelRuntime reads the model an agent's runtime record names.
+type ModelRuntime interface {
+	// RecordModel is the model agent's record was created with: "" when it
+	// names none (a record from before the host named a default, or a
+	// command run) or there is no record.
+	RecordModel(agent string) (string, error)
+}
+
+// recordModel is name's record's model for the info modal, "" when the
+// runtime cannot read it.
+func (b *Broker) recordModel(actor, name string) string {
+	mr, ok := b.runtime.(ModelRuntime)
+	if !ok {
+		return ""
+	}
+	m, err := mr.RecordModel(name)
+	if err != nil {
+		b.audit("agents", actor, "error", "info "+name+": record model: "+err.Error())
+		return ""
+	}
+	return m
 }
 
 // lastDoing is the message of name's newest logged status event, cleaned:

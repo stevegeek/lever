@@ -25,10 +25,18 @@ import (
 )
 
 // fakeRuntime records calls and returns scripted results; satisfies WorkerRuntime.
+// RecordModel is the model set in models ("" when none).
+func (f *fakeRuntime) RecordModel(agent string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.models[agent], nil
+}
+
 type fakeRuntime struct {
 	// mu makes the fake safe for concurrent calls (parallel spawns).
 	mu          sync.Mutex
 	agents      map[string][]agentrt.Agent // project -> agents (for List)
+	models      map[string]string          // agent -> its record's model (RecordModel)
 	started     []agentrt.StartOpts
 	resumed     []string
 	resumeProj  []string

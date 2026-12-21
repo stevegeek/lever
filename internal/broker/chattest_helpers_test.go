@@ -34,6 +34,8 @@ type fakeChat struct {
 	dir    []chatclient.SharedRoom
 	// dirCalls counts the Directory calls answered.
 	dirCalls int
+	// postCheck, when set, may refuse a post as the server would.
+	postCheck func(m msgstore.Message) error
 }
 
 func newFakeChat(t *testing.T) *fakeChat {
@@ -83,6 +85,14 @@ func (f *fakeChat) Post(_ context.Context, m msgstore.Message) (uint64, error) {
 	defer leave()
 	if err := f.err(); err != nil {
 		return 0, err
+	}
+	f.mu.Lock()
+	check := f.postCheck
+	f.mu.Unlock()
+	if check != nil {
+		if err := check(m); err != nil {
+			return 0, err
+		}
 	}
 	stored, err := f.st.Post(m)
 	if errors.Is(err, msgstore.ErrKeyReused) {

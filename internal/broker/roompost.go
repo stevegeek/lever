@@ -295,6 +295,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 	}
 	var a rooms.Addressing
 	var foreign []string // the other instances' agents named with @agent@instance
+	var named []mention.Foreign
 	if opt.to != nil {
 		if !b.rooms.May(*opt.to, rooms.Post, room) {
 			return postResult{}, refusedNoRoom
@@ -310,7 +311,7 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// by the instance's name (refused when no member, or two, have it);
 		// a text that starts with it is no unknown first mention.
 		if sid, shared := b.rooms.SharedID(room); shared {
-			if named := mention.Qualified(text); len(named) > 0 {
+			if named = mention.Qualified(text); len(named) > 0 {
 				var refusal string
 				var known bool
 				if foreign, refusal, known = b.sharedForeign(sid, named); !known {
@@ -409,54 +410,79 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		// one's (T2080).
 		m.Tier = ""
 	}
-	for _, p := range a.To {
-		m.To = append(m.To, b.fullParty(p))
-	}
-	for _, p := range a.Deliver {
-		m.States[b.fullParty(p)] = msgstore.StatePending
-	}
-	if len(foreign) > 0 {
-		// Naming foreign agents addresses those agents only: no whole-room
-		// delivery here or there, and the local mentions keep their own.
-		if r := tooManyAddressees(m, len(foreign)); r != nil {
-			return postResult{}, r
+	sid, shared := b.rooms.SharedID(room)
+	// fromDir: the post's foreign addressees were read from the server's
+	// directory (sharedForeign, sharedRecipients).
+	fromDir := false
+	address := func() *refusal {
+		m.To, m.States = nil, map[string]string{}
+		for _, p := range a.To {
+			m.To = append(m.To, b.fullParty(p))
 		}
-		for _, s := range foreign {
-			m.To = append(m.To, s)
-			m.States[s] = msgstore.StatePending
+		for _, p := range a.Deliver {
+			m.States[b.fullParty(p)] = msgstore.StatePending
 		}
-		if len(a.To) == 0 {
-			a.Deliver = nil
-			clear(m.States)
+		if len(foreign) > 0 {
+			// Naming foreign agents addresses those agents only: no whole-room
+			// delivery here or there, and the local mentions keep their own.
+			fromDir = true
+			if r := tooManyAddressees(m, len(foreign)); r != nil {
+				return r
+			}
 			for _, s := range foreign {
+				m.To = append(m.To, s)
+				m.States[s] = msgstore.StatePending
+			}
+			if len(a.To) == 0 {
+				a.Deliver = nil
+				clear(m.States)
+				for _, s := range foreign {
+					m.States[s] = msgstore.StatePending
+				}
+			}
+		} else if shared && len(a.To) == 0 {
+			// A whole-room post in a shared room goes to the other instances'
+			// agents the room names, each starting pending: their own brokers
+			// move it. Naming a local agent keeps the post local.
+			fromDir = true
+			recipients, known := b.sharedRecipients(sid)
+			if !known {
+				return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+					"the shared room's members are not known now (the chat server's directory); send again in a moment")
+			}
+			if r := tooManyAddressees(m, len(recipients)); r != nil {
+				return r
+			}
+			for _, s := range recipients {
+				m.To = append(m.To, s)
 				m.States[s] = msgstore.StatePending
 			}
 		}
-	} else if id, ok := b.rooms.SharedID(room); ok && len(a.To) == 0 {
-		// A whole-room post in a shared room goes to the other instances'
-		// agents the room names, each starting pending: their own brokers
-		// move it. Naming a local agent keeps the post local.
-		recipients, known := b.sharedRecipients(id)
-		if !known {
-			return postResult{}, refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
-				"the shared room's members are not known now (the chat server's directory); send again in a moment")
-		}
-		if r := tooManyAddressees(m, len(recipients)); r != nil {
-			return postResult{}, r
-		}
-		for _, s := range recipients {
-			m.To = append(m.To, s)
-			m.States[s] = msgstore.StatePending
-		}
+		m.Sig = b.chatID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
+			Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+		return nil
 	}
-	m.Sig = b.chatID.SignMessage(identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To,
-		Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text})
+	if r := address(); r != nil {
+		return postResult{}, r
+	}
 	// The post runs on the broker's own context, not the request's: a
 	// caller that drops its request mid-post must not leave a stored
 	// message no budget counted.
 	pctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
 	seq, err := b.chat.Post(pctx, m)
 	cancel()
+	if err != nil && fromDir && b.bookShared(sid) && forbidden(err) {
+		// A shared page room whose directory was stale: the server refuses
+		// an addressee it no longer lets in. Read the directory again and
+		// post once more with the addressees it gives now (the server
+		// stored nothing), so a stale directory does not strand a person.
+		if r := b.readdress(sid, named, &foreign, address); r != nil {
+			return postResult{}, r
+		}
+		pctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
+		seq, err = b.chat.Post(pctx, m)
+		cancel()
+	}
 	if err != nil {
 		var ce *chatclient.Error
 		if errors.As(err, &ce) && ce.Word == chatserver.WordKeyReused && ce.Message != nil {
@@ -514,6 +540,45 @@ func (b *Broker) postRoom(ctx context.Context, sender rooms.Party, room, text, k
 		res.Msg.States[rooms.Agent(slug).String()] = st
 	}
 	return res, nil
+}
+
+// forbidden is the server's 403 forbidden answer to a post: a party it
+// does not let into the room.
+func forbidden(err error) bool {
+	var ce *chatclient.Error
+	return errors.As(err, &ce) && ce.Status == http.StatusForbidden && ce.Word == chatserver.WordForbidden
+}
+
+// bookShared reports whether sid is a shared page room of this hub's book.
+func (b *Broker) bookShared(sid string) bool {
+	return b.book != nil && sid != "" && b.book.holdsSharedID(sid)
+}
+
+// readdress reads the directory from the server again and addresses the
+// post anew (address): the foreign mentions named are resolved again into
+// *foreign first. A directory that cannot be read, or a mention that names
+// no one now, refuses the post.
+func (b *Broker) readdress(sid string, named []mention.Foreign, foreign *[]string, address func() *refusal) *refusal {
+	b.shared.refresh()
+	dctx, cancel := context.WithTimeout(b.background(), chatCallTimeout)
+	_, err := b.sharedDirectory(dctx)
+	cancel()
+	if err != nil {
+		return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+			"the shared room's members are not known now (the chat server's directory); send again in a moment")
+	}
+	if len(*foreign) > 0 {
+		parties, refusal, known := b.sharedForeign(sid, named)
+		switch {
+		case !known:
+			return refuseChat(http.StatusServiceUnavailable, ReasonChatUnavailable,
+				"the shared room's members are not known now (the chat server's directory); send again in a moment")
+		case refusal != "":
+			return refuseChat(http.StatusBadRequest, ReasonChatUnknownMention, refusal)
+		}
+		*foreign = parties
+	}
+	return address()
 }
 
 // replay answers a key the server says another stored message holds. That

@@ -790,3 +790,163 @@ func TestRoomsInstancesAnswer(t *testing.T) {
 		t.Fatalf("third %+v", g)
 	}
 }
+
+// storedPost is the message id as the fake server stored it in room key.
+func (h *hubFix) storedPost(t *testing.T, key, id string) msgstore.Message {
+	t.Helper()
+	for _, got := range h.chat.all(t, h.b.roomID(key)) {
+		if got.ID == id {
+			return got
+		}
+	}
+	t.Fatalf("message %s not stored", id)
+	return msgstore.Message{}
+}
+
+// A shared page room's post addresses only what this hub set there: an
+// agent or an instance the server alone added (another admin, or a server
+// that lies in its directory) is neither addressed by a whole-room post nor
+// named by @agent@instance, and the book records the hub's own changes.
+func TestSharedPagePostAddressesOnlyWhatTheHubSet(t *testing.T) {
+	h := newHubFix(t)
+	cr, key := h.mustShared(t, "launch")
+	h.admin.set(func(a *fakeRoomsAdmin) {
+		ms := a.rooms[cr.ID].members
+		ms[1].Agents = append(ms[1].Agents, "manager")
+		a.rooms[cr.ID].members = append(ms, RoomsAdminMember{Instance: h.other, Agents: []string{"tester"}})
+		a.sync()
+	})
+	h.b.shared.refresh()
+	if _, err := h.b.sharedDirectory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	res, ref := h.b.postRoom(context.Background(), rooms.User(opLogin), key, "status please", "k1", postOpts{wholeRoom: true})
+	settle(h.b)
+	if ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	pl := "agent:" + ids.Agent(h.peer, "planner")
+	if m := h.storedPost(t, key, res.Msg.ID); !slices.Equal(m.To, []string{pl}) {
+		t.Fatalf("addressed %v, want only %s", m.To, pl)
+	}
+	for i, text := range []string{"@manager@acme status", "@tester@beta status"} {
+		if _, ref := h.b.postRoom(context.Background(), rooms.User(opLogin), key, text, fmt.Sprintf("k-%d", i), postOpts{wholeRoom: true}); ref == nil || ref.word != ReasonChatUnknownMention {
+			t.Fatalf("%q: %+v", text, ref)
+		}
+	}
+	// The hub's own add is recorded and then addressed.
+	if rec := roomsPost(t, h.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Instance: h.other, Agents: []string{"tester"}}); rec.Code != http.StatusOK {
+		t.Fatalf("add: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := h.b.sharedDirectory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := h.b.sharedRecipients(cr.ID)
+	slices.Sort(got)
+	want := []string{pl, "agent:" + ids.Agent(h.other, "tester")}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("recipients %v, want %v", got, want)
+	}
+	// The record is in the book file and read back.
+	rs, _, _, _, err := readBookAll(filepath.Join(h.dir, bookFileName))
+	if err != nil || len(rs) != 1 || len(rs[0].Instances) != 2 {
+		t.Fatalf("book %+v %v", rs, err)
+	}
+	// A room the book does not hold (configured, or a hub room) is
+	// addressed by the directory, as before.
+	h.b.book.mu.Lock()
+	h.b.book.rooms[0].SharedID = ids.Room(h.srv, "shared:00000000000000000000000000000abc")
+	h.b.book.mu.Unlock()
+	if got, _ = h.b.sharedRecipients(cr.ID); len(got) != 3 {
+		t.Fatalf("a room the book does not hold: %v", got)
+	}
+}
+
+// A removed member is dropped at once, before the feed reads the directory
+// again; and a post the server refuses as forbidden (a stale directory: the
+// server's admin took a member out) reads the directory again and is posted
+// once more with the addressees it gives now.
+func TestSharedPageStaleDirectory(t *testing.T) {
+	h := newHubFix(t)
+	cr, key := h.mustShared(t, "launch")
+	add := func() {
+		t.Helper()
+		if rec := roomsPost(t, h.b, PathOperatorRoomsAdd, RoomMemberRequest{Login: opLogin, Room: cr.ID, Instance: h.other, Agents: []string{"tester"}}); rec.Code != http.StatusOK {
+			t.Fatalf("add: %d %s", rec.Code, rec.Body)
+		}
+		if _, err := h.b.sharedDirectory(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add()
+	pl, te := "agent:"+ids.Agent(h.peer, "planner"), "agent:"+ids.Agent(h.other, "tester")
+	// The hub takes other out: the cached directory still lists it.
+	if rec := roomsPost(t, h.b, PathOperatorRoomsRemove, RoomMemberRequest{Login: opLogin, Room: cr.ID, Instance: h.other}); rec.Code != http.StatusOK {
+		t.Fatalf("remove: %d %s", rec.Code, rec.Body)
+	}
+	if got, _ := h.b.sharedRecipients(cr.ID); !slices.Equal(got, []string{pl}) {
+		t.Fatalf("after the hub's remove: %v", got)
+	}
+	// Put other back, then the server's admin takes it out behind the
+	// hub's back: the cache is stale.
+	add()
+	h.admin.set(func(a *fakeRoomsAdmin) {
+		a.rooms[cr.ID].members = slices.DeleteFunc(a.rooms[cr.ID].members, func(m RoomsAdminMember) bool { return m.Instance == h.other })
+		a.sync()
+	})
+	if got, _ := h.b.sharedRecipients(cr.ID); len(got) != 2 || !slices.Contains(got, te) {
+		t.Fatalf("the stale cache: %v", got)
+	}
+	// The server refuses an addressee its room does not hold.
+	refused := 0
+	h.chat.mu.Lock()
+	h.chat.postCheck = func(m msgstore.Message) error {
+		h.chat.mu.Lock()
+		defer h.chat.mu.Unlock()
+		for _, to := range m.To {
+			p, ok := ids.ParseParty(to)
+			if !ok || p.Instance == h.self {
+				continue
+			}
+			in := false
+			for _, sr := range h.chat.dir {
+				if sr.ID == cr.ID && slices.ContainsFunc(sr.Members, func(sm chatclient.SharedMember) bool {
+					return sm.Instance == p.Instance && slices.Contains(sm.Agents, p.Name)
+				}) {
+					in = true
+				}
+			}
+			if !in {
+				refused++
+				return &chatclient.Error{Status: http.StatusForbidden, Word: "forbidden"}
+			}
+		}
+		return nil
+	}
+	h.chat.mu.Unlock()
+	before := h.chat.directoryCalls()
+	res, ref := h.b.postRoom(context.Background(), rooms.User(opLogin), key, "status please", "k1", postOpts{wholeRoom: true})
+	settle(h.b)
+	if ref != nil {
+		t.Fatalf("refused: %+v", ref)
+	}
+	m := h.storedPost(t, key, res.Msg.ID)
+	if !slices.Equal(m.To, []string{pl}) || refused != 1 || h.chat.directoryCalls() != before+1 {
+		t.Fatalf("to %v, refused %d, directory reads %d", m.To, refused, h.chat.directoryCalls()-before)
+	}
+	if !identity.VerifyMessage(testID.PublicKey(), identity.MessageFields{ID: m.ID, Room: m.Room, From: m.From, To: m.To, Kind: m.Kind, Tier: m.Tier, Time: m.Time, Text: m.Text}, m.Sig) {
+		t.Fatal("the second post is not signed over its addressees")
+	}
+	// A server that refuses again: one retry only, then the post fails.
+	refused = 0
+	h.chat.mu.Lock()
+	h.chat.postCheck = func(msgstore.Message) error {
+		refused++
+		return &chatclient.Error{Status: http.StatusForbidden, Word: "forbidden"}
+	}
+	h.chat.mu.Unlock()
+	if _, ref := h.b.postRoom(context.Background(), rooms.User(opLogin), key, "again", "k2", postOpts{wholeRoom: true}); ref == nil || refused != 2 {
+		t.Fatalf("refused %d times, answer %+v", refused, ref)
+	}
+}

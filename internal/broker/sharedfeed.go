@@ -323,6 +323,7 @@ func (b *Broker) sharedRecipients(room string) ([]string, bool) {
 	if !ok || !fresh {
 		return nil, false
 	}
+	r = b.sharedPageFilter(r)
 	var out []string
 	for _, m := range r.Members {
 		if m.Instance == b.chatID.ID() {
@@ -333,6 +334,36 @@ func (b *Broker) sharedRecipients(room string) ([]string, bool) {
 		}
 	}
 	return out, true
+}
+
+// sharedPageFilter is r as this instance may address it. For a shared page
+// room of this hub's book: only the other instances, and the agents of
+// them, that the hub set there (bookRoom.Instances) and the directory
+// lists too, so the hub's signature never carries an addressee the server
+// alone chose, and a member taken out is dropped at once. Any other room
+// (configured, or a hub room) as the directory says. The feed's lock is not
+// held: the book has its own.
+func (b *Broker) sharedPageFilter(r chatclient.SharedRoom) chatclient.SharedRoom {
+	if b.book == nil {
+		return r
+	}
+	set, ok := b.book.sharedInstances(r.ID)
+	if !ok {
+		return r
+	}
+	out := r
+	out.Members = nil
+	for _, m := range r.Members {
+		if m.Instance != b.chatID.ID() {
+			agents, ok := set[m.Instance]
+			if !ok {
+				continue
+			}
+			m.Agents = slices.DeleteFunc(slices.Clone(m.Agents), func(a string) bool { return !slices.Contains(agents, a) })
+		}
+		out.Members = append(out.Members, m)
+	}
+	return out
 }
 
 // sharedForeign resolves the foreign mentions (@agent@instance) of a post in
@@ -350,6 +381,7 @@ func (b *Broker) sharedForeign(id string, named []mention.Foreign) (parties []st
 	if !ok || !fresh {
 		return nil, "", false
 	}
+	r = b.sharedPageFilter(r)
 	var options []string
 	for _, m := range r.Members {
 		if m.Instance == b.chatID.ID() || m.Name == "" {

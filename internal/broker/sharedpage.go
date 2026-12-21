@@ -196,7 +196,13 @@ func (b *Broker) openSharedPageRoom(ctx context.Context, req RoomCreateRequest, 
 		}
 		return bookRoom{}, "", refusedAdmin("make the room as the pinned server")
 	}
-	room, rf := k.createShared(req.Login, req.Name, members, id, tag, ch)
+	var insts []bookInstance
+	for _, m := range open {
+		if m.Instance != b.chatID.ID() {
+			insts = append(insts, bookInstance{Instance: m.Instance, Agents: slices.Clone(m.Agents)})
+		}
+	}
+	room, rf := k.createShared(req.Login, req.Name, members, id, tag, insts, ch)
 	if rf != nil {
 		b.undoSharedPageRoom(ctx, tag, id)
 		return bookRoom{}, "", rf
@@ -268,11 +274,11 @@ func (b *Broker) sharedPageMember(w http.ResponseWriter, r *http.Request, req Ro
 	k.adminMu.Lock()
 	rf = b.changeSharedMember(r.Context(), req, room.SharedID, add)
 	k.adminMu.Unlock()
+	b.shared.refresh()
 	if rf != nil {
 		fail(rf)
 		return
 	}
-	b.shared.refresh()
 	if add {
 		b.audit("rooms", chatActor(req.Login), "allow", fmt.Sprintf("set instance %s with %d agents in shared page room %s", req.Instance, len(req.Agents), room.Name), "room", room.SharedID)
 	} else {
@@ -315,6 +321,12 @@ func (b *Broker) changeSharedMember(ctx context.Context, req RoomMemberRequest, 
 		return refusedAdmin("change the member")
 	}
 	ch.done()
+	if err := b.book.setSharedInstance(id, req.Instance, req.Agents, !add); err != nil {
+		// The server changed: say so, but the record addresses no agent the
+		// hub did not set (setSharedInstance).
+		b.audit("rooms", chatActor(req.Login), "error", "record a shared room's member: "+err.Error(), "room", id)
+		return roomRefusal(http.StatusServiceUnavailable, ReasonRoomUnavailable, "the chat server changed the member, but the room book could not be written; set the member again")
+	}
 	return nil
 }
 

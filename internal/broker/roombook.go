@@ -11,7 +11,9 @@ package broker
 // The file is JSON lines: one line for each page room, one for each join
 // time, one for each shared page room being made (bookPending). A shared
 // page room (SharedID set) holds this instance's operators only: its other
-// members are instances, which the central server keeps. lever.yaml's rooms and the book's are never merged: a page room
+// members are instances, which the central server keeps; the book records
+// which instances and agents this hub set there (bookInstance), and posts
+// address no others. lever.yaml's rooms and the book's are never merged: a page room
 // whose name a configured room has is hidden by the rooms table, not
 // changed here.
 
@@ -74,6 +76,18 @@ type bookRoom struct {
 	// SharedID is the central server's id of a shared page room; "" for a
 	// room that never leaves this instance.
 	SharedID string `json:"shared_id,omitempty"`
+	// Instances is what this hub set for the other instances of a shared
+	// page room, at the make and at each member change. A post there
+	// addresses only these agents, and only while the server's directory
+	// lists them too (sharedPageFilter): never one the server alone added.
+	Instances []bookInstance `json:"instances,omitempty"`
+}
+
+// bookInstance is one other instance of a shared page room and the agents
+// of it this hub set.
+type bookInstance struct {
+	Instance string   `json:"instance"`
+	Agents   []string `json:"agents"`
 }
 
 // bookMember is one member of a page room. RecordCreated is a spawned
@@ -304,6 +318,8 @@ func readBookAll(p string) ([]bookRoom, []bookJoin, []bookPending, time.Time, er
 				fail(errors.New("room book: a shared id is not a room id"))
 			case r.SharedID != "" && sharedIDs[r.SharedID]:
 				fail(errors.New("room book: a shared id is there twice"))
+			case !validBookInstances(r):
+				fail(errors.New("room book: a shared room's instances break the rule"))
 			}
 			keys[r.Key], names[r.Name] = true, true
 			if r.SharedID != "" {
@@ -352,6 +368,26 @@ func readBookAll(p string) ([]bookRoom, []bookJoin, []bookPending, time.Time, er
 		return nil, nil, nil, time.Time{}, errors.New("room book: too many pending shared rooms")
 	}
 	return rs, js, ps, synced, nil
+}
+
+// validBookInstances is true when r's instances are of a shared room, at
+// most maxSharedPageMembers-1, each an instance id once, with at most
+// maxSharedPageAgents agent names, each once.
+func validBookInstances(r bookRoom) bool {
+	if len(r.Instances) == 0 {
+		return true
+	}
+	if r.SharedID == "" || len(r.Instances) > maxSharedPageMembers-1 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, in := range r.Instances {
+		if !ids.ValidInstance(in.Instance) || seen[in.Instance] || checkInstanceAgents(in.Agents) != nil {
+			return false
+		}
+		seen[in.Instance] = true
+	}
+	return true
 }
 
 func cmpErr(a, b error) error {
@@ -455,6 +491,10 @@ func cloneRooms(rs []bookRoom) []bookRoom {
 	out := make([]bookRoom, len(rs))
 	for i, r := range rs {
 		r.Members = slices.Clone(r.Members)
+		r.Instances = slices.Clone(r.Instances)
+		for j := range r.Instances {
+			r.Instances[j].Agents = slices.Clone(r.Instances[j].Agents)
+		}
 		out[i] = r
 	}
 	return out
@@ -556,14 +596,15 @@ func (k *roomBook) nameFreeLocked(name string) *refusal {
 
 // create makes a page room of members, the caller first.
 func (k *roomBook) create(login, name string, members []rooms.Party, ch bookChange) (bookRoom, *refusal) {
-	return k.createRoom(login, name, members, "", "", ch)
+	return k.createRoom(login, name, members, "", "", nil, ch)
 }
 
 // createShared makes a shared page room whose central server id is id, and
 // drops the pending mark tag in the same write. Its members are this
-// instance's operators only (sharedMemberWord).
-func (k *roomBook) createShared(login, name string, members []rooms.Party, id, tag string, ch bookChange) (bookRoom, *refusal) {
-	return k.createRoom(login, name, members, id, tag, ch)
+// instance's operators only (sharedMemberWord); insts is the other
+// instances this hub put in it.
+func (k *roomBook) createShared(login, name string, members []rooms.Party, id, tag string, insts []bookInstance, ch bookChange) (bookRoom, *refusal) {
+	return k.createRoom(login, name, members, id, tag, insts, ch)
 }
 
 // precheck runs every check of a create but the write, the key and
@@ -576,7 +617,7 @@ func (k *roomBook) precheck(login, name string, members []rooms.Party, shared bo
 	return rf
 }
 
-func (k *roomBook) createRoom(login, name string, members []rooms.Party, id, tag string, ch bookChange) (bookRoom, *refusal) {
+func (k *roomBook) createRoom(login, name string, members []rooms.Party, id, tag string, insts []bookInstance, ch bookChange) (bookRoom, *refusal) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	r, rf := k.newRoomLocked(login, name, members, id != "", ch)
@@ -591,6 +632,10 @@ func (k *roomBook) createRoom(login, name string, members []rooms.Party, id, tag
 		return bookRoom{}, refusedBookWrite
 	}
 	r.Key, r.SharedID = key, id
+	if id != "" {
+		r.Instances = insts
+	}
+	r = cloneRooms([]bookRoom{r})[0]
 	next := append(cloneRooms(k.rooms), r)
 	ps := slices.DeleteFunc(slices.Clone(k.pending), func(p bookPending) bool { return tag != "" && p.Tag == tag })
 	if err := k.saveAllLocked(next, slices.Clone(k.joins), ps); err != nil {
@@ -703,6 +748,48 @@ func (k *roomBook) holdsSharedID(id string) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return slices.ContainsFunc(k.rooms, func(r bookRoom) bool { return r.SharedID == id })
+}
+
+// setSharedInstance records that this hub set instance inst of the shared
+// page room id to agents (remove: took it out). The server's change comes
+// first; a write that fails leaves the record as it was, so for an add
+// the hub addresses fewer agents than the server lists, never more than it
+// set (a removed instance is dropped anyway: the directory no longer lists
+// it).
+func (k *roomBook) setSharedInstance(id, inst string, agents []string, remove bool) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	i := slices.IndexFunc(k.rooms, func(r bookRoom) bool { return r.SharedID == id })
+	if i < 0 {
+		return errors.New("room book: no shared room of that id")
+	}
+	next := cloneRooms(k.rooms)
+	insts := slices.DeleteFunc(next[i].Instances, func(in bookInstance) bool { return in.Instance == inst })
+	if !remove {
+		insts = append(insts, bookInstance{Instance: inst, Agents: slices.Clone(agents)})
+	}
+	next[i].Instances = insts
+	if err := k.saveLocked(next, slices.Clone(k.joins)); err != nil {
+		return fmt.Errorf("room book: %w", err)
+	}
+	return nil
+}
+
+// sharedInstances is the record of what this hub set for the other
+// instances of the shared page room id, by instance id; ok is false when
+// the book holds no shared page room of that id.
+func (k *roomBook) sharedInstances(id string) (map[string][]string, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	i := slices.IndexFunc(k.rooms, func(r bookRoom) bool { return r.SharedID == id })
+	if i < 0 {
+		return nil, false
+	}
+	out := map[string][]string{}
+	for _, in := range k.rooms[i].Instances {
+		out[in.Instance] = slices.Clone(in.Agents)
+	}
+	return out, true
 }
 
 // newPendingTag draws a pending shared room's tag: 64 random bits.

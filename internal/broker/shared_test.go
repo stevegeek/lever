@@ -255,9 +255,9 @@ func TestWorkerRecycle_sharedGuardRefusesBeforePurge(t *testing.T) {
 	}
 }
 
-// With no folder configured the best-effort reader still refuses a record
-// that holds a /shared mount (folders removed, old record kept), but a
-// failed read lets the resume and the healer's bounce go on.
+// With no folder configured the reader still refuses a record that holds a
+// /shared mount (folders removed, old record kept), and a failed read
+// refuses the resume and the healer's bounce too (fail closed).
 func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 	leftover := []agentrt.VolumeMount{{Source: "/lever/tools/releases", Target: "/shared/releases", ReadOnly: true}}
 	ticket := []agentrt.VolumeMount{{Source: "/run/user/501/lever/tickets/worker", Target: "/run/lever", ReadOnly: true}}
@@ -269,7 +269,7 @@ func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 	}{
 		{"leftover mount refused", leftover, nil, false},
 		{"clean record resumes", ticket, nil, true},
-		{"read failure ignored", nil, errors.New("hub down"), true},
+		{"read failure refused", nil, errors.New("hub down"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := &fakeRuntime{agents: map[string][]agentrt.Agent{testInstanceProject: {{Slug: "worker", Phase: "stopped"}}}}
@@ -283,7 +283,7 @@ func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 				TicketDir:     "/run/user/501/lever/tickets/worker", Image: "img:1"}
 			b := New(testConfig(t, withAudit(&buf), withManager("test-manager", ""), withRuntime(rt, spec), func(c *Config) {
 				c.Dispatch.Tree = tree
-				c.Dispatch.LeftoverShareVolumes = func(context.Context, string) ([]agentrt.VolumeMount, error) { return tc.vols, tc.readErr }
+				c.Dispatch.RecordVolumes = func(context.Context, string) ([]agentrt.VolumeMount, error) { return tc.vols, tc.readErr }
 			}))
 			rec := callWorker(t, b, "/worker/start", `{"worker":"worker"}`, "test-manager")
 			if tc.ok {
@@ -292,7 +292,7 @@ func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 				}
 				return
 			}
-			if rec.Code != http.StatusForbidden || len(rt.resumed)+len(rt.staged) != 0 || !strings.Contains(rec.Body.String(), "lever worker purge worker") {
+			if want := map[bool]string{true: "lever worker purge worker", false: "retry"}[tc.readErr == nil]; rec.Code != http.StatusForbidden || len(rt.resumed)+len(rt.staged) != 0 || !strings.Contains(rec.Body.String(), want) {
 				t.Fatalf("status=%d resumed=%d, want 403 naming the purge (%s)", rec.Code, len(rt.resumed), rec.Body.String())
 			}
 			if _, ok := b.bounceForReenrol(context.Background(), "worker", "worker"); ok {
@@ -302,16 +302,9 @@ func TestWorkerResume_leftoverSharesWithoutFolders(t *testing.T) {
 	}
 }
 
-// The best-effort reader's failed read does not stop the healer's bounce
-// either.
-func TestRefuseStaleShares_bestEffortIgnoresReadErrors(t *testing.T) {
-	b := &Broker{leftoverShareVolumes: func(context.Context, string) ([]agentrt.VolumeMount, error) {
-		return nil, errors.New("hub down")
-	}}
-	if err := b.refuseStaleShares(context.Background(), WorkerSpec{Name: "w"}); err != nil {
-		t.Fatalf("best-effort read failure = %v, want nil", err)
-	}
-	b = &Broker{recordVolumes: func(context.Context, string) ([]agentrt.VolumeMount, error) {
+// A failed read refuses.
+func TestRefuseStaleShares_failsClosedOnReadErrors(t *testing.T) {
+	b := &Broker{recordVolumes: func(context.Context, string) ([]agentrt.VolumeMount, error) {
 		return nil, errors.New("hub down")
 	}}
 	if err := b.refuseStaleShares(context.Background(), WorkerSpec{Name: "w"}); !errors.Is(err, ErrSharedCheckUnavailable) {

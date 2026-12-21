@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -626,7 +627,10 @@ func (r *run) create(ctx context.Context, spec ManagerSpec, task string) error {
 	if err := r.app.CheckSharedFolderLinks(); err != nil {
 		return fmt.Errorf("%s: %w", r.subjectName(), err)
 	}
-	// So are a template cache's.
+	// So are a template cache's: the walk reads every file, so say so first.
+	if dirs := r.app.TemplateCacheDirs(); len(dirs) > 0 {
+		r.d.Log("%s: checking template cache(s) %s for hard links that leave them (slow on a large cache)", r.subjectName(), strings.Join(dirs, ", "))
+	}
 	if err := r.app.CheckTemplateCacheLinks(); err != nil {
 		return fmt.Errorf("%s: %w", r.subjectName(), err)
 	}

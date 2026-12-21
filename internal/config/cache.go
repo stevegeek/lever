@@ -39,13 +39,8 @@ func (t Template) CacheMounts() []SharedMount {
 	return out
 }
 
-// AnyTemplateCache reports whether some template has a cache.
-func (a *App) AnyTemplateCache() bool {
-	return slices.ContainsFunc(a.Templates, func(t Template) bool { return len(t.Cache) > 0 })
-}
-
-// templateCacheDirs is every template's cache dir, cleaned, each once.
-func (a *App) templateCacheDirs() []string {
+// TemplateCacheDirs is every template's cache dir, cleaned, each once.
+func (a *App) TemplateCacheDirs() []string {
 	var out []string
 	for _, t := range a.Templates {
 		for _, c := range t.Cache {
@@ -196,7 +191,7 @@ func (a *App) PrepareTemplateCachesHost() error {
 	for _, t := range a.Templates {
 		for _, c := range t.Cache {
 			if err := walkNoSymlink(a.Tree, c.Host, false); err != nil {
-				return fmt.Errorf("config: template %q cache %q: %w (create it as a real directory in the tree, and fill it from the host, before starting lever)", t.Name, c.Host, err)
+				return fmt.Errorf("config: template %q cache %q: %w (create it as a real directory in the tree before starting lever; fill it from the host only once the manager holds it read-only)", t.Name, c.Host, err)
 			}
 		}
 	}
@@ -205,9 +200,10 @@ func (a *App) PrepareTemplateCachesHost() error {
 
 // CheckTemplateCacheLinks is CheckSharedFolderLinks for the cache dirs: a
 // file with a hard link outside its cache could be edited through that name
-// by an agent that can write it.
+// by an agent that can write it. It runs at the manager's create only; the
+// walk reads every file, so it takes a while on a large cache.
 func (a *App) CheckTemplateCacheLinks() error {
-	for _, rel := range a.templateCacheDirs() {
+	for _, rel := range a.TemplateCacheDirs() {
 		if err := refuseOutsideHardLinks(filepath.Join(a.Tree, filepath.FromSlash(rel))); err != nil {
 			return fmt.Errorf("config: template cache %q: %w", rel, err)
 		}

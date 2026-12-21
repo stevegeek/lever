@@ -1,8 +1,10 @@
 package broker
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -161,5 +163,108 @@ func TestStaleCacheMounts(t *testing.T) {
 		if err := staleShares(tc.spec, tc.vols); errors.Is(err, ErrStaleSharedMount) != tc.stale {
 			t.Errorf("%s: %v, want stale=%v", tc.name, err, tc.stale)
 		}
+	}
+}
+
+// A resume goes through the same checks: a cache missing on the host, or a
+// record holding a /cache mount the plan does not, is refused with the
+// cause and the record kept; a sound record resumes.
+func TestResumeChecksTheCache(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{}, withCache)
+	mkCache(t, e.tree)
+	got := e.spawn(t, `{"template":"session","task":"t"}`)
+	e.setAgentPhase(got.Name, "suspended")
+	vols := []agentrt.VolumeMount{cacheVolume}
+	e.b.recordVolumes = func(context.Context, string) ([]agentrt.VolumeMount, error) { return vols, nil }
+	resume := func() *httptest.ResponseRecorder {
+		return callOperator(t, e.b, http.MethodPost, PathOperatorWorkerResume, `{"worker":"`+got.Name+`"}`)
+	}
+
+	if err := os.Remove(filepath.Join(e.tree, "caches", "go-mod")); err != nil {
+		t.Fatal(err)
+	}
+	rec := resume()
+	if body := rec.Body.String(); rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonWorkspaceUnsafe ||
+		!strings.Contains(body, `caches/go-mod`) || !strings.Contains(body, "does not exist on the host") || !strings.Contains(body, "record was kept") {
+		t.Fatalf("missing cache: %d %s %s", rec.Code, rec.Header().Get(ReasonHeader), body)
+	}
+
+	mkCache(t, e.tree)
+	stale := cacheVolume
+	stale.Source = "/lever/caches/other"
+	vols = []agentrt.VolumeMount{stale}
+	rec = resume()
+	if rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonSharedAccess || !strings.Contains(rec.Body.String(), "template cache plan") {
+		t.Fatalf("stale /cache record: %d %s %s", rec.Code, rec.Header().Get(ReasonHeader), rec.Body)
+	}
+	e.rt.mu.Lock()
+	n := len(e.rt.resumed)
+	e.rt.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a refused resume reached the runtime %d times", n)
+	}
+
+	// A sound record passes the checks and reaches the runtime (whose
+	// static phase then keeps it from reading live).
+	vols = []agentrt.VolumeMount{cacheVolume}
+	rec = resume()
+	e.rt.mu.Lock()
+	n = len(e.rt.resumed)
+	e.rt.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("sound record: %d %s, resumed %d", rec.Code, rec.Body, n)
+	}
+}
+
+// A command run with a cache is refused while the manager does not hold
+// its pins, before anything starts.
+func TestCommandRunWithACacheNeedsTheManagerPins(t *testing.T) {
+	c, cr := commandEnv(t, withCache)
+	mkCache(t, c.tree)
+	c.b.sharedGuard = func(context.Context) error { return errors.New("manager lacks pins") }
+	rec := callOperator(t, c.b, http.MethodPost, PathOperatorAgentSpawn, `{"template":"session"}`)
+	if rec.Code != http.StatusForbidden || rec.Header().Get(ReasonHeader) != ReasonSharedAccess || len(cr.starts) != 0 {
+		t.Fatalf("%d %s %s, starts %d", rec.Code, rec.Header().Get(ReasonHeader), rec.Body, len(cr.starts))
+	}
+}
+
+// Both branches of the workspace checks, with manager.read_only set and
+// unset, check the caches: a missing one refuses each.
+func TestWorkspaceChecksVerifyTheCache(t *testing.T) {
+	for name, readOnly := range map[string][]string{"read_only unset": nil, "read_only set": {"protected"}} {
+		t.Run(name, func(t *testing.T) {
+			e := newSpawnEnv(t, AgentsState{}, withCache)
+			e.b.readOnlyDirs = readOnly
+			ws := filepath.Join(e.tree, "workers", "w")
+			if err := os.MkdirAll(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			spec := WorkerSpec{Name: "w", WorkspaceSubdir: "workers/w", HostWorkspace: ws,
+				Cache: []SharedMount{{Rel: "caches/go-mod", Volume: cacheVolume}}}
+			checks := map[string]func(WorkerSpec) error{
+				"verifyStrictWorkspace": e.b.verifyStrictWorkspace,
+				"ensureWorkspaceDir":    e.b.ensureWorkspaceDir,
+			}
+			for check, fn := range checks {
+				if err := fn(spec); !errors.Is(err, ErrCacheDir) {
+					t.Errorf("%s, cache missing: %v, want ErrCacheDir", check, err)
+				}
+			}
+			mkCache(t, e.tree)
+			for check, fn := range checks {
+				if err := fn(spec); err != nil {
+					t.Errorf("%s, cache present: %v", check, err)
+				}
+			}
+		})
+	}
+}
+
+// The refusal names the cache and the cause.
+func TestCacheDirTextNamesTheCause(t *testing.T) {
+	e := newSpawnEnv(t, AgentsState{}, withCache)
+	err := e.b.verifyCacheSources(WorkerSpec{Name: "s", Cache: []SharedMount{{Rel: "caches/go-mod", Volume: cacheVolume}}})
+	if got := cacheDirText("s", err); !strings.Contains(got, `template cache "caches/go-mod" of s does not exist on the host`) {
+		t.Fatalf("%q", got)
 	}
 }

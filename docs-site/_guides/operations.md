@@ -354,28 +354,39 @@ templates:
 ```
 
 - **The trust rule.** Only trusted code on the host writes a cache: a job of your own that fills
-  `caches/go-mod` in the tree, on a timer or before you spawn. No agent, run, worker or manager
-  can write it, so every run reads what that job wrote and nothing a run left behind. Do not make
-  it the output of a run, and do not fill it from a workspace an agent writes.
+  `caches/go-mod` in the tree, on a timer or before you spawn. Once the manager holds the cache
+  read-only (see *adding one*), no agent, run, worker or manager can write it, so every run reads
+  what that job wrote and nothing a run left behind. Do not make it the output of a run, and do not
+  fill it from a workspace an agent writes.
 - **What a run gets.** The directory at `/cache/go-mod`, mounted read-only from outside the
   container: a write fails (`Read-only file system`). Point the tool at it from the image or the
   command (an environment variable or a flag of the tool), and check the tool can read a cache it
   cannot write; one that cannot needs a copy in the workspace.
-- **Adding one.** Create the directory in the tree as a real directory, outside every worker `dir`
-  and `dir_root`, fill it from the host, add the entry and run `lever apply` (it restarts the
-  broker). The manager mounts every cache read-only, so restart it too (`lever stop && lever up`):
-  until it has the mount, the broker refuses to start a run or agent of a template with a cache.
-  An agent's mounts are fixed when it is spawned, so a changed cache reaches new agents only; the
-  broker refuses to resume one whose record holds a cache mount the config no longer has.
+- **Adding one.** In this order, so the cache is never filled while the manager can write it:
+  1. Add the entry, and create the directory in the tree as a real, empty directory, outside every
+     worker `dir` and `dir_root` (the manager does not start without it).
+  2. Run `lever apply`. It restarts the broker, which refuses to start a run or agent of a
+     template with a cache until the manager holds it read-only.
+  3. Restart the manager (`lever stop && lever up`), which then mounts the cache read-only.
+  4. Run `lever doctor` and check the *manager read-only paths* row is green.
+  5. Only then empty the directory and fill it from the host. Content written in it before the
+     manager held it read-only is not trusted: the manager could have written it. An existing
+     directory you turn into a cache follows the same steps, and is emptied at step 5.
 - **Updating it.** Change the contents in place (write each file under a temporary name and rename
   it in), never the directory itself: a mount stays on the directory that existed at the start, so
   a replaced one leaves the manager on the old one, and doctor's *manager read-only paths* row
-  fails until it restarts.
+  fails until it restarts. Never hard-link a file into a cache; copy it. Lever looks for hard links
+  that leave a cache only when it creates the manager (a first `lever up`, or `lever up --fresh`),
+  not at each restart, and that walk reads every file, so it is slow on a large cache.
+- **Changing or dropping one.** An agent's mounts are fixed when it is spawned, so a changed cache
+  reaches new agents and runs only. A dropped cache stays mounted in the agents and runs that hold
+  it until they stop; the broker refuses to resume an agent whose record holds a cache mount the
+  config no longer has.
 - **What is refused.** A cache outside the tree, reached through a symbolic link, or overlapping a
   workspace, a shared folder, `manager.read_only`, lever's own directories or another template's
   cache (the same directory may serve several templates); a missing one, at the manager's start and
-  at each spawn or resume; and, at the manager's start, a file in it with a hard link outside it,
-  through which an agent could change it. See the [reference](/reference/config/#templates).
+  at each spawn or resume; and, when lever creates the manager, a file in it with a hard link
+  outside it, through which an agent could change it. See the [reference](/reference/config/#templates).
 
 ### Spawning over ssh
 

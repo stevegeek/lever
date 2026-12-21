@@ -346,6 +346,9 @@ func treeMountPlan(c Config, rec Record) ([]Mount, error) {
 	return out, nil
 }
 
+// bindMount is a --mount value. Its ro is not recursive: it holds the bind
+// itself, and a mount below src on the guest would stay writable inside.
+// Every source is a directory of the tree, which has no mount below it.
 func bindMount(src, dst string, ro bool) string {
 	s := "type=bind,src=" + src + ",dst=" + dst
 	if ro {

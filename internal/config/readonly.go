@@ -51,7 +51,7 @@ const readOnlyForbiddenChars = "$~:,"
 // So is every template's cache dir: only trusted host code writes it.
 func (a *App) ManagerTreeMounts() []TreeMount {
 	dirs := append(a.managerReadOnlyDirs(), a.templateDirRoots()...)
-	return a.treeMountPlan(append(dirs, a.templateCacheDirs()...), a.managerWrittenShared())
+	return a.treeMountPlan(append(dirs, a.TemplateCacheDirs()...), a.managerWrittenShared())
 }
 
 // templateDirRoots is every template's dir_root, cleaned.

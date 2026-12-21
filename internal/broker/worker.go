@@ -567,7 +567,7 @@ func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 // ErrReadOnlyOverlap refuses a worker workspace that is, contains or lies
 // inside a protected directory, which the worker would mount read-write.
 // This is the broker's on-disk check, on top of config validation.
-var ErrReadOnlyOverlap = errors.New("worker workspace overlaps a protected directory (manager.read_only or a shared folder)")
+var ErrReadOnlyOverlap = errors.New("worker workspace overlaps a protected directory (manager.read_only, a shared folder or a template cache)")
 
 // refuseReadOnlyOverlap compares case-folded: the host filesystem is usually
 // case-insensitive.
@@ -625,7 +625,7 @@ func refuseEscapingDir(root, rel string, noLinks bool) error {
 			return err
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 && noLinks {
-			return fmt.Errorf("%s: symbolic link refused (manager.read_only or a shared folder is configured, so this path must be reached through real directories only): %w", cur, fsutil.ErrEscapesTree)
+			return fmt.Errorf("%s: symbolic link refused (a protected directory is configured: manager.read_only, a shared folder or a template cache, so this path must be reached through real directories only): %w", cur, fsutil.ErrEscapesTree)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			resolved, err := filepath.EvalSymlinks(cur)
@@ -917,7 +917,7 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 		}
 		if errors.Is(err, ErrCacheDir) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name)+"; the record was kept", http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err)+"; the record was kept", http.StatusForbidden)
 			return false
 		}
 		if errors.Is(err, errDirIdentityChanged) {
@@ -927,7 +927,7 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 		}
 		if errors.Is(err, fsutil.ErrEscapesTree) || errors.Is(err, ErrReadOnlyOverlap) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace is reached through a symbolic link or overlaps a protected directory (manager.read_only or a shared folder); the record was kept", http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace is reached through a symbolic link or overlaps a protected directory (manager.read_only, a shared folder or a template cache); the record was kept", http.StatusForbidden)
 			return false
 		}
 		b.audit("worker", actor, "error", "resume "+spec.Name+": workspace dir: "+err.Error())
@@ -1010,6 +1010,14 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 			return
 		}
 	}
+	// The manager's pins first: the host checks below (the workspace, the
+	// shared folders, the caches) hold only while it cannot swap a
+	// directory for a link.
+	if err := b.checkSharedAccess(ctx, spec, false); err != nil {
+		b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
+		refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(spec.Name, err), http.StatusForbidden)
+		return
+	}
 	// Before the ticket: a refused workspace must not spend one.
 	if err := b.ensureWorkspaceDir(spec); err != nil {
 		if errors.Is(err, ErrSharedFolder) {
@@ -1019,7 +1027,7 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		}
 		if errors.Is(err, ErrCacheDir) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name), http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err), http.StatusForbidden)
 			return
 		}
 		if errors.Is(err, errDirIdentityChanged) {
@@ -1034,16 +1042,11 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		}
 		if errors.Is(err, ErrReadOnlyOverlap) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace overlaps a protected directory (manager.read_only or a shared folder)", http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace overlaps a protected directory (manager.read_only, a shared folder or a template cache)", http.StatusForbidden)
 			return
 		}
 		b.audit("worker", actor, "error", "start "+spec.Name+": workspace dir: "+err.Error())
 		refuse(w, ReasonRuntimeError, "workspace error", http.StatusInternalServerError)
-		return
-	}
-	if err := b.checkSharedAccess(ctx, spec, false); err != nil {
-		b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
-		refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(spec.Name, err), http.StatusForbidden)
 		return
 	}
 	if err := b.stageWorkerTicket(ctx, spec); err != nil {

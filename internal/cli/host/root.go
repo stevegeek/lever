@@ -32,7 +32,7 @@ func newRootWith(bf BackendFactory) *cobra.Command {
 		Version: cli.VersionString()}
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.AddCommand(cli.VersionCmd())
-	root.AddCommand(newProvisionCmd(bf), newDestroyCmd(bf), newStopCmd(bf), newDoctorCmd(bf), newHealthCmd(bf), newApplyCmd(bf), newUpCmd(bf), newReloadCmd(bf), newAttachCmd(bf), newHostMsgCmd(bf), newBrokerCmd(), newRevokeCmd(), newAcceptanceCmd(bf), newBackendsCmd(), newInitCmd(), newDirectiveCmd(), newWorkerCmd(), newAgentCmd(bf), newRemoteCmd(bf), newVoiceCmd(), newConversationCmd(bf), newManagerCmd(bf), newTreeCmd(bf), newServiceHostCmd(), newUsageCmd(), newIdentityCmd(), newChatCmd())
+	root.AddCommand(newProvisionCmd(bf), newDestroyCmd(bf), newStopCmd(bf), newDoctorCmd(bf), newHealthCmd(bf), newApplyCmd(bf), newUpCmd(bf), newReloadCmd(bf), newAttachCmd(bf), newHostMsgCmd(bf), newBrokerCmd(), newRevokeCmd(), newAcceptanceCmd(bf), newBackendsCmd(), newInitCmd(), newDirectiveCmd(), newWorkerCmd(), newAgentCmd(bf), newRemoteCmd(bf), newVoiceCmd(), newConversationCmd(bf), newManagerCmd(bf), newTreeCmd(bf), newServiceHostCmd(), newUsageCmd(), newIdentityCmd(), newChatCmd(), newHubCmd())
 	cli.RejectUnknownSubcommands(root)
 	silenceUsageOnRunErrors(root)
 	return root

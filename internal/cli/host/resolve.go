@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,6 +118,10 @@ func resolveJailBackend(factory BackendFactory, machine, backendFlag string) (st
 }
 
 func resolveJailBackendFor(factory BackendFactory, ia instanceApp, machine, backendFlag string) (string, backend.Backend, error) {
+	// Also with --machine: a hub's directory never names a jail.
+	if errors.Is(ia.err, config.ErrHubConfig) {
+		return "", nil, errHubNoJail
+	}
 	m, err := ia.machine(machine)
 	if err != nil {
 		return "", nil, err

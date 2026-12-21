@@ -49,6 +49,9 @@ func newStopCmd(factory BackendFactory) *cobra.Command {
 			// When targeting the current instance, stop the host broker too. Unlike
 			// destroy, staged runtime state (bootstrap ticket, manifest) is kept.
 			ia := loadInstanceApp()
+			if errors.Is(ia.err, config.ErrHubConfig) {
+				return errHubNoJail
+			}
 			if keepVM && ia.app == nil {
 				return usageError{errors.New("stop: --keep-vm needs an instance: run it from the instance root (no lever.yaml found)")}
 			}

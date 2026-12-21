@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -32,7 +33,12 @@ func newDoctorCmd(factory BackendFactory) *cobra.Command {
 		// A failed check is a diagnosis: exit non-zero without the usage text.
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, b, err := resolveJailBackend(factory, *machine, *backendFlag)
+			ia := loadInstanceApp()
+			// A hub's directory: the hub's rows, no backend (hub_doctor.go).
+			if errors.Is(ia.err, config.ErrHubConfig) && *machine == "" && *backendFlag == "" {
+				return runHubDoctor(cmd, ia.path)
+			}
+			_, b, err := resolveJailBackendFor(factory, ia, *machine, *backendFlag)
 			if err != nil {
 				return err
 			}

@@ -695,8 +695,10 @@ func (b *Broker) deliverForeign(ctx context.Context, key, id, inst string, from 
 	}
 	// The instance by 16 hex digits of its id, and whether config pins the
 	// key the server gives it (in a hub room it always does: handleForeign).
+	// A person counted as the operator had its key match the room's pin
+	// (rooms[].shared.operators), so it is pinned too, as on the page.
 	remote := "(remote)"
-	if _, match := b.pinnedKey(id, inst); !match {
+	if _, match := b.pinnedKey(id, inst); !match && !operator {
 		remote = "(remote, key not pinned)"
 	}
 	of := " of instance " + instanceDigits(inst) + " " + remote + "]"

@@ -740,6 +740,8 @@ H6="hub-rejoined-$$"
 r=$(hsend alice@a.test "$H6 said after B joined again" kh6); echo "      | ${r:0:200}"
 use B
 checkx "a new post of alice reaches bob" 'waitfor 30 inpane bob "$H6"'
+# On a failure, say why the hub's broker refused (its audit line).
+if ! inpane bob "$H6"; then grep 'op=chat' "$WORK/a/.lever-state/broker.log" 2>/dev/null | grep 'decision=error' | tail -3 | cut -c1-300 | sed 's/^/      | hub audit: /'; fi
 checkx "but nothing said while B was out of the room" '! inpane bob "$H4" && ! inpane bob "$H5"'
 
 say "a stopped agent of B is not woken by the hub room"

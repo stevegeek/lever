@@ -100,7 +100,6 @@ import {
   toMark,
   toMe,
   twoAgent,
-  remoteNames,
   unresolvedNote,
   unverifiedMark,
   wholeRoomAsk,
@@ -486,7 +485,6 @@ function render(toBottom) {
   const now = Date.now();
   lateShown = 0;
   const single = !!chat.agent;
-  const remote = remoteNames(chat.room);
   for (const m of sortedMessages(messages)) {
     const kind = classify(m);
     if (kind === 'hidden' || !shownHere(m)) continue;
@@ -523,7 +521,7 @@ function render(toBottom) {
       setText(mark, IMPORTED);
       row.append(mark);
     }
-    for (const d of imported ? [] : deliveryMarks(m, now, single, remote)) {
+    for (const d of imported ? [] : deliveryMarks(m, now, single)) {
       if (d.late) lateShown++;
       const mark = document.createElement('div');
       mark.className = d.bad ? 'fail' : 'fail late';

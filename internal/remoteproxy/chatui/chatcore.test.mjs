@@ -83,9 +83,7 @@ import {
   voiceErrorText,
   voiceRequestMs,
   thinkingShown,
-  REMOTE_SKIPPED,
   UNVERIFIED,
-  remoteNames,
   unverifiedMark,
 } from './chatcore.js';
 
@@ -893,8 +891,6 @@ test('a shared room: its flag, its label as text, the hub source, other instance
   // Not an agent of this page: no room of two, no wake, no state.
   assert.equal(twoAgent(room({ kind: 'dm', members: [ME, { kind: 'agent', name: 'w1', instance: OTHER }] })), '');
   assert.deepEqual(roomHandles(r, roster), ['w1', 'w2']);
-  assert.deepEqual([...remoteNames(r)], ['w1', 'w2']);
-  assert.deepEqual([...remoteNames(null)], []);
   const odd = room({ source: 'other', shared: 'yes', label: 'a\nb' });
   assert.deepEqual([odd.source, odd.shared, odd.label], ['', false, '']);
 });
@@ -914,11 +910,3 @@ test('the unverified mark: only on another instance\'s message, only for exactly
   assert.equal(mergeMessages(held, [remote({ unverified: true })]), true);
 });
 
-test('deliveryMarks: an agent of another instance that skipped is not running', () => {
-  const t0 = Date.parse('2026-12-12T10:00:00Z');
-  const own = m({ fromKind: 'user', mine: true, states: { w1: 'skipped', w2: 'skipped' } });
-  assert.deepEqual(deliveryMarks(own, t0, false, new Set(['w1'])).map((d) => d.text),
-    [`w1: ${REMOTE_SKIPPED}`, 'w2: not delivered: not running with a fresh session']);
-  assert.equal(REMOTE_SKIPPED, 'not delivered: the agent is not running');
-  assert.deepEqual(deliveryMarks(own, t0, true, new Set(['w1', 'w2'])).map((d) => [d.text, d.bad]), [[REMOTE_SKIPPED, true], [REMOTE_SKIPPED, true]]);
-});

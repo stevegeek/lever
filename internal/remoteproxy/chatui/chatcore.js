@@ -380,11 +380,6 @@ export function unverifiedMark(m) {
   return classify(m) === 'remote' && m.unverified === true ? UNVERIFIED : '';
 }
 
-// remoteNames is the names of the agents of other instances in room.
-export function remoteNames(room) {
-  return new Set(room ? room.members.filter((m) => m.kind === 'remote').map((m) => m.name) : []);
-}
-
 // toMe: the message names the reader (to holds its handle).
 export function toMe(m, handle) {
   return !!handle && m.to.some((t) => t.toLowerCase() === handle.toLowerCase());
@@ -393,8 +388,6 @@ export function toMe(m, handle) {
 // A person's own message carries a mark for each recipient agent that did
 // not get it now: queued, skipped, failed or expired, or pending past
 // PENDING_MS. In a room of two the agent is not named. now is in ms.
-// remote names the agents of other instances in the room: one of them
-// skipped is not running there (that instance holds nothing for later).
 export const PENDING_MS = 120000;
 export const NOT_DELIVERED = 'not delivered';
 export const NOT_CONFIRMED = 'delivery not confirmed';
@@ -405,14 +398,12 @@ const STATE_WORDS = {
   failed: NOT_DELIVERED,
   expired: 'not delivered: it did not run in time',
 };
-export const REMOTE_SKIPPED = 'not delivered: the agent is not running';
 
-export function deliveryMarks(m, now, single, remote) {
+export function deliveryMarks(m, now, single) {
   if (classify(m) !== 'mine') return [];
   const out = [];
   for (const [name, state] of Object.entries(m.states).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     let word = Object.hasOwn(STATE_WORDS, state) ? STATE_WORDS[state] : '';
-    if (state === 'skipped' && remote && remote.has(name)) word = REMOTE_SKIPPED;
     if (state === 'pending' && time(m) && now - time(m) > PENDING_MS) word = NOT_CONFIRMED;
     if (!word) continue;
     const bad = state === 'failed' || state === 'expired' || state === 'skipped';

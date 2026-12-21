@@ -51,7 +51,7 @@ func TestTemplateCacheLoads(t *testing.T) {
 	if pd := app.ProtectedDirs(); !strings.Contains(strings.Join(pd, ","), "caches/go-mod") {
 		t.Fatalf("ProtectedDirs = %v", pd)
 	}
-	if got := app.TemplateCacheDirs(); len(got) != 1 || got[0] != "caches/go-mod" {
+	if got := strings.Join(app.TemplateCacheDirs(), ","); got != "caches/go-mod,caches/npm" {
 		t.Fatalf("TemplateCacheDirs = %v", got)
 	}
 }

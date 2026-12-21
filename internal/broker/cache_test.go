@@ -204,9 +204,15 @@ func TestResumeChecksTheCache(t *testing.T) {
 		t.Fatalf("a refused resume reached the runtime %d times", n)
 	}
 
+	// A sound record passes the checks and reaches the runtime (whose
+	// static phase then keeps it from reading live).
 	vols = []agentrt.VolumeMount{cacheVolume}
-	if rec := resume(); rec.Code != http.StatusOK {
-		t.Fatalf("sound record: %d %s", rec.Code, rec.Body)
+	rec = resume()
+	e.rt.mu.Lock()
+	n = len(e.rt.resumed)
+	e.rt.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("sound record: %d %s, resumed %d", rec.Code, rec.Body, n)
 	}
 }
 

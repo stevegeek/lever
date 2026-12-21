@@ -83,6 +83,8 @@ import {
   voiceErrorText,
   voiceRequestMs,
   thinkingShown,
+  UNVERIFIED,
+  unverifiedMark,
 } from './chatcore.js';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
@@ -869,3 +871,42 @@ test('segments: a link is drawn from plain text only, not code, a block or a men
   assert.deepEqual(kinds('@boss see https://example.com/y'), ['mention:@boss', 'text: see ', 'link:https://example.com/y']);
   assert.deepEqual(kinds('mail a@b.example.com'), ['text:mail a@b.example.com']);
 });
+
+// ---- rooms shared with other instances ------------------------------------
+
+const OTHER = '22222222-3333-4444-8555-666666666666';
+
+test('a shared room: its flag, its label as text, the hub source, other instances\' agents read as remote', () => {
+  const r = room({ source: 'hub', shared: true, label: 'Joint plans', members: [ME,
+    { kind: 'agent', name: 'w1', instance: OTHER, instanceName: 'Lab two' },
+    { kind: 'agent', name: 'w2', instance: OTHER, instanceName: '<b>x</b>‮' },
+    { kind: 'agent', name: 'w3', instance: 'not-an-id', instanceName: 'x' },
+    { kind: 'agent', name: 'Bad', instance: OTHER }] });
+  assert.deepEqual([r.source, r.shared, r.label], ['hub', true, 'Joint plans']);
+  assert.deepEqual(r.members.slice(1), [
+    { kind: 'remote', name: 'w1', instance: OTHER, instanceName: 'Lab two' },
+    { kind: 'remote', name: 'w2', instance: OTHER, instanceName: '' },
+  ]);
+  assert.deepEqual(r.members.slice(1).map((x) => memberName(x, roster)), ['w1 (Lab two)', 'w2 (another instance)']);
+  // Not an agent of this page: no room of two, no wake, no state.
+  assert.equal(twoAgent(room({ kind: 'dm', members: [ME, { kind: 'agent', name: 'w1', instance: OTHER }] })), '');
+  assert.deepEqual(roomHandles(r, roster), ['w1', 'w2']);
+  const odd = room({ source: 'other', shared: 'yes', label: 'a\nb' });
+  assert.deepEqual([odd.source, odd.shared, odd.label], ['', false, '']);
+});
+
+test('the unverified mark: only on another instance\'s message, only for exactly true', () => {
+  const remote = (over) => m({ fromKind: 'remote', from: 'w1', instance: 'Lab two', ...over });
+  assert.equal(remote({ unverified: true }).unverified, true);
+  assert.equal(unverifiedMark(remote({ unverified: true })), UNVERIFIED);
+  assert.equal(UNVERIFIED, 'unverified: the sender\'s instance key does not match the key pinned here');
+  assert.equal(unverifiedMark(remote({ unverified: 'true' })), '');
+  assert.equal(unverifiedMark(remote({})), '');
+  assert.equal(m({ unverified: true }).unverified, undefined, 'a local message carries none');
+  assert.equal(unverifiedMark(m({ unverified: true })), '');
+  // A change of the mark is a change to draw.
+  const held = new Map();
+  mergeMessages(held, [remote({})]);
+  assert.equal(mergeMessages(held, [remote({ unverified: true })]), true);
+});
+

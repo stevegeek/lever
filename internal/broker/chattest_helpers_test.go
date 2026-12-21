@@ -32,6 +32,10 @@ type fakeChat struct {
 	tamper func([]msgstore.Message) []msgstore.Message
 	posts  int
 	dir    []chatclient.SharedRoom
+	// dirCalls counts the Directory calls answered.
+	dirCalls int
+	// postCheck, when set, may refuse a post as the server would.
+	postCheck func(m msgstore.Message) error
 }
 
 func newFakeChat(t *testing.T) *fakeChat {
@@ -82,6 +86,14 @@ func (f *fakeChat) Post(_ context.Context, m msgstore.Message) (uint64, error) {
 	if err := f.err(); err != nil {
 		return 0, err
 	}
+	f.mu.Lock()
+	check := f.postCheck
+	f.mu.Unlock()
+	if check != nil {
+		if err := check(m); err != nil {
+			return 0, err
+		}
+	}
 	stored, err := f.st.Post(m)
 	if errors.Is(err, msgstore.ErrKeyReused) {
 		return 0, &chatclient.Error{Status: 409, Word: chatserver.WordKeyReused, Message: &stored}
@@ -126,7 +138,14 @@ func (f *fakeChat) Directory(_ context.Context) ([]chatclient.SharedRoom, error)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.dirCalls++
 	return append([]chatclient.SharedRoom{}, f.dir...), nil
+}
+
+func (f *fakeChat) directoryCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dirCalls
 }
 
 func (f *fakeChat) setDirectory(d []chatclient.SharedRoom) {

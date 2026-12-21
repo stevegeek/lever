@@ -3,6 +3,8 @@ package host
 import (
 	"context"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,7 +109,7 @@ func TestCentralChatServe(t *testing.T) {
 	stateDir := filepath.Join(dir, "state")
 	cfgPath := filepath.Join(dir, "chat-server.yaml")
 	body := "listen: 127.0.0.1:17443\nstate: " + stateDir + "\nname: relay\ninstances:\n  - card: home.card.json\n    fingerprint: \"" +
-		card.Fingerprint() + "\"\n    quota: {posts: 5}\n"
+		card.Fingerprint() + "\"\n    quota: {posts: 5}\nshared: {store_mib: 3}\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +121,8 @@ func TestCentralChatServe(t *testing.T) {
 		t.Fatal("a second server on the same state directory")
 	}
 	q := cfg.Quotas[inst.ID()]
-	if len(cfg.Pins) != 1 || !cfg.Pins[0].Equal(inst.Pin()) || q.Posts != 5 || q.Conns != chatserver.DefaultQuota.Conns {
+	if len(cfg.Pins) != 1 || !cfg.Pins[0].Equal(inst.Pin()) || q.Posts != 5 || q.Conns != chatserver.DefaultQuota.Conns ||
+		cfg.SharedStore != 3<<20 {
 		t.Fatalf("config %+v", cfg)
 	}
 	fp := cfg.Server.Fingerprint()
@@ -250,6 +253,22 @@ func TestPrintAdminStateCleansText(t *testing.T) {
 	}
 }
 
+// The list shows a request's fingerprint to compare, but its approve line
+// never carries it: the operator types the one sent by another channel.
+func TestPrintAdminStateApproveLineHasNoFingerprint(t *testing.T) {
+	var out strings.Builder
+	fp := "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+	printAdminState(&out, chatserver.AdminState{Pending: []chatserver.AdminPending{{ID: "req1", Name: "n", Addr: "a", Fingerprint: fp}}})
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "approve") && strings.Contains(line, fp) {
+			t.Fatalf("approve line carries the request's fingerprint: %q", line)
+		}
+	}
+	if !strings.Contains(out.String(), "approve req1 \"<the fingerprint its operator sent you>\"") || !strings.Contains(out.String(), "fingerprint "+fp) {
+		t.Fatalf("list: %q", out.String())
+	}
+}
+
 func TestChatAdminWebPrintsTheLink(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
@@ -289,10 +308,46 @@ func TestChatAdminWebPrintsTheLink(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx); close(done) }()
-	defer func() { stop(); <-done }()
 	out, err := run()
 	tok, _ := chatserver.ReadAdminToken(stateDir)
+	stop()
+	<-done
 	if err != nil || strings.TrimSpace(out) != "http://127.0.0.1:17450/#"+tok || len(tok) != 64 {
 		t.Fatalf("web: %v %q", err, out)
+	}
+	// With the server down, a page that copies the public parts (status,
+	// title, a CSP header) on its port gets no link: the admin socket does
+	// not answer for it.
+	ln, err := net.Listen("tcp", "127.0.0.1:17450")
+	if err != nil {
+		t.Fatal(err)
+	}
+	squat := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		_, _ = io.WriteString(w, "<title>Chat server admin</title>")
+	})}
+	go func() { _ = squat.Serve(ln) }()
+	defer squat.Close()
+	if out, err := run(); err == nil || strings.Contains(out, tok) {
+		t.Fatalf("link printed for a squatter: %v %q", err, out)
+	}
+}
+
+func TestSameTCPAddr(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"127.0.0.1:7444", "127.0.0.1:7444", true},
+		{"[::1]:7444", "[0:0:0:0:0:0:0:1]:7444", true},
+		{"127.0.0.1:7444", "127.0.0.1:7445", false},
+		{"127.0.0.1:7444", "127.0.0.2:7444", false},
+		{"127.0.0.1:0", "127.0.0.1:0", false},
+		{"", "127.0.0.1:7444", false},
+		{"localhost:7444", "localhost:7444", false},
+	} {
+		if got := sameTCPAddr(c.a, c.b); got != c.want {
+			t.Errorf("sameTCPAddr(%q, %q) = %v", c.a, c.b, got)
+		}
 	}
 }

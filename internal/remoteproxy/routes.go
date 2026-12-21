@@ -210,6 +210,7 @@ func routeRows() []route {
 		// Rooms made on the page.
 		{method: "POST", pattern: "/lever/api/rooms", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomCreate},
 		{method: "GET", pattern: "/lever/api/rooms/candidates", act: ActRoomsAdmin, serve: serveRoomCandidates},
+		{method: "GET", pattern: "/lever/api/rooms/instances", act: ActRoomsAdmin, serve: serveRoomInstances},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/members", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(true)},
 		{method: "POST", pattern: "/lever/api/rooms/{room}/members/remove", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomMember(false)},
 		{method: "DELETE", pattern: "/lever/api/rooms/{room}", act: ActRoomsAdmin, rule: ruleJSON, serve: serveRoomDelete},
@@ -304,8 +305,8 @@ func segmentOK(name, v string) bool {
 	case "room":
 		// The room's package checks the id; here it is bounded, and a
 		// character a URL or a log could read two ways is refused. The
-		// candidates route's word is never a room.
-		if v == "" || len(v) > maxRoomSegment || v == config.ReservedRoomName {
+		// words of the candidates and instances routes are never a room.
+		if v == "" || len(v) > maxRoomSegment || config.IsReservedRoomName(v) {
 			return false
 		}
 		for _, c := range []byte(v) {

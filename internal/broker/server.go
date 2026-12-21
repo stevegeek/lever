@@ -201,6 +201,7 @@ func (b *Broker) OperatorHandler() http.Handler {
 	mux.HandleFunc("POST "+PathOperatorRoomsRemove, b.handleOperatorRoomsRemove)
 	mux.HandleFunc("POST "+PathOperatorRoomsDelete, b.handleOperatorRoomsDelete)
 	mux.HandleFunc("GET "+PathOperatorRoomsCands, b.handleOperatorRoomsCandidates)
+	mux.HandleFunc("GET "+PathOperatorRoomsInstances, b.handleOperatorRoomsInstances)
 	return mux
 }
 
@@ -252,8 +253,11 @@ func (b *Broker) ServeListeners(ctx context.Context, jailLn, adminLn, directiveL
 	if b.queueLoopEnabled() {
 		go b.runQueueLoop(ctx)
 	}
-	if b.sharedEnabled() {
+	if b.runsSharedFeed() {
 		go b.runSharedFeed(ctx)
+	}
+	if b.roomsAdmin != nil && b.book != nil {
+		go b.runSharedReconcile(ctx)
 	}
 	jailSrv := b.jailServer(tlsCfg, onLapse)
 	adminSrv := &http.Server{

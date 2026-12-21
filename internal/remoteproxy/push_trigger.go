@@ -14,7 +14,8 @@ import (
 
 // A push check reads a room's newest page as the login and pushes for the
 // newest message there that is for the login: one that mentions its handle,
-// or an agent's post to the whole room (plan 3.4), unread, and newer than
+// or an agent's post to the whole room (plan 3.4; an agent of another
+// instance in a shared room counts too), unread, and newer than
 // the mark of the last decision. Only a member has a read mark and an
 // unread count, so a room an operator reads but is not in never pushes.
 // The mark is stored before the push goes out, so a restart never sends one
@@ -66,7 +67,10 @@ func newerRow(at time.Time, id string, than time.Time, thanID string) bool {
 
 // pushesFor reports whether m asks the reader whose handle is handle for a
 // push: a message of another party (no system line, no imported row) that
-// mentions the handle, or an agent's post to the whole room.
+// mentions the handle, or an agent's post to the whole room: one of this
+// instance's agents, or of another instance's in a shared room (a remote
+// message with an agent's name; one a person of that instance wrote does
+// not push, as a local person's does not).
 func pushesFor(m ChatMessage, handle string) bool {
 	if m.Mine || m.Imported || m.Kind != "msg" {
 		return false
@@ -74,7 +78,8 @@ func pushesFor(m ChatMessage, handle string) bool {
 	if handle != "" && slices.Contains(m.To, handle) {
 		return true
 	}
-	return m.FromKind == "agent" && len(m.To) == 0
+	agent := m.FromKind == "agent" || m.FromKind == "remote" && m.From != "" && m.Person == ""
+	return agent && len(m.To) == 0
 }
 
 // errCheck: the check decided nothing (the store failed); it is retried.

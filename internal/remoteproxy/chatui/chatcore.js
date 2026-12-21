@@ -70,6 +70,7 @@ export function shown(node, text) {
 // out, so no path is ever built from a malformed one.
 export const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.r[0-9a-f]{32}$/;
 const KINDS = new Set(['dm', 'agent', 'room', 'page']);
+const SOURCES = new Set(['config', 'page', 'hub']);
 const TIERS = new Set(['operator', 'contact']);
 const ROOMS_MAX = 512;
 const MEMBERS_MAX = 128;
@@ -78,11 +79,21 @@ const UNREAD_MAX = 99;
 const UNREAD_KEEP = UNREAD_MAX + 1;
 const PREVIEW_MAX = 80;
 
+// INSTANCE_ID is an instance's id (a UUID v4), as a shared room's member
+// of another instance carries it.
+export const INSTANCE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 // member is a room member as the page shows it, or null: an agent by its
 // config name, a person by handle (none: ''), its tier, and its login only
-// when the list carries one (an operator's reading).
+// when the list carries one (an operator's reading). An agent of another
+// instance (a shared room) is kind 'remote', with its instance's id and the
+// name that instance gives itself: shown, never a control of this page.
 function member(m, states) {
   if (!m || typeof m !== 'object') return null;
+  if (m.kind === 'agent' && m.instance !== undefined) {
+    if (!NAME.test(str(m.name)) || !INSTANCE_ID.test(str(m.instance))) return null;
+    return { kind: 'remote', name: m.name, instance: m.instance, instanceName: INSTANCE.test(str(m.instanceName)) ? m.instanceName : '' };
+  }
   if (m.kind === 'agent') {
     if (!NAME.test(str(m.name))) return null;
     return { kind: 'agent', name: m.name, state: states.has(str(m.state)) ? m.state : 'unknown' };
@@ -110,7 +121,11 @@ export function roomList(body) {
       id: r.id,
       name: oneLine(r.name, 80),
       kind: KINDS.has(str(r.kind)) ? r.kind : 'room',
-      source: r.source === 'config' || r.source === 'page' ? r.source : '',
+      source: SOURCES.has(str(r.source)) ? r.source : '',
+      // On the central server; label is the name the server or the hub
+      // gives it, the other side's word, shown as text.
+      shared: r.shared === true,
+      label: INSTANCE.test(str(r.label)) ? r.label : '',
       canPost: r.canPost === true,
       canChange: r.canChange === true,
       contacts: r.contacts === true,
@@ -151,6 +166,7 @@ function personName(m) {
 export function memberName(m, roster) {
   if (isMe(m, roster)) return 'you';
   if (m.kind === 'agent') return m.name;
+  if (m.kind === 'remote') return `${m.name} (${m.instanceName || 'another instance'})`;
   return m.tier === 'contact' ? `${personName(m)} (contact)` : personName(m);
 }
 
@@ -196,7 +212,7 @@ export function roomHandles(room, roster) {
   const out = [];
   for (const m of room.members) {
     if (isMe(m, roster)) continue;
-    const h = m.kind === 'agent' ? m.name : m.handle;
+    const h = m.kind === 'agent' || m.kind === 'remote' ? m.name : m.handle;
     if (h && !out.includes(h)) out.push(h);
   }
   return out;
@@ -226,7 +242,7 @@ export function historyItems(body) {
 const FROM_KINDS = new Set(['agent', 'user', 'system', 'remote']);
 // INSTANCE is the name another instance gives itself, as plain text: it is
 // that instance's own word and is shown, never acted on.
-const INSTANCE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/;
+export const INSTANCE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/;
 // PERSON is a login at another instance (an email address in practice), as
 // plain text: no white space, control or format character.
 const PERSON = /^[^\s\p{Cc}\p{Cf}]{1,320}$/u;
@@ -257,8 +273,10 @@ export function messageItem(m) {
     time: str(m.time),
     states,
     imported: m.imported === true,
-    // Only a remote message has one: the name its instance gives itself.
-    ...(m.fromKind === 'remote' ? { instance: INSTANCE.test(str(m.instance)) ? m.instance : '', person: PERSON.test(str(m.person)) ? m.person : '' } : {}),
+    // Only a remote message has one: the name its instance gives itself,
+    // and whether its key is not the one this instance pins for it.
+    ...(m.fromKind === 'remote' ? { instance: INSTANCE.test(str(m.instance)) ? m.instance : '', person: PERSON.test(str(m.person)) ? m.person : '',
+      unverified: m.unverified === true } : {}),
   };
 }
 
@@ -299,7 +317,7 @@ export function mergeMessages(map, items) {
   for (const m of items) {
     if (!m || !m.id) continue;
     const old = map.get(m.id);
-    if (!old || old.text !== m.text || old.seq !== m.seq || !sameStates(old.states, m.states) || old.imported !== m.imported) {
+    if (!old || old.text !== m.text || old.seq !== m.seq || !sameStates(old.states, m.states) || old.imported !== m.imported || old.unverified !== m.unverified) {
       map.set(m.id, m);
       changed = true;
     }
@@ -350,6 +368,16 @@ export function fromName(m, roster) {
       return m.tier === 'contact' && roster && roster.tier === 'operator' ? `${who} (contact)` : who;
     }
   }
+}
+
+// UNVERIFIED marks a message of another instance whose key, as the server
+// gives it, is not the one this instance pins for that instance: the server
+// could have written it.
+export const UNVERIFIED = 'unverified: the sender\'s instance key does not match the key pinned here';
+
+// unverifiedMark is the mark a message carries, or ''.
+export function unverifiedMark(m) {
+  return classify(m) === 'remote' && m.unverified === true ? UNVERIFIED : '';
 }
 
 // toMe: the message names the reader (to holds its handle).

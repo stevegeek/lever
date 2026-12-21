@@ -164,7 +164,7 @@ func pageMessage(m broker.ChatMessage) (remoteproxy.ChatMessage, bool) {
 		return remoteproxy.ChatMessage{}, false
 	}
 	out := remoteproxy.ChatMessage{ID: m.ID, Seq: m.Seq, Kind: m.Kind, FromKind: m.FromKind, Mine: m.Mine,
-		Text: m.Text, Time: m.Time, Imported: m.Imported}
+		Text: m.Text, Time: m.Time, Imported: m.Imported, Unverified: m.Unverified && m.FromKind == "remote"}
 	if pageName.MatchString(m.From) {
 		out.From = m.From
 	}
@@ -224,12 +224,15 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 		return remoteproxy.ChatRoom{}, false
 	}
 	out := remoteproxy.ChatRoom{ID: r.ID, Kind: r.Kind, CanPost: r.CanPost, CanChange: r.CanChange,
-		Contacts: r.Contacts, Unread: r.Unread, Members: []remoteproxy.ChatMember{}}
+		Contacts: r.Contacts, Unread: r.Unread, Shared: r.Shared, Members: []remoteproxy.ChatMember{}}
 	if roomName.MatchString(r.Name) {
 		out.Name = r.Name
 	}
+	if pageInstance.MatchString(r.Label) {
+		out.Label = r.Label
+	}
 	switch r.Source {
-	case "config", "page":
+	case "config", "page", "hub":
 		out.Source = r.Source
 	}
 	for _, m := range r.Members {
@@ -237,6 +240,10 @@ func pageRoom(r broker.ChatRoom) (remoteproxy.ChatRoom, bool) {
 			break
 		}
 		switch {
+		case m.Instance != "":
+			if inst, name, ok := foreignMember(m); ok {
+				out.Members = append(out.Members, remoteproxy.ChatMember{Kind: "agent", Name: m.Name, Instance: inst, InstanceName: name})
+			}
 		case m.Kind == "agent" && pageName.MatchString(m.Name):
 			out.Members = append(out.Members, remoteproxy.ChatMember{Kind: "agent", Name: m.Name})
 		case m.Kind == "user":

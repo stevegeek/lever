@@ -88,6 +88,34 @@ func TestConfigHashUnchangedWithoutClaudeKeys(t *testing.T) {
 	}
 }
 
+// Each field of chat.server changes the hash, so `lever apply` restarts a
+// broker that would keep the old URL, pinned key or admin client.
+func TestConfigHashFollowsTheChatServer(t *testing.T) {
+	mk := func(edit func(*config.ChatServer)) string {
+		app := &config.App{Name: "hello", Backend: "orbstack", Tree: "/tmp/tree", Chat: config.Chat{Server: config.ChatServer{
+			URL: "https://relay.example.com:7443", Card: "/etc/lever/server.card",
+			Fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9", AdminSocket: "/srv/chat/admin/admin.sock"}}}
+		if edit != nil {
+			edit(&app.Chat.Server)
+		}
+		return ConfigHash(app)
+	}
+	base := mk(nil)
+	if base == "" || base != mk(nil) {
+		t.Fatal("hash not deterministic")
+	}
+	for name, edit := range map[string]func(*config.ChatServer){
+		"url":          func(s *config.ChatServer) { s.URL = "https://other.example.com:7443" },
+		"fingerprint":  func(s *config.ChatServer) { s.Fingerprint = "0000 91c0 77de 0b14 5a6e c2d1 08f3 e4b9" },
+		"admin_socket": func(s *config.ChatServer) { s.AdminSocket = "/srv/other/admin.sock" },
+		"no socket":    func(s *config.ChatServer) { s.AdminSocket = "" },
+	} {
+		if mk(edit) == base {
+			t.Errorf("changing chat.server %s must change the hash", name)
+		}
+	}
+}
+
 // TestConfigHashFollowsTheRemoteLogins: the broker routes a message by its
 // sender label, so replacing one allowed login with another (same count, same
 // on/off) must restart it.

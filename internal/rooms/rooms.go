@@ -3,11 +3,13 @@
 // room's stored messages only if it is a member, and an operator login may
 // also read every room of its instance.
 //
-// Rooms are computed from three inputs: the host's config (Config), the
-// broker's registry of spawned agents (Registry), and the room book of rooms
-// made on the page (Book), which only the broker writes. Nothing an agent or
-// a web request says can make a room, name one or add a member, so no
-// function here takes membership from a caller.
+// Rooms are computed from four inputs: the host's config (Config), the
+// broker's registry of spawned agents (Registry), the room book of rooms
+// made on the page (Book), which only the broker writes, and the hub rooms
+// this instance joined on the central server (Hub), which the broker
+// derives from the server's directory by HubJoin. Nothing an agent or a web
+// request says can make a room, name one or add a member, so no function
+// here takes membership from a caller.
 //
 // Table.May is the only place membership is decided, and Table.Address the
 // only place a message's recipients are chosen. Between, Peers and Rooms are
@@ -88,8 +90,9 @@ type Named struct {
 	Shared *Shared `json:",omitempty"`
 }
 
-// Shared is a room's place on the central chat server. A shared room has
-// agents only.
+// Shared is a room's place on the central chat server. A configured shared
+// room holds agents and the people its config lists (never a contact); a
+// shared page room holds people only.
 type Shared struct {
 	ID string // the server's id of the room
 	// Operators are people of other instances that this instance counts as
@@ -118,6 +121,108 @@ type Config struct {
 	RoomContacts []string            `json:",omitempty"` // contacts that may be members of a configured or page room
 	Handles      map[string]string   `json:",omitempty"` // login -> handle; absent = no handle
 	Named        []Named
+	// SharedServer is the pinned central server's instance id: a shared page
+	// room or a hub room is a room only if the server owns its id.
+	SharedServer string `json:",omitempty"`
+	// Pins are other instances' keys (config's chat.instances): instance id
+	// -> fingerprint as 32 lower-case hex digits.
+	Pins map[string]string `json:",omitempty"`
+	// Hub is config's chat.hub; nil: this instance joins no hub room.
+	Hub *HubPin `json:",omitempty"`
+}
+
+// HubPin is the instance whose rooms this instance joins (chat.hub):
+// Instance is pinned in Config.Pins, Agents are the manager or config
+// workers that may join, Operators the hub's logins this instance counts as
+// its operator in a hub room, and MaxRooms bounds the hub rooms (1 to
+// MaxHubRooms).
+type HubPin struct {
+	Instance  string
+	Operators []string `json:",omitempty"`
+	Agents    []string
+	MaxRooms  int
+}
+
+// MaxHubRooms bounds HubPin.MaxRooms: with the 16 configured shared rooms it
+// is the 64 rooms one directory answer of the chat server may hold.
+const MaxHubRooms = 48
+
+// HubRoom is one room of the hub this instance joined: the server's id and
+// this instance's agents in it, as HubJoin answered.
+type HubRoom struct {
+	ID     string
+	Agents []string
+}
+
+// Hub is the table's view of the hub rooms joined, read once per look like
+// Book. A nil Hub means there are none. The broker answers from a snapshot
+// it keeps; HubRooms must not wait on anything that may call the table.
+type Hub interface{ HubRooms() []HubRoom }
+
+// DirRoom is one room of the chat server's directory, as HubJoin reads it.
+type DirRoom struct {
+	ID      string
+	Members []DirMember
+}
+
+// DirMember is one member instance of a directory room: its id, the
+// fingerprint of the key the server gives it (32 lower-case hex digits),
+// and the agents the server lets it name there.
+type DirMember struct {
+	Instance, Fingerprint string
+	Agents                []string
+}
+
+// The fixed words HubJoin answers when it refuses a room.
+const (
+	HubWhyOwner       = "owner"        // the room id is not owned by the pinned server
+	HubWhyKey         = "hub-key"      // the hub is not a member, or not with its pinned key
+	HubWhyThirdMember = "third-member" // a member that is neither the hub nor this instance
+	HubWhyNoAgent     = "no-agent"     // no agent of this instance that chat.hub lists is in the room
+)
+
+// HubJoin is the whole rule of joining a hub room: room is joined when the
+// pinned server owns its id, the hub is a member with the key pins gives
+// it, its members are exactly the hub and this instance (self, listed once
+// each), and this instance's agents there include one of pin.Agents.
+// agents is that intersection, sorted; why is "" when the room is joined,
+// else one of the HubWhy words, checked in that order.
+func HubJoin(pin HubPin, pins map[string]string, server, self string, room DirRoom) (agents []string, why string) {
+	if owner, ok := ids.RoomOwner(room.ID); !ok || server == "" || owner != server {
+		return nil, HubWhyOwner
+	}
+	var hub, mine *DirMember
+	third := false
+	for i := range room.Members {
+		m := &room.Members[i]
+		switch {
+		case m.Instance == pin.Instance && hub == nil:
+			hub = m
+		case m.Instance == self && self != pin.Instance && mine == nil:
+			mine = m
+		default:
+			third = true
+		}
+	}
+	fp := pins[pin.Instance]
+	if hub == nil || fp == "" || hub.Fingerprint != fp {
+		return nil, HubWhyKey
+	}
+	if third {
+		return nil, HubWhyThirdMember
+	}
+	if mine != nil {
+		for _, a := range mine.Agents {
+			if slices.Contains(pin.Agents, a) && !slices.Contains(agents, a) {
+				agents = append(agents, a)
+			}
+		}
+	}
+	if len(agents) == 0 {
+		return nil, HubWhyNoAgent
+	}
+	slices.Sort(agents)
+	return agents, ""
 }
 
 // Spawned is what the broker's registry and templates say about a spawned
@@ -143,6 +248,9 @@ type Registry interface {
 type PageRoom struct {
 	Key, Name string  // Key is "page:<32 hex>"
 	Members   []Party // already checked by the broker against the registry
+	// Shared is the room's place on the central server; nil for a room that
+	// never leaves this instance. A shared page room holds people only.
+	Shared *Shared
 }
 
 // Book is the table's view of the rooms made on the page, read at every
@@ -155,6 +263,16 @@ const (
 	agentPrefix = "agent:"
 	namedPrefix = "room:"
 	pagePrefix  = "page:"
+	// HubPrefix is a hub room's key: "hub:" and the 32 hex digits of the
+	// server's room id after its ".r".
+	HubPrefix = "hub:"
+)
+
+// Shared room sources, as SharedSource answers.
+const (
+	SourceConfig = "config"
+	SourcePage   = "page"
+	SourceHub    = "hub"
 )
 
 // nameRE is config's agent and room name rule (config/validate.go). It is
@@ -165,8 +283,33 @@ var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // pageKeyRE is a page room's key: "page:" and 32 lower-case hex digits.
 var pageKeyRE = regexp.MustCompile(`^page:[0-9a-f]{32}$`)
 
+// hex32RE is a fingerprint as the table holds it.
+var hex32RE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // ValidPageKey reports whether key has the form of a page room's key.
 func ValidPageKey(key string) bool { return pageKeyRE.MatchString(key) }
+
+// HubKey is the local key of the hub room with the server's id: "hub:" and
+// the id's 32 hex digits; "" for a string that is not a room id. Derived
+// from the id alone: nothing the server or the hub names reaches it.
+func HubKey(id string) string {
+	if _, ok := ids.RoomOwner(id); !ok {
+		return ""
+	}
+	_, tail, _ := strings.Cut(id, ".r")
+	return HubPrefix + tail
+}
+
+// HubName is how agents and the envelope name a hub room: "hub-" and all
+// 32 hex digits of its key, so the server, which chooses room ids, cannot
+// give two rooms one name; "" for a key that is not a hub key.
+func HubName(key string) string {
+	tail, ok := strings.CutPrefix(key, HubPrefix)
+	if !ok || !hex32RE.MatchString(tail) {
+		return ""
+	}
+	return "hub-" + tail
+}
 
 // namedRoom is a configured room as the table holds it.
 type namedRoom struct {
@@ -192,6 +335,10 @@ type Table struct {
 	namedIdx     map[string]int
 	reg          Registry
 	book         Book
+	server       string            // Config.SharedServer
+	pins         map[string]string // Config.Pins
+	hubPin       *HubPin           // Config.Hub
+	hub          Hub
 }
 
 // New builds the table. It refuses malformed or duplicate names, a login
@@ -201,8 +348,12 @@ type Table struct {
 // RoomContacts entry that is not a contact, and a handle that is malformed,
 // repeated, an agent's name or for an unknown login: config validation
 // already refuses these, and a table built from bad input would decide on
-// guesses. A nil Registry means no spawned agents; a nil Book no page rooms.
-func New(c Config, r Registry, book Book) (*Table, error) {
+// guesses. It also refuses a malformed server id or pin, and a hub that is
+// not pinned, lists an agent that is not the manager or a config worker or
+// a malformed login, or bounds its rooms outside 1 to MaxHubRooms. A nil
+// Registry means no spawned agents; a nil Book no page rooms; a nil Hub no
+// hub rooms.
+func New(c Config, r Registry, book Book, hub Hub) (*Table, error) {
 	if !nameRE.MatchString(c.Manager) {
 		return nil, fmt.Errorf("rooms: manager %q must match %s", c.Manager, nameRE)
 	}
@@ -216,6 +367,17 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 		namedIdx:     map[string]int{},
 		reg:          r,
 		book:         book,
+		server:       c.SharedServer,
+		pins:         map[string]string{},
+	}
+	if c.SharedServer != "" && !ids.ValidInstance(c.SharedServer) {
+		return nil, fmt.Errorf("rooms: shared server %q is not an instance id", c.SharedServer)
+	}
+	for inst, fp := range c.Pins {
+		if !ids.ValidInstance(inst) || !hex32RE.MatchString(fp) {
+			return nil, fmt.Errorf("rooms: pin of %q must be an instance id and 32 lower-case hex digits", inst)
+		}
+		t.pins[inst] = fp
 	}
 	for _, w := range c.Workers {
 		if !nameRE.MatchString(w) {
@@ -336,37 +498,132 @@ func New(c Config, r Registry, book Book) (*Table, error) {
 		t.namedIdx[n.Name] = i
 		t.named = append(t.named, nr)
 	}
+	if h := c.Hub; h != nil {
+		switch {
+		case c.SharedServer == "":
+			return nil, errors.New("rooms: a hub needs the shared server")
+		case t.pins[h.Instance] == "":
+			return nil, fmt.Errorf("rooms: hub %q is not pinned", h.Instance)
+		case h.MaxRooms < 1 || h.MaxRooms > MaxHubRooms:
+			return nil, fmt.Errorf("rooms: hub rooms bound %d must be 1 to %d", h.MaxRooms, MaxHubRooms)
+		}
+		for _, a := range h.Agents {
+			if !configAgent(a) {
+				return nil, fmt.Errorf("rooms: hub lists agent %q, which is not the manager or a config worker", a)
+			}
+		}
+		for _, l := range h.Operators {
+			if !ids.ValidLogin(l) {
+				return nil, fmt.Errorf("rooms: hub operator %q is not a login", l)
+			}
+		}
+		hp := HubPin{Instance: h.Instance, Operators: slices.Clone(h.Operators), Agents: slices.Clone(h.Agents), MaxRooms: h.MaxRooms}
+		t.hubPin = &hp
+		t.hub = hub
+	}
 	return t, nil
+}
+
+// Pin is the fingerprint config pins for instance (chat.instances).
+func (t *Table) Pin(instance string) (fingerprint string, ok bool) {
+	if t == nil {
+		return "", false
+	}
+	fp, ok := t.pins[instance]
+	return fp, ok
+}
+
+// sharedRef is one shared room on one look: its local key, the server's
+// id, the operators config pins for it, and where it comes from.
+type sharedRef struct {
+	key, id   string
+	operators []SharedOperator
+	source    string
+}
+
+// shared is every shared room on one look: configured rooms in config
+// order, then shared page rooms in book order, then hub rooms in id order.
+// An id is one room: pageRooms and hubRooms drop an id an earlier source
+// has.
+func (v view) shared() []sharedRef {
+	var out []sharedRef
+	for _, n := range v.named {
+		if n.shared != nil {
+			out = append(out, sharedRef{key: NamedRoom(n.name), id: n.shared.ID, operators: n.shared.Operators, source: SourceConfig})
+		}
+	}
+	for _, pr := range v.pages {
+		if pr.Shared != nil {
+			out = append(out, sharedRef{key: pr.Key, id: pr.Shared.ID, operators: pr.Shared.Operators, source: SourcePage})
+		}
+	}
+	for _, h := range v.hubs {
+		out = append(out, sharedRef{key: h.key, id: h.id, source: SourceHub})
+	}
+	return out
 }
 
 // SharedID is the central server's id of a shared room; ok is false for any
 // other key.
 func (t *Table) SharedID(key string) (id string, ok bool) {
-	name, named := strings.CutPrefix(key, namedPrefix)
-	if !named {
+	if t == nil || !maybeShared(key) {
 		return "", false
 	}
-	i, found := t.namedIdx[name]
-	if !found || t.named[i].shared == nil {
-		return "", false
+	for _, s := range t.look().shared() {
+		if s.key == key {
+			return s.id, true
+		}
 	}
-	return t.named[i].shared.ID, true
+	return "", false
+}
+
+// maybeShared is false for a key no shared room can have (dm: and agent:
+// rooms), so asking about one reads neither the book nor the hub.
+func maybeShared(key string) bool {
+	return strings.HasPrefix(key, namedPrefix) || strings.HasPrefix(key, pagePrefix) || strings.HasPrefix(key, HubPrefix)
+}
+
+// SharedSource is where the shared room key comes from: SourceConfig,
+// SourcePage or SourceHub; "" for any other key.
+func (t *Table) SharedSource(key string) string {
+	if t == nil || !maybeShared(key) {
+		return ""
+	}
+	for _, s := range t.look().shared() {
+		if s.key == key {
+			return s.source
+		}
+	}
+	return ""
 }
 
 // SharedOperatorPin is the fingerprint of the key that instance must have
 // for this instance to count its person login, in the shared room with the
 // server's id, as its operator: the config lists exactly that pair, in that
 // room. ok is false for any other pair. The caller compares the fingerprint
-// with the key the server's member list gives that instance.
+// with the key the server's member list gives that instance. In a hub room
+// the pair is the hub and a login of HubPin.Operators, and the fingerprint
+// the hub's pin.
 func (t *Table) SharedOperatorPin(id, instance, login string) (fingerprint string, ok bool) {
-	for _, n := range t.named {
-		if n.shared != nil && n.shared.ID == id {
-			for _, o := range n.shared.Operators {
-				if o.Instance == instance && o.Login == login {
-					return o.Fingerprint, true
-				}
+	if t == nil {
+		return "", false
+	}
+	for _, s := range t.look().shared() {
+		if s.id != id {
+			continue
+		}
+		if s.source == SourceHub {
+			if instance == t.hubPin.Instance && slices.Contains(t.hubPin.Operators, login) {
+				return t.pins[instance], true
+			}
+			return "", false
+		}
+		for _, o := range s.operators {
+			if o.Instance == instance && o.Login == login {
+				return o.Fingerprint, true
 			}
 		}
+		return "", false
 	}
 	return "", false
 }
@@ -374,22 +631,26 @@ func (t *Table) SharedOperatorPin(id, instance, login string) (fingerprint strin
 // SharedKey is the local key of the shared room with the server's id, "" if
 // no room of this instance has it.
 func (t *Table) SharedKey(id string) string {
-	for _, n := range t.named {
-		if n.shared != nil && n.shared.ID == id {
-			return NamedRoom(n.name)
+	if t == nil {
+		return ""
+	}
+	for _, s := range t.look().shared() {
+		if s.id == id {
+			return s.key
 		}
 	}
 	return ""
 }
 
-// SharedRooms is the keys of the shared rooms, in config order, with the
-// agents of this instance that are members of each.
+// SharedRooms is the keys of the shared rooms: configured rooms in config
+// order, then shared page rooms in book order, then hub rooms in id order.
 func (t *Table) SharedRooms() []string {
+	if t == nil {
+		return nil
+	}
 	var out []string
-	for _, n := range t.named {
-		if n.shared != nil {
-			out = append(out, NamedRoom(n.name))
-		}
+	for _, s := range t.look().shared() {
+		out = append(out, s.key)
 	}
 	return out
 }
@@ -477,7 +738,7 @@ func (t *Table) roomPerson(login string) bool {
 //     in the registry; or a login in config;
 //  3. a sealed agent: false, for every room and both actions;
 //  4. the room must exist (a page room whose name a configured room has is
-//     not a room);
+//     not a room, nor a hub room whose name another room has);
 //  5. a member: true, for Post and Read. A contact is a member of a
 //     configured or page room only while RoomContacts lists it;
 //  6. an operator login reading: true (an operator reads every room of its
@@ -496,10 +757,21 @@ func (t *Table) May(p Party, act Action, room string) bool {
 type view struct {
 	*Table
 	pages []PageRoom // pageRooms, read once
+	hubs  []hubRoom  // hubRooms, read once
 }
 
-// look reads the book once. t is not nil.
-func (t *Table) look() view { return view{Table: t, pages: t.pageRooms()} }
+// hubRoom is a hub room as one look holds it.
+type hubRoom struct {
+	key, name, id string
+	agents        []string // sorted
+}
+
+// look reads the book and the hub once. t is not nil.
+func (t *Table) look() view {
+	v := view{Table: t, pages: t.pageRooms()}
+	v.hubs = v.hubRooms()
+	return v
+}
 
 // may is May on one look.
 func (v view) may(p Party, act Action, room string) bool {
@@ -595,19 +867,37 @@ func (v view) members(room string) ([]Party, bool) {
 				return t.pageMembers(pr), true
 			}
 		}
+	case strings.HasPrefix(room, HubPrefix):
+		for _, h := range v.hubs {
+			if h.key == room {
+				// The room's agents that exist now; hubRooms already kept
+				// only the manager and config workers chat.hub lists.
+				var out []Party
+				for _, a := range h.agents {
+					if p := Agent(a); t.exists(p) {
+						out = append(out, p)
+					}
+				}
+				return out, true
+			}
+		}
 	}
 	return nil, false
 }
 
 // pageMembers is the members of one page room that exist now: an agent
-// known and not sealed, an operator, or a contact RoomContacts lists. The
-// broker checks more at the add and at start (a spawned agent's record);
-// this is the table's own floor.
+// known and not sealed, an operator, or a contact RoomContacts lists. A
+// shared page room holds people only: an agent the book lists there is
+// left out. The broker checks more at the add and at start (a spawned
+// agent's record); this is the table's own floor.
 func (t *Table) pageMembers(pr PageRoom) []Party {
 	var out []Party
 	for _, p := range pr.Members {
 		p = norm(p)
 		if !t.exists(p) || slices.Contains(out, p) {
+			continue
+		}
+		if p.Kind == KindAgent && pr.Shared != nil {
 			continue
 		}
 		if p.Kind == KindUser && !t.roomPerson(p.Name) {
@@ -621,16 +911,20 @@ func (t *Table) pageMembers(pr PageRoom) []Party {
 // pageRooms is the book's rooms that are rooms: a well-formed key and name,
 // the name of no configured room, and no key or name another page room also
 // has (the book keeps both unique; if it did not, neither room is trusted).
-// Book order.
+// A shared page room also needs an id the pinned server owns, that no
+// configured room and no other page room has. Book order.
 func (t *Table) pageRooms() []PageRoom {
 	if t.book == nil {
 		return nil
 	}
 	all := t.book.PageRooms()
-	keys, names := map[string]int{}, map[string]int{}
+	keys, names, sharedIDs := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, pr := range all {
 		keys[pr.Key]++
 		names[pr.Name]++
+		if pr.Shared != nil {
+			sharedIDs[pr.Shared.ID]++
+		}
 	}
 	var out []PageRoom
 	for _, pr := range all {
@@ -638,7 +932,75 @@ func (t *Table) pageRooms() []PageRoom {
 		if !ValidPageKey(pr.Key) || !nameRE.MatchString(pr.Name) || configured || keys[pr.Key] > 1 || names[pr.Name] > 1 {
 			continue
 		}
+		if pr.Shared != nil && (!t.serverOwns(pr.Shared.ID) || sharedIDs[pr.Shared.ID] > 1 || t.configuredID(pr.Shared.ID)) {
+			continue
+		}
 		out = append(out, pr)
+	}
+	return out
+}
+
+// serverOwns reports whether id is a room id of the pinned server.
+func (t *Table) serverOwns(id string) bool {
+	owner, ok := ids.RoomOwner(id)
+	return ok && t.server != "" && owner == t.server
+}
+
+// configuredID reports whether a configured shared room has the id.
+func (t *Table) configuredID(id string) bool {
+	return slices.ContainsFunc(t.named, func(n namedRoom) bool { return n.shared != nil && n.shared.ID == id })
+}
+
+// hubRooms is the hub's rooms that are rooms on this look: an id the pinned
+// server owns, that no configured or page room has, listed once; agents
+// that chat.hub lists; and a derived name no configured or page room has.
+// In id order, at most HubPin.MaxRooms of them: a room over the bound is
+// left out, whatever the hub sends.
+func (v view) hubRooms() []hubRoom {
+	t := v.Table
+	if t.hub == nil || t.hubPin == nil {
+		return nil
+	}
+	all := t.hub.HubRooms()
+	seen, names := map[string]int{}, map[string]int{}
+	for _, h := range all {
+		seen[h.ID]++
+		if t.serverOwns(h.ID) {
+			names[HubName(HubKey(h.ID))]++
+		}
+	}
+	taken := func(id, name string) bool {
+		if _, ok := t.namedIdx[name]; ok || t.configuredID(id) {
+			return true
+		}
+		return slices.ContainsFunc(v.pages, func(pr PageRoom) bool {
+			return pr.Name == name || (pr.Shared != nil && pr.Shared.ID == id)
+		})
+	}
+	var out []hubRoom
+	for _, h := range all {
+		key := HubKey(h.ID)
+		name := HubName(key)
+		// Two rooms of one derived name are neither: an agent could not
+		// tell them apart.
+		if !t.serverOwns(h.ID) || seen[h.ID] > 1 || names[name] > 1 || taken(h.ID, name) {
+			continue
+		}
+		var agents []string
+		for _, a := range h.Agents {
+			if slices.Contains(t.hubPin.Agents, a) && !slices.Contains(agents, a) {
+				agents = append(agents, a)
+			}
+		}
+		if len(agents) == 0 {
+			continue
+		}
+		slices.Sort(agents)
+		out = append(out, hubRoom{key: key, name: name, id: h.ID, agents: agents})
+	}
+	slices.SortFunc(out, func(a, b hubRoom) int { return cmp.Compare(a.id, b.id) })
+	if len(out) > t.hubPin.MaxRooms {
+		out = out[:t.hubPin.MaxRooms]
 	}
 	return out
 }
@@ -667,7 +1029,8 @@ func (t *Table) agentNames() []string {
 }
 
 // allRooms is every room that exists now: dm: rooms, agent: rooms,
-// configured rooms in config order, then page rooms in book order.
+// configured rooms in config order, page rooms in book order, then hub
+// rooms in id order.
 func (v view) allRooms() []string {
 	var out []string
 	agents := v.agentNames()
@@ -689,11 +1052,14 @@ func (v view) allRooms() []string {
 	for _, pr := range v.pages {
 		out = append(out, pr.Key)
 	}
+	for _, h := range v.hubs {
+		out = append(out, h.key)
+	}
 	return out
 }
 
 // AllRooms lists every room that exists now, in Between's order: dm:
-// rooms, agent: rooms, configured rooms, then page rooms.
+// rooms, agent: rooms, configured rooms, page rooms, then hub rooms.
 func (t *Table) AllRooms() []string {
 	if t == nil {
 		return nil
@@ -754,9 +1120,10 @@ var (
 //
 // For an agent and a person it is their dm: room. For two different agents
 // it is the first room, in the order agent: rooms, configured rooms in
-// config order, then page rooms in book order, where both may post, holding
-// no person when such a room exists, and never a room that holds a
-// contact: a message that used to be private must not be read by a contact.
+// config order, page rooms in book order, then hub rooms in id order, where
+// both may post, holding no person when such a room exists, and never a
+// room that holds a contact: a message that used to be private must not be
+// read by a contact.
 //
 // There is at most one dm: or agent: candidate that holds both, so the
 // answer is the same whichever side asks. A party and itself have no room
@@ -832,6 +1199,9 @@ func (v view) candidates(a, b Party) []string {
 	for _, pr := range v.pages {
 		out = append(out, pr.Key)
 	}
+	// Never a hub room: its members are the server's word alone, so it must
+	// not make two agents peers (Between, Peers), nor carry msg send off
+	// this instance. chat_send in the room is the one way to write there.
 	return out
 }
 

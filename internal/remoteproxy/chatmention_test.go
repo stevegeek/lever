@@ -134,7 +134,7 @@ func TestChatFixtureUsesTheProxysNames(t *testing.T) {
 	}
 	// The names each Go type writes, set in full.
 	msg := ChatMessage{ID: "m", Seq: 1, Kind: "msg", FromKind: "user", From: "op", Tier: "operator", Mine: true, To: []string{"w1"}, Text: "x",
-		Time: t0, States: map[string]string{"w1": "pending"}, Imported: true}
+		Time: t0, States: map[string]string{"w1": "pending"}, Imported: true, Instance: "Lab", Person: "p@x", Unverified: true}
 	names := func(v any) map[string]bool {
 		raw, err := json.Marshal(v)
 		if err != nil {
@@ -148,9 +148,9 @@ func TestChatFixtureUsesTheProxysNames(t *testing.T) {
 		}
 		return out
 	}
-	room := names(ChatRoom{ID: "r", Name: "n", Kind: "room", Source: "config", CanPost: true, CanChange: true, Contacts: true,
+	room := names(ChatRoom{ID: "r", Name: "n", Kind: "room", Source: "config", Shared: true, Label: "l", CanPost: true, CanChange: true, Contacts: true,
 		Members: []ChatMember{{}}, Unread: 1, Last: &msg})
-	member := names(ChatMember{Kind: "user", Name: "a", Handle: "h", Tier: "t", Login: "l", State: "running"})
+	member := names(ChatMember{Kind: "user", Name: "a", Handle: "h", Tier: "t", Login: "l", State: "running", Instance: "i", InstanceName: "n"})
 	message := names(msg)
 	page := names(ChatPage{Messages: []ChatMessage{msg}, More: true, Read: "m", Unread: 1})
 	sent := names(ChatSent{Message: msg, Unresolved: []string{"x"}, Replay: true})

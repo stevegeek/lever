@@ -86,6 +86,10 @@ type ChatMember struct {
 	Tier   string `json:"tier,omitempty"`   // a person's tier
 	Login  string `json:"login,omitempty"`  // a person's login, for an operator only
 	State  string `json:"state,omitempty"`  // an agent's state
+	// Instance and InstanceName are set for an agent of another instance in
+	// a shared room: its id and the name it gives itself. Read-only.
+	Instance     string `json:"instance,omitempty"`
+	InstanceName string `json:"instanceName,omitempty"`
 }
 
 // ChatMessage is one message as the page shows it: people by handle,
@@ -110,6 +114,9 @@ type ChatMessage struct {
 	// States is each recipient agent's delivery state, by name.
 	States   map[string]string `json:"states,omitempty"`
 	Imported bool              `json:"imported,omitempty"`
+	// Unverified: a remote message whose instance chat.instances pins, sent
+	// with a key the server gives that is not the pinned one.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // ChatRoom is one room a login may read.
@@ -117,7 +124,9 @@ type ChatRoom struct {
 	ID        string       `json:"id"`
 	Name      string       `json:"name"`
 	Kind      string       `json:"kind"`             // dm | agent | room | page
-	Source    string       `json:"source,omitempty"` // config | page; "" for a room of two
+	Source    string       `json:"source,omitempty"` // config | page | hub; "" for a room of two
+	Shared    bool         `json:"shared,omitempty"` // the room is on the central server
+	Label     string       `json:"label,omitempty"`  // the name the server or the hub gives it
 	CanPost   bool         `json:"canPost"`
 	CanChange bool         `json:"canChange,omitempty"`
 	Contacts  bool         `json:"contacts,omitempty"` // the room holds a contact

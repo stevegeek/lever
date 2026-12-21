@@ -166,6 +166,30 @@ func TestMsgSend_workerToUser(t *testing.T) {
 	}
 }
 
+// A worker's interrupt flag is dropped, to the manager and to itself: only
+// the manager (a worker it reaches) and the operator may cut a turn short.
+func TestMsgSend_workerInterruptDropped(t *testing.T) {
+	b, rt, audit := newMsgTestBroker(t, true)
+	for _, to := range []string{"user:manager", "scratch"} {
+		rec := callWorker(t, b, "/msg/send", `{"to":"`+to+`","body":"stop","interrupt":true}`, "scratch")
+		if rec.Code != 200 {
+			t.Fatalf("%s: status = %d (%s)", to, rec.Code, rec.Body.String())
+		}
+	}
+	settle(b)
+	if len(rt.sent) != 2 {
+		t.Fatalf("Message calls = %d, want 2", len(rt.sent))
+	}
+	for _, got := range rt.sent {
+		if got.Interrupt {
+			t.Fatalf("a worker's interrupt was honoured: %+v", got)
+		}
+	}
+	if !strings.Contains(audit.String(), "interrupt agent:assistant") {
+		t.Fatalf("no audit line for the dropped flag: %s", audit.String())
+	}
+}
+
 func TestMsgSend_peerWithoutARoom(t *testing.T) {
 	b, rt, audit := newMsgTestBroker(t, false)
 	rec := callWorker(t, b, "/msg/send", `{"to":"worker"}`, "scratch")

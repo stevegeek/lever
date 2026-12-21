@@ -885,14 +885,23 @@ room. The two never mix:
   ([contacts in rooms](/contacts-in-rooms/#adding-a-contact-on-the-page)).
 - **Limits.** 64 page rooms, 64 members a room, 60 changes an hour for each login. Operators only,
   checked in the proxy and again in the broker. No agent can make or change a room, and no contact.
+- **Rooms with agents of other instances**, on a
+  [hub](/chat-server/#a-hub-rooms-made-on-the-page-with-other-instances) only
+  (`chat.server.admin_socket`). The new-room form gains **Agents of other instances**: pick an
+  instance the chat server serves (its name, its fingerprint, and "pinned" or "not pinned" by
+  `chat.instances`) and type the names of its agents; at most 7 other instances of 8 agents each.
+  Such a room holds this instance's operators only, no agent of it and no contact, and every
+  operator of the hub can read it. The other instances' agents are shown as members, read-only.
+  Deleting it deletes it on the chat server, with its messages. A message from another instance
+  whose key is not the one `chat.instances` pins is marked "unverified".
 - **Each change** writes a line into the room: "op made this room", "op added ci-fixer", "op removed
   alice".
-- **Routes.** `GET /lever/api/rooms/candidates`, `POST /lever/api/rooms`, `POST
+- **Routes.** `GET /lever/api/rooms/candidates`, `GET /lever/api/rooms/instances` (a hub's), `POST /lever/api/rooms`, `POST
   /lever/api/rooms/<room>/members`, `POST /lever/api/rooms/<room>/members/remove`, `DELETE
   /lever/api/rooms/<room>`. Refusal words: `config-room` ("This room is set in lever.yaml"),
   `no-room`, `bad-name`, `name-taken`, `bad-member`, `contact-not-allowed`, `already-member`,
   `not-member`, `too-many-rooms`, `too-many-members`, `rate`, `confirm`, `not-allowed`,
-  `unavailable`.
+  `unavailable`, `no-rooms-admin` (not a hub).
 
 Adding an agent to a room lets the room's other agents message it. It gives no agent the right to
 wake, start, stop or read the inbox of another.
@@ -1655,8 +1664,10 @@ to your own host, never to a cloud speech service.
   makes a room or changes its members.
 - **No credential on the phone, and none in the proxy.** The proxy forwards nothing and holds no
   session.
-- **No rooms shared between instances.** Each instance's rooms are its own, on a local or a
-  [central](/chat-server/#central) chat server.
+- **No sharing unless config says so.** Each instance's rooms are its own unless `lever.yaml` makes
+  one shared, makes the instance a hub, or lets it join a hub's rooms ([the chat
+  server](/chat-server/#shared-rooms-from-an-instance)). Pages of other instances are not shown
+  inside this one.
 
 **Not tested.** OrbStack, a real phone, and a WebSocket through Tailscale serve were not tested.
 The web terminal is off on OrbStack.

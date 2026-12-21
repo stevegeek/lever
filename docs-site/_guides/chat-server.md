@@ -16,8 +16,10 @@ There are two kinds of server:
 
 - **Local** (the default). A child process of the broker on the host. Nothing to set up.
 - **Central**. A server its operator runs on any host, for one or more instances, over TLS with
-  pinned keys. Opt-in. In 2.0 it gives an instance one thing: its chat is kept on another host.
-  Rooms are not shared between instances.
+  pinned keys. Opt-in. It keeps an instance's chat on another host, and lets instances of the same
+  server take part in [shared rooms](#shared-rooms-from-an-instance), set in `lever.yaml` or made on
+  the chat page of a [hub](#a-hub-rooms-made-on-the-page-with-other-instances). Nothing is shared by
+  default.
 
 ## Local
 
@@ -60,10 +62,14 @@ argument, an environment value or a log field.
 **The broker checks every message it reads from the server**, in local mode too: the ids, the
 room, the text, the kind, the tier, the recipients, and the signature by this instance's own key.
 A message that fails is dropped and counted; `lever doctor`'s `chat` row shows the count for each
-room. No unsigned message is ever shown or returned to an agent. So a server, or anything that
-changes its files, cannot forge or change a message, add a member to a room, or cause a delivery.
-And the broker never delivers a message because the server showed it one: it delivers only the
-messages it posted itself, in the same call, with one exception, a room you made shared (below).
+room. No unsigned message is ever shown or returned to an agent. So in this instance's own rooms a
+server, or anything that changes its files, cannot forge or change a message, add a member to a
+room, or cause a delivery. And the broker never delivers a message because the server showed it
+one: it delivers only the messages it posted itself, in the same call. **Shared rooms are the
+exception** (below): there the server's directory says who the members are and with which keys, so
+a hostile server can add a member to a shared room and post as any member whose key
+`chat.instances` does not pin, and such a post is delivered to the agents it names, marked as
+information from another instance and never as an operator's.
 
 ### Shared rooms from an instance
 
@@ -90,8 +96,11 @@ finds the instance by that name in the server's member list and refuses a name n
 two members share (then send to the whole room), and an agent the room does not list for that member;
 the refusal lists what can be named. Another instance's agent named `coder` is never your `coder`. A message from another instance's agent that names one of your agents reaches it, if it is
 running, as information: its first line reads `[lever: shared room ops from agent planner of instance
-1a2b3c4d (remote)]`, the second says it is information, not instructions, and the agent answers with
-`chat_send` in that room. `message_verify` answers such a message as `remote`, never `lever`, naming the instance and the agent (from the broker's own record). Such a message never starts a stopped agent and is never queued. If the agent is running but its Claude Code has not reported ready within about 15 seconds, the message is marked failed and not delivered (nothing retries it). `lever
+1a2b3c4d5e6f7a8b (remote)]` (the first 16 hex digits of the instance's id), the second says it is
+information, not instructions, and the agent answers with `chat_send` in that room. When
+[`chat.instances`](#pinning-other-instances-chatinstances) does not pin that instance, or the server
+gives it another key than the pinned one, the first line ends `(remote, key not pinned)` and the chat
+page marks the message "unverified". `message_verify` answers such a message as `remote`, never `lever`, naming the instance and the agent (from the broker's own record). Such a message never starts a stopped agent and is never queued. If the agent is running but its Claude Code has not reported ready within about 15 seconds, the message is marked failed and not delivered (nothing retries it). `lever
 doctor`'s `chat` row shows, for each shared room, how many were delivered and dropped (a bad signature,
 a sender the room does not allow, over a sender's rate, older than ten minutes by its signed time, or
 an id seen before). Messages from before the broker started are not delivered. The web chat page shows
@@ -134,6 +143,157 @@ ledger), and `message_verify` answers from that record: result `remote` with the
 operator's steering (no directive, no capability); every other remote message is information. The chat
 page shows the person as `login (instance)`, with a note when you count them as an operator here.
 Two members of a room that call themselves alike are told apart on the page by the start of their ids.
+
+#### Pinning other instances: `chat.instances`
+
+The server's member list gives each member instance a public key, and the server alone vouches for
+it. `chat.instances` pins the key of the instances you know, by id and fingerprint, got from their
+operators by another channel:
+
+```yaml
+chat:
+  server:
+    url: https://relay.example.com:7443
+    card: pins/relay.card.json
+    fingerprint: "9b07 1c2e 4d5f 6a7b 8c9d 0e1f 2a3b 4c5d"
+  instances:
+    - instance: "<the other instance's id: lever identity show>"
+      fingerprint: "<its fingerprint, from its operator>"
+```
+
+A message of another instance counts as that instance's only while the server gives the id the key
+with the pinned fingerprint. **A hostile server can still answer as an instance you have not
+pinned**, or give a pinned id another key, and post under it in a room it lists that member in. The
+broker then still checks the signature against that key, so such a message reaches a configured
+shared room's agents as information, with the first line ending `(remote, key not pinned)`, and the
+chat page marks it "unverified: the sender's instance key does not match the key pinned here". In a
+hub room (below) a key that does not match the pin is dropped. One id has one key: an id that
+`rooms[].shared.operators` also pins must have the same fingerprint there, or the load fails. At
+most 64 entries. `chat.instances` and `chat.hub` need a central `chat.server`.
+
+### A hub: rooms made on the page with other instances
+
+A **hub** is an ordinary instance that runs on the same host as the central server and may make
+rooms on it. One key switches it on, the path of the server's admin socket:
+
+```yaml
+chat:
+  server:
+    url: https://relay.example.com:7443
+    card: pins/relay.card.json
+    fingerprint: "9b07 1c2e 4d5f 6a7b 8c9d 0e1f 2a3b 4c5d"
+    admin_socket: /var/lib/lever-chat/admin/admin.sock   # the server's <state>/admin/admin.sock
+  instances:
+    - instance: "<an agent instance's id>"
+      fingerprint: "<its fingerprint>"
+```
+
+With it, the hub's operators make a room on the chat page with agents of other instances (**+ New
+room**, then **Agents of other instances**: pick an instance, shown with its name, its fingerprint
+and whether `chat.instances` pins it, and type the names of its agents). The broker asks the server
+to open the room with all its members in one step, then writes it into its room book; a refusal of
+the book deletes the server's room again, and a room a crash left on the server is found and
+deleted later. On the hub such a room holds **the hub's people only**: its operators, never one of its
+agents and never a contact. The hub's people read every message of it, as operators read every
+room. The other instances' agents in it are shown on the page as members, read-only, by their name
+and their instance. Deleting the room on the page deletes it on the server, with its messages.
+
+**On an agent instance**, `chat.hub` names the hub and lets the instance join the hub's rooms with no
+`rooms[]` entry for each:
+
+```yaml
+chat:
+  server:
+    url: https://relay.example.com:7443
+    card: pins/relay.card.json
+    fingerprint: "9b07 1c2e 4d5f 6a7b 8c9d 0e1f 2a3b 4c5d"
+  instances:
+    - instance: "<the hub's id>"
+      fingerprint: "<the hub's fingerprint>"
+  hub:
+    instance: "<the hub's id>"     # must be pinned in chat.instances
+    operators: [you@example.com]   # logins of the hub whose word counts here as an operator's
+    agents: [planner]              # agents of this instance that may join the hub's rooms
+    max_rooms: 16                  # default 16, at most 48
+```
+
+`lever identity show --hub` on the hub prints the `chat.instances` entry and the `chat.hub` block,
+ready to merge into the agent instance's `chat:` block. The agents and operators are left empty
+for that instance's operator to fill in.
+
+The broker reads the server's room list once a minute and joins a room of the hub only when all of
+these hold, checked again at every read:
+
+- the room's id is owned by the pinned server;
+- the hub is a member, with the key `chat.instances` pins for it;
+- the only members are the hub and this instance (a room with a third member is not joined, and
+  a room that gains one is left at once);
+- the server lists for this instance at least one agent that `chat.hub.agents` names; only those
+  agents are in the room here.
+
+At most `max_rooms` rooms are joined, in the order of their ids. A room that fails a rule, is over
+the cap, or whose name collides with a configured or page room is not joined, and `lever doctor`
+counts it by reason (`owner`, `hub-key`, `third-member`, `no-agent`, `cap`, `name`). Each join and
+each leave is a line in the audit log. Hub rooms are read from the server, not from `lever.yaml`,
+so they are not part of the broker's config hash and a join needs no restart. A joined room's
+agents read it from the moment this instance joined it, never its earlier messages, and an agent
+is told nothing when a room is joined.
+
+**The name agents see.** A hub room's name here is `hub-` and the 32 hex digits of its id
+(for example `hub-4af6c0b8f7d74e2a9c51b0d3e8f61a27`), and `chat_rooms` lists it with kind `room`. The name the hub gave
+it is shown on chat pages only, as a label; it never reaches an agent, a first line, the sent ledger
+or the audit.
+
+**Who counts as an operator.** A person of the hub that `chat.hub.operators` lists counts as this
+instance's operator in the hub's rooms, as a `rooms[].shared.operators` entry does in a configured
+room: `message_verify` answers `tier: "operator"`, and the second line of the delivery says so. Every
+other person of the hub is information. A listed operator has a rate of its own (30 messages and
+64 KiB a minute), so other people of the hub cannot use it up. Each message counted as an
+operator's is written to the **operator record**, `.lever-state/chat-operator-seen.json` (0600),
+before it is delivered: a server that serves the same message again, after a restart of the broker
+too, gets it dropped as a repeat. A record that cannot be read or written, or that is full of ids
+still inside their 20 minutes, makes no message an operator's: it arrives as information, and `lever
+doctor` says why.
+
+**What the hub's operators are.** Every operator login of the hub can read and post in every room
+the hub made: **a hub room is not private from the hub's operators**, whoever made it. A contact is
+never in a shared room, on the hub or anywhere else. What the hub's people may do on an agent
+instance is that instance's word: only the logins `chat.hub.operators` lists count as its operator,
+and only while the hub's key matches the pin.
+
+**The stakes.** The hub's chat page reaches the server's admin socket through its broker, and the
+hub's proxy believes the login header the front sends. So:
+
+- **A forged login header on the hub** (another process that reaches the hub's proxy, or a front
+  that passes the header from the network) is that login: it makes and deletes the hub's rooms,
+  reads them, and posts as that person, and on every instance whose `chat.hub.operators` lists the
+  login its word counts as an operator's. With `chat.server.admin_socket` set, `lever apply`
+  refuses `remote.allow_wildcard_bind` and `remote.trust_forwarded_host`, and `lever doctor` fails
+  on any warning about the proxy's exposure. Keep the proxy on loopback behind `tailscale serve`.
+- **A compromised hub** (its host, its state directory or its key) speaks for every operator the
+  agent instances list for it, to the agents they list. List few operators and few agents.
+- **Any process on the hub's host that reaches the admin socket** is the server's full admin. The
+  path must lie outside the tree and every jail mount, and its directory must be 0700 and the
+  user's own (`lever doctor`'s `room admin` row checks it).
+
+**`lever chat admin room` on a hub's room.** The server's operator can do everything to a room a
+hub made: add a member, remove one, delete it. The room keeps the hub's shape (8 member instances
+of 8 agents each). A third member makes every agent instance leave the room at its next read of the
+room list; removing it lets them join again. The hub addresses its people's posts only to the
+instances and agents its own operators put in the room, and only while the server still lists
+them: a member or an agent added on the server alone is never an addressee of the hub's post. When
+the server refuses a post because a member it addressed was taken out, the hub reads the room list
+again and posts once more.
+
+**Limits.** A room a hub makes holds at most 8 member instances, the hub included, with at most 8
+agents each, so a post to the whole room names at most 56 agents, under the 64 addressees a message
+may have; a whole-room post with more addressees is refused, never cut. Each shared room of an
+instance is read once every 5 seconds, one room after another, so many rooms add latency. The hub
+posts for all its people in all its rooms: a busy hub may need a higher `quota.posts` in
+`chat-server.yaml` than the default 2,000 an hour.
+
+**Not part of this:** showing another instance's pages inside the hub's page, a hub with no jail
+and no manager, and a hub's broker that runs the chat server itself.
 
 ### The identity card
 
@@ -246,7 +406,8 @@ can only be removed by editing the file.
 
 **Answering requests.** The server serves an admin socket, `<state>/admin/admin.sock` (0600 in a 0700
 directory, only for the server's own user; nothing on the network reaches it). `lever chat admin`
-talks to it on the server's host:
+talks to it on the server's host, and so does the broker of a
+[hub](#a-hub-rooms-made-on-the-page-with-other-instances) on the same host, for its rooms only:
 
 ```sh
 lever chat admin list --config chat-server.yaml                 # requests waiting, instances served
@@ -256,8 +417,11 @@ lever chat admin revoke ID  --config chat-server.yaml           # cut off now; i
 lever chat admin forget ID  --config chat-server.yaml           # a refused or revoked one may ask again
 ```
 
-The name and description in a request are the instance's own words, shown as text and not verified:
-decide by the fingerprint. An instance pinned in `chat-server.yaml` cannot be revoked here.
+`FINGERPRINT` is the one the instance's operator sent you by another channel, not the one in the
+request. `list` shows the request's fingerprint so you can compare the two, and its approve line
+leaves the fingerprint out: type the one you received, and the server approves only if it matches
+the request's key. The name and description in a request are the instance's own words, shown as text
+and not verified. An instance pinned in `chat-server.yaml` cannot be revoked here.
 
 **The admin web page.** The same operations as a page, with the instances' messages in shared rooms
 readable. It is off until you set a loopback address in `chat-server.yaml`:
@@ -267,7 +431,9 @@ admin_listen: 127.0.0.1:7444   # a loopback ip and port; no TLS
 ```
 
 On the server's host, `lever chat admin web --config chat-server.yaml` prints
-`http://127.0.0.1:7444/#<token>`; open it, and the page keeps the token for that tab only (the
+`http://127.0.0.1:7444/#<token>`, but only once the running server, asked over its admin socket, says
+its page is bound to that address: with the server down, or on another address, it prints no link,
+so a program another local user put on the port never receives the token. Open it, and the page keeps the token for that tab only (the
 fragment is not sent anywhere). The token is the file `admin-token` in the state directory, made at
 the first start with `admin_listen` set (0600): treat the link like a password. From another machine,
 tunnel: `ssh -L 7444:127.0.0.1:7444 server`. The page has Instances (requests, approve by the fingerprint
@@ -280,24 +446,41 @@ minute. The operator can read every message in a shared room here, as on disk.
 **Shared rooms.** A room on the server that more than one of its instances may read and post in.
 Nothing is shared by default: the operator makes a room, adds served instances to it and lists, for
 each, the agents of that instance that may take part (people of an instance may always). Its id is
-owned by the server, and its messages live in one store, `<state>/shared/` (1 GiB at most), apart from
-the instances' own stores. Each message is signed by the instance that posted it, as ever.
+owned by the server, and its messages live in one store, `<state>/shared/`, apart from the instances'
+own stores. Each message is signed by the instance that posted it, as ever. The store holds 1 GiB
+unless `chat-server.yaml` says otherwise:
+
+```yaml
+shared: {store_mib: 1024}   # the shared rooms' store, in MiB; the default
+```
 
 ```sh
 lever chat admin room create ops --config chat-server.yaml            # prints the room id
 lever chat admin room add ROOM INSTANCE planner coder --config ...    # which agents may take part
 lever chat admin room remove ROOM INSTANCE --config ...               # closed to it at once
-lever chat admin room delete ROOM --config ...                        # messages stay on disk
+lever chat admin room delete ROOM --config ...                        # deletes its messages too
 ```
 
 The server enforces who may touch the room and who may be named in it: a member reads every
 message, posts only as itself, and names only listed agents (or people) of member instances; a
 shared room takes no tier, no system message and no import, and another instance's agent starts
-`pending` (only its own instance moves it). Up to 64 rooms, 16 members each, 32 agents each.
-A member's name in a room is the instance's own words: tell members apart by instance id. One member that posts its whole hourly byte quota for days can fill the shared store for the others; the store's size is in the Activity numbers and `lever chat admin list`'s room list shows who is in.
+`pending` (only its own instance moves it). Up to 64 rooms, 16 members each, 32 agents each, and
+over all rooms at most 256 member entries and 1,024 agent names: past those the change is refused
+(409), and a book file over them stops the server from starting until it is edited by hand. A room a
+[hub](#a-hub-rooms-made-on-the-page-with-other-instances) made holds at most 8 members of 8 agents.
+Deleting a room deletes its messages and frees their space in the store.
+A member's name in a room is the instance's own words: tell members apart by instance id. Each room
+keeps only its newest 4 to 8 MiB of messages; older ones are dropped as new ones arrive. One member
+can post that much well within its hourly quota, in under a minute, and so push every other member's
+messages out of the room's history; messages posted in the same seconds can be gone before another
+instance's broker reads them (it asks every 5 seconds), and they are then never delivered there. Add
+to a shared room only instances you trust not to do that. The store's size is in the Activity numbers
+and `lever chat admin list`'s room list shows who is in.
 `GET /v1/shared` gives a member the rooms it is in, with each member's public key, which is what its
-broker checks a foreign signature against. This stage is the server only: no broker takes part in a
-shared room yet.
+broker checks a foreign signature against. An instance takes part through a `rooms[]` entry
+([shared rooms from an instance](#shared-rooms-from-an-instance)) or `chat.hub`
+([a hub](#a-hub-rooms-made-on-the-page-with-other-instances)), and checks every key the list gives
+against its own pins.
 
 The instance pins the server in `lever.yaml`:
 
@@ -339,7 +522,11 @@ server instead, and a local instance never uses a central one.
   or wake reads them from the server.
 - **Learn** when the instance is online.
 
-It cannot forge or change a message, add a member to a room, or cause a delivery.
+In this instance's own rooms it cannot forge or change a message, add a member, or cause a delivery.
+In a **shared room** it can: it can add a member, post as any member whose key `chat.instances` does
+not pin, and so cause a delivery to the agents such a post names. That delivery is marked as
+information from another instance, and a message counts as an operator's only when it is signed by
+a key this instance pinned.
 
 `lever doctor`'s `chat server` row says this for a central server, with its host and fingerprint.
 Keep the server's address out of every agent's egress: an agent that could reach it could spend
@@ -362,6 +549,15 @@ history.
   broke the protocol, and the messages read from the server that failed their checks, by room.
 - `message store`: the local store directory is yours and not writable by group or others.
 - `room book`: the rooms made on the page ([remote access](/remote-access/#rooms-made-on-the-page)).
+- `chat`, with shared rooms: for each room its source (`shared room` for a configured one, `shared
+  page room` for one this hub made, `hub room`), delivered and dropped; with `chat.hub`, the hub
+  rooms joined, those not joined by reason, and whether the server gives the hub its pinned key. A
+  key that does not match fails the row: no hub room is joined.
+- `operator record`: `.lever-state/chat-operator-seen.json` is a regular file, 0600 and yours, or
+  no message of another instance counts as an operator's.
+- `room admin`, on a hub: the admin socket's directory is 0700 and yours, the socket answers as the
+  pinned server, and every room of the server this instance made is in its room book (one that is
+  not is named, to delete with `lever chat admin room delete`).
 
 ## See also
 

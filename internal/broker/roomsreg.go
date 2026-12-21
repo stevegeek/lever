@@ -57,7 +57,7 @@ func (b *Broker) newRooms(c rooms.Config) *rooms.Table {
 	if b.book != nil {
 		book = b.book
 	}
-	t, err := rooms.New(c, spawnedRegistry{b}, book)
+	t, err := rooms.New(c, spawnedRegistry{b}, book, hubSource{b})
 	if err != nil {
 		b.log.Error("rooms: every message between agents is refused", "err", err)
 		return nil

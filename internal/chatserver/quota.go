@@ -30,12 +30,20 @@ type Quota struct {
 // DefaultQuota is an instance's quota when chat-server.yaml sets none.
 var DefaultQuota = Quota{Posts: 2000, Bytes: 16 << 20, Rooms: 256, Store: 256 << 20, Conns: 4}
 
-// sharedQuota bounds the one store of the shared rooms: its rooms and bytes.
-// A deleted room's messages stay on disk and count, so the room bound is far
-// above what MaxSharedRooms lets be live at once.
-// Each instance's post rate is held in its own quota; this one's rate limits
-// are out of reach.
-var sharedQuota = Quota{Posts: 1 << 30, Bytes: 1 << 50, Rooms: MaxSharedRooms * 64, Store: 1 << 30, Conns: 1}
+// DefaultSharedStore is the size of the shared rooms' store when
+// chat-server.yaml sets none (shared.store_mib).
+const DefaultSharedStore int64 = 1 << 30
+
+// sharedQuotaFor bounds the one store of the shared rooms: its rooms and
+// its bytes (store; 0 is DefaultSharedStore). Deleting a room deletes its
+// messages, so the room bound is twice MaxSharedRooms. Each instance's post
+// rate is held in its own quota; this one's rate limits are out of reach.
+func sharedQuotaFor(store int64) Quota {
+	if store <= 0 {
+		store = DefaultSharedStore
+	}
+	return Quota{Posts: 1 << 30, Bytes: 1 << 50, Rooms: 2 * MaxSharedRooms, Store: store, Conns: 1}
+}
 
 // sharedStoreDir is the shared rooms' store, in the state directory.
 const sharedStoreDir = "shared"

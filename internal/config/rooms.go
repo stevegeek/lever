@@ -27,10 +27,11 @@ type Room struct {
 }
 
 // RoomShared makes a room one that other instances of the same central chat
-// server take part in (T2031): ID is the room's id on the server, which the
-// server's operator makes (`lever chat admin room create`) and tells this
-// instance's operator. Members are the agents of this instance that take
-// part; the server's operator must list the same agents for this instance.
+// server take part in (T2031): ID is the room's id on the server, made by
+// the server's operator (`lever chat admin room create`) or by a hub
+// instance, and told to this instance's operator. Members are the agents of
+// this instance that take part; the server (or the hub) must list the same
+// agents for this instance.
 // Agents take part, and the people the room's people lists (never a
 // contact). What another instance's person is to this instance's agents is
 // this instance's word only: a person arrives as information, unless
@@ -105,10 +106,13 @@ func (s *RoomShared) UnmarshalYAML(n *yaml.Node) error {
 // MaxSharedRooms bounds the rooms of this instance that are shared.
 const MaxSharedRooms = 16
 
-// ReservedRoomName is no room's name or id: the page's route
-// /lever/api/rooms/candidates must never read as a room. Page rooms
-// (stage 4 package 14) refuse it too.
-const ReservedRoomName = "candidates"
+// ReservedRoomNames are no room's name or id: the page's routes
+// /lever/api/rooms/candidates and /lever/api/rooms/instances must never
+// read as a room. Page rooms (stage 4 package 14) refuse them too.
+var ReservedRoomNames = []string{"candidates", "instances"}
+
+// IsReservedRoomName reports whether name is one of ReservedRoomNames.
+func IsReservedRoomName(name string) bool { return slices.Contains(ReservedRoomNames, name) }
 
 // MaxRooms bounds rooms:, and MaxRoomMembers one room's members and people
 // together: every message check may walk them.
@@ -151,8 +155,8 @@ func (a *App) validateRooms() error {
 		if !nameRE.MatchString(r.Name) {
 			return fmt.Errorf("config: rooms: name %q must match %s", r.Name, nameRE)
 		}
-		if r.Name == ReservedRoomName {
-			return fmt.Errorf("config: rooms: name %q is reserved (the page's room candidates route); choose another", r.Name)
+		if IsReservedRoomName(r.Name) {
+			return fmt.Errorf("config: rooms: name %q is reserved (a route of the page's rooms); choose another", r.Name)
 		}
 		if declared[r.Name] {
 			return fmt.Errorf("config: rooms: room %q is declared twice", r.Name)

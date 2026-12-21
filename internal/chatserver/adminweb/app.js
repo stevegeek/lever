@@ -118,7 +118,7 @@
         el('h2', { text: r.name }),
         el('div', { class: 'actions' },
           el('button', { type: 'button', text: readRoom === r.id ? 'Hide messages' : 'Read messages', onclick: () => { readRoom = readRoom === r.id ? '' : r.id; msgs = null; load(); } }),
-          el('button', { type: 'button', class: 'stop', text: 'Delete room', onclick: () => { if (confirm('Delete room ' + r.name + '? Its messages stay on disk.')) act('/admin/v1/rooms/delete', { room: r.id }); } }))));
+          el('button', { type: 'button', class: 'stop', text: 'Delete room', onclick: () => { if (confirm('Delete room ' + r.name + '? Its messages are deleted too.')) act('/admin/v1/rooms/delete', { room: r.id }); } }))));
       for (const m of r.members) {
         const ag = el('input', { type: 'text', class: 'mono', 'aria-label': 'Agents of ' + name(m.instance), value: m.agents.join(', '), placeholder: 'agent names, comma separated' });
         c.append(el('div', { class: 'row' }, el('div', { class: 'grow' }, el('strong', { text: name(m.instance) }), el('div', { class: 'mono muted', text: m.instance })),

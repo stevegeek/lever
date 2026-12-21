@@ -87,7 +87,7 @@ func (e *Env) importChat(dir string, opts ImportOpts) error {
 	if err != nil {
 		return err
 	}
-	table, err := rooms.New(brokerctl.RoomsConfig(e.App), nil, nil)
+	table, err := rooms.New(brokerctl.RoomsConfig(e.App), nil, nil, nil)
 	if err != nil {
 		return fmt.Errorf("the rooms of lever.yaml: %w", err)
 	}

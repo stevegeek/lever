@@ -149,7 +149,9 @@ func TestSharedFeedDeliversAsInformation(t *testing.T) {
 	}
 	body := sends[0].Body
 	first, rest, _ := strings.Cut(body, "\n")
-	if !strings.HasPrefix(first, "[lever: shared room ops from agent planner of instance "+x.peer.ID()[:8]+" (remote)] ref=") ||
+	// The instance by 16 hex digits; chat.instances does not pin it here.
+	if !strings.HasPrefix(first, "[lever: shared room ops from agent planner of instance "+instanceDigits(x.peer.ID())+" (remote, key not pinned)] ref=") ||
+		len(instanceDigits(x.peer.ID())) != 16 ||
 		!strings.HasPrefix(rest, remoteInfoLine+"\n") || !strings.HasSuffix(body, "please look at the build") {
 		t.Fatalf("the envelope: %q", body)
 	}
@@ -479,6 +481,20 @@ func TestSharedFeedDoesNotWaitAgainForANotReadyAgent(t *testing.T) {
 	}
 }
 
+// A delivery that waited out its deadline behind a held web keyboard
+// (errPaneWait) is remembered as not ready too: a peer's messages to that
+// agent do not each hold the serial feed for the whole wait.
+func TestSharedFeedDoesNotWaitAgainBehindAHeldKeyboard(t *testing.T) {
+	x := startShared(t)
+	x.rt.hook = func(context.Context, agentrt.MsgOpts) error { return errPaneWait }
+	x.foreign(t, nil, nil)
+	x.foreign(t, nil, nil)
+	x.pass()
+	if n := len(x.rt.sends()); n != 1 {
+		t.Fatalf("%d attempts behind a held keyboard, want 1", n)
+	}
+}
+
 // setSharedMembers replaces the directory this broker holds for the room.
 func (x *sharedFix) setSharedMembers(members ...chatclient.SharedMember) {
 	f := &x.b.shared
@@ -698,7 +714,8 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	x.pass()
 	s := x.lastSend()
 	if !strings.Contains(s.Body, remotePersonInfoLine) || strings.Contains(s.Body, remoteOperatorLine) ||
-		!strings.Contains(s.Body, "from person someone@x.org of instance "+x.peer.ID()[:8]) {
+		!strings.Contains(s.Body, "from person someone@x.org of instance "+x.peer.ID()[:8]) ||
+		!strings.Contains(s.Body, "(remote, key not pinned)] ref=") {
 		t.Fatalf("envelope: %q", s.Body)
 	}
 	got := verify(s)
@@ -712,6 +729,11 @@ func TestSharedPeopleOfAnotherInstance(t *testing.T) {
 	s = x.lastSend()
 	if !strings.Contains(s.Body, remoteOperatorLine) || strings.Contains(s.Body, remotePersonInfoLine) {
 		t.Fatalf("envelope: %q", s.Body)
+	}
+	// Pinned by the room's operators only (no chat.instances): the first
+	// line does not contradict the operator line.
+	if first, _, _ := strings.Cut(s.Body, "\n"); !strings.Contains(first, " (remote)] ref=") || strings.Contains(first, "key not pinned") {
+		t.Fatalf("operator envelope: %q", first)
 	}
 	got = verify(s)
 	if got.Person != "boss@x.org" || got.Tier != "operator" || got.Instance != x.peer.ID() {

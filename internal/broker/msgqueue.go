@@ -884,6 +884,20 @@ func (b *Broker) enqueue(ctx context.Context, s queuedSend) (queueAnswer, error)
 	return ans, nil
 }
 
+// mayInterrupt says whether caller may cut slug's running turn short: the
+// authority half of wakeRefusal's rule (the operator any agent, the manager
+// a declared worker it reaches, a worker no one, itself included).
+func (b *Broker) mayInterrupt(caller, slug string) bool {
+	if caller == operatorActor {
+		return true
+	}
+	if caller != b.manager {
+		return false
+	}
+	spec, ok := b.workerSpec(slug)
+	return ok && b.managerMayReach(spec.Name)
+}
+
 // wakeRefusal says why caller may not wake slug now, or "" when it may: the
 // same rule as who may resume it (the manager its reachable workers, the
 // operator any declared worker, a worker no one), and admission (the
@@ -1300,7 +1314,7 @@ func (b *Broker) deliverGuarded(ctx context.Context, slug string) (sent int) {
 		// to the queue for a later pass.
 		ref, err := b.sendRecordedPost(ctx, m.Recipient, slug, m.Kind, post, func(ref string) string { return queuedBody(m, ref) },
 			func() string { return b.queuedStillAllowed(m) }, queuePaneWait,
-			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt, Project: b.instanceProject})
+			agentrt.MsgOpts{To: "agent:" + slug, Interrupt: m.Interrupt && b.mayInterrupt(m.Sender, slug), Project: b.instanceProject})
 		var refused refusedAtPaste
 		if errors.As(err, &refused) {
 			unlock := b.queue.lock(slug)

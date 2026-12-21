@@ -278,7 +278,7 @@ func holdPane(t *testing.T, b *Broker, slug string) func(named []rooms.Named) {
 				}
 			}
 			var err error
-			if tbl, err = rooms.New(c, spawnedRegistry{b}, nil); err != nil {
+			if tbl, err = rooms.New(c, spawnedRegistry{b}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -764,7 +764,7 @@ func TestRoomPostRechecksTheTierAndTheSession(t *testing.T) {
 		// in the room.
 		c := rooms.Config{Manager: f.b.managerSlug, Workers: []string{"scratch", "worker"}, Contacts: map[string][]string{"op@x": {"scratch"}},
 			RoomContacts: []string{"op@x"}, Named: []rooms.Named{{Name: "core", Members: []string{"assistant", "scratch", "worker"}, People: []string{"op@x"}}}}
-		tbl, err := rooms.New(c, spawnedRegistry{f.b}, nil)
+		tbl, err := rooms.New(c, spawnedRegistry{f.b}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

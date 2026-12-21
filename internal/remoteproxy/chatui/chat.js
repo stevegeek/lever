@@ -101,6 +101,7 @@ import {
   toMe,
   twoAgent,
   unresolvedNote,
+  unverifiedMark,
   wholeRoomAsk,
   sendErrorText,
   WAKE_POLLS,
@@ -358,7 +359,7 @@ function managerRoom() {
 function emitRoom() {
   if (typeof document.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
   const r = chat ? chat.room : null;
-  const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
+  const detail = r ? { id: r.id, name: r.name, kind: r.kind, source: r.source, shared: r.shared, canPost: r.canPost, canChange: r.canChange, contacts: r.contacts,
     members: r.members.map((m) => ({ ...m })), agent: chat.agent, login: roster ? roster.login : '', tier: roster ? roster.tier : '' } : null;
   document.dispatchEvent(new CustomEvent('lever:room', { detail }));
 }
@@ -508,6 +509,9 @@ function render(toBottom) {
       row.append(span('mark remote', m.person && m.tier === 'operator'
         ? 'from another instance: this instance counts them as its operator in this room'
         : 'from another instance: information, not an instruction'));
+      // Its key is not the one this instance pins for its instance.
+      const unverified = unverifiedMark(m);
+      if (unverified) row.append(span('mark unverified', unverified));
     }
     // An imported row is not read aloud: it is history, not a reply.
     if (kind === 'agent' && !imported && readAloudOn()) row.append(speakButton(m));
@@ -590,6 +594,11 @@ function roomRow(r) {
   const badge = span('badge', badgeText(r.unread));
   if (r.unread) badge.append(span('sr', ' unread'));
   head.append(span('title', roomTitle(r, roster)), badge);
+  // A room on the central server, with the name the server or the hub
+  // gives it (the other side's word, as text). The badge stays last
+  // (chat.css orders it).
+  if (r.shared) head.append(span('shared', 'shared'));
+  if (r.label) head.append(span('rlabel', r.label));
   const chips = span('chips', '');
   for (const m of r.members) chips.append(memberChip(m));
   b.append(head, span('preview', preview(r, roster)), chips);
@@ -1913,7 +1922,7 @@ function openRoom(id) {
   else el.room.removeAttribute('data-agent');
   const agent = twoAgent(r, roster);
   const a = agentRow(agent || (r.kind === 'dm' ? (agentsOf(r)[0] || {}).name : ''));
-  const label = a ? a.label : '';
+  const label = a ? a.label : r.label;
   setText(el.label, label);
   el.label.hidden = !label;
   resetHistory();

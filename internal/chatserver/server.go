@@ -77,6 +77,9 @@ type Config struct {
 	Quotas map[string]Quota
 	// Name and Description are the text of the server's card.
 	Name, Description string
+	// SharedStore bounds the bytes of the shared rooms' store (central
+	// mode); 0 is DefaultSharedStore.
+	SharedStore int64
 }
 
 // quotaOf is instance's quota in cfg.
@@ -237,8 +240,12 @@ func Listen(cfg Config) (*Server, error) {
 		unlock()
 		return nil, err
 	}
+	if err := pruneShared(sst, s.book); err != nil {
+		unlock()
+		return nil, err
+	}
 	sst.SetCacheLimit(max(1, totalCachedRooms/MaxInstances))
-	sq := sharedQuota
+	sq := sharedQuotaFor(cfg.SharedStore)
 	s.sharedT = &tenant{instance: s.serverID, store: sst, quota: &sq}
 	adir := filepath.Dir(AdminSocket(cfg.StateDir))
 	if err = os.MkdirAll(adir, 0o700); err == nil {
@@ -376,6 +383,8 @@ func (cfg Config) check(central bool) error {
 		return errors.New("chatserver: a central server needs its own identity")
 	case len(cfg.Pins) == 0 && !cfg.Requests:
 		return errors.New("chatserver: a central server needs at least one pinned instance card, or requests: true")
+	case cfg.SharedStore < 0:
+		return errors.New("chatserver: the shared store's size must be positive")
 	}
 	if err := identity.CheckPins(cfg.Pins); err != nil {
 		return fmt.Errorf("chatserver: %w", err)
@@ -665,12 +674,53 @@ func (s *Server) CreateSharedRoom(name string) (SharedRoom, error) {
 	return s.book.create(name)
 }
 
-// DeleteSharedRoom stops serving a shared room. Its messages stay on disk.
+// OpenSharedRoom makes a room a hub opens, with all its members at once:
+// every member is an instance the server serves, none is the server
+// itself, none is named twice, and hub is one of them. The room keeps the
+// hub shape (MaxHubMembers, MaxHubAgents) from then on.
+func (s *Server) OpenSharedRoom(name, hub string, members []SharedMember) (SharedRoom, error) {
+	if s.book == nil {
+		return SharedRoom{}, ErrNoRoom
+	}
+	in := map[string]bool{}
+	for _, m := range members {
+		if in[m.Instance] {
+			return SharedRoom{}, ErrBadRoom
+		}
+		in[m.Instance] = true
+		if m.Instance == s.serverID || !s.served(m.Instance) {
+			return SharedRoom{}, ErrNotServed
+		}
+	}
+	if !in[hub] {
+		return SharedRoom{}, ErrBadRoom
+	}
+	return s.book.open(name, hub, members)
+}
+
+// DeleteSharedRoom stops serving a shared room and deletes its messages.
+// It holds the shared store's write lock across both, as a post does across
+// its room check and its write, so no post that raced the delete makes the
+// room's directory again.
 func (s *Server) DeleteSharedRoom(id string) error {
 	if s.book == nil {
 		return ErrNoRoom
 	}
-	return s.book.remove(id)
+	t := s.sharedT
+	t.write.Lock()
+	defer t.write.Unlock()
+	if err := s.book.remove(id); err != nil {
+		return err
+	}
+	err := t.store.DeleteRoom(id)
+	// The store's size is read from disk again at the next post.
+	t.mu.Lock()
+	t.read = time.Time{}
+	t.mu.Unlock()
+	if err != nil {
+		slog.Error("chat server: delete a shared room's messages", "err", err)
+	}
+	return err
 }
 
 // SetRoomMember adds a served instance to a shared room, or sets which of its
@@ -710,17 +760,25 @@ func (s *Server) directory(w http.ResponseWriter, r *http.Request) {
 		for _, m := range s.reg.Members() {
 			names[m.ID] = m.Name
 		}
-		for _, sr := range s.book.roomsOf(who.Instance) {
-			v := SharedRoomView{ID: sr.ID, Name: sr.Name, Members: []SharedMemberView{}}
-			for _, m := range sr.Members {
-				if k, ok := keys[m.Instance]; ok {
-					v.Members = append(v.Members, SharedMemberView{Instance: m.Instance, Name: names[m.Instance], Key: k, Agents: m.Agents})
-				}
-			}
-			out.Rooms = append(out.Rooms, v)
-		}
+		out = directoryOf(s.book.roomsOf(who.Instance), keys, names)
 	}
 	writeJSON(w, out)
+}
+
+// directoryOf is the directory of rooms: each member the server serves
+// (keys) with its key and its card's name.
+func directoryOf(rooms []SharedRoom, keys map[string][]byte, names map[string]string) SharedDirectory {
+	out := SharedDirectory{Rooms: []SharedRoomView{}}
+	for _, sr := range rooms {
+		v := SharedRoomView{ID: sr.ID, Name: sr.Name, Members: []SharedMemberView{}}
+		for _, m := range sr.Members {
+			if k, ok := keys[m.Instance]; ok {
+				v.Members = append(v.Members, SharedMemberView{Instance: m.Instance, Name: names[m.Instance], Key: k, Agents: m.Agents})
+			}
+		}
+		out.Rooms = append(out.Rooms, v)
+	}
+	return out
 }
 
 // Approve serves the instance whose request is id, once the operator types

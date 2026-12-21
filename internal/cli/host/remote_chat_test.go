@@ -404,4 +404,47 @@ func TestPageMessageRemote(t *testing.T) {
 	if got, ok := pageMessage(local); !ok || got.Instance != "" {
 		t.Fatalf("a local message carries an instance: %+v", got)
 	}
+	// The unverified mark rides on a remote message only.
+	m.Instance, m.Unverified = "acme", true
+	if got, ok := pageMessage(m); !ok || !got.Unverified {
+		t.Fatalf("the unverified mark was lost: %+v", got)
+	}
+	local.Unverified = true
+	if got, _ := pageMessage(local); got.Unverified {
+		t.Fatalf("a local message is marked unverified: %+v", got)
+	}
+}
+
+// A shared room reaches the page with its flag, its label when it is text
+// the page can show, the hub source, and each agent of another instance
+// with its instance's id and name; a foreign member with a bad id or name
+// is dropped, and a bad instance name is left out.
+func TestPageRoomShared(t *testing.T) {
+	const inst = "11111111-2222-4333-8444-555555555555"
+	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789abcdef0123456789abcdef", Kind: "room",
+		Source: "hub", Shared: true, Label: "Plans", Members: []broker.ChatMember{
+			{Kind: "user", Handle: "op", Tier: "operator", Login: "op@x"},
+			{Kind: "agent", Name: "w1", Instance: inst, InstanceName: "Other one"},
+			{Kind: "agent", Name: "w2", Instance: inst, InstanceName: "bad‮name"},
+			{Kind: "agent", Name: "w3", Instance: "not-an-id", InstanceName: "x"},
+			{Kind: "agent", Name: "W<4>", Instance: inst},
+		}}
+	got, ok := pageRoom(r)
+	if !ok || !got.Shared || got.Label != "Plans" || got.Source != "hub" || len(got.Members) != 3 {
+		t.Fatalf("%+v %v", got, ok)
+	}
+	if m := got.Members[1]; m.Kind != "agent" || m.Name != "w1" || m.Instance != inst || m.InstanceName != "Other one" {
+		t.Fatalf("foreign member %+v", m)
+	}
+	if m := got.Members[2]; m.Name != "w2" || m.Instance != inst || m.InstanceName != "" {
+		t.Fatalf("foreign member with a bad name %+v", m)
+	}
+	r.Label = "<b>‮</b>"
+	if got, _ := pageRoom(r); got.Label != "" {
+		t.Fatalf("label %q", got.Label)
+	}
+	ar := adminRoom(r)
+	if !ar.Shared || len(ar.Members) != 3 || ar.Members[1].Instance != inst || ar.Members[1].InstanceName != "Other one" {
+		t.Fatalf("admin room %+v", ar)
+	}
 }

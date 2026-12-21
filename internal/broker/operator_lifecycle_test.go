@@ -400,7 +400,7 @@ func TestPageVerbSystemLine(t *testing.T) {
 		t.Fatalf("%+v", msgs)
 	}
 	tbl, err := rooms.New(rooms.Config{Manager: "appname", Workers: []string{"worker"}, Operators: []string{"op@x"},
-		Contacts: map[string][]string{"c@x": {"worker"}}, Handles: map[string]string{"op@x": "op"}}, nil, nil)
+		Contacts: map[string][]string{"c@x": {"worker"}}, Handles: map[string]string{"op@x": "op"}}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

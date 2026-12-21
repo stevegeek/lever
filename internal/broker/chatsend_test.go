@@ -117,7 +117,7 @@ func TestChatSendSealedCaller(t *testing.T) {
 			c.Workers = append(c.Workers, n)
 		}
 	}
-	tbl, err := rooms.New(c, spawnedRegistry{e.b}, nil)
+	tbl, err := rooms.New(c, spawnedRegistry{e.b}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

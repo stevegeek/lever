@@ -489,8 +489,15 @@ type Broker struct {
 	chatReady      func() bool
 	chatWhy        func() string
 	contactSession func(agent string) error
-	// joins is the room book's join times (bookJoins), always set by New;
-	// nil only in a broker built without it.
+	// central, roomsAdmin and operatorSeenPath are ChatConfig's.
+	central          bool
+	roomsAdmin       RoomsAdmin
+	operatorSeenPath string
+	// hubRooms is the hub rooms joined, as the shared feed last decided
+	// (hubrooms.go); the rooms table reads it through hubSource.
+	hubRooms hubSnapshot
+	// joins is the join times of the room book and of hub rooms
+	// (hubJoins), always set by New; nil only in a broker built without it.
 	joins roomJoins
 	// book is the room book (roombook.go); nil: no page rooms, and every
 	// join is bounded at bookSince, this broker's start.
@@ -510,7 +517,7 @@ type Broker struct {
 	// dropped counts the messages acceptMessage refused, by room.
 	dropped dropCounts
 	// chatEvents fans the broker's own chat events out to the streams.
-	chatEvents chatHub
+	chatEvents chatFanout
 	// lostPosts holds the ids of posts whose store failed as far as this
 	// broker knows (replay answers them failed).
 	lostPosts lostSet
@@ -718,6 +725,7 @@ func New(c Config) *Broker {
 		chatUses: newChatUses(c.Chat.UsedPath, time.Now()),
 		sent:     &sentRecord{dir: c.Chat.SentLedgerDir},
 		chat:     c.Chat.Server, chatID: c.Chat.Identity, chatReady: c.Chat.Ready, chatWhy: c.Chat.Why, contactSession: c.Chat.ContactSession,
+		central: c.Chat.Central, roomsAdmin: c.Chat.RoomsAdmin, operatorSeenPath: c.Chat.OperatorSeenPath,
 		sweepStop:   make(chan struct{}),
 		agentMsgs:   c.AgentMessages.withDefaults(),
 		contactRate: newRateWindow(contactCallLimit),
@@ -733,7 +741,7 @@ func New(c Config) *Broker {
 	b.rooms = b.newRooms(d.Rooms)
 	// Always set: with no book (no directory, or one that did not open)
 	// the bound is this start, so it fails closed.
-	b.joins = bookJoins{b}
+	b.joins = hubJoins{book: bookJoins{b}, b: b}
 	b.startRoomBook()
 	b.term = newTerminals(d.Terminal)
 	b.activity = d.Activity

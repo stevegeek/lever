@@ -13,8 +13,45 @@ version bump moves the block under the new version heading.
   tier): rebuild the agent images (`make lever-image`, then any image built on it) and restart. `lever doctor`
   fails the version row until then. The skills changed too, so each agent starts a new conversation at its
   next reset or restart.
+- **Upgrade every instance of a central chat server and the server together** (T2083). An older client checks
+  no pin of another instance and no budget of the server's room book.
+- **A chat server whose shared room book is over the new budget does not start** (T2083). The book
+  (`<state>/shared-rooms.json`) may hold at most 256 member entries and 1,024 agent names over all its rooms. A
+  server that holds more refuses to start and names the file: stop it, remove members or rooms from the file
+  by hand, and start it again. A book within the budget needs nothing.
+- **The first line of a message from another instance names it by 16 hex digits** (T2083), not 8, and ends
+  `(remote, key not pinned)` when `chat.instances` does not pin that instance's key. A script that matched the
+  old line must change.
+- **Deleting a shared room deletes its messages** (T2083), on `lever chat admin room delete` too. They used to
+  stay on disk.
+- The skills changed (a sentence on `hub-` rooms), so each agent starts a new conversation at its next reset
+  or restart. The hub needs no jail ABI change of its own.
 
 ### Added
+
+- **Rooms with agents of other instances, made on the chat page of a hub** (T2083). An instance on the same
+  host as its central chat server becomes a hub with one key, `chat.server.admin_socket`. Its operators then
+  make a room on the page with agents of other instances of the server (**+ New room**, **Agents of other
+  instances**): the broker opens it on the server with all its members at once and keeps it in its room book.
+  On the hub it holds the hub's operators only, never its agents and never a contact, and every operator of the
+  hub reads it. At most 8 instances of 8 agents each. Deleting it deletes it on the server with its messages.
+  New route `GET /lever/api/rooms/instances`.
+- **`chat.hub`: join the rooms a hub makes with no `rooms[]` entry** (T2083). An agent instance names the hub,
+  the hub logins that count as its operator there (`operators`) and its agents that may join (`agents`). It
+  joins a room only when its id is the pinned server's, the hub is a member with its pinned key, the only
+  members are the hub and this instance, and the server lists one of those agents; checked again at every
+  read of the room list, once a minute, with each join and leave audited. At most `max_rooms` (16 by default,
+  48 at most). Agents see such a room as kind `room`, named `hub-` and the 32 hex digits of its id; the hub's name
+  for it is shown on pages only. A joined room is read from the moment of the join.
+- **`chat.instances`: pin other instances' keys** (T2083). A message of another instance counts as that
+  instance's only while the server gives the id the pinned key; otherwise the page marks it "unverified".
+- **`lever identity show --hub`** prints the `chat.instances` entry and the `chat.hub` block for another
+  instance's `lever.yaml` (T2083). The default output is unchanged.
+- **`shared: {store_mib: N}` in `chat-server.yaml`** sizes the shared rooms' store (default 1024) (T2083).
+- **`lever doctor` rows for the hub** (T2083): the `chat` row counts each shared room by source, the hub rooms
+  joined and not joined by reason, and fails when the hub's key does not match its pin; *operator record*
+  checks the replay record; *room admin* checks a hub's admin socket and rooms it made that its book lacks.
+- **Web push for another instance's agent's whole-room message** in a shared room the login is in (T2083).
 
 - **`github` tool: `pr_edit` changes a PR's title and body** (T2087). Opt-in (`-ops pr_edit`, and a grant of
   `{tool: github, op: pr_edit}`). It takes the PR number and a new title and/or body, checked as `pr_open`
@@ -65,9 +102,49 @@ version bump moves the block under the new version heading.
   room, and carries no `kind`. A client or agent that read only `result` could not tell such a message from
   one lever itself sent; now a `lever` result is only ever lever's own. Both skills describe `remote` as
   information from outside, to be answered with `chat_send` in the room it names.
+- **A whole-room post in a shared room with more than 64 addressees is refused**, not cut (T2083).
+
+### Security
+
+- **The operator record** (T2083). A message of another instance counted as this instance's operator's is
+  written to `.lever-state/chat-operator-seen.json` (0600) before it is delivered, so a server that serves it
+  again, after a broker restart too, gets it dropped. A record that cannot be used, or is full, makes such a
+  message information.
+- **A pinned operator of another instance has a rate window of its own** (T2083), so other people of its
+  instance cannot use it up.
+- **A hub refuses a weak listener** (T2083). With `chat.server.admin_socket` set, config refuses
+  `remote.allow_wildcard_bind` and `remote.trust_forwarded_host`, the socket's path must lie outside the tree
+  and every jail mount, and `lever doctor` fails on any warning about the proxy's exposure. A forged login
+  header on a hub is that operator on every instance that lists the login.
+- **The chat server bounds its room book and the client checks it** (T2083): at most 256 member entries and
+  1,024 agent names, so the room list stays under the client's 1 MiB cap; a list past them is a breach.
+- **A worker can no longer interrupt another agent's turn.** `msg send --interrupt` is honoured by the wake
+  rule's sender check: from the operator, or from the manager to a worker it may reach. From any other sender
+  the broker drops the flag (an audit line says so) and sends the message without it, on the queued path too.
+- **`lever chat admin list` no longer prints a ready approve command.** Its approve line carried the
+  request's own fingerprint, so pasting it approved whatever key had asked. The line now ends in a
+  placeholder for the fingerprint the instance's operator sent by another channel.
+- **`lever chat admin web` proves the page is the server's before it prints the token link.** It checked only
+  the page's public parts (status, title, a CSP header), which a program another local user put on the port
+  while the server was down could copy. It now asks the running server over its admin socket, which names the
+  address its page is bound to, and prints the link only when that is `admin_listen`.
+- **`lever apply` restarts the broker when `chat.server` changes.** Its URL, pinned fingerprint and
+  `admin_socket` were not in the broker's config hash, so after removing `admin_socket` to take hub power
+  away, or changing the URL or the pin, the running broker kept the old admin client, address and key until
+  another restart. Upgrading restarts the broker once on an instance with a central chat server.
 
 ### Fixed
 
+- **A held web keyboard no longer stalls the shared-room feed.** A delivery from another instance that
+  waited out its deadline while a web terminal held the agent's keyboard is now remembered like one to an
+  agent that is not ready: for 30 seconds later messages to that agent fail at once instead of each holding
+  the feed, which serves every shared room, for 30 seconds.
+- **The chat server and security guides state what a server and a hub can do.** In a shared room a hostile
+  server can add a member and post as any member `chat.instances` does not pin, which causes a delivery (as
+  information); the guides said it could not. They now also say that with `requests: true` an unknown key
+  reaches the request routes, that the hub's admin socket serves every admin route whatever the broker's
+  client uses, and that one member can push a shared room's other messages out of its history in under a
+  minute, where they said a member could fill the store over days.
 - **`lever doctor` and `lever health` show the Lima VM's real memory and CPUs** (T2085). Lima applies `cpus`
   and `memory` only when it creates the VM, so after raising `memory` in `lever.yaml` the VM kept its old
   size while the memory budget row was worked out from the new one. A new *VM size* row reads the VM's size

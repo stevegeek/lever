@@ -46,7 +46,7 @@ const (
 )
 
 // agentRoom resolves s among p's own rooms: a room id, or the name of a
-// configured or page room. A name two rooms share resolves to neither.
+// configured, page or hub room. A name two rooms share resolves to neither.
 func (b *Broker) agentRoom(p rooms.Party, s string) (string, bool) {
 	if s == "" || b.rooms == nil || b.chatID == nil {
 		return "", false
@@ -58,7 +58,7 @@ func (b *Broker) agentRoom(p rooms.Party, s string) (string, bool) {
 	found := ""
 	for _, k := range keys {
 		switch roomKind(k) {
-		case "room", "page":
+		case "room", "page", "hub":
 			if b.roomName(k) != s {
 				continue
 			}
@@ -110,13 +110,23 @@ func (b *Broker) contactFenced(slug string) bool {
 }
 
 // agentRoomName is a room's name as the agent tools show it: a configured
-// or page room's name. A dm or agent room has none: its id names it.
+// or page room's name, or a hub room's name derived from its id (never the
+// server's). A dm or agent room has none: its id names it.
 func (b *Broker) agentRoomName(key string) string {
 	switch roomKind(key) {
-	case "room", "page":
+	case "room", "page", "hub":
 		return b.roomName(key)
 	}
 	return ""
+}
+
+// agentRoomKind is a room's kind as the agent tools show it: dm, agent,
+// room or page (wire.ChatRoom). A hub room is a room.
+func agentRoomKind(key string) string {
+	if k := roomKind(key); k != "hub" {
+		return k
+	}
+	return "room"
 }
 
 // agentMessage is m (local form, from acceptMessage) as chat_history shows
@@ -191,7 +201,7 @@ func (b *Broker) handleChatRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, k := range keys {
-		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: b.agentRoomName(k), Kind: roomKind(k),
+		out.Rooms = append(out.Rooms, wire.ChatRoom{Room: b.roomID(k), Name: b.agentRoomName(k), Kind: agentRoomKind(k),
 			Members: b.agentMembers(k), Contacts: b.rooms.HoldsContact(k), Unread: unread[k]})
 	}
 	b.audit("chat", caller, "allow", "chat_rooms", "count", len(out.Rooms))

@@ -50,7 +50,38 @@ type ChatDroppedResponse struct {
 	LastContact *time.Time        `json:"last_contact,omitempty"`
 	// Shared is each shared room's feed (sharedfeed.go).
 	Shared []ChatSharedStatus `json:"shared,omitempty"`
+	// HubRooms is the hub rooms joined and ignored; nil with no chat.hub.
+	HubRooms *ChatHubStatus `json:"hub_rooms,omitempty"`
+	// OperatorRecord is the record of other instances' messages counted as
+	// an operator's (sharedseen.go); nil when the shared feed does not run.
+	OperatorRecord *ChatOperatorRecord `json:"operator_record,omitempty"`
 }
+
+// ChatOperatorRecord is the operator record's state: the ids it holds, and
+// why it cannot be used (Error) or holds no more (Full). Either one means no
+// message of another instance counts as an operator's now.
+type ChatOperatorRecord struct {
+	Entries int    `json:"entries"`
+	Full    bool   `json:"full,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// ChatHubStatus is chat.hub on this instance: how many of the hub's rooms it
+// joined, the rooms of the directory it did not join by why (rooms.HubJoin's
+// words, and "cap" for one over max_rooms), and whether the directory gives
+// the hub its pinned key (match, mismatch, or absent: in no room).
+type ChatHubStatus struct {
+	Joined  int            `json:"joined"`
+	Ignored map[string]int `json:"ignored,omitempty"`
+	HubKey  string         `json:"hub_key"`
+}
+
+// The words of ChatHubStatus.HubKey.
+const (
+	HubKeyMatch    = "match"
+	HubKeyMismatch = "mismatch"
+	HubKeyAbsent   = "absent"
+)
 
 // ChatSharedStatus is one shared room's feed: the messages of other
 // instances delivered, those dropped (by reason: a failed signature, a
@@ -64,6 +95,8 @@ type ChatSharedStatus struct {
 	LastPoll  *time.Time        `json:"last_poll,omitempty"`
 	Member    bool              `json:"member"` // the server lists this instance as a member
 	DirError  string            `json:"dir_error,omitempty"`
+	// Source is where the room comes from: config, page or hub.
+	Source string `json:"source,omitempty"`
 	// Unlisted is the room's local agents the server does not allow for this
 	// instance there: a post from or to one is refused by the server.
 	Unlisted []string `json:"unlisted,omitempty"`
@@ -82,6 +115,7 @@ const (
 	PathOperatorRoomsRemove    = "/operator/rooms/remove"     // operator_rooms.go
 	PathOperatorRoomsDelete    = "/operator/rooms/delete"     // operator_rooms.go
 	PathOperatorRoomsCands     = "/operator/rooms/candidates" // operator_rooms.go
+	PathOperatorRoomsInstances = "/operator/rooms/instances"  // operator_rooms.go: the server's instances, on a hub
 )
 
 // ReasonNotBuilt answers the terminal route on a backend with no web
@@ -148,6 +182,11 @@ type ChatMessage struct {
 	// record, information only.
 	States   map[string]string `json:"states,omitempty"`
 	Imported bool              `json:"imported,omitempty"`
+	// Unverified marks a remote message whose sender instance this
+	// instance's config does not vouch for: chat.instances does not pin it,
+	// or the key the server gives it is not the pinned one (and it is not
+	// an operator config pins, with its key, in that room).
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // ChatSendResponse answers a post: the message, the names that resolved to
@@ -186,14 +225,22 @@ type ChatMember struct {
 	Handle string `json:"handle,omitempty"`
 	Tier   string `json:"tier,omitempty"`
 	Login  string `json:"login,omitempty"`
+	// Instance and InstanceName are set for an agent of another instance in
+	// a shared room: its id, and the name its card gives (its own word).
+	Instance     string `json:"instance,omitempty"`
+	InstanceName string `json:"instance_name,omitempty"`
 }
 
 // ChatRoom is one room a login may read.
 type ChatRoom struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	Kind      string       `json:"kind"`             // dm | agent | room | page
-	Source    string       `json:"source,omitempty"` // config | page; "" for a room of two
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`             // dm | agent | room | page
+	Source string `json:"source,omitempty"` // config | page | hub; "" for a room of two
+	// Shared says the room is on the central server; Label is the name the
+	// server or the hub gives it, shown on pages only (its own word).
+	Shared    bool         `json:"shared,omitempty"`
+	Label     string       `json:"label,omitempty"`
 	CanPost   bool         `json:"can_post"`
 	CanChange bool         `json:"can_change,omitempty"`
 	Contacts  bool         `json:"contacts,omitempty"`
@@ -246,6 +293,8 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 		if operator {
 			v.Tier = rooms.TierOperator
 		}
+		_, match := b.pinnedKey(m.Room, inst)
+		v.Unverified = !match && !operator
 		for _, t := range m.To {
 			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
 				v.To = append(v.To, p.Name)
@@ -257,6 +306,8 @@ func (b *Broker) viewMessage(m msgstore.Message, login string) ChatMessage {
 		// Another instance's agent: its own words for the instance (the
 		// directory's), never a local party.
 		v.FromKind, v.From, v.Instance = "remote", agent, b.sharedMemberName(m.Room, inst)
+		_, match := b.pinnedKey(m.Room, inst)
+		v.Unverified = !match
 		for _, t := range m.To {
 			if p, ok := parseLocal(t); ok && p.Kind == rooms.KindAgent {
 				v.To = append(v.To, p.Name)
@@ -487,6 +538,10 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 			cr.Source = "config"
 		case "page":
 			cr.Source, cr.CanChange = "page", tier == rooms.TierOperator
+		case "hub":
+			// A room of the hub: a room to the page, named by its id; the
+			// hub's own name for it is the label.
+			cr.Kind, cr.Source, cr.Label = "room", rooms.SourceHub, b.hubRoomLabel(cr.ID)
 		}
 		for _, m := range members {
 			cm := ChatMember{Kind: string(m.Kind)}
@@ -499,6 +554,10 @@ func (b *Broker) handleOperatorChatRooms(w http.ResponseWriter, r *http.Request)
 				}
 			}
 			cr.Members = append(cr.Members, cm)
+		}
+		if id, shared := b.rooms.SharedID(key); shared {
+			cr.Shared = true
+			cr.Members = append(cr.Members, b.foreignMembers(id)...)
 		}
 		if msgs, _, err := b.readRoomShown(r.Context(), reader, key, 0, 1); err == nil && len(msgs) == 1 {
 			last := b.viewMessage(msgs[0], login)
@@ -632,6 +691,10 @@ func (b *Broker) handleOperatorChatDropped(w http.ResponseWriter, _ *http.Reques
 		}
 	}
 	out.Shared = b.sharedStatus()
+	out.HubRooms = b.hubStatus()
+	if b.runsSharedFeed() {
+		out.OperatorRecord = b.operatorRecordStatus()
+	}
 	var keys []string
 	if b.rooms != nil && b.chatID != nil {
 		keys = b.rooms.AllRooms()

@@ -275,6 +275,12 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 		held.Unlock()
 		return off(err.Error())
 	}
+	if h := app.Chat.Hub; h != nil && h.Instance == id.ID() {
+		// Config cannot check it (the id is this state directory's): an
+		// instance is never its own hub.
+		held.Unlock()
+		return off("chat.hub.instance is this instance's own id; name the instance that makes the rooms, or remove chat.hub")
+	}
 	if app.Chat.Central() {
 		card, ok := app.ChatServerCard()
 		if !ok {
@@ -290,10 +296,17 @@ func startChat(ctx context.Context, app *config.App, st state.State, env ServeEn
 			card:  id.Card(identity.KindInstance, app.Name, app.Description).Marshal(),
 			first: chatBackoffFirst, most: chatBackoffMost, every: chatRemoteEvery, done: make(chan struct{}),
 			onUp: func() { recordChatServer(app, st, st.Log()) }}
+		cfg := broker.ChatConfig{Server: client, Identity: id, Ready: remote.Ready, Why: remote.Why, ContactSession: env.ContactSession,
+			Central: true, OperatorSeenPath: OperatorSeenPath(st)}
+		if sock := app.Chat.Server.AdminSocket; sock != "" {
+			// The hub: rooms are made on the pinned server through its
+			// admin socket, checked to be that server's before each call.
+			cfg.RoomsAdmin = newRoomsAdmin(sock, card.ID, id.ID())
+		}
 		cctx, cancel := context.WithCancel(ctx)
 		go remote.run(cctx)
 		return chatSetup{
-			cfg: broker.ChatConfig{Server: client, Identity: id, Ready: remote.Ready, Why: remote.Why, ContactSession: env.ContactSession},
+			cfg: cfg,
 			stop: func() {
 				cancel()
 				<-remote.done

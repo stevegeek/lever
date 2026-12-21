@@ -1,7 +1,8 @@
 // The room and agent dialogs (roomadmin.js) in Playwright's Chromium
 // (TestRoomAdminInChromium runs it; test support only, not embedded): the
 // list buttons, Add to room with the contact confirm, New room by keyboard,
-// Start an agent, a phone's width. The page is lever's own, served by the
+// a room shared with another instance (a hub), Start an agent, a phone's
+// width. The page is lever's own, served by the
 // real gate with its real policy; the API is scripted here.
 //
 //   NODE_PATH=<dir holding playwright-core> node roomadmin.browser.mjs <base URL> <chrome binary> [screenshot dir]
@@ -17,7 +18,8 @@ const [base, chrome, shots] = process.argv.slice(2);
 const origin = new URL(base).origin;
 const UUID = '11111111-2222-4333-8444-555555555555';
 const rid = (n) => `${UUID}.r${n.toString(16).padStart(32, '0')}`;
-const PAGE = rid(30), CORE = rid(20), TWO = rid(1), NEW = rid(31), W9 = rid(40);
+const PAGE = rid(30), CORE = rid(20), TWO = rid(1), NEW = rid(31), JOINT = rid(32), W9 = rid(40);
+const OTHER = '22222222-3333-4444-8555-666666666666';
 const ME = { kind: 'user', handle: 'op', tier: 'operator', login: 'op@x' };
 const ALICE = { kind: 'user', handle: 'alice', tier: 'contact', login: 'alice@x' };
 const AG = (name) => ({ kind: 'agent', name, state: 'running' });
@@ -41,7 +43,7 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   page.on('dialog', (d) => { errors.push('native dialog ' + d.message()); d.dismiss(); });
   const s = { rooms: [{ id: TWO, name: 'direct', kind: 'dm', canPost: true, members: [AG('boss'), ME] },
     { id: CORE, name: 'core', kind: 'room', source: 'config', canPost: true, members: [AG('boss'), ME] },
-    { id: PAGE, name: 'lab', kind: 'page', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] }], posts: [] };
+    { id: PAGE, name: 'lab', kind: 'page', source: 'page', canPost: true, canChange: true, contacts: true, members: [AG('boss'), ME, ALICE] }], posts: [], hub: false };
   await page.route(`${origin}/lever/api/**`, async (route) => {
     const req = route.request();
     const u = new URL(req.url());
@@ -54,6 +56,10 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
     }
     if (u.pathname === '/lever/api/rooms' && req.method() === 'GET') return json(200, { rooms: s.rooms });
     if (u.pathname === '/lever/api/rooms/candidates') return json(200, { agents: [{ kind: 'agent', name: 'boss' }, { kind: 'agent', name: 'w1', label: 'docs' }], people: [ME, { ...ALICE }] });
+    if (u.pathname === '/lever/api/rooms/instances') {
+      if (!s.hub) return json(409, { error: 'no-rooms-admin' });
+      return json(200, { instances: [{ id: OTHER, name: 'Lab two <img src=x onerror=alert(2)>', fingerprint: '0123456789abcdef0123456789abcdef', pinned: true, agents: ['w1'] }] });
+    }
     if (u.pathname === '/lever/api/templates') return json(200, { templates: [{ name: 'bench', maxInstances: 3, instances: 1, memorySizes: [{ name: 'small', bytes: 2 ** 31 }], memoryDefault: 'small' }] });
     if (req.method() === 'POST' && u.pathname.endsWith('/members')) {
       const b = JSON.parse(req.postData());
@@ -65,8 +71,9 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
     if (req.method() === 'POST' && u.pathname === '/lever/api/rooms') {
       const b = JSON.parse(req.postData());
       s.posts.push({ path: u.pathname, body: b, ctype: req.headers()['content-type'] });
-      s.rooms = [...s.rooms, { id: NEW, name: b.name, kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] }];
-      return json(201, { id: NEW, name: b.name });
+      const id = b.shared ? JOINT : NEW;
+      s.rooms = [...s.rooms, { id, name: b.name, kind: 'page', source: 'page', shared: !!b.shared, canPost: true, canChange: true, members: [ME] }];
+      return json(201, { id, name: b.name });
     }
     if (req.method() === 'POST' && u.pathname === '/lever/api/agents') {
       s.posts.push({ path: u.pathname, body: JSON.parse(req.postData()) });
@@ -135,6 +142,22 @@ const check = (k, ok, d) => (checks[k] = { ok: !!ok, d });
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.querySelector('#room').textContent === '# bench-talk', null, { timeout: 8000 });
   check('new room opened', s.posts.at(-1).body.name === 'bench-talk' && s.posts.filter((p) => p.path === '/lever/api/rooms').length === 1, s.posts.at(-1));
+  // On a hub: a room shared with another instance, through the form.
+  s.hub = true;
+  await page.locator('#listslot button', { hasText: '+ New room' }).click();
+  await dlg.waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('dialog.dlg select option').length === 1);
+  check('instance name as text', await page.evaluate(() => !document.querySelector('dialog img') && document.querySelector('dialog.dlg select option').textContent.startsWith('unnamed instance · 0123 4567')));
+  await dlg.locator('input[type=text]').first().fill('joint');
+  await dlg.locator('select').selectOption(OTHER);
+  await dlg.getByLabel('Its agents (names, separated by spaces)').fill('w1 w2');
+  await dlg.locator('button', { hasText: 'Add instance' }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('dialog.dlg .dlgname')].some((n) => n.textContent === 'unnamed instance: w1, w2'));
+  check('people only once shared', await page.evaluate(() => [...document.querySelectorAll('dialog.dlg input[type=checkbox]')].every((b) => b.disabled)));
+  if (shots) await page.screenshot({ path: path.join(shots, 'shared.png') });
+  await dlg.locator('button', { hasText: 'Make room' }).click();
+  await page.waitForFunction(() => document.querySelector('#room').textContent === '# joint', null, { timeout: 8000 });
+  check('shared room made', JSON.stringify(s.posts.at(-1).body) === JSON.stringify({ name: 'joint', agents: [], people: [], shared: [{ instance: OTHER, agents: ['w1', 'w2'] }] }), s.posts.at(-1));
   // Start an agent.
   await page.locator('#listslot button', { hasText: '+ Start an agent' }).click();
   await dlg.waitFor();

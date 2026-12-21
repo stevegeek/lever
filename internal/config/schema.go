@@ -490,7 +490,8 @@ type App struct {
 	Name string `yaml:"name"`
 	// Description goes into the instance's identity card (config/identity.go).
 	Description string `yaml:"description"`
-	// Chat is where the instance's chat is kept: local, or a central server.
+	// Chat is where the instance's chat is kept (local, or a central
+	// server), the pins of other instances, and the hub it joins rooms of.
 	Chat    Chat       `yaml:"chat"`
 	Backend string     `yaml:"backend"`
 	Egress  EgressMode `yaml:"egress"`

@@ -186,6 +186,13 @@ var contextWindows = map[string]int64{
 	"haiku":  200_000,
 }
 
+// longContextModels are the model ids whose window is the long one with no
+// "[1m]" suffix; config.DefaultModel is one.
+var longContextModels = map[string]bool{
+	"claude-opus-5-5": true,
+	"claude-opus-5-6": true,
+}
+
 // longContextWindow is the window of a model id that ends "[1m]".
 const longContextWindow = 1_000_000
 
@@ -193,8 +200,9 @@ const longContextWindow = 1_000_000
 // lever does not know (or none configured): the page shows no share then.
 func contextWindow(model string) *int64 {
 	m := strings.ToLower(strings.TrimSpace(model))
-	long := strings.HasSuffix(m, "[1m]")
-	m = strings.TrimPrefix(strings.TrimSuffix(m, "[1m]"), "claude-")
+	m, long := strings.CutSuffix(m, "[1m]")
+	long = long || longContextModels[m]
+	m = strings.TrimPrefix(m, "claude-")
 	family, _, _ := strings.Cut(m, "-")
 	w, ok := contextWindows[family]
 	if !ok {

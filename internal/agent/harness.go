@@ -38,7 +38,8 @@ const maxTranscriptEntries = 100000
 
 // HarnessArgv is the claude command for one start: Claude Code by its
 // absolute path in the image (wire.AgentClaudePath), the fixed flags, --model
-// when the start file names one, --continue only when the mode is continue
+// when the start file names one (the host always does: config.DefaultModel
+// when lever.yaml names none), --continue only when the mode is continue
 // and there is a transcript (claude --continue with nothing to continue
 // exits at once), and the task as one argv element.
 func HarnessArgv(sf StartFile, haveTranscript bool) []string {

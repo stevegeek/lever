@@ -43,7 +43,7 @@ func workerSpecOf(app *config.App, jailMount, jailUID string, g config.Worker, s
 		HostWorkspace:   filepath.Join(app.Tree, g.Dir), // <tree>/<dir>, made before start
 		TicketDir:       ticketDir,
 		Image:           app.WorkerAgentImage(g),
-		Model:           app.WorkerModel(g), // own model:, else the manager's; empty ⇒ Claude Code's default
+		Model:           app.WorkerModel(g), // own model:, else the manager's, else config.DefaultModel
 		// Own instructions_file only, never the manager's. Read at dispatch.
 		InstructionsPath: app.WorkerInstructionsPath(g),
 		TaskPath:         app.WorkerTaskPath(g),

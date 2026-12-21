@@ -1,11 +1,19 @@
 package config
 
+// DefaultModel is the model an agent runs on when lever.yaml names none:
+// the manager's when manager.model is unset, and so a worker's that sets no
+// model of its own. Lever always passes a model, so an agent's model does not
+// move when the baked Claude Code changes its own default.
+const DefaultModel = "claude-opus-5-6"
+
 // ManagerModel returns the manager's model, passed through verbatim: the
 // value is Claude Code's own vocabulary (an alias or a model ID), and a lever
-// mapping would go stale. Empty makes the caller omit `--model` and leave
-// the choice to Claude Code; lever has no default model of its own.
+// mapping would go stale. Unset is DefaultModel.
 func (a *App) ManagerModel() string {
-	return a.Manager.Model
+	if a.Manager.Model != "" {
+		return a.Manager.Model
+	}
+	return DefaultModel
 }
 
 // WorkerModel returns a worker's model, falling back to the manager's. It is

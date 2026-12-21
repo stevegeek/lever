@@ -20,8 +20,8 @@ var selfRE = regexp.MustCompile(`^[A-Za-z0-9._/+-]{1,256}$`)
 
 // harnessEnv is what init adds to the container's environment for tmux and
 // so for Claude (stage 2 plan section 1.5, as spike S4 corrected it). No
-// ANTHROPIC_MODEL: a model goes to claude --model, and none means Claude
-// Code's own default.
+// ANTHROPIC_MODEL: the model goes to claude --model (the host always names
+// one; see config.DefaultModel).
 var harnessEnv = []string{
 	"ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-4-5",
 	providerManagedEnv + "=1",

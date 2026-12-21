@@ -107,7 +107,7 @@ func TestCentralChatServe(t *testing.T) {
 	stateDir := filepath.Join(dir, "state")
 	cfgPath := filepath.Join(dir, "chat-server.yaml")
 	body := "listen: 127.0.0.1:17443\nstate: " + stateDir + "\nname: relay\ninstances:\n  - card: home.card.json\n    fingerprint: \"" +
-		card.Fingerprint() + "\"\n    quota: {posts: 5}\n"
+		card.Fingerprint() + "\"\n    quota: {posts: 5}\nshared: {store_mib: 3}\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,8 @@ func TestCentralChatServe(t *testing.T) {
 		t.Fatal("a second server on the same state directory")
 	}
 	q := cfg.Quotas[inst.ID()]
-	if len(cfg.Pins) != 1 || !cfg.Pins[0].Equal(inst.Pin()) || q.Posts != 5 || q.Conns != chatserver.DefaultQuota.Conns {
+	if len(cfg.Pins) != 1 || !cfg.Pins[0].Equal(inst.Pin()) || q.Posts != 5 || q.Conns != chatserver.DefaultQuota.Conns ||
+		cfg.SharedStore != 3<<20 {
 		t.Fatalf("config %+v", cfg)
 	}
 	fp := cfg.Server.Fingerprint()

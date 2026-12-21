@@ -128,7 +128,7 @@ func centralChatServer(path string) (cfg chatserver.Config, release func(), err 
 		return chatserver.Config{}, nil, err
 	}
 	cfg = chatserver.Config{StateDir: f.State, Listen: f.Listen, Server: id, Name: f.Name, Description: f.Description, Requests: f.Requests, AdminListen: f.AdminListen,
-		Quotas: map[string]chatserver.Quota{}}
+		Quotas: map[string]chatserver.Quota{}, SharedStore: int64(f.SharedStoreMiB) << 20}
 	for _, in := range f.Instances {
 		cfg.Pins = append(cfg.Pins, in.Card.Pin())
 		cfg.Quotas[in.Card.ID] = quotaFrom(in.Quota)

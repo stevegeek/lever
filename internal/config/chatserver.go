@@ -30,6 +30,7 @@ import (
 //	  - card: home-lab.card.json
 //	    fingerprint: "3f2a 91c0 77de 0b14 5a6e c2d1 08f3 e4b9"
 //	    quota: {posts: 2000, bytes_mib: 16, rooms: 256, store_mib: 256}
+//	shared: {store_mib: 1024}
 type ChatServerFile struct {
 	// Listen is the TCP address, host:port.
 	Listen string
@@ -44,6 +45,9 @@ type ChatServerFile struct {
 	Requests bool
 	// AdminListen is the loopback ip:port of the admin web page; "" is off.
 	AdminListen string
+	// SharedStoreMiB is the size of the shared rooms' store in MiB; 0 is
+	// the server's default.
+	SharedStoreMiB int
 }
 
 // ChatServerInstance is one pinned instance and its quota. A quota field
@@ -74,6 +78,12 @@ type chatServerYAML struct {
 	Requests bool `yaml:"requests"`
 	// AdminListen is a loopback ip:port for the admin web page; off when empty.
 	AdminListen string `yaml:"admin_listen"`
+	// Shared is the shared rooms' store.
+	Shared *chatServerSharedYAML `yaml:"shared"`
+}
+
+type chatServerSharedYAML struct {
+	StoreMiB int `yaml:"store_mib"`
 }
 
 type chatServerInstYAML struct {
@@ -127,6 +137,12 @@ func LoadChatServer(path string) (*ChatServerFile, error) {
 		if y.AdminListen == y.Listen {
 			return nil, fmt.Errorf("config: %s: admin_listen must differ from listen", path)
 		}
+	}
+	if y.Shared != nil {
+		if y.Shared.StoreMiB < 1 || y.Shared.StoreMiB > maxQuotaValue {
+			return nil, fmt.Errorf("config: %s: shared.store_mib must be 1 to %d", path, maxQuotaValue)
+		}
+		out.SharedStoreMiB = y.Shared.StoreMiB
 	}
 	if y.State == "" || !filepath.IsAbs(y.State) || filepath.Clean(y.State) != y.State {
 		return nil, fmt.Errorf("config: %s: state must be a clean absolute path", path)

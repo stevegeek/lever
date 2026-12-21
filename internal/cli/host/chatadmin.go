@@ -106,7 +106,7 @@ func newChatAdminCmd() *cobra.Command {
 				}
 				return err
 			}},
-		&cobra.Command{Use: "delete ROOM", Args: cobra.ExactArgs(1), Short: "Stop serving a shared room (its messages stay on disk)",
+		&cobra.Command{Use: "delete ROOM", Args: cobra.ExactArgs(1), Short: "Delete a shared room and its messages",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				_, err := roomDo(cmd, chatserver.AdminPathRoomDelete, chatserver.AdminRoomAction{Room: args[0]})
 				if err == nil {

@@ -129,3 +129,19 @@ func TestChatServerAdminListen(t *testing.T) {
 		}
 	}
 }
+
+func TestChatServerSharedStore(t *testing.T) {
+	base := "listen: 127.0.0.1:7443\nstate: /var/lib/relay\nrequests: true\n"
+	f, err := LoadChatServer(chatServerFile(t, base+"shared: {store_mib: 2048}\n", nil))
+	if err != nil || f.SharedStoreMiB != 2048 {
+		t.Fatalf("shared.store_mib: %+v %v", f, err)
+	}
+	if f, err := LoadChatServer(chatServerFile(t, base, nil)); err != nil || f.SharedStoreMiB != 0 {
+		t.Fatalf("the default: %+v %v", f, err)
+	}
+	for _, bad := range []string{"shared: {store_mib: 0}", "shared: {store_mib: -1}", "shared: {store_mib: 2000000}", "shared: {}", "shared: {size: 1}"} {
+		if _, err := LoadChatServer(chatServerFile(t, base+bad+"\n", nil)); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}

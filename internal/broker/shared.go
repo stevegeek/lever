@@ -34,7 +34,8 @@ var ErrStaleSharedMount = errors.New("worker record holds a shared folder mount 
 
 // verifySharedSources requires each shared folder to be a real directory
 // under the tree, reached through no symlink: the tree is agent-writable and
-// the guest resolves a bind source through links.
+// the guest resolves a bind source through links. The cache dirs are
+// verifyCacheSources'.
 func (b *Broker) verifySharedSources(spec WorkerSpec) error {
 	if b.tree == "" {
 		return nil
@@ -54,7 +55,7 @@ func (b *Broker) verifySharedSources(spec WorkerSpec) error {
 			return fmt.Errorf("shared folder %q is not a directory: %w", m.Rel, ErrSharedFolder)
 		}
 	}
-	return nil
+	return b.verifyCacheSources(spec)
 }
 
 // RecordVolumesFunc reads an agent's volumes from its hub record.
@@ -121,15 +122,21 @@ func (b *Broker) refuseStaleShares(ctx context.Context, spec WorkerSpec) error {
 	return nil
 }
 
+// A /cache mount is held to spec.Cache the same way.
 func staleShares(spec WorkerSpec, vols []agentrt.VolumeMount) error {
 	var stale []string
 	for _, v := range vols {
 		t := path.Clean(v.Target)
-		if t != sharedMountRoot && !strings.HasPrefix(t, sharedMountRoot+"/") {
+		plan := spec.Shared
+		switch {
+		case t == sharedMountRoot || strings.HasPrefix(t, sharedMountRoot+"/"):
+		case t == cacheMountRoot || strings.HasPrefix(t, cacheMountRoot+"/"):
+			plan = spec.Cache
+		default:
 			continue
 		}
 		ok := false
-		for _, m := range spec.Shared {
+		for _, m := range plan {
 			if path.Clean(m.Volume.Target) == t && path.Clean(m.Volume.Source) == path.Clean(v.Source) && (v.ReadOnly || !m.Volume.ReadOnly) {
 				ok = true
 				break
@@ -150,5 +157,5 @@ func staleShares(spec WorkerSpec, vols []agentrt.VolumeMount) error {
 }
 
 func sharedFolderHint(worker string) string {
-	return "the worker was created under an older shared_folders plan; the operator must discard its record (lever worker purge " + worker + ", or the manager's agent recycle for a recyclable worker) so it is created again with the current mounts"
+	return "the worker was created under an older shared_folders or template cache plan; the operator must discard its record (lever worker purge " + worker + ", or the manager's agent recycle for a recyclable worker) so it is created again with the current mounts"
 }

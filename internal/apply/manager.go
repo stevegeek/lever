@@ -626,6 +626,10 @@ func (r *run) create(ctx context.Context, spec ManagerSpec, task string) error {
 	if err := r.app.CheckSharedFolderLinks(); err != nil {
 		return fmt.Errorf("%s: %w", r.subjectName(), err)
 	}
+	// So are a template cache's.
+	if err := r.app.CheckTemplateCacheLinks(); err != nil {
+		return fmt.Errorf("%s: %w", r.subjectName(), err)
+	}
 	if err := r.ensureFreshBootstrap(ctx); err != nil {
 		return err
 	}

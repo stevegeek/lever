@@ -172,6 +172,9 @@ type WorkerSpec struct {
 	// Shared is mounted at create and checked on the host before every
 	// start and resume.
 	Shared []SharedMount
+	// Cache is a spawned agent's or run's template caches, each read-only,
+	// mounted and checked like Shared (verifyCacheSources).
+	Cache []SharedMount
 	// Resources is sent at a fresh start only; the record keeps it for
 	// resumes. Zero = the defaults.
 	Resources agentrt.Resources
@@ -432,6 +435,9 @@ func workerTicketVolumes(spec WorkerSpec) ([]agentrt.VolumeMount, map[string]str
 	for _, m := range spec.Shared {
 		vols = append(vols, m.Volume)
 	}
+	for _, m := range spec.Cache {
+		vols = append(vols, m.Volume)
+	}
 	env := agentrt.SkipPermissions(spec.SkipRmConfirm)
 	env[workerTicketEnv] = workerTicketPath
 	return vols, env
@@ -494,7 +500,7 @@ func (b *Broker) ensureWorkspaceDir(spec WorkerSpec) error {
 		return err
 	}
 	if !strict || b.tree == "" {
-		return nil
+		return b.verifyCacheSources(spec)
 	}
 	if b.afterWorkspaceMkdir != nil {
 		b.afterWorkspaceMkdir()
@@ -513,8 +519,8 @@ func dirIdentityChangedText(name string) string {
 // verifyStrictWorkspace is the manager.read_only check of an existing worker
 // workspace: no symlink on its path below the tree, and its real path does
 // not overlap a read_only entry. The bind source is re-resolved on every
-// container start, so this must run on every resume too. No-op when
-// read_only is unset or no tree is wired.
+// container start, so this must run on every resume too. When read_only is
+// unset or no tree is wired only the template caches are checked.
 func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 	// A spawned agent's workspace must be the directory spawn created,
 	// whatever manager.read_only says: the manager can swap it for a link
@@ -531,7 +537,7 @@ func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 		parent.Close()
 	}
 	if len(b.readOnlyDirs) == 0 || b.tree == "" {
-		return nil
+		return b.verifyCacheSources(spec)
 	}
 	root, rel, err := b.treePath(spec.HostWorkspace)
 	if err != nil {
@@ -909,6 +915,11 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 			refuse(w, ReasonWorkspaceUnsafe, "forbidden: a shared folder of worker "+spec.Name+" is missing on the host or reached through a symbolic link; the record was kept", http.StatusForbidden)
 			return false
 		}
+		if errors.Is(err, ErrCacheDir) {
+			b.audit("worker", actor, "deny", "resume "+spec.Name+": "+err.Error())
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name)+"; the record was kept", http.StatusForbidden)
+			return false
+		}
 		if errors.Is(err, errDirIdentityChanged) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
 			refuse(w, ReasonWorkspaceUnsafe, dirIdentityChangedText(spec.Name), http.StatusConflict)
@@ -1004,6 +1015,11 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		if errors.Is(err, ErrSharedFolder) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
 			refuse(w, ReasonWorkspaceUnsafe, "forbidden: a shared folder of worker "+spec.Name+" is missing on the host or reached through a symbolic link", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, ErrCacheDir) {
+			b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name), http.StatusForbidden)
 			return
 		}
 		if errors.Is(err, errDirIdentityChanged) {

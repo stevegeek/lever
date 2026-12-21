@@ -355,7 +355,7 @@ func TestAdminSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An unknown field or a second document is refused.
-	if err := adm.call(ctx, http.MethodPost, AdminPathRefuse, map[string]string{"id": card.ID, "x": "y"}, nil); err == nil {
+	if err := adm.c.call(ctx, http.MethodPost, AdminPathRefuse, map[string]string{"id": card.ID, "x": "y"}, nil); err == nil {
 		t.Fatal("an unknown field was accepted")
 	}
 }

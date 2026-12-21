@@ -46,10 +46,13 @@ const (
 	AdminPathRoomDelete = "/admin/v1/rooms/delete"
 	AdminPathRoomMember = "/admin/v1/rooms/member"
 	AdminPathRoomLeave  = "/admin/v1/rooms/leave"
+	AdminPathRoomOpen   = "/admin/v1/rooms/open"
 )
 
 // AdminState is the answer to AdminPathState.
 type AdminState struct {
+	// Server is the server's own id: the owner of every shared room's id.
+	Server  string         `json:"server"`
 	Pending []AdminPending `json:"pending"`
 	Members []AdminMember  `json:"members"`
 	Rooms   []SharedRoom   `json:"rooms"`
@@ -85,7 +88,15 @@ type AdminRoomAction struct {
 	Agents   []string `json:"agents,omitempty"`
 }
 
-// AdminRoomCreated is the answer to creating a shared room.
+// AdminRoomOpen is the body of AdminPathRoomOpen: a hub opens a room with
+// all its members at once. Hub must be one of the members.
+type AdminRoomOpen struct {
+	Name    string         `json:"name"`
+	Hub     string         `json:"hub"`
+	Members []SharedMember `json:"members"`
+}
+
+// AdminRoomCreated is the answer to creating or opening a shared room.
 type AdminRoomCreated struct {
 	Room SharedRoom `json:"room"`
 }
@@ -127,7 +138,7 @@ func (s *Server) adminHandler() http.Handler {
 		if !noBody(w, r) {
 			return
 		}
-		out := AdminState{Pending: []AdminPending{}, Members: []AdminMember{}, Rooms: s.SharedRooms()}
+		out := AdminState{Server: s.serverID, Pending: []AdminPending{}, Members: []AdminMember{}, Rooms: s.SharedRooms()}
 		if out.Rooms == nil {
 			out.Rooms = []SharedRoom{}
 		}
@@ -165,6 +176,19 @@ func (s *Server) adminHandler() http.Handler {
 	act(AdminPathRefuse, func(a AdminAction) error { return s.Refuse(a.ID) })
 	act(AdminPathRevoke, func(a AdminAction) error { return s.Revoke(a.ID) })
 	act(AdminPathForget, func(a AdminAction) error { return s.Forget(a.ID) })
+	roomAnswer := func(w http.ResponseWriter, v any, err error) {
+		switch {
+		case err == nil:
+			writeJSON(w, v)
+		case errors.Is(err, ErrNoRoom), errors.Is(err, ErrNoInstance):
+			refuse(w, http.StatusNotFound, WordNotFound, err.Error())
+		case errors.Is(err, ErrBadRoom), errors.Is(err, ErrNotServed), errors.Is(err, ErrRoomLimit), errors.Is(err, ErrMemberLimit),
+			errors.Is(err, ErrBookFull):
+			refuse(w, http.StatusConflict, WordConflict, err.Error())
+		default:
+			refuse(w, http.StatusInternalServerError, WordStore, "")
+		}
+	}
 	room := func(path string, do func(AdminRoomAction) (any, error)) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			var a AdminRoomAction
@@ -172,18 +196,17 @@ func (s *Server) adminHandler() http.Handler {
 				return
 			}
 			v, err := do(a)
-			switch {
-			case err == nil:
-				writeJSON(w, v)
-			case errors.Is(err, ErrNoRoom), errors.Is(err, ErrNoInstance):
-				refuse(w, http.StatusNotFound, WordNotFound, err.Error())
-			case errors.Is(err, ErrBadRoom), errors.Is(err, ErrNotServed), errors.Is(err, ErrRoomLimit), errors.Is(err, ErrMemberLimit):
-				refuse(w, http.StatusConflict, WordConflict, err.Error())
-			default:
-				refuse(w, http.StatusInternalServerError, WordStore, "")
-			}
+			roomAnswer(w, v, err)
 		})
 	}
+	mux.HandleFunc("POST "+AdminPathRoomOpen, func(w http.ResponseWriter, r *http.Request) {
+		var a AdminRoomOpen
+		if !decode(w, r, &a) {
+			return
+		}
+		rm, err := s.OpenSharedRoom(a.Name, a.Hub, a.Members)
+		roomAnswer(w, AdminRoomCreated{Room: rm}, err)
+	})
 	ok := func() (any, error) { return map[string]bool{"ok": true}, nil }
 	room(AdminPathRoomCreate, func(a AdminRoomAction) (any, error) {
 		r, err := s.CreateSharedRoom(a.Name)
@@ -214,23 +237,28 @@ func (s *Server) adminHandler() http.Handler {
 	return mux
 }
 
-// AdminClient calls a server's admin socket.
-type AdminClient struct {
+// ErrAdminNotFound is an admin call's error when the server answered 404:
+// no such room, request or instance.
+var ErrAdminNotFound = errors.New("chatserver: admin: not found")
+
+// adminCaller makes calls on a server's admin socket. Unexported, so a
+// client type that holds one offers only the paths its own methods call.
+type adminCaller struct {
 	hc *http.Client
 }
 
-// NewAdminClient is a client of the admin socket at socket.
-func NewAdminClient(socket string) *AdminClient {
+func newAdminCaller(socket string) adminCaller {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", socket)
 		},
 		DisableKeepAlives: true,
 	}
-	return &AdminClient{hc: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	return adminCaller{hc: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
 }
 
-func (c *AdminClient) call(ctx context.Context, method, path string, in, out any) error {
+// call makes one call. A 404 answer wraps ErrAdminNotFound.
+func (c adminCaller) call(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -258,7 +286,11 @@ func (c *AdminClient) call(ctx context.Context, method, path string, in, out any
 	if resp.StatusCode != http.StatusOK {
 		var ea ErrorAnswer
 		_ = json.Unmarshal(raw, &ea)
-		return fmt.Errorf("%s: %s", termsafe.Sanitize(ea.Error), termsafe.Sanitize(ea.Detail))
+		msg := fmt.Sprintf("%s: %s", termsafe.Sanitize(ea.Error), termsafe.Sanitize(ea.Detail))
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("%w: %s", ErrAdminNotFound, msg)
+		}
+		return errors.New(msg)
 	}
 	if out == nil {
 		return nil
@@ -266,22 +298,79 @@ func (c *AdminClient) call(ctx context.Context, method, path string, in, out any
 	return json.Unmarshal(raw, out)
 }
 
+// AdminClient calls a server's admin socket: every route, for its
+// operator (`lever chat admin`).
+type AdminClient struct {
+	c adminCaller
+}
+
+// NewAdminClient is a client of the admin socket at socket.
+func NewAdminClient(socket string) *AdminClient {
+	return &AdminClient{c: newAdminCaller(socket)}
+}
+
 // State lists the requests and the instances served.
 func (c *AdminClient) State(ctx context.Context) (AdminState, error) {
 	var out AdminState
-	err := c.call(ctx, http.MethodGet, AdminPathState, nil, &out)
+	err := c.c.call(ctx, http.MethodGet, AdminPathState, nil, &out)
 	return out, err
 }
 
 // Room runs one shared-room action (AdminPathRoom...).
 func (c *AdminClient) Room(ctx context.Context, path string, a AdminRoomAction) (SharedRoom, error) {
 	var out AdminRoomCreated
-	err := c.call(ctx, http.MethodPost, path, a, &out)
+	err := c.c.call(ctx, http.MethodPost, path, a, &out)
 	return out.Room, err
 }
 
 // Do runs one action (AdminPathApprove, AdminPathRefuse, AdminPathRevoke or
 // AdminPathForget).
 func (c *AdminClient) Do(ctx context.Context, path string, a AdminAction) error {
-	return c.call(ctx, http.MethodPost, path, a, nil)
+	return c.c.call(ctx, http.MethodPost, path, a, nil)
+}
+
+// RoomsAdminClient is a hub broker's client of the admin socket. It reaches
+// five routes only (rooms/open, rooms/member, rooms/leave, rooms/delete and
+// state): it has no other method, and its caller is unexported, so nothing
+// that holds one can approve, refuse, revoke or forget an instance, or make
+// an empty room.
+type RoomsAdminClient struct {
+	c adminCaller
+}
+
+// NewRoomsAdminClient is a rooms client of the admin socket at socket.
+func NewRoomsAdminClient(socket string) *RoomsAdminClient {
+	return &RoomsAdminClient{c: newAdminCaller(socket)}
+}
+
+// Open makes a room with all its members at once; hub is the caller's own
+// instance and one of the members. It answers the room as made.
+func (c *RoomsAdminClient) Open(ctx context.Context, name, hub string, members []SharedMember) (SharedRoom, error) {
+	var out AdminRoomCreated
+	err := c.c.call(ctx, http.MethodPost, AdminPathRoomOpen, AdminRoomOpen{Name: name, Hub: hub, Members: members}, &out)
+	return out.Room, err
+}
+
+// Member adds a served instance to room, or sets which of its agents may be
+// named there.
+func (c *RoomsAdminClient) Member(ctx context.Context, room, instance string, agents []string) error {
+	return c.c.call(ctx, http.MethodPost, AdminPathRoomMember, AdminRoomAction{Room: room, Instance: instance, Agents: agents}, nil)
+}
+
+// Leave takes an instance out of room.
+func (c *RoomsAdminClient) Leave(ctx context.Context, room, instance string) error {
+	return c.c.call(ctx, http.MethodPost, AdminPathRoomLeave, AdminRoomAction{Room: room, Instance: instance}, nil)
+}
+
+// Delete deletes room and its messages. A room the server does not hold
+// wraps ErrAdminNotFound.
+func (c *RoomsAdminClient) Delete(ctx context.Context, room string) error {
+	return c.c.call(ctx, http.MethodPost, AdminPathRoomDelete, AdminRoomAction{Room: room}, nil)
+}
+
+// State is the server's id, its instances and its rooms.
+func (c *RoomsAdminClient) State(ctx context.Context) (AdminState, error) {
+	var out AdminState
+	err := c.c.call(ctx, http.MethodGet, AdminPathState, nil, &out)
+	return out, err
 }

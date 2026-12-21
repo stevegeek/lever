@@ -16,7 +16,7 @@ import (
 
 // The baselines a fresh home gets. claude.json has no projects key
 // (/workspace is written in at every start), and settings.json has no hooks
-// and sets skipDangerousModePermissionPrompt, where Claude Code 2.1.322 keeps
+// and sets skipDangerousModePermissionPrompt, where Claude Code 2.1.354 keeps
 // the bypass-permissions acceptance (spike S4).
 var (
 	//go:embed claudehome/claude.json
@@ -203,7 +203,7 @@ func defaultProjectEntry() map[string]any {
 var claudeVersionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]{0,32})?$`)
 
 // ParseClaudeVersion returns the version from claude --version's output
-// ("2.1.322 (Claude Code)"), or "" when it does not read as one.
+// ("2.1.354 (Claude Code)"), or "" when it does not read as one.
 func ParseClaudeVersion(out string) string {
 	f := strings.Fields(out)
 	if len(f) == 0 || !claudeVersionRE.MatchString(f[0]) {

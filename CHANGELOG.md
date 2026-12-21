@@ -7,6 +7,32 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Jail ABI 36.** The agent image changed (Claude Code 2.1.354): rebuild the agent images (`make lever-image`,
+  then any image built on it) and restart (`lever stop && lever up`). `lever doctor` fails the version row
+  until then. The skills did not change, so each agent keeps its conversation.
+- **Agents with no configured model move to `claude-opus-5-6`.** The manager does at its next start. A worker
+  or spawned agent keeps the model fixed in its record when it was created (none, for one created before this
+  release, so Claude Code's own default) until it starts fresh (`lever worker purge`, or a recycle). Set
+  `manager.model` or `workers[].model` to keep another model.
+
+### Changed
+
+- **Lever passes a model to every agent: `claude-opus-5-6` (Claude Opus 5.6) when `lever.yaml` names none.**
+  `manager.model` unset used to pass no `--model`, so the model moved with each Claude Code release. A worker
+  with no `model:` still inherits the manager's. A configured value still wins. The agent page shows a
+  1M-token context window for `claude-opus-5-6` and `claude-opus-5-5`.
+- **The agent image bakes Claude Code 2.1.354 (was 2.1.322),** the first release that knows Claude Opus 5.6.
+  This build ships its JavaScript as bytecode, so its code cannot be read; its string table still holds what
+  lever relies on: the `--version` output (`2.1.354 (Claude Code)`), the flags lever passes (`--no-chrome`,
+  `--dangerously-skip-permissions`, `--model`, `--continue`, `mcp add --transport --scope`), the managed
+  settings keys (`skipDangerousModePermissionPrompt`, `disableAgentView`, `CLAUDE_CODE_DISABLE_AGENT_VIEW`,
+  `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), the `~/.claude.json` keys lever writes, the
+  session record fields (`kind`, `parkedJobId`, `pidDomain`, from `/etc/machine-id` and the pid namespace)
+  and the stale background session message. The Claude Code binary shrinks from 342 MB to 326 MB
+  (linux-x64).
+
 ## [2.0.0-alpha.6] - 2026-12-21
 
 ### Upgrade

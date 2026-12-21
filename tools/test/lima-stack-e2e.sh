@@ -2160,14 +2160,14 @@ EOF
 	LTR1="/home/scion/.claude/projects/-workspace/$LSID.jsonl"
 	LTR="/home/lever/.claude/projects/-workspace/$LSID.jsonl"
 	LPATH="/home/scion/stack-e2e-path-$$"
-	LLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$LSID" "$LMARK")
+	LLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.354", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$LSID" "$LMARK")
 	NEWH='~/.lever/agents/lever/worker/home'
 	NEWMH="~/.lever/agents/lever/$LGNAME/home"
 	MMARK="stack-e2e-legacy-mgr-$$"
 	MSID=$(python3 -c 'import uuid; print(uuid.uuid4())')
 	MTR1="/home/scion/.claude/projects/-workspace/$MSID.jsonl"
 	MTR="/home/lever/.claude/projects/-workspace/$MSID.jsonl"
-	MLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.322", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$MSID" "$MMARK")
+	MLINE=$(python3 -c 'import json,sys,uuid; print(json.dumps({"parentUuid": None, "isSidechain": False, "userType": "external", "cwd": "/workspace", "sessionId": sys.argv[1], "version": "2.1.354", "type": "user", "message": {"role": "user", "content": sys.argv[2]}, "uuid": str(uuid.uuid4()), "timestamp": "2026-01-01T00:00:00.000Z"}))' "$MSID" "$MMARK")
 
 	# 1. Lever 1.x up, with the markers and the hub DM.
 	(cd "$LG" && "$LEGACY_LEVER" init >/dev/null 2>&1)

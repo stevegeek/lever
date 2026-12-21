@@ -42,7 +42,7 @@ const (
 
 // userLine is a user message as claude writes it (and as the live e2e
 // tests plant one).
-const userLine = `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/workspace","sessionId":"` + sid1 + `","version":"2.1.322","type":"user","message":{"role":"user","content":"hi"},"uuid":"9d1c6f0e-2a3b-4c5d-8e9f-0a1b2c3d4e5f","timestamp":"2026-01-01T00:00:00.000Z"}`
+const userLine = `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/workspace","sessionId":"` + sid1 + `","version":"2.1.354","type":"user","message":{"role":"user","content":"hi"},"uuid":"9d1c6f0e-2a3b-4c5d-8e9f-0a1b2c3d4e5f","timestamp":"2026-01-01T00:00:00.000Z"}`
 
 func TestHasTranscript(t *testing.T) {
 	home := t.TempDir()
@@ -156,7 +156,7 @@ func TestConversationLine(t *testing.T) {
 	}{
 		{userLine, true},
 		// The live e2e tests' marker, as python's json.dumps writes it.
-		{`{"parentUuid": null, "isSidechain": false, "userType": "external", "cwd": "/workspace", "sessionId": "0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b", "version": "2.1.322", "type": "user", "message": {"role": "user", "content": "stack-e2e-legacy-1234"}, "uuid": "6404c148-3ef9-47f1-b5fa-6863ba508f00", "timestamp": "2026-01-01T00:00:00.000Z"}`, true},
+		{`{"parentUuid": null, "isSidechain": false, "userType": "external", "cwd": "/workspace", "sessionId": "0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b", "version": "2.1.354", "type": "user", "message": {"role": "user", "content": "stack-e2e-legacy-1234"}, "uuid": "6404c148-3ef9-47f1-b5fa-6863ba508f00", "timestamp": "2026-01-01T00:00:00.000Z"}`, true},
 		{`{"type":"assistant","uuid":"u","message":{"role":"assistant","content":[]}}`, true},
 		{`{"type":"user","uuid":"u","message":{"content":"hi"}}`, true},
 		{`{"type":"user","uuid":"u","message":{"role":"user"}}`, true},

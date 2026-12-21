@@ -233,8 +233,12 @@ func newGatewayProxy(brokerURL string, caPEM []byte, idDir, rateLimitsPath strin
 	return proxy, nil
 }
 
-// The unified rate-limit headers of a Claude subscription, which the broker
-// passes through in subscription mode (keepOAuthResponseHeaders).
+// The unified rate-limit headers of a Claude subscription. They reach the
+// gateway only in api-key mode with broker.oauth_token_file, where the broker
+// passes them through (keepOAuthResponseHeaders); with broker.api_key_file
+// the API sends none. Under llm_auth: subscription Claude Code calls
+// api.anthropic.com directly and never passes the gateway: its own
+// rate_limits on the status line's stdin carry the figures.
 const (
 	hdrFiveHourUtil  = "Anthropic-Ratelimit-Unified-5h-Utilization"
 	hdrFiveHourReset = "Anthropic-Ratelimit-Unified-5h-Reset"

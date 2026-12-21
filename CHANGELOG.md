@@ -42,10 +42,12 @@ version bump moves the block under the new version heading.
 
 - **A status line in every agent's Claude Code:** `opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%`
   (model, git branch, context used, the subscription's 5-hour and 7-day use), the same for the manager, every
-  worker and every spawned agent. A value that is not known is left out; the 5h and 7d figures appear only
-  with subscription auth. `lever-agent statusline` renders it from Claude Code's status JSON, `.git/HEAD`
-  and the rate-limit headers the agent's gateway records from its last model call
-  (`/tmp/lever-ratelimits.json`), with every value stripped of control characters and capped in length.
+  worker and every spawned agent. A value that is not known is left out. `lever-agent statusline` renders it
+  from Claude Code's status JSON and `.git/HEAD`. The 5h and 7d figures come from Claude Code's own
+  `rate_limits` under `llm_auth: subscription` (Claude Code calls the API directly there); in api-key mode
+  with `broker.oauth_token_file` from the rate-limit headers the agent's gateway records from its last model
+  call (`/tmp/lever-ratelimits.json`); with `broker.api_key_file` they are left out. Every value is stripped
+  of control characters and capped in length.
   `status_line: false` at the top of `lever.yaml` turns it off. See
   [the status line](/operations/#the-status-line).
 

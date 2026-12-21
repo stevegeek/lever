@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/ids"
 	"github.com/stevegeek/lever/internal/remoteproxy"
 	"github.com/stevegeek/lever/internal/state"
 )
@@ -105,14 +107,36 @@ func pageCandidates(in []broker.RoomCandidate) []remoteproxy.RoomCandidate {
 	return out
 }
 
-// adminRoom is the broker's room as the page's AdminRoom.
+// adminRoom is the broker's room as the page's AdminRoom. An agent of
+// another instance keeps its instance's id and its name made safe to show
+// (foreignMember).
 func adminRoom(r broker.ChatRoom) remoteproxy.AdminRoom {
-	out := remoteproxy.AdminRoom{ID: r.ID, Name: r.Name, Kind: r.Kind, Source: r.Source, CanPost: r.CanPost, CanChange: r.CanChange,
+	out := remoteproxy.AdminRoom{ID: r.ID, Name: r.Name, Kind: r.Kind, Source: r.Source, Shared: r.Shared, CanPost: r.CanPost, CanChange: r.CanChange,
 		Contacts: r.Contacts, Members: make([]remoteproxy.AdminMember, 0, len(r.Members))}
 	for _, m := range r.Members {
+		if m.Instance != "" {
+			if inst, name, ok := foreignMember(m); ok {
+				out.Members = append(out.Members, remoteproxy.AdminMember{Kind: "agent", Name: m.Name, Instance: inst, InstanceName: name})
+			}
+			continue
+		}
 		out.Members = append(out.Members, remoteproxy.AdminMember{Kind: m.Kind, Name: m.Name, Handle: m.Handle, Tier: m.Tier, Login: m.Login})
 	}
 	return out
+}
+
+// foreignMember is an agent of another instance as a page may show it: its
+// instance's id, and the name that instance gives itself when it is text
+// the page can show ("" else); false for a member that is not an agent
+// with an agent's name and an instance id.
+func foreignMember(m broker.ChatMember) (inst, name string, ok bool) {
+	if m.Kind != "agent" || !pageName.MatchString(m.Name) || !ids.ValidInstance(m.Instance) {
+		return "", "", false
+	}
+	if pageInstance.MatchString(m.InstanceName) {
+		name = m.InstanceName
+	}
+	return m.Instance, name, true
 }
 
 func (c *roomAdminClient) Candidates(ctx context.Context, login string) (remoteproxy.RoomCandidates, error) {
@@ -123,8 +147,11 @@ func (c *roomAdminClient) Candidates(ctx context.Context, login string) (remotep
 
 func (c *roomAdminClient) Create(ctx context.Context, login string, req remoteproxy.RoomCreate) (remoteproxy.AdminRoom, error) {
 	var in broker.ChatRoom
-	err := c.do(ctx, http.MethodPost, broker.PathOperatorRoomsCreate, broker.RoomCreateRequest{Login: login, Name: req.Name,
-		Agents: req.Agents, People: req.People, Token: req.Token}, &in, http.StatusCreated)
+	breq := broker.RoomCreateRequest{Login: login, Name: req.Name, Agents: req.Agents, People: req.People, Token: req.Token}
+	for _, s := range req.Shared {
+		breq.Shared = append(breq.Shared, broker.RoomInstance{Instance: s.Instance, Agents: s.Agents})
+	}
+	err := c.do(ctx, http.MethodPost, broker.PathOperatorRoomsCreate, breq, &in, http.StatusCreated)
 	return adminRoom(in), err
 }
 
@@ -135,9 +162,37 @@ func (c *roomAdminClient) Member(ctx context.Context, login, room string, add bo
 	}
 	var in broker.ChatRoom
 	err := c.do(ctx, http.MethodPost, path, broker.RoomMemberRequest{Login: login, Room: room, Agent: req.Agent, Person: req.Person,
-		Token: req.Token}, &in, http.StatusOK)
+		Instance: req.Instance, Agents: req.Agents, Token: req.Token}, &in, http.StatusOK)
 	return adminRoom(in), err
 }
+
+// Instances is the broker's list of the central server's other instances,
+// listed fields only, each checked again: an instance id, a name the page
+// can show (else none), a fingerprint of 32 hex digits, agent names.
+func (c *roomAdminClient) Instances(ctx context.Context, login string) (remoteproxy.RoomInstances, error) {
+	var in broker.RoomInstancesResponse
+	err := c.do(ctx, http.MethodGet, broker.PathOperatorRoomsInstances+"?login="+url.QueryEscape(login), nil, &in, http.StatusOK)
+	out := remoteproxy.RoomInstances{Instances: []remoteproxy.RoomInstanceInfo{}}
+	for _, x := range in.Instances {
+		if !ids.ValidInstance(x.ID) || !hexFingerprint.MatchString(x.Fingerprint) || len(out.Instances) >= maxPageRooms {
+			continue
+		}
+		ri := remoteproxy.RoomInstanceInfo{ID: x.ID, Fingerprint: x.Fingerprint, Pinned: x.Pinned, Agents: []string{}}
+		if pageInstance.MatchString(x.Name) {
+			ri.Name = x.Name
+		}
+		for _, a := range x.Agents {
+			if pageName.MatchString(a) && len(ri.Agents) < maxPageNames {
+				ri.Agents = append(ri.Agents, a)
+			}
+		}
+		out.Instances = append(out.Instances, ri)
+	}
+	return out, err
+}
+
+// hexFingerprint is a key's fingerprint as the broker answers it.
+var hexFingerprint = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func (c *roomAdminClient) Delete(ctx context.Context, login, room string) error {
 	return c.do(ctx, http.MethodPost, broker.PathOperatorRoomsDelete, broker.RoomDeleteRequest{Login: login, Room: room}, nil, http.StatusNoContent)

@@ -189,6 +189,15 @@ const chatServerUsedFile = "chat-server-used"
 // ChatServerUsedPath is the record of the chat server last used.
 func ChatServerUsedPath(st state.State) string { return filepath.Join(st.Dir, chatServerUsedFile) }
 
+// operatorSeenFile records the ids of messages delivered as an operator's
+// from another instance, against a replay after a restart (the broker's
+// OperatorSeenPath). It lies in the state directory, which startChat
+// requires outside the tree and so outside every jail mount.
+const operatorSeenFile = "chat-operator-seen.json"
+
+// OperatorSeenPath is the record of operator messages delivered.
+func OperatorSeenPath(st state.State) string { return filepath.Join(st.Dir, operatorSeenFile) }
+
 // ChatServerName is how the record names app's chat server.
 func ChatServerName(app *config.App) string {
 	if !app.Chat.Central() {

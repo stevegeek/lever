@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, tick } from './fakebrowser.mjs';
-import { ASK_GUARD_MS, HOLD_MS, candidatesOf, confirmOf, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
+import { ASK_GUARD_MS, HOLD_MS, agentNames, candidatesOf, confirmOf, instancesOf, instanceText, membersOf, refusalText, ROOM_WORDS, SPAWN_WORDS, templatesOf, templateText } from './roomadmin.js';
 
 // The page's clock, moved on by a test: a question's Confirm takes no click
 // in its first ASK_GUARD_MS.
@@ -47,6 +47,8 @@ function hub(over = {}) {
     tier: 'operator',
     rooms: [two('boss', TWO), core, pageRoom()],
     candidates: () => ({ status: 200, body: candidates }),
+    // Not a hub, unless a test says otherwise.
+    instances: () => ({ status: 409, body: { error: 'no-rooms-admin' } }),
     templates: () => ({ status: 200, body: templates }),
     create: () => ({ status: 201, body: { id: NEW, name: 'new', kind: 'page', source: 'page', canPost: true, canChange: true, members: [ME] } }),
     add: () => ({ status: 200, body: { ...pageRoom(), members: [AG('boss'), ME, ALICE, AG('w1')] } }),
@@ -67,6 +69,7 @@ function hub(over = {}) {
     }
     if (path === '/lever/api/rooms' && method === 'GET') return { status: 200, body: { rooms: s.rooms } };
     if (path === '/lever/api/rooms/candidates') return s.candidates();
+    if (path === '/lever/api/rooms/instances') return s.instances();
     if (path === '/lever/api/templates') return s.templates();
     if (path === '/lever/api/rooms' && method === 'POST') return s.create(body);
     if (path === '/lever/api/agents' && method === 'POST') return s.spawn(body);
@@ -627,4 +630,112 @@ test('the members list is not drawn again while a pointer is down, nor just afte
   wait(10000);
   await env.runTimers(HOLD_MS);
   assert.equal(rows(), 1);
+});
+
+// ---- rooms shared with other instances (a hub) ----------------------------
+
+const OTHER = '22222222-3333-4444-8555-666666666666';
+const THIRD = '33333333-4444-4555-8666-777777777777';
+const FP = '0123456789abcdef0123456789abcdef';
+const instances = { instances: [
+  { id: OTHER, name: 'Lab two', fingerprint: FP, pinned: true, agents: ['w1', 'w2'] },
+  // A hostile name: markup, a direction override. Shown as text, or not at all.
+  { id: THIRD, name: '<img src=x onerror=alert(1)>‮', fingerprint: 'fedcba9876543210fedcba9876543210', pinned: false, agents: ['<b>', 'w3'] },
+  { id: 'not-an-id', name: 'x', fingerprint: FP },
+  { id: OTHER, name: 'twice', fingerprint: FP },
+] };
+
+test('the instances reader: ids and fingerprints checked, a hostile name left out, picker text', () => {
+  const xs = instancesOf(instances);
+  assert.deepEqual(xs, [
+    { id: OTHER, name: 'Lab two', fingerprint: FP, pinned: true, agents: ['w1', 'w2'] },
+    { id: THIRD, name: '', fingerprint: 'fedcba9876543210fedcba9876543210', pinned: false, agents: ['w3'] },
+  ]);
+  assert.equal(instanceText(xs[0]), 'Lab two · 0123 4567 … · pinned');
+  assert.equal(instanceText(xs[1]), 'unnamed instance · fedc ba98 … · not pinned');
+  assert.equal(instancesOf({ rooms: [] }), null);
+  assert.deepEqual(agentNames(' w1, w2 w1 '), ['w1', 'w2']);
+  assert.equal(agentNames('w1 W2'), null);
+  assert.equal(agentNames('a b c d e f g h i'), null);
+  assert.deepEqual(membersOf([{ kind: 'agent', name: 'w1', instance: OTHER, instanceName: '<b>x</b>' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' },
+    { kind: 'agent', name: 'w3', instance: 'bad' }]),
+  [{ kind: 'remote', name: 'w1', instance: OTHER, instanceName: '' }, { kind: 'remote', name: 'w2', instance: OTHER, instanceName: 'Lab two' }]);
+  assert.match(refusalText({ status: 409, body: { error: 'no-rooms-admin' } }, ROOM_WORDS), /makes no rooms with other instances/);
+});
+
+test('+ New room on an instance that makes no shared rooms shows no picker', async () => {
+  const env = await start(hub());
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  assert.equal(inputs(d, 'select').length, 0);
+  const box = all(d, (n) => n.tag === 'fieldset').find((f) => textOf(f.children[0]) === 'Agents of other instances');
+  assert.ok(box && box.hidden && box.children.length === 1);
+});
+
+test('+ New room on a hub: an instance picked with typed agents makes a shared room of people only', async () => {
+  const h = hub({ instances: () => ({ status: 200, body: instances }) });
+  h.s.create = (body) => {
+    h.s.rooms = [...h.s.rooms, { id: NEW, name: body.name, kind: 'page', source: 'page', shared: true, canPost: true, canChange: true, members: [ME] }];
+    return { status: 201, body: { id: NEW, name: body.name, canPost: true, canChange: true, members: [ME] } };
+  };
+  const env = await start(h);
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  const [pick] = inputs(d, 'select');
+  // Each instance by name (a hostile one by none), short fingerprint, pin.
+  assert.deepEqual(pick.children.map((o) => [o.value, textOf(o)]), [[OTHER, 'Lab two · 0123 4567 … · pinned'], [THIRD, 'unnamed instance · fedc ba98 … · not pinned']]);
+  assert.equal(all(d, (n) => /onerror|‮/.test(n.text || '')).length, 0, 'the hostile name is nowhere');
+  const [name, agents] = inputs(d, 'input').filter((n) => n.type === 'text');
+  name.value = 'joint';
+  pick.value = THIRD;
+  pick.dispatch('change');
+  await tick(5);
+  assert.ok(all(d, (n) => n.text === 'Key fingerprint fedc ba98 7654 3210 fedc ba98 7654 3210: not pinned here: its messages show as unverified until chat.instances pins it.').length === 1);
+  pick.value = OTHER;
+  pick.dispatch('change');
+  // A bad agent name is refused here.
+  agents.value = 'w1 Bad!';
+  await click(btn(d, 'Add instance'));
+  assert.match(textOf(errorLine(d)), /^Not added: name 1 to 8 agents/);
+  // The local agents and the contact cannot be picked once an instance is.
+  const boxes = checks(d);
+  boxes[0].checked = true; // boss
+  agents.value = 'w1, w2';
+  await click(btn(d, 'Add instance'));
+  assert.deepEqual(all(d, (n) => n.className === 'dlgname').map(textOf), ['Lab two: w1, w2']);
+  assert.deepEqual(boxes.map((b) => b.disabled), [true, true, false, true]);
+  assert.equal(boxes[0].checked, false);
+  // The same instance twice is refused.
+  agents.value = 'w3';
+  await click(btn(d, 'Add instance'));
+  assert.match(textOf(errorLine(d)), /already in the list/);
+  boxes[2].checked = true; // op2
+  await click(btn(d, 'Make room'));
+  const [p] = posts(env, '/lever/api/rooms');
+  assert.deepEqual(p.body, { name: 'joint', agents: [], people: ['op2@x'], shared: [{ instance: OTHER, agents: ['w1', 'w2'] }] });
+  assert.equal(dialogOf(env), null);
+});
+
+test('+ New room on a hub whose list cannot be read says so and still makes local rooms', async () => {
+  const h = hub({ instances: () => ({ status: 503, body: { error: 'unavailable' } }) });
+  const env = await start(h);
+  await click(btn(env.els.listslot, '+ New room'));
+  const d = dialogOf(env);
+  assert.ok(all(d, (n) => n.text === 'The other instances cannot be read: the rooms cannot be changed now; nothing changed.').length === 1);
+  assert.equal(inputs(d, 'select').length, 0);
+  assert.ok(checks(d).every((b) => !b.disabled));
+});
+
+test('Add to room in a shared room: other instances\' agents read-only, no local agent or contact offered', async () => {
+  const h = hub();
+  const shared = pageRoom({ shared: true, contacts: false, members: [ME, { kind: 'agent', name: 'w1', instance: OTHER, instanceName: 'Lab two' },
+    { kind: 'agent', name: 'w2', instance: THIRD, instanceName: '<i>x</i>' }] });
+  h.s.rooms = [two('boss', TWO), core, shared];
+  const env = await start(h, PAGE);
+  await click(btn(env.els.roomslot, 'Add to room'));
+  const d = dialogOf(env);
+  const rows = all(d, (n) => n.tag === 'li').map((li) => li.children.map(textOf).join(' | '));
+  assert.deepEqual(rows, ['you | Leave', 'w1 · Lab two | other instance', 'w2 · another instance | other instance']);
+  const [pick] = inputs(d, 'select');
+  assert.deepEqual(pick.children.map((o) => o.value), ['person:op2@x']);
 });

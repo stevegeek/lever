@@ -133,6 +133,39 @@ func TestCheckPushesOnlyMessagesForTheLogin(t *testing.T) {
 	}
 }
 
+// A shared room (finding 4.6): an agent of another instance answering the
+// whole room pushes for a member as this instance's agent does, and does
+// not spend the "waiting" slot of a local agent of that name; a person of
+// that instance, or a remote agent addressing others, does not push.
+func TestPushForRemoteMessage(t *testing.T) {
+	remote := func(from, person string, to []string) ChatMessage {
+		return ChatMessage{ID: "m1", Kind: "msg", FromKind: "remote", From: from, Person: person, Instance: "other", To: to, Text: "x", Time: t0.Add(time.Second)}
+	}
+	for _, c := range []struct {
+		name string
+		m    ChatMessage
+		push bool
+	}{
+		{"a remote agent to the whole room", remote("w1", "", nil), true},
+		{"a remote agent mentions the login", remote("w1", "", []string{"op"}), true},
+		{"a remote agent to another agent", remote("w1", "", []string{"w2"}), false},
+		{"a remote person to the whole room", remote("", "p@x", nil), false},
+	} {
+		e := newTriggerEnv(t)
+		e.p.store.Add(chatOp, sub("op"))
+		e.p.store.SetMark(chatOp, roomCore, PushMark{ID: "m0", At: t0})
+		if err := e.check(chatOp, roomCore, unread(c.m), false); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(e.fs.all()) == 1; got != c.push {
+			t.Errorf("%s: pushed %v, want %v", c.name, got, c.push)
+		}
+		if wait, _ := e.p.takeSlot(chatOp, "w1"); wait != 0 {
+			t.Errorf("%s: the remote agent spent the local agent's slot", c.name)
+		}
+	}
+}
+
 // A message at or before the login's read mark never pushes, nor does a
 // page with nothing unread.
 func TestCheckNoPushWhenRead(t *testing.T) {

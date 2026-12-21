@@ -50,45 +50,103 @@ type RoomAdmin interface {
 	// Member adds (add) or removes one member of the page room id.
 	Member(ctx context.Context, login, room string, add bool, req RoomMember) (AdminRoom, error)
 	Delete(ctx context.Context, login, room string) error
+	// Instances is the central server's other instances, for a room shared
+	// with them (a hub only).
+	Instances(ctx context.Context, login string) (RoomInstances, error)
 }
 
 // RoomCreate is the page's body of POST /lever/api/rooms. Token is the one
-// a confirm refusal gave: it confirms that change and no other.
+// a confirm refusal gave: it confirms that change and no other. Shared
+// makes the room on the central server with agents of these other
+// instances (a hub only); such a room holds people only.
 type RoomCreate struct {
-	Name   string   `json:"name"`
-	Agents []string `json:"agents,omitempty"`
-	People []string `json:"people,omitempty"`
-	Token  string   `json:"token,omitempty"`
+	Name   string         `json:"name"`
+	Agents []string       `json:"agents,omitempty"`
+	People []string       `json:"people,omitempty"`
+	Shared []RoomInstance `json:"shared,omitempty"`
+	Token  string         `json:"token,omitempty"`
 }
 
-// RoomMember is the page's body of the members routes: one agent or one
-// person; Token as for RoomCreate (add only).
+// RoomInstance is another instance in a shared room and the agents of it
+// the room names.
+type RoomInstance struct {
+	Instance string   `json:"instance"`
+	Agents   []string `json:"agents,omitempty"`
+}
+
+// RoomMember is the page's body of the members routes: one agent, one
+// person, or one other instance with its agents (a shared room); Token as
+// for RoomCreate (add of an agent or a person only).
 type RoomMember struct {
-	Agent  string `json:"agent,omitempty"`
-	Person string `json:"person,omitempty"`
-	Token  string `json:"token,omitempty"`
+	Agent    string   `json:"agent,omitempty"`
+	Person   string   `json:"person,omitempty"`
+	Instance string   `json:"instance,omitempty"`
+	Agents   []string `json:"agents,omitempty"`
+	Token    string   `json:"token,omitempty"`
+}
+
+// valid is the shape check of a member body: exactly one of an agent, a
+// person and an instance; agents only with an instance being added; a
+// token only on the add of an agent or a person.
+func (m RoomMember) valid(add bool) bool {
+	n := 0
+	for _, s := range []string{m.Agent, m.Person, m.Instance} {
+		if s != "" {
+			n++
+		}
+	}
+	switch {
+	case n != 1:
+		return false
+	case len(m.Agents) > 0 && (m.Instance == "" || !add):
+		return false
+	case m.Token != "" && (!add || m.Instance != ""):
+		return false
+	}
+	return true
 }
 
 // AdminRoom is a page room as the routes answer it (the broker's ChatRoom,
-// listed fields only).
+// listed fields only). Shared: the room is on the central server.
 type AdminRoom struct {
 	ID        string        `json:"id"`
 	Name      string        `json:"name"`
 	Kind      string        `json:"kind"`
 	Source    string        `json:"source,omitempty"`
+	Shared    bool          `json:"shared,omitempty"`
 	CanPost   bool          `json:"canPost"`
 	CanChange bool          `json:"canChange,omitempty"`
 	Contacts  bool          `json:"contacts,omitempty"`
 	Members   []AdminMember `json:"members"`
 }
 
-// AdminMember is one member of an AdminRoom.
+// AdminMember is one member of an AdminRoom. Instance and InstanceName
+// are set for an agent of another instance (read-only on the page).
 type AdminMember struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name,omitempty"`
-	Handle string `json:"handle,omitempty"`
-	Tier   string `json:"tier,omitempty"`
-	Login  string `json:"login,omitempty"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name,omitempty"`
+	Handle       string `json:"handle,omitempty"`
+	Tier         string `json:"tier,omitempty"`
+	Login        string `json:"login,omitempty"`
+	Instance     string `json:"instance,omitempty"`
+	InstanceName string `json:"instanceName,omitempty"`
+}
+
+// RoomInstances is the central server's other instances an operator of a
+// hub may put in a shared room.
+type RoomInstances struct {
+	Instances []RoomInstanceInfo `json:"instances"`
+}
+
+// RoomInstanceInfo is one instance: its id, the name it gives itself,
+// its key's fingerprint, whether chat.instances pins that key here, and
+// the agents of it the server's rooms already name (suggestions).
+type RoomInstanceInfo struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name,omitempty"`
+	Fingerprint string   `json:"fingerprint"`
+	Pinned      bool     `json:"pinned"`
+	Agents      []string `json:"agents"`
 }
 
 // RoomCandidates is who an operator may add.
@@ -113,7 +171,7 @@ var roomWords = map[int][]string{
 	http.StatusBadRequest:      {"bad-request", "bad-name", "bad-member"},
 	http.StatusForbidden:       {"not-allowed", "contact-not-allowed"},
 	http.StatusNotFound:        {"no-room"},
-	http.StatusConflict:        {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm"},
+	http.StatusConflict:        {"config-room", "name-taken", "already-member", "not-member", "too-many-rooms", "too-many-members", "confirm", "no-rooms-admin"},
 	http.StatusTooManyRequests: {"rate"},
 }
 
@@ -211,6 +269,18 @@ func serveRoomCandidates(g *gate, c *call) {
 	a.answer(http.StatusOK, out, err)
 }
 
+// serveRoomInstances lists the central server's other instances for the
+// new-room form's picker. The broker answers no-rooms-admin on an instance
+// that is not a hub.
+func serveRoomInstances(g *gate, c *call) {
+	a := g.roomCall(c)
+	if !a.ready() {
+		return
+	}
+	out, err := g.cfg.RoomAdmin.Instances(c.r.Context(), c.login)
+	a.answer(http.StatusOK, out, err)
+}
+
 func serveRoomCreate(g *gate, c *call) {
 	a := g.roomCall(c)
 	if !a.ready() {
@@ -232,7 +302,7 @@ func serveRoomMember(add bool) func(g *gate, c *call) {
 			return
 		}
 		var req RoomMember
-		if decodePage(c.r, &req, false) != nil || (req.Agent == "") == (req.Person == "") || (!add && req.Token != "") {
+		if decodePage(c.r, &req, false) != nil || !req.valid(add) {
 			a.refuse(http.StatusBadRequest, "bad-request")
 			return
 		}

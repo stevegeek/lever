@@ -3610,3 +3610,26 @@ test('a person of another instance shows with its login, and the operator note o
   assert.match(rows[1], /counts them as its operator in this room/);
   assert.doesNotMatch(rows[0], /operator in this room/);
 });
+
+test('a shared room: its badge and label in the list, other instances\' agents as plain chips, the unverified mark', async () => {
+  const OTHER_ID = '22222222-3333-4444-8555-666666666666';
+  const joint = { id: rid(60), name: 'hub-0123456789ab', kind: 'room', source: 'hub', shared: true, label: 'Joint plans', canPost: true,
+    members: [ME(), { kind: 'agent', name: 'w9', instance: OTHER_ID, instanceName: 'Lab two' }] };
+  const bad = { ...msg(2), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9', unverified: true };
+  const good = { ...msg(3), fromKind: 'remote', from: 'w9', instance: 'Lab two', text: 'from w9 again' };
+  const env = await load(hubWith({ rooms: () => roomsAnswer([...roomsFor(defaultAgents()), joint]), history: () => ({ status: 200, body: { messages: [bad, good] } }) }),
+    { store: { 'lever-chat-open': rid(60) } });
+  const row = env.els.rooms.children.find((li) => li.children[0].children[0].children[0].textContent === '# hub-0123456789ab');
+  const head = row.children[0].children[0];
+  assert.deepEqual(head.children.map((c) => [c.className, c.textContent]), [['title', '# hub-0123456789ab'], ['badge', ''], ['shared', 'shared'], ['rlabel', 'Joint plans']]);
+  // The other instance's agent: a plain chip, no state, no hook to this page's agent tools.
+  const chip = row.children[0].children[2].children[1];
+  assert.equal(chip.className, 'mchip remote');
+  assert.equal(chip.textContent, 'w9 (Lab two)');
+  assert.equal(chip.attrs['data-agent'], undefined);
+  assert.equal(env.els.label.textContent, 'Joint plans');
+  const rows = env.rows();
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /unverified: the sender's instance key does not match the key pinned here$/);
+  assert.doesNotMatch(rows[1], /unverified/);
+});

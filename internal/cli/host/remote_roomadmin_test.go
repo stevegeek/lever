@@ -60,6 +60,67 @@ func TestRoomAdminClient(t *testing.T) {
 	}
 }
 
+// A shared room's create and member bodies carry the instances and their
+// agents; the instances answer keeps only what the page can show.
+func TestRoomAdminClientShared(t *testing.T) {
+	const inst = "11111111-2222-4333-8444-555555555555"
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = nil
+		_ = json.Unmarshal(raw, &got)
+		switch r.URL.Path {
+		case broker.PathOperatorRoomsCreate:
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Kind: "page", Shared: true})
+		case broker.PathOperatorRoomsAdd:
+			_ = json.NewEncoder(w).Encode(broker.ChatRoom{ID: "r1", Kind: "page", Shared: true})
+		case broker.PathOperatorRoomsInstances:
+			if r.URL.Query().Get("login") != "op@x" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(broker.RoomInstancesResponse{Instances: []broker.RoomInstanceView{
+				{ID: inst, Name: "Other", Fingerprint: "0123456789abcdef0123456789abcdef", Pinned: true, Agents: []string{"w1", "<b>"}},
+				{ID: inst, Name: "bad‮", Fingerprint: "0123456789abcdef0123456789abcdef"},
+				{ID: "x", Fingerprint: "0123456789abcdef0123456789abcdef"},
+				{ID: inst, Fingerprint: "nothex"},
+			}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := &roomAdminClient{client: srv.Client(), base: srv.URL}
+	room, err := c.Create(t.Context(), "op@x", remoteproxy.RoomCreate{Name: "plans", People: []string{"op@x"},
+		Shared: []remoteproxy.RoomInstance{{Instance: inst, Agents: []string{"w1"}}}})
+	if err != nil || !room.Shared {
+		t.Fatalf("create: %v %+v", err, room)
+	}
+	if sh, _ := json.Marshal(got["shared"]); string(sh) != `[{"agents":["w1"],"instance":"`+inst+`"}]` {
+		t.Fatalf("create body %v", got)
+	}
+	if _, err := c.Member(t.Context(), "op@x", "r1", true, remoteproxy.RoomMember{Instance: inst, Agents: []string{"w2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got["instance"] != inst || got["agents"].([]any)[0] != "w2" || got["agent"] != nil {
+		t.Fatalf("member body %v", got)
+	}
+	is, err := c.Instances(t.Context(), "op@x")
+	if err != nil || len(is.Instances) != 2 {
+		t.Fatalf("instances: %v %+v", err, is)
+	}
+	if a := is.Instances[0]; a.Name != "Other" || !a.Pinned || len(a.Agents) != 1 || a.Agents[0] != "w1" {
+		t.Fatalf("instance %+v", a)
+	}
+	if b := is.Instances[1]; b.Name != "" || b.Pinned || len(b.Agents) != 0 {
+		t.Fatalf("instance with a bad name %+v", b)
+	}
+	if _, err := c.Instances(t.Context(), "other@x"); err == nil {
+		t.Fatal("a refusal was not an error")
+	}
+}
+
 // The broker answers in its own snake_case; the client copies each answer
 // into the proxy's types, so the page gets canPost and maxInstances.
 func TestRoomAdminClientAnswersInThePagesNames(t *testing.T) {

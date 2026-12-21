@@ -226,6 +226,12 @@ func checkRemoteExposure(app *config.App) checkResult {
 	if len(warnings) == 0 {
 		return checkResult{name, true, fmt.Sprintf("loopback-only listener (%s), identity from %s", app.RemoteListenAddr(), app.EffectiveRemoteIdentityHeader()), ""}
 	}
+	if app.Chat.Server.AdminSocket != "" {
+		// A hub: whoever sets the identity header is every operator, and
+		// every operator makes rooms with other instances' agents.
+		return checkResult{name, false, strings.Join(warnings, "; ") + "; this instance makes rooms on the chat server (chat.server.admin_socket), so it needs a loopback listener",
+			"set remote.bind to a loopback address and put the authenticating front on this host"}
+	}
 	return warnResult(name, strings.Join(warnings, "; "),
 		"confirm only the authenticating front can reach "+app.RemoteListenAddr()+" and that it overwrites "+
 			app.EffectiveRemoteIdentityHeader()+"; see the remote-access guide, non-Tailscale fronts")
@@ -337,7 +343,11 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	if resp.Breaches > 0 {
 		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
 	}
-	contact += sharedDetail(resp.Shared)
+	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms) + roomsAdminDetail(resp.RoomsAdmin)
+	if resp.HubRooms != nil && resp.HubRooms.HubKey == broker.HubKeyMismatch {
+		return checkResult{name, false, "on, but the chat server gives the hub (chat.hub.instance) a key that is not the one chat.instances pins: no hub room is joined" + contact,
+			"compare the hub's fingerprint (`lever identity show` on the hub) with chat.instances; if the hub's key changed on purpose, pin the new one"}
+	}
 	if len(resp.Rooms) == 0 {
 		return checkResult{name, true, "on; no message read from the chat server failed its checks" + contact, ""}
 	}
@@ -367,7 +377,14 @@ func sharedDetail(rooms []broker.ChatSharedStatus) string {
 		for _, n := range r.Dropped {
 			drops += n
 		}
-		s := fmt.Sprintf("shared room %s: %d delivered, %d dropped", termsafe.Sanitize(boundedField(r.Room)), r.Delivered, drops)
+		what := "shared room"
+		switch r.Source {
+		case "page":
+			what = "shared page room"
+		case "hub":
+			what = "hub room"
+		}
+		s := fmt.Sprintf("%s %s: %d delivered, %d dropped", what, termsafe.Sanitize(boundedField(r.Room)), r.Delivered, drops)
 		if !r.Member {
 			s += ", the server does not list this instance in it"
 			if r.DirError != "" {

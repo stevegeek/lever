@@ -76,10 +76,8 @@ func TestDoctorHubRows(t *testing.T) {
 		t.Fatalf("mismatch: %+v", r)
 	}
 	r = live(broker.ChatDroppedResponse{On: true, HubRooms: &broker.ChatHubStatus{Joined: 1, HubKey: broker.HubKeyMatch},
-		RoomsAdmin: &broker.ChatRoomsAdminStatus{Error: "the admin socket does not answer"},
-		Shared:     []broker.ChatSharedStatus{{Room: "hub-0123456789ab", Source: "hub", Member: true, Delivered: 4}}})
-	if !r.ok || !strings.Contains(r.detail, "hub room hub-0123456789ab: 4 delivered") || !strings.Contains(r.detail, "1 joined") ||
-		!strings.Contains(r.detail, "rooms with other instances: off (the admin socket does not answer)") {
+		Shared: []broker.ChatSharedStatus{{Room: "hub-0123456789ab", Source: "hub", Member: true, Delivered: 4}}})
+	if !r.ok || !strings.Contains(r.detail, "hub room hub-0123456789ab: 4 delivered") || !strings.Contains(r.detail, "1 joined") {
 		t.Fatalf("joined: %+v", r)
 	}
 }

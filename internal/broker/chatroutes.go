@@ -52,9 +52,6 @@ type ChatDroppedResponse struct {
 	Shared []ChatSharedStatus `json:"shared,omitempty"`
 	// HubRooms is the hub rooms joined and ignored; nil with no chat.hub.
 	HubRooms *ChatHubStatus `json:"hub_rooms,omitempty"`
-	// RoomsAdmin is the hub's room-making through the server's admin
-	// socket; nil when this instance makes no rooms.
-	RoomsAdmin *ChatRoomsAdminStatus `json:"rooms_admin,omitempty"`
 	// OperatorRecord is the record of other instances' messages counted as
 	// an operator's (sharedseen.go); nil when the shared feed does not run.
 	OperatorRecord *ChatOperatorRecord `json:"operator_record,omitempty"`
@@ -85,13 +82,6 @@ const (
 	HubKeyMismatch = "mismatch"
 	HubKeyAbsent   = "absent"
 )
-
-// ChatRoomsAdminStatus is the hub's room-making: on when the admin socket
-// answered as the pinned server, else the error.
-type ChatRoomsAdminStatus struct {
-	On    bool   `json:"on"`
-	Error string `json:"error,omitempty"`
-}
 
 // ChatSharedStatus is one shared room's feed: the messages of other
 // instances delivered, those dropped (by reason: a failed signature, a

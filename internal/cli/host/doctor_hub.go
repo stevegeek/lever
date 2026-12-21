@@ -53,18 +53,6 @@ func hubDetail(h *broker.ChatHubStatus) string {
 	return s
 }
 
-// roomsAdminDetail is the "chat" row's words on the hub's room-making, as
-// the broker last saw it; "" when the broker does not say.
-func roomsAdminDetail(r *broker.ChatRoomsAdminStatus) string {
-	switch {
-	case r == nil:
-		return ""
-	case r.On:
-		return "; rooms with other instances: on"
-	}
-	return "; rooms with other instances: off (" + termsafe.Sanitize(boundedField(r.Error)) + ")"
-}
-
 // adminStater reads the chat server's state over its admin socket.
 type adminStater func(ctx context.Context) (chatserver.AdminState, error)
 

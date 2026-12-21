@@ -343,7 +343,7 @@ func checkChatLive(get func(out *broker.ChatDroppedResponse) error) checkResult 
 	if resp.Breaches > 0 {
 		contact += fmt.Sprintf("; %d answers broke the protocol", resp.Breaches)
 	}
-	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms) + roomsAdminDetail(resp.RoomsAdmin)
+	contact += sharedDetail(resp.Shared) + hubDetail(resp.HubRooms)
 	if resp.HubRooms != nil && resp.HubRooms.HubKey == broker.HubKeyMismatch {
 		return checkResult{name, false, "on, but the chat server gives the hub (chat.hub.instance) a key that is not the one chat.instances pins: no hub room is joined" + contact,
 			"compare the hub's fingerprint (`lever identity show` on the hub) with chat.instances; if the hub's key changed on purpose, pin the new one"}

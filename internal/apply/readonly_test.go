@@ -186,6 +186,18 @@ func TestManagerTreeMountGaps(t *testing.T) {
 	}
 }
 
+// The cache dirs among the gaps are the ones apply warns are untrusted;
+// a missing pin is an ancestor, not a cache.
+func TestGapCaches(t *testing.T) {
+	g := TreeMountGaps{Missing: []string{"caches/a", "tools"}, Writable: []string{"caches/b"}, Replaced: []string{"caches/a"}, MissingPins: []string{"caches/c"}}
+	if got := gapCaches(g, []string{"caches/a", "caches/b", "caches/c"}); !reflect.DeepEqual(got, []string{"caches/a", "caches/b"}) {
+		t.Fatalf("gapCaches = %q", got)
+	}
+	if got := gapCaches(TreeMountGaps{Missing: []string{"tools"}}, []string{"caches/a"}); got != nil {
+		t.Fatalf("gapCaches with no cache gap = %q", got)
+	}
+}
+
 // The live half: the whole plan goes to the guest-side check, at its
 // container paths from the in-jail tree, and each problem comes back as
 // the gap of its kind; a check that cannot run is an error, never "held".

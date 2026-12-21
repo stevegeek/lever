@@ -73,7 +73,7 @@ func checkManagerReadOnly(ctx context.Context, name, tree, jailMount string, wan
 	}
 	for _, w := range want {
 		if fi, err := os.Stat(filepath.Join(tree, filepath.FromSlash(w.Rel))); err != nil || !fi.IsDir() {
-			return &guardError{"missing:" + w.Rel, fmt.Sprintf("the protected directory %q is missing on the host (manager.read_only or shared_folders needs it in place; recreate it, or back up and recreate the manager)", w.Rel)}
+			return &guardError{"missing:" + w.Rel, fmt.Sprintf("the protected directory %q is missing on the host (manager.read_only, shared_folders or a template cache needs it in place; recreate it, or back up and recreate the manager)", w.Rel)}
 		}
 	}
 	problems, err := live(ctx, apply.ManagerLivePlan(jailMount, want))

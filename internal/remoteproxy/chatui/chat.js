@@ -117,6 +117,7 @@ import {
   makeCoalescer,
   mergeMessages,
   messageLength,
+  externalLink,
   messageText,
   oneLine,
   pushKeyBytes,
@@ -448,6 +449,17 @@ function messageBody(m) {
   for (const p of parts) {
     if (p.kind === 'text') {
       body.append(document.createTextNode(p.text));
+      continue;
+    }
+    if (p.kind === 'link') {
+      // The address itself is not the link's href: a click, a middle click
+      // and "open in a new tab" all reach the "leaving Lever" dialog first.
+      const a = document.createElement('a');
+      a.className = 'extlink';
+      a.setAttribute('href', '#');
+      a.setAttribute('data-ext', p.text);
+      setText(a, p.text);
+      body.append(a);
       continue;
     }
     const n = document.createElement(p.kind === 'block' ? 'pre' : p.kind === 'code' ? 'code' : 'span');
@@ -2611,6 +2623,40 @@ if (window.visualViewport) {
   window.addEventListener('resize', fitViewport);
   fitViewport();
 }
+// A web address in a message opens only through this dialog: it names the
+// exact address (an international host in its ASCII form, as the browser
+// opens it) and says it leads outside Lever. Open is a link to a new tab with
+// no opener; Cancel opens nothing.
+const ext = { d: $('extlink'), addr: $('extaddr'), note: $('extnote'), open: $('extopen'), cancel: $('extcancel') };
+function askExternal(href) {
+  const l = externalLink(href);
+  if (!l || typeof ext.d.showModal !== 'function') return;
+  ext.open.removeAttribute('href');
+  setText(ext.addr, l.href);
+  // The dialog's Open is a plain link: the browser follows it on the click,
+  // in a new tab with no opener, to the address the dialog names.
+  ext.open.setAttribute('href', l.href);
+  const notes = [];
+  if (l.creds) notes.push('This address carries a user name or password.');
+  if (l.idn) notes.push('Its name uses letters outside a to z; the address above is the plain form the browser opens, so look it over.');
+  setText(ext.note, notes.join(' '));
+  ext.note.hidden = notes.length === 0;
+  if (!ext.d.open) ext.d.showModal();
+  ext.cancel.focus();
+}
+// A click, Enter on the focused link, Ctrl+click and a middle click (auxclick)
+// all reach the dialog; the link has no address of its own to open.
+for (const type of ['click', 'auxclick']) {
+  el.list.addEventListener(type, (e) => {
+    const a = e.target instanceof Element ? e.target.closest('[data-ext]') : null;
+    if (!a) return;
+    e.preventDefault();
+    askExternal(a.getAttribute('data-ext') || '');
+  });
+}
+ext.cancel.addEventListener('click', () => ext.d.close());
+ext.open.addEventListener('click', () => ext.d.close());
+ext.d.addEventListener('close', () => ext.open.removeAttribute('href'));
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'hidden') return;
   dropHiddenDictation();

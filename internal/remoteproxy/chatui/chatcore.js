@@ -564,7 +564,66 @@ export function segments(text, to) {
     if (out[i - 1].kind === 'block' && out[i].kind === 'text' && out[i].text.startsWith('\n')) out[i].text = out[i].text.slice(1);
     if (out[i].kind === 'block' && out[i - 1].kind === 'text' && out[i - 1].text.endsWith('\n')) out[i - 1].text = out[i - 1].text.slice(0, -1);
   }
-  return out.filter((s) => s.text || s.kind === 'code' || s.kind === 'block');
+  const kept = out.filter((s) => s.text || s.kind === 'code' || s.kind === 'block');
+  // A web address in plain text (not in code, not a mention) is a link.
+  return kept.flatMap((s) => (s.kind === 'text' ? linkParts(s.text) : [s]));
+}
+
+// externalLink is the web address a piece of message text names, or null:
+// only http and https, with a host, no longer than LINK_MAX. href is the
+// address as the browser normalizes it (a non-ASCII host in its ASCII,
+// punycode, form: so a lookalike name is seen for what it is); creds says it
+// carries a user name or password; idn says the host was written with
+// non-ASCII letters. A message is never markup: this only names what to
+// draw as a link.
+export const LINK_MAX = 2048;
+export function externalLink(raw) {
+  const s = str(raw);
+  if (!s || s.length > LINK_MAX || !/^https?:[/][/]/i.test(s) || /[\s\p{Cc}\p{Cf}]/u.test(s)) return null;
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(u.protocol) || !u.hostname) return null;
+  // A host in punycode (a label starting xn--) was written with letters a to z
+  // cannot spell, however the address was written.
+  return { href: u.href, host: u.host, creds: !!(u.username || u.password), idn: /(^|[.])xn--/i.test(u.hostname) };
+}
+
+// A link in text is the longest run after the web scheme and two slashes with
+// no white space, quote, angle bracket or backtick; the sentence's own closing marks
+// at its end are not part of it (a ")" only when no "(" is in it).
+const LINK_RUN = /https?:\/\/[^\s<>"'`]+/gi;
+function trimLink(s) {
+  let end = s.length;
+  while (end > 0) {
+    const c = s[end - 1];
+    if ('.,;:!?*]}>'.includes(c)) end--;
+    else if (c === ')' && !s.slice(0, end).includes('(')) end--;
+    else break;
+  }
+  return s.slice(0, end);
+}
+
+// linkParts cuts text into [{kind: 'text', text}, {kind: 'link', text, link}]
+// where link is externalLink's answer; text that names no address is one
+// text part.
+export function linkParts(text) {
+  const t = str(text);
+  const out = [];
+  let at = 0;
+  for (const m of t.matchAll(LINK_RUN)) {
+    const run = trimLink(m[0]);
+    const link = externalLink(run);
+    if (!link) continue;
+    if (m.index > at) out.push({ kind: 'text', text: t.slice(at, m.index) });
+    out.push({ kind: 'link', text: run, link });
+    at = m.index + run.length;
+  }
+  if (at < t.length) out.push({ kind: 'text', text: t.slice(at) });
+  return out;
 }
 
 // The handle completer: completeAt is {start, prefix} when the text before

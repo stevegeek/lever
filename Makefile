@@ -159,7 +159,7 @@ LEVER_PLAYWRIGHT_NODE_PATH ?= $(HOME)/.cache/lever-playwright/node_modules
 .PHONY: test-browser
 test-browser:
 	@test -d "$(LEVER_PLAYWRIGHT_NODE_PATH)/playwright-core" || { echo "no playwright-core in $(LEVER_PLAYWRIGHT_NODE_PATH); see the Makefile's test-browser notes"; exit 1; }
-	LEVER_PLAYWRIGHT_NODE_PATH="$(LEVER_PLAYWRIGHT_NODE_PATH)" go test -count=1 -v -run '^(TestTerminalPageInChromium|TestAgentPanelInChromium|TestRoomAdminInChromium)$$' ./internal/remoteproxy/
+	LEVER_PLAYWRIGHT_NODE_PATH="$(LEVER_PLAYWRIGHT_NODE_PATH)" go test -count=1 -v -run '^(TestTerminalPageInChromium|TestAgentPanelInChromium|TestRoomAdminInChromium|TestChatLinksInChromium)$$' ./internal/remoteproxy/
 
 # Live api-key e2e against a fake upstream (no real key). Needs OrbStack and
 # podman.

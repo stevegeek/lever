@@ -21,6 +21,12 @@ version bump moves the block under the new version heading.
   checks them, and sends nothing else. It edits only an open or merged PR from a branch of the repository itself
   that starts with the tool's prefix and, when `-app-slug` is set, one the App wrote. A PR's description could
   not be corrected after it was opened.
+- **Web addresses in chat messages are links, through a warning** (T2082). An `http://` or `https://` address in
+  a message's text is drawn as a link; a click opens a dialog that names the exact address (a name with
+  non-ASCII letters in its plain, punycode form, a user name or password in it noted), says it leaves Lever,
+  and offers Open in a new tab (no opener) or Cancel. Nothing else becomes a link (`javascript:`, `mailto:`,
+  `ftp:` stay text), code stays code, and a message is still never markup. The same dialog serves messages from
+  another instance's agents and people.
 - **People take part in shared rooms** (T2080). A shared room may list your people (never a contact). A
   person's post is signed by their instance and carries no tier; another instance's person reaches your
   agents as information, or, when `rooms[].shared.operators` lists that instance's id and their login, as your

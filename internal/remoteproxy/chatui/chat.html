@@ -124,6 +124,13 @@
   <div class="acts" role="group" aria-label="Agent actions"><a id="infoterm" class="verb" target="_blank" rel="noopener noreferrer" hidden>Open terminal</a><button id="info-start" class="verb" type="button" hidden>Start</button><button id="info-suspend" class="verb" type="button" hidden>Suspend</button><button id="info-restart" class="verb" type="button" hidden>Restart</button><button id="info-stop" class="verb danger" type="button" hidden>Stop</button><button id="info-new-conversation" class="verb" type="button" hidden>New conversation</button></div>
   <p id="infomsg" class="agentmsg" role="status" hidden></p>
 </dialog>
+<dialog id="extlink" class="extdlg" aria-labelledby="exttitle">
+  <h2 id="exttitle">This link leaves Lever</h2>
+  <p>It goes to a site outside Lever. Open it only if you trust the address.</p>
+  <p id="extaddr" class="extaddr"></p>
+  <p id="extnote" class="notice" role="status" hidden></p>
+  <div class="acts"><a id="extopen" class="verb" target="_blank" rel="noopener noreferrer">Open in a new tab</a><button id="extcancel" class="verb" type="button">Cancel</button></div>
+</dialog>
 <noscript><p class="notice">This page needs JavaScript.</p></noscript>
 </body>
 </html>

@@ -99,6 +99,7 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 	// default and the checks that need it report it.
 	_ = b.ResolveRunUser(ctx)
 	jr := b.JailRunner()
+	vm, vmErr := readVMSize(ctx, b)
 	// The one runtime's listing: every agent's record, the manager's
 	// included, with podman's phase and container status.
 	var listAgents agentLister
@@ -222,7 +223,8 @@ func runDoctorChecks(ctx context.Context, app *config.App, state state.State, b 
 		func() checkResult { return checkMessageStore(app, state) },
 		func() checkResult { return checkChatLive(chatLiveGetter(ctx, state)) },
 		func() checkResult { return checkChatLabels(app) },
-		func() checkResult { return checkMemoryBudget(app) },
+		func() checkResult { return checkVMSize(app, vm, vmErr) },
+		func() checkResult { return checkMemoryBudget(app, vm) },
 		func() checkResult { return checkPush(app, state) },
 		func() checkResult { return checkFiles(app, state) },
 		func() checkResult { return checkRoomBook(app, state) },

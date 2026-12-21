@@ -30,9 +30,9 @@ type healthReport struct {
 }
 
 // newHealthCmd is `lever health`: the essentials of `lever doctor`, for a
-// program that asks whether the instance is up. It runs five of doctor's
-// checks (the broker, the manager, the manager's image, the VM's DNS and the
-// memory budget) and exits non-zero when one fails, with --json for a
+// program that asks whether the instance is up. It runs six of doctor's
+// checks (the broker, the manager, the manager's image, the VM's DNS, the VM's
+// size and the memory budget) and exits non-zero when one fails, with --json for a
 // parser. Nothing is changed.
 func newHealthCmd(factory BackendFactory) *cobra.Command {
 	var machine, backendFlag *string
@@ -95,7 +95,7 @@ func newHealthCmd(factory BackendFactory) *cobra.Command {
 // monitor that asks.
 const healthTimeout = 60 * time.Second
 
-// runHealthChecks runs the five checks. A check whose own machinery fails
+// runHealthChecks runs the six checks. A check whose own machinery fails
 // (the VM is down) is a failed row, never a missing one.
 func runHealthChecks(ctx context.Context, app *config.App, st state.State, b backend.Backend, probes doctorProbes) healthReport {
 	_ = b.ResolveRunUser(ctx)
@@ -116,12 +116,14 @@ func runHealthChecks(ctx context.Context, app *config.App, st state.State, b bac
 			lastExit = pr.LastExit
 		}
 	}
+	vm, vmErr := readVMSize(ctx, b)
 	checks := []checkResult{
 		checkBrokerAlive(st, app.EffectiveJailPort(), probes),
 		checkManagerLive(ctx, b.MountDest(), app.Name, listAgents, lastExit, time.Now()),
 		checkManagerImage(ctx, b.MountDest(), app.Name, app.ManagerImage(), listAgents),
 		checkGuestDNS(ctx, app.ClosedInternetEgress(), b.JailRunner()),
-		checkMemoryBudget(app),
+		checkVMSize(app, vm, vmErr),
+		checkMemoryBudget(app, vm),
 	}
 	// The manager and image rows say "not checked" when the agents cannot be
 	// listed (the VM is down): for a health check that is a failure.

@@ -127,6 +127,18 @@ type Backend interface {
 	Profile() Profile
 }
 
+// VMSize is the size of an existing machine as the backend holds it.
+type VMSize struct {
+	CPUs        int
+	MemoryBytes int64
+}
+
+// VMSizer is a backend whose machine takes its size when it is created (Lima),
+// so the size it holds can differ from the config's. OrbStack does not have it.
+type VMSizer interface {
+	VMSize(ctx context.Context) (VMSize, error)
+}
+
 // ImageBuilder is a backend that can build a template's image in its jail
 // (every backend lever ships embeds common.Base, which does).
 type ImageBuilder interface {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/stevegeek/lever/internal/agentrt"
 	"github.com/stevegeek/lever/internal/apply"
+	"github.com/stevegeek/lever/internal/backend"
 	"github.com/stevegeek/lever/internal/broker"
 	"github.com/stevegeek/lever/internal/brokerctl"
 	"github.com/stevegeek/lever/internal/cli"
@@ -1610,15 +1611,23 @@ func checkLeverVersion(imageRef, tarPath, host, hostFull string, hostABI int, p 
 // checkMemoryBudget reports the memory budget the broker admits running
 // agents by. It never fails: the config check refuses an agent that could
 // never fit.
-func checkMemoryBudget(app *config.App) checkResult {
+func checkMemoryBudget(app *config.App, vm *backend.VMSize) checkResult {
 	const name = "memory budget"
-	n, ok := app.MemoryBudgetBytes()
+	var vmBytes int64
+	if vm != nil {
+		vmBytes = vm.MemoryBytes
+	}
+	n, ok := app.MemoryBudgetBytesFor(vmBytes)
 	if !ok {
 		return checkResult{name, true, "none (memory is unset): agents are not admitted by their memory limits", ""}
 	}
 	from := "broker.memory_budget"
 	if app.Broker.MemoryBudget == "" {
-		from = "memory " + app.Memory + " less the manager's limit and 1GiB for the guest"
+		if vmBytes > 0 {
+			from = "the VM's memory " + fmtBytes(vmBytes) + " less the manager's limit and 1GiB for the guest"
+		} else {
+			from = "memory " + app.Memory + " less the manager's limit and 1GiB for the guest"
+		}
 	}
 	detail := fmt.Sprintf("%s for running agents (%s)", fmtBytes(n), from)
 	// What every worker and every template's max_running at its largest
@@ -1637,4 +1646,50 @@ func checkMemoryBudget(app *config.App) checkResult {
 		detail += fmt.Sprintf("; all workers and template instances at their largest size would need %s, so some starts will be refused while others run", fmtBytes(all))
 	}
 	return checkResult{name, true, detail, ""}
+}
+
+// readVMSize is the size the backend holds for the machine: nil with no error
+// where the backend has no create-time size (OrbStack).
+func readVMSize(ctx context.Context, b backend.Backend) (*backend.VMSize, error) {
+	s, ok := b.(backend.VMSizer)
+	if !ok {
+		return nil, nil
+	}
+	v, err := s.VMSize(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// checkVMSize shows the VM's real cpus and memory beside the config's. Lima
+// applies them only when it creates the VM, so a changed value fails with the
+// recreate sequence. A VM that cannot be read is not a failure of this row.
+func checkVMSize(app *config.App, vm *backend.VMSize, vmErr error) checkResult {
+	const name = "VM size"
+	if vmErr != nil {
+		return checkResult{name, true, "not checked: the VM's size could not be read (" + firstLine(vmErr.Error()) + ")", ""}
+	}
+	if vm == nil {
+		return checkResult{name, true, "not applicable on this backend (the VM's size is set in its own settings)", ""}
+	}
+	var diffs []string
+	if app.Memory != "" {
+		if want, ok := config.SizeBytes(app.Memory); ok && want != vm.MemoryBytes {
+			diffs = append(diffs, fmt.Sprintf("memory is %s in lever.yaml but the VM has %s", fmtBytes(want), fmtBytes(vm.MemoryBytes)))
+		}
+	}
+	if app.CPUs != 0 && app.CPUs != vm.CPUs {
+		diffs = append(diffs, fmt.Sprintf("cpus is %d in lever.yaml but the VM has %d", app.CPUs, vm.CPUs))
+	}
+	if len(diffs) > 0 {
+		return checkResult{name, false,
+			strings.Join(diffs, "; ") + ": Lima applies them only when it creates the VM",
+			"recreate the VM: `lever conversation backup`, `lever destroy`, `lever up`, then `lever conversation restore`"}
+	}
+	cfg := "memory and cpus unset in lever.yaml"
+	if app.Memory != "" || app.CPUs != 0 {
+		cfg = "the same as lever.yaml"
+	}
+	return checkResult{name, true, fmt.Sprintf("VM has %s memory and %d cpus (%s)", fmtBytes(vm.MemoryBytes), vm.CPUs, cfg), ""}
 }

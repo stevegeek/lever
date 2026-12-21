@@ -2084,9 +2084,9 @@ lever health            # a row for each check; exit 0 when all pass
 lever health --json     # {"ok": true, "checks": [{"name", "ok", "detail", "fix"}]}
 ```
 
-The five rows are the broker (it answers on its port), the manager (its container runs and its last
+The six rows are the broker (it answers on its port), the manager (its container runs and its last
 turn did not end in an error), the manager's image (its record runs the configured one), the VM's
-DNS (open egress only: a public name resolves) and the memory budget. Nothing is changed. A
+DNS (open egress only: a public name resolves), the VM size (the VM's real memory and CPUs beside `lever.yaml`'s; Lima only) and the memory budget. Nothing is changed. A
 program on another machine asks the broker's own, narrower view over ssh: the remote-verb
 `health` prints one JSON line (`ok`, the manager's phase, how many other agents run, are suspended
 or are otherwise, and the memory budget) and exits non-zero when the manager is not running. It

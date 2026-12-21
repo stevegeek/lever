@@ -678,12 +678,22 @@ func AgentMemoryBytes(r Resources) int64 {
 // broker.memory_budget, else the VM's memory less the manager's limit and
 // 1GiB for the guest. false: no budget (no memory on either).
 func (a *App) MemoryBudgetBytes() (int64, bool) {
+	return a.MemoryBudgetBytesFor(0)
+}
+
+// MemoryBudgetBytesFor is MemoryBudgetBytes for a VM of vmBytes (the size the
+// backend holds, which Lima fixes at creation); 0 uses the config's memory.
+func (a *App) MemoryBudgetBytesFor(vmBytes int64) (int64, bool) {
 	if a.Broker.MemoryBudget != "" {
 		return sizeBytes(a.Broker.MemoryBudget)
 	}
-	vm, ok := sizeBytes(a.Memory)
-	if a.Memory == "" || !ok {
-		return 0, false
+	vm := vmBytes
+	if vm <= 0 {
+		var ok bool
+		vm, ok = sizeBytes(a.Memory)
+		if a.Memory == "" || !ok {
+			return 0, false
+		}
 	}
 	n := vm - agentOverheadMemory - AgentMemoryBytes(a.Manager.Resources)
 	if n <= 0 {

@@ -175,7 +175,7 @@ The guest budget for this profile is about 2-2.5 GB: the guest about 0.3 GB, the
 and one worker 0.4-0.5 GB each, their work and the page cache the rest. That leaves room in 4 GiB
 for a second light worker or a memory spike.
 
-`lever apply` and `lever up` warn when an existing VM was created with other `cpus` or `memory`:
+`lever apply` and `lever up` warn, and `lever doctor` and `lever health` fail their *VM size* row, when an existing VM was created with other `cpus` or `memory`:
 those apply only when Lima creates the VM. To recreate it and keep the manager's conversation:
 `lever conversation backup`, `lever destroy`, `lever up`, then `lever conversation restore`. `guest_profile` applies to an existing VM at the next `apply` or
 `up`.

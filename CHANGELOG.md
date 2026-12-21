@@ -7,6 +7,8 @@ version bump moves the block under the new version heading.
 
 ## [Unreleased]
 
+## [2.0.0-alpha.6] - 2026-12-21
+
 ### Upgrade
 
 - **Jail ABI 35.** The in-jail code changed (`message_verify` can name a person of another instance and its

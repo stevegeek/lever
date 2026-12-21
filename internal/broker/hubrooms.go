@@ -164,7 +164,12 @@ func (b *Broker) hubDiff(dir map[string]chatclient.SharedRoom) {
 	for k, j := range f.hubJoined {
 		if _, ok := in[k]; !ok {
 			delete(f.hubJoined, k)
+			// Every per-room entry goes: the server chooses hub room ids, so
+			// none may outlive the room.
 			delete(f.cursor, j.id)
+			delete(f.lastPoll, j.id)
+			delete(f.dropped, j.id)
+			delete(f.delivered, j.id)
 			left[k] = j.id
 			went = append(went, k)
 		}

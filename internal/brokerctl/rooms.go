@@ -20,6 +20,9 @@ import (
 // template's rooms are not here: the broker reads them from its
 // TemplateSpecs at every check.
 func RoomsConfig(app *config.App) rooms.Config {
+	if app.IsHub() {
+		return hubRoomsConfig(app)
+	}
 	c := rooms.Config{Manager: app.Name}
 	for _, w := range app.Workers {
 		c.Workers = append(c.Workers, w.Name)

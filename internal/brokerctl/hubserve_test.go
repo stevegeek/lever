@@ -1,0 +1,197 @@
+package brokerctl
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/broker"
+	"github.com/stevegeek/lever/internal/config"
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/state"
+)
+
+// hubTestApp loads a hub config whose chat server is a closed loopback port
+// (chat is on, the server unreachable), and its state.
+func hubTestApp(t *testing.T) (*config.App, state.State) {
+	t.Helper()
+	card := testServerCard(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "relay.card.json"), card.Marshal(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "name: hub\nhub: {}\nchat:\n  server:\n    url: https://127.0.0.1:1\n    card: relay.card.json\n    fingerprint: \"" +
+		card.Fingerprint() + "\"\n  instances:\n    - {instance: " + hubTestID + ", fingerprint: \"" + hubTestFP + "\"}\n" +
+		"remote:\n  enabled: true\n  base_url: https://hub.example.com\n  allowed_users: [boss@example.com, {login: other@example.com, handle: other}]\n"
+	p := filepath.Join(root, "lever.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app, err := config.LoadHubAware(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app, state.ForConfig(root)
+}
+
+// A hub's rooms table has no manager, the hub's operators and pins, and
+// passes the rooms package's check.
+func TestRoomsConfigHub(t *testing.T) {
+	app, _ := hubTestApp(t)
+	c := RoomsConfig(app)
+	if c.Manager != "" || !c.NoManager || len(c.Workers) != 0 || len(c.Named) != 0 || c.Hub != nil {
+		t.Fatalf("hub rooms config %+v", c)
+	}
+	if strings.Join(c.Operators, ",") != "boss@example.com,other@example.com" || c.Handles["other@example.com"] != "other" {
+		t.Fatalf("operators %v handles %v", c.Operators, c.Handles)
+	}
+	if c.SharedServer == "" || c.Pins[hubTestID] == "" {
+		t.Fatalf("server %q pins %v", c.SharedServer, c.Pins)
+	}
+	if err := checkRooms(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A hub has no tree, so its state is never inside one, whatever the
+// working directory is.
+func TestStateInsideTreeHub(t *testing.T) {
+	app, st := hubTestApp(t)
+	t.Chdir(filepath.Dir(st.Dir))
+	if inside, err := StateInsideTreeErr(app, st); inside || err != nil {
+		t.Fatalf("inside %v err %v", inside, err)
+	}
+}
+
+func TestCheckHubState(t *testing.T) {
+	_, st := hubTestApp(t)
+	if err := CheckHubState(st); err != nil {
+		t.Fatalf("missing dir: %v", err)
+	}
+	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubState(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(st.Dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubState(st); err == nil || !strings.Contains(err.Error(), "open to other users") {
+		t.Fatalf("0750: %v", err)
+	}
+	if err := os.Chmod(st.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range hubLeftovers(st) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckHubState(st); err == nil || !strings.Contains(err.Error(), "left from an instance with agents") {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := state.State{Dir: filepath.Join(t.TempDir(), "link")}
+	if err := os.Symlink(st.Dir, link.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHubState(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("symlink: %v", err)
+	}
+}
+
+func TestServeHubRefusesAnInstance(t *testing.T) {
+	app := centralApp(t, testServerCard(t), "")
+	err := ServeHub(context.Background(), app, state.ForConfig(t.TempDir()), "test", func(context.Context) error {
+		t.Error("the page ran")
+		return nil
+	})
+	if !errors.Is(err, ErrNotHub) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// Chat off is an error that names why, and nothing is bound.
+func TestServeHubChatOff(t *testing.T) {
+	app, st := hubTestApp(t)
+	if err := os.MkdirAll(st.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Another process's identity lock: chat is off.
+	held, err := identity.Lock(identity.Dir(st.Dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Unlock()
+	err = ServeHub(context.Background(), app, st, "test", func(context.Context) error {
+		t.Error("the page ran")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "chat is off: ") || !strings.Contains(err.Error(), "a hub serves nothing without it") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Lstat(st.OperatorSock()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("operator socket: %v", err)
+	}
+}
+
+// ServeHub binds the 0600 operator socket with the hub's routes only, runs
+// the page beside it, and ends when the page does, with its error. It
+// leaves no CA, broker key, agent records, usage ledger, queue or tool logs.
+func TestServeHubServesAndEnds(t *testing.T) {
+	app, st := hubTestApp(t)
+	errPage := errors.New("page stopped")
+	err := ServeHub(context.Background(), app, st, "test", func(ctx context.Context) error {
+		fi, err := os.Stat(st.OperatorSock())
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("operator socket: %v %v", fi, err)
+		}
+		if fi, err := os.Stat(st.Dir); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("state dir: %v %v", fi, err)
+		}
+		c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", st.OperatorSock())
+			}}}
+		for path, want := range map[string]int{
+			broker.PathOperatorAgentsState: http.StatusNotFound,
+			broker.PathOperatorHealth:      http.StatusNotFound,
+			"/bootstrap":                   http.StatusNotFound,
+		} {
+			resp, err := c.Get("http://lever" + path)
+			if err != nil {
+				t.Errorf("GET %s: %v", path, err)
+				continue
+			}
+			resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Errorf("GET %s: %d, want %d", path, resp.StatusCode, want)
+			}
+		}
+		return errPage
+	})
+	if !errors.Is(err, errPage) {
+		t.Fatalf("err %v", err)
+	}
+	for _, p := range []string{st.OperatorSock(), st.PID(), st.CAKey(), st.BrokerKey(), st.RuntimeDir(),
+		st.UsageLedger(), st.MessageQueue(), st.ToolLogDir(), st.ChatDir()} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s after the hub: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(st.Log()); err != nil {
+		t.Errorf("broker.log: %v", err)
+	}
+}

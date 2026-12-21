@@ -23,9 +23,10 @@ import (
 // a container of the template's image with podman's own init (catatonit) as
 // its first process: no lever-agent, no home mount, no start directory, no
 // credential, and no env but HOME, USER, LOGNAME and PATH. Its only mounts
-// are its workspace and its input (read-only), checked from the guest before
-// anything of the image runs, as an agent's are. Closed egress is
-// --network none: with no broker identity it needs no address at all.
+// are its workspace, its input and its template's caches (both read-only),
+// checked from the guest before anything of the image runs, as an agent's
+// are. Closed egress is --network none: with no broker identity it needs no
+// address at all.
 //
 // It is started once. The record is saved before podman create, the
 // container id and the guest's boot key before podman start, and the output
@@ -56,6 +57,8 @@ type CommandOpts struct {
 	Memory, CPU  string
 	EgressClosed bool
 	Input        bool
+	// Mounts are the template's caches, each read-only below the tree.
+	Mounts []Mount
 	// Timeout is podman's --timeout: past it conmon kills the container,
 	// whether a broker runs or not.
 	Timeout time.Duration
@@ -91,8 +94,10 @@ func (r Record) checkCommand() error {
 	switch {
 	case run == nil:
 		return errors.New("a command run has no run state")
-	case r.LLMAuth != "" || r.Model != "" || len(r.Env) > 0 || len(r.Mounts) > 0:
-		return errors.New("a command run has no credential, model, env or extra mount")
+	case r.LLMAuth != "" || r.Model != "" || len(r.Env) > 0:
+		return errors.New("a command run has no credential, model or env")
+	case slices.ContainsFunc(r.Mounts, func(m Mount) bool { return !isCommandCache(m) }):
+		return errors.New("a command run's only extra mounts are its template's caches, each read-only at /cache/<name>")
 	case run.TimeoutSeconds < 1:
 		return errors.New("a command run needs a timeout")
 	case run.ContainerID != "" && !containerIDRE.MatchString(run.ContainerID):
@@ -196,6 +201,10 @@ func commandArgv(c Config, rec Record, workspace string) ([]string, error) {
 	if cpus != "" {
 		argv = append(argv, "--cpus", cpus)
 	}
+	extra, err := commandExtraMounts(c, rec)
+	if err != nil {
+		return fail(err)
+	}
 	argv = append(argv,
 		"--env", "HOME="+containerHome, "--env", "USER="+jail.AgentUser, "--env", "LOGNAME="+jail.AgentUser,
 		"--env", "PATH="+wire.AgentPATH,
@@ -204,12 +213,15 @@ func commandArgv(c Config, rec Record, workspace string) ([]string, error) {
 	for _, m := range trees {
 		argv = append(argv, "--mount", bindMount(m.Source, m.Target, m.ReadOnly))
 	}
+	for _, m := range extra {
+		argv = append(argv, "--mount", bindMount(m.Source, m.Target, true))
+	}
 	argv = append(argv, "--", rec.Image)
 	return append(argv, rec.Command...), nil
 }
 
 // commandMounts is what the mount check expects of a command run: its
-// workspace and its input.
+// workspace, its input and its caches.
 func commandMounts(c Config, rec Record, workspace string) ([]jail.LiveMount, error) {
 	want := []jail.LiveMount{{Target: agentrt.ContainerWorkspace, Source: workspace}}
 	trees, err := treeMountPlan(c, rec)
@@ -219,7 +231,34 @@ func commandMounts(c Config, rec Record, workspace string) ([]jail.LiveMount, er
 	for _, m := range trees {
 		want = append(want, jail.LiveMount{Target: m.Target, Source: m.Source, ReadOnly: m.ReadOnly})
 	}
+	extra, err := commandExtraMounts(c, rec)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range extra {
+		want = append(want, jail.LiveMount{Target: m.Target, Source: m.Source, ReadOnly: true})
+	}
 	return want, nil
+}
+
+// isCommandCache reports whether m is a mount a command run may hold: a
+// template cache, read-only at /cache/<name> (one name: not /cache itself,
+// nothing deeper, nowhere else).
+func isCommandCache(m Mount) bool {
+	name, ok := strings.CutPrefix(m.Target, cacheMountRoot+"/")
+	return m.ReadOnly && ok && name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+}
+
+// commandExtraMounts is a command run's extra mounts, its template's
+// caches: each read-only at /cache/<name>, and checked as an agent's extra
+// mounts are. A run has no start directory.
+func commandExtraMounts(c Config, rec Record) ([]Mount, error) {
+	for _, m := range rec.Mounts {
+		if !isCommandCache(m) {
+			return nil, fmt.Errorf("mount at %q: a command run's only extra mounts are its template's caches, each read-only at %s/<name>", m.Target, cacheMountRoot)
+		}
+	}
+	return extraMounts(rec.Mounts, "", c.Tree, []string{homesRoot(c), "/run/user/" + c.UID})
 }
 
 // newCommandRecord maps o to a new record, checked as its start checks it.
@@ -256,7 +295,7 @@ func (r *Runtime) newCommandRecord(o CommandOpts) (Record, error) {
 		Name: o.Name, ID: id, Kind: KindCommand, Image: o.Image, Workspace: o.Workspace,
 		MemoryBytes: mem, CPUs: o.CPU,
 		Desired: DesiredRunning, NextStart: NextFresh, StartID: sid, StartedAt: now, CreatedAt: now,
-		Command: slices.Clone(o.Command), Input: o.Input,
+		Command: slices.Clone(o.Command), Input: o.Input, Mounts: slices.Clone(o.Mounts),
 		Run: &Run{TimeoutSeconds: int64((o.Timeout + time.Second - 1) / time.Second)},
 	}
 	if o.EgressClosed {

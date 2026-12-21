@@ -105,13 +105,14 @@ func (a *App) managerWrittenShared() []string {
 }
 
 // ProtectedDirs is every tree directory a worker's workspace must stay clear
-// of, or it would write it through its own read-write mount.
+// of, or it would write it through its own read-write mount: the
+// manager.read_only entries, the shared folders and the template caches.
 func (a *App) ProtectedDirs() []string {
 	out := slices.Clone(a.Manager.ReadOnly)
 	for _, s := range a.SharedFolders {
 		out = append(out, cleanRel(s.Path))
 	}
-	return out
+	return append(out, a.TemplateCacheDirs()...)
 }
 
 // SharedFolderPaths is every shared folder's tree-relative path.
@@ -271,7 +272,7 @@ func refuseOutsideHardLinks(dir string) error {
 				return nil
 			}
 			if errors.Is(err, fs.ErrPermission) {
-				return fmt.Errorf("%s cannot be read, so lever cannot check it for hard links that leave the folder; make it readable (chmod -R u+rX on the folder) and try again", p)
+				return fmt.Errorf("%s cannot be read, so lever cannot check it for hard links that leave %s; make it readable (chmod -R u+rX %s) and try again", p, dir, dir)
 			}
 			return err
 		}
@@ -302,7 +303,7 @@ func refuseOutsideHardLinks(dir string) error {
 	}
 	for _, f := range files {
 		if f.names < f.nlink {
-			return fmt.Errorf("%s has %d hard links but only %d inside the folder: another name for the same file lies outside the folder (elsewhere in the tree, where an agent that is not a writer may edit it, or outside the tree), and lever cannot tell which; replace it with a copy (cp, then mv over it)", f.path, f.nlink, f.names)
+			return fmt.Errorf("%s has %d hard links but only %d inside %s: another name for the same file lies outside it (elsewhere in the tree, where an agent that may not write here can edit it, or outside the tree), and lever cannot tell which; replace it with a copy (cp, then mv over it)", f.path, f.nlink, f.names, dir)
 		}
 	}
 	return nil

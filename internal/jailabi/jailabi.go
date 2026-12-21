@@ -30,7 +30,7 @@ package jailabi
 
 // JailABI is the in-jail compatibility version. See the package doc for how
 // and when to bump it.
-const JailABI = 35
+const JailABI = 36
 
 // Label is the image label that carries JailABI (image/lever-claude/Dockerfile).
 const Label = "lever_jail_abi"

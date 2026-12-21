@@ -96,7 +96,7 @@ type Record struct {
 	Image       string            `json:"image"`
 	ImageID     string            `json:"image_id,omitempty"` // podman's id of Image when Reimage last set it
 	Workspace   string            `json:"workspace"`          // tree-relative directory; "." for the manager only
-	Mounts      []Mount           `json:"mounts"`             // extra binds: the start directory and shared folders
+	Mounts      []Mount           `json:"mounts"`             // extra binds: the start directory, shared folders and template caches
 	Env         map[string]string `json:"env"`                // non-secret container env
 	LLMAuth     string            `json:"llm_auth"`           // LLMAuthAPIKey | LLMAuthSubscription; "" for a command run
 	Model       string            `json:"model,omitempty"`

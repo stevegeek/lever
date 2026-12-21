@@ -124,8 +124,8 @@ type IdentityConfig struct {
 	// ManagerClaude is carried in every envelope the broker stages for the
 	// manager. nil when none is configured.
 	ManagerClaude *wire.Claude
-	// ManagerModel is manager.model, shown on the page's info modal. Empty
-	// when the config names none.
+	// ManagerModel is the manager's resolved model (config ManagerModel),
+	// shown on the page's info modal.
 	ManagerModel string
 	GrantTTL     time.Duration
 	TicketTTL    time.Duration
@@ -249,15 +249,11 @@ type DispatchConfig struct {
 	// workspace that is, contains or lies in one of these, since a worker
 	// mounts its dir read-write and would undo the protection.
 	ReadOnlyDirs []string
-	// RecordVolumes reads a worker's hub record volumes so a resume is
-	// refused when the record holds a shared folder mount the config no
-	// longer grants (refuseStaleShares). Wired only while shared_folders is
-	// set; a failed read refuses (fail closed). nil skips it.
+	// RecordVolumes reads a worker's record volumes so a resume is refused
+	// when the record holds a shared folder or cache mount the config no
+	// longer grants (refuseStaleShares); a failed read refuses (fail
+	// closed). nil skips it.
 	RecordVolumes RecordVolumesFunc
-	// LeftoverShareVolumes is the same reader for an instance with no shared
-	// folder: a /shared mount still refuses the resume, but a failed read
-	// lets it go on. nil skips it.
-	LeftoverShareVolumes RecordVolumesFunc
 	// SharedGuard checks that the running manager holds its tree plan
 	// (config.App.ManagerTreeMounts) before any worker starts or resumes.
 	// nil skips it. ErrSharedCheckUnavailable means the mounts could not be
@@ -396,10 +392,8 @@ type Broker struct {
 	tree          string
 	readOnlyDirs  []string
 	recordVolumes RecordVolumesFunc
-	// leftoverShareVolumes is best-effort (see DispatchConfig).
-	leftoverShareVolumes RecordVolumesFunc
-	sharedGuard          func(ctx context.Context) error
-	ensureManager        func(ctx context.Context, c ManagerChange) (ManagerOutcome, error)
+	sharedGuard   func(ctx context.Context) error
+	ensureManager func(ctx context.Context, c ManagerChange) (ManagerOutcome, error)
 	// afterWorkspaceMkdir is a test seam between a strict workspace mkdir
 	// and the walk that follows it.
 	afterWorkspaceMkdir func()
@@ -415,7 +409,7 @@ type Broker struct {
 	jailClosed      bool
 	managerSlug     string // the manager's agent name (app name), ≠ the cert CN
 	managerClaude   *wire.Claude
-	managerModel    string // manager.model, for the page's info ("" when none is set)
+	managerModel    string // the manager's resolved model, for the page's info
 	// rooms decides who may message whom (roomsreg.go); nil refuses every
 	// message between agents.
 	rooms *rooms.Table
@@ -702,7 +696,7 @@ func New(c Config) *Broker {
 		apiKey:     llm.APIKey, oauthFile: llm.OAuthTokenFile, llmUpstream: up, usage: newUsageMeter(c.Usage, c.Log),
 		runtime: d.Runtime, workers: workers, brokerCAPEM: d.BrokerCAPEM, brokerURL: d.BrokerURL,
 		instanceProject: d.InstanceProject, jailClosed: d.JailClosed, beginSession: d.BeginSession, tree: d.Tree, readOnlyDirs: d.ReadOnlyDirs,
-		recordVolumes: d.RecordVolumes, leftoverShareVolumes: d.LeftoverShareVolumes, sharedGuard: d.SharedGuard,
+		recordVolumes: d.RecordVolumes, sharedGuard: d.SharedGuard,
 		ensureManager: d.EnsureManager,
 		liveAttempts:  defaultLiveAttempts, liveInterval: defaultLiveInterval, liveSettle: d.LiveSettle,
 		maxRunningWorkers: d.MaxRunningWorkers,

@@ -153,7 +153,7 @@ type WorkerSpec struct {
 	// Empty ⇒ the worker cannot be dispatched.
 	TicketDir string
 	Image     string
-	Model     string // empty ⇒ Claude Code's default
+	Model     string // resolved by config (WorkerModel); never empty from config
 	// InstructionsPath is the host path of the standing instructions ("" =
 	// none). The manager cannot choose it; its content is read at each fresh
 	// start so an edit needs no broker restart.
@@ -172,6 +172,9 @@ type WorkerSpec struct {
 	// Shared is mounted at create and checked on the host before every
 	// start and resume.
 	Shared []SharedMount
+	// Cache is a spawned agent's or run's template caches, each read-only,
+	// mounted and checked like Shared (verifyCacheSources).
+	Cache []SharedMount
 	// Resources is sent at a fresh start only; the record keeps it for
 	// resumes. Zero = the defaults.
 	Resources agentrt.Resources
@@ -437,6 +440,9 @@ func workerTicketVolumes(spec WorkerSpec) ([]agentrt.VolumeMount, map[string]str
 	for _, m := range spec.Shared {
 		vols = append(vols, m.Volume)
 	}
+	for _, m := range spec.Cache {
+		vols = append(vols, m.Volume)
+	}
 	env := agentrt.SkipPermissions(spec.SkipRmConfirm)
 	env[workerTicketEnv] = workerTicketPath
 	return vols, env
@@ -499,7 +505,7 @@ func (b *Broker) ensureWorkspaceDir(spec WorkerSpec) error {
 		return err
 	}
 	if !strict || b.tree == "" {
-		return nil
+		return b.verifyCacheSources(spec)
 	}
 	if b.afterWorkspaceMkdir != nil {
 		b.afterWorkspaceMkdir()
@@ -518,8 +524,8 @@ func dirIdentityChangedText(name string) string {
 // verifyStrictWorkspace is the manager.read_only check of an existing worker
 // workspace: no symlink on its path below the tree, and its real path does
 // not overlap a read_only entry. The bind source is re-resolved on every
-// container start, so this must run on every resume too. No-op when
-// read_only is unset or no tree is wired.
+// container start, so this must run on every resume too. When read_only is
+// unset or no tree is wired only the template caches are checked.
 func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 	// A spawned agent's workspace must be the directory spawn created,
 	// whatever manager.read_only says: the manager can swap it for a link
@@ -536,7 +542,7 @@ func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 		parent.Close()
 	}
 	if len(b.readOnlyDirs) == 0 || b.tree == "" {
-		return nil
+		return b.verifyCacheSources(spec)
 	}
 	root, rel, err := b.treePath(spec.HostWorkspace)
 	if err != nil {
@@ -566,7 +572,7 @@ func (b *Broker) verifyStrictWorkspace(spec WorkerSpec) error {
 // ErrReadOnlyOverlap refuses a worker workspace that is, contains or lies
 // inside a protected directory, which the worker would mount read-write.
 // This is the broker's on-disk check, on top of config validation.
-var ErrReadOnlyOverlap = errors.New("worker workspace overlaps a protected directory (manager.read_only or a shared folder)")
+var ErrReadOnlyOverlap = errors.New("worker workspace overlaps a protected directory (manager.read_only, a shared folder or a template cache)")
 
 // refuseReadOnlyOverlap compares case-folded: the host filesystem is usually
 // case-insensitive.
@@ -624,7 +630,7 @@ func refuseEscapingDir(root, rel string, noLinks bool) error {
 			return err
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 && noLinks {
-			return fmt.Errorf("%s: symbolic link refused (manager.read_only or a shared folder is configured, so this path must be reached through real directories only): %w", cur, fsutil.ErrEscapesTree)
+			return fmt.Errorf("%s: symbolic link refused (a protected directory is configured: manager.read_only, a shared folder or a template cache, so this path must be reached through real directories only): %w", cur, fsutil.ErrEscapesTree)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			resolved, err := filepath.EvalSymlinks(cur)
@@ -914,6 +920,11 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 			refuse(w, ReasonWorkspaceUnsafe, "forbidden: a shared folder of worker "+spec.Name+" is missing on the host or reached through a symbolic link; the record was kept", http.StatusForbidden)
 			return false
 		}
+		if errors.Is(err, ErrCacheDir) {
+			b.audit("worker", actor, "deny", "resume "+spec.Name+": "+err.Error())
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err)+"; the record was kept", http.StatusForbidden)
+			return false
+		}
 		if errors.Is(err, errDirIdentityChanged) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
 			refuse(w, ReasonWorkspaceUnsafe, dirIdentityChangedText(spec.Name), http.StatusConflict)
@@ -921,7 +932,7 @@ func (b *Broker) resumeChecks(ctx context.Context, w http.ResponseWriter, spec W
 		}
 		if errors.Is(err, fsutil.ErrEscapesTree) || errors.Is(err, ErrReadOnlyOverlap) {
 			b.audit("worker", actor, "deny", "resume "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace is reached through a symbolic link or overlaps a protected directory (manager.read_only or a shared folder); the record was kept", http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace is reached through a symbolic link or overlaps a protected directory (manager.read_only, a shared folder or a template cache); the record was kept", http.StatusForbidden)
 			return false
 		}
 		b.audit("worker", actor, "error", "resume "+spec.Name+": workspace dir: "+err.Error())
@@ -1004,11 +1015,24 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 			return
 		}
 	}
+	// The manager's pins first: the host checks below (the workspace, the
+	// shared folders, the caches) hold only while it cannot swap a
+	// directory for a link.
+	if err := b.checkSharedAccess(ctx, spec, false); err != nil {
+		b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
+		refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(spec.Name, err), http.StatusForbidden)
+		return
+	}
 	// Before the ticket: a refused workspace must not spend one.
 	if err := b.ensureWorkspaceDir(spec); err != nil {
 		if errors.Is(err, ErrSharedFolder) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
 			refuse(w, ReasonWorkspaceUnsafe, "forbidden: a shared folder of worker "+spec.Name+" is missing on the host or reached through a symbolic link", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, ErrCacheDir) {
+			b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(spec.Name, err), http.StatusForbidden)
 			return
 		}
 		if errors.Is(err, errDirIdentityChanged) {
@@ -1023,16 +1047,11 @@ func (b *Broker) startFreshWorker(ctx context.Context, w http.ResponseWriter, sp
 		}
 		if errors.Is(err, ErrReadOnlyOverlap) {
 			b.audit("worker", actor, "deny", "start "+spec.Name+": workspace dir: "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace overlaps a protected directory (manager.read_only or a shared folder)", http.StatusForbidden)
+			refuse(w, ReasonWorkspaceUnsafe, "forbidden: worker workspace overlaps a protected directory (manager.read_only, a shared folder or a template cache)", http.StatusForbidden)
 			return
 		}
 		b.audit("worker", actor, "error", "start "+spec.Name+": workspace dir: "+err.Error())
 		refuse(w, ReasonRuntimeError, "workspace error", http.StatusInternalServerError)
-		return
-	}
-	if err := b.checkSharedAccess(ctx, spec, false); err != nil {
-		b.audit("worker", actor, "deny", "start "+spec.Name+": "+err.Error())
-		refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(spec.Name, err), http.StatusForbidden)
 		return
 	}
 	if err := b.stageWorkerTicket(ctx, spec); err != nil {

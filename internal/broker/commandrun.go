@@ -46,6 +46,8 @@ type CommandStart struct {
 	EgressClosed bool
 	Input        bool
 	Timeout      time.Duration
+	// Mounts are the template's caches, each read-only below the tree.
+	Mounts []agentrt.VolumeMount
 }
 
 // CommandRuntime runs command runs. A command template's spawn is refused on
@@ -131,6 +133,24 @@ func (b *Broker) spawnCommandRun(ctx context.Context, w http.ResponseWriter, t T
 		refuse(w, ReasonImageUnqualified, "template "+t.Name+" has no image configured, so its command has nothing to run in; nothing was changed", http.StatusConflict)
 		return
 	}
+	// A run's caches are checked as an agent's are at its start: first the
+	// manager's mounts that keep them in place, then on the host.
+	if len(spec.Cache) > 0 {
+		if err := b.checkSharedAccess(ctx, spec, false); err != nil {
+			b.audit("worker", actor, "deny", "start "+rec.Name+": "+err.Error())
+			refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(rec.Name, err), http.StatusForbidden)
+			return
+		}
+		if err := b.verifyCacheSources(spec); err != nil {
+			b.audit("worker", actor, "deny", "start "+rec.Name+": "+err.Error())
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(rec.Name, err), http.StatusForbidden)
+			return
+		}
+	}
+	var mounts []agentrt.VolumeMount
+	for _, m := range spec.Cache {
+		mounts = append(mounts, m.Volume)
+	}
 	release, ok := b.admitOrRefuse(ctx, w, actor, "start", rec.Name)
 	if !ok {
 		return
@@ -142,7 +162,7 @@ func (b *Broker) spawnCommandRun(ctx context.Context, w http.ResponseWriter, t T
 		timeout = max(rec.Deadline.Sub(b.now()), time.Second)
 	}
 	err := cr.StartCommand(ctx, CommandStart{Name: rec.Name, Image: spec.Image, Workspace: spec.WorkspaceSubdir, Command: t.Command,
-		Memory: spec.Resources.Memory, CPU: spec.Resources.CPU, EgressClosed: t.EgressClosed || b.jailClosed, Input: rec.Input != "", Timeout: timeout})
+		Memory: spec.Resources.Memory, CPU: spec.Resources.CPU, EgressClosed: t.EgressClosed || b.jailClosed, Input: rec.Input != "", Timeout: timeout, Mounts: mounts})
 	if err != nil {
 		b.audit("worker", actor, "error", "start "+rec.Name+": "+err.Error())
 		if b.refuseMigrationErr(w, actor, "start", rec.Name, err) {

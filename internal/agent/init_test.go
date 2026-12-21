@@ -50,7 +50,7 @@ func initHelper(mode, dir string) int {
 				return err
 			},
 			BootRetryDelay: time.Millisecond,
-			ClaudeVersion:  func() (string, error) { return "2.1.322 (Claude Code)", nil },
+			ClaudeVersion:  func() (string, error) { return "2.1.354 (Claude Code)", nil },
 			Tmux:           filepath.Join(dir, "tmux"),
 			Self:           filepath.Join(dir, "lever-agent"),
 			Signals:        sigs,
@@ -419,7 +419,7 @@ func inProcessInit(t *testing.T, start string, mod func(*InitConfig)) (int, *Ini
 		StartPath: startPath, BootstrapPath: filepath.Join(d, "none.json"), Home: home,
 		IDDir: filepath.Join(home, ".lever-id"), SettingsPath: filepath.Join(home, ".claude", "settings.json"),
 		Boot:           func(context.Context, BootConfig) error { return nil },
-		ClaudeVersion:  func() (string, error) { return "2.1.322", nil },
+		ClaudeVersion:  func() (string, error) { return "2.1.354", nil },
 		Tmux:           "/nonexistent/tmux",
 		ExitPath:       filepath.Join(d, "exit"),
 		BootRetryDelay: time.Millisecond,

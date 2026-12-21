@@ -777,6 +777,12 @@ func TestManagerSpecFromTheConfig(t *testing.T) {
 	if s.Image != app.ManagerAgentImage() {
 		t.Fatalf("image %q", s.Image)
 	}
+	// Unset manager.model: the spec names config.DefaultModel, so the
+	// manager's start always passes --model.
+	app.Manager.Model = ""
+	if s := managerSpec(app, "/lever", ""); s.Model != config.DefaultModel {
+		t.Fatalf("model %q, want %q", s.Model, config.DefaultModel)
+	}
 }
 
 // A new session whose start fails its mount check is both ended and

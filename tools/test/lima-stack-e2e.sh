@@ -152,8 +152,12 @@ mkdir -p "$WORK/bin"
 export LEVER_AGENT_BIN="$WORK/bin/lever-agent"
 
 mkdir -p "$INST/workspace" "$INST/workers/worker" "$INST/workers/worker2" "$INST/workers/worker3" \
-	"$INST/workspace/protected" "$INST/workspace/protected2" "$INST/workspace/free" "$INST/workspace/shared/ref"
+	"$INST/workspace/protected" "$INST/workspace/protected2" "$INST/workspace/free" "$INST/workspace/shared/ref" \
+	"$INST/workspace/caches/gate"
 echo "stack e2e protected" > "$INST/workspace/protected/kept.txt"
+# The gate template's cache: filled here, on the host, as an operator's
+# trusted job would; read-only to every run and to the manager.
+echo "stack e2e cache" > "$INST/workspace/caches/gate/cached.txt"
 echo "stack e2e protected2" > "$INST/workspace/protected2/kept.txt"
 echo "stack e2e reference" > "$INST/workspace/shared/ref/ref.txt"
 touch "$INST/workspace/.gitkeep" "$INST/workers/worker/.gitkeep" "$INST/workers/worker2/.gitkeep" "$INST/workers/worker3/.gitkeep"
@@ -261,6 +265,7 @@ $session_rooms
     max_running: 1
     max_runtime: 5m
     input_root: gate-inputs
+    cache: [{host: caches/gate, path: /cache/gate}]
 broker:
   jail_port: $JP
   admin_port: $AP
@@ -592,6 +597,7 @@ checkx "the manager reads the protected entry" '[ "$(MG cat /workspace/protected
 checkx "a write elsewhere in the tree succeeds" 'MG sh -c "echo stack-e2e-free > /workspace/free/f"'
 checkx "and the host sees it, owned by the run user" '[ "$(cat "$INST/workspace/free/f" 2>/dev/null)" = stack-e2e-free ] && [ "$(stat -c %u "$INST/workspace/free/f")" = "$(id -u)" ]'
 checkx "a write into the shared folder fails (the manager is no writer)" '! MG sh -c "echo x > /workspace/shared/ref/f" 2>/dev/null'
+checkx "a write into a template cache fails (only the host fills it)" '! MG sh -c "echo x > /workspace/caches/gate/f" 2>/dev/null && [ "$(MG cat /workspace/caches/gate/cached.txt)" = "stack e2e cache" ]'
 checkx "protected2 is writable before it is listed" 'MG sh -c "echo x > /workspace/protected2/before" && rm -f "$INST/workspace/protected2/before"'
 # A second entry takes effect at the next start, with no --fresh, on the same
 # conversation: the record follows the config at every lever up.
@@ -1265,6 +1271,7 @@ gate_input seq 'seq 1 200000'
 gate_input big 'seq 1 2000000'
 gate_input long 'echo started; exec sleep 600'
 gate_input outside 'echo started; exec sleep 600'
+gate_input cache 'cat /cache/gate/cached.txt; if (echo x > /cache/gate/w) 2>/dev/null; then echo cache-writable; else echo cache-write-refused; fi; exit 0'
 checkx "a brief on stdin is refused" 'o=$(echo "do this" | RG "spawn gate --input pass x"); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
 checkx "a spawn without --input is refused" 'o=$(RG "spawn gate x" </dev/null); [[ "$o" == *"\"reason\":\"bad-input\""* ]]'
 checkx "--obtain is refused" 'o=$(RG "spawn gate --obtain db.read --input pass x" </dev/null); [[ "$o" == *"\"reason\":\"command-run\""* ]]'
@@ -1292,6 +1299,11 @@ wr=$(cd "$INST" && "$LEVER" worker resume "$GP" --json 2>/dev/null)
 echo "      | $wr" | cut -c1-300
 checkx "lever worker resume is refused" '[[ "$wr" == *"\"reason\":\"command-run\""* ]]'
 checkx "lever msg send is refused" '! (cd "$INST" && "$LEVER" msg send --to "$GP" hi 2>&1) | grep -q Sent'
+GC=$(grun cache); gwait "$GC"
+GCO=$(gout "$GC")
+echo "$GCO" | head -3 | sed 's/^/      | /'
+checkx "a run reads its template's cache ($(gres "$GC"))" '[ "$(gres "$GC")" = passed/exit/0 ] && [[ "$GCO" == *"stack e2e cache"* ]]'
+checkx "and a write to the cache fails" '[[ "$GCO" == *cache-write-refused* && "$GCO" != *cache-writable* ]] && [ ! -e "$INST/workspace/caches/gate/w" ]'
 GF=$(grun fail); gwait "$GF"
 checkx "a failing run is failed, exit 3 ($(gres "$GF"))" '[ "$(gres "$GF")" = failed/exit/3 ]'
 GM=$(grun oom); gwait "$GM"
@@ -1320,7 +1332,7 @@ check "a run stopped from outside Lever runs first" waitrun 30 grunning "$GX"
 X stop --time 2 "lever--$GX" >/dev/null 2>&1
 gwait "$GX"
 checkx "a run podman stopped from outside Lever is not passed ($(gres "$GX"))" '[[ "$(gres "$GX")" == failed/* ]]'
-for g in "$GP" "$GF" "$GM" "$GK" "$GL" "$GS" "$GB" "$GX"; do RG "destroy $g" </dev/null >/dev/null; done
+for g in "$GP" "$GC" "$GF" "$GM" "$GK" "$GL" "$GS" "$GB" "$GX"; do RG "destroy $g" </dev/null >/dev/null; done
 checkx "finished runs are destroyed without --stop" '! RG "list" </dev/null | grep -q "\"g-"'
 
 say "archives and restore (T0658)"
@@ -1355,7 +1367,7 @@ say "the sealed agent's deadline"
 until LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"state\"]==\"destroyed\" else 1)" "$Z1" 2>/dev/null || [ $((SECONDS - Z1_AT)) -gt 540 ]; do sleep 15; done
 checkx "the broker destroyed it past its deadline ($((SECONDS - Z1_AT))s after spawn)" \
 	'LA list --all --json | python3 -c "import json,sys; a=[x for x in json.load(sys.stdin)[\"agents\"] if x[\"name\"]==sys.argv[1]]; sys.exit(0 if a and a[0][\"state\"]==\"destroyed\" else 1)" "$Z1"'
-checkx "it was not destroyed before its deadline" '[ $((SECONDS - Z1_AT)) -ge 300 ]'
+checkx "it was not destroyed before its deadline (the clock starts after the spawn returns: allow a few seconds)" '[ $((SECONDS - Z1_AT)) -ge 290 ]'
 checkx "the broker's audit log names the deadline destroy" 'grep -q "deadline destroy $Z1" "$INST/.lever-state/broker.log"'
 checkx "its name is revoked for good" 'grep -q "\"$Z1\"" "$INST/.lever-state/revocation.json"'
 checkx "its container is gone" '! X ps -a --format "{{.Names}}" | grep -q -- "$Z1"'
@@ -2021,7 +2033,7 @@ A0=$(printf '%s' "$ARCH0" | cut -d' ' -f1)
 checkx "a destroyed agent's archive restores into the new VM ($A0)" '[ -n "$A0" ] && LA restore "$A0" --json | grep -q "\"ok\": *true"'
 hj=$(cd "$INST" && "$LEVER" health --json 2>/dev/null)
 echo "      | $(printf '%s' "$hj" | cut -c1-300)"
-checkx "lever health --json names its five checks, and the broker's is ok" 'printf "%s" "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); c={x[\"name\"]: x for x in d[\"checks\"]}; sys.exit(0 if len(c) == 5 and any(v[\"ok\"] for k, v in c.items() if \"broker\" in k) else 1)"'
+checkx "lever health --json names its six checks, and the broker's is ok" 'printf "%s" "$hj" | python3 -c "import json,sys; d=json.load(sys.stdin); c={x[\"name\"]: x for x in d[\"checks\"]}; sys.exit(0 if len(c) == 6 and any(v[\"ok\"] for k, v in c.items() if \"broker\" in k) else 1)"'
 
 fi # FOCUS
 say "teardown"

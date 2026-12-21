@@ -94,6 +94,9 @@ func TestCommandCacheMounts(t *testing.T) {
 		"writable":         {Source: testTree + "/caches/go-mod", Target: "/cache/go-mod"},
 		"outside the tree": {Source: "/etc", Target: "/cache/etc", ReadOnly: true},
 		"over /workspace":  {Source: testTree + "/caches/go-mod", Target: "/workspace/x", ReadOnly: true},
+		"ro at /etc":       {Source: testTree + "/caches/go-mod", Target: "/etc", ReadOnly: true},
+		"ro at /cache":     {Source: testTree + "/caches", Target: "/cache", ReadOnly: true},
+		"ro at /cache/a/b": {Source: testTree + "/caches/go-mod", Target: "/cache/a/b", ReadOnly: true},
 	} {
 		o := commandOpts("g-bbbbbb")
 		o.Mounts = []Mount{mount}
@@ -426,6 +429,9 @@ func TestCommandRecordCheck(t *testing.T) {
 		"a start directory": func(r *Record) {
 			r.Mounts = []Mount{{Source: testTree + "/x", Target: containerStartDir, ReadOnly: true}}
 		},
+		"ro at /etc":       func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/etc", ReadOnly: true}} },
+		"ro at /cache":     func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/cache", ReadOnly: true}} },
+		"ro at /cache/a/b": func(r *Record) { r.Mounts = []Mount{{Source: testTree + "/x", Target: "/cache/a/b", ReadOnly: true}} },
 		"no command":       func(r *Record) { r.Command = nil },
 		"no run":           func(r *Record) { r.Run = nil },
 		"no timeout":       func(r *Record) { r.Run.TimeoutSeconds = 0 },

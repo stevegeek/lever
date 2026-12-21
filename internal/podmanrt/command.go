@@ -96,8 +96,8 @@ func (r Record) checkCommand() error {
 		return errors.New("a command run has no run state")
 	case r.LLMAuth != "" || r.Model != "" || len(r.Env) > 0:
 		return errors.New("a command run has no credential, model or env")
-	case slices.ContainsFunc(r.Mounts, func(m Mount) bool { return !m.ReadOnly || m.Target == containerStartDir }):
-		return errors.New("a command run's only extra mounts are its template's caches, each read-only")
+	case slices.ContainsFunc(r.Mounts, func(m Mount) bool { return !isCommandCache(m) }):
+		return errors.New("a command run's only extra mounts are its template's caches, each read-only at /cache/<name>")
 	case run.TimeoutSeconds < 1:
 		return errors.New("a command run needs a timeout")
 	case run.ContainerID != "" && !containerIDRE.MatchString(run.ContainerID):
@@ -241,13 +241,21 @@ func commandMounts(c Config, rec Record, workspace string) ([]jail.LiveMount, er
 	return want, nil
 }
 
+// isCommandCache reports whether m is a mount a command run may hold: a
+// template cache, read-only at /cache/<name> (one name: not /cache itself,
+// nothing deeper, nowhere else).
+func isCommandCache(m Mount) bool {
+	name, ok := strings.CutPrefix(m.Target, cacheMountRoot+"/")
+	return m.ReadOnly && ok && name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+}
+
 // commandExtraMounts is a command run's extra mounts, its template's
-// caches: each read-only, and checked as an agent's extra mounts are. A run
-// has no start directory.
+// caches: each read-only at /cache/<name>, and checked as an agent's extra
+// mounts are. A run has no start directory.
 func commandExtraMounts(c Config, rec Record) ([]Mount, error) {
 	for _, m := range rec.Mounts {
-		if !m.ReadOnly || m.Target == containerStartDir {
-			return nil, fmt.Errorf("mount at %q: a command run's only extra mounts are its template's caches, each read-only", m.Target)
+		if !isCommandCache(m) {
+			return nil, fmt.Errorf("mount at %q: a command run's only extra mounts are its template's caches, each read-only at %s/<name>", m.Target, cacheMountRoot)
 		}
 	}
 	return extraMounts(rec.Mounts, "", c.Tree, []string{homesRoot(c), "/run/user/" + c.UID})

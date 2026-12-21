@@ -27,6 +27,9 @@ func TestHarnessArgv(t *testing.T) {
 		{"task stays one element", StartFile{Mode: StartFresh, Task: task}, false, append(slices.Clone(base), task)},
 		{"continue with a task", StartFile{Mode: StartContinue, Task: "go on"}, true, append(slices.Clone(base), "--continue", "go on")},
 		{"model", StartFile{Mode: StartFresh, Model: "opus"}, false, append(slices.Clone(base), "--model", "opus")},
+		// A record created before the host named a default model keeps an
+		// empty one: its start gets no --model, so Claude Code's own default.
+		{"old record with no model", StartFile{Mode: StartContinue, Model: ""}, true, append(slices.Clone(base), "--continue")},
 	} {
 		if got := HarnessArgv(tc.sf, tc.have); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)

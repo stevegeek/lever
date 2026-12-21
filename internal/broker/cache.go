@@ -18,6 +18,23 @@ const cacheMountRoot = "/cache"
 // overlaps a directory an agent mounts read-write.
 var ErrCacheDir = errors.New("template cache is missing, reached through a symbolic link, or overlaps an agent's dir")
 
+// cacheDirError is an ErrCacheDir naming the cache and the cause, which the
+// refusal gives the caller (cacheDirText); the detail is the audit's.
+type cacheDirError struct {
+	rel, cause string
+	detail     error
+}
+
+func (e *cacheDirError) Error() string {
+	s := fmt.Sprintf("cache %q %s", e.rel, e.cause)
+	if e.detail != nil {
+		s += ": " + e.detail.Error()
+	}
+	return s + ": " + ErrCacheDir.Error()
+}
+
+func (e *cacheDirError) Unwrap() error { return ErrCacheDir }
+
 // verifyCacheSources is the mount-time check of spec's cache dirs, on top of
 // config validation: each must be a real directory under the tree, reached
 // through no symlink (the tree is agent-writable and the guest resolves a
@@ -29,7 +46,7 @@ func (b *Broker) verifyCacheSources(spec WorkerSpec) error {
 		return nil
 	}
 	if b.tree == "" {
-		return fmt.Errorf("no tree is wired to check the cache dirs of %s: %w", spec.Name, ErrCacheDir)
+		return &cacheDirError{spec.Cache[0].Rel, "cannot be checked: lever has no tree wired", nil}
 	}
 	var writable []string
 	for _, n := range b.workers.names() {
@@ -43,31 +60,38 @@ func (b *Broker) verifyCacheSources(spec WorkerSpec) error {
 	writable = append(writable, spec.WorkspaceSubdir)
 	for _, m := range spec.Cache {
 		if !m.Volume.ReadOnly {
-			return fmt.Errorf("cache %q would be mounted read-write: %w", m.Rel, ErrCacheDir)
+			return &cacheDirError{m.Rel, "would be mounted read-write", nil}
 		}
 		for _, w := range writable {
 			if w != "" && fsutil.RelOverlapFold(w, m.Rel) {
-				return fmt.Errorf("cache %q overlaps %q, which an agent mounts read-write: %w", m.Rel, w, ErrCacheDir)
+				return &cacheDirError{m.Rel, fmt.Sprintf("overlaps %q, which an agent mounts read-write", w), nil}
 			}
 		}
 		if err := refuseEscapingDir(b.tree, filepath.FromSlash(m.Rel), true); err != nil {
-			return fmt.Errorf("cache %q: %v: %w", m.Rel, err, ErrCacheDir)
+			if errors.Is(err, fsutil.ErrEscapesTree) {
+				return &cacheDirError{m.Rel, "is reached through a symbolic link or lies outside the tree", err}
+			}
+			return &cacheDirError{m.Rel, "cannot be checked on the host", err}
 		}
 		fi, err := os.Lstat(filepath.Join(b.tree, filepath.FromSlash(m.Rel)))
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("cache %q does not exist on the host: %w", m.Rel, ErrCacheDir)
-			}
-			return fmt.Errorf("cache %q: %v: %w", m.Rel, err, ErrCacheDir)
-		}
-		if !fi.IsDir() {
-			return fmt.Errorf("cache %q is not a directory: %w", m.Rel, ErrCacheDir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return &cacheDirError{m.Rel, "does not exist on the host", nil}
+		case err != nil:
+			return &cacheDirError{m.Rel, "cannot be checked on the host", err}
+		case !fi.IsDir():
+			return &cacheDirError{m.Rel, "is not a directory", nil}
 		}
 	}
 	return nil
 }
 
-// cacheDirText is the refusal for ErrCacheDir.
-func cacheDirText(name string) string {
-	return "forbidden: a template cache of " + name + " is missing on the host, reached through a symbolic link, or overlaps an agent's dir; the operator creates it as a real directory in the tree, outside every agent's dir, and fills it from the host"
+// cacheDirText is the refusal for ErrCacheDir: which cache, and why.
+func cacheDirText(name string, err error) string {
+	what := "a template cache of " + name + " is missing on the host, reached through a symbolic link, or overlaps an agent's dir"
+	var ce *cacheDirError
+	if errors.As(err, &ce) {
+		what = fmt.Sprintf("template cache %q of %s %s", ce.rel, name, ce.cause)
+	}
+	return "forbidden: " + what + "; the operator creates it as a real directory in the tree, outside every agent's dir, and fills it from the host once the manager holds it read-only"
 }

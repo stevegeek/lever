@@ -133,17 +133,17 @@ func (b *Broker) spawnCommandRun(ctx context.Context, w http.ResponseWriter, t T
 		refuse(w, ReasonImageUnqualified, "template "+t.Name+" has no image configured, so its command has nothing to run in; nothing was changed", http.StatusConflict)
 		return
 	}
-	// A run's caches are checked as an agent's are at its start: on the
-	// host, and against the manager's mounts that keep them in place.
+	// A run's caches are checked as an agent's are at its start: first the
+	// manager's mounts that keep them in place, then on the host.
 	if len(spec.Cache) > 0 {
-		if err := b.verifyCacheSources(spec); err != nil {
-			b.audit("worker", actor, "deny", "start "+rec.Name+": "+err.Error())
-			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(rec.Name), http.StatusForbidden)
-			return
-		}
 		if err := b.checkSharedAccess(ctx, spec, false); err != nil {
 			b.audit("worker", actor, "deny", "start "+rec.Name+": "+err.Error())
 			refuse(w, ReasonSharedAccess, "forbidden: "+sharedAccessHint(rec.Name, err), http.StatusForbidden)
+			return
+		}
+		if err := b.verifyCacheSources(spec); err != nil {
+			b.audit("worker", actor, "deny", "start "+rec.Name+": "+err.Error())
+			refuse(w, ReasonWorkspaceUnsafe, cacheDirText(rec.Name, err), http.StatusForbidden)
 			return
 		}
 	}

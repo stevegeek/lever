@@ -1,6 +1,7 @@
 package remoteproxy
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -170,7 +171,7 @@ func newChatPage(cfg Config) *chatPage {
 		}
 		add(chatSWPath, "text/javascript; charset=utf-8", body)
 	}
-	for tier, name := range map[string]string{config.TierOperator: cfg.ChatAgent, config.TierContact: contactAppName} {
+	for tier, name := range map[string]string{config.TierOperator: cmp.Or(cfg.ChatAgent, cfg.Hub), config.TierContact: contactAppName} {
 		manifest, err := json.Marshal(chatManifestFor(name))
 		if err != nil {
 			panic("remoteproxy: chat page manifest: " + err.Error())

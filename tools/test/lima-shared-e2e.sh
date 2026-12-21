@@ -643,7 +643,6 @@ echo "      | $code ${out:0:300}"
 HRID=$(printf '%s' "$out" | jf 'd.get("id", "")')
 HSHARED=$(printf '%s' "$out" | jf 'd.get("shared", False)')
 HUB_NAME="hub-${HRID##*.r}"
-HUB_NAME=${HUB_NAME:0:16}
 echo "      | room $HRID, B names it $HUB_NAME"
 HRID_RE='^[0-9a-f-]{36}\.r[0-9a-f]{32}$'
 checkx "201, a shared room with a server room id" '[ "$code" = 201 ] && [ "$HSHARED" = True ] && [[ "$HRID" =~ $HRID_RE ]]'

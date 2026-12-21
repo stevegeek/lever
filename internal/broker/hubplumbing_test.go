@@ -85,7 +85,7 @@ func TestBookSharedIDRoundTrip(t *testing.T) {
 func TestRoomNameOfHubRoom(t *testing.T) {
 	b := &Broker{}
 	key := rooms.HubKey("11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef")
-	if got := b.roomName(key); got != "hub-0123456789ab" {
+	if got := b.roomName(key); got != "hub-0123456789abcdef0123456789abcdef" {
 		t.Fatalf("roomName = %q", got)
 	}
 }

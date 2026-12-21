@@ -161,7 +161,7 @@ func TestHubRoomJoinedFromDirectory(t *testing.T) {
 	key := rooms.HubKey(id)
 	name := rooms.HubName(key)
 	h.look(h.dirRoom(id, "0123456789abcdef Planning"))
-	if got := h.hubKeys(); len(got) != 1 || got[0] != key || !strings.HasPrefix(name, "hub-") || len(name) != 16 {
+	if got := h.hubKeys(); len(got) != 1 || got[0] != key || !strings.HasPrefix(name, "hub-") || len(name) != 36 {
 		t.Fatalf("hub rooms %v (%s)", got, name)
 	}
 	if st := h.b.hubStatus(); st.Joined != 1 || st.HubKey != HubKeyMatch || len(st.Ignored) != 0 {

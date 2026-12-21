@@ -421,7 +421,7 @@ func TestPageMessageRemote(t *testing.T) {
 // is dropped, and a bad instance name is left out.
 func TestPageRoomShared(t *testing.T) {
 	const inst = "11111111-2222-4333-8444-555555555555"
-	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789ab", Kind: "room",
+	r := broker.ChatRoom{ID: "11111111-2222-4333-8444-555555555555.r0123456789abcdef0123456789abcdef", Name: "hub-0123456789abcdef0123456789abcdef", Kind: "room",
 		Source: "hub", Shared: true, Label: "Plans", Members: []broker.ChatMember{
 			{Kind: "user", Handle: "op", Tier: "operator", Login: "op@x"},
 			{Kind: "agent", Name: "w1", Instance: inst, InstanceName: "Other one"},

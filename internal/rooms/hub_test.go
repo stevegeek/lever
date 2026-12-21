@@ -64,7 +64,7 @@ func hubBook() fakeBook {
 		// The configured room's id: not a room.
 		{Key: ps5, Name: "copy", Members: []Party{User("op@x")}, Shared: &Shared{ID: rid(srv, "0")}},
 		// A local page room whose name is a hub room's derived name.
-		{Key: ps6, Name: "hub-999999999999", Members: []Party{Agent("w"), Agent("lead")}},
+		{Key: ps6, Name: "hub-" + strings.Repeat("9", 32), Members: []Party{Agent("w"), Agent("lead")}},
 	}
 }
 
@@ -146,7 +146,7 @@ func TestSharedPageRoom(t *testing.T) {
 func TestHubRoomsInTable(t *testing.T) {
 	tb := hubTable(t)
 	k5, k8 := HubKey(rid(srv, "5")), HubKey(rid(srv, "8"))
-	if k5 != "hub:"+strings.Repeat("5", 32) || HubName(k5) != "hub-555555555555" {
+	if k5 != "hub:"+strings.Repeat("5", 32) || HubName(k5) != "hub-"+strings.Repeat("5", 32) {
 		t.Fatalf("key %q name %q", k5, HubName(k5))
 	}
 	if HubKey("nope") != "" || HubName("hub:short") != "" || HubName(ps1) != "" {

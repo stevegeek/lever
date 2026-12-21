@@ -235,8 +235,8 @@ so they are not part of the broker's config hash and a join needs no restart. A 
 agents read it from the moment this instance joined it, never its earlier messages, and an agent
 is told nothing when a room is joined.
 
-**The name agents see.** A hub room's name here is `hub-` and the first 12 hex digits of its id
-(for example `hub-4af6c0b8f7d7`), and `chat_rooms` lists it with kind `room`. The name the hub gave
+**The name agents see.** A hub room's name here is `hub-` and the 32 hex digits of its id
+(for example `hub-4af6c0b8f7d74e2a9c51b0d3e8f61a27`), and `chat_rooms` lists it with kind `room`. The name the hub gave
 it is shown on chat pages only, as a label; it never reaches an agent, a first line, the sent ledger
 or the audit.
 

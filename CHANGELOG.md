@@ -41,7 +41,7 @@ version bump moves the block under the new version heading.
   joins a room only when its id is the pinned server's, the hub is a member with its pinned key, the only
   members are the hub and this instance, and the server lists one of those agents; checked again at every
   read of the room list, once a minute, with each join and leave audited. At most `max_rooms` (16 by default,
-  48 at most). Agents see such a room as kind `room`, named `hub-` and 12 hex digits of its id; the hub's name
+  48 at most). Agents see such a room as kind `room`, named `hub-` and the 32 hex digits of its id; the hub's name
   for it is shown on pages only. A joined room is read from the moment of the join.
 - **`chat.instances`: pin other instances' keys** (T2083). A message of another instance counts as that
   instance's only while the server gives the id the pinned key; otherwise the page marks it "unverified".

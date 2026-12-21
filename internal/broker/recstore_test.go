@@ -1,0 +1,315 @@
+package broker
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stevegeek/lever/internal/identity"
+	"github.com/stevegeek/lever/internal/ids"
+	"github.com/stevegeek/lever/internal/rooms"
+)
+
+// sfx is a record store of this instance me, with peer pinned.
+type sfx struct {
+	me, peer *identity.Identity
+	recs     *roomRecords
+	dir      string
+}
+
+func newSfx(t *testing.T) sfx {
+	me, _, _ := rcIdentity(t)
+	peer, _, _ := rcIdentity(t)
+	dir := filepath.Join(t.TempDir(), "chat-records")
+	recs, err := openRoomRecords(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sfx{me: me, peer: peer, recs: recs, dir: dir}
+}
+
+func (f sfx) trust() identity.Trust {
+	return identity.Trust{Self: f.me.ID(), SelfKey: f.me.PublicKey(), Pins: map[string]ed25519.PublicKey{f.peer.ID(): f.peer.PublicKey()}}
+}
+
+func (f sfx) write(now time.Time) ownWrite {
+	return ownWrite{Me: f.me, Trust: f.trust(), Now: now}
+}
+
+// direct is a standing direct room of this instance.
+func (f sfx) direct() rooms.StandingRoom {
+	slot := ids.DirectSlot("dev", "op@x")
+	me := f.me.ID()
+	return rooms.StandingRoom{ID: ids.Room(me, slot), Slot: slot, Members: []ids.Party{agentP(me, "dev"), userP(me, "op@x")}}
+}
+
+// remote is a remote/ room with the peer's operator.
+func (f sfx) remote() rooms.StandingRoom {
+	slot := ids.RemoteSlot("dev", f.peer.ID())
+	me := f.me.ID()
+	return rooms.StandingRoom{ID: ids.Room(me, slot), Slot: slot, Members: []ids.Party{agentP(me, "dev"), userP(f.peer.ID(), "boss@p")}}
+}
+
+func (f sfx) sign(t *testing.T, w ownWrite, want rooms.StandingRoom) *identity.Record {
+	t.Helper()
+	prev, err := f.recs.ownRecord(w.Trust, want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := standingRecord(prev, want, w.Trust, w.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := f.recs.signOwn(w, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRecordStoreFilesAndModes(t *testing.T) {
+	f := newSfx(t)
+	r := f.sign(t, f.write(rcT0), f.direct())
+	for _, d := range []string{f.dir, filepath.Join(f.dir, "own")} {
+		fi, err := os.Stat(d)
+		if err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v", d, fi.Mode(), err)
+		}
+	}
+	p := filepath.Join(f.dir, "own", r.ID+".json")
+	fi, err := os.Stat(p)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("record file: %v", err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(f.dir, "own"))
+	if len(ents) != 1 {
+		t.Errorf("left a temporary file: %d entries", len(ents))
+	}
+	got, err := f.recs.ownRecord(f.trust(), r.ID)
+	if err != nil || got == nil || got.DigestHex() != r.DigestHex() {
+		t.Fatalf("read back: %v", err)
+	}
+	if list, _ := f.recs.ownIDs(f.me.ID()); len(list) != 1 || list[0] != r.ID {
+		t.Errorf("ownIDs = %v", list)
+	}
+	if r, err := f.recs.ownRecord(f.trust(), ids.Room(f.me.ID(), "none")); r != nil || err != nil {
+		t.Errorf("a missing record: %v %v", r, err)
+	}
+	if _, err := f.recs.ownRecord(f.trust(), ids.Room(f.peer.ID(), "x")); err == nil {
+		t.Error("read a record of another owner")
+	}
+
+	// Edited by hand, group-readable, or a symlink: refused.
+	b, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, append([]byte(nil), b[:len(b)-2]...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.recs.ownRecord(f.trust(), r.ID); !errors.Is(err, errRecordFile) {
+		t.Errorf("a torn file: %v", err)
+	}
+	os.WriteFile(p, b, 0o600)
+	os.Chmod(p, 0o640)
+	if _, err := f.recs.ownRecord(f.trust(), r.ID); err == nil {
+		t.Error("a group-readable file was read")
+	}
+	os.Remove(p)
+	other := filepath.Join(t.TempDir(), "x.json")
+	os.WriteFile(other, b, 0o600)
+	os.Symlink(other, p)
+	if _, err := f.recs.ownRecord(f.trust(), r.ID); err == nil {
+		t.Error("a symlink was followed")
+	}
+	// A loose directory is refused at open.
+	os.Chmod(f.dir, 0o750)
+	if _, err := openRoomRecords(f.dir); err == nil {
+		t.Error("a group-readable records directory was opened")
+	}
+}
+
+func TestRecordStoreRevAndCut(t *testing.T) {
+	f := newSfx(t)
+	want := f.direct()
+	r1 := f.sign(t, f.write(rcT0), want)
+	if r1.Rev != 1 || !r1.Cut.Equal(rcT0) || !r1.Time.Equal(rcT0) {
+		t.Fatalf("first record: rev %d cut %v", r1.Rev, r1.Cut)
+	}
+	// The same content again: a new rev, the spans kept.
+	r2 := f.sign(t, f.write(rcAt(time.Hour)), want)
+	if r2.Rev != 2 || !sameContent(r1, r2) {
+		t.Errorf("second record: rev %d, same %v", r2.Rev, sameContent(r1, r2))
+	}
+	// Above a server rev that is higher than the local file's.
+	w := f.write(rcAt(2 * time.Hour))
+	w.ServerRev = 10
+	if r3 := f.sign(t, w, want); r3.Rev != 11 {
+		t.Errorf("above the server: rev %d", r3.Rev)
+	}
+	// cut never moves back.
+	back := cloneRecord(r2)
+	back.Cut = rcT0.Add(-time.Hour)
+	for i := range back.Members {
+		back.Members[i].Since = back.Cut
+	}
+	if _, _, err := f.recs.signOwn(f.write(rcAt(3*time.Hour)), back); identity.RecordRule(err) != 8 {
+		t.Errorf("cut moved back: %v", err)
+	}
+
+	// No local file, but the server holds the id: cut must be now.
+	g := newSfx(t)
+	w = g.write(rcAt(time.Hour))
+	w.ServerRev = 4
+	old := identity.Record{ID: g.direct().ID, Cut: rcT0, Members: []identity.Member{{
+		Instance: g.me.ID(), Span: identity.Span{Since: rcT0},
+		Keys: []identity.KeySpan{keySpan(g.me.PublicKey(), rcT0, time.Time{})},
+	}}}
+	if _, _, err := g.recs.signOwn(w, old); err == nil {
+		t.Error("a lost local file took an old cut")
+	}
+	if r := g.sign(t, w, g.direct()); r.Rev != 5 || !r.Cut.Equal(rcAt(time.Hour)) {
+		t.Errorf("after lost state: rev %d cut %v", r.Rev, r.Cut)
+	}
+
+	// The trust must be this identity's.
+	w = f.write(rcAt(4 * time.Hour))
+	w.Trust.SelfKey = f.peer.PublicKey()
+	if _, _, err := f.recs.signOwn(w, cloneRecord(r2)); err == nil {
+		t.Error("signed with another identity's trust")
+	}
+}
+
+func TestRecordStoreTombstoneAndReopen(t *testing.T) {
+	f := newSfx(t)
+	want := f.direct()
+	f.sign(t, f.write(rcT0), want)
+	tomb, _, err := f.recs.deleteOwn(f.write(rcAt(time.Hour)), want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tomb.Deleted || tomb.Rev != 2 || !tomb.Cut.Equal(tomb.Time) || len(tomb.Members) != 1 {
+		t.Fatalf("tombstone: %+v", tomb)
+	}
+	rs := newRoomSet(mustStandingOf(t, f.me.ID(), want), f.recs)
+	r, err := rs.ensureRecord(f.write(rcAt(2*time.Hour)), want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Deleted || r.Rev != 3 || !r.Cut.Equal(tomb.Cut) {
+		t.Errorf("reopen: deleted %v rev %d cut %v (tombstone cut %v)", r.Deleted, r.Rev, r.Cut, tomb.Cut)
+	}
+	m, _ := r.Entry(f.me.ID())
+	if !m.Since.Equal(rcAt(2*time.Hour)) || !r.PartyAt(agentP(f.me.ID(), "dev"), rcAt(2*time.Hour)) || r.PartyAt(agentP(f.me.ID(), "dev"), rcAt(30*time.Minute)) {
+		t.Errorf("reopen spans: %+v", m)
+	}
+}
+
+func TestRecordStoreResignAndExpiry(t *testing.T) {
+	f := newSfx(t)
+	f.sign(t, f.write(rcT0), f.direct())
+	shared := f.sign(t, f.write(rcT0), f.remote())
+	gone := ids.Room(f.me.ID(), ids.NamedSlot("gone"))
+	if _, _, err := f.recs.deleteOwn(f.write(rcT0), gone); err != nil {
+		t.Fatal(err)
+	}
+	tr := f.trust()
+	due, err := f.recs.resignDue(tr, rcAt(22*time.Hour))
+	if err != nil || len(due) != 0 {
+		t.Errorf("due at 22h: %v %v", due, err)
+	}
+	due, _ = f.recs.resignDue(tr, rcAt(23*time.Hour))
+	if len(due) != 1 || due[0] != shared.ID {
+		t.Errorf("due at 23h: %v (want only the shared room)", due)
+	}
+	// Re-signing is the same content at a new rev and time.
+	r := f.sign(t, f.write(rcAt(23*time.Hour)), f.remote())
+	if r.Rev != shared.Rev+1 || !sameContent(shared, r) {
+		t.Errorf("re-sign changed content or rev %d", r.Rev)
+	}
+	if due, _ = f.recs.resignDue(tr, rcAt(24*time.Hour)); len(due) != 0 {
+		t.Errorf("due right after a re-sign: %v", due)
+	}
+
+	exp, _ := f.recs.expiredTombstones(tr, rcAt(30*24*time.Hour))
+	if len(exp) != 0 {
+		t.Errorf("a tombstone expired at 30 days: %v", exp)
+	}
+	exp, _ = f.recs.expiredTombstones(tr, rcAt(31*24*time.Hour))
+	if len(exp) != 1 || exp[0] != gone {
+		t.Fatalf("expired: %v", exp)
+	}
+	if err := f.recs.removeOwn(tr, shared.ID, rcAt(31*24*time.Hour)); err == nil {
+		t.Error("removed a live record")
+	}
+	if err := f.recs.removeOwn(tr, gone, rcAt(31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := f.recs.ownRecord(tr, gone); r != nil {
+		t.Error("the tombstone is still there")
+	}
+	// A new record for that id: no local file, the server's rev: cut now.
+	w := f.write(rcAt(32 * 24 * time.Hour))
+	w.ServerRev = 1
+	want := rooms.StandingRoom{ID: gone, Slot: ids.NamedSlot("gone"), Members: []ids.Party{agentP(f.me.ID(), "dev")}}
+	if r := f.sign(t, w, want); r.Rev != 2 || !r.Cut.Equal(w.Now) {
+		t.Errorf("after the tombstone went: rev %d cut %v", r.Rev, r.Cut)
+	}
+}
+
+// A record signed before a key rotation is still read as the truth, and
+// the next record closes the old key at its rotation time.
+func TestRecordStoreKeyRotation(t *testing.T) {
+	old, dir, inst := rcIdentity(t)
+	recs, err := openRoomRecords(filepath.Join(t.TempDir(), "r"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := old.ID()
+	slot := ids.DirectSlot("dev", "op@x")
+	want := rooms.StandingRoom{ID: ids.Room(me, slot), Slot: slot, Members: []ids.Party{agentP(me, "dev"), userP(me, "op@x")}}
+	tr := identity.Trust{Self: me, SelfKey: old.PublicKey()}
+	next, _, _ := standingRecord(nil, want, tr, rcT0)
+	if _, _, err := recs.signOwn(ownWrite{Me: old, Trust: tr, Now: rcT0}, next); err != nil {
+		t.Fatal(err)
+	}
+	cur := rotated(t, dir, inst)
+	rot := rcAt(time.Hour)
+	retired, _ := identity.RetiredKeys{}.Add(old.PublicKey(), rcT0, rot, false)
+	tr2 := identity.Trust{Self: me, SelfKey: cur.PublicKey(), Retired: retired}
+	prev, err := recs.ownRecord(tr2, want.ID)
+	if err != nil || prev == nil {
+		t.Fatalf("the old record after rotation: %v", err)
+	}
+	if _, err := recs.ownRecord(identity.Trust{Self: me, SelfKey: cur.PublicKey()}, want.ID); !errors.Is(err, errRecordFile) {
+		t.Errorf("an old key not in retired.json was trusted: %v", err)
+	}
+	next, _, _ = standingRecord(prev, want, tr2, rcAt(2*time.Hour))
+	r, _, err := recs.signOwn(ownWrite{Me: cur, Trust: tr2, Now: rcAt(2 * time.Hour)}, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := r.Entry(me)
+	if len(m.Keys) != 2 || !m.Keys[0].Until.Equal(rot) || !m.Keys[1].Since.Equal(rot) || !m.Keys[1].Key.Equal(cur.PublicKey()) {
+		t.Errorf("keys after rotation: %+v", m.Keys)
+	}
+	if !m.Agents[0].Since.Equal(rcT0) {
+		t.Errorf("rotation moved a party's since: %v", m.Agents[0].Since)
+	}
+}
+
+func mustStandingOf(t *testing.T, self string, want ...rooms.StandingRoom) *rooms.StandingSet {
+	t.Helper()
+	// A set whose direct room is dev and op@x: Standing builds it from
+	// config; the test rooms all use that shape.
+	s, err := rooms.Standing(rooms.StandingConfig{Self: self, Manager: "dev", Operators: []string{"op@x"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range want {
+		if _, ok := s.Room(w.ID); !ok {
+			t.Fatalf("the standing set has no %s", w.Slot)
+		}
+	}
+	return s
+}

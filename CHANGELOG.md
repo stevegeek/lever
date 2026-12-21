@@ -9,13 +9,25 @@ version bump moves the block under the new version heading.
 
 ### Upgrade
 
-- **Jail ABI 36.** The agent image changed (Claude Code 2.1.354): rebuild the agent images (`make lever-image`,
-  then any image built on it) and restart (`lever stop && lever up`). `lever doctor` fails the version row
-  until then. The skills did not change, so each agent keeps its conversation.
+- **Jail ABI 36.** The agent image changed (Claude Code 2.1.354, and `lever-agent` gained the status line):
+  rebuild the agent images once (`make lever-image`, then any image built on it) and restart (`lever stop &&
+  lever up`). `lever doctor` fails the version row until then. The skills did not change, so each agent keeps
+  its conversation.
 - **Agents with no configured model move to `claude-opus-5-6`.** The manager does at its next start. A worker
   or spawned agent keeps the model fixed in its record when it was created (none, for one created before this
   release, so Claude Code's own default) until it starts fresh (`lever worker purge`, or a recycle). Set
   `manager.model` or `workers[].model` to keep another model.
+
+### Added
+
+- **A status line in every agent's Claude Code:** `opus-5.5 · agent/chat-hub · ctx 42% · 5h 18% · 7d 63%`
+  (model, git branch, context used, the subscription's 5-hour and 7-day use), the same for the manager, every
+  worker and every spawned agent. A value that is not known is left out; the 5h and 7d figures appear only
+  with subscription auth. `lever-agent statusline` renders it from Claude Code's status JSON, `.git/HEAD`
+  and the rate-limit headers the agent's gateway records from its last model call
+  (`/tmp/lever-ratelimits.json`), with every value stripped of control characters and capped in length.
+  `status_line: false` at the top of `lever.yaml` turns it off. See
+  [the status line](/operations/#the-status-line).
 
 ### Changed
 

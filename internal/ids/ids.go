@@ -238,8 +238,9 @@ func ValidMessage(id string) bool { _, ok := MessageInstance(id); return ok }
 // roomDomain separates a room id's hash from every other use of sha256 here.
 const roomDomain = "lever-room-v1\n"
 
-// Room is the id of the room whose local form is key ("dm:<agent>:<login>",
-// "agent:<name>", "room:<name>" or "page:<32 hex>"), owned by owner:
+// Room is the id of the room whose local form is key (a slot of a standing
+// room, see DirectSlot; earlier: "dm:<agent>:<login>", "agent:<name>",
+// "room:<name>" or "page:<32 hex>"), owned by owner:
 // "<owner>.r" and the first 16 bytes of sha256("lever-room-v1\n" + key) in
 // hex. It is derived, not stored, and no login appears in it. It is "" for
 // an invalid owner or an empty key.
@@ -249,6 +250,55 @@ func Room(owner, key string) string {
 	}
 	sum := sha256.Sum256([]byte(roomDomain + key))
 	return owner + ".r" + hex.EncodeToString(sum[:16])
+}
+
+// Slots of the standing rooms: the keys Room hashes for the rooms config
+// wants. Each part is validated and none may hold a "/", so a slot splits
+// one way only; ":" never appears, so no slot equals an earlier key form
+// ("dm:...", "agent:...", "room:...", "page:..."), and no slot id equals an
+// earlier room id. Each returns "" for a part that would not validate.
+const (
+	SlotDirect = "direct/" // direct/<agent>/<login>: an agent and one person of this instance
+	SlotAgents = "agents/" // agents/<worker>: the manager and one worker
+	SlotNamed  = "named/"  // named/<name>: a rooms[] entry
+	SlotRemote = "remote/" // remote/<agent>/<instance>: an agent and the operators of a pinned instance
+)
+
+// DirectSlot is "direct/<agent>/<login>", the login lower-cased.
+func DirectSlot(agent, login string) string {
+	if !utf8.ValidString(login) {
+		return ""
+	}
+	login = strings.ToLower(login)
+	if !ValidSlug(agent) || !ValidLogin(login) {
+		return ""
+	}
+	return SlotDirect + agent + "/" + login
+}
+
+// AgentsSlot is "agents/<worker>".
+func AgentsSlot(worker string) string {
+	if !ValidSlug(worker) {
+		return ""
+	}
+	return SlotAgents + worker
+}
+
+// NamedSlot is "named/<name>"; a room's name follows the slug rule.
+func NamedSlot(name string) string {
+	if !ValidSlug(name) {
+		return ""
+	}
+	return SlotNamed + name
+}
+
+// RemoteSlot is "remote/<agent>/<instance>": the agent is this instance's,
+// the instance the pinned one whose operators it talks to.
+func RemoteSlot(agent, instance string) string {
+	if !ValidSlug(agent) || !ValidInstance(instance) {
+		return ""
+	}
+	return SlotRemote + agent + "/" + instance
 }
 
 // RoomOwner returns the instance that owns a room id.

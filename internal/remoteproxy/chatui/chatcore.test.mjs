@@ -21,6 +21,8 @@ import {
   roomPath,
   roomList,
   messageItem,
+  externalLink,
+  linkParts,
   deliveryMarks,
   fromName,
   toMe,
@@ -818,13 +820,52 @@ test('a remote message (an agent of another instance) shows with its instance, a
 });
 
 test('a remote message from a person shows its login and instance; the operator mark comes from the tier only', () => {
-  const p = (over = {}) => m({ fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'factory', ...over });
+  const p = (over = {}) => m({ fromKind: 'remote', from: '', person: 'boss@x.org', instance: 'acme', ...over });
   assert.equal(classify(p()), 'remote');
-  assert.equal(fromName(p(), null), 'boss@x.org (factory)');
+  assert.equal(fromName(p(), null), 'boss@x.org (acme)');
   assert.equal(p().person, 'boss@x.org');
   // Both an agent and a person, or neither, is not shown.
   assert.equal(classify(p({ from: 'planner' })), 'hidden');
   assert.equal(classify(p({ person: '' })), 'hidden');
   // A login with white space, control or format characters is not shown.
   for (const bad of ['a b@x', 'a\u202eb@x', 'a\nb@x', 'a\u200db@x']) assert.equal(classify(p({ person: bad })), 'hidden', bad);
+});
+
+test('externalLink: only http(s) with a host; an international host in its ASCII form; credentials noted', () => {
+  assert.deepEqual(externalLink('https://example.com/a?b=1#c'), { href: 'https://example.com/a?b=1#c', host: 'example.com', creds: false, idn: false });
+  assert.equal(externalLink('HTTP://EXAMPLE.COM').href, 'http://example.com/');
+  for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'ftp://x.org', 'mailto:a@b.c', 'file:///etc/passwd', '//example.com', 'http://', 'https:// example.com', 'https://exa\u202emple.com', 'https://a.com/\u200d', '', null, undefined, 5, 'https://' + 'a'.repeat(2100)]) {
+    assert.equal(externalLink(bad), null, String(bad).slice(0, 40));
+  }
+  const idn = externalLink('https://\u0430pple.com/x');
+  assert.equal(idn.idn, true);
+  assert.equal(idn.host, 'xn--pple-43d.com');
+  assert.equal(idn.href, 'https://xn--pple-43d.com/x');
+  // Backslashes and a lookalike after an at sign: the address shown is the one the browser opens.
+  assert.equal(externalLink('https:\\\\evil.example/x'), null);
+  assert.equal(externalLink('https://b\u00fccher.de\\@evil.example/').idn, true);
+  assert.equal(externalLink('https://xn--pple-43d.com/').idn, true);
+  assert.equal(externalLink('https://example.com/').idn, false);
+  const creds = externalLink('https://user:pw@evil.test/x');
+  assert.equal(creds.creds, true);
+  assert.equal(creds.host, 'evil.test');
+});
+
+test('linkParts finds addresses in text, without the sentence marks around them', () => {
+  const kinds = (t) => linkParts(t).map((p) => (p.kind === 'link' ? ['link', p.text] : ['text', p.text]));
+  assert.deepEqual(kinds('see https://example.com/a, ok'), [['text', 'see '], ['link', 'https://example.com/a'], ['text', ', ok']]);
+  assert.deepEqual(kinds('(https://example.com/x)'), [['text', '('], ['link', 'https://example.com/x'], ['text', ')']]);
+  assert.deepEqual(kinds('https://en.wikipedia.org/wiki/Go_(game)'), [['link', 'https://en.wikipedia.org/wiki/Go_(game)']]);
+  assert.deepEqual(kinds('no links: javascript:alert(1) and ftp://x.org'), [['text', 'no links: javascript:alert(1) and ftp://x.org']]);
+  assert.deepEqual(kinds('two https://a.example/1 and http://b.example/2.'), [['text', 'two '], ['link', 'https://a.example/1'], ['text', ' and '], ['link', 'http://b.example/2'], ['text', '.']]);
+  assert.deepEqual(kinds(''), []);
+});
+
+test('segments: a link is drawn from plain text only, not code, a block or a mention', () => {
+  const kinds = (t) => segments(t, new Set(['boss'])).map((p) => `${p.kind}:${p.text}`);
+  assert.deepEqual(kinds('go to https://example.com/x now'), ['text:go to ', 'link:https://example.com/x', 'text: now']);
+  assert.deepEqual(kinds('`https://example.com/x`'), ['code:https://example.com/x']);
+  assert.deepEqual(kinds('```\nhttps://example.com/x\n```'), ['block:https://example.com/x']);
+  assert.deepEqual(kinds('@boss see https://example.com/y'), ['mention:@boss', 'text: see ', 'link:https://example.com/y']);
+  assert.deepEqual(kinds('mail a@b.example.com'), ['text:mail a@b.example.com']);
 });

@@ -222,6 +222,6 @@ test('a phone hides the live panel\'s buttons, not the info modal\'s', () => {
     assert.equal(display(all, acts, [info], width), 'flex', `info at ${width}px`);
   }
   for (const width of [720, 1280]) assert.equal(display(all, acts, [live], width), 'flex', `live at ${width}px`);
-  assert.equal((css.match(/::backdrop/g) || []).length, 2, 'one backdrop rule for both dialogs');
-  assert.match(css, /\.agentinfo::backdrop, \.dlg::backdrop \{/);
+  assert.equal((css.match(/::backdrop/g) || []).length, 3, 'one backdrop rule for the three dialogs');
+  assert.match(css, /\.agentinfo::backdrop, \.dlg::backdrop, \.extdlg::backdrop \{/);
 });

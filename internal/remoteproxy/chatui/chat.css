@@ -526,7 +526,7 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 /* The info modal: facts only, then the terminal link and the buttons. */
 .agentinfo { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 20px; border: 0; border-radius: 14px; background: var(--panel); color: var(--text); }
 /* One backdrop for every dialog of the page: the info modal and the room dialogs. */
-.agentinfo::backdrop, .dlg::backdrop { background: rgba(28, 28, 26, .45); }
+.agentinfo::backdrop, .dlg::backdrop, .extdlg::backdrop { background: rgba(28, 28, 26, .45); }
 .infohead { display: flex; align-items: center; gap: 12px; }
 .infohead h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
 .infohead .mdot { width: 12px; height: 12px; }
@@ -579,6 +579,11 @@ form .contactmark { padding: 0; margin: 0 auto 6px; }
 }
 .dlg .dlgform { padding: 0; background: none; border: 0; }
 .dlg h2 { margin: 0 0 12px; font-size: 18px; }
+.extdlg { width: min(480px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); overflow: auto; }
+.extdlg h2 { margin: 0 0 12px; font-size: 18px; }
+.extaddr { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-family: ui-monospace, monospace; font-size: 13px; overflow-wrap: anywhere; word-break: break-all; }
+a.extlink { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.msg.mine .body a.extlink { color: inherit; }
 .dlg h3 { margin: 0 0 6px; font-size: 14px; color: var(--muted); }
 .dlgbody { display: flex; flex-direction: column; gap: 12px; }
 .dlgfield { display: flex; flex-direction: column; gap: 4px; }

@@ -379,10 +379,10 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for re, want := range map[string]int{
-		`createElement\(`:        20,
+		`createElement\(`:        21,
 		`createElement\('div'\)`: 8, // a row, its meta, body and marks; the thinking dots' row, meta and body
 		`createElement\('li'\)`:  4, // a room row, a member, a completion, a file
-		`createElement\('a'\)`:   1,
+		`createElement\('a'\)`:   2, // the file download, and a message's web address (extlink: its href is only "#"; the address is data-ext, opened through the "leaves Lever" dialog)
 		// A room row's button, a speaker.
 		`createElement\('button'\)`: 2,
 		`createElement\('option'\)`: 1,
@@ -398,17 +398,18 @@ func TestChatPageHasNoMarkupSink(t *testing.T) {
 		// aria-expanded and aria-activedescendant (a fixed id); aria-expanded
 		// on a panel's button; role button and tabindex 0 on an operator's
 		// member chip and sender (agentHook, the keyboard's way to the info).
-		`setAttribute\(`:                          19,
-		`setAttribute\('data-agent', m\.name\)`:   1,
-		`setAttribute\('data-agent', agent\)`:     1,
-		`setAttribute\('role', 'button'\)`:        1,
-		`setAttribute\('tabindex', '0'\)`:         1,
-		`setAttribute\('data-agent', dmAgent\)`:   1,
-		`setAttribute\('aria-activedescendant', `: 1,
-		`setAttribute\('href', `:                  1,
-		`setAttribute\('download', `:              1,
-		`dispatchEvent\(`:                         2,
-		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`:                                                                                                              1,
+		`setAttribute\(`:                                                           22,
+		`setAttribute\('data-ext', p\.text\)`:                                      1, // the address as written, read back by askExternal, which checks it with externalLink
+		`setAttribute\('data-agent', m\.name\)`:                                    1,
+		`setAttribute\('data-agent', agent\)`:                                      1,
+		`setAttribute\('role', 'button'\)`:                                         1,
+		`setAttribute\('tabindex', '0'\)`:                                          1,
+		`setAttribute\('data-agent', dmAgent\)`:                                    1,
+		`setAttribute\('aria-activedescendant', `:                                  1,
+		`setAttribute\('href', `:                                                   3, // the download route, "#" on a message's web address, and the address the "leaves Lever" dialog names (a link the user follows; externalLink checked it)
+		`setAttribute\('download', `:                                               1,
+		`dispatchEvent\(`:                                                          2,
+		`document\.dispatchEvent\(new CustomEvent\('lever:room', \{ detail \}\)\)`: 1,
 		`document\.dispatchEvent\(new CustomEvent\('lever:agents', \{ detail: \{ login: roster\.login, tier: roster\.tier, newConversation: roster\.newConversation === true, agents \} \}\)\)`: 1,
 		`new XMLHttpRequest\(`: 1,
 		`\.\s*open\s*\(`:       1,
